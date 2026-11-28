@@ -241,7 +241,7 @@ test("CLOSEPASS1.live planted: a failing live box reopens the parent with REWORK
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["c", false]]);
 	expect((await row(t, id)).status).toBe("open");
 	const comments = await brun(["comments", "list", id], t.dir, trackerEnv(t));
-	expect(comments.out).toContain(`REWORK ${id}: live readback ${child} failed [c] output lacks "PASS"`);
+	expect(comments.out).toContain(`REWORK ${id}: live readback ${child} failed [c] rc 1, positive output expectation requires rc 0`);
 	// The child hangs off the active epic, not the reopened bead, so the readback never holds the bead's next close.
 	expect(await row(t, child)).toMatchObject({ status: "open", parent: epic });
 	expect(JSON.stringify((await row(t, id)).dependents ?? [])).not.toContain("parent-child");

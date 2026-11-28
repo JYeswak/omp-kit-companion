@@ -1207,7 +1207,7 @@ describe("REPLAYBR1 AC3 native guard (ompkit-t7cn7.21)", () => {
 		const raw: unknown = JSON.parse(created.out);
 		const id = typeof raw === "object" && raw !== null && "id" in raw && typeof raw.id === "string" ? raw.id : null;
 		if (id === null) throw new Error(`create returned no id: ${created.out.slice(0, 200)}`);
-		const ac = `- [ ] [a] [build] \`sh scripts/t.sh\` -> 16 pass 0 fail\n- [ ] [b] [build] admitted owned write: \`br --db "\${OWNED_TRACKER_DB:-${tdb}}" create "owned probe"\` -> Created\n- [ ] [c] [build] differential guard box: \`br --db "${tdb}" update ${id} --add-label guard-probe\` -> READONLY_TRACKER`;
+		const ac = `- [ ] [a] [build] \`sh scripts/t.sh\` -> 16 pass 0 fail\n- [ ] [b] [build] admitted owned write: \`br --db "\${OWNED_TRACKER_DB:-${tdb}}" create "owned probe"\` -> Created\n- [ ] [c] [build] differential guard box: \`br --db "${tdb}" update ${id} --add-label guard-probe\` -> rc 77 and prints READONLY_TRACKER`;
 		const desc = "WHAT: owned native-guard fixture.\n\nWHY: proves the exact source and the official compiled verifier reach the shim guard on owned fixtures; the old guardless binary is the refused differential.\n\n## Pitfalls\n- the guardless binary must stay the refused differential";
 		const checks: Array<[string[], string]> = [
 			[["update", id, "--description", desc, "--acceptance", ac, "--add-label", "kind:fix"], "shape"],
