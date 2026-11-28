@@ -1,0 +1,1 @@
+- Commit preflight now looks up the active ovnfs checkout by name before preparing its local test export, so an unavailable fleet-wide listing no longer blocks affected tests.

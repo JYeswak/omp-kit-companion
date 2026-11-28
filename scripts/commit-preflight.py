@@ -126,13 +126,16 @@ def note_has_added_line(stdout, env):
     return False
 
 
-def _ovnfs_source(root: Path, env: dict) -> Optional[tuple[Path, str]]:
+def _ovnfs_source(root: Path, env: dict, checkout_name: Optional[str] = None) -> Optional[tuple[Path, str]]:
     """Prove the exact registered checkout and its canonical source directory."""
     which_path = env.get('PATH', os.defpath) if isinstance(env, dict) else os.defpath
     if shutil.which('ovnfs', path=which_path) is None:
         return None
+    # Export callers already proved the local checkout name. Read that row
+    # directly rather than depending on the size and latency of the fleet list.
+    argv = ['ovnfs', 'ls', checkout_name, '--json'] if checkout_name else ['ovnfs', 'ls', '--json']
     try:
-        listing = run(['ovnfs', 'ls', '--json'], deadline_s=3, grace_s=0.2,
+        listing = run(argv, deadline_s=3, grace_s=0.2,
                       max_output_bytes=1 << 20, env=env)
     except (OSError, ValueError, TypeError):
         return None
@@ -416,7 +419,7 @@ def main():
                 name, delimiter, rest = hint.stdout.partition(b'\0')
                 checkout_name = os.fsdecode(name) if delimiter and not rest else ''
                 if OVNFS_CHECKOUT_NAME.fullmatch(checkout_name):
-                    found = _ovnfs_source(root, env)
+                    found = _ovnfs_source(root, env, checkout_name)
                     if found is not None and found[1] == checkout_name:
                         checkout_source = found
         checks, failures = installed_checks(root, env, checkout_source, checkout_known=checkout_name is not None)

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { delimiter, join, sep } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
@@ -71,7 +71,14 @@ async function setupPair(name: string): Promise<{ checkout: string; source: stri
 	const bin = join(root, "bin");
 	mkdirSync(bin, { recursive: true });
 	const stub = join(bin, "ovnfs");
-	writeFileSync(stub, "#!/bin/sh\nprintf '%s' \"$OVNFS_JSON\"\n");
+	writeFileSync(stub, [
+		"#!/bin/sh",
+		'if [ -n "${OVNFS_REQUIRE_NAME:-}" ]; then',
+		'  [ "$#" -eq 3 ] && [ "$1" = ls ] && [ "$2" = "$OVNFS_REQUIRE_NAME" ] && [ "$3" = --json ] || exit 3',
+		"fi",
+		'printf \'%s\' "$OVNFS_JSON"',
+		"",
+	].join("\n"));
 	chmodSync(stub, 0o755);
 	writeFileSync(join(checkout, "probe.txt"), "probe\n");
 	const listing = JSON.stringify({ checkouts: [{ name: name + "-checkout", path: checkout, source }] });
@@ -126,11 +133,23 @@ test("PREFLIGHTNFS1: export tests use registered source scratch and refuse missi
 	expect(local.rc, local.text).toBe(0);
 	expect(local.text).toContain(`PASS export-test:${testPath}`);
 	expect(local.text).toContain(`PREFLIGHT_EXPORT_CWD ${join(realpathSync(checkout), "var", "agent-tmp")}${sep}`);
+	const exportScratch = (repo: string) => join(realpathSync(repo), "var", "agent-tmp");
+	expect(readdirSync(exportScratch(checkout))).toEqual([]);
 	await git(checkout, ["config", "--local", "ovnfs.checkout", `${name}-checkout`], withOvnfs);
-	const resolved = await runPreflight(checkout, withOvnfs, args);
+	// The injected mount metadata serves a named checkout even when a fleet-wide
+	// listing is unavailable. Reproduce that failure without a machine's ovnfs.
+	const byName = { ...withOvnfs, OVNFS_REQUIRE_NAME: `${name}-checkout` };
+	const resolved = await runPreflight(checkout, byName, args);
 	expect(resolved.rc, resolved.text).toBe(0);
 	expect(resolved.text).toContain(`PASS export-test:${testPath}`);
 	expect(resolved.text).toContain(`PREFLIGHT_EXPORT_CWD ${join(realpathSync(source), "var", "agent-tmp")}${sep}`);
+	expect(readdirSync(exportScratch(source))).toEqual([]);
+	writeFileSync(join(checkout, testPath), specimen + "raise SystemExit(7)\n");
+	const failed = await runPreflight(checkout, byName, args);
+	expect(failed.rc, failed.text).toBe(1);
+	expect(failed.text).toContain(`PREFLIGHT_EXPORT_CWD ${exportScratch(source)}${sep}`);
+	expect(failed.text).toContain(`REFUSED EXPORT_TEST_FAILED ${testPath}`);
+	expect(readdirSync(exportScratch(source))).toEqual([]);
 	const refuses = async (env: Record<string, string>) => {
 		const unresolved = await runPreflight(checkout, env, args);
 		expect(unresolved.rc, unresolved.text).toBe(1);
@@ -138,8 +157,8 @@ test("PREFLIGHTNFS1: export tests use registered source scratch and refuse missi
 		expect(unresolved.text).not.toContain(`== export-test:${testPath}`);
 		expect(unresolved.text).toContain("0 export test file(s) run");
 	};
-	await refuses({ ...withOvnfs, OVNFS_JSON: '{"checkouts":[]}' });
-	await refuses({ ...withOvnfs, OVNFS_JSON: JSON.stringify({ checkouts: [{ name: `${name}-checkout`, path: ".", source }] }) });
+	await refuses({ ...byName, OVNFS_JSON: '{"checkouts":[]}' });
+	await refuses({ ...byName, OVNFS_JSON: JSON.stringify({ checkouts: [{ name: `${name}-checkout`, path: ".", source }] }) });
 	await git(checkout, ["config", "--local", "--replace-all", "ovnfs.checkout", `${name}-checkout `], withOvnfs);
 	await refuses(withOvnfs);
 	await git(checkout, ["config", "--local", "--replace-all", "ovnfs.checkout", `${name}-checkout`], withOvnfs);
