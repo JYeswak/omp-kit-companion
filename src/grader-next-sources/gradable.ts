@@ -48,6 +48,7 @@ function findExecutable(command: string): string | null {
 
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const unique = (values: string[]): string[] => [...new Set(values)];
+const GRADE_WAVE_BATCH_SIZE = 50;
 const malformed = (source: string, reason: string): SourceResult<never> => ({ status: "FAILED", source, reason });
 const unavailable = (source: string, reason: string): SourceResult<never> => ({ status: "UNKNOWN", source, reason });
 
@@ -124,14 +125,15 @@ function parseTracker(value: unknown, pins: string[], source: string): SourceRes
 	const rows: TrackerBead[] = [];
 	for (const item of value) {
 		if (!object(item)) return malformed(source, "br show bead row is malformed");
+		const assignee = item.assignee;
 		if (typeof item.id !== "string" || typeof item.title !== "string" || !item.title.trim()
 			|| !(typeof item.created_by === "string" || item.created_by === null)
-			|| !(typeof item.assignee === "string" || item.assignee === null)
+			|| !(assignee === undefined || typeof assignee === "string" || assignee === null)
 			|| typeof item.priority !== "number" || !Number.isFinite(item.priority) || typeof item.status !== "string") {
 			return malformed(source, "br show bead row is incomplete or malformed");
 		}
-		rows.push({ id: item.id, title: item.title, created_by: item.created_by, assignee: item.assignee,
-			priority: item.priority, status: item.status });
+		rows.push({ id: item.id, title: item.title, created_by: item.created_by,
+			assignee: typeof assignee === "string" ? assignee : null, priority: item.priority, status: item.status });
 	}
 	const expected = new Set(pins), observed = new Set(rows.map(row => row.id));
 	if (observed.size !== rows.length || observed.size !== expected.size || [...expected].some(pin => !observed.has(pin))) {
@@ -152,17 +154,23 @@ export async function gradableCandidates(repo: string, agent: string, pins: stri
 	if (!runtime.exists(script)) return unavailable(script, "configured grade_wave.py producer is absent");
 	if (!runtime.which("python3")) return unavailable("python3", "python3 is absent");
 	if (!runtime.which("br")) return unavailable("br", "br is absent");
-	const gradeArgs = ["python3", "-B", script, "gradable", "--repo", resolve(repo), "--agent", agent, "--beads", beadIds.join(",")];
-	let gradeOutput: RunResult;
-	try { gradeOutput = await runtime.run(gradeArgs, { cwd: repo, deadline_s: 60, grace_s: 0.2, max_output_bytes: 16 * 1024 * 1024 }); }
-	catch (error) { return unavailable(gradeArgs.join(" "), String(error)); }
-	if (gradeOutput.timed_out || gradeOutput.truncated) return unavailable(gradeArgs.join(" "), gradeOutput.timed_out ? "grade_wave timed out" : "grade_wave output truncated");
-	if (gradeOutput.rc !== 0) return { status: "FAILED", source: gradeArgs.join(" "), reason: `grade_wave exited ${gradeOutput.rc}: ${new TextDecoder().decode(gradeOutput.stderr).trim()}` };
-	let admissionValue: unknown;
-	try { admissionValue = JSON.parse(new TextDecoder().decode(gradeOutput.stdout)); }
-	catch { return malformed(gradeArgs.join(" "), "grade_wave output is not valid JSON"); }
-	const admission = parseAdmission(admissionValue, beadIds, gradeArgs.join(" "));
-	if (admission.status !== "OK") return admission;
+	const gradeItems: GradeWaveItem[] = [];
+	for (let offset = 0; offset < beadIds.length; offset += GRADE_WAVE_BATCH_SIZE) {
+		const batch = beadIds.slice(offset, offset + GRADE_WAVE_BATCH_SIZE);
+		const gradeArgs = ["python3", "-B", script, "gradable", "--repo", resolve(repo), "--agent", agent, "--beads", batch.join(",")];
+		let gradeOutput: RunResult;
+		try { gradeOutput = await runtime.run(gradeArgs, { cwd: repo, deadline_s: 60, grace_s: 0.2, max_output_bytes: 16 * 1024 * 1024 }); }
+		catch (error) { return unavailable(gradeArgs.join(" "), String(error)); }
+		if (gradeOutput.timed_out || gradeOutput.truncated) return unavailable(gradeArgs.join(" "), gradeOutput.timed_out ? "grade_wave timed out" : "grade_wave output truncated");
+		if (gradeOutput.rc !== 0) return { status: "FAILED", source: gradeArgs.join(" "), reason: `grade_wave exited ${gradeOutput.rc}: ${new TextDecoder().decode(gradeOutput.stderr).trim()}` };
+		let admissionValue: unknown;
+		try { admissionValue = JSON.parse(new TextDecoder().decode(gradeOutput.stdout)); }
+		catch { return malformed(gradeArgs.join(" "), "grade_wave output is not valid JSON"); }
+		const admission = parseAdmission(admissionValue, batch, gradeArgs.join(" "));
+		if (admission.status !== "OK") return admission;
+		gradeItems.push(...admission.rows.items);
+	}
+	const gradable = gradeItems.filter(row => row.gradable).map(row => row.bead).sort();
 	const brArgs = ["br", "show", ...beadIds, "--no-auto-import", "--no-auto-flush", "--json"];
 	let trackerOutput: RunResult;
 	try { trackerOutput = await runtime.run(brArgs, { cwd: repo, deadline_s: 60, grace_s: 0.2, max_output_bytes: 16 * 1024 * 1024 }); }
@@ -175,9 +183,9 @@ export async function gradableCandidates(repo: string, agent: string, pins: stri
 	const tracker = parseTracker(trackerValue, beadIds, brArgs.join(" "));
 	if (tracker.status !== "OK") return tracker;
 	const byId = new Map(tracker.rows.map(row => [row.id, row]));
-	const admissionById = new Map(admission.rows.items.map(row => [row.bead, row]));
+	const admissionById = new Map(gradeItems.map(row => [row.bead, row]));
 	const candidates: GraderCandidate[] = [];
-	for (const id of admission.rows.gradable) {
+	for (const id of gradable) {
 		const bead = byId.get(id), proof = admissionById.get(id);
 		if (!bead || !proof?.subjects?.[0]?.commit || bead.status !== "in_review") return malformed(source, `admitted pin ${id} lacks complete tracker or export evidence`);
 		candidates.push({ id, title: bead.title, author: bead.created_by, assignee: bead.assignee,
