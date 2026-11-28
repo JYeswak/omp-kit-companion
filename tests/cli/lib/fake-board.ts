@@ -10,6 +10,9 @@ export function fakeBoard(seedDir?: string, logFile?: string) {
 	let down = false;
 	let racer: string | undefined; // a seat that grabs the next reserved path just before it is created (a lost race)
 	const seedReads = new Map<number, number>();
+	const expire = (task: FakeTask) => {
+		if (task.state === "claimed" && task.until <= Date.now()) task.state = "ready";
+	};
 	const server = Bun.serve({
 		port: 0,
 		async fetch(req) {
@@ -20,12 +23,18 @@ export function fakeBoard(seedDir?: string, logFile?: string) {
 			if (req.method === "GET" && path === "/me") return json({ profile: req.headers.get("x-board-profile") });
 			if (req.method === "POST" && path === "/__reset") { tasks.length = 0; racer = undefined; return json({ ok: true }); }
 			if (req.method === "POST" && path === "/__race") { racer = ((await req.json()) as { holder?: string }).holder; return json({ ok: true }); }
-			if (req.method === "GET" && path === "/tasks" && logFile) appendFileSync(logFile, `robot reservations ${url.searchParams.get("channel")}\n`);
+			if (req.method === "GET" && path === "/tasks" && logFile && url.searchParams.get("state") === "claimed") appendFileSync(logFile, `robot reservations ${url.searchParams.get("channel")}\n`);
 			if (req.method === "GET" && path === "/tasks") {
 				const channel = url.searchParams.get("channel") ?? "";
+				const state = url.searchParams.get("state");
+				const label = url.searchParams.get("label") ?? "";
+				const equals = label.indexOf("=");
+				const after = Number(url.searchParams.get("after") ?? 0);
+				const limit = Number(url.searchParams.get("limit") ?? 50);
+				for (const t of tasks) expire(t);
 				// seedDir: a sibling process cannot reach `tasks`, so a test may drop <channel with / as _>.json holds there.
 				let seeded: FakeTask[] = [];
-				if (seedDir) {
+				if (seedDir && state === "claimed") {
 					const seedFile = (name: string) => join(seedDir, name.replace(/\//g, "_") + ".json");
 					let seedPath = seedFile(channel);
 					try { readFileSync(seedPath); } catch { seedPath = seedFile("__default"); } // a channel without its own seed reads the default
@@ -36,8 +45,11 @@ export function fakeBoard(seedDir?: string, logFile?: string) {
 						seeded = holds.filter((h) => h.reads === undefined || (seedReads.get(h.id) ?? 0) <= h.reads).map((h) => ({ id: h.id, channel, labels: { path: h.path, holder: h.holder, exclusive: h.exclusive ? "1" : "0" }, state: "claimed", epoch: 1, token: "seed", until: h.until }));
 					} catch { /* no seed file: no seeded holds */ }
 				}
-				const rows = [...tasks, ...seeded].filter((t) => t.channel === channel && t.state === url.searchParams.get("state"));
-				return json({ tasks: rows.map((t) => ({ message: { id: String(t.id), labels: t.labels, task: { state: t.state, claim: { until: new Date(t.until).toISOString() } } } })), cursor: "1" });
+				const rows = [...tasks, ...seeded].filter((t) => t.channel === channel && t.state === state && t.id > after &&
+					(equals < 0 || t.labels[label.slice(0, equals)] === label.slice(equals + 1))).slice(0, limit);
+				return json({ tasks: rows.map((t) => ({ message: { id: String(t.id), labels: t.labels, task: {
+					state: t.state, claim: t.state === "claimed" ? { until: new Date(t.until).toISOString() } : null,
+				} } })), cursor: rows.length ? String(rows.at(-1)!.id) : null });
 			}
 			const body = req.method === "POST" ? await req.json() as Record<string, any> : {};
 			if (req.method === "POST" && path === "/tasks") {
@@ -51,9 +63,26 @@ export function fakeBoard(seedDir?: string, logFile?: string) {
 				tasks.push(t);
 				return json({ task: { id: String(t.id) }, claim: { epoch: t.epoch, token: t.token, until: new Date(t.until).toISOString() } }, 201);
 			}
-			const m = /^\/tasks\/(\d+)\/(renew|complete)$/.exec(path);
+			const m = /^\/tasks\/(\d+)\/(claim|renew|complete|cancel)$/.exec(path);
 			const t = m ? tasks.find((x) => x.id === Number(m[1])) : undefined;
-			if (!m || !t || t.state !== "claimed" || body.token !== t.token) return json({ error: "claim_lost" }, 409);
+			if (!m || !t) return json({ error: { code: "message_not_found" } }, 404);
+			expire(t);
+			if (m[2] === "claim") {
+				if (t.state === "claimed") return json({ error: { code: "task_claimed" } }, 409);
+				if (t.state !== "ready") return json({ error: { code: "task_finished" } }, 409);
+				t.state = "claimed";
+				t.epoch++;
+				t.token = `tok${t.id}-${t.epoch}`;
+				t.until = Date.now() + body.lease * 1000;
+				return json({ task: { id: String(t.id) }, claim: { epoch: t.epoch, token: t.token, until: new Date(t.until).toISOString() } });
+			}
+			if (m[2] === "cancel") {
+				if (t.state === "completed" || t.state === "canceled") return json({ error: { code: "task_finished" } }, 409);
+				t.state = "canceled";
+				return json({ task: { id: String(t.id), task: { state: t.state, claim: null, reason: body.reason } } });
+			}
+			if (t.state !== "claimed" || body.epoch !== t.epoch || body.token !== t.token) return json({ error: { code: "claim_lost" } }, 409);
+
 			if (m[2] === "complete") t.state = "completed";
 			else t.until = Date.now() + body.lease * 1000;
 			return json({ task: { id: String(t.id) }, until: new Date(t.until).toISOString() });

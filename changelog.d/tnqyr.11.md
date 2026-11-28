@@ -1,0 +1,1 @@
+- Reserving the same file glob after a lease expires cancels the lapsed Board task before creating a fresh hold, preventing two seats from winning an overlapping reservation. Releasing a lapsed reservation also closes its task so it no longer clutters the Board’s open-task list.

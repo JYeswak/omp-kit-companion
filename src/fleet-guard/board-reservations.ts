@@ -1,6 +1,6 @@
 // File reservations on Board tasks (bead ompkit-tnqyr.3): the only reservation backend.
 // One task per path glob in channel res/<project>, labelled {path, holder, exclusive},
-// claimed with a lease. reserve = create+claim, renew = task renew, release = complete,
+// claimed with a lease. Reserve cancels exact-path lapses before creating a fresh hold.
 // conflicts = open claimed tasks whose glob overlaps (matched here, not on the Board).
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -11,6 +11,7 @@ import { reservationPatternCovers } from "./reservations.ts";
 const LEASE_MIN_S = 30;
 const LEASE_MAX_S = 3600;
 const LABEL_MAX = 200;
+const TASK_PAGE_SIZE = 500;
 
 /** Two globs overlap when either covers the other (same function the Agent Mail guard uses). */
 export function globsOverlap(a: string, b: string): boolean {
@@ -124,14 +125,33 @@ export class BoardReservations {
 		return holds;
 	}
 
+	/** Ready reservation tasks are no longer holds; enumerate them for cancellation. */
+	private async *readyTasks(channel: string, profile: string, label: string): AsyncGenerator<{ id: string; path: string; holder: string; exclusive: boolean }> {
+		let after: string | undefined;
+		for (;;) {
+			const r = await this.api("GET", "/tasks", profile, undefined, {
+				channel, state: "ready", label, limit: String(TASK_PAGE_SIZE), ...(after === undefined ? {} : { after }),
+			});
+			if (r.status !== 200 || !Array.isArray(r.body?.tasks)) throw new Error("Board ready tasks HTTP " + r.status);
+			for (const t of r.body.tasks) {
+				const m = t.message ?? t;
+				if (typeof m.labels?.holder !== "string" || typeof m.labels.path !== "string" || m.id == null) continue;
+				yield { id: String(m.id), path: m.labels.path, holder: m.labels.holder, exclusive: m.labels.exclusive !== "0" };
+			}
+			if (r.body.tasks.length < TASK_PAGE_SIZE) return;
+			const cursor = r.body.cursor;
+			if (typeof cursor !== "string" || !cursor || cursor === after) throw new Error("Board ready tasks cursor did not advance");
+			after = cursor;
+		}
+	}
+
 	private conflictsFor(holds: readonly Hold[], holder: string, path: string): Hold[] {
 		return holds.filter((h) => h.holder !== holder && h.exclusive && this.overlaps(h.path, path));
 	}
 
 	/**
-	 * Reserve exclusive paths. Race-safe without a Board transaction: check, create+claim,
-	 * then re-list; of overlapping exclusive holds the lowest task id keeps it, the others
-	 * release and are refused. Both racers see each other after their own create, so one wins.
+	 * Reserve exclusive paths: check, cancel exact-path lapses, claim a new task, then re-list.
+	 * If overlapping exclusive holds raced, the higher task id backs off.
 	 */
 	async reserve(project: string, holder: string, paths: readonly string[], ttlS = 3600, reason = ""): Promise<Grant> {
 		const channel = boardChannel(project);
@@ -140,11 +160,20 @@ export class BoardReservations {
 		const granted: Hold[] = [];
 		const refused: Hold[] = [];
 		for (const path of paths) {
+			const labels = { path: path.slice(0, LABEL_MAX), holder: holder.slice(0, LABEL_MAX), exclusive: "1" };
 			const early = this.conflictsFor(await this.listOpen(project), holder, path);
 			if (early.length) { refused.push(...early); continue; }
-			const labels = { path: path.slice(0, LABEL_MAX), holder: holder.slice(0, LABEL_MAX), exclusive: "1" };
-			const text = ("reserve " + path + (reason ? "\n\n" + reason : "")).slice(0, 10000);
-			const r = await this.api("POST", "/tasks", profile, { channel, text, labels, claim: true, lease });
+			// Reclaiming an old id could beat a newer hold whose post-claim check already passed.
+			for await (const t of this.readyTasks(channel, profile, `path=${labels.path}`)) {
+				if (!t.exclusive || t.path !== labels.path) continue;
+				const canceled = await this.api("POST", "/tasks/" + t.id + "/cancel", profile, { reason: "superseded after lapse" });
+				if (canceled.status === 409 && canceled.body?.error?.code === "task_finished") continue;
+				if (canceled.status !== 200) throw new Error("Board cancel lapsed reservation HTTP " + canceled.status);
+				if (t.holder === labels.holder) this.saveToken(profile, t.id, undefined);
+			}
+			const r = await this.api("POST", "/tasks", profile, {
+				channel, text: ("reserve " + path + (reason ? "\n\n" + reason : "")).slice(0, 10000), labels, claim: true, lease,
+			});
 			if (r.status !== 201 || !r.body?.claim) throw new Error("Board reserve HTTP " + r.status);
 			const id = String(r.body.task.id ?? r.body.task.message?.id);
 			const tok: Token = { epoch: r.body.claim.epoch, token: r.body.claim.token };
@@ -180,7 +209,7 @@ export class BoardReservations {
 		return renewed;
 	}
 
-	/** Release (complete) the holder's holds, all or those overlapping `paths`. */
+	/** Complete active holds and cancel lapsed tasks for this holder and path scope. */
 	async release(project: string, holder: string, paths: readonly string[] = []): Promise<number> {
 		const profile = boardProfile(holder);
 		const tokens = this.readJson<Record<string, Token>>(this.tokensPath(profile), {});
@@ -192,6 +221,17 @@ export class BoardReservations {
 			if (!tok) continue;
 			const r = await this.api("POST", "/tasks/" + h.id + "/complete", profile, { ...tok, result: "released" });
 			if (r.status === 200) { this.saveToken(profile, h.id, undefined); n++; }
+		}
+		const channel = boardChannel(project);
+		const holderLabel = holder.slice(0, LABEL_MAX);
+		for await (const t of this.readyTasks(channel, profile, `holder=${holderLabel}`)) {
+			if (t.holder !== holderLabel) continue;
+			if (paths.length && !paths.some((p) => this.overlaps(t.path, p))) continue;
+			const r = await this.api("POST", "/tasks/" + t.id + "/cancel", profile, { reason: "released after lapse" });
+			if (r.status === 409 && r.body?.error?.code === "task_finished") continue;
+			if (r.status !== 200) throw new Error("Board cancel lapsed reservation HTTP " + r.status);
+			this.saveToken(profile, t.id, undefined);
+			n++;
 		}
 		return n;
 	}
