@@ -271,7 +271,7 @@ export type Command = {
 };
 
 export const GLOBAL_FLAGS: readonly Flag[] = [
-	{ name: "--json", description: "Return one JSON envelope" },
+	{ name: "--json", description: "Return machine-readable JSON (see command help for the result shape)" },
 	{ name: "--robot", description: "JSON output without interaction" },
 	{ name: "--no-color", description: "Disable terminal styling" },
 	{ name: "--help", aliases: ["-h"], description: "Display command or topic help" },
@@ -805,7 +805,18 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--verifier-label", value: "LABEL", description: "Background verifier identity: the task's own label; recorded on the verdict. Requires --verifier-parent and --verifier-session." },
 		{ name: "--verifier-parent", value: "SEAT", description: "Background verifier identity: the parent seat, a registered agent that owns the tracker writes." },
 		{ name: "--verifier-session", value: "ID", description: "Background verifier identity: the task session id; distinguishes the task from its seat." },
-	], example: "omp-kit verify BEAD --export SHA --lesson TEXT", runnable: false },
+	], example: "omp-kit verify BEAD --export SHA --lesson TEXT", runnable: false, subcommandOptional: true, subcommands: [
+		{ name: "migration-count", description: "Read-only F04 cutover census of open, in_review and rework acceptance boxes, including checked and deferred-phase boxes. Counts the eight inventory candidates (grep -c zero-match contracts and three evidenced nonzero diagnostics), the malformed rc 1 prose row, and three identified owner-disposition boxes while unresolved. Excludes the 365 conditional literals: a positive output assertion alone does not establish nonzero reliance. No box command is executed. Prints one integer or, with --json, a bare {count, items} object. Exit 0 even when the count is nonzero; unreadable or incomplete trackers produce no count.", usage: "verify migration-count --tracker PATH [--tracker PATH ...] [--json]", flags: [
+			{ name: "--tracker", value: "PATH", repeatable: true, description: "Tracker repo to read from PATH/.beads/beads.db; repeat to include more trackers" },
+		], example: "omp-kit verify migration-count --tracker ~/Developer/omp-kit --json", runnable: false,
+			dataSchema: { type: "object", required: ["count", "items"], properties: {
+				count: { type: "integer", minimum: 0 }, items: { type: "array", items: {
+					type: "object", required: ["bead", "box", "repo", "reason"],
+					properties: { bead: { type: "string" }, box: { type: "string" }, repo: { type: "string" }, reason: { type: "string" } },
+				} },
+			} },
+		},
+	] },
 	{ name: "value", description: "Measure one project's declared user-value metric against its target from .omp/value.json", usage: "value [--project PATH] [--json]", flags: [
 		{ name: "--project", value: "PATH", description: "Repository root holding .omp/value.json; defaults to the current directory" },
 	], example: "omp-kit value --project ~/Developer/cfs --json", runnable: false, dataSchema: valueData },

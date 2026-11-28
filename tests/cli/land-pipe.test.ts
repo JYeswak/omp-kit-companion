@@ -242,6 +242,25 @@ test("LANDPIPE1 a failing acceptance box routes the replay log and never spawns 
 	expect(readFileSync(findings, "utf8")).toContain("replay log:");
 });
 
+test("F04: land acceptance rejects positive text on a failed command before independent review", async () => {
+	const { work, fakeBin } = fixture();
+	registerPushCheck(work, "#!/bin/bash\nset -eu\nexit 0\n");
+	const files = filesFor();
+	writeLandpipeAm(fakeBin, files.holds, files.foreign, files.mail, files.release);
+	const co = setupCheckout(work, "base owned\nunproven change\n");
+	const calls = { review: 0 };
+	const box = "- [ ] [a] [build] `printf 'PASS\\n'; exit 7` -> prints PASS";
+	const deps = depsFor(co, beadText("TEST-F04", box), () => ({ ok: true, text: "VERDICT: LAND", summary: "independent test reviewer (rc 0, deadline 300s)" }), calls);
+	const before = remoteHead(work);
+	const result = await runReviewAuto(work, fakeBin, files, deps, "fix(verify): failed-positive control [test]");
+	expect(result.code).toBe(1);
+	expect(calls.review).toBe(0);
+	expect(remoteHead(work)).toBe(before);
+	const data = result.data as { review: { findings: string[] } };
+	expect(data.review.findings.join("\n")).toContain("rc 7");
+	expect(data.review.findings.join("\n")).toContain("output_sha256");
+});
+
 test.each(["source-and-live", "malformed-source", "live-only", "missing-field"] as const)("LANDREPLAY1 uses only structured tracker acceptance: %s", async (kind) => {
 	const { work, fakeBin } = fixture();
 	registerPushCheck(work, "#!/bin/bash\nset -eu\nexit 0\n");

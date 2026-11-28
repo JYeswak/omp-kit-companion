@@ -5,6 +5,8 @@ export type PresentationResult = {
 	code: 0 | 1 | 2 | 3 | 4 | 10 | 11 | 77;
 	data: Record<string, unknown>;
 	jsonl?: readonly Record<string, unknown>[];
+	/** Opt-in for commands with a fixed JSON result rather than the kit envelope. */
+	rawJson?: true;
 	errors?: readonly { code: string; message: string; remediation: string }[];
 	warnings?: readonly string[];
 	commands?: readonly string[];
@@ -39,6 +41,8 @@ function stableData(value: unknown, key = ""): unknown {
 export function renderOutput(result: PresentationResult, options: PresentationOptions): { stdout: string; stderr: string; exitCode: PresentationResult["code"] } {
 	const errors = [...(result.errors ?? [])].sort((left, right) => compare(left.code, right.code) || compare(left.message, right.message) || compare(left.remediation, right.remediation));
 	if (options.json) {
+		if (result.rawJson && result.code === 0 && !errors.length)
+			return { stdout: `${JSON.stringify(result.data)}\n`, stderr: "", exitCode: result.code };
 		if (result.jsonl) {
 			const rows = result.jsonl.map((data) => JSON.stringify({
 				ok: result.code === 0,

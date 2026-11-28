@@ -26,12 +26,21 @@ export interface VerifyAttemptContext {
 	verifier: { actor: string; attribution: WorkingModelEvidence };
 }
 export type VerifyAttemptOutcome = "PASS" | "FAIL" | "UNJUDGED" | "INCOMPLETE";
+export interface VerifyReplayBoxEvidence {
+	index: number;
+	letter: string | null;
+	rc: number | null;
+	pass: boolean | null;
+	output_sha256: string;
+}
 export interface VerifyFinalEvidence {
 	result_code: string;
 	outcome: VerifyAttemptOutcome;
 	reason: string;
 	replayed: boolean;
 	export_commit: string | null;
+	boxes?: VerifyReplayBoxEvidence[];
+	acceptance_sha256?: string;
 }
 export interface VerifyAttemptRef { id: string; key: string; digest: string; state_root: string; }
 export type VerifyAttemptBegin =
@@ -52,6 +61,8 @@ export interface VerifyProjectedAttempt {
 	result_code: string | null;
 	export_commit: string | null;
 	replayed: boolean;
+	boxes?: VerifyReplayBoxEvidence[];
+	acceptance_sha256?: string;
 	complete: boolean;
 	integrity: "KNOWN" | "UNKNOWN";
 	coverage: "KNOWN" | "UNKNOWN";
@@ -150,14 +161,30 @@ function validContext(value: unknown): value is VerifyAttemptContext {
 		&& (row.bead_created_at === null || validAt(row.bead_created_at)) && validAuthor(row.author)
 		&& !!verifier && text(verifier.actor) && validModel(verifier.attribution);
 }
+function validReplayBoxes(value: unknown): value is VerifyReplayBoxEvidence[] {
+	if (!Array.isArray(value)) return false;
+	for (const valueBox of value) {
+		const box = object(valueBox);
+		if (!box || typeof box.index !== "number" || !Number.isSafeInteger(box.index) || box.index < 0
+			|| (box.letter !== null && !text(box.letter))
+			|| (box.rc !== null && (typeof box.rc !== "number" || !Number.isSafeInteger(box.rc)))
+			|| (box.pass !== null && typeof box.pass !== "boolean") || !sha256(box.output_sha256)) return false;
+	}
+	return true;
+}
 function normalizedFinal(value: unknown): VerifyFinalEvidence | null {
 	const row = object(value);
 	if (!row || !text(row.result_code, 256) || !["PASS", "FAIL", "UNJUDGED", "INCOMPLETE"].includes(String(row.outcome))
 		|| !text(row.reason, 4096) || typeof row.replayed !== "boolean"
-		|| (row.export_commit !== null && !validGitObjectId(row.export_commit))) return null;
+		|| (row.export_commit !== null && !validGitObjectId(row.export_commit))
+		|| (row.acceptance_sha256 !== undefined && !sha256(row.acceptance_sha256))
+		|| (row.boxes !== undefined && !validReplayBoxes(row.boxes))) return null;
 	const outcome: VerifyAttemptOutcome = row.replayed ? row.outcome as VerifyAttemptOutcome
 		: row.outcome === "PASS" || row.outcome === "FAIL" ? "UNJUDGED" : row.outcome as VerifyAttemptOutcome;
-	return { result_code: row.result_code, outcome, reason: row.reason, replayed: row.replayed, export_commit: row.export_commit as string | null };
+	return { result_code: row.result_code, outcome, reason: row.reason, replayed: row.replayed, export_commit: row.export_commit as string | null,
+		...(row.acceptance_sha256 === undefined ? {} : { acceptance_sha256: row.acceptance_sha256 as string }),
+		...(row.boxes === undefined ? {} : { boxes: (row.boxes as VerifyReplayBoxEvidence[]).map(({ index, letter, rc, pass, output_sha256 }) =>
+			({ index, letter, rc, pass, output_sha256 })) }) };
 }
 function validEvent(value: unknown): value is VerifyEvent {
 	const row = object(value);
@@ -530,6 +557,8 @@ export function inspectVerifyLedger(stateRoot: string | null, now = Date.now(), 
 			outcome: !complete ? "INCOMPLETE" : raw!.outcome, reason: complete ? raw!.reason : final ? "FINAL_EVIDENCE_UNRESOLVED" : "BEGIN_WITHOUT_FINALIZE",
 			result_code: complete ? raw!.result_code : null, export_commit: complete ? raw!.export_commit : null,
 			replayed: complete && raw!.replayed, complete, integrity,
+			...(complete && raw!.boxes !== undefined ? { boxes: raw!.boxes } : {}),
+			...(complete && raw!.acceptance_sha256 !== undefined ? { acceptance_sha256: raw!.acceptance_sha256 } : {}),
 			coverage: retainedCoverageComplete && scan.coverage_start !== null && begin.context!.bead_created_at !== null
 				&& Date.parse(begin.context!.bead_created_at) >= Date.parse(scan.coverage_start)
 				&& Date.parse(begin.context!.bead_created_at) <= Date.parse(begin.at) ? "KNOWN" : "UNKNOWN",

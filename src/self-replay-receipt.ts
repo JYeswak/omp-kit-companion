@@ -16,6 +16,7 @@ export interface SelfReplayReceiptBox {
 	command: string | null;
 	verdict: "PASS" | "FAIL" | "PENDING";
 	output_sha256: string | null;
+	rc?: number | null;
 }
 
 export interface SelfReplayReceipt {
@@ -60,7 +61,8 @@ function isBox(value: unknown): value is SelfReplayReceiptBox {
 	if (value === null || typeof value !== "object") return false;
 	const box = value as Record<string, unknown>;
 	return Number.isInteger(box.index) && (box.verdict === "PASS" || box.verdict === "FAIL" || box.verdict === "PENDING")
-		&& (box.phase === null || typeof box.phase === "string");
+		&& (box.phase === null || typeof box.phase === "string")
+		&& (box.rc === undefined || box.rc === null || (typeof box.rc === "number" && Number.isSafeInteger(box.rc)));
 }
 
 /** The receipt on disk, or null when absent, unreadable or not a schema-1 receipt. */

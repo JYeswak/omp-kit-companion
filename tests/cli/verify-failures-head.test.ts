@@ -91,3 +91,26 @@ test("VERIFYNODE1 VERIFYJUDGE1: real Node summaries close clean exports and keep
 		restoreFixtureIdentity();
 	}
 }, fixtureDeadlineS(15) * 1_000);
+
+test("F04: zero-failure tokens reject suffixes and contradictory summaries", () => {
+	for (const expected of ["0 fail", "fail=0", "contains fail=0", "prints 0 fail"]) {
+		expect(judge(expected, 0, "bun_fail=0\n").pass).toBe(false);
+		expect(judge(expected, 0, "bun_0 fail\n").pass).toBe(false);
+		expect(judge(expected, 0, "0 failures\nfail=0\n").pass).toBe(true);
+		expect(judge(expected, 0, "0 fail\n7 fail\nfail=0\n").pass).toBe(false);
+		expect(judge(expected, 0, "fail=0\nfail=7\n").pass).toBe(false);
+		expect(judge(expected, 1, "0 fail\nfail=0\n").pass).toBe(false);
+	}
+	expect(judge("12 pass 0 fail", 0, "12 pass\n0 fail\n7 failure\n").pass).toBe(false);
+	expect(judge("12 pass", 0, "12 pass\n7 fail\n").pass).toBe(false);
+	for (const expected of ["0 fail", "12 pass 0 fail"]) {
+		expect(judge(expected, 0, "(pass) retained evidence: 20 failures with no retained log\n 12 pass\n 0 fail\n").pass).toBe(true);
+	}
+	expect(judge("contains 3 fail", 0, "3 fail\n").pass).toBe(true);
+	expect(judge("contains 3 fail", 1, "3 fail\n").pass).toBe(false);
+	expect(judge("rc 1 and contains 1 fail", 1, "1 fail\n").pass).toBe(true);
+	expect(judge("rc 1 and prints 0 fail", 1, "0 fail\n7 fail\n").pass).toBe(false);
+	expect(judge("fail=0", 0, "fail=0.5\n").pass).toBe(false);
+	expect(judge("0 fail", 0, "1.0 fail\n").pass).toBe(false);
+	expect(judge("0 fail", 0, "0 fail.\n").pass).toBe(true);
+});

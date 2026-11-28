@@ -30,7 +30,7 @@
  * for bead_lint's create and update admission (REPLAYABLE1 ompkit-fp72.135.3.71).
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { run, type RunResult } from "./kitlib/run.ts";
@@ -40,10 +40,11 @@ import { checkPublishedCommits, preflightBead } from "./preflight.ts";
 import { installReadonlyBr, resolveRealBr } from "./kitlib/readonly-br.ts";
 import { observeAuthorClaim, observeWorkingModel } from "./model-ledger.ts";
 import { beginVerifyAttempt, finalizeVerifyAttempt, resolveVerifyStateRoot } from "./verify-ledger.ts";
-import { SELF_REPLAY_RECEIPT_SCHEMA, acceptanceDigest, sha256Hex, writeReceipt } from "./self-replay-receipt.ts";
+import { SELF_REPLAY_RECEIPT_SCHEMA, acceptanceDigest, writeReceipt } from "./self-replay-receipt.ts";
 import type { VerifyAttemptFinish, VerifyAttemptOutcome, VerifyAttemptRef, VerifyFinalEvidence } from "./verify-ledger.ts";
 import { resolveOmpIdentity } from "./paths.ts";
 import { executedShellCommands } from "./fleet-guard/git.ts";
+import { shellTokens } from "./fleet-guard/scratch.ts";
 
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
 const CMD = /`([^`]+)`/;
@@ -391,7 +392,26 @@ export function expectedOf(body: string): string | null {
 /** Judge output against the box's named expectation (unreplayableReason guarantees one). */
 export function judge(expected: string, rc: number | null, out: string): { pass: boolean; detail: string } {
 	const e = expected.trim();
+	if (rc === null || !Number.isInteger(rc) || rc < 0) return { pass: false, detail: `process did not complete with an exit status: ${rc}` };
 	let m: RegExpExecArray | null;
+	// Count assertions are tokens, not suffixes of other metrics (bun_fail=0).
+	const counts = (kind: "pass" | "fail", count: string) =>
+		new RegExp(`(?<![\\w.])(?:${count}\\s+${kind === "fail" ? "fail(?:ures?)?" : "pass"}|${kind === "fail" ? "fail(?:ures?)?" : "pass"}(?:\\s+|\\s*=\\s*)${count})(?![\\w]|\\.\\d)`, "i").test(out);
+	// Test titles may mention failed-case counts. Only summary lines or named metric assignments conflict.
+	const nonzeroFailures = out.split(/\r?\n/).some(line => {
+		const summary = /^(?:[#ℹ]\s*)?(?:(?:\d+\s+pass|pass\s+\d+)\s+)?(?:(\d+)\s+fail(?:ures?)?|fail(?:ures?)?(?:\s+|\s*=\s*)(\d+))$/i.exec(line.trim());
+		if (summary !== null && Number(summary[1] ?? summary[2]) !== 0) return true;
+		for (const assignment of line.matchAll(/(?<![\w.])fail(?:ures?)?\s*=\s*(\d+)(?![\w]|\.\d)/gi)) {
+			if (Number(assignment[1]) !== 0) return true;
+		}
+		return false;
+	});
+	// Expected failures name their status as well as their output.
+	if ((m = /^(?:rc|exit)\s+(\d+)\s+and\s+((?:prints|contains)\s+.+)$/i.exec(e))) {
+		if (rc !== Number(m[1])) return { pass: false, detail: `rc ${rc}, expected ${m[1]}` };
+		const output = judge(m[2]!, 0, out);
+		return { pass: output.pass, detail: `rc ${rc}; ${output.detail}` };
+	}
 	// VERIFYEXPECTHEAD1 (ompkit-1ra0d.164): a structured head followed by `:` and prose
 	// (`0 fail: what it proves`) judges the head only; the prose is the box's
 	// description, never literal output. `prints`/`contains` keeps its literal
@@ -405,35 +425,62 @@ export function judge(expected: string, rc: number | null, out: string): { pass:
 	const exp = hm !== null ? e.slice(0, hm[0].length - 1).trim() : e;
 	if ((m = /^rc\s+(\d+)$/i.exec(exp)) || (m = /^exit\s+(\d+)$/i.exec(exp))) return { pass: rc === Number(m[1]), detail: `rc ${rc}, expected ${m[1]}` };
 	if ((m = /^(\d+)\s+pass(?:\s+(\d+)\s+fail(?:ures?)?)?$/i.exec(exp))) {
-		const pass = new RegExp(`\\b(?:${m[1]}\\s+pass|pass\\s+${m[1]})\\b`).test(out)
-			&& (m[2] === undefined || (new RegExp(`\\b(?:${m[2]}\\s+fail(?:ures?)?|fail(?:ures?)?\\s+${m[2]})\\b`).test(out)
-				&& (Number(m[2]) !== 0 || rc === 0)));
+		const pass = counts("pass", m[1]!)
+			&& (m[2] === undefined ? rc === 0 : (counts("fail", m[2])
+				&& (Number(m[2]) === 0 ? rc === 0 : rc > 0)))
+			&& (m[2] !== undefined && Number(m[2]) !== 0 || !nonzeroFailures);
 		return { pass, detail: `summary ${m[1]} pass${m[2] !== undefined ? ` ${m[2]} fail` : ""}: ${pass ? "found" : "not found"}` };
 	}
-	if ((m = /^(\d+)\s+fail(?:ures?)?$/i.exec(exp))) {
+	if ((m = /^(\d+)\s+fail(?:ures?)?$/i.exec(exp)) || (m = /^fail(?:ures?)?\s*=\s*(\d+)$/i.exec(exp))) {
 		const n = Number(m[1]);
-		const found = new RegExp(`\\b(?:${m[1]}\\s+fail(?:ures?)?|fail(?:ures?)?\\s+${m[1]})\\b`).test(out);
-		const pass = found && (n !== 0 || rc === 0);
+		const pass = counts("fail", m[1]!) && (n === 0 ? rc === 0 && !nonzeroFailures : rc > 0);
 		return { pass, detail: `summary ${m[1]} fail: ${pass ? "found" : "not found"}` };
 	}
-	// VERIFYNUMERIC1 (ompkit-1ra0d.242): a closed set of numeric shapes judges the output's first
-	// integer instead of searching for the prose literally ('prints a count' never appears in '346').
-	// Any other wording keeps the literal behavior below.
+	// Output predicates are positive contracts; a matching fragment cannot excuse failed execution.
+	if (rc !== 0) return { pass: false, detail: `rc ${rc}, positive output expectation requires rc 0` };
+	// Explicit field selection projects one named assignment before numeric comparison.
+	if ((m = /^field\s+([A-Za-z_][\w.-]*)\s+((?:<=|>=|<|>|=)\s*\d+)$/i.exec(exp))) {
+		const name = m[1]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		const fields = [...out.matchAll(new RegExp(`(?<![\\w.-])${name}\\s*[:=]`, "g"))];
+		if (fields.length !== 1) return { pass: false, detail: `field ${m[1]} must select exactly one unsigned integer` };
+		const field = fields[0]!;
+		const integer = /^\s*(\d+)(?![\w.+-])/.exec(out.slice(field.index! + field[0].length));
+		if (integer === null) return { pass: false, detail: `field ${m[1]} is not an unsigned integer` };
+		return judge(m[2]!, rc, integer[1]!);
+	}
+	// Numeric payloads must have exactly one unsigned integer. Project mixed metrics first.
 	const numeric = /^(?:prints\s+(?:a\s+)?(?:count|number)(?:\s+(above|below|over|under)\s+(\d+))?|(<=|>=|<|>|=)\s*(\d+))$/i.exec(exp);
 	if (numeric !== null) {
-		const first = /(?:^|[^0-9.])(\d+)(?![0-9.])/.exec(out);
-		if (first === null) return { pass: false, detail: "output has no integer" };
-		const value = Number(first[1]);
+		const integer = /(?:^|[^0-9A-Za-z_.+-])(\d+)(?![0-9A-Za-z_.])/.exec(out);
+		if (integer === null || out.match(/\d+/g)?.length !== 1) return { pass: false, detail: "output must contain exactly one unambiguous unsigned integer" };
+		const value = Number(integer[1]);
+		if (!Number.isSafeInteger(value)) return { pass: false, detail: "output integer exceeds safe precision" };
 		const word = numeric[1]?.toLowerCase();
 		const op = word === "above" || word === "over" ? ">" : word === "below" || word === "under" ? "<" : numeric[3];
 		const bound = Number(numeric[2] ?? numeric[4]);
+		if (op !== undefined && !Number.isSafeInteger(bound)) return { pass: false, detail: "numeric bound exceeds safe precision" };
 		const pass = op === undefined ? true
 			: op === "<=" ? value <= bound : op === ">=" ? value >= bound : op === "<" ? value < bound : op === ">" ? value > bound : value === bound;
 		return { pass, detail: op === undefined ? `output prints integer ${value}` : `integer ${value} ${pass ? "meets" : "fails"} ${op} ${bound}` };
 	}
-	if ((m = /^(?:prints|contains)\s+(.+)$/i.exec(e))) { const needle = m[1]!.replace(/^["'`]|["'`]$/g, ""); return { pass: out.includes(needle), detail: `output ${out.includes(needle) ? "contains" : "lacks"} ${JSON.stringify(needle)}` }; }
-	// Any other wording: the literal text must appear in the output; rc is not consulted (the box said what it expects).
+	if ((m = /^(?:prints|contains)\s+(.+)$/i.exec(e))) {
+		const needle = m[1]!.replace(/^["'`]|["'`]$/g, "");
+		// A count needle keeps count semantics, including whole-token and conflict checks.
+		const failureCount = /^(?:(\d+)\s+fail(?:ures?)?|fail(?:ures?)?\s*=\s*(\d+))$/i.exec(needle);
+		if (failureCount !== null) {
+			const count = failureCount[1] ?? failureCount[2]!;
+			const pass = counts("fail", count) && (Number(count) !== 0 || !nonzeroFailures);
+			return { pass, detail: `summary ${count} fail: ${pass ? "found" : "not found"}` };
+		}
+		return { pass: out.includes(needle), detail: `output ${out.includes(needle) ? "contains" : "lacks"} ${JSON.stringify(needle)}` };
+	}
 	return { pass: out.includes(e), detail: `output ${out.includes(e) ? "contains" : "lacks"} ${JSON.stringify(e)}` };
+}
+/** A verdict cannot outlive incomplete execution or incomplete captured evidence. */
+export function judgeReplay(expected: string, result: Pick<RunResult, "rc" | "timed_out" | "killed" | "truncated" | "total_truncated">, out: string): { pass: boolean; detail: string } {
+	if (result.truncated || result.total_truncated) return { pass: false, detail: `OUTPUT_LIMIT: capture exceeded ${REPLAY_STREAM_BYTES} bytes per stream; full output unavailable` };
+	if (result.rc === null || result.rc < 0 || result.timed_out || result.killed) return { pass: false, detail: `EXECUTION_INCOMPLETE: rc ${result.rc}, timed_out ${result.timed_out}, killed ${result.killed}` };
+	return judge(expected, result.rc, out);
 }
 /** Bounded child-output excerpt for a failed replay, so a future failure carries its own evidence. Passes keep the detail byte-identical. */
 const CHILD_HEAD = 1000;
@@ -901,7 +948,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 				path = writeReceipt(env, {
 					schema: SELF_REPLAY_RECEIPT_SCHEMA, bead: input.bead, export: exportCommit ?? input.exportSha, acceptance_sha256: acceptanceDigest(boxes),
 					actor: input.actor, time: new Date().toISOString(),
-					boxes: result.replays.map(r => ({ index: r.index, phase: boxes.find(b => b.index === r.index)?.phase ?? null, command: r.command, verdict: r.pass === true ? "PASS" as const : r.pass === false ? "FAIL" as const : "PENDING" as const, output_sha256: r.outputSha256 ?? null })),
+					boxes: result.replays.map(r => ({ index: r.index, phase: boxes.find(b => b.index === r.index)?.phase ?? null, command: r.command, rc: r.rc, verdict: r.pass === true ? "PASS" as const : r.pass === false ? "FAIL" as const : "PENDING" as const, output_sha256: r.outputSha256 ?? null })),
 				});
 			} catch (error) {
 				failure = ` (${error instanceof Error ? error.message : String(error)})`;
@@ -925,6 +972,10 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			reason: classified.reason,
 			replayed: replayAttempted || classified.replayed,
 			export_commit: exportCommit,
+			acceptance_sha256: acceptanceDigest(boxes),
+			boxes: result.replays.flatMap(r => r.outputSha256 === undefined || r.command === null || r.expected === null ? [] : [{
+				index: r.index, letter: r.letter, rc: r.rc, pass: r.pass, output_sha256: r.outputSha256,
+			}]),
 		};
 		let finalized: VerifyAttemptFinish;
 		try {
@@ -950,6 +1001,10 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		const evidence: VerifyFinalEvidence = {
 			result_code: "EXCEPTION", outcome: "INCOMPLETE", reason,
 			replayed: replayAttempted, export_commit: exportCommit,
+			acceptance_sha256: acceptanceDigest(boxes),
+			boxes: replays.flatMap(r => r.outputSha256 === undefined || r.command === null || r.expected === null ? [] : [{
+				index: r.index, letter: r.letter, rc: r.rc, pass: r.pass, output_sha256: r.outputSha256,
+			}]),
 		};
 		try {
 			const finalized = await finalizeVerifyAttempt(attempt, evidence);
@@ -1095,11 +1150,10 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			truncated: replay.truncated,
 			totalTruncated: replay.total_truncated,
 		};
-		const v = replay.truncated || replay.total_truncated
-			? { pass: false, detail: `OUTPUT_LIMIT: capture exceeded ${REPLAY_STREAM_BYTES} bytes per stream; full output unavailable` }
-			: judge(expected, replay.rc, out);
+		const v = judgeReplay(expected, replay, out);
 		let output: BoxReplay["output"];
 		let evidence = "";
+		const outputSha256 = createHash("sha256").update(replay.stdout).update(replay.stderr).digest("hex");
 		if (!v.pass) {
 			// Evidence is outside the disposable export and survives CLI exit, owned by this bead.
 			const root = join(input.repo, "var", "verify-evidence");
@@ -1124,15 +1178,15 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			else process.stderr.write(`; completed_elapsed=${elapsedMs}ms final_verdict=ENVIRONMENT\n`);
 			environmentFailures.push(`${tag(box)} ${environment}`);
 			const detail = `environment prerequisite unmet: ${environment}${evidence}${childExcerpt(replay.rc, replay.timed_out, out)}`;
-			replays.push({ index: box.index, letter: box.letter, command: named, expected, rc: replay.rc, pass: null, detail, output, execution });
-			log.push(`${tag(box)} ENVIRONMENT ${named}: ${detail}; needs-director`);
+			replays.push({ index: box.index, letter: box.letter, command: named, expected, rc: replay.rc, pass: null, detail, output, execution, outputSha256 });
+			log.push(`${tag(box)} ENVIRONMENT ${named}: ${detail}; rc ${replay.rc}; output_sha256 ${outputSha256}; needs-director`);
 			continue;
 		}
 		if (reused) process.stderr.write(`verify progress ${tag(box)} command=${JSON.stringify(named)} elapsed=${elapsedMs}ms verdict=${v.pass ? "PASS" : "FAIL"}\n`);
 		else process.stderr.write(`; completed_elapsed=${elapsedMs}ms final_verdict=${v.pass ? "PASS" : "FAIL"}\n`);
 		const excerpt = v.pass ? "" : childExcerpt(replay.rc, replay.timed_out, out);
-		replays.push({ index: box.index, letter: box.letter, command: named, expected, rc: replay.rc, pass: v.pass, detail: v.detail + evidence + excerpt, execution, outputSha256: sha256Hex(Buffer.concat([replay.stdout, replay.stderr])), ...(output === undefined ? {} : { output }) });
-		log.push(`${tag(box)} ${v.pass ? "PASS" : "FAIL"} ${named} -> ${v.detail}${evidence}${excerpt} (${elapsedMs} ms)${replay.timed_out ? " TIMEOUT" : ""}`);
+		replays.push({ index: box.index, letter: box.letter, command: named, expected, rc: replay.rc, pass: v.pass, detail: v.detail + evidence + excerpt, execution, outputSha256, ...(output === undefined ? {} : { output }) });
+		log.push(`${tag(box)} ${v.pass ? "PASS" : "FAIL"} ${named} -> ${v.detail}; rc ${replay.rc}; output_sha256 ${outputSha256}${evidence}${excerpt} (${elapsedMs} ms)${replay.timed_out ? " TIMEOUT" : ""}`);
 	}
 	cleanupScratch();
 	const failed = replays.filter(r => r.pass === false);
@@ -1572,10 +1626,11 @@ async function readbackInTracker(input: LiveReadbackInput, bound: LiveTracker): 
 			return { ...refuse("ENVIRONMENT", `${tag(box)} ${detail}`), replays };
 		}
 		const out = text(r.stdout) + text(r.stderr);
-		const v = judge(expected, r.rc, out);
+		const v = judgeReplay(expected, r, out);
 		const excerpt = v.pass ? "" : childExcerpt(r.rc, r.timed_out, out);
-		replays.push({ index: box.index, letter: box.letter, command, expected, rc: r.rc, pass: v.pass, detail: v.detail + excerpt });
-		log.push(`${tag(box)} ${v.pass ? "PASS" : "FAIL"} ${command} -> ${v.detail}${excerpt} (${Date.now() - started} ms)${r.timed_out ? " TIMEOUT" : ""}`);
+		const outputSha256 = createHash("sha256").update(r.stdout).update(r.stderr).digest("hex");
+		replays.push({ index: box.index, letter: box.letter, command, expected, rc: r.rc, pass: v.pass, detail: v.detail + excerpt, outputSha256 });
+		log.push(`${tag(box)} ${v.pass ? "PASS" : "FAIL"} ${command} -> ${v.detail}; rc ${r.rc}; output_sha256 ${outputSha256}${excerpt} (${Date.now() - started} ms)${r.timed_out ? " TIMEOUT" : ""}`);
 	}
 	const failed = replays.filter(r => r.pass === false);
 	const family = input.family ?? "unknown (set --family)";
@@ -1620,3 +1675,111 @@ export async function liveReadbackAll(input: Omit<LiveReadbackInput, "bead">): P
 }
 
 export function verifyProject(flag: unknown): string { return resolve(typeof flag === "string" && flag.trim() ? flag : process.cwd()); }
+
+const MIGRATION_LIMIT = 5_000;
+
+// F04 (ompkit-tz1p6[b]): historical diagnostics and explicit owner dispositions
+// are obligations of these specific boxes, not general rules about a command's rc.
+// Match the inventory's original command and outcome so replacing an obligation
+// with a proper rc-0 projection or a different check clears it.
+const MIGRATION_ROWS: Readonly<Partial<Record<string, { letter: string; command: RegExp; output: RegExp; reason: string }>>> = {
+	"ompkit-kup44.4.3": { letter: "d", command: /(?:^| && )env -u AGENT_NAME br comments add ompkit-kup44\.4\.3 -m probe$/, output: /^BR_SHIM_IDENTITY_REQUIRED$/, reason: "identity refusal expects rc 4" },
+	"ompkit-m3cvn": { letter: "c", command: /^omp-kit lnad --help$/, output: /^omp-kit land(?:`|\s|$)/, reason: "command typo refusal expects rc 2" },
+	"cfs-rc-growth-cockpit-g3pst.30": { letter: "b", command: /^bash scripts\/e2e\/marketing-loop-rehearsal\.sh .+ --plant live-call$/, output: /^REFUSED: network call in rehearsal$/, reason: "planted network-call refusal expects rc 1" },
+	"cfs-twenty-app-portfolio-hgub5.14.31": { letter: "a", command: /^node apps\/cfs-square-webhook-worker\/test\/native-prepaid-replay\.mjs --verify$/, output: /^rc 1 when run without the declared REPLAY environment$/, reason: "malformed rc 1 prose needs an explicit status and diagnostic" },
+	"ompkit-1ra0d.254": { letter: "a", command: /^omp-kit planning score --repo .+ --json$/, output: /^mission":"comprehensive\b/, reason: "owner disposition: scope the comprehensive verdict independently of global rc" },
+	"ompkit-au2e6.7.6": { letter: "b", command: /^python3 tests\/observe\/heldout_gate\.py .+ --mutant count-every-retry(?:\s|$)/, output: /^heldout: REJECT commit-refusals regression\b/, reason: "owner disposition: establish the heldout mutant's intended rc" },
+	"ompkit-fp72.135.3.16": { letter: "b", command: /^omp-kit preflight close\b/, output: /^five close findings\b/, reason: "owner disposition: establish the preflight fixture's intended rc" },
+};
+
+function grepAbsence(command: string): boolean {
+	// A single-input grep -c must be the last stage of a simple pipeline.
+	// A list, conditional, negation, or later stage may give a different status.
+	const words = shellTokens(command);
+	let start = 0;
+	for (let i = 0; i < words.length; i++) {
+		const word = words[i]!;
+		if (word.quoted) continue;
+		if (word.text === "|") {
+			if (i === start) return false; // includes || and empty stages
+			start = i + 1;
+		} else if (/^[;&()!<>]$|^#/.test(word.text)) return false;
+	}
+	const [name, mode, pattern, ...files] = words.slice(start);
+	return name?.text === "grep" && mode?.text === "-c" && !!pattern?.text
+		&& !pattern.text.startsWith("-") && files.length <= 1 && files.every(file => !file.text.startsWith("-"));
+}
+
+function migrationReason(bead: string, box: Box): string | null {
+	const command = commandOf(box.body);
+	const expected = expectedOf(box.body);
+	if (command === null || expected === null) return null;
+	// Peel the judge's explicit rc/exit head before looking at the output clause.
+	// Status-like text inside a literal is not an explicit exit contract.
+	const explicit = /^(?:rc|exit)\s+\d+(?:\s+and\s+(?=(?:prints|contains)\s+\S)|(?=\s*:|$))/i.exec(expected)?.[0] ?? "";
+	if (explicit) return null;
+	const output = expected.slice(explicit.length);
+	const literal = /^(?:prints|contains)\s+(.+)$/i.exec(output)?.[1]?.replace(/^["'`]|["'`]$/g, "");
+	const row = Object.hasOwn(MIGRATION_ROWS, bead) ? MIGRATION_ROWS[bead] : undefined;
+	if (row?.letter === box.letter && row.command.test(command) && row.output.test(literal ?? output)) return row.reason;
+	// The inventory also contains two numeric spellings of this same grep absence contract.
+	if ((literal === "0" || /^(?:=\s*)?0$/.test(output)) && grepAbsence(command))
+		return "grep -c prints 0 and exits 1 when no lines match";
+	return null;
+}
+
+type MigrationItem = { bead: string; box: string; repo: string; reason: string };
+type MigrationIssue = { id: string; status: string; acceptance_criteria?: string | null };
+
+function migrationIssue(value: unknown): value is MigrationIssue {
+	return !!value && typeof value === "object"
+		&& "id" in value && typeof value.id === "string" && !!value.id
+		&& "status" in value && typeof value.status === "string"
+		&& (!("acceptance_criteria" in value) || value.acceptance_criteria === null || typeof value.acceptance_criteria === "string");
+}
+
+function migrationIssues(value: unknown): MigrationIssue[] | null {
+	if (Array.isArray(value)) return value.length < MIGRATION_LIMIT && value.every(migrationIssue) ? value : null;
+	if (!value || typeof value !== "object" || !("issues" in value) || !Array.isArray(value.issues)
+		|| !("has_more" in value) || value.has_more !== false || !("offset" in value) || value.offset !== 0
+		|| !("total" in value) || value.total !== value.issues.length || !value.issues.every(migrationIssue)) return null;
+	return value.issues;
+}
+
+/** Static F04 inventory: no acceptance command or tracker write is ever issued here. */
+export async function verifyMigrationCount(trackers: readonly string[]): Promise<
+	{ ok: true; items: MigrationItem[] } | { ok: false; database: string; reason: string }
+> {
+	const decoder = new TextDecoder("utf-8", { fatal: true });
+	const items: MigrationItem[] = [];
+	for (const repo of new Set(trackers.map(tracker => resolve(tracker)))) {
+		const database = join(repo, ".beads", "beads.db");
+		try {
+			// br can initialize a missing database even for a list request.
+			if (!statSync(database, { throwIfNoEntry: false })?.isFile())
+				return { ok: false, database, reason: "tracker database is missing or is not a file" };
+			const listed = await run(["br", "--db", join(repo, ".beads", "beads.db"), "--no-auto-import", "--no-auto-flush", "list", "--json", "--limit", String(MIGRATION_LIMIT)],
+				{ cwd: repo, deadline_s: 15, max_output_bytes: 32 * 1024 * 1024 });
+			if (listed.rc !== 0 || listed.timed_out || listed.killed)
+				return { ok: false, database, reason: `br list did not complete successfully (rc ${listed.rc})` };
+			if (listed.truncated || listed.total_truncated)
+				return { ok: false, database, reason: "br list output exceeded the capture limit" };
+			const rows = migrationIssues(JSON.parse(decoder.decode(listed.stdout)));
+			if (rows === null) return { ok: false, database, reason: "br list returned invalid or incomplete tracker data" };
+			for (const row of rows) {
+				if ((row.status !== "open" && row.status !== "in_review" && row.status !== "rework") || !row.acceptance_criteria) continue;
+				const boxes = parseBoxes(row.acceptance_criteria);
+				for (const box of boxes) {
+					const reason = migrationReason(row.id, box);
+					if (reason === null) continue;
+					const label = box.letter === null ? `item ${box.item}` : `[${box.letter}]`;
+					items.push({ bead: row.id, box: box.letter !== null && boxes.some(other => other !== box && other.letter === box.letter)
+						? `${label} (item ${box.item})` : label, repo, reason });
+				}
+			}
+		} catch (error) {
+			return { ok: false, database, reason: error instanceof SyntaxError ? "br list did not return valid JSON" : String(error) };
+		}
+	}
+	return { ok: true, items };
+}

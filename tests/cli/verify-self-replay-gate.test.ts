@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseBoxes, verifyBead } from "../../src/verify.ts";
-import { acceptanceDigest, receiptPath } from "../../src/self-replay-receipt.ts";
+import { acceptanceDigest, readReceipt, receiptPath, writeReceipt, type SelfReplayReceipt } from "../../src/self-replay-receipt.ts";
 import { fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity } from "./verify-fixture.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -66,10 +66,47 @@ test("SELFREPLAYGATE1: a passing self-replay writes a receipt bound to bead, exp
 	expect(receipt.acceptance_sha256).toBe(acceptanceDigest(parseBoxes(PASSING)));
 	expect(Date.parse(receipt.time)).not.toBeNaN();
 	expect(receipt.boxes).toHaveLength(1);
-	expect(receipt.boxes[0]).toMatchObject({ index: res.replays[0]!.index, phase: "landed", command: "sh scripts/t.sh", verdict: "PASS" });
+	expect(receipt.boxes[0]).toMatchObject({ index: res.replays[0]!.index, phase: "landed", command: "sh scripts/t.sh", verdict: "PASS", rc: 0 });
 	expect(receipt.boxes[0].output_sha256).toMatch(/^[0-9a-f]{64}$/);
 	const result = await review(dir, state, () => br.state());
 	expect(result?.block).not.toBe(true);
+});
+
+test("F04 native receipt reader preserves successful, failed and interrupted return codes and historical absence", () => {
+	const env = stateHome();
+	const receipt: SelfReplayReceipt = {
+		schema: 1, bead: "kit-rc", export: "a".repeat(40), acceptance_sha256: "b".repeat(64),
+		actor: "Author", time: "2026-11-27T00:00:00.000Z", boxes: [
+			{ index: 0, phase: "landed", command: "true", verdict: "PASS", output_sha256: "c".repeat(64), rc: 0 },
+			{ index: 1, phase: "landed", command: "exit 7", verdict: "FAIL", output_sha256: "d".repeat(64), rc: 7 },
+			{ index: 2, phase: "landed", command: "interrupted-command", verdict: "PENDING", output_sha256: "e".repeat(64), rc: null },
+		],
+	};
+	expect(writeReceipt(env, receipt)).toBe(receiptPath(env, receipt.bead));
+	expect(readReceipt(env, receipt.bead)).toEqual(receipt);
+	const historical = { ...receipt, boxes: receipt.boxes.map(({ rc: _, ...box }) => box) };
+	expect(writeReceipt(env, historical)).toBe(receiptPath(env, receipt.bead));
+	const restored = readReceipt(env, receipt.bead);
+	expect(restored).toEqual(historical);
+	expect(restored?.boxes.every(box => !Object.hasOwn(box, "rc"))).toBe(true);
+});
+
+test("F04 native receipt reader rejects invalid return codes instead of silently losing replay evidence", () => {
+	const env = stateHome();
+	const receipt: SelfReplayReceipt = {
+		schema: 1, bead: "kit-invalid-rc", export: "a".repeat(40), acceptance_sha256: "b".repeat(64),
+		actor: "Author", time: "2026-11-27T00:00:00.000Z",
+		boxes: [{ index: 0, phase: "landed", command: "true", verdict: "PASS", output_sha256: "c".repeat(64), rc: 0 }],
+	};
+	const path = writeReceipt(env, receipt)!;
+	for (const rc of ["0", false, {}, [], 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+		writeFileSync(path, JSON.stringify({ ...receipt, boxes: [{ ...receipt.boxes[0]!, rc }] }));
+		expect(readReceipt(env, receipt.bead)).toBeNull();
+	}
+	writeFileSync(path, JSON.stringify(receipt).replace('"rc":0', '"rc":1e999'));
+	expect(readReceipt(env, receipt.bead)).toBeNull();
+	expect(writeReceipt(env, receipt)).toBe(path);
+	expect(readReceipt(env, receipt.bead)).toEqual(receipt);
 });
 
 test("SELFREPLAYGATE1 planted: no receipt refuses and names the exact self-replay command", async () => {
@@ -86,6 +123,7 @@ test("SELFREPLAYGATE1 planted: a FAIL box refuses even though the receipt exists
 	expect(res.replays.map(r => r.pass)).toEqual([true, false]);
 	const receipt = JSON.parse(readFileSync(receiptPath(state, "kit-1")!, "utf8"));
 	expect(receipt.boxes.map((b: { verdict: string }) => b.verdict)).toEqual(["PASS", "FAIL"]);
+	expect(receipt.boxes.map((box: { rc: number | null }) => box.rc)).toEqual(res.replays.map(replay => replay.rc));
 	const result = await review(dir, state, () => br.state());
 	expect(result?.block).toBe(true);
 	expect(result?.reason).toContain("SELFREPLAYGATE1");

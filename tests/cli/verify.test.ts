@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { expectedOf, LIVE_READBACK_LABEL, liveReadback, parseBoxes, verifyBead } from "../../src/verify.ts";
+import { expectedOf, judge, judgeReplay, LIVE_READBACK_LABEL, liveReadback, parseBoxes, verifyBead } from "../../src/verify.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
+import { inspectVerifyLedger, resolveVerifyStateRoot } from "../../src/verify-ledger.ts";
 import { createParentTracker, runUnpinnedInitControl } from "./tracker-init-parent.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { brun, createBead, row, sharedTracker, stateHash, tracker, trackerEnv } from "./verify-fixture.ts";
@@ -146,6 +148,9 @@ function fakeBr(bead: Record<string, unknown>, opts?: { failOn?: string | string
 	const home = join(base, `fake-br-${++fakeBrCount}`);
 	const bin = join(home, "bin");
 	mkdirSync(bin, { recursive: true });
+	// The fake br is a shell wrapper, so verify probes Agent Mail. This tracker has
+	// no mail project; own that outcome instead of consulting the caller's am.
+	writeFileSync(join(bin, "am"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
 	const log = join(home, "br-acts.log");
 	const statePath = join(home, "tracker.json");
 	const views = join(home, "views");
@@ -326,6 +331,12 @@ test("verify closes a bead whose boxes name commands with expected outcomes: rep
 	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, family: "same (claude)" });
 	expect(res.code).toBe("CLOSED");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", true]]);
+	const outputSha256 = createHash("sha256").update(" 16 pass\n 0 fail\n").digest("hex");
+	expect(res.replays.map(r => [r.rc, r.outputSha256])).toEqual([[0, outputSha256], [0, outputSha256]]);
+	expect(res.log).toContain(`rc 0; output_sha256 ${outputSha256}`);
+	expect(res.verificationEvidence?.status).toBe("FINALIZED");
+	const attempt = inspectVerifyLedger(resolveVerifyStateRoot(process.env)).attempts.find(a => a.id === res.verificationEvidence?.attemptId);
+	expect(attempt?.boxes?.map(b => [b.rc, b.output_sha256, b.pass])).toEqual([[0, outputSha256, true], [0, outputSha256, true]]);
 	const acts = br.acts();
 	// CLOSEPASS1: the unticked [v] box moves into a LIVEREADBACK child so br's close policy admits the close.
 	expect(acts[0]).toStartWith("create LIVEREADBACK: ");
@@ -342,6 +353,46 @@ test("verify closes a bead whose boxes name commands with expected outcomes: rep
 	expect(acts[4]).toContain("Lesson: fixture review");
 	expect(acts).toHaveLength(5);
 	expect(res.child).toBe("kit-1.1");
+});
+
+test("F04: implicit positives require successful completion; explicit negative contracts keep both predicates", () => {
+	for (const expected of ["prints PASS", "contains PASS", "PASS", "12 pass", "prints a count"]) {
+		const output = expected === "12 pass" ? "12 pass\n7 fail\n" : expected === "prints a count" ? "12\n" : "PASS\n";
+		for (const rc of [1, 7, null, -9]) expect(judge(expected, rc, output).pass).toBe(false);
+	}
+	expect(judge("rc 7", 7, "PASS\n").pass).toBe(true);
+	expect(judge("exit 7: expected refusal", 7, "PASS\n").pass).toBe(true);
+	expect(judge("12 pass", 0, "12 pass\n0 fail\n").pass).toBe(true);
+	expect(judge("12 pass 7 fail", 1, "12 pass\n7 fail\n").pass).toBe(true);
+	expect(judge("12 pass 7 fail", 0, "12 pass\n7 fail\n").pass).toBe(false);
+	expect(judge("rc 7 and prints PASS", 7, "PASS\n").pass).toBe(true);
+	expect(judge("rc 7 and contains PASS", 7, "PASS\n").pass).toBe(true);
+	expect(judge("rc 7 and prints PASS", 1, "PASS\n").pass).toBe(false);
+	expect(judge("rc 7 and prints PASS", 7, "ERROR\n").pass).toBe(false);
+});
+
+test("F04 WITNESS pass-only on failed exit", () => {
+	expect(judge("12 pass", 1, "12 pass\n").pass).toBe(false);
+	expect(judge("12 pass", 0, "12 pass\n").pass).toBe(true);
+});
+
+test("F04: real shell grep absence is an explicit status-and-output contract", async () => {
+	const { dir, sha } = await repo("grep-absence", { "absence.txt": "present\n" });
+	const br = fakeBr(inReview("- [ ] [a] [build] `grep -c missing scripts/absence.txt` -> rc 1 and prints 0"));
+	const result = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	expect(result.code).toBe("CLOSED");
+	expect(result.replays[0]?.rc).toBe(1);
+	expect(result.replays[0]?.pass).toBe(true);
+	expect(result.log).toContain("rc 1; output_sha256");
+});
+
+test("F04: replay completion guards apply to explicit and implicit contracts", () => {
+	const complete = { rc: 0, timed_out: false, killed: false, truncated: false, total_truncated: false };
+	expect(judgeReplay("prints PASS", complete, "PASS").pass).toBe(true);
+	for (const flag of ["timed_out", "killed", "truncated", "total_truncated"] as const) {
+		expect(judgeReplay("prints PASS", { ...complete, [flag]: true }, "PASS").pass).toBe(false);
+		expect(judgeReplay("rc 7", { ...complete, rc: 7, [flag]: true }, "PASS").pass).toBe(false);
+	}
 });
 test("VERIFYDEDUP1: runs each distinct replay command once and judges every box with visible progress", async () => {
 	const sharedCount = join(base, "shared-runs");
@@ -373,7 +424,7 @@ test("VERIFYDEDUP1: runs each distinct replay command once and judges every box 
 			}
 		},
 	});
-	expect(released).toBe(true);
+	expect(released, JSON.stringify({ rc: r.rc, timedOut: r.timed_out, stdout: new TextDecoder().decode(r.stdout), stderr: new TextDecoder().decode(r.stderr) })).toBe(true);
 	expect(r.rc).toBe(0);
 	expect(readFileSync(sharedCount, "utf8")).toBe("x");
 	expect(readFileSync(distinctCount, "utf8")).toBe("x");
@@ -694,7 +745,7 @@ test("REPLAYBR1 AC2: ordinary, env-stripped and inherited writes refused with th
 	const t = await sharedTracker(base, "replay-t");
 	const envT = trackerEnv(t);
 	const id = await createBead(t, "barrier negative probe");
-	const ac = `- [ ] [a] [build] ordinary explicit write refused: \`br --db "${t.db}" update ${id} --add-label probe-label\` -> READONLY_TRACKER\n- [ ] [b] [build] env-stripped write refused: \`env -u BEADS_DB br update ${id} --add-label probe-label\` -> READONLY_TRACKER\n- [ ] [c] [build] implicit inherited write refused: \`br update ${id} --add-label probe-label\` -> READONLY_TRACKER\n- [ ] [d] [build] admitted owned write: \`br --db "$OWNED_TRACKER_DB" create "owned probe"\` -> Created\n- [ ] [e] [build] owned readback: \`br --db "$OWNED_TRACKER_DB" list --json\` -> owned probe\n- [ ] [f] [build] export executes the computed behavior probe: \`sh scripts/probe.sh\` -> probe 5050 ok`;
+	const ac = `- [ ] [a] [build] ordinary explicit write refused: \`br --db "${t.db}" update ${id} --add-label probe-label\` -> rc 77 and prints READONLY_TRACKER\n- [ ] [b] [build] env-stripped write refused: \`env -u BEADS_DB br update ${id} --add-label probe-label\` -> rc 77 and prints READONLY_TRACKER\n- [ ] [c] [build] implicit inherited write refused: \`br update ${id} --add-label probe-label\` -> rc 77 and prints READONLY_TRACKER\n- [ ] [d] [build] admitted owned write: \`br --db "$OWNED_TRACKER_DB" create "owned probe"\` -> Created\n- [ ] [e] [build] owned readback: \`br --db "$OWNED_TRACKER_DB" list --json\` -> owned probe\n- [ ] [f] [build] export executes the computed behavior probe: \`sh scripts/probe.sh\` -> probe 5050 ok`;
 	await shapeBead(t, id, ac);
 	const before = snap(t);
 	const beforeHash = stateHash(t);
@@ -800,8 +851,8 @@ test("VERIFYSCRATCH1: a replay's fixture tracker under $GRADE_WAVE_SCRATCH is ad
 	const t = await sharedTracker(base, "replay-t");
 	const ac = [
 		`- [ ] [a] [build] selftest fixture under the verify scratch is admitted: \`sh scripts/fx.sh ${outside}\` -> prints FIXTURE_OK`,
-		`- [ ] [b] [build] the same fixture outside the verify root is refused: \`mkdir -p ${outside}/direct && cd ${outside}/direct && br init --db ${outside}/direct/.beads/beads.db\` -> prints READONLY_TRACKER`,
-		`- [ ] [c] [build] planted: with GRADE_WAVE_SCRATCH removed the first fixture is refused: \`env -u GRADE_WAVE_SCRATCH sh scripts/fx.sh ${outside}\` -> prints READONLY_TRACKER`,
+		`- [ ] [b] [build] the same fixture outside the verify root is refused: \`mkdir -p ${outside}/direct && cd ${outside}/direct && br init --db ${outside}/direct/.beads/beads.db\` -> rc 77 and prints READONLY_TRACKER`,
+		`- [ ] [c] [build] planted: with GRADE_WAVE_SCRATCH removed the first fixture is refused: \`env -u GRADE_WAVE_SCRATCH sh scripts/fx.sh ${outside}\` -> rc 77 and prints READONLY_TRACKER`,
 	].join("\n");
 	const id = await shapedBead(t, "verify scratch probe", ac);
 	const beforeHash = stateHash(t);
@@ -809,8 +860,12 @@ test("VERIFYSCRATCH1: a replay's fixture tracker under $GRADE_WAVE_SCRATCH is ad
 	expect(res.code).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass, r.detail.split(";")[0]])).toEqual([
 		["a", true, "output contains \"FIXTURE_OK\""],
-		["b", true, "output contains \"READONLY_TRACKER\""],
-		["c", true, "output contains \"READONLY_TRACKER\""],
+		["b", true, "rc 77"],
+		["c", true, "rc 77"],
+	]);
+	expect(res.replays.slice(1).map(r => [r.rc, r.detail])).toEqual([
+		[77, 'rc 77; output contains "READONLY_TRACKER"'],
+		[77, 'rc 77; output contains "READONLY_TRACKER"'],
 	]);
 	expect(existsSync(join(outside, "direct", ".beads", "beads.db"))).toBe(false);
 	expect(stateHash(t)).toBe(beforeHash);
@@ -920,7 +975,7 @@ test("VERIFYSCRATCH1.exportroot: the export carries var/agent-tmp (gitignored, s
 	const br = fakeBr(inReview([
 		`- [ ] [a] [build] kitlib scratch under the export root: \`${scratch}\` -> prints var/agent-tmp/replay`,
 		"- [ ] [b] [build] KITLIB_TMP_ROOT names that dir: `python3 -c 'import os; print(os.path.isdir(os.environ[\"KITLIB_TMP_ROOT\"]), os.environ[\"KITLIB_TMP_ROOT\"].endswith(\"/export/var/agent-tmp\"))'` -> prints True True",
-		`- [ ] [c] [build] planted: without the dir the same call fails: \`rmdir var/agent-tmp && ${scratch}\` -> prints NotADirectoryError`,
+		`- [ ] [c] [build] planted: without the dir the same call fails: \`rmdir var/agent-tmp && ${scratch}\` -> rc 1 and prints NotADirectoryError`,
 	].join("\n")));
 	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
 	expect(res.code).toBe("DRY_RUN");

@@ -6,7 +6,19 @@ import { judgeItem } from "../../scripts/box-lint.ts";
 import { judge } from "../../src/verify.ts";
 
 const root = join(import.meta.dir, "..", "..");
-const passLine = readFileSync(join(root, "src/verify.ts"), "utf8").split("\n")[268];
+const sourcePath = "src/verify.ts";
+const sourceLines = readFileSync(join(root, sourcePath), "utf8").split("\n");
+const classifyStart = sourceLines.findIndex(line => line.startsWith("function classifyAttempt("));
+const classifyEnd = sourceLines.findIndex((line, index) => index > classifyStart && line === "}");
+expect(classifyStart, "classifyAttempt declaration").toBeGreaterThanOrEqual(0);
+expect(classifyEnd, "classifyAttempt closing brace").toBeGreaterThan(classifyStart);
+const passMatches: number[] = [];
+for (let index = classifyStart + 1; index < classifyEnd; index++) {
+	if (sourceLines[index]!.includes('"PASS"')) passMatches.push(index + 1);
+}
+expect(passMatches, 'classifyAttempt must have exactly one line containing "PASS"').toHaveLength(1);
+const passLineNumber = passMatches[0]!;
+const passLine = sourceLines[passLineNumber - 1];
 const box = (expected: string) => `- [ ] [a] [build] the verb prints PASS \`true\` -> ${expected}`;
 
 test("MINDS1-S1 planted negative: prints PASS with no src is refused unsourced-expectation", () => {
@@ -22,7 +34,7 @@ test("MINDS1-S1 planted negative: src pointing at a line without the text is ref
 });
 
 test("MINDS1-S1 control: src whose line holds PASS is admitted, and verify ignores the citation", () => {
-	const acceptance = box('prints "PASS"; src src/verify.ts:269');
+	const acceptance = box(`prints "PASS"; src ${sourcePath}:${passLineNumber}`);
 	const row = judgeItem({ id: "hold", acceptance, baseline: null });
 	expect(row.refused).toEqual([]);
 	expect(row.replayable).toBe(true);

@@ -4,7 +4,7 @@ import { appendFileSync, lstatSync, readFileSync, renameSync, rmSync, writeFileS
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import {
-	appendVerifyCorrection, beginVerifyAttempt, finalizeVerifyAttempt, inspectVerifyLedger,
+	appendVerifyCorrection, beginVerifyAttempt, finalizeVerifyAttempt, inspectVerifyLedger, VERIFY_LEDGER_MAX_EVENT_BYTES,
 	type OriginalClaimEvidence, type VerifyAttemptBegin, type VerifyAttemptContext, type VerifyFinalEvidence,
 } from "../../src/verify-ledger.ts";
 
@@ -246,5 +246,166 @@ test("FIRSTVERIFY1 rejects non-object-ID export commits without consuming the at
 		expect(await finalizeVerifyAttempt(attempt, { ...evidence("PASS"), export_commit: "abc123" }, now + 1))
 			.toMatchObject({ status: "UNAVAILABLE" });
 		expect((await finalizeVerifyAttempt(attempt, evidence("PASS"), now + 2)).status).toBe("FINALIZED");
+	} finally { fixture.cleanup(); }
+});
+
+test("F04 preserves every successful and failed replay box in durable finals and projections", async () => {
+	const fixture = state(), now = 1_800_000_000_000;
+	const hash = (output: string) => createHash("sha256").update(output).digest("hex");
+	const passing: NonNullable<VerifyFinalEvidence["boxes"]> = [
+		{ index: 0, letter: "A", rc: 0, pass: true, output_sha256: hash("ready\n") },
+		{ index: 1, letter: "B", rc: 1, pass: true, output_sha256: hash("") },
+		{ index: 2, letter: null, rc: 0, pass: true, output_sha256: hash("phase-only\n") },
+	];
+	const failing: NonNullable<VerifyFinalEvidence["boxes"]> = [
+		passing[0]!,
+		{ index: 1, letter: "B", rc: 7, pass: false, output_sha256: hash("failure\n") },
+		{ index: 2, letter: "C", rc: null, pass: null, output_sha256: hash("partial\n") },
+		{ index: 3, letter: null, rc: 7, pass: false, output_sha256: hash("phase-only failure\n") },
+	];
+	try {
+		const passAttempt = recorded(await beginVerifyAttempt(fixture.root, context("pass", new Date(now).toISOString()), now));
+		const passEvidence = { ...evidence("PASS"), boxes: passing };
+		expect((await finalizeVerifyAttempt(passAttempt, passEvidence, now + 1)).status).toBe("FINALIZED");
+		const failAttempt = recorded(await beginVerifyAttempt(fixture.root, context("fail", new Date(now).toISOString()), now + 2));
+		expect((await finalizeVerifyAttempt(failAttempt, { ...evidence("FAIL", "7"), boxes: failing }, now + 3)).status).toBe("FINALIZED");
+		expect((await finalizeVerifyAttempt(passAttempt, passEvidence, now + 4)).status).toBe("ALREADY_FINALIZED");
+		expect(await finalizeVerifyAttempt(passAttempt, { ...passEvidence, boxes: [
+			{ ...passing[0]!, output_sha256: hash("changed output\n") }, ...passing.slice(1),
+		] }, now + 5)).toEqual({ status: "CONFLICT", reason: "FINALIZE_CONFLICT" });
+		const report = inspectVerifyLedger(fixture.root, now + 6);
+		expect(report.status).toBe("KNOWN");
+		expect(report.counts).toEqual({ pass: 1, fail: 1, unjudged: 0, incomplete: 0, unknown: 0 });
+		expect(report.attempts.map(attempt => attempt.boxes)).toEqual([passing, failing]);
+		expect(report.first_attempts.find(attempt => attempt.id === passAttempt.id)?.boxes).toEqual(passing);
+		expect(report.first_attempts.find(attempt => attempt.id === failAttempt.id)?.boxes).toEqual(failing);
+		const page = join(fixture.root, "verify-evidence", `${new Date(now).toISOString().slice(0, 10)}.jsonl`);
+		const finals = readFileSync(page, "utf8").trim().split("\n").map(line => JSON.parse(line))
+			.filter(event => event.phase === "finalize");
+		expect(finals.map(event => event.evidence.boxes)).toEqual([passing, failing]);
+	} finally { fixture.cleanup(); }
+});
+
+test("F04 historical finals without boxes remain readable and distinct from an empty replay list", async () => {
+	const fixture = state(), now = 1_800_000_000_000;
+	try {
+		const historical = recorded(await beginVerifyAttempt(fixture.root, context("historical", new Date(now).toISOString()), now));
+		expect((await finalizeVerifyAttempt(historical, evidence("PASS"), now + 1)).status).toBe("FINALIZED");
+		const current = recorded(await beginVerifyAttempt(fixture.root, context("current", new Date(now).toISOString()), now + 2));
+		expect((await finalizeVerifyAttempt(current, { ...evidence("UNJUDGED"), boxes: [] }, now + 3)).status).toBe("FINALIZED");
+		const pending = recorded(await beginVerifyAttempt(fixture.root, context("pending", new Date(now).toISOString()), now + 4));
+		const report = inspectVerifyLedger(fixture.root, now + 5);
+		expect(report.status).toBe("KNOWN");
+		const old = report.attempts.find(attempt => attempt.id === historical.id);
+		expect(old).toMatchObject({ complete: true, outcome: "PASS", integrity: "KNOWN" });
+		expect(Object.hasOwn(old!, "boxes")).toBe(false);
+		expect(Object.hasOwn(old!, "acceptance_sha256")).toBe(false);
+		expect(report.attempts.find(attempt => attempt.id === current.id)?.boxes).toEqual([]);
+		const incomplete = report.attempts.find(attempt => attempt.id === pending.id);
+		expect(incomplete?.outcome).toBe("INCOMPLETE");
+		expect(Object.hasOwn(incomplete!, "boxes")).toBe(false);
+		expect(Object.hasOwn(incomplete!, "acceptance_sha256")).toBe(false);
+		const page = join(fixture.root, "verify-evidence", `${new Date(now).toISOString().slice(0, 10)}.jsonl`);
+		const historicalFinal = readFileSync(page, "utf8").trim().split("\n").map(line => JSON.parse(line))
+			.find(event => event.phase === "finalize" && event.id === historical.id);
+		expect(Object.hasOwn(historicalFinal.evidence, "boxes")).toBe(false);
+	} finally { fixture.cleanup(); }
+});
+
+test("F04 rejects malformed replay evidence without writing or consuming the attempt", async () => {
+	const fixture = state(), now = 1_800_000_000_000;
+	const box = { index: 0, letter: "A", rc: 0, pass: true, output_sha256: "a".repeat(64) };
+	const malformed: unknown[] = [
+		null, {}, [null], Array(1),
+		[{ ...box, index: -1 }], [{ ...box, index: 0.5 }], [{ ...box, letter: "" }],
+		[{ ...box, letter: undefined }], [{ ...box, letter: 7 }],
+		[{ ...box, rc: undefined }], [{ ...box, rc: Infinity }], [{ ...box, rc: 0.5 }],
+		[{ ...box, pass: undefined }], [{ ...box, pass: 0 }],
+		[{ ...box, output_sha256: "a".repeat(63) }], [{ ...box, output_sha256: "g".repeat(64) }],
+	];
+	try {
+		const attempt = recorded(await beginVerifyAttempt(fixture.root, context("invalid", new Date(now).toISOString()), now));
+		const page = join(fixture.root, "verify-evidence", `${new Date(now).toISOString().slice(0, 10)}.jsonl`);
+		const before = readFileSync(page, "utf8");
+		for (const boxes of malformed) {
+			const invalid = { ...evidence("PASS"), boxes } as unknown as VerifyFinalEvidence;
+			expect(await finalizeVerifyAttempt(attempt, invalid, now + 1)).toEqual({
+				status: "UNAVAILABLE", reason: "INVALID_FINAL_EVIDENCE",
+			});
+		}
+		expect(readFileSync(page, "utf8")).toBe(before);
+		expect(inspectVerifyLedger(fixture.root, now + 2).attempts[0]?.outcome).toBe("INCOMPLETE");
+		expect((await finalizeVerifyAttempt(attempt, { ...evidence("PASS"), boxes: [box] }, now + 3)).status).toBe("FINALIZED");
+		expect(inspectVerifyLedger(fixture.root, now + 4).attempts[0]?.boxes).toEqual([box]);
+	} finally { fixture.cleanup(); }
+});
+
+test("F04 retains the event size gate rather than dropping oversized replay evidence", async () => {
+	const fixture = state(), now = 1_800_000_000_000;
+	const box = { index: 0, letter: "A", rc: 0, pass: true, output_sha256: "a".repeat(64) };
+	const oversized = Array.from({ length: 256 }, (_, index) => ({ ...box, index }));
+	try {
+		const attempt = recorded(await beginVerifyAttempt(fixture.root, context("oversized", new Date(now).toISOString()), now));
+		const page = join(fixture.root, "verify-evidence", `${new Date(now).toISOString().slice(0, 10)}.jsonl`);
+		const before = readFileSync(page, "utf8");
+		expect(await finalizeVerifyAttempt(attempt, { ...evidence("PASS"), boxes: oversized }, now + 1)).toEqual({
+			status: "UNAVAILABLE", reason: "EVENT_LIMIT",
+		});
+		expect(readFileSync(page, "utf8")).toBe(before);
+		const report = inspectVerifyLedger(fixture.root, now + 2);
+		expect(report.status).toBe("KNOWN");
+		expect(report.attempts[0]?.outcome).toBe("INCOMPLETE");
+		expect(report.counts.pass).toBe(0);
+		expect((await finalizeVerifyAttempt(attempt, { ...evidence("PASS"), boxes: [box] }, now + 3)).status).toBe("FINALIZED");
+		expect(inspectVerifyLedger(fixture.root, now + 4).attempts[0]?.boxes).toEqual([box]);
+	} finally { fixture.cleanup(); }
+});
+
+test("F04 roundtrips 64 compact replay boxes within the unchanged event size cap", async () => {
+	const fixture = state(), now = 1_800_000_000_000;
+	const acceptance_sha256 = createHash("sha256").update("frozen acceptance for 64 boxes").digest("hex");
+	const boxes = Array.from({ length: 64 }, (_, index) => ({
+		index, letter: String.fromCharCode(65 + index % 26), rc: index % 3 === 0 ? 7 : 0, pass: index % 3 !== 0,
+		output_sha256: createHash("sha256").update(`box-output-${index}\n`).digest("hex"),
+	}));
+	try {
+		const attempt = recorded(await beginVerifyAttempt(fixture.root, context("many-boxes", new Date(now).toISOString()), now));
+		expect((await finalizeVerifyAttempt(attempt, { ...evidence("FAIL", "7"), boxes, acceptance_sha256 }, now + 1)).status).toBe("FINALIZED");
+		const report = inspectVerifyLedger(fixture.root, now + 2);
+		expect(report.status).toBe("KNOWN");
+		expect(report.limits.max_event_bytes).toBe(16 * 1024);
+		expect(report.attempts[0]?.boxes).toEqual(boxes);
+		expect(report.first_attempts[0]?.boxes).toEqual(boxes);
+		expect(report.attempts[0]?.acceptance_sha256).toBe(acceptance_sha256);
+		expect(report.first_attempts[0]?.acceptance_sha256).toBe(acceptance_sha256);
+		expect(report.counts.fail).toBe(1);
+		const page = join(fixture.root, "verify-evidence", `${new Date(now).toISOString().slice(0, 10)}.jsonl`);
+		const finalLine = readFileSync(page, "utf8").trim().split("\n").find(line => JSON.parse(line).phase === "finalize")!;
+		expect(Buffer.byteLength(finalLine, "utf8") + 1).toBeLessThanOrEqual(VERIFY_LEDGER_MAX_EVENT_BYTES);
+		expect(JSON.parse(finalLine).evidence.boxes).toEqual(boxes);
+		expect(JSON.parse(finalLine).evidence.acceptance_sha256).toBe(acceptance_sha256);
+	} finally { fixture.cleanup(); }
+});
+
+test("F04 validates acceptance digests without consuming attempts and preserves their final binding", async () => {
+	const fixture = state(), now = 1_800_000_000_000;
+	try {
+		const attempt = recorded(await beginVerifyAttempt(fixture.root, context("bound", new Date(now).toISOString()), now));
+		const page = join(fixture.root, "verify-evidence", `${new Date(now).toISOString().slice(0, 10)}.jsonl`);
+		const before = readFileSync(page, "utf8");
+		for (const acceptance_sha256 of [null, 42, {}, "a".repeat(63), "g".repeat(64)]) {
+			const invalid = { ...evidence("PASS"), acceptance_sha256 } as unknown as VerifyFinalEvidence;
+			expect(await finalizeVerifyAttempt(attempt, invalid, now + 1)).toEqual({
+				status: "UNAVAILABLE", reason: "INVALID_FINAL_EVIDENCE",
+			});
+		}
+		expect(readFileSync(page, "utf8")).toBe(before);
+		expect(inspectVerifyLedger(fixture.root, now + 2).attempts[0]?.outcome).toBe("INCOMPLETE");
+		const bound = { ...evidence("PASS"), acceptance_sha256: "a".repeat(64) };
+		expect((await finalizeVerifyAttempt(attempt, bound, now + 3)).status).toBe("FINALIZED");
+		expect((await finalizeVerifyAttempt(attempt, bound, now + 4)).status).toBe("ALREADY_FINALIZED");
+		expect(await finalizeVerifyAttempt(attempt, { ...bound, acceptance_sha256: "b".repeat(64) }, now + 5))
+			.toEqual({ status: "CONFLICT", reason: "FINALIZE_CONFLICT" });
+		expect(inspectVerifyLedger(fixture.root, now + 6).attempts[0]?.acceptance_sha256).toBe(bound.acceptance_sha256);
 	} finally { fixture.cleanup(); }
 });

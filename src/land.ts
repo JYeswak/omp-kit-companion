@@ -20,7 +20,7 @@ import { readBoardHoldsSync, releaseBoardSync, reserveBoardSync } from "./fleet-
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { reservationPatternCovers } from "./fleet-guard/reservations.ts";
 import { reapLandedCheckouts, listOvnfsCheckouts, diffOvnfsCheckout } from "./ovnfs-checkouts.ts";
-import { commandOf, expectedOf, judge, parseBoxes, unreplayableReason } from "./verify.ts";
+import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } from "./verify.ts";
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
@@ -2062,10 +2062,9 @@ function landpipeReplayAcceptance(checkout: string, acceptance: string): { ok: t
 			continue;
 		}
 		const out = new TextDecoder().decode(run.stdout) + new TextDecoder().decode(run.stderr);
-		const verdict = run.timed_out || run.killed || run.truncated || run.total_truncated
-			? { pass: false, detail: `OUTPUT_LIMIT or timeout: rc ${run.rc}${run.timed_out ? " TIMEOUT" : ""}` }
-			: judge(expected, run.rc, out);
-		log.push(`${tag} \`${command}\` rc ${run.rc}: ${verdict.detail}`);
+		const verdict = judgeReplay(expected, run, out);
+		const outputSha256 = createHash("sha256").update(run.stdout).update(run.stderr).digest("hex");
+		log.push(`${tag} \`${command}\` rc ${run.rc}; output_sha256 ${outputSha256}: ${verdict.detail}`);
 		if (!verdict.pass) findings.push(`acceptance: ${tag} failed (${verdict.detail})`);
 	}
 	} finally {
