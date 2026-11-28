@@ -239,7 +239,7 @@ function listOnExistingSocket(socketPath: string, state: string, mount: string):
   return promise;
 }
 
-async function listExistingOvnfsCheckouts(cwd: string): Promise<OvnfsListOk | OvnfsListUnavailable> {
+export async function listExistingOvnfsCheckouts(cwd: string): Promise<OvnfsListOk | OvnfsListUnavailable> {
   let status: RunResult;
   try {
     status = runSync(["ovnfs", "status", "--json"], { cwd, deadline_s: LS_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });

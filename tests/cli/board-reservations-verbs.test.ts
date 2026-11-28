@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { join, relative, resolve } from "node:path";
 import { fakeBoard } from "./lib/fake-board.ts";
 import { runFixtureAsync } from "./fixture-process.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -120,4 +121,119 @@ test("BOARDLOOP reservations refuse a non-loopback BOARD_URL with a token-only c
 		server.stop(true);
 		tmp.cleanup();
 	}
+});
+
+async function gitAt(cwd: string, ...args: string[]) {
+	const r = await runFixtureAsync(["git", ...args], {
+		cwd, env: { PATH: process.env.PATH ?? "", HOME: root, GIT_CEILING_DIRECTORIES: root, GIT_CONFIG_GLOBAL: "/dev/null" },
+	});
+	expect(r.rc, text(r.stderr)).toBe(0);
+}
+
+const kitIn = (cwd: string, seat: string, project: string, args: string[], extra?: Record<string, string>) =>
+	runFixtureAsync(["bun", CLI, ...args, "--project", project, "--json"], { cwd, env: env(seat, extra), floor_s: 30 });
+
+test("BOARDRESCHAN1 ovnfs paths share the source channel and commit hook verdict", async () => {
+	const source = join(root, "Developer", "omp-kit-companion");
+	const mount = join(root, "mount");
+	const checkout = join(mount, "review");
+	const state = join(root, "state-dir");
+	const socket = join(state, "admin.sock");
+	const gitDir = join(state, "git", "review");
+	const bin = join(root, "ovnfs-bin");
+	for (const dir of [source, checkout, join(state, "git"), bin]) mkdirSync(dir, { recursive: true });
+	await gitAt(source, "init", "-q");
+	await gitAt(checkout, "init", "-q", "--separate-git-dir", gitDir);
+	await gitAt(checkout, "config", "--local", "ovnfs.checkout", "review");
+	const nested = join(checkout, "src");
+	mkdirSync(nested);
+	writeFileSync(join(nested, "unit.ts"), "x\n");
+	await gitAt(checkout, "add", "src/unit.ts");
+
+	const listing = { checkouts: [{ name: "review", path: checkout, source, dirty: true }] };
+	const status = { version: 5, mount, state, socket };
+	writeFileSync(join(bin, "ovnfs"), '#!/bin/sh\n[ "$*" = "status --json" ] || exit 17\nprintf "%s\\n" "$OVNFS_FIXTURE_STATUS"\n');
+	chmodSync(join(bin, "ovnfs"), 0o700);
+	const extra = { PATH: `${bin}:${process.env.PATH ?? ""}`, OVNFS_FIXTURE_STATUS: JSON.stringify(status) };
+	const server = createServer(peer => {
+		let input = Buffer.alloc(0);
+		peer.on("data", chunk => {
+			input = Buffer.concat([input, chunk]);
+			if (input.length < 4) return;
+			const size = input.readUInt32LE();
+			if (size > 1024) { peer.destroy(); return; }
+			if (input.length < 4 + size) return;
+			const request = JSON.parse(input.subarray(4, 4 + size).toString("utf8"));
+			input = input.subarray(4 + size);
+			const response = Buffer.from(JSON.stringify(request.hello
+				? { welcome: { ...status, ops: ["ls"] } }
+				: { id: request.id, ok: listing }));
+			const frame = Buffer.allocUnsafe(4 + response.length);
+			frame.writeUInt32LE(response.length);
+			response.copy(frame, 4);
+			peer.write(frame);
+		});
+	});
+	const listening = Promise.withResolvers<void>();
+	server.once("error", listening.reject);
+	server.listen(relative(process.cwd(), socket), listening.resolve);
+	await listening.promise;
+	try {
+		const reserved = await kitIn(checkout, "SeatA", nested, ["reserve", "src/unit.ts", "--reason", "ompkit-tnqyr.12"], extra);
+		expect(reserved.rc, text(reserved.stderr)).toBe(0);
+		expect(JSON.parse(text(reserved.stdout)).data.channel).toBe("res/omp-kit-companion");
+		const listed = await kitIn(source, "SeatB", source, ["reservations"]);
+		expect(JSON.parse(text(listed.stdout)).data.holds).toMatchObject([{ path: "src/unit.ts", holder: "SeatA" }]);
+		const staged = await runFixtureAsync(["sh", HOOK], {
+			cwd: checkout, env: env("SeatB", { ...extra, OMP_KIT_BIN: `bun ${CLI}` }), floor_s: 30,
+		});
+		expect(staged.rc).toBe(1);
+		expect(text(staged.stderr)).toContain("src/unit.ts held by SeatA");
+		const released = await kitIn(checkout, "SeatA", checkout, ["release", "src/unit.ts"], extra);
+		expect(JSON.parse(text(released.stdout)).data).toMatchObject({ channel: "res/omp-kit-companion", released: 1 });
+	} finally {
+		const closed = Promise.withResolvers<void>();
+		server.close(() => closed.resolve());
+		await closed.promise;
+	}
+});
+
+test("BOARDRESCHAN1 linked git worktrees share their primary repository channel", async () => {
+	const source = join(root, "Developer", "linked-source");
+	const linked = join(root, "linked-worktree");
+	mkdirSync(source, { recursive: true });
+	await gitAt(source, "init", "-q");
+	await gitAt(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
+	await gitAt(source, "worktree", "add", "--detach", "-q", linked);
+	const reserved = await kitIn(source, "SeatA", source, ["reserve", "src/unit.ts", "--reason", "ompkit-tnqyr.12"]);
+	expect(reserved.rc, text(reserved.stderr)).toBe(0);
+	const listed = await kitIn(linked, "SeatB", linked, ["reservations"]);
+	expect(JSON.parse(text(listed.stdout)).data).toMatchObject({
+		channel: "res/linked-source", holds: [{ path: "src/unit.ts", holder: "SeatA" }],
+	});
+
+	const bin = join(root, "linked-probe-bin");
+	mkdirSync(bin);
+	writeFileSync(join(bin, "git"), '#!/bin/sh\n[ "$1 $2" != "worktree list" ] || exit 65\nexec "$GIT_FIXTURE_BIN" "$@"\n');
+	chmodSync(join(bin, "git"), 0o700);
+	const unavailable = await kitIn(linked, "SeatB", linked, ["reserve", "src/unit.ts", "--reason", "ompkit-tnqyr.12"], {
+		PATH: `${bin}:${process.env.PATH ?? ""}`, GIT_FIXTURE_BIN: Bun.which("git")!,
+	});
+	expect(unavailable.rc, text(unavailable.stdout)).toBe(1);
+	expect(JSON.parse(text(unavailable.stdout))).toMatchObject({
+		data: { overall: "UNVERIFIED", channel: null },
+		errors: [{ code: "BOARD_UNAVAILABLE" }],
+	});
+});
+
+test("BOARDRESCHAN1 refuses a broken checkout marker instead of granting in a separate channel", async () => {
+	const checkout = join(root, "unresolved-checkout");
+	mkdirSync(checkout);
+	writeFileSync(join(checkout, ".git"), "gitdir: missing-worktree-state\n");
+	const reserved = await kitIn(checkout, "SeatA", checkout, ["reserve", "src/unit.ts", "--reason", "ompkit-tnqyr.12"]);
+	expect(reserved.rc, text(reserved.stdout)).toBe(1);
+	expect(JSON.parse(text(reserved.stdout))).toMatchObject({
+		data: { overall: "UNVERIFIED", channel: null },
+		errors: [{ code: "BOARD_UNAVAILABLE" }],
+	});
 });

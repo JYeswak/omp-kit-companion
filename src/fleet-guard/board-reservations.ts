@@ -2,10 +2,12 @@
 // One task per path glob in channel res/<project>, labelled {path, holder, exclusive},
 // claimed with a lease. Reserve cancels exact-path lapses before creating a fresh hold.
 // conflicts = open claimed tasks whose glob overlaps (matched here, not on the Board).
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join, sep } from "node:path";
 import { isLoopbackBoardUrl, kitBoardLocalDir } from "../board-events.ts";
+import { runSync } from "../kitlib/run.ts";
+import { listExistingOvnfsCheckouts } from "../ovnfs-checkouts.ts";
 import { reservationPatternCovers } from "./reservations.ts";
 
 const LEASE_MIN_S = 30;
@@ -24,11 +26,76 @@ export function boardProfile(name: string): string {
 	return s.slice(0, 32);
 }
 
+/** Channel spelling for a source project path or a logical project name. */
 export function boardChannel(project: string): string {
 	let s = String(project).toLowerCase();
-	if (s.startsWith("/")) s = s.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+	if (s.startsWith("/")) {
+		const workspace = join(realProjectPath(homedir()), "Developer").toLowerCase() + sep;
+		if (s.startsWith(workspace)) s = s.slice(workspace.length);
+		s = s.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+	}
 	if (s.startsWith("users-josh-developer-") && s.length > 21) s = s.slice(21);
 	return "res/" + (s.replace(/[^a-z0-9-]/g, "-").replace(/^-+/, "") || "project");
+}
+
+type ReservationProject = string | { readonly channel: string };
+
+function projectGit(cwd: string, args: readonly string[]): string | undefined {
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (value !== undefined && key !== "GIT_DIR" && key !== "GIT_WORK_TREE" && key !== "GIT_COMMON_DIR") env[key] = value;
+	}
+	try {
+		const result = runSync(["git", ...args], { cwd, env, deadline_s: 3, max_output_bytes: 1 << 20 });
+		if (result.rc === 0 && !result.timed_out && !result.killed && !result.truncated)
+			return new TextDecoder().decode(result.stdout);
+	} catch { /* Non-repository paths keep their original channel. */ }
+	return undefined;
+}
+
+function realProjectPath(path: string): string {
+	try { return realpathSync(path); } catch { return path; }
+}
+
+/** Resolve checkout ancestry before any reservation operation selects its Board channel. */
+export async function resolveBoardChannel(project: ReservationProject): Promise<string> {
+	if (typeof project !== "string") return project.channel;
+	if (!isAbsolute(project)) return boardChannel(project);
+	let candidate = project;
+	const seen = new Set<string>();
+	for (;;) {
+		const root = realProjectPath(candidate);
+		if (seen.has(root)) throw new Error(`Checkout source cycle at ${root}`);
+		seen.add(root);
+		const pathInfo = lstatSync(root, { throwIfNoEntry: false });
+		if (!pathInfo) return boardChannel(root);
+		const cwd = pathInfo.isDirectory() ? root : dirname(root);
+		const marker = lstatSync(join(cwd, ".git"), { throwIfNoEntry: false });
+		if (marker?.isDirectory()) return boardChannel(root);
+		// Git itself ignores a ceiling entry equal to cwd; don't route an isolated
+		// fixture directory without its own repository into the enclosing checkout.
+		if (!marker && process.env.GIT_CEILING_DIRECTORIES?.split(delimiter).some((path) => isAbsolute(path) && realProjectPath(path) === cwd))
+			return boardChannel(root);
+		const [gitDir, commonDir, top] = projectGit(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel"])?.trimEnd().split("\n") ?? [];
+		if (!gitDir || !commonDir || !top || !isAbsolute(top)) {
+			if (marker) throw new Error(`Cannot resolve the Git checkout at ${cwd}`);
+			return boardChannel(root);
+		}
+		if (gitDir !== commonDir) {
+			const primary = projectGit(top, ["worktree", "list", "--porcelain", "-z"])?.split("\0\0", 1)[0]?.split("\0");
+			const worktree = primary?.[0]?.startsWith("worktree ") ? primary[0].slice("worktree ".length) : "";
+			if (!isAbsolute(worktree)) throw new Error(`Cannot resolve the primary Git checkout for ${top}`);
+			candidate = worktree;
+			continue;
+		}
+		const checkout = projectGit(top, ["config", "--local", "--get", "ovnfs.checkout"])?.trimEnd();
+		if (!checkout) return boardChannel(root);
+		// `ovnfs ls` can start a daemon and replace a mount; only read its existing admin socket.
+		const inventory = await listExistingOvnfsCheckouts(top);
+		const entry = "rows" in inventory && inventory.rows.find((row) => row.name === checkout && realProjectPath(row.path) === realProjectPath(top));
+		if (!entry || !isAbsolute(entry.source)) throw new Error(`Cannot resolve the ovnfs source project for ${top}`);
+		candidate = entry.source;
+	}
 }
 
 export interface BoardResConfig {
@@ -108,8 +175,11 @@ export class BoardReservations {
 	}
 
 	/** Open claimed holds in the project channel (lease unexpired). Throws when the Board is unreachable. */
-	async listOpen(project: string): Promise<Hold[]> {
-		const channel = boardChannel(project);
+	async listOpen(project: ReservationProject): Promise<Hold[]> {
+		return this.listOpenChannel(await resolveBoardChannel(project));
+	}
+
+	private async listOpenChannel(channel: string): Promise<Hold[]> {
 		const r = await this.api("GET", "/tasks", "reservations", undefined, { channel, state: "claimed", limit: "500" });
 		if (r.status !== 200 || !Array.isArray(r.body?.tasks)) throw new Error("Board tasks HTTP " + r.status);
 		const nowMs = this.now();
@@ -153,15 +223,15 @@ export class BoardReservations {
 	 * Reserve exclusive paths: check, cancel exact-path lapses, claim a new task, then re-list.
 	 * If overlapping exclusive holds raced, the higher task id backs off.
 	 */
-	async reserve(project: string, holder: string, paths: readonly string[], ttlS = 3600, reason = ""): Promise<Grant> {
-		const channel = boardChannel(project);
+	async reserve(project: ReservationProject, holder: string, paths: readonly string[], ttlS = 3600, reason = ""): Promise<Grant> {
+		const channel = await resolveBoardChannel(project);
 		const profile = boardProfile(holder);
 		const lease = Math.min(LEASE_MAX_S, Math.max(LEASE_MIN_S, Math.ceil(ttlS)));
 		const granted: Hold[] = [];
 		const refused: Hold[] = [];
 		for (const path of paths) {
 			const labels = { path: path.slice(0, LABEL_MAX), holder: holder.slice(0, LABEL_MAX), exclusive: "1" };
-			const early = this.conflictsFor(await this.listOpen(project), holder, path);
+			const early = this.conflictsFor(await this.listOpenChannel(channel), holder, path);
 			if (early.length) { refused.push(...early); continue; }
 			// Reclaiming an old id could beat a newer hold whose post-claim check already passed.
 			for await (const t of this.readyTasks(channel, profile, `path=${labels.path}`)) {
@@ -179,7 +249,7 @@ export class BoardReservations {
 			const tok: Token = { epoch: r.body.claim.epoch, token: r.body.claim.token };
 			this.saveToken(profile, id, tok);
 			const mine: Hold = { id, path, holder, exclusive: true, until: Date.parse(r.body.claim.until) };
-			const after = this.conflictsFor(await this.listOpen(project), holder, path);
+			const after = this.conflictsFor(await this.listOpenChannel(channel), holder, path);
 			const beaten = after.filter((h) => BigInt(h.id) < BigInt(id));
 			if (beaten.length) {
 				await this.api("POST", "/tasks/" + id + "/complete", profile, { ...tok, result: "lost race" });
@@ -210,11 +280,12 @@ export class BoardReservations {
 	}
 
 	/** Complete active holds and cancel lapsed tasks for this holder and path scope. */
-	async release(project: string, holder: string, paths: readonly string[] = []): Promise<number> {
+	async release(project: ReservationProject, holder: string, paths: readonly string[] = []): Promise<number> {
+		const channel = await resolveBoardChannel(project);
 		const profile = boardProfile(holder);
 		const tokens = this.readJson<Record<string, Token>>(this.tokensPath(profile), {});
 		let n = 0;
-		for (const h of await this.listOpen(project)) {
+		for (const h of await this.listOpenChannel(channel)) {
 			if (h.holder !== holder) continue;
 			if (paths.length && !paths.some((p) => this.overlaps(h.path, p))) continue;
 			const tok = tokens[h.id];
@@ -222,7 +293,6 @@ export class BoardReservations {
 			const r = await this.api("POST", "/tasks/" + h.id + "/complete", profile, { ...tok, result: "released" });
 			if (r.status === 200) { this.saveToken(profile, h.id, undefined); n++; }
 		}
-		const channel = boardChannel(project);
 		const holderLabel = holder.slice(0, LABEL_MAX);
 		for await (const t of this.readyTasks(channel, profile, `holder=${holderLabel}`)) {
 			if (t.holder !== holderLabel) continue;
@@ -237,8 +307,8 @@ export class BoardReservations {
 	}
 
 	/** Seconds since the last-good snapshot of the project channel was written; null when none exists. */
-	snapshotAgeS(project: string): number | null {
-		const snap = this.readJson<{ at?: number }>(this.snapshotPath(boardChannel(project)), {});
+	snapshotAgeS(channel: string): number | null {
+		const snap = this.readJson<{ at?: number }>(this.snapshotPath(channel), {});
 		return typeof snap.at === "number" ? Math.max(0, Math.round((this.now() - snap.at) / 1000)) : null;
 	}
 
@@ -246,7 +316,7 @@ export class BoardReservations {
 	 * Attested read: the Board answered GET /me 200 and the res/<project> listing succeeded.
 	 * Throws otherwise; callers fail closed and may cite snapshotAgeS (the snapshot never admits).
 	 */
-	async attestedOpen(project: string): Promise<Hold[]> {
+	async attestedOpen(project: ReservationProject): Promise<Hold[]> {
 		const me = await this.api("GET", "/me", "reservations");
 		if (me.status !== 200) throw new Error("Board /me HTTP " + me.status);
 		return this.listOpen(project);
@@ -256,12 +326,13 @@ export class BoardReservations {
 	 * Hook lookup. Board down -> judge from the last-good snapshot (unexpired leases only);
 	 * no snapshot -> not covered, so the edit is refused (fail closed).
 	 */
-	async check(project: string, holder: string, path: string): Promise<{ covered: boolean; conflicts: Hold[] }> {
+	async check(project: ReservationProject, holder: string, path: string): Promise<{ covered: boolean; conflicts: Hold[] }> {
+		const channel = await resolveBoardChannel(project);
 		let holds: Hold[];
 		try {
-			holds = await this.listOpen(project);
+			holds = await this.listOpenChannel(channel);
 		} catch {
-			const snap = this.readJson<{ holds?: Hold[] }>(this.snapshotPath(boardChannel(project)), {});
+			const snap = this.readJson<{ holds?: Hold[] }>(this.snapshotPath(channel), {});
 			const nowMs = this.now();
 			holds = (snap.holds ?? []).filter((h) => h.until > nowMs);
 		}

@@ -1,7 +1,7 @@
 // Seat-facing reservation verbs on the Board adapter (bead ompkit-tnqyr.3).
 import { realpathSync } from "node:fs";
 import { runSync } from "./kitlib/run.ts";
-import { BoardReservations, boardChannel, type Hold } from "./fleet-guard/board-reservations.ts";
+import { BoardReservations, resolveBoardChannel, type Hold } from "./fleet-guard/board-reservations.ts";
 
 export interface ReservationRequest {
 	verb: "reserve" | "release" | "reservations";
@@ -39,35 +39,37 @@ function stagedPaths(root: string): string[] {
 export async function runReservation(req: ReservationRequest, board: BoardReservations = new BoardReservations()): Promise<ReservationOutcome> {
 	const holder = req.holder ?? process.env.AGENT_NAME ?? "";
 	const root = projectRoot(req.project);
-	const channel = boardChannel(root);
 	const needHolder = req.verb !== "reservations" || req.checkStaged;
 	if (needHolder && !holder) {
 		return { code: 1, data: { overall: "REFUSED" }, error: { code: "AGENT_NAME_REQUIRED", message: "AGENT_NAME names the holder", remediation: "Run from a seat with AGENT_NAME set; nothing was changed." } };
 	}
+	if (req.verb === "reserve" && !req.reason) return { code: 1, data: { overall: "REFUSED" }, error: { code: "REASON_REQUIRED", message: "reserve needs --reason BEAD", remediation: "Pass --reason with the bead id; nothing was reserved." } };
+	let channel: string | null = null;
 	try {
+		channel = await resolveBoardChannel(root);
+		const project = { channel };
 		if (req.verb === "reserve") {
-			if (!req.reason) return { code: 1, data: { overall: "REFUSED" }, error: { code: "REASON_REQUIRED", message: "reserve needs --reason BEAD", remediation: "Pass --reason with the bead id; nothing was reserved." } };
-			const grant = await board.reserve(root, holder, req.globs, req.ttl ?? 3600, req.reason);
+			const grant = await board.reserve(project, holder, req.globs, req.ttl ?? 3600, req.reason);
 			const refused = grant.conflicts.length > 0 && grant.granted.length < req.globs.length;
 			return { code: refused ? 1 : 0, data: { overall: refused ? "REFUSED" : "CHANGED", channel, granted: grant.granted, conflicts: grant.conflicts },
 				...(refused ? { error: { code: "RESERVATION_CONFLICT", message: `held by ${[...new Set(grant.conflicts.map((h) => h.holder))].join(", ")}`, remediation: "Wait, or ask the holder to release; granted paths (if any) stay held until released." } } : {}) };
 		}
 		if (req.verb === "release") {
-			const released = await board.release(root, holder, req.globs);
+			const released = await board.release(project, holder, req.globs);
 			return { code: 0, data: { overall: "CHANGED", channel, released } };
 		}
 		if (req.checkStaged) {
 			const refused: Array<{ path: string; holders: string[] }> = [];
 			for (const path of stagedPaths(root)) {
-				const verdict = await board.check(root, holder, path);
+				const verdict = await board.check(project, holder, path);
 				if (verdict.conflicts.length) refused.push({ path, holders: [...new Set(verdict.conflicts.map((h: Hold) => h.holder))] });
 			}
 			return { code: refused.length ? 1 : 0, data: { overall: refused.length ? "REFUSED" : "OK", channel, refused },
 				...(refused.length ? { error: { code: "RESERVED_BY_OTHER", message: refused.map((r) => `${r.path} held by ${r.holders.join(", ")}`).join("; "), remediation: "Unstage those paths or wait for the holder to release." } } : {}) };
 		}
-		const holds = await board.attestedOpen(root);
+		const holds = await board.attestedOpen(project);
 		return { code: 0, data: { overall: "OK", channel, holds } };
 	} catch (error) {
-		return { code: 1, data: { overall: "UNVERIFIED", channel, snapshot_age_s: board.snapshotAgeS(root) }, error: { code: "BOARD_UNAVAILABLE", message: String(error), remediation: "Check the Board server (BOARD_URL); nothing was changed." } };
+		return { code: 1, data: { overall: "UNVERIFIED", channel, snapshot_age_s: channel === null ? null : board.snapshotAgeS(channel) }, error: { code: "BOARD_UNAVAILABLE", message: String(error), remediation: "Check the Board server (BOARD_URL) and, in a checkout, its source project mapping." } };
 	}
 }
