@@ -1194,6 +1194,13 @@ function patchUnrun(repo: string, code: string, message: string, remediation: st
  * way the retired private-index publisher did (LANDPUSH1): the push is
  * unverified, never failed, and nothing was force-pushed or retried. */
 function pushUnverifiedFailure(repo: string, deadlineS: number, convergence: ConvergeResult): { code: string; message: string; remediation: string } {
+	if (convergence.push_output === undefined) {
+		return {
+			code: "LAND_PUBLICATION_UNVERIFIED",
+			message: "The push did not produce conclusive evidence and origin/main did not confirm the exact checked candidate; publication could not be verified.",
+			remediation: "Read origin/main and compare with the saved candidate before acting. No second push, force-push or fallback was attempted.",
+		};
+	}
 	let log: string | null = null;
 	const gitDir = git(repo, ["rev-parse", "--absolute-git-dir"]);
 	if (gitDir.code === 0 && !gitDir.interrupted) {

@@ -512,9 +512,24 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 				pushTimedOut = run.timed_out || run.killed || run.rc === null;
 				if (pushTimedOut) result.push_output = { out: decoder.decode(run.stdout), err: pushErr };
 			}
-			const remote = out(repo, ["ls-remote", plan.remote, "refs/heads/main"]).split("\t")[0];
+			let remote = out(repo, ["ls-remote", plan.remote, "refs/heads/main"]).split("\t")[0];
+			// A successful or silent push followed by the old ref is inconclusive.
+			// Re-observe the exact ref once; never send another push to settle it.
+			const ambiguousReadback = !pushTimedOut && remote === plan.up && (pushCode === 0 || pushErr.trim() === "");
+			if (ambiguousReadback) {
+				try {
+					const probe = await kitlibRun(["git", "-C", repo, "ls-remote", "--exit-code", "--refs", plan.remote, "refs/heads/main"], {
+						cwd: repo, env: Object.fromEntries(Object.entries(environment()).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+						deadline_s: 8, max_output_bytes: 4096,
+					});
+					if (probe.rc === 0 && !probe.timed_out && !probe.killed && !probe.truncated) {
+						const row = /^([0-9a-f]{40}|[0-9a-f]{64})\trefs\/heads\/main$/.exec(new TextDecoder().decode(probe.stdout).trim());
+						if (row) remote = row[1];
+					}
+				} catch { /* the acknowledgement remains unverified */ }
+			}
 			if (remote === head) { result.pushed = true; result.remote_after = head; result.published_commits = publishedCommits; return done(); }
-			if (pushTimedOut) {
+			if (pushTimedOut || ambiguousReadback) {
 				result.state = "REFUSED";
 				result.reason = "PUSH_UNVERIFIED";
 				result.push_error = pushErr.slice(-400);

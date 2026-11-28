@@ -59,7 +59,7 @@ function hinted(oursLonger: boolean): World {
 /** Process-local command boundary fault injection: all Git operations and state are real.
  * No production hooks, module mocks, global PATH or global Git environment mutation.
  */
-function raced(w: World, when: "after_hash" | "before_ref" | "before_push" | "before_write", action: string, once = true, options: Partial<ConvergeOptions> = {}): ConvergeResult {
+function raced(w: World, when: "after_hash" | "before_ref" | "before_push" | "before_write" | "stale_push_readback", action: string, once = true, options: Partial<ConvergeOptions> = {}): ConvergeResult {
 	const bin = join(w.dir, "bin"); mkdirSync(bin);
 	const marker = join(w.dir, "calls"), wrapper = join(bin, "git");
 	const injection = join(bin, "inject.ts");
@@ -67,13 +67,14 @@ function raced(w: World, when: "after_hash" | "before_ref" | "before_push" | "be
 	// Only the fault boundary needs a JS interpreter; every other operation is
 	// still real Git and can exec directly, preserving argv, stdin and status.
 	const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-	writeFileSync(wrapper, `#!/bin/sh\nif [ "$3" = ${quote(triggerCommand)} ]; then exec ${quote(process.execPath)} ${quote(injection)} "$@"; fi\nexec ${quote(realGit)} "$@"\n`);
+	const observe = when === "stale_push_readback" ? ' || [ "$1" = push ] || [ "$3" = ls-remote ]' : "";
+	writeFileSync(wrapper, `#!/bin/sh\nif [ "$3" = ${quote(triggerCommand)} ]${observe}; then exec ${quote(process.execPath)} ${quote(injection)} "$@"; fi\nexec ${quote(realGit)} "$@"\n`);
 	writeFileSync(injection, `#!${process.execPath}
 import {spawnSync} from 'node:child_process';
 import {readFileSync,writeFileSync,existsSync,renameSync,symlinkSync} from 'node:fs';
 import {join} from 'node:path';
 const real=${JSON.stringify(realGit)}, a=${JSON.stringify(w.a)}, b=${JSON.stringify(w.b)}, bare=${JSON.stringify(w.bare)}, marker=${JSON.stringify(marker)};
-const args=process.argv.slice(2), command=args[2];
+const args=process.argv.slice(2), command=args[0]==='-C'?args[2]:args[0];
 const env={...process.env}; for(const k of Object.keys(env)) if(k.startsWith('GIT_')) delete env[k]; env.GIT_TERMINAL_PROMPT='0';
 function g(repo,...argv){const p=spawnSync(real,['-C',repo,...argv],{env,encoding:'utf8'}); if(p.status!==0) throw new Error(p.stderr);return p.stdout.trim();}
 function put(repo,path,bytes){writeFileSync(join(repo,path),bytes);}
@@ -82,6 +83,11 @@ function remote(path,bytes){put(b,path,bytes);g(b,'add','--',path);g(b,'commit',
 const trigger=command===${JSON.stringify(when === "after_hash" ? "hash-object" : when === "before_ref" ? "update-ref" : when === "before_write" ? "cat-file" : "push")} && (command!=='update-ref'||args.includes('refs/heads/main')) && (command!=='cat-file'||args.includes('--filters')) && (command!=='hash-object'||args.includes('--'));
 function action(){let n=existsSync(marker)?Number(readFileSync(marker,'utf8')):0;if(${once}&&n>0)return;writeFileSync(marker,String(n+1));${action}}
 if(trigger&&${JSON.stringify(when)}!=='after_hash')action();
+if (${when === "stale_push_readback"} && command === 'ls-remote' && existsSync(marker+'.old') && !existsSync(marker+'.stale')) {
+	writeFileSync(marker+'.stale', readFileSync(marker+'.old'));
+	process.stdout.write(readFileSync(marker+'.old','utf8')+'\\trefs/heads/main\\n');
+	process.exit(0);
+}
 const p=spawnSync(real,args,{env:process.env,input:readFileSync(0)});
 if(trigger&&${JSON.stringify(when)}==='after_hash')action();
 process.stdout.write(p.stdout??'');process.stderr.write(p.stderr??'');process.exit(p.status??1);
@@ -173,6 +179,29 @@ test("push implies apply and rejected publication reports the real failure", asy
 	const success = await convergeRepository({ repo: w.a, push: true });
 	expect(success.pushed).toBe(true); expect(success.published_commits).toBe(2); expect(success.remote_after).toBe(head); expect(git(w.bare, "rev-parse", "main")).toBe(head);
 });
+test("one stale acknowledgement after a real push is recovered by exact remote readback, without another push", () => {
+	const w = world();
+	const base = git(w.bare, "rev-parse", "main");
+	local(w.a, "f1", "published\n");
+	const head = git(w.a, "rev-parse", "main");
+	const result = raced(w, "stale_push_readback", "writeFileSync(marker+'.old',g(bare,'rev-parse','main'));", false, { push: true, pushDeadlineS: 10 });
+	expect(read(w.dir, "calls.stale")).toBe(base);
+	expect(read(w.dir, "calls")).toBe("1");
+	expect(git(w.bare, "rev-parse", "main")).toBe(head);
+	expect(result).toMatchObject({ pushed: true, remote_after: head, reason: null, published_commits: 1 });
+});
+
+test("a successful transport exit with no remote effect remains unverified", () => {
+	const w = world();
+	const base = git(w.bare, "rev-parse", "main");
+	local(w.a, "f1", "not published\n");
+	const result = raced(w, "stale_push_readback", "process.exit(0);", false, { push: true, pushDeadlineS: 10 });
+	expect(read(w.dir, "calls")).toBe("1");
+	expect(git(w.bare, "rev-parse", "main")).toBe(base);
+	expect(result).toMatchObject({ pushed: false, remote_after: base, reason: "PUSH_UNVERIFIED" });
+	expect(result.published_commits).toBeUndefined();
+});
+
 test("denied push admission does not report unpublished commits", async () => {
 	const w = world(); local(w.a, "f1", "local\n");
 	const before = git(w.bare, "rev-parse", "main");
