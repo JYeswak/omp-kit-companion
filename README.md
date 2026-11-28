@@ -133,6 +133,8 @@ the scan cannot run (Infisical unreachable, exit 3, or `omp-kit` missing) it
 prints a warning and lets the commit through. `OMP_KIT_BIN` overrides the
 command it runs.
 
+Separately, CodeQL and OpenSSF Scorecard report [advisory code scanning alerts](https://github.com/JYeswak/omp-kit-companion/security/code-scanning) for this repository; neither scan is required to merge. [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/JYeswak/omp-kit-companion/badge)](https://scorecard.dev/viewer/?uri=github.com/JYeswak/omp-kit-companion)
+
 ### Guard extensions
 
 The repo is an OMP plugin. `package.json` declares 16 extensions; guards include:
