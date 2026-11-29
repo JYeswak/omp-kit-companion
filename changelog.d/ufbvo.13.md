@@ -1,0 +1,1 @@
+- Changed-path preflight preserves Git archive substitutions for staged files, so editing `package.json` no longer strips the source revision from the test export.

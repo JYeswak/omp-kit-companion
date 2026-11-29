@@ -5,7 +5,7 @@
 // asserting a wrong stamp is still refused EXPORT_TEST_FAILED.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -84,6 +84,58 @@ test("--tests export carries the stamp, the overlay record and a repository root
 	expect(refused.out).toContain("source_revision unstamped");
 	expect(refused.out).toContain(`REFUSED EXPORT_TEST_FAILED ${suite} (exit 1)`);
 }, fixtureDeadlineS(300) * 1000);
+
+test("PREFLIGHTSUBST1: staged files retain Git archive substitutions from the base commit", async () => {
+	const revision = await sh(["git", "log", "-1", "--format=%H %T %s %D", head]);
+	expect(revision.rc, revision.out).toBe(0);
+	writeFileSync(join(repo, "package.json"), '{\n  "source_revision": "$Format:%H$",\n  "version": "1.2.3"\n}\n');
+	writeFileSync(join(repo, ".gitattributes"), "package.json export-subst\nstamped.txt export-subst\nignored.txt export-ignore\n");
+	writeFileSync(join(repo, "stamped.txt"), "candidate: $Format:%H %T %s %D$\n");
+	writeFileSync(join(repo, "raw.txt"), "$Format:%H$\n");
+	writeFileSync(join(repo, "ignored.txt"), "must not be archived\n");
+	mkdirSync(join(repo, ".git/info"), { recursive: true });
+	writeFileSync(join(repo, ".git/info/attributes"), "local-ignore export-ignore\n");
+	writeFileSync(join(repo, "local-ignore"), "must not be archived by the repository-local rule\n");
+	writeFileSync(join(repo, ".git/configured attributes"), "configured-ignore export-ignore\n");
+	const configured = await sh(["git", "config", "--local", "core.attributesFile", ".git/configured attributes"]);
+	expect(configured.rc, configured.out).toBe(0);
+	writeFileSync(join(repo, "configured-ignore"), "must not be archived by the configured rule\n");
+	const stampTest = "tests/cli/substitution.test.py";
+	writeFileSync(join(repo, stampTest), [
+		"import json",
+		"from pathlib import Path",
+		"with open('package.json', encoding='utf-8') as handle:",
+		"    package = json.loads(handle.read(65536))",
+		`assert package["source_revision"] == ${JSON.stringify(head)}, "staged source_revision unstamped"`,
+		`assert package["version"] == "1.2.3", "staged version lost"`,
+		"with open('stamped.txt', encoding='utf-8') as handle:",
+		`    assert handle.readline(1024).rstrip() == ${JSON.stringify(`candidate: ${revision.out.trimEnd()}`)}, "staged export-subst attribute or base metadata lost"`,
+		"with open('raw.txt', encoding='utf-8') as handle:",
+		"    assert handle.readline(1024).rstrip() == '$Format:%H$', 'unattributed file was expanded'",
+		"assert not Path('ignored.txt').exists(), 'staged export-ignore was not honored'",
+		"assert not Path('local-ignore').exists(), 'repository-local export-ignore was not honored'",
+		"assert not Path('configured-ignore').exists(), 'configured export-ignore was not honored'",
+		"",
+	].join("\n"));
+	const exportScratch = join(repo, "var/agent-tmp");
+	mkdirSync(exportScratch, { recursive: true });
+	const scratchBefore = readdirSync(exportScratch);
+	const gitState = async () => {
+		const refs = await sh(["git", "for-each-ref", "--format=%(refname) %(objectname)"]);
+		const objects = await sh(["git", "count-objects", "-v"]);
+		expect(refs.rc, refs.out).toBe(0);
+		expect(objects.rc, objects.out).toBe(0);
+		return [refs.out, objects.out];
+	};
+	const before = await gitState();
+	const result = await sh(["sh", join(source, "scripts/commit-preflight.sh"), "--files",
+		"package.json", ".gitattributes", "stamped.txt", "raw.txt", "ignored.txt", "local-ignore",
+		"configured-ignore", stampTest, "--tests", stampTest], 120);
+	expect(result.rc, result.out).toBe(0);
+	expect(result.out).toContain(`PASS export-test:${stampTest}`);
+	expect(await gitState()).toEqual(before);
+	expect(readdirSync(exportScratch)).toEqual(scratchBefore);
+}, fixtureDeadlineS(180) * 1000);
 
 test("PREFLIGHTMANIFEST1: an exported test reads the manifest of the staged rule bytes", async () => {
 	const manifestRepo = join(scratch.path, "manifest-repo");
