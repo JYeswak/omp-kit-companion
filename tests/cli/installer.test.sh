@@ -67,7 +67,7 @@ PY
 )
 # Synthetic verifier policy double for installer mechanics; not live signature proof.
 export PATH="$ROOT/tests/fixtures/kit-release:$PATH"
-# The installer reads the tag and the bundle store from the public API anonymously; a loopback double answers for it.
+# Offline checks use the anonymous REST double. Online checks below use a real Git tag.
 . "$ROOT/tests/fixtures/kit-release/github-api.sh"
 github_api_start "$WORK"
 printf '{"fixture":true}' > "$ARCHIVE.sigstore.json"
@@ -243,14 +243,62 @@ from pathlib import Path
 import sys
 assert not list(Path(sys.argv[1]).iterdir()), "failed archive download modified fresh HOME"
 PY
-HOME="$WORK/online-home" "$INSTALL" --index "http://127.0.0.1:$port/release-index.json" --version 1.2.3 --prefix "$WORK/online-prefix" --dry-run > "$WORK/online-dry.log"
+# Route only the canonical, anonymous ls-remote call to a real fixture repository.
+# The production installer must not accept a caller override for that authority.
+mkdir -m 700 "$WORK/online-bin" "$WORK/online-bin/real"
+export GIT_CEILING_DIRECTORIES="$WORK"
+git init --quiet --bare --template= --object-format=sha1 "$WORK/tag-authority"
+tree=$(git --git-dir="$WORK/tag-authority" mktree </dev/null)
+source=$(git --git-dir="$WORK/tag-authority" -c user.name=Fixture -c user.email=fixture@example.invalid \
+  -c commit.gpgSign=false commit-tree "$tree" -m 'online installer fixture')
+git --git-dir="$WORK/tag-authority" update-ref refs/tags/v1.2.30 "$source"
+printf '%s\n' "$source" > "$WORK/online-bin/source"
+# The macOS developer-tools shim resolves Git by its executable basename.
+ln -s "$(command -v git)" "$WORK/online-bin/real/git"
+ln -s "$ROOT/tests/fixtures/kit-release/gh" "$WORK/online-bin/gh-policy"
+cat > "$WORK/online-bin/git" <<'SH'
+#!/bin/sh
+set -eu
+here=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
+[ "$#" -eq 10 ] && [ "$1" = -c ] && [ "$2" = credential.helper= ] &&
+  [ "$3" = -c ] && [ "$4" = http.followRedirects=false ] &&
+  [ "$5" = ls-remote ] && [ "$6" = --exit-code ] && [ "$7" = --tags ] &&
+  [ "$8" = https://github.com/JYeswak/omp-kit-companion.git ] &&
+  [ "$9" = refs/tags/v1.2.3 ] && [ "${10}" = 'refs/tags/v1.2.3^{}' ] || exit 64
+exec "$here/real/git" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$here/../tag-authority" "$9" "${10}"
+SH
+cat > "$WORK/online-bin/gh" <<'SH'
+#!/bin/sh
+set -eu
+here=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
+IFS= read -r SYNTHETIC_GH_EXPECT_SOURCE_DIGEST < "$here/source"
+export SYNTHETIC_GH_EXPECT_SOURCE_DIGEST
+printf 'called\n' >> "$here/gh.calls"
+exec "$here/gh-policy" "$@"
+SH
+chmod 700 "$WORK/online-bin/git" "$WORK/online-bin/gh"
+online_install() {
+  PATH="$WORK/online-bin:$PATH" "$INSTALL" --index "http://127.0.0.1:$port/release-index.json" \
+    --version 1.2.3 --prefix "$WORK/online-prefix" "$@"
+}
+absent_rc=0
+HOME="$WORK/online-home" online_install > "$WORK/absent-tag.log" 2>&1 || absent_rc=$?
+[ "$absent_rc" -eq 2 ] || { cat "$WORK/absent-tag.log" >&2; printf 'missing exact tag returned rc=%s\n' "$absent_rc" >&2; exit 1; }
+grep -F 'KIT_ATTESTATION_SOURCE_UNVERIFIED: Git could not read the exact public tag v1.2.3' "$WORK/absent-tag.log"
+[ ! -e "$WORK/online-prefix" ]
+[ ! -e "$WORK/online-bin/gh.calls" ]
+printf 'online missing exact tag refused rc=%s before verifier/activation\n' "$absent_rc"
+git --git-dir="$WORK/tag-authority" update-ref refs/tags/v1.2.3 "$source"
+HOME="$WORK/online-home" online_install --dry-run > "$WORK/online-dry.log" 2>&1 ||
+  { cat "$WORK/online-dry.log" >&2; exit 1; }
 python3 -B - "$WORK/online-home" <<'PY'
 from pathlib import Path
 import sys
 assert not list(Path(sys.argv[1]).iterdir()), "online dry-run modified fresh HOME"
 PY
 [ ! -e "$WORK/online-prefix" ]
-HOME="$WORK/home" "$INSTALL" --index "http://127.0.0.1:$port/release-index.json" --version 1.2.3 --prefix "$WORK/online-prefix" --no-color > "$WORK/online.log"
+HOME="$WORK/home" online_install --no-color > "$WORK/online.log"
+grep -F " source_sha=$source" "$WORK/online.log"
 (cd "$WORK" && "$WORK/online-prefix/bin/omp-kit" --info --json > "$WORK/online-info.json")
 python3 - "$WORK/online-info.json" <<'PY'
 import json,sys

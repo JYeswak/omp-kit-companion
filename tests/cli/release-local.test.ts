@@ -989,11 +989,11 @@ for (const failure of (surface === "public" ? ["none", "fetch", "verify"] : ["no
 		symlinkSync(join(ROOT, "scripts"), join(work, "scripts"));
 		symlinkSync(join(ROOT, "installer"), join(work, "installer"));
 		writeFileSync(join(bin, "gh"), `#!${process.execPath}
-import { existsSync, readdirSync, writeFileSync, appendFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 const root = process.env.RELEASE_CHAIN_WORK, args = process.argv.slice(2);
 if (args[0] === "api" && args.some(a => a.includes("/attestations/"))) {
-  const digest = args.find(a => a.includes("/attestations/")).split(":").pop();
+  const digest = args.find(a => a.includes("/attestations/")).split("?")[0].split(":").pop();
   writeFileSync(join(root, "start-" + digest), "");
   const deadline = Date.now() + 5000;
   while (readdirSync(root).filter(n => n.startsWith("start-")).length !== 3) {
@@ -1001,12 +1001,21 @@ if (args[0] === "api" && args.some(a => a.includes("/attestations/"))) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
   }
   if (process.env.RELEASE_CHAIN_FAILURE === "fetch" && digest === "${digests.get("linux-arm64-gnu")}") process.exit(17);
-  console.log("{}"); process.exit(0);
+  if (args.includes("--slurp")) {
+    if (args.includes("--jq")) process.exit(21);
+    console.log(JSON.stringify([{attestations:[{bundle:{verificationMaterial:{tlogEntries:[{logIndex:"1"}]}}}]}]));
+  } else console.log("{}");
+  process.exit(0);
 }
 if (args[0] === "attestation" && args[1] === "verify") {
   appendFileSync(join(root, "verified"), args[2] + "\\n");
   if (process.env.RELEASE_CHAIN_FAILURE === "index" && args[2] === "dist/release-index.json") { console.error("index attestation refused"); process.exit(20); }
   if (process.env.RELEASE_CHAIN_FAILURE === "verify" && args[2].includes("linux-arm64-gnu")) process.exit(18);
+  if (args.includes("--format")) {
+    if (args[args.indexOf("--format") + 1] !== "json" || args[args.indexOf("--jq") + 1] !== "map(.attestation.bundle)"
+        || args[args.indexOf("--source-ref") + 1] !== "refs/tags/v0.0.0") process.exit(22);
+    console.log(JSON.stringify(readFileSync(args[args.indexOf("--bundle") + 1], "utf8").trim().split("\\n").map(line => JSON.parse(line))));
+  }
   process.exit(0);
 }
 process.exit(99);
@@ -1020,7 +1029,10 @@ cd "$WORK"
 ${workflowVerification}
 echo VERIFIED_ALL
 ` : `${stagePrelude}
-ROOT=$2; SRC=$2; PUB="$WORK/public"; SHIP=(${platforms.join(" ")})
+ROOT=$2; PUB="$WORK/public"; SHIP=(${platforms.join(" ")})
+SRC="$WORK/legacy-source"; mkdir -p "$SRC/.github/workflows"
+touch "$SRC/.github/workflows/release.yml"
+ln -s "$ROOT/installer" "$SRC/installer"
 stage verify
 ${releaseStage("substep verify.public-bytes-and-checksums", "substep verify.gatekeeper")}
 stage readback

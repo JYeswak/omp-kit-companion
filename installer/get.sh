@@ -1,7 +1,7 @@
 #!/bin/sh
-# get.sh: the one documented command for a newcomer (OUTSIDERONE1, J-2026-11-20-15):
-#   curl -fsSL https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh | sh
-# This file is the only thing a pipe-to-shell trusts on `main`, so it is deliberately dumb. It resolves the newest published
+# get.sh: the documented newcomer command (OUTSIDERONE1, J-2026-11-20-15):
+#   sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh'
+# This file is the only bootstrap trusted on `main`, so it is deliberately small. It resolves the newest published
 # release tag, fetches THAT TAG's installer (install.sh and install.py, never main's) and runs it. It verifies, extracts and
 # writes nothing itself: install.py checks the index, archive and manifest hashes, USTAR safety and the Sigstore/SLSA
 # attestation (`gh attestation verify`: issuer, workflow, and the tag's authoritative source commit) before anything is

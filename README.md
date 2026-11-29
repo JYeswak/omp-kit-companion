@@ -18,25 +18,20 @@
 A tested rule pack, 16 extensions, seven skills, and a guarded CLI for an
 existing OMP install.
 
-Install the newest release with one command. It needs `curl`, `python3` (3.9 or
-newer) and the GitHub CLI `gh` 2.69 or newer, installed but not logged in.
-Everything it downloads is verified before anything is installed; see
-[Installation](#installation).
+Install the newest release with `curl`, Python 3.9+, Git and GitHub CLI 2.69+
+(installed but not logged in). To run your first rule check, also put `omp`
+and `bun` on PATH. If Bun is missing, [install it](https://bun.sh/docs/installation)
+and verify `bun --version` in a new shell. See [Installation](#installation).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh | sh
+sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh'
 ```
 
 ## TL;DR
 
-**The problem.** OMP's stream-triggered rules (TTSR) are regular expressions
-that interrupt an agent mid-turn. A rule that never fires looks exactly like a
-rule that works, and a rule that fires on harmless text burns turns. Hand-edited
-profiles, rule copies under `~/.agents/rules`, and per-profile `ttsr.*`
-settings drift apart, and nothing records who changed what.
-
-**The solution.** omp-kit ships a rule pack where every rule has authored fire
-and near-miss cases, and a CLI that runs those cases through OMP's own matcher.
+OMP's stream-triggered rules (TTSR) interrupt an agent mid-turn. Without tests,
+silent rules and false fires go unnoticed. omp-kit runs authored fire and
+near-miss cases through OMP's matcher and reports drift in rules and profiles.
 Fleet guards, services and the update channel are opt-in.
 
 ### Why use omp-kit
@@ -77,18 +72,14 @@ omp-kit test --json                       # bundled pack, G1-G3
 omp-kit test --full --json                # plus the isolated live stage
 ```
 
-For installed live proofs in caller-owned scratch, set `OMP_KIT_CASE_CWD` to the
-absolute caller workspace and `OMP_KIT_TEST_WORK_ROOT` to an existing directory
-under that workspace's `var/agent-tmp/`. The directory and its regular, non-symlink
-`.owner` marker must belong to the current user; the marker's multiline `repo=`
-field must name that workspace. Runtime HOME, XDG, Bun and scenario data remain
-inside private children of that root. An invalid supplied root is refused, never
-silently redirected to system temporary storage.
+For installed live proofs, set `OMP_KIT_CASE_CWD` to the absolute workspace
+and `OMP_KIT_TEST_WORK_ROOT` to a directory under its `var/agent-tmp/`. The
+directory and regular `.owner` marker must be yours, and `repo=` must name the
+workspace. Runtime state stays inside that root; an invalid root is refused.
 
-`omp-kit test --integrations --profile claude --json` executes the packaged
-profile matrix. A completed command is not a claim that every integration is
-wired: inspect each matrix verdict and `realOmpIntegrity`, including reported
-limitations, before using the result as profile evidence.
+`omp-kit test --integrations --profile claude --json` runs the packaged matrix.
+Inspect its verdicts, `realOmpIntegrity` and limitations before claiming
+profile coverage.
 
 ### Guarded apply, receipts, undo
 
@@ -115,12 +106,10 @@ Read-only findings: `OK|DEGRADED|DRIFT|UNVERIFIED|FAIL|NOT_RUN`; next steps in t
 
 ### Secrets scan
 
-`doctor --scope secrets` hashes every readable Infisical value to SHA-256,
-tokenizes files under your shell rc files, LaunchAgents, `~/.config`,
-`~/.local/bin`, `~/.codex`, `~/.claude`, `~/.omp`, `~/.local/share` and the
-tmux environment, and reports the file and the vault NAME of any match. Values
-are never printed. The result is `UNVERIFIED`, never `PASS`, when Infisical is
-unreachable or infisical-helpers `lib.sh` is missing (`files_scanned` 0).
+`doctor --scope secrets` hashes readable Infisical values and reports only
+locations and vault names. It checks shell/config files, LaunchAgents and tmux.
+An unreachable vault or missing infisical-helpers `lib.sh` means `UNVERIFIED`
+with `files_scanned` 0, not `PASS`.
 
 ```sh
 omp-kit doctor --scope secrets --json
@@ -128,10 +117,8 @@ omp-kit doctor --scope secrets --staged   # staged blobs of the current repo
 cp scripts/pre-commit-secret-scan.sh "$(git rev-parse --git-path hooks)/pre-commit"
 ```
 
-The pre-commit hook blocks on exit 1 (a staged file holds a vault value). If
-the scan cannot run (Infisical unreachable, exit 3, or `omp-kit` missing) it
-prints a warning and lets the commit through. `OMP_KIT_BIN` overrides the
-command it runs.
+The pre-commit hook blocks on a staged match (exit 1), warns if unavailable
+(exit 3 or no `omp-kit`) and honors `OMP_KIT_BIN`.
 
 Separately, CodeQL and OpenSSF Scorecard report [advisory code scanning alerts](https://github.com/JYeswak/omp-kit-companion/security/code-scanning) for this repository; neither scan is required to merge. [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/JYeswak/omp-kit-companion/badge)](https://scorecard.dev/viewer/?uri=github.com/JYeswak/omp-kit-companion)
 
@@ -170,25 +157,17 @@ Existing profile entries are preserved; use their original receipt to undo them.
 
 `skills/` ships seven OMP skills:
 
-- **omp-kit-native:** fleet situations mapped to the native verb that handles
-  them (waiting, verification, publishing, CI state, scratch, sends, doctor,
-  receipts) instead of hand-rolled loops; file a bead for any missing verb.
-- **omp-native:** prefer native OMP tooling: `omp ttsr list/test/scan`,
-  plugin links, and read-only settings.
-- **jeff-planning-enhanced:** the fleet planning protocol (plan, review,
-  beads, polish), scored with `omp-kit planning score`.
-- **fleet-restart:** native Tern daemon persistence and OMP session/goal
-  lifecycle replace kit respawn loops. Preserve owner identity and pause
-  intent; never resume a paused goal. Tern restart does not reload extensions
-  inside OMP. The read-only
-  `skills/fleet-restart/scripts/fleet_restart.py align --version X.Y.Z` checks profile links.
-- **fleet-round:** `skills/fleet-round/scripts/fleet-round.ts` validates
-  reports against br, git, tmux and Agent Mail. It names unobservable claims
-  as UNKNOWN and escalates repeated project blockers at barriers.
+- **omp-kit-native:** use kit verbs for fleet work; report missing verbs.
+- **omp-native:** `omp ttsr list/test/scan`, plugin links and read-only settings.
+- **jeff-planning-enhanced:** plan, review, beads and `omp-kit planning score`.
+- **fleet-restart:** use Tern's native session lifecycle. Restart doesn't reload
+  OMP extensions or resume paused goals. Check links read-only with
+  `skills/fleet-restart/scripts/fleet_restart.py align --version X.Y.Z`.
+- **fleet-round:** `skills/fleet-round/scripts/fleet-round.ts` checks evidence;
+  unobservable claims stay UNKNOWN.
 - **backend-foundations:** decide 24 backend foundations, then verify them
   with signed owner approval using `omp-kit backend`.
-- **frontend-foundations:** decide 30 foundations first; use `omp-kit frontend`
-  to verify the build before shipping.
+- **frontend-foundations:** decide the 30 foundations, then run `omp-kit frontend`.
 
 ```sh
 OMP_KIT_TERN_LIVE=1 bun test extensions/kit-goal-keepalive.test.ts -t NATIVESESSION1
@@ -212,20 +191,16 @@ omp-kit ci wait --repo OWNER/REPO --sha abc1234 --json # cache events; CI, since
 omp-kit heavy --label cli-tests -- bun test tests/cli   # load-admitted, nice 10
 ```
 
-`send` proves delivery (tmux via `ntm`; `tern:<block>` natively, given `--window-key EP`), drops
-undelivered messages into the state root and exits with the delivery status (`OK`, `PENDING_SUBMIT`,
-`NOT_DELIVERED`, or `REPLACED_UNPROVEN`; `--ack-pending` clears that, or an attempt unlanded for an hour).
-Fleet Watch is retired; its [config](docs/fleet-watch.md) remains for admission.
+`send` verifies delivery through `ntm` or `tern:<block>` with `--window-key EP`.
+Undelivered messages are retained: `PENDING_SUBMIT`, `NOT_DELIVERED`,
+`REPLACED_UNPROVEN`; `--ack-pending` clears a hold. Fleet Watch is retired; its
+[config](docs/fleet-watch.md) remains for admission.
 
 ### Reviewed installed-template imports
 
-The import gate uses host Node and global TypeScript to distinguish real imports
-from inert examples. Genuine dangling imports and parser failures refuse.
-Installed-layout templates require an explicit digest-bound project mapping, not
-a directory exemption. Only an authorized operator activates reviewed data;
-source support alone does not unfreeze historical commits.
-See [commit import hooks](docs/commit-imports.md) for prerequisites, parser limits,
-mapping fields, activation commands and read-only verification.
+The import gate uses Node and TypeScript to reject dangling imports and parser
+failures. Installed templates need a reviewed digest-bound mapping, not an
+exemption. See [commit import hooks](docs/commit-imports.md) for activation and verification.
 
 ### Service jobs and kit updates
 
@@ -252,44 +227,28 @@ mkdir -p "$HOME/.local/bin" && cp "$HOME/.local/opt/omp-kit/bin/omp-kit" "$HOME/
 omp-kit service install kit-update --dry-run --json
 ```
 
-`service install` needs that stable launcher, else `LAUNCHER_UNAVAILABLE`.
-`update` never infers "latest": download the release index and matching
-archive side by side first (example in the table below). A missing file is
-refused naming the path (`LOCAL_SOURCE_REQUIRED`). The `kit-update` service
-follows new releases automatically; see
-[Release and update flow](#how-it-works).
-
-A `PARTIAL` update keeps its receipt-bound `undo` command even if interruption
-prevents a full postcheck. `postcheck_detail` keeps the original cause and any
-current stage; no report failures means an empty list, not a successful
-postcheck. Private paths and credential shapes are redacted before truncation.
+`service install` refuses `LAUNCHER_UNAVAILABLE` without the stable launcher.
+Manual `update` needs the matching local index and archive (`LOCAL_SOURCE_REQUIRED`);
+`kit-update` follows releases. A `PARTIAL` update keeps receipt-bound `undo` and
+`postcheck_detail`; an empty report does not establish success.
 
 OMP source cache details (fetch, verify, disable) live in [docs/omp-source-cache.md](docs/omp-source-cache.md).
 
 ## Design philosophy
 
-**Plan before apply.** Guarded writes require `--apply` and non-interactive `--yes`.
-Append-only `lessons add` and `checkin` record their explicit invocation;
-only the lead uses their `--commit --bead ID` option to append and publish from the canonical checkout.
+**Plan before apply.** `--apply --yes` authorizes a change. Only the lead uses
+`lessons add` or `checkin` with `--commit --bead ID` to publish append-only rows.
 
-**Receipts and undo.** Each mutation leaves a receipt; `undo` restores from it, refuses when a file changed since, and reports a failed restore as `PARTIAL_UNDO`.
-Lesson records are append-only, not undo receipts. If the lead's lesson
-publication fails after committing, the rows and local commit remain available for convergence.
+**Receipts and undo.** `undo` refuses changed files and reports `PARTIAL_UNDO`
+if recovery is incomplete. Lesson rows are not undo receipts.
 
-**Fail closed.** Anything the CLI cannot observe is `UNVERIFIED` or `NOT_RUN`,
-never `PASS`. A fresh HOME reports `UNVERIFIED` until rules are applied; an
-unreachable vault makes the secrets scan `UNVERIFIED`; a stale CI cache is
-`UNAVAILABLE`. Exit codes are fixed: 0 success, 1 finding, 2 usage or blocked,
-3 unavailable, 4 retryable, 77 when a check could not run (`heavy`: 75 deferred, 69 no disk observer: `sbh` or `statfs`
-unavailable).
+**Fail closed.** Missing evidence is `UNVERIFIED`, `NOT_RUN` or `UNAVAILABLE`,
+not `PASS`. Exit codes: 0 success, 1 finding, 2 usage or blocked, 3 unavailable,
+4 retryable, 77 not run (`heavy`: 75 deferred, 69 no `sbh` or `statfs`).
 
-**Native OMP first.** Rule tests run through OMP's matcher, settings go through
-`omp config get/set`, and rules load through OMP's plugin loader. The
-[native-OMP guide](docs/native-omp.md) teaches those primitives directly.
-
-**Never installs OMP.** omp-kit reads your OMP setup and proposes changes. It
-does not install OMP, models, providers, or profiles, and it never enables
-policy or extensions by implication.
+**Native OMP first.** Use OMP's matcher, `omp config get/set` and plugin loader.
+See [native-OMP guide](docs/native-omp.md). The kit does not install OMP, models,
+providers or profiles, or implicitly enable policy or extensions.
 
 ## Comparison
 
@@ -297,41 +256,83 @@ Moved to [docs/comparison.md](docs/comparison.md).
 
 ## Installation
 
-Requirements: an existing OMP install with `omp` on PATH (for `status` and
-`test`), plus Python 3.9 or newer, `curl` and the GitHub CLI (`gh` 2.69 or newer;
-the Ubuntu 24.04 distro package is 2.45) for the installer. `gh` must be installed, not logged in: it only runs
-`gh attestation verify` on a bundle the installer has already fetched, and the
-installer reads the release tag and that bundle from the public GitHub API
-anonymously (60 requests an hour; export `GH_TOKEN` only to raise that). Linux
-builds need GNU libc. Installer and kit updates require a verifying Sigstore/SLSA
-bundle: GitHub Actions issuer, `JYeswak/omp-kit-companion` release workflow and
-the selected tag's authoritative source commit must match. Missing bundles,
-verifier or online tag authority refuse as `KIT_ATTESTATION_*`; there is no
-hash-only activation.
+- **To install:** `curl`, Python 3.9+, Git and GitHub CLI (`gh` 2.69+; the
+  Ubuntu 24.04 distro package is too old). Check `curl --version`,
+  `python3 --version`, `git --version` and `gh --version`. `gh` must be
+  installed, not logged in. Linux builds need GNU libc.
+- **For your first rule check:** an existing OMP (`omp --version`) and Bun
+  (`bun --version`) on PATH. If Bun is missing, [install Bun](https://bun.sh/docs/installation),
+  open a new shell (or add `$HOME/.bun/bin` to PATH) and check `bun --version`
+  before running the example. The installer does not install either runtime.
+
+Installer and kit updates require verified Sigstore/SLSA provenance from the
+GitHub Actions issuer and this repository's release workflow, for the
+selected tag's exact source commit. There is no hash-only activation.
 Tool list with install and verify commands: [docs/setup.md](docs/setup.md).
 
 ### 1. Latest release installer (recommended)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh | sh
+sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh'
 ```
 
-[`get.sh`](installer/get.sh) is short enough to read first. It resolves the newest
-tag from github.com's `releases/latest` redirect, downloads that tag's `install.sh`
-and `install.py` (never `main`'s), runs them and prints the `PATH` line to add. It
-takes no arguments and writes nothing itself; what you trust beyond GitHub's TLS
-is the `get.sh` on `main`. To pin a version or skip the pipe, follow the manual
-recipe in [docs/setup.md](docs/setup.md#manual-install).
+[`get.sh`](installer/get.sh) runs only after a full download and fetches the
+selected tag's installer, not `main`'s. See
+[manual install](docs/setup.md#manual-install) to pin or inspect it.
 
-The online installer downloads only the archive for your platform and its bundle
-from GitHub's attestation store. It checks archive SHA-256, manifest SHA-256,
-every file hash, USTAR safety and provenance before writing
-`PREFIX/releases/<version>/` and pointing `PREFIX/bin/omp-kit` at it. Offline
-archives require an adjacent `<archive>.sigstore.json`; source-tag authority
-still requires network access. The updater uses this same verifier before
-extraction. It never installs OMP, Bun, models, profiles,
-or shell startup edits, and it refuses plain HTTP indexes, relative prefixes,
-and an existing release directory whose bytes differ.
+Attached `.sigstore.json` bundles use an anonymous `git ls-remote` tag lookup.
+Only a missing attachment permits legacy REST; invalid signatures never do.
+Offline archives still need a sibling bundle and online tag authority.
+Archive, manifest, USTAR and provenance checks precede launcher changes.
+
+#### First rule check
+
+See one unsafe sample fire and one safe sample stay quiet. This only tests
+the two example inputs; it does not close a bead or change your OMP profile.
+From a writable directory, run this block after installing. It uses the
+active launcher's exact tag, not `main` or a second lookup of `latest`.
+
+```sh
+(
+  set -eu
+  export PATH="$HOME/.local/opt/omp-kit/bin:$PATH"
+  command -v omp >/dev/null 2>&1 || { echo "first check: put omp on PATH" >&2; exit 127; }
+  command -v bun >/dev/null 2>&1 || { echo "first check: install Bun and put bun on PATH (https://bun.sh/docs/installation)" >&2; exit 127; }
+  version=$(omp-kit --version)
+  tag="v${version#omp-kit }"
+  case "$tag" in
+    v[0-9]*.[0-9]*.[0-9]*) ;;
+    *) echo "first check: use a published omp-kit release, not a source build" >&2; exit 2 ;;
+  esac
+  case "${tag#v}" in *[!0-9.]*|*..*|*.*.*.*|*.) echo "first check: invalid release tag" >&2; exit 2 ;; esac
+  base="https://raw.githubusercontent.com/JYeswak/omp-kit-companion/$tag/examples/first-check"
+  handout=$(mktemp -d "$PWD/omp-kit-first-check.XXXXXXXX")
+  cd "$handout"
+  mkdir rules
+  for file in rules/kit-close-needs-evidence.md cases.tsv; do
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 --max-filesize 65536 \
+      -o "$file" "$base/$file" || { echo "first check: cannot fetch $file at $tag; check your network or upgrade if this tag predates the example" >&2; exit 2; }
+  done
+  python3 -c 'import hashlib, sys
+for path, expected in zip(sys.argv[1::2], sys.argv[2::2]):
+    with open(path, "rb") as source:
+        observed = hashlib.sha256(source.read(65537)).hexdigest()
+    if observed != expected:
+        sys.exit("first check: invalid handout bytes for " + path + "; fetch the exact release again")' \
+    rules/kit-close-needs-evidence.md e13e350b04e5befc21635cc09695f9279ba1bd2d0fc25911ef3e02c4b2ee1fa0 \
+    cases.tsv b77f2105c967c732effd6bf78050dab2a3a3566e3dc999cc7a6a7e350c5db76f
+  printf 'Verified %s handout in %s\n' "$tag" "$PWD"
+  omp-kit test --rules "$PWD/rules" --cases "$PWD/cases.tsv" --json
+)
+```
+
+Expect exit `0`, `EXTERNAL_G1_G3`, and exactly two observations: line 2 is
+`fire` (the guard caught a close without evidence) and line 3 is `quiet`
+(a close with evidence did not trip the guard, even while streaming).
+If the matcher refuses, don't count it as a pass. Check Bun on PATH first.
+When OMP ships without source, the first run can fetch its exact source
+package; follow [source-cache setup](docs/omp-source-cache.md) if that step
+is unavailable, then rerun the block.
 
 ### 2. Rules and extensions as an OMP plugin
 
@@ -362,16 +363,10 @@ verified release (see [Limitations](#limitations)). Contributor checks are in
 
 ### Release and update flow
 
-Autocut selects an untagged `main` commit only after GitHub CI succeeds on that
-exact SHA and the local full suite records a main-role PASS on its exact tree.
-`scripts/release-local.sh` builds, signs and tags the release; the GitHub
-attestation job verifies the draft's assets and publishes it. Red or unreadable
-CI blocks the cut. The `kit-update` service (`OMP_KIT_UPDATE_POLL=github`)
-checks every 300 s, applies a newer release under a receipt and relinks the
-plugin. An unsuccessful postcheck prevents clean activation.
-
-The manual cut and rehearsal are documented in
-[docs/release-procedure.md](docs/release-procedure.md).
+Autocut needs green GitHub CI and a main-role full-suite PASS for the exact SHA.
+`scripts/release-local.sh` builds and signs; GitHub verifies the draft before
+publication. `kit-update` (`OMP_KIT_UPDATE_POLL=github`) polls every 300 s and
+relinks only after a successful postcheck. See [docs/release-procedure.md](docs/release-procedure.md).
 
 ### What a check proves
 

@@ -16,10 +16,10 @@ the doctor command.
 
 | Tool | Required | Enables | Install (macOS) | Install (Linux) | Verify | When absent |
 |---|---|---|---|---|---|---|
-| `omp` | required | The harness this kit plugs into (`status`, `test`) | Bring your own OMP install with `omp` on PATH (the kit never installs OMP) | Bring your own OMP install with `omp` on PATH (the kit never installs OMP) | `omp --version` | No kit verb runs; the installer refuses before writing |
-| `bun` | required | Every test, gate and CLI runs on Bun | `curl -fsSL https://bun.sh/install \| bash` | `curl -fsSL https://bun.sh/install \| bash` | `bun --version` | Scripts refuse with named `Bun is required` errors; nothing runs |
-| `git` | required | Version control, archive exports, installer | `xcode-select --install` or `brew install git` | Distro package (`apt`, `dnf`, `pacman`) | `git --version` | No export, commit or install works; commands fail before writing |
-| `gh` | required | Offline attestation verify (`gh attestation verify --bundle --source-digest`, GitHub CLI 2.69 or newer); the installer reads the tag and bundle from the public API itself | `brew install gh` (no login needed) | The GitHub CLI apt/dnf repository from cli.github.com (no login needed); the Ubuntu 24.04 distro package is 2.45 and too old | `gh --version` (2.69+) | Verification refuses `KIT_ATTESTATION_VERIFIER_UNAVAILABLE` and names the remedy; nothing installs |
+| `omp` | required for OMP-facing verbs | Matcher and OMP status, not the standalone installer | Bring your own OMP install with `omp` on PATH | Bring your own OMP install with `omp` on PATH | `omp --version` | The first rule check refuses; the installer does not install OMP |
+| `bun` | required for the first rule check and contributor tests | Runs the OMP matcher and can fetch the matching OMP source package | [Install Bun](https://bun.sh/docs/installation) | [Install Bun](https://bun.sh/docs/installation) | `bun --version` | Open a new shell or add `$HOME/.bun/bin` to PATH, then retry the first rule check; the standalone installer does not require Bun |
+| `git` | required for the attached release bundle route | Anonymous exact tag lookup, version control and archive exports | Xcode Command Line Tools or `brew install git` | Distro package (`apt`, `dnf`, `pacman`) | `git --version` | The attached bundle route refuses `KIT_ATTESTATION_SOURCE_UNVERIFIED` without changing the launcher |
+| `gh` | required | Attestation verification from a local bundle; no login needed | `brew install gh` | The GitHub CLI apt/dnf repository from cli.github.com (Ubuntu 24.04's distro package is too old) | `gh --version` (2.69+) | Verification refuses `KIT_ATTESTATION_VERIFIER_UNAVAILABLE`; nothing installs |
 | `python3` | required | Installer (`get.sh` runs `install.sh`, which runs `install.py`), `.py` gate members | Xcode CLT or `brew install python` | Distro package | `python3 --version` (3.9+, 3.11+ for the regexploit gate) | Python-based gates refuse with named errors instead of running |
 | `curl` | required | Installer downloads | Ships with macOS | Distro package | `curl --version` | The installer fails before downloading anything |
 | `docker` | optional | Contributors' pinned shellcheck container | `brew install --cask docker` | See docker.com and the distro docs | `docker --version` | Container-backed lint reports the missing runner instead of passing (slice-verify: `SHELLCHECK_UNAVAILABLE`) |
@@ -77,6 +77,10 @@ export PATH="$HOME/.local/opt/omp-kit/bin:$PATH"
 Or clone the tag (`git clone --depth 1 --branch "v$KIT_VERSION" https://github.com/JYeswak/omp-kit-companion.git`)
 and run `sh omp-kit-companion/installer/install.sh` with the same flags.
 
+For the first proof, use the [README's release-pinned example](../README.md#first-rule-check)
+with Bun and OMP on PATH. No pre-warmed [OMP source cache](omp-source-cache.md)
+or GitHub login is required.
+
 ## When the installer refuses
 
 Nothing is written to the prefix until every check passes. A refusal names its cause:
@@ -86,5 +90,5 @@ Nothing is written to the prefix until every check passes. A refusal names its c
 - `installer: unsupported platform`: only darwin-arm64, linux-arm64-gnu and linux-x64-gnu are published. Build from source or use a supported host.
 - `installer: GNU libc not detected; refusing a GNU build`: a musl Linux host. Use a glibc host.
 - `KIT_ATTESTATION_VERIFIER_UNAVAILABLE`: `gh` is not installed, or it is too old to have `gh attestation verify --source-digest` (the message then names `unknown command` or `unknown flag`). It need not be logged in; install GitHub CLI 2.69 or newer (`brew install gh`, or the apt/dnf repository on cli.github.com: the Ubuntu 24.04 distro package is 2.45).
-- `check the network: the public GitHub API answers anonymously (60 requests an hour per address)`: the tag or the attestation bundle could not be read, or the hourly limit is spent. Wait, or export `GH_TOKEN` to raise the limit; no `gh auth login` is needed.
+- `KIT_ATTESTATION_SOURCE_UNVERIFIED`: install Git, verify `git --version` and check that `github.com` is reachable. For a legacy release without an attached bundle, the public GitHub API may be rate limited; wait for the limit to reset or use a newer release.
 - `KIT_ATTESTATION_UNVERIFIED`, `KIT_ATTESTATION_SOURCE_UNVERIFIED`, `KIT_ATTESTATION_BUNDLE_*`: the archive does not match its signed provenance. Do not install it; report the release.

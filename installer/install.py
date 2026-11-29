@@ -853,6 +853,7 @@ def verify_manifest(members, manifest, version):
 
 GITHUB_API = "https://api.github.com"
 GITHUB_API_ENV = "OMP_KIT_GITHUB_API"
+GITHUB_GIT = "https://github.com/JYeswak/omp-kit-companion.git"
 NETWORK_HINT = ("check the network: the public GitHub API answers anonymously (60 requests an hour per address), so no"
                 " `gh auth login` is needed; export GH_TOKEN only to raise that limit")
 GH_HINT = ("install the GitHub CLI 2.69 or newer from https://cli.github.com (the Ubuntu 24.04 distro package, 2.45, is"
@@ -923,7 +924,37 @@ def download_attestation(archive):
         output.write("".join(json.dumps(item) + "\n" for item in bundles).encode())
 
 
-def verify_attestation(archive, version):
+def anonymous_env(work):
+    """No caller Git config, credential helpers, proxy auth, .netrc or GH session."""
+    return {"PATH": os.environ.get("PATH", os.defpath), "HOME": work, "XDG_CONFIG_HOME": work, "LC_ALL": "C"}
+
+
+def git_source_digest(version, work):
+    ref = "refs/tags/v" + version
+    env = dict(anonymous_env(work), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CEILING_DIRECTORIES=os.path.dirname(work), GIT_TERMINAL_PROMPT="0")
+    try:
+        result = _run(["git", "-c", "credential.helper=", "-c", "http.followRedirects=false",
+                       "ls-remote", "--exit-code", "--tags", GITHUB_GIT, ref, ref + "^{}"],
+                      cwd=work, env=env, deadline_s=30, max_output_bytes=4096)
+    except (OSError, subprocess.SubprocessError):
+        refuse("KIT_ATTESTATION_SOURCE_UNVERIFIED: install Git and check that github.com is reachable")
+    if result.rc != 0 or result.truncated:
+        refuse("KIT_ATTESTATION_SOURCE_UNVERIFIED: Git could not read the exact public tag v" + version)
+    found = {}
+    for line in result.stdout.decode("ascii", errors="replace").splitlines():
+        parts = line.split("\t")
+        if (len(parts) != 2 or parts[1] not in (ref, ref + "^{}") or parts[1] in found
+                or len(parts[0]) != 40 or any(c not in "0123456789abcdef" for c in parts[0])
+                or parts[0] == "0" * 40):
+            refuse("KIT_ATTESTATION_SOURCE_UNVERIFIED: Git returned an invalid or ambiguous tag")
+        found[parts[1]] = parts[0]
+    if ref not in found:
+        refuse("KIT_ATTESTATION_SOURCE_UNVERIFIED: Git did not return the exact public tag")
+    return found.get(ref + "^{}", found[ref])
+
+
+def verify_attestation(archive, version, *, release_sibling=False, release_candidates=False):
     """The installer and compiled updater share this fail-closed authority policy."""
     if not valid_version(version):
         refuse("KIT_ATTESTATION_SOURCE_UNVERIFIED")
@@ -932,28 +963,38 @@ def verify_attestation(archive, version):
         refuse("KIT_ATTESTATION_BUNDLE_MISSING")
     if bundle.stat().st_size > 16 * 1024 * 1024:
         refuse("KIT_ATTESTATION_BUNDLE_INVALID")
-    try:
-        # The sha media type answers the tag's commit as 40 bytes of text, so the answer cannot be flooded.
-        digest = github_get("repos/JYeswak/omp-kit-companion/commits/v" + version,
-                            accept="application/vnd.github.sha", deadline_s=30, max_bytes=64 * 1024
-                            ).decode(errors="replace").strip()
-    except (OSError, ValueError) as exc:
-        refuse("KIT_ATTESTATION_SOURCE_UNVERIFIED: " + str(exc)[-1000:] + " " + NETWORK_HINT)
-    if len(digest) != 40 or any(c not in "0123456789abcdef" for c in digest):
-        refuse("KIT_ATTESTATION_SOURCE_UNVERIFIED: the tag lookup returned no 40-hex commit")
+    if not release_sibling:
+        try:
+            # Legacy archives and the compiled updater retain their existing REST authority.
+            digest = github_get("repos/JYeswak/omp-kit-companion/commits/v" + version,
+                                accept="application/vnd.github.sha", deadline_s=30, max_bytes=64 * 1024
+                                ).decode(errors="replace").strip()
+        except (OSError, ValueError) as exc:
+            refuse("KIT_ATTESTATION_SOURCE_UNVERIFIED: " + str(exc)[-1000:] + " " + NETWORK_HINT)
+        if len(digest) != 40 or any(c not in "0123456789abcdef" for c in digest):
+            refuse("KIT_ATTESTATION_SOURCE_UNVERIFIED: the tag lookup returned no 40-hex commit")
     try:
         # gh selects JSON-lines decoding by extension. Release siblings retain
         # .sigstore.json even when the authority returns both SBOM and SLSA bundles.
         raw = bundle.read_bytes()
         try:
-            bundles = [parse_json(raw)]
-        except json.JSONDecodeError:
-            bundles = [parse_json(line) for line in raw.splitlines() if line.strip()]
+            try:
+                bundles = [parse_json(raw)]
+            except json.JSONDecodeError:
+                bundles = [parse_json(line) for line in raw.splitlines() if line.strip()]
+        except ValueError:
+            refuse("KIT_ATTESTATION_BUNDLE_INVALID: the release signature is not valid JSON")
         if not bundles or any(not isinstance(item, dict) for item in bundles):
             refuse("KIT_ATTESTATION_BUNDLE_INVALID")
         with tempfile.TemporaryDirectory(prefix="omp-kit-attestation-") as work:
             normalized = Path(work) / "bundle.jsonl"
             normalized.write_text("".join(json.dumps(item) + "\n" for item in bundles))
+            verifier_env = None
+            if release_sibling:
+                digest = git_source_digest(version, work)
+                verifier_env = dict(anonymous_env(work), GH_PROMPT_DISABLED="1")
+            selection = (["--source-ref", "refs/tags/v" + version, "--format", "json",
+                          "--jq", "map(.attestation.bundle)"] if release_candidates else [])
             # `gh attestation verify --bundle` checks the signature, signer workflow, source digest and predicate
             # offline against the pinned Sigstore trust root: it needs the gh binary but no GitHub login.
             result = _run(
@@ -963,8 +1004,9 @@ def verify_attestation(archive, version):
                  "--cert-oidc-issuer", "https://token.actions.githubusercontent.com",
                  "--signer-workflow", "JYeswak/omp-kit-companion/.github/workflows/release.yml",
                  "--source-digest", digest,
-                 "--predicate-type", "https://slsa.dev/provenance/v1"],
-                deadline_s=60, max_output_bytes=1024 * 1024)
+                 "--predicate-type", "https://slsa.dev/provenance/v1", *selection],
+                cwd=work if release_sibling else None, env=verifier_env,
+                deadline_s=60, max_output_bytes=(16 if release_candidates else 1) * 1024 * 1024)
     except (OSError, subprocess.SubprocessError) as exc:
         refuse("KIT_ATTESTATION_VERIFIER_UNAVAILABLE: " + str(exc) + " " + GH_HINT)
     if result.rc != 0 or result.truncated:
@@ -974,6 +1016,9 @@ def verify_attestation(archive, version):
             refuse("KIT_ATTESTATION_VERIFIER_UNAVAILABLE: this gh cannot verify attestations ("
                    + (detail.splitlines() or [""])[0][:160] + "); " + GH_HINT)
         refuse("KIT_ATTESTATION_UNVERIFIED: " + detail[-1000:])
+    if release_candidates:
+        sys.stdout.buffer.write(result.stdout)
+    return digest
 
 
 def safe_directory(path):
@@ -1018,7 +1063,7 @@ def _extract_members(members, parent):
     return staging
 
 
-def install(index_path, version, platform, archive, prefix, dry_run):
+def install(index_path, version, platform, archive, prefix, dry_run, *, release_sibling=False):
     asset = index_asset(index_path, version, platform)
     if Path(archive).name != asset["filename"]:
         refuse("archive filename differs from selected index asset")
@@ -1041,7 +1086,7 @@ def install(index_path, version, platform, archive, prefix, dry_run):
         Path(str(snapshot) + ".sigstore.json").write_bytes(bundle_data)
         members, manifest = archive_members(snapshot, asset)
         verify_manifest(members, manifest, version)
-        verify_attestation(snapshot, version)
+        source_digest = verify_attestation(snapshot, version, release_sibling=release_sibling)
     if not os.path.isabs(prefix) or os.path.normpath(prefix) != prefix:
         refuse("installation prefix must be canonical and absolute")
     prefix = Path(prefix)
@@ -1116,6 +1161,9 @@ def install(index_path, version, platform, archive, prefix, dry_run):
         finally:
             if candidate.is_symlink():
                 candidate.unlink()
+    if release_sibling:
+        print("verified release: archive_sha256=" + asset["sha256"] + " bundle_sha256=" + sha(bundle_data)
+              + " source_sha=" + source_digest)
     print("installed: version=" + version + " launcher=" + str(launcher))
 
 
@@ -1126,10 +1174,12 @@ if __name__ == "__main__":
             print(index_asset(index, version, platform)["filename"])
         elif mode == "bundle" and not rest:
             download_attestation(index)
-        elif mode == "attestation" and not rest:
-            verify_attestation(index, version)
-        elif mode == "install" and len(rest) == 3:
-            install(index, version, platform, rest[0], rest[1], rest[2] == "1")
+        elif mode in ("attestation", "attestation-release-sibling", "attestation-release-candidates") and not rest:
+            verify_attestation(index, version, release_sibling=mode == "attestation-release-sibling",
+                               release_candidates=mode == "attestation-release-candidates")
+        elif mode in ("install", "install-release-sibling") and len(rest) == 3:
+            install(index, version, platform, rest[0], rest[1], rest[2] == "1",
+                    release_sibling=mode == "install-release-sibling")
         else:
             refuse("invalid installer arguments")
     except (ValueError, OSError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as exc:

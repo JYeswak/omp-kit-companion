@@ -1,0 +1,3 @@
+rule	expect	source	tool	path	snippet	note	reference_facts
+kit-close-needs-evidence	fire	tool	bash	-	br close x	session regression: no reason; the JSON closing quote ends the command	
+kit-close-needs-evidence	quiet	tool	bash	-	br close x --reason "cargo test -> 41 passed; commit a1b2c3d"	session regression: evidence reason; quiet on every prefix (old lookahead fired on the prefix br close)	

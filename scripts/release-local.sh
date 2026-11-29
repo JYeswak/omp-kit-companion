@@ -23,10 +23,9 @@
 #                 digest of every asset to equal the local bytes.
 #   7. attest     dispatch release.yml (mode=local-attest) at --ref v<version>; it re-checks the draft against
 #                 SHA256SUMS, attests SLSA provenance + SBOMs with GitHub OIDC (the consumers' pinned trust root),
-#                 verifies with the consumer's verifier and publishes the draft.
-#   8. verify     download every asset from the public release URL, check SHA256SUMS and the local bytes, fetch
-#                 each archive's attestation bundle exactly as kit-update-job.ts does and run the embedded
-#                 installer verifier exactly as kit-update.ts does, then check Gatekeeper on the darwin binary.
+#                 verifies with the consumer's verifier, attaches each archive's verified signature and publishes.
+#   8. verify     download public bytes, check SHA256SUMS and the local bytes, verify the attached signatures
+#                 (or fetch legacy attestations for older tags), then check Gatekeeper on the darwin binary.
 #   9. install    default for real cuts: updater, narrow browser-state reconcile, all-profile relink,
 #                 real align and CLI version readback. --no-install explicitly stops at released.
 #
@@ -1237,7 +1236,9 @@ else
 fi
 DIST="$WORK/dist"
 mkdir -p "$DIST"
-bounded 600 gh release download "v$VERSION" --repo "$REPO" --dir "$DIST" || die "draft download failed; retry: $resume"
+bounded 600 gh release download "v$VERSION" --repo "$REPO" --dir "$DIST" \
+	--pattern SHA256SUMS --pattern release-index.json --pattern "omp-kit-v$VERSION-*.tar.gz" ||
+	die "draft download failed; retry: $resume"
 for name in SHA256SUMS release-index.json "omp-kit-v$VERSION-darwin-arm64-none.tar.gz" "omp-kit-v$VERSION-linux-arm64-gnu.tar.gz" "omp-kit-v$VERSION-linux-x64-gnu.tar.gz"; do
 	[ -f "$DIST/$name" ] || die "draft download is missing $name; retry: $resume"
 done
@@ -1350,7 +1351,13 @@ URL="https://github.com/$REPO/releases/tag/v$VERSION"
 # transport failure; per-operation write-out identifies the failing asset.
 substep verify.public-downloads
 download_args=(--parallel --parallel-max 5 --fail-early)
-for name in SHA256SUMS release-index.json "$DARWIN" "omp-kit-v$VERSION-linux-arm64-gnu.tar.gz" "omp-kit-v$VERSION-linux-x64-gnu.tar.gz"; do
+public_names=(SHA256SUMS release-index.json "$DARWIN" "omp-kit-v$VERSION-linux-arm64-gnu.tar.gz" "omp-kit-v$VERSION-linux-x64-gnu.tar.gz")
+# Old tagged workflows can still be resumed. A tag containing the new attach
+# step must have all three siblings; missing public bytes cannot fall back.
+if [ -n "${SRC:-}" ] && grep -qF -- '--attach-draft-siblings' "$SRC/.github/workflows/release.yml"; then
+	for platform in "${SHIP[@]}"; do public_names+=("omp-kit-v$VERSION-$platform.tar.gz.sigstore.json"); done
+fi
+for name in "${public_names[@]}"; do
 	[ "${#download_args[@]}" -eq 4 ] || download_args+=(--next)
 	download_args+=(-fsSL --retry 3 -o "$PUB/$name" --write-out "$name"$'\t''%{time_total}'$'\t''%{exitcode}\n'
 		"https://github.com/$REPO/releases/download/v$VERSION/$name")
@@ -1372,8 +1379,10 @@ substep verify.archive-chains
 # The three fetch -> embedded consumer-verifier chains share no mutable files.
 # The helper owns bounded process groups, joins every result, and fails closed
 # on any chain failure. Checksums above and Gatekeeper below remain serial fences.
+bundle_check=
+if grep -qF -- '--attach-draft-siblings' "$SRC/.github/workflows/release.yml"; then bundle_check=required; fi
 bounded 330 python3 "$ROOT/scripts/release-public-verify.py" --public "$PUB" --source "$SRC" \
-	--version "$VERSION" --repo "$REPO" "${SHIP[@]}" || die "public archive verification failed"
+	--version "$VERSION" --repo "$REPO" ${bundle_check:+--verify-siblings} "${SHIP[@]}" || die "public archive verification failed"
 substep verify.gatekeeper
 mkdir "$PUB/x"
 tar -xf "$PUB/$DARWIN" -C "$PUB/x" bin/omp-kit

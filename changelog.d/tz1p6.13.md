@@ -1,0 +1,4 @@
+- The install command now stops on a failed or incomplete bootstrap download instead of reporting success.
+- Releases cut by the signed local release workflow attach verified archive signatures, so newcomers can install without using the anonymous GitHub REST quota.
+- An earlier attestation from another workflow or ref no longer blocks attaching the verified release signature.
+- The README now names Bun before the first rule check and fetches a verified two-case example from the installed release's exact tag.

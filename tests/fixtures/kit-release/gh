@@ -22,7 +22,7 @@ elif args[:2] == ["attestation", "verify"]:
         "--repo": "JYeswak/omp-kit-companion",
         "--cert-oidc-issuer": "https://token.actions.githubusercontent.com",
         "--signer-workflow": "JYeswak/omp-kit-companion/.github/workflows/release.yml",
-        "--source-digest": "a" * 40,
+        "--source-digest": os.environ.get("SYNTHETIC_GH_EXPECT_SOURCE_DIGEST", "a" * 40),
         "--predicate-type": "https://slsa.dev/provenance/v1",
     }
     try:

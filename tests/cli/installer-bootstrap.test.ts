@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { checkInstallerBootstrap } from "../../scripts/package-release";
 import { run, runSync, type RunResult } from "../../src/kitlib/run";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp";
-import { fixtureDeadlineS, fixtureLoad } from "./fixture-process.ts";
+import { fixtureDeadlineS, fixtureLoad, runFixtureAsync } from "./fixture-process.ts";
 import { startGithubApi, type GithubApiFixture } from "./github-api-fixture.ts";
 
 const root = resolve(import.meta.dir, "../..");
@@ -117,7 +117,8 @@ function expectRefusal(result: RunResult, code: string): void {
 
 // A real USTAR archive with controlled executable bytes; the hash and inventory
 // controls run unchanged. Candidate Python modules are deliberately poisonous.
-function archive(f: Fixture, probe?: string) {
+interface ArchiveFixture { path: string; index: string; bytes: Buffer; binary: Buffer; prefix: string }
+function archive(f: Fixture, probe?: string): ArchiveFixture {
 	const info = JSON.stringify({ data: { version, platform: { os: process.platform, arch: process.arch }, release: { source_tag: `v${version}` } } });
 	const binary = probe ?? `#!/bin/sh\nset -eu\n[ "$*" = '--info --json' ]\n[ -z "\${SENTINEL_PRIVATE_ENV:-}" ]\n[ "$HOME" = "$PWD" ]\n[ "$TMPDIR" = "$PWD" ]\n[ "$TMP" = "$PWD" ]\n[ "$TEMP" = "$PWD" ]\nfor directory in "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_DATA_HOME"; do [ -d "$directory" ]; done\nprintf '%s\\n' '${info}'\n`;
 	const files: Record<string, Buffer> = {
@@ -551,3 +552,132 @@ test("INSTALLREAPER1_MUTANT: restoring only the file-backed launch loses the unc
 		expect(() => expectEmbeddedReaperConsumer(mutant)).toThrow();
 	} finally { f.scratch.cleanup(); }
 }, fixtureDeadlineS(60) * 1000);
+
+async function withReleaseSibling(check: (fixture: {
+	attempt(): Promise<RunResult>; setBundle(value: string | null): void; setTag(value: string): void;
+	artifacts: ArchiveFixture; calls: string[]; verifierLog: string; bundle: string;
+}) => Promise<void>) {
+	const f = fixture();
+	const artifacts = archive(f);
+	const ref = `refs/tags/v${version}`;
+	const bundle = JSON.stringify({ subject: digest(artifacts.bytes), source: "a".repeat(40) });
+	let liveBundle: string | null = bundle;
+	const verifierLog = join(f.work, "verifier.jsonl");
+	const calls: string[] = [];
+	const commands = ["curl", "mktemp", "chmod", "rm"];
+	for (const name of commands) {
+		const path = Bun.which(name);
+		if (!path) throw new Error(`release sibling fixture requires ${name}`);
+		symlinkSync(path, join(f.work, "bin", name));
+	}
+	const tagFile = join(f.work, "tag");
+	const setTag = (value: string) => writeFileSync(tagFile, value);
+	setTag(`${"b".repeat(40)}\t${ref}\n${"a".repeat(40)}\t${ref}^{}\n`);
+	writeFileSync(join(f.work, "bin/git"), `#!${python}
+import os, sys
+from pathlib import Path
+assert sys.argv[1:] == ${JSON.stringify(["-c", "credential.helper=", "-c", "http.followRedirects=false", "ls-remote", "--exit-code", "--tags", "https://github.com/JYeswak/omp-kit-companion.git", ref, `${ref}^{}`])}
+assert "GIT_CONFIG_COUNT" not in os.environ and "GH_TOKEN" not in os.environ
+assert os.environ["GIT_CONFIG_NOSYSTEM"] == "1" and os.environ["GIT_TERMINAL_PROMPT"] == "0"
+assert os.environ["GIT_CONFIG_GLOBAL"] == os.devnull and os.environ["HOME"] == os.getcwd()
+sys.stdout.write(Path(${JSON.stringify(tagFile)}).read_text())
+`, { mode: 0o700 });
+	writeFileSync(join(f.work, "bin/gh"), `#!${python}
+import hashlib, json, os, sys
+from pathlib import Path
+assert os.environ["HOME"] == os.getcwd() and "GH_TOKEN" not in os.environ and "GH_CONFIG_DIR" not in os.environ
+args = sys.argv[1:]
+assert args[:2] == ["attestation", "verify"]
+flags = dict(zip(args[3::2], args[4::2]))
+signed = json.loads(Path(flags.pop("--bundle")).read_text())
+source = flags.pop("--source-digest")
+assert flags == {"--hostname":"github.com", "--repo":"JYeswak/omp-kit-companion",
+    "--cert-oidc-issuer":"https://token.actions.githubusercontent.com",
+    "--signer-workflow":"JYeswak/omp-kit-companion/.github/workflows/release.yml",
+    "--predicate-type":"https://slsa.dev/provenance/v1"}
+subject = hashlib.sha256(Path(args[2]).read_bytes()).hexdigest()
+with open(${JSON.stringify(verifierLog)}, "a") as log:
+    log.write(json.dumps({"subject": subject, "source": source, "signed": signed}) + "\\n")
+if signed != {"subject": subject, "source": source}:
+    sys.exit("signature subject or source differs")
+`);
+	const prefix = `/releases/download/v${version}/`;
+	const archivePath = artifacts.path.split("/").at(-1)!;
+	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+		const { pathname } = new URL(request.url);
+		expect(request.headers.get("authorization")).toBeNull();
+		calls.push(pathname);
+		if (pathname.startsWith("/repos/")) return new Response("rate limited", { status: 403, headers: { "x-ratelimit-remaining": "0" } });
+		if (pathname === prefix + "release-index.json") return new Response(readFileSync(artifacts.index));
+		if (pathname === prefix + archivePath) return new Response(artifacts.bytes);
+		if (pathname === prefix + archivePath + ".sigstore.json" && liveBundle !== null) return new Response(liveBundle);
+		return new Response(null, { status: 404 });
+	} });
+	const base = `http://127.0.0.1:${server.port}`;
+	try {
+		await check({ artifacts, calls, verifierLog, bundle,
+			setBundle: value => { liveBundle = value; }, setTag,
+			attempt: () => runFixtureAsync(["/bin/sh", join(f.work, "bootstrap/install.sh"), "--version", version,
+				"--index", base + prefix + "release-index.json", "--prefix", artifacts.prefix],
+				{ cwd: f.work, env: { ...f.env, OMP_KIT_GITHUB_API: base, GIT_CONFIG_COUNT: "999",
+					GH_CONFIG_DIR: join(f.work, "not-a-clean-gh-config") }, floor_s: 15 }),
+		});
+	} finally {
+		server.stop(true);
+		f.scratch.cleanup();
+	}
+}
+
+test("HI-P1 installs with REST 403 and exact signed release sibling", async () => {
+	await withReleaseSibling(async ({ attempt, artifacts, calls, verifierLog, bundle }) => {
+		const answer = await attempt();
+		expectSuccess(answer);
+		const subject = digest(artifacts.bytes);
+		const source = "a".repeat(40);
+		const receipt = `verified release: archive_sha256=${subject} bundle_sha256=${digest(Buffer.from(bundle))} source_sha=${source}`;
+		expect(decoder.decode(answer.stdout)).toContain(receipt);
+		expect(JSON.parse(readFileSync(verifierLog, "utf8"))).toEqual({ subject, source, signed: { subject, source } });
+		expect(calls).toEqual(["release-index.json", artifacts.path.split("/").at(-1)!, artifacts.path.split("/").at(-1)! + ".sigstore.json"]
+			.map(name => `/releases/download/v${version}/${name}`));
+		expect(readlinkSync(join(artifacts.prefix, "bin/omp-kit"))).toBe(`../releases/${version}/bin/omp-kit`);
+		expect(readFileSync(join(artifacts.prefix, "bin/omp-kit"))).toEqual(artifacts.binary);
+		console.log(`installer rc=${answer.rc}\n${decoder.decode(answer.stdout)}${decoder.decode(answer.stderr)}`);
+	});
+}, fixtureDeadlineS(20) * 1000);
+
+test("HI-N1 a wrong signed subject cannot activate", async () => {
+	await withReleaseSibling(async ({ attempt, artifacts, calls, setBundle, setTag, bundle }) => {
+		const prior = "../releases/1.2.2/bin/omp-kit";
+		const launcher = join(artifacts.prefix, "bin/omp-kit");
+		mkdirSync(join(artifacts.prefix, "releases/1.2.2/bin"), { recursive: true });
+		mkdirSync(join(artifacts.prefix, "bin"));
+		writeFileSync(join(artifacts.prefix, "releases/1.2.2/bin/omp-kit"), "prior executable");
+		symlinkSync(prior, launcher);
+		const refusals = async (code: string, rest = false) => {
+			const answer = await attempt();
+			expectRefusal(answer, code);
+			expect(calls.some(call => call.startsWith("/repos/"))).toBe(rest);
+			expect(readlinkSync(launcher)).toBe(prior);
+			expect(readFileSync(launcher, "utf8")).toBe("prior executable");
+			expect(existsSync(join(artifacts.prefix, `releases/${version}`))).toBe(false);
+			console.log(`installer rc=${answer.rc}\n${decoder.decode(answer.stdout)}${decoder.decode(answer.stderr)}`);
+		};
+		setBundle(JSON.stringify({ subject: "9".repeat(64), source: "a".repeat(40) }));
+		await refusals("KIT_ATTESTATION_UNVERIFIED");
+		setBundle("invalid JSON");
+		await refusals("KIT_ATTESTATION_BUNDLE_INVALID");
+		setBundle(bundle);
+		setTag(`${"b".repeat(40)}\trefs/tags/v${version}\n`);
+		await refusals("KIT_ATTESTATION_UNVERIFIED");
+		setTag(`${"a".repeat(40)}\trefs/tags/v${version}\n`.repeat(2));
+		await refusals("KIT_ATTESTATION_SOURCE_UNVERIFIED");
+		setBundle(null);
+		await refusals("KIT_ATTESTATION_BUNDLE_UNAVAILABLE", true);
+		setBundle(bundle);
+		setTag(`${"a".repeat(40)}\trefs/tags/v${version}\n`);
+		const recovered = await attempt();
+		expectSuccess(recovered);
+		expect(readFileSync(launcher)).toEqual(artifacts.binary);
+		console.log(`installer recovery rc=${recovered.rc}\n${decoder.decode(recovered.stdout)}${decoder.decode(recovered.stderr)}`);
+	});
+}, fixtureDeadlineS(30) * 1000);

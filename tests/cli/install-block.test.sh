@@ -1,8 +1,8 @@
 #!/bin/sh
 # install-block.test.sh — README install contract (INSTALLVER1 ompkit-fp72.135.1.11, OUTSIDERONE1 ompkit-fp72.135.1.17).
-# The README documents ONE command (curl ... installer/get.sh | sh) in both places it shows an install block, identical in
-# both, pointing at a get.sh that exists, with no gh-login step; get.sh's own behavior is tests/cli/get-sh.test.ts, and
-# the installer's logged-out network refusal is case 3 below. Every verdict comes from exit codes plus complete output.
+# Both README blocks must execute the one real bootstrap, not a drifting copy.
+# Default checks retain no-login/manual setup and the installer API refusal.
+# --hw11 runs one behavioral case against the literal commands in both blocks.
 # shellcheck source=tests/cli/git-env-fixtures.sh
 . "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/git-env-fixtures.sh"
 set -u
@@ -20,18 +20,68 @@ fail=0
 ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; }
 
-ONE='curl -fsSL https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh | sh'
+IFS= read -r ONE <<'EOF'
+sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh'
+EOF
 
 # 1. Extract the ```sh blocks that run get.sh: there are two, and each is exactly the one documented command.
 awk '/^```sh$/ { buf=""; inblock=1; next }
      inblock { buf = buf $0 "\n"; if ($0 == "```") { if (buf ~ /installer\/get\.sh/) printf "%s", buf; inblock=0 } }' \
   "$README" > "$TMP/blocks.txt"
-nblocks=$(grep -c '^curl ' "$TMP/blocks.txt" || true)
-if [ "${nblocks:-0}" = "2" ]; then ok; else bad "expected 2 install blocks, found ${nblocks:-0}"; fi
-distinct=$(grep '^curl ' "$TMP/blocks.txt" | sort -u)
-others=$(grep -v '^curl ' "$TMP/blocks.txt" | grep -v '^```$' | grep -vc '^$' || true)
+nblocks=$(grep -vc '^```$' "$TMP/blocks.txt" || true)
+if [ "${nblocks:-0}" = "2" ]; then ok; else bad "expected 2 one-line install blocks, found ${nblocks:-0}"; fi
+distinct=$(grep -v '^```$' "$TMP/blocks.txt" | sort -u)
+others=$(grep -vxF -e "$ONE" -e '```' "$TMP/blocks.txt" | grep -vc '^$' || true)
 if [ "$distinct" = "$ONE" ] && [ "${others:-1}" = "0" ]; then ok;
 else bad "install blocks are not exactly the one documented command: <<$(cat "$TMP/blocks.txt")>>"; fi
+
+if [ "$#" -ne 0 ]; then
+  [ "$#" -eq 2 ] && [ "$1" = "--hw11" ] && [ "$fail" -eq 0 ] || exit 1
+  mkdir "$TMP/home" "$TMP/bin"
+  ln -s /bin/sh "$TMP/bin/sh"
+  cat >"$TMP/curl-fixture" <<'EOF'
+#!/bin/sh
+[ "$*" = '-fsSL --proto =https --proto-redir =https --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh' ] || exit 42
+printf '%s\n' 'printf "%s\n" "fixture bootstrap executed" >>"$HOME/executions"' 'exit "$INSTALLER_RC"'
+exit "$CURL_RC"
+EOF
+  run_block() {
+    block=$1 expected_rc=$2 expected_cause=$3 expected_effect=$4
+    status=0
+    output=$(/usr/bin/env -i PATH="$TMP/bin" HOME="$TMP/home" CURL_RC="$5" INSTALLER_RC="$6" /bin/sh -c "$block" </dev/null 2>&1) || status=$?
+    printf 'bootstrap rc=%s output=%s\n' "$status" "$output"
+    [ "$status" -eq "$expected_rc" ] || return 1
+    case "$output" in *"$expected_cause"*) ;; *) return 1 ;; esac
+    if [ "$expected_effect" = once ]; then
+      [ "$(cat "$TMP/home/executions")" = "fixture bootstrap executed" ] || return 1
+      rm -f "$TMP/home/executions"
+    else
+      [ ! -e "$TMP/home/executions" ] || return 1
+    fi
+  }
+  while IFS= read -r block; do
+    [ "$block" != '```' ] || continue
+    case "$2" in
+      bootstrap-ok)
+        cp "$TMP/curl-fixture" "$TMP/bin/curl"
+        chmod +x "$TMP/bin/curl"
+        run_block "$block" 0 '' once 0 0 || exit 1 ;;
+      bootstrap-refuses)
+        run_block "$block" 127 'install: curl is required' never 0 0 || exit 1
+        cp "$TMP/curl-fixture" "$TMP/bin/curl"
+        chmod +x "$TMP/bin/curl"
+        run_block "$block" 18 '' never 18 0 || exit 1
+        run_block "$block" 27 '' once 0 27 || exit 1
+        rm -f "$TMP/bin/curl" ;;
+      *) exit 2 ;;
+    esac
+  done <"$TMP/blocks.txt"
+  case "$2" in
+    bootstrap-ok) echo 'HC-P1 INSTALL_COMMAND_OK' ;;
+    bootstrap-refuses) echo 'HC-N1 INSTALL_COMMAND_REFUSED' ;;
+  esac
+  exit 0
+fi
 
 # 2. The command points at a get.sh that exists, and the docs name no gh-login step or removed one-liner.
 if [ -f "$ROOT/installer/get.sh" ] && [ -x "$ROOT/installer/get.sh" ]; then ok; else bad "installer/get.sh is missing or not executable"; fi
