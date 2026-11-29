@@ -577,6 +577,27 @@ export const COMMANDS: readonly Command[] = [
 			], example: "omp-kit frontend check --require-approval --approval frontend.approval.json", runnable: false,
 				dataSchema: { type: "object", required: ["overall", "text"], properties: { overall: { enum: ["VERIFIED", "SELFTEST_PASS", "REFUSED"] }, text: { type: "string" } } } },
 		] },
+	{ name: "backend", description: "Verify 24 backend foundations against an approved repository", usage: "backend init|check [FLAGS]", flags: [],
+		example: "omp-kit backend check --prepare-approval", runnable: false, subcommands: [
+			{ name: "init", description: "Scaffold the project decisions without overwriting by default", usage: "backend init [FLAGS]", flags: [
+				{ name: "--out", value: "PATH", description: "Write decisions to this file, default backend.foundations.json" },
+				{ name: "--force", description: "Allow overwriting an existing decisions file" },
+				{ name: "--in", value: "PATH", description: "Foundation reference, default the installed reference" },
+				{ name: "--repo-dir", value: "PATH", description: "Repository tree to verify, default ." },
+				{ name: "--service-url", value: "URL", description: "HTTP(S) service URL passed to verifiers, never used as evidence" },
+			], example: "omp-kit backend init", runnable: false, mutation: true,
+				dataSchema: { type: "object", required: ["overall", "text"], properties: { overall: { enum: ["INITIALIZED", "REFUSED"] }, text: { type: "string" } } } },
+			{ name: "check", description: "Authenticate approval before running any project verifier", usage: "backend check [FLAGS]", flags: [
+				{ name: "--in", value: "PATH", description: "Decisions file, default backend.foundations.json" },
+				{ name: "--foundations", value: "PATH", description: "Foundation reference, default the installed reference" },
+				{ name: "--evidence", value: "PATH", description: "Read and recheck a prior evidence file" },
+				{ name: "--write-evidence", value: "PATH", description: "Seal evidence to a new file outside the verified tree" },
+				{ name: "--approval", value: "PATH", description: "Required signed owner approval for the exact tree, criteria and reference" },
+				{ name: "--prepare-approval", description: "Print the exact approval payload; do not execute project commands" },
+				{ name: "--selftest", description: "Run only the shipped fixture controls, not project verifiers" },
+			], example: "omp-kit backend check --approval backend.approval.json", runnable: false,
+				dataSchema: { type: "object", required: ["overall", "text"], properties: { overall: { enum: ["VERIFIED", "NEEDS_JUDGE", "APPROVAL_PAYLOAD", "SELFTEST_PASS", "REFUSED"] }, text: { type: "string" } } } },
+		] },
 	{ name: "rch", description: "Native remote-build lifecycle; no replacement daemon or cache policy", usage: "rch lease [FLAGS] -- COMMAND [ARG ...]", flags: [], example: "omp-kit rch lease --slots 2 --plan -- cargo test --locked -j 2", runnable: false, subcommands: [
 		{ name: "lease", description: "Observe, reclaim under native policy, admit, execute and verify next-agent readiness", usage: "rch lease --slots N [--worker ID] [--project PATH] [--plan | --apply --yes] -- COMMAND [ARG ...]", argument: "COMMAND", flags: [
 			...planApply,

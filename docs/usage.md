@@ -29,6 +29,25 @@ KIT="${KIT:-$HOME/.local/opt/omp-kit/bin/omp-kit}"
 `audit` lists receipts, `doctor` diagnoses safely, `capabilities` prints
 the exact command grammar (the same registry that drives `--help`).
 
+## Verify backend foundations
+
+`omp-kit backend init` scaffolds the 24 decisions. Set `--repo-dir` to the
+immutable source export and `--service-url` to an optional HTTP(S) test
+endpoint without credentials or a query. Implement the project verifiers
+inside that export. `omp-kit backend check --prepare-approval` prints the
+exact tree, decisions and reference digests without starting any verifier.
+
+Use `omp-kit backend check --approval backend.approval.json` only from a
+trusted runner that provisions the reviewer's Ed25519 public key outside
+project control. See the [backend foundations skill](../skills/backend-foundations/SKILL.md)
+for signing and isolation. `--write-evidence` selects a new file outside the
+export; `--evidence` re-runs the checks against a prior file. The report
+names failing foundation IDs and outcomes, not command lines or raw
+subprocess output. `--selftest` exercises only Kit's synthetic fixtures.
+A completed check still reports `data.overall: "NEEDS_JUDGE"` in JSON
+when human judgment is outstanding. Signed execution approval does not
+clear it; require `VERIFIED` to ship.
+
 ## First-verification evidence
 
 `omp-kit verify BEAD --export SHA` records original author claim/model,

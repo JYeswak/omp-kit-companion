@@ -15,7 +15,7 @@
 [Latest release](https://github.com/JYeswak/omp-kit-companion/releases/latest)
 <!-- kit-release:end -->
 
-A tested rule pack, 16 extensions, six skills, and a guarded CLI for an
+A tested rule pack, 16 extensions, seven skills, and a guarded CLI for an
 existing OMP install.
 
 Install the newest release with one command. It needs `curl`, `python3` (3.9 or
@@ -168,7 +168,7 @@ Existing profile entries are preserved; use their original receipt to undo them.
 
 ### Skills
 
-`skills/` ships six OMP skills:
+`skills/` ships seven OMP skills:
 
 - **omp-kit-native:** fleet situations mapped to the native verb that handles
   them (waiting, verification, publishing, CI state, scratch, sends, doctor,
@@ -185,6 +185,8 @@ Existing profile entries are preserved; use their original receipt to undo them.
 - **fleet-round:** `skills/fleet-round/scripts/fleet-round.ts` validates
   reports against br, git, tmux and Agent Mail. It names unobservable claims
   as UNKNOWN and escalates repeated project blockers at barriers.
+- **backend-foundations:** decide 24 backend foundations, then verify them
+  with signed owner approval using `omp-kit backend`.
 - **frontend-foundations:** decide 30 foundations first; use `omp-kit frontend`
   to verify the build before shipping.
 
@@ -448,6 +450,7 @@ publication and recovery adapters below do not replace the worker checkout route
 | `omp-kit project` | `project add REPO --session NAME [--workers N] [--profile P] [--plan\|--apply] [--undo RECEIPT]`; `project status SESSION\|--all [--json]`; `project goal SESSION --set TEXT\|--from-file FILE\|--pause\|--drop [--apply]` | Exact IDs for every session; UNKNOWN exits nonzero, not fleet health. | `omp-kit project status --all --json` |
 | `omp-kit test` | `test [--full] [--record] [--rules DIR --cases FILE] [--integrations] [--mcp] [--metamorphic] [--mutants] [--repeat N]` | Matcher conformance, external packs, live fixtures, per-profile integration and MCP proofs, mutation and flake checks | `omp-kit test --json` |
 | `omp-kit frontend` | `frontend check [FLAGS]` | Run all project verifiers and seal build-bound evidence | `omp-kit frontend check` |
+| `omp-kit backend` | `backend init [FLAGS]`; `backend check [--prepare-approval\|--approval PATH\|--selftest] [FLAGS]` | Scaffold 24 decisions; authenticate approval before running verifiers and seal repository-bound evidence | `omp-kit backend check --prepare-approval` |
 | `omp-kit doctor` | `doctor [--scope NAME] [--project PATH] [--profile NAME] [--staged] [--deep --yes]` | Read-only diagnosis of one scope (table below) | `omp-kit doctor --scope lsp --json` |
 | `omp-kit health` | `health` | Strict monitoring status | `omp-kit health --json` |
 | `omp-kit apply` | `apply rules\|policy\|extensions\|plugin\|mcp [--plan\|--apply]` | Plan/apply a kit component with a receipt | `omp-kit apply rules --plan --json` |

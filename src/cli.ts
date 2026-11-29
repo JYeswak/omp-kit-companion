@@ -152,6 +152,8 @@ const handlers = new Map<string, CommandHandler>();
 registerCommandHandler("tools verify", toolsVerifyCommand);
 registerCommandHandler("tools update", toolsUpdateCommand);
 registerCommandHandler("frontend check", frontendCheckCommand);
+registerCommandHandler("backend init", request => runBackendCommand("init", request));
+registerCommandHandler("backend check", request => runBackendCommand("check", request));
 
 /** Register a real handler by grammar path (e.g. "apply rules"); absent handlers remain unavailable. */
 export function registerCommandHandler(path: string, handler: CommandHandler): void {
@@ -499,6 +501,38 @@ async function frontendCheckCommand({ flags }: ParsedCommand): Promise<CliResult
 		data: { overall: code ? "REFUSED" : selftest ? "SELFTEST_PASS" : "VERIFIED", text: messages.join("\n") },
 		...(code ? { errors: [{ code: selftest ? "FRONTEND_SELFTEST_FAILED" : "FOUNDATIONS_UNVERIFIED",
 			message: findings.join("\n"), remediation: selftest ? "Inspect the failed fixture." : "Resolve the findings before shipping." }] } : {}),
+	};
+}
+
+async function runBackendCommand(action: "init" | "check", { command, flags }: ParsedCommand): Promise<CliResult> {
+	const root = kitIdentity().release.root;
+	if (!root) return refusal("RELEASE_ROOT_UNAVAILABLE", "Could not locate backend foundations.", "Use the installed Kit binary or run the source CLI.");
+	const selftest = flags.has("--selftest");
+	if (selftest && command.flags.some(flag => flag.name !== "--selftest" && flags.has(flag.name)))
+		return refusal("SELFTEST_OPTIONS_REFUSED", "Backend selftest uses only the shipped fixtures.", "Run backend check --selftest without project options.");
+	const argv = [process.execPath, "run", "--no-env-file", "--config=/dev/null", join(root, "skills", "backend-foundations", "scripts", `${action}.mjs`)];
+	for (const flag of command.flags) {
+		const value = flags.get(flag.name);
+		if (value === undefined) continue;
+		argv.push(flag.name);
+		if (typeof value === "string") argv.push(value);
+	}
+	const result = await runBounded(argv, { cwd: process.cwd(), env: { ...process.env, BUN_BE_BUN: "1" },
+		deadline_s: action === "init" || flags.has("--prepare-approval") ? 30 : selftest ? 245 : 7500,
+		max_output_bytes: 2 * 1048576, max_total_bytes: 2 * 1048576 });
+	const failure = result.timed_out || result.killed ? "Foundations process timed out." :
+		result.truncated ? "Foundations process exceeded its output limit." : "";
+	const needsJudge = !failure && action === "check" && !selftest && !flags.has("--prepare-approval") && result.rc === 3;
+	const code = !failure && (result.rc === 0 || needsJudge) ? 0 : 1;
+	const decode = new TextDecoder();
+	return {
+		code, verification: "PERFORMED",
+		data: { overall: code ? "REFUSED" : selftest ? "SELFTEST_PASS" : action === "init" ? "INITIALIZED" :
+			flags.has("--prepare-approval") ? "APPROVAL_PAYLOAD" : needsJudge ? "NEEDS_JUDGE" : "VERIFIED", text: decode.decode(result.stdout).trimEnd() },
+		...(code ? { errors: [{ code: selftest ? "BACKEND_SELFTEST_FAILED" :
+			action === "init" ? "FOUNDATIONS_INIT_REFUSED" : "FOUNDATIONS_UNVERIFIED",
+			message: [decode.decode(result.stderr).trimEnd(), failure].filter(Boolean).join("\n") || "Foundations process did not complete.",
+			remediation: selftest ? "Inspect the failed fixture." : "Resolve the findings and rerun the command." }] } : {}),
 	};
 }
 
