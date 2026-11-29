@@ -1,0 +1,1 @@
+- Changed-path preflight now generates `MANIFEST.tsv` from the staged export, so tests that read the rule manifest no longer fail because the file is missing.

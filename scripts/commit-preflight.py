@@ -7,8 +7,8 @@ object directory, never writing the caller's index or object store. --message
 FILE supplies planned trailers; absent it Deploy-Step uses an empty message.
 --tests FILE... (EXPORTTEST1, EXPORTPARITY1) runs those test files in the
 verdict's shape: a stamped `git archive` of the HEAD commit with the judged index's changes
-overlaid, a fresh `git init -q` (no history), a long TMPDIR under the export's
-var/agent-tmp, each file through `heavy`. A
+overlaid, a fresh `git init -q` (no history), the generated MANIFEST.tsv, and a
+long TMPDIR under the export's var/agent-tmp, each file through `heavy`. A
 failing file is REFUSED EXPORT_TEST_FAILED naming it. Absent --tests no test runs.
 --tests affected (PREFLIGHTAFFECTED1) selects the files the push gate's affected-test stage
 would run for the staged paths (scripts/affected-tests.ts) and runs those the same way.
@@ -285,6 +285,18 @@ def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers:
     stamp = {'source_revision': head, 'overlay': overlay, 'deleted': deleted}
     (archive / '.git' / 'omp-kit-export.json').write_text(json.dumps(stamp, indent=1) + '\n')
     print('export: HEAD ' + head + ' + ' + str(len(overlay)) + ' overlaid, ' + str(len(deleted)) + ' deleted (.git/omp-kit-export.json)', flush=True)
+    # Match the full-suite export: derive the default pack from the judged bytes.
+    manifest = archive / 'MANIFEST.tsv'
+    generator = archive / 'scripts' / 'build-manifest.sh'
+    if not manifest.is_file() and generator.is_file():
+        # The runtime adapter needs an owned TMPDIR outside the source tree.
+        result = command(['sh', str(generator), '--stdout'], {**clean_env, 'TMPDIR': str(scratch)}, cwd=str(archive))
+        stderr = result.stderr.decode(errors='replace')
+        if result.rc:
+            raise RuntimeError('manifest generation failed (exit ' + str(result.rc) + '): ' + stderr.strip())
+        sys.stderr.write(stderr)
+        with manifest.open('xb') as output:
+            output.write(result.stdout)
     if (root / 'node_modules').is_dir() and not (archive / 'node_modules').exists():
         (archive / 'node_modules').symlink_to(root / 'node_modules')
     # PREFLIGHTWS1 (ompkit-1ra0d.54): a workspace package's test resolves its own dependencies from the

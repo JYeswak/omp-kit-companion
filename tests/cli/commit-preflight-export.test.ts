@@ -4,8 +4,10 @@
 // full-suite-verdict.sh. Planted: a suite that needs all three passes. Control: the same suite
 // asserting a wrong stamp is still refused EXPORT_TEST_FAILED.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { resolveOmpIdentity } from "../../src/paths.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
@@ -25,8 +27,8 @@ const env: Record<string, string | undefined> = {
 };
 const suite = "tests/cli/layout.test.py";
 
-async function sh(argv: string[], floor = 20) {
-	const result = await runFixtureAsync(argv, { cwd: repo, env, floor_s: floor });
+async function sh(argv: string[], floor = 20, cwd = repo, extraEnv = {}) {
+	const result = await runFixtureAsync(argv, { cwd, env: { ...env, ...extraEnv }, floor_s: floor });
 	const decoder = new TextDecoder();
 	return { rc: result.rc, out: decoder.decode(result.stdout) + decoder.decode(result.stderr) };
 }
@@ -82,6 +84,43 @@ test("--tests export carries the stamp, the overlay record and a repository root
 	expect(refused.out).toContain("source_revision unstamped");
 	expect(refused.out).toContain(`REFUSED EXPORT_TEST_FAILED ${suite} (exit 1)`);
 }, fixtureDeadlineS(300) * 1000);
+
+test("PREFLIGHTMANIFEST1: an exported test reads the manifest of the staged rule bytes", async () => {
+	const manifestRepo = join(scratch.path, "manifest-repo");
+	for (const dir of ["scripts", "rules", "tests/cli"]) mkdirSync(join(manifestRepo, dir), { recursive: true });
+	const ompSource = resolveOmpIdentity().source;
+	const git = async (...args: string[]) => {
+		const result = await sh(["git", ...args], 20, manifestRepo);
+		expect(result.rc, result.out).toBe(0);
+	};
+	await git("init", "-q", "--template=");
+	for (const file of ["build-manifest.sh", "kitlib-tmp.sh", "rule-class.ts", "runtime-adapter.sh"]) {
+		copyFileSync(join(source, "scripts", file), join(manifestRepo, "scripts", file));
+	}
+	const rule = "rules/manifest-fixture.md";
+	const original = "---\nalwaysApply: true\n---\nOriginal rule.\n";
+	writeFileSync(join(manifestRepo, rule), original);
+	await git("add", "scripts", rule);
+	await git("commit", "-qm", "seed manifest fixture");
+	const staged = original.replace("Original", "Staged");
+	writeFileSync(join(manifestRepo, rule), staged);
+	const digest = createHash("sha256").update(staged).digest("hex");
+	const manifestTest = "tests/cli/manifest.test.py";
+	writeFileSync(join(manifestRepo, manifestTest), [
+		"with open('MANIFEST.tsv', encoding='utf-8') as handle:",
+		"    assert handle.readline(256).rstrip() == 'name\\tsha256\\tclass\\tpack'",
+		`    assert handle.readline(256).split('\\t')[:3] == ['manifest-fixture', '${digest}', 'always']`,
+		"print('staged rule manifest ok')",
+		"",
+	].join("\n"));
+	const result = await sh(
+		["sh", join(source, "scripts/commit-preflight.sh"), "--files", rule, manifestTest, "--tests", manifestTest],
+		120, manifestRepo, { OMP_SRC: ompSource },
+	);
+	expect(result.rc, result.out).toBe(0);
+	expect(result.out).toContain("staged rule manifest ok");
+	expect(result.out).toContain(`PASS export-test:${manifestTest}`);
+}, fixtureDeadlineS(180) * 1000);
 
 // The gate runs bun through suite-metrics.py stage with --timeout=120000; bun's own default is 5 s.
 // The planted wait is real on purpose: it is bun's per-test wall-clock timeout under test.
