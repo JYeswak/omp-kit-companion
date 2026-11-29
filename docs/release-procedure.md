@@ -366,6 +366,10 @@ signing/publication failure recovers from that same successful candidate run
 sh scripts/package-release.sh --version X.Y.Z --platform darwin-arm64-none --out ABSOLUTE_DIR
 ```
 
+Build from a clean Git checkout or a stamped `omp-kit scratch new --export SHA`.
+Packaging preserves the exact `source_revision` in the archived `package.json`
+and refuses `SOURCE_REVISION_UNKNOWN` if it cannot establish that build metadata.
+
 Repeat per platform. `release-index.json` lists every archive with its
 sha256; the installer (`installer/install.sh --version X.Y.Z --index URL
 --prefix DIR`) verifies the hash before installing and refuses on mismatch.

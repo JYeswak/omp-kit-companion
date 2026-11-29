@@ -120,9 +120,9 @@ function writeAll(fd: number, bytes: Uint8Array): void {
  * package.json (.version and, when present, .omp.version) so the archive
  * carries the version it was built for, independent of the source tree's
  * working version. Preserve other metadata and bind source_revision to the
- * selected build source (or null). Refuses unparseable package.json fail-closed.
+ * selected build source. Refuses unparseable package.json fail-closed.
  */
-function stampPackageVersion(source: Buffer, version: string, sourceRevision: string | null): Buffer {
+function stampPackageVersion(source: Buffer, version: string, sourceRevision: string): Buffer {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(source.toString("utf8"));
@@ -145,47 +145,64 @@ function stampPackageVersion(source: Buffer, version: string, sourceRevision: st
 }
 
 /** Bind only the generated pack column to the same final identity as package.json. */
-function stampRuleManifest(manifest: Buffer, revision: string | null): Buffer {
-	const pack = revision ?? `uncommitted-${new Date().toISOString().slice(0, 10)}`;
+function stampRuleManifest(manifest: Buffer, revision: string): Buffer {
 	const rows = manifest.toString("utf8").split("\n");
 	for (let i = 1; i < rows.length - 1; i++) {
 		const row = rows[i]!;
 		const packStart = row.lastIndexOf("\t") + 1;
 		if (packStart === 0 || packStart === row.length) fail("MANIFEST_PACK_UNSTAMPABLE");
-		rows[i] = row.slice(0, packStart) + pack;
+		rows[i] = row.slice(0, packStart) + revision;
 	}
 	return Buffer.from(rows.join("\n"));
 }
 
 /**
  * Build-source metadata only, not authenticated provenance. An archive's expanded
- * export-subst stamp survives without Git; a checkout must have its own clean HEAD.
+ * export-subst stamp survives without Git or with a history-free git init;
+ * a checkout with a HEAD must still be clean.
  * Never discover an ancestor repository or let inherited GIT_* select another tree.
  * A final observation may only retain the initially observed revision, never upgrade it.
  */
-export function packageSourceRevision(sourceRoot: string, sourcePackage: Uint8Array, initialRevision?: string | null): string | null {
- if (initialRevision === null) return null;
- try {
-  const physicalRoot = realpathSync(sourceRoot);
-  if (!existsSync(join(physicalRoot, ".git"))) {
-   const parsed: unknown = JSON.parse(Buffer.from(sourcePackage).toString("utf8"));
-   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !("source_revision" in parsed)) return null;
-   return typeof parsed.source_revision === "string" && (parsed.source_revision.length === 40 || parsed.source_revision.length === 64) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(parsed.source_revision)
-    && (initialRevision === undefined || initialRevision === parsed.source_revision) ? parsed.source_revision : null;
-  }
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-  const git = (args: string[]): string | null => {
-   const child = Bun.spawnSync(["git", "-C", physicalRoot, ...args], { cwd: physicalRoot, env, stdout: "pipe", stderr: "pipe" });
-   return child.exitCode === 0 ? child.stdout.toString().trim() : null;
-  };
-  const top = git(["rev-parse", "--show-toplevel"]);
-  if (!top || realpathSync(top) !== physicalRoot || git(["status", "--porcelain=v1", "--untracked-files=all"]) !== "") return null;
-  const revision = git(["rev-parse", "--verify", "HEAD"]);
-  return revision && (revision.length === 40 || revision.length === 64) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)
-   && (initialRevision === undefined || initialRevision === revision) ? revision : null;
- } catch {
-  return null;
- }
+export async function packageSourceRevision(sourceRoot: string, sourcePackage: Uint8Array, initialRevision?: string | null): Promise<string | null> {
+	if (initialRevision === null) return null;
+	try {
+		const physicalRoot = realpathSync(sourceRoot);
+		const decode = new TextDecoder();
+		let revision: unknown;
+		if (lstatSync(join(physicalRoot, ".git"), { throwIfNoEntry: false })) {
+			const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+			const git = async (args: string[]) => {
+				const result = await runBounded(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", ...args],
+					{ cwd: physicalRoot, env, deadline_s: 10, max_output_bytes: 64 * 1024 });
+				if (result.timed_out || result.killed || result.truncated) throw new Error("incomplete Git result");
+				return result;
+			};
+			const top = await git(["rev-parse", "--show-toplevel"]);
+			if (top.rc !== 0 || realpathSync(decode.decode(top.stdout).trimEnd()) !== physicalRoot) return null;
+			const head = await git(["rev-parse", "--verify", "--quiet", "HEAD"]);
+			if (head.rc === 0) {
+				const status = await git(["status", "--porcelain=v1", "--untracked-files=all"]);
+				if (status.rc !== 0 || status.stdout.length !== 0) return null;
+				revision = decode.decode(head.stdout).trimEnd();
+			} else {
+				if (head.rc !== 1 || head.stderr.length !== 0) return null;
+				// Only a Git-confirmed unborn repository permits stamp fallback.
+				const status = await git(["status", "--porcelain=v2", "--branch", "--untracked-files=no"]);
+				if (status.rc !== 0 || status.stderr.length !== 0
+					|| !decode.decode(status.stdout).startsWith("# branch.oid (initial)\n")) return null;
+			}
+		}
+		if (revision === undefined) {
+			const parsed: unknown = JSON.parse(decode.decode(sourcePackage));
+			if (!record(parsed)) return null;
+			revision = parsed.source_revision;
+		}
+		return typeof revision === "string" && (revision.length === 40 || revision.length === 64)
+			&& /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)
+			&& (initialRevision === undefined || initialRevision === revision) ? revision : null;
+	} catch {
+		return null;
+	}
 }
 export function packageSecretOutputGuard(source: Buffer): Buffer {
 	const file = "extensions/secret-output-guard.ts";
@@ -425,6 +442,9 @@ async function run(): Promise<void> {
 	} catch (error) {
 		fail(error instanceof Error ? error.message : String(error));
 	}
+	const sourcePackage = safeSource("package.json");
+	const initialSourceRevision = await packageSourceRevision(root, sourcePackage);
+	if (initialSourceRevision === null) fail("SOURCE_REVISION_UNKNOWN: package a clean checkout or a stamped git export");
 	const judging = await runBounded(["python3", "-B", "-m", "suite-metrics", "judging-files"], {
 		cwd: root, env: { ...process.env, PYTHONPATH: join(root, "scripts") }, deadline_s: 10,
 	});
@@ -432,8 +452,6 @@ async function run(): Promise<void> {
 		fail(`JUDGING_FILES_FAILED: ${new TextDecoder().decode(judging.stderr)}`);
 	const judgingFiles = new TextDecoder().decode(judging.stdout).trim().split("\n");
 	await checkInstallerBootstrap(root);
-	const sourcePackage = safeSource("package.json");
-	const initialSourceRevision = packageSourceRevision(root, sourcePackage);
 	const components = releaseComponents(root);
 	const filename = `omp-kit-v${version}-${key}.tar.gz`;
 	const output = join(out, filename);
@@ -514,7 +532,8 @@ async function run(): Promise<void> {
 		// changed/dirty HEAD, not transient edit-and-revert or authenticated source binding.
 		const finalSourcePackage = safeSource("package.json");
 		const source_revision = finalSourcePackage.equals(sourcePackage)
-			? packageSourceRevision(root, finalSourcePackage, initialSourceRevision) : null;
+			? await packageSourceRevision(root, finalSourcePackage, initialSourceRevision) : null;
+		if (source_revision === null) fail("SOURCE_REVISION_UNKNOWN: source revision changed during packaging");
 		content.set("package.json", stampPackageVersion(sourcePackage, version, source_revision));
 		content.set("MANIFEST.tsv", stampRuleManifest(ruleManifest, source_revision));
 		const manifest = Buffer.from(`${JSON.stringify({ schema_version: 1, version, source_tag: `v${version}`,

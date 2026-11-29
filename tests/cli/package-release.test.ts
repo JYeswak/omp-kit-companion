@@ -16,7 +16,7 @@ import type { handleToolCall as sourceHandleToolCall } from "../../extensions/fl
 import type sourceInstallAncestorPrefix from "../../extensions/install-ancestor-prefix.ts";
 import { boardScenarioSync, startBoard } from "../fleet-guard/board-fixture.ts";
 import { run as runBounded } from "../../src/kitlib/run.ts";
-import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { startGithubApiProcess } from "./github-api-fixture.ts";
 import { repo, caseCwd, nativeCacheEnv, output, stubFirstPath, authorityPath, platform, key, indexPath,
  asset, bytes, index, sourceRevision, sourceGit, sourceTree, installArgs, installCandidate, run, candidateEnv,
@@ -333,7 +333,7 @@ test("packaging's manifest producer supersedes stale input and changed rule byte
  expect(readFileSync(join(selected, "MANIFEST.tsv"), "utf8")).toBe(stale);
 });
 
-test("SourceStamp uses the physical source checkout and refuses dirty, missing, or unexpanded identity", () => {
+test("SourceStamp uses the physical source checkout and refuses dirty, missing, or unexpanded identity", async () => {
 	const selected = join(output, "source-stamp-checkout");
 	mkdirSync(selected);
 	const packagePath = join(selected, "package.json");
@@ -343,64 +343,95 @@ test("SourceStamp uses the physical source checkout and refuses dirty, missing, 
 	sourceGit(selected, ["add", "package.json"]);
 	sourceGit(selected, ["-c", "core.hooksPath=/dev/null", "commit", "-qm", "SourceStamp fixture"]);
 	const revision = sourceGit(selected, ["rev-parse", "HEAD"]).toString().trim();
-	expect(packageSourceRevision(selected, packageBytes)).toBe(revision);
-	expect(packageSourceRevision(selected, packageBytes, revision)).toBe(revision);
+	expect(await packageSourceRevision(selected, packageBytes)).toBe(revision);
+	expect(await packageSourceRevision(selected, packageBytes, revision)).toBe(revision);
 	const originalGitDir = process.env.GIT_DIR;
 	const originalWorkTree = process.env.GIT_WORK_TREE;
 	try {
 		process.env.GIT_DIR = join(repo, ".git");
 		process.env.GIT_WORK_TREE = repo;
-		expect(packageSourceRevision(selected, packageBytes)).toBe(revision);
+		expect(await packageSourceRevision(selected, packageBytes)).toBe(revision);
 	} finally {
 		if (originalGitDir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = originalGitDir;
 		if (originalWorkTree === undefined) delete process.env.GIT_WORK_TREE; else process.env.GIT_WORK_TREE = originalWorkTree;
 	}
 	appendFileSync(packagePath, "\n");
-	expect(packageSourceRevision(selected, readFileSync(packagePath))).toBe(null);
-	expect(packageSourceRevision(selected, readFileSync(packagePath), revision)).toBe(null);
+	expect(await packageSourceRevision(selected, readFileSync(packagePath))).toBe(null);
+	expect(await packageSourceRevision(selected, readFileSync(packagePath), revision)).toBe(null);
 	sourceGit(selected, ["add", "package.json"]);
-	expect(packageSourceRevision(selected, readFileSync(packagePath))).toBe(null);
+	expect(await packageSourceRevision(selected, readFileSync(packagePath))).toBe(null);
 	sourceGit(selected, ["-c", "core.hooksPath=/dev/null", "commit", "-qm", "SourceStamp changed fixture"]);
 	const changedRevision = sourceGit(selected, ["rev-parse", "HEAD"]).toString().trim();
 	expect(changedRevision).not.toBe(revision);
-	expect(packageSourceRevision(selected, readFileSync(packagePath))).toBe(changedRevision);
-	expect(packageSourceRevision(selected, readFileSync(packagePath), revision)).toBe(null);
-	expect(packageSourceRevision(selected, readFileSync(packagePath), null)).toBe(null);
+	expect(await packageSourceRevision(selected, readFileSync(packagePath))).toBe(changedRevision);
+	expect(await packageSourceRevision(selected, readFileSync(packagePath), revision)).toBe(null);
+	expect(await packageSourceRevision(selected, readFileSync(packagePath), null)).toBe(null);
 	writeFileSync(join(selected, "untracked-source.ts"), "export const changed = true;\n");
-	expect(packageSourceRevision(selected, readFileSync(packagePath))).toBe(null);
+	expect(await packageSourceRevision(selected, readFileSync(packagePath))).toBe(null);
 	const nested = join(selected, "gitless-source");
 	mkdirSync(nested);
-	expect(packageSourceRevision(nested, packageBytes)).toBe(null);
-	expect(packageSourceRevision(join(output, "does-not-exist"), packageBytes)).toBe(null);
-	expect(packageSourceRevision(join(output, "does-not-exist"), packageBytes, revision)).toBe(null);
+	expect(await packageSourceRevision(nested, packageBytes)).toBe(null);
+	expect(await packageSourceRevision(join(output, "does-not-exist"), packageBytes)).toBe(null);
+	expect(await packageSourceRevision(join(output, "does-not-exist"), packageBytes, revision)).toBe(null);
 });
 
-test("SourceStamp: a native package without an archive stamp keeps its shipped rule pack unverified", async () => {
+const refFormatHelp = runFixture(["git", "init", "-h"], { cwd: output });
+const supportsRefFormat = [refFormatHelp.stdout, refFormatHelp.stderr]
+	.some(bytes => new TextDecoder().decode(bytes).includes("--ref-format"));
+test.skipIf(!supportsRefFormat)("SourceStamp honors native Git HEAD in clean files and reftable checkouts", async () => {
+	for (const format of ["files", "reftable"]) {
+		const root = join(output, `source-stamp-${format}`);
+		mkdirSync(root);
+		const pkg = join(root, "package.json");
+		const bytes = Buffer.from(JSON.stringify({ source_revision: "$Format:%H$" }));
+		writeFileSync(pkg, bytes);
+		sourceGit(root, ["init", "-q", "--template=", `--ref-format=${format}`]);
+		sourceGit(root, ["add", "package.json"]);
+		sourceGit(root, ["-c", "core.hooksPath=/dev/null", "commit", "-qm", `SourceStamp ${format}`]);
+		const head = sourceGit(root, ["rev-parse", "--verify", "HEAD"]).toString().trim();
+		expect(await packageSourceRevision(root, bytes)).toBe(head);
+		const misleading = Buffer.from(JSON.stringify({ source_revision: head }));
+		writeFileSync(pkg, misleading);
+		expect(await packageSourceRevision(root, misleading)).toBeNull();
+	}
+});
+
+test("SourceStamp: a native package without an archive stamp refuses without emitting an artifact", async () => {
 	const unverified = join(output, "unverified-source");
 	cpSync(join(output, "archived-source"), unverified, { recursive: true });
 	sourceTree(unverified, "release");
 	const metadataPath = join(unverified, "package.json");
 	chmodSync(metadataPath, 0o600);
 	const metadata = JSON.parse(readFileSync(metadataPath, "utf8"));
-	metadata.source_revision = "$Format:%H$";
+	delete metadata.source_revision;
 	writeFileSync(metadataPath, JSON.stringify(metadata));
+	sourceGit(unverified, ["init", "-q", "--template="]);
+	const before = readdirSync(output).sort();
 	const result = await runBounded(["sh", join(unverified, "scripts/package-release.sh"), "--version", "1.2.4",
 		"--platform", key, "--out", output], { cwd: output, env: { ...process.env, OMP_KIT_TEST_WORK_ROOT: output, TMPDIR: output }, deadline_s: fixtureDeadlineS(90) });
-	expect(result.rc, Buffer.from(result.stderr).toString()).toBe(0);
-	const built = JSON.parse(Buffer.from(result.stdout).toString());
-	const members = await new Bun.Archive(readFileSync(join(output, built.filename))).files();
-	expect(JSON.parse(await members.get("package.json")!.text()).source_revision).toBeNull();
-	const rules = parseRuleManifest(await members.get("MANIFEST.tsv")!.text());
-	expect(rules.every(rule => rule.pack.startsWith("uncommitted-"))).toBe(true);
+	expect(result.rc, Buffer.from(result.stderr).toString()).toBe(1);
+	expect(Buffer.from(result.stderr).toString()).toContain("SOURCE_REVISION_UNKNOWN");
+	expect(readdirSync(output).sort()).toEqual(before);
 }, fixtureDeadlineS(120) * 1_000);
 
-test("SourceStamp retains actual Git archive expansion without selecting an ancestor checkout", () => {
+test("SourceStamp retains actual Git archive expansion without selecting an ancestor checkout", async () => {
 	const archived = join(output, "archived-source");
-	expect(packageSourceRevision(archived, readFileSync(join(archived, "package.json")))).toBe(sourceRevision);
-	expect(packageSourceRevision(archived, readFileSync(join(archived, "package.json")), sourceRevision)).toBe(sourceRevision);
+	expect(await packageSourceRevision(archived, readFileSync(join(archived, "package.json")))).toBe(sourceRevision);
+	expect(await packageSourceRevision(archived, readFileSync(join(archived, "package.json")), sourceRevision)).toBe(sourceRevision);
 	for (const stamp of ["$Format:%H$", "v1.2.3", "abc1234", "a".repeat(40) + "\n", "a".repeat(64) + "\n", "A".repeat(40), "x".repeat(1_000_000)]) {
-		expect(packageSourceRevision(archived, Buffer.from(JSON.stringify({ source_revision: stamp })))).toBe(null);
+		expect(await packageSourceRevision(archived, Buffer.from(JSON.stringify({ source_revision: stamp })))).toBe(null);
 	}
+});
+
+test("SourceStamp retains the archive revision with its own unborn Git root", async () => {
+	const archived = join(output, "archived-source");
+	const isolated = join(output, "export-with-unborn-git");
+	mkdirSync(isolated);
+	sourceGit(isolated, ["init", "-q", "--template="]);
+	const packageBytes = readFileSync(join(archived, "package.json"));
+	expect(await packageSourceRevision(isolated, packageBytes)).toBe(sourceRevision);
+	expect(await packageSourceRevision(isolated, packageBytes, sourceRevision)).toBe(sourceRevision);
+	expect(await packageSourceRevision(isolated, packageBytes, "0".repeat(40))).toBe(null);
 });
 
 test("SourceStamp stays outside the closed release manifest schema", () => {

@@ -1,0 +1,1 @@
+- Release archives preserve the exact revision from `omp-kit scratch new --export`; packaging refuses if source provenance is missing or changes during the build.
