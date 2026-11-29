@@ -3170,7 +3170,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			"Set OMP_KIT_TEST_LABEL_NAMESPACE=com.omp-kit.test.<random> in tests and smoke runs only; production leaves it unset.");
 	}
 	// LOOPCLOSEWIRE1: loop-close is operator-configured like the commandConfigKey jobs, but its
-	// config is {repo, mailTo, mailProject} rather than {argv, cwd}, so it resolves here in parallel.
+	// config supplies a repo rather than a command, so it resolves here in parallel.
 	const loopCloseUnset: Record<string, { status: "UNCONFIGURED" | "INVALID"; reason: string; configPath: string }> = {};
 	const loopCloseReady: Record<string, LoopCloseConfig> = {};
 	for (const name of names) {
@@ -3182,7 +3182,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 	const loopCloseRefusal = (name: string): CliResult => {
 		const unset = loopCloseUnset[name]!;
 		return refusal(`LOOP_CLOSE_${unset.status === "INVALID" ? "CONFIG_INVALID" : "UNCONFIGURED"}`, `loop-close has no usable config: ${unset.reason}`,
-			`Add "loopClose": {"repo": "/absolute/dir", "mailTo": "...", "mailProject": "..."} to ${unset.configPath} (or set LOOP_CLOSE_REPO/LOOP_CLOSE_MAIL_TO/LOOP_CLOSE_MAIL_PROJECT/LOOP_CLOSE_MAIL_FROM); nothing was changed.`);
+			`Add "loopClose": {"repo": "/absolute/dir"} to ${unset.configPath} (or set LOOP_CLOSE_REPO); nothing was changed.`);
 	};
 	const unconfiguredRefusal = (name: string): CliResult => {
 		const command = operator[name]!;
@@ -3381,7 +3381,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 				// No repo to run in; --fix never installs an unconfigured job.
 				allChecks.push({ id: "configured", status: "WARN", job: name,
 					message: `${name} is ${loopUnset.status}: ${loopUnset.reason}`,
-					remediation: `Add "loopClose": {"repo": "/absolute/dir", "mailTo": "...", "mailProject": "..."} to ${loopUnset.configPath}, then run omp-kit service install ${name} --apply --yes.` });
+					remediation: `Add "loopClose": {"repo": "/absolute/dir"} to ${loopUnset.configPath}, then run omp-kit service install ${name} --apply --yes.` });
 				continue;
 			}
 			const unconfigured = operator[name!];
@@ -3803,8 +3803,8 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			} finally { lock.release(); }
 		}
 		if (job.name === "loop-close") {
-			// LOOPCLOSEWIRE1: the consumer repo and mailbox come from the loopClose key
-			// (env overrides); without a repo the run refuses instead of filing into $HOME.
+			// LOOPCLOSEWIRE1: without an explicitly configured repo the job refuses
+			// instead of filing into $HOME.
 			const configured = loopCloseReady[job.name];
 			if (configured === undefined) {
 				lock.release();
@@ -3817,8 +3817,6 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 					ledgerPath: process.env.LOOP_CLOSE_LEDGER ?? gateEventsPath(process.env, home),
 					statePath: join(root, "loop-close.json"), home, repo: configured.repo,
 					actor: process.env.AGENT_NAME ?? "loop-close", env: childEnv, capMs,
-					mailTo: configured.mailTo, mailProjectKey: configured.mailProjectKey,
-					mailFrom: configured.mailFrom,
 				});
 			} catch (error) {
 				lock.release();

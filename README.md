@@ -230,6 +230,10 @@ mapping fields, activation commands and read-only verification.
 `fleet-lessons`, `tool-update`; daily: `cc-compress`, `skill-mine`, `imessage-brief`, `loop-close`; weekly: `gate-rationalize`; daemon: `cc`.
 Install previews a diff first, keeps a backup, and retires installed definitions.
 
+Configure `loop-close` with `loopClose.repo` in `fleet-watch.json` (or `LOOP_CLOSE_REPO`).
+The job appends tracker notes without changing existing descriptions. New refusal
+codes appear in its run receipt; it sends no notifications.
+
 ```sh
 omp-kit service list --json
 mkdir -p "$HOME/.local/bin" && cp "$HOME/.local/opt/omp-kit/bin/omp-kit" "$HOME/.local/bin/omp-kit" && chmod +x "$HOME/.local/bin/omp-kit"

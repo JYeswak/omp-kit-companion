@@ -1,22 +1,13 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
 import { run } from "./kitlib/run.ts";
 import { fleetWatchConfigPath, jobReceiptPath, KNOWN_JOBS } from "./service.ts";
 import { lifecycleGaps, lifecycleManifestPath, loadLifecycleManifest, validateLifecycleManifest, type LifecycleGap, type LifecycleManifest } from "./lifecycle.ts";
 import { LIVE_READBACK_LABEL, liveReadback } from "./verify.ts";
 
-// LOOPCLOSE1 (ompkit-1ra0d.211): the daily consumer. Every measured signal gets an
-// automatic consumer: silent refusal codes get a retire bead, new codes wake the lead,
-// live readbacks run, red services get a bead. A human is never the scheduled consumer.
-//
-// Every external input is injectable (LoopCloseDeps): the gate-events ledger path, the
-// tracker (br through kitlib run, the way verify.ts files live-readback beads), the
-// Agent Mail send (`am mail send`, the way intake-deliver.ts and land.ts send), the service
-// status reader, and the live-readback list/visit pair (the bounded form of
-// verify --live-readback --all: liveReadbackAll's discovery plus its per-bead
-// liveReadback, with an overall deadline). Production defaults wire each seam;
-// tests inject fakes.
+// LOOPCLOSE1 (ompkit-1ra0d.211): silent refusal codes and long-red services
+// get a bead, new refusal codes go in the run receipt, and live readbacks run.
+// The tracker, service status and live-readback seams let tests isolate effects.
 
 /** Refusal-code canonicalisation, ported from omp-kit scripts/turnline.py (private). */
 // Only kind == "refuse" rows count as refusals; these prefixes never do.
@@ -68,10 +59,6 @@ export const LOOP_CLOSE_RED_HOURS = 24;
 export interface LoopCloseConfig {
 	repo: string;
 	configPath: string;
-	mailTo?: string;
-	mailProjectKey?: string;
-	/** REPORT sender seat; default AGENT_NAME, then mailTo. */
-	mailFrom?: string;
 }
 
 export type LoopCloseConfigResult =
@@ -87,17 +74,16 @@ function cleanLoopCloseLine(value: unknown): string | null {
 
 /**
  * LOOPCLOSEWIRE1 (ompkit-1ra0d.224): resolve the loop-close consumer config the way
- * readBridgeConfig resolves the bridge: fleet-watch.json `loopClose`
- * ({repo, mailTo, mailProject, mailFrom}) with LOOP_CLOSE_REPO/_MAIL_TO/_MAIL_PROJECT/_MAIL_FROM
- * overrides. No repo is configured by default; without one the job reports
- * UNCONFIGURED instead of running br in $HOME.
+ * readBridgeConfig resolves the bridge: fleet-watch.json `loopClose.repo`,
+ * with a LOOP_CLOSE_REPO override. Without a repo the job reports UNCONFIGURED
+ * instead of running br in $HOME.
  */
 export function readLoopCloseConfig(home: string, env: NodeJS.ProcessEnv = process.env): LoopCloseConfigResult {
 	const configPath = env.OMP_KIT_FLEET_WATCH_CONFIG ?? fleetWatchConfigPath(home);
 	const unconfigured = (message: string): LoopCloseConfigResult => ({ ok: false, code: "LOOP_CLOSE_UNCONFIGURED", message, configPath,
-		remediation: `Set "loopClose": {"repo": "/absolute/dir", "mailTo": "...", "mailProject": "..."} in ${configPath} (or LOOP_CLOSE_REPO/LOOP_CLOSE_MAIL_TO/LOOP_CLOSE_MAIL_PROJECT/LOOP_CLOSE_MAIL_FROM); nothing was filed.` });
+		remediation: `Set "loopClose": {"repo": "/absolute/dir"} in ${configPath} (or set LOOP_CLOSE_REPO); nothing was filed.` });
 	const invalid = (message: string): LoopCloseConfigResult => ({ ok: false, code: "LOOP_CLOSE_CONFIG_INVALID", message, configPath,
-		remediation: `Fix "loopClose" in ${configPath} so it is {"repo": "/absolute/dir", ...} with single-line values (or unset it and use LOOP_CLOSE_REPO/LOOP_CLOSE_MAIL_TO/LOOP_CLOSE_MAIL_PROJECT/LOOP_CLOSE_MAIL_FROM); nothing was filed.` });
+		remediation: `Fix "loopClose" in ${configPath} so its repo is an absolute single-line path (or unset it and use LOOP_CLOSE_REPO); nothing was filed.` });
 	let section: Record<string, unknown> = {};
 	try {
 		const parsed: unknown = JSON.parse(readFileSync(configPath, "utf8"));
@@ -109,17 +95,11 @@ export function readLoopCloseConfig(home: string, env: NodeJS.ProcessEnv = proce
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") return invalid(`${configPath} is unreadable`);
 	}
-	const repo = cleanLoopCloseLine(env.LOOP_CLOSE_REPO ?? section.repo);
-	if (repo === null) return unconfigured(`${configPath} sets no loop-close repo (loopClose.repo or LOOP_CLOSE_REPO)`);
-	if (!isAbsolute(repo)) return invalid(`loopClose.repo must be an absolute path`);
-	const config: LoopCloseConfig = { repo, configPath };
-	const mailTo = cleanLoopCloseLine(env.LOOP_CLOSE_MAIL_TO ?? section.mailTo);
-	if ((env.LOOP_CLOSE_MAIL_TO ?? section.mailTo) !== undefined && mailTo === null) return invalid(`loopClose.mailTo must be a non-empty single-line string`);
-	const mailProjectKey = cleanLoopCloseLine(env.LOOP_CLOSE_MAIL_PROJECT ?? section.mailProject);
-	if ((env.LOOP_CLOSE_MAIL_PROJECT ?? section.mailProject) !== undefined && mailProjectKey === null) return invalid(`loopClose.mailProject must be a non-empty single-line string`);
-	const mailFrom = cleanLoopCloseLine(env.LOOP_CLOSE_MAIL_FROM ?? section.mailFrom);
-	if ((env.LOOP_CLOSE_MAIL_FROM ?? section.mailFrom) !== undefined && mailFrom === null) return invalid(`loopClose.mailFrom must be a non-empty single-line string`);
-	return { ok: true, config: { ...config, ...(mailTo === null ? {} : { mailTo }), ...(mailProjectKey === null ? {} : { mailProjectKey }), ...(mailFrom === null ? {} : { mailFrom }) } };
+	const configuredRepo = env.LOOP_CLOSE_REPO ?? section.repo;
+	if (configuredRepo === undefined) return unconfigured(`${configPath} sets no loop-close repo (loopClose.repo or LOOP_CLOSE_REPO)`);
+	const repo = cleanLoopCloseLine(configuredRepo);
+	if (repo === null || !isAbsolute(repo)) return invalid(`loopClose.repo must be an absolute single-line path`);
+	return { ok: true, config: { repo, configPath } };
 }
 
 /** LIFECYCLEMANIFEST1: new gap-bead filings per run; updates to filed beads are uncapped. */
@@ -132,8 +112,6 @@ const MAX_LEDGER_BYTES = 512 * 1024 * 1024;
 const MAX_STATE_BYTES = 1024 * 1024;
 
 export interface LoopCloseBrResult { rc: number | null; stdout: string; stderr: string }
-export interface LoopCloseMail { subject: string; bodyMd: string }
-export interface LoopCloseMailResult { delivered: boolean; detail: string }
 export interface LoopCloseServiceState { name: string; red: boolean; redSinceMs: number | null }
 export interface LoopCloseLiveVisit { ok: boolean }
 export interface LoopCloseLiveReadback { ok: boolean; visited: number; skipped: number }
@@ -154,14 +132,8 @@ export interface LoopCloseDeps {
 	ledgerMaxBytes?: number;
 	/** Advancing clock for the readback deadline; default Date.now. */
 	clockMs?: () => number;
-	/** REPORT mail recipient; unset skips the wake with a finding. */
-	mailTo?: string;
-	mailProjectKey?: string;
-	/** REPORT sender seat; default AGENT_NAME, then mailTo. */
-	mailFrom?: string;
 	/** Tracker seam; argv excludes the `br` binary name (the production seam prepends it). */
 	runBr?: (argv: string[]) => Promise<LoopCloseBrResult>;
-	sendMail?: (mail: LoopCloseMail) => Promise<LoopCloseMailResult>;
 	readServiceStatus?: () => Promise<LoopCloseServiceState[]>;
 	/** Open live-readback bead ids in visit order; default ports liveReadbackAll's discovery. */
 	listLiveReadbacks?: () => Promise<string[]>;
@@ -177,12 +149,11 @@ export interface LoopCloseResult {
 	retiredUpdated: string[];
 	redFiled: string[];
 	redUpdated: string[];
-	/** LIFECYCLEMANIFEST1: gap beads filed, updated, and closed-comment this run. */
+	/** LIFECYCLEMANIFEST1: gap beads filed, refreshed, and given a closure note this run. */
 	lifecycleFiled: string[];
 	lifecycleUpdated: string[];
 	lifecycleClosed: string[];
 	newCodes: string[];
-	mail: "SENT" | "SKIPPED-NEW-MAIL-SEEN" | "SKIPPED-QUIET" | "SKIPPED-UNCONFIGURED" | "SKIPPED-TRUNCATED" | "FAILED";
 	liveReadback: LoopCloseLiveReadback | null;
 	/** The overall readback deadline this run enforced, or null when unbounded. */
 	deadlineMs: number | null;
@@ -212,19 +183,17 @@ function stableLabelFor(key: string): string {
 }
 
 /** Bounded ledger lines; an oversize ledger contributes its tail (recent rows win). */
-function readLedgerLines(ledgerPath: string, findings: string[], maxBytes = MAX_LEDGER_BYTES): { lines: string[]; truncated: boolean } {
+function readLedgerLines(ledgerPath: string, findings: string[], maxBytes = MAX_LEDGER_BYTES): string[] {
 	try {
 		if (!existsSync(ledgerPath)) {
 			findings.push("LEDGER_UNAVAILABLE: gate-events ledger is absent; retire and new-code loops are skipped");
-			return { lines: [], truncated: false };
+			return [];
 		}
 		const size = statSync(ledgerPath).size;
 		let text: string;
-		let truncated = false;
 		if (size <= maxBytes) {
 			text = readFileSync(ledgerPath, "utf8");
 		} else {
-			truncated = true;
 			findings.push(`LEDGER_TRUNCATED: gate-events ledger exceeds ${maxBytes} bytes; only the tail is read`);
 			const fd = openSync(ledgerPath, "r");
 			try {
@@ -241,10 +210,10 @@ function readLedgerLines(ledgerPath: string, findings: string[], maxBytes = MAX_
 				closeSync(fd);
 			}
 		}
-		return { lines: text.split("\n"), truncated };
+		return text.split("\n");
 	} catch (error) {
 		findings.push(`LEDGER_UNAVAILABLE: gate-events ledger cannot be read: ${error instanceof Error ? error.message : String(error)}`);
-		return { lines: [], truncated: false };
+		return [];
 	}
 }
 
@@ -383,28 +352,6 @@ async function defaultRunBr(argv: string[], deps: LoopCloseDeps): Promise<LoopCl
 	return { rc: result.rc, stdout: text.decode(result.stdout), stderr: text.decode(result.stderr) };
 }
 
-/** Production mail seam: the token-free `am mail send` route (src/intake-deliver.ts,
- * src/land.ts). `am` reuses the registered identity's persisted token, so the
- * launchd job needs no AGENT_MAIL_SENDER_TOKEN. No token is read or printed. */
-async function defaultSendMail(mail: LoopCloseMail, deps: LoopCloseDeps): Promise<LoopCloseMailResult> {
-	const sender = deps.mailFrom ?? cleanLoopCloseLine(process.env.AGENT_NAME) ?? deps.mailTo;
-	if (!sender || !deps.mailTo || !deps.mailProjectKey) {
-		throw new Error("loop-close mail sender or recipient is unconfigured");
-	}
-	const env: Record<string, string> = {};
-	for (const [key, value] of Object.entries(deps.env ?? process.env)) {
-		if (typeof value === "string") env[key] = value;
-	}
-	const result = await run(["am", "mail", "send", "--project", deps.mailProjectKey,
-		"--from", sender, "--to", deps.mailTo,
-		"--subject", mail.subject, "--body", mail.bodyMd],
-		{ cwd: deps.repo, deadline_s: 60, env });
-	if (result.rc !== 0) {
-		throw new Error(`am mail send rc ${String(result.rc)}: ${new TextDecoder().decode(result.stderr).slice(0, 300)}`);
-	}
-	return { delivered: true, detail: "delivered" };
-}
-
 /**
  * Production status seam: a service is red when its last receipt failed (exit != 0 and
  * not a skip); redSince is the receipt's finished_at. Absent receipts are unknown, never red.
@@ -475,7 +422,7 @@ function redIncidentKey(name: string, redSinceMs: number): string {
 	return `red-service:${name}:${new Date(redSinceMs).toISOString().slice(0, 10)}`;
 }
 
-/** LIFECYCLEMANIFEST1: one bead per manifest gap, closed with a comment. */
+/** LIFECYCLEMANIFEST1: one bead per manifest gap; record completion in its notes. */
 function lifecycleGapTitle(gap: LifecycleGap): string {
 	return `LIFECYCLE: ${gap.phase} missing ${gap.facet}`;
 }
@@ -504,11 +451,10 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 	const result: LoopCloseResult = {
 		ok: true, retiredFiled: [], retiredUpdated: [], redFiled: [], redUpdated: [],
 		lifecycleFiled: [], lifecycleUpdated: [], lifecycleClosed: [],
-		newCodes: [], mail: "SKIPPED-QUIET", liveReadback: null, deadlineMs: deadline, findings, summary: "",
+		newCodes: [], liveReadback: null, deadlineMs: deadline, findings, summary: "",
 	};
 
-	const ledger = readLedgerLines(deps.ledgerPath, findings, deps.ledgerMaxBytes);
-	const { silent, newCodes } = summarizeLedger(ledger.lines, nowMs);
+	const { silent, newCodes } = summarizeLedger(readLedgerLines(deps.ledgerPath, findings, deps.ledgerMaxBytes), nowMs);
 	result.newCodes = newCodes;
 
 	const state = loadState(deps.statePath, findings);
@@ -549,11 +495,11 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 		}
 	};
 
-	const fileOrUpdate = async (key: string, title: string, description: string, acceptance: string,
+	const fileOrUpdate = async (key: string, title: string, description: string, acceptance: string, note: string,
 		filed: string[], updated: string[]): Promise<void> => {
 		const existing = state.filed[key];
 		if (existing !== undefined) {
-			const refreshed = await runBr(["update", existing, "--description", description, "--actor", deps.actor]);
+			const refreshed = await runBr(["update", existing, "--append-notes", note, "--actor", deps.actor]);
 			if (refreshed.rc === 0) updated.push(existing);
 			else findings.push(`TRACKER_UPDATE_FAILED: ${key} bead ${existing} not refreshed (rc ${String(refreshed.rc)}): ${refreshed.stderr.slice(0, 300)}`);
 			return;
@@ -566,7 +512,7 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 			state.filed[key] = adopted.id;
 			persist(`adopting ${key}`);
 			if (adopted.status === "open") {
-				const refreshed = await runBr(["update", adopted.id, "--description", description, "--actor", deps.actor]);
+				const refreshed = await runBr(["update", adopted.id, "--append-notes", note, "--actor", deps.actor]);
 				if (refreshed.rc === 0) updated.push(adopted.id);
 				else findings.push(`TRACKER_UPDATE_FAILED: ${key} bead ${adopted.id} not refreshed (rc ${String(refreshed.rc)}): ${refreshed.stderr.slice(0, 300)}`);
 			}
@@ -604,42 +550,8 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 			// Two honest outcomes: retire (verify replays [a]), or keep with a reason (close as Keep:, no replay).
 			// [a] judges emission only: classifier tables (mine-cause) and tests may keep naming a retired code.
 			`- [ ] [a] [build] Retire the rule or hook behind ${entry.code} (policy/gates.jsonl and its gate-events ledger row); replay \`grep -rlF --exclude='mine-cause*' --exclude='*.test.ts' -- '${entry.code}' extensions src scripts\` -> rc 1: no kit source still emits ${entry.code}. If it stays (for example a silent safety guard), record why in a Keep: comment and close this bead with that reason instead of verifying\n- [ ] [b] [build] Planted negative refused: replay \`bun test tests/cli/loop-close.test.ts -t "29 d ago"\` -> 0 fail: a code that fired inside the window files no retire bead`,
+			`\`${entry.code}\` is still a retire candidate; last fired ${new Date(entry.lastFire).toISOString()}.`,
  			result.retiredFiled, result.retiredUpdated);
-	}
-
-	if (newCodes.length > 0) {
-		// A truncated ledger reads only the tail, so an old code's surviving rows look
-		// like a first sighting: retiring silent codes stays sound, but the new-code
-		// wake would false-fire. Skip it with a finding.
-		if (ledger.truncated) {
-			result.mail = "SKIPPED-TRUNCATED";
-			findings.push("MAIL_SKIPPED_TRUNCATED: gate-events ledger is truncated; new-code first-seen is approximate so no REPORT is sent");
-		} else {
-			const mailKey = `new-codes:${createHash("sha256").update(JSON.stringify(newCodes)).digest("hex")}`;
-			if (state.filed[mailKey] !== undefined) {
-				result.mail = "SKIPPED-NEW-MAIL-SEEN";
-			} else if (!deps.mailTo || !deps.mailProjectKey) {
-				result.mail = "SKIPPED-UNCONFIGURED";
-				findings.push("MAIL_UNCONFIGURED: new refusal codes need a wake but no recipient is configured");
-			} else {
-				const sendMail = deps.sendMail ?? ((mail: LoopCloseMail) => defaultSendMail(mail, deps));
-				const bodyMd = `New refusal codes in the last 7 d (turnline new_codes_7d):\n${newCodes.map(code => `- \`${code}\``).join("\n")}\n\nFiled by the daily loop-close job (LOOPCLOSE1 ompkit-1ra0d.211).`;
-				try {
-					const sent = await sendMail({ subject: `REPORT loop-close: ${newCodes.length} new refusal code(s)`, bodyMd });
-					if (sent.delivered) {
-						state.filed[mailKey] = "sent";
-						persist("recording the new-code REPORT");
-						result.mail = "SENT";
-					} else {
-						result.mail = "FAILED";
-						findings.push(`MAIL_FAILED: new-code REPORT not delivered: ${sent.detail.slice(0, 300)}`);
-					}
-				} catch (error) {
-					result.mail = "FAILED";
-					findings.push(`MAIL_FAILED: new-code REPORT threw: ${error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)}`);
-				}
-			}
-		}
 	}
 
 	try {
@@ -676,15 +588,16 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 		await fileOrUpdate(redIncidentKey(service.name, service.firstSeen), `RED ${LOOP_CLOSE_RED_HOURS} h: ${service.name} failing`,
  			redDescription(service.name, service.firstSeen),
 			`- [ ] [a] [build] Repair or reinstall ${service.name} and confirm green; replay \`omp-kit service status ${service.name}\` -> rc 0: status green\n- [ ] [b] [build] Planted negative refused: replay \`bun test tests/cli/loop-close.test.ts -t "red streak"\` -> 0 fail: a service still failing keeps its red bead open and refreshed`,
+			`\`${service.name}\` has remained red since ${new Date(service.firstSeen).toISOString()}.`,
  			result.redFiled, result.redUpdated);
 	}
 	} catch (error) {
 		findings.push(`STATUS_FAILED: service status unreadable: ${error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)}`);
 	}
 
-	// LIFECYCLEMANIFEST1: audit the checked phase map; every gap files or updates
-	// one bead, and a closed gap gets a closing comment on its old bead (the
-	// tracker has no close route here, so the mapping stays for a reopen).
+	// LIFECYCLEMANIFEST1: record completed gaps without changing tracker status
+	// or replacing accumulated context. Keep the mapping so a returned gap
+	// refreshes the same bead. Identical trailing notes are a no-op in br.
 	try {
 		const manifestPath = deps.lifecycleManifestPath ?? lifecycleManifestPath(deps.repo);
 		const loaded = loadLifecycleManifest(manifestPath);
@@ -710,6 +623,7 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 					const before = result.lifecycleFiled.length;
 					await fileOrUpdate(key, lifecycleGapTitle(gap),
 						lifecycleGapDescription(gap, manifest), lifecycleGapAcceptance(gap),
+						`The lifecycle gap \`${key}\` is still open.`,
 						result.lifecycleFiled, result.lifecycleUpdated);
 					if (result.lifecycleFiled.length > before) newFiled += 1;
 				}
@@ -717,11 +631,11 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 					if (!key.startsWith("lifecycle:") || openKeys.has(key)) continue;
 					const bead = state.filed[key];
 					if (bead === undefined) continue;
-					const refreshed = await runBr(["update", bead, "--description",
+					const refreshed = await runBr(["update", bead, "--append-notes",
 						`The lifecycle gap \`${key}\` is closed: docs/lifecycle.json now completes that row. This bead stays as the record; reopen it if the gap returns.`,
 						"--actor", deps.actor]);
 					if (refreshed.rc === 0) result.lifecycleClosed.push(bead);
-					else findings.push(`TRACKER_UPDATE_FAILED: ${key} bead ${bead} not comment-closed (rc ${String(refreshed.rc)}): ${refreshed.stderr.slice(0, 300)}`);
+					else findings.push(`TRACKER_UPDATE_FAILED: ${key} bead ${bead} closure note not recorded (rc ${String(refreshed.rc)}): ${refreshed.stderr.slice(0, 300)}`);
 				}
 			}
 		}
@@ -750,7 +664,7 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 		findings.push(`LIVE_READBACK_LIST_FAILED: live-readback discovery failed: ${error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)}`);
 	}
 
-	result.summary = `loop-close retired_filed=${result.retiredFiled.length} retired_updated=${result.retiredUpdated.length} red_filed=${result.redFiled.length} red_updated=${result.redUpdated.length} lifecycle_filed=${result.lifecycleFiled.length} lifecycle_updated=${result.lifecycleUpdated.length} lifecycle_closed=${result.lifecycleClosed.length} new_codes=${result.newCodes.length} mail=${result.mail} live_readback=${result.liveReadback === null ? "failed" : `ok=${result.liveReadback.ok} visited=${result.liveReadback.visited} skipped=${result.liveReadback.skipped}`} findings=${findings.length}`;
+	result.summary = `loop-close retired_filed=${result.retiredFiled.length} retired_updated=${result.retiredUpdated.length} red_filed=${result.redFiled.length} red_updated=${result.redUpdated.length} lifecycle_filed=${result.lifecycleFiled.length} lifecycle_updated=${result.lifecycleUpdated.length} lifecycle_closed=${result.lifecycleClosed.length} new_codes=${result.newCodes.length} live_readback=${result.liveReadback === null ? "failed" : `ok=${result.liveReadback.ok} visited=${result.liveReadback.visited} skipped=${result.liveReadback.skipped}`} findings=${findings.length}`;
 	try {
 		mkdirSync(dirname(deps.statePath), { recursive: true, mode: 0o700 });
 		appendFileSync(join(dirname(deps.statePath), "loop-close-runs.jsonl"),

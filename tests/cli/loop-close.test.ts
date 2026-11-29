@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run, runSync } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import { RUN_TIME_CAPS_MS } from "../../src/service-run.ts";
-import { canonicalCode, duplicateMatchIds, isNonRefusalGate, parseGateTs, readLoopCloseConfig, runLoopClose, type LoopCloseBrResult, type LoopCloseMail } from "../../src/loop-close.ts";
+import { canonicalCode, duplicateMatchIds, isNonRefusalGate, parseGateTs, readLoopCloseConfig, runLoopClose, type LoopCloseBrResult } from "../../src/loop-close.ts";
 import { LIFECYCLE_PHASES } from "../../src/lifecycle.ts";
 
 const NOW = Date.parse("2026-11-12T00:00:00Z");
@@ -46,15 +46,6 @@ function makeTracker(failFirstCreateMatching?: string) {
 	return { calls, created, labelOf, runBr, beads };
 }
 
-function makeMail() {
-	const sent: LoopCloseMail[] = [];
-	const sendMail = async (mail: LoopCloseMail) => {
-		sent.push(mail);
-		return { delivered: true, detail: "delivered" };
-	};
-	return { sent, sendMail };
-}
-
 function quietLiveback() {
 	let readbacks = 0;
 	return {
@@ -79,7 +70,7 @@ function readStreaks(statePath: string): Record<string, number> {
 	return out;
 }
 
-test("LOOPCLOSE1: one run files retire and red beads, wakes on new codes, reads back live; deleting state refiles nothing", async () => {
+test("LOOPCLOSE1: one run files retire and red beads, reports new codes, reads back live; deleting state refiles nothing", async () => {
 	const root = ownedTmp("loop-close-test").path;
 	const ledgerPath = join(root, "gate-events.jsonl");
 	writeFileSync(ledgerPath, [
@@ -94,13 +85,11 @@ test("LOOPCLOSE1: one run files retire and red beads, wakes on new codes, reads 
 	].join("\n"));
 	const redSince = NOW - 25 * 60 * 60 * 1000;
 	const tracker = makeTracker();
-	const mail = makeMail();
 	const live = quietLiveback();
 	const statePath = join(root, "kit-state", "loop-close.json");
 	const deps = {
 		ledgerPath, statePath, home: root, repo: root, actor: "loop-close-test",
-		nowMs: NOW, mailTo: "lead-test", mailProjectKey: "proj-test",
-		runBr: tracker.runBr, sendMail: mail.sendMail,
+		nowMs: NOW, runBr: tracker.runBr,
 		readServiceStatus: async () => [
 			{ name: "cc", red: true, redSinceMs: redSince },
 			{ name: "omp-watch", red: false, redSinceMs: null },
@@ -114,10 +103,6 @@ test("LOOPCLOSE1: one run files retire and red beads, wakes on new codes, reads 
 	expect(first.retiredFiled).toHaveLength(1);
 	expect(first.redFiled).toHaveLength(1);
 	expect(first.newCodes).toEqual(["NEW-HOT"]);
-	expect(first.mail).toBe("SENT");
-	expect(mail.sent).toHaveLength(1);
-	expect(mail.sent[0]!.subject).toContain("REPORT");
-	expect(mail.sent[0]!.bodyMd).toContain("NEW-HOT");
 	expect(first.liveReadback).toEqual({ ok: true, visited: 3, skipped: 0 });
 	const titles = tracker.created().map(argv => argv[1]);
 	expect(titles.some(title => title !== undefined && title.includes("SILENT-OLD") && title.includes("RETIRE"))).toBe(true);
@@ -141,6 +126,7 @@ test("LOOPCLOSE1: one run files retire and red beads, wakes on new codes, reads 
 
 	const runs = readFileSync(join(root, "kit-state", "loop-close-runs.jsonl"), "utf8").trim().split("\n");
 	expect(runs).toHaveLength(2);
+	expect(JSON.parse(runs[0]!)).toMatchObject({ newCodes: ["NEW-HOT"] });
 });
 
 test("LOOPCLOSE1: a br failure on the 2nd create persists the 1st and never refiles it", async () => {
@@ -148,12 +134,10 @@ test("LOOPCLOSE1: a br failure on the 2nd create persists the 1st and never refi
 	const ledgerPath = join(root, "gate-events.jsonl");
 	writeFileSync(ledgerPath, [ledgerRow("SILENT-A", 45), ledgerRow("SILENT-B", 40)].join("\n"));
 	const tracker = makeTracker("SILENT-B");
-	const mail = makeMail();
 	const live = quietLiveback();
 	const deps = {
 		ledgerPath, statePath: join(root, "kit-state", "loop-close.json"), home: root, repo: root, actor: "loop-close-test",
-		nowMs: NOW, mailTo: "lead-test", mailProjectKey: "proj-test",
-		runBr: tracker.runBr, sendMail: mail.sendMail,
+		nowMs: NOW, runBr: tracker.runBr,
 		readServiceStatus: async () => [],
 		listLiveReadbacks: live.listLiveReadbacks,
 		runLiveReadback: live.runLiveReadback,
@@ -171,18 +155,16 @@ test("LOOPCLOSE1: a br failure on the 2nd create persists the 1st and never refi
 	expect(aCreates).toHaveLength(1);
 });
 
-test("LOOPCLOSE1: a truncated ledger still retires silent codes but skips the new-code REPORT", async () => {
+test("LOOPCLOSE1: a truncated ledger still retires silent codes and flags the incomplete input", async () => {
 	const root = ownedTmp("loop-close-test").path;
 	const ledgerPath = join(root, "gate-events.jsonl");
 	const junk = "{}\n".repeat(3_000_000);
 	writeFileSync(ledgerPath, `${junk}${ledgerRow("SILENT-OLD", 45)}\n${ledgerRow("NEW-HOT", 1)}\n`);
 	const tracker = makeTracker();
-	const mail = makeMail();
 	const live = quietLiveback();
 	const result = await runLoopClose({
 		ledgerPath, statePath: join(root, "kit-state", "loop-close.json"), home: root, repo: root, actor: "loop-close-test",
-		nowMs: NOW, mailTo: "lead-test", mailProjectKey: "proj-test", ledgerMaxBytes: 8 * 1024 * 1024,
-		runBr: tracker.runBr, sendMail: mail.sendMail,
+		nowMs: NOW, ledgerMaxBytes: 8 * 1024 * 1024, runBr: tracker.runBr,
 		readServiceStatus: async () => [],
 		listLiveReadbacks: live.listLiveReadbacks,
 		runLiveReadback: live.runLiveReadback,
@@ -190,9 +172,7 @@ test("LOOPCLOSE1: a truncated ledger still retires silent codes but skips the ne
 	expect(result.ok).toBe(true);
 	expect(result.retiredFiled).toHaveLength(1);
 	expect(result.newCodes).toEqual(["NEW-HOT"]);
-	expect(result.mail).toBe("SKIPPED-TRUNCATED");
-	expect(mail.sent).toEqual([]);
-	expect(result.findings.some(finding => finding.startsWith("MAIL_SKIPPED_TRUNCATED"))).toBe(true);
+	expect(result.findings.some(finding => finding.startsWith("LEDGER_TRUNCATED"))).toBe(true);
 });
 
 test("LOOPCLOSE1: a ledger past the old 8 MiB tail cap is read whole by default, so 30-day silence is judged on full history", async () => {
@@ -201,19 +181,17 @@ test("LOOPCLOSE1: a ledger past the old 8 MiB tail cap is read whole by default,
 	// The old silent code sits at the head, 9 MB before the tail a tail-only read would keep.
 	writeFileSync(ledgerPath, `${ledgerRow("SILENT-HEAD", 45)}\n${"{}\n".repeat(3_000_000)}${ledgerRow("NEW-HOT", 1)}\n`);
 	const tracker = makeTracker();
-	const mail = makeMail();
 	const live = quietLiveback();
 	const result = await runLoopClose({
 		ledgerPath, statePath: join(root, "kit-state", "loop-close.json"), home: root, repo: root, actor: "loop-close-test",
-		nowMs: NOW, mailTo: "lead-test", mailProjectKey: "proj-test",
-		runBr: tracker.runBr, sendMail: mail.sendMail,
+		nowMs: NOW, runBr: tracker.runBr,
 		readServiceStatus: async () => [],
 		listLiveReadbacks: live.listLiveReadbacks,
 		runLiveReadback: live.runLiveReadback,
 	});
 	expect(result.findings.some(finding => finding.startsWith("LEDGER_TRUNCATED"))).toBe(false);
 	expect(result.retiredFiled).toHaveLength(1);
-	expect(result.mail).not.toBe("SKIPPED-TRUNCATED");
+	expect(result.newCodes).toEqual(["NEW-HOT"]);
 });
 
 test("LOOPCLOSE1: live readback stops at the cap and red services without an age are findings", async () => {
@@ -221,14 +199,12 @@ test("LOOPCLOSE1: live readback stops at the cap and red services without an age
 	const ledgerPath = join(root, "gate-events.jsonl");
 	writeFileSync(ledgerPath, [ledgerRow("tool-error:unclassified", 40)].join("\n"));
 	const tracker = makeTracker();
-	const mail = makeMail();
 	let now = NOW;
 	let visits = 0;
 	const result = await runLoopClose({
 		ledgerPath, statePath: join(root, "kit-state", "loop-close.json"), home: root, repo: root, actor: "loop-close-test",
 		nowMs: NOW, capMs: 1500, clockMs: () => now,
-		mailTo: "lead-test", mailProjectKey: "proj-test",
-		runBr: tracker.runBr, sendMail: mail.sendMail,
+		runBr: tracker.runBr,
 		readServiceStatus: async () => [{ name: "cc", red: true, redSinceMs: null }],
 		listLiveReadbacks: async () => ["r1", "r2", "r3"],
 		runLiveReadback: async () => {
@@ -250,7 +226,6 @@ test("LOOPCLOSE1: a red streak files once it is 24 h old, updates while red, cle
 	const ledgerPath = join(root, "gate-events.jsonl");
 	writeFileSync(ledgerPath, [ledgerRow("tool-error:unclassified", 40)].join("\n"));
 	const tracker = makeTracker();
-	const mail = makeMail();
 	const live = quietLiveback();
 	const statePath = join(root, "kit-state", "loop-close.json");
 	let now = NOW;
@@ -260,8 +235,7 @@ test("LOOPCLOSE1: a red streak files once it is 24 h old, updates while red, cle
 		: [{ name: "cc", red: true, redSinceMs: now - 60 * 60 * 1000 }];
 	const base = {
 		ledgerPath, statePath, home: root, repo: root, actor: "loop-close-test",
-		mailTo: "lead-test", mailProjectKey: "proj-test",
-		runBr: tracker.runBr, sendMail: mail.sendMail,
+		runBr: tracker.runBr,
 		listLiveReadbacks: live.listLiveReadbacks,
 		runLiveReadback: live.runLiveReadback,
 		readServiceStatus: status,
@@ -357,12 +331,10 @@ test("LOOPCLOSE1 planted negative: a code that fired 29 d ago files no retire be
 	const ledgerPath = join(root, "gate-events.jsonl");
 	writeFileSync(ledgerPath, [ledgerRow("ALMOST-DUE", 29)].join("\n"));
 	const tracker = makeTracker();
-	const mail = makeMail();
 	const live = quietLiveback();
 	const result = await runLoopClose({
 		ledgerPath, statePath: join(root, "kit-state", "loop-close.json"), home: root, repo: root, actor: "loop-close-test",
-		nowMs: NOW, mailTo: "lead-test", mailProjectKey: "proj-test",
-		runBr: tracker.runBr, sendMail: mail.sendMail,
+		nowMs: NOW, runBr: tracker.runBr,
 		readServiceStatus: async () => [],
 		listLiveReadbacks: live.listLiveReadbacks,
 		runLiveReadback: live.runLiveReadback,
@@ -370,9 +342,7 @@ test("LOOPCLOSE1 planted negative: a code that fired 29 d ago files no retire be
 	expect(result.ok).toBe(true);
 	expect(result.retiredFiled).toEqual([]);
 	expect(result.newCodes).toEqual([]);
-	expect(result.mail).toBe("SKIPPED-QUIET");
 	expect(tracker.created()).toEqual([]);
-	expect(mail.sent).toEqual([]);
 });
 
 test("LOOPCLOSE1: refusal-code canonicalisation matches turnline", () => {
@@ -397,10 +367,8 @@ test("LOOPCLOSE1: refusal-code canonicalisation matches turnline", () => {
 	expect(parseGateTs(null)).toBeNull();
 });
 
-// LOOPCLOSEWIRE1 (ompkit-1ra0d.224): the installed daily job files into the kit tracker
-// instead of $HOME because the repo and mailbox were env-only. The loopClose key in
-// fleet-watch.json configures {repo, mailTo, mailProject} with env override; an absent
-// key is UNCONFIGURED in status/doctor/run instead of a run against $HOME.
+// LOOPCLOSEWIRE1 (ompkit-1ra0d.224): fleet-watch.json configures loopClose.repo
+// with env override; an absent repo is UNCONFIGURED instead of a run against $HOME.
 test("LOOPCLOSEWIRE1: readLoopCloseConfig reads the loopClose key with env override; absent is UNCONFIGURED", () => {
 	const root = ownedTmp("loop-close-wire").path;
 	const configPath = join(root, ".config", "omp-kit", "fleet-watch.json");
@@ -411,17 +379,10 @@ test("LOOPCLOSEWIRE1: readLoopCloseConfig reads the loopClose key with env overr
 	};
 	const configured = read({ loopClose: { repo: "/repo", mailTo: "lead", mailProject: "proj" } });
 	expect(configured.ok).toBe(true);
-	if (configured.ok) expect(configured.config).toEqual({ repo: "/repo", configPath, mailTo: "lead", mailProjectKey: "proj" });
-	const withFrom = read({ loopClose: { repo: "/repo", mailTo: "lead", mailProject: "proj", mailFrom: "sender" } });
-	expect(withFrom.ok).toBe(true);
-	if (withFrom.ok) expect(withFrom.config).toEqual({ repo: "/repo", configPath, mailTo: "lead", mailProjectKey: "proj", mailFrom: "sender" });
-	const envFrom = read({ loopClose: { repo: "/repo", mailTo: "lead", mailProject: "proj" } }, { LOOP_CLOSE_MAIL_FROM: "env-sender" });
-	expect(envFrom.ok).toBe(true);
-	if (envFrom.ok) expect(envFrom.config.mailFrom).toBe("env-sender");
-	const overridden = read({ loopClose: { repo: "/repo", mailTo: "lead", mailProject: "proj" } },
-		{ LOOP_CLOSE_REPO: "/env/repo", LOOP_CLOSE_MAIL_TO: "env-lead" });
+	if (configured.ok) expect(configured.config).toEqual({ repo: "/repo", configPath });
+	const overridden = read({ loopClose: { repo: "/repo" } }, { LOOP_CLOSE_REPO: "/env/repo" });
 	expect(overridden.ok).toBe(true);
-	if (overridden.ok) expect(overridden.config).toEqual({ repo: "/env/repo", configPath, mailTo: "env-lead", mailProjectKey: "proj" });
+	if (overridden.ok) expect(overridden.config).toEqual({ repo: "/env/repo", configPath });
 	const envOnly = read({ sessions: [] }, { LOOP_CLOSE_REPO: "/env/repo" });
 	expect(envOnly.ok).toBe(true);
 	if (envOnly.ok) expect(envOnly.config.repo).toBe("/env/repo");
@@ -430,8 +391,7 @@ test("LOOPCLOSEWIRE1: readLoopCloseConfig reads the loopClose key with env overr
 	rmSync(configPath);
 	expect(read(null)).toMatchObject({ ok: false, code: "LOOP_CLOSE_UNCONFIGURED" });
 	for (const bad of ["{not json", "[1]", `"str"`, { loopClose: "/repo" }, { loopClose: { repo: "relative" } },
-		{ loopClose: { repo: "/repo", mailTo: "" } }, { loopClose: { repo: "/repo", mailProject: "a\nb" } },
-		{ loopClose: { repo: "/repo", mailFrom: "" } }, { loopClose: { repo: "/repo", mailFrom: "a\nb" } }]) {
+		{ loopClose: { repo: "/repo\nmore" } }]) {
 		expect(read(bad)).toMatchObject({ ok: false, code: "LOOP_CLOSE_CONFIG_INVALID" });
 	}
 });
@@ -442,7 +402,7 @@ function wireServiceEnv(home: string, configPath: string, extra: Record<string, 
 		if (typeof value === "string") env[key] = value;
 	}
 	for (const key of ["BEADS_DIR", "BEADS_JSONL", "BEADS_CACHE_DIR", "BD_DB", "BD_DATABASE", "BR_REAL", "BR_BIN", "BR_ACTOR", "BR_AGENT_NAME", "BR_OUTPUT_FORMAT",
-		"LOOP_CLOSE_REPO", "LOOP_CLOSE_MAIL_TO", "LOOP_CLOSE_MAIL_PROJECT", "LOOP_CLOSE_MAIL_FROM", "LOOP_CLOSE_LEDGER"]) delete env[key];
+		"LOOP_CLOSE_REPO", "LOOP_CLOSE_LEDGER"]) delete env[key];
 	return { ...env, HOME: home, XDG_STATE_HOME: join(home, ".local", "state"), TMPDIR: join(home, "tmp"),
 		OMP_KIT_FLEET_WATCH_CONFIG: configPath, OMP_KIT_LOAD_OVERRIDE: "0/8",
 		OMP_KIT_TEST_LABEL_NAMESPACE: `com.omp-kit.test.loopwire${Math.random().toString(36).slice(2, 8)}`, ...extra };
@@ -486,7 +446,7 @@ test("LOOPCLOSEWIRE1: keyless service run refuses UNCONFIGURED and files nothing
 	expect(JSON.parse(new TextDecoder().decode(install.stdout)).errors[0].code).toBe("LOOP_CLOSE_UNCONFIGURED");
 });
 
-test("LOOPCLOSEWIRE1: configured service run files into the loopClose repo and addresses its mailbox", async () => {
+test("LOOPCLOSEWIRE1: configured service run files into its repo and never invokes retired Agent Mail", async () => {
 	expect(RUN_TIME_CAPS_MS["loop-close"]).toBe(1_800_000);
 	const root = ownedTmp("loop-close-wire").path;
 	const repo = join(root, "repo");
@@ -517,22 +477,17 @@ test("LOOPCLOSEWIRE1: configured service run files into the loopClose repo and a
 		cwd: root, env: childEnv, floor_s: 60, label: "service run loop-close wire",
 	});
 	const envelope = JSON.parse(new TextDecoder().decode(child.stdout));
-	// The retire bead files into the configured repo; the fixture mailer records
-	// the real dispatch arguments and returns a controlled failure.
+	expect(child.rc).toBe(0);
 	expect(envelope.data.retiredFiled).toHaveLength(1);
-	expect(envelope.data.mail).toBe("FAILED");
-	expect(envelope.data.findings.some((finding: string) => finding.startsWith("MAIL_FAILED") && finding.includes("rc 42"))).toBe(true);
-	const argv = readFileSync(argvLog, "utf8").split("\n");
-	expect(argv.slice(0, 8)).toEqual(["mail", "send", "--project", "proj-test", "--from", "LoopCloseWireFixture", "--to", "lead-test"]);
+	expect(envelope.data.newCodes).toEqual(["NEW-HOT"]);
+	expect(envelope.data.findings).toEqual([]);
+	expect(existsSync(argvLog)).toBe(false);
 	expect(existsSync(join(repo, ".beads", "beads.db"))).toBe(true);
 	expect(existsSync(join(root, ".beads"))).toBe(false);
 }, fixtureDeadlineS(120) * 1_000);
-// LOOPCLOSEFIX1 (ompkit-1ra0d.224 follow-up): the first live run filed nothing —
-// every generated bead was refused by the tracker's create lint
-// (d-negative-specimen, l-ac-phase:AC_PHASE_UNTAGGED) and the REPORT mail needed a
-// launchd-absent AGENT_MAIL_SENDER_TOKEN. The bodies below go through the REAL
-// scripts/br-create-lint.py the way the shim invokes it (br argv after the binary,
-// BR_CREATE_REAL/PROJECT/DB from the guard contract); the planted negatives are
+// LOOPCLOSEFIX1 (ompkit-1ra0d.224 follow-up): the first live run's generated
+// beads were refused by the tracker's create lint. The bodies below go through
+// the real scripts/br-create-lint.py; the planted negatives are
 // today's refused bodies verbatim.
 test("LOOPCLOSEFIX1: generated creates pass the real br-create-lint; today's bodies are refused", async () => {
 	const root = ownedTmp("loop-close-fix").path;
@@ -544,7 +499,6 @@ test("LOOPCLOSEFIX1: generated creates pass the real br-create-lint; today's bod
 	].join("\n"));
 	const redSince = NOW - 25 * 60 * 60 * 1000;
 	const tracker = makeTracker();
-	const mail = makeMail();
 	const docsDir = join(root, "docs");
 	mkdirSync(docsDir, { recursive: true });
 	writeFileSync(join(docsDir, "lifecycle.json"), JSON.stringify({
@@ -554,8 +508,7 @@ test("LOOPCLOSEFIX1: generated creates pass the real br-create-lint; today's bod
 	const statePath = join(root, "kit-state", "loop-close.json");
 	const result = await runLoopClose({
 		ledgerPath, statePath, home: root, repo: root, actor: "loop-close-fix",
-		nowMs: NOW, mailTo: "lead-test", mailProjectKey: "proj-test",
-		runBr: tracker.runBr, sendMail: mail.sendMail,
+		nowMs: NOW, runBr: tracker.runBr,
 		readServiceStatus: async () => [{ name: "cc", red: true, redSinceMs: redSince }],
 		listLiveReadbacks: async () => [],
 	});
@@ -608,41 +561,64 @@ test("LOOPCLOSEFIX1: generated creates pass the real br-create-lint; today's bod
 	}
 }, fixtureDeadlineS(120) * 1_000);
 
-// LOOPCLOSEFIX1: the REPORT mail goes through the token-free `am mail send` route
-// (the kit's existing CLI pattern), never AGENT_MAIL_SENDER_TOKEN. A fake `am`
-// on PATH records the argv; the test asserts the shape and the absence of any
-// token flag.
-test("LOOPCLOSEFIX1: default mail sends through the token-free am CLI", async () => {
-	const root = ownedTmp("loop-close-mail").path;
+test("LOOPCLOSEDESC1: a completed gap appends one closure note without rewriting tracker context", async () => {
+	const root = ownedTmp("loop-close-description").path;
+	const real = resolveRealBr(process.env.PATH);
+	if (!real.ok) throw new Error(real.reason);
+	const env = wireServiceEnv(root, join(root, "unused-config.json"));
+	mkdirSync(env.TMPDIR, { recursive: true });
+	const db = join(root, ".beads", "beads.db");
+	const runBr = async (argv: string[]): Promise<LoopCloseBrResult> => {
+		const result = await runFixtureAsync([real.path, ...argv, "--db", db], { cwd: root, env });
+		const text = new TextDecoder();
+		return { rc: result.rc, stdout: text.decode(result.stdout), stderr: text.decode(result.stderr) };
+	};
+	const br = async (argv: string[]): Promise<string> => {
+		const { rc, stdout, stderr } = await runBr(argv);
+		if (rc !== 0) throw new Error(`br ${argv[0]} rc ${rc}: ${stderr}`);
+		return stdout;
+	};
+	await br(["init"]);
+	const description = "Original context: what changed, why it matters, and how to verify it.\n".repeat(6);
+	const priorNotes = "Prior human note: preserve this context as well.";
+	const bead = JSON.parse(await br(["create", "Launch doc gap", "--description", description, "--json"])).id;
+	await br(["update", bead, "--append-notes", priorNotes]);
+	const show = async () => JSON.parse(await br(["show", bead, "--json"]))[0];
+	const before = await show();
+	expect(before.description).toBe(description);
+	expect(before.notes).toBe(priorNotes);
+
 	const ledgerPath = join(root, "gate-events.jsonl");
-	writeFileSync(ledgerPath, [ledgerRow("NEW-HOT", 1)].join("\n"));
-	const bin = join(root, "bin");
-	mkdirSync(bin, { recursive: true });
-	const argvLog = join(root, "am-argv.txt");
-	writeFileSync(join(bin, "am"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + argvLog + "\nexit 0\n");
-	chmodSync(join(bin, "am"), 0o755);
-	const tracker = makeTracker();
-	const env: Record<string, string> = {};
-	for (const [key, value] of Object.entries(process.env)) {
-		if (typeof value === "string") env[key] = value;
-	}
-	env.PATH = `${bin}:${env.PATH ?? ""}`;
-	const result = await runLoopClose({
-		ledgerPath, statePath: join(root, "kit-state", "loop-close.json"), home: root, repo: root,
-		actor: "loop-close-mail", nowMs: NOW, env,
-		mailTo: "lead-test", mailProjectKey: "proj-test", mailFrom: "sender-test",
-		runBr: tracker.runBr,
-		readServiceStatus: async () => [],
-		listLiveReadbacks: async () => [],
-		lifecycleManifestPath: join(root, "no-manifest.json"),
-	});
-	expect(result.mail).toBe("SENT");
-	expect(result.findings).toHaveLength(0);
-	const argv = readFileSync(argvLog, "utf8").trim().split("\n");
-	expect(argv.slice(0, 8)).toEqual(["mail", "send", "--project", "proj-test", "--from", "sender-test", "--to", "lead-test"]);
-	expect(argv).toContain("--subject");
-	expect(argv).toContain("--body");
-	expect(argv.some(part => part.toLowerCase().includes("token"))).toBe(false);
+	const statePath = join(root, "loop-close.json");
+	const manifestPath = join(root, "lifecycle.json");
+	const key = "lifecycle:launch:doc";
+	writeFileSync(ledgerPath, "");
+	writeFileSync(statePath, JSON.stringify({ version: 1, filed: { [key]: bead }, redSince: {} }));
+	writeFileSync(manifestPath, JSON.stringify({ version: 1, rows: LIFECYCLE_PHASES.map(phase => ({
+		phase, exit_criterion: "criterion holds", verbs: ["land"], doc: "doc.md", test: "test.ts", metric: "closes_7d",
+	})) }));
+	writeFileSync(join(root, "doc.md"), "launch doc is restored");
+	writeFileSync(join(root, "test.ts"), "launch test");
+	const deps = {
+		ledgerPath, statePath, home: root, repo: root, actor: "loop-close-test", nowMs: NOW,
+		lifecycleManifestPath: manifestPath, runBr,
+		readServiceStatus: async () => [], listLiveReadbacks: async () => [],
+	};
+
+	const completed = await runLoopClose(deps);
+	const after = await show();
+	expect(after.description).toBe(before.description);
+	expect(completed.findings).toEqual([]);
+	expect(completed.lifecycleClosed).toEqual([bead]);
+	expect(completed.lifecycleFiled).toEqual([]);
+	const closure = after.notes.slice(priorNotes.length + 1);
+	expect(after.notes).toBe(`${priorNotes}\n${closure}`);
+	expect(closure).toStartWith(`The lifecycle gap \`${key}\` is closed:`);
+
+	await runLoopClose(deps);
+	const repeated = await show();
+	expect(repeated.description).toBe(before.description);
+	expect(repeated.notes).toBe(after.notes);
 }, fixtureDeadlineS(60) * 1_000);
 
 test("LOOPCLOSE1: a duplicate refusal naming only this job's own beads is retried as distinct; anyone else's match is not", () => {
