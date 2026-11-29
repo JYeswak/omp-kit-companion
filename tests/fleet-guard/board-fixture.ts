@@ -3,7 +3,7 @@
 // of process because the guard reads it through a blocking child.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { boardChannel } from "../../src/fleet-guard/board-reservations.ts";
+import { boardChannel, boardChannelFileKey } from "../../src/fleet-guard/board-reservations.ts";
 import { run } from "../../src/kitlib/run.ts";
 
 export interface BoardRow { agent: string; path: string; exclusive?: boolean; remaining_seconds?: number }
@@ -40,7 +40,7 @@ export function rowsOf(reply: Reply | undefined): BoardRow[] {
 }
 
 function seedFile(name: string): string {
-	return join(state!.seeds, name.replace(/\//g, "_") + ".json");
+	return join(state!.seeds, boardChannelFileKey(name) + ".json");
 }
 
 function writeSeed(name: string, rows: BoardRow[]): void {

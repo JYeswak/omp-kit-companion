@@ -2,6 +2,7 @@
 // One task per path glob in channel res/<project>, labelled {path, holder, exclusive},
 // claimed with a lease. Reserve cancels exact-path lapses before creating a fresh hold.
 // conflicts = open claimed tasks whose glob overlaps (matched here, not on the Board).
+import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, sep } from "node:path";
@@ -36,6 +37,11 @@ export function boardChannel(project: string): string {
 	}
 	if (s.startsWith("users-josh-developer-") && s.length > 21) s = s.slice(21);
 	return "res/" + (s.replace(/[^a-z0-9-]/g, "-").replace(/^-+/, "") || "project");
+}
+
+/** Local file key only: Board requests still use the full channel. */
+export function boardChannelFileKey(channel: string): string {
+	return "res-" + createHash("sha256").update(channel).digest("hex");
 }
 
 type ReservationProject = string | { readonly channel: string };
@@ -157,7 +163,7 @@ export class BoardReservations {
 	}
 
 	private tokensPath(profile: string): string { return join(this.stateDir, profile + ".tokens.json"); }
-	private snapshotPath(channel: string): string { return join(this.stateDir, channel.replace(/\//g, "_") + ".lastgood.json"); }
+	private snapshotPath(channel: string): string { return join(this.stateDir, boardChannelFileKey(channel) + ".lastgood.json"); }
 	private readJson<T>(path: string, dflt: T): T {
 		try { return JSON.parse(readFileSync(path, "utf8")) as T; } catch { return dflt; }
 	}

@@ -6,7 +6,7 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { COMMANDS } from "../../src/commands.ts";
-import { boardChannel } from "../../src/fleet-guard/board-reservations.ts";
+import { boardChannel, boardChannelFileKey } from "../../src/fleet-guard/board-reservations.ts";
 
 export type SchemaNode = { type?: string | string[]; required?: string[]; properties?: Record<string, SchemaNode>; items?: SchemaNode; enum?: unknown[];
 	const?: unknown; allOf?: { if: SchemaNode; then?: SchemaNode; else?: SchemaNode }[] };
@@ -89,7 +89,7 @@ export function seedBoardHolds(cwd: string, holds: unknown): void {
 		const hold = raw as { agent: string; path: string; exclusive?: boolean; remaining_seconds?: number; reads?: number };
 		return { id: seedId++, reads: hold.reads, path: hold.path, holder: hold.agent, exclusive: hold.exclusive !== false, until: Date.now() + (hold.remaining_seconds ?? 3600) * 1000 };
 	});
-	writeFileSync(join(landBoardSeeds, channel.replace(/\//g, "_") + ".json"), JSON.stringify(rows));
+	writeFileSync(join(landBoardSeeds, boardChannelFileKey(channel) + ".json"), JSON.stringify(rows));
 }
 
 export type Fixture = { work: string; fakeBin: string };

@@ -1,15 +1,51 @@
 // Affected-test source dependencies: src/land.ts
 // land reads reservations from the Board only (bead ompkit-tnqyr.3): no Agent Mail call, no attestation from an am server.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { BoardReservations, boardChannel } from "../../src/fleet-guard/board-reservations.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { LAND_DEFAULT_TIMEOUT_MS, command, fixture, landArgs, repoRoot, responseCode } from "./private-index-land.helpers.ts";
+import { LAND_DEFAULT_TIMEOUT_MS, command, fixture, landArgs, landBoardUrl, repoRoot, responseCode, scratch, seedBoardHolds } from "./private-index-land.helpers.ts";
 
 setDefaultTimeout(Math.max(LAND_DEFAULT_TIMEOUT_MS, Math.round(fixtureDeadlineS(90) * 1000)));
 
 const own = { agent: "DarkFern", path: "owned.txt", exclusive: true, remaining_seconds: 3600 };
 const other = { agent: "OtherSeat", path: "owned.txt", exclusive: true, remaining_seconds: 3600 };
+
+test("BOARDNAME1 deep projects keep distinct Board seeds and last-good snapshots", async () => {
+	const parent = join(scratch, "a".repeat(110), "b".repeat(110), "c".repeat(110));
+	const stateDir = join(scratch, "deep-board-state");
+	const online = new BoardReservations({ url: landBoardUrl, stateDir, token: "t" });
+	const offline = new BoardReservations({ url: "http://127.0.0.1:1/api/board", stateDir, token: "t" });
+	const projects = [own, other].map((hold, i) => {
+		const work = join(parent, `project-${i}`);
+		mkdirSync(work, { recursive: true });
+		const channel = boardChannel(realpathSync(work));
+		// The full channel used to be one filename component, despite the directory components fitting.
+		expect(Buffer.byteLength(channel)).toBeGreaterThan(255);
+		seedBoardHolds(work, [hold]);
+		return { project: { channel }, hold };
+	});
+	for (const { project, hold } of projects) {
+		expect((await online.listOpen(project)).map((row) => [row.holder, row.path])).toEqual([[hold.agent, hold.path]]);
+	}
+	for (const { project, hold } of projects) {
+		expect(await offline.check(project, hold.agent, hold.path)).toEqual({ covered: true, conflicts: [] });
+	}
+});
+
+test("BOARDNAME1 offline checks ignore a legacy-named last-good snapshot", async () => {
+	const stateDir = join(scratch, "legacy-board-state");
+	mkdirSync(stateDir);
+	const now = Date.now();
+	writeFileSync(join(stateDir, "res_legacy-project.lastgood.json"), JSON.stringify({
+		at: now,
+		holds: [{ id: "1", holder: own.agent, path: own.path, exclusive: true, until: now + 60_000 }],
+	}));
+	const offline = new BoardReservations({ url: "http://127.0.0.1:1/api/board", stateDir, token: "t", now: () => now });
+	expect(await offline.check("legacy-project", own.agent, own.path)).toEqual({ covered: false, conflicts: [] });
+	expect(offline.snapshotAgeS("res/legacy-project")).toBeNull();
+});
 
 function land(holds: unknown[], options: { reservationMode?: string } = {}) {
 	const f = fixture();

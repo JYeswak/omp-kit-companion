@@ -1,5 +1,6 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { boardChannelFileKey } from "../../../src/fleet-guard/board-reservations.ts";
 
 // A throwaway Board: just the task routes reservations use, with sequential ids.
 export interface FakeTask { id: number; channel: string; labels: Record<string, string>; state: string; epoch: number; token: string; until: number }
@@ -32,10 +33,10 @@ export function fakeBoard(seedDir?: string, logFile?: string) {
 				const after = Number(url.searchParams.get("after") ?? 0);
 				const limit = Number(url.searchParams.get("limit") ?? 50);
 				for (const t of tasks) expire(t);
-				// seedDir: a sibling process cannot reach `tasks`, so a test may drop <channel with / as _>.json holds there.
+				// seedDir lets a sibling process provide claimed holds keyed by the full Board channel.
 				let seeded: FakeTask[] = [];
 				if (seedDir && state === "claimed") {
-					const seedFile = (name: string) => join(seedDir, name.replace(/\//g, "_") + ".json");
+					const seedFile = (name: string) => join(seedDir, boardChannelFileKey(name) + ".json");
 					let seedPath = seedFile(channel);
 					try { readFileSync(seedPath); } catch { seedPath = seedFile("__default"); } // a channel without its own seed reads the default
 					try {
