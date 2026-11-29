@@ -16,6 +16,18 @@ function ledgerRow(gate: string, daysAgo: number, kind = "refuse", now = NOW): s
 	return JSON.stringify({ gate, kind, ts: new Date(now - daysAgo * DAY_MS).toISOString(), event_id: `ev-${gate}-${daysAgo}` });
 }
 
+function writeOneLifecycleGap(repo: string): void {
+	const manifest = "docs/lifecycle.json";
+	mkdirSync(join(repo, "docs"));
+	writeFileSync(join(repo, manifest), JSON.stringify({
+		version: 1,
+		rows: LIFECYCLE_PHASES.map(phase => ({
+			phase, exit_criterion: "criterion holds", verbs: ["intake"], doc: manifest, test: manifest,
+			metric: phase === "discover" ? "UNKNOWN" : "open",
+		})),
+	}));
+}
+
 interface FakeBead { id: string; title: string; labels: string[]; status: string }
 
 function makeTracker(failFirstCreateMatching?: string) {
@@ -70,7 +82,7 @@ function readStreaks(statePath: string): Record<string, number> {
 	return out;
 }
 
-test("LOOPCLOSE1: one run files retire and red beads, reports new codes, reads back live; deleting state refiles nothing", async () => {
+test("LOOPCLOSE1: quiet codes never create or refresh retirement tickets; red filing, new-code receipts and live readback still work", async () => {
 	const root = ownedTmp("loop-close-test").path;
 	const ledgerPath = join(root, "gate-events.jsonl");
 	writeFileSync(ledgerPath, [
@@ -87,6 +99,10 @@ test("LOOPCLOSE1: one run files retire and red beads, reports new codes, reads b
 	const tracker = makeTracker();
 	const live = quietLiveback();
 	const statePath = join(root, "kit-state", "loop-close.json");
+	mkdirSync(dirname(statePath), { recursive: true });
+	const legacyId = "loop-test.legacy";
+	writeFileSync(statePath, JSON.stringify({ version: 1, filed: { "retire-code:SILENT-OLD": legacyId }, redSince: {} }));
+	tracker.beads.push({ id: legacyId, title: "RETIRE: SILENT-OLD", labels: ["loop-close", "loop-close:retire-code:SILENT-OLD"], status: "open" });
 	const deps = {
 		ledgerPath, statePath, home: root, repo: root, actor: "loop-close-test",
 		nowMs: NOW, runBr: tracker.runBr,
@@ -100,28 +116,28 @@ test("LOOPCLOSE1: one run files retire and red beads, reports new codes, reads b
 
 	const first = await runLoopClose(deps);
 	expect(first.ok).toBe(true);
-	expect(first.retiredFiled).toHaveLength(1);
+	expect(tracker.calls.some(argv => argv[0] === "update" && argv[1] === legacyId)).toBe(false);
+	expect(first.quietCodes).toEqual(["SILENT-OLD"]);
 	expect(first.redFiled).toHaveLength(1);
 	expect(first.newCodes).toEqual(["NEW-HOT"]);
 	expect(first.liveReadback).toEqual({ ok: true, visited: 3, skipped: 0 });
 	const titles = tracker.created().map(argv => argv[1]);
-	expect(titles.some(title => title !== undefined && title.includes("SILENT-OLD") && title.includes("RETIRE"))).toBe(true);
+	expect(titles.some(title => title !== undefined && title.includes("SILENT-OLD"))).toBe(false);
 	expect(titles.some(title => title !== undefined && title.includes("cc"))).toBe(true);
 	expect(titles.some(title => title !== undefined && title.includes("STEADY"))).toBe(false);
 	// Every filing carries its stable backstop label; the red key carries the incident date.
 	const labels = tracker.created().map(call => tracker.labelOf(call));
-	expect(labels.some(label => label.includes("loop-close:retire-code:SILENT-OLD"))).toBe(true);
 	expect(labels.some(label => label === `loop-close,loop-close:red-service:cc:${new Date(redSince).toISOString().slice(0, 10)}`)).toBe(true);
 	expect(first.findings).toEqual([]);
 	expect(first.deadlineMs).toBeNull();
 
-	// Losing the state file must not refile: the tracker-side backstop adopts the open beads.
+	// Losing state must not refile the red incident or adopt the legacy retirement ticket.
 	rmSync(statePath);
 	const second = await runLoopClose(deps);
-	expect(tracker.created()).toHaveLength(2);
-	expect(second.retiredFiled).toEqual([]);
+	expect(tracker.created()).toHaveLength(1);
+	expect(second.quietCodes).toEqual(["SILENT-OLD"]);
 	expect(second.redFiled).toEqual([]);
-	expect(second.retiredUpdated).toHaveLength(1);
+	expect(tracker.calls.some(argv => argv[0] === "update" && argv[1] === legacyId)).toBe(false);
 	expect(second.redUpdated).toHaveLength(1);
 
 	const runs = readFileSync(join(root, "kit-state", "loop-close-runs.jsonl"), "utf8").trim().split("\n");
@@ -132,30 +148,34 @@ test("LOOPCLOSE1: one run files retire and red beads, reports new codes, reads b
 test("LOOPCLOSE1: a br failure on the 2nd create persists the 1st and never refiles it", async () => {
 	const root = ownedTmp("loop-close-test").path;
 	const ledgerPath = join(root, "gate-events.jsonl");
-	writeFileSync(ledgerPath, [ledgerRow("SILENT-A", 45), ledgerRow("SILENT-B", 40)].join("\n"));
-	const tracker = makeTracker("SILENT-B");
+	writeFileSync(ledgerPath, "");
+	const tracker = makeTracker("svc-b");
 	const live = quietLiveback();
+	const redSinceMs = NOW - 2 * DAY_MS;
 	const deps = {
 		ledgerPath, statePath: join(root, "kit-state", "loop-close.json"), home: root, repo: root, actor: "loop-close-test",
 		nowMs: NOW, runBr: tracker.runBr,
-		readServiceStatus: async () => [],
+		readServiceStatus: async () => [
+			{ name: "svc-a", red: true, redSinceMs },
+			{ name: "svc-b", red: true, redSinceMs },
+		],
 		listLiveReadbacks: live.listLiveReadbacks,
 		runLiveReadback: live.runLiveReadback,
 	};
 	const first = await runLoopClose(deps);
-	expect(first.retiredFiled).toHaveLength(1);
+	expect(first.redFiled).toHaveLength(1);
 	expect(first.findings.some(finding => finding.startsWith("TRACKER_FILE_FAILED"))).toBe(true);
-	const persisted: unknown = JSON.parse(readFileSync(join(root, "kit-state", "loop-close.json"), "utf8"));
-	expect(persisted !== null && typeof persisted === "object" && persisted !== null).toBe(true);
+	const persisted = JSON.parse(readFileSync(deps.statePath, "utf8"));
+	expect(persisted.filed).toEqual({ [`red-service:svc-a:${new Date(redSinceMs).toISOString().slice(0, 10)}`]: first.redFiled[0] });
 
 	const second = await runLoopClose(deps);
-	expect(second.retiredUpdated).toHaveLength(1);
-	expect(second.retiredFiled).toHaveLength(1);
-	const aCreates = tracker.created().filter(argv => String(argv[1] ?? "").includes("SILENT-A"));
+	expect(second.redUpdated).toEqual(first.redFiled);
+	expect(second.redFiled).toHaveLength(1);
+	const aCreates = tracker.created().filter(argv => String(argv[1] ?? "").includes("svc-a"));
 	expect(aCreates).toHaveLength(1);
 });
 
-test("LOOPCLOSE1: a truncated ledger still retires silent codes and flags the incomplete input", async () => {
+test("LOOPCLOSE1: a truncated ledger reports observed quiet codes without filing and flags the incomplete input", async () => {
 	const root = ownedTmp("loop-close-test").path;
 	const ledgerPath = join(root, "gate-events.jsonl");
 	const junk = "{}\n".repeat(3_000_000);
@@ -170,12 +190,13 @@ test("LOOPCLOSE1: a truncated ledger still retires silent codes and flags the in
 		runLiveReadback: live.runLiveReadback,
 	});
 	expect(result.ok).toBe(true);
-	expect(result.retiredFiled).toHaveLength(1);
+	expect(tracker.created()).toEqual([]);
+	expect(result.quietCodes).toEqual(["SILENT-OLD"]);
 	expect(result.newCodes).toEqual(["NEW-HOT"]);
 	expect(result.findings.some(finding => finding.startsWith("LEDGER_TRUNCATED"))).toBe(true);
 });
 
-test("LOOPCLOSE1: a ledger past the old 8 MiB tail cap is read whole by default, so 30-day silence is judged on full history", async () => {
+test("LOOPCLOSE1: a ledger past the old 8 MiB tail cap is read whole by default for quiet-code diagnostics", async () => {
 	const root = ownedTmp("loop-close-test").path;
 	const ledgerPath = join(root, "gate-events.jsonl");
 	// The old silent code sits at the head, 9 MB before the tail a tail-only read would keep.
@@ -190,7 +211,8 @@ test("LOOPCLOSE1: a ledger past the old 8 MiB tail cap is read whole by default,
 		runLiveReadback: live.runLiveReadback,
 	});
 	expect(result.findings.some(finding => finding.startsWith("LEDGER_TRUNCATED"))).toBe(false);
-	expect(result.retiredFiled).toHaveLength(1);
+	expect(tracker.created()).toEqual([]);
+	expect(result.quietCodes).toEqual(["SILENT-HEAD"]);
 	expect(result.newCodes).toEqual(["NEW-HOT"]);
 });
 
@@ -285,7 +307,7 @@ test("LOOPCLOSE1: a red streak files once it is 24 h old, updates while red, cle
 	expect(adopted.redUpdated).toEqual([]);
 });
 
-test("LOOPCLOSE1: service run loop-close passes a non-null deadline and files through the fixture tracker", async () => {
+test("LOOPCLOSE1: service run loop-close passes a non-null deadline and files lifecycle gaps through the fixture tracker", async () => {
 	expect(RUN_TIME_CAPS_MS["loop-close"]).toBe(1_800_000);
 	const root = ownedTmp("loop-close-test").path;
 	const repo = join(root, "repo");
@@ -302,7 +324,8 @@ test("LOOPCLOSE1: service run loop-close passes a non-null deadline and files th
 	}
 	for (const key of ["BEADS_DIR", "BEADS_JSONL", "BEADS_CACHE_DIR", "BD_DB", "BD_DATABASE", "BR_REAL", "BR_BIN", "BR_ACTOR", "BR_AGENT_NAME", "BR_OUTPUT_FORMAT"]) delete childEnv[key];
 	const ledgerPath = join(root, "gate-events.jsonl");
-	writeFileSync(ledgerPath, [ledgerRow("SILENT-SVC", 45)].join("\n"));
+	writeFileSync(ledgerPath, ledgerRow("SILENT-SVC", 45, "refuse", Date.now()));
+	writeOneLifecycleGap(repo);
 	childEnv.HOME = root;
 	childEnv.XDG_STATE_HOME = join(root, ".local", "state");
 	childEnv.TMPDIR = join(root, "tmp");
@@ -323,10 +346,11 @@ test("LOOPCLOSE1: service run loop-close passes a non-null deadline and files th
 	expect(child.rc).toBe(0);
 	expect(typeof envelope.data.deadlineMs).toBe("number");
 	expect(envelope.data.deadlineMs).toBeGreaterThan(Date.now());
-	expect(envelope.data.retiredFiled).toHaveLength(1);
+	expect(envelope.data.quietCodes).toEqual(["SILENT-SVC"]);
+	expect(envelope.data.lifecycleFiled).toHaveLength(1);
 });
 
-test("LOOPCLOSE1 planted negative: a code that fired 29 d ago files no retire bead", async () => {
+test("LOOPCLOSE1 planted negative: a code that fired 29 d ago is not reported as quiet and files nothing", async () => {
 	const root = ownedTmp("loop-close-test").path;
 	const ledgerPath = join(root, "gate-events.jsonl");
 	writeFileSync(ledgerPath, [ledgerRow("ALMOST-DUE", 29)].join("\n"));
@@ -340,7 +364,7 @@ test("LOOPCLOSE1 planted negative: a code that fired 29 d ago files no retire be
 		runLiveReadback: live.runLiveReadback,
 	});
 	expect(result.ok).toBe(true);
-	expect(result.retiredFiled).toEqual([]);
+	expect(result.quietCodes).toEqual([]);
 	expect(result.newCodes).toEqual([]);
 	expect(tracker.created()).toEqual([]);
 });
@@ -451,6 +475,7 @@ test("LOOPCLOSEWIRE1: configured service run files into its repo and never invok
 	const root = ownedTmp("loop-close-wire").path;
 	const repo = join(root, "repo");
 	mkdirSync(repo, { recursive: true });
+	writeOneLifecycleGap(repo);
 	const real = resolveRealBr(process.env.PATH);
 	if (!real.ok) throw new Error(real.reason);
 	const bin = join(root, "bin");
@@ -478,7 +503,8 @@ test("LOOPCLOSEWIRE1: configured service run files into its repo and never invok
 	});
 	const envelope = JSON.parse(new TextDecoder().decode(child.stdout));
 	expect(child.rc).toBe(0);
-	expect(envelope.data.retiredFiled).toHaveLength(1);
+	expect(envelope.data.quietCodes).toEqual(["SILENT-SVC"]);
+	expect(envelope.data.lifecycleFiled).toHaveLength(1);
 	expect(envelope.data.newCodes).toEqual(["NEW-HOT"]);
 	expect(envelope.data.findings).toEqual([]);
 	expect(existsSync(argvLog)).toBe(false);
@@ -512,11 +538,11 @@ test("LOOPCLOSEFIX1: generated creates pass the real br-create-lint; today's bod
 		readServiceStatus: async () => [{ name: "cc", red: true, redSinceMs: redSince }],
 		listLiveReadbacks: async () => [],
 	});
-	expect(result.retiredFiled).toHaveLength(1);
+	expect(result.quietCodes).toEqual(["SILENT-OLD"]);
 	expect(result.redFiled).toHaveLength(1);
 	expect(result.lifecycleFiled.length).toBeGreaterThan(0);
 	const creates = tracker.created();
-	expect(creates.length).toBe(result.retiredFiled.length + result.redFiled.length + result.lifecycleFiled.length);
+	expect(creates.length).toBe(result.redFiled.length + result.lifecycleFiled.length);
 
 	const real = resolveRealBr(process.env.PATH);
 	if (!real.ok) throw new Error(real.reason);

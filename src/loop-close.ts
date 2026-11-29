@@ -5,8 +5,8 @@ import { fleetWatchConfigPath, jobReceiptPath, KNOWN_JOBS } from "./service.ts";
 import { lifecycleGaps, lifecycleManifestPath, loadLifecycleManifest, validateLifecycleManifest, type LifecycleGap, type LifecycleManifest } from "./lifecycle.ts";
 import { LIVE_READBACK_LABEL, liveReadback } from "./verify.ts";
 
-// LOOPCLOSE1 (ompkit-1ra0d.211): silent refusal codes and long-red services
-// get a bead, new refusal codes go in the run receipt, and live readbacks run.
+// LOOPCLOSE1 (ompkit-1ra0d.211): file red services and lifecycle gaps,
+// report new and quiet refusal codes in the receipt, and run live readbacks.
 // The tracker, service status and live-readback seams let tests isolate effects.
 
 /** Refusal-code canonicalisation, ported from omp-kit scripts/turnline.py (private). */
@@ -53,7 +53,7 @@ export function parseGateTs(value: unknown): number | null {
 }
 
 export const LOOP_CLOSE_LABEL = "loop-close";
-export const LOOP_CLOSE_RETIRE_DAYS = 30;
+const QUIET_CODE_LOOKBACK_DAYS = 30;
 export const LOOP_CLOSE_RED_HOURS = 24;
 
 export interface LoopCloseConfig {
@@ -105,8 +105,8 @@ export function readLoopCloseConfig(home: string, env: NodeJS.ProcessEnv = proce
 /** LIFECYCLEMANIFEST1: new gap-bead filings per run; updates to filed beads are uncapped. */
 export const LIFECYCLE_FILE_CAP = 5;
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** Bounded ledger read. The ledger is not rotated (63 MB on 2026-11-12 holding every row since 10-25),
- * and the 30-day silent-code rule needs its whole history, so the cap is large; past it the tail is read. */
+/** Bounded ledger read; whole history helps distinguish first sightings from known codes.
+ * Past the cap only the tail is read, and diagnostics describe observed rows only. */
 const MAX_LEDGER_BYTES = 512 * 1024 * 1024;
 /** Bounded state read; the dedup map is keys to bead ids. */
 const MAX_STATE_BYTES = 1024 * 1024;
@@ -145,8 +145,8 @@ export interface LoopCloseDeps {
 
 export interface LoopCloseResult {
 	ok: boolean;
-	retiredFiled: string[];
-	retiredUpdated: string[];
+	/** Codes whose last observed refusal predates the diagnostic lookback; never an action. */
+	quietCodes: string[];
 	redFiled: string[];
 	redUpdated: string[];
 	/** LIFECYCLEMANIFEST1: gap beads filed, refreshed, and given a closure note this run. */
@@ -161,7 +161,7 @@ export interface LoopCloseResult {
 	summary: string;
 }
 
-interface CodeStats { minTs: number; maxTs: number; inWindow: boolean }
+interface CodeStats { minTs: number; maxTs: number }
 
 /** A stable per-key label lets a later run adopt the bead even when the state file is lost. */
 /** Bead ids the tracker's BR_CREATE_POSSIBLE_DUPLICATE refusal lists, one per `  <id> (<score>): <title>` line. */
@@ -186,7 +186,7 @@ function stableLabelFor(key: string): string {
 function readLedgerLines(ledgerPath: string, findings: string[], maxBytes = MAX_LEDGER_BYTES): string[] {
 	try {
 		if (!existsSync(ledgerPath)) {
-			findings.push("LEDGER_UNAVAILABLE: gate-events ledger is absent; retire and new-code loops are skipped");
+			findings.push("LEDGER_UNAVAILABLE: gate-events ledger is absent; refusal-code diagnostics are unavailable");
 			return [];
 		}
 		const size = statSync(ledgerPath).size;
@@ -217,9 +217,9 @@ function readLedgerLines(ledgerPath: string, findings: string[], maxBytes = MAX_
 	}
 }
 
-function summarizeLedger(lines: string[], nowMs: number): { silent: { code: string; lastFire: number }[]; newCodes: string[] } {
+function summarizeLedger(lines: string[], nowMs: number): { quietCodes: string[]; newCodes: string[] } {
 	const cutoff7 = nowMs - 7 * DAY_MS;
-	const cutoff30 = nowMs - LOOP_CLOSE_RETIRE_DAYS * DAY_MS;
+	const quietCutoff = nowMs - QUIET_CODE_LOOKBACK_DAYS * DAY_MS;
 	const seen = new Map<string, CodeStats>();
 	for (const line of lines) {
 		const trimmed = line.trim();
@@ -237,21 +237,18 @@ function summarizeLedger(lines: string[], nowMs: number): { silent: { code: stri
 		if (ts === null) continue;
 		if (record.kind !== "refuse") continue;
 		const code = canonicalCode(record.gate);
-		const stats = seen.get(code) ?? { minTs: ts, maxTs: ts, inWindow: false };
+		const stats = seen.get(code) ?? { minTs: ts, maxTs: ts };
 		if (ts < stats.minTs) stats.minTs = ts;
 		if (ts > stats.maxTs) stats.maxTs = ts;
-		if (ts >= cutoff7) stats.inWindow = true;
 		seen.set(code, stats);
 	}
-	const silent = [...seen.entries()]
-		.filter(([, stats]) => stats.maxTs < cutoff30)
-		.map(([code, stats]) => ({ code, lastFire: stats.maxTs }))
-		.sort((a, b) => a.code < b.code ? -1 : a.code > b.code ? 1 : 0);
-	const newCodes = [...seen.entries()]
-		.filter(([, stats]) => stats.inWindow && stats.minTs >= cutoff7)
-		.map(([code]) => code)
-		.sort();
-	return { silent, newCodes };
+	const quietCodes: string[] = [];
+	const newCodes: string[] = [];
+	for (const [code, stats] of seen) {
+		if (stats.maxTs < quietCutoff) quietCodes.push(code);
+		else if (stats.minTs >= cutoff7) newCodes.push(code);
+	}
+	return { quietCodes: quietCodes.sort(), newCodes: newCodes.sort() };
 }
 
 interface LoopCloseStateFile { version: 1; filed: Record<string, string>; redSince: Record<string, number> }
@@ -408,11 +405,6 @@ const LOOP_CLOSE_PRIOR_ART = [
 	"BEST: remove or fix the signal at its source rather than add another reader; the acceptance box says which outcome closes it.",
 ].join("\n");
 
-function retireDescription(code: string, lastFire: number, nowMs: number): string {
-	const days = Math.floor((nowMs - lastFire) / DAY_MS);
-	return `WHAT: refusal code \`${code}\` last fired ${new Date(lastFire).toISOString()} (${days} d ago): 0 fires in the last ${LOOP_CLOSE_RETIRE_DAYS} d. Per the policy/gates.jsonl 30-day-zero retirement rule this code is a retire candidate.\n\nWHY: every measured signal gets an automatic consumer (lifecycle map 2026-11-12, LOOPCLOSE1 ompkit-1ra0d.211); a silent code nobody examines is measurement theatre.\n\n${LOOP_CLOSE_PRIOR_ART}`;
-}
-
 function redDescription(name: string, redSinceMs: number): string {
 	return `WHAT: service \`${name}\` has been red since ${new Date(redSinceMs).toISOString()} (over ${LOOP_CLOSE_RED_HOURS} h): its last receipt failed.\n\nWHY: a red service with no consumer stays red (lifecycle map 2026-11-12, LOOPCLOSE1 ompkit-1ra0d.211); 6 of 16 services were red and silent.\n\n${LOOP_CLOSE_PRIOR_ART}`;
 }
@@ -448,14 +440,12 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 	const readServiceStatus = deps.readServiceStatus ?? (() => defaultReadServiceStatus(deps));
 	const listLiveReadbacks = deps.listLiveReadbacks ?? (() => defaultListLiveReadbacks(runBr));
 	const runLiveReadback = deps.runLiveReadback ?? ((bead: string) => defaultRunLiveReadback(bead, deps));
+	const { quietCodes, newCodes } = summarizeLedger(readLedgerLines(deps.ledgerPath, findings, deps.ledgerMaxBytes), nowMs);
 	const result: LoopCloseResult = {
-		ok: true, retiredFiled: [], retiredUpdated: [], redFiled: [], redUpdated: [],
+		ok: true, quietCodes, redFiled: [], redUpdated: [],
 		lifecycleFiled: [], lifecycleUpdated: [], lifecycleClosed: [],
-		newCodes: [], liveReadback: null, deadlineMs: deadline, findings, summary: "",
+		newCodes, liveReadback: null, deadlineMs: deadline, findings, summary: "",
 	};
-
-	const { silent, newCodes } = summarizeLedger(readLedgerLines(deps.ledgerPath, findings, deps.ledgerMaxBytes), nowMs);
-	result.newCodes = newCodes;
 
 	const state = loadState(deps.statePath, findings);
 	const persist = (why: string): void => {
@@ -543,16 +533,6 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 		persist(`filing ${key}`);
 		filed.push(id);
 	};
-
-	for (const entry of silent) {
-		await fileOrUpdate(`retire-code:${entry.code}`, `RETIRE: ${entry.code} silent ${LOOP_CLOSE_RETIRE_DAYS} d`,
- 			retireDescription(entry.code, entry.lastFire, nowMs),
-			// Two honest outcomes: retire (verify replays [a]), or keep with a reason (close as Keep:, no replay).
-			// [a] judges emission only: classifier tables (mine-cause) and tests may keep naming a retired code.
-			`- [ ] [a] [build] Retire the rule or hook behind ${entry.code} (policy/gates.jsonl and its gate-events ledger row); replay \`grep -rlF --exclude='mine-cause*' --exclude='*.test.ts' -- '${entry.code}' extensions src scripts\` -> rc 1: no kit source still emits ${entry.code}. If it stays (for example a silent safety guard), record why in a Keep: comment and close this bead with that reason instead of verifying\n- [ ] [b] [build] Planted negative refused: replay \`bun test tests/cli/loop-close.test.ts -t "29 d ago"\` -> 0 fail: a code that fired inside the window files no retire bead`,
-			`\`${entry.code}\` is still a retire candidate; last fired ${new Date(entry.lastFire).toISOString()}.`,
- 			result.retiredFiled, result.retiredUpdated);
-	}
 
 	try {
 		const statuses = await readServiceStatus();
@@ -664,7 +644,7 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 		findings.push(`LIVE_READBACK_LIST_FAILED: live-readback discovery failed: ${error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)}`);
 	}
 
-	result.summary = `loop-close retired_filed=${result.retiredFiled.length} retired_updated=${result.retiredUpdated.length} red_filed=${result.redFiled.length} red_updated=${result.redUpdated.length} lifecycle_filed=${result.lifecycleFiled.length} lifecycle_updated=${result.lifecycleUpdated.length} lifecycle_closed=${result.lifecycleClosed.length} new_codes=${result.newCodes.length} live_readback=${result.liveReadback === null ? "failed" : `ok=${result.liveReadback.ok} visited=${result.liveReadback.visited} skipped=${result.liveReadback.skipped}`} findings=${findings.length}`;
+	result.summary = `loop-close quiet_codes=${result.quietCodes.length} red_filed=${result.redFiled.length} red_updated=${result.redUpdated.length} lifecycle_filed=${result.lifecycleFiled.length} lifecycle_updated=${result.lifecycleUpdated.length} lifecycle_closed=${result.lifecycleClosed.length} new_codes=${result.newCodes.length} live_readback=${result.liveReadback === null ? "failed" : `ok=${result.liveReadback.ok} visited=${result.liveReadback.visited} skipped=${result.liveReadback.skipped}`} findings=${findings.length}`;
 	try {
 		mkdirSync(dirname(deps.statePath), { recursive: true, mode: 0o700 });
 		appendFileSync(join(dirname(deps.statePath), "loop-close-runs.jsonl"),

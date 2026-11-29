@@ -1,0 +1,1 @@
+- `omp-kit service run loop-close --json` reports quiet refusal codes as diagnostics in `quietCodes` instead of filing or refreshing retirement tickets. Inactivity alone never retires a control.

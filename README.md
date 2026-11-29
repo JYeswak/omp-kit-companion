@@ -234,6 +234,12 @@ Configure `loop-close` with `loopClose.repo` in `fleet-watch.json` (or `LOOP_CLO
 The job appends tracker notes without changing existing descriptions. New refusal
 codes appear in its run receipt; it sends no notifications.
 
+`loop-close` reports quiet refusal codes in `quietCodes`, with a finding if the
+ledger was unavailable or truncated. Inactivity is diagnostic only: the job
+does not file or update retirement tickets. Review controls by consequence,
+exposure, overlap and paired evidence (both the blocked case and its allowed
+counterpart), under the previously effective policy.
+
 ```sh
 omp-kit service list --json
 mkdir -p "$HOME/.local/bin" && cp "$HOME/.local/opt/omp-kit/bin/omp-kit" "$HOME/.local/bin/omp-kit" && chmod +x "$HOME/.local/bin/omp-kit"
