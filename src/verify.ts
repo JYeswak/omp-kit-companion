@@ -48,6 +48,14 @@ import { shellTokens } from "./fleet-guard/scratch.ts";
 
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
 const CMD = /`([^`]+)`/;
+const FIELD_NAME = String.raw`[A-Za-z_][\w.-]*`;
+const FIELD_HEAD = String.raw`field\s+(${FIELD_NAME})\s+`;
+const FIELD_EXPECTATION = new RegExp(String.raw`^${FIELD_HEAD}((?:<=|>=|<|>|=)\s*\d+)$`, "i");
+// Consume a valid field name before looking for prose delimiters; otherwise retain dots
+// inside malformed tokens so the judge can reject them instead of matching a prefix.
+const EXPECTED_CLAUSE = new RegExp(String.raw`^\s*(?:->|expect(?:ed)?:)\s*((?:${FIELD_HEAD}(?=[<>=])|field(?=\s|$))(?:[^;.]|\.(?=[^\s;]))*|[^\s;.][^;.]*)`, "i");
+// A named value ends at the line boundary or before the next whitespace-separated assignment.
+const FIELD_INTEGER = new RegExp(String.raw`^[ \t]*(\d+)(?:$|[\r\n]|[ \t]+(?:$|[\r\n]|${FIELD_NAME}[ \t]*[:=]))`);
 const TAG = /^\[([^\][\[]+)\]/;
 const LETTER = /^[a-z]$/;
 /** One `- [ ]` checklist line (trimmed); br numbers these for --check-acceptance, tagged or not. */
@@ -384,7 +392,7 @@ export function unreplayableReason(box: Box): UnreplayableReason | null {
 export function expectedOf(body: string): string | null {
 	const span = CMD.exec(body);
 	if (span === null) return null;
-	const m = /^\s*(?:->|expect(?:ed)?:)\s*([^;.]+)/i.exec(body.slice(span.index + span[0].length));
+	const m = EXPECTED_CLAUSE.exec(body.slice(span.index + span[0].length));
 	const expected = m?.[1]!.trim() ?? "";
 	return expected === "" ? null : expected;
 }
@@ -439,15 +447,17 @@ export function judge(expected: string, rc: number | null, out: string): { pass:
 	// Output predicates are positive contracts; a matching fragment cannot excuse failed execution.
 	if (rc !== 0) return { pass: false, detail: `rc ${rc}, positive output expectation requires rc 0` };
 	// Explicit field selection projects one named assignment before numeric comparison.
-	if ((m = /^field\s+([A-Za-z_][\w.-]*)\s+((?:<=|>=|<|>|=)\s*\d+)$/i.exec(exp))) {
+	if ((m = FIELD_EXPECTATION.exec(exp))) {
 		const name = m[1]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 		const fields = [...out.matchAll(new RegExp(`(?<![\\w.-])${name}\\s*[:=]`, "g"))];
 		if (fields.length !== 1) return { pass: false, detail: `field ${m[1]} must select exactly one unsigned integer` };
 		const field = fields[0]!;
-		const integer = /^\s*(\d+)(?![\w.+-])/.exec(out.slice(field.index! + field[0].length));
+		const integer = FIELD_INTEGER.exec(out.slice(field.index! + field[0].length));
 		if (integer === null) return { pass: false, detail: `field ${m[1]} is not an unsigned integer` };
 		return judge(m[2]!, rc, integer[1]!);
 	}
+	// The `field` keyword reserves numeric syntax; malformed clauses are never literal needles.
+	if (/^field(?:\s|$)/i.test(exp)) return { pass: false, detail: `invalid named-field expectation ${JSON.stringify(exp)}; expected field NAME OP UNSIGNED_INTEGER` };
 	// Numeric payloads must have exactly one unsigned integer. Project mixed metrics first.
 	const numeric = /^(?:prints\s+(?:a\s+)?(?:count|number)(?:\s+(above|below|over|under)\s+(\d+))?|(<=|>=|<|>|=)\s*(\d+))$/i.exec(exp);
 	if (numeric !== null) {
