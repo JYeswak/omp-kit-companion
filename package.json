@@ -3,6 +3,10 @@
   "version": "0.2.164",
   "source_revision": "$Format:%H$",
   "description": "Tested stream-triggered rules and a guarded CLI for an existing OMP installation",
+  "devDependencies": {
+    "@types/bun": "1.4.4",
+    "typescript": "5.9.3"
+  },
   "license": "MIT",
   "omp": {
     "name": "omp-kit-companion",

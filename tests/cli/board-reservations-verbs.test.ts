@@ -158,7 +158,7 @@ test("BOARDRESCHAN1 ovnfs paths share the source channel and commit hook verdict
 	const server = createServer(peer => {
 		let input = Buffer.alloc(0);
 		peer.on("data", chunk => {
-			input = Buffer.concat([input, chunk]);
+			input = Buffer.concat([input, typeof chunk === "string" ? Buffer.from(chunk) : chunk]);
 			if (input.length < 4) return;
 			const size = input.readUInt32LE();
 			if (size > 1024) { peer.destroy(); return; }

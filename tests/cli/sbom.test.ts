@@ -35,6 +35,13 @@ test("empty, malformed, unreadable and empty-graph lockfiles refuse rather than 
 			writeFileSync(join(tmp.path, "bun.lock"), bytes);
 			expect(() => releaseComponents(tmp.path)).toThrow("SBOM_LOCKFILE_INVALID");
 		}
+		const unknown = join(tmp.path, "unknown-version.lock");
+		writeFileSync(unknown, JSON.stringify({
+			lockfileVersion: 3,
+			workspaces: { "": { dependencies: { leaf: "2.0.0" } } },
+			packages: { leaf: ["leaf@2.0.0", "", {}, "hash"] },
+		}));
+		expect(() => releaseComponents(root, unknown)).toThrow("SBOM_LOCKFILE_INVALID");
 		mkdirSync(join(tmp.path, "unreadable.lock"));
 		expect(() => releaseComponents(root, join(tmp.path, "unreadable.lock"))).toThrow("SBOM_LOCKFILE_UNREADABLE");
 		expect(() => releaseComponents(root, join(tmp.path, "missing.lock"))).toThrow("SBOM_LOCKFILE_UNREADABLE");
@@ -56,6 +63,18 @@ test("lockfile runtime dependency closure includes scoped/transitive packages an
 		expect(packages).toContainEqual(expect.objectContaining({ name: "leaf", version: "2.0.0" }));
 		expect(packages.some(pkg => pkg.name === "tooling")).toBe(false);
 	} finally { tmp.cleanup(); }
+});
+
+test("the source's v2 lockfile does not put development dependencies in the binary SBOM", () => {
+	const lock = Bun.JSON5.parse(readFileSync(join(root, "bun.lock"), "utf8"));
+	expect(lock.lockfileVersion).toBe(2);
+	expect(lock.workspaces[""].devDependencies).toMatchObject({
+		typescript: expect.any(String),
+		"@types/bun": expect.any(String),
+	});
+	const sbom = spdxSbom({ ...input, components: releaseComponents(root) });
+	for (const name of ["typescript", "@types/bun", "bun-types", "@types/node", "undici-types"])
+		expect(sbom.packages.some(pkg => pkg.name === name), `${name} must not be in the runtime SBOM`).toBe(false);
 });
 
 test("archive SBOM uses the packaged builder inventory, binds final archive bytes, and refuses a missing inventory", async () => {

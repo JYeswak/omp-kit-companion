@@ -1,0 +1,1 @@
+- Report TypeScript error counts against the pinned baseline (663 errors across 186 files) in core CI and commit preflight. A per-file increase remains visible but does not block either check.

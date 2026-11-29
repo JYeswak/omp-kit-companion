@@ -75,6 +75,24 @@ def command(argv, env=None, cwd=None, *, stdin=None):
     return result
 
 
+def advisory_typecheck(root: Path, env: dict) -> None:
+    # This observes the working tree; it never judges the staged index.
+    try:
+        if not (root / 'tsconfig.json').is_file():
+            return
+        print('== typecheck (advisory, working tree)', flush=True)
+        result = run(['bun', 'run', '--no-env-file', '--config=/dev/null',
+                      str(root / 'scripts' / 'check-typecheck.ts')],
+                     deadline_s=55, grace_s=0.2, env=env, cwd=str(root))
+    except OSError as error:
+        print('typecheck: unavailable: ' + str(error))
+        return
+    sys.stdout.write(result.stdout.decode(errors='replace'))
+    sys.stdout.write(result.stderr.decode(errors='replace'))
+    if result.timed_out or result.truncated or result.rc not in (0, 1, 2):
+        print('typecheck: unavailable: checker did not complete (exit ' + str(result.rc) + ')')
+
+
 def required(argv, env=None, *, stdin=None):
     result = command(argv, env, stdin=stdin)
     if result.rc:
@@ -641,6 +659,7 @@ def main():
                 failures += 1
                 remedy = '; require Docker and cached engine: docker pull koalaman/shellcheck:v0.9.0' if name.startswith('shellcheck:') else ''
                 print('UNJUDGED ' + name + ': ' + str(error) + remedy)
+        advisory_typecheck(root, env)
         workers = 1
         if args.tests == ['affected']:
             # fresh-gate's test_workers: a quarter of the online cores, 2..4.

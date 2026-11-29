@@ -611,14 +611,14 @@ const BUN_LIBRARIES = ["boringssl", "llhttp", "libarchive", "mimalloc", "picohtt
 export function releaseComponents(sourceRoot: string, lockfile?: string): Component[] {
 	const components: Component[] = [];
 	const lockPath = lockfile ?? join(sourceRoot, "bun.lock");
-	// This dependency-free tree has no lockfile. If one is present (or explicitly
-	// requested), never turn a read/parse failure into a successful empty inventory.
+	// Older dependency-free trees can omit the lock. When one is present or
+	// explicitly requested, refuse a read or parse failure.
 	if (lockfile !== undefined || lstatSync(lockPath, { throwIfNoEntry: false }) !== undefined) {
 		let text: string;
 		try { text = readFileSync(lockPath, "utf8"); } catch { return fail("SBOM_LOCKFILE_UNREADABLE"); }
 		let lock: unknown;
 		try { lock = Bun.JSON5.parse(text); } catch { return fail("SBOM_LOCKFILE_INVALID"); }
-		if (!record(lock) || lock.lockfileVersion !== 1 || !record(lock.packages)
+		if (!record(lock) || (lock.lockfileVersion !== 1 && lock.lockfileVersion !== 2) || !record(lock.packages)
 			|| Object.keys(lock.packages).length === 0 || !record(lock.workspaces)
 			|| !record(lock.workspaces[""])) return fail("SBOM_LOCKFILE_INVALID");
 		const packages = lock.packages;

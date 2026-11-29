@@ -240,6 +240,10 @@ jobs:
           bun-version-file: .bun-version
       - name: Install source-locked build dependencies
         run: bun install --frozen-lockfile --ignore-scripts
+      - name: Check TypeScript error ratchet (advisory)
+        if: matrix.suite == 'core' || matrix.suite == 'core-1'
+        continue-on-error: true
+        run: bun run --no-env-file --config=/dev/null scripts/check-typecheck.ts
       - name: Validate all unreleased source notes before main can become green
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.suite == 'core' || matrix.suite == 'core-1')
         env:
