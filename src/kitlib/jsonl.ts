@@ -10,8 +10,8 @@
  *
  * Append, in order, all under the lock:
  * 1. the target (absolute, normalized) is opened O_APPEND|O_NOFOLLOW; a new file is created O_EXCL and
- *    fchmod'ed to `mode` (a subset of 0o644, default 0o600); an existing file's mode is left alone; a
- *    symlink or non-regular file is UNSAFE_PATH;
+ *    fchmod'ed to `mode` (a subset of 0o644, default 0o600); an existing file's mode is left alone unless
+ *    `enforceMode` is set. A symlink or non-regular file is UNSAFE_PATH;
  * 2. the tail is checked: a non-empty file whose last byte is not "\n" has a torn last line. `tornTail`
  *    "refuse" (default) refuses TORN_TAIL with evidence (size, last bytes); "newline" prepends "\n" so the
  *    new record starts on its own line and the torn bytes stay as evidence. Nothing is ever truncated or
@@ -75,6 +75,8 @@ export interface AppendOptions {
 	durable?: boolean;
 	/** Exact mode of a newly created file, a subset of 0o644; default 0o600. */
 	mode?: number;
+	/** Also enforce `mode` on an existing single-link file before appending. */
+	enforceMode?: boolean;
 	/** Absolute lock state root (KL08 `state_dir`). */
 	state_dir?: string;
 }
@@ -136,7 +138,7 @@ function errnoOf(error: unknown): string {
 }
 
 function openTarget(path: string, mode: number): { fd: number; created: boolean } {
-	const base = constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW;
+	const base = constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 	let fd: number;
 	let created = false;
 	try {
@@ -196,6 +198,10 @@ export async function appendJsonl(path: string, build: (state: AppendState) => u
 		const { fd, created } = openTarget(path, mode);
 		try {
 			const opened = fstatSync(fd);
+			if (options.enforceMode) {
+				if (opened.nlink !== 1) throw new JsonlError({ code: "UNSAFE_PATH", path, reason: "hard-linked file" });
+				if ((opened.mode & 0o7777) !== mode) fchmodSync(fd, mode);
+			}
 			const size = opened.size;
 			const tail = size > 0 ? readTail(fd, size) : Buffer.alloc(0);
 			const torn = tail.length > 0 && tail[tail.length - 1] !== 0x0a;
