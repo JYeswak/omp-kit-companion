@@ -1281,17 +1281,25 @@ def run_selftest() -> tuple[bool, dict]:
             fails.append(f"replayable: commandless create not refused naming box 1: {rp_plant}")
         if rp_control:
             fails.append(f"replayable: replayable create refused: {rp_control}")
+        # Static citation controls: use the packaged producer itself, not a
+        # source-only verifier line number that drifts as unrelated code moves.
         bare = "- [ ] [a] [build] the verb prints PASS `true` -> prints \"PASS\"\n"
-        sourced = bare.rstrip("\n") + "; src src/verify.ts:269\n"
-        missed = bare.rstrip("\n") + "; src src/verify.ts:1\n"
+        producer = Path(__file__).read_text(encoding="utf-8").splitlines()
+        pass_lines = [i for i, line in enumerate(producer, 1)
+                      if line.strip() == 'print(f"PASS {args.bead}")']
+        missed = bare.rstrip("\n") + "; src scripts/bead_lint.py:1\n"
         plant_u, _ = replayable_findings(mkbead("rp-print", acc=bare), None)
-        hold_u, _ = replayable_findings(mkbead("rp-src", acc=sourced), None)
         miss_u, _ = replayable_findings(mkbead("rp-miss", acc=missed), None)
         claim_u = replayable_claim_refusal({"id": "rp-print", "acceptance_criteria": bare})
         if not (plant_u and "unsourced-expectation" in plant_u[0]):
             fails.append(f"MINDS1-S1: unsourced prints create not refused: {plant_u}")
-        if hold_u:
-            fails.append(f"MINDS1-S1: sourced prints create refused: {hold_u}")
+        if len(pass_lines) != 1:
+            fails.append(f"MINDS1-S1: expected one PASS emitter, found {len(pass_lines)}")
+        else:
+            sourced = bare.rstrip("\n") + f"; src scripts/bead_lint.py:{pass_lines[0]}\n"
+            hold_u, _ = replayable_findings(mkbead("rp-src", acc=sourced), None)
+            if hold_u:
+                fails.append(f"MINDS1-S1: sourced prints create refused: {hold_u}")
         if not (miss_u and "does not contain" in miss_u[0]):
             fails.append(f"MINDS1-S1: wrong src line not refused: {miss_u}")
         if any("unsourced-expectation" in line for line in claim_u):
