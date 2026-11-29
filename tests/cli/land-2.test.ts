@@ -1,0 +1,64 @@
+// Affected-test source dependencies: src/land.ts
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fixtureDeadlineS } from "./fixture-process.ts";
+import { LAND_DEFAULT_TIMEOUT_MS, command, git, hunkSetup, patchHold, remoteHead, responseCode } from "./private-index-land.helpers.ts";
+import { HOOK_MARKER, LAND_RUN_FLOOR_MS, expectPublished, landPatch } from "./land-deadline.helpers.ts";
+
+setDefaultTimeout(Math.max(LAND_DEFAULT_TIMEOUT_MS, Math.round(fixtureDeadlineS(90) * 1000)));
+
+for (const hookSeconds of [3, 0]) {
+	test(`LANDGITDEADLINE1 pre-commit sleeping ${hookSeconds} s ${hookSeconds ? "reports the commit deadline" : "publishes within the commit deadline"}`, () => {
+		const setup = hunkSetup("none");
+		const hook = join(setup.work, ".git", "hooks", "pre-commit");
+		writeFileSync(hook, `#!/bin/sh\nsleep ${hookSeconds}\n`);
+		chmodSync(hook, 0o755);
+		const result = command(setup.work, ["--patch", setup.patch, "--message", "feat(land): commit deadline [test]", "--apply", "--yes"], patchHold(), {
+			amDir: setup.fakeBin,
+			timeoutMs: LAND_RUN_FLOOR_MS,
+			gitEnv: {
+				OMP_LAND_CHECK_CONTENT_FILE: setup.checkContent,
+				OMP_LAND_CHECK_ADDED_FILE: setup.checkAdded,
+				OMP_KIT_LAND_COMMIT_DEADLINE_S: "1",
+			},
+		});
+		if (hookSeconds === 0) {
+			expectPublished(setup, result);
+			return;
+		}
+		expect(result.status, JSON.stringify(result.body)).toBe(77);
+		expect(responseCode(result.body)).toBe("LAND_COMMIT_TIMEOUT");
+		const error = (result.body.errors as { message: string; remediation: string }[])[0]!;
+		expect(error.message).toContain("1 s");
+		expect(error.message).toContain("commit hooks may still be running");
+		expect(error.remediation).toContain("git log -1");
+		expect(error.remediation).toContain("reflog");
+		expect(error.remediation).toContain("OMP_KIT_LAND_COMMIT_DEADLINE_S");
+		expect(remoteHead(setup.work)).toBe(setup.base);
+	});
+}
+
+test("LANDPUSH1 a pre-push hook slower than the general git bound still publishes within an overridden push deadline", () => {
+	const { setup, run } = landPatch(Math.min(7200, Math.ceil(fixtureDeadlineS(20))));
+	expectPublished(setup, run(3));
+});
+
+test("LANDPUSH1 a pre-push hook past the push deadline reports LAND_PUBLICATION_UNVERIFIED naming the deadline and the hook log", () => {
+	// Under load git can take seconds to reach the hook, so the deadline scales (6..24 s) and the hook,
+	// which kitlib reaps at the deadline, sleeps well past it.
+	const deadlineS = Math.ceil(fixtureDeadlineS(6));
+	const { setup, run } = landPatch(deadlineS);
+	const result = run(deadlineS * 3);
+	expect(result.status, JSON.stringify(result.body)).toBe(77);
+	expect(responseCode(result.body)).toBe("LAND_PUBLICATION_UNVERIFIED");
+	const message = String((result.body.errors as { message?: string }[])[0]?.message);
+	expect(message).toContain(`pre-push hook was still running after ${deadlineS} s`);
+	expect(message).toContain("OMP_KIT_LAND_PUSH_DEADLINE_S");
+	const log = /hook log: (\S+\.log);/.exec(message)?.[1];
+	expect(log, message).toBeDefined();
+	expect(log!.startsWith(join(git(setup.work, ["rev-parse", "--absolute-git-dir"]).trim(), "omp-kit", "land-push"))).toBe(true);
+	expect(existsSync(log!)).toBe(true);
+	expect(readFileSync(log!, "utf8")).toContain(HOOK_MARKER);
+	expect(git(setup.work, ["ls-remote", "origin", "refs/heads/main"]).split("\t")[0]).toBe(setup.base);
+});

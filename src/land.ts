@@ -1607,6 +1607,10 @@ async function publishQualifiedCandidate(
 		const convergence = await convergeRepository({
 			repo: input.pushRepo ?? repo, apply: true, push: true, pushDeadlineS: input.pushDeadlineS, lockWaitMs: LAND_CONVERGE_WAIT_MS,
 			beforePush: async (candidateSha, baseSha) => {
+				// Only exact-parent publishes from a private checkout. Its approval
+				// covers one commit and one parent, never a convergence merge.
+				if (input.pushRepo !== undefined && (candidateSha !== candidate || baseSha !== base))
+					return { allow: false, reason: "EXACT_PARENT_CHANGED" };
 				checkedCandidateSha = candidateSha;
 				checkResult = await runPushCheck(repo, baseSha, candidateSha);
 				const admission = pushCheckAdmission(checkResult);
@@ -1633,7 +1637,7 @@ async function publishQualifiedCandidate(
 			},
 		});
 		convergenceResult = convergence;
-		const candidateSha = checkResult.candidate_sha ?? checkedCandidateSha ?? convergence.new_head ?? candidate;
+		const candidateSha = input.pushRepo !== undefined ? candidate : checkResult.candidate_sha ?? checkedCandidateSha ?? convergence.new_head ?? candidate;
 		const pushedSha = convergence.pushed ? convergence.remote_after ?? null : null;
 		checkResult = { ...checkResult, pushed_sha: pushedSha };
 		// HANDOFFPUSHCHECK1: every completed push-check verdict lands in the
@@ -1647,9 +1651,12 @@ async function publishQualifiedCandidate(
 		const overall = published ? "PUSHED" : checkUnavailable || fullSuiteUnavailable || pushUnverified ? "UNRUN" : "REFUSED";
 		const phases = landPhaseEvidence(repo, candidate, convergenceStarted, convergence);
 		const suiteFailure = fullSuiteVerdict === "FAIL" || fullSuiteVerdict === "UNRUN" ? fullSuiteError(fullSuiteVerdict) : undefined;
+		const exactParentFailure = convergence.reason === "EXACT_PARENT_CHANGED"
+			? { code: "LAND_EXACT_PARENT_CHANGED", message: "The publication candidate or its remote parent changed during qualification; nothing was pushed.", remediation: "Rebuild on fresh origin/main and have the new commit reviewed before landing." }
+			: undefined;
 		const convergenceData: ConvergeResult = { ...convergence };
 		delete convergenceData.push_output;
-		const failure = published ? undefined : suiteFailure ?? (checkResult.status === "FAIL"
+		const failure = published ? undefined : exactParentFailure ?? suiteFailure ?? (checkResult.status === "FAIL"
 			? { code: "LAND_CHECK_FAILED", message: `The registered repo check failed for the exact publication candidate${checkResult.diagnostic_path ? `; diagnostics: ${checkResult.diagnostic_path}` : ""}`, remediation: checkResult.diagnostic_path ? `Inspect diagnostics at ${checkResult.diagnostic_path}, then repair the check or candidate; it was not published.` : "Repair the check or candidate; it was not published." }
 			: checkUnavailable
 				? { code: "LAND_CHECK_UNRUN", message: `The registered repo check did not complete: ${checkResult.reason ?? "unknown"}`, remediation: "Restore the registered check tooling and retry; no publication was authorized." }
