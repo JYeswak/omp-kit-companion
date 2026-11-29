@@ -899,6 +899,18 @@ export const COMMANDS: readonly Command[] = [
 		] },
 	] },
 	{ name: "load", description: "Inspect machine load attribution or run the opt-in census watcher", usage: "load watch", flags: [], subcommands: [{ name: "watch", description: "Write one load census sample to the state-root census files", usage: "load watch", flags: [], example: "omp-kit load watch --json", runnable: false, dataSchema: loadData }], example: "omp-kit load watch --json", runnable: false, dataSchema: loadData },
+	{ name: "browser", description: "Resolve the shared macOS agent Chrome", usage: "browser ensure [FLAGS]", flags: [], subcommands: [
+		{ name: "ensure", description: "Verify and reuse shared CDP; optional native OMP settings check; only --launch permits startup", usage: "browser ensure [--launch] [--expect-endpoint URL] [--omp-profile NAME]", flags: [
+			{ name: "--launch", description: "Start the agent profile if no agent Chrome is running; never launch a second instance" },
+			{ name: "--expect-endpoint", value: "URL", description: "Refuse if a client's configured endpoint differs from the shared loopback endpoint" },
+			{ name: "--omp-profile", value: "NAME", description: "Check the effective OMP browser settings for an existing named agent profile in this project" },
+		], example: "omp-kit browser ensure --launch --json", runnable: false, mutation: true,
+			dataSchema: { type: "object", required: ["overall", "endpoint", "pid", "user_data_dir", "action"], properties: {
+				overall: { enum: ["OK"] }, endpoint: { type: "string" }, pid: { type: "integer" },
+				user_data_dir: { type: "string" }, action: { enum: ["reused", "started"] },
+			} },
+		},
+	], example: "omp-kit browser ensure --json", runnable: false },
 	{ name: "activation", description: "Record a safeguard opt-out with item, reason, actor and time; inventory stays read-only under doctor --scope activation", usage: "activation opt-out --item ITEM --reason TEXT [--by NAME]", flags: [], subcommands: [
 		{ name: "opt-out", description: "Record one activation opt-out; an empty reason is refused and nothing is written", usage: "activation opt-out --item ITEM --reason TEXT [--by NAME]", flags: [
 			{ name: "--item", value: "ITEM", description: "Manifest item id to opt out (as reported by doctor --scope activation)" },

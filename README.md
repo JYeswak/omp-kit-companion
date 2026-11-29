@@ -436,6 +436,25 @@ the lead, who runs `omp-kit land --checkout <name> --bead <id> --review auto --m
 Land takes reservations at integration, not as worker isolation. The lead's
 publication and recovery adapters below do not replace the worker checkout route.
 
+On a macOS agent login, `omp-kit browser ensure --launch --json` starts or
+reuses the shared Chrome on `127.0.0.1:9225`, using `Profile 2` in
+`~/.local/state/omp-kit/chrome-jfp`. Without `--launch` it only checks.
+A recognized Chromium browser requesting remote debugging makes both paths refuse
+before discovery; the command never stops a browser or emits a WebSocket URL.
+CDP tools use `data.endpoint` and close only owned tabs, never the browser.
+`--expect-endpoint URL` additionally rejects a different client setting.
+
+Configure the named agent-only OMP profile with `browser.cdpUrl` set to
+`http://127.0.0.1:9225` and `browser.relay` off. Export `PI_BROWSER_RELAY=0`
+in the seat environment before running
+`omp-kit browser ensure --omp-profile NAME --launch --json` from its project.
+Set `OMP_KIT_AGENT_CHROME=1` on `project add --apply` to run that same check
+before creating seats. Use OMP's
+default `browser.open` without `app`. **Raw OMP eval overrides** such as
+`app: "own"`, `app: "chromium"`, or an executable go around kit admission;
+the kit does not block those or other programs that launch browsers directly.
+Profile cache retention and CFS's owner-run service cutover are separate.
+
 | Command | Usage | What it does | Example |
 |---|---|---|---|
 | `omp-kit full-suite verdict` | `list [TREE] [--repo PATH] \| get TREE [--repo PATH]` | Show tree, judge identity, verdict and integrity, including invalid records | `omp-kit full-suite verdict list --json` |
@@ -450,6 +469,7 @@ publication and recovery adapters below do not replace the worker checkout route
 | `omp-kit test` | `test [--full] [--record] [--rules DIR --cases FILE] [--integrations] [--mcp] [--metamorphic] [--mutants] [--repeat N]` | Matcher conformance, external packs, live fixtures, per-profile integration and MCP proofs, mutation and flake checks | `omp-kit test --json` |
 | `omp-kit frontend` | `frontend check [FLAGS]` | Run all project verifiers and seal build-bound evidence | `omp-kit frontend check` |
 | `omp-kit backend` | `backend init [FLAGS]`; `backend check [--prepare-approval\|--approval PATH\|--selftest] [FLAGS]` | Scaffold 24 decisions; authenticate approval before running verifiers and seal repository-bound evidence | `omp-kit backend check --prepare-approval` |
+| `omp-kit browser` | `browser ensure [--launch] [--expect-endpoint URL] [--omp-profile NAME]` | macOS: validate the one agent Chrome/CDP and optional native seat settings; `--launch` permits startup | `omp-kit browser ensure --omp-profile agent --json` |
 | `omp-kit doctor` | `doctor [--scope NAME] [--project PATH] [--profile NAME] [--staged] [--deep --yes]` | Read-only diagnosis of one scope (table below) | `omp-kit doctor --scope lsp --json` |
 | `omp-kit health` | `health` | Strict monitoring status | `omp-kit health --json` |
 | `omp-kit apply` | `apply rules\|policy\|extensions\|plugin\|mcp [--plan\|--apply]` | Plan/apply a kit component with a receipt | `omp-kit apply rules --plan --json` |

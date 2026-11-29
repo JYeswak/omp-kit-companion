@@ -43,3 +43,13 @@ plugin reactivates a same-name legacy copy under `~/.agents/rules`.
 Settings are read-only here: `omp config list --json` shows every key,
 `omp config get KEY --json` reads one. `set` and `reset` change the
 profile and get no example.
+
+## Shared Chrome for fleet browser work (J-2026-11-28-16)
+
+On macOS, run `omp-kit browser ensure --omp-profile NAME --launch --json`
+from the agent seat's project with `PI_BROWSER_RELAY=0` exported in its
+environment. It checks native settings and reuses or starts shared Chrome.
+The named profile needs `browser.cdpUrl=http://127.0.0.1:9225` and relay off. Call
+`browser.open` without `app`. Direct overrides (`app: "own"`, `"chromium"`,
+or an executable) bypass the kit; never use them as fallback. CDP clients
+use `data.endpoint`; close only owned tabs, never the shared browser.

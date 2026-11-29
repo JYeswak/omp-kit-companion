@@ -17,6 +17,7 @@ import { writePrivate } from "./mutations.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { readJsonl } from "./kitlib/jsonl.ts";
 import { readPlanningAdmission, type PlanningAdmissionBinding } from "./planning-convert.ts";
+import { AgentChromeError, localAgentChrome } from "./agent-chrome.ts";
 
 export interface ProjectAddExec {
 	run: (argv: readonly string[], opts?: { cwd?: string; env?: Record<string, string>; deadlineMs?: number }) => Promise<{ code: number; out: string; err: string }>;
@@ -598,6 +599,14 @@ export async function applyProjectAdd(input: ProjectAddInput): Promise<{ ok: tru
 	// delivery or receipt; the refusal names the live session.
 	const managed = refuseManagedRepo(paths.fleetWatchPath, session, repo);
 	if (managed !== null) return failed(managed.code, managed.detail, managed.remediation);
+
+	if (input.env.OMP_KIT_AGENT_CHROME === "1") {
+		try { await localAgentChrome(false, { ompProfile: input.profile.trim(), cwd: repo }); }
+		catch (error) {
+			if (!(error instanceof AgentChromeError)) throw error;
+			return failed(error.code, error.message, "Run omp-kit browser ensure --omp-profile NAME --json from the project and fix the refusal before starting seats.");
+		}
+	}
 
 	// Roster names are reused on resume so a retried run never mints duplicates.
 	let rosterText: string | null = null;

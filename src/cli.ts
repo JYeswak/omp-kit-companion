@@ -41,6 +41,7 @@ import { DIAGNOSTIC_SCOPE_COMPONENTS, diagnose, health, inspectDicklesworthstone
 import { githubFinding, probeGithubCapabilities } from "./gh-doctor.ts";
 import { inspectWorkFleet, resolveWorkRoots } from "./work-doctor.ts";
 import { applyBrowserReap, collectBrowserProcesses, inspectBrowserProcesses, planBrowserReap } from "./browser-doctor.ts";
+import { AgentChromeError, localAgentChrome } from "./agent-chrome.ts";
 import { inspectOmpSessions } from "./session-doctor.ts";
 import { censusLoad, loadAlert } from "./load-doctor.ts";
 import { inspectSecrets, secretsScanInputFromEnv } from "./secrets-doctor.ts";
@@ -158,6 +159,7 @@ registerCommandHandler("skills canary-report", skillsCanaryCommand);
 registerCommandHandler("frontend check", frontendCheckCommand);
 registerCommandHandler("backend init", request => runBackendCommand("init", request));
 registerCommandHandler("backend check", request => runBackendCommand("check", request));
+registerCommandHandler("browser ensure", agentChromeCommand);
 
 /** Register a real handler by grammar path (e.g. "apply rules"); absent handlers remain unavailable. */
 export function registerCommandHandler(path: string, handler: CommandHandler): void {
@@ -464,6 +466,20 @@ function kitIdentity() {
 		} catch { /* A missing manifest is not a verified version. */ }
 	}
 	return { version, release: { identity: status, source_tag: sourceTag, root: root ?? null, executable: process.execPath, entrypoint: Bun.main }, data_paths: { state: process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? "", ".local", "state"), data: process.env.XDG_DATA_HOME ?? join(process.env.HOME ?? "", ".local", "share") }, platform: { os: process.platform, arch: process.arch } };
+}
+
+async function agentChromeCommand({ flags }: ParsedCommand): Promise<CliResult> {
+	try {
+		const endpoint = flags.get("--expect-endpoint"), profile = flags.get("--omp-profile");
+		const data = await localAgentChrome(!flags.has("--launch"), {
+			...(typeof endpoint === "string" ? { endpoint } : {}), ...(typeof profile === "string" ? { ompProfile: profile } : {}),
+		});
+		return { code: 0, data: { overall: "OK", ...data }, verification: "PERFORMED" };
+	} catch (error) {
+		if (!(error instanceof AgentChromeError)) throw error;
+		return refusal(error.code, error.message,
+			"Use only the shared agent endpoint and a named OMP profile with its relay disabled. Do not launch Chrome directly or stop a running browser.");
+	}
 }
 
 async function frontendCheckCommand({ flags }: ParsedCommand): Promise<CliResult> {
