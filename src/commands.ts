@@ -196,11 +196,36 @@ const planningScoreData: DataSchema = { type: "object", required: ["kind", "stat
 	kind: { enum: ["mission", "overall"] }, repo: { type: "string" }, mission: { type: "string" },
 	status: { enum: ["PASS", "FAIL", "UNKNOWN", "NOT_APPLICABLE"] }, weighted_score: { type: ["number", "null"] },
 	metrics: { type: "object" }, repositories: { type: "array" }, mission_count: { type: "number" },
+	purpose: { enum: ["diagnostics-only"] },
 } };
 const planningConvertData: DataSchema = { type: "object", required: ["kind", "overall", "mission", "plan_path", "db_dir", "candidate_blocks", "items_parsed", "beads_created", "total_beads_created", "created_items", "create_failures", "dependency_edges", "dependency_failures", "dependency_cycles", "uncovered_what_letters", "unparseable_blocks", "item_findings", "br_lint_exit_code", "br_lint_finding_count", "br_lint_clean", "br_lint_parse_error", "br_lint_stdout", "br_lint_stderr", "br_cycle_exit_code", "br_cycle_count", "br_cycle_clean", "br_cycle_parse_error", "br_cycle_stdout", "planning_score_bead_metrics", "text"], properties: {
 	kind: { enum: ["planning-convert"] }, overall: { enum: ["CLEAN", "FINDINGS", "REFUSED", "UNAVAILABLE"] },
 	mission: { type: "string" }, plan_path: { type: "string" }, db_dir: { type: "string" }, database_path: { type: "string" }, db_refusal: { type: "string" },
 	actor: { type: "string" },
+	admission: { type: "object", required: ["verdict", "diagnostics"], properties: {
+		verdict: { enum: ["PASS", "FAIL", "UNKNOWN"] },
+		diagnostics: { type: "array", items: { type: "object", required: ["code", "message"], properties: {
+			code: { type: "string" }, message: { type: "string" }, slug: { type: "string" }, line: { type: "number" }, target: { type: "string" },
+		} } },
+		binding: { type: "object", required: ["schema", "mission", "plan_path", "tracker_root", "plan_sha256", "acceptance_sha256", "oracle_sha256", "review_sha256", "dag_sha256", "projection", "delivery", "proof", "receipt_sha256"], properties: {
+			schema: { enum: [1] }, mission: { type: "string" }, plan_path: { type: "string" }, tracker_root: { type: "string" },
+			plan_sha256: { type: "string" }, acceptance_sha256: { type: "string" }, oracle_sha256: { type: "string" },
+			review_sha256: { type: "string" }, dag_sha256: { type: "string" }, receipt_sha256: { type: "string" },
+			projection: { type: "array" },
+			proof: { type: "object", required: ["kind", "acceptance", "requirement_mapping", "review_authority", "dispatch_authority"], properties: {
+				kind: { enum: ["native-graph-and-revision-binding"] }, acceptance: { enum: ["declared-not-executed"] },
+				requirement_mapping: { enum: ["not-established"] }, review_authority: { enum: ["not-authenticated"] },
+				dispatch_authority: { enum: ["not-established"] },
+			} },
+			delivery: { oneOf: [
+				{ type: "object", required: ["kind"], properties: { kind: { enum: ["independent"] } } },
+				{ type: "object", required: ["kind", "integration_id", "release_id", "required_ids", "optional_ids"], properties: {
+					kind: { enum: ["release"] }, integration_id: { type: "string" }, release_id: { type: "string" },
+					required_ids: { type: "array", items: { type: "string" } }, optional_ids: { type: "array", items: { type: "string" } },
+				} },
+			] },
+		} },
+	} },
 	candidate_blocks: { type: "number" }, items_parsed: { type: "number" }, beads_created: { type: "number" }, total_beads_created: { type: "number" }, parent_epic_id: { type: ["string", "null"] },
 	created_items: { type: "array", items: { type: "object", required: ["slug", "title", "id", "line", "external_ref"], properties: { slug: { type: "string" }, title: { type: "string" }, id: { type: "string" }, line: { type: "number" }, external_ref: { type: "string" } } } },
 	create_failures: { type: "array", items: { type: "object", required: ["slug", "line", "exit_code", "stdout", "stderr", "error"], properties: { slug: { type: "string" }, line: { type: ["number", "null"] }, exit_code: { type: ["number", "null"] }, stdout: { type: "string" }, stderr: { type: "string" }, error: { type: ["string", "null"] } } } },
@@ -757,18 +782,19 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--bead", value: "ID", description: "Related bead and normal commit trailer; required with --commit" },
 		{ name: "--commit", description: "Commit only the clean lesson path on main and publish main; refuses existing path dirt" },
 	], example: "omp-kit checkin --done br-123 --next 'Verify the consumer' --bead br-123 --commit --json", mutation: true, runnable: true, dataSchema: lessonData },
-	{ name: "planning", description: "Score planning evidence or convert a plan into native beads in an isolated database or selected tracker", usage: "planning score|convert", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
-		{ name: "score", description: "Score mission planning evidence without writing repository state", usage: "planning score [--repo PATH] [--fleet] [--json]", flags: [
+	{ name: "planning", description: "Report planning diagnostics, convert plans, or check native plan admission", usage: "planning score|convert", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
+		{ name: "score", description: "Report diagnostic planning metrics; never grants launch admission", usage: "planning score [--repo PATH] [--fleet] [--json]", flags: [
 			{ name: "--repo", value: "PATH", description: "Score one repository; defaults to the current directory" },
 			{ name: "--fleet", description: "Score the repositories declared in the kit planning-score tuning file" },
 		], example: "omp-kit planning score --fleet --json", runnable: false, dataSchema: planningScoreData },
-		{ name: "convert", description: "Convert a fenced Markdown plan into native beads in an isolated database or selected tracker", usage: "planning convert --plan PATH --mission M (--dry-run --db DIR | --apply --tracker-root DIR --actor ACTOR) [--yes] [--amend-acceptance] [--json]", flags: [
+		{ name: "convert", description: "Convert a fenced Markdown plan or assess its landed native graph", usage: "planning convert --plan PATH --mission M (--dry-run --db DIR | --apply --tracker-root DIR --actor ACTOR [--yes] [--amend-acceptance] | --admit --tracker-root DIR) [--json]", flags: [
+			{ name: "--admit", description: "Read-only native graph and revision binding; does not execute acceptance or grant authority" },
 			{ name: "--plan", value: "PATH", description: "Read the planning document; never modify it" },
 			{ name: "--mission", value: "M", description: "Mission slug to assign and score" },
 			{ name: "--dry-run", description: "Create native beads only in the fresh isolated --db directory" },
 			{ name: "--db", value: "DIR", description: "Fresh isolated database directory; valid only with --dry-run" },
 			{ name: "--apply", description: "Apply to the selected existing native tracker after full preflight; requires confirmation" },
-			{ name: "--tracker-root", value: "DIR", description: "Selected native tracker root; valid only with --apply" },
+			{ name: "--tracker-root", value: "DIR", description: "Selected native tracker root; valid with --apply or --admit" },
 			{ name: "--actor", value: "ACTOR", description: "Required with --apply: actual writer for native audit attribution; not verified identity or policy bypass; never exports JSONL" },
 			{ name: "--yes", description: "Confirm the apply in noninteractive mode; valid only with --apply" },
 			{ name: "--amend-acceptance", description: "With --apply: append changed acceptance boxes under the native revision gate instead of refusing STALE_ACCEPTANCE; valid only with --apply" },
@@ -794,11 +820,15 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--undo", value: "RECEIPT", description: "Restore every store byte-identically and close the created seats" },
 		], example: "omp-kit project add ~/Developer/skill-library-growth --session skillgrowth --workers 1 --profile codex --apply --json", runnable: false, mutation: true },
 		{ name: "status", description: "Read configured project/seat identity, native liveness and goal state, bead counts and last commit with source coverage; UNKNOWN is not empty success or a fleet-health verdict", usage: "project status SESSION|--all [--json]", argument: "SESSION", flags: [{ name: "--all", description: "Include every configured session; return incomplete rows explicitly and exit nonzero for UNKNOWN coverage" }], example: "omp-kit project status --all --json", runnable: false },
-		{ name: "goal", description: "Park (--pause), drop (--drop) or replace the director seat's goal with native /goal set (a paused goal resumes first), each leg proven from the journal; drop asks the seat to call its own goal tool and never sends /goal drop text", usage: "project goal SESSION --set TEXT|--from-file FILE|--pause|--drop [--plan|--apply]", argument: "SESSION", flags: [...planApply,
+		{ name: "goal", description: "Park, drop or replace the director goal with native journal proof; plan-bound replacement rechecks its approved receipt and does not resume a pause", usage: "project goal SESSION --set TEXT|--from-file FILE|--pause|--drop [--plan-path PATH --mission M --tracker-root DIR --admission-receipt SHA256] [--plan|--apply]", argument: "SESSION", flags: [...planApply,
 			{ name: "--set", value: "TEXT", description: "Replacement goal objective, at most 16 KiB, no line starting with /" },
 			{ name: "--from-file", value: "FILE", description: "Read the replacement goal from FILE (at most 16 KiB)" },
 			{ name: "--pause", description: "Interrupt the seat, then park the goal with native /goal pause, proven by a goal_paused entry" },
 			{ name: "--drop", description: "Interrupt the seat, then ask it to call its own goal tool with op=drop, proven by a goal-less entry" },
+			{ name: "--plan-path", value: "PATH", description: "Bind a goal replacement to this plan in the project repository" },
+			{ name: "--mission", value: "M", description: "Mission slug from the approved planning admission" },
+			{ name: "--tracker-root", value: "DIR", description: "Native tracker root from the approved planning admission" },
+			{ name: "--admission-receipt", value: "SHA256", description: "Approved receipt from planning convert --admit; required for plan-bound replacement" },
 		], example: "omp-kit project goal skillgrowth --set 'Own skillgrowth: land the queue' --apply --json", runnable: false, mutation: true },
 	], example: "omp-kit project status skillgrowth --json", runnable: false },
 	{ name: "drain", description: "List landed-but-open beads and stale in-progress claims from a tracker", usage: "drain close-queue|stale-claims --db PATH [--repo DIR] [--json]", flags: [], subcommands: [

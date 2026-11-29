@@ -94,7 +94,7 @@ import { ternRefCommand } from "./tern-ref.ts";
 import { registerTernHandlers } from "./tern/omp-adapter.ts";
 import { runHeavy } from "./heavy.ts";
 import { runPlanningScore } from "./planning-score.ts";
-import { runPlanningConvert } from "./planning-convert.ts";
+import { runPlanningAdmission, runPlanningConvert } from "./planning-convert.ts";
 import { missionAnchorStatus, validateMissionRecord } from "./mission.ts";
 import { closeQueue, landingCommits, readDrainStore, resolveProjectDb, staleClaims } from "./drain.ts";
 import { chooseGraderNext, formatGraderSelection, graderUnavailableSources, type GraderCandidate, type QueueObservation } from "./grader-next.ts";
@@ -1924,19 +1924,37 @@ async function projectGoalCommand(request: ParsedCommand): Promise<CliResult> {
 		if (!session) return refusal("PROJECT_SESSION_MISSING", "A session name is required", "Pass project goal SESSION --set TEXT.");
 		const set = request.flags.get("--set");
 		const fromFile = request.flags.get("--from-file");
-		const goal = { session: session.trim(), set: typeof set === "string" ? set : undefined, fromFile: typeof fromFile === "string" ? fromFile : undefined, pause: request.flags.has("--pause"), drop: request.flags.has("--drop"), env: process.env };
+		const planPath = request.flags.get("--plan-path");
+		const mission = request.flags.get("--mission");
+		const trackerRoot = request.flags.get("--tracker-root");
+		const receiptSha256 = request.flags.get("--admission-receipt");
+		let planAdmission;
+		if ([planPath, mission, trackerRoot, receiptSha256].some(flag => flag !== undefined)) {
+			if ((set === undefined && fromFile === undefined) || request.flags.has("--pause") || request.flags.has("--drop"))
+				return refusal("PLAN_ADMISSION_MODE_INVALID", "Only goal replacement accepts a plan binding.", "Remove the admission flags or use --set / --from-file.");
+			if (typeof receiptSha256 !== "string" || !/^[0-9a-f]{64}$/.test(receiptSha256))
+				return refusal("PLAN_ADMISSION_RECEIPT_REQUIRED", "Plan-bound replacement requires the approved SHA-256; zero sends.",
+					"Run planning convert --admit, obtain approval for that binding, and pass --admission-receipt SHA256.");
+			if (typeof planPath !== "string" || !planPath.trim() || typeof mission !== "string" || !mission.trim()
+				|| typeof trackerRoot !== "string" || !trackerRoot.trim())
+				return refusal("PLAN_ADMISSION_INPUT_REQUIRED", "A receipt must be checked against its plan, mission and tracker.",
+					"Pass --plan-path PATH --mission M --tracker-root DIR.");
+			planAdmission = { planPath, mission, trackerRoot, receiptSha256 };
+		}
+		const goal = { session: session.trim(), set: typeof set === "string" ? set : undefined, fromFile: typeof fromFile === "string" ? fromFile : undefined,
+			pause: request.flags.has("--pause"), drop: request.flags.has("--drop"), ...(planAdmission === undefined ? {} : { planAdmission }), env: process.env };
 		if (!request.flags.has("--apply")) {
 			const planned = await planProjectGoal(goal);
 			if (!planned.ok) {
 				return { code: 2, data: { overall: "FAIL", scope: "project", action: "PLAN" }, errors: [{ code: planned.code, message: planned.detail, remediation: planned.remediation }], verification: "UNVERIFIED" };
 			}
-			return { code: 0, data: { overall: "UNVERIFIED", scope: "project", action: "PLAN", session: planned.plan.session, seat: planned.plan.seat, current_goal: planned.plan.currentGoal, new_goal: planned.plan.newGoal, deliveries: planned.plan.deliveries, gate: planned.plan.gate }, verification: "UNVERIFIED" };
+			return { code: 0, data: { overall: "UNVERIFIED", scope: "project", action: "PLAN", session: planned.plan.session, seat: planned.plan.seat, current_goal: planned.plan.currentGoal, new_goal: planned.plan.newGoal, deliveries: planned.plan.deliveries, gate: planned.plan.gate, admission: planned.plan.admission }, verification: "UNVERIFIED" };
 		}
 		const applied = await applyProjectGoal(goal);
 		if (!applied.ok) {
 			return { code: applied.partial === true ? 1 : 2, data: { overall: "FAIL", scope: "project", action: "APPLY" }, errors: [{ code: applied.code, message: applied.detail, remediation: applied.remediation }], verification: "UNVERIFIED" };
 		}
-		return { code: 0, data: { overall: "OK", scope: "project", action: applied.result.status, session: applied.result.session, seat: applied.result.seat, previous_goal: applied.result.previousGoal, goal_id: applied.result.goalId }, verification: "UNVERIFIED" };
+		return { code: 0, data: { overall: "OK", scope: "project", action: applied.result.status, session: applied.result.session, seat: applied.result.seat, previous_goal: applied.result.previousGoal, goal_id: applied.result.goalId, admission: applied.result.admission }, verification: "UNVERIFIED" };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		const code = /^[A-Z][A-Z_0-9]+$/.test(message) ? message : "PROJECT_FAILED";
@@ -5321,6 +5339,15 @@ function planningConvertCommand(request: ParsedCommand): CliResult {
 	const missionFlag = request.flags.get("--mission");
 	const dryRun = request.flags.has("--dry-run");
 	const apply = request.flags.has("--apply");
+	if (request.flags.has("--admit")) {
+		if (dryRun || apply || ["--db", "--actor", "--yes", "--amend-acceptance"].some(flag => request.flags.has(flag)))
+			return refusal("MODE_CONFLICT", "--admit is read-only and cannot be combined with conversion flags.", "Use only --admit --plan PATH --mission M --tracker-root DIR.");
+		const trackerRoot = request.flags.get("--tracker-root");
+		if (typeof planFlag !== "string" || !planFlag.trim() || typeof missionFlag !== "string" || !missionFlag.trim()
+			|| typeof trackerRoot !== "string" || !trackerRoot.trim())
+			return refusal("INVALID_FLAG", "--admit requires --plan, --mission and --tracker-root.", "Use --admit --plan PATH --mission M --tracker-root DIR.");
+		return runPlanningAdmission({ planPath: planFlag, mission: missionFlag, trackerRoot });
+	}
 	if (dryRun && apply)
 		return refusal("MODE_CONFLICT", "Choose exactly one of --dry-run or --apply.", "Use --dry-run with --db DIR or --apply with --tracker-root DIR.");
 	if (!dryRun && !apply)

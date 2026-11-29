@@ -16,6 +16,7 @@ import { parseTernJson } from "../extensions/tern-json.ts";
 import { writePrivate } from "./mutations.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { readJsonl } from "./kitlib/jsonl.ts";
+import { readPlanningAdmission, type PlanningAdmissionBinding } from "./planning-convert.ts";
 
 export interface ProjectAddExec {
 	run: (argv: readonly string[], opts?: { cwd?: string; env?: Record<string, string>; deadlineMs?: number }) => Promise<{ code: number; out: string; err: string }>;
@@ -877,6 +878,7 @@ export interface ProjectGoalInput {
 	fromFile?: string;
 	pause?: boolean;
 	drop?: boolean;
+	planAdmission?: { planPath: string; mission: string; trackerRoot: string; receiptSha256: string };
 	env: NodeJS.ProcessEnv;
 	deps?: ProjectAddDeps;
 	pollMs?: number;
@@ -890,6 +892,7 @@ export interface ProjectGoalPlan {
 	newGoal: string | null;
 	deliveries: { seat: string; kind: "goal-resume" | "goal-set" | "goal-pause" | "goal-drop" }[];
 	gate: { paused: boolean; pullEnabled: boolean | null };
+	admission: PlanningAdmissionBinding | "not-bound";
 }
 
 export interface ProjectGoalApplied {
@@ -898,6 +901,7 @@ export interface ProjectGoalApplied {
 	seat: string;
 	previousGoal: string | null;
 	goalId: string;
+	admission: PlanningAdmissionBinding | "not-bound";
 }
 
 function failGoal(code: string, detail: string, remediation: string): { ok: false; code: string; detail: string; remediation: string } {
@@ -1068,6 +1072,31 @@ async function readDirectorGoalState(input: { session: string; pane: string; rep
 function goalGateOf(entry: FleetWatchSession, paused: boolean): TernSendGate {
 	return { ...(paused ? { paused: true as const } : {}), ...(entry.pullEnabled === false ? { pullEnabled: false as const } : {}) };
 }
+
+type GoalRefusal = { ok: false; code: string; detail: string; remediation: string };
+
+function projectGoalPayload(input: ProjectGoalInput, paused: boolean, text: string) {
+	const selection = input.planAdmission;
+	if (selection === undefined) return { ok: true as const, text };
+	if (paused) return failGoal("PLAN_ADMISSION_PAUSED", "Plan-bound replacement cannot resume a paused goal; zero sends", "Only the existing explicit resume authority can unpause the goal.");
+	const boundText = `${text}\n[Planning admission ${selection.mission} ${selection.receiptSha256}]`;
+	if (Buffer.byteLength(boundText, "utf8") > PROJECT_GOAL_MAX_BYTES)
+		return failGoal("PROJECT_GOAL_INVALID", "Goal plus its admission binding exceeds 16 KiB; zero sends", "Shorten the goal text.");
+	return { ok: true as const, text: boundText };
+}
+
+function checkGoalAdmission(selection: NonNullable<ProjectGoalInput["planAdmission"]>, repo: string, env: NodeJS.ProcessEnv, deadlineMs?: number) {
+	const result = readPlanningAdmission({ ...selection, allowedRoot: repo, env, deadlineMs });
+	if (result.verdict !== "PASS")
+		return failGoal(result.verdict === "FAIL" ? "PLAN_ADMISSION_REJECTED" : "PLAN_ADMISSION_UNKNOWN",
+			result.diagnostics.map(row => `${row.code} ${row.slug ?? ""} ${row.target ?? ""}: ${row.message}`).join("\n"),
+			"Run planning convert --admit on the selected plan and landed tracker; resolve its typed diagnostics.");
+	if (result.binding.receipt_sha256 !== selection.receiptSha256)
+		return failGoal("PLAN_ADMISSION_STALE", "Approved receipt differs from the current plan, review, oracle, acceptance or DAG; zero sends",
+			"Review and explicitly approve the new binding before attempting another plan-bound dispatch.");
+	return { ok: true as const, binding: result.binding };
+}
+
 export async function planProjectGoal(input: ProjectGoalInput): Promise<{ ok: true; plan: ProjectGoalPlan } | { ok: false; code: string; detail: string; remediation: string }> {
 	const home = input.env.HOME ?? "";
 	if (!home || !isAbsolute(home) || resolve(home) !== home) {
@@ -1092,6 +1121,7 @@ export async function planProjectGoal(input: ProjectGoalInput): Promise<{ ok: tr
 				newGoal: null,
 				deliveries: [{ seat: pane, kind: "goal-pause" as const }],
 				gate: { paused: read.state.paused, pullEnabled: located.entry.pullEnabled ?? null },
+				admission: "not-bound",
 			},
 		};
 	}
@@ -1104,20 +1134,25 @@ export async function planProjectGoal(input: ProjectGoalInput): Promise<{ ok: tr
 				newGoal: null,
 				deliveries: [{ seat: pane, kind: "goal-drop" as const }],
 				gate: { paused: read.state.paused, pullEnabled: located.entry.pullEnabled ?? null },
+				admission: "not-bound",
 			},
 		};
 	}
-	const goalText = text !== null && text.ok ? text.text : "";
+	const payload = projectGoalPayload(input, read.state.paused, text !== null && text.ok ? text.text : "");
+	if (!payload.ok) return payload;
+	const admission = input.planAdmission ? checkGoalAdmission(input.planAdmission, located.entry.repo, input.env) : null;
+	if (admission !== null && !admission.ok) return admission;
 	return {
 		ok: true,
 		plan: {
 			session: input.session, seat: pane,
 			currentGoal: read.state.activeGoal === null ? null : read.state.activeGoal.objective,
-			newGoal: goalText,
+			newGoal: payload.text,
 			deliveries: read.state.paused
 				? [{ seat: pane, kind: "goal-resume" as const }, { seat: pane, kind: "goal-set" as const }]
 				: [{ seat: pane, kind: "goal-set" as const }],
 			gate: { paused: read.state.paused, pullEnabled: located.entry.pullEnabled ?? null },
+			admission: admission?.binding ?? "not-bound",
 		},
 	};
 }
@@ -1520,7 +1555,7 @@ export async function applyProjectGoal(input: ProjectGoalInput): Promise<{ ok: t
 				? { ...paused, partial: true }
 				: paused;
 		}
-		return { ok: true, result: { status: "PAUSED", session: input.session, seat: pane, previousGoal, goalId: paused.proof.entryId } };
+		return { ok: true, result: { status: "PAUSED", session: input.session, seat: pane, previousGoal, goalId: paused.proof.entryId, admission: "not-bound" } };
 	}
 	if (mode.mode === "drop") {
 		const dropped = await deliverGoalDrop({
@@ -1531,8 +1566,10 @@ export async function applyProjectGoal(input: ProjectGoalInput): Promise<{ ok: t
 				? { ...dropped, partial: true }
 				: dropped;
 		}
-		return { ok: true, result: { status: "DROPPED", session: input.session, seat: pane, previousGoal, goalId: dropped.proof.entryId } };
+		return { ok: true, result: { status: "DROPPED", session: input.session, seat: pane, previousGoal, goalId: dropped.proof.entryId, admission: "not-bound" } };
 	}
+	const payload = projectGoalPayload(input, read.state.paused, text !== null && text.ok ? text.text : "");
+	if (!payload.ok) return payload;
 	if (read.state.paused) {
 		const resume = await deliverGoalResume({
 			seat,
@@ -1540,12 +1577,25 @@ export async function applyProjectGoal(input: ProjectGoalInput): Promise<{ ok: t
 		});
 		if (!resume.ok) return resume;
 	}
-	const goalText = `/goal set ${text !== null && text.ok ? text.text : ""}`;
+	const selection = input.planAdmission;
+	let binding: PlanningAdmissionBinding | undefined;
+	let admissionRefusal: GoalRefusal | undefined;
+	const beforeEffect = selection === undefined ? undefined : () => {
+		const checked = checkGoalAdmission(selection, located.entry.repo, input.env, deadlineMs);
+		if (!checked.ok) {
+			admissionRefusal = checked;
+			return checked;
+		}
+		binding = checked.binding;
+		return null;
+	};
 	const sent = await deliverToTernSeat({
-		seat, text: goalText,
+		seat, text: `/goal set ${payload.text}`,
+		...(beforeEffect === undefined ? {} : { beforeEffect }),
 		dropDir: located.paths.stateRoot, io, env: input.env,
 		pollMs, deadlineMs, untilDeliveredMs: deadlineMs, gate: sendGate, ...(wait === undefined ? {} : { wait }),
 	});
+	if (admissionRefusal) return admissionRefusal;
 	if (sent.status !== "OK" || sent.sessionFile === null) {
 		const reread = await readDirectorGoalState({ session: input.session, pane, repo: located.entry.repo, env: input.env, io });
 		const state = reread.ok
@@ -1557,7 +1607,9 @@ export async function applyProjectGoal(input: ProjectGoalInput): Promise<{ ok: t
 	if (goalId === null) {
 		return { ...failGoal("PROJECT_GOAL_UNPROVEN", `set proven at offset ${sent.offset ?? 0} but the new goal id could not be read back`, "Inspect the seat journal, then set the goal again with project goal."), partial: true };
 	}
-	return { ok: true, result: { status: "APPLIED", session: input.session, seat: pane, previousGoal, goalId } };
+	if (selection && !binding)
+		return { ...failGoal("PLAN_ADMISSION_UNKNOWN", "Goal send returned without its required admission check", "Inspect the native goal journal; do not retry an unknown effect."), partial: true };
+	return { ok: true, result: { status: "APPLIED", session: input.session, seat: pane, previousGoal, goalId, admission: binding ?? "not-bound" } };
 }
 
 

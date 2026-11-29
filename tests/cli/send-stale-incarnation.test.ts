@@ -18,7 +18,7 @@ const message = (id: string, parentId: string | null, role: string, text: string
 const sessionFile = "/fixture/stale-incarnation.jsonl";
 const initialJournal = line({ type: "session", version: 3, id: "s1", cwd: "/repo" }) + message("m1", null, "assistant", "ready");
 
-async function exercise(foregroundStarted: string | null, options: { consumed?: boolean; refuseLedger?: boolean; heldLock?: boolean } = {}) {
+async function exercise(foregroundStarted: string | null, options: { consumed?: boolean; refuseLedger?: boolean; heldLock?: boolean; planBound?: boolean } = {}) {
 	const scratch = ownedTmp("send-stale-incarnation", { root: process.env.TMPDIR });
 	try {
 		const dropDir = join(scratch.path, "drop");
@@ -64,7 +64,8 @@ async function exercise(foregroundStarted: string | null, options: { consumed?: 
 			},
 		};
 		const result = await deliverToTernSeat({ seat: { session: "s", pane: "7", windowKey: "W", cwd: "/repo", identityProject: "/repo" },
-			text: newPayload, dropDir, io, observe: async () => observation,
+			text: options.planBound ? `/goal set ${newPayload}` : newPayload, dropDir, io, observe: async () => observation,
+			...(options.planBound ? { beforeEffect: () => { throw new Error("Admission can run only after acquiring the lock"); } } : {}),
 			identify: async () => ({ status: "IDENTIFIED", agent: "Fixture", binding: "b", cwdOk: true, runtimeBinding: binding }),
 			env: { AGENT_NAME: "FixtureSender" }, pollMs: 1, deadlineMs: 5, wait: io.wait });
 		return { result, sent, original, settledBeforeDispatch, pending: existsSync(pending) ? readFileSync(pending, "utf8") : null,
@@ -120,5 +121,15 @@ test("another sender holding the pane lock prevents stale settlement", async () 
 	expect(sent).toEqual([]);
 	expect(ledger).toEqual([]);
 	expect(drops.some((drop) => drop.includes(oldMarker))).toBe(false);
+	expect(pending).toBe(original);
+});
+
+test("a plan-bound goal without the pane lock leaves no unadmitted recovery payload", async () => {
+	const { result, sent, ledger, drops, pending, original } = await exercise(oldStart, { heldLock: true, planBound: true });
+	expect(result).toMatchObject({ status: "NOT_DELIVERED", code: "LOCK_BUSY", sends: 0, drop_path: null });
+	expect(result.detail).toContain("admission not checked");
+	expect(sent).toEqual([]);
+	expect(ledger).toEqual([]);
+	expect(drops).toEqual([]);
 	expect(pending).toBe(original);
 });

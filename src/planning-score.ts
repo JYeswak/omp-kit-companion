@@ -859,6 +859,7 @@ function readReviewRounds(repo: string, reviewsRel: string, planPath: string): R
 	const lastCommit = added.length ? added.sort().at(-1)! : null;
 	return { labels: ordered, files, last_commit: lastCommit, last_diff: lastCommit ? planDiffRatio(repo, lastCommit, planPath) : null };
 }
+const SCORE_PURPOSE = "diagnostics-only";
 export function runPlanningScore(options: PlanningScoreOptions): PresentationResult {
 	try {
 		if (options.fleet && options.repoPath) return usageFailure("--repo and --fleet are mutually exclusive");
@@ -870,11 +871,12 @@ export function runPlanningScore(options: PlanningScoreOptions): PresentationRes
 		const nowEpochSeconds = Math.floor(Date.now() / 1000);
 		const rows = entries.flatMap((entry) => scoreRepoEntry(entry, kitRoot, home, baseConfig.tuning, nowEpochSeconds));
 		const overall = scorePlanningFleet(rows, baseConfig.tuning);
-		const jsonl = [...rows, overall];
+		const jsonl = [...rows, overall].map(row => ({ ...row, purpose: SCORE_PURPOSE }));
 		const text = [...rows.map((row) => row.repo + " / " + row.mission + ": " + row.status + " (" + (row.weighted_score === null ? "UNKNOWN" : row.weighted_score) + ")"),
-			"overall: " + overall.status + " (" + (overall.weighted_score === null ? "UNKNOWN" : overall.weighted_score) + ")"].join("\n");
+			"overall: " + overall.status + " (" + (overall.weighted_score === null ? "UNKNOWN" : overall.weighted_score) + ")",
+			"Planning score is diagnostic only; it cannot admit a plan."].join("\n");
 		const code = overall.status === "FAIL" ? 1 : overall.status === "UNKNOWN" ? 3 : 0;
-		return { code, data: { kind: "summary", status: overall.status, weighted_score: overall.weighted_score, mission_count: rows.length, metrics: overall.metrics, text }, jsonl,
+		return { code, data: { kind: "summary", purpose: SCORE_PURPOSE, status: overall.status, weighted_score: overall.weighted_score, mission_count: rows.length, metrics: overall.metrics, text }, jsonl,
 			commands: [options.fleet ? "omp-kit planning score --fleet" : "omp-kit planning score --repo PATH"], verification: "PERFORMED" };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
@@ -939,15 +941,16 @@ export function scorePlanningFleet(rows: readonly MissionScore[], tuning: Planni
 }
 
 function usageFailure(message: string): PresentationResult {
-	return { code: 2, data: { kind: "overall", status: "FAIL", weighted_score: 0, metrics: {}, text: message }, jsonl: [{ kind: "overall", status: "FAIL", weighted_score: 0, metrics: {} }],
+	const row = { kind: "overall", purpose: SCORE_PURPOSE, status: "FAIL", weighted_score: 0, metrics: {} };
+	return { code: 2, data: { ...row, text: message }, jsonl: [row],
 		errors: [{ code: "INVALID_FLAGS", message, remediation: "Choose either --repo PATH or --fleet." }], verification: "NOT_RUN" };
 }
 function unavailable(message: string, remediation: string): PresentationResult {
-	const row = { kind: "overall", status: "UNKNOWN", weighted_score: null, metrics: {} };
+	const row = { kind: "overall", purpose: SCORE_PURPOSE, status: "UNKNOWN", weighted_score: null, metrics: {} };
 	return { code: 3, data: { ...row, text: message }, jsonl: [row], errors: [{ code: "PLANNING_SCORE_UNAVAILABLE", message, remediation }], verification: "UNVERIFIED" };
 }
 function notConfigured(message: string): PresentationResult {
-	const row = { kind: "overall", status: "UNKNOWN", weighted_score: null, metrics: {} };
+	const row = { kind: "overall", purpose: SCORE_PURPOSE, status: "UNKNOWN", weighted_score: null, metrics: {} };
 	return { code: 3, data: { ...row, text: message }, jsonl: [row],
 		errors: [{ code: "NOT_CONFIGURED", message, remediation: "Add a [fleet] repos list to your user fleet config (XDG_CONFIG_HOME/omp-kit/fleet.toml, default ~/.config/omp-kit/fleet.toml); stock runners configure nothing." }],
 		verification: "UNVERIFIED" };

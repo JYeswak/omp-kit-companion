@@ -528,11 +528,11 @@ isolatedTest("planning convert apply creates new targets beneath one core8 epic 
 });
 
 
-isolatedTest("planning convert is a public dry-run and apply command with explicit mode flags", () => {
+isolatedTest("planning convert exposes separate dry-run, apply and read-only admission modes", () => {
 	const planning = COMMANDS.find((command) => command.name === "planning");
 	const convert = planning?.subcommands?.find((command) => command.name === "convert");
-	expect(convert?.usage).toBe("planning convert --plan PATH --mission M (--dry-run --db DIR | --apply --tracker-root DIR --actor ACTOR) [--yes] [--amend-acceptance] [--json]");
-	expect(convert?.flags.map((flag) => flag.name)).toEqual(["--plan", "--mission", "--dry-run", "--db", "--apply", "--tracker-root", "--actor", "--yes", "--amend-acceptance"]);
+	expect(convert?.usage).toBe("planning convert --plan PATH --mission M (--dry-run --db DIR | --apply --tracker-root DIR --actor ACTOR [--yes] [--amend-acceptance] | --admit --tracker-root DIR) [--json]");
+	expect(convert?.flags.map((flag) => flag.name)).toEqual(["--admit", "--plan", "--mission", "--dry-run", "--db", "--apply", "--tracker-root", "--actor", "--yes", "--amend-acceptance"]);
 	expect(convert?.mutation).toBe(true);
 });
 

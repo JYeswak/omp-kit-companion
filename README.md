@@ -197,6 +197,10 @@ bun skills/fleet-round/scripts/fleet-round.ts check --config fleet.json --projec
 omp-kit planning score --json
 ```
 
+`planning score` is diagnostic. Use `planning convert --admit` to check the
+landed graph, and the [planning protocol](skills/jeff-planning-enhanced/SKILL.md#native-admission)
+to bind an approved receipt to goal dispatch.
+
 ### Fleet operations
 
 ```sh
@@ -447,7 +451,7 @@ publication and recovery adapters below do not replace the worker checkout route
 | `omp-kit milestone` | `milestone pin\|unpin SESSION BEAD... --reason TEXT`; `milestone date SESSION DATE --reason TEXT`; `milestone show SESSION`; `milestone launch SESSION [--set KEY=VALUE]` | Launch READY iff 4 resolve | `omp-kit milestone launch cfsios --json` |
 | `omp-kit tools` | `verify NAME ...`; `update ovnfs [--plan\|--apply]` | Pinned hashes; update verifies and swaps with rollback | `omp-kit tools update ovnfs --apply --json` |
 | `omp-kit checkin` | `checkin [--done TEXT]... [--blocked TEXT]... [--next TEXT]... [--project PATH] [--commit --bead ID]` | Record verified own activity or explicit items; refuses unavailable coverage; `--commit` is for lead publication | `omp-kit checkin --done br-123 --next 'Verify the consumer' --json` |
-| `omp-kit project` | `project add REPO --session NAME [--workers N] [--profile P] [--plan\|--apply] [--undo RECEIPT]`; `project status SESSION\|--all [--json]`; `project goal SESSION --set TEXT\|--from-file FILE\|--pause\|--drop [--apply]` | Exact IDs for every session; UNKNOWN exits nonzero, not fleet health. | `omp-kit project status --all --json` |
+| `omp-kit project` | `project add REPO --session NAME [--workers N] [--profile P] [--plan\|--apply] [--undo RECEIPT]`; `project status SESSION\|--all [--json]`; `project goal SESSION --set TEXT\|--from-file FILE\|--pause\|--drop [--apply]` | Status preserves UNKNOWN; plan-bound goal replacement rechecks its approved admission digest before sending. | `omp-kit project status --all --json` |
 | `omp-kit test` | `test [--full] [--record] [--rules DIR --cases FILE] [--integrations] [--mcp] [--metamorphic] [--mutants] [--repeat N]` | Matcher conformance, external packs, live fixtures, per-profile integration and MCP proofs, mutation and flake checks | `omp-kit test --json` |
 | `omp-kit frontend` | `frontend check [FLAGS]` | Run all project verifiers and seal build-bound evidence | `omp-kit frontend check` |
 | `omp-kit backend` | `backend init [FLAGS]`; `backend check [--prepare-approval\|--approval PATH\|--selftest] [FLAGS]` | Scaffold 24 decisions; authenticate approval before running verifiers and seal repository-bound evidence | `omp-kit backend check --prepare-approval` |
@@ -467,7 +471,7 @@ publication and recovery adapters below do not replace the worker checkout route
 | `omp-kit skill-mine` | `skill-mine [--apply] \| status \| coverage --backlog PATH` | Mine 4 sources; prove rules held | `omp-kit skill-mine --json` |
 | `omp-kit lsp` | `lsp setup --plan [--project PATH] [--file PATH]` | Readiness only; full needs a source-backed OMP | `omp-kit lsp setup --plan --json` |
 | `omp-kit memory` | `memory audit --store-root PATH --yes` | Separately consented audit of a Mnemopi store | `omp-kit memory audit --store-root /private/isolated/mnemopi --yes --json` |
-| `omp-kit planning` | `planning score\|convert` | Score planning evidence; convert a plan into native beads (dry run or `--apply`) | `omp-kit planning score --fleet --json` |
+| `omp-kit planning` | `planning score\|convert` | Report diagnostic scores, convert Markdown to native beads, or admit a landed graph. | `omp-kit planning score --fleet --json` |
 | `omp-kit mission` | `mission validate\|anchor [--project PATH]` | Check `.omp/mission.toml` fields and hashes; `anchor` compares live-doc Mission with the record | `omp-kit mission anchor --json` |
 | `omp-kit preflight` | `preflight commit\|claim\|in-review\|close [BEAD]` | Every finding an act faces, with fix, at once; changes nothing | `omp-kit preflight close x` |
 | `omp-kit verify` | `verify BEAD --export SHA` | Non-author close: replay each box's command on the export, judge by named outcome, tick, gate, close. Active work must complete its author's `in_review` handoff before replay; open-bead verification remains supported | `omp-kit verify x` |
@@ -539,7 +543,7 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `infra undo` | Restore the pin file from a promote backup | `omp-kit infra undo --receipt PATH --apply --yes` |
 | `scratch plan` / `release DIR` / `apply` | Finish tasks; legacy: `--legacy-owner --reason TEXT --yes` | `omp-kit scratch release DIR --bin throwaway --now --json` |
 | `examples memory-off` / `mnemopi-manual` / `model-roles` / `mcp` / `omp-watch` / `skill-set` | Versioned, unverified recipes for manual use; `omp-watch` renders the service file without installing it | `omp-kit examples omp-watch --json` |
-| `planning convert` | Fenced Markdown plan to native beads: dry-run uses a fresh isolated DB; `--apply` needs `--tracker-root DIR --actor ACTOR --yes`; needs native `br` on PATH (else `BR_UNAVAILABLE`) | `omp-kit planning convert --plan PLAN.md --mission M --dry-run --db var/agent-tmp/plan-run --json` |
+| `planning convert` | Fenced Markdown to native beads: rehearse in a fresh `--db`, write with `--apply --tracker-root DIR --actor ACTOR --yes`, or read a landed `--tracker-root` with `--admit`. Requires native `br`. | `omp-kit planning convert --admit --plan PLAN.md --mission M --tracker-root DIR --json` |
 | `review reduce` | Minimize a public-synthetic false fire without weakening its benign context | `omp-kit review reduce --rules /abs/rules --fixture /abs/fixture.json --json` |
 
 ### Doctor scopes

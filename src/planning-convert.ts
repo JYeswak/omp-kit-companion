@@ -1,10 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, parse, resolve, sep } from "node:path";
+import { dirname, join, parse, relative, resolve, sep } from "node:path";
 import type { PresentationResult } from "./output.ts";
 import { scorePlanningSnapshot, type MissionScore, type PlanningBead, type PlanningScoreSnapshot } from "./planning-score.ts";
 import { resolveRealBr } from "./kitlib/readonly-br.ts";
 import { runSync } from "./kitlib/run.ts";
+import { readLocalArtifact } from "./kitlib/artifact.ts";
+import { sha256Hex } from "./self-replay-receipt.ts";
+import { commandOf, expectedOf, parseBoxes, unreplayableReason } from "./verify.ts";
+import { shellTokens } from "./fleet-guard/scratch.ts";
 
 type PlanItem = {
 	slug: string;
@@ -25,6 +29,9 @@ type PlanItem = {
 	templateBody: string;
 	relates: string;
 	removeDependsOn: string;
+	outputs: string[];
+	inputs: string[];
+	oracles: string[];
 };
 type UnparseableBlock = { line: number; slug: string | null; heading: string; reasons: string[] };
 type ItemFinding = { line?: number; slug?: string; code: string; message: string };
@@ -69,11 +76,41 @@ type DependencyEdge = { slug: string; target: string; status: "ADDED" | "SKIPPED
 /** A plan item whose target bead is closed or tombstoned and that would write nothing to it (ompkit-fp72.135.3.51). */
 type TerminalTarget = { slug: string; id: string; status: "SATISFIED_TERMINAL" };
 type DependencyFailure = { slug: string; target: string; message: string; exit_code?: number | null };
+type ParsedPlan = { items: PlanItem[]; unparseable: UnparseableBlock[]; candidateSlugs: Set<string>; candidateBlocks: number; reviewLines: string[] };
+type AdmissionProjection = { projection: LandedNode[]; acceptance: [string, string][] };
+type AdmissionDiagnostic = ItemFinding & { target?: string };
+type LandedNode = {
+	slug: string; id: string; type: string; parent: string | null; external_ref: string | null;
+	depends_on: string[]; outputs: string[]; inputs: string[]; oracles: string[];
+};
+type DeliveryDeclaration = { kind: "independent" } |
+	{ kind: "release"; integration: string; release: string; optional: string[] };
+type DeliveryBinding = { kind: "independent" } |
+	{ kind: "release"; integration_id: string; release_id: string; required_ids: string[]; optional_ids: string[] };
+const ADMISSION_PROOF = {
+	kind: "native-graph-and-revision-binding",
+	acceptance: "declared-not-executed",
+	requirement_mapping: "not-established",
+	review_authority: "not-authenticated",
+	dispatch_authority: "not-established",
+} as const;
+export type PlanningAdmissionBinding = {
+	schema: 1; mission: string; plan_path: string; tracker_root: string;
+	plan_sha256: string; acceptance_sha256: string; oracle_sha256: string; review_sha256: string; dag_sha256: string;
+	projection: LandedNode[]; delivery: DeliveryBinding; proof: typeof ADMISSION_PROOF; receipt_sha256: string;
+};
+type PlanningAdmission = { verdict: "PASS"; diagnostics: []; binding: PlanningAdmissionBinding }
+	| { verdict: "FAIL" | "UNKNOWN"; diagnostics: AdmissionDiagnostic[] };
+type PlanningAdmissionOptions = {
+	planPath: string; mission: string; trackerRoot: string; allowedRoot?: string;
+	env?: NodeJS.ProcessEnv; deadlineMs?: number;
+};
 type ConvertReport = {
 	kind: "planning-convert";
 	overall: "CLEAN" | "FINDINGS" | "REFUSED" | "UNAVAILABLE";
 	mission: string;
 	actor?: string;
+	admission?: PlanningAdmission;
 	plan_path: string;
 	db_dir: string;
 	candidate_blocks: number;
@@ -127,12 +164,13 @@ type BlockHeader = { slug: string; title: string; inlineType: string | null; inl
 const MAX_PLAN_BYTES = 8 * 1024 * 1024;
 const BR_TIMEOUT_MS = 60_000;
 const BR_MAX_BUFFER = 64 * 1024 * 1024;
-const KNOWN_FIELDS = ["type", "priority", "labels", "depends-on", "relates", "remove-depends-on", "existing", "parent", "discovered-from", "WHAT", "WHY", "ACCEPTANCE", "NO-CLAIM"] as const;
+const KNOWN_FIELDS = ["type", "priority", "labels", "depends-on", "relates", "remove-depends-on", "existing", "parent", "discovered-from", "WHAT", "WHY", "ACCEPTANCE", "NO-CLAIM", "OUTPUT", "INPUT", "ORACLE"] as const;
 const ALLOWED_LABEL_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_:";
 const ALLOWED_SLUG_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789-";
 const VALID_TYPES = ["task", "feature", "bug", "epic"];
 const REQUIRED_FIELDS = ["type", "priority", "labels", "depends-on", "existing", "discovered-from", "WHAT", "WHY", "ACCEPTANCE", "NO-CLAIM"];
 const NATIVE_ARGS = ["--no-auto-import", "--no-auto-flush", "--no-daemon", "--no-color"];
+const REVIEW_PREFIX = "Planning-Review:";
 
 function splitLines(value: string): string[] {
 	const lines = value.split("\n");
@@ -292,20 +330,29 @@ function parseBlock(lines: string[], header: BlockHeader, line: number): { item:
 		templateBody: templateLines.join("\n").trim(),
 		relates: fieldValue(fields, "relates"),
 		removeDependsOn: fieldValue(fields, "remove-depends-on"),
+		outputs: parseDelimited(fieldValue(fields, "OUTPUT")),
+		inputs: parseDelimited(fieldValue(fields, "INPUT")),
+		oracles: parseDelimited(fieldValue(fields, "ORACLE")),
 	};
 	return { item, reasons: [] };
 }
 
-function parsePlan(source: string): { items: PlanItem[]; unparseable: UnparseableBlock[]; candidateSlugs: Set<string>; candidateBlocks: number } {
+function parsePlan(source: string): ParsedPlan {
 	const lines = splitLines(source);
 	const items: PlanItem[] = [];
 	const unparseable: UnparseableBlock[] = [];
 	const candidateSlugs = new Set<string>();
 	const seenHeaders = new Set<string>();
+	const reviewLines: string[] = [];
 	let candidateBlocks = 0;
 	let lineIndex = 0;
 	while (lineIndex < lines.length) {
-		if (lines[lineIndex]!.trim() !== "```text") { lineIndex++; continue; }
+		const first = lines[lineIndex]!.trim();
+		if (first !== "```text") {
+			if (first.startsWith(REVIEW_PREFIX)) reviewLines.push(first.slice(REVIEW_PREFIX.length).trim());
+			lineIndex++;
+			continue;
+		}
 		const opening = lineIndex;
 		const contentStart = opening + 1;
 		let closing = contentStart;
@@ -329,7 +376,7 @@ function parsePlan(source: string): { items: PlanItem[]; unparseable: Unparseabl
 		}
 		lineIndex = closing < lines.length ? closing + 1 : lines.length;
 	}
-	return { items, unparseable, candidateSlugs, candidateBlocks };
+	return { items, unparseable, candidateSlugs, candidateBlocks, reviewLines };
 }
 
 function whatLetters(value: string): string[] {
@@ -896,9 +943,15 @@ function reportText(data: ConvertReport): string {
 }
 
 function finish(data: ConvertReport, code: BrExitCode): PresentationResult {
-	data.text = reportText(data);
-	const command = data.apply
-		? "omp-kit planning convert --plan PATH --mission M --apply --tracker-root DIR --actor ACTOR"
+	data.text = data.admission
+		? data.admission.verdict === "PASS"
+			? `Plan admission PASS (native graph and revision binding): ${data.admission.binding.receipt_sha256}\n`
+				+ "Acceptance and oracle commands were not executed. This receipt does not establish requirement coverage, authenticate review, or authorize dispatch or release."
+			: [`Plan admission ${data.admission.verdict}`, ...data.admission.diagnostics.map(row =>
+				`${row.code}${row.slug ? " " + row.slug : ""}${row.target ? " [" + row.target + "]" : ""}: ${row.message}`)].join("\n")
+		: reportText(data);
+	const command = data.admission ? "omp-kit planning convert --admit --plan PATH --mission M --tracker-root DIR"
+		: data.apply ? "omp-kit planning convert --plan PATH --mission M --apply --tracker-root DIR --actor ACTOR"
 		: "omp-kit planning convert --plan PATH --mission M --dry-run --db DIR";
 	return { code, data, verification: code === 0 ? "PERFORMED" : "UNVERIFIED", commands: [command] };
 }
@@ -1693,4 +1746,380 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 		lintClean === true && cycleClean === true && listed?.exit_code === 0 && !listed.error && nativeList.error === null;
 	initial.overall = clean ? "CLEAN" : "FINDINGS";
 	return finish(initial, clean ? 0 : 1);
+}
+
+function admissionFinding(item: PlanItem, code: string, message: string, target?: string): AdmissionDiagnostic {
+	return { code, slug: item.slug, line: item.line, message, ...(target === undefined ? {} : { target }) };
+}
+
+function parseDeliveryDeclaration(value: unknown): DeliveryDeclaration | null {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+	const record = value as Record<string, unknown>;
+	if (record.kind === "independent" && Object.keys(record).length === 1) return { kind: "independent" };
+	const { integration, release, optional } = record;
+	if (record.kind !== "release" || Object.keys(record).length !== 4
+		|| typeof integration !== "string" || !isSlug(integration) || typeof release !== "string" || !isSlug(release) || integration === release
+		|| !Array.isArray(optional) || !optional.every((slug): slug is string => typeof slug === "string" && isSlug(slug))
+		|| new Set(optional).size !== optional.length || optional.includes(integration) || optional.includes(release)) return null;
+	return { kind: "release", integration, release, optional };
+}
+
+function parseAdmissionReview(lines: string[]): { evidence: string; delivery: DeliveryDeclaration } | AdmissionDiagnostic {
+	const invalid = { code: "REVIEW_INVALID", message: "Provide one Planning-Review record with reviewer, evidence, elapsed_minutes, budget_minutes, open_objections, marginal_value and delivery" };
+	if (lines.length !== 1) return invalid;
+	let value: unknown;
+	try { value = JSON.parse(lines[0]!); } catch { return invalid; }
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return invalid;
+	const { reviewer, evidence, elapsed_minutes: elapsed, budget_minutes: budget, open_objections: objections, marginal_value: marginal } = value as Record<string, unknown>;
+	if (typeof reviewer !== "string" || !reviewer.trim() || typeof evidence !== "string" || !evidence.trim()
+		|| typeof marginal !== "string" || !marginal.trim()
+		|| typeof elapsed !== "number" || !Number.isFinite(elapsed) || elapsed < 0
+		|| typeof budget !== "number" || !Number.isFinite(budget) || budget <= 0
+		|| !Array.isArray(objections) || objections.some(objection => typeof objection !== "string" || !objection.trim())) return invalid;
+	if (elapsed > budget || (elapsed === budget && objections.length > 0))
+		return { code: "REVIEW_BUDGET_EXCEEDED", message: "Review exceeded or exhausted the recorded budget with work left" };
+	if (objections.length > 0)
+		return { code: "REVIEW_OBJECTIONS_OPEN", message: "Resolve the recorded material objections before admission" };
+	const delivery = parseDeliveryDeclaration((value as Record<string, unknown>).delivery);
+	if (delivery === null)
+		return { code: "DELIVERY_INVALID", message: "Declare delivery kind independent or release with distinct integration, release and optional slugs" };
+	return { evidence, delivery };
+}
+
+/** Detect duplicate replay observations despite changes to the checklist label or prose. */
+function duplicateNegativeScopes(item: PlanItem): string[] {
+	const controls = new Map<string, number>();
+	const negatives: { key: string; scope: number }[] = [];
+	for (const box of acceptanceBoxes(item.acceptance)) {
+		const command = commandOf(box.text);
+		const expected = expectedOf(box.text);
+		if (command === null || expected === null) continue;
+		// Treat spacing and static quoting as non-semantic; retain quote information for
+		// shell-sensitive words where quoting can change what is executed.
+		const words = shellTokens(command).map(word => /^[a-zA-Z0-9_./:-]+$/.test(word.text) ? word.text : word);
+		const exit = /^(?:rc|exit)\s+(\d+)(?:\s*:.*)?$/i.exec(expected);
+		const literal = /^(?:prints|contains)\s+(.+)$/i.exec(expected);
+		const predicate = exit ? ["exit", Number(exit[1])]
+			: literal ? ["output", literal[1]!.replace(/^["'`]|["'`]$/g, "")]
+				: ["named", normalizeBoxText(expected)];
+		const key = JSON.stringify([words, predicate]);
+		if (box.text.toLowerCase().includes("planted negative")) negatives.push({ key, scope: box.scopeMask });
+		else controls.set(key, (controls.get(key) ?? 0) | box.scopeMask);
+	}
+	let duplicates = 0;
+	for (const negative of negatives) duplicates |= negative.scope & (controls.get(negative.key) ?? 0);
+	return whatLetters(item.what).filter(letter => Boolean(duplicates & (1 << (letter.charCodeAt(0) - 97))));
+}
+
+function checkAdmissionPlan(parsed: ParsedPlan, mission: string, diagnostics: AdmissionDiagnostic[]) {
+	const items = parsed.items;
+	const bySlug = new Map(items.map(item => [item.slug, item]));
+	const outputs = new Map(items.map(item => [item.slug, new Set(item.outputs)]));
+	const executable = items.filter(item => item.type !== "epic");
+	for (const block of parsed.unparseable) {
+		for (const message of block.reasons) {
+			const code = message === "duplicate plan slug" ? "DUPLICATE_IDENTIFIER"
+				: message.startsWith("required field `ACCEPTANCE:`") ? "ACCEPTANCE_MISSING" : "UNPARSEABLE_BLOCK";
+			diagnostics.push({ code, message, line: block.line, ...(block.slug ? { slug: block.slug } : {}) });
+		}
+	}
+	diagnostics.push(...itemFindings(items, mission));
+	for (const cycle of planCycles(items).cycles)
+		diagnostics.push({ code: "DEPENDENCY_CYCLE", slug: cycle.path[0], message: cycle.path.join(" -> ") });
+	for (const item of items) {
+		const finding = (code: string, message: string, target?: string) =>
+			diagnostics.push(admissionFinding(item, code, message, target));
+		const dependencies = new Set<string>();
+		for (const dep of item.dependsOn) {
+			if (dependencies.has(dep)) finding("DUPLICATE_EDGE", "Duplicate dependency on " + dep, dep);
+			else if (!bySlug.has(dep)) finding(isSlug(dep) ? "DANGLING_DEPENDENCY" : "NONLOCAL_DEPENDENCY",
+				"Dependency does not resolve to a plan node", dep);
+			dependencies.add(dep);
+		}
+		if (item.type !== "epic") {
+			const boxes = parseBoxes(canonicalAcceptance(item.acceptance));
+			if (boxes.length === 0) finding("ACCEPTANCE_MISSING", "Name executable acceptance boxes");
+			else if (boxes.some(box => unreplayableReason(box) !== null))
+				finding("VAGUE_ACCEPTANCE", "Every executable acceptance box needs a verifier-replayable command and expected result");
+			else for (const scope of duplicateNegativeScopes(item))
+				finding("VACUOUS_PLANTED_NEGATIVE", "Planted negative reuses a positive command, input and expected outcome", scope);
+			if (item.outputs.length === 0 || item.outputs.some(output => !isSlug(output)) || outputs.get(item.slug)!.size !== item.outputs.length)
+				finding("OUTPUT_CONTRACT_MISSING", "Declare at least one distinct OUTPUT identifier for the executable bead");
+			if (!item.oracles.length) finding("ORACLE_MISSING", "Name the original local oracle file(s) in ORACLE");
+		}
+		const requiredProducers = new Set<string>();
+		for (const input of item.inputs) {
+			const [producer, output, ...rest] = input.split("/");
+			const source = producer === undefined ? undefined : bySlug.get(producer);
+			if (rest.length || !output || !source || source.type === "epic" || !outputs.get(source.slug)?.has(output))
+				finding("REQUIRED_INPUT_UNRESOLVED", "INPUT must name a declared executable producer/output", input);
+			else {
+				requiredProducers.add(source.slug);
+				if (!dependencies.has(source.slug))
+					finding("REQUIRED_INPUT_EDGE_MISSING", "INPUT requires an explicit depends-on edge to " + source.slug, input);
+			}
+		}
+		for (const dep of dependencies) {
+			if (bySlug.has(dep) && !requiredProducers.has(dep))
+				finding("UNNECESSARY_DEPENDENCY", "No required artifact justifies the blocking edge", dep);
+		}
+	}
+	for (const row of coverageFindings(executable))
+		diagnostics.push({ code: "ACCEPTANCE_SCOPE_UNCOVERED", line: row.line, slug: row.slug, target: row.letter,
+			message: "Each WHAT scope needs a positive and a planted-negative acceptance box" });
+	if (executable.length === 0) diagnostics.push({ code: "NO_EXECUTABLE_ITEMS", message: "The plan contains no executable beads" });
+}
+
+function readAdmissionFile(directory: string, name: string, maxBytes: number) {
+	const path = resolve(directory, name);
+	if (relative(directory, path) !== name) throw new Error("Evidence must be a normalized path relative to the plan directory");
+	const file = readLocalArtifact(path, { allowedRoot: directory, maxBytes });
+	if (file.size === 0) throw new Error("Evidence file is empty");
+	return file;
+}
+
+function readAdmissionOracles(items: PlanItem[], planDir: string, diagnostics: AdmissionDiagnostic[]): [string, string][] {
+	const digests = new Map<string, string>();
+	let remaining = MAX_PLAN_BYTES;
+	for (const item of items) {
+		for (const oracle of item.oracles) {
+			if (digests.has(oracle)) continue;
+			try {
+				const file = readAdmissionFile(planDir, oracle, remaining);
+				remaining -= file.size;
+				digests.set(oracle, file.sha256);
+			} catch (error) {
+				diagnostics.push(admissionFinding(item, "ORACLE_UNREADABLE", String(error), oracle));
+			}
+		}
+	}
+	return [...digests].sort();
+}
+
+/** Ticking a box is progress; edits to the criterion are a revision. */
+function admissionAcceptance(text: string): string {
+	return splitLines(canonicalAcceptance(text)).map(line => line.startsWith("- [x] ") ? "- [ ] " + line.slice(6) : line).join("\n").trim();
+}
+
+function observeAdmissionProjection(items: PlanItem[], mission: string, readNative: (args: string[]) => string, diagnostics: AdmissionDiagnostic[]): AdmissionProjection {
+	const listed = decodeNativeList(readNative(["list", "--all", "--limit", "0"]));
+	if (listed.error) throw new Error(listed.error);
+	const byId = new Map<string, NativeIssue>();
+	const byRef = new Map<string, NativeIssue[]>();
+	for (const issue of listed.issues) {
+		if (byId.has(issue.id)) throw new Error("Native tracker repeated issue ID " + issue.id);
+		byId.set(issue.id, issue);
+		if (issue.external_ref === null) continue;
+		const matches = byRef.get(issue.external_ref);
+		if (matches) matches.push(issue);
+		else byRef.set(issue.external_ref, [issue]);
+	}
+	const landed = new Map<string, NativeIssue>();
+	const projectedIds = new Set<string>();
+	const projection: LandedNode[] = [];
+	const acceptance: [string, string][] = [];
+	for (const item of items) {
+		const token = mission + ":" + item.slug;
+		const explicit = item.existing !== "(new)";
+		const id = item.existing.endsWith(" (amend)") ? item.existing.slice(0, -8) : item.existing;
+		const matches = explicit ? undefined : byRef.get(token);
+		if (matches && matches.length !== 1) {
+			diagnostics.push(admissionFinding(item, "DUPLICATE_IDENTIFIER", "Multiple tracker issues use this mission identifier", token));
+			continue;
+		}
+		const issue = explicit ? byId.get(id) : matches?.[0];
+		if (!issue) {
+			diagnostics.push(admissionFinding(item, explicit ? "FOREIGN_TARGET" : "PROJECTION_NOT_LANDED",
+				explicit ? "Existing target is not in the selected tracker" : "No landed tracker issue uses this mission identifier", explicit ? id : token));
+			continue;
+		}
+		if (projectedIds.has(issue.id)) diagnostics.push(admissionFinding(item, "DUPLICATE_IDENTIFIER", "Tracker ID is used by more than one plan node", issue.id));
+		projectedIds.add(issue.id);
+		landed.set(item.slug, issue);
+	}
+	if (diagnostics.length) return { projection, acceptance };
+	const missionParents = byRef.get(mission);
+	const adjacency = new Map<string, string[]>();
+	for (const item of items) {
+		const listedIssue = landed.get(item.slug)!;
+		const id = listedIssue.id;
+		const finding = (code: string, message: string, target = id) => diagnostics.push(admissionFinding(item, code, message, target));
+		const read = decodeNativeShow(readNative(["show", "--", id]), id);
+		if (!read.issue) throw new Error(read.error ?? "Invalid tracker show");
+		const details = read.issue;
+		if (details.acceptance_criteria !== listedIssue.acceptance_criteria || details.external_ref !== listedIssue.external_ref
+			|| details.status !== listedIssue.status || details.issue_type !== listedIssue.issue_type)
+			throw new Error("Tracker issue changed during admission: " + id);
+		const token = mission + ":" + item.slug;
+		const hasIdentity = details.external_ref === token || splitLines(details.notes).some(note => note.trim() === token);
+		const automaticParent = item.existing === "(new)" && !item.parent;
+		const expectedParent = item.parent ?? (automaticParent ? missionParents?.[0]?.id : undefined);
+		if (!hasIdentity || details.issue_type !== item.type || details.status === "tombstone"
+			|| (automaticParent && (missionParents?.length !== 1 || missionParents[0]!.issue_type !== "epic"))
+			|| (expectedParent !== undefined && (details.parent !== expectedParent || !byId.has(expectedParent))))
+			finding("PROJECTION_IDENTITY_MISMATCH", "Tracker issue, type or parent differs from the mission projection");
+		const stored = admissionAcceptance(details.acceptance_criteria);
+		if (item.type !== "epic" && parseBoxes(stored).length === 0)
+			finding("ACCEPTANCE_MISSING", "The landed executable bead has no acceptance boxes");
+		else if (stored !== admissionAcceptance(item.acceptance))
+			finding("REUSED_CONTENT_MISMATCH", "Landed acceptance differs from the reviewed plan");
+		acceptance.push([id, stored]);
+		const depRead = decodeNativeDependencies(readNative(["dep", "list", "--", id]), id);
+		if (depRead.error) throw new Error(depRead.error);
+		const edges: string[] = [];
+		for (const edge of depRead.dependencies) {
+			if (edge.type === "parent-child" || edge.type === "related" || edge.type === "discovered-from") continue;
+			if (edge.type !== "blocks") {
+				finding("UNSUPPORTED_NATIVE_EDGE", "Native dependency type outside the reviewed projection: " + edge.type, edge.depends_on_id);
+				continue;
+			}
+			if (!byId.has(edge.depends_on_id)) finding("DANGLING_DEPENDENCY", "Native blocking target is not in the selected tracker", edge.depends_on_id);
+			edges.push(edge.depends_on_id);
+		}
+		edges.sort();
+		adjacency.set(id, edges);
+		const blockers = new Set(edges);
+		for (const input of item.inputs) {
+			const producer = landed.get(input.slice(0, input.indexOf("/")))!;
+			if (!blockers.has(producer.id))
+				finding("REQUIRED_INPUT_EDGE_MISSING", "Native tracker lacks the blocking edge to " + producer.id, input);
+		}
+		const expected = item.dependsOn.map(dep => landed.get(dep)!.id).sort();
+		if (edges.length !== expected.length || edges.some((edge, index) => edge !== expected[index]))
+			finding("PROJECTION_EDGE_MISMATCH", `Tracker has [${edges.join(", ")}]; plan requires [${expected.join(", ")}]`);
+		projection.push({ slug: item.slug, id, type: item.type, parent: details.parent, external_ref: details.external_ref,
+			depends_on: edges, outputs: item.outputs, inputs: item.inputs, oracles: item.oracles });
+	}
+	for (const cycle of mergedGraphCycles(adjacency))
+		diagnostics.push({ code: "DEPENDENCY_CYCLE", target: cycle[0], message: cycle.join(" -> ") });
+	return { projection, acceptance };
+}
+
+/** Traverse the observed native consumer-to-producer edges from each delivery sink. */
+function nativeDelivery(declaration: DeliveryDeclaration, projection: LandedNode[], diagnostics: AdmissionDiagnostic[]): DeliveryBinding | null {
+	if (declaration.kind === "independent") return declaration;
+	const executable = projection.filter(node => node.type !== "epic");
+	const bySlug = new Map(executable.map(node => [node.slug, node]));
+	const byId = new Map(projection.map(node => [node.id, node]));
+	const integration = bySlug.get(declaration.integration);
+	const release = bySlug.get(declaration.release);
+	for (const slug of [declaration.integration, declaration.release, ...declaration.optional]) {
+		if (!bySlug.has(slug)) diagnostics.push({ code: "DELIVERY_NODE_UNKNOWN", target: slug, message: "Delivery must name a landed executable bead" });
+	}
+	if (!integration || !release || diagnostics.length) return null;
+	const ancestors = (sink: LandedNode): Set<string> => {
+		const seen = new Set([sink.id]);
+		const work = [sink];
+		for (let index = 0; index < work.length; ++index) {
+			for (const id of work[index]!.depends_on) {
+				const producer = byId.get(id);
+				if (producer && !seen.has(id)) {
+					seen.add(id);
+					work.push(producer);
+				}
+			}
+		}
+		return seen;
+	};
+	const integrated = ancestors(integration);
+	const released = ancestors(release);
+	const optional = new Set(declaration.optional);
+	const requiredIds: string[] = [];
+	const optionalIds: string[] = [];
+	for (const node of executable) {
+		if (optional.has(node.slug)) {
+			optionalIds.push(node.id);
+			if (integrated.has(node.id) || released.has(node.id))
+				diagnostics.push({ code: "DELIVERY_OPTIONAL_BLOCKS", slug: node.slug, target: node.id, message: "Optional work cannot block integration or release" });
+			continue;
+		}
+		requiredIds.push(node.id);
+		const missing = [];
+		// Release is downstream of integration; it is not its own prerequisite.
+		if (node !== release && !integrated.has(node.id)) missing.push(integration.id);
+		if (!released.has(node.id)) missing.push(release.id);
+		if (missing.length)
+			diagnostics.push({ code: "DELIVERY_REQUIRED_UNREACHABLE", slug: node.slug, target: node.id, message: "Required bead is not reachable from " + missing.join(", ") });
+	}
+	return diagnostics.length ? null : {
+		kind: "release", integration_id: integration.id, release_id: release.id, required_ids: requiredIds.sort(), optional_ids: optionalIds.sort(),
+	};
+}
+
+/** No tracker writes, replay execution, or diagnostic scoring on the admission path. */
+export function readPlanningAdmission(options: PlanningAdmissionOptions): PlanningAdmission {
+	const unknown = (code: string, message: string): PlanningAdmission => ({ verdict: "UNKNOWN", diagnostics: [{ code, message }] });
+	const diagnostics: AdmissionDiagnostic[] = [];
+	const cwd = resolve(options.allowedRoot ?? process.cwd());
+	const planPath = resolve(cwd, options.planPath);
+	const planDir = dirname(planPath);
+	const mission = options.mission;
+	const deadline = performance.now() + Math.min(options.deadlineMs ?? BR_TIMEOUT_MS, BR_TIMEOUT_MS);
+	if (!isSlug(mission)) return { verdict: "FAIL", diagnostics: [{ code: "INVALID_MISSION", message: "--mission must be a lowercase slug" }] };
+	const readPlan = () => readLocalArtifact(planPath, { allowedRoot: options.allowedRoot ? cwd : planDir, maxBytes: MAX_PLAN_BYTES });
+	let plan;
+	let parsed;
+	try {
+		plan = readPlan();
+		parsed = parsePlan(new TextDecoder("utf-8", { fatal: true }).decode(plan.bytes));
+	} catch (error) {
+		return unknown("PLAN_READ_FAILED", String(error));
+	}
+	try { checkAdmissionPlan(parsed, mission, diagnostics); }
+	catch (error) { return unknown("PLAN_GRAPH_UNREADABLE", String(error)); }
+	const review = parseAdmissionReview(parsed.reviewLines);
+	if ("code" in review) return { verdict: "FAIL", diagnostics: [...diagnostics, review] };
+	if (diagnostics.length) return { verdict: "FAIL", diagnostics };
+	let reviewDigest: string;
+	try { reviewDigest = readAdmissionFile(planDir, review.evidence, MAX_PLAN_BYTES).sha256; }
+	catch (error) {
+		return { verdict: "FAIL", diagnostics: [{ code: "REVIEW_EVIDENCE_UNREADABLE", target: review.evidence, message: String(error) }] };
+	}
+	const oracles = readAdmissionOracles(parsed.items, planDir, diagnostics);
+	if (diagnostics.length) return { verdict: "FAIL", diagnostics };
+	const tracker = safeTrackerRoot(options.trackerRoot, cwd);
+	if ("error" in tracker) return unknown("TRACKER_UNREADABLE", tracker.error);
+	const env = options.env ?? process.env;
+	const br = resolveRealBr(env.PATH);
+	if (!br.ok) return unknown("BR_UNAVAILABLE", br.reason);
+	const readNative = (args: string[]) => {
+		const remaining = deadline - performance.now();
+		if (remaining <= 0) throw new Error("Native admission read deadline exceeded");
+		const result = runSync([br.path, "--db", tracker.database, ...NATIVE_ARGS, "--json", ...args], {
+			cwd: tracker.commandCwd, deadline_s: remaining / 1000, max_output_bytes: BR_MAX_BUFFER,
+			env: { ...env, RUST_LOG: "warn" },
+		});
+		if (result.rc !== 0 || result.timed_out || result.truncated)
+			throw new Error(`${args[0]} failed (rc=${result.rc}, timeout=${result.timed_out}, truncated=${result.truncated}): ${new TextDecoder().decode(result.stderr).trim()}`);
+		return new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
+	};
+	let observation: AdmissionProjection;
+	try { observation = observeAdmissionProjection(parsed.items, mission, readNative, diagnostics); }
+	catch (error) { return unknown("TRACKER_READ_FAILED", String(error)); }
+	if (diagnostics.length) return { verdict: "FAIL", diagnostics };
+	const delivery = nativeDelivery(review.delivery, observation.projection, diagnostics);
+	if (delivery === null) return { verdict: "FAIL", diagnostics };
+	const oracleJson = JSON.stringify(oracles);
+	try {
+		if (readPlan().sha256 !== plan.sha256 || JSON.stringify(readAdmissionOracles(parsed.items, planDir, diagnostics)) !== oracleJson
+			|| readAdmissionFile(planDir, review.evidence, MAX_PLAN_BYTES).sha256 !== reviewDigest
+			|| diagnostics.length || performance.now() >= deadline)
+			return unknown("ADMISSION_INPUT_DRIFT", "Plan, oracle or review changed or the admission deadline elapsed during readback");
+	} catch (error) { return unknown("ADMISSION_INPUT_DRIFT", String(error)); }
+	const { projection, acceptance } = observation;
+	const inputs = { schema: 1 as const, mission, plan_path: plan.realpath, tracker_root: tracker.commandCwd, plan_sha256: plan.sha256,
+		acceptance_sha256: sha256Hex(JSON.stringify(acceptance)), oracle_sha256: sha256Hex(oracleJson),
+		review_sha256: sha256Hex(JSON.stringify([parsed.reviewLines[0], reviewDigest])), dag_sha256: sha256Hex(JSON.stringify(projection)),
+		delivery, proof: ADMISSION_PROOF };
+	return { verdict: "PASS", diagnostics: [], binding: { ...inputs, projection, receipt_sha256: sha256Hex(JSON.stringify(inputs)) } };
+}
+
+export function runPlanningAdmission(options: PlanningAdmissionOptions): PresentationResult {
+	const report = baseReport(resolve(options.planPath), options.mission, resolve(options.trackerRoot));
+	report.tracker_root = resolve(options.trackerRoot);
+	const admitted = readPlanningAdmission(options);
+	report.admission = admitted;
+	if (admitted.verdict === "PASS") report.candidate_blocks = report.items_parsed = admitted.binding.projection.length;
+	report.overall = admitted.verdict === "PASS" ? "CLEAN" : admitted.verdict === "FAIL" ? "REFUSED" : "UNAVAILABLE";
+	return finish(report, admitted.verdict === "PASS" ? 0 : admitted.verdict === "FAIL" ? 1 : 3);
 }

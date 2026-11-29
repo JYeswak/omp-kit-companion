@@ -21,10 +21,10 @@ A small, local change (one bead, one file, an obvious fix) gets no plan: write t
 
 ## The pipeline
 
-Every step is done by **one owner agent** (a worker: luna or muse; the Opus orchestrator dispatches and checks scores, it does not plan bead by bead). Each step ends with a commit whose subject starts with the tag shown, so `omp-kit planning score` can count rounds and measure diffs.
+One owner integrates the plan and its revisions. The commit tags below feed `omp-kit planning score` for diagnostic counts and diffs; they are not admission criteria.
 
 ### 0. Ship guard **[fleet]**
-Before a new planning cycle: main CI is green, and the repo's plan-to-ship ratio is under the configured limit (`omp-kit planning score` reports both). If not, build and ship existing ready beads first. Reason: on 10-04/05 omp-kit made 117 tracker commits against 4 code commits while main stayed red.
+Before opening new work, inspect main CI and delivery evidence. A high planning-to-code commit ratio is a prompt to investigate delays, not a launch decision. On 10-04/05 omp-kit made 117 tracker commits against four code commits while main stayed red.
 
 ### 1. Reality check (existing projects)
 Use `reality-check-for-project`: "Where are we REALLY on this project? Does the implemented code actually deliver on the vision described in the README and plan documents?" Its gaps feed the plan.
@@ -45,7 +45,7 @@ Before the review rounds, the plan gets a `## Verbs` table: every command an age
 
 Each missing row becomes a bead when you convert (step 4), parented with the feature it serves. One-off admin tasks ship with the code as commands, never as scratch scripts ([12-factor XII](https://12factor.net/admin-processes)). The runtime backstop is the toil miner (VERBMINE1, ompkit-za0xp): a scratch script run twice, or an ad-hoc pipeline repeated across seats, is a missing verb that planning failed to catch, so it gets a bead ([Google SRE, toil](https://sre.google/sre-book/eliminating-toil/)).
 
-### 3. Review the plan: 4–5 rounds, in place
+### 3. Review the plan: resolve material objections
 Each round, in a **fresh conversation**, a different model than the owner reviews the whole plan with this exact prompt:
 
 ```
@@ -62,7 +62,7 @@ OK, now integrate these revisions to the markdown plan in-place; use ultrathink 
 
 Commit: `plan(<mission>): review round N`. For big plans, optionally get competing plans from other models and blend them with the "Multi-Model Blend" prompt in `planning-workflow/references/PROMPTS.md`.
 
-**Stop** when the round's diff is typo-level, not structural (the scorer measures the changed-line ratio of the last round against the configured limit). Usually after 4–5 rounds. There is no findings ledger and no coordinator apply step: the reviewer proposes, the owner integrates, in place.
+**Stop** after material objections are resolved and another pass costs more than its likely decision value. Record what changed and what would justify another pass. If a material objection remains when the budget ends or further review cannot settle it, stop without admission and narrow the work or seek a decision. A fixed round count or small diff never establishes readiness.
 
 ### 4. Convert or reconcile to beads once
 For a new mission, run this conversion once. For an existing mission, reconcile the current graph against the bridge plan: add only missing beads and polish in place; do not regenerate the graph.
@@ -75,7 +75,7 @@ New beads name their tests in their body; acceptance lives only in the `acceptan
 
 **Existing repos.** The mission plan is a bridge from today's reality to the mission. Reconcile it against the existing graph rather than regenerating that graph. Link an existing bead covered by the plan to its plan section, or replace it and close the old bead as superseded. Park an existing bead not covered by the plan with a reason; do not delete it. List older plan documents the new plan supersedes and add a "superseded by" line at the top of each. Parked non-plan beads do not count toward polish metrics.
 
-### 5. Coverage check against the plan (twice)
+### 5. Check coverage against the plan
 The plan is the oracle. Jeff's exact prompt, from his slb session:
 
 ```
@@ -86,7 +86,7 @@ ok now I want you to go back over the entire long markdown plan document and ver
 
 Commit: `beads(<mission>): coverage check N`.
 
-### 6. Polish: 6–9 rounds, same owner, in place
+### 6. Polish in place while it addresses a material gap
 Exact prompt (`beads-workflow`):
 
 ```
@@ -97,7 +97,7 @@ DO NOT OVERSIMPLIFY THINGS! DO NOT LOSE ANY FEATURES OR FUNCTIONALITY!
 Also, make sure that as part of these beads, we include comprehensive unit tests and e2e test scripts with great, detailed logging so we can be sure that everything is working perfectly after implementation. Put each bead's tests and acceptance criteria in its acceptance field (`br create/update --acceptance-criteria`), not in the description; the description does not restate them. Remember to ONLY use the `br` tool to create and modify the beads and to add the dependencies to beads. Use ultrathink.
 ```
 
-Commit after each round: `beads(<mission>): polish round N`. Keep acceptance only in `acceptance_criteria`; do not copy it into the description. **Stop** at steady state: the scorer measures the share of the mission's beads changed in the last round against the limit. If polishing flatlines early, start a fresh session (`beads-workflow/references/PROMPTS.md`, "Fresh Session Prompts"). Make the final round cross-model (the other worker model).
+Record material changes with `beads(<mission>): polish round N`; do not manufacture rounds. Keep acceptance only in `acceptance_criteria`, and apply the same objection and budget stop rule as plan review.
 
 If unit and e2e coverage is unclear, run once: "Do we have full unit test coverage without using mocks/fake stuff? What about complete e2e integration test scripts with great, detailed logging? If not, then create a comprehensive and granular set of beads for all this with tasks, subtasks, and dependency structure overlaid with detailed comments."
 
@@ -157,7 +157,7 @@ change the target merely to obtain green.
 | `polish_last_changed` | share of the mission's non-parked-plan beads changed in the last polish round | ≤ 0.05 | 1.0 |
 | `bead_self_contained` | active executable mission beads: median body length and share with nonblank `acceptance_criteria`; dependency edges per bead are diagnostic telemetry only | ≥ 300 chars and acceptance share = 1.0; any missing acceptance fails this metric | 1.0 |
 
-The acceptance check measures field presence only, not whether criteria are meaningful, testable or semantically complete. The scorer reports `FAIL` if any applicable bead lacks nonblank acceptance, regardless of a repo's legacy `bead_self_contained_acceptance_present_share` override. Empty or wholly excluded cohorts are `UNKNOWN`, never green. Dependency density is reported for diagnosis; edges cannot compensate for missing acceptance or establish that the DAG is valid. Actual plan admission and external decisions remain with PLANVERDICT1/PLANSTART1.
+The scorer measures presence, not meaning or correctness. `planning score --json` marks its `purpose` as `diagnostics-only`; its status and targets are not a launch verdict. It reports `FAIL` if any applicable bead lacks nonblank acceptance, regardless of a legacy override. Empty or wholly excluded cohorts are `UNKNOWN`. Dependency density is telemetry only.
 
 `planning score --json` retains the `bead_self_contained` metric key and its `value` fields `median_chars`, `acceptance_present_share`, `deps_per_bead`, and `mission_beads`; it adds `applicable_beads`. `target.acceptance_present_share` is the fixed string `= 1`, and `target.deps_per_bead` says `telemetry only`. Missing bead IDs and excluded counts are in `evidence`. Fleet aggregation preserves the same metric key and FAIL-dominant status contract.
 
@@ -168,3 +168,56 @@ The acceptance check measures field presence only, not whether criteria are mean
 **Weighted score.** Defaults assign weight 1.0 to every metric above. The weighted score is the percentage of applicable metric weight that passed; `UNKNOWN` is never counted as pass, and `NOT_APPLICABLE` metrics are excluded.
 
 `omp-kit planning score --fleet` runs it across every fleet repo and prints one row each, so every repo is graded the same way and the numbers can be compared week to week.
+
+## Native admission
+
+Use the exact reviewed revision. Put one record outside the plan item fences:
+
+```text
+Planning-Review: {"reviewer":"independent-reviewer","evidence":"review.md","elapsed_minutes":12,"budget_minutes":30,"open_objections":[],"marginal_value":"Both objections were tested; another pass would not change the decision.","delivery":{"kind":"release","integration":"integrate","release":"publish","optional":["maintenance"]}}
+```
+
+Set `evidence` to the original nonempty review record, relative to the plan
+directory. Record the reviewer and observed marginal value, not a round count.
+The command binds the evidence bytes but does not authenticate the reviewer.
+Use `"delivery":{"kind":"independent"}` only for work with no integration
+and release milestones. For release work, name the two executable plan
+slugs and explicitly list any optional executable work (`[]` if none).
+The release must depend on integration, and every other required executable
+bead must be a prerequisite of both, directly or transitively. Optional
+work cannot block either milestone. The receipt records the native milestone
+IDs and the verified required and optional bead IDs.
+
+- Each executable bead declares `OUTPUT: output-id` and `ORACLE: path` for
+  the original oracle files under the plan directory. Items may list multiple
+  values separated by commas. Epics aggregate work and cannot produce executable
+  artifacts.
+- Consumers declare `INPUT: producer-slug/output-id` and list that producer
+  in `depends-on:`. A blocking edge without a required artifact is refused.
+  For example, integration consumes `build/signed-archive`; unrelated maintenance
+  does not need an edge. Each `WHAT` scope carries a
+  positive and a planted-negative box replayable by `omp-kit verify`.
+  The negative must change the executed input or expected outcome, not
+  merely rename the same command and expectation.
+- Reconcile the graph, then run `omp-kit planning convert --admit --plan PATH
+  --mission M --tracker-root DIR --json`. `PASS` binds actual bead IDs, edges,
+  declared artifact and acceptance contracts, oracle bytes and review evidence.
+  Read `binding.proof`: admission does not run acceptance or the oracle,
+  establish authoritative requirement-to-assertion coverage, authenticate
+  review, or grant dispatch/release authority. Independently review scope and
+  exercise the original oracle separately. `FAIL` names the defect; `UNKNOWN`
+  means a required read could not be established. No tracker write occurs.
+  Ticking an unchanged box alone does not change its acceptance identity.
+- Approve `binding.receipt_sha256`, not the score, before `project goal` with
+  `--plan-path`, `--mission`, `--tracker-root` and `--admission-receipt`. The
+  receipt is rechecked under the dispatch lock; it does not resume a paused
+  goal, attest downstream release permission, or serialize other tracker writers.
+
+```sh
+omp-kit project goal SESSION --set TEXT --plan-path PLAN.md --mission M \
+  --tracker-root DIR --admission-receipt SHA256 --apply --yes --json
+```
+
+Relative paths resolve from the project repository on `project goal`.
+The proved goal objective includes the receipt. Unbound goals report
+`admission: "not-bound"`.

@@ -1376,6 +1376,8 @@ export async function deliverToTernSeat(input: {
 	dropDir: string;
 	io: TernObserverIo;
 	gate?: TernSendGate;
+	/** Plan-bound effects are rechecked under the pane lock after seat observation. */
+	beforeEffect?: () => { code: string; detail: string } | null;
 	env?: NodeJS.ProcessEnv;
 	pollMs?: number;
 	deadlineMs?: number;
@@ -1478,8 +1480,8 @@ export async function deliverToTernSeat(input: {
 			: `seat remained ${observation.state === "BUSY" ? "BUSY" : `working with unproven session state (${observation.reason ?? "unknown"})`}`
 				+ ` through the ${untilDeliveredMs} ms until-delivered bound`;
 		return { status: "NOT_DELIVERED", marker: "", sends: 0, sessionFile: observation.sessionFile, offset: null,
-			drop_path: dropMessage(input.dropDir, input.seat.session, input.seat.pane, "tern-busy", input.text),
-			detail: `${detail}; nothing typed; recovery copy written`,
+			drop_path: input.beforeEffect ? null : dropMessage(input.dropDir, input.seat.session, input.seat.pane, "tern-busy", input.text),
+			detail: input.beforeEffect ? `${detail}; admission not checked, no recovery copy or send` : `${detail}; nothing typed; recovery copy written`,
 			code: "UNTIL_DELIVERED_EXHAUSTED", queue_states: ["QUEUED", "EXPIRED"] };
 	}
 	if (observation.state === "DEAD") return fail("SEAT_DEAD", "seat pane is dead; zero sends");
@@ -1546,11 +1548,15 @@ export async function deliverToTernSeat(input: {
 	if (!releaseLock) {
 		const marker = `kit-send-${randomBytes(6).toString("hex")}`;
 		return { status: "NOT_DELIVERED", marker, sends: 0, sessionFile: null, offset: null,
-			drop_path: dropMessage(input.dropDir, input.seat.session, input.seat.pane, marker, input.text),
-			detail: "destination locked by another send within the bound; nothing typed", code: "LOCK_BUSY",
+			drop_path: input.beforeEffect ? null : dropMessage(input.dropDir, input.seat.session, input.seat.pane, marker, input.text),
+			detail: input.beforeEffect ? "destination locked; admission not checked, no recovery copy or send"
+				: "destination locked by another send within the bound; nothing typed",
+			code: "LOCK_BUSY",
 			...(queued ? { queue_states: ["QUEUED", "EXPIRED"] as const } : {}) };
 	}
 	try {
+		const refusal = input.beforeEffect?.();
+		if (refusal) return fail(refusal.code, refusal.detail);
 		// Hold the same pane lock through settlement and dispatch: a stale
 		// reader must never clear another sender's new pending record.
 		const pendingDir = resolve(join(input.dropDir, "..", "tern-pending"));
