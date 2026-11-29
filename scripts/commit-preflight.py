@@ -87,6 +87,91 @@ def git_read_argv(verb: str, *args: str) -> list[str]:
     return ["git", "--no-optional-locks", verb, *args]
 
 
+def local_rule_schema(schema: bytes) -> bytes:
+    """Admit only the staged Draft 2020-12 document, never a retrieval target."""
+    document = json.loads(schema)
+    if not isinstance(document, dict) or document.get('$schema') != 'https://json-schema.org/draft/2020-12/schema':
+        raise RuntimeError('staged policy/rules.schema.json does not declare Draft 2020-12')
+    pending = [document]
+    # Check even definitions and annotations: a JSON Pointer can target them.
+    # Only the root dialect identifier is allowed, and no $id can move the
+    # base URI of a fragment reference outside this document.
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
+        elif isinstance(node, dict):
+            if '$schema' in node and node is not document:
+                raise RuntimeError('nested $schema is not allowed in staged policy/rules.schema.json')
+            if '$id' in node:
+                raise RuntimeError('$id is not allowed in staged policy/rules.schema.json')
+            for key, value in node.items():
+                if key in ('$ref', '$dynamicRef', '$recursiveRef') and (
+                    not isinstance(value, str) or not value.startswith('#/')
+                ):
+                    raise RuntimeError(f'{key} must use a same-document JSON Pointer in staged policy/rules.schema.json')
+                pending.append(value)
+    # Give the validator exactly the checked JSON values (no second reading of
+    # duplicate keys or input encoding through a different parser).
+    return json.dumps(document, allow_nan=False).encode('ascii')
+
+
+def rule_schema_advisory(scratch: Path, env: dict) -> None:
+    """Report only: judge added/modified JSONL rows from the effective index."""
+    rules = 'policy/rules.jsonl'
+    scope = 'schema:' + rules
+    started = time.monotonic()
+    try:
+        patch = required(git_read_argv('diff', '--cached', '--text', '--no-color', '--no-ext-diff',
+                                       '--no-textconv', '--unified=0', '--inter-hunk-context=0', '--', rules), env)
+        # Git emits @@ -old[,count] +new[,count] @@ for each hunk. Added
+        # content itself starts with '+'; a deletion has new count zero.
+        ranges = []
+        for header in patch.split(b'\n'):
+            if header.startswith(b'@@ '):
+                first, _, count = header.split(b' ', 4)[2][1:].partition(b',')
+                ranges.append(range(int(first), int(first) + (int(count) if count else 1)))
+        if not any(ranges):
+            return
+        staged = required(git_read_argv('show', ':' + rules), env).split(b'\n')
+        lines = [line for rows in ranges for line in rows if staged[line - 1].strip()]
+        if not lines:
+            return
+        tool = shutil.which('check-jsonschema', path=env.get('PATH'))
+        if tool is None:
+            raise RuntimeError('check-jsonschema not found on PATH')
+        schema = local_rule_schema(required(git_read_argv('show', ':policy/rules.schema.json'), env))
+        inputs = {}
+        directory = scratch / 'rule-schema'
+        directory.mkdir()
+        (directory / 'rules.schema.json').write_bytes(schema)
+        for line in lines:
+            name = f'row-{line}.json'
+            (directory / name).write_bytes(staged[line - 1])
+            inputs[name] = line
+        result = command([tool, '--schemafile', 'rules.schema.json', '--no-cache',
+                          '--force-filetype', 'json', '--output-format', 'json', *inputs], env, cwd=directory)
+        if result.rc not in (0, 1) or not result.stdout or result.stderr:
+            raise RuntimeError(f'check-jsonschema exit {result.rc}: ' + result.stderr.decode(errors='replace').strip())
+        verdict = json.loads(result.stdout)
+        findings = verdict['errors'] + verdict.get('parse_errors', [])
+        details = [f'{rules}:{inputs[entry["filename"]]} {entry.get("path", "$")}: {entry["message"]}'
+                   for entry in findings]
+        if result.rc == 0 and verdict['status'] == 'ok' and not details:
+            label = 'PASS'
+            summary = f'{len(inputs)} changed row(s)'
+        elif result.rc == 1 and verdict['status'] == 'fail' and details:
+            label = 'FINDINGS'
+            summary = f'{len(details)} in {len(inputs)} changed row(s)'
+        else:
+            raise RuntimeError('check-jsonschema returned an inconsistent verdict')
+        for detail in details:
+            print(f'ADVISORY {detail}')
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError, IndexError) as error:
+        label, summary = 'UNJUDGED', str(error)
+    print(f'ADVISORY {label} {scope}: {summary} ({time.monotonic() - started:.3f}s)', flush=True)
+
+
 def affected_tests(root: Path, env: dict) -> list:
     """PREFLIGHTAFFECTED1: `--tests affected` selects what the push gate will run, with the gate's own
     selector (scripts/affected-tests.ts) over every staged path, so a builder sees the gate's failures
@@ -505,6 +590,8 @@ def main():
         # Resolve sourced helpers from the effective INDEX, including unchanged
         # and non-.sh helpers. Cwd/source paths must never fall back to worktree.
         paths = required(git_read_argv('diff', '--cached', '--name-only', '-z', '--diff-filter=ACMRT'), env).split(b'\0')
+        if b'policy/rules.jsonl' in paths:
+            rule_schema_advisory(scratch, env)
         shell_paths = [os.fsdecode(raw) for raw in paths if raw.endswith((b'.sh', b'.bash'))]
         shell_root = scratch / 'shell'
         if shell_paths:

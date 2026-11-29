@@ -4,7 +4,7 @@
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")/../../scripts" && pwd -P)
 fixture_deadline=$(bun --no-env-file --config=/dev/null -e 'const { fixtureDeadlineS } = await import(process.argv[1]); console.log(fixtureDeadlineS(60));' "$here/../tests/cli/fixture-process.ts")
-exec python3 -B - "$here" "$fixture_deadline" <<'PY'
+exec python3 -B - "$here" "$fixture_deadline" "$@" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -52,6 +52,106 @@ try:
     print('no-install quiet rc=' + str(absent.rc) + '\n' + absent_text, flush=True)
     assert absent.rc == 0 and 'UNKNOWN installed-gate: no installed hook chain' in absent_text, absent_text
     passed += 1
+    # Judge real rule rows through the entry point. An invalid historical row
+    # must stay outside the changed-row scope; the two new defects must not.
+    policy = root/'policy'
+    policy.mkdir()
+    rules = policy/'rules.jsonl'
+    schema = policy/'rules.schema.json'
+    canonical = next(row for row in (scripts.parent/'policy/rules.jsonl').read_bytes().split(b'\n') if row)
+    missing_event = json.loads(canonical)
+    del missing_event['cases'][0]['event']
+    unknown_status = dict(json.loads(canonical), status='preflight-unknown-status')
+    history = json.dumps(dict(unknown_status, status='preflight-historical-status')).encode() + b'\n'
+    rules.write_bytes(history)
+    schema.write_bytes((scripts.parent/'policy/rules.schema.json').read_bytes())
+    assert cmd(['git','add','--','policy'],root,env).rc == 0
+    tree = cmd(['git','write-tree'],root,env).stdout.decode().strip()
+    commit = cmd(['git','commit-tree',tree,'-p',commit,'-m','fixture rule history'],root,env).stdout.decode().strip()
+    assert cmd(['git','update-ref','HEAD',commit],root,env).rc == 0
+    rules.write_bytes(history + json.dumps(missing_event).encode() + b'\n' + json.dumps(unknown_status).encode() + b'\n')
+    assert cmd(['git','add','--','policy/rules.jsonl'],root,env).rc == 0
+    rules.write_bytes(history + canonical + b'\n')
+    schema.write_text('{}\n')  # Unstaged schema must not weaken either mode.
+    preflight = ['sh',str(scripts/'commit-preflight.sh')]
+    scope = 'schema:policy/rules.jsonl'
+    no_validator = dict(env, PATH=os.pathsep.join(
+        part for part in env['PATH'].split(os.pathsep) if not shutil.which('check-jsonschema', path=part)))
+    missing = cmd([*preflight,'--files','policy/rules.jsonl'],root,no_validator)
+    missing_text = (missing.stdout+missing.stderr).decode()
+    print('schema tool unavailable rc=' + str(missing.rc) + '\n' + missing_text, flush=True)
+    assert missing.rc == 0 and f'ADVISORY UNJUDGED {scope}: check-jsonschema not found' in missing_text, missing_text
+    assert f'ADVISORY PASS {scope}' not in missing_text, missing_text
+    passed += 1
+    validator = shutil.which('check-jsonschema')
+    if validator:
+        validator_bin = root/'validator-bin'
+        validator_bin.mkdir()
+        (validator_bin/'check-jsonschema').symlink_to(validator)
+        schema_env = dict(no_validator, PATH=str(validator_bin) + os.pathsep + no_validator['PATH'])
+        invalid = cmd(preflight,root,schema_env)
+        invalid_text = (invalid.stdout+invalid.stderr).decode()
+        print('schema planted rc=' + str(invalid.rc) + '\n' + invalid_text, flush=True)
+        assert invalid.rc == 0 and f'ADVISORY FINDINGS {scope}: 2 in 2 changed row(s)' in invalid_text, invalid_text
+        assert "policy/rules.jsonl:2 $.cases[0]: 'event' is a required property" in invalid_text, invalid_text
+        assert 'policy/rules.jsonl:3 $.status:' in invalid_text and 'preflight-unknown-status' in invalid_text, invalid_text
+        assert 'policy/rules.jsonl:1 ' not in invalid_text, invalid_text
+        assert f'ADVISORY PASS {scope}' not in invalid_text, invalid_text
+        passed += 1
+        valid = cmd([*preflight,'--files','policy/rules.jsonl'],root,schema_env)
+        valid_text = (valid.stdout+valid.stderr).decode()
+        print('schema canonical rc=' + str(valid.rc) + '\n' + valid_text, flush=True)
+        assert valid.rc == 0 and f'ADVISORY PASS {scope}: 1 changed row(s)' in valid_text, valid_text
+        assert f'ADVISORY FINDINGS {scope}' not in valid_text and f'ADVISORY UNJUDGED {scope}' not in valid_text, valid_text
+        passed += 1
+    else:
+        print('SKIP real Draft 2020-12 control and negatives: check-jsonschema not on test PATH', flush=True)
+    # A tripwire in place of the executable proves these staged schemas are
+    # refused before a validator can attempt any network or filesystem read.
+    tripwire_bin = root/'schema-tripwire-bin'
+    tripwire_bin.mkdir()
+    tripwire = tripwire_bin/'check-jsonschema'
+    tripwire.write_text('#!/bin/sh\nmkdir "$SCHEMA_TRIPWIRE_MARKER"\nexit 42\n')
+    tripwire.chmod(0o755)
+    marker = root/'validator-was-invoked'
+    tripwire_env = dict(no_validator, PATH=str(tripwire_bin) + os.pathsep + no_validator['PATH'],
+                        SCHEMA_TRIPWIRE_MARKER=str(marker))
+    draft = 'https://json-schema.org/draft/2020-12/schema'
+    external_schemas = (
+        ({'allOf': [{'$ref': 'https://schema.invalid/rules.json'}]}, '$ref must use a same-document JSON Pointer'),
+        ({'$ref': 'file:missing-advisory-schema.json'}, '$ref must use a same-document JSON Pointer'),
+        ({'$dynamicRef': 'missing-advisory-schema.json'}, '$dynamicRef must use a same-document JSON Pointer'),
+        ({'$id': 'https://schema.invalid/base', '$ref': '#/properties'}, '$id is not allowed'),
+        ({'allOf': [{'$schema': 'https://schema.invalid/dialect'}]}, 'nested $schema is not allowed'),
+    )
+    # Default preflight sees both staged changes. --files would instead
+    # reconstruct from HEAD and ignore this staged schema.
+    assert cmd(['git','add','--','policy/rules.jsonl'],root,env).rc == 0
+    for external, reason in external_schemas:
+        schema.write_text(json.dumps({'$schema': draft, **external}) + '\n')
+        assert cmd(['git','add','--','policy/rules.schema.json'],root,env).rc == 0
+        schema.write_bytes((scripts.parent/'policy/rules.schema.json').read_bytes())
+        refused = cmd(preflight,root,tripwire_env)
+        refused_text = (refused.stdout+refused.stderr).decode()
+        print('schema external reference rc=' + str(refused.rc) + '\n' + refused_text, flush=True)
+        assert refused.rc == 0 and f'ADVISORY UNJUDGED {scope}: {reason}' in refused_text, refused_text
+        assert not marker.exists() and f'ADVISORY PASS {scope}' not in refused_text, refused_text
+        passed += 1
+    if validator:
+        local_rule = json.loads(schema.read_bytes())
+        del local_rule['$schema']
+        local = {'$schema': draft, '$defs': {'rule': local_rule}, '$ref': '#/$defs/rule'}
+        schema.write_text(json.dumps(local) + '\n')
+        assert cmd(['git','add','--','policy/rules.schema.json'],root,env).rc == 0
+        local_result = cmd(preflight,root,schema_env)
+        local_text = (local_result.stdout+local_result.stderr).decode()
+        print('schema local reference rc=' + str(local_result.rc) + '\n' + local_text, flush=True)
+        assert local_result.rc == 0 and f'ADVISORY PASS {scope}: 1 changed row(s)' in local_text, local_text
+        passed += 1
+    if sys.argv[3:] == ['--schema-only']:
+        print(f'commit-preflight schema scope: {passed} pass 0 fail; {time.monotonic() - started:.2f}s')
+        sys.exit(0)
+    assert cmd(['git','read-tree','HEAD'],root,env).rc == 0
     # EXPORTTEST1 [a]: a planted test passes in the checkout but overflows a
     # path limit under the verdict-shaped export TMPDIR; preflight refuses it.
     limit = len(str(root)) + 40
