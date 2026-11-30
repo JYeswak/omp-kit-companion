@@ -139,6 +139,7 @@ import { briefContract, briefCandidates, renderBrief } from "./brief.ts";
 import { buildExplainReport } from "./explain.ts";
 import { toolsVerifyCommand } from "./tools-manifest.ts";
 import { TOOL_UPDATE_LOOKUP_CODE, runToolUpdate, toolsUpdateCommand } from "./tool-update.ts";
+import { skillsCanaryCommand, skillsFindCommand, skillsManualCommand } from "./skills-cli.ts";
 import { checkFrontend } from "../skills/frontend-foundations/scripts/check.mjs";
 import { selftestFrontend } from "../skills/frontend-foundations/scripts/check-selftest.mjs";
 
@@ -152,6 +153,9 @@ export type CommandHandler = (request: ParsedCommand) => CliResult | Promise<Cli
 const handlers = new Map<string, CommandHandler>();
 registerCommandHandler("tools verify", toolsVerifyCommand);
 registerCommandHandler("tools update", toolsUpdateCommand);
+registerCommandHandler("skills find", skillsFindCommand);
+registerCommandHandler("skills manual", skillsManualCommand);
+registerCommandHandler("skills canary-report", skillsCanaryCommand);
 registerCommandHandler("frontend check", frontendCheckCommand);
 registerCommandHandler("backend init", request => runBackendCommand("init", request));
 registerCommandHandler("backend check", request => runBackendCommand("check", request));
@@ -1322,7 +1326,7 @@ function receiptStateRoot(): string | null {
 const STATE_ROOT_COMMANDS: Record<string, true> = {
 	audit: true, explain: true, why: true, undo: true, repair: true, update: true,
 	"apply rules": true, "apply policy": true, "apply extensions": true, "apply plugin": true, "apply mcp": true,
-	"skill-mine": true, "skill-mine status": true,
+	"skill-mine": true, "skill-mine status": true, "skills manual": true,
 	"service install": true, "service uninstall": true, "service run": true, "project add": true, "project status": true,
 };
 

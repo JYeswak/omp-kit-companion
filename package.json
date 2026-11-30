@@ -50,6 +50,7 @@
       "extensions/observational-tool-result.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest",
       "extensions/rch-lane-bind-bridge.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest",
       "extensions/rch-mutator.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest",
+      "extensions/skill-search.ts": "profile-installed via policy/extensions-fleet.json, not loaded through the plugin manifest",
       "extensions/skill-topology-session-start.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest",
       "extensions/slb-guard-fail-closed.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest",
       "extensions/zestgraph-danger-gate.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest",

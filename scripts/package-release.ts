@@ -77,6 +77,7 @@ const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	// UNSAVEDAGE1: the turn-end checkpoint imports src/kitlib/tmp.ts; shipped raw it would resolve outside the package.
 	"extensions/kit-save-guard.ts": "SAVE_GUARD_BUNDLE_FAILED",
 	"extensions/slb-guard-fail-closed.ts": "SLB_GUARD_BUNDLE_FAILED",
+	"extensions/skill-search.ts": "SKILL_SEARCH_BUNDLE_FAILED",
 	// UPGRADEHOLD1: the notice reads the fleet upgrade hold through src/upgrade-hold.ts, which the kit-update job shares; shipped raw it would resolve outside the package.
 	"extensions/kit-upgrade-notice.ts": "UPGRADE_NOTICE_BUNDLE_FAILED",
 	"skills/fleet-round/scripts/fleet-round.ts": "FLEET_ROUND_BUNDLE_FAILED",
