@@ -13,8 +13,7 @@ import { authorizeSourceAct } from "./source-authority.ts";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { convergeRepository } from "./converge.ts";
 import type { ConvergeResult } from "./converge.ts";
-import { defaultLiveness, defaultRunner, disposalGate } from "./scratch.ts";
-import type { OwnedScratchRow } from "./scratch.ts";
+import { defaultLiveness, defaultRunner, pushScratchOwed, type InspectDeps } from "./scratch.ts";
 import { type AttestedReservation } from "./fleet-guard/git.ts";
 import { readBoardHoldsSync, releaseBoardSync, reserveBoardSync } from "./fleet-guard/board-read.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
@@ -794,12 +793,9 @@ function revertAdmitsStalePaths(repo: string, message: string, stale: { path: st
 	}));
 }
 
-// LANDFINDINGS1 (ompkit-1ra0d.141): the push-time census sees every scratch
-// root, including other checkouts of the same repository. Publication judges
-// only scratch that lives under the landing repo; another checkout's
-// unreleased dirs are that checkout's business, never this push's notice.
-// Unresolvable dirs are dropped: what cannot be placed is never judged.
-export function scratchOwedUnderRepo(rows: OwnedScratchRow[], repo: string): OwnedScratchRow[] {
+// LANDFINDINGS1 (ompkit-1ra0d.141): confirm the owed dirs still resolve
+// under the landing repo. Unresolvable dirs are never shown in its notice.
+export function scratchOwedUnderRepo<Row extends { dir: string }>(rows: Row[], repo: string): Row[] {
 	let root: string;
 	try {
 		root = realpathSync(join(resolve(repo), "var", "agent-tmp"));
@@ -815,6 +811,13 @@ export function scratchOwedUnderRepo(rows: OwnedScratchRow[], repo: string): Own
 		}
 		return dir === root || dir.startsWith(root + sep);
 	});
+}
+
+export function landScratchNotice(home: string, repo: string, deps: InspectDeps): string | null {
+	const owed = scratchOwedUnderRepo(pushScratchOwed(home, repo, deps), repo);
+	if (owed.length === 0) return null;
+	const first = owed.slice(0, 3).map(row => `${row.dir} (${row.state}, bin ${row.bin})`).join("; ");
+	return `SCRATCH_DISPOSAL_NOTICE: ${owed.length} undisposed scratch dir(s) under the landing repo: ${first}${owed.length > 3 ? "…" : ""}. The push proceeded; release each with omp-kit scratch release DIR --bin throwaway|evidence|promote.`;
 }
 
 export type LandPublicationQualification = {
@@ -1621,17 +1624,10 @@ async function publishQualifiedCandidate(
 				// SCRATCHBIN1 (ompkit-774u.15, Joshua scope 2026-10-20): note undisposed scratch at the push
 				// instead of refusing it. Handing the push off with unbinned dirs is reversible (the dirs stay
 				// listed by `omp-kit scratch mine`), so the push proceeds with a one-line notice (GATEDEMOTE1).
-				// Refuse on positive evidence only; an unlistable census is fail-open, never a
+				// An unlistable census is fail-open, never a
 				// block, so a broken measuring tool cannot strand a landing.
 				try {
-					const gate = disposalGate(homedir(), "push", { liveness: defaultLiveness(), run: defaultRunner });
-					// LANDFINDINGS1: publication judges only scratch under the landing repo. Unreleased dirs
-					// inside other checkouts of the same repository are that checkout's business, never this push's.
-					const owed = gate.unproven ? [] : scratchOwedUnderRepo(gate.owed, repo);
-					if (owed.length > 0) {
-						const first = owed.slice(0, 3).map(row => `${row.dir} (${row.state}, bin ${row.bin})`).join("; ");
-						scratchNotice = `SCRATCH_DISPOSAL_NOTICE: ${owed.length} undisposed scratch dir(s) under the landing repo: ${first}${owed.length > 3 ? "…" : ""}. The push proceeded; release each with omp-kit scratch release DIR --bin throwaway|evidence|promote.`;
-					}
+					scratchNotice = landScratchNotice(homedir(), repo, { liveness: defaultLiveness(), run: defaultRunner });
 				} catch { /* fail-open: the push check already passed */ }
 				return admission;
 			},

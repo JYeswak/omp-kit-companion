@@ -1,11 +1,12 @@
 // Affected-test source dependencies: src/land.ts
-import { expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 import { LAND_DEFAULT_TIMEOUT_MS, cliPath, command, commandEnvironment, expectLandSchema, fixture, git, remoteHead, responseCode, scratch, stringEnvironment } from "./private-index-land.helpers.ts";
 import { disposalGate, type InspectDeps, type LivenessDeps, type OwnedScratchRow, type SeatIdentity } from "../../src/scratch.ts";
-import { scratchOwedUnderRepo } from "../../src/land.ts";
+import { landScratchNotice, scratchOwedUnderRepo } from "../../src/land.ts";
 import { LAND_RUN_FLOOR_MS } from "./land-deadline.helpers.ts";
 
 setDefaultTimeout(Math.max(LAND_DEFAULT_TIMEOUT_MS, Math.round(fixtureDeadlineS(90) * 1000)));
@@ -152,6 +153,43 @@ test("LANDFINDINGS1-scratch publication ignores unreleased scratch under another
 		const rows: OwnedScratchRow[] = gate.owed;
 		expect(scratchOwedUnderRepo(rows, join(scratch, `landf-missing-${n}`))).toEqual([]);
 	} finally {
+		if (savedRoots === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
+		else process.env.OMP_KIT_SCRATCH_ROOTS = savedRoots;
+		if (savedState === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = savedState;
+	}
+});
+
+test("push scratch census reads only the landing repo root and preserves the notice", () => {
+	const home = join(scratch, `land-census-${globalThis.fixtureNumber++}`);
+	const landingRepo = join(home, "Developer", "landing");
+	const landingRoot = join(landingRepo, "var", "agent-tmp");
+	const landingOwed = join(landingRoot, "work.61001");
+	const otherRoot = join(home, "Developer", "other", "var", "agent-tmp");
+	const otherOwed = join(otherRoot, "work.61002");
+	const agent = "LandSeat";
+	const session = "01a156d7-e2c8-732e-abf4-e0333e62902b";
+	for (const [dir, pid, repo] of [[landingOwed, 61001, landingRepo], [otherOwed, 61002, join(home, "Developer", "other")]] as const) {
+		mkdirSync(join(dir, "payload"), { recursive: true });
+		writeFileSync(join(dir, ".owner"), `pid=${pid}\nprocess_start=Mon Oct  5 13:27:00 2026\nlabel=work\nrepo=${repo}\ncreated_at=2026-10-20T05:00:00Z\nargv0=test\nagent=${agent}\nsession=${session}\n`);
+	}
+	const large = join(otherOwed, "payload", "large");
+	writeFileSync(large, "");
+	truncateSync(large, 64 * 1024 * 1024);
+	const liveness: LivenessDeps = { signalAlive: () => false, psVisible: () => false, processStart: () => null,
+		probe: (owner) => ({ state: "dead", evidence: { pid: owner.pid, recorded_start: owner.start, observed_start: null, stat: null, signal0: "esrch", reason: "planted: no such pid" } }) };
+	const deps: InspectDeps = { liveness, run: () => ({ code: 1, stdout: "", stderr: "" }), callerSeat: () => ({ agent, sessions: [session], main: session }) };
+	const savedRoots = process.env.OMP_KIT_SCRATCH_ROOTS;
+	const savedState = process.env.XDG_STATE_HOME;
+	process.env.OMP_KIT_SCRATCH_ROOTS = [landingRoot, otherRoot].join(delimiter);
+	process.env.XDG_STATE_HOME = join(home, "state");
+	const reads = spyOn(fs, "readdirSync");
+	try {
+		const notice = landScratchNotice(home, landingRepo, deps);
+		expect(reads.mock.calls.map(([path]) => path)).toEqual([landingRoot]);
+		expect(notice).toBe(`SCRATCH_DISPOSAL_NOTICE: 1 undisposed scratch dir(s) under the landing repo: ${landingOwed} (unreleased, bin unbinned). The push proceeded; release each with omp-kit scratch release DIR --bin throwaway|evidence|promote.`);
+	} finally {
+		reads.mockRestore();
 		if (savedRoots === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
 		else process.env.OMP_KIT_SCRATCH_ROOTS = savedRoots;
 		if (savedState === undefined) delete process.env.XDG_STATE_HOME;

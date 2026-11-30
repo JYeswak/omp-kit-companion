@@ -4592,6 +4592,8 @@ export interface OwnedScratchRow { dir: string; label: string; state: OwnedScrat
 	/** Live bytes on disk, the declared budget (null when unbounded), and whether the dir exceeds it. */
 	bytes: number; budget: number | null; overBudget: boolean }
 
+type OwnedScratchMetadata = Pick<OwnedScratchRow, "dir" | "label" | "state" | "bin">;
+
 /**
  * The caller's own scratch dirs across the scratch roots (ompkit-774u.15 C): those whose owner record names the caller's
  * agent and a session it holds, or the caller's exact pid. Read-only; a dir
@@ -4616,7 +4618,10 @@ function ownerIsLive(owner: ScratchOwner, deps: InspectDeps): boolean {
 	return owner.processStart !== null && ownerIncarnationState(owner.pid, owner.processStart, deps.liveness) === "live";
 }
 
-export function ownedScratch(home: string, deps: InspectDeps): OwnedScratchRow[] {
+function collectOwnedScratch<Row extends OwnedScratchMetadata>(
+	roots: readonly string[], deps: InspectDeps,
+	makeRow: (dir: string, owner: ScratchOwner, state: OwnedScratchState, bin: OwnedScratchRow["bin"]) => Row,
+): Row[] {
 	const now = deps.now ?? Date.now();
 	// One listing reads the process table and the caller's session leases once, not once per dir: a fleet repo holds
 	// thousands of owner files, and a per-dir ps and lsof made this take minutes.
@@ -4632,8 +4637,8 @@ export function ownedScratch(home: string, deps: InspectDeps): OwnedScratchRow[]
 	};
 	let seat: SeatIdentity | undefined;
 	const once: InspectDeps = { ...deps, run, callerSeat: () => (seat ??= deps.callerSeat ? deps.callerSeat() : callerSeat(run)) };
-	const rows: OwnedScratchRow[] = [];
-	for (const root of resolveScratchRoots(home)) {
+	const rows: Row[] = [];
+	for (const root of roots) {
 		let names: string[];
 		try {
 			names = readdirSync(root);
@@ -4646,27 +4651,40 @@ export function ownedScratch(home: string, deps: InspectDeps): OwnedScratchRow[]
 			const text = readText(join(dir, ".owner"));
 			const owner = text === null ? null : parseOwnerFile(text);
 			if (owner === null || !disposalOwnerMatches(owner, once) || ownerIsLive(owner, once)) continue;
-			const released = readReleaseRecord(dir);
-			const bytes = dirSize(dir);
-			const budget = owner.budget;
-			const overBudget = budget !== null && bytes > budget;
-			if (released) {
-				rows.push({ dir, label: owner.label, state: "released", bin: released.bin ?? "unbinned", bytes, budget, overBudget });
-				continue;
-			}
 			// SCRATCHMARK1: a marker that parses is a completed release even when the current .owner
 			// text drifted (rehome rewrite, ovnfs copy). Omitted from the owed set like any released dir.
-			const drifted = validReleaseMarker(dir);
-			if (drifted !== null) {
-				rows.push({ dir, label: owner.label, state: "released", bin: drifted.bin ?? "unbinned", bytes, budget, overBudget });
+			const released = readReleaseRecord(dir) ?? validReleaseMarker(dir);
+			if (released !== null) {
+				rows.push(makeRow(dir, owner, "released", released.bin ?? "unbinned"));
 			} else if (owner.bin === "hold" && owner.expires !== null) {
-				rows.push({ dir, label: owner.label, state: Date.parse(owner.expires) > now ? "held" : "hold-expired", bin: "hold", bytes, budget, overBudget });
+				rows.push(makeRow(dir, owner, Date.parse(owner.expires) > now ? "held" : "hold-expired", "hold"));
 			} else {
-				rows.push({ dir, label: owner.label, state: "unreleased", bin: owner.bin ?? "unbinned", bytes, budget, overBudget });
+				rows.push(makeRow(dir, owner, "unreleased", owner.bin ?? "unbinned"));
 			}
 		}
 	}
 	return rows.sort((left, right) => left.dir.localeCompare(right.dir));
+}
+
+export function ownedScratch(home: string, deps: InspectDeps): OwnedScratchRow[] {
+	return collectOwnedScratch(resolveScratchRoots(home), deps, (dir, owner, state, bin) => {
+		const bytes = dirSize(dir);
+		const budget = owner.budget;
+		return { dir, label: owner.label, state, bin, bytes, budget, overBudget: budget !== null && bytes > budget };
+	});
+}
+
+/** Land's advisory census reads only the landing repo's scratch metadata, never its payloads. */
+export function pushScratchOwed(home: string, repo: string, deps: InspectDeps): OwnedScratchMetadata[] {
+	const root = join(resolve(repo), "var", "agent-tmp");
+	const override = process.env.OMP_KIT_SCRATCH_ROOTS;
+	// Preserve explicit root selection without probing any unrelated override entry.
+	if (override && !override.split(delimiter).some(part => part.trim() !== "" && resolve(part.trim()) === root)) return [];
+	if (underBlockedMount(root) || isSymlink(repo) || isSymlink(dirname(root)) || isSymlink(root)) return [];
+	const owed = collectOwnedScratch([root], deps, (dir, owner, state, bin) => ({ dir, label: owner.label, state, bin }))
+		.filter(owesRelease);
+	logOwedFlag(home, "push", owed);
+	return owed;
 }
 
 export type OwedFlagPoint = "review" | "close" | "wave" | "push" | "session-end";
@@ -4677,7 +4695,7 @@ export const OWED_FLAG_POINTS: readonly OwedFlagPoint[] = ["review", "close", "w
  * is not owed before the session ends: its owner releases it at session end, so flagging it at every close would be
  * noise, not a gap.
  */
-export function owesRelease(row: OwnedScratchRow): boolean {
+export function owesRelease(row: OwnedScratchMetadata): boolean {
 	if (row.label === "omp" && row.bin === "throwaway") return false;
 	return row.state === "unreleased" || row.state === "hold-expired";
 }
@@ -4687,7 +4705,7 @@ export function owesRelease(row: OwnedScratchRow): boolean {
  * and where. The flag is a warning for 7 days and a refusal only if this log shows no flag that named a dir the caller
  * did not own; every row here comes from `ownedScratch`, so that is checkable against the dirs' owner files.
  */
-export function logOwedFlag(home: string, point: OwedFlagPoint, rows: readonly OwnedScratchRow[], now: number = Date.now()): void {
+export function logOwedFlag(home: string, point: OwedFlagPoint, rows: readonly OwnedScratchMetadata[], now: number = Date.now()): void {
 	const owed = rows.filter(owesRelease);
 	if (owed.length === 0) return;
 	appendLog(home, { event: "flag", dir: owed[0]!.dir, at: new Date(now).toISOString(), point, dirs: owed.map(row => ({ dir: row.dir, state: row.state, bin: row.bin })) });
