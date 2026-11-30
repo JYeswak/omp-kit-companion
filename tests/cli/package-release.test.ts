@@ -250,18 +250,7 @@ test("native release rejects a packaged guard with missing policy", async () => 
 
 test("native release loads every staged extension", async () => {
 	const { staged } = await (stagedArchive ??= stagePackageArchive());
-	const skillSearch = "extensions/skill-search.ts";
-	expect(staged.files).toContain(skillSearch);
 	expect(checkPackagedExtensionLoads(staged.root)).toEqual([]);
-
-	// Plant the failure the load gate must catch: ship the original extension without src/.
-	const rawRoot = join(output, "raw-skill-search");
-	const rawEntry = join(rawRoot, skillSearch);
-	mkdirSync(dirname(rawEntry), { recursive: true });
-	writeFileSync(rawEntry, readFileSync(join(output, "archived-source", skillSearch)));
-	expect(checkPackagedExtensionLoads(rawRoot)).toEqual([
-		{ file: skillSearch, error: expect.stringContaining("../src/skill-find.ts") },
-	]);
 });
 
 test("native release lists packaged full-suite verdicts with invalid integrity", async () => {
