@@ -242,23 +242,44 @@ test("nested integrations work dirs reap on dead pid and stay live on live pid",
   const plan2 = planScratch(home, depsFor());
   expect(plan2.sessions.find(session => session.dir === nestedWork)?.action).toBe("REAP");
 });
-test("runtime omp-kit-work dirs with dead owners are reaped from system temp", () => {
+function runtimeWorkFixture(): { root: string; work: string; deps: ApplyDeps } {
 	const home = useState();
 	const root = agentTmp("runtime-work-root");
 	roots.push(root);
-	delete process.env.OMP_KIT_SCRATCH_ROOTS;
-	process.env.TMPDIR = root;
+	const scratchRoot = agentTmp("runtime-scratch-root");
+	roots.push(scratchRoot);
+	// Keep repository discovery empty and exercise only the explicit system-temp census.
+	process.env.OMP_KIT_SCRATCH_ROOTS = scratchRoot;
 	const work = join(root, "omp-kit-work.dead");
 	mkdirSync(work, { recursive: true });
 	const dead = deadPid();
 	writeFileSync(join(work, ".owner"), ownerText({ pid: String(dead), process_start: "Thu Jan  1 00:00:00 1970", label: "omp-kit-work", repo: fixtureRepo, created_at: "2026-10-01T00:00:00Z", argv0: "runtime-adapter" }));
 	writeFileSync(join(work, "payload"), "runtime work\n");
-	const deps: ApplyDeps = { ...depsFor(), home };
-	const plan = planScratch(home, deps);
+	return { root, work, deps: { ...depsFor({ systemTempBases: [root] }), home } };
+}
+
+test("runtime omp-kit-work dirs with dead owners are reaped from system temp", () => {
+	const { work, deps } = runtimeWorkFixture();
+	const plan = planScratch(deps.home, deps);
 	expect(plan.sessions.find(session => session.dir === work)?.action).toBe("REAP");
-	const applied = applyScratch(home, deps);
+	const applied = applyScratch(deps.home, deps);
 	expect(applied.applied.find(session => session.dir === work)?.action).toBe("REAP");
 	expect(existsSync(work)).toBe(false);
+});
+
+test("partial system-temp census withholds an otherwise reapable runtime work dir", () => {
+	const { root, work, deps } = runtimeWorkFixture();
+	const foreign = join(root, "omp-kit-work.foreign");
+	mkdirSync(join(foreign, ...Array<string>(64).fill("d")), { recursive: true });
+	const plan = planScratch(deps.home, deps);
+	expect(plan.overall).toBe("PARTIAL");
+	expect(plan.sessions.find(session => session.dir === foreign)).toMatchObject({
+		sizeStatus: "UNKNOWN", sizeReason: "depth-limit",
+	});
+	expect(plan.sessions.find(session => session.dir === work)).toMatchObject({
+		action: "SKIP", reason: "owner-seat-liveness-unproven",
+	});
+	expect(existsSync(work)).toBe(true);
 });
 
 test("runtime adapter TERM leaves its workdir for no later reaper", async () => {
