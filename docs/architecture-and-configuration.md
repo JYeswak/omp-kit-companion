@@ -32,7 +32,7 @@ status: current
 |---|---|---|
 | `XDG_STATE_HOME` | State root for receipts, census, logs; must be absolute | `~/.local/state` → `omp-kit/` |
 | `$XDG_CONFIG_HOME/omp-kit/ttsr-profiles.json` | Profiles `apply policy` manages | absent: every named profile |
-| `~/.config/omp-kit/fleet-watch.json`, `OMP_KIT_FLEET_WATCH_CONFIG` | Coordinator/admission routes and job settings | none |
+| `$XDG_CONFIG_HOME/omp-kit/fleet-watch.json`, `OMP_KIT_FLEET_WATCH_CONFIG` | Admission routes, milestones and job settings | `~/.config/omp-kit/fleet-watch.json` |
 | `$XDG_CONFIG_HOME/omp-kit/load.json` | `heavy` slots, maximum wait, disk observer (`sbh` strict, `statfs` OS-only, `auto` default) and optional floor percent | 2 slots, auto observer, bytes-need only |
 | `config/planning-score.toml`, `<repo>/.omp/planning-score.toml` | Planning score tuning and fleet list | kit defaults |
 | `<repo>/.omp/plan.toml`, `OMP_KIT_PLAN_CONFIG` | Repo plan: path, review dir | none: missions from `plan(<m>):` commits only |

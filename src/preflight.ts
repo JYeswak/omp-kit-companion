@@ -18,6 +18,7 @@ import type { Envelope, Finding, PreflightAct } from "./kitlib/findings.ts";
 import { gitReadArgv, run } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { validatePriorArtComment } from "./grader-next.ts";
+import { readProjectMission } from "./milestone.ts";
 import { checkPublishedCommits as checkPublishedCommitShas } from "../extensions/kit-published-commit.ts";
 import type { PublicationGit, PublishedCommitCheck } from "../extensions/kit-published-commit.ts";
 export { extractCitedCommitReferences } from "../extensions/kit-published-commit.ts";
@@ -164,7 +165,7 @@ export async function preflightCommit(repo: string, options: { message?: string;
 	return envelope("commit", null, snapshot, findings);
 }
 
-interface BeadView { id: string; status: string; assignee: string | null; updated_at: string; acceptance: { index: number; checked: boolean; text: string }[]; labels: string[]; reworkFeedback: string | null }
+interface BeadView { id: string; status: string; assignee: string | null; updated_at: string; acceptance: { index: number; checked: boolean; text: string }[]; labels: string[]; dependencies: unknown; reworkFeedback: string | null }
 
 /** Claim reads bind the raw tracker explicitly; other transitions retain their PATH namespace and budget. */
 async function readTracker(repo: string, env: Record<string, string>, args: string[], claim: boolean): Promise<unknown> {
@@ -189,14 +190,19 @@ async function missingBeadDetail(repo: string, env: Record<string, string>, id: 
 	return `br show ${id} failed (exit ${rc}): ${firstLine || "no message"}; unmet prerequisite: bead resolvable in bound tracker (${binding})`;
 }
 
+function matchingBead(doc: unknown, id: string): Record<string, unknown> | undefined {
+	const row: unknown = Array.isArray(doc) && doc.length === 1 ? doc[0] : doc;
+	if (row && typeof row === "object" && "id" in row && row.id === id) return row as Record<string, unknown>;
+	return undefined;
+}
+
 async function readBead(repo: string, id: string, env: Record<string, string>, read: TrackerRead, claim: boolean): Promise<BeadView | Finding> {
 	let doc: unknown;
 	try { doc = await read(["show", id, "--json"]); } catch (error) {
 		return unjudged("br", null, await missingBeadDetail(repo, env, id, -1, error instanceof Error ? error.message : String(error), claim));
 	}
-	const row = Array.isArray(doc) && doc.length === 1 ? doc[0] : doc;
-	if (!row || typeof row !== "object" || !("id" in row) || row.id !== id) return unjudged("br", null, "br show printed no matching bead");
-	const b = row as Record<string, unknown>;
+	const b = matchingBead(doc, id);
+	if (!b) return unjudged("br", null, "br show printed no matching bead");
 	const acText = typeof b.acceptance_criteria === "string" ? b.acceptance_criteria : "";
 	const acceptance = acText.split("\n").filter(l => /^- \[[ xX]\]/.test(l)).map((l, i) => ({ index: i + 1, checked: /^- \[[xX]\]/.test(l), text: l }));
 	let reworkFeedback: string | null = null;
@@ -211,7 +217,37 @@ async function readBead(repo: string, id: string, env: Record<string, string>, r
 		if (time >= feedbackTime) { reworkFeedback = body; feedbackTime = time; }
 	}
 	return { id: String(b.id), status: String(b.status), assignee: typeof b.assignee === "string" && b.assignee ? b.assignee : null,
-		updated_at: String(b.updated_at ?? ""), acceptance, labels: Array.isArray(b.labels) ? b.labels.map(String) : [], reworkFeedback };
+		updated_at: String(b.updated_at ?? ""), acceptance, labels: Array.isArray(b.labels) ? b.labels.filter(l => typeof l === "string") : [],
+		dependencies: b.dependencies, reworkFeedback };
+}
+
+/** Use exact tracker edges, never dotted id prefixes or ordinary dependencies. */
+async function belowMissionEpic(bead: BeadView, epics: string[], read: TrackerRead): Promise<boolean> {
+	const seen = new Set([bead.id]);
+	const pending: string[] = [];
+	function addParents(dependencies: unknown) {
+		if (dependencies === undefined || dependencies === null) return false; // `br show` omits an empty list.
+		if (!Array.isArray(dependencies)) throw new Error("br show returned malformed ancestry");
+		for (const edge of dependencies) {
+			if (!edge || typeof edge !== "object" || typeof edge.dependency_type !== "string") throw new Error("br show returned a malformed dependency");
+			if (edge.dependency_type !== "parent-child") continue;
+			const parent: unknown = edge.id;
+			if (typeof parent !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(parent)) throw new Error("br show returned an invalid parent id");
+			if (epics.includes(parent)) return true;
+			if (!seen.has(parent)) { seen.add(parent); pending.push(parent); }
+		}
+		return false;
+	}
+	if (addParents(bead.dependencies)) return true;
+	// Keep ancestry reads inside the shim's 60s envelope without imposing an arbitrary depth limit.
+	const deadline = performance.now() + 45_000;
+	for (const parent of pending) {
+		if (performance.now() >= deadline) throw new Error("could not prove mission ancestry within the claim budget");
+		const row = matchingBead(await read(["show", parent, "--json"]), parent);
+		if (!row) throw new Error(`br show did not resolve mission ancestor ${parent}`);
+		if (addParents(row.dependencies)) return true;
+	}
+	return false;
 }
 
 /** A preview distinguishes a missing, already-satisfied, or unreadable native gate. */
@@ -283,6 +319,18 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 		if (bead.assignee && bead.assignee !== actor) push("ASSIGNED", `${id} is assigned to ${bead.assignee}`, "pick another bead or ask the holder");
 		if (bead.labels.includes("needs-director")) push("NEEDS_DIRECTOR", `${id} carries an unresolved director disposition (needs-director)`, "route it to the director; claim only after the label is resolved with a recorded disposition");
 		if (gated.length) push("GATED_LABEL", `${id} carries ${gated.join(", ")}`, "route it; never claim a human-gate, owner-decision or kind:process bead");
+		try {
+			const mission = readProjectMission(repo, env);
+			const inMission = mission && !mission.epics.includes(id) && (mission.labels.some(label => bead.labels.includes(label))
+				|| (mission.epics.length > 0 && await belowMissionEpic(bead, mission.epics, read)));
+			if (mission && !inMission) {
+				push("MISSION_MISMATCH", `${id} is outside the project's declared mission; a pin does not grant admission`,
+					"claim a descendant of a mission epic or a bead carrying a mission label; ask the director if scope should change");
+			}
+		} catch (error) {
+			push("MISSION_SCOPE_UNKNOWN", `could not judge mission membership for ${id}: ${error instanceof Error ? error.message : String(error)}`,
+				"repair the native milestone declaration or tracker read, then retry");
+		}
 		if (actor) {
 			let n = 0;
 			try {
