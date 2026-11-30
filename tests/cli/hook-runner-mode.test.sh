@@ -37,15 +37,20 @@ with owned_tmp('hook-runner-mode') as scratch:
     members.mkdir(parents=True)
     enabled = members / '01-enabled'
     disabled = members / '02-disabled'
+    control = members / '03-control-755'
     # No shebang: an access-only runner invokes these through sh even on Linux,
     # where the kernel would reject direct execution of the mode-600 member.
     enabled.write_text('printf ran > "$MODE_ENABLED_RAN"\n')
     disabled.write_text('printf ran > "$MODE_DISABLED_RAN"\n')
+    control.write_text('#!/bin/sh\nprintf ran > "$MODE_CONTROL_RAN"\n')
     enabled.chmod(0o700)
     disabled.chmod(0o600)
+    control.chmod(0o755)
     assert disabled.stat().st_mode & 0o777 == 0o600
+    assert control.stat().st_mode & 0o777 == 0o755
     enabled_ran = base / 'enabled-ran'
     disabled_ran = base / 'disabled-ran'
+    control_ran = base / 'control-755-ran'
     access_lie = '''function [ {
     if test "$#" = 3 && test "$1" = -x && test "$2" = "$MODE_DISABLED"; then
         return 0
@@ -58,10 +63,13 @@ with owned_tmp('hook-runner-mode') as scratch:
     def skipped_disabled(runner: pathlib.Path) -> bool:
         enabled_ran.unlink(missing_ok=True)
         disabled_ran.unlink(missing_ok=True)
+        control_ran.unlink(missing_ok=True)
         case_env = dict(env, MODE_DISABLED=str(runner.parent / 'hooks.d/pre-commit/02-disabled'),
-                        MODE_ENABLED_RAN=str(enabled_ran), MODE_DISABLED_RAN=str(disabled_ran))
+                        MODE_ENABLED_RAN=str(enabled_ran), MODE_DISABLED_RAN=str(disabled_ran),
+                        MODE_CONTROL_RAN=str(control_ran))
         execute(['bash', '--noprofile', '--norc', '-c', access_lie, str(runner)], cwd=repo, env=case_env)
         assert enabled_ran.read_text() == 'ran', 'enabled member did not execute'
+        assert control_ran.read_text() == 'ran', 'mode-755 control did not execute'
         return not disabled_ran.exists()
 
     runner = hooks / 'pre-commit'
