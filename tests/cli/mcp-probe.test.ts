@@ -5,6 +5,7 @@ import { ERROR_TEXT, judgeResult, ompMcpToolName, parseCallSpec, parseExpectSpec
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { run } from "../../src/kitlib/run.ts";
 import { ompSourceCacheRoot } from "../../src/omp-source-cache.ts";
+import { observeOmpLauncherVersion } from "../../src/paths.ts";
 
 async function cli(argv: string[], options: { cwd: string; env: Record<string, string> }) {
 	const result = await run(argv, { ...options, deadline_s: 120 });
@@ -137,12 +138,18 @@ test("the error-text check fires on auth and HTTP 4xx/5xx text, stays quiet on a
 	expect(parseExpectSpec("wolfram-alpha:\\b9\\b")).toEqual({ server: "wolfram-alpha", pattern: "\\b9\\b" });
 	for (const bad of ["nocolon", ":x", "s:", "s:("]) expect(() => parseExpectSpec(bad)).toThrow("INVALID_EXPECT");
 });
-test("a server that prints a non-JSON banner on stdout fails under OMP's strict reader, from a decoy cwd", async () => {
+test("a server with a non-JSON banner follows OMP's stdio behavior from a decoy cwd", async () => {
 	const f = fixture({ chatty: "banner" });
+	const version = observeOmpLauncherVersion(OMP!, f.env);
+	if (!version) throw new Error(`Could not determine the version of OMP at ${OMP}`);
+	// OMP 19.1.0 moved stdio into the MCP host, which logs and discards non-JSON lines.
+	const toleratesBanner = Bun.semver.order(version, "19.1.0") >= 0;
 	const [row] = await probeMcpProfiles({ ompPath: OMP!, profiles: [f.profile], servers: ["chatty", "absent"], startupTimeoutMs: 30_000, workDir: f.work, env: f.env,
-		calls: [parseCallSpec("chatty:echo:{\"text\":\"x\"}")] });
+		calls: [{ ...parseCallSpec("chatty:echo:{\"text\":\"x\"}"), expect: "^echo:x$" }] });
 	expect(row!.servers).toEqual([
-		expect.objectContaining({ server: "chatty", status: "START_FAILED" }),
+		expect.objectContaining(toleratesBanner
+			? { server: "chatty", status: "CALLABLE", tools: 1, call: expect.objectContaining({ tool: "echo", is_error: false, result_excerpt: "echo:x", expect_matched: true }) }
+			: { server: "chatty", status: "START_FAILED", call: null }),
 		expect.objectContaining({ server: "absent", status: "NOT_CONFIGURED" }),
 	]);
 	expect(row!.status).toBe("FAIL");
