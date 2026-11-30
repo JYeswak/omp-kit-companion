@@ -5216,16 +5216,18 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 			error: terminal.error ?? terminal.reason });
 		deps.onProgress?.(terminal, { done: index + 1, total: planned.length });
 	}
-	// SCRATCHREAP2 (ompkit-3gxfa): the cursor persists COMPLETED progress only. The next run resumes
-	// after the last slice entry fully processed (inspected, verdict applied when one was planned);
-	// entries inspected but left unapplied by the deadline are revisited, never silently skipped.
-	// A fully covered census resets to null so the following run starts over.
+	// Retain any completed prefix so the next run retries its first unfinished entry.
+	// With zero completions, defer at most the leading root's part of the slice so
+	// another root gets a turn even if the slice reaches the end of the census.
+	// Moving the cursor records no verdict; deferred entries are retried after wrap.
 	if (store !== null) {
-		const hitDeadline = pastDeadline();
-		const covered = (start < 0 || start + consumed >= candidates.length) && !hitDeadline;
-		const settled = applied.length >= planned.length ? consumed
-			: Math.min(consumed, planned[applied.length]!.sliceIdx);
-		store.save(covered ? null : (settled > 0 ? slice[settled - 1]!.dir : cursor));
+		let advanced = applied.length >= planned.length ? consumed : planned[applied.length]!.sliceIdx;
+		if (advanced === 0 && slice.length > 0) {
+			const nextRoot = slice.findIndex(row => row.root !== slice[0]!.root);
+			advanced = nextRoot < 0 ? slice.length : nextRoot;
+		}
+		const wrap = start < 0 || start + advanced >= candidates.length;
+		store.save(wrap ? null : (advanced > 0 ? slice[advanced - 1]!.dir : cursor));
 	}
 	// SCRATCHREAP2 (ompkit-3gxfa): a batch that already spent its deadline stops after the receipt.
 	// Orphan and bun-build work ride the next batch instead of blowing this one's bound.

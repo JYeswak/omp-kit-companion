@@ -3,8 +3,8 @@
 // per run and persists its scan cursor, so successive runs advance to full coverage.
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { applyScratch, reapLogPath, type ApplyDeps, type LivenessDeps, type ReaperCursorStore, type ScratchRunner } from "../../src/scratch.ts";
+import { delimiter, join, resolve } from "node:path";
+import { applyScratch, fileReaperCursorStore, reapLogPath, type ApplyDeps, type LivenessDeps, type ReaperCursorStore, type ScratchRunner } from "../../src/scratch.ts";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
@@ -176,4 +176,48 @@ test("SCRATCHREAP2 bounded batches persist completed progress", () => {
   expect(visited.flat().some(dir => dir.includes("f-dead"))).toBe(true);
   expect(store.seen().at(-1)).toBeNull();
   console.log("(pass) SCRATCHREAP2 bounded batches persist completed progress");
+}, fixtureDeadlineS() * 1000);
+
+test.each([0, 1])("SCRATCHREAP2 a zero-progress slice (later-root capacity: %i) defers and retries after wrap", extraCapacity => {
+	const { root, home, repo, kept, dead } = world();
+	fixTextRepo(root, repo);
+	const laterRoot = join(repo, "..", "z-repo", "var", "agent-tmp");
+	const later = join(laterRoot, "later-fresh");
+	mkdirSync(later, { recursive: true });
+	process.env.OMP_KIT_SCRATCH_ROOTS = [root, laterRoot].join(delimiter);
+	const deps: ApplyDeps = { liveness, run: clearRun, home, systemTempBases: [], entryBudget: kept.length + dead.length + extraCapacity };
+	const store = fileReaperCursorStore(home);
+
+	const realNow = Date.now;
+	const t0 = realNow();
+	const deadlineMs = t0 + 1000;
+	let fakeNow = t0;
+	Date.now = () => fakeNow;
+	try {
+		const first = applyScratch(home, {
+			...deps, deadlineMs,
+			run: args => {
+				if (args[0] !== "lsof") return clearRun(args);
+				fakeNow = deadlineMs;
+				return { code: null, stdout: "", stderr: "", truncated: true };
+			},
+		});
+		expect(first.sessions).toEqual([]);
+		expect(first.applied).toEqual([]);
+		expect(first.receipt.lsof_snapshot_failure).toContain("lsof-output-truncated");
+		for (const dir of [...kept, ...dead, later]) expect(existsSync(dir)).toBe(true);
+	} finally {
+		Date.now = realNow;
+	}
+
+	expect(store.load()).toBe(dead.at(-1)!);
+	const second = applyScratch(home, deps);
+	expect(second.applied.map(row => row.dir)).toEqual([later]);
+	for (const dir of dead) expect(existsSync(dir)).toBe(true);
+	expect(store.load()).toBeNull();
+
+	const third = applyScratch(home, deps);
+	expect(third.applied.filter(row => row.action === "REAP").map(row => row.dir)).toEqual(dead);
+	for (const dir of dead) expect(existsSync(dir)).toBe(false);
+	for (const dir of [...kept, later]) expect(existsSync(dir)).toBe(true);
 }, fixtureDeadlineS() * 1000);
