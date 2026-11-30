@@ -117,7 +117,7 @@ def ci_pins(root: Path) -> dict[str, str]:
 
 
 def pins_marker(pins: dict[str, str]) -> str:
-    """READY.json's "pins": what suite-worker-setup.sh installed, compared exactly before a worker is used."""
+    """The canonical CI pins record emitted by `pins --marker`."""
     return ",".join(f"{key}={pins[key]}" for key in sorted(pins))
 
 
@@ -182,7 +182,8 @@ def probe(target: str, marker: str) -> tuple[str, int, str]:
         ready = json.loads(ready_text) if ready_text else {}
     except ValueError:
         ready = {}
-    if not isinstance(ready, dict) or ready.get("pins") != marker:
+    # Also accept the provisioned v2 record, with every CI pin unchanged.
+    if not isinstance(ready, dict) or ready.get("pins") not in (marker, f"{marker},worker_tools=2"):
         return target, 0, "not set up for this tree's CI pins (run scripts/suite-worker-setup.sh)"
     try:
         free_kib, available_kib, cpus = int(facts["disk"]), int(facts["mem"]), int(facts["cpu"])

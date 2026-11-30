@@ -316,3 +316,42 @@ test("SUITELOAD1: the default remote pool width leaves one core free and FULL_SU
 	expect(r.rc, `${text(r.stdout)}\n${text(r.stderr)}`).toBe(0);
 	expect(text(r.stdout).trim().split("\n").at(-1)).toBe("ok");
 }, CASE_MS);
+
+test("worker probe admits only the exact CI pins and their terminal worker_tools=2 variant", async () => {
+	const env = { ...cleanEnv(), PYTHONDONTWRITEBYTECODE: "1" };
+	const pins = await sh(["python3", remote, "pins", "--marker"], repoRoot, env);
+	expect(pins.rc, text(pins.stderr)).toBe(0);
+	const driver = [
+		"import importlib.util, json, sys",
+		"from types import SimpleNamespace",
+		"spec = importlib.util.spec_from_file_location('full_suite_remote', sys.argv[1])",
+		"mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)",
+		"marker = sys.argv[2]",
+		"suffix = ',worker_tools=2'",
+		"first, rest = marker.split(',', 1)",
+		"fields = marker.split(',')",
+		"wrong_bun = ','.join('bun=1.4.5' if field.startswith('bun=') else field for field in fields)",
+		"cases = (",
+		"    ('legacy', marker, True),",
+		"    ('worker_tools v2', marker + suffix, True),",
+		"    ('wrong Bun', wrong_bun + suffix, False),",
+		"    ('unknown extra key', marker + ',unknown=1' + suffix, False),",
+		"    ('duplicate worker_tools', marker + suffix + suffix, False),",
+		"    ('worker_tools v3', marker + ',worker_tools=3', False),",
+		"    ('non-terminal worker_tools', first + suffix + ',' + rest, False),",
+		"    ('missing required key', rest + suffix, False),",
+		")",
+		"target = 'omp-suite@worker-1'",
+		"for label, record, admit in cases:",
+		"    stdout = (json.dumps({'pins': record}) + '\\n@@disk 99999999\\n@@mem 9999999\\n@@cpu 4\\n').encode()",
+		"    mod.remote = lambda *a, **k: SimpleNamespace(rc=0, timed_out=False, stdout=stdout)",
+		"    worker, width, reason = mod.probe(target, marker)",
+		"    assert worker == target, (label, worker)",
+		"    if admit:",
+		"        assert (width, reason) == (3, ''), (label, width, reason)",
+		"    else:",
+		"        assert width == 0 and reason.startswith(\"not set up for this tree's CI pins\"), (label, width, reason)",
+	].join("\n");
+	const r = await sh(["python3", "-c", driver, remote, text(pins.stdout).trim()], repoRoot, env);
+	expect(r.rc, text(r.stderr)).toBe(0);
+}, CASE_MS);
