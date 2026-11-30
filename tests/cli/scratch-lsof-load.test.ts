@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { LSOF_TIMEOUT_MS, snapshotClear, takeLsofSnapshot, type ScratchRunner } from "../../src/scratch.ts";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { applyQuarantineExpiry, applyReap, applyScratch, defaultRunner, inspectOne, LSOF_TIMEOUT_MS, planScratch, quarantineDir, quarantineEntryFor, snapshotClear, takeLsofSnapshot,
+	type ApplyDeps, type ScratchRunner } from "../../src/scratch.ts";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
 
 test("LSOFLOAD1: a loaded host can complete a snapshot past the quiet-host deadline", () => {
 	const saved = process.env.OMP_KIT_LOAD_OVERRIDE;
@@ -31,3 +36,280 @@ test("LSOFLOAD1: a loaded host can complete a snapshot past the quiet-host deadl
 		else process.env.OMP_KIT_LOAD_OVERRIDE = saved;
 	}
 });
+
+test("LSOFLOAD1: a nameless descriptor does not invalidate a complete pipe snapshot", () => {
+	const run: ScratchRunner = () => ({ code: 0, stdout: "p42\nf3\nn\nf4\nn/scratch/held (deleted)\n", stderr: "" });
+	const snapshot = takeLsofSnapshot(run, LSOF_TIMEOUT_MS);
+	expect(snapshotClear(snapshot, "/scratch/held")).toBe(false);
+	expect(snapshotClear(snapshot, "/scratch/clear")).toBe(true);
+});
+
+test("LSOFLOAD1: bulk snapshot overflow reaps only the clear directory, not a neighboring real open FD", () => {
+	const tmp = ownedTmp("scratch-lsof-bulk");
+	const repo = realpathSync(tmp.path);
+	const root = join(repo, "var", "agent-tmp");
+	mkdirSync(root, { recursive: true });
+	const prior = process.env.OMP_KIT_SCRATCH_ROOTS;
+	process.env.OMP_KIT_SCRATCH_ROOTS = root;
+	const plant = (label: string) => {
+		const dir = join(root, `${label}.42001`);
+		mkdirSync(dir);
+		writeFileSync(join(dir, ".owner"), `pid=42001\nlabel=${label}\nrepo=${repo}\ncreated=2026-10-20T06:00:00Z\n`);
+		writeFileSync(join(dir, "payload"), label);
+		return dir;
+	};
+	const clear = plant("clear");
+	const held = plant("held");
+	const fd = openSync(join(held, "payload"), "r");
+	try {
+		const run: ScratchRunner = (argv, opts) => argv.join(" ") === "lsof -nP -Fn"
+			? { code: null, stdout: "p123\n", stderr: "", truncated: true } : defaultRunner(argv, opts);
+		const home = join(repo, "home");
+		mkdirSync(home);
+		const deps: ApplyDeps = { home, run, systemTempBases: [], cursorStore: null,
+			liveness: { signalAlive: () => false, psVisible: () => false, processStart: () => null } };
+		const plan = planScratch(home, deps);
+		expect(plan.sessions.find(row => row.dir === clear)).toMatchObject({ action: "REAP" });
+		expect(plan.sessions.find(row => row.dir === held)).toMatchObject({ action: "LIVE", reason: "owner-dead-but-open-fds-present" });
+		const applied = applyScratch(home, deps);
+		expect(applied.applied.find(row => row.dir === clear)).toMatchObject({ action: "REAP" });
+		expect(applied.receipt.lsof_snapshot_failure).toContain("lsof-output-truncated");
+		expect(existsSync(clear)).toBe(false);
+		expect(existsSync(join(held, "payload"))).toBe(true);
+	} finally {
+		closeSync(fd);
+		if (prior === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
+		else process.env.OMP_KIT_SCRATCH_ROOTS = prior;
+		tmp.cleanup();
+	}
+}, fixtureDeadlineS(20) * 1000);
+
+test("LSOFLOAD1: one remaining recheck cannot strand a directory under a delete name", () => {
+	const tmp = ownedTmp("scratch-lsof-rollback");
+	const repo = realpathSync(tmp.path);
+	const root = join(repo, "var", "agent-tmp");
+	const home = join(repo, "home");
+	const dir = join(root, "clear.42001");
+	mkdirSync(dir, { recursive: true });
+	mkdirSync(home);
+	writeFileSync(join(dir, ".owner"), `pid=42001\nlabel=clear\nrepo=${repo}\ncreated=2026-10-20T06:00:00Z\n`);
+	writeFileSync(join(dir, "payload"), "keep");
+	try {
+		const deps: ApplyDeps = { home, run: () => ({ code: 1, stdout: "", stderr: "" }),
+			systemTempBases: [], liveness: { signalAlive: () => false, psVisible: () => false, processStart: () => null } };
+		const verdict = inspectOne(dir, root, { ...deps, lsofSnapshot: new Set() });
+		expect(verdict?.action).toBe("REAP");
+		if (verdict === null) throw new Error("missing fixture verdict");
+		// The first rename uses one proof; only one remains before the delete rename.
+		let fuel = 2;
+		const probes: string[] = [];
+		const held = applyReap(dir, root, verdict, { ...deps, lsofSnapshot: null, scopedLsof: (path, _timeout, ...priorPaths) => {
+			if (fuel === 0) {
+				expect(priorPaths).toEqual([dir, probes[1]]);
+				return null;
+			}
+			fuel--;
+			probes.push(path);
+			return [];
+		} });
+		expect(probes).toHaveLength(2);
+		expect(probes[0]).toBe(dir);
+		expect(held).toMatchObject({ dir, action: "SKIP", reason: "final-delete-recheck-failed" });
+		expect(existsSync(join(dir, "payload"))).toBe(true);
+		expect(readdirSync(quarantineDir(home))).toEqual([]);
+	} finally {
+		tmp.cleanup();
+	}
+});
+
+test("LSOFLOAD1: the final delete proof holds an unlinked FD reported at the intermediate quarantine name", () => {
+	const tmp = ownedTmp("scratch-lsof-intermediate");
+	const repo = realpathSync(tmp.path);
+	const root = join(repo, "var", "agent-tmp");
+	const home = join(repo, "home");
+	const dir = join(root, "clear.42001");
+	mkdirSync(dir, { recursive: true });
+	mkdirSync(home);
+	writeFileSync(join(dir, ".owner"), `pid=42001\nlabel=clear\nrepo=${repo}\ncreated=2026-10-20T06:00:00Z\n`);
+	writeFileSync(join(dir, "payload"), "keep");
+	writeFileSync(join(dir, "open-me"), "live at intermediate");
+	const prior = process.env.OMP_KIT_SCRATCH_ROOTS;
+	process.env.OMP_KIT_SCRATCH_ROOTS = root;
+	let captures = 0, opened: number | undefined, intermediate: string | undefined, recordReplaced = false;
+	try {
+		const run: ScratchRunner = (argv, opts) => {
+			if (argv[0] !== "lsof") return { code: 1, stdout: "", stderr: "" };
+			if (argv.join(" ") === "lsof -nP -Fn") return { code: null, stdout: "", stderr: "", truncated: true };
+			const reader = opts?.readStdoutFile;
+			if (reader === undefined) return defaultRunner(argv, opts);
+			const stage = ++captures;
+			if (stage === 4 && opened !== undefined && intermediate !== undefined) {
+				const observed = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(opened), "-Fn"],
+					{ timeoutMs: fixtureDeadlineS(5) * 1000 });
+				const rows = observed.stdout.split("\n");
+				const name = rows.findIndex(line => line.startsWith("n/") && line.includes("/open-me"));
+				if (observed.code !== 0 || name < 0) throw new Error("native unlinked FD not observed");
+				rows[name] = `n${intermediate}`;
+				recordReplaced = true;
+				return defaultRunner([process.execPath, "-e", `process.stdout.write(${JSON.stringify(rows.join("\n"))})`], opts);
+			}
+			return defaultRunner(argv, { ...opts, readStdoutFile: (fd, size) => {
+				reader(fd, size);
+				if (stage === 3) {
+					const quarantine = quarantineDir(home);
+					const [entry] = readdirSync(quarantine);
+					if (entry === undefined) throw new Error("directory did not reach intermediate quarantine");
+					intermediate = join(quarantine, entry, "open-me");
+					opened = openSync(intermediate, "r");
+					unlinkSync(intermediate);
+				}
+			} });
+		};
+		const result = applyScratch(home, { home, run, systemTempBases: [], cursorStore: null,
+			liveness: { signalAlive: () => false, psVisible: () => false, processStart: () => null } });
+		expect(captures).toBe(4);
+		expect(recordReplaced).toBe(true);
+		expect(result.applied.find(row => row.dir === dir)).toMatchObject({ action: "SKIP", reason: "final-delete-recheck-failed" });
+		expect(existsSync(join(dir, "payload"))).toBe(true);
+		expect(readdirSync(quarantineDir(home))).toEqual([]);
+		if (opened === undefined) throw new Error("no live intermediate fixture descriptor");
+		expect(readFileSync(opened, "utf8")).toBe("live at intermediate");
+	} finally {
+		if (opened !== undefined) closeSync(opened);
+		if (prior === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
+		else process.env.OMP_KIT_SCRATCH_ROOTS = prior;
+		tmp.cleanup();
+	}
+}, fixtureDeadlineS(25) * 1000);
+
+test.each(["intermediate", "final"] as const)("LSOFLOAD1: a successful planning snapshot cannot hide a later unlinked FD at the %s rename", seam => {
+	const tmp = ownedTmp("scratch-lsof-fresh");
+	const repo = realpathSync(tmp.path);
+	const root = join(repo, "var", "agent-tmp");
+	const home = join(repo, "home");
+	const dir = join(root, "clear.42001");
+	mkdirSync(dir, { recursive: true });
+	mkdirSync(home);
+	writeFileSync(join(dir, ".owner"), `pid=42001\nlabel=clear\nrepo=${repo}\ncreated=2026-10-20T06:00:00Z\n`);
+	writeFileSync(join(dir, "payload"), "preserve");
+	const prior = process.env.OMP_KIT_SCRATCH_ROOTS;
+	process.env.OMP_KIT_SCRATCH_ROOTS = root;
+	let names = 0, opened: number | undefined, observedOpen = false;
+	try {
+		const run: ScratchRunner = (argv, opts) => {
+			if (argv.join(" ") !== "lsof -nP -Fn") return { code: 1, stdout: "", stderr: "" };
+			const target = seam === "intermediate" ? 3 : 4;
+			if (++names < target) return { code: 0, stdout: "p1\nn/outside\n", stderr: "" };
+			const quarantine = quarantineDir(home);
+			const [entry] = readdirSync(quarantine);
+			if (entry === undefined || entry.includes(".delete-") !== (seam === "final"))
+				throw new Error(`name capture did not reach ${seam} quarantine`);
+			const payload = join(quarantine, entry, "open-me");
+			writeFileSync(payload, "late");
+			opened = openSync(payload, "r");
+			unlinkSync(payload);
+			const result = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(opened), "-Fn"], opts);
+			observedOpen = result.code === 0 && result.stdout.includes("/open-me");
+			return result;
+		};
+		const result = applyScratch(home, { home, run, systemTempBases: [], cursorStore: null,
+			liveness: { signalAlive: () => false, psVisible: () => false, processStart: () => null } });
+		expect(result.receipt.lsof_snapshot_failure).toBeNull();
+		expect(names).toBe(seam === "intermediate" ? 3 : 4);
+		expect(observedOpen).toBe(true);
+		expect(result.applied.find(row => row.dir === dir)).toMatchObject({ action: "SKIP",
+			reason: seam === "intermediate" ? "final-recheck-refused" : "final-delete-recheck-failed" });
+		expect(readFileSync(join(dir, "payload"), "utf8")).toBe("preserve");
+		expect(readdirSync(quarantineDir(home))).toEqual([]);
+	} finally {
+		if (opened !== undefined) closeSync(opened);
+		if (prior === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
+		else process.env.OMP_KIT_SCRATCH_ROOTS = prior;
+		tmp.cleanup();
+	}
+}, fixtureDeadlineS(12) * 1000);
+
+test("LSOFLOAD1: the final bead lookup cannot hide an FD it opened and unlinked", () => {
+	const tmp = ownedTmp("scratch-lsof-bead-race");
+	const repo = realpathSync(tmp.path), root = join(repo, "var", "agent-tmp"), home = join(repo, "home");
+	const dir = join(root, "bead.42001");
+	mkdirSync(dir, { recursive: true });
+	mkdirSync(home);
+	writeFileSync(join(dir, ".owner"), `label: bead\nrepo: ${repo}\nbead: ompkit-enec3\n`);
+	writeFileSync(join(dir, "payload"), "preserve");
+	let opened: number | undefined, nativeObserved = false;
+	try {
+		const run: ScratchRunner = (argv, opts) => {
+			if (argv[0] === "br") {
+				const qt = quarantineDir(home);
+				const deleting = existsSync(qt) ? readdirSync(qt).find(entry => entry.includes(".delete-")) : undefined;
+				if (deleting !== undefined && opened === undefined) {
+					const file = join(qt, deleting, "open-during-br");
+					writeFileSync(file, "held");
+					opened = openSync(file, "r");
+					unlinkSync(file);
+				}
+				return { code: 0, stdout: '[{"status":"closed"}]', stderr: "" };
+			}
+			if (argv.join(" ") === "lsof -nP -Fn" && opened !== undefined) {
+				const result = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(opened), "-Fn"], opts);
+				nativeObserved = result.code === 0 && result.stdout.includes("/open-during-br");
+				return result;
+			}
+			return { code: 1, stdout: "", stderr: "" };
+		};
+		const deps: ApplyDeps = { home, run, lsofSnapshot: new Set(), systemTempBases: [],
+			liveness: { signalAlive: () => false, psVisible: () => false, processStart: () => null } };
+		const verdict = inspectOne(dir, root, deps);
+		expect(verdict).toMatchObject({ action: "REAP", reason: "text-owner-bead-closed-no-fds" });
+		if (verdict === null) throw new Error("expected closed text-owner fixture");
+		const result = applyReap(dir, root, verdict, deps);
+		expect(nativeObserved).toBe(true);
+		expect(result).toMatchObject({ dir, action: "SKIP", reason: "final-delete-recheck-failed" });
+		expect(readFileSync(join(dir, "payload"), "utf8")).toBe("preserve");
+		expect(readdirSync(quarantineDir(home))).toEqual([]);
+	} finally {
+		if (opened !== undefined) closeSync(opened);
+		tmp.cleanup();
+	}
+}, fixtureDeadlineS(12) * 1000);
+
+test("LSOFLOAD1: expiry makes a fresh staged observation after an FD is opened during the early inode walk", () => {
+	const tmp = ownedTmp("scratch-expiry-fd");
+	const home = realpathSync(tmp.path), dir = join(quarantineDir(home), quarantineEntryFor("expired.42001", new Date("2026-10-20T06:00:00Z")));
+	const file = join(dir, "open-me");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, ".owner"), `pid=42001\nlabel=expired\nrepo=${home}\ncreated=2026-10-20T06:00:00Z\n`);
+	writeFileSync(file, "held");
+	writeFileSync(join(dir, "payload"), "preserve");
+	let fd: number | undefined, nativeMiss = false, staged: string | undefined;
+	try {
+		const run: ScratchRunner = (argv, opts) => {
+			if (argv.includes("+D") && argv.includes(dir)) {
+				fd = openSync(file, "r");
+				unlinkSync(file);
+				const probe = defaultRunner(argv, opts);
+				nativeMiss = probe.code === 1 && probe.stdout === "" && probe.stderr === "";
+				return probe;
+			}
+			if (argv.join(" ") === "lsof -nP -Fn" && fd !== undefined) {
+				const name = readdirSync(quarantineDir(home)).find(value => value.startsWith(".omp-kit-retiring-"));
+				if (name === undefined || existsSync(dir)) throw new Error("the final name proof ran before staging");
+				staged = join(quarantineDir(home), name);
+				return defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(fd), "-Fn"], opts);
+			}
+			return { code: 1, stdout: "", stderr: "" };
+		};
+		const result = applyQuarantineExpiry(home, { home, run, now: Date.parse("2026-10-25T06:00:00Z"),
+			lsofSnapshot: new Set(), liveness: { signalAlive: () => false, psVisible: () => false, processStart: () => null } });
+		expect(nativeMiss).toBe(true);
+		expect(result).toContainEqual(expect.objectContaining({ dir, action: "SKIP", reason: "owner-released-but-open-fds-present", cause: "open-fd" }));
+		if (staged === undefined || fd === undefined) throw new Error("post-rename native evidence seam did not run");
+		expect(existsSync(staged)).toBe(false);
+		expect(readFileSync(join(dir, "payload"), "utf8")).toBe("preserve");
+		expect(readFileSync(fd, "utf8")).toBe("held");
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+		tmp.cleanup();
+	}
+}, fixtureDeadlineS(20) * 1000);

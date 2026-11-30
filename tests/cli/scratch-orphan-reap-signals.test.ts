@@ -1,11 +1,12 @@
 // Runtime coverage: src/scratch.ts, src/kitlib/proc.ts, src/kitlib/lock.ts, src/kitlib/run.ts, src/kitlib/tmp.ts
 import { expect, test } from "bun:test";
-import { closeSync, existsSync, openSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, linkSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { applyScratch, killOrphan } from "../../src/scratch.ts";
+import { applyScratch, defaultRunner, killOrphan } from "../../src/scratch.ts";
 import { isDead, probeIncarnationSync } from "../../src/kitlib/proc.ts";
-import { run, runSync } from "../../src/kitlib/run.ts";
+import { run } from "../../src/kitlib/run.ts";
 import { eligible, repo, runtimeFixture, scratchModule, supported } from "./scratch-orphan-reap.helpers.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
 
 test.skipIf(!supported)("ownership metadata changed after real TERM vetoes escalation to KILL", async () => {
 	await runtimeFixture(async fixture => {
@@ -37,17 +38,16 @@ test.skipIf(!supported)("complete directory-user evidence arriving after three s
 	await runtimeFixture(async fixture => {
 		const child = await fixture.launch("loaded-directory-probe", { inline: true });
 		const realRunner = fixture.deps.run;
+		let delayed = false;
 		fixture.deps.run = (args, options) => {
-			if (args[0] !== "lsof" || !args.includes("+D")) return realRunner(args, options);
-			// Deliberately exceed the old 3 s deadline before executing the real OS probe.
-			// This tests the deadline itself, not a guessed delay for interpreter readiness.
-			const out = runSync(["python3", "-c", "import os,sys,time; time.sleep(3.1); os.execvp(sys.argv[1], sys.argv[1:])", ...args], {
-				deadline_s: (options?.timeoutMs ?? 0) / 1000, max_output_bytes: 8192,
-			});
-			return { code: out.timed_out || out.truncated ? null : out.rc,
-				stdout: new TextDecoder().decode(out.stdout), stderr: new TextDecoder().decode(out.stderr) };
+			if (args[0] !== "lsof" || options?.readStdoutFile === undefined) return realRunner(args, options);
+			// Assert this exact slow-probe mutation was exercised. Python remains
+			// the single bounded leaf until it execs native lsof.
+			delayed = true;
+			return defaultRunner(["python3", "-c", "import os,sys,time; time.sleep(3.1); os.execvp(sys.argv[1], sys.argv[1:])", ...args], options);
 		};
 		expect(eligible(child, fixture).pid).toBe(child.pid);
+		expect(delayed).toBe(true);
 	});
 }, 60000);
 
@@ -93,3 +93,144 @@ console.log(JSON.stringify({ status: decision.status, reason: decision.reason })
 		expect(eligible(child, fixture).pid).toBe(child.pid);
 	});
 }, 90000);
+
+test.skipIf(!supported)("LSOFLOAD1: incomplete scoped evidence and a reused discovery PID cannot signal", async () => {
+	await runtimeFixture(async fixture => {
+		const child = await fixture.launch("scoped-orphan-refusals", { inline: true });
+		const native = fixture.deps.run;
+		for (const failure of ["scope incomplete", "incarnation changed", "signal-time scope incomplete"]) {
+			let scopedCalls = 0;
+			const signals: number[] = [];
+			const result = applyScratch(fixture.home, { ...fixture.deps, cursorStore: null,
+				kill: pid => { signals.push(pid); return false; },
+				run: (argv, opts) => {
+					if (argv.join(" ") === "lsof -nP -Fn")
+						return { code: null, stdout: "", stderr: "", truncated: true };
+					if (failure === "incarnation changed" && argv.includes("pid=,ppid=,lstart="))
+						return { code: 0, stdout: `${child.pid} 1 ${child.start.slice(0, -4)}2000\n`, stderr: "" };
+					if (argv[0] === "lsof" && opts?.readStdoutFile !== undefined) {
+						scopedCalls++;
+						if (failure === "scope incomplete" || (failure === "signal-time scope incomplete" && scopedCalls === 3))
+							return { code: 1, stdout: `p${child.pid}\0\n`, stderr: "lsof: WARNING: incomplete scan" };
+					}
+					return native(argv, opts);
+				} });
+			expect(scopedCalls).toBeGreaterThanOrEqual(failure === "signal-time scope incomplete" ? 3 : 1);
+			expect(signals).toEqual([]);
+			expect(existsSync(child.dir)).toBe(true);
+			expect(probeIncarnationSync(child).state).toBe("live");
+			if (failure === "scope incomplete")
+				expect(result.applied.find(row => row.dir === child.dir)).toMatchObject({ action: "SKIP", reason: "lsof-evidence-unavailable" });
+			if (failure === "signal-time scope incomplete")
+				expect(result.killed.find(row => row.pid === child.pid)).toMatchObject({ ok: false, reason: "directory-users-unproven" });
+		}
+	});
+}, fixtureDeadlineS(20) * 1000);
+
+test.skipIf(!supported)("LSOFLOAD1: a competing opened and unlinked file vetoes an orphan signal", async () => {
+	await runtimeFixture(async fixture => {
+		const child = await fixture.launch("unlinked-competitor", { inline: true });
+		const payload = join(child.dir, "linkage.data");
+		const descriptor = openSync(payload, "r");
+		try {
+			unlinkSync(payload);
+			const result = applyScratch(fixture.home, { ...fixture.deps,
+				run: (argv, opts) => argv.join(" ") === "lsof -nP -Fn"
+					? { code: null, stdout: "", stderr: "", truncated: true } : fixture.deps.run(argv, opts),
+				kill: () => { throw new Error("an unlinked competing descriptor must veto any signal"); } });
+			expect(result.orphanDecisions.find(row => row.pid === child.pid))
+				.toMatchObject({ status: "preserved", reason: "other-process-using-scratch" });
+			expect(result.killed).toEqual([]);
+			expect(probeIncarnationSync(child).state).toBe("live");
+		} finally { closeSync(descriptor); }
+	});
+}, fixtureDeadlineS(20) * 1000);
+
+test.skipIf(!supported)("LSOFLOAD1: an outside hard link vetoes both discovery and signal-time exclusivity", async () => {
+	await runtimeFixture(async fixture => {
+		const child = await fixture.launch("hardlink-competitor", { inline: true });
+		const proof = eligible(child, fixture);
+		const inside = join(child.dir, "same-inode"), outside = join(fixture.home, "outside-link");
+		writeFileSync(outside, "competing FD");
+		linkSync(outside, inside);
+		const descriptor = openSync(outside, "r");
+		try {
+			const name = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(descriptor), "-Fn"],
+				{ timeoutMs: fixtureDeadlineS(5) * 1000 });
+			expect(name.code).toBe(0);
+			expect(name.stdout).toContain(`n${outside}\n`);
+			const interpreter = defaultRunner(["lsof", "-nP", "-a", "-p", String(child.pid), "-d", "cwd", "-Fn"],
+				{ timeoutMs: fixtureDeadlineS(5) * 1000 });
+			expect(interpreter.code).toBe(0);
+			expect(interpreter.stdout).toContain(`n${child.dir}\n`);
+			const signals: string[] = [];
+			let inodeProbes = 0;
+			const discovery: { argv: readonly string[]; rc: number | null; bytes: number; stderrBytes: number; timedOut?: true;
+				truncated?: true; pidRow: string | undefined }[] = [];
+			let captures = 0;
+			const guarded = { ...fixture.deps, kill: (_pid: number, signal: string) => { signals.push(signal); return false; },
+				run: ((argv, opts) => {
+					if (argv.join(" ") === "lsof -nP -Fn") return { code: null, stdout: "", stderr: "", truncated: true };
+					if (argv.includes("+D")) inodeProbes++;
+					// Project both genuine descriptors; APFS can spontaneously choose
+					// the other hard-link name in a bulk dump and mask the inode test.
+					if (opts?.readStdoutFile !== undefined) {
+						captures++;
+						return defaultRunner(["/bin/sh", "-c", 'printf "%s" "$1"', "lsof-fixture", interpreter.stdout + name.stdout], opts);
+					}
+					const observed = defaultRunner(argv, opts);
+					if (argv[0] === "ps" || argv[0] === "lsof") {
+						const raw = observed.stdout.split("\n").find(row => row.trim().split(/\s+/, 1)[0] === String(child.pid));
+						const pidRow = raw === undefined ? undefined : raw.trim().split(/\s+/).slice(0, argv.includes("pid=,ppid=,etime=,command=") ? 3 : 8).join(" ");
+						discovery.push({ argv, rc: observed.code, bytes: Buffer.byteLength(observed.stdout),
+							stderrBytes: Buffer.byteLength(observed.stderr), timedOut: observed.timedOut, truncated: observed.truncated, pidRow });
+					}
+					return observed;
+				}) satisfies typeof fixture.deps.run };
+			const result = applyScratch(fixture.home, guarded);
+			if (!result.orphanDecisions.some(row => row.pid === child.pid))
+				console.error(JSON.stringify({ discovery, captures, inodeProbes, actions: result.sessions.filter(row => row.dir === child.dir),
+					incarnation: probeIncarnationSync(child).state }));
+			expect(result.orphanDecisions.find(row => row.pid === child.pid))
+				.toMatchObject({ status: "preserved", reason: "other-process-using-scratch" });
+			expect(result.killed).toEqual([]);
+			expect(inodeProbes).toBeGreaterThan(0);
+			const beforeSignalRecheck = inodeProbes;
+			expect(killOrphan(proof, guarded)).toMatchObject({ ok: false, status: "preserved", reason: "other-process-using-scratch" });
+			expect(inodeProbes).toBeGreaterThan(beforeSignalRecheck);
+			expect(signals).toEqual([]);
+			expect(probeIncarnationSync(child).state).toBe("live");
+		} finally { closeSync(descriptor); }
+	});
+}, fixtureDeadlineS(30) * 1000);
+
+test.skipIf(!supported)("LSOFLOAD1: a seat that becomes live during the last inode probe vetoes the signal", async () => {
+	await runtimeFixture(async fixture => {
+		const child = await fixture.launch("waking-seat", { inline: true, seat: true });
+		let seatLive = false;
+		let sawLiveRecheck = false;
+		const liveness = { ...fixture.deps.liveness, seatLive: (agent: string, session: string) => {
+			expect(agent).toBe("OrphanFixture");
+			expect(session).toBe("orphan-fixture-session");
+			if (seatLive) sawLiveRecheck = true;
+			return seatLive;
+		} };
+		fixture.deps.liveness = liveness;
+		const proof = eligible(child, fixture);
+		const signals: string[] = [];
+		const native = fixture.deps.run;
+		const result = killOrphan(proof, { ...fixture.deps,
+			run: (argv, opts) => {
+				const observed = native(argv, opts);
+				if (argv.at(-1) === child.dir && argv.includes("+D") && !observed.timedOut && !observed.truncated &&
+					(observed.code === 0 || observed.code === 1) && observed.stderr === "") seatLive = true;
+				return observed;
+			},
+			kill: (_pid, signal) => { signals.push(signal); return false; } });
+		expect(seatLive).toBe(true);
+		expect(result).toMatchObject({ ok: false, status: "preserved", reason: "owner-seat-live-or-unknown" });
+		expect(sawLiveRecheck).toBe(true);
+		expect(signals).toEqual([]);
+		expect(probeIncarnationSync(child).state).toBe("live");
+	});
+}, fixtureDeadlineS(25) * 1000);

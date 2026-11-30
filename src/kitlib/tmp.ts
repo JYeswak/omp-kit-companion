@@ -40,8 +40,11 @@
  */
 import { randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir as ownedTmpRoot } from "node:os";
 import { join } from "node:path";
+
+/** Default root lookup; creating a child in it still requires ownedTmp. */
+export { ownedTmpRoot };
 
 export interface OwnedTmp {
 	/** Absolute path of the owned directory. */
@@ -127,7 +130,7 @@ function ownerRepo(): string {
 export function ownedTmp(label: string, opts: { root?: string; bead?: string; autoCleanup?: boolean } = {}): OwnedTmp {
 	if (typeof label !== "string" || !LABEL_PATTERN.test(label)) throw new Error(`kitlib tmp: label '${String(label)}' is invalid; want ^[a-z0-9][a-z0-9-]{0,47}$`);
 	if (opts.bead !== undefined && !BEAD_PATTERN.test(opts.bead)) throw new Error(`kitlib tmp: bead '${opts.bead}' is invalid; want 1-64 chars of A-Za-z0-9._-`);
-	const root = opts.root ?? tmpdir();
+	const root = opts.root ?? ownedTmpRoot();
 	if (!statSync(root).isDirectory()) throw new Error(`kitlib tmp: root '${root}' is not a directory`);
 	const autoCleanup = opts.autoCleanup !== false;
 	if (autoCleanup) installHooks();

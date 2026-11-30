@@ -1886,11 +1886,13 @@ test("failure marker does not rename an open or replaced quarantine directory", 
   mkdirSync(openPath, { recursive: true });
   writeFileSync(join(openPath, "data"), "open");
   backdateTree(openPath, 80 * 3600 * 1000, now);
-  let lsofCalls = 0;
+  let removalAttempted = false;
   const openResult = applyQuarantineExpiry(home, {
     ...depsFor(), home, now,
-    run: () => ++lsofCalls === 1 ? clearRun() : { code: 0, stdout: "open descriptor\n", stderr: "" },
+    run: (args: readonly string[]) => args.includes("+D") && removalAttempted
+      ? { code: 0, stdout: "p42\0\nf3\0\n", stderr: "" } : clearRun(),
     remove: () => {
+      removalAttempted = true;
       const error = new Error("permission denied") as NodeJS.ErrnoException;
       error.code = "EACCES";
       throw error;
@@ -1899,6 +1901,7 @@ test("failure marker does not rename an open or replaced quarantine directory", 
   expect(openResult).toContainEqual(expect.objectContaining({
     dir: openPath, reason: "delete-failed", cause: "open-fd",
   }));
+  expect(removalAttempted).toBe(true);
   expect(existsSync(openPath)).toBe(true);
   expect(existsSync(`${openPath}.delete-${process.pid}`)).toBe(false);
 
@@ -1906,14 +1909,15 @@ test("failure marker does not rename an open or replaced quarantine directory", 
   mkdirSync(replacedPath, { recursive: true });
   writeFileSync(join(replacedPath, "data"), "replaced");
   backdateTree(replacedPath, 80 * 3600 * 1000, now);
-  const displaced = join(qt, "displaced-original");
+  let stagedRemovalTarget: string | undefined;
   const replacedResult = applyQuarantineExpiry(home, {
     ...depsFor(), home, now,
     remove: (path: string) => {
-      // Swap only the entry under test; other expired entries just fail.
-      if (path === replacedPath) {
-        renameSync(replacedPath, displaced);
+      // Recreate the original only while the pinned fixture tree is staged.
+      if (path !== replacedPath && existsSync(join(path, "data")) && readFileSync(join(path, "data"), "utf8") === "replaced") {
+        stagedRemovalTarget = path;
         mkdirSync(replacedPath);
+        writeFileSync(join(replacedPath, "replacement"), "new owner");
       }
       const error = new Error("permission denied") as NodeJS.ErrnoException;
       error.code = "EACCES";
@@ -1925,6 +1929,10 @@ test("failure marker does not rename an open or replaced quarantine directory", 
   }));
   expect(existsSync(replacedPath)).toBe(true);
   expect(existsSync(`${replacedPath}.delete-${process.pid}`)).toBe(false);
+  if (stagedRemovalTarget === undefined) throw new Error("staged remove seam did not run");
+  expect(replacedResult.find(row => row.dir === replacedPath)?.detail).toContain(stagedRemovalTarget);
+  expect(readFileSync(join(stagedRemovalTarget, "data"), "utf8")).toBe("replaced");
+  expect(readFileSync(join(replacedPath, "replacement"), "utf8")).toBe("new owner");
 });
 
 test("lsof snapshot: a socket open-path holds its dir", () => {

@@ -4,10 +4,10 @@
 // marked dir and is NOT success (ok false, now-held-*); --now is refused without a bin, on free-prose owners, and never
 // touches a hold.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { createScratch, releaseScratch, reapLogPath, scratchContent, lsofClear, takeLsofSnapshot,
+import { basename, dirname, join, resolve } from "node:path";
+import { applyScratch, createScratch, defaultRunner, inspectOne, LSOF_TIMEOUT_MS, quarantineDir, quarantineEntryFor, releaseScratch, reapLogPath, scratchContent, lsofClear, takeLsofSnapshot,
 	type InspectDeps, type LivenessDeps, type ScratchRunner } from "../../src/scratch.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
@@ -132,6 +132,7 @@ test("LSOFLOAD1: one bounded timeout retry never licenses retirement without fre
 			const deadlines: number[] = [];
 			const run: ScratchRunner = (argv, opts) => {
 				if (argv[0] !== "lsof") return clearRun(argv);
+				if (argv.includes("+D")) return clearRun(argv);
 				expect(argv).toEqual(["lsof", "-nP", "-Fn"]);
 				deadlines.push(opts?.timeoutMs ?? 0);
 				if (recovers && deadlines.length === 2) return clearRun(argv);
@@ -155,18 +156,337 @@ test("LSOFLOAD1: one bounded timeout retry never licenses retirement without fre
 	}
 });
 
+test.each(["timeout", "overflow"] as const)("LSOFLOAD1 scoped fallback: a clear directory retires after snapshot %s", (failure) => {
+	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));
+	writeFileSync(join(dir, "payload"), "finished");
+	const run: ScratchRunner = (argv, opts) => {
+		if (argv[0] !== "lsof") return clearRun(argv);
+		if (argv.includes("+D")) return defaultRunner(argv, opts);
+		if (opts?.readStdoutFile === undefined) return failure === "timeout"
+			? { code: null, stdout: "p1\n", stderr: "", timedOut: true }
+			: defaultRunner([process.execPath, "-e", "process.stdout.write(Buffer.alloc(9 * 1024 * 1024, 88))"], opts);
+		expect(argv).toEqual(["lsof", "-nP", "-O", "+w", "-Fn"]);
+		expect(opts?.timeoutMs).toBe(LSOF_TIMEOUT_MS);
+		return defaultRunner(argv, opts);
+	};
+	expect(releaseScratch(dir, home, deps({ run, lsofTimeoutMs: LSOF_TIMEOUT_MS }), { bin: "throwaway", now: true }))
+		.toMatchObject({ ok: true, changed: true, reason: "owner-released-deleted" });
+	expect(existsSync(dir)).toBe(false);
+}, fixtureDeadlineS(LSOF_TIMEOUT_MS / 1000 + 5) * 1000);
+
+test("LSOFLOAD1: overflow retires exported TMPDIR without touching an open DIRX sibling", () => {
+	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));
+	const sibling = `${dir}X`, payload = join(sibling, "open");
+	writeFileSync(join(dir, "retire"), "clear");
+	mkdirSync(sibling);
+	writeFileSync(payload, "held sibling");
+	const fd = openSync(payload, "r");
+	const prior = process.env.TMPDIR;
+	process.env.TMPDIR = dir;
+	try {
+		const native = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(fd), "-Fn"],
+			{ timeoutMs: LSOF_TIMEOUT_MS });
+		expect(native.code).toBe(0);
+		expect(native.stdout).toContain(`n${payload}\n`);
+		let spoolOutside = false;
+		const run: ScratchRunner = (argv, opts) => {
+			if (argv.join(" ") === "lsof -nP -Fn") return { code: null, stdout: "", stderr: "", truncated: true };
+			const reader = opts?.readStdoutFile;
+			if (reader === undefined) return defaultRunner(argv, opts);
+			expect(existsSync(dir)).toBe(false);
+			expect(opts?.stdoutFileRoot).toBe(dirname(dir));
+			return defaultRunner(["/bin/sh", "-c", 'printf "%s" "$1"', "lsof-fixture", native.stdout], {
+				...opts, readStdoutFile: (out, size) => {
+					spoolOutside = readdirSync(dirname(dir)).some(name => name.startsWith(`run-sync-stdout.${process.pid}.`));
+					reader(out, size);
+				},
+			});
+		};
+		expect(releaseScratch(dir, home, deps({ run }), { bin: "throwaway", now: true }))
+			.toMatchObject({ ok: true, changed: true, dir, reason: "owner-released-deleted" });
+		expect(spoolOutside).toBe(true);
+		expect(existsSync(dir)).toBe(false);
+		expect(readdirSync(sibling)).toEqual(["open"]);
+		expect(readFileSync(fd, "utf8")).toBe("held sibling");
+	} finally {
+		closeSync(fd);
+		if (prior === undefined) delete process.env.TMPDIR;
+		else process.env.TMPDIR = prior;
+	}
+}, fixtureDeadlineS(20) * 1000);
+
+test("LSOFLOAD1 scoped fallback: a native open descriptor holds the directory after snapshot timeout", () => {
+	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));
+	const nested = join(dir, "nested");
+	mkdirSync(nested);
+	const payload = join(nested, "payload");
+	writeFileSync(payload, "still open");
+	const fd = openSync(payload, "r");
+	try {
+		const run: ScratchRunner = (argv, opts) => argv[0] !== "lsof" ? clearRun(argv) : opts?.readStdoutFile === undefined
+			? { code: null, stdout: "", stderr: "", timedOut: true }
+			: defaultRunner(argv, opts);
+		expect(releaseScratch(dir, home, deps({ run, lsofTimeoutMs: LSOF_TIMEOUT_MS }), { bin: "throwaway", now: true }))
+			.toMatchObject({ ok: false, changed: true, reason: "now-held-open-fds" });
+		expect(readFileSync(payload, "utf8")).toBe("still open");
+		expect(existsSync(join(dir, ".omp-kit-release"))).toBe(true);
+	} finally {
+		closeSync(fd);
+	}
+}, fixtureDeadlineS(LSOF_TIMEOUT_MS / 1000 + 5) * 1000);
+
+test("LSOFLOAD1: an opened and unlinked file still vetoes retirement during overflow", () => {
+	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));
+	const payload = join(dir, "open-then-unlinked");
+	writeFileSync(payload, "still open");
+	const fd = openSync(payload, "r");
+	try {
+		unlinkSync(payload);
+		const run: ScratchRunner = (argv, opts) => argv[0] !== "lsof" ? clearRun(argv) : opts?.readStdoutFile === undefined
+			? { code: null, stdout: "", stderr: "", truncated: true } : defaultRunner(argv, opts);
+		expect(releaseScratch(dir, home, deps({ run }), { bin: "throwaway", now: true }))
+			.toMatchObject({ ok: false, changed: true, reason: "now-held-open-fds" });
+		expect(existsSync(join(dir, ".omp-kit-release"))).toBe(true);
+	} finally {
+		closeSync(fd);
+	}
+}, fixtureDeadlineS(LSOF_TIMEOUT_MS / 1000 + 5) * 1000);
+
+test("LSOFLOAD1: a native outside hard link vetoes retirement during name snapshot overflow", () => {
+	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));
+	const inside = join(dir, "linked-payload"), outside = join(home, "outside-link");
+	writeFileSync(outside, "still open");
+	linkSync(outside, inside);
+	const fd = openSync(outside, "r");
+	try {
+		const name = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(fd), "-Fn"],
+			{ timeoutMs: LSOF_TIMEOUT_MS });
+		expect(name.code).toBe(0);
+		expect(name.stdout).toContain(`n${outside}\n`);
+		let inodeProbed = false;
+		const run: ScratchRunner = (argv, opts) => {
+			if (argv.join(" ") === "lsof -nP -Fn") return { code: null, stdout: "", stderr: "", truncated: true };
+			if (argv.includes("+D")) inodeProbed = true;
+			// APFS can choose either hard-link name in a bulk listing. Keep this
+			// fixture on the native outside-name observation to require the inode veto.
+			if (opts?.readStdoutFile !== undefined)
+				return defaultRunner(["/bin/sh", "-c", 'printf "%s" "$1"', "lsof-fixture", name.stdout], opts);
+			return defaultRunner(argv, opts);
+		};
+		expect(releaseScratch(dir, home, deps({ run }), { bin: "throwaway", now: true }))
+			.toMatchObject({ ok: false, changed: true, reason: "now-held-open-fds" });
+		expect(inodeProbed).toBe(true);
+		expect(readFileSync(inside, "utf8")).toBe("still open");
+		expect(existsSync(join(dir, ".omp-kit-release"))).toBe(true);
+	} finally {
+		closeSync(fd);
+	}
+}, fixtureDeadlineS(LSOF_TIMEOUT_MS / 1000 + 5) * 1000);
+
+test("LSOFLOAD1: target-last fallback veto sees the inode held through a real outside hard link", () => {
+	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));
+	const inside = join(dir, "linked-payload"), outside = join(home, "outside-link");
+	writeFileSync(outside, "held only by inode identity");
+	linkSync(outside, inside);
+	const fd = openSync(outside, "r");
+	try {
+		const nativeName = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(fd), "-Fn"],
+			{ timeoutMs: LSOF_TIMEOUT_MS });
+		expect(nativeName.code).toBe(0);
+		expect(nativeName.stdout).toContain(`n${outside}\n`);
+		let scopedTarget: string | undefined;
+		let nativeHolder = false;
+		const run: ScratchRunner = (argv, opts) => {
+			if (argv.join(" ") === "lsof -nP -Fn") return { code: null, stdout: "", stderr: "", truncated: true };
+			if (opts?.readStdoutFile !== undefined)
+				return defaultRunner(["/bin/sh", "-c", 'printf "%s" "$1"', "lsof-fixture", nativeName.stdout], opts);
+			if (!argv.includes("+D")) return clearRun(argv);
+			// Exercise a path-scoped runner: the probe must identify its tree
+			// by its trailing operand before invoking the native inode walk.
+			const staged = stagedReleasePath(dir);
+			if (argv.at(-1) !== staged) return clearRun(argv);
+			scopedTarget = staged;
+			const answer = defaultRunner(argv, opts);
+			nativeHolder = answer.stderr === "" && answer.stdout.includes(`p${process.pid}\0\n`);
+			return answer;
+		};
+		expect(releaseScratch(dir, home, deps({ run, lsofTimeoutMs: LSOF_TIMEOUT_MS }), { bin: "throwaway", now: true }))
+			.toMatchObject({ ok: false, changed: true, reason: "now-held-open-fds" });
+		expect(nativeHolder).toBe(true);
+		expect(scopedTarget).toBeDefined();
+		expect(readFileSync(inside, "utf8")).toBe("held only by inode identity");
+		expect(readFileSync(fd, "utf8")).toBe("held only by inode identity");
+	} finally {
+		closeSync(fd);
+	}
+}, fixtureDeadlineS(LSOF_TIMEOUT_MS / 1000 + 5) * 1000);
+
+test("LSOFLOAD1: a real FD opened and unlinked during release byte accounting holds the tree", () => {
+	const { dir, home } = fixture(ownerText(process.pid));
+	const program = `
+import { mock } from "bun:test";
+import * as realFs from "node:fs";
+import { join } from "node:path";
+const [root, home, repo] = process.argv.slice(-3);
+const dir = join(root, "sized." + process.pid), payload = join(dir, "open-me");
+realFs.mkdirSync(dir);
+realFs.writeFileSync(join(dir, ".owner"), "pid=" + process.pid + "\\nlabel=sized\\nrepo=" + repo + "\\ncreated=2026-10-20T06:00:00Z\\n");
+realFs.writeFileSync(payload, "held");
+realFs.writeFileSync(join(dir, "preserved"), "must survive");
+const original = { ...realFs };
+let opened, nativeObserved = false;
+function readDirectory(path, ...options) {
+	const entries = original.readdirSync(path, ...options);
+	if (path === dir && opened === undefined && new Error().stack?.includes("dirSize")) {
+		opened = original.openSync(payload, "r");
+		original.unlinkSync(payload);
+	}
+	return entries;
+}
+mock.module("node:fs", () => ({ ...original, readdirSync: readDirectory }));
+// Import after installing the narrowly scoped filesystem rendezvous.
+const { defaultRunner, releaseScratch } = await import(${JSON.stringify(join(repo, "src", "scratch.ts"))});
+try {
+	const result = releaseScratch(dir, home, { run: (argv, opts) => {
+		if (argv.join(" ") !== "lsof -nP -Fn") return defaultRunner(argv, opts);
+		if (opened === undefined) return { code: 1, stdout: "", stderr: "" };
+		const readback = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(opened), "-Fn"], opts);
+		nativeObserved = readback.code === 0 && readback.stdout.includes("/open-me");
+		return readback;
+	}, liveness: { signalAlive: () => false, psVisible: () => false, processStart: () => null } }, { now: true, bin: "throwaway" });
+	console.log(JSON.stringify({ result, opened: opened !== undefined, nativeObserved,
+		retained: original.existsSync(join(dir, "preserved")) }));
+} finally {
+	if (opened !== undefined) original.closeSync(opened);
+}`;
+	const child = runFixture([process.execPath, "--eval", program, "--", dirname(dir), home, repo], {
+		cwd: repo, env: { ...process.env }, floor_s: 20 });
+	expect(child.rc, decoder.decode(child.stderr)).toBe(0);
+	expect(JSON.parse(decoder.decode(child.stdout))).toMatchObject({
+		result: { ok: false, changed: true, reason: "now-held-open-fds" }, opened: true, nativeObserved: true, retained: true,
+	});
+}, fixtureDeadlineS(25) * 1000);
+
+test.each([
+	{ code: 127, stdout: "", stderr: "lsof: command not found" },
+	{ code: 1, stdout: "garbled\n", stderr: "" },
+	{ code: 1, stdout: " \n", stderr: "" },
+	{ code: 1, stdout: "", stderr: "lsof: WARNING: can't stat() /inaccessible" },
+	{ code: null, stdout: "", stderr: "", truncated: true },
+	{ code: null, stdout: "", stderr: "", timedOut: true },
+])("LSOFLOAD1 scoped fallback: incomplete or garbled lsof never retires a marked directory: %j", (failure) => {
+	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));
+	const payload = join(dir, "payload");
+	writeFileSync(payload, "preserve");
+	const run: ScratchRunner = (argv, opts) => argv[0] !== "lsof" ? clearRun(argv) : opts?.readStdoutFile === undefined
+		? { code: 0, stdout: "garbled snapshot\n", stderr: "" }
+		: failure.stdout === "" ? failure : defaultRunner(["/bin/sh", "-c", 'printf "%s" "$1"; exit 1', "lsof-fixture", failure.stdout], opts);
+	expect(releaseScratch(dir, home, deps({ run }), { bin: "throwaway", now: true }))
+		.toMatchObject({ ok: false, changed: true, reason: "now-held-lsof-unavailable" });
+	expect(readFileSync(payload, "utf8")).toBe("preserve");
+	expect(existsSync(join(dir, ".omp-kit-release"))).toBe(true);
+});
+
+test.each([
+	["stdout", "printf '\\357\\273\\277'; exit 1"],
+	["stderr", "printf '\\357\\273\\277' >&2; exit 1"],
+])("LSOFLOAD1 scoped fallback: a native BOM on %s is not an empty probe", (_stream, script) => {
+	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));
+	const payload = join(dir, "payload");
+	writeFileSync(payload, "preserve");
+	const run: ScratchRunner = (argv, opts) => argv[0] !== "lsof" ? clearRun(argv) : opts?.readStdoutFile === undefined
+		? { code: null, stdout: "", stderr: "", truncated: true }
+		: defaultRunner(["/bin/sh", "-c", script], opts);
+	expect(releaseScratch(dir, home, deps({ run }), { bin: "throwaway", now: true }))
+		.toMatchObject({ ok: false, changed: true, reason: "now-held-lsof-unavailable" });
+	expect(readFileSync(payload, "utf8")).toBe("preserve");
+	expect(existsSync(join(dir, ".omp-kit-release"))).toBe(true);
+});
+
+function stagedReleasePath(dir: string): string {
+	const parent = dirname(dir);
+	const staged = readdirSync(parent).filter(name => name.startsWith(".omp-kit-retiring-"));
+	expect(staged).toHaveLength(1);
+	return join(parent, staged[0]!);
+}
+
 test("LSOFLOAD1: a completed observation cannot retire a directory with a replaced owner", () => {
 	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));
 	const payload = join(dir, "work.txt");
 	writeFileSync(payload, "still owned");
+	let changedOwner = false;
 	const run: ScratchRunner = (argv) => {
-		if (argv[0] === "lsof") writeFileSync(join(dir, ".owner"), ownerText(process.pid + 1, "bin=throwaway\n"));
+		if (argv.join(" ") === "lsof -nP -Fn") {
+			writeFileSync(join(stagedReleasePath(dir), ".owner"), ownerText(process.pid + 1, "bin=throwaway\n"));
+			changedOwner = true;
+		}
 		return clearRun(argv);
 	};
 	expect(releaseScratch(dir, home, deps({ run }), { bin: "throwaway", now: true }))
 		.toMatchObject({ ok: false, changed: true, reason: "now-held-owner-changed" });
 	expect(readFileSync(payload, "utf8")).toBe("still owned");
+	expect(changedOwner).toBe(true);
 });
+
+test("LSOFLOAD1: never restore over an original name recreated while the pinned tree is staged", () => {
+	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));
+	writeFileSync(join(dir, "original-payload"), "must survive");
+	let staged: string | undefined;
+	const run: ScratchRunner = argv => {
+		if (argv.join(" ") === "lsof -nP -Fn") {
+			staged = stagedReleasePath(dir);
+			expect(existsSync(dir)).toBe(false);
+			mkdirSync(dir);
+			writeFileSync(join(dir, ".owner"), "replacement owner");
+		}
+		return clearRun(argv);
+	};
+	const result = releaseScratch(dir, home, deps({ run }), { bin: "throwaway", now: true });
+	if (staged === undefined) throw new Error("replacement seam never reached");
+	expect(result).toMatchObject({ ok: false, changed: true, dir: staged, reason: "now-held-quarantine-rollback-failed" });
+	expect(result.detail).toContain(dir);
+	expect(result.detail).toContain(staged);
+	expect(readFileSync(join(dir, ".owner"), "utf8")).toBe("replacement owner");
+	expect(readFileSync(join(staged, "original-payload"), "utf8")).toBe("must survive");
+	expect(existsSync(join(staged, ".omp-kit-release"))).toBe(true);
+	expect(inspectOne(staged, dirname(dir), deps())).toMatchObject({ action: "SKIP", reason: "retirement-stage-held" });
+	expect(releaseScratch(staged, home, deps(), { bin: "throwaway", now: true }))
+		.toMatchObject({ ok: false, changed: false, reason: "retirement-stage-held" });
+	expect(readFileSync(join(staged, "original-payload"), "utf8")).toBe("must survive");
+});
+
+test("LSOFLOAD1: an FD opened through the original path after a clean preflight is held after staging", () => {
+	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));
+	const payload = join(dir, "open-me");
+	writeFileSync(payload, "still open");
+	writeFileSync(join(dir, "preserved"), "must survive");
+	const earlier = takeLsofSnapshot(argv => argv.join(" ") === "lsof -nP -Fn"
+		? { code: 0, stdout: "p1\nn/outside\n", stderr: "" } : clearRun(argv), LSOF_TIMEOUT_MS);
+	expect(earlier).not.toBeNull();
+	const fd = openSync(payload, "r");
+	try {
+		unlinkSync(payload);
+		const inodeMiss = defaultRunner(["lsof", "-nP", "-O", "+w", "-x", "f", "+D", dir, "-F0p"], { timeoutMs: LSOF_TIMEOUT_MS });
+		expect(inodeMiss).toMatchObject({ code: 1, stdout: "", stderr: "" });
+		let staged: string | undefined;
+		const run: ScratchRunner = (argv, opts) => {
+			if (argv.join(" ") !== "lsof -nP -Fn") return defaultRunner(argv, opts);
+			staged = stagedReleasePath(dir);
+			expect(existsSync(dir)).toBe(false);
+			const real = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(fd), "-Fn"], opts);
+			expect(real.code).toBe(0);
+			return real;
+		};
+		const result = releaseScratch(dir, home, deps({ run, lsofSnapshot: earlier }), { bin: "throwaway", now: true });
+		expect(result).toMatchObject({ ok: false, changed: true, dir, reason: "now-held-open-fds" });
+		if (staged === undefined) throw new Error("fresh staged census never ran");
+		expect(existsSync(staged)).toBe(false);
+		expect(readFileSync(join(dir, "preserved"), "utf8")).toBe("must survive");
+		expect(readFileSync(fd, "utf8")).toBe("still open");
+	} finally {
+		closeSync(fd);
+	}
+}, fixtureDeadlineS(20) * 1000);
 
 // SCRATCHRETIRE1 AC5: a delete that fails partway keeps the released dir, reports non-success with the retained
 // responsibility, and claims no reclaimed bytes; once the cause clears, the same release retires it. A read-only nested
@@ -178,13 +498,18 @@ test("a partial delete failure keeps the marked dir, is not success, and claims 
 	const locked = join(stuck.dir, "locked");
 	mkdirSync(locked);
 	writeFileSync(join(locked, "inner.txt"), "second");
+	let refusedRemoval = false;
 	const failingOnLocked = (path: string): void => {
-		if (path === locked) throw Object.assign(new Error("EACCES: injected"), { code: "EACCES" });
+		if (basename(path) === "locked" && basename(dirname(path)).startsWith(".omp-kit-retiring-")) {
+			refusedRemoval = true;
+			throw Object.assign(new Error("EACCES: injected"), { code: "EACCES" });
+		}
 		rmSync(path, { recursive: true, force: true });
 	};
 	{
 		const held = releaseScratch(stuck.dir, stuck.home, deps({ lsofSnapshot: new Set(), removeTree: failingOnLocked }), { bin: "throwaway", now: true });
 		expect(held).toMatchObject({ ok: false, changed: true, reason: "now-held-delete-failed" });
+		expect(refusedRemoval).toBe(true);
 		expect(held.detail).toContain("still yours to retire");
 		expect(Object.keys(held).filter((key) => ["bytes", "reclaimedBytes", "freedBytes", "bytesReclaimed"].includes(key))).toEqual([]);
 		expect(existsSync(stuck.dir)).toBe(true);
@@ -356,7 +681,7 @@ test("the CLI accepts --now and retires the directory", () => {
 	expect(out.errors?.map((e) => e.code) ?? []).not.toContain("UNKNOWN_FLAG");
 	expect(out.ok).toBe(true);
 	expect(existsSync(dir)).toBe(false);
-});
+}, fixtureDeadlineS(60) * 1000);
 
 test("scratch new refuses an unregistered hidden repository before creating a scratch directory", async () => {
 	const home = ownedTmp("hidden-home", { root: scratchParent }).path;
@@ -407,22 +732,30 @@ test("scratch new and release roundtrip under a registered Developer root", asyn
 	expect(releasedOutput.data?.overall).toBe("CHANGED");
 	expect(releasedOutput.data?.deleted).toBe(true);
 	expect(existsSync(dir)).toBe(false);
-});
+}, fixtureDeadlineS(60) * 1000);
 
 
-test("--now without an injected snapshot takes one system-wide lsof snapshot, never the per-dir walk", () => {
+test("--now without an injected snapshot requires one system name census and one bounded inode walk", () => {
 	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\npurpose=probe\n"));
 	writeFileSync(join(dir, "residue.bin"), "x");
-	const calls: string[][] = [];
-	const run: ScratchRunner = (args) => {
-		calls.push([...args]);
-		if (args[0] === "lsof" && args[1] === "+D") return { code: null, stdout: "", stderr: "timed out" };
-		if (args[0] === "lsof" && args[1] === "-nP") return { code: 0, stdout: "p1\nn/somewhere/else.txt\n", stderr: "" };
+	const calls: unknown[] = [];
+	let staged: string | undefined;
+	const run: ScratchRunner = (args, opts) => {
+		if (args[0] === "lsof") calls.push([args, opts?.timeoutMs]);
+		if (args.join(" ") === "lsof -nP -Fn") {
+			staged = stagedReleasePath(dir);
+			expect(existsSync(dir)).toBe(false);
+			return { code: 0, stdout: "p1\nn/somewhere/else.txt\n", stderr: "" };
+		}
 		return clearRun(args);
 	};
-	expect(releaseScratch(dir, home, deps({ run }), { bin: "throwaway", now: true })).toMatchObject({ ok: true, reason: "owner-released-deleted" });
+	expect(releaseScratch(dir, home, deps({ run, lsofTimeoutMs: LSOF_TIMEOUT_MS }), { bin: "throwaway", now: true })).toMatchObject({ ok: true, reason: "owner-released-deleted" });
 	expect(existsSync(dir)).toBe(false);
-	expect(calls.some((a) => a[0] === "lsof" && a[1] === "+D")).toBe(false);
+	if (staged === undefined) throw new Error("staged name proof never ran");
+	expect(calls).toEqual([
+		[["lsof", "-nP", "-Fn"], LSOF_TIMEOUT_MS],
+		[["lsof", "-nP", "-O", "+w", "-x", "f", "-F0p", "+D", staged], LSOF_TIMEOUT_MS],
+	]);
 });
 
 test("now on a free-prose owner is refused: structured ownership first (79c377fe42 still applies)", () => {
@@ -490,10 +823,27 @@ test("legacy release CLI records original owners and quarantines only released t
 		expect(Number(marker.split("\n").find(line => line.startsWith("release_actor="))?.split("=")[1])).toBeGreaterThan(0);
 		expect(readFileSync(join(dir, ".owner"), "utf8")).toBe(owner);
 	}
-	const planned = await f.cli(["plan"]);
+	// Only narrow the bulk lsof snapshot: both the fixture scratch root and its
+	// destination remain covered, without relying on the host-wide output cap.
+	const lsof = Bun.which("lsof");
+	if (lsof === null) throw new Error("lsof is required for the legacy apply fixture");
+	const bin = join(f.home, "bin");
+	const quarantine = join(f.env.XDG_STATE_HOME, "omp-kit", "scratch-quarantine");
+	mkdirSync(bin);
+	mkdirSync(quarantine, { recursive: true });
+	writeFileSync(join(bin, "lsof"), `#!/bin/sh
+if [ "$#" = 2 ] && [ "$1" = "-nP" ] && [ "$2" = "-Fn" ]; then
+	exec "$LEGACY_FIXTURE_LSOF" -nP -O +w -x f -Fn +D "$OMP_KIT_SCRATCH_ROOTS" +D "$LEGACY_FIXTURE_QUARANTINE"
+fi
+exec "$LEGACY_FIXTURE_LSOF" "$@"
+`, { mode: 0o755 });
+	const lsofEnv = { PATH: `${bin}:${f.env.PATH ?? ""}`, LEGACY_FIXTURE_LSOF: lsof, LEGACY_FIXTURE_QUARANTINE: quarantine };
+	const planned = await f.cli(["plan"], lsofEnv);
 	expect(planned.result.rc).toBe(0);
 	expect(planned.output.data.sessions.find((row: { dir: string }) => row.dir === held)?.action).toBe("LIVE");
-	const applied = await f.cli(["apply", "--apply", "--yes"]);
+	const applied = await f.cli(["apply", "--apply", "--yes"], lsofEnv);
+	if (applied.result.rc !== 0)
+		throw new Error(`legacy apply exited ${applied.result.rc}: ${JSON.stringify(applied.output.data?.receipt)}\n${decoder.decode(applied.result.stderr)}`);
 	expect(applied.result.rc).toBe(0);
 	expect(existsSync(f.dir)).toBe(false);
 	expect(existsSync(held)).toBe(true);
@@ -502,6 +852,62 @@ test("legacy release CLI records original owners and quarantines only released t
 	process.env.XDG_STATE_HOME = f.env.XDG_STATE_HOME;
 	expect(logEvents(f.home).filter(row => row.event === "release" && row.legacy === true)).toHaveLength(3);
 }, 120_000);
+
+test("LSOFLOAD1: owner-released quarantine restores a file opened after the owner check but before the rename", () => {
+	const { dir, home } = fixture("legacy task owner");
+	const payload = join(dir, "payload");
+	writeFileSync(payload, "late holder");
+	expect(releaseScratch(dir, home, deps(), { legacyOwner: true, reason: "finished task" })).toMatchObject({ ok: true });
+	let fd: number | undefined;
+	let nameCaptures = 0;
+	let nativeHolder = false;
+	try {
+		const run: ScratchRunner = (argv, opts) => {
+			if (argv.join(" ") !== "lsof -nP -Fn") return clearRun(argv);
+			nameCaptures++;
+			if (fd === undefined) return clearRun(argv);
+			expect(existsSync(dir)).toBe(false);
+			const observed = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(fd), "-Fn"], opts);
+			nativeHolder = observed.code === 0 && observed.stdout.includes("/payload");
+			return observed;
+		};
+		const applied = applyScratch(home, { ...deps({ run }), home, systemTempBases: [], cursorStore: null,
+			renameDir: (from, to) => {
+				if (from === dir) {
+					fd = openSync(payload, "r");
+					expect(nameCaptures).toBe(1); // only planning, not a redundant mutation probe
+				}
+				renameSync(from, to);
+			} });
+		expect(applied.applied.find(row => row.dir === dir)).toMatchObject({ action: "SKIP", reason: "final-recheck-refused" });
+		expect(nativeHolder).toBe(true);
+		expect(nameCaptures).toBe(2);
+		expect(readdirSync(quarantineDir(home))).toEqual([]);
+		expect(readFileSync(payload, "utf8")).toBe("late holder");
+		if (fd === undefined) throw new Error("the pre-rename open-FD seam did not run");
+		expect(readFileSync(fd, "utf8")).toBe("late holder");
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}, fixtureDeadlineS(20) * 1000);
+
+test("LSOFLOAD1: owner-released quarantine cannot replace an existing empty destination", () => {
+	const { dir, home } = fixture("legacy task owner");
+	writeFileSync(join(dir, "payload"), "keep source");
+	expect(releaseScratch(dir, home, deps(), { legacyOwner: true, reason: "finished task" })).toMatchObject({ ok: true });
+	const destination = join(quarantineDir(home), quarantineEntryFor(basename(dir), new Date(NOW)));
+	mkdirSync(destination, { recursive: true });
+	const inode = statSync(destination).ino;
+	const applied = applyScratch(home, { ...deps(), home, systemTempBases: [], cursorStore: null });
+	const held = applied.applied.find(row => row.dir === dir);
+	expect(held).toMatchObject({ action: "SKIP", reason: "atomic-quarantine-failed" });
+	expect(held?.error).toContain("EEXIST");
+	expect(held?.error).toContain(destination);
+	expect(readFileSync(join(dir, "payload"), "utf8")).toBe("keep source");
+	expect(existsSync(join(dir, ".omp-kit-release"))).toBe(true);
+	expect(statSync(destination).ino).toBe(inode);
+	expect(readdirSync(destination)).toEqual([]);
+});
 
 test.each([
 	{ flags: ["--legacy-owner", "--reason", "completed"] },

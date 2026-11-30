@@ -1,12 +1,16 @@
+import { dlopen, FFIType, read as ffiRead } from "bun:ffi";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
+import { getSystemErrorName } from "node:util";
 import { incarnationSync, isDead, normalizeStart, probeIncarnationSync, type Incarnation, type Probe, type ProbeState } from "./kitlib/proc.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { privateLock } from "./kitlib/lock.ts";
 import { loadFactor } from "./kitlib/load.ts";
 import { runSync } from "./kitlib/run.ts";
+import { runSyncToFile } from "./kitlib/run-file-sink.ts";
+import { ownedTmpRoot } from "./kitlib/tmp.ts";
 
 /**
  * Scratch reaper (S2): plan/apply over operator scratch, ported from
@@ -21,8 +25,11 @@ import { runSync } from "./kitlib/run.ts";
  * incarnation-bound proof of exclusive abandoned scratch ownership, never argv/age alone.
  */
 
-export interface ScratchRunResult { code: number | null; stdout: string; stderr: string; timedOut?: true }
-export type ScratchRunner = (args: readonly string[], opts?: { timeoutMs?: number; env?: Record<string, string> }) => ScratchRunResult;
+export interface ScratchRunResult { code: number | null; stdout: string; stderr: string; timedOut?: true; truncated?: true }
+export type ScratchRunner = (args: readonly string[], opts?: {
+	timeoutMs?: number; env?: Record<string, string>; readStdoutFile?: (fd: number, bytes: number) => void;
+	stdoutFileRoot?: string;
+}) => ScratchRunResult;
 
 export type ScratchBin = "throwaway" | "evidence" | "promote" | "hold";
 export const SCRATCH_BINS: readonly ScratchBin[] = ["throwaway", "evidence", "promote", "hold"];
@@ -843,6 +850,220 @@ export function lsofClear(dir: string, run: ScratchRunner, timeoutMs = 0): boole
 	return false;
 }
 
+/** Inode-aware veto for descriptors opened through a different hard link. */
+function lsofInodeFields(dir: string, run: ScratchRunner, timeoutMs: number): string | null {
+	try {
+		const out = run(["lsof", "-nP", "-O", "+w", "-x", "f", "-F0p", "+D", dir], { timeoutMs });
+		if (out.timedOut || out.truncated || out.stderr !== "" || (out.code !== 0 && out.code !== 1)) return null;
+		return out.stdout !== "" || out.code === 1 ? out.stdout : null;
+	} catch {
+		return null;
+	}
+}
+
+function lsofInodePids(dir: string, run: ScratchRunner, timeoutMs: number): readonly number[] | null {
+	const fields = lsofInodeFields(dir, run, timeoutMs);
+	if (fields === null) return null;
+	const pids: number[] = [];
+	let offset = 0;
+	while (offset < fields.length) {
+		const end = fields.indexOf("\0\n", offset);
+		if (end < 0) return null;
+		const field = fields.slice(offset, end);
+		if (/^p[1-9][0-9]*$/.test(field)) {
+			const pid = Number(field.slice(1));
+			if (!Number.isSafeInteger(pid)) return null;
+			pids.push(pid);
+		} else if (pids.length === 0 || !/^f(?:[0-9]+|[a-zA-Z]+)$/.test(field)) return null;
+		offset = end + 2;
+	}
+	return pids;
+}
+
+function lsofInodesClear(dir: string, run: ScratchRunner, timeoutMs: number): boolean | null {
+	// Only zero bytes prove absence. Nonempty output can veto retirement but
+	// cannot identify a holder for signaling without the strict PID parser.
+	const fields = lsofInodeFields(dir, run, timeoutMs);
+	return fields === null ? null : fields === "";
+}
+
+type ScopedLsof = (dir: string, timeoutMs?: number, ...priorPaths: string[]) => readonly number[] | null;
+const LSOF_FILE_CAP_BYTES = 64 * 1024 * 1024;
+
+// TMPDIR may be the dir being retired, or a descendant that vanished at rename.
+// Use the nearest existing ancestor outside every known target.
+function lsofSpoolRoot(excluded: ReadonlySet<string>, otherTargets?: ReadonlySet<string>): string | undefined {
+	for (let base = resolve(ownedTmpRoot());;) {
+		try {
+			const canonical = realpathSync(base);
+			let inside = false;
+			for (const path of base === canonical ? [base] : [base, canonical]) {
+				for (let ancestor = path;; ancestor = dirname(ancestor)) {
+					if (excluded.has(ancestor) || otherTargets?.has(ancestor) || basename(ancestor).startsWith(RETIREMENT_STAGE_PREFIX)) {
+						inside = true;
+						break;
+					}
+					if (dirname(ancestor) === ancestor) break;
+				}
+				if (inside) break;
+			}
+			if (!inside && statSync(canonical).isDirectory()) return canonical;
+		} catch { /* A staged-away TMPDIR has an existing parent. */ }
+		const parent = dirname(base);
+		if (parent === base) return undefined;
+		base = parent;
+	}
+}
+
+/** Read the complete name stream, retaining no unrelated names or raw output in memory. */
+function visitLsofNames(run: ScratchRunner, timeoutMs: number, excluded: ReadonlySet<string>,
+	visit: (path: string, pid: number) => void, otherTargets?: ReadonlySet<string>): boolean {
+	const deadline = performance.now() + timeoutMs;
+	let bytes = -1;
+	try {
+		const stdoutFileRoot = lsofSpoolRoot(excluded, otherTargets);
+		if (stdoutFileRoot === undefined) return false;
+		// lsof -O disables forked kernel probes, so the bounded runner owns only one leaf.
+		const out = run(["lsof", "-nP", "-O", "+w", "-Fn"], { timeoutMs, stdoutFileRoot, readStdoutFile: (fd, size) => {
+			bytes = size;
+			const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+			const buffer = Buffer.allocUnsafe(64 * 1024);
+			let tail = "", pid: number | null = null;
+			for (let position = 0; position < size;) {
+				if (performance.now() >= deadline) throw new Error("lsof snapshot read timed out");
+				const count = Math.min(buffer.length, size - position);
+				if (readSync(fd, buffer, 0, count, position) !== count) throw new Error("short lsof snapshot read");
+				position += count;
+				const block = tail + decoder.decode(buffer.subarray(0, count), { stream: true });
+				let start = 0, end: number;
+				while ((end = block.indexOf("\n", start)) !== -1) {
+					const line = block.slice(start, end);
+					start = end + 1;
+					switch (line[0]) {
+						case "p":
+							pid = Number(line.slice(1));
+							if (!/^p[1-9][0-9]*$/.test(line) || !Number.isSafeInteger(pid)) throw new Error("invalid lsof PID");
+							break;
+						case "f":
+							if (pid === null || line.length === 1) throw new Error("invalid lsof descriptor");
+							break;
+						case "n": {
+							// Native lsof emits bare n for nameless descriptors (e.g. pipes).
+							if (pid === null) throw new Error("lsof name without a process");
+							if (line[1] === "/") visit(line.slice(1), pid);
+							break;
+						}
+						default: throw new Error("unparseable lsof field");
+					}
+				}
+				tail = block.slice(start);
+				if (tail.length >= buffer.length) throw new Error("oversized lsof field");
+			}
+			if (tail !== "" || decoder.decode() !== "") throw new Error("incomplete lsof field");
+		} });
+		return !out.timedOut && !out.truncated && (out.code === 0 || out.code === 1) && out.stderr === "" &&
+			bytes >= 0 && (bytes > 0 || out.code === 1) && performance.now() <= deadline;
+	} catch {
+		return false;
+	}
+}
+
+function scopedLsofPids(dir: string, run: ScratchRunner, timeoutMs = LSOF_TIMEOUT_MS,
+	priorPaths: readonly string[] = [], otherTargets?: ReadonlySet<string>): readonly number[] | null {
+	const names = [dir, ...priorPaths].map(path => ({ path, prefix: `${path}/`, deleted: `${path} (deleted)` }));
+	const pids = new Set<number>();
+	const complete = visitLsofNames(run, timeoutMs, new Set([dir, ...priorPaths]), (path, pid) => {
+		for (const name of names) {
+			if (path === name.path || path === name.deleted || path.startsWith(name.prefix)) {
+				pids.add(pid);
+				break;
+			}
+		}
+	}, otherTargets);
+	return complete ? [...pids] : null;
+}
+
+// Share the fresh-name quota and elapsed budget across expiry, rename, and signal.
+// Each inode walk is time-bounded by the same remaining window, but costs no name slot.
+const SCOPED_LSOF_MAX_PROBES = 32;
+const SCOPED_LSOF_TOTAL_MS = 90_000;
+const SCOPED_LSOF_SCAN_PROBES = 8;
+const SCOPED_LSOF_SCAN_MS = 35_000;
+
+interface LsofProbeBudget {
+	claim(timeoutMs: number): number;
+	remaining(): number;
+	canProbe(): boolean;
+}
+
+function makeLsofProbeBudget(deadlineMs = Infinity): LsofProbeBudget {
+	let end: number | undefined;
+	let used = 0;
+	const remaining = () => {
+		const now = performance.now();
+		end ??= now + Math.min(SCOPED_LSOF_TOTAL_MS, deadlineMs - Date.now());
+		return Math.floor(end - now);
+	};
+	return {
+		remaining,
+		canProbe: () => used < SCOPED_LSOF_MAX_PROBES && remaining() > 0,
+		claim: timeout => {
+			const limit = Math.min(timeout, remaining());
+			if (limit <= 0 || used >= SCOPED_LSOF_MAX_PROBES) return 0;
+			used++;
+			return limit;
+		},
+	};
+}
+
+function bulkScopedLsof(run: ScratchRunner, deadlineMs = Infinity, candidates?: ReadonlySet<string>,
+	budget = makeLsofProbeBudget(deadlineMs), spoolTargets = candidates) {
+	const scanEnd = performance.now() + SCOPED_LSOF_SCAN_MS;
+	let scans = 0;
+	const observed = new Map<string, readonly number[] | null>();
+	// One file-backed listing serves discovery; mutation never reuses its projection.
+	let projected: Map<string, Set<number>> | null | undefined;
+	const canScan = () => scans < SCOPED_LSOF_SCAN_PROBES && performance.now() < scanEnd && budget.canProbe();
+	const probe: ScopedLsof = (dir, timeout = LSOF_TIMEOUT_MS, ...priorPaths) => {
+		const limit = underBlockedMount(dir) ? 0 : budget.claim(timeout);
+		return limit > 0 ? scopedLsofPids(dir, run, limit, priorPaths, spoolTargets) : null;
+	};
+	const scan: ScopedLsof = dir => {
+		if (observed.has(dir)) return observed.get(dir) ?? null;
+		const remaining = Math.floor(scanEnd - performance.now());
+		if (remaining <= 0 || !canScan()) return null;
+		scans++;
+		if (projected === undefined && candidates !== undefined) {
+			const limit = budget.claim(Math.min(LSOF_TIMEOUT_MS, remaining));
+			if (limit <= 0) return null;
+			const matches = new Map<string, Set<number>>();
+			const complete = visitLsofNames(run, limit, candidates, (path, pid) => {
+				if (path.endsWith(" (deleted)")) {
+					const removed = path.slice(0, -" (deleted)".length);
+					if (candidates.has(removed)) {
+						let pids = matches.get(removed);
+						if (pids === undefined) matches.set(removed, pids = new Set());
+						pids.add(pid);
+					}
+				}
+				for (let end = path.length; end > 0; end = path.lastIndexOf("/", end - 1)) {
+					const ancestor = path.slice(0, end);
+					if (!candidates.has(ancestor)) continue;
+					let pids = matches.get(ancestor);
+					if (pids === undefined) matches.set(ancestor, pids = new Set());
+					pids.add(pid);
+				}
+			}, spoolTargets);
+			projected = complete ? matches : null;
+		}
+		const pids = underBlockedMount(dir) ? null : projected === undefined ? probe(dir, Math.min(LSOF_TIMEOUT_MS, remaining))
+			: projected === null || !candidates?.has(dir) ? null : [...(projected.get(dir) ?? [])];
+		observed.set(dir, pids);
+		return pids;
+	};
+	return { canScan, canProbe: budget.canProbe, probe, scan, observed };
+}
+
 export const LSOF_TIMEOUT_MS = 15000;
 
 /**
@@ -850,7 +1071,7 @@ export const LSOF_TIMEOUT_MS = 15000;
  * Under load, retry an expired default window once; a missing or incomplete
  * snapshot still returns null. `onFailure` carries the producer diagnostic.
  */
-export function takeLsofSnapshot(run: ScratchRunner, timeoutMs?: number, onFailure?: (why: string) => void): Set<string> | null {
+function takeLsofPipeSnapshot(run: ScratchRunner, timeoutMs?: number, onFailure?: (why: string) => void): Set<string> | null {
 	const failed = (why: string): null => {
 		onFailure?.(why);
 		return null;
@@ -867,42 +1088,112 @@ export function takeLsofSnapshot(run: ScratchRunner, timeoutMs?: number, onFailu
 		return failed(`threw: ${(error instanceof Error ? error.message : String(error)).slice(0, 160)}`);
 	}
 	if (out.timedOut) return failed(`lsof-timeout deadline_ms=${deadlineMs}`);
+	if (out.truncated) return failed(`lsof-output-truncated rc=${String(out.code)} stderr=${JSON.stringify(out.stderr.slice(0, 160))}`);
 	if ((out.code !== 0 && out.code !== 1) || out.stderr !== "")
 		return failed(`rc=${String(out.code)} stderr=${JSON.stringify(out.stderr.slice(0, 160))}`);
 	const text = out.stdout;
 	if (text.includes("command not found") || /lsof:.*(not found|No such file)/i.test(text) || /^lsof:/m.test(text))
 		return failed(`rc=${String(out.code)} stdout=${JSON.stringify(text.slice(0, 160))}`);
 	const paths = new Set<string>();
-	for (const line of out.stdout.split("\n")) {
-		if (line.startsWith("n/")) paths.add(line.slice(1));
+	let hasProcessOrPath = false;
+	for (const line of text.split("\n")) {
+		if (line === "") continue;
+		if (line.startsWith("n/")) {
+			paths.add(line.slice(1));
+			hasProcessOrPath = true;
+		} else if (/^p[1-9][0-9]*$/.test(line)) {
+			hasProcessOrPath = true;
+		} else if (line[0] !== "n" && (line[0] !== "f" || line.length < 2)) {
+			return failed(`rc=${String(out.code)} unparseable stdout=${JSON.stringify(text.slice(0, 160))}`);
+		}
 	}
+	if (text !== "" && !hasProcessOrPath)
+		return failed(`rc=${String(out.code)} unparseable stdout=${JSON.stringify(text.slice(0, 160))}`);
 	return paths;
+}
+
+/** Full-name consumers can recover from pipe overflow without weakening completeness. */
+export function takeLsofSnapshot(run: ScratchRunner, timeoutMs?: number, onFailure?: (why: string) => void): Set<string> | null {
+	let failure: string | undefined;
+	const snapshot = takeLsofPipeSnapshot(run, timeoutMs, why => { failure = why; });
+	if (snapshot !== null) return snapshot;
+	if (failure?.startsWith("lsof-output-truncated") && (timeoutMs ?? LSOF_TIMEOUT_MS) > 0) {
+		const paths = new Set<string>();
+		if (visitLsofNames(run, timeoutMs ?? LSOF_TIMEOUT_MS, new Set(), path => { paths.add(path); }))
+			return paths;
+	}
+	if (failure !== undefined) onFailure?.(failure);
+	return null;
 }
 
 /** Same safety meaning as lsofClear against a snapshot: any open file at or under the dir means held. */
 export function snapshotClear(snapshot: Set<string> | null, dir: string): boolean | null {
 	if (snapshot === null) return null;
 	const prefix = dir.endsWith("/") ? dir : `${dir}/`;
+	const removed = `${dir} (deleted)`;
 	for (const path of snapshot) {
-		if (path === dir || path.startsWith(prefix)) return false;
+		if (path === dir || path === removed || path.startsWith(prefix)) return false;
 	}
 	return true;
 }
 
 /** Snapshot when the invocation provides one, otherwise the legacy per-dir walk. */
-function lsofClearDir(deps: InspectDeps, dir: string): boolean | null {
-	if (deps.lsofSnapshot !== undefined) return snapshotClear(deps.lsofSnapshot, dir);
+function lsofClearDir(deps: InspectDeps, dir: string, ...priorPaths: string[]): boolean | null {
+	if (deps.lsofSnapshot === null && deps.scopedLsof !== undefined) {
+		const pids = deps.scopedLsof(dir, undefined, ...priorPaths);
+		return pids === null ? null : pids.length === 0;
+	}
+	const snapshot = deps.lsofSnapshot;
+	if (snapshot !== undefined) {
+		const clear = snapshotClear(snapshot, dir);
+		return clear === true ? priorPaths.every(path => snapshotClear(snapshot, path) === true) : clear;
+	}
 	return lsofClear(dir, deps.run, deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS);
 }
 
-export function defaultRunner(args: readonly string[], opts?: { timeoutMs?: number; env?: Record<string, string> }): ScratchRunResult {
+/** Every mutation needs fresh names; a census taken before a rename can miss an unlinked FD. */
+function scratchRetirementNamesClear(deps: ApplyDeps, dir: string, priorPaths: readonly string[]): boolean | null {
+	const timeoutMs = Math.min(deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS, (deps.deadlineMs ?? Infinity) - Date.now());
+	if (timeoutMs <= 0 || underBlockedMount(dir)) return null;
+	if (deps.lsofSnapshot !== null) {
+		const budget = deps.lsofProbeBudget?.claim(timeoutMs) ?? timeoutMs;
+		if (budget <= 0) return null;
+		const snapshot = takeLsofPipeSnapshot(deps.run, budget);
+		if (snapshot !== null)
+			return snapshotClear(snapshot, dir) === true && priorPaths.every(path => snapshotClear(snapshot, path) === true);
+	}
+	const remaining = Math.min(timeoutMs, (deps.deadlineMs ?? Infinity) - Date.now());
+	if (remaining <= 0) return null;
+	if (deps.scopedLsof === undefined && deps.lsofSnapshot === null) return null;
+	const pids = deps.scopedLsof === undefined
+		? scopedLsofPids(dir, deps.run, remaining, priorPaths) : deps.scopedLsof(dir, remaining, ...priorPaths);
+	return pids === null ? null : pids.length === 0;
+}
+
+/** Neither the name observation nor the inode walk can replace the other. */
+function scratchRetirementClear(deps: ApplyDeps, dir: string, ...priorPaths: string[]): boolean | null {
+	const namesClear = scratchRetirementNamesClear(deps, dir, priorPaths);
+	if (namesClear === false) return false;
+	const timeoutMs = Math.min(deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS, (deps.deadlineMs ?? Infinity) - Date.now(),
+		deps.lsofProbeBudget?.remaining() ?? Infinity);
+	const inodesClear = timeoutMs > 0 ? lsofInodesClear(dir, deps.run, timeoutMs) : null;
+	if (inodesClear === false) return false;
+	return namesClear === true ? inodesClear : null;
+}
+
+export function defaultRunner(args: readonly string[], opts?: Parameters<ScratchRunner>[1]): ScratchRunResult {
 	try {
 		const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
-		const child = runSync(args, { deadline_s: (opts?.timeoutMs ?? 30_000) / 1000, max_output_bytes: 8 * 1024 * 1024,
-			env: args[0] === "ps" ? { ...env, LC_ALL: "C" } : { ...env, ...(opts?.env ?? {}) } });
+		const options = { deadline_s: (opts?.timeoutMs ?? 30_000) / 1000, max_output_bytes: 8 * 1024 * 1024,
+			env: args[0] === "ps" ? { ...env, LC_ALL: "C" } : { ...env, ...(opts?.env ?? {}) } };
+		const child = opts?.readStdoutFile === undefined ? runSync(args, options)
+			: runSyncToFile(args, { ...options, max_stdout_bytes: LSOF_FILE_CAP_BYTES, stdout_file_root: opts.stdoutFileRoot }, opts.readStdoutFile);
+		// Decide empty streams from their raw lengths, and preserve even a BOM-only stream.
+		const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 		return { code: child.timed_out || child.truncated ? null : child.rc,
-			stdout: new TextDecoder().decode(child.stdout), stderr: new TextDecoder().decode(child.stderr),
-			...(child.timed_out ? { timedOut: true } : {}) };
+			stdout: child.stdout.byteLength === 0 ? "" : decoder.decode(child.stdout),
+			stderr: child.stderr.byteLength === 0 ? "" : decoder.decode(child.stderr),
+			...(child.timed_out ? { timedOut: true } : {}), ...(child.truncated ? { truncated: true } : {}) };
 	} catch (error) {
 		return { code: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
 	}
@@ -951,6 +1242,10 @@ export function isApplyFailure(verdict: ScratchVerdict): boolean {
 
 export interface DiskCapacity { bavail: number; blocks: number }
 export interface InspectDeps { liveness: LivenessDeps; run: ScratchRunner; now?: number; lsofTimeoutMs?: number; statfs?: (path: string) => DiskCapacity | null; onInspect?: (path: string) => void; onProgress?: (verdict: ScratchVerdict, progress?: { done: number; total: number }) => void; lsofSnapshot?: Set<string> | null; runtimeRepo?: string | null;
+	/** Fresh bounded name probe; discovery may instead receive the read-only projection. */
+	scopedLsof?: ScopedLsof;
+	/** Shared cap for fresh open-file evidence on both ordinary and degraded mutation paths. */
+	lsofProbeBudget?: LsofProbeBudget;
 	/** Who is calling (host agent and held omp sessions); defaults to the real ps/lsof lookup for release, and is absent for create. */
 	callerSeat?: () => SeatIdentity;
 	/** Removes one path under a released dir for `release --now`; defaults to a forced recursive rm. A test plants a
@@ -1202,7 +1497,8 @@ function beadClosed(bead: string, repo: string | null, run: ScratchRunner): bool
 	}
 }
 
-function inspectByPid(dir: string, root: string, deps: InspectDeps, nameRequired = true, ownerRoot = root): ScratchVerdict {
+function inspectByPid(dir: string, root: string, deps: InspectDeps, nameRequired: boolean, ownerRoot: string,
+	checkOpenFiles: (deps: InspectDeps, dir: string) => boolean | null): ScratchVerdict {
 	const sized = (action: ScratchAction, reason: string, owner: ScratchOwner | null = null): ScratchVerdict =>
 		({ dir, action, reason, owner, sizeBytes: dirSize(dir) });
 	if (isSymlink(dir)) return { dir, action: "SKIP", reason: "session-is-symlink", owner: null, sizeBytes: 0 };
@@ -1221,7 +1517,7 @@ function inspectByPid(dir: string, root: string, deps: InspectDeps, nameRequired
 		const raw = readText(join(dir, ".owner"));
 		const text = raw === null ? null : (parseTextOwner(raw) ?? parseFreeOwner(raw, dir.slice(root.length + 1)));
 		if (text !== null) {
-			const clear = lsofClearDir(deps, dir);
+			const clear = checkOpenFiles(deps, dir);
 			if (clear === null) return sized("SKIP", "text-owner-lsof-unavailable");
 			if (!clear) return sized("LIVE", "text-owner-open-fds-present");
 			if (text.bead === null) return sized("REAP", "text-owner-no-bead-no-fds");
@@ -1254,14 +1550,14 @@ function inspectByPid(dir: string, root: string, deps: InspectDeps, nameRequired
 			// Dead pid with an identity-free (one-line or legacy JSON) owner file:
 			// no pid reuse is possible, so lsof-clear means REAP. (Was: SKIP
 			// owner-identity-incomplete, which stranded dead-owner dirs as unowned.)
-			const clear = lsofClearDir(deps, dir);
+			const clear = checkOpenFiles(deps, dir);
 			if (clear === null) return sized("SKIP", "lsof-evidence-unavailable", owner);
 			if (!clear) return sized("LIVE", "owner-dead-but-open-fds-present", owner);
 			return sized("REAP", "owner-dead-no-open-fds", owner);
 		}
 		const reuse = reuseAfterCreated(owner, deps.liveness);
 		if (reuse === true) {
-			const clear = lsofClearDir(deps, dir);
+			const clear = checkOpenFiles(deps, dir);
 			if (clear === null) return sized("SKIP", "lsof-evidence-unavailable", owner);
 			if (!clear) return sized("LIVE", "owner-dead-pid-reused-but-open-fds-present", owner);
 			return sized("REAP", "owner-dead-pid-reused-no-open-fds", owner);
@@ -1271,7 +1567,7 @@ function inspectByPid(dir: string, root: string, deps: InspectDeps, nameRequired
 	const state = ownerIncarnationState(owner.pid, owner.processStart, deps.liveness);
 	if (state === "live") return sized("LIVE", "owner-alive", owner);
 	if (state === "unknown") return sized("SKIP", "owner-liveness-unproven", owner);
-	const clear = lsofClearDir(deps, dir);
+	const clear = checkOpenFiles(deps, dir);
 	if (clear === null) return sized("SKIP", "lsof-evidence-unavailable", owner);
 	if (!clear) return sized("LIVE", `owner-${state}-but-open-fds-present`, owner);
 	return sized("REAP", `owner-${state}-no-open-fds`, owner);
@@ -1283,7 +1579,12 @@ function inspectByPid(dir: string, root: string, deps: InspectDeps, nameRequired
  * record exited. A pid-only owner keeps the pid rule. A seat that cannot be probed is never reaped.
  */
 export function inspectSession(dir: string, root: string, deps: InspectDeps, nameRequired = true, ownerRoot = root): ScratchVerdict {
-	const verdict = inspectByPid(dir, root, deps, nameRequired, ownerRoot);
+	return inspectSessionWithFileCheck(dir, root, deps, nameRequired, ownerRoot, lsofClearDir);
+}
+
+function inspectSessionWithFileCheck(dir: string, root: string, deps: InspectDeps, nameRequired: boolean, ownerRoot: string,
+	checkOpenFiles: (deps: InspectDeps, dir: string) => boolean | null): ScratchVerdict {
+	const verdict = inspectByPid(dir, root, deps, nameRequired, ownerRoot, checkOpenFiles);
 	const owner = verdict.owner;
 	// A hold (bead plus an expiry within 14 days of creation) outlives its owner until it expires; an expired hold is
 	// flagged, never reaped: the owner process died, so only a renewal on the bead can extend it (ompkit-774u.15).
@@ -1402,7 +1703,11 @@ export type QuarantineMove = { moved: string; fallback: boolean } | { failed: tr
  * same rechecks the caller runs afterwards. Any other failure keeps the old SKIP reasons.
  */
 export function moveToQuarantine(dir: string, entry: string, home: string, root: string, deps: ApplyDeps): QuarantineMove {
-	const rename = deps.renameDir ?? renameSync;
+	return moveToQuarantineWithRename(dir, entry, home, root, deps.renameDir ?? renameSync);
+}
+
+function moveToQuarantineWithRename(dir: string, entry: string, home: string, root: string,
+	rename: NonNullable<ApplyDeps["renameDir"]>): QuarantineMove {
 	const primary = quarantineDir(home);
 	try {
 		mkdirSync(primary, { recursive: true, mode: 0o700 });
@@ -2091,12 +2396,21 @@ function inspectScratchOrphanMetadata(proc: OrphanProcess, home: string, deps: I
 	if (owner.bin === "hold") return refuse("held-by-bead", "preserved");
 	const users = usersRecord.identity === "absent" ? [] : parseScratchUsers(usersRecord.text);
 	if (users !== null && users.length > 64) return refuse("too-many-registered-users", "preserved");
+	const seatVeto = (): ScratchOrphanDecision | null => {
+		try {
+			return owner.agent !== null && owner.session !== null
+				&& (deps.liveness.seatLive?.(owner.agent, owner.session) ?? null) !== false
+				? refuse("owner-seat-live-or-unknown", "preserved") : null;
+		} catch {
+			return refuse("ownership-probe-unavailable");
+		}
+	};
 	const ownershipVeto = (): ScratchOrphanDecision | null => {
 		try {
 			const state = ownerIncarnationState(owner.pid, owner.processStart, proofLiveness);
 			if (!isDead(state)) return refuse(state === "live" ? "owner-live" : "owner-unknown", "preserved");
-			if (owner.agent !== null && owner.session !== null
-				&& (deps.liveness.seatLive?.(owner.agent, owner.session) ?? null) !== false) return refuse("owner-seat-live-or-unknown", "preserved");
+			const seat = seatVeto();
+			if (seat !== null) return seat;
 			if (performance.now() >= deadline) return refuse("process-proof-deadline");
 			if (blockingUsers(users, proofLiveness) !== null) return refuse("registered-user-live-or-unknown", "preserved");
 			return null;
@@ -2121,13 +2435,13 @@ function inspectScratchOrphanMetadata(proc: OrphanProcess, home: string, deps: I
 	const currentImage = statSync(meta.executable);
 	if (currentImage.dev !== exeStat.dev || currentImage.ino !== exeStat.ino || currentImage.ctimeMs !== exeStat.ctimeMs)
 		return refuse("executable-image-changed");
-	const remaining = Math.floor(deadline - performance.now());
-	if (remaining <= 0) return refuse("process-proof-deadline");
-	const exclusive = orphanDirectoryExclusive(session.dir, proc.pid, deps.run,
-		Math.min(remaining, Math.ceil(ORPHAN_DIRECTORY_TIMEOUT_MS * factor)));
-	if (exclusive !== true) return refuse(exclusive === false ? "other-process-using-scratch" : "directory-users-unproven", "preserved");
 	const finalVeto = ownershipVeto();
 	if (finalVeto !== null) return finalVeto;
+	const remaining = Math.floor(deadline - performance.now());
+	if (remaining <= 0) return refuse("process-proof-deadline");
+	const exclusive = orphanDirectoryExclusive(session.dir, proc.pid, deps,
+		Math.min(remaining, Math.ceil(ORPHAN_DIRECTORY_TIMEOUT_MS * factor)));
+	if (exclusive !== true) return refuse(exclusive === false ? "other-process-using-scratch" : "directory-users-unproven", "preserved");
 	if (rootIdentity !== privateObjectIdentity(session.root, uid, true) || dirIdentity !== privateObjectIdentity(session.dir, uid, true)
 		|| ownerRecord.identity !== orphanRecord(join(session.dir, ".owner"), uid)?.identity
 		|| usersRecord.identity !== orphanRecord(join(session.dir, SCRATCH_USERS_FILE), uid, true)?.identity)
@@ -2136,40 +2450,80 @@ function inspectScratchOrphanMetadata(proc: OrphanProcess, home: string, deps: I
 	let probe: Probe;
 	try { probe = probeIncarnationSync({ pid: proc.pid, start }); } catch { return refuse("incarnation-unproven"); }
 	if (probe.state !== "live") return refuse(`incarnation-${probe.state}`);
+	// Signal-time inspection reaches this after both slow lsof observations,
+	// so a seat that reappeared while either was running still vetoes the kill.
+	const freshSeat = seatVeto();
+	if (freshSeat !== null) return freshSeat;
+	if (performance.now() >= deadline) return refuse("process-proof-deadline");
 	const proof: ScratchOrphanProof = { ...proc, ppid: 1, command: meta.command, start, uid, executable: meta.executable,
 		script: meta.script, invocation: meta.invocation, ...session, linkage, identity };
 	return { pid: proc.pid, command: meta.command, start, path, linkage, status: "eligible", reason: "abandoned-scratch-interpreter", proof };
 }
 
 /** No unregistered live/unknown process may be sharing the abandoned session either. */
-function orphanDirectoryExclusive(dir: string, pid: number, run: ScratchRunner, timeoutMs: number): boolean | null {
-	let out: ScratchRunResult;
-	try { out = run(["lsof", "-nP", "+D", dir, "-F0p"], { timeoutMs }); } catch { return null; }
-	// Like lsofClear/takeLsofSnapshot, status 1 can still carry complete matched records on macOS.
-	// Empty, warning-bearing, truncated or malformed observations never grant exclusivity.
-	if (out.timedOut || (out.code !== 0 && out.code !== 1) || out.stderr !== "" || out.stdout.length >= ORPHAN_METADATA_BYTES) return null;
-	let targetSeen = false;
-	for (const field of out.stdout.split("\0")) {
-		const token = field.startsWith("\n") ? field.slice(1) : field;
-		if (token === "" || token === "\n") continue;
-		if (!token.startsWith("p")) {
-			if (!token.startsWith("f")) return null;
-			continue;
-		}
-		const current = Number(token.slice(1));
-		if (!Number.isSafeInteger(current) || current <= 1) return null;
-		if (current !== pid) return false;
-		targetSeen = true;
-	}
-	return targetSeen ? true : null;
+function orphanDirectoryExclusive(dir: string, pid: number, deps: InspectDeps, timeoutMs: number): boolean | null {
+	const deadline = performance.now() + timeoutMs;
+	const pids = deps.scopedLsof === undefined
+		? scopedLsofPids(dir, deps.run, timeoutMs) : deps.scopedLsof(dir, timeoutMs);
+	if (pids === null || pids.includes(1)) return null;
+	if (pids.some(current => current !== pid)) return false;
+	if (pids.length === 0) return null;
+	const remaining = Math.min(Math.floor(deadline - performance.now()), deps.lsofProbeBudget?.remaining() ?? Infinity);
+	if (remaining <= 0) return null;
+	const byInode = lsofInodePids(dir, deps.run, remaining);
+	if (byInode === null || byInode.includes(1)) return null;
+	return !byInode.some(current => current !== pid);
 }
 
-function scratchOrphanDecisions(home: string, deps: InspectDeps): ScratchOrphanDecision[] {
+/** Pin starts before inspecting directories so scoped discovery cannot admit a new incarnation. */
+function scopedOrphanStarts(run: ScratchRunner): Map<number, string> {
+	const starts = new Map<number, string>();
+	let out: ScratchRunResult;
+	try { out = run(["ps", "-axo", "pid=,ppid=,lstart="], { timeoutMs: ORPHAN_METADATA_TIMEOUT_MS }); } catch { return starts; }
+	if (out.code !== 0 || out.timedOut || out.truncated || out.stderr !== "") return starts;
+	for (const line of out.stdout.split("\n")) {
+		const match = /^\s*([1-9][0-9]*)\s+1\s+(.+)$/.exec(line);
+		if (match === null) continue;
+		const pid = Number(match[1]);
+		const start = normalizeStart(match[2]!);
+		if (pid > 1 && Number.isSafeInteger(pid) && parsePsStart(start) !== null) starts.set(pid, start);
+	}
+	return starts;
+}
+
+function scratchOrphanDecisions(home: string, deps: InspectDeps,
+	scoped?: { observed: ReadonlyMap<string, readonly number[] | null>; starts: ReadonlyMap<number, string>; canProbe: () => boolean }): ScratchOrphanDecision[] {
 	// An eligible interpreter must have a cwd/FD path in recognized scratch. Use the invocation's
 	// existing complete snapshot only to rule out discovery; it never authorizes a signal.
 	const snapshot = deps.lsofSnapshot;
 	const uid = process.getuid?.();
-	if (snapshot === undefined || snapshot === null || uid === undefined) return [];
+	if (uid === undefined || snapshot === undefined) return [];
+	const interpreter = (proc: OrphanProcess) =>
+		proc.ppid === 1 && interpreterName(basename(proc.command.trim().split(/\s+/, 1)[0] ?? ""));
+	if (snapshot === null) {
+		if (scoped === undefined) return [];
+		const byPid = new Map<number, Set<string>>();
+		for (const [dir, pids] of scoped.observed) {
+			for (const pid of pids ?? []) {
+				if (!scoped.starts.has(pid)) continue;
+				let dirs = byPid.get(pid);
+				if (dirs === undefined) byPid.set(pid, dirs = new Set());
+				dirs.add(dir);
+			}
+		}
+		if (byPid.size === 0) return [];
+		const decisions: ScratchOrphanDecision[] = [];
+		let checked = 0;
+		for (const proc of listProcesses(deps.run)) {
+			const dirs = byPid.get(proc.pid);
+			if (dirs === undefined || !interpreter(proc)) continue;
+			if (!scoped.canProbe() || checked++ >= SCOPED_LSOF_MAX_PROBES) break;
+			const decision = inspectScratchOrphan(proc, home, deps);
+			if (decision.path !== null && dirs.has(decision.path) && decision.start === scoped.starts.get(proc.pid))
+				decisions.push(decision);
+		}
+		return decisions;
+	}
 	const roots = resolveScratchRootEntries(home).map(entry => resolve(entry.root));
 	const seen = new Set<string>();
 	let linked = false;
@@ -2183,8 +2537,7 @@ function scratchOrphanDecisions(home: string, deps: InspectDeps): ScratchOrphanD
 	}
 	if (!linked) return [];
 	// The table is discovery only. Every candidate gets fresh bounded metadata; age/argv never authorize signals.
-	return listProcesses(deps.run).filter(proc => proc.ppid === 1 && interpreterName(basename(proc.command.trim().split(/\s+/, 1)[0] ?? "")))
-		.map(proc => inspectScratchOrphan(proc, home, deps));
+	return listProcesses(deps.run).filter(interpreter).map(proc => inspectScratchOrphan(proc, home, deps));
 }
 
 function inodeOf(path: string): string | null {
@@ -2193,6 +2546,75 @@ function inodeOf(path: string): string | null {
 		return `${stat.dev}:${stat.ino}`;
 	} catch {
 		return null;
+	}
+}
+
+type ExclusiveRename = (from: Buffer, to: Buffer) => number;
+let exclusiveRename: ExclusiveRename | undefined;
+
+/** Unlike renameSync, these kernel calls never overwrite even an empty destination directory. */
+function exclusiveRenameErrno(from: string, to: string): number | null {
+	if (exclusiveRename === undefined) {
+		const ptr = FFIType.ptr, int = FFIType.i32;
+		if (process.platform === "darwin") {
+			const { symbols } = dlopen("libSystem.B.dylib", {
+				renamex_np: { args: [ptr, ptr, int], returns: int }, __error: { args: [], returns: ptr },
+			});
+			exclusiveRename = (source, dest) => symbols.renamex_np(source, dest, 0x4) === 0 ? 0 // RENAME_EXCL
+				: ffiRead.i32(symbols.__error()!, 0);
+		} else if (process.platform === "linux") {
+			const { symbols } = dlopen("libc.so.6", {
+				renameat2: { args: [int, ptr, int, ptr, int], returns: int }, __errno_location: { args: [], returns: ptr },
+			});
+			exclusiveRename = (source, dest) => symbols.renameat2(-100, source, -100, dest, 1) === 0 ? 0 // AT_FDCWD, RENAME_NOREPLACE
+				: ffiRead.i32(symbols.__errno_location()!, 0);
+		} else return null;
+	}
+	return exclusiveRename(Buffer.from(`${from}\0`), Buffer.from(`${to}\0`));
+}
+
+function renameRetirementExclusive(from: string, to: string): boolean {
+	return exclusiveRenameErrno(from, to) === 0;
+}
+
+function renameQuarantineExclusive(from: string, to: string): void {
+	const errno = exclusiveRenameErrno(from, to);
+	if (errno === 0) return;
+	const code = errno === null ? "ENOTSUP" : getSystemErrorName(-errno);
+	throw Object.assign(new Error(`exclusive rename '${from}' -> '${to}' was refused`), { code });
+}
+
+/** Restore only the pinned stage, without overwriting a recreated destination. */
+function rollbackQuarantine(staged: string, dir: string, identity: string): string | null {
+	try {
+		if (isSymlink(staged) || inodeOf(staged) !== identity)
+			return "quarantine pathname no longer refers to the pinned directory";
+		if (renameRetirementExclusive(staged, dir)) return null;
+		if (lstatSync(dir, { throwIfNoEntry: false }) !== undefined)
+			return "EEXIST: original pathname was recreated; retained the quarantined directory";
+		return "exclusive quarantine rollback was refused";
+	} catch (error) {
+		return osErrorText(error);
+	}
+}
+
+const RETIREMENT_STAGE_PREFIX = ".omp-kit-retiring-";
+
+/** Move off the public name on the same filesystem before the last two FD observations. */
+function stageScratchRetirement(path: string, home: string, at: string): string {
+	const staged = join(dirname(path), `${RETIREMENT_STAGE_PREFIX}${randomBytes(16).toString("hex")}`);
+	// The staging name is deliberately not a reaper candidate. If the process
+	// is killed, this custody receipt locates both names without guessing aliases.
+	appendLog(home, { event: "retirement-stage", dir: staged, original_dir: path, at });
+	if (!renameRetirementExclusive(path, staged)) throw new Error("exclusive staging rename failed");
+	return staged;
+}
+
+function restoreScratchRetirement(staged: string, original: string, identity: string): boolean {
+	try {
+		return !isSymlink(staged) && inodeOf(staged) === identity && renameRetirementExclusive(staged, original);
+	} catch {
+		return false;
 	}
 }
 
@@ -2375,9 +2797,13 @@ function removeExpiredEntry(path: string, entry: string, owner: ScratchOwner | n
 	const measure: { entries: number; newestMtimeMs: number | null; sizeBytes: number } = { entries: 0, newestMtimeMs: original.mtimeMs, sizeBytes: 0 };
 	const bytesBefore = measure.sizeBytes = dirSize(path, measure);
 	// Allow 1 ms per inspected entry beyond the base budget, capped at two minutes per proof.
-	const lsofTimeoutMs = Math.min(120_000, (deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS) + measure.entries);
-	// A name-only plan snapshot cannot prove an inode is unused through an outside hard link.
-	const clear = lsofClear(path, deps.run, lsofTimeoutMs);
+	const walkLimit = Math.min(120_000, (deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS) + measure.entries);
+	const inodeClear = (target: string) => {
+		const remaining = Math.min(walkLimit, deps.lsofProbeBudget?.remaining() ?? Infinity, (deps.deadlineMs ?? Infinity) - Date.now());
+		return remaining > 0 ? lsofInodesClear(target, deps.run, remaining) : null;
+	};
+	// Observe inode users before the final owner/seat eligibility recheck.
+	const clear = inodeClear(path);
 	if (clear !== true)
 		return { dir: path, action: "SKIP", reason: clear === null ? "lsof-evidence-unavailable" : "owner-released-but-open-fds-present",
 			owner: verdictOwner, sizeBytes: bytesBefore, cause: clear === null ? "lsof-unavailable" : "open-fd" };
@@ -2400,25 +2826,55 @@ function removeExpiredEntry(path: string, entry: string, owner: ScratchOwner | n
 		appendLog(home, { event: "skip", dir: path, at, action: "LIVE", reason: "user-live", detail: describeUserBlock(user) });
 		return { dir: path, action: "LIVE", reason: "user-live", owner: verdictOwner, sizeBytes: bytesBefore };
 	}
+	const identity = `${original.dev}:${original.ino}`;
+	const finalHeld: ScratchVerdict = { dir: path, action: "SKIP", reason: "final-delete-recheck-failed",
+		owner: verdictOwner, sizeBytes: bytesBefore };
+	let staged: string;
 	try {
-		const current = lstatSync(path);
-		if (current.dev !== original.dev || current.ino !== original.ino || current.isSymbolicLink() ||
-			readText(join(path, ".owner")) !== ownerBefore || readText(join(path, ".omp-kit-release")) !== releaseBefore)
-			return { dir: path, action: "SKIP", reason: "final-delete-recheck-failed", owner: verdictOwner, sizeBytes: bytesBefore };
+		if (isSymlink(path) || inodeOf(path) !== identity ||
+			readText(join(path, ".owner")) !== ownerBefore || readText(join(path, RELEASE_FILE)) !== releaseBefore) return finalHeld;
+		staged = stageScratchRetirement(path, home, at);
 	} catch {
-		return { dir: path, action: "SKIP", reason: "final-delete-recheck-failed", owner: verdictOwner, sizeBytes: bytesBefore };
+		return { ...finalHeld, reason: "delete-quarantine-failed" };
+	}
+	const restore = (result: ScratchVerdict): ScratchVerdict => restoreScratchRetirement(staged, path, identity) ? result
+		: { ...finalHeld, dir: staged, reason: "quarantine-rollback-failed",
+			detail: `Retirement held at ${staged}; could not restore original ${path}.` };
+	const priorPaths = [path];
+	const unmarked = path.replace(/\.delete-[0-9]+$/, "");
+	if (unmarked !== path) priorPaths.push(unmarked);
+	const finalNames = scratchRetirementNamesClear(deps, staged, priorPaths);
+	const finalClear = finalNames === true ? inodeClear(staged) : finalNames;
+	if (finalClear !== true)
+		return restore({ ...finalHeld, reason: finalClear === null ? "lsof-evidence-unavailable" : "owner-released-but-open-fds-present",
+			cause: finalClear === null ? "lsof-unavailable" : "open-fd" });
+	try {
+		const current = lstatSync(staged);
+		if (current.dev !== original.dev || current.ino !== original.ino || current.isSymbolicLink() ||
+			readText(join(staged, ".owner")) !== ownerBefore || readText(join(staged, RELEASE_FILE)) !== releaseBefore ||
+			lstatSync(path, { throwIfNoEntry: false }) !== undefined) return restore(finalHeld);
+	} catch {
+		return restore(finalHeld);
 	}
 	let errorCode: string | null = null;
 	try {
-		if (deps.remove) deps.remove(path);
-		else removeTreeRetrying(path);
+		if (deps.remove) deps.remove(staged);
+		else removeTreeRetrying(staged);
 	} catch (error) {
 		errorCode = (error as NodeJS.ErrnoException).code ?? null;
 	}
-	if (errorCode === "ENOENT" && !existsSync(path)) errorCode = null;
-	if (errorCode !== null || existsSync(path)) {
-		const clear = existsSync(path) ? lsofClear(path, deps.run, lsofTimeoutMs) : null;
-		const immutable = errorCode === "EPERM" && immutableFlagPresent(path, deps);
+	if (errorCode === "ENOENT" && !existsSync(staged)) errorCode = null;
+	if (errorCode !== null || existsSync(staged)) {
+		const present = existsSync(staged);
+		const clear = present ? inodeClear(staged) : finalClear;
+		if (present && !restoreScratchRetirement(staged, path, identity)) {
+			const cause = clear === false ? "open-fd" : clear === null ? "lsof-unavailable"
+				: errorCode === "EACCES" ? "permission" : "unknown";
+			const detail = `Removal failed at ${staged}; could not restore original ${path}.`;
+			appendLog(home, { event: "delete-failed", dir: staged, original_dir: path, at, cause, error_code: errorCode });
+			return { ...finalHeld, reason: "delete-failed", cause, detail };
+		}
+		const immutable = present && errorCode === "EPERM" && immutableFlagPresent(path, deps);
 		// SCRATCHREAP2 (ompkit-3gxfa): a user-immutable flag is a refusal, not a failure. The path
 		// is protected (uchg/schg: set deliberately, e.g. archived patches), so the run stays COMPLETE
 		// with refused_count; every other delete failure still fails the run. The entry is left in
@@ -2806,8 +3262,8 @@ function releaseBinRefusal(dir: string, owner: ScratchOwner, opts: ScratchReleas
  * for evidence and promote, whose reference the caller verified first). Every recheck mirrors the final delete gate
  * in applyReap: pinned identity (device + inode), unchanged owner text, owner still inside the scratch root, no open
  * files. Any doubt keeps the dir with its release marker and is NOT success: the owner keeps the responsibility to
- * retire it (a later --now once clear), the reaper is only a backstop. Never moves a dir, never touches a hold,
- * never deletes on a refusal.
+ * retire it (a later --now once clear), the reaper is only a backstop. Restores the original name on refusal
+ * if it is still vacant. Never touches a hold, and never deletes on a refusal.
  */
 function deleteReleasedNow(dir: string, root: string, home: string, deps: InspectDeps, owner: ScratchOwner,
 ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin): ScratchReleaseResult {
@@ -2832,49 +3288,71 @@ ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin
 	const current = readText(join(dir, ".owner"));
 	if (current === null || current !== ownerText) return held("now-held-owner-changed");
 	if (!ownerMatchesScratchRoot(owner, root, dir, deps)) return held("now-held-owner-outside-root");
-	// One system-wide open-file snapshot, the evidence apply's final delete gate uses: the legacy per-dir `lsof +D` walk
-	// times out on large or cache-dense dirs and fails closed forever (a 64 GB throwaway held at
-	// now-held-lsof-unavailable, 2026-10-22). A snapshot the caller injected is used as is.
+	// The users lock prevents registrations from racing this check; do the slow
+	// byte measurement before taking the final open-file observations.
+	// The byte count also supplies the MACHINEMEASURES1 recovery receipt.
+	if (blockingScratchUser(dir, deps.liveness) !== null) return held("now-held-user-live");
+	const sizeBytes = dirSize(dir);
+	const stagedRelease = readText(join(dir, RELEASE_FILE));
+	if (stagedRelease === null) return held("now-held-owner-changed");
+	if (deps.lsofSnapshot === null) return held("now-held-lsof-unavailable");
+	if (deps.lsofSnapshot !== undefined && snapshotClear(deps.lsofSnapshot, dir) === false) return held("now-held-open-fds");
+	let staged: string;
+	try {
+		staged = stageScratchRetirement(dir, home, releasedAt);
+	} catch {
+		return held("now-held-quarantine-failed");
+	}
+	const restore = (result: ScratchReleaseResult): ScratchReleaseResult => {
+		if (restoreScratchRetirement(staged, dir, `${dev}:${ino}`)) return result;
+		appendLog(home, { event: "failure", dir: staged, original_dir: dir, reason: "now-held-quarantine-rollback-failed", at: releasedAt });
+		return { ...held("now-held-quarantine-rollback-failed"), dir: staged,
+			detail: `Released tree retained at ${staged}; could not restore original ${dir}. Neither tree was removed by rollback.` };
+	};
+	// Name evidence sees unlinked descriptors; the inode walk below sees alternative hard links.
+	// Never use partial output from either observation to authorize deletion.
 	let lsofFailure = "";
-	const snapshot = deps.lsofSnapshot !== undefined ? deps.lsofSnapshot
-		: takeLsofSnapshot(deps.run, deps.lsofTimeoutMs, reason => { lsofFailure = reason; });
-	const clear = snapshotClear(snapshot, dir);
+	const snapshot = takeLsofPipeSnapshot(deps.run, deps.lsofTimeoutMs, reason => { lsofFailure = reason; });
+	const pids = snapshot === null ? scopedLsofPids(staged, deps.run, deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS, [dir]) : null;
+	const clear = pids !== null ? pids.length === 0 : snapshot === null ? null
+		: snapshotClear(snapshot, staged) === true && snapshotClear(snapshot, dir) === true;
 	if (clear === null) {
 		if (lsofFailure.startsWith("lsof-timeout "))
-			return { ...held("now-held-lsof-timeout"), detail: `${lsofFailure}; released (marker kept), not retired` };
-		return held("now-held-lsof-unavailable");
+			return restore({ ...held("now-held-lsof-timeout"), detail: `${lsofFailure}; released (marker kept), not retired` });
+		const result = held("now-held-lsof-unavailable");
+		return restore(lsofFailure === "" ? result : { ...result, detail: `${result.detail}; system snapshot: ${lsofFailure}; scoped lsof unavailable` });
 	}
-	if (!clear) return held("now-held-open-fds");
+	if (!clear) return restore(held("now-held-open-fds"));
+	const inodeClear = lsofInodesClear(staged, deps.run, deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS);
+	if (inodeClear === null) return restore(held("now-held-lsof-unavailable"));
+	if (!inodeClear) return restore(held("now-held-open-fds"));
 	// Rebind the directory and owner after the potentially slow observation.
 	try {
-		const current = lstatSync(dir);
+		const current = lstatSync(staged);
 		if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== dev || current.ino !== ino)
-			return held("now-held-inode-changed");
-		if (isSymlink(join(dir, ".owner")) || readText(join(dir, ".owner")) !== ownerText)
-			return held("now-held-owner-changed");
+			return restore(held("now-held-inode-changed"));
+		if (isSymlink(join(staged, ".owner")) || readText(join(staged, ".owner")) !== ownerText ||
+			readText(join(staged, RELEASE_FILE)) !== stagedRelease)
+			return restore(held("now-held-owner-changed"));
+		if (lstatSync(dir, { throwIfNoEntry: false }) !== undefined) return restore(held("now-held-owner-changed"));
 	} catch {
-		return held("now-held-directory-unavailable");
+		return restore(held("now-held-directory-unavailable"));
 	}
-	// RELEASELIVE1: a user that registered between the release check and here still keeps the dir.
-	if (blockingScratchUser(dir, deps.liveness) !== null) return held("now-held-user-live");
 	// SCRATCHRETIRE1 AC5: the owner record and the release marker go last. A delete that fails partway (a nested dir the
 	// owner cannot write) used to take both with the first files and leave an unowned remnant nobody could re-release.
 	const remove = deps.removeTree ?? removeTreeRetrying;
-	// MACHINEMEASURES1 (ompkit-774u.9.22): M-REAPED-BYTES sums every receipt's bytes; a release row without
-	// a byte count makes the measure UNKNOWN (1,196 such rows on 2026-10-25), so the size is taken before the delete.
-	const sizeBytes = dirSize(dir);
 	try {
-		for (const name of readdirSync(dir)) {
+		for (const name of readdirSync(staged)) {
 			if (name === ".owner" || name === RELEASE_FILE) continue;
-			remove(join(dir, name));
+			remove(join(staged, name));
 		}
-		remove(join(dir, RELEASE_FILE));
-		remove(join(dir, ".owner"));
-		remove(dir);
+		remove(join(staged, RELEASE_FILE));
+		remove(join(staged, ".owner"));
+		remove(staged);
 	} catch {
-		return held("now-held-delete-failed");
+		return restore(held("now-held-delete-failed"));
 	}
-	if (existsSync(dir)) return held("now-held-delete-failed");
+	if (existsSync(staged)) return restore(held("now-held-delete-failed"));
 	appendLog(home, { event: "release-deleted", dir, at: releasedAt, owner: owner.pid, bin, sizeBytes });
 	return { ok: true, changed: true, dir, reason: "owner-released-deleted", ownerPid: owner.pid };
 }
@@ -2885,6 +3363,10 @@ export function releaseScratch(path: string, home: string, deps: InspectDeps, op
 		dir = resolve(path);
 	} catch {
 		return { ok: false, changed: false, dir: path, reason: "path-invalid", ownerPid: null };
+	}
+	if (basename(dir).startsWith(RETIREMENT_STAGE_PREFIX)) {
+		return { ok: false, changed: false, dir, reason: "retirement-stage-held", ownerPid: null,
+			detail: "Staged retirement is not a new release target; its original path is in the retirement-stage reap log." };
 	}
 	const root = scratchRootForDirectory(dir, home);
 	if (!root) return { ok: false, changed: false, dir, reason: "outside-scratch-root", ownerPid: null };
@@ -3357,23 +3839,25 @@ function applyReleasedLocked(dir: string, root: string, verdict: ScratchVerdict,
 	const identity = inodeOf(dir);
 	if (identity === null) return fail("inode-proof-unavailable");
 	if (blockingScratchUser(dir, deps.liveness) !== null) return fail("user-live");
-	const clearBefore = lsofClearDir(deps, dir);
-	if (clearBefore !== true) return fail(clearBefore === null ? "lsof-evidence-unavailable" : "owner-released-but-open-fds-present");
+	const pinned = readReleaseRecord(dir);
+	if (inodeOf(dir) !== identity || pinned?.markerText !== released.markerText || pinned?.ownerText !== released.ownerText)
+		return fail("owner-release-changed-after-initial-check");
 	const entry = quarantineEntryFor(basename(dir), new Date(deps.now ?? Date.now()));
-	const movedInto = moveToQuarantine(dir, entry, deps.home, root, deps);
+	const movedInto = moveToQuarantineWithRename(dir, entry, deps.home, root, deps.renameDir ?? renameQuarantineExclusive);
 	if ("failed" in movedInto) return fail(movedInto.reason, movedInto.error);
 	const moved = movedInto.moved;
 	const afterMove = readReleaseRecord(moved);
-	const clearAfter = lsofClearDir(deps, moved);
-	if (inodeOf(moved) !== identity || !afterMove || afterMove.markerText !== released.markerText ||
-		afterMove.ownerText !== released.ownerText || (!afterMove.legacy && !ownerMatchesScratchRoot(afterMove.owner, root, moved, deps)) ||
-		clearAfter !== true) {
-		try {
-			renameSync(moved, dir);
-		} catch (error) {
-			return fail("quarantine-rollback-failed", error, moved);
-		}
-		return fail("final-recheck-refused");
+	const pinnedAfter = inodeOf(moved) === identity && afterMove?.markerText === released.markerText &&
+		afterMove.ownerText === released.ownerText && (afterMove.legacy || ownerMatchesScratchRoot(afterMove.owner, root, moved, deps));
+	// The move only stages the intact tree. Reprove both names and inodes at
+	// that name, and undo the move on any veto or incomplete observation.
+	const clearAfter = pinnedAfter ? scratchRetirementClear(deps, moved, dir) : null;
+	const finalRecord = clearAfter === true ? readReleaseRecord(moved) : null;
+	if (clearAfter !== true || inodeOf(moved) !== identity || finalRecord?.markerText !== released.markerText ||
+		finalRecord.ownerText !== released.ownerText ||
+		lstatSync(dir, { throwIfNoEntry: false }) !== undefined) {
+		const error = rollbackQuarantine(moved, dir, identity);
+		return error === null ? fail("final-recheck-refused") : fail("quarantine-rollback-failed", error, moved);
 	}
 	appendLog(deps.home, { event: "quarantine", dir, at, entry, owner: released.owner.pid, reason: "owner-released", sizeBytes: verdict.sizeBytes, ...(movedInto.fallback ? { fallback: "same-root" } : {}) });
 	return { ...verdict, dir: moved, action: "QUARANTINE", reason: "owner-released-quarantined" };
@@ -3415,6 +3899,11 @@ function applyReapLocked(dir: string, root: string, verdict: ScratchVerdict, dep
 	const identity = inodeOf(dir);
 	if (identity === null) return fail("inode-proof-unavailable");
 	if (blockingScratchUser(dir, deps.liveness) !== null) return fail("user-live");
+	const originalOwner = readText(join(dir, ".owner"));
+	const clearBefore = scratchRetirementClear(deps, dir);
+	if (clearBefore !== true) return fail(clearBefore === null ? "lsof-evidence-unavailable" : "owner-released-but-open-fds-present");
+	if (inodeOf(dir) !== identity || readText(join(dir, ".owner")) !== originalOwner)
+		return fail("owner-changed-after-initial-check");
 	const entry = quarantineEntryFor(dir.slice(root.length + 1));
 	const movedInto = moveToQuarantine(dir, entry, deps.home, root, deps);
 	if ("failed" in movedInto) return fail(movedInto.reason, movedInto.error);
@@ -3422,15 +3911,16 @@ function applyReapLocked(dir: string, root: string, verdict: ScratchVerdict, dep
 	const qtHere = dirname(moved);
 	if (isSymlink(moved)) return { ...verdict, dir: moved, action: "SKIP", reason: "path-replaced-with-non-directory" };
 	if (inodeOf(moved) !== identity) return { ...verdict, dir: moved, action: "SKIP", reason: "inode-changed-before-delete" };
-	const recheck = inspectSession(moved, qtHere, deps, false, root);
-	const recheckText = textVerdict ? readText(join(moved, ".owner")) : null;
-	if (recheck.action !== "REAP" || (textVerdict ? recheckText !== expected : (!recheck.owner || ownerSnapshot(recheck.owner) !== expected))) {
-		try {
-			renameSync(moved, dir);
-		} catch (error) {
-			return fail("quarantine-rollback-failed", error, moved);
-		}
-		return fail("final-recheck-refused");
+	// The first proof narrows eligibility only. Measure and resolve bead/seat
+	// state before acquiring the fresh proof immediately before the rename.
+	const recheck = inspectSessionWithFileCheck(moved, qtHere, deps, false, root, () => clearBefore);
+	const clearMoved = recheck.action === "REAP" ? scratchRetirementClear(deps, moved, dir) : null;
+	const recheckText = readText(join(moved, ".owner"));
+	if (clearMoved !== true || inodeOf(moved) !== identity || recheckText !== originalOwner || recheck.action !== "REAP" ||
+		(!textVerdict && (!recheck.owner || ownerSnapshot(recheck.owner) !== expected)) ||
+		lstatSync(dir, { throwIfNoEntry: false }) !== undefined) {
+		const error = rollbackQuarantine(moved, dir, identity);
+		return error === null ? fail("final-recheck-refused") : fail("quarantine-rollback-failed", error, moved);
 	}
 	const deleting = join(qtHere, `${entry}.delete-${process.pid}`);
 	try {
@@ -3438,32 +3928,35 @@ function applyReapLocked(dir: string, root: string, verdict: ScratchVerdict, dep
 	} catch {
 		return { ...verdict, dir: moved, action: "SKIP", reason: "delete-quarantine-failed" };
 	}
+	const refuseFinal = () => {
+		const error = rollbackQuarantine(deleting, dir, identity);
+		return error === null ? fail("final-delete-recheck-failed") : fail("quarantine-rollback-failed", error, deleting);
+	};
 	const finalText = readText(join(deleting, ".owner"));
 	const finalOwner = finalText === null ? null : parseOwnerFile(finalText);
 	if (textVerdict) {
 		const finalParsed = finalText === null ? null : parseTextOwner(finalText);
 		if (isSymlink(deleting) || inodeOf(deleting) !== identity || finalParsed === null ||
-			JSON.stringify(finalParsed) !== JSON.stringify(parseTextOwner(expected ?? "")) ||
-			lsofClearDir(deps, deleting) !== true) {
-			return { ...verdict, dir: deleting, action: "SKIP", reason: "final-delete-recheck-failed" };
+			JSON.stringify(finalParsed) !== JSON.stringify(parseTextOwner(expected ?? ""))) {
+			return refuseFinal();
 		}
 		// Bead-gated prompt delete (Joshua 2026-10-20): a bead that opened or became
 		// unprovable since plan time keeps the dir; closed or missing beads delete now.
 		if (finalParsed.bead !== null) {
 			const closed = beadClosed(finalParsed.bead, finalParsed.repo, deps.run);
 			if (closed !== true) {
-				try {
-					renameSync(deleting, dir);
-				} catch {
-					return { ...verdict, dir: deleting, action: "SKIP", reason: "quarantine-rollback-failed" };
-				}
+				const error = rollbackQuarantine(deleting, dir, identity);
+				if (error !== null) return fail("quarantine-rollback-failed", error, deleting);
 				return { ...verdict, action: "SKIP", reason: closed === false ? "text-owner-bead-open-at-apply" : "text-owner-bead-unproven-at-apply" };
 			}
 		}
 	} else if (isSymlink(deleting) || inodeOf(deleting) !== identity || !finalOwner || ownerSnapshot(finalOwner) !== expected ||
-		!ownerMatchesScratchRoot(finalOwner, root, deleting, deps) || lsofClearDir(deps, deleting) !== true) {
-		return { ...verdict, dir: deleting, action: "SKIP", reason: "final-delete-recheck-failed" };
+		!ownerMatchesScratchRoot(finalOwner, root, deleting, deps)) {
+		return refuseFinal();
 	}
+	if (scratchRetirementClear(deps, deleting, dir, moved) !== true) return refuseFinal();
+	if (inodeOf(deleting) !== identity || readText(join(deleting, ".owner")) !== finalText ||
+		lstatSync(dir, { throwIfNoEntry: false }) !== undefined) return refuseFinal();
 	try {
 		removeTreeRetrying(deleting);
 	} catch {
@@ -3522,24 +4015,22 @@ function applyUnownedLocked(dir: string, root: string, deps: ApplyDeps, planned?
 	const identity = inodeOf(dir);
 	if (identity === null) return stop("inode-proof-unavailable");
 	if (blockingScratchUser(dir, deps.liveness) !== null) return stop("user-live", undefined, undefined, { action: "LIVE" });
-	const clearBefore = lsofClearDir(deps, dir);
+	const clearBefore = scratchRetirementClear(deps, dir);
 	if (clearBefore !== true) return stop(
 		clearBefore === null ? "lsof-evidence-unavailable" : "owner-released-but-open-fds-present",
 		undefined, undefined,
 		{ ...(clearBefore === false ? { cause: "open-fd" as const } : { cause: "lsof-unavailable" as const }) });
+	if (inodeOf(dir) !== identity || readText(join(dir, ".owner")) !== ownerBefore) return stop("final-recheck-refused");
 	const movedInto = moveToQuarantine(dir, entry, deps.home, root, deps);
 	if ("failed" in movedInto) return stop(movedInto.reason, movedInto.error);
 	const moved = movedInto.moved;
+	const clearAfter = scratchRetirementClear(deps, moved, dir);
 	const ownerAfter = readText(join(moved, ".owner"));
 	if (inodeOf(moved) !== identity || ownerAfter !== ownerBefore ||
 		(currentOwner !== null && !ownerMatchesScratchRoot(currentOwner, root, moved, deps)) ||
-		lsofClearDir(deps, moved) !== true) {
-		try {
-			renameSync(moved, dir);
-		} catch (error) {
-			return stop("quarantine-rollback-failed", error, moved);
-		}
-		return stop("final-recheck-refused");
+		clearAfter !== true || lstatSync(dir, { throwIfNoEntry: false }) !== undefined) {
+		const error = rollbackQuarantine(moved, dir, identity);
+		return error === null ? stop("final-recheck-refused") : stop("quarantine-rollback-failed", error, moved);
 	}
 	appendLog(deps.home, { event: "quarantine", dir, at, entry, sizeBytes: dirSize(moved),
 		reason: quarantineTerminalReason(planned?.reason, ownerBefore, currentOwner), ...(movedInto.fallback ? { fallback: "same-root" } : {}) });
@@ -3603,6 +4094,10 @@ export function applyQuarantineExpiry(home: string, deps: ApplyDeps): ScratchVer
 			appendLog(home, { event: "quarantine-read-failed", dir: qt, at, error: error instanceof Error ? error.message : String(error) });
 		}
 	}
+	const expiryBudget = deps.lsofProbeBudget ?? makeLsofProbeBudget(deps.deadlineMs);
+	const expiryTargets = new Set(todo.map(({ qt, entry }) => join(qt, entry)));
+	const expiryScope = bulkScopedLsof(deps.run, deps.deadlineMs, undefined, expiryBudget, expiryTargets);
+	const expiryDeps: ApplyDeps = { ...deps, scopedLsof: deps.scopedLsof ?? expiryScope.probe, lsofProbeBudget: expiryBudget };
 	for (const { qt, entry } of todo) {
 		if (entry.startsWith(".")) continue;
 		const quarantinedAt = quarantineTimeOf(entry);
@@ -3641,7 +4136,8 @@ export function applyQuarantineExpiry(home: string, deps: ApplyDeps): ScratchVer
 				continue;
 			}
 		}
-		record(expireEntryUnlessUsed(path, entry, owner, released, home, deps, at));
+		if (deps.deadlineMs !== undefined && Date.now() >= deps.deadlineMs) break;
+		record(expireEntryUnlessUsed(path, entry, owner, released, home, expiryDeps, at));
 	}
 	return done;
 }
@@ -3654,7 +4150,8 @@ function signalScratchOrphan(proof: ScratchOrphanProof, deps: ApplyDeps, signal:
 	const fresh = inspectScratchOrphan(proof, deps.home, deps);
 	if (fresh.proof === undefined) return { ...fresh, ok: false };
 	if (fresh.proof.identity !== proof.identity) return orphanSignalResult(proof, "refused", "proof-changed");
-	// Final incarnation read immediately before signalling, never a plan-time numeric PID.
+	// Fresh inspection just rechecked the owner seat after lsof. Read the
+	// incarnation once more immediately before signaling, never a plan-time PID.
 	const current = probeIncarnationSync(proof);
 	if (current.state !== "live") return orphanSignalResult(proof, "refused", `incarnation-${current.state}`);
 	try {
@@ -3844,6 +4341,10 @@ export function inspectOne(dir: string, root: string, deps: InspectDeps, nameReq
 	} catch {
 		return null;
 	}
+	// A concurrent or interrupted retirement owns this private name, with an
+	// additional historical path that a new census would not know to check.
+	if (basename(dir).startsWith(RETIREMENT_STAGE_PREFIX))
+		return { dir, action: "SKIP", reason: "retirement-stage-held", owner: null, sizeBytes: 0 };
 	// CHECKOUTOWN1: scratch under an ovnfs checkout's var/agent-tmp belongs to the checkout lifecycle, never to the
 	// reaper. Deleting through a checkout view only writes a whiteout over the source's bytes (or double-counts an
 	// inherited view), so a checkout-rooted dir is never a cleanup candidate here: the checkout's opener owns it,
@@ -4046,16 +4547,32 @@ export function dedupeNestedSizes(sessions: ScratchVerdict[]): ScratchVerdict[] 
 		return own === verdict.sizeBytes ? verdict : { ...verdict, sizeBytes: Math.max(0, own) };
 	});
 }
+
+/** A degraded plan must not promise quarantine without complete scoped evidence. */
+function checkScopedQuarantine(verdict: ScratchVerdict | null, deps: InspectDeps): ScratchVerdict | null {
+	if (verdict?.action !== "QUARANTINE" || deps.lsofSnapshot !== null || deps.scopedLsof === undefined) return verdict;
+	const clear = lsofClearDir(deps, verdict.dir);
+	return clear === true ? verdict : clear === false
+		? { ...verdict, action: "SKIP", reason: "owner-released-but-open-fds-present", cause: "open-fd" }
+		: { ...verdict, action: "SKIP", reason: "lsof-evidence-unavailable" };
+}
+
 export function planScratch(home: string, deps: InspectDeps): ScratchPlan {
 	const entries = resolveScratchRootEntries(home);
 	const roots = entries.map(entry => entry.root);
 	const systemWorkDirs = resolveSystemWorkDirs(deps);
 	const sessions: ScratchVerdict[] = [];
 	let lsofFailure: string | undefined;
-	const snapDeps: InspectDeps = { ...deps,
-		lsofSnapshot: takeLsofSnapshot(deps.run, deps.lsofTimeoutMs, reason => { lsofFailure = reason; }),
+	const snapshot = takeLsofPipeSnapshot(deps.run, deps.lsofTimeoutMs, reason => { lsofFailure = reason; });
+	const scope = snapshot === null ? new Set(systemWorkDirs) : undefined;
+	if (scope !== undefined) for (const root of roots)
+		eachSessionDir(root, dir => { scope.add(dir); });
+	const scoped = scope === undefined ? undefined : bulkScopedLsof(deps.run, Infinity, scope);
+	const starts = scoped === undefined ? undefined : scopedOrphanStarts(deps.run);
+	const snapDeps: InspectDeps = { ...deps, lsofSnapshot: snapshot, ...(scoped === undefined ? {} : { scopedLsof: scoped.scan }),
 		bootMs: deps.bootMs ?? systemBootMs(deps.run), checkoutNameCache: deps.checkoutNameCache ?? new Map() };
-	const record = (verdict: ScratchVerdict | null) => {
+	const record = (candidate: ScratchVerdict | null) => {
+		let verdict = checkScopedQuarantine(candidate, snapDeps);
 		if (verdict === null) return;
 		if (lsofFailure !== undefined && verdict.reason.endsWith("lsof-evidence-unavailable"))
 			verdict = { ...verdict, detail: lsofFailure };
@@ -4065,12 +4582,16 @@ export function planScratch(home: string, deps: InspectDeps): ScratchPlan {
 	const visit = (dir: string, root: string, nameRequired = true) => {
 		// A root-local quarantine holds entries already counted by quarantineBuckets; never visit it as a session dir.
 		if (basename(dir) === QUARANTINE_LOCAL_DIR && dirname(dir) === root) return;
-		record(inspectOne(dir, root, snapDeps, nameRequired));
+		const verdict = inspectOne(dir, root, snapDeps, nameRequired);
+		if (scoped !== undefined && starts?.size && verdict?.action === "LIVE" && verdict.owner &&
+			hasProcessIdentity(verdict.owner) && dirname(dir) === root) scoped.scan(dir);
+		record(verdict);
 	};
 	for (const root of roots) eachSessionDir(root, dir => visit(dir, root), dir => visit(dir, root, false));
 	for (const dir of systemWorkDirs) record(inspectSystemWorkDir(dir, snapDeps));
 	const allRoots = [...new Set([...roots, ...systemWorkDirs.map(dirname)])];
-	const orphanDecisions = scratchOrphanDecisions(home, snapDeps);
+	const orphanDecisions = scoped === undefined || starts === undefined ? scratchOrphanDecisions(home, snapDeps)
+		: scratchOrphanDecisions(home, { ...snapDeps, scopedLsof: scoped.probe }, { ...scoped, starts });
 	const orphans = orphanDecisions.flatMap(row => row.proof === undefined ? [] : [row.proof]);
 	const sized = dedupeNestedSizes(sessions);
 	const totals = summarizeScratch(sized, allRoots);
@@ -4365,7 +4886,8 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	// QEXPIREFIRST1: expired quarantine is deleted before the plan scans every root. The reaper's worker hit its
 	// deadline mid-scan on every run since 2026-11-04, so expiry (last in the sequence) never ran and the
 	// quarantine grew to 21 GB. Entries quarantined by this run are not yet expired, so the order is otherwise free.
-	const expired = applyQuarantineExpiry(home, deps);
+	const lsofProbeBudget = makeLsofProbeBudget(deps.deadlineMs);
+	const expired = applyQuarantineExpiry(home, { ...deps, lsofProbeBudget });
 	const entries = resolveScratchRootEntries(home);
 	const roots = entries.map(entry => entry.root);
 	const systemWorkDirs = resolveSystemWorkDirs(deps);
@@ -4393,30 +4915,36 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	// so a receipt that failed closed on lsof-evidence-unavailable says what lsof said, not only that it failed.
 	let lsofSnapshotFailure: string | null = null;
 	const noteLsofFailure = (why: string): void => { lsofSnapshotFailure ??= why; };
-	let snap = takeLsofSnapshot(deps.run, deps.lsofTimeoutMs, noteLsofFailure);
-	const snapDeps: ApplyDeps = { ...deps, lsofSnapshot: snap,
+	let snap = takeLsofPipeSnapshot(deps.run, deps.lsofTimeoutMs, noteLsofFailure);
+	const spoolTargets = new Set(candidates.map(row => row.dir));
+	let scoped = snap === null ? bulkScopedLsof(deps.run, deps.deadlineMs, new Set(slice.map(row => row.dir)), lsofProbeBudget, spoolTargets) : undefined;
+	const starts = scoped === undefined ? undefined : scopedOrphanStarts(deps.run);
+	const mutationProbe: ScopedLsof = (...args) =>
+		(scoped ??= bulkScopedLsof(deps.run, deps.deadlineMs, undefined, lsofProbeBudget, spoolTargets)).probe(...args);
+	const snapDeps: ApplyDeps = { ...deps, lsofSnapshot: snap, ...(scoped === undefined ? {} : { scopedLsof: scoped.scan }),
 		bootMs: deps.bootMs ?? systemBootMs(deps.run), checkoutNameCache: deps.checkoutNameCache ?? new Map() };
 	const refreshSnap = (): ApplyDeps => {
-		// REAPTIMEOUT1: one snapshot per run, refreshed on a cadence — never one full-system lsof per
-		// dir, which cost ~2 s each and blew the 30 min cap on a 6k+ census. A null snapshot still
-		// retries on the cadence, so a recovered lsof is picked up without per-dir spawns.
-		if (Date.now() - snapAt >= refreshMs) {
-			const next = takeLsofSnapshot(deps.run, deps.lsofTimeoutMs, noteLsofFailure);
-			if (next !== null || snap === undefined) snap = next;
+		// A failed refresh cannot keep authorizing with stale evidence. Once degraded,
+		// use this run's remaining scoped budget rather than another global retry.
+		if (snap !== null && Date.now() - snapAt >= refreshMs) {
+			snap = takeLsofPipeSnapshot(deps.run, deps.lsofTimeoutMs, noteLsofFailure);
+			if (snap === null) scoped ??= bulkScopedLsof(deps.run, deps.deadlineMs, undefined, lsofProbeBudget, spoolTargets);
 			snapAt = Date.now();
 		}
-		return { ...snapDeps, lsofSnapshot: snap };
+		return { ...snapDeps, lsofSnapshot: snap, scopedLsof: mutationProbe, lsofProbeBudget };
 	};
 	const systemSet = new Set(systemWorkDirs);
 	const planned: { verdict: ScratchVerdict; root: string; sliceIdx: number }[] = [];
 	let consumed = 0;
 	for (const row of slice) {
-		if (pastDeadline()) break;
+		if (pastDeadline() || (scoped !== undefined && !scoped.canScan())) break;
 		const sliceIdx = consumed;
 		consumed++;
-		const verdict = systemSet.has(row.dir)
+		const verdict = checkScopedQuarantine(systemSet.has(row.dir)
 			? inspectSystemWorkDir(row.dir, snapDeps)
-			: inspectOne(row.dir, row.root, snapDeps, row.nameRequired);
+			: inspectOne(row.dir, row.root, snapDeps, row.nameRequired), snapDeps);
+		if (scoped !== undefined && starts?.size && verdict?.action === "LIVE" && verdict.owner &&
+			hasProcessIdentity(verdict.owner) && dirname(row.dir) === row.root) scoped.scan(row.dir);
 		if (verdict !== null) planned.push({ verdict, root: row.root, sliceIdx });
 	}
 	const bunBuildPlan = inspectBunBuildFiles(entries, snapDeps);
@@ -4468,10 +4996,12 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 			action: terminal.action, reason: terminal.reason, bytes: terminal.sizeBytes });
 		return terminal;
 	}) : [];
-	const orphanDecisions = batchOpen ? scratchOrphanDecisions(home, snapDeps) : [];
+	const orphanDeps: ApplyDeps = { ...snapDeps, lsofSnapshot: snap, scopedLsof: mutationProbe, lsofProbeBudget };
+	const orphanDecisions = !batchOpen || (snap === null && starts === undefined) ? [] : scratchOrphanDecisions(home, orphanDeps,
+		scoped === undefined || starts === undefined ? undefined : { ...scoped, starts });
 	const orphans = orphanDecisions.flatMap(row => row.proof === undefined ? [] : [row.proof]);
 	const killed = batchOpen ? orphans.map(proc => {
-		const outcome = killOrphan(proc, deps);
+		const outcome = killOrphan(proc, orphanDeps);
 		appendLog(home, { event: "orphan-kill", dir: proc.dir, at: new Date(now).toISOString(), ...outcome });
 		return outcome;
 	}) : [];
