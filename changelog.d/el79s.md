@@ -1,0 +1,1 @@
+- Fleet Guard masks shell-trace assignments and secret-shaped expansions before OMP saves bash results, preserving variable names, replay byte offsets, and normal output. Unbound Git hashes and UUIDs remain readable; syntax archives are removed only when their decoded bytes contain a masked value. Secrets typed into tool input or printed as output are not covered.

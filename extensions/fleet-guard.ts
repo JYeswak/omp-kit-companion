@@ -9,6 +9,7 @@ import { createSeatScratch, endSeat, liveSeatEndDeps, type SeatEndDeps, type Sea
 import { check as checkDurability, targets as durableTargets } from "../src/fleet-guard/durability.ts";
 import { check as checkWriteOwnership } from "../src/fleet-guard/write-own.ts";
 import { checkPlutilInPlace } from "../src/fleet-guard/plutil.ts";
+import { redactBashTraceResult } from "../src/fleet-guard/trace-redaction.ts";
 import { fleetPolicyState } from "./fleet-policy.ts";
 import { nativeIdentity, type NativeContext } from "./native-identity.ts";
 import { recordGateEvent } from "./gate-events.ts";
@@ -39,6 +40,7 @@ function localRootOf(context: ToolCallContext | undefined): string | undefined {
 interface ExtensionApi {
 	setLabel(label: string): void;
 	on(event: "tool_call", handler: (event: FleetGuardEvent, context?: ToolCallContext) => Promise<FleetGuardBlock | GuardRewrite | undefined>): void;
+	on(event: "tool_result", handler: typeof redactBashTraceResult): void;
 	on(event: "session_start" | "session_shutdown", handler: (event: unknown, context?: ToolCallContext) => void | Promise<void>): void;
 }
 /** A completed literal: revised input and/or the AUTO_COMPLETED notice the result carries. */
@@ -333,6 +335,8 @@ async function isPolicyRepair(event: FleetGuardEvent, cwd: string, localRoot: st
 export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Promise<void> {
 	const cwd = deps?.cwd ?? process.cwd();
 	const pid = deps?.pid ?? process.pid;
+	// Traces can persist secrets even outside fleet-opted-in repositories.
+	pi.on("tool_result", redactBashTraceResult);
 	const initial = await fleetPolicyState(cwd);
 	// PLUTILINPLACE1 (ompkit-ffb85): the plists it protects live outside every repository, so no opt-in scopes it.
 	// TMPWRITE1 (ompkit-fp72.120.16.158): system-temp writes are refused in every session, seat or subagent alike.

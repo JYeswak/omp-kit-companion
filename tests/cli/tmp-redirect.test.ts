@@ -67,7 +67,7 @@ function fakePi(): FakePi {
 		on(event: string, handler: (...args: never[]) => unknown): void {
 			if (event === "session_shutdown") this.shutdowns.push(handler);
 			else if (event === "session_start") this.startups.push(handler as FakePi["startups"][number]);
-			else this.handlers.push(handler as FakePi["handlers"][number]);
+			else if (event === "tool_call") this.handlers.push(handler as FakePi["handlers"][number]);
 		},
 	};
 }
