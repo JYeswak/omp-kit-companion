@@ -1,5 +1,5 @@
-/** CUTWRITE1: the native milestone writer; kitlib owns locking and publication. */
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync } from "node:fs";
+/** CUTWRITE1: the sole native milestone pin writer; kitlib owns locking and publication. */
+import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { CliResult, ParsedCommand } from "./cli.ts";
@@ -12,13 +12,10 @@ const dataSchema: DataSchema = { type: "object", required: ["overall", "session"
 	overall: { enum: ["OK"] }, session: { type: "string" }, repo: { type: "string" }, epic: { type: "string" },
 	pinned: { type: "array", items: { type: "string" } }, pinLog: { type: "array", items: { type: "object" } },
 	due: { type: ["string", "null"] }, declaredAt: { type: ["string", "null"] },
-	selection: { enum: ["mission"] }, mission: { type: "object", required: ["epics", "labels"], properties: {
-		epics: { type: "array", items: { type: "string" } }, labels: { type: "array", items: { type: "string" } },
-	} },
 } };
 const auditFlags = [{ name: "--reason", value: "TEXT", description: "Required reason recorded in milestone.pinLog" }, { name: "--by", value: "NAME", description: "Audit actor (default AGENT_NAME, then operating-system user)" }];
 export const MILESTONE_COMMAND: Command = {
-	name: "milestone", description: "Inspect or update a session's milestone pins, due date or claim scope", usage: "milestone pin|unpin|date|show|mission|launch SESSION [BEAD...|DATE]", flags: [], example: "omp-kit milestone show omp-test --json", runnable: true,
+	name: "milestone", description: "Inspect a session's milestone cut, change its validated pins or set its due date with an audit trail", usage: "milestone pin|unpin|date|show|launch SESSION [BEAD...|DATE]", flags: [], example: "omp-kit milestone show omp-test --json", runnable: true,
 	subcommands: ["pin", "unpin", "show"].map(action => ({
 		name: action, description: action === "show" ? "Read the declared milestone and recent pin history; validate every pinned id in its tracker" : `${action === "pin" ? "Add" : "Remove"} tracker-validated bead pins atomically; append actor, time and reason`,
 		usage: `milestone ${action} SESSION${action === "show" ? "" : ` BEAD... --reason TEXT [--by NAME]${action === "pin" ? " [--first]" : ""}`}`,
@@ -30,15 +27,6 @@ export const MILESTONE_COMMAND: Command = {
 		name: "date", description: "Set milestone.due (today or later, UTC) atomically; append actor, time, old/new due and reason to pinLog",
 		usage: "milestone date SESSION YYYY-MM-DD[THH:MMZ] --reason TEXT [--by NAME]", argument: "SESSION DATE", maxArguments: 2, flags: auditFlags,
 		example: "omp-kit milestone date SESSION 2026-11-12 --reason 'Director replan' --json", runnable: true, mutation: true, dataSchema,
-	} as Command, {
-		name: "mission", description: "Replace the mission's epic and label scope, or restore pinned mode; preserve pins and audit the change",
-		usage: "milestone mission SESSION ([--epic ID]... [--label LABEL]... | --pinned) --reason TEXT [--by NAME]",
-		argument: "SESSION", maxArguments: 1,
-		flags: [...auditFlags, { name: "--epic", value: "ID", repeatable: true, description: "Admit descendants of this tracker issue" },
-			{ name: "--label", value: "LABEL", repeatable: true, description: "Admit beads carrying this exact label" },
-			{ name: "--pinned", description: "Restore pinned mode without changing pins" }],
-		example: "omp-kit milestone mission SESSION --label mission:pilot --reason 'Pilot scope' --json",
-		runnable: true, mutation: true, dataSchema,
 	} as Command, {
 		name: "launch", description: "Store launch pins on the milestone record and report READY only when asset_freeze, runbook, value_metric and rollback all resolve",
 		usage: "milestone launch SESSION [--set KEY=VALUE ...]", argument: "SESSION", maxArguments: 1,
@@ -66,85 +54,6 @@ const ids = (value: unknown): value is string[] => Array.isArray(value) && value
 class MilestoneError extends Error {
 	constructor(readonly code: string, message: string) { super(message); }
 }
-
-interface MissionScope { epics: string[]; labels: string[] }
-
-function fleetConfigPath(env: NodeJS.ProcessEnv): string {
-	const home = env.HOME ?? homedir();
-	const override = env.OMP_KIT_FLEET_WATCH_CONFIG;
-	if (override !== undefined && !text(override)) throw new MilestoneError("MILESTONE_CONFIG_INVALID", "OMP_KIT_FLEET_WATCH_CONFIG is empty.");
-	return resolve(override ?? join(env.XDG_CONFIG_HOME ?? join(home, ".config"), "omp-kit", "fleet-watch.json"));
-}
-
-function readFleetConfig(path: string) {
-	const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-	try {
-		const stat = fstatSync(fd);
-		if (!stat.isFile() || stat.size > 1024 * 1024) throw new MilestoneError("MILESTONE_CONFIG_INVALID", "fleet-watch config must be a regular file of at most 1 MiB.");
-		const bytes = Buffer.allocUnsafe(stat.size + 1);
-		let offset = 0;
-		while (offset < bytes.length) {
-			const n = readSync(fd, bytes, offset, bytes.length - offset, offset);
-			if (!n) break;
-			offset += n;
-		}
-		if (offset !== stat.size) throw new MilestoneError("MILESTONE_CONFIG_INVALID", "fleet-watch config changed while being read.");
-		const config: unknown = JSON.parse(bytes.toString("utf8", 0, offset));
-		if (!record(config) || !Array.isArray(config.sessions)) throw new MilestoneError("MILESTONE_CONFIG_INVALID", "fleet-watch sessions is malformed.");
-		const sessions: unknown[] = config.sessions;
-		return { config, sessions, mode: stat.mode & 0o755 };
-	} finally {
-		closeSync(fd);
-	}
-}
-
-function validMission(value: unknown): value is MissionScope {
-	if (!record(value) || !ids(value.epics) || !Array.isArray(value.labels)) return false;
-	const { epics, labels } = value;
-	return epics.length + labels.length > 0 && new Set(epics).size === epics.length && new Set(labels).size === labels.length
-		&& labels.every(label => text(label) && label.length <= 4096 && label === label.trim() && !/[\u0000-\u001f\u007f]/.test(label));
-}
-
-function configuredMission(milestone: Row): MissionScope | undefined {
-	if (milestone.selection === "pinned" || (milestone.selection === undefined && milestone.mission === undefined)) return undefined;
-	if (milestone.selection !== "mission" || !validMission(milestone.mission))
-		throw new MilestoneError("MILESTONE_MISSION_INVALID", "milestone mission mode needs distinct epic ids and labels and at least one scope member.");
-	return milestone.mission;
-}
-
-function physicalProject(path: string): string {
-	try { return realpathSync(path); } catch { return resolve(path); }
-}
-
-function missionForProject(sessions: unknown[], project: string): MissionScope | undefined {
-	const physical = physicalProject(project);
-	let mission: MissionScope | undefined;
-	for (const row of sessions) {
-		if (!record(row) || !record(row.milestone) || (row.milestone.selection === undefined && row.milestone.mission === undefined)
-			|| !text(row.repo) || !isAbsolute(row.repo) || physicalProject(row.repo) !== physical) continue;
-		const scope = configuredMission(row.milestone);
-		if (!scope) continue;
-		if (mission) throw new MilestoneError("MILESTONE_MISSION_INVALID", "More than one session declares a mission for the same tracker project.");
-		mission = scope;
-	}
-	return mission;
-}
-
-/** Claim reads the same product-owned declaration that the milestone CLI writes. */
-export function readProjectMission(project: string, env: NodeJS.ProcessEnv): MissionScope | undefined {
-	try {
-		return missionForProject(readFleetConfig(fleetConfigPath(env)).sessions, project);
-	} catch (error) {
-		if (record(error) && error.code === "ENOENT") return undefined;
-		throw error;
-	}
-}
-
-function missionFlag(request: ParsedCommand, name: string): string[] {
-	const value = request.flags.get(name);
-	return typeof value === "string" ? value.split("\n") : [];
-}
-
 const LAUNCH_KEYS = ["asset_freeze", "runbook", "value_metric", "rollback"] as const;
 type LaunchKey = (typeof LAUNCH_KEYS)[number];
 const isLaunchKey = (value: string): value is LaunchKey => (LAUNCH_KEYS as readonly string[]).includes(value);
@@ -195,7 +104,7 @@ async function readLaunchMetric(name: string, env: NodeJS.ProcessEnv, cwd: strin
 	} catch { return undefined; }
 }
 const refuse = (code: string, message: string, exit = 2): CliResult => ({ code: exit, data: { overall: "NOT_RUN" }, errors: [{ code, message,
-	remediation: "Use omp-kit milestone show SESSION or omp-kit milestone mission --help. No unvalidated write is allowed." }], verification: "NOT_RUN" });
+	remediation: "Use omp-kit milestone show SESSION; pin/unpin require existing tracker ids and --reason TEXT. No unvalidated write is allowed." }], verification: "NOT_RUN" });
 
 /** Reads only the session's own tracker, ignoring ambient bindings to a different tracker. */
 function trackerEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
@@ -208,44 +117,39 @@ export async function runMilestone(request: ParsedCommand, env: NodeJS.ProcessEn
 	const action = request.command.name;
 	const [session, ...wanted] = (request.argument ?? "").split(/\s+/).filter(Boolean);
 	if (action === "launch") return runLaunch(session, request, env);
-	if (!session || !["pin", "unpin", "date", "show", "mission"].includes(action) || (action === "show" || action === "mission" ? wanted.length !== 0 : action === "date" ? wanted.length !== 1 : wanted.length === 0 || wanted.length > 128 || !ids(wanted)))
-		return refuse("MILESTONE_USAGE", "Expected milestone pin|unpin|date|show|mission SESSION. See omp-kit milestone --help.");
+	if (!session || !["pin", "unpin", "date", "show"].includes(action) || (action === "show" ? wanted.length !== 0 : action === "date" ? wanted.length !== 1 : wanted.length === 0 || wanted.length > 128 || !ids(wanted)))
+		return refuse("MILESTONE_USAGE", "Expected milestone pin|unpin|show SESSION [BEAD...] or milestone date SESSION YYYY-MM-DD[THH:MMZ]; bead ids cannot be options.");
 	const why = request.flags.get("--reason");
-	if (action !== "show" && !text(why)) return refuse("MILESTONE_REASON_REQUIRED", "pin/unpin/date/mission need a nonempty --reason TEXT.");
+	if (action !== "show" && !text(why)) return refuse("MILESTONE_REASON_REQUIRED", "pin/unpin/date need a nonempty --reason TEXT.");
 	const due = action === "date" ? wanted[0] : undefined;
 	if (due !== undefined) {
 		const day = dueDay(due);
 		if (!day) return refuse("MILESTONE_USAGE", `Due date ${due} must be a real YYYY-MM-DD or YYYY-MM-DDTHH:MMZ.`);
 		if (day < new Date().toISOString().slice(0, 10)) return refuse("PAST_DUE", `Due date ${due} is before today (UTC); a milestone must be dated today or later.`);
 	}
-	const pinnedMode = action === "mission" && request.flags.has("--pinned");
-	let newMission: MissionScope | undefined;
-	if (action === "mission") {
-		const scope = { epics: missionFlag(request, "--epic"), labels: missionFlag(request, "--label") };
-		if (pinnedMode ? request.flags.has("--epic") || request.flags.has("--label") : !validMission(scope))
-			return refuse("MILESTONE_USAGE", "Use --pinned alone, or supply at least one distinct --epic ID or --label LABEL.");
-		if (!pinnedMode) newMission = scope;
-	}
 	const explicitActor = request.flags.get("--by");
 	if (explicitActor !== undefined && !text(explicitActor)) return refuse("MILESTONE_USAGE", "--by needs a nonempty actor.");
 	let lock: PrivateLock | undefined;
 	try {
 		const home = env.HOME ?? homedir();
-		const configPath = fleetConfigPath(env);
+		if (env.OMP_KIT_FLEET_WATCH_CONFIG !== undefined && !text(env.OMP_KIT_FLEET_WATCH_CONFIG)) throw new MilestoneError("MILESTONE_CONFIG_INVALID", "OMP_KIT_FLEET_WATCH_CONFIG is empty.");
+		const configPath = resolve(env.OMP_KIT_FLEET_WATCH_CONFIG ?? join(env.XDG_CONFIG_HOME ?? join(home, ".config"), "omp-kit", "fleet-watch.json"));
 		if (action !== "show") {
 			const stateBase = env.XDG_STATE_HOME ?? join(home, ".local", "state");
 			if (!isAbsolute(stateBase)) throw new MilestoneError("MILESTONE_CONFIG_INVALID", "XDG_STATE_HOME must be absolute.");
 			mkdirSync(stateBase, { recursive: true, mode: 0o700 });
 			lock = await privateLock({ namespace: "fleet-watch-config", path: configPath }, { deadline_s: 30, state_dir: join(stateBase, "omp-kit") });
 		}
-		const { config, sessions, mode } = readFleetConfig(configPath);
-		const matches = sessions.filter(row => record(row) && row.session === session);
+		const stat = lstatSync(configPath);
+		if (!stat.isFile() || stat.size > 1024 * 1024) throw new MilestoneError("MILESTONE_CONFIG_INVALID", "fleet-watch config must be a regular file of at most 1 MiB.");
+		const config: unknown = JSON.parse(readFileSync(configPath, "utf8"));
+		if (!record(config) || !Array.isArray(config.sessions)) throw new MilestoneError("MILESTONE_CONFIG_INVALID", "fleet-watch sessions is malformed.");
+		const matches = config.sessions.filter(row => record(row) && row.session === session);
 		if (matches.length !== 1) throw new MilestoneError("MILESTONE_SESSION_UNKNOWN", `Session ${session} must match exactly one fleet-watch session.`);
 		const row: unknown = matches[0];
 		if (!record(row) || !text(row.repo) || !isAbsolute(row.repo) || !record(row.milestone) || !text(row.milestone.epic))
 			throw new MilestoneError("MILESTONE_CONFIG_INVALID", "Session needs an absolute repo and an existing milestone.epic.");
 		const milestone = row.milestone;
-		const priorScope = action === "mission" ? undefined : configuredMission(milestone);
 		if (milestone.pinned !== undefined && (!ids(milestone.pinned) || new Set(milestone.pinned).size !== milestone.pinned.length))
 			throw new MilestoneError("MILESTONE_CONFIG_INVALID", "milestone.pinned must contain distinct bead ids.");
 		if (milestone.pinLog !== undefined && (!Array.isArray(milestone.pinLog) || !milestone.pinLog.every(record)))
@@ -254,32 +158,19 @@ export async function runMilestone(request: ParsedCommand, env: NodeJS.ProcessEn
 		const pinLog = Array.isArray(milestone.pinLog) ? milestone.pinLog : [];
 		const childEnv = trackerEnvironment(env);
 		childEnv.BEADS_DB = join(row.repo, ".beads", "beads.db");
-		const unique = [...new Set(action === "show" ? pinned : action === "mission" ? newMission?.epics ?? [] : action === "date" ? [] : wanted)];
+		const unique = [...new Set(action === "show" ? pinned : action === "date" ? [] : wanted)];
 		if (unique.length > 0) {
 			const shown = await run(["br", "--no-auto-import", "--no-auto-flush", "--db", join(row.repo, ".beads", "beads.db"), "show", ...unique, "--json"], { cwd: row.repo, env: childEnv, deadline_s: 30, max_output_bytes: 16 * 1024 * 1024 });
-			if (shown.rc !== 0 || shown.timed_out || shown.truncated) throw new MilestoneError("MILESTONE_BEAD_UNKNOWN", `Tracker refused milestone ids in ${row.repo}: ${Buffer.from(shown.stderr).toString("utf8").slice(0, 1000)}`);
+			if (shown.rc !== 0 || shown.timed_out || shown.truncated) throw new MilestoneError("MILESTONE_BEAD_UNKNOWN", `Tracker refused pin ids in ${row.repo}: ${Buffer.from(shown.stderr).toString("utf8").slice(0, 1000)}`);
 			const beads: unknown = JSON.parse(Buffer.from(shown.stdout).toString("utf8"));
 			if (!Array.isArray(beads) || beads.some(bead => !record(bead) || !text(bead.id))) throw new MilestoneError("MILESTONE_BEAD_UNKNOWN", "Tracker show returned malformed rows.");
 			const found = new Set(beads.map(bead => bead.id));
 			if (unique.some(id => !found.has(id))) throw new MilestoneError("MILESTONE_BEAD_UNKNOWN", "Every supplied id must match an exact tracker id (no prefix aliases).");
 		}
 		const dates = { due: typeof milestone.due === "string" ? milestone.due : null, declaredAt: typeof milestone.declaredAt === "string" ? milestone.declaredAt : null };
-		const scopeFields = (scope: MissionScope | undefined) => scope ? { selection: "mission", mission: scope } : {};
-		if (action === "show") return { code: 0, data: { overall: "OK", session, repo: row.repo, epic: milestone.epic, ...dates, pinned, pinLog: pinLog.slice(-10), ...scopeFields(priorScope) }, verification: "NOT_RUN" };
+		if (action === "show") return { code: 0, data: { overall: "OK", session, repo: row.repo, epic: milestone.epic, ...dates, pinned, pinLog: pinLog.slice(-10) }, verification: "NOT_RUN" };
 		const actor = [explicitActor, env.AGENT_NAME, env.USER].find(text) ?? userInfo().username;
-		if (action === "mission") {
-			const from = { selection: milestone.selection ?? "pinned", ...(milestone.mission !== undefined ? { mission: milestone.mission } : {}) };
-			if (newMission) {
-				milestone.selection = "mission";
-				milestone.mission = newMission;
-				missionForProject(sessions, row.repo);
-			} else {
-				delete milestone.selection;
-				delete milestone.mission;
-			}
-			milestone.pinLog = [...pinLog, { at: new Date().toISOString(), by: actor, why,
-				scope: { from, to: newMission ? scopeFields(newMission) : { selection: "pinned" } } }];
-		} else if (due !== undefined) {
+		if (due !== undefined) {
 			milestone.due = due;
 			milestone.pinLog = [...pinLog, { at: new Date().toISOString(), by: actor, due: { from: dates.due, to: due }, why }];
 			dates.due = due;
@@ -290,8 +181,8 @@ export async function runMilestone(request: ParsedCommand, env: NodeJS.ProcessEn
 			milestone.pinLog = [...pinLog, { at: new Date().toISOString(), by: actor,
 				[action === "pin" ? "added" : "removed"]: delta, ...(first ? { first: unique } : {}), why }];
 		}
-		atomicReplaceBytes(configPath, Buffer.from(JSON.stringify(config, null, 2) + "\n"), { mode, durability: "full" });
-		return { code: 0, data: { overall: "OK", session, repo: row.repo, epic: milestone.epic, ...dates, pinned: ids(milestone.pinned) ? milestone.pinned : pinned, pinLog: (milestone.pinLog as unknown[]).slice(-10), ...scopeFields(action === "mission" ? newMission : priorScope) }, verification: "NOT_RUN" };
+		atomicReplaceBytes(configPath, Buffer.from(JSON.stringify(config, null, 2) + "\n"), { mode: stat.mode & 0o755, durability: "full" });
+		return { code: 0, data: { overall: "OK", session, repo: row.repo, epic: milestone.epic, ...dates, pinned: ids(milestone.pinned) ? milestone.pinned : pinned, pinLog: (milestone.pinLog as unknown[]).slice(-10) }, verification: "NOT_RUN" };
 	} catch (error) {
 		if (error instanceof AtomicReplaceError && error.published) return { code: 3, data: { overall: "UNVERIFIED", published: true }, errors: [{ code: "MILESTONE_DURABILITY_UNKNOWN", message: error.message, remediation: "The new config is visible, but directory durability failed. Read milestone show before retrying." }], verification: "UNVERIFIED" };
 		return refuse(error instanceof MilestoneError ? error.code : "MILESTONE_UNAVAILABLE", error instanceof Error ? error.message : String(error), error instanceof MilestoneError ? 2 : 3);
@@ -318,15 +209,19 @@ async function runLaunch(session: string | undefined, request: ParsedCommand, en
 	let lock: PrivateLock | undefined;
 	try {
 		const home = env.HOME ?? homedir();
-		const configPath = fleetConfigPath(env);
+		if (env.OMP_KIT_FLEET_WATCH_CONFIG !== undefined && !text(env.OMP_KIT_FLEET_WATCH_CONFIG)) throw new MilestoneError("MILESTONE_CONFIG_INVALID", "OMP_KIT_FLEET_WATCH_CONFIG is empty.");
+		const configPath = resolve(env.OMP_KIT_FLEET_WATCH_CONFIG ?? join(env.XDG_CONFIG_HOME ?? join(home, ".config"), "omp-kit", "fleet-watch.json"));
 		if (sets.length > 0) {
 			const stateBase = env.XDG_STATE_HOME ?? join(home, ".local", "state");
 			if (!isAbsolute(stateBase)) throw new MilestoneError("MILESTONE_CONFIG_INVALID", "XDG_STATE_HOME must be absolute.");
 			mkdirSync(stateBase, { recursive: true, mode: 0o700 });
 			lock = await privateLock({ namespace: "fleet-watch-config", path: configPath }, { deadline_s: 30, state_dir: join(stateBase, "omp-kit") });
 		}
-		const { config, sessions, mode } = readFleetConfig(configPath);
-		const matches = sessions.filter(row => record(row) && row.session === session);
+		const stat = lstatSync(configPath);
+		if (!stat.isFile() || stat.size > 1024 * 1024) throw new MilestoneError("MILESTONE_CONFIG_INVALID", "fleet-watch config must be a regular file of at most 1 MiB.");
+		const config: unknown = JSON.parse(readFileSync(configPath, "utf8"));
+		if (!record(config) || !Array.isArray(config.sessions)) throw new MilestoneError("MILESTONE_CONFIG_INVALID", "fleet-watch sessions is malformed.");
+		const matches = config.sessions.filter(row => record(row) && row.session === session);
 		if (matches.length !== 1) throw new MilestoneError("MILESTONE_SESSION_UNKNOWN", `Session ${session} must match exactly one fleet-watch session.`);
 		const row: unknown = matches[0];
 		if (!record(row) || !text(row.repo) || !isAbsolute(row.repo) || !record(row.milestone) || !text(row.milestone.epic))
@@ -336,7 +231,7 @@ async function runLaunch(session: string | undefined, request: ParsedCommand, en
 		const merged: LaunchPins = { ...stored, ...pins };
 		if (sets.length > 0) {
 			milestone.launch = merged;
-			atomicReplaceBytes(configPath, Buffer.from(JSON.stringify(config, null, 2) + "\n"), { mode, durability: "full" });
+			atomicReplaceBytes(configPath, Buffer.from(JSON.stringify(config, null, 2) + "\n"), { mode: stat.mode & 0o755, durability: "full" });
 		}
 		const childEnv = trackerEnvironment(env);
 		childEnv.BEADS_DB = join(row.repo, ".beads", "beads.db");

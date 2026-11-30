@@ -1,1 +1,0 @@
-- Add `omp-kit milestone mission` to set claim scope by epic descendants or exact bead labels. Claim preflight and the tracker shim refuse off-mission beads with `MISSION_MISMATCH` even when pinned: in mission mode, pins rank work but do not grant admission. Pinned mode and projects without a milestone keep their existing claim behavior.
