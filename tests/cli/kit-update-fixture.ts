@@ -336,7 +336,7 @@ async function copyReleaseSource(sourceRoot: string, destination: string, option
 	mkdirSync(join(destination, "docs"), { recursive: true });
 	for (const file of ["flywheel-invariants.tsv", "tern-integration.md", "tern-verb-map.md", "tern-coverage.tsv", "sources.md"])
 		copyFileSync(join(sourceRoot, "docs", file), join(destination, "docs", file));
-	for (const file of ["CHANGELOG.md", "LICENSE", "MANIFEST.fleet.tsv", "package.json", ".github/test-budget.json"]) {
+	for (const file of [".gitignore", "CHANGELOG.md", "LICENSE", "MANIFEST.fleet.tsv", "package.json", ".github/test-budget.json"]) {
 		const target = join(destination, file);
 		mkdirSync(dirname(target), { recursive: true });
 		copyFileSync(join(sourceRoot, file), target);
@@ -373,6 +373,24 @@ async function copyReleaseSource(sourceRoot: string, destination: string, option
 	if (!options.minimal) writeFileSync(join(destination, "MANIFEST.tsv"), manifest.stdout);
 }
 
+// These fixtures intentionally change release inputs, so an upstream archive
+// stamp would not describe them. Commit the fixture bytes after all edits.
+async function commitReleaseFixture(root: string): Promise<void> {
+	const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+	Object.assign(env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_CEILING_DIRECTORIES: dirname(root) });
+	for (const args of [
+		["init", "-q", "--template="],
+		["add", "--", "."],
+		["-c", "user.name=Kit Release Fixture", "-c", "user.email=fixture@example.invalid",
+			"commit", "-qm", "Record synthetic update candidate"],
+	]) {
+		const result = await runBounded(["git", ...args], { cwd: root, env, deadline_s: fixtureDeadlineS(30) });
+		if (result.rc !== 0 || result.timed_out || result.truncated)
+			throw new Error(`fixture git ${args[0]} failed (${result.rc}): ${new TextDecoder().decode(result.stderr)}`);
+	}
+}
+
 async function buildNPlusTwoCandidate(ctx: FixtureContext): Promise<{
 	root: string; executable: string; baseCases: number; baseQuiet: number;
 	targetCases: number; targetQuiet: number; packageBuildDurationMs: number;
@@ -406,6 +424,7 @@ async function buildNPlusTwoCandidate(ctx: FixtureContext): Promise<{
 	const targetCases = baseCases + additions.length;
 	const targetQuiet = baseQuiet + additions.filter(row => row.split("\t")[1] === "quiet").length;
 	writeFileSync(casesPath, rawCases + "\n" + additions.join("\n") + "\n");
+	await commitReleaseFixture(sourceRoot);
 	const output = join(ctx.root, "candidate-package");
 	mkdirSync(output);
 	const key = [ctx.platform.os, ctx.platform.arch, ctx.platform.libc].join("-");
@@ -442,6 +461,7 @@ async function buildCompiledReleaseFixture(
 	await copyReleaseSource(repoRoot, sourceRoot, { minimal: true });
 	plant?.(sourceRoot);
 	assertJourneyWorkload(sourceRoot);
+	await commitReleaseFixture(sourceRoot);
 	const platformKey = [selectedPlatform.os, selectedPlatform.arch, selectedPlatform.libc].join("-");
 	const path = [dirname(process.execPath), process.env.PATH ?? "", "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"]
 		.filter(Boolean).join(":");

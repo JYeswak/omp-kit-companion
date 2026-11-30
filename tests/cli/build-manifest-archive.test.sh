@@ -18,6 +18,7 @@ cp -R "$ROOT/rules" "$PHYSICAL/rules"
 cp -R "$ROOT/rules-fleet" "$PHYSICAL/rules-fleet"
 cp "$ROOT/scripts/build-manifest.sh" "$PHYSICAL/scripts/build-manifest.sh"
 cp "$ROOT/scripts/kitlib-tmp.sh" "$PHYSICAL/scripts/kitlib-tmp.sh"
+cp "$ROOT/scripts/kitlib-manifest-pack.txt" "$PHYSICAL/scripts/kitlib-manifest-pack.txt"
 cp "$ROOT/scripts/runtime-adapter.sh" "$PHYSICAL/scripts/runtime-adapter.sh"
 cp "$ROOT/scripts/rule-class.ts" "$PHYSICAL/scripts/rule-class.ts"
 cp "$ROOT/scripts/install.sh" "$PHYSICAL/scripts/install.sh"
@@ -80,6 +81,61 @@ else
   cat "$work/adapter-check.log" >&2
   exit 1
 fi
+
+# PackageSourceRevision requires a clean checkout. A new HEAD alone must not
+# dirty the tracked fleet manifest; actual rule-row drift still must.
+(
+  cd "$PHYSICAL"
+  export GIT_CEILING_DIRECTORIES="$work" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+  export OMP_KIT_TEST_WORK_ROOT="$work" OMP_KIT_CASE_CWD="$ROOT" TMPDIR="$work"
+  printf '/MANIFEST.tsv\n' > .gitignore
+  git init -q --template=
+  git add -- .gitignore MANIFEST.fleet.tsv rules rules-fleet scripts src
+  git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'Manifest fixture'
+  cp MANIFEST.fleet.tsv "$work/fleet-before"
+  sh scripts/build-manifest.sh
+  cmp "$work/fleet-before" MANIFEST.fleet.tsv
+  [ -z "$(git status --porcelain=v1 --untracked-files=all)" ]
+  [ "$(awk -F '\t' 'NR == 2 { print $4 }' MANIFEST.tsv)" = "$(git rev-parse --short HEAD)" ]
+
+  # Every plant must be rewritten to the canonical rows with the current stamp.
+  current_pack=$(git rev-parse --short HEAD)
+  awk -F '\t' -v OFS='\t' -v pack="$current_pack" 'NR > 1 { $4 = pack } { print }' \
+    "$work/fleet-before" > "$work/fleet-current"
+  failures=0
+  for plant in extra-column missing-column reordered-row changed-non-pack-value empty-pack invalid-pack; do
+    awk -F '\t' -v OFS='\t' -v plant="$plant" '
+      NR == 2 && plant == "extra-column" { print $0, "unexpected"; next }
+      NR == 2 && plant == "missing-column" { print $1, $2, $3; next }
+      NR == 2 && plant == "reordered-row" { first = $0; next }
+      NR == 3 && plant == "reordered-row" { print; print first; next }
+      NR == 2 && plant == "changed-non-pack-value" {
+        $3 = ($3 == "always" ? "reminder" : "always")
+      }
+      NR == 2 && plant == "empty-pack" { $4 = "" }
+      NR == 2 && plant == "invalid-pack" { $4 = "uncommitted-2026-13-01" }
+      { print }
+    ' "$work/fleet-before" > MANIFEST.fleet.tsv
+    sh scripts/build-manifest.sh
+    if cmp -s "$work/fleet-current" MANIFEST.fleet.tsv; then
+      printf 'fleet manifest %s: rewritten\n' "$plant"
+    else
+      printf 'fleet manifest %s: not rewritten to canonical rows\n' "$plant" >&2
+      failures=$((failures + 1))
+    fi
+  done
+  [ "$failures" -eq 0 ]
+  cp "$work/fleet-before" MANIFEST.fleet.tsv
+
+  set -- rules-fleet/*.md
+  rule=$1
+  printf '\nPlanted fleet rule drift.\n' >> "$rule"
+  hash=$(shasum -a 256 "$rule" | cut -d ' ' -f 1)
+  sh scripts/build-manifest.sh
+  [ "$(git diff --name-only -- MANIFEST.fleet.tsv)" = MANIFEST.fleet.tsv ]
+  awk -F '\t' -v name="${rule##*/}" -v hash="$hash" \
+    '$1 ".md" == name && $2 == hash { found=1 } END { exit !found }' MANIFEST.fleet.tsv
+)
 for work in "$work"/omp-kit-work.*; do
   [ ! -e "$work" ] || { echo "build-manifest leaked runtime workdir: $work" >&2; exit 1; }
 done

@@ -57,6 +57,7 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/check-commit-gate.sh",
 	"scripts/check-stale-worktree.sh", "scripts/check-staged-regexploit.sh", "scripts/gate-event.sh", "scripts/check-staged-readme.sh", "scripts/readme-check.ts",
 	"scripts/ladder.sh", "scripts/test-case-report.sh", "scripts/limit-process-tree.sh", "scripts/rule_pipeline.py", "scripts/rule-class.ts", "scripts/runtime-adapter.sh",
+	"scripts/kitlib-manifest-pack.txt",
 	"scripts/foundations-runtime.mjs",
 	"scripts/check-flywheel-invariants.ts", "scripts/ttsr-harness.ts", "scripts/external-live.mjs", "docs/flywheel-invariants.tsv"];
 const BUNDLE_ERRORS: Record<string, string | undefined> = {

@@ -3,6 +3,7 @@
 #
 # Writes MANIFEST.tsv from rules/*.md (default pack) and MANIFEST.fleet.tsv from
 # rules-fleet/*.md (opt-in fleet pack): name, sha256, class, pack.
+# An existing fleet manifest is retained when only its provenance column differs.
 #   class  from omp's own parse of each rule (scripts/rule-class.ts, README contract):
 #            router   none after ompkit-gpx61.5 retired rs-unsafe-added-router
 #            always   alwaysApply true and no condition, astCondition or question
@@ -133,9 +134,25 @@ check_one() { # check_one <rulesdir> <manifestfile>
   exit 1
 }
 
-write_one() { # write_one <rulesdir> <manifestfile>
+write_one() { # write_one <rulesdir> <manifestfile> [keep-pack]
   rulesdir=$1; manifestfile=$2
   build_one "$rulesdir"
+  # The committed fleet manifest describes the same rule bytes until a rule
+  # row changes. Do not dirty a clean packaging checkout merely for a new HEAD.
+  if [ "${3:-}" = keep-pack ] && [ -f "$manifestfile" ] &&
+    [ "$(tail -c 1 "$manifestfile" | wc -l)" -eq 1 ] &&
+    awk -F '\t' '
+      function rule_fields() { return $1 FS $2 FS $3 }
+      FILENAME == ARGV[1] { pack_pattern = $0; next }
+      FILENAME == ARGV[2] { expected[FNR] = (FNR == 1 ? $0 : rule_fields()); count++; next }
+      NF != 4 || (FNR == 1 ? $0 : rule_fields()) != expected[FNR] ||
+        (FNR > 1 && $4 !~ pack_pattern) { bad=1; exit }
+      { seen++ }
+      END { exit (!length(pack_pattern) || bad || seen != count) }
+    ' "$ROOT/scripts/kitlib-manifest-pack.txt" "$tmp" "$manifestfile"; then
+    echo "build-manifest: kept $manifestfile (rule rows unchanged)"
+    return 0
+  fi
   cp "$tmp" "$manifestfile.tmp.$$"
   mv -f "$manifestfile.tmp.$$" "$manifestfile"
   echo "build-manifest: wrote $manifestfile ($(($(wc -l < "$manifestfile") - 1)) rules, pack $pack)"
@@ -152,5 +169,5 @@ if [ "$stdout" = 1 ]; then
   cat "$tmp"
 else
   write_one "$ROOT/rules" "$ROOT/MANIFEST.tsv"
-  write_one "$ROOT/rules-fleet" "$ROOT/MANIFEST.fleet.tsv"
+  write_one "$ROOT/rules-fleet" "$ROOT/MANIFEST.fleet.tsv" keep-pack
 fi

@@ -28,6 +28,9 @@ import { inspectAccess } from "./access-doctor.ts";
 import { defaultRunner } from "./scratch.ts";
 import { inspectGatePlane } from "./gate-plane.ts";
 import { type BoardClient, DEFAULT_MAIL_BACKEND, boardClientFromEnv, isLoopbackBoardUrl } from "./board-events.ts";
+import manifestPackPattern from "../scripts/kitlib-manifest-pack.txt";
+
+const MANIFEST_PACK_PATTERN = new RegExp(manifestPackPattern.trimEnd());
 
 export type DiagnosticStatus = "OK" | "DEGRADED" | "DRIFT" | "UNVERIFIED" | "FAIL" | "NOT_RUN";
 export interface Finding {
@@ -192,7 +195,7 @@ export function parseRuleManifest(manifest: string): ManifestRule[] {
 		const fields = row.split("\t");
 		if (fields.length !== 4) throw new Error("manifest row " + (index + 2) + " must have four tab-separated fields");
 		const [name, sha256, ruleClass, pack] = fields as [string, string, string, string];
-		if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || seen.has(name) || !isSha256Hex(sha256) || !Object.hasOwn(CLASSES, ruleClass) || !/^(?:[a-f0-9]{7,64}|uncommitted-\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))$/.test(pack)) {
+		if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || seen.has(name) || !isSha256Hex(sha256) || !Object.hasOwn(CLASSES, ruleClass) || !MANIFEST_PACK_PATTERN.test(pack)) {
 			throw new Error("invalid or duplicate manifest row " + (index + 2));
 		}
 		seen.add(name);
