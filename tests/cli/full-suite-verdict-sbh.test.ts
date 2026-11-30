@@ -40,6 +40,7 @@ test("full-suite sibling inherits statfs while auto/sbh still refuses", async ()
 	mkdirSync(join(fixture, "scripts"), { recursive: true });
 	copyFileSync(join(repoRoot, "scripts", "kitlib-tmp.sh"), join(fixture, "scripts", "kitlib-tmp.sh"));
 	copyFileSync(join(repoRoot, "scripts", "readme-check.ts"), join(fixture, "scripts", "readme-check.ts")); // src/release-ready.ts imports it when the real CLI boots.
+	copyFileSync(join(repoRoot, "scripts", "kitlib-manifest-pack.txt"), join(fixture, "scripts", "kitlib-manifest-pack.txt")); // src/diagnostics.ts imports the shared pack grammar.
 	// HERMETIC1 points a suite's KITROOT at the candidate archive, so the candidate carries the CLI
 	// (and the files it imports) that its suite runs as "$KITROOT/src/cli.ts heavy".
 	// The verdict enumerates extensions/ and src/ *.test.ts as suites (CATALOG1), so the fixture copies sources only:
@@ -103,6 +104,7 @@ rm -rf "$case_tmp"
 	chmodSync(suite, 0o755);
 	await git(fixture, "add", "--", "tests/cli/savefirst-sibling-pressure.test.sh", "scripts/kitlib-tmp.sh",
 		"scripts/readme-check.ts",
+		"scripts/kitlib-manifest-pack.txt",
 		"scripts/tern-script-routes.json", "src", "extensions", "skills", "config", "installer");
 	await git(fixture, "commit", "-q", "-m", "[test] SAVEFIRST1 sibling fixture");
 
