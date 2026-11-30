@@ -4,6 +4,36 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.164] - 2026-11-30
+
+### Added
+
+- GitHub CodeQL and OpenSSF Scorecard report security findings in the public repository’s Code scanning view without blocking merges.
+
+### Changed
+
+- `next --role worker|director --json` returns compact fact summaries by default; `--full-facts` explicitly includes complete adapter payloads without changing the selected next action.
+- `capabilities --json --command NAME` narrows discovery to requested commands (repeatable or comma-separated); help and robot guidance teach targeted discovery.
+- Command typo hints count adjacent transpositions as one edit, rank a unique transposition first while naming tied substitutions, and never run the suggested command. Unknown `handoff` explains the existing landing and verification workflow.
+- Scoped help no longer advertises root-only `--info`; discovery marks it standalone. Uninstall guidance names supported read-only status inspection instead of an undeclared preview flag.
+- DCG denials include bounded reason and explanation from DCG without exposing approval instructions or changing the decision. Fleet override reasons retain their rule grouping.
+- The enabled DCG bridge evaluates the Bash tool's target directory instead of the session's starting directory, and refuses when its DCG executable is unavailable.
+- Scratch, stale-worktree, and recognized hashline edit refusals name the next inspection or recovery command instead of leaving callers with a bare denial.
+- Reserving the same file glob after a lease expires cancels the lapsed Board task before creating a fresh hold, preventing two seats from winning an overlapping reservation. Releasing a lapsed reservation also closes its task so it no longer clutters the Board’s open-task list.
+- File reservations made from an ovnfs checkout or a linked Git worktree now use the source project’s Board channel, so listing, release, and commit checks see the same holds.
+- Fleet seats now wake on new Board mail by default. Set `FLEET_MAIL_BACKEND=am` to opt out and use the legacy Agent Mail watcher.
+- Board wake, its doctor check, and file reservations send credentials only to loopback HTTP(S) URLs without embedded login details.
+- Commit preflight now looks up the active ovnfs checkout by name before preparing its local test export, so an unavailable fleet-wide listing no longer blocks affected tests.
+
+### Fixed
+
+- When an acknowledged or silent Git push is followed by a stale `origin/main` observation, `omp-kit land` checks the exact remote ref once more without another push. If publication still cannot be proven, it reports an unverified result instead of telling the operator the push failed.
+- Fleet upgrade notices tell the seat to run the restart helper’s printed `keep:` command before ending its turn, so the one-shot watcher survives until the pane is idle.
+- Scheduled update polling acquires the existing update lock before writing the release index, archive, or attestation bundle; a manual update in progress defers those writes instead of contaminating the isolated postcheck.
+- Require successful exits for positive verification contracts, support explicit exit-and-output assertions and numeric fields, reject misleading failure summaries, and retain every replay's exit status and output digest.
+- Add `omp-kit verify migration-count` to report unresolved strict-verifier cutover boxes without syncing trackers or running acceptance commands.
+- `omp-kit grader next` now evaluates pinned review queues larger than 50 without dropping candidates or using a partial ranking.
+
 ## [0.2.163] - 2026-11-28
 
 ### Changed

@@ -1,1 +1,0 @@
-- File reservations made from an ovnfs checkout or a linked Git worktree now use the source project’s Board channel, so listing, release, and commit checks see the same holds.
