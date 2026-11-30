@@ -84,6 +84,44 @@ test("LSOFLOAD1: bulk snapshot overflow reaps only the clear directory, not a ne
 	}
 }, fixtureDeadlineS(20) * 1000);
 
+test("LSOFLOAD1: bulk snapshot overflow distinguishes clear and held nested work dirs", () => {
+	const tmp = ownedTmp("scratch-lsof-nested");
+	const repo = realpathSync(tmp.path);
+	const root = join(repo, "var", "agent-tmp");
+	const session = join(root, "session.42001");
+	const home = join(repo, "home");
+	const prior = process.env.OMP_KIT_SCRATCH_ROOTS;
+	process.env.OMP_KIT_SCRATCH_ROOTS = root;
+	try {
+		mkdirSync(home);
+		const plant = (label: string) => {
+			const dir = join(session, `omp-kit-work.${label}`);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, ".owner"), `pid=42001\nlabel=${label}\nrepo=${repo}\ncreated=2026-10-20T06:00:00Z\n`);
+			writeFileSync(join(dir, "payload"), label);
+			return dir;
+		};
+		const clear = plant("clear");
+		const held = plant("held");
+		const fd = openSync(join(held, "payload"), "r");
+		try {
+			const run: ScratchRunner = (argv, opts) => argv.join(" ") === "lsof -nP -Fn"
+				? { code: null, stdout: "p123\n", stderr: "", truncated: true } : defaultRunner(argv, opts);
+			const plan = planScratch(home, { run, systemTempBases: [],
+				liveness: { signalAlive: () => false, psVisible: () => false, processStart: () => null } },
+				{ treeMs: fixtureDeadlineS(1) * 1000 });
+			expect(plan.sessions.find(row => row.dir === clear)).toMatchObject({ action: "REAP" });
+			expect(plan.sessions.find(row => row.dir === held)).toMatchObject({ action: "LIVE", reason: "owner-dead-but-open-fds-present" });
+		} finally {
+			closeSync(fd);
+		}
+	} finally {
+		if (prior === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
+		else process.env.OMP_KIT_SCRATCH_ROOTS = prior;
+		tmp.cleanup();
+	}
+}, fixtureDeadlineS(20) * 1000);
+
 test("LSOFLOAD1: one remaining recheck cannot strand a directory under a delete name", () => {
 	const tmp = ownedTmp("scratch-lsof-rollback");
 	const repo = realpathSync(tmp.path);

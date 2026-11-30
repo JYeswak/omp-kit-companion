@@ -297,7 +297,7 @@ export interface LivenessDeps {
 	 * True when the omp session of a named seat is held by a live process, false when nothing holds it,
 	 * null when that cannot be told. The session id is the unique key; the agent name is the owner's claim.
 	 */
-	seatLive?: (agent: string, session: string) => boolean | null;
+	seatLive?: (agent: string, session: string, preview?: { snapshot: ReadonlySet<string> | null; timeoutMs: number }) => boolean | null;
 }
 
 /** Directory of the omp session-ownership leases (`<session id>.lock`, held by the live seat's process). */
@@ -305,7 +305,7 @@ export function sessionOwnersDir(env: NodeJS.ProcessEnv = process.env): string {
 	return env.OMP_KIT_SESSION_OWNERS_DIR ?? join(homedir(), ".omp", "run", "session-owners");
 }
 
-function sessionOwnerLive(session: string): boolean | null {
+function sessionOwnerLive(session: string, preview?: { snapshot: ReadonlySet<string> | null; timeoutMs: number }): boolean | null {
 	if (!SESSION_PATTERN.test(session)) return null;
 	const lock = join(sessionOwnersDir(), `${session}.lock`);
 	try {
@@ -314,11 +314,13 @@ function sessionOwnerLive(session: string): boolean | null {
 	} catch (error) {
 		return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : null;
 	}
+	// Only presence in a completed snapshot is evidence here. Absence is not proof the lease is free.
+	if (preview?.snapshot?.has(lock)) return true;
 	try {
 		// lsof walks every process's descriptors. Measured 2026-11-04: 30 calls at load 18-21 on 32 cores,
 		// median 2.55 s, p99 (the maximum of 30) 3.72 s, and 5 of the 30 were over the old 3 s deadline, which
 		// read a live seat as UNKNOWN. 10 s (2.7x the p99) matches the ps probes below.
-		const out = runSync(["lsof", "-t", "--", lock], { deadline_s: 10, max_output_bytes: 65536 });
+		const out = runSync(["lsof", "-t", "--", lock], { deadline_s: (preview?.timeoutMs ?? 10_000) / 1000, max_output_bytes: 65536 });
 		if (out.timed_out || out.truncated) return null;
 		if (out.rc === 0 && new TextDecoder().decode(out.stdout).trim() !== "") return true;
 		return out.rc === 1 && new TextDecoder().decode(out.stderr).trim() === "" ? false : null;
@@ -356,7 +358,7 @@ export function defaultLiveness(): LivenessDeps {
 			}
 		},
 		probe: (owner: Incarnation): Probe => probeIncarnationSync(owner),
-		seatLive: (_agent: string, session: string): boolean | null => sessionOwnerLive(session),
+		seatLive: (_agent, session, preview) => sessionOwnerLive(session, preview),
 	};
 }
 
@@ -1017,7 +1019,8 @@ function makeLsofProbeBudget(deadlineMs = Infinity): LsofProbeBudget {
 }
 
 function bulkScopedLsof(run: ScratchRunner, deadlineMs = Infinity, candidates?: ReadonlySet<string>,
-	budget = makeLsofProbeBudget(deadlineMs), spoolTargets = candidates) {
+	budget = makeLsofProbeBudget(deadlineMs), spoolTargets = candidates, includesChild?: (path: string) => boolean) {
+	const includes = (path: string) => candidates?.has(path) === true || includesChild?.(path) === true;
 	const scanEnd = performance.now() + SCOPED_LSOF_SCAN_MS;
 	let scans = 0;
 	const observed = new Map<string, readonly number[] | null>();
@@ -1040,7 +1043,7 @@ function bulkScopedLsof(run: ScratchRunner, deadlineMs = Infinity, candidates?: 
 			const complete = visitLsofNames(run, limit, candidates, (path, pid) => {
 				if (path.endsWith(" (deleted)")) {
 					const removed = path.slice(0, -" (deleted)".length);
-					if (candidates.has(removed)) {
+					if (includes(removed)) {
 						let pids = matches.get(removed);
 						if (pids === undefined) matches.set(removed, pids = new Set());
 						pids.add(pid);
@@ -1048,7 +1051,7 @@ function bulkScopedLsof(run: ScratchRunner, deadlineMs = Infinity, candidates?: 
 				}
 				for (let end = path.length; end > 0; end = path.lastIndexOf("/", end - 1)) {
 					const ancestor = path.slice(0, end);
-					if (!candidates.has(ancestor)) continue;
+					if (!includes(ancestor)) continue;
 					let pids = matches.get(ancestor);
 					if (pids === undefined) matches.set(ancestor, pids = new Set());
 					pids.add(pid);
@@ -1057,7 +1060,7 @@ function bulkScopedLsof(run: ScratchRunner, deadlineMs = Infinity, candidates?: 
 			projected = complete ? matches : null;
 		}
 		const pids = underBlockedMount(dir) ? null : projected === undefined ? probe(dir, Math.min(LSOF_TIMEOUT_MS, remaining))
-			: projected === null || !candidates?.has(dir) ? null : [...(projected.get(dir) ?? [])];
+			: projected === null || !includes(dir) ? null : [...(projected.get(dir) ?? [])];
 		observed.set(dir, pids);
 		return pids;
 	};
@@ -1246,6 +1249,8 @@ export interface InspectDeps { liveness: LivenessDeps; run: ScratchRunner; now?:
 	scopedLsof?: ScopedLsof;
 	/** Shared cap for fresh open-file evidence on both ordinary and degraded mutation paths. */
 	lsofProbeBudget?: LsofProbeBudget;
+	/** Set only for read-only plan: share one bounded tree measurement between size and idle checks. */
+	previewTree?: (dir: string) => PreviewTree;
 	/** Who is calling (host agent and held omp sessions); defaults to the real ps/lsof lookup for release, and is absent for create. */
 	callerSeat?: () => SeatIdentity;
 	/** Removes one path under a released dir for `release --now`; defaults to a forced recursive rm. A test plants a
@@ -1262,6 +1267,102 @@ export interface InspectDeps { liveness: LivenessDeps; run: ScratchRunner; now?:
 	/** Machine boot time in epoch ms for the release-identity recheck; defaults to a sysctl probe, null fails closed.
 	 * A test pins a time after its fixture release to simulate the reboot that renumbers APFS device ids. */
 	bootMs?: number | null }
+
+interface PreviewTree {
+	sizeBytes: number;
+	newestMtimeMs: number | null;
+	nested: string[];
+	unknown?: "deadline" | "entry-limit" | "depth-limit" | "unreadable-or-changed";
+}
+
+interface ScratchPlanLimits { planMs?: number; treeMs?: number; treeEntries?: number; measureRun?: typeof runSync }
+// Keep headroom under a 30 s caller deadline. The live prefix hit 4.33 s for a single tree;
+// cap that tree rather than spending the census budget on it. Bound width independently of clock speed.
+const PLAN_MS = 25_000;
+const PLAN_TREE_MS = 750;
+const PLAN_TREE_ENTRIES = 20_000;
+const PLAN_TREE_DEPTH = 48;
+
+// Bun's fs.Dir.readSync builds an eager readdir array on the first read. Use the platform directory
+// stream in a bounded leaf process instead: even a stuck read/stat cannot hold the planning process.
+// Descriptor-relative no-follow opens keep the walk in the tree if a path changes under it.
+const PREVIEW_TREE = `
+import json, os, stat, sys
+
+path, limit, max_depth = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+nested_prefixes = tuple(sys.argv[4:])
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+entries, total, newest = 0, 0, 0
+nested = []
+
+class Limit(Exception):
+    pass
+
+def walk(name, parent=None, depth=1):
+    global entries, total, newest
+    fd = os.open(name, flags, dir_fd=parent)
+    try:
+        with os.scandir(fd) as children:
+            for child in children:
+                entries += 1
+                if entries > limit:
+                    raise Limit('entry-limit')
+                s = child.stat(follow_symlinks=False)
+                newest = max(newest, s.st_mtime_ns)
+                if stat.S_ISDIR(s.st_mode):
+                    if depth == 1 and child.name.startswith(nested_prefixes):
+                        if len(nested) == 1000:
+                            raise Limit('entry-limit')
+                        nested.append(child.name)
+                    if depth == max_depth:
+                        raise Limit('depth-limit')
+                    walk(child.name, fd, depth + 1)
+                else:
+                    total += s.st_size
+    finally:
+        os.close(fd)
+
+try:
+    s = os.lstat(path)
+    newest = s.st_mtime_ns
+    if stat.S_ISDIR(s.st_mode):
+        walk(path)
+    else:
+        total = s.st_size
+    print(json.dumps([total, newest / 1000000, None, nested]))
+except Limit as error:
+    print(json.dumps([0, None, str(error), nested]))
+except OSError:
+    print(json.dumps([0, None, 'unreadable-or-changed', nested]))
+`;
+
+function measurePreviewTree(path: string, timeoutMs: number, entryLimit: number, runner: typeof runSync): PreviewTree {
+	const unknown = (reason: NonNullable<PreviewTree["unknown"]>): PreviewTree =>
+		({ sizeBytes: 0, newestMtimeMs: null, nested: [], unknown: reason });
+	if (timeoutMs < 1) return unknown("deadline");
+	try {
+		const result = runner(["python3", "-IB", "-c", PREVIEW_TREE, path, String(entryLimit), String(PLAN_TREE_DEPTH), ...NESTED_WORKDIR_PREFIXES],
+			{ deadline_s: timeoutMs / 1000, max_output_bytes: 2 << 20 });
+		if (result.timed_out) return unknown("deadline");
+		if (result.rc !== 0 || result.truncated || result.stderr.length > 0) return unknown("unreadable-or-changed");
+		const [sizeBytes, newestMtimeMs, issue, nested] = JSON.parse(new TextDecoder().decode(result.stdout));
+		if (!Array.isArray(nested) || nested.some(name => typeof name !== "string" || basename(name) !== name || !isNestedWorkDir(name)))
+			return unknown("unreadable-or-changed");
+		if (issue === "entry-limit" || issue === "depth-limit" || issue === "unreadable-or-changed")
+			return { sizeBytes: 0, newestMtimeMs: null, nested, unknown: issue };
+		if (issue === null && Number.isSafeInteger(sizeBytes) && sizeBytes >= 0 && Number.isFinite(newestMtimeMs))
+			return { sizeBytes, newestMtimeMs, nested };
+	} catch { /* Missing interpreter and invalid output both leave the measurement unknown. */ }
+	return unknown("unreadable-or-changed");
+}
+
+function inspectionSize(dir: string, deps: InspectDeps): number {
+	return deps.previewTree === undefined ? dirSize(dir) : deps.previewTree(dir).sizeBytes;
+}
+
+function inspectionMtime(dir: string, now: number, deps: InspectDeps): number | null {
+	return deps.previewTree === undefined ? idleSince(dir, now) : deps.previewTree(dir).newestMtimeMs;
+}
 
 function dirSize(dir: string, measure?: { entries: number; newestMtimeMs: number | null }): number {
 	let total = 0;
@@ -1500,7 +1601,7 @@ function beadClosed(bead: string, repo: string | null, run: ScratchRunner): bool
 function inspectByPid(dir: string, root: string, deps: InspectDeps, nameRequired: boolean, ownerRoot: string,
 	checkOpenFiles: (deps: InspectDeps, dir: string) => boolean | null): ScratchVerdict {
 	const sized = (action: ScratchAction, reason: string, owner: ScratchOwner | null = null): ScratchVerdict =>
-		({ dir, action, reason, owner, sizeBytes: dirSize(dir) });
+		({ dir, action, reason, owner, sizeBytes: inspectionSize(dir, deps) });
 	if (isSymlink(dir)) return { dir, action: "SKIP", reason: "session-is-symlink", owner: null, sizeBytes: 0 };
 	let stat;
 	try {
@@ -4007,8 +4108,11 @@ function applyUnownedLocked(dir: string, root: string, deps: ApplyDeps, planned?
 		if (!ownerMatchesScratchRoot(currentOwner, root, dir, deps)) {
 			return stop("owner-repo-outside-scratch-root", undefined, undefined, { owner: currentOwner });
 		}
-		if (inspectOne(dir, root, deps)?.action !== "QUARANTINE") {
-			return stop("final-recheck-refused", undefined, undefined, { owner: currentOwner });
+		const recheck = inspectOne(dir, root, deps);
+		if (recheck?.action !== "QUARANTINE") {
+			const reason = recheck?.reason;
+			return stop(reason === "owner-seat-alive" || reason === "owner-seat-liveness-unproven" ? reason : "final-recheck-refused",
+				undefined, undefined, { owner: currentOwner });
 		}
 	}
 	const entry = quarantineEntryFor(dir.slice(root.length + 1));
@@ -4221,6 +4325,7 @@ export type ScratchPressure = "NORMAL" | "WARN" | "RECLAIM" | "UNKNOWN";
 /** `sources` records where the root came from (override, developer, fleet-watch:<session>, herdr:<session>, chief, registered, fleet-test-tmp, temp, system-work). */
 export interface ScratchRootMetric { root: string; free_pct: number | null; scratch_gb: number; sources: string[] }
 export interface QuarantineBucket { entries: number; bytes: number }
+/** Quarantine byte totals exclude entries whose read-only measurement could not finish. */
 export interface QuarantineBucketReport {
 	young: QuarantineBucket;
 	expiredHeld: QuarantineBucket;
@@ -4228,6 +4333,7 @@ export interface QuarantineBucketReport {
 	oldestAgeMs: number | null;
 	readable: boolean;
 	ttlValid: boolean;
+	unknownSizeEntries?: number;
 }
 
 export function measureDiskFreePercent(path: string, readStats?: (path: string) => DiskCapacity | null): number | null {
@@ -4275,7 +4381,7 @@ function rootSourceMap(entries: readonly ScratchRootEntry[], systemWorkDirs: rea
 }
 
 export function quarantineBuckets(home: string, now = Date.now(), ttlMs?: number,
-	failedPaths: ReadonlySet<string> = new Set()): QuarantineBucketReport {
+	failedPaths: ReadonlySet<string> = new Set(), preview?: { roots: readonly string[]; measure: (dir: string) => PreviewTree; stopped: () => boolean }): QuarantineBucketReport {
 	const report: QuarantineBucketReport = {
 		young: { entries: 0, bytes: 0 },
 		expiredHeld: { entries: 0, bytes: 0 },
@@ -4293,7 +4399,8 @@ export function quarantineBuckets(home: string, now = Date.now(), ttlMs?: number
 			report.ttlValid = false;
 		}
 	}
-	for (const path of quarantineDirsFor(home, resolveScratchRoots(home))) {
+	for (const path of quarantineDirsFor(home, preview?.roots ?? resolveScratchRoots(home))) {
+		if (preview?.stopped()) break;
 		let entries: string[];
 		try {
 			entries = readdirSync(path);
@@ -4302,11 +4409,22 @@ export function quarantineBuckets(home: string, now = Date.now(), ttlMs?: number
 			continue;
 		}
 		for (const entry of entries) {
+			if (preview?.stopped()) break;
 			const quarantinedAt = quarantineTimeOf(entry);
 			if (quarantinedAt === null) continue;
 			const age = Math.max(0, now - quarantinedAt);
 			report.oldestAgeMs = report.oldestAgeMs === null ? age : Math.max(report.oldestAgeMs, age);
 			const itemPath = join(path, entry);
+			const bucket = age < ttl ? report.young
+				: entry.includes(".delete-") || failedPaths.has(itemPath) ? report.failed
+					: report.expiredHeld;
+			if (preview !== undefined) {
+				const measurement = preview.measure(itemPath);
+				bucket.entries++;
+				bucket.bytes += measurement.sizeBytes;
+				if (measurement.unknown !== undefined) report.unknownSizeEntries = (report.unknownSizeEntries ?? 0) + 1;
+				continue;
+			}
 			let bytes: number;
 			try {
 				bytes = isSymlink(itemPath) ? lstatSync(itemPath).size : dirSize(itemPath);
@@ -4314,9 +4432,6 @@ export function quarantineBuckets(home: string, now = Date.now(), ttlMs?: number
 				report.readable = false;
 				continue;
 			}
-			const bucket = age < ttl ? report.young
-				: entry.includes(".delete-") || failedPaths.has(itemPath) ? report.failed
-					: report.expiredHeld;
 			bucket.entries++;
 			bucket.bytes += bytes;
 		}
@@ -4360,23 +4475,23 @@ export function inspectOne(dir: string, root: string, deps: InspectDeps, nameReq
 	}
 	// RELEASELIVE1: a dir a registered user still runs in is never quarantined or reaped, released or not.
 	const user = blockingScratchUser(dir, deps.liveness);
-	if (user !== null) return { dir, action: "LIVE", reason: "user-live", owner: readReleaseRecord(dir, deps.bootMs ?? null)?.owner ?? null, sizeBytes: dirSize(dir) };
+	if (user !== null) return { dir, action: "LIVE", reason: "user-live", owner: readReleaseRecord(dir, deps.bootMs ?? null)?.owner ?? null, sizeBytes: inspectionSize(dir, deps) };
 	const released = readReleaseRecord(dir, deps.bootMs ?? null);
 	// A verified owner release (marker bound to the owner text, device and inode) stands whatever the directory's name,
 	// since a respawn rehomes .owner to the successor and keeps the creator's pid in the name.
 	const releasedNameOk = released !== null && (!released.legacy || basename(dir) === released.legacyName);
 	if (released && !released.legacy && !ownerMatchesScratchRoot(released.owner, root, dir, deps)) {
-		return { dir, action: "SKIP", reason: "owner-repo-outside-scratch-root", owner: released.owner, sizeBytes: dirSize(dir) };
+		return { dir, action: "SKIP", reason: "owner-repo-outside-scratch-root", owner: released.owner, sizeBytes: inspectionSize(dir, deps) };
 	}
 	if (released && dirname(dir) === root && resolve(dir) === dir && releasedNameOk) {
-		if (released.legacy) return { dir, action: "QUARANTINE", reason: "owner-released-would-quarantine", owner: released.owner, sizeBytes: dirSize(dir) };
+		if (released.legacy) return { dir, action: "QUARANTINE", reason: "owner-released-would-quarantine", owner: released.owner, sizeBytes: inspectionSize(dir, deps) };
 		// SCRATCHREAP2: a structured release is authority to collect, not proof the owner is gone.
 		// Quarantine waits for proven death/reuse; a live or unproven owner stays with evidence.
 		const assessment = assessOwnerRemoval(released.owner, deps);
 		if (assessment.blocked) return { dir, action: assessment.blocked.action, reason: assessment.blocked.reason,
-			owner: released.owner, sizeBytes: dirSize(dir), ownerLiveness: assessment.evidence };
+			owner: released.owner, sizeBytes: inspectionSize(dir, deps), ownerLiveness: assessment.evidence };
 		return { dir, action: "QUARANTINE", reason: "owner-released-would-quarantine",
-			owner: released.owner, sizeBytes: dirSize(dir), ownerLiveness: assessment.evidence };
+			owner: released.owner, sizeBytes: inspectionSize(dir, deps), ownerLiveness: assessment.evidence };
 	}
 	const verdict = inspectSession(dir, root, deps, nameRequired);
 	const mismatch = verdict.action === "SKIP" && verdict.reason === "session-name-owner-mismatch";
@@ -4403,22 +4518,33 @@ export function inspectOne(dir: string, root: string, deps: InspectDeps, nameReq
 		}
 		if (dead && lsofClearDir(deps, dir) === true) {
 			const nowMs = deps.now ?? Date.now();
-			const freshest = idleSince(dir, nowMs);
+			const freshest = inspectionMtime(dir, nowMs, deps);
 			if (freshest !== null && freshest < nowMs - QUARANTINE_IDLE_MS) {
+				// An invalid name does not discard the owner's recorded leases. Apply calls this branch again under the users lock.
+				if (labeled.agent !== null && labeled.session !== null) {
+					let held: boolean | null = null;
+					try {
+						held = deps.liveness.seatLive?.(labeled.agent, labeled.session) ?? null;
+						if (held === false && labeled.creatorSession !== undefined && labeled.creatorSession !== labeled.session)
+							held = deps.liveness.seatLive?.(labeled.agent, labeled.creatorSession) ?? null;
+					} catch { held = null; }
+					if (held !== false) return { ...verdict, reason: held ? "owner-seat-alive" : "owner-seat-liveness-unproven" };
+				}
 				return { dir, action: "QUARANTINE", reason: "owner-label-invalid-idle-72h-would-quarantine",
-					owner: labeled, sizeBytes: dirSize(dir) };
+					owner: labeled, sizeBytes: inspectionSize(dir, deps) };
 			}
 		}
 		return verdict;
 	}
 	if (mismatch || (verdict.action === "SKIP" && (verdict.reason === "no-owner-file" ||
 		verdict.reason === "malformed-owner-file" || verdict.reason === "owner-identity-incomplete"))) {
-		const freshest = idleSince(dir, deps.now ?? Date.now());
+		const freshest = inspectionMtime(dir, deps.now ?? Date.now(), deps);
 		const idleMs = unownedIdleMs(dir, deps);
+		if (freshest === null && deps.previewTree !== undefined) return { ...verdict, reason: "idle-proof-unavailable" };
 		if (freshest !== null && freshest < (deps.now ?? Date.now()) - idleMs) {
 			return { ...quarantineCandidate, action: "QUARANTINE",
 				reason: `${mismatch ? "mismatched-owner" : "unowned"}-${freshest < (deps.now ?? Date.now()) - QUARANTINE_IDLE_MS ? "idle-72h" : "idle-12h-reclaim"}-would-quarantine`,
-				sizeBytes: dirSize(dir) };
+				sizeBytes: inspectionSize(dir, deps) };
 		}
 		if (!mismatch) return verdict.reason === "malformed-owner-file"
 			? { ...verdict, action: "LIVE", reason: "malformed-owner-file-but-active" }
@@ -4428,7 +4554,11 @@ export function inspectOne(dir: string, root: string, deps: InspectDeps, nameReq
 }
 
 /** Test-run work dirs nested inside a session dir (omp-kit-integrations-*, kitlib omp-kit-integrations.<pid>.<6> and omp-kit-work.*): visited without the name-pid suffix rule so the dead-pid rule applies wherever TMPDIR put them. Pid-less names fall through to the unowned lifecycle. */
-const NESTED_WORKDIR = /^omp-kit-(integrations[-.]|work\.)/;
+const NESTED_WORKDIR_PREFIXES = ["omp-kit-integrations-", "omp-kit-integrations.", "omp-kit-work."] as const;
+function isNestedWorkDir(path: string, start = 0): boolean {
+	for (const prefix of NESTED_WORKDIR_PREFIXES) if (path.startsWith(prefix, start)) return true;
+	return false;
+}
 
 function eachSessionDir(root: string, visit: (dir: string) => void, visitNested: (dir: string) => void = visit): void {
 	let entries: string[];
@@ -4450,12 +4580,12 @@ function eachSessionDir(root: string, visit: (dir: string) => void, visitNested:
 			continue;
 		}
 		for (const child of children) {
-			if (NESTED_WORKDIR.test(child)) visitNested(join(root, entry, child));
+			if (isNestedWorkDir(child)) visitNested(join(root, entry, child));
 		}
 	}
 }
 
-export interface BunBuildVerdict { path: string; action: "REAP" | "KEEP"; reason: string; sizeBytes: number }
+export interface BunBuildVerdict { path: string; action: "REAP" | "KEEP" | "SKIP"; reason: string; sizeBytes: number }
 
 const BUN_BUILD_NAME = /^\.[A-Za-z0-9_-]+-00000000\.bun-build$/;
 const BUN_BUILD_MIN_AGE_MS = 60 * 60 * 1000;
@@ -4516,9 +4646,18 @@ function applyBunBuildFile(row: BunBuildVerdict, entries: readonly ScratchRootEn
 	}
 }
 
+export interface ScratchPlanVerdict extends ScratchVerdict {
+	/** Present when sizeBytes is not measured; public JSON emits null, not a guessed count. */
+	sizeStatus?: "UNKNOWN";
+	sizeReason?: NonNullable<PreviewTree["unknown"]>;
+}
+
 export interface ScratchPlan {
 	roots: string[];
-	sessions: ScratchVerdict[];
+	sessions: ScratchPlanVerdict[];
+	/** PARTIAL means numeric totals are known-byte subtotals, not whole-tree sizes. */
+	overall: "OK" | "PARTIAL";
+	scanComplete: boolean;
 	bunBuilds: BunBuildVerdict[];
 	orphans: OrphanProcess[];
 	orphanDecisions: ScratchOrphanDecision[];
@@ -4557,49 +4696,150 @@ function checkScopedQuarantine(verdict: ScratchVerdict | null, deps: InspectDeps
 		: { ...verdict, action: "SKIP", reason: "lsof-evidence-unavailable" };
 }
 
-export function planScratch(home: string, deps: InspectDeps): ScratchPlan {
+export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlanLimits = {}): ScratchPlan {
+	const deadline = performance.now() + (limits.planMs ?? PLAN_MS);
+	const stopped = () => performance.now() >= deadline;
+	const run: ScratchRunner = (argv, opts) => {
+		const remaining = deadline - performance.now();
+		if (remaining < 1) return { code: null, stdout: "", stderr: "scratch plan deadline" };
+		return deps.run(argv, { ...opts, timeoutMs: Math.min(remaining, opts?.timeoutMs ?? 30_000) });
+	};
 	const entries = resolveScratchRootEntries(home);
 	const roots = entries.map(entry => entry.root);
 	const systemWorkDirs = resolveSystemWorkDirs(deps);
-	const sessions: ScratchVerdict[] = [];
+	const sessions: ScratchPlanVerdict[] = [];
+	const measure = (dir: string) => measurePreviewTree(dir,
+		Math.min(deadline - performance.now(), limits.treeMs ?? PLAN_TREE_MS), limits.treeEntries ?? PLAN_TREE_ENTRIES, limits.measureRun ?? runSync);
+	let measuredPath: string | undefined;
+	let measurement: PreviewTree;
+	const previewTree = (dir: string): PreviewTree => {
+		if (measuredPath !== dir) {
+			measurement = measure(dir);
+			measuredPath = dir;
+		}
+		return measurement;
+	};
 	let lsofFailure: string | undefined;
-	const snapshot = takeLsofPipeSnapshot(deps.run, deps.lsofTimeoutMs, reason => { lsofFailure = reason; });
+	const snapshot = takeLsofPipeSnapshot(run, deps.lsofTimeoutMs, reason => { lsofFailure = reason; });
+	let rootUnreadable = false;
+	const readRoot = (root: string): string[] => {
+		try { return readdirSync(root); } catch { rootUnreadable = true; return []; }
+	};
+	// Match immediate nested work candidates in the name stream, before any preview
+	// lookup. The bounded tree walk still decides which nested directories to visit.
+	const rootNames = new Map<string, string[]>();
 	const scope = snapshot === null ? new Set(systemWorkDirs) : undefined;
-	if (scope !== undefined) for (const root of roots)
-		eachSessionDir(root, dir => { scope.add(dir); });
-	const scoped = scope === undefined ? undefined : bulkScopedLsof(deps.run, Infinity, scope);
-	const starts = scoped === undefined ? undefined : scopedOrphanStarts(deps.run);
-	const snapDeps: InspectDeps = { ...deps, lsofSnapshot: snapshot, ...(scoped === undefined ? {} : { scopedLsof: scoped.scan }),
-		bootMs: deps.bootMs ?? systemBootMs(deps.run), checkoutNameCache: deps.checkoutNameCache ?? new Map() };
+	if (scope !== undefined) for (const root of roots) {
+		if (stopped()) break;
+		const names = readRoot(root);
+		rootNames.set(root, names);
+		for (const name of names) {
+			if (stopped()) break;
+			scope.add(join(root, name));
+		}
+	}
+	const scoped = scope === undefined ? undefined : bulkScopedLsof(run,
+		Date.now() + (deadline - performance.now()), scope, undefined, scope, path => {
+			if (!isNestedWorkDir(path, path.lastIndexOf("/") + 1)) return false;
+			const parent = dirname(path);
+			return scope.has(parent) && basename(parent) !== QUARANTINE_LOCAL_DIR && rootNames.has(dirname(parent));
+		});
+	const starts = scoped === undefined || stopped() ? undefined : scopedOrphanStarts(run);
+	const leases = new Map<string, boolean | null>();
+	const deferred: number[] = [];
+	const leaseVeto = (owner: ScratchOwner | null): string | null => {
+		if (owner?.session == null) return "owner-seat-liveness-unproven";
+		const seat = leases.get(owner.session);
+		const creator = owner.creatorSession === undefined ? seat : leases.get(owner.creatorSession);
+		if (seat === true || creator === true) return "owner-seat-alive";
+		return seat === false && creator === false ? null : "owner-seat-liveness-unproven";
+	};
+	const snapDeps: InspectDeps = { ...deps, run, previewTree, lsofSnapshot: snapshot,
+		...(scoped === undefined ? {} : { scopedLsof: scoped.scan }),
+		bootMs: deps.bootMs ?? systemBootMs(run), checkoutNameCache: deps.checkoutNameCache ?? new Map(),
+		liveness: { ...deps.liveness, seatLive: (agent, session) => {
+			const cached = leases.get(session);
+			if (cached !== undefined) return cached;
+			const remaining = deadline - performance.now();
+			const state = remaining < 1 ? null
+				: deps.liveness.seatLive?.(agent, session, { snapshot, timeoutMs: Math.min(remaining, 10_000) }) ?? null;
+			leases.set(session, state);
+			return state;
+		} } };
 	const record = (candidate: ScratchVerdict | null) => {
-		let verdict = checkScopedQuarantine(candidate, snapDeps);
+		let verdict: ScratchPlanVerdict | null = checkScopedQuarantine(candidate, snapDeps);
 		if (verdict === null) return;
 		if (lsofFailure !== undefined && verdict.reason.endsWith("lsof-evidence-unavailable"))
 			verdict = { ...verdict, detail: lsofFailure };
-		sessions.push(verdict);
-		deps.onProgress?.(verdict);
+		const removal = verdict.action === "REAP" || verdict.action === "QUARANTINE" || verdict.action === "DELETE";
+		const sizeIssue = measuredPath === verdict.dir ? measurement.unknown : removal ? "unreadable-or-changed" : undefined;
+		if (sizeIssue !== undefined) {
+			verdict = { ...verdict, sizeStatus: "UNKNOWN", sizeReason: sizeIssue,
+				action: removal ? "SKIP" : verdict.action, reason: removal ? "scratch-plan-size-unknown" : verdict.reason };
+		}
+		const index = sessions.push(verdict) - 1;
+		// Do not stream provisional removals whose eligibility depends on whether the finished plan is partial.
+		if (removal && sizeIssue === undefined && leaseVeto(verdict.owner) !== null) deferred.push(index);
+		else deps.onProgress?.(verdict);
 	};
 	const visit = (dir: string, root: string, nameRequired = true) => {
-		// A root-local quarantine holds entries already counted by quarantineBuckets; never visit it as a session dir.
-		if (basename(dir) === QUARANTINE_LOCAL_DIR && dirname(dir) === root) return;
 		const verdict = inspectOne(dir, root, snapDeps, nameRequired);
 		if (scoped !== undefined && starts?.size && verdict?.action === "LIVE" && verdict.owner &&
 			hasProcessIdentity(verdict.owner) && dirname(dir) === root) scoped.scan(dir);
 		record(verdict);
 	};
-	for (const root of roots) eachSessionDir(root, dir => visit(dir, root), dir => visit(dir, root, false));
-	for (const dir of systemWorkDirs) record(inspectSystemWorkDir(dir, snapDeps));
+	for (const root of roots) {
+		if (stopped()) break;
+		const names = rootNames.get(root) ?? readRoot(root);
+		for (const name of names) {
+			if (stopped()) break;
+			if (name === QUARANTINE_LOCAL_DIR) continue;
+			const dir = join(root, name);
+			visit(dir, root);
+			// The same stream finds immediate nested work dirs; no second scan of wide session dirs.
+			if (measuredPath === dir) {
+				for (const child of measurement.nested) {
+					if (stopped()) break;
+					visit(join(dir, child), root, false);
+				}
+			}
+		}
+	}
+	for (const dir of systemWorkDirs) {
+		if (stopped()) break;
+		record(inspectSystemWorkDir(dir, snapDeps));
+	}
 	const allRoots = [...new Set([...roots, ...systemWorkDirs.map(dirname)])];
-	const orphanDecisions = scoped === undefined || starts === undefined ? scratchOrphanDecisions(home, snapDeps)
+	const orphanCandidates = stopped() ? [] : scoped === undefined || starts === undefined
+		? scratchOrphanDecisions(home, snapDeps)
 		: scratchOrphanDecisions(home, { ...snapDeps, scopedLsof: scoped.probe }, { ...scoped, starts });
-	const orphans = orphanDecisions.flatMap(row => row.proof === undefined ? [] : [row.proof]);
+	const bunBuildCandidates = stopped() ? [] : inspectBunBuildFiles(entries, snapDeps);
+	const buckets = quarantineBuckets(home, deps.now ?? Date.now(), undefined, new Set(), { roots, measure, stopped });
+	const scanComplete = !stopped() && !rootUnreadable;
+	const partial = !scanComplete || !buckets.readable || (buckets.unknownSizeEntries ?? 0) > 0
+		|| sessions.some(row => row.sizeStatus === "UNKNOWN")
+		|| deferred.some(index => {
+			const session = sessions[index]!.owner?.session;
+			return session != null && leases.get(session) !== false;
+		});
+	for (const index of deferred) {
+		const row = sessions[index]!;
+		const reason = partial ? leaseVeto(row.owner) : null;
+		if (reason !== null) sessions[index] = { ...row, action: "SKIP", reason };
+		deps.onProgress?.(sessions[index]!);
+	}
 	const sized = dedupeNestedSizes(sessions);
 	const totals = summarizeScratch(sized, allRoots);
 	const rootMetrics = scratchRootMetrics(allRoots, totals.sizeByRoot, deps.statfs, rootSourceMap(entries, systemWorkDirs));
-	const bunBuilds = inspectBunBuildFiles(entries, snapDeps);
+	// These discoveries have no directory size and lease pair that can authorize an action in a partial preview.
+	const bunBuilds = partial ? bunBuildCandidates.map(row => row.action === "REAP"
+		? { ...row, action: "SKIP" as const, reason: "owner-seat-liveness-unproven" } : row) : bunBuildCandidates;
+	const orphanDecisions: ScratchOrphanDecision[] = partial ? orphanCandidates.map(({ proof, ...row }) => proof === undefined
+		? row : { ...row, status: "preserved" as const, reason: "scratch-plan-partial" }) : orphanCandidates;
+	const orphans = orphanDecisions.flatMap(row => row.proof === undefined ? [] : [row.proof]);
 	return { roots: allRoots, sessions: sized, bunBuilds, orphans, orphanDecisions, totals, rootMetrics,
-		pressure: pressureForRoots(rootMetrics), quarantineBuckets: quarantineBuckets(home, deps.now ?? Date.now(),
-			undefined, new Set()),
+		overall: partial ? "PARTIAL" : "OK", scanComplete,
+		pressure: pressureForRoots(rootMetrics), quarantineBuckets: buckets,
 		unownedActiveRule: UNOWNED_ACTIVE_RULE,
 		reapableBytes: sized.filter(v => v.action === "REAP").reduce((n, v) => n + v.sizeBytes, 0)
 			+ bunBuilds.filter(v => v.action === "REAP").reduce((n, v) => n + v.sizeBytes, 0),
@@ -4637,7 +4877,7 @@ export interface ScratchGap { dir: string; label: string; agent: string | null; 
 
 export interface ScratchGapReport { rows: ScratchGap[]; by_agent: Record<string, number>; by_class: Record<string, { count: number; bytes: number; guard: string }> }
 
-export interface ScratchApplyResult extends ScratchPlan {
+export interface ScratchApplyResult extends Omit<ScratchPlan, "overall" | "scanComplete"> {
 	applied: ScratchVerdict[];
 	killed: ScratchOrphanResult[];
 	expired: ScratchVerdict[];

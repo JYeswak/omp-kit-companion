@@ -1,0 +1,215 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { delimiter, join, resolve } from "node:path";
+import { applyUnowned, inspectOne, planScratch, type InspectDeps } from "../../src/scratch.ts";
+import { runSync } from "../../src/kitlib/run.ts";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
+
+const repo = resolve(import.meta.dir, "../..");
+const scratch = join(repo, "var", "agent-tmp");
+mkdirSync(scratch, { recursive: true });
+
+function fixture() {
+	const tmp = ownedTmp("scratch-plan-bounds", { root: scratch });
+	const home = realpathSync(tmp.path);
+	const work = join(home, "work");
+	const root = join(work, "var", "agent-tmp");
+	mkdirSync(root, { recursive: true });
+	const saved = [process.env.OMP_KIT_SCRATCH_ROOTS, process.env.XDG_STATE_HOME];
+	process.env.OMP_KIT_SCRATCH_ROOTS = root;
+	process.env.XDG_STATE_HOME = join(home, "state");
+	const deps: InspectDeps = {
+		liveness: { signalAlive: () => false, psVisible: () => false, processStart: () => null },
+		run: () => ({ code: 1, stdout: "", stderr: "" }),
+		checkoutProbe: () => null,
+		statfs: () => ({ bavail: 40, blocks: 100 }),
+	};
+	return { home, work, root, deps, cleanup() {
+		for (const [index, key] of ["OMP_KIT_SCRATCH_ROOTS", "XDG_STATE_HOME"].entries()) {
+			const value = saved[index];
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+		tmp.cleanup();
+	} };
+}
+
+test("scratch plan streams a wide tree within its entry budget, preserving exact neighboring bytes", () => {
+	const w = fixture();
+	try {
+		const wide = join(w.root, "wide");
+		const small = join(w.root, "small");
+		const old = new Date("2020-01-01T00:00:00Z");
+		mkdirSync(wide);
+		mkdirSync(small);
+		for (let i = 0; i < 4096; i++) {
+			const path = join(wide, `entry-${i}`);
+			writeFileSync(path, "x");
+			utimesSync(path, old, old);
+		}
+		utimesSync(wide, old, old);
+		writeFileSync(join(small, "payload"), "exact");
+		symlinkSync(wide, join(small, "link"));
+		const plan = planScratch(w.home, w.deps, { treeEntries: 256, treeMs: fixtureDeadlineS(1) * 1000 });
+		expect({ overall: plan.overall, complete: plan.scanComplete }).toEqual({ overall: "PARTIAL", complete: true });
+		expect(plan.sessions.find(row => row.dir === wide)).toMatchObject({
+			action: "SKIP", reason: "idle-proof-unavailable", sizeStatus: "UNKNOWN", sizeReason: "entry-limit",
+		});
+		expect(plan.sessions.find(row => row.dir === small)).toMatchObject({ action: "LIVE", sizeBytes: 5 + Buffer.byteLength(wide) });
+		expect(plan.totals.sizeByRoot[w.root]).toBe(5 + Buffer.byteLength(wide));
+	} finally { w.cleanup(); }
+}, fixtureDeadlineS() * 1000);
+
+test("scratch plan times out one slow tree without dropping its neighboring control", () => {
+	const w = fixture();
+	try {
+		const slow = join(w.root, "slow");
+		const small = join(w.root, "small");
+		for (const dir of [slow, small]) {
+			mkdirSync(dir);
+			writeFileSync(join(dir, "payload"), "exact");
+		}
+		const treeMs = fixtureDeadlineS(0.5) * 1000;
+		let capturedTimeout: boolean | undefined;
+		const plan = planScratch(w.home, w.deps, { treeMs, measureRun: (argv, opts) => {
+			if (!argv.includes(slow)) return runSync(argv, opts);
+			// One leaf process: if it survives the timeout it execs the real measurement.
+			const child = runSync(["python3", "-IB", "-c",
+				"import os,sys,time; time.sleep(float(sys.argv[1])); os.execvp(sys.argv[2],sys.argv[2:])",
+				String(treeMs / 500), ...argv], opts);
+			capturedTimeout = child.timed_out;
+			return child;
+		} });
+		expect(plan.overall).toBe("PARTIAL");
+		expect(plan.scanComplete).toBe(true);
+		expect(plan.sessions.find(row => row.dir === slow)).toMatchObject({ action: "SKIP", sizeStatus: "UNKNOWN", sizeReason: "deadline" });
+		expect(plan.sessions.find(row => row.dir === small)).toMatchObject({ action: "LIVE", sizeBytes: 5 });
+		expect(capturedTimeout).toBe(true);
+	} finally { w.cleanup(); }
+}, fixtureDeadlineS() * 1000);
+
+test("scratch plan reuses lease observations only within one preview", () => {
+	const w = fixture();
+	try {
+		for (const [label, pid, session] of [["first", 7331, "session-one"], ["second", 7332, "session-one"], ["third", 7333, "session-two"]] as const) {
+			const dir = join(w.root, `${label}.${pid}`);
+			mkdirSync(dir);
+			writeFileSync(join(dir, ".owner"), JSON.stringify({ pid, label, repo: w.work,
+				created: "2020-01-01T00:00:00Z", agent: "TestSeat", session }));
+		}
+		let held: boolean | null = true;
+		const probes: string[] = [];
+		w.deps.liveness.seatLive = (_agent, session) => { probes.push(session); return session === "session-one" ? held : null; };
+		const first = planScratch(w.home, w.deps);
+		expect(probes.sort()).toEqual(["session-one", "session-two"]);
+		expect(first.sessions.filter(row => row.reason === "owner-seat-alive")).toHaveLength(2);
+		expect(first.sessions.filter(row => row.reason === "owner-seat-liveness-unproven")).toHaveLength(1);
+		held = false;
+		const next = planScratch(w.home, w.deps);
+		expect(next.sessions.filter(row => row.action === "REAP")).toHaveLength(2);
+		expect(probes).toHaveLength(4);
+	} finally { w.cleanup(); }
+});
+
+test("partial preview skips a reap candidate with unknown size and keeps a measured control", () => {
+	const w = fixture();
+	try {
+		const oversized = join(w.root, "oversized.7331");
+		const measured = join(w.root, "measured.7332");
+		for (const [dir, pid, label] of [[oversized, 7331, "oversized"], [measured, 7332, "measured"]] as const) {
+			mkdirSync(dir);
+			writeFileSync(join(dir, ".owner"), JSON.stringify({
+				pid, label, repo: w.work, created: "2020-01-01T00:00:00Z", agent: "TestSeat", session: "session-one",
+			}));
+		}
+		writeFileSync(join(oversized, "payload"), "too wide");
+		w.deps.liveness.seatLive = () => false;
+		const progress: string[] = [];
+		w.deps.onProgress = row => { if (row.dir === oversized) progress.push(row.action); };
+		const plan = planScratch(w.home, w.deps, { treeEntries: 1 });
+		expect(plan.overall).toBe("PARTIAL");
+		expect(plan.sessions.find(row => row.dir === oversized)).toMatchObject({
+			action: "SKIP", reason: "scratch-plan-size-unknown", sizeStatus: "UNKNOWN", sizeReason: "entry-limit",
+		});
+		const control = plan.sessions.find(row => row.dir === measured);
+		expect(control?.action).toBe("REAP");
+		expect(plan.reapableBytes).toBe(control!.sizeBytes);
+		expect(progress).toEqual(["SKIP"]);
+	} finally { w.cleanup(); }
+});
+
+test("partial preview skips an invalid-label quarantine candidate with an unprobed lease", () => {
+	const w = fixture();
+	try {
+		const dir = join(w.root, "invalid.7331");
+		mkdirSync(dir);
+		const owner = join(dir, ".owner");
+		writeFileSync(owner, JSON.stringify({
+			pid: 7331, label: "invalid label", repo: w.work, created: "2020-01-01T00:00:00Z", agent: "TestSeat", session: "invalid-lease",
+		}));
+		const old = new Date("2020-01-01T00:00:00Z");
+		utimesSync(owner, old, old);
+		utimesSync(dir, old, old);
+		process.env.OMP_KIT_SCRATCH_ROOTS = [w.root, join(w.home, "unavailable")].join(delimiter);
+		const progress: string[] = [];
+		w.deps.onProgress = row => { if (row.dir === dir) progress.push(row.action); };
+		const plan = planScratch(w.home, w.deps);
+		expect(plan.overall).toBe("PARTIAL");
+		const row = plan.sessions.find(row => row.dir === dir);
+		expect(row?.sizeBytes).toBeGreaterThan(0);
+		expect(row).toMatchObject({ action: "SKIP", reason: "owner-seat-liveness-unproven" });
+		expect(plan.quarantinableBytes).toBe(0);
+		expect(progress).toEqual(["SKIP"]);
+	} finally { w.cleanup(); }
+});
+
+test("apply rechecks the invalid-label lease and quarantines only when it is known unheld", () => {
+	const w = fixture();
+	try {
+		const old = new Date("2020-01-01T00:00:00Z");
+		for (const state of [null, true, false] as const) {
+			const dir = join(w.root, `invalid.7331.${state}`);
+			mkdirSync(dir);
+			const owner = join(dir, ".owner");
+			const marker = JSON.stringify({
+				pid: 7331, label: "invalid label", repo: w.work, created: old.toISOString(), agent: "TestSeat", session: "invalid-lease",
+			});
+			writeFileSync(owner, marker);
+			utimesSync(owner, old, old);
+			utimesSync(dir, old, old);
+			w.deps.liveness.seatLive = () => false;
+			const planned = inspectOne(dir, w.root, w.deps);
+			expect(planned?.action).toBe("QUARANTINE");
+			w.deps.liveness.seatLive = () => state;
+			const result = applyUnowned(dir, w.root, { ...w.deps, home: w.home }, planned!);
+			if (state === false) {
+				expect(result).toMatchObject({ action: "QUARANTINE", reason: "owner-label-invalid-idle-72h-quarantined" });
+				expect(existsSync(dir)).toBe(false);
+				expect(readFileSync(join(result.dir, ".owner"), "utf8")).toBe(marker);
+			} else {
+				expect(result).toMatchObject({ action: "SKIP", reason: state ? "owner-seat-alive" : "owner-seat-liveness-unproven" });
+				expect(readFileSync(owner, "utf8")).toBe(marker);
+			}
+		}
+	} finally { w.cleanup(); }
+});
+
+test("scratch plan CLI exposes null instead of zero for an unknown size", () => {
+	const w = fixture();
+	try {
+		const deep = join(w.root, "deep");
+		mkdirSync(join(deep, ...Array<string>(64).fill("d")), { recursive: true });
+		const env = { ...process.env, HOME: w.home, TMPDIR: w.home, GIT_CEILING_DIRECTORIES: w.home };
+		expect(runFixture(["git", "-c", "init.templateDir=", "init", "--quiet"], { cwd: w.work, env }).rc).toBe(0);
+		const result = runFixture([process.execPath, "src/cli.ts", "scratch", "plan", "--json"], {
+			cwd: repo, env,
+		});
+		expect(result.rc).toBe(0);
+		const { data } = JSON.parse(new TextDecoder().decode(result.stdout));
+		expect(data.overall).toBe("PARTIAL");
+		expect(data.sessions.find((row: { dir: string }) => row.dir === deep)).toMatchObject({
+			action: "SKIP", sizeStatus: "UNKNOWN", sizeReason: "depth-limit", sizeBytes: null,
+		});
+	} finally { w.cleanup(); }
+}, fixtureDeadlineS() * 1000);

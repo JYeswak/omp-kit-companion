@@ -421,7 +421,8 @@ const scratchGateData: DataSchema = { type: "object", required: ["overall", "poi
 	owed: { type: "array", items: { type: "string" } },
 } };
 const scratchData: DataSchema = { type: "object", required: ["overall"], properties: {
-	overall: { enum: ["OK", "CHANGED", "FINDINGS", "UNAVAILABLE", "UNVERIFIED"] },
+	overall: { enum: ["OK", "CHANGED", "FINDINGS", "UNAVAILABLE", "UNVERIFIED", "PARTIAL"] },
+	scanComplete: { type: "boolean" },
 	// scratch new: owned root, optional separate export content, TMPDIR line and release capability.
 	dir: { type: "string" }, exportDir: { type: "string" }, exportLine: { type: "string" }, capability: { type: "string" },
 	roots: { type: "array", items: { type: "string" } },
@@ -434,6 +435,7 @@ const scratchData: DataSchema = { type: "object", required: ["overall"], propert
 		expiredHeld: { type: "object", required: ["entries", "bytes"], properties: { entries: { type: "number" }, bytes: { type: "number" } } },
 		failed: { type: "object", required: ["entries", "bytes"], properties: { entries: { type: "number" }, bytes: { type: "number" } } },
 		oldestAgeMs: { type: ["number", "null"] }, readable: { type: "boolean" }, ttlValid: { type: "boolean" },
+		unknownSizeEntries: { type: "number" },
 	} },
 	receipt: { type: "object", properties: {
 		started_at: { type: "string" }, finished_at: { type: "string" },
@@ -444,7 +446,9 @@ const scratchData: DataSchema = { type: "object", required: ["overall"], propert
 	} },
 	sessions: { type: "array", items: { type: "object", required: ["dir", "action", "reason", "sizeBytes", "owner"], properties: {
 		dir: { type: "string" }, action: { enum: ["REAP", "QUARANTINE", "DELETE", "LIVE", "SKIP"] },
-		reason: { type: "string" }, detail: { type: "string" }, sizeBytes: { type: "number" },
+		reason: { type: "string" }, detail: { type: "string" }, sizeBytes: { type: ["number", "null"] },
+		sizeStatus: { enum: ["UNKNOWN"] },
+		sizeReason: { enum: ["deadline", "entry-limit", "depth-limit", "unreadable-or-changed"] },
 		owner: { type: ["object", "null"], properties: { pid: { type: "number" }, processStart: { type: ["string", "null"] },
 			label: { type: "string" }, repo: { type: "string" }, createdAt: { type: "string" }, argv0: { type: ["string", "null"] } } },
 		cause: { enum: ["permission", "immutable-flag", "open-fd", "lsof-unavailable", "unknown", "delete-leftover"] },
@@ -1283,7 +1287,7 @@ export const COMMANDS: readonly Command[] = [
 				{ name: "--export", value: "COMMIT", description: "Exact commit to export into data.exportDir (<data.dir>/src); data.dir stays the owned root for TMPDIR and release" },
 				{ name: "--print-dir", description: "Print only the absolute owned dir and exit 0; on any refusal print nothing on stdout, the reason on stderr, and exit nonzero (mktemp's contract). It returns no release capability, so only the creating registered seat incarnation or the verified live invoking shell can release the dir; an arbitrary or non-shell caller outside those still needs the JSON release capability, and the dir waits for the reaper. To keep the capability, fail-closed (PRINTDIRCAP1): S=$(omp-kit scratch new --label X --json) || { printf '%s\\n' \"$S\" >&2; exit 1; }; TMPDIR=$(printf '%s' \"$S\" | jq -er .data.dir) || exit 1; CAP=$(printf '%s' \"$S\" | jq -er .data.capability) || exit 1; export TMPDIR; then omp-kit scratch release \"$TMPDIR\" --capability \"$CAP\" --bin throwaway --now. Keep each assignment apart from export (export's own status is 0, so `export TMPDIR=$(...) || exit 1` never exits) and never use `jq -r` without -e: a refusal becomes the path `null`. Exclusive with --json" },
 			], example: "S=$(omp-kit scratch new --label probe --json) || { printf '%s\\n' \"$S\" >&2; exit 1; }; TMPDIR=$(printf '%s' \"$S\" | jq -er .data.dir) || exit 1; CAP=$(printf '%s' \"$S\" | jq -er .data.capability) || exit 1; export TMPDIR", runnable: false, dataSchema: scratchData },
-			{ name: "plan", description: "Read-only report over all scratch roots with sized rows and per-root/per-verdict totals; changes nothing", usage: "scratch plan", flags: [], example: "omp-kit scratch plan --json", runnable: false, dataSchema: scratchData },
+			{ name: "plan", description: "Read-only scratch preview. PARTIAL means the scan or measurements did not finish: UNKNOWN row sizes are null, and totals are measured subtotals, not an apply authorization", usage: "scratch plan", flags: [], example: "omp-kit scratch plan --json", runnable: false, dataSchema: scratchData },
 			{ name: "mine", description: "List the caller's own scratch dirs (owner agent and session, or the caller's exact pid) with their state (unreleased, released, held, hold-expired) and bin; a dir that records its creator_session is listed only to that incarnation (--session, else PI_SESSION_ID), and to the seat's main session once the creator's lease is no longer held; live process_start-matching owners are in-use and not owed; exit 0, overall FINDINGS while any is unreleased or its hold expired. Read-only unless --at is given", usage: "scratch mine [--at review|close|session-end] [--session ID]", flags: [
 				{ name: "--at", value: "review|close|session-end", description: "The disposal point asking: appends one flag row to the reap log when the caller has unreleased or hold-expired dirs, so a week of flags can be audited before the warning is promoted to a refusal" },
 				{ name: "--session", value: "ID", description: "The calling agent's own omp session id, for a caller whose environment does not carry it (a guard extension in the seat's omp process); overrides PI_SESSION_ID for attribution only. A malformed id is refused SCRATCH_SESSION_INVALID" },

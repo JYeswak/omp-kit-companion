@@ -4812,7 +4812,9 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 	}
 	if (sub === "plan") {
 		const plan = planScratch(home, deps);
-		return { code: 0, data: { overall: "OK", roots: plan.roots, sessions: plan.sessions, orphans: plan.orphans,
+		return { code: 0, data: { overall: plan.overall, scanComplete: plan.scanComplete, roots: plan.roots,
+			sessions: plan.sessions.map(row => row.sizeStatus === "UNKNOWN" ? { ...row, sizeBytes: null } : row),
+			orphans: plan.orphans,
 			reapableBytes: plan.reapableBytes, quarantinableBytes: plan.quarantinableBytes, totals: plan.totals,
 			rootMetrics: plan.rootMetrics, pressure: plan.pressure, quarantineBuckets: plan.quarantineBuckets,
 			unownedActiveRule: plan.unownedActiveRule }, verification: "UNVERIFIED" };
