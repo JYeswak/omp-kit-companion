@@ -42,12 +42,15 @@ test("measurement above threshold diagnoses before deferring; admitted control e
 	expect(refused.code, refused.stderr).toBe(75);
 	expect(refused.stderr).toContain("LOAD_DIAGNOSIS");
 	expect(refused.stderr).toContain('"pid":');
-	expect(refused.stderr).toContain('"command":');
-	expect(refused.stderr).toContain('"owner":');
+	expect(refused.stderr).toContain('"owner_kind":');
+	expect(refused.stderr).not.toContain('"command":');
+	expect(refused.stderr).not.toContain('"cwd":');
+	expect(refused.stderr).not.toContain('"owner":');
 	expect(existsSync(marker)).toBe(false);
 	expect(refused.stderr.indexOf("LOAD_DIAGNOSIS")).toBeLessThan(refused.stderr.indexOf("RESOURCE_DEFERRED"));
 	const census = JSON.parse(readFileSync(join(root, "state/omp-kit/load/census.json"), "utf8"));
 	expect(census.machine.load1).toBe(100000);
+	expect(census.processes).toContainEqual(expect.objectContaining({ command: expect.any(String), owner: expect.any(String) }));
 	const admitted = await invoke(root, args);
 	expect(admitted.code, admitted.stderr).toBe(0);
 	expect(readFileSync(marker, "utf8")).toBe("measured");
@@ -73,11 +76,13 @@ test("high load stops only an expired incarnation-bound kit job, never an unregi
 		const start = incarnationSync(expired.pid)!.start;
 		const dir = await seedJob(root, { id: "expired", pid: expired.pid, process_start: start });
 		const path = join(dir, "expired.json");
-		writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), max_runtime_s: 1 }));
+		const privateLabel = "private-load-label";
+		writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), label: privateLabel, max_runtime_s: 1 }));
 		await seedJob(root, { id: "reused", pid: foreign.pid, process_start: "Thu Jan 1 00:00:00 1970" });
 		const result = await invoke(root, ["heavy", "--no-wait", "--", "true"], { OMP_KIT_HEAVY_FAKE_LOAD1: "100000" });
 		expect(result.code, result.stderr).toBe(75);
 		expect(result.stderr).toContain(`LOAD_ACTION stopped-expired-kit-job pid=${expired.pid}`);
+		expect(result.stderr).not.toContain(privateLabel);
 		expect((await expired.exited).rc).toBe(-15);
 		expect(incarnationSync(foreign.pid)).not.toBeNull();
 	} finally {

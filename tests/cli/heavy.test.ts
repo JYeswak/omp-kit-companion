@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp";
@@ -294,6 +294,40 @@ test.concurrent("CI=1 alone does not bypass LOAD1 admission", async () => {
 	expect(result.code).toBe(75);
 	expect(result.stderr).toContain("LOAD1");
 	expect(existsSync(marker)).toBe(false);
+});
+test("HEAVYLOGBOUND1: LOAD1 admission summary is bounded while the private census retains all synthetic findings", async () => {
+	const root = fixture();
+	configure(root, { slots: 1, max_wait_s: 1 });
+	const bin = join(root, "ps-bin");
+	mkdirSync(bin);
+	const marker = "argv-private-marker";
+	const snapshot = Array.from({ length: 160 }, (_, index) =>
+		`${20_000 + index} 1 1.0 1024 Mon Jan  1 00:00:00 2000 Z /bin/cron ${marker} --cwd /${marker} --payload ${"é".repeat(128)}`,
+	).join("\n") + "\n";
+	writeFileSync(join(bin, "ps"), `#!/bin/sh
+case "$1:$2" in
+  '-axo:pid=,ppid=,%cpu=,rss=,lstart=,stat=,command=') cat <<'SYNTHETIC_PS'
+${snapshot}SYNTHETIC_PS
+    ;;
+  *) PATH=/usr/bin:/bin exec ps "$@" ;;
+esac
+`, { mode: 0o755 });
+	const startMarker = join(root, "should-not-start");
+	const result = await invoke(root, ["heavy", "--no-wait", "--label", "summary", "--", "sh", "-c", `printf ran > '${startMarker}'`],
+		{ CI: "1", OMP_KIT_HEAVY_FAKE_LOAD1: "9999", PATH: `${bin}:${heavyEnv(root).PATH}` });
+	expect(result.code, result.stderr).toBe(75);
+	expect(existsSync(startMarker)).toBe(false);
+	const diagnostic = result.stderr.split("\n").filter(line => line.startsWith("LOAD_DIAGNOSIS ") || line.startsWith("LOAD_CONSUMER "));
+	const [summary, ...consumers] = diagnostic;
+	expect(summary).toContain("zombie:160");
+	expect(consumers.length).toBeGreaterThan(0);
+	expect(summary).toContain(`omitted=${160 - consumers.length}`);
+	expect(Buffer.byteLength(diagnostic.join("\n") + "\n")).toBeLessThanOrEqual(4096);
+	expect(result.stderr).not.toContain(marker);
+	const census = JSON.parse(readFileSync(join(root, "state", "omp-kit", "load", "census.json"), "utf8"));
+	expect(census.processes).toHaveLength(160);
+	expect(census.processes[0].owner).toContain("cron:");
+	expect(census.processes[0].command).toContain(marker);
 });
 
 test.concurrent("GITHUB_ACTIONS load exemption preserves slot admission", async () => {

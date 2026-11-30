@@ -11,7 +11,7 @@ import type { RunTimings } from "./kitlib/run.ts";
 import { appendJsonl } from "./kitlib/jsonl.ts";
 import { admitDiskWork } from "./disk-stage.ts";
 import { censusLoad, writeCensus } from "./load-doctor.ts";
-import type { LoadJob } from "./load-doctor.ts";
+import type { LoadCensus, LoadJob } from "./load-doctor.ts";
 import labelBudgets from "../config/heavy-labels.json";
 
 const LOAD_PER_CORE_LIMIT = 2.5;
@@ -19,6 +19,29 @@ const STATUS_INTERVAL_MS = 30_000;
 const LOCK_POLL_MS = 100;
 const QUEUE_POLL_MS = 1_000;
 const MAX_WAIT_SECONDS = 900;
+
+const LOAD_DIAGNOSTIC_MAX_BYTES = 4096;
+const LOAD_DIAGNOSTIC_MAX_ROWS = 10;
+const LOAD_CAUSE_CLASSES = ["active", "over-budget", "suspended-work", "orphaned-work", "aged-session-mcp", "zombie", "unreaped-children"] as const;
+function writeLoadDiagnostic(load: MachineLoad, census: LoadCensus): void {
+	const totals = new Map<string, number>(LOAD_CAUSE_CLASSES.map((cause) => [cause, 0]));
+	for (const item of census.processes) totals.set(item.cause_class, (totals.get(item.cause_class) ?? 0) + 1);
+	const causes = [...totals].map(([cause, count]) => `${cause}:${count}`).join(",");
+	const prefix = `LOAD_DIAGNOSIS load1=${load.load1} ncpu=${load.ncpu} causes=${causes} `;
+	const rows: string[] = [];
+	// Reserve the largest possible omitted-count field before appending whole rows.
+	let bytes = Buffer.byteLength(`${prefix}omitted=${census.processes.length}\n`);
+	for (const item of census.processes) {
+		if (rows.length === LOAD_DIAGNOSTIC_MAX_ROWS) break;
+		const row = `LOAD_CONSUMER ${JSON.stringify({ pid: item.pid, ppid: item.ppid, cause_class: item.cause_class, cpu_pct: item.cpu_pct, rss_bytes: item.rss_bytes, owner_kind: item.job_id ? "kit-job" : "other" })}\n`;
+		const rowBytes = Buffer.byteLength(row);
+		if (bytes + rowBytes > LOAD_DIAGNOSTIC_MAX_BYTES) break;
+		rows.push(row);
+		bytes += rowBytes;
+	}
+	const omitted = census.processes.length - rows.length;
+	process.stderr.write(`${prefix}omitted=${omitted}\n${rows.join("")}`);
+}
 
 type HeavyJob = LoadJob & { argv: string[]; process_start: string; queued_at: string; started_at?: string; lane?: string };
 type DiskObserver = "sbh" | "statfs" | "auto";
@@ -418,11 +441,8 @@ function statusLine(jobs: readonly HeavyJob[], id: string, reason: string): stri
 /** Diagnose before any retry or --no-wait refusal. Only expired, incarnation-bound kit children may be stopped. */
 async function diagnoseLoadAdmission(stateRoot: string, jobs: readonly HeavyJob[], load: MachineLoad): Promise<void> {
 	const census = censusLoad({ stateRoot, jobs, machine: load });
-	process.stderr.write(`LOAD_DIAGNOSIS load1=${load.load1} ncpu=${load.ncpu} cause_classes=${census.cause_classes.join(",")}\n`);
-	// Leftovers first, then every material CPU consumer; the full snapshot is retained by load-watch.
-	for (const item of census.processes.filter((item, index) => index < 10 || item.cause_class !== "active" || item.cpu_pct >= 1)) {
-		process.stderr.write(`LOAD_CONSUMER ${JSON.stringify(item)}\n`);
-	}
+	// censusLoad already orders exceptional findings before active work, then by CPU.
+	writeLoadDiagnostic(load, census);
 	writeCensus(stateRoot, census);
 	for (const job of jobs) {
 		if (job.state !== "running" || job.pid === process.pid || !job.started_at ||
@@ -438,7 +458,7 @@ async function diagnoseLoadAdmission(stateRoot: string, jobs: readonly HeavyJob[
 		if ((await probeIncarnation({ pid: job.pid, start: job.process_start })).state !== "live") continue;
 		try {
 			process.kill(safePid(job.pid), "SIGTERM");
-			process.stderr.write(`LOAD_ACTION stopped-expired-kit-job pid=${job.pid} owner=${job.agent} label=${job.label} budget_s=${job.max_runtime_s}\n`);
+			process.stderr.write(`LOAD_ACTION stopped-expired-kit-job pid=${job.pid} budget_s=${job.max_runtime_s}\n`);
 		} catch (error) {
 			process.stderr.write(`LOAD_ACTION stop-failed pid=${job.pid}: ${String(error)}\n`);
 		}
