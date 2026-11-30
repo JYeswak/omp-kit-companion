@@ -4,13 +4,14 @@
 // got a pid owner naming that short-lived CLI, and every later `scratch release` was refused caller-not-owner.
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, lstatSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { pollUntil } from "../../src/kitlib/poll.ts";
-import { run } from "../../src/kitlib/run.ts";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, lstatSync, realpathSync, writeFileSync, chmodSync } from "node:fs";
+import { join, resolve, delimiter, relative } from "node:path";
+import { run, runSync } from "../../src/kitlib/run.ts";
+import { normalizeStart, probeIncarnationSync, safePid } from "../../src/kitlib/proc.ts";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { parseOwnerFile } from "../../src/scratch.ts";
-import { runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { pollUntil } from "../../src/kitlib/poll.ts";
 
 const companion = resolve(import.meta.dir, "../..");
 const cliPath = join(companion, "src", "cli.ts");
@@ -26,8 +27,8 @@ afterEach(() => { for (const tmp of owned.splice(0)) tmp.cleanup(); });
 
 interface World { repo: string; home: string; root: string; io: string; owners: string }
 
-function world(): World {
-	const tmp = ownedTmp("scratch-capability", { root: scratchParent });
+function world(tmpRoot = scratchParent): World {
+	const tmp = ownedTmp("scratch-capability", { root: tmpRoot });
 	owned.push(tmp);
 	const w = { repo: join(tmp.path, "repo"), home: join(tmp.path, "home"), root: "", io: join(tmp.path, "io"), owners: join(tmp.path, "leases", "session-owners") };
 	w.root = join(w.repo, "var", "agent-tmp");
@@ -40,8 +41,9 @@ function world(): World {
 function envFor(w: World, extra: Record<string, string> = {}): Record<string, string> {
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
-	for (const key of ["AGENT_NAME", "BR_ACTOR", "BR_AGENT_NAME", "OMP_KIT_SCRATCH_CAPABILITY"]) delete env[key];
-	return { ...env, HOME: w.home, XDG_STATE_HOME: join(w.home, "state"), OMP_KIT_SCRATCH_ROOTS: w.root, ...extra };
+	for (const key of ["AGENT_NAME", "BR_ACTOR", "BR_AGENT_NAME", "OMP_KIT_SCRATCH_CAPABILITY", "PI_SESSION_FILE"]) delete env[key];
+	return { ...env, HOME: w.home, XDG_STATE_HOME: join(w.home, "state"), OMP_KIT_SCRATCH_ROOTS: w.root,
+		OMP_KIT_SESSION_OWNERS_DIR: w.owners, ...extra };
 }
 
 type Envelope = { ok?: boolean; data?: Record<string, unknown>; errors?: { code: string; message: string; remediation: string }[] };
@@ -76,7 +78,7 @@ async function seatCli(w: World, agent: string, session: string, args: string[],
 	const scriptPath = join(w.io, `${id}.bash`);
 	writeFileSync(scriptPath, script, { mode: 0o600 });
 	const launched = await runFixtureAsync(["/bin/bash", scriptPath, ...args], { cwd: w.repo, floor_s: 30,
-		env: envFor(w, { ...extra, AGENT_NAME: agent, LOCK: join(w.owners, `${session}.lock`), BUN: process.execPath, CLI: cliPath, OUT: out, DONE: done }) });
+		env: envFor(w, { ...extra, PI_SESSION_ID: session, AGENT_NAME: agent, LOCK: join(w.owners, `${session}.lock`), BUN: process.execPath, CLI: cliPath, OUT: out, DONE: done }) });
 	expect(launched.rc).toBe(0);
 	const finished = await pollUntil(() => existsSync(done), { deadline_s: 120, interval_s: 0.05, classify: ready => ready ? "success" : "retry" });
 	expect(finished.outcome).toBe("success");
@@ -87,6 +89,27 @@ const sha256 = (text: string): string => createHash("sha256").update(text, "utf8
 
 function ownerOf(dir: string): Record<string, unknown> {
 	return JSON.parse(readFileSync(join(dir, ".owner"), "utf8")) as Record<string, unknown>;
+}
+
+interface FixtureGroup { pid: number; start: string; pgid: number }
+
+function fixtureGroup(pidText: string, startText: string, pgidText: string): FixtureGroup | null {
+	const pid = safePid(pidText), pgid = safePid(pgidText);
+	const observed = runSync(["ps", "-o", "pgid=", "-p", String(pid)], { deadline_s: fixtureDeadlineS(2), max_output_bytes: 1024 });
+	if (observed.rc !== 0 || new TextDecoder().decode(observed.stdout).trim() !== String(pgid)) return null;
+	const owner = { pid, start: normalizeStart(startText) };
+	return probeIncarnationSync(owner).state === "live" ? { ...owner, pgid } : null;
+}
+
+async function stopFixtureGroup(group: FixtureGroup): Promise<void> {
+	const owner = { pid: group.pid, start: group.start };
+	if (probeIncarnationSync(owner).state !== "live") return;
+	process.kill(-safePid(group.pgid), "SIGKILL");
+	const stopped = await pollUntil(() => {
+		const current = probeIncarnationSync(owner).state;
+		return current === "dead" || current === "zombie" || current === "reused";
+	}, { deadline_s: fixtureDeadlineS(5), interval_s: 0.05, classify: (done: boolean) => done ? "success" : "retry" });
+	expect(stopped.outcome).toBe("success");
 }
 
 /** Every regular file below `root` (symlinks not followed). */
@@ -228,6 +251,154 @@ test.skipIf(!HAVE_LSOF)("control and negatives on the seat path: the owning seat
 	expect(released.envelope.data).toMatchObject({ action: "RELEASED", deleted: true });
 	expect(existsSync(dir)).toBe(false);
 }, 240_000);
+
+test.skipIf(!HAVE_LSOF)("EXPORTCANCEL1: canceled export leaves a recoverable partial archive; ordinary archive failure cleans it", async () => {
+	const suppliedRoot = process.env.OMP_KIT_EXPORTCANCEL_SCRATCH_ROOT;
+	let tmpRoot = scratchParent;
+	if (suppliedRoot !== undefined) {
+		const resolvedRoot = resolve(suppliedRoot);
+		expect(realpathSync(resolvedRoot)).toBe(resolvedRoot);
+		expect(relative(companion, resolvedRoot).startsWith("..")).toBe(true);
+		expect(lstatSync(resolvedRoot).isDirectory()).toBe(true);
+		const ownerPath = join(resolvedRoot, ".owner");
+		expect(lstatSync(ownerPath).isFile()).toBe(true);
+		const nativeOwner = parseOwnerFile(readFileSync(ownerPath, "utf8"));
+		expect(nativeOwner?.capabilitySha256).toMatch(/^[0-9a-f]{64}$/);
+		tmpRoot = resolvedRoot;
+	}
+	const w = world(tmpRoot);
+	const git = Bun.which("git");
+	expect(git).not.toBeNull();
+	const shimDir = join(w.io, "bin");
+	mkdirSync(shimDir, { recursive: true });
+	const ready = join(w.io, "archive.ready");
+	const archivePid = join(w.io, "archive.pid");
+	const shim = join(shimDir, "git");
+	writeFileSync(shim, `#!/bin/sh
+if [ "$1" = "-C" ] && [ "$3" = "archive" ]; then
+  out=
+  for arg do case "$arg" in --output=*) out=\${arg#--output=};; esac; done
+  case "$out" in "$OMP_KIT_SCRATCH_ROOTS"/*/.export.tar) ;; *) exit 91;; esac
+  [ -f "\${out%/*}/.owner" ] || exit 92
+  { echo $$; ps -o lstart= -p $$; ps -o pgid= -p $$; } > "$EXPORTCANCEL_GIT_PID"
+  printf 'partial-fixture-tar' > "$out" || exit 93
+  if [ "$EXPORTCANCEL_MODE" = "fail" ]; then exit 7; fi
+  : > "$EXPORTCANCEL_READY"
+  while :; do /bin/sleep 1; done
+fi
+exec "$EXPORTCANCEL_REAL_GIT" "$@"
+`, { mode: 0o700 });
+	chmodSync(shim, 0o700);
+	const extra = { PATH: `${shimDir}${delimiter}${process.env.PATH ?? "/usr/bin:/bin"}`,
+		EXPORTCANCEL_REAL_GIT: git!, EXPORTCANCEL_READY: ready, EXPORTCANCEL_GIT_PID: archivePid, EXPORTCANCEL_MODE: "cancel",
+		OMP_KIT_SESSION_OWNERS_DIR: w.owners, LOCK: join(w.owners, `${SESSION}.lock`), BUN: process.execPath, CLI: cliPath };
+	// A valid commit is required for scratch new --export to reach git archive.
+	const init = await run([git!, "init", "--quiet"], { cwd: w.repo, env: envFor(w, extra), deadline_s: fixtureDeadlineS(10) });
+	expect(init.rc).toBe(0);
+	await run([git!, "-C", w.repo, "config", "user.email", "fixture@example.invalid"], { cwd: w.repo, env: envFor(w, extra), deadline_s: fixtureDeadlineS(10) });
+	await run([git!, "-C", w.repo, "config", "user.name", "Fixture"], { cwd: w.repo, env: envFor(w, extra), deadline_s: fixtureDeadlineS(10) });
+	writeFileSync(join(w.repo, "fixture.txt"), "fixture\n");
+	await run([git!, "-C", w.repo, "add", "fixture.txt"], { cwd: w.repo, env: envFor(w, extra), deadline_s: fixtureDeadlineS(10) });
+	const committed = await run([git!, "-C", w.repo, "commit", "-qm", "fixture"], { cwd: w.repo, env: envFor(w, extra), deadline_s: fixtureDeadlineS(10) });
+	expect(committed.rc).toBe(0);
+	const head = await run([git!, "-C", w.repo, "rev-parse", "HEAD"], { cwd: w.repo, env: envFor(w, extra), deadline_s: fixtureDeadlineS(10) });
+	const id = `cancel-seat-${++tag}`;
+	const out = join(w.io, `${id}.out`), pidFile = join(w.io, `${id}.pid`);
+	const scriptPath = join(w.io, `${id}.bash`);
+	writeFileSync(scriptPath, [
+		"set -m",
+		'launcher=$$',
+		'( while kill -0 "$launcher" 2>/dev/null; do /bin/sleep 0.05; done',
+		'  exec 9<>"$LOCK"',
+		'  exec "$BUN" "$CLI" "$@" --json >"$OUT" 2>/dev/null </dev/null ) </dev/null >/dev/null 2>&1 &',
+		'job=$!',
+		'{ echo "$job"; ps -o lstart= -p "$job"; ps -o pgid= -p "$job"; } >"$PIDFILE.tmp"',
+		'mv "$PIDFILE.tmp" "$PIDFILE"',
+	].join("\n"), { mode: 0o600 });
+	const processGroups: FixtureGroup[] = [];
+	try {
+		const launched = await runFixtureAsync(["/bin/bash", scriptPath, "scratch", "new", "--label", "cancel-export", "--export",
+			new TextDecoder().decode(head.stdout).trim()], { cwd: w.repo, floor_s: 30,
+			env: envFor(w, { ...extra, AGENT_NAME: "AgentX", PI_SESSION_ID: SESSION, LOCK: join(w.owners, `${SESSION}.lock`),
+				BUN: process.execPath, CLI: cliPath, OUT: out, PIDFILE: pidFile }) });
+	expect(launched.rc).toBe(0);
+	const pidReady = await pollUntil(() => existsSync(pidFile), { deadline_s: fixtureDeadlineS(10), interval_s: 0.05,
+		classify: readyNow => readyNow ? "success" : "retry" });
+	expect(pidReady.outcome).toBe("success");
+	const cancelRecord = readFileSync(pidFile, "utf8").trim().split("\n");
+	const cancelOwner = fixtureGroup(cancelRecord[0]!, cancelRecord[1]!, cancelRecord[2]!);
+	expect(cancelOwner).not.toBeNull();
+	processGroups.push(cancelOwner!);
+	const observed = await pollUntil(() => existsSync(ready), { deadline_s: fixtureDeadlineS(20), interval_s: 0.05,
+		classify: readyNow => readyNow ? "success" : "retry" });
+	expect(observed.outcome).toBe("success");
+	const archiveRecord = readFileSync(archivePid, "utf8").trim().split("\n");
+	const archiveOwner = fixtureGroup(archiveRecord[0]!, archiveRecord[1]!, archiveRecord[2]!);
+	expect(archiveOwner).not.toBeNull();
+	processGroups.push(archiveOwner!);
+	const dir = readdirSync(w.root).map(name => join(w.root, name)).find(path => existsSync(join(path, ".export.tar")));
+	expect(dir).toBeDefined();
+	const recordedOwner = ownerOf(dir!);
+	expect({ agent: recordedOwner.agent, session: recordedOwner.session, creator_session: recordedOwner.creator_session })
+		.toEqual({ agent: "AgentX", session: SESSION, creator_session: SESSION });
+	const partial = join(dir!, ".export.tar");
+	expect(readFileSync(partial, "utf8")).toBe("partial-fixture-tar");
+	await stopFixtureGroup(cancelOwner!);
+	await stopFixtureGroup(archiveOwner!);
+	expect(readFileSync(out).byteLength).toBe(0);
+	expect(existsSync(partial)).toBe(true);
+	const foreign = await seatCli(w, "AgentY", OTHER_SESSION, ["scratch", "release", dir!, "--bin", "throwaway", "--now"]);
+	expect(foreign.envelope.errors?.[0]?.code).toBe("SCRATCH_RELEASE_REFUSED");
+	expect(existsSync(partial)).toBe(true);
+	expect(existsSync(dir!)).toBe(true);
+	const sibling = await seatCli(w, "AgentX", OTHER_SESSION, ["scratch", "release", dir!, "--bin", "throwaway", "--now"]);
+	// This caller holds only the other lease; it never reaches the same-seat live-creator check.
+	expect(sibling.envelope.errors?.[0]?.code).toBe("SCRATCH_RELEASE_REFUSED");
+	expect(sibling.envelope.errors?.[0]?.message).toContain("caller-not-owner");
+	expect(sibling.code).not.toBe(0);
+	expect(existsSync(dir!)).toBe(true);
+	const fd = openSync(partial, "r");
+	try {
+		const held = await seatCli(w, "AgentX", SESSION, ["scratch", "release", dir!, "--bin", "throwaway", "--now"]);
+		expect(held.code).not.toBe(0);
+		expect(held.envelope.errors?.[0]?.code).toBe("SCRATCH_RELEASE_HELD");
+		expect(held.envelope.errors?.[0]?.message).toContain("now-held-open-fds");
+		expect(readFileSync(partial, "utf8")).toBe("partial-fixture-tar");
+	} finally {
+		closeSync(fd);
+	}
+	const released = await seatCli(w, "AgentX", SESSION, ["scratch", "release", dir!, "--bin", "throwaway", "--now"]);
+	expect(released.code, JSON.stringify(released.envelope)).toBe(0);
+	expect(existsSync(dir!)).toBe(false);
+
+	const failed = await cli(w, ["scratch", "new", "--label", "archive-failure", "--export", new TextDecoder().decode(head.stdout).trim()],
+		{ ...extra, EXPORTCANCEL_MODE: "fail" });
+	expect(failed.code).toBe(1);
+	expect(failed.envelope?.data).toMatchObject({ overall: "FINDINGS", reason: "export-archive-failed" });
+	const failedDir = failed.envelope?.data?.dir as string;
+	expect(existsSync(join(failedDir, ".export.tar"))).toBe(false);
+
+	const completed = await seatCli(w, "AgentX", SESSION, ["scratch", "new", "--label", "archive-success", "--export",
+		new TextDecoder().decode(head.stdout).trim()]);
+	expect(completed.code).toBe(0);
+	const completedDir = completed.envelope.data?.dir as string;
+	const completedExport = completed.envelope.data?.exportDir as string;
+	expect(readFileSync(join(completedExport, "fixture.txt"), "utf8")).toBe("fixture\n");
+	expect(existsSync(join(completedDir, ".export.tar"))).toBe(false);
+	const retired = await seatCli(w, "AgentX", SESSION, ["scratch", "release", completedDir, "--bin", "throwaway", "--now"]);
+	expect(retired.code).toBe(0);
+	expect(existsSync(completedDir)).toBe(false);
+	} finally {
+		for (const pidFilePath of [pidFile, archivePid]) {
+			if (!existsSync(pidFilePath)) continue;
+			const record = readFileSync(pidFilePath, "utf8").trim().split("\n");
+			const owner = fixtureGroup(record[0]!, record[1]!, record[2]!);
+			if (owner && !processGroups.some(group => group.pid === owner.pid && group.start === owner.start && group.pgid === owner.pgid))
+				processGroups.push(owner);
+		}
+		for (const group of processGroups) await stopFixtureGroup(group);
+	}
+}, fixtureDeadlineS(120) * 1000);
 
 test.skipIf(!HAVE_LSOF)("a seat-owned dir is also released by its capability from a different seat", async () => {
 	const w = world();

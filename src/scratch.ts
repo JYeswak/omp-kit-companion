@@ -3902,13 +3902,16 @@ export function exportCommitToScratch(repo: string, commit: string, dir: string,
 		return "export-destination-unavailable";
 	}
 	const tarball = join(dir, ".export.tar");
-	const archived = run(["git", "-C", top.stdout.trim(), "archive", "--format=tar", `--output=${tarball}`, commit], { timeoutMs: 120_000 });
-	if (archived.code !== 0) return "export-archive-failed";
-	const extracted = run(["tar", "-xkf", tarball, "-C", exportDir], { timeoutMs: 120_000 });
 	try {
-		rmSync(tarball, { force: true });
-	} catch { /* best effort */ }
-	if (extracted.code !== 0) return "export-extract-failed";
+		const archived = run(["git", "-C", top.stdout.trim(), "archive", "--format=tar", `--output=${tarball}`, commit], { timeoutMs: 120_000 });
+		if (archived.code !== 0) return "export-archive-failed";
+		const extracted = run(["tar", "-xkf", tarball, "-C", exportDir], { timeoutMs: 120_000 });
+		if (extracted.code !== 0) return "export-extract-failed";
+	} finally {
+		try {
+			rmSync(tarball, { force: true });
+		} catch { /* best effort */ }
+	}
 	// Clear ambient repository/index overrides: even `git init` obeys GIT_DIR.
 	// An empty template preserves the exported file tree outside .git.
 	const isolated = run(["env", ...Object.keys(process.env).filter(key => key.startsWith("GIT_")).flatMap(key => ["-u", key]),

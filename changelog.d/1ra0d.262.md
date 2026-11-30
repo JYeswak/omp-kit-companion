@@ -1,0 +1,1 @@
+Interrupted scratch exports can be released by their original owner session even when termination prevented delivery of the one-time capability. Archive tarballs are also removed after ordinary archive or extraction failures.
