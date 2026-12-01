@@ -156,6 +156,56 @@ test("TMPREDIRECT1: the seat dir comes from the scratch ownership API, recorded 
 	}
 });
 
+test("SCRATCHREUSE1: space-padded ps start reuses only the same process incarnation", () => {
+	const cwd = fixture();
+	const bin = freshDir(cwd, "bin-");
+	const stamp = join(bin, "start");
+	const ledgerPath = join(cwd, "budgets.json");
+	writeFileSync(join(bin, "ps"), '#!/bin/sh\n[ "$1" = -p ] && [ "$3" = -o ] && [ "$4" = lstart= ] || exit 2\ncat "${0%/*}/start"\n', { mode: 0o700 });
+	writeFileSync(stamp, "Tue Dec  1 01:40:37 2026\n");
+	// Bun may resolve executables against its startup PATH. Keep the test's
+	// ps override in a fresh process instead of changing global test state.
+	const script = `
+		import { readFileSync, writeFileSync } from "node:fs";
+		import { createSeatScratch } from ${JSON.stringify(new URL("../../src/fleet-guard/seat-end.ts", import.meta.url).href)};
+		import { parseOwnerFile } from ${JSON.stringify(new URL("../../src/scratch.ts", import.meta.url).href)};
+		const opts = { ledgerPath: ${JSON.stringify(ledgerPath)} };
+		const identity = { agent: "TurquoiseSummit", session: ${JSON.stringify(SESSION)} };
+		const initial = createSeatScratch(${JSON.stringify(cwd)}, opts, identity);
+		if (!("dir" in initial)) throw new Error(initial.refuse);
+		const marker = initial.dir + "/.owner";
+		const ownerBefore = readFileSync(marker, "utf8");
+		const ledgerBefore = readFileSync(opts.ledgerPath, "utf8");
+		const padded = createSeatScratch(${JSON.stringify(cwd)}, opts, identity);
+		const canonicalOwnerUnchanged = readFileSync(marker, "utf8") === ownerBefore;
+		const legacyOwner = ownerBefore.replace("process_start=Tue Dec 1 ", "process_start=Tue Dec  1 ");
+		writeFileSync(marker, legacyOwner);
+		writeFileSync(${JSON.stringify(stamp)}, "Tue Dec 1 01:40:37 2026\\n");
+		const legacy = createSeatScratch(${JSON.stringify(cwd)}, opts, identity);
+		writeFileSync(${JSON.stringify(stamp)}, "Tue Dec 1 01:40:38 2026\\n");
+		const different = createSeatScratch(${JSON.stringify(cwd)}, opts, identity);
+		writeFileSync(${JSON.stringify(stamp)}, "");
+		const missing = createSeatScratch(${JSON.stringify(cwd)}, opts, identity);
+		console.log(JSON.stringify({ pid: process.pid, initial, padded, legacy, different, missing,
+			start: parseOwnerFile(ownerBefore)?.processStart,
+			legacyStart: parseOwnerFile(legacyOwner)?.processStart,
+			canonicalOwnerUnchanged, legacyOwnerUnchanged: readFileSync(marker, "utf8") === legacyOwner,
+			ledgerUnchanged: readFileSync(opts.ledgerPath, "utf8") === ledgerBefore }));
+	`;
+	const run = runSync([process.execPath, "-e", script], {
+		cwd, env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+			OMP_KIT_SCRATCH_ROOTS: join(cwd, "var", "agent-tmp") }, deadline_s: fixtureDeadlineS(),
+	});
+	const decoder = new TextDecoder();
+	expect(run.rc, decoder.decode(run.stderr)).toBe(0);
+	const result = JSON.parse(decoder.decode(run.stdout));
+	const dir = join(cwd, "var", "agent-tmp", `omp.${result.pid}`);
+	expect(result).toMatchObject({ initial: { dir }, padded: { dir }, legacy: { dir },
+		different: { refuse: "directory-create-failed" }, missing: { refuse: "process-identity-unavailable" },
+		start: "Tue Dec 1 01:40:37 2026", legacyStart: "Tue Dec  1 01:40:37 2026",
+		canonicalOwnerUnchanged: true, legacyOwnerUnchanged: true, ledgerUnchanged: true });
+});
+
 test("TMPREDIRECT1: an unavailable seat fails closed to today's refusal", async () => {
 	const cwd = fixture();
 	const pi = fakePi();

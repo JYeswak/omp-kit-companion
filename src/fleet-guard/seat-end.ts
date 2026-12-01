@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { normalizeStart } from "../kitlib/proc.ts";
 import { createScratch, defaultBudgetLedgerPath, defaultLiveness, defaultRunner, parseOwnerFile, readBudgetLedger, releaseScratch, type InspectDeps, type ScratchReleaseResult } from "../scratch.ts";
 
 /**
@@ -109,7 +110,8 @@ export function createSeatScratch(repo: string, opts: SeatScratchOpts = {},
 	const owner = parseOwnerFile(text);
 	const start = liveness.processStart(process.pid);
 	const budget = readBudgetLedger(ledgerPath)?.dirs[dir];
-	if (owner === null || owner.pid !== process.pid || owner.processStart === null || start === null || owner.processStart !== start
+	if (owner === null || owner.pid !== process.pid || owner.processStart === null || start === null
+		|| normalizeStart(owner.processStart) !== normalizeStart(start)
 		|| owner.agent !== (identity?.agent ?? null) || owner.session !== (identity?.session ?? null)
 		|| !budget || budget.released || budget.agent !== (identity?.agent ?? `pid:${process.pid}`)) {
 		return { refuse: created.reason };
