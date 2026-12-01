@@ -54,6 +54,8 @@ const FIELD_EXPECTATION = new RegExp(String.raw`^${FIELD_HEAD}((?:<=|>=|<|>|=)\s
 // Consume a valid field name before looking for prose delimiters; otherwise retain dots
 // inside malformed tokens so the judge can reject them instead of matching a prefix.
 const EXPECTED_CLAUSE = new RegExp(String.raw`^\s*(?:->|expect(?:ed)?:)\s*((?:${FIELD_HEAD}(?=[<>=])|field(?=\s|$))(?:[^;.]|\.(?=[^\s;]))*|[^\s;.][^;.]*)`, "i");
+// Do not silently drop a second output assertion after the prose delimiter.
+const ASSERTION_LIKE_SUFFIX = /^(?:JSON\b|[\[{]|\d+\s+(?:pass|fail(?:ures?)?)\b|(?:prints|contains|field|rc|exit)\b|[A-Za-z_][\w.-]*\s*(?:<=|>=|==|!=|=|:|<|>))/i;
 // A named value ends at the line boundary or before the next whitespace-separated assignment.
 const FIELD_INTEGER = new RegExp(String.raw`^[ \t]*(\d+)(?:$|[\r\n]|[ \t]+(?:$|[\r\n]|${FIELD_NAME}[ \t]*[:=]))`);
 const TAG = /^\[([^\][\[]+)\]/;
@@ -387,14 +389,22 @@ export function unreplayableReason(box: Box): UnreplayableReason | null {
 /**
  * The expected-outcome clause of a box: the text right after its first backticked span (the command
  * commandOf returns), introduced by `->` or `expect:`; null when that span is not followed by one.
- * An arrow anywhere else in the box is obligation prose, never the expected outcome.
+ * An arrow anywhere else in the box is obligation prose, never the expected outcome. An assertion-like
+ * suffix after a semicolon is not prose and invalidates the clause rather than being silently dropped.
  */
 export function expectedOf(body: string): string | null {
 	const span = CMD.exec(body);
 	if (span === null) return null;
 	const m = EXPECTED_CLAUSE.exec(body.slice(span.index + span[0].length));
-	const expected = m?.[1]!.trim() ?? "";
-	return expected === "" ? null : expected;
+	if (m === null) return null;
+	const expected = m[1]!.trim();
+	if (expected === "") return null;
+	const trailing = body.slice(span.index + span[0].length + m[0].length).trimStart();
+	if (trailing.startsWith(";")) {
+		const suffix = trailing.slice(1).trimStart();
+		if (!/^planted\s*:/i.test(suffix) && ASSERTION_LIKE_SUFFIX.test(suffix)) return null;
+	}
+	return expected;
 }
 
 /** Judge output against the box's named expectation (unreplayableReason guarantees one). */

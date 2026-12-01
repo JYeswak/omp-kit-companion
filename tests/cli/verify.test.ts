@@ -371,6 +371,22 @@ test("F04: implicit positives require successful completion; explicit negative c
 	expect(judge("rc 7 and prints PASS", 7, "ERROR\n").pass).toBe(false);
 });
 
+test("F04: status-only prefixes cannot hide assertion-looking output suffixes", async () => {
+	const { dir, sha } = await repo("status-suffix", { "json.sh": "#!/bin/sh\nprintf '{}\\n'\n" });
+	for (const suffix of ["JSON output must match", "config_valid=true"]) {
+		const br = fakeBr(inReview(`- [ ] [a] [build] \`sh scripts/json.sh\` -> exit 0; ${suffix}`));
+		const result = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+		expect(result.code, suffix).toBe("ACCEPTANCE_NOT_REPLAYABLE");
+		expect(result.replays, suffix).toEqual([]);
+		expect(result.log, suffix).toContain("not followed by");
+		expect(result.acts, suffix).toEqual([["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
+	}
+	expect(expectedOf("`sh scripts/json.sh` -> exit 0; planted: JSON evidence lives elsewhere")).toBe("exit 0");
+	expect(expectedOf("`sh scripts/json.sh` -> exit 0; then the status is described")).toBe("exit 0");
+	expect(expectedOf("`sh scripts/json.sh` expect: prints ok; then open -> closed")).toBe("prints ok");
+	expect(judge("exit 0", 0, "{}").pass).toBe(true);
+});
+
 test("F04 WITNESS pass-only on failed exit", () => {
 	expect(judge("12 pass", 1, "12 pass\n").pass).toBe(false);
 	expect(judge("12 pass", 0, "12 pass\n").pass).toBe(true);
