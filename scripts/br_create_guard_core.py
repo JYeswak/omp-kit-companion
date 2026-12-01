@@ -264,10 +264,9 @@ def lint_prospective(
     """Failing LINTGATE1 check names for this create (empty = admit).
 
     `now` defaults to the wall clock; tests pin it across the cutover.
-    REPLAYABLE1: every non-[v] acceptance box of a create is new, so one
-    `omp-kit verify` cannot replay fails r-verify-replayable naming it. When
-    box-lint.ts cannot run, the check is reported unverified on stderr and the
-    other checks still decide.
+    REPLAYABLE1: creates use strict replayability even when their initial
+    status is open. When box-lint.ts cannot run, the check is reported
+    unverified on stderr and the other checks still decide.
     """
     import sys as _sys
     here = os.path.dirname(os.path.abspath(__file__))
@@ -279,7 +278,7 @@ def lint_prospective(
     failures = lint_bead_failures(bead, byid) + priorart_failure(bead)
     baseline = readback_baseline(parsed, issues)
     try:
-        replay_failures, notices = replayable_findings(bead, baseline)
+        replay_failures, notices = replayable_findings(bead, baseline, authoring=False)
     except BoxGrammarUnavailable as exc:
         replay_failures, notices = [], [f"REPLAYABLE_UNVERIFIED {exc}"]
     if baseline is not None:

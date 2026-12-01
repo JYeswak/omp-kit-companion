@@ -196,6 +196,21 @@ test("LINTEVERY1: a single-quoted acceptance with apostrophes and backticks is l
 	expect(unchanged).toEqual([expect.objectContaining({ id, acceptance_criteria: ACCEPTANCE_FIXTURE })]);
 });
 
+test("#57551 open prospective literal content-only write admits with a suffix advisory", async () => {
+	const t = tracker();
+	const id = t.create(["Open draft fixture", "-t", "task", "-l", "admission", "--description", CLEAN_DESCRIPTION, "--acceptance", CLEAN_ACCEPTANCE]);
+	const before: unknown = JSON.parse(t.run(["show", id]).stdout);
+	expect(before).toEqual([expect.objectContaining({ id, status: "open" })]);
+	const quotedAcceptance = `'${ACCEPTANCE_FIXTURE.split("'").join("'\\''")}'`;
+	const command = `br update ${id} --acceptance ${quotedAcceptance}`;
+	const verdict = await checkBeadLint({ toolName: "bash", input: { command } }, { exec: t.exec, home: base, sessionCwd: t.project });
+	expect(verdict?.block).not.toBe(true);
+	expect(verdict?.additionalContext).toContain("ASSERTION_LIKE_SUFFIX box 3");
+	const applied = t.respond({ command: "sh", args: ["-c", `${command} --db '${t.db}' --actor LintFixture`], options: { cwd: t.project } });
+	expect(applied.code).toBe(0);
+	expect(JSON.parse(t.run(["show", id]).stdout)).toEqual([expect.objectContaining({ id, status: "open", acceptance_criteria: ACCEPTANCE_FIXTURE })]);
+});
+
 test("LITERALINPUT1: serialized Bash keeps quoted acceptance inert and still blocks an adjacent substitution", async () => {
 	const t = tracker();
 	const id = t.create(["Quoted recipe data", "-t", "task", "-l", "admission", "--description", CLEAN_DESCRIPTION, "--acceptance", CLEAN_ACCEPTANCE]);

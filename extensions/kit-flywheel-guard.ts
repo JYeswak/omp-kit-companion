@@ -2205,12 +2205,14 @@ function brDbArg(args: string[], home: string): string | null {
 	return null;
 }
 
-/** br-update-lint.py's content flags (its has_content_flags, plus `--status in_review`); matching a superset only spawns the helper, which decides. */
+/** br-update-lint.py's content flags; matching a superset only spawns the helper, which decides. */
 const BEAD_LINT_UPDATE_FLAGS: Record<string, true> = {
 	"--title": true, "-d": true, "--description": true, "--body": true, "--description-file": true,
 	"--acceptance-criteria": true, "--acceptance": true, "--add-acceptance": true, "--set-labels": true,
 	"--add-label": true, "--remove-label": true, "-t": true, "--type": true,
 };
+// Status decides whether an edit is authoring or a lifecycle mutation; lint only literal values.
+const BEAD_LINT_UPDATE_INPUTS: Record<string, true> = { ...BEAD_LINT_UPDATE_FLAGS, "--status": true, "-s": true, "--actor": true };
 
 /** Flags whose values `br create` lint reads: the update content flags plus labels and dependency edges. */
 const BEAD_LINT_CREATE_FLAGS: Record<string, true> = { ...BEAD_LINT_UPDATE_FLAGS, "-l": true, "--labels": true, "--deps": true, "--parent": true };
@@ -2282,8 +2284,8 @@ function staticLintArgs(args: string[], lintFlags: Record<string, true>, expansi
 /**
  * The argv br-update-lint.py gets: positionals first, so its argparse binds
  * `update <id>` wherever global flags sit (`br --actor A update ...`); `--db`
- * travels via env. Null when no content flag is present: nothing to lint, no
- * helper spawned (claims and status moves stay as cheap as before).
+ * travels via env. Null when neither content nor a review move needs lint; a bare claim or
+ * activation is the native custody gate's to judge.
  */
 function updateLintArgv(args: string[]): string[] | null {
 	const positional: string[] = [];
@@ -2299,7 +2301,9 @@ function updateLintArgv(args: string[]): string[] | null {
 		const name = eq > 0 ? word.slice(0, eq) : word;
 		const value = eq > 0 ? word.slice(eq + 1) : BR_VALUE_FLAGS[name] === true ? args[++index] : undefined;
 		if (BEAD_LINT_UPDATE_FLAGS[name] === true || (!word.startsWith("--") && BEAD_LINT_UPDATE_FLAGS[word.slice(0, 2)] === true)) content = true;
-		if (name === "--status" && value === "in_review") content = true;
+		const status = name === "--status" || name === "-s" ? value
+			: word.startsWith("-s") && !word.startsWith("--") ? word.slice(2) : undefined;
+		if (status === "in_review") content = true;
 		if (name === "--db") continue;
 		flags.push(word);
 		if (eq < 0 && value !== undefined) flags.push(value);
@@ -2329,6 +2333,7 @@ export async function checkBeadLint(event: FlywheelToolCallEvent, deps: BeadLint
 		: deps.sessionCwd;
 	const scriptsDir = deps.scriptsDir ?? BEAD_LINT_SCRIPTS_DIR;
 	const warnings: string[] = [];
+	const advisories: string[] = [];
 	for (const line of brCommandLines(command, callCwd, deps.home, 0, true)) {
 		if (basename(line.argv[0]!) !== "br") continue;
 		const args = line.argv.slice(1);
@@ -2336,7 +2341,7 @@ export async function checkBeadLint(event: FlywheelToolCallEvent, deps: BeadLint
 		const verb = firstVerb(args, BR_VALUE_FLAGS);
 		const gate = verb === null ? undefined : BEAD_LINT_GATES[verb];
 		if (gate === undefined) continue;
-		const statics = staticLintArgs(args, verb === "update" ? BEAD_LINT_UPDATE_FLAGS : BEAD_LINT_CREATE_FLAGS, line.expansionFlags?.slice(1) ?? []);
+		const statics = staticLintArgs(args, verb === "update" ? BEAD_LINT_UPDATE_INPUTS : BEAD_LINT_CREATE_FLAGS, line.expansionFlags?.slice(1) ?? []);
 		if ("problem" in statics) {
 			return {
 				block: true,
@@ -2365,7 +2370,13 @@ export async function checkBeadLint(event: FlywheelToolCallEvent, deps: BeadLint
 			warnings.push(`br ${verb} lint timed out after ${BEAD_LINT_TIMEOUT_MS} ms`);
 			continue;
 		}
-		if (result.code === 0) continue;
+		if (result.code === 0) {
+			const prefix = "br-shim: ";
+			for (const line of (result.stderr ?? "").split("\n")) {
+				if (line.startsWith(`${prefix}ASSERTION_LIKE_SUFFIX `)) advisories.push(line.slice(prefix.length));
+			}
+			continue;
+		}
 		if (result.code === 4) {
 			const from = detail.indexOf("LINT_REFUSED ");
 			const to = from < 0 ? -1 : detail.indexOf(": this ", from);
@@ -2378,8 +2389,8 @@ export async function checkBeadLint(event: FlywheelToolCallEvent, deps: BeadLint
 		}
 		warnings.push(`br ${verb} lint rc=${result.code}: ${detail.slice(0, 300)}`);
 	}
-	return warnings.length === 0 ? undefined
-		: { additionalContext: `kit-flywheel-guard ${BEAD_LINT_UNVERIFIED}: ${warnings.join("; ")}. The command was allowed without the bead-lint gate.` };
+	if (warnings.length > 0) advisories.push(`${BEAD_LINT_UNVERIFIED}: ${warnings.join("; ")}. The command was allowed without the bead-lint gate.`);
+	return advisories.length === 0 ? undefined : { additionalContext: `kit-flywheel-guard ${advisories.join("; ")}` };
 }
 
 /** A close-authorship verdict; an AGENTCLOSE1 admit carries its record's timestamp for the later rework-event check. */
@@ -3065,7 +3076,8 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 		if (dbLiteral !== undefined) return refuseWithNotices(dbLiteral);
 		const lint = await checkBeadLint(event, { exec: pi.exec, home, sessionCwd: ctx.cwd, scriptsDir: deps.lintScriptsDir });
 		if (lint?.block === true) return refuseWithNotices(lint);
-		if (lint?.additionalContext) ctx.ui?.notify(lint.additionalContext, "warning");
+		if (lint?.additionalContext?.startsWith("kit-flywheel-guard ASSERTION_LIKE_SUFFIX ")) collect(lint);
+		else if (lint?.additionalContext) ctx.ui?.notify(lint.additionalContext, "warning");
 		const started = Date.now();
 		const attempts: CloseAttempt[] = [];
 		const result = await checkTrackerMutations(event, { exec: pi.exec, env, home, sessionCwd: ctx.cwd, holderLiveness: execHolderLiveness(pi.exec, env, home),

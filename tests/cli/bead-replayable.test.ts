@@ -146,6 +146,45 @@ test("REPLAYABLE1.claim planted: a bead with no box in the verify grammar is ref
 	expect(await lint("br-update-lint.py", ["update", "rp-1", "--status", "blocked"], [untagged], { BR_UPDATE_REPLAYABLE_ONLY: "1" })).toEqual({ rc: 0, err: "" });
 });
 
+const SUFFIX_BOX = "- [ ] [a] [build] planted negative: an ignored output obligation is refused `true` -> rc 0; status=PUBLISHED";
+
+test.each(["in_progress", "closed"])("#57579 strict create refuses an assertion-like suffix (status %s)", async status => {
+	const result = await lint("br-create-lint.py", ["create", "Strict create fixture", "-t", "task", "-l", "gate", "--description", DESCRIPTION, "--acceptance", SUFFIX_BOX, "--status", status], []);
+	expect(result.rc, result.err).toBe(4);
+	expect(result.err).toContain("LINT_REFUSED r-verify-replayable:ACCEPTANCE_NOT_REPLAYABLE");
+});
+
+test.each(["default", "open"])("#57466 strict draft create refuses an assertion-like suffix (status %s)", async status => {
+	const flags = status === "default" ? [] : ["--status", status];
+	const result = await lint("br-create-lint.py", ["create", "Open create fixture", "-t", "task", "-l", "gate", "--description", DESCRIPTION, "--acceptance", SUFFIX_BOX, ...flags], []);
+	expect(result.rc, result.err).toBe(4);
+	expect(result.err).toContain("LINT_REFUSED r-verify-replayable:ACCEPTANCE_NOT_REPLAYABLE ASSERTION_LIKE_SUFFIX box 1");
+});
+
+test("#57579 clean in_progress create is accepted", async () => {
+	const result = await lint("br-create-lint.py", ["create", "Strict create control", "-t", "task", "-l", "gate", "--description", DESCRIPTION, "--acceptance", REWRITTEN, "--status", "in_progress"], []);
+	expect(result, result.err).toEqual({ rc: 0, err: "" });
+});
+
+test("#57579 active content edits cannot demote an assertion-like suffix", async () => {
+	const result = await update("--acceptance", SUFFIX_BOX);
+	expect(result.rc, result.err).toBe(4);
+	expect(result.err).toContain("LINT_REFUSED r-verify-replayable:ACCEPTANCE_NOT_REPLAYABLE");
+});
+
+test("#57551 an open draft suffix does not exempt an unsourced primary assertion", async () => {
+	const box = SUFFIX_BOX.replace("rc 0", 'prints "token not emitted by true"');
+	const result = await lint("br-update-lint.py", ["update", "rp-1", "--acceptance", box], [{ ...stored, status: "open" }]);
+	expect(result.rc, result.err).toBe(4);
+	expect(result.err).toContain("unsourced-expectation");
+});
+
+test("#57551 a content edit combined with a workflow flag stays strict even on an open bead", async () => {
+	const result = await lint("br-update-lint.py", ["update", "rp-1", "--acceptance", SUFFIX_BOX, "--priority", "1"], [{ ...stored, status: "open" }]);
+	expect(result.rc, result.err).toBe(4);
+	expect(result.err).toContain("LINT_REFUSED r-verify-replayable:ACCEPTANCE_NOT_REPLAYABLE");
+});
+
 /** The fixture repo verify exports: one commit, so every replayable box has something to run. */
 async function exportRepo(): Promise<{ dir: string; sha: string }> {
 	const dir = join(base, "export-repo");

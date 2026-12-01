@@ -1203,6 +1203,49 @@ esac
 	} catch (error) { fixture.cleanup(); throw error; }
 }
 
+test("F04 shim in_progress refuses an open bead with a suffix, before the native transition", async () => {
+	const fixture = await nativeLeaseFixture();
+	try {
+		const box = "- [ ] [a] [build] planted negative: a missing output assertion is refused `true` -> rc 0; status=PUBLISHED";
+		const staged = await hermeticCall(fixture, ["update", fixture.first, "--acceptance", box, "--actor", "LeasePeer"], { native: true });
+		expect(staged.rc, staged.output).toBe(0);
+		const move = (id: string) => hermeticCall(fixture, ["update", id, "--status", "in_progress"]);
+		const refused = await move(fixture.first);
+		expect(refused.rc, refused.output).toBe(4);
+		expect(refused.output).toContain("REFUSED_NOT_REPLAYABLE ASSERTION_LIKE_SUFFIX box 1");
+		expect(await leaseRead(fixture, ["show", fixture.first, "--json"])).toEqual([
+			expect.objectContaining({ status: "open", acceptance_criteria: box }),
+		]);
+		const admitted = await move(fixture.second);
+		expect(admitted.rc, admitted.output).toBe(0);
+		expect(await leaseRead(fixture, ["show", fixture.second, "--json"])).toEqual([
+			expect.objectContaining({ status: "in_progress" }),
+		]);
+	} finally { fixture.cleanup(); }
+}, fixtureDeadlineS(120) * 1_000);
+
+test("F04 shim in_progress fails closed when the replay helper is missing or cannot judge", async () => {
+	const fixture = await nativeLeaseFixture();
+	try {
+		const scripts = join(fixture.path, "activation-scripts");
+		mkdirSync(scripts);
+		const shim = join(scripts, "br-shim.sh");
+		writeFileSync(shim, shimSource);
+		const move = ["update", fixture.first, "--status", "in_progress"];
+		const absent = await hermeticCall(fixture, move, { shim });
+		expect(absent.rc, absent.output).toBe(4);
+		expect(absent.output).toContain("REPLAYABLE_GATE_UNVERIFIED update lint or python3 absent");
+		const unjudgeable = await hermeticCall(fixture, move, {
+			env: { ...fixture.env, OMP_KIT_BUN: join(scripts, "no-bun") },
+		});
+		expect(unjudgeable.rc, unjudgeable.output).toBe(4);
+		expect(unjudgeable.output).toContain("REPLAYABLE_GATE_UNVERIFIED box-lint.ts did not start");
+		expect(await leaseRead(fixture, ["show", fixture.first, "--json"])).toEqual([
+			expect.objectContaining({ status: "open" }),
+		]);
+	} finally { fixture.cleanup(); }
+}, fixtureDeadlineS(120) * 1_000);
+
 test("TRACKERLEASE1 lease: native create/dep/comments defer export and a later flush is complete", async () => {
 	const fixture = await nativeLeaseFixture();
 	try {

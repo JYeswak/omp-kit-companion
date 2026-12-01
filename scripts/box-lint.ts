@@ -3,7 +3,7 @@
  * box-lint.ts — acceptance replayability for bead admission (REPLAYABLE1 ompkit-fp72.135.3.71).
  *
  * bead_lint.py (the create and update lint) runs this entry instead of keeping a second copy of the
- * box grammar: every judgment here is src/verify.ts's own parseBoxes and unreplayableReason, the
+ * box grammar: every judgment here is src/verify.ts's own parseBoxes and replayExpectation, the
  * functions `omp-kit verify` replays and refuses ACCEPTANCE_NOT_REPLAYABLE by.
  * The release ships this file bundled (scripts/package-release.ts), run by the release binary with
  * BUN_BE_BUN=1, so the installed lint and the installed verb carry the same code.
@@ -17,7 +17,7 @@
  */
 import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { expectedOf, parseBoxes, unreplayableReason, type Box, type UnreplayableReason } from "../src/verify.ts";
+import { parseBoxes, replayExpectation, type Box, type UnreplayableReason } from "../src/verify.ts";
 
 interface Item { id: string; acceptance: string; baseline: string | null }
 type AdmissionReason = UnreplayableReason | "unsourced-expectation";
@@ -37,6 +37,10 @@ function correctedShape(box: Box): string {
 }
 
 function finding(box: Box, reason: UnreplayableReason): Finding {
+	if (reason === "assertion-like-suffix") {
+		return { index: box.index, letter: box.letter, phase: box.phase, reason, line: box.line,
+			detail: `ASSERTION_LIKE_SUFFIX box ${box.index}: make the output obligation a replayable predicate or move it to a [live] note` };
+	}
 	const why = reason === "unsupported-phase"
 		? "has a tag run that is not one scope letter a-z then one phase (build, landed, live, after)"
 		: reason === "no-command"
@@ -77,8 +81,8 @@ function lineHolds(rel: string, lineNo: number, needle: string): string | null {
 /** MINDS1-S1 (ompkit-h66sg.1): a new literal prints/contains box cites a source line that holds the text.
  * verify's judge already stops at `;`, so the citation does not change replay. An unchanged box stays legacy.
  * A command that echoes the needle needs no source file. */
-function unsourced(box: Box): Finding | null {
-	const needle = literalNeedle(expectedOf(box.body) ?? "");
+function unsourced(box: Box, expected: string): Finding | null {
+	const needle = literalNeedle(expected);
 	if (needle === null || needle === "" || commandEchoes(box.body, needle)) return null;
 	const cites = [...box.body.matchAll(SRC_CITE)];
 	const why = cites.length === 0
@@ -97,13 +101,13 @@ export function judgeItem(item: Item) {
 	const refused: Finding[] = [];
 	const legacy: Finding[] = [];
 	for (const box of boxes) {
-		const reason = unreplayableReason(box);
-		if (reason !== null) {
-			(before.has(key(box)) ? legacy : refused).push(finding(box, reason));
-			continue;
+		const { reason, expected } = replayExpectation(box);
+		const findings = before.has(key(box)) ? legacy : refused;
+		if (reason !== null) findings.push(finding(box, reason));
+		if (expected !== null) {
+			const sourced = unsourced(box, expected);
+			if (sourced !== null) findings.push(sourced);
 		}
-		const sourced = unsourced(box);
-		if (sourced !== null) (before.has(key(box)) ? legacy : refused).push(sourced);
 	}
 	const replayable = boxes.length > 0 && refused.length === 0 && legacy.length === 0;
 	return { id: item.id, boxes: boxes.length, replayable, refused, legacy };

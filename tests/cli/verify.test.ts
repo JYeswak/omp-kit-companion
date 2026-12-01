@@ -387,6 +387,25 @@ test("F04: status-only prefixes cannot hide assertion-looking output suffixes", 
 	expect(judge("exit 0", 0, "{}").pass).toBe(true);
 });
 
+test.each(["status: NOT PUBLISHED", "state: waiting for review", "Bindings: rc=0", "status=PUBLISHED", '{"ok":true}', "[true]"])(
+	"#57551 verify refuses a second assertion after rc 0: %s", async suffix => {
+		const { dir, sha } = await repo("strict-second-assertion");
+		const body = `\`sh scripts/t.sh\` -> rc 0; ${suffix}`;
+		expect(judge("rc 0", 0, "").pass).toBe(true);
+		expect(expectedOf(body)).toBeNull();
+		const br = fakeBr(inReview(`- [ ] [a] [build] ${body}`));
+		const result = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+		expect(result.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
+		expect(result.replays).toEqual([]);
+		expect(result.acts).toEqual([["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
+	},
+);
+
+test("#57472 neutral Note prose is not a second assertion", () => {
+	expect(expectedOf("`true` -> rc 0; Note this status is recorded elsewhere")).toBe("rc 0");
+	expect(expectedOf('`true` -> rc 0; "quoted explanation"')).toBe("rc 0");
+});
+
 test("F04 WITNESS pass-only on failed exit", () => {
 	expect(judge("12 pass", 1, "12 pass\n").pass).toBe(false);
 	expect(judge("12 pass", 0, "12 pass\n").pass).toBe(true);

@@ -266,27 +266,37 @@ def box_verdicts(items: list[dict]) -> list[dict]:
 
 
 def replayable_findings(
-    bead: dict, baseline: str | None
+    bead: dict, baseline: str | None, *, authoring: bool = False,
 ) -> tuple[list[str], list[str]]:
     """(failures, notices) for one prospective bead at admission.
 
     `baseline` is the stored acceptance an update replaces (None for a
-    create). Only new or changed boxes can fail; unchanged ones are notices.
+    create). Ordinary unchanged findings stay legacy. An assertion-like suffix
+    is strict unless the consumer proved an open content-only edit.
     """
     row = box_verdicts([{"id": bead.get("id") or "<new>",
                          "acceptance": bead.get("acceptance_criteria") or "",
                          "baseline": baseline}])[0]
+    suffix = "assertion-like-suffix"
+    refused = [f for f in row["refused"] if not authoring or f["reason"] != suffix]
+    legacy = [f for f in row["legacy"] if f["reason"] != suffix]
+    stored_suffixes = [f for f in row["legacy"] if f["reason"] == suffix]
+    if not authoring:
+        refused.extend(stored_suffixes)
     failures = []
-    if row["refused"]:
+    if refused:
         failures.append(
             f"{REPLAYABLE_CHECK}:ACCEPTANCE_NOT_REPLAYABLE "
-            + " ; ".join(f["detail"] for f in row["refused"]))
+            + " ; ".join(f["detail"] for f in refused))
     notices = []
-    if row["legacy"]:
+    if authoring:
+        notices.extend(f["detail"] for f in row["refused"] if f["reason"] == suffix)
+        notices.extend(f["detail"] for f in stored_suffixes)
+    if legacy:
         notices.append(
             f"ACCEPTANCE_NOT_REPLAYABLE_LEGACY {row['id']}: unchanged boxes omp-kit "
             f"verify cannot replay (reported, not refused): "
-            + " ; ".join(f["detail"] for f in row["legacy"]))
+            + " ; ".join(f["detail"] for f in legacy))
     return failures, notices
 
 

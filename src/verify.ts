@@ -366,24 +366,33 @@ export function mapRepoPaths(command: string, repoRoot: string, exportDir: strin
 }
 
 /** Why verify cannot replay a box (REPLAYABLE1); box-lint refuses and reports by the same names. */
-export type UnreplayableReason = "unsupported-phase" | "no-command" | "arrow-before-command" | "command-not-followed-by-expected";
+export type UnreplayableReason = "unsupported-phase" | "no-command" | "arrow-before-command" | "command-not-followed-by-expected" | "assertion-like-suffix";
+
+type ReplayExpectation =
+	| { reason: null | "assertion-like-suffix"; expected: string }
+	| { reason: Exclude<UnreplayableReason, "assertion-like-suffix">; expected: null };
 /**
  * Why this verb cannot replay one box, or null when it can (REPLAYABLE1 ompkit-fp72.135.3.71).
  * The one judgment verifyBead refuses ACCEPTANCE_NOT_REPLAYABLE by and scripts/box-lint.ts
  * (bead_lint's create and update admission) refuses new boxes by. `[v]` boxes are the caller's to skip.
  */
 export function unreplayableReason(box: Box): UnreplayableReason | null {
-	if (box.phase !== null && KNOWN_PHASES[box.phase] !== true) return "unsupported-phase";
+	return replayExpectation(box).reason;
+}
+
+/** A suffix refusal retains the primary clause for independent source lint, never for replay. */
+export function replayExpectation(box: Box): ReplayExpectation {
+	if (box.phase !== null && KNOWN_PHASES[box.phase] !== true) return { reason: "unsupported-phase", expected: null };
 	const span = CMD.exec(box.body);
-	if (span === null) return "no-command";
+	if (span === null) return { reason: "no-command", expected: null };
 	// An arrow in the obligation text before the command reads as the box's expected outcome to a person
 	// and to every earlier copy of this grammar; refuse it so the only arrow is the one after the command.
 	// The obligation may still name an arrow quoted as the exact token '->'.
-	if (box.body.slice(0, span.index).split("'->'").join("").includes("->")) return "arrow-before-command";
+	if (box.body.slice(0, span.index).split("'->'").join("").includes("->")) return { reason: "arrow-before-command", expected: null };
 	// The first backticked span is what runs, so it must be the command the box judges: `cmd` -> <expected> or
 	// `cmd` expect: <expected>, with a non-empty expected outcome. Quoted obligation text
 	// (`br update <id> --status in_review`) or a bare `cmd` -> would otherwise run unjudged.
-	return expectedOf(box.body) !== null ? null : "command-not-followed-by-expected";
+	return parseExpected(box.body.slice(span.index + span[0].length));
 }
 
 /**
@@ -395,16 +404,23 @@ export function unreplayableReason(box: Box): UnreplayableReason | null {
 export function expectedOf(body: string): string | null {
 	const span = CMD.exec(body);
 	if (span === null) return null;
-	const m = EXPECTED_CLAUSE.exec(body.slice(span.index + span[0].length));
-	if (m === null) return null;
+	const result = parseExpected(body.slice(span.index + span[0].length));
+	return result.reason === null ? result.expected : null;
+}
+
+function parseExpected(afterCommand: string): ReplayExpectation {
+	const m = EXPECTED_CLAUSE.exec(afterCommand);
+	if (m === null) return { reason: "command-not-followed-by-expected", expected: null };
 	const expected = m[1]!.trim();
-	if (expected === "") return null;
-	const trailing = body.slice(span.index + span[0].length + m[0].length).trimStart();
+	if (expected === "") return { reason: "command-not-followed-by-expected", expected: null };
+	const trailing = afterCommand.slice(m[0].length).trimStart();
 	if (trailing.startsWith(";")) {
 		const suffix = trailing.slice(1).trimStart();
-		if (!/^planted\s*:/i.test(suffix) && ASSERTION_LIKE_SUFFIX.test(suffix)) return null;
+		if (!/^planted\s*:/i.test(suffix) && ASSERTION_LIKE_SUFFIX.test(suffix)) {
+			return { reason: "assertion-like-suffix", expected };
+		}
 	}
-	return expected;
+	return { reason: null, expected };
 }
 
 /** Judge output against the box's named expectation (unreplayableReason guarantees one). */

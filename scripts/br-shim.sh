@@ -126,6 +126,7 @@ gate_no_auto_flush=0; gate_no_auto_import=0; gate_unsafe_export_mode=0
  				--db) gate_db="next" ;;
  			esac ;;
 		-s) gate_status="next" ;;
+		-s?*) gate_status=${gate_arg#-s}; gate_status=${gate_status#=} ;;
 		-d|--description|--body|--description-file|--design|--acceptance-criteria|--acceptance|--prerequisites|--check-acceptance|--uncheck-acceptance|--add-acceptance|-p|--priority|-t|--type|--assignee|--owner|--if-unchanged|--due|--defer|--estimate|--add-label|--remove-label|--set-labels|--labels|--parent|--external-ref|--source-repo|--source-repo-path|--agent-context|--session|--agent-name|--harness|--model)
 			gate_skip=1 ;;
 		--actor|--author|--lock-timeout|-m|--message|--content|--comment|--reason|-r|--transition-comment|--notes|--append-notes|--title|-f|--file)
@@ -437,12 +438,14 @@ sys.exit(result.rc if result.rc >= 0 else 2)
 	[ "$claim_verdict" = "PASS" ] || fail "$claim_verdict"
 fi
 
-# REPLAYABLE1 claim/review gate (ompkit-fp72.135.3.71, J-2026-10-29-22):
-# `br update ID --claim` and the move to in_review are refused when the
-# acceptance cannot be replayed. Review entry runs the full admission lint,
-# including AC phase and pregrade; claim runs only the replayability predicate.
-# A helper that cannot run passes through with the update lint's fail-open contract.
-if [ "$gate_sub" = "update" ] && [ -n "$gate_id" ] && { [ "$gate_claim" = 1 ] || [ "$gate_status" = "in_review" ]; }; then
+# REPLAYABLE1: claim, explicit activation, and review entry require replayable acceptance.
+# Review entry runs full admission including AC phase and pregrade; claim and activation
+# run the replayability predicate before native mutation.
+# An unverified explicit activation must not reach the native tracker.
+if [ "$gate_sub" = "update" ] && [ -n "$gate_id" ] && { [ "$gate_claim" = 1 ] || [ "$gate_status" = "in_review" ] || [ "$gate_status" = "in_progress" ]; }; then
+	if [ "$gate_status" = "in_progress" ] && [ "$gate_extra_ids" != 0 ]; then
+		fail "REFUSED_NOT_REPLAYABLE explicit in_progress checks one bead per invocation"
+	fi
 	replay_lint="$(dirname -- "$self_path")/br-update-lint.py"
 	if [ -f "$replay_lint" ] && command -v python3 >/dev/null 2>&1; then
 		if [ "$gate_status" = "in_review" ]; then
@@ -456,9 +459,16 @@ if [ "$gate_sub" = "update" ] && [ -n "$gate_id" ] && { [ "$gate_claim" = 1 ] ||
 		case "$replay_rc" in
 			0) ;;
 			4) exit 4 ;;
-			*) echo "br-shim: REPLAYABLE_GATE_UNVERIFIED update lint rc=$replay_rc, passing through" >&2 ;;
+			*)
+				if [ "$gate_status" = "in_progress" ]; then
+					fail "REPLAYABLE_GATE_UNVERIFIED update lint rc=$replay_rc; explicit in_progress refused"
+				fi
+				echo "br-shim: REPLAYABLE_GATE_UNVERIFIED update lint rc=$replay_rc, passing through" >&2 ;;
 		esac
 	else
+		if [ "$gate_status" = "in_progress" ]; then
+			fail "REPLAYABLE_GATE_UNVERIFIED update lint or python3 absent; explicit in_progress refused"
+		fi
 		echo "br-shim: REPLAYABLE_GATE_UNVERIFIED update lint or python3 absent, passing through" >&2
 	fi
 fi

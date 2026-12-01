@@ -18,7 +18,7 @@ Only lint-relevant content flags trigger evaluation: --title,
 Workflow flags (-t/--type, --status/--priority/--assignee/--owner/--claim)
 and edge flags (--parent) do not rewrite the stored contract and pass through,
 so classifying or claiming a failing bead is not deadlocked by its old text.
-Review entry and the REPLAYABLE1 claim gate below remain independently enforced.
+Review entry and the REPLAYABLE1 claim/activation gate remain independently enforced.
 
 Repair admission (LINTREPAIR ompkit-fp72.135.3.50): a content edit to a bead
 that already fails is admitted when the checks it fails afterwards are a
@@ -109,7 +109,7 @@ def parse_update(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("subcommand", nargs="?")
     parser.add_argument("bead_id", nargs="?")
-    parser.add_argument("--status")
+    parser.add_argument("-s", "--status")
     parser.add_argument("--claim", action="store_true")
     parser.add_argument("--title")
     parser.add_argument("-d", "--description", "--body", dest="description")
@@ -123,7 +123,11 @@ def parse_update(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--add-label", action="append", default=[])
     parser.add_argument("--remove-label", action="append", default=[])
     parser.add_argument("-t", "--type")
-    args, _ = parser.parse_known_args(argv)
+    parser.add_argument("--actor")
+    parser.add_argument("--db")
+    parser.add_argument("--json", action="store_true")
+    args, unknown = parser.parse_known_args(argv)
+    args.unknown = unknown
     return args
 
 
@@ -846,14 +850,15 @@ def main(argv: list[str]) -> int:
     args = parse_update(argv)
     if args.subcommand != "update" or not args.bead_id:
         return 0
-    # REPLAYABLE1 claim gate (J-2026-10-29-22): a claim or an in_review move
-    # needs acceptance `omp-kit verify` can replay. br-shim.sh uses replay-only
-    # mode for --claim and full admission for --status in_review.
+    # Claim and review keep their existing replay gate. An explicit in_progress
+    # update enters that gate only when it actually moves a bead into active work.
     claim_gate = args.claim or args.status == "in_review"
-    # PRIORART1 (ompkit-dpbsq): a claim, including `--status in_progress`, needs the five prior-art lines.
-    prior_gate = args.claim or args.status == "in_progress"
+    activating = args.status == "in_progress"
+    # PRIORART1 (ompkit-dpbsq): a claim, including --status in_progress, needs the five prior-art lines.
+    prior_gate = args.claim or activating
     replay_only = os.environ.get("BR_UPDATE_REPLAYABLE_ONLY") == "1"
     full = not replay_only and has_content_flags(args)
+    acceptance_changed = args.acceptance is not None or bool(args.add_acceptance)
     if not (full or claim_gate or prior_gate):
         return 0
     here = os.path.dirname(os.path.abspath(__file__))
@@ -871,12 +876,20 @@ def main(argv: list[str]) -> int:
         import ac_phase
         live = show_bead(real, project, db, args.bead_id)
         bead = prospective(live, args, project)
+        authoring = (full and live.get("status") == "open" and args.status is None
+                     and not args.claim and not args.unknown and args.type is None
+                     and args.description_file is None
+                     and not (args.check_acceptance or args.uncheck_acceptance))
         if prior_gate:
             prior_refusal = priorart_failure(bead)
-        if claim_gate:
+        if claim_gate or (activating and live.get("status") != "in_progress"):
             try:
                 claim_refusal = replayable_claim_refusal(bead)
             except BoxGrammarUnavailable as exc:
+                if activating:
+                    print(f"br-shim: REPLAYABLE_GATE_UNVERIFIED {exc}; explicit in_progress refused",
+                          file=sys.stderr)
+                    return 4
                 replay_notices.append(f"REPLAYABLE_UNVERIFIED {exc}")
         if full:
             rows = tracker_rows(real, project, db)
@@ -885,26 +898,29 @@ def main(argv: list[str]) -> int:
             # BEADPITFALL1: a pre-cutover build bead without Pitfalls is reported, never refused.
             for line in pitfalls_legacy(bead):
                 print(f"br-update-lint: {line}", file=sys.stderr)
-            # REPLAYABLE1: only a box this edit adds or changes can fail; boxes
-            # left as stored are reported, never refused. An edit that does not
-            # touch acceptance cannot add a box, so it is not judged here (the
-            # legacy backlog is bead_lint.py --replayable-report's to list).
-            replay_failures: list[str] = []
-            if args.acceptance is not None or args.add_acceptance:
-                try:
-                    replay_failures, notices = replayable_findings(
-                        bead, live.get("acceptance_criteria") or "")
-                    replay_notices.extend(notices)
-                except BoxGrammarUnavailable as exc:
-                    replay_notices.append(f"REPLAYABLE_UNVERIFIED {exc}")
-            failures = sorted(failures + replay_failures)
+        if full or ((claim_gate or activating) and acceptance_changed):
+            try:
+                replay_failures, notices = replayable_findings(
+                    bead, live.get("acceptance_criteria") or "", authoring=authoring)
+                failures.extend(replay_failures)
+                # On an edit that didn't touch acceptance, keep unrelated legacy findings quiet.
+                replay_notices.extend(notice for notice in notices
+                                      if acceptance_changed or notice.startswith("ASSERTION_LIKE_SUFFIX "))
+            except BoxGrammarUnavailable as exc:
+                if activating:
+                    print(f"br-shim: REPLAYABLE_GATE_UNVERIFIED {exc}; explicit in_progress refused",
+                          file=sys.stderr)
+                    return 4
+                replay_notices.append(f"REPLAYABLE_UNVERIFIED {exc}")
+        if full:
+            failures.sort()
             # LINTREPAIR: the live bead's own failures, judged the same way, are the
             # baseline a repair is measured against (content edits only).
             repair_base = (lint_bead_failures(prospective(live, parse_update([]), project), byid)
                            if failures and args.status is None and not args.claim else None)
             admission = (ac_phase.in_review_admission(bead)
                 if args.status == "in_review" else None)
-    except Exception as exc:  # fail OPEN on probe failure, never refuse blind
+    except Exception as exc:  # the shim refuses unverified activation; other probes keep their contract
         print(f"br-shim: LINT_GATE_UNVERIFIED {exc}", file=sys.stderr)
         return 3
     for notice in replay_notices:
@@ -912,7 +928,7 @@ def main(argv: list[str]) -> int:
     details: list[str] = []
     if claim_refusal:
         failures.insert(0, "REFUSED_NOT_REPLAYABLE")
-        move = "claimed" if args.claim else "moved to in_review"
+        move = "claimed" if args.claim else f"moved to {args.status}"
         details.append(
             f"br-shim: REFUSED_NOT_REPLAYABLE {bead['id']}: omp-kit verify cannot replay this "
             f"bead's acceptance, so it cannot be {move} until each box below is rewritten in the "
