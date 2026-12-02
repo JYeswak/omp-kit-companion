@@ -1,7 +1,11 @@
 import { afterAll, expect, test } from "bun:test";
-import { BoardReservations, boardChannel, globsOverlap } from "../../src/fleet-guard/board-reservations.ts";
-import { fakeBoard } from "./lib/fake-board.ts";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { runReservation } from "../../src/board-reservations-cli.ts";
+import { BoardReservations, boardChannel, boardChannelFileKey, boardProfile, globsOverlap } from "../../src/fleet-guard/board-reservations.ts";
+import { fakeBoard, type FakeTask } from "./lib/fake-board.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
 const boards: Array<ReturnType<typeof fakeBoard>> = [];
 afterAll(() => { for (const b of boards) b.stop(); });
@@ -11,7 +15,7 @@ function setup(overlaps?: (a: string, b: string) => boolean) {
 	boards.push(board);
 	const dir = ownedTmp("board-res").path;
 	const make = (sub: string, doFetch?: typeof fetch) => new BoardReservations({ url: board.url, token: "t", stateDir: `${dir}/${sub}`, fetch: doFetch, ...(overlaps ? { overlaps } : {}) });
-	return { board, make };
+	return { board, make, dir };
 }
 
 const FIXTURES: Array<[string, string, boolean]> = [
@@ -169,5 +173,329 @@ test("BOARDLIVE-S4 hook lookup: covered, conflict, and fail-closed last-good cac
 	expect(other.conflicts.length).toBe(1);
 	board.setDown(true);
 	expect((await a.check("omp-kit", "SeatA", "src/mod/a.ts")).covered).toBe(true); // last good
-	expect((await make("fresh").check("omp-kit", "SeatA", "src/mod/a.ts")).covered).toBe(false); // no snapshot: refuse
+	await expect(make("fresh").check("omp-kit", "SeatA", "src/mod/a.ts")).rejects.toThrow("BOARD_INVENTORY_INCOMPLETE");
+});
+
+const channel = "res/omp-kit";
+const target = "src/mod/a.ts";
+
+function addTask(board: { tasks: FakeTask[]; nextId: () => number }, path: string, holder: string, state = "claimed", taskChannel = channel) {
+	const id = board.nextId();
+	const task = { id, channel: taskChannel, labels: { path, holder, exclusive: "1" }, state, epoch: 1, token: `fake-${id}`, until: Date.now() + 120_000 };
+	board.tasks.push(task);
+	return task;
+}
+
+function addPage(board: { tasks: FakeTask[]; nextId: () => number }, state: string, count = 500, taskChannel = channel, holder = "Fill") {
+	for (let n = 0; n < count; n++) addTask(board, `unrelated/${n}.ts`, holder, state, taskChannel);
+}
+
+function traceFetch(replace?: (url: URL, init?: RequestInit) => Response | Promise<Response | undefined> | undefined) {
+	const gets: string[] = [], posts: string[] = [];
+	const doFetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+		const url = new URL(String(input));
+		if (init?.method === "POST") posts.push(url.pathname);
+		if (url.searchParams.has("state")) gets.push(`${url.searchParams.get("state")}:${url.searchParams.get("after") ?? "first"}`);
+		return (await replace?.(url, init)) ?? fetch(input, init);
+	}) as typeof fetch;
+	return { gets, posts, doFetch };
+}
+
+function snapshotFile(dir: string, taskChannel = channel) {
+	return join(dir, "a", `${boardChannelFileKey(taskChannel)}.lastgood.json`);
+}
+
+function resumeToken(dir: string, id: number, token?: { epoch: number; token: string }) {
+	const path = join(dir, "a", `${boardProfile("SeatA")}.tokens.json`);
+	if (token) {
+		mkdirSync(join(dir, "a"), { recursive: true });
+		writeFileSync(path, JSON.stringify({ [id]: token }));
+	}
+	return () => JSON.parse(readFileSync(path, "utf8"))[String(id)];
+}
+
+test("BOARDLIVE-S4 BOARDRESHANDOFF1 page-2 foreign overlap refuses reserve and is in the complete snapshot", async () => {
+	const { board, make, dir } = setup();
+	addPage(board, "claimed");
+	const cursor = board.tasks.at(-1)!.id;
+	const other = addTask(board, "src/mod/**", "SeatB");
+	const trace = traceFetch();
+	const grant = await make("a", trace.doFetch).reserve("omp-kit", "SeatA", [target]);
+	expect({ grant, gets: trace.gets, posts: trace.posts }).toMatchObject({
+		grant: { granted: [], conflicts: [{ id: String(other.id), holder: "SeatB", path: "src/mod/**" }] },
+		gets: ["claimed:first", `claimed:${cursor}`], posts: [],
+	});
+	const holds = JSON.parse(readFileSync(snapshotFile(dir), "utf8")).holds;
+	expect(holds).toHaveLength(501);
+	expect(holds.at(-1)).toMatchObject({ id: String(other.id), holder: "SeatB" });
+});
+
+test("BOARDRESHANDOFF1 complete multipage no-conflict reserve reads both scans", async () => {
+	const { board, make, dir } = setup();
+	addPage(board, "claimed");
+	const cursor = board.tasks.at(-1)!.id;
+	const neighbor = addTask(board, "unrelated/last.ts", "SeatB");
+	const trace = traceFetch();
+	const grant = await make("a", trace.doFetch).reserve("omp-kit", "SeatA", [target]);
+	expect(grant.conflicts).toEqual([]);
+	expect(grant.granted).toHaveLength(1);
+	expect(trace.gets).toEqual(["claimed:first", `claimed:${cursor}`, "ready:first", "claimed:first", `claimed:${cursor}`]);
+	expect(trace.posts).toEqual(["/api/board/tasks"]);
+	const holds = JSON.parse(readFileSync(snapshotFile(dir), "utf8")).holds;
+	expect(holds).toHaveLength(502);
+	expect(holds.slice(-2).map(({ id }: { id: string }) => id)).toEqual([String(neighbor.id), grant.granted[0]!.id]);
+});
+
+for (const fault of ["missing first", "missing second", "repeated", "backward", "malformed", "duplicate", "HTTP", "envelope", "transport"]) {
+	test(`BOARDLIVE-S4 BOARDRESHANDOFF1 claimed ${fault} refuses without POST or snapshot replacement`, async () => {
+		const { board, make, dir } = setup();
+		await make("a").listOpen("omp-kit");
+		const snapshot = snapshotFile(dir);
+		const before = readFileSync(snapshot, "utf8");
+		addPage(board, "claimed");
+		const cursor = board.tasks.at(-1)!.id;
+		addPage(board, "claimed", ["HTTP", "envelope", "transport"].includes(fault) ? 1 : 500);
+		const trace = traceFetch(async (url, init) => {
+			if (url.searchParams.get("state") !== "claimed") return;
+			const after = url.searchParams.get("after");
+			if ((fault === "missing first" && after !== null) || (fault !== "missing first" && after === null)) return;
+			if (fault === "transport") throw new Error("fixture connection lost");
+			if (fault === "HTTP") return new Response("", { status: 503 });
+			if (fault === "envelope") return Response.json({ tasks: {} });
+			const page = await (await fetch(url, init)).json();
+			if (fault.startsWith("missing")) delete page.cursor;
+			if (fault === "repeated") page.cursor = after;
+			if (fault === "backward") page.cursor = String(cursor - 1);
+			if (fault === "malformed") page.cursor = `${after}x`;
+			if (fault === "duplicate") page.tasks[1] = page.tasks[0];
+			return Response.json(page);
+		});
+		const a = make("a", trace.doFetch);
+		await expect(a.reserve("omp-kit", "SeatA", [target])).rejects.toThrow("BOARD_INVENTORY_INCOMPLETE");
+		expect(trace.posts).toEqual([]);
+		expect(trace.gets).toEqual(fault === "missing first" ? ["claimed:first"] : ["claimed:first", `claimed:${cursor}`]);
+		expect(readFileSync(snapshot, "utf8")).toBe(before);
+		if (fault === "transport") {
+			await expect(a.attestedOpen("omp-kit")).rejects.toThrow("BOARD_INVENTORY_INCOMPLETE");
+			expect(readFileSync(snapshot, "utf8")).toBe(before);
+		}
+	});
+}
+
+for (const verb of ["reserve", "release"] as const) {
+	test(`BOARDLIVE-S4 BOARDRESHANDOFF1 ${verb} late ready-page failure precedes every POST`, async () => {
+		const { board, make, dir } = setup();
+		await make("a").listOpen("omp-kit");
+		const before = readFileSync(snapshotFile(dir), "utf8");
+		// Nonoverlapping active own hold for reserve; an exact token-backed active hold for release.
+		const active = addTask(board, verb === "release" ? target : "keep.ts", "SeatA");
+		const token = resumeToken(dir, active.id, { epoch: active.epoch, token: active.token });
+		const lapse = addTask(board, target, "SeatA", "ready");
+		for (let n = 0; n < 500; n++) addTask(board, verb === "reserve" ? target : `other/${n}.ts`, "SeatA", "ready");
+		const cursor = board.tasks.at(-2)!.id;
+		const trace = traceFetch((url) => url.searchParams.get("state") === "ready" && url.searchParams.has("after") ? new Response("", { status: 503 }) : undefined);
+		const a = make("a", trace.doFetch);
+		const outcome = a[verb]("omp-kit", "SeatA", [target]).catch((error: unknown) => String(error));
+		expect(await outcome).toContain("BOARD_INVENTORY_INCOMPLETE");
+		expect(trace.gets).toEqual(["claimed:first", "ready:first", `ready:${cursor}`]);
+		expect(trace.posts).toEqual([]);
+		expect([active.state, lapse.state]).toEqual(["claimed", "ready"]);
+		expect(token()).toEqual({ epoch: active.epoch, token: active.token });
+		expect(readFileSync(snapshotFile(dir), "utf8")).toBe(before);
+	});
+}
+
+for (const cleanup of ["confirmed", "unresolved"]) {
+	test(`BOARDRESHANDOFF1 post-claim rescan failure: own cleanup ${cleanup}`, async () => {
+		const { board, make, dir } = setup();
+		await make("a").listOpen("omp-kit");
+		const before = readFileSync(snapshotFile(dir), "utf8");
+		addPage(board, "claimed");
+		const neighbor = addTask(board, "keep.ts", "SeatB");
+		const staleOwn = addTask(board, "keep-own.ts", "SeatA");
+		let created = false;
+		let completeBody: unknown;
+		const trace = traceFetch(async (url, init) => {
+			if (init?.method === "POST" && url.pathname === "/api/board/tasks") {
+				const response = await fetch(url, init);
+				created = response.status === 201;
+				return response;
+			}
+			if (created && url.searchParams.get("state") === "claimed" && url.searchParams.has("after")) return new Response("", { status: 503 });
+			if (init?.method === "POST" && url.pathname.endsWith("/complete")) {
+				completeBody = JSON.parse(String(init.body));
+				if (cleanup === "unresolved") return new Response("", { status: 503 });
+			}
+		});
+		const result = await make("a", trace.doFetch).reserve("omp-kit", "SeatA", [target]).catch((error: unknown) => String(error));
+		const mine = board.tasks.at(-1)!;
+		expect(result).toContain(cleanup === "confirmed" ? "BOARD_INVENTORY_INCOMPLETE" : "BOARD_RESERVATION_UNRESOLVED");
+		expect(created).toBe(true);
+		expect(trace.posts).toEqual(["/api/board/tasks", `/api/board/tasks/${mine.id}/complete`]);
+		expect(completeBody).toMatchObject({ epoch: mine.epoch, token: mine.token });
+		expect([neighbor.state, staleOwn.state, mine.state]).toEqual(["claimed", "claimed", cleanup === "confirmed" ? "completed" : "claimed"]);
+		expect(resumeToken(dir, mine.id)()).toEqual(cleanup === "confirmed" ? undefined : { epoch: mine.epoch, token: mine.token });
+		expect(String(result)).not.toContain(mine.token);
+		expect(readFileSync(snapshotFile(dir), "utf8")).toBe(before);
+	});
+}
+
+for (const verb of ["renew", "release"] as const) {
+	test(`BOARDLIVE-S4 BOARDRESHANDOFF1 page-2 exact own ${verb} leaves neighboring holds untouched`, async () => {
+		const { board, make, dir } = setup();
+		addPage(board, "claimed");
+		const mine = addTask(board, target, "SeatA");
+		const keep = addTask(board, "keep.ts", "SeatA");
+		const foreign = addTask(board, target, "SeatB");
+		const token = { epoch: mine.epoch, token: mine.token };
+		const before = [keep.until, foreign.until];
+		const priorUntil = mine.until;
+		const saved = resumeToken(dir, mine.id, token);
+		const trace = traceFetch();
+		const a = make("a", trace.doFetch);
+		if (verb === "renew") {
+			expect(await a.renew("omp-kit", "SeatA", [target])).toMatchObject([{ id: String(mine.id) }]);
+			expect(mine.until).toBeGreaterThan(priorUntil);
+		} else {
+			expect(await a.release("omp-kit", "SeatA", [target])).toBe(1);
+			expect(mine.state).toBe("completed");
+		}
+		expect(trace.posts).toEqual([`/api/board/tasks/${mine.id}/${verb === "renew" ? "renew" : "complete"}`]);
+		expect([keep.until, foreign.until, keep.state, foreign.state]).toEqual([...before, "claimed", "claimed"]);
+		expect(saved()).toEqual(verb === "renew" ? token : undefined);
+	});
+}
+
+test("BOARDRESHANDOFF1 complete cached evidence is used, but legacy and expired evidence are not", async () => {
+	const { board, make, dir } = setup();
+	addPage(board, "claimed");
+	const mine = addTask(board, "mine.ts", "SeatA");
+	const other = addTask(board, "src/mod/**", "SeatB");
+	const a = make("a");
+	await a.listOpen("omp-kit");
+	const path = snapshotFile(dir);
+	const complete = readFileSync(path, "utf8");
+	board.setDown(true);
+	expect(await a.check("omp-kit", "SeatA", "mine.ts")).toMatchObject({ covered: true });
+	expect(await a.check("omp-kit", "SeatA", target)).toMatchObject({ conflicts: [{ id: String(other.id) }] });
+	const snap = JSON.parse(complete);
+	writeFileSync(path, JSON.stringify({ ...snap, holds: snap.holds.map((h: object) => ({ ...h, until: 1 })) }));
+	await expect(a.check("omp-kit", "SeatA", "mine.ts")).rejects.toThrow("BOARD_INVENTORY_INCOMPLETE");
+	const legacy = JSON.stringify({ at: snap.at, holds: [{ id: String(mine.id), path: "mine.ts", holder: "SeatA", exclusive: true, until: mine.until }] });
+	writeFileSync(path, legacy);
+	await expect(a.check("omp-kit", "SeatA", "mine.ts")).rejects.toThrow("BOARD_INVENTORY_INCOMPLETE");
+	expect(readFileSync(path, "utf8")).toBe(legacy);
+});
+
+test("BOARDRESHANDOFF1 malformed claim expiry is incomplete; an elapsed valid lease is not active", async () => {
+	const { board, make } = setup();
+	const mine = addTask(board, target, "SeatB");
+	for (const until of [undefined, "not-a-date"]) {
+		const trace = traceFetch((url) => url.searchParams.get("state") === "claimed"
+			? Response.json({ tasks: [{ message: { id: String(mine.id), labels: mine.labels, task: { state: "claimed", claim: { until } } } }], cursor: String(mine.id) })
+			: undefined);
+		await expect(make("a", trace.doFetch).reserve("omp-kit", "SeatA", [target])).rejects.toThrow("BOARD_INVENTORY_INCOMPLETE");
+		expect(trace.posts).toEqual([]);
+	}
+	const elapsed = traceFetch(() => Response.json({ tasks: [{ message: { id: String(mine.id), labels: mine.labels, task: { state: "claimed", claim: { until: new Date(0).toISOString() } } } }], cursor: String(mine.id) }));
+	expect(await make("a", elapsed.doFetch).listOpen("omp-kit")).toEqual([]);
+});
+
+test("BOARDRESHANDOFF1 changed generation refuses old token writes; proven absent release is zero", async () => {
+	const { board, make, dir } = setup();
+	const mine = addTask(board, target, "SeatA");
+	const old = { epoch: mine.epoch, token: mine.token };
+	const saved = resumeToken(dir, mine.id, old);
+	// The complete scan was valid; Board's native generation check must win at the write.
+	const trace = traceFetch((_url, init) => {
+		if (init?.method === "POST" && mine.epoch === old.epoch) { mine.epoch++; mine.token = "new-generation"; }
+	});
+	const a = make("a", trace.doFetch);
+	expect(await a.renew("omp-kit", "SeatA", [target])).toEqual([]);
+	expect(await a.release("omp-kit", "SeatA", [target])).toBe(0);
+	expect(mine.state).toBe("claimed");
+	expect(saved()).toEqual(old);
+	const before = [...trace.posts];
+	expect(await a.release("omp-kit", "SeatA", ["absent.ts"])).toBe(0);
+	expect(trace.posts).toEqual(before);
+});
+
+async function trackedFixture(dir: string, boardUrl: string) {
+	const cwd = join(dir, "repo");
+	const xdg = join(dir, "xdg");
+	mkdirSync(join(cwd, "src", "mod"), { recursive: true });
+	mkdirSync(join(xdg, "board", "local"), { recursive: true });
+	writeFileSync(join(xdg, "board", "local", "fixture.json"), JSON.stringify({ token: "fixture-only" }));
+	writeFileSync(join(cwd, target), "tracked\n");
+	const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CEILING_DIRECTORIES: dir,
+		BOARD_URL: boardUrl, XDG_CONFIG_HOME: xdg, AGENT_NAME: "SeatA", FLEET_BOARD_RES_STATE: join(dir, "a") };
+	for (const args of [["init", "-q"], ["add", "--", target]]) {
+		const r = await runFixtureAsync(["git", ...args], { cwd, env });
+		expect(r.rc, new TextDecoder().decode(r.stderr)).toBe(0);
+	}
+	return { cwd, env };
+}
+
+async function trackedEdit(fixture: { cwd: string; env: Record<string, string | undefined> }) {
+	const guard = new URL("../../src/fleet-guard/reservations.ts", import.meta.url).href;
+	const r = await runFixtureAsync(["bun", "-e", `
+		import {check} from ${JSON.stringify(guard)};
+		const cwd = process.cwd();
+		console.log(JSON.stringify(await check({toolName:"write",arguments:{path:"src/mod/a.ts"}},{cwd,repoRoot:cwd,agentName:"SeatA"}) ?? null));
+	`], fixture);
+	expect(r.rc, new TextDecoder().decode(r.stderr)).toBe(0);
+	return JSON.parse(new TextDecoder().decode(r.stdout));
+}
+
+function stagedCheck(cwd: string, board: BoardReservations) {
+	return runReservation({ verb: "reservations", globs: [], project: cwd, checkStaged: true, holder: "SeatA" }, board);
+}
+
+test("BOARDRESHANDOFF1 staged unknown is UNVERIFIED and actual tracked edits block", async () => {
+	const { board, dir, make } = setup();
+	const fixture = await trackedFixture(dir, board.url);
+	board.setDown(true);
+	const trace = traceFetch();
+	const decision = await stagedCheck(fixture.cwd, make("a", trace.doFetch));
+	expect(await trackedEdit(fixture)).toMatchObject({ block: true });
+	expect(trace.posts).toEqual([]);
+	expect(board.tasks).toEqual([]);
+	expect(decision).toMatchObject({ code: 1, data: { overall: "UNVERIFIED" }, error: { message: expect.stringContaining("BOARD_INVENTORY_INCOMPLETE") } });
+}, { timeout: fixtureDeadlineS(60) * 1000 });
+
+test("BOARDRESHANDOFF1 actual guard blocks a cached or fresh page-2 conflict even with own coverage", async () => {
+	const { board, dir, make } = setup();
+	const fixture = await trackedFixture(dir, board.url);
+	const taskChannel = boardChannel(realpathSync(fixture.cwd));
+	addTask(board, "src/mod/**", "SeatA", "claimed", taskChannel);
+	expect(await trackedEdit(fixture)).toBeNull();
+	addPage(board, "claimed", 499, taskChannel);
+	const other = addTask(board, target, "SeatB", "claimed", taskChannel);
+	expect(await stagedCheck(fixture.cwd, make("a"))).toMatchObject({ code: 1, data: { overall: "REFUSED", refused: [{ path: target, holders: ["SeatB"] }] } });
+	expect(await trackedEdit(fixture)).toMatchObject({ block: true });
+	board.setDown(true);
+	expect(await make("a").check(fixture.cwd, "SeatA", target)).toMatchObject({ covered: false, conflicts: [{ id: String(other.id) }] });
+	expect(await trackedEdit(fixture)).toMatchObject({ block: true });
+}, { timeout: fixtureDeadlineS(60) * 1000 });
+test("BOARDRESHANDOFF1 canonical fixture channel matches a symlinked temp prefix", async () => {
+	const { board, dir, make } = setup();
+	const aliasRoot = ownedTmp("board-res-alias").path;
+	const alias = join(aliasRoot, "linked");
+	symlinkSync(dir, alias);
+	const fixture = await trackedFixture(dir, board.url);
+	fixture.cwd = join(alias, "repo");
+	const taskChannel = boardChannel(realpathSync(fixture.cwd));
+	addTask(board, "src/mod/**", "SeatA", "claimed", taskChannel);
+	expect(await make("a").check(fixture.cwd, "SeatA", target)).toMatchObject({ covered: true, conflicts: [] });
+	expect(await trackedEdit(fixture)).toBeNull();
+}, { timeout: fixtureDeadlineS(60) * 1000 });
+
+test("BOARDRESHANDOFF1 unresolvable source ancestry is typed incomplete before any Board request", async () => {
+	const { dir, make } = setup();
+	const project = join(dir, "broken-checkout");
+	mkdirSync(project);
+	writeFileSync(join(project, ".git"), "gitdir: no-such-git-dir\n");
+	const trace = traceFetch();
+	await expect(make("a", trace.doFetch).check(project, "SeatA", target)).rejects.toThrow("BOARD_INVENTORY_INCOMPLETE");
+	expect([trace.gets, trace.posts]).toEqual([[], []]);
 });

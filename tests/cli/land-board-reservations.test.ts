@@ -43,7 +43,7 @@ test("BOARDNAME1 offline checks ignore a legacy-named last-good snapshot", async
 		holds: [{ id: "1", holder: own.agent, path: own.path, exclusive: true, until: now + 60_000 }],
 	}));
 	const offline = new BoardReservations({ url: "http://127.0.0.1:1/api/board", stateDir, token: "t", now: () => now });
-	expect(await offline.check("legacy-project", own.agent, own.path)).toEqual({ covered: false, conflicts: [] });
+	await expect(offline.check("legacy-project", own.agent, own.path)).rejects.toThrow("BOARD_INVENTORY_INCOMPLETE");
 	expect(offline.snapshotAgeS("res/legacy-project")).toBeNull();
 });
 

@@ -15,6 +15,9 @@ const LEASE_MIN_S = 30;
 const LEASE_MAX_S = 3600;
 const LABEL_MAX = 200;
 const TASK_PAGE_SIZE = 500;
+const BOARD_REQUEST_MS = 10_000;
+const INVENTORY_BUDGET_MS = 30_000;
+const COMPLETE_SNAPSHOT_SCHEMA = 2;
 
 /** Two globs overlap when either covers the other (same function the Agent Mail guard uses). */
 export function globsOverlap(a: string, b: string): boolean {
@@ -118,6 +121,63 @@ export interface BoardResConfig {
 export interface Hold { id: string; path: string; holder: string; exclusive: boolean; until: number }
 export interface Grant { granted: Hold[]; conflicts: Hold[] }
 interface Token { epoch: number; token: string }
+type TaskState = "claimed" | "ready";
+type TaskRow = Omit<Hold, "until">;
+interface CompleteSnapshot { schema: typeof COMPLETE_SNAPSHOT_SCHEMA; at: number; holds: Hold[] }
+interface InventoryBudget { signal: AbortSignal; deadline: number }
+
+class InventoryIncomplete extends Error {
+	constructor(detail: string) { super(`BOARD_INVENTORY_INCOMPLETE: ${detail}`); }
+}
+
+class ReservationUnresolved extends Error {
+	constructor(channel: string, id: string, epoch?: number) {
+		super(`BOARD_RESERVATION_UNRESOLVED: ${channel} task ${id}${epoch === undefined ? "" : ` epoch ${epoch}`}; native outcome not confirmed`);
+	}
+}
+
+function object(value: unknown): Record<string, unknown> | undefined {
+	return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function taskId(value: unknown): value is string {
+	return typeof value === "string" && /^[1-9][0-9]*$/.test(value);
+}
+
+function compareIds(a: string, b: string): number {
+	return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+function inventoryBudget(): InventoryBudget {
+	return { signal: AbortSignal.timeout(INVENTORY_BUDGET_MS), deadline: performance.now() + INVENTORY_BUDGET_MS };
+}
+
+function budgetExpired(budget: InventoryBudget): boolean {
+	return budget.signal.aborted || performance.now() >= budget.deadline;
+}
+
+function decodeTask(value: unknown, state: TaskState): { row: TaskRow; task: Record<string, unknown> } | undefined {
+	const outer = object(value);
+	const message = object(outer?.message ?? outer);
+	const task = object(message?.task ?? outer?.task);
+	const labels = object(message?.labels);
+	const id = message?.id;
+	if (!taskId(id) || !task || task.state !== state || !labels) return undefined;
+	const { path, holder, exclusive } = labels;
+	if (typeof path !== "string" || !path || typeof holder !== "string" || !holder || (exclusive !== "0" && exclusive !== "1")) return undefined;
+	return { row: { id, path, holder, exclusive: exclusive === "1" }, task };
+}
+
+function claimExpiry(value: unknown): number {
+	if (typeof value !== "string") return NaN;
+	const parsed = Date.parse(value);
+	return Number.isFinite(parsed) && new Date(parsed).toISOString() === value ? parsed : NaN;
+}
+
+function responseTaskId(body: unknown): unknown {
+	const task = object(object(body)?.task);
+	return task?.id ?? object(task?.message)?.id;
+}
 
 function readToken(): string {
 	const xdg = process.env.XDG_CONFIG_HOME;
@@ -148,16 +208,18 @@ export class BoardReservations {
 		this.tokenOverride = cfg.token;
 	}
 
-	private async api(method: string, path: string, profile: string, body?: unknown, query?: Record<string, string>): Promise<{ status: number; body: any }> {
+	private async api(method: string, path: string, profile: string, body?: unknown, query?: Record<string, string>, budget?: InventoryBudget): Promise<{ status: number; body: unknown }> {
 		const target = this.url + path;
 		if (!isLoopbackBoardUrl(target)) throw new Error("Board reservations require a loopback HTTP(S) URL");
 		const url = new URL(target);
 		for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, v);
 		const headers: Record<string, string> = { authorization: "Bearer " + (this.tokenOverride ?? readToken()), "x-board-profile": profile };
 		if (body !== undefined) headers["content-type"] = "application/json";
-		const r = await this.doFetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(10_000) });
+		const requestTimeout = AbortSignal.timeout(BOARD_REQUEST_MS);
+		const signal = budget ? AbortSignal.any([budget.signal, requestTimeout]) : requestTimeout;
+		const r = await this.doFetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", signal });
 		const text = await r.text();
-		let json: any;
+		let json: unknown;
 		try { json = JSON.parse(text); } catch { json = text; }
 		return { status: r.status, body: json };
 	}
@@ -180,45 +242,118 @@ export class BoardReservations {
 		this.writeJson(this.tokensPath(profile), all);
 	}
 
-	/** Open claimed holds in the project channel (lease unexpired). Throws when the Board is unreachable. */
+	/** Open claimed holds in the project channel (lease unexpired). Throws on incomplete inventory. */
 	async listOpen(project: ReservationProject): Promise<Hold[]> {
-		return this.listOpenChannel(await resolveBoardChannel(project));
+		const channel = await resolveBoardChannel(project);
+		const snapshot = await this.scanClaimed(channel, inventoryBudget());
+		this.publishSnapshot(channel, snapshot);
+		return snapshot.holds;
 	}
 
-	private async listOpenChannel(channel: string): Promise<Hold[]> {
-		const r = await this.api("GET", "/tasks", "reservations", undefined, { channel, state: "claimed", limit: "500" });
-		if (r.status !== 200 || !Array.isArray(r.body?.tasks)) throw new Error("Board tasks HTTP " + r.status);
-		const nowMs = this.now();
-		const holds: Hold[] = [];
-		for (const t of r.body.tasks) {
-			const m = t.message ?? t;
-			const labels = m.labels ?? {};
-			const until = Date.parse(m.task?.claim?.until ?? t.task?.claim?.until ?? "");
-			if (typeof labels.path !== "string" || !(until > nowMs)) continue;
-			holds.push({ id: String(m.id), path: labels.path, holder: String(labels.holder ?? ""), exclusive: labels.exclusive !== "0", until });
+	private async taskPage(channel: string, profile: string, state: TaskState, limit: number, budget: InventoryBudget, after?: string, label?: string) {
+		const incomplete = (detail: string) => new InventoryIncomplete(`${state} tasks after ${after ?? "start"}: ${detail}`);
+		if (budgetExpired(budget)) throw incomplete("inventory deadline exceeded");
+		let response;
+		try {
+			response = await this.api("GET", "/tasks", profile, undefined, {
+				channel, state, limit: String(limit), ...(after === undefined ? {} : { after }), ...(label === undefined ? {} : { label }),
+			}, budget);
+		} catch {
+			throw incomplete(budgetExpired(budget) ? "inventory deadline exceeded" : "request failed");
 		}
-		this.writeJson(this.snapshotPath(channel), { at: nowMs, holds });
-		return holds;
+		if (budgetExpired(budget)) throw incomplete("inventory deadline exceeded");
+		if (response.status !== 200) throw incomplete(`HTTP ${response.status}`);
+		const page = object(response.body);
+		if (!Array.isArray(page?.tasks) || page.tasks.length > limit) throw incomplete("invalid response envelope");
+		const tasks: unknown[] = page.tasks;
+		return { tasks, cursor: page.cursor, incomplete };
 	}
 
-	/** Ready reservation tasks are no longer holds; enumerate them for cancellation. */
-	private async *readyTasks(channel: string, profile: string, label: string): AsyncGenerator<{ id: string; path: string; holder: string; exclusive: boolean }> {
+	private async inventory<T extends TaskRow>(
+		channel: string, profile: string, state: TaskState, budget: InventoryBudget,
+		decode: (row: TaskRow, task: Record<string, unknown>) => T | undefined, label?: string,
+	): Promise<T[]> {
+		const rows: T[] = [];
 		let after: string | undefined;
 		for (;;) {
-			const r = await this.api("GET", "/tasks", profile, undefined, {
-				channel, state: "ready", label, limit: String(TASK_PAGE_SIZE), ...(after === undefined ? {} : { after }),
-			});
-			if (r.status !== 200 || !Array.isArray(r.body?.tasks)) throw new Error("Board ready tasks HTTP " + r.status);
-			for (const t of r.body.tasks) {
-				const m = t.message ?? t;
-				if (typeof m.labels?.holder !== "string" || typeof m.labels.path !== "string" || m.id == null) continue;
-				yield { id: String(m.id), path: m.labels.path, holder: m.labels.holder, exclusive: m.labels.exclusive !== "0" };
+			const { tasks, cursor, incomplete } = await this.taskPage(channel, profile, state, TASK_PAGE_SIZE, budget, after, label);
+			let last = after;
+			for (const value of tasks) {
+				const parsed = decodeTask(value, state);
+				if (!parsed || (last !== undefined && compareIds(parsed.row.id, last) <= 0)) throw incomplete("invalid or repeated task row");
+				last = parsed.row.id;
+				const row = decode(parsed.row, parsed.task);
+				if (!row) throw incomplete("invalid claim expiry");
+				rows.push(row);
 			}
-			if (r.body.tasks.length < TASK_PAGE_SIZE) return;
-			const cursor = r.body.cursor;
-			if (typeof cursor !== "string" || !cursor || cursor === after) throw new Error("Board ready tasks cursor did not advance");
+			if (budgetExpired(budget)) throw incomplete("inventory deadline exceeded");
+			// Board filters while scanning raw roots; a short page is terminal.
+			// A full page's raw-root cursor can be ahead of its last matching row.
+			if (tasks.length < TASK_PAGE_SIZE) return rows;
+			if (!taskId(cursor) || last === undefined || compareIds(cursor, last) < 0 ||
+				(after !== undefined && compareIds(cursor, after) <= 0)) throw incomplete("missing, malformed, or non-advancing cursor");
 			after = cursor;
 		}
+	}
+
+	private async scanClaimed(channel: string, budget: InventoryBudget): Promise<CompleteSnapshot> {
+		const holds = await this.inventory(channel, "reservations", "claimed", budget, (row, task) => {
+			const until = claimExpiry(object(task.claim)?.until);
+			return Number.isFinite(until) ? { ...row, until } : undefined;
+		});
+		const at = this.now();
+		return { schema: COMPLETE_SNAPSHOT_SCHEMA, at, holds: holds.filter((h) => h.until > at) };
+	}
+
+	private readyTasks(channel: string, profile: string, label: string, budget: InventoryBudget): Promise<TaskRow[]> {
+		return this.inventory(channel, profile, "ready", budget, (row) => row, label);
+	}
+
+	private publishSnapshot(channel: string, snapshot: CompleteSnapshot): void {
+		try { this.writeJson(this.snapshotPath(channel), snapshot); }
+		catch { throw new InventoryIncomplete("cannot publish complete snapshot"); }
+	}
+
+	private readCompleteSnapshot(channel: string): CompleteSnapshot | undefined {
+		const snap = object(this.readJson<unknown>(this.snapshotPath(channel), undefined));
+		if (snap?.schema !== COMPLETE_SNAPSHOT_SCHEMA || typeof snap.at !== "number" ||
+			!Number.isFinite(snap.at) || !Array.isArray(snap.holds)) return undefined;
+		const holds: unknown[] = snap.holds;
+		let last: string | undefined;
+		for (const value of holds) {
+			const h = object(value);
+			if (!h || !taskId(h.id) || (last !== undefined && compareIds(h.id, last) <= 0) ||
+				typeof h.path !== "string" || !h.path || typeof h.holder !== "string" || !h.holder ||
+				typeof h.exclusive !== "boolean" || typeof h.until !== "number" || !Number.isFinite(h.until)) return undefined;
+			last = h.id;
+		}
+		return { schema: COMPLETE_SNAPSHOT_SCHEMA, at: snap.at, holds: holds as Hold[] };
+	}
+
+	private async cancelReady(channel: string, profile: string, label: string, task: TaskRow, reason: string): Promise<boolean> {
+		// Native cancel is not conditional on readiness. Recheck the exact ID
+		// immediately before cancel (not atomic with an outside native writer).
+		const previous = (BigInt(task.id) - 1n).toString();
+		const page = await this.taskPage(channel, profile, "ready", 1, inventoryBudget(), previous === "0" ? undefined : previous, label);
+		if (!page.tasks.length) return false;
+		const current = decodeTask(page.tasks[0], "ready")?.row;
+		if (!current || compareIds(current.id, previous) <= 0) throw page.incomplete("invalid ready recheck row");
+		if (current.id !== task.id || current.holder !== task.holder || current.path !== task.path || current.exclusive !== task.exclusive) return false;
+		const result = await this.api("POST", "/tasks/" + task.id + "/cancel", profile, { reason });
+		if (result.status === 409 && object(object(result.body)?.error)?.code === "task_finished") return false;
+		if (result.status !== 200) throw new Error("Board cancel lapsed reservation HTTP " + result.status);
+		return true;
+	}
+
+	private async disposeOwnClaim(channel: string, profile: string, id: string, token: Token, reason: string): Promise<void> {
+		try {
+			const result = await this.api("POST", "/tasks/" + id + "/complete", profile, { ...token, result: reason });
+			if (result.status === 200 && responseTaskId(result.body) === id) {
+				this.saveToken(profile, id, undefined);
+				return;
+			}
+		} catch { /* preserve the exact retry token and report uncertainty */ }
+		throw new ReservationUnresolved(channel, id, token.epoch);
 	}
 
 	private conflictsFor(holds: readonly Hold[], holder: string, path: string): Hold[] {
@@ -237,33 +372,61 @@ export class BoardReservations {
 		const refused: Hold[] = [];
 		for (const path of paths) {
 			const labels = { path: path.slice(0, LABEL_MAX), holder: holder.slice(0, LABEL_MAX), exclusive: "1" };
-			const early = this.conflictsFor(await this.listOpenChannel(channel), holder, path);
-			if (early.length) { refused.push(...early); continue; }
+			const budget = inventoryBudget();
+			const initial = await this.scanClaimed(channel, budget);
+			const early = this.conflictsFor(initial.holds, holder, path);
+			if (early.length) { this.publishSnapshot(channel, initial); refused.push(...early); continue; }
 			// Reclaiming an old id could beat a newer hold whose post-claim check already passed.
-			for await (const t of this.readyTasks(channel, profile, `path=${labels.path}`)) {
+			const label = `path=${labels.path}`;
+			for (const t of await this.readyTasks(channel, profile, label, budget)) {
 				if (!t.exclusive || t.path !== labels.path) continue;
-				const canceled = await this.api("POST", "/tasks/" + t.id + "/cancel", profile, { reason: "superseded after lapse" });
-				if (canceled.status === 409 && canceled.body?.error?.code === "task_finished") continue;
-				if (canceled.status !== 200) throw new Error("Board cancel lapsed reservation HTTP " + canceled.status);
-				if (t.holder === labels.holder) this.saveToken(profile, t.id, undefined);
+				if (await this.cancelReady(channel, profile, label, t, "superseded after lapse") && t.holder === labels.holder)
+					this.saveToken(profile, t.id, undefined);
 			}
-			const r = await this.api("POST", "/tasks", profile, {
-				channel, text: ("reserve " + path + (reason ? "\n\n" + reason : "")).slice(0, 10000), labels, claim: true, lease,
-			});
-			if (r.status !== 201 || !r.body?.claim) throw new Error("Board reserve HTTP " + r.status);
-			const id = String(r.body.task.id ?? r.body.task.message?.id);
-			const tok: Token = { epoch: r.body.claim.epoch, token: r.body.claim.token };
-			this.saveToken(profile, id, tok);
-			const mine: Hold = { id, path, holder, exclusive: true, until: Date.parse(r.body.claim.until) };
-			const after = this.conflictsFor(await this.listOpenChannel(channel), holder, path);
-			const beaten = after.filter((h) => BigInt(h.id) < BigInt(id));
+			let created;
+			try {
+				created = await this.api("POST", "/tasks", profile, {
+					channel, text: ("reserve " + path + (reason ? "\n\n" + reason : "")).slice(0, 10000), labels, claim: true, lease,
+				});
+			} catch {
+				throw new ReservationUnresolved(channel, "unknown");
+			}
+			if (created.status !== 201) throw new Error("Board reserve HTTP " + created.status);
+			const id = responseTaskId(created.body);
+			const claim = object(object(created.body)?.claim);
+			if (!taskId(id) || typeof claim?.epoch !== "number" || !Number.isSafeInteger(claim.epoch) || claim.epoch <= 0 ||
+				typeof claim.token !== "string" || !claim.token) throw new ReservationUnresolved(channel, taskId(id) ? id : "unknown");
+			const tok: Token = { epoch: claim.epoch, token: claim.token };
+			try { this.saveToken(profile, id, tok); }
+			catch {
+				await this.disposeOwnClaim(channel, profile, id, tok, "could not persist reservation token");
+				throw new InventoryIncomplete("could not persist reservation token");
+			}
+			let current: CompleteSnapshot;
+			try {
+				current = await this.scanClaimed(channel, inventoryBudget());
+			} catch (error) {
+				await this.disposeOwnClaim(channel, profile, id, tok, "reservation rescan incomplete");
+				throw error;
+			}
+			const beaten = this.conflictsFor(current.holds, holder, path).filter((h) => compareIds(h.id, id) < 0);
 			if (beaten.length) {
-				await this.api("POST", "/tasks/" + id + "/complete", profile, { ...tok, result: "lost race" });
-				this.saveToken(profile, id, undefined);
+				await this.disposeOwnClaim(channel, profile, id, tok, "lost race");
+				this.publishSnapshot(channel, { ...current, holds: current.holds.filter((h) => h.id !== id) });
 				refused.push(...beaten);
 				continue;
 			}
-			granted.push(mine);
+			const mine = current.holds.find((h) => h.id === id && h.holder === labels.holder && h.path === labels.path && h.exclusive);
+			if (!mine || !Number.isFinite(claimExpiry(claim.until))) {
+				await this.disposeOwnClaim(channel, profile, id, tok, "created reservation not attested");
+				throw new InventoryIncomplete("created reservation missing or invalid on rescan");
+			}
+			try { this.publishSnapshot(channel, current); }
+			catch (error) {
+				await this.disposeOwnClaim(channel, profile, id, tok, "reservation snapshot unavailable");
+				throw error;
+			}
+			granted.push({ ...mine, path, holder });
 		}
 		return { granted, conflicts: refused };
 	}
@@ -280,7 +443,10 @@ export class BoardReservations {
 			const tok = tokens[h.id];
 			if (!tok) continue;
 			const r = await this.api("POST", "/tasks/" + h.id + "/renew", profile, { ...tok, lease });
-			if (r.status === 200) renewed.push({ ...h, until: r.body?.until ? Date.parse(r.body.until) : this.now() + lease * 1000 });
+			if (r.status === 200) {
+				const until = claimExpiry(object(r.body)?.until);
+				renewed.push({ ...h, until: Number.isFinite(until) ? until : this.now() + lease * 1000 });
+			}
 		}
 		return renewed;
 	}
@@ -290,8 +456,16 @@ export class BoardReservations {
 		const channel = await resolveBoardChannel(project);
 		const profile = boardProfile(holder);
 		const tokens = this.readJson<Record<string, Token>>(this.tokensPath(profile), {});
+		const budget = inventoryBudget();
+		const snapshot = await this.scanClaimed(channel, budget);
+		const holderLabel = holder.slice(0, LABEL_MAX);
+		const label = `holder=${holderLabel}`;
+		const ready = await this.readyTasks(channel, profile, label, budget);
+		const readyIds = new Set(ready.map((t) => t.id));
+		if (snapshot.holds.some((h) => readyIds.has(h.id))) throw new InventoryIncomplete("same task observed claimed and ready");
+		this.publishSnapshot(channel, snapshot);
 		let n = 0;
-		for (const h of await this.listOpenChannel(channel)) {
+		for (const h of snapshot.holds) {
 			if (h.holder !== holder) continue;
 			if (paths.length && !paths.some((p) => this.overlaps(h.path, p))) continue;
 			const tok = tokens[h.id];
@@ -299,23 +473,21 @@ export class BoardReservations {
 			const r = await this.api("POST", "/tasks/" + h.id + "/complete", profile, { ...tok, result: "released" });
 			if (r.status === 200) { this.saveToken(profile, h.id, undefined); n++; }
 		}
-		const holderLabel = holder.slice(0, LABEL_MAX);
-		for await (const t of this.readyTasks(channel, profile, `holder=${holderLabel}`)) {
+		for (const t of ready) {
 			if (t.holder !== holderLabel) continue;
 			if (paths.length && !paths.some((p) => this.overlaps(t.path, p))) continue;
-			const r = await this.api("POST", "/tasks/" + t.id + "/cancel", profile, { reason: "released after lapse" });
-			if (r.status === 409 && r.body?.error?.code === "task_finished") continue;
-			if (r.status !== 200) throw new Error("Board cancel lapsed reservation HTTP " + r.status);
-			this.saveToken(profile, t.id, undefined);
-			n++;
+			if (await this.cancelReady(channel, profile, label, t, "released after lapse")) {
+				this.saveToken(profile, t.id, undefined);
+				n++;
+			}
 		}
 		return n;
 	}
 
 	/** Seconds since the last-good snapshot of the project channel was written; null when none exists. */
 	snapshotAgeS(channel: string): number | null {
-		const snap = this.readJson<{ at?: number }>(this.snapshotPath(channel), {});
-		return typeof snap.at === "number" ? Math.max(0, Math.round((this.now() - snap.at) / 1000)) : null;
+		const snap = this.readCompleteSnapshot(channel);
+		return snap ? Math.max(0, Math.round((this.now() - snap.at) / 1000)) : null;
 	}
 
 	/**
@@ -328,27 +500,42 @@ export class BoardReservations {
 		return this.listOpen(project);
 	}
 
-	/**
-	 * Hook lookup. Board down -> judge from the last-good snapshot (unexpired leases only);
-	 * no snapshot -> not covered, so the edit is refused (fail closed).
-	 */
+	private verdict(holds: readonly Hold[], holder: string, path: string) {
+		const conflicts = this.conflictsFor(holds, holder, path);
+		const covered = conflicts.length === 0 && holds.some((h) => h.holder === holder && h.exclusive && reservationPatternCovers(h.path, path));
+		return { covered, conflicts };
+	}
+
+	/** Only hook checks may use complete, unexpired last-good evidence. */
 	async check(project: ReservationProject, holder: string, path: string): Promise<{ covered: boolean; conflicts: Hold[] }> {
-		const channel = await resolveBoardChannel(project);
-		let holds: Hold[];
+		let channel: string;
+		try { channel = await resolveBoardChannel(project); }
+		catch { throw new InventoryIncomplete("cannot resolve source channel"); }
+		let snapshot: CompleteSnapshot;
 		try {
-			holds = await this.listOpenChannel(channel);
-		} catch {
-			const snap = this.readJson<{ holds?: Hold[] }>(this.snapshotPath(channel), {});
-			const nowMs = this.now();
-			holds = (snap.holds ?? []).filter((h) => h.until > nowMs);
+			snapshot = await this.scanClaimed(channel, inventoryBudget());
+		} catch (error) {
+			if (!(error instanceof InventoryIncomplete)) throw error;
+			const cached = this.readCompleteSnapshot(channel);
+			const now = this.now();
+			if (cached && cached.at <= now) {
+				const verdict = this.verdict(cached.holds.filter((h) => h.until > now), holder, path);
+				if (verdict.covered || verdict.conflicts.length) return verdict;
+			}
+			throw error;
 		}
-		const covered = holds.some((h) => h.holder === holder && h.exclusive && reservationPatternCovers(h.path, path));
-		return { covered, conflicts: this.conflictsFor(holds, holder, path) };
+		this.publishSnapshot(channel, snapshot);
+		return this.verdict(snapshot.holds, holder, path);
 	}
 }
 
 let shared: BoardReservations | undefined;
-export function boardLookup(input: { projectKey: string; agentName: string; path: string }): Promise<{ covered: boolean; conflicts: readonly unknown[] }> {
+export async function boardLookup(input: { projectKey: string; agentName: string; path: string }): Promise<{ covered: boolean; conflicts: readonly unknown[] }> {
 	shared ??= new BoardReservations();
-	return shared.check(input.projectKey, input.agentName, input.path);
+	try { return await shared.check(input.projectKey, input.agentName, input.path); }
+	catch (error) {
+		if (!(error instanceof InventoryIncomplete)) throw error;
+		// The staged caller sees typed unknown; the edit guard requires explicit noncoverage.
+		return { covered: false, conflicts: [] };
+	}
 }
