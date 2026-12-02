@@ -23,7 +23,6 @@ with (ROOT / "scripts" / "omp-compat.json").open(encoding="utf-8") as source:
     COMPAT = json.load(source)
 MINIMUM = COMPAT["minimum"]
 CERTIFIED = COMPAT["certified"]
-PLATFORMS = ("darwin-arm64-none", "darwin-x64-none", "linux-arm64-gnu", "linux-x64-gnu")
 RELEASE_PLATFORMS = ("darwin-arm64-none", "linux-arm64-gnu", "linux-x64-gnu")
 PROOF_NAMES = {
     "status", "doctor", "fast", "full", "lsp", "lsp_setup", "memory", "memory_off",
@@ -84,8 +83,8 @@ class CandidateReceiptTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
-    def _write_assets(self) -> None:
-        for platform in PLATFORMS:
+    def _write_assets(self, platforms=RELEASE_PLATFORMS) -> None:
+        for platform in platforms:
             os_name, arch, libc = platform.split("-")
             directory = self.assets / ("candidate-" + platform)
             filename = f"omp-kit-v{self.version}-{platform}.tar.gz"
@@ -103,8 +102,8 @@ class CandidateReceiptTests(unittest.TestCase):
             write_json(directory / "asset.json", asset)
             self.asset_by_platform[platform] = asset
 
-    def _write_receipts(self, tracks=("minimum", "certified"), omit=None) -> None:
-        for platform in PLATFORMS:
+    def _write_receipts(self, tracks=("minimum", "certified"), omit=None, *, platforms=RELEASE_PLATFORMS) -> None:
+        for platform in platforms:
             for track in tracks:
                 if omit == (platform, track):
                     continue
@@ -156,17 +155,17 @@ class CandidateReceiptTests(unittest.TestCase):
         release_index = json.loads((self.root / "out" / "release-index.json").read_text(encoding="utf-8"))
         proof = json.loads((self.root / "out" / "candidate-proof.json").read_text(encoding="utf-8"))
 
-        self.assertEqual(set(release_index["assets"]), set(PLATFORMS))
+        self.assertEqual(set(release_index["assets"]), set(RELEASE_PLATFORMS))
         self.assertEqual(proof["omp_versions"], {"minimum": MINIMUM, "certified": CERTIFIED})
-        self.assertEqual(proof["certified_platforms"], list(PLATFORMS))
+        self.assertEqual(proof["certified_platforms"], list(RELEASE_PLATFORMS))
         self.assertEqual(
             proof["platform_omp_versions"],
-            {platform: {"minimum": MINIMUM, "certified": CERTIFIED} for platform in PLATFORMS},
+            {platform: {"minimum": MINIMUM, "certified": CERTIFIED} for platform in RELEASE_PLATFORMS},
         )
 
     def test_staging_cannot_claim_public_installation(self) -> None:
         self._write_receipts()
-        path = self.receipts / f"native-receipt-{PLATFORMS[0]}-minimum" / "receipt.json"
+        path = self.receipts / f"native-receipt-{RELEASE_PLATFORMS[0]}-minimum" / "receipt.json"
         receipt = json.loads(path.read_text(encoding="utf-8"))
         receipt["archive_staging"]["public_installation"] = "VERIFIED"
         write_json(path, receipt)
@@ -176,7 +175,7 @@ class CandidateReceiptTests(unittest.TestCase):
 
     def test_staging_from_another_native_run_is_rejected(self) -> None:
         self._write_receipts()
-        path = self.receipts / f"native-receipt-{PLATFORMS[0]}-minimum" / "receipt.json"
+        path = self.receipts / f"native-receipt-{RELEASE_PLATFORMS[0]}-minimum" / "receipt.json"
         receipt = json.loads(path.read_text(encoding="utf-8"))
         receipt["archive_staging"]["producer"]["run_id"] = "9999"
         write_json(path, receipt)
@@ -198,7 +197,7 @@ class CandidateReceiptTests(unittest.TestCase):
 
     def test_full_receipt_with_telemetry_error_and_no_durations_is_accepted(self) -> None:
         self._write_receipts()
-        platform = PLATFORMS[0]
+        platform = RELEASE_PLATFORMS[0]
         path = self.receipts / f"native-receipt-{platform}-minimum" / "receipt.json"
         receipt = json.loads(path.read_text(encoding="utf-8"))
         del receipt["proofs"]["full"]["stage_durations_ms"]
@@ -213,7 +212,7 @@ class CandidateReceiptTests(unittest.TestCase):
 
     def test_full_receipt_with_invalid_stage_durations_is_rejected(self) -> None:
         self._write_receipts()
-        platform = PLATFORMS[0]
+        platform = RELEASE_PLATFORMS[0]
         path = self.receipts / f"native-receipt-{platform}-minimum" / "receipt.json"
         receipt = json.loads(path.read_text(encoding="utf-8"))
         receipt["proofs"]["full"]["stage_durations_ms"] = {"manifest": -1}
@@ -225,7 +224,7 @@ class CandidateReceiptTests(unittest.TestCase):
                 {"minimum": MINIMUM}, PROOF_NAMES)
 
     def test_incomplete_platform_is_not_advertised_when_other_platforms_have_both_versions(self) -> None:
-        incomplete = PLATFORMS[0]
+        incomplete = RELEASE_PLATFORMS[0]
         self._write_receipts(omit=(incomplete, "certified"))
 
         self.assertEqual(native_candidate.candidate(self._args()), 0)
@@ -234,7 +233,8 @@ class CandidateReceiptTests(unittest.TestCase):
 
         self.assertNotIn(incomplete, release_index["assets"])
         self.assertNotIn(incomplete, proof["platform_omp_versions"])
-        self.assertEqual(set(proof["certified_platforms"]), set(PLATFORMS[1:]))
+        self.assertEqual(set(proof["certified_platforms"]), set(RELEASE_PLATFORMS[1:]))
+        self.assertEqual(proof["publication"], "NOT_AUTHORIZED")
 
     def test_release_candidate_refuses_failing_linux_x64_ship_leg(self) -> None:
         self._write_receipts()
@@ -252,17 +252,59 @@ class CandidateReceiptTests(unittest.TestCase):
         self.assertFalse((self.root / "out" / "release-index.json").exists())
         self.assertFalse((self.root / "out" / "candidate-proof.json").exists())
 
-    def test_release_candidate_excludes_certified_darwin_x64(self) -> None:
+    def test_candidate_excludes_certified_darwin_x64_in_both_modes(self) -> None:
+        probe = ("darwin-x64-none",)
+        self._write_assets(probe)
+        self._write_receipts(platforms=probe)
+        self._write_receipts()
+        args = self._args()
+        for strict in (False, True):
+            with self.subTest(release=strict):
+                args.release = strict
+                out = self.root / ("strict" if strict else "provisional")
+                args.out = str(out)
+                self.assertEqual(native_candidate.candidate(args), 0)
+                index = json.loads((out / "release-index.json").read_text(encoding="utf-8"))
+                proof = json.loads((out / "candidate-proof.json").read_text(encoding="utf-8"))
+                self.assertEqual(set(index["assets"]), set(RELEASE_PLATFORMS))
+                self.assertEqual(proof["certified_platforms"], list(RELEASE_PLATFORMS))
+                self.assertEqual(set(proof["platform_omp_versions"]), set(RELEASE_PLATFORMS))
+
+    def test_candidate_requires_each_supported_build_in_both_modes(self) -> None:
+        self._write_receipts()
+        args = self._args()
+        for platform in RELEASE_PLATFORMS:
+            asset = self.assets / f"candidate-{platform}" / "asset.json"
+            missing = asset.rename(asset.with_suffix(".missing"))
+            try:
+                for strict in (False, True):
+                    with self.subTest(platform=platform, release=strict):
+                        args.release = strict
+                        with self.assertRaises(ValueError) as caught:
+                            native_candidate.candidate(args)
+                        self.assertEqual(str(caught.exception), f"candidate build missing: {platform}")
+                        self.assertFalse((self.root / "out" / "release-index.json").exists())
+                        self.assertFalse((self.root / "out" / "candidate-proof.json").exists())
+            finally:
+                missing.rename(asset)
+
+    def test_release_requires_both_tracks_on_every_supported_build(self) -> None:
         self._write_receipts()
         args = self._args()
         args.release = True
-
-        self.assertEqual(native_candidate.candidate(args), 0)
-        release_index = json.loads((self.root / "out" / "release-index.json").read_text(encoding="utf-8"))
-        proof = json.loads((self.root / "out" / "candidate-proof.json").read_text(encoding="utf-8"))
-
-        self.assertEqual(set(release_index["assets"]), set(RELEASE_PLATFORMS))
-        self.assertEqual(proof["certified_platforms"], list(RELEASE_PLATFORMS))
+        for platform in RELEASE_PLATFORMS:
+            for track in ("minimum", "certified"):
+                with self.subTest(platform=platform, track=track):
+                    receipt = self.receipts / f"native-receipt-{platform}-{track}" / "receipt.json"
+                    missing = receipt.rename(receipt.with_suffix(".missing"))
+                    try:
+                        with self.assertRaises(ValueError) as caught:
+                            native_candidate.candidate(args)
+                        self.assertEqual(str(caught.exception), f"release candidate missing certified ship platform(s): {platform}")
+                        self.assertFalse((self.root / "out" / "release-index.json").exists())
+                        self.assertFalse((self.root / "out" / "candidate-proof.json").exists())
+                    finally:
+                        missing.rename(receipt)
 
     def test_refusal_detail_names_failing_stage_and_scenarios(self) -> None:
         payload = {

@@ -1131,12 +1131,11 @@ def candidate(args):
     verified_source(source)
     producer = _workflow_producer(os.environ)
     release_mode = getattr(args, "release", False)
-    platforms = RELEASE_PLATFORMS if release_mode else PLATFORMS
     assets, certified, platform_omp_versions = {}, [], {}
     required_proofs = {"status", "doctor", "fast", "full", "lsp", "lsp_setup", "memory", "memory_off",
                        "mnemopi_manual", "model_roles", "mcp", "mcp_readiness", "project_preflight", "lsp_deep",
                        "memory_audit", "redactor_warning"}
-    for platform in platforms:
+    for platform in RELEASE_PLATFORMS:
         asset_dir = Path(args.assets) / ("candidate-" + platform)
         asset_path = asset_dir / "asset.json"
         if not asset_path.is_file():
@@ -1149,7 +1148,7 @@ def candidate(args):
         certified.append(platform)
         platform_omp_versions[platform] = versions
     if release_mode:
-        missing = [platform for platform in platforms if platform not in certified]
+        missing = [platform for platform in RELEASE_PLATFORMS if platform not in certified]
         if missing:
             raise ValueError("release candidate missing certified ship platform(s): " + ", ".join(missing))
     if not certified:
