@@ -1,1 +1,0 @@
-- Commit preflight reports Draft 2020-12 schema findings on added and changed `policy/rules.jsonl` rows. The advisory reports `UNJUDGED` if `check-jsonschema` is missing or the staged schema attempts to reference another document.

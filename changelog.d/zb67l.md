@@ -1,1 +1,0 @@
-- On macOS, `omp-kit browser ensure` resolves the shared agent Chrome, refuses conflicting automation browsers and optional OMP or CDP settings, and starts Chrome only with `--launch`.

@@ -1,1 +1,0 @@
-- `omp-kit land` now checks only the landing repository’s scratch metadata before pushing. It no longer walks scratch payloads, and undisposed scratch still produces the same warning without blocking the push.

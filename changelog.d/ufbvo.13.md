@@ -1,1 +1,0 @@
-- Changed-path preflight again exports the committed tree before overlaying staged files. Staged archive attributes are not applied until the export can preserve them across supported Git versions.

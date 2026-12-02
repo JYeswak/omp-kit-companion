@@ -1,1 +1,0 @@
-- Board reservation checks now work in deeply nested checkouts. The last-good cache is rebuilt on the first successful Board read after upgrading; checks that need the cache fail closed until it is rebuilt.

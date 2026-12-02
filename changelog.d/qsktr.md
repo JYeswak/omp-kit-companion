@@ -1,1 +1,0 @@
-- Restore remote full-suite scheduling for Linux workers whose readiness marker appends `worker_tools=2` to the exact CI pins. Legacy markers still work, and changed pins are still refused.

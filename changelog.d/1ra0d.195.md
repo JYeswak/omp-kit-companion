@@ -1,1 +1,0 @@
-- Exercise a real mode-0755 hook alongside the owner-only mode-0700 control and the disabled mode-0600 hook in the NFS runner regression test.

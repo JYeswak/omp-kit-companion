@@ -1,2 +1,0 @@
-- Release archives preserve the exact revision from `omp-kit scratch new --export`; packaging refuses if source provenance is missing or changes during the build.
-- Generated dependencies and a provenance-only refresh of the fleet manifest no longer make a clean release packaging checkout appear dirty.

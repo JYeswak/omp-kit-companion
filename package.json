@@ -1,6 +1,6 @@
 {
   "name": "omp-kit-companion",
-  "version": "0.2.165",
+  "version": "0.2.166",
   "source_revision": "$Format:%H$",
   "description": "Tested stream-triggered rules and a guarded CLI for an existing OMP installation",
   "devDependencies": {
@@ -10,7 +10,7 @@
   "license": "MIT",
   "omp": {
     "name": "omp-kit-companion",
-    "version": "0.2.165",
+    "version": "0.2.166",
     "description": "Tested stream-triggered rules and the project-loading guard extension",
     "extensions": [
       "extensions/kit-seat-identity.ts",

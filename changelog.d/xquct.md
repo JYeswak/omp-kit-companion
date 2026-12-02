@@ -1,1 +1,0 @@
-- Loop-close now appends lifecycle closure and refresh notes without overwriting bead descriptions. New refusal codes remain in the run receipt; the job no longer invokes retired Agent Mail.

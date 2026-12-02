@@ -4,6 +4,44 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.165] - 2026-12-02
+
+### Added
+
+- `omp-kit backend init` scaffolds 24 backend decisions. `omp-kit backend check` requires signed approval before running verifiers and seals repository-bound evidence without exposing raw verifier output.
+
+### Changed
+
+- Exercise a real mode-0755 hook alongside the owner-only mode-0700 control and the disabled mode-0600 hook in the NFS runner regression test.
+- `omp-kit land --exact-parent` now refuses instead of publishing a merge if the remote branch advances during qualification. The reviewed commit and unrelated local work are preserved.
+- `omp-kit land` now checks only the landing repository’s scratch metadata before pushing. It no longer walks scratch payloads, and undisposed scratch still produces the same warning without blocking the push.
+- Scratch release, plan, and apply recover from an unavailable in-memory open-file snapshot with a bounded file-backed listing. Retirement checks both open names and inodes after moving the tree off its original path. Owner-released quarantine never overwrites a destination, and a failed recheck restores the original name only if it is still free. Orphan termination rechecks open files and the owner seat before signaling.
+- Restore remote full-suite scheduling for Linux workers whose readiness marker appends `worker_tools=2` to the exact CI pins. Legacy markers still work, and changed pins are still refused.
+- `omp-kit service run loop-close --json` reports quiet refusal codes as diagnostics in `quietCodes` instead of filing or refreshing retirement tickets. Inactivity alone never retires a control.
+- The install command now stops on a failed or incomplete bootstrap download instead of reporting success.
+- Releases cut by the signed local release workflow attach verified archive signatures, so newcomers can install without using the anonymous GitHub REST quota.
+- An earlier attestation from another workflow or ref no longer blocks attaching the verified release signature.
+- The README now names Bun before the first rule check and fetches a verified two-case example from the installed release's exact tag.
+- Release archives preserve the exact revision from `omp-kit scratch new --export`; packaging refuses if source provenance is missing or changes during the build.
+- Generated dependencies and a provenance-only refresh of the fleet manifest no longer make a clean release packaging checkout appear dirty.
+- `planning convert --admit` checks a landed native bead graph, declared acceptance, original oracle files, and review evidence without executing acceptance or writing to the tracker. Release plans must show required work reaches integration and release. A plan-bound `project goal` rechecks the revision binding under the dispatch lock; the receipt is not dispatch or release authority. Planning scores remain diagnostic.
+- Changed-path preflight now generates `MANIFEST.tsv` from the staged export, so tests that read the rule manifest no longer fail because the file is missing.
+- Changed-path preflight again exports the committed tree before overlaying staged files. Staged archive attributes are not applied until the export can preserve them across supported Git versions.
+- Board reservation checks now work in deeply nested checkouts. The last-good cache is rebuilt on the first successful Board read after upgrading; checks that need the cache fail closed until it is rebuilt.
+- Report TypeScript error counts against the pinned baseline (663 errors across 186 files) in core CI and commit preflight. A per-file increase remains visible but does not block either check.
+- Commit preflight reports Draft 2020-12 schema findings on added and changed `policy/rules.jsonl` rows. The advisory reports `UNJUDGED` if `check-jsonschema` is missing or the staged schema attempts to reference another document.
+- Loop-close now appends lifecycle closure and refresh notes without overwriting bead descriptions. New refusal codes remain in the run receipt; the job no longer invokes retired Agent Mail.
+- On macOS, `omp-kit browser ensure` resolves the shared agent Chrome, refuses conflicting automation browsers and optional OMP or CDP settings, and starts Chrome only with `--launch`.
+
+### Fixed
+
+- `scratch plan` reuses session lease observations and bounds size and age scans. Incomplete previews return `PARTIAL` with `UNKNOWN` sizes instead of waiting for every tree or presenting incomplete byte totals as exact.
+- Partial scratch previews skip cleanup candidates whose size or lease state is unproven, including in progress output and cleanup totals.
+- Scratch quarantine rechecks the owner’s recorded leases even when its label is invalid; held or unproven leases keep the directory in place.
+- When the open-file snapshot overflows, `scratch plan` still distinguishes clear nested work directories from ones with open files.
+- `omp-kit verify` now rejects grouped or otherwise non-integer named field values instead of comparing a prefix, and accepts dotted field names in replay boxes.
+- `omp-kit verify` rejects malformed named-field expectations even when command output echoes the clause.
+
 ## [0.2.164] - 2026-11-30
 
 ### Added
