@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
-import kitInboxWake, { cursorPath, registeredRepo, type InboxEvent, type InboxRead, type InboxWakeDeps, wakeText } from "./kit-inbox-wake";
+import kitInboxWake, { boardCursorPath, cursorPath, registeredRepo, type InboxEvent, type InboxRead, type InboxWakeDeps, wakeText } from "./kit-inbox-wake";
 import { fixtureDeadlineS } from "../tests/cli/fixture-process.ts";
 
 type Sent = { customType: string; content: string; deliverAs?: string; triggerTurn?: boolean };
@@ -250,4 +250,45 @@ describe("kit-inbox-wake", () => {
 		await h2.tick();
 		expect(h2.sent.length).toBe(1);
 	});
+
+	test("WAKEMENTION1 a delivered Board mention never wakes on redelivery under a fresh cursor after restart", async () => {
+		const agent = "PeachLeopard";
+		const actor = "local:user:josh+peachleopard";
+		const f = fixture([]);
+		let head = 1;
+		const server = Bun.serve({
+			hostname: "127.0.0.1", port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname === "/me") return Response.json({ actor });
+				if (url.pathname !== "/events") return new Response(null, { status: 404 });
+				const cursor = String(head);
+				const events = url.searchParams.has("last") || Number(url.searchParams.get("after")) >= head ? [] : [{
+					cursor, type: "message.posted",
+					message: { id: "same-mention", channel: "work", text: `@[${actor}] please review` },
+					actor: { id: "local:user:josh+rusticpine", handle: "RusticPine" },
+				}];
+				return Response.json({ cursor, events });
+			},
+		});
+		try {
+			const deps: InboxWakeDeps = { ...f.deps, backend: "board", boardLoop: false,
+				boardClient: { url: `http://127.0.0.1:${server.port}`, token: "fixture-token" } };
+			const first = harness(deps);
+			await first.start();
+			head = 2;
+			await first.tick();
+			expect(first.sent).toHaveLength(1);
+			expect(first.sent[0]!.content).toContain("#same-mention ");
+
+			head = 3;
+			const next = harness(deps);
+			await next.start();
+			expect(next.sent).toHaveLength(0);
+			expect(JSON.parse(readFileSync(boardCursorPath(f.dir, agent), "utf8")))
+				.toMatchObject({ cursor: "3", delivered: ["same-mention"] });
+		} finally {
+			server.stop(true);
+		}
+	}, fixtureDeadlineS() * 1_000);
 });

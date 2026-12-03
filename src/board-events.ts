@@ -18,8 +18,6 @@ export interface BoardEvent {
 	channel: string;
 	/** The message the event concerns (string id). */
 	messageId: string;
-	/** Board's `re`: the thread root for a reply. */
-	threadRoot?: string;
 	/** Who did it: actor id and handle. */
 	by: string;
 	byHandle: string;
@@ -31,7 +29,6 @@ export interface BoardRead {
 	cursor: string;
 }
 
-const THREAD_PAGE = 500; // Board's largest /threads page
 /** Margin over the server-side hold for the TCP and JSON round trip. */
 const REQUEST_MARGIN_S = 10;
 
@@ -108,7 +105,6 @@ function parseEvents(doc: unknown): BoardRead | null {
 			type: str(raw.type),
 			channel: str(raw.message?.channel ?? raw.payload?.channel),
 			messageId: str(raw.message?.id ?? raw.payload?.id),
-			threadRoot: str(raw.payload?.re ?? raw.message?.re),
 			by: str(raw.actor?.id),
 			byHandle: str(raw.actor?.handle) || str(raw.actor?.name),
 			text: str(raw.message?.text ?? raw.payload?.text),
@@ -123,20 +119,7 @@ export async function boardHead(client: BoardClient, agent: string, actor: strin
 	return parseEvents(doc)?.cursor ?? null;
 }
 
-/** Active thread roots matching one of `bm inbox`'s native filters. Null means the read cannot be trusted. */
-async function boardThreadRoots(client: BoardClient, agent: string, query: string, signal?: AbortSignal): Promise<Set<string> | null> {
-	const doc = await getJson(client, `/threads?${query}`, agent, 10, signal) as
-		{ threads?: Array<{ message?: { id?: unknown } }> } | null;
-	if (!Array.isArray(doc?.threads)) return null;
-	const roots = new Set<string>();
-	for (const thread of doc.threads) {
-		if (typeof thread?.message?.id !== "string" || thread.message.id === "") return null;
-		roots.add(thread.message.id);
-	}
-	return roots;
-}
-
-/** Direct mentions and replies in threads the seat was mentioned in or posted in; one checkpoint for both. */
+/** Direct mentions only, with a checkpoint that also consumes skipped Board activity. */
 export async function boardEventsAfter(
 	client: BoardClient, agent: string, actor: string, after: string, waitS: number, signal?: AbortSignal,
 ): Promise<BoardRead | null> {
@@ -154,27 +137,5 @@ export async function boardEventsAfter(
 	const direct = parseEvents(await getJson(client, `/events?mentions=${who}&${position}&wait=0`, agent, 10, signal));
 	if (direct === null) return null;
 	const addressed = new Set(direct.events.map(e => e.cursor));
-	const replies = posts.filter(e => e.threadRoot && !addressed.has(e.cursor));
-	const latest = replies.at(-1);
-	if (latest) {
-		// A point read waits for the Board's tables to index this reply. List reads alone may lag the event feed.
-		if (await getJson(client, `/messages/${encodeURIComponent(latest.messageId)}?limit=1`, agent, 10, signal) === null) return null;
-		const filters = [`mentions=${who}`, `by=${who}`];
-		const [mentioned, authored] = await Promise.all(filters.map(filter =>
-			boardThreadRoots(client, agent, `${filter}&${position}&limit=${THREAD_PAGE}`, signal)));
-		if (!mentioned || !authored) return null;
-		for (const reply of replies) {
-			const root = reply.threadRoot!;
-			if (mentioned.has(root) || authored.has(root)) {
-				addressed.add(reply.cursor);
-			} else if (mentioned.size === THREAD_PAGE || authored.size === THREAD_PAGE) {
-				// Concurrent activity can move a thread past the first page. Check just this root before ruling it out.
-				const scoped = await Promise.all(filters.map(filter =>
-					boardThreadRoots(client, agent, `${filter}&re=${encodeURIComponent(root)}&limit=1`, signal)));
-				if (scoped.some(set => set === null)) return null;
-				if (scoped.some(set => set?.has(root))) addressed.add(reply.cursor);
-			}
-		}
-	}
 	return { events: posts.filter(e => addressed.has(e.cursor)), cursor: read.cursor };
 }

@@ -1,0 +1,1 @@
+- Seats wake only when a Board message directly mentions them. Replies without a direct mention no longer wake seats that started the thread or were mentioned earlier.

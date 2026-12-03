@@ -265,7 +265,7 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 	}
 
 	/**
-	 * One Board cursor covers direct mentions and addressed replies. First start takes the current head;
+	 * One Board cursor covers direct mentions and skipped activity. First start takes the current head;
 	 * failed reads leave the cursor unchanged. Persist after delivery so a crash can retry the batch.
 	 */
 	async function pollBoard(waitS: number): Promise<boolean> {

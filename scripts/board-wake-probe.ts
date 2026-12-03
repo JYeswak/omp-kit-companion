@@ -43,10 +43,10 @@ async function probe(seat: string, timeout: number): Promise<{ result: Result; c
 	const stat = statSync(ledger, { throwIfNoEntry: false });
 	let cursor: JsonlCursor | null = stat ? { dev: stat.dev, ino: stat.ino, offset: stat.size, line: 0 } : null;
 	const posts: Array<{ key: string; id?: string }> = [];
-	const post = async (where: { channel: string } | { re: string }, timeoutMs?: number) => {
+	const post = async (where: { channel: string } | { re: string }, text: string, timeoutMs?: number) => {
 		const posted: (typeof posts)[number] = { key: randomUUID() };
 		posts.push(posted);
-		const { message } = await (await request("/messages", { ...where, id: posted.key, text: PROBE_TEXT, noSync: true }, timeoutMs)).json() as Post;
+		const { message } = await (await request("/messages", { ...where, id: posted.key, text, noSync: true }, timeoutMs)).json() as Post;
 		if (typeof message?.id !== "string" || !message.id) throw new Error("Board post omitted its message ID");
 		posted.id = message.id;
 		return { id: posted.id, createdAt: Date.parse(message.createdAt ?? "") };
@@ -55,11 +55,9 @@ async function probe(seat: string, timeout: number): Promise<{ result: Result; c
 	let result = missing;
 	let cleaned = true;
 	try {
-		const root = await post({ channel: "board-wake-probe" });
-		// Address by edit so only the unmentioned reply, not the setup post, can wake the seat.
-		await request(`/messages/${encodeURIComponent(root.id)}/edit`, { text: `@[${actor}] ${PROBE_TEXT}` });
+		const root = await post({ channel: "board-wake-probe" }, PROBE_TEXT);
 		const deadline = performance.now() + timeout;
-		const reply = await post({ re: root.id }, timeout);
+		const reply = await post({ re: root.id }, `@[${actor}] ${PROBE_TEXT}`, timeout);
 		if (!Number.isFinite(reply.createdAt)) throw new Error("Board reply omitted a valid creation time");
 		do {
 			const read = readJsonl(ledger, { fromCursor: cursor });
