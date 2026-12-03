@@ -57,14 +57,26 @@ const server = http.createServer((req, res) => {
 		}
 		if (turn.tool) {
 			const a = JSON.stringify(turn.tool.args);
-			send(res, {
-				tool_calls: [{ index: 0, id: `call_${n}`, type: "function", function: { name: turn.tool.name, arguments: "" } }],
-			});
-			for (const p of pieces(a, size)) {
-				send(res, { tool_calls: [{ index: 0, function: { arguments: p } }] });
-				await sleep(2);
+			if (turn.firstArgsOnHeader) {
+				const ps = pieces(a, size);
+				send(res, {
+					tool_calls: [{ index: 0, id: `call_${n}`, type: "function", function: { name: turn.tool.name, arguments: ps[0] ?? "" } }],
+				});
+				for (let k = 1; k < ps.length; k++) {
+					send(res, { tool_calls: [{ index: 0, function: { arguments: ps[k] } }] });
+					await sleep(2);
+				}
+				send(res, {}, "tool_calls");
+			} else {
+				send(res, {
+					tool_calls: [{ index: 0, id: `call_${n}`, type: "function", function: { name: turn.tool.name, arguments: "" } }],
+				});
+				for (const p of pieces(a, size)) {
+					send(res, { tool_calls: [{ index: 0, function: { arguments: p } }] });
+					await sleep(2);
+				}
+				send(res, {}, "tool_calls");
 			}
-			send(res, {}, "tool_calls");
 		} else {
 			send(res, {}, "stop");
 		}
