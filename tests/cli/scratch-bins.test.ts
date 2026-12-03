@@ -2,12 +2,14 @@
 // bounded to 14 days and never reaped while it stands, and the owner's release records the bin with the reference that
 // proves where the content went.
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { reapLogPath } from "../../src/scratch.ts";
-import { createScratch, diagnoseOwnerFailure, inspectOne, inspectSession, parseOwnerFile, parseOwnerFileEx, releaseScratch, SCRATCH_BINS,
+import { applyQuarantineExpiry, createScratch, defaultRunner, diagnoseOwnerFailure, inspectOne, inspectSession, parseOwnerFile, parseOwnerFileEx, quarantineDir, quarantineEntryFor, releaseScratch, scratchContent, SCRATCH_BINS,
 	type InspectDeps, type LivenessDeps, type ScratchRunner } from "../../src/scratch.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
 afterAll(cleanupAllOwnedTmp);
 
 const repo = resolve(import.meta.dir, "../..");
@@ -138,9 +140,7 @@ test("release --bin throwaway records the bin with no reference, and the release
 	expect(inspectOne(dir, root, deps())).toMatchObject({ action: "QUARANTINE", reason: "owner-released-would-quarantine" });
 });
 
-// TRANSFER1 (ompkit-jbiwx, Joshua's lifecycle review J-2026-10-22-02): an existing bead or an unrelated tracked file
-// proved nothing, yet the release marker (the reaper) and --now retired the dir on it. The destination must carry the
-// content: a bead comment or a committed and pushed file citing scratch-sha256:<digest>, or a pushed byte-identical copy.
+// The production release and expiry consumers must reopen the entire retained artifact.
 test("release --bin evidence or promote needs a destination that proves the content arrived", () => {
 	const projectDir = ownedTmp("bins-repo", { root: scratchParent }).path;
 	const remoteDir = ownedTmp("bins-remote", { root: scratchParent }).path;
@@ -156,7 +156,7 @@ test("release --bin evidence or promote needs a destination that proves the cont
 	expect(git("commit", "-q", "-m", "init").exitCode).toBe(0);
 	expect(git("remote", "add", "origin", remoteDir).exitCode).toBe(0);
 	expect(git("push", "-q", "-u", "origin", "main").exitCode).toBe(0);
-	const realRun = (args: readonly string[]) => { const r = Bun.spawnSync([...args], { stdout: "pipe", stderr: "pipe" }); return { code: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() }; };
+	const realRun: ScratchRunner = (args, opts) => args[0] === "env" ? defaultRunner(args, opts) : clearRun(args);
 	const real = deps({ run: realRun });
 	const owner = `pid=${process.pid}\nlabel=work\nrepo=${projectDir}\ncreated=${CREATED}\n`;
 	const scratchWith = (text: string) => { const f = fixture(owner); writeFileSync(join(f.dir, "run.out"), text); return f; };
@@ -181,42 +181,222 @@ test("release --bin evidence or promote needs a destination that proves the cont
 		expect({ name, ...result }).toMatchObject({ name, ok: false, changed: false, reason });
 		expect(existsSync(join(f.dir, ".omp-kit-release"))).toBe(false);
 	}
-	// The refusal names the token to cite; different content has a different token.
-	const first = attempt({ bin: "evidence", ref: "file:docs/tracked.md" }, {}, "measured run A\n");
-	const token = /scratch-sha256:[0-9a-f]{64}/.exec(first.result.detail ?? "")?.[0];
-	expect(token).toBeDefined();
-	expect(attempt({ bin: "evidence", ref: "file:docs/tracked.md" }, {}, "measured run B\n").result.detail).not.toContain(token!);
-	// Citing the token: untracked, then staged, then committed but unpushed each refuse; pushed is admitted.
-	writeFileSync(join(projectDir, "docs", "receipt.md"), `run A summary\n${token}\n`);
-	const cite = () => {
-		process.env.OMP_KIT_SCRATCH_ROOTS = first.f.root;
-		return releaseScratch(first.f.dir, first.f.home, real, { bin: "evidence", ref: "file:docs/receipt.md" });
-	};
+	const first = scratchWith("measured run A\n");
+	const receipt = join(projectDir, "docs", "receipt.md");
+	writeFileSync(receipt, `run A summary\nscratch-sha256:${scratchContent(first.dir)!.digest}\n`);
+	const cite = () => releaseScratch(first.dir, first.home, real, { bin: "evidence", ref: "file:docs/receipt.md" });
 	expect(cite()).toMatchObject({ ok: false, reason: "ref-not-tracked" });
 	expect(git("add", "docs/receipt.md").exitCode).toBe(0);
 	expect(cite()).toMatchObject({ ok: false, reason: "ref-uncommitted" });
 	expect(git("commit", "-q", "-m", "receipt").exitCode).toBe(0);
 	expect(cite()).toMatchObject({ ok: false, reason: "ref-unpushed" });
-	expect(existsSync(join(first.f.dir, ".omp-kit-release"))).toBe(false);
 	expect(git("push", "-q").exitCode).toBe(0);
-	expect(cite()).toMatchObject({ ok: true, changed: true });
-	expect(readFileSync(join(first.f.dir, ".omp-kit-release"), "utf8")).toContain("bin=evidence\nref=file:docs/receipt.md\n");
-	// Near miss: a pushed byte-identical copy of a scratch file proves the content too (absolute paths resolve the same).
-	writeFileSync(join(projectDir, "docs", "probe.ts"), "export const probe = 1;\n");
-	expect(git("add", "docs/probe.ts").exitCode).toBe(0);
-	expect(git("commit", "-q", "-m", "probe").exitCode).toBe(0);
+	expect(cite()).toMatchObject({ ok: false, changed: false, reason: "ref-transfer-unproven" });
+	expect(existsSync(join(first.dir, ".omp-kit-release"))).toBe(false);
+
+	const copy = join(projectDir, "docs", "retained");
+	mkdirSync(join(copy, "nested"), { recursive: true });
+	writeFileSync(join(copy, "run.out"), "measured run A\n");
+	const binary = Buffer.from([0, 13, 128, 255]);
+	const changedBinary = Buffer.from([0, 13, 128, 254]);
+	writeFileSync(join(copy, "nested", "sample.bin"), binary);
+	symlinkSync("nested/sample.bin", join(copy, "readback"));
+	expect(git("add", "docs/retained").exitCode).toBe(0);
+	expect(git("commit", "-q", "-m", "complete artifact").exitCode).toBe(0);
 	expect(git("push", "-q").exitCode).toBe(0);
-	expect(attempt({ bin: "promote", ref: `file:${join(projectDir, "docs", "probe.ts")}` }, {}, "export const probe = 1;\n").result).toMatchObject({ ok: true });
-	// Bead references: an existing bead with no citing comment is the planted negative; a comment citing the token passes.
-	const bead = (comments: string[]) => ({ run: (args: readonly string[]) => args[0] === "br"
-		? { code: 0, stdout: JSON.stringify([{ id: "ompkit-774u.15", comments: comments.map((text) => ({ text })) }]), stderr: "" } : realRun(args) });
-	expect(attempt({ bin: "evidence", ref: "bead:ompkit-774u.15" }, bead(["unrelated note"]), "measured run A\n").result)
-		.toMatchObject({ ok: false, reason: "ref-transfer-unproven" });
-	const beadOk = attempt({ bin: "evidence", ref: "bead:ompkit-774u.15" }, bead([`run A results: ${token}`]), "measured run A\n");
-	expect(beadOk.result).toMatchObject({ ok: true });
-	expect(readFileSync(join(beadOk.f.dir, ".omp-kit-release"), "utf8")).toContain("ref=bead:ompkit-774u.15\n");
-	expect(attempt({ bin: "evidence", ref: "bead:ompkit-nope" }, { run: () => ({ code: 1, stdout: "", stderr: "not found" }) }).result)
-		.toMatchObject({ ok: false, reason: "ref-bead-unverified" });
+	const realTree = () => {
+		const f = scratchWith("measured run A\n");
+		mkdirSync(join(f.dir, "nested"));
+		writeFileSync(join(f.dir, "nested", "sample.bin"), binary);
+		symlinkSync("nested/sample.bin", join(f.dir, "readback"));
+		return f;
+	};
+	const expiredAt = new Date(NOW - 365 * 86_400_000);
+	const ref = { bin: "evidence", ref: "file:docs/retained" } as const;
+	for (const state of ["partial", "wrong", "missing", "alias", "alternates", "late-rewrite", "complete"] as const) {
+		const f = realTree();
+		const shortcut = releaseScratch(f.dir, f.home, real, { ...ref, ref: "file:docs/retained/run.out" });
+		expect(shortcut).toMatchObject({ ok: false, changed: false, reason: "ref-transfer-unproven" });
+		expect(releaseScratch(f.dir, f.home, real, ref)).toMatchObject({ ok: true, reason: "owner-released" });
+		const ownerBefore = readFileSync(join(f.dir, ".owner"), "utf8");
+		const markerBefore = readFileSync(join(f.dir, ".omp-kit-release"), "utf8");
+		const identity = lstatSync(f.dir);
+		const quarantine = quarantineDir(f.home);
+		mkdirSync(quarantine, { mode: 0o700 });
+		const expired = join(quarantine, quarantineEntryFor("work", expiredAt));
+		renameSync(f.dir, expired);
+		const item = join(copy, "nested", "sample.bin");
+		if (state === "partial") renameSync(item, join(projectDir, "moved.bin"));
+		if (state === "wrong") writeFileSync(item, changedBinary);
+		if (state === "missing") renameSync(copy, join(projectDir, "missing-copy"));
+		if (state === "alias") {
+			renameSync(copy, join(projectDir, "missing-copy"));
+			symlinkSync(join(projectDir, "missing-copy"), copy);
+		}
+		const borrowedStores = state === "alternates" ? [
+			{ path: join(projectDir, ".git", "objects"), borrowed: join(expired, "borrowed-local") },
+			{ path: join(remoteDir, "objects"), borrowed: join(expired, "borrowed-remote") },
+		] : [];
+		if (state === "alternates") {
+			// Both Git repositories can still return the blob, but their only object stores and the
+			// working copy would disappear with the staged source. Git readability alone is not retention.
+			renameSync(copy, join(expired, "borrowed-working"));
+			for (const { path, borrowed } of borrowedStores) {
+				renameSync(path, borrowed);
+				mkdirSync(join(path, "info"), { recursive: true });
+				writeFileSync(join(path, "info", "alternates"), `${borrowed}\n`);
+			}
+			const local = git("cat-file", "blob", "HEAD:docs/retained/nested/sample.bin");
+			const remote = git(`--git-dir=${remoteDir}`, "cat-file", "blob", "refs/heads/main:docs/retained/nested/sample.bin");
+			for (const readable of [local, remote]) {
+				expect(readable.exitCode).toBe(0);
+				expect(readable.stdout).toEqual(binary);
+			}
+		}
+		let rewroteStaged = false;
+		const run: ScratchRunner = (args, opts) => {
+			if (state === "late-rewrite" && !rewroteStaged && args[0] === "lsof") {
+				const staged = readdirSync(quarantine).find(name => name.startsWith(".omp-kit-retiring-"));
+				if (staged !== undefined) {
+					writeFileSync(join(quarantine, staged, "nested", "sample.bin"), changedBinary);
+					rewroteStaged = true;
+				}
+			}
+			return realRun(args, opts);
+		};
+		const rows = applyQuarantineExpiry(f.home, { ...real, run, home: f.home, lsofSnapshot: new Set() });
+		if (state === "late-rewrite") {
+			expect(rewroteStaged).toBe(true);
+			expect(readFileSync(item)).toEqual(binary);
+			expect(readFileSync(reapLogPath(f.home), "utf8")).not.toContain('"event":"delete-quarantined"');
+		}
+		if (state === "complete") {
+			expect(rows.find(row => row.dir === expired)).toMatchObject({ action: "DELETE", reason: "quarantine-expired-owner-released" });
+			expect(existsSync(expired)).toBe(false);
+			expect(readFileSync(item)).toEqual(binary);
+			expect(readFileSync(join(copy, "readback"))).toEqual(binary);
+		} else {
+			const reason = state === "missing" || state === "alternates" ? "ref-missing"
+				: state === "alias" ? "ref-outside-repo" : "ref-transfer-unproven";
+			expect(rows.find(row => row.dir === expired)).toMatchObject({ action: "SKIP", reason });
+			expect(lstatSync(expired)).toMatchObject({ dev: identity.dev, ino: identity.ino });
+			expect(readFileSync(join(expired, ".owner"), "utf8")).toBe(ownerBefore);
+			expect(readFileSync(join(expired, ".omp-kit-release"), "utf8")).toBe(markerBefore);
+			expect(readFileSync(join(expired, "nested", "sample.bin"))).toEqual(state === "late-rewrite" ? changedBinary : binary);
+		}
+		if (state === "partial") renameSync(join(projectDir, "moved.bin"), item);
+		if (state === "wrong") writeFileSync(item, binary);
+		if (state === "alias") unlinkSync(copy);
+		if (state === "missing" || state === "alias") renameSync(join(projectDir, "missing-copy"), copy);
+		if (state === "alternates") {
+			expect(readFileSync(join(expired, "borrowed-working", "nested", "sample.bin"))).toEqual(binary);
+			renameSync(join(expired, "borrowed-working"), copy);
+			for (const { path, borrowed } of borrowedStores) {
+				renameSync(path, `${borrowed}-pointer`);
+				renameSync(borrowed, path);
+			}
+		}
+	}
+	const singleton = attempt({ bin: "promote", ref: "file:docs/retained/run.out" }, {}, "measured run A\n");
+	expect(singleton.result).toMatchObject({ ok: true, reason: "owner-released" });
+	const dangling = realTree();
+	const escaped = join(projectDir, "docs", "unsafe");
+	mkdirSync(join(escaped, "nested"), { recursive: true });
+	writeFileSync(join(escaped, "run.out"), "measured run A\n");
+	writeFileSync(join(escaped, "nested", "sample.bin"), binary);
+	symlinkSync("nested/sample.bin", join(escaped, "readback"));
+	// Identical link text is not enough: both links point back into the retiring source's bytes.
+	const sourceTarget = join(dangling.dir, "nested", "sample.bin");
+	symlinkSync(sourceTarget, join(dangling.dir, "not-retained"));
+	symlinkSync(sourceTarget, join(escaped, "not-retained"));
+	expect(git("add", "docs/unsafe").exitCode).toBe(0);
+	expect(git("commit", "-qm", "retain dangling external link").exitCode).toBe(0);
+	expect(git("push", "-q").exitCode).toBe(0);
+	expect(readFileSync(join(escaped, "not-retained"))).toEqual(binary);
+	expect(releaseScratch(dangling.dir, dangling.home, real, { ...ref, ref: "file:docs/unsafe" }))
+		.toMatchObject({ ok: false, changed: false, reason: "ref-transfer-unproven",
+			detail: expect.stringContaining('"not-retained" links outside the complete retained tree') });
+	expect(existsSync(join(dangling.dir, ".omp-kit-release"))).toBe(false);
+	expect(readFileSync(sourceTarget)).toEqual(binary);
+	for (const root of [dangling.dir, escaped]) {
+		const link = join(root, "not-retained");
+		unlinkSync(link);
+		symlinkSync("nested/absent.bin", link);
+	}
+	expect(git("add", "docs/unsafe").exitCode).toBe(0);
+	expect(git("commit", "-qm", "retain an unresolved relative link").exitCode).toBe(0);
+	expect(git("push", "-q").exitCode).toBe(0);
+	expect(releaseScratch(dangling.dir, dangling.home, real, { ...ref, ref: "file:docs/unsafe" }))
+		.toMatchObject({ ok: false, changed: false, reason: "ref-transfer-unproven",
+			detail: expect.stringContaining('"not-retained" links outside the complete retained tree or to missing bytes') });
+	expect(existsSync(join(dangling.dir, ".omp-kit-release"))).toBe(false);
+	expect(git("config", "ovnfs.checkout", "transient-retained-field").exitCode).toBe(0);
+	expect(releaseScratch(dangling.dir, dangling.home, real, { ...ref, ref: "file:docs/unsafe" }))
+		.toMatchObject({ ok: false, changed: false, reason: "ref-outside-repo" });
+}, fixtureDeadlineS(40) * 1000);
+
+test("TRANSFERCOPY1: a bead digest citation cannot authorize a release of the only retained bytes", () => {
+	for (const bin of ["evidence", "promote"] as const) {
+		const owner = ownerText(process.pid, `bin=${bin}\nbead=ompkit-transfercopy1-t6npx\n`);
+		const { dir, home } = fixture(owner);
+		const output = join(dir, "run.out");
+		const marker = join(dir, ".omp-kit-release");
+		const artifact = Buffer.from([0, 255, 42, 0, 14]);
+		writeFileSync(output, artifact);
+		const identity = lstatSync(dir);
+		const digest = scratchContent(dir)!.digest;
+		const run: ScratchRunner = (args) => args[0] === "br"
+			? { code: 0, stdout: JSON.stringify([{ id: "ompkit-transfercopy1-t6npx", comments: [{ text: `scratch-sha256:${digest}` }] }]), stderr: "" }
+			: clearRun(args);
+		const receipt = releaseScratch(dir, home, deps({ run }), { bin, ref: "bead:ompkit-transfercopy1-t6npx" });
+		expect(receipt).toMatchObject({ ok: false, changed: false, reason: "ref-transfer-unproven" });
+		expect(existsSync(marker)).toBe(false);
+		expect(lstatSync(dir)).toMatchObject({ dev: identity.dev, ino: identity.ino });
+		expect(readFileSync(join(dir, ".owner"), "utf8")).toBe(owner);
+		expect(readFileSync(output)).toEqual(artifact);
+	}
+});
+
+test("TRANSFERCOPY1: omitting a bin or passing throwaway cannot release declared evidence, promote or hold", () => {
+	for (const [bin, extra] of [["evidence", ""], ["promote", ""], ["hold", "expires=2026-10-19T00:00:00Z\n"]] as const) {
+		for (const opts of [{}, { bin: "throwaway" }] as const) {
+			const owner = ownerText(process.pid, `bin=${bin}\nbead=ompkit-transfercopy1-t6npx\n${extra}`);
+			const { dir, home } = fixture(owner);
+			const output = join(dir, "run.out");
+			writeFileSync(output, "only bytes");
+			const identity = lstatSync(dir);
+			expect(releaseScratch(dir, home, deps(), opts)).toMatchObject({ ok: false, changed: false });
+			expect(existsSync(join(dir, ".omp-kit-release"))).toBe(false);
+			expect(lstatSync(dir)).toMatchObject({ dev: identity.dev, ino: identity.ino });
+			expect(readFileSync(join(dir, ".owner"), "utf8")).toBe(owner);
+			expect(readFileSync(output, "utf8")).toBe("only bytes");
+		}
+	}
+});
+
+test("TRANSFERCOPY1: expiry retains an old marker backed only by a citation or with a drifted owner", () => {
+	const releasedAt = new Date(NOW - 365 * 86_400_000);
+	for (const drifted of [false, true]) {
+		const owner = ownerText(process.pid, "bin=evidence\nbead=ompkit-transfercopy1-t6npx\n");
+		const { dir, home } = fixture(owner);
+		const quarantine = quarantineDir(home);
+		mkdirSync(join(quarantine, ".."), { mode: 0o700 });
+		mkdirSync(quarantine, { mode: 0o700 });
+		const target = join(quarantine, quarantineEntryFor("work", releasedAt));
+		const before = lstatSync(dir);
+		const marker = `version=1\nowner_sha256=${createHash("sha256").update(owner).digest("hex")}\ndevice=${before.dev}\ninode=${before.ino}\nreleased_at=${releasedAt.toISOString()}\nbin=evidence\nref=bead:ompkit-transfercopy1-t6npx\n`;
+		const ownerAtExpiry = drifted ? owner.replace(`pid=${process.pid}`, "pid=123") : owner;
+		writeFileSync(join(dir, ".owner"), ownerAtExpiry);
+		writeFileSync(join(dir, ".omp-kit-release"), marker);
+		writeFileSync(join(dir, "result.bin"), Buffer.from([255, 0, 13, 128]));
+		renameSync(dir, target);
+		const verdicts = applyQuarantineExpiry(home, { ...deps({ lsofSnapshot: new Set() }), home });
+		expect(verdicts.find(row => row.dir === target)).toMatchObject({ action: "SKIP", reason: "ref-transfer-unproven" });
+		expect(lstatSync(target)).toMatchObject({ dev: before.dev, ino: before.ino });
+		expect(readFileSync(join(target, ".owner"), "utf8")).toBe(ownerAtExpiry);
+		expect(readFileSync(join(target, ".omp-kit-release"), "utf8")).toBe(marker);
+		expect(readFileSync(join(target, "result.bin"))).toEqual(Buffer.from([255, 0, 13, 128]));
+	}
 });
 
 test("a legacy free-form owner cannot be binned, and a marker whose bin and reference disagree is not a release", () => {

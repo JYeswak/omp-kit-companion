@@ -4973,7 +4973,7 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 			return { code: 1, data: { overall: "REFUSED", point, owed },
 				errors: [{ code: "SCRATCH_OWED",
 					message: `Disposal refused at ${point}: you still own ${owed.length} undisposed scratch dir(s): ${owed.slice(0, 5).join("; ")}${owed.length > 5 ? ` and ${owed.length - 5} more` : ""}`,
-					remediation: "Release each with omp-kit scratch release DIR --bin throwaway|evidence|promote [--ref file:PATH|bead:ID]; a hold is discharged by closing its bead." }],
+					remediation: "Release each with omp-kit scratch release DIR --bin throwaway|evidence|promote [--ref file:PATH]; a hold is discharged by closing its bead." }],
 				verification: "UNVERIFIED" };
 		}
 		return { code: 0, data: { overall: "OK", point, owed: [] as string[] }, verification: "UNVERIFIED" };

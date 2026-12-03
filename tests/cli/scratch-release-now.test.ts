@@ -7,7 +7,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { readdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { applyScratch, createScratch, defaultRunner, inspectOne, LSOF_TIMEOUT_MS, quarantineDir, quarantineEntryFor, releaseScratch, reapLogPath, scratchContent, lsofClear, takeLsofSnapshot,
+import { applyScratch, createScratch, defaultRunner, inspectOne, LSOF_TIMEOUT_MS, quarantineDir, quarantineEntryFor, releaseScratch, reapLogPath, lsofClear, takeLsofSnapshot,
 	type InspectDeps, type LivenessDeps, type ScratchRunner } from "../../src/scratch.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
@@ -45,8 +45,7 @@ function isolatedCliEnv(home: string): Record<string, string> {
 	return env;
 }
 
-function fixture(owner: string, label = "work"): { dir: string; home: string } {
-	const root = ownedTmp("now", { root: scratchParent }).path;
+function fixture(owner: string, label = "work", root = ownedTmp("now", { root: scratchParent }).path): { dir: string; home: string } {
 	const home = ownedTmp("now-home", { root: scratchParent }).path;
 	cleanup.push(root, home);
 	process.env.OMP_KIT_SCRATCH_ROOTS = root;
@@ -82,26 +81,69 @@ test("now without a bin is refused and the dir stays unmarked", () => {
 	expect(existsSync(join(plain.dir, ".omp-kit-release"))).toBe(false);
 });
 
-/** `br show` of a bead whose comment cites the dir's content token (TRANSFER1): the proven-transfer reference. */
-const beadCiting = (dir: string): ScratchRunner => {
-	const token = `scratch-sha256:${scratchContent(dir)!.digest}`;
-	return (args) => args[0] === "br"
-		? { code: 0, stdout: JSON.stringify([{ id: "ompkit-774u.15", comments: [{ text: `run results ${token}` }] }]), stderr: "" } : clearRun(args);
-};
-const gitUntracked: ScratchRunner = (args) => args[0] === "git" ? { code: 1, stdout: "", stderr: "error: pathspec" } : clearRun(args);
+function transferredFixture(declared = true) {
+	const project = ownedTmp("now-artifact-repo", { root: scratchParent }).path;
+	const remote = ownedTmp("now-artifact-remote", { root: scratchParent }).path;
+	cleanup.push(project, remote);
+	const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: project, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+	const git = (...args: string[]) => {
+		const child = runFixture(["git", "-c", "user.name=Fixture", "-c", "user.email=f@invalid",
+			"-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: project, env });
+		expect(child.rc, decoder.decode(child.stderr)).toBe(0);
+	};
+	git("init", "-q", "-b", "main");
+	git("init", "-q", "--bare", remote);
+	for (const name of ["saved.out", "other.out", "untracked.out"]) writeFileSync(join(project, name), "measured");
+	git("add", "saved.out", "other.out");
+	git("commit", "-qm", "retain artifact");
+	git("remote", "add", "origin", remote);
+	git("push", "-qu", "origin", "main");
+	const owner = `pid=${process.pid}\nlabel=work\nrepo=${project}\ncreated=${CREATED}\n${declared ? "bin=evidence\nbead=ompkit-774u.15\n" : ""}`;
+	const root = join(project, "var", "agent-tmp");
+	mkdirSync(root, { recursive: true, mode: 0o700 });
+	const row = fixture(owner, "work", root);
+	writeFileSync(join(row.dir, "run.out"), "measured");
+	const run: ScratchRunner = (args, opts) => args[0] === "env" || args[0] === "git" ? defaultRunner(args, opts) : clearRun(args);
+	return { ...row, project, run, opts: { bin: "evidence", ref: "file:saved.out" } as const };
+}
 
 test("SCRATCHRETIRE1 AC2: evidence whose reference proves the transfer retires its source at once", () => {
-	const evidenced = fixture(ownerText(process.pid, "bin=evidence\nbead=ompkit-774u.15\n"));
-	writeFileSync(join(evidenced.dir, "run.out"), "measured");
-	expect(releaseScratch(evidenced.dir, evidenced.home, deps({ run: beadCiting(evidenced.dir) }), { bin: "evidence", ref: "bead:ompkit-774u.15", now: true }))
+	const evidenced = transferredFixture();
+	expect(releaseScratch(evidenced.dir, evidenced.home, deps({ run: evidenced.run }), { ...evidenced.opts, now: true }))
 		.toMatchObject({ ok: true, changed: true, reason: "owner-released-deleted" });
 	expect(existsSync(evidenced.dir)).toBe(false);
 	expect(logEvents(evidenced.home).filter((e) => e.event === "release-deleted" && e.bin === "evidence")).toHaveLength(1);
 });
 
+test("TRANSFERCOPY1: a payload rewritten during final fd proof is restored, not retired", () => {
+	const f = transferredFixture();
+	const owner = readFileSync(join(f.dir, ".owner"), "utf8");
+	const before = statSync(f.dir);
+	let changed = false;
+	const run: ScratchRunner = (args, opts) => {
+		if (!changed && args[0] === "lsof") {
+			const stage = readdirSync(dirname(f.dir)).find(name => name.startsWith(".omp-kit-retiring-"));
+			if (stage !== undefined) {
+				writeFileSync(join(dirname(f.dir), stage, "run.out"), "changed while lsof observed");
+				changed = true;
+			}
+		}
+		return f.run(args, opts);
+	};
+	const attempted = releaseScratch(f.dir, f.home, deps({ run }), { ...f.opts, now: true });
+	expect(changed).toBe(true);
+	expect(attempted).toMatchObject({ ok: false, reason: "ref-transfer-unproven" });
+	expect(statSync(f.dir)).toMatchObject({ dev: before.dev, ino: before.ino });
+	expect(readFileSync(join(f.dir, ".owner"), "utf8")).toBe(owner);
+	expect(readFileSync(join(f.dir, ".omp-kit-release"), "utf8")).toContain("ref=file:saved.out");
+	expect(readFileSync(join(f.dir, "run.out"), "utf8")).toBe("changed while lsof observed");
+	expect(readFileSync(join(f.project, "saved.out"), "utf8")).toBe("measured");
+	expect(logEvents(f.home).some(row => row.event === "release-deleted")).toBe(false);
+});
+
 test("SCRATCHRETIRE1 AC2 planted: an untracked reference refuses and preserves the source, unmarked", () => {
-	const evidenced = fixture(ownerText(process.pid, "bin=evidence\nbead=ompkit-774u.15\n"));
-	expect(releaseScratch(evidenced.dir, evidenced.home, deps({ run: gitUntracked }), { bin: "evidence", ref: "file:package.json", now: true }))
+	const evidenced = transferredFixture();
+	expect(releaseScratch(evidenced.dir, evidenced.home, deps({ run: evidenced.run }), { ...evidenced.opts, ref: "file:untracked.out", now: true }))
 		.toMatchObject({ ok: false, changed: false, reason: "ref-not-tracked" });
 	expect(existsSync(evidenced.dir)).toBe(true);
 	expect(existsSync(join(evidenced.dir, ".omp-kit-release"))).toBe(false);
@@ -560,25 +602,44 @@ test("control: a re-release without now, or under a different bin or ref, keeps 
 	releaseScratch(marked.dir, marked.home, deps(), { bin: "throwaway" });
 	expect(releaseScratch(marked.dir, marked.home, deps(), { bin: "throwaway" })).toMatchObject({ ok: true, changed: false, reason: "already-released" });
 	expect(existsSync(marked.dir)).toBe(true);
-	const evidenced = fixture(ownerText(process.pid, "bin=evidence\nbead=ompkit-774u.15\n"));
-	writeFileSync(join(evidenced.dir, "run.out"), "measured");
-	const citing = beadCiting(evidenced.dir);
-	expect(releaseScratch(evidenced.dir, evidenced.home, deps({ run: citing }), { bin: "evidence", ref: "bead:ompkit-774u.15" }))
+	const evidenced = transferredFixture();
+	expect(releaseScratch(evidenced.dir, evidenced.home, deps({ run: evidenced.run }), evidenced.opts))
 		.toMatchObject({ ok: true, reason: "owner-released" });
-	const asThrowaway = releaseScratch(evidenced.dir, evidenced.home, deps({ run: citing }), { bin: "throwaway", now: true });
-	expect(asThrowaway.reason).not.toBe("owner-released-deleted");
-	const otherRef = releaseScratch(evidenced.dir, evidenced.home, deps({ run: citing }), { bin: "evidence", ref: "bead:ompkit-other", now: true });
-	expect(otherRef.reason).not.toBe("owner-released-deleted");
+	const asThrowaway = releaseScratch(evidenced.dir, evidenced.home, deps(), { bin: "throwaway", now: true });
+	expect(asThrowaway).toMatchObject({ ok: false, reason: "ref-transfer-unproven" });
+	const otherRef = releaseScratch(evidenced.dir, evidenced.home, deps({ run: evidenced.run }),
+		{ ...evidenced.opts, ref: "file:other.out", now: true });
+	expect(otherRef).toMatchObject({ ok: false, reason: "now-held-bin-mismatch" });
 	expect(existsSync(evidenced.dir)).toBe(true);
 });
 
+test("TRANSFERCOPY1: a stale transfer marker can be rebound only to another complete copy in the same bin", () => {
+	const f = transferredFixture();
+	const checks = deps({ run: f.run });
+	const marker = join(f.dir, ".omp-kit-release");
+	expect(releaseScratch(f.dir, f.home, checks, f.opts)).toMatchObject({ ok: true, reason: "owner-released" });
+	const before = readFileSync(marker, "utf8");
+	const readUnavailable: ScratchRunner = (args, opts) => args.includes("ls-files") && args.at(-1) === "saved.out"
+		? { code: null, stdout: "", stderr: "", timedOut: true } : f.run(args, opts);
+	expect(releaseScratch(f.dir, f.home, deps({ run: readUnavailable }), { ...f.opts, ref: "file:other.out", now: true }))
+		.toMatchObject({ ok: false, reason: "now-held-bin-mismatch", detail: expect.stringContaining("cannot be checked") });
+	expect(readFileSync(marker, "utf8")).toBe(before);
+	unlinkSync(join(f.project, "saved.out"));
+	expect(releaseScratch(f.dir, f.home, checks, { ...f.opts, ref: "file:untracked.out", now: true }))
+		.toMatchObject({ ok: false, changed: false, reason: "ref-not-tracked" });
+	expect(readFileSync(marker, "utf8")).toBe(before);
+	expect(readFileSync(join(f.dir, "run.out"), "utf8")).toBe("measured");
+	expect(releaseScratch(f.dir, f.home, checks, { ...f.opts, ref: "file:other.out", now: true }))
+		.toMatchObject({ ok: true, changed: true, reason: "owner-released-deleted" });
+	expect(existsSync(f.dir)).toBe(false);
+	expect(readFileSync(join(f.project, "other.out"), "utf8")).toBe("measured");
+});
+
 test("planted: evidence released without now is retired by the owner's later same-ref release with now", () => {
-	const evidenced = fixture(ownerText(process.pid, "bin=evidence\nbead=ompkit-774u.15\n"));
-	writeFileSync(join(evidenced.dir, "run.out"), "measured");
-	const citing = beadCiting(evidenced.dir);
-	releaseScratch(evidenced.dir, evidenced.home, deps({ run: citing }), { bin: "evidence", ref: "bead:ompkit-774u.15" });
+	const evidenced = transferredFixture();
+	expect(releaseScratch(evidenced.dir, evidenced.home, deps({ run: evidenced.run }), evidenced.opts)).toMatchObject({ ok: true });
 	expect(existsSync(evidenced.dir)).toBe(true);
-	expect(releaseScratch(evidenced.dir, evidenced.home, deps({ run: citing }), { bin: "evidence", ref: "bead:ompkit-774u.15", now: true }))
+	expect(releaseScratch(evidenced.dir, evidenced.home, deps({ run: evidenced.run }), { ...evidenced.opts, now: true }))
 		.toMatchObject({ ok: true, changed: true, reason: "owner-released-deleted" });
 	expect(existsSync(evidenced.dir)).toBe(false);
 });
@@ -623,21 +684,20 @@ test("RELNOW2 planted: an open file holds the upgraded dir as now-held-open-fds,
 });
 
 test("RELNOW2: an unbinned marker takes an evidence bin only with its verified ref; a conflicting bin is held with the recorded one named, never ok", () => {
-	const evidenced = fixture(ownerText(process.pid));
-	writeFileSync(join(evidenced.dir, "run.out"), "measured");
-	releaseScratch(evidenced.dir, evidenced.home, deps(), {});
-	expect(releaseScratch(evidenced.dir, evidenced.home, deps({ run: gitUntracked }), { bin: "evidence", ref: "file:package.json", now: true }))
+	const evidenced = transferredFixture(false);
+	expect(releaseScratch(evidenced.dir, evidenced.home, deps(), {})).toMatchObject({ ok: true });
+	expect(releaseScratch(evidenced.dir, evidenced.home, deps({ run: evidenced.run }), { ...evidenced.opts, ref: "file:untracked.out", now: true }))
 		.toMatchObject({ ok: false, changed: false, reason: "ref-not-tracked" });
 	expect(readFileSync(join(evidenced.dir, ".omp-kit-release"), "utf8")).not.toContain("bin=");
-	expect(releaseScratch(evidenced.dir, evidenced.home, deps({ run: beadCiting(evidenced.dir), lsofSnapshot: new Set() }), { bin: "evidence", ref: "bead:ompkit-774u.15", now: true }))
+	expect(releaseScratch(evidenced.dir, evidenced.home, deps({ run: evidenced.run, lsofSnapshot: new Set() }), { ...evidenced.opts, now: true }))
 		.toMatchObject({ ok: true, reason: "owner-released-deleted" });
-	const thrown = fixture(ownerText(process.pid, "bin=evidence\nbead=ompkit-774u.15\n"));
-	writeFileSync(join(thrown.dir, "run.out"), "measured");
-	releaseScratch(thrown.dir, thrown.home, deps({ run: beadCiting(thrown.dir) }), { bin: "evidence", ref: "bead:ompkit-774u.15" });
-	const mismatch = releaseScratch(thrown.dir, thrown.home, deps({ lsofSnapshot: new Set() }), { bin: "throwaway", now: true });
-	expect(mismatch).toMatchObject({ ok: false, changed: true, reason: "now-held-bin-mismatch" });
-	expect(mismatch.detail).toContain("bin evidence with ref bead:ompkit-774u.15");
-	expect(existsSync(join(thrown.dir, "run.out"))).toBe(true);
+	const legacy = transferredFixture(false);
+	expect(releaseScratch(legacy.dir, legacy.home, deps(), {})).toMatchObject({ ok: true });
+	const marker = join(legacy.dir, ".omp-kit-release");
+	writeFileSync(marker, `${readFileSync(marker, "utf8")}bin=evidence\nref=bead:ompkit-774u.15\n`);
+	expect(releaseScratch(legacy.dir, legacy.home, deps({ run: legacy.run }), { ...legacy.opts, now: true }))
+		.toMatchObject({ ok: true, reason: "owner-released-deleted" });
+	expect(existsSync(legacy.dir)).toBe(false);
 });
 
 interface ReleaseEnvelope { ok: boolean; data?: { deleted?: boolean; changed?: boolean }; errors?: { code: string; message: string }[] }

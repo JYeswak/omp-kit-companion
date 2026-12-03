@@ -11,6 +11,7 @@ import type { Incarnation, ProbeState } from "../../src/kitlib/proc.ts";
 import { privateLock } from "../../src/kitlib/lock.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const scratchParent = join(repo, "var", "agent-tmp");
@@ -201,7 +202,7 @@ test("a pushed copy of the empty .users file proves nothing; a pushed copy of re
 	writeFileSync(join(dir, ".owner"), `pid=${process.pid}\nlabel=grade\nrepo=${projectDir}\ncreated=2026-10-22T06:00:00.000Z\n`);
 	writeFileSync(join(dir, "result.json"), "{\"score\":0.93}\n");
 	writeFileSync(join(dir, SCRATCH_USERS_FILE), emptyUsers);
-	// The transfer check runs through the production runner; its git reads see the isolated config via the environment.
+	// Real Git commit and push fixtures take multiple subprocesses; do not race cleanup against them.
 	const savedGit = { GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
 	Object.assign(process.env, isolate);
 	try {
@@ -220,7 +221,7 @@ test("a pushed copy of the empty .users file proves nothing; a pushed copy of re
 			else process.env[key] = value;
 		}
 	}
-});
+}, fixtureDeadlineS(25) * 1000);
 
 // Review 4 finding #5a: the quarantine expiry delete rechecks registered users like every other deleter.
 test("an expired quarantine entry with a live registered user is kept; a dead user's is deleted", () => {

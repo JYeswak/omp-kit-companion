@@ -2891,10 +2891,14 @@ function removeExpiredEntry(path: string, entry: string, owner: ScratchOwner | n
 	if (JSON.stringify(observedOwner) !== JSON.stringify(owner) ||
 		(released !== null && (released.ownerText !== ownerBefore || released.markerText !== releaseBefore || readReleaseRecord(path) === null)))
 		return { dir: path, action: "SKIP", reason: "final-delete-recheck-failed", owner: verdictOwner, sizeBytes: 0 };
+	const transfer = transferForRetirement(path, home, observedOwner, released, deps);
+	if (transfer && "reason" in transfer)
+		return { dir: path, action: "SKIP", ...transfer, owner: verdictOwner, sizeBytes: 0 };
 	// QRELEASED1: our own unreadable dir inside an entry the policy already chose to delete (a 000 `job-leases`) made
 	// `lsof +D` warn and the walk lose freshness, so the proofs failed closed forever. Grant owner rwx first, as REAPRO1
 	// does before a retry: lstat only, symlinks never followed, nothing outside the entry touched.
-	grantOwnerWrite(path);
+	// Evidence already had to be readable. Changing its modes now would invalidate the content seal.
+	if (transfer === null) grantOwnerWrite(path);
 	const measure: { entries: number; newestMtimeMs: number | null; sizeBytes: number } = { entries: 0, newestMtimeMs: original.mtimeMs, sizeBytes: 0 };
 	const bytesBefore = measure.sizeBytes = dirSize(path, measure);
 	// Allow 1 ms per inspected entry beyond the base budget, capped at two minutes per proof.
@@ -2957,6 +2961,7 @@ function removeExpiredEntry(path: string, entry: string, owner: ScratchOwner | n
 	} catch {
 		return restore(finalHeld);
 	}
+	if (transferChanged(transfer, staged)) return restore({ ...finalHeld, reason: "ref-transfer-unproven" });
 	let errorCode: string | null = null;
 	try {
 		if (deps.remove) deps.remove(staged);
@@ -3250,112 +3255,226 @@ export interface ScratchReleaseOptions { legacyOwner?: boolean; reason?: string;
 	/** PIDIDENT1: the capability token `scratch new` returned; authorizes release when its sha256 matches the record. */
 	capability?: string }
 
-/** TRANSFER1 (ompkit-jbiwx): the token a destination carries to prove it holds a released dir's content. */
-export const TRANSFER_TOKEN_PREFIX = "scratch-sha256:";
+type TransferEntry = { mode: string; seal: string; digest: string; oid: string; link?: string };
+type TransferTree = Map<string, TransferEntry>;
+type TransferRefusal = { reason: string; detail?: string };
+type TransferProof = { current: (source: string) => boolean };
+type TransferResult = TransferProof | TransferRefusal;
 
-/**
- * What an evidence or promote release must prove it transferred: one digest over every entry below the dir (relative
- * path, kind, content hash; the top-level owner record, release marker and `.users` registry excluded, so the digest is the same before
- * and after release) and the sha256 of each regular file, so a byte-identical copy also counts. Symlinks hash their
- * target text and are never followed. Null when any entry cannot be read: unreadable content is never proven.
- */
-export function scratchContent(dir: string): { digest: string; files: Set<string> } | null {
-	const lines: string[] = [];
-	const files = new Set<string>();
-	const chunk = Buffer.allocUnsafe(1 << 20);
-	const pending = [""];
-	try {
-		while (pending.length > 0) {
-			const rel = pending.pop()!;
-			for (const name of readdirSync(join(dir, rel))) {
-				if (rel === "" && (name === ".owner" || name === RELEASE_FILE || name === SCRATCH_USERS_FILE)) continue;
-				const child = rel === "" ? name : `${rel}/${name}`;
-				const path = join(dir, child);
-				const stat = lstatSync(path);
-				if (stat.isDirectory()) {
-					pending.push(child);
-					lines.push(`${child}\0dir\0`);
-				} else if (stat.isSymbolicLink()) {
-					lines.push(`${child}\0link\0${createHash("sha256").update(readlinkSync(path)).digest("hex")}`);
-				} else if (stat.isFile()) {
-					const hash = createHash("sha256");
-					const fd = openSync(path, "r");
-					try {
-						for (let read = readSync(fd, chunk); read > 0; read = readSync(fd, chunk)) hash.update(chunk.subarray(0, read));
-					} finally {
-						closeSync(fd);
-					}
-					const hex = hash.digest("hex");
-					files.add(hex);
-					lines.push(`${child}\0file\0${hex}`);
-				} else {
-					lines.push(`${child}\0special\0`);
-				}
-			}
-		}
-	} catch {
-		return null;
-	}
-	lines.sort();
-	return { digest: createHash("sha256").update(lines.join("\n")).digest("hex"), files };
+// ctime catches replacement or rewrites even when the writer restores the mtime.
+function transferSeal(s: { dev: number; ino: number; mode: number; size: number; mtimeMs: number; ctimeMs: number }, renamedRoot = false): string {
+	return `${s.dev}:${s.ino}:${s.mode}:${s.size}:${s.mtimeMs}${renamedRoot ? "" : `:${s.ctimeMs}`}`;
 }
 
-/**
- * The destination an owner names when it releases its dir (ompkit-774u.15). Null when acceptable, else the refusal.
- * A throwaway needs no reference. Evidence and promote must prove the content arrived (TRANSFER1, Joshua's lifecycle
- * review J-2026-10-22-02): `bead:<id>` whose comments cite `scratch-sha256:<digest>`, or `file:<path>` in the owner's
- * repo that is tracked, identical to HEAD, identical on the upstream branch, and that cites the digest or is a
- * byte-identical copy of one of the dir's files. An existing bead or an unrelated tracked file proves nothing. A hold
- * is declared when the dir is made, not released.
- */
-function releaseBinRefusal(dir: string, owner: ScratchOwner, opts: ScratchReleaseOptions, deps: InspectDeps): { reason: string; detail?: string } | null {
-	if (opts.bin === undefined) return opts.ref === undefined ? null : { reason: "ref-without-bin" };
-	if (!RELEASE_BINS.includes(opts.bin)) return { reason: opts.bin === "hold" ? "hold-is-declared-at-creation" : "bin-unknown" };
-	if (opts.bin === "throwaway") return opts.ref === undefined ? null : { reason: "throwaway-takes-no-ref" };
-	if (opts.ref === undefined) return { reason: "ref-required" };
-	if (!REF_PATTERN.test(opts.ref)) return { reason: "ref-invalid" };
-	const content = scratchContent(dir);
-	if (content === null) return { reason: "ref-content-unreadable" };
-	const token = `${TRANSFER_TOKEN_PREFIX}${content.digest}`;
-	const unproven = (reason: string, what: string) => ({ reason, detail: `${what}; this directory's content is ${token}: `
-		+ "cite that token in a comment on the bead, or in a committed and pushed file (a committed and pushed byte-identical copy of one of its files also counts), then release again" });
-	if (opts.ref.startsWith("bead:")) {
-		const bead = opts.ref.slice("bead:".length);
-		const shown = deps.run(["br", "show", bead, "--json"], { timeoutMs: 15_000 });
-		if (shown.code !== 0) return { reason: "ref-bead-unverified" };
-		let comments: unknown;
-		try {
-			const parsed: unknown = JSON.parse(shown.stdout);
-			comments = (Array.isArray(parsed) ? parsed[0] : parsed as Record<string, unknown>)?.comments ?? [];
-		} catch {
-			return { reason: "ref-bead-unverified" };
+/** Read real bytes without materializing an archive or following symlink entries. */
+function transferTree(root: string, scratch: boolean, format?: "sha1" | "sha256"): TransferTree | null {
+	const tree: TransferTree = new Map();
+	const pending = [""];
+	const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+	let buffer: Buffer | undefined;
+	try {
+		for (let rel = pending.pop(); rel !== undefined; rel = pending.pop()) {
+			const path = join(root, rel);
+			const stat = lstatSync(path);
+			const seal = transferSeal(stat, scratch && rel === "");
+			if (stat.isDirectory()) {
+				tree.set(rel, { mode: "040000", seal, digest: "", oid: "" });
+				for (const bytes of readdirSync(path, { encoding: "buffer" })) {
+					const name = decoder.decode(bytes);
+					if (scratch && rel === "" && (name === ".owner" || name === RELEASE_FILE || name === SCRATCH_USERS_FILE)) continue;
+					pending.push(join(rel, name));
+				}
+			} else if (stat.isFile() || (rel !== "" && stat.isSymbolicLink())) {
+				const digest = createHash("sha256");
+				const object = format === undefined ? undefined : createHash(format);
+				let link: string | undefined;
+				if (stat.isSymbolicLink()) {
+					const bytes = readlinkSync(path, { encoding: "buffer" });
+					link = decoder.decode(bytes);
+					digest.update(bytes);
+					object?.update(`blob ${bytes.length}\0`).update(bytes);
+				} else {
+					const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+					try {
+						if (transferSeal(fstatSync(fd)) !== seal) return null;
+						object?.update(`blob ${stat.size}\0`);
+						buffer ??= Buffer.allocUnsafe(64 * 1024);
+						let size = 0;
+						for (let n = readSync(fd, buffer); n > 0; n = readSync(fd, buffer)) {
+							size += n;
+							if (size > stat.size) return null;
+							const chunk = buffer.subarray(0, n);
+							digest.update(chunk);
+							object?.update(chunk);
+						}
+						if (size !== stat.size || transferSeal(fstatSync(fd)) !== seal) return null;
+					} finally { closeSync(fd); }
+				}
+				const mode = stat.isSymbolicLink() ? "120000" : (stat.mode & 0o100) !== 0 ? "100755" : "100644";
+				tree.set(rel, { mode, seal, digest: digest.digest("hex"), oid: object?.digest("hex") ?? "", link });
+			} else return null;
+			if (transferSeal(lstatSync(path), scratch && rel === "") !== seal) return null;
 		}
-		if (!Array.isArray(comments)) return { reason: "ref-bead-unverified" };
-		return comments.some((comment) => typeof comment?.text === "string" && comment.text.includes(token))
-			? null : unproven("ref-transfer-unproven", `bead ${bead} has no comment citing this content`);
+		return tree;
+	} catch { return null; }
+}
+
+/** Resolve a retained link only through the entries we actually compared, never through the host filesystem. */
+function linkStaysInTransfer(name: string, link: string, tree: TransferTree): boolean {
+	const parent = dirname(name);
+	const parts = parent === "." ? [] : parent.split(sep);
+	let todo = link.split(sep).reverse();
+	if (link === "" || isAbsolute(link)) return false;
+	const followed = new Set([name]);
+	for (let part = todo.pop(); part !== undefined; part = todo.pop()) {
+		if (part === "" || part === ".") continue;
+		if (part === "..") {
+			if (parts.length === 0) return false;
+			parts.pop();
+			continue;
+		}
+		const next = [...parts, part].join(sep);
+		const entry = tree.get(next);
+		if (!entry) return false;
+		if (entry.link !== undefined) {
+			if (entry.link === "" || isAbsolute(entry.link) || followed.has(next)) return false;
+			followed.add(next);
+			todo = todo.concat(entry.link.split(sep).reverse());
+			continue;
+		}
+		if (todo.length > 0 && entry.mode !== "040000") return false;
+		parts.push(part);
 	}
+	return true;
+}
+
+export function scratchContent(dir: string): { digest: string } | null {
+	const tree = transferTree(dir, true);
+	if (!tree) return null;
+	const rows = Array.from(tree, ([path, entry]) => JSON.stringify([path, entry.mode, entry.digest])).sort();
+	return { digest: createHash("sha256").update(rows.join("\n")).digest("hex") };
+}
+
+function isTransferBin(bin: ScratchBin | null | undefined): bin is "evidence" | "promote" {
+	return bin === "evidence" || bin === "promote";
+}
+
+const transferRefusal = (detail: string): TransferRefusal => ({ reason: "ref-transfer-unproven", detail });
+
+/** Git corroborates the retained copy's publication, never its physical presence. Only leaf Git reads run here. */
+function verifyTransfer(dir: string, home: string, owner: ScratchOwner, ref: string | undefined, deps: InspectDeps): TransferResult {
+	if (ref === undefined) return { reason: "ref-required" };
+	if (!REF_PATTERN.test(ref) || ref.includes("\0")) return { reason: "ref-invalid" };
+	if (!ref.startsWith("file:")) return transferRefusal("a bead citation cannot retain bytes; supply a committed and pushed file:PATH copy");
 	const repo = resolve(owner.repo);
-	const target = resolve(repo, opts.ref.slice("file:".length));
-	if (target !== repo && !target.startsWith(`${repo}/`)) return { reason: "ref-outside-repo" };
-	let regular = false;
-	try { regular = lstatSync(target).isFile(); } catch { /* absent */ }
-	if (!regular) return { reason: "ref-missing" };
+	const target = resolve(repo, ref.slice("file:".length));
 	const rel = relative(repo, target);
-	const git = (...args: string[]) => deps.run(["git", "-C", repo, ...args], { timeoutMs: 15_000 });
-	if (git("ls-files", "--error-unmatch", "--", rel).code !== 0) return { reason: "ref-not-tracked" };
-	const diff = git("diff", "--quiet", "HEAD", "--", rel);
-	if (diff.code === 1) return unproven("ref-uncommitted", `${rel} has staged or unstaged changes against HEAD`);
-	if (diff.code !== 0) return { reason: "ref-git-unverified" };
-	const head = git("rev-parse", "--verify", "--quiet", `HEAD:${rel}`);
-	if (head.code !== 0 || head.stdout.trim() === "") return { reason: "ref-git-unverified" };
-	const upstream = git("rev-parse", "--verify", "--quiet", `@{upstream}:${rel}`);
-	if (upstream.code !== 0 || upstream.stdout.trim() !== head.stdout.trim()) {
-		return unproven("ref-unpushed", `${rel} at HEAD is not the content on the upstream branch (unpushed, or no upstream)`);
+	if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || rel.split(sep).includes(".git"))
+		return { reason: "ref-outside-repo" };
+	let physical: string;
+	try {
+		physical = realpathSync(target);
+		if (physical !== join(realpathSync(repo), rel)) return { reason: "ref-outside-repo" };
+		const overlaps = (path: string) => physical === path || physical.startsWith(`${path}${sep}`) || path.startsWith(`${physical}${sep}`);
+		if (overlaps(realpathSync(dir)) || overlaps(resolve(quarantineDir(home))) || resolveScratchRoots(home).some(overlaps))
+			return { reason: "ref-outside-repo" };
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		return { reason: code === "ENOENT" || code === "ENOTDIR" ? "ref-missing" : "ref-content-unreadable" };
 	}
-	let bytes: Buffer;
-	try { bytes = readFileSync(target); } catch { return { reason: "ref-missing" }; }
-	return content.files.has(createHash("sha256").update(bytes).digest("hex")) || bytes.includes(token)
-		? null : unproven("ref-transfer-unproven", `${rel} neither cites nor copies this content`);
+	const noGitEnv = ["env", ...Object.keys(process.env).filter(key => key.startsWith("GIT_")).flatMap(key => ["-u", key]),
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0"];
+	const git = (...args: string[]) => deps.run([...noGitEnv, "git", "-C", repo, "--literal-pathspecs",
+		"-c", "core.fsmonitor=false", ...args], { timeoutMs: 5_000 });
+	const checkout = git("config", "--local", "--get", "ovnfs.checkout");
+	if (checkout.code === 0) return { reason: "ref-outside-repo", detail: "retain the copy in the canonical repository, not an ovnfs checkout" };
+	if (checkout.code !== 1) return { reason: "ref-git-unverified" };
+	const tracked = git("ls-files", "--error-unmatch", "--", rel);
+	if (tracked.code !== 0) return { reason: tracked.code === 1 ? "ref-not-tracked" : "ref-git-unverified" };
+	const index = git("diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", "HEAD", "--", rel);
+	if (index.code !== 0) return { reason: index.code === 1 ? "ref-uncommitted" : "ref-git-unverified" };
+	const head = git("rev-parse", "--verify", "--quiet", `HEAD:${rel}`);
+	const oid = head.stdout.trim();
+	if (head.code !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid)) return { reason: "ref-git-unverified" };
+	const upstream = git("rev-parse", "--verify", "--quiet", `@{upstream}:${rel}`);
+	if (upstream.code !== 0 || upstream.stdout.trim() !== oid) return { reason: "ref-unpushed" };
+	const format = oid.length === 40 ? "sha1" : "sha256";
+	const from = transferTree(dir, true);
+	if (!from) return { reason: "ref-content-unreadable" };
+	const copy = transferTree(physical, false, format);
+	if (!copy) return { reason: "ref-content-unreadable" };
+	const root = copy.get("")!;
+	const same = (entry: TransferEntry, other: TransferEntry | undefined) => other?.mode === entry.mode && other.digest === entry.digest;
+	if (root.mode === "040000") {
+		if (from.size !== copy.size || [...from].some(([name, entry]) => !same(entry, copy.get(name))))
+			return transferRefusal("the retained tree is not a complete byte-identical copy");
+		for (const [name, entry] of copy)
+			if (entry.link !== undefined && !linkStaysInTransfer(name, entry.link, copy))
+				return transferRefusal(`${JSON.stringify(name)} links outside the complete retained tree or to missing bytes`);
+		const list = git("ls-tree", "-r", "-t", "-z", oid);
+		if (list.code !== 0 || !list.stdout.endsWith("\0")) return { reason: "ref-git-unverified" };
+		let entries = 1;
+		for (const row of list.stdout.slice(0, -1).split("\0")) {
+			const m = /^([0-7]{6}) (?:blob|tree) ([a-f0-9]+)\t([\s\S]+)$/.exec(row);
+			const found = m && copy.get(m[3]!);
+			if (!m || !found || found.mode !== m[1] || (found.mode !== "040000" && found.oid !== m[2]))
+				return { reason: "ref-uncommitted" };
+			entries++;
+		}
+		if (entries !== copy.size) return { reason: "ref-uncommitted" };
+	} else {
+		const only = from.size === 2 ? [...from.values()].find(entry => entry.mode !== "040000") : undefined;
+		if (!only || !same(root, only)) return transferRefusal("a single retained file does not copy this scratch tree");
+		const entry = git("ls-tree", "-z", "HEAD", "--", rel);
+		if (entry.code !== 0 || entry.stdout !== `${root.mode} blob ${root.oid}\t${rel}\0`) return { reason: "ref-uncommitted" };
+	}
+	return { current: (source) => {
+		try {
+			if (realpathSync(target) !== physical) return false;
+			for (const [base, snapshot, isSource] of [[source, from, true], [physical, copy, false]] as const)
+				for (const [name, entry] of snapshot)
+					if (transferSeal(lstatSync(join(base, name)), isSource && name === "") !== entry.seal) return false;
+			return true;
+		} catch { return false; }
+	} };
+}
+
+function releaseBinRefusal(dir: string, home: string, owner: ScratchOwner, opts: ScratchReleaseOptions, deps: InspectDeps): TransferRefusal | null {
+	if (owner.bin === "hold" || opts.bin === "hold") return { reason: "hold-is-declared-at-creation" };
+	if (isTransferBin(owner.bin) && owner.bin !== opts.bin)
+		return transferRefusal(`release with the owner-declared ${owner.bin} bin and a complete copy`);
+	if (opts.bin === undefined) return opts.ref === undefined ? null : { reason: "ref-without-bin" };
+	if (!RELEASE_BINS.includes(opts.bin)) return { reason: "bin-unknown" };
+	if (opts.bin === "throwaway") return opts.ref === undefined ? null : { reason: "throwaway-takes-no-ref" };
+	const proof = verifyTransfer(dir, home, owner, opts.ref, deps);
+	if ("reason" in proof) return proof;
+	return proof.current(dir) ? null : transferRefusal("source or retained copy changed during verification");
+}
+
+/** A drifted release marker can protect data, but cannot authorize its deletion. */
+function transferForRetirement(dir: string, home: string, owner: ScratchOwner | null,
+	released: ReleaseRecord | null, deps: InspectDeps): TransferResult | null {
+	if (owner?.bin === "hold" && released !== null) return transferRefusal("release cannot discharge an owner-declared hold");
+	if (!isTransferBin(released?.bin) && (released !== null ? !isTransferBin(owner?.bin) : !needsTransfer(dir, owner))) return null;
+	if (!released || !isTransferBin(released.bin) || (isTransferBin(owner?.bin) && owner.bin !== released.bin))
+		return transferRefusal("the retained evidence requires an inode-bound release with its declared bin");
+	return verifyTransfer(dir, home, released.owner, released.ref ?? undefined, deps);
+}
+
+function transferChanged(proof: TransferResult | null, dir: string): boolean {
+	return proof !== null && ("reason" in proof || !proof.current(dir));
+}
+
+function needsTransfer(dir: string, owner: ScratchOwner | null): boolean {
+	if (isTransferBin(owner?.bin)) return true;
+	const path = join(dir, RELEASE_FILE);
+	try {
+		const stat = lstatSync(path, { throwIfNoEntry: false });
+		if (stat === undefined) return false;
+		if (!stat.isFile() || stat.size > 8192) return true;
+		const text = readText(path);
+		return text === null || /^bin=(?:evidence|promote)\r?$/m.test(text);
+	} catch { return true; }
 }
 
 /**
@@ -3394,8 +3513,11 @@ ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin
 	// The byte count also supplies the MACHINEMEASURES1 recovery receipt.
 	if (blockingScratchUser(dir, deps.liveness) !== null) return held("now-held-user-live");
 	const sizeBytes = dirSize(dir);
-	const stagedRelease = readText(join(dir, RELEASE_FILE));
-	if (stagedRelease === null) return held("now-held-owner-changed");
+	const record = readReleaseRecord(dir, deps.bootMs ?? null);
+	if (!record || record.bin !== bin || record.ownerText !== ownerText) return held("now-held-marker-changed");
+	const stagedRelease = record.markerText;
+	const transfer = transferForRetirement(dir, home, owner, record, deps);
+	if (transfer && "reason" in transfer) return held(transfer.reason);
 	if (deps.lsofSnapshot === null) return held("now-held-lsof-unavailable");
 	if (deps.lsofSnapshot !== undefined && snapshotClear(deps.lsofSnapshot, dir) === false) return held("now-held-open-fds");
 	let staged: string;
@@ -3439,6 +3561,7 @@ ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin
 	} catch {
 		return restore(held("now-held-directory-unavailable"));
 	}
+	if (transferChanged(transfer, staged)) return restore(held("ref-transfer-unproven"));
 	// SCRATCHRETIRE1 AC5: the owner record and the release marker go last. A delete that fails partway (a nested dir the
 	// owner cannot write) used to take both with the first files and leave an unowned remnant nobody could re-release.
 	const remove = deps.removeTree ?? removeTreeRetrying;
@@ -3515,7 +3638,7 @@ export function releaseScratch(path: string, home: string, deps: InspectDeps, op
 			: "the presented capability does not match this directory's";
 		return { ok: false, changed: false, dir, reason: "caller-not-owner", ownerPid: owner.pid, ...(detail ? { detail } : {}) };
 	}
-	const binRefusal = releaseBinRefusal(dir, owner, opts, deps);
+	const binRefusal = releaseBinRefusal(dir, home, owner, opts, deps);
 	if (binRefusal !== null) return { ok: false, changed: false, dir, reason: binRefusal.reason, ownerPid: owner.pid, ...(binRefusal.detail ? { detail: binRefusal.detail } : {}) };
 	// Delete-at-once (ompkit-774u.15, Joshua J-102): a finished task retires its own scratch. Evidence and promote may
 	// retire too, because releaseBinRefusal above proved their content arrived at the destination (TRANSFER1); a bin-less
@@ -3539,9 +3662,8 @@ export function releaseScratch(path: string, home: string, deps: InspectDeps, op
 	if (existsSync(markerPath)) {
 		const prior = readReleaseRecord(dir, bootMs);
 		if (prior && prior.ownerText === ownerText) {
-			// SCRATCHRETIRE1 (ompkit-fp72.120.16.37): disposal follows job completion, not the reaper. A dir its owner
-			// released marker-only (without --now) is retired by that owner's later release with --now under the same bin
-			// and reference, through the same rechecks, provided the marker still pins this very inode.
+			// SCRATCHRETIRE1 (ompkit-fp72.120.16.37): an owner can retire a marker-only release with --now
+			// when the marker still pins this inode. A changed reference needs separate same-bin validation.
 			if (opts.now === true && opts.bin !== undefined) {
 				const pinned = parseReleaseMarker(prior.markerText);
 				if (!pinned || !sameReleasedFile(stat, pinned, prior.releasedAt, bootMs))
@@ -3549,20 +3671,34 @@ export function releaseScratch(path: string, home: string, deps: InspectDeps, op
 				const at = new Date(deps.now ?? Date.now()).toISOString();
 				// Released (the marker stands) but not retired: the CLI exits SCRATCH_RELEASE_HELD with the reason.
 				const held = (reason: string, detail: string): ScratchReleaseResult => ({ ok: false, changed: true, dir, reason, ownerPid: owner.pid, detail });
-				if (prior.bin === null) {
-					// RELNOW2 (ompkit-fp72.120.16.216): a marker released without a bin takes this release's bin (its ref was
-					// verified above), then retires through the same rechecks. It used to answer already-released, ok with
-					// nothing deleted, so the bytes waited for the quarantine TTL.
-					const upgraded = `${prior.markerText.endsWith("\n") ? prior.markerText : `${prior.markerText}\n`}bin=${opts.bin}\n${opts.ref === undefined ? "" : `ref=${opts.ref}\n`}`;
-					try {
-						atomicReplaceBytes(markerPath, Buffer.from(upgraded), { mode: 0o600, durability: "none" });
-					} catch {
-						return held("now-held-marker-upgrade-failed", "released earlier without a bin; recording the bin failed, so it was not retired; rerun the same release with --now");
-					}
-					const rebound = readReleaseRecord(dir);
-					if (!rebound || rebound.markerText !== upgraded || rebound.ownerText !== ownerText || rebound.bin !== opts.bin)
-						return held("now-held-marker-changed", "the release marker or owner changed while the bin was recorded; it was not retired");
-					appendLog(home, { event: "release-bin", dir, at, owner: owner.pid, bin: opts.bin, from: "unbinned" });
+				const rebind = isTransferBin(opts.bin) && prior.bin === opts.bin && prior.ref !== (opts.ref ?? null);
+				if (prior.bin === null || rebind) {
+					const refusal = withScratchUsersLock<ScratchReleaseResult | null>(dir,
+						() => held("now-held-users-lock-busy", "the users lock is held; the release marker was not changed"), () => {
+							const user = blockingScratchUser(dir, deps.liveness);
+							if (user !== null) return held("now-held-user-live", describeUserBlock(user));
+							if (rebind) {
+								const old = verifyTransfer(dir, home, owner, prior.ref ?? undefined, deps);
+								// A distinct reference can replace a proved stale one, not an unknown or still-valid one.
+								if (!("reason" in old) || !["ref-missing", "ref-transfer-unproven", "ref-not-tracked", "ref-outside-repo"].includes(old.reason))
+									return held("now-held-bin-mismatch", `the recorded reference ${prior.ref} is still valid or cannot be checked; nothing was retired`);
+							}
+							const base = rebind ? prior.markerText.replace(/^bin=.*\n|^ref=.*\n/gm, "") : prior.markerText;
+							const upgraded = `${base.endsWith("\n") ? base : `${base}\n`}bin=${opts.bin}\n${opts.ref === undefined ? "" : `ref=${opts.ref}\n`}`;
+							if (readText(markerPath) !== prior.markerText || readText(ownerPath) !== ownerText || inodeOf(dir) !== `${stat.dev}:${stat.ino}`)
+								return held("now-held-marker-changed", "the release marker or owner changed before the reference could be recorded");
+							try {
+								atomicReplaceBytes(markerPath, Buffer.from(upgraded), { mode: 0o600, durability: "none" });
+							} catch {
+								return held("now-held-marker-upgrade-failed", "recording the verified reference failed; nothing was retired");
+							}
+							const rebound = readReleaseRecord(dir, bootMs);
+							if (!rebound || rebound.markerText !== upgraded || rebound.ownerText !== ownerText || rebound.bin !== opts.bin)
+								return held("now-held-marker-changed", "the release marker or owner changed while the bin was recorded; it was not retired");
+							appendLog(home, { event: "release-bin", dir, at, owner: owner.pid, bin: opts.bin, from: prior.bin ?? "unbinned" });
+							return null;
+						});
+					if (refusal !== null) return refusal;
 				} else if (prior.bin !== opts.bin || (prior.ref ?? undefined) !== opts.ref) {
 					return held("now-held-bin-mismatch", `released earlier as bin ${prior.bin}${prior.ref === null ? "" : ` with ref ${prior.ref}`}; `
 						+ "rerun --now with that bin and ref to retire it");
@@ -3940,6 +4076,8 @@ function applyReleasedLocked(dir: string, root: string, verdict: ScratchVerdict,
 	if (!released || dirname(dir) !== root || (released.legacy && basename(dir) !== released.legacyName))
 		return fail("owner-release-changed-after-initial-check");
 	if (!released.legacy && !ownerMatchesScratchRoot(released.owner, root, dir, deps)) return fail("owner-repo-outside-scratch-root");
+	const transfer = transferForRetirement(dir, deps.home, released.owner, released, deps);
+	if (transfer && "reason" in transfer) return fail(transfer.reason);
 	const identity = inodeOf(dir);
 	if (identity === null) return fail("inode-proof-unavailable");
 	if (blockingScratchUser(dir, deps.liveness) !== null) return fail("user-live");
@@ -3958,7 +4096,7 @@ function applyReleasedLocked(dir: string, root: string, verdict: ScratchVerdict,
 	const clearAfter = pinnedAfter ? scratchRetirementClear(deps, moved, dir) : null;
 	const finalRecord = clearAfter === true ? readReleaseRecord(moved) : null;
 	if (clearAfter !== true || inodeOf(moved) !== identity || finalRecord?.markerText !== released.markerText ||
-		finalRecord.ownerText !== released.ownerText ||
+		finalRecord.ownerText !== released.ownerText || transferChanged(transfer, moved) ||
 		lstatSync(dir, { throwIfNoEntry: false }) !== undefined) {
 		const error = rollbackQuarantine(moved, dir, identity);
 		return error === null ? fail("final-recheck-refused") : fail("quarantine-rollback-failed", error, moved);
@@ -3991,6 +4129,7 @@ function applyReapLocked(dir: string, root: string, verdict: ScratchVerdict, dep
 	};
 	const textVerdict = verdict.owner === null && verdict.reason.startsWith("text-owner-");
 	if (!verdict.owner && !textVerdict) return fail("owner-changed-after-initial-check");
+	if (needsTransfer(dir, readOwner(dir).owner)) return fail("ref-transfer-unproven");
 	let expected: string | null = null;
 	if (verdict.owner) {
 		if (!ownerMatchesScratchRoot(verdict.owner, root, dir, deps)) return fail("owner-repo-outside-scratch-root");
@@ -4058,6 +4197,10 @@ function applyReapLocked(dir: string, root: string, verdict: ScratchVerdict, dep
 		!ownerMatchesScratchRoot(finalOwner, root, deleting, deps)) {
 		return refuseFinal();
 	}
+	if (needsTransfer(deleting, finalOwner)) {
+		const error = rollbackQuarantine(deleting, dir, identity);
+		return error === null ? fail("ref-transfer-unproven") : fail("quarantine-rollback-failed", error, deleting);
+	}
 	if (scratchRetirementClear(deps, deleting, dir, moved) !== true) return refuseFinal();
 	if (inodeOf(deleting) !== identity || readText(join(deleting, ".owner")) !== finalText ||
 		lstatSync(dir, { throwIfNoEntry: false }) !== undefined) return refuseFinal();
@@ -4103,6 +4246,7 @@ function applyUnownedLocked(dir: string, root: string, deps: ApplyDeps, planned?
 	if (freshest >= now - unownedIdleMs(dir, deps)) return stop("unowned-but-active", undefined, undefined, { action: "LIVE" });
 	const ownerBefore = readText(join(dir, ".owner"));
 	const currentOwner = ownerBefore === null ? null : parseOwnerFile(ownerBefore);
+	if (needsTransfer(dir, currentOwner)) return stop("ref-transfer-unproven", undefined, undefined, { owner: currentOwner });
 	if (planned && (planned.owner === null ? currentOwner !== null :
 		currentOwner === null || ownerSnapshot(planned.owner) !== ownerSnapshot(currentOwner))) {
 		return stop("final-recheck-refused", undefined, undefined, { owner: currentOwner });
@@ -4225,6 +4369,10 @@ export function applyQuarantineExpiry(home: string, deps: ApplyDeps): ScratchVer
 		// keep their bead/seat proofs; this only makes the walks truthful.
 		if (owner === null || malformed) grantOwnerWrite(path);
 		const released = readReleaseRecord(path);
+		if (released === null && needsTransfer(path, owner)) {
+			record({ dir: path, action: "SKIP", reason: "ref-transfer-unproven", owner, sizeBytes: 0 });
+			continue;
+		}
 		const eligibility = quarantineExpiryDecision(path, home, owner, malformed, released !== null, deps);
 		if (eligibility.action !== "DELETE") {
 			record({ dir: path, ...eligibility, owner, sizeBytes: dirSize(path) });
@@ -4496,6 +4644,8 @@ export function inspectOne(dir: string, root: string, deps: InspectDeps, nameReq
 		return { dir, action: "QUARANTINE", reason: "owner-released-would-quarantine",
 			owner: released.owner, sizeBytes: inspectionSize(dir, deps), ownerLiveness: assessment.evidence };
 	}
+	const declaration = readOwner(dir).owner;
+	if (needsTransfer(dir, declaration)) return { dir, action: "SKIP", reason: "ref-transfer-unproven", owner: declaration, sizeBytes: inspectionSize(dir, deps) };
 	const verdict = inspectSession(dir, root, deps, nameRequired);
 	const mismatch = verdict.action === "SKIP" && verdict.reason === "session-name-owner-mismatch";
 	let quarantineCandidate = verdict;

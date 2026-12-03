@@ -81,7 +81,7 @@ the CLI cannot prevent arbitrary external filesystem writes.
 omp-kit scratch release DIR --bin throwaway --now
 omp-kit scratch release DIR --bin evidence --ref file:docs/evidence/receipts/run.outputs.txt --now
 omp-kit scratch release DIR --bin promote  --ref file:scripts/probe.ts --now
-omp-kit scratch release DIR --bin evidence --ref bead:ompkit-774u.15 --now
+omp-kit scratch release DIR --bin evidence --ref file:docs/evidence/retained-run --now
 ```
 
 The release is the owner's act. The caller must hold one of these:
@@ -92,12 +92,16 @@ The release is the owner's act. The caller must hold one of these:
 
 The release marker records the bin and the reference next to the owner text, device and inode it already pins.
 
-An evidence or promote reference must prove the content arrived, not merely name a place (TRANSFER1). The directory's content has one token, `scratch-sha256:<digest>`. The digest covers every file below the directory (path and bytes) except the owner record and the release marker. The reference is accepted when:
-
-- `bead:ID`: a comment on the bead contains the token, for example a comment that summarizes the results and cites it;
-- `file:PATH`: the file is tracked in the owner's repo, has no staged or unstaged changes, matches the content on the upstream branch (it is pushed), and either contains the token or is a byte-identical copy of one of the directory's files.
-
-An existing bead or an unrelated tracked file proves nothing. A refused release names the token, so the producer cites it and releases again. Refusals name the reason without moving anything: `ref-required`, `ref-invalid`, `ref-outside-repo`, `ref-missing`, `ref-not-tracked`, `ref-uncommitted`, `ref-unpushed`, `ref-transfer-unproven`, `ref-bead-unverified`, `ref-git-unverified`, `ref-content-unreadable`, `throwaway-takes-no-ref`, `ref-without-bin`, `hold-is-declared-at-creation`, `bin-needs-structured-owner` (a free-form legacy owner cannot be binned) and `now-needs-bin`.
+For evidence and promote, `file:PATH` must point to a complete materialized copy
+in the owner's repository, committed and pushed. One regular file is enough
+only if it is the entire scratch payload; otherwise retain the complete tree.
+Owner, release and user records are not part of the payload. The verifier
+compares bytes, relative paths, symlink text and Git executable mode. Links
+must resolve inside the verified copy. A copy in another ovnfs checkout
+is not retained. Git tracking metadata corroborates the local publication
+record but does not replace the actual retained bytes or query the remote.
+Both immediate retirement and the reaper recheck the copy. Missing or
+incomplete data leaves the source intact.
 
 `--now` retires the directory in the same turn, which is how a finished task disposes of its scratch (SCRATCHRETIRE1): a throwaway at once, evidence and promote only after their reference has been verified. It rechecks what the reaper's final delete checks: the same device and inode, the unchanged owner text, the owner inside the scratch root, and no open file. When any recheck fails, the directory and its marker stay, the command exits `SCRATCH_RELEASE_HELD` with the reason (`now-held-open-fds`, `now-held-lsof-unavailable`, `now-held-owner-changed`, ...), and the directory remains yours to retire: clear the cause and run the same release with `--now` again. The reaper is only a backstop. Without `--now` the release only marks the directory.
 
@@ -105,10 +109,10 @@ A directory released earlier is retired by a later `--bin X --now` from its owne
 
 - Released earlier with the same bin and reference: it is retired.
 - Released earlier without a bin: the marker takes the bin (and its verified reference), then the directory is retired through the same rechecks.
-- Released earlier under a different bin or reference: it exits `SCRATCH_RELEASE_HELD: now-held-bin-mismatch`, naming the recorded bin. It never reports success with nothing deleted.
+- If the recorded evidence or promote reference no longer proves retention, the owner can provide a complete verified `file:PATH` under the same bin. Valid or uncheckable existing references and conflicting bins remain held.
 - The directory no longer exists: the release is refused `directory-gone`.
 
-A release without `--bin` still works and is counted as unbinned; it cannot take `--now`.
+A release without `--bin` cannot take `--now` and cannot replace a declared evidence, promote or hold bin.
 
 ### One seat, several incarnations
 
