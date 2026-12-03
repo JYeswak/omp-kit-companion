@@ -112,7 +112,7 @@ class Fixture:
             {"message": {
                 "id": str(idx),
                 "labels": {"path": path, "holder": "ForeignHolder", "exclusive": "1"},
-                "task": {"state": "claimed", "claim": {"until": "2099-01-01T00:00:00Z"}},
+                "task": {"state": "claimed", "claim": {"until": "2099-01-01T00:00:00.000Z"}},
             }}
             for idx, path in enumerate(("leased.txt", "foreign-untracked.txt"), 1)
         ]}))
@@ -190,6 +190,48 @@ def mutation_refused(fixture: Fixture) -> None:
     assert fixture.git("ls-files", "--stage", "-z") == index_entries, "mutation-custody: staged entries changed"
 
 
+def stale_wire_refused(fixture: Fixture) -> None:
+    # Cold old-wire case: seconds-only claim.until is malformed input, not a
+    # holder conflict. Observe the per-case Board state as found before the
+    # staged-hook invocation: it must already be empty, so a warm last-good
+    # snapshot cannot serve a cached conflict for the invalid expiry instead.
+    fixture.seed.write_text(json.dumps({"tasks": [
+        {"message": {
+            "id": str(idx),
+            "labels": {"path": path, "holder": "ForeignHolder", "exclusive": "1"},
+            "task": {"state": "claimed", "claim": {"until": "2099-01-01T00:00:00Z"}},
+        }}
+        for idx, path in enumerate(("leased.txt", "foreign-untracked.txt"), 1)
+    ]}))
+    state = Path(fixture.env["FLEET_BOARD_RES_STATE"])
+    assert not any(state.rglob("*")), "stale-wire: Board state not empty as found before hook"
+    token = Path(fixture.env["XDG_CONFIG_HOME"]) / "board" / "local" / "t.json"
+    token_before = token.read_bytes()
+    before = fixture.peer_bytes(include_index=False)
+    index_entries = fixture.git("ls-files", "--stage", "-z")
+    head = fixture.git("rev-parse", "HEAD")
+    tip = fixture.remote_tip()
+    result = fixture.run("git", "commit", "-m", "stale wire mutation [test]", allow_failure=True)
+    assert result.returncode != 0, f"stale-wire: seconds-only expiry admitted\n{result.stdout}{result.stderr}"
+    envelope = json.JSONDecoder().raw_decode(result.stderr[result.stderr.index("{"):])[0]
+    assert envelope["data"]["overall"] == "UNVERIFIED", (
+        f"stale-wire: wrong overall\n{result.stdout}{result.stderr}")
+    errors = envelope.get("errors") or []
+    assert len(errors) == 1 and errors[0]["code"] == "BOARD_UNAVAILABLE", (
+        f"stale-wire: wrong error code\n{result.stdout}{result.stderr}")
+    message = errors[0]["message"]
+    assert "BOARD_INVENTORY_INCOMPLETE" in message and "invalid claim expiry" in message, (
+        f"stale-wire: wrong refusal reason\n{result.stdout}{result.stderr}")
+    assert "RESERVED_BY_OTHER" not in message, (
+        f"stale-wire: cached conflict served for malformed expiry\n{result.stdout}{result.stderr}")
+    assert fixture.git("rev-parse", "HEAD") == head, "stale-wire: refused commit changed history"
+    assert fixture.remote_tip() == tip, "stale-wire: refused commit moved the bare origin tip"
+    assert fixture.peer_bytes(include_index=False) == before, "stale-wire: refusal modified peer bytes"
+    assert fixture.git("ls-files", "--stage", "-z") == index_entries, "stale-wire: staged entries changed"
+    assert not any(state.rglob("*")), "stale-wire: hook wrote last-good or token state on refusal"
+    assert token.read_bytes() == token_before, "stale-wire: Board credential changed"
+
+
 def unadmitted_history_refused(fixture: Fixture) -> None:
     fixture.isolate_publication_gate()
     # Construct an object without moving or checking out any branch. It is not
@@ -260,7 +302,8 @@ def exercise(tmp: Path, board_env: dict[str, str], seed: Path, mutant: str | Non
                         ("installer-regeneration", installer_regenerates_custody),
                         ("installer-migration", installer_migrates_prepush_install),
                         ("nonchain-custody", nonchain_hook_preserved),
-                        ("nonchain-precommit-custody", lambda fixture: nonchain_hook_preserved(fixture, "pre-commit"))):
+                        ("nonchain-precommit-custody", lambda fixture: nonchain_hook_preserved(fixture, "pre-commit")),
+                        ("stale-wire", stale_wire_refused)):
         for phase in ("installed", "regenerated"):
             parent = tmp / f"snapshot-{name}-{phase}"
             parent.mkdir(mode=0o700)
