@@ -16,6 +16,41 @@ export default function admissionExtension(pi) {
 		const log = resolve(context.cwd, ".omp-kit-tool-events.jsonl");
 		if (existsSync(log)) appendFileSync(log, JSON.stringify(row) + "\n");
 	};
+	pi.on("turn_start", (event, context) => {
+		if (typeof event?.turnIndex !== "number" || !Number.isSafeInteger(event.turnIndex) || event.turnIndex < 0) return;
+		record(context, { event: "turn_start", turn: event.turnIndex });
+	});
+	pi.on("turn_end", (event, context) => {
+		if (typeof event?.turnIndex !== "number" || !Number.isSafeInteger(event.turnIndex) || event.turnIndex < 0) return;
+		const message = event.message ?? {};
+		// Native finalized calls live in typed message.content blocks, never in
+		// OpenAI-legacy message.tool_calls (absent on real 19.4.1 turns).
+		const blocks = Array.isArray(message.content) ? message.content : [];
+		const finalized = [];
+		for (const block of blocks) {
+			if (block?.type !== "toolCall" || typeof block?.id !== "string" || !block.id) continue;
+			finalized.push({ id: block.id, name: block.name, args: block.arguments });
+		}
+		const textOf = content => typeof content === "string" ? content :
+			Array.isArray(content) && content.every(block => block?.type === "text" && typeof block?.text === "string")
+				? content.map(block => block.text).join("\n") : undefined;
+		const terminal = Array.isArray(event.toolResults) ? event.toolResults : null;
+		const content = message.content;
+		const empty = content === "" || content === null || content === undefined || (Array.isArray(content) && content.length === 0);
+		record(context, {
+			event: "turn_end", turn: event.turnIndex, calls: finalized, empty,
+			reason: message.stopReason ?? null, error: message.errorMessage ?? null,
+			contentArray: Array.isArray(content),
+			results: terminal === null ? null : terminal.map(entry => ({
+				id: entry?.toolCallId, error: entry?.isError === true, text: textOf(entry?.content),
+			})),
+		});
+	});
+	pi.on("agent_end", (_event, context) => record(context, { event: "agent_end" }));
+	pi.on("ttsr_triggered", (event, context) => {
+		if (!Array.isArray(event?.rules)) return;
+		record(context, { event: "trigger", rules: event.rules.map(rule => rule?.name).filter(name => typeof name === "string") });
+	});
 	pi.on("message_update", (event, context) => {
 		const update = event.assistantMessageEvent;
 		if (update.type !== "toolcall_delta") return;

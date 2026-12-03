@@ -151,7 +151,6 @@ function toolResultFailures(messages, expected) {
 	}
 	return failures;
 }
-
 function admissionFailures(messages, scenario) {
 	const expected = scenario.turns.find(turn => turn.tool)?.tool;
 	const calls = messages.filter(message => message.role === "assistant").flatMap(message => message.tool_calls ?? []);
@@ -169,7 +168,30 @@ function admissionFailures(messages, scenario) {
 	return [];
 }
 
-function interruptedToolFailures(project, scenario, messages) {
+function resultText(result) {
+	const content = result.content;
+	return typeof content === "string" ? content :
+		Array.isArray(content) && content.every(block => block.type === "text" && typeof block.text === "string")
+			? content.map(block => block.text).join("\n") : undefined;
+}
+function isSyntheticAbort(result, rule) {
+	const text = resultText(result);
+	return result.isError === true && result.details?.__synthetic === true &&
+		result.details.executed === false && result.details.source === "assistant_stop_aborted" &&
+		text === `Tool execution was aborted: TTSR matched rule: ${rule}`;
+}
+
+function isNativeAbort(result, rule) {
+	if (result.isError !== true) return false;
+	if (isSyntheticAbort(result, rule)) return true;
+	// Actual 19.4.1 carrier (bg_337): same-ID error result with empty details
+	// and the current exact text, not the older synthetic variant.
+	const details = result.details;
+	return typeof details === "object" && details !== null && !Array.isArray(details) &&
+		Object.keys(details).length === 0 &&
+		resultText(result) === `Tool was not executed because the run was aborted: TTSR matched rule: ${rule}.`;
+}
+function legacyInterruptedToolFailures(project, scenario, messages) {
 	let call;
 	let stops = [];
 	let native = [];
@@ -196,20 +218,8 @@ function interruptedToolFailures(project, scenario, messages) {
 	if (stops.length !== 1 || stops[0].reason !== "aborted" || stops[0].error !== `TTSR matched rule: ${scenario.rule}`) {
 		return fail("tool interruption lacks the matching call's native TTSR abort");
 	}
-	const resultText = result => {
-		const content = result.content;
-		return typeof content === "string" ? content :
-			Array.isArray(content) && content.every(block => block.type === "text" && typeof block.text === "string")
-				? content.map(block => block.text).join("\n") : undefined;
-	};
-	const isSyntheticAbort = result => {
-		const text = resultText(result);
-		return result.isError === true && result.details?.__synthetic === true &&
-			result.details.executed === false && result.details.source === "assistant_stop_aborted" &&
-			text === `Tool execution was aborted: TTSR matched rule: ${scenario.rule}`;
-	};
-	const authenticated = native.filter(row => row.event === "result" && isSyntheticAbort(row));
-	if (native.some(row => row.event === "execution" || !isSyntheticAbort(row)) ||
+	const authenticated = native.filter(row => row.event === "result" && isSyntheticAbort(row, scenario.rule));
+	if (native.some(row => row.event === "execution" || !isSyntheticAbort(row, scenario.rule)) ||
 		wire.some(message => typeof message.content !== "string" ||
 			!authenticated.some(row => message.content === resultText(row)))) {
 		return fail("tool interruption failed: the call executed or returned content");
@@ -217,6 +227,126 @@ function interruptedToolFailures(project, scenario, messages) {
 	return [];
 }
 
+function modernInterruptedToolFailures(events, scenario, messages, expected) {
+	const fail = detail => [`tool interruption modern pairing failed: ${detail}`];
+	const isTurn = row => row.event === "turn_start" || row.event === "turn_end";
+	const abortError = `TTSR matched rule: ${scenario.rule}`;
+	// Exactly one selected finalized call in the whole capture, alone on its
+	// toolUse turn. Native finalized calls live in typed message.content blocks.
+	const finalized = [];
+	for (let i = 0; i < events.length; i++) {
+		const row = events[i];
+		if (row.event !== "turn_end" || !Number.isSafeInteger(row.turn)) continue;
+		for (const call of row.calls ?? []) {
+			if (call?.name === expected.name && isDeepStrictEqual(call.args, expected.args)) finalized.push({ pos: i, end: row, call });
+		}
+	}
+	if (finalized.length !== 1) return fail("did not match the original tool and arguments exactly once");
+	const { pos, end, call } = finalized[0];
+	if (typeof call.id !== "string" || !call.id) return fail("has no native call identity");
+	if (!Array.isArray(end.calls) || end.calls.length !== 1) return fail("toolUse turn carries extra finalized calls");
+	if (end.reason !== "toolUse") return fail("toolUse turn lacks its native toolUse reason");
+	if (end.empty !== false) return fail("toolUse turn is not a non-empty tool call");
+	if (end.error !== null && end.error !== undefined) return fail("toolUse turn already carries an error");
+	// Adjacent toolUse turn pair: the nearest preceding turn row must open this same turn.
+	let start = -1;
+	for (let i = pos - 1; i >= 0; i--) {
+		if (!isTurn(events[i])) continue;
+		if (events[i].event === "turn_start" && events[i].turn === end.turn) start = i;
+		break;
+	}
+	if (start < 0) return fail("toolUse turn has no adjacent native start");
+	const span = events.slice(start + 1, pos);
+	// The streamed call must corroborate the finalized identity.
+	const sids = new Map(span.filter(row => row.event === "call" && row.name === expected.name && isDeepStrictEqual(row.args, expected.args)).map(row => [row.id, row]));
+	if (sids.size !== 1 || !sids.has(call.id)) return fail("streamed call does not corroborate the finalized call");
+	const triggers = span.filter(row => row.event === "trigger");
+	if (triggers.length !== 1 || !Array.isArray(triggers[0].rules) || triggers[0].rules.length !== 1 || triggers[0].rules[0] !== scenario.rule) {
+		return fail("toolUse turn lacks the singleton exact trigger");
+	}
+	if (events.some(row => row.event === "execution" && row.id === call.id)) return fail("the call was admitted");
+	const native = span.filter(row => row.id === call.id && row.event === "result");
+	if (native.length !== 1 || !isNativeAbort(native[0], scenario.rule)) {
+		return fail("the call lacks its one exact same-ID native error result");
+	}
+	const wire = messages.filter(message => message.role === "tool" && message.tool_call_id === call.id);
+	if (wire.length !== 1 || typeof wire[0].content !== "string" || wire[0].content !== resultText(native[0])) {
+		return fail("the call lacks its one exact wire counterpart");
+	}
+	// The toolUse terminal payload carries exactly one typed same-ID error
+	// result agreeing with the streamed native result; both turns use arrays.
+	if (end.contentArray !== true) return fail("toolUse turn lacks array content");
+	const terminal = Array.isArray(end.results) ? end.results : null;
+	if (!terminal || terminal.length !== 1 || terminal[0].id !== call.id || terminal[0].error !== true) {
+		return fail("toolUse terminal payload lacks the singleton same-ID typed error");
+	}
+	if (terminal[0].text !== resultText(native[0])) {
+		return fail("toolUse terminal payload disagrees with the streamed result");
+	}
+	// The strict first adjacent turn in the same run ends aborted and empty.
+	let nstart = -1;
+	for (let i = pos + 1; i < events.length; i++) {
+		if (!isTurn(events[i])) continue;
+		if (events[i].event === "turn_start" && events[i].turn === end.turn + 1) nstart = i;
+		break;
+	}
+	if (nstart < 0) return fail("no strict first adjacent native turn");
+	let nend = -1;
+	for (let i = nstart + 1; i < events.length; i++) {
+		if (!isTurn(events[i])) continue;
+		if (events[i].event === "turn_end" && events[i].turn === end.turn + 1) nend = i;
+		break;
+	}
+	if (nend < 0) return fail("adjacent native turn never ends");
+	const next = events[nend];
+	if (next.reason !== "aborted" || next.error !== abortError || next.empty !== true) {
+		return fail("adjacent native turn did not end aborted and empty");
+	}
+	// The pair must not span a run end; the abort turn keeps at most its one
+	// exact emitted legacy stop and takes no other native action.
+	if (events.slice(start, nend + 1).some(row => row.event === "agent_end")) {
+		return fail("toolUse/abort pair spans a run end");
+	}
+	const stops = events.slice(nstart + 1, nend).filter(row => row.event === "stop");
+	if (stops.length > 1 || stops.some(row => row.reason !== "aborted" || row.error !== abortError)) {
+		return fail("adjacent native turn took extra action");
+	}
+	if (events.slice(nstart + 1, nend).some(row => row.event === "call" || row.event === "result" || row.event === "execution" || row.event === "trigger")) {
+		return fail("adjacent native turn took extra action");
+	}
+	// The boundary gap takes no native action at all.
+	if (events.slice(pos + 1, nstart).some(row => row.event === "call" || row.event === "result" || row.event === "execution" || row.event === "trigger" || row.event === "stop")) {
+		return fail("boundary gap between toolUse end and abort start took action");
+	}
+	// The abort turn carries no results and actual empty array content.
+	if (!Array.isArray(next.results) || next.results.length !== 0) {
+		return fail("adjacent native turn carries results");
+	}
+	if (next.contentArray !== true) {
+		return fail("adjacent native turn lacks actual empty array content");
+	}
+	return [];
+}
+function interruptedToolFailures(project, scenario, messages) {
+	const expected = expectedInterruptedTool(scenario);
+	let events = null;
+	if (expected) {
+		try {
+			events = fs.readFileSync(path.join(project, ".omp-kit-tool-events.jsonl"), "utf8").trim().split("\n").map(row => JSON.parse(row));
+		} catch { events = null; }
+	}
+	// Dispatch by witness shape, never by version: turn rows alone never select
+	// the new arm. Only a matching finalized call in a terminal turn does.
+	const modernWitness = !!events && events.at(-1)?.event === "end" &&
+		events.some(row => row.event === "turn_end" && (row.calls ?? []).some(call => call?.name === expected.name && isDeepStrictEqual(call.args, expected.args)));
+	if (!modernWitness) return legacyInterruptedToolFailures(project, scenario, messages);
+	const legacy = legacyInterruptedToolFailures(project, scenario, messages);
+	const modern = modernInterruptedToolFailures(events, scenario, messages, expected);
+	if (legacy.length === 0 && modern.length === 0) return ["tool interruption claimed by both legacy and modern witnesses"];
+	if (modern.length === 0) return modern;
+	if (legacy.length === 0) return legacy;
+	return modern;
+}
 function executedToolFailures(project, scenario) {
 	const expected = expectedExecutedTool(scenario);
 	if (!expected) return ["tool execution must select exactly one scripted tool call"];
