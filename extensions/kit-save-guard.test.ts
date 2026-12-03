@@ -1,5 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import kitSaveGuard, { type SaveGuardApi, type SaveGuardContext } from "./kit-save-guard";
 import { check as checkFleetGit } from "../src/fleet-guard/git";
@@ -1434,3 +1436,97 @@ test("tmpdir negative: writes outside the repo still do not attribute", async ()
 	await ownWrite(fake, join(realpathSync(outside), "stray.txt"), "stray\n", "stray-1");
 	expect(await stop(fake)).toBeUndefined();
 }, 30_000);
+
+for (const debt of ["none", "owed", "unavailable"] as const) {
+	test(`REPOGONE: an enrolled active cwd can disappear; scratch census ${debt}`, async () => {
+		const root = repo();
+		const fake = fakePi(root);
+		const previous = fake.pi.exec.bind(fake.pi);
+		const census: Array<{ args: string[]; cwd?: string }> = [];
+		fake.pi.exec = async (command, args, options) => {
+			if (command !== "omp-kit" || args[0] !== "scratch") return previous(command, args, options);
+			census.push({ args, cwd: options?.cwd });
+			if (debt === "unavailable") throw Object.assign(new Error("missing census executable"), { code: "ENOENT" });
+			return { code: 0, stdout: debt === "owed" ? mineAnswer(1, ["ending-session-debt"]) : mineAnswer(0, []) };
+		};
+		await kitSaveGuard(fake.pi);
+		await startSession(fake);
+		await ownWrite(fake, join(root, "owned.txt"), "current bytes\n");
+		const retired = `${root}-retired`;
+		renameSync(root, retired);
+		for (let n = 0; n < 2; n++) {
+			const result = await stop(fake);
+			if (debt === "owed") expect(reasonOf(result)).toContain("ending-session-debt");
+			else expect(result).toBeUndefined();
+		}
+		await shutdown(fake);
+		expect(fake.notices.filter(({ message }) => message.includes("REPO_GONE"))).toHaveLength(1);
+		expect(census).toEqual(Array.from({ length: 2 }, () => ({
+			args: ["scratch", "mine", "--session", "session-1", "--json"], cwd: "/",
+		})));
+		expect(readFileSync(join(retired, "owned.txt"), "utf8")).toBe("current bytes\n");
+	}, 30_000);
+}
+
+for (const scenario of ["unrelated", "malformed"] as const) {
+	test(`REPOGONE: ${scenario} cwd is not authorized by a prior opt-in`, async () => {
+		const root = repo();
+		const fake = fakePi(root);
+		await kitSaveGuard(fake.pi);
+		await startSession(fake);
+		if (scenario === "unrelated") fake.ctx.cwd = join(base, "never-verified");
+		else writeFileSync(join(root, ".omp", "fleet.json"), '{"enabled":"invalid"}\n');
+		expect(reasonOf(await stop(fake))).toContain("fleet policy unavailable");
+		expect(fake.notices).toEqual([]);
+	}, 30_000);
+}
+
+for (const scenario of ["removed-before-spawn", "cwd-lost-at-spawn", "git-executable-missing", "active-cwd-with-survivor"] as const) {
+	test(`REPOGONE: ${scenario} preserves the surviving save and the ending session's scratch check`, async () => {
+		const hub = realpathSync(repo({ remote: true }));
+		const target = realpathSync(repo({ remote: true }));
+		const peer = join(hub, "peer.txt");
+		writeFileSync(peer, "peer bytes\n");
+		const retired = `${target}-retired`;
+		const emptyPath = freshDir(base, "missing-git-path-");
+		const fake = fakePi(scenario === "active-cwd-with-survivor" ? target : hub);
+		await kitSaveGuard(fake.pi);
+		await startSession(fake);
+		await ownWrite(fake, join(hub, "survivor.txt"), "surviving own bytes\n");
+		await ownWrite(fake, join(target, "target.txt"), "target bytes\n");
+		const previous = fake.pi.exec.bind(fake.pi);
+		const realExec = promisify(execFile);
+		let injected = false;
+		let census = 0;
+		fake.pi.exec = async (command, args, options) => {
+			if (command === "omp-kit" && args[0] === "scratch") {
+				census++;
+				expect(args).toEqual(["scratch", "mine", "--session", "session-1", "--json"]);
+				return { code: 0, stdout: mineAnswer(0, []) };
+			}
+			if (command === "git" && options?.cwd === target && !injected) {
+				injected = true;
+				if (scenario === "cwd-lost-at-spawn") renameSync(target, retired);
+				const result = await realExec(command, args, {
+					cwd: target, env: { ...process.env, PATH: scenario === "git-executable-missing" ? emptyPath : process.env.PATH },
+				});
+				return { code: 0, stdout: result.stdout };
+			}
+			return previous(command, args, options);
+		};
+		if (scenario === "removed-before-spawn" || scenario === "active-cwd-with-survivor") renameSync(target, retired);
+		const result = await stop(fake);
+		expect(offeredPaths(result)).toEqual(["survivor.txt"]);
+		expect(readFileSync(peer, "utf8")).toBe("peer bytes\n");
+		expect(census).toBe(1);
+		expect(injected).toBe(scenario === "cwd-lost-at-spawn" || scenario === "git-executable-missing");
+		if (scenario === "git-executable-missing") {
+			expect(reasonOf(result)).toContain("GIT_UNAVAILABLE");
+			expect(existsSync(target)).toBe(true);
+			expect(fake.notices.some(({ message }) => message.includes("REPO_GONE"))).toBe(false);
+		} else {
+			expect(fake.notices.filter(({ message }) => message.includes("REPO_GONE"))).toHaveLength(1);
+			expect(readFileSync(join(retired, "target.txt"), "utf8")).toBe("target bytes\n");
+		}
+	}, 30_000);
+}

@@ -133,6 +133,8 @@ interface OwnedRepository {
 
 interface SessionState {
 	repositories: Map<string, OwnedRepository>;
+	verifiedCwds: Map<string, string>;
+	reportedGoneRoots: Set<string>;
 	rootByDirectory: Map<string, string>;
 	pendingToolPathWork: Promise<void>;
 	pendingToolPathSnapshots: Map<string, Map<string, FileSnapshot>>;
@@ -288,6 +290,61 @@ async function runGit(
 	return exec("git", ["--no-optional-locks", ...args], { cwd, timeout: SAVE_GUARD_GIT_TIMEOUT_MS });
 }
 
+function isEnoent(error: unknown): boolean {
+	return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+}
+
+function directoryGone(cwd: string): boolean {
+	try {
+		lstatSync(cwd);
+		return false;
+	} catch (error) {
+		return isEnoent(error);
+	}
+}
+
+type RepoFault = "REPO_GONE" | "GIT_UNAVAILABLE";
+
+/** Keep a failed spawn local to its repository, including loss after the initial stat. */
+async function withLiveRepository<T>(
+	exec: SaveGuardApi["exec"],
+	root: string,
+	inspect: (checked: SaveGuardApi["exec"]) => Promise<T>,
+): Promise<{ value: T } | { fault: RepoFault }> {
+	if (directoryGone(root)) return { fault: "REPO_GONE" };
+	let fault: RepoFault | undefined;
+	const checked: SaveGuardApi["exec"] = async (command, args, options) => {
+		if (options?.cwd !== root) return exec(command, args, options);
+		if (fault) throw fault;
+		try {
+			return await exec(command, args, options);
+		} catch (error) {
+			if (isEnoent(error)) {
+				if (directoryGone(root)) fault = "REPO_GONE";
+				else if (command === "git") fault = "GIT_UNAVAILABLE";
+				if (fault) throw fault;
+			}
+			throw error;
+		}
+	};
+	try {
+		const value = await inspect(checked);
+		// Optional probes may catch the spawn failure; that is not a clean save.
+		if (fault) return { fault };
+		return { value };
+	} catch (error) {
+		if (fault && error === fault) return { fault };
+		if (isEnoent(error) && directoryGone(root)) return { fault: "REPO_GONE" };
+		throw error;
+	}
+}
+
+function reportGone(state: SessionState, ctx: SaveGuardContext, root: string): void {
+	if (state.reportedGoneRoots.has(root)) return;
+	state.reportedGoneRoots.add(root);
+	ctx.ui.notify(`kit-save-guard: REPO_GONE ${JSON.stringify(root)}: nothing left on disk to save`, "info");
+}
+
 function parsePatch(diff: string): PatchDelta {
 	const added: string[] = [];
 	const removed: string[] = [];
@@ -395,6 +452,8 @@ function sessionStateFor(states: Map<string, SessionState>, sessionId: string): 
 	if (!state) {
 		state = {
 			repositories: new Map(),
+			verifiedCwds: new Map(),
+			reportedGoneRoots: new Set(),
 			rootByDirectory: new Map(),
 			pendingToolPathWork: Promise.resolve(),
 			pendingToolPathSnapshots: new Map(),
@@ -1277,28 +1336,20 @@ function formatWarning(findings: SaveGuardFinding[]): string {
  * An identical key on the next wake means nothing changed, so the retry budget
  * must not restart.
  */
-async function demandKeyFor(
-	exec: SaveGuardApi["exec"],
-	findings: SaveGuardFinding[],
-): Promise<string> {
-	const parts: string[] = [];
-	const ordered = findings.slice().sort((left, right) => left.root < right.root ? -1 : 1);
-	for (const finding of ordered) {
-		const keyed = [...finding.paths, ...(finding.sharedPaths ?? [])].sort();
-		const blobs: string[] = [];
-		for (const repoPath of keyed) {
-			blobs.push(`${repoPath}=${JSON.stringify(await workingBlob(exec, finding.root, repoPath))}`);
-		}
-		parts.push([
-			finding.root,
-			JSON.stringify(finding.paths.slice().sort()),
-			JSON.stringify((finding.sharedPaths ?? []).slice().sort()),
-			JSON.stringify((finding.retiredPaths ?? []).slice().sort()),
-			JSON.stringify((finding.omittedPaths ?? []).map(item => `${item.path}:${item.reason}`).sort()),
-			...blobs,
-		].join("|"));
+async function demandKeyFor(exec: SaveGuardApi["exec"], finding: SaveGuardFinding): Promise<string> {
+	const keyed = [...finding.paths, ...(finding.sharedPaths ?? [])].sort();
+	const blobs: string[] = [];
+	for (const repoPath of keyed) {
+		blobs.push(`${repoPath}=${JSON.stringify(await workingBlob(exec, finding.root, repoPath))}`);
 	}
-	return parts.join("; ");
+	return [
+		finding.root,
+		JSON.stringify(finding.paths.slice().sort()),
+		JSON.stringify((finding.sharedPaths ?? []).slice().sort()),
+		JSON.stringify((finding.retiredPaths ?? []).slice().sort()),
+		JSON.stringify((finding.omittedPaths ?? []).map(item => `${item.path}:${item.reason}`).sort()),
+		...blobs,
+	].join("|");
 }
 
 /** Undisposed scratch the session still owns (ompkit-774u.15 P0): dirs `scratch mine` reports as owed. */
@@ -1323,11 +1374,19 @@ export async function checkScratchOwed(
 	session?: string,
 ): Promise<ScratchOwed | null> {
 	let result: SaveGuardExecResult;
+	const args = ["scratch", "mine", ...(session ? ["--session", session] : []), "--json"];
+	// Scratch ownership is session-scoped, not rooted at the Git checkout.
+	const neutral = path.parse(cwd).root;
+	const scope = session && directoryGone(cwd) ? neutral : cwd;
 	try {
-		result = await exec("omp-kit", ["scratch", "mine", ...(session ? ["--session", session] : []), "--json"],
-			{ cwd, timeout: SAVE_GUARD_SCRATCH_TIMEOUT_MS });
-	} catch {
-		return null;
+		result = await exec("omp-kit", args, { cwd: scope, timeout: SAVE_GUARD_SCRATCH_TIMEOUT_MS });
+	} catch (error) {
+		if (!session || scope === neutral || !isEnoent(error) || !directoryGone(cwd)) return null;
+		try {
+			result = await exec("omp-kit", args, { cwd: neutral, timeout: SAVE_GUARD_SCRATCH_TIMEOUT_MS });
+		} catch {
+			return null;
+		}
 	}
 	if (result.code !== 0) return null;
 	let data: unknown;
@@ -1354,10 +1413,18 @@ export async function checkScratchOwed(
 
 export default async function kitSaveGuard(pi: SaveGuardApi): Promise<void> {
 	const sessions = new Map<string, SessionState>();
+	async function activePolicy(sessionId: string, cwd: string) {
+		const directory = path.resolve(cwd);
+		const policy = await fleetPolicyState(directory);
+		if (policy.kind === "on") sessionStateFor(sessions, sessionId).verifiedCwds.set(directory, policy.root);
+		else if (policy.kind === "off" || !directoryGone(directory)) sessions.get(sessionId)?.verifiedCwds.delete(directory);
+		return policy;
+	}
+
 	pi.on("session_start", async (_event, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId();
 		if (sessionId.length === 0) return;
-		if ((await fleetPolicyState(ctx.cwd)).kind !== "on") return;
+		if ((await activePolicy(sessionId, ctx.cwd)).kind !== "on") return;
 		const state = sessionStateFor(sessions, sessionId);
 		state.pendingToolPathWork = state.pendingToolPathWork
 			.then(() => recordSessionStart(pi.exec.bind(pi), state, ctx.cwd))
@@ -1370,7 +1437,7 @@ export default async function kitSaveGuard(pi: SaveGuardApi): Promise<void> {
 		if (event.toolCallId.length === 0) return;
 		const sessionId = ctx.sessionManager.getSessionId();
 		if (sessionId.length === 0) return;
-		if ((await fleetPolicyState(ctx.cwd)).kind !== "on") return;
+		if ((await activePolicy(sessionId, ctx.cwd)).kind !== "on") return;
 		const state = sessionStateFor(sessions, sessionId);
 		if (event.toolName === "bash" && typeof event.input === "object" && event.input !== null &&
 			"command" in event.input && typeof event.input.command === "string") {
@@ -1405,7 +1472,7 @@ export default async function kitSaveGuard(pi: SaveGuardApi): Promise<void> {
 		// Queue policy discovery too: stop must not overtake an in-flight attribution.
 		currentState.pendingToolPathWork = currentState.pendingToolPathWork
 			.then(async () => {
-				if ((await fleetPolicyState(ctx.cwd)).kind !== "on") return;
+				if ((await activePolicy(sessionId, ctx.cwd)).kind !== "on") return;
 				if (claims?.length) currentState.activeBead = undefined;
 				let claimSucceeded = !event.isError;
 				const envelope = event.result;
@@ -1443,36 +1510,63 @@ export default async function kitSaveGuard(pi: SaveGuardApi): Promise<void> {
 	pi.on("session_stop", async (event, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId();
 		if (event.session_id !== sessionId) return;
-		const policy = await fleetPolicyState(ctx.cwd);
+		const state = sessions.get(sessionId);
+		const policy = await activePolicy(sessionId, ctx.cwd);
 		if (policy.kind === "off") return;
-		if (policy.kind === "unavailable") {
+		const priorRoot = state?.verifiedCwds.get(path.resolve(ctx.cwd));
+		const cwdGone = policy.kind === "unavailable" && priorRoot !== undefined && directoryGone(ctx.cwd);
+		if (policy.kind === "unavailable" && !cwdGone) {
 			return { decision: "block", reason: `kit-save-guard: fleet policy unavailable at ${JSON.stringify(policy.root)}: ${policy.reason}. Repair the repository-local .omp/fleet.json before ending.` };
 		}
-		const state = sessions.get(sessionId);
 		if (!state) return;
 		await waitForToolPathWork(state);
+		if (cwdGone && directoryGone(priorRoot)) reportGone(state, ctx, priorRoot);
+		const exec = pi.exec.bind(pi);
 		const findings: SaveGuardFinding[] = [];
-		for (const repository of state.repositories.values()) {
-			const finding = await checkSaveState(pi.exec.bind(pi), repository);
-			// OWN1-LEDGER (ompkit-52p3 AC3): narrow the demand to this session's
-			// own last writes; a peer's leased edit becomes an omission.
-			if (finding) applyLedgerPeerOmission(finding, repository.root, sessionId);
-			if (finding) findings.push(finding);
-		}
-		// UNSAVEDAGE1 checkpoint: save wholly attributed own bytes to the
-		// seat's private ref. The block-and-ask report below is unchanged;
-		// one line is appended per new save commit only.
 		const saveLines: string[] = [];
-		for (const finding of findings) {
-			if (finding.paths.length === 0) continue;
-			const outcome = await attemptTurnSave(pi.exec.bind(pi), finding, sessionId);
-			for (const save of outcome.saved) {
-				saveLines.push(`checkpointed to ${save.ref} ${save.sha.slice(0, 7)}; the work stays uncommitted on main until you land it`);
+		const failures: string[] = [];
+		const keys: string[] = [];
+		for (const repository of state.repositories.values()) {
+			const root = repository.root;
+			const inspected = await withLiveRepository(exec, root, async checked => {
+				if (cwdGone) {
+					const survivor = await fleetPolicyState(root);
+					if (survivor.kind === "off") return;
+					if (survivor.kind === "unavailable") {
+						if (directoryGone(root)) reportGone(state, ctx, root);
+						else failures.push(`kit-save-guard: fleet policy unavailable at ${JSON.stringify(root)}: ${survivor.reason}`);
+						return;
+					}
+				}
+				const finding = await checkSaveState(checked, repository);
+				if (!finding) return;
+				applyLedgerPeerOmission(finding, root, sessionId);
+				const key = await demandKeyFor(checked, finding);
+				const saves = finding.paths.length ? (await attemptTurnSave(checked, finding, sessionId)).saved : [];
+				return { finding, key, saves };
+			});
+			if ("fault" in inspected) {
+				if (inspected.fault === "REPO_GONE") reportGone(state, ctx, root);
+				else failures.push(`kit-save-guard: GIT_UNAVAILABLE at ${JSON.stringify(root)}; restore Git to verify and save this repository.`);
+			} else if (inspected.value) {
+				const { finding, key, saves } = inspected.value;
+				findings.push(finding);
+				keys.push(key);
+				for (const save of saves) {
+					saveLines.push(`checkpointed to ${save.ref} ${save.sha.slice(0, 7)}; the work stays uncommitted on main until you land it`);
+				}
 			}
 		}
-		const scratch = await checkScratchOwed(pi.exec.bind(pi), ctx.cwd, sessionId);
+		const scratch = await checkScratchOwed(exec, ctx.cwd, sessionId);
 		const scratchOwed = scratch !== null && scratch.unreleased > 0;
-		if (findings.length === 0 && !scratchOwed) {
+		if (cwdGone && scratch === null) {
+			const notice = "kit-save-guard: SCRATCH_CENSUS_UNAVAILABLE; outstanding scratch could not be checked.";
+			if (state.lastOmissions !== notice) {
+				state.lastOmissions = notice;
+				ctx.ui.notify(notice, "warning");
+			}
+		}
+		if (findings.length === 0 && !scratchOwed && failures.length === 0) {
 			state.lastDemandKey = undefined;
 			return;
 		}
@@ -1481,7 +1575,7 @@ export default async function kitSaveGuard(pi: SaveGuardApi): Promise<void> {
 		// identical finding forever; the key below carries blob-level identity.
 		// Undisposed scratch joins the key by label: binning a dir restarts the budget.
 		const scratchKey = scratch === null ? "tool-missing" : scratch.labels.slice().sort().join(",");
-		const demandKey = `${await demandKeyFor(pi.exec.bind(pi), findings)}|scratch:${scratchKey}`;
+		const demandKey = `${keys.sort().join("; ")}|failures:${failures.sort().join("; ")}|scratch:${scratchKey}`;
 		if (demandKey !== state.lastDemandKey) {
 			state.lastDemandKey = demandKey;
 			state.rePrompts = 0;
@@ -1493,7 +1587,7 @@ export default async function kitSaveGuard(pi: SaveGuardApi): Promise<void> {
 		const scratchPrompt = scratch !== null && scratch.unreleased > 0
 			? `kit-save-guard: ${scratch.unreleased} undisposed scratch dir(s) (${named.join(", ")}${more}). Bin each with \`omp-kit scratch release DIR --bin throwaway|evidence|promote [--ref ...]\` before ending; the session ends only when it holds no undisposed dir.`
 			: "";
-		if (findings.every(finding => finding.paths.length === 0) && !scratchOwed) {
+		if (findings.every(finding => finding.paths.length === 0) && !scratchOwed && failures.length === 0) {
 			const omissions = findings.map(formatFinding).join("; ");
 			if (omissions !== state.lastOmissions) {
 				state.lastOmissions = omissions;
@@ -1501,7 +1595,7 @@ export default async function kitSaveGuard(pi: SaveGuardApi): Promise<void> {
 			}
 			return;
 		}
-		const reasons = [findings.some(finding => finding.paths.length > 0) ? formatSavePrompt(findings) : "", scratchPrompt, ...saveLines]
+		const reasons = [findings.some(finding => finding.paths.length > 0) ? formatSavePrompt(findings) : "", ...failures, scratchPrompt, ...saveLines]
 			.filter(reason => reason !== "");
 		if (state.rePrompts < MAX_REPROMPTS_PER_TURN) {
 			state.rePrompts += 1;
@@ -1509,7 +1603,7 @@ export default async function kitSaveGuard(pi: SaveGuardApi): Promise<void> {
 		}
 		if (!state.warningEmitted) {
 			state.warningEmitted = true;
-			ctx.ui.notify(`kit-save-guard: turn-end save retry limit reached; ${[...findings.map(formatFinding), scratchPrompt].filter(part => part !== "").join("; ")}`, "warning");
+			ctx.ui.notify(`kit-save-guard: turn-end save retry limit reached; ${[...findings.map(formatFinding), ...failures, scratchPrompt].filter(part => part !== "").join("; ")}`, "warning");
 		}
 	});
 
@@ -1517,20 +1611,32 @@ export default async function kitSaveGuard(pi: SaveGuardApi): Promise<void> {
 		const sessionId = ctx.sessionManager.getSessionId();
 		const state = sessions.get(sessionId);
 		try {
-			const policy = await fleetPolicyState(ctx.cwd);
+			const policy = await activePolicy(sessionId, ctx.cwd);
 			if (policy.kind === "off") return;
-			if (policy.kind === "unavailable") {
+			const priorRoot = state?.verifiedCwds.get(path.resolve(ctx.cwd));
+			const cwdGone = policy.kind === "unavailable" && priorRoot !== undefined && directoryGone(ctx.cwd);
+			if (policy.kind === "unavailable" && !cwdGone) {
 				ctx.ui.notify(`kit-save-guard: fleet policy unavailable at ${JSON.stringify(policy.root)}: ${policy.reason}`, "warning");
 				return;
 			}
 			if (!state) return;
+			if (cwdGone && directoryGone(priorRoot)) reportGone(state, ctx, priorRoot);
 			await waitForToolPathWork(state);
 			if (!state.warningEmitted) {
 				const findings: SaveGuardFinding[] = [];
+				const exec = pi.exec.bind(pi);
 				for (const repository of state.repositories.values()) {
-					const finding = await checkSaveState(pi.exec.bind(pi), repository);
-					if (finding) applyLedgerPeerOmission(finding, repository.root, sessionId);
-					if (finding) findings.push(finding);
+					const root = repository.root;
+					const inspected = await withLiveRepository(exec, root, async checked => {
+						if (cwdGone && (await fleetPolicyState(root)).kind !== "on") return;
+						const finding = await checkSaveState(checked, repository);
+						if (finding) applyLedgerPeerOmission(finding, root, sessionId);
+						return finding;
+					});
+					if ("fault" in inspected) {
+						if (inspected.fault === "REPO_GONE") reportGone(state, ctx, root);
+						else ctx.ui.notify(`kit-save-guard: GIT_UNAVAILABLE at ${JSON.stringify(root)}; repository not verified.`, "warning");
+					} else if (inspected.value) findings.push(inspected.value);
 				}
 				if (findings.length > 0) {
 					state.warningEmitted = true;
