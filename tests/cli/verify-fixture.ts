@@ -4,18 +4,18 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { run } from "../../src/kitlib/run.ts";
-import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
-/** Test bases live where the ambient br authority permits writes: a grading
- * harness designates GRADE_WAVE_SCRATCH, otherwise the default TMPDIR root. */
-function testBase(label: string): string {
-	const g = process.env.GRADE_WAVE_SCRATCH || undefined;
-	return ownedTmp(label, g === undefined ? {} : { root: g }).path;
-}
+// Bun can reuse this module after another test file cleans its owned directories.
+// Cached repo and tracker paths are valid only for the suite that created them.
+let suite: { scratch: OwnedTmp; caller: Map<string, string | undefined> } | undefined;
 
-const base = testBase("verify-lessons-test");
+function fixtureBase(): string {
+	if (!suite) throw new Error("verifier fixture used outside its suite");
+	return suite.scratch.path;
+}
 
 /** VERIFYTESTENV1 (ompkit-fp72.120.16.277): the fixtures own their identity instead of inheriting the caller's.
  * A seat's PATH carries the pane br shim, which judges every real-br fixture write against the caller's
@@ -31,27 +31,39 @@ const FIXTURE_AGENT = "VerifyFixture";
 /** Tracker selectors and identity aliases read by native br (BEADS_*, BD_*, BR_AGENT_NAME, BR_OUTPUT_FORMAT),
  * scripts/br-shim.sh (BR_REAL) and src/ (BR_ACTOR, BR_BIN); each case passes its own explicitly. */
 const INHERITED_SELECTORS = ["BEADS_DIR", "BEADS_DB", "BEADS_JSONL", "BEADS_CACHE_DIR", "BD_DB", "BD_DATABASE", "BR_REAL", "BR_BIN", "BR_ACTOR", "BR_AGENT_NAME", "BR_OUTPUT_FORMAT"] as const;
-const callerPath = process.env.PATH ?? "";
-const callerAgent = process.env.AGENT_NAME;
-const callerSelectors = new Map([...INHERITED_SELECTORS, "XDG_STATE_HOME"].map(key => [key, process.env[key]]));
-const shimDirs = new Set(resolveRealBr(callerPath).skipped.map(p => dirname(p)));
-const shimFreePath = callerPath.split(delimiter).filter(dir => dir !== "" && !shimDirs.has(dir)).join(delimiter);
-function fixtureIdentityEnv(): { PATH: string; AGENT_NAME: string; XDG_STATE_HOME: string } {
+export function installFixtureIdentity(): void {
+	if (suite) throw new Error("verifier fixture already active");
+	const callerPath = process.env.PATH ?? "";
 	const real = resolveRealBr(callerPath);
 	if (!real.ok) throw new Error(real.reason);
-	const bin = join(base, "fixture-identity-bin");
-	mkdirSync(bin, { recursive: true });
-	if (!existsSync(join(bin, "br"))) symlinkSync(real.path, join(bin, "br"));
-	return { PATH: `${bin}${delimiter}${shimFreePath}`, AGENT_NAME: FIXTURE_AGENT, XDG_STATE_HOME: join(base, "state") };
-}
-export function installFixtureIdentity(): void {
+	const scratch = ownedTmp("verify-lessons-test", { root: process.env.GRADE_WAVE_SCRATCH || undefined });
+	const bin = join(scratch.path, "fixture-identity-bin");
+	try {
+		mkdirSync(bin);
+		symlinkSync(real.path, join(bin, "br"));
+	} catch (error) {
+		scratch.cleanup();
+		throw error;
+	}
+	const caller = new Map([...INHERITED_SELECTORS, "PATH", "AGENT_NAME", "XDG_STATE_HOME"].map(key => [key, process.env[key]] as const));
+	suite = { scratch, caller };
+	const shimDirs = new Set(real.skipped.map(p => dirname(p)));
 	for (const key of INHERITED_SELECTORS) delete process.env[key];
-	Object.assign(process.env, fixtureIdentityEnv());
+	process.env.PATH = [bin, ...callerPath.split(delimiter).filter(dir => dir && !shimDirs.has(dir))].join(delimiter);
+	process.env.AGENT_NAME = FIXTURE_AGENT;
+	process.env.XDG_STATE_HOME = join(scratch.path, "state");
 }
 export function restoreFixtureIdentity(): void {
-	process.env.PATH = callerPath;
-	if (callerAgent === undefined) delete process.env.AGENT_NAME; else process.env.AGENT_NAME = callerAgent;
-	for (const [key, value] of callerSelectors) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+	if (!suite) return;
+	const { scratch, caller } = suite;
+	suite = undefined;
+	sharedRepos.clear();
+	sharedTrackers.clear();
+	fakeBrCount = 0;
+	for (const [key, value] of caller) {
+		if (value === undefined) delete process.env[key]; else process.env[key] = value;
+	}
+	scratch.cleanup();
 }
 
 export async function sh(cmd: string[], cwd: string, env?: Record<string, string>): Promise<string> {
@@ -76,7 +88,7 @@ export function repo(name: string, extraScripts: Record<string, string> = {}, ow
 	return created;
 }
 async function createRepo(name: string, extraScripts: Record<string, string>): Promise<{ dir: string; sha: string }> {
-	const dir = join(base, name);
+	const dir = join(fixtureBase(), name);
 	mkdirSync(join(dir, "scripts"), { recursive: true });
 	writeFileSync(join(dir, "scripts", "t.sh"), "#!/bin/sh\necho ' 16 pass'\necho ' 0 fail'\n");
 	writeFileSync(join(dir, "scripts", "bad.sh"), "#!/bin/sh\necho 'selftest: FAIL'\nexit 1\n");
@@ -89,6 +101,7 @@ async function createRepo(name: string, extraScripts: Record<string, string>): P
 	return { dir, sha: (await sh(["git", "rev-parse", "HEAD"], dir)).trim() };
 }
 async function publishHead(dir: string, name: string): Promise<void> {
+	const base = fixtureBase();
 	const origin = join(base, `${name}.origin.git`);
 	await sh(["git", "init", "--bare", "-q", origin], base);
 	await sh(["git", "remote", "add", "origin", origin], dir);
@@ -100,7 +113,7 @@ type FixtureComment = { id: number; author: string; text: string; created_at: st
 /** A stateful toy tracker in its own directory; close-policy assertions use the real guard below. */
 let fakeBrCount = 0;
 export function fakeBr(bead: Record<string, unknown>, opts?: { failOn?: string | string[]; failMessage?: string; commitBeforeRefusal?: boolean; refusalAcceptance?: string; comments?: FixtureComment[]; extraBeads?: Record<string, unknown>[]; gateList?: unknown; liveTracker?: boolean }): { env: Record<string, string>; trackerRepo: string; acts: () => string[]; state: (id?: string) => Record<string, unknown> } {
-	const home = join(base, `fake-br-${++fakeBrCount}`);
+	const home = join(fixtureBase(), `fake-br-${++fakeBrCount}`);
 	const bin = join(home, "bin");
 	mkdirSync(bin, { recursive: true });
 	const log = join(home, "br-acts.log");
