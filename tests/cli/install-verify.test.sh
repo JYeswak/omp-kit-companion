@@ -9,8 +9,45 @@ ROOT=$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd -P)
 # shellcheck source=scripts/kitlib-tmp.sh
 . "$ROOT/scripts/kitlib-tmp.sh"
 kitlib_tmp WORK omp-kit-install-verify-test
+INSTALL="$ROOT/installer/install.sh"
+
+# Both cases use the actual installer and a local ARM-only index. A Rosetta
+# shell must select the ARM asset, but it must not install that unsigned asset.
+mkdir -m 700 "$WORK/arch-bin"
+cat > "$WORK/arch-bin/uname" <<'SH'
+#!/bin/sh
+case "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; *) exit 2 ;; esac
+SH
+cat > "$WORK/arch-bin/sysctl" <<'SH'
+#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = -n ] && [ "$2" = hw.optional.arm64 ] || exit 2
+printf '%s\n' "$FIXTURE_ARM64"
+SH
+chmod +x "$WORK/arch-bin/uname" "$WORK/arch-bin/sysctl"
+cat > "$WORK/arm-index.json" <<'JSON'
+{"schema_version":1,"version":"1.2.3","source_tag":"v1.2.3","assets":{"darwin-arm64-none":{"os":"darwin","arch":"arm64","libc":"none","filename":"arm64.tar","sha256":"0000000000000000000000000000000000000000000000000000000000000000","manifest_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}}}
+JSON
+printf 'unsigned fixture\n' > "$WORK/arm64.tar"
+platform_case() {
+  rc=0
+  PATH="$WORK/arch-bin:$ROOT/tests/fixtures/kit-release:$PATH" FIXTURE_ARM64="$1" \
+    "$INSTALL" --offline "$WORK/arm64.tar" --index "$2" --version 1.2.3 \
+    --prefix "$WORK/unused-prefix" --dry-run > "$WORK/out.log" 2> "$WORK/err.log" || rc=$?
+  if [ "$rc" -ne 2 ] || [ -s "$WORK/out.log" ] || [ "$(cat "$WORK/err.log")" != "$3" ] || [ -e "$WORK/unused-prefix" ]; then
+    printf 'hw.optional.arm64=%s: rc=%s; stderr=%s\n' "$1" "$rc" "$(cat "$WORK/err.log")" >&2
+    return 1
+  fi
+}
+platform_case 0 "$WORK/missing-index" 'omp-kit needs an Apple Silicon Mac or Linux; Intel Macs are not supported'
+platform_case 1 "$WORK/arm-index.json" 'installer: refused: KIT_ATTESTATION_BUNDLE_MISSING'
+printf 'install-platform: 2 pass 0 fail\n'
+
 mkdir -m 700 "$WORK/assets" "$WORK/home"
 PLATFORM="$(/usr/bin/uname -s | tr '[:upper:]' '[:lower:]')-$(/usr/bin/uname -m | sed 's/aarch64/arm64/;s/x86_64/x64/')-$(if [ "$(/usr/bin/uname -s)" = Darwin ]; then printf none; else printf gnu; fi)"
+if [ "$(/usr/bin/uname -s)-$(/usr/bin/uname -m)" = Darwin-x86_64 ]; then
+  [ "$(/usr/sbin/sysctl -n hw.optional.arm64)" = 1 ] || { echo 'installer archive fixture needs Apple Silicon' >&2; exit 2; }
+  PLATFORM=darwin-arm64-none
+fi
 ASSET=$(TMPDIR="$WORK" "$ROOT/scripts/package-release.sh" --version 1.2.3 --platform "$PLATFORM" --out "$WORK/assets")
 printf '%s\n' "$ASSET" > "$WORK/asset.json"
 python3 - "$WORK/asset.json" "$WORK/assets/release-index.json" <<'PY'
@@ -24,7 +61,6 @@ import json,os,sys
 print(os.path.join(sys.argv[2],json.load(open(sys.argv[1]))['filename']))
 PY
 )
-INSTALL="$ROOT/installer/install.sh"
 pass=0
 fail=0
 expect_pass() {
@@ -81,5 +117,14 @@ for utility in python3 dirname uname getconf; do
 done
 expect_refuse absent-verifier-refused env PATH="$WORK/no-verifier-bin" HOME="$WORK/home" "$INSTALL" --offline "$ARCHIVE" --index "$WORK/assets/release-index.json" --version 1.2.3 --prefix "$WORK/pfx5" --dry-run
 grep -q 'KIT_ATTESTATION_VERIFIER_UNAVAILABLE' "$WORK/err.log" || { cat "$WORK/err.log" >&2; exit 1; }
+# No platform utilities: verifier availability is still the first refusal and
+# the installer must not try to inspect the index or create the prefix.
+mkdir -m 700 "$WORK/python-only"
+ln -s "$(command -v python3)" "$WORK/python-only/python3"
+expect_refuse absent-verifier-before-platform env PATH="$WORK/python-only" HOME="$WORK/home" "$INSTALL" --offline "$ARCHIVE" --index "$WORK/assets/release-index.json" --version 1.2.3 --prefix "$WORK/pfx6" --dry-run
+if [ "$(cat "$WORK/err.log")" != 'installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: install GitHub CLI 2.69 or newer from https://cli.github.com; no login is needed' ] || [ -e "$WORK/pfx6" ]; then
+  cat "$WORK/err.log" >&2
+  exit 1
+fi
 printf 'install-verify: %s pass %s fail\n' "$pass" "$fail"
 [ "$fail" = "0" ]

@@ -10,7 +10,6 @@ Python 3 and GitHub CLI (gh) are required. Online installs need curl; releases w
 Offline archives require a sibling .sigstore.json bundle and online tag authority.
 USAGE
 }
-SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
 # Run the shipped verifier from its own directory; its input paths are absolute.
 installer() (
   CDPATH='' cd -- "$SCRIPT_DIR" || exit 2
@@ -40,8 +39,16 @@ if [ -z "$prefix" ]; then
 fi
 command -v python3 >/dev/null 2>&1 || { echo 'installer: Python 3 is required' >&2; exit 2; }
 command -v gh >/dev/null 2>&1 || { echo 'installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: install GitHub CLI 2.69 or newer from https://cli.github.com; no login is needed' >&2; exit 2; }
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
 case "$(uname -s)/$(uname -m)" in
-  Darwin/arm64) platform=darwin-arm64-none ;; Darwin/x86_64) platform=darwin-x64-none ;;
+  Darwin/arm64) platform=darwin-arm64-none ;;
+  Darwin/x86_64)
+    # Rosetta reports the shell's architecture, not the hardware's.
+    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]; then
+      echo 'omp-kit needs an Apple Silicon Mac or Linux; Intel Macs are not supported' >&2
+      exit 2
+    fi
+    platform=darwin-arm64-none ;;
   Linux/aarch64) platform=linux-arm64-gnu ;; Linux/x86_64) platform=linux-x64-gnu ;;
   *) echo 'installer: unsupported platform' >&2; exit 2 ;;
 esac
