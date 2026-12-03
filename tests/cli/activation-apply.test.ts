@@ -8,7 +8,7 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type { HookRefreshIo } from "../../src/hook-refresh.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
-const base = resolve(ownedTmp("activation-apply").path);
+const base = realpathSync(ownedTmp("activation-apply").path);
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
 function sha(bytes: Buffer | string): string {
