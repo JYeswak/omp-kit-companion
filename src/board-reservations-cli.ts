@@ -1,7 +1,7 @@
 // Seat-facing reservation verbs on the Board adapter (bead ompkit-tnqyr.3).
 import { realpathSync } from "node:fs";
 import { runSync } from "./kitlib/run.ts";
-import { BoardReservations, resolveBoardChannel, type Hold } from "./fleet-guard/board-reservations.ts";
+import { BoardReservations, ReservationReleaseUnverified, resolveBoardChannel, type Hold } from "./fleet-guard/board-reservations.ts";
 
 export interface ReservationRequest {
 	verb: "reserve" | "release" | "reservations";
@@ -56,7 +56,7 @@ export async function runReservation(req: ReservationRequest, board: BoardReserv
 		}
 		if (req.verb === "release") {
 			const released = await board.release(project, holder, req.globs);
-			return { code: 0, data: { overall: "CHANGED", channel, released } };
+			return { code: 0, data: { overall: released > 0 ? "CHANGED" : "UNCHANGED", channel, released } };
 		}
 		if (req.checkStaged) {
 			const refused: Array<{ path: string; holders: string[] }> = [];
@@ -70,6 +70,12 @@ export async function runReservation(req: ReservationRequest, board: BoardReserv
 		const holds = await board.attestedOpen(project);
 		return { code: 0, data: { overall: "OK", channel, holds } };
 	} catch (error) {
+		if (error instanceof ReservationReleaseUnverified) {
+			return { code: 1, data: { overall: "UNVERIFIED", channel, confirmed_released: error.confirmedReleased }, error: {
+				code: "BOARD_RESERVATION_UNRESOLVED", message: error.message,
+				remediation: "Read the exact native task and current claim before retrying. Do not assume an unresolved hold is absent.",
+			} };
+		}
 		return { code: 1, data: { overall: "UNVERIFIED", channel, snapshot_age_s: channel === null ? null : board.snapshotAgeS(channel) }, error: { code: "BOARD_UNAVAILABLE", message: String(error), remediation: "Check the Board server (BOARD_URL) and, in a checkout, its source project mapping." } };
 	}
 }

@@ -49,8 +49,8 @@ export function fakeBoard(seedDir?: string, logFile?: string) {
 				const rows = [...tasks, ...seeded].filter((t) => t.channel === channel && t.state === state && t.id > after &&
 					(equals < 0 || t.labels[label.slice(0, equals)] === label.slice(equals + 1))).slice(0, limit);
 				return json({ tasks: rows.map((t) => ({ message: { id: String(t.id), labels: t.labels, task: {
-					state: t.state, claim: t.state === "claimed" ? { until: new Date(t.until).toISOString() } : null,
-				} } })), cursor: rows.length ? String(rows.at(-1)!.id) : null });
+					state: t.state, epoch: t.epoch, claim: t.state === "claimed" ? { until: new Date(t.until).toISOString() } : null,
+				} } })), cursor: String(rows.at(-1)?.id ?? after) });
 			}
 			const body = req.method === "POST" ? await req.json() as Record<string, any> : {};
 			if (req.method === "POST" && path === "/tasks") {
@@ -84,8 +84,11 @@ export function fakeBoard(seedDir?: string, logFile?: string) {
 			}
 			if (t.state !== "claimed" || body.epoch !== t.epoch || body.token !== t.token) return json({ error: { code: "claim_lost" } }, 409);
 
-			if (m[2] === "complete") t.state = "completed";
-			else t.until = Date.now() + body.lease * 1000;
+			if (m[2] === "complete") {
+				t.state = "completed";
+				return json({ task: { id: String(t.id), task: { state: t.state, epoch: t.epoch, claim: null } } });
+			}
+			t.until = Date.now() + body.lease * 1000;
 			return json({ task: { id: String(t.id) }, until: new Date(t.until).toISOString() });
 		},
 	});

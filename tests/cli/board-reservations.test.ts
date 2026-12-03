@@ -282,6 +282,53 @@ for (const fault of ["missing first", "missing second", "repeated", "backward", 
 	});
 }
 
+test("BOARDLIVE-S4 native zero-row cursors prove initial absence and terminal exhaustion", async () => {
+	const { board, make } = setup();
+	const trace = traceFetch();
+	const a = make("a", trace.doFetch);
+	expect(await a.listOpen("omp-kit")).toEqual([]);
+	expect(trace.gets).toEqual(["claimed:first"]);
+	addPage(board, "claimed");
+	const cursor = board.tasks.at(-1)!.id;
+	trace.gets.length = 0;
+	expect((await a.listOpen("omp-kit")).map(({ id }) => id)).toEqual(board.tasks.map(t => String(t.id)));
+	expect(trace.gets).toEqual(["claimed:first", `claimed:${cursor}`]);
+	expect(trace.posts).toEqual([]);
+});
+
+for (const verb of ["reserve", "release"] as const) {
+	for (const [state, fault] of [
+		["claimed", "omitted"], ["claimed", "nondecimal"],
+		["ready", "omitted"], ["ready", "nondecimal"], ["claimed", "backward"],
+	] as const) {
+		test(`BOARDLIVE-S4 ${verb} rejects malformed zero-row ${state} cursor: ${fault}`, async () => {
+			const { board, make, dir } = setup();
+			const active = addTask(board, verb === "release" ? target : "keep.ts", "SeatA");
+			const proof = { epoch: active.epoch, token: active.token };
+			const token = resumeToken(dir, active.id, proof);
+			await make("a").listOpen("omp-kit");
+			const before = readFileSync(snapshotFile(dir), "utf8");
+			if (fault === "backward") addPage(board, "claimed", 499);
+			const trace = traceFetch(url => {
+				if (url.searchParams.get("state") !== state) return;
+				const after = url.searchParams.get("after");
+				if (fault === "backward") {
+					if (after !== null) return Response.json({ tasks: [], cursor: String(Number(after) - 1) });
+				} else {
+					return Response.json(fault === "omitted" ? { tasks: [] } : { tasks: [], cursor: "bad" });
+				}
+			});
+			await expect(make("a", trace.doFetch)[verb]("omp-kit", "SeatA", [target])).rejects.toThrow("BOARD_INVENTORY_INCOMPLETE");
+			expect(trace.gets).toEqual(fault === "backward" ? ["claimed:first", `claimed:${board.tasks.at(-1)!.id}`]
+				: state === "ready" ? ["claimed:first", "ready:first"] : ["claimed:first"]);
+			expect(trace.posts).toEqual([]);
+			expect(active.state).toBe("claimed");
+			expect(token()).toEqual(proof);
+			expect(readFileSync(snapshotFile(dir), "utf8")).toBe(before);
+		});
+	}
+}
+
 for (const verb of ["reserve", "release"] as const) {
 	test(`BOARDLIVE-S4 BOARDRESHANDOFF1 ${verb} late ready-page failure precedes every POST`, async () => {
 		const { board, make, dir } = setup();
@@ -302,6 +349,169 @@ for (const verb of ["reserve", "release"] as const) {
 		expect([active.state, lapse.state]).toEqual(["claimed", "ready"]);
 		expect(token()).toEqual({ epoch: active.epoch, token: active.token });
 		expect(readFileSync(snapshotFile(dir), "utf8")).toBe(before);
+	});
+}
+
+for (const verb of ["reserve", "release"] as const) {
+	test(`BOARDLIVE-S4 ${verb} validates short ready cursor without widening cancellation`, async () => {
+		const { board, make, dir } = setup();
+		await make("a").listOpen("omp-kit");
+		const before = readFileSync(snapshotFile(dir), "utf8");
+		const active = addTask(board, verb === "release" ? target : "keep.ts", "SeatA");
+		const proof = { epoch: active.epoch, token: active.token };
+		const token = resumeToken(dir, active.id, proof);
+		const lapse = addTask(board, target, "SeatA", "ready");
+		const ahead = String(lapse.id + 1);
+		const firstReady = (url: URL) => url.searchParams.get("state") === "ready" && !url.searchParams.has("after");
+		const malformed = traceFetch(async (url, init) => {
+			if (!firstReady(url)) return;
+			const page = await (await fetch(url, init)).json();
+			return Response.json({ tasks: page.tasks });
+		});
+		await expect(make("a", malformed.doFetch)[verb]("omp-kit", "SeatA", [target])).rejects.toThrow("BOARD_INVENTORY_INCOMPLETE");
+		expect(malformed.posts).toEqual([]);
+		expect(malformed.gets).toEqual(["claimed:first", "ready:first"]);
+		expect([active.state, lapse.state]).toEqual(["claimed", "ready"]);
+		expect(token()).toEqual(proof);
+		expect(readFileSync(snapshotFile(dir), "utf8")).toBe(before);
+
+		const valid = traceFetch(async (url, init) => {
+			if (!firstReady(url)) return;
+			const page = await (await fetch(url, init)).json();
+			return Response.json({ ...page, cursor: ahead });
+		});
+		const result = await make("a", valid.doFetch)[verb]("omp-kit", "SeatA", [target]);
+		expect(valid.gets).toEqual(["claimed:first", "ready:first", `ready:${lapse.id - 1}`,
+			...(verb === "reserve" ? ["claimed:first"] : [])]);
+		expect(valid.posts).toEqual(verb === "reserve"
+			? [`/api/board/tasks/${lapse.id}/cancel`, "/api/board/tasks"]
+			: [`/api/board/tasks/${active.id}/complete`, `/api/board/tasks/${lapse.id}/cancel`]);
+		expect(lapse.state).toBe("canceled");
+		if (verb === "reserve") expect(result).toMatchObject({ granted: [{ path: target }] });
+		else expect(result).toBe(2);
+	});
+}
+
+function isReadyRecheck(url: URL) {
+	return url.searchParams.get("state") === "ready" && url.searchParams.get("limit") === "1";
+}
+
+for (const verb of ["reserve", "release"] as const) {
+	for (const fault of ["omitted", "nondecimal", "backward", "behind row"] as const) {
+		test(`BOARDLIVE-S4 ${verb} refuses an invalid exact ready recheck: ${fault}`, async () => {
+			const { board, make, dir } = setup();
+			const lapse = addTask(board, target, "SeatA", "ready");
+			const owned = addTask(board, "keep.ts", "SeatA");
+			const neighbor = addTask(board, "keep.ts", "SeatB", "ready");
+			const proof = { epoch: owned.epoch, token: owned.token };
+			const token = resumeToken(dir, owned.id, proof);
+			const after = String(lapse.id - 1);
+			const trace = traceFetch(async (url, init) => {
+				if (!isReadyRecheck(url)) return;
+				if (fault === "omitted") return Response.json({ tasks: [] });
+				if (fault === "nondecimal") return Response.json({ tasks: [], cursor: "bad" });
+				if (fault === "backward") return Response.json({ tasks: [], cursor: String(lapse.id - 2) });
+				const page = await (await fetch(url, init)).json();
+				return Response.json({ tasks: page.tasks, cursor: after });
+			});
+			const result = await runReservation({ verb, project: "omp-kit", holder: "SeatA", globs: [target], reason: "fixture" }, make("a", trace.doFetch));
+			expect(result).toMatchObject({ code: 1, data: { overall: "UNVERIFIED" },
+				error: { message: expect.stringContaining("BOARD_INVENTORY_INCOMPLETE") } });
+			expect(result.data).not.toHaveProperty("released");
+			expect(trace.gets).toEqual(["claimed:first", "ready:first", `ready:${after}`]);
+			expect(trace.posts).toEqual([]);
+			expect(board.tasks.map((t) => t.state)).toEqual(["ready", "claimed", "ready"]);
+			expect(token()).toEqual(proof);
+			expect(neighbor.state).toBe("ready");
+		});
+	}
+
+	for (const control of ["initial zero", "terminal echo", "different row"] as const) {
+		test(`BOARDLIVE-S4 ${verb} accepts a valid exact ready recheck: ${control}`, async () => {
+			const { board, make } = setup();
+			const lapse = addTask(board, target, "SeatA", "ready");
+			if (control === "initial zero") lapse.id = 1;
+			const neighbor = addTask(board, verb === "reserve" && control === "different row" ? target : "keep.ts",
+				verb === "release" && control === "different row" ? "SeatA" : "SeatB", "ready");
+			neighbor.labels.exclusive = "0";
+			const trace = traceFetch((url) => {
+				if (isReadyRecheck(url)) lapse.state = "canceled"; // an outside actor changed this row after inventory
+				return undefined;
+			});
+			const result = await runReservation({ verb, project: "omp-kit", holder: "SeatA", globs: [target], reason: "fixture" }, make("a", trace.doFetch));
+			expect(trace.gets).toEqual(["claimed:first", "ready:first", `ready:${lapse.id === 1 ? "first" : lapse.id - 1}`,
+				...(verb === "reserve" ? ["claimed:first"] : [])]);
+			expect(trace.posts).toEqual(verb === "reserve" ? ["/api/board/tasks"] : []);
+			expect(neighbor.state).toBe("ready");
+			if (verb === "reserve") expect(result).toMatchObject({ code: 0, data: { overall: "CHANGED", granted: [{ path: target }] } });
+			else expect(result).toMatchObject({ code: 0, data: { overall: "UNCHANGED", released: 0 } });
+		});
+	}
+}
+
+test("BOARDLIVE-S4 a bad exact ready recheck retains only an earlier confirmed release", async () => {
+	const { board, make, dir } = setup();
+	const completed = addTask(board, target, "SeatA");
+	const token = resumeToken(dir, completed.id, { epoch: completed.epoch, token: completed.token });
+	const lapse = addTask(board, target, "SeatA", "ready");
+	const later = addTask(board, target, "SeatA", "ready");
+	const trace = traceFetch((url) => isReadyRecheck(url) ? Response.json({ tasks: [] }) : undefined);
+	const result = await runReservation({ verb: "release", project: "omp-kit", holder: "SeatA", globs: [target] }, make("a", trace.doFetch));
+	expect(result).toMatchObject({ code: 1, data: { overall: "UNVERIFIED", confirmed_released: 1 },
+		error: { code: "BOARD_RESERVATION_UNRESOLVED", message: expect.stringContaining("BOARD_INVENTORY_INCOMPLETE") } });
+	expect(result.data).not.toHaveProperty("released");
+	expect(trace.gets).toEqual(["claimed:first", "ready:first", `ready:${lapse.id - 1}`]);
+	expect(trace.posts).toEqual([`/api/board/tasks/${completed.id}/complete`]);
+	expect([completed.state, lapse.state, later.state]).toEqual(["completed", "ready", "ready"]);
+	expect(token()).toBeUndefined();
+});
+
+test("BOARDLIVE-S4 complete release selection refuses a missing local proof before any POST; proven absence is unchanged", async () => {
+	const { board, make, dir } = setup();
+	const first = addTask(board, target, "SeatA");
+	const missing = addTask(board, target, "SeatA");
+	const before = { epoch: first.epoch, token: first.token };
+	const token = resumeToken(dir, first.id, before);
+	const trace = traceFetch();
+	const a = make("a", trace.doFetch);
+	const release = (path: string) => runReservation({ verb: "release", project: "omp-kit", holder: "SeatA", globs: [path] }, a);
+	const blocked = await release(target);
+	expect(blocked).toMatchObject({ code: 1, data: { overall: "UNVERIFIED", confirmed_released: 0 },
+		error: { code: "BOARD_RESERVATION_UNRESOLVED", message: expect.stringContaining(String(missing.id)) } });
+	expect(blocked.data).not.toHaveProperty("released");
+	expect([first.state, missing.state]).toEqual(["claimed", "claimed"]);
+	expect(token()).toEqual(before);
+	expect(await release("absent.ts")).toMatchObject({ code: 0, data: { overall: "UNCHANGED", released: 0 } });
+	expect(trace.posts).toEqual([]);
+});
+
+for (const fault of ["rejected token", "wrong id", "wrong epoch", "not completed"] as const) {
+	test(`BOARDLIVE-S4 release retains unconfirmed proof and reports earlier native completion: ${fault}`, async () => {
+		const { board, make, dir } = setup();
+		const first = addTask(board, target, "SeatA");
+		const second = addTask(board, target, "SeatA");
+		const lapse = addTask(board, target, "SeatA", "ready");
+		const neighbor = addTask(board, target, "SeatB");
+		const proof = { epoch: second.epoch, token: second.token };
+		const path = join(dir, "a", `${boardProfile("SeatA")}.tokens.json`);
+		mkdirSync(join(dir, "a"), { recursive: true });
+		writeFileSync(path, JSON.stringify({ [first.id]: { epoch: first.epoch, token: first.token }, [second.id]: proof }));
+		const trace = traceFetch((url, init) => {
+			if (init?.method !== "POST" || !url.pathname.endsWith(`/${second.id}/complete`)) return;
+			if (fault === "rejected token") return Response.json({ error: { code: "claim_lost" } }, { status: 409 });
+			return Response.json({ task: { id: String(fault === "wrong id" ? neighbor.id : second.id), task: {
+				epoch: fault === "wrong epoch" ? second.epoch + 1 : second.epoch,
+				state: fault === "not completed" ? "claimed" : "completed", claim: null,
+			} } });
+		});
+		const result = await runReservation({ verb: "release", project: "omp-kit", holder: "SeatA", globs: [target] },
+			make("a", trace.doFetch));
+		expect(result).toMatchObject({ code: 1, data: { overall: "UNVERIFIED", confirmed_released: 1 },
+			error: { code: "BOARD_RESERVATION_UNRESOLVED" } });
+		expect(result.data).not.toHaveProperty("released");
+		expect(trace.posts).toEqual([`/api/board/tasks/${first.id}/complete`, `/api/board/tasks/${second.id}/complete`]);
+		expect([first.state, second.state, lapse.state, neighbor.state]).toEqual(["completed", "claimed", "ready", "claimed"]);
+		expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ [second.id]: proof });
 	});
 }
 
@@ -409,10 +619,13 @@ test("BOARDRESHANDOFF1 changed generation refuses old token writes; proven absen
 	// The complete scan was valid; Board's native generation check must win at the write.
 	const trace = traceFetch((_url, init) => {
 		if (init?.method === "POST" && mine.epoch === old.epoch) { mine.epoch++; mine.token = "new-generation"; }
+		return undefined;
 	});
 	const a = make("a", trace.doFetch);
 	expect(await a.renew("omp-kit", "SeatA", [target])).toEqual([]);
-	expect(await a.release("omp-kit", "SeatA", [target])).toBe(0);
+	const afterRenew = [...trace.posts];
+	await expect(a.release("omp-kit", "SeatA", [target])).rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
+	expect(trace.posts).toEqual(afterRenew);
 	expect(mine.state).toBe("claimed");
 	expect(saved()).toEqual(old);
 	const before = [...trace.posts];

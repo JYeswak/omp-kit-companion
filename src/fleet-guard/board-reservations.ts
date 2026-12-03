@@ -136,6 +136,12 @@ class ReservationUnresolved extends Error {
 	}
 }
 
+export class ReservationReleaseUnverified extends Error {
+	constructor(readonly confirmedReleased: number, detail: string) {
+		super(`BOARD_RESERVATION_UNRESOLVED: ${detail}`);
+	}
+}
+
 function object(value: unknown): Record<string, unknown> | undefined {
 	return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
@@ -266,7 +272,19 @@ export class BoardReservations {
 		const page = object(response.body);
 		if (!Array.isArray(page?.tasks) || page.tasks.length > limit) throw incomplete("invalid response envelope");
 		const tasks: unknown[] = page.tasks;
-		return { tasks, cursor: page.cursor, incomplete };
+		const cursor = page.cursor;
+		// Even an empty page can authorize a write by proving absence. Native
+		// exhaustion may echo `after`; zero is only valid on an initial empty page.
+		if ((!taskId(cursor) && !(tasks.length === 0 && after === undefined && cursor === "0")) ||
+			(after !== undefined && compareIds(cursor, after) < 0))
+			throw incomplete("missing, malformed, or non-advancing cursor");
+		if (tasks.length) {
+			const outer = object(tasks.at(-1));
+			const last = object(outer?.message ?? outer)?.id;
+			if (!taskId(last) || compareIds(cursor, last) < 0)
+				throw incomplete("invalid last task ID or cursor behind last task");
+		}
+		return { tasks, cursor, incomplete };
 	}
 
 	private async inventory<T extends TaskRow>(
@@ -287,18 +305,15 @@ export class BoardReservations {
 				rows.push(row);
 			}
 			if (budgetExpired(budget)) throw incomplete("inventory deadline exceeded");
-			// Board filters while scanning raw roots; a short page is terminal.
-			// A full page's raw-root cursor can be ahead of its last matching row.
 			if (tasks.length < TASK_PAGE_SIZE) return rows;
-			if (!taskId(cursor) || last === undefined || compareIds(cursor, last) < 0 ||
-				(after !== undefined && compareIds(cursor, after) <= 0)) throw incomplete("missing, malformed, or non-advancing cursor");
 			after = cursor;
 		}
 	}
 
-	private async scanClaimed(channel: string, budget: InventoryBudget): Promise<CompleteSnapshot> {
+	private async scanClaimed(channel: string, budget: InventoryBudget, epochs?: Map<string, unknown>): Promise<CompleteSnapshot> {
 		const holds = await this.inventory(channel, "reservations", "claimed", budget, (row, task) => {
 			const until = claimExpiry(object(task.claim)?.until);
+			epochs?.set(row.id, task.epoch);
 			return Number.isFinite(until) ? { ...row, until } : undefined;
 		});
 		const at = this.now();
@@ -455,31 +470,56 @@ export class BoardReservations {
 	async release(project: ReservationProject, holder: string, paths: readonly string[] = []): Promise<number> {
 		const channel = await resolveBoardChannel(project);
 		const profile = boardProfile(holder);
-		const tokens = this.readJson<Record<string, Token>>(this.tokensPath(profile), {});
+		const tokens = object(this.readJson<unknown>(this.tokensPath(profile), null));
 		const budget = inventoryBudget();
-		const snapshot = await this.scanClaimed(channel, budget);
+		const epochs = new Map<string, unknown>();
+		const snapshot = await this.scanClaimed(channel, budget, epochs);
 		const holderLabel = holder.slice(0, LABEL_MAX);
 		const label = `holder=${holderLabel}`;
 		const ready = await this.readyTasks(channel, profile, label, budget);
 		const readyIds = new Set(ready.map((t) => t.id));
 		if (snapshot.holds.some((h) => readyIds.has(h.id))) throw new InventoryIncomplete("same task observed claimed and ready");
+		const selected: Array<{ id: string; proof: Token }> = [];
+		for (const h of snapshot.holds) {
+			if (h.holder !== holder || (paths.length && !paths.some((p) => this.overlaps(h.path, p)))) continue;
+			const token = object(tokens?.[h.id]);
+			const epoch = epochs.get(h.id);
+			if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch <= 0 ||
+				token?.epoch !== epoch || typeof token.token !== "string" || token.token.length === 0)
+				throw new ReservationReleaseUnverified(0, `${channel} task ${h.id}: no local proof for the listed claim epoch`);
+			selected.push({ id: h.id, proof: { epoch, token: token.token } });
+		}
 		this.publishSnapshot(channel, snapshot);
 		let n = 0;
-		for (const h of snapshot.holds) {
-			if (h.holder !== holder) continue;
-			if (paths.length && !paths.some((p) => this.overlaps(h.path, p))) continue;
-			const tok = tokens[h.id];
-			if (!tok) continue;
-			const r = await this.api("POST", "/tasks/" + h.id + "/complete", profile, { ...tok, result: "released" });
-			if (r.status === 200) { this.saveToken(profile, h.id, undefined); n++; }
-		}
-		for (const t of ready) {
-			if (t.holder !== holderLabel) continue;
-			if (paths.length && !paths.some((p) => this.overlaps(t.path, p))) continue;
-			if (await this.cancelReady(channel, profile, label, t, "released after lapse")) {
-				this.saveToken(profile, t.id, undefined);
-				n++;
+		for (const { id, proof } of selected) {
+			const what = `${channel} task ${id} epoch ${proof.epoch}`;
+			let response;
+			try {
+				response = await this.api("POST", "/tasks/" + id + "/complete", profile, { ...proof, result: "released" });
+			} catch {
+				throw new ReservationReleaseUnverified(n, `${what}: completion response unavailable`);
 			}
+			const message = object(object(response.body)?.task);
+			const terminal = object(message?.task);
+			if (response.status !== 200 || message?.id !== id || terminal?.state !== "completed" ||
+				terminal.epoch !== proof.epoch || terminal.claim !== null)
+				throw new ReservationReleaseUnverified(n, `${what}: exact terminal completion not confirmed (HTTP ${response.status})`);
+			n++;
+			try { this.saveToken(profile, id, undefined); }
+			catch { throw new ReservationReleaseUnverified(n, `${what}: completed but could not clear the saved token`); }
+		}
+		try {
+			for (const t of ready) {
+				if (t.holder !== holderLabel) continue;
+				if (paths.length && !paths.some((p) => this.overlaps(t.path, p))) continue;
+				if (await this.cancelReady(channel, profile, label, t, "released after lapse")) {
+					n++;
+					this.saveToken(profile, t.id, undefined);
+				}
+			}
+		} catch (error) {
+			if (n !== 0) throw new ReservationReleaseUnverified(n, String(error));
+			throw error;
 		}
 		return n;
 	}
