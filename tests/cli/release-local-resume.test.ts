@@ -91,7 +91,7 @@ function buildFixture(label: string, draft: DraftCase, needsProductFloor = false
 		if (result.rc !== 0) throw new Error(`git ${args.join(" ")}: ${new TextDecoder().decode(result.stderr)}`);
 		return new TextDecoder().decode(result.stdout).trim();
 	};
-	git(work, ["init", "-q", origin]);
+	git(work, ["init", "-q", "-b", "main", origin]);
 	mkdirSync(join(origin, "scripts"), { recursive: true });
 	mkdirSync(join(origin, "installer"), { recursive: true });
 	cpSync(join(ROOT, "scripts", "release-preflight.sh"), join(origin, "scripts", "release-preflight.sh"));
@@ -100,6 +100,11 @@ function buildFixture(label: string, draft: DraftCase, needsProductFloor = false
 	cpSync(join(ROOT, "scripts", "release_reuse.py"), join(origin, "scripts", "release_reuse.py"));
 	cpSync(join(ROOT, "scripts", "kitlib_io.py"), join(origin, "scripts", "kitlib_io.py"));
 	cpSync(join(ROOT, "installer", "install.py"), join(origin, "installer", "install.py"));
+	writeFileSync(join(origin, "scripts", "fixed-env.sh"), ":\n");
+	writeFileSync(join(origin, "scripts", "full-suite-verdict-store.py"), `import sys
+if sys.argv[1] == "require-pass":
+    print("PASS")
+`);
 	const versioned = runFixture(["bun", "--version"], { cwd: work, env, floor_s: 30 });
 	if (versioned.rc !== 0) throw new Error("bun --version is required for the resume export fixture");
 	const pinned = new TextDecoder().decode(versioned.stdout).trim();
@@ -146,7 +151,7 @@ function buildFixture(label: string, draft: DraftCase, needsProductFloor = false
 	// redirects each answer into releases.json/draft.json, which would truncate
 	// the file the stub reads if they were the same path.
 	writeFileSync(join(work, "releases-page.json"), JSON.stringify([[
-		{ tag_name: "v0.0.0", draft: false, prerelease: false },
+		{ tag_name: "v0.0.0", draft: false, prerelease: false, published_at: "2020-01-01T00:00:00Z" },
 		...(draft === "missing" ? [] : [{ tag_name: `v${VERSION}`, draft: true, prerelease: false }]),
 	]]));
 	writeFileSync(join(work, "draft-page.json"), JSON.stringify({ tagName: `v${VERSION}`,
@@ -167,7 +172,12 @@ case "$*" in
 	printf '[{"headSha":"%s","event":"push","status":"completed","conclusion":"success","databaseId":1}]\\n' "$8" ;;
 "api --paginate --slurp"*) cat "$RELEASE_TEST_WORK/releases-page.json" ;;
 "api repos/fixture/release/git/ref/tags/"*) cat "$RELEASE_TEST_WORK/tag-page.json" ;;
-"release create"*) printf '%s\\n' "$*" >"$RELEASE_TEST_WORK/created-draft" ;;
+"release create"*)
+	printf '%s\\n' "$*" >"$RELEASE_TEST_WORK/created-draft"
+	while [ "$#" -gt 1 ]; do
+		if [ "$1" = --notes-file ]; then cp "$2" "$RELEASE_TEST_WORK/draft-body"; break; fi
+		shift
+	done ;;
 "release view"*) cat "$RELEASE_TEST_WORK/draft-page.json" ;;
 "release download"*)
 	dir=""; prev=""
@@ -273,7 +283,7 @@ test("RELRESUME1 resume needs --version, and complete-draft adoption never re-ta
 // attestation is claimed. The existing complete-draft byte checks stay above.
 async function recoverMissingDraft(
 	kind: "recover" | "wrong-sha" | "moved-sha" | "fresh" | "tag-unreadable" | "tag-object" | "existing-draft",
-	script = localScript,
+	script = localScript, hotfix = "",
 ) {
 	const fixture = buildFixture("tagdraft-" + kind, kind === "existing-draft" ? "match" : "missing",
 		kind === "recover" || kind === "moved-sha" || kind === "fresh");
@@ -308,20 +318,21 @@ async function recoverMissingDraft(
 			cpSync(join(work, "assets", name), join(work, "dist", name));
 		const parser = slice("DRY_RUN=0\n", 'if [ -z "${TMPDIR:-}" ]');
 		const availability = slice('remote_tags="$(bounded 120 git -C "$ROOT" ls-remote --tags origin)"',
-			"# NEXTVERSION1: when origin/main already states");
+			'SOURCE="$(git -C "$ROOT" rev-parse "$SOURCE^{commit}")"');
 		const publish = slice("# VERSIONSRC1", "# -------------------------------------------------------------------------------------------------- 7. attest");
 		const moved = kind === "moved-sha" ? `printf '%s' '{"object":{"type":"commit","sha":"${"f".repeat(40)}"}}' >"$WORK/tag-page.json"` : "";
 		const result = await runFixtureAsync(["bash", "-c", `set -euo pipefail
 die() { echo "release-local: refused: $*" >&2; exit 4; }
 say() { echo "== $*"; }
-${parser}
 WORK=${work}; ROOT=${root}; REPO=fixture/release
+${parser}
 STAGE_LOG="$WORK/stages"; : >"$STAGE_LOG"; DIST="$WORK/dist"
+MAIN="$(git -C "$ROOT" rev-parse refs/remotes/origin/main)"
 ${slice("bounded() {", "# ---------------------------------------------------------------------------------------------- 1. preflight")}
 ${availability}
 ${moved}
 ${publish}`, "tagdraft", ...(kind === "fresh" ? [] : ["--resume-from-draft"]),
-			"--version", VERSION, "--source", source], {
+			"--version", VERSION, "--source", source, ...(hotfix ? ["--hotfix-decision", hotfix] : [])], {
 			cwd: ROOT, env: { ...env, TMPDIR: work, PATH: `${bin}:${process.env.PATH ?? ""}`,
 				RELEASE_TEST_WORK: work, RELEASE_TEST_ASSETS: join(work, "assets") }, floor_s: 10,
 		});
@@ -333,12 +344,21 @@ ${publish}`, "tagdraft", ...(kind === "fresh" ? [] : ["--resume-from-draft"]),
 			rc: result.rc, stderr: new TextDecoder().decode(result.stderr), stdout: new TextDecoder().decode(result.stdout),
 			created: existsSync(join(work, "created-draft")),
 			pushed: existsSync(join(work, "tag-pushed")),
+			body: existsSync(join(work, "draft-body")) ? readFileSync(join(work, "draft-body"), "utf8") : "",
 			calls: readFileSync(join(work, "gh-calls"), "utf8"),
 		};
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}
 }
+
+test("a hotfix cut records Joshua's decision in the published draft body and run output", async () => {
+	const id = "J-2030-05-02-01";
+	const result = await recoverMissingDraft("recover", localScript, id);
+	expect(result.rc, result.stderr).toBe(0);
+	expect(result.body).toBe(`Fixture release notes\n\n\nHotfix decision: ${id}\n`);
+	expect(result.stdout).toContain(`RELEASE_CADENCE_HOTFIX: ${id}`);
+}, fixtureDeadlineS(20) * 1_000);
 
 test("TAGDRAFTRECOVER1 matching existing tag and absent draft resumes into draft creation", async () => {
 	const result = await recoverMissingDraft("recover");

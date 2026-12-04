@@ -13,16 +13,19 @@ fail=0
 ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; }
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 origin="$TMP/origin.git"
 git init -q --bare "$origin"
 repo="$TMP/repo"
 git init -q -b main "$repo"
 git -C "$repo" config user.email t@example.invalid
+export GIT_CEILING_DIRECTORIES="$TMP"
 git -C "$repo" config user.name t
 mkdir -p "$repo/scripts"
 cat > "$repo/scripts/full-suite-verdict-store.py" <<'PY'
 import os, sys
+assert sys.argv[1] == "require-pass" and sys.argv[sys.argv.index("--role") + 1] == "main"
 tree = sys.argv[sys.argv.index("--tree") + 1]
 listed = open(os.environ["PASS_TREES"]).read().split() if os.path.exists(os.environ.get("PASS_TREES", "")) else []
 pinned = os.environ.get("PINNED_DIR")
@@ -36,8 +39,8 @@ PY
 # The fixture's pinned tool order (the real one is scripts/fixed-env.sh): a no-op unless the test sets PINNED_DIR.
 # shellcheck disable=SC2016 # the fixture's fixed-env.sh expands PINNED_DIR when sourced, not this shell
 printf 'PATH="${PINNED_DIR:+$PINNED_DIR:}$PATH"\nexport PATH\n' > "$repo/scripts/fixed-env.sh"
-# The verdict readback runs under the candidate's own scripts/pysafe.py, as in the real repo.
-cp "$REPO/scripts/pysafe.py" "$repo/scripts/pysafe.py"
+# shellcheck disable=SC2016 # the suite probe expands its own fixture environment
+printf 'printf "suite started\\n" >"$PASS_TREES.suite"\nexit 4\n' > "$repo/scripts/release-verdict.sh"
 printf '# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n- Base.\n' > "$repo/CHANGELOG.md"
 mkdir -p "$repo/src" "$repo/changelog.d"
 commit() { # VERSION MESSAGE -> prints the new sha
@@ -63,13 +66,13 @@ c3=$(commit 0.1.1 "work three")
 git -C "$repo" push -q origin main 2>/dev/null
 git -C "$repo" fetch -q origin
 tree() { git -C "$repo" rev-parse "$1^{tree}"; }
-export PASS_TREES="$TMP/pass-trees" AUTOCUT_NO_FETCH=1 TMPDIR="$TMP"
+export PASS_TREES="$TMP/pass-trees" AUTOCUT_NO_FETCH=1 TMPDIR="$TMP" AUTOCUT_ADVANCE=true
 releases() { # PUBLISHED_AT for v0.1.0
 	printf '[[{"tag_name":"v0.1.0","draft":false,"prerelease":false,"published_at":"%s"}]]\n' "$1" > "$TMP/releases.json"
 }
 releases "2026-01-01T00:00:00Z"
 export AUTOCUT_RELEASES_JSON="$TMP/releases.json"
-field() { printf '%s' "$1" | tail -n 1 | jq -r ".$2"; }
+field() { printf '%s\n' "$1" | jq -Rr 'fromjson? | select(.action and .action != "ADVANCE_OK" and .action != "ADVANCE_FAILED") | .'"$2" | tail -n 1; }
 
 # Exact source workflow lookup; all other GitHub calls in this fixture use
 # the existing local release-list and publication seams.
@@ -131,18 +134,40 @@ tree "$c2" > "$PASS_TREES"
 out=$(PINNED_DIR="$TMP/pinned" sh "$AUTOCUT" plan --repo "$repo" 2>&1)
 if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c2" ]; then ok; else bad "pinned-order read finds the PASS: $out"; fi
 
-# 2. No PASS anywhere: WAIT, naming each skipped commit.
+# 2. Missing PASS refuses without touching the release, install or suite.
 : > "$PASS_TREES"
-out=$(sh "$AUTOCUT" plan --repo "$repo" 2>&1)
-if [ "$(field "$out" action)" = WAIT ] && printf '%s' "$out" | grep -q 'no-pass'; then ok; else bad "no PASS waits: $out"; fi
+out=$(AUTOCUT_RELEASE_LOCAL="touch $TMP/cut-without-pass" AUTOCUT_INSTALL="touch $TMP/install-without-pass" sh "$AUTOCUT" run --repo "$repo" 2>&1)
+if [ "$(field "$out" action)" = WAIT ] && printf '%s' "$out" | grep -q 'NOT_QUALIFIED(MISS)' \
+	&& [ ! -e "$PASS_TREES.suite" ] && [ ! -e "$TMP/cut-without-pass" ] && [ ! -e "$TMP/install-without-pass" ]; then ok; else bad "no PASS waits: $out"; fi
 
-# 3. The floor: a release published moments ago waits even with a PASS; --now cuts.
+# 3. A stable release at 00:30Z blocks the 21:30Z cut, even with --now and a zero optional floor.
 tree "$c3" > "$PASS_TREES"
-releases "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-out=$(sh "$AUTOCUT" plan --repo "$repo" 2>&1)
-if [ "$(field "$out" action)" = WAIT ] && printf '%s' "$out" | grep -q 'floor'; then ok; else bad "floor waits: $out"; fi
-out=$(sh "$AUTOCUT" plan --repo "$repo" --now 2>&1)
-if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c3" ]; then ok; else bad "--now cuts: $out"; fi
+mkdir -p "$TMP/clock"
+cat > "$TMP/clock/date" <<'SH'
+#!/bin/sh
+case "$*" in
+	'-u +%Y-%m-%d') echo 2030-05-02 ;;
+	'-u +%Y-%m-%dT%H:%M:%SZ') echo 2030-05-02T21:30:00Z ;;
+	'+%s') jq -nr '"2030-05-02T21:30:00Z" | fromdateiso8601' ;;
+	*) exec /bin/date "$@" ;;
+esac
+SH
+chmod +x "$TMP/clock/date"
+releases "2030-05-02T00:30:00Z"
+out=$(PATH="$TMP/clock:$PATH" sh "$AUTOCUT" plan --repo "$repo" --now --floor-hours 0 2>&1)
+if [ "$(field "$out" action)" = WAIT ] && printf '%s' "$out" | grep -q 'RELEASE_CADENCE_WAIT'; then ok; else bad "21h old same-day stable release must wait: $out"; fi
+out=$(PATH="$TMP/clock:$PATH" sh "$AUTOCUT" plan --repo "$repo" --hotfix-decision 'J-2030-05-02-01' 2>&1)
+if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c3" ] \
+	&& grep -q 'RELEASE_CADENCE_HOTFIX: J-2030-05-02-01' "$repo/.git/omp-kit/autocut.log"; then ok; else bad "hotfix should cut and log its decision: $out"; fi
+out=$(PATH="$TMP/clock:$PATH" sh "$AUTOCUT" plan --repo "$repo" --hotfix-decision 'arbitrary reason' 2>&1); rc=$?
+if [ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'decision authorizes a hotfix'; then ok; else bad "invalid hotfix decision: rc=$rc $out"; fi
+releases "2030-05-01T23:30:00Z"
+out=$(PATH="$TMP/clock:$PATH" sh "$AUTOCUT" plan --repo "$repo" 2>&1)
+if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c3" ]; then ok; else bad "previous UTC day can cut: $out"; fi
+out=$(PATH="$TMP/clock:$PATH" sh "$AUTOCUT" plan --repo "$repo" --floor-hours 23 2>&1)
+if [ "$(field "$out" action)" = WAIT ] && printf '%s' "$out" | grep -q 'floor'; then ok; else bad "optional floor waits: $out"; fi
+out=$(PATH="$TMP/clock:$PATH" sh "$AUTOCUT" plan --repo "$repo" --floor-hours 23 --now 2>&1)
+if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c3" ]; then ok; else bad "--now skips only the optional floor: $out"; fi
 releases "2026-01-01T00:00:00Z"
 
 # 4. A version not newer than the release is never a candidate (no prepare commit yet).
@@ -181,18 +206,23 @@ out=$(AUTOCUT_RELEASE_LOCAL="false" AUTOCUT_INSTALL="echo 0.1.1 #" sh "$AUTOCUT"
 rc=$?
 if [ "$rc" = 4 ] && [ "$(field "$out" action)" = FAILED ]; then ok; else bad "refused release: rc=$rc $out"; fi
 
-# 8b. The production cut (no test seam) runs release-local from an owned clone of origin at the source commit, never from the
-# shared tree: the clone's HEAD is the source, its path is not the repo's, and release-local is told --no-install.
-cat > "$repo/scripts/release-local.sh" <<EOF
+# 8b. The current controller runs against the exact candidate in an isolated clone.
+# A candidate controller that predates this read-only qualification route must never run.
+printf '#!/bin/sh\nprintf "candidate controller ran\\n" >&2\nexit 97\n' > "$repo/scripts/release-local.sh"
+mkdir -p "$TMP/driver/scripts"
+for name in autocut.sh kitlib-tmp.sh pysafe.py release-preflight.sh release-notes.sh release-notes.ts; do
+	ln -s "$REPO/scripts/$name" "$TMP/driver/scripts/$name"
+done
+cat > "$TMP/driver/scripts/release-local.sh" <<EOF
 #!/bin/sh
-here=\$(CDPATH='' cd -- "\$(dirname -- "\$0")/.." && pwd -P)
+here=\${OMP_KIT_RELEASE_LOCAL_ROOT:?}
 printf '%s\n%s\n%s\n' "\$*" "\$here" "\$(git -C "\$here" rev-parse HEAD)" > "$TMP/clone-args"
 EOF
 c5=$(commit 0.1.2 "release stub in tree")
 git -C "$repo" push -q origin main 2>/dev/null
 git -C "$repo" fetch -q origin
 tree "$c5" > "$PASS_TREES"
-out=$(AUTOCUT_INSTALL="echo" sh "$AUTOCUT" run --repo "$repo" 2>&1)
+out=$(AUTOCUT_INSTALL="echo" sh "$TMP/driver/scripts/autocut.sh" run --repo "$repo" 2>&1)
 clone_args=$(sed -n 1p "$TMP/clone-args" 2>/dev/null); clone_here=$(sed -n 2p "$TMP/clone-args" 2>/dev/null); clone_head=$(sed -n 3p "$TMP/clone-args" 2>/dev/null)
 if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c5" ] \
 	&& [ "$clone_args" = "--version 0.1.2 --source $c5 --no-install" ] && [ "$clone_head" = "$c5" ] \
@@ -272,25 +302,30 @@ if [ "$(field "$out" action)" = CUT ] && ! printf '%s' "$out" | grep -q 'INSTALL
 out=$(default_install 0 0.1.2 PASS 1); rc=$?
 if [ "$rc" = 4 ] && [ ! -e "$TMP/update-calls" ]; then ok; else bad "bad checksums must stop before update: rc=$rc $(cat "$TMP/update-calls" 2>/dev/null) $out"; fi
 
-# 8f. AUTOCUTADVANCE1: a cut whose next-version commit did not land (release-local names `--advance-only` as the retry) is advanced
-# from a fresh clone, never left published-but-uninstalled; the retry is bounded and only that hint triggers it.
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/adv-release-args"\nprintf "release-local: refused: next-version commit abc is on local main and origin moved; NEXT_VERSION_CONVERGE_FAILED (see above); retry: release-local --advance-only --version 0.1.2\\n" >&2\nexit 4\n' "$TMP" > "$TMP/release-adv"
-# shellcheck disable=SC2016 # the generated stub expands $* and $n when it runs, not this shell
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/adv-args"\nn=$(wc -l < "%s/adv-args" | tr -d " ")\n[ "$n" -ge "${ADV_SUCCEED_AT:-2}" ] || { printf "advance: conflict\\n" >&2; exit 4; }\n' "$TMP" "$TMP" > "$TMP/advance-stub"
-rm -f "$TMP/adv-args" "$TMP/adv-release-args"
-out=$(AUTOCUT_ADVANCE_PAUSE_S=0 ADV_SUCCEED_AT=2 AUTOCUT_RELEASE_LOCAL="sh $TMP/release-adv" AUTOCUT_ADVANCE="sh $TMP/advance-stub" AUTOCUT_INSTALL="echo" sh "$AUTOCUT" run --repo "$repo" 2>&1)
-if [ "$(field "$out" action)" = CUT ] && [ "$(wc -l < "$TMP/adv-args" | tr -d ' ')" = 2 ] && [ "$(sed -n 1p "$TMP/adv-args")" = "--advance-only --version 0.1.2" ] \
-	&& [ "$(wc -l < "$TMP/adv-release-args" | tr -d ' ')" = 1 ] && grep -q '"action":"ADVANCING"' "$repo/.git/omp-kit/autocut.log"; then ok; else bad "advance heals the next-version failure: $out / $(cat "$TMP/adv-args" 2>/dev/null)"; fi
-# planted: an advance that fails three times is FAILED after exactly three attempts, and the install never runs
-rm -f "$TMP/adv-args"
-out=$(AUTOCUT_ADVANCE_PAUSE_S=0 ADV_SUCCEED_AT=99 AUTOCUT_RELEASE_LOCAL="sh $TMP/release-adv" AUTOCUT_ADVANCE="sh $TMP/advance-stub" AUTOCUT_INSTALL="echo" sh "$AUTOCUT" run --repo "$repo" 2>&1)
+# 8f. An advance which refuses still leaves a successful verified-tag install.
+# The worker's failure is a separate durable decision; a refused cut starts neither lane.
+cat > "$TMP/advance-stub" <<'SH'
+#!/bin/sh
+[ "$*" = "--advance-only --fresh-main --version 0.1.2" ] || exit 99
+printf 'attempted\n' > "$TMPDIR/../advance-started"
+echo "fixture advance refused" >&2
+exit 4
+SH
+cat > "$TMP/install-record" <<EOF
+#!/bin/sh
+printf '%s\n' "\$1" > "$TMP/installed-version"
+printf '%s\n' "\$1"
+EOF
+out=$(AUTOCUT_RELEASE_LOCAL="sh $TMP/release-stub" AUTOCUT_ADVANCE="sh $TMP/advance-stub" AUTOCUT_INSTALL="sh $TMP/install-record" sh "$AUTOCUT" run --repo "$repo" 2>&1)
 rc=$?
-if [ "$rc" = 4 ] && [ "$(field "$out" action)" = FAILED ] && [ "$(wc -l < "$TMP/adv-args" | tr -d ' ')" = 3 ]; then ok; else bad "advance is bounded at three: rc=$rc $out / $(wc -l < "$TMP/adv-args" 2>/dev/null)"; fi
-# planted: a refusal without the advance-only hint (dirty tree) never triggers an advance
-rm -f "$TMP/adv-args"
-out=$(AUTOCUT_ADVANCE_PAUSE_S=0 AUTOCUT_RELEASE_LOCAL="sh $TMP/release-plain" AUTOCUT_ADVANCE="sh $TMP/advance-stub" AUTOCUT_INSTALL="echo" sh "$AUTOCUT" run --repo "$repo" 2>&1)
+if [ "$rc" = 0 ] && [ "$(field "$out" action)" = CUT ] && [ "$(cat "$TMP/installed-version")" = 0.1.2 ] \
+	&& printf '%s' "$out" | grep -q 'fixture advance refused' \
+	&& tail -n 1 "$repo/.git/omp-kit/autocut.log" | jq -e --arg sha "$c5" '.action == "ADVANCE_FAILED" and .source == $sha and .version == "0.1.2"' >/dev/null; then ok; else bad "advance failure must not fail install: rc=$rc $out"; fi
+rm -f "$TMP/advance-started" "$TMP/installed-version"
+out=$(AUTOCUT_RELEASE_LOCAL="sh $TMP/release-plain" AUTOCUT_ADVANCE="sh $TMP/advance-stub" AUTOCUT_INSTALL="sh $TMP/install-record" sh "$AUTOCUT" run --repo "$repo" 2>&1)
 rc=$?
-if [ "$rc" = 4 ] && [ "$(field "$out" action)" = FAILED ] && [ ! -e "$TMP/adv-args" ]; then ok; else bad "no advance without the hint: rc=$rc $out"; fi
+if [ "$rc" = 4 ] && [ "$(field "$out" action)" = FAILED ] && [ ! -e "$TMP/advance-started" ] \
+	&& [ ! -e "$TMP/installed-version" ]; then ok; else bad "no publish means no advance or install: rc=$rc $out"; fi
 
 # 8g. AUTOCUTRECONCILE1: an update left PARTIAL by fleet writes under the kit state root (and nothing else) is reconciled by the run;
 # a failed stage, a failure outside the state root, or a missing receipt id is never reconciled.

@@ -105,7 +105,7 @@ export function fixture(label: string, mainVersion: string, fullTree = false, { 
 	const head = git(repo, "rev-parse", "HEAD");
 	writeFileSync(join(bin, "gh"), `#!/bin/sh
 case "$*" in
-	"api --paginate --slurp "*) echo '[[{"tag_name":"v1.2.3","draft":false,"prerelease":false}]]' ;;
+	"api --paginate --slurp "*) printf '[[{"tag_name":"v1.2.3","draft":false,"prerelease":false,"published_at":"%s"}]]\\n' "\${RELEASE_TEST_PUBLISHED_AT:-2020-01-01T00:00:00Z}" ;;
 	"run list "*)
 		[ "$5 $6 $7 $8" = "--workflow ci.yml --commit ${head}" ] || exit 98
 		printf '[{"headSha":"%s","event":"push","status":"completed","conclusion":"success","databaseId":1}]\\n' "$8" ;;

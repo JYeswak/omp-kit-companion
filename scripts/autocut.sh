@@ -1,30 +1,31 @@
 #!/bin/sh
 # autocut.sh -- AUTOCUT1 (ompkit-2uubn; J-2026-11-01-05 "saving and releases should be BORING").
 #
-# A release is a scheduled read of verdicts already produced (release-verdict.sh judges every published head):
+# A release is a scheduled read of verdicts already produced as work lands:
 #   plan  pick the newest first-parent origin/main commit since the latest published release whose package.json
 #         version is newer than that release and untagged, and whose exact tree has a reusable main-role
 #         full-suite PASS (read through that commit's own full-suite-verdict-store.py, as release-local does).
 #         A FAIL or missing verdict is skipped. Hosted CI must also be green on the exact source.
 #   run   plan; when a candidate exists and the floor has passed (--floor-hours since the latest release, default
 #         12, J-2026-10-29-13) or --now is given, cut it with release-local.sh --version V --source SHA, then
-#         install it (gh release download + omp-kit update --apply) and read the version back. --dry-run passes
-#         through to release-local and skips the install.
+#         install it (gh release download + omp-kit update --apply) and read the version back. After public
+#         verification the next-version advance runs independently. --dry-run skips both.
 # The cut names an exact sha, so pushes landing during a cut never change what is released: nothing is frozen.
-# Every decision is one JSON line on stdout and appended to <git-dir>/omp-kit/autocut.log.
+# Decisions are JSON lines in <git-dir>/omp-kit/autocut.log; the advance outcome is also printed on stderr.
 #
-# Usage: autocut.sh plan|run [--repo DIR] [--dry-run] [--now] [--floor-hours N] [--max-candidates N]
+# Usage: autocut.sh plan|run [--repo DIR] [--dry-run] [--now] [--floor-hours N] [--max-candidates N] [--hotfix-decision J-YYYY-MM-DD-NN]
 # Test seams: AUTOCUT_RELEASES_JSON (file with `gh api .../releases` output), AUTOCUT_RELEASE_LOCAL (release
-# command), AUTOCUT_INSTALL (install command, called as: INSTALL VERSION), AUTOCUT_NO_FETCH=1, AUTOCUT_ADVANCE (the advance-only
-# command, default release-local.sh from a fresh clone of origin) and AUTOCUT_ADVANCE_PAUSE_S (seconds between advance attempts, default 5).
+# command), AUTOCUT_INSTALL (install command, called as: INSTALL VERSION), AUTOCUT_NO_FETCH=1, and AUTOCUT_ADVANCE
+# (the advance worker command).
 # Exit: 0 decided (CUT done, WAIT, or dry-run done), 2 usage, 4 refused or failed (named on stderr).
 set -u
 
 die() { printf 'autocut: %s\n' "$1" >&2; exit "${2:-4}"; }
 mode=${1:-}
-case "$mode" in plan|run) shift ;; *) die "usage: autocut.sh plan|run [--repo DIR] [--dry-run] [--now] [--floor-hours N] [--max-candidates N]" 2 ;; esac
-ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
-dry_run=0 now=0 floor_hours=12 max_candidates=20
+case "$mode" in plan|run) shift ;; *) die "usage: autocut.sh plan|run [--repo DIR] [--dry-run] [--now] [--floor-hours N] [--max-candidates N] [--hotfix-decision J-YYYY-MM-DD-NN]" 2 ;; esac
+scripts=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+ROOT=$(dirname -- "$scripts")
+dry_run=0 now=0 floor_hours=12 max_candidates=20 hotfix=''
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--repo) ROOT=$(CDPATH='' cd -- "${2:?}" && pwd -P) || die "no repo ${2:-}" 2; shift 2 ;;
@@ -32,6 +33,9 @@ while [ $# -gt 0 ]; do
 		--now) now=1; shift ;;
 		--floor-hours) floor_hours=${2:?}; shift 2 ;;
 		--max-candidates) max_candidates=${2:?}; shift 2 ;;
+		--hotfix-decision)
+			sh "$scripts/release-preflight.sh" hotfix_decision "${2:-}" || exit 2
+			hotfix=$2; shift 2 ;;
 		*) die "unknown argument $1" 2 ;;
 	esac
 done
@@ -41,8 +45,13 @@ git_dir=$(git -C "$ROOT" rev-parse --absolute-git-dir) || die "$ROOT is not a gi
 log="$git_dir/omp-kit/autocut.log"
 mkdir -p "${log%/*}" || die "cannot create ${log%/*}"
 # shellcheck source=scripts/kitlib-tmp.sh
-. "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/kitlib-tmp.sh"
+. "$scripts/kitlib-tmp.sh"
 kitlib_tmp WORK autocut || die "cannot create owned scratch"   # kitlib owns the EXIT/HUP/INT/TERM traps and removes it
+
+run_bounded() (
+	cd "$scripts" || exit 1
+	exec python3 -B pysafe.py run "$@"
+)
 
 decide() { # ACTION REASON [SOURCE VERSION]: one JSON line to stdout and the log
 	line=$(jq -cn --arg action "$1" --arg reason "$2" --arg source "${3:-}" --arg version "${4:-}" \
@@ -66,6 +75,11 @@ base_tag=$(printf '%s' "$base" | jq -r .tag_name)
 base_at=$(printf '%s' "$base" | jq -r '.published_at // .created_at')
 base_epoch=$(jq -rn --arg t "$base_at" '$t | fromdateiso8601') || die "unreadable release date $base_at"
 base_sha=$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$base_tag^{commit}" 2>/dev/null) || base_sha=
+cadence=$(sh "$scripts/release-preflight.sh" cadence "$hotfix" "$WORK/releases.json") || {
+	decide WAIT "$cadence"
+	exit 0
+}
+[ -z "$cadence" ] || decide HOTFIX "$cadence" >&2
 
 newer() { # A B: status 0 when version A > B
 	[ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" = "$1" ] && [ "$1" != "$2" ]
@@ -77,7 +91,7 @@ for sha in $(git -C "$ROOT" rev-list --first-parent --max-count="$max_candidates
 	candidate_version=$(git -C "$ROOT" show "$sha:package.json" | jq -r .version) || { skipped="$skipped ${sha%"${sha#??????????}"}:no-package"; continue; }
 	if ! newer "$candidate_version" "${base_tag#v}"; then skipped="$skipped ${sha%"${sha#??????????}"}:version-$candidate_version"; continue; fi
 	if git -C "$ROOT" rev-parse -q --verify "refs/tags/v$candidate_version" >/dev/null; then skipped="$skipped ${sha%"${sha#??????????}"}:tagged"; continue; fi
-	floor=$(sh "$(dirname -- "$0")/release-preflight.sh" product_beads "$ROOT" "$base_tag" "$sha" 2>&1) || {
+	floor=$(sh "$scripts/release-preflight.sh" product_beads "$ROOT" "$base_tag" "$sha" 2>&1) || {
 		printf '%s\n' "$floor" >&2
 		skipped="$skipped ${sha%"${sha#??????????}"}:product-bead-floor"
 		continue
@@ -86,22 +100,16 @@ for sha in $(git -C "$ROOT" rev-list --first-parent --max-count="$max_candidates
 	mkdir -p "$export_dir"
 	git -C "$ROOT" archive "$sha" | tar -xf - -C "$export_dir" || { skipped="$skipped ${sha%"${sha#??????????}"}:no-export"; continue; }
 	tree=$(git -C "$ROOT" rev-parse "$sha^{tree}")
-	# AUTOCUTENV1 (ompkit-2uubn): read the store under the pinned tool order the verdict was judged under (scripts/fixed-env.sh).
-	# The store validates a record's local rows against the READING interpreter's version; the launchd job's PATH puts Homebrew
-	# python 3.15 first where the verdict ran under /usr/bin python 3.9.6, so every PASS read back MISS ("local file evidence is
-	# incomplete or mixes producers") although the same read from a seat shell said PASS (2026-11-23 16:53Z, 09085f2671).
-	pinned_path=$PATH
-	if [ -f "$export_dir/scripts/fixed-env.sh" ]; then
-		pinned_path=$(HOME="$HOME" sh -c '. "$1" && printf %s "$PATH"' autocut "$export_dir/scripts/fixed-env.sh") || pinned_path=$PATH
-	fi
-	verdict=$(cd "$export_dir" && env PATH="$pinned_path" python3 -B scripts/pysafe.py run --timeout 30 -- python3 -B scripts/full-suite-verdict-store.py require-pass \
-		--repo "$ROOT" --tree "$tree" --role main --judge-root "$export_dir" --suite-root "$export_dir" 2>"$WORK/verdict.err") || verdict=''
-	if [ "$verdict" != PASS ]; then
-		skipped="$skipped ${sha%"${sha#??????????}"}:no-pass"
+	# The readback uses the candidate's pinned interpreter and judge, not launchd's PATH order.
+	verdict_rc=0
+	verdict=$(run_bounded --timeout 30 -- \
+		sh "$scripts/release-preflight.sh" verdict "$ROOT" "$tree" "$export_dir") || verdict_rc=$?
+	if [ "$verdict_rc" -ne 0 ] || [ "$verdict" != PASS ]; then
+		skipped="$skipped ${sha%"${sha#??????????}"}:NOT_QUALIFIED(${verdict:-unavailable})"
 		continue
 	fi
-	ci=$(cd "$(dirname -- "$0")" && python3 -B pysafe.py run --timeout 40 -- \
-		sh ./release-preflight.sh ci "$REPO_SLUG" "$sha") || {
+	ci=$(run_bounded --timeout 40 -- \
+		sh "$scripts/release-preflight.sh" ci "$REPO_SLUG" "$sha") || {
 		skipped="$skipped ${sha%"${sha#??????????}"}:${ci:-CI_NOT_GREEN lookup-failed}"
 		continue
 	}
@@ -114,7 +122,7 @@ if [ -z "$source_sha" ]; then
 	exit 0
 fi
 age_h=$(( ($(date +%s) - base_epoch) / 3600 ))
-if [ "$now" = 0 ] && [ "$age_h" -lt "$floor_hours" ]; then
+if [ -z "$hotfix" ] && [ "$now" = 0 ] && [ "$age_h" -lt "$floor_hours" ]; then
 	decide WAIT "candidate ready but $base_tag is ${age_h}h old (< ${floor_hours}h floor; --now cuts anyway)" "$source_sha" "$version"
 	exit 0
 fi
@@ -124,61 +132,38 @@ if [ "$mode" = plan ]; then
 fi
 
 decide CUTTING "release-local.sh --version $version --source $source_sha" "$source_sha" "$version" >/dev/null
-# AUTOCUTCLONE1 (ompkit-hbt6q): the cut runs from an owned clone of origin switched to the source commit, never from $ROOT. The
-# shared working tree lags main (2026-11-23: its local main shared no history with origin/main), and release-local's
-# next-version advance needs HEAD to contain the cut source, so a cut from that tree could never land its own next-version
-# commit. The clone also runs the release scripts of the very commit being released. A test seam command keeps its own path.
-release_cmd=${AUTOCUT_RELEASE_LOCAL:-}
-if [ -z "$release_cmd" ]; then
+# Use the current read-only qualification controller against the isolated source
+# checkout, even for older qualified trees whose cutter could launch a suite.
+controller="$WORK/release-local.sh"
+cp "$scripts/release-local.sh" "$controller" || die "cannot stage the release controller"
+cut_root="$ROOT"
+if [ -z "${AUTOCUT_RELEASE_LOCAL:-}" ]; then
 	cut_root="$WORK/cut"
 	origin_url=$(git -C "$ROOT" config --get remote.origin.url) || die "no remote.origin.url in $ROOT"
-	git clone -q --no-hardlinks "$origin_url" "$cut_root" || die "cannot clone $origin_url for the cut"
+	git clone -q --no-hardlinks -- "$origin_url" "$cut_root" || die "cannot clone origin for the cut"
 	git -C "$cut_root" fetch -q --tags origin || die "cannot fetch tags into the cut clone"
 	git -C "$cut_root" switch -q -C main "$source_sha" || die "cannot check out $source_sha in the cut clone"
-	release_cmd="bash $cut_root/scripts/release-local.sh"
 fi
+run_cut() (
+	export TMPDIR="$WORK" OMP_KIT_RELEASE_DEFER_ADVANCE=1 OMP_KIT_RELEASE_EXPECTED_SOURCE="$source_sha"
+	[ -z "$hotfix" ] || set -- "$@" --hotfix-decision "$hotfix"
+	if [ -n "${AUTOCUT_RELEASE_LOCAL:-}" ]; then
+		# shellcheck disable=SC2086 # fixture command may carry its interpreter
+		exec $AUTOCUT_RELEASE_LOCAL "$@"
+	fi
+	export OMP_KIT_RELEASE_LOCAL_COPIED=1 OMP_KIT_RELEASE_LOCAL_ROOT="$cut_root"
+	export OMP_KIT_RELEASE_CONTROL_SCRIPTS="$scripts"
+	exec /bin/bash "$controller" "$@"
+)
 set -- --version "$version" --source "$source_sha"
-# release-local installs by default; autocut installs below from the public assets exactly as an operator does.
 if [ "$dry_run" = 1 ]; then set -- "$@" --dry-run; else set -- "$@" --no-install; fi
-# The stderr of the cut is kept: a transient attest failure leaves the tag and the draft, which is resumable.
 release_err="$WORK/release.err"
-# shellcheck disable=SC2086  # the release command may carry its interpreter
-if TMPDIR="$WORK" $release_cmd "$@" >&2 2>"$release_err"; then cut_ok=1; else cut_ok=0; fi
+if run_cut "$@" >&2 2>"$release_err"; then cut_ok=1; else cut_ok=0; fi
 cat "$release_err" >&2
 if [ "$cut_ok" = 0 ] && [ "$dry_run" = 0 ] && grep -q "draft v$version kept" "$release_err"; then
-	# RELRESUME1: adopt the kept tag and draft, re-dispatch attest, verify. Once; a second failure is a real refusal.
 	decide RESUMING "release-local kept draft v$version; resuming it once" "$source_sha" "$version" >/dev/null
-	# shellcheck disable=SC2086
-	if TMPDIR="$WORK" $release_cmd --resume-from-draft --version "$version" --no-install >&2 2>"$release_err"; then cut_ok=1; fi
+	if run_cut --resume-from-draft --version "$version" --no-install >&2 2>"$release_err"; then cut_ok=1; fi
 	cat "$release_err" >&2
-fi
-# AUTOCUTADVANCE1 (ompkit-2uubn): v$version is public when release-local says its next-version commit did not land and names
-# `release-local --advance-only` as the retry (2026-11-23: a landing after the source touched a shipped changelog fragment, the
-# cut clone's next-version commit conflicted with origin, and the job stopped with the release published and nothing installed).
-# The advance reads published state only, so it runs from a fresh clone of origin/main, which already holds the landing.
-# Up to three attempts: another landing can move origin between the clone and the push.
-if [ "$cut_ok" = 0 ] && [ "$dry_run" = 0 ] && grep -q -F "release-local --advance-only --version $version" "$release_err"; then
-	attempt=0
-	while [ "$cut_ok" = 0 ] && [ "$attempt" -lt 3 ]; do
-		attempt=$((attempt + 1))
-		decide ADVANCING "v$version is published but its next-version commit did not land; advance-only from a fresh clone of origin/main (attempt $attempt of 3)" "$source_sha" "$version" >/dev/null
-		advance_cmd=${AUTOCUT_ADVANCE:-}
-		if [ -z "$advance_cmd" ]; then
-			advance_root="$WORK/advance.$attempt"
-			advance_origin=$(git -C "$ROOT" config --get remote.origin.url) || die "no remote.origin.url in $ROOT"
-			if git clone -q --no-hardlinks "$advance_origin" "$advance_root" && git -C "$advance_root" fetch -q --tags origin; then
-				advance_cmd="bash $advance_root/scripts/release-local.sh"
-			else
-				printf 'autocut: cannot clone %s for the advance (attempt %s)\n' "$advance_origin" "$attempt" >&2
-				sleep "${AUTOCUT_ADVANCE_PAUSE_S:-5}"
-				continue
-			fi
-		fi
-		# shellcheck disable=SC2086
-		if TMPDIR="$WORK" $advance_cmd --advance-only --version "$version" >&2 2>"$release_err"; then cut_ok=1; fi
-		cat "$release_err" >&2
-		[ "$cut_ok" = 1 ] || sleep "${AUTOCUT_ADVANCE_PAUSE_S:-5}"
-	done
 fi
 if [ "$cut_ok" = 0 ]; then
 	decide FAILED "release-local refused or failed for $version at $source_sha (its stderr above)" "$source_sha" "$version"
@@ -188,6 +173,31 @@ if [ "$dry_run" = 1 ]; then
 	decide CUT "dry run complete; nothing tagged or installed" "$source_sha" "$version"
 	exit 0
 fi
+# A successful cut is the publication boundary. Start the same guarded worker
+# as a manual cut; its eventual result cannot gate verified-tag installation.
+if [ -n "${AUTOCUT_ADVANCE:-}" ]; then
+	# shellcheck disable=SC2086 # fixture command may carry its interpreter
+	set -- $AUTOCUT_ADVANCE
+else
+	set -- /bin/bash "$controller"
+fi
+OMP_KIT_RELEASE_EXPECTED_SOURCE="$source_sha" OMP_KIT_RELEASE_LOCAL_COPIED=1 \
+	OMP_KIT_RELEASE_LOCAL_ROOT="$ROOT" TMPDIR="$WORK" \
+	run_bounded --timeout 3600 -- "$@" \
+	--advance-only --fresh-main --version "$version" >"$WORK/advance.log" 2>&1 &
+advance_pid=$!
+finish_advance() {
+	advance_rc=0
+	wait "$advance_pid" || advance_rc=$?
+	cat "$WORK/advance.log" >&2
+	if [ "$advance_rc" = 0 ]; then
+		decide ADVANCE_OK "v$version next-version metadata is on hosted main; qualification follows normal post-land checks" "$source_sha" "$version" >&2
+	else
+		decide ADVANCE_FAILED "v$version next-version advance failed (rc $advance_rc); retry: release-local --advance-only --fresh-main --version $version" "$source_sha" "$version" >&2
+	fi
+}
+kitlib_tmp_atexit finish_advance
+
 install_cmd=${AUTOCUT_INSTALL:-}
 if [ -z "$install_cmd" ]; then
 	assets="$HOME/.local/opt/omp-kit/update-assets/$version"

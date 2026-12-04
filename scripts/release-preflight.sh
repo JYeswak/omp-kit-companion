@@ -27,6 +27,29 @@ release_preflight_verdict() (
 release_preflight_published_base() {
 	jq -er '[.[][] | select(.draft == false and .prerelease == false) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))] | sort_by(ltrimstr("v") | split(".") | map(tonumber)) | last'
 }
+release_preflight_hotfix_decision() {
+	case "$1" in
+		J-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9]) return 0 ;;
+		*) printf 'Only a Joshua decision authorizes a hotfix; supply --hotfix-decision J-YYYY-MM-DD-NN\n' >&2; return 2 ;;
+	esac
+}
+release_preflight_cadence() (
+	# HOTFIX_DECISION [RELEASES_JSON]. A missing/unreadable hosted clock is not a waiver.
+	decision=$1
+	[ -z "$decision" ] || release_preflight_hotfix_decision "$decision" || exit $?
+	today=$(date -u +%Y-%m-%d) || exit 1
+	state=$(jq -er --arg today "$today" '
+		[.[][] | select(.draft == false and .prerelease == false) | .published_at | fromdateiso8601]
+		| max | todateiso8601 | split("T")[0]
+		| if . > $today then error("published_at is in the future") elif . == $today then "TODAY" else "PRIOR_DAY" end
+	' ${2:+"$2"}) || { printf 'RELEASE_CADENCE_UNKNOWN: cannot read newest stable hosted published_at\n'; exit 1; }
+	if [ -n "$decision" ]; then
+		printf 'RELEASE_CADENCE_HOTFIX: %s\n' "$decision"
+	elif [ "$state" = TODAY ]; then
+		printf 'RELEASE_CADENCE_WAIT: stable release already published on %s UTC; only a Joshua decision authorizes a hotfix (--hotfix-decision J-YYYY-MM-DD-NN)\n' "$today"
+		exit 4
+	fi
+)
 release_preflight_product_beads() (
 	# REPO BASE_TAG SOURCE_COMMIT. Resolve both from Git, not a prior readiness report.
 	notes=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/release-notes.sh || exit 1
@@ -34,12 +57,18 @@ release_preflight_product_beads() (
 	sh "$notes" product-beads --base-tag "$2" --head "$3"
 )
 release_preflight_current_product_beads() {
-	# REPOSITORY REPO SOURCE_COMMIT [EXPECTED_BASE_TAG]. Recheck publication state before writes.
+	# REPOSITORY REPO SOURCE_COMMIT [EXPECTED_BASE_TAG] [LOCAL_HOTFIX_DECISION].
 	releases=$(gh api --paginate --slurp "repos/$1/releases?per_page=100") || return 1
 	base=$(printf '%s\n' "$releases" | release_preflight_published_base) || return 1
 	if [ -n "${4:-}" ] && [ "$base" != "$4" ]; then
 		printf 'RELEASE_PRODUCT_BASE_MOVED: allocated %s; current published base is %s\n' "$4" "$base" >&2
 		return 4
+	fi
+	# Local publishers pass a fifth argument (empty for a normal cut). The
+	# separately qualified signing route continues to check just its floor/base.
+	if [ "$#" -ge 5 ]; then
+		cadence=$(printf '%s\n' "$releases" | release_preflight_cadence "$5") || { printf '%s\n' "$cadence" >&2; return 4; }
+		[ -z "$cadence" ] || printf '%s\n' "$cadence"
 	fi
 	release_preflight_product_beads "$2" "$base" "$3"
 }
@@ -104,7 +133,7 @@ release_preflight_ci() {
 check=${1:-}
 [ "$#" -eq 0 ] || shift
 case "$check" in
-	version|signing|attestation|verdict|releases|export|next_version|ci|product_beads|current_product_beads)
+	version|signing|attestation|verdict|releases|export|next_version|ci|product_beads|current_product_beads|cadence|hotfix_decision)
 		"release_preflight_$check" "$@" ;;
-	*) printf 'release-preflight: expected version|signing|attestation|verdict|releases|export|next_version|ci|product_beads|current_product_beads\n' >&2; exit 2 ;;
+	*) printf 'release-preflight: expected version|signing|attestation|verdict|releases|export|next_version|ci|product_beads|current_product_beads|cadence|hotfix_decision\n' >&2; exit 2 ;;
 esac

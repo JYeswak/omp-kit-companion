@@ -7,7 +7,7 @@ import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process
 afterAll(cleanupAllOwnedTmp);
 import { attestStage, downloadStage, helperScript, releaseStage, stagePrelude } from "./release-local-fixture.ts";
 import { startGithubApi } from "./github-api-fixture.ts";
-import { gitFixtureEnv, legacyReleaseReadme } from "./release-fixture.ts";
+import { fixture as releaseFixture, gitFixtureEnv, legacyReleaseReadme, originMain, publishEvidence, showMain } from "./release-fixture.ts";
 
 // LOCAL-RELEASE-V1 (ompkit-v66l.27.11, docs/release-signing.md): enabling release.yml must never start the
 // expensive pipeline. Its default mode runs only attest-local; every other job needs mode=ci-pipeline.
@@ -76,7 +76,6 @@ test("release-local.sh dry run never pushes or reaches a GitHub write", () => {
 	for (const write of ["push --porcelain origin", "gh release create", "gh workflow run release.yml"])
 		expect(script.indexOf(write)).toBeGreaterThan(dryExit);
 	expect(script.split("\n").filter(line => line.includes(" push ") && line.includes("--force"))).toEqual([]);
-	expect(script).toContain('if [ "$DRY_RUN" = 1 ]; then\n\t\tsay "dry run prepare: committed');
 	expect(script).not.toContain("-f mode=ci-pipeline");
 	expect(Bun.spawnSync(["bash", "-n", join(ROOT, "scripts/release-local.sh")]).exitCode).toBe(0);
 });
@@ -282,7 +281,7 @@ function initFixtureRepo(work: string, env: Record<string, string>): string {
 	if (result.rc !== 0) throw new Error(new TextDecoder().decode(result.stderr));
 	return repo;
 }
-const qualification = releaseStage("stage verdict\n", 'if ! bounded 30 python3 "$SRC/scripts/full-suite-verdict-store.py" require-pass \\\n\t--repo "$ROOT" --tree "$source_tree" --role main --judge-root "$SRC" --suite-root "$SRC" \\\n\t>"$WORK/full-suite-verdict.out"');
+const qualification = releaseStage('require_main_verdict "$source_tree"\n', "substep source.spawn-smoke");
 
 function expectSubstepTiming(output: string, name: string): void {
 	const prefix = `== substep ${name}`;
@@ -352,163 +351,63 @@ ${releaseStage("substep verdict.signing-preflight", "# -------------------------
 		expect(stdout + new TextDecoder().decode(result.stderr)).not.toContain("private-password-input");
 	} finally { rmSync(work, { recursive: true, force: true }); }
 }, fixtureDeadlineS(30) * 1_000);
-for (const verdict of ["cached", "flaked", "missing-main", "queued", "failure"] as const) {
-	test(`release qualification ${verdict} uses the exact-source main verdict`, async () => {
-		const work = realpathSync(ownedTmp("release-verdict-wait", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+for (const verdict of ["PASS", "flakes", "MISS", "FAIL", "RUNTIME_MISMATCH", "rc0-not-pass"] as const) {
+	test(`release qualification ${verdict} reads the exact-source main verdict without starting a suite`, async () => {
+		const work = realpathSync(ownedTmp("release-verdict-read", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
 		const env = gitFixtureEnv(work);
-		initFixtureRepo(work, env);
-		const bin = join(work, "bin");
-		mkdirSync(bin);
-		// The producer's queue acknowledgement alone cannot prove qualification.
+		const repo = initFixtureRepo(work, env);
+		const scriptDir = join(repo, "scripts"), judge = join(work, "export"), bin = join(work, "bin");
+		for (const dir of [scriptDir, join(judge, "scripts"), bin]) mkdirSync(dir, { recursive: true });
+		cpSync(join(ROOT, "scripts/release-preflight.sh"), join(scriptDir, "release-preflight.sh"));
+		writeFileSync(join(judge, "scripts/fixed-env.sh"), ":\n");
+		writeFileSync(join(scriptDir, "release-verdict.sh"), 'printf "suite started\\n" >"$RELEASE_TEST_WORK/producer"\nexit 4\n');
+		const mismatch = "RUNTIME_MISMATCH stored env-aaaa current env-bbbb (stored PASS)";
 		writeFileSync(join(bin, "python3"), `#!/bin/sh
-echo "$*" >>"$RELEASE_TEST_WORK/reads"
+case "$1" in -B) shift 2 ;; esac
+printf '%s\\n' "$*" >>"$RELEASE_TEST_WORK/reads"
 if [ "$2" = flakes ]; then
-  [ "$RELEASE_TEST_VERDICT" != flaked ] || printf 'tests/cli/once_test.py\\n'
+  [ "$RELEASE_TEST_VERDICT" != flakes ] || printf 'tests/cli/once_test.py\\n'
   exit 0
 fi
-if [ "$RELEASE_TEST_VERDICT" = cached ] || [ "$RELEASE_TEST_VERDICT" = flaked ]; then echo PASS; exit 0; fi
-if [ -f "$RELEASE_TEST_WORK/triggered" ]; then
-  if [ "$RELEASE_TEST_VERDICT" = failure ]; then echo FAIL; exit 1; fi
-  echo PASS; exit 0
-fi
-echo MISS; exit 1
+case "$RELEASE_TEST_VERDICT" in
+  PASS|flakes) echo PASS ;;
+  rc0-not-pass) echo MISS ;;
+  RUNTIME_MISMATCH) echo ${JSON.stringify(mismatch)}; exit 1 ;;
+  *) echo "$RELEASE_TEST_VERDICT"; exit 1 ;;
+esac
 `);
-		writeFileSync(join(bin, "sh"), `#!/bin/sh
-printf '%s\\n' "$*" >"$RELEASE_TEST_WORK/producer"
-touch "$RELEASE_TEST_WORK/triggered"
-`);
-		chmodSync(join(bin, "python3"), 0o755); chmodSync(join(bin, "sh"), 0o755);
+		chmodSync(join(bin, "python3"), 0o755);
 		try {
+			const source = "0123456789012345678901234567890123456789";
 			const result = await runFixtureAsync(["bash", "-c", `${stagePrelude}
-ROOT="$WORK/repo"; SRC="$WORK/export"; SOURCE=0123456789012345678901234567890123456789; source_tree=exact-tree
+ROOT="$WORK/repo"; SRC="$WORK/export"; SOURCE=${source}; source_tree=exact-tree
 ${qualification}
-${releaseStage('if ! bounded 30 python3 "$SRC/scripts/full-suite-verdict-store.py" require-pass \\\n\t--repo "$ROOT" --tree "$source_tree" --role main --judge-root "$SRC" --suite-root "$SRC" \\\n\t>"$WORK/full-suite-verdict.out"', "substep verdict.signing-preflight")}
 substep ''`, "release-verdict-test", work], {
 				cwd: ROOT, env: { ...env, PATH: `${bin}:${env.PATH ?? ""}`, RELEASE_TEST_WORK: work, RELEASE_TEST_VERDICT: verdict }, floor_s: 10,
 			});
-			expect(result.rc, new TextDecoder().decode(result.stderr)).toBe(verdict === "failure" ? 4 : 0);
-			if (verdict !== "failure") {
-				const stdout = new TextDecoder().decode(result.stdout);
-				for (const step of ["verdict.store-lookup", "verdict.readback",
-					...(verdict === "cached" || verdict === "flaked" ? [] : ["verdict.producer", "verdict.polling"])])
-					expectSubstepTiming(stdout, step);
-				if (verdict === "flaked") expect(stdout).toContain("== full-suite flake: tests/cli/once_test.py (passed on single rerun)");
-				else expect(stdout).not.toContain("full-suite flake:");
-			}
-			if (verdict === "cached" || verdict === "flaked") expect(existsSync(join(work, "producer"))).toBe(false);
-			else expect(readFileSync(join(work, "producer"), "utf8")).toContain("--commit 0123456789012345678901234567890123456789 --no-fetch");
-			const reads = readFileSync(join(work, "reads"), "utf8");
-			expect(reads).toContain("require-pass --repo");
-			expect(reads.split("\n").filter(Boolean).every(line => line.includes("--tree exact-tree") && line.includes(`--judge-root ${work}/export`))).toBe(true);
-		} finally { rmSync(work, { recursive: true, force: true }); }
-	}, fixtureDeadlineS(30) * 1_000);
-}
-
-// VERDICTSTARVE1 (ompkit-fp72.120.16.198): a real fixture holder process owns release-verdict's lock and runs a
-// child whose argv names the commit it judges, as release-verdict.sh's runner children do. On the third verdict read
-// a push lands: the one-slot queue now names a newer commit. A holder judging another commit has then skipped the
-// prepare: the stage stops VERDICT_STARVED on the next poll. A holder judging the prepare lets the stage proceed.
-for (const holderJudges of ["other", "prepare"] as const) {
-	test(`VERDICTSTARVE1 verdict wait ${holderJudges === "other" ? "stops when the holder skips the prepare" : "proceeds while the holder judges the prepare"}`, async () => {
-		const work = realpathSync(ownedTmp("verdictstarve", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
-		const env = gitFixtureEnv(work);
-		const repo = initFixtureRepo(work, env);
-		const state = join(repo, ".git/omp-kit");
-		const wanted = join(state, "release-verdict.wanted");
-		mkdirSync(join(state, "release-verdict.lock"), { recursive: true });
-		const source = "0123456789012345678901234567890123456789", other = "a".repeat(40), pushed = "b".repeat(40);
-		const bin = join(work, "bin");
-		mkdirSync(bin);
-		writeFileSync(join(bin, "python3"), `#!/bin/sh
-echo "$*" >>"$RELEASE_TEST_WORK/reads"
-n=$(($(wc -l <"$RELEASE_TEST_WORK/reads")))
-[ "$n" -ne 3 ] || printf '%s\\n' ${pushed} >${JSON.stringify(wanted)}
-if [ ${holderJudges} = prepare ] && [ "$n" -ge 4 ]; then echo PASS; exit 0; fi
-echo MISS; exit 1
-`);
-		// The producer behaves like release-verdict.sh under a live holder: queue the commit and return 0.
-		writeFileSync(join(bin, "sh"), `#!/bin/sh
-printf '%s\\n' "$*" >>"$RELEASE_TEST_WORK/producer"
-printf '%s\\n' ${source} >${JSON.stringify(wanted)}
-echo "release-verdict: run holder holds the lock; it will judge ${source} next"
-`);
-		chmodSync(join(bin, "python3"), 0o755); chmodSync(join(bin, "sh"), 0o755);
-		writeFileSync(join(work, "holder.sh"), `printf '%s\\n' "$$" >"$1/release-verdict.lock/pid"
-/bin/bash -c 'exec -a "$0" /bin/sleep 120' "sh $2/tree/scripts/full-suite-verdict.sh --repo $3 --commit $4 --judge-role main" </dev/null &
-printf '%s\\n' "$!" >"$2/runner.pid"
-echo ready
-wait
-`);
-		const judged = holderJudges === "other" ? other : source;
-		try {
-			const started = Date.now();
-			// The fixture shell owns the holder: it starts it, waits for its runner child, and stops both on every exit.
-			const result = await runFixtureAsync(["bash", "-c", `${stagePrelude}
-exec 3< <(/bin/sh "$WORK/holder.sh" "$WORK/repo/.git/omp-kit" "$WORK" "$WORK/repo" ${judged})
-IFS= read -r _ <&3
-trap 'kill "$(cat "$WORK/runner.pid")" "$(cat "$WORK/repo/.git/omp-kit/release-verdict.lock/pid")" 2>/dev/null || :' EXIT
-ROOT="$WORK/repo"; SRC="$WORK/export"; SOURCE=${source}; source_tree=exact-tree
-${qualification}`, "verdict-starve-test", work], {
-				cwd: ROOT, env: { ...env, PATH: `${bin}:${env.PATH ?? ""}`, RELEASE_TEST_WORK: work }, floor_s: 30,
-			});
 			const stdout = new TextDecoder().decode(result.stdout);
 			const stderr = new TextDecoder().decode(result.stderr);
+			expect(existsSync(join(work, "producer")), stderr).toBe(false);
 			const reads = readFileSync(join(work, "reads"), "utf8").trim().split("\n");
-			expect(readFileSync(join(work, "producer"), "utf8")).toBe(`${join(work, "repo/scripts/release-verdict.sh")} --commit ${source} --no-fetch\n`);
-			const holderPid = readFileSync(join(state, "release-verdict.lock/pid"), "utf8").trim();
-			// First poll: the prepare is still queued (or judged), so the stage waits and says what the holder judges.
-			expect(stdout).toContain(`verdict wait for ${source}: release-verdict run ${holderPid} judges ${judged}; queued next ${source}`);
-			// One pre-check read, then one per poll; stop on the first poll after the push.
-			expect(reads.length).toBe(4);
-			if (holderJudges === "other") {
-				expect(result.rc, stderr).toBe(4);
-				expectSubstepTiming(stdout, "verdict.per-repo-holder");
-				expect(stderr).toContain(`VERDICT_STARVED: release-verdict run ${holderPid} judges ${other} and queues ${pushed} next, so it skips prepare ${source}`);
-				expect(stderr).toContain(`sh scripts/release-verdict.sh --commit ${source} --no-fetch`);
-				expect(stderr).toContain(`scripts/release-local.sh --source ${source} --version 0.0.0`);
-			} else {
-				expect(result.rc, stderr).toBe(0);
-				expect(stderr).not.toContain("VERDICT_STARVED");
+			const pass = verdict === "PASS" || verdict === "flakes";
+			expect(result.rc, stderr).toBe(pass ? 0 : 4);
+			expect(reads.map(line => line.split(" ")[1])).toEqual(pass ? ["require-pass", "flakes"] : ["require-pass"]);
+			for (const read of reads) {
+				expect(read).toContain(`--repo ${repo} --tree exact-tree --role main`);
+				expect(read).toContain(`--judge-root ${judge} --suite-root ${judge}`);
 			}
-			// Two 3 s polls plus fixture reads stay inside the fixture's 20 s bound.
-			expect(Date.now() - started).toBeLessThan(fixtureDeadlineS(20) * 1_000);
-		} finally {
-			rmSync(work, { recursive: true, force: true });
-		}
-	}, fixtureDeadlineS(40) * 1_000);
-}
-
-// A main runtime mismatch refuses without launching another qualification.
-	test("RUNTIMEMISS1 verdict stage refuses a main runtime mismatch", async () => {
-		const work = realpathSync(ownedTmp("runtimemiss", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
-		const env = gitFixtureEnv(work);
-		initFixtureRepo(work, env);
-		const bin = join(work, "bin");
-		mkdirSync(bin);
-		const mismatch = "RUNTIME_MISMATCH stored env-aaaa current env-bbbb: PATH added /seat/agent-bin (stored PASS)";
-		writeFileSync(join(bin, "python3"), `#!/bin/sh
-echo "$*" >>"$RELEASE_TEST_WORK/reads"
-case "$2" in require-pass) echo ${JSON.stringify(mismatch)}; exit 1 ;; esac
-`);
-		writeFileSync(join(bin, "sh"), `#!/bin/sh
-printf '%s\\n' "$*" >>"$RELEASE_TEST_WORK/producer"
-`);
-		chmodSync(join(bin, "python3"), 0o755); chmodSync(join(bin, "sh"), 0o755);
-		try {
-			const result = await runFixtureAsync(["bash", "-c", `${stagePrelude}
-ROOT="$WORK/repo"; SRC="$WORK/export"; SOURCE=0123456789012345678901234567890123456789; source_tree=exact-tree
-${qualification}`, "runtimemiss-test", work], {
-				cwd: ROOT, env: { ...env, PATH: `${bin}:${env.PATH ?? ""}`, RELEASE_TEST_WORK: work }, floor_s: 10,
-			});
-			const stderr = new TextDecoder().decode(result.stderr);
-			expect(result.rc, stderr).toBe(4);
-			const reads = readFileSync(join(work, "reads"), "utf8").trim().split("\n");
-				expect(stderr).toContain(`release-local: refused: ${mismatch} (main verdict of prepare 0123456789012345678901234567890123456789`);
-				expect(stderr).not.toContain("VERDICT_STARVED");
-				expect(existsSync(join(work, "producer"))).toBe(false);
-				expect(reads.length).toBe(1);
+			if (pass) {
+				expect(stdout).toContain("full-suite verdict exact-tree: PASS (main role)");
+				expectSubstepTiming(stdout, "verdict.readback");
+			} else {
+				expect(stderr).toContain(`NOT_QUALIFIED: source ${source}`);
+				expect(stderr).toContain(verdict === "RUNTIME_MISMATCH" ? mismatch : verdict === "rc0-not-pass" ? "MISS" : verdict);
+			}
+			if (verdict === "flakes") expect(stdout).toContain("== full-suite flake: tests/cli/once_test.py (passed on single rerun)");
+			else expect(stdout).not.toContain("full-suite flake:");
 		} finally { rmSync(work, { recursive: true, force: true }); }
 	}, fixtureDeadlineS(30) * 1_000);
+}
 
 for (const failure of ["none", "http", "bytes"] as const) {
 	test(`public release downloads ${failure === "none" ? "overlap without rejecting valid bytes" : "refuse " + failure + " failures"}`, async () => {
@@ -731,91 +630,110 @@ test("CHANGELOGCATCHUP1 catch-up gives each tag its own section, holding exactly
 	} finally { rmSync(work, { recursive: true, force: true }); }
 }, fixtureDeadlineS(90) * 1_000);
 
-test("CHANGELOGCATCHUP1 a release whose install ends PARTIAL still advances the version on main, then refuses naming the install", () => {
-	const { work, env, repo, git } = catchUpRepo("catchup-partial");
-	const origin = join(work, "origin.git");
-	const prefix = join(work, "kit");
-	try {
-		git(work, ["init", "-q", "--bare", "-b", "main", origin]);
-		git(work, ["init", "-q", "-b", "main", repo]);
-		for (const dir of ["scripts", "changelog.d"]) mkdirSync(join(repo, dir), { recursive: true });
-		for (const name of ["release-notes.sh", "release-notes.ts", "stamp-release-line.sh", "kitlib-tmp.sh"]) cpSync(join(ROOT, "scripts", name), join(repo, "scripts", name));
-		writeFileSync(join(repo, "README.md"), legacyReleaseReadme("1.2.4"));
-		writeFileSync(join(repo, "package.json"), catchUpPackage("1.2.4"));
-		writeFileSync(join(repo, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-01-01\n\n### Changed\n\n- Base release.\n");
-		writeFileSync(join(repo, "changelog.d/shipped.md"), "### Fixed\n\n- Shipped in v1.2.4.\n");
-		git(repo, ["add", "."]); git(repo, ["commit", "-qm", "release 1.2.4"]);
-		git(repo, ["remote", "add", "origin", origin]);
-		git(repo, ["push", "-q", "origin", "main"]);
-		const source = git(repo, ["rev-parse", "HEAD"]);
-		git(repo, ["tag", "v1.2.4"]); git(repo, ["push", "-q", "origin", "v1.2.4"]);
-		// The 0.2.89 install: the updater refuses a previous PARTIAL's pending receipt, which release-local never reconciles.
+for (const scenario of ["advance-ok", "advance-failed", "install-partial"] as const) {
+	test(`verified release ${scenario} keeps install and guarded hosted-main advance independent`, () => {
+		const f = releaseFixture(`nextver-${scenario}`, "1.2.4");
+		const { work, repo } = f;
+		const source = originMain(f);
+		f.git(repo, "tag", "v1.2.4", source);
+		f.git(repo, "push", "-q", "origin", "v1.2.4");
+		writeFileSync(join(repo, "changelog.d/later.md"), "### Added\n\n- Landed after the tag.\n");
+		publishEvidence(f);
+		const prefix = join(work, "kit"), installMark = join(work, "installed");
+		const trace = join(work, "hooks-ran");
+		for (const name of ["pysafe.py", "kitlib_io.py", "release-local.sh"])
+			cpSync(join(ROOT, "scripts", name), join(repo, "scripts", name));
+		// Bootstrap fixture hooks in every fresh clone, then let real Git run them for
+		// the real stock metadata commit and push. No hooks are copied from the caller.
+		for (const [installer, hook] of [["install-commit-msg-bead.sh", "pre-commit"], ["install-pre-push-gate.sh", "pre-push"]]) {
+			const hookFile = join(work, hook!);
+			const body = hook === "pre-commit"
+				? `git rev-parse HEAD >>${JSON.stringify(trace)}\n`
+				: `for _ in $(seq ${Math.ceil(fixtureDeadlineS(5) * 10)}); do
+  if [ -f ${JSON.stringify(installMark)} ]; then
+    echo push >>${JSON.stringify(trace)}
+    exit ${scenario === "advance-failed" ? 1 : 0}
+  fi
+  sleep 0.1
+done
+echo "advance deadlocked with install" >&2
+exit 9
+`;
+			writeFileSync(hookFile, `#!/bin/sh\n${body}`);
+			chmodSync(hookFile, 0o755);
+			writeFileSync(join(repo, "scripts", installer!), `#!/bin/sh\ncp -p ${JSON.stringify(hookFile)} "$1/.git/hooks/${hook}"\n`);
+		}
+		f.git(repo, "add", "changelog.d/later.md", "scripts/install-commit-msg-bead.sh", "scripts/install-pre-push-gate.sh");
+		f.git(repo, "commit", "-qm", "land fixture hook providers after the tagged source");
+		f.git(repo, "push", "-q", "origin", "main");
+		const before = originMain(f);
 		mkdirSync(join(prefix, "bin"), { recursive: true });
 		writeFileSync(join(prefix, "bin/omp-kit"), `#!/bin/sh
-echo '{"ok":false,"data":{"action":"PARTIAL","overall":"FAIL","scope":"kit"},"commands":[],"errors":[{"code":"PENDING_RECOVERY","message":"Previous kit/OMP update requires recovery"}]}'
-exit 1
+case "$1" in
+update)
+  [ "$(git -C ${JSON.stringify(f.origin)} rev-parse main)" = ${before} ] || exit 7
+  [ "$5" = 1.2.4 ] || exit 8
+  : >${JSON.stringify(installMark)}
+  ${scenario === "install-partial"
+		? `echo '{"ok":false,"data":{"action":"PARTIAL","overall":"FAIL"},"errors":[{"code":"PENDING_RECOVERY"}]}'; exit 1`
+		: `echo '{"ok":true,"data":{"action":"UPDATED","active_version":"1.2.4"}}'`} ;;
+apply) echo '{"ok":true}' ;;
+--version) echo 'omp-kit 1.2.4' ;;
+*) exit 99 ;;
+esac
 `);
 		chmodSync(join(prefix, "bin/omp-kit"), 0o755);
-		// The production refusal, install stage, advance and post-verify tail; only the kit transport is a fixture.
-		const productionDie = releaseStage("ADVANCE_PENDING=0\nadvance_after_refusal() {", "\nsay() {");
-		const advanceFunction = releaseStage("# NEXTVERSION1 (ompkit-d8qic", "\n# VERSIONSRC1");
-		const tail = releaseStage("RELEASED_AT=$(date +%s)\n", "\nadvance_next_version\n");
-		const fixture = join(work, "partial.sh");
+		const align = join(prefix, "releases/1.2.4/skills/fleet-restart/scripts");
+		mkdirSync(align, { recursive: true });
+		writeFileSync(join(align, "fleet_restart.py"), `print('{"ok":true,"version":"1.2.4","stale":[],"links":[{"ok":true}]}')\n`);
+		const fixture = join(work, "verified.sh");
 		writeFileSync(fixture, `set -euo pipefail
-${productionDie}
-say() { echo "== $*"; }
+if [ "\${1:-}" = --advance-only ]; then exec /bin/bash "$FIXTURE_CUTTER" "$@"; fi
+${releaseStage("ADVANCE_PENDING=0\n", "\nDRY_RUN=0")}
 ROOT=$1; WORK=$2; STAGE_LOG="$WORK/stages"; : >"$STAGE_LOG"; CHILD=''
 . "$ROOT/scripts/kitlib-tmp.sh"
 ${helperScript}
-${advanceFunction}
+receipt() { printf 'fixture receipt: %s\\n' "$1"; }
 VERSION=1.2.4; SOURCE=${source}; INSTALL=1; INSTALLED=0; INSTALL_PREFIX=${JSON.stringify(prefix)}
+URL=fixture; RUN_ID=fixture
 PUB="$WORK/public"; mkdir "$PUB"; DARWIN="omp-kit-v$VERSION-darwin-arm64-none.tar.gz"; : >"$PUB/release-index.json"; : >"$PUB/$DARWIN"
-${tail}
-advance_next_version
-echo "unreachable: the install refusal must exit"
+${releaseStage("RELEASED_AT=$(date +%s)\n", '\nelse receipt released "$URL" "$RUN_ID"; fi')}
+else receipt released "$URL" "$RUN_ID"; fi
 `);
-		const result = runFixture(["bash", fixture, repo, work], { cwd: repo, env: { ...env, TMPDIR: work, README_GATE: join(work, "no-readme-update-gate") }, floor_s: 180 });
-		const stdout = new TextDecoder().decode(result.stdout);
-		const stderr = new TextDecoder().decode(result.stderr);
-		expect(result.rc, stderr).toBe(4);
-		expect(stdout).not.toContain("unreachable");
-		expect(stderr).toContain("release-local: refused: install update failed (rc 1); not the known live-browser, kit live-writer or deferred-live PARTIAL");
-		expect(stderr).toContain("v1.2.4 is published; advancing main to the next version before exiting");
-		// RELREMEDY1: the remedy is runnable: --index/--archive name sources kept past the work dir's cleanup.
-		const remedy = /not installed \(refusal above\); install it with: (\S+) update --apply --yes --version 1\.2\.4 --index (\/\S+) --archive (\/\S+)$/m.exec(stderr);
-		expect(remedy?.[1]).toBe(`${prefix}/bin/omp-kit`);
-		for (const source of [remedy![2]!, remedy![3]!]) expect(existsSync(source)).toBe(true);
-		// The advance landed on origin main: next patch, the v1.2.4 notes promoted, the shipped fragment folded.
-		const show = (path: string) => git(origin, ["show", `refs/heads/main:${path}`]);
-		expect(JSON.parse(show("package.json")).version).toBe("1.2.5");
-		expect(show("CHANGELOG.md")).toContain("## [1.2.4] - ");
-		expect(show("CHANGELOG.md")).toContain("- Shipped in v1.2.4.");
-		expect(git(origin, ["ls-tree", "-r", "--name-only", "refs/heads/main", "--", "changelog.d"])).toBe("");
-		expect(git(repo, ["rev-parse", "HEAD"])).toBe(git(origin, ["rev-parse", "refs/heads/main"]));
-	} finally { rmSync(work, { recursive: true, force: true }); }
-}, fixtureDeadlineS(180) * 1_000);
-
-test("CHANGELOGCATCHUP1 prepare starts the release fragment again after an advance folded it", () => {
-	const { work, env, repo, git } = catchUpRepo("catchup-prepare");
-	try {
-		git(work, ["init", "-q", "-b", "main", repo]);
-		writeFileSync(join(repo, "package.json"), catchUpPackage("1.2.3"));
-		writeFileSync(join(repo, "README.md"), "Current release: v1.2.3\n");
-		git(repo, ["add", "."]); git(repo, ["commit", "-qm", "advanced: changelog.d/774u.md was folded"]);
-		writeFileSync(join(work, "prepare.sh"), `set -euo pipefail
-die() { echo "$*" >&2; exit 4; }
-say() { echo "$*"; }
-ROOT=$1; WORK=$2; STAGE_LOG="$WORK/stages"; DRY_RUN=1; VERSION=1.2.4
-${helperScript}
-prepare_release
-`);
-		const result = runFixture(["bash", join(work, "prepare.sh"), repo, work], { cwd: repo, env, floor_s: 60 });
-		expect(result.rc, new TextDecoder().decode(result.stderr)).toBe(0);
-		expect(git(repo, ["show", "HEAD:changelog.d/774u.md"])).toBe("### Changed\n- Set CLI and OMP plugin version metadata to 1.2.4. The release is qualified on this prepare commit's exact exported tree before signing.");
-		expect(git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]).split("\n").sort()).toEqual(["README.md", "changelog.d/774u.md", "package.json"]);
-		expect(git(repo, ["status", "--porcelain"])).toBe("");
-	} finally { rmSync(work, { recursive: true, force: true }); }
-}, fixtureDeadlineS(60) * 1_000);
+		const result = runFixture(["bash", fixture, repo, work], { cwd: repo, env: { ...f.env, TMPDIR: work,
+			AGENT_NAME: "ReleaseFixture", FIXTURE_CUTTER: join(repo, "scripts/release-local.sh") }, floor_s: 60 });
+		const stdout = new TextDecoder().decode(result.stdout), stderr = new TextDecoder().decode(result.stderr);
+		expect(result.rc, stdout + stderr).toBe(scenario === "install-partial" ? 4 : 0);
+		expect(existsSync(installMark)).toBe(true);
+		expect(f.git(repo, "rev-parse", "HEAD")).toBe(before);
+		if (scenario === "install-partial") {
+			expect(stderr).toContain("install update failed (rc 1)");
+			const remedy = /not installed \(refusal above\); install it with: (\S+) update --apply --yes --version 1\.2\.4 --index (\/\S+) --archive (\/\S+)$/m.exec(stderr);
+			expect(remedy?.[1]).toBe(`${prefix}/bin/omp-kit`);
+			for (const asset of [remedy![2]!, remedy![3]!]) expect(existsSync(asset)).toBe(true);
+			expect(stdout).not.toContain("fixture receipt: installed");
+		} else {
+			expect(stdout).toContain("installed 1.2.4; every profile link aligned");
+			expect(stdout).toContain("fixture receipt: installed");
+		}
+		const pkg = JSON.parse(showMain(f, "package.json"));
+		if (scenario === "advance-failed") {
+			expect(stderr).toContain("ADVANCE_FAILED: v1.2.4 (rc 4)");
+			expect(stderr).not.toContain("advance deadlocked with install");
+			expect(originMain(f)).toBe(before);
+			expect([pkg.version, pkg.omp.version]).toEqual(["1.2.4", "1.2.4"]);
+			expect(readFileSync(trace, "utf8")).toBe(`${before}\npush\n`.repeat(3));
+		} else {
+			expect(stderr).toContain("ADVANCE_OK: v1.2.4");
+			expect(readFileSync(trace, "utf8")).toBe(`${before}\npush\n`);
+			expect(f.git(f.origin, "rev-parse", "main^")).toBe(before);
+			expect([pkg.version, pkg.omp.version]).toEqual(["1.2.5", "1.2.5"]);
+			expect(showMain(f, "CHANGELOG.md")).toContain("## [1.2.4] - ");
+			expect(showMain(f, "CHANGELOG.md")).toContain("- Shipped in the tagged source.");
+			expect(f.git(f.origin, "ls-tree", "-r", "--name-only", "main", "--", "changelog.d")).toBe("changelog.d/later.md");
+		}
+	}, fixtureDeadlineS(90) * 1_000);
+}
 
 // ADVANCEREF1 (ompkit-fp72.120.16.235): the next-version advance promotes the fragments' SOURCE bytes. A fragment changed
 // after the cut keeps only what it gained (v0.2.90: 774u.50.1 rewritten in b55c98c0dc), and an unchanged one is deleted.

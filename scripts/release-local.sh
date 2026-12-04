@@ -2,10 +2,8 @@
 # scripts/release-local.sh: LOCAL-RELEASE-V1 (ompkit-v66l.27.11, J-2026-10-18-30), the dsr-style local release.
 #
 # Run on the signing Mac. It cuts one omp-kit release without the CI qualification pipeline:
-#   1. prepare    NEXTVERSION1: origin/main already states the version; it is cut as is. Only when that version is
-#                 already tagged (bootstrap): version metadata commit, publish main, then qualify its exact export.
-#      preflight  --source resumes an exact origin/main commit; version must be unused (no tag/release/draft).
-#                 Its exact tree must have a reusable main-role full-suite PASS before the signing keychain opens.
+#   1. preflight  use the version already on origin/main (or an explicit --source there).
+#                 Its exact tree must have a stored main-role full-suite PASS; never start qualification here.
 #   2. build      after the verdict readback and signing-identity preflight, build every ship-set platform
 #                 (darwin-arm64-none, linux-arm64-gnu, linux-x64-gnu) from an exact-commit `git archive`
 #                 export with scripts/package-release.sh, exactly as ci.yml build-candidates does (bun
@@ -17,7 +15,7 @@
 #   4. checksum   SHA256SUMS over release-index.json and the archives.
 #   4b. rule-gate the postcheck's ttsr coverage gate (every rule needs fire+quiet
 #                 fixtures) on the exact-commit source; refusal exits 4 before any release tag/draft.
-#   --dry-run prepares a local commit but never pushes it or writes to GitHub; --source keeps the read-only cut preview.
+#   --dry-run never creates a commit, tags, or writes to GitHub.
 #   5. tag        push the lightweight tag v<version> -> source (never forced, never re-tagged).
 #   6. draft      create the draft release with the notes from release-notes.sh and require GitHub's recorded
 #                 digest of every asset to equal the local bytes.
@@ -27,16 +25,17 @@
 #   8. verify     download public bytes, check SHA256SUMS and the local bytes, verify the attached signatures
 #                 (or fetch legacy attestations for older tags), then check Gatekeeper on the darwin binary.
 #   9. install    default for real cuts: updater, narrow browser-state reconcile, all-profile relink,
-#                 real align and CLI version readback. --no-install explicitly stops at released.
+#                 real align and CLI version readback. After public verification, the next-version advance
+#                 runs independently from a fresh clone of hosted main and is reported separately.
 #
-# Usage: scripts/release-local.sh [--version X.Y.Z | --next] [--source SHA] [--dry-run] [--install | --no-install] [--caller-commit-next-version]
-# Resume only the next-version advance of a published release: --advance-only --version X.Y.Z
+# Usage: scripts/release-local.sh [--version X.Y.Z | --next] [--source SHA] [--dry-run] [--install | --no-install] [--hotfix-decision J-YYYY-MM-DD-NN] [--caller-commit-next-version]
+# Resume only the next-version advance of a published release: --advance-only --fresh-main --version X.Y.Z
 # Resume a release stranded after its draft (tag and draft exist, attest failed):
 #   --resume-from-draft --version X.Y.Z (adopts the tag and draft, re-dispatches attest, then verify/install/next-version)
 # If interrupted after tagging but before draft creation, add --source <expected-full-sha>:
 #   rebuild, qualify and sign that exact source, adopt only its matching tag, then create the missing draft.
 # --caller-commit-next-version prepares the next-version paths/message without committing or pushing them.
-# It exits 3 while that caller-owned commit is pending; it does not change the bootstrap prepare step.
+# It exits 3 while that caller-owned commit is pending (requires the caller's own main checkout).
 # Environment:
 #   TMPDIR                             an owned scratch directory (required); the build tree is removed on exit
 #   OMP_KIT_REPO                       GitHub repository (default: JYeswak/omp-kit-companion)
@@ -45,7 +44,7 @@
 #   OMP_KIT_SIGNING_KEYCHAIN           signing keychain (default: ~/Library/Keychains/uds-signing.keychain-db)
 #   OMP_KIT_SIGNING_KEYCHAIN_PASSWORD  file holding its password (default: ~/.config/uds/signing-keychain.pw)
 #   OMP_KIT_INSTALL_PREFIX             installed kit prefix (default: ~/.local/opt/omp-kit)
-# Exit: 0 installed/released (or dry run complete), 2 usage, 3 caller-owned next-version commit pending, 4 refused (a prepare may already be published).
+# Exit: 0 installed/released (or dry run complete), 2 usage, 3 caller-owned next-version commit pending, 4 refused.
 # bash only, never `sh`: macOS /bin/sh is bash in POSIX mode, which runs the early stages, then aborts on the process
 # substitution at the sign stage with no failing command, so the EXIT trap re-exited 0 (2026-10-22 lead run of 0.2.73).
 if [ -n "${OMP_KIT_RELEASE_LOCAL_COPIED:-}" ]; then
@@ -89,38 +88,39 @@ KEYCHAIN="${OMP_KIT_SIGNING_KEYCHAIN:-$HOME/Library/Keychains/uds-signing.keycha
 KEYCHAIN_PASSWORD="${OMP_KIT_SIGNING_KEYCHAIN_PASSWORD:-$HOME/.config/uds/signing-keychain.pw}"
 INSTALL_PREFIX="${OMP_KIT_INSTALL_PREFIX:-$HOME/.local/opt/omp-kit}"
 
-# CHANGELOGCATCHUP1 (ompkit-fp72.120.16.231): once the public verify stage proves vVERSION published, the next-version
-# advance needs only that tag. Before this, a refused install (0.2.88 and 0.2.89: PARTIAL) exited here and skipped it, so
-# main kept stating the published version and the next cut needed a bootstrap prepare commit plus its own verdict. A
-# refusal while ADVANCE_PENDING=1 (set after verify, cleared when the advance starts) still advances main, exactly as
-# --no-install does, then exits 4 naming the install command. Its own refusal (dirty paths, refused hooks) names the
-# advance-only retry command, and its die is a plain exit.
+# Only explicit caller-owned bookkeeping prepares files in the caller's checkout, even if install refuses.
 ADVANCE_PENDING=0
 advance_after_refusal() {
 	ADVANCE_PENDING=0
-	if [ "${CALLER_COMMIT_NEXT_VERSION:-0}" = 1 ]; then
-		echo "release-local: v$VERSION is published; checking caller-owned next-version bookkeeping before exiting" >&2
-	else
-		echo "release-local: v$VERSION is published; advancing main to the next version before exiting" >&2
-	fi
+	echo "release-local: v$VERSION is published; checking caller-owned next-version bookkeeping before exiting" >&2
 	advance_next_version
 	local advance_state="main states the next version"
 	if [ "${NEXT_VERSION_COMMIT_PENDING:-0}" = 1 ]; then
 		if [ -n "$NEXT_SHA" ]; then advance_state="next-version commit $NEXT_SHA awaits caller publication"
 		else advance_state="next-version files are prepared but not committed"; fi
 	fi
-	echo "release-local: refused: v$VERSION is published and $advance_state, but it is not installed (refusal above); install it with: ${INSTALL_REMEDY:-$INSTALL_PREFIX/bin/omp-kit update --apply --yes --version $VERSION --index <abs release-index.json> --archive <abs $DARWIN>}" >&2
+	print_install_remedy "$advance_state"
 }
-die() { echo "release-local: refused: $*" >&2; [ "${ADVANCE_PENDING:-0}" = 0 ] || advance_after_refusal; exit 4; }
+print_install_remedy() {
+	echo "release-local: refused: v$VERSION is published${1:+ and $1}, but it is not installed (refusal above); install it with: ${INSTALL_REMEDY:-$INSTALL_PREFIX/bin/omp-kit update --apply --yes --version $VERSION --index <abs release-index.json> --archive <abs $DARWIN>}" >&2
+}
+die() {
+	echo "release-local: refused: $*" >&2
+	if [ "${ADVANCE_PENDING:-0}" = 1 ]; then advance_after_refusal
+	elif [ -n "${RELEASED_AT:-}" ] && [ "${INSTALL:-0}" = 1 ] && [ "${INSTALLED:-0}" = 0 ]; then print_install_remedy ""; fi
+	exit 4
+}
 say() { echo "== $*"; }
 
 DRY_RUN=0
 ADVANCE_ONLY=0
+FRESH_MAIN=0
 RESUME_FROM_DRAFT=0
 RESUME_FROM_TAG=0
 CALLER_COMMIT_NEXT_VERSION=0
 NEXT_VERSION_COMMIT_PENDING=0
 VERSION=''
+HOTFIX_DECISION=''
 SOURCE=''
 NEXT=0
 TAG_PUSH_SECONDS=''
@@ -132,9 +132,13 @@ while [ "$#" -gt 0 ]; do
 	case "$1" in
 		--dry-run) DRY_RUN=1; shift ;;
 		--advance-only) ADVANCE_ONLY=1; shift ;;
+		--fresh-main) FRESH_MAIN=1; shift ;;
 		--resume-from-draft) RESUME_FROM_DRAFT=1; shift ;;
 		--caller-commit-next-version) CALLER_COMMIT_NEXT_VERSION=1; shift ;;
 		--version) VERSION="${2:-}"; shift 2 ;;
+		--hotfix-decision)
+			sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" hotfix_decision "${2:-}" || exit 2
+			HOTFIX_DECISION=$2; shift 2 ;;
 		--next) NEXT=1; shift ;;
 		--source) SOURCE="${2:-}"; shift 2 ;;
 		--install) INSTALL=1; shift ;;
@@ -146,10 +150,14 @@ done
 [ -z "$VERSION" ] || [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "release-local: --version must be X.Y.Z" >&2; exit 2; }
 [ -z "$SOURCE" ] || [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]] || { echo "release-local: --source must be a full commit SHA" >&2; exit 2; }
 [ "$NEXT" = 0 ] || [ -z "$VERSION" ] || { echo "release-local: use --next or --version, not both" >&2; exit 2; }
-[ "$NEXT" = 0 ] || [ -z "$SOURCE" ] || { echo "release-local: --next prepares HEAD; do not combine it with --source" >&2; exit 2; }
+[ "$NEXT" = 0 ] || [ -z "$SOURCE" ] || { echo "release-local: do not combine --next with --source" >&2; exit 2; }
 if [ "$ADVANCE_ONLY" = 1 ]; then
 	{ [ -n "$VERSION" ] && [ "$NEXT" = 0 ] && [ -z "$SOURCE" ] && [ "$DRY_RUN" = 0 ]; } ||
 		{ echo "release-local: use release-local --advance-only --version X.Y.Z without --next, --source or --dry-run" >&2; exit 2; }
+	[ -z "$HOTFIX_DECISION" ] || { echo "release-local: --hotfix-decision applies to publishing, not --advance-only" >&2; exit 2; }
+fi
+if [ "$FRESH_MAIN" = 1 ] && { [ "$ADVANCE_ONLY" != 1 ] || [ "$CALLER_COMMIT_NEXT_VERSION" = 1 ]; }; then
+	echo "release-local: --fresh-main is only for automatic --advance-only" >&2; exit 2
 fi
 if [ "$RESUME_FROM_DRAFT" = 1 ]; then
 	{ [ -n "$VERSION" ] && [ "$NEXT" = 0 ] && [ "$DRY_RUN" = 0 ] && [ "$ADVANCE_ONLY" = 0 ]; } ||
@@ -172,9 +180,8 @@ STARTED=$(date +%s)
 STAGE_LOG="$WORK/stages"
 : >"$STAGE_LOG"
 cleanup() {
-	# Preserve the interrupted stage's timing too: a qualification refusal must not erase its wait.
+	# Finish release/install diagnostics before reporting the independent advance.
 	substep ''
-	if declare -F verdict_queue_end >/dev/null; then verdict_queue_end; fi
 	stage ''
 	if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2>/dev/null || true; wait "$CHILD" 2>/dev/null || true; fi
 	if [ "$UNLOCKED" = 1 ]; then security lock-keychain "$KEYCHAIN" </dev/null || echo "release-local: WARNING: could not re-lock $KEYCHAIN" >&2; fi
@@ -263,87 +270,6 @@ release_commit_preflight() {
 	hooks="$(git -C "$ROOT" rev-parse --path-format=absolute --git-path hooks)" || return
 	[ -x "$hooks/hooks.d/commit-msg/55-omp-kit-commit-gate" ] || return 0
 	(cd "$ROOT" && bounded 900 sh scripts/commit-preflight.sh --message "$message" --files "$@")
-}
-
-# No --source means prepare from this checkout. Never adopt foreign metadata edits,
-# even when their version happens to match. --only keeps unrelated staged work out.
-prepare_release() {
-	stage prepare
-	[ "$(git -C "$ROOT" symbolic-ref --short HEAD)" = main ] || die "prepare requires main"
-	local paths=(package.json README.md changelog.d/774u.md)
-	local dirty fragment_absent=0
-	dirty="$(git -C "$ROOT" status --porcelain --untracked-files=all -- "${paths[@]}")" ||
-		die "cannot inspect release metadata custody"
-	[ -z "$dirty" ] || die "foreign changes on release prepare paths: $dirty"
-	# A completed next-version advance (or the CHANGELOGCATCHUP1 catch-up) folds and deletes changelog.d/774u.md; the
-	# next prepare starts it again, and must stage the new file for its --only commit.
-	[ -e "$ROOT/changelog.d/774u.md" ] || fragment_absent=1
-	python3 - "$ROOT" "$VERSION" <<'PY'
-import json, re, sys
-from pathlib import Path
-root, version = Path(sys.argv[1]), sys.argv[2]
-package = root / "package.json"
-text = package.read_text()
-doc = json.loads(text)
-old = doc["version"]
-if doc["omp"]["version"] != old:
-    raise SystemExit("release-local: package and plugin versions disagree")
-if tuple(map(int, version.split("."))) <= tuple(map(int, old.split("."))):
-    raise SystemExit("release-local: prepare version must increase; use --source for an existing prepare")
-# Keep all non-version bytes, including the export-subst revision token.
-updated, count = re.subn(r'("version"\s*:\s*)"' + re.escape(old) + '"',
-                         lambda m: m[1] + json.dumps(version), text)
-if count != 2:
-    raise SystemExit("release-local: expected exactly two version fields")
-readme = root / "README.md"
-readme_text = readme.read_text()
-_, marker, tail = readme_text.partition("<!-- kit-release:start -->")
-block, end, _ = tail.partition("<!-- kit-release:end -->")
-versionless = marker and end and block.strip() == "[Latest release](https://github.com/JYeswak/omp-kit-companion/releases/latest)"
-stamp, count = re.subn(r"(?m)^Current release: v[0-9]+\.[0-9]+\.[0-9]+$",
-                      "Current release: v" + version, readme_text)
-if not versionless and count != 1:
-    raise SystemExit("release-local: expected exactly one README release stamp")
-fragment = root / "changelog.d/774u.md"
-notes = fragment.read_text() if fragment.exists() else "### Changed\n"
-entry = (f"- Set CLI and OMP plugin version metadata to {version}. "
-         "The release is qualified on this prepare commit's exact exported tree before signing.\n")
-# Validate every input before changing any of them.
-package.write_text(updated)
-if not versionless:
-    readme.write_text(stamp)
-# git keeps no empty directory: an advance that folded every fragment leaves no changelog.d/.
-fragment.parent.mkdir(exist_ok=True)
-fragment.write_text(notes.rstrip() + "\n" + entry)
-PY
-	[ "$fragment_absent" = 0 ] || git -C "$ROOT" add -- changelog.d/774u.md || die "cannot stage the new changelog.d/774u.md"
-	local agent="${AGENT_NAME:-$(git -C "$ROOT" config user.name)}" supersedes
-	supersedes="$(release_version_supersedes ompkit-774u)" || die "cannot attribute release prepare version lines"
-	local message="$WORK/prepare-commit-message"
-	printf '%s\n\n%s\n\n%s\n\n%s\n' \
-		"chore(release): prepare $VERSION ompkit-774u [test]" \
-		"Release metadata only; release-local requires a fresh main-role PASS on this exact exported tree before signing." \
-		"$supersedes" \
-		"Gap-Bead: none (release metadata)
-Bead: ompkit-774u
-Agent: $agent" >"$message"
-	if ! release_commit_preflight "$message" "${paths[@]}" ||
-		! bounded 900 git -C "$ROOT" commit --only -F "$message" -- "${paths[@]}"; then
-		die "release prepare commit failed; metadata left for inspection"
-	fi
-	SOURCE="$(git -C "$ROOT" rev-parse HEAD)"
-	if [ "$DRY_RUN" = 1 ]; then
-		say "dry run prepare: committed $SOURCE locally; no push"
-	else
-		stage push
-		PUSH_STARTED=$(date +%s)
-		bounded 900 git -C "$ROOT" -c push.followTags=false push origin main ||
-			die "prepare push failed; retry with --source $SOURCE after publishing through the normal convergence route"
-		bounded 300 git -C "$ROOT" fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' ||
-			die "prepare push readback failed"
-		MAIN="$(git -C "$ROOT" rev-parse refs/remotes/origin/main)"
-		git -C "$ROOT" merge-base --is-ancestor "$SOURCE" "$MAIN" || die "prepare commit is not published"
-	fi
 }
 
 # Reconcile only the updater's narrowly classified false PARTIALs: live-browser state, or the kit's own live writers.
@@ -566,6 +492,25 @@ install_release() {
 	if [ -n "$manifest_findings" ]; then say "INSTALLED_WITH_FINDINGS: $manifest_findings"; fi
 }
 
+# Use the candidate's own pinned reader with no producer or polling fallback.
+require_main_verdict() {
+	local source_tree=$1 result
+	stage verdict
+	substep verdict.readback
+	if ! result="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" verdict "$ROOT" "$source_tree" "$SRC")" ||
+		[ "$result" != PASS ]; then
+		die "NOT_QUALIFIED: source $SOURCE (tree $source_tree) has no stored main-role PASS (${result:-unavailable})"
+	fi
+	say "full-suite verdict $source_tree: PASS (main role)"
+	bounded 30 python3 "$SRC/scripts/full-suite-verdict-store.py" flakes \
+		--repo "$ROOT" --tree "$source_tree" --role main --judge-root "$SRC" --suite-root "$SRC" \
+		>"$WORK/full-suite-flakes.out" || die "cannot read flake evidence for $source_tree"
+	while IFS= read -r flake; do
+		say "full-suite flake: $flake (passed on single rerun)"
+	done <"$WORK/full-suite-flakes.out"
+	substep ''
+}
+
 # Shared with the normal post-push readback. Recovery checks before rebuilding
 # and again immediately before creating a draft, so a moved tag never gets assets.
 verify_release_tag() {
@@ -622,33 +567,32 @@ curl_capability="$(bounded 10 curl -fsS --parallel -o /dev/null --write-out '%{e
 	die "curl 7.75+ with parallel transfers and write-out exitcode is required"
 [ "$curl_capability" = 0 ] || die "curl 7.75+ with write-out exitcode is required"
 bounded 60 gh auth status --hostname github.com >/dev/null 2>&1 || die "gh is not authenticated to github.com"
-# RELFAILFAST1: probe heavy admission before packaged qualification work queues.
-# The qualification runner uses statfs and keeps heavy's physical 10 GiB floor.
+# Preserve signing-host capacity admission without queueing qualification.
 if command -v omp-kit >/dev/null; then
 	admit_rc=0
 	admit_out="$(OMP_KIT_DISK_OBSERVER=statfs bounded 60 omp-kit heavy --no-wait --label release-preflight -- true 2>&1)" || admit_rc=$?
-	[ "$admit_rc" -ne 75 ] || die "heavy work cannot be admitted now, so qualification would time out queued; fix this first: $(printf '%s' "$admit_out" | tail -n 3)"
+	[ "$admit_rc" -ne 75 ] || die "heavy work cannot be admitted now; fix this first: $(printf '%s' "$admit_out" | tail -n 3)"
 	[ "$admit_rc" -eq 0 ] || die "heavy admission probe failed (rc $admit_rc): $(printf '%s' "$admit_out" | tail -n 3)"
 else
 	echo "release-local: no omp-kit on PATH; heavy admission probe skipped" >&2
 fi
 bounded 300 git -C "$ROOT" fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' || die "git fetch origin main failed"
 MAIN="$(git -C "$ROOT" rev-parse refs/remotes/origin/main)"
-PREPARE=0
-if [ -z "$SOURCE" ]; then PREPARE=1
+remote_tags="$(bounded 120 git -C "$ROOT" ls-remote --tags origin)" || die "git ls-remote --tags failed"
+if [ -z "$SOURCE" ]; then
+	SOURCE="$MAIN"
+	main_version="$(git -C "$ROOT" show "$MAIN:package.json" | jq -er .version)" || die "cannot read origin/main package.json version"
+	if [ -z "$VERSION" ]; then
+		VERSION="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" next_version "$main_version" "$remote_tags")" ||
+			die "cannot derive next patch version"
+	fi
+	if [ "$VERSION" != "$main_version" ]; then
+		die "NOT_QUALIFIED: hosted main $MAIN states v$main_version, not v$VERSION; after verifying v$main_version is public, run: release-local --advance-only --fresh-main --version $main_version"
+	fi
 else
 	git -C "$ROOT" cat-file -e "$SOURCE^{commit}" 2>/dev/null || die "source $SOURCE is not a known commit"
 	git -C "$ROOT" merge-base --is-ancestor "$SOURCE" "$MAIN" || die "source $SOURCE is not on origin/main"
-fi
-remote_tags="$(bounded 120 git -C "$ROOT" ls-remote --tags origin)" || die "git ls-remote --tags failed"
-if [ -z "$VERSION" ]; then
-	if [ "$PREPARE" = 1 ] || [ "$NEXT" = 1 ]; then
-		# NEXTVERSION1: origin/main states the version it ships as; add one only when that version is already
-		# tagged (the bootstrap from the bump-before-tag order, which then needs its own prepare commit).
-		main_version="$(git -C "$ROOT" show "$MAIN:package.json" | jq -er .version)" || die "cannot read origin/main package.json version"
-		VERSION="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" next_version "$main_version" "$remote_tags")" ||
-			die "cannot derive next patch version"
-	else
+	if [ -z "$VERSION" ]; then
 		VERSION="$(printf '%s\n' "$remote_tags" | (cd "$ROOT" && sh scripts/release-train.sh next-version --changelog-ref "$SOURCE"))" ||
 			die "release-train.sh next-version failed"
 	fi
@@ -659,19 +603,12 @@ else
 	if grep -q "refs/tags/v$VERSION\$" <<<"$remote_tags"; then die "tag v$VERSION already exists on origin; never re-tag a version"; fi
 fi
 bounded 120 gh api --paginate --slurp "repos/$REPO/releases?per_page=100" >"$WORK/releases.json" || die "listing releases failed"
+cadence="$(bounded 30 sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" cadence "${HOTFIX_DECISION:-}" "$WORK/releases.json")" || die "$cadence"
+[ -z "$cadence" ] || say "$cadence"
 BASE_TAG="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" releases "$VERSION" "$WORK/releases.json")" ||
 	die "release availability preflight failed"
-bounded 120 sh "$ROOT/scripts/release-preflight.sh" product_beads "$ROOT" "$BASE_TAG" "${SOURCE:-$MAIN}" ||
+bounded 120 sh "$ROOT/scripts/release-preflight.sh" product_beads "$ROOT" "$BASE_TAG" "$SOURCE" ||
 	die "not enough landed product beads for a new release"
-# NEXTVERSION1: when origin/main already states this unpublished version, tag it as is; no prepare commit.
-if [ "$PREPARE" = 1 ] && git -C "$ROOT" show "$MAIN:package.json" | jq -e --arg v "$VERSION" '.version == $v' >/dev/null; then
-	PREPARE=0; SOURCE="$MAIN"
-	say "origin/main $MAIN already states $VERSION; tagging it with no prepare commit"
-fi
-if [ "$PREPARE" = 1 ]; then
-	prepare_release
-fi
-# Explicit --source remains the immutable resume/preview path.
 SOURCE="$(git -C "$ROOT" rev-parse "$SOURCE^{commit}")" || die "cannot resolve release source"
 bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" ||
 	die "CI_NOT_GREEN: the release requires successful CI on $SOURCE"
@@ -694,98 +631,11 @@ rm -f "$WORK/source.tar"
 substep ''
 bounded 30 sh "$ROOT/scripts/release-preflight.sh" export "$SRC" "$SOURCE" ||
 	die "source export preflight failed"
+source_tree="$(git -C "$ROOT" rev-parse "$SOURCE^{tree}")" || die "cannot resolve exact source tree"
+require_main_verdict "$source_tree"
 substep source.spawn-smoke
 bounded 180 bun "$SRC/scripts/spawn-smoke.ts" || die "fresh non-kit native build spawn smoke failed"
 substep ''
-source_tree="$(git -C "$ROOT" rev-parse "$SOURCE^{tree}")" || die "cannot resolve exact source tree"
-# The verdict producer may return 0 when a different run holds its lock. Never
-# confuse that queue acknowledgement with PASS: wait on the exact-tree main record.
-stage verdict
-# A runtime mismatch is not a missing qualification; refuse without starting another run.
-substep verdict.store-lookup
-main_result="$(bounded 30 python3 "$SRC/scripts/full-suite-verdict-store.py" require-pass \
-	--repo "$ROOT" --tree "$source_tree" --role main --judge-root "$SRC" --suite-root "$SRC" 2>/dev/null)" || true
-verdict_mismatch() {
-	case "$1" in RUNTIME_MISMATCH*) die "$1 (main verdict of prepare $SOURCE; requalify with the pinned kit environment)" ;; esac
-}
-verdict_mismatch "$main_result"
-substep ''
-if [ "$main_result" != PASS ]; then
-	substep verdict.producer
-	bounded 7200 sh "$ROOT/scripts/release-verdict.sh" --commit "$SOURCE" --no-fetch ||
-		die "release verdict failed for prepare $SOURCE"
-	substep verdict.polling
-	# VERDICTSTARVE1 (ompkit-fp72.120.16.198): while another run holds its lock, release-verdict.sh writes SOURCE to its
-	# one-slot queue (release-verdict.wanted, latest wins) and returns 0. A push before the holder reaches SOURCE
-	# overwrites the slot and the holder never judges SOURCE (0.2.88: 13.6 min of polling until killed). Each poll reads
-	# the slot, then the commit the holder's full-suite runner judges (--commit),
-	# then the verdict, so a verdict recorded before the holder moved on is always seen. SOURCE is starved once the
-	# holder is gone, or judges another commit while the slot no longer holds SOURCE: it then judges only the slot.
-	# Bound: the next poll after that state appears stops the stage; the 7200 s deadline still applies.
-	rv_state="$(git -C "$ROOT" rev-parse --absolute-git-dir)/omp-kit" || die "cannot resolve the release-verdict state of $ROOT"
-	verdict_fix="produce it with: sh scripts/release-verdict.sh --commit $SOURCE --no-fetch (it queues $SOURCE while another run holds the lock), then resume: scripts/release-local.sh --source $SOURCE --version $VERSION"
-	verdict_deadline=$(( $(date +%s) + 7200 ))
-	verdict_seen=''
-	verdict_queue_t0=''
-	verdict_queue_end() {
-		[ -n "$verdict_queue_t0" ] || return 0
-		local now; now=$(date +%s)
-		say "substep verdict.per-repo-holder took $((now - verdict_queue_t0))s start=$verdict_queue_t0 end=$now"
-		verdict_queue_t0=''
-	}
-	# The first --commit of a direct child of the holder that is its full-suite runner.
-	# shellcheck disable=SC2016 # an awk program, not shell expansions
-	rv_children_awk='$1 == holder && !found && index($0, "full-suite-verdict.sh ") { for (i = 2; i < NF; i++) { j = i + 1; if ($i == "--commit" && $j ~ /^[0-9a-f]+$/) { print $j; found = 1; break } } }'
-	while :; do
-		rv_wanted="$(cat "$rv_state/release-verdict.wanted" 2>/dev/null)" || rv_wanted=''
-		rv_holder="$(cat "$rv_state/release-verdict.lock/pid" 2>/dev/null)" || rv_holder=''
-		[[ "$rv_holder" =~ ^[1-9][0-9]*$ ]] && kill -0 "$rv_holder" 2>/dev/null || rv_holder=''
-		rv_judging=''
-		if [ -n "$rv_holder" ]; then
-			rv_judging="$(bounded 10 ps -A -o ppid= -o command= | awk -v holder="$rv_holder" "$rv_children_awk")" || rv_judging=''
-		fi
-		if [ -n "$rv_holder" ] && [ "$rv_judging" != "$SOURCE" ] && [ "$rv_wanted" = "$SOURCE" ] && [ -z "$verdict_queue_t0" ]; then
-			verdict_queue_t0=$(date +%s)
-			say "substep verdict.per-repo-holder start=$verdict_queue_t0"
-		fi
-		main_result="$(bounded 30 python3 "$SRC/scripts/full-suite-verdict-store.py" require-pass \
-			--repo "$ROOT" --tree "$source_tree" --role main --judge-root "$SRC" --suite-root "$SRC")" || true
-		if [ "$rv_judging" = "$SOURCE" ] || [ -z "$rv_holder" ] || [ "$rv_wanted" != "$SOURCE" ] ||
-			[ "$main_result" = FAIL ] || [ "$main_result" = PASS ]; then
-			verdict_queue_end
-		fi
-		if [ "$main_result" = FAIL ]; then die "release verdict FAIL for exact prepare $SOURCE"; fi
-		[ "$main_result" != PASS ] || break
-		verdict_now="release-verdict run ${rv_holder:-none} judges ${rv_judging:-unknown}; queued next ${rv_wanted:-none}"
-		[ "$verdict_now" = "$verdict_seen" ] || { say "verdict wait for $SOURCE: $verdict_now"; verdict_seen=$verdict_now; }
-		if [ -z "$rv_holder" ]; then
-			verdict_mismatch "$main_result"
-			die "VERDICT_STARVED: no release-verdict run holds the lock and prepare $SOURCE has no verdict (main ${main_result:-none}); $verdict_fix"
-		fi
-		if [ -n "$rv_judging" ] && [ "$rv_judging" != "$SOURCE" ] && [ "$rv_wanted" != "$SOURCE" ]; then
-			verdict_mismatch "$main_result"
-			die "VERDICT_STARVED: release-verdict run $rv_holder judges $rv_judging and queues ${rv_wanted:-nothing} next, so it skips prepare $SOURCE; $verdict_fix"
-		fi
-		[ "$(date +%s)" -lt "$verdict_deadline" ] || die "timed out waiting for exact prepare verdict $SOURCE"
-		sleep 3
-	done
-	verdict_queue_end
-fi
-substep verdict.readback
-if ! bounded 30 python3 "$SRC/scripts/full-suite-verdict-store.py" require-pass \
-	--repo "$ROOT" --tree "$source_tree" --role main --judge-root "$SRC" --suite-root "$SRC" \
-	>"$WORK/full-suite-verdict.out"; then
-	verdict_result="$(cat "$WORK/full-suite-verdict.out")"
-	die "source tree $source_tree has no reusable main-role full-suite PASS ($verdict_result)"
-fi
-[ "$(cat "$WORK/full-suite-verdict.out")" = PASS ] || die "source tree $source_tree full-suite readback is not PASS"
-say "full-suite verdict $source_tree: PASS (main role)"
-bounded 30 python3 "$SRC/scripts/full-suite-verdict-store.py" flakes \
-	--repo "$ROOT" --tree "$source_tree" --role main --judge-root "$SRC" --suite-root "$SRC" \
-	>"$WORK/full-suite-flakes.out" || die "cannot read flake evidence for $source_tree"
-while IFS= read -r flake; do
-	say "full-suite flake: $flake (passed on single rerun)"
-done <"$WORK/full-suite-flakes.out"
 substep verdict.signing-preflight
 
 [ -f "$KEYCHAIN" ] || die "signing keychain $KEYCHAIN not found"
@@ -957,11 +807,10 @@ fi # normal release preparation
 # public, shared main moves to the next patch in one commit that also promotes the vVERSION CHANGELOG section and
 # stamps README's release line to vVERSION (the latest published release), so the next cut tags an already-green
 # origin commit with no bump commit. Only fragments present at the tagged source are folded; later fragments stay
-# in changelog.d/ for the next release. A full run reaches it after public verification and install;
-# --advance-only admits an already-published tag without repeating either stage. Both routes use
-# the installed commit hooks unchanged and preserve their actual refusal diagnostics.
-# The commit is made on the shared main in the canonical checkout (AGENTS.md: no branches, no worktrees) with
-# `git commit --only`, exactly like the prepare stage. The new bytes are computed in an owned scratch export of HEAD,
+# in changelog.d/ for the next release. --advance-only admits an already-published tag without repeating
+# either public verification or install. The normal route uses a fresh hosted-main clone and normal hooks.
+# Caller-owned mode leaves the changes and message in the caller's own checkout.
+# The new bytes are computed in an owned scratch export of HEAD,
 # because release-notes.sh promote folds every fragment it finds and the checkout may hold peers' fragments. ADVANCEREF1
 # (ompkit-fp72.120.16.235): the folded fragments are exported from SOURCE, so [VERSION] holds exactly the notes that
 # shipped; a fragment HEAD changed after the cut keeps its heading and only the entries SOURCE's copy lacks (exact
@@ -995,6 +844,7 @@ advance_next_version() {
 	bounded 300 git -C "$ROOT" fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' ||
 		die "v$VERSION is published; next-version fetch failed"
 	if ! git -C "$ROOT" merge-base --is-ancestor "$SOURCE" HEAD; then
+		[ "${OMP_KIT_RELEASE_ADVANCE_CLONE:-0}" = 0 ] || die "ADVANCE_ONLY_NOT_PUBLISHED: tag $SOURCE is not on hosted main"
 		# The cut source is on origin but not yet in the shared main (a no-prepare cut of origin/main): integrate first.
 		bounded 900 python3 "$converge" --repo "$ROOT" --apply ||
 			die "v$VERSION is published; NEXT_VERSION_CONVERGE_FAILED: shared main lacks $SOURCE (see above); retry: $resume"
@@ -1013,6 +863,10 @@ advance_next_version() {
 		return 0
 	fi
 	if [ -z "$NEXT_SHA" ]; then
+	if [ "${OMP_KIT_RELEASE_ADVANCE_CLONE:-0}" = 1 ]; then
+		git -C "$ROOT" show HEAD:package.json | jq -e --arg v "$VERSION" '.version == $v and .omp.version == $v' >/dev/null ||
+			die "NEXT_VERSION_BASE_CHANGED: hosted main no longer states v$VERSION in both package fields"
+	fi
 	# Fold exactly the fragments the tagged source shipped that main still holds.
 	while IFS= read -r path; do
 		git -C "$ROOT" cat-file -e "HEAD:$path" 2>/dev/null && fragments+=("$path")
@@ -1105,6 +959,8 @@ Agent: $agent" >"$message"
 		bounded 900 git -C "$ROOT" -c push.followTags=false push --porcelain origin main ||
 			die "next-version commit $NEXT_SHA is on local main; NEXT_VERSION_PUSH_FAILED; retry: $resume"
 	else
+		[ "${OMP_KIT_RELEASE_ADVANCE_CLONE:-0}" = 0 ] ||
+			die "NEXT_VERSION_MAIN_MOVED: hosted main moved during the advance; retry from a fresh clone"
 		[ -f "$converge" ] || die "next-version commit $NEXT_SHA is on local main and origin moved; NEXT_VERSION_CONVERGE_MISSING: $converge; retry: $resume"
 		bounded 1800 python3 "$converge" --repo "$ROOT" --push --expect-head "$NEXT_SHA" ||
 			die "next-version commit $NEXT_SHA is on local main and origin moved; NEXT_VERSION_CONVERGE_FAILED (see above); retry: $resume"
@@ -1114,10 +970,34 @@ Agent: $agent" >"$message"
 	say "next version $next committed to main: $NEXT_SHA"
 }
 
+# Retry a non-fast-forward from current hosted main, not around its hooks.
+advance_from_hosted_main() {
+	local origin runner attempt clone rc
+	origin="$(git -C "$ROOT" config --get remote.origin.url)" || die "cannot resolve origin for next-version advance"
+	runner="${BASH_SOURCE[0]}"
+	for attempt in 1 2 3; do
+		clone="$WORK/advance.$attempt"
+		say "advance v$VERSION from hosted main (attempt $attempt of 3)"
+		rc=0
+		if bounded 300 git clone --quiet --no-hardlinks --branch main --config core.hooksPath=.git/hooks -- "$origin" "$clone" &&
+			bounded 120 sh "$clone/scripts/install-commit-msg-bead.sh" "$clone" &&
+			bounded 120 sh "$clone/scripts/install-pre-push-gate.sh" "$clone"; then
+			OMP_KIT_RELEASE_ADVANCE_CLONE=1 OMP_KIT_RELEASE_LOCAL_COPIED=1 OMP_KIT_RELEASE_LOCAL_ROOT="$clone" \
+				TMPDIR="$WORK" bounded 3000 /bin/bash "$runner" --advance-only --version "$VERSION" || rc=$?
+			[ "$rc" != 0 ] || return 0
+		fi
+	done
+	die "could not advance v$VERSION after three fresh-main attempts"
+}
+
 # ADVANCEONLY1: publication admission is read-only until every required asset and
 # archive attestation is present. The normal release's consumer verification is
 # deliberately not repeated here; this entrypoint changes only next-version metadata.
 if [ "${ADVANCE_ONLY:-0}" = 1 ]; then
+	if [ "${FRESH_MAIN:-0}" = 1 ]; then
+		advance_from_hosted_main
+		exit 0
+	fi
 	stage advance-only
 	resume="release-local --advance-only --version $VERSION"
 	for tool in git gh jq python3 bun tar timeout; do
@@ -1169,6 +1049,8 @@ for name in required:
 		die "ADVANCE_ONLY_NOT_PUBLISHED: tag is not a commit; retry: $resume"
 	[ "$SOURCE" = "${peeled_source:-$tag_source}" ] ||
 		die "ADVANCE_ONLY_NOT_PUBLISHED: origin tag changed during admission; retry: $resume"
+	[ -z "${OMP_KIT_RELEASE_EXPECTED_SOURCE:-}" ] || [ "$SOURCE" = "$OMP_KIT_RELEASE_EXPECTED_SOURCE" ] ||
+		die "ADVANCE_ONLY_NOT_PUBLISHED: v$VERSION no longer names the verified $OMP_KIT_RELEASE_EXPECTED_SOURCE; retry: $resume"
 	advance_next_version
 	[ "$NEXT_VERSION_COMMIT_PENDING" = 0 ] || exit 3
 	exit 0
@@ -1193,6 +1075,12 @@ remote_tags="$(bounded 120 git -C "$ROOT" ls-remote --tags origin "refs/tags/v$V
 bounded 300 git -C "$ROOT" fetch --quiet origin "refs/tags/v$VERSION:refs/tags/v$VERSION" ||
 	die "cannot fetch the published tag v$VERSION; retry: $resume"
 SOURCE="$(git -C "$ROOT" rev-parse "v$VERSION^{commit}")" || die "tag v$VERSION is not a commit; retry: $resume"
+[ -z "${OMP_KIT_RELEASE_EXPECTED_SOURCE:-}" ] || [ "$SOURCE" = "$OMP_KIT_RELEASE_EXPECTED_SOURCE" ] ||
+	die "draft tag v$VERSION no longer names the selected $OMP_KIT_RELEASE_EXPECTED_SOURCE"
+bounded 300 git -C "$ROOT" fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' ||
+	die "cannot refresh hosted main; retry: $resume"
+git -C "$ROOT" merge-base --is-ancestor "$SOURCE" refs/remotes/origin/main ||
+	die "NOT_QUALIFIED: source $SOURCE is not on hosted main"
 sh "$ROOT/scripts/release-train.sh" version-match --version "$VERSION" --sha "$SOURCE" --repo "$ROOT" ||
 	die "remote v$VERSION does not name a commit stating $VERSION; retry: $resume"
 bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" ||
@@ -1200,6 +1088,8 @@ bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" ||
 # Same read-only release listing the normal path uses for its base tag, minus the refusal: the draft for
 # vVERSION exists by design, so only the latest published stable release feeds the receipt.
 bounded 120 gh api --paginate --slurp "repos/$REPO/releases?per_page=100" >"$WORK/releases.json" || die "listing releases failed; retry: $resume"
+cadence="$(bounded 30 sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" cadence "${HOTFIX_DECISION:-}" "$WORK/releases.json")" || die "$cadence"
+[ -z "$cadence" ] || say "$cadence"
 BASE_TAG="$(jq -er '[.[][] | select(.draft == false and .prerelease == false) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))] | sort_by(ltrimstr("v") | split(".") | map(tonumber)) | last' "$WORK/releases.json")" ||
 	die "no published base release; retry: $resume"
 SRC="$WORK/src"
@@ -1209,8 +1099,14 @@ tar -xf "$WORK/source.tar" -C "$SRC" || die "cannot export the adopted source $S
 rm -f "$WORK/source.tar"
 bounded 30 sh "$ROOT/scripts/release-preflight.sh" export "$SRC" "$SOURCE" ||
 	die "source export preflight failed; retry: $resume"
-bounded 120 gh release view "v$VERSION" --repo "$REPO" --json tagName,isDraft,assets >"$WORK/draft.json" ||
+source_tree="$(git -C "$ROOT" rev-parse "$SOURCE^{tree}")" || die "cannot resolve exact source tree"
+require_main_verdict "$source_tree"
+bounded 120 gh release view "v$VERSION" --repo "$REPO" --json tagName,isDraft,assets,body >"$WORK/draft.json" ||
 	die "draft readback failed; if no draft exists, rebuild with: $resume --source $SOURCE"
+if [ -n "${HOTFIX_DECISION:-}" ]; then
+	jq -e --arg marker "Hotfix decision: $HOTFIX_DECISION" '(.body // "") | split("\n") | index($marker) != null' "$WORK/draft.json" >/dev/null ||
+		die "draft body does not record the Joshua hotfix decision $HOTFIX_DECISION; draft stays unpublished"
+fi
 # The gate below is a local python check through a heredoc, exactly like receipt(). The refusal stays off
 # the heredoc's own command line: pysafe requires single-segment heredoc command ownership, and bounded
 # would reattach the step's stdin to /dev/null and starve the heredoc into a vacuous pass.
@@ -1271,16 +1167,16 @@ if [ "${RESUME_FROM_TAG:-0}" = 0 ]; then
 fi
 bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" ||
 	die "CI_NOT_GREEN: CI changed while preparing $SOURCE; refusing tag"
-bounded 120 sh "$ROOT/scripts/release-preflight.sh" current_product_beads "$REPO" "$ROOT" "$SOURCE" "$BASE_TAG" ||
-	die "product bead floor or published base changed; refusing tag"
+bounded 120 sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" current_product_beads "$REPO" "$ROOT" "$SOURCE" "$BASE_TAG" "${HOTFIX_DECISION:-}" ||
+	die "release cadence, product bead floor or published base changed; refusing tag"
 if [ "${RESUME_FROM_TAG:-0}" = 0 ]; then
 # This transport includes every unchanged local pre-push hook, not just the network.
 # 360s focused selection + 180s machinery + 180s checker contracts + 60s cached
 # full-verdict readback + 120s margin = 900s. The selected pre-push fixture alone
 # took 119s, so the old 120s transport cap could not contain the mandatory work.
-tag_push_started=$(date +%s)
+PUSH_STARTED=$(date +%s)
 bounded 900 git -C "$ROOT" -c push.followTags=false push --porcelain origin "$SOURCE:refs/tags/v$VERSION" || die "tag push failed"
-TAG_PUSH_SECONDS=$(( $(date +%s) - tag_push_started ))
+TAG_PUSH_SECONDS=$(( $(date +%s) - PUSH_STARTED ))
 fi
 verify_release_tag
 bounded 300 git -C "$ROOT" fetch --quiet origin "tag" "v$VERSION" ||
@@ -1291,6 +1187,9 @@ else say "tagged v$VERSION -> $SOURCE"; fi
 # --------------------------------------------------------------------------------------------------- 6. draft
 stage draft
 substep draft.create-and-upload
+if [ -n "${HOTFIX_DECISION:-}" ]; then
+	printf '\n\nHotfix decision: %s\n' "$HOTFIX_DECISION" >>"$WORK/release-notes.md"
+fi
 bounded 1800 gh release create "v$VERSION" --repo "$REPO" --verify-tag --draft --title "v$VERSION" \
 	--notes-file "$WORK/release-notes.md" "$DIST"/* ||
 	die "draft creation failed (tag v$VERSION exists); if no draft exists, retry: release-local --resume-from-draft --version $VERSION --source $SOURCE; otherwise resume without --source"
@@ -1306,8 +1205,8 @@ say "draft v$VERSION holds $(jq -r '[.assets[].name] | join(" ")' "$WORK/draft.j
 substep ''
 fi
 # -------------------------------------------------------------------------------------------------- 7. attest
-bounded 120 sh "$ROOT/scripts/release-preflight.sh" current_product_beads "$REPO" "$ROOT" "$SOURCE" "$BASE_TAG" ||
-	die "product bead floor or published base changed; draft stays unpublished"
+bounded 120 sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" current_product_beads "$REPO" "$ROOT" "$SOURCE" "$BASE_TAG" "${HOTFIX_DECISION:-}" ||
+	die "release cadence, product bead floor or published base changed; draft stays unpublished"
 stage attest
 dispatched_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 substep attest.dispatch
@@ -1392,13 +1291,33 @@ spctl --assess --type open --context context:primary-signature -vv "$PUB/x/bin/o
 grep -q 'source=Notarized Developer ID' "$WORK/spctl.txt" || die "Gatekeeper does not report Notarized Developer ID"
 substep ''
 RELEASED_AT=$(date +%s)
-ADVANCE_PENDING=1
+if [ "${CALLER_COMMIT_NEXT_VERSION:-0}" = 1 ]; then
+	ADVANCE_PENDING=1
+elif [ "${OMP_KIT_RELEASE_DEFER_ADVANCE:-0}" = 0 ]; then
+	finish_advance() {
+		local rc=0
+		wait "$ADVANCE_PID" || rc=$?
+		cat "$WORK/advance.log" >&2
+		if [ "$rc" = 0 ]; then
+			printf 'release-local: ADVANCE_OK: v%s next-version metadata is on hosted main; qualification follows normal post-land checks\n' "$VERSION" >&2
+		else
+			printf 'release-local: ADVANCE_FAILED: v%s (rc %s); retry: release-local --advance-only --fresh-main --version %s\n' "$VERSION" "$rc" "$VERSION" >&2
+		fi
+	}
+	OMP_KIT_RELEASE_EXPECTED_SOURCE="$SOURCE" TMPDIR="$WORK" \
+		python3 -B "$ROOT/scripts/pysafe.py" run --timeout 3600 -- \
+		/bin/bash "${BASH_SOURCE[0]}" --advance-only --fresh-main --version "$VERSION" >"$WORK/advance.log" 2>&1 &
+	ADVANCE_PID=$!
+	kitlib_tmp_atexit finish_advance
+fi
 if [ "$INSTALL" = 1 ]; then install_release; fi
-advance_next_version
-if [ "$NEXT_VERSION_COMMIT_PENDING" = 1 ]; then
-	if [ "$INSTALLED" = 1 ]; then receipt installed-pending-next-version-commit "$URL" "$RUN_ID"
-	else receipt released-pending-next-version-commit "$URL" "$RUN_ID"; fi
-	exit 3
+if [ "${CALLER_COMMIT_NEXT_VERSION:-0}" = 1 ]; then
+	advance_next_version
+	if [ "$NEXT_VERSION_COMMIT_PENDING" = 1 ]; then
+		if [ "$INSTALLED" = 1 ]; then receipt installed-pending-next-version-commit "$URL" "$RUN_ID"
+		else receipt released-pending-next-version-commit "$URL" "$RUN_ID"; fi
+		exit 3
+	fi
 fi
 if [ "$INSTALLED" = 1 ]; then receipt installed "$URL" "$RUN_ID"
 else receipt released "$URL" "$RUN_ID"; fi

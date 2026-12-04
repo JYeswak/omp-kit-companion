@@ -188,7 +188,7 @@ test("AC1 planted failure: a run refused at the tag stage commits nothing and le
 	const before = originMain(f);
 	const pkgBefore = readFileSync(join(f.repo, "package.json"), "utf8");
 	// The real tail of the run, from the next-version definition and VERSIONSRC1 tag gate through its post-publish call.
-	const tail = segment("# NEXTVERSION1 (ompkit-d8qic", "\nadvance_next_version\n");
+	const tail = segment("# NEXTVERSION1 (ompkit-d8qic", '\nelse receipt released "$URL" "$RUN_ID"; fi');
 	const body = `${prelude}${helpers()}\nVERSION=1.2.4; SOURCE=${source}; BASE_TAG=v1.2.3; REPO=fixture/release; DIST="$WORK/dist"\n${tail}`;
 	writeFileSync(join(f.work, "tail.sh"), body);
 	const result = runFixture(["bash", join(f.work, "tail.sh"), f.repo, f.work], { cwd: f.repo, env: f.env, floor_s: 60 });
@@ -200,9 +200,9 @@ test("AC1 planted failure: a run refused at the tag stage commits nothing and le
 	expect(readFileSync(join(f.repo, "package.json"), "utf8")).toBe(pkgBefore);
 }, fixtureDeadlineS(120) * 1_000);
 
-const preflight = () => segment('PREPARE=0\nif [ -z "$SOURCE" ]; then PREPARE=1', 'say "source $SOURCE (origin/main $MAIN) version $VERSION base $BASE_TAG mode $MODE"');
-function runPreflight(f: Fixture, version: string, source: string) {
-	const body = `${prelude}${helpers()}\nREPO=fixture/release; NEXT=0; DRY_RUN=0; VERSION='${version}'; SOURCE='${source}'\nMAIN="$(git -C "$ROOT" rev-parse refs/remotes/origin/main)"\n${preflight()}\n`;
+const preflight = segment('remote_tags="$(bounded 120 git -C "$ROOT" ls-remote --tags origin)"', 'say "source $SOURCE (origin/main $MAIN) version $VERSION base $BASE_TAG mode $MODE"');
+function runPreflight(f: Fixture, version: string, source: string, hotfix = "") {
+	const body = `${prelude}${helpers()}\nREPO=fixture/release; NEXT=0; DRY_RUN=0; VERSION='${version}'; SOURCE='${source}'; HOTFIX_DECISION=${JSON.stringify(hotfix)}\nMAIN="$(git -C "$ROOT" rev-parse refs/remotes/origin/main)"\n${preflight}\n`;
 	writeFileSync(join(f.work, "preflight.sh"), body);
 	return runFixture(["bash", join(f.work, "preflight.sh"), f.repo, f.work], { cwd: f.repo, env: f.env, floor_s: 60 });
 }
@@ -231,6 +231,37 @@ test("AC2 planted refusal: a commit stating the published version is still refus
 	expect(f.git(f.repo, "rev-parse", "HEAD")).toBe(main);
 	expect(originMain(f)).toBe(main);
 }, fixtureDeadlineS(120) * 1_000);
+
+test("a released version still on hosted main is NOT_QUALIFIED, never a bootstrap commit", () => {
+	const f = fixture("nextversion-bootstrap-refused", "1.2.3", false, { productBeads: true });
+	const main = originMain(f);
+	const result = runPreflight(f, "", "");
+	const stderr = decode(result.stderr);
+	expect(result.rc, stderr).toBe(4);
+	expect(stderr).toContain(`NOT_QUALIFIED: hosted main ${main} states v1.2.3, not v1.2.4`);
+	expect(stderr).toContain("release-local --advance-only --fresh-main --version 1.2.3");
+	expect(originMain(f)).toBe(main);
+	expect(f.git(f.repo, "rev-parse", "HEAD")).toBe(main);
+	expect(f.git(f.repo, "status", "--porcelain")).toBe("");
+}, fixtureDeadlineS(60) * 1_000);
+
+test("local cut refuses the same UTC day, not the preceding day, and records a hotfix decision", () => {
+	const f = fixture("release-cadence", "1.2.4", false, { productBeads: true });
+	const main = originMain(f), clock = join(f.work, "bin/date");
+	writeFileSync(clock, '#!/bin/sh\ncase "$*" in "-u +%Y-%m-%d") echo 2030-05-02;; *) exec /bin/date "$@";; esac\n');
+	chmodSync(clock, 0o755);
+	f.env.RELEASE_TEST_PUBLISHED_AT = "2030-05-02T00:30:00Z";
+	const sameDay = runPreflight(f, "1.2.4", main);
+	expect(sameDay.rc, decode(sameDay.stderr)).toBe(4);
+	expect(decode(sameDay.stderr)).toContain("RELEASE_CADENCE_WAIT: stable release already published on 2030-05-02 UTC");
+	const hotfix = runPreflight(f, "1.2.4", main, "J-2030-05-02-01");
+	expect(hotfix.rc, decode(hotfix.stderr)).toBe(0);
+	expect(decode(hotfix.stdout)).toContain("RELEASE_CADENCE_HOTFIX: J-2030-05-02-01");
+	f.env.RELEASE_TEST_PUBLISHED_AT = "2030-05-01T23:30:00Z";
+	const priorDay = runPreflight(f, "1.2.4", main);
+	expect(priorDay.rc, decode(priorDay.stderr)).toBe(0);
+	expect(originMain(f)).toBe(main);
+}, fixtureDeadlineS(60) * 1_000);
 
 test("CALLERCOMMIT1 prepares owned files without committing peer bytes and reuses the caller's published marker", () => {
 	const { f, source } = publishedFixture("caller-commit", true);

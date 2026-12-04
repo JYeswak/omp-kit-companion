@@ -9,10 +9,9 @@ import { helperScript, releaseStage, stagePrelude } from "./release-local-fixtur
 
 const ROOT = join(import.meta.dir, "..", "..");
 
-// Real git, isolated repository: execute the production prepare stage, not a
-// reimplementation of the metadata updater. Dry-run commits locally only.
+// A cut never creates next-version metadata, even from a checkout with foreign staged or dirty inputs.
 for (const dirty of [null, "package.json", "README.md", "changelog.d/774u.md"] as const) {
-	test(`release prepare dry run ${dirty ? `refuses foreign ${dirty}` : "creates metadata commit without a prior prepare"}`, () => {
+	test(`release preview refuses the unprepared version ${dirty ? `without touching foreign ${dirty}` : "without creating metadata"}`, () => {
 		const work = realpathSync(ownedTmp("release-prepare", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
 		const repo = join(work, "repo");
 		mkdirSync(join(repo, "changelog.d"), { recursive: true });
@@ -33,14 +32,11 @@ for (const dirty of [null, "package.json", "README.md", "changelog.d/774u.md"] a
 			writeFileSync(join(repo, "foreign.txt"), "base\n");
 			git("add", "."); git("commit", "-qm", "fixture base", "-m", "Bead: ompkit-old-release");
 			const base = git("rev-parse", "HEAD");
-			if (!dirty) {
-				// Version lines and unrelated package data belong to different landed
-				// beads. Release authority must cover only the former's attribution.
-				writeFileSync(join(repo, "package.json"), '{\n  "version": "1.2.3",\n  "description": "landed peer change",\n  "omp": { "version": "1.2.3" }\n}\n');
-				git("add", "package.json"); git("commit", "-qm", "peer metadata", "-m", "Bead: ompkit-peer");
-				writeFileSync(join(repo, ".git/hooks/commit-msg"), `#!/bin/sh\nexec sh ${JSON.stringify(join(ROOT, "scripts/check-stale-worktree.sh"))} "$1"\n`);
-				chmodSync(join(repo, ".git/hooks/commit-msg"), 0o755);
-			}
+			const origin = join(work, "origin.git");
+			expect(runFixture(["git", "init", "-q", "--bare", "-b", "main", origin], { cwd: work, env, floor_s: 10 }).rc).toBe(0);
+			git("remote", "add", "origin", origin);
+			git("tag", "v1.2.3");
+			git("push", "-q", "origin", "main", "v1.2.3");
 			writeFileSync(join(repo, "foreign.txt"), "foreign staged change\n");
 			git("add", "foreign.txt");
 			if (dirty) writeFileSync(join(repo, dirty), readFileSync(join(repo, dirty), "utf8") + "foreign edit\n");
@@ -48,43 +44,20 @@ for (const dirty of [null, "package.json", "README.md", "changelog.d/774u.md"] a
 			const script = `set -euo pipefail
 die() { echo "$*" >&2; exit 4; }
 say() { echo "$*"; }
-ROOT=$1; WORK=$2; STAGE_LOG="$WORK/stages"; DRY_RUN=1; VERSION=1.2.4
+ROOT=$1; WORK=$2; STAGE_LOG="$WORK/stages"; DRY_RUN=1; VERSION=1.2.4; SOURCE=''; MAIN=${base}
 ${helperScript}
-prepare_release
+${releaseStage('remote_tags="$(bounded 120 git -C "$ROOT" ls-remote --tags origin)"', 'if [ "${RESUME_FROM_TAG:-0}" = 1 ]; then')}
 `;
 			const scriptPath = join(work, "prepare.sh");
 			writeFileSync(scriptPath, script);
 			const result = runFixture(["bash", scriptPath, repo, work], { cwd: repo, env, floor_s: 60 });
 			const stderr = new TextDecoder().decode(result.stderr);
-			const stdout = new TextDecoder().decode(result.stdout);
-			if (dirty) {
-				expect(result.rc, stderr).toBe(4);
-				expect(stderr).toContain("foreign changes on release prepare paths");
-				expect(git("rev-parse", "HEAD")).toBe(base);
-				for (const [path, contents] of Object.entries(before)) expect(readFileSync(join(repo, path), "utf8")).toBe(contents);
-			} else {
-				expect(result.rc, stderr).toBe(0);
-				expect(git("rev-parse", "HEAD")).not.toBe(base);
-				const pkg = JSON.parse(git("show", "HEAD:package.json"));
-				expect([pkg.version, pkg.omp.version]).toEqual(["1.2.4", "1.2.4"]);
-				expect(git("show", "HEAD:README.md")).toBe("Current release: v1.2.4");
-				expect(git("show", "HEAD:changelog.d/774u.md")).toContain("metadata to 1.2.4");
-				const message = git("log", "-1", "--format=%B");
-				expect(message).toContain("chore(release): prepare 1.2.4 ompkit-774u [test]");
-				for (const trailer of ["Gap-Bead: none (release metadata)", "Bead: ompkit-774u", "Agent: ReleaseFixture"]) expect(message).toContain(trailer);
-				expect(git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").split("\n").sort()).toEqual(["README.md", "changelog.d/774u.md", "package.json"]);
-				expect(git("diff", "--cached", "--name-only")).toBe("foreign.txt");
-				expect(stdout).toContain("locally; no push");
-				// Reusing the release message must not authorize reverting peer data,
-				// even on a version-bearing path. Run the real hook against that index.
-				writeFileSync(join(work, "release-message"), message);
-				writeFileSync(join(repo, "package.json"), readFileSync(join(repo, "package.json"), "utf8").replace('  "description": "landed peer change",\n', ""));
-				git("add", "package.json");
-				const negative = runFixture(["sh", join(ROOT, "scripts/check-stale-worktree.sh"), join(work, "release-message")],
-					{ cwd: repo, env: { ...env, TMPDIR: work }, floor_s: 60 });
-				expect(negative.rc).toBe(1);
-				expect(new TextDecoder().decode(negative.stderr)).toContain("from bead ompkit-peer");
-			}
+			expect(result.rc, stderr).toBe(4);
+			expect(stderr).toContain("NOT_QUALIFIED");
+			expect(git("rev-parse", "HEAD")).toBe(base);
+			expect(git("ls-remote", "--heads", "origin", "main")).toBe(`${base}\trefs/heads/main`);
+			expect(git("diff", "--cached", "--name-only")).toBe("foreign.txt");
+			for (const [path, contents] of Object.entries(before)) expect(readFileSync(join(repo, path), "utf8")).toBe(contents);
 		} finally { rmSync(work, { recursive: true, force: true }); }
 	}, fixtureDeadlineS(60) * 1_000);
 }

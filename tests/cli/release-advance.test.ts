@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { listTreeFiles } from "../../scripts/readme-check.ts";
-import { advance, decode, fixture, helpers, originMain, prelude, publishedFixture, ROOT } from "./release-fixture.ts";
+import { advance, decode, fixture, helpers, originMain, prelude, publishedFixture, ROOT, segment } from "./release-fixture.ts";
 import type { Fixture } from "./release-fixture.ts";
 afterAll(cleanupAllOwnedTmp);
 
@@ -151,13 +151,16 @@ git show "$candidate:package.json" | bun -e 'const p=await Bun.stdin.json(); if(
 	expect(admitted.rc, output).toBe(0);
 	expect(output).toContain("commit-gate: VERIFIED prepared tree");
 	expect(JSON.parse(f.git(f.origin, "show", "refs/heads/main:package.json")).version).toBe("1.2.5");
-	const prepare = join(f.work, "prepare.sh");
-	writeFileSync(prepare, `${prelude}${helpers()}\nVERSION=1.2.6; DRY_RUN=1\nprepare_release\n`);
-	const prepared = runFixture(["bash", prepare, f.repo, f.work], { cwd: f.repo, env: f.env, floor_s: 180 });
-	const prepareOutput = decode(prepared.stdout) + decode(prepared.stderr);
-	expect(prepared.rc, prepareOutput).toBe(0);
-	expect(prepareOutput).toContain("commit-gate: VERIFIED prepared tree");
-	expect(JSON.parse(readFileSync(join(f.repo, "package.json"), "utf8")).version).toBe("1.2.6");
+	const published = originMain(f);
+	const choose = segment('remote_tags="$(bounded 120 git -C "$ROOT" ls-remote --tags origin)"', 'say "source $SOURCE (origin/main $MAIN) version $VERSION base $BASE_TAG mode $MODE"');
+	const preview = runFixture(["bash", "-c", `${prelude}${helpers()}
+DRY_RUN=1; VERSION=1.2.6; SOURCE=''; MAIN=${published}
+${choose}`, "release-preview", f.repo, f.work], { cwd: f.repo, env: f.env, floor_s: 30 });
+	expect(preview.rc, decode(preview.stderr)).toBe(4);
+	expect(decode(preview.stderr)).toContain("NOT_QUALIFIED");
+	expect(f.git(f.repo, "rev-parse", "HEAD")).toBe(published);
+	expect(originMain(f)).toBe(published);
+	expect(JSON.parse(readFileSync(join(f.repo, "package.json"), "utf8")).version).toBe("1.2.5");
 }, fixtureDeadlineS(180) * 1_000);
 
 test("NEXTVERSION1 without the admission member commits without invoking preflight", () => {
