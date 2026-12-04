@@ -32,28 +32,31 @@ test("role spawn is a one-shot omp -p over a prompt file with agent wiring", () 
 	expect(overlay).toMatch(/continuationModes: \[\]/);
 });
 
-test("house-form acceptance parses labels, rc expectations and live", () => {
-	const { boxes, live } = parseAcceptanceBoxes("- [a] `bun test x` -> rc 0\n- [control] `true` -> rc 0\n- [planted] `false` -> rc 3\n");
+test("house-form acceptance parses labels, stated outcomes, roles and live by verify's grammar", () => {
+	const { boxes, live, unreplayable } = parseAcceptanceBoxes("- [ ] [a] [build] first: it runs: `bun test x` -> rc 0\n- [ ] [b] [build] control: it passes: `true` -> rc 0\n- [ ] [c] [build] planted: it fails: `false` -> rc 3\n");
 	expect(live).toBe(false);
+	expect(unreplayable).toEqual([]);
 	expect(boxes).toEqual([
-		{ label: "a", cmd: "bun test x", expectZero: true },
-		{ label: "control", cmd: "true", expectZero: true },
-		{ label: "planted", cmd: "false", expectZero: false },
+		{ label: "a", cmd: "bun test x", expected: "rc 0" },
+		{ label: "b", cmd: "true", expected: "rc 0", role: "control" },
+		{ label: "c", cmd: "false", expected: "rc 3", role: "planted" },
 	]);
 });
-test("house checkbox form parses real Kit bead lines; lines without rc N stay needs-spec", () => {
+test("house checkbox form parses real Kit bead lines; prose lines are unreplayable and [live] boxes set live", () => {
 	// Exact acceptance_criteria sampled read-only from the live tracker
 	// (br show ompkit-6mv1e / ompkit-hjqsz in omp-kit-companion).
 	const mv1e = "- [x] [a] [build] Plant refused naming the member and control commits: `bun test tests/cli/land-hookchain-provision.test.ts` -> 7 pass 0 fail\n- [ ] [b] [build] The same planted commit is refused in a fresh CFS checkout: `git commit --allow-empty -m \"no bead here\"` -> rc 1\n- [x] [c] [build] A checkout whose source hooks cannot be found refuses with a named code, never exit 0: `bun test tests/cli/land-hookchain-provision.test.ts` -> 7 pass 0 fail\n- [ ] [d] [live] Exact-parent land publishes and the live repeat passes: `omp-kit land --exact-parent CANDIDATE --apply --yes` -> rc 0";
 	expect(parseAcceptanceBoxes(mv1e)).toEqual({
 		boxes: [
-			{ label: "b", cmd: "git commit --allow-empty -m \"no bead here\"", expectZero: false },
-			{ label: "d", cmd: "omp-kit land --exact-parent CANDIDATE --apply --yes", expectZero: true },
+			{ label: "a", cmd: "bun test tests/cli/land-hookchain-provision.test.ts", expected: "7 pass 0 fail" },
+			{ label: "b", cmd: "git commit --allow-empty -m \"no bead here\"", expected: "rc 1" },
+			{ label: "c", cmd: "bun test tests/cli/land-hookchain-provision.test.ts", expected: "7 pass 0 fail" },
 		],
 		live: true,
+		unreplayable: [],
 	});
 	const hjqsz = "- [ ] [a] [build] Two commits landed in quick succession both get a stored verdict (no superseded-head drop); a FAIL verdict produces one Board post mentioning the landing author with the failing file; no Agent Mail call remains. Planted: the old drop-superseded logic makes the two-commit test fail.\n- [ ] [b] [build] release-local refuses to start a suite: with no stored PASS for the selected SHA it reports NOT_QUALIFIED and exits without running one.\n- [ ] [c] [live] After install, the next real Kit land gets a stored main-role verdict within 2 h and, if red, a Board mention to its author.";
-	expect(parseAcceptanceBoxes(hjqsz)).toEqual({ boxes: [], live: true });
+	expect(parseAcceptanceBoxes(hjqsz)).toEqual({ boxes: [], live: true, unreplayable: ["[a] no-command", "[b] no-command"] });
 });
 test("budgets default from config and refuse typos", () => {
 	const budgets = resolveBudgets({}, {});

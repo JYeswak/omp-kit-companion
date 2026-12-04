@@ -46,6 +46,9 @@ exec "${h.bin}/omp.base" "$@"
 	chmodSync(omp, 0o755);
 }
 
+/** The harness's control command (red at the parent, green where the fake builder's work is present). */
+const CONTROL_CMD = "git grep -q 'pipeline build' -- src";
+
 async function runPipeline(h: Harness, bead: string, extraEnv: Record<string, string> = {}): Promise<Record<string, unknown>> {
 	const merged: Record<string, string> = { ...h.env, ...extraEnv };
 	const saved = new Map<string, string | undefined>();
@@ -87,7 +90,7 @@ function padded(command: string): string {
 test("a normal bead with ~300-byte control and planted commands and a large diff reaches review inside the budget", async () => {
 	const h = await makeHarness();
 	installPromptCopy(h);
-	h.mkBead("ompkit-pb1", { boxes: ["- [a] `true` -> rc 0", `- [control] \`${padded("true")}\` -> rc 0`, `- [planted] \`${padded("false")}\` -> rc 1`], paths: null });
+	h.mkBead("ompkit-pb1", { boxes: ["- [ ] [a] [build] first: it runs: `true` -> rc 0", `- [ ] [b] [build] control: the build is present: \`${padded(CONTROL_CMD)}\` -> rc 0`, `- [ ] [c] [build] planted: it fails: \`${padded("false")}\` -> rc 1`], paths: null });
 	const data = await runPipeline(h, "ompkit-pb1", { PIPELINE_TEST_GEN: "60" });
 	expect(`${String(data["state"])} ${String(data["detail"])}`).toMatch(/^CLOSED/);
 	const { json, packet } = packetOf(h, "reviewer");
@@ -98,7 +101,7 @@ test("a normal bead with ~300-byte control and planted commands and a large diff
 	expect(acceptance).toContain("CHANGED_PATHS:");
 	expect(json).not.toMatch(/diff --git|\+\+\+ b\/|@@ /);
 	// The control and planted commands appear once, as acceptance entries, not again as their own fields.
-	expect(json.split(padded("true")).length - 1).toBe(1);
+	expect(json.split(padded(CONTROL_CMD)).length - 1).toBe(1);
 	expect(json.split(padded("false")).length - 1).toBe(1);
 	expect(packet["passingControl"]).toBe("same as acceptance[1]");
 	expect(packet["plantedFailure"]).toBe("same as acceptance[2]");
@@ -117,15 +120,15 @@ test("a changed-path list that cannot fit is trimmed and counted, and the review
 	expect(more).not.toBeNull();
 	// 200 generated files plus the builder's own work file: every path is either listed or counted.
 	const shown = listed.slice("CHANGED_PATHS:".length).split(",").filter((entry) => !entry.startsWith("+")).length;
-	expect(shown + Number(more?.[1])).toBe(201);
+	expect(shown + Number(more?.[1])).toBe(203);
 	expect(shown).toBeGreaterThan(0);
 }, fixtureDeadlineS(120) * 1000);
 
 test("a bead whose own fields exceed the budget is refused before any claim, checkout or builder spawn", async () => {
 	const h = await makeHarness();
 	installPromptCopy(h);
-	const boxes = ["- [control] `true` -> rc 0", "- [planted] `false` -> rc 1"];
-	for (let i = 0; i < 15; i += 1) boxes.push(`- [c${String(i)}] \`${padded("true")}\` -> rc 0`);
+	const boxes = ["- [ ] [a] [build] control: the build is present: `git grep -q 'pipeline build' -- src` -> rc 0", "- [ ] [b] [build] planted: it fails: `false` -> rc 1"];
+	for (let i = 0; i < 15; i += 1) boxes.push(`- [ ] [${String.fromCharCode(100 + i)}] [build] padding: a long command: \`${padded("true")}\` -> rc 0`);
 	h.mkBead("ompkit-pb3", { boxes });
 	const data = await runPipeline(h, "ompkit-pb3");
 	expect(data["state"]).toBe("BLOCKED:packet-over-budget");

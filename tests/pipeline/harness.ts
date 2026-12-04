@@ -24,10 +24,13 @@ export interface Harness {
 	calls: (name: string) => string[];
 }
 
+// The unified house form `omp-kit verify` replays. The control is red at the parent and green wherever the fake builder's
+// product file is present (it appends "pipeline build" to every owned path, src/work.txt among them); it greps src/ only,
+// because the red-green proof overlays the candidate's non-product paths (tests, fixtures, notes) onto the parent.
 const HOUSE_BOXES = [
-	"- [a] `true` -> rc 0",
-	"- [control] `true` -> rc 0",
-	"- [planted] `false` -> rc 1",
+	"- [ ] [a] [build] first: the acceptance runs: `true` -> rc 0",
+	"- [ ] [b] [build] control: the build is present: `git grep -q 'pipeline build' -- src` -> rc 0",
+	"- [ ] [c] [build] planted: the planted command fails: `false` -> rc 1",
 ];
 
 function sh(body: string): string {
@@ -76,7 +79,9 @@ export async function makeHarness(): Promise<Harness> {
 	await gx("-C", repo, "add", ".");
 	await gx("-C", repo, "commit", "-qm", "c1");
 	const parent = await g("rev-parse", "HEAD");
-	writeFileSync(join(repo, "work.txt"), "one\ntwo\n");
+	mkdirSync(join(repo, "src"), { recursive: true });
+	writeFileSync(join(repo, "src/work.txt"), "pipeline build\n");
+	writeFileSync(join(repo, "work.txt"), "one\npipeline build\n");
 	await gx("-C", repo, "add", ".");
 	await gx("-C", repo, "commit", "-qm", "c2");
 	const landed = await g("rev-parse", "HEAD");
@@ -88,8 +93,8 @@ export async function makeHarness(): Promise<Harness> {
 
 	const mkBead = (bead: string, opts: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null } = {}): void => {
 		const boxes = opts.boxes ?? HOUSE_BOXES;
-		const pathsLine = opts.paths === null ? "" : `\npaths: ${opts.paths ?? "work.txt"}\n`;
-		const live = opts.live === true ? "- [live] `true` -> rc 0\n" : "";
+		const pathsLine = opts.paths === null ? "" : `\npaths: ${opts.paths ?? `work.txt src/work.txt tests/work.test.txt changelog.d/${bead.split("-").at(-1)}.md`}\n`;
+		const live = opts.live === true ? "- [ ] [z] [live] live proof: `true` -> rc 0\n" : "";
 		writeFileSync(
 			beadFile(bead),
 			JSON.stringify([
@@ -176,7 +181,10 @@ if [ "$1" = "new" ]; then
 	while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift 2;; --rev) rev="$2"; shift 2;; *) shift;; esac; done
 	dest="$ROOT/$name"
 	rm -rf "$dest"
-	git clone -q "$(pwd)" "$dest" 2>/dev/null || cp -r "$(pwd)" "$dest"
+	git clone -q -s "$(pwd)" "$dest" 2>/dev/null || cp -r "$(pwd)" "$dest"
+	if [ -n "$rev" ] && ! git -C "$dest" cat-file -e "$rev^{commit}" 2>/dev/null; then
+		for p in "$ROOT"/*; do [ "$p" = "$dest" ] || git -C "$dest" fetch -q "$p" "+HEAD:refs/peer/$(basename "$p")" 2>/dev/null; done
+	fi
 	if [ -n "$rev" ]; then git -C "$dest" checkout -q "$rev" 2>/dev/null || true; fi
 	printf '%s\\n' "$dest"
 	exit 0
@@ -226,9 +234,17 @@ file = {"v": 1, "bead": packet["bead"], "role": role, "agent": os.environ["OMP_L
 if role == "builder":
     cwd = os.getcwd()
     owned = packet.get("ownedPaths", []) or ["."]
+    b = packet["bead"].replace("/", "-")
+    targets = []
     for target in owned:
-        if target == "." or target.endswith("/"):
-            target = target.rstrip("/") + "/work-%s.txt" % packet["bead"].replace("/", "-") if target != "." else "work-%s.txt" % packet["bead"].replace("/", "-")
+        if target == ".":
+            # No declared paths: the fake builder ships a product file, a test and the release note the notes gate wants.
+            targets += ["src/work-%s.txt" % b, "tests/work-%s.txt" % b, "changelog.d/%s.md" % packet["bead"].split("-")[-1]]
+        elif target.endswith("/"):
+            targets.append(target + "work-%s.txt" % b)
+        else:
+            targets.append(target)
+    for target in targets:
         d = os.path.dirname(target)
         if d: os.makedirs(os.path.join(cwd, d), exist_ok=True)
         with open(os.path.join(cwd, target), "a") as fh: fh.write("pipeline build\\n")

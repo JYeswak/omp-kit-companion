@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { run } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
+import { commandOf, expectedOf, judge, parseBoxes, unreplayableReason } from "./verify.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, PacketError, type BeadPacketInput, type PacketRole } from "./bead-packet.ts";
 import type { ParsedCommand } from "./cli.ts";
 
@@ -629,7 +630,7 @@ export const CHECKOUT_NAME_MAX = 32;
  * checkouts for one bead stay distinct and `ovnfs rm` re-derives the same
  * name. ovnfs truncates longer names, which would alias roles together.
  */
-export function checkoutName(bead: string, role: "build" | "replay" | "verify", attempt: number): string {
+export function checkoutName(bead: string, role: "build" | "replay" | "verify" | "parent", attempt: number): string {
 	const base = `w1-${bead}-${role}-${attempt}`.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
 	if (base.length <= CHECKOUT_NAME_MAX) return base;
 	const hash = sha256Hex(base).slice(0, 12);
@@ -697,7 +698,7 @@ export interface RolePrompt {
 
 const SCHEMA_HEAD = `Write exactly one JSON result file at the packet's output.resultFile, then exit without further output. Schema:`;
 const SCHEMA_TAIL = `"independence":{"wroteChange":false,"wroteFixture":false,"priorRoles":[]},"commands":[{"cmd":"...","rc":0,"outputSha256":"..."}],"control":{"cmd":"<passing control>","rc":0},"planted":{"cmd":"<planted failure>","rc":1},"usage":{"calls":<model calls you made>,"tokens":<tokens used, or null>},"findings":["..."]`;
-const SCHEMA_RULES = `control must pass (rc 0); the planted failure must fail (rc non-zero) or the acceptance cannot catch regressions. A packet control or planted command that reads "same as acceptance[N]" is that acceptance command: report its text in control.cmd or planted.cmd.`;
+const SCHEMA_RULES = `control must pass (rc 0); the planted failure must fail (rc non-zero), or exit 0 when the gate contract says it is a mutation test that passes; otherwise the acceptance cannot catch regressions. A packet control or planted command that reads "same as acceptance[N]" is that acceptance command: report its text in control.cmd or planted.cmd.`;
 const SCHEMA_BASE = `"v":1,"bead":"...","agent":"<your label>","model":"<your model>","attempt":<n>,"parentSha":"..."`;
 
 /**
@@ -1112,6 +1113,74 @@ export async function kitlibRatchetProblem(ledger: PipelineLedger, env: Env, tim
 }
 
 /**
+ * Red-green proof, run before any reviewer: the CONTROL box's command runs in
+ * a checkout of the PARENT commit with the CANDIDATE's versions of every
+ * changed path overlaid EXCEPT shipped product paths (src, rules, scripts,
+ * extensions, installer: the paths the notes gate ships), so product code stays
+ * at the parent while the tests and their fixtures and data come along. The
+ * control must NOT meet its stated outcome there: the new tests fail against
+ * the old code, and not merely for lack of a fixture. Three refusals:
+ *   - the candidate changed no test path (tests/): no test proves the change,
+ *     whether or not the control would be red (NO_TEST_PATH);
+ *   - the control still passes at the parent (CONTROL_PASSES_AT_PARENT), which
+ *     also makes `planted: true -> rc 0` harmless;
+ *   - the control times out at the parent: that is not a red, it is
+ *     BLOCKED:parent-proof-timeout.
+ * Returns the rework reason, or null when the control is red.
+ */
+export async function controlRedProblem(ledger: PipelineLedger, env: Env, acceptance: BeadAcceptance, timeoutS: number): Promise<string | null> {
+	const control = acceptance.boxes.find((box) => box.role === "control");
+	const builder = ledger.checkouts.find((entry) => entry.role === "builder");
+	const candidate = ledger.shas.candidate;
+	if (control === undefined || builder === undefined || candidate === null) return null;
+	const names = await runGit(env, builder.path, ["diff", "--name-only", "--no-renames", "--diff-filter=ACMRT", ledger.parent, candidate, "--"], timeoutS);
+	if (names.rc !== 0) throw new PipelineRefusal("BLOCKED:parent-overlay", `the candidate's changed paths could not be listed (rc ${String(names.rc)}): ${names.stderr.slice(0, 160)}`);
+	const changed = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+	if (!changed.some((path) => path.startsWith("tests/"))) {
+		return `NO_TEST_PATH: the candidate changed no path under tests/ (no test proves the change); add or change a test that fails against the old code and passes with the change`;
+	}
+	const overlay = changed.filter((path) => !SHIPPED_PATH.test(path));
+	let at = ledger.checkouts.find((entry) => entry.role === "parent");
+	if (at === undefined) {
+		const name = checkoutName(ledger.bead, "parent", ledger.attempt);
+		const created = await sh([bin(env, "PIPELINE_OVNFS", "ovnfs"), "new", "--name", name, "--rev", ledger.parent], { cwd: ledger.repo, env, timeoutS });
+		const path = created.stdout.trim().split("\n").pop() ?? "";
+		if (created.rc !== 0 || path === "" || !path.startsWith("/")) {
+			throw new PipelineRefusal("BLOCKED:parent-checkout", `parent checkout at ${ledger.parent} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
+		}
+		at = { name, path, role: "parent" };
+		ledger.checkouts.push(at);
+		await awaitCheckoutVisible(ledger, env, path);
+	}
+	// A previous round's overlay must not survive into this candidate's proof.
+	const reset = await runGit(env, at.path, ["reset", "--hard", "-q", ledger.parent], timeoutS);
+	const cleaned = reset.rc === 0 ? await runGit(env, at.path, ["clean", "-fdq"], timeoutS) : reset;
+	if (cleaned.rc !== 0) {
+		throw new PipelineRefusal("BLOCKED:parent-overlay", `the parent checkout could not be reset (rc ${String(cleaned.rc)}): ${cleaned.stderr.slice(0, 160)}`);
+	}
+	const owned = ownedTmp("pipeline-overlay");
+	try {
+		const archive = join(owned.path, "candidate-overlay.tar");
+		const packed = await runGit(env, builder.path, ["--literal-pathspecs", "archive", "--format=tar", "-o", archive, candidate, "--", ...overlay], timeoutS);
+		const unpacked = packed.rc === 0 ? await sh(["tar", "-xf", archive, "-C", at.path], { env, timeoutS }) : packed;
+		if (unpacked.rc !== 0) {
+			throw new PipelineRefusal("BLOCKED:parent-overlay", `the candidate's ${String(overlay.length)} non-product changed path(s) could not be overlaid on the parent checkout (rc ${String(unpacked.rc)}): ${unpacked.stderr.slice(0, 160)}`);
+		}
+	} finally {
+		owned.cleanup();
+	}
+	const ran = await shSpawn(["/bin/sh", "-c", control.cmd], { cwd: at.path, env, timeoutS }, `red-green proof of control box [${control.label}] in ${at.path}`);
+	if (ran.timedOut) {
+		throw new PipelineRefusal("BLOCKED:parent-proof-timeout", `the control box [${control.label}] \`${control.cmd}\` did not finish within ${String(timeoutS)}s at the parent ${ledger.parent.slice(0, 12)}; a control that cannot run there is not a red, so the red-green proof is unproven`);
+	}
+	if (judge(control.expected, ran.rc, `${ran.stdout}\n${ran.stderr}`).pass) {
+		return `CONTROL_PASSES_AT_PARENT: control box [${control.label}] \`${control.cmd}\` already meets its stated outcome "${control.expected}" at the parent ${ledger.parent.slice(0, 12)} even with the candidate's ${String(overlay.length)} non-product changed path(s) (tests and fixtures) overlaid, so the tests do not exercise the change; the control must fail against the old code`;
+	}
+	event(ledger, `control box [${control.label}] is red at the parent ${ledger.parent.slice(0, 12)} with ${String(overlay.length)} candidate non-product path(s) overlaid (rc ${String(ran.rc)})`);
+	return null;
+}
+
+/**
  * Judge the builder's candidate against the notes gate before any reviewer is
  * spawned: one commit on the parent, exactly one `Bead:` line and it is the
  * `Bead: <id>` trailer in the last message paragraph, and the fragment added
@@ -1153,6 +1222,11 @@ export async function commitFormatProblem(ledger: PipelineLedger, env: Env, time
 const REWORK_REASON_MAX = 500;
 /** Longest checkout path the reviewer packet is sized for before its checkout exists. */
 const CHECKOUT_PATH_ALLOWANCE = 160;
+
+/** What a role is told about the planted box when its stated rc is 0 (a mutation test that passes); empty for the usual failing planted command. */
+function plantedNote(acceptance: BeadAcceptance): string {
+	return acceptance.boxes.some((box) => box.role === "planted" && statedRc(box.expected) === 0) ? "; the planted command is a mutation test whose stated rc is 0: its planted.rc must be 0" : "";
+}
 const HEX64_WORST_CASE = "0".repeat(64);
 
 /** Byte bound on the owned-path list the reviewer and verifier packets carry. */
@@ -1170,7 +1244,7 @@ function builderPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, 
 		acceptance: acceptance.commands,
 		passingControl: acceptance.passingControl,
 		plantedFailure: acceptance.plantedFailure,
-		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead)}${rework}`,
+		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead)}${plantedNote(acceptance)}; red-green: the control command must not meet its stated outcome at the parent commit, only with your change${rework}`,
 		pitfalls: acceptance.pitfalls,
 		output: { resultFile: roleResultFile(resultDir, ledger.bead, "builder"), candidateSha: "" },
 	};
@@ -1205,7 +1279,7 @@ function verifierPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance,
 		acceptance: acceptance.commands,
 		passingControl: acceptance.passingControl,
 		plantedFailure: acceptance.plantedFailure,
-		gateContract: "replay the ORIGINAL acceptance at the landed SHA; you never saw the change, the fixture, or any prior verdict",
+		gateContract: `replay the ORIGINAL acceptance at the landed SHA; you never saw the change, the fixture, or any prior verdict${plantedNote(acceptance)}`,
 		pitfalls: [],
 		output: { resultFile: roleResultFile(resultDir, ledger.bead, "verifier"), candidateSha: "" },
 	};
@@ -1223,7 +1297,7 @@ function reviewerPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance,
 		acceptance: [...acceptance.commands, `DIFF_SHA256:${view.diffHash}`, view.changedPaths],
 		passingControl: acceptance.passingControl,
 		plantedFailure: acceptance.plantedFailure,
-		gateContract: `non-author APPROVE of the exact candidate diff; read it yourself: git -C ${view.checkoutPath} diff --full-index --binary parentSha targetSha (its sha256 is DIFF_SHA256); gate the exact bytes, never a summary`,
+		gateContract: `non-author APPROVE of the exact candidate diff; read it yourself: git -C ${view.checkoutPath} diff --full-index --binary parentSha targetSha (its sha256 is DIFF_SHA256); gate the exact bytes, never a summary${plantedNote(acceptance)}`,
 		pitfalls: acceptance.pitfalls,
 		output: { resultFile: roleResultFile(resultDir, ledger.bead, "reviewer"), candidateSha: view.candidate },
 	};
@@ -1324,9 +1398,18 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	// paths are reserved post-review instead.
 	const outside = ledger.paths.length === 0 ? [] : touched.filter((path) => !ledger.paths.some((owned) => path === owned || path.startsWith(owned.replace(/\*.*$/, ""))));
 	if (outside.length > 0) throw new PipelineRefusal("CANDIDATE_ESCAPES_PATHS", `candidate touches unowned paths: ${outside.join(", ")}`);
-	if (file.control === undefined || file.control.rc !== 0) throw new PipelineRefusal("CONTROL_FAILED", "builder's passing control did not pass; the harness is not trusted");
-	if (file.planted === undefined || file.planted.rc === 0) {
-		throw new PipelineRefusal("PLANTED_NOT_CAUGHT", "builder's planted failure passed; the acceptance cannot catch regressions and is not trusted");
+	const controlBox = opts.acceptance.boxes.find((box) => box.role === "control");
+	const plantedBox = opts.acceptance.boxes.find((box) => box.role === "planted");
+	const controlRc = controlBox === undefined ? 0 : (statedRc(controlBox.expected) ?? 0);
+	if (file.control === undefined || file.control.rc !== controlRc) {
+		throw new PipelineRefusal("CONTROL_FAILED", `builder's control exited ${String(file.control?.rc)}, not the rc ${String(controlRc)} its box states; the harness is not trusted`);
+	}
+	if (file.planted === undefined) throw new PipelineRefusal("PLANTED_NOT_CAUGHT", "builder reported no planted result; the acceptance cannot catch regressions and is not trusted");
+	const plantedRc = plantedBox === undefined ? null : statedRc(plantedBox.expected);
+	if (plantedBox === undefined ? file.planted.rc === 0 : plantedRc !== null && file.planted.rc !== plantedRc) {
+		throw file.planted.rc === 0
+			? new PipelineRefusal("PLANTED_NOT_CAUGHT", "builder's planted failure passed; the acceptance cannot catch regressions and is not trusted")
+			: new PipelineRefusal("PLANTED_MISMATCH", `builder's planted command exited ${String(file.planted.rc)}, not the rc ${String(plantedRc)} its box states; the acceptance is not trusted`);
 	}
 	const fullDiff = await runGit(env, checkout.path, ["diff", "--full-index", "--binary", ledger.parent, candidate, "--"], opts.timeoutS);
 	if (fullDiff.rc !== 0) throw new PipelineRefusal("CANDIDATE_DIFF_UNREADABLE", "full-index candidate diff could not be read for review binding");
@@ -1339,11 +1422,14 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	event(ledger, `builder DONE ${candidate} diff ${diffHash.slice(0, 12)} control PASS planted FAIL`);
 }
 
-/** One house-form acceptance box: `[label] `cmd` -> rc N`. Label `control` must exit 0, `planted` non-zero. */
+/** One acceptance box in verify's grammar: a command and the outcome the box states for it, judged by verify's own `judge`. */
 export interface AcceptanceBox {
 	label: string;
 	cmd: string;
-	expectZero: boolean;
+	/** The stated outcome after `->` (`rc 0`, `7 pass 0 fail`, `prints x`, ...). `rc N` passes only on exit N. */
+	expected: string;
+	/** `control` or `planted`, from the box text's leading word; absent for other boxes. A planted box may be a failing parent run (rc 1) or a passing mutation test (rc 0). */
+	role?: "control" | "planted";
 }
 
 export interface BeadAcceptance {
@@ -1358,6 +1444,8 @@ export interface BeadFields {
 	acceptance: BeadAcceptance;
 	paths: string[];
 	live: boolean;
+	/** Boxes verify cannot replay, each as `[letter] reason`; a bead with any is not admissible. */
+	unreplayable: string[];
 	/** Tracker's current holder, or null when unassigned. Admit claims as the
 	 * builder label, so a seat-held bead must be reassigned first. */
 	assignee: string | null;
@@ -1370,57 +1458,45 @@ function asText(value: unknown): string {
 }
 
 /**
- * House-form acceptance. Two spellings parse to command boxes:
- * compact `- [label] `cmd` -> rc N`, and the checkbox form the tracker shows
- * (`- [ ] [a] [build] free text: `cmd` -> rc N`): checkbox, adjacent tags,
- * free text, one backticked command, then `-> rc N`. A line without an
- * explicit `rc N` stays needs-spec. The packet is built from the bead's own
- * fields only, never by a model. A line tagged [live] is a work shape the
- * driver refuses (needs live proof).
- *
- * The checkbox form parses with a sticky tag scan (each tag owned once, no
- * re-split) plus an anchored tail, so a long near-miss line costs linear
- * time, never quadratic backtracking.
+ * Acceptance boxes, read by verify's own grammar (src/verify.ts parseBoxes,
+ * unreplayableReason, commandOf, expectedOf): `- [ ] [a] [build] <obligation>: `cmd` -> <expected>`.
+ * A bead is admitted only if every box is one verify can replay; a box that
+ * is not is named in `unreplayable`. `[v]` boxes are never replayed and
+ * `[live]` boxes make the bead a work shape the driver refuses. A box's role
+ * is its text's leading word, `control:` or `planted:`; every box is judged
+ * by its own stated outcome, exactly as verify judges it.
  */
-const HOUSE_PREFIX = /^-\s*\[[ xX]\]\s*/;
-const HOUSE_TAG = /\[[^\]]+\]\s*/y;
-const HOUSE_TAIL = /:\s*`([^`]+)`\s*->\s*rc\s+(\d+)\s*$/;
-export function parseAcceptanceBoxes(text: string): { boxes: AcceptanceBox[]; live: boolean } {
+const HOUSE_ROLE_WORD = /^(control|planted)\s*:/i;
+export function parseAcceptanceBoxes(text: string): { boxes: AcceptanceBox[]; live: boolean; unreplayable: string[] } {
 	const boxes: AcceptanceBox[] = [];
+	const unreplayable: string[] = [];
 	let live = false;
-	const pushBox = (label: string, cmd: string, rc: number): void => {
-		if (label === "" || cmd === "") return;
-		boxes.push({ label, cmd, expectZero: label === "control" ? true : label === "planted" ? false : rc === 0 });
-	};
-	for (const line of text.split("\n")) {
-		if (/\[live\]/i.test(line)) live = true;
-		const head = HOUSE_PREFIX.exec(line);
-		if (head !== null) {
-			const tags: string[] = [];
-			let rest = head[0].length;
-			for (;;) {
-				HOUSE_TAG.lastIndex = rest;
-				const tag = HOUSE_TAG.exec(line);
-				if (tag === null) break;
-				rest = HOUSE_TAG.lastIndex;
-				const inner = tag[0].slice(1, tag[0].indexOf("]")).trim();
-				if (inner !== "") tags.push(inner);
-			}
-			if (tags.length > 0) {
-				const tail = HOUSE_TAIL.exec(line.slice(rest));
-				const cmd = (tail?.[1] ?? "").trim();
-				if (tail !== null && cmd !== "") {
-					const label = tags.includes("control") ? "control" : tags.includes("planted") ? "planted" : (tags[0] ?? "");
-					pushBox(label, cmd, Number(tail[2] ?? "0"));
-					continue;
-				}
-			}
+	for (const box of parseBoxes(text)) {
+		if (box.letter === "v") continue;
+		const label = box.letter ?? `#${String(box.index)}`;
+		if (box.phase === "live") {
+			live = true;
+			continue;
 		}
-		const match = /-\s*\[([^\]]+)\]\s*`([^`]+)`\s*->\s*rc\s+(\d+)/.exec(line);
-		if (match === null) continue;
-		pushBox((match[1] ?? "").trim(), (match[2] ?? "").trim(), Number(match[3] ?? "0"));
+		const reason = unreplayableReason(box);
+		const cmd = commandOf(box.body);
+		const expected = expectedOf(box.body);
+		if (reason !== null || cmd === null || expected === null) {
+			unreplayable.push(`[${label}] ${reason ?? "no-command"}`);
+			continue;
+		}
+		const word = HOUSE_ROLE_WORD.exec(box.body)?.[1]?.toLowerCase();
+		const parsed: AcceptanceBox = { label, cmd, expected };
+		if (word === "control" || word === "planted") parsed.role = word;
+		boxes.push(parsed);
 	}
-	return { boxes, live };
+	return { boxes, live, unreplayable };
+}
+
+/** The exit status a box's stated outcome names (`rc N` or `exit N`), or null when it states its outcome by output instead. */
+export function statedRc(expected: string): number | null {
+	const m = /^(?:rc|exit)\s+(\d+)/i.exec(expected.trim());
+	return m === null ? null : Number(m[1]);
 }
 
 /** Owned paths from a `paths:` line in the description or `path:` labels. Declared paths are optional. */
@@ -1470,18 +1546,19 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 		throw new PipelineRefusal("BEAD_UNREADABLE", `br show ${bead} returned invalid JSON`);
 	}
 	const row = beadRow(doc);
-	const { boxes, live } = parseAcceptanceBoxes(asText(row["acceptance_criteria"]));
+	const { boxes, live, unreplayable } = parseAcceptanceBoxes(asText(row["acceptance_criteria"]));
 	const paths = parseDeclaredPaths(asText(row["description"]), row["labels"]);
 	const rawAssignee = row["assignee"];
 	const assignee = typeof rawAssignee === "string" && rawAssignee.trim() !== "" ? rawAssignee.trim() : null;
-	const control = boxes.find((box) => box.label === "control");
-	const planted = boxes.find((box) => box.label === "planted");
+	const control = boxes.find((box) => box.role === "control");
+	const planted = boxes.find((box) => box.role === "planted");
 	const passingControl = env["PIPELINE_PASSING_CONTROL"] ?? control?.cmd ?? boxes[0]?.cmd ?? "";
 	const plantedFailure = env["PIPELINE_PLANTED_FAILURE"] ?? planted?.cmd ?? "";
 	return {
 		acceptance: { commands: boxes.map((box) => box.cmd), passingControl, plantedFailure, pitfalls: [], boxes },
 		paths,
 		live,
+		unreplayable,
 		assignee,
 	};
 }
@@ -1493,13 +1570,14 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
  * reserves the candidate diff's paths after APPROVE, before land.
  */
 export function admissibility(fields: BeadFields): { ok: true } | { ok: false; reason: string } {
-	if (fields.acceptance.boxes.length === 0) return { ok: false, reason: "no runnable acceptance boxes (`- [label] \\`cmd\\` -> rc N`)" };
+	if (fields.unreplayable.length > 0) return { ok: false, reason: `acceptance boxes omp-kit verify cannot replay: ${fields.unreplayable.join("; ")}` };
+	if (fields.acceptance.boxes.length === 0) return { ok: false, reason: "no runnable acceptance boxes (`- [ ] [a] [build] control: ...: \\`cmd\\` -> rc N`)" };
 	if (fields.live) return { ok: false, reason: "live acceptance box: the driver cannot furnish live proof" };
-	if (!fields.acceptance.boxes.some((box) => box.label === "control")) {
-		return { ok: false, reason: "no control box: label one acceptance box `control` (must exit 0)" };
+	if (!fields.acceptance.boxes.some((box) => box.role === "control")) {
+		return { ok: false, reason: "no control box: write `control:` as the leading word of one acceptance box (it is judged by its stated rc)" };
 	}
-	if (!fields.acceptance.boxes.some((box) => box.label === "planted")) {
-		return { ok: false, reason: "no planted box: label one acceptance box `planted` (must exit non-zero)" };
+	if (!fields.acceptance.boxes.some((box) => box.role === "planted")) {
+		return { ok: false, reason: "no planted box: write `planted:` as the leading word of one acceptance box (it is judged by its stated rc)" };
 	}
 	return { ok: true };
 }
@@ -1737,10 +1815,11 @@ export async function driverReplayAt(
 			records.push(recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: null, output, passed: false }));
 			throw new PipelineRefusal("BLOCKED:replay-fail", `driver replay: box [${box.label}] timed out at ${sha.slice(0, 12)}; land refused`);
 		}
-		const passed = box.expectZero ? run.rc === 0 : run.rc !== 0;
+		const verdict = judge(box.expected, run.rc, output);
+		const passed = verdict.pass;
 		records.push(recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: run.rc, output, passed }));
 		if (!passed) {
-			throw new PipelineRefusal("BLOCKED:replay-fail", `driver replay: box [${box.label}] \`${box.cmd}\` exited rc ${String(run.rc)} (expected ${box.expectZero ? "0" : "non-zero"}) at ${sha.slice(0, 12)}; land refused`);
+			throw new PipelineRefusal("BLOCKED:replay-fail", `driver replay: box [${box.label}] \`${box.cmd}\` exited rc ${String(run.rc)}, which does not meet its stated outcome "${box.expected}" (${verdict.detail}) at ${sha.slice(0, 12)}; land refused`);
 		}
 	}
 	event(ledger, `driver replay green at ${sha.slice(0, 12)}: ${records.map((record) => `${record.box}=${record.id}`).join(" ")}`);
@@ -2124,12 +2203,14 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 				// A malformed candidate goes back to its builder before any reviewer is spawned.
 				const formatProblem = await commitFormatProblem(ledger, env, timeoutS);
 				const ratchetProblem = formatProblem === null ? await kitlibRatchetProblem(ledger, env, timeoutS) : null;
-				const problem = formatProblem ?? ratchetProblem;
+				const redProblem = formatProblem === null && ratchetProblem === null ? await controlRedProblem(ledger, env, acceptance, timeoutS) : null;
+				const problem = formatProblem ?? ratchetProblem ?? redProblem;
+				const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : "control red-green proof";
 				try {
 					if (problem === null) {
 						vote = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });
 					} else {
-						event(ledger, `${formatProblem === null ? "kitlib ratchet" : "commit format"} refused before review: ${problem}`);
+						event(ledger, `${problemKind} refused before review: ${problem}`);
 						vote = "rework";
 					}
 				} catch (error) {
@@ -2142,7 +2223,7 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 				if (vote === "approve") break;
 				reworks += 1;
 				if (reworks > 2) {
-					return finish("BLOCKED:rework-exhausted", problem === null ? "reviewer asked for a third rework; findings go to a new bead" : `the candidate was refused before review a third time (${formatProblem === null ? "kitlib ratchet" : "commit format"}): ${problem}`);
+					return finish("BLOCKED:rework-exhausted", problem === null ? "reviewer asked for a third rework; findings go to a new bead" : `the candidate was refused before review a third time (${problemKind}): ${problem}`);
 				}
 				reworkReason = problem ?? undefined;
 				ledger.attempt += 1;

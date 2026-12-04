@@ -144,7 +144,7 @@ test("the builder packet requires commit-preflight rc 0 before committing", asyn
 test("a parent without the ratchet script skips the check", async () => {
 	const h = await makeHarness();
 	installWrapper(h);
-	h.mkBead("ompkit-rt0", { paths: "scripts/kitlib_ratchet.py changelog.d/rt0.md" });
+	h.mkBead("ompkit-rt0", { paths: "scripts/kitlib_ratchet.py src/rt0.txt tests/rt0.txt changelog.d/rt0.md" });
 	const data = await runPipeline(h, "ompkit-rt0", h.parent, { PIPELINE_TEST_TAMPER: "1" });
 	expect(closed(data)).toMatch(/^CLOSED/);
 	const ledger = JSON.parse(readFileSync(join(h.resultDir, "ompkit-rt0.json"), "utf8")) as PipelineLedger;
@@ -178,7 +178,7 @@ test("a builder that replaces the checkout's ratchet with sys.exit(0) is still j
 	installWrapper(h);
 	const { parent } = parentWithRatchet(h);
 	// The tampered script is a tracked change under scripts/, so it is owned, and the notes gate wants the fragment.
-	h.mkBead("ompkit-rt3", { paths: "scripts/kitlib_ratchet.py changelog.d/rt3.md" });
+	h.mkBead("ompkit-rt3", { paths: "scripts/kitlib_ratchet.py src/rt3.txt tests/rt3.txt changelog.d/rt3.md" });
 	const data = await runPipeline(h, "ompkit-rt3", parent, { PIPELINE_TEST_TAMPER: "1" });
 	expect(closed(data)).toMatch(/^CLOSED/);
 	const ledger = JSON.parse(readFileSync(join(h.resultDir, "ompkit-rt3.json"), "utf8")) as PipelineLedger;

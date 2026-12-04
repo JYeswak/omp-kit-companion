@@ -6,7 +6,7 @@ import { makeHarness } from "./harness.ts";
 test("serve once runs admissible beads, lists needs_spec, posts nothing on success", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-s1", { paths: null });
-	h.mkBead("kit-s2", { boxes: ["- [a] `true` -> rc 0"] });
+	h.mkBead("kit-s2", { boxes: ["- [ ] [a] [build] first: it runs: `true` -> rc 0"] });
 	h.setReady(["kit-s1", "kit-s2"]);
 	const out = await h.run("serve", {
 		"--repo": h.repo,

@@ -132,12 +132,13 @@ test("planted: crash then resume continues from the ledger", async () => {
 
 test("planted: APPROVE with a passing planted failure is BLOCKED:replay-fail with no land", async () => {
 	const h = await makeHarness();
-	h.mkBead("kit-neg9", { boxes: ["- [a] `true` -> rc 0", "- [control] `true` -> rc 0", "- [planted] `true` -> rc 0"] });
+	// The planted box states rc 1 (it must fail), but its command passes: only the driver's own replay can see that.
+	h.mkBead("kit-neg9", { boxes: ["- [ ] [a] [build] first: it runs: `true` -> rc 0", "- [ ] [b] [build] control: the build is present: `git grep -q 'pipeline build' -- src` -> rc 0", "- [ ] [c] [build] planted: the command wrongly passes: `true` -> rc 1"] });
 	const out = await h.run("run", flags(h, "kit-neg9"));
 	expect(out.data["state"]).toBe("BLOCKED:replay-fail");
 	expect(h.calls("kit").filter((line) => /(^| )land /.test(line)).length).toBe(0);
 	const ledger = ledgerOf(h, "kit-neg9");
-	expect(ledger.boxes.find((box) => box.box === "planted")?.disposition).toBe("blocked");
+	expect(ledger.boxes.find((box) => box.box === "c")?.disposition).toBe("blocked");
 }, fixtureDeadlineS(120) * 1000);
 
 test("planted: token budget overrun parks as BUDGET_EXHAUSTED", async () => {
@@ -159,7 +160,7 @@ test("planted: unsatisfied close gate refuses before verify", async () => {
 
 test("planted: bead without control is needs-spec with no Board wake", async () => {
 	const h = await makeHarness();
-	h.mkBead("kit-neg12", { boxes: ["- [a] `true` -> rc 0"] });
+	h.mkBead("kit-neg12", { boxes: ["- [ ] [a] [build] first: it runs: `true` -> rc 0"] });
 	const out = await h.run("run", flags(h, "kit-neg12"));
 	expect(out.data["state"]).toBe("BLOCKED:needs-spec");
 	expect(h.calls("vb").length).toBe(0);

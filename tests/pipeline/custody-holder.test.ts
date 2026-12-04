@@ -21,6 +21,12 @@ const mod = (await import(process.env["PIPELINE_MODULE"] ?? "../../src/bead-pipe
 const SEAT = "TestSeat";
 /** The default builder label: it carries the bead id. */
 const builderOf = (bead: string): string => `${SEAT}-builder-${bead}`;
+/** The default declared paths of a harness bead (product file, test, release note and the work file), in declared order. */
+const declared = (bead: string): string[] => ["work.txt", "src/work.txt", "tests/work.test.txt", `changelog.d/${bead.split("-").at(-1)}.md`];
+/** The paths a candidate that touched all of them reserves at land: git's sorted diff order. */
+const atLand = (bead: string): string[] => [...declared(bead)].sort();
+/** A hold table in which `who` holds every path in `paths`. */
+const held = (paths: string[], who: string): Record<string, string> => Object.fromEntries(paths.map((path) => [path, who]));
 
 /**
  * Stateful reservation table: `omp-kit reserve|release` act as AGENT_NAME,
@@ -112,8 +118,8 @@ test("declared paths: the builder holds them during the build, the seat holds th
 	h.mkBead("kit-hold1");
 	const out = await runPipeline(h, "kit-hold1");
 	expect(out.data["state"]).toBe("CLOSED");
-	expect(table(h, `holds-at-${builderOf("kit-hold1")}`)).toEqual({ "work.txt": builderOf("kit-hold1") });
-	expect(table(h, "holds-at-land")).toEqual({ "work.txt": SEAT });
+	expect(table(h, `holds-at-${builderOf("kit-hold1")}`)).toEqual(held(declared("kit-hold1"), builderOf("kit-hold1")));
+	expect(table(h, "holds-at-land")).toEqual(held(atLand("kit-hold1"), SEAT));
 	expect(table(h, "holds")).toEqual({});
 	// The reviewer and verifier never reserve or release anything.
 	expect(holdLog(h).filter((line) => /AGENT_NAME=TestSeat-(reviewer|verifier)-/.test(line))).toEqual([]);
@@ -126,7 +132,7 @@ test("no declared paths: the builder holds nothing and the seat reserves the can
 	const out = await runPipeline(h, "kit-hold2");
 	expect(out.data["state"]).toBe("CLOSED");
 	expect(table(h, `holds-at-${builderOf("kit-hold2")}`)).toEqual({});
-	expect(table(h, "holds-at-land")).toEqual({ "work-kit-hold2.txt": SEAT });
+	expect(table(h, "holds-at-land")).toEqual(held(["changelog.d/hold2.md", "src/work-kit-hold2.txt", "tests/work-kit-hold2.txt"], SEAT));
 	expect(table(h, "holds")).toEqual({});
 }, fixtureDeadlineS(120) * 1000);
 
@@ -136,9 +142,9 @@ test("a run blocked while the builder holds the paths releases them as the build
 	h.mkBead("kit-hold3");
 	const out = await runPipeline(h, "kit-hold3", { OMP_BUILDER_VERDICT: "BLOCKED" });
 	expect(String(out.data["state"])).toMatch(/^(BLOCKED|PARKED):/);
-	expect(table(h, `holds-at-${builderOf("kit-hold3")}`)).toEqual({ "work.txt": builderOf("kit-hold3") });
+	expect(table(h, `holds-at-${builderOf("kit-hold3")}`)).toEqual(held(declared("kit-hold3"), builderOf("kit-hold3")));
 	expect(table(h, "holds")).toEqual({});
-	expect(holdLog(h)).toContain(`AGENT_NAME=${builderOf("kit-hold3")} omp-kit release work.txt --project ${h.repo}`);
+	expect(holdLog(h)).toContain(`AGENT_NAME=${builderOf("kit-hold3")} omp-kit release ${declared("kit-hold3").join(" ")} --project ${h.repo}`);
 }, fixtureDeadlineS(60) * 1000);
 
 test("a run blocked at land releases the paths from the seat that holds them by then", async () => {
@@ -147,9 +153,9 @@ test("a run blocked at land releases the paths from the seat that holds them by 
 	h.mkBead("kit-hold4");
 	const out = await runPipeline(h, "kit-hold4", { KIT_LAND_RC: "1" });
 	expect(String(out.data["state"])).toMatch(/^BLOCKED:/);
-	expect(table(h, "holds-at-land")).toEqual({ "work.txt": SEAT });
+	expect(table(h, "holds-at-land")).toEqual(held(atLand("kit-hold4"), SEAT));
 	expect(table(h, "holds")).toEqual({});
-	expect(holdLog(h)).toContain(`AGENT_NAME=${SEAT} omp-kit release work.txt --project ${h.repo}`);
+	expect(holdLog(h)).toContain(`AGENT_NAME=${SEAT} omp-kit release ${atLand("kit-hold4").join(" ")} --project ${h.repo}`);
 }, fixtureDeadlineS(60) * 1000);
 
 test("a rework builder runs under a new label and its hold follows it", async () => {
@@ -158,7 +164,7 @@ test("a rework builder runs under a new label and its hold follows it", async ()
 	h.mkBead("kit-hold5");
 	const out = await runPipeline(h, "kit-hold5", { OMP_REVIEWER_VERDICT: "REWORK" });
 	expect(out.data["state"]).toBe("BLOCKED:rework-exhausted");
-	expect(table(h, `holds-at-${builderOf("kit-hold5")}-r1`)).toEqual({ "work.txt": `${builderOf("kit-hold5")}-r1` });
-	expect(table(h, `holds-at-${builderOf("kit-hold5")}-r2`)).toEqual({ "work.txt": `${builderOf("kit-hold5")}-r2` });
+	expect(table(h, `holds-at-${builderOf("kit-hold5")}-r1`)).toEqual(held(declared("kit-hold5"), `${builderOf("kit-hold5")}-r1`));
+	expect(table(h, `holds-at-${builderOf("kit-hold5")}-r2`)).toEqual(held(declared("kit-hold5"), `${builderOf("kit-hold5")}-r2`));
 	expect(table(h, "holds")).toEqual({});
 }, fixtureDeadlineS(120) * 1000);

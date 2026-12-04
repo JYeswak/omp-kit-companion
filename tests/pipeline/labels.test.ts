@@ -92,8 +92,8 @@ test("two beads served concurrently get distinct default labels and neither is r
 	const h = await makeHarness();
 	installSeatBusyBr(h);
 	installOverlapOmp(h, Math.ceil(fixtureDeadlineS(10) * 5));
-	h.mkBead("kit-lab1", { paths: "a.txt" });
-	h.mkBead("kit-lab2", { paths: "b.txt" });
+	h.mkBead("kit-lab1", { paths: "src/a.txt tests/a.txt changelog.d/lab1.md" });
+	h.mkBead("kit-lab2", { paths: "src/b.txt tests/b.txt changelog.d/lab2.md" });
 	h.setReady(["kit-lab1", "kit-lab2"]);
 	const out = await withEnv(h, async () => mod.pipelineCommand(h.request("serve", {
 		"--repo": h.repo, "--result-dir": h.resultDir, "--board-channel": "testchan", "--once": true, "--max-concurrent": "2",

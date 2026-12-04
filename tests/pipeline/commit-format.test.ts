@@ -102,7 +102,7 @@ test("shipped paths without the bead's fragment never reach a reviewer and exhau
 test("a well-formed candidate with its fragment goes straight to review, and the packet names the trailer and fragment path", async () => {
 	const h = await makeHarness();
 	installPromptCopy(h);
-	h.mkBead("ompkit-fmt4", { paths: "src/feat.txt changelog.d/fmt4.md" });
+	h.mkBead("ompkit-fmt4", { paths: "src/feat.txt changelog.d/fmt4.md tests/fmt4.txt" });
 	const data = await runPipeline(h, "ompkit-fmt4");
 	expect(data["state"]).toBe("CLOSED");
 	expect(roleCalls(h, "builder")).toBe(1);
@@ -119,7 +119,7 @@ test("the packet for a multi-hyphen bead id names the fragment path the notes ga
 	const h = await makeHarness();
 	installPromptCopy(h);
 	const bead = "ompkit-spawn-smoke-probe-ztgjv";
-	h.mkBead(bead, { paths: "src/feat.txt changelog.d/ztgjv.md" });
+	h.mkBead(bead, { paths: "src/feat.txt changelog.d/ztgjv.md tests/ztgjv.txt" });
 	const data = await runPipeline(h, bead);
 	expect(data["state"]).toBe("CLOSED");
 	const text = readFileSync(join(h.dir, `prompt-TestSeat-builder-${bead}.md`), "utf8");
