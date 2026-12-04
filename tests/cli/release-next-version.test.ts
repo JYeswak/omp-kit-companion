@@ -263,6 +263,85 @@ test("local cut refuses the same UTC day, not the preceding day, and records a h
 	expect(originMain(f)).toBe(main);
 }, fixtureDeadlineS(60) * 1_000);
 
+// A published stable release at 00:30Z on 2030-05-02 while the clock reads that same UTC day.
+function sameDayFixture(label: string): Fixture {
+	const f = fixture(label, "1.2.4", false, { productBeads: true });
+	const clock = join(f.work, "bin/date");
+	writeFileSync(clock, '#!/bin/sh\ncase "$*" in "-u +%Y-%m-%d") echo 2030-05-02;; *) exec /bin/date "$@";; esac\n');
+	chmodSync(clock, 0o755);
+	f.env.RELEASE_TEST_PUBLISHED_AT = "2030-05-02T00:30:00Z";
+	return f;
+}
+
+test("planted: removing the once-a-UTC-day check lets the same-day cut through", () => {
+	const f = sameDayFixture("release-cadence-planted");
+	const main = originMain(f);
+	const real = runPreflight(f, "1.2.4", main);
+	expect(real.rc, decode(real.stderr)).toBe(4);
+	expect(decode(real.stderr)).toContain("RELEASE_CADENCE_WAIT");
+	// release-local reads its preflight from OMP_KIT_RELEASE_CONTROL_SCRIPTS; point it at a copy without the same-day branch.
+	const check = 'elif [ "$state" = TODAY ]; then';
+	const source = readFileSync(join(ROOT, "scripts/release-preflight.sh"), "utf8");
+	expect(source.split(check)).toHaveLength(2); // the plant applies exactly once, so the mutant really differs
+	const mutant = join(f.work, "mutant-scripts");
+	mkdirSync(mutant);
+	writeFileSync(join(mutant, "release-preflight.sh"), source.replace(check, () => "elif false; then"));
+	f.env.OMP_KIT_RELEASE_CONTROL_SCRIPTS = mutant;
+	const planted = runPreflight(f, "1.2.4", main);
+	// The mutant cuts the same-day case: the preflight reaches its end and selects the source.
+	expect(planted.rc, decode(planted.stderr)).toBe(0);
+	expect(decode(planted.stdout)).toContain(`source ${main} (origin/main ${main}) version 1.2.4`);
+	expect(decode(planted.stdout)).not.toContain("RELEASE_CADENCE");
+	expect(decode(planted.stderr)).not.toContain("RELEASE_CADENCE_WAIT");
+}, fixtureDeadlineS(60) * 1_000);
+
+test("release-local on the same UTC day never cuts, even when autocut's --now and --floor-hours 0 are passed", () => {
+	const f = sameDayFixture("release-cadence-flags");
+	const main = originMain(f);
+	const refs = f.git(f.repo, "show-ref");
+	copyFileSync(join(ROOT, "scripts/release-local.sh"), join(f.repo, "scripts/release-local.sh"));
+	for (const flags of [["--now", "--floor-hours", "0"], ["--floor-hours", "0", "--now"], ["--now"], ["--floor-hours", "0"]]) {
+		const result = runFixture(["bash", join(f.repo, "scripts/release-local.sh"), "--version", "1.2.4", ...flags],
+			{ cwd: f.repo, env: f.env, floor_s: 60 });
+		const stderr = decode(result.stderr);
+		// Those are autocut flags: release-local refuses them as unknown, and no flag can reach a cut.
+		expect(result.rc, `${flags.join(" ")}: ${decode(result.stdout)}${stderr}`).toBe(2);
+		expect(stderr).toMatch(/unknown argument: --(now|floor-hours)/);
+		expect(decode(result.stdout)).not.toContain("RELEASE_CADENCE_HOTFIX");
+		expect(f.git(f.repo, "show-ref")).toBe(refs);
+		expect(originMain(f)).toBe(main);
+	}
+	// With the flags gone the same-day refusal is the cadence wait, from the same clock and releases.
+	const same = runPreflight(f, "1.2.4", main);
+	expect(same.rc, decode(same.stderr)).toBe(4);
+	expect(decode(same.stderr)).toContain("RELEASE_CADENCE_WAIT: stable release already published on 2030-05-02 UTC");
+	expect(f.git(f.repo, "show-ref")).toBe(refs);
+}, fixtureDeadlineS(60) * 1_000);
+
+test("--hotfix-decision free text is refused, never treated as a Joshua decision", () => {
+	const f = sameDayFixture("release-cadence-free-text");
+	const main = originMain(f);
+	const refs = f.git(f.repo, "show-ref");
+	copyFileSync(join(ROOT, "scripts/release-local.sh"), join(f.repo, "scripts/release-local.sh"));
+	for (const text of ["because I said so", "approved by Josh", "J-2030-05-02-1", "j-2030-05-02-01", "J-2030-05-02-01 and more", "hotfix"]) {
+		const entry = runFixture(["bash", join(f.repo, "scripts/release-local.sh"), "--version", "1.2.4", "--hotfix-decision", text],
+			{ cwd: f.repo, env: f.env, floor_s: 60 });
+		expect(entry.rc, `${text}: ${decode(entry.stdout)}${decode(entry.stderr)}`).toBe(2);
+		expect(decode(entry.stderr)).toContain("Only a Joshua decision authorizes a hotfix");
+		// The preflight refuses it as well; it is not a waiver for the same-day wait.
+		const gate = runPreflight(f, "1.2.4", main, text);
+		expect(gate.rc, `${text}: ${decode(gate.stdout)}${decode(gate.stderr)}`).toBe(4);
+		expect(decode(gate.stderr)).toContain("Only a Joshua decision authorizes a hotfix");
+		expect(decode(gate.stdout)).not.toContain("RELEASE_CADENCE_HOTFIX");
+		expect(f.git(f.repo, "show-ref")).toBe(refs);
+		expect(originMain(f)).toBe(main);
+	}
+	// A well-formed id is the only accepted form.
+	const accepted = runPreflight(f, "1.2.4", main, "J-2030-05-02-01");
+	expect(accepted.rc, decode(accepted.stderr)).toBe(0);
+	expect(decode(accepted.stdout)).toContain("RELEASE_CADENCE_HOTFIX: J-2030-05-02-01");
+}, fixtureDeadlineS(90) * 1_000);
+
 test("CALLERCOMMIT1 prepares owned files without committing peer bytes and reuses the caller's published marker", () => {
 	const { f, source } = publishedFixture("caller-commit", true);
 	// The outer fresh gate runs this test from an archive with source_revision expanded.
