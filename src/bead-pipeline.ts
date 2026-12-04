@@ -986,7 +986,54 @@ export function packetPaths(ledger: PipelineLedger): string[] {
 	return ledger.paths.length > 0 ? [...ledger.paths] : ["."];
 }
 
-async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance }): Promise<void> {
+/** The bead's release-note fragment: changelog.d/<bead without its ompkit- prefix>.md. */
+export function fragmentPathFor(bead: string): string {
+	return `changelog.d/${bead.replace(/^ompkit-/, "")}.md`;
+}
+
+/** A change under these roots ships, so the land's notes gate wants its release-note fragment (scripts/release-notes.ts SHIPPED_PATH). */
+const SHIPPED_PATH = /^(?:src|rules|scripts|extensions|installer)\//;
+
+/** The commit requirements the land's notes gate enforces, stated in the builder packet. */
+function commitRules(bead: string): string {
+	return `commit format: exactly one commit on the parent; the subject ends [test]; the message ends with the trailer line "Bead: ${bead}"; a change under src/, rules/, scripts/, extensions/ or installer/ also adds its release note at ${fragmentPathFor(bead)}`;
+}
+
+/**
+ * Judge the builder's candidate against the notes gate before any reviewer is
+ * spawned: one commit on the parent, the `Bead: <id>` trailer in the last
+ * message paragraph, and the fragment in the candidate tree when shipped paths
+ * changed. Returns the exact reasons, or null when the commit is well formed.
+ */
+async function commitFormatProblem(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<string | null> {
+	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
+	const candidate = ledger.shas.candidate;
+	if (checkout === undefined || candidate === null) return null;
+	const problems: string[] = [];
+	const count = await runGit(env, checkout.path, ["rev-list", "--count", `${ledger.parent}..${candidate}`], timeoutS);
+	const commits = Number(count.stdout.trim());
+	if (count.rc !== 0 || !Number.isInteger(commits)) {
+		problems.push(`the candidate's commits on ${ledger.parent.slice(0, 12)} could not be counted`);
+	} else if (commits !== 1) {
+		problems.push(`the candidate is ${String(commits)} commits on the parent, not exactly one (squash: git reset --soft ${ledger.parent} && git commit)`);
+	}
+	const message = await runGit(env, checkout.path, ["log", "-1", "--format=%B", candidate], timeoutS);
+	const lines = message.stdout.trimEnd().split("\n");
+	let start = lines.length;
+	while (start > 0 && (lines[start - 1] ?? "").trim() !== "") start -= 1;
+	if (message.rc !== 0 || !lines.slice(start).some((line) => line.trim() === `Bead: ${ledger.bead}`)) {
+		problems.push(`the commit message must end with the trailer line "Bead: ${ledger.bead}"`);
+	}
+	const names = await runGit(env, checkout.path, ["diff", "--name-only", ledger.parent, candidate, "--"], timeoutS);
+	if (names.rc === 0 && names.stdout.split("\n").some((line) => SHIPPED_PATH.test(line.trim()))) {
+		const fragment = fragmentPathFor(ledger.bead);
+		const present = await runGit(env, checkout.path, ["cat-file", "-e", `${candidate}:${fragment}`], timeoutS);
+		if (present.rc !== 0) problems.push(`the change touches shipped paths but ${fragment} is missing from the commit`);
+	}
+	return problems.length === 0 ? null : problems.join("; ");
+}
+
+async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance; reworkReason?: string }): Promise<void> {
 	ledger.state = "BUILDING";
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
 	if (checkout === undefined) {
@@ -1004,7 +1051,7 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 			acceptance: opts.acceptance.commands,
 			passingControl: opts.acceptance.passingControl,
 			plantedFailure: opts.acceptance.plantedFailure,
-			gateContract: "AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes",
+			gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead)}${opts.reworkReason === undefined ? "" : `; REWORK REQUIRED, fix exactly this by amending your one commit: ${opts.reworkReason}`}`,
 			pitfalls: opts.acceptance.pitfalls,
 			output: { resultFile: roleResultFile(opts.resultDir, ledger.bead, "builder"), candidateSha: "" },
 		},
@@ -1838,11 +1885,19 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 			writeLedgerAtomic(path, ledger);
 		}
 		let reworks = ledger.roles.reviewer.outcome === "REWORK" ? 1 : 0;
+		let reworkReason: string | undefined;
 		for (;;) {
 			if (ledger.state === "BUILDING" || ledger.state === "REVIEWING") {
 				let vote: "approve" | "rework";
+				// A malformed candidate goes back to its builder before any reviewer is spawned.
+				const formatProblem = await commitFormatProblem(ledger, env, timeoutS);
 				try {
-					vote = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });
+					if (formatProblem === null) {
+						vote = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });
+					} else {
+						event(ledger, `commit format refused before review: ${formatProblem}`);
+						vote = "rework";
+					}
 				} catch (error) {
 					if (error instanceof PipelineRefusal && error.code === "PROVIDER_REFUSAL") {
 						return finish("PARKED:provider-refusal", error.message);
@@ -1852,7 +1907,10 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 				writeLedgerAtomic(path, ledger);
 				if (vote === "approve") break;
 				reworks += 1;
-				if (reworks > 2) return finish("BLOCKED:rework-exhausted", "reviewer asked for a third rework; findings go to a new bead");
+				if (reworks > 2) {
+					return finish("BLOCKED:rework-exhausted", formatProblem === null ? "reviewer asked for a third rework; findings go to a new bead" : `the candidate's commit format was refused a third time: ${formatProblem}`);
+				}
+				reworkReason = formatProblem ?? undefined;
 				ledger.attempt += 1;
 				ledger.labels.builder = `${ledger.seat}-builder-${ledger.bead}-r${reworks}`;
 				ledger.roles.builder = blankRole(ledger.labels.builder, ledger.models.builder);
@@ -1871,7 +1929,7 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 				}
 				writeLedgerAtomic(path, ledger);
 				try {
-					await builderStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance });
+					await builderStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, ...(reworkReason === undefined ? {} : { reworkReason }) });
 				} catch (error) {
 					if (error instanceof PipelineRefusal && error.code === "PROVIDER_REFUSAL") {
 						return finish("PARKED:provider-refusal", error.message);

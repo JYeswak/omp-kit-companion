@@ -225,15 +225,31 @@ file = {"v": 1, "bead": packet["bead"], "role": role, "agent": os.environ["OMP_L
   "usage": {"calls": 1, "tokens": tokens}, "verdict": verdict, "findings": []}
 if role == "builder":
     cwd = os.getcwd()
-    owned = packet.get("ownedPaths", [])
-    target = owned[0] if owned else "."
-    if target == "." or target.endswith("/"):
-        target = target.rstrip("/") + "/work-%s.txt" % packet["bead"].replace("/", "-") if target != "." else "work-%s.txt" % packet["bead"].replace("/", "-")
-    d = os.path.dirname(target)
-    if d: os.makedirs(os.path.join(cwd, d), exist_ok=True)
-    with open(os.path.join(cwd, target), "a") as fh: fh.write("pipeline build\\n")
+    owned = packet.get("ownedPaths", []) or ["."]
+    for target in owned:
+        if target == "." or target.endswith("/"):
+            target = target.rstrip("/") + "/work-%s.txt" % packet["bead"].replace("/", "-") if target != "." else "work-%s.txt" % packet["bead"].replace("/", "-")
+        d = os.path.dirname(target)
+        if d: os.makedirs(os.path.join(cwd, d), exist_ok=True)
+        with open(os.path.join(cwd, target), "a") as fh: fh.write("pipeline build\\n")
+    # OMP_BAD_FIRST=trailer|twocommits makes the first attempt's commit malformed; rework builders (label -rN) amend into one good commit.
+    commit = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"]
+    good = ["-m", "pipeline", "-m", "Bead: %s" % packet["bead"]]
+    rework = "-r" in os.environ["OMP_LOG_LABEL"] and os.environ["OMP_LOG_LABEL"].rsplit("-r", 1)[-1].isdigit()
+    bad = "" if rework else os.environ.get("OMP_BAD_FIRST", "")
     subprocess.run(["git", "add", "-A"], cwd=cwd, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pipeline"], cwd=cwd, check=True)
+    if bad == "twocommits":
+        subprocess.run(commit + good, cwd=cwd, check=True)
+        with open(os.path.join(cwd, owned[0]), "a") as fh: fh.write("two\\n")
+        subprocess.run(["git", "add", "-A"], cwd=cwd, check=True)
+        subprocess.run(commit + good, cwd=cwd, check=True)
+    elif rework and os.environ.get("OMP_BAD_FIRST") == "twocommits":
+        subprocess.run(["git", "reset", "-q", "--soft", packet["parentSha"]], cwd=cwd, check=True)
+        subprocess.run(commit + good, cwd=cwd, check=True)
+    elif rework:
+        subprocess.run(commit + ["--amend"] + good, cwd=cwd, check=True)
+    else:
+        subprocess.run(commit + (["-m", "pipeline"] if bad == "trailer" else good), cwd=cwd, check=True)
     file["candidateSha"] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd, capture_output=True, text=True).stdout.strip()
 open(result_file, "w").write(json.dumps(file))
 print(json.dumps({"type": "session_header", "session_id": "test-sess"}))

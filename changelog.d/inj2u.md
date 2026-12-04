@@ -1,0 +1,2 @@
+### Fixed
+- `omp-kit pipeline run` now tells its builder the exact commit format the land's notes gate requires (one commit on the parent, subject ending `[test]`, a `Bead: <id>` trailer, and `changelog.d/<id without ompkit->.md` when a shipped path changes), and checks the candidate before spawning a reviewer: a malformed commit goes back to the builder as rework with the exact reason, no reviewer spend, counting toward the rework cap (ompkit-inj2u).
