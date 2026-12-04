@@ -1,0 +1,2 @@
+### Fixed
+- `omp-kit pipeline run` no longer throws away a builder's uncommitted or untracked work when a run ends BLOCKED or PARKED: before removing the builder checkout it freezes it with `ovnfs snap`, records the snapshot id in the ledger and the bead comment (reopen it with `ovnfs new --from ID`), and keeps the checkout if the snapshot is refused; a clean checkout is removed as before (ompkit-serlp).

@@ -111,6 +111,8 @@ export interface PipelineLedger {
 	/** `holder` is the AGENT_NAME the paths are reserved under: the builder label during the build, the seat from before land. */
 	reservation: { paths: string[]; released: boolean; holder: string };
 	checkouts: { name: string; path: string; role: string }[];
+	/** ovnfs snapshots of builder checkouts that held uncommitted or untracked work when custody was released. */
+	snapshots: { checkout: string; id: string }[];
 	events: string[];
 	tokensTotal: number | null;
 	/** Per-box dispositions: exactly one per acceptance box, none missing. */
@@ -331,6 +333,7 @@ export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
 	if (!Array.isArray(ledger.evidence)) ledger.evidence = [];
 	// Ledgers written before the holder was recorded reserved under the seat.
 	if (typeof ledger.reservation.holder !== "string") ledger.reservation.holder = ledger.seat;
+	if (!Array.isArray(ledger.snapshots)) ledger.snapshots = [];
 	if (ledger.budgets === undefined || ledger.budgets === null) {
 		ledger.budgets = { builder: DEFAULT_BUILDER_MAX_TOKENS, reviewer: DEFAULT_REVIEWER_MAX_TOKENS, verifier: DEFAULT_VERIFIER_MAX_TOKENS };
 	}
@@ -378,6 +381,7 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		shas: { candidate: null, landed: null, diff: null },
 		reservation: { paths: declared, released: declared.length === 0, holder: labels.builder },
 		checkouts: [],
+		snapshots: [],
 		events: declared.length === 0
 			? [`admitted by ${seat} for lead ${lead}; no declared paths, reservation deferred to post-review diff paths`]
 			: [`admitted by ${seat} for lead ${lead}`],
@@ -514,9 +518,43 @@ async function releaseCustody(env: Env, ledger: PipelineLedger, timeoutS: number
 	}
 	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
 	for (const checkout of ledger.checkouts) {
+		if (checkout.role === "builder" && !(await keepBuilderWork(env, ledger, checkout, timeoutS))) continue;
 		const rm = await sh([ovnfs, "rm", checkout.name], { cwd: ledger.repo, env, timeoutS });
 		event(ledger, rm.rc === 0 ? `removed checkout ${checkout.name}` : `checkout ${checkout.name} kept (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
 	}
+}
+
+/**
+ * Custody release never discards unique bytes: a builder checkout holding
+ * uncommitted or untracked work is frozen with `ovnfs snap` first, and the
+ * snapshot id is recorded in the ledger and the bead comment so a rerun can
+ * reopen it (`ovnfs new --from ID`). Returns false when the work cannot be
+ * proven safe (status unreadable, snapshot refused), so the checkout stays.
+ */
+async function keepBuilderWork(env: Env, ledger: PipelineLedger, checkout: { name: string; path: string }, timeoutS: number): Promise<boolean> {
+	if (!existsSync(checkout.path)) return true;
+	const status = await runGit(env, checkout.path, ["status", "--porcelain", "--untracked-files=all"], timeoutS);
+	if (status.rc !== 0) {
+		event(ledger, `checkout ${checkout.name} kept: status unreadable (rc ${String(status.rc)}): ${status.stderr.slice(0, 120)}`);
+		return false;
+	}
+	const changed = status.stdout.split("\n").filter((line) => line.trim() !== "").length;
+	if (changed === 0) return true;
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
+	const snap = await sh([ovnfs, "snap", checkout.name, "--label", `pipeline ${ledger.bead} attempt ${String(ledger.attempt)}`], { cwd: ledger.repo, env, timeoutS });
+	const id = snap.stdout.trim().split("\n").pop()?.trim() ?? "";
+	if (snap.rc !== 0 || id === "") {
+		event(ledger, `checkout ${checkout.name} kept: ${String(changed)} changed path(s) and snapshot failed (rc ${String(snap.rc)}): ${snap.stderr.slice(0, 120)}`);
+		return false;
+	}
+	ledger.snapshots.push({ checkout: checkout.name, id });
+	event(ledger, `snapshot ${id} of ${checkout.name}: ${String(changed)} uncommitted or untracked path(s) kept before removal`);
+	try {
+		await postBeadComment(env, ledger, `pipeline kept the builder's uncommitted work of ${checkout.name} as ovnfs snapshot ${id} (${String(changed)} path(s)); reopen it with: ovnfs new --from ${id}`, timeoutS);
+	} catch (error) {
+		event(ledger, `snapshot ${id} comment failed: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	return true;
 }
 
 async function postBeadComment(env: Env, ledger: PipelineLedger, text: string, timeoutS: number): Promise<void> {
