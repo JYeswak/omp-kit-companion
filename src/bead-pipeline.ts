@@ -20,7 +20,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { cpus, loadavg } from "node:os";
 import { join } from "node:path";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { run } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, PacketError, type BeadPacketInput, type PacketRole } from "./bead-packet.ts";
@@ -777,9 +777,25 @@ export function parseRoleUsage(stdout: string): { calls: number | null; tokens: 
 }
 
 
-/** usage_limit_reached in child output parks the bead; custody is released, partials kept. */
+/** usage_limit_reached in the child's error output parks the bead; custody is released, partials kept. */
 function providerRefused(output: string): boolean {
 	return /usage_limit_reached|provider_refused|rate_limit_exceeded/i.test(output);
+}
+
+/** The child's error lines: stderr plus non-JSON stdout lines. JSON stdout lines are the role's event stream, which echoes the work it did. */
+function childErrorText(child: ChildRun): string {
+	const plain = child.stdout.split("\n").filter((line) => line.trim() !== "" && !line.trimStart().startsWith("{"));
+	return `${plain.join("\n")}\n${child.stderr}`;
+}
+
+/** A result file for this bead, role and label that parses and carries a verdict. */
+function validRoleResult(resultFile: string, bead: string, role: PacketRole, label: string): boolean {
+	try {
+		const parsed = JSON.parse(readFileSync(resultFile, "utf8")) as Partial<RoleFile> | null;
+		return parsed !== null && typeof parsed === "object" && typeof parsed.verdict === "string" && parsed.bead === bead && parsed.role === role && parsed.agent === label;
+	} catch {
+		return false;
+	}
 }
 
 async function spawnRole(
@@ -809,6 +825,8 @@ async function spawnRole(
 		const spawnCwd = role === "reviewer" ? owned.path : cwd;
 		const maxCost = env["PIPELINE_ROLE_MAX_COST"]?.trim() || undefined;
 		const argv = buildRoleSpawnArgv({ ompBin: bin(env, "PIPELINE_OMP", "omp"), promptFile, overlayFile, cwd: spawnCwd, model, label, timeoutS, ...(maxCost === undefined ? {} : { maxCost }) });
+		// A result file left by an earlier attempt must never pass for this one.
+		if (existsSync(input.output.resultFile)) unlinkSync(input.output.resultFile);
 		ledger.activeRoles.push(role);
 		let runResult: ChildRun;
 		try {
@@ -821,7 +839,10 @@ async function spawnRole(
 			ledger.activeRoles = ledger.activeRoles.filter((name) => name !== role);
 		}
 		const combined = `${runResult.stdout}\n${runResult.stderr}`;
-		if (providerRefused(combined)) {
+		// A valid result file for this attempt is the role's verdict; limit
+		// strings only matter when it wrote none, and then only in the child's
+		// error lines, never in the free text of its work.
+		if (!validRoleResult(input.output.resultFile, ledger.bead, role, label) && providerRefused(childErrorText(runResult))) {
 			throw new PipelineRefusal("PROVIDER_REFUSAL", `role ${role} (${label} on ${model}) reported a provider refusal; parking with custody released and partials kept`);
 		}
 		if (runResult.rc === 3 && /cost-gate|max-cost/i.test(combined)) {
