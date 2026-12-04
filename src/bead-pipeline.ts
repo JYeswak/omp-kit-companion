@@ -701,18 +701,41 @@ const SCHEMA_RULES = `control must pass (rc 0); the planted failure must fail (r
 const SCHEMA_BASE = `"v":1,"bead":"...","agent":"<your label>","model":"<your model>","attempt":<n>,"parentSha":"..."`;
 
 /**
+ * The identity values the driver binds to a role's result file. The prompt
+ * states them literally and the result template is pre-filled with them, so
+ * the role never copies a label from bead comments or an earlier attempt; the
+ * driver still refuses a result file that names any other agent.
+ */
+export interface RoleIdentity {
+	bead: string;
+	agent: string;
+	model: string;
+	attempt: number;
+	parentSha: string;
+}
+
+function identityBase(identity: RoleIdentity): string {
+	return `"v":1,"bead":${JSON.stringify(identity.bead)},"agent":${JSON.stringify(identity.agent)},"model":${JSON.stringify(identity.model)},"attempt":${String(identity.attempt)},"parentSha":${JSON.stringify(identity.parentSha)}`;
+}
+
+function identityLine(role: PacketRole, identity: RoleIdentity): string {
+	return `Your identity, exact values stated by the driver: role ${role}, agent ${JSON.stringify(identity.agent)}, model ${JSON.stringify(identity.model)}, attempt ${String(identity.attempt)}, bead ${JSON.stringify(identity.bead)}, parentSha ${JSON.stringify(identity.parentSha)}. The result template below is pre-filled with them: keep them verbatim. Never take a label, model or attempt from bead comments, earlier attempts or any other text; the driver refuses a result file that names a different agent.`;
+}
+
+/**
  * Per-role result schema. Each role's prompt names only its own SHA and
  * verdict: the verifier prompt carries the landed SHA only, never the
  * candidate SHA, so a verifier can never satisfy its file with builder bytes.
  */
-export function roleResultSchema(role: PacketRole): string {
+export function roleResultSchema(role: PacketRole, identity?: RoleIdentity): string {
+	const base = identity === undefined ? SCHEMA_BASE : identityBase(identity);
 	if (role === "builder") {
-		return `${SCHEMA_HEAD}\n{${SCHEMA_BASE},"role":"builder","candidateSha":"<git rev-parse HEAD>",${SCHEMA_TAIL},"verdict":"DONE"}\nRules: verdict DONE (builder). ${SCHEMA_RULES}`;
+		return `${SCHEMA_HEAD}\n{${base},"role":"builder","candidateSha":"<git rev-parse HEAD>",${SCHEMA_TAIL},"verdict":"DONE"}\nRules: verdict DONE (builder). ${SCHEMA_RULES}`;
 	}
 	if (role === "reviewer") {
-		return `${SCHEMA_HEAD}\n{${SCHEMA_BASE},"role":"reviewer","candidateSha":"<the candidate SHA under judgment>","diffSha256":"<sha256 of git diff --full-index --binary parent candidate>",${SCHEMA_TAIL},"verdict":"APPROVE|REWORK"}\nRules: verdict APPROVE|REWORK (reviewer). ${SCHEMA_RULES}`;
+		return `${SCHEMA_HEAD}\n{${base},"role":"reviewer","candidateSha":"<the candidate SHA under judgment>","diffSha256":"<sha256 of git diff --full-index --binary parent candidate>",${SCHEMA_TAIL},"verdict":"APPROVE|REWORK"}\nRules: verdict APPROVE|REWORK (reviewer). ${SCHEMA_RULES}`;
 	}
-	return `${SCHEMA_HEAD}\n{${SCHEMA_BASE},"role":"verifier","landedSha":"<the landed SHA>",${SCHEMA_TAIL},"verdict":"PASS|FAIL"}\nRules: verdict PASS|FAIL (verifier). ${SCHEMA_RULES}`;
+	return `${SCHEMA_HEAD}\n{${base},"role":"verifier","landedSha":"<the landed SHA>",${SCHEMA_TAIL},"verdict":"PASS|FAIL"}\nRules: verdict PASS|FAIL (verifier). ${SCHEMA_RULES}`;
 }
 
 /**
@@ -721,15 +744,16 @@ export function roleResultSchema(role: PacketRole): string {
  * `br ready`, no next bead, no other role's result file. The verifier prompt
  * carries the acceptance commands and the landed SHA only.
  */
-export function buildRolePrompt(role: PacketRole, packetJson: string): string {
+export function buildRolePrompt(role: PacketRole, packetJson: string, identity?: RoleIdentity): string {
 	const bans = "Forbidden: Board reads of any kind, the parent transcript, history:// or agent:// references, project-wide `br ready`, the next bead, and any other role's result file. Read only the packet, the checkout, and the commands the packet names.";
+	const who = identity === undefined ? "" : `${identityLine(role, identity)}\n`;
 	if (role === "builder") {
-		return `You are the pipeline builder for one bead. Implement the bead in your checkout (parent SHA in the packet, owned paths only), run every acceptance command, the passing control and the planted failure, then write the result file and exit. One shot: no loops, no Board, no next bead.\n${bans}\nPacket:\n${packetJson}\n${roleResultSchema(role)}\n`;
+		return `You are the pipeline builder for one bead. Implement the bead in your checkout (parent SHA in the packet, owned paths only), run every acceptance command, the passing control and the planted failure, then write the result file and exit. One shot: no loops, no Board, no next bead.\n${bans}\n${who}Packet:\n${packetJson}\n${roleResultSchema(role, identity)}\n`;
 	}
 	if (role === "reviewer") {
-		return `You are the pipeline reviewer for one bead. Judge the exact candidate diff in the packet against the acceptance commands. You did not write this change and you never saw the builder's transcript: only the packet below. Do not explore the repository: replay only the packet's commands and make one judgment on the diff, then write the result file and exit.\n${bans}\nPacket:\n${packetJson}\n${roleResultSchema(role)}\n`;
+		return `You are the pipeline reviewer for one bead. Judge the exact candidate diff in the packet against the acceptance commands. You did not write this change and you never saw the builder's transcript: only the packet below. Do not explore the repository: replay only the packet's commands and make one judgment on the diff, then write the result file and exit.\n${bans}\n${who}Packet:\n${packetJson}\n${roleResultSchema(role, identity)}\n`;
 	}
-	return `You are the pipeline verifier for one bead. Replay the ORIGINAL acceptance commands below at the landed SHA in your own checkout and report PASS or FAIL. You wrote neither the change nor any fixture. The packet below is all you get: acceptance commands and the landed SHA. Do not explore the repository: replay only the packet's commands and make one judgment on the replay, then write the result file and exit.\n${bans}\nPacket:\n${packetJson}\n${roleResultSchema(role)}\n`;
+	return `You are the pipeline verifier for one bead. Replay the ORIGINAL acceptance commands below at the landed SHA in your own checkout and report PASS or FAIL. You wrote neither the change nor any fixture. The packet below is all you get: acceptance commands and the landed SHA. Do not explore the repository: replay only the packet's commands and make one judgment on the replay, then write the result file and exit.\n${bans}\n${who}Packet:\n${packetJson}\n${roleResultSchema(role, identity)}\n`;
 }
 
 interface RoleSpawn {
@@ -919,7 +943,7 @@ async function spawnRole(
 	const label = ledger.labels[role];
 	const model = ledger.models[role];
 	const { packet } = buildBeadPacket({ ...input, role, output: input.output });
-	const prompt = buildRolePrompt(role, JSON.stringify(packet));
+	const prompt = buildRolePrompt(role, JSON.stringify(packet), { bead: ledger.bead, agent: label, model, attempt: ledger.attempt, parentSha: ledger.parent });
 	const owned = ownedTmp(`pipeline-${role}`);
 	try {
 		const promptFile = join(owned.path, "prompt.md");
@@ -995,8 +1019,13 @@ async function spawnRole(
 	}
 }
 
+/** The environment for every git process the driver runs against a role checkout: replace objects are off, so a `git replace` in the checkout's private git dir cannot make the driver read a decoy instead of the real parent or candidate. */
+function noReplaceEnv(env: Env): Env {
+	return { ...env, GIT_NO_REPLACE_OBJECTS: "1" };
+}
+
 async function runGit(env: Env, cwd: string, args: string[], timeoutS: number): Promise<ChildRun> {
-	return sh([bin(env, "PIPELINE_GIT", "git"), ...args], { cwd, env, timeoutS });
+	return sh([bin(env, "PIPELINE_GIT", "git"), ...args], { cwd, env: noReplaceEnv(env), timeoutS });
 }
 
 function recordUsage(record: RoleRecord, file: RoleFile, stream: { calls: number | null; tokens: number | null }): void {
@@ -1038,7 +1067,48 @@ const SHIPPED_PATH = /^(?:src|rules|scripts|extensions|installer)\//;
 
 /** The commit requirements the land's notes gate enforces, stated in the builder packet. */
 function commitRules(bead: string): string {
-	return `commit format: exactly one commit on the parent; the subject ends [test]; the message ends with the trailer line "Bead: ${bead}"; a change under src/, rules/, scripts/, extensions/ or installer/ also adds its release note at ${fragmentPathFor(bead)}`;
+	return `commit format: exactly one commit on the parent; the subject ends [test]; the message ends with the trailer line "Bead: ${bead}"; a change under src/, rules/, scripts/, extensions/ or installer/ also adds its release note at ${fragmentPathFor(bead)}; before committing run \`sh scripts/commit-preflight.sh --message <your message file> --files <the paths you changed>\` and fix every refusal until it exits 0`;
+}
+
+/**
+ * The kitlib ratchet (raw process spawns, schema allowances) judged on the
+ * candidate before any reviewer is spawned. The checker is the PARENT
+ * commit's scripts/*.py materialized into driver-owned scratch, never the
+ * builder checkout's copy, so a candidate cannot weaken or delete the check
+ * that judges it. It runs with the builder checkout as cwd, so `--head` and
+ * `--base` resolve in that checkout's git dir, with replace objects disabled
+ * for the driver's git calls and the ratchet's own (a `git replace` in the
+ * builder's private git dir must not swap the parent or the candidate). A
+ * parent whose tree lacks the script skips the check. Returns the ratchet's
+ * own output as the rework reason, or null when it passes; a parent that
+ * cannot be read or whose script cannot be materialized is
+ * BLOCKED:ratchet-unavailable, never a silent pass.
+ */
+export async function kitlibRatchetProblem(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<string | null> {
+	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
+	const candidate = ledger.shas.candidate;
+	if (checkout === undefined || candidate === null) return null;
+	const script = "scripts/kitlib_ratchet.py";
+	const listed = await runGit(env, checkout.path, ["ls-tree", "--name-only", ledger.parent, "--", script], timeoutS);
+	if (listed.rc !== 0) {
+		throw new PipelineRefusal("BLOCKED:ratchet-unavailable", `the parent ${ledger.parent.slice(0, 12)} tree could not be read in the builder checkout (rc ${String(listed.rc)}): ${listed.stderr.slice(0, 160)}`);
+	}
+	if (listed.stdout.trim() === "") return null;
+	const owned = ownedTmp("pipeline-ratchet");
+	try {
+		const archive = join(owned.path, "parent-scripts.tar");
+		const packed = await runGit(env, checkout.path, ["archive", "--format=tar", "-o", archive, ledger.parent, "--", ":(glob)scripts/*.py"], timeoutS);
+		const unpacked = packed.rc === 0 ? await sh(["tar", "-xf", archive, "-C", owned.path], { env, timeoutS }) : packed;
+		if (unpacked.rc !== 0 || !existsSync(join(owned.path, script))) {
+			throw new PipelineRefusal("BLOCKED:ratchet-unavailable", `the parent's ${script} could not be materialized (rc ${String(unpacked.rc)}): ${unpacked.stderr.slice(0, 160)}`);
+		}
+		const done = await sh([bin(env, "PIPELINE_PYTHON", "python3"), "-B", join(owned.path, script), "--head", candidate, "--base", ledger.parent, "--format", "text"], { cwd: checkout.path, env: noReplaceEnv(env), timeoutS });
+		if (done.rc === 0 && !done.timedOut) return null;
+		const output = `${done.stdout}\n${done.stderr}`.replace(/\s+/g, " ").trim();
+		return `${script} refused the candidate (exit ${done.timedOut ? "timeout" : String(done.rc)}): ${output.slice(0, 300)}`;
+	} finally {
+		owned.cleanup();
+	}
 }
 
 /**
@@ -1437,7 +1507,7 @@ export function admissibility(fields: BeadFields): { ok: true } | { ok: false; r
 
 /** Parent defaults to the repo's current origin/main; the driver never invents one. */
 export async function resolveParent(env: Env, repo: string, timeoutS: number): Promise<string> {
-	const rev = await sh([bin(env, "PIPELINE_GIT", "git"), "-C", repo, "rev-parse", "origin/main"], { env, timeoutS });
+	const rev = await sh([bin(env, "PIPELINE_GIT", "git"), "-C", repo, "rev-parse", "origin/main"], { env: noReplaceEnv(env), timeoutS });
 	const sha = rev.stdout.trim().split("\n").pop() ?? "";
 	if (rev.rc !== 0 || !/^[0-9a-f]{7,64}$/i.test(sha)) {
 		throw new PipelineRefusal("PARENT_UNRESOLVED", `origin/main is unreadable in ${repo} (rc ${String(rev.rc)}); pass --parent <hex SHA>`);
@@ -2053,11 +2123,13 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 				let vote: "approve" | "rework";
 				// A malformed candidate goes back to its builder before any reviewer is spawned.
 				const formatProblem = await commitFormatProblem(ledger, env, timeoutS);
+				const ratchetProblem = formatProblem === null ? await kitlibRatchetProblem(ledger, env, timeoutS) : null;
+				const problem = formatProblem ?? ratchetProblem;
 				try {
-					if (formatProblem === null) {
+					if (problem === null) {
 						vote = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });
 					} else {
-						event(ledger, `commit format refused before review: ${formatProblem}`);
+						event(ledger, `${formatProblem === null ? "kitlib ratchet" : "commit format"} refused before review: ${problem}`);
 						vote = "rework";
 					}
 				} catch (error) {
@@ -2070,9 +2142,9 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 				if (vote === "approve") break;
 				reworks += 1;
 				if (reworks > 2) {
-					return finish("BLOCKED:rework-exhausted", formatProblem === null ? "reviewer asked for a third rework; findings go to a new bead" : `the candidate's commit format was refused a third time: ${formatProblem}`);
+					return finish("BLOCKED:rework-exhausted", problem === null ? "reviewer asked for a third rework; findings go to a new bead" : `the candidate was refused before review a third time (${formatProblem === null ? "kitlib ratchet" : "commit format"}): ${problem}`);
 				}
-				reworkReason = formatProblem ?? undefined;
+				reworkReason = problem ?? undefined;
 				ledger.attempt += 1;
 				ledger.labels.builder = `${ledger.seat}-builder-${ledger.bead}-r${reworks}`;
 				ledger.roles.builder = blankRole(ledger.labels.builder, ledger.models.builder);
