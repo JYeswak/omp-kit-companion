@@ -11,7 +11,8 @@ const kit = resolve(import.meta.dir, "../..");
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
 type Wake = { rc: number | null; read: () => string };
 
-function fixture() {
+// `plant` rewrites one copied producer file before the base commit so a test can reinstate a removed branch.
+function fixture(plant?: { path: string; from: string; to: string }) {
 	const dir = ownedTmp("land-qualification").path;
 	const work = join(dir, "work"), origin = join(dir, "origin.git"), bin = join(dir, "bin"), store = join(dir, "store");
 	mkdirSync(work); mkdirSync(bin); mkdirSync(store);
@@ -34,6 +35,12 @@ function fixture() {
 		"scripts/kitlib_io.py", "scripts/kitlib_jsonl.py", "src/paths.ts"]) {
 		mkdirSync(dirname(join(work, path)), { recursive: true });
 		copyFileSync(join(kit, path), join(work, path));
+	}
+	if (plant) {
+		const file = join(work, plant.path), source = readFileSync(file, "utf8");
+		// The plant must apply exactly once, or the mutant would silently be the real code.
+		expect(source.split(plant.from)).toHaveLength(2);
+		writeFileSync(file, source.replace(plant.from, () => plant.to));
 	}
 	mkdirSync(join(work, "tests/cli"), { recursive: true });
 	const suite = "tests/cli/smoke.test.sh";
@@ -94,15 +101,20 @@ const done = (sha: string, overdue = 0) => ({ sha, done: 1, overdue });
 const finished = (attempt: Wake) =>
 	until(() => attempt.read().includes("reconciliation finished"), attempt.read);
 
-test("two fast lands both persist exact verdicts; reconcile catches up first-parent main only and reuses an identical tree", async () => {
-	const f = fixture();
+// A late hint: `first` is no longer the hosted tip when its wake runs, because `second` already landed.
+function twoFastLands(plant?: { path: string; from: string; to: string }) {
+	const f = fixture(plant);
 	f.checked(f.producer(f.base));
 	writeFileSync(join(f.work, f.suite), "#!/bin/sh\necho first-tree-judged\n");
 	const first = f.commit("first");
 	writeFileSync(join(f.work, f.suite), "#!/bin/sh\necho second-tree-judged\n");
 	const second = f.commit("second");
 	f.publish(first); f.publish(second);
-	const wake = f.start(first, f.base); // The pre-push hint arrived too late to see first at the tip.
+	return { f, first, second, wake: f.start(first, f.base) }; // The pre-push hint arrived too late to see first at the tip.
+}
+
+test("two fast lands both persist exact verdicts; reconcile catches up first-parent main only and reuses an identical tree", async () => {
+	const { f, first, second, wake } = twoFastLands();
 	expect(wake.rc).toBe(0);
 	await finished(wake);
 	expect(f.rows()).toEqual([done(first), done(second)]);
@@ -123,6 +135,24 @@ test("two fast lands both persist exact verdicts; reconcile catches up first-par
 	expect(f.rows()).not.toContainEqual(expect.objectContaining({ sha: privateSha }));
 	expect(f.read("heavy-starts").trim().split("\n")).toEqual([first, second]);
 	expect(readdirSync(f.store).filter(name => name.endsWith(".json"))).toHaveLength(3);
+}, fixtureDeadlineS(180) * 1000);
+
+// Before ompkit-hjqsz the detached child fetched hosted main after its quiet interval and, when the tip was no longer
+// the hinted sha, logged "superseded" and exited without qualifying the hinted sha. Reinstate exactly that branch.
+test("planted: restoring the superseded-head drop loses a verdict", async () => {
+	const { f, first, second, wake } = twoFastLands({
+		path: "scripts/release-verdict-start.py",
+		from: "    if not rows:\n        return 1\n",
+		to: "    if not rows:\n        return 1\n    if expected is not None and rows[0][0] != expected:\n"
+			+ '        log(f"{expected} superseded by {rows[0][0]}")\n        return 0\n',
+	});
+	expect(wake.rc).toBe(0);
+	await until(() => wake.read().includes(`${first} superseded by ${second}`), wake.read);
+	// The mutant misbehaves: no request, no judge start, and `first` has no stored verdict, where the real code stores both.
+	expect(existsSync(f.dbPath)).toBe(false);
+	expect(f.read("heavy-starts")).toBe("");
+	expect(f.evidence(first)).toBeNull();
+	expect(wake.read()).not.toContain("reconciliation finished");
 }, fixtureDeadlineS(180) * 1000);
 
 test("verified FAIL mentions the author once; overdue is separate and missing author falls back to the channel", async () => {
