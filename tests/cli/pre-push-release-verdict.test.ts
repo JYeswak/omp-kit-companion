@@ -11,6 +11,9 @@ const kit = resolve(import.meta.dir, "../..");
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
 type Wake = { rc: number | null; read: () => string };
 
+// The worker under test: scripts/release-verdict-start.py unless RELEASE_VERDICT_START_SCRIPT names another copy.
+const startScript = process.env.RELEASE_VERDICT_START_SCRIPT ?? "scripts/release-verdict-start.py";
+
 // `plant` rewrites one copied producer file before the base commit so a test can reinstate a removed branch.
 function fixture(plant?: { path: string; from: string; to: string }) {
 	const dir = ownedTmp("land-qualification").path;
@@ -34,7 +37,8 @@ function fixture(plant?: { path: string; from: string; to: string }) {
 	for (const path of [...closure, "scripts/gate-ci-only.tsv", "scripts/release-verdict-start.py", "scripts/release-verdict.sh",
 		"scripts/kitlib_io.py", "scripts/kitlib_jsonl.py", "src/paths.ts"]) {
 		mkdirSync(dirname(join(work, path)), { recursive: true });
-		copyFileSync(join(kit, path), join(work, path));
+		// RELEASE_VERDICT_START_SCRIPT swaps in another copy of the worker (the planted box runs the parent's).
+		copyFileSync(join(kit, path === "scripts/release-verdict-start.py" ? startScript : path), join(work, path));
 	}
 	if (plant) {
 		const file = join(work, plant.path), source = readFileSync(file, "utf8");
@@ -119,7 +123,7 @@ test("two fast lands both persist exact verdicts; reconcile catches up first-par
 	await finished(wake);
 	expect(f.rows()).toEqual([done(first), done(second)]);
 	for (const sha of [first, second]) expect(f.evidence(sha)).toEqual({ result: "PASS" });
-	expect(f.read("heavy-starts").trim().split("\n")).toEqual([first, second]);
+	expect(f.read("heavy-starts").trim().split("\n")).toEqual([second, first]);
 
 	const same = f.commit("same verified tree, new commit");
 	f.git("switch", "-q", "-c", "side");
@@ -133,7 +137,7 @@ test("two fast lands both persist exact verdicts; reconcile catches up first-par
 	expect(f.rows()).toEqual([done(first), done(second), done(same), done(merge)]);
 	expect(f.rows()).not.toContainEqual(expect.objectContaining({ sha: side }));
 	expect(f.rows()).not.toContainEqual(expect.objectContaining({ sha: privateSha }));
-	expect(f.read("heavy-starts").trim().split("\n")).toEqual([first, second]);
+	expect(f.read("heavy-starts").trim().split("\n")).toEqual([second, first]);
 	expect(readdirSync(f.store).filter(name => name.endsWith(".json"))).toHaveLength(3);
 }, fixtureDeadlineS(180) * 1000);
 
@@ -195,14 +199,38 @@ test("verified FAIL mentions the author once; overdue is separate and missing au
 		: `@[local:user:josh+landingseat] VERDICT ${red} FAIL. First failing file: ${f.suite}. Log: ${logName} in the release-verdict store`;
 	expect(posts[0]![2]).toBe(expectedPost);
 	expect(posts[0]![2]!.length).toBeLessThanOrEqual(600);
-	expect(posts[1]![2]).toStartWith(`VERDICT ${missing} FAIL. First failing file: ${f.suite}.`);
-	expect(posts[2]![2]).toBe(`VERDICT ${held} PENDING/OVERDUE. No verified terminal main-suite verdict after 60 minutes.`);
-	expect(posts[3]![2]).toStartWith(`VERDICT ${held} FAIL. First failing file: ${f.suite}.`);
-	expect(posts.map(row => row[row.indexOf("--idempotency-key") + 1])).toEqual([
-		`land-qualification:${red}:FAIL`, `land-qualification:${missing}:FAIL`,
-		`land-qualification:${held}:PENDING/OVERDUE`, `land-qualification:${held}:FAIL`,
-	]);
+	// Newest first: `held` (the tip) is judged before the older `missing` request, and its overdue post comes while it is held.
+	expect(posts[1]![2]).toBe(`VERDICT ${held} PENDING/OVERDUE. No verified terminal main-suite verdict after 60 minutes.`);
+	// The two terminal FAIL posts follow in either order: under load the held judge can give up on the hold (exit 75) and be
+	// judged again by the next worker, after `missing`'s verdict (reused from an identical tree) has already been posted.
+	const terminal = posts.slice(2);
+	expect(terminal.some(row => row[2]!.startsWith(`VERDICT ${held} FAIL. First failing file: ${f.suite}.`))).toBe(true);
+	expect(terminal.some(row => row[2]!.startsWith(`VERDICT ${missing} FAIL. First failing file: ${f.suite}.`))).toBe(true);
+	const keys = posts.map(row => row[row.indexOf("--idempotency-key") + 1]);
+	expect(keys.slice(0, 2)).toEqual([`land-qualification:${red}:FAIL`, `land-qualification:${held}:PENDING/OVERDUE`]);
+	expect(keys.slice(2).sort()).toEqual([`land-qualification:${held}:FAIL`, `land-qualification:${missing}:FAIL`].sort());
 	expect(f.rows()).toEqual([done(red), done(missing), done(held, 1)]);
+}, fixtureDeadlineS(180) * 1000);
+
+// A backlog of pending requests: the hosted tip is qualified first, then older ones from newest to oldest, and every
+// request still ends with its own stored verdict (hjqsz's no-superseded-drop guarantee).
+test("newest first: with three pending requests the worker starts the tip first, then the older ones, and each gets a stored verdict", async () => {
+	const f = fixture();
+	f.checked(f.producer(f.base));
+	const shas: string[] = [];
+	for (const name of ["oldest", "middle", "newest"]) {
+		// A distinct tree per request, so none reuses another's verdict and each needs its own judge start.
+		writeFileSync(join(f.work, f.suite), `#!/bin/sh\necho ${name}-tree-judged\n`);
+		shas.push(f.commit(name));
+	}
+	const [oldest, middle, newest] = shas as [string, string, string];
+	for (const sha of shas) f.publish(sha);
+	const wake = f.start(newest, f.base); // The hint spans base..newest: all three are pending at once.
+	expect(wake.rc).toBe(0);
+	await finished(wake);
+	expect(f.read("heavy-starts").trim().split("\n")).toEqual([newest, middle, oldest]);
+	expect(f.rows()).toEqual([done(oldest), done(middle), done(newest)]);
+	for (const sha of shas) expect(f.evidence(sha)).toEqual({ result: "PASS" });
 }, fixtureDeadlineS(180) * 1000);
 
 test("a store path too long for the 600-char post becomes a resolvable pointer, never a cut path", () => {

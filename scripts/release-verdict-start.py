@@ -244,7 +244,11 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
             if active is not None and active[1].done():
                 finished_sha, finished_evidence = active[0], active[1].result(timeout=0)
                 active = None
-            rows = db.execute("SELECT sha, created, owner, overdue FROM requests WHERE done=0 ORDER BY id").fetchall()
+            # Newest first: the hosted tip (the frontier) is qualified before any older request, then the rest from
+            # newest to oldest. The stop-the-line check and release readiness read the tip's verdict, so a red tip
+            # must not wait behind a backlog. Every request still gets its own verdict; none is dropped.
+            rows = db.execute("SELECT sha, created, owner, overdue FROM requests WHERE done=0"
+                              " ORDER BY sha = (SELECT sha FROM frontier WHERE id=1) DESC, id DESC").fetchall()
             now = int(time.time())
             for sha, created, owner, overdue in rows:
                 if sha in terminal_seen:

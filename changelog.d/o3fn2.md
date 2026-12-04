@@ -1,0 +1,2 @@
+### Fixed
+- The main-suite verdict worker now qualifies the newest pending request, the hosted tip of main, first and then works back through older pending requests, instead of starting the oldest first. The stop-the-line check and release readiness read the tip's verdict, so a red tip is no longer hidden for hours behind a backlog of older commits. Every request still gets its own stored verdict and the overdue posts are unchanged (ompkit-o3fn2).
