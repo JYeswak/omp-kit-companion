@@ -27,7 +27,7 @@ async function publish(dir: string, name: string): Promise<string> {
 	return (await sh(["git", "rev-parse", "HEAD"], dir)).trim();
 }
 
-test("VERIFYSHAPE1: a lib/ and tests/ export self-replays, and an empty or failed clone refuses with a named reason", async () => {
+test("VERIFYSHAPE1: a lib/ and tests/ export self-replays, and an empty or failed export refuses with a named reason", async () => {
 	const shaped = join(base, "shaped");
 	mkdirSync(join(shaped, "lib"), { recursive: true });
 	mkdirSync(join(shaped, "tests"), { recursive: true });
@@ -54,7 +54,7 @@ test("VERIFYSHAPE1: a lib/ and tests/ export self-replays, and an empty or faile
 	expect(realGit).not.toBeNull();
 	const wrap = join(base, "git-wrap");
 	mkdirSync(wrap, { recursive: true });
-	writeFileSync(join(wrap, "git"), `#!/bin/sh\nif [ "$1" = "clone" ]; then printf '%s\\n' "planted clone refusal" >&2; exit 9; fi\nexec ${JSON.stringify(realGit)} "$@"\n`);
+	writeFileSync(join(wrap, "git"), `#!/bin/sh\nif [ "$1" = "init" ]; then printf '%s\\n' "planted init refusal" >&2; exit 9; fi\nexec ${JSON.stringify(realGit)} "$@"\n`);
 	chmodSync(join(wrap, "git"), 0o755);
 	const failedBr = fakeBr({ ...inReview(PASSING), status: "in_progress" });
 	const failed = await verifyBead({
@@ -62,6 +62,6 @@ test("VERIFYSHAPE1: a lib/ and tests/ export self-replays, and an empty or faile
 		env: { ...failedBr.env, PATH: `${wrap}${delimiter}${failedBr.env.PATH}` },
 	});
 	expect(failed.code).toBe("EXPORT_FAILED");
-	expect(failed.log).toContain("export failed rc 9: planted clone refusal");
+	expect(failed.log).toContain("export init failed rc 9: planted init refusal");
 	expect(existsSync(realGit!)).toBe(true);
 });

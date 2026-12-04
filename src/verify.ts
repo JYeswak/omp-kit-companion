@@ -1128,32 +1128,56 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	const exportTmp = join(exportDir, "var", "agent-tmp");
 	const replayEnv = { ...replayBase, AGENT_NAME: prover, TMPDIR: scratch.path, GRADE_WAVE_SCRATCH: scratch.path, KITLIB_TMP_ROOT: exportTmp, ...(wantsOwned ? { OWNED_TRACKER_DB: ownedDb } : {}), PATH: `${replayBin}${delimiter}${replayBase.PATH}` };
 	if (wantsOwned) log.push(`owned fixture ${ownedDb} (per-run read-only replay)`);
-	// VERIFYGITLESS1 (ompkit-uxtod): the export is a shared, history-bearing clone checked out detached at the exact sha, so a box sees
-	// `.git`, `HEAD~1` (the parent plant) and the runtime adapter's source-checkout fallback exactly as in a builder checkout. It lives
+	// VERIFYGITLESS1 (ompkit-uxtod) / VERIFYSHALLOW1 (ompkit-t4l8s): the export is a history-bearing checkout detached at the exact sha, so a
+	// box sees `.git`, `HEAD~1` (the parent plant) and the runtime adapter's source-checkout fallback exactly as in a builder checkout. It lives
 	// under the canonical repository's scratch root (local disk, never the ovnfs mount).
-	// --shared borrows the source's objects through an alternates file. That is no new privilege: acceptance boxes are reviewed text run
-	// as this same user, who can already read and write the source repository. The clone has no remote: the old archive export had none,
-	// so a box's accidental `git push origin` must fail here rather than reach the real remote. Boxes that read origin/main keep a
-	// local ref at the source's current origin/main.
-	// There is no archive fallback: an export that cannot be cloned and checked out is EXPORT_FAILED.
+	// It is built with `git init` plus an objects/info/alternates file naming the source's object directory, never `git clone`: a clone of a
+	// shallow source ignores --shared and fetches only refs/heads, so it misses every commit that only the remote-tracking refs reach (the real
+	// canonical repository is shallow and its local main lags origin/main). Through alternates every object the source holds is visible, and the
+	// source's `shallow` file is copied so the history boundary is the source's own. Alternates are no new privilege: acceptance boxes are
+	// reviewed text run as this same user, who can already read and write the source repository.
+	// The export has no remote: the old archive export had none, so a box's accidental `git push origin` must fail here rather than reach the
+	// real remote. Boxes that read origin/main keep a local ref at the source's current origin/main.
+	// There is no archive fallback: an export that cannot be built and checked out is EXPORT_FAILED.
 	const gitEnv = { ...replayBase };
 	const exportFailed = (why: string) => finishAttempt({ ok: false, code: "EXPORT_FAILED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(why).join("\n"), acts });
-	const clone = await run(["git", "clone", "--quiet", "--shared", "--no-checkout", "--", input.repo, exportDir], { deadline_s: 300, env: gitEnv });
-	if (clone.rc !== 0 || clone.timed_out || clone.killed) {
-		const why = text(clone.stderr).trim() || text(clone.stdout).trim() || (clone.timed_out ? "git clone timed out" : clone.killed ? "git clone was killed" : "git clone produced no error text");
-		return await exportFailed(`export failed rc ${clone.rc ?? "null"}: ${why.slice(0, 200)}`);
+	const gitFailure = (step: string, result: RunResult, fallback: string) => `export ${step} failed rc ${result.rc ?? "null"}: ${(text(result.stderr).trim() || text(result.stdout).trim() || (result.timed_out ? `${fallback} timed out` : result.killed ? `${fallback} was killed` : `${fallback} produced no error text`)).slice(0, 200)}`;
+	mkdirSync(exportDir, { recursive: true });
+	const init = await run(["git", "init", "--quiet", "--template=", "--", exportDir], { deadline_s: 60, env: gitEnv });
+	if (init.rc !== 0 || init.timed_out || init.killed) return await exportFailed(gitFailure("init", init, "git init"));
+	const sourcePaths = await run(["git", "-C", input.repo, "rev-parse", "--path-format=absolute", "--git-path", "objects", "--git-path", "shallow"], { deadline_s: 30, env: gitEnv });
+	const [sourceObjects, sourceShallow] = text(sourcePaths.stdout).trim().split("\n");
+	if (sourcePaths.rc !== 0 || !sourceObjects || !sourceShallow) return await exportFailed(gitFailure("object directory lookup", sourcePaths, "git rev-parse"));
+	try {
+		mkdirSync(join(exportDir, ".git", "objects", "info"), { recursive: true });
+		writeFileSync(join(exportDir, ".git", "objects", "info", "alternates"), `${sourceObjects}\n`);
+		// Read and write rather than copyFileSync: copyfile fails ENOTSUP on some mounts (NFS).
+		if (existsSync(sourceShallow)) writeFileSync(join(exportDir, ".git", "shallow"), readFileSync(sourceShallow));
+	} catch (error) {
+		return await exportFailed(`export alternates setup failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300));
+	}
+	// The project's tags (a box may `git describe --tags`) go in as packed refs; their objects come through the alternates. No peeled lines:
+	// without the `peeled` trait git peels each tag on demand, at any nesting depth (a one-level `%(*objectname)` would miss a tag of a tag).
+	const sourceTags = await run(["git", "-C", input.repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/tags"], { deadline_s: 60, env: gitEnv });
+	if (sourceTags.rc !== 0 || sourceTags.truncated || sourceTags.total_truncated || sourceTags.timed_out || sourceTags.killed) return await exportFailed(gitFailure("tag listing", sourceTags, "git for-each-ref") + (sourceTags.truncated || sourceTags.total_truncated ? " (output truncated)" : ""));
+	const packed = ["# pack-refs with: sorted"];
+	for (const line of text(sourceTags.stdout).split("\n")) if (line.trim() !== "") packed.push(line.trim());
+	try { writeFileSync(join(exportDir, ".git", "packed-refs"), `${packed.join("\n")}\n`); } catch (error) {
+		return await exportFailed(`export tag refs failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300));
 	}
 	const sourceMain = await run(["git", "-C", input.repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"], { deadline_s: 30, env: gitEnv });
-	const origin = await run(["git", "-C", exportDir, "remote", "remove", "origin"], { deadline_s: 30, env: gitEnv });
-	if (origin.rc !== 0) return await exportFailed(`export origin removal failed rc ${origin.rc ?? "null"}: ${text(origin.stderr).trim().slice(0, 200)}`);
 	if (sourceMain.rc === 0) {
 		const mainRef = await run(["git", "-C", exportDir, "update-ref", "refs/remotes/origin/main", text(sourceMain.stdout).trim()], { deadline_s: 30, env: gitEnv });
-		if (mainRef.rc !== 0) return await exportFailed(`export origin/main ref failed rc ${mainRef.rc ?? "null"}: ${text(mainRef.stderr).trim().slice(0, 200)}`);
+		if (mainRef.rc !== 0) return await exportFailed(gitFailure("origin/main ref", mainRef, "git update-ref"));
 	}
 	const checkout = await run(["git", "-C", exportDir, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", input.exportSha], { deadline_s: 300, env: gitEnv });
-	if (checkout.rc !== 0 || checkout.timed_out || checkout.killed) {
-		const why = text(checkout.stderr).trim() || text(checkout.stdout).trim() || (checkout.timed_out ? "git checkout timed out" : checkout.killed ? "git checkout was killed" : "git checkout produced no error text");
-		return await exportFailed(`export checkout failed rc ${checkout.rc ?? "null"}: ${why.slice(0, 200)}`);
+	if (checkout.rc !== 0 || checkout.timed_out || checkout.killed) return await exportFailed(gitFailure("checkout", checkout, "git checkout"));
+	// A source missing a blob (a partial clone) makes checkout print `error: unable to read ...` yet exit 0, leaving an incomplete tree
+	// that a box could judge: any error line, or any tracked path that differs from the index, refuses the export.
+	const checkoutErrors = text(checkout.stderr).split("\n").filter(line => line.startsWith("error:") || line.startsWith("fatal:"));
+	const tree = await run(["git", "-C", exportDir, "diff-files", "--quiet"], { deadline_s: 120, env: gitEnv });
+	if (checkoutErrors.length > 0 || tree.rc !== 0) {
+		return await exportFailed(`export checkout is incomplete (the source lacks objects for ${input.exportSha}): ${checkoutErrors.join("; ").slice(0, 200) || `git diff-files rc ${tree.rc ?? "null"}`}`);
 	}
 	const head = await run(["git", "-C", exportDir, "rev-parse", "HEAD"], { deadline_s: 30, env: gitEnv });
 	let extracted: string[] = [];
@@ -1162,7 +1186,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		return await exportFailed(`export checked out nothing at ${input.exportSha}: the commit has no files`);
 	}
 	mkdirSync(exportTmp, { recursive: true });
-	log.push(`exported ${input.exportSha} to ${exportDir} (shared clone of ${input.repo}, detached at ${text(head.stdout).trim()})`);
+	log.push(`exported ${input.exportSha} to ${exportDir} (history-bearing checkout over ${input.repo}'s objects, detached at ${text(head.stdout).trim()})`);
 	replays = [];
 	const environmentFailures: string[] = [];
 	type ReplayOutcome = Pick<RunResult, "rc" | "timed_out" | "killed" | "truncated" | "total_truncated" | "stdout" | "stderr"> & { out: string; elapsedMs: number };
