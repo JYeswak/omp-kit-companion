@@ -1604,6 +1604,30 @@ async function blockedComment(env: Env, ledger: PipelineLedger, code: string, de
 	}
 }
 
+/**
+ * Return a blocked or parked bead to `open` with no assignee so the next run
+ * (or any seat) can admit it. Only a claim this run holds is released: a
+ * bead assigned to anyone but the builder label (an admit refused because
+ * another holder owns it) is never touched. A failed release is recorded in
+ * the ledger, never thrown: custody release must not mask the block itself.
+ */
+async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineState, timeoutS: number): Promise<void> {
+	let assignee: string | null;
+	try {
+		({ assignee } = await readBeadFields(env, ledger.bead, timeoutS));
+	} catch (error) {
+		event(ledger, `claim release skipped: bead unreadable (${error instanceof Error ? error.message : String(error)})`);
+		return;
+	}
+	if (assignee !== ledger.labels.builder) {
+		event(ledger, `claim kept: ${ledger.bead} is ${assignee === null ? "unassigned" : `assigned to ${assignee}`}, not held by ${ledger.labels.builder}`);
+		return;
+	}
+	const text = `released by pipeline ${state}: claim returned so a rerun can admit`;
+	const update = await sh([bin(env, "PIPELINE_BR", "br"), "update", ledger.bead, "--status", "open", "--assignee", "", "--transition-comment", text, "--actor", ledger.seat], { env, timeoutS });
+	event(ledger, update.rc === 0 ? `released claim: ${ledger.bead} open, no assignee (was ${assignee})` : `claim release failed (rc ${String(update.rc)}): ${update.stderr.slice(0, 200)}`);
+}
+
 /** Fail the ledger into a terminal state, release custody, comment, and post one blocker mention. */
 async function terminal(env: Env, ledger: PipelineLedger, path: string, state: PipelineState, detail: string, timeoutS: number): Promise<PipelineResult> {
 	ledger.state = state;
@@ -1614,6 +1638,7 @@ async function terminal(env: Env, ledger: PipelineLedger, path: string, state: P
 	const code = state.startsWith("BLOCKED:") ? state : state.startsWith("PARKED:") ? state : `BLOCKED:${state}`;
 	if (state !== "CLOSED") {
 		await blockedComment(env, ledger, code, detail, timeoutS);
+		await releaseClaim(env, ledger, state, timeoutS);
 		await postBlocker(env, ledger, code, detail, timeoutS);
 		writeLedgerAtomic(path, ledger);
 	}
