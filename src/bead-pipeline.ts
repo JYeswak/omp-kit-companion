@@ -1,0 +1,2566 @@
+/**
+ * bead-pipeline: deterministic bead pipeline driver (TOKENS90 W1, ompkit pipeline).
+ *
+ * One bead admit -> builder -> reviewer -> land -> verifier -> close with
+ * zero lead model turns between steps. Every process step is code; model
+ * calls happen only inside headless one-shot `omp -p` role sessions that the
+ * driver spawns as subprocesses (the land.ts:1948-1969 `omp -p`-over-a-prompt-
+ * file pattern). The driver itself makes zero model calls.
+ *
+ * The one JSON ledger per bead in the result dir is the only custody record:
+ * claim, reservation, checkout paths, attempt, role agent labels, SHAs and
+ * state. `resume` continues from it after a crash, compaction or new lead
+ * session with no model call.
+ *
+ * Portability: no home-directory paths, no machine-specific layout, no
+ * user-tree literals. Local tools (sbh, ovnfs) are detected optional
+ * adapters with a portable default that CI exercises.
+ */
+
+import { createHash } from "node:crypto";
+import { cpus, loadavg } from "node:os";
+import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { run } from "./kitlib/run.ts";
+import { ownedTmp } from "./kitlib/tmp.ts";
+import { buildBeadPacket, PACKET_BUDGET_BYTES, PacketError, type BeadPacketInput, type PacketRole } from "./bead-packet.ts";
+import type { ParsedCommand } from "./cli.ts";
+
+export const PIPELINE_VERSION = 1;
+export const DEFAULT_MAX_AGENTS = 5;
+export const DEFAULT_TIMEOUT_S = 600;
+export const DEFAULT_DISK_NEED_BYTES = 10 * 1024 * 1024 * 1024;
+export const LOAD_FACTOR = 2.5;
+
+export type TerminalState =
+	| "CLOSED"
+	| `BLOCKED:${string}`
+	| `PARKED:${string}`;
+
+export type PipelineState =
+	| "ADMITTED"
+	| "BUILDING"
+	| "REVIEWING"
+	| "LANDING"
+	| "VERIFYING"
+	| TerminalState;
+
+export interface RoleRecord {
+	label: string;
+	model: string;
+	attempt: number;
+	outcome: "PENDING" | "DONE" | "APPROVE" | "REWORK" | "PASS" | "FAIL";
+	calls: number | null;
+	tokens: number | null;
+	candidateSha: string | null;
+	/** Checkout path (builder/verifier) or read-only temp dir (reviewer); null before first spawn. */
+	workspace: string | null;
+	/** Whether the role ever saw the builder's result file. Always false: packets never carry result files. */
+	sawBuilderResult: boolean;
+	/** Per-role token budget; null means unbounded. Recorded, never silent. */
+	maxTokens: number | null;
+}
+
+/** One acceptance box disposition (FrankenGit agent-protocol idea 1): exactly one per box, none missing. */
+export type BoxDispositionState = "satisfied" | "partial" | "not_applicable" | "blocked" | "unsatisfied";
+export interface BoxDisposition {
+	box: string;
+	disposition: BoxDispositionState;
+	/** satisfied -> the evidence record id that proves it. */
+	evidenceId?: string;
+	/** partial -> the boundary of what was proven. */
+	boundary?: string;
+	/** not_applicable -> why the box does not apply. */
+	reason?: string;
+	/** blocked -> the typed refusal code. */
+	refusal?: string;
+}
+
+export type EvidenceOutcome = "pass" | "fail" | "refused" | "indeterminate";
+export type ReplayClass = "driver-replayed" | "agent-reported";
+/** One replay evidence record (idea 2): command, rc, output sha256, outcome, role, replay class. */
+export interface EvidenceRecord {
+	id: string;
+	box: string;
+	command: string;
+	rc: number;
+	outputSha256: string;
+	outcome: EvidenceOutcome;
+	role: string;
+	replayClass: ReplayClass;
+}
+
+export interface PipelineLedger {
+	v: number;
+	bead: string;
+	repo: string;
+	parent: string;
+	/** Declared owned paths; empty means none declared (diff paths reserved post-review). */
+	paths: string[];
+	seat: string;
+	lead: string;
+	boardChannel: string | null;
+	attempt: number;
+	labels: { builder: string; reviewer: string; verifier: string };
+	models: { builder: string; reviewer: string; verifier: string };
+	requireDistinctReviewModel: boolean;
+	state: PipelineState;
+	roles: { builder: RoleRecord; reviewer: RoleRecord; verifier: RoleRecord };
+	activeRoles: string[];
+	shas: { candidate: string | null; landed: string | null; diff: string | null };
+	reservation: { paths: string[]; released: boolean };
+	checkouts: { name: string; path: string; role: string }[];
+	events: string[];
+	tokensTotal: number | null;
+	/** Per-box dispositions: exactly one per acceptance box, none missing. */
+	boxes: BoxDisposition[];
+	/** Replay evidence: only driver-replayed records count toward close. */
+	evidence: EvidenceRecord[];
+	/** Recorded per-role token budgets; null means unbounded. */
+	budgets: { builder: number | null; reviewer: number | null; verifier: number | null };
+	updatedAt: string;
+}
+
+export interface RoleModelChoice {
+	builderModel?: string;
+	reviewerModel?: string;
+	verifierModel?: string;
+}
+
+export interface RoleBudgetChoice {
+	builderMaxTokens?: number;
+	reviewerMaxTokens?: number;
+	verifierMaxTokens?: number;
+}
+
+export interface PipelineRunOptions extends RoleModelChoice, RoleBudgetChoice {
+	bead: string;
+	repo: string;
+	parent?: string;
+	/** Declared owned paths; empty (or absent) means none declared. */
+	paths?: string[];
+	seat?: string;
+	lead?: string;
+	builderLabel?: string;
+	reviewerLabel?: string;
+	verifierLabel?: string;
+	requireDistinctReviewModel?: boolean;
+	builderMaxTokens?: number;
+	reviewerMaxTokens?: number;
+	verifierMaxTokens?: number;
+	attempt?: number;
+	boardChannel?: string | null;
+	resultDir: string;
+	timeoutS?: number;
+	env?: Env;
+}
+
+export interface PipelineResult {
+	bead: string;
+	state: PipelineState;
+	ledgerPath: string;
+	landedSha: string | null;
+	verifierOutcome: string | null;
+	tokensTotal: number | null;
+	detail: string;
+}
+
+export class PipelineRefusal extends Error {
+	readonly code: string;
+	constructor(code: string, message: string) {
+		super(message);
+		this.name = "PipelineRefusal";
+		this.code = code;
+	}
+}
+
+export type Env = Record<string, string>;
+
+function cleanEnv(env: Record<string, string | undefined>): Env {
+	const out: Env = {};
+	for (const [key, value] of Object.entries(env)) {
+		if (value !== undefined) out[key] = value;
+	}
+	return out;
+}
+
+function bin(env: Env, key: string, fallback: string): string {
+	const value = env[key];
+	return value !== undefined && value.trim() !== "" ? value : fallback;
+}
+
+/** Board CLI honors the kit-wide OMP_KIT_BOARD_CLI override (diagnostics precedent). */
+function boardBin(env: Env): string {
+	const override = env["OMP_KIT_BOARD_CLI"];
+	if (override !== undefined && override.trim() !== "") return override;
+	return bin(env, "PIPELINE_VB", "vb");
+}
+
+export function ledgerPathFor(resultDir: string, bead: string): string {
+	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(bead)) {
+		throw new PipelineRefusal("INVALID_BEAD", `refusing bead id ${JSON.stringify(bead)}; want 1-64 chars of A-Za-z0-9._-`);
+	}
+	return join(resultDir, `${bead}.json`);
+}
+
+export function readLedger(path: string): PipelineLedger | null {
+	if (!existsSync(path)) return null;
+	try {
+		const parsed = JSON.parse(readFileSync(path, "utf8")) as PipelineLedger;
+		if (parsed === null || typeof parsed !== "object" || parsed.v !== 1) return null;
+		return normalizeLedger(parsed);
+	} catch {
+		return null;
+	}
+}
+
+function writeLedgerAtomic(path: string, ledger: PipelineLedger): void {
+	ledger.updatedAt = new Date().toISOString();
+	const tmp = `${path}.tmp.${process.pid}`;
+	writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`, "utf8");
+	renameSync(tmp, path);
+}
+
+function sha256Hex(bytes: Uint8Array | string): string {
+	const hash = createHash("sha256");
+	hash.update(typeof bytes === "string" ? Buffer.from(bytes, "utf8") : Buffer.from(bytes));
+	return hash.digest("hex");
+}
+
+interface ChildRun {
+	rc: number | null;
+	stdout: string;
+	stderr: string;
+	timedOut: boolean;
+}
+
+async function sh(argv: string[], opts: { cwd?: string; env: Env; timeoutS: number }): Promise<ChildRun> {
+	const result = await run(argv, {
+		cwd: opts.cwd,
+		env: opts.env,
+		deadline_s: opts.timeoutS,
+		max_output_bytes: 4 << 20,
+	});
+	const decode = new TextDecoder();
+	return {
+		rc: result.rc,
+		stdout: decode.decode(result.stdout),
+		stderr: decode.decode(result.stderr),
+		timedOut: result.timed_out || result.killed,
+	};
+}
+
+function seatOf(opts: PipelineRunOptions, env: Env): string {
+	const seat = opts.seat ?? env["AGENT_NAME"] ?? "";
+	if (!seat.trim()) {
+		throw new PipelineRefusal("NO_SEAT_IDENTITY", "pipeline runs as the seat process: pass --actor/--seat NAME or export AGENT_NAME; nothing was admitted");
+	}
+	return seat.trim();
+}
+
+/**
+ * Seat profile default model. Order: explicit flag, PIPELINE_<ROLE>_MODEL /
+ * PIPELINE_MODEL env, then the seat profile's default model. Never a
+ * hardcoded provider: without any of these the driver refuses (MODEL_REQUIRED)
+ * instead of inventing one.
+ */
+export function readSeatDefaultModel(seat: string, env: Env): string | null {
+	const profilesDir = env["OMP_PROFILES_DIR"] ?? (env["HOME"] !== undefined && env["HOME"] !== "" ? join(env["HOME"], ".omp", "profiles") : null);
+	if (profilesDir === null) return null;
+	const configPath = join(profilesDir, seat, "agent", "config.yml");
+	let text: string;
+	try {
+		text = readFileSync(configPath, "utf8");
+	} catch {
+		return null;
+	}
+	let fallback: string | null = null;
+	for (const line of text.split("\n")) {
+		const trimmed = line.trim();
+		if (trimmed.startsWith("#") || !trimmed.includes(":")) continue;
+		const key = trimmed.slice(0, trimmed.indexOf(":")).trim();
+		const raw = trimmed.slice(trimmed.indexOf(":") + 1).trim().replace(/^["']|["']$/g, "").split(/\s+#/)[0]?.trim() ?? "";
+		if (raw === "") continue;
+		if (key === "default_model") return raw;
+		if (key === "model" && fallback === null) fallback = raw;
+	}
+	return fallback;
+}
+
+export function resolveRoleModel(role: "builder" | "reviewer" | "verifier", opts: RoleModelChoice, env: Env, seat: string): string {
+	const flag = role === "builder" ? opts.builderModel : role === "reviewer" ? opts.reviewerModel : opts.verifierModel;
+	if (flag !== undefined && flag.trim() !== "") return flag.trim();
+	const envKey = `PIPELINE_${role.toUpperCase()}_MODEL`;
+	const fromEnv = env[envKey] ?? env["PIPELINE_MODEL"];
+	if (fromEnv !== undefined && fromEnv.trim() !== "") return fromEnv.trim();
+	const fromProfile = readSeatDefaultModel(seat, env);
+	if (fromProfile !== null && fromProfile !== "") return fromProfile;
+	throw new PipelineRefusal(
+		"MODEL_REQUIRED",
+		`no model for role ${role}: pass --${role}-model PROVIDER/ID, set ${envKey}, or add default_model to the seat profile for ${seat}; the driver never invents a provider`,
+	);
+}
+
+function blankRole(label: string, model: string): RoleRecord {
+	return { label, model, attempt: 0, outcome: "PENDING", calls: null, tokens: null, candidateSha: null, workspace: null, sawBuilderResult: false, maxTokens: null };
+}
+export const DEFAULT_BUILDER_MAX_TOKENS = 4000000;
+export const DEFAULT_REVIEWER_MAX_TOKENS = 2000000;
+export const DEFAULT_VERIFIER_MAX_TOKENS = 2000000;
+
+/** Per-role token budgets (idea 4): flags, then env, then built-in defaults. Recorded in the ledger. */
+export function resolveBudgets(opts: RoleBudgetChoice, env: Env): { builder: number | null; reviewer: number | null; verifier: number | null } {
+	const resolve = (flagValue: number | undefined, envKey: string, fallback: number): number | null => {
+		const raw = flagValue ?? (env[envKey] !== undefined && env[envKey] !== "" ? Number(env[envKey]) : fallback);
+		if (!Number.isFinite(raw) || (raw as number) <= 0) {
+			throw new PipelineRefusal("INVALID_BUDGET", `${envKey} (or flag) must be a positive token count; refusing an unbounded-or-typo budget silently`);
+		}
+		return Math.floor(raw as number);
+	};
+	return {
+		builder: resolve(opts.builderMaxTokens, "PIPELINE_BUILDER_MAX_TOKENS", DEFAULT_BUILDER_MAX_TOKENS),
+		reviewer: resolve(opts.reviewerMaxTokens, "PIPELINE_REVIEWER_MAX_TOKENS", DEFAULT_REVIEWER_MAX_TOKENS),
+		verifier: resolve(opts.verifierMaxTokens, "PIPELINE_VERIFIER_MAX_TOKENS", DEFAULT_VERIFIER_MAX_TOKENS),
+	};
+}
+
+/** Forward-fill for ledgers written before boxes/evidence/budgets existed. */
+export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
+	if (!Array.isArray(ledger.boxes)) ledger.boxes = [];
+	if (!Array.isArray(ledger.evidence)) ledger.evidence = [];
+	if (ledger.budgets === undefined || ledger.budgets === null) {
+		ledger.budgets = { builder: DEFAULT_BUILDER_MAX_TOKENS, reviewer: DEFAULT_REVIEWER_MAX_TOKENS, verifier: DEFAULT_VERIFIER_MAX_TOKENS };
+	}
+	for (const role of ["builder", "reviewer", "verifier"] as const) {
+		const record = ledger.roles[role];
+		if (record.workspace === undefined) record.workspace = null;
+		if (record.sawBuilderResult === undefined) record.sawBuilderResult = false;
+		if (record.maxTokens === undefined) record.maxTokens = null;
+	}
+	return ledger;
+}
+
+function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat: string, lead: string, models: { builder: string; reviewer: string; verifier: string }): PipelineLedger {
+	const labels = {
+		builder: opts.builderLabel?.trim() || `${seat}-builder`,
+		reviewer: opts.reviewerLabel?.trim() || `${seat}-reviewer`,
+		verifier: opts.verifierLabel?.trim() || `${seat}-verifier`,
+	};
+	const declared = [...(opts.paths ?? [])];
+	const budgets = resolveBudgets(opts, env);
+	const builderRecord = blankRole(labels.builder, models.builder);
+	const reviewerRecord = blankRole(labels.reviewer, models.reviewer);
+	const verifierRecord = blankRole(labels.verifier, models.verifier);
+	builderRecord.maxTokens = budgets.builder;
+	reviewerRecord.maxTokens = budgets.reviewer;
+	verifierRecord.maxTokens = budgets.verifier;
+	return {
+		v: 1,
+		bead: opts.bead,
+		repo: opts.repo,
+		parent: opts.parent,
+		paths: declared,
+		seat,
+		lead,
+		boardChannel: opts.boardChannel ?? env["PIPELINE_BOARD_CHANNEL"] ?? null,
+		attempt: opts.attempt ?? 1,
+		labels,
+		models,
+		requireDistinctReviewModel: opts.requireDistinctReviewModel ?? false,
+		state: "ADMITTED",
+		roles: { builder: builderRecord, reviewer: reviewerRecord, verifier: verifierRecord },
+		activeRoles: [],
+		shas: { candidate: null, landed: null, diff: null },
+		reservation: { paths: declared, released: declared.length === 0 },
+		checkouts: [],
+		events: declared.length === 0
+			? [`admitted by ${seat} for lead ${lead}; no declared paths, reservation deferred to post-review diff paths`]
+			: [`admitted by ${seat} for lead ${lead}`],
+		tokensTotal: null,
+		boxes: [],
+		evidence: [],
+		budgets,
+		updatedAt: new Date().toISOString(),
+	};
+}
+
+/** Independence: three distinct agent labels; the seat is never a role. */
+export function assertIndependence(ledger: PipelineLedger): void {
+	const { builder, reviewer, verifier } = ledger.labels;
+	if (reviewer === builder) {
+		throw new PipelineRefusal("REVIEWER_EQUALS_BUILDER", `refusing reviewer label ${JSON.stringify(reviewer)}: the reviewer must differ from the builder; pick distinct --builder-label/--reviewer-label`);
+	}
+	if (verifier === builder || verifier === reviewer) {
+		throw new PipelineRefusal("VERIFIER_NOT_INDEPENDENT", `refusing verifier label ${JSON.stringify(verifier)}: the verifier must differ from builder and reviewer; pick a third --verifier-label`);
+	}
+	if (builder === ledger.seat || reviewer === ledger.seat || verifier === ledger.seat) {
+		throw new PipelineRefusal("ROLE_IS_SEAT", "refusing a role label equal to the seat: role agents are background agents of the seat, never the seat itself");
+	}
+	if (ledger.requireDistinctReviewModel && ledger.models.reviewer === ledger.models.builder) {
+		throw new PipelineRefusal(
+			"REVIEW_MODEL_EQUALS_BUILD_MODEL",
+			`refusing reviewer model ${JSON.stringify(ledger.models.reviewer)}: --require-distinct-review-model is set and the reviewer must not run the builder model`,
+		);
+	}
+}
+
+function isTerminal(state: PipelineState): boolean {
+	return state === "CLOSED" || state.startsWith("BLOCKED:") || state.startsWith("PARKED:");
+}
+
+/** The concurrency cap counts every in-flight role agent, not just builders. */
+function countActiveAgents(resultDir: string, exceptBead: string): number {
+	let count = 0;
+	let entries: string[] = [];
+	try {
+		entries = readdirSync(resultDir);
+	} catch {
+		return 0;
+	}
+	for (const entry of entries) {
+		if (!entry.endsWith(".json") || entry === `${exceptBead}.json`) continue;
+		const ledger = readLedger(join(resultDir, entry));
+		if (ledger === null || isTerminal(ledger.state)) continue;
+		count += Math.max(ledger.activeRoles.length, 1);
+	}
+	return count;
+}
+
+/** Portable free-bytes check: `df -kP` reports the same statvfs numbers everywhere. */
+async function freeBytes(dir: string, env: Env, timeoutS: number): Promise<number | null> {
+	const df = await sh(["df", "-kP", dir], { env, timeoutS: Math.min(timeoutS, 30) });
+	if (df.rc === 0) {
+		const lines = df.stdout.trim().split("\n");
+		if (lines.length >= 2) {
+			const cells = (lines[1] ?? "").trim().split(/\s+/);
+			const available = Number(cells[3]);
+			if (Number.isFinite(available) && available >= 0) return available * 1024;
+		}
+	}
+	return null;
+}
+
+interface GateVerdict {
+	ok: boolean;
+	code: string;
+	detail: string;
+}
+
+async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string }): Promise<GateVerdict> {
+	const maxAgents = Number(env["PIPELINE_MAX_AGENTS"] ?? String(DEFAULT_MAX_AGENTS));
+	if (!Number.isFinite(maxAgents) || maxAgents < 1) {
+		return { ok: false, code: "admit:concurrency-config", detail: `PIPELINE_MAX_AGENTS=${JSON.stringify(env["PIPELINE_MAX_AGENTS"] ?? "")} is not a positive number` };
+	}
+	const active = countActiveAgents(opts.resultDir, ledger.bead);
+	if (active + 1 > maxAgents) {
+		return { ok: false, code: "admit:concurrency", detail: `${active} role agent(s) in flight across ${opts.resultDir}; cap is ${maxAgents} per seat including reviewer and verifier` };
+	}
+	const need = Number(env["PIPELINE_DISK_NEED_BYTES"] ?? String(DEFAULT_DISK_NEED_BYTES));
+	const free = await freeBytes(opts.resultDir, env, opts.timeoutS);
+	if (free === null) {
+		return { ok: false, code: "admit:disk-unreadable", detail: `free bytes under ${opts.resultDir} could not be read; refusing to spawn without a disk gate` };
+	}
+	if (Number.isFinite(need) && need > 0 && free < need) {
+		return { ok: false, code: "admit:disk", detail: `only ${free} bytes free under ${opts.resultDir}; need ${need}` };
+	}
+	const load1 = env["PIPELINE_FAKE_LOAD1"] !== undefined ? Number(env["PIPELINE_FAKE_LOAD1"]) : loadavg()[0] ?? 0;
+	const ncpu = env["PIPELINE_FAKE_NCPU"] !== undefined ? Number(env["PIPELINE_FAKE_NCPU"]) : Math.max(cpus().length, 1);
+	if (Number.isFinite(load1) && Number.isFinite(ncpu) && ncpu > 0 && load1 >= LOAD_FACTOR * ncpu) {
+		return { ok: false, code: "admit:load", detail: `load ${load1} at or above ${LOAD_FACTOR}x${ncpu} cores; refusing to spawn` };
+	}
+	return { ok: true, code: "admit:ok", detail: `disk free ${free} bytes; load ${load1} on ${ncpu} cores; ${active} agent(s) in flight` };
+}
+
+/**
+ * sbh is an optional detected adapter only: when present its verdict is
+ * recorded, but the portable `df` gate above governs. Absence is normal.
+ */
+async function sbhAdvisory(env: Env, timeoutS: number): Promise<string> {
+	if (env["PIPELINE_SBH_ADAPTER"] === "0") return "sbh adapter disabled by PIPELINE_SBH_ADAPTER=0; portable default governs";
+	const probe = await sh([bin(env, "PIPELINE_SBH", "sbh"), "check", "--need", "10G"], { env, timeoutS: Math.min(timeoutS, 30) });
+	if (probe.rc === 0) return `sbh advisory: sufficient (${probe.stdout.trim().slice(0, 120)})`;
+	return "sbh advisory unavailable; portable default governs";
+}
+
+function event(ledger: PipelineLedger, line: string): void {
+	ledger.events.push(line);
+}
+
+/** One Board thread mentioning the lead, only for BLOCKED/PARKED outcomes that need a decision. Success needs no reader. */
+async function postBlocker(env: Env, ledger: PipelineLedger, code: string, detail: string, timeoutS: number): Promise<void> {
+	if (ledger.boardChannel === null) {
+		event(ledger, `blocker Board post skipped: no board channel (pass --board-channel or PIPELINE_BOARD_CHANNEL); ${code} ${detail}`);
+		return;
+	}
+	const text = `@${ledger.lead} BLOCKED ${ledger.bead} ${code}: ${detail}. Reopen when the named condition is fixed; the driver never retries a refusal.`;
+	const post = await sh(
+		[boardBin(env), "post", ledger.boardChannel, text, "--label", "kind=pipeline-blocker", "--idempotency-key", `pipeline-${ledger.bead}-${code}`],
+		{ env, timeoutS },
+	);
+	event(ledger, post.rc === 0 ? `blocker posted in ${ledger.boardChannel} mentioning ${ledger.lead}` : `blocker post failed (rc ${String(post.rc)}): ${post.stderr.slice(0, 200)}`);
+}
+
+async function releaseCustody(env: Env, ledger: PipelineLedger, timeoutS: number): Promise<void> {
+	if (!ledger.reservation.released && ledger.reservation.paths.length > 0) {
+		const kit = bin(env, "PIPELINE_KIT", "omp-kit");
+		const rel = await sh([kit, "release", ...ledger.reservation.paths, "--project", ledger.repo], { env, timeoutS });
+		ledger.reservation.released = rel.rc === 0;
+		event(ledger, rel.rc === 0 ? `released reservation ${ledger.reservation.paths.join(", ")}` : `reservation release failed (rc ${String(rel.rc)}): ${rel.stderr.slice(0, 160)}`);
+	}
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
+	for (const checkout of ledger.checkouts) {
+		const rm = await sh([ovnfs, "rm", checkout.name], { cwd: ledger.repo, env, timeoutS });
+		event(ledger, rm.rc === 0 ? `removed checkout ${checkout.name}` : `checkout ${checkout.name} kept (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
+	}
+}
+
+async function postBeadComment(env: Env, ledger: PipelineLedger, text: string, timeoutS: number): Promise<void> {
+	const comment = await sh([bin(env, "PIPELINE_BR", "br"), "comments", "add", ledger.bead, text, "--actor", ledger.seat], { env, timeoutS });
+	if (comment.rc !== 0) {
+		throw new PipelineRefusal("COMMENT_FAILED", `bead comment for ${ledger.bead} refused (rc ${String(comment.rc)}): ${comment.stderr.slice(0, 200)}`);
+	}
+	event(ledger, `bead comment posted (${text.length} chars)`);
+}
+
+function roleLine(role: string, record: RoleRecord, outcome: string): string {
+	const tokens = record.tokens === null ? "UNKNOWN" : String(record.tokens);
+	const calls = record.calls === null ? "UNKNOWN" : String(record.calls);
+	return `${role}: model=${record.model} label=${record.label} calls=${calls} tokens=${tokens} attempt=${record.attempt} outcome=${outcome}`;
+}
+
+function commentBlock(ledger: PipelineLedger): string {
+	return [
+		roleLine("builder", ledger.roles.builder, ledger.roles.builder.outcome),
+		roleLine("reviewer", ledger.roles.reviewer, ledger.roles.reviewer.outcome),
+		roleLine("verifier", ledger.roles.verifier, ledger.roles.verifier.outcome),
+		boxesLine(ledger),
+	].join("\n");
+}
+
+export const CHECKOUT_NAME_MAX = 32;
+
+/**
+ * Deterministic ovnfs checkout name, always within CHECKOUT_NAME_MAX chars:
+ * long bead ids keep a head slice plus a hash suffix, so build/replay/verify
+ * checkouts for one bead stay distinct and `ovnfs rm` re-derives the same
+ * name. ovnfs truncates longer names, which would alias roles together.
+ */
+export function checkoutName(bead: string, role: "build" | "replay" | "verify", attempt: number): string {
+	const base = `w1-${bead}-${role}-${attempt}`.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+	if (base.length <= CHECKOUT_NAME_MAX) return base;
+	const hash = sha256Hex(base).slice(0, 12);
+	return `${base.slice(0, CHECKOUT_NAME_MAX - 13)}-${hash}`;
+}
+
+/**
+ * Admit: claim the bead as the builder label, then reserve and check out.
+ * The builder-actor preflight refuses while the bead is assigned to anyone
+ * but the builder label, so a seat-held bead is reassigned first, as the
+ * seat; any other holder stays BLOCKED (the driver never steals a bead).
+ */
+async function admit(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string }): Promise<GateVerdict> {
+	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
+	const br = bin(env, "PIPELINE_BR", "br");
+	const { assignee } = await readBeadFields(env, ledger.bead, opts.timeoutS);
+	if (assignee !== null && assignee !== ledger.labels.builder) {
+		if (assignee !== ledger.seat) {
+			return { ok: false, code: "admit:preflight", detail: `${ledger.bead} is assigned to ${assignee}: ask the holder` };
+		}
+		const reassign = await sh([br, "update", ledger.bead, "--assignee", ledger.labels.builder, "--actor", ledger.seat], { env, timeoutS: opts.timeoutS });
+		if (reassign.rc !== 0) {
+			return { ok: false, code: "admit:preflight", detail: `br reassign refused (rc ${String(reassign.rc)}): ${reassign.stderr.slice(0, 240)}` };
+		}
+		event(ledger, `reassigned ${ledger.bead} from ${assignee} to ${ledger.labels.builder}`);
+	}
+	const preflight = await sh([kit, "preflight", "claim", ledger.bead, "--project", ledger.repo, "--actor", ledger.labels.builder, "--json"], { env, timeoutS: opts.timeoutS });
+	if (preflight.rc !== 0) {
+		return { ok: false, code: "admit:preflight", detail: `preflight claim refused (rc ${String(preflight.rc)}): ${(preflight.stdout + preflight.stderr).slice(0, 240)}` };
+	}
+	const claim = await sh([br, "update", ledger.bead, "--claim", "--actor", ledger.labels.builder], { env, timeoutS: opts.timeoutS });
+	if (claim.rc !== 0) {
+		return { ok: false, code: "admit:claim", detail: `br claim refused (rc ${String(claim.rc)}): ${claim.stderr.slice(0, 240)}` };
+	}
+	// Declared paths are optional: with none declared the builder works in its
+	// own checkout (isolation already prevents collisions while building) and
+	// the driver reserves the candidate diff's paths after APPROVE, before land.
+	if (ledger.reservation.paths.length > 0) {
+		const reserve = await sh([kit, "reserve", ...ledger.reservation.paths, "--reason", ledger.bead, "--project", ledger.repo], { env, timeoutS: opts.timeoutS });
+		if (reserve.rc !== 0) {
+			return { ok: false, code: "reservation", detail: `reservation refused (rc ${String(reserve.rc)}): ${(reserve.stdout + reserve.stderr).slice(0, 240)}` };
+		}
+		ledger.reservation.released = false;
+		event(ledger, `reserved ${ledger.reservation.paths.join(", ")} for ${ledger.bead}`);
+	} else {
+		event(ledger, "no declared paths: reservation deferred to post-review diff paths");
+	}
+	const name = checkoutName(ledger.bead, "build", ledger.attempt);
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
+	const created = await sh([ovnfs, "new", "--name", name, "--rev", ledger.parent], { cwd: ledger.repo, env, timeoutS: opts.timeoutS });
+	const checkoutPath = created.stdout.trim().split("\n").pop() ?? "";
+	if (created.rc !== 0 || checkoutPath === "" || !checkoutPath.startsWith("/")) {
+		return { ok: false, code: "admit:checkout", detail: `ovnfs checkout ${name} at ${ledger.parent} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 240)}` };
+	}
+	ledger.checkouts.push({ name, path: checkoutPath, role: "builder" });
+	event(ledger, `builder checkout ${name} at ${checkoutPath}`);
+	return { ok: true, code: "admit:ok", detail: "claim, reservation and builder checkout hold" };
+}
+
+export interface RolePrompt {
+	role: PacketRole;
+	text: string;
+}
+
+const SCHEMA_HEAD = `Write exactly one JSON result file at the packet's output.resultFile, then exit without further output. Schema:`;
+const SCHEMA_TAIL = `"independence":{"wroteChange":false,"wroteFixture":false,"priorRoles":[]},"commands":[{"cmd":"...","rc":0,"outputSha256":"..."}],"control":{"cmd":"<passing control>","rc":0},"planted":{"cmd":"<planted failure>","rc":1},"usage":{"calls":<model calls you made>,"tokens":<tokens used, or null>},"findings":["..."]`;
+const SCHEMA_RULES = `control must pass (rc 0); the planted failure must fail (rc non-zero) or the acceptance cannot catch regressions.`;
+const SCHEMA_BASE = `"v":1,"bead":"...","agent":"<your label>","model":"<your model>","attempt":<n>,"parentSha":"..."`;
+
+/**
+ * Per-role result schema. Each role's prompt names only its own SHA and
+ * verdict: the verifier prompt carries the landed SHA only, never the
+ * candidate SHA, so a verifier can never satisfy its file with builder bytes.
+ */
+export function roleResultSchema(role: PacketRole): string {
+	if (role === "builder") {
+		return `${SCHEMA_HEAD}\n{${SCHEMA_BASE},"role":"builder","candidateSha":"<git rev-parse HEAD>",${SCHEMA_TAIL},"verdict":"DONE"}\nRules: verdict DONE (builder). ${SCHEMA_RULES}`;
+	}
+	if (role === "reviewer") {
+		return `${SCHEMA_HEAD}\n{${SCHEMA_BASE},"role":"reviewer","candidateSha":"<the candidate SHA under judgment>","diffSha256":"<sha256 of git diff --full-index --binary parent candidate>",${SCHEMA_TAIL},"verdict":"APPROVE|REWORK"}\nRules: verdict APPROVE|REWORK (reviewer). ${SCHEMA_RULES}`;
+	}
+	return `${SCHEMA_HEAD}\n{${SCHEMA_BASE},"role":"verifier","landedSha":"<the landed SHA>",${SCHEMA_TAIL},"verdict":"PASS|FAIL"}\nRules: verdict PASS|FAIL (verifier). ${SCHEMA_RULES}`;
+}
+
+/**
+ * One-shot role prompt. The packet is the role's whole world: no Board reads
+ * (`vb read` or any board fetch), no parent transcript, no project-wide
+ * `br ready`, no next bead, no other role's result file. The verifier prompt
+ * carries the acceptance commands and the landed SHA only.
+ */
+export function buildRolePrompt(role: PacketRole, packetJson: string): string {
+	const bans = "Forbidden: Board reads of any kind, the parent transcript, history:// or agent:// references, project-wide `br ready`, the next bead, and any other role's result file. Read only the packet, the checkout, and the commands the packet names.";
+	if (role === "builder") {
+		return `You are the pipeline builder for one bead. Implement the bead in your checkout (parent SHA in the packet, owned paths only), run every acceptance command, the passing control and the planted failure, then write the result file and exit. One shot: no loops, no Board, no next bead.\n${bans}\nPacket:\n${packetJson}\n${roleResultSchema(role)}\n`;
+	}
+	if (role === "reviewer") {
+		return `You are the pipeline reviewer for one bead. Judge the exact candidate diff in the packet against the acceptance commands. You did not write this change and you never saw the builder's transcript: only the packet below. Do not explore the repository: replay only the packet's commands and make one judgment on the diff, then write the result file and exit.\n${bans}\nPacket:\n${packetJson}\n${roleResultSchema(role)}\n`;
+	}
+	return `You are the pipeline verifier for one bead. Replay the ORIGINAL acceptance commands below at the landed SHA in your own checkout and report PASS or FAIL. You wrote neither the change nor any fixture. The packet below is all you get: acceptance commands and the landed SHA. Do not explore the repository: replay only the packet's commands and make one judgment on the replay, then write the result file and exit.\n${bans}\nPacket:\n${packetJson}\n${roleResultSchema(role)}\n`;
+}
+
+interface RoleSpawn {
+	verdict: string;
+	file: RoleFile;
+	promptBytes: number;
+}
+
+interface RoleFile {
+	v: number;
+	bead: string;
+	role: string;
+	agent: string;
+	model: string;
+	attempt: number;
+	parentSha: string;
+	candidateSha?: string;
+	landedSha?: string;
+	diffSha256?: string;
+	independence?: { wroteChange?: boolean; wroteFixture?: boolean; priorRoles?: string[] };
+	commands?: { cmd: string; rc: number; outputSha256?: string }[];
+	control?: { cmd: string; rc: number };
+	planted?: { cmd: string; rc: number };
+	usage?: { calls?: number | null; tokens?: number | null };
+	verdict: string;
+	findings?: string[];
+}
+
+function roleResultFile(resultDir: string, bead: string, role: PacketRole): string {
+	return join(resultDir, `${bead}.${role}.result.json`);
+}
+/**
+ * Bounded role timeouts (res-R4): the builder gets the full budget; the
+ * reviewer and verifier only replay the packet's commands and make one
+ * judgment, so their max-time is capped below the builder's. Env overrides
+ * PIPELINE_REVIEWER_TIMEOUT_S / PIPELINE_VERIFIER_TIMEOUT_S win when set.
+ */
+export function roleTimeout(role: PacketRole, timeoutS: number, env: Env): number {
+	if (role === "builder") return timeoutS;
+	const key = role === "reviewer" ? "PIPELINE_REVIEWER_TIMEOUT_S" : "PIPELINE_VERIFIER_TIMEOUT_S";
+	const override = Number(env[key] ?? "");
+	if (Number.isFinite(override) && override > 0) return Math.min(override, timeoutS);
+	return Math.max(60, Math.floor(timeoutS / 3));
+}
+
+/**
+ * Single-shot headless role spawn (res-R1-omp over LANDPIPE1's bare argv).
+ *
+ * omp's default `async.printWake: true` turns a bare `omp -p @file` into a
+ * loop whenever the agent backgrounds work, and text mode then prints the
+ * last turn instead of the first - which can swap a reviewer verdict. Every
+ * role therefore spawns pinned: `--mode json --no-title` (machine-readable
+ * events, no title call), `--yolo` (unattended approvals; deny rules still
+ * apply), `--max-time` (wall bound), `--cwd` (the role's checkout; a temp dir
+ * for the read-only reviewer, whose SHA the driver checks itself), and a
+ * `--config` overlay that sets `async.printWake: false`,
+ * `todo.reminders: false` and `goal.continuationModes: []`. Never
+ * `--wait-async` (it re-arms the wake the overlay disables). `--max-cost`
+ * rides along only when PIPELINE_ROLE_MAX_COST sets a budget.
+ */
+export function roleOverlayYaml(): string {
+	return "async:\n  printWake: false\ntodo:\n  reminders: false\ngoal:\n  continuationModes: []\n";
+}
+
+export interface RoleSpawnSpec {
+	ompBin: string;
+	promptFile: string;
+	overlayFile: string;
+	cwd: string;
+	model: string;
+	label: string;
+	timeoutS: number;
+	maxCost?: string;
+}
+
+export function buildRoleSpawnArgv(spec: RoleSpawnSpec): string[] {
+	const argv = [spec.ompBin, "-p", "--mode", "json", "--no-title", "--yolo", "--max-time", String(spec.timeoutS),
+		"--cwd", spec.cwd, "--config", spec.overlayFile, "--model", spec.model, "--agent-name", spec.label];
+	if (spec.maxCost !== undefined && spec.maxCost !== "") argv.push("--max-cost", spec.maxCost);
+	argv.push(`@${spec.promptFile}`);
+	return argv;
+}
+
+/** Best-effort usage from an `omp --mode json` event stream (19.4.3 shape). */
+export function parseRoleUsage(stdout: string): { calls: number | null; tokens: number | null } {
+	let calls: number | null = null;
+	let tokens: number | null = null;
+	let ends = 0;
+	const seen = new Set<unknown>();
+	const harvest = (value: unknown, depth: number): void => {
+		if (depth > 6 || seen.has(value)) return;
+		if (value === null || typeof value !== "object") return;
+		seen.add(value);
+		if (Array.isArray(value)) {
+			for (const item of value) harvest(item, depth + 1);
+			return;
+		}
+		const record = value as Record<string, unknown>;
+		const usage = record["usage"];
+		if (usage !== null && typeof usage === "object" && !Array.isArray(usage)) {
+			const row = usage as Record<string, unknown>;
+			if (typeof row["tokens"] === "number" && Number.isFinite(row["tokens"])) tokens = (tokens ?? 0) + row["tokens"];
+			if (typeof row["calls"] === "number" && Number.isFinite(row["calls"])) calls = (calls ?? 0) + row["calls"];
+		}
+		const input = record["input_tokens"];
+		const output = record["output_tokens"];
+		const total = record["total_tokens"];
+		if (typeof total === "number" && Number.isFinite(total)) tokens = (tokens ?? 0) + total;
+		else if (typeof input === "number" && typeof output === "number" && Number.isFinite(input) && Number.isFinite(output)) {
+			tokens = (tokens ?? 0) + input + output;
+		}
+		for (const item of Object.values(record)) harvest(item, depth + 1);
+	};
+	for (const line of stdout.split("\n")) {
+		const trimmed = line.trim();
+		if (!trimmed.startsWith("{")) continue;
+		try {
+			const parsed: unknown = JSON.parse(trimmed);
+			if (parsed !== null && typeof parsed === "object" && "message_end" in (parsed as Record<string, unknown>)) ends += 1;
+			harvest(parsed, 0);
+		} catch {
+			/* not an event line; the refusal scan reads raw text */
+		}
+	}
+	if (calls === null && ends > 0) calls = ends;
+	return { calls, tokens };
+}
+
+
+/** usage_limit_reached in child output parks the bead; custody is released, partials kept. */
+function providerRefused(output: string): boolean {
+	return /usage_limit_reached|provider_refused|rate_limit_exceeded/i.test(output);
+}
+
+async function spawnRole(
+	ledger: PipelineLedger,
+	role: PacketRole,
+	input: Omit<BeadPacketInput, "role" | "output"> & { output: { resultFile: string; candidateSha: string } },
+	env: Env,
+	timeoutS: number,
+	cwd: string,
+): Promise<RoleSpawn> {
+	const label = ledger.labels[role];
+	const model = ledger.models[role];
+	const { packet } = buildBeadPacket({ ...input, role, output: input.output });
+	const prompt = buildRolePrompt(role, JSON.stringify(packet));
+	const owned = ownedTmp(`pipeline-${role}`);
+	try {
+		const promptFile = join(owned.path, "prompt.md");
+		writeFileSync(promptFile, prompt, "utf8");
+		const overlayFile = join(owned.path, "overlay.yml");
+		writeFileSync(overlayFile, roleOverlayYaml(), "utf8");
+		if (!existsSync(overlayFile)) {
+			throw new PipelineRefusal("OVERLAY_MISSING", `refusing to spawn ${role}: the single-shot overlay was not written; a bare omp -p is a loop, not one shot`);
+		}
+		// The read-only reviewer runs in the temp dir: the prompt forbids edits
+		// and the driver checks the candidate SHA itself. Builder and verifier
+		// run in their own ovnfs checkouts.
+		const spawnCwd = role === "reviewer" ? owned.path : cwd;
+		const maxCost = env["PIPELINE_ROLE_MAX_COST"]?.trim() || undefined;
+		const argv = buildRoleSpawnArgv({ ompBin: bin(env, "PIPELINE_OMP", "omp"), promptFile, overlayFile, cwd: spawnCwd, model, label, timeoutS, ...(maxCost === undefined ? {} : { maxCost }) });
+		ledger.activeRoles.push(role);
+		let runResult: ChildRun;
+		try {
+			runResult = await sh(argv, {
+				cwd: spawnCwd,
+				env: { ...env, AGENT_NAME: label },
+				timeoutS,
+			});
+		} finally {
+			ledger.activeRoles = ledger.activeRoles.filter((name) => name !== role);
+		}
+		const combined = `${runResult.stdout}\n${runResult.stderr}`;
+		if (providerRefused(combined)) {
+			throw new PipelineRefusal("PROVIDER_REFUSAL", `role ${role} (${label} on ${model}) reported a provider refusal; parking with custody released and partials kept`);
+		}
+		if (runResult.rc === 3 && /cost-gate|max-cost/i.test(combined)) {
+			throw new PipelineRefusal("BLOCKED:role-max-cost", `role ${role} (${label}) hit the --max-cost cap; raise PIPELINE_ROLE_MAX_COST or shrink the bead`);
+		}
+		if (runResult.timedOut) {
+			throw new PipelineRefusal("ROLE_TIMEOUT", `role ${role} (${label}) did not exit within ${timeoutS}s`);
+		}
+		if (runResult.rc !== 0) {
+			throw new PipelineRefusal("ROLE_FAILED", `role ${role} (${label}) exited ${String(runResult.rc)}: ${runResult.stderr.slice(0, 240)}`);
+		}
+		let raw: string;
+		let file: RoleFile;
+		try {
+			raw = readFileSync(input.output.resultFile, "utf8");
+			file = JSON.parse(raw) as RoleFile;
+		} catch {
+			throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label}) exited 0 but wrote no readable result file at ${input.output.resultFile}`);
+		}
+		// Ledger tokens come from the measured JSON event stream; the result
+		// file's self-report is the fallback, UNKNOWN when neither exists.
+		const stream = parseRoleUsage(runResult.stdout);
+		recordUsage(ledger.roles[role], file, stream);
+		// Typed independence (idea 3): workspace per role, and whether the
+		// role saw the builder's result file (packets never carry it).
+		ledger.roles[role].workspace = spawnCwd;
+		ledger.roles[role].sawBuilderResult = false;
+		// Agent-reported verdicts are audit only: recorded, never satisfying.
+		recordAgentEvidence(ledger, role, { command: `${role} result file ${input.output.resultFile}`, output: raw, verdict: file.verdict });
+		// Per-role token budget (idea 4): over budget stops the child output
+		// from landing anything and parks the bead; never a silent overrun.
+		const budget = ledger.budgets[role];
+		const used = ledger.roles[role].tokens;
+		if (budget !== null && used !== null && used > budget) {
+			throw new PipelineRefusal("BUDGET_EXHAUSTED", `role ${role} (${label}) used ${used} tokens over its ${budget} budget; output discarded, parking with custody released`);
+		}
+		return { verdict: file.verdict, file, promptBytes: new TextEncoder().encode(prompt).length };
+	} finally {
+		owned.cleanup();
+	}
+}
+
+async function runGit(env: Env, cwd: string, args: string[], timeoutS: number): Promise<ChildRun> {
+	return sh([bin(env, "PIPELINE_GIT", "git"), ...args], { cwd, env, timeoutS });
+}
+
+function recordUsage(record: RoleRecord, file: RoleFile, stream: { calls: number | null; tokens: number | null }): void {
+	const calls = stream.calls ?? file.usage?.calls;
+	const tokens = stream.tokens ?? file.usage?.tokens;
+	record.calls = typeof calls === "number" && Number.isFinite(calls) ? calls : null;
+	record.tokens = typeof tokens === "number" && Number.isFinite(tokens) ? tokens : null;
+}
+
+
+function sumTokens(ledger: PipelineLedger): number | null {
+	let total = 0;
+	let known = false;
+	for (const record of [ledger.roles.builder, ledger.roles.reviewer, ledger.roles.verifier]) {
+		if (record.tokens !== null) {
+			total += record.tokens;
+			known = true;
+		}
+	}
+	return known ? total : null;
+}
+
+/**
+ * Packet owned paths. The packet schema needs at least one path; a bead with
+ * no declared paths builds in its own checkout, so the checkout root stands
+ * in (the diff paths are reserved post-review instead).
+ */
+export function packetPaths(ledger: PipelineLedger): string[] {
+	return ledger.paths.length > 0 ? [...ledger.paths] : ["."];
+}
+
+async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance }): Promise<void> {
+	ledger.state = "BUILDING";
+	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
+	if (checkout === undefined) {
+		throw new PipelineRefusal("NO_BUILDER_CHECKOUT", "admission left no builder checkout; cannot build");
+	}
+	const spawn = await spawnRole(
+		ledger,
+		"builder",
+		{
+			bead: ledger.bead,
+			repo: ledger.repo,
+			parentSha: ledger.parent,
+			ownedPaths: packetPaths(ledger),
+			excluded: [],
+			acceptance: opts.acceptance.commands,
+			passingControl: opts.acceptance.passingControl,
+			plantedFailure: opts.acceptance.plantedFailure,
+			gateContract: "AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes",
+			pitfalls: opts.acceptance.pitfalls,
+			output: { resultFile: roleResultFile(opts.resultDir, ledger.bead, "builder"), candidateSha: "" },
+		},
+		env,
+		opts.timeoutS,
+		checkout.path,
+	);
+	const file = spawn.file;
+	if (file.verdict !== "DONE") throw new PipelineRefusal("BUILDER_NOT_DONE", `builder verdict is ${JSON.stringify(file.verdict)}, not DONE`);
+	if (file.agent !== ledger.labels.builder) throw new PipelineRefusal("BUILDER_LABEL_MISMATCH", `builder result names agent ${JSON.stringify(file.agent)}, not ${JSON.stringify(ledger.labels.builder)}`);
+	const candidate = (file.candidateSha ?? "").trim();
+	if (!/^[0-9a-f]{7,64}$/i.test(candidate)) throw new PipelineRefusal("BUILDER_BAD_SHA", "builder result carries no hex candidate SHA");
+	const ancestor = await runGit(env, checkout.path, ["merge-base", "--is-ancestor", ledger.parent, candidate], opts.timeoutS);
+	if (ancestor.rc !== 0) throw new PipelineRefusal("CANDIDATE_NOT_DESCENDANT", `candidate ${candidate} is not a descendant of parent ${ledger.parent}`);
+	const names = await runGit(env, checkout.path, ["diff", "--name-only", ledger.parent, candidate, "--"], opts.timeoutS);
+	if (names.rc !== 0) throw new PipelineRefusal("CANDIDATE_DIFF_UNREADABLE", `candidate diff for ${candidate} could not be read`);
+	const touched = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+	// Only enforced when paths are declared: without declared paths the diff
+	// paths are reserved post-review instead.
+	const outside = ledger.paths.length === 0 ? [] : touched.filter((path) => !ledger.paths.some((owned) => path === owned || path.startsWith(owned.replace(/\*.*$/, ""))));
+	if (outside.length > 0) throw new PipelineRefusal("CANDIDATE_ESCAPES_PATHS", `candidate touches unowned paths: ${outside.join(", ")}`);
+	if (file.control === undefined || file.control.rc !== 0) throw new PipelineRefusal("CONTROL_FAILED", "builder's passing control did not pass; the harness is not trusted");
+	if (file.planted === undefined || file.planted.rc === 0) {
+		throw new PipelineRefusal("PLANTED_NOT_CAUGHT", "builder's planted failure passed; the acceptance cannot catch regressions and is not trusted");
+	}
+	const fullDiff = await runGit(env, checkout.path, ["diff", "--full-index", "--binary", ledger.parent, candidate, "--"], opts.timeoutS);
+	if (fullDiff.rc !== 0) throw new PipelineRefusal("CANDIDATE_DIFF_UNREADABLE", "full-index candidate diff could not be read for review binding");
+	const diffHash = sha256Hex(fullDiff.stdout);
+	ledger.shas.candidate = candidate;
+	ledger.shas.diff = diffHash;
+	ledger.roles.builder.candidateSha = candidate;
+	ledger.roles.builder.outcome = "DONE";
+	ledger.roles.builder.attempt = ledger.attempt;
+	event(ledger, `builder DONE ${candidate} diff ${diffHash.slice(0, 12)} control PASS planted FAIL`);
+}
+
+/** One house-form acceptance box: `[label] `cmd` -> rc N`. Label `control` must exit 0, `planted` non-zero. */
+export interface AcceptanceBox {
+	label: string;
+	cmd: string;
+	expectZero: boolean;
+}
+
+export interface BeadAcceptance {
+	commands: string[];
+	passingControl: string;
+	plantedFailure: string;
+	pitfalls: string[];
+	boxes: AcceptanceBox[];
+}
+
+export interface BeadFields {
+	acceptance: BeadAcceptance;
+	paths: string[];
+	live: boolean;
+	/** Tracker's current holder, or null when unassigned. Admit claims as the
+	 * builder label, so a seat-held bead must be reassigned first. */
+	assignee: string | null;
+}
+
+function asText(value: unknown): string {
+	if (typeof value === "string") return value;
+	if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string").join("\n");
+	return "";
+}
+
+/**
+ * House-form acceptance. Two spellings parse to command boxes:
+ * compact `- [label] `cmd` -> rc N`, and the checkbox form the tracker shows
+ * (`- [ ] [a] [build] free text: `cmd` -> rc N`): checkbox, adjacent tags,
+ * free text, one backticked command, then `-> rc N`. A line without an
+ * explicit `rc N` stays needs-spec. The packet is built from the bead's own
+ * fields only, never by a model. A line tagged [live] is a work shape the
+ * driver refuses (needs live proof).
+ *
+ * The checkbox form parses with a sticky tag scan (each tag owned once, no
+ * re-split) plus an anchored tail, so a long near-miss line costs linear
+ * time, never quadratic backtracking.
+ */
+const HOUSE_PREFIX = /^-\s*\[[ xX]\]\s*/;
+const HOUSE_TAG = /\[[^\]]+\]\s*/y;
+const HOUSE_TAIL = /:\s*`([^`]+)`\s*->\s*rc\s+(\d+)\s*$/;
+export function parseAcceptanceBoxes(text: string): { boxes: AcceptanceBox[]; live: boolean } {
+	const boxes: AcceptanceBox[] = [];
+	let live = false;
+	const pushBox = (label: string, cmd: string, rc: number): void => {
+		if (label === "" || cmd === "") return;
+		boxes.push({ label, cmd, expectZero: label === "control" ? true : label === "planted" ? false : rc === 0 });
+	};
+	for (const line of text.split("\n")) {
+		if (/\[live\]/i.test(line)) live = true;
+		const head = HOUSE_PREFIX.exec(line);
+		if (head !== null) {
+			const tags: string[] = [];
+			let rest = head[0].length;
+			for (;;) {
+				HOUSE_TAG.lastIndex = rest;
+				const tag = HOUSE_TAG.exec(line);
+				if (tag === null) break;
+				rest = HOUSE_TAG.lastIndex;
+				const inner = tag[0].slice(1, tag[0].indexOf("]")).trim();
+				if (inner !== "") tags.push(inner);
+			}
+			if (tags.length > 0) {
+				const tail = HOUSE_TAIL.exec(line.slice(rest));
+				const cmd = (tail?.[1] ?? "").trim();
+				if (tail !== null && cmd !== "") {
+					const label = tags.includes("control") ? "control" : tags.includes("planted") ? "planted" : (tags[0] ?? "");
+					pushBox(label, cmd, Number(tail[2] ?? "0"));
+					continue;
+				}
+			}
+		}
+		const match = /-\s*\[([^\]]+)\]\s*`([^`]+)`\s*->\s*rc\s+(\d+)/.exec(line);
+		if (match === null) continue;
+		pushBox((match[1] ?? "").trim(), (match[2] ?? "").trim(), Number(match[3] ?? "0"));
+	}
+	return { boxes, live };
+}
+
+/** Owned paths from a `paths:` line in the description or `path:` labels. Declared paths are optional. */
+export function parseDeclaredPaths(description: string, labels: unknown): string[] {
+	const found: string[] = [];
+	for (const line of description.split("\n")) {
+		const match = /^\s*paths:\s*(.+)$/im.exec(line);
+		if (match !== null) {
+			for (const part of (match[1] ?? "").split(/[,;\s]+/)) {
+				const trimmed = part.trim();
+				if (trimmed !== "" && !found.includes(trimmed)) found.push(trimmed);
+			}
+		}
+	}
+	const labelList: unknown[] = Array.isArray(labels) ? labels : typeof labels === "string" ? [labels] : [];
+	for (const entry of labelList) {
+		if (typeof entry !== "string") continue;
+		const match = /^path:(.+)$/.exec(entry.trim());
+		if (match !== null) {
+			const trimmed = (match[1] ?? "").trim();
+			if (trimmed !== "" && !found.includes(trimmed)) found.push(trimmed);
+		}
+	}
+	return found;
+}
+
+function beadRow(doc: unknown): Record<string, unknown> {
+	if (Array.isArray(doc)) {
+		const first: unknown = doc[0];
+		if (first !== null && typeof first === "object") return first as Record<string, unknown>;
+		return {};
+	}
+	if (doc !== null && typeof doc === "object") return doc as Record<string, unknown>;
+	return {};
+}
+
+/** Read the bead's own fields (acceptance + description + labels) from the tracker. */
+export async function readBeadFields(env: Env, bead: string, timeoutS: number): Promise<BeadFields> {
+	const show = await sh([bin(env, "PIPELINE_BR", "br"), "show", bead, "--format", "json"], { env, timeoutS });
+	if (show.rc !== 0) {
+		throw new PipelineRefusal("BEAD_UNREADABLE", `br show ${bead} failed (rc ${String(show.rc)}): ${show.stderr.slice(0, 200)}`);
+	}
+	let doc: unknown;
+	try {
+		doc = JSON.parse(show.stdout);
+	} catch {
+		throw new PipelineRefusal("BEAD_UNREADABLE", `br show ${bead} returned invalid JSON`);
+	}
+	const row = beadRow(doc);
+	const { boxes, live } = parseAcceptanceBoxes(asText(row["acceptance_criteria"]));
+	const paths = parseDeclaredPaths(asText(row["description"]), row["labels"]);
+	const rawAssignee = row["assignee"];
+	const assignee = typeof rawAssignee === "string" && rawAssignee.trim() !== "" ? rawAssignee.trim() : null;
+	const control = boxes.find((box) => box.label === "control");
+	const planted = boxes.find((box) => box.label === "planted");
+	const passingControl = env["PIPELINE_PASSING_CONTROL"] ?? control?.cmd ?? boxes[0]?.cmd ?? "";
+	const plantedFailure = env["PIPELINE_PLANTED_FAILURE"] ?? planted?.cmd ?? "";
+	return {
+		acceptance: { commands: boxes.map((box) => box.cmd), passingControl, plantedFailure, pitfalls: [], boxes },
+		paths,
+		live,
+		assignee,
+	};
+}
+
+/**
+ * Admissibility: the bead carries command boxes (control + planted) and is
+ * not a work shape the driver refuses. Declared paths are optional: when a
+ * bead has none, the builder works in its own checkout and the driver
+ * reserves the candidate diff's paths after APPROVE, before land.
+ */
+export function admissibility(fields: BeadFields): { ok: true } | { ok: false; reason: string } {
+	if (fields.acceptance.boxes.length === 0) return { ok: false, reason: "no runnable acceptance boxes (`- [label] \\`cmd\\` -> rc N`)" };
+	if (fields.live) return { ok: false, reason: "live acceptance box: the driver cannot furnish live proof" };
+	if (!fields.acceptance.boxes.some((box) => box.label === "control")) {
+		return { ok: false, reason: "no control box: label one acceptance box `control` (must exit 0)" };
+	}
+	if (!fields.acceptance.boxes.some((box) => box.label === "planted")) {
+		return { ok: false, reason: "no planted box: label one acceptance box `planted` (must exit non-zero)" };
+	}
+	return { ok: true };
+}
+
+
+/** Parent defaults to the repo's current origin/main; the driver never invents one. */
+export async function resolveParent(env: Env, repo: string, timeoutS: number): Promise<string> {
+	const rev = await sh([bin(env, "PIPELINE_GIT", "git"), "-C", repo, "rev-parse", "origin/main"], { env, timeoutS });
+	const sha = rev.stdout.trim().split("\n").pop() ?? "";
+	if (rev.rc !== 0 || !/^[0-9a-f]{7,64}$/i.test(sha)) {
+		throw new PipelineRefusal("PARENT_UNRESOLVED", `origin/main is unreadable in ${repo} (rc ${String(rev.rc)}); pass --parent <hex SHA>`);
+	}
+	return sha;
+}
+
+async function reviewerStation(
+	ledger: PipelineLedger,
+	env: Env,
+	opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance; reworks: number },
+): Promise<"approve" | "rework"> {
+	ledger.state = "REVIEWING";
+	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
+	const candidate = ledger.shas.candidate ?? "";
+	const diffHash = ledger.shas.diff ?? "";
+	const diffText = checkout === undefined ? "" : (await runGit(env, checkout.path, ["diff", "--full-index", "--binary", ledger.parent, candidate, "--"], opts.timeoutS)).stdout;
+	const spawn = await spawnRole(
+		ledger,
+		"reviewer",
+		{
+			bead: ledger.bead,
+			repo: ledger.repo,
+			parentSha: ledger.parent,
+			targetSha: candidate,
+			ownedPaths: packetPaths(ledger),
+			excluded: [],
+			acceptance: [...opts.acceptance.commands, `DIFF_SHA256:${diffHash}`, ...diffText.split("\n").filter((line) => line.trim() !== "").slice(0, 40)],
+			passingControl: opts.acceptance.passingControl,
+			plantedFailure: opts.acceptance.plantedFailure,
+			gateContract: "non-author APPROVE of the exact candidate diff; gate the exact bytes, never a summary",
+			pitfalls: opts.acceptance.pitfalls,
+			output: { resultFile: roleResultFile(opts.resultDir, ledger.bead, "reviewer"), candidateSha: candidate },
+		},
+		env,
+		roleTimeout("reviewer", opts.timeoutS, env),
+		ledger.repo,
+	);
+	const file = spawn.file;
+	if (file.agent !== ledger.labels.reviewer) throw new PipelineRefusal("REVIEWER_LABEL_MISMATCH", `reviewer result names agent ${JSON.stringify(file.agent)}, not ${JSON.stringify(ledger.labels.reviewer)}`);
+	if (file.diffSha256 !== undefined && file.diffSha256 !== diffHash) {
+		throw new PipelineRefusal("REVIEW_DIFF_MISMATCH", "reviewer judged different bytes than the driver bound; refusing the review");
+	}
+	ledger.roles.reviewer.attempt = ledger.attempt;
+	if (file.verdict === "APPROVE") {
+		ledger.roles.reviewer.outcome = "APPROVE";
+		ledger.roles.reviewer.candidateSha = candidate;
+		event(ledger, `reviewer APPROVE ${candidate.slice(0, 12)} diff ${diffHash.slice(0, 12)}`);
+		return "approve";
+	}
+	if (file.verdict === "REWORK") {
+		ledger.roles.reviewer.outcome = "REWORK";
+		event(ledger, `reviewer REWORK: ${(file.findings ?? []).join("; ").slice(0, 240)}`);
+		return "rework";
+	}
+	throw new PipelineRefusal("REVIEWER_BAD_VERDICT", `reviewer verdict is ${JSON.stringify(file.verdict)}, not APPROVE or REWORK`);
+}
+
+/**
+ * Workflow gates (br 0.7.6 gate engine, res-R2). The tracker's policy makes
+ * `in_review -> closed` reachable only with `min_reviewers: 1`, recorded with
+ * the agent label as provider (`reviewer:<label>`) and the seat as --actor.
+ * The driver records the reviewer verdict before in_review and the verifier
+ * replay before closed, and reads `br gate list --json` as the close
+ * precondition. There is no bypass flag in the tracker config: strict workflow
+ * is restored to the old behavior only by deleting policy.yaml, which the
+ * driver never does. No ntm workflows, no caut.
+ */
+async function reportGate(env: Env, ledger: PipelineLedger, role: "reviewer" | "verifier", note: string, timeoutS: number): Promise<void> {
+	const br = bin(env, "PIPELINE_BR", "br");
+	const reported = await sh([br, "gate", "report", ledger.bead, "--gate", "min_reviewers",
+		"--provider", `reviewer:${ledger.labels[role]}`, "--status", "pass", "--to", "closed",
+		"--note", note, "--actor", ledger.seat], { env, timeoutS });
+	if (reported.rc !== 0) {
+		throw new PipelineRefusal(`BLOCKED:${role}-gate`, `gate report for ${role} ${ledger.labels[role]} refused (rc ${String(reported.rc)}): ${reported.stderr.slice(0, 200)}`);
+	}
+	event(ledger, `gate min_reviewers pass by reviewer:${ledger.labels[role]} (${note.slice(0, 80)})`);
+}
+
+/** Close precondition: `br gate list` must show a passed min_reviewers verdict for closed. */
+async function gateCloseSatisfied(env: Env, ledger: PipelineLedger, timeoutS: number): Promise<{ ok: boolean; detail: string }> {
+	const br = bin(env, "PIPELINE_BR", "br");
+	const listed = await sh([br, "gate", "list", ledger.bead, "--json"], { env, timeoutS });
+	if (listed.rc !== 0) {
+		return { ok: false, detail: `gate list refused (rc ${String(listed.rc)}): ${listed.stderr.slice(0, 160)}` };
+	}
+ try {
+		const doc: unknown = JSON.parse(listed.stdout);
+		const rows: unknown[] = (() => {
+			if (doc !== null && typeof doc === "object" && "history" in doc && Array.isArray(doc.history)) {
+				return doc.history;
+			}
+			if (Array.isArray(doc)) return doc;
+			return [];
+		})();
+		const satisfied = rows.some((row) => {
+			if (row === null || typeof row !== "object") return false;
+			return "gate" in row && "passed" in row && "to_status" in row
+				&& row.gate === "min_reviewers" && row.passed === true && row.to_status === "closed";
+		});
+		return satisfied
+			? { ok: true, detail: "min_reviewers pass for closed is recorded" }
+			: { ok: false, detail: "gate list shows no passed min_reviewers verdict for closed; refusing close" };
+	} catch {
+		return { ok: false, detail: "gate list returned invalid JSON; refusing close" };
+	}
+}
+
+/**
+ * Evidence and box dispositions (FrankenGit ideas 1-2). Every acceptance box
+ * gets exactly one disposition; the driver replay marks them satisfied with
+ * driver-replayed evidence ids. Agent-reported records are kept for audit
+ * but never satisfy a box: only driver-replayed records count toward close.
+ * The digest and the close comment list every box not `satisfied`, and close
+ * requires all boxes `satisfied` or `not_applicable`.
+ */
+
+
+function ensureBoxes(ledger: PipelineLedger, acceptance: BeadAcceptance): void {
+	for (const box of acceptance.boxes) {
+		if (!ledger.boxes.some((entry) => entry.box === box.label)) {
+			ledger.boxes.push({ box: box.label, disposition: "unsatisfied" });
+		}
+	}
+	if (acceptance.plantedFailure === "" && !ledger.boxes.some((entry) => entry.box === "planted")) {
+		ledger.boxes.push({ box: "planted", disposition: "not_applicable", reason: "no planted box in acceptance" });
+	}
+	if (acceptance.passingControl === "" && !ledger.boxes.some((entry) => entry.box === "control")) {
+		ledger.boxes.push({ box: "control", disposition: "not_applicable", reason: "no control box in acceptance" });
+	}
+}
+
+function setBox(ledger: PipelineLedger, box: string, update: Partial<BoxDisposition> & { disposition: BoxDispositionState }): void {
+	const existing = ledger.boxes.find((entry) => entry.box === box);
+	if (existing === undefined) {
+		const fresh: BoxDisposition = { box, disposition: update.disposition };
+		if (update.evidenceId !== undefined) fresh.evidenceId = update.evidenceId;
+		if (update.boundary !== undefined) fresh.boundary = update.boundary;
+		if (update.reason !== undefined) fresh.reason = update.reason;
+		if (update.refusal !== undefined) fresh.refusal = update.refusal;
+		ledger.boxes.push(fresh);
+		return;
+	}
+	existing.disposition = update.disposition;
+	if (update.evidenceId !== undefined) existing.evidenceId = update.evidenceId; else delete existing.evidenceId;
+	if (update.boundary !== undefined) existing.boundary = update.boundary; else delete existing.boundary;
+	if (update.reason !== undefined) existing.reason = update.reason; else delete existing.reason;
+	if (update.refusal !== undefined) existing.refusal = update.refusal; else delete existing.refusal;
+}
+
+function recordDriverEvidence(
+	ledger: PipelineLedger,
+	input: { box: string; command: string; rc: number | null; output: string; passed: boolean; refusal?: string },
+): EvidenceRecord {
+	const record: EvidenceRecord = {
+		id: `ev-${ledger.evidence.length + 1}`,
+		box: input.box,
+		command: input.command,
+		rc: input.rc ?? -1,
+		outputSha256: sha256Hex(input.output.slice(0, 65536)),
+		outcome: input.rc === null ? "indeterminate" : input.passed ? "pass" : "fail",
+		role: "driver",
+		replayClass: "driver-replayed",
+	};
+	ledger.evidence.push(record);
+	if (record.outcome === "pass") {
+		setBox(ledger, input.box, { disposition: "satisfied", evidenceId: record.id });
+	} else {
+		setBox(ledger, input.box, { disposition: "blocked", refusal: input.refusal ?? "BLOCKED:replay-fail" });
+	}
+	return record;
+}
+
+function recordAgentEvidence(
+	ledger: PipelineLedger,
+	role: PacketRole,
+	input: { command: string; output: string; verdict: string },
+): EvidenceRecord {
+	const outcome: EvidenceOutcome = input.verdict === "DONE" || input.verdict === "APPROVE" || input.verdict === "PASS"
+		? "pass"
+		: input.verdict === "REWORK" || input.verdict === "FAIL" ? "fail" : "refused";
+	const record: EvidenceRecord = {
+		id: `ev-${ledger.evidence.length + 1}`,
+		box: "(verdict)",
+		command: input.command,
+		rc: 0,
+		outputSha256: sha256Hex(input.output.slice(0, 65536)),
+		outcome,
+		role: ledger.labels[role],
+		replayClass: "agent-reported",
+	};
+	ledger.evidence.push(record);
+	event(ledger, `agent-reported ${role} verdict ${input.verdict} recorded as ${record.id}; never satisfies a box`);
+	return record;
+}
+
+/** Boxes not `satisfied`, for the digest and the close comment. Empty means all green. */
+export function openBoxes(ledger: PipelineLedger): BoxDisposition[] {
+	return ledger.boxes.filter((entry) => entry.disposition !== "satisfied" && entry.disposition !== "not_applicable");
+}
+
+function boxesLine(ledger: PipelineLedger): string {
+	if (ledger.boxes.length === 0) return "boxes: none recorded";
+	return `boxes: ${ledger.boxes.map((entry) => `${entry.box}=${entry.disposition}${entry.evidenceId === undefined ? "" : `(${entry.evidenceId})`}`).join(" ")}`;
+}
+
+/** Close requires every box `satisfied` or `not_applicable`. */
+function requireBoxesClosed(ledger: PipelineLedger): void {
+	const open = openBoxes(ledger);
+	if (open.length > 0) {
+		throw new PipelineRefusal("BLOCKED:boxes-open", `close refused: boxes not satisfied: ${open.map((entry) => `${entry.box}=${entry.disposition}`).join(", ")}`);
+	}
+}
+
+export interface DriverReplayResult {
+	records: EvidenceRecord[];
+}
+
+/**
+ * The driver itself replays every acceptance box in a checkout at the given
+ * SHA (code only, zero model calls). Each box passes iff its rc matches the
+ * house-form expectation (control exits 0, planted exits non-zero, others
+ * exit the stated rc). The first mismatch records a blocked box and throws.
+ */
+export async function driverReplayAt(
+	ledger: PipelineLedger,
+	env: Env,
+	cwd: string,
+	sha: string,
+	acceptance: BeadAcceptance,
+	timeoutS: number,
+): Promise<DriverReplayResult> {
+	ensureBoxes(ledger, acceptance);
+	const records: EvidenceRecord[] = [];
+	for (const box of acceptance.boxes) {
+		const run = await sh(["/bin/sh", "-c", box.cmd], { cwd, env, timeoutS });
+		const output = `${run.stdout}\n${run.stderr}`;
+		if (run.timedOut) {
+			records.push(recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: null, output, passed: false }));
+			throw new PipelineRefusal("BLOCKED:replay-fail", `driver replay: box [${box.label}] timed out at ${sha.slice(0, 12)}; land refused`);
+		}
+		const passed = box.expectZero ? run.rc === 0 : run.rc !== 0;
+		records.push(recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: run.rc, output, passed }));
+		if (!passed) {
+			throw new PipelineRefusal("BLOCKED:replay-fail", `driver replay: box [${box.label}] \`${box.cmd}\` exited rc ${String(run.rc)} (expected ${box.expectZero ? "0" : "non-zero"}) at ${sha.slice(0, 12)}; land refused`);
+		}
+	}
+	event(ledger, `driver replay green at ${sha.slice(0, 12)}: ${records.map((record) => `${record.box}=${record.id}`).join(" ")}`);
+	return { records };
+}
+
+async function inReviewComment(env: Env, ledger: PipelineLedger, timeoutS: number): Promise<void> {
+	const candidate = ledger.shas.candidate ?? "";
+	const diff = ledger.shas.diff ?? "";
+	// The reviewer verdict is recorded in the tracker gate engine before the
+	// status moves: min_reviewers pass by reviewer:<label> authorizing closed.
+	await reportGate(env, ledger, "reviewer", `APPROVE ${candidate.slice(0, 12)} ${(ledger.shas.diff ?? "").slice(0, 12)}`, timeoutS);
+	const text = [
+		`APPROVE ${ledger.labels.reviewer} ${candidate.slice(0, 12)} ${diff.slice(0, 12)} | control PASS | planted FAIL | replay acceptance green`,
+		`DONE ${ledger.repo}@${candidate}`,
+		commentBlock(ledger),
+	].join("\n");
+	await postBeadComment(env, ledger, text, timeoutS);
+	const br = bin(env, "PIPELINE_BR", "br");
+	const moved = await sh([br, "update", ledger.bead, "--status", "in_review", "--transition-comment", text, "--actor", ledger.seat], { env, timeoutS });
+	if (moved.rc !== 0) {
+		throw new PipelineRefusal("IN_REVIEW_FAILED", `in_review transition refused (rc ${String(moved.rc)}): ${moved.stderr.slice(0, 200)}`);
+	}
+	event(ledger, "moved to in_review with APPROVE comment");
+}
+/**
+ * Evidence gate before land (code only, zero model calls). The driver itself
+ * replays the packet's acceptance commands, the passing control (must exit 0)
+ * and the planted failure (must exit non-zero) in a fresh checkout at the
+ * candidate SHA. Any mismatch is BLOCKED:replay-fail: a reviewer APPROVE is
+ * acted on only when the driver's own replay is green, so a reviewer that
+ * waves through a passing planted failure can never reach land.
+ */
+async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; acceptance: BeadAcceptance }): Promise<void> {
+	const candidate = ledger.shas.candidate ?? "";
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
+	const name = checkoutName(ledger.bead, "replay", ledger.attempt);
+	const created = await sh([ovnfs, "new", "--name", name, "--rev", candidate], { cwd: ledger.repo, env, timeoutS: opts.timeoutS });
+	const replayPath = created.stdout.trim().split("\n").pop() ?? "";
+	if (created.rc !== 0 || replayPath === "" || !replayPath.startsWith("/")) {
+		throw new PipelineRefusal("BLOCKED:replay-checkout", `replay checkout at candidate ${candidate} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
+	}
+	ledger.checkouts.push({ name, path: replayPath, role: "replay" });
+	await driverReplayAt(ledger, env, replayPath, candidate, opts.acceptance, opts.timeoutS);
+}
+
+
+async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<void> {
+	ledger.state = "LANDING";
+	const candidate = ledger.shas.candidate ?? "";
+	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
+	// The driver runs as the seat process (AGENT_NAME = the seat), which is the
+	// author of record for its background agents. It never passes another
+	// actor's identity: no --actor flag, seat env only.
+	const land = await sh([kit, "land", "--exact-parent", candidate, "--apply", "--yes", "--json"], {
+		cwd: ledger.repo,
+		env: { ...env, AGENT_NAME: ledger.seat },
+		timeoutS,
+	});
+	const combined = `${land.stdout}\n${land.stderr}`;
+	if (land.rc === 0) {
+		let landed = "";
+		try {
+			const data = JSON.parse(land.stdout) as { data?: { pushed_sha?: string; candidate_sha?: string } };
+			landed = data.data?.pushed_sha ?? data.data?.candidate_sha ?? "";
+		} catch {
+			landed = "";
+		}
+		if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
+			const rev = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
+			landed = rev.rc === 0 ? rev.stdout.trim() : "";
+		}
+		if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
+			throw new PipelineRefusal("LAND_SHA_UNKNOWN", "land exited 0 but named no landed SHA and origin/main is unreadable");
+		}
+		ledger.shas.landed = landed;
+		event(ledger, `landed ${landed} (exact parent ${candidate})`);
+		return;
+	}
+	const upper = combined.toUpperCase();
+	if (/RED MAIN|ANDON|RELEASE VERDICT|MAIN-ROLE|LAND_MAIN|REDMAIN/.test(upper)) {
+		throw new PipelineRefusal("BLOCKED:land-red-main", `land refused on red main / andon (rc ${String(land.rc)}): ${combined.slice(0, 240)}`);
+	}
+	if (/EXACT_PARENT_NOT_TIP|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
+		const identical = await parentMovedIdentical(env, ledger, timeoutS);
+		if (!identical) {
+			throw new PipelineRefusal("BLOCKED:parent-moved", `land refused: parent moved and the full-index diff is not byte-identical, so no rebase; rebuild on the new tip`);
+		}
+		throw new PipelineRefusal("BLOCKED:parent-moved", `land refused: parent moved; the diff is identical but re-approval of the rebased bytes is required before any land`);
+	}
+	if (/RESERVATION|RESERVED_BY|CONFLICT/.test(upper)) {
+		throw new PipelineRefusal("BLOCKED:land-reservation", `land refused on reservation conflict (rc ${String(land.rc)}): ${combined.slice(0, 240)}`);
+	}
+	throw new PipelineRefusal(`BLOCKED:land-${land.rc ?? "unknown"}`, `land refused (rc ${String(land.rc)}): ${combined.slice(0, 240)}`);
+}
+
+/**
+ * Parent moved: rebase only when the full-index diff is byte-identical
+ * (`git diff --full-index --binary` hash). Otherwise BLOCKED.
+ */
+async function parentMovedIdentical(env: Env, ledger: PipelineLedger, timeoutS: number): Promise<boolean> {
+	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
+	if (checkout === undefined || ledger.shas.candidate === null) return false;
+	const fetch = await runGit(env, ledger.repo, ["fetch", "origin", "refs/heads/main"], timeoutS);
+	if (fetch.rc !== 0) return false;
+	const tip = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
+	if (tip.rc !== 0) return false;
+	const newBase = tip.stdout.trim();
+	if (newBase === ledger.parent) return false;
+	const oldDiff = await runGit(env, checkout.path, ["diff", "--full-index", "--binary", ledger.parent, ledger.shas.candidate, "--"], timeoutS);
+	const newDiff = await runGit(env, checkout.path, ["diff", "--full-index", "--binary", newBase, ledger.shas.candidate, "--"], timeoutS);
+	if (oldDiff.rc !== 0 || newDiff.rc !== 0) return false;
+	return sha256Hex(oldDiff.stdout) === sha256Hex(newDiff.stdout);
+}
+
+async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance }): Promise<void> {
+	ledger.state = "VERIFYING";
+	const landed = ledger.shas.landed ?? "";
+	// Own checkout at the landed SHA; the verifier prompt receives the
+	// acceptance commands and the landed SHA only, never the builder result.
+	const verifyName = checkoutName(ledger.bead, "verify", ledger.attempt);
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
+	const created = await sh([ovnfs, "new", "--name", verifyName, "--rev", landed], { cwd: ledger.repo, env, timeoutS: opts.timeoutS });
+	const checkoutPath = created.stdout.trim().split("\n").pop() ?? "";
+	if (created.rc !== 0 || checkoutPath === "" || !checkoutPath.startsWith("/")) {
+		throw new PipelineRefusal("BLOCKED:verify-checkout", `verifier checkout at landed ${landed} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
+	}
+	ledger.checkouts.push({ name: verifyName, path: checkoutPath, role: "verifier" });
+	const spawn = await spawnRole(
+		ledger,
+		"verifier",
+		{
+			bead: ledger.bead,
+			repo: ledger.repo,
+			parentSha: ledger.parent,
+			targetSha: landed,
+			ownedPaths: packetPaths(ledger),
+			excluded: [],
+			acceptance: opts.acceptance.commands,
+			passingControl: opts.acceptance.passingControl,
+			plantedFailure: opts.acceptance.plantedFailure,
+			gateContract: "replay the ORIGINAL acceptance at the landed SHA; you never saw the change, the fixture, or any prior verdict",
+			pitfalls: [],
+			output: { resultFile: roleResultFile(opts.resultDir, ledger.bead, "verifier"), candidateSha: "" },
+		},
+		env,
+		roleTimeout("verifier", opts.timeoutS, env),
+		checkoutPath,
+	);
+	const file = spawn.file;
+	if (file.agent !== ledger.labels.verifier) throw new PipelineRefusal("VERIFIER_LABEL_MISMATCH", `verifier result names agent ${JSON.stringify(file.agent)}, not ${JSON.stringify(ledger.labels.verifier)}`);
+	if ((file.landedSha ?? "").trim() !== landed) {
+		throw new PipelineRefusal("VERIFIER_WRONG_SHA", `verifier replayed ${JSON.stringify(file.landedSha ?? "")}, not the landed SHA ${landed}`);
+	}
+	// Typed independence (idea 3): the verifier must differ from the builder
+	// in workspace and agent label and must not have seen the builder file.
+	// The driver replays the acceptance at the landed SHA itself (code, zero
+	// model calls) in the verifier checkout: those driver-replayed records
+	// are what satisfy the boxes, the agent PASS is the independent judgment.
+	if (checkoutPath === ledger.roles.builder.workspace) {
+		throw new PipelineRefusal("VERIFIER_WORKSPACE_EQUALS_BUILDER", "refusing verify: the verifier checkout equals the builder workspace; independent replay needs its own checkout");
+	}
+	if (ledger.roles.verifier.sawBuilderResult) {
+		throw new PipelineRefusal("VERIFIER_SAW_BUILDER_RESULT", "refusing verify: the verifier saw the builder result file; the replay is not independent");
+	}
+	ledger.roles.verifier.attempt = ledger.attempt;
+	if (file.verdict === "PASS") {
+		ledger.roles.verifier.outcome = "PASS";
+		event(ledger, `verifier PASS at ${landed.slice(0, 12)}`);
+		await driverReplayAt(ledger, env, checkoutPath, landed, opts.acceptance, opts.timeoutS);
+		requireBoxesClosed(ledger);
+		return;
+	}
+	if (file.verdict === "FAIL") {
+		ledger.roles.verifier.outcome = "FAIL";
+		throw new PipelineRefusal("BLOCKED:verify-fail", `verifier FAIL at ${landed.slice(0, 12)}: ${(file.findings ?? []).join("; ").slice(0, 240)}; findings go to a new bead, no rebuild`);
+	}
+	throw new PipelineRefusal("VERIFIER_BAD_VERDICT", `verifier verdict is ${JSON.stringify(file.verdict)}, not PASS or FAIL`);
+}
+
+async function closeStation(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<void> {
+	const landed = ledger.shas.landed ?? "";
+	// Never `br close` as the verifier or the author. The seat's process owns
+	// the tracker write; the background verifier identity rides the verify flags.
+	if (ledger.labels.verifier === ledger.seat) {
+		throw new PipelineRefusal("VERIFIER_IS_SEAT", "refusing close: the verifier label must differ from the seat that records it");
+	}
+	// Close requires every box satisfied or not_applicable; the digest and
+	// this comment list any box not satisfied.
+	requireBoxesClosed(ledger);
+	// The verifier replay is recorded in the tracker gate engine before closed,
+	// and `br gate list` is the close precondition: without a passed
+	// min_reviewers verdict for closed the driver refuses instead of verifying.
+	await reportGate(env, ledger, "verifier", `verifier replay PASS at ${landed.slice(0, 12)}`, timeoutS);
+	const gate = await gateCloseSatisfied(env, ledger, timeoutS);
+	if (!gate.ok) {
+		throw new PipelineRefusal("BLOCKED:close-gate", `close precondition failed: ${gate.detail}`);
+	}
+	event(ledger, `close precondition: ${gate.detail}`);
+	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
+	const session = `pipeline-${ledger.bead}-${ledger.attempt}`;
+	const verify = await sh(
+		[kit, "verify", ledger.bead, "--export", landed, "--project", ledger.repo, "--actor", ledger.seat, "--verifier-label", ledger.labels.verifier, "--verifier-parent", ledger.seat, "--verifier-session", session, "--json"],
+		{ cwd: ledger.repo, env: { ...env, AGENT_NAME: ledger.seat }, timeoutS },
+	);
+	const combined = `${verify.stdout}\n${verify.stderr}`;
+	if (verify.rc !== 0) {
+		if (/LABEL_IS_AUTHOR/.test(combined)) {
+			throw new PipelineRefusal("BLOCKED:verify-refused", `verify refused LABEL_IS_AUTHOR: verifier label ${JSON.stringify(ledger.labels.verifier)} equals the author; pick an independent verifier`);
+		}
+		if (/LABEL_IS_PARENT/.test(combined)) {
+			throw new PipelineRefusal("BLOCKED:verify-refused", "verify refused LABEL_IS_PARENT: the verifier label must differ from its parent seat");
+		}
+		if (/SESSION_REQUIRED|LABEL_REQUIRED/.test(combined)) {
+			throw new PipelineRefusal("BLOCKED:verify-refused", `verify refused on identity: ${combined.slice(0, 200)}`);
+		}
+		throw new PipelineRefusal("BLOCKED:verify-refused", `verify refused (rc ${String(verify.rc)}): ${combined.slice(0, 240)}`);
+	}
+	ledger.tokensTotal = sumTokens(ledger);
+	const text = [
+		`VERIFY-PASS ${ledger.labels.verifier} ${landed.slice(0, 12)} ledger:${session} | independence builder!=reviewer!=verifier | acceptance replayed green`,
+		commentBlock(ledger),
+	].join("\n");
+	await postBeadComment(env, ledger, text, timeoutS);
+	ledger.state = "CLOSED";
+	event(ledger, `closed at ${landed}`);
+}
+
+async function blockedComment(env: Env, ledger: PipelineLedger, code: string, detail: string, timeoutS: number): Promise<void> {
+	const text = [
+		`${code} ${ledger.bead}: ${detail}`,
+		`Reopen when the named condition is fixed; the driver never retries a refusal.`,
+		commentBlock(ledger),
+	].join("\n");
+	try {
+		await postBeadComment(env, ledger, text, timeoutS);
+	} catch (error) {
+		event(ledger, `blocked comment failed: ${error instanceof Error ? error.message : String(error)}`);
+	}
+}
+
+/** Fail the ledger into a terminal state, release custody, comment, and post one blocker mention. */
+async function terminal(env: Env, ledger: PipelineLedger, path: string, state: PipelineState, detail: string, timeoutS: number): Promise<PipelineResult> {
+	ledger.state = state;
+	ledger.tokensTotal = sumTokens(ledger);
+	event(ledger, `${state}: ${detail}`);
+	await releaseCustody(env, ledger, timeoutS);
+	writeLedgerAtomic(path, ledger);
+	const code = state.startsWith("BLOCKED:") ? state : state.startsWith("PARKED:") ? state : `BLOCKED:${state}`;
+	if (state !== "CLOSED") {
+		await blockedComment(env, ledger, code, detail, timeoutS);
+		await postBlocker(env, ledger, code, detail, timeoutS);
+		writeLedgerAtomic(path, ledger);
+	}
+	return {
+		bead: ledger.bead,
+		state,
+		ledgerPath: path,
+		landedSha: ledger.shas.landed,
+		verifierOutcome: ledger.roles.verifier.outcome === "PENDING" ? null : ledger.roles.verifier.outcome,
+		tokensTotal: ledger.tokensTotal,
+		detail,
+	};
+}
+
+export async function runBeadPipeline(opts: PipelineRunOptions): Promise<PipelineResult> {
+	const rawEnv = opts.env ?? cleanEnv(process.env);
+	const env: Env = { ...rawEnv };
+	const timeoutS = opts.timeoutS ?? Number(env["PIPELINE_TIMEOUT_S"] ?? String(DEFAULT_TIMEOUT_S)) ?? DEFAULT_TIMEOUT_S;
+	mkdirSync(opts.resultDir, { recursive: true });
+	const path = ledgerPathFor(opts.resultDir, opts.bead);
+	const existing = readLedger(path);
+	if (existing !== null && isTerminal(existing.state)) return {
+		bead: existing.bead,
+		state: existing.state,
+		ledgerPath: path,
+		landedSha: existing.shas.landed,
+		verifierOutcome: existing.roles.verifier.outcome === "PENDING" ? null : existing.roles.verifier.outcome,
+		tokensTotal: existing.tokensTotal,
+		detail: `ledger already terminal (${existing.state}); no model call, nothing re-ran`,
+	};
+	const seat = seatOf(opts, env);
+	const lead = (opts.lead ?? env["PIPELINE_LEAD"] ?? seat).trim() || seat;
+	let ledger: PipelineLedger;
+	if (existing !== null) {
+		ledger = existing;
+		ledger.updatedAt = new Date().toISOString();
+		event(ledger, `resumed from ${ledger.state} with no model call`);
+	} else {
+		// Parent defaults to the repo's current origin/main; the packet is
+		// built from the bead's own fields only, never by a model.
+		const parent = opts.parent ?? await resolveParent(env, opts.repo, timeoutS);
+		const fields = await readBeadFields(env, opts.bead, timeoutS);
+		const admiss = admissibility(fields);
+		const models = {
+			builder: resolveRoleModel("builder", opts, env, seat),
+			reviewer: resolveRoleModel("reviewer", opts, env, seat),
+			verifier: resolveRoleModel("verifier", opts, env, seat),
+		};
+		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths }, env, seat, lead, models);
+		if (!admiss.ok) {
+			// Not admissible: record it on the bead and stop. No reservation
+			// was taken, nothing was spawned, and no Board post fires:
+			// skipping wakes nobody.
+			ledger.state = "BLOCKED:needs-spec";
+			event(ledger, `not admissible: ${admiss.reason}`);
+			writeLedgerAtomic(path, ledger);
+			await blockedComment(env, ledger, "BLOCKED:needs-spec", admiss.reason, timeoutS);
+			writeLedgerAtomic(path, ledger);
+			return {
+				bead: ledger.bead,
+				state: ledger.state,
+				ledgerPath: path,
+				landedSha: null,
+				verifierOutcome: null,
+				tokensTotal: null,
+				detail: `not admissible: ${admiss.reason}`,
+			};
+		}
+		writeLedgerAtomic(path, ledger);
+	}
+	try {
+		assertIndependence(ledger);
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return terminal(env, ledger, path, `BLOCKED:${error.code}`, error.message, timeoutS);
+		throw error;
+	}
+	const finish = (state: PipelineState, detail: string): Promise<PipelineResult> => terminal(env, ledger, path, state, detail, timeoutS);
+	try {
+		// Fresh admit reads the bead's fields once up front (one br show);
+		// resume and later stations re-read them (one br show each).
+		// Subprocesses, not model calls, so re-reading is cheap and keeps
+		// the ledger the only custody.
+		if (ledger.state === "ADMITTED") {
+			const gates = await admissionGates(ledger, env, { timeoutS, resultDir: opts.resultDir });
+			if (!gates.ok) return finish(`BLOCKED:${gates.code}`, gates.detail);
+			event(ledger, `gates: ${gates.detail}; ${await sbhAdvisory(env, timeoutS)}`);
+			const admitted = await admit(ledger, env, { timeoutS, resultDir: opts.resultDir });
+			if (!admitted.ok) return finish(`BLOCKED:${admitted.code}`, admitted.detail);
+			ledger.state = "BUILDING";
+			writeLedgerAtomic(path, ledger);
+		}
+		const fields = await readBeadFields(env, ledger.bead, timeoutS);
+		ensureBoxes(ledger, fields.acceptance);
+		const acceptance: BeadAcceptance = fields.acceptance;
+		event(ledger, `acceptance: ${acceptance.boxes.map((box) => box.label).join(",")}`);
+		if (ledger.state === "BUILDING" && ledger.shas.candidate === null) {
+			try {
+				await builderStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance });
+			} catch (error) {
+				if (error instanceof PipelineRefusal && error.code === "PROVIDER_REFUSAL") {
+					return finish("PARKED:provider-refusal", error.message);
+				}
+				throw error;
+			}
+			writeLedgerAtomic(path, ledger);
+		}
+		let reworks = ledger.roles.reviewer.outcome === "REWORK" ? 1 : 0;
+		for (;;) {
+			if (ledger.state === "BUILDING" || ledger.state === "REVIEWING") {
+				let vote: "approve" | "rework";
+				try {
+					vote = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });
+				} catch (error) {
+					if (error instanceof PipelineRefusal && error.code === "PROVIDER_REFUSAL") {
+						return finish("PARKED:provider-refusal", error.message);
+					}
+					throw error;
+				}
+				writeLedgerAtomic(path, ledger);
+				if (vote === "approve") break;
+				reworks += 1;
+				if (reworks > 2) return finish("BLOCKED:rework-exhausted", "reviewer asked for a third rework; findings go to a new bead");
+				ledger.attempt += 1;
+				ledger.labels.builder = `${ledger.seat}-builder-r${reworks}`;
+				ledger.roles.builder = blankRole(ledger.labels.builder, ledger.models.builder);
+				ledger.shas.candidate = null;
+				ledger.shas.diff = null;
+				ledger.state = "BUILDING";
+				event(ledger, `rework round ${reworks}: rebuilding as ${ledger.labels.builder}`);
+				writeLedgerAtomic(path, ledger);
+				try {
+					await builderStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance });
+				} catch (error) {
+					if (error instanceof PipelineRefusal && error.code === "PROVIDER_REFUSAL") {
+						return finish("PARKED:provider-refusal", error.message);
+					}
+					throw error;
+				}
+				writeLedgerAtomic(path, ledger);
+			} else {
+				break;
+			}
+		}
+/**
+ * Post-review reservation for beads with no declared paths: after APPROVE
+ * and the driver's green replay, reserve exactly the candidate diff's paths
+ * before land. A held path is BLOCKED:reservation (custody released, one
+ * blocker mention), never a wait loop. Beads with declared paths reserved
+ * at admit and skip this.
+ */
+async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<void> {
+	if (ledger.reservation.paths.length > 0) return;
+	const candidate = ledger.shas.candidate ?? "";
+	const builderCheckout = ledger.checkouts.find((entry) => entry.role === "builder");
+	if (builderCheckout === undefined) {
+		throw new PipelineRefusal("BLOCKED:no-builder-checkout", "no builder checkout to read diff paths from; land refused");
+	}
+	const names = await runGit(env, builderCheckout.path, ["diff", "--name-only", ledger.parent, candidate, "--"], timeoutS);
+	if (names.rc !== 0) {
+		throw new PipelineRefusal("BLOCKED:diff-unreadable", `candidate diff paths unreadable (rc ${String(names.rc)}): ${names.stderr.slice(0, 160)}`);
+	}
+	const paths = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+	if (paths.length === 0) {
+		throw new PipelineRefusal("BLOCKED:empty-diff", `candidate ${candidate.slice(0, 12)} touches no paths; an APPROVE of nothing never lands`);
+	}
+	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
+	const reserve = await sh([kit, "reserve", ...paths, "--reason", ledger.bead, "--project", ledger.repo], { env, timeoutS });
+	if (reserve.rc !== 0) {
+		throw new PipelineRefusal("BLOCKED:reservation", `diff-path reservation refused (rc ${String(reserve.rc)}): ${(reserve.stdout + reserve.stderr).slice(0, 240)}`);
+	}
+	ledger.paths = paths;
+	ledger.reservation = { paths, released: false };
+	event(ledger, `reserved diff paths ${paths.join(", ")} for ${ledger.bead}`);
+}
+
+		// A reviewer APPROVE is acted on only when the driver's own replay is
+		// green: replay the acceptance, control and planted failure in a fresh
+		// checkout at the candidate before the in-review comment or the land.
+		if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
+			try {
+				await replayEvidence(ledger, env, { timeoutS, acceptance });
+			} catch (error) {
+				if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
+					return finish(error.code as PipelineState, error.message);
+				}
+				throw error;
+			}
+			writeLedgerAtomic(path, ledger);
+		}
+		if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
+			try {
+				await reserveDiffPaths(ledger, env, timeoutS);
+			} catch (error) {
+				if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
+					return finish(error.code as PipelineState, error.message);
+				}
+				throw error;
+			}
+			writeLedgerAtomic(path, ledger);
+		}
+		if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
+			try {
+				await inReviewComment(env, ledger, timeoutS);
+			} catch (error) {
+				if (error instanceof PipelineRefusal) return finish(`BLOCKED:${error.code}`, error.message);
+				throw error;
+			}
+			writeLedgerAtomic(path, ledger);
+		}
+		if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
+			ledger.state = "LANDING";
+			try {
+				await landStation(ledger, env, timeoutS);
+			} catch (error) {
+				if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
+					return finish(error.code as PipelineState, error.message);
+				}
+				throw error;
+			}
+			writeLedgerAtomic(path, ledger);
+		}
+		if (ledger.state === "LANDING") {
+			try {
+				await verifierStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance });
+			} catch (error) {
+				if (error instanceof PipelineRefusal && (error.code === "PROVIDER_REFUSAL")) {
+					return finish("PARKED:provider-refusal", error.message);
+				}
+				if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
+					return finish(error.code as PipelineState, error.message);
+				}
+				throw error;
+			}
+			writeLedgerAtomic(path, ledger);
+		}
+		if (ledger.state === "VERIFYING") {
+			try {
+				await closeStation(ledger, env, timeoutS);
+			} catch (error) {
+				if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
+					return finish(error.code as PipelineState, error.message);
+				}
+				throw error;
+			}
+			await releaseCustody(env, ledger, timeoutS);
+			writeLedgerAtomic(path, ledger);
+		}
+		return {
+			bead: ledger.bead,
+			state: ledger.state,
+			ledgerPath: path,
+			landedSha: ledger.shas.landed,
+			verifierOutcome: ledger.roles.verifier.outcome === "PENDING" ? null : ledger.roles.verifier.outcome,
+			tokensTotal: ledger.tokensTotal,
+			detail: ledger.state === "CLOSED" ? `closed at ${ledger.shas.landed}` : `resumed to ${ledger.state}`,
+		};
+	} catch (error) {
+		if (error instanceof PacketError) {
+			const state = error.code === "PACKET_OVER_BUDGET" ? "BLOCKED:packet-over-budget"
+				: error.code === "FORBIDDEN_READ" ? "BLOCKED:packet-forbidden-read"
+				: "BLOCKED:packet-invalid";
+			return finish(state as PipelineState, error.message);
+		}
+		if (error instanceof PipelineRefusal && (error.code === "PROVIDER_REFUSAL" || error.code === "BUDGET_EXHAUSTED")) {
+			return finish(error.code === "PROVIDER_REFUSAL" ? "PARKED:provider-refusal" : "PARKED:budget-exhausted", error.message);
+		}
+		if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
+			return finish(error.code as PipelineState, error.message);
+		}
+		if (error instanceof PipelineRefusal) {
+			return finish(`BLOCKED:${error.code}`, error.message);
+		}
+		throw error;
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* serve / digest / stats                                              */
+/* ------------------------------------------------------------------ */
+
+
+export function digestLines(resultDir: string): string[] {
+	let entries: string[] = [];
+	try {
+		entries = readdirSync(resultDir).filter((name) => name.endsWith(".json") && !name.endsWith(".tmp"));
+	} catch {
+		return ["pipeline digest: result dir unreadable"];
+	}
+	entries.sort();
+	const lines: string[] = [];
+	for (const entry of entries) {
+		const ledger = readLedger(join(resultDir, entry));
+		if (ledger === null) continue;
+		const tokens = ledger.tokensTotal === null ? "UNKNOWN" : String(ledger.tokensTotal);
+		lines.push(`${ledger.bead} ${ledger.state} landed=${ledger.shas.landed ?? "-"} verifier=${ledger.roles.verifier.outcome} tokens=${tokens}${openBoxes(ledger).length === 0 ? "" : ` boxes-open=${openBoxes(ledger).map((entry) => `${entry.box}=${entry.disposition}`).join(",")}`}`);
+		lines.push(`  ${roleLine("builder", ledger.roles.builder, ledger.roles.builder.outcome)}`);
+		lines.push(`  ${roleLine("reviewer", ledger.roles.reviewer, ledger.roles.reviewer.outcome)}`);
+		lines.push(`  ${roleLine("verifier", ledger.roles.verifier, ledger.roles.verifier.outcome)}`);
+	}
+	return lines.length > 0 ? lines : ["pipeline digest: no bead ledgers"];
+}
+
+export function renderDigest(resultDir: string, lead: string): string {
+	const header = `pipeline digest for @${lead}`;
+	return [header, ...digestLines(resultDir)].slice(0, 40).join("\n");
+}
+
+export interface StatsRow {
+	model: string;
+	role: string;
+	attempted: number;
+	firstPassApproveRate: number | null;
+	verifiedCloseRate: number | null;
+	medianTokensPerVerifiedClose: number | null;
+}
+
+export function renderStats(resultDir: string): { rows: StatsRow[]; text: string } {
+	let entries: string[] = [];
+	try {
+		entries = readdirSync(resultDir).filter((name) => name.endsWith(".json"));
+	} catch {
+		return { rows: [], text: "pipeline stats: result dir unreadable" };
+	}
+	interface Acc {
+		attempted: number;
+		reviewerRan: number;
+		firstPassApprove: number;
+		verifiedClose: number;
+		closeTokens: number[];
+	}
+	const acc = new Map<string, Acc>();
+	const key = (model: string, role: string): string => `${model}	${role}`;
+	const get = (model: string, role: string): Acc => {
+		const existing = acc.get(key(model, role));
+		if (existing !== undefined) return existing;
+		const fresh: Acc = { attempted: 0, reviewerRan: 0, firstPassApprove: 0, verifiedClose: 0, closeTokens: [] };
+		acc.set(key(model, role), fresh);
+		return fresh;
+	};
+	for (const entry of entries.sort()) {
+		const ledger = readLedger(join(resultDir, entry));
+		if (ledger === null) continue;
+		const closed = ledger.state === "CLOSED";
+		(['builder', 'reviewer', 'verifier'] as const).forEach((role) => {
+			const record = ledger.roles[role];
+			if (record.attempt <= 0) return;
+			const bucket = get(ledger.models[role], role);
+			bucket.attempted += 1;
+			if (role === "reviewer") {
+				bucket.reviewerRan += 1;
+				if (record.outcome === "APPROVE" && record.attempt <= 1) bucket.firstPassApprove += 1;
+			}
+			if (closed && (role !== "verifier" || record.outcome === "PASS")) {
+				bucket.verifiedClose += 1;
+				if (role === "verifier" && ledger.tokensTotal !== null) bucket.closeTokens.push(ledger.tokensTotal);
+				if (role !== "verifier" && record.tokens !== null) bucket.closeTokens.push(record.tokens);
+			}
+		});
+	}
+	const rows: StatsRow[] = [];
+	for (const [compound, bucket] of [...acc.entries()].sort()) {
+		const [model = "", role = ""] = compound.split("	");
+		const sorted = [...bucket.closeTokens].sort((a, b) => a - b);
+		const median = sorted.length === 0 ? null : sorted.length % 2 === 1
+			? sorted[(sorted.length - 1) / 2] ?? null
+			: ((sorted[sorted.length / 2 - 1] ?? 0) + (sorted[sorted.length / 2] ?? 0)) / 2;
+		rows.push({
+			model,
+			role,
+			attempted: bucket.attempted,
+			firstPassApproveRate: role === "reviewer" && bucket.reviewerRan > 0 ? bucket.firstPassApprove / bucket.reviewerRan : null,
+			verifiedCloseRate: bucket.attempted > 0 ? bucket.verifiedClose / bucket.attempted : null,
+			medianTokensPerVerifiedClose: median,
+		});
+	}
+	const text = rows.length === 0
+		? "pipeline stats: no role attempts"
+		: rows.map((row) => `${row.model} ${row.role}: attempted=${row.attempted} firstPassApprove=${row.firstPassApproveRate === null ? "-" : row.firstPassApproveRate.toFixed(2)} verifiedClose=${row.verifiedCloseRate === null ? "-" : row.verifiedCloseRate.toFixed(2)} medianTokens=${row.medianTokensPerVerifiedClose ?? "-"}`).join("\n");
+	return { rows, text };
+}
+
+export const PIPELINE_SERVE_LABEL = "com.omp-kit.pipeline-serve";
+
+export interface PipelineServeServiceInput {
+	kitLauncher: string;
+	repo: string;
+	resultDir: string;
+	seat: string;
+	lead: string;
+	maxConcurrent: number;
+	intervalS: number;
+	path: string;
+}
+
+export interface PipelineServeServiceRender {
+	label: string;
+	programArguments: string[];
+	launchdPlist: string;
+	install: { macos: string[] };
+	uninstall: { macos: string[] };
+	guidance: string;
+}
+
+/**
+ * Operator-facing `pipeline-serve` service entry: one `serve --once` pass per
+ * StartInterval tick. The kit installs it Disabled via `service install
+ * pipeline-serve` (never bootstrapped or enabled); enable stays a separate
+ * operator act. The pass itself never posts on success: BLOCKED/PARKED
+ * outcomes post their one mention from the pipeline, exactly as in foreground runs.
+ */
+export function renderPipelineServeService(input: PipelineServeServiceInput): PipelineServeServiceRender {
+	const programArguments = [input.kitLauncher, "pipeline", "serve",
+		"--repo", input.repo, "--result-dir", input.resultDir,
+		"--actor", input.seat, "--lead", input.lead,
+		"--max-concurrent", String(input.maxConcurrent), "--interval-s", String(input.intervalS), "--once", "--json"];
+	const xml = (value: string): string => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+	const plistPath = `$HOME/Library/LaunchAgents/${PIPELINE_SERVE_LABEL}.plist`;
+	const launchdPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>${PIPELINE_SERVE_LABEL}</string>
+	<key>Disabled</key>
+	<true/>
+	<key>ProgramArguments</key>
+	<array>
+${programArguments.map((argument) => `\t\t<string>${xml(argument)}</string>`).join("\n")}
+	</array>
+	<key>StartInterval</key>
+	<integer>${Math.max(60, Math.floor(input.intervalS))}</integer>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>${xml(input.path)}</string>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>60</integer>
+</dict>
+</plist>
+`;
+	return {
+		label: PIPELINE_SERVE_LABEL,
+		programArguments,
+		launchdPlist,
+		install: {
+			macos: [`omp-kit service install pipeline-serve --apply --yes`],
+		},
+		uninstall: {
+			macos: [`omp-kit service uninstall pipeline-serve --apply --yes`],
+		},
+		guidance: `Install via omp-kit service install pipeline-serve --apply --yes (landed Disabled and never bootstrapped; enable is a separate operator act). Each tick runs one pipeline serve --once pass (bounded by --max-concurrent); the label stays ${PIPELINE_SERVE_LABEL} so services scope inventory shows it.`,
+	};
+}
+
+/* ------------------------------------------------------------------ */
+/* CLI                                                                 */
+/* ------------------------------------------------------------------ */
+
+interface CliOk {
+	code: 0 | 2;
+	data: Record<string, unknown>;
+	errors?: { code: string; message: string; remediation: string }[];
+	verification: "PERFORMED" | "UNVERIFIED" | "NOT_RUN";
+}
+
+function refusal(code: string, message: string, remediation: string): CliOk {
+	return { code: 2, data: { overall: "REFUSED" }, errors: [{ code, message, remediation }], verification: "UNVERIFIED" };
+}
+
+function flag(request: ParsedCommand, name: string): string | undefined {
+	const value = request.flags.get(name);
+	if (value === undefined || value === true) return undefined;
+	const trimmed = value.trim();
+	return trimmed === "" ? undefined : trimmed;
+}
+
+function csvFlag(request: ParsedCommand, name: string): string[] {
+	const value = request.flags.get(name);
+	if (value === undefined || value === true) return [];
+	return String(value).split("\n").map((part) => part.trim()).filter(Boolean);
+}
+
+function boolFlag(request: ParsedCommand, name: string): boolean {
+	return request.flags.get(name) === true;
+}
+
+function baseOpts(request: ParsedCommand, sub: string): { env: Env; resultDir: string; timeoutS: number; boardChannel: string | null } {
+	const env = cleanEnv(process.env);
+	const resultDir = flag(request, "--result-dir") ?? flag(request, "--result-root") ?? env["PIPELINE_RESULT_DIR"];
+	if (resultDir === undefined) {
+		throw new PipelineRefusal("MISSING_FLAG", `pipeline ${sub} needs --result-dir DIR (or PIPELINE_RESULT_DIR)`);
+	}
+	const timeoutRaw = flag(request, "--timeout-s") ?? env["PIPELINE_TIMEOUT_S"];
+	const timeoutS = timeoutRaw === undefined ? DEFAULT_TIMEOUT_S : Number(timeoutRaw);
+	if (!Number.isFinite(timeoutS) || timeoutS <= 0) {
+		throw new PipelineRefusal("INVALID_FLAG", "--timeout-s needs a positive number of seconds");
+	}
+	const boardChannel = flag(request, "--board-channel") ?? env["PIPELINE_BOARD_CHANNEL"] ?? null;
+	return { env, resultDir, timeoutS, boardChannel };
+}
+
+async function runOne(request: ParsedCommand): Promise<CliOk> {
+	let base: { env: Env; resultDir: string; timeoutS: number; boardChannel: string | null };
+	try {
+		base = baseOpts(request, "run");
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Pass the missing flag; nothing ran.");
+		throw error;
+	}
+	const bead = flag(request, "--bead") ?? request.argument;
+	const repo = flag(request, "--repo");
+	const parentFlag = flag(request, "--parent");
+	if (bead === undefined) return refusal("MISSING_FLAG", "pipeline run needs --bead ID", "Pass --bead <id>; nothing ran.");
+	if (repo === undefined) return refusal("MISSING_FLAG", "pipeline run needs --repo PATH", "Pass --repo <path>; nothing ran.");
+	if (parentFlag !== undefined && !/^[0-9a-f]{7,64}$/i.test(parentFlag)) {
+		return refusal("INVALID_FLAG", "pipeline run --parent needs a hex SHA", "Pass the exact parent commit or omit it to use origin/main; nothing ran.");
+	}
+	// Parent defaults to origin/main and paths to the bead's own `paths:`
+	// line; both resolvable without a model call.
+	const numFlag = (name: string): number | undefined => {
+		const raw = flag(request, name);
+		if (raw === undefined) return undefined;
+		const num = Number(raw);
+		if (!Number.isFinite(num) || num <= 0) return NaN;
+		return Math.floor(num);
+	};
+	const builderMaxTokens = numFlag("--builder-max-tokens");
+	const reviewerMaxTokens = numFlag("--reviewer-max-tokens");
+	const verifierMaxTokens = numFlag("--verifier-max-tokens");
+	if (builderMaxTokens !== undefined && Number.isNaN(builderMaxTokens) || reviewerMaxTokens !== undefined && Number.isNaN(reviewerMaxTokens) || verifierMaxTokens !== undefined && Number.isNaN(verifierMaxTokens)) {
+		return refusal("INVALID_FLAG", "token budgets need positive numbers", "Pass --builder-max-tokens/--reviewer-max-tokens/--verifier-max-tokens N; nothing ran.");
+	}
+	try {
+		const result = await runBeadPipeline({
+			bead,
+			repo,
+			parent: parentFlag,
+			paths: (() => { const p = csvFlag(request, "--paths"); return p.length === 0 ? undefined : p; })(),
+			seat: flag(request, "--actor") ?? flag(request, "--seat"),
+			lead: flag(request, "--lead"),
+			builderLabel: flag(request, "--builder-label"),
+			reviewerLabel: flag(request, "--reviewer-label"),
+			verifierLabel: flag(request, "--verifier-label"),
+			builderModel: flag(request, "--builder-model"),
+			reviewerModel: flag(request, "--reviewer-model"),
+			verifierModel: flag(request, "--verifier-model"),
+			requireDistinctReviewModel: boolFlag(request, "--require-distinct-review-model"),
+			builderMaxTokens,
+			reviewerMaxTokens,
+			verifierMaxTokens,
+			resultDir: base.resultDir,
+			timeoutS: base.timeoutS,
+			boardChannel: base.boardChannel,
+			env: base.env,
+		});
+		return { code: 0, data: { overall: result.state, bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal, detail: result.detail, ledger: result.ledgerPath }, verification: "PERFORMED" };
+	} catch (error) {
+		if (error instanceof PipelineRefusal) {
+			if (error.code === "MODEL_REQUIRED" || error.code === "NO_SEAT_IDENTITY" || error.code === "MISSING_FLAG" || error.code === "INVALID_FLAG" || error.code === "INVALID_BEAD" || error.code === "INVALID_BUDGET" || error.code === "PARENT_UNRESOLVED") {
+				return refusal(error.code, error.message, "Fix the flags or environment; nothing ran.");
+			}
+			return { code: 0, data: { overall: `BLOCKED:${error.code}`, bead, state: `BLOCKED:${error.code}`, detail: error.message }, verification: "PERFORMED" };
+		}
+		throw error;
+	}
+}
+
+/** Code dispatcher loop: picks beads by code, runs pipeline run up to the cap. Zero model calls in serve itself. */
+export interface ServeNeedSpec {
+	bead: string;
+	reason: string;
+}
+
+function extractBeadIds(doc: unknown): string[] {
+	const ids: string[] = [];
+	const push = (value: unknown): void => {
+		if (typeof value === "string" && value.trim() !== "") ids.push(value.trim());
+		else if (value !== null && typeof value === "object") {
+			if ("id" in value && typeof value.id === "string" && value.id.trim() !== "") ids.push(value.id.trim());
+			else if ("bead" in value && typeof value.bead === "string" && value.bead.trim() !== "") ids.push(value.bead.trim());
+			else if ("issue_id" in value && typeof value.issue_id === "string" && value.issue_id.trim() !== "") ids.push(value.issue_id.trim());
+		}
+	};
+	if (Array.isArray(doc)) {
+		for (const item of doc) push(item);
+		return [...new Set(ids)];
+	}
+	if (doc !== null && typeof doc === "object") {
+		if ("beads" in doc && Array.isArray(doc.beads)) for (const item of doc.beads) push(item);
+		else if ("items" in doc && Array.isArray(doc.items)) for (const item of doc.items) push(item);
+		else if ("data" in doc && Array.isArray(doc.data)) for (const item of doc.data) push(item);
+		else push(doc);
+	}
+	return [...new Set(ids)];
+}
+
+/** Serve picks beads by code: `bv --robot-triage --json` order when bv answers, else `br ready --json` priority order. */
+export async function listServeCandidates(env: Env, repo: string, timeoutS: number): Promise<{ ids: string[]; source: string }> {
+	let bvProbe: ChildRun | null = null;
+	try {
+		bvProbe = await sh([bin(env, "PIPELINE_BV", "bv"), "--robot-triage", "--json"], { cwd: repo, env, timeoutS: Math.min(timeoutS, 60) });
+	} catch {
+		bvProbe = null;
+	}
+	if (bvProbe !== null && bvProbe.rc === 0) {
+		try {
+			const ids = extractBeadIds(JSON.parse(bvProbe.stdout));
+			if (ids.length > 0) return { ids, source: "bv --robot-triage" };
+		} catch {
+			/* fall through to br ready */
+		}
+	}
+	let ready: ChildRun;
+	try {
+		ready = await sh([bin(env, "PIPELINE_BR", "br"), "ready", "--json"], { cwd: repo, env, timeoutS: Math.min(timeoutS, 60) });
+	} catch (error) {
+		throw new PipelineRefusal("SERVE_CANDIDATES", `serve cannot list candidates: bv missed and br is not runnable (${error instanceof Error ? error.message.slice(0, 120) : String(error).slice(0, 120)})`);
+	}
+	if (ready.rc !== 0) {
+		throw new PipelineRefusal("SERVE_CANDIDATES", `serve cannot list candidates: bv missed and br ready refused (rc ${String(ready.rc)}): ${ready.stderr.slice(0, 160)}`);
+	}
+	try {
+		return { ids: extractBeadIds(JSON.parse(ready.stdout)), source: "br ready" };
+	} catch {
+		throw new PipelineRefusal("SERVE_CANDIDATES", "serve cannot list candidates: br ready returned invalid JSON");
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* serve spend pacing (J-2026-12-04-25): one usage read per tick.      */
+/* ------------------------------------------------------------------ */
+
+/** Per-tick spend record: (u, R, line, concurrency, reason) in the serve JSON. */
+export interface ServeSpend {
+	usedFraction: number | null;
+	resetsAt: number | null;
+	line: number;
+	concurrency: number;
+	reason: "under-line" | "over-line" | "released" | "reset" | "UNKNOWN";
+}
+
+/** Max usedFraction across the provider report, with its paired window resetsAt. */
+function parseSpendUsage(stdout: string, provider: string | undefined): { u: number; r: number | null } | null {
+	let doc: unknown;
+	try {
+		doc = JSON.parse(stdout);
+	} catch {
+		return null;
+	}
+	if (doc === null || typeof doc !== "object" || !("reports" in doc) || !Array.isArray(doc.reports)) return null;
+	let best: { u: number; r: number | null } | null = null;
+	for (const report of doc.reports) {
+		if (report === null || typeof report !== "object") continue;
+		const row = report as Record<string, unknown>;
+		if (provider !== undefined && row["provider"] !== provider) continue;
+		if (!("limits" in row) || !Array.isArray(row.limits)) continue;
+		for (const limit of row.limits) {
+			if (limit === null || typeof limit !== "object") continue;
+			const entry = limit as Record<string, unknown>;
+			const amount = entry["amount"];
+			if (amount === null || typeof amount !== "object") continue;
+			const u = (amount as Record<string, unknown>)["usedFraction"];
+			if (typeof u !== "number" || !Number.isFinite(u)) continue;
+			let r: number | null = null;
+			const window = entry["window"];
+			if (window !== null && typeof window === "object") {
+				const resetsAt = (window as Record<string, unknown>)["resetsAt"];
+				if (typeof resetsAt === "number" && Number.isFinite(resetsAt)) r = resetsAt;
+			}
+			if (best === null || u > best.u) best = { u, r };
+		}
+	}
+	return best;
+}
+
+function readLastSpendU(resultDir: string): number | null {
+	try {
+		const raw = JSON.parse(readFileSync(join(resultDir, ".serve-spend.json"), "utf8")) as { usedFraction?: unknown };
+		if (raw !== null && typeof raw === "object" && typeof raw.usedFraction === "number" && Number.isFinite(raw.usedFraction)) {
+			return raw.usedFraction;
+		}
+	} catch {
+		/* no prior tick: no reset check */
+	}
+	return null;
+}
+
+function writeSpendState(resultDir: string, spend: ServeSpend): void {
+	try {
+		mkdirSync(resultDir, { recursive: true });
+		writeFileSync(join(resultDir, ".serve-spend.json"), `${JSON.stringify({ ...spend, at: new Date().toISOString() })}\n`, "utf8");
+	} catch {
+		/* the gate already decided; a lost state file only loses reset detection */
+	}
+}
+
+/** One bounded `omp usage --json --provider` read; null when unreadable. */
+async function readSpendUsage(env: Env, repo: string, provider: string | undefined, timeoutS: number): Promise<{ u: number; r: number | null } | null> {
+	if (provider === undefined) return null;
+	try {
+		const probed = await sh([bin(env, "PIPELINE_OMP", "omp"), "usage", "--json", "--provider", provider], { cwd: repo, env, timeoutS: Math.min(timeoutS, 60) });
+		if (probed.rc !== 0) return null;
+		return parseSpendUsage(probed.stdout, provider);
+	} catch {
+		return null;
+	}
+}
+
+/** Spend gate for one serve tick. Release means no meter, not a higher meter:
+ * inside a released window anything runs (only a provider refusal stops a
+ * spawn); outside it, usage at or over the line starts nothing. A usage drop
+ * since the last tick is an observed reset and resumes full speed this tick. */
+function applySpendGate(args: { u: number | null; r: number | null; line: number; lastU: number | null; released: boolean; maxConcurrent: number }): ServeSpend {
+	const { u, r, line, lastU, released, maxConcurrent } = args;
+	if (u === null) return { usedFraction: null, resetsAt: null, line, concurrency: 0, reason: "UNKNOWN" };
+	if (lastU !== null && u < lastU) return { usedFraction: u, resetsAt: r, line, concurrency: maxConcurrent, reason: "reset" };
+	if (released) return { usedFraction: u, resetsAt: r, line, concurrency: maxConcurrent, reason: "released" };
+	if (u >= line) return { usedFraction: u, resetsAt: r, line, concurrency: 0, reason: "over-line" };
+	return { usedFraction: u, resetsAt: r, line, concurrency: maxConcurrent, reason: "under-line" };
+}
+
+async function runServe(request: ParsedCommand): Promise<CliOk> {
+	let base: { env: Env; resultDir: string; timeoutS: number; boardChannel: string | null };
+	try {
+		base = baseOpts(request, "serve");
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Pass the missing flag; nothing ran.");
+		throw error;
+	}
+	const repo = flag(request, "--repo");
+	if (repo === undefined) return refusal("MISSING_FLAG", "pipeline serve needs --repo PATH", "Pass the repo the beads belong to; nothing ran.");
+	const seat = flag(request, "--actor") ?? flag(request, "--seat") ?? base.env["AGENT_NAME"];
+	if (seat === undefined || seat.trim() === "") {
+		return refusal("NO_SEAT_IDENTITY", "pipeline serve needs a seat: --actor NAME or AGENT_NAME", "Run from a seat; nothing ran.");
+	}
+	const lead = flag(request, "--lead") ?? base.env["PIPELINE_LEAD"] ?? seat;
+	const maxRaw = flag(request, "--max-concurrent") ?? base.env["PIPELINE_MAX_CONCURRENT"];
+	const maxConcurrent = maxRaw === undefined ? 5 : Number(maxRaw);
+	if (!Number.isFinite(maxConcurrent) || maxConcurrent < 1) {
+		return refusal("INVALID_FLAG", "pipeline serve --max-concurrent needs a positive number", "Pass --max-concurrent N; nothing ran.");
+	}
+	const reserveRaw = flag(request, "--reserve") ?? base.env["PIPELINE_RESERVE"];
+	const reserve = reserveRaw === undefined ? 0.1 : Number(reserveRaw);
+	if (!Number.isFinite(reserve) || reserve < 0 || reserve >= 1) {
+		return refusal("INVALID_FLAG", "pipeline serve --reserve needs a fraction from 0 up to (not including) 1", "Pass --reserve 0.10 or unset it; nothing ran.");
+	}
+	const providerFlag = flag(request, "--provider");
+	let provider: string | undefined = providerFlag;
+	if (provider === undefined) {
+		try {
+			const model = resolveRoleModel("builder", { builderModel: flag(request, "--builder-model") }, base.env, seat.trim());
+			const slash = model.indexOf("/");
+			provider = slash > 0 ? model.slice(0, slash) : model;
+		} catch {
+			provider = undefined;
+		}
+	}
+	const once = boolFlag(request, "--once");
+	const intervalRaw = flag(request, "--interval-s") ?? base.env["PIPELINE_SERVE_INTERVAL_S"];
+	const intervalS = intervalRaw === undefined ? 60 : Number(intervalRaw);
+	const serveOnce = async (): Promise<{ beads: PipelineResult[]; needsSpec: ServeNeedSpec[]; source: string; spend: ServeSpend }> => {
+		// One usage read per tick, before anything starts. Unreadable usage starts nothing.
+		const measured = await readSpendUsage(base.env, repo, provider, base.timeoutS);
+		const lastU = readLastSpendU(base.resultDir);
+		const line = 1 - reserve;
+		// Released means no meter, not a higher meter: a future resetsAt at
+		// most 24h out releases the reserve. A past resetsAt never releases
+		// (a real reset is the usage drop already handled in the gate).
+		const now = Date.now();
+		const released = measured !== null && measured.r !== null && measured.r - now >= 0 && measured.r - now <= 24 * 3600 * 1000;
+		const spend = applySpendGate({ u: measured === null ? null : measured.u, r: measured === null ? null : measured.r, line, lastU, released, maxConcurrent });
+		if (spend.usedFraction !== null) writeSpendState(base.resultDir, spend);
+		const { ids, source } = await listServeCandidates(base.env, repo, base.timeoutS);
+		const parent = await resolveParent(base.env, repo, base.timeoutS);
+		const beads: PipelineResult[] = [];
+		const needsSpec: ServeNeedSpec[] = [];
+		const pending = ids.filter((id) => {
+			const ledger = readLedger(ledgerPathFor(base.resultDir, id));
+			return ledger === null || !isTerminal(ledger.state);
+		});
+		// Admissibility is read-only, so every pending bead classifies; only the
+		// spend budget starts. Beyond-budget beads wait for the next tick.
+		const runnable: { id: string; fields: BeadFields }[] = [];
+		for (const id of pending) {
+			try {
+				const fields = await readBeadFields(base.env, id, base.timeoutS);
+				const admiss = admissibility(fields);
+				if (!admiss.ok) needsSpec.push({ bead: id, reason: admiss.reason });
+				else runnable.push({ id, fields });
+			} catch (error) {
+				if (error instanceof PipelineRefusal) {
+					beads.push({
+						bead: id, state: "BLOCKED:serve-error", ledgerPath: ledgerPathFor(base.resultDir, id),
+						landedSha: null, verifierOutcome: null, tokensTotal: null, detail: `BLOCKED:${error.code}: ${error.message}`,
+					});
+				} else throw error;
+			}
+		}
+		const started = runnable.slice(0, spend.concurrency);
+		for (let start = 0; start < started.length; start += maxConcurrent) {
+			const chunk = started.slice(start, start + maxConcurrent);
+			const results = await Promise.all(chunk.map(async ({ id, fields }) => {
+				try {
+					const result = await runBeadPipeline({
+						bead: id, repo, parent, paths: fields.paths, seat, lead,
+						builderModel: flag(request, "--builder-model"),
+						reviewerModel: flag(request, "--reviewer-model"),
+						verifierModel: flag(request, "--verifier-model"),
+						requireDistinctReviewModel: boolFlag(request, "--require-distinct-review-model"),
+						resultDir: base.resultDir, timeoutS: base.timeoutS,
+						boardChannel: base.boardChannel, env: base.env,
+					});
+					return { kind: "ran", id, result } as const;
+				} catch (error) {
+					if (error instanceof PipelineRefusal) {
+						return { kind: "failed", id, failed: `BLOCKED:${error.code}: ${error.message}` } as const;
+					}
+					throw error;
+				}
+			}));
+			for (const outcome of results) {
+				if (outcome.kind === "ran") beads.push(outcome.result);
+				else beads.push({
+					bead: outcome.id, state: "BLOCKED:serve-error", ledgerPath: ledgerPathFor(base.resultDir, outcome.id),
+					landedSha: null, verifierOutcome: null, tokensTotal: null, detail: outcome.failed,
+				});
+			}
+		}
+		return { beads, needsSpec, source, spend };
+	};
+	if (once) {
+		try {
+			const { beads, needsSpec, source, spend } = await serveOnce();
+			return {
+				code: 0,
+				data: {
+					overall: "SERVED", source,
+					beads: beads.map((result) => ({ bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal })),
+					needs_spec: needsSpec,
+					spend,
+				},
+				verification: "PERFORMED",
+			};
+		} catch (error) {
+			if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Fix the repo or tracker state; nothing ran.");
+			throw error;
+		}
+	}
+	for (;;) {
+		try {
+			await serveOnce();
+		} catch {
+			/* the next tick retries; serve never throws out of the loop */
+		}
+		const { promise, resolve } = Promise.withResolvers<void>();
+		setTimeout(resolve, (Number.isFinite(intervalS) && intervalS > 0 ? intervalS : 60) * 1000);
+		await promise;
+	}
+}
+
+async function runDigest(request: ParsedCommand): Promise<CliOk> {
+	let base: { env: Env; resultDir: string; timeoutS: number; boardChannel: string | null };
+	try {
+		base = baseOpts(request, "digest");
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Pass the missing flag; nothing ran.");
+		throw error;
+	}
+	// Read-only: success needs no reader and no post. BLOCKED/PARKED posts
+	// fire from the pipeline itself via postBlocker, never from a digest.
+	if (boolFlag(request, "--post")) {
+		return refusal("POST_REMOVED", "pipeline digest no longer posts; success needs no reader", "Drop --post; read the ledger or meter instead. BLOCKED/PARKED posts fire from the pipeline itself.");
+	}
+	const lead = flag(request, "--lead") ?? base.env["PIPELINE_LEAD"] ?? base.env["AGENT_NAME"] ?? "lead";
+	const text = renderDigest(base.resultDir, lead);
+	if (request.json || request.robot) return { code: 0, data: { overall: "OK", digest: text, posted: false }, verification: "PERFORMED" };
+	return { code: 0, data: { overall: "OK", text, posted: false }, verification: "PERFORMED" };
+}
+
+async function runResume(request: ParsedCommand): Promise<CliOk> {
+	let base: { env: Env; resultDir: string; timeoutS: number; boardChannel: string | null };
+	try {
+		base = baseOpts(request, "resume");
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Pass the missing flag; nothing ran.");
+		throw error;
+	}
+	const bead = flag(request, "--bead") ?? request.argument;
+	if (bead === undefined) return refusal("MISSING_FLAG", "pipeline resume needs --bead ID", "Pass --bead <id>; nothing ran.");
+	let path: string;
+	try {
+		path = ledgerPathFor(base.resultDir, bead);
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Fix the bead id; nothing ran.");
+		throw error;
+	}
+	const ledger = readLedger(path);
+	if (ledger === null) return refusal("RESUME_NOT_FOUND", `no ledger for ${bead} in ${base.resultDir}; resume continues a recorded pipeline, it never starts one`, "Run pipeline run first, or point --result-dir at the run's dir.");
+	try {
+		const result = await runBeadPipeline({
+			bead: ledger.bead,
+			repo: flag(request, "--repo") ?? ledger.repo,
+			parent: ledger.parent,
+			paths: ledger.paths,
+			seat: flag(request, "--actor") ?? ledger.seat,
+			lead: flag(request, "--lead") ?? ledger.lead,
+			builderModel: ledger.models.builder,
+			reviewerModel: ledger.models.reviewer,
+			verifierModel: ledger.models.verifier,
+			requireDistinctReviewModel: ledger.requireDistinctReviewModel,
+			attempt: ledger.attempt,
+			resultDir: base.resultDir,
+			timeoutS: base.timeoutS,
+			boardChannel: base.boardChannel ?? ledger.boardChannel,
+			env: base.env,
+		});
+		return { code: 0, data: { overall: result.state, bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal, detail: result.detail, ledger: result.ledgerPath }, verification: "PERFORMED" };
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Fix the flags or environment; the ledger is unchanged.");
+		throw error;
+	}
+}
+
+async function runStats(request: ParsedCommand): Promise<CliOk> {
+	const env = cleanEnv(process.env);
+	const resultRoot = flag(request, "--result-root") ?? flag(request, "--result-dir") ?? env["PIPELINE_RESULT_DIR"];
+	if (resultRoot === undefined) {
+		return refusal("MISSING_FLAG", "pipeline stats needs --result-root DIR", "Pass --result-root <dir>; nothing ran.");
+	}
+	const { rows, text } = renderStats(resultRoot);
+	if (request.json || request.robot) {
+		return { code: 0, data: { overall: "OK", rows, text }, verification: "PERFORMED" };
+	}
+	return { code: 0, data: { overall: "OK", text }, verification: "PERFORMED" };
+}
+
+/** CLI entry for `omp-kit pipeline run|serve|digest|resume|stats`. Batch was replaced by the code dispatcher `serve`. */
+export async function pipelineCommand(request: ParsedCommand): Promise<CliOk> {
+	const sub = request.command.name === "pipeline" ? (request.argument ?? "").split(" ")[0] ?? "" : request.command.name;
+	if (sub === "run") return runOne(request);
+	if (sub === "serve") return runServe(request);
+	if (sub === "batch") return refusal("BATCH_REMOVED", "pipeline batch was replaced by the code dispatcher pipeline serve", "Use omp-kit pipeline serve --repo PATH --result-dir DIR --once; no model dispatches batches.");
+	if (sub === "digest") return runDigest(request);
+	if (sub === "resume") return runResume(request);
+	if (sub === "stats") return runStats(request);
+	return refusal("MISSING_ARGUMENT", "pipeline needs run|serve|digest|resume|stats", "Use omp-kit pipeline serve --repo PATH --result-dir DIR --once, or pipeline run --bead ID --repo PATH --result-dir DIR.");
+}
+
+export { PACKET_BUDGET_BYTES };

@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { runReservation } from "./board-reservations-cli.ts";
+import { pipelineCommand } from "./bead-pipeline.ts";
 import { preflightBead, preflightCommit } from "./preflight.ts";
 import { sliceVerify } from "./slice-verify.ts";
 import { liveReadback, liveReadbackAll, verifyBead, verifyMigrationCount, verifyProject } from "./verify.ts";
@@ -81,7 +82,7 @@ import { FalseFireInputError, runFalseFireReduction } from "./false-fire.ts";
  import { matchesBounded } from "./regex-guards.ts";
 import { CACHE_NAME, STALE_AFTER_MS, defaultTrackedRepos, pollRepos, readCacheFile, readStatus, waitForCi, type CiCacheFile } from "./ci-cache.ts";
 import { ExternalLiveInputError, runExternalLive, type ExternalLiveInput } from "./external-live.ts";
-import { KNOWN_JOBS, CC_SERVICE_ADAPTER, checkService, checkServiceLinux, defaultRunner, executableFile, installService, installSystemd, jobReceiptPath, notifyJobFailure, oversizedOwnLogs, planInstall, plistPath, queryPrint, readInstalledPlist, renderLaunchdPlist, renderSystemdUnits, resolveFleetAdapter, resolveWatchTarget, runLoadWatch, serviceLabel, stableLauncher, serviceHome, superviseScratchJob, systemctlState, systemdTimer, uninstallService, uninstallSystemd, type ServiceCheck, type ServiceJobDef } from "./service.ts";
+import { KNOWN_JOBS, CC_SERVICE_ADAPTER, checkService, checkServiceLinux, defaultRunner, executableFile, installService, installServiceDisabled, installSystemd, installSystemdDisabled, jobReceiptPath, lockedJobCapMs, notifyJobFailure, oversizedOwnLogs, planInstall, plistPath, queryPrint, readInstalledPlist, renderLaunchdPlist, renderSystemdUnits, resolveFleetAdapter, resolveWatchTarget, runLoadWatch, serviceLabel, stableLauncher, serviceHome, superviseScratchJob, systemctlState, systemdTimer, uninstallService, uninstallSystemd, type ServiceCheck, type ServiceJobDef } from "./service.ts";
 import { ccServiceCommand, daemonLiveness, fleetFlushLogPath, fleetWatchConfigPath, jobCodePrefix, launchdLoaded, resolveOperatorCommand, type OperatorCommand, type ServiceProgram } from "./service.ts";
 import { ccStateDir } from "./service.ts";
 import { retainOmpSessions } from "./session-retain.ts";
@@ -160,6 +161,11 @@ registerCommandHandler("frontend check", frontendCheckCommand);
 registerCommandHandler("backend init", request => runBackendCommand("init", request));
 registerCommandHandler("backend check", request => runBackendCommand("check", request));
 registerCommandHandler("browser ensure", agentChromeCommand);
+registerCommandHandler("pipeline run", pipelineCommand);
+registerCommandHandler("pipeline digest", pipelineCommand);
+registerCommandHandler("pipeline resume", pipelineCommand);
+registerCommandHandler("pipeline stats", pipelineCommand);
+registerCommandHandler("pipeline serve", pipelineCommand);
 
 /** Register a real handler by grammar path (e.g. "apply rules"); absent handlers remain unavailable. */
 export function registerCommandHandler(path: string, handler: CommandHandler): void {
@@ -3135,9 +3141,11 @@ async function runLockedConfiguredJob(home: string, jobsDir: string, job: Servic
 		return { code: OVERLAP_EXIT, data: { overall: "OK", job: job.name, status: "SKIPPED-OVERLAP", holder_pid: claimed.holderPid, holder_age_ms: claimed.holderAgeMs, receipt }, verification: "UNVERIFIED" };
 	}
 	try {
-		const capOverride = Number(process.env.OMP_KIT_RUN_CAP_MS);
-		// The pass ends before the next 5-minute tick would find it still running.
-		const capMs = Number.isFinite(capOverride) && capOverride > 0 ? capOverride : (job.intervalSeconds * 1000 * 4) / 5;
+		// Cap choice lives in lockedJobCapMs (src/service.ts) so tests pin it directly.
+		// Four fifths of the interval by default; pipeline-serve is floored at six
+		// driver deadlines (see lockedJobCapMs): a pass must outlive one bead, and
+		// the SKIPPED-OVERLAP lock above already serializes ticks.
+		const capMs = lockedJobCapMs(job);
 		const env: Record<string, string> = {};
 		for (const [key, value] of Object.entries(process.env)) if (typeof value === "string") env[key] = value;
 		const started = new Date().toISOString();
@@ -3341,7 +3349,10 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			const units = renderSystemdUnits(home, job, launcher, watch);
 			if (dry) return { code: 0, data: { overall: "UNVERIFIED", job: job.name, dry_run: true, service: units.service, timer: units.timer, path: units.path }, verification: "UNVERIFIED" };
 			if (wantPlan) return { code: 0, data: { overall: "UNVERIFIED", job: job.name, plan: true, service: units.service, timer: units.timer, path: units.path }, verification: "UNVERIFIED" };
-			const result = installSystemd(home, job, units, defaultRunner, request.flags.has("--replace"));
+			// PIPELINE1: installDisabled jobs are written Disabled and never enabled or started.
+			const result = job.installDisabled === true
+				? installSystemdDisabled(home, job, units, defaultRunner, request.flags.has("--replace"))
+				: installSystemd(home, job, units, defaultRunner, request.flags.has("--replace"));
 			return { code: result.ok ? 0 : 1, data: { overall: result.ok ? (result.changed ? "CHANGED" : "OK") : "FINDINGS", job: job.name, ...result }, verification: "UNVERIFIED",
 				errors: result.ok ? [] : [{ code: result.error ?? "INSTALL_FAILED", message: result.detail, remediation: "Check systemctl output and rerun." }] };
 		}
@@ -3354,8 +3365,12 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			const rendered = planInstall(home, job, launcher, watch, installed);
 			return { code: 0, data: { overall: "UNVERIFIED", job: job.name, label: job.label, plan: true, changed: !rendered.alreadyInstalled, backup: rendered.backup, diff: rendered.diff, plist: rendered.plist, ...(job.program ? { program: job.program } : {}) }, verification: "UNVERIFIED" };
 		}
-		const result = installService(home, job, launcher, watch, installed, queryPrint(job.label), defaultRunner,
-			request.flags.has("--replace"), request.flags.has("--preserve-disabled"));
+		// PIPELINE1: installDisabled jobs are written with <key>Disabled</key>, launchctl disable runs,
+		// and the job is never bootstrapped or enabled. Enable stays a separate operator act.
+		const result = job.installDisabled === true
+			? installServiceDisabled(home, job, launcher, watch, installed, queryPrint(job.label), defaultRunner, request.flags.has("--replace"))
+			: installService(home, job, launcher, watch, installed, queryPrint(job.label), defaultRunner,
+				request.flags.has("--replace"), request.flags.has("--preserve-disabled"));
 		return { code: result.ok ? 0 : 1, data: { overall: result.ok ? (result.changed ? "CHANGED" : "OK") : "FINDINGS", job: job.name, label: job.label, program: launcher, ...result }, verification: "UNVERIFIED",
 			errors: result.ok ? [] : [{ code: result.error ?? "INSTALL_FAILED", message: result.detail, remediation: "Check launchctl output and rerun; a backup was kept when a plist was replaced." }] };
 	}
@@ -3480,8 +3495,12 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 					const installed = linux ? null : readInstalledPlist(home, job.label);
 					if (!linux) { try { ensureServiceLauncher(installPrefix(home)); } catch { /* installService below reports a launcher that is still missing */ } }
 					const result = linux
-						? installSystemd(home, job, renderSystemdUnits(home, job, launcher, watch), defaultRunner)
-						: installService(home, job, launcher, watch, installed, queryPrint(job.label), defaultRunner, false, true);
+						? job.installDisabled === true
+							? installSystemdDisabled(home, job, renderSystemdUnits(home, job, launcher, watch), defaultRunner)
+							: installSystemd(home, job, renderSystemdUnits(home, job, launcher, watch), defaultRunner)
+						: job.installDisabled === true
+							? installServiceDisabled(home, job, launcher, watch, installed, queryPrint(job.label), defaultRunner, false)
+							: installService(home, job, launcher, watch, installed, queryPrint(job.label), defaultRunner, false, true);
 					if (result.ok && !result.skipped) fixed++;
 				}
 				for (const path of oversizedOwnLogs(home, job)) {

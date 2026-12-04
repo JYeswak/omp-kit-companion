@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fixtureLauncherTableBin } from "./launcher-table-fixture.ts";
-import { checkService, checkServiceLinux, ciPollerEnvironment, installService, installSystemd, KNOWN_JOBS, notifyJobFailure, parseLaunchctlPrint, planInstall, plistDiff, queryPrint, renderLaunchdPlist, renderSystemdUnits, serviceLabel, systemctlState, systemdTimer, uninstallService, uninstallSystemd, validateLabel, type ServiceJobDef, type ServiceRunResult } from "../../src/service.ts";
+import { checkService, checkServiceLinux, ciPollerEnvironment, installService, installServiceDisabled, installSystemd, installSystemdDisabled, KNOWN_JOBS, lockedJobCapMs, notifyJobFailure, parseLaunchctlPrint, planInstall, plistDiff, queryPrint, renderLaunchdPlist, renderSystemdUnits, serviceLabel, systemctlState, systemdTimer, uninstallService, uninstallSystemd, validateLabel, type ServiceJobDef, type ServiceRunResult } from "../../src/service.ts";
 import { backupDir, launchdLoaded, superviseScratchJob } from "../../src/service.ts";
 import { checkPlistContract, checkSystemdContract } from "../../src/service-contract.ts";
 import { collectBrowserProcesses } from "../../src/browser-doctor.ts";
@@ -342,6 +342,78 @@ test("install unloads before replacing bytes so launchd never sees a hot swap", 
   const result = installService(home, job, launcher, watch, { path: "x", text: old }, { loaded: true, path: join(home, "Library", "LaunchAgents", `${job.label}.plist`), state: "running", pid: 1, runs: 1, lastExit: 0 }, run);
   expect(result.ok).toBe(true);
   expect(bytesAtBootout).toBe(old);
+});
+
+test("disabled install writes Disabled bytes, disables, and never bootstraps or enables", () => {
+  const { home, launcher } = fixture();
+  const job = { ...KNOWN_JOBS["pipeline-serve"]!, program: { argv: [launcher, "pipeline", "serve", "--once", "--repo", "/r"], cwd: home } };
+  const calls: string[][] = [];
+  const result = installServiceDisabled(home, job, launcher, null, null,
+    { loaded: false, path: null, state: null, pid: null, runs: null, lastExit: null }, runner(calls));
+  expect(result.ok).toBe(true);
+  expect(result.changed).toBe(true);
+  const text = readFileSync(join(home, "Library", "LaunchAgents", `${job.label}.plist`), "utf8");
+  expect(text).toContain("<key>Disabled</key>");
+  const verbs = calls.map(call => call[1]);
+  expect(verbs).toContain("disable");
+  expect(verbs).not.toContain("bootstrap");
+  expect(verbs).not.toContain("enable");
+});
+
+test("disabled install is a no-op when Disabled bytes match and the label is already disabled", () => {
+  const { home, launcher } = fixture();
+  const job = { ...KNOWN_JOBS["pipeline-serve"]!, program: { argv: [launcher, "pipeline", "serve", "--once", "--repo", "/r"], cwd: home } };
+  const calls: string[][] = [];
+  const run = runner(calls);
+  const absent = { loaded: false, path: null, state: null, pid: null, runs: null, lastExit: null };
+  const first = installServiceDisabled(home, job, launcher, null, null, absent, run);
+  expect(first.ok).toBe(true);
+  const installed = { path: join(home, "Library", "LaunchAgents", `${job.label}.plist`), text: readFileSync(join(home, "Library", "LaunchAgents", `${job.label}.plist`), "utf8") };
+  calls.length = 0;
+  const second = installServiceDisabled(home, job, launcher, null, installed, absent, run);
+  expect(second).toMatchObject({ ok: true, changed: false });
+  // Only the disabled-state read; no bootout, lint, write or disable.
+  expect(calls.map(call => call[1])).toEqual(["print-disabled"]);
+});
+
+test("systemd disabled install writes units, disables, and never enables or starts", () => {
+  const { home, launcher } = fixture();
+  const job = { ...KNOWN_JOBS["pipeline-serve"]!, program: { argv: [launcher, "pipeline", "serve", "--once", "--repo", "/r"], cwd: home } };
+  const units = renderSystemdUnits(home, job, launcher, null);
+  const calls: string[][] = [];
+  const run = runner(calls, args => {
+    if (args[2] === "is-enabled") return { code: 1, stdout: "disabled", stderr: "" };
+    if (args[2] === "is-active") return { code: 3, stdout: "inactive", stderr: "" };
+    if (args[2] === "show") return { code: 1, stdout: "", stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  });
+  const result = installSystemdDisabled(home, job, units, run);
+  expect(result.ok).toBe(true);
+  expect(result.changed).toBe(true);
+  expect(existsSync(join(home, ".config", "systemd", "user", `omp-kit-${job.name}.service`))).toBe(true);
+  const subcommands = calls.filter(call => call[0] === "systemctl").map(call => call[2]);
+  expect(subcommands).toContain("disable");
+  expect(subcommands).not.toContain("enable");
+  expect(subcommands).not.toContain("restart");
+  expect(subcommands).not.toContain("start");
+});
+
+test("locked-run cap floors pipeline-serve at six driver deadlines unless overridden", () => {
+  const saved = process.env.OMP_KIT_RUN_CAP_MS;
+  try {
+    delete process.env.OMP_KIT_RUN_CAP_MS;
+    // The old interval-fraction formula gave 48 s here and killed a pass mid-bead.
+    expect(lockedJobCapMs({ name: "pipeline-serve", intervalSeconds: 60 })).toBe(3600_000);
+    // Other jobs keep the interval fraction: no behavior change outside pipeline-serve.
+    expect(lockedJobCapMs({ name: "close-pass", intervalSeconds: 300 })).toBe(240_000);
+    expect(lockedJobCapMs({ name: "loop-close", intervalSeconds: 86400 })).toBe(69_120_000);
+    process.env.OMP_KIT_RUN_CAP_MS = "12345";
+    expect(lockedJobCapMs({ name: "pipeline-serve", intervalSeconds: 60 })).toBe(12345);
+    expect(lockedJobCapMs({ name: "close-pass", intervalSeconds: 300 })).toBe(12345);
+  } finally {
+    if (saved === undefined) delete process.env.OMP_KIT_RUN_CAP_MS;
+    else process.env.OMP_KIT_RUN_CAP_MS = saved;
+  }
 });
 
 test("install retries bootout plus bootstrap when already loaded", () => {

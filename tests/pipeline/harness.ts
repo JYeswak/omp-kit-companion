@@ -1,0 +1,306 @@
+/** Shared PATH-shim harness for pipeline tests: fake `br`, `vb`, `omp`, `omp-kit land/verify`, `ovnfs` so no model ever runs. */
+import { fixtureDeadlineS } from "../cli/fixture-process.ts";
+import { run as kitRun } from "../../src/kitlib/run.ts";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { pipelineCommand } from "../../src/bead-pipeline.ts";
+import type { ParsedCommand } from "../../src/cli.ts";
+
+export interface Harness {
+	dir: string;
+	bin: string;
+	repo: string;
+	parent: string;
+	landed: string;
+	resultDir: string;
+	env: Record<string, string>;
+	logPath: (name: string) => string;
+	beadFile: (bead: string) => string;
+	mkBead: (bead: string, opts?: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null }) => void;
+	setReady: (ids: string[]) => void;
+	request: (sub: string, flags: Record<string, string | true>) => ParsedCommand;
+	run: (sub: string, flags: Record<string, string | true>, extraEnv?: Record<string, string>) => Promise<{ code: number; data: Record<string, unknown> }>;
+	calls: (name: string) => string[];
+}
+
+const HOUSE_BOXES = [
+	"- [a] `true` -> rc 0",
+	"- [control] `true` -> rc 0",
+	"- [planted] `false` -> rc 1",
+];
+
+function sh(body: string): string {
+	return `#!/bin/sh\n${body}\n`;
+}
+
+	// Hermetic git: the operator machine may carry init.templatedir hooks
+	// (e.g. a commit-msg verification gate) that would refuse the fixture's
+	// throwaway commits. An explicit empty hooks path rides every git call the
+	// harness and its shims make, so fixtures never depend on machine config.
+export async function makeHarness(): Promise<Harness> {
+	const dir = ownedTmp("pipeline-test").path;
+	const bin = join(dir, "bin");
+	const work = join(dir, "work");
+	const resultDir = join(dir, "results");
+	const ovnfsRoot = join(dir, "ovnfs");
+	mkdirSync(bin, { recursive: true });
+	mkdirSync(work, { recursive: true });
+	mkdirSync(resultDir, { recursive: true });
+	mkdirSync(ovnfsRoot, { recursive: true });
+	const emptyHooks = join(dir, "empty-hooks");
+	mkdirSync(emptyHooks, { recursive: true });
+	const gitNoHooks = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: emptyHooks };
+	const gitEnv = (): Record<string, string> => {
+		const out: Record<string, string> = {};
+		for (const [key, value] of Object.entries(process.env)) if (value !== undefined) out[key] = value;
+		return { ...out, ...gitNoHooks };
+	};
+	const gx = async (...args: string[]): Promise<void> => {
+		const done = await kitRun(["git", ...args], { env: gitEnv(), deadline_s: fixtureDeadlineS(60) });
+		if (done.rc !== 0) throw new Error(`fixture git ${args.join(" ")} exited ${String(done.rc)}: ${new TextDecoder().decode(done.stderr).slice(0, 200)}`);
+	};
+
+	// Fixture git repo: c1 (parent, origin/main) + dangling c2 (land target).
+	const repo = join(work, "repo");
+	const g = async (...args: string[]): Promise<string> => {
+		const done = await kitRun(["git", ...args], { cwd: repo, env: gitEnv(), deadline_s: fixtureDeadlineS(60) });
+		if (done.rc !== 0) throw new Error(`fixture git ${args.join(" ")} exited ${String(done.rc)}: ${new TextDecoder().decode(done.stderr).slice(0, 200)}`);
+		return new TextDecoder().decode(done.stdout).trim();
+	};
+	mkdirSync(repo, { recursive: true });
+	await gx("init", "-b", "main", "-q", repo);
+	await gx("-C", repo, "config", "user.name", "t");
+	await gx("-C", repo, "config", "user.email", "t@t");
+	writeFileSync(join(repo, "work.txt"), "one\n");
+	await gx("-C", repo, "add", ".");
+	await gx("-C", repo, "commit", "-qm", "c1");
+	const parent = await g("rev-parse", "HEAD");
+	writeFileSync(join(repo, "work.txt"), "one\ntwo\n");
+	await gx("-C", repo, "add", ".");
+	await gx("-C", repo, "commit", "-qm", "c2");
+	const landed = await g("rev-parse", "HEAD");
+	await gx("-C", repo, "update-ref", "refs/remotes/origin/main", parent);
+	await gx("-C", repo, "reset", "-q", "--hard", parent);
+
+	const logPath = (name: string): string => join(dir, `${name}.log`);
+	const beadFile = (bead: string): string => join(dir, `br-${bead}.json`);
+
+	const mkBead = (bead: string, opts: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null } = {}): void => {
+		const boxes = opts.boxes ?? HOUSE_BOXES;
+		const pathsLine = opts.paths === null ? "" : `\npaths: ${opts.paths ?? "work.txt"}\n`;
+		const live = opts.live === true ? "- [live] `true` -> rc 0\n" : "";
+		writeFileSync(
+			beadFile(bead),
+			JSON.stringify([
+				{
+					id: bead,
+					title: opts.title ?? `bead ${bead}`,
+					status: "open",
+					assignee: opts.assignee ?? null,
+					acceptance_criteria: `${boxes.join("\n")}\n${live}`,
+					description: `WHAT: test bead ${bead}\n${pathsLine}`,
+				},
+			]),
+		);
+	};
+
+	const setReady = (ids: string[]): void => {
+		writeFileSync(join(dir, "br-ready.json"), JSON.stringify(ids.map((id) => ({ id, title: id, status: "open" }))));
+	};
+	setReady([]);
+
+	writeFileSync(join(bin, "br"), sh(`
+BR_LOG="${dir}/br.log"
+{ echo "br $*"; echo; } | tr '\\n' '~' | sed 's/~~$/~/' >> "$BR_LOG"; echo >> "$BR_LOG"
+assignee_of() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0].get("assignee") or "")' "$1"; }
+case "$1" in
+	show) f="${dir}/br-$2.json"; if [ -f "$f" ]; then cat "$f"; else echo "Issue not found: $2" >&2; exit 1; fi;;
+	ready) cat "${dir}/br-ready.json";;
+	update)
+		bead="$2"; shift 2
+		claim=0; actor=""; to=""
+		prev=""
+		for a in "$@"; do
+			if [ "$prev" = "--actor" ]; then actor="$a"; fi
+			if [ "$prev" = "--assignee" ]; then to="$a"; fi
+			if [ "$a" = "--claim" ]; then claim=1; fi
+			prev="$a"
+		done
+		f="${dir}/br-\${bead}.json"
+		if [ -n "$to" ]; then
+			python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d[0]["assignee"]=sys.argv[2]; json.dump(d, open(p,"w"))' "$f" "$to" || exit 1
+		fi
+		if [ "$claim" = "1" ]; then
+			cur=$(assignee_of "$f")
+			if [ -n "$cur" ] && [ "$cur" != "$actor" ]; then echo "ASSIGNED: $bead is assigned to $cur" >&2; exit 4; fi
+		fi
+		exit 0;;
+	comments) exit 0;;
+	gate)
+		if [ "$2" = "report" ]; then exit "\${GATE_REPORT_RC:-0}"; fi
+		if [ -n "\${BR_GATE_LIST_FILE:-}" ] && [ -f "$BR_GATE_LIST_FILE" ]; then cat "$BR_GATE_LIST_FILE"; else printf '{"issue_id":"x","current_status":"in_review","history":[{"gate":"min_reviewers","passed":true,"to_status":"closed"}],"legacy_results":[],"gated_transitions":[]}'; fi;;
+	*) exit 0;;
+esac
+`));
+
+	writeFileSync(join(bin, "vb"), sh(`
+{ echo "vb $*"; echo; } | tr '\\n' '~' | sed 's/~~$/~/' >> "${dir}/vb.log"; echo >> "${dir}/vb.log"
+exit 0
+`));
+
+	writeFileSync(join(bin, "omp-kit"), sh(`
+	{ echo "omp-kit $*"; echo; } | tr '\\n' '~' | sed 's/~~$/~/' >> "${dir}/kit.log"; echo >> "${dir}/kit.log"
+	assignee_of() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0].get("assignee") or "")' "$1"; }
+	case "$1 $2" in
+		"preflight claim")
+			bead="$3"; actor=""
+			prev=""
+			for a in "$@"; do if [ "$prev" = "--actor" ]; then actor="$a"; fi; prev="$a"; done
+		cur=$(assignee_of "${dir}/br-\${bead}.json")
+			if [ -n "$cur" ] && [ "$cur" != "$actor" ]; then echo "ASSIGNED: $bead is assigned to $cur" >&2; exit 1; fi
+			exit 0;;
+	"reserve "*|"reserve") exit "\${KIT_RESERVE_RC:-0}";;
+	"release"*) exit 0;;
+	"land "*) if [ "\${KIT_LAND_RC:-0}" != "0" ]; then printf '%s\\n' "\${KIT_LAND_TEXT:-RED MAIN andon: main-role FAIL}"; exit "\${KIT_LAND_RC:-1}"; fi; printf '{"data":{"pushed_sha":"'"\${KIT_LANDED_SHA}"'"}}';;
+	"verify "*) lbl=""; act=""; par=""; prev=""; for a in "$@"; do if [ "$prev" = "--verifier-label" ]; then lbl="$a"; fi; if [ "$prev" = "--actor" ]; then act="$a"; fi; if [ "$prev" = "--verifier-parent" ]; then par="$a"; fi; prev="$a"; done; if [ -n "$lbl" ] && [ "$lbl" = "$act" ]; then echo "LABEL_IS_AUTHOR" >&2; exit 1; fi; cur=$(assignee_of "${dir}/br-$2.json"); if [ -n "$par" ] && [ -n "$cur" ] && [ "$par" = "$cur" ]; then echo "PARENT_IS_AUTHOR" >&2; exit 1; fi; echo "CLOSED"; exit 0;;
+	*) exit 0;;
+esac
+`));
+
+	writeFileSync(join(bin, "ovnfs"), sh(`
+{ echo "ovnfs $*"; echo; } | tr '\\n' '~' | sed 's/~~$/~/' >> "${dir}/ovnfs.log"; echo >> "${dir}/ovnfs.log"
+ROOT="${ovnfsRoot}"
+if [ "$1" = "new" ]; then
+	name=""; rev=""
+	while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift 2;; --rev) rev="$2"; shift 2;; *) shift;; esac; done
+	dest="$ROOT/$name"
+	rm -rf "$dest"
+	git clone -q "$(pwd)" "$dest" 2>/dev/null || cp -r "$(pwd)" "$dest"
+	if [ -n "$rev" ]; then git -C "$dest" checkout -q "$rev" 2>/dev/null || true; fi
+	printf '%s\\n' "$dest"
+	exit 0
+fi
+if [ "$1" = "rm" ]; then rm -rf "$ROOT/$2"; exit 0; fi
+exit 0
+`));
+
+	// Fake role runner: parses the prompt packet, acts per role, writes the result file.
+	writeFileSync(join(bin, "omp"), sh(`
+{ echo "omp $*"; echo; } | tr '\\n' '~' | sed 's/~~$/~/' >> "${dir}/omp.log"; echo >> "${dir}/omp.log"
+if [ "$1" = "usage" ]; then
+prov=""
+uprev=""
+for a in "$@"; do if [ "$uprev" = "--provider" ]; then prov="$a"; fi; uprev="$a"; done
+if [ "\${OMP_USAGE_RC:-0}" != "0" ]; then echo "usage probe failed" >&2; exit "\${OMP_USAGE_RC:-1}"; fi
+if [ -n "\${OMP_USAGE_JSON:-}" ]; then printf '%s' "$OMP_USAGE_JSON"; else printf '{"generatedAt":0,"reports":[{"provider":"%s","limits":[{"window":{"resetsAt":4102444800000},"amount":{"usedFraction":0.1}}]}]}' "$prov"; fi
+exit 0
+fi
+if [ "\${OMP_REFUSE:-0}" = "1" ]; then echo "usage_limit_reached at provider"; exit 0; fi
+prompt=""
+model=""
+label=""
+prev=""
+for a in "$@"; do
+case "$a" in @*) prompt="\${a#@}";; esac
+if [ "$prev" = "--model" ]; then model="$a"; fi
+if [ "$prev" = "--agent-name" ]; then label="$a"; fi
+prev="$a"
+done
+if [ -z "$prompt" ] || [ ! -f "$prompt" ]; then echo "no prompt file" >&2; exit 2; fi
+export PROMPT="$prompt" OMP_LOG_MODEL="$model" OMP_LOG_LABEL="$label"
+python3 - <<'PYEOF'
+import json, os, subprocess
+prompt = open(os.environ["PROMPT"]).read()
+packet, _ = json.JSONDecoder().raw_decode(prompt.split("Packet:\\n", 1)[1])
+role = packet["role"]
+result_file = packet["output"]["resultFile"]
+tokens = int(os.environ.get("OMP_ROLE_TOKENS", "1000"))
+verdicts = {"builder": os.environ.get("OMP_BUILDER_VERDICT", "DONE"), "reviewer": os.environ.get("OMP_REVIEWER_VERDICT", "APPROVE"), "verifier": os.environ.get("OMP_VERIFIER_VERDICT", "PASS")}
+verdict = verdicts[role]
+file = {"v": 1, "bead": packet["bead"], "role": role, "agent": os.environ["OMP_LOG_LABEL"], "model": os.environ["OMP_LOG_MODEL"], "attempt": 1,
+  "parentSha": packet.get("parentSha", ""), "candidateSha": "", "landedSha": packet.get("targetSha", ""),
+  "independence": {"wroteChange": False, "wroteFixture": False, "priorRoles": []},
+  "commands": [], "control": {"cmd": packet.get("passingControl", ""), "rc": 0}, "planted": {"cmd": packet.get("plantedFailure", ""), "rc": 1},
+  "usage": {"calls": 1, "tokens": tokens}, "verdict": verdict, "findings": []}
+if role == "builder":
+    cwd = os.getcwd()
+    owned = packet.get("ownedPaths", [])
+    target = owned[0] if owned else "."
+    if target == "." or target.endswith("/"):
+        target = target.rstrip("/") + "/work-%s.txt" % packet["bead"].replace("/", "-") if target != "." else "work-%s.txt" % packet["bead"].replace("/", "-")
+    d = os.path.dirname(target)
+    if d: os.makedirs(os.path.join(cwd, d), exist_ok=True)
+    with open(os.path.join(cwd, target), "a") as fh: fh.write("pipeline build\\n")
+    subprocess.run(["git", "add", "-A"], cwd=cwd, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pipeline"], cwd=cwd, check=True)
+    file["candidateSha"] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd, capture_output=True, text=True).stdout.strip()
+open(result_file, "w").write(json.dumps(file))
+print(json.dumps({"type": "session_header", "session_id": "test-sess"}))
+print(json.dumps({"type": "message_end", "usage": {"calls": 1, "tokens": tokens}}))
+PYEOF
+exit 0
+`));
+
+	for (const name of ["br", "vb", "omp-kit", "ovnfs", "omp"]) {
+		chmodSync(join(bin, name), 0o755);
+	}
+
+
+	const env: Record<string, string> = {
+		...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+		PATH: `${bin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`,
+		AGENT_NAME: "TestSeat",
+		PIPELINE_LEAD: "TestLead",
+		PIPELINE_BOARD_CHANNEL: "testchan",
+		PIPELINE_RESULT_DIR: resultDir,
+		PIPELINE_TIMEOUT_S: "60",
+		PIPELINE_MODEL: "test-prov/test-model",
+		PIPELINE_MAX_AGENTS: "5",
+		PIPELINE_DISK_NEED_BYTES: "1",
+		PIPELINE_FAKE_LOAD1: "0.5",
+		PIPELINE_FAKE_NCPU: "4",
+		PIPELINE_SBH_ADAPTER: "0",
+		PIPELINE_BV: "/nonexistent/bv-shim",
+		KIT_LANDED_SHA: landed,
+		...gitNoHooks,
+	};
+
+	const request = (sub: string, flags: Record<string, string | true>): ParsedCommand =>
+		({
+			command: { name: "pipeline", description: "", usage: "", example: "", flags: [], subcommands: [], runnable: true },
+			flags: new Map(Object.entries(flags)),
+			argument: sub,
+			json: true,
+			robot: false,
+		}) as unknown as ParsedCommand;
+
+	const run = async (sub: string, flags: Record<string, string | true>, extraEnv: Record<string, string> = {}): Promise<{ code: number; data: Record<string, unknown> }> => {
+		const merged: Record<string, string> = { ...env, ...extraEnv };
+		const saved = new Map<string, string | undefined>();
+		for (const key of Object.keys(merged)) {
+			saved.set(key, process.env[key]);
+			const value: string | undefined = merged[key];
+			if (value !== undefined) process.env[key] = value;
+		}
+		try {
+			const out = await pipelineCommand(request(sub, flags));
+			return { code: out.code, data: out.data as Record<string, unknown> };
+		} finally {
+			for (const [key, value] of saved) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+		}
+	};
+
+	const calls = (name: string): string[] => {
+		try {
+			return readFileSync(logPath(name), "utf8").split("\n").filter((line) => line.trim() !== "");
+		} catch {
+			return [];
+		}
+	};
+
+	return { dir, bin, repo, parent, landed, resultDir, env, logPath, beadFile, mkBead, setReady, request, run, calls };
+}

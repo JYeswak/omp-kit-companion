@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { resolveOmpIdentity } from "./paths.ts";
 import { inspectStateRoot, repairStateRootMode } from "./state-root.ts";
@@ -9,6 +9,7 @@ import { KIT_UPDATE_REPO_PATTERN } from "./kit-update-job.ts";
 import { classifyScratchPressure, fleetWatchRepos, quarantineDir, reapLogPath, type ScratchPressure } from "./scratch.ts";
 import { CACHE_NAME } from "./ci-cache.ts";
 import { agentMailRetentionRoot } from "./am-retain.ts";
+import { DEFAULT_TIMEOUT_S } from "./bead-pipeline.ts";
 
 /**
  * Operator service lifecycle (launchd + systemd) per the consensus in
@@ -86,6 +87,9 @@ export type ServiceQos = "background" | "deadline";
 export interface ServiceJobDef {
 	name: string; label: string; kind: "watch" | "interval" | "daemon"; intervalSeconds: number; runAtLoad?: boolean;
 	restart?: "always"; commandConfigKey?: string; program?: ServiceProgram;
+	/** Install writes the definition Disabled and never bootstraps or enables;
+	 * enable stays a separate operator act. */
+	installDisabled?: true;
 	/**
 	 * CLOSEPASS1b: the supervisor runs `<launcher> service run <name>`, which holds the kit per-job run lock
 	 * around the configured argv, so an overlapping tick logs SKIPPED-OVERLAP with the holder pid instead of
@@ -165,7 +169,35 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	// and lifecycle gaps. Quiet codes are diagnostics, not retirement work. Native body in
 	// `service run loop-close` (src/loop-close.ts); the standard run lock serializes ticks.
 	"loop-close": { name: "loop-close", label: "com.omp-kit.loop-close", kind: "interval", intervalSeconds: 86400, runAtLoad: false },
+	// PIPELINE1 (ompkit-numnd): every 60 s, one `pipeline serve --once` pass over the ready
+	// beads, bounded by --max-concurrent. Repo, result dir and seat come from operator config
+	// (fleet-watch.json `pipelineServe`: the `pipeline serve --once` argv), never a hardcoded
+	// path; the supervisor path is `service run pipeline-serve` and the service-run lock
+	// serializes ticks. Installed disabled: install writes the Disabled definition and never
+	// bootstraps or enables; enable stays a separate operator act.
+	"pipeline-serve": { name: "pipeline-serve", label: "com.omp-kit.pipeline-serve", kind: "interval", intervalSeconds: 60, runAtLoad: false,
+		commandConfigKey: "pipelineServe", lockedRun: true, installDisabled: true },
 };
+
+/**
+ * Time cap for one `service run <locked job>` pass, in ms. The default is
+ * four fifths of the job interval so a pass ends before the next tick would
+ * find it still running. PIPELINE1 (ompkit-numnd): a `pipeline-serve` pass
+ * drives builder, reviewer, land and verifier under the driver default
+ * subprocess deadline, so the interval fraction (48 s at a 60 s interval)
+ * would kill it mid-bead. With no explicit override the pipeline-serve cap
+ * is floored at six driver deadlines; the per-job run lock still serializes
+ * ticks (a tick that finds the lock held logs SKIPPED-OVERLAP and starts
+ * nothing), so a long pass never overlaps the next one. An explicit
+ * OMP_KIT_RUN_CAP_MS always wins, for every job.
+ */
+export function lockedJobCapMs(job: { name: string; intervalSeconds: number }): number {
+	const override = Number(process.env.OMP_KIT_RUN_CAP_MS);
+	if (Number.isFinite(override) && override > 0) return override;
+	const intervalCap = (job.intervalSeconds * 1000 * 4) / 5;
+	if (job.name === "pipeline-serve") return Math.max(intervalCap, DEFAULT_TIMEOUT_S * 6 * 1000);
+	return intervalCap;
+}
 
 /** A claude-save run receipt, `claude-save-<runId>.json`, directly in the kit state root. */
 const CLAUDE_SAVE_RECEIPT = /^claude-save-[A-Za-z0-9._-]+\.json$/;
@@ -723,16 +755,18 @@ function configuredProgram(job: ServiceJobDef): ServiceProgram | null {
 	return job.program;
 }
 
-export function renderLaunchdPlist(home: string, job: ServiceJobDef, launcher: string, watchPath: string | null): RenderedPlist {
+export function renderLaunchdPlist(home: string, job: ServiceJobDef, launcher: string, watchPath: string | null, opts?: { disabled?: boolean }): RenderedPlist {
 	const program = configuredProgram(job);
 	const programArguments = program !== null && job.lockedRun !== true ? program.argv : [launcher, "service", "run", job.name];
 	const installed = readInstalledPlist(home, job.label);
 	const installedUpdate = installed ? Object.fromEntries(Object.entries(plistEnvironment(installed.text)).map(([key, value]) => [key, unxml(value)])) : null;
+	const disabled = opts?.disabled === true || job.installDisabled === true;
 	const lines = [
 		'<?xml version="1.0" encoding="UTF-8"?>',
 		'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
 		"<plist version=\"1.0\">",
 		"<dict>",
+		...(disabled ? ["\t<key>Disabled</key>", "\t<true/>"] : []),
 		"\t<key>Label</key>",
 		`\t<string>${xml(job.label)}</string>`,
 		"\t<key>ProgramArguments</key>",
@@ -1072,7 +1106,17 @@ export function checkService(input: DoctorInput): ServiceCheck[] {
 			? { id: "binary-resolves", status: "WARN", message: `Launcher resolves to a versioned path; upgrades may orphan the job`, remediation: "Point the stable launcher path at an unversioned binary, then reinstall the job." }
 			: { id: "binary-resolves", status: "PASS", message: `Launcher ${input.launcher} exists and is executable`, remediation: "None." });
 	}
-	if (!input.print.loaded) {
+	if (input.job.installDisabled === true) {
+		// A disabled install is never loaded by the kit: not-loaded is the
+		// declared state, and an operator enable is their own act, not drift.
+		if (input.print.loaded && input.print.path !== expectedPath) {
+			checks.push({ id: "loaded", status: "FAIL", message: `Loaded job points at ${input.print.path ?? "unknown"}, not ${expectedPath}`, remediation: `Run omp-kit service install ${input.job.name} --apply --yes to re-point it.` });
+		} else if (input.print.loaded) {
+			checks.push({ id: "loaded", status: "PASS", message: `Loaded from ${expectedPath} (operator-enabled; the declaration stays Disabled)`, remediation: "None." });
+		} else {
+			checks.push({ id: "loaded", status: "PASS", message: "Not loaded: installed Disabled by declaration", remediation: "None." });
+		}
+	} else if (!input.print.loaded) {
 		checks.push({ id: "loaded", status: "FAIL", message: `launchctl print cannot find ${input.job.label}`, remediation: `Run omp-kit service install ${input.job.name} --apply --yes to bootstrap it.` });
 	} else if (input.print.path !== expectedPath) {
 		checks.push({ id: "loaded", status: "FAIL", message: `Loaded job points at ${input.print.path ?? "unknown"}, not ${expectedPath}`, remediation: `Run omp-kit service install ${input.job.name} --apply --yes to re-point it.` });
@@ -1211,7 +1255,17 @@ export function checkServiceLinux(input: LinuxUnitInput): ServiceCheck[] {
 	} else {
 		checks.push({ id: "binary-resolves", status: "PASS", message: `Launcher ${input.launcher} exists and is executable`, remediation: "None." });
 	}
-	if (!input.enabled && !input.active) {
+	if (input.job.installDisabled === true) {
+		// A disabled install is never enabled by the kit: neither-enabled-nor-active
+		// is the declared state, and an operator enable is their own act, not drift.
+		if ((input.enabled || input.active) && input.fragmentPath !== null && input.fragmentPath !== serviceFile) {
+			checks.push({ id: "loaded", status: "FAIL", message: `Loaded unit is ${input.fragmentPath}, not ${serviceFile}`, remediation: `Run omp-kit service install ${input.job.name} --apply --yes to re-point it.` });
+		} else if (input.enabled || input.active) {
+			checks.push({ id: "loaded", status: "PASS", message: `${input.unit} enabled=${input.enabled} active=${input.active} (operator-enabled; the declaration stays disabled)`, remediation: "None." });
+		} else {
+			checks.push({ id: "loaded", status: "PASS", message: `${input.unit} neither enabled nor active: installed disabled by declaration`, remediation: "None." });
+		}
+	} else if (!input.enabled && !input.active) {
 		checks.push({ id: "loaded", status: "FAIL", message: `${input.unit} is neither enabled nor active`, remediation: `Run omp-kit service install ${input.job.name} --apply --yes to enable it.` });
 	} else if (input.fragmentPath !== null && input.fragmentPath !== serviceFile) {
 		checks.push({ id: "loaded", status: "FAIL", message: `Loaded unit is ${input.fragmentPath}, not ${serviceFile}`, remediation: `Run omp-kit service install ${input.job.name} --apply --yes to re-point it.` });
@@ -1337,6 +1391,68 @@ export function installSystemd(home: string, job: ServiceJobDef, units: Rendered
 	const state = systemctlState(job, run);
 	if (!state.enabled) return { ok: false, changed: true, backup, detail: "enable did not stick." };
 	return { ok: true, changed: true, backup, detail: backup ? `Replaced with backup at ${backup}.` : "Installed and enabled." };
+}
+
+/**
+ * Linux half of an installDisabled job: write the unit files and reload, then
+ * disable (never enable or start). A failure keeps the backup, like the
+ * enabled path.
+ */
+export function installSystemdDisabled(home: string, job: ServiceJobDef, units: RenderedSystemd, run: ServiceRunner, replace = false): LifecycleResult {
+	const dir = join(home, ".config", "systemd", "user");
+	const serviceFile = join(dir, `omp-kit-${job.name}.service`);
+	const isDaemon = job.kind === "daemon";
+	const triggerFile = units.path ? join(dir, `omp-kit-${job.name}.path`) : join(dir, `omp-kit-${job.name}.timer`);
+	const triggerUnit = isDaemon ? `omp-kit-${job.name}.service` : (units.path ? `omp-kit-${job.name}.path` : `omp-kit-${job.name}.timer`);
+	const have = readText(serviceFile);
+	const loaded = systemctlState(job, run);
+	if (loaded.fragmentPath !== null && loaded.fragmentPath !== serviceFile && !replace) {
+		return { ok: false, changed: false, backup: null,
+			detail: `Unit omp-kit-${job.name}.service is already enabled from ${loaded.fragmentPath}, not ${serviceFile}. Re-run with --replace to take it over (a backup is kept).`,
+			error: "LABEL_LOADED_ELSEWHERE" };
+	}
+	if (have !== null && have === units.service && !loaded.enabled && !loaded.active) {
+		return { ok: true, changed: false, backup: null, detail: "Identical unit bytes and already disabled; no-op." };
+	}
+	const retired = reconcileRetiredServices(home, "linux", run);
+	if (!retired.ok) return retired;
+	try {
+		ensureServiceTmp(home);
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		return { ok: false, changed: false, backup: null, detail: `Cannot prepare private service TMPDIR: ${detail}`, error: "TMPDIR_SETUP_FAILED" };
+	}
+	mkdirSync(dir, { recursive: true, mode: 0o755 });
+	const triggerText = units.path ?? systemdTimer(job);
+	let backup: string | null = null;
+	const pairs: (readonly [string, string])[] = isDaemon
+		? [[serviceFile, units.service]]
+		: [[serviceFile, units.service], [triggerFile, triggerText]];
+	for (const [dest, text] of pairs) {
+		const prev = readText(dest);
+		if (prev !== null && prev !== text) {
+			if (!backup) {
+				backup = join(backupDir(home), `${job.name}.${new Date().toISOString().replace(/[:.]/g, "-")}.unit`);
+				mkdirSync(dirname(backup), { recursive: true, mode: 0o700 });
+				mkdirSync(backup, { recursive: true, mode: 0o700 });
+			}
+			writeFileSync(join(backup, dest.split("/").at(-1) ?? "unit"), prev, { mode: 0o600 });
+		}
+	}
+	const stamp = (text: string, dest: string): void => {
+		const temp = `${dest}.${process.pid}.tmp`;
+		writeFileSync(temp, text, { mode: 0o644 });
+		renameSync(temp, dest);
+	};
+	stamp(units.service, serviceFile);
+	if (!isDaemon) stamp(triggerText, triggerFile);
+	const reload = run(["systemctl", "--user", "daemon-reload"]);
+	if (reload.code !== 0) return { ok: false, changed: true, backup, detail: `daemon-reload failed: ${reload.stderr.trim() || reload.stdout.trim()}`, error: "DAEMON_RELOAD_FAILED" };
+	const disable = run(["systemctl", "--user", "disable", "--now", triggerUnit]);
+	if (disable.code !== 0) return { ok: false, changed: true, backup, detail: `disable failed: ${disable.stderr.trim() || disable.stdout.trim()}`, error: "DISABLE_FAILED" };
+	const state = systemctlState(job, run);
+	if (state.enabled || state.active) return { ok: false, changed: true, backup, detail: "disable did not stick.", error: "DISABLE_UNVERIFIED" };
+	return { ok: true, changed: true, backup, detail: backup ? `Replaced with backup at ${backup}; installed disabled, never enabled.` : "Installed disabled; never enabled or started." };
 }
 
 export function uninstallSystemd(home: string, job: ServiceJobDef, run: ServiceRunner): LifecycleResult & { alreadyAbsent: boolean } {
@@ -1511,6 +1627,76 @@ export function installService(home: string, job: ServiceJobDef, launcher: strin
 		return { ok: false, changed: true, backup: plan.backup, detail: `verify print failed or points elsewhere: ${verify.stdout.trim().slice(0, 200) || verify.stderr.trim().slice(0, 200)}` };
 	}
 	return { ok: true, changed: true, backup: plan.backup, detail: plan.backup ? `Replaced with backup at ${plan.backup}.` : "Installed and verified." };
+}
+
+/**
+ * Install a job Disabled and leave it that way: write the Disabled plist,
+ * run `launchctl disable`, and never `launchctl bootstrap` or `launchctl
+ * enable`. Enable stays a separate operator act. Unlike installService this
+ * path never loads the job, so there is no bootstrap to roll back; a failed
+ * disable restores the previous plist bytes.
+ */
+export function installServiceDisabled(home: string, job: ServiceJobDef, launcher: string, watchPath: string | null,
+	installed: InstalledPlist | null, print: LaunchctlPrint, run: ServiceRunner, replace = false): LifecycleResult {
+	const dest = plistPath(home, job.label);
+	const loaded = launchdLoaded(print);
+	if (loaded && print.path !== dest && !replace) {
+		// An isolated HOME does not isolate the per-uid launchd domain: replacing a label
+		// loaded from anywhere else would silently take over (or shadow) a foreign job.
+		return { ok: false, changed: false, backup: null,
+			detail: `Label ${job.label} is already loaded from ${print.path ?? "an unknown plist"}, not ${dest}. Re-run with --replace to take it over (a backup is kept).`,
+			error: "LABEL_LOADED_ELSEWHERE" };
+	}
+	if (loaded === null) return { ok: false, changed: false, backup: null,
+		detail: `Cannot inspect registration for ${job.label}.`, error: "SERVICE_QUERY_FAILED" };
+	const overrides = launchctlDisabled(run);
+	if (overrides === null) return { ok: false, changed: false, backup: null,
+		detail: "Cannot read launchd disabled state; no service was changed.", error: "SERVICE_DISABLED_STATE_UNREADABLE" };
+	const plan = planInstall(home, job, launcher, watchPath, installed);
+	if (plan.alreadyInstalled && (overrides.has(job.label) || !loaded)) {
+		return { ok: true, changed: false, backup: null, detail: "Identical Disabled bytes and already disabled; no-op." };
+	}
+	const retired = reconcileRetiredServices(home, "darwin", run);
+	if (!retired.ok) return retired;
+	try {
+		ensureServiceTmp(home);
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		return { ok: false, changed: false, backup: null, detail: `Cannot prepare private service TMPDIR: ${detail}`, error: "TMPDIR_SETUP_FAILED" };
+	}
+	if (plan.backup && installed) {
+		mkdirSync(dirname(plan.backup), { recursive: true, mode: 0o700 });
+		writeFileSync(plan.backup, installed.text, { mode: 0o600 });
+	}
+	// Unload before replacing bytes so launchd never runs a half-replaced
+	// definition, then leave it unloaded: a disabled install never bootstraps.
+	const target = `${domain()}/${job.label}`;
+	if (loaded) {
+		const stopped = run(["launchctl", "bootout", target]);
+		if (stopped.code !== 0 && !isAbsentService(stopped)) {
+			return { ok: false, changed: true, backup: plan.backup, detail: `bootout failed: ${stopped.stderr.trim() || stopped.stdout.trim()}`, error: "BOOTOUT_FAILED" };
+		}
+	}
+	mkdirSync(dirname(dest), { recursive: true });
+	const temp = `${dest}.${process.pid}.tmp`;
+	writeFileSync(temp, plan.plist, { mode: 0o600 });
+	const lint = run(["plutil", "-lint", temp]);
+	if (lint.code !== 0) {
+		rmSync(temp, { force: true });
+		if (installed) writeFileSync(dest, installed.text, { mode: 0o644 });
+		return { ok: false, changed: true, backup: plan.backup, detail: `plutil -lint refused the rendered plist: ${lint.stderr.trim() || lint.stdout.trim()}`, error: "PLIST_LINT_FAILED" };
+	}
+	renameSync(temp, dest);
+	chmodSync(dest, 0o644);
+	const disable = run(["launchctl", "disable", target]);
+	if (disable.code !== 0 || launchctlDisabled(run)?.has(job.label) !== true) {
+		if (installed) writeFileSync(dest, installed.text, { mode: 0o644 });
+		else rmSync(dest, { force: true });
+		return { ok: false, changed: true, backup: plan.backup,
+			detail: `launchctl disable did not verify: ${disable.stderr.trim() || disable.stdout.trim()}`, error: "DISABLE_UNVERIFIED" };
+	}
+	return { ok: true, changed: true, backup: plan.backup,
+		detail: plan.backup ? `Replaced with backup at ${plan.backup}; installed Disabled, never bootstrapped.` : "Installed Disabled; never bootstrapped or enabled." };
 }
 
 export function uninstallService(home: string, job: ServiceJobDef, run: ServiceRunner, purgeLogs: boolean): LifecycleResult & { alreadyAbsent: boolean } {
