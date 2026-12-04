@@ -153,20 +153,26 @@ case "$*" in
 esac
 SH
 chmod +x "$TMP/clock/date"
+# A bare `sh` is not a fixed program: the omp bash tool answers `sh` with an in-process shell whose `date` is a builtin that
+# precedes PATH, so the fake clock never reached autocut.sh and `today` was the real date (published_at "in the future").
+# Run every clock-dependent case under the system shell binary, where `date` resolves through PATH, and prove the fixture
+# clock wins before relying on it.
+CLOCK_SH=/bin/sh
+if [ "$(PATH="$TMP/clock:$PATH" "$CLOCK_SH" -c 'date -u +%Y-%m-%d')" = 2030-05-02 ]; then ok; else bad "fixture clock must win over the real date under $CLOCK_SH"; fi
 releases "2030-05-02T00:30:00Z"
-out=$(PATH="$TMP/clock:$PATH" sh "$AUTOCUT" plan --repo "$repo" --now --floor-hours 0 2>&1)
+out=$(PATH="$TMP/clock:$PATH" "$CLOCK_SH" "$AUTOCUT" plan --repo "$repo" --now --floor-hours 0 2>&1)
 if [ "$(field "$out" action)" = WAIT ] && printf '%s' "$out" | grep -q 'RELEASE_CADENCE_WAIT'; then ok; else bad "21h old same-day stable release must wait: $out"; fi
-out=$(PATH="$TMP/clock:$PATH" sh "$AUTOCUT" plan --repo "$repo" --hotfix-decision 'J-2030-05-02-01' 2>&1)
+out=$(PATH="$TMP/clock:$PATH" "$CLOCK_SH" "$AUTOCUT" plan --repo "$repo" --hotfix-decision 'J-2030-05-02-01' 2>&1)
 if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c3" ] \
 	&& grep -q 'RELEASE_CADENCE_HOTFIX: J-2030-05-02-01' "$repo/.git/omp-kit/autocut.log"; then ok; else bad "hotfix should cut and log its decision: $out"; fi
-out=$(PATH="$TMP/clock:$PATH" sh "$AUTOCUT" plan --repo "$repo" --hotfix-decision 'arbitrary reason' 2>&1); rc=$?
+out=$(PATH="$TMP/clock:$PATH" "$CLOCK_SH" "$AUTOCUT" plan --repo "$repo" --hotfix-decision 'arbitrary reason' 2>&1); rc=$?
 if [ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'decision authorizes a hotfix'; then ok; else bad "invalid hotfix decision: rc=$rc $out"; fi
 releases "2030-05-01T23:30:00Z"
-out=$(PATH="$TMP/clock:$PATH" sh "$AUTOCUT" plan --repo "$repo" 2>&1)
+out=$(PATH="$TMP/clock:$PATH" "$CLOCK_SH" "$AUTOCUT" plan --repo "$repo" 2>&1)
 if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c3" ]; then ok; else bad "previous UTC day can cut: $out"; fi
-out=$(PATH="$TMP/clock:$PATH" sh "$AUTOCUT" plan --repo "$repo" --floor-hours 23 2>&1)
+out=$(PATH="$TMP/clock:$PATH" "$CLOCK_SH" "$AUTOCUT" plan --repo "$repo" --floor-hours 23 2>&1)
 if [ "$(field "$out" action)" = WAIT ] && printf '%s' "$out" | grep -q 'floor'; then ok; else bad "optional floor waits: $out"; fi
-out=$(PATH="$TMP/clock:$PATH" sh "$AUTOCUT" plan --repo "$repo" --floor-hours 23 --now 2>&1)
+out=$(PATH="$TMP/clock:$PATH" "$CLOCK_SH" "$AUTOCUT" plan --repo "$repo" --floor-hours 23 --now 2>&1)
 if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c3" ]; then ok; else bad "--now skips only the optional floor: $out"; fi
 releases "2026-01-01T00:00:00Z"
 
