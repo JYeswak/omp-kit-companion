@@ -1,0 +1,2 @@
+### Fixed
+- `omp-kit pipeline run` now tells its builder the release-note fragment path the land's notes gate actually credits (`changelog.d/<last hyphen segment of the bead id>.md`, so `ompkit-spawn-smoke-probe-ztgjv` gets `changelog.d/ztgjv.md`), and its pre-review check now sends back a candidate whose message carries more than one `Bead:` line or whose fragment the commit did not add or change (ompkit-29miy).

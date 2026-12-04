@@ -986,9 +986,9 @@ export function packetPaths(ledger: PipelineLedger): string[] {
 	return ledger.paths.length > 0 ? [...ledger.paths] : ["."];
 }
 
-/** The bead's release-note fragment: changelog.d/<bead without its ompkit- prefix>.md. */
+/** The bead's release-note fragment as the land's notes gate credits it: changelog.d/<last hyphen segment of the bead id>.md (scripts/release-notes.ts resolveBeadFragment). */
 export function fragmentPathFor(bead: string): string {
-	return `changelog.d/${bead.replace(/^ompkit-/, "")}.md`;
+	return `changelog.d/${bead.split("-").at(-1)!}.md`;
 }
 
 /** A change under these roots ships, so the land's notes gate wants its release-note fragment (scripts/release-notes.ts SHIPPED_PATH). */
@@ -1001,11 +1001,11 @@ function commitRules(bead: string): string {
 
 /**
  * Judge the builder's candidate against the notes gate before any reviewer is
- * spawned: one commit on the parent, the `Bead: <id>` trailer in the last
- * message paragraph, and the fragment in the candidate tree when shipped paths
- * changed. Returns the exact reasons, or null when the commit is well formed.
+ * spawned: one commit on the parent, exactly one `Bead:` line and it is the
+ * `Bead: <id>` trailer in the last message paragraph, and the fragment added
+ * or modified by the candidate when shipped paths changed. Returns the exact reasons, or null when the commit is well formed.
  */
-async function commitFormatProblem(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<string | null> {
+export async function commitFormatProblem(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<string | null> {
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
 	const candidate = ledger.shas.candidate;
 	if (checkout === undefined || candidate === null) return null;
@@ -1021,14 +1021,18 @@ async function commitFormatProblem(ledger: PipelineLedger, env: Env, timeoutS: n
 	const lines = message.stdout.trimEnd().split("\n");
 	let start = lines.length;
 	while (start > 0 && (lines[start - 1] ?? "").trim() !== "") start -= 1;
-	if (message.rc !== 0 || !lines.slice(start).some((line) => line.trim() === `Bead: ${ledger.bead}`)) {
-		problems.push(`the commit message must end with the trailer line "Bead: ${ledger.bead}"`);
+	const beadLines = lines.filter((line) => line.trim().startsWith("Bead:"));
+	const trailer = `Bead: ${ledger.bead}`;
+	if (message.rc !== 0 || beadLines.length !== 1 || beadLines[0]!.trim() !== trailer || !lines.slice(start).some((line) => line.trim() === trailer)) {
+		problems.push(`the commit message must end with exactly one "Bead:" line, the trailer line "${trailer}"`);
 	}
-	const names = await runGit(env, checkout.path, ["diff", "--name-only", ledger.parent, candidate, "--"], timeoutS);
+	const names = await runGit(env, checkout.path, ["diff", "--name-only", "--no-renames", ledger.parent, candidate, "--"], timeoutS);
 	if (names.rc === 0 && names.stdout.split("\n").some((line) => SHIPPED_PATH.test(line.trim()))) {
 		const fragment = fragmentPathFor(ledger.bead);
-		const present = await runGit(env, checkout.path, ["cat-file", "-e", `${candidate}:${fragment}`], timeoutS);
-		if (present.rc !== 0) problems.push(`the change touches shipped paths but ${fragment} is missing from the commit`);
+		const added = await runGit(env, checkout.path, ["diff", "--name-only", "--no-renames", "--diff-filter=AM", ledger.parent, candidate, "--", fragment], timeoutS);
+		if (added.rc !== 0 || !added.stdout.split("\n").some((line) => line.trim() === fragment)) {
+			problems.push(`the change touches shipped paths but ${fragment} is not added or changed by the commit`);
+		}
 	}
 	return problems.length === 0 ? null : problems.join("; ");
 }

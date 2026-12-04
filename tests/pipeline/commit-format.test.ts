@@ -8,9 +8,10 @@
  * can point this same test at the parent commit's src/bead-pipeline.ts.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fixtureDeadlineS } from "../cli/fixture-process.ts";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
 import type * as PipelineExports from "../../src/bead-pipeline.ts";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
 import { makeHarness, type Harness } from "./harness.ts";
@@ -95,7 +96,7 @@ test("shipped paths without the bead's fragment never reach a reviewer and exhau
 	expect(data["state"]).toBe("BLOCKED:rework-exhausted");
 	expect(roleCalls(h, "reviewer")).toBe(0);
 	expect(roleCalls(h, "builder")).toBe(3);
-	expect(ledgerOf(h, "kit-fmt3").events.some((line) => line.includes("changelog.d/kit-fmt3.md is missing from the commit"))).toBe(true);
+	expect(ledgerOf(h, "kit-fmt3").events.some((line) => line.includes("changelog.d/fmt3.md is not added or changed by the commit"))).toBe(true);
 }, fixtureDeadlineS(180) * 1000);
 
 test("a well-formed candidate with its fragment goes straight to review, and the packet names the trailer and fragment path", async () => {
@@ -113,3 +114,77 @@ test("a well-formed candidate with its fragment goes straight to review, and the
 	expect(text).toContain("changelog.d/fmt4.md");
 	expect(text).toContain("exactly one commit");
 }, fixtureDeadlineS(120) * 1000);
+
+test("the packet for a multi-hyphen bead id names the fragment path the notes gate credits", async () => {
+	const h = await makeHarness();
+	installPromptCopy(h);
+	const bead = "ompkit-spawn-smoke-probe-ztgjv";
+	h.mkBead(bead, { paths: "src/feat.txt changelog.d/ztgjv.md" });
+	const data = await runPipeline(h, bead);
+	expect(data["state"]).toBe("CLOSED");
+	const text = readFileSync(join(h.dir, `prompt-TestSeat-builder-${bead}.md`), "utf8");
+	expect(text).toContain("changelog.d/ztgjv.md");
+	expect(text).not.toContain("changelog.d/spawn-smoke-probe-ztgjv.md");
+	expect(mod.fragmentPathFor(bead)).toBe("changelog.d/ztgjv.md");
+	expect(mod.fragmentPathFor("ompkit-fmt4")).toBe("changelog.d/fmt4.md");
+}, fixtureDeadlineS(120) * 1000);
+
+type Repo = { path: string; env: Record<string, string>; git: (...args: string[]) => string };
+
+/** A throwaway repo whose hooks path is empty so the operator's commit hooks never touch fixture commits. */
+function gitRepo(): Repo {
+	const dir = ownedTmp("commit-format-unit").path;
+	const hooks = join(dir, "empty-hooks");
+	mkdirSync(hooks, { recursive: true });
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
+	Object.assign(env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: hooks });
+	const path = join(dir, "repo");
+	mkdirSync(path, { recursive: true });
+	const git = (...args: string[]): string => {
+		const done = runFixture(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: path, env });
+		if (done.rc !== 0) throw new Error(`git ${args.join(" ")}: ${new TextDecoder().decode(done.stderr)}`);
+		return new TextDecoder().decode(done.stdout).trim();
+	};
+	git("init", "-q");
+	return { path, env, git };
+}
+
+const BEAD = "ompkit-spawn-smoke-probe-ztgjv";
+
+/** The parent commit already holds changelog.d/ztgjv.md; `setup` makes the candidate commit on it. */
+async function problemFor(setup: (repo: Repo) => void): Promise<string | null> {
+	const repo = gitRepo();
+	mkdirSync(join(repo.path, "changelog.d"), { recursive: true });
+	writeFileSync(join(repo.path, "changelog.d/ztgjv.md"), "- old note\n");
+	writeFileSync(join(repo.path, "base.txt"), "base\n");
+	repo.git("add", "-A");
+	repo.git("commit", "-q", "-m", "parent");
+	const parent = repo.git("rev-parse", "HEAD");
+	setup(repo);
+	const candidate = repo.git("rev-parse", "HEAD");
+	const ledger = { bead: BEAD, parent, shas: { candidate }, checkouts: [{ role: "builder", path: repo.path }] } as unknown as PipelineLedger;
+	return mod.commitFormatProblem(ledger, repo.env, 30);
+}
+
+function shippedChange(repo: Repo, message: string[], fragment: string | null): void {
+	mkdirSync(join(repo.path, "src"), { recursive: true });
+	writeFileSync(join(repo.path, "src/feat.ts"), "export const x = 1;\n");
+	if (fragment !== null) writeFileSync(join(repo.path, "changelog.d/ztgjv.md"), fragment);
+	repo.git("add", "-A");
+	repo.git("commit", "-q", ...message.flatMap((paragraph) => ["-m", paragraph]));
+}
+
+test("a well-formed candidate with a freshly changed fragment passes", async () => {
+	expect(await problemFor((repo) => shippedChange(repo, ["feat [test]", `Bead: ${BEAD}`], "- new note\n"))).toBeNull();
+});
+
+test("two Bead lines are refused even when one is correct", async () => {
+	const problem = await problemFor((repo) => shippedChange(repo, ["feat [test]", `Bead: ompkit-other\nBead: ${BEAD}`], "- new note\n"));
+	expect(problem).toContain('exactly one "Bead:" line');
+});
+
+test("a pre-existing fragment the candidate never touched is refused", async () => {
+	const problem = await problemFor((repo) => shippedChange(repo, ["feat [test]", `Bead: ${BEAD}`], null));
+	expect(problem).toContain("changelog.d/ztgjv.md is not added or changed by the commit");
+});
