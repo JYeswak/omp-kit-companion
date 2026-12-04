@@ -9,8 +9,20 @@ import type { verifyBead as VerifyBead } from "../../src/verify.ts";
 const { verifyBead } = await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts") as { verifyBead: typeof VerifyBead };
 
 jest.setTimeout(fixtureDeadlineS(15) * 1_000);
-beforeAll(installFixtureIdentity);
-afterAll(restoreFixtureIdentity);
+// The export's scratch root is GRADE_WAVE_SCRATCH when set (src/verify.ts), else the canonical repository's var/agent-tmp. Replayed inside
+// `omp-kit verify` (or a grade wave) the variable names the OUTER run's scratch, so the inner verifyBead would put its export there, not
+// under the fixture repo these tests expect. The fixture suite is installed first (it still places its own scratch under the caller's
+// root); then the variable is dropped for the inner verifies and restored afterwards, so the result is the same inside and outside a replay.
+let callerScratch: string | undefined;
+beforeAll(() => {
+	installFixtureIdentity();
+	callerScratch = process.env.GRADE_WAVE_SCRATCH;
+	delete process.env.GRADE_WAVE_SCRATCH;
+});
+afterAll(() => {
+	if (callerScratch === undefined) delete process.env.GRADE_WAVE_SCRATCH; else process.env.GRADE_WAVE_SCRATCH = callerScratch;
+	restoreFixtureIdentity();
+});
 
 // VERIFYGITLESS1 (ompkit-uxtod): verify's export used to be a history-less `git archive`. A box that reads the parent
 // (`git show HEAD~1:<file>`, every pipeline planted box) or runs a script through the runtime adapter's source-checkout
