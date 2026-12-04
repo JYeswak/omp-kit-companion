@@ -2243,7 +2243,7 @@ const ORPHAN_METADATA_BYTES = 256 * 1024;
 
 function orphanRead(run: ScratchRunner, args: readonly string[]): ScratchRunResult | null {
 	try {
-		const out = run(args, { timeoutMs: ORPHAN_METADATA_TIMEOUT_MS });
+		const out = run(args, { timeoutMs: Math.ceil(ORPHAN_METADATA_TIMEOUT_MS * loadFactor()) });
 		return out.code === 0 && out.stderr === "" && out.stdout.length < ORPHAN_METADATA_BYTES ? out : null;
 	} catch {
 		return null;

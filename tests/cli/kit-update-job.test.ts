@@ -264,6 +264,8 @@ function contaminatedPostcheck(changed: string): KitUpdateResult["postcheck"] {
 	} as never };
 }
 
+// Floor 30: two full job runs with real exec cost ~11 s on a quiet host; the old floor-10
+// watchdog fired before the compensation path could finish (RELFLAKE1, failed at 10,031 ms).
 test("KITREC1: safe PARTIAL automatically undoes to the prior release with compensated recovery and preserves failure detail", async () => {
 	await withPollEnv(null, async () => {
 		const value = config();
@@ -300,7 +302,7 @@ test("KITREC1: safe PARTIAL automatically undoes to the prior release with compe
 		expect(records.find(record => record.status === "UNDONE")).toMatchObject({ receipt: "ABORTED_AFTER_COMPENSATION",
 			postcheckReason: "KIT_POSTCHECK_FAILED", postcheckDetail: { changed_operator_paths: ["~/state/send-drop/cfsios-1.json"] } });
 	});
-}, fixtureDeadlineS() * 1000);
+}, fixtureDeadlineS(30) * 1000);
 
 test("planted: a live install that does not match its activation record stays PENDING and never relinks", async () => {
 	await withPollEnv(null, async () => {

@@ -42,16 +42,25 @@ if [ "$#" -ge 2 ] && [ "$1" = "--selftest-interruption" ]; then
 fi
 # src/full-test-runner.ts still passes --regex-budget-runs 5 for the Intel macOS row; the
 # value is validated but has no effect, since regex-budget always takes five samples.
-if [ "$#" -gt 0 ]; then
-  if [ "$#" -ne 2 ] || [ "$1" != "--regex-budget-runs" ]; then
-    echo "ladder: usage: --regex-budget-runs 1|5" >&2
-    exit 2
-  fi
-  case "$2" in
-    1|5) ;;
-    *) echo "ladder: regex-budget run count must be 1 or 5" >&2; exit 2 ;;
+ladder_from="${OMP_KIT_LADDER_FROM:-}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --regex-budget-runs)
+      if [ "$#" -lt 2 ]; then echo "ladder: usage: --regex-budget-runs 1|5" >&2; exit 2; fi
+      case "$2" in
+        1|5) ;;
+        *) echo "ladder: regex-budget run count must be 1 or 5" >&2; exit 2 ;;
+      esac
+      shift 2 ;;
+    --from)
+      if [ "$#" -lt 2 ]; then echo "ladder: usage: --from <stage>" >&2; exit 2; fi
+      ladder_from="$2"
+      shift 2 ;;
+    *)
+      echo "ladder: usage: --regex-budget-runs 1|5" >&2
+      exit 2 ;;
   esac
-fi
+done
 HERE=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd -P)
 cd "$HERE" || exit 1
 OMP_KIT_BUN="$HERE/scripts/runtime-adapter.sh"
@@ -75,8 +84,22 @@ cleanup() {
 }
 trap cleanup EXIT
 export OMP_KIT_WORK_DIR="$WORK"
+# Test-only isolation (RELFLAKE1): start the ladder at a named stage (--from, or
+# OMP_KIT_LADDER_FROM) so a fixture that plants a later-stage failure does not depend on
+# load-sensitive earlier gates. Skipped stages do not run; the runner reports them NOT_RUN.
+# Never set in release or update runs; the isolated runner passes --from through argv because
+# its child env is allowlisted.
+case " $ladder_from " in
+	"  ") ;;
+	" manifest "|" harness-gate "|" harness-selftest "|" flywheel-invariants "|" regex-budget "|" claim-selftest "|" cli-crosscheck "|" metamorphic-ratchet "|" readiness-selftest "|" shipped-config-selftest "|" e2e-live "|" e2e-plant ") ;;
+	*) echo "ladder: unknown start stage $ladder_from" >&2; exit 2 ;;
+esac
 step() { # step <label> <cmd...>
   step_label=$1; shift
+  if [ "$ladder_from" != "" ] && [ "${ladder_started:-}" != "yes" ]; then
+    if [ "$step_label" != "$ladder_from" ]; then ladder_skipped=1; return 0; fi
+    ladder_started="yes"
+  fi
   if [ -n "${OMP_KIT_TEST_CASE_REPORT_DIR:-}" ]; then
     case "$step_label" in
       harness-gate|harness-selftest|claim-selftest|cli-crosscheck|metamorphic-ratchet|readiness-selftest|e2e-live|e2e-plant)
@@ -130,4 +153,8 @@ step readiness-selftest /bin/sh checkers/check-readiness.sh --selftest
 step shipped-config-selftest /bin/sh checkers/check-shipped-config.sh --selftest
 step e2e-live /bin/sh "$HERE/scripts/e2e-live.sh"
 step e2e-plant /bin/sh "$HERE/scripts/e2e-live.sh" --plant
+# Isolation (--from / OMP_KIT_LADDER_FROM) is test-only and can never PASS: a run that
+# skipped stages, or never reached its named stage, is not GREEN.
+if [ "$ladder_from" != "" ] && [ "${ladder_started:-}" != "yes" ]; then echo "ladder: start stage $ladder_from never ran; not GREEN" >&2; exit 2; fi
+if [ "${ladder_skipped:-0}" = 1 ]; then echo "ladder: stages before $ladder_from were skipped; not GREEN" >&2; exit 2; fi
 echo "LADDER: GREEN"

@@ -2,12 +2,14 @@ import { beforeAll, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseRuleManifest } from "../../src/diagnostics.ts";
 import { countCaseRows } from "../../src/test-runner.ts";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { previewKitRelease, stageKitRelease, validateReleaseManifest } from "../../src/kit-release.ts";
 import type { KitReleasePreview, ReleaseAsset, StagedKitRelease } from "../../src/kit-release.ts";
 import { judgeKitPostcheck } from "../../src/kit-update.ts";
+import { classifyLadder, fullTestVerdict } from "../../src/full-test-runner.ts";
 import type { FullTestReport } from "../../src/full-test-runner.ts";
 import { packageSourceRevision, packageSecretOutputGuard, checkPackagedExtensionLoads, checkPackagedScriptDependencies, flywheelProofFiles, releaseExcluded } from "../../scripts/package-release.ts";
 import { GATE_DEADLINE_MS, TIMING_SAMPLE_COUNT } from "../../scripts/regex-budget.ts";
@@ -549,7 +551,11 @@ test("native full-test retains a real named failing case without counting later 
 			XDG_STATE_HOME: join(home, "xdg-state"), XDG_CACHE_HOME: join(home, "xdg-cache"),
 			OMP_KIT_CASE_CWD: caseCwd, OMP_KIT_TEST_WORK_ROOT: output,
 			PATH: [faultBin, join(home, ".local", "opt", "omp-kit", "bin"), process.env.PATH ?? ""].join(delimiter),
-			OMP: identity.launcher, OMP_BIN: identity.launcher, OMP_PATH: identity.launcher, OMP_SRC: identity.source },
+			OMP: identity.launcher, OMP_BIN: identity.launcher, OMP_PATH: identity.launcher, OMP_SRC: identity.source,
+			// RELFLAKE1 ladder isolation: this fixture plants a claim-selftest failure and asserts on
+			// it and on later stages; the load-sensitive earlier gates are not under test, so the
+			// ladder starts at claim-selftest and the runner reports them NOT_RUN with reason named.
+			OMP_KIT_LADDER_FROM: "claim-selftest" },
 		stdout: "pipe", stderr: "pipe",
 	});
 	expect(failed.exitCode, failed.stdout.toString() + failed.stderr.toString()).toBe(1);
@@ -578,6 +584,66 @@ test("native full-test retains a real named failing case without counting later 
 	}
 	expect(readFileSync(reference.stdout.path, "utf8")).toContain("SELFTEST_FAIL: planted unmatched enforce=yes row was accepted");
 }, fixtureDeadlineS(120 + (GATE_DEADLINE_MS * TIMING_SAMPLE_COUNT) / 1_000) * 1_000);
+
+// RELFLAKE1 ladder isolation, unit level (runs anywhere: pure classifier, no ladder fifos).
+// Starting at claim-selftest reports earlier stages NOT_RUN with the reason named, keeps a real
+// claim FAIL with producer_rc 1, and leaves later stages NOT_RUN; the same output without the
+// start stage is an order failure, so the isolation is what admits it.
+test("ladder isolation: starting at claim-selftest keeps a real claim FAIL and NOT_RUN neighbors", () => {
+	const stdout = "OMP_KIT_STAGE_START name=claim-selftest\ncheckers output\n\nRED   claim-selftest producer_rc=1 duration_ms=10\n";
+	const classified = classifyLadder({ code: 1, stdout, stderr: "" }, [], { stdout, stderr: "" }, "claim-selftest");
+	expect(classified.stages["manifest"]).toMatchObject({ status: "NOT_RUN", producer_rc: null });
+	expect(classified.stages["regex-budget"]).toMatchObject({ status: "NOT_RUN", producer_rc: null });
+	expect(String(classified.stages["manifest"].reason)).toContain("OMP_KIT_LADDER_FROM");
+	expect(classified.stages["claim-selftest"]).toMatchObject({ status: "FAIL", producer_rc: 1 });
+	expect(classified.stages["cli-crosscheck"].status).toBe("NOT_RUN");
+	expect(fullTestVerdict({ passed: false, blocked: false, cause: null, failures: classified.failures, stages: classified.stages }))
+		.toEqual({ status: "FAIL", exitCode: 1 });
+	const unisolated = classifyLadder({ code: 1, stdout, stderr: "" }, []);
+	expect(unisolated.failures).toContain("Ladder stage order, identity, or producer rc mismatch");
+});
+
+// RELFLAKE1 rework: isolation can never PASS. An all-green run with a skipped prefix
+// fails in the classifier (the shell exits 2 at its tail in the same case), and a named
+// stage that never stepped fails too. Runs anywhere: pure classifier, no ladder fifos.
+test("ladder isolation: an all-green run with a skipped prefix cannot PASS", () => {
+	const later = ["claim-selftest", "cli-crosscheck", "metamorphic-ratchet", "readiness-selftest", "shipped-config-selftest", "e2e-live"]
+		.map(name => `OMP_KIT_STAGE_START name=${name}\n${name} ok\n\nGREEN ${name} producer_rc=0 duration_ms=10\n`).join("")
+		+ "OMP_KIT_STAGE_START name=e2e-plant\ne2e-plant ok\nplant RED as required: baseline kit-close-needs-evidence fires on the streamed prefix of an evidenced close\n\nGREEN e2e-plant producer_rc=0 duration_ms=10\n"
+		// A buggy producer that still prints the green line must not pass either.
+		+ "LADDER: GREEN\n";
+	const classified = classifyLadder({ code: 0, stdout: later, stderr: "" }, [], { stdout: later, stderr: "" }, "claim-selftest");
+	expect(classified.failures).toEqual(["Ladder started at claim-selftest (OMP_KIT_LADDER_FROM) with skipped stages; isolated runs cannot PASS"]);
+	expect(fullTestVerdict({ passed: false, blocked: false, cause: null, failures: classified.failures, stages: classified.stages }))
+		.toEqual({ status: "FAIL", exitCode: 1 });
+	const unisolated = classifyLadder({ code: 0, stdout: later, stderr: "" }, []);
+	expect(unisolated.failures).toContain("Ladder stage order, identity, or producer rc mismatch");
+});
+
+// The shell never reaches a named stage it never calls (e.g. a packaged ladder whose
+// flywheel-invariants map is absent): no stage output, producer code 2. The classifier
+// must fail that run for the named stage, not serve it as anything else.
+test("ladder isolation: a named stage that never stepped fails the run", () => {
+	const classified = classifyLadder({ code: 2, stdout: "", stderr: "" }, [], { stdout: "", stderr: "" }, "flywheel-invariants");
+	expect(classified.failures).toEqual(expect.arrayContaining(
+		["Ladder started at flywheel-invariants (OMP_KIT_LADDER_FROM) but that stage never ran; isolated runs cannot PASS"]));
+	expect(fullTestVerdict({ passed: false, blocked: false, cause: null, failures: classified.failures, stages: classified.stages }).status).toBe("FAIL");
+});
+
+// Unknown start stages are rejected before any stage runs (argv and env forms).
+test("ladder isolation: an unknown start stage exits 2 without running", async () => {
+	const ladder = fileURLToPath(new URL("../../scripts/ladder.sh", import.meta.url));
+	const argv = await runBounded(["/bin/sh", ladder, "--from", "not-a-stage"], { deadline_s: fixtureDeadlineS(60), max_output_bytes: 4096 });
+	expect(argv.rc).toBe(2);
+	expect(new TextDecoder().decode(argv.stderr)).toContain("unknown start stage");
+	expect(new TextDecoder().decode(argv.stdout)).not.toContain("OMP_KIT_STAGE_START");
+	const env = Object.fromEntries(Object.entries({ ...process.env, OMP_KIT_LADDER_FROM: "not-a-stage" })
+		.filter((entry): entry is [string, string] => entry[1] !== undefined));
+	const viaEnv = await runBounded(["/bin/sh", ladder], { env, deadline_s: fixtureDeadlineS(60), max_output_bytes: 4096 });
+	expect(viaEnv.rc).toBe(2);
+	expect(new TextDecoder().decode(viaEnv.stderr)).toContain("unknown start stage");
+	expect(new TextDecoder().decode(viaEnv.stdout)).not.toContain("OMP_KIT_STAGE_START");
+});
 
 test("installed integrations refuse a planted missing tests/live/integrations.json and name the matrix", async () => {
 	const { home, installedRoot, installedBinary } = await installCandidate("missing-matrix-home");

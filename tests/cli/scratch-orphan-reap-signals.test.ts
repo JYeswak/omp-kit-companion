@@ -94,6 +94,46 @@ console.log(JSON.stringify({ status: decision.status, reason: decision.reason })
 	});
 }, 90000);
 
+test.skipIf(!supported)("slow lsof past the base probe timeout still refuses fifo ownership metadata", async () => {
+	await runtimeFixture(async fixture => {
+		// Pin the host-load factor (not the host): the orphan probes earn 4x their base 3 s
+		// budget, so a 5 s lsof delay that would time out an unscaled probe still refuses
+		// for the fifo reason. Restore the seam so no other test reads it.
+		const savedOverride = process.env.OMP_KIT_LOAD_OVERRIDE;
+		process.env.OMP_KIT_LOAD_OVERRIDE = "32/32";
+		try {
+			const child = await fixture.launch("slow-lsof-fifo", { inline: true });
+			const fifo = join(child.dir, ".users");
+			const made = await run(["mkfifo", fifo], { deadline_s: fixtureDeadlineS(30), max_output_bytes: 4096 });
+			expect(made.rc).toBe(0);
+			const program = `
+import { inspectScratchOrphan, listProcesses, defaultRunner, defaultLiveness } from ${JSON.stringify(scratchModule)};
+import { execFileSync } from "node:child_process";
+const slowLsof = (args, opts) => {
+	if (args[0] === "lsof") execFileSync("/bin/sleep", ["5"], { stdio: "ignore" });
+	return defaultRunner(args, opts);
+};
+const proc = listProcesses(slowLsof).find(row => row.pid === ${child.pid});
+if (proc === undefined) throw new Error("owned interpreter vanished");
+const decision = inspectScratchOrphan(proc, ${JSON.stringify(fixture.home)}, {
+	run: slowLsof, liveness: defaultLiveness(), systemTempBases: [] });
+console.log(JSON.stringify({ status: decision.status, reason: decision.reason }));
+`;
+			const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+			const refused = await run([process.execPath, "-e", program], { cwd: repo, env, deadline_s: fixtureDeadlineS(60), max_output_bytes: 8192 });
+			expect(refused.timed_out).toBe(false);
+			expect(refused.rc, new TextDecoder().decode(refused.stderr)).toBe(0);
+			expect(JSON.parse(new TextDecoder().decode(refused.stdout))).toEqual({
+				status: "refused", reason: "owner-or-users-metadata-unproven",
+			});
+			expect(probeIncarnationSync(child).state).toBe("live");
+		} finally {
+			if (savedOverride === undefined) delete process.env.OMP_KIT_LOAD_OVERRIDE;
+			else process.env.OMP_KIT_LOAD_OVERRIDE = savedOverride;
+		}
+	});
+}, fixtureDeadlineS(120) * 1000);
+
 test.skipIf(!supported)("LSOFLOAD1: incomplete scoped evidence and a reused discovery PID cannot signal", async () => {
 	await runtimeFixture(async fixture => {
 		const child = await fixture.launch("scoped-orphan-refusals", { inline: true });

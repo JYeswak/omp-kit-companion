@@ -429,7 +429,7 @@ function compareReleaseSnapshots(before: string | null, after: string | null): F
  * know is a newer release's stage: it must be GREEN and is accepted. Every stage this version knows must still
  * appear, GREEN, in this order; a known stage that is skipped or reordered is a failure.
  */
-export function classifyLadder(result: BundledRunResult, ids: readonly string[], output: Pick<BundledRunResult, "stdout" | "stderr"> = result): {
+export function classifyLadder(result: BundledRunResult, ids: readonly string[], output: Pick<BundledRunResult, "stdout" | "stderr"> = result, startFrom?: FullStageName): {
  stages: Record<FullStageName, FullStage>; live_scenarios: FullTestReport["live_scenarios"]; failures: string[];
 } {
  const stages = Object.fromEntries(STAGES.map(name => [name, { status: "NOT_RUN", producer_rc: null, duration_ms: null }])) as Record<FullStageName, FullStage>;
@@ -439,6 +439,20 @@ export function classifyLadder(result: BundledRunResult, ids: readonly string[],
  const guardFailure = lines.find(line => line.startsWith("OMP_TRUST_GUARD_FAIL_CLOSED:"));
  const trustGuardRefusal = guardFailure?.toLowerCase().includes("omp-trust-guard: fail-closed:") === true;
  let next = 0;
+ // RELFLAKE1 ladder isolation: the ladder began at startFrom (OMP_KIT_LADDER_FROM), so earlier
+ // known stages did not run. They stay NOT_RUN with the reason named; anything else (unknown
+ // start stage, skipped or reordered stages) still fails through the order check below.
+ // Isolation can never PASS: a producer code 0 with a skipped prefix, or a named stage that
+ // never stepped, pushes a failure below.
+ let startSkipped = false;
+ if (startFrom !== undefined) {
+  const startIdx = STAGES.indexOf(startFrom);
+  if (startIdx > 0) {
+   for (const skipped of STAGES.slice(0, startIdx)) stages[skipped] = { ...stages[skipped], status: "NOT_RUN", reason: `ladder started at ${startFrom} (OMP_KIT_LADDER_FROM); stage did not run` };
+   next = startIdx;
+   startSkipped = true;
+  }
+ }
  let trustGuardNotRun = false;
  // KITUPDATELOAD1: the failed stage's own evidence lines, so a postcheck failure names the failing scenario
  // (`FAIL  <id> :: <verdict>`) or the regex-budget stream summary instead of a bare producer rc.
@@ -521,6 +535,10 @@ export function classifyLadder(result: BundledRunResult, ids: readonly string[],
  if (stages["e2e-plant"].status === "PASS" && !plantPassed) failures.push("Planted negative control was not named RED");
  if (result.code === 0 && (next !== STAGES.length || !/^LADDER: GREEN$/m.test(result.stdout))) failures.push("Producer returned success without every named GREEN stage and LADDER: GREEN");
  if (result.code !== 0 && !failures.length && !trustGuardNotRun) failures.push(`Ladder exited ${result.code} before a named RED stage`);
+ // Isolation can never PASS: a skipped prefix, or a named stage that never stepped, fails
+ // the run even when the producer exited 0 (the shell now exits 2 in that case too).
+ if (startFrom !== undefined && stages[startFrom].status === "NOT_RUN") failures.push(`Ladder started at ${startFrom} (OMP_KIT_LADDER_FROM) but that stage never ran; isolated runs cannot PASS`);
+ else if (startSkipped && result.code === 0) failures.push(`Ladder started at ${startFrom} (OMP_KIT_LADDER_FROM) with skipped stages; isolated runs cannot PASS`);
  return { stages, live_scenarios: { expected_ids: [...ids], observed_ids: ordinary,
   status: !liveJudged ? "NOT_RUN" : livePassed ? "PASS" : "FAIL" }, failures };
 }
@@ -618,7 +636,12 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
  const regexBudgetRuns = process.env.OMP_KIT_NATIVE_REGEX_BUDGET_RUNS;
  if (regexBudgetRuns !== undefined && regexBudgetRuns !== "1" && regexBudgetRuns !== "5")
   throw new Error("INVALID_NATIVE_REGEX_BUDGET_RUNS");
- const ladderArgs = regexBudgetRuns === "5" ? ["--regex-budget-runs", "5"] : [];
+ // RELFLAKE1 ladder isolation (test-only): start the ladder at a named stage so a fixture that
+ // plants a later-stage failure does not depend on load-sensitive earlier gates. A typo fails
+ // fast here and in ladder.sh; the runner reports skipped stages NOT_RUN with the reason named.
+ const ladderFrom = process.env.OMP_KIT_LADDER_FROM;
+ if (ladderFrom !== undefined && !(STAGES as readonly string[]).includes(ladderFrom)) throw new Error("INVALID_LADDER_FROM");
+ const ladderArgs = [...(regexBudgetRuns === "5" ? ["--regex-budget-runs", "5"] : []), ...(ladderFrom !== undefined ? ["--from", ladderFrom] : [])];
  try { result = await runIsolatedShell("scripts/ladder.sh", ladderArgs, input.root, input.executablePath, { writeFence: fence }); }
  catch (error) {
   const interrupted = recoverInterruptedRun(error, privateRoots);
@@ -636,7 +659,7 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
  const producer = describeFullTestProducer(result, { source_revision: sourceRevision, references, roots: privateRoots,
   ...(artifactRepo === undefined ? {} : { artifact_root: artifactRepo }) });
  const { stdout, stderr } = producer;
- const classified = classifyLadder(result, ids, { stdout, stderr });
+ const classified = classifyLadder(result, ids, { stdout, stderr }, ladderFrom as FullStageName | undefined);
  const currentStage = currentStageReport(result.in_flight_stage ?? null);
  const failures = [...classified.failures];
  if (!snapshots.release.complete) failures.push("Release snapshot was incomplete");

@@ -223,6 +223,8 @@ test("contradictory cached PASS evidence is a cache miss and cannot publish", ()
 	expect(missing.rc, fixtureDecoder.decode(missing.stdout) + fixtureDecoder.decode(missing.stderr)).toBe(1);
 	expect(fixtureDecoder.decode(missing.stdout) + fixtureDecoder.decode(missing.stderr)).toContain("cache miss");
 });
+// Floor 120: three sequential verdict runs at floor_s 30 each plus fixture overhead; the old
+// floor-35 watchdog could fire before the third run finished (RELFLAKE1, failed at 35,003 ms).
 test("missing or corrupt suite logs are not reused as cached PASS", async () => {
 	const { work } = fixture();
 	const candidate = git(work, ["rev-parse", "HEAD"]).trim();
@@ -262,7 +264,7 @@ test("missing or corrupt suite logs are not reused as cached PASS", async () => 
 		const replacementEntry = JSON.parse(readFileSync(entryPath, "utf8")) as { evidence: { log_sha256?: string } };
 		expect(replacementEntry.evidence.log_sha256).toBe(createHash("sha256").update(replacementLog).digest("hex"));
 	}
-}, fixtureDeadlineS(35) * 1000);
+}, fixtureDeadlineS(120) * 1000);
 test("first check registration is skipped until a later landing", () => {
 	const { work, fakeBin } = fixture();
 	mkdirSync(join(work, ".omp"), { recursive: true });

@@ -275,19 +275,19 @@ export function lintCondition(pattern: string): string[] {
 	return [...new Set(violations)];
 }
 
-export function failsNearMissBudget(times: readonly number[]): boolean {
+export function failsNearMissBudget(times: readonly number[], floorMs: number = NEAR_MISS_FLOOR_MS): boolean {
 	if (times.length < 3) return true;
 	const at8k = times[times.length - 2];
 	const at16k = times[times.length - 1];
 	if (!Number.isFinite(at8k) || !Number.isFinite(at16k)) return true;
-	return at16k > NEAR_MISS_FLOOR_MS && at16k / Math.max(at8k, 0.01) > NEAR_MISS_RATIO;
+	return at16k > floorMs && at16k / Math.max(at8k, 0.01) > NEAR_MISS_RATIO;
 }
 
-export function failsSingleCheckCeiling(times: readonly number[]): boolean {
+export function failsSingleCheckCeiling(times: readonly number[], ceilingMs: number = SINGLE_CHECK_CEILING_MS): boolean {
 	if (times.length === 0) return true;
 	const at16k = times[times.length - 1];
 	if (!Number.isFinite(at16k)) return true;
-	return at16k > SINGLE_CHECK_CEILING_MS;
+	return at16k > ceilingMs;
 }
 
 export function failsStreamBudget(totalMs: number, budgetMs: number = STREAM_BUDGET_MS): boolean {
@@ -912,6 +912,7 @@ async function runGateSample(rulesDir: string, streamFile: string, writeEditStre
 function summarizeRepeatedReports(reports: readonly GateReport[], reference: LoadedReference): GateReport {
 	if (reports.length < TIMING_SAMPLE_COUNT) throw new Error("regex budget requires at least " + TIMING_SAMPLE_COUNT + " interleaved timing samples");
 	const first = reports[0]!;
+	const referenceReport = referenceSection(reference, reports.map(report => report.reference.sample_ref_ms[0] ?? null));
 	const measurements = first.measurements.map((firstMeasurement, measurementIndex): ConditionMeasurement => {
 		const repeated = reports.map(report => report.measurements[measurementIndex]);
 		const status: ConditionMeasurement["status"] = repeated.some(measurement => !measurement)
@@ -1005,7 +1006,6 @@ function summarizeRepeatedReports(reports: readonly GateReport[], reference: Loa
 	})).sort((left, right) => right.ms - left.ms);
 	const write_edit_total_ms = writeEditByRule.reduce((sum, item) => sum + item.ms, 0);
 	const ruleFailed = first.rules_loaded === 0 || !streamComplete || !writeEditComplete || first.lint_violations.length > 0 || measurements.some(measurement => measurement.status !== "MEASURED" || measurement.failures.length > 0);
-	const referenceReport = referenceSection(reference, reports.map(report => report.reference.sample_ref_ms[0] ?? null));
 	const stream: StreamSection = {
 		...first.stream,
 		complete: streamComplete,

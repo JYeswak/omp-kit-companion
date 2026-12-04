@@ -1428,7 +1428,12 @@ if [ "$rc" -ne 0 ] && grep -F 'timed out after 6s; unfinished script suites: tes
 else
 	not_ok "FULLSUITEPAR1 hung suite not reported as an unfinished timeout (rc=$rc)"; cat "$out"
 fi
-if [ "$hang_wall" -le 25 ]; then ok "FULLSUITEPAR1 the deadline ended the run (${hang_wall}s for a 6s bound)"; else not_ok "FULLSUITEPAR1 the run went on ${hang_wall}s past a 6s bound"; fi
+# The wall bound checks promptness only: a hung suite that is never killed is caught by the
+# SURVIVED-absent and pid-gone checks below, which do not scale. Scale the bound with host load
+# like the fixture deadline helpers do (RELFLAKE1: 33 s on a loaded shard against a fixed 25 s
+# bound); the 6 s deadline itself stays fixed.
+parhang_bound=$(python3 -c 'import os; load=os.getloadavg()[0]; n=os.cpu_count() or 1; print(int(max(1.0, min(4.0, load/max(n,1)*4))*25+0.999))')
+if [ "$hang_wall" -le "$parhang_bound" ]; then ok "FULLSUITEPAR1 the deadline ended the run (${hang_wall}s for a 6s bound, load bound ${parhang_bound}s)"; else not_ok "FULLSUITEPAR1 the run went on ${hang_wall}s past a 6s bound (load bound ${parhang_bound}s)"; fi
 if [ -f "$inc" ] && grep -F 'FSPAR-HANG-PARTIAL' "$inc" >/dev/null && grep -F 'script-suite tests/cli/h2.test.sh did not finish' "$inc" >/dev/null \
 	&& grep -F 'FSPAR-HANG-QUICK' "$inc" >/dev/null && ! grep -F 'FSPAR-HANG-SURVIVED' "$inc" >/dev/null; then
 	ok "FULLSUITEPAR1 the incomplete log keeps every suite's output and the hung suite's partial output"

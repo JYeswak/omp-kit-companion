@@ -926,6 +926,25 @@ test("POSTCHECKLOAD1: classifyLadder maps only a clamp-exceeding regex-budget IN
  const other = classifyLadder({ code: 75, stdout: otherStdout, stderr: "" }, []);
  expect(other.stages["regex-budget"].status).toBe("FAIL");
 });
+// ompkit-1ra0d rework: POSTCHECKLOAD2 (the rc-1 deferral) is removed. A genuine rule
+// FAIL with rc 1 stays FAIL even when both streams read INCONCLUSIVE on a
+// clamp-exceeding host. Only the rc-75 INCONCLUSIVE line defers.
+test("POSTCHECKLOAD2 removed: a near-miss rule FAIL with rc 1 stays FAIL", async () => {
+ const green = (name: string) => `OMP_KIT_STAGE_START name=${name}\n${name} ok\n\nGREEN ${name} producer_rc=0 duration_ms=10\n`;
+ const prefix = ["manifest", "harness-gate", "harness-selftest", "flywheel-invariants"].map(green).join("");
+ const nearMiss = prefix + "OMP_KIT_STAGE_START name=regex-budget\n"
+  + "live stream: INCONCLUSIVE file=live.json wire=4096B chunk=16B deltas/condition=9 median=12.0ms / 50.0ms ref_now=1.0ms ref_calibrated=13.3ms ratio=13.30 budget_ms=50.0 tracking=OK mix_ratio=1.00 matched=4 samples=[1.0]\n"
+  + "write/edit stream: INCONCLUSIVE file=write-edit.json wire=4096B chunk=16B deltas/condition=9 median=12.0ms / 50.0ms ref_now=1.0ms ref_calibrated=13.3ms ratio=13.30 budget_ms=50.0 tracking=OK mix_ratio=1.00 matched=4 samples=[1.0]\n"
+  + "stream reference: INCONCLUSIVE REFERENCE_RATIO_ABOVE_CLAMP (reference ratio 13.30 exceeds 8; this host is too slow to judge)\n"
+  + "REGEX-BUDGET: FAIL\n"
+  + "slow-rule | 0 | backslash/needle | 1.0 | 100.0 | 1000.0 | 10.00x\n"
+  + "\nRED   regex-budget producer_rc=1 duration_ms=20\n";
+ const failed = classifyLadder({ code: 1, stdout: nearMiss, stderr: "" }, []);
+ expect(failed.stages["regex-budget"].status).toBe("FAIL");
+ expect(failed.failures[0]).toBe("Stage regex-budget returned producer_rc=1");
+ expect(failed.failures.join("\n")).not.toContain("deferred");
+ expect(fullTestVerdict({ passed: false, blocked: false, cause: null, failures: failed.failures, stages: failed.stages }).status).toBe("FAIL");
+});
 
 // A later edit to the activated binary or link defeats post-image-based undo.
 test("undo refuses an edited postimage and leaves the update receipt pending", async () => fixture(async ctx => {
