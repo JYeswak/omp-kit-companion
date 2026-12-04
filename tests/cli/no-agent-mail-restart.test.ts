@@ -1,3 +1,8 @@
+// TREESCAN1 (ompkit-fl9ry): this suite walks live src/, extensions/ and scripts/ reading every
+// .ts/.sh/.py/.mjs/.js file (except *.test.ts) for com.agent-mail restart verbs, so it declares its
+// scope here: the selector runs it whenever a file under that scope is added or modified, even when
+// nothing imports the new file yet.
+// AFFECTED-SCAN: src/**/*.ts src/**/*.sh src/**/*.py src/**/*.mjs src/**/*.js extensions/**/*.ts extensions/**/*.sh extensions/**/*.py extensions/**/*.mjs extensions/**/*.js scripts/**/*.ts scripts/**/*.sh scripts/**/*.py scripts/**/*.mjs scripts/**/*.js
 // Agent Mail is off for good (J-2026-11-24-09, bead ompkit-tnqyr.3): nothing the kit ships may restart its launchd job.
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";

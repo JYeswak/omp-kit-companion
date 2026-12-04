@@ -5,6 +5,7 @@ import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { AMPLE, MANIFEST_HEADER, affectedArchive, gate, gateTree, runFocused, runProbe, saveFixture } from "./fresh-gate.helpers.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { declaredScanGlobs } from "../../scripts/affected-tests.ts";
 
 // CIGATE1 (ompkit-v66l.27.1): the selector the pre-push gate uses to pick the tests a diff affects.
 const root = resolve(import.meta.dir, "../..");
@@ -226,7 +227,7 @@ test("wall-budget plan keeps changed tests and the nearest importers, and defers
 		expect(plan(0, ["tests/a.test.ts"]).code).toBe(2);
 		// Mutant: a plan that ignores the changed set defers the changed test once the budget is spent.
 		const source = readFileSync(selector, "utf8");
-		const blind = source.replace("if (changed.has(test) || run.length === 0 || predicted <= budgetMs) {", "if (run.length === 0 || predicted <= budgetMs) {");
+		const blind = source.replace("if (pinned.has(test) || changed.has(test) || run.length === 0 || predicted <= budgetMs) {", "if (run.length === 0 || predicted <= budgetMs) {");
 		expect(blind).not.toBe(source);
 		const mutant = join(dir, "mutant-plan.ts");
 		writeFileSync(mutant, blind);
@@ -510,6 +511,115 @@ test("NAMEDSUITE1 mutant: without the naming edge the same change selects nothin
 		const mutant = join(dir, "mutant-selector.ts");
 		writeFileSync(mutant, mutated);
 		expect(select(dir, ["scripts/shim.sh"], mutant).tests).toEqual([]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+// TREESCAN1 (ompkit-fl9ry): PIPELINE1 (f70ba27f) landed with the fresh gate GREEN, then
+// tests/cli/ownership-registry.test.ts failed on main (UNREGISTERED_PID_WRITER for the new
+// src/bead-pipeline.ts): the suite scans the whole src tree, so no import edge reaches a brand-new
+// file. A suite declares its scanned scope in a marker comment line (the marker name is assembled
+// below so this file's own text never reads as a declaration); the selector runs the suite whenever
+// a file under that scope is added or modified. The planted test replays the PIPELINE1 miss.
+const SCAN_MARK = "AFFECTED" + "-SCAN:";
+const SCANNED: Record<string, string> = {
+	"src/old.ts": "export const old = 1;\n",
+	"src/new.ts": "export const added = 1;\n",
+	"tests/cli/ownership-registry.test.ts":
+		`// ${SCAN_MARK} src/**/*.ts extensions/**/*.ts\n` +
+		'import { old } from "../../src/old.ts";\nold;\n',
+	"tests/cli/unrelated.test.ts": 'import { old } from "../../src/old.ts";\nold;\n',
+};
+
+test("TREESCAN1 control: a change adding a new src file selects the suite declaring that scope", () => {
+	const dir = tree(SCANNED);
+	try {
+		const selected = select(dir, ["src/new.ts"]);
+		expect(selected.code).toBe(0);
+		expect(selected.tests).toEqual(["tests/cli/ownership-registry.test.ts"]);
+		expect(selected.err).toContain("affected: tests/cli/ownership-registry.test.ts <- src/new.ts");
+		// A modified file under the scope selects it too, without pulling anything else in.
+		expect(select(dir, ["src/old.ts"]).tests).toEqual(["tests/cli/ownership-registry.test.ts", "tests/cli/unrelated.test.ts"]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("TREESCAN1 planted: without the scope declaration the same new src file selects nothing", () => {
+	const undeclared = {
+		...SCANNED,
+		"tests/cli/ownership-registry.test.ts": 'import { old } from "../../src/old.ts";\nold;\n',
+	};
+	const dir = tree(undeclared);
+	try {
+		// No import or naming edge reaches a brand-new file, so dropping the declaration drops the
+		// suite: this is the PIPELINE1 miss replayed, and the control above fails on this tree.
+		expect(select(dir, ["src/new.ts"]).tests).toEqual([]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// TREESCAN1 production wiring: the suites that declare a scanned scope in the real tree must be
+// selected for a brand-new file under that scope. This reads the production declaration lines, so
+// deleting one fails this test; the synthetic fixture control above cannot catch that.
+const PRODUCTION_SCANS = [
+	"tests/cli/ownership-registry.test.ts",
+	"tests/cli/absolute-imports.test.ts",
+	"tests/cli/no-agent-mail-restart.test.ts",
+];
+
+test("TREESCAN1 production: every declared suite is selected for a new file in its scope", () => {
+	for (const suite of PRODUCTION_SCANS) {
+		const globs = declaredScanGlobs(readFileSync(join(root, suite), "utf8"));
+		expect({ suite, declared: globs.length > 0 }).toEqual({ suite, declared: true });
+	}
+	const probe = "src/zz-treescan-probe-do-not-add.ts";
+	expect(existsSync(join(root, probe))).toBe(false);
+	const selected = select(root, [probe]);
+	expect(selected.code).toBe(0);
+	expect(selected.tests).toEqual(expect.arrayContaining(PRODUCTION_SCANS));
+});
+
+const PLAN_DEADLINE_S = 120;
+function planWithRoot(dir: string, changed: string[], tests: string[]): { code: number; run: string[]; deferred: string[]; err: string } {
+	const deferred = join(dir, `deferred-${Math.random().toString(36).slice(2)}`);
+	const result = runSync([process.execPath, "run", "--no-env-file", "--config=/dev/null", selector, "--plan", "--root", dir,
+		"--budget-secs", "120", "--workers", "2", "--timings", join(dir, "timings.json"), "--deferred-out", deferred,
+		...changed.flatMap((path) => ["--changed-file", path]), "--", ...tests], { deadline_s: PLAN_DEADLINE_S });
+	return {
+		code: result.rc ?? -1,
+		run: decoder.decode(result.stdout).split("\n").filter(Boolean),
+		deferred: existsSync(deferred) ? readFileSync(deferred, "utf8").split("\n").filter(Boolean) : [],
+		err: decoder.decode(result.stderr),
+	};
+}
+
+test("TREESCAN1 pinned: a declared scan test runs and is never deferred at 2 workers", () => {
+	const decl = `// ${SCAN_MARK} src/**/*.ts extensions/**/*.ts\n`;
+	const heavy = ["tests/cli/heavy-a.test.ts", "tests/cli/heavy-b.test.ts", "tests/cli/heavy-c.test.ts"];
+	const files: Record<string, string> = {
+		"src/new.ts": "export const added = 1;\n",
+		"tests/cli/ownership-registry.test.ts": `${decl}export const x = 1;\n`,
+		"timings.json": JSON.stringify({ version: 1, files: {
+			"tests/cli/heavy-a.test.ts": 200000,
+			"tests/cli/heavy-b.test.ts": 200000,
+			"tests/cli/heavy-c.test.ts": 200000,
+			"tests/cli/ownership-registry.test.ts": 5000,
+		} }),
+	};
+	for (const test of heavy) files[test] = "export const heavy = 1;\n";
+	const dir = tree(files);
+	try {
+		const first = heavy[0] as string;
+		const ordering = [first, "tests/cli/ownership-registry.test.ts", ...heavy.slice(1)];
+		const planned = planWithRoot(dir, ["src/new.ts"], ordering);
+		expect(planned.code).toBe(0);
+		// The first test always runs; the pinned scan suite runs with it even though the 200 s
+		// heavies blow the 120 s budget at 2 workers; the rest defer to CI.
+		expect(planned.run).toEqual([first, "tests/cli/ownership-registry.test.ts"]);
+		expect(planned.deferred).toEqual(heavy.slice(1));
+		expect(planned.err).toContain("affected-tests plan: run 2, defer 2,");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

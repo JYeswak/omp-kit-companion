@@ -1,3 +1,7 @@
+// TREESCAN1 (ompkit-fl9ry): this suite scans every .ts file under src/, extensions/ and scripts/ for
+// absolute import specifiers, so it declares its scope here: the selector runs it whenever a file
+// under that scope is added or modified, even when nothing imports the new file yet.
+// AFFECTED-SCAN: src/**/*.ts extensions/**/*.ts scripts/**/*.ts
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";

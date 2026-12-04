@@ -23,6 +23,11 @@
 //   (d) the change is a rule file PACK/ID.md and the test loads that rule: it calls a rule loader
 //       (an exported `loadRule*` function) and names ID, or it is, imports or names a source that
 //       calls a loader on the PACK directory (ttsr-harness.ts on "rules").
+//   (e) TREESCAN1 (ompkit-fl9ry): the test declares the tree it scans. A test that lints or scans
+//       a whole scope (src/, extensions/) instead of importing one file names that scope in a
+//       scan-declaration comment line holding space-separated globs (for example, src slash star-star
+//       slash star-dot-ts); a change adding or modifying a file under the scope selects the test,
+//       one hop from the change, even when no import or naming edge reaches the change yet.
 // A change to a shared runtime (FULL_SUITE_TRIGGERS) is a FULL plan: every test file is affected.
 // stdout: one selected test path per line, sorted. stderr: a one-line summary; with --explain, one
 // `path <- changed` line per selection naming the changed path that pulled it in. --status-out FILE
@@ -49,7 +54,7 @@ export const FULL_SUITE_TRIGGERS: readonly string[] = ["scripts/pysafe.py", "scr
 // A generated-file producer declares its outputs and their inputs on lines starting at this marker.
 const EMBEDS_MARKER = "\nEMBEDS = {";
 
-export type Selection = { tests: string[]; reasons: Map<string, string>; distance: Map<string, number>; full: string[] };
+export type Selection = { tests: string[]; reasons: Map<string, string>; distance: Map<string, number>; full: string[]; pinned: string[] };
 
 function walk(root: string, at = ""): string[] {
 	const out: string[] = [];
@@ -188,6 +193,58 @@ export function declaredEmbeds(text: string, rel: string): Record<string, string
 			throw new Error(`EMBEDS in ${rel}: ${output} must map to a non-empty list of input paths`);
 	}
 	return parsed as Record<string, string[]>;
+}
+
+// TREESCAN1 (ompkit-fl9ry): a repo-wide lint test scans a whole scope instead of importing one file,
+// so import reachability never selects it for a brand-new file in its scope (PIPELINE1 f70ba27f landed
+// GREEN, then tests/cli/ownership-registry.test.ts failed on main with UNREGISTERED_PID_WRITER for the
+// new src/bead-pipeline.ts). Such a test declares its scanned scope in a comment line carrying the scan
+// marker and space-separated globs; the marker name is built below so this file's own header never reads
+// as a declaration. Only "*" (any run within one segment), "**" (zero or more whole segments) and "?"
+// (one character) are special.
+const SCAN_MARKER = ["AFFECTED", "SCAN:"].join("-");
+
+/** Globs a test declares as its scanned scope: every scan-marker comment line's tokens, in order. */
+export function declaredScanGlobs(text: string): string[] {
+	const out: string[] = [];
+	for (const line of text.split("\n")) {
+		const at = line.indexOf(SCAN_MARKER);
+		if (at < 0) continue;
+		for (const token of line.slice(at + SCAN_MARKER.length).trim().split(/\s+/)) {
+			if (token !== "") out.push(token);
+		}
+	}
+	return out;
+}
+
+/** One path segment against "*", "?", and literals: no regex, linear in both lengths. */
+function segmentMatches(pattern: string, name: string): boolean {
+	let px = 0, nx = 0, star = -1, match = 0;
+	while (nx < name.length) {
+		if (px < pattern.length && (pattern[px] === "?" || pattern[px] === name[nx])) { px++; nx++; }
+		else if (px < pattern.length && pattern[px] === "*") { star = px++; match = nx; }
+		else if (star >= 0) { px = star + 1; nx = ++match; }
+		else return false;
+	}
+	while (px < pattern.length && pattern[px] === "*") px++;
+	return px === pattern.length;
+}
+
+/** A repo-relative glob over "/"-separated segments: "*" stays in its segment, "**" spans zero or
+ * more whole segments, so src slash star-star slash star-dot-ts matches src/a.ts and src/k/run.ts. */
+export function scanGlobMatches(pattern: string, path: string): boolean {
+	const psegs = pattern.split("/");
+	const segs = path.split("/");
+	const rec = (pi: number, si: number): boolean => {
+		if (pi === psegs.length) return si === segs.length;
+		if (psegs[pi] === "**") {
+			for (let k = si; k <= segs.length; k++) if (rec(pi + 1, k)) return true;
+			return false;
+		}
+		if (si === segs.length) return false;
+		return segmentMatches(psegs[pi] as string, segs[si] as string) && rec(pi + 1, si + 1);
+	};
+	return rec(0, 0);
 }
 
 /**
@@ -348,6 +405,9 @@ export function selectAffected(root: string, changed: readonly string[]): Select
 	}
 	// EMBEDDEP1: input -> outputs generated from it, from every producer's declared EMBEDS data.
 	const embedOutputs = new Map<string, string[]>();
+	// TREESCAN1: test -> globs of the tree it declares it scans (scan-marker comment lines).
+	const scanGlobs = new Map<string, string[]>();
+	const pinnedSet = new Set<string>();
 	// Rule loaders are the exported `loadRule*` functions; callers are every source calling one.
 	const loaderNames = new Set<string>();
 	const ruleTexts = new Map<string, string>();
@@ -389,6 +449,8 @@ export function selectAffected(root: string, changed: readonly string[]): Select
 			if (isTestFile(rel) || SCANNED_EXT.some((ext) => target.endsWith(ext))) edge(namers, rel, target);
 		}
 		if (isTestFile(rel)) {
+			const globs = declaredScanGlobs(text);
+			if (globs.length > 0) scanGlobs.set(rel, globs);
 			for (const target of suiteNamedTargets(rel, files)) edge(namers, rel, target);
 			for (const [base, fixtures] of fixtureByBase) {
 				if (!text.includes(`"${base}"`) && !text.includes(`'${base}'`)) continue;
@@ -433,6 +495,14 @@ export function selectAffected(root: string, changed: readonly string[]): Select
 		if (start === "package.json" || (start.startsWith("extensions/") && start.endsWith(".ts"))) {
 			select("tests/cli/package-release.test.ts", start, 1);
 		}
+		// TREESCAN1: a change adding or modifying a file under a test's declared scanned scope selects
+		// that test, even when no import or naming edge reaches the change (a new file has no importers
+		// yet). One hop, like any naming edge.
+		for (const [test, globs] of scanGlobs) {
+			if (!globs.some((glob) => scanGlobMatches(glob, start))) continue;
+			select(test, start, 1);
+			if (files.has(test)) pinnedSet.add(test);
+		}
 		// A rule file PACK/ID.md: tests that load ID through a loader, and the sources loading the
 		// whole PACK with the tests that import or spawn them (one hop: the harness's own suites).
 		const parts = start.split("/");
@@ -453,7 +523,7 @@ export function selectAffected(root: string, changed: readonly string[]): Select
 		const farthest = Math.max(0, ...distance.values()) + 1;
 		for (const test of all) select(test, `${full[0]} (shared runtime, FULL plan)`, farthest);
 	}
-	return { tests: [...reasons.keys()].sort(), reasons, distance, full };
+	return { tests: [...reasons.keys()].sort(), reasons, distance, full, pinned: [...pinnedSet].sort() };
 }
 
 // A file with no CI timing is planned at 10 s.
@@ -463,8 +533,11 @@ const UNTIMED_MS = 10_000;
  * Wall-budget plan (CIGATE1 rule 3): tests in nearest-first order, kept while the predicted wall of
  * K workers, max(total / K, longest file), stays within the budget. A changed test file, and the
  * first test, always run; whatever does not fit is deferred to CI by name.
+ * TREESCAN1: a test pinned to its declared scanned scope always runs, even over budget. A deferred
+ * scope suite is a skipped lint: the next new file under that scope would land unjudged, the exact
+ * PIPELINE1 miss, and the verdict would still print PARTIAL rc 0.
  */
-export function planBudget(tests: readonly string[], changed: ReadonlySet<string>, durations: Readonly<Record<string, number>>, budgetMs: number, workers: number): { run: string[]; deferred: string[]; predictedMs: number } {
+export function planBudget(tests: readonly string[], changed: ReadonlySet<string>, durations: Readonly<Record<string, number>>, budgetMs: number, workers: number, pinned: ReadonlySet<string> = new Set()): { run: string[]; deferred: string[]; predictedMs: number } {
 	const run: string[] = [];
 	const deferred: string[] = [];
 	let total = 0;
@@ -472,7 +545,7 @@ export function planBudget(tests: readonly string[], changed: ReadonlySet<string
 	for (const test of tests) {
 		const ms = durations[test] ?? UNTIMED_MS;
 		const predicted = Math.max((total + ms) / workers, Math.max(longest, ms));
-		if (changed.has(test) || run.length === 0 || predicted <= budgetMs) {
+		if (pinned.has(test) || changed.has(test) || run.length === 0 || predicted <= budgetMs) {
 			run.push(test);
 			total += ms;
 			longest = Math.max(longest, ms);
@@ -482,7 +555,7 @@ export function planBudget(tests: readonly string[], changed: ReadonlySet<string
 }
 
 const USAGE = "usage: affected-tests.ts --root DIR [--changed-file PATH ...] [--explain] [--order path|distance] [--status-out FILE]\n" +
-	"       affected-tests.ts --plan --budget-secs N --workers K [--timings FILE ...] [--deferred-out FILE] [--changed-file PATH ...] -- TEST...\n" +
+	"       affected-tests.ts --plan [--root DIR] --budget-secs N --workers K [--timings FILE ...] [--deferred-out FILE] [--changed-file PATH ...] -- TEST...\n" +
 	"       affected-tests.ts --root DIR --importers [--changed-file PATH ...]\n";
 
 function main(argv: readonly string[]): number {
@@ -528,7 +601,18 @@ function main(argv: readonly string[]): number {
 			if (typeof parsed === "object" && parsed !== null && "files" in parsed && typeof parsed.files === "object" && parsed.files !== null)
 				Object.assign(durations, parsed.files as Record<string, number>);
 		}
-		const result = planBudget(argv.slice(i).filter((test) => test !== ""), new Set(changed), durations, budgetSecs * 1000, workers);
+		// TREESCAN1: with --root, the plan pins tests whose declared scanned scope covers a changed
+		// path: a deferred scope suite is a skipped lint. Without --root there is no tree to read
+		// declarations from, so nothing is pinned.
+		let pinned = new Set<string>();
+		if (root && existsSync(root) && statSync(root).isDirectory()) {
+			try { pinned = new Set(selectAffected(root, changed.filter((path) => path !== "")).pinned); }
+			catch (error) {
+				process.stderr.write(`affected-tests: ${error instanceof Error ? error.message : String(error)}\n`);
+				return 2;
+			}
+		}
+		const result = planBudget(argv.slice(i).filter((test) => test !== ""), new Set(changed), durations, budgetSecs * 1000, workers, pinned);
 		for (const test of result.run) process.stdout.write(`${test}\n`);
 		if (deferredOut) writeFileSync(deferredOut, result.deferred.map((test) => `${test}\n`).join(""), { flag: "a" });
 		process.stderr.write(`affected-tests plan: run ${result.run.length}, defer ${result.deferred.length}, predicted ${Math.round(result.predictedMs / 1000)} s on ${workers} workers against a ${budgetSecs} s budget\n`);

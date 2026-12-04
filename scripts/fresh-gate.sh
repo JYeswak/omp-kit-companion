@@ -1056,6 +1056,7 @@ fi
 		fi
 		# shellcheck disable=SC2086
 		focus_tests=$(bun run --no-env-file --config=/dev/null "$SCRIPT_DIR/affected-tests.ts" --plan \
+			--root "$ARCHIVE_DIR" \
 			--budget-secs "${FRESH_GATE_TEST_BUDGET_SECS:-120}" --workers "$(test_workers)" \
 			--deferred-out "$WORK/excluded" "$@" -- $focus_tests) || return $?
 	fi

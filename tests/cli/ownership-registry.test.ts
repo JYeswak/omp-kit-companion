@@ -1,5 +1,9 @@
 // ompkit-774u.12 OWNERREG1: the registry covers every non-NONE row of the 2026-10-18 pid-keyed state inventory,
 // and the lint refuses a pid-keyed writer that no entry accounts for.
+// TREESCAN1 (ompkit-fl9ry): this suite lints the whole src/ and extensions/ trees (lintOwnership scans
+// every non-test .ts file for pid-keyed writers), so it declares its scope here: the selector runs it
+// whenever a file under that scope is added or modified, even when nothing imports the new file yet.
+// AFFECTED-SCAN: src/**/*.ts extensions/**/*.ts
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
