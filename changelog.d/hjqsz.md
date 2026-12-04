@@ -1,2 +1,0 @@
-- Track release qualification separately for every commit on hosted `main`, so a newer push can no longer discard an earlier commit’s pending suite.
-- Send one local Board alert for a failed suite, with the landing author, failing file and verified log when available, and alert once if qualification is still pending after an hour.

@@ -1,3 +1,0 @@
-- Release cuts now require an existing main qualification and report `NOT_QUALIFIED` instead of starting or waiting for a suite.
-- After a verified publish, the next version advances from hosted main independently of installation. An advance failure is reported separately and does not prevent installation.
-- Stable releases cut at most once per UTC day. A hotfix requires Joshua’s recorded decision ID, which appears in the release notes and the cut log.

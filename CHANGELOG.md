@@ -4,6 +4,35 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.167] - 2026-12-04
+
+### Added
+
+- `omp-kit pipeline serve` paces itself against spend (J-2026-12-04-25): each tick reads `omp usage --json --provider <builder provider>` once and starts new beads only under the line (`1 --reserve`, default 0.10; never when usage is unreadable). Within 24 h of a future advertised reset the reserve is released (no meter, not a higher meter): anything runs and only a provider refusal stops a spawn. A usage drop since the last tick replays as a reset at full speed the same tick. Every serve pass records `(usedFraction, resetsAt, line, concurrency, reason)` in the serve JSON.
+- `omp-kit service run pipeline-serve` no longer kills a pass at 48 s: an enabled 60 s tick runs up to 3,600 s (six driver deadlines) unless `OMP_KIT_RUN_CAP_MS` is set; overlapping ticks still exit `SKIPPED-OVERLAP` without signalling the running pass.
+- `omp-kit pipeline run|serve|digest|resume|stats` drives beads end to end (admit, builder, reviewer, driver replay, land, verifier, close) as an OS process with zero lead model turns between steps. Each role spawns as a headless one-shot `omp -p --mode json --model --agent-name @promptfile` session over a <=4096-byte packet; per-role `--builder-model/--reviewer-model/--verifier-model` flags default to the seat profile's default model, the driver ledger is the only custody record, land runs `land --exact-parent` as the seat, close records through `verify --export` with background-verifier identity flags, and `serve --once` dispatches admissible beads by bv/br order with Board posts only for BLOCKED/PARKED.
+
+### Changed
+
+- Seats wake only when a Board message directly mentions them. Replies without a direct mention no longer wake seats that started the thread or were mentioned earlier.
+- Release cuts now require an existing main qualification and report `NOT_QUALIFIED` instead of starting or waiting for a suite.
+- After a verified publish, the next version advances from hosted main independently of installation. An advance failure is reported separately and does not prevent installation.
+- Stable releases cut at most once per UTC day. A hotfix requires Joshua’s recorded decision ID, which appears in the release notes and the cut log.
+- Track release qualification separately for every commit on hosted `main`, so a newer push can no longer discard an earlier commit’s pending suite.
+- Send one local Board alert for a failed suite, with the landing author, failing file and verified log when available, and alert once if qualification is still pending after an hour.
+- Seats now also wake when work assigned to them enters ready (`task.ready`/`task.unblocked`/`task.reopened`, or `task.created`/`task.assigned` with attached `message.task.state === "ready"`, naming them), when a `needs_input` block they raised is answered by someone else (`task.ready`/`task.completed`), and when a task they created completes (`task.completed` by another actor). Each names its class in the follow-up (`task ready for you`, `your blocked task was answered`, `task you created completed`).
+- The same exactly-once machinery covers the new classes: task wakes dedupe by event cursor (a later transition on the same task root still wakes), lone wakes wait ~20 s for company with a 60 s cap, held wakes survive a restart, and a seat's own transitions plus unassigned, unawaited `task.ready` stay quiet. The authorless `task.ready` paired with the seat's own `task.unblocked` in the same batch is the seat's own act and stays quiet.
+- A release now needs one landed product bead since the last stable tag instead of ten. Releases still run at most once a day, from main with green CI and a main-role suite PASS.
+- Seats wake on four Board classes: a direct mention, a Joshua post in `decisions` for the chief, `task.blocked`/`task.failed` on a task they own or are assigned, and a mentioning digest post. Lone wakes wait ~20 s for company so a burst shares one follow-up; `task.completed`/`task.ready`, unmentioned thread replies, and own posts stay quiet. Cursors advance past held messages and delivered ids never re-wake.
+- Task wakes dedupe by event cursor (a later block/fail on the same task root still wakes); only mentions dedupe by message id. Block/fail also wakes when the attached `message.task.by`/`for` is the seat (the one-page `GET /tasks` seed passes `latest=1` and never queries the shared principal). A held wake survives a restart.
+
+### Fixed
+
+- Bind the `board-reservations` fake Board to `127.0.0.1` so ephemeral test ports can no longer be shadowed by long-lived loopback listeners, ending the BOARDLIVE-S4 reservation flakes.
+- On macOS, the installer selects the Apple silicon archive even under Rosetta and reports that Intel Macs are unsupported instead of looking for a missing archive.
+- Scratch release and quarantine expiry keep evidence and promoted work unless a complete retained copy can be reopened and verified. A digest citation no longer authorizes deletion.
+- Board-backed file reservations reject incomplete inventories even when the last page is short. Release reports only confirmed completions of the matching lease; an unverified hold is not reported as absent.
+
 ## [0.2.166] - 2026-12-04
 
 ### Added
