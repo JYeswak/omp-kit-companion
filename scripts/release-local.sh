@@ -26,7 +26,8 @@
 #                 (or fetch legacy attestations for older tags), then check Gatekeeper on the darwin binary.
 #   9. install    default for real cuts: updater, narrow browser-state reconcile, all-profile relink,
 #                 real align and CLI version readback. After public verification, the next-version advance
-#                 runs independently from a fresh clone of hosted main and is reported separately.
+#                 is derived from a fresh clone of hosted main, reproduced independently at the published
+#                 source, and landed with `omp-kit land --exact-parent` (NEXTVERAUTO1); it is reported separately.
 #
 # Usage: scripts/release-local.sh [--version X.Y.Z | --next] [--source SHA] [--dry-run] [--install | --no-install] [--hotfix-decision J-YYYY-MM-DD-NN] [--caller-commit-next-version]
 # Resume only the next-version advance of a published release: --advance-only --fresh-main --version X.Y.Z
@@ -44,7 +45,8 @@
 #   OMP_KIT_SIGNING_KEYCHAIN           signing keychain (default: ~/Library/Keychains/uds-signing.keychain-db)
 #   OMP_KIT_SIGNING_KEYCHAIN_PASSWORD  file holding its password (default: ~/.config/uds/signing-keychain.pw)
 #   OMP_KIT_INSTALL_PREFIX             installed kit prefix (default: ~/.local/opt/omp-kit)
-# Exit: 0 installed/released (or dry run complete), 2 usage, 3 caller-owned next-version commit pending, 4 refused.
+# Exit: 0 installed/released (or dry run complete), 2 usage, 3 caller-owned next-version commit pending, 4 refused,
+#   5 the next-version advance was not reproduced or land refused it (never retried; the release stays published).
 # bash only, never `sh`: macOS /bin/sh is bash in POSIX mode, which runs the early stages, then aborts on the process
 # substitution at the sign stage with no failing command, so the EXIT trap re-exited 0 (2026-10-22 lead run of 0.2.73).
 if [ -n "${OMP_KIT_RELEASE_LOCAL_COPIED:-}" ]; then
@@ -143,7 +145,7 @@ while [ "$#" -gt 0 ]; do
 		--source) SOURCE="${2:-}"; shift 2 ;;
 		--install) INSTALL=1; shift ;;
 		--no-install) INSTALL=0; shift ;;
-		-h|--help) sed -n '2,41p' "${BASH_SOURCE[0]}"; exit 0 ;;
+		-h|--help) sed -n '2,44p' "${BASH_SOURCE[0]}"; exit 0 ;;
 		*) echo "release-local: unknown argument: $1" >&2; exit 2 ;;
 	esac
 done
@@ -803,6 +805,62 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 fi # normal release preparation
 
+# NEXTVERAUTO1 (ompkit-e9b76): a hosted-main advance run is never published by a plain push. Its commit is produced a
+# second time by an independent --advance-only --caller-commit-next-version run in a disposable clone of hosted main
+# at the published source, and the two diffs must hash equal (the reproduction is the review of this mechanical
+# commit). Only then is the commit fetched into the canonical repository (OMP_KIT_RELEASE_LAND_REPO, default: the
+# checkout that started the release) and landed there by RELEASE_LAND_CMD (default `omp-kit land`) with
+# --exact-parent; land runs with cwd = that canonical repository, never the throwaway clone. A mismatch or a land
+# refusal exits 5 with the commit named, calls land at most once and is never retried; the release stays published.
+# The compared diff is the advance commit's own (parent..advance) against the reproduction's tree change from the
+# source: they are the same bytes unless the tools or inputs of the advance changed after the cut.
+land_next_version_advance() {
+	local land_repo="${OMP_KIT_RELEASE_LAND_REPO:-}" origin repro="$WORK/advance-repro" rc=0 produced reproduced land_rc=0
+	local resume="release-local --advance-only --version $VERSION"
+	local -a land_cmd
+	read -r -a land_cmd <<<"${RELEASE_LAND_CMD:-omp-kit land}"
+	[ "${#land_cmd[@]}" -gt 0 ] || die "NEXT_VERSION_LAND_CMD_EMPTY: RELEASE_LAND_CMD names no command; retry: $resume"
+	if [ -z "$land_repo" ] || ! git -C "$land_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+		die "NEXT_VERSION_LAND_REPO_MISSING: OMP_KIT_RELEASE_LAND_REPO is not a repository (${land_repo:-unset}); retry: $resume"
+	fi
+	[ "$(git -C "$ROOT" rev-parse "$NEXT_SHA^")" = "$(git -C "$ROOT" rev-parse refs/remotes/origin/main)" ] ||
+		die "NEXT_VERSION_MAIN_MOVED: hosted main is no longer the parent of $NEXT_SHA; retry from a fresh clone"
+	origin="$(git -C "$ROOT" config --get remote.origin.url)" || die "cannot resolve origin for the next-version reproduction; retry: $resume"
+	rm -rf "$repro"
+	if ! bounded 300 git clone --quiet --no-hardlinks --branch main -- "$origin" "$repro" ||
+		! git -C "$repro" switch -q -C main "$SOURCE"; then
+		die "cannot prepare the next-version reproduction checkout at $SOURCE; retry: $resume"
+	fi
+	OMP_KIT_RELEASE_ADVANCE_CLONE=0 OMP_KIT_RELEASE_LOCAL_COPIED=1 OMP_KIT_RELEASE_LOCAL_ROOT="$repro" TMPDIR="$WORK" \
+		bounded 1800 /bin/bash "${BASH_SOURCE[0]}" --advance-only --caller-commit-next-version --version "$VERSION" \
+		>"$WORK/advance-repro.log" 2>&1 || rc=$?
+	if [ "$rc" != 3 ]; then
+		cat "$WORK/advance-repro.log" >&2
+		die "next-version reproduction at $SOURCE ended rc $rc, not the prepared state (rc 3); retry: $resume"
+	fi
+	produced="$(git -C "$ROOT" diff --full-index --binary "$NEXT_SHA^" "$NEXT_SHA" | shasum -a 256 | cut -d' ' -f1)" ||
+		die "cannot hash the next-version commit $NEXT_SHA; retry: $resume"
+	reproduced="$(git -C "$repro" diff --full-index --binary "$SOURCE" | shasum -a 256 | cut -d' ' -f1)" ||
+		die "cannot hash the next-version reproduction; retry: $resume"
+	if [ "$produced" != "$reproduced" ]; then
+		echo "release-local: refused: v$VERSION is published; NEXT_VERSION_REPRODUCTION_MISMATCH: advance $NEXT_SHA diff $produced differs from its independent reproduction at $SOURCE $reproduced; land was not called and is not retried; inspect $NEXT_SHA, then land it by hand or rerun release-local --advance-only --fresh-main --version $VERSION" >&2
+		exit 5
+	fi
+	say "next-version reproduction matches $NEXT_SHA ($produced)"
+	bounded 300 git -C "$land_repo" fetch --quiet "$ROOT" refs/heads/main ||
+		die "cannot bring $NEXT_SHA into the canonical repository $land_repo; retry: $resume"
+	[ "$(git -C "$land_repo" rev-parse --verify 'FETCH_HEAD^{commit}')" = "$NEXT_SHA" ] ||
+		die "canonical repository $land_repo did not receive exactly $NEXT_SHA; retry: $resume"
+	pushd "$land_repo" >/dev/null || die "cannot enter the canonical repository $land_repo"
+	bounded 3000 "${land_cmd[@]}" --exact-parent "$NEXT_SHA" --apply --yes >"$WORK/advance-land.log" 2>&1 || land_rc=$?
+	popd >/dev/null || true
+	cat "$WORK/advance-land.log" >&2
+	if [ "$land_rc" != 0 ]; then
+		echo "release-local: refused: v$VERSION is published; NEXT_VERSION_LAND_REFUSED: advance $NEXT_SHA (land rc $land_rc, output above); not retried; once resolved: cd $land_repo && ${land_cmd[*]} --exact-parent $NEXT_SHA --apply --yes" >&2
+		exit 5
+	fi
+}
+
 # NEXTVERSION1 (ompkit-d8qic; Maven release:prepare "prepare for next development iteration"): after vVERSION is
 # public, shared main moves to the next patch in one commit that also promotes the vVERSION CHANGELOG section and
 # stamps README's release line to vVERSION (the latest published release), so the next cut tags an already-green
@@ -955,12 +1013,12 @@ Agent: $agent" >"$message"
 	NEXT_SHA="$(git -C "$ROOT" rev-parse HEAD)"
 	fi
 	bounded 300 git -C "$ROOT" fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' || die "next-version commit $NEXT_SHA made; fetch before publishing failed"
-	if git -C "$ROOT" merge-base --is-ancestor refs/remotes/origin/main HEAD; then
+	if [ "${OMP_KIT_RELEASE_ADVANCE_CLONE:-0}" = 1 ]; then
+		land_next_version_advance
+	elif git -C "$ROOT" merge-base --is-ancestor refs/remotes/origin/main HEAD; then
 		bounded 900 git -C "$ROOT" -c push.followTags=false push --porcelain origin main ||
 			die "next-version commit $NEXT_SHA is on local main; NEXT_VERSION_PUSH_FAILED; retry: $resume"
 	else
-		[ "${OMP_KIT_RELEASE_ADVANCE_CLONE:-0}" = 0 ] ||
-			die "NEXT_VERSION_MAIN_MOVED: hosted main moved during the advance; retry from a fresh clone"
 		[ -f "$converge" ] || die "next-version commit $NEXT_SHA is on local main and origin moved; NEXT_VERSION_CONVERGE_MISSING: $converge; retry: $resume"
 		bounded 1800 python3 "$converge" --repo "$ROOT" --push --expect-head "$NEXT_SHA" ||
 			die "next-version commit $NEXT_SHA is on local main and origin moved; NEXT_VERSION_CONVERGE_FAILED (see above); retry: $resume"
@@ -982,9 +1040,11 @@ advance_from_hosted_main() {
 		if bounded 300 git clone --quiet --no-hardlinks --branch main --config core.hooksPath=.git/hooks -- "$origin" "$clone" &&
 			bounded 120 sh "$clone/scripts/install-commit-msg-bead.sh" "$clone" &&
 			bounded 120 sh "$clone/scripts/install-pre-push-gate.sh" "$clone"; then
-			OMP_KIT_RELEASE_ADVANCE_CLONE=1 OMP_KIT_RELEASE_LOCAL_COPIED=1 OMP_KIT_RELEASE_LOCAL_ROOT="$clone" \
+			OMP_KIT_RELEASE_LAND_REPO="${OMP_KIT_RELEASE_LAND_REPO:-$ROOT}" OMP_KIT_RELEASE_ADVANCE_CLONE=1 OMP_KIT_RELEASE_LOCAL_COPIED=1 OMP_KIT_RELEASE_LOCAL_ROOT="$clone" \
 				TMPDIR="$WORK" bounded 3000 /bin/bash "$runner" --advance-only --version "$VERSION" || rc=$?
 			[ "$rc" != 0 ] || return 0
+			# 5 is a reproduction mismatch or a land refusal: never retry it (land is called at most once).
+			[ "$rc" != 5 ] || exit 5
 		fi
 	done
 	die "could not advance v$VERSION after three fresh-main attempts"

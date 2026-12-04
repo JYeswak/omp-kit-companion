@@ -643,26 +643,30 @@ for (const scenario of ["advance-ok", "advance-failed", "install-partial"] as co
 		const trace = join(work, "hooks-ran");
 		for (const name of ["pysafe.py", "kitlib_io.py", "release-local.sh"])
 			cpSync(join(ROOT, "scripts", name), join(repo, "scripts", name));
-		// Bootstrap fixture hooks in every fresh clone, then let real Git run them for
-		// the real stock metadata commit and push. No hooks are copied from the caller.
-		for (const [installer, hook] of [["install-commit-msg-bead.sh", "pre-commit"], ["install-pre-push-gate.sh", "pre-push"]]) {
-			const hookFile = join(work, hook!);
-			const body = hook === "pre-commit"
-				? `git rev-parse HEAD >>${JSON.stringify(trace)}\n`
-				: `for _ in $(seq ${Math.ceil(fixtureDeadlineS(5) * 10)}); do
+		// Bootstrap a fixture pre-commit hook in every fresh clone, then let real Git run it for the real stock
+		// metadata commit. The advance is published by land (NEXTVERAUTO1), so no clone pushes and the pre-push
+		// installer has nothing to install. No hooks are copied from the caller.
+		const hookFile = join(work, "pre-commit");
+		writeFileSync(hookFile, `#!/bin/sh\ngit rev-parse HEAD >>${JSON.stringify(trace)}\n`);
+		chmodSync(hookFile, 0o755);
+		writeFileSync(join(repo, "scripts/install-commit-msg-bead.sh"), `#!/bin/sh\ncp -p ${JSON.stringify(hookFile)} "$1/.git/hooks/pre-commit"\n`);
+		writeFileSync(join(repo, "scripts/install-pre-push-gate.sh"), "#!/bin/sh\nexit 0\n");
+		// The land stub publishes like land does, but only once the install has started: the advance must neither
+		// wait for the install to finish nor block it. advance-failed refuses once; the release must still install.
+		const landStub = join(work, "land-stub");
+		writeFileSync(landStub, `#!/bin/sh
+[ "$1" = --exact-parent ] && [ "$3" = --apply ] && [ "$4" = --yes ] || exit 97
+for _ in $(seq ${Math.ceil(fixtureDeadlineS(5) * 10)}); do
   if [ -f ${JSON.stringify(installMark)} ]; then
     echo push >>${JSON.stringify(trace)}
-    exit ${scenario === "advance-failed" ? 1 : 0}
+${scenario === "advance-failed" ? "    echo 'LAND_PUBLICATION_REFUSED: fixture refusal' >&2\n    exit 1" : '    git push -q origin "$2:refs/heads/main"\n    exit $?'}
   fi
   sleep 0.1
 done
 echo "advance deadlocked with install" >&2
 exit 9
-`;
-			writeFileSync(hookFile, `#!/bin/sh\n${body}`);
-			chmodSync(hookFile, 0o755);
-			writeFileSync(join(repo, "scripts", installer!), `#!/bin/sh\ncp -p ${JSON.stringify(hookFile)} "$1/.git/hooks/${hook}"\n`);
-		}
+`);
+		chmodSync(landStub, 0o755);
 		f.git(repo, "add", "changelog.d/later.md", "scripts/install-commit-msg-bead.sh", "scripts/install-pre-push-gate.sh");
 		f.git(repo, "commit", "-qm", "land fixture hook providers after the tagged source");
 		f.git(repo, "push", "-q", "origin", "main");
@@ -701,7 +705,7 @@ ${releaseStage("RELEASED_AT=$(date +%s)\n", '\nelse receipt released "$URL" "$RU
 else receipt released "$URL" "$RUN_ID"; fi
 `);
 		const result = runFixture(["bash", fixture, repo, work], { cwd: repo, env: { ...f.env, TMPDIR: work,
-			AGENT_NAME: "ReleaseFixture", FIXTURE_CUTTER: join(repo, "scripts/release-local.sh") }, floor_s: 60 });
+			AGENT_NAME: "ReleaseFixture", RELEASE_LAND_CMD: landStub, FIXTURE_CUTTER: join(repo, "scripts/release-local.sh") }, floor_s: 60 });
 		const stdout = new TextDecoder().decode(result.stdout), stderr = new TextDecoder().decode(result.stderr);
 		expect(result.rc, stdout + stderr).toBe(scenario === "install-partial" ? 4 : 0);
 		expect(existsSync(installMark)).toBe(true);
@@ -718,11 +722,13 @@ else receipt released "$URL" "$RUN_ID"; fi
 		}
 		const pkg = JSON.parse(showMain(f, "package.json"));
 		if (scenario === "advance-failed") {
-			expect(stderr).toContain("ADVANCE_FAILED: v1.2.4 (rc 4)");
+			// Land refuses once: the advance is reported as its own failure (exit 5, never retried), install is untouched.
+			expect(stderr).toContain("ADVANCE_FAILED: v1.2.4 (rc 5)");
+			expect(stderr).toContain("NEXT_VERSION_LAND_REFUSED");
 			expect(stderr).not.toContain("advance deadlocked with install");
 			expect(originMain(f)).toBe(before);
 			expect([pkg.version, pkg.omp.version]).toEqual(["1.2.4", "1.2.4"]);
-			expect(readFileSync(trace, "utf8")).toBe(`${before}\npush\n`.repeat(3));
+			expect(readFileSync(trace, "utf8")).toBe(`${before}\npush\n`);
 		} else {
 			expect(stderr).toContain("ADVANCE_OK: v1.2.4");
 			expect(readFileSync(trace, "utf8")).toBe(`${before}\npush\n`);
