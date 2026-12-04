@@ -822,10 +822,38 @@ function providerRefused(output: string): boolean {
 	return /usage_limit_reached|provider_refused|rate_limit_exceeded/i.test(output);
 }
 
-/** The child's error lines: stderr plus non-JSON stdout lines. JSON stdout lines are the role's event stream, which echoes the work it did. */
+/**
+ * The child's error text. Roles run with `--mode json`, where omp reports a
+ * terminal provider failure only as the last assistant message's
+ * `stopReason: "error"` and `errorMessage` in a message_end, turn_end or
+ * agent_end event (print-mode.ts), then exits 1. Every other JSON line is the
+ * role's event stream and echoes the work it did, so it is never searched.
+ * Plain stdout lines and stderr (text-mode failures) are error lines.
+ */
 function childErrorText(child: ChildRun): string {
-	const plain = child.stdout.split("\n").filter((line) => line.trim() !== "" && !line.trimStart().startsWith("{"));
-	return `${plain.join("\n")}\n${child.stderr}`;
+	const plain: string[] = [];
+	let terminal = "";
+	for (const line of child.stdout.split("\n")) {
+		if (line.trim() === "") continue;
+		if (!line.trimStart().startsWith("{")) {
+			plain.push(line);
+			continue;
+		}
+		let event: { type?: unknown; message?: unknown; messages?: unknown };
+		try {
+			event = JSON.parse(line) as typeof event;
+		} catch {
+			continue;
+		}
+		const messages = event.type === "agent_end" && Array.isArray(event.messages) ? event.messages : event.type === "message_end" || event.type === "turn_end" ? [event.message] : [];
+		for (const message of messages) {
+			if (typeof message !== "object" || message === null) continue;
+			const { role, stopReason, errorMessage } = message as { role?: unknown; stopReason?: unknown; errorMessage?: unknown };
+			if (role !== "assistant") continue;
+			terminal = (stopReason === "error" || stopReason === "aborted") && typeof errorMessage === "string" ? errorMessage : "";
+		}
+	}
+	return `${plain.join("\n")}\n${terminal}\n${child.stderr}`;
 }
 
 /** A result file for this bead, role and label that parses and carries a verdict. */
