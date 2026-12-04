@@ -108,7 +108,8 @@ export interface PipelineLedger {
 	roles: { builder: RoleRecord; reviewer: RoleRecord; verifier: RoleRecord };
 	activeRoles: string[];
 	shas: { candidate: string | null; landed: string | null; diff: string | null };
-	reservation: { paths: string[]; released: boolean };
+	/** `holder` is the AGENT_NAME the paths are reserved under: the builder label during the build, the seat from before land. */
+	reservation: { paths: string[]; released: boolean; holder: string };
 	checkouts: { name: string; path: string; role: string }[];
 	events: string[];
 	tokensTotal: number | null;
@@ -328,6 +329,8 @@ export function resolveBudgets(opts: RoleBudgetChoice, env: Env): { builder: num
 export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
 	if (!Array.isArray(ledger.boxes)) ledger.boxes = [];
 	if (!Array.isArray(ledger.evidence)) ledger.evidence = [];
+	// Ledgers written before the holder was recorded reserved under the seat.
+	if (typeof ledger.reservation.holder !== "string") ledger.reservation.holder = ledger.seat;
 	if (ledger.budgets === undefined || ledger.budgets === null) {
 		ledger.budgets = { builder: DEFAULT_BUILDER_MAX_TOKENS, reviewer: DEFAULT_REVIEWER_MAX_TOKENS, verifier: DEFAULT_VERIFIER_MAX_TOKENS };
 	}
@@ -371,7 +374,7 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		roles: { builder: builderRecord, reviewer: reviewerRecord, verifier: verifierRecord },
 		activeRoles: [],
 		shas: { candidate: null, landed: null, diff: null },
-		reservation: { paths: declared, released: declared.length === 0 },
+		reservation: { paths: declared, released: declared.length === 0, holder: labels.builder },
 		checkouts: [],
 		events: declared.length === 0
 			? [`admitted by ${seat} for lead ${lead}; no declared paths, reservation deferred to post-review diff paths`]
@@ -503,7 +506,7 @@ async function postBlocker(env: Env, ledger: PipelineLedger, code: string, detai
 async function releaseCustody(env: Env, ledger: PipelineLedger, timeoutS: number): Promise<void> {
 	if (!ledger.reservation.released && ledger.reservation.paths.length > 0) {
 		const kit = bin(env, "PIPELINE_KIT", "omp-kit");
-		const rel = await sh([kit, "release", ...ledger.reservation.paths, "--project", ledger.repo], { env, timeoutS });
+		const rel = await sh([kit, "release", ...ledger.reservation.paths, "--project", ledger.repo], { env: { ...env, AGENT_NAME: ledger.reservation.holder }, timeoutS });
 		ledger.reservation.released = rel.rc === 0;
 		event(ledger, rel.rc === 0 ? `released reservation ${ledger.reservation.paths.join(", ")}` : `reservation release failed (rc ${String(rel.rc)}): ${rel.stderr.slice(0, 160)}`);
 	}
@@ -584,7 +587,7 @@ async function admit(ledger: PipelineLedger, env: Env, opts: { timeoutS: number;
 	// own checkout (isolation already prevents collisions while building) and
 	// the driver reserves the candidate diff's paths after APPROVE, before land.
 	if (ledger.reservation.paths.length > 0) {
-		const reserve = await sh([kit, "reserve", ...ledger.reservation.paths, "--reason", ledger.bead, "--project", ledger.repo], { env, timeoutS: opts.timeoutS });
+		const reserve = await sh([kit, "reserve", ...ledger.reservation.paths, "--reason", ledger.bead, "--project", ledger.repo], { env: { ...env, AGENT_NAME: ledger.labels.builder }, timeoutS: opts.timeoutS });
 		if (reserve.rc !== 0) {
 			return { ok: false, code: "reservation", detail: `reservation refused (rc ${String(reserve.rc)}): ${(reserve.stdout + reserve.stderr).slice(0, 240)}` };
 		}
@@ -1768,6 +1771,15 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 				ledger.shas.diff = null;
 				ledger.state = "BUILDING";
 				event(ledger, `rework round ${reworks}: rebuilding as ${ledger.labels.builder}`);
+				if (!ledger.reservation.released && ledger.reservation.paths.length > 0) {
+					// The rework builder runs under a new label: its hold must follow it.
+					try {
+						await moveReservation(ledger, env, ledger.labels.builder, [...ledger.reservation.paths], timeoutS);
+					} catch (error) {
+						if (error instanceof PipelineRefusal) return finish(error.code as PipelineState, error.message);
+						throw error;
+					}
+				}
 				writeLedgerAtomic(path, ledger);
 				try {
 					await builderStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance });
@@ -1783,14 +1795,15 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 			}
 		}
 /**
- * Post-review reservation for beads with no declared paths: after APPROVE
- * and the driver's green replay, reserve exactly the candidate diff's paths
- * before land. A held path is BLOCKED:reservation (custody released, one
- * blocker mention), never a wait loop. Beads with declared paths reserved
- * at admit and skip this.
+ * Move custody of the owned paths before land. After APPROVE and the driver's
+ * green replay the builder's holds are released (as the builder label that
+ * holds them) and exactly the candidate diff's paths are reserved under the
+ * seat, which lands. A held path is BLOCKED:reservation (custody released,
+ * one blocker mention), never a wait loop. Beads with no declared paths held
+ * nothing during the build and only reserve.
  */
 async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<void> {
-	if (ledger.reservation.paths.length > 0) return;
+	if (ledger.reservation.holder === ledger.seat && !ledger.reservation.released && ledger.reservation.paths.length > 0) return;
 	const candidate = ledger.shas.candidate ?? "";
 	const builderCheckout = ledger.checkouts.find((entry) => entry.role === "builder");
 	if (builderCheckout === undefined) {
@@ -1804,14 +1817,33 @@ async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: numb
 	if (paths.length === 0) {
 		throw new PipelineRefusal("BLOCKED:empty-diff", `candidate ${candidate.slice(0, 12)} touches no paths; an APPROVE of nothing never lands`);
 	}
+	await moveReservation(ledger, env, ledger.seat, paths, timeoutS);
+	if (ledger.paths.length === 0) ledger.paths = paths;
+}
+
+/**
+ * Release whatever the reservation's current holder holds, then reserve
+ * `paths` under `to`. Holds are matched by AGENT_NAME, so each call runs as
+ * the holder it acts for. The release lands first and is recorded, so a
+ * refused reserve leaves nothing held for terminal custody release to miss.
+ */
+async function moveReservation(ledger: PipelineLedger, env: Env, to: string, paths: string[], timeoutS: number): Promise<void> {
 	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
-	const reserve = await sh([kit, "reserve", ...paths, "--reason", ledger.bead, "--project", ledger.repo], { env, timeoutS });
-	if (reserve.rc !== 0) {
-		throw new PipelineRefusal("BLOCKED:reservation", `diff-path reservation refused (rc ${String(reserve.rc)}): ${(reserve.stdout + reserve.stderr).slice(0, 240)}`);
+	const held = ledger.reservation;
+	if (!held.released && held.paths.length > 0) {
+		const rel = await sh([kit, "release", ...held.paths, "--project", ledger.repo], { env: { ...env, AGENT_NAME: held.holder }, timeoutS });
+		if (rel.rc !== 0) {
+			throw new PipelineRefusal("BLOCKED:reservation", `release of ${held.holder}'s hold refused (rc ${String(rel.rc)}): ${(rel.stdout + rel.stderr).slice(0, 240)}`);
+		}
+		held.released = true;
+		event(ledger, `released ${held.holder}'s hold on ${held.paths.join(", ")}`);
 	}
-	ledger.paths = paths;
-	ledger.reservation = { paths, released: false };
-	event(ledger, `reserved diff paths ${paths.join(", ")} for ${ledger.bead}`);
+	const reserve = await sh([kit, "reserve", ...paths, "--reason", ledger.bead, "--project", ledger.repo], { env: { ...env, AGENT_NAME: to }, timeoutS });
+	if (reserve.rc !== 0) {
+		throw new PipelineRefusal("BLOCKED:reservation", `reservation under ${to} refused (rc ${String(reserve.rc)}): ${(reserve.stdout + reserve.stderr).slice(0, 240)}`);
+	}
+	ledger.reservation = { paths, released: false, holder: to };
+	event(ledger, `reserved ${paths.join(", ")} for ${ledger.bead} under ${to}`);
 }
 
 		// A reviewer APPROVE is acted on only when the driver's own replay is
