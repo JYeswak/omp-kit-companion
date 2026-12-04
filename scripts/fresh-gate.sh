@@ -1290,10 +1290,18 @@ if [ ! -f "$ARCHIVE_DIR/scripts/build-manifest.sh" ] || [ ! -f "$ARCHIVE_DIR/scr
 	fail "archive is missing the gate scripts"
 	exit 1
 fi
-if [ -z "$CHANGED" ] && [ -n "$BASE" ]; then
-	CHANGED=$(git -C "${FRESH_GATE_REPO:-$ROOT}" diff --name-only "$BASE" "$COMMIT")
-elif [ -z "$CHANGED" ]; then
-	CHANGED=$(git -C "${FRESH_GATE_REPO:-$ROOT}" diff-tree --root --no-commit-id --name-only -r "$COMMIT")
+# The files the candidate changes: diff-tree for a single-parent commit, or the same set against an explicit base.
+# --no-renames keeps a rename's source path (a deleted file whose importers and tests must still be selected), which
+# `git diff`'s default rename detection would fold into the destination and drop.
+commit_changed_files() {
+	if [ -n "$2" ]; then
+		git -C "$1" diff --no-renames --name-only "$2" "$3"
+	else
+		git -C "$1" diff-tree --root --no-commit-id --name-only -r "$3"
+	fi
+}
+if [ -z "$CHANGED" ]; then
+	CHANGED=$(commit_changed_files "${FRESH_GATE_REPO:-$ROOT}" "$BASE" "$COMMIT")
 fi
 # ompkit-hecp: corpus-relative paths resolve against the harness hermetic root
 # unless the caller overrides OMP_KIT_CASE_CWD (e.g. pre-push-gate), so no

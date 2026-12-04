@@ -131,8 +131,8 @@ test("LANDSIBLING1 exact-parent runs scripts/fresh-gate.sh on the exact candidat
 	expect(green.status, JSON.stringify(green.body)).toBe(0);
 	expect((green.body.data as { overall: string }).overall).toBe("PUSHED");
 	expect(remoteHead(setup.work)).toBe(setup.reviewed);
-	// The gate ran on the exact sha (arguments: --commit SHA) every time.
-	for (const line of readFileSync(gateLog, "utf8").trim().split("\n")) expect(line).toBe(`--commit ${setup.reviewed}`);
+	// The gate ran on the exact sha with the verified parent as its base (arguments: --commit SHA --base PARENT) every time.
+	for (const line of readFileSync(gateLog, "utf8").trim().split("\n")) expect(line).toBe(`--commit ${setup.reviewed} --base ${setup.base}`);
 });
 
 test("LANDSIBLING1 exact-parent refuses a candidate whose gate outlives its deadline before creating the checkout or pushing", () => {
