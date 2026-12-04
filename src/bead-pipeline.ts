@@ -17,7 +17,7 @@
  * adapters with a portable default that CI exercises.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { cpus, loadavg } from "node:os";
 import { join } from "node:path";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -216,7 +216,7 @@ export function readLedger(path: string): PipelineLedger | null {
 
 function writeLedgerAtomic(path: string, ledger: PipelineLedger): void {
 	ledger.updatedAt = new Date().toISOString();
-	const tmp = `${path}.tmp.${process.pid}`;
+	const tmp = `${path}.tmp.${randomUUID()}`;
 	writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`, "utf8");
 	renameSync(tmp, path);
 }
