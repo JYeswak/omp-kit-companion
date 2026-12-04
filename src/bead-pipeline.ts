@@ -24,7 +24,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSyn
 import { run } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { commandOf, expectedOf, judge, parseBoxes, unreplayableReason } from "./verify.ts";
-import { buildBeadPacket, PACKET_BUDGET_BYTES, PacketError, type BeadPacketInput, type PacketRole } from "./bead-packet.ts";
+import { buildBeadPacket, PACKET_BUDGET_BYTES, PacketError } from "./bead-packet.ts";
+import type { BeadPacketInput, PacketRole } from "./bead-packet.ts";
 import type { ParsedCommand } from "./cli.ts";
 
 export const PIPELINE_VERSION = 1;
@@ -91,6 +92,25 @@ export interface EvidenceRecord {
 	replayClass: ReplayClass;
 }
 
+/**
+ * One re-parent decision taken when origin/main moved between review and land,
+ * kept whole (full shas) so the lineage of an approval can be audited.
+ */
+export interface ReparentRecord {
+	fromParent: string;
+	toParent: string;
+	fromCandidate: string;
+	/** The re-parented commit: the one that lands for `reparented`; for `rework` the clean merge when there was one, else null. */
+	toCandidate: string | null;
+	/** The reviewed full-index diff hash (sha256): the bytes the approval binds. */
+	diffSha: string;
+	at: string;
+	/** `reparented`: the reviewed bytes survive on the new tip. `rework`: they do not, and the bead went back to its builder on the new tip. */
+	outcome: "reparented" | "rework";
+	/** What the rework builder was told; null for `reparented`. */
+	reason: string | null;
+}
+
 export interface PipelineLedger {
 	v: number;
 	bead: string;
@@ -112,6 +132,8 @@ export interface PipelineLedger {
 	/** `holder` is the AGENT_NAME the paths are reserved under: the builder label during the build, the seat from before land. */
 	reservation: { paths: string[]; released: boolean; holder: string };
 	checkouts: { name: string; path: string; role: string }[];
+	/** Every re-parent decision, oldest first. */
+	reparents: ReparentRecord[];
 	/** ovnfs snapshots of builder checkouts that held uncommitted or untracked work when custody was released. */
 	snapshots: { checkout: string; id: string }[];
 	events: string[];
@@ -376,6 +398,7 @@ export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
 	// Ledgers written before the holder was recorded reserved under the seat.
 	if (typeof ledger.reservation.holder !== "string") ledger.reservation.holder = ledger.seat;
 	if (!Array.isArray(ledger.snapshots)) ledger.snapshots = [];
+	if (!Array.isArray(ledger.reparents)) ledger.reparents = [];
 	if (ledger.budgets === undefined || ledger.budgets === null) {
 		ledger.budgets = { builder: DEFAULT_BUILDER_MAX_TOKENS, reviewer: DEFAULT_REVIEWER_MAX_TOKENS, verifier: DEFAULT_VERIFIER_MAX_TOKENS };
 	}
@@ -424,6 +447,7 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		reservation: { paths: declared, released: declared.length === 0, holder: labels.builder },
 		checkouts: [],
 		snapshots: [],
+		reparents: [],
 		events: declared.length === 0
 			? [`admitted by ${seat} for lead ${lead}; no declared paths, reservation deferred to post-review diff paths`]
 			: [`admitted by ${seat} for lead ${lead}`],
@@ -630,8 +654,9 @@ export const CHECKOUT_NAME_MAX = 32;
  * checkouts for one bead stay distinct and `ovnfs rm` re-derives the same
  * name. ovnfs truncates longer names, which would alias roles together.
  */
-export function checkoutName(bead: string, role: "build" | "replay" | "verify" | "parent", attempt: number): string {
-	const base = `w1-${bead}-${role}-${attempt}`.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+export function checkoutName(bead: string, role: "build" | "replay" | "verify" | "parent", attempt: number, serial = 0): string {
+	// `serial` keeps a second checkout for the same role and attempt (a replay after a re-parent) from colliding with a first one that could not be removed.
+	const base = `w1-${bead}-${role}-${attempt}${serial > 0 ? `-p${String(serial)}` : ""}`.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
 	if (base.length <= CHECKOUT_NAME_MAX) return base;
 	const hash = sha256Hex(base).slice(0, 12);
 	return `${base.slice(0, CHECKOUT_NAME_MAX - 13)}-${hash}`;
@@ -1152,6 +1177,9 @@ export async function controlRedProblem(ledger: PipelineLedger, env: Env, accept
 		ledger.checkouts.push(at);
 		await awaitCheckoutVisible(ledger, env, path);
 	}
+	// The new tip after a re-parent is not in a checkout that predates it.
+	const haveParent = await runGit(env, at.path, ["cat-file", "-e", `${ledger.parent}^{commit}`], timeoutS);
+	if (haveParent.rc !== 0) await runGit(env, at.path, ["fetch", "--no-tags", "--quiet", ledger.repo, ledger.parent], timeoutS);
 	// A previous round's overlay must not survive into this candidate's proof.
 	const reset = await runGit(env, at.path, ["reset", "--hard", "-q", ledger.parent], timeoutS);
 	const cleaned = reset.rc === 0 ? await runGit(env, at.path, ["clean", "-fdq"], timeoutS) : reset;
@@ -1853,10 +1881,10 @@ async function inReviewComment(env: Env, ledger: PipelineLedger, timeoutS: numbe
  * acted on only when the driver's own replay is green, so a reviewer that
  * waves through a passing planted failure can never reach land.
  */
-async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; acceptance: BeadAcceptance }): Promise<void> {
+async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; acceptance: BeadAcceptance; serial?: number }): Promise<void> {
 	const candidate = ledger.shas.candidate ?? "";
 	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
-	const name = checkoutName(ledger.bead, "replay", ledger.attempt);
+	const name = checkoutName(ledger.bead, "replay", ledger.attempt, opts.serial ?? 0);
 	const created = await sh([ovnfs, "new", "--name", name, "--rev", candidate], { cwd: ledger.repo, env, timeoutS: opts.timeoutS });
 	const replayPath = created.stdout.trim().split("\n").pop() ?? "";
 	if (created.rc !== 0 || replayPath === "" || !replayPath.startsWith("/")) {
@@ -1868,72 +1896,175 @@ async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS
 }
 
 
-async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<void> {
-	ledger.state = "LANDING";
-	const candidate = ledger.shas.candidate ?? "";
-	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
-	// The driver runs as the seat process (AGENT_NAME = the seat), which is the
-	// author of record for its background agents. It never passes another
-	// actor's identity: no --actor flag, seat env only.
-	const land = await sh([kit, "land", "--exact-parent", candidate, "--apply", "--yes", "--json"], {
-		cwd: ledger.repo,
-		env: { ...env, AGENT_NAME: ledger.seat },
-		timeoutS,
-	});
-	const combined = `${land.stdout}\n${land.stderr}`;
-	if (land.rc === 0) {
-		let landed = "";
-		try {
-			const data = JSON.parse(land.stdout) as { data?: { pushed_sha?: string; candidate_sha?: string } };
-			landed = data.data?.pushed_sha ?? data.data?.candidate_sha ?? "";
-		} catch {
-			landed = "";
-		}
-		if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
-			const rev = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
-			landed = rev.rc === 0 ? rev.stdout.trim() : "";
-		}
-		if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
-			throw new PipelineRefusal("LAND_SHA_UNKNOWN", "land exited 0 but named no landed SHA and origin/main is unreadable");
-		}
-		ledger.shas.landed = landed;
-		event(ledger, `landed ${landed} (exact parent ${candidate})`);
-		return;
-	}
-	const upper = combined.toUpperCase();
-	if (/RED MAIN|ANDON|RELEASE VERDICT|MAIN-ROLE|LAND_MAIN|REDMAIN/.test(upper)) {
-		throw new PipelineRefusal("BLOCKED:land-red-main", `land refused on red main / andon (rc ${String(land.rc)}): ${combined.slice(0, 240)}`);
-	}
-	if (/EXACT_PARENT_NOT_TIP|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
-		const identical = await parentMovedIdentical(env, ledger, timeoutS);
-		if (!identical) {
-			throw new PipelineRefusal("BLOCKED:parent-moved", `land refused: parent moved and the full-index diff is not byte-identical, so no rebase; rebuild on the new tip`);
-		}
-		throw new PipelineRefusal("BLOCKED:parent-moved", `land refused: parent moved; the diff is identical but re-approval of the rebased bytes is required before any land`);
-	}
-	if (/RESERVATION|RESERVED_BY|CONFLICT/.test(upper)) {
-		throw new PipelineRefusal("BLOCKED:land-reservation", `land refused on reservation conflict (rc ${String(land.rc)}): ${combined.slice(0, 240)}`);
-	}
-	throw new PipelineRefusal(`BLOCKED:land-${land.rc ?? "unknown"}`, `land refused (rc ${String(land.rc)}): ${combined.slice(0, 240)}`);
+/** Times one land may re-parent the candidate onto a newer origin/main before the bead is blocked: main moved again after every rebase. */
+const MAX_REPARENTS = 3;
+
+/** A re-parent the reviewed bytes did not survive: the bead goes back to a builder on `tip` with `reworkReason`. */
+interface ReparentRework {
+	reworkReason: string;
+	tip: string;
 }
 
 /**
- * Parent moved: rebase only when the full-index diff is byte-identical
- * (`git diff --full-index --binary` hash). Otherwise BLOCKED.
+ * Land the candidate. Returns null once it is landed; returns the rework when
+ * origin/main moved and the reviewed change cannot be re-parented onto the new
+ * tip with its bytes unchanged (the caller sends the bead back to a builder).
  */
-async function parentMovedIdentical(env: Env, ledger: PipelineLedger, timeoutS: number): Promise<boolean> {
+async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance }): Promise<ReparentRework | null> {
+	ledger.state = "LANDING";
+	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
+	for (let reparents = 0; ; reparents++) {
+		const candidate = ledger.shas.candidate ?? "";
+		// The driver runs as the seat process (AGENT_NAME = the seat), which is the
+		// author of record for its background agents. It never passes another
+		// actor's identity: no --actor flag, seat env only.
+		const land = await sh([kit, "land", "--exact-parent", candidate, "--apply", "--yes", "--json"], {
+			cwd: ledger.repo,
+			env: { ...env, AGENT_NAME: ledger.seat },
+			timeoutS,
+		});
+		const combined = `${land.stdout}\n${land.stderr}`;
+		if (land.rc === 0) {
+			let landed = "";
+			try {
+				const data = JSON.parse(land.stdout) as { data?: { pushed_sha?: string; candidate_sha?: string } };
+				landed = data.data?.pushed_sha ?? data.data?.candidate_sha ?? "";
+			} catch {
+				landed = "";
+			}
+			if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
+				const rev = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
+				landed = rev.rc === 0 ? rev.stdout.trim() : "";
+			}
+			if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
+				throw new PipelineRefusal("LAND_SHA_UNKNOWN", "land exited 0 but named no landed SHA and origin/main is unreadable");
+			}
+			ledger.shas.landed = landed;
+			event(ledger, `landed ${landed} (exact parent ${candidate})`);
+			return null;
+		}
+		const upper = combined.toUpperCase();
+		if (/RED MAIN|ANDON|RELEASE VERDICT|MAIN-ROLE|LAND_MAIN|REDMAIN/.test(upper)) {
+			throw new PipelineRefusal("BLOCKED:land-red-main", `land refused on red main / andon (rc ${String(land.rc)}): ${combined.slice(0, 240)}`);
+		}
+		if (/EXACT_PARENT_NOT_TIP|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
+			if (reparents >= MAX_REPARENTS) {
+				throw new PipelineRefusal("BLOCKED:parent-moved", `land refused: origin/main moved again after each of ${String(MAX_REPARENTS)} re-parents; rebuild on the new tip`);
+			}
+			const back = await reparentCandidate(ledger, env, timeoutS, ctx);
+			if (back !== null) return back;
+			continue;
+		}
+		if (/RESERVATION|RESERVED_BY|CONFLICT/.test(upper)) {
+			throw new PipelineRefusal("BLOCKED:land-reservation", `land refused on reservation conflict (rc ${String(land.rc)}): ${combined.slice(0, 240)}`);
+		}
+		throw new PipelineRefusal(`BLOCKED:land-${land.rc ?? "unknown"}`, `land refused (rc ${String(land.rc)}): ${combined.slice(0, 240)}`);
+	}
+}
+
+/**
+ * Parent moved: re-parent the reviewed commit onto the new origin/main tip
+ * without touching a working tree (`git merge-tree --write-tree` plus
+ * `git commit-tree`, keeping the candidate's author, committer and message).
+ * The reviewed change is unchanged only when the full-index diff of the new
+ * commit against the new tip hashes to the diff the reviewer approved; then
+ * the new commit becomes the builder checkout's HEAD, reaches the canonical
+ * repository that land runs in, is replayed green, and the land is retried
+ * on it (null). A conflict, or a diff whose bytes differ, is not blocked: it
+ * returns a rework, because a new diff needs a new build and a new review.
+ * BLOCKED:parent-moved is for the machinery failing (no checkout, fetch, tip
+ * or merge), never for the change itself.
+ */
+async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance }): Promise<ReparentRework | null> {
+	const blocked = (why: string): PipelineRefusal => new PipelineRefusal("BLOCKED:parent-moved", `land refused: parent moved and ${why}; rebuild on the new tip`);
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
-	if (checkout === undefined || ledger.shas.candidate === null) return false;
-	const fetch = await runGit(env, ledger.repo, ["fetch", "origin", "refs/heads/main"], timeoutS);
-	if (fetch.rc !== 0) return false;
-	const tip = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
-	if (tip.rc !== 0) return false;
-	const newBase = tip.stdout.trim();
-	if (newBase === ledger.parent) return false;
-	const oldDiff = await runGit(env, checkout.path, ["diff", "--full-index", "--binary", ledger.parent, ledger.shas.candidate, "--"], timeoutS);
-	const newDiff = await runGit(env, checkout.path, ["diff", "--full-index", "--binary", newBase, ledger.shas.candidate, "--"], timeoutS);
-	if (oldDiff.rc !== 0 || newDiff.rc !== 0) return false;
-	return sha256Hex(oldDiff.stdout) === sha256Hex(newDiff.stdout);
+	const old = ledger.shas.candidate;
+	const reviewed = ledger.shas.diff;
+	if (checkout === undefined || old === null || reviewed === null) throw blocked("there is no builder checkout or reviewed candidate to re-parent");
+	const fetched = await runGit(env, ledger.repo, ["fetch", "origin", "refs/heads/main"], timeoutS);
+	if (fetched.rc !== 0) throw blocked(`origin/main could not be fetched (rc ${String(fetched.rc)})`);
+	const tipRead = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
+	const newBase = tipRead.stdout.trim();
+	if (tipRead.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(newBase)) throw blocked("origin/main is unreadable");
+	if (newBase === ledger.parent) throw blocked(`the candidate's parent already is origin/main ${newBase.slice(0, 12)}`);
+	const tipRef = "refs/pipeline/reparent-tip";
+	const pulled = await runGit(env, checkout.path, ["fetch", "--no-tags", "--quiet", ledger.repo, `+refs/remotes/origin/main:${tipRef}`], timeoutS);
+	const pulledTip = await runGit(env, checkout.path, ["rev-parse", "--verify", tipRef], timeoutS);
+	if (pulled.rc !== 0 || pulledTip.rc !== 0) throw blocked(`the new tip could not be brought into the builder checkout (rc ${String(pulled.rc)}): ${pulled.stderr.slice(0, 160)}`);
+	const tip = pulledTip.stdout.trim();
+	const fromParent = ledger.parent;
+	const sendBack = (why: string, toCandidate: string | null): ReparentRework => {
+		const reason = `origin/main moved ${fromParent.slice(0, 12)} -> ${tip.slice(0, 12)} while your commit ${old.slice(0, 12)} was in review, and ${why}. Rebuild the same change as exactly one commit whose parent is ${tip}: the tip is in your checkout as ${tipRef} (git rebase --onto ${tip} ${fromParent} HEAD, resolve any conflicts), then report that commit.`;
+		ledger.reparents.push({ fromParent, toParent: tip, fromCandidate: old, toCandidate, diffSha: reviewed, at: new Date().toISOString(), outcome: "rework", reason });
+		event(ledger, `re-parent of ${old} onto origin/main ${tip} needs a rework: ${why}`);
+		return { reworkReason: reason, tip };
+	};
+	const merged = await runGit(env, checkout.path, ["merge-tree", "--write-tree", "--name-only", "--no-messages", `--merge-base=${fromParent}`, tip, old], timeoutS);
+	const mergedLines = merged.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+	if (merged.rc === 1) return sendBack(`it conflicts with the new tip${mergedLines.length > 1 ? ` (${mergedLines.slice(1).join(", ").slice(0, 120)})` : ""}`, null);
+	const tree = mergedLines[0] ?? "";
+	if (merged.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) throw blocked(`the merge with the new tip could not be computed (rc ${String(merged.rc)}): ${merged.stderr.slice(0, 160)}`);
+	const meta = await runGit(env, checkout.path, ["show", "-s", "--format=%an%x1f%ae%x1f%aD%x1f%cn%x1f%ce%x1f%B", old], timeoutS);
+	const [authorName, authorEmail, authorDate, committerName, committerEmail, ...rest] = meta.stdout.split("\x1f");
+	const message = rest.join("\x1f").trimEnd();
+	if (meta.rc !== 0 || authorName === undefined || authorEmail === undefined || authorDate === undefined || committerName === undefined || committerEmail === undefined || message === "") {
+		throw blocked("the candidate commit's identity and message could not be read");
+	}
+	const made = await sh([bin(env, "PIPELINE_GIT", "git"), "commit-tree", tree, "-p", tip, "-m", message], {
+		cwd: checkout.path,
+		env: { ...noReplaceEnv(env), GIT_AUTHOR_NAME: authorName, GIT_AUTHOR_EMAIL: authorEmail, GIT_AUTHOR_DATE: authorDate, GIT_COMMITTER_NAME: committerName, GIT_COMMITTER_EMAIL: committerEmail },
+		timeoutS,
+	});
+	const next = made.stdout.trim();
+	if (made.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(next)) throw blocked(`the re-parented commit could not be created (rc ${String(made.rc)}): ${made.stderr.slice(0, 160)}`);
+	const diff = await runGit(env, checkout.path, ["diff", "--full-index", "--binary", tip, next, "--"], timeoutS);
+	if (diff.rc !== 0) throw blocked("the re-parented diff could not be read");
+	const nextDiff = sha256Hex(diff.stdout);
+	if (nextDiff !== reviewed) return sendBack(`re-parenting it merges cleanly but changes the reviewed diff (${reviewed.slice(0, 12)} -> ${nextDiff.slice(0, 12)}), so it needs a new review`, next);
+	// Make the new commit the builder checkout's HEAD: that is how a candidate becomes visible to the other checkouts through the `ovnfs/<name>` remote.
+	const moved = await runGit(env, checkout.path, ["checkout", "--quiet", "--detach", next], timeoutS);
+	if (moved.rc !== 0) throw blocked(`the builder checkout could not move to the re-parented commit (rc ${String(moved.rc)}): ${moved.stderr.slice(0, 160)}`);
+	// `omp-kit land --exact-parent` resolves the commit in the canonical repository and never fetches it.
+	const brought = await runGit(env, ledger.repo, ["fetch", "--no-tags", "--quiet", checkout.path, next], timeoutS);
+	if (brought.rc !== 0) throw blocked(`the re-parented commit could not be fetched into ${ledger.repo} (rc ${String(brought.rc)}): ${brought.stderr.slice(0, 160)}`);
+	ledger.reparents.push({ fromParent, toParent: tip, fromCandidate: old, toCandidate: next, diffSha: reviewed, at: new Date().toISOString(), outcome: "reparented", reason: null });
+	ledger.parent = tip;
+	ledger.shas.candidate = next;
+	ledger.roles.builder.candidateSha = next;
+	event(ledger, `re-parented ${old} onto origin/main ${tip} as ${next}; reviewed diff ${reviewed} byte-identical (parent was ${fromParent})`);
+	// A replay checkout that cannot be removed stays in the ledger so custody release cleans it; the next replay takes a distinct name.
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
+	const kept: PipelineLedger["checkouts"] = [];
+	for (const entry of ledger.checkouts) {
+		if (entry.role !== "replay") {
+			kept.push(entry);
+			continue;
+		}
+		const rm = await sh([ovnfs, "rm", entry.name], { cwd: ledger.repo, env, timeoutS });
+		if (rm.rc !== 0) kept.push(entry);
+		event(ledger, rm.rc === 0 ? `removed replay checkout ${entry.name} of the old candidate` : `replay checkout ${entry.name} kept for custody release (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
+	}
+	ledger.checkouts = kept;
+	// Not persisted here: the ledger on disk keeps the reviewed state until the land finishes or the run ends, so a kill mid-re-parent resumes from review, never from a half-landed state.
+	await replayEvidence(ledger, env, { timeoutS, acceptance: ctx.acceptance, serial: ledger.reparents.length });
+	try {
+		await postBeadComment(env, ledger, `REPARENT ${old.slice(0, 12)} -> ${next.slice(0, 12)} onto origin/main ${tip.slice(0, 12)} | reviewed diff ${reviewed.slice(0, 12)} byte-identical | acceptance replayed green at the new commit`, timeoutS);
+	} catch (error) {
+		event(ledger, `reparent comment failed: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	return null;
+}
+
+/**
+ * A land-bound bead goes back to a builder: the earlier APPROVE does not cover
+ * the new bytes, and the tracker should show it in progress again. The tracker
+ * move is best effort; the rework runs either way.
+ */
+async function reopenForReparentRework(env: Env, ledger: PipelineLedger, reason: string | undefined, timeoutS: number): Promise<void> {
+	ledger.roles.reviewer.outcome = "PENDING";
+	const text = `REWORK ${ledger.bead}: ${reason ?? "origin/main moved"}`.slice(0, 700);
+	const moved = await sh([bin(env, "PIPELINE_BR", "br"), "update", ledger.bead, "--status", "in_progress", "--transition-comment", text, "--actor", ledger.seat], { env, timeoutS });
+	event(ledger, moved.rc === 0 ? "moved back to in_progress for the re-parent rework" : `in_progress transition refused (rc ${String(moved.rc)}): ${moved.stderr.slice(0, 160)}; the rework continues`);
 }
 
 async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance }): Promise<void> {
@@ -2099,6 +2230,58 @@ async function terminal(env: Env, ledger: PipelineLedger, path: string, state: P
 	};
 }
 
+/**
+ * Move custody of the owned paths before land. After APPROVE and the driver's
+ * green replay the builder's holds are released (as the builder label that
+ * holds them) and exactly the candidate diff's paths are reserved under the
+ * seat, which lands. A held path is BLOCKED:reservation (custody released,
+ * one blocker mention), never a wait loop. Beads with no declared paths held
+ * nothing during the build and only reserve.
+ */
+async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<void> {
+	if (ledger.reservation.holder === ledger.seat && !ledger.reservation.released && ledger.reservation.paths.length > 0) return;
+	const candidate = ledger.shas.candidate ?? "";
+	const builderCheckout = ledger.checkouts.find((entry) => entry.role === "builder");
+	if (builderCheckout === undefined) {
+		throw new PipelineRefusal("BLOCKED:no-builder-checkout", "no builder checkout to read diff paths from; land refused");
+	}
+	const names = await runGit(env, builderCheckout.path, ["diff", "--name-only", ledger.parent, candidate, "--"], timeoutS);
+	if (names.rc !== 0) {
+		throw new PipelineRefusal("BLOCKED:diff-unreadable", `candidate diff paths unreadable (rc ${String(names.rc)}): ${names.stderr.slice(0, 160)}`);
+	}
+	const paths = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+	if (paths.length === 0) {
+		throw new PipelineRefusal("BLOCKED:empty-diff", `candidate ${candidate.slice(0, 12)} touches no paths; an APPROVE of nothing never lands`);
+	}
+	await moveReservation(ledger, env, ledger.seat, paths, timeoutS);
+	if (ledger.paths.length === 0) ledger.paths = paths;
+}
+
+/**
+ * Release whatever the reservation's current holder holds, then reserve
+ * `paths` under `to`. Holds are matched by AGENT_NAME, so each call runs as
+ * the holder it acts for. The release lands first and is recorded, so a
+ * refused reserve leaves nothing held for terminal custody release to miss.
+ */
+async function moveReservation(ledger: PipelineLedger, env: Env, to: string, paths: string[], timeoutS: number): Promise<void> {
+	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
+	const held = ledger.reservation;
+	if (!held.released && held.paths.length > 0) {
+		const rel = await sh([kit, "release", ...held.paths, "--project", ledger.repo], { env: { ...env, AGENT_NAME: held.holder }, timeoutS });
+		if (rel.rc !== 0) {
+			throw new PipelineRefusal("BLOCKED:reservation", `release of ${held.holder}'s hold refused (rc ${String(rel.rc)}): ${(rel.stdout + rel.stderr).slice(0, 240)}`);
+		}
+		held.released = true;
+		event(ledger, `released ${held.holder}'s hold on ${held.paths.join(", ")}`);
+	}
+	const reserve = await sh([kit, "reserve", ...paths, "--reason", ledger.bead, "--project", ledger.repo], { env: { ...env, AGENT_NAME: to }, timeoutS });
+	if (reserve.rc !== 0) {
+		throw new PipelineRefusal("BLOCKED:reservation", `reservation under ${to} refused (rc ${String(reserve.rc)}): ${(reserve.stdout + reserve.stderr).slice(0, 240)}`);
+	}
+	ledger.reservation = { paths, released: false, holder: to };
+	event(ledger, `reserved ${paths.join(", ")} for ${ledger.bead} under ${to}`);
+}
+
 export async function runBeadPipeline(opts: PipelineRunOptions): Promise<PipelineResult> {
 	const rawEnv = opts.env ?? cleanEnv(process.env);
 	const env: Env = { ...rawEnv };
@@ -2184,9 +2367,12 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 		ensureBoxes(ledger, fields.acceptance);
 		const acceptance: BeadAcceptance = fields.acceptance;
 		event(ledger, `acceptance: ${acceptance.boxes.map((box) => box.label).join(",")}`);
+		// A resume between a re-parent rework decision and its builder's result has no in-memory reason: the last re-parent record keeps it.
+		const lastReparent = ledger.reparents.at(-1);
+		const resumedReason = lastReparent?.outcome === "rework" ? (lastReparent.reason ?? undefined) : undefined;
 		if (ledger.state === "BUILDING" && ledger.shas.candidate === null) {
 			try {
-				await builderStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance });
+				await builderStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, ...(resumedReason === undefined ? {} : { reworkReason: resumedReason }) });
 			} catch (error) {
 				if (error instanceof PipelineRefusal && error.code === "PROVIDER_REFUSAL") {
 					return finish("PARKED:provider-refusal", error.message);
@@ -2195,164 +2381,135 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 			}
 			writeLedgerAtomic(path, ledger);
 		}
-		let reworks = ledger.roles.reviewer.outcome === "REWORK" ? 1 : 0;
-		let reworkReason: string | undefined;
-		for (;;) {
-			if (ledger.state === "BUILDING" || ledger.state === "REVIEWING") {
-				let vote: "approve" | "rework";
-				// A malformed candidate goes back to its builder before any reviewer is spawned.
-				const formatProblem = await commitFormatProblem(ledger, env, timeoutS);
-				const ratchetProblem = formatProblem === null ? await kitlibRatchetProblem(ledger, env, timeoutS) : null;
-				const redProblem = formatProblem === null && ratchetProblem === null ? await controlRedProblem(ledger, env, acceptance, timeoutS) : null;
-				const problem = formatProblem ?? ratchetProblem ?? redProblem;
-				const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : "control red-green proof";
+		let reworks = (ledger.roles.reviewer.outcome === "REWORK" ? 1 : 0) + ledger.reparents.filter((entry) => entry.outcome === "rework").length;
+		// Back to a fresh builder: a reviewer REWORK, a candidate refused before review, or a re-parent the reviewed
+		// bytes did not survive. Resolves to the result when the round ends the run, else null once the new candidate is built.
+		const reworkRound = async (reason: string | undefined, fromLand: boolean): Promise<PipelineResult | null> => {
+			ledger.attempt += 1;
+			ledger.labels.builder = `${ledger.seat}-builder-${ledger.bead}-r${reworks}`;
+			ledger.roles.builder = blankRole(ledger.labels.builder, ledger.models.builder);
+			ledger.shas.candidate = null;
+			ledger.shas.diff = null;
+			ledger.state = "BUILDING";
+			event(ledger, `rework round ${reworks}: rebuilding as ${ledger.labels.builder}`);
+			if (fromLand) await reopenForReparentRework(env, ledger, reason, timeoutS);
+			if (!ledger.reservation.released && ledger.reservation.paths.length > 0) {
+				// The rework builder runs under a new label: its hold must follow it.
 				try {
-					if (problem === null) {
-						vote = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });
-					} else {
-						event(ledger, `${problemKind} refused before review: ${problem}`);
-						vote = "rework";
-					}
+					await moveReservation(ledger, env, ledger.labels.builder, [...ledger.reservation.paths], timeoutS);
 				} catch (error) {
-					if (error instanceof PipelineRefusal && error.code === "PROVIDER_REFUSAL") {
-						return finish("PARKED:provider-refusal", error.message);
-					}
+					if (error instanceof PipelineRefusal) return finish(error.code as PipelineState, error.message);
 					throw error;
 				}
-				writeLedgerAtomic(path, ledger);
-				if (vote === "approve") break;
-				reworks += 1;
-				if (reworks > 2) {
-					return finish("BLOCKED:rework-exhausted", problem === null ? "reviewer asked for a third rework; findings go to a new bead" : `the candidate was refused before review a third time (${problemKind}): ${problem}`);
+			}
+			writeLedgerAtomic(path, ledger);
+			try {
+				await builderStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, ...(reason === undefined ? {} : { reworkReason: reason }) });
+			} catch (error) {
+				if (error instanceof PipelineRefusal && error.code === "PROVIDER_REFUSAL") {
+					return finish("PARKED:provider-refusal", error.message);
 				}
-				reworkReason = problem ?? undefined;
-				ledger.attempt += 1;
-				ledger.labels.builder = `${ledger.seat}-builder-${ledger.bead}-r${reworks}`;
-				ledger.roles.builder = blankRole(ledger.labels.builder, ledger.models.builder);
-				ledger.shas.candidate = null;
-				ledger.shas.diff = null;
-				ledger.state = "BUILDING";
-				event(ledger, `rework round ${reworks}: rebuilding as ${ledger.labels.builder}`);
-				if (!ledger.reservation.released && ledger.reservation.paths.length > 0) {
-					// The rework builder runs under a new label: its hold must follow it.
+				throw error;
+			}
+			writeLedgerAtomic(path, ledger);
+			return null;
+		};
+		// Review, replay, reserve, land. A land that finds the reviewed bytes cannot survive a moved origin/main
+		// goes back to a builder on the new tip, and the new candidate runs the whole cycle again.
+		for (;;) {
+			for (;;) {
+				if (ledger.state === "BUILDING" || ledger.state === "REVIEWING") {
+					let vote: "approve" | "rework";
+					// A malformed candidate goes back to its builder before any reviewer is spawned.
+					const formatProblem = await commitFormatProblem(ledger, env, timeoutS);
+					const ratchetProblem = formatProblem === null ? await kitlibRatchetProblem(ledger, env, timeoutS) : null;
+					const redProblem = formatProblem === null && ratchetProblem === null ? await controlRedProblem(ledger, env, acceptance, timeoutS) : null;
+					const problem = formatProblem ?? ratchetProblem ?? redProblem;
+					const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : "control red-green proof";
 					try {
-						await moveReservation(ledger, env, ledger.labels.builder, [...ledger.reservation.paths], timeoutS);
+						if (problem === null) {
+							vote = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });
+						} else {
+							event(ledger, `${problemKind} refused before review: ${problem}`);
+							vote = "rework";
+						}
 					} catch (error) {
-						if (error instanceof PipelineRefusal) return finish(error.code as PipelineState, error.message);
+						if (error instanceof PipelineRefusal && error.code === "PROVIDER_REFUSAL") {
+							return finish("PARKED:provider-refusal", error.message);
+						}
 						throw error;
 					}
+					writeLedgerAtomic(path, ledger);
+					if (vote === "approve") break;
+					reworks += 1;
+					if (reworks > 2) {
+						return finish("BLOCKED:rework-exhausted", problem === null ? "reviewer asked for a third rework; findings go to a new bead" : `the candidate was refused before review a third time (${problemKind}): ${problem}`);
+					}
+					const sent = await reworkRound(problem ?? undefined, false);
+					if (sent !== null) return sent;
+				} else {
+					break;
 				}
-				writeLedgerAtomic(path, ledger);
+			}
+			// A reviewer APPROVE is acted on only when the driver's own replay is
+			// green: replay the acceptance, control and planted failure in a fresh
+			// checkout at the candidate before the in-review comment or the land.
+			if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
 				try {
-					await builderStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, ...(reworkReason === undefined ? {} : { reworkReason }) });
+					await replayEvidence(ledger, env, { timeoutS, acceptance });
 				} catch (error) {
-					if (error instanceof PipelineRefusal && error.code === "PROVIDER_REFUSAL") {
-						return finish("PARKED:provider-refusal", error.message);
+					if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
+						return finish(error.code as PipelineState, error.message);
 					}
 					throw error;
 				}
 				writeLedgerAtomic(path, ledger);
-			} else {
-				break;
 			}
-		}
-/**
- * Move custody of the owned paths before land. After APPROVE and the driver's
- * green replay the builder's holds are released (as the builder label that
- * holds them) and exactly the candidate diff's paths are reserved under the
- * seat, which lands. A held path is BLOCKED:reservation (custody released,
- * one blocker mention), never a wait loop. Beads with no declared paths held
- * nothing during the build and only reserve.
- */
-async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<void> {
-	if (ledger.reservation.holder === ledger.seat && !ledger.reservation.released && ledger.reservation.paths.length > 0) return;
-	const candidate = ledger.shas.candidate ?? "";
-	const builderCheckout = ledger.checkouts.find((entry) => entry.role === "builder");
-	if (builderCheckout === undefined) {
-		throw new PipelineRefusal("BLOCKED:no-builder-checkout", "no builder checkout to read diff paths from; land refused");
-	}
-	const names = await runGit(env, builderCheckout.path, ["diff", "--name-only", ledger.parent, candidate, "--"], timeoutS);
-	if (names.rc !== 0) {
-		throw new PipelineRefusal("BLOCKED:diff-unreadable", `candidate diff paths unreadable (rc ${String(names.rc)}): ${names.stderr.slice(0, 160)}`);
-	}
-	const paths = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
-	if (paths.length === 0) {
-		throw new PipelineRefusal("BLOCKED:empty-diff", `candidate ${candidate.slice(0, 12)} touches no paths; an APPROVE of nothing never lands`);
-	}
-	await moveReservation(ledger, env, ledger.seat, paths, timeoutS);
-	if (ledger.paths.length === 0) ledger.paths = paths;
-}
-
-/**
- * Release whatever the reservation's current holder holds, then reserve
- * `paths` under `to`. Holds are matched by AGENT_NAME, so each call runs as
- * the holder it acts for. The release lands first and is recorded, so a
- * refused reserve leaves nothing held for terminal custody release to miss.
- */
-async function moveReservation(ledger: PipelineLedger, env: Env, to: string, paths: string[], timeoutS: number): Promise<void> {
-	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
-	const held = ledger.reservation;
-	if (!held.released && held.paths.length > 0) {
-		const rel = await sh([kit, "release", ...held.paths, "--project", ledger.repo], { env: { ...env, AGENT_NAME: held.holder }, timeoutS });
-		if (rel.rc !== 0) {
-			throw new PipelineRefusal("BLOCKED:reservation", `release of ${held.holder}'s hold refused (rc ${String(rel.rc)}): ${(rel.stdout + rel.stderr).slice(0, 240)}`);
-		}
-		held.released = true;
-		event(ledger, `released ${held.holder}'s hold on ${held.paths.join(", ")}`);
-	}
-	const reserve = await sh([kit, "reserve", ...paths, "--reason", ledger.bead, "--project", ledger.repo], { env: { ...env, AGENT_NAME: to }, timeoutS });
-	if (reserve.rc !== 0) {
-		throw new PipelineRefusal("BLOCKED:reservation", `reservation under ${to} refused (rc ${String(reserve.rc)}): ${(reserve.stdout + reserve.stderr).slice(0, 240)}`);
-	}
-	ledger.reservation = { paths, released: false, holder: to };
-	event(ledger, `reserved ${paths.join(", ")} for ${ledger.bead} under ${to}`);
-}
-
-		// A reviewer APPROVE is acted on only when the driver's own replay is
-		// green: replay the acceptance, control and planted failure in a fresh
-		// checkout at the candidate before the in-review comment or the land.
-		if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
-			try {
-				await replayEvidence(ledger, env, { timeoutS, acceptance });
-			} catch (error) {
-				if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
-					return finish(error.code as PipelineState, error.message);
+			if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
+				try {
+					await reserveDiffPaths(ledger, env, timeoutS);
+				} catch (error) {
+					if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
+						return finish(error.code as PipelineState, error.message);
+					}
+					throw error;
 				}
-				throw error;
+				writeLedgerAtomic(path, ledger);
 			}
-			writeLedgerAtomic(path, ledger);
-		}
-		if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
-			try {
-				await reserveDiffPaths(ledger, env, timeoutS);
-			} catch (error) {
-				if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
-					return finish(error.code as PipelineState, error.message);
+			if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
+				try {
+					await inReviewComment(env, ledger, timeoutS);
+				} catch (error) {
+					if (error instanceof PipelineRefusal) return finish(`BLOCKED:${error.code}`, error.message);
+					throw error;
 				}
-				throw error;
+				writeLedgerAtomic(path, ledger);
 			}
-			writeLedgerAtomic(path, ledger);
-		}
-		if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
-			try {
-				await inReviewComment(env, ledger, timeoutS);
-			} catch (error) {
-				if (error instanceof PipelineRefusal) return finish(`BLOCKED:${error.code}`, error.message);
-				throw error;
-			}
-			writeLedgerAtomic(path, ledger);
-		}
-		if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
-			ledger.state = "LANDING";
-			try {
-				await landStation(ledger, env, timeoutS);
-			} catch (error) {
-				if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
-					return finish(error.code as PipelineState, error.message);
+			// A ledger left in LANDING with nothing landed (a land that never finished) lands again; it has no landed SHA to verify.
+			if (ledger.state === "REVIEWING" || ledger.state === "BUILDING" || (ledger.state === "LANDING" && ledger.shas.landed === null)) {
+				ledger.state = "LANDING";
+				let back: ReparentRework | null;
+				try {
+					back = await landStation(ledger, env, timeoutS, { acceptance });
+				} catch (error) {
+					if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
+						return finish(error.code as PipelineState, error.message);
+					}
+					throw error;
 				}
-				throw error;
+				if (back !== null) {
+					reworks += 1;
+					if (reworks > 2) {
+						return finish("BLOCKED:parent-moved", `land refused: origin/main moved to ${back.tip.slice(0, 12)} and the reviewed change needs a rework, but the rework budget is spent: ${back.reworkReason}`);
+					}
+					ledger.parent = back.tip;
+					const sent = await reworkRound(back.reworkReason, true);
+					if (sent !== null) return sent;
+					continue;
+				}
+				writeLedgerAtomic(path, ledger);
 			}
-			writeLedgerAtomic(path, ledger);
+			break;
 		}
 		if (ledger.state === "LANDING") {
 			try {

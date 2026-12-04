@@ -1,0 +1,393 @@
+/**
+ * When origin/main moves between the build and the land, the pipeline does not
+ * stop at BLOCKED:parent-moved:
+ *   - the reviewed diff survives byte-identical on the new tip: the commit is
+ *     re-parented, replayed green and landed, with the re-parent recorded in
+ *     the ledger;
+ *   - it does not survive (a conflict, or a clean merge that changes the diff
+ *     bytes): the bead goes back to a rework builder on the new tip, counted
+ *     against the rework budget, and its new candidate is reviewed again.
+ * BLOCKED:parent-moved stays for a spent rework budget, a main that keeps
+ * moving, and machinery failures.
+ *
+ * The module under test is loaded through PIPELINE_MODULE so the planted box
+ * can point this same test at the parent commit's src/bead-pipeline.ts.
+ */
+import { expect, test } from "bun:test";
+import { run as kitRun } from "../../src/kitlib/run.ts";
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fixtureDeadlineS } from "../cli/fixture-process.ts";
+import type * as PipelineExports from "../../src/bead-pipeline.ts";
+import type { PipelineLedger } from "../../src/bead-pipeline.ts";
+import { makeHarness } from "./harness.ts";
+import type { Harness } from "./harness.ts";
+
+type PipelineModule = typeof PipelineExports;
+// Dynamic: the specifier is runtime-selected so a planted run can load the parent commit's module.
+const mod = (await import(process.env["PIPELINE_MODULE"] ?? "../../src/bead-pipeline.ts")) as PipelineModule;
+
+async function git(h: Harness, cwd: string, ...args: string[]): Promise<string> {
+	const done = await kitRun(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, env: h.env, deadline_s: fixtureDeadlineS(60) });
+	if (done.rc !== 0) throw new Error(`fixture git ${args.join(" ")} exited ${String(done.rc)}: ${new TextDecoder().decode(done.stderr).slice(0, 200)}`);
+	return new TextDecoder().decode(done.stdout).trim();
+}
+
+interface Origin {
+	bare: string;
+	/** Land one more commit on origin/main behind the pipeline's back; returns its sha. */
+	moveMain: (files: Record<string, string>) => Promise<string>;
+}
+
+/** Give the fixture repo a real `origin` at the parent. */
+async function withOrigin(h: Harness): Promise<Origin> {
+	const bare = join(h.dir, "origin.git");
+	mkdirSync(bare, { recursive: true });
+	await git(h, bare, "init", "--bare", "-q", "-b", "main");
+	await git(h, h.repo, "remote", "add", "origin", bare);
+	await git(h, h.repo, "push", "-q", "origin", `${h.parent}:refs/heads/main`);
+	await git(h, h.repo, "fetch", "-q", "origin");
+	const moveMain = async (files: Record<string, string>): Promise<string> => {
+		const clone = join(h.dir, "other-clone");
+		await git(h, h.dir, "clone", "-q", bare, clone);
+		for (const [name, text] of Object.entries(files)) writeFileSync(join(clone, name), text);
+		await git(h, clone, "add", "-A");
+		await git(h, clone, "commit", "-q", "-m", "main moved");
+		await git(h, clone, "push", "-q", "origin", "HEAD:refs/heads/main");
+		return await git(h, clone, "rev-parse", "HEAD");
+	};
+	return { bare, moveMain };
+}
+
+/**
+ * `omp-kit land --exact-parent` as the real one decides it: the commit's sole parent must be the freshly fetched origin/main.
+ * With `moving`, main moves once more, behind the pipeline's back, at the start of every land call: `unrelated` adds a
+ * new file, `conflict` appends to work.txt, where every candidate appends too.
+ */
+function installLandShim(h: Harness, moving?: { bare: string; mode: "unrelated" | "conflict" }): string {
+	const real = join(h.bin, "omp-kit");
+	renameSync(real, join(h.bin, "omp-kit.base"));
+	const log = join(h.dir, "land.log");
+	const clone = join(h.dir, "moving-clone");
+	const count = join(h.dir, "land.count");
+	const move = moving === undefined
+		? ""
+		: `n=$(cat "${count}" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "${count}"
+[ -d "${clone}" ] || git clone -q "${moving.bare}" "${clone}" || exit 9
+git -C "${clone}" fetch -q origin && git -C "${clone}" reset -q --hard origin/main || exit 9
+${moving.mode === "conflict" ? `printf 'main edit %s\\n' "$n" >> "${clone}/work.txt"` : `echo "$n" > "${clone}/moved-$n.txt"`}
+git -C "${clone}" add -A && git -C "${clone}" -c user.name=t -c user.email=t@t commit -q -m "main moved $n" && git -C "${clone}" push -q origin HEAD:refs/heads/main || exit 9
+`;
+	writeFileSync(
+		real,
+		`#!/bin/sh
+if [ "$1" != "land" ]; then exec "${join(h.bin, "omp-kit.base")}" "$@"; fi
+sha="$3"
+${move}git -C "${h.repo}" fetch -q origin refs/heads/main || exit 9
+tip=$(git -C "${h.repo}" rev-parse refs/remotes/origin/main)
+par=""
+for p in "${join(h.dir, "ovnfs")}"/*; do par=$(git -C "$p" rev-parse --verify -q "$sha^" 2>/dev/null) && break; done
+echo "$sha parent=$par tip=$tip" >> "${log}"
+if [ -z "$par" ]; then echo "LAND_EXACT_PARENT_UNKNOWN" >&2; exit 1; fi
+if [ "$par" != "$tip" ]; then echo '{"code":"LAND_EXACT_PARENT_NOT_TIP"}'; exit 1; fi
+printf '{"data":{"pushed_sha":"%s"}}' "$sha"
+`,
+	);
+	chmodSync(real, 0o755);
+	return log;
+}
+
+/**
+ * A rework builder that does what the rework reason tells a real one to do:
+ * start from the new tip the driver put in its checkout (refs/pipeline/reparent-tip)
+ * and rebuild the same change as one commit there. The fake builder then amends
+ * that commit with its usual files, so the candidate is parented on the new tip.
+ */
+function installRebuildOnTip(h: Harness): void {
+	const real = join(h.bin, "omp");
+	renameSync(real, join(h.bin, "omp.base"));
+	writeFileSync(
+		real,
+		`#!/bin/sh
+label=""; prev=""
+for a in "$@"; do if [ "$prev" = "--agent-name" ]; then label="$a"; fi; prev="$a"; done
+case "$label" in
+*-r[0-9])
+	tip=$(git rev-parse --verify -q refs/pipeline/reparent-tip) && git reset -q --hard "$tip" && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m placeholder;;
+esac
+exec "${join(h.bin, "omp.base")}" "$@"
+`,
+	);
+	chmodSync(real, 0o755);
+}
+
+function landLog(path: string): { sha: string; parent: string; tip: string }[] {
+	return readFileSync(path, "utf8")
+		.split("\n")
+		.filter((line) => line.trim() !== "")
+		.map((line) => {
+			const match = /^(\S+) parent=(\S*) tip=(\S+)$/.exec(line);
+			if (match === null) throw new Error(`unparseable land log line: ${line}`);
+			return { sha: match[1] as string, parent: match[2] as string, tip: match[3] as string };
+		});
+}
+
+async function runPipeline(h: Harness, bead: string, sub: "run" | "resume" = "run"): Promise<{ code: number; data: Record<string, unknown> }> {
+	const saved = new Map<string, string | undefined>();
+	// An ambient PIPELINE_OMP / PIPELINE_KIT (a pipeline-spawned shell has them) would bypass the PATH shims; blank means "use the default name".
+	const ambient = Object.fromEntries(["PIPELINE_OMP", "PIPELINE_KIT", "PIPELINE_BR", "PIPELINE_VB", "PIPELINE_OVNFS", "PIPELINE_GIT", "OMP_KIT_BOARD_CLI"].map((key) => [key, ""]));
+	for (const [key, value] of Object.entries({ ...h.env, ...ambient })) {
+		saved.set(key, process.env[key]);
+		process.env[key] = value;
+	}
+	try {
+		const flags: Record<string, string | true> = { "--bead": bead, "--result-dir": h.resultDir, "--board-channel": "testchan" };
+		if (sub === "run") Object.assign(flags, { "--repo": h.repo, "--parent": h.parent });
+		const out = await mod.pipelineCommand(h.request(sub, flags));
+		return { code: out.code, data: out.data as Record<string, unknown> };
+	} finally {
+		for (const [key, value] of saved) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
+}
+
+function ledgerOf(h: Harness, bead: string): PipelineLedger {
+	return JSON.parse(readFileSync(join(h.resultDir, `${bead}.json`), "utf8")) as PipelineLedger;
+}
+
+const SHA = /^[0-9a-f]{40}$/;
+
+function reviewerRuns(h: Harness): number {
+	return h.calls("omp").filter((line) => line.includes("--agent-name") && line.includes("-reviewer-")).length;
+}
+
+test("main moved on an unrelated file: the reviewed commit is re-parented, replayed and landed, and the ledger records it", async () => {
+	const h = await makeHarness();
+	const origin = await withOrigin(h);
+	const log = installLandShim(h);
+	h.mkBead("kit-rp1");
+	const newTip = await origin.moveMain({ "other.txt": "unrelated main change\n" });
+
+	const out = await runPipeline(h, "kit-rp1");
+	expect(out.data["state"]).toBe("CLOSED");
+
+	// Two lands: the first on the commit built on the old parent (refused), the second on one parented on the new tip.
+	const lands = landLog(log);
+	expect(lands.length).toBe(2);
+	expect(lands[0]?.parent).toBe(h.parent);
+	expect(lands[0]?.tip).toBe(newTip);
+	expect(lands[1]?.parent).toBe(newTip);
+	expect(lands[1]?.sha).not.toBe(lands[0]?.sha);
+
+	const ledger = ledgerOf(h, "kit-rp1");
+	expect(ledger.shas.landed).toBe(lands[1]?.sha as string);
+	expect(ledger.shas.candidate).toBe(lands[1]?.sha as string);
+	expect(ledger.parent).toBe(newTip);
+	// No second review, no rework: the approval binds the diff, which did not change.
+	expect(ledger.attempt).toBe(1);
+	expect(reviewerRuns(h)).toBe(1);
+	// The structured record keeps every full sha and the reviewed diff hash.
+	expect(ledger.reparents.length).toBe(1);
+	const record = ledger.reparents[0];
+	expect(record).toMatchObject({ outcome: "reparented", reason: null, fromParent: h.parent, toParent: newTip, fromCandidate: lands[0]?.sha, toCandidate: lands[1]?.sha, diffSha: ledger.shas.diff });
+	expect(record?.fromCandidate).toMatch(SHA);
+	expect(record?.toCandidate).toMatch(SHA);
+	expect(record?.diffSha).toMatch(/^[0-9a-f]{64}$/);
+	expect(Number.isNaN(Date.parse(record?.at ?? ""))).toBe(false);
+	expect(ledger.events.some((line) => /re-parented .* onto origin\/main .*byte-identical/.test(line) && line.includes(record?.toCandidate as string) && line.includes(record?.fromCandidate as string))).toBe(true);
+	// Land runs in the canonical repo and never fetches: the new commit must already be there.
+	await git(h, h.repo, "cat-file", "-e", `${lands[1]?.sha as string}^{commit}`);
+	// Replayed at the old candidate, at the re-parented one, and by the verifier: every box three times.
+	const replayed = ledger.evidence.filter((entry) => entry.replayClass === "driver-replayed");
+	expect(replayed.length).toBe(ledger.boxes.length * 3);
+	expect(h.calls("br").some((line) => line.includes("comments add kit-rp1") && line.includes("REPARENT"))).toBe(true);
+}, fixtureDeadlineS(180) * 1000);
+
+test("main moved on a file the change also edits (clean merge, different bytes): rework on the new tip, reviewed again, then landed", async () => {
+	const h = await makeHarness();
+	const origin = await withOrigin(h);
+	const log = installLandShim(h);
+	installRebuildOnTip(h);
+	h.mkBead("kit-rp2");
+	// The change appends to work.txt; main inserts a line before it. git merges the two cleanly, so only the diff-bytes check catches it.
+	const newTip = await origin.moveMain({ "work.txt": "zero\none\n" });
+
+	const out = await runPipeline(h, "kit-rp2");
+	expect(out.data["state"]).toBe("CLOSED");
+
+	// The first land refused the commit built on the old parent; the second landed the rework's commit, parented on the new tip.
+	const lands = landLog(log);
+	expect(lands.length).toBe(2);
+	expect(lands[0]?.parent).toBe(h.parent);
+	expect(lands[1]?.parent).toBe(newTip);
+	const ledger = ledgerOf(h, "kit-rp2");
+	expect(ledger.shas.landed).toBe(lands[1]?.sha as string);
+	expect(ledger.parent).toBe(newTip);
+	// A rework counted against the budget, built by the next builder label, and its new diff was reviewed again.
+	expect(ledger.attempt).toBe(2);
+	expect(ledger.labels.builder).toBe("TestSeat-builder-kit-rp2-r1");
+	expect(ledger.events.some((line) => line.includes("rework round 1: rebuilding as TestSeat-builder-kit-rp2-r1"))).toBe(true);
+	expect(reviewerRuns(h)).toBe(2);
+	expect(ledger.roles.reviewer.attempt).toBe(2);
+	expect(ledger.shas.diff).not.toBe(ledger.reparents[0]?.diffSha);
+	// The record names both sides, the clean merge it could not keep, and the reason handed to the builder.
+	expect(ledger.reparents.length).toBe(1);
+	const record = ledger.reparents[0];
+	expect(record).toMatchObject({ outcome: "rework", fromParent: h.parent, toParent: newTip });
+	expect(record?.fromCandidate).toMatch(SHA);
+	expect(record?.toCandidate).toMatch(SHA);
+	expect(record?.reason).toContain(newTip);
+	expect(record?.reason).toMatch(/changes the reviewed diff/);
+	expect(record?.reason).toContain("refs/pipeline/reparent-tip");
+	// Red-green proof, replay and review all ran again against the new parent: nothing landed unreviewed.
+	expect(ledger.events.some((line) => line.includes(`is red at the parent ${newTip.slice(0, 12)}`))).toBe(true);
+	const replayed = ledger.evidence.filter((entry) => entry.replayClass === "driver-replayed");
+	expect(replayed.length).toBe(ledger.boxes.length * 3);
+	// The tracker shows the bead in progress again while the rework builder works.
+	expect(h.calls("br").some((line) => line.includes("update kit-rp2 --status in_progress"))).toBe(true);
+}, fixtureDeadlineS(240) * 1000);
+
+test("main moved into the same hunk (conflict): rework on the new tip with the conflicted path, then landed", async () => {
+	const h = await makeHarness();
+	const origin = await withOrigin(h);
+	const log = installLandShim(h);
+	installRebuildOnTip(h);
+	h.mkBead("kit-rp3");
+	const newTip = await origin.moveMain({ "work.txt": "one\nmain wrote here first\n" });
+
+	const out = await runPipeline(h, "kit-rp3");
+	expect(out.data["state"]).toBe("CLOSED");
+	const lands = landLog(log);
+	expect(lands.length).toBe(2);
+	expect(lands[1]?.parent).toBe(newTip);
+	const ledger = ledgerOf(h, "kit-rp3");
+	expect(ledger.parent).toBe(newTip);
+	expect(ledger.attempt).toBe(2);
+	expect(reviewerRuns(h)).toBe(2);
+	expect(ledger.reparents.length).toBe(1);
+	expect(ledger.reparents[0]).toMatchObject({ outcome: "rework", toParent: newTip, toCandidate: null });
+	expect(ledger.reparents[0]?.reason).toMatch(/conflicts with the new tip \(work\.txt\)/);
+}, fixtureDeadlineS(240) * 1000);
+
+test("a rework that conflicts again after every land spends the rework budget and ends BLOCKED:parent-moved", async () => {
+	const h = await makeHarness();
+	const origin = await withOrigin(h);
+	const log = installLandShim(h, { bare: origin.bare, mode: "conflict" });
+	installRebuildOnTip(h);
+	h.mkBead("kit-rp4");
+
+	const out = await runPipeline(h, "kit-rp4");
+	expect(out.data["state"]).toBe("BLOCKED:parent-moved");
+	expect(String(out.data["detail"])).toMatch(/rework budget is spent/);
+	// Land 1 and 2 each sent the bead back to a builder; the third had no rework left.
+	expect(landLog(log).length).toBe(3);
+	const ledger = ledgerOf(h, "kit-rp4");
+	expect(ledger.shas.landed).toBeNull();
+	expect(ledger.attempt).toBe(3);
+	expect(ledger.reparents.filter((entry) => entry.outcome === "rework").length).toBe(3);
+}, fixtureDeadlineS(360) * 1000);
+
+test("main moves again after every re-parent: three re-parents, then BLOCKED:parent-moved with nothing landed", async () => {
+	const h = await makeHarness();
+	const origin = await withOrigin(h);
+	const log = installLandShim(h, { bare: origin.bare, mode: "unrelated" });
+	h.mkBead("kit-rp5");
+
+	const out = await runPipeline(h, "kit-rp5");
+	expect(out.data["state"]).toBe("BLOCKED:parent-moved");
+	expect(String(out.data["detail"])).toMatch(/moved again after each of 3 re-parents/);
+	// The first land plus one per re-parent; the fourth refusal ends it.
+	const lands = landLog(log);
+	expect(lands.length).toBe(4);
+	const ledger = ledgerOf(h, "kit-rp5");
+	expect(ledger.shas.landed).toBeNull();
+	expect(ledger.reparents.length).toBe(3);
+	expect(ledger.reparents.every((entry) => entry.outcome === "reparented")).toBe(true);
+	// Each re-parent starts from the previous one's result, and each lands a different commit.
+	for (let i = 1; i < ledger.reparents.length; i++) {
+		expect(ledger.reparents[i]?.fromParent).toBe(ledger.reparents[i - 1]?.toParent);
+		expect(ledger.reparents[i]?.fromCandidate).toBe(ledger.reparents[i - 1]?.toCandidate as string);
+	}
+	expect(new Set(lands.map((entry) => entry.sha)).size).toBe(4);
+}, fixtureDeadlineS(240) * 1000);
+
+test("a replay failure at the re-parented commit is BLOCKED:replay-fail and the commit never lands", async () => {
+	const h = await makeHarness();
+	const origin = await withOrigin(h);
+	const log = installLandShim(h);
+	// Green at the reviewed commit; main's new file makes it red at the re-parented one.
+	h.mkBead("kit-rp6", {
+		boxes: [
+			"- [ ] [a] [build] first: no other file yet: `test ! -e other.txt` -> rc 0",
+			"- [ ] [b] [build] control: the build is present: `git grep -q 'pipeline build' -- src` -> rc 0",
+			"- [ ] [c] [build] planted: the planted command fails: `false` -> rc 1",
+		],
+	});
+	await origin.moveMain({ "other.txt": "unrelated main change\n" });
+
+	const out = await runPipeline(h, "kit-rp6");
+	expect(out.data["state"]).toBe("BLOCKED:replay-fail");
+	expect(landLog(log).length).toBe(1);
+	const ledger = ledgerOf(h, "kit-rp6");
+	expect(ledger.shas.landed).toBeNull();
+	// The re-parent happened and was recorded; box a failed at it after passing at the reviewed commit.
+	expect(ledger.reparents.length).toBe(1);
+	const verdicts = ledger.evidence.filter((entry) => entry.box === "a" && entry.replayClass === "driver-replayed").map((entry) => entry.outcome);
+	expect(verdicts).toEqual(["pass", "fail"]);
+}, fixtureDeadlineS(180) * 1000);
+
+test("a replay checkout that cannot be removed stays in the ledger, and the next replay takes a distinct name", async () => {
+	const h = await makeHarness();
+	const origin = await withOrigin(h);
+	installLandShim(h);
+	h.mkBead("kit-rp7");
+	// `ovnfs rm` of the first replay checkout fails once, as it does when the checkout is busy.
+	const real = join(h.bin, "ovnfs");
+	renameSync(real, join(h.bin, "ovnfs.base"));
+	const flag = join(h.dir, "rm-failed");
+	writeFileSync(
+		real,
+		`#!/bin/sh
+if [ "$1" = "rm" ] && [ "$2" = "w1-kit-rp7-replay-1" ] && [ ! -f "${flag}" ]; then
+	touch "${flag}"; echo "ovnfs $*" >> "${join(h.dir, "ovnfs.log")}"; echo "checkout busy" >&2; exit 1
+fi
+exec "${join(h.bin, "ovnfs.base")}" "$@"
+`,
+	);
+	chmodSync(real, 0o755);
+	await origin.moveMain({ "other.txt": "unrelated main change\n" });
+
+	const out = await runPipeline(h, "kit-rp7");
+	expect(out.data["state"]).toBe("CLOSED");
+	const ledger = ledgerOf(h, "kit-rp7");
+	expect(ledger.events.some((line) => line.includes("replay checkout w1-kit-rp7-replay-1 kept for custody release"))).toBe(true);
+	const ovnfs = h.calls("ovnfs");
+	expect(ovnfs.filter((line) => line.includes("new --name w1-kit-rp7-replay-1 ")).length).toBe(1);
+	expect(ovnfs.filter((line) => line.includes("new --name w1-kit-rp7-replay-1-p1 ")).length).toBe(1);
+	// The failed removal at the re-parent, and the retry by custody release at the end.
+	expect(ovnfs.filter((line) => line.startsWith("ovnfs rm w1-kit-rp7-replay-1") && !line.includes("-p1")).length).toBe(2);
+}, fixtureDeadlineS(180) * 1000);
+
+test("a ledger left in LANDING with nothing landed resumes by landing, not by verifying an empty SHA", async () => {
+	const h = await makeHarness();
+	h.mkBead("kit-rp8");
+	expect((await runPipeline(h, "kit-rp8")).data["state"]).toBe("CLOSED");
+	// The state a persist inside the re-parent used to leave: LANDING, nothing landed, the verifier not yet run.
+	const path = join(h.resultDir, "kit-rp8.json");
+	const ledger = ledgerOf(h, "kit-rp8");
+	ledger.state = "LANDING";
+	ledger.shas.landed = null;
+	ledger.roles.verifier.outcome = "PENDING";
+	ledger.roles.verifier.attempt = 0;
+	ledger.roles.verifier.candidateSha = null;
+	writeFileSync(path, JSON.stringify(ledger));
+
+	const out = await runPipeline(h, "kit-rp8", "resume");
+	expect(out.data["state"]).not.toBe("BLOCKED:verify-checkout");
+	expect(out.data["state"]).toBe("CLOSED");
+	const resumed = ledgerOf(h, "kit-rp8");
+	expect(resumed.shas.landed).toBe(h.landed);
+	expect(resumed.events.some((line) => line.includes("resumed from LANDING"))).toBe(true);
+}, fixtureDeadlineS(180) * 1000);
