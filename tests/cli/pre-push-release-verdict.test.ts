@@ -178,11 +178,13 @@ test("verified FAIL mentions the author once; overdue is separate and missing au
 test("a store path too long for the 600-char post becomes a resolvable pointer, never a cut path", () => {
 	const f = fixture();
 	const red = f.commit("attributed red under a deep store", "LandingSeat");
-	// Push the store path far past the old 270-char cut so the whole
-	// message cannot fit the 600-char Board cap whatever the root depth.
-	const deep = join(f.store, "d".repeat(150), "e".repeat(150));
-	mkdirSync(deep, { recursive: true });
+	// Grow the store path until the whole message exceeds the 600-char Board
+	// cap from this root, however shallow (a fixed depth fit at 594 on CI).
 	const name = `${"a".repeat(40)}.main.${"b".repeat(64)}.log`;
+	const prefix = `@[local:user:josh+landingseat] VERDICT ${red} FAIL. First failing file: ${f.suite}. Log: `;
+	let deep = f.store;
+	while (`${prefix}${join(deep, name)}`.length <= 600) deep = join(deep, "d".repeat(150));
+	mkdirSync(deep, { recursive: true });
 	const logPath = join(deep, name);
 	writeFileSync(logPath, "fixture red\n");
 	const harness = [
