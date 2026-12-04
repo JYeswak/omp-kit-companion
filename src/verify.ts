@@ -36,7 +36,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep 
 import { run, type RunResult } from "./kitlib/run.ts";
 import { appendLocalLesson, readLessonsLog } from "./lessons.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { checkPublishedCommits, preflightBead } from "./preflight.ts";
+import { checkPublishedCommits, preflightBead, type PublishedCommitCheck } from "./preflight.ts";
 import { installReadonlyBr, resolveRealBr } from "./kitlib/readonly-br.ts";
 import { observeAuthorClaim, observeWorkingModel } from "./model-ledger.ts";
 import { beginVerifyAttempt, finalizeVerifyAttempt, resolveVerifyStateRoot } from "./verify-ledger.ts";
@@ -894,12 +894,23 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	if (blocking.some(f => f.code === "SELF_CLOSE")) return { ok: false, code: "NON_AUTHOR_REQUIRED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: ${input.actor} is the assignee`).join("\n"), acts };
 	// VERIFYOPEN1 keeps open beads eligible for a non-author replay. Active work must
 	// complete its author's in_review handoff first; replay cannot bypass that transition.
+	// VERIFYBLOCKED1 (ompkit-id3dl): status is process evidence; ancestry plus a green replay is the work. A blocked or
+	// in_progress bead whose export is already an ancestor of origin/main is admitted as an open one is; an unlanded
+	// sha keeps the in_review requirement.
 	// Unticked boxes are judged and ticked below, not refused before replay.
-	if (blocking.some(f => f.code === "NOT_IN_REVIEW" && !f.detail.endsWith(" is open")) || blocking.some(f => f.code === "UNJUDGED")) {
+	const unlanded = blocking.filter(f => f.code === "NOT_IN_REVIEW" && !f.detail.endsWith(" is open"));
+	const unjudged = blocking.some(f => f.code === "UNJUDGED");
+	let publication: PublishedCommitCheck | undefined;
+	let landedAdmission = false;
+	if (unlanded.length > 0 && !unjudged && unlanded.every(f => f.detail.endsWith(" is blocked") || f.detail.endsWith(" is in_progress"))) {
+		publication = (await checkPublishedCommits(input.repo, [input.exportSha]))[0]!;
+		landedAdmission = publication.status === "PUBLISHED";
+	}
+	if ((unlanded.length > 0 && !landedAdmission) || unjudged) {
 		const findings = blocking.map(f => `${f.code}: ${f.detail}${f.code === "NOT_IN_REVIEW" ? "; complete the author's supported in_review handoff before verify" : ""}`);
 		return { ok: false, code: "NOT_IN_REVIEW", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(findings).join("\n"), acts };
 	}
-	const publication = (await checkPublishedCommits(input.repo, [input.exportSha]))[0]!;
+	publication ??= (await checkPublishedCommits(input.repo, [input.exportSha]))[0]!;
 	if (publication.status !== "PUBLISHED") {
 		const code = publication.status === "NOT_PUBLISHED" ? "NOT_PUBLISHED" : "UNKNOWN";
 		log.push(`${code}: export ${publication.sha || input.exportSha} ${publication.detail}; publish with git_converge.py --push`);
@@ -1319,14 +1330,24 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		const shrinks = [...remaining].length * 2 < [...acceptance].length + 4;
 		acts.push(["br", "update", input.bead, "--description", `${description}\n\n## Original acceptance (before omp-kit verify moved ${deferredTags} to ${childRef})\n${acceptance}`, "--acceptance-criteria", remaining, ...(shrinks ? ["--force"] : []), "--actor", input.actor]);
 	}
+	// VERIFYBLOCKED1: the tracker workflow permits blocked/in_progress -> open -> closed (a blocked bead with an open dependency
+	// cannot be claimed into in_progress or in_review), so a landed admission records its status transition as the first act and
+	// then closes from open exactly as VERIFYOPEN1 does. An open dependency edge is reported and never refuses the close.
+	// The gate list reads the bead's current status (blocked/in_progress lists no open -> closed edge), so a landed admission keeps the
+	// report act and lets the exact gate-not-required fallback skip it on a gateless workflow.
+	const closeFrom = landedAdmission ? "open" : row.status;
+	if (landedAdmission) {
+		log.push(`landed admission: ${input.bead} was ${row.status}, not in_review; export ${input.exportSha} is an ancestor of origin/main and every box replayed green, so it closes ${row.status} -> open -> closed${row.openBlockers.length > 0 ? `; open dependency edge reported, not a refusal: ${row.openBlockers.join(", ")} (br close --force)` : ""}`);
+		acts.unshift(["br", "update", input.bead, "--status", "open", "--transition-comment", `verify landed admission by ${prover}: ${input.bead} was ${row.status}; export ${input.exportSha} is an ancestor of origin/main and every box replays green`, "--actor", input.actor]);
+	}
 	acts.push(["br", "update", input.bead, "--check-acceptance", ticks.join(","), "--actor", input.actor]);
 	// VERIFYGATE1: when the target workflow requires no min_reviewers gate for this closing transition,
 	// the report is refused rc 4 after the ticks are written. Ask first and skip the report, saying so;
 	// an unreadable answer keeps the act and the fallback below still lands the close.
-	const gateRequired = await minReviewersRequired(trackerCwd, input.bead, row.status, env);
-	if (gateRequired === false) log.push(`gate ${MIN_REVIEWERS_GATE} not required for transition '${row.status} -> closed'; skipping gate report`);
+	const gateRequired = landedAdmission ? null : await minReviewersRequired(trackerCwd, input.bead, closeFrom, env);
+	if (gateRequired === false) log.push(`gate ${MIN_REVIEWERS_GATE} not required for transition '${closeFrom} -> closed'; skipping gate report`);
 	else acts.push(["br", "gate", "report", input.bead, "--gate", MIN_REVIEWERS_GATE, "--provider", `reviewer:${prover}`, "--status", "pass", "--to", "closed", "--actor", input.actor]);
-	acts.push(["br", "close", input.bead, "--reason", reason, "--transition-comment", `CLOSED ${input.bead} by ${prover} (family: ${family})${bg === undefined ? "" : ` background verifier ${bg.label} of ${bg.parent} session ${bg.session}`}${lesson === null ? "" : `\n${lesson}`}\n${log.join("\n")}`, "--actor", input.actor]);
+	acts.push(["br", "close", input.bead, "--reason", reason, ...(landedAdmission && row.openBlockers.length > 0 ? ["--force"] : []), "--transition-comment", `CLOSED ${input.bead} by ${prover} (family: ${family})${bg === undefined ? "" : ` background verifier ${bg.label} of ${bg.parent} session ${bg.session}`}${lesson === null ? "" : `\n${lesson}`}\n${log.join("\n")}`, "--actor", input.actor]);
 	if (homeNote) log.push(`LIVEREADBACK child placed under ${homeNote}`);
 	const child = deferred.length > 0 ? childRef : undefined;
 	if (dry) return await finishAttempt({ ok: true, code: selfReplay ? "SELF_REPLAY" : "DRY_RUN", bead: input.bead, export: input.exportSha, replays, log: log.join("\n"), acts: selfReplay ? [] : acts, child: selfReplay ? undefined : child });
@@ -1530,7 +1551,7 @@ async function executeActs(acts: string[][], cwd: string, env: Record<string, st
 }
 
 /** The fields verify reads from one bead. Deferred readback candidates require an exact native withdrawal receipt before reactivation. */
-interface BeadRow { id: string; title: string; description: string; acceptance: string; status: string; assignee: string | null; createdBy: string | null; createdAt: string | null; updatedAt: string | null; labels: string[]; parent: string | null; related: string[]; readbacks: string[]; externalRef: string | null; sourceRepo: string | null }
+interface BeadRow { id: string; title: string; description: string; acceptance: string; status: string; assignee: string | null; createdBy: string | null; createdAt: string | null; updatedAt: string | null; labels: string[]; parent: string | null; related: string[]; /** Ids of `blocks` dependencies that are not closed: the edge br close refuses without --force. */ openBlockers: string[]; readbacks: string[]; externalRef: string | null; sourceRepo: string | null }
 
 async function showBead(id: string, repo: string, env: Record<string, string>, readOnly = false): Promise<BeadRow | null> {
 	const args = ["br", "show", id, "--json"];
@@ -1548,6 +1569,10 @@ async function showBead(id: string, repo: string, env: Record<string, string>, r
 	const related = (Array.isArray(record.dependencies) ? record.dependencies : [])
 		.map((dep: unknown) => dep !== null && typeof dep === "object" && "dependency_type" in dep && dep.dependency_type === "related" && "id" in dep && typeof dep.id === "string" ? dep.id : "")
 		.filter(dep => dep !== "");
+	const openBlockers = (Array.isArray(record.dependencies) ? record.dependencies : [])
+		.map((dep: unknown) => dep !== null && typeof dep === "object" && "dependency_type" in dep && dep.dependency_type === "blocks" && "id" in dep && typeof dep.id === "string"
+			&& (!("status" in dep) || (dep.status !== "closed" && dep.status !== "tombstone")) ? dep.id : "")
+		.filter(dep => dep !== "");
 	const title = field("title") ?? "";
 	// Related edges identify candidates, not authority to reuse one.
 	const readbacks = (Array.isArray(record.dependents) ? record.dependents : [])
@@ -1556,7 +1581,7 @@ async function showBead(id: string, repo: string, env: Record<string, string>, r
 			&& "status" in dep && (dep.status === "open" || dep.status === "in_progress" || dep.status === "deferred")
 			&& "id" in dep && typeof dep.id === "string" ? dep.id : "")
 		.filter(dep => dep !== "");
-	return { id: field("id") ?? id, title, description: field("description") ?? "", acceptance: field("acceptance_criteria") ?? "", status: field("status") ?? "", assignee: field("assignee"), createdBy: field("created_by"), createdAt: field("created_at"), updatedAt: field("updated_at"), labels, parent: field("parent"), related, readbacks, externalRef: field("external_ref"), sourceRepo: field("source_repo_path") || null };
+	return { id: field("id") ?? id, title, description: field("description") ?? "", acceptance: field("acceptance_criteria") ?? "", status: field("status") ?? "", assignee: field("assignee"), createdBy: field("created_by"), createdAt: field("created_at"), updatedAt: field("updated_at"), labels, parent: field("parent"), related, openBlockers, readbacks, externalRef: field("external_ref"), sourceRepo: field("source_repo_path") || null };
 }
 
 export interface LiveReadbackInput { bead: string; repo: string; trackerRepo?: string; actor: string; env?: Record<string, string>; dryRun?: boolean; family?: string; lesson?: string }

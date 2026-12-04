@@ -1,0 +1,2 @@
+### Fixed
+- `omp-kit verify <bead> --export <sha>` now closes a landed bead left in `blocked` or `in_progress` instead of refusing `NOT_IN_REVIEW`: when the export sha is an ancestor of `origin/main` and every box replays green, the close records the status transition in its comment, and an open dependency edge is reported (`br close --force`) rather than a refusal. An unlanded sha still needs the author's `in_review` handoff (ompkit-id3dl).

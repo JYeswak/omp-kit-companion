@@ -1018,11 +1018,15 @@ test("VERIFYSCRATCH1.exportroot: the export carries var/agent-tmp (gitignored, s
 	expect(br.acts()).toEqual([]);
 });
 
-test("VERIFYHANDOFFSTATE1: active work is refused before replay; author handoff enables the same published export", async () => {
+test("VERIFYHANDOFFSTATE1: active work on an unpublished export is refused before replay; publication and the author handoff enable the same export", async () => {
 	const marker = join(base, "handoff-state-replay");
+	// Its own repo: the active-work refusal needs an export that is not on origin/main (VERIFYBLOCKED1 closes a landed one), and the test publishes it later.
 	const code = await repo("handoff-state", {
 		"entered.sh": "#!/bin/sh\nprintf entered > \"$VERIFYHANDOFFSTATE1_MARKER\"\nprintf '16 pass\\n0 fail\\n'\n",
-	});
+	}, true);
+	await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "--allow-empty", "-m", "unpublished [test]"], code.dir);
+	const unpublished = (await sh(["git", "rev-parse", "HEAD"], code.dir)).trim();
+	expect(unpublished).not.toBe(code.sha);
 	const t = await policyTracker("handoff-state-t");
 	const env = { ...trackerEnv(t), VERIFYHANDOFFSTATE1_MARKER: marker };
 	const acceptance = "- [ ] [a] [build] `sh scripts/entered.sh` -> 16 pass 0 fail";
@@ -1034,7 +1038,7 @@ test("VERIFYHANDOFFSTATE1: active work is refused before replay; author handoff 
 	expect(start.rc, start.out).toBe(0);
 	const before = await row(t, id);
 	const invoke = () => run([
-		"bun", "run", "--silent", cliPath, "verify", id, "--export", code.sha,
+		"bun", "run", "--silent", cliPath, "verify", id, "--export", unpublished,
 		"--project", code.dir, "--actor", "Peer", "--lesson", "handoff state fixture", "--json",
 	], { cwd: code.dir, deadline_s: fixtureDeadlineS(30), env });
 	const refused = await invoke();
@@ -1046,6 +1050,8 @@ test("VERIFYHANDOFFSTATE1: active work is refused before replay; author handoff 
 	expect(refusal.data.acts).toEqual([]);
 	expect(existsSync(marker)).toBe(false);
 	expect(await row(t, id)).toEqual(before);
+
+	await sh(["git", "push", "-q", "origin", "HEAD:main"], code.dir);
 
 	const handoff = await brun([
 		"update", id, "--status", "in_review", "--transition-comment", "fixture author handoff", "--actor", "Author",
