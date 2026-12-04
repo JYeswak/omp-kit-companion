@@ -22,11 +22,54 @@ export interface BoardEvent {
 	by: string;
 	byHandle: string;
 	text: string;
+	/** Task thread id for task.* events (the payload id); empty otherwise. */
+	taskId: string;
+	/** Assignee actor for task.created/task.assigned; empty when unassigned or not a task event. */
+	taskFor: string;
+	/** Actor that performed the task transition (payload by.actor); empty when absent. */
+	taskBy: string;
+	/** Maker actor attached to the task message (message.task.by); empty when absent. */
+	taskMsgBy: string;
+	/** Assignee actor attached to the task message (message.task.for); empty when absent. */
+	taskMsgFor: string;
+	/** task.blocked kind (e.g. needs_input); empty otherwise. */
+	taskKind: string;
+	/** task.blocked/task.failed reason; empty otherwise. */
+	taskReason: string;
 }
 
 export interface BoardRead {
 	events: BoardEvent[];
 	cursor: string;
+}
+
+/** Joshua's own actor on a local board: posting as himself carries no profile suffix. Seats share his principal with one. */
+export const JOSHUA_ACTOR = "local:user:josh";
+
+/** A post by Joshua himself, not by one of the seats under his principal. */
+export function isJoshuaPost(by: string): boolean {
+	return by === JOSHUA_ACTOR;
+}
+
+/** The channel (threads share their root's channel) whose Joshua posts wake the chief. */
+export function isDecisionsChannel(channel: string): boolean {
+	return channel === "decisions" || channel.startsWith("decisions/");
+}
+
+/** The chief seat: the PeachLeopard agent, however its actor spells the profile. */
+export function isChiefSeat(agent: string, actor: string): boolean {
+	if (agent.toLowerCase() === "peachleopard") return true;
+	const plus = actor.toLowerCase().lastIndexOf("+");
+	return plus >= 0 && actor.slice(plus + 1).toLowerCase() === "peachleopard";
+}
+
+/** A task payload assignee naming this seat: the full actor id or its profile name. */
+export function taskAddressesSeat(forValue: string, agent: string, actor: string): boolean {
+	if (forValue === "") return false;
+	if (forValue === actor) return true;
+	const low = forValue.toLowerCase();
+	if (low === agent.toLowerCase()) return true;
+	return actor.toLowerCase().endsWith(`+${low}`);
 }
 
 /** Margin over the server-side hold for the TCP and JSON round trip. */
@@ -100,14 +143,23 @@ function parseEvents(doc: unknown): BoardRead | null {
 	const events: BoardEvent[] = [];
 	for (const raw of d.events as Array<Record<string, any>>) {
 		if (typeof raw?.cursor !== "string") continue;
+		const payload = (raw.payload ?? {}) as Record<string, any>;
+		const payloadBy = payload.by && typeof payload.by === "object" ? payload.by as Record<string, any> : null;
 		events.push({
 			cursor: raw.cursor,
 			type: str(raw.type),
-			channel: str(raw.message?.channel ?? raw.payload?.channel),
-			messageId: str(raw.message?.id ?? raw.payload?.id),
+			channel: str(raw.message?.channel ?? payload.channel),
+			messageId: str(raw.message?.id ?? payload.id),
 			by: str(raw.actor?.id),
 			byHandle: str(raw.actor?.handle) || str(raw.actor?.name),
-			text: str(raw.message?.text ?? raw.payload?.text),
+			text: str(raw.message?.text ?? payload.text),
+			taskId: str(payload.id),
+			taskFor: typeof payload.for === "string" ? payload.for : "",
+			taskBy: payloadBy !== null ? str(payloadBy.actor) : "",
+			taskMsgBy: str(raw.message?.task?.by),
+			taskMsgFor: str(raw.message?.task?.for),
+			taskKind: str(payload.kind),
+			taskReason: str(payload.reason),
 		});
 	}
 	return { events, cursor: d.cursor };
@@ -119,23 +171,73 @@ export async function boardHead(client: BoardClient, agent: string, actor: strin
 	return parseEvents(doc)?.cursor ?? null;
 }
 
-/** Direct mentions only, with a checkpoint that also consumes skipped Board activity. */
+/** Direct mentions, chief/Joshua decisions posts, and owned task block/fail events, with a checkpoint that also consumes skipped Board activity. */
 export async function boardEventsAfter(
 	client: BoardClient, agent: string, actor: string, after: string, waitS: number, signal?: AbortSignal,
-): Promise<BoardRead | null> {
+	opts: { owned?: readonly string[]; chief?: boolean } = {},
+): Promise<(BoardRead & { learned: string[]; sawEvents: boolean }) | null> {
 	const position = `after=${encodeURIComponent(after)}`;
 	const q = `${position}&wait=${Math.max(0, Math.min(300, Math.floor(waitS)))}`;
 	const read = parseEvents(await getJson(client, `/events?${q}`, agent, waitS + REQUEST_MARGIN_S, signal));
 	if (read === null) return null;
 	// A reconnecting feed can re-emit the checkpoint with its prefix. Drop that prefix without ordering opaque cursors.
 	const checkpoint = read.events.findLastIndex(e => e.cursor === after);
-	const posts = read.events.filter((e, index) => index > checkpoint && e.type === "message.posted" && e.by !== actor && e.messageId !== "");
-	if (posts.length === 0) return { events: [], cursor: read.cursor };
+	const fresh = read.events.filter((_e, index) => index > checkpoint);
+	if (fresh.length === 0) return { events: [], cursor: read.cursor, learned: [], sawEvents: false };
 
 	// Keep Board's exact direct-mention matcher; only take results in this batch, never advance on a side read.
 	const who = encodeURIComponent(actor);
 	const direct = parseEvents(await getJson(client, `/events?mentions=${who}&${position}&wait=0`, agent, 10, signal));
 	if (direct === null) return null;
 	const addressed = new Set(direct.events.map(e => e.cursor));
-	return { events: posts.filter(e => addressed.has(e.cursor)), cursor: read.cursor };
+
+	const owned = new Set(opts.owned ?? []);
+	const learned: string[] = [];
+	const wake: BoardEvent[] = [];
+	const chief = opts.chief ?? false;
+	for (const e of fresh) {
+		if (e.type === "message.posted") {
+			if (e.by === actor || e.messageId === "") continue;
+			if (addressed.has(e.cursor)) wake.push(e); // class 1: a direct mention of this seat
+			else if (chief && isJoshuaPost(e.by) && isDecisionsChannel(e.channel)) wake.push(e); // class 2: Joshua in decisions wakes the chief
+		} else if (e.type === "task.created" || e.type === "task.assigned") {
+			const key = e.taskId !== "" ? e.taskId : e.messageId;
+			if (key !== "" && (taskAddressesSeat(e.taskFor, agent, actor) || (e.type === "task.created" && (e.by === actor || e.taskBy === actor)))) {
+				if (!owned.has(key)) { owned.add(key); learned.push(key); }
+			}
+		} else if (e.type === "task.blocked" || e.type === "task.failed") {
+			const key = e.taskId !== "" ? e.taskId : e.messageId;
+			if (key === "" || e.by === actor || e.taskBy === actor) continue; // the seat's own transition never wakes it
+			if (owned.has(key) || taskAddressesSeat(e.taskFor, agent, actor)
+				|| e.taskMsgBy === actor || taskAddressesSeat(e.taskMsgFor, agent, actor)) wake.push(e); // class 3: owned task blocked/failed
+		}
+		// Everything else (task.completed/task.ready, edits, deletes, reactions, ...) is consumed silently.
+	}
+	return { events: wake, cursor: read.cursor, learned, sawEvents: true };
+}
+
+/** One bounded page of task ids from the Board's task list; null when unreadable. No pagination: a seed, not a sync. */
+const SEED_PAGE = 100;
+
+async function boardTaskIds(client: BoardClient, agent: string, query: string, signal?: AbortSignal): Promise<string[] | null> {
+	const doc = await getJson(client, `/tasks?${query}&limit=${SEED_PAGE}`, agent, 10, signal) as
+		{ tasks?: Array<{ message?: { id?: unknown }; id?: unknown }> } | null;
+	if (!doc || !Array.isArray(doc.tasks)) return null;
+	const ids: string[] = [];
+	for (const t of doc.tasks) {
+		const id = typeof t?.message?.id === "string" ? t.message.id
+			: (typeof t?.id === "string" ? t.id : "");
+		if (id !== "" && !ids.includes(id)) ids.push(id);
+	}
+	return ids;
+}
+
+/** Tasks this seat made (`owner`) or is assigned (`for`): one page each, once per seat, never per poll. */
+export async function boardSeedOwned(client: BoardClient, agent: string, actor: string, signal?: AbortSignal): Promise<string[] | null> {
+	const [made, assigned] = await Promise.all([
+		boardTaskIds(client, agent, `latest=1&owner=${encodeURIComponent(actor)}`, signal),
+		boardTaskIds(client, agent, `latest=1&for=${encodeURIComponent(actor)}`, signal),
+	]);
+	if (made === null || assigned === null) return null;
+	return [...new Set([...made, ...assigned])];
 }

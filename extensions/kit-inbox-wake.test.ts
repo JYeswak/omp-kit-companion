@@ -272,8 +272,9 @@ describe("kit-inbox-wake", () => {
 			},
 		});
 		try {
-			const deps: InboxWakeDeps = { ...f.deps, backend: "board", boardLoop: false,
-				boardClient: { url: `http://127.0.0.1:${server.port}`, token: "fixture-token" } };
+		const deps: InboxWakeDeps = { ...f.deps, backend: "board", boardLoop: false,
+			env: { AGENT_NAME: agent, BOARD_COALESCE_MS: "0" },
+			boardClient: { url: `http://127.0.0.1:${server.port}`, token: "fixture-token" } };
 			const first = harness(deps);
 			await first.start();
 			head = 2;

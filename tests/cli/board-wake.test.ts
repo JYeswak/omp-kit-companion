@@ -103,7 +103,7 @@ function seat(home: string, board: { url: string }, extra: Partial<InboxWakeDeps
 	};
 	const deps: InboxWakeDeps = {
 		home,
-		env: { AGENT_NAME: AGENT, AGENT_MAIL_PROJECT: "/repo", FLEET_MAIL_BACKEND: "board", ...env },
+		env: { AGENT_NAME: AGENT, AGENT_MAIL_PROJECT: "/repo", FLEET_MAIL_BACKEND: "board", BOARD_COALESCE_MS: "0", ...env },
 		policyOn: async () => true,
 		// Never called on the board backend; its presence also skips the once-per-process load guard.
 		read: async () => { throw new Error("am read on the board backend"); },

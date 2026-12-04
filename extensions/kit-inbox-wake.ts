@@ -5,11 +5,21 @@ import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fleetPolicyState } from "./fleet-policy";
 import { run } from "../src/kitlib/run.ts";
-import { type BoardClient, type BoardEvent, DEFAULT_MAIL_BACKEND, boardActor, boardClientFromEnv, boardEventsAfter, boardHead } from "../src/board-events.ts";
+import { type BoardClient, type BoardEvent, DEFAULT_MAIL_BACKEND, boardActor, boardClientFromEnv, boardEventsAfter, boardHead, boardSeedOwned, isChiefSeat } from "../src/board-events.ts";
 
 const BOARD_WAIT_S = 25;
 const BOARD_RETRY_MS = 10_000;
 const BOARD_MIN_CYCLE_MS = 1_000;
+
+/** A lone wake waits this long for company before it goes out alone: bursts share one follow-up, quiet singles still wake. */
+
+export const BOARD_COALESCE_MS = 20_000;
+/** A lone wake is never held past this even on a busy feed: starvation cap for the quiet-wait. */
+export const BOARD_MAX_HOLD_MS = 60_000;
+/** Owned task ids remembered per seat; bounds the owner-routing memory. */
+export const MAX_OWNED_TASKS = 500;
+/** Held-back wakes remembered per seat; delivery fires long before this fills. */
+const MAX_PENDING_WAKES = 200;
 
 /**
  * kit-inbox-wake: a fleet seat wakes itself on Board mail unless it opts out with FLEET_MAIL_BACKEND=am.
@@ -174,14 +184,31 @@ export function boardCursorPath(home: string, agent: string): string {
 	return join(home, ".local", "state", "omp-kit", "inbox-wake", `${agent}.board.json`);
 }
 
-interface BoardState { agent: string; actor: string; cursor: string; delivered: string[] }
+interface BoardState { agent: string; actor: string; cursor: string; delivered: string[]; owned: string[]; seeded: boolean; pending: BoardEvent[]; pendingSince: number | null }
+
+function readBoardStrings(value: unknown): string[] {
+	return Array.isArray(value) ? value.filter((id: unknown): id is string => typeof id === "string") : [];
+}
+
+function isBoardEvent(value: unknown): value is BoardEvent {
+	return typeof value === "object" && value !== null
+		&& typeof (value as BoardEvent).cursor === "string" && typeof (value as BoardEvent).messageId === "string";
+}
 
 function readBoardState(path: string): BoardState | null {
 	try {
 		const r = JSON.parse(readFileSync(path, "utf8"));
 		if (r?.schema !== 1 || typeof r.cursor !== "string" || r.cursor === "" || typeof r.actor !== "string") return null;
-		const delivered = Array.isArray(r.delivered) ? r.delivered.filter((id: unknown): id is string => typeof id === "string") : [];
-		return { agent: String(r.agent), actor: r.actor, cursor: r.cursor, delivered: delivered.slice(-MAX_DELIVERED) };
+		const pending = Array.isArray(r.pending) ? (r.pending as unknown[]).filter(isBoardEvent) : [];
+		return {
+			agent: String(r.agent), actor: r.actor, cursor: r.cursor,
+			delivered: readBoardStrings(r.delivered).slice(-MAX_DELIVERED),
+			owned: readBoardStrings(r.owned).slice(-MAX_OWNED_TASKS),
+			seeded: r.seeded === true,
+			pending: pending.slice(-MAX_PENDING_WAKES),
+			pendingSince: Number.isSafeInteger(r.pendingSince) && (r.pendingSince as number) >= 0
+				? r.pendingSince as number : (pending.length > 0 ? 0 : null),
+		};
 	} catch {
 		return null;
 	}
@@ -190,12 +217,18 @@ function readBoardState(path: string): BoardState | null {
 function writeBoardState(path: string, state: BoardState, at: Date): void {
 	mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
 	const tmp = `${path}.${process.pid}.tmp`;
-	writeFileSync(tmp, JSON.stringify({ schema: 1, ...state, delivered: state.delivered.slice(-MAX_DELIVERED), at: at.toISOString() }));
+	writeFileSync(tmp, JSON.stringify({ schema: 1, ...state, delivered: state.delivered.slice(-MAX_DELIVERED), owned: state.owned.slice(-MAX_OWNED_TASKS), pending: state.pending.slice(-MAX_PENDING_WAKES), at: at.toISOString() }));
 	renameSync(tmp, path);
 }
 
 export function boardWakeText(agent: string, events: BoardEvent[]): string {
-	const lines = events.map(e => `#${e.messageId} in ${e.channel} from ${e.byHandle || e.by}: ${e.text.split("\n", 1)[0].slice(0, 120)}`);
+	const lines = events.map(e => {
+		if (e.type === "task.blocked" || e.type === "task.failed") {
+			const what = `${e.type}${e.taskKind !== "" ? ` [${e.taskKind}]` : ""}${e.taskReason !== "" ? `: ${e.taskReason}` : ""}`;
+			return `#${e.messageId} ${what} in ${e.channel} from ${e.byHandle || e.by}`;
+		}
+		return `#${e.messageId} in ${e.channel} from ${e.byHandle || e.by}: ${e.text.split("\n", 1)[0].slice(0, 120)}`;
+	});
 	return `BOARD WAKE for ${agent}: ${events.length} new Board message(s).\n${lines.join("\n")}\n` +
 		"Read the thread on the Board. A wake is not authorization to act.";
 }
@@ -263,10 +296,14 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 		}
 		await poll();
 	}
-
 	/**
-	 * One Board cursor covers direct mentions and skipped activity. First start takes the current head;
-	 * failed reads leave the cursor unchanged. Persist after delivery so a crash can retry the batch.
+	 * One Board cursor covers direct mentions, chief/Joshua decisions posts, owned task blocks/fails,
+	 * and skipped activity. First start takes the current head and seeds owned tasks from the Board's
+	 * task list once (retried until it answers); failed reads leave the cursor unchanged. A lone wake
+	 * waits BOARD_COALESCE_MS for company so a burst goes out as one follow-up, but never longer than
+	 * BOARD_MAX_HOLD_MS, so a busy feed cannot starve it. The cursor still advances past held messages
+	 * and held wakes persist across restarts. Persist after delivery so a crash can retry the batch.
+	 * BOARD_COALESCE_MS=0 (tests only) restores immediate delivery.
 	 */
 	async function pollBoard(waitS: number): Promise<boolean> {
 		if (busy) return true;
@@ -274,40 +311,76 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 		try {
 			const client = deps.boardClient ?? boardClientFromEnv(home, env);
 			if (client === null) return false;
-			const state = readBoardState(boardPath);
-			const actor = state?.actor ?? await boardActor(client, agent!, abort.signal);
+			const saved = readBoardState(boardPath);
+			const actor = saved?.actor ?? await boardActor(client, agent!, abort.signal);
 			if (actor === null) return false;
-			if (state === null) {
+			const override = Number(env.BOARD_COALESCE_MS);
+			const holdMs = env.BOARD_COALESCE_MS === undefined ? BOARD_COALESCE_MS
+				: (Number.isSafeInteger(override) && override >= 0 ? override : BOARD_COALESCE_MS);
+			if (saved === null) {
 				const head = await boardHead(client, agent!, actor, abort.signal);
 				if (head === null) return false;
-				writeBoardState(boardPath, { agent: agent!, actor, cursor: head, delivered: [] }, now());
+				const seeded = await boardSeedOwned(client, agent!, actor, abort.signal);
+				writeBoardState(boardPath, { agent: agent!, actor, cursor: head, delivered: [],
+					owned: (seeded ?? []).slice(-MAX_OWNED_TASKS), seeded: seeded !== null,
+					pending: [], pendingSince: null }, now());
 				return true;
 			}
-			const got = await boardEventsAfter(client, agent!, actor, state.cursor, waitS, abort.signal);
+			let owned = saved.owned;
+			let seeded = saved.seeded;
+			if (!seeded) {
+				const retry = await boardSeedOwned(client, agent!, actor, abort.signal);
+				if (retry !== null) {
+					owned = [...owned, ...retry.filter(id => !owned.includes(id))].slice(-MAX_OWNED_TASKS);
+					seeded = true;
+				}
+			}
+			const got = await boardEventsAfter(client, agent!, actor, saved.cursor, waitS, abort.signal,
+				{ owned, chief: isChiefSeat(agent!, actor) });
 			if (got === null) return false;
 			if (stopped) return false;
-			const delivered = new Set(state.delivered);
+			owned = [...owned, ...got.learned.filter(id => !owned.includes(id))].slice(-MAX_OWNED_TASKS);
+			const delivered = new Set(saved.delivered);
 			const fresh = got.events.filter(e => {
-				if (delivered.has(e.messageId)) return false;
-				delivered.add(e.messageId); // also reject duplicates inside this batch
+				// Mentions dedupe by message id (redelivery stays quiet); task wakes by event
+				// cursor, so a later block/fail on the same task root still wakes.
+				const key = e.type === "message.posted" ? e.messageId : e.cursor;
+				if (key === "" || delivered.has(key)) return false;
+				delivered.add(key); // also reject duplicates inside this batch
 				return true;
 			});
-			if (fresh.length > 0) {
-				pi.sendMessage({ customType: "kit-inbox-wake", content: boardWakeText(agent!, fresh), display: true },
+			const nowMs = now().getTime();
+			const pending = [...saved.pending];
+			let pendingSince = saved.pendingSince;
+			for (const e of fresh) pending.push(e);
+			if (pending.length > MAX_PENDING_WAKES) pending.splice(0, pending.length - MAX_PENDING_WAKES);
+			if (pending.length > 0 && pendingSince === null) pendingSince = nowMs;
+			// Coalesce: a batch (or a trickle's second arrival) goes out at once; a lone wake waits for a
+			// quiet feed, but a busy feed never starves it past the max hold; lone singles still wake.
+			const quiet = !got.sawEvents;
+			const elapsed = pendingSince !== null ? nowMs - pendingSince : 0;
+			const due = holdMs <= 0 ? pending.length > 0
+				: pending.length > 1 || (pending.length > 0 && pendingSince !== null && (elapsed >= BOARD_MAX_HOLD_MS || (quiet && elapsed >= holdMs)));
+			if (due) {
+				const batch = pending.splice(0);
+				pendingSince = null;
+				pi.sendMessage({ customType: "kit-inbox-wake", content: boardWakeText(agent!, batch), display: true },
 					{ deliverAs: "followUp", triggerTurn: true });
 				const ledger = join(home, ".local", "state", "omp-kit", "mail-wake.jsonl");
 				mkdirSync(join(ledger, ".."), { recursive: true });
 				const ts = now().toISOString();
-				for (const e of fresh) {
+				for (const e of batch) {
 					appendFileSync(ledger, JSON.stringify({
 						ts, message_id: e.messageId, project_key: project, sender: e.byHandle, recipient: agent,
-						subject: e.text.split("\n", 1)[0].slice(0, 120), status: "WOKEN_INPROCESS",
+						subject: (e.type === "task.blocked" || e.type === "task.failed"
+							? `${e.type}${e.taskKind !== "" ? ` [${e.taskKind}]` : ""}`
+							: e.text.split("\n", 1)[0].slice(0, 120)), status: "WOKEN_INPROCESS",
 						detail: "kit-inbox-wake board followUp", cursor: e.cursor, backend: "board",
 					}) + "\n");
 				}
 			}
-			if (got.cursor !== state.cursor || fresh.length > 0) {
-				writeBoardState(boardPath, { agent: agent!, actor, cursor: got.cursor, delivered: [...delivered] }, now());
+			if (got.cursor !== saved.cursor || fresh.length > 0 || got.learned.length > 0 || due || seeded !== saved.seeded) {
+				writeBoardState(boardPath, { agent: agent!, actor, cursor: got.cursor, delivered: [...delivered], owned, seeded, pending, pendingSince }, now());
 			}
 			return true;
 		} catch {
