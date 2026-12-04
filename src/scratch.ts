@@ -1869,6 +1869,70 @@ export function scratchRootCheckoutName(root: string, deps: Pick<InspectDeps, "r
 }
 
 /**
+ * LANDCWD1 (ompkit-kevpv): where a command started in a directory must run. An ovnfs checkout serves its files over NFS,
+ * where copyfile fails ENOTSUP, a scratch dir cannot be quarantined (SCRATCH_RELEASE_HELD now-held-quarantine-failed),
+ * and whose tags and refs are a copy from when it opened. So land and `scratch new` run in the checkout's source
+ * folder, the canonical repository, never in the checkout.
+ *
+ * A checkout is detected by ovnfs's own metadata, never a path-prefix guess: its git directory lives under the ovnfs
+ * state root's `git/` directory (OVNFS_STATE, else ~/.local/state/ovnfs), or the repository's own local git config names
+ * `ovnfs.checkout`. The source is `ovnfs.source` from that same local config; global, system, GIT_CONFIG_COUNT and `-c`
+ * values, and an inherited GIT_DIR/GIT_WORK_TREE, never decide it. It must be the top of a primary (not linked) git work
+ * tree that is not itself an ovnfs checkout; anything else is "unresolved" and the caller refuses.
+ */
+export type CheckoutRoot =
+	| { kind: "none" }
+	| { kind: "checkout"; name: string; top: string; source: string }
+	| { kind: "unresolved"; name: string | null; top: string; reason: string };
+
+/** The ambient environment minus the variables that redirect which repository git sees: the checkout is judged by the directory asked about, never by an inherited GIT_DIR/GIT_WORK_TREE. */
+function checkoutGitEnv(): Record<string, string> {
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
+	delete env.GIT_DIR;
+	delete env.GIT_WORK_TREE;
+	delete env.GIT_COMMON_DIR;
+	return env;
+}
+
+function checkoutGitLines(cwd: string, args: string[]): string[] | null {
+	const run = runSync(["git", ...args], { cwd, env: checkoutGitEnv(), deadline_s: 5, max_output_bytes: 64 * 1024 });
+	if (run.rc !== 0 || run.timed_out || run.killed) return null;
+	return new TextDecoder().decode(run.stdout).split("\n").map(line => line.trim()).filter(line => line !== "");
+}
+
+function realpathOrNull(path: string): string | null {
+	try { return realpathSync(path); } catch { return null; }
+}
+
+function gitDirUnderOvnfsState(gitDir: string): boolean {
+	const stateGit = realpathOrNull(join(process.env.OVNFS_STATE?.trim() || join(homedir(), ".local", "state", "ovnfs"), "git"));
+	const real = realpathOrNull(gitDir);
+	return stateGit !== null && real !== null && real.startsWith(`${stateGit}${sep}`);
+}
+
+export function resolveCheckoutRoot(cwd: string): CheckoutRoot {
+	const where = checkoutGitLines(cwd, ["rev-parse", "--show-toplevel", "--absolute-git-dir"]);
+	if (where === null || where.length !== 2) return { kind: "none" };
+	const top = realpathOrNull(where[0]!) ?? where[0]!;
+	const configured = checkoutGitLines(top, ["config", "--local", "--get", "ovnfs.checkout"])?.[0] ?? null;
+	if (!gitDirUnderOvnfsState(where[1]!) && configured === null) return { kind: "none" };
+	const name = configured !== null && CHECKOUT_NAME_PATTERN.test(configured) ? configured : null;
+	const unresolved = (reason: string): CheckoutRoot => ({ kind: "unresolved", name, top, reason });
+	if (name === null) return unresolved("its git config names no valid ovnfs.checkout");
+	const declared = checkoutGitLines(top, ["config", "--local", "--get", "ovnfs.source"])?.[0] ?? null;
+	if (declared === null || !isAbsolute(declared)) return unresolved("its git config names no absolute ovnfs.source");
+	const source = realpathOrNull(declared);
+	if (source === null) return unresolved(`its source folder ${declared} does not exist`);
+	const sourceWhere = checkoutGitLines(source, ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"]);
+	if (sourceWhere === null || sourceWhere.length !== 3) return unresolved(`its source folder ${source} is not a git work tree`);
+	if ((realpathOrNull(sourceWhere[0]!) ?? sourceWhere[0]!) !== source) return unresolved(`its source folder ${source} is not the top of a git work tree`);
+	if (resolve(source, sourceWhere[2]!) !== resolve(sourceWhere[1]!)) return unresolved(`its source folder ${source} is a linked worktree, not the primary checkout`);
+	if (gitDirUnderOvnfsState(sourceWhere[1]!) || source === top) return unresolved(`its source folder ${source} is itself an ovnfs checkout`);
+	return { kind: "checkout", name, top, source };
+}
+
+/**
  * REBOOTDEVICE1: APFS renumbers st_dev across a reboot (16777232 -> 16777233 on 2026-11-20), so a persisted marker's
  * device only binds within a boot. Same file = same inode, and same device unless the machine rebooted since the
  * release. bootMs null fails closed to the old strict check.
@@ -3898,6 +3962,14 @@ export function createScratch(label: string, repoDir: string, deps: InspectDeps,
 		}
 	} catch {
 		return { ok: false, dir: "", exportLine: "", reason: "cwd-unavailable" };
+	}
+	const located = resolveCheckoutRoot(repo);
+	if (located.kind === "unresolved")
+		return { ok: false, dir: "", exportLine: "", reason: "checkout-source-unresolved",
+			detail: `the working directory is inside the ovnfs checkout ${located.name ?? located.top} and ${located.reason}; run omp-kit scratch new from the canonical repository (its source folder), where release can quarantine the dir` };
+	if (located.kind === "checkout") {
+		repo = located.source;
+		insideRepo = true;
 	}
 	const seat = deps.callerSeat ? deps.callerSeat() : callerSeat(deps.run);
 	const pid = printDir && seat.agent === null ? printDirOwnerPid(deps.run) : process.pid;

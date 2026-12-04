@@ -13,7 +13,7 @@ import { authorizeSourceAct } from "./source-authority.ts";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { convergeRepository } from "./converge.ts";
 import type { ConvergeResult } from "./converge.ts";
-import { defaultLiveness, defaultRunner, pushScratchOwed, type InspectDeps } from "./scratch.ts";
+import { defaultLiveness, defaultRunner, pushScratchOwed, resolveCheckoutRoot, type CheckoutRoot, type InspectDeps } from "./scratch.ts";
 import { type AttestedReservation } from "./fleet-guard/git.ts";
 import { readBoardHoldsSync, releaseBoardSync, reserveBoardSync } from "./fleet-guard/board-read.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
@@ -2495,11 +2495,55 @@ async function landExactParentCommand(repo: string, request: ParsedCommand): Pro
 	return { ...result, data: { ...data, exact_parent: { candidate, base, checkout: name, checkout_removed: removed }, ...(reconcile !== null ? { local_reconcile: reconcile } : {}), text } };
 }
 
-export async function landCommand(request: ParsedCommand): Promise<CliResult> {
-	if (!request.flags.has("--apply")) return refused("LAND_APPLY_REQUIRED", "land is a mutation and requires --apply", "Review the exact owner, paths, base and candidate, then pass --apply --yes.");
+/**
+ * LANDCWD1 (ompkit-kevpv): land started inside an ovnfs checkout runs in the checkout's source folder, the canonical
+ * repository. The checkout's own tree is an NFS view (the parent gate export under it fails ENOTSUP) whose tags are a
+ * copy from when it opened, so FRESH_GATE_REPO there judged the wrong range. The candidate is brought to the canonical
+ * repository by git fetch (exact-parent), by the checkout's own name (review auto), or by an absolute patch path.
+ * Owned worktree paths live only in the checkout's view, which the canonical repository cannot see: that mode refuses.
+ */
+function liftCheckoutRequest(located: Extract<CheckoutRoot, { kind: "checkout" }>, request: ParsedCommand): { request: ParsedCommand } | { error: CliResult } {
+	const canonicalCommand = `cd ${located.source} && omp-kit land --checkout ${located.name} --bead <id> --review auto --message <msg> --apply --yes`;
+	const flags = new Map(request.flags);
+	const exact = request.flags.get("--exact-parent");
+	if (exact !== undefined) {
+		if (typeof exact !== "string" || exact.trim().length === 0)
+			return { error: refused("LAND_EXACT_PARENT_REQUIRED", "--exact-parent needs a commit SHA", "Pass the reviewed commit whose sole parent is fresh origin/main; nothing was published.") };
+		const resolved = git(located.top, ["rev-parse", "--verify", `${exact.trim()}^{commit}`]);
+		if (resolved.code !== 0 || resolved.interrupted || resolved.out.trim().length === 0)
+			return { error: refused("LAND_EXACT_PARENT_UNKNOWN", `The commit is unknown in the checkout ${located.name}: ${exact.trim()}`, "Commit in the checkout or name a commit that exists there; nothing was published.") };
+		const sha = resolved.out.trim();
+		const fetched = git(located.source, ["fetch", "--quiet", "--no-tags", located.top, sha]);
+		const known = fetched.code === 0 && !fetched.interrupted ? git(located.source, ["cat-file", "-e", `${sha}^{commit}`]) : null;
+		if (known === null || known.code !== 0)
+			return { error: refused("LAND_CANONICAL_REQUIRED", `The commit ${sha} could not be fetched from the checkout ${located.name} into the canonical repository ${located.source}: ${landGitDetail(fetched)}`, `Fetch it yourself (git -C ${located.source} fetch ${located.top} ${sha}) and run omp-kit land --exact-parent ${sha} --apply --yes from ${located.source}; nothing was published.`) };
+		flags.set("--exact-parent", sha);
+	} else if (request.flags.get("--patch") !== undefined) {
+		const patch = request.flags.get("--patch");
+		if (typeof patch === "string" && patch.length > 0) flags.set("--patch", isAbsolute(patch) ? patch : resolve(process.cwd(), patch));
+	} else if (request.flags.get("--review") !== undefined || request.flags.get("--bead") !== undefined) {
+		if (!flags.has("--checkout")) flags.set("--checkout", located.name);
+	} else {
+		return { error: refused("LAND_CANONICAL_REQUIRED", `Land --paths names worktree files, which live in the checkout ${located.name}'s view and cannot be seen from the canonical repository ${located.source}`, `Commit in the checkout and run: ${canonicalCommand}; nothing was created or published.`) };
+	}
+	return { request: { ...request, flags } };
+}
+
+export async function landCommand(invoked: ParsedCommand): Promise<CliResult> {
+	if (!invoked.flags.has("--apply")) return refused("LAND_APPLY_REQUIRED", "land is a mutation and requires --apply", "Review the exact owner, paths, base and candidate, then pass --apply --yes.");
 	const root = git(process.cwd(), ["rev-parse", "--show-toplevel"]);
 	if (root.code !== 0) return refused("LAND_REPOSITORY_REQUIRED", "The current directory is not inside a Git repository", "Run land from the repository to publish.");
-	const repo = resolve(root.out.trim());
+	let repo = resolve(root.out.trim());
+	let request = invoked;
+	const located = resolveCheckoutRoot(repo);
+	if (located.kind === "unresolved")
+		return refused("LAND_CANONICAL_REQUIRED", `Land was started inside the ovnfs checkout ${located.name ?? located.top}, and ${located.reason}`, `Run land from the canonical repository, not the checkout: cd <canonical repository> && omp-kit land --checkout ${located.name ?? "<name>"} --bead <id> --review auto --message <msg> --apply --yes; nothing was created or published.`);
+	if (located.kind === "checkout") {
+		const lifted = liftCheckoutRequest(located, invoked);
+		if ("error" in lifted) return lifted.error;
+		request = lifted.request;
+		repo = located.source;
+	}
 	try {
 		authorizeSourceAct({ canonicalRoot: repo, privateRoots: [join(repo, "var", "agent-tmp")] }, { path: repo, act: "publish" });
 	} catch (error) {

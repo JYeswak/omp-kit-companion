@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { normalizeStart } from "../kitlib/proc.ts";
-import { createScratch, defaultBudgetLedgerPath, defaultLiveness, defaultRunner, parseOwnerFile, readBudgetLedger, releaseScratch, type InspectDeps, type ScratchReleaseResult } from "../scratch.ts";
+import { createScratch, defaultBudgetLedgerPath, defaultLiveness, defaultRunner, parseOwnerFile, readBudgetLedger, releaseScratch, resolveCheckoutRoot, type InspectDeps, type ScratchReleaseResult } from "../scratch.ts";
 
 /**
  * The end of a session's own scratch dir (ompkit-774u.15). A seat dir is `bin=throwaway`, and its owner disposes
@@ -102,8 +102,11 @@ export function createSeatScratch(repo: string, opts: SeatScratchOpts = {},
 	const created = createScratch(SEAT_SCRATCH_LABEL, repo, deps, { bin: "throwaway" }, false, ledgerPath);
 	if (created.ok) return { dir: created.dir };
 	if (created.reason !== "directory-create-failed") return { refuse: created.reason };
-	// Same-process re-init: the dir is already ours when its owner names this incarnation.
-	const dir = join(resolve(repo), "var", "agent-tmp", `${SEAT_SCRATCH_LABEL}.${process.pid}`);
+	// Same-process re-init: the dir is already ours when its owner names this incarnation. Inside an ovnfs checkout
+	// createScratch made it under the checkout's canonical source repository, so that is where it is looked for.
+	const located = resolveCheckoutRoot(resolve(repo));
+	const owning = located.kind === "checkout" ? located.source : resolve(repo);
+	const dir = join(owning, "var", "agent-tmp", `${SEAT_SCRATCH_LABEL}.${process.pid}`);
 	let text: string;
 	try { text = readFileSync(join(dir, ".owner"), "utf8"); }
 	catch { return { refuse: created.reason }; }
