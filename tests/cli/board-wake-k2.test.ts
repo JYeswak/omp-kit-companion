@@ -4,11 +4,16 @@ import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import kitInboxWake, { BOARD_COALESCE_MS, BOARD_MAX_HOLD_MS, boardCursorPath, type InboxWakeDeps } from "../../extensions/kit-inbox-wake.ts";
 import { isChiefSeat, isDecisionsChannel, isJoshuaPost } from "../../src/board-events.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
 
 /** TOKENS90 W2 (K2): every seat-waking event arrives by code, so polling can go.
  *  Classes: (1) direct mention, (2) Joshua in decisions for the chief, (3) owned
- *  task.blocked/task.failed, (4) mentioning digest. Lone wakes wait out a quiet
- *  ~20 s so bursts share one follow-up; everything else stays quiet. */
+ *  task.blocked/task.failed, (4) mentioning digest, (5) assigned work entering ready
+ *  (message.task.state ready on create/assign, or task.ready/reopened/unblocked),
+ *  (6) the seat's own needs_input block answered by someone else, (7) a task the
+ *  seat created completing. Lone wakes wait out a quiet ~20 s so bursts share one
+ *  follow-up; unassigned readies, unrelated completions and the seat's own
+ *  transitions (including the authorless ready paired with its own unblock) stay quiet. */
 
 const CHIEF = "PeachLeopard";
 const ACTOR_CHIEF = "local:user:josh+peachleopard";
@@ -21,7 +26,31 @@ const TOKEN = "fixture-token";
 interface K2Event {
 	cursor: number; id: string; type: string; by: string;
 	text?: string; channel?: string; re?: string | null;
-	task?: { for?: string | null; kind?: string | null; reason?: string | null };
+	task?: { for?: string | null; kind?: string | null; reason?: string | null; state?: string | null };
+}
+
+/** Board 0.55.0 wire shape (eventView): task.created/assigned payloads are {id, thread, for, by};
+ *  task.ready is {id, thread} only, with no actor when the transition was the seat's own unblock;
+ *  the ready state rides on message.task.state, never on the payload. */
+function taskPayload(e: K2Event): Record<string, unknown> {
+	const thread = e.re ?? null;
+	const by = e.by !== "" ? { actor: e.by } : undefined;
+	const withBy = by !== undefined ? { by } : {};
+	switch (e.type) {
+		case "task.created":
+		case "task.assigned":
+		case "task.reopened":
+			return { id: e.id, thread, for: e.task?.for ?? null, ...withBy };
+		case "task.ready":
+			return { id: e.id, thread };
+		case "task.unblocked":
+			return { id: e.id, thread, ...withBy };
+		default:
+			return {
+				id: e.id, thread, for: e.task?.for ?? null, kind: e.task?.kind ?? null,
+				reason: e.task?.reason ?? null, ...withBy,
+			};
+	}
 }
 
 function fakeBoard(events: K2Event[]) {
@@ -33,6 +62,10 @@ function fakeBoard(events: K2Event[]) {
 			events.push(row);
 			if (row.type === "task.created") tasks.set(row.id, { owner: row.by, for: row.task?.for ?? null });
 			else if (row.type === "task.assigned") tasks.set(row.id, { owner: tasks.get(row.id)?.owner ?? row.by, for: row.task?.for ?? null });
+			else if (row.type === "task.reopened") {
+				const prev = tasks.get(row.id);
+				tasks.set(row.id, { owner: prev?.owner ?? row.by, for: row.task?.for ?? prev?.for ?? null });
+			}
 		}
 		changed.resolve();
 		changed = Promise.withResolvers<void>();
@@ -70,24 +103,21 @@ function fakeBoard(events: K2Event[]) {
 			const matching = [...events.filter(e => e.cursor > after
 				&& (!mentions || (e.text ?? "").includes(`@[${mentions}]`))), ...replayRows.splice(0)];
 			if (Number(url.searchParams.get("wait")) > 0 && matching.length === 0) await changed.promise;
-			return Response.json({
-				cursor: head(),
-				events: matching.map(e => {
-					const isTask = e.type.startsWith("task.");
-					return {
-						cursor: String(e.cursor), type: e.type,
-						payload: {
-							channel: e.channel ?? "omp-kit", text: e.text ?? "", re: e.re ?? null,
-							...(isTask ? {
-								id: e.id, for: e.task?.for ?? null, kind: e.task?.kind ?? null,
-								reason: e.task?.reason ?? null, by: { actor: e.by },
-							} : {}),
-						},
-						message: { id: e.id, channel: e.channel ?? "omp-kit", text: e.text ?? "", re: e.re ?? null, ...(isTask ? { task: { by: tasks.get(e.id)?.owner ?? e.by, for: e.task?.for ?? null } } : {}) },
-						actor: { id: e.by, handle: e.by.split("+")[1] ?? e.by },
-					};
-				}),
-			});
+		return Response.json({
+			cursor: head(),
+			events: matching.map(e => {
+				const isTask = e.type.startsWith("task.");
+				return {
+					cursor: String(e.cursor), type: e.type,
+					payload: {
+						channel: e.channel ?? "omp-kit", text: e.text ?? "", re: e.re ?? null,
+						...(isTask ? taskPayload(e) : {}),
+					},
+					message: { id: e.id, channel: e.channel ?? "omp-kit", text: e.text ?? "", re: e.re ?? null, ...(isTask ? { task: { by: tasks.get(e.id)?.owner ?? e.by, for: e.task?.for ?? null, state: e.task?.state ?? null } } : {}) },
+					...(e.by !== "" ? { actor: { id: e.by, handle: e.by.split("+")[1] ?? e.by } } : {}),
+				};
+			}),
+		});
 		},
 	});
 	return { events, push, replay, requests, url: `http://127.0.0.1:${server.port}/api/board`, stop: () => { changed.resolve(); server.stop(true); } };
@@ -313,6 +343,175 @@ describe("wake-k2 class 3: owned task.blocked/task.failed", () => {
 		expect(existsSync(join(q.home, ".local/state/omp-kit/mail-wake.jsonl"))).toBe(false);
 		q.seat.stop();
 	});
+});
+
+describe("wake-k2 class 5: assigned work entering ready", () => {
+	test("an assigned task entering ready wakes its seat once and names it task ready for you", async () => {
+		const { board, seat: s } = setup(ROSE, []);
+		await s.start();
+		board.push({ cursor: 1, id: "300", type: "task.created", by: OTHER, channel: "work", task: { for: ACTOR_ROSE } });
+		await s.tick();
+		expect(s.sent).toHaveLength(0);
+		board.push({ cursor: 2, id: "300", type: "task.ready", by: "", channel: "work", task: { for: ACTOR_ROSE, state: "ready" } });
+		await s.tick();
+		await wakeAfterQuiet(s);
+		expect(s.sent[0]!.content).toContain("#300 task ready for you");
+		await s.tick();
+		expect(s.sent).toHaveLength(1);
+		s.stop();
+	}, fixtureDeadlineS(30) * 1_000);
+
+	test("a task created already in ready state for the seat wakes it once", async () => {
+		const { home, board, seat: s } = setup(ROSE, []);
+		await s.start();
+		board.push({ cursor: 1, id: "310", type: "task.created", by: OTHER, channel: "work", task: { for: ACTOR_ROSE, state: "ready" } });
+		await s.tick();
+		await wakeAfterQuiet(s);
+		expect(s.sent[0]!.content).toContain("#310 task ready for you");
+		expect(cursorOf(home, ROSE).owned).toContain("310");
+		s.stop();
+	}, fixtureDeadlineS(30) * 1_000);
+
+	test("an assign of an already-ready task wakes its seat once", async () => {
+		const { home, board, seat: s } = setup(ROSE, []);
+		await s.start();
+		board.push({ cursor: 1, id: "311", type: "task.assigned", by: OTHER, channel: "work", task: { for: ACTOR_ROSE, state: "ready" } });
+		await s.tick();
+		await wakeAfterQuiet(s);
+		expect(s.sent[0]!.content).toContain("#311 task ready for you");
+		expect(cursorOf(home, ROSE).owned).toContain("311");
+		s.stop();
+	}, fixtureDeadlineS(30) * 1_000);
+
+	test("a reopened task ready for the seat wakes it once", async () => {
+		const { board, seat: s } = setup(ROSE, []);
+		await s.start();
+		board.push({ cursor: 1, id: "312", type: "task.created", by: OTHER, channel: "work", task: { for: ACTOR_ROSE } });
+		await s.tick();
+		expect(s.sent).toHaveLength(0);
+		board.push({ cursor: 2, id: "312", type: "task.reopened", by: OTHER, channel: "work", task: { for: ACTOR_ROSE, state: "ready" } });
+		await s.tick();
+		await wakeAfterQuiet(s);
+		expect(s.sent[0]!.content).toContain("#312 task ready for you");
+		await s.tick();
+		expect(s.sent).toHaveLength(1);
+		s.stop();
+	}, fixtureDeadlineS(30) * 1_000);
+
+	test("planted: an unassigned task.ready and an unassigned ready-at-birth stay quiet", async () => {
+		const { home, board, seat: s } = setup(ROSE, []);
+		await s.start();
+		board.push(
+			{ cursor: 1, id: "320", type: "task.ready", by: OTHER, channel: "work" },
+			{ cursor: 2, id: "321", type: "task.ready", by: OTHER, channel: "work", task: { for: OTHER } },
+			{ cursor: 3, id: "322", type: "task.created", by: OTHER, channel: "work", task: { state: "ready" } },
+		);
+		await s.tick();
+		s.advance(BOARD_COALESCE_MS + 1_000);
+		await s.tick();
+		expect(s.sent).toHaveLength(0);
+		expect(cursorOf(home, ROSE)).toMatchObject({ cursor: "3" });
+		expect(existsSync(join(home, ".local/state/omp-kit/mail-wake.jsonl"))).toBe(false);
+		s.stop();
+	}, fixtureDeadlineS(30) * 1_000);
+});
+
+describe("wake-k2 class 6: awaited needs_input answers", () => {
+	test("the seat's own needs_input block answered by ready wakes it once as your blocked task was answered", async () => {
+		const { board, seat: s } = setup(ROSE, []);
+		await s.start();
+		board.push({ cursor: 1, id: "330", type: "task.created", by: ACTOR_ROSE, channel: "work", task: {} });
+		await s.tick();
+		expect(s.sent).toHaveLength(0);
+		board.push({ cursor: 2, id: "330", type: "task.blocked", by: ACTOR_ROSE, channel: "work", task: { kind: "needs_input", reason: "need your call" } });
+		await s.tick();
+		s.advance(BOARD_COALESCE_MS + 1_000);
+		await s.tick();
+		expect(s.sent).toHaveLength(0);
+		board.push({ cursor: 3, id: "330", type: "task.ready", by: "", channel: "work", task: { state: "ready" } });
+		await s.tick();
+		await wakeAfterQuiet(s);
+		expect(s.sent[0]!.content).toContain("#330 your blocked task was answered (task.ready)");
+		expect(s.sent[0]!.content).not.toContain("task ready for you");
+		expect(s.sent[0]!.content).not.toContain("task you created completed");
+		await s.tick();
+		expect(s.sent).toHaveLength(1);
+		s.stop();
+	}, fixtureDeadlineS(30) * 1_000);
+
+	test("the seat's own needs_input block answered by completion wakes it once", async () => {
+		const { board, seat: s } = setup(ROSE, []);
+		await s.start();
+		board.push({ cursor: 1, id: "331", type: "task.created", by: OTHER, channel: "work", task: { for: ACTOR_ROSE } });
+		await s.tick();
+		board.push({ cursor: 2, id: "331", type: "task.blocked", by: ACTOR_ROSE, channel: "work", task: { kind: "needs_input", reason: "stuck" } });
+		await s.tick();
+		s.advance(BOARD_COALESCE_MS + 1_000);
+		await s.tick();
+		expect(s.sent).toHaveLength(0);
+		board.push({ cursor: 3, id: "331", type: "task.completed", by: OTHER, channel: "work" });
+		await s.tick();
+		await wakeAfterQuiet(s);
+		expect(s.sent[0]!.content).toContain("#331 your blocked task was answered (task.completed)");
+		expect(s.sent[0]!.content).not.toContain("task you created completed");
+		s.stop();
+	}, fixtureDeadlineS(30) * 1_000);
+});
+
+describe("wake-k2 class 7: creator completion", () => {
+	test("a task the seat created completing by another actor wakes its creator once", async () => {
+		const { board, seat: s } = setup(ROSE, []);
+		await s.start();
+		board.push({ cursor: 1, id: "340", type: "task.created", by: ACTOR_ROSE, channel: "work", task: {} });
+		await s.tick();
+		expect(s.sent).toHaveLength(0);
+		board.push({ cursor: 2, id: "340", type: "task.completed", by: OTHER, channel: "work" });
+		await s.tick();
+		await wakeAfterQuiet(s);
+		expect(s.sent[0]!.content).toContain("#340 task you created completed");
+		await s.tick();
+		expect(s.sent).toHaveLength(1);
+		s.stop();
+	}, fixtureDeadlineS(30) * 1_000);
+
+	test("planted: someone else's task completing stays quiet", async () => {
+		const { home, board, seat: s } = setup(ROSE, []);
+		await s.start();
+		board.push({ cursor: 1, id: "341", type: "task.created", by: OTHER, channel: "work" });
+		await s.tick();
+		board.push({ cursor: 2, id: "341", type: "task.completed", by: OTHER, channel: "work" });
+		await s.tick();
+		s.advance(BOARD_COALESCE_MS + 1_000);
+		await s.tick();
+		expect(s.sent).toHaveLength(0);
+		expect(cursorOf(home, ROSE)).toMatchObject({ cursor: "2" });
+		expect(existsSync(join(home, ".local/state/omp-kit/mail-wake.jsonl"))).toBe(false);
+		s.stop();
+	}, fixtureDeadlineS(30) * 1_000);
+
+	test("planted: the seat's own unblock and completion stay quiet and resolve the wait", async () => {
+		const { home, board, seat: s } = setup(ROSE, []);
+		await s.start();
+		board.push({ cursor: 1, id: "350", type: "task.created", by: ACTOR_ROSE, channel: "work", task: {} });
+		await s.tick();
+		board.push({ cursor: 2, id: "350", type: "task.blocked", by: ACTOR_ROSE, channel: "work", task: { kind: "needs_input", reason: "stuck" } });
+		await s.tick();
+		// Production shape: task.unblocked carries by, the paired task.ready carries no actor at all.
+		// Both land in one batch: the authorless ready paired with the seat's own unblock stays quiet.
+		board.push(
+			{ cursor: 3, id: "350", type: "task.unblocked", by: ACTOR_ROSE, channel: "work" },
+			{ cursor: 4, id: "350", type: "task.ready", by: "", channel: "work", task: { for: ACTOR_ROSE, state: "ready" } },
+		);
+		await s.tick();
+		board.push({ cursor: 5, id: "350", type: "task.completed", by: ACTOR_ROSE, channel: "work" });
+		await s.tick();
+		s.advance(BOARD_COALESCE_MS + 1_000);
+		await s.tick();
+		expect(s.sent).toHaveLength(0);
+		expect(cursorOf(home, ROSE)).toMatchObject({ cursor: "5", awaiting: [] });
+		expect(existsSync(join(home, ".local/state/omp-kit/mail-wake.jsonl"))).toBe(false);
+		s.stop();
+	}, fixtureDeadlineS(30) * 1_000);
 });
 
 describe("wake-k2 class 4: digest", () => {

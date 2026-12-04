@@ -36,6 +36,11 @@ export interface BoardEvent {
 	taskKind: string;
 	/** task.blocked/task.failed reason; empty otherwise. */
 	taskReason: string;
+	/** Attached task state (message.task.state, e.g. ready); empty when absent or not a task event. */
+	taskMsgState: string;
+	/** Wake classes this event was classified under (`assigned-ready`, `awaited-answer`,
+	 *  `creator-completed`, `+`-joined); set by boardEventsAfter, absent otherwise. */
+	wakeTag?: string;
 }
 
 export interface BoardRead {
@@ -160,6 +165,7 @@ function parseEvents(doc: unknown): BoardRead | null {
 			taskMsgFor: str(raw.message?.task?.for),
 			taskKind: str(payload.kind),
 			taskReason: str(payload.reason),
+			taskMsgState: str(raw.message?.task?.state),
 		});
 	}
 	return { events, cursor: d.cursor };
@@ -171,11 +177,18 @@ export async function boardHead(client: BoardClient, agent: string, actor: strin
 	return parseEvents(doc)?.cursor ?? null;
 }
 
-/** Direct mentions, chief/Joshua decisions posts, and owned task block/fail events, with a checkpoint that also consumes skipped Board activity. */
+/** Wake classes the new transitions classify under (boardWakeText names each one). */
+export const WAKE_ASSIGNED_READY = "assigned-ready";
+export const WAKE_AWAITED_ANSWER = "awaited-answer";
+export const WAKE_CREATOR_COMPLETED = "creator-completed";
+
+/** Direct mentions, chief/Joshua decisions posts, owned task block/fail, assigned ready work,
+ *  awaited needs_input answers and creator completions, with a checkpoint that also consumes
+ *  skipped Board activity. */
 export async function boardEventsAfter(
 	client: BoardClient, agent: string, actor: string, after: string, waitS: number, signal?: AbortSignal,
-	opts: { owned?: readonly string[]; chief?: boolean } = {},
-): Promise<(BoardRead & { learned: string[]; sawEvents: boolean }) | null> {
+	opts: { owned?: readonly string[]; created?: readonly string[]; awaiting?: readonly string[]; chief?: boolean } = {},
+): Promise<(BoardRead & { learned: string[]; learnedCreated: string[]; awaiting: string[]; sawEvents: boolean }) | null> {
 	const position = `after=${encodeURIComponent(after)}`;
 	const q = `${position}&wait=${Math.max(0, Math.min(300, Math.floor(waitS)))}`;
 	const read = parseEvents(await getJson(client, `/events?${q}`, agent, waitS + REQUEST_MARGIN_S, signal));
@@ -183,7 +196,7 @@ export async function boardEventsAfter(
 	// A reconnecting feed can re-emit the checkpoint with its prefix. Drop that prefix without ordering opaque cursors.
 	const checkpoint = read.events.findLastIndex(e => e.cursor === after);
 	const fresh = read.events.filter((_e, index) => index > checkpoint);
-	if (fresh.length === 0) return { events: [], cursor: read.cursor, learned: [], sawEvents: false };
+	if (fresh.length === 0) return { events: [], cursor: read.cursor, learned: [], learnedCreated: [], awaiting: [...(opts.awaiting ?? [])], sawEvents: false };
 
 	// Keep Board's exact direct-mention matcher; only take results in this batch, never advance on a side read.
 	const who = encodeURIComponent(actor);
@@ -192,28 +205,89 @@ export async function boardEventsAfter(
 	const addressed = new Set(direct.events.map(e => e.cursor));
 
 	const owned = new Set(opts.owned ?? []);
+	const created = new Set(opts.created ?? []);
+	const awaiting = new Set(opts.awaiting ?? []);
+	// Keys the seat unblocked itself in this batch: the paired authorless task.ready is its own act.
+	const ownUnblocked = new Set<string>();
 	const learned: string[] = [];
+	const learnedCreated: string[] = [];
 	const wake: BoardEvent[] = [];
 	const chief = opts.chief ?? false;
+	const remember = (set: Set<string>, list: string[], key: string) => { if (!set.has(key)) { set.add(key); list.push(key); } };
 	for (const e of fresh) {
 		if (e.type === "message.posted") {
 			if (e.by === actor || e.messageId === "") continue;
 			if (addressed.has(e.cursor)) wake.push(e); // class 1: a direct mention of this seat
 			else if (chief && isJoshuaPost(e.by) && isDecisionsChannel(e.channel)) wake.push(e); // class 2: Joshua in decisions wakes the chief
-		} else if (e.type === "task.created" || e.type === "task.assigned") {
+		} else if (e.type === "task.created" || e.type === "task.assigned" || e.type === "task.reopened") {
 			const key = e.taskId !== "" ? e.taskId : e.messageId;
-			if (key !== "" && (taskAddressesSeat(e.taskFor, agent, actor) || (e.type === "task.created" && (e.by === actor || e.taskBy === actor)))) {
-				if (!owned.has(key)) { owned.add(key); learned.push(key); }
+			const msgForSeat = taskAddressesSeat(e.taskFor, agent, actor) || taskAddressesSeat(e.taskMsgFor, agent, actor);
+			if (key !== "" && (msgForSeat || (e.type === "task.created" && (e.by === actor || e.taskBy === actor)))) {
+				remember(owned, learned, key);
+			}
+			if (key !== "" && e.type === "task.created" && (e.by === actor || e.taskBy === actor || e.taskMsgBy === actor)) {
+				remember(created, learnedCreated, key);
+			}
+			// class 5: already in ready state for this seat (another actor's act). Board 0.55.0 sends no
+			// payload status: the state rides on message.task, and task.reopened enters ready by itself.
+			const msgReady = e.taskMsgState.toLowerCase() === "ready";
+			if (key !== "" && msgForSeat && (msgReady || e.type === "task.reopened") && e.by !== actor && e.taskBy !== actor) {
+				e.wakeTag = WAKE_ASSIGNED_READY;
+				wake.push(e);
 			}
 		} else if (e.type === "task.blocked" || e.type === "task.failed") {
 			const key = e.taskId !== "" ? e.taskId : e.messageId;
-			if (key === "" || e.by === actor || e.taskBy === actor) continue; // the seat's own transition never wakes it
+			if (key === "") continue;
+			if (e.by === actor || e.taskBy === actor) {
+				// The seat's own transition never wakes it; its own needs_input block on a task it
+				// created or holds arms class 6, any other own transition silently resolves the wait.
+				if (e.type === "task.blocked" && e.taskKind.toLowerCase() === "needs_input"
+					&& (owned.has(key) || created.has(key) || e.taskMsgBy === actor
+						|| taskAddressesSeat(e.taskFor, agent, actor) || taskAddressesSeat(e.taskMsgFor, agent, actor))) {
+					remember(awaiting, [], key);
+				} else awaiting.delete(key);
+				continue;
+			}
 			if (owned.has(key) || taskAddressesSeat(e.taskFor, agent, actor)
-				|| e.taskMsgBy === actor || taskAddressesSeat(e.taskMsgFor, agent, actor)) wake.push(e); // class 3: owned task blocked/failed
+				|| e.taskMsgBy === actor || taskAddressesSeat(e.taskMsgFor, agent, actor)) {
+				wake.push(e); // class 3: owned task blocked/failed
+				awaiting.delete(key); // a terminal answer resolves the seat's own wait
+			}
+		} else if (e.type === "task.ready" || e.type === "task.unblocked") {
+			const key = e.taskId !== "" ? e.taskId : e.messageId;
+			if (key === "") continue;
+			if (e.type === "task.unblocked" && (e.by === actor || e.taskBy === actor)) {
+				ownUnblocked.add(key); // the paired authorless task.ready below is the seat's own act
+				awaiting.delete(key);
+				continue;
+			}
+			if (e.by === actor || e.taskBy === actor) { awaiting.delete(key); continue; } // own acts never wake; they resolve the wait
+			// Production task.ready carries no by after the seat's own unblock; that paired ready is quiet.
+			// A dependency-driven authorless ready (no own unblock of the key in this batch) still wakes.
+			if (e.by === "" && e.taskBy === "" && ownUnblocked.has(key)) continue;
+			const assigned = taskAddressesSeat(e.taskFor, agent, actor) || taskAddressesSeat(e.taskMsgFor, agent, actor);
+			const awaited = awaiting.has(key);
+			if (!assigned && !awaited) continue; // unassigned, unawaited readies stay quiet
+			// A task.ready/task.unblocked event is the ready state; message.task.state only matters on create/assign.
+			const tags = [...(assigned ? [WAKE_ASSIGNED_READY] : []), ...(awaited ? [WAKE_AWAITED_ANSWER] : [])];
+			e.wakeTag = tags.join("+");
+			wake.push(e); // class 5: assigned work ready; class 6: the seat's blocked task was answered
+			awaiting.delete(key);
+		} else if (e.type === "task.completed") {
+			const key = e.taskId !== "" ? e.taskId : e.messageId;
+			if (key === "") continue;
+			if (e.by === actor || e.taskBy === actor) { awaiting.delete(key); continue; } // own acts never wake; they resolve the wait
+			const creator = created.has(key) || e.taskMsgBy === actor;
+			const awaited = awaiting.has(key);
+			if (!creator && !awaited) continue; // someone else's task completing stays quiet
+			const tags = [...(awaited ? [WAKE_AWAITED_ANSWER] : []), ...(creator ? [WAKE_CREATOR_COMPLETED] : [])];
+			e.wakeTag = tags.join("+");
+			wake.push(e); // class 6: awaited answer by completion; class 7: a task the seat created completed
+			awaiting.delete(key);
 		}
-		// Everything else (task.completed/task.ready, edits, deletes, reactions, ...) is consumed silently.
+		// Everything else (edits, deletes, reactions, ...) is consumed silently.
 	}
-	return { events: wake, cursor: read.cursor, learned, sawEvents: true };
+	return { events: wake, cursor: read.cursor, learned, learnedCreated, awaiting: [...awaiting], sawEvents: true };
 }
 
 /** One bounded page of task ids from the Board's task list; null when unreadable. No pagination: a seed, not a sync. */

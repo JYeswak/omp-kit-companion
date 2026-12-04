@@ -5,7 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fleetPolicyState } from "./fleet-policy";
 import { run } from "../src/kitlib/run.ts";
-import { type BoardClient, type BoardEvent, DEFAULT_MAIL_BACKEND, boardActor, boardClientFromEnv, boardEventsAfter, boardHead, boardSeedOwned, isChiefSeat } from "../src/board-events.ts";
+import { WAKE_ASSIGNED_READY, WAKE_AWAITED_ANSWER, WAKE_CREATOR_COMPLETED, type BoardClient, type BoardEvent, DEFAULT_MAIL_BACKEND, boardActor, boardClientFromEnv, boardEventsAfter, boardHead, boardSeedOwned, isChiefSeat } from "../src/board-events.ts";
 
 const BOARD_WAIT_S = 25;
 const BOARD_RETRY_MS = 10_000;
@@ -184,7 +184,7 @@ export function boardCursorPath(home: string, agent: string): string {
 	return join(home, ".local", "state", "omp-kit", "inbox-wake", `${agent}.board.json`);
 }
 
-interface BoardState { agent: string; actor: string; cursor: string; delivered: string[]; owned: string[]; seeded: boolean; pending: BoardEvent[]; pendingSince: number | null }
+interface BoardState { agent: string; actor: string; cursor: string; delivered: string[]; owned: string[]; created: string[]; awaiting: string[]; seeded: boolean; pending: BoardEvent[]; pendingSince: number | null }
 
 function readBoardStrings(value: unknown): string[] {
 	return Array.isArray(value) ? value.filter((id: unknown): id is string => typeof id === "string") : [];
@@ -204,6 +204,8 @@ function readBoardState(path: string): BoardState | null {
 			agent: String(r.agent), actor: r.actor, cursor: r.cursor,
 			delivered: readBoardStrings(r.delivered).slice(-MAX_DELIVERED),
 			owned: readBoardStrings(r.owned).slice(-MAX_OWNED_TASKS),
+			created: readBoardStrings(r.created).slice(-MAX_OWNED_TASKS),
+			awaiting: readBoardStrings(r.awaiting).slice(-MAX_OWNED_TASKS),
 			seeded: r.seeded === true,
 			pending: pending.slice(-MAX_PENDING_WAKES),
 			pendingSince: Number.isSafeInteger(r.pendingSince) && (r.pendingSince as number) >= 0
@@ -217,7 +219,7 @@ function readBoardState(path: string): BoardState | null {
 function writeBoardState(path: string, state: BoardState, at: Date): void {
 	mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
 	const tmp = `${path}.${process.pid}.tmp`;
-	writeFileSync(tmp, JSON.stringify({ schema: 1, ...state, delivered: state.delivered.slice(-MAX_DELIVERED), owned: state.owned.slice(-MAX_OWNED_TASKS), pending: state.pending.slice(-MAX_PENDING_WAKES), at: at.toISOString() }));
+	writeFileSync(tmp, JSON.stringify({ schema: 1, ...state, delivered: state.delivered.slice(-MAX_DELIVERED), owned: state.owned.slice(-MAX_OWNED_TASKS), created: state.created.slice(-MAX_OWNED_TASKS), awaiting: state.awaiting.slice(-MAX_OWNED_TASKS), pending: state.pending.slice(-MAX_PENDING_WAKES), at: at.toISOString() }));
 	renameSync(tmp, path);
 }
 
@@ -226,6 +228,16 @@ export function boardWakeText(agent: string, events: BoardEvent[]): string {
 		if (e.type === "task.blocked" || e.type === "task.failed") {
 			const what = `${e.type}${e.taskKind !== "" ? ` [${e.taskKind}]` : ""}${e.taskReason !== "" ? `: ${e.taskReason}` : ""}`;
 			return `#${e.messageId} ${what} in ${e.channel} from ${e.byHandle || e.by}`;
+		}
+		const tags = (e.wakeTag ?? "").split("+").filter(t => t !== "");
+		if (tags.length === 0 && (e.type === "task.ready" || e.type === "task.unblocked")) tags.push(WAKE_ASSIGNED_READY);
+		if (tags.length === 0 && e.type === "task.completed") tags.push(WAKE_CREATOR_COMPLETED);
+		if (tags.length > 0) {
+			const names = tags.map(t => t === WAKE_ASSIGNED_READY ? "task ready for you"
+				: t === WAKE_AWAITED_ANSWER ? `your blocked task was answered (${e.type})`
+				: t === WAKE_CREATOR_COMPLETED ? "task you created completed" : t);
+			const reason = e.taskReason !== "" ? `: ${e.taskReason}` : "";
+			return `#${e.messageId} ${names.join("; ")} in ${e.channel} from ${e.byHandle || e.by}${reason}`;
 		}
 		return `#${e.messageId} in ${e.channel} from ${e.byHandle || e.by}: ${e.text.split("\n", 1)[0].slice(0, 120)}`;
 	});
@@ -298,8 +310,9 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 	}
 	/**
 	 * One Board cursor covers direct mentions, chief/Joshua decisions posts, owned task blocks/fails,
-	 * and skipped activity. First start takes the current head and seeds owned tasks from the Board's
-	 * task list once (retried until it answers); failed reads leave the cursor unchanged. A lone wake
+	 * assigned ready work, awaited needs_input answers and creator completions, and skipped activity.
+	 * First start takes the current head and seeds owned tasks from the Board's task list once (retried
+	 * until it answers); failed reads leave the cursor unchanged. A lone wake
 	 * waits BOARD_COALESCE_MS for company so a burst goes out as one follow-up, but never longer than
 	 * BOARD_MAX_HOLD_MS, so a busy feed cannot starve it. The cursor still advances past held messages
 	 * and held wakes persist across restarts. Persist after delivery so a crash can retry the batch.
@@ -322,8 +335,8 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 				if (head === null) return false;
 				const seeded = await boardSeedOwned(client, agent!, actor, abort.signal);
 				writeBoardState(boardPath, { agent: agent!, actor, cursor: head, delivered: [],
-					owned: (seeded ?? []).slice(-MAX_OWNED_TASKS), seeded: seeded !== null,
-					pending: [], pendingSince: null }, now());
+				owned: (seeded ?? []).slice(-MAX_OWNED_TASKS), created: [], awaiting: [], seeded: seeded !== null,
+				pending: [], pendingSince: null }, now());
 				return true;
 			}
 			let owned = saved.owned;
@@ -336,14 +349,16 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 				}
 			}
 			const got = await boardEventsAfter(client, agent!, actor, saved.cursor, waitS, abort.signal,
-				{ owned, chief: isChiefSeat(agent!, actor) });
+				{ owned, created: saved.created, awaiting: saved.awaiting, chief: isChiefSeat(agent!, actor) });
 			if (got === null) return false;
 			if (stopped) return false;
 			owned = [...owned, ...got.learned.filter(id => !owned.includes(id))].slice(-MAX_OWNED_TASKS);
+			const created = [...saved.created, ...got.learnedCreated.filter(id => !saved.created.includes(id))].slice(-MAX_OWNED_TASKS);
+			const awaiting = got.awaiting.slice(-MAX_OWNED_TASKS);
 			const delivered = new Set(saved.delivered);
 			const fresh = got.events.filter(e => {
 				// Mentions dedupe by message id (redelivery stays quiet); task wakes by event
-				// cursor, so a later block/fail on the same task root still wakes.
+				// cursor, so a later transition on the same task root still wakes.
 				const key = e.type === "message.posted" ? e.messageId : e.cursor;
 				if (key === "" || delivered.has(key)) return false;
 				delivered.add(key); // also reject duplicates inside this batch
@@ -372,15 +387,16 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 				for (const e of batch) {
 					appendFileSync(ledger, JSON.stringify({
 						ts, message_id: e.messageId, project_key: project, sender: e.byHandle, recipient: agent,
-						subject: (e.type === "task.blocked" || e.type === "task.failed"
-							? `${e.type}${e.taskKind !== "" ? ` [${e.taskKind}]` : ""}`
+						subject: (e.type.startsWith("task.")
+							? `${e.type}${e.taskKind !== "" ? ` [${e.taskKind}]` : ""}${e.taskReason !== "" ? `: ${e.taskReason}` : ""}`
 							: e.text.split("\n", 1)[0].slice(0, 120)), status: "WOKEN_INPROCESS",
 						detail: "kit-inbox-wake board followUp", cursor: e.cursor, backend: "board",
 					}) + "\n");
 				}
 			}
-			if (got.cursor !== saved.cursor || fresh.length > 0 || got.learned.length > 0 || due || seeded !== saved.seeded) {
-				writeBoardState(boardPath, { agent: agent!, actor, cursor: got.cursor, delivered: [...delivered], owned, seeded, pending, pendingSince }, now());
+			const awaitingChanged = awaiting.length !== saved.awaiting.length || awaiting.some((id, i) => id !== saved.awaiting[i]);
+			if (got.cursor !== saved.cursor || fresh.length > 0 || got.learned.length > 0 || got.learnedCreated.length > 0 || awaitingChanged || due || seeded !== saved.seeded) {
+				writeBoardState(boardPath, { agent: agent!, actor, cursor: got.cursor, delivered: [...delivered], owned, created, awaiting, seeded, pending, pendingSince }, now());
 			}
 			return true;
 		} catch {
