@@ -1,5 +1,3 @@
-import { subscribeReleaseVerdicts } from "../src/release-verdict-mail.ts";
-
 /** NATIVESESSION1: Tern owns process persistence; OMP owns goal continuation and pause.
  * IDLEWAKE1 (J-2026-11-09-03, restoring GOALBREATHE1's heartbeat from before f21234edc8): an active-goal fleet seat
  * that ends a turn and stays idle gets one wake per IDLE_HEARTBEAT_MS, so a lost event (mail, job result, verdict)
@@ -8,11 +6,9 @@ import { subscribeReleaseVerdicts } from "../src/release-verdict-mail.ts";
 export const IDLE_HEARTBEAT_MS = 1_800_000;
 export const IDLE_HEARTBEAT = "kit-goal-keepalive";
 export interface GoalKeepaliveContext {
-	cwd?: string;
 	isIdle?: () => boolean;
 	setTimeout?: (fn: () => void, ms: number) => unknown;
 	clearTimer?: (timer: unknown) => void;
-	sessionManager?: { getBranch?: () => readonly { type?: string; customType?: string; data?: { phases?: unknown }; message?: { role?: string; toolName?: string; isError?: boolean; details?: { phases?: unknown } } }[] };
 }
 export interface GoalKeepaliveApi {
 	on(event: string, handler: (event: never, ctx: GoalKeepaliveContext) => unknown): void;
@@ -24,19 +20,6 @@ export function seatIdentity(env: Record<string, string | undefined>): string | 
 		if (value) return value;
 	}
 	return null;
-}
-function blockedEvents(ctx: GoalKeepaliveContext): string[] {
-	const entries = ctx.sessionManager?.getBranch?.() ?? [];
-	for (let i = entries.length - 1; i >= 0; i--) {
-		const entry = entries[i]!;
-		const phases = entry.type === "custom" && entry.customType === "user_todo_edit" ? entry.data?.phases
-			: entry.message?.role === "toolResult" && entry.message.toolName === "todo" && !entry.message.isError ? entry.message.details?.phases : undefined;
-		if (!Array.isArray(phases)) continue;
-		const tasks = phases.flatMap(phase => Array.isArray(phase?.tasks) ? phase.tasks : []);
-		if (tasks.some(task => task?.status === "pending" || task?.status === "in_progress")) return [];
-		return tasks.filter(task => task?.status === "blocked" && typeof task.blocker === "string").map(task => task.blocker);
-	}
-	return [];
 }
 export function heartbeatMessage(seat: string): string {
 	const minutes = IDLE_HEARTBEAT_MS / 60_000;
@@ -89,7 +72,7 @@ function continuationVerdict(event: GoalContinueEvent | undefined, inputPending:
 }
 export default async function kitGoalKeepalive(
 	pi: GoalKeepaliveApi,
-	deps: { env?: Record<string, string | undefined>; cwd?: string } = {},
+	deps: { env?: Record<string, string | undefined> } = {},
 ): Promise<void> {
 	const env = deps.env ?? process.env;
 	const owner = seatIdentity(env);
@@ -97,10 +80,8 @@ export default async function kitGoalKeepalive(
 	let continued = false;
 	let inputPending = false;
 	let goalId: string | null = null;
-	let remove: (() => void) | undefined;
 	let timer: unknown = null;
 	let timerCtx: GoalKeepaliveContext | null = null;
-	const clear = () => { remove?.(); remove = undefined; };
 	const cancel = () => {
 		if (timer !== null) {
 			try { timerCtx?.clearTimer?.(timer); } catch { /* the fire re-checks eligibility */ }
@@ -121,15 +102,13 @@ export default async function kitGoalKeepalive(
 		const id = typeof event.goal?.id === "string" ? event.goal.id : null;
 		if (id !== goalId) { goalId = id; continued = false; }
 		enabled = event.state?.enabled === true && event.goal?.status === "active";
-		if (!enabled) { clear(); cancel(); continued = false; inputPending = false; }
+		if (!enabled) { cancel(); continued = false; inputPending = false; }
 	}) as (event: never, ctx: GoalKeepaliveContext) => unknown);
 	pi.on("agent_end", ((event: GoalContinueEvent | undefined, ctx: GoalKeepaliveContext) => {
-		clear();
 		cancel();
 		const pending = inputPending;
 		inputPending = false;
 		if (!enabled || owner === null) return;
-		remove = subscribeReleaseVerdicts(ctx.cwd ?? deps.cwd ?? process.cwd(), owner, blockedEvents(ctx), env.AGENT_MAIL_PROJECT);
 		if (event?.willContinue === true) return; // omp already scheduled the next turn
 		timerCtx = ctx;
 		try { timer = ctx.setTimeout?.(fire, IDLE_HEARTBEAT_MS) ?? null; } catch { timer = null; }
@@ -150,6 +129,6 @@ export default async function kitGoalKeepalive(
 	pi.on("agent_start", () => { inputPending = false; continued = false; });
 	for (const event of ["agent_start", "turn_start", "input"]) pi.on(event, () => { cancel(); });
 	for (const event of ["session_start", "session_switch", "session_stop", "session_shutdown"]) {
-		pi.on(event, () => { enabled = false; continued = false; inputPending = false; clear(); cancel(); });
+		pi.on(event, () => { enabled = false; continued = false; inputPending = false; cancel(); });
 	}
 }

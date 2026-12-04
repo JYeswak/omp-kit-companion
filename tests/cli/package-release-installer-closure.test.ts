@@ -84,6 +84,12 @@ beforeAll(async () => {
 	expect(runSync(["tar", "-xf", join(out, archive), "-C", extracted], { cwd: scratch.path, deadline_s: fixtureDeadlineS(60) }).rc).toBe(0);
 }, fixtureDeadlineS(300) * 1000);
 
+test("the native archive contains both halves of hosted main qualification", () => {
+	for (const path of ["scripts/release-verdict-start.py", "scripts/release-verdict.sh"]) {
+		expect(readFileSync(join(extracted, path))).toEqual(readFileSync(join(repo, path)));
+	}
+});
+
 test("the packed installer installs every advertised member into a fixture repo", async () => {
 	const target = join(scratch.path, "fixture-repo");
 	mkdirSync(target);

@@ -146,21 +146,21 @@ case "${remote_sha:-}" in
 		;;
 	*) base_ref=$remote_sha ;;
 esac
-# RELFAST1 (ompkit-fp72.120.16.309): qualify a batch of main lands after its quiet interval,
-# never per commit. Each push schedules one finite detached child; a newer origin/main
-# supersedes it. Output stays in .git/omp-kit/release-verdict.log.
-# The child owns a session because the push transport's bounded runner kills its group
-# when the push returns. Every subprocess below uses kitlib_run with a deadline.
-# FULLONRELEASE1 now follows J-2026-11-10-03: default-on after 600 quiet seconds;
-# OMP_KIT_RELEASE_VERDICT=0 opts out. release-local reuses the exact-tree qualification.
+# Pre-push only wakes the reconciler. It confirms first-parent origin/main
+# after transport and durably requests every landed commit, not just this tip.
+# OMP_KIT_RELEASE_VERDICT=0 opts out. Output stays in the repository's gate log.
 start_release_verdict() {
 	if [ "${OMP_KIT_RELEASE_VERDICT:-1}" != 0 ] && [ "${remote_ref:-}" = refs/heads/main ] \
 		&& [ -n "$log_git" ] && [ -n "${local_sha:-}" ] && [ -f "$ROOT/scripts/release-verdict.sh" ] \
 		&& [ -f "$ROOT/scripts/release-verdict-start.py" ]; then
 		# AUTOCUTVERDICT1 (ompkit-hbt6q): the child lives in scripts/release-verdict-start.py so omp-kit land, whose
 		# exact-parent push runs from a private checkout that has no hooks, schedules the same qualification.
-		"$ROOT/scripts/release-verdict-start.py" "$ROOT" "$local_sha" </dev/null >>"$log_git/omp-kit/release-verdict.log" 2>&1
-		printf 'release verdict: scheduled for %s after the main quiet interval (log %s)\n' "$local_sha" "$log_git/omp-kit/release-verdict.log"
+		if OMP_KIT_RELEASE_VERDICT_PREVIOUS_MAIN="$remote_sha" \
+			python3 -B "$ROOT/scripts/release-verdict-start.py" "$ROOT" "$local_sha" </dev/null >>"$log_git/omp-kit/release-verdict.log" 2>&1; then
+			printf 'release verdict: scheduled for %s (log %s)\n' "$local_sha" "$log_git/omp-kit/release-verdict.log"
+		else
+			printf 'release verdict: could not schedule %s (log %s)\n' "$local_sha" "$log_git/omp-kit/release-verdict.log" >&2
+		fi
 	fi
 }
 # COMMITPARITY1 (ompkit-9d9fx): the commit-msg member check-commit-gate.sh runs this same file on the

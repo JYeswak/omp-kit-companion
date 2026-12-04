@@ -1245,19 +1245,22 @@ else
 fi
 fi
 
-# RELFAST1 (J-2026-11-10-03): default-on for main, whether the push itself ran
-# qualification or deferred it. This fixture uses zero quiet time; the real one-second
-# debounce and moved-main negative run in pre-push-gate-debounce.test.ts.
+# Both push modes wake the reconciler. After the first request is settled,
+# the second must not start the same exact commit again.
 git init --bare -q --template= "$TMP/relfast-origin.git"
 git -C "$vrepro" remote add origin "$TMP/relfast-origin.git"
 git -C "$vrepro" push -q origin HEAD:refs/heads/main
 export RV_PUSH_LOG="$TMP/push-judgments"
-# shellcheck disable=SC2016 # expanded by the detached fixture producer, not this shell
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"$RV_PUSH_LOG"\n' >"$vrepro/scripts/release-verdict.sh"
-# AUTOCUTVERDICT1: the hook starts the detached child through scripts/release-verdict-start.py and schedules nothing when it is absent
-# from the pushed repository, so this fixture carries the real starter (it imports the already carried kitlib_run.py).
-cp "$KITREPO/scripts/release-verdict-start.py" "$vrepro/scripts/release-verdict-start.py"
-chmod +x "$vrepro/scripts/release-verdict-start.py"
+cat >"$vrepro/scripts/release-verdict.sh" <<'RV_PRODUCER'
+#!/bin/sh
+if [ "$1" = --stored-trees ]; then exit 0; fi
+if [ "${4:-}" = --readback ]; then
+	if [ -s "$RV_PUSH_LOG" ]; then printf '{"result":"PASS"}\n'; else printf 'null\n'; fi
+	exit 0
+fi
+printf '%s\n' "$*" >>"$RV_PUSH_LOG"
+RV_PRODUCER
+cp "$KITREPO/scripts/release-verdict-start.py" "$KITREPO/scripts/kitlib_lock.py" "$vrepro/scripts/"
 # The sparse fixture judges the detached argv, not host admission. LOADSEAT1's
 # load-doctor fixture independently drives the real heavy command and ledger.
 rv_fixture_bin="$TMP/relfast-bin"
@@ -1271,17 +1274,20 @@ shift
 exec "$@"
 HEAVY_FIXTURE
 chmod +x "$rv_fixture_bin/omp-kit"
+rv_runs=0
+rv_log="$vrepro/.git/omp-kit/release-verdict.log"
+: >"$RV_PUSH_LOG"
 for push_mode in push release; do
-	: >"$RV_PUSH_LOG"
+	rv_runs=$((rv_runs + 1))
 	rc=$(unset OMP_KIT_RELEASE_VERDICT; PATH="$rv_fixture_bin:$PATH" OMP_KIT_RELEASE_VERDICT_QUIET_S=0 PRE_PUSH_FULL_SUITE=$push_mode run_adapter "$vrepro")
 	expected="--commit $(git -C "$vrepro" rev-parse HEAD) --no-fetch"
 	attempt=0
-	while [ ! -s "$RV_PUSH_LOG" ] && [ "$attempt" -lt 50 ]; do sleep 0.1; attempt=$((attempt + 1)); done
-	if [ "$rc" = 0 ] && [ "$(cat "$RV_PUSH_LOG")" = "$expected" ]; then
+	while [ "$(grep -c 'reconciliation finished' "$rv_log" 2>/dev/null || :)" != "$rv_runs" ] && [ "$attempt" -lt 50 ]; do sleep 0.1; attempt=$((attempt + 1)); done
+	if [ "$rc" = "0" ] && [ "$attempt" -lt 50 ] && [ "$(cat "$RV_PUSH_LOG")" = "$expected" ]; then
 		pass=$((pass + 1))
 	else
 		fail=$((fail + 1)); printf 'FAIL relfast1-main-push-starts-qualification mode=%s rc=%s log=%s\n' "$push_mode" "$rc" "$(cat "$RV_PUSH_LOG")"
-		if [ -f "$vrepro/.git/omp-kit/release-verdict.log" ]; then cat "$vrepro/.git/omp-kit/release-verdict.log"; fi
+		if [ -f "$rv_log" ]; then cat "$rv_log"; fi
 	fi
 done
 # FULLONRELEASE1 now follows J-2026-11-10-03: an explicit 0 opts out.

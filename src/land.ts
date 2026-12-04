@@ -666,24 +666,22 @@ async function runFullSuiteVerdict(repo: string, base: string, candidate: string
 
 export type ReleaseQualificationStart = "SCHEDULED" | "OPTED_OUT" | "UNAVAILABLE";
 
-/**
- * AUTOCUTVERDICT1 (ompkit-hbt6q): the exact-parent publication pushes from a private checkout, and a private checkout has
- * no hook chain, so the pre-push member that schedules the release qualification (a detached child that waits the quiet
- * interval and then runs scripts/release-verdict.sh for the settled head) never ran for a land push after 2026-11-21:
- * release-verdict.log stayed at 2026-11-19 and no main head had a main-role PASS for autocut to read. A land that
- * published schedules the same child from the canonical repository. A missing script or log directory never fails a
- * landing that already published; OMP_KIT_RELEASE_VERDICT=0 opts out exactly as it does for the hook.
- */
-export function scheduleReleaseQualification(repo: string, sha: string, env: NodeJS.ProcessEnv = process.env, executablePath: string = process.execPath): ReleaseQualificationStart {
+/** Private exact-parent publication cannot run the canonical pre-push hook.
+ * Wake the same reconciler after verified transport, passing the actual old
+ * main and the admitted landing owner. Failure here cannot unpublish a land. */
+export function scheduleReleaseQualification(repo: string, sha: string, env: NodeJS.ProcessEnv = process.env,
+	executablePath: string = process.execPath, publication?: { base: string; owner: string }): ReleaseQualificationStart {
 	if (env.OMP_KIT_RELEASE_VERDICT === "0") return "OPTED_OUT";
 	if (!existsSync(join(repo, "scripts", "release-verdict.sh"))) return "UNAVAILABLE";
-	// The canonical working tree can lag behind main (2026-11-23: its local main had no merge base with origin/main) and so lack
-	// the starter; the kit release ships it. The repository's own copy wins when it has one.
+	// Prefer the installed pair when present: a canonical checkout may lag
+	// hosted main and still have the old superseding starter.
 	let starter = join(repo, "scripts", "release-verdict-start.py");
-	if (!existsSync(starter)) {
-		try { starter = join(releaseRoot(executablePath), "scripts", "release-verdict-start.py"); } catch { return "UNAVAILABLE"; }
-		if (!existsSync(starter)) return "UNAVAILABLE";
-	}
+	try {
+		const scripts = join(releaseRoot(executablePath), "scripts");
+		if (existsSync(join(scripts, "release-verdict-start.py")) && existsSync(join(scripts, "release-verdict.sh")))
+			starter = join(scripts, "release-verdict-start.py");
+	} catch { /* Source checkout invocation uses the repository pair. */ }
+	if (!existsSync(starter)) return "UNAVAILABLE";
 	const gitDir = git(repo, ["rev-parse", "--absolute-git-dir"]);
 	if (gitDir.code !== 0) return "UNAVAILABLE";
 	const log = join(gitDir.out.trim(), "omp-kit", "release-verdict.log");
@@ -692,7 +690,9 @@ export function scheduleReleaseQualification(repo: string, sha: string, env: Nod
 	// open. It runs through python3, never by its own mode: the kit release packages .py files 0644 (2026-11-23: 0.2.147's
 	// releases/0.2.147/scripts/release-verdict-start.py was -rw-r--r--), so executing it directly returned 126 and every land
 	// read release_qualification UNAVAILABLE.
-	const run = kitlibRunSync(["sh", "-c", '"$1" "$2" "$3" "$4" </dev/null >>"$5" 2>&1', "sh", "python3", starter, repo, sha, log], { cwd: repo, env: gitEnvironment(), deadline_s: 30 });
+	const args = ["python3", "-B", starter, repo, sha, ...(publication ? [publication.base, publication.owner] : [])];
+	const run = kitlibRunSync(["sh", "-c", 'log=$1; shift; exec "$@" </dev/null >>"$log" 2>&1', "sh", log, ...args],
+		{ cwd: repo, env: gitEnvironment(), deadline_s: 30 });
 	return run.rc === 0 ? "SCHEDULED" : "UNAVAILABLE";
 }
 
@@ -1675,7 +1675,10 @@ async function publishQualifiedCandidate(
 		// AUTOCUTVERDICT1 (ompkit-hbt6q): a private-checkout publication never reaches the repository's pre-push hook chain.
 		let releaseQualification: ReleaseQualificationStart | null = null;
 		if (published && pushedSha !== null && input.pushRepo !== undefined && input.pushRepo !== repo) {
-			try { releaseQualification = scheduleReleaseQualification(repo, pushedSha); } catch { releaseQualification = "UNAVAILABLE"; }
+			try {
+				releaseQualification = scheduleReleaseQualification(repo, pushedSha, process.env, process.execPath,
+					{ base: convergence.up ?? base, owner });
+			} catch { releaseQualification = "UNAVAILABLE"; }
 		}
 		return {
 			code: published ? 0 : overall === "UNRUN" ? 77 : 1,

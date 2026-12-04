@@ -1,30 +1,299 @@
 #!/usr/bin/env python3
-"""scripts/release-verdict-start.py: AUTOCUTVERDICT1 (ompkit-hbt6q), the detached release qualification child.
+"""Reconcile hosted first-parent main into durable qualification requests.
 
-Usage: release-verdict-start.py ROOT SHA
-
-RELFAST1 (ompkit-fp72.120.16.309): qualify a batch of main lands after its quiet interval, never per commit. Each
-published main commit schedules one finite detached child; a newer origin/main supersedes it. The child owns a session
-because the transport that started it (a push whose bounded runner kills its process group when the push returns)
-must not take it down. Every subprocess below uses kitlib_run with a deadline.
-
-FULLONRELEASE1 (J-2026-11-10-03): default-on after 600 quiet seconds; OMP_KIT_RELEASE_VERDICT_QUIET_S sets 0..86400.
-
-Callers: omp-kit land, whose exact-parent publication pushes from a private checkout that has no hook chain, and the pre-push
-chain member when the repository has this file. The kit release ships it because the canonical working tree can lag behind
-main and lack it (land then runs the release copy). The caller redirects stdout and stderr to <git-dir>/omp-kit/release-verdict.log.
+Usage: release-verdict-start.py ROOT {SHA [PREVIOUS_MAIN [LAND_OWNER]]|--reconcile}
+Both forms detach; redirect stdout/stderr to the repo's release-verdict.log.
+A pre-push wake is only a hint; fetch confirms what actually landed. The
+frontier advances in the same transaction as its requests, never on a suite
+exit code. The existing verdict store remains the only qualification authority.
 """
+from __future__ import annotations
+
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
+import json
 import os
+from pathlib import Path
+import re
+import sqlite3
 import sys
 import time
 
-QUIET_S = 600  # J-2026-11-10-03: one suite per settled batch, not one per commit.
+QUIET_S = 0
+OVERDUE_S = 3600
+RUN_S = 7200  # Existing heavy admission + suite bound.
+PUBLICATION_S = 120  # Bound an unaccepted pre-push hint.
+BOARD_URL = "http://127.0.0.1:4178/api/board"
+OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+PROFILE = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,31}")
+BEAD = re.compile(r"ompkit-[a-z0-9][a-z0-9.]{0,63}")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS frontier (id INTEGER PRIMARY KEY CHECK (id = 1), sha TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS requests (
+    id INTEGER PRIMARY KEY, sha TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, owner TEXT,
+    done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
+    overdue INTEGER NOT NULL DEFAULT 0 CHECK (overdue IN (0, 1))
+);
+CREATE INDEX IF NOT EXISTS open_requests ON requests(id) WHERE done=0;
+"""
+
+
+def log(message: str) -> None:
+    print(f"release-verdict: {message}", flush=True)
+
+
+def successful(result: RunResult) -> bool:
+    return result.rc == 0 and not result.timed_out and not result.killed and not result.truncated
+
+
+def git(root: Path, *args: str, deadline: int = 30) -> str:
+    result = run(["git", "-C", str(root), *args], deadline_s=deadline, max_output_bytes=8 << 20)
+    if not successful(result):
+        sys.stderr.buffer.write(result.stderr)
+        raise RuntimeError(f"git {args[0]} failed (rc={result.rc}, timeout={result.timed_out})")
+    return result.stdout.decode().strip()
+
+
+def producer(*args: str) -> list[str]:
+    return ["sh", str(Path(__file__).resolve().with_name("release-verdict.sh")), *args]
+
+
+def producer_env(root: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env.pop("RELEASE_VERDICT_ROOT", None)
+    env.pop("RELEASE_VERDICT_COPY", None)
+    env["RELEASE_VERDICT_REPO"] = str(root)
+    return env
+
+
+def readback(root: Path, sha: str) -> dict | None:
+    result = run(producer("--commit", sha, "--no-fetch", "--readback"),
+                 cwd=root, env=producer_env(root), deadline_s=30)
+    if successful(result) and result.stdout.strip():
+        try:
+            evidence = json.loads(result.stdout.splitlines()[-1])
+            if evidence is None or (isinstance(evidence, dict) and evidence.get("result") in ("PASS", "FAIL")):
+                return evidence
+        except ValueError:
+            pass
+    sys.stderr.buffer.write(result.stderr)
+    log(f"readback unavailable for {sha} (rc={result.rc}, timeout={result.timed_out})")
+    return None
+
+
+def trailer(root: Path, sha: str, key: str, pattern: re.Pattern[str]) -> str | None:
+    value = git(root, "show", "-s", f"--format=%(trailers:key={key},valueonly,unfold)", sha)
+    return value if pattern.fullmatch(value) else None
+
+
+BOARD_POST_LIMIT = 600  # Fleet rule J-2026-12-02-37: Kit refuses longer Board posts.
+STORE_NOTE = "in the release-verdict store"
+
+
+def board_sanitize(value: str | None) -> str:
+    # Git paths are data, never additional mentions or Board formatting.
+    return "".join(c if c.isprintable() and c not in "@[]`" else "?" for c in (value or "unknown"))
+
+
+def board_text(value: str | None, limit: int) -> str:
+    return board_sanitize(value)[:limit]
+
+
+def notify(root: Path, sha: str, owner: str | None, evidence: dict | None) -> bool:
+    author = trailer(root, sha, "Agent", PROFILE) or owner
+    mention = f"@[local:user:josh+{author.lower()}] " if author else ""
+    status = "FAIL" if evidence is not None else "PENDING/OVERDUE"
+    if evidence is None:
+        detail = "No verified terminal main-suite verdict after 60 minutes."
+    else:
+        # A Board evidence pointer must stay resolvable: post the whole log
+        # path when the message fits the post cap, else the log's file name
+        # (unique per verdict) plus the store note — never a cut path, whose
+        # prefix no longer names an existing file. The failing file stays
+        # capped: it is a repo path, short by construction.
+        file_ref = board_text(evidence["file"], 160)
+        head = f"{mention}VERDICT {sha} {status}. First failing file: {file_ref}. Log: "
+        full_log = board_sanitize(evidence["log"])
+        if len(head) + len(full_log) <= BOARD_POST_LIMIT:
+            log_ref = full_log
+        else:
+            log_ref = f"{board_sanitize(Path(evidence['log'] or 'unknown').name)} {STORE_NOTE}"
+        detail = f"First failing file: {file_ref}. Log: {log_ref}"
+    args = ["vb", "post", "omp-kit", f"{mention}VERDICT {sha} {status}. {detail}",
+            "--url", BOARD_URL, "--no-sync", "--label", "kind=verdict",
+            "--idempotency-key", f"land-qualification:{sha}:{status}"]
+    bead = trailer(root, sha, "Bead", BEAD)
+    if bead:
+        args.extend(["--label", f"bead={bead}"])
+    result = run(args, cwd=root, deadline_s=15)
+    if not successful(result):
+        sys.stderr.buffer.write(result.stderr)
+        log(f"Board delivery not confirmed for {sha} {status}; retry with the same key")
+        return False
+    log(f"Board delivered {sha} {status}")
+    return True
+
+
+def first_parent(root: Path) -> list[tuple[str, str]]:
+    history = git(root, "log", "--first-parent", "--no-notes", "--no-show-signature",
+                  "--format=%H %T", "refs/remotes/origin/main")
+    return [(sha, tree) for sha, tree in (line.split() for line in history.splitlines())]
+
+
+def published(root: Path, expected: str | None) -> list[tuple[str, str]]:
+    until = time.monotonic() + PUBLICATION_S
+    while True:
+        try:
+            git(root, "fetch", "-q", "origin", "refs/heads/main:refs/remotes/origin/main", deadline=120)
+            rows = first_parent(root)
+            if expected is None or any(sha == expected for sha, _ in rows):
+                return rows
+        except RuntimeError:
+            if expected is None or time.monotonic() >= until:
+                raise
+        if time.monotonic() >= until:
+            log(f"{expected} not observed on hosted first-parent main")
+            return []
+        time.sleep(min(2, max(0, until - time.monotonic())))
+
+
+def enqueue(db: sqlite3.Connection, root: Path, rows: list[tuple[str, str]],
+            expected: str | None, base: str | None, owner: str | None) -> None:
+    # BEGIN IMMEDIATE serializes competing wakes. Fetching Git precedes it so a
+    # slow transport cannot prevent the existing worker from posting overdue.
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        saved = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
+        indices = {sha: i for i, (sha, _) in enumerate(rows)}
+        if saved is not None and saved[0] not in indices:
+            # A newer wake may have fetched and registered while our fetch
+            # result waited for the transaction. Re-read the local tracking
+            # ref under this transaction; never move the frontier backward.
+            rows = first_parent(root)
+            indices = {sha: i for i, (sha, _) in enumerate(rows)}
+            if saved[0] not in indices:
+                raise RuntimeError(f"hosted main no longer includes frontier {saved[0]}")
+            if expected is not None and expected not in indices:
+                raise RuntimeError(f"{expected} is no longer on hosted first-parent main")
+        if saved is None:
+            first = indices[expected] if expected else 0
+            stop = len(rows) if base and not base.strip("0") else indices.get(base, first + 1)
+            if stop <= first and expected:
+                stop = first + 1
+            if expected is None:
+                stop = 0
+            inventory = run(producer("--stored-trees"), cwd=root, env=producer_env(root), deadline_s=30)
+            if not successful(inventory):
+                raise RuntimeError("cannot list the existing verdict store; frontier unchanged")
+            candidates = set(inventory.stdout.decode().splitlines())
+            baseline = next((i for i in range(stop, len(rows))
+                             if rows[i][1] in candidates and readback(root, rows[i][0]) is not None), None)
+            stop = baseline if baseline is not None else max(stop, 1)
+        else:
+            stop = indices[saved[0]]
+        if expected:
+            # A later wake may have established the initial frontier before
+            # this one. The specific observed push (including its range)
+            # still owns a request, even if it precedes that bootstrap.
+            first = indices[expected]
+            through = indices.get(base, first + 1)
+            stop = max(stop, first + 1, through)
+        now = int(time.time())
+        db.executemany("INSERT OR IGNORE INTO requests(sha, created) VALUES (?, ?)",
+                       ((sha, now) for sha, _ in reversed(rows[:stop])))
+        if owner is not None:
+            db.execute("UPDATE requests SET owner=COALESCE(owner, ?) WHERE sha=?", (owner, expected))
+        db.execute("INSERT OR REPLACE INTO frontier(id, sha) VALUES (1, ?)", (rows[0][0],))
+
+
+def judge(root: Path, sha: str) -> dict | None:
+    result = run(["omp-kit", "heavy", "--label", "release-verdict", "--max-runtime", str(RUN_S), "--",
+                  *producer("--commit", sha, "--no-fetch")],
+                 cwd=root, env=producer_env(root), deadline_s=RUN_S, max_output_bytes=16 << 20)
+    sys.stdout.buffer.write(result.stdout)
+    sys.stderr.buffer.write(result.stderr)
+    evidence = readback(root, sha)
+    if evidence is None:
+        log(f"qualification did not complete for {sha} rc={result.rc} timed_out={result.timed_out}")
+    elif evidence["result"] == "PASS" and (root / "src/release-ready.ts").is_file():
+        ready = run(["bun", str(root / "src/release-ready.ts"), "--repo", str(root)], cwd=root, deadline_s=120)
+        sys.stdout.buffer.write(ready.stdout)
+        sys.stderr.buffer.write(ready.stderr)
+    return evidence
+
+
+def settle(db: sqlite3.Connection, root: Path, sha: str, owner: str | None, evidence: dict) -> None:
+    if evidence["result"] == "PASS" or notify(root, sha, owner, evidence):
+        with db:
+            db.execute("UPDATE requests SET done=1 WHERE sha=?", (sha,))
+        log(f"qualification finished for {sha} {evidence['result']}")
+
+
+def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
+    attempted: set[str] = set()
+    checked_due: set[str] = set()
+    terminal_seen: set[str] = set()
+    active: tuple[str, Future] | None = None
+    # Bound a detached worker even under continuous ingress. The durable
+    # backlog remains eligible for the next land or periodic reconciliation.
+    deadline = time.monotonic() + 3 * RUN_S
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        while time.monotonic() < deadline:
+            finished_sha, finished_evidence = None, None
+            if active is not None and active[1].done():
+                finished_sha, finished_evidence = active[0], active[1].result(timeout=0)
+                active = None
+            rows = db.execute("SELECT sha, created, owner, overdue FROM requests WHERE done=0 ORDER BY id").fetchall()
+            now = int(time.time())
+            for sha, created, owner, overdue in rows:
+                if sha in terminal_seen:
+                    continue
+                due = not overdue and sha not in checked_due and now >= created + OVERDUE_S
+                start = active is None and sha not in attempted
+                if not (due or start or sha == finished_sha):
+                    continue
+                evidence = finished_evidence if sha == finished_sha else readback(root, sha)
+                if evidence is not None:
+                    settle(db, root, sha, owner, evidence)
+                    terminal_seen.add(sha)
+                    continue
+                if due:
+                    checked_due.add(sha)
+                    if notify(root, sha, owner, None):
+                        with db:
+                            db.execute("UPDATE requests SET overdue=1 WHERE sha=?", (sha,))
+                if start:
+                    active = (sha, pool.submit(judge, root, sha))
+                    attempted.add(sha)
+            # A new enqueue cannot commit on the wrong side of releasing the
+            # worker lock: it either appears here or can take the lock.
+            if active is None:
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    pending = db.execute("SELECT sha, overdue FROM requests WHERE done=0").fetchall()
+                    if all(sha in terminal_seen or (sha in attempted and (overdue or sha in checked_due))
+                           for sha, overdue in pending):
+                        lock.release()
+                        return
+            time.sleep(1)
+    log("worker deadline reached; unresolved requests remain durable")
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
-        raise SystemExit("usage: release-verdict-start.py ROOT SHA")
-    root, sha = argv[1:]
+    if not 3 <= len(argv) <= 5:
+        raise SystemExit(__doc__)
+    root, hint, *fields = argv[1:]
+    expected = None if hint == "--reconcile" else hint
+    base, owner = (fields + [None, None])[:2]
+    if expected is not None and base is None:
+        base = os.environ.get("OMP_KIT_RELEASE_VERDICT_PREVIOUS_MAIN") or None
+    if (expected is None and fields or expected is not None and not OID.fullmatch(expected)
+            or base is not None and not OID.fullmatch(base)):
+        raise SystemExit("release-verdict: invalid main qualification request")
+    if owner is not None and not PROFILE.fullmatch(owner):
+        owner = None
+    root = Path(root).resolve()
     quiet = int(os.environ.get("OMP_KIT_RELEASE_VERDICT_QUIET_S", str(QUIET_S)))
     if not 0 <= quiet <= 86400:
         raise SystemExit("release-verdict: quiet interval must be 0..86400 seconds")
@@ -34,39 +303,36 @@ def main(argv: list[str]) -> int:
     priority = os.getpriority(os.PRIO_PROCESS, 0)
     if priority < 10:
         os.nice(10 - priority)
-    # kitlib_run comes from the repository's scripts when it has them, else from the directory this file sits in (a kit release).
-    for base in (os.path.join(root, "scripts"), os.path.dirname(os.path.abspath(__file__))):
-        if os.path.exists(os.path.join(base, "kitlib_run.py")):
-            sys.path.insert(0, base)
-            break
-    from kitlib_run import run
-
-    print(f"release-verdict: quiet interval {quiet}s for {sha}", flush=True)
-    time.sleep(quiet)
-    fetch = run(["git", "-C", root, "fetch", "-q", "origin", "refs/heads/main:refs/remotes/origin/main"], deadline_s=120)
-    head = run(["git", "-C", root, "rev-parse", "--verify", "refs/remotes/origin/main"], deadline_s=15)
-    if fetch.rc != 0 or fetch.timed_out or head.rc != 0 or head.timed_out:
-        sys.stderr.buffer.write(fetch.stderr + head.stderr)
-        raise SystemExit("release-verdict: cannot fetch published main; qualification not started")
-    newer = head.stdout.decode().strip()
-    if newer != sha:
-        print(f"release-verdict: {sha} superseded by {newer}", flush=True)
-        return 0
-    # Use the LOAD1 owner/lease path for this job and its local runner descendants.
-    result = run(["omp-kit", "heavy", "--label", "release-verdict", "--max-runtime", "7200", "--",
-                  "sh", os.path.join(root, "scripts/release-verdict.sh"), "--commit", sha, "--no-fetch"],
-                 cwd=root, deadline_s=7200, max_output_bytes=16 << 20)
-    sys.stdout.buffer.write(result.stdout)
-    sys.stderr.buffer.write(result.stderr)
-    if result.timed_out or result.rc != 0:
-        print(f"release-verdict: qualification did not complete for {sha} rc={result.rc} timed_out={result.timed_out}", flush=True)
-        return result.rc if result.rc is not None and result.rc > 0 else 1
-    ready = run(["bun", os.path.join(root, "src/release-ready.ts"), "--repo", root], cwd=root, deadline_s=120)
-    sys.stdout.buffer.write(ready.stdout)
-    sys.stderr.buffer.write(ready.stderr)
-    print(f"release-verdict: qualification finished for {sha} rc={result.rc}", flush=True)
+    if quiet and expected is not None:
+        log(f"publication wait {quiet}s for {expected}")
+        time.sleep(quiet)
+    rows = published(root, expected)
+    if not rows:
+        return 1
+    state = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "omp-kit" / "release-qualification"
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with closing(sqlite3.connect(state / "requests-v1.sqlite3", timeout=60)) as db:
+        db.executescript(SCHEMA)
+        enqueue(db, root, rows, expected, base, owner)
+        try:
+            lock = private_lock({"namespace": "release-qualification", "name": "worker"},
+                                state_dir=str(state), deadline_s=0)
+        except PrivateLockError as error:
+            if error.code == "DEADLINE":
+                return 0  # Holder will see the committed requests.
+            raise
+        with lock:
+            drain(db, root, lock)
+    log("reconciliation finished")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv))
+    from kitlib_lock import PrivateLock, PrivateLockError, private_lock
+    from kitlib_run import RunResult, run
+
+    try:
+        raise SystemExit(main(sys.argv))
+    except (OSError, RuntimeError, sqlite3.Error) as error:
+        log(str(error))
+        raise SystemExit(1) from error

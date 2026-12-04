@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
 import { censusLoad, loadAlert, measureCpuMs, parseDiskIops, parseMemoryPressure, parsePsSnapshot, parseTmuxSnapshot, writeCensus } from "../../src/load-doctor.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -51,11 +52,20 @@ test("LOADSEAT1: a settled detached verdict is listed while it runs and releases
 	const log = join(root, "release-verdict.log");
 	configure(root, { slots: 1, max_wait_s: fixtureDeadlineS(30) });
 	mkdirSync(join(root, "scripts"));
+	for (const name of ["release-verdict-start.py", "kitlib_run.py", "kitlib_lock.py", "pysafe.py"])
+		copyFileSync(resolve(import.meta.dir, "../../scripts", name), join(root, "scripts", name));
 	mkdirSync(join(root, "src"));
 	mkdirSync(join(root, "bin"));
 	writeFileSync(join(root, "bin", "omp-kit"), '#!/bin/sh\nexec "$LOAD_FIXTURE_BUN" --preload "$LOAD_FIXTURE_PRELOAD" "$LOAD_FIXTURE_ENTRY" "$@"\n', { mode: 0o700 });
 	writeFileSync(join(root, "scripts", "release-verdict.sh"),
-		`printf '%s\\n' "$$" >> verdict.pid\nfor i in $(seq 1 ${fixtureDeadlineS(30) * 10}); do [ ! -f release ] || exit 0; sleep 0.1; done\nexit 1\n`);
+		`if [ "$1" = --stored-trees ]; then exit 0; fi
+if [ "\${4:-}" = --readback ]; then
+  if [ -f "verdict.$2" ]; then printf '{"result":"PASS"}\\n'; else printf 'null\\n'; fi
+  exit 0
+fi
+printf '%s\\n' "$$" >> verdict.pid
+for i in $(seq 1 ${fixtureDeadlineS(30) * 10}); do [ ! -f release ] || { touch "verdict.$2"; exit 0; }; sleep 0.1; done
+exit 1\n`);
 	writeFileSync(join(root, "src", "release-ready.ts"), 'console.log("release-ready-observed");\n');
 	const fixtureEnv = heavyEnv(root, { AGENT_NAME: "FixtureSeat", LOAD_FIXTURE_ENTRY: entry, LOAD_FIXTURE_PRELOAD: forgeHealthyStatfs,
 		LOAD_FIXTURE_BUN: process.execPath, OMP_KIT_RELEASE_VERDICT_QUIET_S: "0", OMP_KIT_HEAVY_MAX_WAIT_S: "" });
@@ -72,13 +82,13 @@ test("LOADSEAT1: a settled detached verdict is listed while it runs and releases
 	git("commit", "-q", "--allow-empty", "-m", "fixture head");
 	git("remote", "add", "origin", ".");
 	const sha = git("rev-parse", "HEAD");
-	const launcher = resolve(import.meta.dir, "../../scripts/release-verdict-start.py");
-	const start = (overrides: Record<string, string> = {}) => {
-		const result = runSync(["sh", "-c", '"$1" "$2" "$3" </dev/null >"$4" 2>&1', "sh", launcher, root, sha, log],
+	const launcher = join(root, "scripts", "release-verdict-start.py");
+	const start = (commit: string, overrides: Record<string, string> = {}) => {
+		const result = runSync(["sh", "-c", '"$1" "$2" "$3" "$4" </dev/null >"$5" 2>&1', "sh", "python3", launcher, root, commit, log],
 			{ env: { ...env, ...overrides }, cwd: root, deadline_s: fixtureDeadlineS(15) });
 		expect(result.rc).toBe(0);
 	};
-	start();
+	start(sha);
 	const stateRoot = join(root, "state", "omp-kit", "load");
 	const observe = () => censusLoad({ stateRoot, panes: [], machine: {} });
 	// Completion and the PID are emitted by real detached processes; fake timers cannot drive them.
@@ -103,15 +113,23 @@ test("LOADSEAT1: a settled detached verdict is listed while it runs and releases
 		expect(report.processes.find(row => row.pid === pid)?.job_id).toBe(report.heavy_jobs[0]?.id);
 	} finally {
 		writeFileSync(join(root, "release"), "");
-		await waitFor(() => readFileSync(log, "utf8").includes(`qualification finished for ${sha} rc=0`));
+		await waitFor(() => readFileSync(log, "utf8").includes("reconciliation finished"));
+		expect(readFileSync(log, "utf8")).toContain(`qualification finished for ${sha} PASS`);
 	}
 	expect(observe().heavy_jobs).toEqual([]);
 	expect(readFileSync(log, "utf8")).toContain("release-ready-observed");
 
 	// Plant high load in the native admission path, not in an alternate launcher.
 	const ran = readFileSync(marker, "utf8");
-	start({ OMP_KIT_HEAVY_MAX_WAIT_S: "1", OMP_KIT_HEAVY_FAKE_LOAD1: "1000000" });
-	await waitFor(() => readFileSync(log, "utf8").includes(`qualification did not complete for ${sha} rc=75`));
+	git("commit", "-q", "--allow-empty", "-m", "new head under load");
+	const next = git("rev-parse", "HEAD");
+	start(next, { OMP_KIT_HEAVY_MAX_WAIT_S: "1", OMP_KIT_HEAVY_FAKE_LOAD1: "1000000" });
+	await waitFor(() => readFileSync(log, "utf8").includes(`qualification did not complete for ${next} rc=75`));
+	// This admission fixture does not own a one-hour notification. Mark the
+	// fixture request's overdue delivery so its detached worker can exit.
+	const db = new Database(join(root, ".git/omp-kit/release-qualification/requests-v1.sqlite3"));
+	try { db.run("UPDATE requests SET overdue=1 WHERE sha=?", [next]); } finally { db.close(); }
+	await waitFor(() => readFileSync(log, "utf8").includes("reconciliation finished"));
 	const refused = readFileSync(log, "utf8");
 	expect(refused).toContain("RESOURCE_DEFERRED");
 	expect(refused).not.toContain("qualification finished");

@@ -1,7 +1,7 @@
 #!/bin/sh
-# RELCLOCK1 (ompkit-774u.67): release-verdict.sh judges the published head with that commit's own
-# runner, one run per repo at a time, and a run that finds the lock held hands its commit to the
-# holder, which judges the newest wanted commit before it releases the lock.
+# RELCLOCK1: release-verdict.sh judges one exact commit with that commit's
+# exported runner. Durable queue/coalescing use the real store in
+# pre-push-release-verdict.test.ts, not a synthetic producer lock.
 # shellcheck source=tests/cli/git-env-fixtures.sh
 . "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/git-env-fixtures.sh"
 set -u
@@ -36,7 +36,6 @@ cat >"$repo/scripts/full-suite-verdict.sh" <<'EOF'
 #!/bin/sh
 commit=""
 while [ $# -gt 0 ]; do case "$1" in --commit) commit=$2; shift 2 ;; *) shift ;; esac; done
-[ -z "${RV_SLEEP:-}" ] || sleep "$RV_SLEEP"
 printf 'judged %s from-export\n' "$commit" >>"$RV_LOG"
 exit "${RV_RC:-0}"
 EOF
@@ -62,42 +61,6 @@ RV_RC=1 sh "$repo/scripts/release-verdict.sh" --commit "$c1" --no-fetch >"$TMP/o
 rc=$?
 st=1; [ "$rc" = 1 ] && st=0
 ok "$st" "failure-propagates: rc=$rc"
-
-# 3. A second run while the first holds the lock hands over its commit and exits 0; the holder
-# judges it before releasing the lock.
-printf 'second tree\n' >"$repo/payload"
-git -C "$repo" add payload
-git -C "$repo" commit -q -m "[test] two"
-c2=$(git -C "$repo" rev-parse HEAD)
-: >"$RV_LOG"
-RV_SLEEP=3 sh "$repo/scripts/release-verdict.sh" --commit "$c1" --no-fetch >"$TMP/o3a" 2>&1 &
-holder=$!
-i=0
-while [ ! -f "$repo/.git/omp-kit/release-verdict.lock/pid" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-sh "$repo/scripts/release-verdict.sh" --commit "$c1" --no-fetch >"$TMP/o3same" 2>&1
-same_rc=$?
-[ "$same_rc" = 0 ] && grep -q "already running tree" "$TMP/o3same" && [ ! -e "$repo/.git/omp-kit/release-verdict.wanted" ]
-ok $? "same-tree-active-is-noop: rc=$same_rc"
-sh "$repo/scripts/release-verdict.sh" --commit "$c2" --no-fetch >"$TMP/o3b" 2>&1
-rc2=$?
-wait "$holder"
-rc1=$?
-[ "$rc2" = 0 ] && grep -q "holds the lock" "$TMP/o3b" && [ "$rc1" = 0 ] \
-	&& [ "$(sed -n 1p "$RV_LOG")" = "judged $c1 from-export" ] && [ "$(sed -n 2p "$RV_LOG")" = "judged $c2 from-export" ] \
-	&& [ ! -d "$repo/.git/omp-kit/release-verdict.lock" ]
-ok $? "handover: rc1=$rc1 rc2=$rc2 log=$(cat "$RV_LOG")"
-
-# 4. A lock left by a dead holder is taken, not obeyed.
-mkdir -p "$repo/.git/omp-kit/release-verdict.lock"
-sh -c 'exit 0' &
-dead=$!
-wait "$dead"
-printf '%s\n' "$dead" >"$repo/.git/omp-kit/release-verdict.lock/pid"
-: >"$RV_LOG"
-sh "$repo/scripts/release-verdict.sh" --commit "$c2" --no-fetch >"$TMP/o4" 2>&1
-rc=$?
-[ "$rc" = 0 ] && grep -qx "judged $c2 from-export" "$RV_LOG"
-ok $? "stale-lock: rc=$rc"
 
 printf 'release-verdict: %s pass %s fail\n' "$pass" "$fail"
 [ "$fail" = 0 ]

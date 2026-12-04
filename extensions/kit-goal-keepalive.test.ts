@@ -26,7 +26,6 @@ async function drive(observer: Observer, events: [string, unknown][], opts: { en
 		isIdle: () => opts.idle ?? true,
 		setTimeout(fn, ms) { const t = { fn, ms, cleared: false }; armed.push(t); return t; },
 		clearTimer(t) { (t as { cleared: boolean }).cleared = true; },
-		sessionManager: { getBranch: () => [] },
 	};
 	await observer({ on(name, handler) { handlers.set(name, handler); }, sendMessage(m) { sent.push(m); } }, { env: opts.env ?? { AGENT_NAME: "IdleSeat" } });
 	for (const [name, event] of events) await handlers.get(name)?.(event as never, ctx);
@@ -62,7 +61,7 @@ test("IDLEWAKE1 planted: an observer that never arms the heartbeat leaves the id
 	const source = readFileSync(join(import.meta.dir, "kit-goal-keepalive.ts"), "utf8");
 	const mutant = source.replace("timer = ctx.setTimeout?.(fire, IDLE_HEARTBEAT_MS) ?? null;", "timer = null;");
 	expect(mutant).not.toBe(source);
-	writeFileSync(join(dir, "mutant.ts"), mutant.replace('"../src/release-verdict-mail.ts"', JSON.stringify(join(root, "src/release-verdict-mail.ts"))));
+	writeFileSync(join(dir, "mutant.ts"), mutant);
 	const loaded = await import(join(dir, "mutant.ts")) as { default: Observer };
 	expect((await drive(loaded.default, [ACTIVE, END])).sent).toEqual([]);
 });

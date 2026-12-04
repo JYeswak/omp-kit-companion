@@ -27,8 +27,9 @@ function fixtureRepo(withScripts: boolean): { repo: string; marker: string; log:
 test("AUTOCUTVERDICT1: a published land schedules the qualification child for the pushed sha and logs to the release-verdict log", () => {
 	const { repo, marker, log } = fixtureRepo(true);
 	const sha = "0123456789abcdef0123456789abcdef01234567";
-	expect(scheduleReleaseQualification(repo, sha, {})).toBe("SCHEDULED");
-	expect(readFileSync(marker, "utf8")).toBe(`${repo}\n${sha}`);
+	const publication = { base: "1".repeat(40), owner: "LandingSeat" };
+	expect(scheduleReleaseQualification(repo, sha, {}, process.execPath, publication)).toBe("SCHEDULED");
+	expect(readFileSync(marker, "utf8")).toBe(`${repo}\n${sha}\n${publication.base}\n${publication.owner}`);
 	expect(readFileSync(log, "utf8")).toContain(`starter ran for ${sha}`);
 });
 
@@ -58,6 +59,8 @@ test("AUTOCUTVERDICT1: a working tree that lags main and lacks the starter uses 
 	expect(scheduleReleaseQualification(repo, sha, {}, bin)).toBe("UNAVAILABLE");
 	// The kit release packages .py files 0644 (releases/0.2.147/scripts/release-verdict-start.py was -rw-r--r--); the land runs it through python3.
 	writeFileSync(join(release, "scripts/release-verdict-start.py"), `#!/usr/bin/env python3\nimport sys\nopen(${JSON.stringify(marker)}, "w").write("\\n".join(sys.argv[1:]))\nprint("release starter ran for " + sys.argv[2], flush=True)\n`, { mode: 0o644 });
+	expect(scheduleReleaseQualification(repo, sha, {}, bin)).toBe("UNAVAILABLE");
+	writeFileSync(join(release, "scripts/release-verdict.sh"), "#!/bin/sh\nexit 0\n");
 	expect(scheduleReleaseQualification(repo, sha, {}, bin)).toBe("SCHEDULED");
 	expect(readFileSync(marker, "utf8")).toBe(`${repo}\n${sha}`);
 	expect(readFileSync(log, "utf8")).toContain(`release starter ran for ${sha}`);

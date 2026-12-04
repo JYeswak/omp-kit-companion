@@ -25,8 +25,17 @@ async function fixture(name: string) {
 		expect(r.rc, text(r.stdout) + text(r.stderr)).toBe(0);
 		return text(r.stdout).trim();
 	}
-	for (const file of ["pre-push-gate.sh", "release-verdict-start.py", "kitlib_run.py", "pysafe.py"]) copyFileSync(join(root, "scripts", file), join(repo, "scripts", file));
-	writeFileSync(join(repo, "scripts/release-verdict.sh"), '#!/bin/sh\nprintf "%s\\n" "$*" >>"$(git rev-parse --absolute-git-dir)/started"\n');
+	for (const file of ["pre-push-gate.sh", "release-verdict-start.py", "kitlib_run.py", "kitlib_lock.py", "pysafe.py"]) copyFileSync(join(root, "scripts", file), join(repo, "scripts", file));
+	writeFileSync(join(repo, "scripts/release-verdict.sh"), `#!/bin/sh
+state=$(git rev-parse --absolute-git-dir)
+if [ "$1" = --stored-trees ]; then exit 0; fi
+if [ "\${4:-}" = --readback ]; then
+  if [ -f "$state/verdict.$2" ]; then printf '{"result":"PASS"}\\n'; else printf 'null\\n'; fi
+  exit 0
+fi
+printf "%s\\n" "$*" >>"$state/started"
+touch "$state/verdict.$2"
+`);
 	await git("init", "-q", "--template=", "-b", "main");
 	await git("config", "user.email", "fixture@example.invalid");
 	await git("config", "user.name", "fixture");
@@ -61,26 +70,23 @@ async function fixture(name: string) {
 	return { repo, origin, sha, env, git, push, waitFor, log, started };
 }
 
-test("default-on main push qualifies after QUIET_S=1 when fetched main is unchanged", async () => {
+test("a real pre-push wake qualifies the pushed commit after publication", async () => {
 	const f = await fixture("unchanged");
-	await f.push(); await f.waitFor("qualification finished");
+	await f.push(); await f.waitFor("reconciliation finished");
 	expect(readFileSync(f.started, "utf8").trim()).toBe(`--commit ${f.sha} --no-fetch`);
-	expect(readFileSync(f.log, "utf8")).toContain("quiet interval 1s");
+	expect(readFileSync(f.log, "utf8")).toContain(`publication wait 1s for ${f.sha}`);
 }, fixtureDeadlineS(60) * 1000);
 
-test("main moved during the quiet interval records superseded and never starts a verdict", async () => {
+test("main moving between transport and fetch preserves each published request", async () => {
 	const f = await fixture("moved");
-	// Transfer the future object before scheduling, so moving remote main during the wait is one local ref update.
 	await f.git("commit", "-q", "--allow-empty", "-m", "newer [test]");
 	const newer = await f.git("rev-parse", "HEAD");
 	await f.git("--git-dir", f.origin, "fetch", "-q", f.repo, newer);
-	// Push the qualified candidate explicitly; main's local HEAD is intentionally newer.
 	await f.git("push", "-q", "origin", `${f.sha}:refs/heads/main`);
-	await f.waitFor("quiet interval 1s");
 	await f.git("--git-dir", f.origin, "update-ref", "refs/heads/main", newer);
-	await f.waitFor(`superseded by ${newer}`, "qualification finished");
-	expect(readFileSync(f.log, "utf8")).toContain(`superseded by ${newer}`);
-	expect(existsSync(f.started)).toBe(false);
+	await f.waitFor("reconciliation finished");
+	expect(readFileSync(f.started, "utf8").trim().split("\n")).toEqual(
+		[`--commit ${f.sha} --no-fetch`, `--commit ${newer} --no-fetch`]);
 }, fixtureDeadlineS(60) * 1000);
 
 test("OMP_KIT_RELEASE_VERDICT=0 leaves no child or qualification log", async () => {

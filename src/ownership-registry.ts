@@ -292,16 +292,6 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		census: null, noCensus: "transient temp name: gone after rename except for crash orphans", ownerBead: "ompkit-67i70",
 	},
 	{
-		id: "release-verdict-mail", title: "Release verdict subscriptions <git-state>/release-verdict-subscribers/<sha256(project, lowercase agent)>.json and their <record>.<pid>.tmp files",
-		rows: [], class: "REHOME", ownerKey: "agent+project", scope: "seat", survivesRespawn: true,
-		writers: ["src/release-verdict-mail.ts"],
-		cancel: "subscribeReleaseVerdicts returns a remover; the verdict observer invokes it on stop, shutdown, session start/switch, loss of active goal intent and before each refreshed agent_end subscription; an empty wait removes the subscription; finally removes the atomic-write temp",
-		crash: "the last renamed subscription survives; a crash before rename can leave <record>.<pid>.tmp, which notification ignores and no automatic sweep reaps; sent markers remain for deduplication",
-		respawn: "the same project and lowercase agent rewrite the same subscription; pid names only the atomic-write temp, not the seat",
-		terminal: { outcome: "self-heals", producer: "subscribeReleaseVerdicts rewrites or removes the subscription; notifyReleaseVerdict writes a digest-keyed sent marker after confirmed mail delivery" },
-		census: null, noCensus: "per-repo subscriptions and sent markers have no doctor census; sent markers are keyed by project, agent, sha and verdict statuses, not pid", ownerBead: "ompkit-fp72.120.16.307",
-	},
-	{
 		id: "loop-close-state", title: "Loop-close dedup state <state root>/loop-close.json (filed and updated gap-bead ids) and loop-close-runs.jsonl, written through <record>.tmp-<pid>",
 		rows: [], class: "REHOME", ownerKey: "pid", scope: "service", survivesRespawn: true,
 		writers: ["src/loop-close.ts"],
