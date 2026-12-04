@@ -829,7 +829,8 @@ member_mode_ok() {
 
 # managed_dispatcher_body: the ignored shim a tracked hook chain executes to
 # reach the $GIT_DIR-local mirror. It runs every executable NN-* member in
-# <git-dir>/omp-kit-hooks/hooks.d/<kind> with the hook's arguments, replaying
+# <git-dir>/omp-kit-hooks/hooks.d/<kind> (or, in an ovnfs checkout with no mirror of its own, the one
+# of the repo named by its local ovnfs.source) with the hook's arguments, replaying
 # stdin for the stdin-fed kinds, and exits with the first refusal code, so the
 # tracked runner judges the current kit rules without tracking kit bytes.
 managed_dispatcher_body() {
@@ -844,6 +845,23 @@ kind=$(basename -- "$dispatcher_dir")
 gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null || printf '%s' "${GIT_DIR:-}") || exit 0
 [ -n "$gitdir" ] || exit 0
 mirror="$gitdir/omp-kit-hooks/hooks.d/$kind"
+if [ ! -d "$mirror" ]; then
+	# KITDISPATCHSOURCE1: an ovnfs checkout's private git dir has no mirror. Use the source
+	# repo recorded in its LOCAL config, accepted only when it is an absolute path that is its
+	# own work-tree root. Neither resolves -> no mirror, and the dispatcher exits 0 as before.
+	source_repo=$(git config --local --get ovnfs.source 2>/dev/null) || source_repo=''
+	case "$source_repo" in
+		/*)
+			# A hook inherits GIT_* repository variables; clear them so git -C reads the source repo.
+			source_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES git -C "$source_repo" "$@"; }
+			source_top=$(source_git rev-parse --show-toplevel 2>/dev/null) || source_top=''
+			if [ "$source_top" = "$source_repo" ]; then
+				source_gitdir=$(source_git rev-parse --absolute-git-dir 2>/dev/null) || source_gitdir=''
+				[ -z "$source_gitdir" ] || mirror="$source_gitdir/omp-kit-hooks/hooks.d/$kind"
+			fi
+			;;
+	esac
+fi
 [ -d "$mirror" ] || exit 0
 input=""
 case "$kind" in

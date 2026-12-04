@@ -1,0 +1,1 @@
+- Kit hook gates now run in seat checkouts of a repository that tracks its own hook chain: the installed hook dispatcher finds the shared kit rules through the checkout's recorded source repo instead of silently skipping every gate. Rerun the hook installer to refresh an installed repository.
