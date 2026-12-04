@@ -16,6 +16,7 @@ export function fakeBoard(seedDir?: string, logFile?: string) {
 	};
 	const server = Bun.serve({
 		port: 0,
+		hostname: "127.0.0.1",
 		async fetch(req) {
 			if (down) return new Response("down", { status: 503 });
 			const url = new URL(req.url);
