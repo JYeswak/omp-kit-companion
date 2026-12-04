@@ -253,6 +253,47 @@ async function sh(argv: string[], opts: { cwd?: string; env: Env; timeoutS: numb
 	};
 }
 
+/** Seconds a fresh role checkout may take to become visible (an NFS mount can lag `ovnfs new` by seconds); PIPELINE_CHECKOUT_WAIT_S overrides. */
+const CHECKOUT_WAIT_DEFAULT_S = 5;
+const CHECKOUT_POLL_MS = 100;
+
+/**
+ * Wait, bounded, until `<checkout>/.git` is visible before any process is
+ * spawned in the checkout. A checkout still absent at the bound is spawned
+ * in anyway: the spawn's own ENOENT is then recorded as BLOCKED:spawn-failed.
+ */
+async function awaitCheckoutVisible(ledger: PipelineLedger, env: Env, checkoutPath: string): Promise<void> {
+	const raw = Number(env["PIPELINE_CHECKOUT_WAIT_S"] ?? CHECKOUT_WAIT_DEFAULT_S);
+	const waitS = Number.isFinite(raw) && raw >= 0 ? raw : CHECKOUT_WAIT_DEFAULT_S;
+	const gitPath = join(checkoutPath, ".git");
+	const started = Date.now();
+	let waited = false;
+	while (!existsSync(gitPath)) {
+		if (Date.now() - started >= waitS * 1000) {
+			event(ledger, `checkout ${checkoutPath} not visible after ${String(waitS)}s; spawning anyway`);
+			return;
+		}
+		waited = true;
+		const tick = Promise.withResolvers<void>();
+		setTimeout(tick.resolve, CHECKOUT_POLL_MS);
+		await tick.promise;
+	}
+	if (waited) event(ledger, `checkout ${checkoutPath} became visible after ${String(Date.now() - started)}ms`);
+}
+
+/** `sh` for a process the driver starts in a role checkout: a spawn that fails ENOENT is a recorded BLOCKED:spawn-failed, never an unhandled exception. */
+async function shSpawn(argv: string[], opts: { cwd?: string; env: Env; timeoutS: number }, what: string): Promise<ChildRun> {
+	try {
+		return await sh(argv, opts);
+	} catch (error) {
+		const code = (error as { code?: unknown } | null)?.code;
+		if (code === "ENOENT" || (error instanceof Error && error.message.startsWith("ENOENT"))) {
+			throw new PipelineRefusal("BLOCKED:spawn-failed", `${what}: spawn failed (${error instanceof Error ? error.message : String(error)}); custody released`);
+		}
+		throw error;
+	}
+}
+
 function seatOf(opts: PipelineRunOptions, env: Env): string {
 	const seat = opts.seat ?? env["AGENT_NAME"] ?? "";
 	if (!seat.trim()) {
@@ -645,6 +686,7 @@ async function admit(ledger: PipelineLedger, env: Env, opts: { timeoutS: number;
 	}
 	ledger.checkouts.push({ name, path: checkoutPath, role: "builder" });
 	event(ledger, `builder checkout ${name} at ${checkoutPath}`);
+	await awaitCheckoutVisible(ledger, env, checkoutPath);
 	return { ok: true, code: "admit:ok", detail: "claim, reservation and builder checkout hold" };
 }
 
@@ -898,11 +940,11 @@ async function spawnRole(
 		ledger.activeRoles.push(role);
 		let runResult: ChildRun;
 		try {
-			runResult = await sh(argv, {
+			runResult = await shSpawn(argv, {
 				cwd: spawnCwd,
 				env: { ...env, AGENT_NAME: label },
 				timeoutS,
-			});
+			}, `role ${role} (${label}) in ${spawnCwd}`);
 		} finally {
 			ledger.activeRoles = ledger.activeRoles.filter((name) => name !== role);
 		}
@@ -1619,7 +1661,7 @@ export async function driverReplayAt(
 	ensureBoxes(ledger, acceptance);
 	const records: EvidenceRecord[] = [];
 	for (const box of acceptance.boxes) {
-		const run = await sh(["/bin/sh", "-c", box.cmd], { cwd, env, timeoutS });
+		const run = await shSpawn(["/bin/sh", "-c", box.cmd], { cwd, env, timeoutS }, `driver replay of box [${box.label}] in ${cwd}`);
 		const output = `${run.stdout}\n${run.stderr}`;
 		if (run.timedOut) {
 			records.push(recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: null, output, passed: false }));
@@ -1672,6 +1714,7 @@ async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS
 		throw new PipelineRefusal("BLOCKED:replay-checkout", `replay checkout at candidate ${candidate} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
 	}
 	ledger.checkouts.push({ name, path: replayPath, role: "replay" });
+	await awaitCheckoutVisible(ledger, env, replayPath);
 	await driverReplayAt(ledger, env, replayPath, candidate, opts.acceptance, opts.timeoutS);
 }
 
@@ -1757,6 +1800,7 @@ async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeout
 		throw new PipelineRefusal("BLOCKED:verify-checkout", `verifier checkout at landed ${landed} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
 	}
 	ledger.checkouts.push({ name: verifyName, path: checkoutPath, role: "verifier" });
+	await awaitCheckoutVisible(ledger, env, checkoutPath);
 	const spawn = await spawnRole(
 		ledger,
 		"verifier",
