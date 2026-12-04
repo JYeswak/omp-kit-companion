@@ -801,6 +801,26 @@ export async function ensureBoxDeps(command: string, exportDir: string, env: Rec
 export interface BackgroundVerifier { label: string; parent: string; session: string }
 export interface VerifyInput { bead: string; exportSha: string; repo: string; actor: string; env?: Record<string, string>; dryRun?: boolean; /** SELFREPLAY1: the assignee replays their own boxes on the exact published export before handover; never closes, ticks or records an attempt. */ selfReplay?: boolean; family?: string; laneParent?: string; lesson?: string; trackerRepo?: string; verifier?: BackgroundVerifier }
 
+/**
+ * VERIFYGITLESS1: the scratch root of the canonical repository. A repo that is an ovnfs checkout names its source project in its own
+ * (local) `ovnfs.source`; replay scratch belongs on that local disk, never on the checkout's NFS mount. Global or system config is never
+ * consulted, and a value that is not an absolute path to an existing git toplevel is ignored: the repo is then its own canonical one.
+ */
+async function canonicalScratchRoot(repo: string, env: Record<string, string>): Promise<string> {
+	const gitEnv = { ...env };
+	delete gitEnv.GIT_DIR;
+	delete gitEnv.GIT_WORK_TREE;
+	const probe = await run(["git", "-C", repo, "config", "--local", "--get", "ovnfs.source"], { deadline_s: 30, env: gitEnv });
+	const source = probe.rc === 0 ? text(probe.stdout).trim() : "";
+	if (isAbsolute(source)) {
+		const top = await run(["git", "-C", source, "rev-parse", "--show-toplevel"], { deadline_s: 30, env: gitEnv });
+		try {
+			if (top.rc === 0 && realpathSync(text(top.stdout).trim()) === realpathSync(source)) return join(source, "var", "agent-tmp");
+		} catch { /* an unreadable source is not a canonical repository */ }
+	}
+	return join(repo, "var", "agent-tmp");
+}
+
 function commentLesson(body: string): string | null {
 	for (const raw of body.split("\n")) {
 		const line = raw.trim();
@@ -1067,12 +1087,12 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	try {
 	// The owned replay fixture uses an explicit database path under its per-run
 	// scratch; deleting BEADS_DB alone would still discover an ancestor tracker.
-	// VERIFYTMP1 (ompkit-1ra0d.73): the export has no .git, so a box that reads git discovers whatever
-	// repository encloses it. Under the caller's TMPDIR that was any repo (CFS on 2026-11-09, so the same
-	// sha got opposite verdicts); under the project's own var/agent-tmp it is always the project, as in
-	// the gates (fresh-gate.sh, full-suite-verdict.sh). A harness-designated root keeps precedence.
+	// VERIFYTMP1 (ompkit-1ra0d.73): a box that reads git must always find the project and never whatever repository encloses a
+	// scratch dir under the caller's TMPDIR (CFS on 2026-11-09: the same sha got opposite verdicts). The export is its own clone
+	// (VERIFYGITLESS1), and its scratch is under the canonical project's var/agent-tmp, as in the gates (fresh-gate.sh,
+	// full-suite-verdict.sh). A harness-designated root keeps precedence.
 	const harnessRoot = process.env.GRADE_WAVE_SCRATCH || undefined;
-	const scratchRoot = harnessRoot ?? join(input.repo, "var", "agent-tmp");
+	const scratchRoot = harnessRoot ?? await canonicalScratchRoot(input.repo, env);
 	mkdirSync(scratchRoot, { recursive: true });
 	const scratch = ownedTmp("verify", { bead: input.bead, root: scratchRoot });
 	scratchCleanup = () => scratch.cleanup();
@@ -1108,26 +1128,41 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	const exportTmp = join(exportDir, "var", "agent-tmp");
 	const replayEnv = { ...replayBase, AGENT_NAME: prover, TMPDIR: scratch.path, GRADE_WAVE_SCRATCH: scratch.path, KITLIB_TMP_ROOT: exportTmp, ...(wantsOwned ? { OWNED_TRACKER_DB: ownedDb } : {}), PATH: `${replayBin}${delimiter}${replayBase.PATH}` };
 	if (wantsOwned) log.push(`owned fixture ${ownedDb} (per-run read-only replay)`);
-	mkdirSync(exportDir, { recursive: true });
-	const archivePath = join(scratch.path, "export.tar");
-	const archive = await run(["git", "-C", input.repo, "archive", "--format=tar", `--output=${archivePath}`, input.exportSha], { deadline_s: 300, env });
-	const archiveReason = text(archive.stderr).trim() || text(archive.stdout).trim();
-	if (archive.rc !== 0 || archive.timed_out || archive.killed) {
-		const why = archive.timed_out ? "git archive timed out" : archive.killed ? "git archive was killed" : archiveReason || "git archive produced no error text";
-		return await finishAttempt({ ok: false, code: "EXPORT_FAILED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`export failed rc ${archive.rc ?? "null"}: ${why.slice(0, 200)}`).join("\n"), acts });
+	// VERIFYGITLESS1 (ompkit-uxtod): the export is a shared, history-bearing clone checked out detached at the exact sha, so a box sees
+	// `.git`, `HEAD~1` (the parent plant) and the runtime adapter's source-checkout fallback exactly as in a builder checkout. It lives
+	// under the canonical repository's scratch root (local disk, never the ovnfs mount).
+	// --shared borrows the source's objects through an alternates file. That is no new privilege: acceptance boxes are reviewed text run
+	// as this same user, who can already read and write the source repository. The clone has no remote: the old archive export had none,
+	// so a box's accidental `git push origin` must fail here rather than reach the real remote. Boxes that read origin/main keep a
+	// local ref at the source's current origin/main.
+	// There is no archive fallback: an export that cannot be cloned and checked out is EXPORT_FAILED.
+	const gitEnv = { ...replayBase };
+	const exportFailed = (why: string) => finishAttempt({ ok: false, code: "EXPORT_FAILED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(why).join("\n"), acts });
+	const clone = await run(["git", "clone", "--quiet", "--shared", "--no-checkout", "--", input.repo, exportDir], { deadline_s: 300, env: gitEnv });
+	if (clone.rc !== 0 || clone.timed_out || clone.killed) {
+		const why = text(clone.stderr).trim() || text(clone.stdout).trim() || (clone.timed_out ? "git clone timed out" : clone.killed ? "git clone was killed" : "git clone produced no error text");
+		return await exportFailed(`export failed rc ${clone.rc ?? "null"}: ${why.slice(0, 200)}`);
 	}
-	const extract = await run(["tar", "-x", "-f", archivePath, "-C", exportDir], { deadline_s: 300, env });
-	if (extract.rc !== 0 || extract.timed_out || extract.killed) {
-		const why = text(extract.stderr).trim() || text(extract.stdout).trim() || (extract.timed_out ? "tar timed out" : extract.killed ? "tar was killed" : "tar produced no error text");
-		return await finishAttempt({ ok: false, code: "EXPORT_FAILED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`export extract failed rc ${extract.rc ?? "null"}: ${why.slice(0, 200)}`).join("\n"), acts });
+	const sourceMain = await run(["git", "-C", input.repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"], { deadline_s: 30, env: gitEnv });
+	const origin = await run(["git", "-C", exportDir, "remote", "remove", "origin"], { deadline_s: 30, env: gitEnv });
+	if (origin.rc !== 0) return await exportFailed(`export origin removal failed rc ${origin.rc ?? "null"}: ${text(origin.stderr).trim().slice(0, 200)}`);
+	if (sourceMain.rc === 0) {
+		const mainRef = await run(["git", "-C", exportDir, "update-ref", "refs/remotes/origin/main", text(sourceMain.stdout).trim()], { deadline_s: 30, env: gitEnv });
+		if (mainRef.rc !== 0) return await exportFailed(`export origin/main ref failed rc ${mainRef.rc ?? "null"}: ${text(mainRef.stderr).trim().slice(0, 200)}`);
 	}
+	const checkout = await run(["git", "-C", exportDir, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", input.exportSha], { deadline_s: 300, env: gitEnv });
+	if (checkout.rc !== 0 || checkout.timed_out || checkout.killed) {
+		const why = text(checkout.stderr).trim() || text(checkout.stdout).trim() || (checkout.timed_out ? "git checkout timed out" : checkout.killed ? "git checkout was killed" : "git checkout produced no error text");
+		return await exportFailed(`export checkout failed rc ${checkout.rc ?? "null"}: ${why.slice(0, 200)}`);
+	}
+	const head = await run(["git", "-C", exportDir, "rev-parse", "HEAD"], { deadline_s: 30, env: gitEnv });
 	let extracted: string[] = [];
-	try { extracted = readdirSync(exportDir); } catch { extracted = []; }
-	if (extracted.length === 0) {
-		return await finishAttempt({ ok: false, code: "EXPORT_FAILED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat("export extracted nothing: the archive has no files").join("\n"), acts });
+	try { extracted = readdirSync(exportDir).filter(name => name !== ".git"); } catch { extracted = []; }
+	if (head.rc !== 0 || extracted.length === 0) {
+		return await exportFailed(`export checked out nothing at ${input.exportSha}: the commit has no files`);
 	}
 	mkdirSync(exportTmp, { recursive: true });
-	log.push(`exported ${input.exportSha} to ${exportDir}`);
+	log.push(`exported ${input.exportSha} to ${exportDir} (shared clone of ${input.repo}, detached at ${text(head.stdout).trim()})`);
 	replays = [];
 	const environmentFailures: string[] = [];
 	type ReplayOutcome = Pick<RunResult, "rc" | "timed_out" | "killed" | "truncated" | "total_truncated" | "stdout" | "stderr"> & { out: string; elapsedMs: number };

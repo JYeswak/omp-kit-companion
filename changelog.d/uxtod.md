@@ -1,0 +1,2 @@
+### Fixed
+- `omp-kit verify` now replays acceptance boxes in a detached shared clone of the repository at the export sha (with `.git`, `HEAD~1` and the same origin) under the canonical repository's `var/agent-tmp`, instead of a history-less archive. A box that reads the parent commit (`git show HEAD~1:<file>`) or runs a script through the runtime adapter's source-checkout fallback now replays as it does in a builder checkout (ompkit-uxtod).
