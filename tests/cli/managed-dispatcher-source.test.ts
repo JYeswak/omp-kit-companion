@@ -93,13 +93,20 @@ test("KITDISPATCHSOURCE1 dispatcher runs the source repo's mirror in a checkout 
 			writeFileSync(join(co, "msg.txt"), "[test] probe\n");
 			return co;
 		};
-		const run = (co: string) =>
-			runFixture(["sh", join(co, ".githooks/hooks.d/commit-msg/99-omp-kit-managed"), join(co, "msg.txt")], { cwd: co, env });
+		const run = (co: string, extraEnv: Record<string, string> = {}) =>
+			runFixture(["sh", join(co, ".githooks/hooks.d/commit-msg/99-omp-kit-managed"), join(co, "msg.txt")], { cwd: co, env: { ...env, ...extraEnv } });
 
 		// ovnfs.source names the source repo: its member's refusal is the dispatcher's exit.
 		const withSource = run(makeCheckout("with-source", src));
 		expect(text(withSource.stderr)).toContain("SOURCE-MEMBER-REFUSES");
 		expect(withSource.rc).toBe(7);
+
+		// Git exports GIT_DIR (the checkout's own git dir) to every hook. The source lookup must not
+		// inherit it, or `git -C <source>` reads the checkout instead and the source mirror is lost.
+		const exportedCheckout = makeCheckout("exported-gitdir", src);
+		const exported = run(exportedCheckout, { GIT_DIR: join(exportedCheckout, ".git") });
+		expect(text(exported.stderr)).toContain("SOURCE-MEMBER-REFUSES");
+		expect(exported.rc).toBe(7);
 
 		// No ovnfs.source: a repo without kit hooks, unchanged behaviour.
 		expect(run(makeCheckout("no-source")).rc).toBe(0);

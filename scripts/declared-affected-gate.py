@@ -429,15 +429,22 @@ def main() -> int:
     parser.add_argument("--base")
     args = parser.parse_args()
     try:
-        # GIT_DIR/GIT_WORK_TREE would redirect the `git -C` reads below, so a
-        # caller setting them is refused. BEADS_DB is deliberately unchecked:
-        # this judge never consults a tracker (git objects and the committed
-        # map only), and the repo's own harness exports BEADS_DB for its stub
-        # br; refusing on it would refuse every harnessed real push (KITGATE1).
-        for name in ("GIT_DIR", "GIT_WORK_TREE"):
-            if name in os.environ:
-                raise ValueError("caller authority is set: " + name)
+        # GIT_WORK_TREE would redirect the `git -C` reads below, so a caller setting it is
+        # refused. GIT_DIR is what git itself exports to every hook (AFFECTEDGITDIR1), so it is
+        # accepted when it names the git dir of the repository under judgment and refused when
+        # it points anywhere else. It is removed from the environment before any git read, so
+        # the export and the selftests never inherit it. BEADS_DB is deliberately unchecked:
+        # this judge never consults a tracker (git objects and the committed map only), and the
+        # repo's own harness exports BEADS_DB for its stub br; refusing on it would refuse
+        # every harnessed real push (KITGATE1).
+        if "GIT_WORK_TREE" in os.environ:
+            raise ValueError("caller authority is set: GIT_WORK_TREE")
+        exported_git_dir = os.environ.pop("GIT_DIR", None)
         repo = Path(args.repo).resolve(strict=True)
+        if exported_git_dir is not None:
+            own = Path(git(repo, "rev-parse", "--absolute-git-dir").decode().strip()).resolve(strict=True)
+            if Path(os.path.abspath(exported_git_dir)).resolve() != own:
+                raise ValueError("caller authority is set: GIT_DIR points outside the repository under judgment")
         if args.commit:
             judge(repo, args.commit, args.base)
         else:
