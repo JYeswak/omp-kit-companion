@@ -428,13 +428,26 @@ FLOOR="$TMP/product-floor"
 	git commit -qm 'remove obsolete product file' -m 'Bead: ompkit-delete'
 	git rev-parse HEAD > "$TMP/eleven"
 	git branch v0.2.30 v0.2.31
+	git tag v0.2.33
+	printf '{"version":"0.2.34"}\n' > package.json
+	printf '### Changed\n- Prepared the following version.\n' > changelog.d/ompkit-release-meta2.md
+	git add package.json changelog.d/ompkit-release-meta2.md
+	git commit -qm 'prepare the following version' -m 'Bead: ompkit-release-meta2'
+	printf '{"second":true}\n' > docs/evidence/report2.json
+	printf '### Changed\n- Stored more evidence.\n' > changelog.d/ompkit-report2.md
+	git add docs/evidence/report2.json changelog.d/ompkit-report2.md
+	git commit -qm 'record more evidence' -m 'Bead: ompkit-report2'
+	git rev-parse HEAD > "$TMP/zero"
 ) || exit 1
 nine=$(cat "$TMP/nine")
 ten=$(cat "$TMP/ten")
 out=$(cd "$FLOOR" && sh "$NOTES" product-beads --base-tag v0.2.31 --head "$nine" 2>&1); rc=$?
-check "RELEASEFLOOR1: nine plus duplicate, metadata, report, revert and overwritten hunk refuse" 4 "$rc" "$out" '"count":9' '"remaining":1' 'RELEASE_PRODUCT_FLOOR' "$nine"
+check "RELEASEFLOOR1: duplicate, metadata, report, revert and overwritten hunk are not counted" 0 "$rc" "$out" '"count":9' '"remaining":0' "$nine"
 out=$(cd "$FLOOR" && sh "$NOTES" product-beads --base-tag v0.2.31 --head "$ten" 2>&1); rc=$?
 check "RELEASEFLOOR1: ten admit with two surviving beads on the same path" 0 "$rc" "$out" '"count":10' '"remaining":0' '"ompkit-product1","ompkit-product10"' "$ten"
+zero=$(cat "$TMP/zero")
+out=$(cd "$FLOOR" && sh "$NOTES" product-beads --base-tag v0.2.33 --head "$zero" 2>&1); rc=$?
+check "RELEASEFLOOR1: only release metadata and evidence since the tag refuses" 4 "$rc" "$out" '"count":0' '"remaining":1' 'RELEASE_PRODUCT_FLOOR: 0/1 product beads' "$zero"
 eleven=$(cat "$TMP/eleven")
 BARE="$TMP/floor-bare"
 git init -q --bare --template= "$BARE" &&
@@ -454,8 +467,9 @@ SH
 chmod +x "$TMP/floor-bin/gh"
 out=$(PATH="$TMP/floor-bin:$PATH" sh "$PREFLIGHT" current_product_beads example/repo "$FLOOR" "$ten" v0.2.31 2>&1); rc=$?
 check "RELEASEFLOOR1: publisher admits the same ten; draft does not move base" 0 "$rc" "$out" '"count":10' "$ten"
-out=$(PATH="$TMP/floor-bin:$PATH" sh "$PREFLIGHT" current_product_beads example/repo "$FLOOR" "$nine" v0.2.31 2>&1); rc=$?
-check "RELEASEFLOOR1: prior eligible output cannot authorize another SHA" 4 "$rc" "$out" "$nine" '"count":9'
+floorbase=$(git -C "$FLOOR" rev-parse 'v0.2.31^{commit}')
+out=$(PATH="$TMP/floor-bin:$PATH" sh "$PREFLIGHT" current_product_beads example/repo "$FLOOR" "$floorbase" v0.2.31 2>&1); rc=$?
+check "RELEASEFLOOR1: prior eligible output cannot authorize another SHA" 4 "$rc" "$out" "$floorbase" '"count":0'
 out=$(FLOOR_NEW_DRAFT=false PATH="$TMP/floor-bin:$PATH" sh "$PREFLIGHT" current_product_beads example/repo "$FLOOR" "$ten" v0.2.31 2>&1); rc=$?
 check "RELEASEFLOOR1: a newly published base invalidates an otherwise eligible allocation" 4 "$rc" "$out" 'RELEASE_PRODUCT_BASE_MOVED' 'v0.2.32'
 

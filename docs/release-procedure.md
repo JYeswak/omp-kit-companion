@@ -17,7 +17,7 @@ the source-built candidate; release signing and signed-consumer gates remain
 responsible for qualifying the final signed bytes before publication.
 
 Before any new companion cut, `sh scripts/release-notes.sh product-beads --base-tag TAG --head SHA`
-must admit at least ten distinct landed product beads. Use the previous published stable tag and
+must admit at least one landed product bead (J-2026-12-04-06). Use the previous published stable tag and
 the exact candidate. The check prints both Git identities, the qualifying bead IDs, and how many
 remain. A bead must have its own in-range release note and a Git trailer on a change that survives
 in the candidate. Text additions and replacements are attributed to their surviving lines. If a

@@ -723,7 +723,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: .bun-version
-      - name: Require the ten-bead floor on the exact tag source
+      - name: Require the product-bead floor on the exact tag source
         run: sh scripts/release-preflight.sh current_product_beads "$GITHUB_REPOSITORY" . "$GITHUB_SHA" "$BASE_TAG"
       - name: Generate platform SBOMs from the packaged builder inventories
         run: |

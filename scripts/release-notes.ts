@@ -57,7 +57,7 @@ const FRAGMENT_PATH = /^changelog\.d\/[a-z0-9]+(?:[.-][a-z0-9]+)*\.md$/;
 const SHIPPED_PATH = /^(?:src|rules|scripts|extensions|installer)\//;
 const STABLE_TAG = /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const BEAD_SLUG = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
-const MIN_PRODUCT_BEADS = 10;
+const MIN_PRODUCT_BEADS = 1;
 const PRODUCT_ROOTS: Readonly<Record<string, true>> = { src: true, rules: true, scripts: true, extensions: true, installer: true, skills: true, policy: true, docs: true };
 const EVIDENCE_DIRS: Readonly<Record<string, true>> = { tests: true, test: true, fixtures: true, fixture: true, evidence: true, reports: true };
 /** `git commit --verbose` appends the diff below this line; git drops it from the message. */

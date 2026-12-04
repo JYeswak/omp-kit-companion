@@ -110,7 +110,7 @@ for sha in $(git -C "$ROOT" rev-list --first-parent --max-count="$max_candidates
 done
 
 if [ -z "$source_sha" ]; then
-	decide WAIT "no origin/main commit since $base_tag has ten product beads, a newer untagged version, a main-role PASS and green CI;${skipped:- no candidates}"
+	decide WAIT "no origin/main commit since $base_tag has a landed product bead, a newer untagged version, a main-role PASS and green CI;${skipped:- no candidates}"
 	exit 0
 fi
 age_h=$(( ($(date +%s) - base_epoch) / 3600 ))

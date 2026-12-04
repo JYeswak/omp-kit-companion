@@ -78,6 +78,11 @@ esac
 	copyFileSync(join(ROOT, "scripts/gate-ci-only.tsv"), join(repo, "scripts/gate-ci-only.tsv"));
 	git("add", "--", "."); git("commit", "-qm", "fixture [test]");
 	git("tag", "v0.2.98");
+	// A bead that changes only tests is not a product bead.
+	file("tests/cli/ready-note.txt", "test-only change\n");
+	git("add", "--", "tests/cli/ready-note.txt");
+	git("commit", "-qm", "test-only fixture change", "-m", "Bead: ompkit-ready0");
+	belowFloor = git("rev-parse", "HEAD");
 	for (let index = 1; index <= 10; index++) {
 		const path = `src/product-${index}.ts`;
 		const fragment = `changelog.d/ompkit-ready${index}.md`;
@@ -85,7 +90,6 @@ esac
 		file(fragment, `### Added\n- Fixture ${index}.\n`);
 		git("add", "--", path, fragment);
 		git("commit", "-qm", `deliver fixture ${index}`, "-m", `Bead: ompkit-ready${index}`);
-		if (index === 9) belowFloor = git("rev-parse", "HEAD");
 	}
 	source = git("rev-parse", "HEAD");
 	git("update-ref", "refs/remotes/origin/main", source);
@@ -149,7 +153,7 @@ test("CIGATE1: release doctor names red, missing, wrong-SHA and unavailable host
 	}
 }, fixtureDeadlineS(180) * 1000);
 
-test("release readiness names the exact product deficit on a nine-bead source", () => {
+test("release readiness names the exact product deficit on a source with no product bead", () => {
 	setup();
 	// The local origin advertises this exact older commit; neither revision changes release metadata.
 	git("update-ref", "refs/heads/main", belowFloor, source);
@@ -157,7 +161,7 @@ test("release readiness names the exact product deficit on a nine-bead source", 
 		const result = readiness();
 		expect(result.rc, result.out + result.err).toBe(1);
 		expect(JSON.parse(result.out).commit).toBe(belowFloor);
-		expect(JSON.parse(result.out).line).toContain("RELEASE_PRODUCT_FLOOR: 9/10");
+		expect(JSON.parse(result.out).line).toContain("RELEASE_PRODUCT_FLOOR: 0/1 product beads");
 	} finally {
 		git("update-ref", "refs/heads/main", source, belowFloor);
 	}
