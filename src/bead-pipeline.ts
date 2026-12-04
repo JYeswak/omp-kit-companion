@@ -344,10 +344,12 @@ export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
 }
 
 function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat: string, lead: string, models: { builder: string; reviewer: string; verifier: string }): PipelineLedger {
+	// Default role labels carry the bead id: the tracker admits one in_progress
+	// bead per label, so concurrent beads under one seat must not share them.
 	const labels = {
-		builder: opts.builderLabel?.trim() || `${seat}-builder`,
-		reviewer: opts.reviewerLabel?.trim() || `${seat}-reviewer`,
-		verifier: opts.verifierLabel?.trim() || `${seat}-verifier`,
+		builder: opts.builderLabel?.trim() || `${seat}-builder-${opts.bead}`,
+		reviewer: opts.reviewerLabel?.trim() || `${seat}-reviewer-${opts.bead}`,
+		verifier: opts.verifierLabel?.trim() || `${seat}-verifier-${opts.bead}`,
 	};
 	const declared = [...(opts.paths ?? [])];
 	const budgets = resolveBudgets(opts, env);
@@ -1786,7 +1788,7 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 				reworks += 1;
 				if (reworks > 2) return finish("BLOCKED:rework-exhausted", "reviewer asked for a third rework; findings go to a new bead");
 				ledger.attempt += 1;
-				ledger.labels.builder = `${ledger.seat}-builder-r${reworks}`;
+				ledger.labels.builder = `${ledger.seat}-builder-${ledger.bead}-r${reworks}`;
 				ledger.roles.builder = blankRole(ledger.labels.builder, ledger.models.builder);
 				ledger.shas.candidate = null;
 				ledger.shas.diff = null;

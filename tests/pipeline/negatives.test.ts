@@ -19,7 +19,7 @@ function ledgerOf(h: Harness, bead: string): PipelineLedger {
 test("planted: reviewer==builder is refused before any spawn", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-neg1");
-	const out = await h.run("run", flags(h, "kit-neg1", { "--reviewer-label": "TestSeat-builder" }));
+	const out = await h.run("run", flags(h, "kit-neg1", { "--builder-label": "TestSeat-builder", "--reviewer-label": "TestSeat-builder" }));
 	expect(out.code).toBe(0);
 	expect(out.data["state"]).toBe("BLOCKED:REVIEWER_EQUALS_BUILDER");
 	expect(h.calls("omp").length).toBe(0);
@@ -28,7 +28,7 @@ test("planted: reviewer==builder is refused before any spawn", async () => {
 test("planted: verifier==builder is refused before any spawn", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-neg2");
-	const out = await h.run("run", flags(h, "kit-neg2", { "--verifier-label": "TestSeat-builder" }));
+	const out = await h.run("run", flags(h, "kit-neg2", { "--builder-label": "TestSeat-builder", "--verifier-label": "TestSeat-builder" }));
 	expect(out.data["state"]).toBe("BLOCKED:VERIFIER_NOT_INDEPENDENT");
 	expect(h.calls("omp").length).toBe(0);
 }, fixtureDeadlineS(60) * 1000);

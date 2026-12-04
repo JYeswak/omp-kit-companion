@@ -64,7 +64,7 @@ test("a builder that wrote a valid DONE result proceeds although its output ment
 	h.mkBead("kit-pfp1");
 	const out = await runPipeline(h, "kit-pfp1", { FAKE_MODE: "noisy" });
 	expect(out.data["state"]).toBe("CLOSED");
-	expect(h.calls("omp").filter((line) => line.includes("--agent-name TestSeat-reviewer")).length).toBeGreaterThan(0);
+	expect(h.calls("omp").filter((line) => line.includes("--agent-name TestSeat-reviewer-kit-pfp1")).length).toBeGreaterThan(0);
 }, fixtureDeadlineS(120) * 1000);
 
 test("a builder that exits non-zero with a limit error and no result file is parked", async () => {
@@ -79,7 +79,7 @@ test("a result file left by an earlier attempt does not excuse a limit error", a
 	const h = await makeHarness();
 	installLimitShim(h);
 	h.mkBead("kit-pfp3");
-	writeFileSync(join(h.resultDir, "kit-pfp3.builder.result.json"), JSON.stringify({ v: 1, bead: "kit-pfp3", role: "builder", agent: "TestSeat-builder", verdict: "DONE" }));
+	writeFileSync(join(h.resultDir, "kit-pfp3.builder.result.json"), JSON.stringify({ v: 1, bead: "kit-pfp3", role: "builder", agent: "TestSeat-builder-kit-pfp3", verdict: "DONE" }));
 	const out = await runPipeline(h, "kit-pfp3", { FAKE_MODE: "limit" });
 	expect(out.data["state"]).toBe("PARKED:provider-refusal");
 }, fixtureDeadlineS(60) * 1000);

@@ -121,7 +121,7 @@ test("CLOSED run keeps its assignee and is never reopened", async () => {
 	h.mkBead("kit-rel3");
 	const out = await runPipeline(h, "kit-rel3");
 	expect(out.data["state"]).toBe("CLOSED");
-	expect(beadOf(h, "kit-rel3").assignee).toBe("TestSeat-builder");
+	expect(beadOf(h, "kit-rel3").assignee).toBe("TestSeat-builder-kit-rel3");
 	expect(h.calls("br").filter((line) => line.includes("update kit-rel3") && line.includes("--status open")).length).toBe(0);
 }, fixtureDeadlineS(120) * 1000);
 

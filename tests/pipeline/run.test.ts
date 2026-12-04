@@ -103,5 +103,5 @@ test("seat-assigned bead is reassigned to the builder label before claim, then c
 	expect(verifies.length).toBe(1);
 	expect(verifies[0]).toMatch(/--verifier-parent TestSeat/);
 	const bead = JSON.parse(readFileSync(h.beadFile("kit-seat"), "utf8")) as { assignee: string | null }[];
-	expect(bead[0]?.assignee).toBe("TestSeat-builder");
+	expect(bead[0]?.assignee).toBe("TestSeat-builder-kit-seat");
 }, fixtureDeadlineS(120) * 1000);
