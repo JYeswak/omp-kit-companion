@@ -4,4 +4,4 @@ Packet:
 <PACKET_JSON>
 Write exactly one JSON result file at the packet's output.resultFile, then exit without further output. Schema:
 {"v":1,"bead":"...","agent":"<your label>","model":"<your model>","attempt":<n>,"parentSha":"...","role":"builder","candidateSha":"<git rev-parse HEAD>","independence":{"wroteChange":false,"wroteFixture":false,"priorRoles":[]},"commands":[{"cmd":"...","rc":0,"outputSha256":"..."}],"control":{"cmd":"<passing control>","rc":0},"planted":{"cmd":"<planted failure>","rc":1},"usage":{"calls":<model calls you made>,"tokens":<tokens used, or null>},"findings":["..."],"verdict":"DONE"}
-Rules: verdict DONE (builder). control must pass (rc 0); the planted failure must fail (rc non-zero) or the acceptance cannot catch regressions.
+Rules: verdict DONE (builder). control must pass (rc 0); the planted failure must fail (rc non-zero) or the acceptance cannot catch regressions. A packet control or planted command that reads "same as acceptance[N]" is that acceptance command: report its text in control.cmd or planted.cmd.

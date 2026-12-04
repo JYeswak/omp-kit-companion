@@ -655,7 +655,7 @@ export interface RolePrompt {
 
 const SCHEMA_HEAD = `Write exactly one JSON result file at the packet's output.resultFile, then exit without further output. Schema:`;
 const SCHEMA_TAIL = `"independence":{"wroteChange":false,"wroteFixture":false,"priorRoles":[]},"commands":[{"cmd":"...","rc":0,"outputSha256":"..."}],"control":{"cmd":"<passing control>","rc":0},"planted":{"cmd":"<planted failure>","rc":1},"usage":{"calls":<model calls you made>,"tokens":<tokens used, or null>},"findings":["..."]`;
-const SCHEMA_RULES = `control must pass (rc 0); the planted failure must fail (rc non-zero) or the acceptance cannot catch regressions.`;
+const SCHEMA_RULES = `control must pass (rc 0); the planted failure must fail (rc non-zero) or the acceptance cannot catch regressions. A packet control or planted command that reads "same as acceptance[N]" is that acceptance command: report its text in control.cmd or planted.cmd.`;
 const SCHEMA_BASE = `"v":1,"bead":"...","agent":"<your label>","model":"<your model>","attempt":<n>,"parentSha":"..."`;
 
 /**
@@ -869,7 +869,7 @@ function validRoleResult(resultFile: string, bead: string, role: PacketRole, lab
 async function spawnRole(
 	ledger: PipelineLedger,
 	role: PacketRole,
-	input: Omit<BeadPacketInput, "role" | "output"> & { output: { resultFile: string; candidateSha: string } },
+	input: RolePacketInput,
 	env: Env,
 	timeoutS: number,
 	cwd: string,
@@ -1037,6 +1037,153 @@ export async function commitFormatProblem(ledger: PipelineLedger, env: Env, time
 	return problems.length === 0 ? null : problems.join("; ");
 }
 
+/** Longest rework reason the builder packet carries; the pre-admit budget check sizes the builder packet with a reason of exactly this length. */
+const REWORK_REASON_MAX = 500;
+/** Longest checkout path the reviewer packet is sized for before its checkout exists. */
+const CHECKOUT_PATH_ALLOWANCE = 160;
+const HEX64_WORST_CASE = "0".repeat(64);
+
+/** Byte bound on the owned-path list the reviewer and verifier packets carry. */
+const OWNED_PATHS_READONLY_MAX_BYTES = 600;
+type RolePacketInput = Omit<BeadPacketInput, "role" | "output"> & { output: { resultFile: string; candidateSha: string } };
+
+function builderPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string, reworkReason?: string): RolePacketInput {
+	const rework = reworkReason === undefined ? "" : `; REWORK REQUIRED, fix exactly this by amending your one commit: ${reworkReason.slice(0, REWORK_REASON_MAX)}`;
+	return {
+		bead: ledger.bead,
+		repo: ledger.repo,
+		parentSha: ledger.parent,
+		ownedPaths: packetPaths(ledger),
+		excluded: [],
+		acceptance: acceptance.commands,
+		passingControl: acceptance.passingControl,
+		plantedFailure: acceptance.plantedFailure,
+		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead)}${rework}`,
+		pitfalls: acceptance.pitfalls,
+		output: { resultFile: roleResultFile(resultDir, ledger.bead, "builder"), candidateSha: "" },
+	};
+}
+
+/**
+ * Owned paths as a read-only role sees them: the reviewer and verifier edit
+ * nothing, so a long list (every diff path of a bead that declared none) is
+ * cut at a byte bound and the rest counted, keeping their packets inside the
+ * budget however many files the build touched. The builder keeps the full list.
+ */
+function summarizedPaths(ledger: PipelineLedger): string[] {
+	const all = packetPaths(ledger);
+	const shown: string[] = [];
+	let bytes = 0;
+	for (const path of all) {
+		if (shown.length > 0 && bytes + path.length + 1 > OWNED_PATHS_READONLY_MAX_BYTES) break;
+		shown.push(path);
+		bytes += path.length + 1;
+	}
+	return shown.length === all.length ? shown : [...shown, `+${String(all.length - shown.length)} more`];
+}
+
+function verifierPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string, landed: string): RolePacketInput {
+	return {
+		bead: ledger.bead,
+		repo: ledger.repo,
+		parentSha: ledger.parent,
+		targetSha: landed,
+		ownedPaths: summarizedPaths(ledger),
+		excluded: [],
+		acceptance: acceptance.commands,
+		passingControl: acceptance.passingControl,
+		plantedFailure: acceptance.plantedFailure,
+		gateContract: "replay the ORIGINAL acceptance at the landed SHA; you never saw the change, the fixture, or any prior verdict",
+		pitfalls: [],
+		output: { resultFile: roleResultFile(resultDir, ledger.bead, "verifier"), candidateSha: "" },
+	};
+}
+
+/** The reviewer packet names the changed paths and the diff hash; the reviewer reads the diff itself from the builder checkout, so no diff line rides in the packet. */
+function reviewerPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string, view: { candidate: string; diffHash: string; checkoutPath: string; changedPaths: string }): RolePacketInput {
+	return {
+		bead: ledger.bead,
+		repo: ledger.repo,
+		parentSha: ledger.parent,
+		targetSha: view.candidate,
+		ownedPaths: summarizedPaths(ledger),
+		excluded: [],
+		acceptance: [...acceptance.commands, `DIFF_SHA256:${view.diffHash}`, view.changedPaths],
+		passingControl: acceptance.passingControl,
+		plantedFailure: acceptance.plantedFailure,
+		gateContract: `non-author APPROVE of the exact candidate diff; read it yourself: git -C ${view.checkoutPath} diff --full-index --binary parentSha targetSha (its sha256 is DIFF_SHA256); gate the exact bytes, never a summary`,
+		pitfalls: acceptance.pitfalls,
+		output: { resultFile: roleResultFile(resultDir, ledger.bead, "reviewer"), candidateSha: view.candidate },
+	};
+}
+
+function changedPathsEntry(paths: readonly string[], shown: number): string {
+	const rest = paths.length - shown;
+	const more = rest > 0 ? `${shown > 0 ? "," : ""}+${String(rest)} more (git diff --name-only)` : "";
+	return `CHANGED_PATHS:${paths.slice(0, shown).join(",")}${more}`;
+}
+
+/** The reviewer packet listing as many changed paths as the budget holds, the rest counted; the fixed part is already proven to fit before the builder spawns. */
+function fitReviewerPacket(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string, view: { candidate: string; diffHash: string; checkoutPath: string }, paths: readonly string[]): RolePacketInput {
+	const make = (shown: number): RolePacketInput => reviewerPacketInput(ledger, acceptance, resultDir, { ...view, changedPaths: changedPathsEntry(paths, shown) });
+	const fits = (shown: number): boolean => {
+		try {
+			buildBeadPacket({ ...make(shown), role: "reviewer" });
+			return true;
+		} catch (error) {
+			if (error instanceof PacketError && error.code === "PACKET_OVER_BUDGET") return false;
+			throw error;
+		}
+	};
+	if (fits(paths.length)) return make(paths.length);
+	buildBeadPacket({ ...make(0), role: "reviewer" });
+	let lo = 0;
+	let hi = paths.length;
+	while (hi - lo > 1) {
+		const mid = Math.floor((lo + hi) / 2);
+		if (fits(mid)) lo = mid;
+		else hi = mid;
+	}
+	return make(lo);
+}
+
+/** The state and message a PacketError ends a run in. */
+function packetErrorOutcome(error: PacketError): { state: PipelineState; detail: string } {
+	const state = error.code === "PACKET_OVER_BUDGET" ? "BLOCKED:packet-over-budget"
+		: error.code === "FORBIDDEN_READ" ? "BLOCKED:packet-forbidden-read"
+		: "BLOCKED:packet-invalid";
+	return { state, detail: error.message };
+}
+
+/**
+ * Size the largest packet each role will be sent (the builder with a
+ * maximal rework reason, the reviewer with maximal hashes and checkout path
+ * and no listed paths, the verifier) before any claim, checkout or builder
+ * spawn. A bead whose own fields cannot fit is refused here, so over-budget
+ * can never end a run after a build was paid for: the one variable part of
+ * the reviewer packet, the changed-path list, is trimmed to fit.
+ */
+export function packetBudgetProblem(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string): { state: PipelineState; detail: string } | null {
+	const reviewerView = { candidate: HEX64_WORST_CASE, diffHash: HEX64_WORST_CASE, checkoutPath: `/${"x".repeat(CHECKOUT_PATH_ALLOWANCE - 1)}`, changedPaths: "CHANGED_PATHS:+99999 more (git diff --name-only)" };
+	const probes: [PacketRole, RolePacketInput][] = [
+		["builder", builderPacketInput(ledger, acceptance, resultDir, "x".repeat(REWORK_REASON_MAX))],
+		["reviewer", reviewerPacketInput(ledger, acceptance, resultDir, reviewerView)],
+		["verifier", verifierPacketInput(ledger, acceptance, resultDir, HEX64_WORST_CASE)],
+	];
+	for (const [role, input] of probes) {
+		try {
+			buildBeadPacket({ ...input, role });
+		} catch (error) {
+			if (error instanceof PacketError) {
+				const outcome = packetErrorOutcome(error);
+				return { state: outcome.state, detail: `the ${role} packet cannot be built before any spend: ${outcome.detail}` };
+			}
+			throw error;
+		}
+	}
+	return null;
+}
+
 async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance; reworkReason?: string }): Promise<void> {
 	ledger.state = "BUILDING";
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
@@ -1046,19 +1193,7 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	const spawn = await spawnRole(
 		ledger,
 		"builder",
-		{
-			bead: ledger.bead,
-			repo: ledger.repo,
-			parentSha: ledger.parent,
-			ownedPaths: packetPaths(ledger),
-			excluded: [],
-			acceptance: opts.acceptance.commands,
-			passingControl: opts.acceptance.passingControl,
-			plantedFailure: opts.acceptance.plantedFailure,
-			gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead)}${opts.reworkReason === undefined ? "" : `; REWORK REQUIRED, fix exactly this by amending your one commit: ${opts.reworkReason}`}`,
-			pitfalls: opts.acceptance.pitfalls,
-			output: { resultFile: roleResultFile(opts.resultDir, ledger.bead, "builder"), candidateSha: "" },
-		},
+		builderPacketInput(ledger, opts.acceptance, opts.resultDir, opts.reworkReason),
 		env,
 		opts.timeoutS,
 		checkout.path,
@@ -1277,24 +1412,12 @@ async function reviewerStation(
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
 	const candidate = ledger.shas.candidate ?? "";
 	const diffHash = ledger.shas.diff ?? "";
-	const diffText = checkout === undefined ? "" : (await runGit(env, checkout.path, ["diff", "--full-index", "--binary", ledger.parent, candidate, "--"], opts.timeoutS)).stdout;
+	const names = checkout === undefined ? undefined : await runGit(env, checkout.path, ["diff", "--name-only", "--no-renames", ledger.parent, candidate, "--"], opts.timeoutS);
+	const changed = (names?.stdout ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
 	const spawn = await spawnRole(
 		ledger,
 		"reviewer",
-		{
-			bead: ledger.bead,
-			repo: ledger.repo,
-			parentSha: ledger.parent,
-			targetSha: candidate,
-			ownedPaths: packetPaths(ledger),
-			excluded: [],
-			acceptance: [...opts.acceptance.commands, `DIFF_SHA256:${diffHash}`, ...diffText.split("\n").filter((line) => line.trim() !== "").slice(0, 40)],
-			passingControl: opts.acceptance.passingControl,
-			plantedFailure: opts.acceptance.plantedFailure,
-			gateContract: "non-author APPROVE of the exact candidate diff; gate the exact bytes, never a summary",
-			pitfalls: opts.acceptance.pitfalls,
-			output: { resultFile: roleResultFile(opts.resultDir, ledger.bead, "reviewer"), candidateSha: candidate },
-		},
+		fitReviewerPacket(ledger, opts.acceptance, opts.resultDir, { candidate, diffHash, checkoutPath: checkout?.path ?? ledger.repo }, changed),
 		env,
 		roleTimeout("reviewer", opts.timeoutS, env),
 		ledger.repo,
@@ -1637,20 +1760,7 @@ async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeout
 	const spawn = await spawnRole(
 		ledger,
 		"verifier",
-		{
-			bead: ledger.bead,
-			repo: ledger.repo,
-			parentSha: ledger.parent,
-			targetSha: landed,
-			ownedPaths: packetPaths(ledger),
-			excluded: [],
-			acceptance: opts.acceptance.commands,
-			passingControl: opts.acceptance.passingControl,
-			plantedFailure: opts.acceptance.plantedFailure,
-			gateContract: "replay the ORIGINAL acceptance at the landed SHA; you never saw the change, the fixture, or any prior verdict",
-			pitfalls: [],
-			output: { resultFile: roleResultFile(opts.resultDir, ledger.bead, "verifier"), candidateSha: "" },
-		},
+		verifierPacketInput(ledger, opts.acceptance, opts.resultDir, landed),
 		env,
 		roleTimeout("verifier", opts.timeoutS, env),
 		checkoutPath,
@@ -1831,14 +1941,18 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 			verifier: resolveRoleModel("verifier", opts, env, seat),
 		};
 		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths }, env, seat, lead, models);
-		if (!admiss.ok) {
-			// Not admissible: record it on the bead and stop. No reservation
-			// was taken, nothing was spawned, and no Board post fires:
-			// skipping wakes nobody.
-			ledger.state = "BLOCKED:needs-spec";
-			event(ledger, `not admissible: ${admiss.reason}`);
+		// Not admissible, or a packet no role could be sent within budget:
+		// record it on the bead and stop. No reservation was taken, nothing
+		// was spawned, and no Board post fires: skipping wakes nobody.
+		const refusal: { state: PipelineState; detail: string } | null = admiss.ok
+			? packetBudgetProblem(ledger, fields.acceptance, opts.resultDir)
+			: { state: "BLOCKED:needs-spec", detail: admiss.reason };
+		if (refusal !== null) {
+			ledger.state = refusal.state;
+			const reason = admiss.ok ? `refused before any claim, checkout or spawn: ${refusal.detail}` : `not admissible: ${refusal.detail}`;
+			event(ledger, reason);
 			writeLedgerAtomic(path, ledger);
-			await blockedComment(env, ledger, "BLOCKED:needs-spec", admiss.reason, timeoutS);
+			await blockedComment(env, ledger, refusal.state, refusal.detail, timeoutS);
 			writeLedgerAtomic(path, ledger);
 			return {
 				bead: ledger.bead,
@@ -1847,7 +1961,7 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 				landedSha: null,
 				verifierOutcome: null,
 				tokensTotal: null,
-				detail: `not admissible: ${admiss.reason}`,
+				detail: reason,
 			};
 		}
 		writeLedgerAtomic(path, ledger);
@@ -2080,10 +2194,8 @@ async function moveReservation(ledger: PipelineLedger, env: Env, to: string, pat
 		};
 	} catch (error) {
 		if (error instanceof PacketError) {
-			const state = error.code === "PACKET_OVER_BUDGET" ? "BLOCKED:packet-over-budget"
-				: error.code === "FORBIDDEN_READ" ? "BLOCKED:packet-forbidden-read"
-				: "BLOCKED:packet-invalid";
-			return finish(state as PipelineState, error.message);
+			const outcome = packetErrorOutcome(error);
+			return finish(outcome.state, outcome.detail);
 		}
 		if (error instanceof PipelineRefusal && (error.code === "PROVIDER_REFUSAL" || error.code === "BUDGET_EXHAUSTED")) {
 			return finish(error.code === "PROVIDER_REFUSAL" ? "PARKED:provider-refusal" : "PARKED:budget-exhausted", error.message);

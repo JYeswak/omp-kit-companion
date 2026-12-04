@@ -89,6 +89,16 @@ export function packetBytes(packet: BeadPacket): number {
 	return new TextEncoder().encode(JSON.stringify(packet)).length;
 }
 
+/**
+ * A control or planted command that is already one of the acceptance commands
+ * is named by its index instead of being repeated: a packet carries each
+ * command once, so the budget buys information, not copies.
+ */
+export function elideRepeatedCommand(command: string, acceptance: readonly string[]): string {
+	const at = acceptance.findIndex((entry) => entry.trim() === command.trim());
+	return at < 0 ? command : `same as acceptance[${at}]`;
+}
+
 function scanForbidden(text: string): string | null {
 	const lower = text.toLowerCase();
 	for (const needle of FORBIDDEN_READS) {
@@ -124,8 +134,8 @@ export function buildBeadPacket(input: BeadPacketInput): { packet: BeadPacket; b
 		ownedPaths: [...input.ownedPaths],
 		excluded: [...input.excluded],
 		acceptance: [...input.acceptance],
-		passingControl: input.passingControl,
-		plantedFailure: input.plantedFailure,
+		passingControl: elideRepeatedCommand(input.passingControl, input.acceptance),
+		plantedFailure: elideRepeatedCommand(input.plantedFailure, input.acceptance),
 		gateContract: input.gateContract,
 		pitfalls: [...input.pitfalls],
 		output: { resultFile: input.output.resultFile, candidateSha: input.output.candidateSha },

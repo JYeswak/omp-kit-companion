@@ -1,0 +1,2 @@
+### Fixed
+- `omp-kit pipeline run` no longer ends `BLOCKED:packet-over-budget` after the build is paid for: the reviewer packet now names the diff hash and the changed paths (trimmed to fit, the rest counted) instead of inlining diff lines, a control or planted command that is already an acceptance command is named by its index instead of repeated, and the largest packet each role will be sent is sized before any claim, checkout or builder spawn, so a bead whose own fields cannot fit is refused up front (ompkit-z7tmb).
