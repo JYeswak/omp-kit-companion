@@ -4,6 +4,35 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.166] - 2026-12-04
+
+### Added
+
+- `omp-kit skills find QUERY` ranks installed skills with BM25F and optionally fuses the results with vectors from local Ollama. Use `--bm25` for keyword search only or repeat `--root DIR` to search specific libraries. Fresh and stale cache results are limited to the same ordered roots or OMP discovery configuration, including `PI_CONFIG_FILES`. Older indexes rebuild automatically, and same-scope fallback after failed discovery is marked stale.
+- `omp-kit skills manual` plans (default) or writes, through a receipted mutation, one `skills.manualSkills` extglob pattern that keeps a chosen core in the prompt catalog and hides every other skill from it. Hidden skills stay readable as `skill://NAME` and findable through `skill_search`. The core is named with `--core`, `--core-file`, or ranked from session transcripts with `--from-history DAYS --top N`; `--remove` is the kill switch. A write is kept only after `omp config get skills.manualSkills` reports the written list; otherwise it is undone.
+- Fleet extension `skill-search.ts` registers the `skill_search` tool so an agent can find a skill the catalog no longer lists. The release bundles its dependencies, so no source checkout is required. Install it with `omp-kit apply extensions --fleet`.
+- `omp-kit skills manual` always keeps a must-keep list (how-we-work, secret-emission-discipline, dcg, sbh, ovnfs, fleet-board, verification-before-completion, omp-kit-guide, omp-kit-native, zeststream-tmp, beads-br, commit) in the planned core regardless of read counts; `--must-keep FILE` replaces it. `--apply --yes` and `--remove --apply --yes` now work through the CLI.
+- Canary query logging is off by default. Opt in with `omp-kit skills manual --profile NAME … --log-queries --apply --yes`; `--remove` disables it. The private local log records the profile, session, time, sanitized query, top five names and scores, mode and fallback code; busy writes are skipped and counted in tool details. `omp-kit skills canary-report --profile NAME` reports only that profile's searches. Warnings and fallback notes redact recognized paths, including paths with spaces.
+- The manual catalog kill switch works even when skill discovery is empty or broken. Canary query logging also redacts paths written as `path:/…` or `~/…`.
+- The kill switch keeps logging off even if OMP cannot verify the effective catalog. Embeddings connect directly to literal loopback, without redirects or proxy settings; `localhost` is pinned to `127.0.0.1`, so HTTPS certificates must match that IP.
+- Applying a manual catalog requires OMP 18.17.0 or newer. If OMP does not recognize `skills.manualSkills`, apply refuses before changing the profile; removing the logging opt-in still works.
+
+### Changed
+
+- Interrupted scratch exports can be released by their original owner session even when termination prevented delivery of the one-time capability. Archive tarballs are also removed after ordinary archive or extraction failures.
+- Bound heavy-load admission diagnostics and omit process commands while retaining the full private census.
+- Fleet Guard masks shell-trace assignments and secret-shaped expansions before OMP saves bash results, preserving variable names, replay byte offsets, and normal output. Unbound Git hashes and UUIDs remain readable; syntax archives are removed only when their decoded bytes contain a masked value. Secrets typed into tool input or printed as output are not covered.
+
+### Fixed
+
+- When a scratch reaper batch cannot finish even one candidate, the next run moves past the stalled root's part of the batch rather than starting over. Deferred candidates are retried after the cursor wraps, with the same safety checks.
+- The save guard no longer crashes or loops when a checkout disappears before Git starts. It still checks surviving repositories and the ending session’s scratch, and reports missing Git separately.
+- Seat startup can reuse its existing scratch directory when Linux `ps` adds whitespace to the process start timestamp. A different process or seat still cannot reuse it.
+- Scheduled release indexes no longer require or advertise an Intel Mac build. Final releases still require certified builds for Apple silicon and both supported Linux architectures.
+- Board-backed file reservations now check every page before granting, renewing, or releasing a hold. Incomplete Board inventories no longer authorize those operations or replace the last complete inventory.
+- Verification now rejects acceptance boxes that attach a JSON or field assertion after a status result, instead of silently ignoring the assertion.
+- Literal content-only edits to open beads now warn about assertion-like acceptance suffixes. Creates, active edits, activation, and verification refuse them rather than dropping the output obligation.
+
 ## [0.2.165] - 2026-12-02
 
 ### Added
