@@ -49,8 +49,18 @@ def board_fixture(parent: Path):
             if request.path != "/api/board/tasks":
                 self.send_error(404)
                 return
-            claimed = parse_qs(request.query).get("state") == ["claimed"]
-            payload = seed.read_bytes() if claimed and seed.is_file() else b'{"tasks":[]}'
+            query = parse_qs(request.query)
+            claimed = query.get("state") == ["claimed"]
+            rows = json.loads(seed.read_bytes())["tasks"] if claimed and seed.is_file() else []
+            # Native paging: ids ascend, `after` is exclusive, the cursor is the
+            # last returned id, exhaustion echoes `after`, and an initial empty
+            # page answers "0" (src/fleet-guard/board-reservations.ts taskPage).
+            task_id = lambda row: int((row.get("message") or row)["id"])
+            after = query.get("after", [None])[0]
+            rows = sorted((row for row in rows if after is None or task_id(row) > int(after)), key=task_id)
+            rows = rows[:int(query.get("limit", ["500"])[0])]
+            cursor = str(task_id(rows[-1])) if rows else (after if after is not None else "0")
+            payload = json.dumps({"tasks": rows, "cursor": cursor}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
