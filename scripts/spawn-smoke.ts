@@ -68,6 +68,10 @@ export async function runSpawnSmoke(options: { guard?: string } = {}) {
 			task: "# Change\nCreate spawned.txt containing native-spawn-admitted. Use the write tool.",
 		}] };
 		server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+			// omp probes a custom base URL (GET /v1/models, /version, ...) before completing; only the
+			// chat-completions POST is the scripted model. A probe answered by a throw exits Bun non-zero
+			// after PASS (release-local refused 0.2.167 on that), so it gets a plain 404.
+			if (request.method !== "POST" || !new URL(request.url).pathname.endsWith("/chat/completions")) return new Response("not found", { status: 404 });
 			const body = await request.json() as typeof requests[number];
 			requests.push(body);
 			const main = Array.isArray(body.tools) && body.tools.length > 0;
