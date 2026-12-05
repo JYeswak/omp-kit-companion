@@ -291,6 +291,10 @@ file = {"v": 1, "bead": packet["bead"], "role": role, "agent": os.environ["OMP_L
   "independence": {"wroteChange": False, "wroteFixture": False, "priorRoles": []},
   "commands": [], "control": {"cmd": packet.get("passingControl", ""), "rc": 0}, "planted": {"cmd": packet.get("plantedFailure", ""), "rc": 1},
   "usage": {"calls": 1, "tokens": tokens}, "verdict": verdict, "findings": []}
+if role == "reviewer":
+    # A reviewer binds the bytes it judged: the diff hash and the candidate commit the packet names.
+    file["candidateSha"] = packet.get("targetSha", "")
+    file["diffSha256"] = next((a.split(":", 1)[1] for a in packet.get("acceptance", []) if a.startswith("DIFF_SHA256:")), "")
 if role == "builder":
     cwd = os.getcwd()
     owned = packet.get("ownedPaths", []) or ["."]
@@ -327,6 +331,14 @@ if role == "builder":
     else:
         subprocess.run(commit + (["-m", "pipeline"] if bad == "trailer" else good), cwd=cwd, check=True)
     file["candidateSha"] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd, capture_output=True, text=True).stdout.strip()
+# OMP_RESULT_OMIT="reviewer:agent,reviewer:diffSha256" drops those keys from that role's result; OMP_RESULT_SET="reviewer:agent=Other" overrides a value.
+for item in [i for i in os.environ.get("OMP_RESULT_OMIT", "").split(",") if i]:
+    r, key = item.split(":", 1)
+    if r == role: file.pop(key, None)
+for item in [i for i in os.environ.get("OMP_RESULT_SET", "").split(",") if i]:
+    target, value = item.split("=", 1)
+    r, key = target.split(":", 1)
+    if r == role: file[key] = value
 open(result_file, "w").write(json.dumps(file))
 print(json.dumps({"type": "session_header", "session_id": "test-sess"}))
 print(json.dumps({"type": "message_end", "usage": {"calls": 1, "tokens": tokens}}))

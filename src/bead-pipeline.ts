@@ -950,11 +950,36 @@ function childErrorText(child: ChildRun): string {
 	return `${plain.join("\n")}\n${terminal}\n${child.stderr}`;
 }
 
-/** A result file for this bead, role and label that parses and carries a verdict. */
+/**
+ * The identity fields the driver controls and states in the role's prompt. A
+ * result that omits one gets the driver's value (one ledger event per filled
+ * field): different model families comply with the result schema differently,
+ * and a correct verdict must not be lost to a field the driver already knows.
+ * A field that is present is never touched, so a differing value still reaches
+ * the label and SHA checks. Fields only the role can supply (verdict,
+ * candidateSha, diffSha256, landedSha) are never filled.
+ */
+function fillRoleIdentity(ledger: PipelineLedger, role: PacketRole, file: RoleFile): void {
+	const known: Pick<RoleFile, "bead" | "agent" | "model" | "attempt" | "parentSha"> = {
+		bead: ledger.bead,
+		agent: ledger.labels[role],
+		model: ledger.models[role],
+		attempt: ledger.attempt,
+		parentSha: ledger.parent,
+	};
+	const record = file as unknown as Record<string, unknown>;
+	for (const field of ["bead", "agent", "model", "attempt", "parentSha"] as const) {
+		if (record[field] !== undefined && record[field] !== null) continue;
+		record[field] = known[field];
+		event(ledger, `${role} result omitted ${field}; the driver filled ${JSON.stringify(known[field])}`);
+	}
+}
+
+/** A result file for this bead and role that parses and carries a verdict; an omitted bead or agent is the driver's to fill, a different one is not valid. */
 function validRoleResult(resultFile: string, bead: string, role: PacketRole, label: string): boolean {
 	try {
 		const parsed = JSON.parse(readFileSync(resultFile, "utf8")) as Partial<RoleFile> | null;
-		return parsed !== null && typeof parsed === "object" && typeof parsed.verdict === "string" && parsed.bead === bead && parsed.role === role && parsed.agent === label;
+		return parsed !== null && typeof parsed === "object" && typeof parsed.verdict === "string" && (parsed.bead ?? bead) === bead && parsed.role === role && (parsed.agent ?? label) === label;
 	} catch {
 		return false;
 	}
@@ -1024,6 +1049,10 @@ async function spawnRole(
 		} catch {
 			throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label}) exited 0 but wrote no readable result file at ${input.output.resultFile}`);
 		}
+		if (file === null || typeof file !== "object" || Array.isArray(file)) {
+			throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label}) wrote a result file that is not a JSON object at ${input.output.resultFile}`);
+		}
+		fillRoleIdentity(ledger, role, file);
 		// Ledger tokens come from the measured JSON event stream; the result
 		// file's self-report is the fallback, UNKNOWN when neither exists.
 		const stream = parseRoleUsage(runResult.stdout);
@@ -1651,6 +1680,15 @@ async function reviewerStation(
 	if (file.agent !== ledger.labels.reviewer) throw new PipelineRefusal("REVIEWER_LABEL_MISMATCH", `reviewer result names agent ${JSON.stringify(file.agent)}, not ${JSON.stringify(ledger.labels.reviewer)}`);
 	if (file.diffSha256 !== undefined && file.diffSha256 !== diffHash) {
 		throw new PipelineRefusal("REVIEW_DIFF_MISMATCH", "reviewer judged different bytes than the driver bound; refusing the review");
+	}
+	if (file.verdict === "APPROVE") {
+		// Only the reviewer can say which bytes it approved: an APPROVE that names neither the diff hash nor the candidate binds nothing.
+		if (file.diffSha256 === undefined) throw new PipelineRefusal("REVIEWER_RESULT_INCOMPLETE", "reviewer APPROVE carries no diffSha256, so it names no bytes; refusing the review");
+		const named = typeof file.candidateSha === "string" ? file.candidateSha.trim() : "";
+		if (named === "") throw new PipelineRefusal("REVIEWER_RESULT_INCOMPLETE", "reviewer APPROVE carries no candidateSha, so it names no commit; refusing the review");
+		if (!/^[0-9a-f]{7,64}$/i.test(named) || !candidate.toLowerCase().startsWith(named.toLowerCase())) {
+			throw new PipelineRefusal("REVIEW_DIFF_MISMATCH", `reviewer approved ${JSON.stringify(named)}, not the candidate ${candidate}; refusing the review`);
+		}
 	}
 	ledger.roles.reviewer.attempt = ledger.attempt;
 	if (file.verdict === "APPROVE") {
