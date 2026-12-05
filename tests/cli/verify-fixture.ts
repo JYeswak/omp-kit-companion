@@ -94,7 +94,7 @@ async function createRepo(name: string, extraScripts: Record<string, string>): P
 	writeFileSync(join(dir, "scripts", "bad.sh"), "#!/bin/sh\necho 'selftest: FAIL'\nexit 1\n");
 	writeFileSync(join(dir, "scripts", "probe.sh"), "#!/bin/sh\ns=0\ni=1\nwhile [ $i -le 100 ]; do s=$((s + i)); i=$((i + 1)); done\nif [ $s -ne 5050 ]; then echo 'probe WRONG'; exit 1; fi\necho 'probe 5050 ok'\necho ' 0 fail'\n");
 	for (const [file, contents] of Object.entries(extraScripts)) writeFileSync(join(dir, "scripts", file), contents);
-	await sh(["git", "init", "-q"], dir);
+	await sh(["git", "init", "-q", "-b", "main"], dir);
 	await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "add", "-A"], dir);
 	await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "-m", "fixture [test]"], dir);
 	await publishHead(dir, name);
@@ -103,7 +103,7 @@ async function createRepo(name: string, extraScripts: Record<string, string>): P
 async function publishHead(dir: string, name: string): Promise<void> {
 	const base = fixtureBase();
 	const origin = join(base, `${name}.origin.git`);
-	await sh(["git", "init", "--bare", "-q", origin], base);
+	await sh(["git", "init", "--bare", "-q", "-b", "main", origin], base);
 	await sh(["git", "remote", "add", "origin", origin], dir);
 	await sh(["git", "push", "-q", "origin", "HEAD:main"], dir);
 }

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
+// AFFECTED-SCAN: scripts/release-verdict-start.py
 const root = resolve(import.meta.dir, "../..");
 const scratch = ownedTmp("post-push-debounce").path;
 afterAll(cleanupAllOwnedTmp);
@@ -85,8 +86,10 @@ test("main moving between transport and fetch preserves each published request",
 	await f.git("push", "-q", "origin", `${f.sha}:refs/heads/main`);
 	await f.git("--git-dir", f.origin, "update-ref", "refs/heads/main", newer);
 	await f.waitFor("reconciliation finished");
+	// Every published request is started and none is lost. The order is newest first (release-verdict-start.py ORDER BY
+	// "sha = frontier DESC, id DESC"): the moved tip is qualified before the older request.
 	expect(readFileSync(f.started, "utf8").trim().split("\n")).toEqual(
-		[`--commit ${f.sha} --no-fetch`, `--commit ${newer} --no-fetch`]);
+		[`--commit ${newer} --no-fetch`, `--commit ${f.sha} --no-fetch`]);
 }, fixtureDeadlineS(60) * 1000);
 
 test("OMP_KIT_RELEASE_VERDICT=0 leaves no child or qualification log", async () => {
