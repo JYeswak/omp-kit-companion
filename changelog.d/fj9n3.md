@@ -1,2 +1,0 @@
-### Fixed
-- `omp-kit pipeline run` now fetches the builder's candidate commit from the builder checkout into the canonical repository before the driver's replay, so a run that passes review no longer ends `BLOCKED:replay-checkout` (`cannot resolve revision`) and the land that follows can resolve the commit; a candidate that cannot be fetched ends `BLOCKED:candidate-fetch` with the claim and holds released (ompkit-fj9n3).

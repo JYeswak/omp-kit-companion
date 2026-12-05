@@ -4,6 +4,16 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.169] - 2026-12-05
+
+### Fixed
+
+- `omp-kit pipeline run` now fetches the builder's candidate commit from the builder checkout into the canonical repository before the driver's replay, so a run that passes review no longer ends `BLOCKED:replay-checkout` (`cannot resolve revision`) and the land that follows can resolve the commit; a candidate that cannot be fetched ends `BLOCKED:candidate-fetch` with the claim and holds released (ompkit-fj9n3).
+- After a verified release, the next-version advance no longer fails on every attempt. Its fresh-main clone installed the pre-push gate with a repository argument that installer refuses, so a published release left main stating the released version until someone advanced it by hand.
+- The pre-push gate now creates the clone's `var/agent-tmp` before staging its archive. A fresh clone has no `var/`, so the advance commit's gate stopped with "cannot stage archive" and the commit was refused.
+- The next-version advance now reserves exactly its commit's paths in the canonical repository before it lands, and releases them afterwards whatever land answered. Land refused the unreserved advance with RESERVATION_REQUIRED, so a verified, reproduced advance still never reached main. A refused reservation exits 5 with `NEXT_VERSION_RESERVE_REFUSED`, never calls land, and prints the resume line.
+- `omp-kit pipeline run` now moves the bead to `in_review` before it records the reviewer's `min_reviewers` gate, so the tracker accepts the report as the gated `in_review -> closed` edge instead of refusing it from `in_progress` and ending every run `BLOCKED:reviewer-gate`; a refused report ends `BLOCKED:reviewer-gate` (no longer doubled as `BLOCKED:BLOCKED:reviewer-gate`) with the bead left in `in_review` and the ledger saying so. A land that needs a re-parent rework now moves the bead `in_review -> rework`, the edge the tracker policy allows, instead of the refused `in_progress` (ompkit-nypar).
+
 ## [0.2.168] - 2026-12-05
 
 ### Changed
