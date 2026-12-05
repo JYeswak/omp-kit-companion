@@ -1,1 +1,0 @@
-- Pushes from a seat checkout are judged by the affected-tests gate instead of refused: the gate now accepts the git directory git itself hands to a hook, and still refuses any hook environment that points at a different repository.
