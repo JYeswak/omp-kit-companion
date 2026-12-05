@@ -1874,6 +1874,24 @@ async function inReviewComment(env: Env, ledger: PipelineLedger, timeoutS: numbe
 	event(ledger, "moved to in_review with APPROVE comment");
 }
 /**
+ * The candidate commit exists only in the builder's checkout until the driver
+ * brings it home. Replay (`ovnfs new --rev`) and land (`omp-kit land
+ * --exact-parent`) both resolve it in the canonical repo and neither fetches,
+ * so every path fetches it from the builder checkout before the first replay.
+ * Fetching a commit already present is a no-op, so the re-parent path may
+ * repeat it.
+ */
+async function bringCandidateIntoRepo(ledger: PipelineLedger, env: Env, candidate: string, timeoutS: number): Promise<void> {
+	const builder = ledger.checkouts.find((entry) => entry.role === "builder");
+	const refuse = (why: string): PipelineRefusal => new PipelineRefusal("BLOCKED:candidate-fetch", `candidate ${candidate} could not be brought into ${ledger.repo}: ${why}`);
+	if (builder === undefined) throw refuse("the ledger holds no builder checkout to fetch it from");
+	const brought = await runGit(env, ledger.repo, ["fetch", "--no-tags", "--quiet", builder.path, candidate], timeoutS);
+	if (brought.rc !== 0) throw refuse(`git fetch from ${builder.path} exited rc ${String(brought.rc)}: ${brought.stderr.slice(0, 160)}`);
+	const present = await runGit(env, ledger.repo, ["cat-file", "-e", `${candidate}^{commit}`], timeoutS);
+	if (present.rc !== 0) throw refuse(`it is still not a commit there after the fetch (rc ${String(present.rc)})`);
+}
+
+/**
  * Evidence gate before land (code only, zero model calls). The driver itself
  * replays the packet's acceptance commands, the passing control (must exit 0)
  * and the planted failure (must exit non-zero) in a fresh checkout at the
@@ -1883,6 +1901,7 @@ async function inReviewComment(env: Env, ledger: PipelineLedger, timeoutS: numbe
  */
 async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; acceptance: BeadAcceptance; serial?: number }): Promise<void> {
 	const candidate = ledger.shas.candidate ?? "";
+	await bringCandidateIntoRepo(ledger, env, candidate, opts.timeoutS);
 	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
 	const name = checkoutName(ledger.bead, "replay", ledger.attempt, opts.serial ?? 0);
 	const created = await sh([ovnfs, "new", "--name", name, "--rev", candidate], { cwd: ledger.repo, env, timeoutS: opts.timeoutS });
@@ -2024,7 +2043,7 @@ async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: num
 	// Make the new commit the builder checkout's HEAD: that is how a candidate becomes visible to the other checkouts through the `ovnfs/<name>` remote.
 	const moved = await runGit(env, checkout.path, ["checkout", "--quiet", "--detach", next], timeoutS);
 	if (moved.rc !== 0) throw blocked(`the builder checkout could not move to the re-parented commit (rc ${String(moved.rc)}): ${moved.stderr.slice(0, 160)}`);
-	// `omp-kit land --exact-parent` resolves the commit in the canonical repository and never fetches it.
+	// The re-parented commit is in the builder checkout only. The replay below fetches it into the canonical repo (bringCandidateIntoRepo); fetching it here first keeps a fetch failure a parent-moved refusal.
 	const brought = await runGit(env, ledger.repo, ["fetch", "--no-tags", "--quiet", checkout.path, next], timeoutS);
 	if (brought.rc !== 0) throw blocked(`the re-parented commit could not be fetched into ${ledger.repo} (rc ${String(brought.rc)}): ${brought.stderr.slice(0, 160)}`);
 	ledger.reparents.push({ fromParent, toParent: tip, fromCandidate: old, toCandidate: next, diffSha: reviewed, at: new Date().toISOString(), outcome: "reparented", reason: null });

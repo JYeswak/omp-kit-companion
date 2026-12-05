@@ -4,8 +4,11 @@ import { run as kitRun } from "../../src/kitlib/run.ts";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { pipelineCommand } from "../../src/bead-pipeline.ts";
+import type * as PipelineModule from "../../src/bead-pipeline.ts";
 import type { ParsedCommand } from "../../src/cli.ts";
+
+// The module is runtime-selected: a planted box sets PIPELINE_MODULE to the parent commit's bead-pipeline.ts (relative to this directory).
+const { pipelineCommand } = (await import(process.env["PIPELINE_MODULE"] ?? "../../src/bead-pipeline.ts")) as typeof PipelineModule;
 
 export interface Harness {
 	dir: string;
@@ -179,12 +182,14 @@ ROOT="${ovnfsRoot}"
 if [ "$1" = "new" ]; then
 	name=""; rev=""
 	while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift 2;; --rev) rev="$2"; shift 2;; *) shift;; esac; done
+	# Real ovnfs resolves --rev in the cwd repo only: a commit that lives in another checkout is refused.
+	if [ -n "$rev" ] && ! git -C "$(pwd)" rev-parse --verify -q "$rev^{commit}" >/dev/null 2>&1; then
+		echo "ovnfs: cannot resolve revision \"$rev^{commit}\" in $(pwd)" >&2
+		exit 1
+	fi
 	dest="$ROOT/$name"
 	rm -rf "$dest"
 	git clone -q -s "$(pwd)" "$dest" 2>/dev/null || cp -r "$(pwd)" "$dest"
-	if [ -n "$rev" ] && ! git -C "$dest" cat-file -e "$rev^{commit}" 2>/dev/null; then
-		for p in "$ROOT"/*; do [ "$p" = "$dest" ] || git -C "$dest" fetch -q "$p" "+HEAD:refs/peer/$(basename "$p")" 2>/dev/null; done
-	fi
 	if [ -n "$rev" ]; then git -C "$dest" checkout -q "$rev" 2>/dev/null || true; fi
 	printf '%s\\n' "$dest"
 	exit 0
