@@ -1,4 +1,0 @@
-### Changed
-- Kit sessions now load a much shorter repo `AGENTS.md` (about half the size): it keeps the mission pointer, the branch and landing workflow, the honest-work rules, the testing and cutover principles, the architecture map and the three-stage definition of done. A scored blind ablation of real kit tasks found no measurable gain from the removed domain text (median 18 with it against 16.83 without, under the preregistered threshold of 2), so every line that a hook, rule, gate or CI step already enforces, or that `~/.agents/AGENTS.md` already states, is gone.
-- The no-runtime-npm-dependencies, stdlib-only Python installer and no-parallel-module (`*_v2`, `*_new`, `*_copy`) conventions that `AGENTS.md` stated as prose are now checked by `tests/cli/toolchain-contract.test.ts`.
-- The `blanket-git` refusal now carries its own remedy ("stage explicit paths, never git add -A / commit -a / add .") instead of pointing at an `AGENTS.md` line that no longer exists.

@@ -4,6 +4,22 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.170] - 2026-12-05
+
+### Changed
+
+- Kit sessions now load a much shorter repo `AGENTS.md` (about half the size): it keeps the mission pointer, the branch and landing workflow, the honest-work rules, the testing and cutover principles, the architecture map and the three-stage definition of done. A scored blind ablation of real kit tasks found no measurable gain from the removed domain text (median 18 with it against 16.83 without, under the preregistered threshold of 2), so every line that a hook, rule, gate or CI step already enforces, or that `~/.agents/AGENTS.md` already states, is gone.
+- The no-runtime-npm-dependencies, stdlib-only Python installer and no-parallel-module (`*_v2`, `*_new`, `*_copy`) conventions that `AGENTS.md` stated as prose are now checked by `tests/cli/toolchain-contract.test.ts`.
+- The `blanket-git` refusal now carries its own remedy ("stage explicit paths, never git add -A / commit -a / add .") instead of pointing at an `AGENTS.md` line that no longer exists.
+
+### Fixed
+
+- `omp-kit pipeline run` now returns a blocked or parked run's claim along edges the tracker policy allows: a bead that reached `in_review` goes `in_review -> rework -> open` (each step's comment names the `BLOCKED:` code) with its assignee cleared, instead of the refused `in_review -> open` that stranded it `in_review` under the builder's label until someone moved it by hand. A release the tracker still refuses is recorded in the ledger and appended to the run's terminal detail, and the assignee is cleared on its own so a rerun can claim the bead. A bead the tracker already closed, deferred or blocked is never touched, so a late failure (a refused VERIFY-PASS comment) can no longer reopen a verified close (ompkit-ben9m).
+- `omp-kit verify BEAD --export SHA` now refuses `EXPORT_NOT_BEAD_COMMIT`, before any replay or tracker act, when the export's first-parent history back to the previous release tag names no commit for BEAD yet carries `Bead:` trailers for other beads. A verifier handing it another bead's commit can no longer close BEAD on that commit's green tests. A commit names its bead by the id as a whole word anywhere in its message (a `Bead:` trailer or the subject's `(id)` token); `kit-10` does not name `kit-1` (ompkit-hx1yq).
+- `omp-kit pipeline run` now fills in a role result's missing identity fields (`bead`, `agent`, `model`, `attempt`, `parentSha`) with the values it stated in the role's prompt, recording one ledger event per filled field, instead of ending `BLOCKED:REVIEWER_LABEL_MISMATCH` and discarding an approved build because a reviewer left out the `agent` key. A field that is present and differs still refuses, and a field only the role can supply is never filled: a reviewer APPROVE without `diffSha256` or `candidateSha` (or naming a different commit) now ends `BLOCKED:REVIEWER_RESULT_INCOMPLETE` / `BLOCKED:REVIEW_DIFF_MISMATCH`, and a result without a verdict is still refused (ompkit-ql473).
+- `omp-kit land` outside the pipeline (path, patch, `--review auto`, `--exact-parent`) now moves the bead named by the landed commit's `Bead:` trailer to `in_review` after a successful publish, so nobody moves the tracker by hand after a break-glass land. It goes through `in_progress` when the tracker policy has no direct edge (`open`, `blocked`, `deferred`), writes a transition comment naming the landed sha and, when `--review auto` produced one, the reviewer label and the diff sha256, and leaves `in_review` and `closed` beads alone. A move the tracker refuses is reported in the land JSON (`data.tracker.refused`) and never fails the already-published land. Each such land also appends a `break_glass` row (bead, sha, actor, at) to `<git-dir>/omp-kit/break-glass.jsonl`; the pipeline's own land (`OMP_KIT_PIPELINE_LAND=1`) neither moves nor records (ompkit-ra4v7).
+- `omp-kit pipeline digest` now reports the break-glass lands of the last 7 days and, per bead, `hand_tracker_writes`: the `br audit log` status changes made by anyone other than the pipeline seat or its role labels (ompkit-ra4v7).
+
 ## [0.2.169] - 2026-12-05
 
 ### Fixed

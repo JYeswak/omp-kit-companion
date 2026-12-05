@@ -1,2 +1,0 @@
-### Fixed
-- `omp-kit verify BEAD --export SHA` now refuses `EXPORT_NOT_BEAD_COMMIT`, before any replay or tracker act, when the export's first-parent history back to the previous release tag names no commit for BEAD yet carries `Bead:` trailers for other beads. A verifier handing it another bead's commit can no longer close BEAD on that commit's green tests. A commit names its bead by the id as a whole word anywhere in its message (a `Bead:` trailer or the subject's `(id)` token); `kit-10` does not name `kit-1` (ompkit-hx1yq).
