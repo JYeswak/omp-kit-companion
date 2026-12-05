@@ -12,6 +12,10 @@
  * separate, not atomic: a refusal returns ACT_FAILED and reports any guarded acceptance restoration.
  * Before replay, verify the exact export SHA is reachable from a freshly fetched `origin/main`; unpublished or
  * unreadable exports are refused without replay or tracker acts.
+ * VERIFYBIND1 (ompkit-hx1yq): the export must belong to the bead it closes. When its first-parent history back to the previous
+ * release tag has no commit naming the bead (the id as a whole word anywhere in the message) yet carries `Bead:` trailers for
+ * other beads, verify refuses EXPORT_NOT_BEAD_COMMIT before replay or any tracker act. A history that names no bead at all
+ * (a bare fixture or an imported repo) is not another bead's work and is replayed as before.
  *
  * CLOSEPASS1 (ompkit-774u.52): when every box it ran passes, unticked [live] and [after] boxes (which no export
  * can run) move word for word into one open `LIVEREADBACK: <obligation key>` bead labelled live-readback, created under the
@@ -33,10 +37,12 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { run, type RunResult } from "./kitlib/run.ts";
+import { run } from "./kitlib/run.ts";
+import type { RunResult } from "./kitlib/run.ts";
 import { appendLocalLesson, readLessonsLog } from "./lessons.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { checkPublishedCommits, preflightBead, type PublishedCommitCheck } from "./preflight.ts";
+import { checkPublishedCommits, preflightBead } from "./preflight.ts";
+import type { PublishedCommitCheck } from "./preflight.ts";
 import { installReadonlyBr, resolveRealBr } from "./kitlib/readonly-br.ts";
 import { observeAuthorClaim, observeWorkingModel } from "./model-ledger.ts";
 import { beginVerifyAttempt, finalizeVerifyAttempt, resolveVerifyStateRoot } from "./verify-ledger.ts";
@@ -216,7 +222,7 @@ export interface AcceptanceRollback {
 }
 export interface VerifyResult {
 	ok: boolean;
-	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "UNKNOWN";
+	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "UNKNOWN";
 	bead: string;
 	export: string;
 	replays: BoxReplay[];
@@ -798,6 +804,64 @@ export async function ensureBoxDeps(command: string, exportDir: string, env: Rec
  * archive, path mapping, scratch default, failure evidence) uses `repo`, the export repo.
  * Absent, the tracker resolves from `repo` exactly as before (byte-identical default). */
 /** VERIFYBG1 (ompkit-1ra0d.258): a background task that authored neither the change nor its fixture verifies under its own label. `verifier` carries the background identity (label + parent seat + session id); the recorder stays `actor` (a registered seat, never the author). Absent means an ordinary seat verification. */
+/** VERIFYBIND1: does `message` name `bead` as a whole id? `proj-1hd` is not `proj-1hdx`, `proj-1hd-2` or `proj-1hd.2`. */
+export function messageNamesBead(message: string, bead: string): boolean {
+	const idChar = (c: string) => /[A-Za-z0-9_-]/.test(c);
+	let from = 0;
+	for (;;) {
+		const at = message.indexOf(bead, from);
+		if (at < 0) return false;
+		const before = at === 0 ? "" : message[at - 1]!;
+		const after = message[at + bead.length] ?? "";
+		const after2 = message[at + bead.length + 1] ?? "";
+		if (!idChar(before) && !idChar(after) && !(after === "." && /[A-Za-z0-9]/.test(after2))) return true;
+		from = at + 1;
+	}
+}
+
+/** The bead ids a commit message's `Bead:` trailer lines name. */
+export function trailerBeads(message: string): string[] {
+	const ids: string[] = [];
+	for (const line of message.split("\n")) {
+		const m = /^Bead:[ \t]*(.+)$/i.exec(line);
+		if (m) ids.push(...m[1]!.split(/[\s,]+/).filter(id => id !== ""));
+	}
+	return ids;
+}
+
+export type ExportBeadBinding = { status: "BOUND"; commit: string } | { status: "UNNAMED" } | { status: "OTHER_BEAD"; others: string[]; scanned: number; boundary: string | null } | { status: "UNKNOWN"; detail: string };
+
+/**
+ * VERIFYBIND1: walk the export's first-parent ancestry, stopping before the previous release tag, for a commit whose
+ * message names the bead. BOUND when one does; OTHER_BEAD when none does but `Bead:` trailers name other beads; UNNAMED when
+ * the walk names no bead at all. A walk that cannot be read is UNKNOWN, never BOUND.
+ */
+export async function exportNamesBead(repo: string, exportCommit: string, bead: string, env: Record<string, string>): Promise<ExportBeadBinding> {
+	const opts = { cwd: repo, deadline_s: 60, env, max_output_bytes: 8 << 20 };
+	let boundary: string | null = null;
+	for (const at of [exportCommit, `${exportCommit}^`]) {
+		const described = await run(["git", "describe", "--tags", "--abbrev=0", "--first-parent", "--match", "v*", at], opts);
+		if (described.rc !== 0 || described.timed_out || described.killed) continue;
+		const tag = text(described.stdout).trim();
+		const tagged = await run(["git", "rev-parse", "--verify", `refs/tags/${tag}^{commit}`], opts);
+		if (tagged.rc === 0 && text(tagged.stdout).trim() !== exportCommit) { boundary = tag; break; }
+	}
+	const range = boundary === null ? [exportCommit] : [exportCommit, "--not", `refs/tags/${boundary}`];
+	const walked = await run(["git", "log", "--first-parent", "-n", "1000", "--format=%H%x1f%B%x1e", ...range], opts);
+	if (walked.rc !== 0 || walked.timed_out || walked.killed || walked.truncated || walked.total_truncated) return { status: "UNKNOWN", detail: `git log rc ${walked.rc ?? "null"}` };
+	let scanned = 0;
+	const others = new Set<string>();
+	for (const record of text(walked.stdout).split("\x1e")) {
+		const trimmed = record.replace(/^\n+/, "");
+		if (trimmed === "") continue;
+		const [sha, message = ""] = trimmed.split("\x1f");
+		scanned++;
+		if (messageNamesBead(message, bead)) return { status: "BOUND", commit: sha! };
+		for (const id of trailerBeads(message)) others.add(id);
+	}
+	return others.size === 0 ? { status: "UNNAMED" } : { status: "OTHER_BEAD", others: [...others].sort(), scanned, boundary };
+}
+
 export interface BackgroundVerifier { label: string; parent: string; session: string }
 export interface VerifyInput { bead: string; exportSha: string; repo: string; actor: string; env?: Record<string, string>; dryRun?: boolean; /** SELFREPLAY1: the assignee replays their own boxes on the exact published export before handover; never closes, ticks or records an attempt. */ selfReplay?: boolean; family?: string; laneParent?: string; lesson?: string; trackerRepo?: string; verifier?: BackgroundVerifier }
 
@@ -973,6 +1037,19 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	const candidate = text(resolvedExport.stdout).trim().toLowerCase();
 	const exportCommit = resolvedExport.rc === 0 && !resolvedExport.timed_out && !resolvedExport.killed
 		&& !resolvedExport.truncated && !resolvedExport.total_truncated && isFullCommit(candidate) ? candidate : null;
+	// VERIFYBIND1 (ompkit-hx1yq): the evidence binds to the claim it closes. An export no commit of which names this bead is some
+	// other change's replay; refuse before any attempt record or tracker act.
+	if (exportCommit !== null) {
+		const binding = await exportNamesBead(input.repo, exportCommit, input.bead, env);
+		if (binding.status === "OTHER_BEAD") {
+			log.push(`EXPORT_NOT_BEAD_COMMIT: export ${exportCommit} and its ${binding.scanned} first-parent commit(s) since ${binding.boundary ?? "the start of history"} name ${binding.others.join(", ")} but not ${input.bead}; verify the commit that lands ${input.bead} (its message names it); no replay or tracker act ran`);
+			return { ok: false, code: "EXPORT_NOT_BEAD_COMMIT", bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts };
+		}
+		if (binding.status === "UNKNOWN") {
+			log.push(`EXPORT_NOT_BEAD_COMMIT: UNKNOWN whether export ${exportCommit} names ${input.bead} (${binding.detail}); no replay or tracker act ran`);
+			return { ok: false, code: "EXPORT_NOT_BEAD_COMMIT", bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts };
+		}
+	}
 	const tracker = resolve(trackerCwd, env.BEADS_DB || join(".beads", "beads.db"));
 	const stateRoot = resolveVerifyStateRoot(env);
 	let attempt: VerifyAttemptRef | null = null;

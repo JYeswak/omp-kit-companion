@@ -206,7 +206,7 @@ test("LANDPIPE1 handoff trailer: a published GREEN source with no Bead trailer i
 	mkdirSync(join(f.repo, "scripts"));
 	writeFileSync(join(f.repo, "scripts/noop.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 	await f.git(["add", "payload.txt", "tests/replay.sh", "scripts/noop.sh"]);
-	await f.git(["commit", "-q", "-m", "published source without any bead trailer"]);
+	await f.git(["commit", "-q", "-m", "published source without any bead trailer (pw-missing)"]);
 	await f.git(["push", "-q", "origin", "main"]);
 	const source = await f.git(["rev-parse", "HEAD"]);
 	greenRow(f.repo, source);
