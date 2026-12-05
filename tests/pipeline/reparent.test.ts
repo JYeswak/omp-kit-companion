@@ -245,8 +245,8 @@ test("main moved on a file the change also edits (clean merge, different bytes):
 	expect(ledger.events.some((line) => line.includes(`is red at the parent ${newTip.slice(0, 12)}`))).toBe(true);
 	const replayed = ledger.evidence.filter((entry) => entry.replayClass === "driver-replayed");
 	expect(replayed.length).toBe(ledger.boxes.length * 3);
-	// The tracker shows the bead in progress again while the rework builder works.
-	expect(h.calls("br").some((line) => line.includes("update kit-rp2 --status in_progress"))).toBe(true);
+	// The tracker shows the bead in rework (the policy in_review -> rework edge) while the rework builder works.
+	expect(h.calls("br").some((line) => line.includes("update kit-rp2 --status rework"))).toBe(true);
 }, fixtureDeadlineS(240) * 1000);
 
 test("main moved into the same hunk (conflict): rework on the new tip with the conflicted path, then landed", async () => {

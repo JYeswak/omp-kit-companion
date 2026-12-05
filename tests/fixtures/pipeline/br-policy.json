@@ -1,0 +1,25 @@
+{
+  "_comment": "Fixture copy of the omp-kit tracker's strict workflow policy (omp-kit/.beads/policy.yaml, br 0.7.x semantics): the pipeline test br stub validates status updates and `gate report --to` against it.",
+  "statuses": ["open", "in_progress", "in_review", "rework", "blocked", "deferred", "closed"],
+  "transitions": {
+    "open": ["in_progress", "blocked", "deferred", "closed"],
+    "in_progress": ["in_review", "open", "blocked", "deferred"],
+    "in_review": ["closed", "rework", "blocked"],
+    "rework": ["in_progress", "in_review", "open"],
+    "blocked": ["open", "in_progress"],
+    "deferred": ["open"],
+    "closed": ["open"]
+  },
+  "required_fields": {
+    "open -> in_progress": ["acceptance_criteria_present"],
+    "in_review": ["acceptance_criteria_present", "transition_comment"],
+    "closed": ["acceptance_criteria", "transition_comment"],
+    "blocked": ["transition_comment"],
+    "in_review -> blocked": ["transition_comment"],
+    "deferred": ["transition_comment"]
+  },
+  "gates": {
+    "in_review -> closed": {"min_reviewers": 1},
+    "open -> closed": {"min_reviewers": 1}
+  }
+}

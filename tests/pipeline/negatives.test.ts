@@ -97,7 +97,8 @@ test("planted: provider refusal parks with custody released and partials kept", 
 
 test("planted: crash then resume continues from the ledger", async () => {
 	const h = await makeHarness();
-	h.mkBead("kit-neg8", { paths: null });
+	// The stranded run had claimed the bead, so the tracker holds it in_progress (the only status that may move to in_review).
+	h.mkBead("kit-neg8", { paths: null, status: "in_progress" });
 	// Strand a BUILDING ledger with a real builder checkout, as a crash would leave it.
 	const seeded = await run([join(h.bin, "ovnfs"), "new", "--name", "w1-kit-neg8-build-1", "--rev", h.parent], { cwd: h.repo, deadline_s: fixtureDeadlineS(60) });
 	expect(seeded.rc).toBe(0);

@@ -1,7 +1,7 @@
 /** Shared PATH-shim harness for pipeline tests: fake `br`, `vb`, `omp`, `omp-kit land/verify`, `ovnfs` so no model ever runs. */
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import { run as kitRun } from "../../src/kitlib/run.ts";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type * as PipelineModule from "../../src/bead-pipeline.ts";
@@ -20,7 +20,7 @@ export interface Harness {
 	env: Record<string, string>;
 	logPath: (name: string) => string;
 	beadFile: (bead: string) => string;
-	mkBead: (bead: string, opts?: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null }) => void;
+	mkBead: (bead: string, opts?: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null; status?: string }) => void;
 	setReady: (ids: string[]) => void;
 	request: (sub: string, flags: Record<string, string | true>) => ParsedCommand;
 	run: (sub: string, flags: Record<string, string | true>, extraEnv?: Record<string, string>) => Promise<{ code: number; data: Record<string, unknown> }>;
@@ -94,7 +94,7 @@ export async function makeHarness(): Promise<Harness> {
 	const logPath = (name: string): string => join(dir, `${name}.log`);
 	const beadFile = (bead: string): string => join(dir, `br-${bead}.json`);
 
-	const mkBead = (bead: string, opts: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null } = {}): void => {
+	const mkBead = (bead: string, opts: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null; status?: string } = {}): void => {
 		const boxes = opts.boxes ?? HOUSE_BOXES;
 		const pathsLine = opts.paths === null ? "" : `\npaths: ${opts.paths ?? `work.txt src/work.txt tests/work.test.txt changelog.d/${bead.split("-").at(-1)}.md`}\n`;
 		const live = opts.live === true ? "- [ ] [z] [live] live proof: `true` -> rc 0\n" : "";
@@ -104,7 +104,7 @@ export async function makeHarness(): Promise<Harness> {
 				{
 					id: bead,
 					title: opts.title ?? `bead ${bead}`,
-					status: "open",
+					status: opts.status ?? "open",
 					assignee: opts.assignee ?? null,
 					acceptance_criteria: `${boxes.join("\n")}\n${live}`,
 					description: `WHAT: test bead ${bead}\n${pathsLine}`,
@@ -118,36 +118,91 @@ export async function makeHarness(): Promise<Harness> {
 	};
 	setReady([]);
 
+	// The tracker's gate and status rules, enforced like br 0.7.x does against the kit's strict policy (tests/fixtures/pipeline/br-policy.json):
+	// a status change must be an allowed transition with its required fields, and `gate report --to T` must name a gated edge from the CURRENT status.
+	copyFileSync(join(import.meta.dir, "../fixtures/pipeline/br-policy.json"), join(dir, "tracker-policy.json"));
+	writeFileSync(join(dir, "tracker-policy.py"), `import json, os, sys
+dirp, args = sys.argv[1], sys.argv[2:]
+policy = json.load(open(os.path.join(dirp, "tracker-policy.json")))
+def fail(rc, msg):
+    sys.stderr.write(msg + "\\n"); sys.exit(rc)
+def flags(rest):
+    out = {}
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--claim": out["--claim"] = "1"; i += 1
+        elif a.startswith("--") and i + 1 < len(rest): out[a] = rest[i + 1]; i += 2
+        else: i += 1
+    return out
+verb = args[0]
+if verb == "update":
+    bead, rest = args[1], args[2:]
+    path = os.path.join(dirp, "br-%s.json" % bead)
+    if not os.path.exists(path): fail(1, "Issue not found: %s" % bead)
+    d = json.load(open(path)); row = d[0]
+    f = flags(rest)
+    actor = f.get("--actor", "")
+    cur = row.get("status") or "open"
+    if "--claim" in f:
+        held = row.get("assignee")
+        if held and held != actor: fail(4, "ASSIGNED: %s is assigned to %s" % (bead, held))
+    target = f.get("--status")
+    if "--claim" in f and target is None and cur == "open": target = "in_progress"
+    if target is not None and not ("--claim" in f and cur == target):
+        if target not in policy["statuses"]: fail(1, "Validation failed: status: unknown status '%s'" % target)
+        if target not in policy["transitions"].get(cur, []): fail(1, "Validation failed: status: workflow does not allow transition '%s -> %s'" % (cur, target))
+        edge = "%s -> %s" % (cur, target)
+        needs = policy["required_fields"].get(edge, []) + policy["required_fields"].get(target, [])
+        if "transition_comment" in needs and not f.get("--transition-comment", "").strip(): fail(1, "Validation failed: transition_comment is required for '%s'" % edge)
+        if any(n.startswith("acceptance_criteria") for n in needs) and not (row.get("acceptance_criteria") or "").strip(): fail(1, "Validation failed: acceptance criteria are required for '%s'" % edge)
+        gate = policy["gates"].get(edge)
+        if gate is not None:
+            gpath = os.path.join(dirp, "tracker-gates-%s.json" % bead)
+            hist = json.load(open(gpath)) if os.path.exists(gpath) else []
+            passed = len([h for h in hist if h["gate"] == "min_reviewers" and h["passed"] and h["to_status"] == target])
+            if passed < gate["min_reviewers"]: fail(1, "Validation failed: gate 'min_reviewers' is not satisfied for '%s'" % edge)
+        row["status"] = target
+    if "--claim" in f: row["assignee"] = actor
+    if "--assignee" in f: row["assignee"] = f["--assignee"] or None
+    json.dump(d, open(path, "w"))
+elif verb == "gate" and args[1] == "report":
+    bead, rest = args[2], args[3:]
+    path = os.path.join(dirp, "br-%s.json" % bead)
+    if not os.path.exists(path): fail(1, "Issue not found: %s" % bead)
+    forced = int(os.environ.get("GATE_REPORT_RC", "0"))
+    if forced != 0: fail(forced, "gate report refused (GATE_REPORT_RC)")
+    row = json.load(open(path))[0]
+    f = flags(rest)
+    cur = row.get("status") or "open"
+    to = f.get("--to", "")
+    edge = "%s -> %s" % (cur, to)
+    gate = f.get("--gate", "")
+    if edge not in policy["gates"] or gate not in policy["gates"][edge]:
+        fail(1, "Validation failed: to: workflow does not require gate '%s' for transition '%s'" % (gate, edge))
+    gpath = os.path.join(dirp, "tracker-gates-%s.json" % bead)
+    hist = json.load(open(gpath)) if os.path.exists(gpath) else []
+    hist.append({"gate": gate, "passed": f.get("--status") == "pass", "to_status": to, "provider": f.get("--provider", ""), "from_status": cur})
+    json.dump(hist, open(gpath, "w"))
+elif verb == "gate" and args[1] == "list":
+    bead = args[2]
+    row = json.load(open(os.path.join(dirp, "br-%s.json" % bead)))[0]
+    override = os.environ.get("BR_GATE_LIST_FILE", "")
+    if override and os.path.exists(override): sys.stdout.write(open(override).read()); sys.exit(0)
+    gpath = os.path.join(dirp, "tracker-gates-%s.json" % bead)
+    hist = json.load(open(gpath)) if os.path.exists(gpath) else []
+    print(json.dumps({"issue_id": bead, "current_status": row.get("status") or "open", "history": hist, "legacy_results": [], "gated_transitions": []}))
+`);
+
 	writeFileSync(join(bin, "br"), sh(`
 BR_LOG="${dir}/br.log"
 { echo "br $*"; echo; } | tr '\\n' '~' | sed 's/~~$/~/' >> "$BR_LOG"; echo >> "$BR_LOG"
-assignee_of() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0].get("assignee") or "")' "$1"; }
 case "$1" in
 	show) f="${dir}/br-$2.json"; if [ -f "$f" ]; then cat "$f"; else echo "Issue not found: $2" >&2; exit 1; fi;;
 	ready) cat "${dir}/br-ready.json";;
-	update)
-		bead="$2"; shift 2
-		claim=0; actor=""; to=""
-		prev=""
-		for a in "$@"; do
-			if [ "$prev" = "--actor" ]; then actor="$a"; fi
-			if [ "$prev" = "--assignee" ]; then to="$a"; fi
-			if [ "$a" = "--claim" ]; then claim=1; fi
-			prev="$a"
-		done
-		f="${dir}/br-\${bead}.json"
-		if [ -n "$to" ]; then
-			python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d[0]["assignee"]=sys.argv[2]; json.dump(d, open(p,"w"))' "$f" "$to" || exit 1
-		fi
-		if [ "$claim" = "1" ]; then
-			cur=$(assignee_of "$f")
-			if [ -n "$cur" ] && [ "$cur" != "$actor" ]; then echo "ASSIGNED: $bead is assigned to $cur" >&2; exit 4; fi
-		fi
-		exit 0;;
+	update) exec python3 "${dir}/tracker-policy.py" "${dir}" "$@";;
 	comments) exit 0;;
-	gate)
-		if [ "$2" = "report" ]; then exit "\${GATE_REPORT_RC:-0}"; fi
-		if [ -n "\${BR_GATE_LIST_FILE:-}" ] && [ -f "$BR_GATE_LIST_FILE" ]; then cat "$BR_GATE_LIST_FILE"; else printf '{"issue_id":"x","current_status":"in_review","history":[{"gate":"min_reviewers","passed":true,"to_status":"closed"}],"legacy_results":[],"gated_transitions":[]}'; fi;;
+	gate) exec python3 "${dir}/tracker-policy.py" "${dir}" "$@";;
 	*) exit 0;;
 esac
 `));

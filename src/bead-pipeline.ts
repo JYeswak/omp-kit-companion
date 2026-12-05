@@ -1664,8 +1664,8 @@ async function reviewerStation(
  * Workflow gates (br 0.7.6 gate engine, res-R2). The tracker's policy makes
  * `in_review -> closed` reachable only with `min_reviewers: 1`, recorded with
  * the agent label as provider (`reviewer:<label>`) and the seat as --actor.
- * The driver records the reviewer verdict before in_review and the verifier
- * replay before closed, and reads `br gate list --json` as the close
+ * The driver records the reviewer verdict right after the bead reaches in_review
+ * and the verifier replay before closed (the bead is still in_review), and reads `br gate list --json` as the close
  * precondition. There is no bypass flag in the tracker config: strict workflow
  * is restored to the old behavior only by deleting policy.yaml, which the
  * driver never does. No ntm workflows, no caut.
@@ -1857,9 +1857,6 @@ export async function driverReplayAt(
 async function inReviewComment(env: Env, ledger: PipelineLedger, timeoutS: number): Promise<void> {
 	const candidate = ledger.shas.candidate ?? "";
 	const diff = ledger.shas.diff ?? "";
-	// The reviewer verdict is recorded in the tracker gate engine before the
-	// status moves: min_reviewers pass by reviewer:<label> authorizing closed.
-	await reportGate(env, ledger, "reviewer", `APPROVE ${candidate.slice(0, 12)} ${(ledger.shas.diff ?? "").slice(0, 12)}`, timeoutS);
 	const text = [
 		`APPROVE ${ledger.labels.reviewer} ${candidate.slice(0, 12)} ${diff.slice(0, 12)} | control PASS | planted FAIL | replay acceptance green`,
 		`DONE ${ledger.repo}@${candidate}`,
@@ -1872,6 +1869,14 @@ async function inReviewComment(env: Env, ledger: PipelineLedger, timeoutS: numbe
 		throw new PipelineRefusal("IN_REVIEW_FAILED", `in_review transition refused (rc ${String(moved.rc)}): ${moved.stderr.slice(0, 200)}`);
 	}
 	event(ledger, "moved to in_review with APPROVE comment");
+	// The reviewer verdict is recorded in the tracker gate engine only now: br validates `--to closed` against the current
+	// status, and only `in_review -> closed` is a gated edge (`in_progress -> closed` is not even an allowed transition).
+	try {
+		await reportGate(env, ledger, "reviewer", `APPROVE ${candidate.slice(0, 12)} ${diff.slice(0, 12)}`, timeoutS);
+	} catch (error) {
+		if (error instanceof PipelineRefusal) event(ledger, `the bead stays in_review: its reviewer gate report was refused`);
+		throw error;
+	}
 }
 /**
  * The candidate commit exists only in the builder's checkout until the driver
@@ -2076,14 +2081,16 @@ async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: num
 
 /**
  * A land-bound bead goes back to a builder: the earlier APPROVE does not cover
- * the new bytes, and the tracker should show it in progress again. The tracker
- * move is best effort; the rework runs either way.
+ * the new bytes, and the tracker should show it back in rework (`in_review ->
+ * rework`, then `rework -> in_review` at the next APPROVE; `in_review ->
+ * in_progress` is not an allowed transition). The tracker move is best effort;
+ * the rework runs either way.
  */
 async function reopenForReparentRework(env: Env, ledger: PipelineLedger, reason: string | undefined, timeoutS: number): Promise<void> {
 	ledger.roles.reviewer.outcome = "PENDING";
 	const text = `REWORK ${ledger.bead}: ${reason ?? "origin/main moved"}`.slice(0, 700);
-	const moved = await sh([bin(env, "PIPELINE_BR", "br"), "update", ledger.bead, "--status", "in_progress", "--transition-comment", text, "--actor", ledger.seat], { env, timeoutS });
-	event(ledger, moved.rc === 0 ? "moved back to in_progress for the re-parent rework" : `in_progress transition refused (rc ${String(moved.rc)}): ${moved.stderr.slice(0, 160)}; the rework continues`);
+	const moved = await sh([bin(env, "PIPELINE_BR", "br"), "update", ledger.bead, "--status", "rework", "--transition-comment", text, "--actor", ledger.seat], { env, timeoutS });
+	event(ledger, moved.rc === 0 ? "moved to rework for the re-parent rework" : `rework transition refused (rc ${String(moved.rc)}): ${moved.stderr.slice(0, 160)}; the rework continues`);
 }
 
 async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance }): Promise<void> {
@@ -2149,8 +2156,8 @@ async function closeStation(ledger: PipelineLedger, env: Env, timeoutS: number):
 	// Close requires every box satisfied or not_applicable; the digest and
 	// this comment list any box not satisfied.
 	requireBoxesClosed(ledger);
-	// The verifier replay is recorded in the tracker gate engine before closed,
-	// and `br gate list` is the close precondition: without a passed
+	// The verifier replay is recorded in the tracker gate engine before closed
+	// (the bead is in_review since the reviewer APPROVE), and `br gate list` is the close precondition: without a passed
 	// min_reviewers verdict for closed the driver refuses instead of verifying.
 	await reportGate(env, ledger, "verifier", `verifier replay PASS at ${landed.slice(0, 12)}`, timeoutS);
 	const gate = await gateCloseSatisfied(env, ledger, timeoutS);
@@ -2499,7 +2506,7 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 				try {
 					await inReviewComment(env, ledger, timeoutS);
 				} catch (error) {
-					if (error instanceof PipelineRefusal) return finish(`BLOCKED:${error.code}`, error.message);
+					if (error instanceof PipelineRefusal) return finish(error.code.startsWith("BLOCKED:") ? (error.code as PipelineState) : `BLOCKED:${error.code}`, error.message);
 					throw error;
 				}
 				writeLedgerAtomic(path, ledger);
