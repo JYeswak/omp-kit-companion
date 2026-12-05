@@ -131,8 +131,11 @@ export interface PipelineLedger {
 	roles: { builder: RoleRecord; reviewer: RoleRecord; verifier: RoleRecord };
 	activeRoles: string[];
 	shas: { candidate: string | null; landed: string | null; diff: string | null };
-	/** `holder` is the AGENT_NAME the paths are reserved under: the builder label during the build, the seat from before land. */
-	reservation: { paths: string[]; released: boolean; holder: string };
+	/**
+	 * `holder` is the AGENT_NAME the paths are reserved under: the builder label during the build, the seat from before land.
+	 * `pending` is written to disk before a re-reserve call and cleared after it: set on a resumed ledger, the hold may or may not exist, and the resume releases then reserves once.
+	 */
+	reservation: { paths: string[]; released: boolean; holder: string; pending?: boolean };
 	checkouts: { name: string; path: string; role: string }[];
 	/** Every re-parent decision, oldest first. */
 	reparents: ReparentRecord[];
@@ -577,13 +580,23 @@ async function postBlocker(env: Env, ledger: PipelineLedger, code: string, detai
 	event(ledger, post.rc === 0 ? `blocker posted in ${ledger.boardChannel} mentioning ${ledger.lead}` : `blocker post failed (rc ${String(post.rc)}): ${post.stderr.slice(0, 200)}`);
 }
 
+/**
+ * Release the hold the ledger records, as its holder. Null when nothing was recorded as held or the release succeeded
+ * (release of an absent hold is a no-op); otherwise the refusal text, with the record left unreleased for a later retry.
+ */
+async function releaseReservation(env: Env, ledger: PipelineLedger, timeoutS: number): Promise<string | null> {
+	if (ledger.reservation.released || ledger.reservation.paths.length === 0) return null;
+	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
+	const rel = await sh([kit, "release", ...ledger.reservation.paths, "--project", ledger.repo], { env: { ...env, AGENT_NAME: ledger.reservation.holder }, timeoutS });
+	ledger.reservation.released = rel.rc === 0;
+	if (rel.rc === 0) ledger.reservation.pending = false;
+	const text = `reservation release failed (rc ${String(rel.rc)}): ${rel.stderr.slice(0, 160)}`;
+	event(ledger, rel.rc === 0 ? `released reservation ${ledger.reservation.paths.join(", ")}` : text);
+	return rel.rc === 0 ? null : text;
+}
+
 async function releaseCustody(env: Env, ledger: PipelineLedger, timeoutS: number): Promise<void> {
-	if (!ledger.reservation.released && ledger.reservation.paths.length > 0) {
-		const kit = bin(env, "PIPELINE_KIT", "omp-kit");
-		const rel = await sh([kit, "release", ...ledger.reservation.paths, "--project", ledger.repo], { env: { ...env, AGENT_NAME: ledger.reservation.holder }, timeoutS });
-		ledger.reservation.released = rel.rc === 0;
-		event(ledger, rel.rc === 0 ? `released reservation ${ledger.reservation.paths.join(", ")}` : `reservation release failed (rc ${String(rel.rc)}): ${rel.stderr.slice(0, 160)}`);
-	}
+	await releaseReservation(env, ledger, timeoutS);
 	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
 	for (const checkout of ledger.checkouts) {
 		if (checkout.role === "builder" && !(await keepBuilderWork(env, ledger, checkout, timeoutS))) continue;
@@ -696,11 +709,13 @@ async function admit(ledger: PipelineLedger, env: Env, opts: { timeoutS: number;
 	// own checkout (isolation already prevents collisions while building) and
 	// the driver reserves the candidate diff's paths after APPROVE, before land.
 	if (ledger.reservation.paths.length > 0) {
+		// The ledger names the hold before the reserve call can create it: a run killed anywhere inside the call leaves a record a rerun can release.
+		ledger.reservation.released = false;
+		writeLedgerAtomic(ledgerPathFor(opts.resultDir, ledger.bead), ledger);
 		const reserve = await sh([kit, "reserve", ...ledger.reservation.paths, "--reason", ledger.bead, "--project", ledger.repo], { env: { ...env, AGENT_NAME: ledger.labels.builder }, timeoutS: opts.timeoutS });
 		if (reserve.rc !== 0) {
 			return { ok: false, code: "reservation", detail: `reservation refused (rc ${String(reserve.rc)}): ${(reserve.stdout + reserve.stderr).slice(0, 240)}` };
 		}
-		ledger.reservation.released = false;
 		event(ledger, `reserved ${ledger.reservation.paths.join(", ")} for ${ledger.bead}`);
 	} else {
 		event(ledger, "no declared paths: reservation deferred to post-review diff paths");
@@ -2437,8 +2452,8 @@ async function terminal(env: Env, ledger: PipelineLedger, path: string, state: P
  * one blocker mention), never a wait loop. Beads with no declared paths held
  * nothing during the build and only reserve.
  */
-async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<void> {
-	if (ledger.reservation.holder === ledger.seat && !ledger.reservation.released && ledger.reservation.paths.length > 0) return;
+async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: number, persist: () => void): Promise<void> {
+	if (ledger.reservation.holder === ledger.seat && !ledger.reservation.released && ledger.reservation.pending !== true && ledger.reservation.paths.length > 0) return;
 	const candidate = ledger.shas.candidate ?? "";
 	const builderCheckout = ledger.checkouts.find((entry) => entry.role === "builder");
 	if (builderCheckout === undefined) {
@@ -2452,17 +2467,19 @@ async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: numb
 	if (paths.length === 0) {
 		throw new PipelineRefusal("BLOCKED:empty-diff", `candidate ${candidate.slice(0, 12)} touches no paths; an APPROVE of nothing never lands`);
 	}
-	await moveReservation(ledger, env, ledger.seat, paths, timeoutS);
+	await moveReservation(ledger, env, ledger.seat, paths, timeoutS, persist);
 	if (ledger.paths.length === 0) ledger.paths = paths;
 }
 
 /**
  * Release whatever the reservation's current holder holds, then reserve
  * `paths` under `to`. Holds are matched by AGENT_NAME, so each call runs as
- * the holder it acts for. The release lands first and is recorded, so a
- * refused reserve leaves nothing held for terminal custody release to miss.
+ * the holder it acts for. The release lands first and is recorded, and the
+ * new hold is recorded as pending on disk (`persist`) before the reserve call
+ * can create it: a run killed anywhere in between, or a refused reserve that
+ * granted part of the paths, leaves a record custody release or a rerun frees.
  */
-async function moveReservation(ledger: PipelineLedger, env: Env, to: string, paths: string[], timeoutS: number): Promise<void> {
+async function moveReservation(ledger: PipelineLedger, env: Env, to: string, paths: string[], timeoutS: number, persist: () => void): Promise<void> {
 	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
 	const held = ledger.reservation;
 	if (!held.released && held.paths.length > 0) {
@@ -2473,30 +2490,76 @@ async function moveReservation(ledger: PipelineLedger, env: Env, to: string, pat
 		held.released = true;
 		event(ledger, `released ${held.holder}'s hold on ${held.paths.join(", ")}`);
 	}
+	ledger.reservation = { paths, released: false, holder: to, pending: true };
+	persist();
 	const reserve = await sh([kit, "reserve", ...paths, "--reason", ledger.bead, "--project", ledger.repo], { env: { ...env, AGENT_NAME: to }, timeoutS });
 	if (reserve.rc !== 0) {
 		throw new PipelineRefusal("BLOCKED:reservation", `reservation under ${to} refused (rc ${String(reserve.rc)}): ${(reserve.stdout + reserve.stderr).slice(0, 240)}`);
 	}
-	ledger.reservation = { paths, released: false, holder: to };
+	ledger.reservation.pending = false;
 	event(ledger, `reserved ${paths.join(", ")} for ${ledger.bead} under ${to}`);
 }
 
+/** Process-level signal release: one pair of listeners serves every run in flight (serve runs several), and the process exits only after each run released its hold. */
+const armedReleases = new Set<() => Promise<void>>();
+let signalReleaseStarted = false;
+function onTerminationSignal(signal: NodeJS.Signals): void {
+	if (signalReleaseStarted) return;
+	signalReleaseStarted = true;
+	void Promise.allSettled([...armedReleases].map((release) => release())).then(() => process.exit(signal === "SIGINT" ? 130 : 143));
+}
+
+function armSignalRelease(release: () => Promise<void>): () => void {
+	if (armedReleases.size === 0) {
+		signalReleaseStarted = false;
+		process.on("SIGTERM", onTerminationSignal);
+		process.on("SIGINT", onTerminationSignal);
+	}
+	armedReleases.add(release);
+	return () => {
+		armedReleases.delete(release);
+		if (armedReleases.size === 0) {
+			process.off("SIGTERM", onTerminationSignal);
+			process.off("SIGINT", onTerminationSignal);
+		}
+	};
+}
+
+/** A run killed by SIGTERM/SIGINT releases its hold before it exits (crash-only: a SIGKILL leaves the ledger record the rerun releases). */
 export async function runBeadPipeline(opts: PipelineRunOptions): Promise<PipelineResult> {
+	let disarm = (): void => {};
+	try {
+		return await runBeadPipelineArmed(opts, (fn) => { disarm = fn; });
+	} finally {
+		disarm();
+	}
+}
+
+async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: () => void) => void): Promise<PipelineResult> {
 	const rawEnv = opts.env ?? cleanEnv(process.env);
 	const env: Env = { ...rawEnv };
 	const timeoutS = opts.timeoutS ?? Number(env["PIPELINE_TIMEOUT_S"] ?? String(DEFAULT_TIMEOUT_S)) ?? DEFAULT_TIMEOUT_S;
 	mkdirSync(opts.resultDir, { recursive: true });
 	const path = ledgerPathFor(opts.resultDir, opts.bead);
 	const existing = readLedger(path);
-	if (existing !== null && isTerminal(existing.state)) return {
-		bead: existing.bead,
-		state: existing.state,
-		ledgerPath: path,
-		landedSha: existing.shas.landed,
-		verifierOutcome: existing.roles.verifier.outcome === "PENDING" ? null : existing.roles.verifier.outcome,
-		tokensTotal: existing.tokensTotal,
-		detail: `ledger already terminal (${existing.state}); no model call, nothing re-ran`,
-	};
+	if (existing !== null && isTerminal(existing.state)) {
+		let detail = `ledger already terminal (${existing.state}); no model call, nothing re-ran`;
+		// A terminal run whose release was refused still names a hold: retry it, so the paths stop blocking the line.
+		if (!existing.reservation.released && existing.reservation.paths.length > 0) {
+			const failure = await releaseReservation(env, existing, timeoutS);
+			writeLedgerAtomic(path, existing);
+			detail = `${detail}; ${failure === null ? "released the hold its ledger still named" : failure}`;
+		}
+		return {
+			bead: existing.bead,
+			state: existing.state,
+			ledgerPath: path,
+			landedSha: existing.shas.landed,
+			verifierOutcome: existing.roles.verifier.outcome === "PENDING" ? null : existing.roles.verifier.outcome,
+			tokensTotal: existing.tokensTotal,
+			detail,
+		};
+	}
 	const seat = seatOf(opts, env);
 	const lead = (opts.lead ?? env["PIPELINE_LEAD"] ?? seat).trim() || seat;
 	let ledger: PipelineLedger;
@@ -2548,12 +2611,24 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 		throw error;
 	}
 	const finish = (state: PipelineState, detail: string): Promise<PipelineResult> => terminal(env, ledger, path, state, detail, timeoutS);
+	const persist = (): void => writeLedgerAtomic(path, ledger);
+	onArm(armSignalRelease(async () => {
+		event(ledger, "termination signal: releasing the run's hold before exit");
+		await releaseReservation(env, ledger, timeoutS);
+		persist();
+	}));
 	try {
 		// Fresh admit reads the bead's fields once up front (one br show);
 		// resume and later stations re-read them (one br show each).
 		// Subprocesses, not model calls, so re-reading is cheap and keeps
 		// the ledger the only custody.
 		if (ledger.state === "ADMITTED") {
+			if (existing !== null) {
+				// A killed run's admit may have reserved: release it before admit reserves again, never stack a second set.
+				const stale = await releaseReservation(env, ledger, timeoutS);
+				if (stale !== null) return finish("BLOCKED:reservation", `a killed run's hold could not be released, so no second set is reserved: ${stale}`);
+				persist();
+			}
 			const gates = await admissionGates(ledger, env, { timeoutS, resultDir: opts.resultDir });
 			if (!gates.ok) return finish(`BLOCKED:${gates.code}`, gates.detail);
 			event(ledger, `gates: ${gates.detail}; ${await sbhAdvisory(env, timeoutS)}`);
@@ -2561,6 +2636,12 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 			if (!admitted.ok) return finish(`BLOCKED:${admitted.code}`, admitted.detail);
 			ledger.state = "BUILDING";
 			writeLedgerAtomic(path, ledger);
+		}
+		if (ledger.reservation.pending === true) {
+			// A resume found a reserve that may or may not have happened: release it as its holder, then reserve once.
+			const pending = ledger.reservation;
+			await moveReservation(ledger, env, pending.holder, [...pending.paths], timeoutS, persist);
+			persist();
 		}
 		const fields = await readBeadFields(env, ledger.bead, timeoutS);
 		ensureBoxes(ledger, fields.acceptance);
@@ -2595,7 +2676,7 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 			if (!ledger.reservation.released && ledger.reservation.paths.length > 0) {
 				// The rework builder runs under a new label: its hold must follow it.
 				try {
-					await moveReservation(ledger, env, ledger.labels.builder, [...ledger.reservation.paths], timeoutS);
+					await moveReservation(ledger, env, ledger.labels.builder, [...ledger.reservation.paths], timeoutS, persist);
 				} catch (error) {
 					if (error instanceof PipelineRefusal) return finish(error.code as PipelineState, error.message);
 					throw error;
@@ -2666,7 +2747,7 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 			}
 			if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
 				try {
-					await reserveDiffPaths(ledger, env, timeoutS);
+					await reserveDiffPaths(ledger, env, timeoutS, persist);
 				} catch (error) {
 					if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
 						return finish(error.code as PipelineState, error.message);
