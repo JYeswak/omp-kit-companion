@@ -2529,6 +2529,154 @@ function liftCheckoutRequest(located: Extract<CheckoutRoot, { kind: "checkout" }
 	return { request: { ...request, flags } };
 }
 
+// LANDSTATUS1 (ompkit-ra4v7): a break-glass land (anything outside the pipeline) publishes a commit whose `Bead:` trailer names
+// the work, and the tracker move to in_review belongs to the same code, not to a seat's hand. One owner per state transition:
+// the pipeline's own `land --exact-parent` carries PIPELINE_LAND_ENV and moves its bead itself, so it is neither moved nor counted here.
+
+/** Set by the pipeline for its own land: that route is not break-glass and moves the tracker itself. */
+export const PIPELINE_LAND_ENV = "OMP_KIT_PIPELINE_LAND";
+const BREAK_GLASS_LEDGER = "break-glass.jsonl";
+const TRACKER_DEADLINE_S = 30;
+/** Statuses a bead passes through when the tracker policy has no direct edge to in_review from where it stands. */
+const VIA_STATUSES: Record<string, string[]> = { open: ["in_progress"], blocked: ["in_progress"], deferred: ["open", "in_progress"] };
+
+export type TrackerBeadResult =
+	| { bead: string; outcome: "moved"; from: string; to: "in_review"; via: string[] }
+	| { bead: string; outcome: "unchanged"; status: string }
+	| { bead: string; outcome: "refused"; detail: string; reached: string | null };
+
+export type BreakGlassRow = { bead: string; sha: string; actor: string; at: string };
+
+function trackerRun(repo: string, args: string[]): { rc: number | null; out: string; err: string } {
+	const configured = process.env.PIPELINE_BR?.trim();
+	try {
+		const run = kitlibRunSync([configured || "br", ...args], { cwd: repo, env: landpipeEnv(), deadline_s: TRACKER_DEADLINE_S, max_output_bytes: 256 * 1024 });
+		return { rc: run.timed_out || run.killed ? null : run.rc, out: new TextDecoder().decode(run.stdout), err: new TextDecoder().decode(run.stderr) };
+	} catch (error) {
+		return { rc: null, out: "", err: error instanceof Error ? error.message : String(error) };
+	}
+}
+
+/** The `Bead:` trailer values of one commit, in order, each once. */
+function landedBeads(repo: string, sha: string): string[] {
+	const read = git(repo, ["log", "-1", "--format=%(trailers:key=Bead,valueonly,unfold)", sha]);
+	if (read.code !== 0) return [];
+	const beads: string[] = [];
+	for (const line of read.out.split("\n")) {
+		const bead = line.trim().split(/\s+/)[0] ?? "";
+		if (bead !== "" && !beads.includes(bead)) beads.push(bead);
+	}
+	return beads;
+}
+
+/** What the tracker comment says about the review: the reviewer label and the diff the review bound, only when land --review produced them. */
+function landedReviewBinding(repo: string, sha: string): string {
+	const session = git(repo, ["log", "-1", "--format=%(trailers:key=Review-Session,valueonly,unfold)", sha]).out.trim().split("\n")[0]?.trim() ?? "";
+	const verdict = git(repo, ["log", "-1", "--format=%(trailers:key=Review-Verdict,valueonly,unfold)", sha]).out.trim().split("\n")[0]?.trim() ?? "";
+	if (session === "" || verdict !== "LAND") return "no review binding (land ran without --review auto)";
+	const diff = gitBytes(repo, ["diff", "--full-index", "--binary", `${sha}^`, sha, "--"]);
+	const digest = diff.code === 0 && !diff.interrupted ? createHash("sha256").update(diff.out).digest("hex") : "unavailable";
+	return `review binding: reviewer ${session}, diff sha256 ${digest}`;
+}
+
+function moveBeadToReview(repo: string, bead: string, comment: string, actor: string): TrackerBeadResult {
+	const refusal = (detail: string, reached: string | null): TrackerBeadResult => ({ bead, outcome: "refused", detail: previewText(detail, 300), reached });
+	const shown = trackerRun(repo, ["show", bead, "--json"]);
+	if (shown.rc !== 0) return refusal(`br show ${bead} failed (rc ${String(shown.rc)}): ${shown.err.trim() || "no output"}`, null);
+	let status: string;
+	try {
+		const doc: unknown = JSON.parse(shown.out);
+		const row: unknown = Array.isArray(doc) ? doc[0] : doc;
+		const read = row !== null && typeof row === "object" && "status" in row ? row.status : undefined;
+		if (typeof read !== "string" || read === "") return refusal(`br show ${bead} returned no status`, null);
+		status = read;
+	} catch {
+		return refusal(`br show ${bead} returned invalid JSON`, null);
+	}
+	if (status === "in_review" || status === "closed") return { bead, outcome: "unchanged", status };
+	const update = (next: string) => trackerRun(repo, ["update", bead, "--status", next, "--transition-comment", comment, "--actor", actor]);
+	let current = status;
+	const via: string[] = [];
+	let moved = update("in_review");
+	if (moved.rc !== 0) {
+		const path = VIA_STATUSES[status] ?? [];
+		if (path.length === 0) return refusal(`${status} -> in_review refused (rc ${String(moved.rc)}): ${moved.err.trim()}`, current);
+		for (const next of path) {
+			const step = update(next);
+			if (step.rc !== 0) return refusal(`${current} -> ${next} refused (rc ${String(step.rc)}): ${step.err.trim()}`, current);
+			current = next;
+			via.push(next);
+		}
+		moved = update("in_review");
+		if (moved.rc !== 0) return refusal(`${current} -> in_review refused (rc ${String(moved.rc)}): ${moved.err.trim()}`, current);
+	}
+	return { bead, outcome: "moved", from: status, to: "in_review", via };
+}
+
+function breakGlassLedgerPath(repo: string): string | null {
+	const gitDir = git(repo, ["rev-parse", "--absolute-git-dir"]);
+	return gitDir.code === 0 ? join(resolve(repo, gitDir.out.trim()), "omp-kit", BREAK_GLASS_LEDGER) : null;
+}
+
+function appendBreakGlassRows(repo: string, rows: BreakGlassRow[]): string | null {
+	try {
+		const path = breakGlassLedgerPath(repo);
+		if (path === null) return null;
+		mkdirSync(dirname(path), { recursive: true });
+		appendFileSync(path, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+		return path;
+	} catch {
+		return null;
+	}
+}
+
+/** Break-glass lands recorded in `repo` at or after `sinceMs`; unreadable or absent ledger is no rows. */
+export function readBreakGlassRows(repo: string, sinceMs: number): BreakGlassRow[] {
+	const path = breakGlassLedgerPath(repo);
+	if (path === null || !existsSync(path)) return [];
+	const rows: BreakGlassRow[] = [];
+	try {
+		for (const line of readFileSync(path, "utf8").split("\n")) {
+			if (line.trim() === "") continue;
+			try {
+				const row = JSON.parse(line) as Partial<BreakGlassRow>;
+				if (typeof row.bead === "string" && typeof row.sha === "string" && typeof row.actor === "string" && typeof row.at === "string" && Date.parse(row.at) >= sinceMs) rows.push(row as BreakGlassRow);
+			} catch { /* a torn line is not a row */ }
+		}
+	} catch { /* unreadable ledger reads as empty */ }
+	return rows;
+}
+
+/** After a published break-glass land: record one break_glass row per Bead trailer and move each bead to in_review. A refused move is
+ * reported in `data.tracker`; nothing here changes the land's own code or verdict. */
+function afterLand(repo: string, result: CliResult): CliResult {
+	const data = result.data as Record<string, unknown> | null;
+	if (result.code !== 0 || data === null || typeof data !== "object" || data.overall !== "PUSHED") return result;
+	if (process.env[PIPELINE_LAND_ENV] === "1") return result;
+	const landed = typeof data.pushed_sha === "string" && data.pushed_sha !== "" ? data.pushed_sha : null;
+	const commit = typeof data.commit === "string" && data.commit !== "" ? data.commit : landed;
+	if (landed === null || commit === null) return result;
+	try {
+		const beads = landedBeads(repo, commit);
+		if (beads.length === 0) return result;
+		const actor = typeof data.owner === "string" && data.owner !== "" ? data.owner : process.env.AGENT_NAME ?? "omp-kit-land";
+		const at = new Date().toISOString();
+		const ledger = appendBreakGlassRows(repo, beads.map((bead) => ({ bead, sha: landed, actor, at })));
+		const comment = `LANDED ${landed.slice(0, 12)} via break-glass omp-kit land (outside the pipeline) | ${landedReviewBinding(repo, commit)}`;
+		const results = beads.map((bead) => moveBeadToReview(repo, bead, comment, actor));
+		const tracker = {
+			beads,
+			moved: results.filter((entry) => entry.outcome === "moved"),
+			unchanged: results.filter((entry) => entry.outcome === "unchanged"),
+			refused: results.filter((entry) => entry.outcome === "refused"),
+			break_glass: { recorded: ledger === null ? 0 : beads.length, ledger },
+		};
+		return { ...result, data: { ...data, tracker } };
+	} catch (error) {
+		return { ...result, data: { ...data, tracker: { beads: [], moved: [], unchanged: [], refused: [{ detail: `tracker move failed: ${error instanceof Error ? error.message : String(error)}` }], break_glass: { recorded: 0, ledger: null } } } };
+	}
+}
+
 export async function landCommand(invoked: ParsedCommand): Promise<CliResult> {
 	if (!invoked.flags.has("--apply")) return refused("LAND_APPLY_REQUIRED", "land is a mutation and requires --apply", "Review the exact owner, paths, base and candidate, then pass --apply --yes.");
 	const root = git(process.cwd(), ["rev-parse", "--show-toplevel"]);
@@ -2549,6 +2697,11 @@ export async function landCommand(invoked: ParsedCommand): Promise<CliResult> {
 	} catch (error) {
 		return refused("SOURCE_ACT_REFUSED", error instanceof Error ? error.message : String(error), "Land only from the canonical companion source root; no commit or publication was attempted.");
 	}
+	return afterLand(repo, await landDispatch(repo, request));
+}
+
+/** The route-specific half of land: every publishing route runs here, and landCommand sees its single result. */
+async function landDispatch(repo: string, request: ParsedCommand): Promise<CliResult> {
 	if (request.flags.get("--exact-parent") !== undefined) return landExactParentCommand(repo, request);
 	if (request.flags.get("--patch") !== undefined) return landPatchCommand(repo, request);
 	if (request.flags.get("--review") !== undefined || request.flags.get("--bead") !== undefined) return landReviewAutoCommand(repo, request);

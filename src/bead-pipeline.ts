@@ -27,6 +27,8 @@ import { commandOf, expectedOf, judge, parseBoxes, unreplayableReason } from "./
 import { buildBeadPacket, PACKET_BUDGET_BYTES, PacketError } from "./bead-packet.ts";
 import type { BeadPacketInput, PacketRole } from "./bead-packet.ts";
 import type { ParsedCommand } from "./cli.ts";
+import { PIPELINE_LAND_ENV, readBreakGlassRows } from "./land.ts";
+import type { BreakGlassRow } from "./land.ts";
 
 export const PIPELINE_VERSION = 1;
 export const DEFAULT_MAX_AGENTS = 5;
@@ -1949,7 +1951,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 		// actor's identity: no --actor flag, seat env only.
 		const land = await sh([kit, "land", "--exact-parent", candidate, "--apply", "--yes", "--json"], {
 			cwd: ledger.repo,
-			env: { ...env, AGENT_NAME: ledger.seat },
+			env: { ...env, AGENT_NAME: ledger.seat, [PIPELINE_LAND_ENV]: "1" },
 			timeoutS,
 		});
 		const combined = `${land.stdout}\n${land.stderr}`;
@@ -2642,30 +2644,99 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 /* ------------------------------------------------------------------ */
 
 
-export function digestLines(resultDir: string): string[] {
-	let entries: string[] = [];
+/** What the digest reads from outside the ledgers: the tracker's hand writes per bead and the week's break-glass lands (LANDSTATUS1). */
+export interface DigestExtras {
+	/** `br audit log` status_changed events by an actor that is not the bead's pipeline seat or its role labels; null when the audit log is unreadable. */
+	handWrites: Map<string, number | null>;
+	breakGlass: { windowDays: number; rows: BreakGlassRow[] };
+}
+
+const BREAK_GLASS_WINDOW_DAYS = 7;
+
+function listLedgers(resultDir: string): PipelineLedger[] | null {
+	let entries: string[];
 	try {
 		entries = readdirSync(resultDir).filter((name) => name.endsWith(".json") && !name.endsWith(".tmp"));
 	} catch {
-		return ["pipeline digest: result dir unreadable"];
+		return null;
 	}
 	entries.sort();
-	const lines: string[] = [];
+	const ledgers: PipelineLedger[] = [];
 	for (const entry of entries) {
 		const ledger = readLedger(join(resultDir, entry));
-		if (ledger === null) continue;
+		if (ledger !== null) ledgers.push(ledger);
+	}
+	return ledgers;
+}
+
+async function handTrackerWrites(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<number | null> {
+	let audit: ChildRun;
+	try {
+		audit = await sh([bin(env, "PIPELINE_BR", "br"), "audit", "log", ledger.bead, "--json"], { cwd: existsSync(ledger.repo) ? ledger.repo : undefined, env, timeoutS: Math.min(timeoutS, 30) });
+	} catch {
+		return null;
+	}
+	if (audit.rc !== 0) return null;
+	try {
+		const doc = JSON.parse(audit.stdout) as { events?: unknown };
+		if (!Array.isArray(doc.events)) return null;
+		const pipelineActors = new Set([ledger.seat, ledger.labels.builder, ledger.labels.reviewer, ledger.labels.verifier]);
+		return doc.events.filter((event) => {
+			const row = event as { event_type?: unknown; actor?: unknown };
+			return row.event_type === "status_changed" && !(typeof row.actor === "string" && pipelineActors.has(row.actor));
+		}).length;
+	} catch {
+		return null;
+	}
+}
+
+export async function digestExtras(resultDir: string, env: Env, timeoutS: number): Promise<DigestExtras> {
+	const ledgers = listLedgers(resultDir) ?? [];
+	const handWrites = new Map<string, number | null>();
+	for (let at = 0; at < ledgers.length; at += 8) {
+		const chunk = ledgers.slice(at, at + 8);
+		const counts = await Promise.all(chunk.map((ledger) => handTrackerWrites(ledger, env, timeoutS)));
+		chunk.forEach((ledger, index) => handWrites.set(ledger.bead, counts[index] ?? null));
+	}
+	// Break-glass lands are recorded in the repository they landed in; the ledgers name it. With no ledger yet, the current repository stands in.
+	const repos = new Set(ledgers.map((ledger) => ledger.repo).filter((repo) => existsSync(repo)));
+	if (repos.size === 0) {
+		const top = await runGit(env, process.cwd(), ["rev-parse", "--show-toplevel"], Math.min(timeoutS, 30)).catch(() => null);
+		if (top !== null && top.rc === 0 && top.stdout.trim() !== "") repos.add(top.stdout.trim());
+	}
+	const sinceMs = Date.now() - BREAK_GLASS_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+	const seen = new Set<string>();
+	const rows: BreakGlassRow[] = [];
+	for (const repo of repos) {
+		for (const row of readBreakGlassRows(repo, sinceMs)) {
+			const key = `${row.bead}@${row.sha}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			rows.push(row);
+		}
+	}
+	return { handWrites, breakGlass: { windowDays: BREAK_GLASS_WINDOW_DAYS, rows } };
+}
+
+export function digestLines(resultDir: string, extras?: DigestExtras): string[] {
+	const ledgers = listLedgers(resultDir);
+	if (ledgers === null) return ["pipeline digest: result dir unreadable"];
+	const lines: string[] = [];
+	if (extras !== undefined) lines.push(`break-glass lands in the last ${String(extras.breakGlass.windowDays)} days: ${String(extras.breakGlass.rows.length)}${extras.breakGlass.rows.length === 0 ? "" : ` (${extras.breakGlass.rows.map((row) => row.bead).join(",")})`}`);
+	for (const ledger of ledgers) {
 		const tokens = ledger.tokensTotal === null ? "UNKNOWN" : String(ledger.tokensTotal);
-		lines.push(`${ledger.bead} ${ledger.state} landed=${ledger.shas.landed ?? "-"} verifier=${ledger.roles.verifier.outcome} tokens=${tokens}${openBoxes(ledger).length === 0 ? "" : ` boxes-open=${openBoxes(ledger).map((entry) => `${entry.box}=${entry.disposition}`).join(",")}`}`);
+		const hand = extras === undefined ? "" : ` hand_tracker_writes=${String(extras.handWrites.get(ledger.bead) ?? "UNKNOWN")}`;
+		lines.push(`${ledger.bead} ${ledger.state} landed=${ledger.shas.landed ?? "-"} verifier=${ledger.roles.verifier.outcome} tokens=${tokens}${hand}${openBoxes(ledger).length === 0 ? "" : ` boxes-open=${openBoxes(ledger).map((entry) => `${entry.box}=${entry.disposition}`).join(",")}`}`);
 		lines.push(`  ${roleLine("builder", ledger.roles.builder, ledger.roles.builder.outcome)}`);
 		lines.push(`  ${roleLine("reviewer", ledger.roles.reviewer, ledger.roles.reviewer.outcome)}`);
 		lines.push(`  ${roleLine("verifier", ledger.roles.verifier, ledger.roles.verifier.outcome)}`);
 	}
-	return lines.length > 0 ? lines : ["pipeline digest: no bead ledgers"];
+	return lines.length > (extras === undefined ? 0 : 1) ? lines : [...lines, "pipeline digest: no bead ledgers"];
 }
 
-export function renderDigest(resultDir: string, lead: string): string {
+export function renderDigest(resultDir: string, lead: string, extras?: DigestExtras): string {
 	const header = `pipeline digest for @${lead}`;
-	return [header, ...digestLines(resultDir)].slice(0, 40).join("\n");
+	return [header, ...digestLines(resultDir, extras)].slice(0, 40).join("\n");
 }
 
 export interface StatsRow {
@@ -3236,9 +3307,12 @@ async function runDigest(request: ParsedCommand): Promise<CliOk> {
 		return refusal("POST_REMOVED", "pipeline digest no longer posts; success needs no reader", "Drop --post; read the ledger or meter instead. BLOCKED/PARKED posts fire from the pipeline itself.");
 	}
 	const lead = flag(request, "--lead") ?? base.env["PIPELINE_LEAD"] ?? base.env["AGENT_NAME"] ?? "lead";
-	const text = renderDigest(base.resultDir, lead);
-	if (request.json || request.robot) return { code: 0, data: { overall: "OK", digest: text, posted: false }, verification: "PERFORMED" };
-	return { code: 0, data: { overall: "OK", text, posted: false }, verification: "PERFORMED" };
+	const extras = await digestExtras(base.resultDir, base.env, base.timeoutS);
+	const text = renderDigest(base.resultDir, lead, extras);
+	const handWrites = Object.fromEntries(extras.handWrites);
+	const breakGlass = { window_days: extras.breakGlass.windowDays, count: extras.breakGlass.rows.length, rows: extras.breakGlass.rows };
+	if (request.json || request.robot) return { code: 0, data: { overall: "OK", digest: text, posted: false, break_glass: breakGlass, hand_tracker_writes: handWrites }, verification: "PERFORMED" };
+	return { code: 0, data: { overall: "OK", text, posted: false, break_glass: breakGlass, hand_tracker_writes: handWrites }, verification: "PERFORMED" };
 }
 
 async function runResume(request: ParsedCommand): Promise<CliOk> {
