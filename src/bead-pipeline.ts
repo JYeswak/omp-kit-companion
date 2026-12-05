@@ -19,7 +19,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { cpus, loadavg } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { run } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
@@ -1525,7 +1525,20 @@ export interface BeadFields {
 	assignee: string | null;
 	/** Tracker's current status (`open`, `in_progress`, `in_review`, ...), or null when the row carries none. */
 	status: string | null;
+	/**
+	 * The bead's `[live]` boxes that carry a runnable command, in acceptance order. A bead with these is admitted: its
+	 * `[build]` boxes run the pipeline as usual, and the live boxes are replayed on the installed CLI by `pipeline resume`
+	 * once an installed release contains the landed sha. Absent when the fields were built without live parsing.
+	 */
+	liveBoxes?: LiveBox[];
+	/** `[live]` boxes without a runnable command, each as `[letter] reason`; a bead with any is not admissible. */
+	liveUnrunnable?: string[];
 }
+
+/** A `[live]` box and its 1-based checklist item number (what `br update --check-acceptance` ticks). */
+export interface LiveBox extends AcceptanceBox {
+	item: number;
+ }
 
 function asText(value: unknown): string {
 	if (typeof value === "string") return value;
@@ -1538,7 +1551,8 @@ function asText(value: unknown): string {
  * unreplayableReason, commandOf, expectedOf): `- [ ] [a] [build] <obligation>: `cmd` -> <expected>`.
  * A bead is admitted only if every box is one verify can replay; a box that
  * is not is named in `unreplayable`. `[v]` boxes are never replayed and
- * `[live]` boxes make the bead a work shape the driver refuses. A box's role
+ * `[live]` boxes only set `live` (parseLiveBoxes reads them; they run on the
+ * installed CLI at resume, never at a build station). A box's role
  * is its text's leading word, `control:` or `planted:`; every box is judged
  * by its own stated outcome, exactly as verify judges it.
  */
@@ -1567,6 +1581,29 @@ export function parseAcceptanceBoxes(text: string): { boxes: AcceptanceBox[]; li
 		boxes.push(parsed);
 	}
 	return { boxes, live, unreplayable };
+}
+
+/**
+ * The `[live]` boxes of an acceptance text, by verify's own grammar: a box with a runnable command and a stated outcome
+ * is a replayable live box; any other (`no-command`, a malformed outcome clause) is named in `unrunnable` and makes the
+ * bead not admissible. Live boxes are never replayed by the build stations, only by `pipeline resume` on the installed CLI.
+ */
+export function parseLiveBoxes(text: string): { boxes: LiveBox[]; unrunnable: string[] } {
+	const boxes: LiveBox[] = [];
+	const unrunnable: string[] = [];
+	for (const box of parseBoxes(text)) {
+		if (box.letter === "v" || box.phase !== "live") continue;
+		const label = box.letter ?? `#${String(box.index)}`;
+		const reason = unreplayableReason(box);
+		const cmd = commandOf(box.body);
+		const expected = expectedOf(box.body);
+		if (reason !== null || cmd === null || expected === null) {
+			unrunnable.push(`[${label}] ${reason ?? "no-command"}`);
+			continue;
+		}
+		boxes.push({ label, cmd, expected, item: box.item });
+	}
+	return { boxes, unrunnable };
 }
 
 /** The exit status a box's stated outcome names (`rc N` or `exit N`), or null when it states its outcome by output instead. */
@@ -1622,7 +1659,9 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 		throw new PipelineRefusal("BEAD_UNREADABLE", `br show ${bead} returned invalid JSON`);
 	}
 	const row = beadRow(doc);
-	const { boxes, live, unreplayable } = parseAcceptanceBoxes(asText(row["acceptance_criteria"]));
+	const acceptanceText = asText(row["acceptance_criteria"]);
+	const { boxes, live, unreplayable } = parseAcceptanceBoxes(acceptanceText);
+	const liveParsed = parseLiveBoxes(acceptanceText);
 	const paths = parseDeclaredPaths(asText(row["description"]), row["labels"]);
 	const rawAssignee = row["assignee"];
 	const assignee = typeof rawAssignee === "string" && rawAssignee.trim() !== "" ? rawAssignee.trim() : null;
@@ -1639,6 +1678,8 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 		unreplayable,
 		assignee,
 		status,
+		liveBoxes: liveParsed.boxes,
+		liveUnrunnable: liveParsed.unrunnable,
 	};
 }
 
@@ -1647,11 +1688,19 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
  * not a work shape the driver refuses. Declared paths are optional: when a
  * bead has none, the builder works in its own checkout and the driver
  * reserves the candidate diff's paths after APPROVE, before land.
+ * A bead with `[live]` boxes is admitted when every live box carries a runnable
+ * command: the pipeline then parks it PARKED:awaiting-install after the verifier
+ * instead of closing (see parkAwaitingInstall); a live box with no command
+ * stays not admissible.
  */
 export function admissibility(fields: BeadFields): { ok: true } | { ok: false; reason: string } {
 	if (fields.unreplayable.length > 0) return { ok: false, reason: `acceptance boxes omp-kit verify cannot replay: ${fields.unreplayable.join("; ")}` };
 	if (fields.acceptance.boxes.length === 0) return { ok: false, reason: "no runnable acceptance boxes (`- [ ] [a] [build] control: ...: \\`cmd\\` -> rc N`)" };
-	if (fields.live) return { ok: false, reason: "live acceptance box: the driver cannot furnish live proof" };
+	if (fields.live) {
+		const unrunnable = fields.liveUnrunnable ?? [];
+		if (unrunnable.length > 0) return { ok: false, reason: "live acceptance boxes with no runnable command: " + unrunnable.join("; ") + " (write `- [ ] [z] [live] <obligation>: \\`cmd\\` -> rc N`)" };
+		if ((fields.liveBoxes ?? []).length === 0) return { ok: false, reason: "live acceptance box: the driver cannot furnish live proof" };
+	}
 	if (!fields.acceptance.boxes.some((box) => box.role === "control")) {
 		return { ok: false, reason: "no control box: write `control:` as the leading word of one acceptance box (it is judged by its stated rc)" };
 	}
@@ -2340,6 +2389,158 @@ async function closeStation(ledger: PipelineLedger, env: Env, timeoutS: number):
 	event(ledger, `closed at ${landed}`);
 }
 
+/**
+ * LIVESTATION1: a bead with `[live]` boxes is built, reviewed, landed and build-verified like any other, but
+ * "installed and used" cannot be proven by the landed bytes, so nothing closes yet. The run parks here with the landed
+ * sha: the claim is kept (the bead stays in_review, which the later close needs), custody is released, and no Board
+ * post fires (this waits on an install, it asks for no decision). `pipeline resume --bead` finishes it.
+ */
+export const AWAITING_INSTALL = "PARKED:awaiting-install" as const;
+
+async function parkAwaitingInstall(env: Env, ledger: PipelineLedger, path: string, liveBoxes: readonly LiveBox[], timeoutS: number): Promise<PipelineResult> {
+	const landed = ledger.shas.landed ?? "";
+	for (const box of liveBoxes) {
+		if (!ledger.boxes.some((entry) => entry.box === box.label)) {
+			ledger.boxes.push({ box: box.label, disposition: "unsatisfied", reason: "live box: replays on the installed CLI at resume" });
+		}
+	}
+	ledger.state = AWAITING_INSTALL;
+	ledger.tokensTotal = sumTokens(ledger);
+	event(ledger, `${AWAITING_INSTALL}: ${landed} landed and build-verified; ${String(liveBoxes.length)} live box(es) wait for an installed release containing it`);
+	await releaseCustody(env, ledger, timeoutS);
+	writeLedgerAtomic(path, ledger);
+	const text = [
+		`${AWAITING_INSTALL} ${ledger.bead}: landed ${landed}; the build boxes are verified, nothing is closed. Live box(es) ${liveBoxes.map((box) => `[${box.label}]`).join(" ")} replay on the installed CLI once an installed release contains ${landed.slice(0, 12)}: \`omp-kit pipeline resume --bead ${ledger.bead} --result-dir ${dirname(path)}\`. The claim stays; the bead stays in_review until that resume closes it.`,
+		commentBlock(ledger),
+	].join("\n");
+	try {
+		await postBeadComment(env, ledger, text, timeoutS);
+	} catch (error) {
+		event(ledger, `park comment failed: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	writeLedgerAtomic(path, ledger);
+	return {
+		bead: ledger.bead,
+		state: ledger.state,
+		ledgerPath: path,
+		landedSha: landed,
+		verifierOutcome: ledger.roles.verifier.outcome === "PENDING" ? null : ledger.roles.verifier.outcome,
+		tokensTotal: ledger.tokensTotal,
+		detail: `parked at ${landed}: ${String(liveBoxes.length)} live box(es) await an installed release`,
+	};
+}
+
+type InstallProbe = { contains: true; tag: string; releaseSha: string } | { contains: false; detail: string };
+
+/** Whether the installed `omp-kit` is a release whose source tag's commit contains the landed sha. Never throws; a failed probe is `contains: false` with its reason. */
+async function installedReleaseProbe(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<InstallProbe> {
+	const landed = ledger.shas.landed ?? "";
+	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
+	const info = await sh([kit, "--info", "--json"], { env, timeoutS });
+	let tag: string | null = null;
+	if (info.rc === 0) {
+		try {
+			const doc: unknown = JSON.parse(info.stdout);
+			const data = doc !== null && typeof doc === "object" ? (doc as Record<string, unknown>)["data"] : null;
+			const release = data !== null && typeof data === "object" ? (data as Record<string, unknown>)["release"] : null;
+			const raw = release !== null && typeof release === "object" ? (release as Record<string, unknown>)["source_tag"] : null;
+			if (typeof raw === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(raw)) tag = raw;
+		} catch {
+			tag = null;
+		}
+	}
+	if (tag === null) {
+		return { contains: false, detail: `the installed ${kit} reports no release source tag (rc ${String(info.rc)}); it is not an installed release, so the live boxes cannot run on one` };
+	}
+	const resolve = (): Promise<ChildRun> => runGit(env, ledger.repo, ["rev-parse", "--verify", "--quiet", `${tag}^{commit}`], timeoutS);
+	let resolved = await resolve();
+	if (resolved.rc !== 0) {
+		await runGit(env, ledger.repo, ["fetch", "--quiet", "origin", `refs/tags/${tag}:refs/tags/${tag}`], timeoutS);
+		resolved = await resolve();
+	}
+	const releaseSha = resolved.stdout.trim().split("\n").pop() ?? "";
+	if (resolved.rc !== 0 || !/^[0-9a-f]{7,64}$/i.test(releaseSha)) {
+		return { contains: false, detail: `the installed release's tag ${tag} does not resolve in ${ledger.repo}, so it cannot be shown to contain ${landed.slice(0, 12)}` };
+	}
+	const ancestor = await runGit(env, ledger.repo, ["merge-base", "--is-ancestor", landed, releaseSha], timeoutS);
+	if (ancestor.rc === 0) return { contains: true, tag, releaseSha };
+	if (ancestor.rc === 1) return { contains: false, detail: `the installed release ${tag} (${releaseSha.slice(0, 12)}) does not contain the landed ${landed.slice(0, 12)}; install a release cut after it` };
+	return { contains: false, detail: `ancestry of ${landed.slice(0, 12)} in ${tag} could not be read (rc ${String(ancestor.rc)}): ${ancestor.stderr.slice(0, 160)}` };
+}
+
+/** Replay each live box on the installed CLI (the driver's PATH), judged by its stated outcome like every other box; the first failure blocks. */
+async function liveReplay(ledger: PipelineLedger, env: Env, liveBoxes: readonly LiveBox[], timeoutS: number): Promise<void> {
+	for (const box of liveBoxes) {
+		const ran = await shSpawn(["/bin/sh", "-c", box.cmd], { cwd: ledger.repo, env, timeoutS }, `live replay of box [${box.label}]`);
+		const output = `${ran.stdout}\n${ran.stderr}`;
+		if (ran.timedOut) {
+			recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: null, output, passed: false, refusal: "BLOCKED:live-replay-fail" });
+			throw new PipelineRefusal("BLOCKED:live-replay-fail", `live replay: box [${box.label}] timed out on the installed CLI; nothing closed`);
+		}
+		const verdict = judge(box.expected, ran.rc, output);
+		recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: ran.rc, output, passed: verdict.pass, refusal: "BLOCKED:live-replay-fail" });
+		if (!verdict.pass) {
+			throw new PipelineRefusal("BLOCKED:live-replay-fail", `live replay: box [${box.label}] \`${box.cmd}\` exited rc ${String(ran.rc)} on the installed CLI, which does not meet its stated outcome "${box.expected}" (${verdict.detail}); nothing closed`);
+		}
+	}
+}
+
+/**
+ * `pipeline resume` of a ledger parked PARKED:awaiting-install. While the installed release does not contain the
+ * landed sha the ledger is untouched and the result says why. Once it does, the live boxes replay on the installed CLI;
+ * when every one passes the boxes are ticked (so verify defers nothing to a readback child) and the bead closes through
+ * the same verify close as any other bead. A failing live box blocks the bead with its evidence recorded.
+ */
+export async function resumeAwaitingInstall(opts: PipelineRunOptions): Promise<PipelineResult> {
+	const env: Env = { ...(opts.env ?? cleanEnv(process.env)) };
+	const timeoutS = opts.timeoutS ?? Number(env["PIPELINE_TIMEOUT_S"] ?? String(DEFAULT_TIMEOUT_S)) ?? DEFAULT_TIMEOUT_S;
+	const path = ledgerPathFor(opts.resultDir, opts.bead);
+	const ledger = readLedger(path);
+	if (ledger === null || ledger.state !== AWAITING_INSTALL || (ledger.shas.landed ?? "") === "") {
+		throw new PipelineRefusal("NOT_AWAITING_INSTALL", `${opts.bead} has no ledger parked ${AWAITING_INSTALL} with a landed sha in ${opts.resultDir}`);
+	}
+	const landed = ledger.shas.landed ?? "";
+	const result = (state: PipelineState, detail: string): PipelineResult => ({
+		bead: ledger.bead,
+		state,
+		ledgerPath: path,
+		landedSha: landed,
+		verifierOutcome: ledger.roles.verifier.outcome === "PENDING" ? null : ledger.roles.verifier.outcome,
+		tokensTotal: ledger.tokensTotal,
+		detail,
+	});
+	const probe = await installedReleaseProbe(ledger, env, timeoutS);
+	if (!probe.contains) return result(AWAITING_INSTALL, probe.detail);
+	try {
+		const fields = await readBeadFields(env, ledger.bead, timeoutS);
+		const liveBoxes = fields.liveBoxes ?? [];
+		if ((fields.liveUnrunnable ?? []).length > 0) {
+			throw new PipelineRefusal("BLOCKED:needs-spec", `live acceptance boxes with no runnable command: ${(fields.liveUnrunnable ?? []).join("; ")}`);
+		}
+		event(ledger, `installed release ${probe.tag} (${probe.releaseSha.slice(0, 12)}) contains ${landed.slice(0, 12)}: replaying ${String(liveBoxes.length)} live box(es) on the installed CLI`);
+		await liveReplay(ledger, env, liveBoxes, timeoutS);
+		writeLedgerAtomic(path, ledger);
+		if (liveBoxes.length > 0) {
+			const ticked = await sh([bin(env, "PIPELINE_BR", "br"), "update", ledger.bead, "--check-acceptance", liveBoxes.map((box) => String(box.item)).join(","), "--actor", ledger.seat], { env, timeoutS });
+			if (ticked.rc !== 0) {
+				throw new PipelineRefusal("BLOCKED:live-tick", `the live boxes passed but ticking them was refused (rc ${String(ticked.rc)}): ${ticked.stderr.slice(0, 200)}`);
+			}
+			event(ledger, `ticked live box(es) ${liveBoxes.map((box) => `[${box.label}]`).join(" ")}`);
+		}
+		ledger.state = "VERIFYING";
+		writeLedgerAtomic(path, ledger);
+		await closeStation(ledger, env, timeoutS);
+		await releaseCustody(env, ledger, timeoutS);
+		writeLedgerAtomic(path, ledger);
+		return result(ledger.state, `closed at ${landed} after the live boxes passed on installed ${probe.tag}`);
+	} catch (error) {
+		if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
+			return terminal(env, ledger, path, error.code as PipelineState, error.message, timeoutS);
+		}
+		throw error;
+	}
+}
+
 async function blockedComment(env: Env, ledger: PipelineLedger, code: string, detail: string, timeoutS: number): Promise<void> {
 	const text = [
 		`${code} ${ledger.bead}: ${detail}`,
@@ -2808,6 +3009,8 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			writeLedgerAtomic(path, ledger);
 		}
 		if (ledger.state === "VERIFYING") {
+			const liveBoxes = fields.liveBoxes ?? [];
+			if (liveBoxes.length > 0) return parkAwaitingInstall(env, ledger, path, liveBoxes, timeoutS);
 			try {
 				await closeStation(ledger, env, timeoutS);
 			} catch (error) {
@@ -3542,7 +3745,7 @@ async function runResume(request: ParsedCommand): Promise<CliOk> {
 	const ledger = readLedger(path);
 	if (ledger === null) return refusal("RESUME_NOT_FOUND", `no ledger for ${bead} in ${base.resultDir}; resume continues a recorded pipeline, it never starts one`, "Run pipeline run first, or point --result-dir at the run's dir.");
 	try {
-		const result = await runBeadPipeline({
+		const resumeOpts: PipelineRunOptions = {
 			bead: ledger.bead,
 			repo: flag(request, "--repo") ?? ledger.repo,
 			parent: ledger.parent,
@@ -3558,7 +3761,8 @@ async function runResume(request: ParsedCommand): Promise<CliOk> {
 			timeoutS: base.timeoutS,
 			boardChannel: base.boardChannel ?? ledger.boardChannel,
 			env: base.env,
-		});
+		};
+		const result = ledger.state === AWAITING_INSTALL ? await resumeAwaitingInstall(resumeOpts) : await runBeadPipeline(resumeOpts);
 		return { code: 0, data: { overall: result.state, bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal, detail: result.detail, ledger: result.ledgerPath }, verification: "PERFORMED" };
 	} catch (error) {
 		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Fix the flags or environment; the ledger is unchanged.");
