@@ -107,7 +107,7 @@ export interface ReparentRecord {
 	/** The reviewed full-index diff hash (sha256): the bytes the approval binds. */
 	diffSha: string;
 	at: string;
-	/** `reparented`: the reviewed bytes survive on the new tip. `rework`: they do not, and the bead went back to its builder on the new tip. */
+	/** `reparented`: the reviewed bytes survive on the new tip. `rework`: they do not, and the bead went back to its builder on the new tip; also a fresh-gate RED at land, where `fromParent === toParent` (the parent did not move). */
 	outcome: "reparented" | "rework";
 	/** What the rework builder was told; null for `reparented`. */
 	reason: string | null;
@@ -1968,16 +1968,99 @@ async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS
 /** Times one land may re-parent the candidate onto a newer origin/main before the bead is blocked: main moved again after every rebase. */
 const MAX_REPARENTS = 3;
 
-/** A re-parent the reviewed bytes did not survive: the bead goes back to a builder on `tip` with `reworkReason`. */
+/** A land the reviewed bytes did not survive: the bead goes back to a builder on `tip` with `reworkReason`. `parent-moved`: origin/main moved and the change no longer re-parents byte-identical; `fresh-gate`: the land's fresh gate went RED on the unchanged parent. */
 interface ReparentRework {
 	reworkReason: string;
 	tip: string;
+	kind: "parent-moved" | "fresh-gate";
+}
+
+/** One entry of `omp-kit land --json` errors[]: the typed cause of a refusal. */
+interface LandError {
+	code: string;
+	message: string;
+	remediation: string;
+}
+
+function landErrorsOf(stdout: string): LandError[] {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(stdout);
+	} catch {
+		return [];
+	}
+	const list = (parsed as { errors?: unknown } | null)?.errors;
+	if (!Array.isArray(list)) return [];
+	const errors: LandError[] = [];
+	for (const entry of list) {
+		if (entry === null || typeof entry !== "object") continue;
+		const row = entry as Record<string, unknown>;
+		if (typeof row["code"] !== "string") continue;
+		errors.push({ code: row["code"], message: typeof row["message"] === "string" ? row["message"] : "", remediation: typeof row["remediation"] === "string" ? row["remediation"] : "" });
+	}
+	return errors;
+}
+
+/** The whole cause of a refused land: every errors[] entry in full (code, message, remediation), else the raw output; never a short slice. */
+function landRefusalText(land: ChildRun): string {
+	const errors = landErrorsOf(land.stdout);
+	if (errors.length > 0) return errors.map((error) => `${error.code}: ${error.message}${error.remediation === "" ? "" : ` (remediation: ${error.remediation})`}`).join(" | ");
+	return `${land.stdout}\n${land.stderr}`.trim().slice(0, 4000);
+}
+
+/** Seconds the diagnostic rerun of the fresh gate may take: land's own gate deadline. */
+const FRESH_GATE_RERUN_S = 2400;
+
+function capText(text: string, max: number): string {
+	return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 3))}...`;
+}
+
+/** The failing tests a fresh-gate run names: bun's `(fail) <name> [<time>]` lines, in first-seen order. */
+function failLines(output: string): string[] {
+	const names: string[] = [];
+	for (const line of output.split("\n")) {
+		const trimmed = line.trim();
+		if (!trimmed.startsWith("(fail)")) continue;
+		const name = trimmed.slice("(fail)".length).trim().replace(/ \[[\d.]+m?s\]$/, "");
+		if (name !== "" && !names.includes(name)) names.push(name);
+	}
+	return names;
+}
+
+/**
+ * The land's fresh gate went RED on the reviewed commit: that is a build problem,
+ * the same class as a reviewer REWORK. The gate is run once more on the candidate
+ * (code only, no model call) to name the failing tests for the builder; a gate
+ * that cannot be rerun, or prints no `(fail)` line, still sends the bead back
+ * with land's own verdict. Counted against the rework budget by the caller.
+ */
+async function freshGateRework(ledger: PipelineLedger, env: Env, timeoutS: number, refusal: string): Promise<ReparentRework> {
+	const old = ledger.shas.candidate ?? "";
+	const script = bin(env, "PIPELINE_FRESH_GATE", join(ledger.repo, "scripts", "fresh-gate.sh"));
+	let failing: string[] = [];
+	let note = "";
+	if (!existsSync(script)) {
+		note = `${script} does not exist`;
+	} else {
+		const base = await runGit(env, ledger.repo, ["rev-parse", "--verify", `${old}^`], timeoutS);
+		const { GIT_DIR: _gitDir, GIT_WORK_TREE: _workTree, BEADS_DB: _beadsDb, ...gateEnv } = env;
+		const gate = await sh(["sh", script, "--commit", old, ...(base.rc === 0 ? ["--base", base.stdout.trim()] : [])], { cwd: ledger.repo, env: gateEnv, timeoutS: Math.max(timeoutS, FRESH_GATE_RERUN_S) });
+		failing = failLines(`${gate.stdout}\n${gate.stderr}`);
+		note = gate.timedOut ? "the rerun timed out" : `the rerun exited rc ${String(gate.rc)}`;
+	}
+	const verdict = /FRESH-GATE: RED.*?(?= \(remediation: |$)/s.exec(refusal)?.[0] ?? "FRESH-GATE: RED";
+	const names = failing.length > 0 ? failing.join("; ") : `none named (${note}, no (fail) line)`;
+	const reason = `land's fresh gate went RED on your commit ${old.slice(0, 12)}. Failing tests: ${capText(names, 200)}. Gate said: ${capText(verdict, 90)}. Amend your one commit (parent stays ${ledger.parent.slice(0, 12)}) until scripts/fresh-gate.sh --commit passes.`.slice(0, REWORK_REASON_MAX);
+	ledger.reparents.push({ fromParent: ledger.parent, toParent: ledger.parent, fromCandidate: old, toCandidate: null, diffSha: ledger.shas.diff ?? "", at: new Date().toISOString(), outcome: "rework", reason });
+	event(ledger, `land refused ${old} on a RED fresh gate: ${failing.length > 0 ? `failing ${failing.join("; ")}` : note}; sent back to a builder`);
+	return { reworkReason: reason, tip: ledger.parent, kind: "fresh-gate" };
 }
 
 /**
  * Land the candidate. Returns null once it is landed; returns the rework when
- * origin/main moved and the reviewed change cannot be re-parented onto the new
- * tip with its bytes unchanged (the caller sends the bead back to a builder).
+ * the reviewed change must go back to a builder: origin/main moved and it cannot
+ * be re-parented onto the new tip with its bytes unchanged, or land's fresh gate
+ * went RED on it (the caller sends the bead back to a builder).
  */
 async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance }): Promise<ReparentRework | null> {
 	ledger.state = "LANDING";
@@ -1992,6 +2075,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			env: { ...env, AGENT_NAME: ledger.seat, [PIPELINE_LAND_ENV]: "1" },
 			timeoutS,
 		});
+		const refusal = landRefusalText(land);
 		const combined = `${land.stdout}\n${land.stderr}`;
 		if (land.rc === 0) {
 			let landed = "";
@@ -2013,21 +2097,23 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			return null;
 		}
 		const upper = combined.toUpperCase();
+		// land's publication gate refused the exact candidate because scripts/fresh-gate.sh went RED: a build problem, like a reviewer REWORK. A gate refused heavy admission never judged the commit; that stays terminal.
+		if (/LAND_PUBLICATION_REFUSED[^]*scripts\/fresh-gate\.sh: FRESH-GATE: RED\b/.test(refusal) && !/heavy refused admission/i.test(refusal)) return await freshGateRework(ledger, env, timeoutS, refusal);
 		if (/RED MAIN|ANDON|RELEASE VERDICT|MAIN-ROLE|LAND_MAIN|REDMAIN/.test(upper)) {
-			throw new PipelineRefusal("BLOCKED:land-red-main", `land refused on red main / andon (rc ${String(land.rc)}): ${combined.slice(0, 240)}`);
+			throw new PipelineRefusal("BLOCKED:land-red-main", `land refused on red main / andon (rc ${String(land.rc)}): ${refusal}`);
 		}
 		if (/EXACT_PARENT_NOT_TIP|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
 			if (reparents >= MAX_REPARENTS) {
-				throw new PipelineRefusal("BLOCKED:parent-moved", `land refused: origin/main moved again after each of ${String(MAX_REPARENTS)} re-parents; rebuild on the new tip`);
+				throw new PipelineRefusal("BLOCKED:parent-moved", `land refused: origin/main moved again after each of ${String(MAX_REPARENTS)} re-parents; rebuild on the new tip: ${refusal}`);
 			}
 			const back = await reparentCandidate(ledger, env, timeoutS, ctx);
 			if (back !== null) return back;
 			continue;
 		}
 		if (/RESERVATION|RESERVED_BY|CONFLICT/.test(upper)) {
-			throw new PipelineRefusal("BLOCKED:land-reservation", `land refused on reservation conflict (rc ${String(land.rc)}): ${combined.slice(0, 240)}`);
+			throw new PipelineRefusal("BLOCKED:land-reservation", `land refused on reservation conflict (rc ${String(land.rc)}): ${refusal}`);
 		}
-		throw new PipelineRefusal(`BLOCKED:land-${land.rc ?? "unknown"}`, `land refused (rc ${String(land.rc)}): ${combined.slice(0, 240)}`);
+		throw new PipelineRefusal(`BLOCKED:land-${land.rc ?? "unknown"}`, `land refused (rc ${String(land.rc)}): ${refusal}`);
 	}
 }
 
@@ -2066,7 +2152,7 @@ async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: num
 		const reason = `origin/main moved ${fromParent.slice(0, 12)} -> ${tip.slice(0, 12)} while your commit ${old.slice(0, 12)} was in review, and ${why}. Rebuild the same change as exactly one commit whose parent is ${tip}: the tip is in your checkout as ${tipRef} (git rebase --onto ${tip} ${fromParent} HEAD, resolve any conflicts), then report that commit.`;
 		ledger.reparents.push({ fromParent, toParent: tip, fromCandidate: old, toCandidate, diffSha: reviewed, at: new Date().toISOString(), outcome: "rework", reason });
 		event(ledger, `re-parent of ${old} onto origin/main ${tip} needs a rework: ${why}`);
-		return { reworkReason: reason, tip };
+		return { reworkReason: reason, tip, kind: "parent-moved" };
 	};
 	const merged = await runGit(env, checkout.path, ["merge-tree", "--write-tree", "--name-only", "--no-messages", `--merge-base=${fromParent}`, tip, old], timeoutS);
 	const mergedLines = merged.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
@@ -2135,7 +2221,7 @@ async function reopenForReparentRework(env: Env, ledger: PipelineLedger, reason:
 	ledger.roles.reviewer.outcome = "PENDING";
 	const text = `REWORK ${ledger.bead}: ${reason ?? "origin/main moved"}`.slice(0, 700);
 	const moved = await sh([bin(env, "PIPELINE_BR", "br"), "update", ledger.bead, "--status", "rework", "--transition-comment", text, "--actor", ledger.seat], { env, timeoutS });
-	event(ledger, moved.rc === 0 ? "moved to rework for the re-parent rework" : `rework transition refused (rc ${String(moved.rc)}): ${moved.stderr.slice(0, 160)}; the rework continues`);
+	event(ledger, moved.rc === 0 ? "moved to rework for the land rework" : `rework transition refused (rc ${String(moved.rc)}): ${moved.stderr.slice(0, 160)}; the rework continues`);
 }
 
 async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance }): Promise<void> {
@@ -2613,7 +2699,9 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 				if (back !== null) {
 					reworks += 1;
 					if (reworks > 2) {
-						return finish("BLOCKED:parent-moved", `land refused: origin/main moved to ${back.tip.slice(0, 12)} and the reviewed change needs a rework, but the rework budget is spent: ${back.reworkReason}`);
+						return back.kind === "fresh-gate"
+							? finish("BLOCKED:land-fresh-gate-red", `land refused: the fresh gate went RED on the reviewed change and the rework budget is spent: ${back.reworkReason}`)
+							: finish("BLOCKED:parent-moved", `land refused: origin/main moved to ${back.tip.slice(0, 12)} and the reviewed change needs a rework, but the rework budget is spent: ${back.reworkReason}`);
 					}
 					ledger.parent = back.tip;
 					const sent = await reworkRound(back.reworkReason, true);
