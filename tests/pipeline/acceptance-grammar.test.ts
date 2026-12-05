@@ -30,7 +30,7 @@ const UNIFIED = [
 /** The fields the driver reads from a bead, built the way readBeadFields builds them. */
 function fieldsOf(acceptance: string): BeadFields {
 	const { boxes, live, unreplayable } = mod.parseAcceptanceBoxes(acceptance) as { boxes: BeadFields["acceptance"]["boxes"]; live: boolean; unreplayable?: string[] };
-	return { acceptance: { commands: boxes.map((box) => box.cmd), passingControl: "", plantedFailure: "", pitfalls: [], boxes }, paths: [], live, unreplayable: unreplayable ?? [], assignee: null };
+	return { acceptance: { commands: boxes.map((box) => box.cmd), passingControl: "", plantedFailure: "", pitfalls: [], boxes }, paths: [], live, unreplayable: unreplayable ?? [], assignee: null, status: null };
 }
 
 function refusal(acceptance: string): string {

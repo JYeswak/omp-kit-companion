@@ -1477,6 +1477,8 @@ export interface BeadFields {
 	/** Tracker's current holder, or null when unassigned. Admit claims as the
 	 * builder label, so a seat-held bead must be reassigned first. */
 	assignee: string | null;
+	/** Tracker's current status (`open`, `in_progress`, `in_review`, ...), or null when the row carries none. */
+	status: string | null;
 }
 
 function asText(value: unknown): string {
@@ -1578,6 +1580,8 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 	const paths = parseDeclaredPaths(asText(row["description"]), row["labels"]);
 	const rawAssignee = row["assignee"];
 	const assignee = typeof rawAssignee === "string" && rawAssignee.trim() !== "" ? rawAssignee.trim() : null;
+	const rawStatus = row["status"];
+	const status = typeof rawStatus === "string" && rawStatus.trim() !== "" ? rawStatus.trim() : null;
 	const control = boxes.find((box) => box.role === "control");
 	const planted = boxes.find((box) => box.role === "planted");
 	const passingControl = env["PIPELINE_PASSING_CONTROL"] ?? control?.cmd ?? boxes[0]?.cmd ?? "";
@@ -1588,6 +1592,7 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 		live,
 		unreplayable,
 		assignee,
+		status,
 	};
 }
 
@@ -2211,24 +2216,65 @@ async function blockedComment(env: Env, ledger: PipelineLedger, code: string, de
  * Return a blocked or parked bead to `open` with no assignee so the next run
  * (or any seat) can admit it. Only a claim this run holds is released: a
  * bead assigned to anyone but the builder label (an admit refused because
- * another holder owns it) is never touched. A failed release is recorded in
- * the ledger, never thrown: custody release must not mask the block itself.
+ * another holder owns it) is never touched. The release follows edges the
+ * strict tracker policy allows from the bead's CURRENT status: `in_review ->
+ * open` is not one, so a bead that reached review goes `in_review -> rework`
+ * (the transition comment names the BLOCKED code) and then `rework -> open`;
+ * `in_progress` and `rework` reach `open` directly. A status the run never
+ * holds a claim in is left alone: `closed` (the tracker keeps the assignee on
+ * close, and `closed -> open` is an allowed edge, so releasing would reopen a
+ * verified close), `deferred` and `blocked` (someone else's deliberate
+ * hold). When the atomic status-and-assignee update is refused the
+ * assignee is still cleared on its own, so the builder label never keeps a
+ * bead no run owns. Never throws: custody release must not mask the block
+ * itself. Returns why the release did not complete (also a ledger event), or
+ * null; the caller puts that in the terminal detail.
  */
-async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineState, timeoutS: number): Promise<void> {
-	let assignee: string | null;
+async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineState, timeoutS: number): Promise<string | null> {
+	let fields: { assignee: string | null; status: string | null };
 	try {
-		({ assignee } = await readBeadFields(env, ledger.bead, timeoutS));
+		fields = await readBeadFields(env, ledger.bead, timeoutS);
 	} catch (error) {
-		event(ledger, `claim release skipped: bead unreadable (${error instanceof Error ? error.message : String(error)})`);
-		return;
+		const why = `claim release skipped: bead unreadable (${error instanceof Error ? error.message : String(error)})`;
+		event(ledger, why);
+		return why;
 	}
+	const { assignee, status } = fields;
 	if (assignee !== ledger.labels.builder) {
 		event(ledger, `claim kept: ${ledger.bead} is ${assignee === null ? "unassigned" : `assigned to ${assignee}`}, not held by ${ledger.labels.builder}`);
-		return;
+		return null;
 	}
+	if (status === "closed" || status === "deferred" || status === "blocked") {
+		event(ledger, `claim kept: ${ledger.bead} is ${status}, a status this run never releases`);
+		return null;
+	}
+	const br = bin(env, "PIPELINE_BR", "br");
+	const update = (...args: string[]): Promise<ChildRun> => sh([br, "update", ledger.bead, ...args, "--actor", ledger.seat], { env, timeoutS });
 	const text = `released by pipeline ${state}: claim returned so a rerun can admit`;
-	const update = await sh([bin(env, "PIPELINE_BR", "br"), "update", ledger.bead, "--status", "open", "--assignee", "", "--transition-comment", text, "--actor", ledger.seat], { env, timeoutS });
-	event(ledger, update.rc === 0 ? `released claim: ${ledger.bead} open, no assignee (was ${assignee})` : `claim release failed (rc ${String(update.rc)}): ${update.stderr.slice(0, 200)}`);
+	let from = status ?? "in_progress";
+	if (from === "in_review") {
+		const stepped = await update("--status", "rework", "--transition-comment", `${text} (in_review -> rework -> open: the tracker policy has no in_review -> open edge)`.slice(0, 700));
+		if (stepped.rc === 0) {
+			from = "rework";
+			event(ledger, `moved ${ledger.bead} in_review -> rework to release the claim`);
+		} else {
+			event(ledger, `in_review -> rework refused (rc ${String(stepped.rc)}): ${stepped.stderr.slice(0, 160)}`);
+		}
+	}
+	const reopened = from === "open" ? null : await update("--status", "open", "--assignee", "", "--transition-comment", text);
+	if (reopened !== null && reopened.rc === 0) {
+		event(ledger, `released claim: ${ledger.bead} open, no assignee (was ${assignee} at ${status ?? "unknown status"})`);
+		return null;
+	}
+	const cleared = await update("--assignee", "");
+	if (reopened === null && cleared.rc === 0) {
+		event(ledger, `released claim: ${ledger.bead} already open, assignee cleared (was ${assignee})`);
+		return null;
+	}
+	const refusal = reopened === null ? cleared : reopened;
+	const why = `claim release failed: ${ledger.bead} is ${from} under ${assignee} (rc ${String(refusal.rc)}): ${refusal.stderr.slice(0, 160)}${cleared.rc === 0 ? "; the assignee was cleared on its own" : "; the assignee could not be cleared either"}`;
+	event(ledger, why);
+	return why;
 }
 
 /** Fail the ledger into a terminal state, release custody, comment, and post one blocker mention. */
@@ -2241,7 +2287,8 @@ async function terminal(env: Env, ledger: PipelineLedger, path: string, state: P
 	const code = state.startsWith("BLOCKED:") ? state : state.startsWith("PARKED:") ? state : `BLOCKED:${state}`;
 	if (state !== "CLOSED") {
 		await blockedComment(env, ledger, code, detail, timeoutS);
-		await releaseClaim(env, ledger, state, timeoutS);
+		const unreleased = await releaseClaim(env, ledger, state, timeoutS);
+		if (unreleased !== null) detail = `${detail}; ${unreleased}`;
 		await postBlocker(env, ledger, code, detail, timeoutS);
 		writeLedgerAtomic(path, ledger);
 	}

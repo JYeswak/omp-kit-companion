@@ -58,14 +58,16 @@ test("the reviewer and verifier gates are reported while the bead is in_review, 
 	expect(gates[1]?.provider).toBe(`reviewer:${ledger.labels.verifier}`);
 }, fixtureDeadlineS(120) * 1000);
 
-test("a refused reviewer gate report ends BLOCKED:reviewer-gate with the bead left in_review, said so in the ledger", async () => {
+test("a refused reviewer gate report ends BLOCKED:reviewer-gate after the in_review move, said so in the ledger", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-gord2");
 	const out = await h.run("run", FLAGS(h, "kit-gord2"), { GATE_REPORT_RC: "1" });
 	expect(out.data["state"]).toBe("BLOCKED:reviewer-gate");
 	const ledger = ledgerOf(h, "kit-gord2");
 	expect(ledger.state).toBe("BLOCKED:reviewer-gate");
-	expect(statusOf(h, "kit-gord2")).toBe("in_review");
+	// The report was refused with the bead in_review; the blocked run then returns its claim (see pipeline-claim-release.test.ts).
+	expect(h.calls("br").some((line) => line.includes("update kit-gord2 --status in_review"))).toBe(true);
+	expect(statusOf(h, "kit-gord2")).toBe("open");
 	expect(ledger.events.some((line) => line.includes("the bead stays in_review"))).toBe(true);
 	expect(h.calls("kit").filter((line) => /(^| )land /.test(line)).length).toBe(0);
 }, fixtureDeadlineS(120) * 1000);
