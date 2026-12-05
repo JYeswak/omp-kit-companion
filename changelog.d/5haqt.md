@@ -1,0 +1,1 @@
+- The frontend-foundations skill now starts every new design with a bake-off of 2–4 rendered directions for the owner to pick from, writes the picked direction's system (type, colour, spacing, shape, imagery, tone) down before building, and keeps that direction frozen during the build with a side-by-side check before done.
