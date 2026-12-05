@@ -8,6 +8,22 @@ import { run } from "../../src/kitlib/run.ts";
 import { eligible, repo, runtimeFixture, scratchModule, supported } from "./scratch-orphan-reap.helpers.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
+// lsof -Fn emits one `n<path>` record per descriptor. For a file with several
+// hard links the kernel name cache picks which link name it reports, so the
+// precondition is "names one of the inode's links", exactly, never a prefix.
+function lsofNameIsOneOf(stdout: string, names: readonly string[]): boolean {
+	return stdout.split("\n").some(row => row.startsWith("n") && names.includes(row.slice(1)));
+}
+
+test("LSOFNAME1: an lsof name record for either hard link of the same inode satisfies the precondition", () => {
+	const inside = "/var/folders/xx/T/hardlink-competitor.47527/same-inode";
+	const outside = "/var/folders/xx/T/home/outside-link";
+	expect(lsofNameIsOneOf(`p47527\nf9\nn${inside}\n`, [outside, inside])).toBe(true);
+	expect(lsofNameIsOneOf(`p47527\nf9\nn${outside}\n`, [outside, inside])).toBe(true);
+	expect(lsofNameIsOneOf("p47527\nf9\nn/var/folders/xx/T/unrelated\n", [outside, inside])).toBe(false);
+	expect(lsofNameIsOneOf(`p47527\nf9\nn${inside}-extra\n`, [outside, inside])).toBe(false);
+});
+
 test.skipIf(!supported)("ownership metadata changed after real TERM vetoes escalation to KILL", async () => {
 	await runtimeFixture(async fixture => {
 		const child = await fixture.launch("kill-race", { ignoreTerm: true });
@@ -198,7 +214,7 @@ test.skipIf(!supported)("LSOFLOAD1: an outside hard link vetoes both discovery a
 			const name = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(descriptor), "-Fn"],
 				{ timeoutMs: fixtureDeadlineS(5) * 1000 });
 			expect(name.code).toBe(0);
-			expect(name.stdout).toContain(`n${outside}\n`);
+			expect(lsofNameIsOneOf(name.stdout, [outside, inside])).toBe(true);
 			const interpreter = defaultRunner(["lsof", "-nP", "-a", "-p", String(child.pid), "-d", "cwd", "-Fn"],
 				{ timeoutMs: fixtureDeadlineS(5) * 1000 });
 			expect(interpreter.code).toBe(0);
@@ -212,11 +228,14 @@ test.skipIf(!supported)("LSOFLOAD1: an outside hard link vetoes both discovery a
 				run: ((argv, opts) => {
 					if (argv.join(" ") === "lsof -nP -Fn") return { code: null, stdout: "", stderr: "", truncated: true };
 					if (argv.includes("+D")) inodeProbes++;
-					// Project both genuine descriptors; APFS can spontaneously choose
-					// the other hard-link name in a bulk dump and mask the inode test.
+					// Project both genuine descriptors. APFS can report either hard-link
+					// name; this case is "only the inode probe can see the competitor", so
+					// the competing descriptor is projected by its outside name, never the
+					// inside one a path match would catch without probing the inode.
 					if (opts?.readStdoutFile !== undefined) {
 						captures++;
-						return defaultRunner(["/bin/sh", "-c", 'printf "%s" "$1"', "lsof-fixture", interpreter.stdout + name.stdout], opts);
+						const competitor = name.stdout.split("\n").map(row => row === `n${inside}` ? `n${outside}` : row).join("\n");
+						return defaultRunner(["/bin/sh", "-c", 'printf "%s" "$1"', "lsof-fixture", interpreter.stdout + competitor], opts);
 					}
 					const observed = defaultRunner(argv, opts);
 					if (argv[0] === "ps" || argv[0] === "lsof") {
