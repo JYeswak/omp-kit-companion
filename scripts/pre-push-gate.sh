@@ -42,6 +42,8 @@ esac
 # and .owner records it, so a gate killed by SIGKILL (which skips the trap) leaves a dir the scratch
 # reaper takes once this pid is dead, instead of an ownerless tree held for 72 h.
 owned_dir() {
+	# A fresh clone has no var/ (it is gitignored); every clone's first gate run must create the scratch root.
+	mkdir -p "$ROOT/var/agent-tmp" || return 1
 	dir=$(mktemp -d "$ROOT/var/agent-tmp/$1.$$.XXXXXX") || return 1
 	start=$(ps -p $$ -o lstart= 2>/dev/null | sed 's/^ *//;s/ *$//')
 	created=$(date -u +%Y-%m-%dT%H:%M:%SZ)

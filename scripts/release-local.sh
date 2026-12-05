@@ -1037,9 +1037,10 @@ advance_from_hosted_main() {
 		clone="$WORK/advance.$attempt"
 		say "advance v$VERSION from hosted main (attempt $attempt of 3)"
 		rc=0
+		# NEXTVERHOOK1: install-pre-push-gate.sh refuses a positional argument in install mode; its own checkout is the clone.
 		if bounded 300 git clone --quiet --no-hardlinks --branch main --config core.hooksPath=.git/hooks -- "$origin" "$clone" &&
 			bounded 120 sh "$clone/scripts/install-commit-msg-bead.sh" "$clone" &&
-			bounded 120 sh "$clone/scripts/install-pre-push-gate.sh" "$clone"; then
+			bounded 120 sh "$clone/scripts/install-pre-push-gate.sh"; then
 			OMP_KIT_RELEASE_LAND_REPO="${OMP_KIT_RELEASE_LAND_REPO:-$ROOT}" OMP_KIT_RELEASE_ADVANCE_CLONE=1 OMP_KIT_RELEASE_LOCAL_COPIED=1 OMP_KIT_RELEASE_LOCAL_ROOT="$clone" \
 				TMPDIR="$WORK" bounded 3000 /bin/bash "$runner" --advance-only --version "$VERSION" || rc=$?
 			[ "$rc" != 0 ] || return 0
