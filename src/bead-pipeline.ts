@@ -125,7 +125,10 @@ export interface PipelineLedger {
 	boardChannel: string | null;
 	attempt: number;
 	labels: { builder: string; reviewer: string; verifier: string };
+	/** The model each role is running now; after a provider-unavailable fallback, the model it fell back to. */
 	models: { builder: string; reviewer: string; verifier: string };
+	/** Models still to try per role, in order, when the current one is provider-unavailable. */
+	fallbackModels: { builder: string[]; reviewer: string[]; verifier: string[] };
 	requireDistinctReviewModel: boolean;
 	state: PipelineState;
 	roles: { builder: RoleRecord; reviewer: RoleRecord; verifier: RoleRecord };
@@ -359,7 +362,8 @@ export function readSeatDefaultModel(seat: string, env: Env): string | null {
 	return fallback;
 }
 
-export function resolveRoleModel(role: "builder" | "reviewer" | "verifier", opts: RoleModelChoice, env: Env, seat: string): string {
+/** The role's raw model choice: flag, then PIPELINE_<ROLE>_MODEL / PIPELINE_MODEL, then the seat profile default. May be an ordered comma list. */
+function roleModelSpec(role: "builder" | "reviewer" | "verifier", opts: RoleModelChoice, env: Env, seat: string): string {
 	const flag = role === "builder" ? opts.builderModel : role === "reviewer" ? opts.reviewerModel : opts.verifierModel;
 	if (flag !== undefined && flag.trim() !== "") return flag.trim();
 	const envKey = `PIPELINE_${role.toUpperCase()}_MODEL`;
@@ -369,8 +373,22 @@ export function resolveRoleModel(role: "builder" | "reviewer" | "verifier", opts
 	if (fromProfile !== null && fromProfile !== "") return fromProfile;
 	throw new PipelineRefusal(
 		"MODEL_REQUIRED",
-		`no model for role ${role}: pass --${role}-model PROVIDER/ID, set ${envKey}, or add default_model to the seat profile for ${seat}; the driver never invents a provider`,
+		`no model for role ${role}: pass --${role}-model PROVIDER/ID[,FALLBACK/ID...], set ${envKey}, or add default_model to the seat profile for ${seat}; the driver never invents a provider`,
 	);
+}
+
+/** The role's ordered model list: the first runs, the rest are fallbacks for a provider-unavailable exit. Duplicates keep their first position. */
+export function resolveRoleModels(role: "builder" | "reviewer" | "verifier", opts: RoleModelChoice, env: Env, seat: string): string[] {
+	const models = roleModelSpec(role, opts, env, seat).split(",").map((model) => model.trim()).filter((model) => model !== "");
+	const unique = [...new Set(models)];
+	if (unique.length === 0) {
+		throw new PipelineRefusal("MODEL_REQUIRED", `no model for role ${role}: the model list ${JSON.stringify(roleModelSpec(role, opts, env, seat))} names none`);
+	}
+	return unique;
+}
+
+export function resolveRoleModel(role: "builder" | "reviewer" | "verifier", opts: RoleModelChoice, env: Env, seat: string): string {
+	return resolveRoleModels(role, opts, env, seat)[0] as string;
 }
 
 function blankRole(label: string, model: string): RoleRecord {
@@ -399,6 +417,7 @@ export function resolveBudgets(opts: RoleBudgetChoice, env: Env): { builder: num
 /** Forward-fill for ledgers written before boxes/evidence/budgets existed. */
 export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
 	if (!Array.isArray(ledger.boxes)) ledger.boxes = [];
+	if (ledger.fallbackModels === undefined || ledger.fallbackModels === null) ledger.fallbackModels = { builder: [], reviewer: [], verifier: [] };
 	if (!Array.isArray(ledger.evidence)) ledger.evidence = [];
 	// Ledgers written before the holder was recorded reserved under the seat.
 	if (typeof ledger.reservation.holder !== "string") ledger.reservation.holder = ledger.seat;
@@ -416,7 +435,8 @@ export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
 	return ledger;
 }
 
-function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat: string, lead: string, models: { builder: string; reviewer: string; verifier: string }): PipelineLedger {
+function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat: string, lead: string, modelLists: { builder: string[]; reviewer: string[]; verifier: string[] }): PipelineLedger {
+	const models = { builder: modelLists.builder[0] as string, reviewer: modelLists.reviewer[0] as string, verifier: modelLists.verifier[0] as string };
 	// Default role labels carry the bead id: the tracker admits one in_progress
 	// bead per label, so concurrent beads under one seat must not share them.
 	const labels = {
@@ -444,6 +464,7 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		attempt: opts.attempt ?? 1,
 		labels,
 		models,
+		fallbackModels: { builder: modelLists.builder.slice(1), reviewer: modelLists.reviewer.slice(1), verifier: modelLists.verifier.slice(1) },
 		requireDistinctReviewModel: opts.requireDistinctReviewModel ?? false,
 		state: "ADMITTED",
 		roles: { builder: builderRecord, reviewer: reviewerRecord, verifier: verifierRecord },
@@ -931,6 +952,39 @@ function providerRefused(output: string): boolean {
 	return /usage_limit_reached|provider_refused|rate_limit_exceeded/i.test(output);
 }
 
+/** The child's error names a provider that is down or overloaded (5xx, unavailable, overloaded, retry budget exhausted), as opposed to a usage limit or a failure of the work itself. */
+function providerUnavailable(errorText: string): boolean {
+	return /\bunavailable\b|\boverloaded\b|\bbad gateway\b|\bgateway time-?out\b|\b5\d\d\b[^\n]{0,40}\b(?:error|server|gateway|service)\b|\bretr(?:y|ies)\b[^\n]{0,30}\b(?:exhausted|exceeded)\b|\b(?:exhausted|exceeded)\b[^\n]{0,30}\bretr(?:y|ies)\b/i.test(errorText);
+}
+
+/**
+ * Switch the role to the next model in its fallback list that may run, and
+ * record both models in an event. A repeat of the failed model is skipped, and
+ * so is the builder's model for the reviewer under
+ * --require-distinct-review-model: the rule covers every model actually used.
+ * Returns the model switched to, or null when none is left.
+ */
+function advanceRoleModel(ledger: PipelineLedger, role: PacketRole): string | null {
+	const list = ledger.fallbackModels[role];
+	const failed = ledger.models[role];
+	while (list.length > 0) {
+		const next = list.shift() as string;
+		if (next === failed) {
+			event(ledger, `${role} fallback ${next} skipped: it is the model that just failed`);
+			continue;
+		}
+		if (role === "reviewer" && ledger.requireDistinctReviewModel && next === ledger.models.builder) {
+			event(ledger, `reviewer fallback ${next} skipped: --require-distinct-review-model is set and it is the builder's model`);
+			continue;
+		}
+		ledger.models[role] = next;
+		ledger.roles[role].model = next;
+		event(ledger, `${role} (${ledger.labels[role]}) hit a provider-unavailable error on ${failed}; respawned once on ${next} with the same packet and checkout`);
+		return next;
+	}
+	return null;
+}
+
 /**
  * The child's error text. Roles run with `--mode json`, where omp reports a
  * terminal provider failure only as the last assistant message's
@@ -1009,13 +1063,11 @@ async function spawnRole(
 	cwd: string,
 ): Promise<RoleSpawn> {
 	const label = ledger.labels[role];
-	const model = ledger.models[role];
 	const { packet } = buildBeadPacket({ ...input, role, output: input.output });
-	const prompt = buildRolePrompt(role, JSON.stringify(packet), { bead: ledger.bead, agent: label, model, attempt: ledger.attempt, parentSha: ledger.parent });
+	let promptBytes = 0;
 	const owned = ownedTmp(`pipeline-${role}`);
 	try {
 		const promptFile = join(owned.path, "prompt.md");
-		writeFileSync(promptFile, prompt, "utf8");
 		const overlayFile = join(owned.path, "overlay.yml");
 		writeFileSync(overlayFile, roleOverlayYaml(), "utf8");
 		if (!existsSync(overlayFile)) {
@@ -1026,20 +1078,42 @@ async function spawnRole(
 		// run in their own ovnfs checkouts.
 		const spawnCwd = role === "reviewer" ? owned.path : cwd;
 		const maxCost = env["PIPELINE_ROLE_MAX_COST"]?.trim() || undefined;
-		const argv = buildRoleSpawnArgv({ ompBin: bin(env, "PIPELINE_OMP", "omp"), promptFile, overlayFile, cwd: spawnCwd, model, label, timeoutS, ...(maxCost === undefined ? {} : { maxCost }) });
-		// A result file left by an earlier attempt must never pass for this one.
-		if (existsSync(input.output.resultFile)) unlinkSync(input.output.resultFile);
-		ledger.activeRoles.push(role);
-		let runResult: ChildRun;
-		try {
-			runResult = await shSpawn(argv, {
-				cwd: spawnCwd,
-				env: { ...env, AGENT_NAME: label },
-				timeoutS,
-			}, `role ${role} (${label}) in ${spawnCwd}`);
-		} finally {
-			ledger.activeRoles = ledger.activeRoles.filter((name) => name !== role);
+		// One spawn of the role on the ledger's current model; the prompt is
+		// rebuilt each time so its stated identity names the model that runs.
+		const runOnce = async (): Promise<ChildRun> => {
+			const model = ledger.models[role];
+			const prompt = buildRolePrompt(role, JSON.stringify(packet), { bead: ledger.bead, agent: label, model, attempt: ledger.attempt, parentSha: ledger.parent });
+			promptBytes = new TextEncoder().encode(prompt).length;
+			writeFileSync(promptFile, prompt, "utf8");
+			const argv = buildRoleSpawnArgv({ ompBin: bin(env, "PIPELINE_OMP", "omp"), promptFile, overlayFile, cwd: spawnCwd, model, label, timeoutS, ...(maxCost === undefined ? {} : { maxCost }) });
+			// A result file left by an earlier attempt must never pass for this one.
+			if (existsSync(input.output.resultFile)) unlinkSync(input.output.resultFile);
+			ledger.activeRoles.push(role);
+			try {
+				return await shSpawn(argv, {
+					cwd: spawnCwd,
+					env: { ...env, AGENT_NAME: label },
+					timeoutS,
+				}, `role ${role} (${label}) in ${spawnCwd}`);
+			} finally {
+				ledger.activeRoles = ledger.activeRoles.filter((name) => name !== role);
+			}
+		};
+		let runResult = await runOnce();
+		// A role that exited on a provider-unavailable error without a result
+		// is respawned on the next listed model with the same packet and
+		// checkout. A role that ran and wrote a verdict (REWORK/FAIL included),
+		// a usage-limit refusal, a timeout and a clean exit never fall back.
+		while (
+			runResult.rc !== 0 && !runResult.timedOut
+			&& !validRoleResult(input.output.resultFile, ledger.bead, role, label)
+			&& !providerRefused(childErrorText(runResult))
+			&& providerUnavailable(childErrorText(runResult))
+			&& advanceRoleModel(ledger, role) !== null
+		) {
+			runResult = await runOnce();
 		}
+		const model = ledger.models[role];
 		const combined = `${runResult.stdout}\n${runResult.stderr}`;
 		// A valid result file for this attempt is the role's verdict; limit
 		// strings only matter when it wrote none, and then only in the child's
@@ -1085,7 +1159,7 @@ async function spawnRole(
 		if (budget !== null && used !== null && used > budget) {
 			throw new PipelineRefusal("BUDGET_EXHAUSTED", `role ${role} (${label}) used ${used} tokens over its ${budget} budget; output discarded, parking with custody released`);
 		}
-		return { verdict: file.verdict, file, promptBytes: new TextEncoder().encode(prompt).length };
+		return { verdict: file.verdict, file, promptBytes };
 	} finally {
 		owned.cleanup();
 	}
@@ -2775,9 +2849,9 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		const fields = await readBeadFields(env, opts.bead, timeoutS);
 		const admiss = admissibility(fields);
 		const models = {
-			builder: resolveRoleModel("builder", opts, env, seat),
-			reviewer: resolveRoleModel("reviewer", opts, env, seat),
-			verifier: resolveRoleModel("verifier", opts, env, seat),
+			builder: resolveRoleModels("builder", opts, env, seat),
+			reviewer: resolveRoleModels("reviewer", opts, env, seat),
+			verifier: resolveRoleModels("verifier", opts, env, seat),
 		};
 		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths }, env, seat, lead, models);
 		// Not admissible, or a packet no role could be sent within budget:
