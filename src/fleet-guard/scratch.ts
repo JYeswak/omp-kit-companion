@@ -38,7 +38,7 @@ export interface FleetGuardBlock {
 export type ScratchCheck = (event: FleetGuardEvent, context: FleetGuardContext) => FleetGuardBlock | undefined;
 
 const AGENTS_STORING = "This repository's enabled .omp/fleet.json policy keeps scratch in repo-local var/agent-tmp; system temp and home-root writes are refused. Next: run `omp-kit scratch new --label refusal-output --json` inside your repository, then write disposable output under the returned data.dir.";
-const AGENTS_SHARED_TREE = "See AGENTS.md (shared tree: stage explicit paths, never git add -A / commit -a / add .).";
+const SHARED_TREE_REMEDY = "Shared tree: stage explicit paths, never git add -A / commit -a / add .";
 const SYSTEM_TEMP_REMEDY = "Never write to system temp: allocate owned scratch with `omp-kit scratch new --label <x> --json` (run inside your repository) and write there.";
 
 /** System temp roots (TMPWRITE1): refused in every session, whatever the calling cwd's fleet policy. */
@@ -895,7 +895,7 @@ function checkShellCommands(event: FleetGuardEvent, context: FleetGuardContext):
 		const allocation = checkTempAllocation(argv, cwd, home);
 		if (allocation) return allocation;
 		if (gitBlanketArgs(words)) return { block: true,
-			reason: `fleet-guard blanket-git: '${words.slice(0, 4).join(" ")}' stages the shared tree. ${AGENTS_SHARED_TREE}` };
+			reason: `fleet-guard blanket-git: '${words.slice(0, 4).join(" ")}' stages the shared tree. ${SHARED_TREE_REMEDY}` };
 	}
 	return undefined;
 }
