@@ -810,7 +810,9 @@ fi # normal release preparation
 # at the published source, and the two diffs must hash equal (the reproduction is the review of this mechanical
 # commit). Only then is the commit fetched into the canonical repository (OMP_KIT_RELEASE_LAND_REPO, default: the
 # checkout that started the release) and landed there by RELEASE_LAND_CMD (default `omp-kit land`) with
-# --exact-parent; land runs with cwd = that canonical repository, never the throwaway clone. A mismatch or a land
+# --exact-parent, after holding exactly the commit's own paths exclusively (RELEASE_RESERVE_CMD, default `omp-kit reserve`;
+# released by RELEASE_RELEASE_CMD, default `omp-kit release`, whatever land answered); land runs with cwd = that
+# canonical repository, never the throwaway clone. A mismatch or a land
 # refusal exits 5 with the commit named, calls land at most once and is never retried; the release stays published.
 # The compared diff is the advance commit's own (parent..advance) against the reproduction's tree change from the
 # source: they are the same bytes unless the tools or inputs of the advance changed after the cut.
@@ -851,10 +853,34 @@ land_next_version_advance() {
 		die "cannot bring $NEXT_SHA into the canonical repository $land_repo; retry: $resume"
 	[ "$(git -C "$land_repo" rev-parse --verify 'FETCH_HEAD^{commit}')" = "$NEXT_SHA" ] ||
 		die "canonical repository $land_repo did not receive exactly $NEXT_SHA; retry: $resume"
+	# NEXTVERRESERVE1 (ompkit-jx8bw): land refuses RESERVATION_REQUIRED for paths its caller does not hold exclusively.
+	# Hold exactly the advance commit's own paths in the land repository for the land, and release exactly those paths
+	# afterwards whatever land answered (never --all: the seat's other holds are not this step's).
+	local -a reserve_cmd release_cmd paths
+	local reserve_rc=0 release_rc=0 path
+	read -r -a reserve_cmd <<<"${RELEASE_RESERVE_CMD:-omp-kit reserve}"
+	read -r -a release_cmd <<<"${RELEASE_RELEASE_CMD:-omp-kit release}"
+	{ [ "${#reserve_cmd[@]}" -gt 0 ] && [ "${#release_cmd[@]}" -gt 0 ]; } ||
+		die "NEXT_VERSION_RESERVE_CMD_EMPTY: RELEASE_RESERVE_CMD or RELEASE_RELEASE_CMD names no command; retry: $resume"
+	# bash 3.2 (the macOS /bin/bash this runs under) has no mapfile.
+	paths=()
+	while IFS= read -r path; do paths+=("$path"); done < <(git -C "$ROOT" diff --name-only "$NEXT_SHA^" "$NEXT_SHA")
+	[ "${#paths[@]}" -gt 0 ] || die "NEXT_VERSION_NO_PATHS: $NEXT_SHA changes no path; retry: $resume"
 	pushd "$land_repo" >/dev/null || die "cannot enter the canonical repository $land_repo"
-	bounded 3000 "${land_cmd[@]}" --exact-parent "$NEXT_SHA" --apply --yes >"$WORK/advance-land.log" 2>&1 || land_rc=$?
+	bounded 300 "${reserve_cmd[@]}" "${paths[@]}" --reason ompkit-d8qic --ttl 3600 >"$WORK/advance-reserve.log" 2>&1 || reserve_rc=$?
+	if [ "$reserve_rc" = 0 ]; then
+		bounded 3000 "${land_cmd[@]}" --exact-parent "$NEXT_SHA" --apply --yes >"$WORK/advance-land.log" 2>&1 || land_rc=$?
+	fi
+	# A refused reserve may have granted some paths: release is safe for any path this seat does not hold.
+	bounded 300 "${release_cmd[@]}" "${paths[@]}" >"$WORK/advance-release.log" 2>&1 || release_rc=$?
 	popd >/dev/null || true
+	if [ "$reserve_rc" != 0 ]; then
+		cat "$WORK/advance-reserve.log" >&2
+		echo "release-local: refused: v$VERSION is published; NEXT_VERSION_RESERVE_REFUSED: advance $NEXT_SHA (reserve rc $reserve_rc, output above); land was not called and is not retried; once resolved: cd $land_repo && ${reserve_cmd[*]} <the ${#paths[@]} paths of $NEXT_SHA> --reason ompkit-d8qic && ${land_cmd[*]} --exact-parent $NEXT_SHA --apply --yes" >&2
+		exit 5
+	fi
 	cat "$WORK/advance-land.log" >&2
+	[ "$release_rc" = 0 ] || { cat "$WORK/advance-release.log" >&2; echo "release-local: WARNING: could not release the ${#paths[@]} next-version reservations in $land_repo (rc $release_rc); they expire with their lease" >&2; }
 	if [ "$land_rc" != 0 ]; then
 		echo "release-local: refused: v$VERSION is published; NEXT_VERSION_LAND_REFUSED: advance $NEXT_SHA (land rc $land_rc, output above); not retried; once resolved: cd $land_repo && ${land_cmd[*]} --exact-parent $NEXT_SHA --apply --yes" >&2
 		exit 5

@@ -705,7 +705,7 @@ ${releaseStage("RELEASED_AT=$(date +%s)\n", '\nelse receipt released "$URL" "$RU
 else receipt released "$URL" "$RUN_ID"; fi
 `);
 		const result = runFixture(["bash", fixture, repo, work], { cwd: repo, env: { ...f.env, TMPDIR: work,
-			AGENT_NAME: "ReleaseFixture", RELEASE_LAND_CMD: landStub, FIXTURE_CUTTER: join(repo, "scripts/release-local.sh") }, floor_s: 60 });
+			AGENT_NAME: "ReleaseFixture", RELEASE_LAND_CMD: landStub, RELEASE_RESERVE_CMD: "true", RELEASE_RELEASE_CMD: "true", FIXTURE_CUTTER: join(repo, "scripts/release-local.sh") }, floor_s: 60 });
 		const stdout = new TextDecoder().decode(result.stdout), stderr = new TextDecoder().decode(result.stderr);
 		expect(result.rc, stdout + stderr).toBe(scenario === "install-partial" ? 4 : 0);
 		expect(existsSync(installMark)).toBe(true);

@@ -45,6 +45,8 @@ git push -q origin "$2:refs/heads/main"
 `);
 	chmodSync(stub, 0o755);
 	f.env.RELEASE_LAND_CMD = stub;
+	// The advance reserves the commit's paths before land; the Board is never touched by a fixture.
+	f.env.RELEASE_RESERVE_CMD = "true"; f.env.RELEASE_RELEASE_CMD = "true";
 	return { f, source, log, before: originMain(f) };
 }
 
