@@ -265,5 +265,18 @@ REAL_BIN=$(PATH=$(printf '%s' "$PATH" | awk -v RS=: -v self="$BINDIR" '$0 != sel
 if [ -z "$REAL_BIN" ]; then
 	fail "no real br beyond the pane shim on PATH"
 fi
+# OVNFSHIJACK1 (ompkit-o4x0w): the ovnfs shim rides in the same agent-bin so a pane's ovnfs command can never start a
+# second daemon that takes the live checkout mount. ovnfs is optional: with none beyond agent-bin on PATH there is
+# nothing to guard, and a stale link is removed so a pane never resolves a shim that has no real binary to exec.
+OVNFS_SHIM="$KIT_ROOT/scripts/ovnfs-shim.sh"
+REAL_OVNFS=$(PATH=$(printf '%s' "$PATH" | awk -v RS=: -v self="$BINDIR" '$0 != self' | paste -sd: -) command -v ovnfs) || REAL_OVNFS=""
+if [ -f "$OVNFS_SHIM" ] && [ -n "$REAL_OVNFS" ]; then
+	ln -sf "$OVNFS_SHIM" "$BINDIR/ovnfs" || fail "cannot link the ovnfs shim"
+	if [ "$(PATH="$BINDIR:$PATH" command -v ovnfs)" != "$BINDIR/ovnfs" ]; then
+		fail "another ovnfs shadows the pane shim"
+	fi
+else
+	rm -f "$BINDIR/ovnfs"
+fi
 printf '%s\n' "$projection"
 [ -z "$BOARD_EXPORTS" ] || printf '%s\n' "$BOARD_EXPORTS"

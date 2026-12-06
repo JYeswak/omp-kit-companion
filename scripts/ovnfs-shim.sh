@@ -1,0 +1,145 @@
+#!/bin/sh
+# ovnfs-shim.sh — OVNFSHIJACK1 (ompkit-o4x0w): no second ovnfs daemon may take the live checkout mount.
+# Installed as `ovnfs` ahead of the real binary on an agent pane's PATH (agent-spawn-env.sh links it into
+# agent-bin next to the br shim; Tern's bin precedes ~/.local/bin, so only a projected agent-bin wins).
+#
+# The hazard: any ovnfs command autostarts a daemon on the state it resolves. XDG_STATE_HOME (or OVNFS_STATE or
+# --state) moves only the STATE; the mount default stays $HOME/checkouts, so the second daemon attaches to the live
+# mount, finds it not its own and force-unmounts every live checkout ("replacing NFS mount ... forcing unmount").
+# The shim refuses (rc 2, plain message) a command whose state is not the live daemon's and whose mount is the live
+# mount. A different explicit mount (--mount DIR, -mount DIR, OVNFS_MOUNT) passes through: that daemon is isolated.
+# Help, version, completion, config and update never start a daemon and always pass through.
+#
+# Live state is $HOME/.local/state/ovnfs and live mount is $HOME/checkouts (ovnfs's own defaults).
+# Real binary resolution: $OVNFS_REAL, else the first `ovnfs` on PATH with this shim's directory removed.
+# Runtime dependencies: POSIX sh, awk, paste.
+set -u
+
+fail() {
+	printf 'ovnfs-shim: %s\n' "$1" >&2
+	exit 4
+}
+
+# canon PATH: absolute, trailing slashes dropped, physical (symlinks resolved) as far as the path exists.
+canon() {
+	cp_path=$1
+	case "$cp_path" in
+		/*) ;;
+		*) cp_path="$PWD/$cp_path" ;;
+	esac
+	while [ "$cp_path" != "/" ] && [ "${cp_path%/}" != "$cp_path" ]; do
+		cp_path=${cp_path%/}
+	done
+	if [ -d "$cp_path" ]; then
+		(CDPATH='' cd -P -- "$cp_path" && pwd -P) && return 0
+	fi
+	cp_dir=$(dirname -- "$cp_path")
+	cp_base=$(basename -- "$cp_path")
+	if [ -d "$cp_dir" ]; then
+		cp_dir=$(CDPATH='' cd -P -- "$cp_dir" && pwd -P) || cp_dir=$(dirname -- "$cp_path")
+		case "$cp_dir" in
+			/) printf '/%s\n' "$cp_base" ;;
+			*) printf '%s/%s\n' "$cp_dir" "$cp_base" ;;
+		esac
+		return 0
+	fi
+	printf '%s\n' "$cp_path"
+}
+
+state_arg=""
+mount_arg=""
+command_word=""
+want=""
+exempt=0
+for arg in "$@"; do
+	if [ -n "$want" ]; then
+		case "$want" in
+			state) state_arg=$arg ;;
+			mount) mount_arg=$arg ;;
+		esac
+		want=""
+		continue
+	fi
+	case "$arg" in
+		--) break ;;
+		-h | --help | -help) exempt=1 ;;
+		--state | -state) want=state ;;
+		--state=* | -state=*) state_arg=${arg#*=} ;;
+		--mount | -mount) want=mount ;;
+		--mount=* | -mount=*) mount_arg=${arg#*=} ;;
+		-*) ;;
+		*) [ -n "$command_word" ] || command_word=$arg ;;
+	esac
+done
+case "$command_word" in
+	"" | help | version | completion | config | update) exempt=1 ;;
+esac
+
+if [ "$exempt" = 0 ]; then
+	if [ -z "${HOME:-}" ] || [ "$HOME" = "/" ]; then
+		fail "HOME is unset or root; refusing to judge the ovnfs state"
+	fi
+	live_state=$(canon "$HOME/.local/state/ovnfs")
+	live_mount=$(canon "$HOME/checkouts")
+	if [ -n "$state_arg" ]; then
+		want_state=$state_arg
+	elif [ -n "${OVNFS_STATE:-}" ]; then
+		want_state=$OVNFS_STATE
+	elif [ -n "${XDG_STATE_HOME:-}" ]; then
+		want_state="$XDG_STATE_HOME/ovnfs"
+	else
+		want_state="$HOME/.local/state/ovnfs"
+	fi
+	if [ -n "$mount_arg" ]; then
+		want_mount=$mount_arg
+	elif [ -n "${OVNFS_MOUNT:-}" ]; then
+		want_mount=$OVNFS_MOUNT
+	else
+		want_mount="$HOME/checkouts"
+	fi
+	want_state=$(canon "$want_state")
+	want_mount=$(canon "$want_mount")
+	if [ "$want_state" != "$live_state" ] && [ "$want_mount" = "$live_mount" ]; then
+		{
+			printf 'ovnfs-shim: refused. This command would run an ovnfs daemon on state %s, not the live daemon state %s,\n' "$want_state" "$live_state"
+			printf 'and that daemon would take the live checkout mount %s and force-unmount every live checkout.\n' "$live_mount"
+			printf 'Pass --mount <a different private directory> with your state, or unset XDG_STATE_HOME / OVNFS_STATE / --state.\n'
+		} >&2
+		exit 2
+	fi
+fi
+
+real="${OVNFS_REAL:-}"
+if [ -z "$real" ]; then
+	self_dir=$(dirname -- "$0") || fail "OVNFS_SHIM_NO_REAL_OVNFS cannot resolve shim directory"
+	case "$self_dir" in
+		/*) ;;
+		*) self_dir="$PWD/$self_dir" ;;
+	esac
+	rest=$(printf '%s' "${PATH:-}" | awk -v RS=: -v self="$self_dir" '$0 != self' | paste -sd: -) || fail "OVNFS_SHIM_NO_REAL_OVNFS cannot filter PATH"
+	real=$(PATH="$rest" command -v ovnfs) || fail "OVNFS_SHIM_NO_REAL_OVNFS no real ovnfs beyond the shim on PATH"
+fi
+self_path=$0
+case "$self_path" in
+	/*) ;;
+	*) self_path="$PWD/$self_path" ;;
+esac
+while [ -L "$self_path" ]; do
+	link=$(readlink "$self_path") || break
+	case "$link" in
+		/*) self_path="$link" ;;
+		*) self_path="$(dirname -- "$self_path")/$link" ;;
+	esac
+done
+real_path=$real
+while [ -L "$real_path" ]; do
+	link=$(readlink "$real_path") || break
+	case "$link" in
+		/*) real_path="$link" ;;
+		*) real_path="$(dirname -- "$real_path")/$link" ;;
+	esac
+done
+if [ "$real_path" = "$self_path" ]; then
+	fail "OVNFS_SHIM_LOOP refusing to exec the shim itself (no real ovnfs beyond it on PATH)"
+fi
+exec "$real" "$@"
