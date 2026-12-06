@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { lifecycleGaps, loadLifecycleManifest, renderLifecycleDoc, validateLifecycleManifest, type LifecycleManifest } from "../../src/lifecycle.ts";
-import { LIFECYCLE_FILE_CAP, runLoopClose, type LoopCloseBrResult } from "../../src/loop-close.ts";
+import { lifecycleGaps, loadLifecycleManifest, renderLifecycleDoc, validateLifecycleManifest } from "../../src/lifecycle.ts";
+import type { LifecycleManifest } from "../../src/lifecycle.ts";
+import { LIFECYCLE_FILE_CAP, runLoopClose } from "../../src/loop-close.ts";
+import type { LoopCloseBrResult } from "../../src/loop-close.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
@@ -179,4 +181,26 @@ test("LIFECYCLEMANIFEST1: the shipped manifest files at most 5 gap beads per run
 	expect(seen.size).toBe(gaps.length);
 	// The first run files the first CAP gaps in manifest order.
 	expect(titles).toEqual(gaps.slice(0, LIFECYCLE_FILE_CAP).map(gap => `LIFECYCLE: ${gap.phase} missing ${gap.facet}`));
+});
+
+// Shared by every lifecycle gap bead (LIFECYCLE_GAP=PHASE:FACET); LIFECYCLE_MANIFEST points at the manifest under test
+// (scripts/plant-parent.sh sets it to the parent's copy). Without LIFECYCLE_GAP the test has no gap to check and skips.
+test.skipIf(process.env.LIFECYCLE_GAP === undefined)("LIFECYCLEGAPFILLED1: the named lifecycle gap is filled in the manifest under test", () => {
+	const gap = process.env.LIFECYCLE_GAP ?? "";
+	const split = gap.lastIndexOf(":");
+	const phase = split > 0 ? gap.slice(0, split) : "";
+	const facet = split > 0 ? gap.slice(split + 1) : "";
+	expect(["verbs", "doc", "test", "metric"]).toContain(facet);
+	expect(phase).not.toBe("");
+	const loaded = loadLifecycleManifest(process.env.LIFECYCLE_MANIFEST ?? join(ROOT, "docs", "lifecycle.json"));
+	expect(loaded.reason).toBe("ok");
+	const manifest = loaded.manifest as LifecycleManifest;
+	expect(validateLifecycleManifest(manifest, ROOT)).toEqual([]);
+	const row = manifest.rows.find(candidate => candidate.phase === phase);
+	expect(row).toBeDefined();
+	expect(lifecycleGaps(manifest).some(open => open.phase === phase && open.facet === facet)).toBe(false);
+	if (facet === "metric") {
+		expect(row!.metric).not.toBe("UNKNOWN");
+		expect(typeof row!.note === "string" && row!.note.trim() !== "").toBe(true);
+	}
 });

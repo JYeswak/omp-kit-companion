@@ -39,7 +39,8 @@
 			"verbs": ["verify", "preflight commit"],
 			"doc": "docs/phases.md",
 			"test": "tests/cli/verify.test.ts",
-			"metric": "UNKNOWN"
+			"metric": "closes_7d",
+			"note": "Every close goes through the one `omp-kit verify` verb, so closes_7d counts beads whose shipped behavior a non-author replayed against its acceptance, not beads that were merely green in CI."
 		},
 		{
 			"phase": "release",

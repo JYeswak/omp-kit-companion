@@ -16,7 +16,7 @@ and comments when a gap closes. Quiet refusal codes are diagnostics, not retirem
 | validate | The need survives a falsifiable proposition (problem, appetite, price). | — | — | — | `UNKNOWN` |
 | plan | Beads carry what, why and acceptance with no uncovered letters. | `planning score`, `planning convert`, `mission validate`, `mission anchor` | `docs/mission-anchor-mapping.md` | `tests/cli/planning-score.test.ts` | `creates_7d` |
 | build | Checked work lands on main through a gate. | `land`, `scratch new` | `docs/land.md` | `tests/cli/land.test.ts` | `closes_7d` |
-| verify | Shipped behavior is proven live, not just green in CI. | `verify`, `preflight commit` | `docs/phases.md` | `tests/cli/verify.test.ts` | `UNKNOWN` |
+| verify | Shipped behavior is proven live, not just green in CI. | `verify`, `preflight commit` | `docs/phases.md` | `tests/cli/verify.test.ts` | `closes_7d` |
 | release | A signed, reversible release reaches users. | — | `docs/release-procedure.md` | `tests/cli/release-local.test.ts` | `UNKNOWN` |
 | launch | Readiness (asset freeze, runbook, value metric, rollback) is pinned before users arrive. | `milestone launch` | `docs/phases.md` | `tests/cli/milestone-launch.test.ts` | `UNKNOWN` |
 | operate | Services stay green and support answers. | `service status`, `service run` | `docs/service-contract.md` | `tests/cli/service.test.ts` | `UNKNOWN` |
@@ -26,6 +26,7 @@ and comments when a gap closes. Quiet refusal codes are diagnostics, not retirem
 
 ## Row notes
 
+- `verify`: Every close goes through the one `omp-kit verify` verb, so closes_7d counts beads whose shipped behavior a non-author replayed against its acceptance, not beads that were merely green in CI.
 - `release`: Automated by scripts/release-local.sh and the kit-update job; no registry verb.
 - `measure-value`: CFS is the product the kit guides, so its value field is this phase's number; every other managed project's value_<slug> prints beside it on the daily line.
 
@@ -33,7 +34,6 @@ and comments when a gap closes. Quiet refusal codes are diagnostics, not retirem
 
 - `discover`: metric
 - `validate`: verbs, doc, test, metric
-- `verify`: metric
 - `release`: verbs, metric
 - `launch`: metric
 - `operate`: metric
