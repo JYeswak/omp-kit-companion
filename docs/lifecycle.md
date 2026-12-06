@@ -12,7 +12,7 @@ and comments when a gap closes. Quiet refusal codes are diagnostics, not retirem
 
 | Phase | Exit criterion | Verbs | Doc | Test | Metric |
 |---|---|---|---|---|---|
-| discover | A user need is recorded as checkable text. | `intake` | `docs/phases.md` | `src/intake-verb.test.ts` | `UNKNOWN` |
+| discover | A user need is recorded as checkable text. | `intake` | `docs/phases.md` | `src/intake-verb.test.ts` | `creates_7d` |
 | validate | The need survives a falsifiable proposition (problem, appetite, price). | — | — | — | `UNKNOWN` |
 | plan | Beads carry what, why and acceptance with no uncovered letters. | `planning score`, `planning convert`, `mission validate`, `mission anchor` | `docs/mission-anchor-mapping.md` | `tests/cli/planning-score.test.ts` | `creates_7d` |
 | build | Checked work lands on main through a gate. | `land`, `scratch new` | `docs/land.md` | `tests/cli/land.test.ts` | `closes_7d` |
@@ -26,13 +26,13 @@ and comments when a gap closes. Quiet refusal codes are diagnostics, not retirem
 
 ## Row notes
 
+- `discover`: A user need becomes checkable text when `omp-kit intake` files it as a bead with what, why and acceptance, so creates_7d (beads created per week) counts the needs recorded as checkable text.
 - `verify`: Every close goes through the one `omp-kit verify` verb, so closes_7d counts beads whose shipped behavior a non-author replayed against its acceptance, not beads that were merely green in CI.
 - `release`: Automated by scripts/release-local.sh and the kit-update job; no registry verb.
 - `measure-value`: CFS is the product the kit guides, so its value field is this phase's number; every other managed project's value_<slug> prints beside it on the daily line.
 
 ## Open gaps
 
-- `discover`: metric
 - `validate`: verbs, doc, test, metric
 - `release`: verbs, metric
 - `launch`: metric

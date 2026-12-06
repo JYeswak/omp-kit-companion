@@ -7,7 +7,8 @@
 			"verbs": ["intake"],
 			"doc": "docs/phases.md",
 			"test": "src/intake-verb.test.ts",
-			"metric": "UNKNOWN"
+			"metric": "creates_7d",
+			"note": "A user need becomes checkable text when `omp-kit intake` files it as a bead with what, why and acceptance, so creates_7d (beads created per week) counts the needs recorded as checkable text."
 		},
 		{
 			"phase": "validate",
