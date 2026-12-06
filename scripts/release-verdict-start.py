@@ -59,8 +59,23 @@ def producer(*args: str) -> list[str]:
     return ["sh", str(Path(__file__).resolve().with_name("release-verdict.sh")), *args]
 
 
+def state_dir(root: Path) -> Path:
+    return Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "omp-kit" / "release-qualification"
+
+
+def scratch_dir(root: Path) -> Path:
+    # The detached producer owns its scratch under the repo: never the caller's TMPDIR (a cut releases that
+    # while this worker still runs) and never /tmp, where kitlib_tmp falls back when TMPDIR is unset.
+    scratch = state_dir(root) / "tmp"
+    scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return scratch
+
+
 def producer_env(root: Path) -> dict[str, str]:
     env = dict(os.environ)
+    env.pop("TMP", None)
+    env.pop("TEMP", None)
+    env["TMPDIR"] = str(scratch_dir(root))
     env.pop("RELEASE_VERDICT_ROOT", None)
     env.pop("RELEASE_VERDICT_COPY", None)
     env["RELEASE_VERDICT_REPO"] = str(root)
@@ -312,11 +327,12 @@ def main(argv: list[str]) -> int:
     if quiet and expected is not None:
         log(f"publication wait {quiet}s for {expected}")
         time.sleep(quiet)
+    state = state_dir(root)
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    scratch_dir(root)
     rows = published(root, expected)
     if not rows:
         return 1
-    state = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "omp-kit" / "release-qualification"
-    state.mkdir(parents=True, exist_ok=True, mode=0o700)
     with closing(sqlite3.connect(state / "requests-v1.sqlite3", timeout=60)) as db:
         db.executescript(SCHEMA)
         enqueue(db, root, rows, expected, base, owner)

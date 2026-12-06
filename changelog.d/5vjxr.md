@@ -1,0 +1,2 @@
+### Fixed
+- The detached per-land qualifier no longer inherits the caller's scratch directory. After a release cut released its scratch `TMPDIR`, every later verdict died at `kitlib tmp: root ... is not a directory`, so the new main was never qualified. The qualifier now removes `TMP`/`TEMP` and runs every producer call with `TMPDIR` set to its own `<git-common-dir>/omp-kit/release-qualification/tmp` (ompkit-5vjxr).
