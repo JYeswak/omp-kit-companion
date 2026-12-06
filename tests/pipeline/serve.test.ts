@@ -34,12 +34,20 @@ test("serve posts to the Board only for a BLOCKED fixture", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-s3");
 	h.setReady(["kit-s3"]);
-	const out = await h.run("serve", {
+	const tick = (): Promise<{ code: number; data: Record<string, unknown> }> => h.run("serve", {
 		"--repo": h.repo,
 		"--result-dir": h.resultDir,
 		"--board-channel": "testchan",
 		"--once": true,
-	}, { KIT_LAND_RC: "1", KIT_LAND_TEXT: "RED MAIN andon: main-role FAIL" });
+	}, { KIT_LAND_RC: "1", KIT_LAND_TEXT: "RED MAIN andon: main-role FAIL", PIPELINE_DEFER_MAX_TICKS: "1" });
+	// A red main is a wait first: listed as deferred, nothing posted.
+	const waiting = await tick();
+	expect(waiting.code).toBe(0);
+	expect((waiting.data["beads"] as { state: string }[])[0]?.state).toBe("DEFERRED:land-red-main");
+	expect((waiting.data["deferred"] as { bead: string; code: string }[]).map((row) => `${row.bead}:${row.code}`)).toEqual(["kit-s3:land-red-main"]);
+	expect(h.calls("vb").length).toBe(0);
+	// Past the tick limit it is BLOCKED and posts once.
+	const out = await tick();
 	expect(out.code).toBe(0);
 	const beads = out.data["beads"] as { bead: string; state: string }[];
 	expect(beads[0]?.state).toBe("BLOCKED:land-red-main");

@@ -60,7 +60,11 @@ test("a run BLOCKED at the reviewer gate (bead in_review) leaves its bead open w
 test("a run BLOCKED at land after in_review (red main) also returns the claim", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-crel2");
-	const out = await h.run("run", FLAGS(h, "kit-crel2"), { KIT_LAND_RC: "1" });
+	const red = { KIT_LAND_RC: "1", PIPELINE_DEFER_MAX_TICKS: "1" };
+	const waiting = await h.run("run", FLAGS(h, "kit-crel2"), red);
+	expect(waiting.data["state"]).toBe("DEFERRED:land-red-main");
+	// Past the limit the run is BLOCKED and returns the claim.
+	const out = await h.run("run", FLAGS(h, "kit-crel2"), red);
 	expect(out.data["state"]).toBe("BLOCKED:land-red-main");
 	expect(beadOf(h, "kit-crel2")).toEqual({ ...beadOf(h, "kit-crel2"), status: "open", assignee: null });
 }, fixtureDeadlineS(120) * 1000);

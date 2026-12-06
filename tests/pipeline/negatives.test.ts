@@ -6,7 +6,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildBeadPacket, PacketError } from "../../src/bead-packet.ts";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
-import { makeHarness, type Harness } from "./harness.ts";
+import { makeHarness } from "./harness.ts";
+import type { Harness } from "./harness.ts";
 
 function flags(h: Harness, bead: string, extra: Record<string, string | true> = {}): Record<string, string | true> {
 	return { "--bead": bead, "--repo": h.repo, "--parent": h.parent, "--result-dir": h.resultDir, "--board-channel": "testchan", ...extra };
@@ -72,12 +73,17 @@ test("planted: overlapping reservation is BLOCKED with custody released and one 
 	expect(posts[0]).toMatch(/TestLead/);
 }, fixtureDeadlineS(60) * 1000);
 
-test("planted: red-main land refusal is BLOCKED with no retry", async () => {
+test("planted: red-main land refusal defers first, then is BLOCKED past the tick limit with one mention", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-neg6");
-	const out = await h.run("run", flags(h, "kit-neg6"), { KIT_LAND_RC: "1", KIT_LAND_TEXT: "RED MAIN andon: main-role FAIL" });
+	const red = { KIT_LAND_RC: "1", KIT_LAND_TEXT: "RED MAIN andon: main-role FAIL", PIPELINE_DEFER_MAX_TICKS: "1" };
+	const first = await h.run("run", flags(h, "kit-neg6"), red);
+	expect(first.data["state"]).toBe("DEFERRED:land-red-main");
+	expect(h.calls("vb").length).toBe(0);
+	// Past the limit the refusal is the terminal state it always was.
+	const out = await h.run("run", flags(h, "kit-neg6"), red);
 	expect(out.data["state"]).toBe("BLOCKED:land-red-main");
-	expect(h.calls("kit").filter((line) => /(^| )land /.test(line)).length).toBe(1);
+	expect(h.calls("kit").filter((line) => /(^| )land /.test(line)).length).toBe(2);
 	const posts = h.calls("vb");
 	expect(posts.length).toBe(1);
 	expect(posts[0]).toMatch(/TestLead/);

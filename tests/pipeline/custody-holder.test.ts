@@ -151,12 +151,18 @@ test("a run blocked at land releases the paths from the seat that holds them by 
 	const h = await makeHarness();
 	installHoldTable(h);
 	h.mkBead("kit-hold4");
-	const out = await runPipeline(h, "kit-hold4", { KIT_LAND_RC: "1" });
+	const red = { KIT_LAND_RC: "1", PIPELINE_DEFER_MAX_TICKS: "1" };
+	// The first refusal is a deferral: the seat keeps its hold on the candidate paths while it waits.
+	const first = await runPipeline(h, "kit-hold4", red);
+	expect(first.data["state"]).toBe("DEFERRED:land-red-main");
+	expect(table(h, "holds")).toEqual(held(atLand("kit-hold4"), SEAT));
+	// Past the tick limit the refusal is terminal and the hold is released.
+	const out = await runPipeline(h, "kit-hold4", red);
 	expect(String(out.data["state"])).toMatch(/^BLOCKED:/);
 	expect(table(h, "holds-at-land")).toEqual(held(atLand("kit-hold4"), SEAT));
 	expect(table(h, "holds")).toEqual({});
 	expect(holdLog(h)).toContain(`AGENT_NAME=${SEAT} omp-kit release ${atLand("kit-hold4").join(" ")} --project ${h.repo}`);
-}, fixtureDeadlineS(60) * 1000);
+}, fixtureDeadlineS(120) * 1000);
 
 test("a rework builder runs under a new label and its hold follows it", async () => {
 	const h = await makeHarness();
