@@ -805,6 +805,22 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 fi # normal release preparation
 
+# NEXTVERRACE1 (ompkit-9xe2j): the advance's commit gate outlasts the conveyor's landing interval, so hosted main is usually
+# newer than the advance's parent by now. scripts/next-version-advance.sh re-parents the advance onto the new tip when
+# every commit since its parent is disjoint from the advance's paths, and refuses MAIN_MOVED on any overlap. It is read
+# from $ROOT (the hosted-main clone) only when main moved, so an advance of an unmoved main needs nothing from it.
+next_version_reparent_if_moved() {
+	local resume="release-local --advance-only --version $VERSION" helper="$ROOT/scripts/next-version-advance.sh"
+	bounded 300 git -C "$ROOT" fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' ||
+		die "v$VERSION is published; NEXT_VERSION_FETCH_FAILED: cannot fetch hosted main before landing $NEXT_SHA; retry: $resume"
+	[ "$(git -C "$ROOT" rev-parse "$NEXT_SHA^")" != "$(git -C "$ROOT" rev-parse refs/remotes/origin/main)" ] || return 0
+	[ -f "$helper" ] ||
+		die "NEXT_VERSION_MAIN_MOVED: hosted main is no longer the parent of $NEXT_SHA and $helper is absent; retry from a fresh clone"
+	# shellcheck source=scripts/next-version-advance.sh
+	. "$helper" || die "cannot load $helper; retry: $resume"
+	next_version_reparent
+}
+
 # NEXTVERAUTO1 (ompkit-e9b76): a hosted-main advance run is never published by a plain push. Its commit is produced a
 # second time by an independent --advance-only --caller-commit-next-version run in a disposable clone of hosted main
 # at the published source, and the two diffs must hash equal (the reproduction is the review of this mechanical
@@ -825,8 +841,7 @@ land_next_version_advance() {
 	if [ -z "$land_repo" ] || ! git -C "$land_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 		die "NEXT_VERSION_LAND_REPO_MISSING: OMP_KIT_RELEASE_LAND_REPO is not a repository (${land_repo:-unset}); retry: $resume"
 	fi
-	[ "$(git -C "$ROOT" rev-parse "$NEXT_SHA^")" = "$(git -C "$ROOT" rev-parse refs/remotes/origin/main)" ] ||
-		die "NEXT_VERSION_MAIN_MOVED: hosted main is no longer the parent of $NEXT_SHA; retry from a fresh clone"
+	next_version_reparent_if_moved
 	origin="$(git -C "$ROOT" config --get remote.origin.url)" || die "cannot resolve origin for the next-version reproduction; retry: $resume"
 	rm -rf "$repro"
 	if ! bounded 300 git clone --quiet --no-hardlinks --branch main -- "$origin" "$repro" ||
@@ -849,6 +864,8 @@ land_next_version_advance() {
 		exit 5
 	fi
 	say "next-version reproduction matches $NEXT_SHA ($produced)"
+	# The reproduction took minutes: land the advance on whatever hosted main is now, not on what it was at the commit.
+	next_version_reparent_if_moved
 	bounded 300 git -C "$land_repo" fetch --quiet "$ROOT" refs/heads/main ||
 		die "cannot bring $NEXT_SHA into the canonical repository $land_repo; retry: $resume"
 	[ "$(git -C "$land_repo" rev-parse --verify 'FETCH_HEAD^{commit}')" = "$NEXT_SHA" ] ||
