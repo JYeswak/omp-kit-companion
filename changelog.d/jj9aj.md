@@ -1,2 +1,0 @@
-### Fixed
-- A killed `pipeline run` no longer leaves path holds that block the files for the whole one-hour lease and stack on rerun. The run ledger names each hold on disk before the reserve call that can create it; a rerun of the bead releases the hold its ledger names before reserving again (so a set is never doubled), a terminal ledger whose release was refused retries it on rerun, a refused reserve that granted part of the paths is released with the rest of the custody, and a run stopped by SIGTERM or SIGINT releases its hold before it exits (ompkit-jj9aj).
