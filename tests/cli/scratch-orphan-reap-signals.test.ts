@@ -1,10 +1,11 @@
 // Runtime coverage: src/scratch.ts, src/kitlib/proc.ts, src/kitlib/lock.ts, src/kitlib/run.ts, src/kitlib/tmp.ts
 import { expect, test } from "bun:test";
-import { closeSync, existsSync, linkSync, openSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, linkSync, mkdirSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyScratch, defaultRunner, killOrphan } from "../../src/scratch.ts";
 import { isDead, probeIncarnationSync } from "../../src/kitlib/proc.ts";
 import { run } from "../../src/kitlib/run.ts";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { eligible, repo, runtimeFixture, scratchModule, supported } from "./scratch-orphan-reap.helpers.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
@@ -292,4 +293,33 @@ test.skipIf(!supported)("LSOFLOAD1: a seat that becomes live during the last ino
 		expect(signals).toEqual([]);
 		expect(probeIncarnationSync(child).state).toBe("live");
 	});
+}, fixtureDeadlineS(25) * 1000);
+
+// VERIFYENV1 (ompkit-tkelq): under a host that sets PI_TOUCH_SOCK the PYTHONPATH sitecustomize opens a unix socket in every
+// interpreter, so the fixture child held a descriptor the orphan proof (rightly) refuses as unattributed ownership, and
+// every LSOFLOAD1-style precondition failed with process-file-linkage-unproven. The fixture must not hand it the channel.
+test.skipIf(!supported)("replay env: a host-injected interpreter socket never reaches the fixture child", async () => {
+	mkdirSync(join(repo, "var", "agent-tmp"), { recursive: true, mode: 0o700 });
+	const hook = ownedTmp("replay-env-hook", { root: join(repo, "var", "agent-tmp") });
+	writeFileSync(join(hook.path, "sitecustomize.py"), 'import os, socket\nif os.environ.get("PI_TOUCH_SOCK"):\n    _held = socket.socketpair()\n', { mode: 0o600 });
+	const keys = ["PI_TOUCH_SOCK", "PI_TOUCH_ID", "PYTHONPATH"] as const;
+	const saved = new Map(keys.map(key => [key, process.env[key]]));
+	process.env.PI_TOUCH_SOCK = "replay-env";
+	process.env.PI_TOUCH_ID = "replay-env";
+	process.env.PYTHONPATH = hook.path;
+	try {
+		await runtimeFixture(async fixture => {
+			const child = await fixture.launch("replay-env", { inline: true });
+			const lsof = defaultRunner(["lsof", "-nP", "-a", "-p", String(child.pid), "-d", "0-12", "-Fft"], { timeoutMs: fixtureDeadlineS(5) * 1000 });
+			expect(lsof.code).toBe(0);
+			expect(lsof.stdout).not.toContain("tunix");
+			eligible(child, fixture);
+		});
+	} finally {
+		for (const key of keys) {
+			const old = saved.get(key);
+			if (old === undefined) delete process.env[key]; else process.env[key] = old;
+		}
+		hook.cleanup();
+	}
 }, fixtureDeadlineS(25) * 1000);

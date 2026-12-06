@@ -137,8 +137,11 @@ if (${options.inline === true}) {
   argv = [${JSON.stringify(python)}, script];
 }
 const controller = new AbortController();
+// REPLAYENV: a host that sets PI_TOUCH_SOCK also puts a sitecustomize on PYTHONPATH that opens a unix socket in every interpreter
+// (fd 3). The orphan proof refuses a process holding a socket it cannot attribute, so the fixture child never inherits the channel.
+const interpreterEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PI_TOUCH_")));
 const running = run(argv, { deadline_s: 180, grace_s: 0.2, max_output_bytes: 4096,
-  cwd: ${options.fdOnly ? JSON.stringify(fixtureRepo) : "made.dir"}, env: { ...process.env, TMPDIR: made.dir }, signal: controller.signal, outlive_parent: true });
+  cwd: ${options.fdOnly ? JSON.stringify(fixtureRepo) : "made.dir"}, env: { ...interpreterEnv, TMPDIR: made.dir }, signal: controller.signal, outlive_parent: true });
 const ready = join(made.dir, "ready.json"), deadline = Date.now() + 10000;
 try {
   // This observes a real OS child after its descriptors are detached; fake clocks cannot publish readiness.
