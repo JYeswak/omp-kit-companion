@@ -1,0 +1,107 @@
+[
+  {
+    "path": "tests/cli/apply-policy.test.ts",
+    "bead": "ompkit-5ijlp",
+    "evidence": "5b59c4307db0b21ab40e18d2a93e2ddb0899f229.main.4d57b4bb8e179923001632f4dfeb94df504d050a19384549f0184cd9c3926eec.json"
+  },
+  {
+    "path": "tests/cli/e2e-signal.test.ts",
+    "bead": "ompkit-q0cjy",
+    "evidence": "18833a8b213d4ad77cdd563887028d5325742c49.main.da59b1b5a9be6b70ce7b11999ac4b47476f27bc2adcfca161c33ba269c446567.json"
+  },
+  {
+    "path": "tests/cli/false-fire.test.ts",
+    "bead": "ompkit-o1kuy",
+    "evidence": "343caa44c7cb42b63a2acb4b81620a1f1682c5e3.main.f0834f079f03826a776711adfc1dc2c7ce63455dd81141c978f08b1025b8701c.json"
+  },
+  {
+    "path": "tests/cli/fixed-env.test.ts",
+    "bead": "ompkit-o1kuy",
+    "evidence": "bd94c2f33f3e83781bde0dc8080d5fd265310be6.main.2cd60088452a403e47db8514d1b9bc5d23a92dd7d189c84f25e6510447e5f605.json"
+  },
+  {
+    "path": "tests/cli/fleet-round.test.ts",
+    "bead": "ompkit-owu6p",
+    "evidence": "76aa1af7db582844a5bcd59f0de7f8f1d44397c8.main.adce1db8ecff74cb4aac5efaa4b9397011a5933c2e9e994de97919b6520e2af9.json"
+  },
+  {
+    "path": "tests/cli/heavy-lanes.test.ts",
+    "bead": "ompkit-o1kuy",
+    "evidence": "e879b6b90f56478e23bf866eeb7f586caf9a00ac.main.06dd8d54dc864828f6173640d4dbc190dacc475f587175808d0b350a2ad01e00.json"
+  },
+  {
+    "path": "tests/cli/index-lock.test.ts",
+    "bead": "ompkit-o1kuy",
+    "evidence": "c8a4578e22e68ff84f5cf43b6a0410cdabec12f5.main.2ea61477d7cfcde9e86dbac4eaa256129ee2a63e050d98e4ceffed2f04a22a74.json"
+  },
+  {
+    "path": "tests/cli/kit-update-job.test.ts",
+    "bead": "ompkit-5ijlp",
+    "evidence": "079c02f7916d79fc43b2520069cdc73b84443db1.main.26c53e31ace6ea6b7ceb2b8365ee7cd5d4b5dfc09105647538ad9a0d169dd73b.json"
+  },
+  {
+    "path": "tests/cli/kit-update-relink.test.ts",
+    "bead": "ompkit-o1kuy",
+    "evidence": "74aefb8a0a8bc826ff8e4f493dea49ca98aedb18.main.0ac630c4661eda8e1ab03291aaf6b95b8de0d0eba8d1b6f3e6f80cf4f3fd883f.json"
+  },
+  {
+    "path": "tests/cli/kit-update.test.ts",
+    "bead": "ompkit-303pf",
+    "evidence": "1ba449d95a7325c3a395656cac2544383d52b071.main.07098fe4d12ec92011b9e3f3837a53311f1f0f9a5fda0344c8bc94c4ddeb969a.json"
+  },
+  {
+    "path": "tests/cli/package-release-live.test.ts",
+    "bead": "ompkit-303pf",
+    "evidence": "42d7cd689996dd527002b63dc35c508031f83fed.main.d190395c229722992049b5b707e913a518163f3e4d58c79c61c14372d354f035.json"
+  },
+  {
+    "path": "tests/cli/reducer.test.ts",
+    "bead": "ompkit-o1kuy",
+    "evidence": "8482c569c07c984d6f847cbb30eee1e70a2fce08.main.2c5eaed0cee5e7f015764bde623b581f9634230aca6c1474f01c00d33c8ef0b2.json"
+  },
+  {
+    "path": "tests/cli/regex-budget.test.ts",
+    "bead": "ompkit-303pf",
+    "evidence": "0e057ab6fbe676b09acb9c7b0bfb14faf281ffc3.main.fc5ee20b29b8ef93a7ecfe6866ee68ecb72e96c8950a588229b537714a77f984.json"
+  },
+  {
+    "path": "tests/cli/scratch-capability.test.ts",
+    "bead": "ompkit-o1kuy",
+    "evidence": "bad6430629f42686d8950c8edf3e8b6632b2b391.main.149db4b89e1732815d1957be5d0c109b275ec5e73d8b2868132a7aecab4cf22d.json"
+  },
+  {
+    "path": "tests/cli/scratch-incarnation.test.ts",
+    "bead": "ompkit-ggm3x",
+    "evidence": "48a4e406d1c5a1f38e803802fd58a683e8ba65c3.main.affd72956148be5d8dfcef2df8ffc66c1c33e5789453ca06c3eb6f75199e1bee.json"
+  },
+  {
+    "path": "tests/cli/scratch-kitlib.test.ts",
+    "bead": "ompkit-ggm3x",
+    "evidence": "02807b6ebd9c798657421171868dee3baa37e5ec.main.98545442ab666c10f5de3938a709edfabf523f3febe718f023baa950ab164369.json"
+  },
+  {
+    "path": "tests/cli/scratch-orphan-reap-signals.test.ts",
+    "bead": "ompkit-ggm3x",
+    "evidence": "2d05f96c5d897cdd9af2c3c3ef604e2df1587620.main.b19adeff4258411d82de17d4a19a0af67891a94fb3e34f8fbdfc8857c5397099.json"
+  },
+  {
+    "path": "tests/cli/scratch-seat-owner.test.ts",
+    "bead": "ompkit-o1kuy",
+    "evidence": "2d098f2e08f0b0cec1eecc7dbb08771797e2644f.main.42f2e311009c3c5bb5b4a5758e6a7e87cee27625d688f2443f4de75acba750c1.json"
+  },
+  {
+    "path": "tests/cli/send.test.ts",
+    "bead": "ompkit-o1kuy",
+    "evidence": "74aefb8a0a8bc826ff8e4f493dea49ca98aedb18.main.0ac630c4661eda8e1ab03291aaf6b95b8de0d0eba8d1b6f3e6f80cf4f3fd883f.json"
+  },
+  {
+    "path": "tests/cli/service.test.ts",
+    "bead": "ompkit-7nsnu",
+    "evidence": "0bcbac0a0556693bcaf163c40644de2963e863d0.main.bf488a578e72f0f55afd35cc624fea89f80e89ff9e18b2d8184cc7cf61beb721.json"
+  },
+  {
+    "path": "tests/cli/test-runner.test.ts",
+    "bead": "ompkit-ru13a",
+    "evidence": "013ffded3eba0f2e16c8b51c16f0a329d125bc22.main.9ae2fd55b0bc2ff50eddd5b2e6be68a3f0f03c76186ca8c33a66173aef30d74e.json"
+  }
+]

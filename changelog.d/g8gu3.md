@@ -1,0 +1,3 @@
+- A test file listed in `tests/flake-quarantine.json` with an owner bead and a verdict record in which it failed and then passed on the same tree no longer fails the main full-suite verdict or the land gate; each quarantined failure is named as `QUARANTINED <path> (<bead>)`.
+- A quarantine row with no bead, or with evidence that does not validate, is refused and named; every failure outside the list still fails as before.
+- A quarantined file is excused only when this run's failing test names are among the flaky tests its evidence record shows failing then passing, and its owner bead is open, in progress or blocked in the tracker; a missing, closed or unreadable bead, or a new failing test, still fails.

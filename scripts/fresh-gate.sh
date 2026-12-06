@@ -745,6 +745,23 @@ run_affected_tests() {
 		[ "$tests_rc" -ne 0 ] || tests_rc=1
 	fi
 	fi
+	# FLAKEQUAR1 (ompkit-g8gu3): rc 1 is the ordinary test-failure status. Failing local rows that are all quarantined
+	# (tests/flake-quarantine.json: owner bead + store evidence, validated by the store) do not fail the gate, and each is
+	# named. A failing worker row, any row outside the list, a refused row or an incomplete row set stays RED.
+	: >"$WORK/quarantined-files"
+	if [ "$tests_rc" -eq 1 ] && [ -s "$metric_declared" ] && { [ "${remote_ok:-0}" != 1 ] || [ "${remote_failed:-0}" -eq 0 ]; }; then
+		quarantine_logs=
+		for quarantine_log in "$tests_out" "$WORK/fallback-bun.out"; do
+			[ ! -f "$quarantine_log" ] || quarantine_logs="$quarantine_logs --log $quarantine_log"
+		done
+		# shellcheck disable=SC2086
+		if quarantined=$(cd "$SCRIPT_DIR" && python3 ./full-suite-verdict-store.py quarantine-excuse --repo "$timing_repo" \
+			--rows "$metric_rows" --declared "$metric_declared" --judge-root "$SCRIPT_DIR/.." $quarantine_logs); then
+			printf '%s\n' "$quarantined"
+			printf '%s\n' "$quarantined" | awk '$1 == "QUARANTINED" { print $2 }' >"$WORK/quarantined-files"
+			tests_rc=0
+		fi
+	fi
 	# FRESHLOAD1: the budget and the load step both read this list; a run whose files all ran on workers skips the budget.
 	printf '%s\n' "$CHANGED" >"$WORK/budget-changed-files"
 	if [ "$tests_rc" -eq 0 ] && [ -s "$metric_declared" ]; then
@@ -832,6 +849,11 @@ PYEOF
 	# FRESHREMOTE1: the report names only files this host judged; a worker's pass is in the ledger rows, not here.
 	passed_selection=$focused_selection
 	if [ "$remote_ok" = 1 ]; then passed_selection=$(cat "$remote_dir/local-files"); fi
+	# FLAKEQUAR1: a quarantined file that failed is not reported as a passed file.
+	if [ -s "$WORK/quarantined-files" ]; then
+		# shellcheck disable=SC2086
+		passed_selection=$(printf '%s\n' $passed_selection | grep -Fxv -f "$WORK/quarantined-files" || :)
+	fi
 	if [ -n "${FRESH_GATE_PASSED_OUT:-}" ] && [ -n "$passed_selection" ] && { [ "$bun_files" -eq 0 ] || [ "${bun_ran:-0}" -gt 0 ]; }; then
 		passed_tree=$(git -C "${FRESH_GATE_REPO:-$ROOT}" rev-parse "$COMMIT^{tree}" 2>/dev/null) || passed_tree=
 		if [ -n "$passed_tree" ]; then

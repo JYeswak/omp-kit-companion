@@ -1202,7 +1202,15 @@ PYEOF
 recorded_verdict=$(write_complete_verdict) || { rm -f "$log_entry" "$REMOTE_EVIDENCE"; cleanup_archive; echo "FULL-SUITE: RED: verdict evidence could not be recorded; nothing was cached" >&2; exit 1; }
 case "$recorded_verdict" in
 	PASS) verdict=PASS; code=0 ;;
-	FAIL) verdict=FAIL; [ "$code" -ne 0 ] || code=1 ;;
+	FAIL)
+		verdict=FAIL; [ "$code" -ne 0 ] || code=1
+		# FLAKEQUAR1 (ompkit-g8gu3): the store reads a main FAIL whose every failing file is quarantined (tests/flake-quarantine.json,
+		# owner bead plus validated evidence) back as PASS and names each one on stderr; any other failure stays FAIL.
+		if [ "$JUDGE_ROLE" = main ] && quarantine_read=$(cd "$SCRIPT_DIR" && python3 ./full-suite-verdict-store.py lookup --repo "$ROOT" \
+			--tree "$tree" --role "$JUDGE_ROLE" --checks "$checks" --runtime "$runtime" \
+			--judge-root "$SCRIPT_DIR/.." --commit "$COMMIT" --cache-dir "$CACHE_DIR") && [ "$quarantine_read" = PASS ]; then
+			verdict=PASS; code=0
+		fi ;;
 	*) cleanup_archive; fail "recorded verdict is invalid"; exit 1 ;;
 esac
 rm -f "$METRICS_ROWS" "$METRICS_DECLARED"
