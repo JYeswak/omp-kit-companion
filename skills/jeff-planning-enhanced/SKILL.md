@@ -62,7 +62,7 @@ OK, now integrate these revisions to the markdown plan in-place; use ultrathink 
 
 Commit: `plan(<mission>): review round N`. For big plans, optionally get competing plans from other models and blend them with the "Multi-Model Blend" prompt in `planning-workflow/references/PROMPTS.md`.
 
-**Stop** after material objections are resolved and another pass costs more than its likely decision value. Record what changed and what would justify another pass. If a material objection remains when the budget ends or further review cannot settle it, stop without admission and narrow the work or seek a decision. A fixed round count or small diff never establishes readiness.
+**Stop** when the rounds reach minutiae or the plan reads like code: about 5 rounds for a simple plan, usually 8 to 10, after material objections are resolved and another pass costs more than its likely decision value. Record what changed and what would justify another pass. If a material objection remains when the budget ends or further review cannot settle it, stop without admission and narrow the work or seek a decision. A fixed round count or small diff never establishes readiness.
 
 ### 4. Convert or reconcile to beads once
 For a new mission, run this conversion once. For an existing mission, reconcile the current graph against the bridge plan: add only missing beads and polish in place; do not regenerate the graph.
@@ -133,7 +133,7 @@ Run on every `br` write, as reports, never as a review round: cycles and edge di
 ## Scoring: `omp-kit planning score`
 Reads the repo's git history, plan file and tracker; prints one JSON line per mission and an overall score. Thresholds and weights live in one file, so tuning means editing one number: kit defaults in `omp-kit/config/planning-score.toml`, with an optional repo override in `.omp/planning-score.toml`.
 
-**The comprehensive plan.** A repo whose plan of record is one comprehensive plan names it in `.omp/plan.toml` `[plan]` (`name`, `path`, `reviews`; the same file the omp-kit plan tooling `plan_check.py`/`plan_gen.py` reads). The scorer selects only that mission `<name>` (default `plan`) and counts its review rounds from the review files: distinct `round<label>-*.md` file names plus `round` fields in `findings.jsonl` (`plan_last_diff` is the plan's change in the commit that recorded the latest round). Without review files it falls back to `plan(<name>): review round N` commits. `OMP_KIT_PLAN_CONFIG=PATH` scores a repo against a plan config kept outside it.
+**The comprehensive plan.** A repo whose plan of record is one comprehensive plan names it in `.omp/plan.toml` `[plan]` (`name`, `path`, `reviews`; the same file the omp-kit plan tooling `plan_check.py`/`plan_gen.py` reads). The scorer selects only that mission `<name>` (default `plan`) and counts its review rounds from the review files: distinct `round_<label>_*.md`, `round<label>-*.md` or `round-<label>.md` file names plus `round` fields in `findings.jsonl` (`plan_last_diff` is the plan's change in the commit that recorded the latest round). Without review files it falls back to `plan(<name>): review round N` commits. `OMP_KIT_PLAN_CONFIG=PATH` scores a repo against a plan config kept outside it.
 
 **Plan-to-code provenance.** An existing `[plan] first_commit` is the plan's declared
 baseline, not a reason to create a new draft marker. The scorer resolves its full or
@@ -149,11 +149,11 @@ change the target merely to obtain green.
 | Metric | Measured from | Default target | Weight |
 |---|---|---|---|
 | `plan_present` | configured plan file exists and mission beads cite it | yes | 1.0 |
-| `plan_rounds` | `plan(<m>): review round N` commits; completion verification is not a review | ≥ 4 | 1.0 |
+| `plan_rounds` | `plan(<m>): review round N` commits; completion verification is not a review | ≥ 5 | 1.0 |
 | `plan_last_diff` | changed-line ratio of the last plan review round | ≤ 0.05 | 1.0 |
 | `converted_once` | exactly one `beads(<m>): convert` or `beads(<m>): reconcile` commit combined | yes | 1.0 |
 | `coverage_checks` | `beads(<m>): coverage check N` commits | ≥ 1 | 1.0 |
-| `polish_rounds` | `beads(<m>): polish round N` commits | ≥ 6, or steady earlier | 1.0 |
+| `polish_rounds` | `beads(<m>): polish round N` commits | ≥ 8, or steady earlier | 1.0 |
 | `polish_last_changed` | share of the mission's non-parked-plan beads changed in the last polish round | ≤ 0.05 | 1.0 |
 | `bead_self_contained` | active executable mission beads: median body length and share with nonblank `acceptance_criteria`; dependency edges per bead are diagnostic telemetry only | ≥ 300 chars and acceptance share = 1.0; any missing acceptance fails this metric | 1.0 |
 

@@ -2,7 +2,8 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { diagnose } from "../../src/diagnostics.ts";
-import { renderOutput, type PresentationResult } from "../../src/output.ts";
+import { renderOutput } from "../../src/output.ts";
+import type { PresentationResult } from "../../src/output.ts";
 import { record } from "../../src/mcp-sources.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
@@ -22,7 +23,7 @@ function fixture(label: string): string {
 }
 
 async function scoreApi() {
-	const module = await import("../../src/planning-score.ts").catch(() => null);
+	const module = await import(process.env.PLAN_SCORE_MODULE ?? "../../src/planning-score.ts").catch(() => null);
 	if (!module) {
 		expect(module).not.toBeNull();
 		return null;
@@ -387,6 +388,49 @@ test("PLANPORT1 plan config names the plan and review files count its rounds", a
 	expect(stamp.metrics.plan_rounds).toMatchObject({ value: 3, evidence: { source: "review_files", rounds: ["1", "2", "2b"], files: 3 } });
 	// The commit that recorded round 2b changed 2 of 200 plan lines (1 removed + 1 added over old+new line counts).
 	expect(stamp.metrics.plan_last_diff).toMatchObject({ value: 0.01, status: "PASS", evidence: { source: "review_files" } });
+});
+
+// PLANSCOREFIX1 (ompkit-k76ww): the scorer reads the `round_N_*` layout the skill teaches.
+test("PLANSCOREFIX1 round_N_*, round-N and roundN- review files each read as round N; rounds.md and round_x_review.md match nothing", async () => {
+	const { repo, home } = planConfigRepo("roundfiles", { reviewFiles: false, config: stampConfig });
+	const reviews = join(repo, "docs", "stamp", "reviews");
+	const named = ["round_1_review.md", "round-2.md", "round3-muse.md", "round_4b_verify.md", "round_5.md"];
+	const unmatched = ["rounds.md", "round_x_review.md", "notes_round_9.md", "round.md"];
+	for (const name of [...named, ...unmatched]) writeFileSync(join(reviews, name), name + "\n");
+	for (const args of [["add", "-A"], ["commit", "--quiet", "-m", "review rounds [test]"]]) {
+		const result = runSync(["git", ...args], { cwd: repo, deadline_s: fixtureDeadlineS(60) });
+		expect(result.rc, new TextDecoder().decode(result.stderr)).toBe(0);
+	}
+	const stamp = (await scoreRows(repo, home)).find((row) => row.mission === "stamp");
+	if (!stamp || !record(stamp.metrics)) throw new Error("plan-config mission missing");
+	expect(stamp.metrics.plan_rounds).toMatchObject({ value: 5, status: "PASS", target: ">= 5", evidence: { source: "review_files", rounds: ["1", "2", "3", "4b", "5"], files: 5 } });
+});
+
+test("PLANSCOREFIX1 control: only unmatched round-ish names leave no review-file rounds", async () => {
+	const { repo, home } = planConfigRepo("roundnone", { reviewFiles: false, config: stampConfig });
+	const reviews = join(repo, "docs", "stamp", "reviews");
+	for (const name of ["rounds.md", "round_x_review.md"]) writeFileSync(join(reviews, name), name + "\n");
+	const stamp = (await scoreRows(repo, home)).find((row) => row.mission === "stamp");
+	if (!stamp || !record(stamp.metrics)) throw new Error("plan-config mission missing");
+	expect(stamp.metrics.plan_rounds).toMatchObject({ value: 0, status: "FAIL" });
+	expect(record(stamp.metrics.plan_rounds) ? stamp.metrics.plan_rounds.evidence : null).toBeUndefined();
+});
+
+test("PLANSCOREFIX1 skill-targets: shipped config and SKILL.md metrics table state the same diagnostic round floors", async () => {
+	const api = await scoreApi();
+	if (!api) return;
+	const toml = readFileSync(join(repoRoot, "config", "planning-score.toml"), "utf8").split("\n");
+	for (const [key, value] of [["plan_rounds", 5], ["polish_rounds", 8]] as const) {
+		const at = toml.findIndex((line) => line.startsWith(key + " = "));
+		expect(toml[at]).toBe(key + " = " + value);
+		expect(toml[at - 1]).toBe("# diagnostic floor, not readiness");
+	}
+	const config = api.loadPlanningScoreConfig(repoRoot, fixture("skill-targets-repo"), fixture("skill-targets-home"));
+	expect(config.tuning.targets).toMatchObject({ plan_rounds: 5, polish_rounds: 8 });
+	const skill = readFileSync(join(repoRoot, "skills", "jeff-planning-enhanced", "SKILL.md"), "utf8");
+	const cell = (metric: string) => skill.split("\n").find((line) => line.startsWith("| `" + metric + "` |"))?.split("|")[3]?.trim();
+	expect(cell("plan_rounds")).toBe("≥ 5");
+	expect(cell("polish_rounds")).toBe("≥ 8, or steady earlier");
 });
 
 test("PLANPORT1 control: without review files, rounds come from commit subjects", async () => {

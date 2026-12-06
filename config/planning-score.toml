@@ -5,11 +5,13 @@ default = "PLAN_{mission}.md"
 
 [targets]
 plan_present = true
-plan_rounds = 4
+# diagnostic floor, not readiness
+plan_rounds = 5
 plan_last_diff = 0.05
 converted_once = 1
 coverage_checks = 1
-polish_rounds = 6
+# diagnostic floor, not readiness
+polish_rounds = 8
 polish_last_changed = 0.05
 bead_self_contained_median_chars = 300
 bead_self_contained_acceptance_present_share = 1.0

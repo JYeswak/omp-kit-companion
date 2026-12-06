@@ -129,7 +129,7 @@ const MAX_TRACKER_BYTES = 64 * 1_048_576;
 const MAX_RECEIPT_BYTES = 1_048_576;
 const PLAN_CONFIG_REL = join(".omp", "plan.toml");
 const DEFAULT_PLAN_MISSION = "plan";
-const ROUND_FILE = /^round(\d{1,4}[a-z]?)[-_.]/i;
+const ROUND_FILE = /^round[_-]?(\d{1,4}[a-z]?)[-_.]/i;
 const SCORE_METRIC_NAMES = ["plan_present", "plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "bead_self_contained", "bead_breadth", "plan_to_code_hours", "plan_ship_ratio_7d", "main_green"] as const;
 const HISTORICAL_METRICS = ["plan_present", "plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "plan_to_code_hours"] as const;
 const CODE_EXTENSIONS = new Set([".c", ".cc", ".cpp", ".cs", ".go", ".h", ".hpp", ".java", ".js", ".jsx", ".mjs", ".php", ".py", ".rb", ".rs", ".sh", ".swift", ".ts", ".tsx", ".vue"]);
@@ -577,14 +577,14 @@ function scorePlanPresence(snapshot: PlanningScoreSnapshot, target: (name: strin
 function scoreHistoryMetrics(snapshot: PlanningScoreSnapshot, target: (name: string, fallback: number | boolean) => number | boolean, put: MetricWriter): void {
 	const commits = snapshot.repoCommits === null || snapshot.trackerCommits === null ? null : mergeCommits(snapshot.repoCommits, snapshot.trackerCommits);
 	if (commits === null) {
-		for (const [name, fallback] of [["plan_rounds", 4], ["converted_once", 1], ["coverage_checks", 1], ["polish_rounds", 6]] as const) put(name, null, target(name, fallback), "UNKNOWN");
+		for (const [name, fallback] of [["plan_rounds", 5], ["converted_once", 1], ["coverage_checks", 1], ["polish_rounds", 8]] as const) put(name, null, target(name, fallback), "UNKNOWN");
 		put("plan_last_diff", null, "<= " + String(target("plan_last_diff", 0.05)), "UNKNOWN");
 		put("polish_last_changed", null, "<= " + String(target("polish_last_changed", 0.05)), "UNKNOWN");
 		return;
 	}
 	const reviews = commits.filter((item) => { const tag = parseTag(item.subject, "plan"); return tag?.mission === snapshot.mission && tag.action.startsWith("review round ") && positiveRound(tag.action.slice("review round ".length)); });
 	const files = snapshot.reviewRounds ?? null;
-	const roundsTarget = numberValue(target("plan_rounds", 4)) ?? 4;
+	const roundsTarget = numberValue(target("plan_rounds", 5)) ?? 5;
 	const rounds = files ? files.labels.length : reviews.length;
 	put("plan_rounds", rounds, ">= " + roundsTarget, rounds >= roundsTarget ? "PASS" : "FAIL",
 		files ? { source: "review_files", rounds: files.labels, files: files.files } : undefined);
@@ -610,7 +610,7 @@ function scorePolishMetrics(snapshot: PlanningScoreSnapshot, commits: readonly P
 	const changed = polishChangedShare(snapshot.polishPreviousBeads ?? null, snapshot.polishCurrentBeads ?? null, snapshot.mission, snapshot.planPath);
 	const maxChanged = numberValue(target("polish_last_changed", 0.05)) ?? 0.05;
 	put("polish_last_changed", changed, "<= " + maxChanged, changed === null ? "UNKNOWN" : changed <= maxChanged ? "PASS" : "FAIL", changed === null ? undefined : { non_parked_plan_bead_share: changed });
-	const roundsTarget = numberValue(target("polish_rounds", 6)) ?? 6;
+	const roundsTarget = numberValue(target("polish_rounds", 8)) ?? 8;
 	const status: PlanningStatus = rounds >= roundsTarget ? "PASS" : changed === null ? "UNKNOWN" : changed <= maxChanged ? "PASS" : "FAIL";
 	put("polish_rounds", rounds, ">= " + roundsTarget + " or steady earlier", status, { rounds, steady: changed !== null && changed <= maxChanged });
 }
@@ -829,7 +829,7 @@ function loadPlanConfig(repo: string, override: string | null, home: string): Pl
 	return { mission: name, planPath, reviews: reviews ? resolvePlanPath(repo, "", reviews, home) : null, source,
 		firstCommit: Object.hasOwn(plan, "first_commit") ? stringValue(plan.first_commit) : undefined };
 }
-/** Distinct review-round labels from `round<label>-*.md` file names and findings.jsonl `round` fields; null when none. */
+/** Distinct review-round labels from `round<label>-*.md`, `round_<label>_*.md` and `round-<label>.md` file names and findings.jsonl `round` fields; null when none. */
 function readReviewRounds(repo: string, reviewsRel: string, planPath: string): ReviewRounds | null {
 	const dir = join(repo, reviewsRel);
 	if (safePathStat(dir) !== "directory") return null;

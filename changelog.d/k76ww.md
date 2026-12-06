@@ -1,0 +1,2 @@
+### Fixed
+- `omp-kit planning score` now counts review files named `round_N_*.md` and `round-N.md` (as well as `roundN-*.md`) as round N, so a plan that follows the planning skill's layout no longer scores `plan_rounds` FAIL 0. The shipped round targets are now `plan_rounds` 5 and `polish_rounds` 8, labelled as diagnostic floors rather than readiness, and the planning skill states the stop rule once and lists the same two targets (ompkit-k76ww).
