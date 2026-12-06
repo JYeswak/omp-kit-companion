@@ -166,7 +166,48 @@ export async function preflightCommit(repo: string, options: { message?: string;
 
 interface BeadView { id: string; status: string; assignee: string | null; updated_at: string; acceptance: { index: number; checked: boolean; text: string }[]; labels: string[]; reworkFeedback: string | null;
 	/** Raw acceptance, description and comment bodies: the Supersedes: lines and the recorded original acceptance live there. */
-	acceptanceText: string; description: string; commentTexts: string[] }
+	acceptanceText: string; description: string; commentTexts: string[];
+	/** The comments `br show` embedded, or null when the show row carries none (the fixture and older br print them only through `comments list`). */
+	comments: unknown[] | null }
+
+/** A background verifier's own label and the seat that spawned it. */
+export interface VerifierIdentity { label: string; parent: string }
+
+const HANDOFF_COMMENT = /^\s*(?:DONE|HANDOFF)\b/i;
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * CLOSEAUTHOR1 (ompkit-xl75q): the people who built the change under verification: the assignee and the author of the
+ * latest DONE/HANDOFF comment (the in_review transition comment is that line). Git carries no Agent trailer to read
+ * (AGENTTRAILER1), so the bead's own record is the author binding. Order of the result is not meaningful.
+ */
+export function closeAuthors(assignee: string | null, comments: readonly unknown[]): string[] {
+	const authors = new Set<string>();
+	if (assignee !== null && assignee.trim() !== "") authors.add(assignee.trim());
+	let latest: { author: string; time: number; id: number } | null = null;
+	for (const value of comments) {
+		if (value === null || typeof value !== "object") continue;
+		const row = value as Record<string, unknown>;
+		const body = typeof row.text === "string" ? row.text : typeof row.body === "string" ? row.body : "";
+		if (typeof row.author !== "string" || row.author.trim() === "" || !HANDOFF_COMMENT.test(body)) continue;
+		const parsed = Date.parse(String(row.created_at ?? row.timestamp ?? ""));
+		const time = Number.isFinite(parsed) ? parsed : -Infinity;
+		const id = typeof row.id === "number" ? row.id : -Infinity;
+		if (latest === null || time > latest.time || time === latest.time && id >= latest.id) latest = { author: row.author.trim(), time, id };
+	}
+	if (latest !== null) authors.add(latest.author);
+	return [...authors];
+}
+
+/** The one author-binding check, shared by `omp-kit verify` and native close preflight: a background verifier's label or parent seat may not be among the authors, and an empty author set is unknown, never a pass. */
+export function verifierAuthorFinding(v: VerifierIdentity, authors: readonly string[]): { code: string; detail: string } | null {
+	if (authors.length === 0) return { code: "AUTHOR_UNKNOWN", detail: "the bead names no author (no assignee and no DONE/HANDOFF comment), so no verifier can be shown to differ from the builder" };
+	const label = authors.find(a => sameName(a, v.label));
+	if (label !== undefined) return { code: "LABEL_IS_AUTHOR", detail: `background label ${JSON.stringify(v.label.trim())} must differ from the author ${JSON.stringify(label)}` };
+	const parent = authors.find(a => sameName(a, v.parent));
+	if (parent !== undefined) return { code: "PARENT_IS_AUTHOR", detail: `parent seat ${JSON.stringify(v.parent.trim())} must differ from the author ${JSON.stringify(parent)}` };
+	return null;
+}
 
 const CHECKLIST_LINE = /^- \[[ xX]\]/;
 const boxLetter = (line: string) => /^- \[[ xX]\]\s*\[([a-z])\]/.exec(line)?.[1] ?? null;
@@ -269,7 +310,8 @@ async function readBead(repo: string, id: string, env: Record<string, string>, r
 	const commentTexts = (Array.isArray(b.comments) ? b.comments : []).flatMap(c => c && typeof c === "object" ? [typeof c.text === "string" ? c.text : typeof c.body === "string" ? c.body : ""] : []);
 	return { id: String(b.id), status: String(b.status), assignee: typeof b.assignee === "string" && b.assignee ? b.assignee : null,
 		updated_at: String(b.updated_at ?? ""), acceptance, labels: Array.isArray(b.labels) ? b.labels.map(String) : [], reworkFeedback,
-		acceptanceText: acText, description: typeof b.description === "string" ? b.description : "", commentTexts };
+		acceptanceText: acText, description: typeof b.description === "string" ? b.description : "", commentTexts,
+		comments: Array.isArray(b.comments) ? b.comments : null };
 }
 
 /** A preview distinguishes a missing, already-satisfied, or unreadable native gate. */
@@ -297,7 +339,7 @@ async function reviewerGateForClose(read: TrackerRead, id: string): Promise<"nee
 const PHASE_TAG = /\[(build|landed|live)\]/;
 
 /** The tracker transition predicates, every one judged, none applied. */
-export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publish" | "scratch-release">, repo: string, id: string, options: { actor?: string; env?: Record<string, string>; read?: TrackerRead } = {}): Promise<Envelope> {
+export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publish" | "scratch-release">, repo: string, id: string, options: { actor?: string; env?: Record<string, string>; read?: TrackerRead; /** CLOSEAUTHOR1: the background verifier closing under `actor`; its label and parent are checked against the change's authors. */ verifier?: VerifierIdentity } = {}): Promise<Envelope> {
 	const env = { ...process.env, ...(options.env ?? {}) } as Record<string, string>;
 	const claim = act === "claim";
 	const read = options.read ?? ((args: string[]) => readTracker(repo, env,
@@ -363,7 +405,25 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 	}
 	if (act === "close") {
 		if (bead.status !== "in_review") push("NOT_IN_REVIEW", `${id} is ${bead.status}`, "a bead closes from in_review only");
-		if (actor && bead.assignee && bead.assignee === actor) push("SELF_CLOSE", `${id} is assigned to ${actor}`, "a non-author closes; spawn a background verifier and hand the verdict to a peer");
+		// CLOSEAUTHOR1: the author set is the assignee plus the author of the latest DONE/HANDOFF comment; the verifier's
+		// label and parent seat are held to it, and an empty set is AUTHOR_UNKNOWN, not a pass.
+		let comments = bead.comments;
+		let commentsError: string | null = null;
+		if (comments === null) {
+			try {
+				const listed = await read(["comments", "list", "--json", id]);
+				comments = Array.isArray(listed) ? listed : listed && typeof listed === "object" && "comments" in listed && Array.isArray(listed.comments) ? listed.comments : null;
+				if (comments === null) commentsError = "the comment response is not a list";
+			} catch (error) { commentsError = error instanceof Error ? error.message : String(error); }
+		}
+		const authors = closeAuthors(bead.assignee, comments ?? []);
+		if (actor && authors.some(a => sameName(a, actor))) push("SELF_CLOSE", bead.assignee && sameName(bead.assignee, actor) ? `${id} is assigned to ${actor}` : `${actor} authored the DONE/HANDOFF handoff of ${id}`, "a non-author closes; spawn a background verifier and hand the verdict to a peer");
+		if (options.verifier !== undefined) {
+			const found = commentsError !== null
+				? { code: "AUTHOR_UNKNOWN", detail: `bead comments could not be read (${commentsError}); the change author cannot be established` }
+				: verifierAuthorFinding(options.verifier, authors);
+			if (found !== null) push(found.code, found.detail, "close under a verifier whose label and parent seat did not build the change");
+		}
 		const unticked = bead.acceptance.filter(a => !a.checked);
 		if (unticked.length) push("AC_UNTICKED", `${unticked.length} box(es) unticked: ${unticked.map(a => a.index).join(",")}`, "replay each, then tick with --check-acceptance", ["br", "update", id, "--check-acceptance", unticked.map(a => a.index).join(",")]);
 		const reviewerGate = bead.status === "in_review" ? await reviewerGateForClose(read, id) : "unknown";

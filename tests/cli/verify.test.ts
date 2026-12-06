@@ -5,6 +5,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileS
 import { delimiter, dirname, join } from "node:path";
 import { expectedOf, judge, judgeReplay, LIVE_READBACK_LABEL, liveReadback, parseBoxes, verifyBead } from "../../src/verify.ts";
 import { run } from "../../src/kitlib/run.ts";
+// The module under test is chosen at run time: the planted-negative box points PREFLIGHT_MODULE at the parent's copy.
+const { preflightBead } = await import(process.env.PREFLIGHT_MODULE ?? "../../src/preflight.ts");
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import { inspectVerifyLedger, resolveVerifyStateRoot } from "../../src/verify-ledger.ts";
@@ -1102,3 +1104,49 @@ assert.equal(body.data.overall, "NON_AUTHOR_REQUIRED", JSON.stringify(body));
 		expect(await row(t, nested)).toEqual(nestedBefore);
 	}, fixtureDeadlineS(90) * 1000);
 }
+
+// CLOSEAUTHOR1 (ompkit-xl75q): a close is refused when the verifier, or the seat that spawned it, built the change.
+// Two ways the builder is on record: the assignee, and the author of the latest DONE/HANDOFF comment (the in_review line).
+const BUILD_ACCEPTANCE = "- [x] [a] [build] `true` -> rc 0";
+function authorBead(assignee: string | null) {
+	return { id: "kit-1", status: "in_review", assignee, updated_at: "2026-12-06T00:00:00Z", labels: [], acceptance_criteria: BUILD_ACCEPTANCE };
+}
+function closeFindings(bead: Record<string, unknown>, comments: unknown[], actor: string, verifier?: { label: string; parent: string }): Promise<string[]> {
+	return preflightBead("close", base, "kit-1", {
+		actor, env: {}, verifier,
+		read: async (args: string[]) => args[0] === "show" ? [bead] : args[0] === "comments" ? comments : { issue_id: "kit-1", current_status: "in_review", gated_transitions: [] },
+	}).then((env: { findings: { code: string; blocking: boolean }[] }) => env.findings.filter(f => f.blocking).map(f => f.code));
+}
+const DONE_BY_SEAT = [
+	{ id: 1, author: "Builder", text: "claimed", created_at: "2026-12-06T01:00:00Z" },
+	{ id: 2, author: "SeatS", text: "DONE: export abc123 `true` -> rc 0", created_at: "2026-12-06T02:00:00Z" },
+];
+
+test("CLOSEAUTHOR1: a background verifier whose parent seat wrote the DONE handoff is refused; a verifier under another seat passes", async () => {
+	const parentBuilt = await closeFindings(authorBead("Builder"), DONE_BY_SEAT, "SeatS", { label: "BgTask", parent: "SeatS" });
+	expect(parentBuilt).toContain("PARENT_IS_AUTHOR");
+	expect(await closeFindings(authorBead("Builder"), DONE_BY_SEAT, "OtherSeat", { label: "BgTask", parent: "OtherSeat" })).toEqual([]);
+	expect(await closeFindings(authorBead("Builder"), DONE_BY_SEAT, "OtherSeat", { label: "SeatS", parent: "OtherSeat" })).toEqual(["LABEL_IS_AUTHOR"]);
+	expect(await closeFindings(authorBead("Builder"), [], "Builder", { label: "BgTask", parent: "Builder" })).toContain("PARENT_IS_AUTHOR");
+});
+
+test("CLOSEAUTHOR1: only the latest DONE/HANDOFF comment counts, an unknown author is refused, and a seat that wrote the handoff cannot close natively", async () => {
+	// an earlier DONE by SeatS is superseded by Builder's later HANDOFF
+	const handedOver = [...DONE_BY_SEAT, { id: 3, author: "Builder", text: "HANDOFF: rebuilt", created_at: "2026-12-06T03:00:00Z" }];
+	expect(await closeFindings(authorBead("Lead"), handedOver, "SeatS", { label: "BgTask", parent: "SeatS" })).toEqual([]);
+	expect(await closeFindings(authorBead(null), [], "SeatS", { label: "BgTask", parent: "SeatS" })).toEqual(["AUTHOR_UNKNOWN"]);
+	expect(await closeFindings(authorBead("Builder"), DONE_BY_SEAT, "SeatS")).toContain("SELF_CLOSE");
+});
+
+test("CLOSEAUTHOR1: verify refuses a parent-built background close before any replay or tracker act", async () => {
+	const bin = join(base, "closeauthor-bin");
+	mkdirSync(bin, { recursive: true });
+	const bead = { ...authorBead("Builder"), comments: DONE_BY_SEAT };
+	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in show) printf '%s' '${JSON.stringify([bead])}' ;; comments) printf '%s' '${JSON.stringify(DONE_BY_SEAT)}' ;; *) exit 3 ;; esac\n`);
+	chmodSync(join(bin, "br"), 0o755);
+	const env = { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, BEADS_DB: "", BEADS_DIR: "" };
+	const result = await verifyBead({ bead: "kit-1", exportSha: "0".repeat(40), repo: base, actor: "SeatS", env, verifier: { label: "BgTask", parent: "SeatS", session: "s1" } });
+	expect(result.code).toBe("PARENT_IS_AUTHOR");
+	expect(result.acts).toEqual([]);
+	expect(result.replays).toEqual([]);
+});

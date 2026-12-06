@@ -43,6 +43,34 @@ read_bead() {
 		br show "$BEAD" --json 2>/dev/null
 	fi
 }
+# handoff_author: the author of the latest DONE/HANDOFF comment ('' when none or unreadable)
+handoff_author() {
+	printf '%s' "$1" | python3 -c "
+import json, re, sys
+from datetime import datetime
+try:
+    d = json.load(sys.stdin)  # pysafe: stdin is the printf pipe of the bead JSON, never a tty
+except Exception:
+    sys.exit(0)
+d = d[0] if isinstance(d, list) and d else d
+d = d.get('comments') if isinstance(d, dict) else None
+best = None
+for c in d if isinstance(d, list) else []:
+    if not isinstance(c, dict) or not isinstance(c.get('author'), str) or not c['author'].strip():
+        continue
+    body = c.get('text') if isinstance(c.get('text'), str) else (c.get('body') if isinstance(c.get('body'), str) else '')
+    if not re.match(r'\s*(DONE|HANDOFF)\b', body, re.I):
+        continue
+    try:
+        t = datetime.fromisoformat(str(c.get('created_at') or c.get('timestamp') or '').replace('Z', '+00:00')).timestamp()
+    except Exception:
+        t = float('-inf')
+    i = c.get('id') if isinstance(c.get('id'), int) else float('-inf')
+    if best is None or (t, i) >= best[0]:
+        best = ((t, i), c['author'].strip())
+print(best[1] if best else '')
+" 2>/dev/null
+}
 # field NAME: print one bead field ('' when absent) from $info
 field() {
 	printf '%s' "$info" | python3 -c "import json,sys; d=json.load(sys.stdin); d=d[0] if isinstance(d,list) else d; print(d.get(sys.argv[1]) or '')" "$1" 2>/dev/null
@@ -53,6 +81,17 @@ updated_at=$(field updated_at) || fail "cannot parse bead $BEAD"
 if [ "$SUB" != "update" ]; then
 if [ -n "$assignee" ] && [ "$assignee" = "$AGENT_NAME" ]; then
 	refuse "caller $AGENT_NAME holds the claim on $BEAD; a different worker must close or grade"
+fi
+# CLOSEAUTHOR1 (ompkit-xl75q): the change's author is also whoever wrote the latest
+# DONE/HANDOFF comment (the in_review transition line), not only the claim assignee.
+# An unreadable comment list leaves the assignee and trailer checks as they were.
+author_of_handoff=$(handoff_author "$info") || author_of_handoff=""
+if [ -n "$author_of_handoff" ]; then
+	lc_handoff=$(printf '%s' "$author_of_handoff" | tr '[:upper:]' '[:lower:]')
+	lc_caller=$(printf '%s' "$AGENT_NAME" | tr '[:upper:]' '[:lower:]')
+	if [ "$lc_handoff" = "$lc_caller" ]; then
+		refuse "caller $AGENT_NAME wrote the DONE/HANDOFF handoff of $BEAD; a different worker must close or grade"
+	fi
 fi
 # Every commit naming the bead id as an exact token (fixed-string candidates,
 # then a token-boundary check) is judged; any Agent trailer equal to the caller

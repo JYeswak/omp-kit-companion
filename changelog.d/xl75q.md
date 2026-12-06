@@ -1,0 +1,2 @@
+### Fixed
+- `omp-kit verify` and `omp-kit preflight close` now bind the change author: besides the assignee, the author of the latest DONE/HANDOFF comment counts as a builder. A background verifier whose label or parent seat is a builder is refused (`LABEL_IS_AUTHOR` / `PARENT_IS_AUTHOR`), a bead that names no author refuses a background close (`AUTHOR_UNKNOWN`), and `scripts/close-guard.sh` refuses a caller who wrote the handoff. Before this, a bead built in a seat's lane could close under that seat's own background verifier (ompkit-xl75q).

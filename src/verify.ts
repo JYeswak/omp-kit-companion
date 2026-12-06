@@ -182,8 +182,8 @@ async function verifierKnownToTargetMail(repo: string, actor: string, env: Recor
 /**
  * VERIFYBG1 (ompkit-1ra0d.258): validate a background verifier identity before any tracker act.
  * Shape first (needs no tracker read): a present identity names all three of label, parent seat
- * and session id, and the label differs from the parent. Author comparison needs the bead row and
- * runs in verifyBead. Every refusal records nothing: no replay and no tracker act ran.
+ * and session id, and the label differs from the parent. Author comparison needs the bead record and
+ * runs in the shared close preflight (CLOSEAUTHOR1). Every refusal records nothing: no replay and no tracker act ran.
  */
 export function validateBackgroundVerifierShape(v: { label: string; parent: string; session: string } | undefined): { ok: true } | { ok: false; code: string; detail: string } {
 	if (v === undefined) return { ok: true };
@@ -194,13 +194,6 @@ export function validateBackgroundVerifierShape(v: { label: string; parent: stri
 	if (parent === "") return { ok: false, code: "PARENT_REQUIRED", detail: "a background verifier needs its parent seat; the recorder must be a registered seat" };
 	if (session === "") return { ok: false, code: "SESSION_REQUIRED", detail: "a background verifier needs its session id; rerun with all three of label, parent seat and session id" };
 	if (label === parent) return { ok: false, code: "LABEL_IS_PARENT", detail: `background label ${JSON.stringify(label)} must differ from its parent seat` };
-	return { ok: true };
-}
-
-/** Author half of the background identity check (needs the bead row): label and parent both differ from the author. */
-export function validateBackgroundVerifierAuthor(v: { label: string; parent: string; session: string }, author: string | null): { ok: true } | { ok: false; code: string; detail: string } {
-	if (author !== null && v.label.trim() !== "" && v.label.trim() === author) return { ok: false, code: "LABEL_IS_AUTHOR", detail: `background label ${JSON.stringify(v.label.trim())} must differ from the author ${JSON.stringify(author)}` };
-	if (author !== null && v.parent.trim() !== "" && v.parent.trim() === author) return { ok: false, code: "PARENT_IS_AUTHOR", detail: `parent seat ${JSON.stringify(v.parent.trim())} must differ from the author ${JSON.stringify(author)}` };
 	return { ok: true };
 }
 
@@ -226,7 +219,7 @@ export interface AcceptanceRollback {
 }
 export interface VerifyResult {
 	ok: boolean;
-	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "UNKNOWN";
+	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "LABEL_IS_AUTHOR" | "PARENT_IS_AUTHOR" | "AUTHOR_UNKNOWN" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "UNKNOWN";
 	bead: string;
 	export: string;
 	replays: BoxReplay[];
@@ -1010,7 +1003,10 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	// VERIFYXREPO1: the tracker cwd names where the bead resolves; the export repo (input.repo)
 	// names where the fix commit resolves. Absent, both are the export repo, exactly as before.
 	const trackerCwd = input.trackerRepo ?? input.repo;
-	const blocking = selfReplay ? [] : (await preflightBead("close", trackerCwd, input.bead, { actor: input.actor, env })).findings.filter(f => f.blocking);
+	const blocking = selfReplay ? [] : (await preflightBead("close", trackerCwd, input.bead, { actor: input.actor, env, ...(bg === undefined ? {} : { verifier: { label: bg.label, parent: bg.parent } }) })).findings.filter(f => f.blocking);
+	// CLOSEAUTHOR1: the shared author-binding check refuses a verifier whose label or parent seat built the change, or an unknown author.
+	const authorRefusal = blocking.find(f => f.code === "LABEL_IS_AUTHOR" || f.code === "PARENT_IS_AUTHOR" || f.code === "AUTHOR_UNKNOWN");
+	if (authorRefusal !== undefined) return { ok: false, code: authorRefusal.code, bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: ${authorRefusal.detail}; no replay or tracker act ran`).join("\n"), acts };
 	if (blocking.some(f => f.code === "SELF_CLOSE")) return { ok: false, code: "NON_AUTHOR_REQUIRED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: ${input.actor} is the assignee`).join("\n"), acts };
 	// VERIFYOPEN1 keeps open beads eligible for a non-author replay. Active work must
 	// complete its author's in_review handoff first; replay cannot bypass that transition.
@@ -1051,8 +1047,6 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	if (selfReplay && row.assignee !== input.actor) return { ok: false, code: "AUTHOR_REQUIRED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: --self-replay is the assignee's own pre-handover replay; ${row.assignee ?? "nobody"} is the assignee and ${input.actor} is not (a non-author runs verify --dry-run); no replay ran`).join("\n"), acts };
 	if (selfReplay) log.push("self-replay: the author's own replay; it closes nothing, ticks nothing and records no verification attempt");
 	if (bg !== undefined) {
-		const authorCheck = validateBackgroundVerifierAuthor(bg, row.assignee);
-		if (!authorCheck.ok) return { ok: false, code: authorCheck.code, bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: ${authorCheck.detail}; no replay or tracker act ran`).join("\n"), acts };
 		log.push(`background verifier ${bg.label} of parent seat ${bg.parent} session ${bg.session} records under its label; tracker writes stay with ${input.actor}`);
 	}
 	const lesson = selfReplay ? "Lesson: self-replay closes nothing" : await closeLesson(input.lesson, row, trackerCwd, env);
