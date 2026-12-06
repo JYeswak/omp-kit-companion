@@ -1,4 +1,11 @@
 // Run only with planted data: bun tests/live/trace-redaction-probe.ts
+//
+// OMP 19.4.3 saves a bash trace without its Assign records, expanded argv
+// (CmdExpanded, FuncEnter), env and redirect values, and saves no trace for a run
+// that executes script text read at run time (source, eval). What it still saves,
+// and what the unguarded control arm must show, is a spawned command's argv (Spawn)
+// and the decoded syntax archive. A planted negative OMP no longer saves fails
+// loudly: a control that shows nothing proves nothing about the guard.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -17,38 +24,36 @@ const name = "ZZFAKE_TOKEN";
 const marker = "trace-redaction-probe-ok";
 const literal = `bash -c '${name}=${fake}'`;
 // OMP also persists original tool arguments. Make the *same* paired command
-// assemble the value at execution, and never print it into tool-result content.
-const paired = String.raw`bash -c 'ZZFAKE_TOKEN="$1$2"; test -n "$ZZFAKE_TOKEN" && printf "%s\n" trace-redaction-probe-ok' probe zz- fake-1234567890`;
+// assemble the value at execution, hand it to a spawned process (the argv OMP
+// still saves), and never print it into tool-result content.
+const paired = String.raw`bash -c 'ZZFAKE_TOKEN="$1$2"; /usr/bin/true "$ZZFAKE_TOKEN" && test -n "$ZZFAKE_TOKEN" && printf "%s\n" trace-redaction-probe-ok' probe zz- fake-1234567890`;
 assert(!paired.includes(fake));
 
 const inherited = "zz-fake-inherit-i2q";
 const functionArg = "zz-fake-function-f4s";
 const heredoc = "zz-fake-heredoc-h6u";
-const redirect = "zz-fake-redirect-static";
 const malformed = "zz-fake-malformed-m7v";
 const malformedValue = "zz-fake-malformed-value-m8v";
 const ordinary = "room-101.txt";
 const countCommand = `COUNT=1; /usr/bin/true ${ordinary} 1; printf '%s\\n' count-ok`;
-const countSource = `/usr/bin/true > './${ordinary}'\n`;
 const publicSha = "ad9be6f019b997c2d91ab416b05da45633b2befd";
 const publicUuid = "f58c9a63-ea31-4d72-b550-087d6f42bc1e";
-const base64Fixture = Buffer.from("The quick brown fox jumps over the lazy dog.").toString("base64");
-const boundHex = "0fa8d7cc1b6063c384578ee65f091da87c3ca466";
 const readabilityMarker = "trace-readability-control";
 const readabilityScript = (arg: string) => `{ : ${arg}; printf '%s\\n' ${readabilityMarker}; }`;
 const printMarker = (value: string) => `printf '%s\\n' ${value}`;
 const probes = [
 	{ name: "inherited", command: `/usr/bin/true "$ZZREVIEW_INHERITED_TOKEN" ${ordinary}; ${printMarker("inherited-ok")}`, output: "inherited-ok", fake: inherited },
 	{ name: "function", command: `zzreview_func() { /usr/bin/true "$1"; }; zzreview_func "$ZZREVIEW_FUNCTION_TOKEN"; ${printMarker("function-ok")}`, output: "function-ok", fake: functionArg },
-	{ name: "heredoc", command: `source ./review-here.sh; ${printMarker("heredoc-ok")}`, output: "heredoc-ok", fake: heredoc },
-	{ name: "redirect", command: `source ./review-redirect.sh; ${printMarker("redirect-ok")}`, output: "redirect-ok", fake: redirect },
-	{ name: "count", command: `source ./review-ordinary.sh; ${countCommand}`, output: "count-ok" },
+	{ name: "count", command: countCommand, output: "count-ok" },
 	{ name: "malformed-kind", command: printMarker("malformed-kind-ok"), output: "malformed-kind-ok", fake: malformed },
 	{ name: "malformed-value", command: printMarker("malformed-value-ok"), output: "malformed-value-ok", fake: malformedValue },
 	{ name: "public-sha", command: readabilityScript(`'${publicSha}'`), output: readabilityMarker },
-	{ name: "public-uuid", command: "source ./review-uuid.sh", output: readabilityMarker },
-	{ name: "base64", command: "source ./review-base64.sh", output: readabilityMarker, fake: base64Fixture },
-	{ name: "bound-hex", command: "source ./review-hex.sh", output: readabilityMarker, fake: boundHex },
+	{ name: "public-uuid", command: readabilityScript(`'${publicUuid}'`), output: readabilityMarker },
+	// OMP 19.4.3 saves no trace for a run that executes script text read at run time,
+	// so a sourced heredoc, redirect, base64 or hex value cannot be planted live any
+	// more (tests/fleet-guard/trace-redaction.test.ts covers those shapes). Pin that
+	// behavior: if OMP saves such a trace again, this probe fails and those probes return.
+	{ name: "sourced", command: `source ./review-here.sh; ${printMarker("sourced-ok")}`, output: "sourced-ok", fake: heredoc },
 ] as const;
 
 // OMP itself emits valid history. Insert only these two faults in an earlier
@@ -68,19 +73,25 @@ const malformedExtension = `export default function (pi) {
 	});
 }\n`;
 
+interface ShellTrace {
+	history?: Array<{ kind: string; name?: string; value?: string; argv?: string[]; text?: string }>;
+	script?: string;
+	units?: Array<{ source?: string; syntax?: string; bytes?: number; nodes?: Array<{ argv?: string[] }> }>;
+}
 interface SessionEntry {
 	message?: {
 		role?: string;
 		toolName?: string;
 		isError?: boolean;
 		content?: Array<{ type: string; text?: string }>;
-		details?: { fixtureTag?: string; trace?: {
-			history?: Array<{ kind: string; name?: string; value?: string; argv?: string[] }>;
-			script?: string;
-			units?: Array<{ source?: string; syntax?: string; bytes?: number; nodes?: Array<{ argv?: string[] }> }>;
-		} };
+		details?: { fixtureTag?: string; trace?: ShellTrace };
 	};
 }
+
+const mask = (value: string) => "*".repeat(Buffer.byteLength(value));
+const spawned = (trace: ShellTrace | undefined) => trace?.history?.filter(event => event.kind === "Spawn").map(event => event.argv ?? []) ?? [];
+const syntaxHits = (trace: ShellTrace | undefined, value: string) =>
+	trace?.units?.filter(u => u.syntax && Buffer.from(u.syntax, "base64").includes(Buffer.from(value))).length ?? 0;
 
 async function arm(label: string, commands: readonly string[], guarded: boolean, matrix = false) {
 	const dir = join(owned.path, label);
@@ -109,11 +120,6 @@ async function arm(label: string, commands: readonly string[], guarded: boolean,
 	if (matrix) {
 		writeFileSync(fixtureExtension, malformedExtension, { mode: 0o600 });
 		writeFileSync(join(cwd, "review-here.sh"), `/bin/cat >/dev/null <<'EOF_REVIEW'\n${heredoc}\nEOF_REVIEW\n`, { mode: 0o600 });
-		writeFileSync(join(cwd, "review-redirect.sh"), `/usr/bin/true > './${redirect}'\n`, { mode: 0o600 });
-		writeFileSync(join(cwd, "review-ordinary.sh"), countSource, { mode: 0o600 });
-		writeFileSync(join(cwd, "review-uuid.sh"), readabilityScript(`'${publicUuid}'`), { mode: 0o600 });
-		writeFileSync(join(cwd, "review-base64.sh"), readabilityScript(`'prefix:${base64Fixture}:suffix'`), { mode: 0o600 });
-		writeFileSync(join(cwd, "review-hex.sh"), `ZZREVIEW_HEX_TOKEN='${boundHex}'; ${readabilityScript('"$ZZREVIEW_HEX_TOKEN"')}`, { mode: 0o600 });
 	}
 	writeFileSync(scenario, JSON.stringify({ chunk: 1000, turns: [
 		...commands.map(command => ({ tool: { name: "bash", args: { command } } })), { text: "trace-redaction-model-done" },
@@ -151,7 +157,6 @@ async function arm(label: string, commands: readonly string[], guarded: boolean,
 		const bash = rows.filter(row => row.message?.role === "toolResult" && row.message.toolName === "bash");
 		assert.equal(bash.length, commands.length, `${label}: bash result count`);
 		if (matrix) {
-			assert(existsSync(join(cwd, redirect)) && existsSync(join(cwd, ordinary)), `${label}: redirections did not run`);
 			const messages = bash.map(row => {
 				const message = row.message!;
 				assert(message.isError !== true, `${label}: tool errored`);
@@ -159,20 +164,28 @@ async function arm(label: string, commands: readonly string[], guarded: boolean,
 			});
 			return { jsonl, messages };
 		}
-		const message = bash[0]?.message;
-		const trace = message?.details?.trace;
-		const assignment = trace?.history?.find(event => event.kind === "Assign" && event.name === name);
-		assert(assignment && message?.isError !== true, `${label}: no successful traced assignment`);
-		assert.equal(assignment.value, guarded ? "[redacted len=18]" : fake, `${label}: persisted assignment mismatch`);
+		const message = bash[0]!.message!;
+		const trace = message.details?.trace;
+		assert(trace && message.isError !== true, `${label}: no saved trace for a successful run`);
 		const literalCount = jsonl.split(fake).length - 1;
-		const syntaxCount = trace?.units?.filter(u => u.syntax && Buffer.from(u.syntax, "base64").includes(Buffer.from(fake))).length ?? 0;
-		assert.equal(literalCount !== 0, !guarded, `${label}: whole JSONL canary mismatch`);
-		if (guarded) assert.equal(syntaxCount, 0, `${label}: canary in decoded native syntax`);
-		if (commands[0] === paired) {
-			assert.deepEqual(message?.content, [{ type: "text", text: `${marker}\n` }], `${label}: tool-facing content changed`);
-			assert(trace?.history?.some(event => event.kind === "CmdExpanded" && event.argv?.includes(marker)), `${label}: normal argv missing`);
+		const traceCount = JSON.stringify(trace).split(fake).length - 1;
+		const syntaxCount = syntaxHits(trace, fake);
+		assert(trace.script?.includes(name), `${label}: variable name missing from the saved script`);
+		if (commands[0] === literal) {
+			// OMP 19.4.3 no longer saves the Assign value, but still saves the command text
+			// and its decoded syntax archive in the trace. Raw tool input stays in the JSONL
+			// by design, so only the trace is judged here.
+			if (guarded) assert(traceCount === 0 && syntaxCount === 0, `${label}: canary persisted in the trace (${traceCount} text, ${syntaxCount} archive)`);
+			else assert(traceCount > 0 && syntaxCount > 0, `${label}: OMP no longer saves the planted value in the trace; this control proves nothing`);
+		} else {
+			assert.equal(literalCount !== 0, !guarded, `${label}: whole JSONL canary mismatch`);
+			assert.equal(spawned(trace).some(argv => argv.includes(fake)), !guarded, `${label}: spawned argv canary mismatch`);
+			assert.equal(syntaxCount !== 0, !guarded, `${label}: decoded native syntax canary mismatch`);
+			assert.deepEqual(message.content, [{ type: "text", text: `${marker}\n` }], `${label}: tool-facing content changed`);
+			assert(trace.history?.some(event => event.kind === "Output" && event.text === `${marker}\n`), `${label}: normal output missing from the trace`);
+			if (guarded) assert(spawned(trace).some(argv => argv.includes(mask(fake))), `${label}: masked spawned argv missing`);
 		}
-		console.log(`${label}: omp_rc=${result.rc} jsonl_canary=${literalCount} syntax_canary_units=${syntaxCount} name_retained=yes tool_ok=yes`);
+		console.log(`${label}: omp_rc=${result.rc} jsonl_canary=${literalCount} trace_canary=${traceCount} syntax_canary_units=${syntaxCount} name_retained=yes tool_ok=yes`);
 	} finally {
 		stop.abort();
 		await mock;
@@ -181,6 +194,7 @@ async function arm(label: string, commands: readonly string[], guarded: boolean,
 
 try {
 	await arm("literal-control", [literal], false);
+	await arm("literal-protected", [literal], true);
 	await arm("split-control", [paired], false);
 	await arm("split-protected", [paired], true);
 	const commands = probes.map(({ command }) => command);
@@ -196,64 +210,45 @@ try {
 		const content = [{ type: "text", text: `${probe.output}\n` }];
 		assert.deepEqual(before.content, content);
 		assert.deepEqual(after.content, content);
+		if (probe.name === "sourced") {
+			assert.equal(trace, undefined, "OMP saves a trace for sourced script text again: restore the sourced heredoc, redirect, base64 and hex probes");
+			assert.equal(kept, undefined);
+			assert(!JSON.stringify(before).includes(heredoc) && !JSON.stringify(after).includes(heredoc), "sourced: canary in a tool result");
+			console.log("sourced: OMP saves no trace for script text read at run time");
+			continue;
+		}
 		if ("fake" in probe) {
 			const leaked = JSON.stringify(before).split(probe.fake).length - 1;
-			const syntaxLeaks = (message: SessionEntry["message"]) => message?.details?.trace?.units?.filter(u =>
-				u.syntax && Buffer.from(u.syntax, "base64").includes(Buffer.from(probe.fake))).length ?? 0;
 			assert(leaked > 0, `${probe.name}: planted control did not expose the value`);
-			assert(!JSON.stringify(after).includes(probe.fake) && syntaxLeaks(after) === 0, `${probe.name}: canary persisted`);
-			if (probe.name === "redirect") assert(syntaxLeaks(before) > 0, "redirect control did not expose decoded syntax");
-			console.log(`${probe.name}: raw ${leaked}->0, decoded syntax ${syntaxLeaks(before)}->0`);
+			assert(!JSON.stringify(after).includes(probe.fake) && syntaxHits(kept, probe.fake) === 0, `${probe.name}: canary persisted`);
+			console.log(`${probe.name}: raw ${leaked}->0, decoded syntax ${syntaxHits(trace, probe.fake)}->0`);
 		}
 		if (probe.name === "inherited") {
-			assert(trace?.history?.some(e => e.kind === "CmdExpanded" && e.argv?.includes(inherited)));
-			assert(trace.history.some(e => e.kind === "Spawn" && e.argv?.includes(inherited)));
-			assert(trace.units?.some(u => u.nodes?.some(n => n.argv?.includes(inherited))));
-			assert(!trace.history.some(e => e.kind === "Assign" && e.value === inherited));
-			assert(kept?.history?.some(e => e.kind === "CmdExpanded" && e.argv?.includes(ordinary)));
+			assert(spawned(trace).some(argv => argv.includes(inherited)), "inherited: control spawned argv missing the value");
+			assert(!trace?.history?.some(e => e.kind === "Assign" && e.value === inherited));
+			assert.deepEqual(spawned(kept), [["/usr/bin/true", mask(inherited), ordinary]]);
 		}
 		if (probe.name === "function") {
-			assert(trace?.history?.some(e => e.kind === "FuncEnter" && e.argv?.includes(functionArg)));
-			assert(kept?.history?.some(e => e.kind === "FuncEnter" && e.argv?.includes("*".repeat(functionArg.length))));
-		}
-		if (probe.name === "heredoc" || probe.name === "redirect" || probe.name === "base64" || probe.name === "bound-hex") {
-			const sourceIndex = trace?.units?.findIndex(u => u.source?.includes(probe.fake)) ?? -1;
-			assert(sourceIndex >= 0, `${probe.name}: sourced control missing`);
-			const original = trace?.units?.[sourceIndex];
-			const masked = kept?.units?.[sourceIndex];
-			assert(original?.source && original.syntax && masked);
-			const mask = "*".repeat(Buffer.byteLength(probe.fake));
-			assert.equal(masked.source, original.source.replaceAll(probe.fake, mask));
-			assert.equal(masked.bytes, original.bytes, `${probe.name}: recorded byte span changed`);
-			assert.equal(Buffer.byteLength(masked.source), Buffer.byteLength(original.source), `${probe.name}: source byte length changed`);
-			const archiveHadValue = Buffer.from(original.syntax, "base64").includes(Buffer.from(probe.fake));
-			assert.equal(masked.syntax, archiveHadValue ? undefined : original.syntax, `${probe.name}: wrong native archive retention`);
-			if (probe.name === "base64" || probe.name === "bound-hex") {
-				const originalArg = probe.name === "base64" ? `prefix:${probe.fake}:suffix` : probe.fake;
-				const maskedArg = originalArg.replace(probe.fake, mask);
-				assert(trace?.history?.some(e => e.kind === "CmdExpanded" && e.argv?.includes(originalArg)));
-				assert(kept?.history?.some(e => e.kind === "CmdExpanded" && e.argv?.includes(maskedArg)));
-				assert(kept?.history?.some(e => e.kind === "CmdExpanded" && e.argv?.includes(readabilityMarker)));
-			}
+			assert(spawned(trace).some(argv => argv.includes(functionArg)), "function: control spawned argv missing the value");
+			assert.deepEqual(spawned(kept), [["/usr/bin/true", mask(functionArg)]]);
 		}
 		if (probe.name === "public-sha" || probe.name === "public-uuid") {
 			const token = probe.name === "public-sha" ? publicSha : publicUuid;
-			assert(trace?.history?.some(e => e.kind === "CmdExpanded" && e.argv?.includes(token)));
-			assert(kept?.history?.some(e => e.kind === "CmdExpanded" && e.argv?.includes(token)));
-			assert(kept?.history?.some(e => e.kind === "CmdExpanded" && e.argv?.includes(readabilityMarker)));
-			assert.equal(kept?.script, trace.script, `${probe.name}: top-level script changed`);
-			const beforeUnits = trace.units?.map(({ source, bytes, syntax }) => ({ source, bytes, syntax }));
+			assert(trace?.script?.includes(token) && kept?.script?.includes(token), `${probe.name}: public identifier missing from the saved script`);
+			assert(kept?.history?.some(e => e.kind === "Output" && e.text === `${readabilityMarker}\n`), `${probe.name}: normal output missing from the trace`);
+			assert.equal(kept?.script, trace?.script, `${probe.name}: top-level script changed`);
+			const beforeUnits = trace?.units?.map(({ source, bytes, syntax }) => ({ source, bytes, syntax }));
 			const afterUnits = kept?.units?.map(({ source, bytes, syntax }) => ({ source, bytes, syntax }));
 			assert(beforeUnits?.some(u => u.syntax), `${probe.name}: missing native syntax control`);
 			assert.deepEqual(afterUnits, beforeUnits, `${probe.name}: replay source or native archive changed`);
-			console.log(`${probe.name}: source, offsets, argv and native archives retained`);
+			console.log(`${probe.name}: source, offsets and native archives retained`);
 		}
 		if (probe.name === "count") {
-			assert(kept?.history?.some(e => e.kind === "Assign" && e.name === "COUNT" && e.value === "[redacted len=1]"));
-			assert(kept?.history?.some(e => e.kind === "CmdExpanded" && e.argv?.includes(ordinary) && e.argv.includes("1")));
-			assert(kept?.units?.some(u => u.source?.trim() === countSource.trim()), "ordinary sourced script lost");
+			assert(spawned(trace).some(argv => argv.includes(ordinary) && argv.includes("1")), "count: control spawned argv missing");
+			assert.deepEqual(spawned(kept), spawned(trace), "count: ordinary spawned argv changed");
+			assert(kept?.history?.some(e => e.kind === "Output" && e.text === "count-ok\n"), "count: normal output missing from the trace");
 			assert.equal(kept?.script, trace?.script, "ordinary top-level source changed");
-			console.log("count: generic assignment removed; normal argv, redirect and source retained");
+			console.log("count: ordinary argv, output and source retained");
 		}
 		if (probe.name === "malformed-kind" || probe.name === "malformed-value") {
 			assert.equal(after.details?.fixtureTag, "untouched");
@@ -261,7 +256,7 @@ try {
 			else assert(kept?.history?.some(e => e.kind === "Assign" && e.name === "ZZREVIEW_MALFORMED_TOKEN" && e.value === "[redacted]"));
 		}
 	}
-	console.log(`TRACE_REDACTION_PASS ${process.platform}/${process.arch}: ${3 + 2 * probes.length} pass 0 fail`);
+	console.log(`TRACE_REDACTION_PASS ${process.platform}/${process.arch}: ${4 + 2 * probes.length} arms and probes pass 0 fail`);
 } finally {
 	owned.cleanup();
 }
