@@ -368,6 +368,237 @@ test_workers() {
 	echo "$k"
 }
 
+# FRESHREMOTE1 begin (ompkit-e5uf8): the selected affected tests run where the cores are idle.
+# The gate used to run every selected file on this Mac, so its verdict moved with whatever else the Mac was doing
+# (FlakeCensus 2026-12-06: clean rate 13/25 below load 20, 3/10 at load 40 and above). With a remote transport the
+# selected files that are not local-required (scripts/full-suite-verdict-store.py LOCAL_REQUIRED: the Mac-only files) run
+# on the Linux workers the full suite already uses (scripts/full-suite-remote.py: the same exact `git archive`, hermetic
+# environment and per-file rows) while this host runs the local-required files; one verdict merges both. FRESH_GATE_REMOTE
+# is auto (default: only a gate that exports its own commit, never inside a measured suite), 1 (try, and say why when it
+# cannot) or 0 (off). FRESH_GATE_REMOTE_CMD names another transport with the same plan/run/merge subcommands (tests);
+# FRESH_GATE_REMOTE_DEADLINE_S bounds the shards. No ready worker, or a shard that ends without complete evidence, runs the
+# files here and says "remote-unavailable"; the gate never skips a file.
+remote_run_cmd() {
+	if [ -n "${FRESH_GATE_REMOTE_CMD:-}" ]; then
+		# The override is a command word list, like the other FRESH_GATE_* command hooks.
+		# shellcheck disable=SC2086
+		$FRESH_GATE_REMOTE_CMD "$@"
+	else
+		PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-remote "$@"
+	fi
+}
+
+# remote_select TEST...: plan the split and start the workers' share in the background. Returns 0 with
+# $remote_dir/local-files naming what this host still runs, 1 (and a "remote-unavailable" line when it was asked for) when
+# every file runs here.
+remote_select() {
+	remote_dir=
+	remote_pid=
+	remote_mode=${FRESH_GATE_REMOTE:-auto}
+	remote_total=$#
+	case "$remote_mode" in
+		0) return 1 ;;
+		1 | auto) ;;
+		*)
+			echo "FRESH-GATE: remote-unavailable: FRESH_GATE_REMOTE=$remote_mode is not 0, 1 or auto; running $remote_total files locally"
+			return 1
+			;;
+	esac
+	if [ "${ARCHIVE_SUPPLIED:-1}" != 0 ]; then
+		[ "$remote_mode" = auto ] || echo "FRESH-GATE: remote-unavailable: the caller supplied the archive, so no commit names the files to ship; running $remote_total files locally"
+		return 1
+	fi
+	if [ "$remote_mode" = auto ] && [ -n "${OMP_KIT_TEST_WORK_ROOT:-}" ]; then
+		return 1
+	fi
+	if [ -z "${FRESH_GATE_REMOTE_CMD:-}" ] && [ ! -f "$SCRIPT_DIR/full-suite-remote.py" ]; then
+		[ "$remote_mode" = auto ] || echo "FRESH-GATE: remote-unavailable: this judge has no scripts/full-suite-remote.py; running $remote_total files locally"
+		return 1
+	fi
+	remote_tried=1
+	remote_started=$(date +%s)
+	remote_dir="$WORK/remote"
+	mkdir -p "$remote_dir"
+	printf '%s\n' "$@" >"$remote_dir/files"
+	remote_repo=${FRESH_GATE_REPO:-$ROOT}
+	remote_reason=
+	remote_tree=$(git -C "$remote_repo" rev-parse "$COMMIT^{tree}" 2>>"$remote_dir/err") || remote_tree=
+	remote_checks=$(PYTHONPATH="$SCRIPT_DIR" python3 -B -m suite-metrics identity --root "$SCRIPT_DIR/.." --scope full 2>>"$remote_dir/err") || remote_checks=
+	remote_cache=$(PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-verdict-store timings --repo "$remote_repo" 2>>"$remote_dir/err") || remote_cache=
+	if [ -z "$remote_tree" ]; then
+		remote_reason="the candidate tree is unreadable"
+	elif [ -z "$remote_checks" ]; then
+		remote_reason="the judge identity is unreadable"
+	elif [ -z "$remote_cache" ]; then
+		remote_reason="the shared timing store is unreadable"
+	elif ! PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-verdict-store local-required --suite-root "$ARCHIVE_DIR" >"$remote_dir/local-required" 2>>"$remote_dir/err"; then
+		remote_reason="the local-required file set is unreadable"
+	else
+		remote_plan_rc=0
+		remote_run_cmd plan --repo "$remote_repo" --commit "$COMMIT" --tree "$remote_tree" --role main --checks "$remote_checks" \
+			--files "$remote_dir/files" --local-required "$remote_dir/local-required" --cache-dir "${remote_cache%/*}" \
+			--out "$remote_dir" --selection >"$remote_dir/plan.out" 2>&1 || remote_plan_rc=$?
+		cat "$remote_dir/plan.out"
+		if [ "$remote_plan_rc" -ne 0 ]; then
+			remote_reason="no worker is configured, ready and reachable (plan rc=$remote_plan_rc)"
+		elif [ ! -s "$remote_dir/remote-files" ]; then
+			remote_reason="every selected file is local-required"
+		fi
+	fi
+	echo "$(($(date +%s) - remote_started))" >>"$WORK/tests.secs"
+	if [ -n "$remote_reason" ]; then
+		echo "FRESH-GATE: remote-unavailable: $remote_reason; running $remote_total files locally"
+		remote_dir=
+		return 1
+	fi
+	remote_names=" $(tr '\n' ' ' <"$remote_dir/remote-files") "
+	: >"$remote_dir/local-files"
+	for remote_name in "$@"; do
+		case "$remote_names" in
+			*" $remote_name "*) ;;
+			*) printf '%s\n' "$remote_name" >>"$remote_dir/local-files" ;;
+		esac
+	done
+	remote_run_cmd run --out "$remote_dir" --deadline "${FRESH_GATE_REMOTE_DEADLINE_S:-1500}" >"$remote_dir/run.out" 2>&1 &
+	remote_pid=$!
+	echo "FRESH-GATE: remote: $(awk 'NF { n++ } END { print n + 0 }' "$remote_dir/remote-files") files on Linux workers; this host runs $(awk 'NF { n++ } END { print n + 0 }' "$remote_dir/local-files")"
+}
+
+# remote_settle: wait for the workers and read their status rows. Sets remote_ok (1 when every shard finished with complete
+# evidence), remote_ran, remote_failed and remote_rc (1 when a file failed on a worker).
+remote_settle() {
+	remote_ok=0
+	remote_ran=0
+	remote_failed=0
+	remote_rc=0
+	remote_run_rc=0
+	wait "$remote_pid" || remote_run_rc=$?
+	remote_pid=
+	cat "$remote_dir/run.out"
+	if [ "$remote_run_rc" -ne 0 ]; then
+		echo "FRESH-GATE: remote-unavailable: the shards did not finish with complete evidence (coordinator rc=$remote_run_rc); running $(awk 'NF { n++ } END { print n + 0 }' "$remote_dir/remote-files") files locally"
+		return 0
+	fi
+	remote_ok=1
+	remote_ran=$(awk '$1 == "BUN_RAN" { n += $2 } ($1 == "GREEN" || $1 == "RED") && ($2 == "script-suite" || $2 == "python-suite") { n++ } END { print n + 0 }' "$remote_dir/status")
+	remote_failed=$(awk '$1 == "BUN_FAIL" { n += $2 } $1 == "RED" && ($2 == "script-suite" || $2 == "python-suite") { n++ } $1 == "BUN" && $2 != "rc=0" { n++ } END { print n + 0 }' "$remote_dir/status")
+	if [ "$remote_failed" -gt 0 ]; then
+		remote_rc=1
+		echo "FRESH-GATE: remote: $remote_failed failing on Linux workers; their output follows"
+		cat "$remote_dir/remote.log"
+	fi
+	echo "FRESH-GATE: remote: ran=$remote_ran fail=$remote_failed on Linux workers"
+}
+
+# remote_fallback: the workers' share did not finish, so this host runs it with the same stages as the local share. Sets
+# remote_ran, remote_failed and remote_rc for the whole share; its files join the declared set the rows must cover.
+remote_fallback() {
+	fb_bun=
+	fb_scripts=
+	fb_bun_count=0
+	fb_script_count=0
+	while read -r fb_file; do
+		case "$fb_file" in
+			*.test.sh | *.py)
+				fb_scripts="$fb_scripts $fb_file"
+				fb_script_count=$((fb_script_count + 1))
+				;;
+			*)
+				fb_bun="$fb_bun $fb_file"
+				fb_bun_count=$((fb_bun_count + 1))
+				;;
+		esac
+		printf '%s\n' "$fb_file" >>"$metric_declared"
+	done <"$remote_dir/remote-files"
+	remote_ran=0
+	remote_failed=0
+	remote_rc=0
+	fb_k=$(test_workers)
+	fb_pid=
+	fb_script_rc=0
+	# Stage records are named by runner and index, so the fallback's own records dir keeps them from replacing the local share's.
+	fb_records="$WORK/file-metrics-fallback"
+	mkdir -p "$fb_records"
+	if [ "$fb_bun_count" -gt 0 ]; then
+		mkdir -p "$ARCHIVE_DIR/var/agent-tmp"
+		fb_bun_workers=$fb_k
+		[ "$fb_bun_workers" -le "$fb_bun_count" ] || fb_bun_workers=$fb_bun_count
+		# shellcheck disable=SC2086
+		(
+			cd "$ARCHIVE_DIR"
+			heavy_step tests-remote-fallback env TMPDIR="$ARCHIVE_DIR/var/agent-tmp" BUN_CONFIG_FILE="$ARCHIVE_DIR/bunfig.toml" OMP_KIT_TEST_WORKERS="$fb_bun_workers" \
+				python3 "$SCRIPT_DIR/suite-metrics.py" stage --runner bun --records "$fb_records" \
+				--cwd "$ARCHIVE_DIR" --tree "$metric_tree" --summary "$WORK/bun-fallback.stage" \
+				--bun-config "$ARCHIVE_DIR/bunfig.toml" --workers "$fb_bun_workers" --deadline 3600 $fb_bun
+		) >"$WORK/fallback-bun.out" 2>&1 &
+		fb_pid=$!
+	fi
+	if [ "$fb_script_count" -gt 0 ]; then
+		mkdir -p "$ARCHIVE_DIR/var/agent-tmp"
+		fb_script_workers=$fb_k
+		[ "$fb_script_workers" -le "$fb_script_count" ] || fb_script_workers=$fb_script_count
+		# shellcheck disable=SC2086
+		(
+			cd "$ARCHIVE_DIR"
+			heavy_step script-tests-remote-fallback env TMPDIR="$ARCHIVE_DIR/var/agent-tmp" OMP_KIT_TEST_WORKERS=1 \
+				python3 "$SCRIPT_DIR/suite-metrics.py" stage --runner scripts --records "$fb_records" \
+				--cwd "$ARCHIVE_DIR" --tree "$metric_tree" --summary "$WORK/scripts-fallback.stage" \
+				--workers "$fb_script_workers" --deadline 3600 $fb_scripts
+		) >"$WORK/fallback-scripts.out" 2>&1 || fb_script_rc=$?
+		cat "$WORK/fallback-scripts.out"
+	fi
+	if [ -n "$fb_pid" ]; then
+		wait "$fb_pid" || remote_rc=$?
+		cat "$WORK/fallback-bun.out"
+	fi
+	[ "$remote_rc" -ne 0 ] || remote_rc=$fb_script_rc
+	for fb_record in "$fb_records"/*.json; do
+		[ -f "$fb_record" ] || continue
+		cp "$fb_record" "$metric_dir/fallback-${fb_record##*/}"
+	done
+	fb_bun_ran=0
+	if [ -f "$WORK/bun-fallback.stage" ]; then
+		fb_bun_ran=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["test_count"])' "$WORK/bun-fallback.stage")
+		remote_failed=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["test_failures"])' "$WORK/bun-fallback.stage")
+	fi
+	fb_script_ran=0
+	if [ -f "$WORK/scripts-fallback.stage" ]; then
+		fb_script_ran=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["files"]))' "$WORK/scripts-fallback.stage")
+	fi
+	remote_ran=$((fb_bun_ran + fb_script_ran))
+	if [ "$fb_bun_count" -gt 0 ] && [ "$fb_bun_ran" -eq 0 ]; then
+		echo "FRESH-GATE: RED: $fb_bun_count affected bun test files were selected but bun reported no test run" >&2
+		remote_rc=1
+	fi
+}
+
+# remote_merge: fold the workers' rows into this host's rows and declared list (full-suite-remote.py merge), then name
+# where every file ran in each row's "executor" (local | remote:<worker>) for the ledger.
+remote_merge() {
+	if [ "$remote_ok" = 1 ]; then
+		remote_run_cmd merge --out "$remote_dir" --rows "$metric_rows" --declared "$metric_declared" || {
+			echo "FRESH-GATE: RED: the workers' rows could not be merged with this host's rows" >&2
+			return 1
+		}
+	fi
+	ROWS="$metric_rows" python3 - <<'PYEOF'
+import json, os
+path = os.environ["ROWS"]
+try:
+    with open(path) as handle:
+        rows = json.load(handle)
+except (OSError, ValueError):
+    raise SystemExit(0)
+for row in rows:
+    row["executor"] = "remote:" + str(row.get("worker")) if row.get("origin") == "remote" else "local"
+temporary = path + ".executor"
+with open(temporary, "w") as handle:
+    json.dump(rows, handle, sort_keys=True)
+os.replace(temporary, path)
+PYEOF
+}
+# FRESHREMOTE1 end
+
 # run_affected_tests TEST...: run every selected test to completion on the exact-commit export, or
 # refuse. Nothing defers to CI: the old per-suite 25 s budget and --no-wait admission (heavy's
 # default sbh observer) turned every push on this host into a GREEN gate that ran 0 tests
@@ -379,6 +610,20 @@ run_affected_tests() {
 	files=$#
 	# NODOUBLEPASS1 (ompkit-bp50d): the exact selection, kept for the focused-passed report below.
 	focused_selection="$*"
+	# FRESHREMOTE1: the files that are not local-required run on the Linux workers while this host runs the rest.
+	remote_dir=
+	remote_pid=
+	remote_tried=0
+	remote_ok=0
+	remote_ran=0
+	remote_failed=0
+	remote_rc=0
+	# A selection that runs wholly on workers starts no local heavy step, which is what creates this file.
+	: >>"$WORK/queued.secs"
+	if [ "${ARCHIVE_SUPPLIED:-1}" = 0 ] && remote_select "$@"; then
+		# shellcheck disable=SC2046
+		set -- $(cat "$remote_dir/local-files")
+	fi
 	tests_out="$WORK/tests.out"
 	scripts_out="$WORK/scripts.out"
 	: >"$tests_out"
@@ -460,6 +705,11 @@ run_affected_tests() {
 		cat "$scripts_out"
 		[ "$tests_rc" -ne 0 ] || tests_rc=$script_rc
 	fi
+	if [ -n "$remote_pid" ]; then
+		remote_settle
+		if [ "$remote_ok" != 1 ]; then remote_fallback; fi
+		[ "$tests_rc" -ne 0 ] || tests_rc=$remote_rc
+	fi
 	queued_after=$(awk '{ s += $1 } END { printf "%d", s }' "$WORK/queued.secs")
 	echo "$(($(date +%s) - tests_started - (queued_after - queued_before)))" >>"$WORK/tests.secs"
 	# bun's summary: " N pass", " N fail", "Ran N test(s) across M file(s)." A bun selection that ran
@@ -472,18 +722,25 @@ run_affected_tests() {
 	if [ -f "$WORK/scripts-metrics.stage" ]; then
 		script_ran=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["files"]))' "$WORK/scripts-metrics.stage")
 	fi
-	ran=$((bun_ran + script_ran))
+	ran=$((bun_ran + script_ran + remote_ran))
+	failed=$((failed + remote_failed))
 	timing_repo=${FRESH_GATE_REPO:-$ROOT}
 	timing_tables=$(python3 "$SCRIPT_DIR/full-suite-verdict-store.py" timings --repo "$timing_repo") || {
 		fail "cannot resolve the shared full-suite timing store"
 		return 1
 	}
+	if [ ! -s "$metric_declared" ]; then
+		# FRESHREMOTE1: every selected file ran on a worker; its rows join below.
+		printf '[]\n' >"$metric_rows"
+	else
+	# The unchanged collect call stays at its own indentation (the pysafe ratchet fingerprints its text).
 	if ! python3 "$SCRIPT_DIR/suite-metrics.py" collect --records "$metric_dir" \
 		--declared "$metric_declared" --output "$metric_rows" --csv "$WORK/file-metrics.csv" \
 		--cwd "$ARCHIVE_DIR" --tables-dir "$timing_tables"; then
 		[ "$tests_rc" -ne 0 ] || tests_rc=1
 	fi
-	if [ "$tests_rc" -eq 0 ]; then
+	fi
+	if [ "$tests_rc" -eq 0 ] && [ -s "$metric_declared" ]; then
 		printf '%s\n' "$CHANGED" >"$WORK/budget-changed-files"
 		budget_workers=$((${bun_workers:-0} + ${script_workers:-0}))
 		budget_default_k=$(test_workers --default)
@@ -500,6 +757,9 @@ run_affected_tests() {
 		else
 			tests_rc=$budget_rc
 		fi
+	fi
+	if [ "$remote_tried" = 1 ]; then
+		remote_merge || [ "$tests_rc" -ne 0 ] || tests_rc=1
 	fi
 	load_selection=
 	for load_file in $focused_selection; do
@@ -553,7 +813,10 @@ PYEOF
 	fi
 	# Same-tree reuse carries the actual measured records as well as the selected
 	# paths. An absent/truncated row never becomes a reusable file outcome.
-	if [ -n "${FRESH_GATE_PASSED_OUT:-}" ] && { [ "$bun_files" -eq 0 ] || [ "${bun_ran:-0}" -gt 0 ]; }; then
+	# FRESHREMOTE1: the report names only files this host judged; a worker's pass is in the ledger rows, not here.
+	passed_selection=$focused_selection
+	if [ "$remote_ok" = 1 ]; then passed_selection=$(cat "$remote_dir/local-files"); fi
+	if [ -n "${FRESH_GATE_PASSED_OUT:-}" ] && [ -n "$passed_selection" ] && { [ "$bun_files" -eq 0 ] || [ "${bun_ran:-0}" -gt 0 ]; }; then
 		passed_tree=$(git -C "${FRESH_GATE_REPO:-$ROOT}" rev-parse "$COMMIT^{tree}" 2>/dev/null) || passed_tree=
 		if [ -n "$passed_tree" ]; then
 			# Header: tree, the judge (this script's bytes as executed) and the runtime; the verdict accepts
@@ -564,7 +827,7 @@ PYEOF
 				echo "judge ${judge_sha:-unknown}"
 				echo "runtime $(uname -s)/$(uname -m)/bun-$(bun --version 2>/dev/null)/$(python3 --version 2>&1)"
 				# shellcheck disable=SC2086
-				printf '%s\n' $focused_selection
+				printf '%s\n' $passed_selection
 			} >"$FRESH_GATE_PASSED_OUT" 2>/dev/null || :
 			cp "$metric_rows" "$FRESH_GATE_PASSED_OUT.timings.json" || return 1
 		fi

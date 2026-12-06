@@ -236,13 +236,16 @@ def plan(args: argparse.Namespace) -> int:
     out = Path(args.out)
     files = read_text(Path(args.files)).split()
     required = read_text(Path(args.local_required)).split()
-    if not required:
+    # A focused selection (the fresh gate) is composed with its own local run, so it may hold no local-required file;
+    # a whole-suite record judged wholly on workers is still refused.
+    here = "the selected files" if args.selection else "the complete suite"
+    if not required and not args.selection:
         say("off (this tree declares no local-required file, and a record judged wholly on workers is "
             "refused); running the complete suite on this host")
         return NO_WORKER
     targets, source = suite_targets()
     if not targets:
-        say(f"off ({source}); running the complete suite on this host")
+        say(f"off ({source}); running {here} on this host")
         return NO_WORKER
     marker = pins_marker(ci_pins(SCRIPTS.parent))
     with ThreadPoolExecutor(max_workers=len(targets)) as pool:
@@ -251,7 +254,7 @@ def plan(args: argparse.Namespace) -> int:
     for target, width, reason in probes:
         say(f"worker {target}: " + (f"admitted, {width} slots" if width else f"not used: {reason}"))
     if not widths:
-        say(f"off (no {source} worker is ready and reachable); running the complete suite on this host")
+        say(f"off (no {source} worker is ready and reachable); running {here} on this host")
         return NO_WORKER
     remote_files = [path for path in files if path not in set(required)]
     shards = assign(remote_files, widths, timing_hints(Path(args.cache_dir)))
@@ -504,6 +507,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("--repo", "--commit", "--tree", "--role", "--checks", "--files", "--local-required",
                  "--cache-dir", "--out"):
         plan_cmd.add_argument(name, required=True)
+    plan_cmd.add_argument("--selection", action="store_true")
     run_cmd = actions.add_parser("run")
     run_cmd.add_argument("--out", required=True)
     run_cmd.add_argument("--deadline", type=int, required=True)
