@@ -164,7 +164,63 @@ export async function preflightCommit(repo: string, options: { message?: string;
 	return envelope("commit", null, snapshot, findings);
 }
 
-interface BeadView { id: string; status: string; assignee: string | null; updated_at: string; acceptance: { index: number; checked: boolean; text: string }[]; labels: string[]; reworkFeedback: string | null }
+interface BeadView { id: string; status: string; assignee: string | null; updated_at: string; acceptance: { index: number; checked: boolean; text: string }[]; labels: string[]; reworkFeedback: string | null;
+	/** Raw acceptance, description and comment bodies: the Supersedes: lines and the recorded original acceptance live there. */
+	acceptanceText: string; description: string; commentTexts: string[] }
+
+const CHECKLIST_LINE = /^- \[[ xX]\]/;
+const boxLetter = (line: string) => /^- \[[ xX]\]\s*\[([a-z])\]/.exec(line)?.[1] ?? null;
+/** A box's identity across a write: its text without the checkbox state. */
+const boxBody = (line: string) => line.replace(/^- \[[ xX]\]\s*/, "").trim();
+
+/**
+ * The acceptance recorded before a scope change: the first `## Original acceptance` section of the description
+ * (written by `omp-kit verify` when it moves boxes out), or null when the bead records none.
+ */
+function recordedOriginalAcceptance(description: string): { index: number; checked: boolean; text: string }[] | null {
+	const lines = description.split("\n");
+	const start = lines.findIndex(l => /^##\s+Original acceptance\b/.test(l.trim()));
+	if (start < 0) return null;
+	const boxes: { index: number; checked: boolean; text: string }[] = [];
+	for (const raw of lines.slice(start + 1)) {
+		if (/^##\s/.test(raw.trim())) break;
+		const line = raw.trim();
+		if (CHECKLIST_LINE.test(line)) boxes.push({ index: boxes.length + 1, checked: /^- \[[xX]\]/.test(line), text: line });
+	}
+	return boxes.length ? boxes : null;
+}
+
+/** Box letters and 1-based indices named by `Supersedes: [a] [3]` lines in the acceptance, description or comments. */
+function supersededBoxes(bead: BeadView): Set<string> {
+	const named = new Set<string>();
+	for (const body of [bead.acceptanceText, bead.description, ...bead.commentTexts]) {
+		for (const m of body.matchAll(/^[\s>*-]*Supersedes:[ \t]*(.*)$/gim)) {
+			for (const t of m[1]!.matchAll(/\[([a-z]|\d+)\]/g)) named.add(t[1]!);
+		}
+	}
+	return named;
+}
+
+/** Original boxes the bead no longer holds as written (deleted, reworded or unticked) and that no Supersedes: line names. */
+function descopedBoxes(bead: BeadView): string[] {
+	const original = recordedOriginalAcceptance(bead.description);
+	if (original === null) return [];
+	const named = supersededBoxes(bead);
+	const out: string[] = [];
+	for (const box of original) {
+		const letter = boxLetter(box.text);
+		if ((letter !== null && named.has(letter)) || named.has(String(box.index))) continue;
+		const same = bead.acceptance.find(c => boxBody(c.text) === boxBody(box.text));
+		const label = letter !== null ? `[${letter}]` : `#${box.index}`;
+		if (same) {
+			if (box.checked && !same.checked) out.push(`${label} unticked`);
+			continue;
+		}
+		const sameLetter = letter !== null && bead.acceptance.some(c => boxLetter(c.text) === letter);
+		out.push(`${label} ${sameLetter ? "reworded" : "deleted"}`);
+	}
+	return out;
+}
 
 /** Claim reads bind the raw tracker explicitly; other transitions retain their PATH namespace and budget. */
 async function readTracker(repo: string, env: Record<string, string>, args: string[], claim: boolean): Promise<unknown> {
@@ -210,8 +266,10 @@ async function readBead(repo: string, id: string, env: Record<string, string>, r
 		const time = Number.isFinite(parsed) ? parsed : -Infinity;
 		if (time >= feedbackTime) { reworkFeedback = body; feedbackTime = time; }
 	}
+	const commentTexts = (Array.isArray(b.comments) ? b.comments : []).flatMap(c => c && typeof c === "object" ? [typeof c.text === "string" ? c.text : typeof c.body === "string" ? c.body : ""] : []);
 	return { id: String(b.id), status: String(b.status), assignee: typeof b.assignee === "string" && b.assignee ? b.assignee : null,
-		updated_at: String(b.updated_at ?? ""), acceptance, labels: Array.isArray(b.labels) ? b.labels.map(String) : [], reworkFeedback };
+		updated_at: String(b.updated_at ?? ""), acceptance, labels: Array.isArray(b.labels) ? b.labels.map(String) : [], reworkFeedback,
+		acceptanceText: acText, description: typeof b.description === "string" ? b.description : "", commentTexts };
 }
 
 /** A preview distinguishes a missing, already-satisfied, or unreadable native gate. */
@@ -298,6 +356,9 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 		if (bead.acceptance.length === 0) push("NO_ACCEPTANCE", `${id} has no acceptance checklist`, "write `- [ ] [a] [landed] ...` boxes citing replayable commands");
 		const untagged = bead.acceptance.filter(a => !PHASE_TAG.test(a.text));
 		if (untagged.length) push("AC_PHASE_MISSING", `${untagged.length} box(es) lack a [build]|[landed]|[live] tag: ${untagged.map(a => a.index).join(",")}`, "add the phase tag to each box");
+		const descoped = descopedBoxes(bead);
+		if (descoped.length) f.push({ gate: "br-policy", code: "ACCEPTANCE_DESCOPED", detail: `${id} no longer holds its original acceptance as written: ${descoped.join(", ")}`,
+			remedy: "restore each box, or declare the intended change with a `Supersedes: [<letter>]` line in the acceptance, description or a bead comment", fix: null, blocking: false });
 		push("TRANSITION_COMMENT", "in_review requires --transition-comment", "pass --transition-comment naming export sha and the exact commands", ["br", "update", id, "--status", "in_review", "--transition-comment", "<DONE line>"]);
 	}
 	if (act === "close") {
