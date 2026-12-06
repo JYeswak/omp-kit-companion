@@ -14,7 +14,8 @@ import { join } from "node:path";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import type * as PipelineExports from "../../src/bead-pipeline.ts";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
-import { makeHarness, type Harness } from "./harness.ts";
+import { makeHarness } from "./harness.ts";
+import type { Harness } from "./harness.ts";
 
 type PipelineModule = typeof PipelineExports;
 // Dynamic: the specifier is runtime-selected so a planted run can load the parent commit's module.
@@ -98,9 +99,9 @@ test("a spawn that still fails ENOENT ends BLOCKED:spawn-failed with the claim a
 	expect(out.detail).toMatch(/ENOENT/);
 	const ledger = ledgerOf(h, "ompkit-sr2");
 	expect(ledger.state).toBe("BLOCKED:spawn-failed");
-	// The builder never ran, the claim went back to open, and the reservation was released.
+	// The builder never ran, the claim was handed back with the bead parked blocked, and the reservation was released.
 	expect(h.calls("omp").filter((line) => line.includes("--agent-name"))).toEqual([]);
-	expect(h.calls("br").some((line) => line.includes("update ompkit-sr2") && line.includes("--status open"))).toBe(true);
+	expect(h.calls("br").some((line) => line.includes("update ompkit-sr2") && line.includes("--status blocked"))).toBe(true);
 	expect(h.calls("kit").some((line) => line.startsWith("omp-kit release"))).toBe(true);
 	expect(ledger.reservation.released).toBe(true);
 }, fixtureDeadlineS(60) * 1000);

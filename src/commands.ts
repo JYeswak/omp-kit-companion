@@ -917,6 +917,7 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--reviewer-model", value: "MODEL", description: "Reviewer model PROVIDER/ID; defaults to the seat profile default model" },
 			{ name: "--verifier-model", value: "MODEL", description: "Verifier model PROVIDER/ID; defaults to the seat profile default model" },
 			{ name: "--require-distinct-review-model", description: "Refuse when the reviewer model equals the builder model (off by default)" },
+			{ name: "--new-attempt", description: "Rerun a bead whose ledger is terminal (BLOCKED/PARKED) and which is open or blocked: save the builder head as refs/omp-kit/pipeline/<bead>/attempt<N>, archive the ledger as <bead>.attempt<N>.json, reopen the bead and start attempt N+1" },
 			{ name: "--result-dir", value: "DIR", description: "Result and ledger dir; the only custody record" },
 			{ name: "--timeout-s", value: "N", description: "Per-subprocess deadline in seconds" },
 			{ name: "--board-channel", value: "CHANNEL", description: "Board channel for the blocker mention and the digest" },

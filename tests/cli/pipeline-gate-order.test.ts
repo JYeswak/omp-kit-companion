@@ -65,9 +65,9 @@ test("a refused reviewer gate report ends BLOCKED:reviewer-gate after the in_rev
 	expect(out.data["state"]).toBe("BLOCKED:reviewer-gate");
 	const ledger = ledgerOf(h, "kit-gord2");
 	expect(ledger.state).toBe("BLOCKED:reviewer-gate");
-	// The report was refused with the bead in_review; the blocked run then returns its claim (see pipeline-claim-release.test.ts).
+	// The report was refused with the bead in_review; the blocked run then returns its claim and parks the bead (see pipeline-claim-release.test.ts).
 	expect(h.calls("br").some((line) => line.includes("update kit-gord2 --status in_review"))).toBe(true);
-	expect(statusOf(h, "kit-gord2")).toBe("open");
+	expect(statusOf(h, "kit-gord2")).toBe("blocked");
 	expect(ledger.events.some((line) => line.includes("the bead stays in_review"))).toBe(true);
 	expect(h.calls("kit").filter((line) => /(^| )land /.test(line)).length).toBe(0);
 }, fixtureDeadlineS(120) * 1000);

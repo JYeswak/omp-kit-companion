@@ -202,6 +202,8 @@ export interface PipelineRunOptions extends RoleModelChoice, RoleBudgetChoice {
 	reviewerMaxTokens?: number;
 	verifierMaxTokens?: number;
 	attempt?: number;
+	/** Archive a terminal ledger as <bead>.attempt<N>.json and start attempt N+1 (NEWATTEMPT1). */
+	newAttempt?: boolean;
 	boardChannel?: string | null;
 	resultDir: string;
 	timeoutS?: number;
@@ -2721,18 +2723,21 @@ async function blockedComment(env: Env, ledger: PipelineLedger, code: string, de
 }
 
 /**
- * Return a blocked or parked bead to `open` with no assignee so the next run
- * (or any seat) can admit it. Only a claim this run holds is released: a
- * bead assigned to anyone but the builder label (an admit refused because
- * another holder owns it) is never touched. The release follows edges the
- * strict tracker policy allows from the bead's CURRENT status: `in_review ->
- * open` is not one, so a bead that reached review goes `in_review -> rework`
- * (the transition comment names the BLOCKED code) and then `rework -> open`;
- * `in_progress` and `rework` reach `open` directly. A status the run never
- * holds a claim in is left alone: `closed` (the tracker keeps the assignee on
- * close, and `closed -> open` is an allowed edge, so releasing would reopen a
- * verified close), `deferred` and `blocked` (someone else's deliberate
- * hold). When the atomic status-and-assignee update is refused the
+ * Hand a run's claim back. A BLOCKED or PARKED run parks its bead `blocked`
+ * (NEWATTEMPT1): `br ready` and `omp-kit next` stop offering a bead that no
+ * route will run until an operator reruns it with `pipeline run --new-attempt`.
+ * A DEFERRED run is a wait, not a block, so its bead goes back to `open` and
+ * the next tick re-admits it. Only a claim this run holds is released: a bead
+ * assigned to anyone but the builder label (an admit refused because another
+ * holder owns it) is never touched. The strict tracker policy allows
+ * `blocked` directly from `in_progress`, `in_review` and `open`, but has no
+ * `rework -> blocked` edge (`rework -> open -> blocked`) and no
+ * `in_review -> open` edge (`in_review -> rework -> open`). The transition
+ * comment names the code and, for a park, the rerun command. A status the run
+ * never holds a claim in is left alone: `closed` (the tracker keeps the
+ * assignee on close, and `closed -> open` is an allowed edge, so releasing
+ * would reopen a verified close), `deferred` and `blocked` (someone else's
+ * deliberate hold). When the atomic status-and-assignee update is refused the
  * assignee is still cleared on its own, so the builder label never keeps a
  * bead no run owns. Never throws: custody release must not mask the block
  * itself. Returns why the release did not complete (also a ledger event), or
@@ -2756,30 +2761,35 @@ async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineSta
 		event(ledger, `claim kept: ${ledger.bead} is ${status}, a status this run never releases`);
 		return null;
 	}
+	const target = state.startsWith("DEFERRED:") ? "open" : "blocked";
 	const br = bin(env, "PIPELINE_BR", "br");
 	const update = (...args: string[]): Promise<ChildRun> => sh([br, "update", ledger.bead, ...args, "--actor", ledger.seat], { env, timeoutS });
-	const text = `released by pipeline ${state}: claim returned so a rerun can admit`;
+	const text = target === "open"
+		? `released by pipeline ${state}: claim returned so the next tick can admit`
+		: `${state} ${ledger.bead}: pipeline released its claim and parked the bead blocked. next=omp-kit pipeline run --bead ${ledger.bead} --new-attempt (with the same --repo and --result-dir) once the named condition is fixed`.slice(0, 700);
 	let from = status ?? "in_progress";
-	if (from === "in_review") {
-		const stepped = await update("--status", "rework", "--transition-comment", `${text} (in_review -> rework -> open: the tracker policy has no in_review -> open edge)`.slice(0, 700));
+	// The edge the policy lacks: open is reached from in_review through rework; blocked is reached from rework through open.
+	const via = target === "open" && from === "in_review" ? "rework" : target === "blocked" && from === "rework" ? "open" : null;
+	if (via !== null) {
+		const stepped = await update("--status", via, "--transition-comment", `${text} (${from} -> ${via} -> ${target}: the tracker policy has no ${from} -> ${target} edge)`.slice(0, 700));
 		if (stepped.rc === 0) {
-			from = "rework";
-			event(ledger, `moved ${ledger.bead} in_review -> rework to release the claim`);
+			event(ledger, `moved ${ledger.bead} ${from} -> ${via} to release the claim`);
+			from = via;
 		} else {
-			event(ledger, `in_review -> rework refused (rc ${String(stepped.rc)}): ${stepped.stderr.slice(0, 160)}`);
+			event(ledger, `${from} -> ${via} refused (rc ${String(stepped.rc)}): ${stepped.stderr.slice(0, 160)}`);
 		}
 	}
-	const reopened = from === "open" ? null : await update("--status", "open", "--assignee", "", "--transition-comment", text);
-	if (reopened !== null && reopened.rc === 0) {
-		event(ledger, `released claim: ${ledger.bead} open, no assignee (was ${assignee} at ${status ?? "unknown status"})`);
+	const reached = from === target ? null : from === "rework" && target === "blocked" ? null : await update("--status", target, "--assignee", "", "--transition-comment", text);
+	if (reached !== null && reached.rc === 0) {
+		event(ledger, `released claim: ${ledger.bead} ${target}, no assignee (was ${assignee} at ${status ?? "unknown status"})`);
 		return null;
 	}
 	const cleared = await update("--assignee", "");
-	if (reopened === null && cleared.rc === 0) {
-		event(ledger, `released claim: ${ledger.bead} already open, assignee cleared (was ${assignee})`);
+	if (reached === null && from === target && cleared.rc === 0) {
+		event(ledger, `released claim: ${ledger.bead} already ${target}, assignee cleared (was ${assignee})`);
 		return null;
 	}
-	const refusal = reopened === null ? cleared : reopened;
+	const refusal = reached ?? cleared;
 	const why = `claim release failed: ${ledger.bead} is ${from} under ${assignee} (rc ${String(refusal.rc)}): ${refusal.stderr.slice(0, 160)}${cleared.rc === 0 ? "; the assignee was cleared on its own" : "; the assignee could not be cleared either"}`;
 	event(ledger, why);
 	return why;
@@ -2830,7 +2840,7 @@ async function deferOrBlock(
 	}
 	const code = `DEFERRED:${deferral.code}`;
 	if (deferral.release === "claim") {
-		// The claim taken before the refused reserve goes back in the same step, as a terminal release does it: the bead is open with no assignee.
+		// The claim taken before the refused reserve goes back in the same step: the bead is open with no assignee, so the next tick re-admits it.
 		await releaseReservation(env, ledger, timeoutS);
 		await releaseClaim(env, ledger, code as PipelineState, timeoutS);
 	} else if (deferral.from === "ADMITTED") {
@@ -2918,6 +2928,70 @@ async function moveReservation(ledger: PipelineLedger, env: Env, to: string, pat
 	event(ledger, `reserved ${paths.join(", ")} for ${ledger.bead} under ${to}`);
 }
 
+/**
+ * `pipeline run --new-attempt` (NEWATTEMPT1): the operator's one-command rerun
+ * of a BLOCKED/PARKED bead. The ledger is terminal and the bead is `blocked`
+ * (or `open` for a refusal that never claimed it); this keeps what the dead
+ * attempt built, reopens the bead, files the ledger as <bead>.attempt<N>.json
+ * and returns the number the next attempt runs under. Anything that could
+ * strand unique bytes or take a bead someone else holds refuses first, with
+ * nothing changed:
+ *  - the ledger is CLOSED or not terminal: there is nothing to retry or a run
+ *    is in flight;
+ *  - the bead is not `open` or `blocked` (claimed, in review, closed...);
+ *  - the run's models or parent cannot be resolved.
+ * The builder checkout's head is saved as refs/omp-kit/pipeline/<bead>/attempt<N>
+ * in the repo (uncommitted work is snapshotted first, as custody release does)
+ * and only then is the checkout removed; a checkout that cannot be proven safe
+ * stays, and the next attempt works in its own checkout name.
+ */
+async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: string, opts: PipelineRunOptions, timeoutS: number): Promise<number> {
+	const refuse = (why: string): PipelineRefusal => new PipelineRefusal("NEW_ATTEMPT_REFUSED", `--new-attempt refused for ${existing.bead}: ${why}; nothing changed`);
+	if (existing.state === "CLOSED") throw refuse("its ledger is CLOSED, so there is nothing to retry");
+	if (!isTerminal(existing.state)) throw refuse(`its ledger is ${existing.state}, a run in flight; use pipeline resume`);
+	const seat = seatOf(opts, env);
+	resolveRoleModel("builder", opts, env, seat);
+	resolveRoleModel("reviewer", opts, env, seat);
+	resolveRoleModel("verifier", opts, env, seat);
+	if (opts.parent === undefined) await resolveParent(env, opts.repo, timeoutS);
+	const attempt = existing.attempt;
+	const archive = join(dirname(path), `${existing.bead}.attempt${String(attempt)}.json`);
+	if (existsSync(archive)) throw refuse(`${archive} already exists`);
+	const { status } = await readBeadFields(env, existing.bead, timeoutS);
+	if (status !== "open" && status !== "blocked") throw refuse(`the bead is ${status ?? "in an unknown status"}; only open or blocked beads are rerun`);
+
+	// Keep what the attempt built before anything is removed.
+	const ref = `refs/omp-kit/pipeline/${existing.bead}/attempt${String(attempt)}`;
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
+	let saved = false;
+	for (const checkout of existing.checkouts.filter((entry) => entry.role === "builder")) {
+		if (!existsSync(checkout.path)) continue;
+		const head = await runGit(env, checkout.path, ["rev-parse", "--verify", "HEAD"], timeoutS);
+		const kept = head.rc === 0 && (await runGit(env, opts.repo, ["fetch", "--no-tags", "--quiet", checkout.path, `+HEAD:${ref}`], timeoutS)).rc === 0;
+		if (!kept) throw refuse(`the head of builder checkout ${checkout.name} could not be saved as ${ref}`);
+		saved = true;
+		event(existing, `saved builder checkout ${checkout.name} head ${head.stdout.trim().slice(0, 12)} as ${ref}`);
+		if (!(await keepBuilderWork(env, existing, checkout, timeoutS))) continue;
+		const rm = await sh([ovnfs, "rm", checkout.name], { cwd: opts.repo, env, timeoutS });
+		event(existing, rm.rc === 0 ? `removed checkout ${checkout.name}` : `checkout ${checkout.name} kept (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
+	}
+	const candidate = existing.shas.candidate;
+	if (!saved && candidate !== null && (await runGit(env, opts.repo, ["cat-file", "-e", `${candidate}^{commit}`], timeoutS)).rc === 0) {
+		const made = await runGit(env, opts.repo, ["update-ref", ref, candidate], timeoutS);
+		if (made.rc === 0) event(existing, `saved candidate ${candidate.slice(0, 12)} as ${ref}`);
+	}
+
+	if (status === "blocked") {
+		const reopen = await sh([bin(env, "PIPELINE_BR", "br"), "update", existing.bead, "--status", "open", "--assignee", "", "--transition-comment", `pipeline run --new-attempt: attempt ${String(attempt + 1)} replaces ${existing.state}`, "--actor", seat], { env, timeoutS });
+		if (reopen.rc !== 0) throw refuse(`the tracker would not reopen the blocked bead (rc ${String(reopen.rc)}): ${reopen.stderr.slice(0, 200)}`);
+		event(existing, `reopened ${existing.bead} blocked -> open for attempt ${String(attempt + 1)}`);
+	}
+	event(existing, `archived as ${archive}; attempt ${String(attempt + 1)} starts`);
+	writeLedgerAtomic(path, existing);
+	renameSync(path, archive);
+	return attempt + 1;
+}
+
 /** Process-level signal release: one pair of listeners serves every run in flight (serve runs several), and the process exits only after each run released its hold. */
 const armedReleases = new Set<() => Promise<void>>();
 let signalReleaseStarted = false;
@@ -2959,9 +3033,14 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 	const timeoutS = opts.timeoutS ?? Number(env["PIPELINE_TIMEOUT_S"] ?? String(DEFAULT_TIMEOUT_S)) ?? DEFAULT_TIMEOUT_S;
 	mkdirSync(opts.resultDir, { recursive: true });
 	const path = ledgerPathFor(opts.resultDir, opts.bead);
-	const existing = readLedger(path);
-	if (existing !== null && isTerminal(existing.state)) {
-		let detail = `ledger already terminal (${existing.state}); no model call, nothing re-ran`;
+	let existing = readLedger(path);
+	let nextAttempt: number | undefined;
+	if (existing !== null && opts.newAttempt === true) {
+		nextAttempt = await prepareNewAttempt(env, existing, path, opts, timeoutS);
+		existing = null;
+	} else if (existing !== null && isTerminal(existing.state)) {
+		const hint = existing.state === "CLOSED" ? "" : `; to retry, run pipeline run --bead ${existing.bead} --new-attempt (archives this ledger, starts attempt ${String(existing.attempt + 1)})`;
+		let detail = `ledger already terminal (${existing.state}); no model call, nothing re-ran${hint}`;
 		// A terminal run whose release was refused still names a hold: retry it, so the paths stop blocking the line.
 		if (!existing.reservation.released && existing.reservation.paths.length > 0) {
 			const failure = await releaseReservation(env, existing, timeoutS);
@@ -3011,7 +3090,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			reviewer: resolveRoleModels("reviewer", opts, env, seat),
 			verifier: resolveRoleModels("verifier", opts, env, seat),
 		};
-		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths }, env, seat, lead, models);
+		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths, attempt: opts.attempt ?? nextAttempt }, env, seat, lead, models);
 		// Not admissible, or a packet no role could be sent within budget:
 		// record it on the bead and stop. No reservation was taken, nothing
 		// was spawned, and no Board post fires: skipping wakes nobody.
@@ -3636,6 +3715,7 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 			reviewerModel: flag(request, "--reviewer-model"),
 			verifierModel: flag(request, "--verifier-model"),
 			requireDistinctReviewModel: boolFlag(request, "--require-distinct-review-model"),
+			newAttempt: boolFlag(request, "--new-attempt"),
 			builderMaxTokens,
 			reviewerMaxTokens,
 			verifierMaxTokens,
@@ -3647,7 +3727,7 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 		return { code: 0, data: { overall: result.state, bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal, detail: result.detail, ledger: result.ledgerPath, ...(result.deferred === undefined ? {} : { deferred: result.deferred }) }, verification: "PERFORMED" };
 	} catch (error) {
 		if (error instanceof PipelineRefusal) {
-			if (error.code === "MODEL_REQUIRED" || error.code === "NO_SEAT_IDENTITY" || error.code === "MISSING_FLAG" || error.code === "INVALID_FLAG" || error.code === "INVALID_BEAD" || error.code === "INVALID_BUDGET" || error.code === "PARENT_UNRESOLVED") {
+			if (error.code === "MODEL_REQUIRED" || error.code === "NO_SEAT_IDENTITY" || error.code === "MISSING_FLAG" || error.code === "INVALID_FLAG" || error.code === "INVALID_BEAD" || error.code === "INVALID_BUDGET" || error.code === "PARENT_UNRESOLVED" || error.code === "NEW_ATTEMPT_REFUSED") {
 				return refusal(error.code, error.message, "Fix the flags or environment; nothing ran.");
 			}
 			return { code: 0, data: { overall: `BLOCKED:${error.code}`, bead, state: `BLOCKED:${error.code}`, detail: error.message }, verification: "PERFORMED" };

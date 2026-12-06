@@ -1,7 +1,6 @@
 /**
- * A BLOCKED/PARKED pipeline run must leave its bead claimable (open, no
- * assignee) so a rerun is not refused at admit; CLOSED is unchanged, and a
- * bead held by someone else is never touched.
+ * A BLOCKED/PARKED pipeline run must park its bead `blocked` with no assignee (NEWATTEMPT1), so `br ready` stops offering a
+ * bead no route will run; CLOSED is unchanged, and a bead held by someone else is never touched.
  *
  * The module under test is loaded through PIPELINE_MODULE so the planted box
  * can point this same test at the parent commit's src/bead-pipeline.ts.
@@ -12,7 +11,8 @@ import { join } from "node:path";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import type * as PipelineExports from "../../src/bead-pipeline.ts";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
-import { makeHarness, type Harness } from "./harness.ts";
+import { makeHarness } from "./harness.ts";
+import type { Harness } from "./harness.ts";
 
 type PipelineModule = typeof PipelineExports;
 // Dynamic: the specifier is runtime-selected so a planted run can load the parent commit's module.
@@ -83,34 +83,35 @@ function ledgerOf(h: Harness, bead: string): PipelineLedger {
 	return JSON.parse(readFileSync(join(h.resultDir, `${bead}.json`), "utf8")) as PipelineLedger;
 }
 
-test("BLOCKED after claim returns the bead to open with no assignee, recorded in the ledger", async () => {
+test("BLOCKED after claim parks the bead blocked with no assignee, recorded in the ledger", async () => {
 	const h = await makeHarness();
 	installStatefulBr(h);
 	h.mkBead("kit-rel1");
 	const out = await runPipeline(h, "kit-rel1", { KIT_RESERVE_RC: "1" });
 	expect(out.data["state"]).toBe("BLOCKED:reservation");
-	expect(beadOf(h, "kit-rel1")).toEqual({ ...beadOf(h, "kit-rel1"), status: "open", assignee: null });
+	expect(beadOf(h, "kit-rel1")).toEqual({ ...beadOf(h, "kit-rel1"), status: "blocked", assignee: null });
 	expect(ledgerOf(h, "kit-rel1").events.some((line) => /released claim/.test(String(line)))).toBe(true);
 	// The block comment lands before the claim is released.
 	const log = h.calls("br");
 	const commentAt = log.findIndex((line) => line.includes("comments add kit-rel1"));
-	const releaseAt = log.findIndex((line) => line.includes("update kit-rel1") && line.includes("--status open"));
+	const releaseAt = log.findIndex((line) => line.includes("update kit-rel1") && line.includes("--status blocked"));
 	expect(commentAt).toBeGreaterThanOrEqual(0);
 	expect(releaseAt).toBeGreaterThan(commentAt);
 }, fixtureDeadlineS(60) * 1000);
 
-test("PARKED run is released too, so a rerun is admitted instead of refused NOT_OPEN", async () => {
+test("PARKED run is parked blocked too, and a plain rerun is refused naming --new-attempt", async () => {
 	const h = await makeHarness();
 	installStatefulBr(h);
 	h.mkBead("kit-rel2");
 	const parked = await runPipeline(h, "kit-rel2", { OMP_REFUSE: "1" });
 	expect(parked.data["state"]).toBe("PARKED:provider-refusal");
 	const row = beadOf(h, "kit-rel2");
-	expect(row.status).toBe("open");
+	expect(row.status).toBe("blocked");
 	expect(row.assignee).toBeNull();
-	// Claimable again: the stateful claim shim accepts the builder label.
+	// A plain rerun does nothing and says which flag retries.
 	const again = await runPipeline(h, "kit-rel2");
 	expect(again.data["detail"]).toMatch(/already terminal/);
+	expect(again.data["detail"]).toContain("--new-attempt");
 	const claim = h.calls("br").filter((line) => line.includes("update kit-rel2") && line.includes("--claim"));
 	expect(claim.length).toBe(1);
 }, fixtureDeadlineS(60) * 1000);
