@@ -1019,14 +1019,15 @@ function makeLsofProbeBudget(deadlineMs = Infinity): LsofProbeBudget {
 }
 
 function bulkScopedLsof(run: ScratchRunner, deadlineMs = Infinity, candidates?: ReadonlySet<string>,
-	budget = makeLsofProbeBudget(deadlineMs), spoolTargets = candidates, includesChild?: (path: string) => boolean) {
+	budget = makeLsofProbeBudget(deadlineMs), spoolTargets = candidates, includesChild?: (path: string) => boolean,
+	scanProbes = SCOPED_LSOF_SCAN_PROBES) {
 	const includes = (path: string) => candidates?.has(path) === true || includesChild?.(path) === true;
 	const scanEnd = performance.now() + SCOPED_LSOF_SCAN_MS;
 	let scans = 0;
 	const observed = new Map<string, readonly number[] | null>();
 	// One file-backed listing serves discovery; mutation never reuses its projection.
 	let projected: Map<string, Set<number>> | null | undefined;
-	const canScan = () => scans < SCOPED_LSOF_SCAN_PROBES && performance.now() < scanEnd && budget.canProbe();
+	const canScan = () => scans < scanProbes && performance.now() < scanEnd && budget.canProbe();
 	const probe: ScopedLsof = (dir, timeout = LSOF_TIMEOUT_MS, ...priorPaths) => {
 		const limit = underBlockedMount(dir) ? 0 : budget.claim(timeout);
 		return limit > 0 ? scopedLsofPids(dir, run, limit, priorPaths, spoolTargets) : null;
@@ -2783,7 +2784,16 @@ function restoreScratchRetirement(staged: string, original: string, identity: st
 	}
 }
 
-export interface ReaperCursorStore { load(): string | null; save(cursor: string | null): void }
+/** SCRATCHSTARVE1: one root's scan record: when any of its entries was last visited, and where the next visit resumes inside it. */
+export interface RootScan { at: number; cursor: string | null }
+
+export interface ReaperCursorStore {
+	load(): string | null;
+	save(cursor: string | null): void;
+	/** Per-root scan records; absent on a store that keeps only the global cursor. */
+	loadRoots?(): Record<string, RootScan>;
+	saveRoots?(roots: Record<string, RootScan>): void;
+}
 
 /** REAPTIMEOUT1: where a budgeted run persists its scan position: beside jobs/scratch-reaper.json. */
 export function reaperCursorPath(home: string): string {
@@ -2791,30 +2801,42 @@ export function reaperCursorPath(home: string): string {
 	return join(root, "omp-kit", "jobs", "scratch-reaper.cursor.json");
 }
 
+function readCursorFile(path: string): { cursor: string | null; roots: Record<string, RootScan> } {
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+		if (typeof parsed !== "object" || parsed === null) return { cursor: null, roots: {} };
+		const record = parsed as { cursor?: unknown; roots?: unknown };
+		const roots: Record<string, RootScan> = {};
+		if (typeof record.roots === "object" && record.roots !== null) {
+			for (const [root, value] of Object.entries(record.roots)) {
+				if (typeof value !== "object" || value === null) continue;
+				const scan = value as { at?: unknown; cursor?: unknown };
+				if (typeof scan.at === "number" && Number.isFinite(scan.at) && (scan.cursor === null || typeof scan.cursor === "string"))
+					roots[root] = { at: scan.at, cursor: scan.cursor };
+			}
+		}
+		return { cursor: typeof record.cursor === "string" ? record.cursor : null, roots };
+	} catch {
+		return { cursor: null, roots: {} };
+	}
+}
+
 /** REAPTIMEOUT1: file-backed scan-position store; IO failures read as uncovered and never fail a run. */
 export function fileReaperCursorStore(home: string): ReaperCursorStore {
 	const path = reaperCursorPath(home);
+	const write = (state: { cursor: string | null; roots: Record<string, RootScan> }): void => {
+		try {
+			mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+			writeFileSync(path, `${JSON.stringify({ cursor: state.cursor, roots: state.roots, updated_at: new Date().toISOString() })}\n`, { mode: 0o600 });
+		} catch {
+			/* Best effort: the next run rescans from the stored or start position. */
+		}
+	};
 	return {
-		load: (): string | null => {
-			try {
-				const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-				if (typeof parsed === "object" && parsed !== null && "cursor" in parsed) {
-					const cursor: unknown = parsed.cursor;
-					return typeof cursor === "string" ? cursor : null;
-				}
-				return null;
-			} catch {
-				return null;
-			}
-		},
-		save: (cursor: string | null): void => {
-			try {
-				mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-				writeFileSync(path, `${JSON.stringify({ cursor, updated_at: new Date().toISOString() })}\n`, { mode: 0o600 });
-			} catch {
-				/* Best effort: the next run rescans from the stored or start position. */
-			}
-		},
+		load: (): string | null => readCursorFile(path).cursor,
+		save: (cursor: string | null): void => write({ cursor, roots: readCursorFile(path).roots }),
+		loadRoots: (): Record<string, RootScan> => readCursorFile(path).roots,
+		saveRoots: (roots: Record<string, RootScan>): void => write({ cursor: readCursorFile(path).cursor, roots }),
 	};
 }
 
@@ -2828,6 +2850,11 @@ export const SCRATCH_REAPER_ENTRY_BUDGET = 1500;
 export const SCRATCH_REAPER_SNAPSHOT_REFRESH_MS = 60_000;
 /** REAPTIMEOUT1: the reaper body keeps this much of its cap past applyScratch for browser, ledger and receipt work. */
 export const SCRATCH_REAPER_HEADROOM_MS = 240_000;
+
+/** SCRATCHSTARVE1: a root whose last visit is older than this is scanned before the sorted cursor continues. */
+export const SCRATCH_REAPER_ROOT_STALE_MS = 24 * 60 * 60 * 1000;
+/** SCRATCHSTARVE1: share of the deadline left at the start of judging that judging may spend; the rest acts on what was judged. */
+const SCRATCH_REAPER_JUDGE_SHARE = 0.5;
 
 export interface ApplyDeps extends InspectDeps {
 	home: string;
@@ -2846,6 +2873,8 @@ export interface ApplyDeps extends InspectDeps {
 	 * beside the job receipt; null disables persistence (every run rescans from the start).
 	 */
 	cursorStore?: ReaperCursorStore | null;
+	/** SCRATCHSTARVE1: scoped lsof scans one run may spend judging entries (default 8); judging stops when they are spent and the cursor resumes there. */
+	scanProbes?: number;
 	/** REAPTIMEOUT1: snapshot refresh cadence in ms; defaults to SCRATCH_REAPER_SNAPSHOT_REFRESH_MS. */
 	snapshotRefreshMs?: number;
 	/** Rename seam for the quarantine move: the default renameSync throws EXDEV across devices, and the
@@ -4546,7 +4575,9 @@ export function summarizeScratch(sessions: ScratchVerdict[], roots: string[]): S
 
 export type ScratchPressure = "NORMAL" | "WARN" | "RECLAIM" | "UNKNOWN";
 /** `sources` records where the root came from (override, developer, fleet-watch:<session>, herdr:<session>, chief, registered, fleet-test-tmp, temp, system-work). */
-export interface ScratchRootMetric { root: string; free_pct: number | null; scratch_gb: number; sources: string[] }
+export interface ScratchRootMetric { root: string; free_pct: number | null; scratch_gb: number | null; sources: string[];
+	/** UNKNOWN when this run never reached the root, so scratch_gb is null rather than a guessed 0. */
+	size_status?: "UNKNOWN" }
 export interface QuarantineBucket { entries: number; bytes: number }
 /** Quarantine byte totals exclude entries whose read-only measurement could not finish. */
 export interface QuarantineBucketReport {
@@ -4579,13 +4610,14 @@ export function classifyScratchPressure(freePct: number | null): ScratchPressure
 }
 
 export function scratchRootMetrics(roots: string[], sizeByRoot: Record<string, number>,
-	readStats?: (path: string) => DiskCapacity | null, sources: ReadonlyMap<string, string[]> = new Map()): ScratchRootMetric[] {
+	readStats?: (path: string) => DiskCapacity | null, sources: ReadonlyMap<string, string[]> = new Map(),
+	unscanned: ReadonlySet<string> = new Set()): ScratchRootMetric[] {
 	const metrics: ScratchRootMetric[] = [];
 	for (const root of roots) {
 		metrics.push({
 			root,
 			free_pct: measureDiskFreePercent(root, readStats),
-			scratch_gb: (sizeByRoot[root] ?? 0) / 1_000_000_000,
+			...(unscanned.has(root) ? { scratch_gb: null, size_status: "UNKNOWN" as const } : { scratch_gb: (sizeByRoot[root] ?? 0) / 1_000_000_000 }),
 			sources: sources.get(root) ?? [],
 		});
 	}
@@ -4931,6 +4963,16 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 	};
 	const entries = resolveScratchRootEntries(home);
 	const roots = entries.map(entry => entry.root);
+	// SCRATCHSTARVE1: a root last visited 24 h ago, or recorded never, goes first so a wide early root cannot starve it.
+	const planNow = deps.now ?? Date.now();
+	const lastScans = fileReaperCursorStore(home).loadRoots?.() ?? {};
+	const staleKey = (root: string): number => {
+		const seen = lastScans[root];
+		return seen === undefined ? Number.NEGATIVE_INFINITY : planNow - seen.at >= SCRATCH_REAPER_ROOT_STALE_MS ? seen.at : Number.POSITIVE_INFINITY;
+	};
+	const visitRoots = [...roots].sort((a, b) => staleKey(a) < staleKey(b) ? -1 : staleKey(a) > staleKey(b) ? 1 : 0);
+	const scannedRoots = new Set<string>();
+	const unreadableRoots = new Set<string>();
 	const systemWorkDirs = resolveSystemWorkDirs(deps);
 	const sessions: ScratchPlanVerdict[] = [];
 	const measure = (dir: string) => measurePreviewTree(dir,
@@ -4948,13 +4990,17 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 	const snapshot = takeLsofPipeSnapshot(run, deps.lsofTimeoutMs, reason => { lsofFailure = reason; });
 	let rootUnreadable = false;
 	const readRoot = (root: string): string[] => {
-		try { return readdirSync(root); } catch { rootUnreadable = true; return []; }
+		try { return readdirSync(root); } catch (error) {
+			rootUnreadable = true;
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") unreadableRoots.add(root);
+			return [];
+		}
 	};
 	// Match immediate nested work candidates in the name stream, before any preview
 	// lookup. The bounded tree walk still decides which nested directories to visit.
 	const rootNames = new Map<string, string[]>();
 	const scope = snapshot === null ? new Set(systemWorkDirs) : undefined;
-	if (scope !== undefined) for (const root of roots) {
+	if (scope !== undefined) for (const root of visitRoots) {
 		if (stopped()) break;
 		const names = readRoot(root);
 		rootNames.set(root, names);
@@ -5013,14 +5059,16 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 			hasProcessIdentity(verdict.owner) && dirname(dir) === root) scoped.scan(dir);
 		record(verdict);
 	};
-	for (const root of roots) {
+	for (const root of visitRoots) {
 		if (stopped()) break;
 		const names = rootNames.get(root) ?? readRoot(root);
+		if (!unreadableRoots.has(root) && names.every(name => name === QUARANTINE_LOCAL_DIR)) scannedRoots.add(root);
 		for (const name of names) {
 			if (stopped()) break;
 			if (name === QUARANTINE_LOCAL_DIR) continue;
 			const dir = join(root, name);
 			visit(dir, root);
+			scannedRoots.add(root);
 			// The same stream finds immediate nested work dirs; no second scan of wide session dirs.
 			if (measuredPath === dir) {
 				for (const child of measurement.nested) {
@@ -5033,6 +5081,7 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 	for (const dir of systemWorkDirs) {
 		if (stopped()) break;
 		record(inspectSystemWorkDir(dir, snapDeps));
+		scannedRoots.add(dirname(dir));
 	}
 	const allRoots = [...new Set([...roots, ...systemWorkDirs.map(dirname)])];
 	const orphanCandidates = stopped() ? [] : scoped === undefined || starts === undefined
@@ -5055,7 +5104,8 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 	}
 	const sized = dedupeNestedSizes(sessions);
 	const totals = summarizeScratch(sized, allRoots);
-	const rootMetrics = scratchRootMetrics(allRoots, totals.sizeByRoot, deps.statfs, rootSourceMap(entries, systemWorkDirs));
+	const rootMetrics = scratchRootMetrics(allRoots, totals.sizeByRoot, deps.statfs, rootSourceMap(entries, systemWorkDirs),
+		new Set(allRoots.filter(root => !scannedRoots.has(root))));
 	// These discoveries have no directory size and lease pair that can authorize an action in a partial preview.
 	const bunBuilds = partial ? bunBuildCandidates.map(row => row.action === "REAP"
 		? { ...row, action: "SKIP" as const, reason: "owner-seat-liveness-unproven" } : row) : bunBuildCandidates;
@@ -5370,10 +5420,28 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	candidates.sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0));
 	const store = deps.cursorStore === null ? null : (deps.cursorStore ?? fileReaperCursorStore(home));
 	const cursor = store?.load() ?? null;
+	const rootScans = store?.loadRoots?.() ?? {};
 	const budget = deps.entryBudget ?? candidates.length;
-	const start = cursor === null ? 0 : candidates.findIndex(row => row.dir > cursor);
-	const slice = (start < 0 ? [] : candidates.slice(start, start + Math.max(0, budget)));
+	// SCRATCHSTARVE1: a root last visited 24 h ago goes first, resuming at its own cursor, so a root the sorted
+	// cursor keeps failing to reach is still visited. Roots with no record wait for the cursor to arrive.
+	let priorityRoot: string | undefined;
+	for (const root of new Set(candidates.map(row => row.root))) {
+		const seen = rootScans[root];
+		if (seen === undefined || now - seen.at < SCRATCH_REAPER_ROOT_STALE_MS) continue;
+		if (priorityRoot === undefined || seen.at < rootScans[priorityRoot]!.at) priorityRoot = root;
+	}
+	const pool = priorityRoot === undefined ? candidates : candidates.filter(row => row.root === priorityRoot);
+	const poolCursor = priorityRoot === undefined ? cursor : rootScans[priorityRoot]!.cursor;
+	const start = poolCursor === null ? 0 : pool.findIndex(row => row.dir > poolCursor);
+	const slice = (start < 0 ? [] : pool.slice(start, start + Math.max(0, budget)));
 	const pastDeadline = (): boolean => deps.deadlineMs !== undefined && Date.now() >= deps.deadlineMs;
+	// SCRATCHSTARVE1: judging spends at most half of what is left; acting on what it judged has its own lsof budget.
+	// One clock for both let a slow judging pass leave nothing to act with: the run judged entries and moved none.
+	const judgeEnd = deps.deadlineMs === undefined ? undefined
+		: Date.now() + Math.max(0, deps.deadlineMs - Date.now()) * SCRATCH_REAPER_JUDGE_SHARE;
+	const judgeBudget = makeLsofProbeBudget(judgeEnd);
+	let actBudgetOnce: LsofProbeBudget | undefined;
+	const actBudget = (): LsofProbeBudget => actBudgetOnce ??= makeLsofProbeBudget(deps.deadlineMs);
 	const refreshMs = deps.snapshotRefreshMs ?? SCRATCH_REAPER_SNAPSHOT_REFRESH_MS;
 	let snapAt = Date.now();
 	// LSOFWHY1: the first reason a snapshot returned null this run (rc plus the first 160 bytes of lsof's own words),
@@ -5382,10 +5450,12 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	const noteLsofFailure = (why: string): void => { lsofSnapshotFailure ??= why; };
 	let snap = takeLsofPipeSnapshot(deps.run, deps.lsofTimeoutMs, noteLsofFailure);
 	const spoolTargets = new Set(candidates.map(row => row.dir));
-	let scoped = snap === null ? bulkScopedLsof(deps.run, deps.deadlineMs, new Set(slice.map(row => row.dir)), lsofProbeBudget, spoolTargets) : undefined;
+	const scoped = snap === null ? bulkScopedLsof(deps.run, judgeEnd, new Set(slice.map(row => row.dir)), judgeBudget, spoolTargets,
+		undefined, deps.scanProbes) : undefined;
 	const starts = scoped === undefined ? undefined : scopedOrphanStarts(deps.run);
+	let actProbe: ScopedLsof | undefined;
 	const mutationProbe: ScopedLsof = (...args) =>
-		(scoped ??= bulkScopedLsof(deps.run, deps.deadlineMs, undefined, lsofProbeBudget, spoolTargets)).probe(...args);
+		(actProbe ??= bulkScopedLsof(deps.run, deps.deadlineMs, undefined, actBudget(), spoolTargets).probe)(...args);
 	const snapDeps: ApplyDeps = { ...deps, lsofSnapshot: snap, ...(scoped === undefined ? {} : { scopedLsof: scoped.scan }),
 		bootMs: deps.bootMs ?? systemBootMs(deps.run), checkoutNameCache: deps.checkoutNameCache ?? new Map() };
 	const refreshSnap = (): ApplyDeps => {
@@ -5393,16 +5463,15 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 		// use this run's remaining scoped budget rather than another global retry.
 		if (snap !== null && Date.now() - snapAt >= refreshMs) {
 			snap = takeLsofPipeSnapshot(deps.run, deps.lsofTimeoutMs, noteLsofFailure);
-			if (snap === null) scoped ??= bulkScopedLsof(deps.run, deps.deadlineMs, undefined, lsofProbeBudget, spoolTargets);
 			snapAt = Date.now();
 		}
-		return { ...snapDeps, lsofSnapshot: snap, scopedLsof: mutationProbe, lsofProbeBudget };
+		return { ...snapDeps, lsofSnapshot: snap, scopedLsof: mutationProbe, lsofProbeBudget: actBudget() };
 	};
 	const systemSet = new Set(systemWorkDirs);
 	const planned: { verdict: ScratchVerdict; root: string; sliceIdx: number }[] = [];
 	let consumed = 0;
 	for (const row of slice) {
-		if (pastDeadline() || (scoped !== undefined && !scoped.canScan())) break;
+		if (pastDeadline() || (judgeEnd !== undefined && Date.now() >= judgeEnd) || (scoped !== undefined && !scoped.canScan())) break;
 		const sliceIdx = consumed;
 		consumed++;
 		const verdict = checkScopedQuarantine(systemSet.has(row.dir)
@@ -5447,12 +5516,25 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	// Moving the cursor records no verdict; deferred entries are retried after wrap.
 	if (store !== null) {
 		let advanced = applied.length >= planned.length ? consumed : planned[applied.length]!.sliceIdx;
-		if (advanced === 0 && slice.length > 0) {
+		if (advanced === 0 && slice.length > 0 && priorityRoot === undefined) {
 			const nextRoot = slice.findIndex(row => row.root !== slice[0]!.root);
 			advanced = nextRoot < 0 ? slice.length : nextRoot;
 		}
-		const wrap = start < 0 || start + advanced >= candidates.length;
-		store.save(wrap ? null : (advanced > 0 ? slice[advanced - 1]!.dir : cursor));
+		const wrap = start < 0 || start + advanced >= pool.length;
+		if (priorityRoot === undefined) store.save(wrap ? null : (advanced > 0 ? slice[advanced - 1]!.dir : cursor));
+		if (store.saveRoots !== undefined) {
+			const lastOfRoot = new Map<string, string>();
+			for (const row of candidates) lastOfRoot.set(row.root, row.dir);
+			const next: Record<string, RootScan> = {};
+			for (const [root, seen] of Object.entries(rootScans)) if (allRoots.includes(root)) next[root] = seen;
+			const lastDone = new Map<string, string>();
+			for (const row of slice.slice(0, advanced)) lastDone.set(row.root, row.dir);
+			for (const [root, dir] of lastDone) next[root] = { at: now, cursor: dir === lastOfRoot.get(root) ? null : dir };
+			// A visit that completed nothing still counts, or one hopeless root would be first on every run.
+			if (priorityRoot !== undefined && !lastDone.has(priorityRoot))
+				next[priorityRoot] = { at: now, cursor: start < 0 ? null : rootScans[priorityRoot]!.cursor };
+			store.saveRoots(next);
+		}
 	}
 	// SCRATCHREAP2 (ompkit-3gxfa): a batch that already spent its deadline stops after the receipt.
 	// Orphan and bun-build work ride the next batch instead of blowing this one's bound.
@@ -5463,7 +5545,7 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 			action: terminal.action, reason: terminal.reason, bytes: terminal.sizeBytes });
 		return terminal;
 	}) : [];
-	const orphanDeps: ApplyDeps = { ...snapDeps, lsofSnapshot: snap, scopedLsof: mutationProbe, lsofProbeBudget };
+	const orphanDeps: ApplyDeps = { ...snapDeps, lsofSnapshot: snap, scopedLsof: mutationProbe, lsofProbeBudget: actBudget() };
 	const orphanDecisions = !batchOpen || (snap === null && starts === undefined) ? [] : scratchOrphanDecisions(home, orphanDeps,
 		scoped === undefined || starts === undefined ? undefined : { ...scoped, starts });
 	const orphans = orphanDecisions.flatMap(row => row.proof === undefined ? [] : [row.proof]);
@@ -5476,7 +5558,10 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 		appendLog(home, { event: "orphan-preserved", dir: decision.path ?? "", at: new Date(now).toISOString(), ...decision });
 	const planEcho = dedupeNestedSizes(sessions);
 	const totals = summarizeScratch(planEcho, allRoots);
-	const rootMetrics = scratchRootMetrics(allRoots, totals.sizeByRoot, deps.statfs, rootSourceMap(entries, systemWorkDirs));
+	// A root with entries this run never reached has no measured size: UNKNOWN, never 0 (SCRATCHSTARVE1).
+	const reachedRoots = new Set(slice.slice(0, consumed).map(row => row.root));
+	const rootMetrics = scratchRootMetrics(allRoots, totals.sizeByRoot, deps.statfs, rootSourceMap(entries, systemWorkDirs),
+		new Set(candidates.map(row => row.root).filter(root => !reachedRoots.has(root))));
 	const pressure = pressureForRoots(rootMetrics);
 	const failedPaths = new Set<string>();
 	for (const verdict of expired) if (verdict.reason === "delete-failed") failedPaths.add(verdict.dir);
