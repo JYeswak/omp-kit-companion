@@ -10,12 +10,13 @@
  * can point this same test at the parent commit's src/bead-pipeline.ts.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
 import type * as PipelineExports from "../../src/bead-pipeline.ts";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
-import { makeHarness, type Harness } from "./harness.ts";
+import { makeHarness } from "./harness.ts";
+import type { Harness } from "./harness.ts";
 
 type PipelineModule = typeof PipelineExports;
 // Dynamic: the specifier is runtime-selected so a planted run can load the parent commit's module.
@@ -216,3 +217,117 @@ test("a parent object that cannot be read is BLOCKED:ratchet-unavailable, and a 
 	expect((refusal as { code?: string } | null)?.code).toBe("BLOCKED:ratchet-unavailable");
 	expect(await mod.kitlibRatchetProblem(ledgerFor(h.parent), env, 30)).toBeNull();
 }, fixtureDeadlineS(60) * 1000);
+
+// ---- TESTPATH1: what the red-green proof counts as a test, in any layout ----
+
+/** A real builder repo (base commit, then the candidate commit) and a parent checkout at the base, wired into a ledger. */
+function scenario(h: Harness, id: string, base: Record<string, string>, candidate: Record<string, string>): { ledger: PipelineLedger; parentDir: string } {
+	const root = join(h.dir, `tp-${id}`);
+	const builder = join(root, "builder");
+	const parentDir = join(root, "parent");
+	const gitIn = (dir: string, ...args: string[]): string => {
+		const done = runFixture(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=/dev/null", ...args], { env: h.env });
+		if (done.rc !== 0) throw new Error(`fixture git ${args.join(" ")} exited ${String(done.rc)}: ${new TextDecoder().decode(done.stderr).slice(0, 200)}`);
+		return new TextDecoder().decode(done.stdout).trim();
+	};
+	const put = (dir: string, files: Record<string, string>): void => {
+		for (const [path, body] of Object.entries(files)) {
+			mkdirSync(join(dir, path, ".."), { recursive: true });
+			writeFileSync(join(dir, path), body);
+		}
+	};
+	mkdirSync(builder, { recursive: true });
+	gitIn(builder, "init", "-q");
+	put(builder, base);
+	gitIn(builder, "add", "-A");
+	gitIn(builder, "commit", "-q", "-m", "base");
+	const parent = gitIn(builder, "rev-parse", "HEAD");
+	gitIn(root, "clone", "-q", builder, parentDir);
+	put(builder, candidate);
+	gitIn(builder, "add", "-A");
+	gitIn(builder, "commit", "-q", "-m", "candidate");
+	const ledger = {
+		bead: `ompkit-tp-${id}`, repo: builder, parent, attempt: 1, events: [] as string[], shas: { candidate: gitIn(builder, "rev-parse", "HEAD") },
+		checkouts: [{ role: "builder", name: "b", path: builder }, { role: "parent", name: "p", path: parentDir }],
+	} as unknown as PipelineLedger;
+	return { ledger, parentDir };
+}
+
+function acceptanceOf(control: string, planted: boolean): Parameters<PipelineModule["controlRedProblem"]>[2] {
+	const boxes = [{ label: "a", cmd: control, expected: "rc 0", role: "control" as const }, ...(planted ? [{ label: "b", cmd: "false", expected: "rc 1", role: "planted" as const }] : [])];
+	return { commands: boxes.map((box) => box.cmd), passingControl: control, plantedFailure: planted ? "false" : "", pitfalls: [], boxes };
+}
+
+test("the classifier accepts test roots, their data and co-located test files in any layout, and nothing else", () => {
+	expect(typeof mod.isTestPath).toBe("function");
+	for (const path of ["tests/x.test.ts", "tests/fixtures/needed.txt", "test/a/b.txt", "spec/x_spec.rb", "__tests__/x.js", "Tests/XTests.swift", "extensions/kit-flywheel-guard.test.ts", "src/x.spec.ts", "pkg/x_test.go", "Sources/FooTests.swift"]) {
+		expect([path, mod.isTestPath(path)]).toEqual([path, true]);
+	}
+	for (const path of ["src/x.ts", "docs/x.md", "data/needed.txt", "Sources/X.swift", "extensions/x.ts", "tests", "latest/x.ts", "src/contest.ts", "src/Tests", "scripts/run-tests.sh", "changelog.d/x.md"]) {
+		expect([path, mod.isTestPath(path)]).toEqual([path, false]);
+	}
+});
+
+test("layouts: src/ + tests/, docs/ + tests/ and Sources/ + Tests/ candidates whose test is red at the parent reach review", async () => {
+	const h = await makeHarness();
+	expect(typeof mod.controlRedProblem).toBe("function");
+	const cases: { id: string; files: Record<string, string>; control: string; overlaid: string[]; judged: "parent-run" | "planted" }[] = [
+		{ id: "src", files: { "src/x.ts": "ok\n", "tests/x.test.sh": "grep -q ok src/x.ts\n" }, control: "sh tests/x.test.sh", overlaid: ["tests/x.test.sh"], judged: "parent-run" },
+		{ id: "docs", files: { "docs/x.md": "ok\n", "tests/x.sh": "grep -q ok docs/x.md\n" }, control: "sh tests/x.sh", overlaid: ["tests/x.sh"], judged: "planted" },
+		{ id: "swift", files: { "Sources/X.swift": "ok\n", "Tests/XTests.swift": "grep -q ok Sources/X.swift\n" }, control: "sh Tests/XTests.swift", overlaid: ["Tests/XTests.swift"], judged: "parent-run" },
+	];
+	for (const entry of cases) {
+		const { ledger, parentDir } = scenario(h, entry.id, { "README.md": "base\n" }, entry.files);
+		expect([entry.id, await mod.controlRedProblem(ledger, h.env, acceptanceOf(entry.control, true), 30)]).toEqual([entry.id, null]);
+		const events = ledger.events.join("\n");
+		if (entry.judged === "parent-run") expect(events).toMatch(/is red at the parent .* with 1 candidate test path\(s\) overlaid/);
+		else expect(events).toContain("its planted box is the proof");
+		for (const path of Object.keys(entry.files)) expect([entry.id, path, existsSync(join(parentDir, path))]).toEqual([entry.id, path, entry.overlaid.includes(path) && entry.judged === "parent-run"]);
+	}
+}, fixtureDeadlineS(120) * 1000);
+
+test("product-never-overlaid: a control that passes only with a product path present is red at the parent, and one that passes at the parent is CONTROL_PASSES_AT_PARENT", async () => {
+	const h = await makeHarness();
+	expect(typeof mod.isTestPath).toBe("function");
+	// Every product path, in four layouts, stays at the parent: a control that needs it is red there.
+	const product = { "src/p.ts": "p\n", "docs/p.md": "p\n", "Sources/P.swift": "p\n", "data/p.txt": "p\n" };
+	const { ledger, parentDir } = scenario(h, "pno", { "README.md": "base\n" }, { ...product, "tests/p.test.sh": "x\n" });
+	const needs = "sh -c 'test -f src/p.ts && test -f docs/p.md && test -f Sources/P.swift && test -f data/p.txt && test -f tests/p.test.sh'";
+	expect(await mod.controlRedProblem(ledger, h.env, acceptanceOf(needs, true), 30)).toBeNull();
+	for (const path of Object.keys(product)) expect([path, existsSync(join(parentDir, path))]).toEqual([path, false]);
+	expect(existsSync(join(parentDir, "tests/p.test.sh"))).toBe(true);
+	// A control that passes at the parent no matter what the product is: refused, with the count of test paths overlaid.
+	const same = scenario(h, "pno2", { "README.md": "base\n" }, { "src/q.ts": "q\n", "tests/q.test.sh": "x\n" });
+	const problem = await mod.controlRedProblem(same.ledger, h.env, acceptanceOf("test -f tests/q.test.sh", true), 30);
+	expect(problem).toMatch(/^CONTROL_PASSES_AT_PARENT: .*even with the candidate's 1 changed test path\(s\) \(tests and fixtures\) overlaid/);
+}, fixtureDeadlineS(120) * 1000);
+
+test("colocated: an extension change with its co-located extensions test is a test path; a product-only extension change is still NO_TEST_PATH", async () => {
+	const h = await makeHarness();
+	expect(typeof mod.isTestPath).toBe("function");
+	const colocated = scenario(h, "co1", { "README.md": "base\n" }, { "extensions/guard.ts": "ok\n", "extensions/guard.test.sh": "grep -q ok extensions/guard.ts\n" });
+	expect(await mod.controlRedProblem(colocated.ledger, h.env, acceptanceOf("sh extensions/guard.test.sh", true), 30)).toBeNull();
+	expect(colocated.ledger.events.join("\n")).toMatch(/is red at the parent .* with 1 candidate test path\(s\) overlaid/);
+	expect(existsSync(join(colocated.parentDir, "extensions/guard.ts"))).toBe(false);
+	const productOnly = scenario(h, "co2", { "README.md": "base\n" }, { "extensions/guard.ts": "ok\n", "extensions/helper.ts": "h\n" });
+	expect(await mod.controlRedProblem(productOnly.ledger, h.env, acceptanceOf("false", true), 30)).toMatch(/^NO_TEST_PATH: /);
+}, fixtureDeadlineS(120) * 1000);
+
+test("docs-only-planted: a candidate changing only tests, docs, rules-fleet, skills or cases takes the planted route; one product path takes the parent proof", async () => {
+	const h = await makeHarness();
+	expect(typeof mod.changesNoProduct).toBe("function");
+	// A test-only fix: its control passes at the parent with the test overlaid, by construction. It is not refused.
+	const testOnly = scenario(h, "do1", { "README.md": "base\n" }, { "tests/flake.test.sh": "true\n" });
+	expect(await mod.controlRedProblem(testOnly.ledger, h.env, acceptanceOf("sh tests/flake.test.sh", true), 30)).toBeNull();
+	expect(testOnly.ledger.events.join("\n")).toContain("not run at the parent");
+	expect(testOnly.ledger.events.join("\n")).toContain("its planted box is the proof");
+	// Docs, rules-fleet, skills and cases with no test at all: same route, no NO_TEST_PATH.
+	const docs = scenario(h, "do2", { "README.md": "base\n" }, { "docs/a.md": "a\n", "rules-fleet/r.md": "r\n", "skills/s/SKILL.md": "s\n", "cases/c.tsv": "c\n" });
+	expect(await mod.controlRedProblem(docs.ledger, h.env, acceptanceOf("true", true), 30)).toBeNull();
+	// The planted box is the proof, so a box set without one is refused.
+	const unplanted = scenario(h, "do3", { "README.md": "base\n" }, { "docs/a.md": "a\n" });
+	expect(await mod.controlRedProblem(unplanted.ledger, h.env, acceptanceOf("true", false), 30)).toMatch(/^NO_PLANTED_BOX: /);
+	// One product path puts the candidate back on the parent proof: here no test path at all.
+	const mixed = scenario(h, "do4", { "README.md": "base\n" }, { "docs/a.md": "a\n", "Sources/X.swift": "x\n" });
+	expect(await mod.controlRedProblem(mixed.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
+}, fixtureDeadlineS(120) * 1000);

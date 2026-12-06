@@ -16,7 +16,8 @@ import { join } from "node:path";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import type * as PipelineExports from "../../src/bead-pipeline.ts";
 import type { BeadFields, PipelineLedger } from "../../src/bead-pipeline.ts";
-import { makeHarness, type Harness } from "./harness.ts";
+import { makeHarness } from "./harness.ts";
+import type { Harness } from "./harness.ts";
 
 type PipelineModule = typeof PipelineExports;
 // Dynamic: the specifier is runtime-selected so a planted run can load the parent commit's module.
@@ -175,8 +176,8 @@ test("a control that already passes at the parent is sent back as CONTROL_PASSES
 
 /**
  * Wraps the fake omp: each builder first writes tests/new-check.sh with the body in PIPELINE_TEST_NEWTEST (a test the
- * candidate adds; the fake builder's later append is never reached past its `exit`), and data/needed.txt when
- * PIPELINE_TEST_DATA is set (a fixture outside tests/ that the test needs).
+ * candidate adds; the fake builder's later append is never reached past its `exit`), and the file named by
+ * PIPELINE_TEST_DATA_PATH (default data/needed.txt) when PIPELINE_TEST_DATA is set (a data fixture the test needs).
  */
 function installTestWriter(h: Harness): void {
 	const omp = join(h.bin, "omp");
@@ -193,8 +194,9 @@ case "$label" in *-builder-*)
 		printf '%s\\n' "$PIPELINE_TEST_NEWTEST" > tests/new-check.sh
 	fi
 	if [ -n "\${PIPELINE_TEST_DATA:-}" ]; then
-		mkdir -p data
-		printf '%s\\n' "$PIPELINE_TEST_DATA" > data/needed.txt
+		data="\${PIPELINE_TEST_DATA_PATH:-data/needed.txt}"
+		mkdir -p "$(dirname "$data")"
+		printf '%s\\n' "$PIPELINE_TEST_DATA" > "$data"
 	fi;;
 esac
 exec "${h.bin}/omp.base" "$@"
@@ -215,7 +217,7 @@ test("(a) a candidate whose new test asserts the new behaviour is red at the par
 	// The new behaviour is the product file: src/work.txt exists with the builder's line. At the parent it does not exist.
 	const data = await runPipeline(h, "ompkit-ag7", { PIPELINE_TEST_NEWTEST: "grep -q 'pipeline build' src/work.txt; exit $?" });
 	expect(summary(data)).toMatch(/^CLOSED/);
-	expect(ledgerOf(h, "ompkit-ag7").events.some((line) => /control box \[a\] is red at the parent .* with 2 candidate non-product path\(s\) overlaid/.test(line))).toBe(true);
+	expect(ledgerOf(h, "ompkit-ag7").events.some((line) => /control box \[a\] is red at the parent .* with 1 candidate test path\(s\) overlaid/.test(line))).toBe(true);
 }, fixtureDeadlineS(120) * 1000);
 
 test("(b) a candidate whose new test only asserts something already true at the parent is sent back as CONTROL_PASSES_AT_PARENT", async () => {
@@ -229,20 +231,28 @@ test("(b) a candidate whose new test only asserts something already true at the 
 	const data = await runPipeline(h, "ompkit-ag8", { PIPELINE_TEST_NEWTEST: "grep -q one work.txt; exit $?" });
 	expect(String(data["state"])).toBe("BLOCKED:rework-exhausted");
 	expect(String(data["detail"])).toContain("CONTROL_PASSES_AT_PARENT");
-	expect(String(data["detail"])).toMatch(/even with the candidate's 2 non-product changed path\(s\) \(tests and fixtures\) overlaid, so the tests do not exercise the change/);
+	expect(String(data["detail"])).toMatch(/even with the candidate's 1 changed test path\(s\) \(tests and fixtures\) overlaid, so the tests do not exercise the change/);
 	expect(h.calls("omp").filter((line) => line.includes("-reviewer-")).length).toBe(0);
 }, fixtureDeadlineS(180) * 1000);
 
-test("(c) a fixture outside tests/ is overlaid with the tests: a test that only needs the new data file passes at the parent and is sent back", async () => {
+test("(c) data-outside-test-root: a data file outside every test root is not overlaid, so its test is red at the parent for lack of the file and the candidate proceeds", async () => {
 	const h = await makeHarness();
 	installTestWriter(h);
-	const strict = ["- [ ] [a] [build] control: the test finds its data file: `sh tests/new-check.sh` -> rc 0", PLANTED];
-	h.mkBead("ompkit-ag9", { boxes: strict, paths: newTestPaths("ompkit-ag9", " data/needed.txt") });
-	// Without the data fixture the test would fail at the parent for lack of a file; with it overlaid the test passes there.
+	h.mkBead("ompkit-ag9", { boxes: [NEW_TEST_CONTROL, PLANTED], paths: newTestPaths("ompkit-ag9", " data/needed.txt") });
+	// data/needed.txt is product-side data, not a test path: only tests/new-check.sh comes along, and at the parent the file it needs is absent.
 	const data = await runPipeline(h, "ompkit-ag9", { PIPELINE_TEST_NEWTEST: "[ -f data/needed.txt ]; exit $?", PIPELINE_TEST_DATA: "needed" });
+	expect(summary(data)).toMatch(/^CLOSED/);
+	expect(ledgerOf(h, "ompkit-ag9").events.some((line) => /control box \[a\] is red at the parent .* with 1 candidate test path\(s\) overlaid/.test(line))).toBe(true);
+}, fixtureDeadlineS(120) * 1000);
+
+test("(c) data-outside-test-root twin: the same data file under tests/fixtures is overlaid with the test, so the test passes at the parent and is sent back", async () => {
+	const h = await makeHarness();
+	installTestWriter(h);
+	h.mkBead("ompkit-ag12", { boxes: [NEW_TEST_CONTROL, PLANTED], paths: newTestPaths("ompkit-ag12", " tests/fixtures/needed.txt") });
+	const data = await runPipeline(h, "ompkit-ag12", { PIPELINE_TEST_NEWTEST: "[ -f tests/fixtures/needed.txt ]; exit $?", PIPELINE_TEST_DATA: "needed", PIPELINE_TEST_DATA_PATH: "tests/fixtures/needed.txt" });
 	expect(String(data["state"])).toBe("BLOCKED:rework-exhausted");
 	expect(String(data["detail"])).toContain("CONTROL_PASSES_AT_PARENT");
-	expect(String(data["detail"])).toMatch(/3 non-product changed path\(s\)/);
+	expect(String(data["detail"])).toMatch(/2 changed test path\(s\)/);
 }, fixtureDeadlineS(180) * 1000);
 
 test("(d) a candidate that changed no test path is always reworked, even with a control that is red at the parent", async () => {

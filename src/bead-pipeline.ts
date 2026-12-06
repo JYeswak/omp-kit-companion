@@ -1298,6 +1298,32 @@ export function fragmentPathFor(bead: string): string {
 /** A change under these roots ships, so the land's notes gate wants its release-note fragment (scripts/release-notes.ts SHIPPED_PATH). */
 const SHIPPED_PATH = /^(?:src|rules|scripts|extensions|installer)\//;
 
+/** A test root: everything beneath one (tests, fixtures, data) is test material. */
+const TEST_ROOT = /^(?:tests?|spec|__tests__|Tests)\//;
+/** A test file anywhere in the tree: *.test.*, *.spec.*, *_test.*, *Tests.*. */
+const TEST_BASENAME = /(?:\.test\.|\.spec\.|_test\.|Tests\.)./;
+/** Roots that never ship as product code: documentation, fleet rules, skills, the case corpus and release notes. */
+const NON_PRODUCT_ROOT = /^(?:docs|rules-fleet|skills|cases|changelog\.d)\//;
+
+/**
+ * Whether a repo-relative path is a test or test data, in any layout: under a test root (`test/`, `tests/`, `spec/`,
+ * `__tests__/`, `Tests/`, which also holds its fixtures), or a file named `*.test.*`, `*.spec.*`, `*_test.*` or
+ * `*Tests.*` (co-located tests such as `extensions/x.test.ts` or `Tests/XTests.swift`). The red-green proof overlays
+ * exactly the paths this accepts onto the parent, and a candidate needs one of them.
+ */
+export function isTestPath(path: string): boolean {
+	return TEST_ROOT.test(path) || TEST_BASENAME.test(path.slice(path.lastIndexOf("/") + 1));
+}
+
+/**
+ * Whether every changed path is test material or documentation-class (docs/, rules-fleet/, skills/, cases/,
+ * changelog.d/): the candidate changes no product code, so no control can be red at a parent that already carries
+ * every non-test path. Such a candidate is judged by its planted box, not by control-red-at-parent.
+ */
+export function changesNoProduct(changed: readonly string[]): boolean {
+	return changed.length > 0 && changed.every((path) => isTestPath(path) || NON_PRODUCT_ROOT.test(path));
+}
+
 /** The commit requirements the land's notes gate enforces, stated in the builder packet. */
 function commitRules(bead: string): string {
 	return `commit format: exactly one commit on the parent; the subject ends [test]; the message ends with the trailer line "Bead: ${bead}"; a change under src/, rules/, scripts/, extensions/ or installer/ also adds its release note at ${fragmentPathFor(bead)}; before committing run \`sh scripts/commit-preflight.sh --message <your message file> --files <the paths you changed>\` and fix every refusal until it exits 0`;
@@ -1346,19 +1372,24 @@ export async function kitlibRatchetProblem(ledger: PipelineLedger, env: Env, tim
 
 /**
  * Red-green proof, run before any reviewer: the CONTROL box's command runs in
- * a checkout of the PARENT commit with the CANDIDATE's versions of every
- * changed path overlaid EXCEPT shipped product paths (src, rules, scripts,
- * extensions, installer: the paths the notes gate ships), so product code stays
- * at the parent while the tests and their fixtures and data come along. The
- * control must NOT meet its stated outcome there: the new tests fail against
- * the old code, and not merely for lack of a fixture. Three refusals:
- *   - the candidate changed no test path (tests/): no test proves the change,
- *     whether or not the control would be red (NO_TEST_PATH);
+ * a checkout of the PARENT commit with the CANDIDATE's test paths overlaid
+ * (isTestPath: tests, their fixtures and data, co-located *.test.* files) and
+ * nothing else, so product code of any layout stays at the parent while the
+ * tests and their fixtures come along. The control must NOT meet its stated
+ * outcome there: the new tests fail against the old code, and not merely for
+ * lack of a fixture. Three refusals:
+ *   - the candidate changed product code but no test path: no test proves the
+ *     change, whether or not the control would be red (NO_TEST_PATH);
  *   - the control still passes at the parent (CONTROL_PASSES_AT_PARENT), which
  *     also makes `planted: true -> rc 0` harmless;
  *   - the control times out at the parent: that is not a red, it is
  *     BLOCKED:parent-proof-timeout.
- * Returns the rework reason, or null when the control is red.
+ * A candidate that changes no product code (changesNoProduct: only tests, docs,
+ * rules-fleet, skills, cases) cannot make its control red at the parent by
+ * construction; it skips the parent run and is judged by its planted box, which
+ * the acceptance must carry (NO_PLANTED_BOX otherwise).
+ * Returns the rework reason, or null when the control is red or the planted box
+ * judges the candidate.
  */
 export async function controlRedProblem(ledger: PipelineLedger, env: Env, acceptance: BeadAcceptance, timeoutS: number): Promise<string | null> {
 	const control = acceptance.boxes.find((box) => box.role === "control");
@@ -1368,10 +1399,17 @@ export async function controlRedProblem(ledger: PipelineLedger, env: Env, accept
 	const names = await runGit(env, builder.path, ["diff", "--name-only", "--no-renames", "--diff-filter=ACMRT", ledger.parent, candidate, "--"], timeoutS);
 	if (names.rc !== 0) throw new PipelineRefusal("BLOCKED:parent-overlay", `the candidate's changed paths could not be listed (rc ${String(names.rc)}): ${names.stderr.slice(0, 160)}`);
 	const changed = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
-	if (!changed.some((path) => path.startsWith("tests/"))) {
-		return `NO_TEST_PATH: the candidate changed no path under tests/ (no test proves the change); add or change a test that fails against the old code and passes with the change`;
+	if (changesNoProduct(changed)) {
+		if (!acceptance.boxes.some((box) => box.role === "planted")) {
+			return `NO_PLANTED_BOX: the candidate changes no product code (only tests, docs, rules-fleet, skills, cases or release notes), so its control cannot be red at the parent; its planted box is the proof and the acceptance has none`;
+		}
+		event(ledger, `control box [${control.label}] not run at the parent: the candidate's ${String(changed.length)} changed path(s) are all tests or documentation-class, so its planted box is the proof`);
+		return null;
 	}
-	const overlay = changed.filter((path) => !SHIPPED_PATH.test(path));
+	const overlay = changed.filter(isTestPath);
+	if (overlay.length === 0) {
+		return `NO_TEST_PATH: the candidate changed no test path (a tests/, test/, spec/, __tests__/ or Tests/ path, or a *.test.*, *.spec.*, *_test.* or *Tests.* file; no test proves the change); add or change a test that fails against the old code and passes with the change`;
+	}
 	let at = ledger.checkouts.find((entry) => entry.role === "parent");
 	if (at === undefined) {
 		const name = checkoutName(ledger.bead, "parent", ledger.attempt);
@@ -1399,7 +1437,7 @@ export async function controlRedProblem(ledger: PipelineLedger, env: Env, accept
 		const packed = await runGit(env, builder.path, ["--literal-pathspecs", "archive", "--format=tar", "-o", archive, candidate, "--", ...overlay], timeoutS);
 		const unpacked = packed.rc === 0 ? await sh(["tar", "-xf", archive, "-C", at.path], { env, timeoutS }) : packed;
 		if (unpacked.rc !== 0) {
-			throw new PipelineRefusal("BLOCKED:parent-overlay", `the candidate's ${String(overlay.length)} non-product changed path(s) could not be overlaid on the parent checkout (rc ${String(unpacked.rc)}): ${unpacked.stderr.slice(0, 160)}`);
+			throw new PipelineRefusal("BLOCKED:parent-overlay", `the candidate's ${String(overlay.length)} test path(s) could not be overlaid on the parent checkout (rc ${String(unpacked.rc)}): ${unpacked.stderr.slice(0, 160)}`);
 		}
 	} finally {
 		owned.cleanup();
@@ -1409,9 +1447,9 @@ export async function controlRedProblem(ledger: PipelineLedger, env: Env, accept
 		throw new PipelineRefusal("BLOCKED:parent-proof-timeout", `the control box [${control.label}] \`${control.cmd}\` did not finish within ${String(timeoutS)}s at the parent ${ledger.parent.slice(0, 12)}; a control that cannot run there is not a red, so the red-green proof is unproven`);
 	}
 	if (judge(control.expected, ran.rc, `${ran.stdout}\n${ran.stderr}`).pass) {
-		return `CONTROL_PASSES_AT_PARENT: control box [${control.label}] \`${control.cmd}\` already meets its stated outcome "${control.expected}" at the parent ${ledger.parent.slice(0, 12)} even with the candidate's ${String(overlay.length)} non-product changed path(s) (tests and fixtures) overlaid, so the tests do not exercise the change; the control must fail against the old code`;
+		return `CONTROL_PASSES_AT_PARENT: control box [${control.label}] \`${control.cmd}\` already meets its stated outcome "${control.expected}" at the parent ${ledger.parent.slice(0, 12)} even with the candidate's ${String(overlay.length)} changed test path(s) (tests and fixtures) overlaid, so the tests do not exercise the change; the control must fail against the old code`;
 	}
-	event(ledger, `control box [${control.label}] is red at the parent ${ledger.parent.slice(0, 12)} with ${String(overlay.length)} candidate non-product path(s) overlaid (rc ${String(ran.rc)})`);
+	event(ledger, `control box [${control.label}] is red at the parent ${ledger.parent.slice(0, 12)} with ${String(overlay.length)} candidate test path(s) overlaid (rc ${String(ran.rc)})`);
 	return null;
 }
 
