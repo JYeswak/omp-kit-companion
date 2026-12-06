@@ -1,15 +1,20 @@
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, writeFileSync, type BigIntStats } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import type { BigIntStats } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { activeConcurrentWriterPaths, compareWatched, liveWriterPaths, operatorWatchedPaths, operatorWriteFence, snapshotWatched, type WatchedComparison } from "./operator-snapshot.ts";
+import { activeConcurrentWriterPaths, compareWatched, liveWriterPaths, operatorWatchedPaths, operatorWriteFence, snapshotWatched } from "./operator-snapshot.ts";
+import type { LiveWriterContext, LiveWriterEvidence, WatchedComparison, WatchedSnapshot, WriteFence } from "./operator-snapshot.ts";
 import { resolveOmpIdentity } from "./paths.ts";
-import { BundledRunInterruptedError, runIsolatedShell, type BundledRunResult } from "./runtime.ts";
-import { runFastTest, type FastTestExpectations, type FastTestInput, type FastTestReport, type FastTestStatus } from "./test-runner.ts";
+import { BundledRunInterruptedError, runIsolatedShell } from "./runtime.ts";
+import type { BundledRunResult } from "./runtime.ts";
+import { runFastTest } from "./test-runner.ts";
+import type { FastTestExpectations, FastTestInput, FastTestReport, FastTestStatus } from "./test-runner.ts";
 import { RELEASE_DATA } from "./release-assets.ts";
 import { RELEASE_MANIFEST_NAME, validateReleaseManifest } from "./kit-release.ts";
-import { summarizeTestCaseReports, type NativeTestCaseCounts } from "./test-case-report.ts";
+import { summarizeTestCaseReports } from "./test-case-report.ts";
+import type { NativeTestCaseCounts } from "./test-case-report.ts";
 import { REPLAY_GENERIC_ASSIGNMENT } from "../extensions/secret-output-guard.ts";
 
 const STAGES = ["manifest", "harness-gate", "harness-selftest", "flywheel-invariants", "regex-budget", "claim-selftest", "cli-crosscheck", "metamorphic-ratchet", "readiness-selftest", "e2e-live", "e2e-plant"] as const;
@@ -557,6 +562,67 @@ export function fullTestVerdict(input: { passed: boolean; blocked: boolean; caus
 }
 
 /**
+ * KITPRODUCER1 (ompkit-rub5t): the 0.2.171 install ended PARTIAL because live kit producers rewrote their own state by
+ * atomic rename during the isolated test: `omp-kit pipeline run` ledgers and result files under <stateRoot>/pipeline/
+ * and the scratch registry under <stateRoot>/scratch-roots/. No writer holds either open at a snapshot, so the
+ * concurrent-writer probe cannot see them, and under SERVEON1 the conveyor always runs. Same provenance rule as
+ * POSTFENCE (operator-snapshot.ts): the two namespaces are added to the sandbox deny-list every isolated-test process
+ * runs under (kitProducerFence), so a change under them cannot be the test's own write; the test's own attempt to
+ * write there gets EPERM and fails the stage. A change under them is skipped only when the run's fence carries the
+ * deny rule for that namespace (liveProducerPaths). With no fence (not darwin, no sandbox-exec) or the plain
+ * operatorWriteFence, nothing is skipped and every change fails. Accepted residual, as for POSTFENCE: the fence covers
+ * the test's own processes, not IPC or an existing hard link into the namespace.
+ */
+const KIT_PRODUCER_NAMESPACES = ["pipeline", "scratch-roots"] as const;
+const MAX_LIVE_PRODUCER_PATHS = 5_000;
+
+/** The operator write fence plus a deny on the kit-producer namespaces; null where no fence can be applied. */
+export function kitProducerFence(stateRoot: string | null, platform?: NodeJS.Platform, executable?: string): WriteFence | null {
+	const base = operatorWriteFence(stateRoot, platform, executable);
+	if (!base) return null;
+	const composer = base.denied.find(path => basename(path) === "composer");
+	if (composer === undefined) throw new Error("WRITE_FENCE_SHAPE: the operator fence names no composer namespace");
+	const physicalRoot = dirname(composer);
+	const extra = KIT_PRODUCER_NAMESPACES.map(name => join(physicalRoot, name));
+	const marker = "(allow process-exec";
+	if (!base.profile.includes(marker)) throw new Error("WRITE_FENCE_SHAPE: the operator fence profile changed shape");
+	const rule = `(deny file-write* ${extra.map(path => `(subpath ${JSON.stringify(path)})`).join(" ")})`;
+	const profile = base.profile.replace(marker, () => `${rule}\n${marker}`);
+	return { ...base, denied: [...base.denied, ...extra], profile, profile_sha256: createHash("sha256").update(profile).digest("hex") };
+}
+
+/** Changes under a kit-producer namespace the run's fence denied the isolated test; everything else is not attributed. */
+export function liveProducerPaths(before: WatchedSnapshot, after: WatchedSnapshot, context: LiveWriterContext): ReadonlyMap<string, LiveWriterEvidence> {
+	const attributed = new Map<string, LiveWriterEvidence>();
+	const { stateRoot, fence } = context;
+	if (!stateRoot || !fence || fence.stateRoot !== stateRoot) return attributed;
+	const composer = fence.denied.find(path => basename(path) === "composer");
+	if (composer === undefined) return attributed;
+	const covered = KIT_PRODUCER_NAMESPACES.filter(name => {
+		const physical = join(dirname(composer), name);
+		return fence.denied.includes(physical) && fence.profile.includes(`(subpath ${JSON.stringify(physical)})`);
+	}).map(name => join(stateRoot, name));
+	if (!covered.length) return attributed;
+	const within = (root: string, path: string) => { const rel = relative(root, path); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); };
+	const changed = new Set<string>();
+	for (const [path, value] of before.entries) if (after.entries.get(path) !== value) changed.add(path);
+	for (const path of after.entries.keys()) if (!before.entries.has(path)) changed.add(path);
+	for (const path of [...changed].sort()) {
+		const namespace = covered.find(root => within(root, path));
+		if (namespace === undefined) continue;
+		attributed.set(path, { source: "write-fence", namespace, profile_sha256: fence.profile_sha256 });
+		if (attributed.size === MAX_LIVE_PRODUCER_PATHS) break;
+	}
+	return attributed;
+}
+
+/** Every change the run's fence proves the isolated test did not make: live-fleet namespaces and kit producers. */
+export function liveWriterAttribution(before: WatchedSnapshot, after: WatchedSnapshot, context: LiveWriterContext,
+	exclude?: ReadonlySet<string>): ReadonlyMap<string, LiveWriterEvidence> {
+	return new Map([...liveProducerPaths(before, after, context), ...liveWriterPaths(before, after, context, exclude)]);
+}
+
+/**
  * TEST-ONLY snapshot-window rendezvous (POSTCHECKBROWSER1). When OMP_KIT_POSTCHECK_WINDOW_DIR
  * names a directory, runFullTest writes <dir>/postcheck-before after taking its before snapshots
  * and waits (bounded) for <dir>/postcheck-go before running the isolated test, so the test can
@@ -593,7 +659,7 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
  const projectPaths = input.project ? [".omp", ".agents", ".claude"].map(name => join(input.project!, name)) : [];
  // POSTFENCE (ompkit-6gbej): every isolated-test process below runs under this fence, so a change in a fenced live-fleet
  // namespace cannot be the test's own write. Null (no sandbox-exec, not darwin): nothing is skipped as a live write.
- const fence = operatorWriteFence(stateRoot);
+ const fence = kitProducerFence(stateRoot);
  const liveWriter = { stateRoot, fence };
  const writeFence = fence ? { profile: fence.profile, profile_sha256: fence.profile_sha256 } : null;
  const before = { release: snapshotRelease(input.root), home: snapshotWatched(watchedPaths), project: snapshotWatched(projectPaths) };
@@ -610,7 +676,7 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
    activeConcurrentWriterPaths(before.home, after.home), activeConcurrentWriterPaths(before.project, after.project),
   ]);
   const snapshots = { release: compareReleaseSnapshots(before.release, after.release),
-   home: compareWatched(before.home, after.home, input.home, homeWriters, liveWriterPaths(before.home, after.home, liveWriter, homeWriters)),
+   home: compareWatched(before.home, after.home, input.home, homeWriters, liveWriterAttribution(before.home, after.home, liveWriter, homeWriters)),
    project: compareWatched(before.project, after.project, input.home, projectWriters), write_fence: writeFence };
   const failures = [...fast.failures];
   if (!snapshots.release.complete) failures.push("Release snapshot was incomplete");
@@ -653,7 +719,7 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
   activeConcurrentWriterPaths(before.home, after.home), activeConcurrentWriterPaths(before.project, after.project),
  ]);
  const snapshots = { release: compareReleaseSnapshots(before.release, after.release),
-  home: compareWatched(before.home, after.home, input.home, homeWriters, liveWriterPaths(before.home, after.home, liveWriter, homeWriters)),
+  home: compareWatched(before.home, after.home, input.home, homeWriters, liveWriterAttribution(before.home, after.home, liveWriter, homeWriters)),
   project: compareWatched(before.project, after.project, input.home, projectWriters), write_fence: writeFence };
  const redact = (text: string) => redactFullTestText(text, privateRoots);
  const producer = describeFullTestProducer(result, { source_revision: sourceRevision, references, roots: privateRoots,
