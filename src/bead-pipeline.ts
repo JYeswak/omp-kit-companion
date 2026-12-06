@@ -901,7 +901,7 @@ export function buildRoleSpawnArgv(spec: RoleSpawnSpec): string[] {
 	return argv;
 }
 
-/** Best-effort usage from an `omp --mode json` event stream (19.4.3 shape). */
+/** Best-effort usage from an `omp --mode json` event stream: the 19.4.3 shapes plus 19.4.4's assistant `message_end` event carrying `message.usage.totalTokens` (counted once per message; the `turn_end` and `agent_end` events repeat the same message and are not counted). */
 export function parseRoleUsage(stdout: string): { calls: number | null; tokens: number | null } {
 	let calls: number | null = null;
 	let tokens: number | null = null;
@@ -936,7 +936,20 @@ export function parseRoleUsage(stdout: string): { calls: number | null; tokens: 
 		if (!trimmed.startsWith("{")) continue;
 		try {
 			const parsed: unknown = JSON.parse(trimmed);
-			if (parsed !== null && typeof parsed === "object" && "message_end" in (parsed as Record<string, unknown>)) ends += 1;
+			if (parsed !== null && typeof parsed === "object") {
+				const event = parsed as Record<string, unknown>;
+				if ("message_end" in event) ends += 1;
+				else if (event["type"] === "message_end") {
+					const message = event["message"];
+					if (message !== null && typeof message === "object" && (message as Record<string, unknown>)["role"] === "assistant") {
+						ends += 1;
+						const messageUsage = (message as Record<string, unknown>)["usage"];
+						const totalTokens = messageUsage !== null && typeof messageUsage === "object"
+							? (messageUsage as Record<string, unknown>)["totalTokens"] : undefined;
+						if (typeof totalTokens === "number" && Number.isFinite(totalTokens)) tokens = (tokens ?? 0) + totalTokens;
+					}
+				}
+			}
 			harvest(parsed, 0);
 		} catch {
 			/* not an event line; the refusal scan reads raw text */
