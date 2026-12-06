@@ -2334,7 +2334,8 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 		if (/RED MAIN|ANDON|RELEASE VERDICT|MAIN-ROLE|LAND_MAIN|REDMAIN/.test(upper)) {
 			throw waitFor("land-red-main", `land refused on red main / andon (rc ${String(land.rc)}): ${refusal}`, "BLOCKED:land-red-main");
 		}
-		if (/EXACT_PARENT_NOT_TIP|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
+		// land's own refusal codes: LAND_EXACT_PARENT_CHANGED (origin/main moved during land's gate; nothing was pushed) is a parent move like NOT_TIP. This class is matched before the reservation class, so a refusal text that also mentions a reservation never wins.
+		if (/EXACT_PARENT_NOT_TIP|EXACT_PARENT_CHANGED|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
 			if (reparents >= MAX_REPARENTS) {
 				throw new PipelineRefusal("BLOCKED:parent-moved", `land refused: origin/main moved again after each of ${String(MAX_REPARENTS)} re-parents; rebuild on the new tip: ${refusal}`);
 			}
