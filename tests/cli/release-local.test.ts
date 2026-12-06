@@ -641,8 +641,10 @@ for (const scenario of ["advance-ok", "advance-failed", "install-partial"] as co
 		publishEvidence(f);
 		const prefix = join(work, "kit"), installMark = join(work, "installed");
 		const trace = join(work, "hooks-ran");
-		for (const name of ["pysafe.py", "kitlib_io.py", "release-local.sh"])
+		// The cutter is the module under test: plant-parent.sh points RELEASE_LOCAL_MODULE at the parent's script.
+		for (const name of ["pysafe.py", "kitlib_io.py"])
 			cpSync(join(ROOT, "scripts", name), join(repo, "scripts", name));
+		cpSync(process.env.RELEASE_LOCAL_MODULE ?? join(ROOT, "scripts", "release-local.sh"), join(repo, "scripts", "release-local.sh"));
 		// Bootstrap a fixture pre-commit hook in every fresh clone, then let real Git run it for the real stock
 		// metadata commit. The advance is published by land (NEXTVERAUTO1), so no clone pushes and the pre-push
 		// installer has nothing to install. No hooks are copied from the caller.
@@ -721,6 +723,9 @@ else receipt released "$URL" "$RUN_ID"; fi
 			expect(stdout).toContain("fixture receipt: installed");
 		}
 		const pkg = JSON.parse(showMain(f, "package.json"));
+		const receiptPath = /ADVANCE_RECEIPT: (\S+)/.exec(stderr)?.[1];
+		expect(receiptPath, stderr).toBeDefined();
+		const receipt = JSON.parse(readFileSync(receiptPath!, "utf8"));
 		if (scenario === "advance-failed") {
 			// Land refuses once: the advance is reported as its own failure (exit 5, never retried), install is untouched.
 			expect(stderr).toContain("ADVANCE_FAILED: v1.2.4 (rc 5)");
@@ -729,6 +734,7 @@ else receipt released "$URL" "$RUN_ID"; fi
 			expect(originMain(f)).toBe(before);
 			expect([pkg.version, pkg.omp.version]).toEqual(["1.2.4", "1.2.4"]);
 			expect(readFileSync(trace, "utf8")).toBe(`${before}\npush\n`);
+			expect(receipt).toMatchObject({ phase: "advance", version: "1.2.4", advanced: false, advance_rc: 5, next_version: null, advance_sha: null, failure_code: "NEXT_VERSION_LAND_REFUSED", installed: true });
 		} else {
 			expect(stderr).toContain("ADVANCE_OK: v1.2.4");
 			expect(readFileSync(trace, "utf8")).toBe(`${before}\npush\n`);
@@ -737,6 +743,8 @@ else receipt released "$URL" "$RUN_ID"; fi
 			expect(showMain(f, "CHANGELOG.md")).toContain("## [1.2.4] - ");
 			expect(showMain(f, "CHANGELOG.md")).toContain("- Shipped in the tagged source.");
 			expect(f.git(f.origin, "ls-tree", "-r", "--name-only", "main", "--", "changelog.d")).toBe("changelog.d/later.md");
+			// NEXTVER1: the publish receipt carries the advance as read back from hosted main, so it never rests on exit status alone.
+			expect(receipt).toMatchObject({ phase: "advance", version: "1.2.4", source_sha: source, advanced: true, advance_rc: 0, next_version: "1.2.5", advance_sha: originMain(f), failure_code: null, installed: scenario !== "install-partial" });
 		}
 	}, fixtureDeadlineS(90) * 1_000);
 }

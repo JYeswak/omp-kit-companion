@@ -821,6 +821,21 @@ next_version_reparent_if_moved() {
 	next_version_reparent
 }
 
+# NEXTVER1 (ompkit-2rlnr): the advance reads hosted main back before it reports success, and prints the one line the
+# publish receipt parses: the commit that carries the advance marker, with both package fields at the next version.
+report_next_version_on_main() {
+	local resume="release-local --advance-only --version $VERSION" next sha
+	next="$(python3 -c 'import sys; a, b, c = map(int, sys.argv[1].split(".")); print(f"{a}.{b}.{c + 1}")' "$VERSION")"
+	bounded 300 git -C "$ROOT" fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' ||
+		die "v$VERSION is published; NEXT_VERSION_READBACK_FAILED: cannot fetch hosted main; retry: $resume"
+	sha="$(git -C "$ROOT" log -1 --format=%H --fixed-strings --grep="NEXTVERSION1: v$VERSION is published from $SOURCE;" "$SOURCE..refs/remotes/origin/main")" ||
+		die "v$VERSION is published; NEXT_VERSION_READBACK_FAILED: cannot read hosted main history; retry: $resume"
+	if [ -z "$sha" ] || ! git -C "$ROOT" show "$sha:package.json" | jq -e --arg v "$next" '.version == $v and .omp.version == $v' >/dev/null; then
+		die "v$VERSION is published; NEXT_VERSION_READBACK_FAILED: hosted main has no advance commit stating $next in both package fields; retry: $resume"
+	fi
+	printf 'NEXT_VERSION_ON_MAIN: v%s next=%s sha=%s\n' "$VERSION" "$next" "$sha"
+}
+
 # NEXTVERAUTO1 (ompkit-e9b76): a hosted-main advance run is never published by a plain push. Its commit is produced a
 # second time by an independent --advance-only --caller-commit-next-version run in a disposable clone of hosted main
 # at the published source, and the two diffs must hash equal (the reproduction is the review of this mechanical
@@ -902,6 +917,7 @@ land_next_version_advance() {
 		echo "release-local: refused: v$VERSION is published; NEXT_VERSION_LAND_REFUSED: advance $NEXT_SHA (land rc $land_rc, output above); not retried; once resolved: cd $land_repo && ${land_cmd[*]} --exact-parent $NEXT_SHA --apply --yes" >&2
 		exit 5
 	fi
+	report_next_version_on_main
 }
 
 # NEXTVERSION1 (ompkit-d8qic; Maven release:prepare "prepare for next development iteration"): after vVERSION is
@@ -956,6 +972,7 @@ advance_next_version() {
 		die "cannot inspect the next-version history; retry: $resume"
 	if [ -n "$NEXT_SHA" ] && git -C "$ROOT" merge-base --is-ancestor "$NEXT_SHA" refs/remotes/origin/main; then
 		say "ADVANCE_ALREADY_DONE: v$VERSION advanced in $NEXT_SHA"
+		report_next_version_on_main
 		return 0
 	fi
 	if [ -n "$NEXT_SHA" ] && [ "${CALLER_COMMIT_NEXT_VERSION:-0}" = 1 ]; then
@@ -1398,6 +1415,27 @@ RELEASED_AT=$(date +%s)
 if [ "${CALLER_COMMIT_NEXT_VERSION:-0}" = 1 ]; then
 	ADVANCE_PENDING=1
 elif [ "${OMP_KIT_RELEASE_DEFER_ADVANCE:-0}" = 0 ]; then
+	# NEXTVER1 (ompkit-2rlnr): the publish receipt for the advance, read back from hosted main by the advance run itself
+	# (NEXT_VERSION_ON_MAIN). A zero exit without that line is reported unconfirmed, never as an advance on main.
+	advance_receipt() {
+		local rc=$1 path
+		[ -n "${RECEIPT_DIR:-}" ] || KITLIB_TMP_AUTO_CLEANUP=0 kitlib_tmp RECEIPT_DIR release-receipt || return 0
+		path="$RECEIPT_DIR/release-local-v$VERSION-advance.json"
+		python3 - "$WORK/advance.log" "$path" "$VERSION" "$SOURCE" "$rc" "$INSTALLED" <<'PY'
+import json, re, sys, time
+log, out, version, source, rc, installed = sys.argv[1:]
+lines = open(log, encoding="utf-8", errors="replace").read().splitlines()
+landed = [m for m in (re.match(r"NEXT_VERSION_ON_MAIN: v(\S+) next=(\S+) sha=([0-9a-f]{40})$", l) for l in lines) if m]
+codes = [m.group(1) for m in (re.search(r"refused: .*?\b((?:NEXT_VERSION|ADVANCE_ONLY)_[A-Z_]+)\b", l) for l in lines) if m]
+failure = None if int(rc) == 0 and landed else (codes[-1] if codes else ("ADVANCE_UNCONFIRMED" if int(rc) == 0 else "ADVANCE_FAILED"))
+doc = {"schema_version": 1, "phase": "advance", "version": version, "source_sha": source,
+       "advanced": bool(landed) and int(rc) == 0, "advance_rc": int(rc),
+       "next_version": landed[-1].group(2) if landed else None, "advance_sha": landed[-1].group(3) if landed else None,
+       "failure_code": failure, "installed": installed == "1", "finished_at": int(time.time())}
+open(out, "w", encoding="utf-8").write(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+PY
+		printf 'release-local: ADVANCE_RECEIPT: %s\n' "$path" >&2
+	}
 	finish_advance() {
 		local rc=0
 		wait "$ADVANCE_PID" || rc=$?
@@ -1407,6 +1445,7 @@ elif [ "${OMP_KIT_RELEASE_DEFER_ADVANCE:-0}" = 0 ]; then
 		else
 			printf 'release-local: ADVANCE_FAILED: v%s (rc %s); retry: release-local --advance-only --fresh-main --version %s\n' "$VERSION" "$rc" "$VERSION" >&2
 		fi
+		advance_receipt "$rc"
 	}
 	OMP_KIT_RELEASE_EXPECTED_SOURCE="$SOURCE" TMPDIR="$WORK" \
 		python3 -B "$ROOT/scripts/pysafe.py" run --timeout 3600 -- \
