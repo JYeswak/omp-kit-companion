@@ -14,6 +14,12 @@ here, so the two cannot drift. The doctor's probe list is the registry in
 `src/diagnostics.ts` (`STACK_SOURCE`); the test reads the same list through
 the doctor command.
 
+Probed stack tools carry a tier. `core` tools (`ntm`, `br`, `bv`, `dcg`,
+`ovnfs`) are installed first; a core tool behind its latest release makes the
+doctor report DEGRADED. `optional` tools are installed when wanted; one behind
+its latest release is informational only. A tool with no release feed (`ovnfs`)
+is never reported behind.
+
 | Tool | Required | Enables | Install (macOS) | Install (Linux) | Verify | When absent |
 |---|---|---|---|---|---|---|
 | `omp` | required for OMP-facing verbs | Matcher and OMP status, not the standalone installer | Bring your own OMP install with `omp` on PATH | Bring your own OMP install with `omp` on PATH | `omp --version` | The first rule check refuses; the installer does not install OMP |
@@ -24,11 +30,11 @@ the doctor command.
 | `curl` | required | Installer downloads | Ships with macOS | Distro package | `curl --version` | The installer fails before downloading anything |
 | `docker` | optional | Contributors' pinned shellcheck container | `brew install --cask docker` | See docker.com and the distro docs | `docker --version` | Container-backed lint reports the missing runner instead of passing (slice-verify: `SHELLCHECK_UNAVAILABLE`) |
 | `tern` | optional | Terminal host; seats address as `tern:<id>` | Tern host terminal (no kit install) | Tern host terminal (no kit install) | Address a `tern:<id>` seat | The kit runs headless; `tern:`-addressed sends without a host refuse `OBSERVATION_UNKNOWN` with zero sends |
-| `ntm` | optional | Tmux sessions for AI coding agents | `brew install dicklesworthstone/tap/ntm` | `brew install dicklesworthstone/tap/ntm` | `ntm --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
-| `br` | optional | Agent-first issue tracker | `brew install dicklesworthstone/tap/br` | `brew install dicklesworthstone/tap/br` | `br --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
-| `bv` | optional | TUI viewer for the beads tracker | `brew install dicklesworthstone/tap/bv` | `brew install dicklesworthstone/tap/bv` | `bv --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
+| `ntm` | core | Tmux sessions for AI coding agents | `brew install dicklesworthstone/tap/ntm` | `brew install dicklesworthstone/tap/ntm` | `ntm --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
+| `br` | core | Agent-first issue tracker | `brew install dicklesworthstone/tap/br` | `brew install dicklesworthstone/tap/br` | `br --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
+| `bv` | core | TUI viewer for the beads tracker | `brew install dicklesworthstone/tap/bv` | `brew install dicklesworthstone/tap/bv` | `bv --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
 | `am` | optional | Agent Mail messaging between seats | `brew install dicklesworthstone/tap/mcp-agent-mail` | `brew install dicklesworthstone/tap/mcp-agent-mail` | `am --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
-| `dcg` | optional | Destructive-command guard | `brew install dicklesworthstone/tap/dcg` | `brew install dicklesworthstone/tap/dcg` | `dcg --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
+| `dcg` | core | Destructive-command guard | `brew install dicklesworthstone/tap/dcg` | `brew install dicklesworthstone/tap/dcg` | `dcg --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
 | `slb` | optional | Two-person authorization for dangerous commands | `brew install dicklesworthstone/tap/slb` | `brew install dicklesworthstone/tap/slb` | `slb --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
 | `ubs` | optional | Bug-scan review over paths | `brew install dicklesworthstone/tap/ubs` | `brew install dicklesworthstone/tap/ubs` | `ubs --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
 | `rch` | optional | Remote compilation offload | `brew install dicklesworthstone/tap/rch` | `brew install dicklesworthstone/tap/rch` | `rch --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
@@ -54,6 +60,8 @@ the doctor command.
 | `caut` | optional | LLM usage tracker | No tap formula; build from github.com/Dicklesworthstone/coding_agent_usage_tracker | No tap formula; build from github.com/Dicklesworthstone/coding_agent_usage_tracker | `caut --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
 | `acfs` | optional | Fleet worker coordination | No tap formula; build from github.com/Dicklesworthstone/agentic_coding_flywheel_setup | No tap formula; build from github.com/Dicklesworthstone/agentic_coding_flywheel_setup | `acfs --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
 | `apr` | optional | Plan revision | No tap formula; build from github.com/Dicklesworthstone/automated_plan_reviser_pro | No tap formula; build from github.com/Dicklesworthstone/automated_plan_reviser_pro | `apr --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
+| `casr` | optional | Resume a coding-agent session in a different agent | No tap formula; build from github.com/Dicklesworthstone/cross_agent_session_resumer | No tap formula; build from github.com/Dicklesworthstone/cross_agent_session_resumer | `casr --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
+| `ovnfs` | core | Isolated copy-on-write checkouts for agent work (`ovnfs new`) | Install the `ovnfs` release binary onto PATH; no tap formula and no release feed, so the doctor never reports it behind | Install the `ovnfs` release binary onto PATH; no tap formula and no release feed, so the doctor never reports it behind | `ovnfs --version` | Doctor reports `absent`; workers cannot open an isolated checkout |
 
 ## Manual install
 

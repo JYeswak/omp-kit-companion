@@ -11,10 +11,14 @@ import { expect, test } from "bun:test";
 import { afterAll } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { inspectDicklesworthstone, STACK_SOURCE } from "../../src/diagnostics.ts";
+import type * as Diagnostics from "../../src/diagnostics.ts";
 import { proveTernCliSend } from "../../src/send.ts";
 import type { TernObserverIo } from "../../src/plane-tern.ts";
-import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import type { OwnedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
+// The module path is runtime-selected: DIAG_MODULE lets the planted box point this file at the parent commit's diagnostics module.
+const { inspectDicklesworthstone, STACK_SOURCE } = (await import(process.env.DIAG_MODULE ?? "../../src/diagnostics.ts")) as typeof Diagnostics;
 
 const repoRoot = resolve(import.meta.dir, "../..");
 const scratchRoot = join(repoRoot, "var", "agent-tmp");
@@ -155,3 +159,76 @@ test("planted: a present-but-erroring tool is not reported absent", async () => 
 		if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
 	}
 }, 120_000);
+
+test("casr and ovnfs are probed stack tools with a setup row", () => {
+	expect(PROBED).toContain("casr");
+	expect(PROBED).toContain("ovnfs");
+	expect(tableTools(SETUP_MD)).toContain("casr");
+	expect(tableTools(SETUP_MD)).toContain("ovnfs");
+});
+
+interface StackToolView { bin: string; tier: string; state: string; installed_version: string | null; latest_release: string | null }
+
+/** Run the doctor over shims: `installed` maps bin to its `--version` line, `latest` maps bin to the release tag the gh shim returns. */
+async function stackFinding(installed: Record<string, string>, latest: Record<string, string>) {
+	const dir = freshDir("stack-bin");
+	mkdirSync(dir, { recursive: true });
+	for (const [bin, line] of Object.entries(installed)) {
+		writeFileSync(join(dir, bin), `#!/bin/sh\necho '${line}'\n`);
+		chmodSync(join(dir, bin), 0o755);
+	}
+	// The release lookup aliases each repo by its declaration index in STACK_SOURCE.
+	const declared = Object.keys(STACK_SOURCE);
+	const data = Object.fromEntries(Object.entries(latest).map(([bin, tag]) => [`r${declared.indexOf(bin)}`, { latestRelease: { tagName: tag } }]));
+	writeFileSync(join(dir, "gh"), `#!/bin/sh\necho '${JSON.stringify({ data })}'\n`);
+	chmodSync(join(dir, "gh"), 0o755);
+	const savedPath = process.env.PATH;
+	process.env.PATH = dir;
+	try {
+		const finding = await inspectDicklesworthstone();
+		const evidence = finding.evidence as { tools: StackToolView[]; behind: string[]; behind_core?: string[]; behind_optional?: string[]; unknown: string[] };
+		return { finding, evidence, byBin: Object.fromEntries(evidence.tools.map(tool => [tool.bin, tool])) as Record<string, StackToolView> };
+	} finally {
+		if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
+	}
+}
+
+test("a parenthetical build note is not a prerelease: giil 3.3.0 (Hybrid Edition) is current at v3.3.0", async () => {
+	const { byBin } = await stackFinding({ giil: "giil 3.3.0 (Hybrid Edition)" }, { giil: "v3.3.0" });
+	expect(byBin.giil!.state).toBe("current");
+}, fixtureDeadlineS(120) * 1000);
+
+test("a real prerelease is still behind its release; a newer install is ahead", async () => {
+	const { byBin } = await stackFinding(
+		{ xf: "xf 5.5.0-rc1", csctf: "csctf 2.1.0 (build 7)", ms: "ms 9.9.9" },
+		{ xf: "v5.5.0", csctf: "v2.0.0", ms: "v9.9.9-rc2" },
+	);
+	expect(byBin.xf!.state).toBe("behind");
+	expect(byBin.csctf!.state).toBe("ahead");
+	expect(byBin.ms!.state).toBe("current");
+}, fixtureDeadlineS(120) * 1000);
+
+test("only an optional tool behind is informational: status OK, listed in behind_optional", async () => {
+	const { finding, evidence } = await stackFinding({ xf: "xf 1.0.0" }, { xf: "v2.0.0" });
+	expect(evidence.behind).toEqual(["xf"]);
+	expect(evidence.behind_core).toEqual([]);
+	expect(evidence.behind_optional).toEqual(["xf"]);
+	expect(finding.status).toBe("OK");
+}, fixtureDeadlineS(120) * 1000);
+
+test("a core tool behind makes the scope DEGRADED and optional lag is reported beside it", async () => {
+	const { finding, evidence } = await stackFinding({ br: "br 0.6.0", xf: "xf 1.0.0" }, { br: "v0.7.4", xf: "v2.0.0" });
+	expect(finding.status).toBe("DEGRADED");
+	expect(evidence.behind.slice().sort()).toEqual(["br", "xf"]);
+	expect(evidence.behind_core).toEqual(["br"]);
+	expect(evidence.behind_optional).toEqual(["xf"]);
+}, fixtureDeadlineS(120) * 1000);
+
+test("ovnfs is a core tool with no release feed: installed it is never behind and never unverified", async () => {
+	expect(STACK_SOURCE.ovnfs!.tier).toBe("core");
+	const { finding, byBin, evidence } = await stackFinding({ ovnfs: "ovnfs v0.13.0 go1.27.3 darwin/arm64" }, {});
+	expect(byBin.ovnfs!.tier).toBe("core");
+	expect(byBin.ovnfs!.state).not.toBe("behind");
+	expect(evidence.unknown).not.toContain("ovnfs");
+	expect(finding.status).toBe("OK");
+}, fixtureDeadlineS(120) * 1000);

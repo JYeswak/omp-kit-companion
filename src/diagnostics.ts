@@ -27,7 +27,8 @@ import { inspectTestScope } from "./test-scope.ts";
 import { inspectAccess } from "./access-doctor.ts";
 import { defaultRunner } from "./scratch.ts";
 import { inspectGatePlane } from "./gate-plane.ts";
-import { type BoardClient, DEFAULT_MAIL_BACKEND, boardClientFromEnv, isLoopbackBoardUrl } from "./board-events.ts";
+import type { BoardClient } from "./board-events.ts";
+import { DEFAULT_MAIL_BACKEND, boardClientFromEnv, isLoopbackBoardUrl } from "./board-events.ts";
 import manifestPackPattern from "../scripts/kitlib-manifest-pack.txt";
 
 const MANIFEST_PACK_PATTERN = new RegExp(manifestPackPattern.trimEnd());
@@ -718,46 +719,49 @@ function inspectAgentMailGuard(): Finding {
 		"None.", { storage_root: root });
 }
 
-/** Dicklesworthstone stack currency: binary to release repo plus the one chosen install source (tap formula preferred). Exported so the setup-guide pin test reads the same probe list as the doctor. Formula names follow the JS1 bead inventory; anything without a tap formula is undecided until Josh approves a source. */
-export const STACK_SOURCE: Record<string, { repo: string; formula: string | null }> = {
-	ntm: { repo: "ntm", formula: "ntm" },
-	br: { repo: "beads_rust", formula: "br" },
-	bv: { repo: "beads_viewer", formula: "bv" },
-	am: { repo: "mcp_agent_mail_rust", formula: "mcp-agent-mail" },
-	dcg: { repo: "destructive_command_guard", formula: "dcg" },
-	slb: { repo: "slb", formula: "slb" },
-	ubs: { repo: "ultimate_bug_scanner", formula: "ubs" },
-	rch: { repo: "remote_compilation_helper", formula: "rch" },
-	dsr: { repo: "doodlestein_self_releaser", formula: null },
-	ru: { repo: "repo_updater", formula: "ru" },
-	cass: { repo: "coding_agent_session_search", formula: "cass" },
-	cm: { repo: "cass_memory_system", formula: "cm" },
-	caam: { repo: "coding_agent_account_manager", formula: "caam" },
-	sbh: { repo: "storage_ballast_helper", formula: null },
-	pt: { repo: "process_triage", formula: null },
-	rano: { repo: "rano", formula: null },
-	ms: { repo: "meta_skill", formula: null },
-	ee: { repo: "eidetic_engine_cli", formula: "ee" },
-	vc: { repo: "vibe_cockpit", formula: null },
-	ft: { repo: "frankenterm", formula: null },
-	fg: { repo: "frankengit", formula: null },
-	caut: { repo: "coding_agent_usage_tracker", formula: null },
-	acfs: { repo: "agentic_coding_flywheel_setup", formula: null },
-	apr: { repo: "automated_plan_reviser_pro", formula: null },
-	giil: { repo: "giil", formula: null },
-	xf: { repo: "xf", formula: "xf" },
-	skillranker: { repo: "skillranker", formula: null },
-	fad: { repo: "franken_agent_detection", formula: null },
-	tru: { repo: "toon_rust", formula: null },
-	csctf: { repo: "chat_shared_conversation_to_file", formula: "csctf" },
+/** Dicklesworthstone stack currency: binary to release repo (null: no release feed, so never reported behind), install tier (`core` installs first and a core tool behind makes the doctor DEGRADED; `optional` behind is informational) and the one chosen install source (tap formula preferred). Exported so the setup-guide pin test reads the same probe list as the doctor. Formula names follow the JS1 bead inventory; anything without a tap formula is undecided until Josh approves a source. Declaration order is the release-lookup alias order: append new rows at the end, never reorder. */
+export const STACK_SOURCE: Record<string, { repo: string | null; formula: string | null; tier: StackTier }> = {
+	acfs: { repo: "agentic_coding_flywheel_setup", formula: null, tier: "optional" },
+	am: { repo: "mcp_agent_mail_rust", formula: "mcp-agent-mail", tier: "optional" },
+	apr: { repo: "automated_plan_reviser_pro", formula: null, tier: "optional" },
+	br: { repo: "beads_rust", formula: "br", tier: "core" },
+	bv: { repo: "beads_viewer", formula: "bv", tier: "core" },
+	caam: { repo: "coding_agent_account_manager", formula: "caam", tier: "optional" },
+	cass: { repo: "coding_agent_session_search", formula: "cass", tier: "optional" },
+	caut: { repo: "coding_agent_usage_tracker", formula: null, tier: "optional" },
+	cm: { repo: "cass_memory_system", formula: "cm", tier: "optional" },
+	csctf: { repo: "chat_shared_conversation_to_file", formula: "csctf", tier: "optional" },
+	dcg: { repo: "destructive_command_guard", formula: "dcg", tier: "core" },
+	dsr: { repo: "doodlestein_self_releaser", formula: null, tier: "optional" },
+	ee: { repo: "eidetic_engine_cli", formula: "ee", tier: "optional" },
+	fad: { repo: "franken_agent_detection", formula: null, tier: "optional" },
+	fg: { repo: "frankengit", formula: null, tier: "optional" },
+	ft: { repo: "frankenterm", formula: null, tier: "optional" },
+	giil: { repo: "giil", formula: null, tier: "optional" },
+	ms: { repo: "meta_skill", formula: null, tier: "optional" },
+	ntm: { repo: "ntm", formula: "ntm", tier: "core" },
+	pt: { repo: "process_triage", formula: null, tier: "optional" },
+	rano: { repo: "rano", formula: null, tier: "optional" },
+	rch: { repo: "remote_compilation_helper", formula: "rch", tier: "optional" },
+	ru: { repo: "repo_updater", formula: "ru", tier: "optional" },
+	sbh: { repo: "storage_ballast_helper", formula: null, tier: "optional" },
+	skillranker: { repo: "skillranker", formula: null, tier: "optional" },
+	slb: { repo: "slb", formula: "slb", tier: "optional" },
+	tru: { repo: "toon_rust", formula: null, tier: "optional" },
+	ubs: { repo: "ultimate_bug_scanner", formula: "ubs", tier: "optional" },
+	vc: { repo: "vibe_cockpit", formula: null, tier: "optional" },
+	xf: { repo: "xf", formula: "xf", tier: "optional" },
+	casr: { repo: "cross_agent_session_resumer", formula: null, tier: "optional" },
+	ovnfs: { repo: null, formula: null, tier: "core" },
 };
-export interface StackToolReport { bin: string; repo: string; source: string; installed: boolean; install_path: string | null; installed_version: string | null; latest_release: string | null; state: "current" | "behind" | "ahead" | "absent" | "unknown" }
-/** Numeric-triplet ordering where a prerelease suffix on equal numbers counts as behind the release. */
+export type StackTier = "core" | "optional";
+export interface StackToolReport { bin: string; repo: string | null; tier: StackTier; source: string; installed: boolean; install_path: string | null; installed_version: string | null; latest_release: string | null; state: "current" | "behind" | "ahead" | "absent" | "unknown" }
+/** Numeric-triplet ordering where a prerelease suffix on equal numbers counts as behind the release; a parenthetical build note such as `(Hybrid Edition)` is not a prerelease. */
 function compareVersions(installed: string, latest: string): "current" | "behind" | "ahead" | null {
 	const parse = (value: string): { numbers: number[]; suffix: string } | null => {
 		const match = /(\d+\.\d+(?:\.\d+)*)(.*)$/.exec(value);
 		if (!match?.[1]) return null;
-		return { numbers: match[1].split(".").map(Number), suffix: (match[2] ?? "").trim() };
+		return { numbers: match[1].split(".").map(Number), suffix: (match[2] ?? "").replace(/\s*\([^)]*\)/g, "").trim() };
 	};
 	const mine = parse(installed), theirs = parse(latest);
 	if (!mine || !theirs) return null;
@@ -778,8 +782,11 @@ export async function inspectDicklesworthstone(): Promise<Finding> {
 			return line ? line.slice(0, 120) : null;
 		} catch { return null; }
 	};
-	const bins = Object.keys(STACK_SOURCE).sort();
-	const query = `query { ${bins.map((bin, index) => `r${index}: repository(owner: "Dicklesworthstone", name: "${STACK_SOURCE[bin]!.repo}") { latestRelease { tagName } }`).join(" ")} }`;
+	const declared = Object.keys(STACK_SOURCE);
+	const bins = [...declared].sort();
+	// GraphQL aliases follow declaration order, so appending a registry row never renumbers another tool's alias.
+	const aliasOf = (bin: string): string => `r${declared.indexOf(bin)}`;
+	const query = `query { ${bins.flatMap((bin) => STACK_SOURCE[bin]!.repo === null ? [] : [`${aliasOf(bin)}: repository(owner: "Dicklesworthstone", name: "${STACK_SOURCE[bin]!.repo}") { latestRelease { tagName } }`]).join(" ")} }`;
 	const latestTag = (lookup: Record<string, unknown>, alias: string): string | null => {
 		const entry = lookup[alias];
 		if (!record(entry) || !record(entry.latestRelease)) return null;
@@ -792,7 +799,7 @@ export async function inspectDicklesworthstone(): Promise<Finding> {
 		const parsed: unknown = JSON.parse(String(child.stdout ?? "{}"));
 		if (record(parsed) && record(parsed.data)) releases = parsed.data;
 	} catch { /* A failed release lookup leaves every latest unknown; the finding says so. */ }
-	const tools: StackToolReport[] = await Promise.all(bins.map(async (bin, index) => {
+	const tools: StackToolReport[] = await Promise.all(bins.map(async (bin) => {
 		const spec = STACK_SOURCE[bin]!;
 		let installPath: string | null = null;
 		for (const dir of (process.env.PATH ?? "").split(delimiter)) {
@@ -800,20 +807,25 @@ export async function inspectDicklesworthstone(): Promise<Finding> {
 			try { if (statSync(join(dir, bin)).isFile()) { installPath = join(dir, bin); break; } } catch { /* Not in this directory. */ }
 		}
 		const installedVersion = installPath ? firstLine(installPath, ["--version"]) : null;
-		const latestRelease = latestTag(releases, `r${index}`);
+		const latestRelease = latestTag(releases, aliasOf(bin));
 		const source = spec.formula ? `homebrew dicklesworthstone/tap/${spec.formula}` : "undecided: no tap formula; install source needs approval";
 		const state = !installPath ? "absent" : !installedVersion || !latestRelease ? "unknown" : compareVersions(installedVersion, latestRelease) ?? "unknown";
-		return { bin, repo: spec.repo, source, installed: installPath !== null, install_path: installPath, installed_version: installedVersion, latest_release: latestRelease, state };
+		return { bin, repo: spec.repo, tier: spec.tier, source, installed: installPath !== null, install_path: installPath, installed_version: installedVersion, latest_release: latestRelease, state };
 	}));
 	const behind = tools.filter((tool) => tool.state === "behind").map((tool) => tool.bin);
-	const unknown = tools.filter((tool) => tool.state === "unknown").map((tool) => tool.bin);
-	const status = behind.length ? "DEGRADED" : unknown.length ? "UNVERIFIED" : "OK";
+	const behindCore = tools.filter((tool) => tool.state === "behind" && tool.tier === "core").map((tool) => tool.bin);
+	const behindOptional = tools.filter((tool) => tool.state === "behind" && tool.tier === "optional").map((tool) => tool.bin);
+	// A tool with no release feed (repo null) has no latest to compare, so it never counts as unverified.
+	const unknown = tools.filter((tool) => tool.state === "unknown" && tool.repo !== null).map((tool) => tool.bin);
+	const status = behindCore.length ? "DEGRADED" : unknown.length ? "UNVERIFIED" : "OK";
+	const optionalNote = behindOptional.length ? `; informational, optional tools behind: ${behindOptional.join(", ")}` : "";
 	return finding("dicklesworthstone", status,
-		behind.length ? `${behind.length} installed tools are behind their latest release: ${behind.join(", ")}` :
-			unknown.length ? `No installed tool is provably behind, but latest or installed versions are unknown for: ${unknown.join(", ")}` :
-				"Every installed stack tool matches its latest release",
-		behind.length ? "Update through each tool's chosen source (tap formula preferred); never switch a real-machine install source without approval." : "None.",
-		{ tools, behind, unknown });
+		behindCore.length ? `${behindCore.length} installed core tools are behind their latest release: ${behindCore.join(", ")}${optionalNote}` :
+			unknown.length ? `No installed core tool is provably behind, but latest or installed versions are unknown for: ${unknown.join(", ")}${optionalNote}` :
+				`Every installed core stack tool matches its latest release${optionalNote}`,
+		behindCore.length ? "Update through each tool's chosen source (tap formula preferred); never switch a real-machine install source without approval." :
+			behindOptional.length ? "Optional tools are informational: update them through each tool's chosen source when wanted." : "None.",
+		{ tools, behind, behind_core: behindCore, behind_optional: behindOptional, unknown });
 }
 function inspectRouter(jsmPath?: string): Finding {
 	const paths = jsmPath ? [jsmPath] : (process.env.PATH ?? "").split(delimiter).filter(Boolean).map((dir) => join(dir, "jsm"));
