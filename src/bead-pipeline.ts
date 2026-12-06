@@ -2947,7 +2947,12 @@ async function moveReservation(ledger: PipelineLedger, env: Env, to: string, pat
 	if (!held.released && held.paths.length > 0) {
 		const rel = await sh([kit, "release", ...held.paths, "--project", ledger.repo], { env: { ...env, AGENT_NAME: held.holder }, timeoutS });
 		if (rel.rc !== 0) {
-			throw new PipelineRefusal("BLOCKED:reservation", `release of ${held.holder}'s hold refused (rc ${String(rel.rc)}): ${(rel.stdout + rel.stderr).slice(0, 240)}`);
+			const relRefused = rel.stdout + rel.stderr;
+			// The Board did not answer (a request failure, not an ownership refusal): the hold stays recorded unreleased, so the next tick releases first, then reserves.
+			if (deferrable && /BOARD_UNAVAILABLE/.test(relRefused) && !/RESERVED_BY_OTHER|NOT_OWNER|not (?:the )?owner/i.test(relRefused)) {
+				throw new PipelineDeferral({ code: "board-unavailable", blocked: "BLOCKED:reservation", detail: `release of ${held.holder}'s hold refused (rc ${String(rel.rc)}): ${relRefused.slice(0, 240)}`, from: "RESERVING" });
+			}
+			throw new PipelineRefusal("BLOCKED:reservation", `release of ${held.holder}'s hold refused (rc ${String(rel.rc)}): ${relRefused.slice(0, 240)}`);
 		}
 		held.released = true;
 		event(ledger, `released ${held.holder}'s hold on ${held.paths.join(", ")}`);
