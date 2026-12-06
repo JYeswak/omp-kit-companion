@@ -1,0 +1,2 @@
+### Fixed
+- `omp-kit doctor --scope flywheel` finishes instead of hanging on a large tracker: each `br`/`git` call it makes is cut off after 20 s, the per-bead reads stop once the 60 s budget is spent (the self-pick, verdict-closes and lessons grades then read `UNKNOWN` with the call counts, never a grade), and a complete result is reused for 15 minutes while the repo HEAD and the tracker are unchanged (ompkit-kutup).

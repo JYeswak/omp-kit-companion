@@ -1186,6 +1186,9 @@ export function attributeAckSender(seatRows: SeatBindingRow[], ack: IdentityAck)
 }
 
 const FLYWHEEL_STATUS: Record<Grade, DiagnosticStatus> = { A: "OK", B: "DEGRADED", C: "DEGRADED", D: "FAIL", F: "FAIL", "N/A": "UNVERIFIED" };
+const FLYWHEEL_CALL_DEADLINE_S = 20;
+// br list --json of a few thousand beads is several MB; the 1 MiB default would kill it.
+const FLYWHEEL_MAX_OUTPUT_BYTES = 256 << 20;
 
 /** FLY2 (ompkit-8m75): seven fleet-practice grades from the tracker's beads.db and repo git. Read-only. */
 export function inspectFlywheelScope(project: string): Finding[] {
@@ -1202,15 +1205,15 @@ export function inspectFlywheelScope(project: string): Finding[] {
 		const [executable, ...args] = cmd;
 		// An explicit env replaces the inherited one outright, so callers can
 		// scrub redirecting variables (GIT_DIR) instead of overlaying them.
-		const result = env
-			? Bun.spawnSync([executable!, ...args], { stdout: "pipe", stderr: "pipe", env })
-			: Bun.spawnSync([executable!, ...args], { stdout: "pipe", stderr: "pipe" });
-		return { code: result.exitCode, stdout: result.stdout.toString() };
+		// One hung br or git must not block the whole check: a call past the deadline returns code null.
+		const result = runSync([executable!, ...args], { deadline_s: FLYWHEEL_CALL_DEADLINE_S, max_output_bytes: FLYWHEEL_MAX_OUTPUT_BYTES, env });
+		return { code: result.rc, stdout: new TextDecoder().decode(result.stdout) };
 	};
 	try {
-		return scoreFlywheel({ repo: dir, beadsDb }, run).map(metric => finding("flywheel", FLYWHEEL_STATUS[metric.grade],
+		const cacheDir = join(process.env.HOME || homedir(), ".local", "state", "omp-kit", "flywheel-score");
+		return scoreFlywheel({ repo: dir, beadsDb, cacheDir }, run).map(metric => finding("flywheel", FLYWHEEL_STATUS[metric.grade],
 			`${metric.metric}: ${metric.display} — grade ${metric.grade} (${metric.threshold})`,
-			metric.grade === "A" ? "None." : metric.grade === "N/A" ? "No sample in the window; widen the window or seed the practice, then rerun." : `Raise ${metric.metric}: ${metric.detail || metric.display}.`,
+			metric.grade === "A" ? "None." : metric.display === "UNKNOWN" ? "The deadline stopped the per-bead tracker reads; rerun when the tracker is responsive." : metric.grade === "N/A" ? "No sample in the window; widen the window or seed the practice, then rerun." : `Raise ${metric.metric}: ${metric.detail || metric.display}.`,
 			{ metric: metric.metric, value: Number.isNaN(metric.value) ? "n/a" : metric.value, display: metric.display, threshold: metric.threshold, grade: metric.grade, detail: metric.detail }));
 	} catch (error) {
 		return [finding("flywheel", "UNVERIFIED", `Flywheel scoring failed: ${error instanceof Error ? error.message : String(error)}`,

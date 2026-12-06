@@ -7,6 +7,11 @@
  * Data: `git log` subjects on main plus `br list/audit/comments/search --json`
  * against the tracker's beads.db. Proxies are named as proxies in `detail`.
  */
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { runSync } from "./kitlib/run.ts";
+
 export type Grade = "A" | "B" | "C" | "D" | "F" | "N/A";
 
 export interface FlywheelMetric {
@@ -24,6 +29,18 @@ export interface FlywheelInput {
 	windowCommits?: number;
 	windowDays?: number;
 	now?: number;
+	/** Budget for the per-issue br calls (default 60000). Past it no further call is issued and the metrics that needed them read UNKNOWN. */
+	deadlineMs?: number;
+	/** Deadline clock (default Date.now); `now` stays the window anchor. */
+	clock?: () => number;
+	/** Directory for the result cache, one `<key>.json` per key. Absent means no cache. */
+	cacheDir?: string;
+	/** How long a cached result stays valid against `now` (default 900000). */
+	cacheTtlMs?: number;
+	/** HEAD of `repo` for the cache key (default: one bounded `git rev-parse HEAD`). Never costs a RunFn call. */
+	head?: (repo: string) => string;
+	/** Tracker identity for the cache key (default: size and mtime of beadsDb and its -wal). A new bead changes it. */
+	trackerFingerprint?: (beadsDb: string) => string;
 }
 
 export type RunFn = (cmd: string[], env?: Record<string, string>) => { code: number | null; stdout: string; stderr?: string };
@@ -208,16 +225,98 @@ export function metricLessons(withLesson: number, closes: number): FlywheelMetri
 		threshold: "A>=90", grade: letterGrade(pct), detail: "proxy: /^lesson\\b/i line or /^none\\.?$/i line in a closer comment" };
 }
 
- export interface CommentRow { author?: string; body?: string; text?: string; created_at?: string }
+const DEFAULT_DEADLINE_MS = 60_000;
+const DEFAULT_CACHE_TTL_MS = 900_000;
 
-/** Run the full seven-metric (plus incidents) computation against live git + tracker. */
+/** A metric the deadline left unscored: never a grade, never A. */
+function unknown(metric: string, detail: string): FlywheelMetric {
+	return { metric, value: NaN, display: "UNKNOWN", threshold: "A>=90", grade: "N/A", detail };
+}
+
+function defaultHead(repo: string): string {
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (value !== undefined && key !== "GIT_DIR" && key !== "GIT_WORK_TREE") env[key] = value;
+	}
+	const result = runSync(["git", "-C", repo, "rev-parse", "HEAD"], { deadline_s: 10, env });
+	return result.rc === 0 ? new TextDecoder().decode(result.stdout).trim() : "no-head";
+}
+
+function statSignature(path: string): string {
+	try {
+		const stat = statSync(path);
+		return `${stat.size}:${stat.mtimeMs}`;
+	} catch {
+		return "absent";
+	}
+}
+
+function defaultTrackerFingerprint(beadsDb: string): string {
+	return `${statSignature(beadsDb)}|${statSignature(`${beadsDb}-wal`)}`;
+}
+
+interface CacheEntry { key: string; at: number; metrics: FlywheelMetric[] }
+
+/** JSON turns NaN into null; restore it so a cached n/a metric equals the computed one. */
+function restoreMetric(metric: FlywheelMetric): FlywheelMetric {
+	return { ...metric, value: typeof metric.value === "number" ? metric.value : NaN };
+}
+
+function readCache(file: string, key: string, now: number, ttlMs: number): FlywheelMetric[] | null {
+	let entry: CacheEntry;
+	try {
+		entry = JSON.parse(readFileSync(file, "utf8")) as CacheEntry;
+	} catch {
+		return null;
+	}
+	if (entry.key !== key || typeof entry.at !== "number" || !Array.isArray(entry.metrics)) return null;
+	const age = now - entry.at;
+	return age >= 0 && age <= ttlMs ? entry.metrics.map(restoreMetric) : null;
+}
+
+function writeCache(dir: string, file: string, entry: CacheEntry): void {
+	try {
+		mkdirSync(dir, { recursive: true });
+		const tmp = `${file}.${randomUUID()}.tmp`;
+		writeFileSync(tmp, JSON.stringify(entry));
+		renameSync(tmp, file);
+	} catch {
+		// The cache only saves time; an unwritable state dir must not fail the score.
+	}
+}
+
+export interface CommentRow { author?: string; body?: string; text?: string; created_at?: string }
+
+/**
+ * Run the full seven-metric (plus incidents) computation against live git + tracker.
+ * With `cacheDir` a result for the same repo, HEAD, tracker fingerprint and window is reused
+ * for `cacheTtlMs` without a single RunFn call; a deadline-truncated result is never cached.
+ */
 export function scoreFlywheel(input: FlywheelInput, run: RunFn): FlywheelMetric[] {
+	const now = input.now ?? Date.now();
+	if (!input.cacheDir) return computeFlywheel(input, run, now).metrics;
+	const identity = [
+		realpathSync(input.repo), (input.head ?? defaultHead)(input.repo), (input.trackerFingerprint ?? defaultTrackerFingerprint)(input.beadsDb),
+		input.beadsDb, input.windowCommits ?? 50, input.windowDays ?? 7,
+	].join("\0");
+	const key = createHash("sha256").update(identity).digest("hex");
+	const file = join(input.cacheDir, `${key}.json`);
+	const cached = readCache(file, key, now, input.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS);
+	if (cached) return cached;
+	const { metrics, truncated } = computeFlywheel(input, run, now);
+	if (!truncated) writeCache(input.cacheDir, file, { key, at: now, metrics });
+	return metrics;
+}
+
+function computeFlywheel(input: FlywheelInput, run: RunFn, now: number): { metrics: FlywheelMetric[]; truncated: boolean } {
 	const windowCommits = input.windowCommits ?? 50;
 	const windowDays = input.windowDays ?? 7;
-	const now = input.now ?? Date.now();
 	const since = now - windowDays * DAY_MS;
 	const br = process.env.BR_BIN ?? "br";
 	const db = ["--db", input.beadsDb];
+	const deadlineMs = input.deadlineMs ?? DEFAULT_DEADLINE_MS;
+	const clock = input.clock ?? Date.now;
+	const startedAt = clock();
 
 	const issues = issuesOf(parseJson(run([br, ...db, "list", "--status", "all", "--json"]).stdout));
 	const known: Record<string, true> = {};
@@ -231,46 +330,70 @@ export function scoreFlywheel(input: FlywheelInput, run: RunFn): FlywheelMetric[
 	}
 	const logOut = run(["git", "-C", input.repo, "log", "--format=%H%x01%s%x01%P", "-n", String(windowCommits)], gitEnv).stdout;
 	const commits = logOut.split("\n").filter(line => line.length > 0).map(line => {
-		const [, subject = "", parents = ""] = line.split("");
+		const [, subject = "", parents = ""] = line.split("\x01");
 		return { subject, merge: parents.trim().split(/\s+/).filter(Boolean).length > 1 };
 	});
 	const subjects = commits.map(entry => entry.subject);
 
 	const recentIds = issues.filter(issue => issue.updated_at && Date.parse(issue.updated_at) >= since).map(issue => issue.id);
-	const allEvents = recentIds.map(id => eventsOf(parseJson(run([br, ...db, "audit", "log", id, "--json"]).stdout)));
+	const closes = issues.filter(issue => issue.status === "closed" && issue.updated_at && Date.parse(issue.updated_at) >= since);
+
+	// The cost is the per-issue br calls (hundreds, sequential). Once the clock passes the deadline no
+	// further one is issued; a synchronous RunFn that never returns cannot be interrupted from here.
+	const plannedCalls = recentIds.length + closes.length;
+	let issuedCalls = 0;
+	let expired = false;
+	const mayCall = (): boolean => {
+		if (!expired && clock() - startedAt >= deadlineMs) expired = true;
+		return !expired;
+	};
+
+	const allEvents: AuditEvent[][] = [];
+	let auditsComplete = true;
+	for (const id of recentIds) {
+		if (!mayCall()) { auditsComplete = false; break; }
+		allEvents.push(eventsOf(parseJson(run([br, ...db, "audit", "log", id, "--json"]).stdout)));
+		issuedCalls++;
+	}
 	const tally = tallyClaims(allEvents, since);
 
 	const searchHits = parseJson(run([br, ...db, "search", "shared-index OR shared index OR restore --staged", "--json"]).stdout);
 	const incidentCount = issuesOf(searchHits).length;
 
-	const closes = issues.filter(issue => issue.status === "closed" && issue.updated_at && Date.parse(issue.updated_at) >= since);
 	const starts = issues.filter(issue => issue.created_at && Date.parse(issue.created_at) >= since).length;
 	const inReview = issues.filter(issue => issue.status === "in_review" && issue.updated_at);
 	const maxInReviewH = inReview.length ? Math.max(...inReview.map(issue => (now - Date.parse(issue.updated_at ?? "")) / 3_600_000)) : null;
 
 	let withVerdict = 0, withLesson = 0;
+	let commentsComplete = true;
 	for (const issue of closes) {
+		if (!mayCall()) { commentsComplete = false; break; }
 		const payload = parseJson(run([br, ...db, "comments", issue.id, "--json"]).stdout);
+		issuedCalls++;
 		const rows: CommentRow[] = Array.isArray(payload) ? payload.filter((row): row is CommentRow => typeof row === "object" && row !== null) : [];
 		const closeTs = Date.parse(issue.updated_at ?? "");
 		const near = rows.filter(row => row.created_at && Date.parse(row.created_at) >= closeTs - DAY_MS);
- 		if (near.some(row => (row.text ?? row.body ?? "").includes("VERDICT"))) withVerdict++;
- 		if (near.some(row => (row.text ?? row.body ?? "").split("\n").some(line => /^lesson\b/i.test(line.trim()) || /^none\.?$/i.test(line.trim())))) withLesson++;
+		if (near.some(row => (row.text ?? row.body ?? "").includes("VERDICT"))) withVerdict++;
+		if (near.some(row => (row.text ?? row.body ?? "").split("\n").some(line => /^lesson\b/i.test(line.trim()) || /^none\.?$/i.test(line.trim())))) withLesson++;
 	}
 
 	const active = issues.filter(issue => issue.status === "in_progress");
 	const ready = issues.filter(issue => issue.status === "open").length;
 	const stale = ready > 0 ? active.filter(issue => !issue.updated_at || Date.parse(issue.updated_at) < now - DAY_MS).length : 0;
 
-	return [
-		metricBeadSize(issues),
-		metricCommitLinkage(subjects, known),
-		metricSelfPick(tally),
-		metricLandingHygiene(commits, known),
-		metricIndexIncidents(incidentCount),
-		metricCloseFlow(closes.length, starts, maxInReviewH),
-		metricFreshness(stale, active.length),
-		metricVerdictCloses(withVerdict, closes.length),
-		metricLessons(withLesson, closes.length),
-	];
+	const why = `deadline ${deadlineMs} reached after ${issuedCalls} of ${plannedCalls} calls`;
+	return {
+		truncated: !auditsComplete || !commentsComplete,
+		metrics: [
+			metricBeadSize(issues),
+			metricCommitLinkage(subjects, known),
+			auditsComplete ? metricSelfPick(tally) : unknown("self-pick", why),
+			metricLandingHygiene(commits, known),
+			metricIndexIncidents(incidentCount),
+			metricCloseFlow(closes.length, starts, maxInReviewH),
+			metricFreshness(stale, active.length),
+			commentsComplete ? metricVerdictCloses(withVerdict, closes.length) : unknown("verdict-closes", why),
+			commentsComplete ? metricLessons(withLesson, closes.length) : unknown("lessons", why),
+		],
+	};
 }
