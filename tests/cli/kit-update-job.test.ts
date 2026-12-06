@@ -381,6 +381,54 @@ test("PENDINGSTUCK1: a pending receipt whose postimage verifies and whose live r
 	});
 }, fixtureDeadlineS() * 1000);
 
+test("PENDINGSTUCK1: a pending receipt whose postimage verifies and whose live recheck heavy admission only deferred is finished by the tick, not held for a hand --reconcile", async () => {
+	await withPollEnv(null, async () => {
+		const value = config(); installSymlink(value.prefix, "1.2.3");
+		preparePluginUpdate(value);
+		const receiptId = activate(value);
+		const notes: string[] = []; const relinked = { count: 0 };
+		const result = await runKitUpdateJob(value, recoveryDependencies(notes, async () => deferredOnlyReport(), relinked));
+		expect(result).toMatchObject({ status: "UPDATED", receiptId, activeVersion: "1.2.4", receipt: "RECONCILED", postcheck: "DEFERRED",
+			postcheckReason: "KIT_POSTCHECK_DEFERRED", relink: "APPLIED", service: "APPLIED", pluginReceiptId: "plugin-recovered" });
+		expect(result.postcheckDetail).toMatchObject({ failed_stages: [], deferred_stages: ["harness-gate"] });
+		expect(relinked.count).toBe(1);
+		expect(inspectPendingKitUpdate(value.stateRoot)).toBeNull();
+		expect(readlinkSync(join(value.prefix, "bin", "omp-kit"))).toBe("../releases/1.2.4/bin/omp-kit");
+		// The live ladder never ran, so the cycle is a finding even though the activation is finished.
+		expect(kitUpdateJobOverall(result)).toBe("FINDINGS");
+	});
+}, fixtureDeadlineS() * 1000);
+
+test("PENDINGSTUCK1 planted: a deferred live recheck never finishes a receipt whose postimage does not verify", async () => {
+	await withPollEnv(null, async () => {
+		const value = config(); installSymlink(value.prefix, "1.2.3");
+		mkdirSync(join(value.prefix, "releases", "1.2.4", "bin"), { recursive: true });
+		writeFileSync(join(value.prefix, "releases", "1.2.4", "bin", "omp-kit"), "#!/bin/sh\n", { mode: 0o755 });
+		const receiptId = activate(value, Buffer.from("bytes the activation recorded, not the live binary"));
+		const notes: string[] = []; const relinked = { count: 0 };
+		const result = await runKitUpdateJob(value, recoveryDependencies(notes, async () => deferredOnlyReport(), relinked));
+		expect(result).toMatchObject({ status: "PENDING", receiptId, receipt: "PENDING", reason: "KIT_RECOVERY_UNVERIFIED", relink: "NOT_RUN", service: "NOT_RUN" });
+		expect(relinked.count).toBe(0);
+		expect(inspectPendingKitUpdate(value.stateRoot)?.id).toBe(receiptId);
+	});
+}, fixtureDeadlineS() * 1000);
+
+test("PENDINGSTUCK1 planted: a deferral beside a failed stage is an executed failure and leaves the receipt PENDING", async () => {
+	await withPollEnv(null, async () => {
+		const value = config(); installSymlink(value.prefix, "1.2.3");
+		preparePluginUpdate(value);
+		const receiptId = activate(value);
+		const notes: string[] = []; const relinked = { count: 0 };
+		const report = deferredOnlyReport() as never as { stages: Record<string, { status: string; producer_rc: number | null; duration_ms: number | null }>; failures: string[] };
+		report.stages["e2e-live"] = { status: "FAIL", producer_rc: 1, duration_ms: 1 };
+		report.failures.push("FAIL  close-bare-fire :: expected RED");
+		const result = await runKitUpdateJob(value, recoveryDependencies(notes, async () => report as never, relinked));
+		expect(result).toMatchObject({ status: "PENDING", receiptId, receipt: "PENDING", reason: "KIT_RECOVERY_UNVERIFIED", relink: "NOT_RUN", service: "NOT_RUN" });
+		expect(relinked.count).toBe(0);
+		expect(inspectPendingKitUpdate(value.stateRoot)?.id).toBe(receiptId);
+	});
+}, fixtureDeadlineS() * 1000);
+
 test("PENDINGSTUCK1 planted: a receipt whose postimage does not verify stays PENDING and is never reconciled or relinked, even when the live recheck passes", async () => {
 	await withPollEnv(null, async () => {
 		const value = config(); installSymlink(value.prefix, "1.2.3");

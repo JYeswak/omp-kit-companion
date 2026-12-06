@@ -659,10 +659,14 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 			activeVersion: liveVersion, targetVersion: receipt.kitVersion, omp: judgedOmp, runningVersion });
 	};
 	/**
-	 * PENDINGSTUCK1: finish a pending receipt that carries no deferred-live detail. The live ladder runs again; only a PASS with
-	 * the matcher PASS reconciles (reconcilePendingUpdate refuses unless the symlink target and binary sha256 still match the
-	 * receipt's postimage), relinks the plugins and re-renders the services. Anything else returns null and the receipt stays
-	 * PENDING exactly as before: a restart has no witness for why the first postcheck failed, so nothing is undone here.
+	 * PENDINGSTUCK1: finish a pending receipt that carries no deferred-live detail. The live ladder runs again; a PASS with the
+	 * matcher PASS, or a ladder that heavy admission only deferred (matcher PASS, no failed stage, same OMP identity: the
+	 * host was too loaded to judge, which is neither a pass nor a failure), reconciles: reconcilePendingUpdate refuses unless
+	 * the symlink target and binary sha256 still match the receipt's postimage, which is all `update --reconcile --yes` checks
+	 * by hand. Then the plugins are relinked and the services re-rendered. A load that never lets the ladder run must not hold
+	 * every agent session on the previous release's plugins (the 0.2.173 install sat PENDING for hours at load above 100).
+	 * An executed failure, a changed OMP or a throwing ladder returns null and the receipt stays PENDING exactly as before:
+	 * a restart has no witness for why the first postcheck failed, so nothing is undone here.
 	 */
 	const finishRecovered = async (receipt: Pick<PendingKitUpdate, "id" | "kitVersion">): Promise<KitUpdateJobResult | null> => {
 		const ompResolver = dependencies.omp ?? (() => selectUpdateOmp({ ...process.env, HOME: config.home }));
@@ -677,11 +681,17 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		const changed = afterOmp === null || afterOmp.version !== judgedOmp.version || afterOmp.launcher !== judgedOmp.launcher ||
 			(report.omp_version !== null && report.omp_version !== judgedOmp.version);
 		const judged = judgeKitPostcheck(report, { identityKnown, changed });
-		if (!(judged.status === "PASS" && judged.matcher === "PASS")) return null;
+		let postcheck: PostcheckPick;
+		if (judged.status === "PASS" && judged.matcher === "PASS") postcheck = { postcheck: "PASS" };
+		else {
+			const detail = identityKnown && !changed && judged.matcher === "PASS" ? kitPostcheckDetail(judged, [config.home, config.stateRoot, config.prefix]) : null;
+			if (detail === null || !isLiveDeferredOnly(detail)) return null;
+			postcheck = { postcheck: "DEFERRED", postcheckReason: "KIT_POSTCHECK_DEFERRED", postcheckDetail: detail };
+		}
 		let reconciled: KitReconcileResult;
 		try { reconciled = reconcilePendingUpdate({ stateRoot: config.stateRoot, prefix: config.prefix, id: receipt.id }); } catch { return null; }
 		return await finishActivation({ receiptId: receipt.id, activeVersion: reconciled.activeVersion, omp: judgedOmp,
-			postcheck: { postcheck: "PASS" }, targetVersion: receipt.kitVersion, runningVersion: runningReleaseVersion(config.prefix) });
+			postcheck, targetVersion: receipt.kitVersion, runningVersion: runningReleaseVersion(config.prefix) });
 	};
 	try {
 		// A restart has no trustworthy postcheck/OMP identity witness. Never guess an undo reason or
