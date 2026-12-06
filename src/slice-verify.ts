@@ -28,9 +28,11 @@
  * a changed file's test titles (docs/flywheel-invariants.tsv, cases/*.tsv),
  * the escaped-defect class that cost one 29-minute push attempt.
  */
+import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { run, type RunResult } from "./kitlib/run.ts";
+import { run } from "./kitlib/run.ts";
+import type { RunResult } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -94,6 +96,8 @@ export interface SliceVerifyInput {
 	env?: Record<string, string>;
 	/** Floor of the overlay deadline (default OVERLAY_MIN_S, 120 s). */
 	overlayFloorS?: number;
+	/** Bound of one docker call (default DOCKER_CALL_S, 60 s). */
+	dockerCallS?: number;
 }
 
 /** ` N pass` / ` N fail` from bun's summary; found=false when the shape is absent. */
@@ -221,20 +225,73 @@ async function setupExport(repo: string, baseSha: string, dir: string, tarPath: 
 	log.push(`exported ${baseSha} with a hookless [test] bookkeeping commit`);
 }
 
-async function runShellcheck(exportDir: string, files: readonly string[], env: Record<string, string>): Promise<{ file: string; clean: boolean; detail: string }[]> {
+/** Fixed bound for one docker call: a wedged daemon is UNJUDGED in this long, never the 300 s run deadline. */
+export const DOCKER_CALL_S = 60;
+const SHELLCHECK_IMAGE = "koalaman/shellcheck:v0.9.0";
+
+/** One bounded docker call. A spawn failure or a call past its bound is SHELLCHECK_UNAVAILABLE, never a verdict. */
+async function dockerCall(dockerBin: string, argv: string[], env: Record<string, string>, boundS: number): Promise<RunResult> {
+	let r: RunResult;
+	try {
+		r = await run([dockerBin, ...argv], { deadline_s: boundS, grace_s: 1, env, max_output_bytes: 1024 * 1024 });
+	} catch (e) {
+		throw new Error(`SHELLCHECK_UNAVAILABLE: cannot run ${dockerBin}: ${(e as Error).message.slice(0, 200)}`);
+	}
+	if (r.timed_out) throw new Error(`SHELLCHECK_UNAVAILABLE: ${dockerBin} ${argv[0]} did not answer within ${boundS}s (daemon wedged?)`);
+	return r;
+}
+
+/**
+ * DOCKERMOUNTWEDGE1: judge one file with the pinned engine and no bind mount. A `-v` source on a
+ * network-backed checkout hangs OrbStack's file sharing, so bake the argv at create time, `docker cp`
+ * the export in (the client streams the bytes over the API), `start -a`, and remove the container by
+ * id in `finally`. If create itself timed out its id is unknown: remove it by the name it was given.
+ */
+async function shellcheckOne(dockerBin: string, exportDir: string, f: string, env: Record<string, string>, boundS: number): Promise<RunResult> {
+	const name = `slice-verify-${randomUUID().slice(0, 12)}`;
+	let cid = "";
+	let result: RunResult | undefined;
+	let failure: Error | undefined;
+	try {
+		const created = await dockerCall(dockerBin, ["create", "--name", name, "--pull=never", "--network", "none",
+			SHELLCHECK_IMAGE, "-x", "-P", "/archive", `/archive/${f}`], env, boundS).catch(e => {
+			// create may have made the container before the call died; clean it up by name below.
+			cid = name;
+			throw e;
+		});
+		cid = text(created.stdout).trim();
+		if (created.rc !== 0 || !cid) {
+			cid = name;
+			throw new Error(`SHELLCHECK_UNAVAILABLE: docker create exited ${created.rc}: ${text(created.stderr).trim().slice(0, 200)}`);
+		}
+		const copied = await dockerCall(dockerBin, ["cp", `${exportDir}/.`, `${cid}:/archive`], env, boundS);
+		if (copied.rc !== 0) throw new Error(`SHELLCHECK_UNAVAILABLE: docker cp exited ${copied.rc}: ${text(copied.stderr).trim().slice(0, 200)}`);
+		result = await dockerCall(dockerBin, ["start", "-a", cid], env, boundS);
+	} catch (e) {
+		failure = e as Error;
+	} finally {
+		if (cid) {
+			try {
+				const removed = await dockerCall(dockerBin, ["rm", "-f", cid], env, boundS);
+				if (removed.rc !== 0 && !failure && cid !== name)
+					failure = new Error(`SHELLCHECK_UNAVAILABLE: container ${cid} was not removed and may leak: ${text(removed.stderr).trim().slice(0, 200)}`);
+			} catch (e) {
+				failure ??= e as Error;
+			}
+		}
+	}
+	if (failure) throw failure;
+	return result!;
+}
+
+async function runShellcheck(exportDir: string, files: readonly string[], env: Record<string, string>, boundS: number): Promise<{ file: string; clean: boolean; detail: string }[]> {
 	const out: { file: string; clean: boolean; detail: string }[] = [];
 	const dockerBin = env.DOCKER_BIN ?? "docker";
 	for (const f of files) {
 		if (!f.endsWith(".sh")) continue;
-	let result: RunResult;
-	try {
-		result = await run([dockerBin, "run", "--rm", "-v", `${exportDir}:/archive:ro`,
-			"koalaman/shellcheck:v0.9.0", "-x", "-P", "/archive", `/archive/${f}`], { deadline_s: 300, env, max_output_bytes: 1024 * 1024 });
-	} catch (e) {
-		throw new Error(`SHELLCHECK_UNAVAILABLE: cannot run ${dockerBin}: ${(e as Error).message.slice(0, 200)}`);
-	}
-	const detail = (text(result.stdout) + text(result.stderr)).trim().slice(0, 1000);
-	out.push({ file: f, clean: result.rc === 0, detail: result.rc === 0 ? "shellcheck clean" : detail || `shellcheck exited ${result.rc}` });
+		const result = await shellcheckOne(dockerBin, exportDir, f, env, boundS);
+		const detail = (text(result.stdout) + text(result.stderr)).trim().slice(0, 1000);
+		out.push({ file: f, clean: result.rc === 0, detail: result.rc === 0 ? "shellcheck clean" : detail || `shellcheck exited ${result.rc}` });
 	}
 	return out;
 }
@@ -279,8 +336,8 @@ export async function sliceVerify(input: SliceVerifyInput): Promise<SliceVerifyR
 		let overSC: { file: string; clean: boolean; detail: string }[] = [];
 		let baseSC: { file: string; clean: boolean; detail: string }[] = [];
 		try {
-			overSC = await runShellcheck(overDir, overlay, env);
-			baseSC = await runShellcheck(baseDir, overlay.filter(f => existsSync(join(baseDir, f))), env);
+			overSC = await runShellcheck(overDir, overlay, env, input.dockerCallS ?? DOCKER_CALL_S);
+			baseSC = await runShellcheck(baseDir, overlay.filter(f => existsSync(join(baseDir, f))), env, input.dockerCallS ?? DOCKER_CALL_S);
 		} catch (e) { return { ...fail((e as Error).message), base: baseSha }; }
 		const baseClean = new Map(baseSC.map(s => [s.file, s.clean]));
 		const shellcheck = overSC;

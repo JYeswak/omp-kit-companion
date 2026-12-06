@@ -13,7 +13,8 @@ import { afterAll } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCli } from "./cli.ts";
-import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
+import { ownedTmp } from "./kitlib/tmp.ts";
+import type { OwnedTmp } from "./kitlib/tmp.ts";
 import { run } from "./kitlib/run.ts";
 import {
 	classifyFailures,
@@ -231,7 +232,7 @@ test("a shellcheck finding on an overlaid script is introduced", async () => {
 	worktreeWrite(root, "scripts/job.sh", "#!/bin/sh\necho SC_EVIL\n");
 	const res = await sliceVerify({
 		repo: root, overlay: ["scripts/job.sh"], tests: ["tests/app.test.ts"],
-		env: { DOCKER_BIN: join(repoRoot, "tests/fixtures/slice-verify/fake-shellcheck.sh") },
+		env: { DOCKER_BIN: join(repoRoot, "tests/fixtures/slice-verify/fake-shellcheck.sh"), FAKE_DOCKER_DIR: freshDir("fake-docker") },
 	});
 	expect(res.exitCode).toBe(1);
 	expect(res.code).toBe("INTRODUCED");
