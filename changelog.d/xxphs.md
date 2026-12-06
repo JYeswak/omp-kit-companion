@@ -1,0 +1,1 @@
+- pipeline: a builder's new test file outside the bead's `paths:` no longer ends the run as `CANDIDATE_ESCAPES_PATHS`; a test file the candidate adds is reserved and lands with the diff, and the run records `added test outside paths: <file>`. Adding a non-test file, or editing or deleting an existing unowned file, still escapes.

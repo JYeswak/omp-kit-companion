@@ -1664,12 +1664,29 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	if (!/^[0-9a-f]{7,64}$/i.test(candidate)) throw new PipelineRefusal("BUILDER_BAD_SHA", "builder result carries no hex candidate SHA");
 	const ancestor = await runGit(env, checkout.path, ["merge-base", "--is-ancestor", ledger.parent, candidate], opts.timeoutS);
 	if (ancestor.rc !== 0) throw new PipelineRefusal("CANDIDATE_NOT_DESCENDANT", `candidate ${candidate} is not a descendant of parent ${ledger.parent}`);
-	const names = await runGit(env, checkout.path, ["diff", "--name-only", ledger.parent, candidate, "--"], opts.timeoutS);
+	// --no-renames: a rename is a deletion of the old path plus an addition, so moving an unowned file never hides behind an allowed new path.
+	const names = await runGit(env, checkout.path, ["diff", "--name-only", "--no-renames", ledger.parent, candidate, "--"], opts.timeoutS);
 	if (names.rc !== 0) throw new PipelineRefusal("CANDIDATE_DIFF_UNREADABLE", `candidate diff for ${candidate} could not be read`);
+	const added = await runGit(env, checkout.path, ["diff", "--name-only", "--no-renames", "--diff-filter=A", ledger.parent, candidate, "--"], opts.timeoutS);
+	if (added.rc !== 0) throw new PipelineRefusal("CANDIDATE_DIFF_UNREADABLE", `candidate added paths for ${candidate} could not be read`);
 	const touched = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+	const addedPaths = new Set(added.stdout.split("\n").map((line) => line.trim()).filter(Boolean));
 	// Only enforced when paths are declared: without declared paths the diff
 	// paths are reserved post-review instead.
-	const outside = ledger.paths.length === 0 ? [] : touched.filter((path) => !ledger.paths.some((owned) => path === owned || path.startsWith(owned.replace(/\*.*$/, ""))));
+	// A test file the candidate ADDS (never one it modifies or deletes) is allowed outside the declared paths: writing
+	// the extra test is the behaviour wanted, and the post-review reserve takes the whole diff, so it is reserved and lands.
+	const outside: string[] = [];
+	if (ledger.paths.length > 0) {
+		for (const path of touched) {
+			if (ledger.paths.some((owned) => path === owned || path.startsWith(owned.replace(/\*.*$/, "")))) continue;
+			if (addedPaths.has(path) && isTestPath(path)) {
+				ledger.paths.push(path);
+				event(ledger, `added test outside paths: ${path}`);
+				continue;
+			}
+			outside.push(path);
+		}
+	}
 	if (outside.length > 0) throw new PipelineRefusal("CANDIDATE_ESCAPES_PATHS", `candidate touches unowned paths: ${outside.join(", ")}`);
 	const controlBox = opts.acceptance.boxes.find((box) => box.role === "control");
 	const plantedBox = opts.acceptance.boxes.find((box) => box.role === "planted");
