@@ -1,7 +1,9 @@
-import { lstatSync, realpathSync, type Stats } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
+import type { Stats } from "node:fs";
 import { createConnection } from "node:net";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { runSync, type RunResult } from "./kitlib/run.ts";
+import { runSync } from "./kitlib/run.ts";
+import type { RunResult } from "./kitlib/run.ts";
 
 /**
  * LANDREAPDEFAULT1 (ompkit-1ra0d.201): after a successful land publication,
@@ -24,6 +26,8 @@ export type OvnfsCheckoutRow = {
   dirty: boolean;
   created: string | null;
   touched: string | null;
+  /** The creating omp session id from `ovnfs ls --json`; null when ovnfs recorded none. */
+  session: string | null;
 };
 
 export type OvnfsKept = { name: string; unappliedPaths: string[] };
@@ -118,7 +122,7 @@ function readLsList(parsed: unknown): unknown {
 function toCheckoutRow(entry: unknown): OvnfsCheckoutRow | null {
   if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return null;
   if (!("name" in entry) || !("path" in entry) || !("source" in entry) || !("dirty" in entry)) return null;
-  const record = entry as { name: unknown; path: unknown; source: unknown; dirty: unknown; created?: unknown; touched?: unknown };
+  const record = entry as { name: unknown; path: unknown; source: unknown; dirty: unknown; created?: unknown; touched?: unknown; session?: unknown };
   if (typeof record.name !== "string" || typeof record.path !== "string" || typeof record.source !== "string") return null;
   if (!isValidCheckoutName(record.name)) return null;
   if (typeof record.dirty !== "boolean") return null;
@@ -129,6 +133,7 @@ function toCheckoutRow(entry: unknown): OvnfsCheckoutRow | null {
     dirty: record.dirty,
     created: typeof record.created === "string" ? record.created : null,
     touched: typeof record.touched === "string" ? record.touched : null,
+    session: typeof record.session === "string" && record.session !== "" ? record.session : null,
   };
 }
 

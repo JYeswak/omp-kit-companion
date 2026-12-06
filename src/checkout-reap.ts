@@ -1,17 +1,19 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { runSync } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { diffOvnfsCheckout, isValidCheckoutName, listOvnfsCheckouts } from "./ovnfs-checkouts.ts";
+import { checkoutFileInsideRoot, diffOvnfsCheckout, isValidCheckoutName, listOvnfsCheckouts } from "./ovnfs-checkouts.ts";
 import type { OvnfsCheckoutRow } from "./ovnfs-checkouts.ts";
-import { stateRoot } from "./scratch.ts";
+import { defaultLiveness, stateRoot } from "./scratch.ts";
 
 /**
- * Checkout lifecycle (CHECKOUTREAP1): inventory ovnfs checkouts fleet-wide and reap them by rule.
- * A checkout is eligible only when it is idle past the bar, its diff is empty (no unlanded source changes),
- * and its bytes were archived first with a verified round-trip. Active checkouts are never touched; the
- * checkout's opener remains the owner, and `ovnfs rm` is the only deleter. Archive layout matches the
+ * Checkout lifecycle (CHECKOUTREAP1, CHECKOUTREAP2): inventory ovnfs checkouts fleet-wide and reap them by rule.
+ * A checkout is eligible only when it is idle past the bar and its bytes were archived first with a verified
+ * round-trip. Idle time is the last real write (the newest mtime of a changed path), never `touched`, which an
+ * ovnfs daemon restart rewrites for every checkout. A checkout holding unlanded changes is eligible only with no
+ * live owner: no creator session, or a creator session no process holds, and no process working inside it.
+ * A live or unprovable owner is kept and named. `ovnfs rm` is the only deleter. Archive layout matches the
  * CheckoutJanitor two-file shape (`checkout.patch` + `manifest.json`) so tooling converts trivially.
  */
 
@@ -29,12 +31,25 @@ export interface CheckoutListRow {
 	dirty: boolean;
 	created: string | null;
 	touched: string | null;
+	/** The creating omp session id; null or absent when ovnfs recorded none. */
+	session?: string | null;
 }
 
 export interface CheckoutDiffInput {
 	available: boolean;
 	empty?: boolean;
 	unhandled?: boolean;
+	/** Repository-relative paths the diff lists; the production write clock stats them. */
+	paths?: string[];
+}
+
+/** Whether anything still works in a checkout: none (no session, nobody inside), dead (session held by nothing), live, or unprovable. */
+export type OwnerState = "none" | "dead" | "live" | "unknown";
+
+/** What the judge needs beyond the row: the last real write and a lazy owner probe (called only for a candidate that could be removed). */
+export interface CheckoutEvidence {
+	lastWriteMs: number | null;
+	owner: () => OwnerState;
 }
 
 export interface CheckoutJudgment {
@@ -52,25 +67,118 @@ export function checkoutIdleHours(touched: string | null, now: number): number |
 }
 
 function toListRow(row: OvnfsCheckoutRow): CheckoutListRow {
-	return { name: row.name, path: row.path, source: row.source, dirty: row.dirty, created: row.created, touched: row.touched };
+	return { name: row.name, path: row.path, source: row.source, dirty: row.dirty, created: row.created, touched: row.touched, session: row.session };
+}
+
+function parseMs(text: string | null | undefined): number | null {
+	if (text === null || text === undefined) return null;
+	const ms = Date.parse(text);
+	return Number.isFinite(ms) ? ms : null;
 }
 
 /**
- * The single safety judge for one checkout row. Eligible only when the checkout is idle past the bar and
- * its diff is proven empty; anything unprovable (unknown touch, unreadable or unhandled diff, a dirty flag
- * the empty diff does not explain) is kept and named.
+ * The single safety judge for one checkout row. Eligible only when the checkout is idle past the bar, its
+ * diff is readable, and (with evidence) its owner is provably not live; anything unprovable (unknown clock,
+ * unreadable or unhandled diff, an owner that cannot be told, a dirty flag the empty diff does not explain)
+ * is kept and named. Without evidence the clock is `touched` and a checkout with unlanded changes is refused.
  */
-export function judgeCheckoutRow(row: CheckoutListRow, diff: CheckoutDiffInput, now: number, idleMs: number): CheckoutJudgment {
-	const idleHours = checkoutIdleHours(row.touched, now);
-	const touchedMs = row.touched === null ? NaN : Date.parse(row.touched);
+export function judgeCheckoutRow(row: CheckoutListRow, diff: CheckoutDiffInput, now: number, idleMs: number, evidence?: CheckoutEvidence): CheckoutJudgment {
+	const clockMs = evidence === undefined ? parseMs(row.touched) : evidence.lastWriteMs;
+	const idleHours = clockMs === null ? null : Math.max(0, (now - clockMs) / 3_600_000);
 	if (!isValidCheckoutName(row.name)) return { eligible: false, reason: "invalid-name", idleHours };
-	if (idleHours === null || !Number.isFinite(touchedMs)) return { eligible: false, reason: "touch-unknown", idleHours };
-	if (now - touchedMs < idleMs) return { eligible: false, reason: "active-touched-recently", idleHours };
+	if (clockMs === null || !Number.isFinite(clockMs)) return { eligible: false, reason: evidence === undefined ? "touch-unknown" : "write-clock-unknown", idleHours };
+	if (now - clockMs < idleMs) return { eligible: false, reason: evidence === undefined ? "active-touched-recently" : "active-write-recently", idleHours };
 	if (!diff.available) return { eligible: false, reason: "diff-unavailable", idleHours };
 	if (diff.unhandled === true) return { eligible: false, reason: "diff-unhandled", idleHours };
-	if (diff.empty !== true) return { eligible: false, reason: "has-unlanded-changes", idleHours };
+	const changed = diff.empty !== true;
+	if (evidence === undefined) {
+		if (changed) return { eligible: false, reason: "has-unlanded-changes", idleHours };
+	} else if (changed || (row.session ?? "") !== "") {
+		let owner: OwnerState;
+		try {
+			owner = evidence.owner();
+		} catch {
+			owner = "unknown";
+		}
+		if (owner === "live") return { eligible: false, reason: "owner-live", idleHours };
+		if (owner === "unknown") return { eligible: false, reason: "owner-unknown", idleHours };
+	}
+	if (changed) return { eligible: true, reason: "idle-dirty-orphan-eligible", idleHours };
 	if (row.dirty) return { eligible: false, reason: "dirty-unverified", idleHours };
 	return { eligible: true, reason: "idle-empty-eligible", idleHours };
+}
+
+const WRITE_CLOCK_MAX_PATHS = 2000;
+
+/**
+ * Production write clock, a source an ovnfs daemon restart does not rewrite: the newest mtime among the
+ * diff-listed paths (a deleted path counts at its nearest surviving parent directory, whose mtime moves on
+ * unlink), floored by the creation time. A clean checkout has no changed path: its creation time. A young
+ * checkout is answered by its creation time alone, so nothing young is diffed. Null when it cannot be told.
+ */
+export function defaultLastWriteMs(row: CheckoutListRow, getDiff: () => CheckoutDiffInput, now: number, idleMs: number): number | null {
+	const createdMs = parseMs(row.created);
+	if (!row.dirty) return createdMs ?? parseMs(row.touched);
+	if (createdMs !== null && now - createdMs < idleMs) return createdMs;
+	const diff = getDiff();
+	if (!diff.available || diff.unhandled === true || diff.empty === true) return createdMs;
+	const paths = diff.paths ?? [];
+	if (paths.length === 0 || paths.length > WRITE_CLOCK_MAX_PATHS) return null;
+	let newest = createdMs ?? Number.NEGATIVE_INFINITY;
+	for (const rel of paths) {
+		const full = checkoutFileInsideRoot(row.path, rel);
+		if (full === null) return null;
+		let at: string = full;
+		for (;;) {
+			try {
+				newest = Math.max(newest, lstatSync(at).mtimeMs);
+				break;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT" || at === row.path) return null;
+				at = dirname(at);
+			}
+		}
+	}
+	return Number.isFinite(newest) ? newest : null;
+}
+
+/** Every process's working directory, or null when `lsof` did not finish cleanly (partial output is no evidence of absence). */
+function cwdCensus(): string[] | null {
+	try {
+		const run = runSync(["lsof", "-n", "-P", "-d", "cwd", "-Fn"], { deadline_s: 60, max_output_bytes: 16 << 20 });
+		if (run.rc !== 0 || run.timed_out || run.truncated) return null;
+		return new TextDecoder().decode(run.stdout).split("\n").filter((line) => line.startsWith("n/")).map((line) => line.slice(1));
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Production owner probe. A recorded creator session is live when its omp session lease is held, dead when nothing
+ * holds it, unknown when that cannot be told; independently, a process whose working directory is inside the checkout
+ * makes it live. The census runs once per probe instance, so a fresh instance is a fresh act-time look.
+ */
+export function makeDefaultOwnerState(): (row: CheckoutListRow) => OwnerState {
+	let census: string[] | null | undefined;
+	return (row) => {
+		const session = row.session ?? "";
+		let state: OwnerState = "none";
+		if (session !== "") {
+			let held: boolean | null;
+			try {
+				held = defaultLiveness().seatLive?.("", session) ?? null;
+			} catch {
+				held = null;
+			}
+			if (held === true) return "live";
+			if (held === null) return "unknown";
+			state = "dead";
+		}
+		if (census === undefined) census = cwdCensus();
+		if (census === null) return "unknown";
+		const root = row.path.endsWith("/") ? row.path : `${row.path}/`;
+		return census.some((cwd) => cwd === row.path || `${cwd}/`.startsWith(root)) ? "live" : state;
+	};
 }
 
 export interface CheckoutPlanDeps {
@@ -78,6 +186,10 @@ export interface CheckoutPlanDeps {
 	idleDays?: number;
 	list?: () => { rows: CheckoutListRow[] } | { unavailable: string };
 	diff?: (name: string) => CheckoutDiffInput;
+	/** The last real write of one checkout (epoch ms), null when unknown. The diff is lazy: a young checkout never needs it. Default: `defaultLastWriteMs`. */
+	lastWriteMs?: (row: CheckoutListRow, diff: () => CheckoutDiffInput) => number | null;
+	/** Whether a checkout's owner is live. Default: `makeDefaultOwnerState()` (session lease plus process working-directory census). */
+	ownerState?: (row: CheckoutListRow) => OwnerState;
 	sizeBytes?: (path: string) => number | null;
 	/** Size at most this many eligible rows (the idlest first); the rest stay unmeasured. Default: all. */
 	sizeLimit?: number;
@@ -88,7 +200,9 @@ export interface CheckoutPlanRow extends CheckoutJudgment {
 	path: string;
 	source: string;
 	dirty: boolean;
+	created: string | null;
 	touched: string | null;
+	session: string | null;
 	diffEmpty: boolean | null;
 	bytes: number | null;
 }
@@ -109,11 +223,25 @@ export function planCheckoutReap(deps: CheckoutPlanDeps = {}): CheckoutPlan {
 	const listed = deps.list ? deps.list() : { unavailable: "no lister" };
 	const rows: CheckoutPlanRow[] = [];
 	if ("unavailable" in listed) return { rows, eligible: [], eligibleBytes: 0, unmeasuredBytes: 0, idleDays };
+	const ownerState = deps.ownerState ?? makeDefaultOwnerState();
 	for (const row of listed.rows) {
-		const diffInput = row.dirty ? (deps.diff?.(row.name) ?? { available: false }) : { available: true, empty: true };
-		const judged = judgeCheckoutRow(row, diffInput, now, idleMs);
-		rows.push({ ...judged, name: row.name, path: row.path, source: row.source, dirty: row.dirty,
-			touched: row.touched, diffEmpty: diffInput.available ? (diffInput.empty ?? null) : null, bytes: null });
+		let diffMemo: CheckoutDiffInput | null = null;
+		const getDiff = (): CheckoutDiffInput => {
+			diffMemo ??= row.dirty ? (deps.diff?.(row.name) ?? { available: false }) : { available: true, empty: true };
+			return diffMemo;
+		};
+		let lastWriteMs: number | null;
+		try {
+			lastWriteMs = deps.lastWriteMs ? deps.lastWriteMs(row, getDiff) : defaultLastWriteMs(row, getDiff, now, idleMs);
+		} catch {
+			lastWriteMs = null;
+		}
+		// A checkout written within the bar is refused before its diff is read: the diff is the slow call.
+		const recent = lastWriteMs !== null && now - lastWriteMs < idleMs;
+		const diffInput = recent ? (diffMemo ?? { available: false }) : getDiff();
+		const judged = judgeCheckoutRow(row, diffInput, now, idleMs, { lastWriteMs, owner: () => ownerState(row) });
+		rows.push({ ...judged, name: row.name, path: row.path, source: row.source, dirty: row.dirty, created: row.created,
+			touched: row.touched, session: row.session ?? null, diffEmpty: diffInput.available ? (diffInput.empty ?? null) : null, bytes: null });
 	}
 	rows.sort((a, b) => Number(b.eligible) - Number(a.eligible) || (b.idleHours ?? -1) - (a.idleHours ?? -1));
 	const eligible = rows.filter((row) => row.eligible);
@@ -210,7 +338,7 @@ export function archiveCheckout(input: ArchiveInput): ArchiveResult {
 	} catch {
 		return fail("archive-write-failed");
 	}
-	if (!verifyArchivePatch(patchPath, input.sourceRepo, input.sourceHead)) return { verified: false, archiveDir: input.destDir, patchBytes, reason: "archive-unverifiable" };
+	if (!verifyArchivePatch(patchPath, input.sourceRepo, input.sourceHead, input.tmpRoot)) return { verified: false, archiveDir: input.destDir, patchBytes, reason: "archive-unverifiable" };
 	return { verified: true, archiveDir: input.destDir, patchBytes, reason: "archive-verified" };
 }
 
@@ -254,7 +382,12 @@ function verifyArchivePatch(patchPath: string, sourceRepo: string, sourceHead: s
 export interface CheckoutApplyDeps extends CheckoutPlanDeps {
 	archiveRoot: string;
 	maxReaps?: number;
-	rm?: (name: string) => boolean;
+	/** The one deleter. `fence.touched` is the touched time the plan read; `ovnfs rm --if-touched` refuses a checkout touched since. */
+	rm?: (name: string, fence?: { touched: string | null }) => boolean;
+	/** Test seam: the patch to archive for one row, bypassing `ovnfs diff -p --binary`. Production never passes one. */
+	patchText?: (row: CheckoutPlanRow) => string | null;
+	/** Owned scratch root for the archive verify tree; defaults to the OS temp dir. */
+	tmpRoot?: string;
 	log?: (event: Record<string, unknown>) => void;
 	/** Physical free bytes beside the archive root; defaults to a statfs probe, null fails open. A test pins both ends. */
 	freeBytes?: () => number | null;
@@ -279,17 +412,19 @@ export interface CheckoutApplyResult {
 }
 
 /**
- * Reap eligible checkouts: re-list at apply time (a checkout touched since the plan is no longer idle),
- * re-diff before rm (a checkout changed since the plan keeps its bytes), archive with verification, then
- * `ovnfs rm`. Every refusal names its reason; every reap leaves a receipt with its archive and bytes.
+ * Reap eligible checkouts: plan at apply time (a checkout written since is no longer idle), archive with
+ * verification, re-prove the owner is not live (a fresh probe, immediately before the delete), then `ovnfs rm`.
+ * A checkout with a live or unprovable owner is kept and named, never archived over. Every refusal names its
+ * reason; every reap leaves a receipt with its archive and bytes.
  */
 export function applyCheckoutReap(deps: CheckoutApplyDeps): CheckoutApplyResult {
 	const now = deps.now ?? Date.now();
 	const idleDays = deps.idleDays ?? CHECKOUT_IDLE_DAYS_DEFAULT;
 	const measure = deps.freeBytes ?? (() => diskFreeBytes(deps.archiveRoot));
 	const freeBytesBefore = measure();
-	const plan = planCheckoutReap({ ...deps, sizeLimit: Math.min(deps.sizeLimit ?? Number.POSITIVE_INFINITY, deps.maxReaps ?? Number.POSITIVE_INFINITY) });
-	const kept: { name: string; reason: string }[] = [];
+	const ownerProbe = deps.ownerState;
+	const plan = planCheckoutReap({ ...deps, ownerState: ownerProbe ?? makeDefaultOwnerState(), sizeLimit: Math.min(deps.sizeLimit ?? Number.POSITIVE_INFINITY, deps.maxReaps ?? Number.POSITIVE_INFINITY) });
+	const kept: { name: string; reason: string }[] = plan.rows.filter((row) => row.reason === "owner-live" || row.reason === "owner-unknown").map((row) => ({ name: row.name, reason: row.reason }));
 	const reaped: string[] = [];
 	const archives: string[] = [];
 	let freedBytes = 0;
@@ -302,16 +437,31 @@ export function applyCheckoutReap(deps: CheckoutApplyDeps): CheckoutApplyResult 
 		try { deps.onReap?.(row.name); } catch { /* progress reports never fail a reap */ }
 		const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");
 		const archiveDir = join(deps.archiveRoot, stamp.slice(0, 10), `${row.name}-${stamp.slice(11, 19)}`);
+		const patchText = deps.patchText?.(row);
 		const archived = archiveCheckout({ name: row.name, checkoutPath: row.path, sourceRepo: row.source,
-			sourceHead: sourceHeadOf(row.source), destDir: archiveDir, now });
+			sourceHead: sourceHeadOf(row.source), destDir: archiveDir, now, ...(patchText === undefined || patchText === null ? {} : { patchText }),
+			...(deps.tmpRoot === undefined ? {} : { tmpRoot: deps.tmpRoot }) });
 		if (!archived.verified) {
 			kept.push({ name: row.name, reason: archived.reason });
 			continue;
 		}
+		// Act-time owner look: a fresh census (a new default probe), not the plan's.
+		if (row.reason === "idle-dirty-orphan-eligible" || (row.session ?? "") !== "") {
+			let owner: OwnerState;
+			try {
+				owner = (ownerProbe ?? makeDefaultOwnerState())(row);
+			} catch {
+				owner = "unknown";
+			}
+			if (owner === "live" || owner === "unknown") {
+				kept.push({ name: row.name, reason: owner === "live" ? "owner-live" : "owner-unknown" });
+				continue;
+			}
+		}
 		const remove = deps.rm ?? removeCheckout;
 		let ok = false;
 		try {
-			ok = remove(row.name);
+			ok = remove(row.name, { touched: row.touched });
 		} catch {
 			ok = false;
 		}
@@ -344,30 +494,34 @@ function sourceHeadOf(source: string): string {
 	}
 }
 
-function removeCheckout(name: string): boolean {
+function removeCheckout(name: string, fence?: { touched: string | null }): boolean {
 	try {
-		const run = runSync(["ovnfs", "rm", name], { cwd: process.cwd(), deadline_s: 60, max_output_bytes: 1 << 20 });
+		// The plan's touched time fences the delete: ovnfs refuses a checkout touched since the plan read it.
+		const args = ["ovnfs", "rm", name, ...(fence?.touched ? ["--if-touched", fence.touched] : [])];
+		const run = runSync(args, { cwd: process.cwd(), deadline_s: 60, max_output_bytes: 1 << 20 });
 		return run.rc === 0;
 	} catch {
 		return false;
 	}
 }
 
-/** Production lister: server-side idle filter (fast). `--no-diff` is deliberately not passed: it makes the
- * daemon diff every checkout and times out on a fleet this size. Dirty rows get a bounded client-side diff. */
-export function listIdleEmptyCheckouts(cwd: string, idleDays: number): { rows: CheckoutListRow[] } | { unavailable: string } {
-	const listed = listOvnfsCheckouts(cwd, ["--idle", `${idleDays}d`]);
+/** Production lister: every checkout. Idleness is judged from the write clock, not the server-side `--idle` filter, because
+ * `touched` (what that filter reads) is rewritten by an ovnfs daemon restart. `--no-diff` is deliberately not passed: it makes
+ * the daemon diff every checkout and times out on a fleet this size. Dirty rows get a bounded client-side diff, and only when
+ * they are old enough to matter. */
+export function listIdleEmptyCheckouts(cwd: string, _idleDays: number): { rows: CheckoutListRow[] } | { unavailable: string } {
+	const listed = listOvnfsCheckouts(cwd);
 	if ("unavailable" in listed) return { unavailable: listed.unavailable };
 	return { rows: listed.rows.map(toListRow) };
 }
 
-/** Production client diff for dirty rows: `--binary` so the archive carries binary payloads. */
+/** Production client diff for dirty rows: the changed paths feed the write clock and the archive carries them with `--binary`. */
 export function diffCheckoutEmpty(name: string, cwd: string): CheckoutDiffInput {
 	if (!isValidCheckoutName(name)) return { available: false };
 	const parsed = diffOvnfsCheckout(cwd, name);
 	if ("unavailable" in parsed) return { available: false };
 	if ("unhandled" in parsed) return { available: true, unhandled: true };
-	return { available: true, empty: parsed.changes.length === 0 };
+	return { available: true, empty: parsed.changes.length === 0, paths: parsed.changes.map((change) => change.path) };
 }
 
 /** Physical free bytes on the volume holding path; null when unprovable (fail open). */
