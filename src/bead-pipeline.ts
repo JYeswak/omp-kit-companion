@@ -20,7 +20,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { cpus, loadavg } from "node:os";
 import { dirname, join } from "node:path";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { run } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { commandOf, expectedOf, judge, parseBoxes, unreplayableReason } from "./verify.ts";
@@ -611,6 +611,50 @@ async function freeBytes(dir: string, env: Env, timeoutS: number): Promise<numbe
 	return null;
 }
 
+/** Same directory after dropping trailing slashes, or after symlinks resolve (a /var fixture dir is /private/var on disk). */
+function samePath(a: string, b: string): boolean {
+	const bare = (value: string): string => (value.length > 1 ? value.replace(/\/+$/, "") : value);
+	if (bare(a) === bare(b)) return true;
+	try {
+		return realpathSync(a) === realpathSync(b);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * MOUNTADMIT1 (ompkit-999ki): is the ovnfs checkout mount alive, and is it the checkout root? The live daemon's `ovnfs status`
+ * names its mount; that mount must equal the checkout root (PIPELINE_CHECKOUT_ROOT, else the mount the daemon names) and the
+ * root must be a mount point, so a dead daemon, a root served by another mount and a plain directory standing where the mount
+ * should be all read as down. A status that names no mount with no root configured has nothing to compare and passes. Runs
+ * through the same command seam as every other tool, so a test fakes `ovnfs` and `df`.
+ */
+async function probeCheckoutMount(env: Env, cwd: string, timeoutS: number): Promise<{ ok: boolean; detail: string }> {
+	const probeS = Math.min(timeoutS, 30);
+	let status: ChildRun;
+	try {
+		status = await sh([bin(env, "PIPELINE_OVNFS", "ovnfs"), "status"], { cwd, env, timeoutS: probeS });
+	} catch (error) {
+		return { ok: false, detail: `ovnfs status could not run: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) };
+	}
+	const said = `${status.stdout}${status.stderr}`.trim().replace(/\s+/g, " ").slice(0, 240);
+	if (status.rc !== 0 || status.timedOut) {
+		return { ok: false, detail: `ovnfs status ${status.timedOut ? "timed out" : `exited ${String(status.rc)}`}: ${said}` };
+	}
+	const named = /^mount\s+(\S.*?)\s*$/m.exec(status.stdout)?.[1] ?? null;
+	const configured = env["PIPELINE_CHECKOUT_ROOT"]?.trim() ?? "";
+	const root = configured !== "" ? configured : named;
+	if (root === null) return { ok: true, detail: "ovnfs status names no mount and no PIPELINE_CHECKOUT_ROOT is set; nothing to compare" };
+	if (named === null) return { ok: false, detail: `ovnfs status names no mount; checkout root ${root}; status: ${said}` };
+	if (!samePath(named, root)) return { ok: false, detail: `ovnfs mount ${named} is not the checkout root ${root}` };
+	const df = await sh(["df", "-kP", root], { env, timeoutS: probeS });
+	const row = df.stdout.trim().split("\n")[1] ?? "";
+	const mountedOn = row.trim().split(/\s+/).slice(5).join(" ");
+	if (df.rc !== 0 || mountedOn === "") return { ok: false, detail: `df of checkout root ${root} failed (rc ${String(df.rc)}): ${(df.stderr || df.stdout).trim().slice(0, 160)}` };
+	if (!samePath(mountedOn, root)) return { ok: false, detail: `checkout root ${root} is not a mount point (it sits on ${mountedOn})` };
+	return { ok: true, detail: `mount ${named} is the checkout root` };
+}
+
 interface GateVerdict {
 	ok: boolean;
 	code: string;
@@ -640,6 +684,10 @@ async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	const ncpu = env["PIPELINE_FAKE_NCPU"] !== undefined ? Number(env["PIPELINE_FAKE_NCPU"]) : Math.max(cpus().length, 1);
 	if (Number.isFinite(load1) && Number.isFinite(ncpu) && ncpu > 0 && load1 >= LOAD_FACTOR * ncpu) {
 		return { ok: false, code: "admit:load", detail: `load ${load1} at or above ${LOAD_FACTOR}x${ncpu} cores; refusing to spawn`, defer: true };
+	}
+	const mount = await probeCheckoutMount(env, ledger.repo, opts.timeoutS);
+	if (!mount.ok) {
+		return { ok: false, code: "admit:mount", detail: `the checkout mount is not live; no checkout created and no role started: ${mount.detail}`, defer: true };
 	}
 	return { ok: true, code: "admit:ok", detail: `disk free ${free} bytes; load ${load1} on ${ncpu} cores; ${active} agent(s) in flight` };
 }
@@ -2513,6 +2561,11 @@ async function reopenForReparentRework(env: Env, ledger: PipelineLedger, reason:
 }
 
 async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance }): Promise<void> {
+	// A mount that went away since admission defers the verifier; the landed ledger resumes here when it is back.
+	const mount = await probeCheckoutMount(env, ledger.repo, opts.timeoutS);
+	if (!mount.ok) {
+		throw new PipelineDeferral({ code: "admit:mount", blocked: "BLOCKED:admit:mount", detail: `the checkout mount is not live; no verifier checkout created and no role started: ${mount.detail}`, from: "LANDING" });
+	}
 	ledger.state = "VERIFYING";
 	const landed = ledger.shas.landed ?? "";
 	// Own checkout at the landed SHA; the verifier prompt receives the
