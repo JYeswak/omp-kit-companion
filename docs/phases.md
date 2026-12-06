@@ -90,6 +90,11 @@ measure-value row of `docs/lifecycle.json` names this verb, and
 - `omp-kit mine --since DATE --until DATE [--project P|--all]` reads
   transcripts, the tracker, git and hook history for a UTC window, and ranks
   cited enforcement candidates. It is read-only.
+- `NEGATIVE_EVIDENCE.md` records refuted hypotheses and failures of the lanes
+  themselves (parent moves, held paths, verdict queues, heavy runs under
+  load). Read it before changing one of them, and append an entry with a
+  retry condition when a hypothesis is refuted;
+  `sh scripts/check-negative-evidence.sh` checks the entries.
 
 A lesson goes down the ladder before it becomes a gate. Design the step out
 with a verb. Failing that, let a hook auto-complete what the system already

@@ -1,6 +1,6 @@
 # Negative evidence
 
-Refuted hypotheses and no-ship experiments for omp-kit. Read before changing TTSR policy, changing tripwire wording, or adding a rule. These entries retain their original identifiers and verdicts. Historical model/corpus measurements below came from private sessions that are **not distributed** with this repository. They are observations, not independently reproducible public benchmarks; use the named retry condition and run the relevant public gates before changing a rule.
+Refuted hypotheses and no-ship experiments for omp-kit: TTSR rules, and the pipeline, conveyor and lane failures whose cause is already on a tracker bead. Read before changing TTSR policy, changing tripwire wording, adding a rule, or starting a pipeline, land, verdict or preflight change (NE-13 and later cover lane failures). Entries NE-1 to NE-12 retain their original identifiers and verdicts. Historical model/corpus measurements in them came from private sessions that are **not distributed** with this repository. They are observations, not independently reproducible public benchmarks; use the named retry condition and run the relevant public gates before changing a rule. `sh scripts/check-negative-evidence.sh` checks the ledger: every entry needs a retry condition, and NE-13 and later carry all seven template fields.
 
 ## NE-1 (2026-09-24) — `contextMode: keep` exposes a blocked partial tool call
 
@@ -136,3 +136,92 @@ Refuted hypotheses and no-ship experiments for omp-kit. Read before changing TTS
 - Evidence: harness log var/agent-tmp/streamcost/harness2.log (G1 RED lines
   541-543); rejected file kept in director scratch rule-restore3.*; bead
   ompkit-fp72.64 comments.
+
+## NE-13 (2026-12-06) — a moved origin/main is a terminal state for a reviewed candidate
+- Hypothesis: when land refuses because origin/main moved after review, the conveyor can end the run
+  BLOCKED and a rerun lands the same candidate.
+- Minimal repro / experiment: land a reviewed, APPROVEd candidate while another lane lands a commit
+  on origin/main during the landing gate; read the run's terminal state and the next attempt's parent.
+- Expected signal (if hypothesis true): the run ends with the bead blocked for a named reason and the
+  rerun lands without rework.
+- Result (measured, inline): the first driver ended BLOCKED:parent-moved on EXACT_PARENT_NOT_TIP
+  (ompkit-f5b7j). After it learned to re-parent (at most 3
+  retries, accepted only when the full-index diff hash equals the approved one), land's other refusal,
+  LAND_EXACT_PARENT_CHANGED, was still matched as a reservation conflict: 1 of 1 approved candidates
+  (ompkit-1vuzx attempt 1, review APPROVE) ended BLOCKED:land-reservation when ompkit-9xe2j landed
+  876fad2b22 on another lane during its land gate.
+- Verdict: REFUTED
+- Retry-condition: a conveyor run that ends BLOCKED on a parent move with an approved candidate and a
+  disjoint or identical-diff tip is observed again after the re-parent classes land.
+- Evidence: ompkit-f5b7j commit 6c8476af1c; ompkit-vv7qr commit b946a30378; ompkit-9xe2j commit
+  876fad2b22.
+
+## NE-14 (2026-12-06) — path holds taken by a run are released by whoever ends the run
+- Hypothesis: reserving the bead's owned paths once under the seat covers the builder's edits, land and
+  the release, so a run needs no hold bookkeeping of its own.
+- Minimal repro / experiment: run the conveyor against a bead that owns tracked paths, kill it
+  between the reserve call and the terminal release, and rerun; separately let the builder edit a
+  tracked path held under the seat.
+- Expected signal (if hypothesis true): the builder's tracked edits pass the reservation guard, and a
+  rerun finds no hold left over.
+- Result (measured, inline): the guard admits a builder's tracked edits only under the builder's own
+  label, so admission now reserves under the builder label and moves the hold to the seat after APPROVE
+  (ompkit-ix243). A run killed after the reserve call left holds nobody could release; the ledger
+  now names each hold on disk before the reserve call and SIGTERM/SIGINT
+  release it (ompkit-jj9aj). A release advance that never took its hold was refused
+  RESERVATION_REQUIRED for every path of its commit (ompkit-jx8bw).
+- Verdict: REFUTED
+- Retry-condition: a run is killed between its reserve call and its terminal release and the rerun
+  still finds a hold its ledger did not name, or a hold moves to a different label without a record.
+- Evidence: ompkit-ix243 commit d438df3f4a; ompkit-jj9aj commit 6b367f837d; ompkit-jx8bw commit
+  68c0c11cb8.
+
+## NE-15 (2026-12-06) — claiming the bead and spawning immediately needs no cleanup on a failed spawn
+- Hypothesis: the driver can claim the bead, reserve its paths and spawn the role in the fresh
+  checkout in one step, because a failed spawn leaves nothing to undo.
+- Minimal repro / experiment: create the builder checkout with `ovnfs new` and spawn in it at once;
+  end a run BLOCKED after its bead reached in_review and rerun with --claim.
+- Expected signal (if hypothesis true): the spawn finds the checkout, and every terminal state returns
+  the bead to open with no assignee.
+- Result (measured, inline): `ovnfs new` returned before the mount showed the checkout, so the spawn
+  died with an unhandled ENOENT and left the ledger BUILDING with the claim and holds kept; the driver
+  now polls the checkout for at most 5 s and ends a failed spawn BLOCKED:spawn-failed (ompkit-1fvsj).
+  Releasing from in_review ran `br update --status open --assignee ""`, which the strict policy
+  refuses (no in_review to open edge); being atomic it left the builder label on the bead, so the bead
+  was stranded and the rerun's --claim was refused; release now follows in_review to rework to open
+  (ompkit-ben9m).
+- Verdict: REFUTED
+- Retry-condition: a run ends BLOCKED with the claim, a hold or a checkout still recorded after the
+  terminal release, on a tracker whose status edges or checkout visibility differ from these.
+- Evidence: ompkit-1fvsj commit 0ae8952705; ompkit-ben9m commit 3458978107.
+
+## NE-16 (2026-12-06) — a verdict worker that qualifies requests oldest first keeps up with the lands
+- Hypothesis: qualifying every main land in arrival order, one at a time, gives the newest tip a
+  verdict soon enough for the stop-the-line check and release readiness.
+- Minimal repro / experiment: queue ten pending main-suite requests behind one verdict worker
+  (`max_workers=1`) and read how long the newest tip waits for its stored verdict.
+- Expected signal (if hypothesis true): the tip's verdict arrives within about one suite run.
+- Result (measured, inline): one suite takes about 21 minutes on the remote workers and lands arrive
+  about 5 per hour; with ten requests pending the newest tip had no verdict for hours, while the
+  stop-the-line check and release readiness read the tip. Newest-first order (ompkit-o3fn2) fixes
+  the order only: the lane is still one judge at a time.
+- Verdict: REFUTED
+- Retry-condition: the verdict worker still runs one judge at a time and a queue of 5 pending
+  requests leaves the tip without a stored verdict for longer than two suite runs.
+- Evidence: ompkit-o3fn2 commit 522de70245; ompkit-kw9py (open: wider shards, superseded ancestors).
+
+## NE-17 (2026-12-06) — heavy preflights and suites on the Studio give an honest signal under load
+- Hypothesis: builders and the verdict worker can run the affected tests and the full suite on this
+  host while the pipeline keeps running, and a red result means a product defect.
+- Minimal repro / experiment: run the full suite and the affected-test preflight at host load 30 to
+  40, and read which failures are product defects and which are fixture deadlines.
+- Expected signal (if hypothesis true): failures track product changes, not load.
+- Result (measured, inline): at load 30 to 40 the full suite failed 9 heavy.test.ts cases and the
+  work-doctor reservation case: 42 pass, 7 skip, 9 fail before; 52 pass, 7 skip, 0 fail once the
+  limits measured the product's own records (commit 24de681c4f). Five more
+  load-bound tests turned the main-role verdict red on one tree. The pipeline saw load 53 to 117 and
+  refuses to spawn at 80, so builders' local heavy suites compete with the run that needs them.
+- Verdict: REFUTED
+- Retry-condition: the driver runs the affected tests once through full-suite-remote.py after APPROVE
+  and the digest shows a landed bead with no local-required path and a nonzero pre-land local run.
+- Evidence: ompkit-t1vhe (open: HEAVYCENTRAL1); ompkit-1ra0d.109 commit dff165eb12; commit 24de681c4f.

@@ -1,0 +1,2 @@
+### Added
+- `scripts/check-negative-evidence.sh` checks `NEGATIVE_EVIDENCE.md`: every entry needs a retry condition, entries NE-13 and later need all seven template fields and a closed verdict, entry numbers only increase, and `--min-entries N` makes the entry count a checked fact. The ledger now covers pipeline and lane failures and holds five entries backfilled from tracker evidence: a moved origin/main, held paths, claim before spawn, oldest-first verdicts, and heavy suites under load (ompkit-1vuzx).
