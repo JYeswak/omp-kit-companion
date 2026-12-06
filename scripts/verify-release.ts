@@ -2,7 +2,8 @@
 // Verify release signatures and SBOMs on a machine that did not build them.
 // Only needs the public key plus the published files; never the signing key.
 //
-// Sig mode (detached Ed25519 over exact published bytes):
+// Sig mode (detached Ed25519 or ML-DSA-65 over exact published bytes; the public key's
+// algorithm picks the scheme, and the signature must have exactly that scheme's length):
 //   verify-release.sh --pubkey RELEASE.SPKI.PUB --file ARCHIVE.TAR --sig ARCHIVE.TAR.sig
 // SBOM mode (SBOM describes the exact archive sealed beside it):
 //   verify-release.sh --sbom ARCHIVE.TAR.sbom.spdx.json --archive ARCHIVE.TAR
@@ -23,6 +24,8 @@ const safeFile = (label: string, path: string): Buffer => {
 	if (!stat.isFile() || stat.isSymbolicLink()) fail(`${label}_NOT_FOUND`);
 	return readFileSync(path);
 };
+/** Accepted release-signing algorithms and the exact detached-signature length each produces. */
+const SIGNATURE_BYTES: Readonly<Record<string, number>> = { ed25519: 64, "ml-dsa-65": 3309 };
 const usage = (): never => fail("Usage: verify-release.sh (--pubkey PUB --file FILE --sig SIG | --sbom SBOM --archive ARCHIVE)");
 
 function verifySignature(pubkeyPath: string, filePath: string, sigPath: string): void {
@@ -32,10 +35,11 @@ function verifySignature(pubkeyPath: string, filePath: string, sigPath: string):
 	} catch {
 		fail("INVALID_PUBKEY");
 	}
-	if (key.asymmetricKeyType !== "ed25519") fail("INVALID_PUBKEY");
+	const algorithm = key.asymmetricKeyType ?? "";
+	if (!Object.hasOwn(SIGNATURE_BYTES, algorithm)) fail("INVALID_PUBKEY");
 	const bytes = safeFile("FILE", filePath);
 	const sig = safeFile("SIG", sigPath);
-	if (sig.length !== 64) fail("SIGNATURE_MISMATCH");
+	if (sig.length !== SIGNATURE_BYTES[algorithm]) fail("SIGNATURE_MISMATCH");
 	if (!verify(null, bytes, key, sig)) fail("SIGNATURE_MISMATCH");
 	process.stdout.write(`VERIFY=ok file=${filePath}\n`);
 }

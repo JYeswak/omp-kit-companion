@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { createHash, createPrivateKey, sign } from "node:crypto";
+import type { KeyObject } from "node:crypto";
 import { closeSync, constants, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -331,10 +332,19 @@ function expand(directory: string, result: string[], requiredProofs: ReadonlySet
 		else fail(`UNSAFE_RELEASE_SOURCE: ${child}`);
 	}
 }
+/** Release signing keys: Ed25519 or ML-DSA-65 (FIPS 204). verify-release.ts picks the scheme from the public key. */
+export function releaseSigningKey(pem: string): KeyObject {
+	let privateKey: KeyObject;
+	try {
+		privateKey = createPrivateKey(pem);
+	} catch { return fail("INVALID_SIGNING_KEY"); }
+	if (privateKey.asymmetricKeyType !== "ed25519" && privateKey.asymmetricKeyType !== "ml-dsa-65") fail("INVALID_SIGNING_KEY");
+	return privateKey;
+}
 function argumentsOf(args: string[]) {
 	if ((args.length !== 6 && args.length !== 8) || args[0] !== "--version" || args[2] !== "--platform" || args[4] !== "--out"
 		|| (args.length === 8 && args[6] !== "--sign-key"))
-		fail("Usage: package-release.sh --version [v]X.Y.Z --platform darwin-arm64-none|darwin-x64-none|linux-arm64-gnu|linux-x64-gnu|native --out ABSOLUTE_DIR [--sign-key ED25519_PRIVATE_PEM]");
+		fail("Usage: package-release.sh --version [v]X.Y.Z --platform darwin-arm64-none|darwin-x64-none|linux-arm64-gnu|linux-x64-gnu|native --out ABSOLUTE_DIR [--sign-key ED25519_OR_ML_DSA_65_PRIVATE_PEM]");
 	const rawVersion = args[1]!;
 	// Accept an optional v prefix (dsr displays v-prefixed versions); the archive records bare.
 	const version = rawVersion.startsWith("v") ? rawVersion.slice(1) : rawVersion;
@@ -582,11 +592,7 @@ async function run(): Promise<void> {
 			fsyncSync(sbomFd);
 		} finally { closeSync(sbomFd); }
 		if (signKey !== null) {
-			let privateKey;
-			try {
-				privateKey = createPrivateKey(readFileSync(signKey, "utf8"));
-			} catch { fail("INVALID_SIGNING_KEY"); }
-			if (privateKey.asymmetricKeyType !== "ed25519") fail("INVALID_SIGNING_KEY");
+			const privateKey = releaseSigningKey(readFileSync(signKey, "utf8"));
 			for (const [name, bytes] of [[filename, archiveBytes], [sbomFilename, sbom]] as const) {
 				const sigFd = openSync(join(out, `${name}.sig`), constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o644);
 				try {
