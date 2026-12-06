@@ -1220,6 +1220,11 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	// and NODE_OPTIONS can --require arbitrary code into every node box; neither reaches replay.
 	delete replayBase.NODE_PATH;
 	delete replayBase.NODE_OPTIONS;
+	// VERIFYHOSTENV1: the omp host's touch hook rides in through PYTHONPATH (a sitecustomize that opens a socket in every
+	// python box), BUN_OPTIONS (a --preload into every bun box) and PI_TOUCH_*; the verdict judges the export, not the host.
+	const hostHookKeys = Object.keys(replayBase).filter(key => key === "PYTHONPATH" || key === "PYTHONSTARTUP" || key === "BUN_OPTIONS" || key.startsWith("PI_TOUCH_")).sort();
+	for (const key of hostHookKeys) delete replayBase[key];
+	if (hostHookKeys.length > 0) log.push(`replay env: removed host hook variables ${hostHookKeys.join(", ")}`);
 	replayBase.PATH = (env.PATH ?? "/usr/bin:/bin").split(delimiter)
 		.filter(dir => basename(resolve(dir)) !== "agent-bin" && basename(realOrLexical(dir)) !== "agent-bin").join(delimiter);
 	if (!realBr.ok) return await finishAttempt({ ok: false, code: "NOT_IN_REVIEW", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`UNJUDGED: ${realBr.reason}`).join("\n"), acts });
