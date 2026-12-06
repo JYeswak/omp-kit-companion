@@ -58,12 +58,16 @@ const FIELD_NAME = String.raw`[A-Za-z_][\w.-]*`;
 const FIELD_HEAD = String.raw`field\s+(${FIELD_NAME})\s+`;
 const FIELD_EXPECTATION = new RegExp(String.raw`^${FIELD_HEAD}((?:<=|>=|<|>|=)\s*\d+)$`, "i");
 // Consume a valid field name before looking for prose delimiters; otherwise retain dots
-// inside malformed tokens so the judge can reject them instead of matching a prefix.
-const EXPECTED_CLAUSE = new RegExp(String.raw`^\s*(?:->|expect(?:ed)?:)\s*((?:${FIELD_HEAD}(?=[<>=])|field(?=\s|$))(?:[^;.]|\.(?=[^\s;]))*|[^\s;.][^;.]*)`, "i");
+// inside malformed tokens so the judge can reject them instead of matching a prefix. A dot
+// followed by a non-space stays in a plain clause too (READBACKPRED1): `data.overall OK` and
+// `0.2.167` are whole predicates, while `. ` and a final `.` still end it as prose.
+const EXPECTED_CLAUSE = new RegExp(String.raw`^\s*(?:->|expect(?:ed)?:)\s*((?:${FIELD_HEAD}(?=[<>=])|field(?=\s|$))(?:[^;.]|\.(?=[^\s;]))*|[^\s;.](?:[^;.]|\.(?=[^\s;]))*)`, "i");
 // Do not silently drop a second output assertion after the prose delimiter.
 const ASSERTION_LIKE_SUFFIX = /^(?:JSON\b|[\[{]|\d+\s+(?:pass|fail(?:ures?)?)\b|(?:prints|contains|field|rc|exit)\b|[A-Za-z_][\w.-]*\s*(?:<=|>=|==|!=|=|:|<|>))/i;
 // A named value ends at the line boundary or before the next whitespace-separated assignment.
 const FIELD_INTEGER = new RegExp(String.raw`^[ \t]*(\d+)(?:$|[\r\n]|[ \t]+(?:$|[\r\n]|${FIELD_NAME}[ \t]*[:=]))`);
+// READBACKPRED1: `data.overall OK` / `data.overall = OK` names a dotted JSON field path and its exact value.
+const JSON_PATH_PREDICATE = /^([A-Za-z_][\w-]*(?:\.[\w-]+)+)(?:\s*(?:==|=|:)\s*|\s+)(\S.*)$/;
 const TAG = /^\[([^\][\[]+)\]/;
 const LETTER = /^[a-z]$/;
 /** One `- [ ]` checklist line (trimmed); br numbers these for --check-acceptance, tagged or not. */
@@ -490,6 +494,20 @@ export function judge(expected: string, rc: number | null, out: string): { pass:
 	}
 	// The `field` keyword reserves numeric syntax; malformed clauses are never literal needles.
 	if (/^field(?:\s|$)/i.test(exp)) return { pass: false, detail: `invalid named-field expectation ${JSON.stringify(exp)}; expected field NAME OP UNSIGNED_INTEGER` };
+	// READBACKPRED1: a dotted field path with a value judges that exact JSON field, never a substring of the envelope.
+	if ((m = JSON_PATH_PREDICATE.exec(exp))) {
+		const doc = jsonDocument(out);
+		if (doc !== null) {
+			let cursor: unknown = doc;
+			for (const key of m[1]!.split(".")) {
+				cursor = cursor !== null && typeof cursor === "object" && Object.prototype.hasOwnProperty.call(cursor, key) ? (cursor as Record<string, unknown>)[key] : undefined;
+				if (cursor === undefined) return { pass: false, detail: `JSON field ${m[1]} is missing` };
+			}
+			if (cursor !== null && typeof cursor === "object") return { pass: false, detail: `JSON field ${m[1]} is not a scalar` };
+			const want = m[2]!.trim().replace(/^["'`]|["'`]$/g, "");
+			return { pass: String(cursor) === want, detail: `JSON field ${m[1]} is ${JSON.stringify(cursor)}, expected ${JSON.stringify(want)}` };
+		}
+	}
 	// Numeric payloads must have exactly one unsigned integer. Project mixed metrics first.
 	const numeric = /^(?:prints\s+(?:a\s+)?(?:count|number)(?:\s+(above|below|over|under)\s+(\d+))?|(<=|>=|<|>|=)\s*(\d+))$/i.exec(exp);
 	if (numeric !== null) {
@@ -517,6 +535,24 @@ export function judge(expected: string, rc: number | null, out: string): { pass:
 		return { pass: out.includes(needle), detail: `output ${out.includes(needle) ? "contains" : "lacks"} ${JSON.stringify(needle)}` };
 	}
 	return { pass: out.includes(e), detail: `output ${out.includes(e) ? "contains" : "lacks"} ${JSON.stringify(e)}` };
+}
+/** The JSON object or array in command output: the whole text, else the first line-start `{`/`[` that parses through the end. */
+function jsonDocument(out: string): object | null {
+	const parse = (candidate: string): object | null => {
+		try {
+			const value: unknown = JSON.parse(candidate);
+			return value !== null && typeof value === "object" ? value : null;
+		} catch { return null; }
+	};
+	const whole = parse(out.trim());
+	if (whole !== null) return whole;
+	const lines = out.split(/\r?\n/);
+	for (let i = 0; i < lines.length; i++) {
+		if (!/^\s*[{[]/.test(lines[i]!)) continue;
+		const found = parse(lines.slice(i).join("\n"));
+		if (found !== null) return found;
+	}
+	return null;
 }
 /** A verdict cannot outlive incomplete execution or incomplete captured evidence. */
 export function judgeReplay(expected: string, result: Pick<RunResult, "rc" | "timed_out" | "killed" | "truncated" | "total_truncated">, out: string): { pass: boolean; detail: string } {
