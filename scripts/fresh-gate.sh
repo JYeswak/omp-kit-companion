@@ -618,6 +618,11 @@ run_affected_tests() {
 	remote_ran=0
 	remote_failed=0
 	remote_rc=0
+	# remote_fallback sets these when the workers' share ran here; the budget below counts that share too.
+	fb_bun_count=0
+	fb_script_count=0
+	fb_bun_workers=0
+	fb_script_workers=0
 	# A selection that runs wholly on workers starts no local heavy step, which is what creates this file.
 	: >>"$WORK/queued.secs"
 	if [ "${ARCHIVE_SUPPLIED:-1}" = 0 ] && remote_select "$@"; then
@@ -740,13 +745,22 @@ run_affected_tests() {
 		[ "$tests_rc" -ne 0 ] || tests_rc=1
 	fi
 	fi
+	# FRESHLOAD1: the budget and the load step both read this list; a run whose files all ran on workers skips the budget.
+	printf '%s\n' "$CHANGED" >"$WORK/budget-changed-files"
 	if [ "$tests_rc" -eq 0 ] && [ -s "$metric_declared" ]; then
-		printf '%s\n' "$CHANGED" >"$WORK/budget-changed-files"
 		budget_workers=$((${bun_workers:-0} + ${script_workers:-0}))
+		budget_bun_files=$bun_files
+		budget_script_files=$script_count
+		if [ "$remote_ok" != 1 ] && [ "$remote_tried" = 1 ]; then
+			# FRESHREMOTE1: a share that fell back to this host is local work with its own widths; an empty local share must not leave 0 workers.
+			budget_bun_files=$((bun_files + fb_bun_count))
+			budget_script_files=$((script_count + fb_script_count))
+			budget_workers=$(((bun_workers > fb_bun_workers ? bun_workers : fb_bun_workers) + (script_workers > fb_script_workers ? script_workers : fb_script_workers)))
+		fi
 		budget_default_k=$(test_workers --default)
-		budget_default_bun=$bun_files
+		budget_default_bun=$budget_bun_files
 		[ "$budget_default_bun" -le "$budget_default_k" ] || budget_default_bun=$budget_default_k
-		budget_default_scripts=$script_count
+		budget_default_scripts=$budget_script_files
 		[ "$budget_default_scripts" -le "$budget_default_k" ] || budget_default_scripts=$budget_default_k
 		budget_default_workers=$((budget_default_bun + budget_default_scripts))
 		budget_rc=0
@@ -769,6 +783,8 @@ run_affected_tests() {
 	done
 	if [ "$tests_rc" -eq 0 ] && [ -n "$load_selection" ]; then
 		load_started=$(date +%s)
+		# A selection that ran wholly on workers made no scratch root here; the load copies need it.
+		mkdir -p "$ARCHIVE_DIR/var/agent-tmp"
 		load_queued_before=$(awk '{ s += $1 } END { printf "%d", s }' "$WORK/queued.secs")
 		# LOADGATE1: only added/changed files get a second, concurrent K-copy wave.
 		# Keep its records separate: load copies are not reusable focused-file timings.
