@@ -4,14 +4,17 @@ import { join, relative, resolve } from "node:path";
 import { check as checkGit, commandFromEvent, executedShellCommands } from "../src/fleet-guard/git.ts";
 import { check as checkReservations, exportAgentMailStorageRoot } from "../src/fleet-guard/reservations.ts";
 import { runSync } from "../src/kitlib/run.ts";
-import { adoptOwnerlessDir, applyScratchEnv, autoCompletedLine, check as checkScratch, checkSystemTemp, createdScratchTops, hostAgentName, resolveFilesystemWriteTarget, rewriteShellCommand, rewriteToolInput, toolTargetPaths, type FleetGuardBlock, type FleetGuardContext, type FleetGuardEvent, type RewriteMapping } from "../src/fleet-guard/scratch.ts";
-import { createSeatScratch, endSeat, liveSeatEndDeps, type SeatEndDeps, type SeatEndSeat, type SeatScratchOpts } from "../src/fleet-guard/seat-end.ts";
+import { adoptOwnerlessDir, applyScratchEnv, autoCompletedLine, check as checkScratch, checkSystemTemp, createdScratchTops, hostAgentName, resolveFilesystemWriteTarget, rewriteShellCommand, rewriteToolInput, toolTargetPaths } from "../src/fleet-guard/scratch.ts";
+import type { FleetGuardBlock, FleetGuardContext, FleetGuardEvent, RewriteMapping } from "../src/fleet-guard/scratch.ts";
+import { createSeatScratch, endSeat, liveSeatEndDeps } from "../src/fleet-guard/seat-end.ts";
+import type { SeatEndDeps, SeatEndSeat, SeatScratchOpts } from "../src/fleet-guard/seat-end.ts";
 import { check as checkDurability, targets as durableTargets } from "../src/fleet-guard/durability.ts";
 import { check as checkWriteOwnership } from "../src/fleet-guard/write-own.ts";
 import { checkPlutilInPlace } from "../src/fleet-guard/plutil.ts";
 import { redactBashTraceResult } from "../src/fleet-guard/trace-redaction.ts";
 import { fleetPolicyState } from "./fleet-policy.ts";
-import { nativeIdentity, type NativeContext } from "./native-identity.ts";
+import { nativeIdentity } from "./native-identity.ts";
+import type { NativeContext } from "./native-identity.ts";
 import { recordGateEvent } from "./gate-events.ts";
 
 /**
@@ -286,11 +289,44 @@ async function recordCompletion(seatName: string | undefined, tool: string, noti
 		await recordGateEvent({ seat: seatName ?? null, act: tool, target: from, gate, kind: "auto_complete", detail: notice.slice(0, 200) });
 	} catch { /* the verdict stands; the ledger is best effort */ }
 }
+/** The only policy bytes fleetPolicyState accepts: an object whose single field is a boolean `enabled`. */
+const POLICY_LIMIT_BYTES = 16_384;
+function isPolicyPayload(text: string): boolean {
+	if (Buffer.byteLength(text) > POLICY_LIMIT_BYTES) return false;
+	let policy: unknown;
+	try { policy = JSON.parse(text); } catch { return false; }
+	return typeof policy === "object" && policy !== null && !Array.isArray(policy) &&
+		"enabled" in policy && typeof policy.enabled === "boolean" && Object.keys(policy).length === 1;
+}
+// One hashline section on the marker holding exactly one body-carrying `PUT ...:` op and its `+` rows.
+// Any other op, a second section or a stray line is not a repair. Register pastes (`PUT N @name`) carry no body.
+const HASHLINE_SECTION = /^\[[^[\]]+#[0-9A-Fa-f]{4}\]$/;
+const HASHLINE_PUT = /^PUT [^\n]*:$/;
+function hashlinePutBody(patch: string): string | undefined {
+	const lines = patch.split("\n");
+	if (lines.at(-1) === "") lines.pop();
+	if (lines.length < 3 || !HASHLINE_SECTION.test(lines[0]!) || !HASHLINE_PUT.test(lines[1]!)) return undefined;
+	const body = lines.slice(2);
+	return body.every((line) => line.startsWith("+")) ? body.map((line) => line.slice(1)).join("\n") : undefined;
+}
+/** The bytes a marker write/edit would put in place: a write's content, or the PUT body of a hashline edit. */
+function replacementPayload(event: FleetGuardEvent, tool: string, entries: readonly { content?: string }[]): string | undefined {
+	if (tool === "write") return entries.length === 1 ? entries[0]!.content : undefined;
+	const input = event.input;
+	if (typeof input === "string") return hashlinePutBody(input);
+	if (input === null || typeof input !== "object" || Array.isArray(input)) return undefined;
+	const record = input as Record<string, unknown>;
+	if (typeof (record.path ?? record.file ?? record.file_path) === "string") return undefined;
+	const patch = record.patch ?? record.input ?? record._input;
+	return typeof patch === "string" ? hashlinePutBody(patch) : undefined;
+}
 /**
  * FLEETAPPLIC1 (ompkit-1ra0d.223): an unreadable opt-in must not lock the repo. On
  * unavailable the call falls through to the on-path verdict, except a write/edit whose
  * every filesystem target is the policy marker itself is admitted, so the seat can effect
- * the repair (the marker must then be exactly `{"enabled": true}` or `{"enabled": false}`).
+ * the repair. FLEETREPAIR1: the replacement payload must also be exactly `{"enabled": true}` or
+ * `{"enabled": false}` (the schema fleetPolicyState accepts): a write's content, or the body of the
+ * one hashline PUT on the marker. Any other payload falls through, so no unreadable bytes land.
  * No new refusal codes. Note this is not literally the opted-in path: non-repair writes
  * stay refused by write-own's WRITE_OWN_POLICY_UNAVAILABLE, which fails closed while the
  * policy cannot be proven.
@@ -316,6 +352,13 @@ async function isPolicyRepair(event: FleetGuardEvent, cwd: string, localRoot: st
 		}
 		if (resolved === undefined || resolved !== marker) return false;
 	}
+	// FLEETREPAIR1: a repair is a marker target AND a replacement fleetPolicyState would accept.
+	// Anything else falls through to the unavailable path, where write-own refuses it.
+	const payload = replacementPayload(event, tool, entries);
+	return payload !== undefined && isPolicyPayload(payload) && repairPathsSafe(root, marker);
+}
+/** The marker's directory and file are real, not links (a missing marker is the create repair). */
+function repairPathsSafe(root: string, marker: string): boolean {
 	// A symlinked `.omp` or marker is itself an `unavailable` reason: admitting the repair
 	// there would follow the link and write an arbitrary file with no checks, so refuse.
 	// A missing marker (ENOENT) is the create-the-marker repair and stays admitted.

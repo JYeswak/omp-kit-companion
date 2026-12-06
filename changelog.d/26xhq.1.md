@@ -1,0 +1,2 @@
+### Fixed
+- Under an unreadable `.omp/fleet.json`, the fleet guard now admits a repair of that file only when the replacement is exactly `{"enabled": true}` or `{"enabled": false}` (a `write`'s content, or the body of the one `PUT` in a hashline edit). A malformed, wrong-type or extra-field replacement is refused by the existing `WRITE_OWN_POLICY_UNAVAILABLE` and no bytes land; reads and other requests keep their verdicts (ompkit-26xhq.1).
