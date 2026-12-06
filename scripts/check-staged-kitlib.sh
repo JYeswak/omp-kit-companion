@@ -42,7 +42,14 @@ py=$(command -v python3) || { printf 'staged-kitlib: REFUSED: judged files are s
 for helper in pysafe.py kitlib_ratchet_core.py kitlib_ratchet.py; do
 	[ -f "$here/$helper" ] || { printf 'staged-kitlib: REFUSED: %s is missing beside %s; rerun the kit hook installer\n' "$helper" "$0" >&2; exit 1; }
 done
-out=$("$py" -B "$here/pysafe.py" run --timeout "$budget" -- "$py" -B "$here/kitlib_ratchet.py" --staged --repo "$root" < /dev/null 2>&1)
+runner="$here/49-omp-kit-staged-pysafe"
+[ -f "$runner" ] || runner="$here/check-staged-pysafe.sh"
+if [ -d "$root/skills" ] && command -v jsm >/dev/null &&
+	grep -Fxq '# omp-kit: jsm-staged-runner-v1' "$runner" 2>/dev/null; then
+	out=$(/bin/sh "$runner" --run-jsm-staged-v1 "$py" "$here" kitlib_ratchet "$budget" "$root" 2>&1)
+else
+	out=$("$py" -B "$here/pysafe.py" run --timeout "$budget" -- "$py" -B "$here/kitlib_ratchet.py" --staged --repo "$root" < /dev/null 2>&1)
+fi
 rc=$?
 has_admission=0
 case "$out" in
