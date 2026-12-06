@@ -393,6 +393,17 @@ function removeJob(directory: string, id: string): void {
 }
 
 
+/**
+ * VERDICTSLOT1: lanes whose command runs its work on remote workers. A job in one of these lanes serializes
+ * on its own lane (lane_slots, default 1) but takes none of the machine's global slots and never
+ * waits for one, and its running holder leaves every global slot to local work.
+ */
+const GLOBAL_EXEMPT_LANES: readonly string[] = ["remote-verdict"];
+
+function countsGlobally(job: HeavyJob): boolean {
+	return job.lane === undefined || !GLOBAL_EXEMPT_LANES.includes(job.lane);
+}
+
 function laneCapacity(config: HeavyConfig, lane: string): number {
 	const slots = config.lane_slots;
 	return slots && Object.hasOwn(slots, lane) ? slots[lane] ?? 1 : 1;
@@ -417,14 +428,20 @@ function admissionReason(jobs: readonly HeavyJob[], id: string, config: HeavyCon
 		const slots = laneCapacity(config, own.lane);
 		if (holders.length >= slots) return `lane ${own.lane}: all ${slots} slot${slots === 1 ? " is" : "s are"} occupied; holders=${holders.map(holderDescription).join(", ")}`;
 	}
-	if (running.length >= config.slots) return `all ${config.slots} heavy-work slot${config.slots === 1 ? " is" : "s are"} occupied`;
-	const queued = jobs.filter((job) => job.state === "queued").sort((left, right) => left.queued_at.localeCompare(right.queued_at) || left.id.localeCompare(right.id));
-	// A full lane must not strand other lanes (or unlaned work) behind its queue head.
-	const eligible = queued.find((job) =>
-		(!job.tmux_pane || !running.some((active) => active.tmux_pane === job.tmux_pane)) &&
+	const allQueued = jobs.filter((job) => job.state === "queued").sort((left, right) => left.queued_at.localeCompare(right.queued_at) || left.id.localeCompare(right.id));
+	if (own && !countsGlobally(own)) {
+		// A global-exempt lane waits only for its own lane's holders and queue head, never for a global slot.
+		const head = allQueued.find((job) => job.lane === own.lane);
+		return head?.id === id ? null : head ? `queued behind ${head.label} (${head.repo}) in lane ${own.lane}` : "waiting for an available slot";
+	}
+	const counted = running.filter(countsGlobally);
+	if (counted.length >= config.slots) return `all ${config.slots} heavy-work slot${config.slots === 1 ? " is" : "s are"} occupied`;
+	// A full lane must not strand other lanes (or unlaned work) behind its queue head; exempt lanes never take a global slot.
+	const eligible = allQueued.filter(countsGlobally).find((job) =>
+		(!job.tmux_pane || !counted.some((active) => active.tmux_pane === job.tmux_pane)) &&
 		(!job.lane || laneHolders(running, job.lane).length < laneCapacity(config, job.lane)));
 	if (eligible?.id === id) return null;
-	const paneJob = own?.tmux_pane ? running.find((job) => job.tmux_pane === own.tmux_pane) : undefined;
+	const paneJob = own?.tmux_pane ? counted.find((job) => job.tmux_pane === own.tmux_pane) : undefined;
 	if (paneJob) return `pane already has running job ${paneJob.label} (${paneJob.repo})`;
 	return eligible ? `queued behind ${eligible.label} (${eligible.repo})` : "waiting for an available slot";
 }

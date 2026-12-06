@@ -1,0 +1,2 @@
+### Fixed
+- The release verdict no longer holds one of the Mac's two global heavy slots for its ~24-minute run on the remote workers, which made land gates and builder preflights queue (308 of 485 measured gate minutes were slot wait). `release-verdict-start.py` now runs it in `omp-kit heavy --lane remote-verdict`, a lane that serializes on its own `lane_slots` capacity (default 1) but neither takes nor waits for a global slot; every other lane and unlaned job behaves as before (ompkit-6r8pr).

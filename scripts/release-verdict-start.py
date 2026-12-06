@@ -208,7 +208,9 @@ def enqueue(db: sqlite3.Connection, root: Path, rows: list[tuple[str, str]],
 
 
 def judge(root: Path, sha: str) -> dict | None:
-    result = run(["omp-kit", "heavy", "--label", "release-verdict", "--max-runtime", str(RUN_S), "--",
+    # VERDICTSLOT1: the suite runs on the remote workers, so it holds the global-exempt remote-verdict lane
+    # (one verdict at a time, lane_slots default 1) and never one of the Mac's global heavy slots.
+    result = run(["omp-kit", "heavy", "--label", "release-verdict", "--lane", "remote-verdict", "--max-runtime", str(RUN_S), "--",
                   *producer("--commit", sha, "--no-fetch")],
                  cwd=root, env=producer_env(root), deadline_s=RUN_S, max_output_bytes=16 << 20)
     sys.stdout.buffer.write(result.stdout)
