@@ -1,0 +1,2 @@
+### Added
+- `scripts/run-isolation-matrix.sh TEST [ARG...]` runs a test under `OMP_KIT_ISOLATION=ovnfs` then `=shared` (arguments after TEST go to `bun test` in both legs, so `-t NAME` selects the same case), prints each leg's rc, and exits 1 if either fails; the pipeline test harness's `makeHarness({ mode })` resolves the mode from the option, then `OMP_KIT_ISOLATION`, then `ovnfs`, and exposes it on the harness and in the driver env (ompkit-bfcdo).

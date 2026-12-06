@@ -10,7 +10,18 @@ import type { ParsedCommand } from "../../src/cli.ts";
 // The module is runtime-selected: a planted box sets PIPELINE_MODULE to the parent commit's bead-pipeline.ts (relative to this directory).
 const { pipelineCommand } = (await import(process.env["PIPELINE_MODULE"] ?? "../../src/bead-pipeline.ts")) as typeof PipelineModule;
 
+export type IsolationMode = "ovnfs" | "shared";
+
+/** Resolve the isolation mode: explicit option, else OMP_KIT_ISOLATION, else ovnfs. A value that is neither mode throws. */
+export function resolveIsolationMode(explicit?: string): IsolationMode {
+	const value = explicit ?? process.env["OMP_KIT_ISOLATION"];
+	if (value === undefined || value === "") return "ovnfs";
+	if (value === "ovnfs" || value === "shared") return value;
+	throw new Error(`isolation mode must be "ovnfs" or "shared", got ${JSON.stringify(value)}`);
+}
+
 export interface Harness {
+	mode: IsolationMode;
 	dir: string;
 	bin: string;
 	repo: string;
@@ -44,7 +55,8 @@ function sh(body: string): string {
 	// (e.g. a commit-msg verification gate) that would refuse the fixture's
 	// throwaway commits. An explicit empty hooks path rides every git call the
 	// harness and its shims make, so fixtures never depend on machine config.
-export async function makeHarness(): Promise<Harness> {
+export async function makeHarness(opts: { mode?: IsolationMode } = {}): Promise<Harness> {
+	const mode = resolveIsolationMode(opts.mode);
 	const dir = ownedTmp("pipeline-test").path;
 	const bin = join(dir, "bin");
 	const work = join(dir, "work");
@@ -367,6 +379,7 @@ exit 0
 		PIPELINE_SBH_ADAPTER: "0",
 		PIPELINE_BV: "/nonexistent/bv-shim",
 		KIT_LANDED_SHA: landed,
+		OMP_KIT_ISOLATION: mode,
 		...gitNoHooks,
 	};
 
@@ -406,5 +419,5 @@ exit 0
 		}
 	};
 
-	return { dir, bin, repo, parent, landed, resultDir, env, logPath, beadFile, mkBead, setReady, request, run, calls };
+	return { mode, dir, bin, repo, parent, landed, resultDir, env, logPath, beadFile, mkBead, setReady, request, run, calls };
 }
