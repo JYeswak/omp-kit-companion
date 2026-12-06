@@ -78,6 +78,10 @@
 # which git never lists, and one ignored dispatcher per kind runs them through
 # the tracked runner. Tracked files are never written; tracked kit copies left
 # for the owner are reported (the owner commits their deletion once and reruns).
+# KITHOOKHELPER1: a tracked member that sources a sibling kitlib-tmp.sh or
+# kitlib-findings.sh gets that helper placed beside it as an untracked,
+# exclude-listed file (never a tracked path); --check names any such member
+# whose helper is absent or differs.
 # Optional reviewed template projections: --template-import-map FILE
 # --template-import-map-sha256 SHA installs digest-bound data, never candidate
 # policy. With no options, existing reviewed data is retained.
@@ -411,6 +415,12 @@ exclude_block() {
 			for dispatcher_kind in commit-msg post-commit pre-commit pre-push reference-transaction; do
 				printf 'hooks.d/%s/99-omp-kit-managed\n' "$dispatcher_kind"
 			done
+			while IFS=' ' read -r helper_chain helper_dest _helper_member; do
+				[ -n "$helper_chain" ] || continue
+				printf 'hooks.d/%s/%s\n' "$helper_chain" "$helper_dest"
+			done <<EOF
+$(tracked_helper_rows)
+EOF
 		else
 			while IFS=' ' read -r file_group file_chain file_dest file_source file_mode; do
 				case "$file_group" in
@@ -432,6 +442,29 @@ EOF
 		done
 	} | LC_ALL=C sort -u | while IFS= read -r owned; do printf '/%s/%s\n' "$rel_pattern" "$owned"; done
 	printf '%s\n' "$EXCLUDE_END"
+}
+
+# tracked_helper_rows: KITHOOKHELPER1 (ompkit-4k2ux). In a tracked hooks dir the manifest's kitlib helpers land in the
+# $GIT_DIR mirror, but a tracked member the owner left in a hooks.d chain sources "<own dir>/kitlib-tmp.sh" or
+# kitlib-findings.sh from beside itself, where the mirror is not. One row "chain helper member" for each tracked
+# member of a chain (never a helper itself) that names a helper the chain's own dir does not track. Install places
+# each such helper untracked beside the member; --check names every member whose helper is absent or differs.
+# Builtins plus is_tracked only, so --check needs no other tool.
+tracked_helper_rows() {
+	[ "$TRACKED_HOOKS" = 1 ] || return 0
+	while IFS=' ' read -r file_group file_chain file_dest _file_source _file_mode; do
+		[ "$file_group" = kitlib_tmp ] || continue
+		for member in "$HOOKS/hooks.d/$file_chain"/*; do
+			[ -f "$member" ] || continue
+			case "${member##*/}" in kitlib-tmp.sh | kitlib-findings.sh) continue ;; esac
+			is_tracked "$member" || continue
+			has_line_with "$member" "$file_dest" || continue
+			is_tracked "$HOOKS/hooks.d/$file_chain/$file_dest" && continue
+			printf '%s %s %s\n' "$file_chain" "$file_dest" "$member"
+		done
+	done <<EOF
+$(installation_manifest)
+EOF
 }
 
 # exclude_render REL FILE: FILE with the marked block replaced in place (or
@@ -1162,6 +1195,22 @@ EOF
 		fi
 	done
 	if ! check_vlevel_pairs; then stale=1; fi
+	# KITHOOKHELPER1: a tracked member that sources a sibling kitlib helper is judged by the helper beside it.
+	if [ "$TRACKED_HOOKS" = 1 ]; then
+		while IFS=' ' read -r helper_chain helper_dest helper_member; do
+			[ -n "$helper_chain" ] || continue
+			helper_path="$HOOKS/hooks.d/$helper_chain/$helper_dest"
+			if [ ! -f "$helper_path" ]; then
+				printf 'install-commit-msg-bead: MISSING helper %s beside tracked member %s; rerun %s\n' "$helper_dest" "$helper_member" "$0" >&2
+				stale=1
+			elif ! cmp -s "$helper_path" "$KITROOT/scripts/$helper_dest"; then
+				printf 'install-commit-msg-bead: STALE helper %s beside tracked member %s; rerun %s\n' "$helper_dest" "$helper_member" "$0" >&2
+				stale=1
+			fi
+		done <<EOF
+$(tracked_helper_rows)
+EOF
+	fi
 	if [ "$PUSHED_BEADS" = 1 ] && ! pushed_beads_wrapper | cmp -s - "$(chain_dir pre-push)/40-omp-kit-pushed-beads"; then
 		printf 'install-commit-msg-bead: MISSING or STALE pushed-beads member: %s; rerun %s\n' "$(chain_dir pre-push)/40-omp-kit-pushed-beads" "$0" >&2
 		stale=1
@@ -1442,6 +1491,24 @@ install_kitlib_tmp() {
 	printf 'installed kitlib-tmp.sh and kitlib-findings.sh into all four hook chains\n'
 }
 
+# install_tracked_helpers: KITHOOKHELPER1 (ompkit-4k2ux). A tracked hooks.d member that sources its own sibling
+# kitlib-tmp.sh / kitlib-findings.sh finds no helper in the mirror; place each one beside the member as an untracked,
+# exclude-listed file (write_exclude_block lists it). A tracked path is never written: tracked_helper_rows names only
+# helpers the chain's own dir does not track.
+install_tracked_helpers() {
+	placed_helpers=""
+	while IFS=' ' read -r helper_chain helper_dest _helper_member; do
+		[ -n "$helper_chain" ] || continue
+		case "$placed_helpers" in *" $helper_chain/$helper_dest "*) continue ;; esac
+		place "$KITROOT/scripts/$helper_dest" "$HOOKS/hooks.d/$helper_chain/$helper_dest" -x ||
+			rollback "cannot place $helper_dest beside the tracked members of $HOOKS/hooks.d/$helper_chain"
+		placed_helpers="$placed_helpers $helper_chain/$helper_dest "
+		printf 'installed %s beside tracked members in %s\n' "$helper_dest" "$HOOKS/hooks.d/$helper_chain"
+	done <<EOF
+$(tracked_helper_rows)
+EOF
+}
+
 # install_gate_event: the ledger writer and its declared standalone Python/JSON
 # closure sit beside commit-msg; helpers remain non-executable in the chain.
 install_gate_event() {
@@ -1575,6 +1642,7 @@ install_managed_dispatchers || rollback "cannot install the managed-mirror dispa
 sweep_untracked_shadow_copies
 collect_tracked_migration
 install_kitlib_tmp
+install_tracked_helpers
 install_gate_event
 install_staged_imports
 install_staged_fragments

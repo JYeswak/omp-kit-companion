@@ -1,0 +1,2 @@
+### Fixed
+- Installing kit hooks into a repo whose `.githooks` is tracked no longer leaves tracked legacy members refused on every commit. A tracked `hooks.d` member that sources its own sibling `kitlib-tmp.sh` or `kitlib-findings.sh` now gets that helper placed beside it as an untracked, `info/exclude`-listed file (no tracked path is written), and `install-commit-msg-bead.sh --check` exits non-zero naming each tracked member whose helper is absent or differs from the kit source (ompkit-4k2ux).
