@@ -1,3 +1,0 @@
-### Changed
-- `omp-kit doctor --scope dicklesworthstone` now ranks the probed stack in two tiers: a `core` tool (`ntm`, `br`, `bv`, `dcg`, `ovnfs`) behind its latest release makes the scope DEGRADED, while an `optional` tool behind is informational only (`evidence.behind_core`, `evidence.behind_optional`; `evidence.behind` still lists both). `casr` and `ovnfs` join the probed list and `docs/setup.md`; `ovnfs` has no release feed, so it is never reported behind.
-- A parenthetical build note in a tool's `--version` line (`giil 3.3.0 (Hybrid Edition)`) no longer reads as a prerelease, so it is current at `v3.3.0` instead of behind; a real prerelease such as `5.5.0-rc1` is still behind `5.5.0` (ompkit-f2g7a).

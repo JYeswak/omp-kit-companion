@@ -1,3 +1,0 @@
-### Fixed
-- A throwaway project that carries `.omp/board-scope` containing `scratch` now reserves on one shared `res/scratch` Board channel, with every reservation path qualified by the project key, instead of creating a permanent path-named channel per project; two marked projects never block each other and two seats in one marked project still refuse each other. Projects without the marker keep their path-derived channel (ompkit-pp9o2).
-- A marked project whose path is long enough to overflow the 200-character Board label (a walk inside deep scratch) now gets a shortened project key ending in a hash of its full path, so its reservation paths are no longer cut off: two such projects stay apart and a second seat's hold is still refused (ompkit-pp9o2).

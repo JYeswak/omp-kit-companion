@@ -1,2 +1,0 @@
-### Fixed
-- `omp-kit verify` keeps a dotted expected-output clause whole (`data.overall OK`, `0.2.167`) instead of cutting it at the first dot, and judges `PATH.TO.FIELD VALUE` against that exact JSON field of the command output. A degraded doctor read (`data.overall` = `DEGRADED`), a missing field or an unrelated key no longer passes `verify --live-readback`, and an expected version `0.2.167` no longer matches `0.2.171` (ompkit-xa5s.69).

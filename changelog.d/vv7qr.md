@@ -1,2 +1,0 @@
-### Fixed
-- The pipeline no longer throws away a reviewed, qualified candidate when `origin/main` moves during land's gate. `omp-kit land` refuses that with `LAND_EXACT_PARENT_CHANGED`; the conveyor ended it `BLOCKED:land-reservation` and the work was rebuilt from scratch. It now treats the refusal as a parent move: re-parents the reviewed commit byte-identical onto the new tip, replays it and retries the land (counted toward the three-re-parent limit). A refusal that names a real path reservation is still terminal (ompkit-vv7qr).
