@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterAll, expect, test } from "bun:test";
 import { validateMissionRecord } from "../../src/mission.ts";
@@ -28,16 +28,25 @@ function fixture(label: string): string {
 	return root;
 }
 
-test("a fully registered record validates without claiming check quality (the record lives with the tracker, not in this product repo)", () => {
+test("a fully registered record validates without claiming check quality, and a root without a record is refused by name", () => {
 	const report = validateMissionRecord(fixture("registered"));
 	expect(report.overall).toBe("VALID");
 	expect(report.pillars.map(pillar => [pillar.id, pillar.status])).toEqual([["learning", "REGISTERED"]]);
 	expect(report.no_claim).toContain("measurement quality is not established");
-	// MEASUREREG1: this repo ships no .omp/mission.toml of its own; the mission record is a per-project file,
-	// and its absence is a typed refusal naming the path, never a bare ENOENT (planted: this very repo).
-	const absent = validateMissionRecord(repoRoot);
+	// MEASUREREG1: an absent record is a typed refusal naming the path, never a bare ENOENT. Planted: the
+	// fixture root with its record removed (PLANRECORD1: this repo now ships its own .omp/mission.toml).
+	const recordless = fixture("recordless");
+	rmSync(join(recordless, ".omp/mission.toml"));
+	const absent = validateMissionRecord(recordless);
 	expect(absent.overall).toBe("INVALID");
 	expect(absent.errors).toContain("MISSION_RECORD_MISSING:.omp/mission.toml");
+});
+
+test("PLANRECORD1: this repository's own record is VALID with its plan pillar registered", () => {
+	const own = validateMissionRecord(repoRoot);
+	expect(own.errors).toEqual([]);
+	expect(own.overall).toBe("VALID");
+	expect(own.pillars.map(pillar => [pillar.id, pillar.status, pillar.path])).toEqual([["plan", "REGISTERED", "scripts/mission-pillar-plan.py"]]);
 });
 
 // MEASUREREG1 (ompkit-fp72.135.3.1): the fleet's registered checks are `python3 scripts/measure.py --pillar <id> --json`;

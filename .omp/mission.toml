@@ -1,0 +1,34 @@
+# Human text: ROADMAP.md
+# The machine record of the Mission in ROADMAP.md (Mission Protocol v0.1; PLANRECORD1, ompkit-q7e42, decision D8).
+# It records decisions and registered check identities only; current facts are read live by the named check.
+identity = "omp-kit is the guardrail and proficiency layer for OMP agent fleets."
+stage = "built in public; rolling releases"
+done_rule = "A feature works on the fleet, passes its testing ground, has independent review, and installs on a fresh machine."
+approved_by = "Joshua"
+approved_at = "2026-10-04"
+approval_quote = "Mission (approved by the maintainer, 2026-10-04)"
+not_in_mission = [
+  "fixing other repositories' bugs (we detect, mitigate and report)",
+  "becoming an OMP installer, profile manager or dashboard",
+  "adopting research because it is impressive rather than because it measured better",
+]
+product_paths = ["src/**", "rules/**", "scripts/**", "extensions/**", "installer/**"]
+pillar_ids = ["plan"]
+
+[cadence]
+daily = "Every profile runs the current kit, main is green, no worker sits idle or stuck, new OMP releases are checked, and nothing closes without independent evidence."
+weekly = "A certified release that reaches every profile by itself, the measurement report compared with the previous week, the tracker re-graded, repeated gaps turned into rules or skills."
+exit = "A stranger gets the whole layer in one command, and their agents measurably follow their rules and use their tools well, proven on macOS and Linux."
+
+[blast_radius]
+binaries = ["omp-kit"]
+paths = ["src", "rules", "scripts", "extensions", "installer", ".omp"]
+sessions = ["every OMP profile that loads the kit rule pack"]
+
+[[pillar]]
+id = "plan"
+clause = "The repository carries its plan of record (.omp/plan.toml -> ROADMAP.md) and omp-kit planning score can read it."
+check = "python3 scripts/mission-pillar-plan.py --pillar plan --json"
+check_path = "scripts/mission-pillar-plan.py"
+check_sha256 = "5c22ca3ec535c8c0a419eb2a59172ad3cb488eb0b7212a7a3a429cfd0311aade"
+check_command_sha256 = "bdb0fb928b5a89dfd46d52296071d5a1ee6e091fdbdf1728aa8f62ae9afc8791"

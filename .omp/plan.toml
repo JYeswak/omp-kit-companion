@@ -1,0 +1,6 @@
+# The companion's plan record (PLANRECORD1, ompkit-q7e42; decision D8): the plan of record is ROADMAP.md.
+# `omp-kit planning score --repo .` reads this file; scripts/mission-pillar-plan.py turns its verdict into
+# the exit code of the `plan` pillar registered in .omp/mission.toml.
+[plan]
+name = "plan"
+path = "ROADMAP.md"
