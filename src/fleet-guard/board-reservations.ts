@@ -47,7 +47,41 @@ export function boardChannelFileKey(channel: string): string {
 	return "res-" + createHash("sha256").update(channel).digest("hex");
 }
 
-type ReservationProject = string | { readonly channel: string };
+/** A project's Board channel and, on the shared scratch channel, the key that qualifies its reservation paths. */
+export interface BoardScope { readonly channel: string; readonly key?: string }
+type ReservationProject = string | BoardScope;
+
+const SCRATCH_CHANNEL = "res/scratch";
+
+/** A project opts into the shared scratch channel by holding .omp/board-scope with the content `scratch`. */
+function scratchMarked(root: string): boolean {
+	try { return readFileSync(join(root, ".omp", "board-scope"), "utf8").trim() === "scratch"; } catch { return false; }
+}
+
+/** A project key longer than this is shortened; it leaves LABEL_MAX - 81 = 119 characters of a path's own text in the label. */
+const SCOPE_KEY_MAX = 80;
+
+/**
+ * The key that qualifies a project's reservation paths on the shared channel: the project's channel name
+ * when it fits, else a prefix of it plus a hash of the whole name. A deep project path (a walk inside a
+ * gate's own scratch) would otherwise overflow the LABEL_MAX label, truncating the qualified path so two
+ * projects collapsed into one hold and a rival seat's hold was filtered out of the project's listing.
+ */
+export function boardScopeKey(channel: string): string {
+	const name = channel.slice("res/".length);
+	if (name.length <= SCOPE_KEY_MAX) return name;
+	return `${name.slice(0, SCOPE_KEY_MAX - 17)}-${createHash("sha256").update(name).digest("hex").slice(0, 16)}`;
+}
+
+function qualify(scope: BoardScope, path: string): string {
+	return scope.key ? `${scope.key}/${path}` : path;
+}
+
+/** Path globs a verb acts on: the given paths, or (none given) every path of a keyed project. */
+function scopedGlobs(scope: BoardScope, paths: readonly string[]): string[] {
+	if (paths.length) return paths.map((p) => qualify(scope, p));
+	return scope.key ? [`${scope.key}/**`] : [];
+}
 
 function projectGit(cwd: string, args: readonly string[]): string | undefined {
 	const env: Record<string, string> = {};
@@ -66,10 +100,8 @@ function realProjectPath(path: string): string {
 	try { return realpathSync(path); } catch { return path; }
 }
 
-/** Resolve checkout ancestry before any reservation operation selects its Board channel. */
-export async function resolveBoardChannel(project: ReservationProject): Promise<string> {
-	if (typeof project !== "string") return project.channel;
-	if (!isAbsolute(project)) return boardChannel(project);
+/** Resolve checkout ancestry to the source project root; the root decides the channel. */
+async function resolveBoardRoot(project: string): Promise<string> {
 	let candidate = project;
 	const seen = new Set<string>();
 	for (;;) {
@@ -77,18 +109,18 @@ export async function resolveBoardChannel(project: ReservationProject): Promise<
 		if (seen.has(root)) throw new Error(`Checkout source cycle at ${root}`);
 		seen.add(root);
 		const pathInfo = lstatSync(root, { throwIfNoEntry: false });
-		if (!pathInfo) return boardChannel(root);
+		if (!pathInfo) return root;
 		const cwd = pathInfo.isDirectory() ? root : dirname(root);
 		const marker = lstatSync(join(cwd, ".git"), { throwIfNoEntry: false });
-		if (marker?.isDirectory()) return boardChannel(root);
+		if (marker?.isDirectory()) return root;
 		// Git itself ignores a ceiling entry equal to cwd; don't route an isolated
 		// fixture directory without its own repository into the enclosing checkout.
 		if (!marker && process.env.GIT_CEILING_DIRECTORIES?.split(delimiter).some((path) => isAbsolute(path) && realProjectPath(path) === cwd))
-			return boardChannel(root);
+			return root;
 		const [gitDir, commonDir, top] = projectGit(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel"])?.trimEnd().split("\n") ?? [];
 		if (!gitDir || !commonDir || !top || !isAbsolute(top)) {
 			if (marker) throw new Error(`Cannot resolve the Git checkout at ${cwd}`);
-			return boardChannel(root);
+			return root;
 		}
 		if (gitDir !== commonDir) {
 			const primary = projectGit(top, ["worktree", "list", "--porcelain", "-z"])?.split("\0\0", 1)[0]?.split("\0");
@@ -98,13 +130,31 @@ export async function resolveBoardChannel(project: ReservationProject): Promise<
 			continue;
 		}
 		const checkout = projectGit(top, ["config", "--local", "--get", "ovnfs.checkout"])?.trimEnd();
-		if (!checkout) return boardChannel(root);
+		if (!checkout) return root;
 		// `ovnfs ls` can start a daemon and replace a mount; only read its existing admin socket.
 		const inventory = await listExistingOvnfsCheckouts(top);
 		const entry = "rows" in inventory && inventory.rows.find((row) => row.name === checkout && realProjectPath(row.path) === realProjectPath(top));
 		if (!entry || !isAbsolute(entry.source)) throw new Error(`Cannot resolve the ovnfs source project for ${top}`);
 		candidate = entry.source;
 	}
+}
+
+/**
+ * Resolve a project to its Board scope before any reservation operation. Every project keeps its
+ * path-derived channel except one that opted in with .omp/board-scope = `scratch`: it shares
+ * res/scratch and its reservation paths carry the project key, so throwaway projects leave no
+ * channel of their own and never collide with each other.
+ */
+export async function resolveBoardScope(project: ReservationProject): Promise<BoardScope> {
+	if (typeof project !== "string") return project;
+	if (!isAbsolute(project)) return { channel: boardChannel(project) };
+	const root = await resolveBoardRoot(project);
+	const channel = boardChannel(root);
+	return scratchMarked(root) ? { channel: SCRATCH_CHANNEL, key: boardScopeKey(channel) } : { channel };
+}
+
+export async function resolveBoardChannel(project: ReservationProject): Promise<string> {
+	return (await resolveBoardScope(project)).channel;
 }
 
 export interface BoardResConfig {
@@ -250,10 +300,10 @@ export class BoardReservations {
 
 	/** Open claimed holds in the project channel (lease unexpired). Throws on incomplete inventory. */
 	async listOpen(project: ReservationProject): Promise<Hold[]> {
-		const channel = await resolveBoardChannel(project);
-		const snapshot = await this.scanClaimed(channel, inventoryBudget());
-		this.publishSnapshot(channel, snapshot);
-		return snapshot.holds;
+		const scope = await resolveBoardScope(project);
+		const snapshot = await this.scanClaimed(scope.channel, inventoryBudget());
+		this.publishSnapshot(scope.channel, snapshot);
+		return scope.key ? snapshot.holds.filter((h) => h.path.startsWith(scope.key + "/")) : snapshot.holds;
 	}
 
 	private async taskPage(channel: string, profile: string, state: TaskState, limit: number, budget: InventoryBudget, after?: string, label?: string) {
@@ -380,16 +430,18 @@ export class BoardReservations {
 	 * If overlapping exclusive holds raced, the higher task id backs off.
 	 */
 	async reserve(project: ReservationProject, holder: string, paths: readonly string[], ttlS = 3600, reason = ""): Promise<Grant> {
-		const channel = await resolveBoardChannel(project);
+		const scope = await resolveBoardScope(project);
+		const channel = scope.channel;
 		const profile = boardProfile(holder);
 		const lease = Math.min(LEASE_MAX_S, Math.max(LEASE_MIN_S, Math.ceil(ttlS)));
 		const granted: Hold[] = [];
 		const refused: Hold[] = [];
 		for (const path of paths) {
-			const labels = { path: path.slice(0, LABEL_MAX), holder: holder.slice(0, LABEL_MAX), exclusive: "1" };
+			const qpath = qualify(scope, path);
+			const labels = { path: qpath.slice(0, LABEL_MAX), holder: holder.slice(0, LABEL_MAX), exclusive: "1" };
 			const budget = inventoryBudget();
 			const initial = await this.scanClaimed(channel, budget);
-			const early = this.conflictsFor(initial.holds, holder, path);
+			const early = this.conflictsFor(initial.holds, holder, qpath);
 			if (early.length) { this.publishSnapshot(channel, initial); refused.push(...early); continue; }
 			// Reclaiming an old id could beat a newer hold whose post-claim check already passed.
 			const label = `path=${labels.path}`;
@@ -424,7 +476,7 @@ export class BoardReservations {
 				await this.disposeOwnClaim(channel, profile, id, tok, "reservation rescan incomplete");
 				throw error;
 			}
-			const beaten = this.conflictsFor(current.holds, holder, path).filter((h) => compareIds(h.id, id) < 0);
+			const beaten = this.conflictsFor(current.holds, holder, qpath).filter((h) => compareIds(h.id, id) < 0);
 			if (beaten.length) {
 				await this.disposeOwnClaim(channel, profile, id, tok, "lost race");
 				this.publishSnapshot(channel, { ...current, holds: current.holds.filter((h) => h.id !== id) });
@@ -441,20 +493,22 @@ export class BoardReservations {
 				await this.disposeOwnClaim(channel, profile, id, tok, "reservation snapshot unavailable");
 				throw error;
 			}
-			granted.push({ ...mine, path, holder });
+			granted.push({ ...mine, path: qpath, holder });
 		}
 		return { granted, conflicts: refused };
 	}
 
 	/** Extend leases of the holder's open holds (all, or those whose glob overlaps `paths`). */
-	async renew(project: string, holder: string, paths: readonly string[] = [], extendS = 1800): Promise<Hold[]> {
+	async renew(project: ReservationProject, holder: string, paths: readonly string[] = [], extendS = 1800): Promise<Hold[]> {
+		const scope = await resolveBoardScope(project);
+		const globs = scopedGlobs(scope, paths);
 		const profile = boardProfile(holder);
 		const tokens = this.readJson<Record<string, Token>>(this.tokensPath(profile), {});
 		const lease = Math.min(LEASE_MAX_S, Math.max(LEASE_MIN_S, Math.ceil(extendS)));
 		const renewed: Hold[] = [];
-		for (const h of await this.listOpen(project)) {
+		for (const h of await this.listOpen(scope)) {
 			if (h.holder !== holder) continue;
-			if (paths.length && !paths.some((p) => this.overlaps(h.path, p))) continue;
+			if (globs.length && !globs.some((p) => this.overlaps(h.path, p))) continue;
 			const tok = tokens[h.id];
 			if (!tok) continue;
 			const r = await this.api("POST", "/tasks/" + h.id + "/renew", profile, { ...tok, lease });
@@ -468,7 +522,9 @@ export class BoardReservations {
 
 	/** Complete active holds and cancel lapsed tasks for this holder and path scope. */
 	async release(project: ReservationProject, holder: string, paths: readonly string[] = []): Promise<number> {
-		const channel = await resolveBoardChannel(project);
+		const scope = await resolveBoardScope(project);
+		const channel = scope.channel;
+		const globs = scopedGlobs(scope, paths);
 		const profile = boardProfile(holder);
 		const tokens = object(this.readJson<unknown>(this.tokensPath(profile), null));
 		const budget = inventoryBudget();
@@ -481,7 +537,7 @@ export class BoardReservations {
 		if (snapshot.holds.some((h) => readyIds.has(h.id))) throw new InventoryIncomplete("same task observed claimed and ready");
 		const selected: Array<{ id: string; proof: Token }> = [];
 		for (const h of snapshot.holds) {
-			if (h.holder !== holder || (paths.length && !paths.some((p) => this.overlaps(h.path, p)))) continue;
+			if (h.holder !== holder || (globs.length && !globs.some((p) => this.overlaps(h.path, p)))) continue;
 			const token = object(tokens?.[h.id]);
 			const epoch = epochs.get(h.id);
 			if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch <= 0 ||
@@ -511,7 +567,7 @@ export class BoardReservations {
 		try {
 			for (const t of ready) {
 				if (t.holder !== holderLabel) continue;
-				if (paths.length && !paths.some((p) => this.overlaps(t.path, p))) continue;
+				if (globs.length && !globs.some((p) => this.overlaps(t.path, p))) continue;
 				if (await this.cancelReady(channel, profile, label, t, "released after lapse")) {
 					n++;
 					this.saveToken(profile, t.id, undefined);
@@ -549,7 +605,12 @@ export class BoardReservations {
 	/** Only hook checks may use complete, unexpired last-good evidence. */
 	async check(project: ReservationProject, holder: string, path: string): Promise<{ covered: boolean; conflicts: Hold[] }> {
 		let channel: string;
-		try { channel = await resolveBoardChannel(project); }
+		let qpath: string;
+		try {
+			const scope = await resolveBoardScope(project);
+			channel = scope.channel;
+			qpath = qualify(scope, path);
+		}
 		catch { throw new InventoryIncomplete("cannot resolve source channel"); }
 		let snapshot: CompleteSnapshot;
 		try {
@@ -559,13 +620,13 @@ export class BoardReservations {
 			const cached = this.readCompleteSnapshot(channel);
 			const now = this.now();
 			if (cached && cached.at <= now) {
-				const verdict = this.verdict(cached.holds.filter((h) => h.until > now), holder, path);
+				const verdict = this.verdict(cached.holds.filter((h) => h.until > now), holder, qpath);
 				if (verdict.covered || verdict.conflicts.length) return verdict;
 			}
 			throw error;
 		}
 		this.publishSnapshot(channel, snapshot);
-		return this.verdict(snapshot.holds, holder, path);
+		return this.verdict(snapshot.holds, holder, qpath);
 	}
 }
 

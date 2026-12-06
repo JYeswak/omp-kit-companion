@@ -1,7 +1,8 @@
 // Seat-facing reservation verbs on the Board adapter (bead ompkit-tnqyr.3).
 import { realpathSync } from "node:fs";
 import { runSync } from "./kitlib/run.ts";
-import { BoardReservations, ReservationReleaseUnverified, resolveBoardChannel, type Hold } from "./fleet-guard/board-reservations.ts";
+import { BoardReservations, ReservationReleaseUnverified, resolveBoardScope } from "./fleet-guard/board-reservations.ts";
+import type { Hold } from "./fleet-guard/board-reservations.ts";
 
 export interface ReservationRequest {
 	verb: "reserve" | "release" | "reservations";
@@ -46,8 +47,8 @@ export async function runReservation(req: ReservationRequest, board: BoardReserv
 	if (req.verb === "reserve" && !req.reason) return { code: 1, data: { overall: "REFUSED" }, error: { code: "REASON_REQUIRED", message: "reserve needs --reason BEAD", remediation: "Pass --reason with the bead id; nothing was reserved." } };
 	let channel: string | null = null;
 	try {
-		channel = await resolveBoardChannel(root);
-		const project = { channel };
+		const project = await resolveBoardScope(root);
+		channel = project.channel;
 		if (req.verb === "reserve") {
 			const grant = await board.reserve(project, holder, req.globs, req.ttl ?? 3600, req.reason);
 			const refused = grant.conflicts.length > 0 && grant.granted.length < req.globs.length;
