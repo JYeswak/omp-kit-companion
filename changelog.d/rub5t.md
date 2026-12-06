@@ -1,2 +1,0 @@
-### Fixed
-- The kit update postcheck no longer fails when `omp-kit pipeline run` ledgers or the scratch registry are rewritten by rename during the isolated test (the 0.2.171 install ended PARTIAL on eight such paths). The isolated test now runs fenced off from the state root's `pipeline/` and `scratch-roots/` namespaces, so changes there are attributed to live producers, while a test write there is denied and any other changed operator file still fails (ompkit-rub5t).

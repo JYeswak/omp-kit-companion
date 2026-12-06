@@ -1,2 +1,0 @@
-### Fixed
-- The orphan-reap runtime tests (`LSOFLOAD1`, and every test that launches a real interpreter) no longer fail under `omp-kit verify` or any omp host shell where `PI_TOUCH_SOCK` is set: the host's Python hook opened an extra unix socket in the fixture interpreter, which the orphan proof correctly refused as unattributed ownership, so the box failed 4 of 4 with `process-file-linkage-unproven`. The fixture interpreter now starts without the host's `PI_TOUCH_*` channel (ompkit-tkelq).
