@@ -1,0 +1,2 @@
+### Added
+- `atlas` (skills/toolbox-atlas): `atlas for <job>` routes an agent-phrased job to the strongest installed tool and says `no confident match` instead of guessing; `atlas instead <command>` names the stronger tool for a weak shell command or says none owns it; `atlas build` indexes PATH commands and skills; `atlas install-launcher` writes `~/.local/bin/atlas`. The `kit-tool-route` rule is now generated from the atlas routes (`atlas hints`) and also reminds on `du -sh`, `pkill`/`killall`, `git worktree add` and `strings` (ompkit-ibe2s).
