@@ -4,6 +4,18 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.176] - 2026-12-07
+
+### Changed
+
+- A Board outage at land (BOARD_UNREACHABLE) now defers the pipeline run at LANDING and the next tick lands the kept, reviewed candidate, and a fresh gate that fails in its step form ("RED <label> producer_rc=<n>") goes back to a builder; neither ends BLOCKED:land-1 and discards the build.
+
+### Fixed
+
+- A conveyor run whose declared paths are held by another run now waits instead of ending terminal: `omp-kit reserve` refuses with `RESERVATION_CONFLICT`, which the pipeline did not recognize, so four beads behind one lost land race ended `BLOCKED:reservation` within seconds. The refusal now records `DEFERRED:reservation` at admission and at the custody move before land, naming the holder, and serve retries it (ompkit-2xovj).
+- A run deferred at land (converge lock busy, red main, busy-machine gate, reservation) no longer holds its paths through the wait. The deferral releases the seat's hold, and the retry re-takes it just before it lands, so same-path beads are not blocked behind a waiting land (ompkit-2xovj).
+- A bead pipeline role that exits with an error and no result now records its real cause as the failure reason: the role's own terminal error, or else the end of its error output with `fleet-guard:` banner lines removed. Before, the reason was the banner at the start of the output, so the attempt log named the wrong cause.
+
 ## [0.2.175] - 2026-12-07
 
 ### Added
