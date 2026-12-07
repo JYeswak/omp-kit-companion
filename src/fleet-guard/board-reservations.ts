@@ -387,7 +387,7 @@ export class BoardReservations {
 		return { schema: COMPLETE_SNAPSHOT_SCHEMA, at, holds: holds.filter((h) => h.until > at) };
 	}
 
-	private readyTasks(channel: string, profile: string, label: string, budget: InventoryBudget): Promise<TaskRow[]> {
+	private readyTasks(channel: string, profile: string, label: string | undefined, budget: InventoryBudget): Promise<TaskRow[]> {
 		return this.inventory(channel, profile, "ready", budget, (row) => row, label);
 	}
 
@@ -496,126 +496,195 @@ export class BoardReservations {
 	}
 
 	/**
-	 * Reserve exclusive paths: check, reuse the holder's own hold if it has one, else cancel exact-path
-	 * lapses, claim a new task under a journaled idempotency key, then re-list.
-	 * If overlapping exclusive holds raced, the higher task id backs off.
+	 * Reserve exclusive paths. One call reads the channel's claimed holds once before its creates and once
+	 * after them, and lists lapsed tasks once; it never scans per path (RESSCAN1, bead ompkit-nmk0g).
+	 * Per path: refuse on another holder's overlap, reuse the holder's own hold if it has one, else cancel
+	 * exact-path lapses and claim a new task under a journaled idempotency key. After the single rescan a
+	 * created hold that an overlapping lower task id beat backs off. A call that fails part-way still
+	 * arbitrates the claims it created; if the rescan itself fails, every claim created in the call is ended.
 	 */
 	async reserve(project: ReservationProject, holder: string, paths: readonly string[], ttlS = 3600, reason = ""): Promise<Grant> {
 		const scope = await resolveBoardScope(project);
 		const channel = scope.channel;
 		const profile = boardProfile(holder);
 		const lease = Math.min(LEASE_MAX_S, Math.max(LEASE_MIN_S, Math.ceil(ttlS)));
-		const granted: Hold[] = [];
-		const refused: Hold[] = [];
-		for (const path of paths) {
+		if (!paths.length) return { granted: [], conflicts: [] };
+		const holderLabel = holder.slice(0, LABEL_MAX);
+		interface Slot { path: string; qpath: string; labelPath: string; own?: Hold; granted?: Hold; refused: Hold[] }
+		interface Created { slot: Slot; id: string; tok: Token; until: number }
+
+		const budget = inventoryBudget();
+		const epochs = new Map<string, unknown>();
+		const initial = await this.scanClaimed(channel, budget, epochs);
+		const tokens = this.readJson<Record<string, Token>>(this.tokensPath(profile), {});
+		// A path named twice is one hold: the later mention reports the first one's outcome.
+		const firstOf = new Map<string, Slot>();
+		const slots = paths.map((path): Slot => {
 			const qpath = qualify(scope, path);
-			const labels = { path: qpath.slice(0, LABEL_MAX), holder: holder.slice(0, LABEL_MAX), exclusive: "1" };
-			const budget = inventoryBudget();
-			const epochs = new Map<string, unknown>();
-			const initial = await this.scanClaimed(channel, budget, epochs);
-			const early = this.conflictsFor(initial.holds, holder, qpath);
-			if (early.length) { this.publishSnapshot(channel, initial); refused.push(...early); continue; }
+			return { path, qpath, labelPath: qpath.slice(0, LABEL_MAX), refused: [] };
+		});
+		const work: Slot[] = [];
+		for (const slot of slots) {
+			if (firstOf.has(slot.labelPath)) continue;
+			firstOf.set(slot.labelPath, slot);
+			slot.refused = this.conflictsFor(initial.holds, holder, slot.qpath);
+			if (slot.refused.length) continue;
 			// A1: the holder's own unexpired hold with a saved token is the hold: extend it in place, never create a second.
-			const tokens = this.readJson<Record<string, Token>>(this.tokensPath(profile), {});
-			const own = initial.holds.find((h) => {
-				if (h.holder !== labels.holder || h.path !== labels.path || !h.exclusive) return false;
+			slot.own = initial.holds.find((h) => {
+				if (h.holder !== holderLabel || h.path !== slot.labelPath || !h.exclusive) return false;
 				const saved = tokens[h.id];
 				return typeof epochs.get(h.id) === "number" && saved?.epoch === epochs.get(h.id) && typeof saved.token === "string" && saved.token.length > 0;
 			});
-			if (own) {
-				const saved = tokens[own.id]!;
-				let until = own.until;
-				let usable = true;
-				if (this.now() + lease * 1000 > until) {
-					let renewal;
-					try { renewal = await this.api("POST", "/tasks/" + own.id + "/renew", profile, { epoch: saved.epoch, token: saved.token, lease }); }
-					catch { throw new ReservationUnresolved(channel, own.id, saved.epoch); }
-					if (renewal.status === 200) {
-						const next = claimExpiry(object(renewal.body)?.until);
-						until = Number.isFinite(next) ? next : this.now() + lease * 1000;
-					} else usable = false; // the claim is no longer ours (lost or lapsed): fall through to a fresh hold
+			work.push(slot);
+		}
+		// One lapse listing, read before any write. It must see every holder's lapse on the paths about to be
+		// created, so it is filtered by path when one path needs a create and unfiltered when several do.
+		const creating = work.filter((slot) => !slot.own);
+		let lapses: { path?: string; rows: TaskRow[] } | undefined;
+		if (creating.length) {
+			const only = creating.length === 1 ? creating[0]!.labelPath : undefined;
+			lapses = { path: only, rows: await this.readyTasks(channel, profile, only === undefined ? undefined : `path=${only}`, budget) };
+		}
+
+		const created: Created[] = [];
+		const renewedUntil = new Map<string, number>();
+		let failure: { error: unknown } | undefined;
+		try {
+			for (const slot of work) {
+				const labels = { path: slot.labelPath, holder: holderLabel, exclusive: "1" };
+				const own = slot.own;
+				if (own) {
+					const saved = tokens[own.id]!;
+					let until = own.until;
+					let usable = true;
+					if (this.now() + lease * 1000 > until) {
+						let renewal;
+						try { renewal = await this.api("POST", "/tasks/" + own.id + "/renew", profile, { epoch: saved.epoch, token: saved.token, lease }); }
+						catch { throw new ReservationUnresolved(channel, own.id, saved.epoch); }
+						if (renewal.status === 200) {
+							const next = claimExpiry(object(renewal.body)?.until);
+							until = Number.isFinite(next) ? next : this.now() + lease * 1000;
+						} else usable = false; // the claim is no longer ours (lost or lapsed): fall through to a fresh hold
+					}
+					if (usable) {
+						this.journalDrop(profile, channel, labels.path);
+						renewedUntil.set(own.id, until);
+						slot.granted = { ...own, until, path: slot.qpath, holder, renewed: true };
+						continue;
+					}
 				}
-				if (usable) {
-					this.journalDrop(profile, channel, labels.path);
-					this.publishSnapshot(channel, { ...initial, holds: initial.holds.map((h) => h.id === own.id ? { ...h, until } : h) });
-					granted.push({ ...own, until, path: qpath, holder, renewed: true });
-					continue;
+				// Reclaiming an old id could beat a newer hold whose post-claim check already passed.
+				const label = `path=${labels.path}`;
+				// Only a hold whose renewal was just refused reaches a create the one listing did not cover.
+				const listed = lapses && (lapses.path === undefined || lapses.path === labels.path)
+					? lapses.rows : await this.readyTasks(channel, profile, label, inventoryBudget());
+				for (const t of listed) {
+					if (!t.exclusive || t.path !== labels.path) continue;
+					if (await this.cancelReady(channel, profile, label, t, "superseded after lapse") && t.holder === labels.holder)
+						this.saveToken(profile, t.id, undefined);
 				}
+				const text = ("reserve " + slot.path + (reason ? "\n\n" + reason : "")).slice(0, 10000);
+				let won: { id: string; tok: Token; until: number } | undefined;
+				for (let attempt = 0; !won; attempt++) {
+					const pend = this.journalCreate(profile, channel, labels.path, text, lease);
+					let response;
+					try {
+						response = await this.api("POST", "/tasks", profile, {
+							channel, text: pend.text, labels, claim: true, lease: pend.lease, id: pend.key, token: pend.token,
+						});
+					} catch {
+						// The create may have landed: the journal keeps its key and token for the retry to replay.
+						throw new ReservationUnresolved(channel, "unknown");
+					}
+					if (response.status === 409 && attempt === 0 && object(object(response.body)?.error)?.code === "duplicate_id") {
+						this.journalDrop(profile, channel, labels.path);
+						continue;
+					}
+					if (response.status !== 201) {
+						if (response.status < 500) this.journalDrop(profile, channel, labels.path);
+						throw new Error("Board reserve HTTP " + response.status);
+					}
+					const id = responseTaskId(response.body);
+					const claim = object(object(response.body)?.claim);
+					if (claim === undefined && taskId(id)) {
+						// A replayed key answers the task, never its claim: prove it is the hold this holder's lost create made.
+						const proved = await this.proveJournaled(channel, profile, labels, id, pend);
+						if (proved) { won = proved; break; }
+						this.journalDrop(profile, channel, labels.path); // a dead key (lapsed, finished, foreign): one fresh create
+						if (attempt > 0) throw new ReservationUnresolved(channel, id);
+						continue;
+					}
+					if (!taskId(id) || typeof claim?.epoch !== "number" || !Number.isSafeInteger(claim.epoch) || claim.epoch <= 0 ||
+						typeof claim.token !== "string" || !claim.token) throw new ReservationUnresolved(channel, taskId(id) ? id : "unknown");
+					won = { id, tok: { epoch: claim.epoch, token: claim.token }, until: claimExpiry(claim.until) };
+				}
+				try { this.saveToken(profile, won.id, won.tok); }
+				catch {
+					await this.disposeOwnClaim(channel, profile, won.id, won.tok, "could not persist reservation token");
+					throw new InventoryIncomplete("could not persist reservation token");
+				}
+				this.journalDrop(profile, channel, labels.path);
+				created.push({ slot, ...won });
 			}
-			// Reclaiming an old id could beat a newer hold whose post-claim check already passed.
-			const label = `path=${labels.path}`;
-			for (const t of await this.readyTasks(channel, profile, label, budget)) {
-				if (!t.exclusive || t.path !== labels.path) continue;
-				if (await this.cancelReady(channel, profile, label, t, "superseded after lapse") && t.holder === labels.holder)
-					this.saveToken(profile, t.id, undefined);
-			}
-			const text = ("reserve " + path + (reason ? "\n\n" + reason : "")).slice(0, 10000);
-			let won: { id: string; tok: Token; until: number } | undefined;
-			for (let attempt = 0; !won; attempt++) {
-				const pend = this.journalCreate(profile, channel, labels.path, text, lease);
-				let created;
-				try {
-					created = await this.api("POST", "/tasks", profile, {
-						channel, text: pend.text, labels, claim: true, lease: pend.lease, id: pend.key, token: pend.token,
-					});
-				} catch {
-					// The create may have landed: the journal keeps its key and token for the retry to replay.
-					throw new ReservationUnresolved(channel, "unknown");
-				}
-				if (created.status === 409 && attempt === 0 && object(object(created.body)?.error)?.code === "duplicate_id") {
-					this.journalDrop(profile, channel, labels.path);
-					continue;
-				}
-				if (created.status !== 201) {
-					if (created.status < 500) this.journalDrop(profile, channel, labels.path);
-					throw new Error("Board reserve HTTP " + created.status);
-				}
-				const id = responseTaskId(created.body);
-				const claim = object(object(created.body)?.claim);
-				if (claim === undefined && taskId(id)) {
-					// A replayed key answers the task, never its claim: prove it is the hold this holder's lost create made.
-					const proved = await this.proveJournaled(channel, profile, labels, id, pend);
-					if (proved) { won = proved; break; }
-					this.journalDrop(profile, channel, labels.path); // a dead key (lapsed, finished, foreign): one fresh create
-					if (attempt > 0) throw new ReservationUnresolved(channel, id);
-					continue;
-				}
-				if (!taskId(id) || typeof claim?.epoch !== "number" || !Number.isSafeInteger(claim.epoch) || claim.epoch <= 0 ||
-					typeof claim.token !== "string" || !claim.token) throw new ReservationUnresolved(channel, taskId(id) ? id : "unknown");
-				won = { id, tok: { epoch: claim.epoch, token: claim.token }, until: claimExpiry(claim.until) };
-			}
-			const { id, tok } = won;
-			try { this.saveToken(profile, id, tok); }
-			catch {
-				await this.disposeOwnClaim(channel, profile, id, tok, "could not persist reservation token");
-				throw new InventoryIncomplete("could not persist reservation token");
-			}
-			this.journalDrop(profile, channel, labels.path);
+		} catch (error) {
+			// Claims already created are not left unarbitrated: they go through the rescan below, then this is rethrown.
+			failure = { error };
+		}
+
+		const unconfirmed: Created[] = [];
+		const end = async (claim: Created, why: string): Promise<boolean> => {
+			try { await this.disposeOwnClaim(channel, profile, claim.id, claim.tok, why); return true; }
+			catch { unconfirmed.push(claim); return false; }
+		};
+		// A cleanup the Board did not confirm leaves a claimed task behind: it outranks the error that caused it.
+		const outcome = (error?: unknown): unknown => {
+			if (unconfirmed.length === 1) return new ReservationUnresolved(channel, unconfirmed[0]!.id, unconfirmed[0]!.tok.epoch);
+			if (unconfirmed.length) return new ReservationUnresolved(channel, unconfirmed.map((claim) => claim.id).join(", "));
+			return failure ? failure.error : error;
+		};
+		if (created.length) {
 			let current: CompleteSnapshot;
 			try {
 				current = await this.scanClaimed(channel, inventoryBudget());
 			} catch (error) {
-				await this.disposeOwnClaim(channel, profile, id, tok, "reservation rescan incomplete");
-				throw error;
+				for (const claim of created) await end(claim, "reservation rescan incomplete");
+				throw outcome(error);
 			}
-			const beaten = this.conflictsFor(current.holds, holder, qpath).filter((h) => compareIds(h.id, id) < 0);
-			if (beaten.length) {
-				await this.disposeOwnClaim(channel, profile, id, tok, "lost race");
-				this.publishSnapshot(channel, { ...current, holds: current.holds.filter((h) => h.id !== id) });
-				refused.push(...beaten);
-				continue;
+			const ended = new Set<string>();
+			for (const claim of created) {
+				const { slot, id } = claim;
+				const beaten = this.conflictsFor(current.holds, holder, slot.qpath).filter((h) => compareIds(h.id, id) < 0);
+				if (beaten.length) {
+					if (await end(claim, "lost race")) ended.add(id);
+					slot.refused = beaten;
+					continue;
+				}
+				const mine = current.holds.find((h) => h.id === id && h.holder === holderLabel && h.path === slot.labelPath && h.exclusive);
+				if (!mine || !Number.isFinite(claim.until)) {
+					if (await end(claim, "created reservation not attested")) ended.add(id);
+					failure ??= { error: new InventoryIncomplete("created reservation missing or invalid on rescan") };
+					continue;
+				}
+				slot.granted = { ...mine, path: slot.qpath, holder };
 			}
-			const mine = current.holds.find((h) => h.id === id && h.holder === labels.holder && h.path === labels.path && h.exclusive);
-			if (!mine || !Number.isFinite(won.until)) {
-				await this.disposeOwnClaim(channel, profile, id, tok, "created reservation not attested");
-				throw new InventoryIncomplete("created reservation missing or invalid on rescan");
-			}
-			try { this.publishSnapshot(channel, current); }
+			try { this.publishSnapshot(channel, ended.size ? { ...current, holds: current.holds.filter((h) => !ended.has(h.id)) } : current); }
 			catch (error) {
-				await this.disposeOwnClaim(channel, profile, id, tok, "reservation snapshot unavailable");
-				throw error;
+				for (const claim of created) if (claim.slot.granted) await end(claim, "reservation snapshot unavailable");
+				throw outcome(error);
 			}
-			granted.push({ ...mine, path: qpath, holder });
+		} else if (!failure) {
+			this.publishSnapshot(channel, renewedUntil.size
+				? { ...initial, holds: initial.holds.map((h) => renewedUntil.has(h.id) ? { ...h, until: renewedUntil.get(h.id)! } : h) }
+				: initial);
+		}
+		if (failure || unconfirmed.length) throw outcome();
+
+		const granted: Hold[] = [];
+		const refused: Hold[] = [];
+		for (const slot of slots) {
+			const first = firstOf.get(slot.labelPath)!;
+			if (first.granted) granted.push(first === slot ? first.granted : { ...first.granted, path: slot.qpath, renewed: true });
+			refused.push(...first.refused);
 		}
 		return { granted, conflicts: refused };
 	}

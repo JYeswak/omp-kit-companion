@@ -334,7 +334,8 @@ for (const verb of ["reserve", "release"] as const) {
 }
 
 for (const verb of ["reserve", "release"] as const) {
-	test(`BOARDLIVE-S4 BOARDRESHANDOFF1 ${verb} late ready-page failure precedes every POST`, async () => {
+	// RESSCAN1: the reserve case names two paths. No POST may precede a failed lapse listing, the first path's create included.
+	test(`BOARDLIVE-S4 BOARDRESHANDOFF1 ${verb}${verb === "reserve" ? " RESSCAN1" : ""} late ready-page failure precedes every POST`, async () => {
 		const { board, make, dir } = setup();
 		await make("a").listOpen("omp-kit");
 		const before = readFileSync(snapshotFile(dir), "utf8");
@@ -346,7 +347,7 @@ for (const verb of ["reserve", "release"] as const) {
 		const cursor = board.tasks.at(-2)!.id;
 		const trace = traceFetch((url) => url.searchParams.get("state") === "ready" && url.searchParams.has("after") ? new Response("", { status: 503 }) : undefined);
 		const a = make("a", trace.doFetch);
-		const outcome = a[verb]("omp-kit", "SeatA", [target]).catch((error: unknown) => String(error));
+		const outcome = a[verb]("omp-kit", "SeatA", verb === "reserve" ? ["first.ts", target] : [target]).catch((error: unknown) => String(error));
 		expect(await outcome).toContain("BOARD_INVENTORY_INCOMPLETE");
 		expect(trace.gets).toEqual(["claimed:first", "ready:first", `ready:${cursor}`]);
 		expect(trace.posts).toEqual([]);
@@ -519,36 +520,44 @@ for (const fault of ["rejected token", "wrong id", "wrong epoch", "not completed
 }
 
 for (const cleanup of ["confirmed", "unresolved"]) {
-	test(`BOARDRESHANDOFF1 post-claim rescan failure: own cleanup ${cleanup}`, async () => {
+	test(`BOARDRESHANDOFF1 RESSCAN1 post-claim rescan failure ends every claim created in the call: cleanup ${cleanup}`, async () => {
 		const { board, make, dir } = setup();
 		await make("a").listOpen("omp-kit");
 		const before = readFileSync(snapshotFile(dir), "utf8");
 		addPage(board, "claimed");
+		const cursor = board.tasks.at(-1)!.id;
 		const neighbor = addTask(board, "keep.ts", "SeatB");
 		const staleOwn = addTask(board, "keep-own.ts", "SeatA");
-		let created = false;
-		let completeBody: unknown;
+		const paths = [target, "src/mod/b.ts", "src/mod/c.ts"];
+		let creates = 0;
+		const completeBodies: unknown[] = [];
 		const trace = traceFetch(async (url, init) => {
 			if (init?.method === "POST" && url.pathname === "/api/board/tasks") {
 				const response = await fetch(url, init);
-				created = response.status === 201;
+				if (response.status === 201) creates++;
 				return response;
 			}
-			if (created && url.searchParams.get("state") === "claimed" && url.searchParams.has("after")) return new Response("", { status: 503 });
+			if (creates && url.searchParams.get("state") === "claimed" && url.searchParams.has("after")) return new Response("", { status: 503 });
 			if (init?.method === "POST" && url.pathname.endsWith("/complete")) {
-				completeBody = JSON.parse(String(init.body));
+				completeBodies.push(JSON.parse(String(init.body)));
 				if (cleanup === "unresolved") return new Response("", { status: 503 });
 			}
 		});
-		const result = await make("a", trace.doFetch).reserve("omp-kit", "SeatA", [target]).catch((error: unknown) => String(error));
-		const mine = board.tasks.at(-1)!;
+		const result = await make("a", trace.doFetch).reserve("omp-kit", "SeatA", paths).catch((error: unknown) => String(error));
+		const mine = board.tasks.slice(-paths.length);
+		expect(mine.map((t) => [t.labels.holder, t.labels.path])).toEqual(paths.map((path) => ["SeatA", path]));
 		expect(result).toContain(cleanup === "confirmed" ? "BOARD_INVENTORY_INCOMPLETE" : "BOARD_RESERVATION_UNRESOLVED");
-		expect(created).toBe(true);
-		expect(trace.posts).toEqual(["/api/board/tasks", `/api/board/tasks/${mine.id}/complete`]);
-		expect(completeBody).toMatchObject({ epoch: mine.epoch, token: mine.token });
-		expect([neighbor.state, staleOwn.state, mine.state]).toEqual(["claimed", "claimed", cleanup === "confirmed" ? "completed" : "claimed"]);
-		expect(resumeToken(dir, mine.id)()).toEqual(cleanup === "confirmed" ? undefined : { epoch: mine.epoch, token: mine.token });
-		expect(String(result)).not.toContain(mine.token);
+		// One rescan follows all three creates; its page-2 failure ends each of them, not only the last.
+		expect(trace.gets).toEqual(["claimed:first", `claimed:${cursor}`, "ready:first", "claimed:first", `claimed:${cursor}`]);
+		expect(trace.posts).toEqual([...paths.map(() => "/api/board/tasks"), ...mine.map((t) => `/api/board/tasks/${t.id}/complete`)]);
+		expect(completeBodies).toMatchObject(mine.map((t) => ({ epoch: t.epoch, token: t.token })));
+		expect([neighbor.state, staleOwn.state]).toEqual(["claimed", "claimed"]);
+		expect(mine.map((t) => t.state)).toEqual(mine.map(() => cleanup === "confirmed" ? "completed" : "claimed"));
+		for (const t of mine) {
+			expect(resumeToken(dir, t.id)()).toEqual(cleanup === "confirmed" ? undefined : { epoch: t.epoch, token: t.token });
+			expect(String(result)).not.toContain(t.token);
+			if (cleanup === "unresolved") expect(String(result)).toContain(String(t.id));
+		}
 		expect(readFileSync(snapshotFile(dir), "utf8")).toBe(before);
 	});
 }
@@ -897,4 +906,109 @@ test("RESIDEM1 release does not retry an HTTP refusal or a malformed read", asyn
 	await expect(make("a", trace.doFetch).release("omp-kit", "SeatA")).rejects.toThrow("BOARD_INVENTORY_INCOMPLETE");
 	expect(trace.gets).toEqual(["claimed:first"]);
 	expect(board.tasks[0]!.state).toBe("claimed");
+});
+
+test("RESSCAN1 a 21-path reserve makes 3 reads and 21 creates; repeating it reads once", async () => {
+	const { board, make, dir } = setup();
+	const foreign = addTask(board, "held/**", "SeatB");
+	const paths = Array.from({ length: 21 }, (_, n) => `src/file-${n}.ts`);
+	let requests = 0;
+	const trace = traceFetch(() => { requests++; return undefined; });
+	const a = make("a", trace.doFetch);
+	const grant = await a.reserve("omp-kit", "SeatA", paths, 600, "RESSCAN1");
+	expect(grant.conflicts).toEqual([]);
+	expect(grant.granted.map((h) => h.path)).toEqual(paths);
+	expect(trace.gets).toEqual(["claimed:first", "ready:first", "claimed:first"]);
+	expect(trace.posts).toEqual(paths.map(() => "/api/board/tasks"));
+	expect(requests).toBe(24);
+	expect(claimedTasks(board).map((t) => t.labels.path)).toEqual([foreign.labels.path, ...paths]);
+	expect(JSON.parse(readFileSync(snapshotFile(dir), "utf8")).holds.map(({ id }: { id: string }) => id)).toEqual(board.tasks.map((t) => String(t.id)));
+	// Every path is now the holder's own hold with a longer lease than asked: one read, no write, no second hold.
+	trace.gets.length = trace.posts.length = requests = 0;
+	const again = await a.reserve("omp-kit", "SeatA", paths, 60, "RESSCAN1");
+	expect(again.granted.map((h) => [h.id, h.renewed])).toEqual(grant.granted.map((h) => [h.id, true]));
+	expect([trace.gets, trace.posts, requests]).toEqual([["claimed:first"], [], 1]);
+	expect(board.tasks).toHaveLength(22);
+});
+
+test("RESSCAN1 a create beaten by a lower-id overlapping hold is disposed after the single rescan; the other creates stand", async () => {
+	const { board, make, dir } = setup();
+	const paths = ["src/a.ts", "src/b.ts", "src/c.ts"] as const;
+	let rival: FakeTask | undefined;
+	const trace = traceFetch((url, init) => {
+		// Another seat claims b.ts after the caller's first scan and just before the caller's own create of it: the lower id wins.
+		if (init?.method === "POST" && url.pathname === "/api/board/tasks" && JSON.parse(String(init.body)).labels.path === paths[1])
+			rival = addTask(board, paths[1], "SeatB");
+		return undefined;
+	});
+	const grant = await make("a", trace.doFetch).reserve("omp-kit", "SeatA", paths, 600, "RESSCAN1");
+	const mine = (path: string) => board.tasks.find((t) => t.labels.holder === "SeatA" && t.labels.path === path)!;
+	expect(grant.granted.map((h) => [h.id, h.path])).toEqual([[String(mine(paths[0]).id), paths[0]], [String(mine(paths[2]).id), paths[2]]]);
+	expect(grant.conflicts).toMatchObject([{ id: String(rival!.id), holder: "SeatB", path: paths[1] }]);
+	expect(trace.gets).toEqual(["claimed:first", "ready:first", "claimed:first"]);
+	expect(trace.posts).toEqual([...paths.map(() => "/api/board/tasks"), `/api/board/tasks/${mine(paths[1]).id}/complete`]);
+	expect(board.tasks.map((t) => [t.labels.holder, t.labels.path, t.state])).toEqual([
+		["SeatA", paths[0], "claimed"], ["SeatB", paths[1], "claimed"], ["SeatA", paths[1], "completed"], ["SeatA", paths[2], "claimed"],
+	]);
+	expect(resumeToken(dir, mine(paths[1]).id)()).toBeUndefined();
+	expect(JSON.parse(readFileSync(snapshotFile(dir), "utf8")).holds.map(({ id }: { id: string }) => id))
+		.toEqual([mine(paths[0]), rival!, mine(paths[2])].map((t) => String(t.id)));
+});
+
+test("RESSCAN1 one lapse listing serves every path: each path's lapses are cancelled, any holder's, and nothing else", async () => {
+	const { board, make } = setup();
+	const paths = ["src/a.ts", "src/b.ts"] as const;
+	const foreignLapse = addTask(board, paths[0], "SeatB", "ready");
+	const ownLapse = addTask(board, paths[1], "SeatA", "ready");
+	const bystander = addTask(board, "keep.ts", "SeatB", "ready");
+	const trace = traceFetch();
+	const grant = await make("a", trace.doFetch).reserve("omp-kit", "SeatA", paths, 600, "RESSCAN1");
+	expect(grant.granted.map((h) => h.path)).toEqual([...paths]);
+	// One listing, then only the exact-id recheck that precedes each cancel.
+	expect(trace.gets).toEqual(["claimed:first", "ready:first", `ready:${foreignLapse.id - 1}`, `ready:${ownLapse.id - 1}`, "claimed:first"]);
+	expect(trace.posts).toEqual([`/api/board/tasks/${foreignLapse.id}/cancel`, "/api/board/tasks", `/api/board/tasks/${ownLapse.id}/cancel`, "/api/board/tasks"]);
+	expect([foreignLapse.state, ownLapse.state, bystander.state]).toEqual(["canceled", "canceled", "ready"]);
+});
+
+test("RESSCAN1 a call that fails part-way still arbitrates what it created; the retry creates only the rest", async () => {
+	const { board, make } = setup();
+	const paths = ["src/a.ts", "src/b.ts", "src/c.ts"] as const;
+	let failing = true;
+	let rival: FakeTask | undefined;
+	const trace = traceFetch((url, init) => {
+		if (init?.method !== "POST" || url.pathname !== "/api/board/tasks") return undefined;
+		const path = JSON.parse(String(init.body)).labels.path;
+		if (failing && path === paths[0]) rival = addTask(board, paths[0], "SeatB"); // beats the caller's a.ts
+		if (failing && path === paths[2]) return new Response("", { status: 503 });
+		return undefined;
+	});
+	const a = make("a", trace.doFetch);
+	await expect(a.reserve("omp-kit", "SeatA", paths, 600, "RESSCAN1")).rejects.toThrow("Board reserve HTTP 503");
+	// The failed create ends the loop, not the call: the one rescan still runs and the beaten a.ts is ended, so it cannot block its winner.
+	expect(trace.gets).toEqual(["claimed:first", "ready:first", "claimed:first"]);
+	expect(board.tasks.map((t) => [t.labels.holder, t.labels.path, t.state])).toEqual([
+		["SeatB", paths[0], "claimed"], ["SeatA", paths[0], "completed"], ["SeatA", paths[1], "claimed"],
+	]);
+	expect(trace.posts).toEqual(["/api/board/tasks", "/api/board/tasks", "/api/board/tasks", `/api/board/tasks/${board.tasks[1]!.id}/complete`]);
+	const kept = String(board.tasks[2]!.id);
+	failing = false;
+	trace.gets.length = trace.posts.length = 0;
+	const retry = await a.reserve("omp-kit", "SeatA", paths, 60, "RESSCAN1");
+	expect(retry.conflicts).toMatchObject([{ id: String(rival!.id), holder: "SeatB" }]);
+	expect(retry.granted.map((h) => [h.path, h.renewed])).toEqual([[paths[1], true], [paths[2], undefined]]);
+	expect(retry.granted[0]!.id).toBe(kept);
+	expect(trace.gets).toEqual(["claimed:first", "ready:first", "claimed:first"]);
+	expect(trace.posts).toEqual(["/api/board/tasks"]);
+	expect(claimedTasks(board).map((t) => [t.labels.holder, t.labels.path])).toEqual([["SeatB", paths[0]], ["SeatA", paths[1]], ["SeatA", paths[2]]]);
+});
+
+test("RESSCAN1 a path named twice in one call is one hold", async () => {
+	const { board, make } = setup();
+	const trace = traceFetch();
+	const grant = await make("a", trace.doFetch).reserve("omp-kit", "SeatA", [target, "keep.ts", target], 600, "RESSCAN1");
+	expect(grant.granted.map((h) => [h.path, h.renewed])).toEqual([[target, undefined], ["keep.ts", undefined], [target, true]]);
+	expect(grant.granted[2]!.id).toBe(grant.granted[0]!.id);
+	expect(board.tasks.map((t) => [t.labels.path, t.state])).toEqual([[target, "claimed"], ["keep.ts", "claimed"]]);
+	expect(trace.gets).toEqual(["claimed:first", "ready:first", "claimed:first"]);
+	expect(trace.posts).toEqual(["/api/board/tasks", "/api/board/tasks"]);
 });
