@@ -297,12 +297,24 @@ role = packet["role"]
 result_file = packet["output"]["resultFile"]
 tokens = int(os.environ.get("OMP_ROLE_TOKENS", "1000"))
 verdicts = {"builder": os.environ.get("OMP_BUILDER_VERDICT", "DONE"), "reviewer": os.environ.get("OMP_REVIEWER_VERDICT", "APPROVE"), "verifier": os.environ.get("OMP_VERIFIER_VERDICT", "PASS")}
+# OMP_REVIEWER_VERDICTS="REWORK,APPROVE" gives the reviewers their verdicts in spawn order; the last value repeats.
+if role == "reviewer" and os.environ.get("OMP_REVIEWER_VERDICTS"):
+    seq = [v for v in os.environ["OMP_REVIEWER_VERDICTS"].split(",") if v]
+    counter = "${dir}/reviewer-spawns.count"
+    n = int(open(counter).read()) if os.path.exists(counter) else 0
+    open(counter, "w").write(str(n + 1))
+    verdicts["reviewer"] = seq[min(n, len(seq) - 1)]
 verdict = verdicts[role]
 file = {"v": 1, "bead": packet["bead"], "role": role, "agent": os.environ["OMP_LOG_LABEL"], "model": os.environ["OMP_LOG_MODEL"], "attempt": 1,
   "parentSha": packet.get("parentSha", ""), "candidateSha": "", "landedSha": packet.get("targetSha", ""),
   "independence": {"wroteChange": False, "wroteFixture": False, "priorRoles": []},
   "commands": [], "control": {"cmd": packet.get("passingControl", ""), "rc": 0}, "planted": {"cmd": packet.get("plantedFailure", ""), "rc": 1},
   "usage": {"calls": 1, "tokens": tokens}, "verdict": verdict, "findings": []}
+# OMP_REVIEWER_FINDINGS (a JSON array) is the reviewer's findings; OMP_BUILDER_PACKET_LOG (a file) gets each builder's packet, one JSON line per spawn.
+if role == "reviewer" and os.environ.get("OMP_REVIEWER_FINDINGS"):
+    file["findings"] = json.loads(os.environ["OMP_REVIEWER_FINDINGS"])
+if role == "builder" and os.environ.get("OMP_BUILDER_PACKET_LOG"):
+    with open(os.environ["OMP_BUILDER_PACKET_LOG"], "a") as log: log.write(json.dumps(packet) + "\\n")
 if role == "reviewer":
     # A reviewer binds the bytes it judged: the diff hash and the candidate commit the packet names.
     file["candidateSha"] = packet.get("targetSha", "")

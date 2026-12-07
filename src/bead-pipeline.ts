@@ -1989,7 +1989,7 @@ async function reviewerStation(
 	ledger: PipelineLedger,
 	env: Env,
 	opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance; reworks: number },
-): Promise<"approve" | "rework"> {
+): Promise<"approve" | { rework: string }> {
 	ledger.state = "REVIEWING";
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
 	const candidate = ledger.shas.candidate ?? "";
@@ -2027,8 +2027,11 @@ async function reviewerStation(
 	}
 	if (file.verdict === "REWORK") {
 		ledger.roles.reviewer.outcome = "REWORK";
-		event(ledger, `reviewer REWORK: ${(file.findings ?? []).join("; ").slice(0, 240)}`);
-		return "rework";
+		const findings = (file.findings ?? []).filter((line): line is string => typeof line === "string" && line.trim() !== "").map((line) => line.trim()).join("; ");
+		event(ledger, `reviewer REWORK: ${findings.slice(0, 240)}`);
+		// The rework builder's whole world is its packet: the reviewer's own words go in it, never nothing.
+		const reason = findings !== "" ? findings : `the reviewer asked for rework without findings; read ${roleResultFile(opts.resultDir, ledger.bead, "reviewer")} and fix what it names`;
+		return { rework: reason.slice(0, REWORK_REASON_MAX) };
 	}
 	throw new PipelineRefusal("REVIEWER_BAD_VERDICT", `reviewer verdict is ${JSON.stringify(file.verdict)}, not APPROVE or REWORK`);
 }
@@ -3337,6 +3340,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			for (;;) {
 				if (!approvedResume && (ledger.state === "BUILDING" || ledger.state === "REVIEWING")) {
 					let vote: "approve" | "rework";
+					let reviewerReason: string | null = null;
 					// A malformed candidate goes back to its builder before any reviewer is spawned.
 					const formatProblem = await commitFormatProblem(ledger, env, timeoutS);
 					const ratchetProblem = formatProblem === null ? await kitlibRatchetProblem(ledger, env, timeoutS) : null;
@@ -3345,7 +3349,9 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 					const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : "control red-green proof";
 					try {
 						if (problem === null) {
-							vote = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });
+							const judged = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });
+							vote = judged === "approve" ? "approve" : "rework";
+							if (judged !== "approve") reviewerReason = judged.rework;
 						} else {
 							event(ledger, `${problemKind} refused before review: ${problem}`);
 							vote = "rework";
@@ -3362,7 +3368,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 					if (reworks > 2) {
 						return finish("BLOCKED:rework-exhausted", problem === null ? "reviewer asked for a third rework; findings go to a new bead" : `the candidate was refused before review a third time (${problemKind}): ${problem}`);
 					}
-					const sent = await reworkRound(problem ?? undefined, false);
+					const sent = await reworkRound(problem ?? reviewerReason ?? undefined, false);
 					if (sent !== null) return sent;
 				} else {
 					break;
