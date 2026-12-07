@@ -456,7 +456,7 @@ out=$(cd "$BARE" && sh "$NOTES" product-beads --base-tag v0.2.31 --head "$eleven
 check "RELEASEFLOOR1: bare signing mirror attributes an exact retained deletion" 0 "$rc" "$out" '"count":11' '"ompkit-delete"' "$eleven"
 out=$(cd "$FLOOR" && sh "$NOTES" product-beads --base-tag v0.2.30 --head "$ten" 2>&1); rc=$?
 check "RELEASEFLOOR1: missing base provides no false pass" 1 "$rc" "$out" 'rev-parse'
-PREFLIGHT="$(dirname -- "$TRAIN")/release-preflight.sh"
+PREFLIGHT=${RELEASE_PREFLIGHT_MODULE:-"$(dirname -- "$TRAIN")/release-preflight.sh"}
 mkdir -p "$TMP/floor-bin"
 cat > "$TMP/floor-bin/gh" <<'SH'
 #!/bin/sh
@@ -472,6 +472,98 @@ out=$(PATH="$TMP/floor-bin:$PATH" sh "$PREFLIGHT" current_product_beads example/
 check "RELEASEFLOOR1: prior eligible output cannot authorize another SHA" 4 "$rc" "$out" "$floorbase" '"count":0'
 out=$(FLOOR_NEW_DRAFT=false PATH="$TMP/floor-bin:$PATH" sh "$PREFLIGHT" current_product_beads example/repo "$FLOOR" "$ten" v0.2.31 2>&1); rc=$?
 check "RELEASEFLOOR1: a newly published base invalidates an otherwise eligible allocation" 4 "$rc" "$out" 'RELEASE_PRODUCT_BASE_MOVED' 'v0.2.32'
+
+# EMERGENCYCUT1: an owner-signed permit admits exactly one count-only early release; everything else stays refused.
+# The fixture floor is 1 product bead, so the count-only case is the zero-bead head `zero` over base v0.2.33.
+EM="$TMP/emergency"
+mkdir -p "$EM/example__repo"
+ssh-keygen -q -t ed25519 -N '' -f "$TMP/em-owner" && ssh-keygen -q -t ed25519 -N '' -f "$TMP/em-rogue" || exit 1
+printf 'omp-kit-owner namespaces="omp-kit-emergency-release" %s\n' "$(cat "$TMP/em-owner.pub")" > "$EM/signers"
+zero_sha=$(git -C "$FLOOR" rev-parse "$zero"); base33=$(git -C "$FLOOR" rev-parse 'v0.2.33^{commit}')
+stamp() { python3 -c 'import sys, datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"; }
+PERMIT="$EM/example__repo/v0.2.34.json"
+mkpermit() { # [jq-filter [signing-key]]: build the exact permit, apply the filter, then sign what results
+	jq -n --arg issued "$(stamp -60)" --arg expires "$(stamp 3600)" --arg base "$base33" --arg src "$zero_sha" \
+		'{schema:1,repository:"example/repo",version:"0.2.34",base_tag:"v0.2.33",base_sha:$base,source_sha:$src,product_beads:0,reason:"owner-approved early cut J-fixture-1",actors:["fixture-owner"],issued_at:$issued,expires_at:$expires}' |
+		jq -c --arg b "$base33" --arg s "$zero_sha" --arg p1 "$(stamp -7200)" --arg p2 "$(stamp -3600)" --arg far "$(stamp 300000)" "${1:-.}" > "$PERMIT"
+	jq -cS . "$PERMIT" | ssh-keygen -q -Y sign -f "${2:-$TMP/em-owner}" -n omp-kit-emergency-release > "$PERMIT.sig" 2>/dev/null
+}
+run_em() { env GITHUB_ACTOR=fixture-owner OMP_KIT_EMERGENCY_DIR="$EM" FLOOR_NEW_TAG=v0.2.33 FLOOR_NEW_DRAFT=false PATH="$TMP/floor-bin:$PATH" sh "$PREFLIGHT" "$@" 2>&1; }
+refused() { # name filter-or-- [key]: the signed-then-filtered permit never admits
+	mkpermit "$2" ${3:+"$3"}
+	out=$(run_em current_product_beads example/repo "$FLOOR" "$zero" v0.2.33); rc=$?
+	check "EMERGENCYCUT1: $1" 4 "$rc" "$out" 'RELEASE_PRODUCT_FLOOR: 0/1' 'EMERGENCY_PERMIT_REFUSED'
+	printf '%s' "$out" | grep -q emergency_permit && { fail=$((fail + 1)); printf 'FAIL EMERGENCYCUT1: %s admitted\n' "$1"; }
+}
+
+rm -f "$PERMIT" "$PERMIT.sig"
+out=$(run_em current_product_beads example/repo "$FLOOR" "$zero" v0.2.33); rc=$?
+check "EMERGENCYCUT1: no permit leaves the ordinary count refusal" 4 "$rc" "$out" 'RELEASE_PRODUCT_FLOOR: 0/1' '"count":0'
+mkpermit
+out=$(run_em current_product_beads example/repo "$FLOOR" "$zero" v0.2.33); rc=$?
+check "EMERGENCYCUT1: the exact signed permit admits the count-only case and reports the actual count" 0 "$rc" "$out" '"count":0' '"remaining":1' '"emergency_permit":{"sha256"' 'EMERGENCY_ADMISSION: 0 of 1'
+floor_json=$(printf '%s\n' "$out" | grep '^{')
+check "EMERGENCYCUT1: the admission is one JSON document the hosted jq can read" 1 "$(printf '%s\n' "$floor_json" | wc -l | tr -d ' ')" "$floor_json" '"base_tag":"v0.2.33"'
+out=$(run_em product_beads "$FLOOR" v0.2.33 "$zero"); rc=$?
+check "EMERGENCYCUT1: an automatic caller that names no repository never consumes the permit" 4 "$rc" "$out" 'RELEASE_PRODUCT_FLOOR: 0/1'
+out=$(run_em product_beads "$FLOOR" v0.2.33 "$zero" example/repo); rc=$?
+check "EMERGENCYCUT1: the local cutter's pre-tag check shares the verifier" 0 "$rc" "$out" '"emergency_permit"'
+refused "wrong repository" '.repository = "other/repo"'
+refused "wrong version" '.version = "0.2.35"'
+refused "wrong source SHA" ".source_sha = \$b"
+refused "wrong base tag" '.base_tag = "v0.2.31"'
+refused "wrong base SHA" ".base_sha = \$s"
+refused "wrong actor" '.actors = ["someone-else"]'
+refused "expired permit" ".issued_at = \$p1 | .expires_at = \$p2"
+refused "permit longer than 72 hours" ".expires_at = \$far"
+refused "count not matching the observed one" '.product_beads = 3'
+refused "extra authority field" '. + {admin: true}'
+refused "no reason" '.reason = ""'
+refused "signature by another key" . "$TMP/em-rogue"
+mkpermit; printf 'garbage\n' > "$PERMIT.sig"
+out=$(run_em current_product_beads example/repo "$FLOOR" "$zero" v0.2.33); rc=$?
+check "EMERGENCYCUT1: a corrupted signature file" 4 "$rc" "$out" 'EMERGENCY_PERMIT_REFUSED'
+mkpermit; rm -f "$PERMIT.sig"
+out=$(run_em current_product_beads example/repo "$FLOOR" "$zero" v0.2.33); rc=$?
+check "EMERGENCYCUT1: a permit without its signature" 4 "$rc" "$out" 'EMERGENCY_PERMIT_REFUSED' 'lacks its signature'
+mkpermit; printf 'not json\n' > "$PERMIT"
+out=$(run_em current_product_beads example/repo "$FLOOR" "$zero" v0.2.33); rc=$?
+check "EMERGENCYCUT1: a malformed permit" 4 "$rc" "$out" 'EMERGENCY_PERMIT_REFUSED' 'not JSON'
+mkpermit; jq -c '.reason = "edited after the owner signed it"' "$PERMIT" > "$PERMIT.edit" && mv "$PERMIT.edit" "$PERMIT"
+out=$(run_em current_product_beads example/repo "$FLOOR" "$zero" v0.2.33); rc=$?
+check "EMERGENCYCUT1: a permit edited after signing" 4 "$rc" "$out" 'not the owner signature'
+# A valid permit never stands in for any other refusal: a moved base, or a head that is not on the base's line.
+mkpermit
+out=$(env GITHUB_ACTOR=fixture-owner OMP_KIT_EMERGENCY_DIR="$EM" PATH="$TMP/floor-bin:$PATH" sh "$PREFLIGHT" current_product_beads example/repo "$FLOOR" "$zero" v0.2.33 2>&1); rc=$?
+check "EMERGENCYCUT1: a valid permit cannot admit a moved published base" 4 "$rc" "$out" 'RELEASE_PRODUCT_BASE_MOVED'
+out=$(run_em product_beads "$FLOOR" v0.2.33 "$ten" example/repo); rc=$?
+check "EMERGENCYCUT1: a valid permit cannot admit a head that is not on the base line" 1 "$rc" "$out" 'is not an ancestor'
+# The draft is bound to the permit that admitted it.
+marker=$(sh "$PREFLIGHT" emergency_marker "$floor_json"); rc=$?
+check "EMERGENCYCUT1: the admitted cut states the permit digest for its draft" 0 "$rc" "$marker" '^Emergency release permit: sha256:[0-9a-f]\{64\}$'
+printf '[{"body":"Notes.\\n\\n%s\\n"}]\n' "$marker" > "$TMP/draft-ok.json"
+printf '[{"body":"Notes.\\n\\nEmergency release permit: sha256:%s\\n"}]\n' "$(printf '0%.0s' $(seq 64))" > "$TMP/draft-changed.json"
+printf '[{"body":"Notes."}]\n' > "$TMP/draft-bare.json"
+out=$(sh "$PREFLIGHT" emergency_draft "$floor_json" "$TMP/draft-ok.json" 2>&1); rc=$?
+check "EMERGENCYCUT1: a draft recording the permit digest passes" 0 "$rc" "$out"
+out=$(sh "$PREFLIGHT" emergency_draft "$floor_json" "$TMP/draft-changed.json" 2>&1); rc=$?
+check "EMERGENCYCUT1: a draft naming another permit digest refuses" 4 "$rc" "$out" 'EMERGENCY_DRAFT_CHANGED'
+out=$(sh "$PREFLIGHT" emergency_draft "$floor_json" "$TMP/draft-bare.json" 2>&1); rc=$?
+check "EMERGENCYCUT1: a draft that lost the permit digest refuses" 4 "$rc" "$out" 'EMERGENCY_DRAFT_CHANGED'
+out=$(sh "$PREFLIGHT" emergency_draft '{"count":10}' "$TMP/draft-bare.json" 2>&1); rc=$?
+check "EMERGENCYCUT1: an ordinary cut needs no permit marker" 0 "$rc" "$out"
+# Hosted runners write the permit from admin-only repository variables, then the same verifier decides.
+HOSTED="$TMP/hosted-emergency"
+out=$(env OMP_KIT_EMERGENCY_DIR="$HOSTED" sh "$PREFLIGHT" emergency_install example/repo 2>&1); rc=$?
+check "EMERGENCYCUT1: no configured permit installs nothing" 0 "$rc" "$out" 'no emergency permit configured'
+mkpermit
+out=$(env OMP_KIT_EMERGENCY_DIR="$HOSTED" EMERGENCY_RELEASE_PERMIT="$(cat "$PERMIT")" EMERGENCY_RELEASE_PERMIT_SIG="$(cat "$PERMIT.sig")" \
+	EMERGENCY_RELEASE_SIGNERS="$(cat "$EM/signers")" sh "$PREFLIGHT" emergency_install example/repo 2>&1); rc=$?
+check "EMERGENCYCUT1: configured variables install the permit" 0 "$rc" "$out" 'v0.2.34 installed'
+out=$(env GITHUB_ACTOR=fixture-owner OMP_KIT_EMERGENCY_DIR="$HOSTED" FLOOR_NEW_TAG=v0.2.33 FLOOR_NEW_DRAFT=false PATH="$TMP/floor-bin:$PATH" sh "$PREFLIGHT" current_product_beads example/repo "$FLOOR" "$zero" v0.2.33 2>&1); rc=$?
+check "EMERGENCYCUT1: the hosted copy of the permit is admitted by the same verifier" 0 "$rc" "$out" '"emergency_permit"'
+out=$(env GITHUB_ACTOR=another-actor OMP_KIT_EMERGENCY_DIR="$HOSTED" FLOOR_NEW_TAG=v0.2.33 FLOOR_NEW_DRAFT=false PATH="$TMP/floor-bin:$PATH" sh "$PREFLIGHT" current_product_beads example/repo "$FLOOR" "$zero" v0.2.33 2>&1); rc=$?
+check "EMERGENCYCUT1: a hosted dispatch by an actor the permit does not name refuses" 4 "$rc" "$out" 'permit does not bind this release: actor'
 
 printf '%s pass, %s fail\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

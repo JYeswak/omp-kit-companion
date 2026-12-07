@@ -29,14 +29,14 @@
 #                 is derived from a fresh clone of hosted main, reproduced independently at the published
 #                 source, and landed with `omp-kit land --exact-parent` (NEXTVERAUTO1); it is reported separately.
 #
-# Usage: scripts/release-local.sh [--version X.Y.Z | --next] [--source SHA] [--dry-run] [--install | --no-install] [--hotfix-decision J-YYYY-MM-DD-NN] [--caller-commit-next-version]
+# Usage: scripts/release-local.sh [--version X.Y.Z | --next] [--source SHA] [--dry-run] [--install | --no-install] [--hotfix-decision J-YYYY-MM-DD-NN] [--emergency-cut] [--caller-commit-next-version]
 # Resume only the next-version advance of a published release: --advance-only --fresh-main --version X.Y.Z
 # Resume a release stranded after its draft (tag and draft exist, attest failed):
 #   --resume-from-draft --version X.Y.Z (adopts the tag and draft, re-dispatches attest, then verify/install/next-version)
 # If interrupted after tagging but before draft creation, add --source <expected-full-sha>:
 #   rebuild, qualify and sign that exact source, adopt only its matching tag, then create the missing draft.
 # --caller-commit-next-version prepares the next-version paths/message without committing or pushing them.
-# It exits 3 while that caller-owned commit is pending (requires the caller's own main checkout).
+# It exits 3 while that caller-owned commit is pending (requires the caller's own main checkout). --emergency-cut (EMERGENCYCUT1) lets one owner-signed permit (release-preflight.sh emergency) admit a count-only early cut; automatic cuts never pass it.
 # Environment:
 #   TMPDIR                             an owned scratch directory (required); the build tree is removed on exit
 #   OMP_KIT_REPO                       GitHub repository (default: JYeswak/omp-kit-companion)
@@ -123,6 +123,7 @@ CALLER_COMMIT_NEXT_VERSION=0
 NEXT_VERSION_COMMIT_PENDING=0
 VERSION=''
 HOTFIX_DECISION=''
+EMERGENCY=0
 SOURCE=''
 NEXT=0
 TAG_PUSH_SECONDS=''
@@ -137,6 +138,7 @@ while [ "$#" -gt 0 ]; do
 		--fresh-main) FRESH_MAIN=1; shift ;;
 		--resume-from-draft) RESUME_FROM_DRAFT=1; shift ;;
 		--caller-commit-next-version) CALLER_COMMIT_NEXT_VERSION=1; shift ;;
+		--emergency-cut) EMERGENCY=1; shift ;;
 		--version) VERSION="${2:-}"; shift 2 ;;
 		--hotfix-decision)
 			sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" hotfix_decision "${2:-}" || exit 2
@@ -157,7 +159,10 @@ if [ "$ADVANCE_ONLY" = 1 ]; then
 	{ [ -n "$VERSION" ] && [ "$NEXT" = 0 ] && [ -z "$SOURCE" ] && [ "$DRY_RUN" = 0 ]; } ||
 		{ echo "release-local: use release-local --advance-only --version X.Y.Z without --next, --source or --dry-run" >&2; exit 2; }
 	[ -z "$HOTFIX_DECISION" ] || { echo "release-local: --hotfix-decision applies to publishing, not --advance-only" >&2; exit 2; }
+	[ "$EMERGENCY" = 0 ] || { echo "release-local: --emergency-cut applies to publishing, not --advance-only" >&2; exit 2; }
 fi
+[ "$EMERGENCY" = 0 ] || { [ -n "$VERSION" ] && [ "$NEXT" = 0 ] && [ "$DRY_RUN" = 0 ]; } ||
+	{ echo "release-local: --emergency-cut needs the exact --version its permit names, never --next or --dry-run" >&2; exit 2; }
 if [ "$FRESH_MAIN" = 1 ] && { [ "$ADVANCE_ONLY" != 1 ] || [ "$CALLER_COMMIT_NEXT_VERSION" = 1 ]; }; then
 	echo "release-local: --fresh-main is only for automatic --advance-only" >&2; exit 2
 fi
@@ -198,6 +203,18 @@ bounded() {
 	wait "$CHILD" || rc=$?
 	CHILD=''
 	return "$rc"
+}
+# EMERGENCYCUT1: the shared current-floor gate. Prints the floor JSON, keeps it in FLOOR_OUT and the draft-body line
+# that binds an emergency permit's digest in EMERGENCY_MARKER. A permit admits only a run started with --emergency-cut.
+FLOOR_OUT=''; EMERGENCY_MARKER=''
+floor_gate() {
+	local rc=0 scripts="${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}"
+	FLOOR_OUT="$(bounded 120 sh "$scripts/release-preflight.sh" current_product_beads "$REPO" "$ROOT" "$SOURCE" "$BASE_TAG" "${HOTFIX_DECISION:-}")" || rc=$?
+	[ -z "$FLOOR_OUT" ] || printf '%s\n' "$FLOOR_OUT"
+	[ "$rc" = 0 ] || return "$rc"
+	EMERGENCY_MARKER="$(sh "$scripts/release-preflight.sh" emergency_marker "$FLOOR_OUT")" || return 1
+	[ -z "$EMERGENCY_MARKER" ] || [ "${EMERGENCY:-0}" = 1 ] ||
+		{ echo "release-local: an emergency permit admitted this cut but --emergency-cut was not passed" >&2; return 1; }
 }
 STAGE=''; STAGE_T0=0
 stage() {
@@ -609,7 +626,9 @@ cadence="$(bounded 30 sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/rele
 [ -z "$cadence" ] || say "$cadence"
 BASE_TAG="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" releases "$VERSION" "$WORK/releases.json")" ||
 	die "release availability preflight failed"
-bounded 120 sh "$ROOT/scripts/release-preflight.sh" product_beads "$ROOT" "$BASE_TAG" "$SOURCE" ||
+EMERGENCY_REPO=''
+[ "${EMERGENCY:-0}" = 0 ] || EMERGENCY_REPO=$REPO
+bounded 120 sh "$ROOT/scripts/release-preflight.sh" product_beads "$ROOT" "$BASE_TAG" "$SOURCE" "$EMERGENCY_REPO" ||
 	die "not enough landed product beads for a new release"
 SOURCE="$(git -C "$ROOT" rev-parse "$SOURCE^{commit}")" || die "cannot resolve release source"
 bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" ||
@@ -1288,8 +1307,7 @@ if [ "${RESUME_FROM_TAG:-0}" = 0 ]; then
 fi
 bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" ||
 	die "CI_NOT_GREEN: CI changed while preparing $SOURCE; refusing tag"
-bounded 120 sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" current_product_beads "$REPO" "$ROOT" "$SOURCE" "$BASE_TAG" "${HOTFIX_DECISION:-}" ||
-	die "release cadence, product bead floor or published base changed; refusing tag"
+floor_gate || die "release cadence, product bead floor or published base changed; refusing tag"
 if [ "${RESUME_FROM_TAG:-0}" = 0 ]; then
 # This transport includes every unchanged local pre-push hook, not just the network.
 # 360s focused selection + 180s machinery + 180s checker contracts + 60s cached
@@ -1311,6 +1329,9 @@ substep draft.create-and-upload
 if [ -n "${HOTFIX_DECISION:-}" ]; then
 	printf '\n\nHotfix decision: %s\n' "$HOTFIX_DECISION" >>"$WORK/release-notes.md"
 fi
+if [ -n "$EMERGENCY_MARKER" ]; then
+	printf '\n\n%s\n' "$EMERGENCY_MARKER" >>"$WORK/release-notes.md"
+fi
 bounded 1800 gh release create "v$VERSION" --repo "$REPO" --verify-tag --draft --title "v$VERSION" \
 	--notes-file "$WORK/release-notes.md" "$DIST"/* ||
 	die "draft creation failed (tag v$VERSION exists); if no draft exists, retry: release-local --resume-from-draft --version $VERSION --source $SOURCE; otherwise resume without --source"
@@ -1326,8 +1347,12 @@ say "draft v$VERSION holds $(jq -r '[.assets[].name] | join(" ")' "$WORK/draft.j
 substep ''
 fi
 # -------------------------------------------------------------------------------------------------- 7. attest
-bounded 120 sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" current_product_beads "$REPO" "$ROOT" "$SOURCE" "$BASE_TAG" "${HOTFIX_DECISION:-}" ||
-	die "release cadence, product bead floor or published base changed; draft stays unpublished"
+floor_gate || die "release cadence, product bead floor or published base changed; draft stays unpublished"
+if [ -n "$EMERGENCY_MARKER" ]; then
+	bounded 120 gh release view "v$VERSION" --repo "$REPO" --json body >"$WORK/draft-body.json" || die "draft body readback failed; draft stays unpublished"
+	sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" emergency_draft "$FLOOR_OUT" "$WORK/draft-body.json" ||
+		die "the draft no longer records its emergency permit; draft stays unpublished"
+fi
 stage attest
 dispatched_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 substep attest.dispatch

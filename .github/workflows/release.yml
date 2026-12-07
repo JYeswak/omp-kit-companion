@@ -114,6 +114,15 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: .bun-version
+      - name: Install the owner emergency permit from admin-only repository variables (absent means the ordinary floor applies)
+        env:
+          EMERGENCY_RELEASE_PERMIT: ${{ vars.EMERGENCY_RELEASE_PERMIT }}
+          EMERGENCY_RELEASE_PERMIT_SIG: ${{ vars.EMERGENCY_RELEASE_PERMIT_SIG }}
+          EMERGENCY_RELEASE_SIGNERS: ${{ vars.EMERGENCY_RELEASE_SIGNERS }}
+        run: |
+          set -euo pipefail
+          echo "OMP_KIT_EMERGENCY_DIR=$RUNNER_TEMP/release-emergency" >> "$GITHUB_ENV"
+          OMP_KIT_EMERGENCY_DIR="$RUNNER_TEMP/release-emergency" sh scripts/release-preflight.sh emergency_install "$GITHUB_REPOSITORY"
       - name: Separate workflow execution authority from exact product identity
         id: identity
         env:
@@ -723,8 +732,21 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: .bun-version
+      - name: Install the owner emergency permit from admin-only repository variables (absent means the ordinary floor applies)
+        env:
+          EMERGENCY_RELEASE_PERMIT: ${{ vars.EMERGENCY_RELEASE_PERMIT }}
+          EMERGENCY_RELEASE_PERMIT_SIG: ${{ vars.EMERGENCY_RELEASE_PERMIT_SIG }}
+          EMERGENCY_RELEASE_SIGNERS: ${{ vars.EMERGENCY_RELEASE_SIGNERS }}
+        run: |
+          set -euo pipefail
+          echo "OMP_KIT_EMERGENCY_DIR=$RUNNER_TEMP/release-emergency" >> "$GITHUB_ENV"
+          OMP_KIT_EMERGENCY_DIR="$RUNNER_TEMP/release-emergency" sh scripts/release-preflight.sh emergency_install "$GITHUB_REPOSITORY"
       - name: Require the product-bead floor on the exact tag source
-        run: sh scripts/release-preflight.sh current_product_beads "$GITHUB_REPOSITORY" . "$GITHUB_SHA" "$BASE_TAG"
+        run: |
+          set -euo pipefail
+          floor="$(sh scripts/release-preflight.sh current_product_beads "$GITHUB_REPOSITORY" . "$GITHUB_SHA" "$BASE_TAG")"
+          printf '%s\n' "$floor"
+          sh scripts/release-preflight.sh emergency_draft "$floor" releases.json
       - name: Generate platform SBOMs from the packaged builder inventories
         run: |
           set -euo pipefail
@@ -765,7 +787,11 @@ jobs:
       - name: Attach verified signatures and SBOMs, then publish without regressive Latest
         run: |
           set -euo pipefail
-          sh scripts/release-preflight.sh current_product_beads "$GITHUB_REPOSITORY" . "$GITHUB_SHA" "$BASE_TAG"
+          floor="$(sh scripts/release-preflight.sh current_product_beads "$GITHUB_REPOSITORY" . "$GITHUB_SHA" "$BASE_TAG")"
+          printf '%s\n' "$floor"
+          # EMERGENCYCUT1: an emergency-admitted draft must still carry the exact permit digest it was admitted under.
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json body > draft-body.json
+          sh scripts/release-preflight.sh emergency_draft "$floor" draft-body.json
           python3 scripts/release-public-verify.py --public dist --source . \
             --version "$VERSION" --repo "$GITHUB_REPOSITORY" --attach-draft-siblings \
             darwin-arm64-none linux-arm64-gnu linux-x64-gnu

@@ -1054,3 +1054,169 @@ test("RELSCRIPTCOPY1 planted negative: without the re-exec the mid-run rewrite b
 	const { stdout } = await relcopyRun(false);
 	expect(stdout).not.toContain("behavior: original");
 }, fixtureDeadlineS(30) * 1_000);
+
+// EMERGENCYCUT1: one owner-signed, count-only permit reaches the normal release gate. Every binding failure, and every
+// other gate (CI, full-suite verdict, signing, draft integrity), still refuses before a tag or a publication.
+function emergencyFixture(work: string) {
+	const env = { ...gitFixtureEnv(work), GITHUB_ACTOR: "fixture-owner", OMP_KIT_EMERGENCY_DIR: join(work, "emergency") };
+	const sh = (argv: string[], over: Record<string, string> = {}) => {
+		const result = runFixture(argv, { cwd: work, env: { ...env, ...over }, floor_s: 30 });
+		const text = new TextDecoder();
+		return { rc: result.rc, out: text.decode(result.stdout), err: text.decode(result.stderr) };
+	};
+	const repo = join(work, "floor-repo");
+	mkdirSync(repo);
+	const git = (...args: string[]) => {
+		const result = sh(["git", "-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args]);
+		if (result.rc !== 0) throw new Error(result.err);
+		return result.out.trim();
+	};
+	git("init", "-q");
+	writeFileSync(join(repo, "package.json"), '{"version":"0.2.31"}\n');
+	git("add", "package.json");
+	git("commit", "-qm", "published stable base");
+	git("tag", "v0.2.31");
+	// Only release metadata since the tag: zero product beads against a floor of one.
+	mkdirSync(join(repo, "changelog.d"));
+	writeFileSync(join(repo, "package.json"), '{"version":"0.2.32"}\n');
+	writeFileSync(join(repo, "changelog.d/ompkit-meta.md"), "### Changed\n- Prepared the next version.\n");
+	git("add", "package.json", "changelog.d/ompkit-meta.md");
+	git("commit", "-qm", "prepare next version", "-m", "Bead: ompkit-meta");
+	const base = git("rev-parse", "v0.2.31^{commit}"), source = git("rev-parse", "HEAD");
+	const bin = join(work, "bin");
+	mkdirSync(bin);
+	writeFileSync(join(bin, "gh"), `#!/bin/sh
+case "$*" in
+	'api --paginate --slurp repos/example/repo/releases?per_page=100') printf '[[{"tag_name":"v0.2.31","draft":false,"prerelease":false}]]\\n' ;;
+	'run list --repo example/repo --workflow ci.yml --commit '*) printf '[{"databaseId":7,"headSha":"%s","status":"in_progress","conclusion":null,"event":"push"}]\\n' "$RED_SHA" ;;
+	*) exit 97 ;;
+esac
+`, { mode: 0o755 });
+	for (const name of ["owner", "rogue"]) sh(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", join(work, name)]);
+	mkdirSync(join(work, "emergency/example__repo"), { recursive: true });
+	writeFileSync(join(work, "emergency/signers"), `omp-kit-owner namespaces="omp-kit-emergency-release" ${readFileSync(join(work, "owner.pub"), "utf8")}`);
+	const iso = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+	const permitPath = join(work, "emergency/example__repo/v0.2.32.json");
+	const install = (over: Record<string, unknown> = {}, key = "owner") => {
+		writeFileSync(permitPath, JSON.stringify({ schema: 1, repository: "example/repo", version: "0.2.32", base_tag: "v0.2.31", base_sha: base,
+			source_sha: source, product_beads: 0, reason: "owner-approved early cut J-fixture-2", actors: ["fixture-owner"],
+			issued_at: iso(-60), expires_at: iso(3600), ...over }));
+		const signed = sh(["bash", "-c", 'jq -cS . "$1" | ssh-keygen -q -Y sign -f "$2" -n omp-kit-emergency-release > "$1.sig"', "sign", permitPath, join(work, key)]);
+		expect(signed.rc, signed.err).toBe(0);
+	};
+	const preflight = (...args: string[]) => sh(["sh", join(ROOT, "scripts/release-preflight.sh"), ...args], { PATH: `${bin}:${process.env.PATH}`, RED_SHA: source });
+	return { repo, base, source, sh, install, iso, preflight, permitPath };
+}
+
+test("EMERGENCYCUT1 the exact owner permit admits a count-only cut for the local pre-tag, signer and hosted checks; nothing else does", () => {
+	const work = realpathSync(ownedTmp("emergencycut", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+	try {
+		const f = emergencyFixture(work);
+		const floor = ["current_product_beads", "example/repo", f.repo, f.source, "v0.2.31"];
+		const local = ["product_beads", f.repo, "v0.2.31", f.source, "example/repo"];
+		const refused = (args: string[], needle: string) => {
+			const result = f.preflight(...args);
+			expect(result.rc, result.out + result.err).toBe(4);
+			expect(result.out + result.err).toContain(needle);
+			expect(result.out).not.toContain("emergency_permit");
+		};
+		// No permit: the ordinary count refusal stands for every caller.
+		refused(floor, "RELEASE_PRODUCT_FLOOR: 0/1");
+		f.install();
+		// A caller that names no repository (autocut, readiness) never consumes the permit.
+		refused(["product_beads", f.repo, "v0.2.31", f.source], "RELEASE_PRODUCT_FLOOR: 0/1");
+		for (const args of [floor, local]) {
+			const admitted = f.preflight(...args);
+			expect(admitted.rc, admitted.err).toBe(0);
+			const body = JSON.parse(admitted.out.trim());
+			expect(body).toMatchObject({ count: 0, minimum: 1, remaining: 1, source_sha: f.source });
+			expect(body.emergency_permit.sha256).toMatch(/^[0-9a-f]{64}$/);
+			expect(admitted.err).toContain("EMERGENCY_ADMISSION: 0 of 1");
+		}
+		// Planted: each binding the permit names, wrong in turn, refuses with that binding named.
+		const wrong: [string, Record<string, unknown>][] = [
+			["repository", { repository: "other/repo" }], ["version", { version: "0.2.33" }],
+			["source_sha", { source_sha: f.base }], ["base_tag", { base_tag: "v0.2.30" }], ["base_sha", { base_sha: f.source }],
+			["actor", { actors: ["another-actor"] }], ["window", { issued_at: f.iso(-7200), expires_at: f.iso(-3600) }],
+			["window", { expires_at: f.iso(300_000) }], ["product_beads", { product_beads: 4 }], ["fields", { admin: true }],
+		];
+		for (const [binding, over] of wrong) {
+			f.install(over);
+			refused(floor, `permit does not bind this release: ${binding}`);
+			refused(local, "EMERGENCY_PERMIT_REFUSED");
+		}
+		f.install({}, "rogue");
+		refused(floor, "not the owner signature");
+		f.install();
+		writeFileSync(f.permitPath, readFileSync(f.permitPath, "utf8").replace("owner-approved", "edited-after-signing"));
+		refused(floor, "not the owner signature");
+		// A valid permit is not a general skip: CI stays its own gate, and a moved base refuses.
+		f.install();
+		const ci = f.preflight("ci", "example/repo", f.source);
+		expect(ci.rc).toBe(1);
+		expect(ci.out).toContain("CI_NOT_GREEN");
+		refused(["current_product_beads", "example/repo", f.repo, f.source, "v0.2.30"], "RELEASE_PRODUCT_BASE_MOVED");
+		// The draft stays bound to the permit that admitted it.
+		const admitted = f.preflight(...floor).out.trim();
+		const marker = f.preflight("emergency_marker", admitted).out.trim();
+		expect(marker).toMatch(/^Emergency release permit: sha256:[0-9a-f]{64}$/);
+		const draft = (body: string) => { writeFileSync(join(work, "draft.json"), JSON.stringify([{ body }])); return f.preflight("emergency_draft", admitted, join(work, "draft.json")); };
+		expect(draft(`Notes.\n\n${marker}\n`).rc).toBe(0);
+		expect(draft("Notes.").rc).toBe(4);
+		expect(draft(`Notes.\n\nEmergency release permit: sha256:${"0".repeat(64)}\n`).out + draft("x").err).toContain("EMERGENCY_DRAFT_CHANGED");
+	} finally { rmSync(work, { recursive: true, force: true }); }
+}, fixtureDeadlineS(60) * 1_000);
+
+test("EMERGENCYCUT1 the local cutter and hosted publication consume the permit only on an explicit manual path", () => {
+	const script = readFileSync(join(ROOT, "scripts/release-local.sh"), "utf8");
+	// Pre-tag count check names the repository only for --emergency-cut; both current-floor gates share one function.
+	expect(script).toContain('[ "${EMERGENCY:-0}" = 0 ] || EMERGENCY_REPO=$REPO');
+	expect(script).toContain('product_beads "$ROOT" "$BASE_TAG" "$SOURCE" "$EMERGENCY_REPO"');
+	expect(script.split("\nfloor_gate ||").length - 1).toBe(2);
+	expect(script).not.toContain('release-preflight.sh" current_product_beads "$REPO" "$ROOT" "$SOURCE" "$BASE_TAG" "${HOTFIX_DECISION:-}" ||');
+	// The floor and CI gates precede the tag push; the permit digest enters the draft body and is re-read before attest.
+	const push = script.indexOf('push --porcelain origin "$SOURCE:refs/tags/v$VERSION"');
+	expect(push).toBeGreaterThan(0);
+	for (const gate of ["product_beads", '"$ROOT/scripts/release-preflight.sh" ci "$REPO"', "floor_gate ||", "require_main_verdict"])
+	{
+		expect(script.indexOf(gate), gate).toBeGreaterThan(0);
+		expect(script.indexOf(gate), gate).toBeLessThan(push);
+	}
+	expect(script).toContain('printf \'\\n\\n%s\\n\' "$EMERGENCY_MARKER" >>"$WORK/release-notes.md"');
+	expect(script.indexOf("emergency_draft")).toBeGreaterThan(push);
+	expect(script.indexOf("emergency_draft")).toBeLessThan(script.indexOf("gh workflow run release.yml"));
+	// Hosted: the permit comes only from admin-only repository variables, never a dispatch input, before every floor check.
+	expect(Object.keys(release.on.workflow_dispatch!.inputs!).filter(name => /emergency|permit/i.test(name))).toEqual([]);
+	for (const jobName of ["validate-tag", "attest-local"]) {
+		const steps = release.jobs[jobName]!.steps!;
+		const install = steps.findIndex(step => (step.run ?? "").includes("emergency_install"));
+		const floor = steps.findIndex(step => (step.run ?? "").includes("current_product_beads"));
+		expect(install, jobName).toBeGreaterThan(-1);
+		expect(install, jobName).toBeLessThan(floor);
+	}
+	const workflow = readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8");
+	expect(workflow).toContain("${{ vars.EMERGENCY_RELEASE_PERMIT }}");
+	expect(workflow).not.toMatch(/secrets\.EMERGENCY|inputs\.[a-z_]*(emergency|permit)/i);
+	const publish = release.jobs["attest-local"]!.steps!.find(step => (step.run ?? "").includes("--draft=false"))!.run!;
+	expect(publish.indexOf("emergency_draft")).toBeGreaterThan(-1);
+	expect(publish.indexOf("emergency_draft")).toBeLessThan(publish.indexOf("--draft=false"));
+});
+
+test("EMERGENCYCUT1 --emergency-cut is refused without the exact version, or for a dry run, --next or an advance", () => {
+	const work = realpathSync(ownedTmp("emergencycut-args", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+	try {
+		const executable = hostPreflight(work);
+		const attempt = (...args: string[]) => {
+			const result = runFixture(["bash", executable, ...args], { cwd: ROOT, env: { ...gitFixtureEnv(work), RELEASE_TEST_BIN: work, TMPDIR: work }, floor_s: 30 });
+			return { rc: result.rc, err: new TextDecoder().decode(result.stderr) };
+		};
+		for (const args of [["--emergency-cut"], ["--emergency-cut", "--next"], ["--emergency-cut", "--version", "9.9.9", "--dry-run"]]) {
+			const result = attempt(...args);
+			expect(result.rc, result.err).toBe(2);
+			expect(result.err).toContain("--emergency-cut needs the exact --version");
+		}
+		const advance = attempt("--emergency-cut", "--advance-only", "--version", "9.9.9");
+		expect(advance.rc, advance.err).toBe(2);
+		expect(advance.err).toContain("--emergency-cut applies to publishing");
+	} finally { rmSync(work, { recursive: true, force: true }); }
+}, fixtureDeadlineS(30) * 1_000);
