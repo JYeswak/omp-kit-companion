@@ -54,7 +54,7 @@ export type PipelineState =
  * The station a deferred ledger resumes at. `ADMITTED`: the admission (gates, claim, declared-path reserve);
  * `RESERVING`: the custody move after APPROVE and the green replay; `LANDING`: the land; `VERIFYING`: the close (a pending hosted CI).
  */
-export type DeferFrom = "ADMITTED" | "RESERVING" | "LANDING" | "VERIFYING";
+export type DeferFrom = "ADMITTED" | "RESERVING" | "LANDING" | "VERIFYING" | "REPLAYING";
 
 /** A wait that clears by itself (load, a held reservation, a busy converge lock, an unreachable Board), as a run returns it. */
 export interface DeferredInfo {
@@ -107,6 +107,16 @@ export interface EvidenceRecord {
 	outcome: EvidenceOutcome;
 	role: string;
 	replayClass: ReplayClass;
+}
+
+/** One run of a replay box, kept whole in the ledger by the `DEFERRED:replay-env` wait: the commit, exit, bun's summary counts when its output has them, and the last 8000 characters of output. */
+export interface RunEvidence {
+	sha: string;
+	rc: number | null;
+	timedOut: boolean;
+	pass: number | null;
+	fail: number | null;
+	output: string;
 }
 
 /**
@@ -171,6 +181,8 @@ export interface PipelineLedger {
 	deferredFrom?: DeferFrom;
 	deferredSince?: string;
 	deferredTicks?: number;
+	/** REPLAYENV1: the replay box that missed at the candidate and at the parent alike, with both runs. Set by the `DEFERRED:replay-env` wait, deleted when the replay goes green. */
+	replayEnv?: { box: string; at: string; candidate: RunEvidence; parent: RunEvidence };
 	updatedAt: string;
 }
 
@@ -567,7 +579,7 @@ function deferMaxTicks(env: Env): number {
 	return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_DEFER_MAX_TICKS;
 }
 
-const DEFER_RESUME_STATE: Record<DeferFrom, PipelineState> = { ADMITTED: "ADMITTED", RESERVING: "REVIEWING", LANDING: "LANDING", VERIFYING: "VERIFYING" };
+const DEFER_RESUME_STATE: Record<DeferFrom, PipelineState> = { ADMITTED: "ADMITTED", RESERVING: "REVIEWING", LANDING: "LANDING", VERIFYING: "VERIFYING", REPLAYING: "REVIEWING" };
 
 /** A deferred ledger the tick found: what it carries into the next attempt. */
 interface ResumedDeferral {
@@ -1465,27 +1477,7 @@ export async function controlRedProblem(ledger: PipelineLedger, env: Env, accept
 	if (overlay.length === 0) {
 		return `NO_TEST_PATH: the candidate changed no test path (a tests/, test/, spec/, __tests__/ or Tests/ path, or a *.test.*, *.spec.*, *_test.* or *Tests.* file; no test proves the change); add or change a test that fails against the old code and passes with the change`;
 	}
-	let at = ledger.checkouts.find((entry) => entry.role === "parent");
-	if (at === undefined) {
-		const name = checkoutName(ledger.bead, "parent", ledger.attempt);
-		const created = await sh([bin(env, "PIPELINE_OVNFS", "ovnfs"), "new", "--name", name, "--rev", ledger.parent], { cwd: ledger.repo, env, timeoutS });
-		const path = created.stdout.trim().split("\n").pop() ?? "";
-		if (created.rc !== 0 || path === "" || !path.startsWith("/")) {
-			throw new PipelineRefusal("BLOCKED:parent-checkout", `parent checkout at ${ledger.parent} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
-		}
-		at = { name, path, role: "parent" };
-		ledger.checkouts.push(at);
-		await awaitCheckoutVisible(ledger, env, path);
-	}
-	// The new tip after a re-parent is not in a checkout that predates it.
-	const haveParent = await runGit(env, at.path, ["cat-file", "-e", `${ledger.parent}^{commit}`], timeoutS);
-	if (haveParent.rc !== 0) await runGit(env, at.path, ["fetch", "--no-tags", "--quiet", ledger.repo, ledger.parent], timeoutS);
-	// A previous round's overlay must not survive into this candidate's proof.
-	const reset = await runGit(env, at.path, ["reset", "--hard", "-q", ledger.parent], timeoutS);
-	const cleaned = reset.rc === 0 ? await runGit(env, at.path, ["clean", "-fdq"], timeoutS) : reset;
-	if (cleaned.rc !== 0) {
-		throw new PipelineRefusal("BLOCKED:parent-overlay", `the parent checkout could not be reset (rc ${String(cleaned.rc)}): ${cleaned.stderr.slice(0, 160)}`);
-	}
+	const at = await prepareParentCheckout(ledger, env, timeoutS);
 	const owned = ownedTmp("pipeline-overlay");
 	try {
 		const archive = join(owned.path, "candidate-overlay.tar");
@@ -1506,6 +1498,34 @@ export async function controlRedProblem(ledger: PipelineLedger, env: Env, accept
 	}
 	event(ledger, `control box [${control.label}] is red at the parent ${ledger.parent.slice(0, 12)} with ${String(overlay.length)} candidate test path(s) overlaid (rc ${String(ran.rc)})`);
 	return null;
+}
+
+/**
+ * The parent checkout for a proof at `ledger.parent`: created once per ledger (role "parent"), fetched when a re-parent moved
+ * the tip past it, then hard-reset and cleaned so no earlier round's overlay or build output survives into this run.
+ */
+async function prepareParentCheckout(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<PipelineLedger["checkouts"][number]> {
+	let at = ledger.checkouts.find((entry) => entry.role === "parent");
+	if (at === undefined) {
+		const name = checkoutName(ledger.bead, "parent", ledger.attempt);
+		const created = await sh([bin(env, "PIPELINE_OVNFS", "ovnfs"), "new", "--name", name, "--rev", ledger.parent], { cwd: ledger.repo, env, timeoutS });
+		const path = created.stdout.trim().split("\n").pop() ?? "";
+		if (created.rc !== 0 || path === "" || !path.startsWith("/")) {
+			throw new PipelineRefusal("BLOCKED:parent-checkout", `parent checkout at ${ledger.parent} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
+		}
+		at = { name, path, role: "parent" };
+		ledger.checkouts.push(at);
+		await awaitCheckoutVisible(ledger, env, path);
+	}
+	// The new tip after a re-parent is not in a checkout that predates it.
+	const haveParent = await runGit(env, at.path, ["cat-file", "-e", `${ledger.parent}^{commit}`], timeoutS);
+	if (haveParent.rc !== 0) await runGit(env, at.path, ["fetch", "--no-tags", "--quiet", ledger.repo, ledger.parent], timeoutS);
+	const reset = await runGit(env, at.path, ["reset", "--hard", "-q", ledger.parent], timeoutS);
+	const cleaned = reset.rc === 0 ? await runGit(env, at.path, ["clean", "-fdq"], timeoutS) : reset;
+	if (cleaned.rc !== 0) {
+		throw new PipelineRefusal("BLOCKED:parent-overlay", `the parent checkout could not be reset (rc ${String(cleaned.rc)}): ${cleaned.stderr.slice(0, 160)}`);
+	}
+	return at;
 }
 
 /**
@@ -2203,6 +2223,9 @@ export interface DriverReplayResult {
 	records: EvidenceRecord[];
 }
 
+/** Called when a box misses its stated outcome at the candidate, before the refusal is thrown. It may throw a `PipelineDeferral`; otherwise it returns text appended to the refusal's detail. */
+type ReplayMissHook = (box: AcceptanceBox, run: { rc: number | null; timedOut: boolean; output: string }) => Promise<string>;
+
 /**
  * The driver itself replays every acceptance box in a checkout at the given
  * SHA (code only, zero model calls). Each box passes iff its rc matches the
@@ -2216,6 +2239,7 @@ export async function driverReplayAt(
 	sha: string,
 	acceptance: BeadAcceptance,
 	timeoutS: number,
+	onMiss?: ReplayMissHook,
 ): Promise<DriverReplayResult> {
 	ensureBoxes(ledger, acceptance);
 	const records: EvidenceRecord[] = [];
@@ -2224,13 +2248,15 @@ export async function driverReplayAt(
 		const output = `${run.stdout}\n${run.stderr}`;
 		if (run.timedOut) {
 			records.push(recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: null, output, passed: false }));
-			throw new PipelineRefusal("BLOCKED:replay-fail", `driver replay: box [${box.label}] timed out at ${sha.slice(0, 12)}; land refused`);
+			const note = onMiss === undefined ? "" : await onMiss(box, { rc: null, timedOut: true, output });
+			throw new PipelineRefusal("BLOCKED:replay-fail", `driver replay: box [${box.label}] timed out at ${sha.slice(0, 12)}; land refused${note}`);
 		}
 		const verdict = judge(box.expected, run.rc, output);
 		const passed = verdict.pass;
 		records.push(recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: run.rc, output, passed }));
 		if (!passed) {
-			throw new PipelineRefusal("BLOCKED:replay-fail", `driver replay: box [${box.label}] \`${box.cmd}\` exited rc ${String(run.rc)}, which does not meet its stated outcome "${box.expected}" (${verdict.detail}) at ${sha.slice(0, 12)}; land refused`);
+			const note = onMiss === undefined ? "" : await onMiss(box, { rc: run.rc, timedOut: false, output });
+			throw new PipelineRefusal("BLOCKED:replay-fail", `driver replay: box [${box.label}] \`${box.cmd}\` exited rc ${String(run.rc)}, which does not meet its stated outcome "${box.expected}" (${verdict.detail}) at ${sha.slice(0, 12)}; land refused${note}`);
 		}
 	}
 	event(ledger, `driver replay green at ${sha.slice(0, 12)}: ${records.map((record) => `${record.box}=${record.id}`).join(" ")}`);
@@ -2287,7 +2313,7 @@ async function bringCandidateIntoRepo(ledger: PipelineLedger, env: Env, candidat
  * acted on only when the driver's own replay is green, so a reviewer that
  * waves through a passing planted failure can never reach land.
  */
-async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; acceptance: BeadAcceptance; serial?: number }): Promise<void> {
+async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; acceptance: BeadAcceptance; serial?: number; parentCheck?: boolean }): Promise<void> {
 	const candidate = ledger.shas.candidate ?? "";
 	await bringCandidateIntoRepo(ledger, env, candidate, opts.timeoutS);
 	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
@@ -2299,7 +2325,86 @@ async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	}
 	ledger.checkouts.push({ name, path: replayPath, role: "replay" });
 	await awaitCheckoutVisible(ledger, env, replayPath);
-	await driverReplayAt(ledger, env, replayPath, candidate, opts.acceptance, opts.timeoutS);
+	const onMiss: ReplayMissHook | undefined = opts.parentCheck === true
+		? (box, run) => parentMissCheck(ledger, env, { box, run, candidate, acceptance: opts.acceptance, timeoutS: opts.timeoutS })
+		: undefined;
+	await driverReplayAt(ledger, env, replayPath, candidate, opts.acceptance, opts.timeoutS, onMiss);
+}
+
+/** What a bun test run reports in its summary: the `N pass` and `N fail` lines; null for a count the output does not carry. */
+function testCounts(output: string): { pass: number | null; fail: number | null } {
+	const pass = /^\s*(\d+) pass\s*$/m.exec(output);
+	const fail = /^\s*(\d+) fail\s*$/m.exec(output);
+	return { pass: pass === null ? null : Number(pass[1]), fail: fail === null ? null : Number(fail[1]) };
+}
+
+function runEvidence(sha: string, run: { rc: number | null; timedOut: boolean; output: string }): RunEvidence {
+	return { sha, rc: run.rc, timedOut: run.timedOut, ...testCounts(run.output), output: run.output.slice(-8000) };
+}
+
+function describeRun(run: RunEvidence): string {
+	if (run.timedOut) return "timed out";
+	const counts = run.pass === null || run.fail === null ? "no test summary" : `${String(run.pass)} pass ${String(run.fail)} fail`;
+	return `rc ${String(run.rc)}, ${counts}`;
+}
+
+/**
+ * REPLAYENV1: a box that misses at the candidate is run once more at the clean parent. When the parent misses it too, and the
+ * box ran tests there (bun's `N pass` / `N fail` summary with at least one test, or a timeout), the failure belongs to the
+ * environment, not the change: the run defers `DEFERRED:replay-env` with the reviewed candidate kept. A parent that passes, a
+ * miss that ran no test, the first control (red at the parent by construction) and planted boxes keep BLOCKED:replay-fail.
+ * A parent run that cannot be made never defers: the candidate miss stands, with the reason appended to its detail.
+ */
+async function parentMissCheck(
+	ledger: PipelineLedger,
+	env: Env,
+	ctx: { box: AcceptanceBox; run: { rc: number | null; timedOut: boolean; output: string }; candidate: string; acceptance: BeadAcceptance; timeoutS: number },
+): Promise<string> {
+	const { box, run, candidate, timeoutS } = ctx;
+	if (box.role === "planted" || box === ctx.acceptance.boxes.find((entry) => entry.role === "control")) return "";
+	let ran: ChildRun;
+	try {
+		const at = await prepareParentCheckout(ledger, env, timeoutS);
+		ran = await shSpawn(["/bin/sh", "-c", box.cmd], { cwd: at.path, env, timeoutS }, `parent replay of box [${box.label}] in ${at.path}`);
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return ` (parent replay not run: ${error.message})`;
+		throw error;
+	}
+	const parent = runEvidence(ledger.parent, { rc: ran.rc, timedOut: ran.timedOut, output: `${ran.stdout}\n${ran.stderr}` });
+	const testsRan = parent.pass !== null && parent.fail !== null && parent.pass + parent.fail >= 1;
+	const missed = ran.timedOut || !judge(box.expected, ran.rc, `${ran.stdout}\n${ran.stderr}`).pass;
+	if (!missed || !(ran.timedOut || testsRan)) return "";
+	const candidateRun = runEvidence(candidate, run);
+	ledger.replayEnv = { box: box.label, at: new Date().toISOString(), candidate: candidateRun, parent };
+	recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: ran.rc, output: `${ran.stdout}\n${ran.stderr}`, passed: false });
+	setBox(ledger, box.label, { disposition: "unsatisfied", reason: "replay-env: also misses at the parent" });
+	throw new PipelineDeferral({
+		code: "replay-env",
+		blocked: "BLOCKED:replay-fail",
+		from: "REPLAYING",
+		detail: `box [${box.label}] \`${box.cmd}\` misses its stated outcome "${box.expected}" at the candidate ${candidate.slice(0, 12)} (${describeRun(candidateRun)}) and at the parent ${ledger.parent.slice(0, 12)} (${describeRun(parent)}): an environment failure, not the change's; the reviewed candidate is kept and \`pipeline resume\` re-runs the replay`,
+	});
+}
+
+/** Removes the ledger's replay checkouts; one that cannot be removed stays for custody release. Returns how many stay, so the next replay can take a distinct name. */
+async function removeReplayCheckouts(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<number> {
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
+	const kept: PipelineLedger["checkouts"] = [];
+	let remaining = 0;
+	for (const entry of ledger.checkouts) {
+		if (entry.role !== "replay") {
+			kept.push(entry);
+			continue;
+		}
+		const rm = await sh([ovnfs, "rm", entry.name], { cwd: ledger.repo, env, timeoutS });
+		if (rm.rc !== 0) {
+			kept.push(entry);
+			remaining += 1;
+		}
+		event(ledger, rm.rc === 0 ? `removed replay checkout ${entry.name} of the old candidate` : `replay checkout ${entry.name} kept for custody release (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
+	}
+	ledger.checkouts = kept;
+	return remaining;
 }
 
 
@@ -2534,18 +2639,7 @@ async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: num
 	ledger.roles.builder.candidateSha = next;
 	event(ledger, `re-parented ${old} onto origin/main ${tip} as ${next}; reviewed diff ${reviewed} byte-identical (parent was ${fromParent})`);
 	// A replay checkout that cannot be removed stays in the ledger so custody release cleans it; the next replay takes a distinct name.
-	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
-	const kept: PipelineLedger["checkouts"] = [];
-	for (const entry of ledger.checkouts) {
-		if (entry.role !== "replay") {
-			kept.push(entry);
-			continue;
-		}
-		const rm = await sh([ovnfs, "rm", entry.name], { cwd: ledger.repo, env, timeoutS });
-		if (rm.rc !== 0) kept.push(entry);
-		event(ledger, rm.rc === 0 ? `removed replay checkout ${entry.name} of the old candidate` : `replay checkout ${entry.name} kept for custody release (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
-	}
-	ledger.checkouts = kept;
+	await removeReplayCheckouts(ledger, env, timeoutS);
 	// Not persisted here: the ledger on disk keeps the reviewed state until the land finishes or the run ends, so a kill mid-re-parent resumes from review, never from a half-landed state.
 	await replayEvidence(ledger, env, { timeoutS, acceptance: ctx.acceptance, serial: ledger.reparents.length });
 	try {
@@ -3309,6 +3403,8 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		let reworks = (ledger.roles.reviewer.outcome === "REWORK" ? 1 : 0) + ledger.reparents.filter((entry) => entry.outcome === "rework").length;
 		// A custody move that waited on the Board resumes after the review and replay it already passed: neither runs again.
 		let approvedResume = resumedDeferral?.from === "RESERVING";
+		// A replay that missed at the candidate and the parent alike waited: the reviewed candidate is kept, so it re-runs the replay only.
+		let replayResume = resumedDeferral?.from === "REPLAYING";
 		// Back to a fresh builder: a reviewer REWORK, a candidate refused before review, or a re-parent the reviewed
 		// bytes did not survive. Resolves to the result when the round ends the run, else null once the new candidate is built.
 		const reworkRound = async (reason: string | undefined, fromLand: boolean): Promise<PipelineResult | null> => {
@@ -3345,7 +3441,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		// goes back to a builder on the new tip, and the new candidate runs the whole cycle again.
 		for (;;) {
 			for (;;) {
-				if (!approvedResume && (ledger.state === "BUILDING" || ledger.state === "REVIEWING")) {
+				if (!approvedResume && !replayResume && (ledger.state === "BUILDING" || ledger.state === "REVIEWING")) {
 					let vote: "approve" | "rework";
 					let reviewerReason: string | null = null;
 					// A malformed candidate goes back to its builder before any reviewer is spawned.
@@ -3386,7 +3482,14 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			// checkout at the candidate before the in-review comment or the land.
 			if (!approvedResume && (ledger.state === "REVIEWING" || ledger.state === "BUILDING")) {
 				try {
-					await replayEvidence(ledger, env, { timeoutS, acceptance });
+					let serial: number | undefined;
+					if (replayResume) {
+						// The wait kept its replay checkout: remove it, or name the next one past the ones that stay.
+						const remaining = await removeReplayCheckouts(ledger, env, timeoutS);
+						serial = ledger.reparents.length + remaining;
+					}
+					await replayEvidence(ledger, env, { timeoutS, acceptance, parentCheck: true, ...(serial === undefined ? {} : { serial }) });
+					delete ledger.replayEnv;
 				} catch (error) {
 					if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
 						return finish(error.code as PipelineState, error.message);
@@ -3396,6 +3499,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 				writeLedgerAtomic(path, ledger);
 			}
 			approvedResume = false;
+			replayResume = false;
 			if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
 				try {
 					await reserveDiffPaths(ledger, env, timeoutS, persist);
