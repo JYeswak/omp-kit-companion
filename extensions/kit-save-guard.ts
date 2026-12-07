@@ -1098,32 +1098,58 @@ async function restoreNativeBead(exec: SaveGuardApi["exec"], cwd: string): Promi
 	} catch { /* ambiguous or unreadable native state is not an ownership claim */ }
 }
 
-/** Read the same current, server-matching native reservation view used by land. */
-async function foreignReservations(exec: SaveGuardApi["exec"], root: string, actor?: string): Promise<Map<string, string>> {
+/** One reservation row as the Board lists it; `until` is epoch milliseconds. */
+export interface SaveGuardHold { path: string; holder: string; exclusive: boolean; until: number }
+/** Other holders' current exclusive holds in a repository: repo-relative path or glob -> holder. */
+export type SaveGuardHoldReader = (root: string, actor?: string) => Promise<Map<string, string>>;
+export interface SaveGuardDeps { readHolds?: SaveGuardHoldReader }
+
+const BOARD_HOLDS_TIMEOUT_MS = 3000;
+const BOARD_HOLDS_CACHE_MS = 30_000;
+const boardHoldCache = new Map<string, { at: number; holds: Promise<readonly SaveGuardHold[]> }>();
+
+/** The holds that name another holder: exclusive, unexpired, not the actor's own, on a repo-relative path. */
+export function foreignHolds(holds: readonly SaveGuardHold[], actor?: string, now = Date.now()): Map<string, string> {
 	const foreign = new Map<string, string>();
-	try {
-		const result = await exec("am", ["robot", "reservations", "--all", "--project", root, "--json"],
-			{ cwd: root, timeout: SAVE_GUARD_GIT_TIMEOUT_MS });
-		if (result.code !== 0) return foreign;
-		const parsed: unknown = JSON.parse(result.stdout);
-		if (typeof parsed !== "object" || parsed === null || !("reservation_read_attestation" in parsed) ||
-			!("all_active" in parsed) || !Array.isArray(parsed.all_active)) return foreign;
-		const attestation = parsed.reservation_read_attestation;
-		if (typeof attestation !== "object" || attestation === null ||
-			!("state" in attestation) || attestation.state !== "current" ||
-			!("database_matches_server" in attestation) || attestation.database_matches_server !== true ||
-			!("storage_root_matches_server" in attestation) || attestation.storage_root_matches_server !== true) return foreign;
-		for (const row of parsed.all_active) {
-			if (typeof row !== "object" || row === null || !("exclusive" in row) || row.exclusive !== true ||
-				!("remaining_seconds" in row) || typeof row.remaining_seconds !== "number" || row.remaining_seconds <= 0 ||
-				!("agent" in row) || typeof row.agent !== "string" || !("path" in row) ||
-				typeof row.path !== "string" || row.agent === actor) continue;
-			if (path.isAbsolute(row.path) || row.path.split("/").includes("..")) continue;
-			foreign.set(row.path, row.agent);
-		}
-	} catch { /* unavailable native authority never becomes publication permission */ }
+	for (const hold of holds) {
+		if (hold.exclusive !== true || !(hold.until > now) || hold.holder === actor) continue;
+		if (path.isAbsolute(hold.path) || hold.path.split("/").includes("..")) continue;
+		foreign.set(hold.path, hold.holder);
+	}
 	return foreign;
 }
+
+/** One bounded Board read; an unanswered or failed read yields no holds, which names no holder and grants nothing. */
+async function readBoardHolds(root: string): Promise<readonly SaveGuardHold[]> {
+	const timeout = Promise.withResolvers<never>();
+	const timer = setTimeout(() => timeout.reject(new Error("Board reservation read timed out")), BOARD_HOLDS_TIMEOUT_MS);
+	try {
+		const read = (async () => {
+			// Lazy on purpose: the Board client loads only when a stop first needs holds, never with the extension.
+			const { BoardReservations, resolveBoardScope } = await import("../src/fleet-guard/board-reservations.ts");
+			const scope = await resolveBoardScope(root);
+			const prefix = scope.key ? `${scope.key}/` : "";
+			const holds = await new BoardReservations().attestedOpen(scope);
+			return holds.map(hold => prefix && hold.path.startsWith(prefix) ? { ...hold, path: hold.path.slice(prefix.length) } : hold);
+		})();
+		read.catch(() => { /* a read that loses the race below fails unobserved */ });
+		return await Promise.race([read, timeout.promise]);
+	} catch {
+		return [];
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** Read the attested Board reservation view land uses, at most once per repository root per 30 s. */
+const boardForeignHolds: SaveGuardHoldReader = async (root, actor) => {
+	let cached = boardHoldCache.get(root);
+	if (!cached || Date.now() - cached.at >= BOARD_HOLDS_CACHE_MS) {
+		cached = { at: Date.now(), holds: readBoardHolds(root) };
+		boardHoldCache.set(root, cached);
+	}
+	return foreignHolds(await cached.holds, actor);
+};
 
 
 
@@ -1172,10 +1198,14 @@ async function publicationStatus(exec: SaveGuardApi["exec"], root: string): Prom
 export async function checkSaveState(
 	exec: SaveGuardApi["exec"],
 	repository: OwnedRepository,
+	readHolds: SaveGuardHoldReader = boardForeignHolds,
 ): Promise<SaveGuardFinding | null> {
 	const actors = new Set(Array.from(repository.sessionFileContents.values()).flatMap(contents => contents.bead ? [contents.bead.actor] : []));
 	const actor = actors.size === 1 ? actors.values().next().value : process.env.BR_ACTOR?.trim();
-	const reservations = await foreignReservations(exec, repository.root, actor);
+	let reservations = new Map<string, string>();
+	try {
+		reservations = await readHolds(repository.root, actor);
+	} catch { /* an unavailable reservation authority names no holder; it never becomes publication permission */ }
 	const ownedPaths = Array.from(repository.paths).filter(path => !isAgentTempPath(path)).sort();
 	if (ownedPaths.length === 0 && reservations.size === 0) return null;
 
@@ -1411,7 +1441,8 @@ export async function checkScratchOwed(
 }
 
 
-export default async function kitSaveGuard(pi: SaveGuardApi): Promise<void> {
+export default async function kitSaveGuard(pi: SaveGuardApi, deps: SaveGuardDeps = {}): Promise<void> {
+	const readHolds = deps.readHolds ?? boardForeignHolds;
 	const sessions = new Map<string, SessionState>();
 	async function activePolicy(sessionId: string, cwd: string) {
 		const directory = path.resolve(cwd);
@@ -1538,7 +1569,7 @@ export default async function kitSaveGuard(pi: SaveGuardApi): Promise<void> {
 						return;
 					}
 				}
-				const finding = await checkSaveState(checked, repository);
+				const finding = await checkSaveState(checked, repository, readHolds);
 				if (!finding) return;
 				applyLedgerPeerOmission(finding, root, sessionId);
 				const key = await demandKeyFor(checked, finding);
@@ -1629,7 +1660,7 @@ export default async function kitSaveGuard(pi: SaveGuardApi): Promise<void> {
 					const root = repository.root;
 					const inspected = await withLiveRepository(exec, root, async checked => {
 						if (cwdGone && (await fleetPolicyState(root)).kind !== "on") return;
-						const finding = await checkSaveState(checked, repository);
+						const finding = await checkSaveState(checked, repository, readHolds);
 						if (finding) applyLedgerPeerOmission(finding, root, sessionId);
 						return finding;
 					});

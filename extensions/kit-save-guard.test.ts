@@ -3,10 +3,14 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import kitSaveGuard, { type SaveGuardApi, type SaveGuardContext } from "./kit-save-guard";
+import kitSaveGuard, { foreignHolds, type SaveGuardApi, type SaveGuardContext, type SaveGuardDeps } from "./kit-save-guard";
 import { check as checkFleetGit } from "../src/fleet-guard/git";
 import { isMutatingCall } from "./kit-flywheel-guard";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
+
+/** No test here reads the Board: the guard gets an injected hold reader, empty unless a test supplies its own. */
+const NO_HOLDS: SaveGuardDeps = { readHolds: async () => new Map<string, string>() };
+const guard = (pi: SaveGuardApi, deps: SaveGuardDeps = NO_HOLDS) => kitSaveGuard(pi, deps);
 
 let freshSeq = 0;
 /** A unique empty child dir under an owned parent; the parent's cleanup removes it. */
@@ -80,9 +84,7 @@ function fakePi(cwd: string): FakeSaveGuard {
 			handlers.set(event, [...(handlers.get(event) ?? []), handler as Handler]);
 		},
 		exec: async (command: string, args: string[], options?: { cwd?: string; timeout?: number }) => {
-			// Native authority is unavailable unless a test supplies an explicit native-response fixture.
 			// Git remains real; this bus is not evidence of an installed/native stop consumer.
-			if (command === "am") return { code: 127, stdout: "" };
 			// The real census answers for the runner's seat (AGENT_NAME plus the omp session lease in its
 			// ancestry), so an inherited seat's undisposed dirs would block every stop. Clean unless
 			// a test supplies its own answer (scratchFake).
@@ -173,7 +175,7 @@ test("save guard observes start and stop without refreshing the shared Git index
 	const tracked = join(root, ".omp", "fleet.json");
 	const index = join(root, ".git", "index");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	// Unchanged bytes with different stat data force an ordinary status to refresh the index.
 	utimesSync(tracked, 1_000, 1_000);
 	const beforeStart = readFileSync(index);
@@ -198,7 +200,7 @@ test("save guard preserves a live writer's index lock while detecting unsaved wo
 	const before = readFileSync(index);
 	try {
 		const fake = fakePi(root);
-		await kitSaveGuard(fake.pi);
+		await guard(fake.pi);
 		await fake.emit("session_start", { type: "session_start" });
 		await claimFixture(fake);
 		await ownWrite(fake, join(root, "owned.txt"), "unsaved while peer holds index\n");
@@ -225,7 +227,7 @@ test("stock absent and explicit-off policies allow stops without any local fleet
 			commands.push(command);
 			throw new Error(`stock repo must not invoke ${command}`);
 		};
-		await kitSaveGuard(fake.pi);
+		await guard(fake.pi);
 		await fake.emit("session_start", { type: "session_start" });
 		const file = join(root, "stock.txt");
 		await emitPathToolCall(fake, "write", file, "stock-write");
@@ -253,7 +255,7 @@ test("a nested stock Git repository does not inherit the containing fleet policy
 		commands.push(command);
 		throw new Error(`nested stock repo must not invoke ${command}`);
 	};
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await fake.emit("session_start", { type: "session_start" });
 	await ownWrite(fake, join(nested, "nested.txt"), "nested stock work\n");
 	expect(await stop(fake)).toBeUndefined();
@@ -273,7 +275,7 @@ test("malformed fleet policy is explicit and cannot silently disable the stop ga
 			commands.push(command);
 			throw new Error(`unavailable policy must not invoke ${command}`);
 		};
-		await kitSaveGuard(fake.pi);
+		await guard(fake.pi);
 		await fake.emit("session_start", { type: "session_start" });
 		await ownWrite(fake, join(root, "pending.txt"), "work with an invalid policy\n");
 		const result = await stop(fake);
@@ -290,7 +292,7 @@ test("malformed fleet policy is explicit and cannot silently disable the stop ga
 test("explicitly disabling fleet policy before stop suppresses further fleet lookups and save demands", async () => {
 	const root = repo({ remote: true });
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	await ownWrite(fake, join(root, "before-off.txt"), "owned while opted in\n");
 	writeFileSync(join(root, ".omp", "fleet.json"), '{"enabled":false}\n');
@@ -310,7 +312,7 @@ test("session_stop drains in-flight path attribution before checking owned work"
 	const file = join(root, "concurrent-write.txt");
 	const secondFile = join(root, "second-concurrent-write.txt");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await claimFixture(fake);
 	await emitPathToolCall(fake, "write", file, "write-1");
 	await emitPathToolCall(fake, "write", secondFile, "write-2");
@@ -358,7 +360,7 @@ test("re-prompts for this session's write, edit, and applied ast_edit paths", as
 	const editPath = join(root, "edit.txt");
 	const astPath = join(root, "ast.txt");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await claimFixture(fake);
 	await emitPathToolCall(fake, "write", writePath, "write-1");
 	await emitPathToolCall(fake, "edit", editPath, "edit-1");
@@ -396,7 +398,7 @@ test("foreign dirty files, failed writes, and commits do not block this session"
 	sh(root, "add", "foreign-commit.txt");
 	sh(root, "commit", "-m", "foreign [test]");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await fake.emit("tool_execution_end", writeEvent("write", {
 		resolvedPath: join(root, "foreign-dirty.txt"),
 	}, true));
@@ -417,7 +419,7 @@ test("ignored paths and var/agent-tmp paths do not count as owned work", async (
 	writeFileSync(ignoredPath, "ignored\n");
 	writeFileSync(tempPath, "scratch\n");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await fake.emit("tool_execution_end", writeEvent("write", { resolvedPath: ignoredPath }));
 	await fake.emit("tool_execution_end", writeEvent("write", { resolvedPath: tempPath }));
 
@@ -430,7 +432,7 @@ test("committed and pushed owned work stays silent", async () => {
 	const file = join(root, "published.txt");
 	writeFileSync(file, "published\n");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await fake.emit("tool_execution_end", writeEvent("write", { resolvedPath: file }));
 	sh(root, "add", "published.txt");
 	sh(root, "commit", "-m", "published [test]");
@@ -446,7 +448,7 @@ test("a pre-existing unpushed commit is not attributed to this session", async (
 	sh(root, "add", "pre-existing.txt");
 	sh(root, "commit", "-m", "pre-existing [test]");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await emitPathToolCall(fake, "write", file, "write-1");
 	await fake.emit("tool_execution_end", writeEvent("write", { resolvedPath: file }));
 
@@ -459,7 +461,7 @@ test("an unpushed commit touching an owned path blocks and reports its count", a
 	const root = repo({ remote: true });
 	const file = join(root, "owned-commit.txt");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await claimFixture(fake);
 	await emitPathToolCall(fake, "write", file, "write-1");
 	writeFileSync(file, "committed but not pushed\n");
@@ -477,7 +479,7 @@ test("third stop attempt warns once and shutdown remains a backstop", async () =
 	const root = repo({ remote: true });
 	const file = join(root, "still-dirty.txt");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await claimFixture(fake);
 	await emitPathToolCall(fake, "edit", file, "edit-1");
 	writeFileSync(file, "unsaved\n");
@@ -497,7 +499,7 @@ test("an unchanged finding is not re-demanded on the next wake", async () => {
 	const root = repo({ remote: true });
 	const file = join(root, "wake-dedup.txt");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await claimFixture(fake);
 	await emitPathToolCall(fake, "write", file, "write-1");
 	writeFileSync(file, "unsaved\n");
@@ -521,7 +523,7 @@ test("shutdown warns about owned dirty work when no stop hook runs", async () =>
 	const root = repo({ remote: true });
 	const file = join(root, "shutdown-only.txt");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await claimFixture(fake);
 	await emitPathToolCall(fake, "write", file, "write-1");
 	writeFileSync(file, "unsaved\n");
@@ -536,7 +538,7 @@ test("shutdown warns about owned dirty work when no stop hook runs", async () =>
 async function sessionLineOnHeldWork(): Promise<{ root: string; file: string; base: string; fake: FakeSaveGuard }> {
 	const { root, file, base, held } = cfsiosFixture();
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	const insertionPoint = held.indexOf("held 95\n");
 	await emitPathToolCall(fake, "edit", file, "cfsios-edit");
@@ -607,7 +609,7 @@ test("a wholly owned tracked file keeps the plain commit-only prompt", async () 
 	sh(root, "commit", "-m", "base AGENTS [test]");
 	sh(root, "push");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	await emitPathToolCall(fake, "edit", file, "plain-edit");
 	writeFileSync(file, `${base}session-owned line\n`);
@@ -629,7 +631,7 @@ test("sequential edits compose to the final content and keep the plain commit-on
 	sh(root, "commit", "-m", "base sequential file [test]");
 	sh(root, "push");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 
 	await emitPathToolCall(fake, "edit", file, "sequential-alpha");
@@ -662,7 +664,7 @@ test("an unreported foreign write is omitted instead of authorizing a whole-file
 	sh(root, "commit", "-m", "base foreign-after-session [test]");
 	sh(root, "push");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 
 	await emitPathToolCall(fake, "edit", file, "owned-hunk");
@@ -708,7 +710,7 @@ async function sessionEditsTrackedFile(): Promise<{ root: string; file: string; 
 	sh(root, "commit", "-m", "base AGENTS [test]");
 	sh(root, "push");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	await emitPathToolCall(fake, "edit", file, "landed-edit");
 	const landed = `${base}session-owned line\n`;
@@ -768,7 +770,7 @@ test("a branch without upstream stays silent once its commit is in origin/main",
 	sh(root, "branch", "--unset-upstream");
 	const file = join(root, "no-upstream.txt");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	await emitPathToolCall(fake, "write", file, "write-1");
 	writeFileSync(file, "landed without upstream\n");
@@ -787,7 +789,7 @@ test("a branch without upstream still blocks on a commit missing from origin/mai
 	sh(root, "branch", "--unset-upstream");
 	const file = join(root, "no-upstream-unpushed.txt");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	await emitPathToolCall(fake, "write", file, "write-1");
 	writeFileSync(file, "not on origin\n");
@@ -829,7 +831,7 @@ test("OWNER1 a: twenty read paths and one actual edit offer exactly one path", a
 	sh(root, "commit", "-m", "read fixtures [test]");
 	sh(root, "push");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	for (let index = 0; index < 20; index++) {
 		const file = join(root, `read-${index}.txt`);
@@ -843,7 +845,7 @@ test("OWNER1 a: twenty read paths and one actual edit offer exactly one path", a
 test("OWNER1 b: peer replacement removes the old owned path from save commands", async () => {
 	const root = repo({ remote: true });
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	const file = join(root, "old-owned.txt");
 	await ownWrite(fake, file, "my old bytes\n");
@@ -860,7 +862,7 @@ test("OWNER1 b: peer replacement removes the old owned path from save commands",
 test("OWNER1 c: locally created then origin-retired file is archive-or-drop, never commit", async () => {
 	const root = repo({ remote: true });
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	await ownWrite(fake, join(root, "retired.txt"), "session-created\n");
 	publishFromClone(root, { "retired.txt": "session-created\n" }, "publish-created");
@@ -875,7 +877,7 @@ test("OWNER1 c: locally created then origin-retired file is archive-or-drop, nev
 test("OWNER1 d: twenty-five historical writes with two current own files offer exactly two", async () => {
 	const root = repo({ remote: true });
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	for (let index = 0; index < 25; index++) {
 		const file = join(root, `historical-${index}.txt`);
@@ -897,7 +899,7 @@ test("successful no-op writes and result-only events cannot manufacture ownershi
 	const file = join(root, "no-op.txt");
 	writeFileSync(file, "pre-existing foreign bytes\n");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	await ownWrite(fake, file, "pre-existing foreign bytes\n");
 	expect(await stop(fake)).toBeUndefined();
@@ -911,7 +913,7 @@ test("byte attribution distinguishes invalid UTF-8 bytes that decode to the same
 	const root = repo({ remote: true });
 	const file = join(root, "binary.dat");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	await ownWrite(fake, file, new Uint8Array([0xff]));
 	writeFileSync(file, new Uint8Array([0xfe]));
@@ -919,19 +921,12 @@ test("byte attribution distinguishes invalid UTF-8 bytes that decode to the same
 	expect(fake.notices[0]?.message).toContain("current bytes differ");
 });
 
-test("native current foreign-holder view routes dirty files without a write or save demand", async () => {
+test("a current foreign Board hold routes dirty files without a write or save demand", async () => {
 	const root = repo({ remote: true });
 	const file = join(root, "held.txt");
 	writeFileSync(file, "peer half-finished work\n");
 	const fake = fakePi(root);
-	const gitExec = fake.pi.exec.bind(fake.pi);
-	fake.pi.exec = async (command, args, options) => command === "am"
-		? { code: 0, stdout: JSON.stringify({
-			reservation_read_attestation: { state: "current", database_matches_server: true, storage_root_matches_server: true },
-			all_active: [{ agent: "PeerHolder", path: "held.txt", exclusive: true, remaining_seconds: 300 }],
-		}) }
-		: gitExec(command, args, options);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi, { readHolds: async () => new Map([["held.txt", "PeerHolder"]]) });
 	await startSession(fake);
 	expect(await stop(fake)).toBeUndefined();
 	expect(fake.notices[0]?.message).toContain("held by PeerHolder");
@@ -942,7 +937,7 @@ test("a peer write during queued repository lookup is not captured as this sessi
 	const root = repo({ remote: true });
 	const file = join(root, "queued.txt");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await claimFixture(fake);
 	await emitPathToolCall(fake, "write", file, "queued-write");
 	writeFileSync(file, "session result\n");
@@ -967,25 +962,18 @@ test("a peer write during queued repository lookup is not captured as this sessi
 	expect(fake.notices[0]?.message).toContain("current bytes differ");
 });
 
-test("an unattested foreign-holder response cannot suppress a real known-byte save", async () => {
+test("an unreadable hold authority cannot suppress a real known-byte save", async () => {
 	const root = repo({ remote: true });
 	const file = join(root, "still-owned.txt");
 	const fake = fakePi(root);
-	const gitExec = fake.pi.exec.bind(fake.pi);
-	fake.pi.exec = async (command, args, options) => command === "am"
-		? { code: 0, stdout: JSON.stringify({
-			reservation_read_attestation: { state: "stale", database_matches_server: false, storage_root_matches_server: false },
-			all_active: [{ agent: "StalePeer", path: "still-owned.txt", exclusive: true, remaining_seconds: 300 }],
-		}) }
-		: gitExec(command, args, options);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi, { readHolds: async () => { throw new Error("BOARD_UNAVAILABLE"); } });
 	await startSession(fake);
 	await ownWrite(fake, file, "current own bytes\n");
 	const result = await stop(fake);
 	expect(offeredPaths(result)).toEqual(["still-owned.txt"]);
 	expect(isMutatingCall({ toolName: "bash", input: { command: reasonOf(result) } })).toBe(true);
 	expect(reasonOf(result)).toContain("commit --only");
-	expect(reasonOf(result)).not.toContain("held by StalePeer");
+	expect(reasonOf(result)).not.toContain("held by");
 	expect(reasonOf(result)).not.toContain("git push");
 });
 
@@ -1012,7 +1000,7 @@ async function claimFixture(fake: FakeSaveGuard, id = "fixture-open"): Promise<{
 test("a closed native bead removes still-current own bytes from all save commands", async () => {
 	const root = repo({ remote: true });
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await fake.emit("session_start", { type: "session_start" });
 	const bead = await claimFixture(fake);
 	await ownWrite(fake, join(root, "closed.txt"), "owned bytes\n");
@@ -1025,7 +1013,7 @@ test("a closed native bead removes still-current own bytes from all save command
 test("known open-bead saves stay separate instead of spanning two native beads", async () => {
 	const root = repo({ remote: true });
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	await ownWrite(fake, join(root, "first-bead.txt"), "first\n");
 	await claimFixture(fake, "fixture-second");
@@ -1043,7 +1031,7 @@ test("known open-bead saves stay separate instead of spanning two native beads",
 test("writes to one file under two native beads require whole-file owner handoff", async () => {
 	const root = repo({ remote: true });
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	const file = join(root, "cross-bead.txt");
 	await ownWrite(fake, file, "first bead\n");
@@ -1054,17 +1042,11 @@ test("writes to one file under two native beads require whole-file owner handoff
 	expect(isMutatingCall({ toolName: "bash", input: { command: fake.notices[0]?.message } })).toBe(false);
 });
 
-test("a current exact native lease holder with an open bead retains the real local-save positive", async () => {
+test("the bead actor's own exclusive hold with an open bead retains the real local-save positive", async () => {
 	const root = repo({ remote: true });
 	const fake = fakePi(root);
-	const previous = fake.pi.exec.bind(fake.pi);
-	fake.pi.exec = async (command, args, options) => command === "am"
-		? { code: 0, stdout: JSON.stringify({
-			reservation_read_attestation: { state: "current", database_matches_server: true, storage_root_matches_server: true },
-			all_active: [{ agent: "FixtureOwner", path: "holder.txt", exclusive: true, remaining_seconds: 300 }],
-		}) }
-		: previous(command, args, options);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi, { readHolds: async (_root, actor) => foreignHolds(
+		[{ path: "holder.txt", holder: "FixtureOwner", exclusive: true, until: Date.now() + 300_000 }], actor) });
 	await startSession(fake);
 	await ownWrite(fake, join(root, "holder.txt"), "holder's current own bytes\n");
 	const result = await stop(fake);
@@ -1077,7 +1059,7 @@ test("a current exact native lease holder with an open bead retains the real loc
 test("an actual byte write without a native bead binding is explained, never offered as commit", async () => {
 	const root = repo({ remote: true });
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await fake.emit("session_start", { type: "session_start" });
 	await ownWrite(fake, join(root, "unbound.txt"), "actual session bytes\n");
 	expect(await stop(fake)).toBeUndefined();
@@ -1106,7 +1088,7 @@ test("resumed native actors bind one active bead but never guess between two", a
 					? { issues: rows, total: rows.length, limit: 2, offset: 0, has_more: false }
 					: rows) };
 			};
-			await kitSaveGuard(fake.pi);
+			await guard(fake.pi);
 			await fake.emit("session_start", { type: "session_start" });
 			await ownWrite(fake, join(root, "resumed.txt"), "resumed own bytes\n");
 			const result = await stop(fake);
@@ -1150,7 +1132,7 @@ test("native resume refuses partial or inconsistent list pages even with one vis
 			fake.pi.exec = async (command, args, options) => command === "br"
 				? { code: 0, stdout: JSON.stringify(args.includes("list") ? page : [row]) }
 				: previous(command, args, options);
-			await kitSaveGuard(fake.pi);
+			await guard(fake.pi);
 			await fake.emit("session_start", { type: "session_start" });
 			await ownWrite(fake, join(root, "partial.txt"), "actual own bytes with incomplete native attribution\n");
 			expect(await stop(fake)).toBeUndefined();
@@ -1168,7 +1150,7 @@ test("native resume refuses partial or inconsistent list pages even with one vis
 test("a failed native claim cannot leave the old bead attached to later writes", async () => {
 	const root = repo({ remote: true });
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	const toolCallId = "failed-claim";
 	await fake.emit("tool_call", { toolCallId, toolName: "bash", input: {
@@ -1181,19 +1163,12 @@ test("a failed native claim cannot leave the old bead attached to later writes",
 	expect(isMutatingCall({ toolName: "bash", input: { command: fake.notices[0]?.message } })).toBe(false);
 });
 
-test("native glob reservations also prevent a foreign dirty-path save demand", async () => {
+test("glob holds also prevent a foreign dirty-path save demand", async () => {
 	const root = repo({ remote: true });
 	mkdirSync(join(root, "held"), { recursive: true });
 	writeFileSync(join(root, "held", "peer.txt"), "peer bytes\n");
 	const fake = fakePi(root);
-	const previous = fake.pi.exec.bind(fake.pi);
-	fake.pi.exec = async (command, args, options) => command === "am"
-		? { code: 0, stdout: JSON.stringify({
-			reservation_read_attestation: { state: "current", database_matches_server: true, storage_root_matches_server: true },
-			all_active: [{ agent: "GlobHolder", path: "held/**", exclusive: true, remaining_seconds: 300 }],
-		}) }
-		: previous(command, args, options);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi, { readHolds: async () => new Map([["held/**", "GlobHolder"]]) });
 	await startSession(fake);
 	expect(await stop(fake)).toBeUndefined();
 	expect(fake.notices[0]?.message).toContain('"held/peer.txt": held by GlobHolder');
@@ -1214,7 +1189,7 @@ test("red and stale native tip-CI rows name the run but never authorize a push",
 				}] },
 			} } }) }
 			: previous(command, args, options);
-		await kitSaveGuard(fake.pi);
+		await guard(fake.pi);
 		await startSession(fake);
 		await ownWrite(fake, join(root, "ci-blocked.txt"), "owned but unpublished\n");
 		const result = await stop(fake);
@@ -1238,7 +1213,7 @@ test("offered per-bead recipe saves a new own file without restaging tracked or 
 	sh(root, "config", "user.email", "fixture@example.invalid");
 	sh(root, "config", "core.hooksPath", "/dev/null");
 	const fake = fakePi(root);
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 
 	await ownWrite(fake, join(root, "tracked-own.txt"), "own intermediate index bytes\n");
@@ -1323,7 +1298,7 @@ function scratchFake(root: string, answer: { code: number; stdout: string } | Er
 test("session_stop blocks while scratch mine reports an undisposed dir, and ends clean once it is binned", async () => {
 	const root = repo();
 	const fake = scratchFake(root, { code: 0, stdout: mineAnswer(1, ["owed"]) });
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await fake.emit("session_start", { type: "session_start" });
 	const blocked = await stop(fake);
 	expect(blocked).toMatchObject({ decision: "block" });
@@ -1331,7 +1306,7 @@ test("session_stop blocks while scratch mine reports an undisposed dir, and ends
 	expect(reasonOf(blocked)).toContain("owed");
 	expect(reasonOf(blocked)).toContain("omp-kit scratch release DIR");
 	const clean = scratchFake(root, { code: 0, stdout: mineAnswer(0, []) });
-	await kitSaveGuard(clean.pi);
+	await guard(clean.pi);
 	await clean.emit("session_start", { type: "session_start" });
 	expect(await stop(clean)).toBeUndefined();
 }, 30_000);
@@ -1341,7 +1316,7 @@ test("planted negatives: a failed, timed-out-shaped, or unparseable mine never b
 		{ code: 0, stdout: JSON.stringify({ data: { unreleased: "many" } }) }, new Error("spawn ENOENT")]) {
 		const root = repo();
 		const fake = scratchFake(root, answer);
-		await kitSaveGuard(fake.pi);
+		await guard(fake.pi);
 		await fake.emit("session_start", { type: "session_start" });
 		expect(await stop(fake), JSON.stringify(answer)).toBeUndefined();
 	}
@@ -1350,7 +1325,7 @@ test("planted negatives: a failed, timed-out-shaped, or unparseable mine never b
 test("binning one dir and leaving another restarts the retry budget with the new demand", async () => {
 	const root = repo();
 	const fake = scratchFake(root, { code: 0, stdout: mineAnswer(1, ["first"]) });
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await fake.emit("session_start", { type: "session_start" });
 	expect(await stop(fake)).toMatchObject({ decision: "block" });
 	expect(await stop(fake)).toMatchObject({ decision: "block" });
@@ -1381,7 +1356,7 @@ async function stopAsSession(session: string): Promise<{ result: unknown; calls:
 		calls.push([command, ...args]);
 		return Promise.resolve({ code: 0, stdout: mineAnswer(1, ["own"]) });
 	}) as SaveGuardApi["exec"];
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await fake.emit("session_start", { type: "session_start" });
 	const [result] = await fake.emit("session_stop", { type: "session_stop", session_id: session, turn_id: "turn-1", stop_hook_active: false });
 	return { result, calls };
@@ -1417,7 +1392,7 @@ test("tmpdir repos attribute identically under /var and /private/var spellings",
 		for (const pathSpelling of spellings) {
 			const name = `tmpdir-owned-${spellings.indexOf(cwdSpelling)}-${spellings.indexOf(pathSpelling)}.txt`;
 			const fake = scratchFake(cwdSpelling, { code: 0, stdout: mineAnswer(0, []) });
-			await kitSaveGuard(fake.pi);
+			await guard(fake.pi);
 			await startSession(fake);
 			await ownWrite(fake, join(pathSpelling, name), "session bytes\n", `tmpdir-${name}`);
 			const result = await stop(fake);
@@ -1431,7 +1406,7 @@ test("tmpdir negative: writes outside the repo still do not attribute", async ()
 	const root = repo({ remote: true });
 	const outside = freshDir(base, "outside-");
 	const fake = scratchFake(root, { code: 0, stdout: mineAnswer(0, []) });
-	await kitSaveGuard(fake.pi);
+	await guard(fake.pi);
 	await startSession(fake);
 	await ownWrite(fake, join(realpathSync(outside), "stray.txt"), "stray\n", "stray-1");
 	expect(await stop(fake)).toBeUndefined();
@@ -1449,7 +1424,7 @@ for (const debt of ["none", "owed", "unavailable"] as const) {
 			if (debt === "unavailable") throw Object.assign(new Error("missing census executable"), { code: "ENOENT" });
 			return { code: 0, stdout: debt === "owed" ? mineAnswer(1, ["ending-session-debt"]) : mineAnswer(0, []) };
 		};
-		await kitSaveGuard(fake.pi);
+		await guard(fake.pi);
 		await startSession(fake);
 		await ownWrite(fake, join(root, "owned.txt"), "current bytes\n");
 		const retired = `${root}-retired`;
@@ -1472,7 +1447,7 @@ for (const scenario of ["unrelated", "malformed"] as const) {
 	test(`REPOGONE: ${scenario} cwd is not authorized by a prior opt-in`, async () => {
 		const root = repo();
 		const fake = fakePi(root);
-		await kitSaveGuard(fake.pi);
+		await guard(fake.pi);
 		await startSession(fake);
 		if (scenario === "unrelated") fake.ctx.cwd = join(base, "never-verified");
 		else writeFileSync(join(root, ".omp", "fleet.json"), '{"enabled":"invalid"}\n');
@@ -1490,7 +1465,7 @@ for (const scenario of ["removed-before-spawn", "cwd-lost-at-spawn", "git-execut
 		const retired = `${target}-retired`;
 		const emptyPath = freshDir(base, "missing-git-path-");
 		const fake = fakePi(scenario === "active-cwd-with-survivor" ? target : hub);
-		await kitSaveGuard(fake.pi);
+		await guard(fake.pi);
 		await startSession(fake);
 		await ownWrite(fake, join(hub, "survivor.txt"), "surviving own bytes\n");
 		await ownWrite(fake, join(target, "target.txt"), "target bytes\n");
