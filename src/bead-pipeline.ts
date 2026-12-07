@@ -56,6 +56,9 @@ export type PipelineState =
  */
 export type DeferFrom = "ADMITTED" | "RESERVING" | "LANDING" | "VERIFYING" | "REPLAYING";
 
+/** `omp-kit reserve` refused because another holder has a path (RESERVATION_CONFLICT); RESERVED_BY_OTHER is the staged-path check's code for the same hold. Either clears when the holder releases or the hold expires. */
+const RESERVATION_HELD = /RESERVATION_CONFLICT|RESERVED_BY_OTHER/;
+
 /** A wait that clears by itself (load, a held reservation, a busy converge lock, an unreachable Board), as a run returns it. */
 export interface DeferredInfo {
 	code: string;
@@ -871,7 +874,7 @@ async function admit(ledger: PipelineLedger, env: Env, opts: { timeoutS: number;
 		if (reserve.rc !== 0) {
 			const refused = reserve.stdout + reserve.stderr;
 			// Another holder has the declared paths: that clears when they release or the hold expires, so the admit is retried. Any other refusal is final.
-			return { ok: false, code: "reservation", detail: `reservation refused (rc ${String(reserve.rc)}): ${refused.slice(0, 240)}`, defer: /RESERVED_BY_OTHER/.test(refused) };
+			return { ok: false, code: "reservation", detail: `reservation refused (rc ${String(reserve.rc)}): ${refused.slice(0, 240)}`, defer: RESERVATION_HELD.test(refused) };
 		}
 		event(ledger, `reserved ${ledger.reservation.paths.join(", ")} for ${ledger.bead}`);
 	} else {
@@ -3101,6 +3104,12 @@ async function deferOrBlock(
 	} else if (deferral.from === "ADMITTED") {
 		// A gate refused before this tick held anything, and any earlier hold was released at the tick's start: nothing is left to release next tick.
 		ledger.reservation.released = true;
+	} else if ((deferral.from === "RESERVING" || deferral.from === "LANDING") && deferral.code !== "board-unavailable") {
+		// The wait holds no path: a land deferred behind a lost race (or a custody move refused by another holder) would otherwise block every same-path bead for the whole retry interval.
+		// The next tick re-takes the hold before it lands. A release the Board refuses stays recorded unreleased, so the retry releases first. An unreachable Board cannot take a release either: that wait keeps its record for the retry.
+		const releaseFailure = await releaseReservation(env, ledger, timeoutS);
+		// A release that answered nonzero (a lost acknowledgement, or the hold expired while it waited) leaves the hold's state unknown: record it as reconciliation-required, so the retry releases and re-reserves, and land is not invoked until that reserve is acknowledged.
+		if (releaseFailure !== null) ledger.reservation.pending = true;
 	}
 	if (prior !== null && resumed !== null && prior.code === deferral.code) ledger.events.length = Math.min(ledger.events.length, resumed.eventMark);
 	else event(ledger, `${code}: ${deferral.detail}`);
@@ -3126,11 +3135,12 @@ async function deferOrBlock(
  * Move custody of the owned paths before land. After APPROVE and the driver's
  * green replay the builder's holds are released (as the builder label that
  * holds them) and exactly the candidate diff's paths are reserved under the
- * seat, which lands. A held path is BLOCKED:reservation (custody released,
- * one blocker mention), never a wait loop. Beads with no declared paths held
+ * seat, which lands. A path held by another run defers (DEFERRED:reservation,
+ * nothing held across the wait); only a refusal that names no other holder is
+ * BLOCKED:reservation (custody released, one blocker mention). Beads with no declared paths held
  * nothing during the build and only reserve.
  */
-async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: number, persist: () => void): Promise<void> {
+async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: number, persist: () => void, deferFrom: DeferFrom = "RESERVING"): Promise<void> {
 	if (ledger.reservation.holder === ledger.seat && !ledger.reservation.released && ledger.reservation.pending !== true && ledger.reservation.paths.length > 0) return;
 	const candidate = ledger.shas.candidate ?? "";
 	const builderCheckout = ledger.checkouts.find((entry) => entry.role === "builder");
@@ -3145,7 +3155,7 @@ async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: numb
 	if (paths.length === 0) {
 		throw new PipelineRefusal("BLOCKED:empty-diff", `candidate ${candidate.slice(0, 12)} touches no paths; an APPROVE of nothing never lands`);
 	}
-	await moveReservation(ledger, env, ledger.seat, paths, timeoutS, persist, true);
+	await moveReservation(ledger, env, ledger.seat, paths, timeoutS, persist, deferFrom);
 	if (ledger.paths.length === 0) ledger.paths = paths;
 }
 
@@ -3157,7 +3167,7 @@ async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: numb
  * can create it: a run killed anywhere in between, or a refused reserve that
  * granted part of the paths, leaves a record custody release or a rerun frees.
  */
-async function moveReservation(ledger: PipelineLedger, env: Env, to: string, paths: string[], timeoutS: number, persist: () => void, deferrable = false): Promise<void> {
+async function moveReservation(ledger: PipelineLedger, env: Env, to: string, paths: string[], timeoutS: number, persist: () => void, deferFrom: DeferFrom | null = null): Promise<void> {
 	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
 	const held = ledger.reservation;
 	if (!held.released && held.paths.length > 0) {
@@ -3165,8 +3175,8 @@ async function moveReservation(ledger: PipelineLedger, env: Env, to: string, pat
 		if (rel.rc !== 0) {
 			const relRefused = rel.stdout + rel.stderr;
 			// The Board did not answer (a request failure, not an ownership refusal): the hold stays recorded unreleased, so the next tick releases first, then reserves.
-			if (deferrable && /BOARD_UNAVAILABLE/.test(relRefused) && !/RESERVED_BY_OTHER|NOT_OWNER|not (?:the )?owner/i.test(relRefused)) {
-				throw new PipelineDeferral({ code: "board-unavailable", blocked: "BLOCKED:reservation", detail: `release of ${held.holder}'s hold refused (rc ${String(rel.rc)}): ${relRefused.slice(0, 240)}`, from: "RESERVING" });
+			if (deferFrom !== null && /BOARD_UNAVAILABLE/.test(relRefused) && !/RESERVED_BY_OTHER|NOT_OWNER|not (?:the )?owner/i.test(relRefused)) {
+				throw new PipelineDeferral({ code: "board-unavailable", blocked: "BLOCKED:reservation", detail: `release of ${held.holder}'s hold refused (rc ${String(rel.rc)}): ${relRefused.slice(0, 240)}`, from: deferFrom });
 			}
 			throw new PipelineRefusal("BLOCKED:reservation", `release of ${held.holder}'s hold refused (rc ${String(rel.rc)}): ${relRefused.slice(0, 240)}`);
 		}
@@ -3179,8 +3189,12 @@ async function moveReservation(ledger: PipelineLedger, env: Env, to: string, pat
 	if (reserve.rc !== 0) {
 		const refused = reserve.stdout + reserve.stderr;
 		// The Board did not answer (a request failure, not another holder): the reserve is retried alone on the next tick, and the pending record above lets that retry release then reserve once.
-		if (deferrable && /BOARD_UNAVAILABLE/.test(refused) && !/RESERVED_BY_OTHER/.test(refused)) {
-			throw new PipelineDeferral({ code: "board-unavailable", blocked: "BLOCKED:reservation", detail: `reservation under ${to} refused (rc ${String(reserve.rc)}): ${refused.slice(0, 240)}`, from: "RESERVING" });
+		if (deferFrom !== null && /BOARD_UNAVAILABLE/.test(refused) && !RESERVATION_HELD.test(refused)) {
+			throw new PipelineDeferral({ code: "board-unavailable", blocked: "BLOCKED:reservation", detail: `reservation under ${to} refused (rc ${String(reserve.rc)}): ${refused.slice(0, 240)}`, from: deferFrom });
+		}
+		// Another holder has a path: that clears when they release or their hold expires, so the move is retried. Any part of the paths granted before the refusal is released by the deferral, so the wait holds nothing.
+		if (deferFrom !== null && RESERVATION_HELD.test(refused)) {
+			throw new PipelineDeferral({ code: "reservation", blocked: "BLOCKED:reservation", detail: `reservation under ${to} refused (rc ${String(reserve.rc)}): ${refused.slice(0, 240)}`, from: deferFrom });
 		}
 		throw new PipelineRefusal("BLOCKED:reservation", `reservation under ${to} refused (rc ${String(reserve.rc)}): ${refused.slice(0, 240)}`);
 	}
@@ -3424,7 +3438,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		if (ledger.reservation.pending === true) {
 			// A resume found a reserve that may or may not have happened: release it as its holder, then reserve once.
 			const pending = ledger.reservation;
-			await moveReservation(ledger, env, pending.holder, [...pending.paths], timeoutS, persist, pending.holder === ledger.seat);
+			await moveReservation(ledger, env, pending.holder, [...pending.paths], timeoutS, persist, pending.holder === ledger.seat ? (ledger.state === "LANDING" ? "LANDING" : "RESERVING") : null);
 			persist();
 		}
 		const fields = await readBeadFields(env, ledger.bead, timeoutS);
@@ -3567,6 +3581,11 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			}
 			// A ledger left in LANDING with nothing landed (a land that never finished) lands again; it has no landed SHA to verify.
 			if (ledger.state === "REVIEWING" || ledger.state === "BUILDING" || (ledger.state === "LANDING" && ledger.shas.landed === null)) {
+				// Every unlanded LANDING entry lands under the seat's hold on the candidate paths, whatever put it here (a deferral that released the hold, an expired hold, an interrupted tick): custody is the reservation actually held, never an in-memory marker.
+				if (ledger.state === "LANDING") {
+					await reserveDiffPaths(ledger, env, timeoutS, persist, "LANDING");
+					writeLedgerAtomic(path, ledger);
+				}
 				ledger.state = "LANDING";
 				let back: ReparentRework | null;
 				try {

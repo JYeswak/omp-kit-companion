@@ -255,7 +255,7 @@ test("land-gate-tempfail: a busy-machine gate exit defers the land and a RED fre
 	expect(ledgerOf(h2, "kit-gt2").events.some((line) => line.includes("DEFERRED"))).toBe(false);
 }, fixtureDeadlineS(300) * 1000);
 
-test("board-defer: an unreachable Board at the custody move defers it, the next tick retries only the reserve, and another holder stays terminal", async () => {
+test("board-defer: an unreachable Board at the custody move defers it and the next tick retries only the reserve; another holder defers too, a bare refusal is terminal", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-bd1");
 	// Reserve call 1 is the builder's admit, call 2 the seat's custody move after APPROVE and the green replay.
@@ -278,13 +278,21 @@ test("board-defer: an unreachable Board at the custody move defers it, the next 
 	expect(spawns(h, "kit-bd1", "reviewer")).toBe(1);
 	expect(h.calls("ovnfs").filter((line) => line.includes("new --name") && line.includes("-replay-")).length).toBe(replays);
 
-	// A path held by another holder is not a request failure: it stays BLOCKED:reservation.
+	// A path held by another holder is not a request failure but it is a wait too: DEFERRED:reservation (RESVDEFER1).
 	const h2 = await makeHarness();
 	h2.mkBead("kit-bd2");
 	scriptKit(h2, { reserve: ["pass", refused(1, "RESERVED_BY_OTHER: src/work.txt held by OtherSeat")] });
 	const other = await h2.run("run", flags(h2, "kit-bd2"));
-	expect(other.data["state"]).toBe("BLOCKED:reservation");
-	expect(ledgerOf(h2, "kit-bd2").state).toBe("BLOCKED:reservation");
+	expect(other.data["state"]).toBe("DEFERRED:reservation");
+	expect(ledgerOf(h2, "kit-bd2").deferredFrom).toBe("RESERVING");
+
+	// A refusal that names no holder is not a wait: it stays BLOCKED:reservation.
+	const h3 = await makeHarness();
+	h3.mkBead("kit-bd3");
+	scriptKit(h3, { reserve: ["pass", refused(1, "")] });
+	const bare = await h3.run("run", flags(h3, "kit-bd3"));
+	expect(bare.data["state"]).toBe("BLOCKED:reservation");
+	expect(ledgerOf(h3, "kit-bd3").state).toBe("BLOCKED:reservation");
 }, fixtureDeadlineS(300) * 1000);
 
 test("land-converge-busy: a land refused for the converge lock defers, retries only the land, and ends BLOCKED:land-1 past the tick limit", async () => {

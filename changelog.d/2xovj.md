@@ -1,0 +1,3 @@
+### Fixed
+- A conveyor run whose declared paths are held by another run now waits instead of ending terminal: `omp-kit reserve` refuses with `RESERVATION_CONFLICT`, which the pipeline did not recognize, so four beads behind one lost land race ended `BLOCKED:reservation` within seconds. The refusal now records `DEFERRED:reservation` at admission and at the custody move before land, naming the holder, and serve retries it (ompkit-2xovj).
+- A run deferred at land (converge lock busy, red main, busy-machine gate, reservation) no longer holds its paths through the wait. The deferral releases the seat's hold, and the retry re-takes it just before it lands, so same-path beads are not blocked behind a waiting land (ompkit-2xovj).

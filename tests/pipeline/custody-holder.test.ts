@@ -152,11 +152,11 @@ test("a run blocked at land releases the paths from the seat that holds them by 
 	installHoldTable(h);
 	h.mkBead("kit-hold4");
 	const red = { KIT_LAND_RC: "1", PIPELINE_DEFER_MAX_TICKS: "1" };
-	// The first refusal is a deferral: the seat keeps its hold on the candidate paths while it waits.
+	// The first refusal is a deferral: the wait holds no path (RESVDEFER1), so no same-path bead is blocked behind it.
 	const first = await runPipeline(h, "kit-hold4", red);
 	expect(first.data["state"]).toBe("DEFERRED:land-red-main");
-	expect(table(h, "holds")).toEqual(held(atLand("kit-hold4"), SEAT));
-	// Past the tick limit the refusal is terminal and the hold is released.
+	expect(table(h, "holds")).toEqual({});
+	// The retry re-takes the seat's hold before it lands; past the tick limit the refusal is terminal and the hold is released.
 	const out = await runPipeline(h, "kit-hold4", red);
 	expect(String(out.data["state"])).toMatch(/^BLOCKED:/);
 	expect(table(h, "holds-at-land")).toEqual(held(atLand("kit-hold4"), SEAT));
