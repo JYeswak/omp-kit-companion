@@ -1,17 +1,41 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { MEMORY_FIXTURE_VERSION, writeReviewedMemorySources } from "./memory-source-fixture.ts";
 import { COMMANDS } from "../../src/commands.ts";
 
-const entry = resolve(import.meta.dir, "../../src/cli.ts");
+const repo = resolve(import.meta.dir, "../..");
+const entry = join(repo, "src", "cli.ts");
 const fixtures: string[] = [];
 afterEach(() => {
 	for (const fixture of fixtures.splice(0)) rmSync(fixture, { recursive: true, force: true });
 });
+
+// Bun's runtime transpiler cache defaults to $XDG_CACHE_HOME/bun, which the fixtures put inside the HOME they
+// snapshot. One cache dir outside every fixture HOME keeps the HOME-untouched assertions exact.
+const bunCache = ownedTmp("omp-kit-cli-bun-cache");
+afterAll(() => bunCache.cleanup());
+
+// The spawned CLI must not see the host's seat identity (an unscoped status adds a Board mail row for it) or
+// write its transpiler cache under the fixture HOME.
+const hostIsolation = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: bunCache.path, AGENT_NAME: "", BOARD_PROFILE: "", FLEET_MAIL_BACKEND: "" };
+
+// MANIFEST.tsv is generated and git-ignored, so a checkout can carry a stale copy the source-run status then
+// rejects. Build it from rules/ as CI does before its tests, and write it only when the bytes differ.
+beforeAll(async () => {
+	const built = await runFixtureAsync(["sh", join(repo, "scripts", "build-manifest.sh"), "--stdout"], { cwd: repo, floor_s: 30, label: "build-manifest --stdout" });
+	if (built.rc !== 0 || built.truncated) throw new Error(`build-manifest --stdout failed (rc ${built.rc}): ${Buffer.from(built.stderr).toString()}`);
+	const manifest = join(repo, "MANIFEST.tsv");
+	const want = Buffer.from(built.stdout);
+	if (existsSync(manifest) && readFileSync(manifest).equals(want)) return;
+	const staged = `${manifest}.${process.pid}.tmp`;
+	writeFileSync(staged, want);
+	renameSync(staged, manifest);
+}, fixtureDeadlineS(30) * 1000);
 
 function workspace(): string {
 	const root = ownedTmp("omp-kit-cli").path;
@@ -40,7 +64,7 @@ function installedOmp(root: string): string {
 function run(args: string[], root: string, path = "/usr/bin:/bin") {
 	const result = Bun.spawnSync([process.execPath, entry, ...args], {
 		cwd: root,
-		env: { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, "xdg-config"), XDG_STATE_HOME: join(root, "xdg-state"), XDG_DATA_HOME: join(root, "xdg-data"), XDG_CACHE_HOME: join(root, "xdg-cache"), PATH: `${path}:/usr/bin:/bin`, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "", NO_COLOR: "" },
+		env: { ...process.env, ...hostIsolation, HOME: root, XDG_CONFIG_HOME: join(root, "xdg-config"), XDG_STATE_HOME: join(root, "xdg-state"), XDG_DATA_HOME: join(root, "xdg-data"), XDG_CACHE_HOME: join(root, "xdg-cache"), PATH: `${path}:/usr/bin:/bin`, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "", NO_COLOR: "" },
 		stdout: "pipe",
 		stderr: "pipe",
 	});
@@ -122,7 +146,7 @@ function compiledDiagnosticFixture() {
 		const beforeOtherProject = snapshot(otherProject);
 		const result = Bun.spawnSync([binary, ...args, "--json"], {
 			cwd: project, stdin: "ignore", stdout: "pipe", stderr: "pipe",
-			env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, "xdg-config"), XDG_STATE_HOME: join(home, "xdg-state"), XDG_DATA_HOME: join(home, "xdg-data"), XDG_CACHE_HOME: join(home, "xdg-cache"), PATH: `${ompBin}:/usr/bin:/bin`, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "", ...envOverride },
+			env: { ...process.env, ...hostIsolation, HOME: home, XDG_CONFIG_HOME: join(home, "xdg-config"), XDG_STATE_HOME: join(home, "xdg-state"), XDG_DATA_HOME: join(home, "xdg-data"), XDG_CACHE_HOME: join(home, "xdg-cache"), PATH: `${ompBin}:/usr/bin:/bin`, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "", ...envOverride },
 		});
 		if (assertReadOnly) {
 			expect(snapshot(home)).toEqual(beforeHome);
