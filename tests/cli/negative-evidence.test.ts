@@ -8,15 +8,15 @@ function checker(...args: string[]) {
 	return { rc: result.rc, out: new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr) };
 }
 
-test("the shipped ledger holds NE-1..NE-34 and every entry carries its required fields", () => {
-	// 34 is the count after the conveyor failure classes (NE-18..NE-34) were recorded; the parent ledger has 17.
-	expect(checker("--min-entries", "34", "NEGATIVE_EVIDENCE.md")).toEqual({ rc: 0, out: "" });
+test("the shipped ledger holds NE-1..NE-44 and every entry carries its required fields", () => {
+	// 44 is the count after the 2026-12-07 failures (NE-35..NE-44) were recorded; the parent ledger has 34.
+	expect(checker("--min-entries", "44", "NEGATIVE_EVIDENCE.md")).toEqual({ rc: 0, out: "" });
 });
 
 test("a ledger short of the required entry count is refused and names the shortfall", () => {
-	const result = checker("--min-entries", "35", "NEGATIVE_EVIDENCE.md");
+	const result = checker("--min-entries", "45", "NEGATIVE_EVIDENCE.md");
 	expect(result.rc).toBe(1);
-	expect(result.out).toContain("fewer than --min-entries 35");
+	expect(result.out).toContain("fewer than --min-entries 45");
 });
 
 test("an entry without a Retry-condition is refused", () => {

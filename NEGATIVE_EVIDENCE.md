@@ -486,3 +486,153 @@ Refuted hypotheses and no-ship experiments for omp-kit: TTSR rules, and the pipe
 - Retry-condition: a kept draft after a transient attest failure is still not retried by a later autocut
   run within one cut interval.
 - Evidence: AUTOCUTRESUME1 ompkit-sx22n (open); chief row release-0.2.174 in attempts.jsonl.
+
+## NE-35 (2026-12-07) — a kill by name pattern stops only the caller's own runs
+- Hypothesis: `pkill -f "pipeline run"` ends the conveyor runs of the seat that typed it and no others,
+  so it is a safe way to stop your own work.
+- Minimal repro / experiment: read which conveyor runs ended at 01:58:48Z on 2026-12-07, the second
+  claude-poi ran `pkill -f "pipeline run"`, and which seat started each.
+- Expected signal (if hypothesis true): only claude-poi's runs receive the signal.
+- Result (measured, inline): the one command SIGTERMed 9 runs that other seats had started, 4 of them
+  omp-kit conveyor runs (ompkit-moa7n, ompkit-ejd0y, ompkit-vsa81, ompkit-6r8a3). A name pattern matches
+  every process on the host with that command line, whoever started it; claude-poi reported the kill
+  itself on Board #89638.
+- Verdict: REFUTED
+- Retry-condition: none: no observation reopens a kill by name pattern; stop a process only by the pid
+  you started.
+- Evidence: NAMEKILL1 ompkit-dlj7z (closed), commit 6092fc3fc6; Board #89638.
+
+## NE-36 (2026-12-07) — a role still running at its deadline has produced nothing worth keeping
+- Hypothesis: a role that has not exited when its deadline passes wrote no usable result, so ending the
+  run BLOCKED:ROLE_TIMEOUT discards nothing.
+- Minimal repro / experiment: compare the time ompkit-qu3mp attempt 2's reviewer wrote its result file
+  with the time the run ended.
+- Expected signal (if hypothesis true): no valid result file exists before the deadline.
+- Result (measured, inline): the reviewer wrote a valid APPROVE at 01:50:51Z, 10 s before its 1200 s
+  deadline; the process had not exited, and the run ended BLOCKED:ROLE_TIMEOUT at 01:51:01Z with the
+  verdict discarded.
+- Verdict: REFUTED
+- Retry-condition: a role result that is valid and written before the deadline is discarded again as
+  BLOCKED:ROLE_TIMEOUT because the process had not exited.
+- Evidence: ROLEEXITLATE1 ompkit-ifyoy (closed), commit 6a83f43393; ompkit-qu3mp attempt 2.
+
+## NE-37 (2026-12-07) — a box that is red in the conveyor's checkout is red because of the candidate
+- Hypothesis: when an acceptance box fails at the candidate inside the conveyor's ovnfs checkout, the
+  candidate broke it.
+- Minimal repro / experiment: run the same box at the parent commit in the same kind of checkout (ovnfs)
+  and compare it with the candidate run.
+- Expected signal (if hypothesis true): the box is green at the parent and red only at the candidate.
+- Result (measured, inline): the scratch tests and commit-preflight's nativeFixtureRoot fail at the parent
+  and at the candidate alike inside an ovnfs checkout: scratch-root-unrecognized, and renamex_np with
+  RENAME_EXCL returns ENOTSUP on that mount. Boxes ompkit-qu3mp [g] and ompkit-t7cn7.14 [e] could never
+  pass there, whatever the candidate changed.
+- Verdict: REFUTED
+- Retry-condition: a box passes at the parent in an ovnfs checkout and fails at the candidate in the
+  same kind of checkout; only then does the red box judge the candidate.
+- Evidence: SCRATCHTESTMOUNT1 ompkit-ysf2y (closed), commit b143f2774b; boxes ompkit-qu3mp [g] and
+  ompkit-t7cn7.14 [e].
+
+## NE-38 (2026-12-07) — every PARKED end state means the bead needs rework
+- Hypothesis: a stopgap script may move bead status by the prefix of the run's end state, because every
+  PARKED:* end leaves work to rebuild.
+- Minimal repro / experiment: read the end state of each bead the chief's lane scripts moved from
+  in_review to rework.
+- Expected signal (if hypothesis true): no moved bead has landed code.
+- Result (measured, inline): the scripts moved every PARKED:* end to rework, including
+  PARKED:awaiting-install, whose code has already landed and waits only for a release to be installed.
+  2 beads with landed code were sent back: ompkit-ejd0y and ompkit-4k2ux. The scripts were corrected on
+  2026-12-07 before 02:10Z.
+- Verdict: REFUTED
+- Retry-condition: a script moves bead status by matching an end-state prefix and a bead whose code has
+  landed is sent back to rework again.
+- Evidence: CLAIMLABEL1 ompkit-utf9q (open; retires the stopgap); .triage/pipe-run-thr.sh and
+  .triage/resume-one.sh in the chief's checkout.
+
+## NE-39 (2026-12-07) — a release step that lands or pushes can run detached from a seat
+- Hypothesis: after a release is published, `release-local --advance-only` can run in a detached session,
+  because the land and push gates do not need a seat identity.
+- Minimal repro / experiment: run the advance detached after 0.2.174 published and read the refusal of
+  each try.
+- Expected signal (if hypothesis true): the version commit lands and is pushed on the first try.
+- Result (measured, inline): 4 tries failed: LAND_EXACT_PARENT_CHANGED; a SIGKILL when the seat's omp
+  reloaded; push-identity RED with AGENT_NAME unset; land OWNER_UNKNOWN with no live pane. Tries 3 and 4
+  failed on the same root: a detached session carries no seat identity, so a retry could not succeed.
+- Verdict: REFUTED
+- Retry-condition: a step that lands or pushes runs in an identified seat pane, or carries an explicit
+  identity the gate accepts, and is still refused for identity.
+- Evidence: AUTOCUTRESUME1 ompkit-sx22n (closed), commit d270df0366; chief row release-0.2.174 in
+  attempts.jsonl.
+
+## NE-40 (2026-12-07) — retiring Agent Mail left no caller of its binary on a live path
+- Hypothesis: once Agent Mail was retired, no code that role agents run still calls `am`.
+- Minimal repro / experiment: search the shipped extensions for `am robot reservations` and count the
+  refused calls in ~/.local/state/omp-kit/chief/agentmail-attempts.log.
+- Expected signal (if hypothesis true): no caller in the tree and no refused call in the log.
+- Result (measured, inline): extensions/kit-save-guard.ts:1105 still runs `am robot reservations --all
+  --project <root> --json` to read foreign path holds, and role agents reach it through the save
+  guard. The log held more than eighty refused `robot reservations` calls, 103 when this entry's bead was
+  reviewed on 2026-12-07, and it grows as roles retry.
+- Verdict: REFUTED
+- Retry-condition: the save guard reads path holds from the Board and the attempts log still gains a
+  refused `robot reservations` call.
+- Evidence: SAVEGUARDBOARD1 ompkit-i28cb (blocked); extensions/kit-save-guard.ts:1105 at aa236350de;
+  ~/.local/state/omp-kit/chief/agentmail-attempts.log.
+
+## NE-41 (2026-12-07) — two in-flight changes to one gate test can land in either order
+- Hypothesis: two beads that change the same gate test can be built at once, and whichever lands second
+  rebases cleanly.
+- Minimal repro / experiment: land BATCHQUAL1 ompkit-xnnjm after VERDICTHOLDCAP1 ompkit-moa7n (commit
+  3325aa2e6e) landed on the same test.
+- Expected signal (if hypothesis true): the second land rebases without a conflict in the test.
+- Result (measured, inline): the land conflicted. 3325aa2e6e pinned all four post orders, including a
+  fourth per-request post that batching removes by design, so one change's test asserted what the other
+  change deletes. It took 2 separate non-author approvals to resolve (diff 0b57b2f4…, test diff
+  fc1f0e25…).
+- Verdict: REFUTED
+- Retry-condition: one owner orders two in-flight changes to the same gate test and the second land
+  still conflicts on an assertion the first pinned.
+- Evidence: BATCHQUAL1 ompkit-xnnjm (in progress); VERDICTHOLDCAP1 ompkit-moa7n (closed), commit
+  3325aa2e6e; approvals of diff 0b57b2f4… and test diff fc1f0e25….
+
+## NE-42 (2026-12-07) — a replay box that fails was green at the parent
+- Hypothesis: a box the driver replays red at the candidate passes at the parent, so BLOCKED:replay-fail
+  may discard the reviewed candidate.
+- Minimal repro / experiment: run each box that ended a run BLOCKED:replay-fail at the parent commit in
+  the same kind of checkout.
+- Expected signal (if hypothesis true): every such box is green at the parent.
+- Result (measured, inline): 4 boxes fail at the parent too: ompkit-6r8a3 [d] and ompkit-i28cb [a] on
+  bun's 5000 ms per-test timeout under host load, ompkit-t7cn7.14 [e] and ompkit-qu3mp [g] on the ovnfs
+  mount (NE-37). Each run ended BLOCKED:replay-fail and discarded a reviewed candidate. Containment until
+  the fix was a lane cap of 2.
+- Verdict: REFUTED
+- Retry-condition: a replay box that also misses its stated outcome at the parent in the same kind of
+  checkout ends the run BLOCKED:replay-fail again.
+- Evidence: REPLAYENV1 ompkit-p5iks (closed), commit 9620dbdd4f;
+  ~/.local/state/omp-kit/evidence/replayenv1/.
+
+## NE-43 (2026-12-07) — every row in the attempts log is a distinct attempt end
+- Hypothesis: the attempts log holds one row per attempt end, so its count of repeated failures can be
+  acted on as measured.
+- Minimal repro / experiment: trace each of the 'repeats' the log showed at 02:20Z back to the ledger it
+  was read from.
+- Expected signal (if hypothesis true): each repeat is a separate attempt with its own end.
+- Result (measured, inline): 5 of 6 'repeats' were copies of one failure. `pipeline run --new-attempt`
+  archives the old ledger with a rewritten updatedAt, and the log keyed a row on that time, so an archived
+  ledger counted again. The log now keys an attempt end on bead, attempt, state and candidate.
+- Verdict: REFUTED
+- Retry-condition: the attempts log keyed on bead, attempt, state and candidate still counts one attempt
+  end twice.
+- Evidence: FLOORMETRICS1 ompkit-pb8jl (open); .triage/attempt-log.py in the chief's checkout.
+
+## NE-44 (2026-12-07) — a Board that cannot confirm a reservation at admit means the paths are held
+- Hypothesis: when the Board does not confirm a run's path reservation at admit, another run holds the
+  paths, so the run may end terminal.
+- Minimal repro / experiment: read the end state and reason of ompkit-4eeko attempt 2.
+- Expected signal (if hypothesis true): the reason names the holder of the paths.
+- Result (measured, inline): the run ended BLOCKED:reservation at 02:34:56Z on
+  BOARD_RESERVATION_UNRESOLVED while the host load was 70. No holder was named: the Board had not
+  answered, and that is transient. A terminal end waits for a person where a retry would have run.
+- Verdict: REFUTED
+- Retry-condition: a Board UNRESOLVED or UNAVAILABLE answer at admit ends a run terminal again; the run
+  itself is retried as soon as the Board answers.
+- Evidence: ADMITUNRESOLVED1 ompkit-7siw6 (closed), commit aa236350de; ompkit-4eeko attempt 2.
