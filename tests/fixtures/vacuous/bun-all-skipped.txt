@@ -1,0 +1,6 @@
+bun test v1.4.5 (a7733435c)
+
+ 0 pass
+ 1 skip
+ 0 fail
+Ran 1 test across 1 file. [18.00ms]

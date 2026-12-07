@@ -433,8 +433,39 @@ function parseExpected(afterCommand: string): ReplayExpectation {
 	return { reason: null, expected };
 }
 
-/** Judge output against the box's named expectation (unreplayableReason guarantees one). */
+/**
+ * VACUOUSBOX1 (ompkit-3eprr): the runner's own summary says it ran no test. Bun prints ` 0 pass` with no
+ * ` N pass` (N > 0) and no failure or error; vitest prints `Tests  ... (N)` with neither a `passed` nor a
+ * `failed` count (all skipped or todo). Lines are matched whole, so ` 0 pass` never matches ` 10 pass`.
+ * A run that failed ran tests, so it is never vacuous. Returns the summary line, or null.
+ */
+function vacuousSummary(out: string): string | null {
+	const lines = out.replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/);
+	let zeroPass: string | null = null;
+	let ranTests = false;
+	for (const line of lines) {
+		const bun = /^\s*(\d+)\s+(pass|fail|errors?)\s*$/.exec(line);
+		if (bun !== null) {
+			if (Number(bun[1]) > 0) ranTests = true;
+			else if (bun[2] === "pass" && zeroPass === null) zeroPass = line.trim();
+			continue;
+		}
+		const vitest = /^\s*Tests\s+.*\(\d+\)\s*$/.exec(line);
+		if (vitest !== null) {
+			if (/\b(?:passed|failed)\b/.test(line)) ranTests = true;
+			else if (zeroPass === null) zeroPass = line.trim();
+		}
+	}
+	return ranTests ? null : zeroPass;
+}
+/** Judge output against the box's named expectation (unreplayableReason guarantees one); a green that ran no test is refused. */
 export function judge(expected: string, rc: number | null, out: string): { pass: boolean; detail: string } {
+	const verdict = judgeExpectation(expected, rc, out);
+	if (!verdict.pass || rc !== 0) return verdict;
+	const vacuous = vacuousSummary(out);
+	return vacuous === null ? verdict : { pass: false, detail: `VACUOUS_PASS: ${vacuous}` };
+}
+function judgeExpectation(expected: string, rc: number | null, out: string): { pass: boolean; detail: string } {
 	const e = expected.trim();
 	if (rc === null || !Number.isInteger(rc) || rc < 0) return { pass: false, detail: `process did not complete with an exit status: ${rc}` };
 	let m: RegExpExecArray | null;
@@ -453,7 +484,7 @@ export function judge(expected: string, rc: number | null, out: string): { pass:
 	// Expected failures name their status as well as their output.
 	if ((m = /^(?:rc|exit)\s+(\d+)\s+and\s+((?:prints|contains)\s+.+)$/i.exec(e))) {
 		if (rc !== Number(m[1])) return { pass: false, detail: `rc ${rc}, expected ${m[1]}` };
-		const output = judge(m[2]!, 0, out);
+		const output = judgeExpectation(m[2]!, 0, out);
 		return { pass: output.pass, detail: `rc ${rc}; ${output.detail}` };
 	}
 	// VERIFYEXPECTHEAD1 (ompkit-1ra0d.164): a structured head followed by `:` and prose
@@ -490,7 +521,7 @@ export function judge(expected: string, rc: number | null, out: string): { pass:
 		const field = fields[0]!;
 		const integer = FIELD_INTEGER.exec(out.slice(field.index! + field[0].length));
 		if (integer === null) return { pass: false, detail: `field ${m[1]} is not an unsigned integer` };
-		return judge(m[2]!, rc, integer[1]!);
+		return judgeExpectation(m[2]!, rc, integer[1]!);
 	}
 	// The `field` keyword reserves numeric syntax; malformed clauses are never literal needles.
 	if (/^field(?:\s|$)/i.test(exp)) return { pass: false, detail: `invalid named-field expectation ${JSON.stringify(exp)}; expected field NAME OP UNSIGNED_INTEGER` };
