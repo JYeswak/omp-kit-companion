@@ -1,0 +1,2 @@
+### Added
+- `omp-kit planning kickoff check --file F` checks a kickoff document before planning starts: it exits 1 and names each of What it is, Who uses it, End state and Constraints that is missing or empty, and passes when each has text. It checks presence only; whether the purpose is sharp stays your judgment. `skills/jeff-planning-enhanced/references/KICKOFF_template.md` is the starting document (ompkit-o1c5s).

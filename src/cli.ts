@@ -96,6 +96,7 @@ import { ternRefCommand } from "./tern-ref.ts";
 import { registerTernHandlers } from "./tern/omp-adapter.ts";
 import { runHeavy } from "./heavy.ts";
 import { runPlanningScore } from "./planning-score.ts";
+import { runPlanningKickoff } from "./planning-kickoff.ts";
 import { runPlanningAdmission, runPlanningConvert } from "./planning-convert.ts";
 import { missionAnchorStatus, validateMissionRecord } from "./mission.ts";
 import { closeQueue, landingCommits, readDrainStore, resolveProjectDb, staleClaims } from "./drain.ts";
@@ -5422,6 +5423,15 @@ function planningConvertCommand(request: ParsedCommand): CliResult {
 	return runPlanningConvert({ planPath: planFlag, mission: missionFlag, dbDir: databaseFlag, cwd: process.cwd() });
 }
 registerCommandHandler("planning convert", planningConvertCommand);
+function planningKickoffCommand(request: ParsedCommand): CliResult {
+	if (request.argument !== "check")
+		return refusal("INVALID_ARGUMENT", "Use `planning kickoff check --file PATH`", "Run `omp-kit help planning kickoff` for the exact grammar.");
+	const fileFlag = request.flags.get("--file");
+	if (typeof fileFlag !== "string" || !fileFlag.trim())
+		return refusal("INVALID_FLAG", "--file requires a non-empty kickoff Markdown path", "Use omp-kit planning kickoff check --file PATH.");
+	return runPlanningKickoff({ file: fileFlag, cwd: process.cwd() });
+}
+registerCommandHandler("planning kickoff", planningKickoffCommand);
 function missionValidateCommand(request: ParsedCommand): CliResult {
 	const projectFlag = request.flags.get("--project");
 	if (projectFlag !== undefined && (typeof projectFlag !== "string" || !projectFlag.trim()))

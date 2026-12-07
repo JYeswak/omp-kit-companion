@@ -199,6 +199,12 @@ const planningScoreData: DataSchema = { type: "object", required: ["kind", "stat
 	metrics: { type: "object" }, repositories: { type: "array" }, mission_count: { type: "number" },
 	purpose: { enum: ["diagnostics-only"] },
 } };
+const planningKickoffData: DataSchema = { type: "object", required: ["kind", "overall", "file", "sections", "text"], properties: {
+	kind: { enum: ["planning-kickoff"] }, overall: { enum: ["PASS", "FAIL"] }, file: { type: "string" }, text: { type: "string" },
+	sections: { type: "array", items: { type: "object", required: ["name", "status", "heading", "line"], properties: {
+		name: { type: "string" }, status: { enum: ["PRESENT", "MISSING", "EMPTY"] }, heading: { type: ["string", "null"] }, line: { type: ["number", "null"] },
+	} } },
+} };
 const planningConvertData: DataSchema = { type: "object", required: ["kind", "overall", "mission", "plan_path", "db_dir", "candidate_blocks", "items_parsed", "beads_created", "total_beads_created", "created_items", "create_failures", "dependency_edges", "dependency_failures", "dependency_cycles", "uncovered_what_letters", "unparseable_blocks", "item_findings", "br_lint_exit_code", "br_lint_finding_count", "br_lint_clean", "br_lint_parse_error", "br_lint_stdout", "br_lint_stderr", "br_cycle_exit_code", "br_cycle_count", "br_cycle_clean", "br_cycle_parse_error", "br_cycle_stdout", "planning_score_bead_metrics", "text"], properties: {
 	kind: { enum: ["planning-convert"] }, overall: { enum: ["CLEAN", "FINDINGS", "REFUSED", "UNAVAILABLE"] },
 	mission: { type: "string" }, plan_path: { type: "string" }, db_dir: { type: "string" }, database_path: { type: "string" }, db_refusal: { type: "string" },
@@ -788,7 +794,7 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--bead", value: "ID", description: "Related bead and normal commit trailer; required with --commit" },
 		{ name: "--commit", description: "Commit only the clean lesson path on main and publish main; refuses existing path dirt" },
 	], example: "omp-kit checkin --done br-123 --next 'Verify the consumer' --bead br-123 --commit --json", mutation: true, runnable: true, dataSchema: lessonData },
-	{ name: "planning", description: "Report planning diagnostics, convert plans, or check native plan admission", usage: "planning score|convert", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
+	{ name: "planning", description: "Report planning diagnostics, convert plans, check native plan admission, or check a kickoff document", usage: "planning score|convert|kickoff", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
 		{ name: "score", description: "Report diagnostic planning metrics; never grants launch admission", usage: "planning score [--repo PATH] [--fleet] [--json]", flags: [
 			{ name: "--repo", value: "PATH", description: "Score one repository; defaults to the current directory" },
 			{ name: "--fleet", description: "Score the repositories declared in the kit planning-score tuning file" },
@@ -805,6 +811,9 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--yes", description: "Confirm the apply in noninteractive mode; valid only with --apply" },
 			{ name: "--amend-acceptance", description: "With --apply: append changed acceptance boxes under the native revision gate instead of refusing STALE_ACCEPTANCE; valid only with --apply" },
 		], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run --json", runnable: false, mutation: true, dataSchema: planningConvertData },
+		{ name: "kickoff", description: "Check that a kickoff document states what it is, who uses it, the end state and the constraints; presence only, never sharpness", usage: "planning kickoff check --file PATH [--json]", argument: "check", flags: [
+			{ name: "--file", value: "PATH", description: "Kickoff Markdown to check; never modified" },
+		], example: "omp-kit planning kickoff check --file KICKOFF.md --json", runnable: false, dataSchema: planningKickoffData },
 	], runnable: false },
 	{ name: "mission", description: "Validate the local Mission Protocol record without running its checks", usage: "mission validate|anchor [--project PATH] [--json]", flags: [], subcommands: [
 		{ name: "validate", description: "Check required mission fields and registered check hashes", usage: "mission validate [--project PATH] [--json]", flags: [
