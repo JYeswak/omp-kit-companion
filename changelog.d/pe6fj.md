@@ -1,0 +1,2 @@
+### Fixed
+- `omp-kit pipeline` asks for a release-note fragment only where the project's parent commit keeps a `changelog.d/` directory, and there the run owns `changelog.d/<id>.md` itself: a bead whose `paths:` line omits the fragment no longer ends `BLOCKED:CANDIDATE_ESCAPES_PATHS` after a rework, and a project with no `changelog.d/` is no longer refused for a missing note. Any other file outside `paths:` is still refused (ompkit-pe6fj).

@@ -183,6 +183,8 @@ export interface PipelineLedger {
 	deferredTicks?: number;
 	/** REPLAYENV1: the replay box that missed at the candidate and at the parent alike, with both runs. Set by the `DEFERRED:replay-env` wait, deleted when the replay goes green. */
 	replayEnv?: { box: string; at: string; candidate: RunEvidence; parent: RunEvidence };
+	/** Whether the parent keeps a changelog.d/ directory, so the run owns and requires the bead's release-note fragment. Absent: not yet read (and treated as kept). Cleared whenever `parent` is reassigned. */
+	fragmentKept?: boolean;
 	updatedAt: string;
 }
 
@@ -1354,12 +1356,27 @@ function sumTokens(ledger: PipelineLedger): number | null {
  * in (the diff paths are reserved post-review instead).
  */
 export function packetPaths(ledger: PipelineLedger): string[] {
-	return ledger.paths.length > 0 ? [...ledger.paths] : ["."];
+	if (ledger.paths.length === 0) return ["."];
+	const fragment = fragmentPathFor(ledger.bead);
+	return ledger.fragmentKept !== false && !ledger.paths.includes(fragment) ? [...ledger.paths, fragment] : [...ledger.paths];
 }
 
 /** The bead's release-note fragment as the land's notes gate credits it: changelog.d/<last hyphen segment of the bead id>.md (scripts/release-notes.ts resolveBeadFragment). */
 export function fragmentPathFor(bead: string): string {
 	return `changelog.d/${bead.split("-").at(-1)!}.md`;
+}
+
+/**
+ * Whether the release-note fragment is part of this run: true iff the PARENT commit's tree holds a changelog.d/
+ * directory (the project keeps the convention; read from the immutable parent, so a candidate cannot exempt itself by
+ * adding the directory). A git failure reading the tree is true, today's rule, never a silent exemption. Memoized in
+ * `ledger.fragmentKept`, which every reassignment of `ledger.parent` clears.
+ */
+export async function fragmentRequired(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<boolean> {
+	if (ledger.fragmentKept !== undefined) return ledger.fragmentKept;
+	const tree = await runGit(env, ledger.repo, ["ls-tree", "-d", "--name-only", ledger.parent, "changelog.d"], timeoutS);
+	ledger.fragmentKept = tree.rc !== 0 || tree.stdout.split("\n").some((line) => line.trim() === "changelog.d");
+	return ledger.fragmentKept;
 }
 
 /** A change under these roots ships, so the land's notes gate wants its release-note fragment (scripts/release-notes.ts SHIPPED_PATH). */
@@ -1392,8 +1409,9 @@ export function changesNoProduct(changed: readonly string[]): boolean {
 }
 
 /** The commit requirements the land's notes gate enforces, stated in the builder packet. */
-function commitRules(bead: string): string {
-	return `commit format: exactly one commit on the parent; the subject ends [test]; the message ends with the trailer line "Bead: ${bead}"; a change under src/, rules/, scripts/, extensions/ or installer/ also adds its release note at ${fragmentPathFor(bead)}; before committing run \`sh scripts/commit-preflight.sh --message <your message file> --files <the paths you changed>\` and fix every refusal until it exits 0`;
+function commitRules(bead: string, fragmentKept: boolean): string {
+	const note = fragmentKept ? `; a change under src/, rules/, scripts/, extensions/ or installer/ also adds its release note at ${fragmentPathFor(bead)}` : "";
+	return `commit format: exactly one commit on the parent; the subject ends [test]; the message ends with the trailer line "Bead: ${bead}"${note}; before committing run \`sh scripts/commit-preflight.sh --message <your message file> --files <the paths you changed>\` and fix every refusal until it exits 0`;
 }
 
 /**
@@ -1556,7 +1574,7 @@ export async function commitFormatProblem(ledger: PipelineLedger, env: Env, time
 		problems.push(`the commit message must end with exactly one "Bead:" line, the trailer line "${trailer}"`);
 	}
 	const names = await runGit(env, checkout.path, ["diff", "--name-only", "--no-renames", ledger.parent, candidate, "--"], timeoutS);
-	if (names.rc === 0 && names.stdout.split("\n").some((line) => SHIPPED_PATH.test(line.trim()))) {
+	if (names.rc === 0 && names.stdout.split("\n").some((line) => SHIPPED_PATH.test(line.trim())) && await fragmentRequired(ledger, env, timeoutS)) {
 		const fragment = fragmentPathFor(ledger.bead);
 		const added = await runGit(env, checkout.path, ["diff", "--name-only", "--no-renames", "--diff-filter=AM", ledger.parent, candidate, "--", fragment], timeoutS);
 		if (added.rc !== 0 || !added.stdout.split("\n").some((line) => line.trim() === fragment)) {
@@ -1592,7 +1610,7 @@ function builderPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, 
 		acceptance: acceptance.commands,
 		passingControl: acceptance.passingControl,
 		plantedFailure: acceptance.plantedFailure,
-		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead)}${plantedNote(acceptance)}; red-green: the control command must not meet its stated outcome at the parent commit, only with your change${rework}`,
+		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead, ledger.fragmentKept !== false)}${plantedNote(acceptance)}; red-green: the control command must not meet its stated outcome at the parent commit, only with your change${rework}`,
 		pitfalls: acceptance.pitfalls,
 		output: { resultFile: roleResultFile(resultDir, ledger.bead, "builder"), candidateSha: "" },
 	};
@@ -1724,6 +1742,7 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	if (checkout === undefined) {
 		throw new PipelineRefusal("NO_BUILDER_CHECKOUT", "admission left no builder checkout; cannot build");
 	}
+	await fragmentRequired(ledger, env, opts.timeoutS);
 	const spawn = await spawnRole(
 		ledger,
 		"builder",
@@ -1747,12 +1766,15 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	const touched = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
 	const addedPaths = new Set(added.stdout.split("\n").map((line) => line.trim()).filter(Boolean));
 	// Only enforced when paths are declared: without declared paths the diff
-	// paths are reserved post-review instead.
+	// paths are reserved post-review instead. Where the project keeps changelog.d/
+	// the run owns the bead's fragment (its name needs the id the tracker assigns).
 	// A test file the candidate ADDS (never one it modifies or deletes) is allowed outside the declared paths: writing
 	// the extra test is the behaviour wanted, and the post-review reserve takes the whole diff, so it is reserved and lands.
+	const fragment = await fragmentRequired(ledger, env, opts.timeoutS) ? fragmentPathFor(ledger.bead) : null;
 	const outside: string[] = [];
 	if (ledger.paths.length > 0) {
 		for (const path of touched) {
+			if (path === fragment) continue;
 			if (ledger.paths.some((owned) => path === owned || path.startsWith(owned.replace(/\*.*$/, "")))) continue;
 			if (addedPaths.has(path) && isTestPath(path)) {
 				ledger.paths.push(path);
@@ -2635,6 +2657,7 @@ async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: num
 	if (brought.rc !== 0) throw blocked(`the re-parented commit could not be fetched into ${ledger.repo} (rc ${String(brought.rc)}): ${brought.stderr.slice(0, 160)}`);
 	ledger.reparents.push({ fromParent, toParent: tip, fromCandidate: old, toCandidate: next, diffSha: reviewed, at: new Date().toISOString(), outcome: "reparented", reason: null });
 	ledger.parent = tip;
+	delete ledger.fragmentKept;
 	ledger.shas.candidate = next;
 	ledger.roles.builder.candidateSha = next;
 	event(ledger, `re-parented ${old} onto origin/main ${tip} as ${next}; reviewed diff ${reviewed} byte-identical (parent was ${fromParent})`);
@@ -3291,7 +3314,10 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			delete ledger.deferredSince;
 			delete ledger.deferredTicks;
 			// An admission that waited has built nothing: it starts from the tick's own origin/main.
-			if (from === "ADMITTED" && opts.parent !== undefined) ledger.parent = opts.parent;
+			if (from === "ADMITTED" && opts.parent !== undefined) {
+				ledger.parent = opts.parent;
+				delete ledger.fragmentKept;
+			}
 			// Out of DEFERRED on disk first, so the cap counts it as the in-flight run it is again.
 			writeLedgerAtomic(path, ledger);
 		} else {
@@ -3540,6 +3566,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 							: finish("BLOCKED:parent-moved", `land refused: origin/main moved to ${back.tip.slice(0, 12)} and the reviewed change needs a rework, but the rework budget is spent: ${back.reworkReason}`);
 					}
 					ledger.parent = back.tip;
+					delete ledger.fragmentKept;
 					const sent = await reworkRound(back.reworkReason, true);
 					if (sent !== null) return sent;
 					continue;

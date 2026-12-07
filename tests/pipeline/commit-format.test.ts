@@ -20,24 +20,57 @@ type PipelineModule = typeof PipelineExports;
 // Dynamic: the specifier is runtime-selected so a planted run can load the parent commit's module.
 const mod = (await import(process.env["PIPELINE_MODULE"] ?? "../../src/bead-pipeline.ts")) as PipelineModule;
 
-/** Keeps a copy of every role prompt (the packet is the builder's whole world), named by agent label. */
-function installPromptCopy(h: Harness): void {
+/**
+ * Keeps a copy of every role prompt (the packet is the builder's whole world), named by agent label. `ignoreFragment`
+ * simulates a builder that ignores the packet's release-note ownership: the fragment path is dropped from the builder
+ * packet's ownedPaths before the fake builder (which writes every path its packet lists) reads it.
+ */
+function installPromptCopy(h: Harness, opts: { ignoreFragment?: boolean } = {}): void {
 	const omp = join(h.bin, "omp");
 	renameSync(omp, join(h.bin, "omp.base"));
+	const drop = opts.ignoreFragment !== true ? "" : `
+if [ -n "$prompt" ] && [ -f "$prompt" ]; then
+python3 - "$prompt" <<'PYEOF'
+import json, sys
+path = sys.argv[1]
+text = open(path).read()
+head, tail = text.split("Packet:\\n", 1)
+packet, end = json.JSONDecoder().raw_decode(tail)
+if packet.get("role") == "builder":
+    packet["ownedPaths"] = [p for p in packet["ownedPaths"] if not p.startswith("changelog.d/")]
+    open(path, "w").write(head + "Packet:\\n" + json.dumps(packet) + tail[end:])
+PYEOF
+fi`;
 	writeFileSync(omp, `#!/bin/sh
 label=""; prompt=""; prev=""
 for a in "$@"; do
 	case "$a" in @*) prompt="\${a#@}";; esac
 	if [ "$prev" = "--agent-name" ]; then label="$a"; fi
 	prev="$a"
-done
+done${drop}
 if [ -n "$prompt" ] && [ -f "$prompt" ]; then cp "$prompt" "${h.dir}/prompt-$label.md"; fi
 exec "${h.bin}/omp.base" "$@"
 `);
 	chmodSync(omp, 0o755);
 }
 
-async function runPipeline(h: Harness, bead: string, extraEnv: Record<string, string> = {}): Promise<Record<string, unknown>> {
+/** Makes the harness repository a project that keeps changelog.d/ (the rule applies only there): a new parent commit holding the directory, which is also origin/main. Returns it. */
+function keepChangelogDir(h: Harness): string {
+	const git = (...args: string[]): string => {
+		const done = runFixture(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: h.repo, env: h.env });
+		if (done.rc !== 0) throw new Error(`git ${args.join(" ")}: ${new TextDecoder().decode(done.stderr)}`);
+		return new TextDecoder().decode(done.stdout).trim();
+	};
+	mkdirSync(join(h.repo, "changelog.d"), { recursive: true });
+	writeFileSync(join(h.repo, "changelog.d/README.md"), "release notes\n");
+	git("add", "-A");
+	git("commit", "-q", "-m", "keep changelog.d");
+	const parent = git("rev-parse", "HEAD");
+	git("update-ref", "refs/remotes/origin/main", parent);
+	return parent;
+}
+
+async function runPipeline(h: Harness, bead: string, extraEnv: Record<string, string> = {}, parent: string = h.parent): Promise<Record<string, unknown>> {
 	const merged: Record<string, string> = { ...h.env, ...extraEnv };
 	const saved = new Map<string, string | undefined>();
 	for (const [key, value] of Object.entries(merged)) {
@@ -46,7 +79,7 @@ async function runPipeline(h: Harness, bead: string, extraEnv: Record<string, st
 	}
 	try {
 		const out = await mod.pipelineCommand(h.request("run", {
-			"--bead": bead, "--repo": h.repo, "--parent": h.parent, "--result-dir": h.resultDir, "--board-channel": "testchan",
+			"--bead": bead, "--repo": h.repo, "--parent": parent, "--result-dir": h.resultDir, "--board-channel": "testchan",
 		}));
 		return out.data as Record<string, unknown>;
 	} finally {
@@ -91,8 +124,10 @@ test("a candidate that is two commits on the parent goes back to the builder bef
 
 test("shipped paths without the bead's fragment never reach a reviewer and exhaust the rework cap", async () => {
 	const h = await makeHarness();
+	installPromptCopy(h, { ignoreFragment: true });
+	const parent = keepChangelogDir(h);
 	h.mkBead("kit-fmt3", { paths: "src/feat.txt" });
-	const data = await runPipeline(h, "kit-fmt3");
+	const data = await runPipeline(h, "kit-fmt3", {}, parent);
 	expect(data["state"]).toBe("BLOCKED:rework-exhausted");
 	expect(roleCalls(h, "reviewer")).toBe(0);
 	expect(roleCalls(h, "builder")).toBe(3);
@@ -102,8 +137,9 @@ test("shipped paths without the bead's fragment never reach a reviewer and exhau
 test("a well-formed candidate with its fragment goes straight to review, and the packet names the trailer and fragment path", async () => {
 	const h = await makeHarness();
 	installPromptCopy(h);
+	const parent = keepChangelogDir(h);
 	h.mkBead("ompkit-fmt4", { paths: "src/feat.txt changelog.d/fmt4.md tests/fmt4.txt" });
-	const data = await runPipeline(h, "ompkit-fmt4");
+	const data = await runPipeline(h, "ompkit-fmt4", {}, parent);
 	expect(data["state"]).toBe("CLOSED");
 	expect(roleCalls(h, "builder")).toBe(1);
 	expect(roleCalls(h, "reviewer")).toBe(1);
@@ -119,8 +155,9 @@ test("the packet for a multi-hyphen bead id names the fragment path the notes ga
 	const h = await makeHarness();
 	installPromptCopy(h);
 	const bead = "ompkit-spawn-smoke-probe-ztgjv";
+	const parent = keepChangelogDir(h);
 	h.mkBead(bead, { paths: "src/feat.txt changelog.d/ztgjv.md tests/ztgjv.txt" });
-	const data = await runPipeline(h, bead);
+	const data = await runPipeline(h, bead, {}, parent);
 	expect(data["state"]).toBe("CLOSED");
 	const text = readFileSync(join(h.dir, `prompt-TestSeat-builder-${bead}.md`), "utf8");
 	expect(text).toContain("changelog.d/ztgjv.md");
@@ -163,7 +200,7 @@ async function problemFor(setup: (repo: Repo) => void): Promise<string | null> {
 	const parent = repo.git("rev-parse", "HEAD");
 	setup(repo);
 	const candidate = repo.git("rev-parse", "HEAD");
-	const ledger = { bead: BEAD, parent, shas: { candidate }, checkouts: [{ role: "builder", path: repo.path }] } as unknown as PipelineLedger;
+	const ledger = { bead: BEAD, repo: repo.path, parent, shas: { candidate }, checkouts: [{ role: "builder", path: repo.path }] } as unknown as PipelineLedger;
 	return mod.commitFormatProblem(ledger, repo.env, 30);
 }
 
