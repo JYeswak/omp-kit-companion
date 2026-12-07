@@ -1,0 +1,3 @@
+### Fixed
+- `omp-kit reserve` no longer multiplies holds. Reserving a path you already hold extends that hold in place (same task and epoch, later expiry) instead of creating a second one, and a retried reserve whose create response was lost replays a journaled Board idempotency key and claim token, so it recovers the hold it already made. A reserve after a release still gets a fresh hold.
+- `omp-kit release` completes every hold it can prove, then reports holds with no saved token by task id; one tokenless duplicate no longer blocks releasing the rest. It retries a transport failure of its first Board reads, and a lapsed lease the Board lists under `ready` is cancelled as a lapse instead of refusing the whole reserve.

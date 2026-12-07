@@ -2,10 +2,14 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runReservation } from "../../src/board-reservations-cli.ts";
-import { BoardReservations, boardChannel, boardChannelFileKey, boardProfile, globsOverlap } from "../../src/fleet-guard/board-reservations.ts";
+import type * as ReservationsModule from "../../src/fleet-guard/board-reservations.ts";
 import { fakeBoard, type FakeTask } from "./lib/fake-board.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+
+// Dynamic: the module path is runtime-selected so the planted-negative run can point BOARD_RESERVATIONS at the parent commit's copy.
+const { BoardReservations, ReservationReleaseUnverified, boardChannel, boardChannelFileKey, boardProfile, globsOverlap } =
+	await import(process.env.BOARD_RESERVATIONS ?? "../../src/fleet-guard/board-reservations.ts") as typeof ReservationsModule;
 
 const boards: Array<ReturnType<typeof fakeBoard>> = [];
 afterAll(() => { for (const b of boards) b.stop(); });
@@ -466,23 +470,22 @@ test("BOARDLIVE-S4 a bad exact ready recheck retains only an earlier confirmed r
 	expect(token()).toBeUndefined();
 });
 
-test("BOARDLIVE-S4 complete release selection refuses a missing local proof before any POST; proven absence is unchanged", async () => {
+test("BOARDLIVE-S4 release completes the proven hold, names a missing local proof, and leaves it claimed; proven absence is unchanged", async () => {
 	const { board, make, dir } = setup();
 	const first = addTask(board, target, "SeatA");
 	const missing = addTask(board, target, "SeatA");
-	const before = { epoch: first.epoch, token: first.token };
-	const token = resumeToken(dir, first.id, before);
+	const token = resumeToken(dir, first.id, { epoch: first.epoch, token: first.token });
 	const trace = traceFetch();
 	const a = make("a", trace.doFetch);
 	const release = (path: string) => runReservation({ verb: "release", project: "omp-kit", holder: "SeatA", globs: [path] }, a);
 	const blocked = await release(target);
-	expect(blocked).toMatchObject({ code: 1, data: { overall: "UNVERIFIED", confirmed_released: 0 },
+	expect(blocked).toMatchObject({ code: 1, data: { overall: "UNVERIFIED", confirmed_released: 1 },
 		error: { code: "BOARD_RESERVATION_UNRESOLVED", message: expect.stringContaining(String(missing.id)) } });
 	expect(blocked.data).not.toHaveProperty("released");
-	expect([first.state, missing.state]).toEqual(["claimed", "claimed"]);
-	expect(token()).toEqual(before);
+	expect([first.state, missing.state]).toEqual(["completed", "claimed"]);
+	expect(token()).toBeUndefined();
 	expect(await release("absent.ts")).toMatchObject({ code: 0, data: { overall: "UNCHANGED", released: 0 } });
-	expect(trace.posts).toEqual([]);
+	expect(trace.posts).toEqual([`/api/board/tasks/${first.id}/complete`]);
 });
 
 for (const fault of ["rejected token", "wrong id", "wrong epoch", "not completed"] as const) {
@@ -660,7 +663,7 @@ async function trackedEdit(fixture: { cwd: string; env: Record<string, string | 
 	return JSON.parse(new TextDecoder().decode(r.stdout));
 }
 
-function stagedCheck(cwd: string, board: BoardReservations) {
+function stagedCheck(cwd: string, board: ReservationsModule.BoardReservations) {
 	return runReservation({ verb: "reservations", globs: [], project: cwd, checkStaged: true, holder: "SeatA" }, board);
 }
 
@@ -711,4 +714,187 @@ test("BOARDRESHANDOFF1 unresolvable source ancestry is typed incomplete before a
 	const trace = traceFetch();
 	await expect(make("a", trace.doFetch).check(project, "SeatA", target)).rejects.toThrow("BOARD_INVENTORY_INCOMPLETE");
 	expect([trace.gets, trace.posts]).toEqual([[], []]);
+});
+
+/** A Board that tells a retried create by its idempotency `id` and honors a client-chosen claim token, as the real Board does: a replayed key answers the task, never its claim. */
+function idemBoard(board: ReturnType<typeof fakeBoard>, lose?: "before" | "after") {
+	const seen = new Map<string, string>();
+	const state = { lose, posts: [] as Array<Record<string, any>> };
+	const doFetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+		const url = new URL(String(input));
+		if (init?.method !== "POST" || url.pathname !== "/api/board/tasks") return fetch(input, init);
+		const body = JSON.parse(String(init.body));
+		state.posts.push(body);
+		const prior = typeof body.id === "string" ? seen.get(body.id) : undefined;
+		if (prior !== undefined) return Response.json({ task: { id: prior } }, { status: 201 });
+		if (state.lose === "before") { state.lose = undefined; throw new Error("fixture connection lost"); }
+		const response = await fetch(url, init);
+		const made = await response.json();
+		if (typeof body.id === "string" && typeof body.token === "string") {
+			board.tasks.find((t) => String(t.id) === made.task.id)!.token = body.token;
+			seen.set(body.id, made.task.id);
+			made.claim.token = body.token;
+		}
+		if (state.lose === "after") { state.lose = undefined; throw new Error("fixture connection lost"); }
+		return Response.json(made, { status: 201 });
+	}) as typeof fetch;
+	return { state, doFetch };
+}
+
+function claimedTasks(board: ReturnType<typeof fakeBoard>) { return board.tasks.filter((t) => t.state === "claimed"); }
+
+test("RESIDEM1 a lost create response is recovered by its idempotency key: one hold, never a second", async () => {
+	const { board, make, dir } = setup();
+	const lossy = idemBoard(board, "after");
+	const a = make("a", lossy.doFetch);
+	await expect(a.reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1")).rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
+	expect(board.tasks.map((t) => [t.state, t.labels.holder])).toEqual([["claimed", "SeatA"]]);
+	const landed = board.tasks[0]!;
+	const retry = await a.reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1");
+	expect(retry.granted.map((h) => h.id)).toEqual([String(landed.id)]);
+	expect(retry.conflicts).toEqual([]);
+	expect(board.tasks).toHaveLength(1);
+	// Both creates carried one key and one token; the recovered hold's token is the one the Board holds.
+	expect(lossy.state.posts.map((p) => [p.id, p.token])).toEqual([[lossy.state.posts[0]!.id, lossy.state.posts[0]!.token], [lossy.state.posts[0]!.id, lossy.state.posts[0]!.token]]);
+	expect(lossy.state.posts[0]!.id).toMatch(/^resv-[0-9a-f]{32}$/);
+	expect(JSON.parse(readFileSync(join(dir, "a", `${boardProfile("SeatA")}.tokens.json`), "utf8"))[String(landed.id)]).toEqual({ epoch: landed.epoch, token: landed.token });
+	expect(JSON.parse(readFileSync(join(dir, "a", `${boardProfile("SeatA")}.pending.json`), "utf8"))).toEqual({});
+	expect(await a.release("omp-kit", "SeatA")).toBe(1);
+	expect(landed.state).toBe("completed");
+});
+
+test("RESIDEM1 a create that never reached the Board is retried under the same key and makes exactly one hold", async () => {
+	const { board, make } = setup();
+	const lossy = idemBoard(board, "before");
+	const a = make("a", lossy.doFetch);
+	await expect(a.reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1")).rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
+	expect(board.tasks).toHaveLength(0);
+	expect((await a.reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1")).granted).toHaveLength(1);
+	expect(board.tasks).toHaveLength(1);
+	expect(typeof lossy.state.posts[0]!.id).toBe("string");
+	expect(lossy.state.posts[1]!.id).toBe(lossy.state.posts[0]!.id);
+});
+
+test("RESIDEM1 a repeated reserve renews the holder's own hold in place and creates no second task", async () => {
+	const { board, make } = setup();
+	const keep = addTask(board, "keep.ts", "SeatA");
+	const foreign = addTask(board, "other/**", "SeatB");
+	const trace = traceFetch();
+	const a = make("a", trace.doFetch);
+	const first = await a.reserve("omp-kit", "SeatA", [target], 60, "RESIDEM1");
+	const mine = board.tasks.find((t) => String(t.id) === first.granted[0]!.id)!;
+	const before = { id: mine.id, epoch: mine.epoch, until: mine.until, keep: keep.until, foreign: foreign.until };
+	const again = await a.reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1");
+	expect(again.granted).toMatchObject([{ id: String(before.id), path: target, holder: "SeatA", renewed: true }]);
+	expect(again.granted[0]!.until).toBe(mine.until);
+	expect(mine.until).toBeGreaterThan(before.until);
+	expect([mine.id, mine.epoch]).toEqual([before.id, before.epoch]);
+	expect(claimedTasks(board).filter((t) => t.labels.path === target)).toHaveLength(1);
+	expect(board.tasks).toHaveLength(3);
+	expect([keep.until, foreign.until]).toEqual([before.keep, before.foreign]);
+	expect(trace.posts).toEqual(["/api/board/tasks", `/api/board/tasks/${before.id}/renew`]);
+	// A shorter request leaves the longer lease alone and still creates nothing.
+	const longest = mine.until;
+	expect((await a.reserve("omp-kit", "SeatA", [target], 30, "RESIDEM1")).granted).toMatchObject([{ id: String(before.id), renewed: true }]);
+	expect(mine.until).toBe(longest);
+	expect(trace.posts).toHaveLength(2);
+	expect(board.tasks).toHaveLength(3);
+});
+
+test("RESIDEM1 a reserve after a release gets a fresh key and a fresh hold", async () => {
+	const { board, make } = setup();
+	const keyed = idemBoard(board);
+	const a = make("a", keyed.doFetch);
+	const first = await a.reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1");
+	expect(await a.release("omp-kit", "SeatA")).toBe(1);
+	const second = await a.reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1");
+	expect(second.granted).toHaveLength(1);
+	expect(second.granted[0]!.id).not.toBe(first.granted[0]!.id);
+	expect(keyed.state.posts).toHaveLength(2);
+	expect(keyed.state.posts[1]!.id).not.toBe(keyed.state.posts[0]!.id);
+	expect(keyed.state.posts[1]!.token).not.toBe(keyed.state.posts[0]!.token);
+	expect(board.tasks.map((t) => t.state)).toEqual(["completed", "claimed"]);
+});
+
+test("RESIDEM1 a journaled key whose hold lapsed is replaced by one fresh create, not left holding the path", async () => {
+	const { board, make } = setup();
+	const lossy = idemBoard(board, "after");
+	const a = make("a", lossy.doFetch);
+	await expect(a.reserve("omp-kit", "SeatA", [target], 60, "RESIDEM1")).rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
+	board.tasks[0]!.until = 0;
+	const retry = await a.reserve("omp-kit", "SeatA", [target], 60, "RESIDEM1");
+	expect(retry.granted).toHaveLength(1);
+	expect(board.tasks.map((t) => t.state)).toEqual(["canceled", "claimed"]);
+	// The first retry replays the journaled key and finds it dead; the one fresh create follows under a new key.
+	expect(lossy.state.posts.map((p) => p.id === lossy.state.posts[0]!.id)).toEqual([true, true, false]);
+	expect(claimedTasks(board).map((t) => String(t.id))).toEqual([retry.granted[0]!.id]);
+});
+
+test("RESIDEM1 release completes every provable hold, then names the tokenless duplicate by id", async () => {
+	const { board, make, dir } = setup();
+	const proven = addTask(board, target, "SeatA");
+	const tokenless = addTask(board, target, "SeatA");
+	const other = addTask(board, "keep.ts", "SeatA");
+	const foreign = addTask(board, target, "SeatB");
+	const path = join(dir, "a", `${boardProfile("SeatA")}.tokens.json`);
+	mkdirSync(join(dir, "a"), { recursive: true });
+	const otherProof = { epoch: other.epoch, token: other.token };
+	writeFileSync(path, JSON.stringify({ [proven.id]: { epoch: proven.epoch, token: proven.token }, [other.id]: otherProof }));
+	const trace = traceFetch();
+	const a = make("a", trace.doFetch);
+	const error = await a.release("omp-kit", "SeatA", [target]).catch((e: unknown) => e) as InstanceType<typeof ReservationReleaseUnverified>;
+	expect(error).toBeInstanceOf(ReservationReleaseUnverified);
+	expect(error.confirmedReleased).toBe(1);
+	expect(error.message).toContain(`task ${tokenless.id}:`);
+	expect(error.message).not.toContain(String(proven.id));
+	expect([proven.state, tokenless.state, other.state, foreign.state]).toEqual(["completed", "claimed", "claimed", "claimed"]);
+	expect(trace.posts).toEqual([`/api/board/tasks/${proven.id}/complete`]);
+	expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ [other.id]: otherProof });
+	// With nothing tokenless in scope the same release is a plain success.
+	expect(await a.release("omp-kit", "SeatA", ["keep.ts"])).toBe(1);
+	expect(other.state).toBe("completed");
+});
+
+test("RESIDEM1 a lapsed claimed row listed under the ready filter is cancelled as a lapse, not refused as corrupt inventory", async () => {
+	const { board, make } = setup();
+	await make("b").reserve("omp-kit", "SeatB", [target], 60, "RESIDEM1");
+	const lapsed = board.tasks[0]!;
+	lapsed.until = 0;
+	// The Board answers a lapsed lease under `ready` while the row still says claimed.
+	const doFetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+		const url = new URL(String(input));
+		if (init?.method === "POST" || url.pathname !== "/api/board/tasks" || url.searchParams.get("state") !== "ready") return fetch(input, init);
+		const page = await (await fetch(input, init)).json();
+		for (const row of page.tasks) if (row.message.id === String(lapsed.id)) {
+			row.message.task.state = "claimed";
+			row.message.task.claim = { until: new Date(0).toISOString() };
+		}
+		return Response.json(page);
+	}) as typeof fetch;
+	const grant = await make("a", doFetch).reserve("omp-kit", "SeatA", [target], 60, "RESIDEM1");
+	expect(grant.granted).toHaveLength(1);
+	expect(board.tasks.map((t) => t.state)).toEqual(["canceled", "claimed"]);
+});
+
+test("RESIDEM1 release retries a transient read failure instead of failing a finished run", async () => {
+	const { board, make } = setup();
+	await make("a").reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1");
+	const hold = board.tasks[0]!;
+	let dropped = 0;
+	const trace = traceFetch((url) => {
+		if (url.searchParams.get("state") !== "claimed" || dropped++ > 0) return undefined;
+		throw new Error("fixture connection lost");
+	});
+	expect(await make("a", trace.doFetch).release("omp-kit", "SeatA")).toBe(1);
+	expect(hold.state).toBe("completed");
+	expect(trace.gets.filter((g) => g === "claimed:first")).toHaveLength(2);
+});
+
+test("RESIDEM1 release does not retry an HTTP refusal or a malformed read", async () => {
+	const { board, make } = setup();
+	await make("a").reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1");
+	const trace = traceFetch((url) => url.searchParams.get("state") === "claimed" ? new Response("", { status: 503 }) : undefined);
+	await expect(make("a", trace.doFetch).release("omp-kit", "SeatA")).rejects.toThrow("BOARD_INVENTORY_INCOMPLETE");
+	expect(trace.gets).toEqual(["claimed:first"]);
+	expect(board.tasks[0]!.state).toBe("claimed");
 });
