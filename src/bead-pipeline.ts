@@ -1256,14 +1256,21 @@ async function spawnRole(
 		if (!validRoleResult(input.output.resultFile, ledger.bead, role, label) && providerRefused(childErrorText(runResult))) {
 			throw new PipelineRefusal("PROVIDER_REFUSAL", `role ${role} (${label} on ${model}) reported a provider refusal; parking with custody released and partials kept`);
 		}
+		// The result file is the role's contract; the process exit is bookkeeping. A role that wrote this attempt's
+		// valid verdict but had not exited by the deadline keeps it (the child was stopped; its rc is the kill's).
+		const lateAccepted = runResult.timedOut && validRoleResult(input.output.resultFile, ledger.bead, role, label);
 		if (runResult.rc === 3 && /cost-gate|max-cost/i.test(combined)) {
 			throw new PipelineRefusal("BLOCKED:role-max-cost", `role ${role} (${label}) hit the --max-cost cap; raise PIPELINE_ROLE_MAX_COST or shrink the bead`);
 		}
-		if (runResult.timedOut) {
-			throw new PipelineRefusal("ROLE_TIMEOUT", `role ${role} (${label}) did not exit within ${timeoutS}s`);
-		}
-		if (runResult.rc !== 0) {
-			throw new PipelineRefusal("ROLE_FAILED", `role ${role} (${label}) exited ${String(runResult.rc)}: ${runResult.stderr.slice(0, 240)}`);
+		if (lateAccepted) {
+			event(ledger, `role ${role} (${label}) wrote its result but did not exit within ${timeoutS}s; result accepted, process stopped`);
+		} else {
+			if (runResult.timedOut) {
+				throw new PipelineRefusal("ROLE_TIMEOUT", `role ${role} (${label}) did not exit within ${timeoutS}s`);
+			}
+			if (runResult.rc !== 0) {
+				throw new PipelineRefusal("ROLE_FAILED", `role ${role} (${label}) exited ${String(runResult.rc)}: ${runResult.stderr.slice(0, 240)}`);
+			}
 		}
 		let raw: string;
 		let file: RoleFile;
