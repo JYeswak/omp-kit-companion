@@ -150,6 +150,14 @@ def resolve_omp_version(environment: dict[str, str]) -> str:
     return version
 
 
+def runtime_disposition(start_version: str, environment: dict[str, str]) -> str:
+    """OMPUPDATE1: probe OMP again once the suite is over. `RECORD` only when `environment` still resolves the
+    label the start identity carries; any other answer is `UNVERIFIED`, because the suite then ran under more
+    than one OMP release and its failures may belong to the update, not the tree. A release that became
+    `none` or `unavailable` is a change too. A host with no OMP at either end (`none` twice) is unchanged."""
+    return "RECORD" if resolve_omp_version(environment) == start_version else "UNVERIFIED"
+
+
 def runtime_parts() -> tuple[str, dict[str, str]]:
     """Bind versions observed under exactly the constructed suite environment."""
     environment = suite_environment()
@@ -640,6 +648,11 @@ def main() -> int:
     identity.add_argument("--root", required=True)
     identity.add_argument("--scope", choices=("full", "focused"), required=True)
     subs.add_parser("runtime")
+    disposition = subs.add_parser(
+        "runtime-disposition",
+        help="Print RECORD (exit 0) when the pinned OMP still resolves --start-omp, else UNVERIFIED (exit 2)")
+    disposition.add_argument("--start-omp", required=True, metavar="VERSION",
+                             help="The OMP label of the run's start identity: X.Y.Z, none or unavailable")
     subs.add_parser("runtime-environment", help="Print the judged runtime and its admitted environment")
     subs.add_parser("judging-files", help="Print the canonical judged-file closure, one repository-relative path per line")
     subs.add_parser("shell-environment", help="Print a shell-quoted allowlisted env invocation")
@@ -697,6 +710,11 @@ def main() -> int:
             pin_runtime()
             print(runtime_identity())
             return 0
+        if args.action == "runtime-disposition":
+            pin_runtime()
+            answer = runtime_disposition(args.start_omp, suite_environment())
+            print(answer)
+            return 0 if answer == "RECORD" else 2
         if args.action == "runtime-environment":
             pin_runtime()
             prefix, environment = runtime_parts()
