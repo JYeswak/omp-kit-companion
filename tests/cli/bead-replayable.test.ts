@@ -63,9 +63,14 @@ test("REPLAYABLE1 planted negative: a multi-letter tag [a,b] is refused as a tag
 	expect(res.err).toContain("has a tag run that is not one scope letter a-z then one phase");
 });
 
+function expectAdmitted(result: { rc: number; err: string }) {
+	expect(result.rc).toBe(0);
+	expect(result.err).toContain("bead-lint: not-admissible: no control box:");
+	expect(result.err).not.toContain("LINT_REFUSED");
+}
 test("REPLAYABLE1 control: the same create with a backticked command and an arrow expected outcome is admitted", async () => {
 	const res = await create("- [ ] [a] [build] the widget builds; planted negative: bad input is refused `true` -> rc 0\n- [ ] [v] [live] verification note, never replayed");
-	expect(res).toEqual({ rc: 0, err: "" });
+	expectAdmitted(res);
 });
 
 const QUOTED_OBLIGATIONS = [
@@ -82,8 +87,8 @@ test("REPLAYABLE1 planted: a box whose first backticked span is quoted obligatio
 		expect({ box, rc: res.rc }).toEqual({ box, rc: 4 });
 		expect(res.err).toContain(`box 1 ${JSON.stringify(box)} has a first backticked span not followed by -> <expected> or expect: <expected>, so verify would run that text unjudged; quote an obligation's own backticks with single quotes, or put Replay \`<cmd>\` -> <expected>; first`);
 	}
-	expect(await create("- [ ] [a] [build] Replay `true` -> rc 0; the seat moves it with 'br update <id> --status in_review'; planted negative refused")).toEqual({ rc: 0, err: "" });
-	expect(await create("- [ ] [a] [build] the widget builds `true` expect: rc 0; planted negative refused")).toEqual({ rc: 0, err: "" });
+	expectAdmitted(await create("- [ ] [a] [build] Replay `true` -> rc 0; the seat moves it with 'br update <id> --status in_review'; planted negative refused"));
+	expectAdmitted(await create("- [ ] [a] [build] the widget builds `true` expect: rc 0; planted negative refused"));
 });
 
 const ARROW_BEFORE = [
@@ -97,8 +102,8 @@ test("REPLAYABLE1 planted: a box with -> in its obligation text before the first
 		expect({ box, rc: res.rc }).toEqual({ box, rc: 4 });
 		expect(res.err).toContain(`box 1 ${JSON.stringify(box)} has -> before its first backticked span, so the obligation's arrow reads as the expected outcome; quote the obligation's arrow ('->'), or put Replay \`<cmd>\` -> <expected>; first`);
 	}
-	expect(await create("- [ ] [a] [build] status open '->' in_review is recorded `true` -> rc 0; planted negative refused")).toEqual({ rc: 0, err: "" });
-	expect(await create("- [ ] [a] [build] Replay `true` -> rc 0; status open -> in_review is recorded; planted negative refused")).toEqual({ rc: 0, err: "" });
+	expectAdmitted(await create("- [ ] [a] [build] status open '->' in_review is recorded `true` -> rc 0; planted negative refused"));
+	expectAdmitted(await create("- [ ] [a] [build] Replay `true` -> rc 0; status open -> in_review is recorded; planted negative refused"));
 });
 
 test("REPLAYABLE1 legacy: an update that leaves a non-replayable box unchanged is admitted and reports it; a new commandless box is refused", async () => {
@@ -163,7 +168,7 @@ test.each(["default", "open"])("#57466 strict draft create refuses an assertion-
 
 test("#57579 clean in_progress create is accepted", async () => {
 	const result = await lint("br-create-lint.py", ["create", "Strict create control", "-t", "task", "-l", "gate", "--description", DESCRIPTION, "--acceptance", REWRITTEN, "--status", "in_progress"], []);
-	expect(result, result.err).toEqual({ rc: 0, err: "" });
+	expectAdmitted(result);
 });
 
 test("#57579 active content edits cannot demote an assertion-like suffix", async () => {

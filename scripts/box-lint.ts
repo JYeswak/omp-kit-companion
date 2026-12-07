@@ -1,26 +1,27 @@
 #!/usr/bin/env bun
 /**
- * box-lint.ts — acceptance replayability for bead admission (REPLAYABLE1 ompkit-fp72.135.3.71).
+ * box-lint.ts — acceptance replayability and conveyor admission (REPLAYABLE1, BOXLINTADMIT1 ompkit-91owl).
  *
- * bead_lint.py (the create and update lint) runs this entry instead of keeping a second copy of the
- * box grammar: every judgment here is src/verify.ts's own parseBoxes and replayExpectation, the
- * functions `omp-kit verify` replays and refuses ACCEPTANCE_NOT_REPLAYABLE by.
- * The release ships this file bundled (scripts/package-release.ts), run by the release binary with
- * BUN_BE_BUN=1, so the installed lint and the installed verb carry the same code.
+ * bead_lint.py runs this entry. Box judgments are src/verify.ts parseBoxes and replayExpectation.
+ * Bead admission is src/bead-pipeline.ts parseAcceptanceBoxes, parseLiveBoxes and admissibility,
+ * the functions the conveyor ends a bead BLOCKED:needs-spec by.
+ * The release ships this file bundled, so the installed lint and the verb carry the same code.
  *
  * stdin:  {"items": [{"id": str, "acceptance": str, "baseline": str | null}]}
- * stdout: {"schema": "box-lint/v1", "items": [{"id", "boxes", "replayable", "refused", "legacy"}]}
- * `baseline` is the acceptance before the write (null for a create). A non-`[v]` box verify cannot replay
- * is `refused` when it is new or changed against the baseline and `legacy` when it is unchanged, so a
- * legacy bead is reported and never refused.
+ * stdout: {"schema": "box-lint/v1", "items": [{"id", "boxes", "replayable", "refused", "legacy", "advisory"}]}
+ * A non-[v] box verify cannot replay is refused when new and legacy when unchanged.
+ * A command that starts a CPU busy loop is host-load, same new/legacy rule. replayable stays verify's judgment.
+ * An acceptance the conveyor would not admit is advisory unless --admission or judgeItem(..., { admission: true }),
+ * which moves that verdict into refused (new) or legacy (unchanged). Advisory never changes rc.
  * Exit 0 with the verdict; exit 2 on unreadable input.
  */
 import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { parseBoxes, replayExpectation, type Box, type UnreplayableReason } from "../src/verify.ts";
+import { commandOf, parseBoxes, replayExpectation, type Box, type UnreplayableReason } from "../src/verify.ts";
+import { admissibility, parseAcceptanceBoxes, parseLiveBoxes } from "../src/bead-pipeline.ts";
 
 interface Item { id: string; acceptance: string; baseline: string | null }
-type AdmissionReason = UnreplayableReason | "unsourced-expectation";
+type AdmissionReason = UnreplayableReason | "unsourced-expectation" | "host-load" | "not-admissible";
 interface Finding { index: number; letter: string | null; phase: string | null; reason: AdmissionReason; line: string; detail: string }
 
 const ROOT = join(import.meta.dir, "..");
@@ -95,11 +96,46 @@ function unsourced(box: Box, expected: string): Finding | null {
 	};
 }
 
-export function judgeItem(item: Item) {
+const BACKGROUND = /(?<![>&|])&(?![&>])/;
+
+function busyLoop(cmd: string): string | null {
+	if (/\b1\s+while\s+1\b/.test(cmd)) return "`1 while 1`";
+	if (/\bwhile\s+(?::|true)\s*;\s*do\s+(?::|true)\s*;\s*done\s*(?<![>&|])&(?![&>])/.test(cmd)) return "`while :; do :; done &`";
+	if (/\byes\s*>\s*\/dev\/null\s*(?:2>&1\s*)?(?<![>&|])&(?![&>])/.test(cmd)) return "`yes > /dev/null &`";
+	if (/\bperl\s+-\w*e\b/.test(cmd) && /\bwhile\s*\(?\s*1\b/.test(cmd) && BACKGROUND.test(cmd)) return "`perl -e` with `while 1` and `&`";
+	return null;
+}
+
+function hostLoad(box: Box): Finding | null {
+	const cmd = commandOf(box.body);
+	const pattern = cmd === null ? null : busyLoop(cmd);
+	if (pattern === null) return null;
+	return {
+		index: box.index, letter: box.letter, phase: box.phase, reason: "host-load", line: box.line,
+		detail: `box ${box.index} ${JSON.stringify(box.line)} host-load: the command starts a CPU busy loop (${pattern}) that saturates the shared host; simulate the load with a preload or a stub instead`,
+	};
+}
+
+function notAdmissible(acceptance: string, covered: boolean): Finding | null {
+	const parsed = parseAcceptanceBoxes(acceptance);
+	if (covered && parsed.unreplayable.length > 0) return null;
+	const liveParsed = parseLiveBoxes(acceptance);
+	const verdict = admissibility({
+		acceptance: { commands: parsed.boxes.map(box => box.cmd), passingControl: "", plantedFailure: "", pitfalls: [], boxes: parsed.boxes },
+		paths: [], live: parsed.live, unreplayable: parsed.unreplayable, assignee: null, status: null,
+		liveBoxes: liveParsed.boxes, liveUnrunnable: liveParsed.unrunnable,
+	});
+	if (verdict.ok) return null;
+	return { index: 0, letter: null, phase: null, reason: "not-admissible", line: "", detail: `not-admissible: ${verdict.reason}` };
+}
+
+export function judgeItem(item: Item, opts?: { admission?: boolean }) {
 	const boxes = parseBoxes(item.acceptance).filter(box => box.letter !== "v");
-	const before = new Set(item.baseline === null ? [] : parseBoxes(item.baseline).map(key));
+	const baselineBoxes = item.baseline === null ? null : parseBoxes(item.baseline).filter(box => box.letter !== "v");
+	const before = new Set(baselineBoxes === null ? [] : baselineBoxes.map(key));
 	const refused: Finding[] = [];
 	const legacy: Finding[] = [];
+	const advisory: Finding[] = [];
 	for (const box of boxes) {
 		const { reason, expected } = replayExpectation(box);
 		const findings = before.has(key(box)) ? legacy : refused;
@@ -110,7 +146,20 @@ export function judgeItem(item: Item) {
 		}
 	}
 	const replayable = boxes.length > 0 && refused.length === 0 && legacy.length === 0;
-	return { id: item.id, boxes: boxes.length, replayable, refused, legacy };
+	for (const box of boxes) {
+		const load = hostLoad(box);
+		if (load !== null) (before.has(key(box)) ? legacy : refused).push(load);
+	}
+	if (boxes.length > 0) {
+		const covered = [...refused, ...legacy].some(entry => entry.reason !== "host-load" && entry.reason !== "unsourced-expectation");
+		const verdict = notAdmissible(item.acceptance, covered);
+		const unchanged = baselineBoxes !== null && JSON.stringify(baselineBoxes.map(key).sort()) === JSON.stringify(boxes.map(key).sort());
+		if (verdict !== null) {
+			if (opts?.admission) (unchanged ? legacy : refused).push(verdict);
+			else advisory.push(verdict);
+		}
+	}
+	return { id: item.id, boxes: boxes.length, replayable, refused, legacy, advisory };
 }
 
 if (import.meta.main) {
@@ -127,5 +176,6 @@ if (import.meta.main) {
 		process.stderr.write(`box-lint: BOX_LINT_INPUT_INVALID ${(error as Error).message}\n`);
 		process.exit(2);
 	}
-	process.stdout.write(`${JSON.stringify({ schema: "box-lint/v1", items: items.map(judgeItem) })}\n`);
+	const admission = process.argv.includes("--admission");
+	process.stdout.write(`${JSON.stringify({ schema: "box-lint/v1", items: items.map(item => judgeItem(item, { admission })) })}\n`);
 }

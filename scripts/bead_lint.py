@@ -289,6 +289,8 @@ def replayable_findings(
             f"{REPLAYABLE_CHECK}:ACCEPTANCE_NOT_REPLAYABLE "
             + " ; ".join(f["detail"] for f in refused))
     notices = []
+    # BOXLINTADMIT1: the conveyor's own words, printed, never a refusal unless --admission.
+    notices.extend(finding["detail"] for finding in row.get("advisory") or [])
     if authoring:
         notices.extend(f["detail"] for f in row["refused"] if f["reason"] == suffix)
         notices.extend(f["detail"] for f in stored_suffixes)
@@ -1291,6 +1293,12 @@ def run_selftest() -> tuple[bool, dict]:
             fails.append(f"replayable: commandless create not refused naming box 1: {rp_plant}")
         if rp_control:
             fails.append(f"replayable: replayable create refused: {rp_control}")
+        roleless = "- [ ] [a] [build] control: the suite passes `true` -> rc 0\n"
+        role_fail, role_note = replayable_findings(mkbead("rp-role", acc=roleless), None)
+        if role_fail:
+            fails.append(f"BOXLINTADMIT1: role-less create refused: {role_fail}")
+        if not any("no planted box:" in line for line in role_note):
+            fails.append(f"BOXLINTADMIT1: conveyor text not reported: {role_note}")
         # Static citation controls: use the packaged producer itself, not a
         # source-only verifier line number that drifts as unrelated code moves.
         bare = "- [ ] [a] [build] the verb prints PASS `true` -> prints \"PASS\"\n"
