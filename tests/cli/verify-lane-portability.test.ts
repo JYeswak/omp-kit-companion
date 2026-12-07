@@ -101,9 +101,10 @@ test("READBACKKEY1: distinct parentless obligations survive real duplicate admis
 	expect(interrupted.code, interrupted.log).toBe("DRY_RUN");
 	const create = interrupted.acts.find(args => args[1] === "create");
 	if (create === undefined) throw new Error("no generated create in the verifier's plan");
-	const seeded = await brun(create.slice(1), t.dir, env);
-	expect(seeded.rc, seeded.out).toBe(0);
-	const seededId = JSON.parse(seeded.out).id;
+	const seeded = await run(["br", ...create.slice(1)], { cwd: t.dir, deadline_s: fixtureDeadlineS(60), env: { ...process.env, ...env } as Record<string, string> });
+	expect(seeded.rc, new TextDecoder().decode(seeded.stderr)).toBe(0);
+	// stdout only: bead-lint advisories go to stderr since BOXLINTADMIT1 and would break a merged-stream parse.
+	const seededId = JSON.parse(new TextDecoder().decode(seeded.stdout)).id;
 	const duplicate = await brun(create.slice(1), t.dir, env);
 	expect(duplicate.rc, duplicate.out).not.toBe(0);
 	const firstResult = await verify(first);
