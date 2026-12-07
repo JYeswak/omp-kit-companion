@@ -54,7 +54,7 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
 shift
 printf '%s\\n' "$4" >> heavy-starts
 i=0
-while [ -e hold-judge ] && [ "$i" -lt ${fixtureDeadlineS(30) * 10} ]; do
+while [ -e hold-judge ] && [ "$i" -lt ${holdCapIterations} ]; do
   sleep .1
   i=$((i+1))
 done
@@ -159,6 +159,15 @@ test("planted: restoring the superseded-head drop loses a verdict", async () => 
 	expect(wake.read()).not.toContain("reconciliation finished");
 }, fixtureDeadlineS(180) * 1000);
 
+// The held judge's cap, in 0.1 s loop iterations. The hold is always released in `finally`, so the cap only bounds an
+// orphaned stub; it must never expire during a run, or the held judge exits 75 and the posts reorder (ompkit-moa7n).
+// It must be a whole number: the stub compares it with the shell's `[ -lt ]`, and a fractional load-scaled value
+// ("integer expression expected") makes the loop end at once, so the judge was never held under load.
+// VERDICT_TEST_HOLD_CAP_S plants the old short cap and VERDICT_TEST_BACKDATE_DELAY_S delays the backdate, to show the
+// strict order assertion catches an expired hold.
+const holdCapIterations = Math.ceil(Number(process.env.VERDICT_TEST_HOLD_CAP_S ?? fixtureDeadlineS(600)) * 10);
+const backdateDelayMs = Number(process.env.VERDICT_TEST_BACKDATE_DELAY_S ?? 0) * 1000;
+
 test("verified FAIL mentions the author once; overdue is separate and missing author falls back to the channel", async () => {
 	const f = fixture();
 	writeFileSync(join(f.work, f.suite), "#!/bin/sh\necho fixture red\nexit 7\n");
@@ -178,6 +187,8 @@ test("verified FAIL mentions the author once; overdue is separate and missing au
 	const wake = f.start("--reconcile");
 	try {
 		await until(() => f.read("heavy-starts").includes(held), wake.read);
+		// Real delay on purpose (planted box only, 0 by default): the held judge runs in a separate OS session, so fake timers cannot stand in.
+		if (backdateDelayMs > 0) await Bun.sleep(backdateDelayMs);
 		// Backdate the existing persisted request, not the production due threshold.
 		const db = new Database(f.dbPath);
 		try { db.run("UPDATE requests SET created=0 WHERE sha=?", [held]); } finally { db.close(); }
@@ -201,14 +212,13 @@ test("verified FAIL mentions the author once; overdue is separate and missing au
 	expect(posts[0]![2]!.length).toBeLessThanOrEqual(600);
 	// Newest first: `held` (the tip) is judged before the older `missing` request, and its overdue post comes while it is held.
 	expect(posts[1]![2]).toBe(`VERDICT ${held} PENDING/OVERDUE. No verified terminal main-suite verdict after 60 minutes.`);
-	// The two terminal FAIL posts follow in either order: under load the held judge can give up on the hold (exit 75) and be
-	// judged again by the next worker, after `missing`'s verdict (reused from an identical tree) has already been posted.
-	const terminal = posts.slice(2);
-	expect(terminal.some(row => row[2]!.startsWith(`VERDICT ${held} FAIL. First failing file: ${f.suite}.`))).toBe(true);
-	expect(terminal.some(row => row[2]!.startsWith(`VERDICT ${missing} FAIL. First failing file: ${f.suite}.`))).toBe(true);
+	// Strict: the hold lasts until the overdue post, so `held`'s judge finishes in the same worker; its FAIL post comes first,
+	// then the older `missing` request (verdict reused from an identical tree) is settled.
+	expect(posts[2]![2]!.startsWith(`VERDICT ${held} FAIL. First failing file: ${f.suite}.`)).toBe(true);
+	expect(posts[3]![2]!.startsWith(`VERDICT ${missing} FAIL. First failing file: ${f.suite}.`)).toBe(true);
 	const keys = posts.map(row => row[row.indexOf("--idempotency-key") + 1]);
-	expect(keys.slice(0, 2)).toEqual([`land-qualification:${red}:FAIL`, `land-qualification:${held}:PENDING/OVERDUE`]);
-	expect(keys.slice(2).sort()).toEqual([`land-qualification:${held}:FAIL`, `land-qualification:${missing}:FAIL`].sort());
+	expect(keys).toEqual([`land-qualification:${red}:FAIL`, `land-qualification:${held}:PENDING/OVERDUE`,
+		`land-qualification:${held}:FAIL`, `land-qualification:${missing}:FAIL`]);
 	expect(f.rows()).toEqual([done(red), done(missing), done(held, 1)]);
 }, fixtureDeadlineS(180) * 1000);
 
