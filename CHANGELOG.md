@@ -4,6 +4,30 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.174] - 2026-12-07
+
+### Added
+
+- `atlas` (skills/toolbox-atlas): `atlas for <job>` routes an agent-phrased job to the strongest installed tool and says `no confident match` instead of guessing; `atlas instead <command>` names the stronger tool for a weak shell command or says none owns it; `atlas build` indexes PATH commands and skills; `atlas install-launcher` writes `~/.local/bin/atlas`. The `kit-tool-route` rule is now generated from the atlas routes (`atlas hints`) and also reminds on `du -sh`, `pkill`/`killall`, `git worktree add` and `strings` (ompkit-ibe2s).
+
+### Changed
+
+- The lifecycle manifest's `verify` phase now names its metric, `closes_7d` (every close goes through `omp-kit verify`), so the loop-close job stops filing a `lifecycle:verify:metric` gap bead (ompkit-1cj46).
+- The lifecycle manifest's `discover` phase now names its metric, `creates_7d` (beads created per week, the needs `omp-kit intake` records as checkable text), so the loop-close job stops filing a `lifecycle:discover:metric` gap bead (ompkit-62iq1).
+- land: a fresh gate whose affected tests all pass on the Linux workers no longer ends RED rc 125 when the change adds or edits a test file. The changed-files list and the scratch root the load step needs are now written for every run, and a workers' share that falls back to this host with no local share gets a valid worker width for the file budget instead of `INVALID_ARGUMENT workers`.
+- A test file listed in `tests/flake-quarantine.json` with an owner bead and a verdict record in which it failed and then passed on the same tree no longer fails the main full-suite verdict or the land gate; each quarantined failure is named as `QUARANTINED <path> (<bead>)`.
+- A quarantine row with no bead, or with evidence that does not validate, is refused and named; every failure outside the list still fails as before.
+- A quarantined file is excused only when this run's failing test names are among the flaky tests its evidence record shows failing then passing, and its owner bead is open, in progress or blocked in the tracker; a missing, closed or unreadable bead, or a new failing test, still fails.
+
+### Fixed
+
+- `omp-kit slice-verify` judges overlaid shell files with the pinned shellcheck image through `docker create`, `docker cp`, `docker start -a` and `docker rm -f` instead of a `-v` bind mount, which hung OrbStack for about an hour when the export lived on an ovnfs NFS checkout. Each docker call is bounded to 60 s, so a wedged daemon ends as the existing `SHELLCHECK_UNAVAILABLE` error in seconds, and the container it created is removed by id (by name when `create` itself timed out) (ompkit-1ra0d.169).
+- The bead pipeline probes the ovnfs checkout mount before it claims a bead, creates a checkout or starts a role: `ovnfs status` must name the checkout root as its mount and the root must be a mount point. When it is not, the run is `DEFERRED:admit:mount` with the probe output, holds nothing, and `pipeline resume` or the next serve tick retries it like `DEFERRED:admit:load`; a landed run whose mount drops before its verifier defers the same way instead of burning a role timeout. Set `PIPELINE_CHECKOUT_ROOT` to compare against a root other than the one the daemon names (ompkit-999ki).
+- The kit-update tick now finishes a pending kit receipt whose recorded postimage verifies even when the live recheck is only deferred by host load (matcher PASS, no failed stage, same OMP): it reconciles, relinks the plugins and re-renders the services, and records the run `UPDATED` with `postcheck: DEFERRED` (an `overall: FINDINGS`, since the live ladder never ran). Before, a loaded host (load above 100 on the Studio) kept the 0.2.173 receipt `PENDING KIT_RECOVERY_UNVERIFIED` for hours and left every profile plugin link on 0.2.172 until a hand `omp-kit update --reconcile`. An executed live failure, a changed OMP, a mismatched postimage or a ladder that throws still leaves the receipt `PENDING` (ompkit-hhqsz).
+- An `ovnfs` command in an agent pane can no longer start a second daemon that force-unmounts the live checkouts. The kit's `ovnfs` shim (`scripts/ovnfs-shim.sh`, projected into agent-bin next to the `br` shim by `agent-spawn-env.sh`) refuses with rc 2 and a plain message when the state (`XDG_STATE_HOME`, `OVNFS_STATE` or `--state`) is not the live daemon's and the mount is the live `~/checkouts`, whether by default or named explicitly. A private `--mount`/`-mount`/`OVNFS_MOUNT` passes through, and help, version, config, completion and update are never blocked (ompkit-o4x0w).
+- The scratch reaper no longer starves its largest root. It spends at most half of a run's deadline judging entries and keeps a separate lsof budget for acting, so every entry it judged is acted on (before, a slow judging pass left nothing to act with and `apply` moved none of the entries it had judged). Each root's last visit and resume point are saved beside the scan cursor, and a root left unvisited for 24 h is scanned first, by `scratch apply` and `scratch plan`. `rootMetrics` now reports `scratch_gb: null` with `size_status: "UNKNOWN"` for a root the run never reached, instead of `0` (ompkit-wiabp).
+- `omp-kit verify` replays no longer inherit the host's `PYTHONPATH`, `PYTHONSTARTUP`, `BUN_OPTIONS` or `PI_TOUCH_*` variables, so a box passes or fails on the exported code and not on which omp host launched verify; the replay log names the variables removed (ompkit-yczjr).
+
 ## [0.2.173] - 2026-12-06
 
 ### Added

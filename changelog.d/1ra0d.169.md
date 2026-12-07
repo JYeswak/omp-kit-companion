@@ -1,2 +1,0 @@
-### Fixed
-- `omp-kit slice-verify` judges overlaid shell files with the pinned shellcheck image through `docker create`, `docker cp`, `docker start -a` and `docker rm -f` instead of a `-v` bind mount, which hung OrbStack for about an hour when the export lived on an ovnfs NFS checkout. Each docker call is bounded to 60 s, so a wedged daemon ends as the existing `SHELLCHECK_UNAVAILABLE` error in seconds, and the container it created is removed by id (by name when `create` itself timed out) (ompkit-1ra0d.169).
