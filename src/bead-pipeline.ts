@@ -2529,7 +2529,8 @@ async function freshGateRework(ledger: PipelineLedger, env: Env, timeoutS: numbe
 		failing = failLines(`${gate.stdout}\n${gate.stderr}`);
 		note = gate.timedOut ? "the rerun timed out" : `the rerun exited rc ${String(gate.rc)}`;
 	}
-	const verdict = /FRESH-GATE: RED.*?(?= \(remediation: |$)/s.exec(refusal)?.[0] ?? "FRESH-GATE: RED";
+	// Both forms land can quote: "FRESH-GATE: RED: <why>" (the gate's stderr) and the step line "RED <label> producer_rc=<n>".
+	const verdict = /scripts\/fresh-gate\.sh: ((?:FRESH-GATE: )?RED\b.*?)(?= \(remediation: |$)/s.exec(refusal)?.[1] ?? "FRESH-GATE: RED";
 	const names = failing.length > 0 ? failing.join("; ") : `none named (${note}, no (fail) line)`;
 	const reason = `land's fresh gate went RED on your commit ${old.slice(0, 12)}. Failing tests: ${capText(names, 200)}. Gate said: ${capText(verdict, 90)}. Amend your one commit (parent stays ${ledger.parent.slice(0, 12)}) until scripts/fresh-gate.sh --commit passes.`.slice(0, REWORK_REASON_MAX);
 	ledger.reparents.push({ fromParent: ledger.parent, toParent: ledger.parent, fromCandidate: old, toCandidate: null, diffSha: ledger.shas.diff ?? "", at: new Date().toISOString(), outcome: "rework", reason });
@@ -2586,7 +2587,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 		// Another land holds the repository's converge lock past land's own wait.
 		if (/LAND_PUBLICATION_REFUSED[^]*CONVERGE_BUSY/.test(upper)) throw waitFor("land-converge-busy", `land refused (rc ${String(land.rc)}): ${refusal}`);
 		// land's publication gate refused the exact candidate because scripts/fresh-gate.sh went RED: a build problem, like a reviewer REWORK. A gate refused heavy admission never judged the commit; that stays terminal.
-		if (/LAND_PUBLICATION_REFUSED[^]*scripts\/fresh-gate\.sh: FRESH-GATE: RED\b/.test(refusal) && !/heavy refused admission/i.test(refusal)) return await freshGateRework(ledger, env, timeoutS, refusal);
+		if (/LAND_PUBLICATION_REFUSED[^]*scripts\/fresh-gate\.sh: (?:FRESH-GATE: )?RED\b/.test(refusal) && !/heavy refused admission/i.test(refusal)) return await freshGateRework(ledger, env, timeoutS, refusal);
 		if (/RED MAIN|ANDON|RELEASE VERDICT|MAIN-ROLE|LAND_MAIN|REDMAIN/.test(upper)) {
 			throw waitFor("land-red-main", `land refused on red main / andon (rc ${String(land.rc)}): ${refusal}`, "BLOCKED:land-red-main");
 		}
@@ -2599,6 +2600,8 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			if (back !== null) return back;
 			continue;
 		}
+		// The Board could not be read: land never admits on a stale snapshot, and the Board answers again within minutes. The reviewed candidate is kept.
+		if (/BOARD_UNREACHABLE|BOARD_UNAVAILABLE/.test(upper)) throw waitFor("board-unavailable", `land refused (rc ${String(land.rc)}): ${refusal}`);
 		if (/RESERVATION|RESERVED_BY|CONFLICT/.test(upper)) {
 			throw waitFor("land-reservation", `land refused on reservation conflict (rc ${String(land.rc)}): ${refusal}`, "BLOCKED:land-reservation");
 		}

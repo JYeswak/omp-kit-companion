@@ -1,0 +1,1 @@
+A Board outage at land (BOARD_UNREACHABLE) now defers the pipeline run at LANDING and the next tick lands the kept, reviewed candidate, and a fresh gate that fails in its step form ("RED <label> producer_rc=<n>") goes back to a builder; neither ends BLOCKED:land-1 and discards the build.
