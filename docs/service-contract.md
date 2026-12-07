@@ -116,6 +116,48 @@ removals when full; completion records for already-planned effects remain
 allowed. Closed old journal slots also follow the job-log expiry policy.
 Installing or activating the schedule remains an explicit operator action.
 
+## Stash retention
+
+The stash janitor core (`src/stash-janitor.ts`, `runStashJanitor`) archives and
+drops git stashes whose commit is more than 30 days old. It has no schedule of
+its own, and its default is a dry run: without `apply` it writes no ref, file
+or manifest and drops nothing, and still reports the counts per repository.
+
+Repositories come from `OMP_KIT_STASH_REPOS` (a path-delimiter list) alone when
+it is set; otherwise every `~/Developer/*` directory with a real `.git`, every
+repository `fleet-watch.json` names and `~/.claude` when it is a repository. A
+repository and its worktrees share one stash list and are visited once.
+
+With `apply`, each old stash goes through four steps in order, and a failure at
+any step keeps the stash and is reported as that repository's failure:
+
+1. a backup ref `refs/stash-backup/<YYYYMMDD>/<NNN>` pointing at the stash
+   commit, read back before the next step (`<NNN>` is the stash's index);
+2. the stash's diff (`git stash show -p --binary --include-untracked`),
+   written atomically to
+   `<state>/stash-archive/<YYYYMMDD>/<repo>-<8 hex>/<NNN>.diff`; an empty or
+   failed diff, or one larger than 64 MiB, keeps the stash;
+3. an `archive` row appended and fsynced to
+   `<state>/stash-archive/<YYYYMMDD>/manifest.jsonl`;
+4. the drop. `git stash drop` takes an index, so the list is read again, the
+   stash's current index is dropped, and the sha git prints is compared with
+   the intended one. If another stash was dropped because a concurrent
+   `git stash` moved the index, it is stored back at once under its own
+   message, and the old stash waits for the next run. A `dropped` row follows
+   a verified drop.
+
+A dropped stash is restored with `git stash store -m <message> <sha>` using the
+sha in its manifest row, for as long as its backup ref exists.
+
+The janitor ages out its own backups on every `apply` run: backup refs whose
+date is more than 90 days old are deleted with their old value checked, then
+the matching `<state>/stash-archive/<YYYYMMDD>/` directory (diffs and manifest)
+is removed. Each removal is recorded in `<state>/stash-archive/prune.jsonl`
+first. A stash is therefore recoverable for at least 120 days after it was
+made. An archive directory stays while a backup ref of its date could not be
+deleted, or while any repository in the run could not be listed, timed out or
+was not reached.
+
 ## Fleet lesson report producer
 
 `service run fleet-lessons` runs the existing `omp-kit.fleet-lessons/v1`
