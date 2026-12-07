@@ -27,6 +27,27 @@ from scripts.kitlib_tmp import owned_tmp
 BOARD_MEMBER = "50-omp-kit-board-reservations"
 
 
+def fixture_deadline_s(base_s: float = 30) -> float:
+    """base x clamp(load1 / ncpu x 4, 1, 4), read at call time.
+
+    OMP_KIT_LOAD_OVERRIDE='load1/ncpu' (this process's own environment) pins the
+    reading; a missing or unreadable value takes the widest bound. Same scaling
+    as src/kitlib/load.ts loadFactor and tests/cli/fixture-process.ts.
+    """
+    override = os.environ.get("OMP_KIT_LOAD_OVERRIDE")
+    try:
+        if override is not None:
+            parts = override.split("/")
+            load1, ncpu = float(parts[0]), float(parts[1] if len(parts) > 1 else "")
+        else:
+            load1, ncpu = os.getloadavg()[0], float(os.cpu_count() or 0)
+    except (ValueError, OSError):
+        return base_s * 4
+    if not (load1 >= 0) or not (ncpu > 0):
+        return base_s * 4
+    return base_s * max(1.0, min(4.0, load1 / ncpu * 4))
+
+
 def executable(path: Path, text: str) -> None:
     path.write_text(text)
     path.chmod(0o755)
@@ -303,8 +324,9 @@ def exercise(tmp: Path, board_env: dict[str, str], seed: Path, mutant: str | Non
         ["sh", str(ROOT / "scripts/install-commit-msg-bead.sh"), "--no-pushed-beads", str(template)],
     ]
     for argv in actions:
-        outcome = run(argv, cwd=str(template), env=env, deadline_s=30)
-        assert outcome.rc == 0, (argv, outcome.stdout.decode(), outcome.stderr.decode())
+        outcome = run(argv, cwd=str(template), env=env, deadline_s=fixture_deadline_s())
+        assert outcome.rc == 0, (argv, f"elapsed_s={outcome.elapsed_s:.1f} timed_out={outcome.timed_out}",
+                                 outcome.stdout.decode(), outcome.stderr.decode())
     runners = template / ".git/hooks"
     failures = 0
     for name, check in (("publication", publication), ("mutation-custody", mutation_refused),
