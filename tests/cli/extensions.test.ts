@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { cpSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { checkExtensionImports, extractImportSpecifiers } from "../../src/extensions.ts";
 import { writeBundledHarness } from "./release-manifest-fixture.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { runFixtureAsync } from "./fixture-process.ts";
+import { copyTreeSync } from "./fixture-copy.ts";
 
 const REPO_ROOT = join(import.meta.dir, "../..");
 
@@ -37,7 +38,7 @@ beforeAll(async () => {
 		mkdirSync(directory, { recursive: true });
 	}
 	for (const directory of ["rules", "retired", "cases", "policy", "extensions", "examples"]) {
-		cpSync(join(REPO_ROOT, directory), join(release, directory), { recursive: true });
+		copyTreeSync(join(REPO_ROOT, directory), join(release, directory));
 	}
 	writeFileSync(join(release, "package.json"), readFileSync(join(REPO_ROOT, "package.json")));
 	mkdirSync(join(release, "scripts"), { recursive: true });

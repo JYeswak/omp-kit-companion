@@ -1,8 +1,8 @@
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join, resolve } from "node:path";
 import type { FullTestReport } from "../../src/full-test-runner.ts";
 import type { ReleaseAsset, ReleasePlatform } from "../../src/kit-release.ts";
 import { acquireKitUpdateLock, auditMutations, beginKitUpdateReceipt, inspectPendingKitUpdate } from "../../src/mutations.ts";
@@ -11,8 +11,10 @@ import { ownedTmp } from "../../src/kitlib/tmp";
 import { run as runBounded } from "../../src/kitlib/run";
 import { recordOptOut } from "../../src/activation.ts";
 import { KNOWN_JOBS } from "../../src/service.ts";
+import { enclosingOmpPackageVersion, resolveOmpIdentity } from "../../src/paths.ts";
 import { releaseProcess } from "./release-process.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { copyTreeSync } from "./fixture-copy.ts";
 import { startGithubApi, type GithubApiFixture } from "./github-api-fixture.ts";
 const repoRoot = resolve(import.meta.dir, "../..");
 
@@ -331,7 +333,7 @@ async function copyReleaseSource(sourceRoot: string, destination: string, option
 	for (const directory of ["src", "installer", "scripts", "rules", "rules-fleet", "retired", "cases", "policy", "extensions", "examples", "checkers", "config", "skills", "tests/live", "plugins/omp-kit-tern"]) {
 		const target = join(destination, directory);
 		mkdirSync(dirname(target), { recursive: true });
-		cpSync(join(sourceRoot, directory), target, { recursive: true });
+		copyTreeSync(join(sourceRoot, directory), target);
 	}
 	mkdirSync(join(destination, "docs"), { recursive: true });
 	for (const file of ["flywheel-invariants.tsv", "tern-integration.md", "tern-verb-map.md", "tern-coverage.tsv", "sources.md"])
@@ -391,10 +393,29 @@ async function commitReleaseFixture(root: string): Promise<void> {
 	}
 }
 
+/**
+ * The update postcheck judges the first omp on PATH under the fixture HOME, and a host wrapper can depend on
+ * HOME: this Mac's ~/.local/bin/omp guard refuses to start without $HOME/.bun/bin/omp, so the postcheck ended
+ * OMP_VERSION_UNVERIFIED before any stage ran. Put the declared executable of the package that wrapper
+ * resolves to first on PATH instead (fleet-lessons.test.ts does the same). A launcher already inside its
+ * package, as a bun global install is, stays as PATH has it. fixture() restores PATH.
+ */
+function pinOmpPackageLauncher(root: string): void {
+	const selected = resolveOmpIdentity(process.env);
+	if (enclosingOmpPackageVersion(selected.launcher) !== null) return;
+	const metadata = JSON.parse(readFileSync(join(selected.packageRoot, "package.json"), "utf8")) as { bin?: { omp?: unknown } };
+	if (typeof metadata.bin?.omp !== "string") throw new Error("OMP package declares no omp executable: " + selected.packageRoot);
+	const bin = join(root, "omp-package-bin");
+	mkdirSync(bin);
+	symlinkSync(resolve(selected.packageRoot, metadata.bin.omp), join(bin, "omp"));
+	process.env.PATH = bin + delimiter + (process.env.PATH ?? "");
+}
+
 async function buildNPlusTwoCandidate(ctx: FixtureContext): Promise<{
 	root: string; executable: string; baseCases: number; baseQuiet: number;
 	targetCases: number; targetQuiet: number; packageBuildDurationMs: number;
 }> {
+	pinOmpPackageLauncher(ctx.root);
 	const sourceRoot = join(ctx.root, "candidate-source");
 	await copyReleaseSource(resolve(import.meta.dir, "../.."), sourceRoot, { minimal: true });
 	assertJourneyWorkload(sourceRoot);
