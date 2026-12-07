@@ -780,7 +780,7 @@ export const COMMANDS: readonly Command[] = [
 		} },
 	], example: "omp-kit skill-mine --since 21d --json", mutation: true, runnable: false, dataSchema: {
 		type: "object", required: ["overall"], properties: {
-			overall: { enum: ["OK", "UNVERIFIED", "NOT_RUN"] }, candidates: { type: "array" }, rejects: { type: "array" },
+			overall: { enum: ["OK", "DEGRADED", "UNVERIFIED", "NOT_RUN"] }, candidates: { type: "array" }, rejects: { type: "array" },
 		},
 	} },
 	MILESTONE_COMMAND,

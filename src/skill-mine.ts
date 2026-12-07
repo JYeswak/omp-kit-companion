@@ -241,8 +241,16 @@ export function emptySkillMineGitCoverage(): SkillMineGitCoverage {
 }
 
 export interface SkillMineReport {
-	overall: "OK" | "UNVERIFIED";
+	/**
+	 * OK: every enabled source is OK and the run mined at least one session or
+	 * repository. DEGRADED: an enabled source ended UNAVAILABLE, or the run mined
+	 * 0 sessions and 0 repositories; candidates and the sink are still written.
+	 * UNVERIFIED: no enabled source is OK. A source excluded by --source is
+	 * never judged (MINESTATUS1).
+	 */
+	overall: "OK" | "DEGRADED" | "UNVERIFIED";
 	sources: { cass: SkillMineSourceReport; mail: SkillMineSourceReport; git: SkillMineSourceReport; owner: SkillMineSourceReport };
+	coverage: SkillMineCoverage;
 	pack: string;
 	candidates: SkillMineCandidate[];
 	rejects: SkillMineReject[];
@@ -2238,8 +2246,15 @@ export async function runSkillMine(options: SkillMineOptions): Promise<SkillMine
 		git: { elapsed_ms: gitElapsed, budget_ms: shares.git },
 		...(enabled.includes("owner") ? { owner: { elapsed_ms: ownerElapsed, budget_ms: shares.owner ?? 0 } } : {}),
 	};
+	// MINESTATUS1: one working source must not hide a blind one. Only enabled
+	// sources are judged. The 0-sessions-and-0-repositories rule applies when
+	// cass or git, the two sources that count them, was enabled.
+	const sourceStatus = { cass: cass.status.status, mail: mail.status.status, git: git.status.status, owner: owner.status.status };
+	const enabledOk = enabled.filter(name => sourceStatus[name] === "OK").length;
+	const minedNothing = (enabled.includes("cass") || enabled.includes("git"))
+		&& cass.coverage.sessions_mined === 0 && git.coverage.repos === 0;
 	const report: SkillMineReport = {
-		overall: cass.status.status === "OK" || mail.status.status === "OK" || git.status.status === "OK" || owner.status.status === "OK" ? "OK" : "UNVERIFIED",
+		overall: enabledOk === 0 ? "UNVERIFIED" : enabledOk < enabled.length || minedNothing ? "DEGRADED" : "OK",
 		sources: {
 			cass: cass.status.status === "OK" ? { ...cass.status, reason: `${cass.status.reason}; skills indexed: ${skillCount}` } : cass.status,
 			mail: mail.status,

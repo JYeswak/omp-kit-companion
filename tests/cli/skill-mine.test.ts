@@ -42,6 +42,9 @@ const BR_SH = `#!/bin/sh
 printf '%s\\n' "$*" >> "$(dirname "$0")/../br-calls.log"
 printf 'sk-test-1\\n'
 `;
+// Agent Mail is retired: the host `am` shim creates <HOME>/.local/state/omp-kit with mode 0755, which the kit's
+// state-root check then refuses. The fixture `am` exits 1, so the live-root probe finds no root and writes nothing.
+const AM_SH = "#!/bin/sh\nexit 1\n";
 
 // Live 0.11.0 shapes: wrapped turns with toolCall content items.
 const liveTurn = (role: string, content: unknown) => ({ type: "message", message: { role, content } });
@@ -72,6 +75,7 @@ function makeFixture(label: string, withCass = true): Fixture {
 	mkdirSync(bin, { recursive: true });
 	if (withCass) put(join(bin, "cass"), CASS_SH, 0o755);
 	put(join(bin, "br"), BR_SH, 0o755);
+	put(join(bin, "am"), AM_SH, 0o755);
 
 	const sessions = [
 		{ source_path: "sess-a1", workspace: projA },
@@ -143,9 +147,11 @@ function sinkLines(sink: string): string[] {
 test("SKILLMINE1: procedure shapes rank; single commands and infra never do", async () => {
 	const f = makeFixture("skill-mine-rank");
 	const report = await runSkillMine(f.options);
-	expect(report.overall).toBe("OK");
+	// The fixture projects are not Git repositories, so the default git source is UNAVAILABLE (MINESTATUS1).
+	expect(report.overall).toBe("DEGRADED");
 	expect(report.sources.cass.status).toBe("OK");
 	expect(report.sources.mail.status).toBe("OK");
+	expect(report.sources.git.status).toBe("UNAVAILABLE");
 	const workflows = report.candidates.map(candidate => candidate.workflow);
 	// The deploy triple repeats cross-project (A1 legacy + B1 live) but the
 	// installed skill covers it, so the shared grader text ranks first. The
@@ -184,13 +190,13 @@ test("SKILLMINE1: infra verbs never form signatures or sequences", () => {
 	expect(typeof textBlockKey("You are a NON-AUTHOR GRADER for one bead, read-only review.")).toBe("string");
 });
 
-test("SKILLMINE1: missing cass reports UNAVAILABLE and still mines mail", async () => {
+test("SKILLMINE1: missing cass reports UNAVAILABLE, reads DEGRADED and still mines mail", async () => {
 	const f = makeFixture("skill-mine-nocass", false);
 	const report = await runSkillMine({ ...f.options, pathValue: join(f.root, "emptybin") });
 	mkdirSync(join(f.root, "emptybin"), { recursive: true });
 	expect(report.sources.cass.status).toBe("UNAVAILABLE");
 	expect(report.sources.mail.status).toBe("OK");
-	expect(report.overall).toBe("OK");
+	expect(report.overall).toBe("DEGRADED");
 	expect(report.candidates.map(candidate => candidate.workflow)).toEqual(["mail-cut-release"]);
 });
 
@@ -337,7 +343,11 @@ test("SKILLMINE1: CLI run renders the envelope and status reads it back", async 
 		{ cwd: f.projA, env, floor_s: 30 });
 	const envelope = JSON.parse(new TextDecoder().decode(out.stdout));
 	expect(envelope.errors ?? []).toEqual([]);
-	expect(envelope.data.overall).toBe("OK");
+	// cass and mail mined; the git source found no repository, so the run is DEGRADED and exits 1 (MINESTATUS1).
+	expect(envelope.data.sources.git.status).toBe("UNAVAILABLE");
+	expect(envelope.data.overall).toBe("DEGRADED");
+	expect(envelope.ok).toBe(false);
+	expect(out.rc).toBe(1);
 	expect(envelope.data.candidates.length).toBe(6);
 	expect(envelope.data.rejects.length).toBe(1);
 	expect(envelope.data.coverage.sessions_in_window).toBe(4);
@@ -1057,7 +1067,11 @@ test("SKILLMINEFAIR1: a hanging am probe cannot consume Git's reserved share", a
 		...f.options, mailArchive: undefined, since: "365d", projects: [f.gitA, f.gitB],
 		wallBudgetS: 6, gitMonthsPerRun: 2,
 	});
-	expect(report.overall).toBe("OK");
+	// The killed probe reports no live root and no --mail-archive is given, so mail is UNAVAILABLE and the run
+	// reads DEGRADED (MINESTATUS1); Git still mined.
+	expect(report.sources.mail.status).toBe("UNAVAILABLE");
+	expect(report.sources.git.status).toBe("OK");
+	expect(report.overall).toBe("DEGRADED");
 	// No elapsed assertion: the git-months bound below is the load-independent
 	// proof (the fixed-20 s probe starves Git to 0 months). Mail timing rides
 	// on the clamped probe, not on a literal bound.
