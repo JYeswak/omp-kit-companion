@@ -11,6 +11,23 @@ export const LESSONS_RELATIVE_PATH = ".omp/lessons.jsonl";
 export const LESSONS_LOCAL_RELATIVE_PATH = ".omp/lessons.local.jsonl";
 
 export type LessonKind = "NEGATIVE" | "GAP" | "LESSON" | "CHECKIN" | "CORRECTION";
+/** The fixed failure-class list a close lesson must pick from (LESSONCLASS1). Seeded from the
+ * chief's mining of 434 lessons; every `OTHER:*` is a catch-all and is never a valid close class. */
+export const LESSON_FAILURE_CLASSES = {
+	NOT_REPLAYABLE: "A box expects text the tool never prints, or cannot be replayed",
+	UNPROVEN_GUARD: "A guard or check was not proven by a planted negative",
+	WRONG_POPULATION: "The check ran on the wrong population or state",
+	LANDED_AS_LIVE: "Landed or verified work was read as installed or live",
+	UNGATED_EFFECT: "A send, paid or consent gate did not refuse",
+	WRONG_ENVIRONMENT: "The wrong repo, cwd or environment was used",
+	STALE_BEAD: "A bead was stale while its evidence already existed",
+	EXPORT_MISSING_DEPS: "A clean export lacked a dependency the check needs",
+	MISSING_AS_ZERO: "Missing data was shown as zero",
+	STALE_BASE: "Peer work was lost to a stale base",
+	MOVING_REF: "Live evidence was bound to a moving ref",
+	FAKE_PASSES: "A test double passed where the real platform fails",
+} as const;
+export type LessonFailureClass = keyof typeof LESSON_FAILURE_CLASSES;
 export const LESSON_CLASS_DESCRIPTIONS = {
 	SCOPE_GAP: "Description promises behavior that acceptance does not test",
 	FALSE_CLAIM: "Notes or state contradict code or the tracker",
@@ -23,6 +40,7 @@ export const LESSON_CLASS_DESCRIPTIONS = {
 	DUPLICATE: "The lesson duplicates another lesson or issue",
 	OVERSCOPE: "The stated scope exceeds the requested or evidenced work",
 	"OTHER:unspecified": "No canonical class fits the evidence",
+	...LESSON_FAILURE_CLASSES,
 } as const;
 export type LessonClass = keyof typeof LESSON_CLASS_DESCRIPTIONS | `OTHER:${string}`;
 export type LessonAppliesTo = "repo" | "fleet";
@@ -71,6 +89,8 @@ export interface LessonEntry {
 	bead: string | null;
 	superseded_by?: string;
 	corrects?: string;
+	/** `path:line` of the gate, test, tool or skill line this lesson changes, or `NONE: <reason>`. */
+	target?: string;
 	done?: string[];
 	blocked?: string[];
 	next?: string[];
@@ -89,6 +109,7 @@ export interface AddLessonInput {
 	bead?: string | null;
 	superseded_by?: string;
 	corrects?: string;
+	target?: string;
 }
 
 export interface CheckinInput {
@@ -169,6 +190,42 @@ export function isLessonClass(value: unknown): value is LessonClass {
 	return typeof value === "string" && (Object.prototype.hasOwnProperty.call(LESSON_CLASS_DESCRIPTIONS, value) || /^OTHER:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value));
 }
 
+/** Every `OTHER:*` class is the catch-all the fixed failure-class list replaces. */
+export function isCatchAllLessonClass(value: unknown): boolean {
+	return typeof value === "string" && value.startsWith("OTHER:");
+}
+
+export function isLessonFailureClass(value: unknown): value is LessonFailureClass {
+	return typeof value === "string" && Object.prototype.hasOwnProperty.call(LESSON_FAILURE_CLASSES, value);
+}
+
+export type LessonTarget = { kind: "none"; reason: string } | { kind: "cite"; path: string; line: number };
+
+/** `NONE: <reason>`, or a repo-relative `path:line` naming the gate, test, tool or skill line a lesson changes. */
+export function parseLessonTarget(value: unknown): LessonTarget | null {
+	if (!validNonblank(value)) return null;
+	const text = value.trim();
+	const none = /^NONE:\s*(\S.*)$/.exec(text);
+	if (none) return { kind: "none", reason: none[1]! };
+	const cite = /^(.+):([1-9][0-9]{0,8})$/.exec(text);
+	if (!cite) return null;
+	const path = cite[1]!;
+	if (isAbsolute(path) || path.split("/").some(part => part === "" || part === "." || part === "..")) return null;
+	return { kind: "cite", path, line: Number(cite[2]) };
+}
+
+/** A cited target is a fact the export contains: the blob exists at the export commit and has that line. */
+export function lessonTargetInExport(repoRoot: string, target: LessonTarget, sha: string): boolean {
+	if (target.kind === "none") return true;
+	if (!/^[0-9a-f]{7,64}$/i.test(sha)) return false;
+	const result = runLessonGit(repoRoot, ["cat-file", "blob", `${sha}:${target.path}`]);
+	if (result.code !== 0 || result.error) return false;
+	let lines = 0;
+	for (const byte of result.stdout) if (byte === 0x0a) lines++;
+	if (result.stdout.length > 0 && result.stdout.at(-1) !== 0x0a) lines++;
+	return target.line <= lines;
+}
+
 function finiteNonnegative(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
@@ -187,6 +244,7 @@ function parseLessonEntry(value: unknown): LessonEntry | null {
 		!(row.proposed_fix === null || typeof row.proposed_fix === "string") ||
 		!(row.bead === null || typeof row.bead === "string")) return null;
 	if (row.superseded_by !== undefined && !validNonblank(row.superseded_by)) return null;
+	if (row.target !== undefined && parseLessonTarget(row.target) === null) return null;
 	if (row.kind === "CORRECTION" ? !validNonblank(row.corrects) || !validNonblank(row.superseded_by) : row.corrects !== undefined) return null;
 	if (row.kind === "CHECKIN") {
 		if (row.class !== null || !Array.isArray(row.done) || !row.done.every(validNonblank) ||
@@ -313,6 +371,7 @@ export function lessonRecordId(entry: LessonEntry): string {
 		entry.proposed_fix, entry.bead,
 	];
 	if (entry.kind === "CORRECTION") fields.push(entry.corrects ?? null);
+	if (entry.target !== undefined) fields.push(entry.target);
 	return "lesson_" + createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 }
 
@@ -464,6 +523,7 @@ function lessonEntry(repoRoot: string, input: AddLessonInput, options: LessonEnt
 	if (input.cost_minutes !== undefined && input.cost_minutes !== null && !finiteNonnegative(input.cost_minutes)) throw new Error("LESSON_COST_INVALID");
 	if (input.superseded_by !== undefined && !validNonblank(input.superseded_by)) throw new Error("LESSON_SUPERSEDED_BY_INVALID");
 	if (input.kind === "CORRECTION" ? !validNonblank(input.corrects) || !validNonblank(input.superseded_by) : input.corrects !== undefined) throw new Error("LESSON_CORRECTION_INVALID");
+	if (input.target !== undefined && parseLessonTarget(input.target) === null) throw new Error("LESSON_TARGET_INVALID");
 	const now = options.now ?? new Date();
 	if (!Number.isFinite(now.getTime())) throw new Error("LESSON_TIMESTAMP_INVALID");
 	const identity = options.identity ?? lessonIdentity(repoRoot);
@@ -476,6 +536,7 @@ function lessonEntry(repoRoot: string, input: AddLessonInput, options: LessonEnt
 	};
 	if (input.superseded_by !== undefined) entry.superseded_by = input.superseded_by.trim();
 	if (input.corrects !== undefined) entry.corrects = input.corrects.trim();
+	if (input.target !== undefined) entry.target = input.target.trim();
 	return entry;
 }
 
@@ -558,6 +619,39 @@ function ensureLocalLessonsExcluded(repoRoot: string): void {
 	const block = `${LESSONS_LOCAL_EXCLUDE_BEGIN}\n${LESSONS_LOCAL_RELATIVE_PATH}\n${LESSONS_LOCAL_EXCLUDE_END}\n`;
 	const next = existing.length === 0 ? block : existing.endsWith("\n") ? `${existing}${block}` : `${existing}\n${block}`;
 	writeFileSync(excludePath, next, { mode: 0o644 });
+}
+
+export interface CloseLessonInput {
+	bead: string;
+	/** Exact export commit the close verified; a cited target must exist in it. */
+	sha: string;
+	what: string;
+	class?: string;
+	target?: string;
+}
+
+/**
+ * The close-lesson writer (LESSONCLASS1): a lesson is recorded only with a failure class from
+ * LESSON_FAILURE_CLASSES and a target, checked rather than typed. A classless close, a catch-all
+ * `OTHER:*` class, a missing target, or a cited file:line the export does not contain is refused
+ * and writes nothing. The refusal names the list so the closer can pick without another lookup.
+ */
+export function appendCloseLesson(repoRoot: string, input: CloseLessonInput, options: LessonEntryOptions = {}): LessonEntry {
+	const choices = Object.keys(LESSON_FAILURE_CLASSES).join(", ");
+	if (!validNonblank(input.bead)) throw new Error("LESSON_BEAD_INVALID");
+	if (!validNonblank(input.sha) || !/^[0-9a-f]{7,64}$/i.test(input.sha.trim())) throw new Error("LESSON_EXPORT_SHA_INVALID");
+	if (!validNonblank(input.class)) throw new Error(`LESSON_CLASS_REQUIRED: a close lesson needs a failure class; choose one of ${choices}`);
+	const failureClass = input.class.trim();
+	if (!isLessonFailureClass(failureClass))
+		throw new Error(`LESSON_CLASS_INVALID: ${failureClass} is not a failure class (OTHER:* is a catch-all); choose one of ${choices}`);
+	if (!validNonblank(input.target)) throw new Error("LESSON_TARGET_REQUIRED: name the gate, test, tool or skill line it changes as path:line, or NONE: <reason>");
+	const target = parseLessonTarget(input.target);
+	if (target === null) throw new Error("LESSON_TARGET_INVALID: use a repo-relative path:line, or NONE: <reason>");
+	const sha = input.sha.trim();
+	if (!lessonTargetInExport(repoRoot, target, sha))
+		throw new Error(`LESSON_TARGET_NOT_IN_EXPORT: ${input.target.trim()} is not in export ${sha}`);
+	return appendLocalLesson(repoRoot, { kind: "LESSON", class: failureClass, what: input.what, evidence: `verify ${input.bead.trim()} export ${sha}`,
+		bead: input.bead, target: input.target }, options);
 }
 
 /**

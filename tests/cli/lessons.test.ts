@@ -1,7 +1,11 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { appendLesson, appendLessonAndCommit, collectCheckinActivity, inspectLessons, LESSONS_RELATIVE_PATH, lessonDocumentAnchors, lessonRecordId, readLessonsLog, resolveLessonCurrency, writeCheckin, writeCheckinAndCommit, type LessonEntry } from "../../src/lessons.ts";
+import type * as Lessons from "../../src/lessons.ts";
+import type { LessonEntry } from "../../src/lessons.ts";
+// Runtime-selected on purpose: scripts/plant-parent.sh swaps the module under test through LESSONS_MOD to show the parent fails.
+const lessonsModule: typeof Lessons = await import(process.env.LESSONS_MOD ?? "../../src/lessons.ts");
+const { appendCloseLesson, appendLesson, appendLessonAndCommit, collectCheckinActivity, inspectLessons, LESSON_FAILURE_CLASSES, LESSONS_RELATIVE_PATH, LESSONS_LOCAL_RELATIVE_PATH, lessonDocumentAnchors, lessonRecordId, readLessonsLog, resolveLessonCurrency, writeCheckin, writeCheckinAndCommit } = lessonsModule;
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 
 const repoRoot = resolve(import.meta.dir, "../..");
@@ -487,3 +491,102 @@ test("doctor reports a planted negative lesson that has no evidence", () => {
 });
 
 afterAll(() => cleanupAllOwnedTmp());
+
+/** A repo with one commit holding `src/gate.ts` (5 lines) and an uncommitted `src/draft.ts` the export does not contain. */
+function exportFixture(): { root: string; sha: string } {
+	const root = fixture();
+	gitIn(root, "init", "--initial-branch=main");
+	gitIn(root, "config", "user.name", "LESSONS test");
+	gitIn(root, "config", "user.email", "lessons-test@example.invalid");
+	gitIn(root, "config", "commit.gpgsign", "false");
+	const hooksPath = join(root, "hooks");
+	mkdirSync(hooksPath);
+	gitIn(root, "config", "core.hooksPath", hooksPath);
+	mkdirSync(join(root, "src"));
+	writeFileSync(join(root, "src", "gate.ts"), "one\ntwo\nthree\nfour\nfive\n");
+	gitIn(root, "add", "--", "src/gate.ts");
+	gitIn(root, "commit", "-m", "fixture export");
+	writeFileSync(join(root, "src", "draft.ts"), "uncommitted\n".repeat(20));
+	return { root, sha: gitIn(root, "rev-parse", "HEAD") };
+}
+
+test("a close lesson records its failure class and a target cited from the verified export", () => {
+	const { root, sha } = exportFixture();
+	const entry = appendCloseLesson(root, { bead: "kit-9", sha, what: "Lesson: the guard was never shown to fire.", class: "UNPROVEN_GUARD", target: "src/gate.ts:5" }, { identity, now });
+	expect(entry).toMatchObject({ kind: "LESSON", class: "UNPROVEN_GUARD", target: "src/gate.ts:5", bead: "kit-9", evidence: `verify kit-9 export ${sha}` });
+	const persisted = readLessonsLog(root);
+	expect(persisted.status).toBe("OK");
+	expect(persisted.entries).toEqual([entry]);
+	// Close rows stay in the untracked local store.
+	expect(readFileSync(join(root, LESSONS_LOCAL_RELATIVE_PATH), "utf8")).toBe(JSON.stringify(entry) + "\n");
+	expect(Object.keys(LESSON_FAILURE_CLASSES)).toContain("UNPROVEN_GUARD");
+});
+
+test("a close lesson with NONE and a reason records no target line", () => {
+	const { root, sha } = exportFixture();
+	const entry = appendCloseLesson(root, { bead: "kit-9", sha, what: "Lesson: one-off typo.", class: "STALE_BEAD", target: "NONE: one-off typo, no gate would have caught it" }, { identity, now });
+	expect(entry.target).toBe("NONE: one-off typo, no gate would have caught it");
+});
+
+test("a classless close is refused, names the class list and writes nothing", () => {
+	const { root, sha } = exportFixture();
+	let message = "";
+	try { appendCloseLesson(root, { bead: "kit-9", sha, what: "Lesson: no class.", target: "src/gate.ts:1" }, { identity, now }); }
+	catch (error) { message = (error as Error).message; }
+	expect(message).toStartWith("LESSON_CLASS_REQUIRED");
+	for (const name of Object.keys(LESSON_FAILURE_CLASSES)) expect(message).toContain(name);
+	expect(readLessonsLog(root).status).toBe("MISSING");
+});
+
+test.each(["OTHER:verify_close", "OTHER:unspecified", "SCOPE_GAP", "unproven_guard"])("a close lesson refuses %s, which is not a failure class", (cls) => {
+	const { root, sha } = exportFixture();
+	expect(() => appendCloseLesson(root, { bead: "kit-9", sha, what: "Lesson: x.", class: cls, target: "src/gate.ts:1" }, { identity, now })).toThrow(/^LESSON_CLASS_INVALID/);
+	expect(readLessonsLog(root).status).toBe("MISSING");
+});
+
+test.each([
+	["a missing target", undefined, /^LESSON_TARGET_REQUIRED/],
+	["a bare NONE", "NONE", /^LESSON_TARGET_INVALID/],
+	["NONE without a reason", "NONE:   ", /^LESSON_TARGET_INVALID/],
+	["a line that is not positive", "src/gate.ts:0", /^LESSON_TARGET_INVALID/],
+	["a path escaping the repo", "../outside.ts:1", /^LESSON_TARGET_INVALID/],
+	["an absolute path", "/etc/hosts:1", /^LESSON_TARGET_INVALID/],
+	["a line past the end of the exported file", "src/gate.ts:6", /^LESSON_TARGET_NOT_IN_EXPORT/],
+	["a file only the working tree has, not the export", "src/draft.ts:3", /^LESSON_TARGET_NOT_IN_EXPORT/],
+	["a file that exists nowhere", "src/nowhere.ts:1", /^LESSON_TARGET_NOT_IN_EXPORT/],
+] as const)("a close lesson refuses %s and writes nothing", (_name, target, expected) => {
+	const { root, sha } = exportFixture();
+	expect(() => appendCloseLesson(root, { bead: "kit-9", sha, what: "Lesson: x.", class: "FAKE_PASSES", ...(target === undefined ? {} : { target }) }, { identity, now })).toThrow(expected);
+	expect(readLessonsLog(root).status).toBe("MISSING");
+});
+
+test("a cited target is checked against the export commit, not a later edit of the file", () => {
+	const { root, sha } = exportFixture();
+	writeFileSync(join(root, "src", "gate.ts"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\n");
+	gitIn(root, "commit", "-am", "grow the file after the export");
+	expect(() => appendCloseLesson(root, { bead: "kit-9", sha, what: "Lesson: x.", class: "FAKE_PASSES", target: "src/gate.ts:7" }, { identity, now })).toThrow(/^LESSON_TARGET_NOT_IN_EXPORT/);
+	expect(appendCloseLesson(root, { bead: "kit-9", sha: gitIn(root, "rev-parse", "HEAD"), what: "Lesson: x.", class: "FAKE_PASSES", target: "src/gate.ts:7" }, { identity, now }).target).toBe("src/gate.ts:7");
+});
+
+test("lessons add keeps an optional validated target and a malformed one is refused before writing", () => {
+	const root = fixture();
+	const input = { kind: "LESSON", class: "SCOPE_GAP", what: "A box promised more than it tested.", evidence: "native CLI exit 2" } as const;
+	expect(() => appendLesson(root, { ...input, target: "gate.ts" }, { identity, now })).toThrow("LESSON_TARGET_INVALID");
+	expect(readLessonsLog(root).status).toBe("MISSING");
+	const entry = appendLesson(root, { ...input, target: "src/gate.ts:12" }, { identity, now });
+	expect(entry.target).toBe("src/gate.ts:12");
+	expect(readLessonsLog(root).entries).toEqual([entry]);
+	expect(lessonRecordId(entry)).not.toBe(lessonRecordId({ ...entry, target: "src/gate.ts:13" }));
+});
+
+test("a persisted row with a malformed target is reported invalid, never typed as a lesson", () => {
+	const root = fixture();
+	mkdirSync(join(root, ".omp"), { recursive: true });
+	writeFileSync(join(root, LESSONS_RELATIVE_PATH), JSON.stringify({
+		ts: "2026-10-05T11:00:00.000Z", repo: identity.repo, agent: null, pane: null, model: null, kind: "LESSON", class: "FAKE_PASSES",
+		what: "x", evidence: "e", cost_minutes: null, applies_to: "repo", proposed_fix: null, bead: null, target: "not a target",
+	}) + "\n");
+	const read = readLessonsLog(root);
+	expect(read.status).toBe("INVALID");
+	expect(read.entries).toEqual([]);
+});

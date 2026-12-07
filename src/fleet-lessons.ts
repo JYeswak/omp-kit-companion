@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { existsSync, mkdirSync, lstatSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
-import { appendLesson, collectCheckinActivity, lessonDocumentAnchors, lessonIdentity, readLessonsLog, resolveLessonCurrency, type LessonCurrency } from "./lessons.ts";
+import { appendLocalLesson, collectCheckinActivity, isCatchAllLessonClass, lessonDocumentAnchors, lessonIdentity, parseLessonTarget, readLessonsLog, resolveLessonCurrency, type LessonCurrency } from "./lessons.ts";
 import { runPlanningScore } from "./planning-score.ts";
 import { parseUserFleetRepos, readUserFleetFile, userFleetConfigPath } from "./fleet-user-config.ts";
 import { LESSON_CLASS_DESCRIPTIONS, type LessonEntry } from "./lessons.ts";
@@ -50,6 +50,39 @@ export function readFleetRepoSnapshot(name: string, repoRoot: string): FleetRepo
 		name, status: log.status, entries: log.entries,
 		currency: resolveLessonCurrency(log.entries, lessonDocumentAnchors(repoRoot, log.entries)),
 	};
+}
+
+/** A canonical failure class seen this many times with no target gets one bead. */
+export const FAILURE_CLASS_BEAD_THRESHOLD = 3;
+
+/**
+ * Groups active lessons by failure class across repos. A catch-all `OTHER:*` class is counted as
+ * unclassified and never grouped: grouping on it acts on nothing (395 of 434 lessons carried one).
+ * A class is targeted when any of its lessons cites a path:line; it needs a bead only when seen
+ * FAILURE_CLASS_BEAD_THRESHOLD or more times with no cited target.
+ */
+export function surveyFailureClasses(repos: readonly { name: string; currency: LessonCurrency }[]): { classes: FleetFailureClassSurvey[]; unclassified: number } {
+	const groups = new Map<string, { count: number; repos: Set<string>; beads: Set<string>; fixes: Set<string>; targeted: number }>();
+	let unclassified = 0;
+	for (const repo of repos) for (const { entry } of repo.currency.active) {
+		if (entry.kind === "CHECKIN" || entry.class === null) continue;
+		if (entry.class === "OTHER:fleet_survey") continue; // the generated survey table is not an operational lesson
+		if (isCatchAllLessonClass(entry.class)) { unclassified++; continue; }
+		let group = groups.get(entry.class);
+		if (!group) { group = { count: 0, repos: new Set<string>(), beads: new Set<string>(), fixes: new Set<string>(), targeted: 0 }; groups.set(entry.class, group); }
+		group.count++;
+		group.repos.add(repo.name);
+		if (entry.bead) group.beads.add(entry.bead);
+		if (entry.proposed_fix) group.fixes.add(entry.proposed_fix);
+		if (parseLessonTarget(entry.target)?.kind === "cite") group.targeted++;
+	}
+	const classes = [...groups.entries()].map(([name, group]) => ({
+		class: name, count: group.count, repos: [...group.repos].sort(), known: group.targeted > 0,
+		targeted: group.targeted, untargeted: group.count - group.targeted,
+		needs_bead: group.targeted === 0 && group.count >= FAILURE_CLASS_BEAD_THRESHOLD,
+		bead_ids: [...group.beads].sort(), remediation_steps: [...group.fixes].sort(),
+	})).sort((left, right) => left.class.localeCompare(right.class));
+	return { classes, unclassified };
 }
 
 export interface ClefShadowResult {
@@ -99,7 +132,13 @@ export interface FleetFailureClassSurvey {
 	class: string;
 	count: number;
 	repos: string[];
+	/** True when at least one active lesson of the class cites a landed gate/test/tool/skill line. */
 	known: boolean;
+	/** Lessons of the class that cite a target / that carry no target or `NONE: <reason>`. */
+	targeted: number;
+	untargeted: number;
+	/** Seen at least FAILURE_CLASS_BEAD_THRESHOLD times with no targeted lesson: one bead is due. */
+	needs_bead: boolean;
 	bead_ids: string[];
 	remediation_steps: string[];
 }
@@ -116,6 +155,8 @@ export interface FleetLessonsSurvey {
 	target_stages: FleetSurveyTarget[];
 	hourly_samples: FleetHourlySample[];
 	failure_classes: FleetFailureClassSurvey[];
+	/** Active lessons carrying a catch-all `OTHER:*` class: counted, never grouped. */
+	unclassified?: number;
 	intake_beads: { external_ref: string; status: "CREATED" | "EXISTS" | "FAILED" | "ESCALATE"; bead_id: string | null; reason?: string }[];
 	escalations: { class: string; bead_id: string; reason: string }[];
 }
@@ -702,30 +743,16 @@ export function runFleetLessonsOnce(options: { kitRoot: string; home: string; st
 	const scoreRows = Array.isArray(scoreResult.jsonl) ? scoreResult.jsonl : [];
 	const currentScoreChanges = scoreChanges(previousScores, scoreRows);
 	const surveyTargets = targetStageSurvey(scoreRows);
-	const classGroups = new Map<string, { count: number; repos: Set<string>; beads: Set<string>; fixes: Set<string> }>();
-	for (const repo of repos) for (const { entry } of repo.currency.active) {
-		if (entry.kind === "CHECKIN" || entry.class === null) continue;
-		let group = classGroups.get(entry.class);
-		if (!group) { group = { count: 0, repos: new Set<string>(), beads: new Set<string>(), fixes: new Set<string>() }; classGroups.set(entry.class, group); }
-		group.count++;
-		group.repos.add(repo.name);
-		if (entry.bead) group.beads.add(entry.bead);
-		if (entry.proposed_fix) group.fixes.add(entry.proposed_fix);
-	}
 	const issueList = runFleetTracker(intakeDatabase, ["list", "--status", "all", "--label", "uphill", "--label", "lesson", "--limit", "0", "--format", "json"], dependencies);
 	const listedIssues = issueList.code === 0 ? trackerIssues(jsonValue(issueList.stdout)) : null;
 	const inventoryAvailable = listedIssues !== null;
 	const existingIssues = listedIssues ?? [];
 	const existingRefs = existingIssues.map(issue => issue.external_ref).filter((value): value is string => typeof value === "string");
-	const surveyClasses: FleetFailureClassSurvey[] = [...classGroups.entries()].map(([name, group]) => {
-		const surveyRef = "lesson1-survey:" + lessonDigest(name);
-		const existingSurvey = existingIssues.some(issue => issue.external_ref === surveyRef);
-		return { class: name, count: group.count, repos: [...group.repos].sort(), known: group.beads.size > 0 || group.fixes.size > 0 || existingSurvey,
-			bead_ids: [...group.beads].sort(), remediation_steps: [...group.fixes].sort() };
-	}).sort((left, right) => left.class.localeCompare(right.class));
+	const surveyed = surveyFailureClasses(repos);
+	const surveyClasses = surveyed.classes;
 	const reportInput = { generatedAt: now, previousReportAt: previousAt, repos, scoreChanges: currentScoreChanges,
 		scoreSnapshot: scoreRows, existingExternalRefs: existingRefs,
-		survey: { target_stages: surveyTargets, hourly_samples: [], failure_classes: surveyClasses, intake_beads: [], escalations: [] } };
+		survey: { target_stages: surveyTargets, hourly_samples: [], failure_classes: surveyClasses, unclassified: surveyed.unclassified, intake_beads: [], escalations: [] } };
 	const deterministicReport = buildFleetLessonsReport(reportInput);
 	const shadow = runClefShadow(deterministicReport.rule_groups, config.classifier, dependencies.shadow);
 	const reportBase = buildFleetLessonsReport({ ...reportInput, shadow });
@@ -749,28 +776,27 @@ export function runFleetLessonsOnce(options: { kitRoot: string; home: string; st
 	}
 	const escalations: FleetLessonsSurvey["escalations"] = [];
 	for (const survey of surveyClasses) {
+		if (!survey.needs_bead) continue;
 		const externalRef = "lesson1-survey:" + lessonDigest(survey.class);
 		if (!inventoryAvailable) {
-			if (!survey.known) intakeBeads.push({ external_ref: externalRef, status: "FAILED", bead_id: null, reason: "tracker inventory unavailable; remediation bead creation held" });
+			intakeBeads.push({ external_ref: externalRef, status: "FAILED", bead_id: null, reason: "tracker inventory unavailable; class-target bead creation held" });
 			continue;
 		}
 		const existing = existingIssues.find(issue => issue.external_ref === externalRef);
 		if (existing) {
 			const beadId = typeof existing.id === "string" ? existing.id : "";
 			const status = typeof existing.status === "string" ? existing.status.toLowerCase() : "";
-			if (status === "closed" && beadId && survey.bead_ids.length === 0 && survey.remediation_steps.length === 0) {
-				intakeBeads.push({ external_ref: externalRef, status: "ESCALATE", bead_id: beadId, reason: "remediation ladder is closed while the failure class remains unknown" });
-				escalations.push({ class: survey.class, bead_id: beadId, reason: "x.1/x.2/x.3 ladder exhausted; hold dispatch and escalate" });
-				blockers.push("unknown-class-ladder-exhausted:" + survey.class);
+			if (status === "closed" && beadId) {
+				intakeBeads.push({ external_ref: externalRef, status: "ESCALATE", bead_id: beadId, reason: "class-target bead is closed while the class still has no landed target" });
+				escalations.push({ class: survey.class, bead_id: beadId, reason: "class-target bead closed but " + survey.count + " lessons still carry no target; hold dispatch and escalate" });
+				blockers.push("class-target-bead-closed:" + survey.class);
 			} else intakeBeads.push({ external_ref: externalRef, status: "EXISTS", bead_id: beadId || null });
 			continue;
 		}
-		if (survey.known) continue;
-		const ladder = "x.1 Reproduce the exact failure at the recorded target/stage and preserve command output.\nx.2 Trace the failing contract to its owner and state a measurable acceptance check.\nx.3 Implement the smallest fix and rerun that same target/stage; if it still fails, hold and escalate instead of creating another bead.";
-		const description = "Unknown failure class: " + survey.class + "\nRepositories: " + survey.repos.join(", ") + "\nOccurrences: " + survey.count + "\nRemediation ladder (ordered):\n" + ladder;
-		const result = verifiedBead(intakeDatabase, actor, externalRef, "LESSON1 survey: " + survey.class, description, "uphill,lesson,unknown-class", [survey.class, "x.1", "x.2", "x.3"], dependencies);
+		const description = "Failure class with no landed target: " + survey.class + "\nRepositories: " + survey.repos.join(", ") + "\nOccurrences: " + survey.count + " (a class seen " + FAILURE_CLASS_BEAD_THRESHOLD + "+ times with target NONE gets one bead)\nAction: land the gate, test, tool or skill line that stops this class recurring, then record it as the lesson target (path:line).";
+		const result = verifiedBead(intakeDatabase, actor, externalRef, "LESSONCLASS1 target: " + survey.class, description, "uphill,lesson,class-target", [survey.class, "Occurrences: " + survey.count], dependencies);
 		intakeBeads.push({ external_ref: externalRef, status: result.status, bead_id: result.id, ...(result.reason ? { reason: result.reason } : {}) });
-		if (result.status === "FAILED") blockers.push("survey-bead-create-failed:" + externalRef);
+		if (result.status === "FAILED") blockers.push("class-target-bead-create-failed:" + externalRef);
 	}
 	const hourlySamples = collectHourlySamples(config.repos, now);
 	const triggers = lowThroughputTriggers(hourlySamples);
@@ -782,15 +808,16 @@ export function runFleetLessonsOnce(options: { kitRoot: string; home: string; st
 	const timestamp = now.toISOString().replace(/[:.]/g, "-");
 	const archivePath = join(archiveDirectory, timestamp + ".json");
 	const targetRepo = config.repos.find(repo => repo.name === "omp-kit-companion") ?? config.repos[0];
-	const classTable = surveyClasses.map(row => row.class + "=" + (row.known ? "known" : "unknown") + "(n=" + row.count + ",repos=" + row.repos.join(",") + ")").join(" | ") || "no failure classes";
+	const classTable = surveyClasses.map(row => row.class + "=" + (row.known ? "targeted" : "no-target") + "(n=" + row.count + ",repos=" + row.repos.join(",") + ")").join(" | ") || "no failure classes";
 	try {
-		if (targetRepo) appendLesson(targetRepo.path, { kind: "LESSON", class: "OTHER:fleet_survey",
-			what: "Fleet survey table: " + classTable + "; planning targets covered: " + surveyTargets.length,
+		// Generated survey rows go to the untracked local store, never the tracked lessons file.
+		if (targetRepo) appendLocalLesson(targetRepo.path, { kind: "LESSON", class: "OTHER:fleet_survey",
+			what: "Fleet survey table: " + classTable + "; unclassified catch-all lessons: " + surveyed.unclassified + "; planning targets covered: " + surveyTargets.length,
 			evidence: "fleet report " + archivePath, applies_to: "fleet", proposed_fix: "This record is the generated survey table, not an unresolved operational failure." }, { identity: lessonIdentity(targetRepo.path), now });
 	} catch { blockers.push("survey-lesson-append-failed"); }
 	const report: FleetLessonsReport & { cass_freshness: CassFreshness } = { ...reportBase,
 		cass_freshness: cassFreshness, survey: { target_stages: surveyTargets, hourly_samples: hourlySamples,
-		failure_classes: surveyClasses, intake_beads: intakeBeads, escalations }, triggers,
+		failure_classes: surveyClasses, unclassified: surveyed.unclassified, intake_beads: intakeBeads, escalations }, triggers,
 		run_status: blockers.length ? "BLOCKED" : "OK", blockers: [...new Set(blockers)].sort() };
 	writeFleetJson(archivePath, report);
 	writeFleetJson(latestPath, report);

@@ -1,6 +1,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { lessonRecordId, type LessonEntry } from "../../src/lessons.ts";
-import { buildFleetLessonsReport, differentBlockerTrigger, gradeFailureRunIds, lowThroughputTriggers, parseLessonsConfig, readLessonsConfig, runClefShadow, runFleetLessonsOnce, scoreChanges, targetStageSurvey, type ClefClassifierConfig, type FleetHourlySample } from "../../src/fleet-lessons.ts";
+import { lessonRecordId, resolveLessonCurrency, type LessonEntry } from "../../src/lessons.ts";
+import type * as FleetLessons from "../../src/fleet-lessons.ts";
+import type { ClefClassifierConfig, FleetHourlySample, FleetLessonsRunDependencies } from "../../src/fleet-lessons.ts";
 import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { bunCapExec, runWithCap } from "../../src/service-run.ts";
@@ -9,6 +10,10 @@ import { fixtureLauncherTableBin } from "./launcher-table-fixture.ts";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
+
+// Runtime-selected on purpose: scripts/plant-parent.sh swaps the module under test through FLEET_LESSONS_MOD to show the parent fails.
+const fleetLessons: typeof FleetLessons = await import(process.env.FLEET_LESSONS_MOD ?? "../../src/fleet-lessons.ts");
+const { buildFleetLessonsReport, differentBlockerTrigger, gradeFailureRunIds, lowThroughputTriggers, parseLessonsConfig, readLessonsConfig, runClefShadow, runFleetLessonsOnce, scoreChanges, surveyFailureClasses, targetStageSurvey } = fleetLessons;
 
 // Every `service run` below sees only this file's own launchers in the host process table.
 const LAUNCHER_TABLE = fixtureLauncherTableBin();
@@ -707,3 +712,99 @@ test("service bodies refuse unsupported jobs while omp-watch still executes the 
 }, 90000);
 
 afterAll(() => cleanupAllOwnedTmp());
+
+function classRow(cls: string, what: string, target?: string): LessonEntry {
+	return { ...lesson("cls-one", what, cls as LessonEntry["class"]), applies_to: "repo", ...(target === undefined ? {} : { target }) };
+}
+
+/** Three UNPROVEN_GUARD lessons with no target, two STALE_BASE, three FAKE_PASSES one of which cites a target, four catch-all. */
+function classFixtureRows(): LessonEntry[] {
+	return [
+		classRow("UNPROVEN_GUARD", "Guard one was never shown to fire."),
+		classRow("UNPROVEN_GUARD", "Guard two was never shown to fire.", "NONE: needs a design decision"),
+		classRow("UNPROVEN_GUARD", "Guard three was never shown to fire."),
+		classRow("STALE_BASE", "Peer work was lost once."),
+		classRow("STALE_BASE", "Peer work was lost twice."),
+		classRow("FAKE_PASSES", "A double passed where the platform fails."),
+		classRow("FAKE_PASSES", "A second double passed too.", "src/gate.ts:3"),
+		classRow("FAKE_PASSES", "A third double passed too."),
+		...[1, 2, 3, 4].map(index => classRow("OTHER:verify_close", "Catch-all close lesson " + index + ".")),
+	];
+}
+
+test("failure classes group across repos, skip the catch-all, and want a bead only at 3+ lessons with no cited target", () => {
+	const rows = classFixtureRows();
+	const { classes, unclassified } = surveyFailureClasses([
+		{ name: "repo-a", currency: resolveLessonCurrency(rows.slice(0, 4)) },
+		{ name: "repo-b", currency: resolveLessonCurrency(rows.slice(4)) },
+	]);
+	expect(unclassified).toBe(4);
+	expect(classes.map(row => row.class)).toEqual(["FAKE_PASSES", "STALE_BASE", "UNPROVEN_GUARD"]);
+	const by = Object.fromEntries(classes.map(row => [row.class, row]));
+	expect(by.UNPROVEN_GUARD).toMatchObject({ count: 3, targeted: 0, untargeted: 3, known: false, needs_bead: true, repos: ["repo-a"] });
+	expect(by.STALE_BASE).toMatchObject({ count: 2, known: false, needs_bead: false, repos: ["repo-a", "repo-b"] });
+	expect(by.FAKE_PASSES).toMatchObject({ count: 3, targeted: 1, known: true, needs_bead: false });
+});
+
+test("the generated survey row is not an unclassified lesson", () => {
+	const { classes, unclassified } = surveyFailureClasses([{ name: "repo-a", currency: resolveLessonCurrency([classRow("OTHER:fleet_survey", "Fleet survey table: none")]) }]);
+	expect(classes).toEqual([]);
+	expect(unclassified).toBe(0);
+});
+
+test("fleet lessons files one bead for the target-NONE class seen 3+ times and nothing else, then nothing on a rerun", () => {
+	const repoRoot = resolve(import.meta.dir, "../..");
+	const scratchRoot = join(repoRoot, "var", "agent-tmp");
+	mkdirSync(scratchRoot, { recursive: true });
+	const home = ownedTmp("class-target-consumer", { root: scratchRoot }).path;
+	writeFileSync(join(home, ".owner"), `pid=${process.pid}\nlabel=class-target-consumer\nrepo=${repoRoot}\ncreated=${new Date().toISOString()}\n`);
+	const kitRoot = join(home, "release");
+	mkdirSync(join(kitRoot, "config"), { recursive: true });
+	writeFileSync(join(kitRoot, "config", "lessons.toml"), readFileSync(join(repoRoot, "config", "lessons.toml"), "utf8").replace('mode = "shadow"', 'mode = "off"'));
+	const intake = join(home, "intake");
+	const repoPath = join(home, "cls-one");
+	const overlay = join(home, "fleet.toml");
+	writeFileSync(overlay, `[fleet]\nintake_tracker = ${JSON.stringify(intake)}\nrepos = [\n  { name = "cls-one", path = ${JSON.stringify(repoPath)}, tracker = ${JSON.stringify(intake)} },\n]\n`);
+	withEnv({ OMP_KIT_FLEET_CONFIG: overlay });
+	mkdirSync(join(repoPath, ".omp"), { recursive: true });
+	const trackedLog = join(repoPath, ".omp", "lessons.jsonl");
+	writeFileSync(trackedLog, classFixtureRows().map(row => JSON.stringify(row)).join("\n") + "\n");
+	const trackedBefore = readFileSync(trackedLog, "utf8");
+
+	const issues: Record<string, unknown>[] = [];
+	const creates: string[][] = [];
+	const argAfter = (args: readonly string[], flag: string) => args[args.indexOf(flag) + 1] ?? "";
+	const tracker = (_database: string, args: readonly string[]) => {
+		const verb = args.find(arg => ["list", "create", "show", "search", "comments"].includes(arg));
+		if (verb === "list") return { code: 0, stdout: JSON.stringify({ issues, has_more: false, offset: 0, total: issues.length }), stderr: "" };
+		if (verb === "create") {
+			creates.push([...args]);
+			const issue = { id: "cls-" + (issues.length + 1), external_ref: argAfter(args, "--external-ref"), title: argAfter(args, "--title"),
+				description: argAfter(args, "--description"), labels: argAfter(args, "--labels").split(","), status: "open" };
+			issues.push(issue);
+			return { code: 0, stdout: JSON.stringify([issue]), stderr: "" };
+		}
+		if (verb === "show") return { code: 0, stdout: JSON.stringify(issues.filter(issue => issue.id === args.at(-1))), stderr: "" };
+		return { code: 0, stdout: "[]", stderr: "" };
+	};
+	const dependencies: FleetLessonsRunDependencies = { tracker,
+		planningScore: (() => ({ code: 0, jsonl: [] })) as unknown as NonNullable<FleetLessonsRunDependencies["planningScore"]> };
+
+	const first = runFleetLessonsOnce({ kitRoot, home, stateRoot: join(home, "state"), now: new Date("2026-12-06T12:00:00.000Z") }, dependencies);
+	expect(creates).toHaveLength(1);
+	expect(creates[0]!).toContain("LESSONCLASS1 target: UNPROVEN_GUARD");
+	expect(issues[0]!.description).toContain("Occurrences: 3");
+	expect(first.report.survey.intake_beads).toEqual([{ external_ref: issues[0]!.external_ref, status: "CREATED", bead_id: "cls-1" }]);
+	expect(first.report.survey.unclassified).toBe(4);
+	expect(first.report.survey.failure_classes.filter(row => row.needs_bead).map(row => row.class)).toEqual(["UNPROVEN_GUARD"]);
+	expect(first.blockers.filter(blocker => blocker.includes("class-target"))).toEqual([]);
+	// The generated survey row goes to the untracked local store, never the tracked lessons file.
+	expect(readFileSync(trackedLog, "utf8")).toBe(trackedBefore);
+	expect(readFileSync(join(repoPath, ".omp", "lessons.local.jsonl"), "utf8")).toContain("OTHER:fleet_survey");
+
+	const rerun = runFleetLessonsOnce({ kitRoot, home, stateRoot: join(home, "state"), now: new Date("2026-12-06T18:00:00.000Z") }, dependencies);
+	expect(creates).toHaveLength(1);
+	expect(rerun.report.survey.intake_beads).toEqual([{ external_ref: issues[0]!.external_ref, status: "EXISTS", bead_id: "cls-1" }]);
+	// The survey row from the first run is generated, so it is not counted as an unclassified lesson.
+	expect(rerun.report.survey.unclassified).toBe(4);
+});
