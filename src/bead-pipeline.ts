@@ -29,6 +29,7 @@ import type { BeadPacketInput, PacketRole } from "./bead-packet.ts";
 import type { ParsedCommand } from "./cli.ts";
 import { PIPELINE_LAND_ENV, readBreakGlassRows } from "./land.ts";
 import type { BreakGlassRow } from "./land.ts";
+import { globsOverlap } from "./fleet-guard/board-reservations.ts";
 
 export const PIPELINE_VERSION = 1;
 export const DEFAULT_MAX_AGENTS = 5;
@@ -4064,7 +4065,7 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 	}
 }
 
-/** Code dispatcher loop: picks beads by code, runs pipeline run up to the cap. Zero model calls in serve itself. */
+/** Code dispatcher loop: picks beads by code and keeps up to the cap of path-disjoint pipeline runs in flight. Zero model calls in serve itself. */
 export interface ServeNeedSpec {
 	bead: string;
 	reason: string;
@@ -4123,6 +4124,15 @@ export async function listServeCandidates(env: Env, repo: string, timeoutS: numb
 	} catch {
 		throw new PipelineRefusal("SERVE_CANDIDATES", "serve cannot list candidates: br ready returned invalid JSON");
 	}
+}
+
+/** Two sets of owned paths overlap when any pair does by the reservation layer's own test (either covers the other); a trailing slash names a directory, and `.` the whole repo. */
+export function pathsOverlap(a: readonly string[], b: readonly string[]): boolean {
+	const pattern = (value: string): string => {
+		const trimmed = value.trim().replace(/\/+$/, "");
+		return trimmed === "" || trimmed === "." ? "**" : trimmed;
+	};
+	return a.some((left) => b.some((right) => globsOverlap(pattern(left), pattern(right))));
 }
 
 /* ------------------------------------------------------------------ */
@@ -4257,52 +4267,46 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 	const once = boolFlag(request, "--once");
 	const intervalRaw = flag(request, "--interval-s") ?? base.env["PIPELINE_SERVE_INTERVAL_S"];
 	const intervalS = intervalRaw === undefined ? 60 : Number(intervalRaw);
-	const serveOnce = async (): Promise<{ beads: PipelineResult[]; needsSpec: ServeNeedSpec[]; source: string; spend: ServeSpend }> => {
-		// One usage read per tick, before anything starts. Unreadable usage starts nothing.
-		const measured = await readSpendUsage(base.env, repo, provider, base.timeoutS);
-		const lastU = readLastSpendU(base.resultDir);
-		const line = 1 - reserve;
-		// Released means no meter, not a higher meter: a future resetsAt at
-		// most 24h out releases the reserve. A past resetsAt never releases
-		// (a real reset is the usage drop already handled in the gate).
-		const now = Date.now();
-		const released = measured !== null && measured.r !== null && measured.r - now >= 0 && measured.r - now <= 24 * 3600 * 1000;
-		const spend = applySpendGate({ u: measured === null ? null : measured.u, r: measured === null ? null : measured.r, line, lastU, released, maxConcurrent });
-		if (spend.usedFraction !== null) writeSpendState(base.resultDir, spend);
-		const { ids, source } = await listServeCandidates(base.env, repo, base.timeoutS);
-		const parent = await resolveParent(base.env, repo, base.timeoutS);
-		const beads: PipelineResult[] = [];
-		const needsSpec: ServeNeedSpec[] = [];
-		// A deferred ledger is a run waiting on a condition that clears by itself: it is picked again whether or not the bead is ready (a deferred land holds an in_review bead).
-		const deferredIds = (listLedgers(base.resultDir) ?? []).filter((ledger) => isDeferred(ledger.state)).map((ledger) => ledger.bead);
-		const pending = [...new Set([...deferredIds, ...ids])].filter((id) => {
-			const ledger = readLedger(ledgerPathFor(base.resultDir, id));
-			return ledger === null || !isTerminal(ledger.state);
+	const intervalMs = (Number.isFinite(intervalS) && intervalS > 0 ? intervalS : 60) * 1000;
+	/**
+	 * SERVEPOOL1: serve keeps a pool of --max-concurrent slots and never awaits a whole chunk. Every round (the start, any
+	 * run's end, the interval) reads usage, lists the candidates again against the then-current origin/main and fills the
+	 * free slots in candidate order. A candidate whose paths overlap an in-flight run's waits in the list: it is not started
+	 * and then deferred. A bead this serve already ran and that is still not terminal (a DEFERRED:* wait above all) is
+	 * started again only when its condition can have cleared: after any land, or one interval after its run ended.
+	 * `--once` is the same pool with a budget of --max-concurrent starts: it returns when that budget's runs have ended,
+	 * or sooner when no run is in flight and a round starts nothing.
+	 */
+	const servePool = async (): Promise<{ beads: PipelineResult[]; needsSpec: ServeNeedSpec[]; source: string; spend: ServeSpend }> => {
+		const inflight = new Map<string, { declared: string[]; done: Promise<void> }>();
+		const ran = new Map<string, { result: PipelineResult; endedAt: number; lands: number }>();
+		const order: string[] = [];
+		const unreadable = new Map<string, PipelineResult>();
+		const needsSpec = new Map<string, string>();
+		let lands = 0;
+		let ends = 0;
+		let starts = 0;
+		// The loop refills without limit. A --once pass is one tick: it starts at most the cap's worth of runs in all, and beads beyond that wait for the next pass.
+		const budget = once ? maxConcurrent : Number.POSITIVE_INFINITY;
+		let first: { source: string; spend: ServeSpend } | null = null;
+		let crash: { error: unknown } | null = null;
+		const serveError = (id: string, detail: string): PipelineResult => ({
+			bead: id, state: "BLOCKED:serve-error", ledgerPath: ledgerPathFor(base.resultDir, id),
+			landedSha: null, verifierOutcome: null, tokensTotal: null, detail,
 		});
-		// Admissibility is read-only, so every pending bead classifies; only the
-		// spend budget starts. Beyond-budget beads wait for the next tick.
-		const runnable: { id: string; fields: BeadFields }[] = [];
-		for (const id of pending) {
-			try {
-				const fields = await readBeadFields(base.env, id, base.timeoutS);
-				const admiss = admissibility(fields);
-				if (!admiss.ok) needsSpec.push({ bead: id, reason: admiss.reason });
-				else runnable.push({ id, fields });
-			} catch (error) {
-				if (error instanceof PipelineRefusal) {
-					beads.push({
-						bead: id, state: "BLOCKED:serve-error", ledgerPath: ledgerPathFor(base.resultDir, id),
-						landedSha: null, verifierOutcome: null, tokensTotal: null, detail: `BLOCKED:${error.code}: ${error.message}`,
-					});
-				} else throw error;
-			}
-		}
-		const started = runnable.slice(0, spend.concurrency);
-		for (let start = 0; start < started.length; start += maxConcurrent) {
-			const chunk = started.slice(start, start + maxConcurrent);
-			const results = await Promise.all(chunk.map(async ({ id, fields }) => {
+		// A run's paths as far as they are known now: the declared ones plus what its ledger names (a bead with no declared paths reserves its diff's paths before land).
+		const knownPaths = (id: string, declared: readonly string[]): string[] => {
+			const ledger = readLedger(ledgerPathFor(base.resultDir, id));
+			return [...new Set([...declared, ...(ledger?.paths ?? []), ...(ledger?.reservation.paths ?? [])])];
+		};
+		const start = (id: string, fields: BeadFields, parent: string): void => {
+			const landedBefore = readLedger(ledgerPathFor(base.resultDir, id))?.shas.landed ?? null;
+			if (once && !order.includes(id)) order.push(id);
+			starts += 1;
+			const done = (async (): Promise<void> => {
+				let result: PipelineResult;
 				try {
-					const result = await runBeadPipeline({
+					result = await runBeadPipeline({
 						bead: id, repo, parent, paths: fields.paths, seat, lead,
 						builderModel: flag(request, "--builder-model"),
 						reviewerModel: flag(request, "--reviewer-model"),
@@ -4311,52 +4315,133 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 						resultDir: base.resultDir, timeoutS: base.timeoutS,
 						boardChannel: base.boardChannel, env: base.env,
 					});
-					return { kind: "ran", id, result } as const;
 				} catch (error) {
-					if (error instanceof PipelineRefusal) {
-						return { kind: "failed", id, failed: `BLOCKED:${error.code}: ${error.message}` } as const;
+					if (error instanceof PipelineRefusal) result = serveError(id, `BLOCKED:${error.code}: ${error.message}`);
+					else {
+						// Not a refusal: a --once pass rethrows it, but only after the runs still in flight have ended. The loop serves on.
+						if (once) crash ??= { error };
+						result = serveError(id, `serve run threw: ${error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200)}`);
 					}
-					throw error;
 				}
-			}));
-			for (const outcome of results) {
-				if (outcome.kind === "ran") beads.push(outcome.result);
-				else beads.push({
-					bead: outcome.id, state: "BLOCKED:serve-error", ledgerPath: ledgerPathFor(base.resultDir, outcome.id),
-					landedSha: null, verifierOutcome: null, tokensTotal: null, detail: outcome.failed,
-				});
+				// The slot frees and the land counts in the same step the run ends, so the round that follows sees both.
+				inflight.delete(id);
+				ends += 1;
+				if (result.landedSha !== null && result.landedSha !== landedBefore) lands += 1;
+				// The loop keeps a record only while the bead can be picked again (its ledger is not terminal, or it has none): that record is what paces the retry.
+				const after = readLedger(ledgerPathFor(base.resultDir, id));
+				if (once || after === null || !isTerminal(after.state)) ran.set(id, { result, endedAt: Date.now(), lands });
+				else ran.delete(id);
+			})();
+			inflight.set(id, { declared: fields.paths, done });
+		};
+		/** One round: gate, list, classify, fill. Returns when the earliest waiting bead is due again (Infinity when none waits). */
+		const round = async (): Promise<number> => {
+			// One usage read per round, before anything starts. Unreadable usage starts nothing.
+			const measured = await readSpendUsage(base.env, repo, provider, base.timeoutS);
+			const lastU = readLastSpendU(base.resultDir);
+			const line = 1 - reserve;
+			// Released means no meter, not a higher meter: a future resetsAt at
+			// most 24h out releases the reserve. A past resetsAt never releases
+			// (a real reset is the usage drop already handled in the gate).
+			const now = Date.now();
+			const released = measured !== null && measured.r !== null && measured.r - now >= 0 && measured.r - now <= 24 * 3600 * 1000;
+			const spend = applySpendGate({ u: measured === null ? null : measured.u, r: measured === null ? null : measured.r, line, lastU, released, maxConcurrent });
+			if (spend.usedFraction !== null) writeSpendState(base.resultDir, spend);
+			const { ids, source } = await listServeCandidates(base.env, repo, base.timeoutS);
+			// Read every round: a land moves origin/main, and a refilled slot builds on the new one.
+			const parent = await resolveParent(base.env, repo, base.timeoutS);
+			first ??= { source, spend };
+			if (!once) {
+				unreadable.clear();
+				needsSpec.clear();
 			}
+			let dueAt = Number.POSITIVE_INFINITY;
+			// A deferred ledger is a run waiting on a condition that clears by itself: it is picked again whether or not the bead is ready (a deferred land holds an in_review bead).
+			const deferredIds = (listLedgers(base.resultDir) ?? []).filter((ledger) => isDeferred(ledger.state)).map((ledger) => ledger.bead);
+			const pending = [...new Set([...deferredIds, ...ids])].filter((id) => {
+				if (inflight.has(id)) return false;
+				const ledger = readLedger(ledgerPathFor(base.resultDir, id));
+				if (ledger !== null && isTerminal(ledger.state)) return false;
+				const prior = ran.get(id);
+				if (prior === undefined || lands > prior.lands || now - prior.endedAt >= intervalMs) return true;
+				dueAt = Math.min(dueAt, prior.endedAt + intervalMs);
+				return false;
+			});
+			// Admissibility is read-only, so every pending bead classifies; only free slots start, and only up to the spend budget.
+			const held = [...inflight].map(([id, run]) => knownPaths(id, run.declared));
+			for (const id of pending) {
+				let fields: BeadFields;
+				try {
+					fields = await readBeadFields(base.env, id, base.timeoutS);
+				} catch (error) {
+					if (!(error instanceof PipelineRefusal)) throw error;
+					unreadable.set(id, serveError(id, `BLOCKED:${error.code}: ${error.message}`));
+					continue;
+				}
+				unreadable.delete(id);
+				const admiss = admissibility(fields);
+				if (!admiss.ok) {
+					needsSpec.set(id, admiss.reason);
+					continue;
+				}
+				needsSpec.delete(id);
+				if (crash !== null || starts >= budget || inflight.size >= spend.concurrency) continue;
+				// Path-aware admission: a bead that overlaps an in-flight run waits here for that run to end.
+				const paths = knownPaths(id, fields.paths);
+				if (held.some((other) => pathsOverlap(paths, other))) continue;
+				start(id, fields, parent);
+				held.push(paths);
+			}
+			return dueAt;
+		};
+		for (;;) {
+			const endsBefore = ends;
+			let dueAt = Number.POSITIVE_INFINITY;
+			try {
+				dueAt = await round();
+			} catch (error) {
+				// Nothing has started yet: a --once pass refuses as before. Later, and in the loop, the next round retries; the runs in flight are never abandoned.
+				if (once && first === null) throw error;
+			}
+			// A --once pass has started its budget: nothing more to pick, only its runs to wait for.
+			if (once && starts >= budget) break;
+			// A run ended while the round was reading: its slot and its paths are free now, so fill again before waiting or returning.
+			if (ends !== endsBefore) continue;
+			if (once && inflight.size === 0) break;
+			// Wake at the first run to end, or when a waiting bead is due again, or on the interval.
+			const { promise, resolve } = Promise.withResolvers<void>();
+			const timer = setTimeout(resolve, Math.max(0, Math.min(intervalMs, dueAt - Date.now())));
+			await Promise.race([promise, ...[...inflight.values()].map((run) => run.done)]);
+			clearTimeout(timer);
 		}
-		return { beads, needsSpec, source, spend };
+		await Promise.all([...inflight.values()].map((run) => run.done));
+		const thrown = crash as { error: unknown } | null;
+		if (thrown !== null) throw thrown.error;
+		const opened = first as { source: string; spend: ServeSpend } | null;
+		if (opened === null) throw new PipelineRefusal("SERVE_CANDIDATES", "serve ended before its first round finished");
+		return {
+			beads: [...unreadable.values(), ...order.flatMap((id) => { const entry = ran.get(id); return entry === undefined ? [] : [entry.result]; })],
+			needsSpec: [...needsSpec].map(([bead, reason]) => ({ bead, reason })),
+			source: opened.source, spend: opened.spend,
+		};
 	};
-	if (once) {
-		try {
-			const { beads, needsSpec, source, spend } = await serveOnce();
-			return {
-				code: 0,
-				data: {
-					overall: "SERVED", source,
-					beads: beads.map((result) => ({ bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal })),
-					deferred: beads.flatMap((result) => (result.deferred === undefined ? [] : [{ bead: result.bead, ...result.deferred }])),
-					needs_spec: needsSpec,
-					spend,
-				},
-				verification: "PERFORMED",
-			};
-		} catch (error) {
-			if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Fix the repo or tracker state; nothing ran.");
-			throw error;
-		}
-	}
-	for (;;) {
-		try {
-			await serveOnce();
-		} catch {
-			/* the next tick retries; serve never throws out of the loop */
-		}
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, (Number.isFinite(intervalS) && intervalS > 0 ? intervalS : 60) * 1000);
-		await promise;
+	try {
+		// Without --once the pool never returns: it serves until the process is stopped.
+		const { beads, needsSpec, source, spend } = await servePool();
+		return {
+			code: 0,
+			data: {
+				overall: "SERVED", source,
+				beads: beads.map((result) => ({ bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal })),
+				deferred: beads.flatMap((result) => (result.deferred === undefined ? [] : [{ bead: result.bead, ...result.deferred }])),
+				needs_spec: needsSpec,
+				spend,
+			},
+			verification: "PERFORMED",
+		};
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Fix the repo or tracker state; nothing ran.");
+		throw error;
 	}
 }
 
