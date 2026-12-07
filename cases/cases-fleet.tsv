@@ -90,3 +90,9 @@ kit-teach-send-verify	quiet	tool	bash	-	omp-kit send omp-test tern:5 "status upd
 kit-teach-send-verify	quiet	tool	bash	-	echo ntm send omp-test --panes=%54 hello	prose echo stays quiet	
 kit-no-plaintext-secret	quiet	tool	bash	-	sh cfs-infisical-run-v3.sh --env prod AWS_SECRET_ACCESS_KEY:e.R2_SECRET_ACCESS_KEY -- wrangler deploy	Infisical reference mapping, not a value	
 kit-no-live-tracker-sqlite	fire	tool	eval	-	import sqlite3\ncon = sqlite3.connect(".beads/beads.db")	eval opens the live tracker database	
+kit-no-pattern-kill	fire	tool	bash	-	killall omp	NAMEKILL1: killall by name is stopped.	
+kit-no-pattern-kill	fire	tool	bash	-	kill $(pgrep -f x)	NAMEKILL1: kill of a pgrep substitution is stopped.	
+kit-no-pattern-kill	fire	tool	bash	-	pgrep -f x | xargs kill	NAMEKILL1: pgrep piped to xargs kill is stopped.	
+kit-no-pattern-kill	quiet	tool	bash	-	pgrep -f x	NAMEKILL1: a read-only pgrep kills nothing.	
+kit-no-pattern-kill	quiet	tool	bash	-	pt	NAMEKILL1: pt is the remedy.	
+kit-no-pattern-kill	quiet	tool	bash	-	printf 'pkill'	NAMEKILL1: a quoted word is not a running command.	
