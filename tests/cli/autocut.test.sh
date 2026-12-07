@@ -371,6 +371,98 @@ partial_envelope '["Operator file changed during isolated test: ~/.local/state/o
 out=$(partial_install); rc=$?
 if [ "$rc" = 4 ] && ! grep -q reconcile "$TMP/update-calls"; then ok; else bad "no valid receipt id must not be reconciled: rc=$rc $out"; fi
 
+# 8h. AUTOCUTRESUME1 (ompkit-sx22n): a draft an earlier run kept (v0.2.9, tagged on a main commit that states 0.2.9) is
+# resumed by a later run, at most once an hour, and every attempt is logged with what failed. No tree has a PASS here:
+# a resume needs no fresh candidate, and a run that cannot resume can only wait behind the tagged commit. The other two
+# drafts must never be resumed: v0.3.0 is tagged on a commit that is not on main, v0.0.9 is older than the release.
+c9=$(commit 0.2.9 "prepare 0.2.9")
+git -C "$repo" push -q origin main 2>/dev/null
+git -C "$repo" fetch -q origin
+git -C "$repo" tag v0.2.9 "$c9"
+side=$(git -C "$repo" commit-tree -p "$c9" -m "never landed" "$(tree "$c9")")
+git -C "$repo" tag v0.3.0 "$side"
+git -C "$repo" tag v0.0.9 "$base"
+draft_releases() { # TAG... -> the published v0.1.0 plus one draft row per tag
+	rows='{"tag_name":"v0.1.0","draft":false,"prerelease":false,"published_at":"2026-01-01T00:00:00Z"}'
+	for tag in "$@"; do rows="$rows,{\"tag_name\":\"$tag\",\"draft\":true,\"prerelease\":false,\"published_at\":null}"; done
+	printf '[[%s]]\n' "$rows" > "$TMP/releases.json"
+}
+draft_releases v0.0.9 v0.2.9 v0.3.0
+: > "$PASS_TREES"
+mkdir -p "$TMP/clock2"
+cat > "$TMP/clock2/date" <<EOF
+#!/bin/sh
+now=\$(cat "$TMP/clock2/now")
+case "\$*" in
+	'-u +%Y-%m-%d') printf '%s\n' "\${now%T*}" ;;
+	'-u +%Y-%m-%dT%H:%M:%SZ') printf '%s\n' "\$now" ;;
+	'+%s') jq -nr --arg t "\$now" '\$t | fromdateiso8601' ;;
+	*) exec /bin/date "\$@" ;;
+esac
+EOF
+chmod +x "$TMP/clock2/date"
+at() { printf '%s\n' "$1" > "$TMP/clock2/now"; }
+# The release stub records its arguments; while $TMP/resume-fail exists it fails like the 502 that kept v0.2.174 a draft,
+# with a long last line and a trailing blank one.
+cat > "$TMP/resume-stub" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$TMP/resume-args"
+[ -e "$TMP/resume-fail" ] || exit 0
+printf 'release-local: stage attest\n' >&2
+printf 'release-local: refused: gh: Server Error (HTTP 502) %0400d\n\n' 0 >&2
+exit 4
+EOF
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/resume-advance"\n' "$TMP" > "$TMP/advance-record"
+resume_run() { # MODE [ARG...] -> output, under the 8h clock
+	rm -f "$TMP/resume-args" "$TMP/resume-advance" "$TMP/installed-version"
+	PATH="$TMP/clock2:$PATH" AUTOCUT_RELEASE_LOCAL="sh $TMP/resume-stub" AUTOCUT_ADVANCE="sh $TMP/advance-record" \
+		AUTOCUT_INSTALL="sh $TMP/install-record" "$CLOCK_SH" "$AUTOCUT" "$@" --repo "$repo" 2>&1
+}
+nothing_called() { [ ! -e "$TMP/resume-args" ] && [ ! -e "$TMP/resume-advance" ] && [ ! -e "$TMP/installed-version" ]; }
+draft_rows() { jq -Rr 'fromjson? | select(.version == "0.2.9" and .mode == "run") | .action' "$repo/.git/omp-kit/autocut.log" | tr '\n' ' '; }
+RESUME_ARGS="--resume-from-draft --version 0.2.9 --no-install"
+at 2031-01-01T12:00:00Z
+out=$(resume_run plan)
+if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c9" ] && [ "$(field "$out" version)" = 0.2.9 ] \
+	&& field "$out" reason | grep -q 'planned: resume draft' && nothing_called; then ok; else bad "plan reports the kept draft: $out"; fi
+out=$(resume_run run --dry-run)
+if [ "$(field "$out" action)" = WAIT ] && nothing_called && [ -z "$(draft_rows)" ]; then ok; else bad "a dry run never resumes: $out"; fi
+# no RESUMING row yet: the draft is resumed without a source, installed and advanced like a fresh cut
+out=$(resume_run run); rc=$?
+if [ "$rc" = 0 ] && [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c9" ] && [ "$(field "$out" version)" = 0.2.9 ] \
+	&& [ "$(cat "$TMP/resume-args" 2>/dev/null)" = "$RESUME_ARGS" ] && [ "$(cat "$TMP/installed-version" 2>/dev/null)" = 0.2.9 ] \
+	&& [ "$(cat "$TMP/resume-advance" 2>/dev/null)" = "--advance-only --fresh-main --version 0.2.9" ] \
+	&& [ "$(draft_rows)" = "RESUMING CUT ADVANCE_OK " ]; then ok; else bad "kept draft is resumed and installed: rc=$rc $out / $(cat "$TMP/resume-args" 2>/dev/null) / $(draft_rows)"; fi
+# a RESUMING row 10 minutes old, and one a second short of the hour: WAIT, nothing called
+for clock in 2031-01-01T12:10:00Z 2031-01-01T12:59:59Z; do
+	at "$clock"
+	out=$(resume_run run); rc=$?
+	if [ "$rc" = 0 ] && [ "$(field "$out" action)" = WAIT ] && [ "$(field "$out" version)" = 0.2.9 ] && nothing_called; then ok; else bad "resume within the hour must wait ($clock): rc=$rc $out"; fi
+done
+out=$(resume_run plan)
+if [ "$(field "$out" action)" = WAIT ] && [ "$(field "$out" version)" = 0.2.9 ]; then ok; else bad "plan within the hour reports the wait: $out"; fi
+# the hour has passed and the resume fails: FAILED names the last non-empty error line (capped), exit 4, nothing installed
+touch "$TMP/resume-fail"
+at 2031-01-01T13:00:00Z
+out=$(resume_run run); rc=$?
+reason=$(field "$out" reason)
+if [ "$rc" = 4 ] && [ "$(field "$out" action)" = FAILED ] && [ "$(field "$out" version)" = 0.2.9 ] \
+	&& printf '%s' "$reason" | grep -q 'release-local: refused: gh: Server Error (HTTP 502) 0' && ! printf '%s' "$reason" | grep -q '0\{290\}' \
+	&& [ "$(cat "$TMP/resume-args" 2>/dev/null)" = "$RESUME_ARGS" ] && [ ! -e "$TMP/installed-version" ] && [ ! -e "$TMP/resume-advance" ] \
+	&& [ "$(draft_rows)" = "RESUMING CUT ADVANCE_OK WAIT WAIT RESUMING FAILED " ]; then ok; else bad "failed resume is logged with its last error line: rc=$rc $out / $(draft_rows)"; fi
+# a run within the hour of that failed attempt waits; it does not retry
+at 2031-01-01T13:30:00Z
+out=$(resume_run run); rc=$?
+if [ "$rc" = 0 ] && [ "$(field "$out" action)" = WAIT ] && [ "$(field "$out" version)" = 0.2.9 ] && nothing_called; then ok; else bad "run within the hour of a failed resume must wait: rc=$rc $out"; fi
+# a draft off main and a draft older than the release are never resumed, however old the last attempt
+rm -f "$TMP/resume-fail"
+draft_releases v0.0.9 v0.3.0
+at 2031-01-02T13:30:00Z
+out=$(resume_run run); rc=$?
+if [ "$rc" = 0 ] && [ "$(field "$out" action)" = WAIT ] && [ "$(field "$out" version)" = null ] && nothing_called \
+	&& [ -z "$(jq -Rr 'fromjson? | select(.version == "0.3.0" or .version == "0.0.9") | .action' "$repo/.git/omp-kit/autocut.log")" ]; then ok; else bad "drafts off main or older than the release are not resumed: rc=$rc $out"; fi
+releases "2026-01-01T00:00:00Z"
+
 # 9. Every decision is logged.
 if [ "$(wc -l < "$repo/.git/omp-kit/autocut.log" | tr -d ' ')" -ge 9 ]; then ok; else bad "autocut.log has $(wc -l < "$repo/.git/omp-kit/autocut.log") lines"; fi
 

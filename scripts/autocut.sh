@@ -10,6 +10,10 @@
 #         12, J-2026-10-29-13) or --now is given, cut it with release-local.sh --version V --source SHA, then
 #         install it (gh release download + omp-kit update --apply) and read the version back. After public
 #         verification the next-version advance runs independently. --dry-run skips both.
+#         A kept draft is finished first (AUTOCUTRESUME1, ompkit-sx22n): a draft GitHub release whose tag vX.Y.Z is
+#         newer than the latest published release and points at an origin/main commit is resumed with
+#         release-local.sh --resume-from-draft --version X.Y.Z, then installed and advanced like a fresh cut. One
+#         resume per draft per hour, read from the decision log's last RESUMING row; --dry-run never resumes.
 # The cut names an exact sha, so pushes landing during a cut never change what is released: nothing is frozen.
 # Decisions are JSON lines in <git-dir>/omp-kit/autocut.log; the advance outcome is also printed on stderr.
 #
@@ -85,8 +89,42 @@ newer() { # A B: status 0 when version A > B
 	[ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" = "$1" ] && [ "$1" != "$2" ]
 }
 
-source_sha='' version='' skipped=''
-for sha in $(git -C "$ROOT" rev-list --first-parent --max-count="$max_candidates" "$main"); do
+source_sha='' version='' skipped='' resume=0
+# AUTOCUTRESUME1 (ompkit-sx22n): v0.2.174 was tagged as a draft, attest failed twice on a GitHub 502, and every later
+# run skipped its commit as "tagged" while newer main commits still stated 0.2.174, so the release line stopped until a
+# hand resume. A kept draft is therefore resumed here before any candidate is considered. release-local's resume stage
+# re-checks the tag, hosted main, the stated version, CI and the main-role verdict itself.
+RESUME_EVERY=3600
+DRAFT_FILTER='[.[][] | select(.draft == true and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$"))) | .tag_name] | unique | sort_by(ltrimstr("v") | split(".") | map(tonumber)) | reverse | .[]'
+if [ "$dry_run" = 0 ]; then
+	for draft_tag in $(jq -r "$DRAFT_FILTER" "$WORK/releases.json"); do
+		newer "${draft_tag#v}" "${base_tag#v}" || continue
+		# The cut ran in a clone, so the tag may exist only on origin; fetching main usually follows it, this makes sure.
+		git -C "$ROOT" rev-parse -q --verify "refs/tags/$draft_tag" >/dev/null 2>&1 || [ "${AUTOCUT_NO_FETCH:-0}" = 1 ] ||
+			git -C "$ROOT" fetch -q origin "refs/tags/$draft_tag:refs/tags/$draft_tag" 2>/dev/null || :
+		draft_sha=$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$draft_tag^{commit}" 2>/dev/null) || continue
+		git -C "$ROOT" merge-base --is-ancestor "$draft_sha" "$main" 2>/dev/null || continue
+		source_sha=$draft_sha version=${draft_tag#v} resume=1
+		break
+	done
+fi
+if [ "$resume" = 1 ]; then
+	last_resume=$(jq -Rr --arg v "$version" 'fromjson? | select(.action == "RESUMING" and .version == $v) | .at // empty' "$log" 2>/dev/null | tail -n 1)
+	resume_age=$(jq -rn --arg t "$last_resume" --argjson now "$(date +%s)" '$now - ($t | fromdateiso8601)' 2>/dev/null) || resume_age=''
+	# No readable RESUMING row means no resume has been tried: go ahead (the attempt writes a row the next run can read).
+	case "$resume_age" in ''|*[!0-9-]*) resume_age=$RESUME_EVERY ;; esac
+	if [ "$resume_age" -lt "$RESUME_EVERY" ]; then
+		decide WAIT "kept draft v$version was last resumed at $last_resume, ${resume_age}s ago (one resume per draft per ${RESUME_EVERY}s)" "$source_sha" "$version"
+		exit 0
+	fi
+	if [ "$mode" = plan ]; then
+		decide CUT "planned: resume draft v$version, kept by an earlier run with its tag on origin/main" "$source_sha" "$version"
+		exit 0
+	fi
+fi
+candidates=''
+[ "$resume" = 1 ] || candidates=$(git -C "$ROOT" rev-list --first-parent --max-count="$max_candidates" "$main")
+for sha in $candidates; do
 	[ -n "$base_sha" ] && [ "$sha" = "$base_sha" ] && break
 	candidate_version=$(git -C "$ROOT" show "$sha:package.json" | jq -r .version) || { skipped="$skipped ${sha%"${sha#??????????}"}:no-package"; continue; }
 	if ! newer "$candidate_version" "${base_tag#v}"; then skipped="$skipped ${sha%"${sha#??????????}"}:version-$candidate_version"; continue; fi
@@ -122,7 +160,7 @@ if [ -z "$source_sha" ]; then
 	exit 0
 fi
 age_h=$(( ($(date +%s) - base_epoch) / 3600 ))
-if [ -z "$hotfix" ] && [ "$now" = 0 ] && [ "$age_h" -lt "$floor_hours" ]; then
+if [ "$resume" = 0 ] && [ -z "$hotfix" ] && [ "$now" = 0 ] && [ "$age_h" -lt "$floor_hours" ]; then
 	decide WAIT "candidate ready but $base_tag is ${age_h}h old (< ${floor_hours}h floor; --now cuts anyway)" "$source_sha" "$version"
 	exit 0
 fi
@@ -131,7 +169,11 @@ if [ "$mode" = plan ]; then
 	exit 0
 fi
 
-decide CUTTING "release-local.sh --version $version --source $source_sha" "$source_sha" "$version" >/dev/null
+if [ "$resume" = 1 ]; then
+	decide RESUMING "kept draft v$version has its tag on origin/main; release-local.sh --resume-from-draft --version $version" "$source_sha" "$version" >/dev/null
+else
+	decide CUTTING "release-local.sh --version $version --source $source_sha" "$source_sha" "$version" >/dev/null
+fi
 # Use the current read-only qualification controller against the isolated source
 # checkout, even for older qualified trees whose cutter could launch a suite.
 controller="$WORK/release-local.sh"
@@ -155,18 +197,27 @@ run_cut() (
 	export OMP_KIT_RELEASE_CONTROL_SCRIPTS="$scripts"
 	exec /bin/bash "$controller" "$@"
 )
-set -- --version "$version" --source "$source_sha"
-if [ "$dry_run" = 1 ]; then set -- "$@" --dry-run; else set -- "$@" --no-install; fi
+if [ "$resume" = 1 ]; then
+	set -- --resume-from-draft --version "$version" --no-install
+else
+	set -- --version "$version" --source "$source_sha"
+	if [ "$dry_run" = 1 ]; then set -- "$@" --dry-run; else set -- "$@" --no-install; fi
+fi
 release_err="$WORK/release.err"
 if run_cut "$@" >&2 2>"$release_err"; then cut_ok=1; else cut_ok=0; fi
 cat "$release_err" >&2
-if [ "$cut_ok" = 0 ] && [ "$dry_run" = 0 ] && grep -q "draft v$version kept" "$release_err"; then
-	decide RESUMING "release-local kept draft v$version; resuming it once" "$source_sha" "$version" >/dev/null
+last_error() { # the last non-empty line release-local wrote, capped: every failed attempt is logged with its reason
+	awk 'NF { line = $0 } END { print substr(line, 1, 300) }' "$release_err"
+}
+if [ "$resume" = 0 ] && [ "$cut_ok" = 0 ] && [ "$dry_run" = 0 ] && grep -q "draft v$version kept" "$release_err"; then
+	why=$(last_error)
+	decide RESUMING "release-local kept draft v$version (${why:-no stderr}); resuming it once" "$source_sha" "$version" >/dev/null
 	if run_cut --resume-from-draft --version "$version" --no-install >&2 2>"$release_err"; then cut_ok=1; fi
 	cat "$release_err" >&2
 fi
 if [ "$cut_ok" = 0 ]; then
-	decide FAILED "release-local refused or failed for $version at $source_sha (its stderr above)" "$source_sha" "$version"
+	why=$(last_error)
+	decide FAILED "release-local refused or failed for $version at $source_sha: ${why:-no stderr}" "$source_sha" "$version"
 	exit 4
 fi
 if [ "$dry_run" = 1 ]; then
