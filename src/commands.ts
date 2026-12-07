@@ -318,7 +318,7 @@ const planApply: readonly Flag[] = [
 
 const repairData: DataSchema = { type: "object", required: ["overall", "action", "scope", "changes", "steps", "receipt_id"], properties: {
 	overall: { enum: ["UNVERIFIED"] }, action: { enum: ["PLAN", "APPLIED", "UNCHANGED", "PARTIAL"] },
-	scope: { enum: ["rules", "policy", "extensions", "state"] }, changes: { type: "number" },
+	scope: { enum: ["rules", "policy", "extensions", "state", "skills"] }, changes: { type: "number" },
 	steps: { type: "array", items: { type: "object", required: ["action", "path"], properties: {
 		action: { type: "string" }, path: { type: "string" }, profile: { type: "string" }, key: { type: "string" }, command: { type: "string" },
 	} } }, receipt_id: { type: ["string", "null"] }, backup_id: { type: ["string", "null"] },
@@ -1145,8 +1145,8 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--timeout-ms", value: "NAME=N,...", description: "Edit mode: set OMP's per-server timeout (ms) on existing SERVER entries, in place; N >= 1000; every other byte is kept" },
 		], example: "omp-kit apply mcp --from claude --servers z3-prover --profiles all --plan --json", runnable: false, mutation: true },
 	], example: "omp-kit apply rules --plan --json", runnable: false, mutation: true },
-	{ name: "repair", description: "Plan a named reversible repair", usage: "repair --scope rules|policy|extensions|state|github [--plan|--apply --yes]", flags: [
-		{ name: "--scope", value: "rules|policy|extensions|state|github", description: "Required exact reversible repair scope; state only restores the private state root to mode 0700; github rewrites hosts.yml from the Infisical fine-grained token only" }, ...planApply,
+	{ name: "repair", description: "Plan a named reversible repair", usage: "repair --scope rules|policy|extensions|state|github|skills [--plan|--apply --yes]", flags: [
+		{ name: "--scope", value: "rules|policy|extensions|state|github|skills", description: "Required exact reversible repair scope; state only restores the private state root to mode 0700; github rewrites hosts.yml from the Infisical fine-grained token only; skills replaces the local jeff-planning-enhanced SKILL.md with the kit copy after saving the local bytes under the state backups (omp-kit undo RUN_ID restores them)" }, ...planApply,
 	], example: "omp-kit repair --scope rules --plan --json", runnable: false, mutation: true, dataSchema: repairData },
 	{ name: "migrate", description: "Move legacy ~/.agents/rules kit copies to native plugin layering; edited copies are kept and flagged for overlay", usage: "migrate [--plan|--apply --yes]", flags: planApply, example: "omp-kit migrate --plan --json", runnable: false, mutation: true, dataSchema: migrateData },
 	{ name: "undo", description: "Guardedly restore one verified receipt", usage: "undo RUN_ID [--yes]", argument: "RUN_ID", flags: [

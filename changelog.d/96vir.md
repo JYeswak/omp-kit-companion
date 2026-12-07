@@ -1,0 +1,2 @@
+### Added
+- `omp-kit repair --scope skills` repairs the local `jeff-planning-enhanced` SKILL.md from the kit copy without losing your edits: `--plan` names the backup root and the local file's sha256, `--apply --yes` saves the edited file under `<state>/backups/<receipt id>/` before overwriting it, and `omp-kit undo RUN_ID` restores it byte for byte. A missing copy is created, a matching one is left alone, and an unsafe or unreadable path is refused. The `planning_skill` doctor remedy now names this route before the raw `cp` (ompkit-96vir).

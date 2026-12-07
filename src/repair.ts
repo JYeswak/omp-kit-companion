@@ -9,7 +9,7 @@ export type RepairDecision =
 export type DeepDoctorDecision = Readonly<{ status: "UNVERIFIED"; scope: string; refusal: RepairRefusal }>;
 
 const prepared = new WeakMap<RepairDecision, NamedApplyPlan>();
-const supported: readonly string[] = ["rules", "policy", "extensions"];
+const supported: readonly string[] = ["rules", "policy", "extensions", "skills"];
 const refusal = (scope: string | undefined, code: string, reason: string): RepairDecision =>
 	Object.freeze({ status: "REFUSED", scope: scope ?? null, refusal: Object.freeze({ code, reason }) });
 const strings = (item: Finding | undefined, key: string): string[] => {
@@ -22,12 +22,17 @@ function findingRefusal(scope: NamedScope, findings: readonly Finding[], project
 	const row = (name: string) => findings.find(item => item.component === name);
 	if (row("kit")?.status === "FAIL" || row("manifest")?.status === "FAIL")
 		return refusal(scope, "INVALID_RELEASE", "The release manifest is not verified; replace the release before repairing installed files.");
-	if (project && row("project_rules")?.status !== "OK")
+	// The kit skill lives in HOME, outside any project; a project's rule shadows cannot affect it.
+	if (project && scope !== "skills" && row("project_rules")?.status !== "OK")
 		return refusal(scope, "PROJECT_OVERRIDE_UNVERIFIED", "The selected project has a shadow, unsafe path or unverified rule resolution; repair cannot change project-owned files.");
 	if (scope === "rules") {
 		const installed = row("installed_rules");
 		if (!installed || strings(installed, "ownershipDrift").length || strings(installed, "unsafe").length)
 			return refusal(scope, "RULE_PROVIDER_UNVERIFIED", "Inspect installed rules and ownership with omp-kit doctor --scope rules --json; do not adopt or overwrite unverified files.");
+	} else if (scope === "skills") {
+		const skill = row("planning_skill");
+		if (!skill || (skill.status !== "OK" && skill.status !== "DRIFT"))
+			return refusal(scope, "SKILL_UNVERIFIED", "The kit planning skill or its local copy is missing, unsafe or unreadable; repair will not overwrite what it cannot verify.");
 	} else if (scope === "policy") {
 		const policy = row("policy");
 		if (!policy || has(policy, "inventory_issue") || has(policy, "project_issue"))
@@ -48,18 +53,18 @@ function findingRefusal(scope: NamedScope, findings: readonly Finding[], project
 
 /** A diagnosis finding is a hint, never authority to edit. The scope planner supplies that authority. */
 export async function planRepair(input: RepairInput): Promise<RepairDecision> {
-	if (!input.scope) return refusal(undefined, "SCOPE_REQUIRED", "Select exactly one named repair scope: rules, policy, extensions or state.");
+	if (!input.scope) return refusal(undefined, "SCOPE_REQUIRED", "Select exactly one named repair scope: rules, policy, extensions, skills or state.");
 	if (!supported.includes(input.scope)) return refusal(input.scope, "UNSUPPORTED_REPAIR_SCOPE", "No bounded reversible repair exists for this component; OMP, JSM, credentials, router and builtin state are not edited.");
 	const scope = input.scope as NamedScope;
 	try {
 		validateNamedApplyPaths({ root: input.root, home: input.home, stateRoot: input.stateRoot });
 		// Keep diagnosis within the named repair scope; policy planning performs its native read in a private HOME clone.
-		const diagnosisScopes = scope === "policy" ? ["settings"] : scope === "extensions" ? ["kit", "extensions"] : ["rules"];
+		const diagnosisScopes = scope === "policy" ? ["settings"] : scope === "extensions" ? ["kit", "extensions"] : scope === "skills" ? ["kit"] : ["rules"];
 		const diagnosed: Finding[] = [];
 		for (const diagnosisScope of diagnosisScopes) {
 			diagnosed.push(...await diagnose({ root: input.root, home: input.home, project: input.project, scope: diagnosisScope }));
 		}
-		if (input.project && scope !== "rules") {
+		if (input.project && scope !== "rules" && scope !== "skills") {
 			const projectRules = await diagnose({ root: input.root, home: input.home, project: input.project, scope: "rules" });
 			diagnosed.push(...projectRules.filter(item => item.component === "project_rules"));
 		}
@@ -67,7 +72,7 @@ export async function planRepair(input: RepairInput): Promise<RepairDecision> {
 		if (blocked) return blocked;
 		const plan = planNamedApply({ root: input.root, home: input.home, stateRoot: input.stateRoot, project: input.project, scope, profileConfigHome: input.profileConfigHome });
 		const result: RepairDecision = Object.freeze({ status: "READY", scope, changes: plan.changes, steps: plan.steps,
-			finding: scope === "rules" ? "installed_rules" : scope });
+			finding: scope === "rules" ? "installed_rules" : scope === "skills" ? "planning_skill" : scope });
 		prepared.set(result, plan);
 		return result;
 	} catch (error) {

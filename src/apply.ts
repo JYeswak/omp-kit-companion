@@ -1,17 +1,18 @@
 import { isAbsolute, join } from "node:path";
 import { applyExtensions, planExtensions, type ExtensionPlan } from "./apply-extensions.ts";
+import { applySkills, planSkills, type SkillPlan } from "./apply-skills.ts";
 import { applyPolicyPlan, planPolicy, type PolicyPlan } from "./apply-policy.ts";
 import { applyRulePlan, planRules, type RulePlan } from "./apply-rules.ts";
 import { inspectPendingMutations, type ApplyOptions } from "./mutations.ts";
 import { relativePathWithinRoot } from "./paths.ts";
 
-export type NamedScope = "rules" | "policy" | "extensions";
+export type NamedScope = "rules" | "policy" | "extensions" | "skills";
 export type NamedApplyInput = Readonly<{ root: string; home: string; stateRoot: string; project?: string; scope: NamedScope; profileConfigHome?: string }>;
 export type NamedStep = Readonly<{ action: string; path: string; profile?: string; key?: string; command?: string; beforeSha256: string | null; afterSha256: string | null; beforeMode: number | null; afterMode: number | null }>;
 export type NamedApplyPlan = Readonly<{ scope: NamedScope; changes: number; steps: readonly NamedStep[] }>;
 export type NamedApplyResult = Readonly<{ status: "APPLIED" | "UNCHANGED"; receiptId: string | null; backupId: string | null; files: number }>;
 
-type Backing = { input: NamedApplyInput; plan: RulePlan | PolicyPlan | ExtensionPlan };
+type Backing = { input: NamedApplyInput; plan: RulePlan | PolicyPlan | ExtensionPlan | SkillPlan };
 const plans = new WeakMap<NamedApplyPlan, Backing>();
 function inside(base: string, path: string): boolean {
 	return relativePathWithinRoot(base, path, true) !== null;
@@ -27,11 +28,12 @@ export function validateNamedApplyPaths(input: Pick<NamedApplyInput, "root" | "h
 
 /** Exact, independent scope preview. No subset of a colliding plan is ever applied. */
 export function planNamedApply(input: NamedApplyInput): NamedApplyPlan {
-	if (!(["rules", "policy", "extensions"] as readonly string[]).includes(input.scope)) throw new Error("UNSUPPORTED_REPAIR_SCOPE");
+	if (!(["rules", "policy", "extensions", "skills"] as readonly string[]).includes(input.scope)) throw new Error("UNSUPPORTED_REPAIR_SCOPE");
 	validateNamedApplyPaths(input);
 	if (inspectPendingMutations(input.stateRoot).length) throw new Error("PENDING_RECOVERY");
 	const plan = input.scope === "rules" ? planRules(input) : input.scope === "policy" ?
-		planPolicy({ root: input.root, home: input.home, stateRoot: input.stateRoot, project: input.project, profileConfigHome: input.profileConfigHome }) : planExtensions({ ...input, includeDefault: true });
+		planPolicy({ root: input.root, home: input.home, stateRoot: input.stateRoot, project: input.project, profileConfigHome: input.profileConfigHome }) :
+		input.scope === "skills" ? planSkills(input) : planExtensions({ ...input, includeDefault: true });
 	if (input.scope === "rules" && (plan as RulePlan).blocked) throw new Error("RULE_COLLISION");
 	if (input.scope === "policy" && (plan as PolicyPlan).blockedProfiles.length) throw new Error("DISABLED_RULE_REFUSED");
 	let steps: NamedStep[];
@@ -41,6 +43,12 @@ export function planNamedApply(input: NamedApplyInput): NamedApplyPlan {
 	else if (input.scope === "policy") steps = (plan as PolicyPlan).steps.map(step => ({
 		action: "config set", path: step.path, profile: step.profile, key: step.key, command: step.command,
 		beforeSha256: step.beforeSha256, afterSha256: null, beforeMode: step.beforeMode, afterMode: null,
+	}));
+	else if (input.scope === "skills") steps = (plan as SkillPlan).steps.map(step => ({
+		action: step.beforeSha256 === null ? "install" : "update", path: step.path,
+		// The mutation engine saves the local bytes under <backup root>/<receipt id>/<n>.bak; the id exists only at apply time.
+		command: `would_backup=${step.beforeSha256 !== null} backup_root=${step.backupRoot} before_sha256=${step.beforeSha256 ?? "none"}`,
+		beforeSha256: step.beforeSha256, afterSha256: step.afterSha256, beforeMode: step.beforeMode, afterMode: step.afterMode,
 	}));
 	else {
 		const extension = plan as ExtensionPlan;
@@ -67,7 +75,7 @@ export function applyNamedPlan(plan: NamedApplyPlan, options: { confirmed: true;
 	const saved = plans.get(plan);
 	if (!saved) throw new Error("INVALID_PLAN");
 	if (inspectPendingMutations(saved.input.stateRoot).length) throw new Error("PENDING_RECOVERY");
-	if (saved.input.scope === "extensions") {
+	if (saved.input.scope === "extensions" || saved.input.scope === "skills") {
 		let fresh: NamedApplyPlan;
 		try { fresh = planNamedApply(saved.input); } catch (error) {
 			if (error instanceof Error && error.message === "PENDING_RECOVERY") throw error;
@@ -76,7 +84,13 @@ export function applyNamedPlan(plan: NamedApplyPlan, options: { confirmed: true;
 		if (JSON.stringify(fresh) !== JSON.stringify(plan)) throw new Error("FRESH_PLAN");
 		// The P13 chokepoint compares target preimages under its lock; this check also
 		// compares the source bytes, selected profiles and resulting steps.
-		const receipt = applyExtensions(plans.get(fresh)!.plan as ExtensionPlan, { onBoundary: options.onBoundary });
+		const freshPlan = plans.get(fresh)!.plan;
+		if (saved.input.scope === "skills") {
+			// The local bytes are saved under <state>/backups/<receipt id>/; the receipt id doubles as the backup id.
+			const receipt = applySkills(freshPlan as SkillPlan, { onBoundary: options.onBoundary });
+			return { status: receipt.receiptId ? "APPLIED" : "UNCHANGED", receiptId: receipt.receiptId, backupId: receipt.receiptId, files: receipt.files };
+		}
+		const receipt = applyExtensions(freshPlan as ExtensionPlan, { onBoundary: options.onBoundary });
 		return { status: receipt.receiptId ? "APPLIED" : "UNCHANGED", receiptId: receipt.receiptId, backupId: null, files: receipt.files };
 	}
 	if (saved.input.scope === "rules") {

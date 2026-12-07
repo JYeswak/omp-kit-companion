@@ -1694,7 +1694,7 @@ function inspectPlanningSkill(root: string, home: string): Finding {
 	const localPath = join(home, ".agents", "skills", "jeff-planning-enhanced", "SKILL.md");
 	const quotedKit = `'${kitPath.replaceAll("'", "'\\''")}'`;
 	const quotedLocal = `'${localPath.replaceAll("'", "'\\''")}'`;
-	const repair = `After reviewing the local changes, run: cp -- ${quotedKit} ${quotedLocal}`;
+	const repair = `To save local edits first: omp-kit repair --scope skills --plan --json, then omp-kit repair --scope skills --apply --yes (omp-kit undo RUN_ID restores them). Otherwise, after reviewing the local changes, run: cp -- ${quotedKit} ${quotedLocal}`;
 	if (pathState(kitPath) !== "file") return finding("planning_skill", "UNVERIFIED", "Kit planning skill is missing or unsafe", "Repair the kit release; doctor does not write either skill copy.", { kit_path: kitPath });
 	let kitBytes: Buffer;
 	try { kitBytes = fileBytes(kitPath); }
