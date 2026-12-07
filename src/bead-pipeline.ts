@@ -22,6 +22,7 @@ import { cpus, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { run } from "./kitlib/run.ts";
+import { incarnation, isDead, probeIncarnation } from "./kitlib/proc.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { commandOf, expectedOf, judge, parseBoxes, unreplayableReason } from "./verify.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, PacketError } from "./bead-packet.ts";
@@ -191,6 +192,11 @@ export interface PipelineLedger {
 	replayEnv?: { box: string; at: string; candidate: RunEvidence; parent: RunEvidence };
 	/** Whether the parent keeps a changelog.d/ directory, so the run owns and requires the bead's release-note fragment. Absent: not yet read (and treated as kept). Cleared whenever `parent` is reassigned. */
 	fragmentKept?: boolean;
+	/**
+	 * LANDRACE1: milliseconds spent waiting for this repo's single-writer land lease, and milliseconds spent
+	 * qualifying inside it (the `omp-kit land` calls). Absent until the land station runs.
+	 */
+	landTiming?: { waitMs: number; qualifyMs: number };
 	updatedAt: string;
 }
 
@@ -2566,6 +2572,117 @@ async function freshGateRework(ledger: PipelineLedger, env: Env, timeoutS: numbe
 	return { reworkReason: reason, tip: ledger.parent, kind: "fresh-gate" };
 }
 
+/** How often a waiter rechecks the repo land lease. Short enough that a released lease is taken before the next land starts. */
+const LAND_LEASE_POLL_MS = 25;
+
+interface LandLeaseHold {
+	path: string;
+	owner: { pid: number; start: string };
+	waited: boolean;
+	waitMs: number;
+}
+
+interface LandLeaseRecord {
+	pid: number;
+	start: string;
+	bead: string;
+	at: string;
+}
+
+
+function readLandLease(path: string): LandLeaseRecord | null {
+	try {
+		const value = JSON.parse(readFileSync(path, "utf8")) as Partial<LandLeaseRecord>;
+		if (typeof value.pid !== "number" || !Number.isInteger(value.pid) || value.pid <= 0) return null;
+		if (typeof value.start !== "string" || value.start === "") return null;
+		return { pid: value.pid, start: value.start, bead: typeof value.bead === "string" ? value.bead : "", at: typeof value.at === "string" ? value.at : "" };
+	} catch {
+		return null;
+	}
+}
+
+
+/**
+ * Repo-wide single-writer lease for the qualify-to-push window (LANDRACE1, ompkit-odae1).
+ * A local git-dir lock, not `omp-kit heavy --lane`: a lane name cannot hold a colon or a repo path,
+ * and wrapping `land` in heavy would take a global slot the land gate also needs.
+ * One file per repository; the holder is this process's pid and start time.
+ */
+async function landLeasePath(env: Env, repo: string, timeoutS: number): Promise<string> {
+	const dir = await runGit(env, repo, ["rev-parse", "--absolute-git-dir"], timeoutS);
+	const root = dir.stdout.trim();
+	if (dir.rc !== 0 || root === "") {
+		throw new PipelineDeferral({ code: "land-lease", blocked: "BLOCKED:land-lease", detail: `land lease refused: git dir of ${repo} is unreadable (rc ${String(dir.rc)})`, from: "LANDING" });
+	}
+	const home = join(root, "omp-kit");
+	mkdirSync(home, { recursive: true, mode: 0o700 });
+	return join(home, "land-lease.json");
+}
+
+async function acquireLandLease(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<LandLeaseHold> {
+	const started = Date.now();
+	const me = await incarnation(process.pid);
+	if (me === null) {
+		throw new PipelineDeferral({ code: "land-lease", blocked: "BLOCKED:land-lease", detail: "land lease refused: this process has no readable start time, so a pid-keyed lease cannot be taken", from: "LANDING" });
+	}
+	const path = await landLeasePath(env, ledger.repo, timeoutS);
+	const deadline = started + Math.max(1, timeoutS) * 1000;
+	let waited = false;
+	const body = `${JSON.stringify({ pid: me.pid, start: me.start, bead: ledger.bead, at: new Date(started).toISOString() })}\n`;
+	while (Date.now() < deadline) {
+		try {
+			writeFileSync(path, body, { flag: "wx", mode: 0o600 });
+			return { path, owner: { pid: me.pid, start: me.start }, waited, waitMs: Date.now() - started };
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			waited = true;
+			const holder = readLandLease(path);
+			if (holder === null) {
+				try { unlinkSync(path); } catch { /* the holder released between the read and the unlink */ }
+				continue;
+			}
+			// Same process, other land: wait. Do not treat our own live pid as stale.
+			if (holder.pid === me.pid && holder.start === me.start) {
+				const pause = Promise.withResolvers<void>();
+				setTimeout(pause.resolve, LAND_LEASE_POLL_MS);
+				await pause.promise;
+				continue;
+			}
+			if (isDead(await probeIncarnation({ pid: holder.pid, start: holder.start }))) {
+				try { unlinkSync(path); } catch { /* another waiter took the stale file */ }
+				continue;
+			}
+			const pause = Promise.withResolvers<void>();
+			setTimeout(pause.resolve, LAND_LEASE_POLL_MS);
+			await pause.promise;
+		}
+	}
+	throw new PipelineDeferral({ code: "land-lease", blocked: "BLOCKED:land-lease", detail: `land lease for ${ledger.repo} still held after ${String(timeoutS)}s`, from: "LANDING" });
+}
+
+function releaseLandLease(hold: LandLeaseHold): void {
+	const current = readLandLease(hold.path);
+	if (current === null || current.pid !== hold.owner.pid || current.start !== hold.owner.start) return;
+	try { unlinkSync(hold.path); } catch { /* a missing file is already released */ }
+}
+
+/**
+ * The lease was held by another land, so the tip may have moved while we waited. Qualify against that tip
+ * before the first land call, so this run lands on its first try instead of losing the race.
+ * Null when the tip is already our parent, or when the fetch cannot be read (the land loop handles that refusal).
+ * A rework from the align is returned as-is; the lease is released by the caller.
+ */
+async function alignLandToTip(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance }): Promise<ReparentRework | null> {
+	const fetched = await runGit(env, ledger.repo, ["fetch", "origin", "refs/heads/main"], timeoutS);
+	if (fetched.rc !== 0) return null;
+	const tipRead = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
+	const tip = tipRead.stdout.trim();
+	if (tipRead.rc !== 0 || !/^[0-9a-f]{7,64}$/i.test(tip) || tip === ledger.parent) return null;
+	event(ledger, `land lease waited; origin/main is ${tip.slice(0, 12)}, qualifying against it before land`);
+	return reparentCandidate(ledger, env, timeoutS, ctx);
+}
+
+
 /**
  * Land the candidate. Returns null once it is landed; returns the rework when
  * the reviewed change must go back to a builder: origin/main moved and it cannot
@@ -2574,66 +2691,88 @@ async function freshGateRework(ledger: PipelineLedger, env: Env, timeoutS: numbe
  */
 async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance }): Promise<ReparentRework | null> {
 	ledger.state = "LANDING";
-	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
-	for (let reparents = 0; ; reparents++) {
-		const candidate = ledger.shas.candidate ?? "";
-		// The driver runs as the seat process (AGENT_NAME = the seat), which is the
-		// author of record for its background agents. It never passes another
-		// actor's identity: no --actor flag, seat env only.
-		const land = await sh([kit, "land", "--exact-parent", candidate, "--apply", "--yes", "--json"], {
-			cwd: ledger.repo,
-			env: { ...env, AGENT_NAME: ledger.seat, [PIPELINE_LAND_ENV]: "1" },
-			timeoutS,
-		});
-		const refusal = landRefusalText(land);
-		const combined = `${land.stdout}\n${land.stderr}`;
-		if (land.rc === 0) {
-			let landed = "";
-			try {
-				const data = JSON.parse(land.stdout) as { data?: { pushed_sha?: string; candidate_sha?: string } };
-				landed = data.data?.pushed_sha ?? data.data?.candidate_sha ?? "";
-			} catch {
-				landed = "";
-			}
-			if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
-				const rev = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
-				landed = rev.rc === 0 ? rev.stdout.trim() : "";
-			}
-			if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
-				throw new PipelineRefusal("LAND_SHA_UNKNOWN", "land exited 0 but named no landed SHA and origin/main is unreadable");
-			}
-			ledger.shas.landed = landed;
-			event(ledger, `landed ${landed} (exact parent ${candidate})`);
-			return null;
+	const hold = await acquireLandLease(ledger, env, timeoutS);
+	ledger.landTiming = { waitMs: hold.waitMs, qualifyMs: 0 };
+	event(ledger, `land lease acquired after ${String(hold.waitMs)}ms (${hold.waited ? "waited" : "uncontended"})`);
+	try {
+		if (hold.waited) {
+			const aligned = await alignLandToTip(ledger, env, timeoutS, ctx);
+			if (aligned !== null) return aligned;
 		}
-		const upper = combined.toUpperCase();
-		// Waits that clear by themselves defer (DEFERRED:land-*) and are retried at the land alone; past PIPELINE_DEFER_MAX_TICKS they end as the old BLOCKED:land-<rc>.
-		const exhausted: PipelineState = `BLOCKED:land-${land.rc ?? "unknown"}`;
-		const waitFor = (code: string, detail: string, blocked: PipelineState = exhausted): PipelineDeferral => new PipelineDeferral({ code, blocked, detail, from: "LANDING" });
-		// A gate that exited 75 on a busy machine never judged the commit.
-		if (/LAND_GATE_TEMPFAIL/.test(upper)) throw waitFor("land-gate-tempfail", `land refused (rc ${String(land.rc)}): ${refusal}`);
-		// Another land holds the repository's converge lock past land's own wait.
-		if (/LAND_PUBLICATION_REFUSED[^]*CONVERGE_BUSY/.test(upper)) throw waitFor("land-converge-busy", `land refused (rc ${String(land.rc)}): ${refusal}`);
-		// land's publication gate refused the exact candidate because scripts/fresh-gate.sh went RED: a build problem, like a reviewer REWORK. A gate refused heavy admission never judged the commit; that stays terminal.
-		if (/LAND_PUBLICATION_REFUSED[^]*scripts\/fresh-gate\.sh: (?:FRESH-GATE: )?RED\b/.test(refusal) && !/heavy refused admission/i.test(refusal)) return await freshGateRework(ledger, env, timeoutS, refusal);
-		if (/RED MAIN|ANDON|RELEASE VERDICT|MAIN-ROLE|LAND_MAIN|REDMAIN/.test(upper)) {
-			throw waitFor("land-red-main", `land refused on red main / andon (rc ${String(land.rc)}): ${refusal}`, "BLOCKED:land-red-main");
-		}
-		// land's own refusal codes: LAND_EXACT_PARENT_CHANGED (origin/main moved during land's gate; nothing was pushed) is a parent move like NOT_TIP. This class is matched before the reservation class, so a refusal text that also mentions a reservation never wins.
-		if (/EXACT_PARENT_NOT_TIP|EXACT_PARENT_CHANGED|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
-			if (reparents >= MAX_REPARENTS) {
-				throw new PipelineRefusal("BLOCKED:parent-moved", `land refused: origin/main moved again after each of ${String(MAX_REPARENTS)} re-parents; rebuild on the new tip: ${refusal}`);
+		const kit = bin(env, "PIPELINE_KIT", "omp-kit");
+		for (let reparents = 0; ; reparents++) {
+			const candidate = ledger.shas.candidate ?? "";
+			// The driver runs as the seat process (AGENT_NAME = the seat), which is the
+			// author of record for its background agents. It never passes another
+			// actor's identity: no --actor flag, seat env only.
+			const qualifyStart = Date.now();
+			const land = await sh([kit, "land", "--exact-parent", candidate, "--apply", "--yes", "--json"], {
+				cwd: ledger.repo,
+				env: { ...env, AGENT_NAME: ledger.seat, [PIPELINE_LAND_ENV]: "1" },
+				timeoutS,
+			});
+			const prior = ledger.landTiming ?? { waitMs: hold.waitMs, qualifyMs: 0 };
+			ledger.landTiming = { waitMs: prior.waitMs, qualifyMs: prior.qualifyMs + (Date.now() - qualifyStart) };
+			const refusal = landRefusalText(land);
+			const combined = `${land.stdout}\n${land.stderr}`;
+			if (land.rc === 0) {
+				let landed = "";
+				try {
+					const data = JSON.parse(land.stdout) as { data?: { pushed_sha?: string; candidate_sha?: string } };
+					landed = data.data?.pushed_sha ?? data.data?.candidate_sha ?? "";
+				} catch {
+					landed = "";
+				}
+				if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
+					const rev = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
+					landed = rev.rc === 0 ? rev.stdout.trim() : "";
+				}
+				if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
+					throw new PipelineRefusal("LAND_SHA_UNKNOWN", "land exited 0 but named no landed SHA and origin/main is unreadable");
+				}
+				ledger.shas.landed = landed;
+				event(ledger, `landed ${landed} (exact parent ${candidate})`);
+				return null;
 			}
-			const back = await reparentCandidate(ledger, env, timeoutS, ctx);
-			if (back !== null) return back;
-			continue;
+			const upper = combined.toUpperCase();
+			// Waits that clear by themselves defer (DEFERRED:land-*) and are retried at the land alone; past PIPELINE_DEFER_MAX_TICKS they end as the old BLOCKED:land-<rc>.
+			const exhausted: PipelineState = `BLOCKED:land-${land.rc ?? "unknown"}`;
+			const waitFor = (code: string, detail: string, blocked: PipelineState = exhausted): PipelineDeferral => new PipelineDeferral({ code, blocked, detail, from: "LANDING" });
+			// A gate that exited 75 on a busy machine never judged the commit.
+			if (/LAND_GATE_TEMPFAIL/.test(upper)) throw waitFor("land-gate-tempfail", `land refused (rc ${String(land.rc)}): ${refusal}`);
+			// Another land holds the repository's converge lock past land's own wait.
+			if (/LAND_PUBLICATION_REFUSED[^]*CONVERGE_BUSY/.test(upper)) throw waitFor("land-converge-busy", `land refused (rc ${String(land.rc)}): ${refusal}`);
+			// land's publication gate refused the exact candidate because scripts/fresh-gate.sh went RED: a build problem, like a reviewer REWORK. A gate refused heavy admission never judged the commit; that stays terminal.
+			if (/LAND_PUBLICATION_REFUSED[^]*scripts\/fresh-gate\.sh: (?:FRESH-GATE: )?RED\b/.test(refusal) && !/heavy refused admission/i.test(refusal)) return await freshGateRework(ledger, env, timeoutS, refusal);
+			if (/RED MAIN|ANDON|RELEASE VERDICT|MAIN-ROLE|LAND_MAIN|REDMAIN/.test(upper)) {
+				throw waitFor("land-red-main", `land refused on red main / andon (rc ${String(land.rc)}): ${refusal}`, "BLOCKED:land-red-main");
+			}
+			// LAND_EXACT_PARENT_CHANGED while the fetched tip is already the candidate parent is not a reservation and not a re-parent: record DEFERRED:land-parent. A tip that actually moved still re-parents. Matched before the reservation class, so a refusal that also names a reservation never wins.
+			if (/EXACT_PARENT_NOT_TIP|EXACT_PARENT_CHANGED|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
+				if (/LAND_EXACT_PARENT_CHANGED/.test(upper)) {
+					const fetched = await runGit(env, ledger.repo, ["fetch", "origin", "refs/heads/main"], timeoutS);
+					const tipRead = fetched.rc === 0 ? await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS) : null;
+					const tip = tipRead?.stdout.trim() ?? "";
+					if (tipRead !== null && tipRead.rc === 0 && tip === ledger.parent) {
+						throw waitFor("land-parent", `land refused LAND_EXACT_PARENT_CHANGED while the candidate parent is already origin/main ${tip.slice(0, 12)}; retrying the land, not recording a reservation: ${refusal}`, "BLOCKED:land-parent");
+					}
+				}
+				if (reparents >= MAX_REPARENTS) {
+					throw new PipelineRefusal("BLOCKED:parent-moved", `land refused: origin/main moved again after each of ${String(MAX_REPARENTS)} re-parents; rebuild on the new tip: ${refusal}`);
+				}
+				const back = await reparentCandidate(ledger, env, timeoutS, ctx);
+				if (back !== null) return back;
+				continue;
+			}
+			// The Board could not be read: land never admits on a stale snapshot, and the Board answers again within minutes. The reviewed candidate is kept.
+			if (/BOARD_UNREACHABLE|BOARD_UNAVAILABLE/.test(upper)) throw waitFor("board-unavailable", `land refused (rc ${String(land.rc)}): ${refusal}`);
+			if (/RESERVATION|RESERVED_BY|CONFLICT/.test(upper)) {
+				throw waitFor("land-reservation", `land refused on reservation conflict (rc ${String(land.rc)}): ${refusal}`, "BLOCKED:land-reservation");
+			}
+			throw new PipelineRefusal(`BLOCKED:land-${land.rc ?? "unknown"}`, `land refused (rc ${String(land.rc)}): ${refusal}`);
 		}
-		// The Board could not be read: land never admits on a stale snapshot, and the Board answers again within minutes. The reviewed candidate is kept.
-		if (/BOARD_UNREACHABLE|BOARD_UNAVAILABLE/.test(upper)) throw waitFor("board-unavailable", `land refused (rc ${String(land.rc)}): ${refusal}`);
-		if (/RESERVATION|RESERVED_BY|CONFLICT/.test(upper)) {
-			throw waitFor("land-reservation", `land refused on reservation conflict (rc ${String(land.rc)}): ${refusal}`, "BLOCKED:land-reservation");
-		}
-		throw new PipelineRefusal(`BLOCKED:land-${land.rc ?? "unknown"}`, `land refused (rc ${String(land.rc)}): ${refusal}`);
+	} finally {
+		releaseLandLease(hold);
 	}
 }
 
