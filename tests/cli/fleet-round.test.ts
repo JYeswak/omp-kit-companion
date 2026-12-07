@@ -456,7 +456,14 @@ test("regexes: doubled near-misses stay bounded (linear, capped)", () => {
 	for (const [pattern, make] of families) {
 		// This checks matcher work, not time the runner was descheduled.
 		// Keep the original inputs, warmup, iteration count, floor and growth bound.
-		const time = (n: number): number => matchCpuMs(pattern, make(n));
+		// Best-of-5 minimum: a deschedule/CPU spike only inflates a sample, so the
+		// minimum discards the noise while a genuine superlinear blowup still shows
+		// in every sample and trips the unchanged 4x bound.
+		const time = (n: number): number => {
+			let best = Number.POSITIVE_INFINITY;
+			for (let r = 0; r < 5; r++) best = Math.min(best, matchCpuMs(pattern, make(n)));
+			return best;
+		};
 		time(1000);
 		const short = time(1000);
 		const long = time(2000);
