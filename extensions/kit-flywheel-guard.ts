@@ -2764,11 +2764,30 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 			const id = request.ids[0]!;
 			const repoDir = request.db !== undefined ? dirname(request.db) : request.cwd;
 			const title = claimTitle(repoDir, request.db, id);
-			const art = await priorArtForClaim(repoDir, id, title, priorDeps);
+			// Same --db rule as creates: the tracker lives beside the database file.
+			const claimDb = request.db !== undefined ? resolve(request.cwd, expandHome(request.db, deps.home)) : undefined;
+			const art = await priorArtForClaim(repoDir, id, title, priorDeps, claimDb !== undefined ? { issuesPath: join(dirname(claimDb), "issues.jsonl") } : {});
 			if (art !== null) parts.push(art);
 		}
-		for (const title of creations) {
-			const art = await priorArtForTitle(title, callCwd, priorDeps);
+		// INTAKEPRIOR1: creates probe the repo dir at each `br create` site
+		// (leading `cd` segments honored, like the mutation path above), never
+		// the session cwd: `cd repo && br create` from a bare parent probes the repo.
+		for (const line of brCommandLines(command, callCwd, deps.home)) {
+			const bin = line.argv[0]!.toLowerCase().split("/").pop() ?? "";
+			if (bin !== "br") continue;
+			// Subcommand: first positional word (global flags like --db and their values skipped).
+			if (firstVerb(line.argv.slice(1), BR_VALUE_FLAGS) !== "create") continue;
+			let title: string | undefined;
+			for (let k = 1; k < line.argv.length; k++) {
+				if (line.argv[k] === "--title" && k + 1 < line.argv.length) { title = line.argv[k + 1]; break; }
+				if (line.argv[k]!.startsWith("--title=")) { title = line.argv[k]!.slice("--title=".length); break; }
+			}
+			if (title === undefined || title.trim() === "") continue;
+			// An explicit --db names the database file; its tracker lives beside it, so the probe reads that path instead of <dir>/.beads.
+			const selectedDb = brDbArg(line.argv, deps.home);
+			const dbPath = selectedDb !== null ? resolve(line.cwd, selectedDb) : undefined;
+			const repoDir = dbPath !== undefined ? dirname(dbPath) : line.cwd;
+			const art = await priorArtForTitle(title, repoDir, priorDeps, dbPath !== undefined ? { issuesPath: join(repoDir, "issues.jsonl") } : {});
 			if (art !== null) parts.push(art);
 		}
 	} catch {

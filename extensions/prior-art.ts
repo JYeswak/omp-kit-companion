@@ -120,8 +120,8 @@ export interface PriorArtSection {
 	unavailable: string[];
 }
 
-/** The block attached to an admitted claim or create. Sections with no matches list "none". */
-export function formatPriorArt(title: string, section: PriorArtSection): string {
+/** The block attached to an admitted claim or create. Sections with no matches list "none". The header names the absolute repo dir probed, so a verdict never cites tracker-unreadable or git-failed without its dir (INTAKEPRIOR1). */
+export function formatPriorArt(title: string, section: PriorArtSection, repoDir: string): string {
 	const list = (items: string[]): string => items.length > 0 ? items.join("; ") : "none";
 	const parts = [
 		`decisions: ${list(section.decisions)}`,
@@ -129,7 +129,7 @@ export function formatPriorArt(title: string, section: PriorArtSection): string 
 		`deleted/retired: ${list(section.deleted)}`,
 	];
 	for (const reason of section.unavailable) parts.push(`prior art unavailable: ${reason}`);
-	return `PRIOR ART for ${title}: ${parts.join("; ")}. Read these before proposing a fix.`;
+	return `PRIOR ART for ${title} (repo ${repoDir}): ${parts.join("; ")}. Read these before proposing a fix.`;
 }
 
 interface DecisionRow {
@@ -262,7 +262,7 @@ export function parseBrCreates(command: string): string[] {
  * is nothing to report (no matches, no failures), so admitted no-op calls
  * stay silent.
  */
-export async function priorArtForTitle(title: string, repoDir: string, deps: PriorArtDeps, opts: { deadlineMs?: number } = {}): Promise<string | null> {
+export async function priorArtForTitle(title: string, repoDir: string, deps: PriorArtDeps, opts: { deadlineMs?: number; issuesPath?: string } = {}): Promise<string | null> {
 	const startedAt = Date.now();
 	const deadline = startedAt + (opts.deadlineMs ?? 250);
 	const timeLeft = (): number => deadline - Date.now();
@@ -295,7 +295,8 @@ export async function priorArtForTitle(title: string, repoDir: string, deps: Pri
 	// 2. Same-repo tracker.
 	if (!timedOut()) {
 		try {
-			const issuesPath = join(repoDir, ".beads", "issues.jsonl");
+			// An explicit --db names the database file; its tracker lives beside it (claimTitle). Otherwise the repo tracker.
+			const issuesPath = opts.issuesPath ?? join(repoDir, ".beads", "issues.jsonl");
 			const { rows, error } = trackerRows(issuesPath);
 			if (error !== null) {
 				section.unavailable.push(error);
@@ -321,7 +322,7 @@ export async function priorArtForTitle(title: string, repoDir: string, deps: Pri
 			const budgetMs = Math.max(25, Math.min(5000, timeLeft()));
 			const logged = await deps.exec("git", ["log", "--format=%h%x09%ad%x09%s", "--date=short", "-n", "3000"], { cwd: repoDir, timeout: budgetMs });
 			if (logged.code !== 0) {
-				section.unavailable.push(`git log exited ${logged.code}`);
+				section.unavailable.push(`git log exited ${logged.code} (repo ${repoDir})`);
 			} else {
 				let added = 0;
 				for (const line of logged.stdout.split("\n")) {
@@ -336,13 +337,13 @@ export async function priorArtForTitle(title: string, repoDir: string, deps: Pri
 				}
 			}
 		} catch (error) {
-			section.unavailable.push(`git log unavailable (${error instanceof Error ? error.message.slice(0, 80) : "threw"})`);
+			section.unavailable.push(`git log unavailable (${repoDir}: ${error instanceof Error ? error.message.slice(0, 80) : "threw"})`);
 		}
 	} else {
 		section.unavailable.push("git log skipped (budget exhausted)");
 	}
 	if (section.decisions.length === 0 && section.beads.length === 0 && section.deleted.length === 0 && section.unavailable.length === 0) return null;
-	return formatPriorArt(title, section);
+	return formatPriorArt(title, section, repoDir);
 }
 
 /** The claimed bead's title from the repo tracker (or beside an explicit --db). Null when absent. */
@@ -365,7 +366,7 @@ export function claimTitle(repoDir: string, db: string | undefined, beadId: stri
 	return null;
 }
 
-export async function priorArtForClaim(repoDir: string, beadId: string, title: string | null, deps: PriorArtDeps, opts: { deadlineMs?: number } = {}): Promise<string | null> {
+export async function priorArtForClaim(repoDir: string, beadId: string, title: string | null, deps: PriorArtDeps, opts: { deadlineMs?: number; issuesPath?: string } = {}): Promise<string | null> {
 	if (title === null || title.trim() === "") return null;
 	return priorArtForTitle(title, repoDir, deps, opts);
 }
