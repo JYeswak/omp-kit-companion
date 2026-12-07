@@ -1135,22 +1135,16 @@ function advanceRoleModel(ledger: PipelineLedger, role: PacketRole): string | nu
 }
 
 /**
- * The child's error text. Roles run with `--mode json`, where omp reports a
- * terminal provider failure only as the last assistant message's
+ * The child's terminal assistant error. Roles run with `--mode json`, where omp
+ * reports a terminal provider failure only as the last assistant message's
  * `stopReason: "error"` and `errorMessage` in a message_end, turn_end or
- * agent_end event (print-mode.ts), then exits 1. Every other JSON line is the
- * role's event stream and echoes the work it did, so it is never searched.
- * Plain stdout lines and stderr (text-mode failures) are error lines.
+ * agent_end event (print-mode.ts), then exits 1. Empty when the last assistant
+ * message did not end in an error.
  */
-function childErrorText(child: ChildRun): string {
-	const plain: string[] = [];
+function childTerminalError(child: ChildRun): string {
 	let terminal = "";
 	for (const line of child.stdout.split("\n")) {
-		if (line.trim() === "") continue;
-		if (!line.trimStart().startsWith("{")) {
-			plain.push(line);
-			continue;
-		}
+		if (!line.trimStart().startsWith("{")) continue;
 		let event: { type?: unknown; message?: unknown; messages?: unknown };
 		try {
 			event = JSON.parse(line) as typeof event;
@@ -1165,7 +1159,29 @@ function childErrorText(child: ChildRun): string {
 			terminal = (stopReason === "error" || stopReason === "aborted") && typeof errorMessage === "string" ? errorMessage : "";
 		}
 	}
-	return `${plain.join("\n")}\n${terminal}\n${child.stderr}`;
+	return terminal;
+}
+
+/**
+ * The child's error text: plain stdout lines, the terminal error and stderr.
+ * Every other JSON line is the role's event stream and echoes the work it did,
+ * so it is never searched.
+ */
+function childErrorText(child: ChildRun): string {
+	const plain: string[] = [];
+	for (const line of child.stdout.split("\n")) {
+		if (line.trim() === "") continue;
+		if (!line.trimStart().startsWith("{")) plain.push(line);
+	}
+	return `${plain.join("\n")}\n${childTerminalError(child)}\n${child.stderr}`;
+}
+
+/** Why a role exited nonzero with no result: its terminal error, else the stderr tail without fleet-guard banner lines. */
+function roleFailedReason(child: ChildRun): string {
+	const terminal = childTerminalError(child).trim();
+	if (terminal !== "") return terminal.slice(0, 300);
+	const tail = child.stderr.split("\n").filter((line) => !/^\s*fleet-guard:/.test(line)).join(" ").replace(/\s+/g, " ").trim().slice(-240).trim();
+	return tail !== "" ? tail : "no error output (stderr held only fleet-guard lines)";
 }
 
 /**
@@ -1283,7 +1299,7 @@ async function spawnRole(
 				throw new PipelineRefusal("ROLE_TIMEOUT", `role ${role} (${label}) did not exit within ${timeoutS}s`);
 			}
 			if (runResult.rc !== 0) {
-				throw new PipelineRefusal("ROLE_FAILED", `role ${role} (${label}) exited ${String(runResult.rc)}: ${runResult.stderr.slice(0, 240)}`);
+				throw new PipelineRefusal("ROLE_FAILED", `role ${role} (${label}) exited ${String(runResult.rc)}: ${roleFailedReason(runResult)}`);
 			}
 		}
 		let raw: string;
