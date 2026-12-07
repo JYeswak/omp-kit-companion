@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { envelope, parseFindingLines, renderEnvelope } from "../../src/kitlib/findings.ts";
 import { checkPublishedCommits, preflightBead, preflightCommit } from "../../src/preflight.ts";
@@ -8,6 +9,7 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { callerSeat, defaultRunner } from "../../src/scratch.ts";
 import { nativeBr } from "./lib/native-br.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { makeWorldRepo, worldBase } from "./scratch-world.ts";
 
 const base = ownedTmp("preflight-test").path;
 
@@ -261,25 +263,28 @@ const hasOmpKit = Bun.which("omp-kit") !== null;
 const kitRoot = new URL("../../", import.meta.url).pathname;
 
 const FIXTURE_AGENT = "PreflightFixture";
+// ompkit-ysf2y SCRATCHTESTMOUNT1: the fixture is an isolated world repo on the fleet test base, never the enclosing
+// (possibly ovnfs) checkout: the child runs there, declares only that world's root, and keeps its ledger, root
+// registry and quarantine in a state dir inside the world instead of the host's ~/.local/state. HOME stays the
+// host's (a world HOME gives every child a cold bun cache); the lease directory is the host's, read-only, so the
+// child names the same seat the test process does.
+function fixtureStateEnv(world: string): Record<string, string> {
+	return {
+		XDG_STATE_HOME: join(world, "state"), XDG_CONFIG_HOME: join(world, "config"),
+		OMP_KIT_SESSION_OWNERS_DIR: process.env.OMP_KIT_SESSION_OWNERS_DIR ?? join(homedir(), ".omp", "run", "session-owners"),
+	};
+}
 async function nativeFixtureRoot(label: string): Promise<{ dir: string; capability: string }> {
-	let repo: string | null = null;
-	let scan = new URL("../../", import.meta.url).pathname;
-	for (;;) {
-		try { if (statSync(join(scan, ".git"))) { repo = scan; break; } } catch { /* keep walking up */ }
-		const parent = join(scan, "..");
-		if (parent === scan) break;
-		scan = parent;
-	}
-	if (!repo) throw new Error("no enclosing repository found for owned fixture scratch");
-	// Publication runs the owned checkout outside the installed kit's recognized
-	// scratch roots (02a2 log822-833): `scratch new` then refuses with valid JSON
-	// that carries no dir, and the old generic throw discarded the child result.
-	// Declare this repo's own root through the documented override (resolved:
+	const world = makeWorldRepo("preflight-fixture");
+	const repo = world.repo;
+	for (const sub of ["state", "config"]) mkdirSync(join(repo, sub), { recursive: true });
+	await sh(["git", "init", "-q"], repo);
+	// Declare this world's own root through the documented override (resolved:
 	// /tmp-style spellings never match the release set).
-	const scratchRoots = join(realpathSync(repo), "var", "agent-tmp");
+	const scratchRoots = world.agentTmp;
 	// The owner record must name an agent; the suite scrub drops AGENT_NAME, so the
 	// child gets an explicit identity instead of inheriting whatever the host set.
-	const childEnv = { ...process.env, OMP_KIT_SCRATCH_ROOTS: scratchRoots, AGENT_NAME: process.env.AGENT_NAME || FIXTURE_AGENT };
+	const childEnv = { ...process.env, ...fixtureStateEnv(repo), OMP_KIT_SCRATCH_ROOTS: scratchRoots, AGENT_NAME: process.env.AGENT_NAME || FIXTURE_AGENT };
 	const argv = ["omp-kit", "scratch", "new", "--label", label, "--json"];
 	const exe = Bun.which("omp-kit") ?? "omp-kit";
 	let made: { rc: number | null; stdout: Uint8Array; stderr: Uint8Array };
@@ -313,20 +318,14 @@ async function nativeFixtureRoot(label: string): Promise<{ dir: string; capabili
 	}
 	return { dir, capability };
 }
-async function releaseFixtureRoot(root: { dir: string; capability: string }): Promise<void> {
-	let scratchRoots: string;
-	try {
-		scratchRoots = join(realpathSync(join(root.dir, "..", "..", "..")), "var", "agent-tmp");
-	} catch {
-		scratchRoots = join(resolve(root.dir, "..", "..", ".."), "var", "agent-tmp");
-	}
-	// Retire using the candidate under test; the installed kit may predate its scratch fix.
-	const r = await run([process.execPath, join(kitRoot, "src", "cli.ts"), "scratch", "release", root.dir,
-		"--bin", "throwaway", "--now", "--capability", root.capability], {
-		deadline_s: fixtureDeadlineS(60), cwd: kitRoot,
-		env: { ...process.env, OMP_KIT_SCRATCH_ROOTS: scratchRoots, AGENT_NAME: process.env.AGENT_NAME || FIXTURE_AGENT },
-	});
-	if (r.rc !== 0) throw new Error(`scratch release failed: ${new TextDecoder().decode(r.stderr)}`);
+// The world is this fixture's own and holds everything the fixture wrote (owner record, ledger, budgets, the
+// repos), so retiring it is removing it: only ever a directory under the world base. A `scratch release --now`
+// here was refused whenever the gate machine's load made its open-file proof time out or see a peer's descriptors,
+// which left the world behind and failed the test over cleanup the test does not assert.
+async function releaseFixtureRoot(root: { dir: string }): Promise<void> {
+	const world = resolve(root.dir, "..", "..", "..");
+	if (!world.startsWith(worldBase() + "/")) throw new Error(`fixture world ${world} is outside the world base ${worldBase()}; not removing it`);
+	rmSync(world, { recursive: true, force: true });
 }
 
 async function brun(args: string[], cwd: string, env: Record<string, string>, brBin: string): Promise<string> {
@@ -586,7 +585,7 @@ test.skipIf(!hasBr || !hasOmpKit)("preflight claim: unresolved needs-director re
 		rmSync(outside, { recursive: true, force: true });
 		rmSync(outsideRoot, { recursive: true, force: true });
 	} else {
-		console.log("DEFY7_SCOPE_NEGATIVE skipped: no harness shim resolved (local control run)");
+		console.log("DEFY7_SCOPE_NEGATIVE not-run: no harness shim resolved (local control run)");
 	}
 	// eligible control, separate seat: preflight clean, and the real claim path mutates exactly the control bead
 	const controlActor = "TestSeatControl";

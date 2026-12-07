@@ -12,11 +12,12 @@ import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { parseOwnerFile } from "../../src/scratch.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { pollUntil } from "../../src/kitlib/poll.ts";
+import { worldBase } from "./scratch-world.ts";
 
 const companion = resolve(import.meta.dir, "../..");
 const cliPath = join(companion, "src", "cli.ts");
-const scratchParent = join(companion, "var", "agent-tmp");
-mkdirSync(scratchParent, { recursive: true });
+// ompkit-ysf2y: worlds live on the fleet test base, outside any ovnfs checkout.
+const scratchParent = worldBase();
 const HAVE_LSOF = Bun.which("lsof") !== null;
 // Lease ids no real seat holds, so an omp host up this test's own ancestry cannot be mistaken for them.
 const SESSION = "0c0c0c0c-aaaa-7bbb-8ccc-a0a0a0a0a0a1";

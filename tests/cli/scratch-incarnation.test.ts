@@ -13,13 +13,15 @@ import { incarnation, type Incarnation, type Probe, type ProbeState } from "../.
 import { run, type RunResult } from "../../src/kitlib/run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { makeWorldRepo } from "./scratch-world.ts";
 import { BRIEF_SCRATCH_CREATE, BRIEF_SCRATCH_RELEASE, BRIEF_SCRATCH_STEP } from "../../src/brief.ts";
 import { createHash } from "node:crypto";
 afterAll(cleanupAllOwnedTmp);
 
 const repo = resolve(import.meta.dir, "../..");
-const scratchParent = join(repo, "var", "agent-tmp");
-mkdirSync(scratchParent, { recursive: true });
+// ompkit-ysf2y: the world lives on the fleet test base; `world.repo` is the repo owner records name, `repo` the kit source.
+const world = makeWorldRepo("incarnation-world");
+const scratchParent = world.agentTmp;
 const cleanup: string[] = [];
 const saved = { roots: process.env.OMP_KIT_SCRATCH_ROOTS, state: process.env.XDG_STATE_HOME, config: process.env.XDG_CONFIG_HOME };
 afterEach(() => {
@@ -35,7 +37,7 @@ const real = (): InspectDeps => ({ liveness: defaultLiveness(), run: clearRun })
 const planted = (state: ProbeState): LivenessDeps => ({ ...defaultLiveness(),
 	probe: (owner: Incarnation): Probe => ({ state, evidence: { pid: owner.pid, recorded_start: owner.start, observed_start: null, stat: null, signal0: null, reason: "planted" } }) });
 const ownerText = (pid: number, start: string, label = "omp") =>
-	`pid=${pid}\nprocess_start=${start}\nlabel=${label}\nrepo=${repo}\ncreated_at=2026-10-01T00:00:00Z\nargv0=test\n`;
+	`pid=${pid}\nprocess_start=${start}\nlabel=${label}\nrepo=${world.repo}\ncreated_at=2026-10-01T00:00:00Z\nargv0=test\n`;
 
 function tempDir(label: string): string {
 	const dir = ownedTmp(label, { root: scratchParent }).path;

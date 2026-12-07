@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { chmodSync, closeSync, existsSync, ftruncateSync, lstatSync, lutimesSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { applyQuarantineExpiry, applyReap, applyScratch, applyScratchForPressure, applyUnowned, createScratch, defaultLiveness, defaultRunner, disposalGate, fleetTestTmpBase, inspectBunBuildFiles, inspectOne, inspectSession, isApplyFailure, isHarnessServer, killOrphan, lsofClear, ownedScratch, owesRelease, parseEtime, parseOwnerFile, parsePsStart, planScratch, probeOwner, quarantineBuckets, quarantineDir, quarantineEntryFor, quarantineTimeOf, QUARANTINE_LOCAL_DIR, reapLogPath, releaseScratch, resolveScratchRoots, reuseAfterCreated, selectHarnessOrphans, snapshotClear, summarizeScratch, takeLsofSnapshot, UNOWNED_ACTIVE_RULE, type ApplyDeps, type InspectDeps } from "../../src/scratch.ts";
@@ -12,10 +12,16 @@ import { fixtureLauncherTableBin } from "./launcher-table-fixture.ts";
 import { run, runSync } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { pollUntil } from "../../src/kitlib/poll.ts";
+import { makeWorldRepo } from "./scratch-world.ts";
 
 const roots: string[] = [];
-const fixtureRepo = resolve(import.meta.dir, "../..");
-const AGENT_TMP = join(fixtureRepo, "var", "agent-tmp");
+// ompkit-ysf2y: the test world lives on the fleet test base, not inside the (possibly ovnfs) checkout. `fixtureRepo` is the
+// repo owner records name (the world); `kitSource` is the kit source tree, for src and script paths.
+const kitSource = resolve(import.meta.dir, "../..");
+const world = makeWorldRepo("scratch-world");
+const fixtureRepo = world.repo;
+const AGENT_TMP = world.agentTmp;
+afterAll(world.remove);
 /** A fresh owned dir (src/kitlib/tmp.ts) under the repo's var/agent-tmp; callers still push it to `roots`. */
 const agentTmp = (label: string): string => ownedTmp(label, { root: AGENT_TMP }).path;
 // Exact-commit gate tests run from a nested archive; register their fixture root so consumer tests
@@ -958,7 +964,7 @@ test("SCRATCHCAP1 a live unseated print-dir caller can release its own scratch, 
   const shellEnv = {
     ...process.env, HOME: home, XDG_STATE_HOME: state, OMP_KIT_SCRATCH_ROOTS: root,
     AGENT_NAME: "", BR_ACTOR: "", BR_AGENT_NAME: "", PI_SESSION_ID: "", PI_SESSION_FILE: "",
-    OMP_KIT_SCRATCH_CAPABILITY: "", KIT: kit, KIT_BUN: process.execPath, KIT_SOURCE: join(fixtureRepo, "src", "cli.ts"),
+    OMP_KIT_SCRATCH_CAPABILITY: "", KIT: kit, KIT_BUN: process.execPath, KIT_SOURCE: join(kitSource, "src", "cli.ts"),
     SCRATCHCAP_SIGNAL: signal, SCRATCHCAP_PROCEED: proceed,
   };
   const probeEnv: Record<string, string> = {
@@ -2693,7 +2699,7 @@ test("V261FREE: free-prose owners parse bead from text, label from dirname", () 
 });
 
 test("V261FREE: free owner with closed bead reaps via root repo", () => {
-	const vat = join(fixtureRepo, "var", "agent-tmp");
+	const vat = AGENT_TMP;
 	const dir = join(vat, "BuildW12.j2wma12");
 	if (!existsSync(dir)) mkdirSync(dir);
 	roots.push(dir);

@@ -1,7 +1,7 @@
 // ompkit-774u.9.3 OWNERKEY1: a scratch owner is the agent and its omp session, never a bare pid. A respawned seat
 // (same agent and session, new pid) and a tool shell whose $$ exited both keep their scratch LIVE while the seat
 // lives; the pid rule is unchanged for pid-only owners.
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, relative, resolve } from "node:path";
@@ -11,10 +11,14 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { pollUntil } from "../../src/kitlib/poll.ts";
 import { run, runSync } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { makeWorldRepo } from "./scratch-world.ts";
 
 const repo = resolve(import.meta.dir, "../..");
-const scratchParent = join(repo, "var", "agent-tmp");
-mkdirSync(scratchParent, { recursive: true });
+// ompkit-ysf2y: test worlds live on the fleet test base, outside any ovnfs checkout. `world.repo` is the repo owner
+// records name; `repo` stays the kit source tree for src paths.
+const world = makeWorldRepo("seat-world");
+const scratchParent = world.agentTmp;
+afterAll(world.remove);
 const AGENT = "TurquoiseSummit";
 const SESSION = "01a15012-af9e-7628-bee6-496084668412";
 const OTHER_SESSION = "01a1502a-5647-76ba-89c5-949087f3e283";
@@ -56,7 +60,7 @@ const noPid: Pick<LivenessDeps, "signalAlive" | "psVisible" | "processStart" | "
 	probe: (owner) => ({ state: "dead", evidence: { pid: owner.pid, recorded_start: owner.start, observed_start: null, stat: null, signal0: "esrch", reason: "planted: no such pid" } }) };
 const deps = (liveness: LivenessDeps, extra: Partial<InspectDeps> = {}): InspectDeps => ({ liveness, run: clearRun, ...extra });
 const seatOwner = (pid: number, seat = `agent=${AGENT}\nsession=${SESSION}\n`): string =>
-	`pid=${pid}\nlabel=omp\nrepo=${repo}\ncreated=2026-10-18T17:32:44.000Z\n${seat}`;
+	`pid=${pid}\nlabel=omp\nrepo=${world.repo}\ncreated=2026-10-18T17:32:44.000Z\n${seat}`;
 
 function seatDir(root: string, pid: number, text = seatOwner(pid)): string {
 	const dir = join(root, `omp.${pid}`);
@@ -68,11 +72,11 @@ function seatDir(root: string, pid: number, text = seatOwner(pid)): string {
 test("owner files: agent and session parse with both owner formats and JSON; one without the other, or an unsafe value, is malformed", () => {
 	const legacy = seatOwner(42);
 	expect(parseOwnerFile(legacy)).toMatchObject({ pid: 42, label: "omp", agent: AGENT, session: SESSION, processStart: null, argv0: null });
-	const complete = `pid=42\nprocess_start=Mon Oct 18 17:32:44 2026\nlabel=a\nrepo=${repo}\ncreated_at=2026-10-18T17:32:44Z\nargv0=omp\nagent=${AGENT}\nsession=${SESSION}\n`;
+	const complete = `pid=42\nprocess_start=Mon Oct 18 17:32:44 2026\nlabel=a\nrepo=${world.repo}\ncreated_at=2026-10-18T17:32:44Z\nargv0=omp\nagent=${AGENT}\nsession=${SESSION}\n`;
 	expect(parseOwnerFile(complete)).toMatchObject({ pid: 42, agent: AGENT, session: SESSION, argv0: "omp" });
 	expect(parseOwnerFile(JSON.stringify({ pid: 42, label: "omp", repo, created: "x", agent: AGENT, session: SESSION }))).toMatchObject({ agent: AGENT, session: SESSION });
 	// Existing records parse unchanged and carry no durable owner.
-	expect(parseOwnerFile(`pid=42\nlabel=omp\nrepo=${repo}\ncreated=2026-10-18T17:32:44.000Z\n`)).toMatchObject({ agent: null, session: null });
+	expect(parseOwnerFile(`pid=42\nlabel=omp\nrepo=${world.repo}\ncreated=2026-10-18T17:32:44.000Z\n`)).toMatchObject({ agent: null, session: null });
 	expect(parseOwnerFile(complete.split("\n").slice(0, 6).join("\n") + "\n")).toMatchObject({ agent: null, session: null });
 	for (const text of [
 		seatOwner(42, `agent=${AGENT}\n`), seatOwner(42, `session=${SESSION}\n`),
@@ -177,7 +181,7 @@ test.skipIf(!HAVE_LSOF)("real seat process: a scratch dir written by a tool shel
 		const shellPid = Number(shell.stdout.toString().trim());
 		const dir = join(root, `ts.${shellPid}`);
 		mkdirSync(dir);
-		writeFileSync(join(dir, ".owner"), `pid=${shellPid}\nlabel=ts\nrepo=${repo}\ncreated=2026-10-18T17:40:00.000Z\nagent=${AGENT}\nsession=${SESSION}\n`);
+		writeFileSync(join(dir, ".owner"), `pid=${shellPid}\nlabel=ts\nrepo=${world.repo}\ncreated=2026-10-18T17:40:00.000Z\nagent=${AGENT}\nsession=${SESSION}\n`);
 		expect(await inspected(dir, root, { liveness: real, run: defaultRunner })).toMatchObject({ action: "LIVE", reason: "owner-seat-alive" });
 		seat.kill("SIGTERM");
 		await seat.exited;
@@ -351,7 +355,7 @@ test("release: a pid-only owner is still releasable only by its pid or a descend
 });
 
 test("release: a complete owner with a recorded process start is released by the successor seat without probing the dead pid", () => {
-	const complete = `pid=59051\nprocess_start=Mon Oct 18 17:32:44 2026\nlabel=omp\nrepo=${repo}\ncreated_at=2026-10-18T17:32:44Z\nargv0=omp\nagent=${AGENT}\nsession=${SESSION}\n`;
+	const complete = `pid=59051\nprocess_start=Mon Oct 18 17:32:44 2026\nlabel=omp\nrepo=${world.repo}\ncreated_at=2026-10-18T17:32:44Z\nargv0=omp\nagent=${AGENT}\nsession=${SESSION}\n`;
 	const fixture = releaseFixture(complete, 59051);
 	expect(releaseScratch(fixture.dir, fixture.home, deps({ ...noPid }, { callerSeat: asSeat(AGENT, [SESSION]) }))).toMatchObject({ ok: true, changed: true });
 	const pidOnly = releaseFixture(complete.replace(/agent=.*\nsession=.*\n/, ""), 59052);
@@ -386,7 +390,7 @@ const A_SUB = "01a1a6d1-65fc-736e-bd99-51de45679811";
 const B_SUB = "01a1a751-0cd4-7400-9971-c4c20abcaa82";
 
 const incarnationOwner = (pid: number, label: string, creator?: string): string =>
-	`pid=${pid}\nprocess_start=Mon Oct 18 17:32:44 2026\nlabel=${label}\nrepo=${repo}\ncreated_at=2026-10-18T17:32:44Z\nargv0=omp-kit\n`
+	`pid=${pid}\nprocess_start=Mon Oct 18 17:32:44 2026\nlabel=${label}\nrepo=${world.repo}\ncreated_at=2026-10-18T17:32:44Z\nargv0=omp-kit\n`
 	+ `agent=${AGENT}\nsession=${SESSION}\n${creator === undefined ? "" : `creator_session=${creator}\n`}`;
 
 /** One seat whose omp process holds the main lease and every lease in `live`; `own` is the calling incarnation. */
