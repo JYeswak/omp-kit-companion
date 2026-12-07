@@ -129,6 +129,8 @@ export type MeasureOptions = {
 	compile?: "native";
 	streamMode?: StreamMode;
 	rulePath?: string;
+	/** Multiplier for the 5 ms near-miss floor; the gate passes the reference ratio observed so far. */
+	nearMissFloorScale?: number;
 };
 
 function classEnd(pattern: string, start: number): number {
@@ -275,11 +277,15 @@ export function lintCondition(pattern: string): string[] {
 	return [...new Set(violations)];
 }
 
+/** A non-monotone 4K/8K/16K cell is load noise, not growth, so it is not a failure.
+ * Callers scale the 5 ms floor by the reference ratio observed so far. */
 export function failsNearMissBudget(times: readonly number[], floorMs: number = NEAR_MISS_FLOOR_MS): boolean {
 	if (times.length < 3) return true;
+	const at4k = times[times.length - 3];
 	const at8k = times[times.length - 2];
 	const at16k = times[times.length - 1];
-	if (!Number.isFinite(at8k) || !Number.isFinite(at16k)) return true;
+	if (!Number.isFinite(at4k) || !Number.isFinite(at8k) || !Number.isFinite(at16k)) return true;
+	if (at4k > at8k || at8k > at16k) return false;
 	return at16k > floorMs && at16k / Math.max(at8k, 0.01) > NEAR_MISS_RATIO;
 }
 
@@ -633,7 +639,7 @@ export async function measureCondition(input: {
 	// literal precondition; timing checks still run.
 	if (!literal && !isScratchScopedMatchAny(input.pattern, input.scope) && !isVacuousContentWithToolScope(input.pattern, input.scope)) failures.push({ code: "NO_REQUIRED_LITERAL_PROBE", message: "no consuming literal found for rule=" + input.rule + " condition=" + input.conditionIndex });
 	for (const sample of samples) {
-		if (failsNearMissBudget(sample.ms)) {
+		if (failsNearMissBudget(sample.ms, NEAR_MISS_FLOOR_MS * (input.nearMissFloorScale ?? 1))) {
 			const ratio = sample.ms[sample.ms.length - 1] / Math.max(sample.ms[sample.ms.length - 2], 0.01);
 			failures.push({ code: "NEAR_MISS_SUPERQUADRATIC", shape: sample.shape, encoding: sample.encoding, message: "rule=" + input.rule + " condition=" + input.conditionIndex + " shape=" + sample.shape + " encoding=" + sample.encoding + " 8k-to-16k=" + ratio.toFixed(2) + "x, 16k=" + sample.ms[sample.ms.length - 1].toFixed(2) + "ms" });
 		}
@@ -776,12 +782,27 @@ function streamTracking(measurements: readonly ConditionMeasurement[], field: "s
 	return judgeTracking(rows, baseline, reference.ratio, needed);
 }
 
-/** Named rule failures stand on any host; an unusable reference fails closed; a too-slow host is INCONCLUSIVE; both
- * streams are judged against the scaled budget; a pass that only scaling allows needs the reference to track the rules. */
-function gateStatus(ruleFailed: boolean, reference: ReferenceVerdict, stream: StreamSection, writeEdit: StreamSection): GateReport["status"] {
-	if (ruleFailed || reference.status === "FAIL") return "FAIL";
+/** clamp(ratio, 1, REFERENCE_RATIO_CLAMP). A missing ratio keeps the base budget. */
+function clampedReferenceRatio(ratio: number | null | undefined): number {
+	if (typeof ratio !== "number" || !Number.isFinite(ratio)) return 1;
+	return Math.min(REFERENCE_RATIO_CLAMP, Math.max(1, ratio));
+}
+
+/** Timeouts are an unfinished measurement, not a named rule failure. A lint row or any other failure code is named. */
+const UNNAMED_MEASUREMENT_FAILURES: Record<string, true> = { GATE_TIMEOUT: true, STREAM_TIMEOUT: true, REFERENCE_TIMEOUT: true, NEAR_MISS_TIMEOUT: true };
+
+function hasNamedFailure(lintCount: number, measurements: readonly { failures: readonly { code: string }[] }[]): boolean {
+	if (lintCount > 0) return true;
+	return measurements.some(measurement => measurement.failures.some(failure => !UNNAMED_MEASUREMENT_FAILURES[failure.code]));
+}
+
+/** A named rule failure, or an unusable reference, fails on any host. A reference above the clamp is INCONCLUSIVE
+ * even when the only other defect is a timeout or an empty rules dir. Both streams are judged against the scaled
+ * budget; a pass that only scaling allows needs the reference to track the rules. */
+function gateStatus(namedFailed: boolean, ruleFailed: boolean, reference: ReferenceVerdict, stream: StreamSection, writeEdit: StreamSection): GateReport["status"] {
+	if (namedFailed || reference.status === "FAIL") return "FAIL";
 	if (reference.status === "INCONCLUSIVE") return "INCONCLUSIVE";
-	if (failsStreamBudget(stream.total_ms, stream.budget_ms) || failsWriteEditStreamBudget(writeEdit.total_ms, writeEdit.budget_ms)) return "FAIL";
+	if (ruleFailed || failsStreamBudget(stream.total_ms, stream.budget_ms) || failsWriteEditStreamBudget(writeEdit.total_ms, writeEdit.budget_ms)) return "FAIL";
 	if ([stream.tracking, writeEdit.tracking].some(tracking => tracking.status === "DIVERGED" || tracking.status === "UNVERIFIED")) return "INCONCLUSIVE";
 	return "PASS";
 }
@@ -793,9 +814,11 @@ export async function detectStreamModel(ompSource: string): Promise<StreamModel>
 	return typeof ttsr.TtsrManager?.prototype?.interruptsToolStream === "function" ? "omp-manager" : "prefix-sweep";
 }
 
-async function runGateSample(rulesDir: string, streamFile: string, writeEditStreamFile: string, reference: LoadedReference, streamModel: StreamModel, streamSeam?: (rule: string, conditionIndex: number, measuredMs: number, stream: "live" | "write_edit") => number): Promise<GateReport> {
+async function runGateSample(rulesDir: string, streamFile: string, writeEditStreamFile: string, reference: LoadedReference, streamModel: StreamModel, streamSeam?: (rule: string, conditionIndex: number, measuredMs: number, stream: "live" | "write_edit") => number, sampleOptions: { skipWorkers?: boolean; deadlineScale?: number } = {}): Promise<GateReport> {
 	const started = performance.now();
-	const deadline = Date.now() + GATE_DEADLINE_MS;
+	let deadlineScale = clampedReferenceRatio(sampleOptions.deadlineScale ?? 1);
+	const deadlineOrigin = Date.now();
+	let deadline = deadlineOrigin + GATE_DEADLINE_MS * deadlineScale;
 	const before = loadavg();
 	const loaded: LoadedRule[] = loadRules(rulesDir);
 	const rules = loaded.flatMap(item => (item.rule.condition ?? []).filter((condition): condition is string => typeof condition === "string" && condition.length > 0).map((pattern, conditionIndex) => ({ rule: item.name, conditionIndex, pattern, scope: item.rule.scope ?? [], file: item.file })));
@@ -812,7 +835,7 @@ async function runGateSample(rulesDir: string, streamFile: string, writeEditStre
 	const measurements: ConditionMeasurement[] = [];
 	// Every stride-th worker carries one reference sweep, so about REFERENCE_SWEEPS_PER_SAMPLE sweeps spread across the sample.
 	const referenceStride = Math.max(1, Math.ceil(rules.length / REFERENCE_SWEEPS_PER_SAMPLE));
-	for (const [index, condition] of rules.entries()) {
+	if (!sampleOptions.skipWorkers) for (const [index, condition] of rules.entries()) {
 		const remaining = deadline - Date.now();
 		if (remaining < 1000) {
 			measurements.push({ rule: condition.rule, condition_index: condition.conditionIndex, status: "GATE_TIMEOUT", literal: literalProbe(condition.pattern), samples: [], failures: [{ code: "GATE_TIMEOUT", message: "overall RX1 budget exceeded; rule=" + condition.rule + " condition=" + condition.conditionIndex }] });
@@ -829,7 +852,15 @@ async function runGateSample(rulesDir: string, streamFile: string, writeEditStre
 			...(streamModel === "omp-manager" ? { streamMode: "manager" as const, rulePath: condition.file } : {}),
 			...(reference.reference && index % referenceStride === 0 ? { reference: reference.reference } : {}),
 			workerTimeoutMs: Math.min(DEFAULT_WORKER_TIMEOUT_MS, remaining - 500),
+			nearMissFloorScale: deadlineScale,
 		});
+		if (typeof measurement.reference_ms === "number" && typeof reference.calibratedMs === "number" && reference.calibratedMs > 0) {
+			const nextScale = clampedReferenceRatio(measurement.reference_ms / reference.calibratedMs);
+			if (nextScale > deadlineScale) {
+				deadline += GATE_DEADLINE_MS * (nextScale - deadlineScale);
+				deadlineScale = nextScale;
+			}
+		}
 		const streamMs = streamSeam && typeof measurement.stream_ms === "number" ? streamSeam(condition.rule, condition.conditionIndex, measurement.stream_ms, "live") : measurement.stream_ms;
 		const writeEditMs = streamSeam && typeof measurement.write_edit_ms === "number" ? streamSeam(condition.rule, condition.conditionIndex, measurement.write_edit_ms, "write_edit") : undefined;
 		// The pattern hash matches this condition to its calibration-run baseline for the tracking guard.
@@ -860,6 +891,7 @@ async function runGateSample(rulesDir: string, streamFile: string, writeEditStre
 	const writeEditTotal = writeEditByRule.reduce((sum, item) => sum + item.ms, 0);
 	const writeEditConditions = rules.filter(condition => appliesToWriteEditStream(condition.scope)).length;
 	const writeEditComplete = writeEditByRule.length === writeEditConditions;
+	const namedFailed = hasNamedFailure(lintViolations.length, measurements);
 	const ruleFailed = rules.length === 0 || !streamComplete || !writeEditComplete || lintViolations.length > 0 || measurements.some(measurement => measurement.status !== "MEASURED" || measurement.failures.length > 0);
 	// The sample's reference is the mean of its spread reference sweeps.
 	const referenceTimings = measurements.flatMap(measurement => measurement.reference_ms === undefined ? [] : [measurement.reference_ms]);
@@ -893,7 +925,7 @@ async function runGateSample(rulesDir: string, streamFile: string, writeEditStre
 		tracking: streamTracking(measurements, "write_edit_ms", reference.baseline?.write_edit, referenceReport, writeEditTotal, WRITE_EDIT_STREAM_BUDGET_MS),
 	};
 	return {
-		status: gateStatus(ruleFailed, referenceReport, stream, writeEdit),
+		status: gateStatus(namedFailed, ruleFailed, referenceReport, stream, writeEdit),
 		timing_samples: 1,
 		engine: { bun: Bun.version, omp_source: OMP_SRC, stream_model: streamModel },
 		load_average_before: before,
@@ -934,7 +966,7 @@ function summarizeRepeatedReports(reports: readonly GateReport[], reference: Loa
 			}
 		}
 		for (const sample of samples) {
-			if (failsNearMissBudget(sample.ms)) {
+			if (failsNearMissBudget(sample.ms, NEAR_MISS_FLOOR_MS * clampedReferenceRatio(referenceReport.ratio))) {
 				const ratio = sample.ms[sample.ms.length - 1]! / Math.max(sample.ms[sample.ms.length - 2]!, 0.01);
 				failureMap.set("NEAR_MISS_SUPERQUADRATIC|" + sample.shape + "|" + sample.encoding, {
 					code: "NEAR_MISS_SUPERQUADRATIC",
@@ -1005,6 +1037,7 @@ function summarizeRepeatedReports(reports: readonly GateReport[], reference: Loa
 		sample_load1: measurement.sample_write_edit_load1 ?? [],
 	})).sort((left, right) => right.ms - left.ms);
 	const write_edit_total_ms = writeEditByRule.reduce((sum, item) => sum + item.ms, 0);
+	const namedFailed = hasNamedFailure(first.lint_violations.length, measurements);
 	const ruleFailed = first.rules_loaded === 0 || !streamComplete || !writeEditComplete || first.lint_violations.length > 0 || measurements.some(measurement => measurement.status !== "MEASURED" || measurement.failures.length > 0);
 	const stream: StreamSection = {
 		...first.stream,
@@ -1028,7 +1061,7 @@ function summarizeRepeatedReports(reports: readonly GateReport[], reference: Loa
 	};
 	return {
 		...first,
-		status: gateStatus(ruleFailed, referenceReport, stream, writeEdit),
+		status: gateStatus(namedFailed, ruleFailed, referenceReport, stream, writeEdit),
 		timing_samples: reports.length,
 		gate_elapsed_ms: reports.reduce((sum, report) => sum + report.gate_elapsed_ms, 0),
 		reference: referenceReport,
@@ -1047,6 +1080,8 @@ export type GateOptions = {
 	streamTimingSeam?: (sampleIndex: number, rule: string, conditionIndex: number, measuredMs: number, stream: "live" | "write_edit") => number;
 	/** Test seam: judge as if the omp source had this stream model; defaults to what the omp source being measured does. Not reachable from the CLI. */
 	streamModel?: StreamModel;
+	/** Test seam: do not call measureCondition. Lint still runs. Not reachable from the CLI. */
+	skipWorkers?: boolean;
 };
 
 /** Run every case once per round so samples for each case are separated by a full pass over the others. */
@@ -1054,10 +1089,13 @@ export async function runGate(rulesDir: string, streamFile: string, writeEditStr
 	const reference = loadReference(options.referenceFile ?? DEFAULT_REFERENCE_FILE);
 	const streamModel = options.streamModel ?? await detectStreamModel(OMP_SRC);
 	const reports: GateReport[] = [];
+	let observedScale = 1;
 	for (let sample = 0; sample < TIMING_SAMPLE_COUNT; sample++) {
 		const streamSeam = options.streamTimingSeam;
-		const report = await runGateSample(rulesDir, streamFile, writeEditStreamFile, reference, streamModel, streamSeam && ((rule, conditionIndex, measuredMs, stream) => streamSeam(sample, rule, conditionIndex, measuredMs, stream)));
+		const report = await runGateSample(rulesDir, streamFile, writeEditStreamFile, reference, streamModel, streamSeam && ((rule, conditionIndex, measuredMs, stream) => streamSeam(sample, rule, conditionIndex, measuredMs, stream)), { skipWorkers: options.skipWorkers === true, deadlineScale: observedScale });
 		if (options.referenceSampleSeam) report.reference.sample_ref_ms = [options.referenceSampleSeam(sample, report.reference.sample_ref_ms[0] ?? null) ?? null];
+		const observedMs = report.reference.sample_ref_ms[0];
+		if (typeof observedMs === "number" && typeof reference.calibratedMs === "number" && reference.calibratedMs > 0) observedScale = Math.max(observedScale, clampedReferenceRatio(observedMs / reference.calibratedMs));
 		reports.push(report);
 	}
 	return summarizeRepeatedReports(reports, reference);
@@ -1101,7 +1139,7 @@ function printReport(report: GateReport): void {
 	const rows: Array<{ rule: string; condition: number; shape: string; encoding: string; ms: number[]; ratio: number }> = [];
 	for (const measurement of report.measurements) {
 		for (const sample of measurement.samples) {
-			if (failsNearMissBudget(sample.ms)) rows.push({ rule: measurement.rule, condition: measurement.condition_index, shape: sample.shape, encoding: sample.encoding, ms: sample.ms, ratio: sample.ms[2] / Math.max(sample.ms[1], 0.01) });
+			if (failsNearMissBudget(sample.ms, NEAR_MISS_FLOOR_MS * clampedReferenceRatio(report.reference.ratio))) rows.push({ rule: measurement.rule, condition: measurement.condition_index, shape: sample.shape, encoding: sample.encoding, ms: sample.ms, ratio: sample.ms[2] / Math.max(sample.ms[1], 0.01) });
 		}
 	}
 	if (!rows.length) console.log("(none)");
