@@ -164,7 +164,9 @@ export interface PipelineLedger {
 	shas: { candidate: string | null; landed: string | null; diff: string | null };
 	/**
 	 * `holder` is the AGENT_NAME the paths are reserved under: the builder label during the build, the seat from before land.
-	 * `pending` is written to disk before a re-reserve call and cleared after it: set on a resumed ledger, the hold may or may not exist, and the resume releases then reserves once.
+	 * `pending` is written to disk before a reserve call and cleared after it, and it serves two flows that must not be merged.
+	 * RESERVING/LANDING (`moveReservation`): set on a resumed ledger, the hold may or may not exist, and the resume releases then reserves once.
+	 * ADMITTED (`admit`): the admit reserve was never confirmed, so the hold cannot be proven and is never released; the next tick's reserve, as the same holder, settles it.
 	 */
 	reservation: { paths: string[]; released: boolean; holder: string; pending?: boolean };
 	checkouts: { name: string; path: string; role: string }[];
@@ -258,6 +260,8 @@ export interface Deferral {
 	from: DeferFrom;
 	/** An admit-time reserve that another holder won: the claim (and any partly granted hold) is returned in the same step. */
 	release?: "claim";
+	/** A hold the run cannot prove stays recorded: no release is attempted and the ledger is not marked released. */
+	keepHold?: boolean;
 }
 
 /** Not a PipelineRefusal on purpose: every `BLOCKED:` catch rethrows it to the one handler that defers. */
@@ -678,6 +682,19 @@ interface GateVerdict {
 	detail: string;
 	/** A refusal that clears by itself (load, disk, concurrency, a held declared path): the run defers instead of blocking. */
 	defer?: boolean;
+	/** The terminal state a deferred refusal becomes past the tick limit, when it is not `BLOCKED:<code>`. */
+	blocked?: PipelineState;
+	/** The hold may exist on the Board and this run cannot prove it: the deferral keeps it recorded and never releases it unproven. */
+	keepHold?: boolean;
+}
+
+/**
+ * A Board answer that did not settle a reservation call clears by itself: the Board is slow or unreachable, or the create's outcome
+ * was not confirmed (the reserve verb wraps BOARD_RESERVATION_UNRESOLVED in BOARD_UNAVAILABLE). Another holder, an ownership refusal
+ * and a request the Board answered and refused (HTTP 4xx) do not clear by waiting: they win over a transient marker in the same text.
+ */
+export function boardTransient(text: string): boolean {
+	return /BOARD_UNAVAILABLE|BOARD_RESERVATION_UNRESOLVED/.test(text) && !/RESERVED_BY_OTHER|RESERVATION_CONFLICT|NOT_OWNER|not (?:the )?owner|HTTP 4\d\d/i.test(text);
 }
 
 async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string }): Promise<GateVerdict> {
@@ -867,15 +884,22 @@ async function admit(ledger: PipelineLedger, env: Env, opts: { timeoutS: number;
 	// own checkout (isolation already prevents collisions while building) and
 	// the driver reserves the candidate diff's paths after APPROVE, before land.
 	if (ledger.reservation.paths.length > 0) {
-		// The ledger names the hold before the reserve call can create it: a run killed anywhere inside the call leaves a record a rerun can release.
+		// The ledger names the hold before the reserve call can create it, marked unconfirmed: a run killed anywhere inside the call leaves a record a rerun settles by reserving again.
 		ledger.reservation.released = false;
+		ledger.reservation.pending = true;
 		writeLedgerAtomic(ledgerPathFor(opts.resultDir, ledger.bead), ledger);
 		const reserve = await sh([kit, "reserve", ...ledger.reservation.paths, "--reason", ledger.bead, "--project", ledger.repo], { env: { ...env, AGENT_NAME: ledger.labels.builder }, timeoutS: opts.timeoutS });
 		if (reserve.rc !== 0) {
 			const refused = reserve.stdout + reserve.stderr;
+			const detail = `reservation refused (rc ${String(reserve.rc)}): ${refused.slice(0, 240)}`;
+			// The Board did not settle the call: the hold may exist, so it stays recorded (pending) and the next tick's reserve, which the Board replays by its journaled key, settles it.
+			if (boardTransient(refused)) return { ok: false, code: "board-unavailable", detail, defer: true, blocked: "BLOCKED:reservation", keepHold: true };
 			// Another holder has the declared paths: that clears when they release or the hold expires, so the admit is retried. Any other refusal is final.
-			return { ok: false, code: "reservation", detail: `reservation refused (rc ${String(reserve.rc)}): ${refused.slice(0, 240)}`, defer: RESERVATION_HELD.test(refused) };
+			return { ok: false, code: "reservation", detail, defer: RESERVATION_HELD.test(refused) };
 		}
+		// Confirmed, and on disk before anything else can be killed: a rerun of a run that died after this line releases the proven hold before it reserves again, never a second set on top.
+		ledger.reservation.pending = false;
+		writeLedgerAtomic(ledgerPathFor(opts.resultDir, ledger.bead), ledger);
 		event(ledger, `reserved ${ledger.reservation.paths.join(", ")} for ${ledger.bead}`);
 	} else {
 		event(ledger, "no declared paths: reservation deferred to post-review diff paths");
@@ -3099,10 +3123,11 @@ async function deferOrBlock(
 	const code = `DEFERRED:${deferral.code}`;
 	if (deferral.release === "claim") {
 		// The claim taken before the refused reserve goes back in the same step: the bead is open with no assignee, so the next tick re-admits it.
-		await releaseReservation(env, ledger, timeoutS);
+		if (deferral.keepHold !== true) await releaseReservation(env, ledger, timeoutS);
 		await releaseClaim(env, ledger, code as PipelineState, timeoutS);
-	} else if (deferral.from === "ADMITTED") {
+	} else if (deferral.from === "ADMITTED" && deferral.keepHold !== true && ledger.reservation.pending !== true) {
 		// A gate refused before this tick held anything, and any earlier hold was released at the tick's start: nothing is left to release next tick.
+		// An unconfirmed admit hold (kept, or pending from an earlier tick) is the exception: it stays recorded unreleased until a reserve or release settles it.
 		ledger.reservation.released = true;
 	} else if ((deferral.from === "RESERVING" || deferral.from === "LANDING") && deferral.code !== "board-unavailable") {
 		// The wait holds no path: a land deferred behind a lost race (or a custody move refused by another holder) would otherwise block every same-path bead for the whole retry interval.
@@ -3414,9 +3439,16 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		// the ledger the only custody.
 		if (ledger.state === "ADMITTED") {
 			if (existing !== null) {
-				// A killed run's admit may have reserved: release it before admit reserves again, never stack a second set.
-				const stale = await releaseReservation(env, ledger, timeoutS);
-				if (stale !== null) return finish("BLOCKED:reservation", `a killed run's hold could not be released, so no second set is reserved: ${stale}`);
+				// A killed run's admit may have reserved: release it before admit reserves again, never stack a second set. A hold whose
+				// reserve the Board never confirmed (pending) is not released unproven: admit's reserve below settles it as the same holder.
+				if (ledger.reservation.pending !== true) {
+					const stale = await releaseReservation(env, ledger, timeoutS);
+					if (stale !== null) {
+						// The Board could not prove or take the release (no local proof for the claim epoch, or no answer): the hold stays recorded and the next tick releases again.
+						if (boardTransient(stale)) return deferHere({ code: "board-unavailable", blocked: "BLOCKED:reservation", detail: `a killed run's hold could not be released yet: ${stale}`, from: "ADMITTED", keepHold: true });
+						return finish("BLOCKED:reservation", `a killed run's hold could not be released, so no second set is reserved: ${stale}`);
+					}
+				}
 				persist();
 			}
 			const gates = await admissionGates(ledger, env, { timeoutS, resultDir: opts.resultDir });
@@ -3429,7 +3461,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			const admitted = await admit(ledger, env, { timeoutS, resultDir: opts.resultDir });
 			if (!admitted.ok) {
 				return admitted.defer === true
-					? deferHere({ code: admitted.code, blocked: `BLOCKED:${admitted.code}`, detail: admitted.detail, from: "ADMITTED", release: "claim" })
+					? deferHere({ code: admitted.code, blocked: admitted.blocked ?? `BLOCKED:${admitted.code}`, detail: admitted.detail, from: "ADMITTED", release: "claim", ...(admitted.keepHold === true ? { keepHold: true } : {}) })
 					: finish(`BLOCKED:${admitted.code}`, admitted.detail);
 			}
 			ledger.state = "BUILDING";
