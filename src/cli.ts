@@ -166,6 +166,7 @@ registerCommandHandler("pipeline run", pipelineCommand);
 registerCommandHandler("pipeline digest", pipelineCommand);
 registerCommandHandler("pipeline resume", pipelineCommand);
 registerCommandHandler("pipeline stats", pipelineCommand);
+registerCommandHandler("pipeline cancel", pipelineCommand);
 registerCommandHandler("pipeline serve", pipelineCommand);
 
 /** Register a real handler by grammar path (e.g. "apply rules"); absent handlers remain unavailable. */

@@ -19,10 +19,10 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { cpus, loadavg } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { run } from "./kitlib/run.ts";
-import { incarnation, isDead, probeIncarnation } from "./kitlib/proc.ts";
+import { killLiveGroups, run } from "./kitlib/run.ts";
+import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { commandOf, expectedOf, judge, parseBoxes, unreplayableReason } from "./verify.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, PacketError } from "./bead-packet.ts";
@@ -41,7 +41,9 @@ export const LOAD_FACTOR = 2.5;
 export type TerminalState =
 	| "CLOSED"
 	| `BLOCKED:${string}`
-	| `PARKED:${string}`;
+	| `PARKED:${string}`
+	/** CANCELADMIT1: an operator stopped the run with `pipeline cancel`; no resume, retry or serve tick restarts it. */
+	| `CANCELLED:${string}`;
 
 export type PipelineState =
 	| "ADMITTED"
@@ -197,6 +199,11 @@ export interface PipelineLedger {
 	 * qualifying inside it (the `omp-kit land` calls). Absent until the land station runs.
 	 */
 	landTiming?: { waitMs: number; qualifyMs: number };
+	/**
+	 * CANCELADMIT1: the process driving this run (pid and start time), written when the run arms its signal release.
+	 * `shared` is true when that process drives other runs too (pipeline serve), so `pipeline cancel` must not signal it.
+	 */
+	driver?: { pid: number; start: string; shared: boolean };
 	updatedAt: string;
 }
 
@@ -234,6 +241,8 @@ export interface PipelineRunOptions extends RoleModelChoice, RoleBudgetChoice {
 	resultDir: string;
 	timeoutS?: number;
 	env?: Env;
+	/** Set by pipeline serve: this process drives several runs, so its pid is not one run's to signal. */
+	sharedDriver?: boolean;
 }
 
 export interface PipelineResult {
@@ -321,7 +330,31 @@ export function readLedger(path: string): PipelineLedger | null {
 	}
 }
 
+/**
+ * CANCELADMIT1: a cancel is final. A write that would replace a CANCELLED ledger on disk with any other state throws, so a
+ * driver that is still running (it lost the race with a cancel, or the cancel found no driver to signal) stops at its next
+ * ledger write instead of carrying on. `runBeadPipeline` turns the throw into the cancelled result.
+ */
+class PipelineCancelled extends Error {
+	readonly state: TerminalState;
+	/** Checkouts this run recorded in memory that the cancelled ledger on disk does not name: made after the cancel swept, so this run removes them. */
+	readonly late: string[];
+	constructor(bead: string, state: TerminalState, late: string[]) {
+		super(`${bead} was cancelled (${state}); this run stops here`);
+		this.name = "PipelineCancelled";
+		this.state = state;
+		this.late = late;
+	}
+}
+
 function writeLedgerAtomic(path: string, ledger: PipelineLedger): void {
+	if (!ledger.state.startsWith("CANCELLED:")) {
+		const onDisk = readLedger(path);
+		if (onDisk !== null && onDisk.state.startsWith("CANCELLED:")) {
+			const known = new Set(onDisk.checkouts.map((checkout) => checkout.name));
+			throw new PipelineCancelled(ledger.bead, onDisk.state as TerminalState, ledger.checkouts.map((checkout) => checkout.name).filter((name) => !known.has(name)));
+		}
+	}
 	ledger.updatedAt = new Date().toISOString();
 	const tmp = `${path}.tmp.${randomUUID()}`;
 	writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`, "utf8");
@@ -579,7 +612,24 @@ export function assertIndependence(ledger: PipelineLedger): void {
 }
 
 function isTerminal(state: PipelineState): boolean {
-	return state === "CLOSED" || state.startsWith("BLOCKED:") || state.startsWith("PARKED:");
+	return state === "CLOSED" || state.startsWith("BLOCKED:") || state.startsWith("PARKED:") || state.startsWith("CANCELLED:");
+}
+
+/** The cancel request `pipeline cancel` writes beside a ledger; the run's signal handler reads it. Not a `.json` file, so no ledger scan sees it. */
+function cancelRequestPath(ledgerPath: string): string {
+	return `${ledgerPath}.cancel`;
+}
+
+/** The cancel request for this attempt only: a request written for an earlier attempt of the bead is ignored. */
+function readCancelRequest(ledgerPath: string, attempt: number): { reason: string; by: string; attempt: number } | null {
+	try {
+		const value = JSON.parse(readFileSync(cancelRequestPath(ledgerPath), "utf8")) as { reason?: unknown; by?: unknown; attempt?: unknown };
+		if (value.attempt !== attempt) return null;
+		const reason = typeof value.reason === "string" && value.reason.trim() !== "" ? value.reason.trim() : "no reason recorded";
+		return { reason, by: typeof value.by === "string" && value.by !== "" ? value.by : "unknown", attempt };
+	} catch {
+		return null;
+	}
 }
 
 function isDeferred(state: PipelineState): state is `DEFERRED:${string}` {
@@ -3123,6 +3173,8 @@ export async function resumeAwaitingInstall(opts: PipelineRunOptions): Promise<P
 			}
 			event(ledger, `ticked live box(es) ${liveBoxes.map((box) => `[${box.label}]`).join(" ")}`);
 		}
+		const me = await incarnation(process.pid);
+		ledger.driver = { pid: process.pid, start: me?.start ?? "", shared: opts.sharedDriver === true };
 		ledger.state = "VERIFYING";
 		writeLedgerAtomic(path, ledger);
 		await closeStation(ledger, env, timeoutS);
@@ -3189,7 +3241,7 @@ async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineSta
 		event(ledger, `claim kept: ${ledger.bead} is ${status}, a status this run never releases`);
 		return null;
 	}
-	const target = state.startsWith("DEFERRED:") ? "open" : "blocked";
+	const target = state.startsWith("DEFERRED:") || state.startsWith("CANCELLED:") ? "open" : "blocked";
 	const br = bin(env, "PIPELINE_BR", "br");
 	const update = (...args: string[]): Promise<ChildRun> => sh([br, "update", ledger.bead, ...args, "--actor", ledger.seat], { env, timeoutS });
 	const text = target === "open"
@@ -3247,6 +3299,80 @@ async function terminal(env: Env, ledger: PipelineLedger, path: string, state: P
 		tokensTotal: ledger.tokensTotal,
 		detail,
 	};
+}
+
+/**
+ * CANCELADMIT1: end a run as `CANCELLED:operator`. Releases the hold, removes the run's checkouts (dirty builder work is
+ * snapshotted first; a builder checkout holding an unlanded commit, its only copy, is kept) and returns the claim (the bead
+ * goes back to open with no assignee), then drops the cancel request. No blocker comment and no Board post: an operator
+ * stop is a decision, not a defect. Being terminal, the ledger is never resumed; a new run needs `pipeline run --new-attempt`.
+ * The state is forced before every write because a driver step still in flight can set another state on the same in-memory
+ * ledger. A driver's own signal handler passes `sweep: false`: its roles are still running until it exits, so checkouts are
+ * inspected only by `pipeline cancel` after the driver is gone, and the request stays for it. Returns what is left.
+ */
+async function cancelLedger(env: Env, ledger: PipelineLedger, path: string, request: { reason: string; by: string }, timeoutS: number, sweep: boolean): Promise<string[]> {
+	const problems: string[] = [];
+	const settle = (): void => {
+		// A run that ended on its own (CLOSED, BLOCKED, PARKED) before the cancel took effect keeps its outcome.
+		const onDisk = readLedger(path)?.state;
+		if (onDisk !== undefined && isTerminal(onDisk) && !onDisk.startsWith("CANCELLED:")) throw new PipelineRefusal("RUN_ENDED_FIRST", `${ledger.bead} ended ${onDisk} before the cancel took effect; its outcome stands`);
+		ledger.state = "CANCELLED:operator";
+		ledger.activeRoles = [];
+		writeLedgerAtomic(path, ledger);
+	};
+	if (!ledger.events.some((line) => line.startsWith("CANCELLED:operator: "))) event(ledger, `CANCELLED:operator: by ${request.by}: ${request.reason}`);
+	ledger.tokensTotal = sumTokens(ledger);
+	settle();
+	// The driver's own handler only marks the cancel: its roles still run until it exits, so the hold, the claim and the
+	// checkouts stay until `pipeline cancel` sees the driver gone. Releasing the hold earlier would let another bead take
+	// paths a still-running builder or land is writing.
+	if (!sweep) return problems;
+	const hold = await releaseReservation(env, ledger, timeoutS);
+	if (hold !== null) problems.push(hold);
+	settle();
+	// A driver step in flight when the signal arrived can record one more checkout: sweep until none is new.
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
+	const handled = new Set<string>();
+	for (let round = 0; sweep && round < 3; round += 1) {
+		const fresh = ledger.checkouts.filter((checkout) => !handled.has(checkout.name));
+		if (fresh.length === 0) break;
+		for (const checkout of fresh) {
+			handled.add(checkout.name);
+			if (checkout.role === "builder" && ledger.shas.landed === null) {
+				// The builder may have committed before the driver recorded the candidate: any commit past the parent is the only copy.
+				const head = existsSync(checkout.path) ? await runGit(env, checkout.path, ["rev-parse", "HEAD"], timeoutS) : null;
+				const committed = ledger.shas.candidate ?? (head !== null && head.rc === 0 && head.stdout.trim() !== ledger.parent ? head.stdout.trim() : null);
+				if (committed !== null) {
+					event(ledger, `kept checkout ${checkout.name}: it holds commit ${committed.slice(0, 12)}, its only copy, for the next attempt`);
+					continue;
+				}
+			}
+			if (checkout.role === "builder" && !(await keepBuilderWork(env, ledger, checkout, timeoutS))) continue;
+			const rm = await sh([ovnfs, "rm", checkout.name], { cwd: ledger.repo, env, timeoutS });
+			event(ledger, rm.rc === 0 ? `removed checkout ${checkout.name}` : `checkout ${checkout.name} kept (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
+			if (rm.rc !== 0) problems.push(`checkout ${checkout.name} not removed (rc ${String(rm.rc)})`);
+		}
+		settle();
+	}
+	const claim = await releaseClaim(env, ledger, ledger.state, timeoutS);
+	if (claim !== null) problems.push(claim);
+	// releaseClaim leaves a claim it does not hold (another assignee, or a builder label a rework rotated): report one that is still active.
+	try {
+		const after = await readBeadFields(env, ledger.bead, timeoutS);
+		if (after.status === "in_progress" || after.status === "in_review" || after.status === "rework") problems.push(`${ledger.bead} is still ${after.status} under ${after.assignee ?? "no assignee"}`);
+	} catch (error) {
+		problems.push(`claim state unreadable after release: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	settle();
+	// The request stays until everything is released, so a rerun of pipeline cancel finishes what this one could not.
+	if (sweep && problems.length === 0) {
+		try {
+			unlinkSync(cancelRequestPath(path));
+		} catch {
+			// Already gone: a second finisher of the same cancel.
+		}
+	}
+	return problems;
 }
 
 /**
@@ -3434,6 +3560,12 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 	event(existing, `archived as ${archive}; attempt ${String(attempt + 1)} starts`);
 	writeLedgerAtomic(path, existing);
 	renameSync(path, archive);
+	// A cancel request left by the archived attempt never applies to the new one.
+	try {
+		unlinkSync(cancelRequestPath(path));
+	} catch {
+		// None was left.
+	}
 	return attempt + 1;
 }
 
@@ -3462,11 +3594,34 @@ function armSignalRelease(release: () => Promise<void>): () => void {
 	};
 }
 
-/** A run killed by SIGTERM/SIGINT releases its hold before it exits (crash-only: a SIGKILL leaves the ledger record the rerun releases). */
+/**
+ * A run killed by SIGTERM/SIGINT releases its hold before it exits (crash-only: a SIGKILL leaves the ledger record the rerun
+ * releases). A run cancelled under it (CANCELADMIT1) stops at its next ledger write and reports the cancelled state.
+ */
 export async function runBeadPipeline(opts: PipelineRunOptions): Promise<PipelineResult> {
 	let disarm = (): void => {};
 	try {
 		return await runBeadPipelineArmed(opts, (fn) => { disarm = fn; });
+	} catch (error) {
+		if (!(error instanceof PipelineCancelled)) throw error;
+		const path = ledgerPathFor(opts.resultDir, opts.bead);
+		const ledger = readLedger(path);
+		// Checkouts this run made after the cancel swept: remove them here, the only place that knows them.
+		const env = opts.env ?? cleanEnv(process.env);
+		for (const name of error.late) {
+			const rm = await sh([bin(env, "PIPELINE_OVNFS", "ovnfs"), "rm", name], { cwd: opts.repo, env, timeoutS: opts.timeoutS ?? DEFAULT_TIMEOUT_S });
+			if (ledger !== null) event(ledger, rm.rc === 0 ? `removed late checkout ${name} made by the cancelled run` : `late checkout ${name} kept (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
+		}
+		if (ledger !== null && error.late.length > 0) writeLedgerAtomic(path, ledger);
+		return {
+			bead: opts.bead,
+			state: error.state,
+			ledgerPath: path,
+			landedSha: ledger?.shas.landed ?? null,
+			verifierOutcome: null,
+			tokensTotal: ledger?.tokensTotal ?? null,
+			detail: `cancelled while running (${error.state}); this run stopped at its next ledger write`,
+		};
 	} finally {
 		disarm();
 	}
@@ -3483,11 +3638,23 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 	if (existing !== null && opts.newAttempt === true) {
 		nextAttempt = await prepareNewAttempt(env, existing, path, opts, timeoutS);
 		existing = null;
+	} else if (existing !== null && !isTerminal(existing.state) && readCancelRequest(path, existing.attempt) !== null) {
+		// A cancel was requested for this attempt and not finished (its driver was killed before marking it): nothing may continue the run.
+		return {
+			bead: existing.bead,
+			state: existing.state,
+			ledgerPath: path,
+			landedSha: existing.shas.landed,
+			verifierOutcome: null,
+			tokensTotal: existing.tokensTotal,
+			detail: `a cancel is pending for attempt ${String(existing.attempt)}; nothing ran. Finish it with pipeline cancel --bead ${existing.bead}`,
+		};
 	} else if (existing !== null && isTerminal(existing.state)) {
 		const hint = existing.state === "CLOSED" ? "" : `; to retry, run pipeline run --bead ${existing.bead} --new-attempt (archives this ledger, starts attempt ${String(existing.attempt + 1)})`;
 		let detail = `ledger already terminal (${existing.state}); no model call, nothing re-ran${hint}`;
-		// A terminal run whose release was refused still names a hold: retry it, so the paths stop blocking the line.
-		if (!existing.reservation.released && existing.reservation.paths.length > 0) {
+		// A terminal run whose release was refused still names a hold: retry it, so the paths stop blocking the line. A
+		// cancelled run's hold is `pipeline cancel`'s to release, after it has seen the driver gone, never a replay's.
+		if (!existing.state.startsWith("CANCELLED:") && !existing.reservation.released && existing.reservation.paths.length > 0) {
 			const failure = await releaseReservation(env, existing, timeoutS);
 			writeLedgerAtomic(path, existing);
 			detail = `${detail}; ${failure === null ? "released the hold its ledger still named" : failure}`;
@@ -3574,10 +3741,22 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 	const persist = (): void => writeLedgerAtomic(path, ledger);
 	const deferHere = (deferral: Deferral): Promise<PipelineResult> => deferOrBlock({ env, ledger, path, timeoutS, resumed: resumedDeferral }, deferral);
 	onArm(armSignalRelease(async () => {
+		const cancel = readCancelRequest(path, ledger.attempt);
+		if (cancel !== null) {
+			// Stop every role group this driver started before acknowledging: the CANCELLED ledger written next is then
+			// `pipeline cancel`'s evidence that the roles are gone, not just that the ledger changed.
+			event(ledger, `cancel: SIGKILLed ${String(killLiveGroups())} live role group(s) before acknowledging`);
+			await cancelLedger(env, ledger, path, cancel, timeoutS, false);
+			return;
+		}
 		event(ledger, "termination signal: releasing the run's hold before exit");
 		await releaseReservation(env, ledger, timeoutS);
 		persist();
 	}));
+	// An unreadable start time is recorded as "", which `pipeline cancel` treats as unprovable and refuses to signal.
+	const me = await incarnation(process.pid);
+	ledger.driver = { pid: process.pid, start: me?.start ?? "", shared: opts.sharedDriver === true };
+	persist();
 	try {
 		// Fresh admit reads the bead's fields once up front (one br show);
 		// resume and later stations re-read them (one br show each).
@@ -4458,7 +4637,7 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 						verifierModel: flag(request, "--verifier-model"),
 						requireDistinctReviewModel: boolFlag(request, "--require-distinct-review-model"),
 						resultDir: base.resultDir, timeoutS: base.timeoutS,
-						boardChannel: base.boardChannel, env: base.env,
+						boardChannel: base.boardChannel, env: base.env, sharedDriver: true,
 					});
 				} catch (error) {
 					if (error instanceof PipelineRefusal) result = serveError(id, `BLOCKED:${error.code}: ${error.message}`);
@@ -4507,6 +4686,8 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 				if (inflight.has(id)) return false;
 				const ledger = readLedger(ledgerPathFor(base.resultDir, id));
 				if (ledger !== null && isTerminal(ledger.state)) return false;
+				// A cancel pending for this attempt means the run must not continue: never spend a slot on it.
+				if (ledger !== null && readCancelRequest(ledgerPathFor(base.resultDir, id), ledger.attempt) !== null) return false;
 				const prior = ran.get(id);
 				if (prior === undefined || lands > prior.lands || now - prior.endedAt >= intervalMs) return true;
 				dueAt = Math.min(dueAt, prior.endedAt + intervalMs);
@@ -4651,12 +4832,205 @@ async function runResume(request: ParsedCommand): Promise<CliOk> {
 			boardChannel: base.boardChannel ?? ledger.boardChannel,
 			env: base.env,
 		};
-		const result = ledger.state === AWAITING_INSTALL ? await resumeAwaitingInstall(resumeOpts) : await runBeadPipeline(resumeOpts);
+		let result: PipelineResult;
+		try {
+			result = ledger.state === AWAITING_INSTALL ? await resumeAwaitingInstall(resumeOpts) : await runBeadPipeline(resumeOpts);
+		} catch (error) {
+			if (!(error instanceof PipelineCancelled)) throw error;
+			result = { bead: ledger.bead, state: error.state, ledgerPath: ledgerPathFor(base.resultDir, ledger.bead), landedSha: ledger.shas.landed, verifierOutcome: null, tokensTotal: ledger.tokensTotal, detail: `cancelled while resuming (${error.state})` };
+		}
 		return { code: 0, data: { overall: result.state, bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal, detail: result.detail, ledger: result.ledgerPath, ...(result.deferred === undefined ? {} : { deferred: result.deferred }) }, verification: "PERFORMED" };
 	} catch (error) {
 		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Fix the flags or environment; the ledger is unchanged.");
 		throw error;
 	}
+}
+
+/** How long `pipeline cancel` waits for a signalled run to finish its own cancel and exit before it stops the run with SIGKILL. */
+const CANCEL_WAIT_MS = 60_000;
+
+/**
+ * The recorded driver's state: "live" only when its pid still runs with the recorded start time. With no recorded start,
+ * a pid signal 0 cannot find is "dead" and anything else is "unknown"; an unreadable probe is "unknown".
+ */
+async function driverState(driver: { pid: number; start: string }): Promise<string> {
+	if (driver.start === "") {
+		try {
+			process.kill(driver.pid, 0);
+			return "unknown";
+		} catch (error) {
+			return (error as NodeJS.ErrnoException).code === "ESRCH" ? "dead" : "unknown";
+		}
+	}
+	try {
+		return (await probeIncarnation({ pid: driver.pid, start: driver.start })).state;
+	} catch {
+		return "unknown";
+	}
+}
+
+/**
+ * CANCELADMIT1: the one sanctioned stop for a conveyor run. Writes a cancel request beside the ledger, signals the run's own
+ * recorded driver (pid and start time, never a name match) and waits until that process is gone; the driver's exit sweeps
+ * every process group its roles started. Whatever the driver did not release (a ledger with no live driver, a deferred
+ * wait, a dead run, a release that failed) is finished here, with tracker calls run from the bead's repo. Exit 0 only when
+ * the ledger is CANCELLED, its hold released, its claim no longer active and the request gone; otherwise 2 names what is
+ * left and the request stays, so a second cancel finishes it. Refuses a driver it cannot identify and a shared
+ * `pipeline serve` driver mid-station, and never releases anything while the driver may still run.
+ */
+async function runCancel(request: ParsedCommand): Promise<CliOk> {
+	let base: { env: Env; resultDir: string; timeoutS: number; boardChannel: string | null };
+	try {
+		base = baseOpts(request, "cancel");
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Pass the missing flag; nothing was stopped.");
+		throw error;
+	}
+	const bead = flag(request, "--bead") ?? request.argument?.split(" ")[1];
+	if (bead === undefined) return refusal("MISSING_FLAG", "pipeline cancel needs --bead ID", "Pass --bead <id>; nothing was stopped.");
+	const reason = flag(request, "--reason");
+	if (reason === undefined) return refusal("MISSING_FLAG", "pipeline cancel needs --reason TEXT: an operator stop records why", "Pass --reason '<why>'; nothing was stopped.");
+	let path: string;
+	try {
+		path = resolve(ledgerPathFor(base.resultDir, bead));
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Fix the bead id; nothing was stopped.");
+		throw error;
+	}
+	const ledger = readLedger(path);
+	if (ledger === null) return refusal("CANCEL_NOT_FOUND", `no ledger for ${bead} in ${base.resultDir}`, "Point --result-dir at the run's dir; nothing was stopped.");
+	const holdLeft = (l: PipelineLedger): boolean => !l.reservation.released && l.reservation.paths.length > 0;
+	const leftover = ledger.state.startsWith("CANCELLED:") && (existsSync(cancelRequestPath(path)) || holdLeft(ledger));
+	if (isTerminal(ledger.state) && !leftover) return refusal("ALREADY_TERMINAL", `${bead} is already ${ledger.state}; nothing to cancel`, "Nothing was stopped; a new run needs pipeline run --new-attempt.");
+	// Even a cancel finishing an earlier one probes the driver: nothing is released while it may still run.
+	const driver = ledger.driver;
+	const state = driver === undefined ? "none" : await driverState(driver);
+	if (state === "unknown") {
+		return refusal("CANCEL_DRIVER_UNKNOWN", `cannot prove whether pid ${String(driver?.pid)} is still ${bead}'s driver (no readable start time)`, "Nothing was stopped; check that pid by hand, stop it, then rerun pipeline cancel.");
+	}
+	const live = driver !== undefined && state === "live";
+	// A live serve driver is signalled for no single bead, and between its ticks it can still write this ledger: refuse while it runs.
+	if (live && driver.shared) {
+		return refusal("CANCEL_SHARED_DRIVER", `${bead} is under pipeline serve (pid ${String(driver.pid)}), which drives other runs too and may write this ledger`, "Nothing was stopped; stop that serve process (its runs release their holds), then rerun pipeline cancel.");
+	}
+	// The tracker is found from the working directory, so cleanup must run in the bead's own repo; a relative path from the run cannot be trusted here.
+	const repo = flag(request, "--repo") ?? ledger.repo;
+	if (!isAbsolute(repo)) {
+		return refusal("CANCEL_REPO_RELATIVE", `the ledger records the repo as ${JSON.stringify(repo)}, a relative path`, "Nothing was stopped; rerun with --repo <absolute path of the bead's repo>.");
+	}
+	const by = flag(request, "--actor") ?? base.env["AGENT_NAME"] ?? "unknown";
+	// After a SIGKILL the role processes are the reaper's; this command cannot see them, so the operator confirms they are gone.
+	const killedMark = (): boolean => {
+		try {
+			const raw: unknown = JSON.parse(readFileSync(cancelRequestPath(path), "utf8"));
+			return typeof raw === "object" && raw !== null && "killed" in raw && raw.killed === true;
+		} catch {
+			return false;
+		}
+	};
+	const rolesGone = boolFlag(request, "--roles-gone");
+	const unconfirmed = (): CliOk => refusal("CANCEL_ROLES_UNCONFIRMED", `${bead}'s driver stopped without acknowledging the cancel (or was SIGKILLed); its role processes were left to the run reaper`, "Check that no process of this run is left (its checkout paths), then rerun pipeline cancel with --roles-gone.");
+	if (killedMark() && !rolesGone) return unconfirmed();
+	if (!existsSync(cancelRequestPath(path))) writeFileSync(cancelRequestPath(path), `${JSON.stringify({ reason, by, attempt: ledger.attempt, at: new Date().toISOString() })}\n`, "utf8");
+	let how: string;
+	if (live && !driver.shared) {
+		// Gone means dead, reused or a zombie; an unreadable probe is treated as still running.
+		const gone = async (): Promise<boolean> => isDead((await driverState(driver)) as Parameters<typeof isDead>[0]);
+		try {
+			process.kill(safePid(driver.pid), "SIGTERM");
+		} catch {
+			// ESRCH: it exited between the probe and the signal; the wait below sees it gone.
+		}
+		let exited = false;
+		const deadline = Date.now() + CANCEL_WAIT_MS;
+		while (!exited && Date.now() < deadline) {
+			// The run finishes its cancel from its signal handler and then exits; nothing to await but the process.
+			await Bun.sleep(100);
+			exited = await gone();
+		}
+		how = `signalled driver pid ${String(driver.pid)}; it exited`;
+		if (!exited) {
+			// Record first that the roles become the reaper's, so a cancel that dies right after the kill still makes the next one confirm them gone.
+			writeFileSync(cancelRequestPath(path), `${JSON.stringify({ reason, by, attempt: ledger.attempt, killed: true, at: new Date().toISOString() })}\n`, "utf8");
+			if ((await driverState(driver)) === "live") process.kill(safePid(driver.pid), "SIGKILL");
+			const killDeadline = Date.now() + 5_000;
+			while (!exited && Date.now() < killDeadline) {
+				await Bun.sleep(100);
+				exited = await gone();
+			}
+			if (!exited) {
+				return {
+					code: 2,
+					data: { overall: "INCOMPLETE", bead, state: ledger.state, detail: `driver pid ${String(driver.pid)} is still running after SIGTERM and SIGKILL; nothing was released`, problems: [], ledger: path },
+					errors: [{ code: "CANCEL_DRIVER_ALIVE", message: `driver pid ${String(driver.pid)} did not exit`, remediation: "Stop that pid by hand, then rerun pipeline cancel with --roles-gone once no process of this run is left; the request stays." }],
+					verification: "PERFORMED",
+				};
+			}
+			// SIGKILL skips the driver's own exit sweep; its role groups are left to the run reaper, which sweeps them
+			// asynchronously. Release nothing now; the request marked above makes the rerun need --roles-gone.
+			return {
+				code: 2,
+				data: { overall: "INCOMPLETE", bead, state: readLedger(path)?.state ?? ledger.state, detail: `driver pid ${String(driver.pid)} did not exit within ${String(CANCEL_WAIT_MS / 1000)}s and was SIGKILLed; its role processes are swept by the run reaper, so nothing was released yet`, problems: [], ledger: path },
+				errors: [{ code: "CANCEL_DRIVER_KILLED", message: `driver pid ${String(driver.pid)} was SIGKILLed`, remediation: "Check that no process of this run is left (its checkout paths), then rerun pipeline cancel with --roles-gone; the request stays." }],
+				verification: "PERFORMED",
+			};
+		}
+	} else {
+		how = leftover ? "finishing a cancel left incomplete" : driver === undefined ? "no driver recorded; finished the ledger here" : `driver pid ${String(driver.pid)} is not driving this run (${state === "live" ? "a serve process between ticks" : state}); finished the ledger here`;
+	}
+	// The driver's acknowledgement is the CANCELLED ledger its handler writes after sweeping its role groups. A recorded
+	// driver that is gone without it (killed by someone else, crashed, or a cancel of ours that SIGKILLed it) left its
+	// roles to the run reaper: nothing is released until the operator confirms them gone. A serve process between ticks
+	// runs no role of this bead, and a run with no driver record had not started one.
+	const after = readLedger(path)?.state;
+	if (after !== undefined && isTerminal(after) && !after.startsWith("CANCELLED:")) {
+		// The run ended on its own (CLOSED, BLOCKED, PARKED) while this cancel waited: its outcome stands.
+		try {
+			unlinkSync(cancelRequestPath(path));
+		} catch {
+			// Already gone.
+		}
+		return refusal("RUN_ENDED_FIRST", `${bead} ended ${after} before the cancel took effect; its outcome stands`, "Nothing was cancelled. A new run needs pipeline run --new-attempt.");
+	}
+	const acked = readLedger(path)?.state.startsWith("CANCELLED:") ?? false;
+	const unswept = driver !== undefined && !(state === "live" && driver.shared) && !acked;
+	if (unswept && !killedMark()) writeFileSync(cancelRequestPath(path), `${JSON.stringify({ reason, by, attempt: ledger.attempt, killed: true, at: new Date().toISOString() })}\n`, "utf8");
+	if ((unswept || killedMark()) && !rolesGone) return unconfirmed();
+	let current = readLedger(path) ?? ledger;
+	let problems: string[] = [];
+	// A writer that passed the cancelled-ledger check just before the cancel landed can still rename over it once: finish again until it holds.
+	for (let round = 0; round < 3 && (!current.state.startsWith("CANCELLED:") || existsSync(cancelRequestPath(path)) || holdLeft(current)); round += 1) {
+		const cwd = process.cwd();
+		try {
+			// The tracker is found from the working directory, so the claim is released from the bead's own repo.
+			process.chdir(repo);
+			problems = await cancelLedger(base.env, current, path, readCancelRequest(path, current.attempt) ?? { reason, by }, base.timeoutS, true);
+		} catch (error) {
+			if (!(error instanceof PipelineRefusal && error.code === "RUN_ENDED_FIRST")) throw error;
+			try {
+				unlinkSync(cancelRequestPath(path));
+			} catch {
+				// Already gone.
+			}
+			return refusal("RUN_ENDED_FIRST", error.message, "Nothing was cancelled; the run's own outcome stands. A new run needs pipeline run --new-attempt.");
+		} finally {
+			process.chdir(cwd);
+		}
+		current = readLedger(path) ?? current;
+		if (problems.length > 0) break;
+	}
+	if (!current.state.startsWith("CANCELLED:")) problems.push(`ledger is ${current.state}, not cancelled`);
+	if (holdLeft(current)) problems.push(`hold still recorded on ${current.reservation.paths.join(", ")}`);
+	if (existsSync(cancelRequestPath(path)) && problems.length === 0) problems.push("cancel request still present");
+	if (problems.length > 0) {
+		return {
+			code: 2,
+			data: { overall: "INCOMPLETE", bead, state: current.state, detail: how, problems, ledger: path },
+			errors: [{ code: "CANCEL_INCOMPLETE", message: problems.join("; "), remediation: "Fix the named condition, then rerun pipeline cancel; it finishes what is left." }],
+			verification: "PERFORMED",
+		};
+	}
+	return { code: 0, data: { overall: current.state, bead, state: current.state, detail: how, problems, ledger: path }, verification: "PERFORMED" };
 }
 
 async function runStats(request: ParsedCommand): Promise<CliOk> {
@@ -4672,7 +5046,7 @@ async function runStats(request: ParsedCommand): Promise<CliOk> {
 	return { code: 0, data: { overall: "OK", text }, verification: "PERFORMED" };
 }
 
-/** CLI entry for `omp-kit pipeline run|serve|digest|resume|stats`. Batch was replaced by the code dispatcher `serve`. */
+/** CLI entry for `omp-kit pipeline run|serve|digest|resume|stats|cancel`. Batch was replaced by the code dispatcher `serve`. */
 export async function pipelineCommand(request: ParsedCommand): Promise<CliOk> {
 	const sub = request.command.name === "pipeline" ? (request.argument ?? "").split(" ")[0] ?? "" : request.command.name;
 	if (sub === "run") return runOne(request);
@@ -4681,7 +5055,8 @@ export async function pipelineCommand(request: ParsedCommand): Promise<CliOk> {
 	if (sub === "digest") return runDigest(request);
 	if (sub === "resume") return runResume(request);
 	if (sub === "stats") return runStats(request);
-	return refusal("MISSING_ARGUMENT", "pipeline needs run|serve|digest|resume|stats", "Use omp-kit pipeline serve --repo PATH --result-dir DIR --once, or pipeline run --bead ID --repo PATH --result-dir DIR.");
+	if (sub === "cancel") return runCancel(request);
+	return refusal("MISSING_ARGUMENT", "pipeline needs run|serve|digest|resume|stats|cancel", "Use omp-kit pipeline serve --repo PATH --result-dir DIR --once, or pipeline run --bead ID --repo PATH --result-dir DIR.");
 }
 
 export { PACKET_BUDGET_BYTES };
