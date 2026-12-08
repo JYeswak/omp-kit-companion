@@ -15,6 +15,7 @@ would run for the staged paths (scripts/affected-tests.ts) and runs those the sa
 """
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -32,6 +33,32 @@ OVNFS_CHECKOUT_NAME = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}')
 # Pinned engine shared with fresh-gate's focused stage. Same tag, default
 # severity and checker options in both runners.
 SHELLCHECK_IMAGE = 'koalaman/shellcheck:v0.9.0'
+
+# LOADSCALED1 (ompkit-13jw7): scale the fixed per-command bound by the same
+# clamped host-load factor the fixture lane uses (load1/ncpu*4 in [1,4]), so a
+# wedged-or-slow daemon still fails UNJUDGED in seconds under load instead of
+# flaking a fixed 15 s bound when verdict slots fill after the sample.
+def load_factor(load1=None, ncpu=None) -> float:
+    """Clamped host-load factor in [1,4]; 1 when the load cannot be read."""
+    try:
+        current = os.getloadavg()[0] if load1 is None else load1
+        cores = (os.cpu_count() or 4) if ncpu is None else ncpu
+    except OSError:
+        return 1.0
+    if not cores or cores <= 0:
+        return 1.0
+    try:
+        factor = (float(current) / float(cores)) * 4.0
+    except (TypeError, ValueError, OverflowError):
+        return 1.0
+    if not math.isfinite(factor):
+        return 1.0
+    return max(1.0, min(4.0, factor))
+
+
+def scaled_deadline(base_s: float, load1=None, ncpu=None) -> float:
+    """Scale a fixed per-command bound by load_factor(); never below base."""
+    return base_s * load_factor(load1, ncpu)
 
 
 def shellcheck_judge(path, staging, env):
@@ -68,7 +95,7 @@ def shellcheck_judge(path, staging, env):
 
 
 def command(argv, env=None, cwd=None):
-    result = run(argv, deadline_s=15, grace_s=0.2, max_output_bytes=8 * 1024 * 1024,
+    result = run(argv, deadline_s=scaled_deadline(15), grace_s=0.2, max_output_bytes=8 * 1024 * 1024,
                  env=env, cwd=cwd)
     if result.timed_out or result.truncated:
         raise RuntimeError("command was not completely judged: " + str(argv))

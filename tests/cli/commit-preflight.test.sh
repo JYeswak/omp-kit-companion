@@ -6,6 +6,7 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")/../../scripts" && pwd -P)
 fixture_deadline=$(bun --no-env-file --config=/dev/null -e 'const { fixtureDeadlineS } = await import(process.argv[1]); console.log(fixtureDeadlineS(60));' "$here/../tests/cli/fixture-process.ts")
 exec python3 -B - "$here" "$fixture_deadline" "$@" <<'PY'
 import json
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -38,6 +39,18 @@ env.update(TMPDIR=str(root), GIT_CEILING_DIRECTORIES=str(root.parent), OMP_KIT_G
 passed = 0
 started = time.monotonic()
 try:
+    # LOADSCALED1 (ompkit-13jw7): the fixed per-command bound scales with the
+    # clamped host-load factor the fixture lane uses (load1/ncpu*4 in [1,4]).
+    # Old code has no scaler, so this box is red at the parent, green here.
+    probe_spec = importlib.util.spec_from_file_location('commit_preflight_load_probe', str(scripts / 'commit-preflight.py'))
+    assert probe_spec is not None and probe_spec.loader is not None
+    probe = importlib.util.module_from_spec(probe_spec)
+    probe_spec.loader.exec_module(probe)
+    assert probe.load_factor(0.0, 4) == 1.0
+    assert probe.load_factor(8.0, 4) == 4.0
+    assert probe.scaled_deadline(15, 0.0, 4) == 15.0
+    assert probe.scaled_deadline(15, 8.0, 4) == 60.0
+    passed += 1
     assert cmd(['git','init','-q',str(root)], env=env).rc == 0
     (root/'changelog.d').mkdir()
     (root/'changelog.d/seed.txt').write_text('seed\n')
