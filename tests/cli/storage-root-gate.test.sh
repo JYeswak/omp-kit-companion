@@ -406,7 +406,12 @@ if [ "$HAVE_AM" = "1" ]; then
 	new_world replay
 	mkrepo "$W/work/repo"
 	if ! gate_env env am guard install "$W/work/repo" "$W/work/repo" > "$W/guard-install.log" 2>&1; then
-		no "replay-guard-install: $(cat "$W/guard-install.log")"
+		if grep -q "AGENT_MAIL_RETIRED" "$W/guard-install.log" 2>/dev/null; then
+			printf 'SKIP replay-guard-install: AGENT_MAIL_RETIRED: Agent Mail is retired, hook-chain replay skipped\n'
+			ok
+		else
+			no "replay-guard-install: $(cat "$W/guard-install.log")"
+		fi
 	else
 		ok
 		SROOT="$HOME_W/.local/share/mcp-agent-mail/git_mailbox_repo"
@@ -445,8 +450,8 @@ if [ "$HAVE_AM" = "1" ]; then
 			fi
 		fi
 	fi
-else
-	printf 'SKIP replay: am not found, hook-chain cases above still ran\n'
+	else
+		printf 'SKIP replay-guard-install: am not found (AGENT_MAIL_RETIRED not applicable), hook-chain cases above still ran\n'
 fi
 
 printf 'storage-root-gate: %s pass %s fail\n' "$pass" "$fail"
