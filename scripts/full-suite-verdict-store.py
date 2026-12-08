@@ -1046,6 +1046,13 @@ def main() -> int:
     excuse_cmd.add_argument("--log", action="append", required=True)
     args = parser.parse_args()
     global quarantine_override, tracker_dir, br_command
+    # TREEFIRST1 (ompkit-trr2u): a malformed --tree is refused before any repository, judge or suite
+    # access, so `require-pass --tree not-a-hash` with missing roots still reports VERDICT_STORE_ERROR
+    # instead of a traceback from repository_root.
+    if args.action in ("path", "lookup", "require-pass", "flakes"):
+        if not valid_hex(args.tree, (40, 64)):
+            print("VERDICT_STORE_ERROR: tree must be a full Git tree hash", file=sys.stderr)
+            return 2
     tracker_dir = repository_root(args.repo) if getattr(args, "repo", None) else tracker_dir
     if getattr(args, "br", None):
         br_command = args.br
