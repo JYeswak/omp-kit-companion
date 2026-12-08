@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { fixturePycachePrefix } from "./cli/lib/fixture-pycache.ts";
 
@@ -19,7 +19,30 @@ process.umask(0o022);
 // tmux. Strip the session pin so socket discovery never resolves to the
 // runner's live session; suites that need tmux pass explicit env.
 for (const name of ["TMUX", "TMUX_PANE", "TMUX_TMPDIR"]) delete process.env[name];
-
 // PYCACHE1 (ompkit-fp72.120.16.249): every child that inherits this environment, whatever HOME a fixture
 // gives it, reuses one per-checkout bytecode cache; an explicit caller PYTHONPYCACHEPREFIX is kept.
 process.env.PYTHONPYCACHEPREFIX = fixturePycachePrefix();
+
+// MOUNTSAFE1 (ompkit-ra24g): every test process resolves ovnfs to the kit shim, so a test with a private
+// state can never take /Users/josh/checkouts. The shim (scripts/ovnfs-shim.sh) refuses an alternate-state
+// autostart on the live mount; prepending its install directory here covers children spawned from
+// process.env. A test that names OVNFS_MOUNT keeps its own mount and the real binary.
+if (!process.env.OVNFS_MOUNT) {
+	const kitRoot = resolve(import.meta.dir, "..");
+	const shimBin = resolve(kitRoot, "var/agent-tmp/ovnfs-shim-bin");
+	const shim = resolve(kitRoot, "scripts/ovnfs-shim.sh");
+	mkdirSync(shimBin, { recursive: true });
+	const link = resolve(shimBin, "ovnfs");
+	let current: string | null = null;
+	try {
+		current = readlinkSync(link);
+	} catch {
+		current = null;
+	}
+	if (current !== shim) {
+		rmSync(link, { force: true });
+		symlinkSync(shim, link);
+	}
+	const parts = (process.env.PATH ?? "").split(":").filter(part => part !== "" && part !== shimBin);
+	process.env.PATH = [shimBin, ...parts].join(":");
+}
