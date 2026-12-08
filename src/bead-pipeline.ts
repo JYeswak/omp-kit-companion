@@ -1599,7 +1599,7 @@ async function prepareParentCheckout(ledger: PipelineLedger, env: Env, timeoutS:
 /**
  * Judge the builder's candidate against the notes gate before any reviewer is
  * spawned: one commit on the parent, exactly one `Bead:` line and it is the
- * `Bead: <id>` trailer in the last message paragraph, and the fragment added
+ * `Bead: <id>` trailer as the final message line, and the fragment added
  * or modified by the candidate when shipped paths changed. Returns the exact reasons, or null when the commit is well formed.
  */
 export async function commitFormatProblem(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<string | null> {
@@ -1616,11 +1616,10 @@ export async function commitFormatProblem(ledger: PipelineLedger, env: Env, time
 	}
 	const message = await runGit(env, checkout.path, ["log", "-1", "--format=%B", candidate], timeoutS);
 	const lines = message.stdout.trimEnd().split("\n");
-	let start = lines.length;
-	while (start > 0 && (lines[start - 1] ?? "").trim() !== "") start -= 1;
+	const lastLine = (lines[lines.length - 1] ?? "").trim();
 	const beadLines = lines.filter((line) => line.trim().startsWith("Bead:"));
 	const trailer = `Bead: ${ledger.bead}`;
-	if (message.rc !== 0 || beadLines.length !== 1 || beadLines[0]!.trim() !== trailer || !lines.slice(start).some((line) => line.trim() === trailer)) {
+	if (message.rc !== 0 || beadLines.length !== 1 || beadLines[0]!.trim() !== trailer || lastLine !== trailer) {
 		problems.push(`the commit message must end with exactly one "Bead:" line, the trailer line "${trailer}"`);
 	}
 	const names = await runGit(env, checkout.path, ["diff", "--name-only", "--no-renames", ledger.parent, candidate, "--"], timeoutS);

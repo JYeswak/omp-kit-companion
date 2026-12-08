@@ -225,3 +225,8 @@ test("a pre-existing fragment the candidate never touched is refused", async () 
 	const problem = await problemFor((repo) => shippedChange(repo, ["feat [test]", `Bead: ${BEAD}`], null));
 	expect(problem).toContain("changelog.d/ztgjv.md is not added or changed by the commit");
 });
+
+test("a trailer followed by another paragraph is refused", async () => {
+	const problem = await problemFor((repo) => shippedChange(repo, ["feat [test]", `Bead: ${BEAD}`, "trailing paragraph"], "- new note\n"));
+	expect(problem).toContain(`trailer line "Bead: ${BEAD}"`);
+});
