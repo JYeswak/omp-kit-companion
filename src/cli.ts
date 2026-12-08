@@ -3,7 +3,7 @@ import { runReservation } from "./board-reservations-cli.ts";
 import { pipelineCommand } from "./bead-pipeline.ts";
 import { preflightBead, preflightCommit } from "./preflight.ts";
 import { sliceVerify } from "./slice-verify.ts";
-import { liveReadback, liveReadbackAll, verifyBead, verifyMigrationCount, verifyProject } from "./verify.ts";
+import { liveReadback, liveReadbackAll, recordBox, verifyBead, verifyMigrationCount, verifyProject } from "./verify.ts";
 import { readLoopCloseConfig, runLoopClose, type LoopCloseConfig } from "./loop-close.ts";
 import { gateEventsPath } from "../extensions/gate-events.ts";
 import { inspectModelLedger, observeWorkingModel, MODEL_JOURNAL_WINDOW_BYTES, MODEL_LEDGER_MAX_FILES, MODEL_LEDGER_MAX_READ_BYTES, MODEL_LEDGER_RETENTION_DAYS, MODEL_LEDGER_MAX_DAY_BYTES, MODEL_LEDGER_MAX_EVENT_BYTES } from "./model-ledger.ts";
@@ -433,9 +433,11 @@ function parse(args: readonly string[]): ParseResult {
 	} else if ((!command.argument && rest.length) || (command.argument && rest.length > (command.maxArguments ?? (command.name === "help" ? 2 : 1)))) {
 		return { failure: refusal("UNEXPECTED_ARGUMENT", `Unexpected argument: ${rest[0]}`, `Run omp-kit help ${command.name}.`), json };
 	}
-	// A subcommand that declares --all accepts the flag in place of its positional (service status/doctor --all).
-	const allDeclared = (parent ? [...parent.flags, ...command.flags] : command.flags).some((flag) => flag.name === "--all");
-	if (command.argument && !rest.length && command.name !== "help" && command.name !== "heavy" && !rchLease && !flags.has("--help") && !(flags.has("--all") && allDeclared)) return { failure: refusal("MISSING_ARGUMENT", `${command.name} needs ${command.argument}`, `Run omp-kit help ${command.name}.`), json };
+// A subcommand that declares --all accepts the flag in place of its positional (service status/doctor --all).
+// BOXRECORD1 (ompkit-89qba): verify --record likewise stands alone, proposing a box with no bead.
+// BOXRECORD-FINDING1 (ompkit-284oo): --record stands alone and refuses verifier flags; see the verify handler.
+const declaredFlags = (parent ? [...parent.flags, ...command.flags] : command.flags).map((flag) => flag.name);
+if (command.argument && !rest.length && command.name !== "help" && command.name !== "heavy" && !rchLease && !flags.has("--help") && !(flags.has("--all") && declaredFlags.includes("--all")) && !(flags.has("--record") && declaredFlags.includes("--record"))) return { failure: refusal("MISSING_ARGUMENT", `${command.name} needs ${command.argument}`, `Run omp-kit help ${command.name}.`), json };
 	const scope = flags.get("--scope");
 	if (typeof scope === "string") {
 		const grammar = (parent ? [...parent.flags, ...command.flags] : command.flags).find((flag) => flag.name === "--scope")?.value;
@@ -5488,6 +5490,23 @@ registerCommandHandler("verify", async request => {
 	// SELFREPLAY1 (ompkit-1elej): the assignee's own pre-handover replay of the exact published export; it stands alone.
 	const selfReplay = request.flags.get("--self-replay") === true;
 	if (selfReplay && (dryRun || request.flags.get("--live-readback") === true || verifier !== undefined)) return refusal("INVALID_FLAG", "--self-replay cannot combine with --dry-run, --live-readback or a background verifier", "Use omp-kit verify BEAD --export SHA --self-replay on its own, as the bead's assignee.");
+	// BOXRECORD1 (ompkit-89qba): `--record` is a thin wrapper over recordBox: it runs
+	// one command with the bounded runner and prints the proposed box; it never touches a bead.
+	// BOXRECORD-FINDING1 (ompkit-284oo): the code side is right: --record stands alone, takes
+	// no BEAD positional, and refuses --dry-run, --live-readback, --all, verifier flags and --self-replay.
+	const recordCmd = request.flags.get("--record");
+	if (recordCmd !== undefined) {
+		if (request.argument) return refusal("UNEXPECTED_ARGUMENT", "--record takes no bead argument", "Run omp-kit verify --record \"COMMAND\" with no BEAD; --record proposes a box without touching any bead.");
+		if (dryRun || request.flags.get("--live-readback") === true || request.flags.get("--all") === true || verifier !== undefined) return refusal("INVALID_FLAG", "--record cannot combine with --dry-run, --live-readback, --all or a background verifier", "Run omp-kit verify --record \"COMMAND\" on its own.");
+		if (selfReplay) return refusal("INVALID_FLAG", "--record cannot combine with --self-replay", "Run omp-kit verify --record \"COMMAND\" on its own.");
+		try {
+			const rec = await recordBox(recordCmd.trim(), { cwd: repo });
+			return { code: 0, data: request.json ? { overall: "OK", box: rec.box, command: rec.command, rc: rec.rc, observed: rec.observed, expected: rec.expected } : { text: rec.box }, verification: "PERFORMED" };
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			return { code: 1, data: { overall: "UNVERIFIED" }, errors: [{ code: "RECORD_REFUSED", message, remediation: "Run a command that exits completely and prints the claimed text; nothing was recorded." }], verification: "NOT_RUN" };
+		}
+	}
 	if (request.flags.get("--live-readback") === true) {
 		if (!actor) return refusal("NO_SEAT_IDENTITY", "no --actor and no AGENT_NAME", "Pass --actor NAME or export AGENT_NAME.");
 		if (request.flags.get("--all") === true) {
