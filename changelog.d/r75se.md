@@ -1,0 +1,2 @@
+### Added
+- TRIAGERETIRE1: `docs/conveyor-stopgaps.md` inventories the 11 live `.triage` conveyor stopgaps with the kit bead that retires each (SERVEON1, FLOORANDON1/2, ROUTESERVE1, NEWATTEMPT1, FLOORMETRICS2, new ATTEMPTLOG1 `ompkit-tt9m9`); `scripts/conveyor-stopgaps-check.sh` prints `live/unretired/in_use` and exits 1 while any live row lacks a bead. The bead cell must terminate the `ompkit-` token at a backtick, space, paren, or end, so `ompkit-fzkta!` is unretired.
