@@ -2609,8 +2609,15 @@ function readLandLease(path: string): LandLeaseRecord | null {
  * One file per repository; the holder is this process's pid and start time.
  */
 async function landLeasePath(env: Env, repo: string, timeoutS: number): Promise<string> {
-	const dir = await runGit(env, repo, ["rev-parse", "--absolute-git-dir"], timeoutS);
-	const root = dir.stdout.trim();
+	// Repo-wide, not worktree-wide: a linked worktree has its own git dir but shares the main
+	// worktree's common dir, so two lands on different worktrees of one repository take the same
+	// lease (LANDRACE1). Ancient gits without --git-common-dir fall back to the absolute git dir.
+	const common = await runGit(env, repo, ["rev-parse", "--git-common-dir"], timeoutS);
+	const dir = common.rc === 0 && common.stdout.trim() !== ""
+		? common
+		: await runGit(env, repo, ["rev-parse", "--absolute-git-dir"], timeoutS);
+	const raw = dir.stdout.trim();
+	const root = raw.startsWith("/") ? raw : join(repo, raw);
 	if (dir.rc !== 0 || root === "") {
 		throw new PipelineDeferral({ code: "land-lease", blocked: "BLOCKED:land-lease", detail: `land lease refused: git dir of ${repo} is unreadable (rc ${String(dir.rc)})`, from: "LANDING" });
 	}

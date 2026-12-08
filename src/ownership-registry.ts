@@ -302,14 +302,14 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		census: null, noCensus: "one small dedup map plus one appended run row per state root, rewritten in place; nothing accumulates to count", ownerBead: "ompkit-1ra0d.211",
 	},
 	{
-		id: "land-lease", title: "Conveyor land lease <git-dir>/omp-kit/land-lease.json (pid, process start, bead, acquired at)",
+		id: "land-lease", title: "Conveyor land lease <git-common-dir>/omp-kit/land-lease.json (pid, process start, bead, acquired at)",
 		rows: [], class: "RELEASE", ownerKey: "pid+start", scope: "cli-run", survivesRespawn: false,
 		writers: ["src/bead-pipeline.ts"],
 		cancel: "the land station unlinks the file when the qualify-to-push window ends, including when land refuses",
 		crash: "the next acquire takes a hold whose pid is dead, reused or zombie (probeIncarnation); an unreadable record is removed and the acquire retries",
 		respawn: "the holder is the pipeline process, not a seat; a new process finds the old pid dead and takes the lease",
 		terminal: { outcome: "released", producer: "src/bead-pipeline.ts releaseLandLease at the end of the land station" },
-		census: null, noCensus: "one lock file per repository git dir, removed when the land window ends; a leftover is a dead holder's file and the next acquire reclaims it", ownerBead: "ompkit-odae1",
+		census: null, noCensus: "one lock file per repository git common dir, removed when the land window ends; a leftover is a dead holder's file and the next acquire reclaims it", ownerBead: "ompkit-odae1",
 	},
 ];
 

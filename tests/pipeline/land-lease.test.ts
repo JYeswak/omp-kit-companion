@@ -1,11 +1,12 @@
 /**
  * LANDRACE1 (ompkit-odae1): two runs that reach land together must not both qualify. The land station holds a
  * repo-wide single-writer lease for the qualify-to-push window, so the second waits, then qualifies against the
- * first's landed tip and lands on its first try. A LAND_EXACT_PARENT_CHANGED refusal whose fetched tip is already
- * the candidate parent is DEFERRED:land-parent, not a reservation.
+ * first's landed tip and lands on its first try. Repo-wide includes linked worktrees: they share the main
+ * worktree's git common dir, so a land from a worktree waits on the same lease. A LAND_EXACT_PARENT_CHANGED
+ * refusal whose fetched tip is already the candidate parent is DEFERRED:land-parent, not a reservation.
  *
  * The module under test is loaded through PIPELINE_MODULE so the planted box can point this same test at the parent
- * commit's src/bead-pipeline.ts, which lets both qualify at once.
+ * commit's src/bead-pipeline.ts, which lets both qualify at once (and takes a per-worktree lease).
  */
 import { expect, test } from "bun:test";
 import { run as kitRun } from "../../src/kitlib/run.ts";
@@ -44,8 +45,9 @@ async function withOrigin(h: Harness): Promise<void> {
  * enters while the first is still inside land. The hold keeps that window open long enough for a peer that was
  * started after `land-entered` to arrive.
  */
-function installLand(h: Harness): string {
+function installLand(h: Harness, extraRepos: string[] = []): string {
 	const real = join(h.bin, "omp-kit");
+	const pushRepos = [h.repo, ...extraRepos].map((r) => `"${r}"`).join(" ");
 	renameSync(real, join(h.bin, "omp-kit.base"));
 	const log = join(h.dir, "land.log");
 	const marker = join(h.dir, "land-in-flight");
@@ -67,7 +69,11 @@ if ! mkdir "${marker}" 2>/dev/null; then
 fi
 echo "$sha parent=$par" >> "${log}"
 date > "${entered}"
-if ! git -C "${h.repo}" push -q origin "$sha:refs/heads/main"; then
+pushed=""
+for r in ${pushRepos}; do
+	if git -C "$r" push -q origin "$sha:refs/heads/main" 2>/dev/null; then pushed=1; break; fi
+done
+if [ -z "$pushed" ]; then
 	rmdir "${marker}"
 	echo "RESERVED_BY: src/ll.txt held by OtherSeat"
 	exit 1
@@ -97,10 +103,10 @@ function runEnv(h: Harness, extra: Record<string, string> = {}): Record<string, 
 	return { ...h.env, ...ambient, PIPELINE_TIMEOUT_S: "120", LAND_LEASE_HOLD_S: HOLD_S, ...extra };
 }
 
-async function runOne(h: Harness, bead: string, extra: Record<string, string> = {}): Promise<{ state: string; detail: string }> {
+async function runOne(h: Harness, bead: string, extra: Record<string, string> = {}, repo?: string): Promise<{ state: string; detail: string }> {
 	const result = await mod.runBeadPipeline({
 		bead,
-		repo: h.repo,
+		repo: repo ?? h.repo,
 		parent: h.parent,
 		resultDir: h.resultDir,
 		boardChannel: "testchan",
@@ -160,6 +166,44 @@ test("two runs reach land together: the lease makes the second wait, qualify aga
 	expect(typeof openerLedger.landTiming?.qualifyMs).toBe("number");
 	expect(typeof waiterLedger.landTiming?.qualifyMs).toBe("number");
 	expect(waiterLedger.shas.landed).toBe(waiter?.sha);
+}, fixtureDeadlineS(240) * 1000);
+
+test("the lease is repo-wide across worktrees: a land from a linked worktree waits on the same lease", async () => {
+	const h = await makeHarness();
+	await withOrigin(h);
+	const wt = join(h.dir, "wt");
+	await git(h, h.repo, "worktree", "add", "--detach", wt);
+	const log = installLand(h, [wt]);
+	h.mkBead("kit-llw1", { paths: "src/llw1.txt tests/llw1.test.txt" });
+	h.mkBead("kit-llw2", { paths: "src/llw2.txt tests/llw2.test.txt" });
+
+	const first = runOne(h, "kit-llw1", {}, h.repo);
+	const entered = await waitForFile(join(h.dir, "land-entered"), 60_000);
+	expect(entered).toBe(true);
+	const second = runOne(h, "kit-llw2", {}, wt);
+	const [a, b] = await Promise.all([first, second]);
+
+	expect({ first: a.state, second: b.state, overlap: existsSync(join(h.dir, "land-overlap")) }).toEqual({
+		first: "CLOSED",
+		second: "CLOSED",
+		overlap: false,
+	});
+	const lands = landLog(log);
+	expect(lands.length).toBe(2);
+	const opener = lands.find((line) => line.parent === h.parent);
+	const waiter = lands.find((line) => line.parent !== h.parent);
+	expect(opener).toBeDefined();
+	expect(waiter?.parent).toBe(opener?.sha);
+	expect(lands.filter((line) => line.sha === waiter?.sha).length).toBe(1);
+
+	const openerLedger = ledgerOf(h, opener?.sha === ledgerOf(h, "kit-llw1").shas.landed ? "kit-llw1" : "kit-llw2");
+	const waiterBead = openerLedger.bead === "kit-llw1" ? "kit-llw2" : "kit-llw1";
+	const waiterLedger = ledgerOf(h, waiterBead);
+	expect(waiterLedger.landTiming?.waitMs).toBeGreaterThan(0);
+	expect(typeof openerLedger.landTiming?.qualifyMs).toBe("number");
+	expect(typeof waiterLedger.landTiming?.qualifyMs).toBe("number");
+	expect(waiterLedger.shas.landed).toBe(waiter?.sha);
+	await git(h, h.repo, "worktree", "remove", "--force", wt);
 }, fixtureDeadlineS(240) * 1000);
 
 test("a LAND_EXACT_PARENT_CHANGED refusal whose tip is already the candidate parent records DEFERRED:land-parent", async () => {
