@@ -201,10 +201,12 @@ def setpgid_tree(leader_file: Path, grandchild_file: Path, leader_exits: bool = 
             "    os.setpgid(0,0)\n"
             "    null=os.open(os.devnull,os.O_RDWR)\n"
             "    [os.dup2(null,fd) for fd in (0,1,2)]\n"
-            f"    open({str(grandchild_file)!r},'w').write(str(os.getpid()))\n"
+            f"    open({str(grandchild_file) + '.tmp'!r},'w').write(str(os.getpid()))\n"
+            f"    os.replace({str(grandchild_file) + '.tmp'!r},{str(grandchild_file)!r})\n"
             "    time.sleep(300)\n"
             "    os._exit(0)\n"
-            f"open({str(leader_file)!r},'w').write(str(os.getpid()))\n"
+            f"open({str(leader_file) + '.tmp'!r},'w').write(str(os.getpid()))\n"
+            f"os.replace({str(leader_file) + '.tmp'!r},{str(leader_file)!r})\n"
             + tail)
 
 
@@ -227,7 +229,7 @@ class ParentDeath(Scratch):
 
     def control(self) -> int:
         pidfile = self.tmp / "control.pid"
-        self.background(["sh", "-c", f'echo $$ > "{pidfile}"; exec sleep 300'])
+        self.background(["sh", "-c", 'echo $$ > "$1.tmp" && mv "$1.tmp" "$1" || exit 125; exec sleep 300', "control", str(pidfile)])
         pid = read_pid(pidfile)
         self.pids.append(pid)
         return pid
@@ -236,7 +238,8 @@ class ParentDeath(Scratch):
         pidfile = self.tmp / "caller.pid"
         code = ("import os,sys;sys.path.insert(0,%r);import pysafe\n"
                 "open(%r,'w').write(str(os.getpid()))\n"
-                "pysafe.run_bounded(%r, 900)\n") % (str(HELPER.parent), str(pidfile), child_argv)
+                "os.replace(%r,%r)\n"
+                "pysafe.run_bounded(%r, 900)\n") % (str(HELPER.parent), str(pidfile) + ".tmp", str(pidfile) + ".tmp", str(pidfile), child_argv)
         worker = self.background([sys.executable, "-c", code])
         pid = read_pid(pidfile)
         self.pids.append(pid)
@@ -256,7 +259,7 @@ class ParentDeath(Scratch):
     def test_sigterm_then_sigkill_caller_without_run_main_reaps_the_child_session(self) -> None:
         control = self.control()
         pidfile = self.tmp / "child.pid"
-        worker, caller = self.caller(["sh", "-c", f'echo $$ > "{pidfile}"; exec sleep 300'])
+        worker, caller = self.caller(["sh", "-c", 'echo $$ > "$1.tmp" && mv "$1.tmp" "$1" || exit 125; exec sleep 300', "child", str(pidfile)])
         child = read_pid(pidfile)
         self.pids.append(child)
         self.kill_caller(worker, caller, (signal.SIGTERM, signal.SIGKILL))

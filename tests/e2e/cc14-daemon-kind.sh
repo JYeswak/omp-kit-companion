@@ -122,10 +122,14 @@ time.sleep(600)
 EOF
 python3 "$WORK/hold_lock.py" "$WORK/home/.local/state/omp-kit/jobs" > "$WORK/hold.out" 2>&1 &
 HOLDER_PID=$!
-for _ in $(seq 1 50); do grep -q HOLDER-READY "$WORK/hold.out" 2>/dev/null && break; sleep 0.2; done
-# shellcheck disable=SC2086
-$KIT service run cc --json > "$WORK/run75.json" 2>/dev/null; RUN_EXIT=$?
-RUN_STATUS="$(python3 -c 'import json;print(json.load(open("'"$WORK/run75.json"'"))["data"].get("status",""))' 2>/dev/null)"
+for _ in $(seq 1 50); do grep -qx HOLDER-READY "$WORK/hold.out" 2>/dev/null && break; sleep 0.2; done
+RUN_EXIT=2
+RUN_STATUS=HOLDER_NOT_READY
+if grep -qx HOLDER-READY "$WORK/hold.out" 2>/dev/null; then
+	# shellcheck disable=SC2086
+	$KIT service run cc --json > "$WORK/run75.json" 2>/dev/null; RUN_EXIT=$?
+	RUN_STATUS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["data"].get("status",""))' "$WORK/run75.json" 2>/dev/null)"
+fi
 kill -9 "$HOLDER_PID" 2>/dev/null; wait 2>/dev/null
 if [ "$RUN_EXIT" = "75" ] && [ "$RUN_STATUS" = "ALREADY_RUNNING" ]; then
 	step "single_instance_lock" "exit 75 ALREADY_RUNNING" "exit $RUN_EXIT $RUN_STATUS" "true" "$RUN_EXIT"

@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { gitReadArgv, RLIMIT_PROLOGUE, run, runSync, type RunOptions, type RunResult, type RunSyncOptions, type RunTimings } from "../../src/kitlib/run";
 import { safePid } from "../../src/kitlib/proc";
+import { pollUntil } from "../../src/kitlib/poll";
 import { PYSAFE_SHA256, PYSAFE_SOURCE_BASE64 } from "../../src/kitlib/pysafe-source";
 import { fixtureDeadlineS } from "./fixture-process";
 
@@ -444,12 +445,12 @@ process.exit(existsSync(${JSON.stringify(ready)}) ? 0 : 9);`;
 		const module = join(import.meta.dir, "../../src/kitlib/run.ts");
 		const script = `import { existsSync } from "node:fs";
 import { run } from ${JSON.stringify(module)};
-void run(["/bin/sh", "-c", ${JSON.stringify(`echo $$ > '${childPid}'; exec sleep 300`)}], { deadline_s: 900 });
+void run(["/bin/sh", "-c", ${JSON.stringify(`echo $$ > '${childPid}.tmp' && mv '${childPid}.tmp' '${childPid}' || exit 1; exec sleep 300`)}], { deadline_s: 900 });
 for (let tries = 0; !existsSync(${JSON.stringify(childPid)}) && tries < 200; tries++) await Bun.sleep(25);
 process.kill(process.pid, "SIGKILL");`;
 		// The control is an unrelated session this test owns through run(); the abort below ends it.
 		const stopControl = new AbortController();
-		const control = run(["/bin/sh", "-c", 'echo $$ > "$1"; exec sleep 300', "control", controlPid], { deadline_s: fixtureDeadlineS(), signal: stopControl.signal });
+		const control = run(["/bin/sh", "-c", 'echo $$ > "$1.tmp" && mv "$1.tmp" "$1" || exit 1; exec sleep 300', "control", controlPid], { deadline_s: fixtureDeadlineS(), signal: stopControl.signal });
 		let child = 0;
 		try {
 			const parent = await run([process.execPath, "-e", script], { deadline_s: fixtureDeadlineS() });
@@ -462,7 +463,12 @@ process.kill(process.pid, "SIGKILL");`;
 				try { process.kill(child, 0); await Bun.sleep(50); } catch { gone = true; }
 			}
 			expect(gone).toBe(true);
-			const controlLeader = Number(readFileSync(controlPid, "utf8").trim());
+			const published = await pollUntil(() => existsSync(controlPid), {
+				deadline_s: fixtureDeadlineS(5), interval_s: 0.025,
+				classify: (ready) => ready ? "success" : "retry",
+			});
+			expect(published.outcome).toBe("success");
+			const controlLeader = safePid(readFileSync(controlPid, "utf8"));
 			expect(() => process.kill(controlLeader, 0)).not.toThrow();
 		} finally {
 			if (child > 1) { try { process.kill(safePid(child), "SIGKILL"); } catch { /* already gone */ } }
@@ -476,7 +482,7 @@ process.kill(process.pid, "SIGKILL");`;
 		const module = join(import.meta.dir, "../../src/kitlib/run.ts");
 		const script = `import { existsSync } from "node:fs";
 import { run } from ${JSON.stringify(module)};
-void run(["/bin/sh", "-c", ${JSON.stringify(`echo $$ > '${childPid}'; exec sleep 300`)}], { deadline_s: 900, outlive_parent: true });
+void run(["/bin/sh", "-c", ${JSON.stringify(`echo $$ > '${childPid}.tmp' && mv '${childPid}.tmp' '${childPid}' || exit 1; exec sleep 300`)}], { deadline_s: 900, outlive_parent: true });
 for (let tries = 0; !existsSync(${JSON.stringify(childPid)}) && tries < 200; tries++) await Bun.sleep(25);
 process.kill(process.pid, "SIGKILL");`;
 		let child = 0;
@@ -508,7 +514,7 @@ process.kill(process.pid, "SIGKILL");`;
 		const module = join(import.meta.dir, "../../src/kitlib/run.ts");
 		writeFileSync(entry, `import { existsSync } from "node:fs";
 import { run } from ${JSON.stringify(module)};
-void run(["/bin/sh", "-c", ${JSON.stringify(`echo $$ > '${childPid}'; exec sleep 300`)}], { deadline_s: 900 }).catch((error: unknown) => { console.error(String(error)); process.exit(7); });
+void run(["/bin/sh", "-c", ${JSON.stringify(`echo $$ > '${childPid}.tmp' && mv '${childPid}.tmp' '${childPid}' || exit 1; exec sleep 300`)}], { deadline_s: 900 }).catch((error: unknown) => { console.error(String(error)); process.exit(7); });
 for (let tries = 0; !existsSync(${JSON.stringify(childPid)}) && tries < 200; tries++) await Bun.sleep(25);
 process.kill(process.pid, "SIGKILL");
 `);

@@ -5,7 +5,7 @@
 // what was sent (and that a token went nowhere but an api.github.com-shaped authority).
 import { run } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const FIXTURE_REPO = "JYeswak/omp-kit-companion";
@@ -107,7 +107,8 @@ if (import.meta.main) {
 	const api = startGithubApi({ version: flag("--version") });
 	const replace = flag("--replace-archive");
 	if (replace) api.onSourceLookup = () => writeFileSync(replace, "substituted original archive");
-	writeFileSync(portFile, `${new URL(api.url).port}\n`);
+	writeFileSync(`${portFile}.tmp`, `${new URL(api.url).port}\n`);
+	renameSync(`${portFile}.tmp`, portFile);
 	setInterval(() => {
 		try { process.kill(parent, 0); } catch { api.stop(); process.exit(0); }
 	}, 500);

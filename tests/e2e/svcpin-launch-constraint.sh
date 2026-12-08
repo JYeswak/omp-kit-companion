@@ -18,10 +18,9 @@
 #   cdhashes, A and B; a stable link -> active link -> A (the kit's
 #   ~/.local/bin/omp-kit -> ~/.local/opt/omp-kit/bin/omp-kit -> releases/<v>
 #   shape); a LaunchAgent with StartInterval 10 running the stable link.
-# Steps: bootstrap; wait (up to --pin-wait seconds) for 2 runs of A and for
-# BTM to attach its launch requirement; flip the active link to B (the
-# activation); observe for --observe seconds; boot the label out and remove
-# its plist (also on interrupt).
+# Steps: wait for BTM notification and a launch requirement within --pin-wait,
+# then flip to B. Within --observe, wait for a launch violation (kill) or two
+# completed B spawns (survive). Always boot out the disposable label.
 #
 # --launch direct  ProgramArguments[0] is the stable link (the pre-fix kit plist).
 # --launch sh      ProgramArguments are /bin/sh -c 'exec "$0" "$@"' LINK tick
@@ -62,17 +61,19 @@ case "$OBSERVE$PIN_WAIT" in *[!0-9]*|"") echo "--observe and --pin-wait must be 
 [ "$(uname -s)" = Darwin ] || { echo "macOS only" >&2; exit 2; }
 
 DOMAIN="gui/$(id -u)"
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P) || exit 2
+bounded() { sh "$REPO/scripts/limit-process-tree.sh" 5 "$@"; }
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 RUNS="$WORK/runs.log"
 mkdir -p "$WORK/releases/a" "$WORK/releases/b" "$WORK/bin" || exit 2
 : > "$RUNS"
 
 cleanup() {
-	launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1
+	bounded launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1
 	rm -f "$PLIST"
 }
 trap 'cleanup; exit 2' INT TERM HUP
-if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+if bounded launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
 	echo "$LABEL is already loaded; refusing to reuse it" >&2; exit 2
 fi
 
@@ -128,47 +129,78 @@ EOF
 count() { grep -c "^$1 " "$RUNS"; }
 START=$(date '+%Y-%m-%d %H:%M:%S')
 write_plist register
-launchctl bootstrap "$DOMAIN" "$PLIST" || { cleanup; exit 2; }
+bounded launchctl bootstrap "$DOMAIN" "$PLIST" || { cleanup; exit 2; }
 
-# A first bootstrap registers a new item "not notified"; launchd asks for a
-# launch requirement ("first run LWCR update", later "repair LWCR update", which
-# attaches the BTM uuid: "managed LWCR", and "has LWCR" when it pins the
-# program's cdhash) only for an item BTM already marks notified. Give BTM 20 s
-# to post its advisory, then rewrite and bootstrap again (the kit's own
-# `service install` shape), and flip only once the requirement is attached.
-sleep 20
-launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1
+# An advisory being posted does not mark the item notified. Only a notified
+# item is eligible for an LWCR request. Registration and pinning share a budget.
+collect_log() {
+	bounded log show --style compact --info --debug --start "$1" --predicate "$2" > "$WORK/log-raw.txt" 2>&1 || return 1
+	grep -F -e "$LABEL" -e "$WORK" "$WORK/log-raw.txt" > "$WORK/launchd.log"
+	[ "$?" -le 1 ]
+}
+inconclusive() {
+	cleanup
+	printf '{"verdict":"INCONCLUSIVE","reason":"%s"}\n' "$1"
+	exit 3
+}
+pin_deadline=$(($(date +%s) + PIN_WAIT))
+while :; do
+	collect_log "$START" 'process == "smd" OR process == "backgroundtaskmanagementd"' &&
+		grep -Fq 'disposition=[enabled, allowed, notified]' "$WORK/launchd.log" && break
+	[ "$(date +%s)" -lt "$pin_deadline" ] || inconclusive btm_notification_unobserved
+	sleep 1
+done
+bounded launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1
 write_plist pin
-launchctl bootstrap "$DOMAIN" "$PLIST" || { cleanup; exit 2; }
-waited=0
-while [ $waited -lt "$PIN_WAIT" ]; do
-	launchctl print "$DOMAIN/$LABEL" > "$WORK/print-before.txt" 2>&1
-	if [ "$(count A)" -ge 2 ] && grep -q "managed LWCR" "$WORK/print-before.txt"; then
+bounded launchctl bootstrap "$DOMAIN" "$PLIST" || { cleanup; exit 2; }
+while :; do
+	if bounded launchctl print "$DOMAIN/$LABEL" > "$WORK/print-before.txt" 2>&1 &&
+		[ "$(count A)" -ge 2 ] && grep -q "managed LWCR" "$WORK/print-before.txt"; then
 		if [ "$LAUNCH" = sh ] || grep -q "has LWCR" "$WORK/print-before.txt"; then break; fi
 	fi
-	sleep 2; waited=$((waited + 2))
+	[ "$(date +%s)" -lt "$pin_deadline" ] || inconclusive launch_requirement_unobserved
+	sleep 1
 done
 A_BEFORE=$(count A)
 if grep -q "has LWCR" "$WORK/print-before.txt"; then PINNED=true; else PINNED=false; fi
 if grep -q "managed LWCR" "$WORK/print-before.txt"; then MANAGED=true; else MANAGED=false; fi
 PROPS=$(sed -n 's/^[[:space:]]*properties = //p' "$WORK/print-before.txt" | head -n 1)
 FLIP=$(date '+%Y-%m-%d %H:%M:%S')
-ln -sfn "$WORK/releases/b/svcpin" "$WORK/bin/active.new" && mv -f "$WORK/bin/active.new" "$WORK/bin/active"
-if [ $REBOOT -eq 1 ]; then
-	launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1
-	launchctl bootstrap "$DOMAIN" "$PLIST" || { cleanup; exit 2; }
+if ! ln -sfn "$WORK/releases/b/svcpin" "$WORK/bin/active.new" ||
+	! mv -f "$WORK/bin/active.new" "$WORK/bin/active"; then
+	cleanup
+	exit 2
 fi
-sleep "$OBSERVE"
-if launchctl print "$DOMAIN/$LABEL" > "$WORK/print-after.txt" 2>&1; then LOADED=true; else LOADED=false; fi
+if [ "$REBOOT" -eq 1 ]; then
+	bounded launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1
+	bounded launchctl bootstrap "$DOMAIN" "$PLIST" || { cleanup; exit 2; }
+fi
+
+# Join each B spawn to its launchd exit record by PID. An empty log is not
+# proof of survival: log delivery can lag even after the B sentinel is written.
+two_completed_b_spawns() {
+	awk '
+		FNR == NR { if ($1 == "B" && $3 == 1) b[$2] = 1; next }
+		/exited due to exit\(3\)/ {
+			for (pid in b) if (index($0, " [" pid "]:]")) { delete b[pid]; completed++ }
+		}
+		END { exit !(completed >= 2) }
+	' "$RUNS" "$WORK/launchd.log"
+}
+observe_deadline=$(($(date +%s) + OBSERVE))
+OBSERVED=false
+while :; do
+	if collect_log "$FLIP" "process == \"launchd\" OR eventMessage CONTAINS \"$WORK\""; then
+		if grep -q "launchd.*Launch Constraint Violation" "$WORK/launchd.log" ||
+			two_completed_b_spawns; then OBSERVED=true; break; fi
+	fi
+	[ "$(date +%s)" -lt "$observe_deadline" ] || break
+	sleep 1
+done
+if bounded launchctl print "$DOMAIN/$LABEL" > "$WORK/print-after.txt" 2>&1; then LOADED=true; else LOADED=false; fi
 cleanup
-if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then GONE=false; else GONE=true; fi
-sleep 2
-# launchd's per-job lines carry the label only in their printed prefix, so
-# capture launchd plus the kernel AMFI lines naming this fixture, then keep
-# the lines for this label or work dir.
-log show --style compact --start "$START" \
-	--predicate "process == \"launchd\" OR process == \"smd\" OR eventMessage CONTAINS \"$WORK\"" > "$WORK/log-raw.txt" 2>&1
-grep -F -e "$LABEL" -e "$WORK" "$WORK/log-raw.txt" > "$WORK/launchd.log"
+bounded launchctl print "$DOMAIN/$LABEL" > "$WORK/print-cleanup.txt" 2>&1
+if [ "$?" -eq 113 ]; then GONE=true; else GONE=false; fi
 
 B_RUNS=$(count B)
 VIOLATIONS=$(grep -c "launchd.*Launch Constraint Violation" "$WORK/launchd.log")
@@ -177,8 +209,9 @@ REMOVED=$(grep -c "removing service since it exited with consistent failure" "$W
 PPID_OK=$(awk '$1 == "B" && $3 != 1 { bad = 1 } END { print bad ? "false" : "true" }' "$RUNS")
 LAST_EXIT=$(sed -n 's/^[[:space:]]*last exit code = //p' "$WORK/print-after.txt" | head -n 1)
 
-if [ "$MANAGED" != true ] || { [ "$LAUNCH" = direct ] && [ "$PINNED" != true ]; }; then
-	VERDICT=INCONCLUSIVE
+if [ "$OBSERVED" != true ]; then
+	echo "No definitive post-flip launch event within --observe=$OBSERVE seconds; see $WORK/log-raw.txt" >&2
+	VERDICT=FAIL
 elif [ "$EXPECT" = kill ]; then
 	if [ "$VIOLATIONS" -ge 1 ]; then VERDICT=PASS; else VERDICT=FAIL; fi
 elif [ "$B_RUNS" -ge 2 ] && [ "$VIOLATIONS" -eq 0 ] && [ "$CODESIGNING" -eq 0 ] && [ "$PPID_OK" = true ]; then

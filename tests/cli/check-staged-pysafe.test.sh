@@ -134,7 +134,9 @@ uptime 2>&1 || printf 'unavailable\n'
 printf 'hung-checker-bounded section elapsed: %ss\n' "$hung_elapsed"
 check "$rc" "1" "hung-checker-refused" "$out" "exceeded 2 s and was killed"
 hung_pid=$(cat "$hook/pysafe_check.py.pid")
-sleep 1
+# The process may not yet have been reaped when git returns.
+i=0
+while kill -0 "$hung_pid" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 kill -0 "$hung_pid" 2>/dev/null
 check "$?" "1" "hung-grandchild-killed" "pid=$hung_pid" "pid"
 rm -f "$hook/pysafe_check.py.pid"

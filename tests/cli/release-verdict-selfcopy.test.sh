@@ -37,27 +37,31 @@ cat >"$repo/scripts/full-suite-verdict.sh" <<'EOF'
 commit=""
 while [ $# -gt 0 ]; do case "$1" in --commit) commit=$2; shift 2 ;; *) shift ;; esac; done
 : >"$RV_STARTED"
-sleep 2
+i=0
+while [ ! -f "$RV_REWRITTEN" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+[ -f "$RV_REWRITTEN" ] || exit 1
 printf 'judged %s\n' "$commit" >>"$RV_LOG"
 EOF
 git -C "$repo" add -A
 git -C "$repo" commit -qm "[test] one"
 c1=$(git -C "$repo" rev-parse HEAD)
-export RV_LOG="$TMP/judged.log" RV_STARTED="$TMP/started"
+export RV_LOG="$TMP/judged.log" RV_STARTED="$TMP/started" RV_REWRITTEN="$TMP/rewritten"
 
-# While the runner sleeps, rewrite the script in place (same inode, as an editor or a commit does) with
+# While the runner waits, rewrite the script in place (same inode, as an editor or a commit does) with
 # lines that announce themselves; any read of the new bytes runs one of them.
 : >"$RV_LOG"
 sh "$repo/scripts/release-verdict.sh" --commit "$c1" --no-fetch >"$TMP/out" 2>&1 &
 holder=$!
 i=0
 while [ ! -f "$RV_STARTED" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+[ -f "$RV_STARTED" ] || { printf 'FAIL runner never reached its rewrite barrier\n'; wait "$holder"; exit 1; }
 # The rewrite outgrows the script (21-byte lines, twice its size plus 400 lines): a fixed 400 lines (8.4 KB)
 # stopped reaching the old read offsets once the script grew past that, and a non-copying mutant passed.
 lines=$(( $(wc -c <"$repo/scripts/release-verdict.sh") * 2 / 21 + 400 ))
 n=0
 while [ "$n" -lt "$lines" ]; do printf 'printf "REWRITTEN\\n"\n'; n=$((n + 1)); done >"$TMP/rewrite"
 cat "$TMP/rewrite" >"$repo/scripts/release-verdict.sh"
+: > "$RV_REWRITTEN"
 wait "$holder"
 rc=$?
 # The committed runner finishes and no rewritten command executes. Diagnostic line counts

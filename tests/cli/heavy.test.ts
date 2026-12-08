@@ -141,20 +141,32 @@ test.concurrent("a zero wait budget returns 75 when admission remains blocked", 
 
 test("two concurrent runs serialize on one slot", async () => {
 	const root = fixture();
-	configure(root, { slots: 1, max_wait_s: 30 });
+	configure(root, { slots: 1, max_wait_s: fixtureDeadlineS(30) });
+	const release = join(root, "release-first");
 	const firstEnd = join(root, "first.end");
-	const secondStart = join(root, "second.start");
-	const a = invoke(root, ["heavy", "--label", "first", "--", "sh", "-c", `sleep 2; date +%s%N > '${firstEnd}'`]);
-	await waitForLedgerState(root, "running", 15000);
-	const b = invoke(root, ["heavy", "--label", "second", "--", "sh", "-c", `date +%s%N > '${secondStart}'`]);
-	const [ra, rb] = await Promise.all([a, b]);
-	expect(ra.code).toBe(0);
-	expect(rb.code).toBe(0);
-	const firstEndNs = Number(readFileSync(firstEnd, "utf8").trim());
-	const secondStartNs = Number(readFileSync(secondStart, "utf8").trim());
-	expect(secondStartNs).toBeGreaterThanOrEqual(firstEndNs);
+	const a = invoke(root, ["heavy", "--label", "first", "--", "sh", "-c",
+		'while [ ! -f "$1" ]; do sleep 0.05; done; : > "$2"', "first", release, firstEnd], QUIET_LOAD);
+	const running = [a];
+	try {
+		await waitForLedgerState(root, "running", 15000);
+		const waiterExited = new AbortController();
+		const b = invoke(root, ["heavy", "--label", "second", "--", "sh", "-c", 'test -f "$1"', "second", firstEnd], QUIET_LOAD);
+		running.push(b);
+		void b.then(({ code, stderr }) => waiterExited.abort(new Error(`second CLI exited ${code} before contention was observed: ${stderr}`)),
+			(error: unknown) => waiterExited.abort(error));
+		await waitForLedgerState(root, "queued", 15000, waiterExited.signal);
+		expect(existsSync(firstEnd)).toBe(false);
+		writeFileSync(release, "");
+		const [ra, rb] = await Promise.all([a, b]);
+		expect(ra.code, ra.stderr).toBe(0);
+		expect(rb.code, rb.stderr).toBe(0);
+	} finally {
+		if (!existsSync(release)) writeFileSync(release, "");
+		await Promise.allSettled(running);
+	}
+	expect(existsSync(firstEnd)).toBe(true);
 	expect(readdirSync(join(root, "state", "omp-kit", "load", "jobs")).filter((name) => name.endsWith(".json"))).toEqual([]);
-});
+}, fixtureDeadlineS(65) * 1000);
 
 test.concurrent("the child runs ten nice points above its parent when the platform can raise it", async () => {
 	const root = fixture();

@@ -13,6 +13,10 @@ const scratch = scratchTmp.path;
 afterAll(() => scratchTmp.cleanup());
 
 const noWait = async (_ms: number) => {};
+function pollClock(afterWait?: () => void) {
+	let elapsed = 0;
+	return { now: () => elapsed, wait: async (ms: number) => { elapsed += ms; afterWait?.(); } };
+}
 const EMPTY_PREFIXES: ReadonlySet<string> = new Set<string>();
 /** The fleet window's control endpoint (`tern --control EP`): Tern 0.9 ctl has no default window (TERNADDR1). */
 const WINDOW = "/run/tern-fixture.sock";
@@ -295,9 +299,21 @@ test("SENDANY1: a busy Tern seat queues by default and reports QUEUED then DELIV
 	const fx = ternFixture({ working: true, journal: busyJournal });
 	const got = await proveTernCliSend({ session: "omp-test", pane: "tern:5", message: "status update",
 		dropDir: dir, cwd: fx.repo, windowKey: WINDOW, knownPrefixes: EMPTY_PREFIXES, pollMs: 1, deadlineMs: 50,
-		wait: async () => fx.finishTurn(), io: fx.io, env: { AGENT_MAIL_PROJECT: fx.repo } });
+		...pollClock(fx.finishTurn), io: fx.io, env: { AGENT_MAIL_PROJECT: fx.repo } });
 	expect(got).toMatchObject({ status: "OK", queue_states: ["QUEUED", "DELIVERED"] });
 	expect(fx.taken.luaDispatches).toBe(1);
+});
+
+test("SENDANY1: a Tern turn ending at the admission deadline cannot receive a goal", async () => {
+	const dir = dropDir();
+	const fx = ternFixture({ working: true, journal: busyJournal });
+	const arrivedAtDeadline = pollClock(fx.finishTurn);
+	const got = await proveTernCliSend({ session: "omp-test", pane: "tern:5", message: "/goal set Ship the change",
+		dropDir: dir, cwd: fx.repo, windowKey: WINDOW, knownPrefixes: EMPTY_PREFIXES, untilDeliveredMs: 3, pollMs: 9,
+		...arrivedAtDeadline, io: fx.io, env: { AGENT_MAIL_PROJECT: fx.repo } });
+	expect(got).toMatchObject({ status: "NOT_DELIVERED", code: "UNTIL_DELIVERED_EXHAUSTED", sends: 0, queue_states: ["QUEUED", "EXPIRED"] });
+	expect(fx.taken.luaDispatches).toBe(0);
+	expect(arrivedAtDeadline.now()).toBe(3);
 });
 
 test("SENDANY1: busy native expiry retains pending and never resubmits", async () => {
@@ -305,7 +321,7 @@ test("SENDANY1: busy native expiry retains pending and never resubmits", async (
 	const fx = ternFixture({ working: true, journal: busyJournal });
 	const got = await proveTernCliSend({ session: "omp-test", pane: "tern:5", message: "status update",
 		dropDir: dir, cwd: fx.repo, windowKey: WINDOW, knownPrefixes: EMPTY_PREFIXES, untilDeliveredMs: 3,
-		pollMs: 1, deadlineMs: 50, wait: noWait, io: fx.io });
+		pollMs: 1, deadlineMs: 50, ...pollClock(), io: fx.io });
 	expect(got.status).toBe("PENDING_CONSUME");
 	expect(got.code).toBe("PROOF_TIMEOUT");
 	expect(got.queue_states).toEqual(["QUEUED", "EXPIRED"]);
@@ -316,7 +332,7 @@ test("SENDANY1: busy native expiry retains pending and never resubmits", async (
 	expect(readdirSync(pending).filter(name => name.endsWith(".json"))).toHaveLength(1);
 	const retry = await proveTernCliSend({ session: "omp-test", pane: "tern:5", message: "status update",
 		dropDir: dir, cwd: fx.repo, windowKey: WINDOW, knownPrefixes: EMPTY_PREFIXES, untilDeliveredMs: 3,
-		pollMs: 1, deadlineMs: 50, wait: noWait, io: fx.io });
+		pollMs: 1, deadlineMs: 50, ...pollClock(), io: fx.io });
 	expect(retry).toMatchObject({ status: "PENDING_CONSUME", code: "SUPPRESSED_PENDING", sends: 0 });
 	expect(fx.taken.luaDispatches).toBe(1);
 });
@@ -396,11 +412,10 @@ test("WAKEDEADLINE1: a marker that lands after the short poll ends is proven and
 	const fx = ternFixture({ working: true, journal: busyJournal });
 	// Past the old 3000 ms steered bound (pollMs 1), inside the wake's until-delivered bound.
 	const LAND_AT = 5000;
-	let waits = 0;
-	const wait = async (_ms: number) => { if (++waits >= LAND_AT) fx.landSteered(); };
+	const proofClock = pollClock(() => { if (proofClock.now() >= LAND_AT) fx.landSteered(); });
 	const send = (message: string) => proveTernCliSend({ session: "omp-test", pane: "tern:5", message,
 		dropDir: dir, cwd: fx.repo, windowKey: WINDOW, knownPrefixes: EMPTY_PREFIXES,
-		untilDeliveredMs: 600_000, pollMs: 1, wait, io: fx.io, env: { AGENT_MAIL_PROJECT: fx.repo } });
+		untilDeliveredMs: 600_000, pollMs: 1, ...proofClock, io: fx.io, env: { AGENT_MAIL_PROJECT: fx.repo } });
 	const first = await send("status update alpha");
 	expect(first).toMatchObject({ status: "OK", code: "PROVEN", sends: 1 });
 	expect(first.drop_path).toBeNull();

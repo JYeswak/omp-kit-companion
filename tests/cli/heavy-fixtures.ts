@@ -79,11 +79,12 @@ export const QUIET_LOAD = { OMP_KIT_HEAVY_FAKE_LOAD1: "0.5" };
 // Integration suites drive real child processes (slot handoff, signal
 // delivery); fake timers cannot stand in, so coordination waits poll the job
 // ledger for the awaited state with a deadline instead of sleeping blindly.
-export async function waitForLedgerState(root: string, want: "queued" | "running" | "empty", timeoutMs: number): Promise<void> {
+export async function waitForLedgerState(root: string, want: "queued" | "running" | "empty", timeoutMs: number, signal?: AbortSignal): Promise<void> {
 	const directory = join(root, "state", "omp-kit", "load", "jobs");
 	timeoutMs = fixtureDeadlineS(timeoutMs / 1000) * 1000;
 	const start = Date.now();
 	while (Date.now() - start < timeoutMs) {
+		signal?.throwIfAborted();
 		let entries: string[] = [];
 		try {
 			entries = readdirSync(directory).filter((name) => name.endsWith(".json"));

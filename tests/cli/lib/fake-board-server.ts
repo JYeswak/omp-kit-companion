@@ -1,11 +1,12 @@
 // Out-of-process fake Board for sync tests: the test process blocks in spawnSync, so an in-process server
 // would never answer. usage: bun fake-board-server.ts PORTFILE SEEDDIR LIFETIME_S [LOGFILE]. Exits when its parent is gone.
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { fakeBoard } from "./fake-board.ts";
 
 const [portFile, seedDir, lifetime, logFile] = process.argv.slice(2);
 const board = fakeBoard(seedDir, logFile);
-writeFileSync(portFile!, board.url);
+writeFileSync(`${portFile}.tmp`, board.url);
+renameSync(`${portFile}.tmp`, portFile!);
 const parent = process.ppid;
 const started = Date.now();
 setInterval(() => {

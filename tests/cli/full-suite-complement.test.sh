@@ -191,7 +191,8 @@ if [ -n "$peer" ]; then
 	k=0
 	while [ ! -e "$probe/up.$peer" ] && [ "$k" -lt 200 ]; do sleep 0.1; k=$((k + 1)); done
 	if [ -e "$probe/up.$peer" ]; then : >"$probe/overlap.$name"; fi
-	sleep 0.3
+	k=0
+	while [ ! -e "$probe/overlap.$peer" ] && [ "$k" -lt 200 ]; do sleep 0.1; k=$((k + 1)); done
 fi
 rm -f "$probe/up.$name"
 [ "$name" != s3 ] || exit 4'

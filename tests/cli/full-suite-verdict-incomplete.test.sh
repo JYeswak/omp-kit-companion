@@ -95,7 +95,8 @@ PY
 
 run_verdict() {
 	out="$TMP/$1.out"
-	KITROOT=$KITROOT_DIR OMP_KIT_OMP_SRC_FETCH=0 sh "$VERDICT" --repo "$repo" --commit HEAD --cache-dir "$repo.cache" >"$out" 2>&1
+	shift
+	KITROOT=$KITROOT_DIR OMP_KIT_OMP_SRC_FETCH=0 sh "$VERDICT" --repo "$repo" --commit HEAD --cache-dir "$repo.cache" "$@" >"$out" 2>&1
 	rc=$?
 	resolve_cache_paths || { rc=2; echo "test harness: cannot resolve verdict cache paths" >>"$out"; }
 }
@@ -1305,26 +1306,43 @@ owner=0
 [ ! -n "$suite_tmp" ] || [ ! -f "$suite_tmp/.owner" ] || owner=1
 start=$(python3 -c "import time; print(time.time_ns())")
 echo "FSPAR-OBS START name=$name t=$start tmp=$suite_tmp owner=$owner"
-sleep 0.5
-case "$name" in p1) sleep 1 ;; p3) sleep 0.4 ;; p4) sleep 0.2 ;; esac
+probe="$(pwd -P)/var/agent-tmp/fspar"
+if [ -d "$probe" ]; then
+	case "$name" in
+		p1) peer=p2-done; : >"$probe/p1-started" ;;
+		p2) peer=p1-started ;;
+		*) peer= ;;
+	esac
+	if [ -n "$peer" ]; then
+		k=0
+		while [ ! -f "$probe/$peer" ] && [ "$k" -lt 200 ]; do sleep 0.1; k=$((k + 1)); done
+		[ -f "$probe/$peer" ] || exit 2
+	fi
+fi
 finish=$(python3 -c "import time; print(time.time_ns())")
 echo "FSPAR-OBS END name=$name t=$finish"
 echo "FSPAR-OUT $name end"
+if [ "$name" = p2 ] && [ -d "$probe" ]; then : >"$probe/p2-done"; fi
 [ "$name" != p3 ] || exit 3'
 mkrepo_begin par
 for n in p1 p2 p3 p4 p5; do addfile "tests/cli/$n.test.sh" "$fspar_body"; done
 mkrepo_commit
-# fspar_run LABEL JOBS: one verdict on the par tree; its cache and recorded observations move aside.
+# Parallel p1 and p2 overlap and p2 finishes first regardless of scheduling.
 fspar_run() {
-	rm -rf "$TMP/fspar" "$repo.cache"
-	mkdir -p "$TMP/fspar"
+	rm -rf "$repo.cache"
 	FULL_SUITE_JOBS=$2
 	export FULL_SUITE_JOBS
-	run_verdict "$1"
+	if [ "$2" -gt 1 ]; then
+		par_archive="$TMP/par-archive"
+		mkdir -p "$par_archive/var/agent-tmp/fspar"
+		git -C "$repo" archive HEAD | tar -xf - -C "$par_archive"
+		run_verdict "$1" --archive-dir "$par_archive"
+	else
+		run_verdict "$1"
+	fi
 	unset FULL_SUITE_JOBS
-	rm -rf "$repo.cache.$1" "$TMP/fspar.$1"
+	rm -rf "$repo.cache.$1"
 	mv "$repo.cache" "$repo.cache.$1"
-	mv "$TMP/fspar" "$TMP/fspar.$1"
 }
 fspar_lines() { grep -E '^(GREEN|RED) script-suite ' "$repo.cache.$1/$tree.log"; }
 fspar_order() { grep -E '^(FSPAR-OUT |GREEN script-suite |RED script-suite )' "$repo.cache.$1/$tree.log"; }
@@ -1463,6 +1481,12 @@ case "${1-}" in
 		;;
 	--beads-dir-only)
 		inherited_tracker_dir_case nonhermetic-tracker-dir
+		echo "full-suite-verdict-incomplete: pass=$pass fail=$fail"
+		[ "$fail" -eq 0 ]
+		exit $?
+		;;
+	--pool-only)
+		pool_cases
 		echo "full-suite-verdict-incomplete: pass=$pass fail=$fail"
 		[ "$fail" -eq 0 ]
 		exit $?

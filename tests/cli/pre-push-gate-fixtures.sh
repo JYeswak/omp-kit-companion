@@ -13,6 +13,8 @@ REPO_TMP=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)/var/agent-tmp
 mkdir -p "$REPO_TMP"
 # shellcheck source=scripts/kitlib-tmp.sh
 . "$REPO_TMP/../../scripts/kitlib-tmp.sh"
+# shellcheck source=scripts/kitlib-proc.sh
+. "$KITREPO/scripts/kitlib-proc.sh"
 printenv TMPDIR >/dev/null || KITLIB_TMP_ROOT=$REPO_TMP
 kitlib_tmp TMP pre-push-gate-test || exit 1
 # Product reports use physical paths; preserve exact path comparisons through macOS /var aliases.
@@ -689,7 +691,7 @@ fi
 
 # ompkit-fp72.40 planted negative: SIGKILL skips the trap, so the extract survives; it must carry an
 # .owner naming the dead gate pid in a pid-named dir, and the real scratch reaper must judge it REAP.
-repo=$(mkrepo killed "echo \$\$ > \"\$GATE_PIDFILE\"; exec sleep 30")
+repo=$(mkrepo killed "echo \$\$ > \"\$GATE_PIDFILE.tmp\" && mv \"\$GATE_PIDFILE.tmp\" \"\$GATE_PIDFILE\" || exit 1; exec sleep 30")
 printf 'refs/heads/main %s refs/heads/main %s\n' "$(git -C "$repo" rev-parse HEAD)" "$(git -C "$repo" rev-parse HEAD~1)" > "$TMP/killed.in"
 rm -f "$TMP/gate.pid"
 ( cd -- "$repo" && GATE_PIDFILE="$TMP/gate.pid" exec sh "$ADAPTER" ) < "$TMP/killed.in" > "$TMP/killed.out" 2>&1 &
@@ -715,7 +717,7 @@ fi
 # cleanup, so the extract tree is removed (AC2) while the failed parent keeps exactly .owner
 # + gate.log naming the dead gate pid (AC3). Never SIGKILL here: that skips the trap and
 # tests a different path (see killed-gate-extract-reapable above).
-repo=$(mkrepo termred "echo \$\$ > \"\$GATE_PIDFILE\"; exec sleep 30")
+repo=$(mkrepo termred "echo \$\$ > \"\$GATE_PIDFILE.tmp\" && mv \"\$GATE_PIDFILE.tmp\" \"\$GATE_PIDFILE\" || exit 1; exec sleep 30")
 printf 'refs/heads/main %s refs/heads/main %s\n' "$(git -C "$repo" rev-parse HEAD)" "$(git -C "$repo" rev-parse HEAD~1)" > "$TMP/term.in"
 rm -f "$TMP/term.pid"
 ( cd -- "$repo" && GATE_PIDFILE="$TMP/term.pid" exec sh "$ADAPTER" ) < "$TMP/term.in" > "$TMP/term.out" 2>&1 &
@@ -891,7 +893,13 @@ extracts() {
 alive() { s=$(ps -o stat= -p "$1" 2>/dev/null) || return 1; case "$s" in *Z*|'') return 1 ;; esac; }
 # wait_gone PID TICKS: status 0 once PID has exited, polling every 0.1 s for at most TICKS polls.
 wait_gone() { i=0; while alive "$1" && [ "$i" -lt "$2" ]; do sleep 0.1; i=$((i + 1)); done; ! alive "$1"; }
-wait_files() { i=0; for f; do while [ ! -s "$f" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done; done; }
+wait_files() {
+	for f; do
+		i=0
+		while [ ! -s "$f" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+		[ -s "$f" ] || { printf 'FAIL fixture did not publish %s\n' "$f" >&2; return 1; }
+	done
+}
 reap() { for f; do [ -s "$f" ] && kill -9 "$(cat "$f")" 2>/dev/null; done; return 0; }
 # The hanging base gate: a plain child, plus a child that leads its own process group and leaves an
 # orphan in that group (reparented to init, so only the process-group stop reaches it).
@@ -906,7 +914,7 @@ if os.fork() == 0:
     os._exit(0)
 time.sleep(300)
 PYEOF
-HANG="echo \$\$ > \"\$GATE_PIDFILE\"; python3 '$TMP/orphan.py' \"\$ORPHAN_PIDFILE\" & echo \$! > \"\$ORPHAN_PIDFILE.leader\"; sleep 300 & echo \$! > \"\$SLEEP_PIDFILE\"; wait"
+HANG="echo \$\$ > \"\$GATE_PIDFILE.tmp\" && mv \"\$GATE_PIDFILE.tmp\" \"\$GATE_PIDFILE\" || exit 1; python3 '$TMP/orphan.py' \"\$ORPHAN_PIDFILE\" & echo \$! > \"\$ORPHAN_PIDFILE.leader.tmp\" && mv \"\$ORPHAN_PIDFILE.leader.tmp\" \"\$ORPHAN_PIDFILE.leader\" || exit 1; sleep 300 & echo \$! > \"\$SLEEP_PIDFILE.tmp\" && mv \"\$SLEEP_PIDFILE.tmp\" \"\$SLEEP_PIDFILE\" || exit 1; wait"
 # start_hanging NAME [setsid]: run the adapter on a fresh hanging repo in the background; sets repo,
 # hpid (the adapter) and the pidfiles under $TMP/NAME.*. A background job of this shell inherits an
 # ignored SIGINT, which a shell cannot trap, so the launcher restores the default disposition a
@@ -922,8 +930,8 @@ if os.environ.pop("SETSID") == "setsid":
     os.setsid()
 os.execvp("sh", ["sh"] + sys.argv[1:])' "$ADAPTER" ) < "$TMP/$1.in" > "$TMP/$1.out" 2>&1 &
 	hpid=$!
-	wait_files "$TMP/$1.gate" "$TMP/$1.orphan" "$TMP/$1.orphan.leader" "$TMP/$1.sleep"
-	sleep 0.3
+	wait_files "$TMP/$1.gate" "$TMP/$1.orphan" "$TMP/$1.orphan.leader" "$TMP/$1.sleep" ||
+		{ kitlib_signal TERM "$hpid" 2>/dev/null; wait "$hpid" 2>/dev/null; exit 1; }
 }
 # judge_signalled NAME RC [PROCS]: the adapter exited within 15 s with RC, every listed gate process
 # is gone (default: the stub, its plain child, the group leader and its orphan), and no extract is left.
@@ -972,7 +980,9 @@ start_hanging scr-kill
 kill -9 "$hpid" 2>/dev/null; reap "$TMP/scr-kill.gate" "$TMP/scr-kill.orphan" "$TMP/scr-kill.orphan.leader" "$TMP/scr-kill.sleep"
 wait "$hpid" 2>/dev/null
 i=0; while [ "$(extracts "$repo")" = "0" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-sleep 0.5
+for f in gate orphan orphan.leader sleep; do
+	wait_gone "$(cat "$TMP/scr-kill.$f")" 50 || { printf 'FAIL scr-kill %s still running after reap\n' "$f" >&2; exit 1; }
+done
 kleft=$(extracts "$repo")
 ktree=$(find "$repo/var/agent-tmp" -maxdepth 1 -name "pre-push-gate.$hpid.*")
 # The holder keeps an open descriptor on a file inside the extract, as a still-running test would.
@@ -1032,9 +1042,9 @@ kill_tree() {
 }
 rm -f "$TMP/stdin.pid"
 # shellcheck disable=SC2016
-( { printf '%s\n' "$line"; sleep 20; } | sh -c 'echo $$ > "$1"; cd -- "$2" && exec sh "$3"' sh "$TMP/stdin.pid" "$repo" "$ADAPTER" > "$TMP/stdin-open.out" 2>&1 ) &
+( { printf '%s\n' "$line"; sleep 20; } | sh -c 'echo $$ > "$1.tmp" && mv "$1.tmp" "$1" || exit 1; cd -- "$2" && exec sh "$3"' sh "$TMP/stdin.pid" "$repo" "$ADAPTER" > "$TMP/stdin-open.out" 2>&1 ) &
 spid=$!
-wait_files "$TMP/stdin.pid"
+wait_files "$TMP/stdin.pid" || { kill_tree "$spid"; wait "$spid" 2>/dev/null; exit 1; }
 sdone=1; wait_gone "$(cat "$TMP/stdin.pid")" 100 || sdone=0
 kill_tree "$spid"
 wait "$spid" 2>/dev/null
@@ -1119,15 +1129,15 @@ cp "$KITREPO/scripts/fresh-gate.sh" "$repo/tools/fresh-gate.sh"
 carry_measurement "$KITREPO" "$repo" tools
 carry_measurement "$KITREPO" "$repo"
 # shellcheck disable=SC2016
-printf '#!/bin/sh\necho $$ > "$FG_PIDFILE"\nsleep 300 &\necho $! > "$FG_SLEEPFILE"\nwait\n' > "$TMP/fg-archive/scripts/build-manifest.sh"
+printf '#!/bin/sh\necho $$ > "$FG_PIDFILE.tmp" && mv "$FG_PIDFILE.tmp" "$FG_PIDFILE" || exit 1\nsleep 300 &\necho $! > "$FG_SLEEPFILE.tmp" && mv "$FG_SLEEPFILE.tmp" "$FG_SLEEPFILE" || exit 1\nwait\n' > "$TMP/fg-archive/scripts/build-manifest.sh"
 : > "$TMP/fg-archive/scripts/ttsr-harness.ts"
 fg_run() {
 	rm -f "$TMP/fg.pid" "$TMP/fg.sleep"
 	( cd -- "$repo" && FG_PIDFILE="$TMP/fg.pid" FG_SLEEPFILE="$TMP/fg.sleep" FRESH_GATE_LEDGER='' \
 		exec sh "$repo/tools/fresh-gate.sh" --archive-dir "$TMP/fg-archive" --changed-file rules/fixture.md ) > "$TMP/fg.out" 2>&1 &
 	fgpid=$!
-	wait_files "$TMP/fg.pid" "$TMP/fg.sleep"
-	sleep 0.3
+	wait_files "$TMP/fg.pid" "$TMP/fg.sleep" ||
+		{ kitlib_signal TERM "$fgpid" 2>/dev/null; wait "$fgpid" 2>/dev/null; exit 1; }
 }
 fg_run
 fgwork=$(find "$repo/var/agent-tmp" -maxdepth 1 -name "fresh-gate.$fgpid.*")
@@ -1142,7 +1152,9 @@ reap "$TMP/fg.pid" "$TMP/fg.sleep"
 fleft=$(extracts "$repo")
 fg_run
 kill -9 "$fgpid"; reap "$TMP/fg.pid" "$TMP/fg.sleep"; wait "$fgpid" 2>/dev/null
-sleep 0.3
+for f in pid sleep; do
+	wait_gone "$(cat "$TMP/fg.$f")" 50 || { printf 'FAIL killed fresh-gate %s still running after reap\n' "$f" >&2; exit 1; }
+done
 kwork=$(find "$repo/var/agent-tmp" -maxdepth 1 -name "fresh-gate.$fgpid.*")
 wrc=$(run_adapter "$repo"); wout=$(cat "$TMP/out")
 if [ -n "$fgwork" ] && [ "$fgowner" = "1" ] && [ "$fprompt" = 1 ] && [ "$frc" = "143" ] && [ "$fsleep" = 0 ] && [ "$fleft" = "0" ] \

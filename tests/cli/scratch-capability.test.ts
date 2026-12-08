@@ -281,7 +281,8 @@ if [ "$1" = "-C" ] && [ "$3" = "archive" ]; then
   for arg do case "$arg" in --output=*) out=\${arg#--output=};; esac; done
   case "$out" in "$OMP_KIT_SCRATCH_ROOTS"/*/.export.tar) ;; *) exit 91;; esac
   [ -f "\${out%/*}/.owner" ] || exit 92
-  { echo $$; ps -o lstart= -p $$; ps -o pgid= -p $$; } > "$EXPORTCANCEL_GIT_PID"
+  { echo $$; ps -o lstart= -p $$ && ps -o pgid= -p $$; } > "$EXPORTCANCEL_GIT_PID.tmp" &&
+    mv "$EXPORTCANCEL_GIT_PID.tmp" "$EXPORTCANCEL_GIT_PID" || exit 94
   printf 'partial-fixture-tar' > "$out" || exit 93
   if [ "$EXPORTCANCEL_MODE" = "fail" ]; then exit 7; fi
   : > "$EXPORTCANCEL_READY"

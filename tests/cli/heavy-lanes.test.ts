@@ -137,16 +137,16 @@ test("SLOTLEASE1 killed wrapper retains its live child's lease; killed child is 
 			return wrapperPid !== undefined && jobs(root).some(job => job.pid !== wrapperPid);
 		});
 		holderPid = jobs(root).find(job => job.label === "holder")!.pid;
-		const waiter = start(root, "waiter", "lead-measure");
-		runs.push(waiter);
-		await until(() => waiter.stderr().includes("lane lead-measure"));
 		if (wrapperPid === undefined) throw new Error("holder wrapper PID was not published");
 		process.kill(wrapperPid, "SIGKILL");
 		await until(() => holder.exited());
-		// A third contender probes admission after the wrapper died. The child still owns it.
+		// Probe the child's lease before starting the waiter: --no-wait may otherwise hit the waiter's state lock instead.
 		const held = await invoke(root, ["heavy", "--lane", "lead-measure", "--no-wait", "--", "true"]);
 		expect(held.code, held.stderr).toBe(75);
 		expect(held.stderr).toContain(`pid=${holderPid}`);
+		const waiter = start(root, "waiter", "lead-measure");
+		runs.push(waiter);
+		await until(() => waiter.stderr().includes("lane lead-measure"));
 		expect(existsSync(join(root, "waiter.start"))).toBe(false);
 		process.kill(holderPid, "SIGKILL");
 		holderPid = undefined;

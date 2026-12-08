@@ -90,14 +90,14 @@ test("bounded async profile probes stay parallel", async () => {
 	const stub = join(root, "omp-stub-sleep.sh");
 	const inflight = join(root, "inflight");
 	const peaks = join(root, "inflight-peaks.txt");
+	const overlap = join(root, "overlap");
 	mkdirSync(homeDir, { recursive: true, mode: 0o700 });
 	rmSync(inflight, { recursive: true, force: true });
 	mkdirSync(inflight, { recursive: true });
 	rmSync(peaks, { force: true });
-	// CLOCKBOUND1: each probe marks itself in flight, records how many probes are in flight, holds for
-	// 0.3 s, then leaves. Overlap proves the probes run in parallel and the peak proves the bound,
-	// whatever the host load (the old < 2000 ms wall bound read 4,825 ms at load 19 on 2026-10-31).
-	writeFileSync(stub, `#!/bin/sh\nmkdir '${inflight}/'$$\nls '${inflight}' | wc -l >> '${peaks}'\nsleep 0.3\nrmdir '${inflight}/'$$\ncase "$*" in *ttsr*) printf "[{\\"name\\":\\"kit-a\\",\\"path\\":\\"%s/.omp/plugins/node_modules/omp-kit-companion/rules/kit-a.md\\",\\"provider\\":\\"plugin\\"}]" "$PWD" ;; *) printf "{\\"npm\\":[{\\"name\\":\\"omp-kit-companion\\",\\"version\\":\\"0.2.5\\"}],\\"marketplace\\":[]}" ;; esac\n`);
+	// Keep the first probe in flight until another sees it. Later probes can leave immediately;
+	// every probe records real in-flight work, so the bounded-peak assertion still tests the cap.
+	writeFileSync(stub, `#!/bin/sh\nmkdir '${inflight}/'$$\ncount=$(ls '${inflight}' | wc -l)\nprintf '%s\\n' "$count" >> '${peaks}'\nif [ "$count" -gt 1 ]; then : > '${overlap}'; fi\nwhile [ ! -f '${overlap}' ]; do sleep 0.05; done\nrmdir '${inflight}/'$$\ncase "$*" in *ttsr*) printf "[{\\\"name\\\":\\\"kit-a\\\",\\\"path\\\":\\\"%s/.omp/plugins/node_modules/omp-kit-companion/rules/kit-a.md\\\",\\\"provider\\\":\\\"plugin\\\"}]" "$PWD" ;; *) printf "{\\\"npm\\\":[{\\\"name\\\":\\\"omp-kit-companion\\\",\\\"version\\\":\\\"0.2.5\\\"}],\\\"marketplace\\\":[]}" ;; esac\n`);
 	chmodSync(stub, 0o755);
 	const profiles = Array.from({ length: 17 }, (_, index) => ({ name: index === 0 ? "default" : `p${index}` }));
 	const finding = await inspectEffectiveRulesAsync({ home: homeDir, ompPath: stub, kitVersion: "0.2.5", ompVersion: "18.6.0", rules: ["kit-a"], profiles });

@@ -1579,7 +1579,7 @@ test("RCHBOOT1: a restarted rchd (new pid, new inode) retakes the baseline; the 
 		// Planted: the same daemon pid with a replaced inode is still SOCKET_UNLINKED.
 		const same = rchInoDeps(sock, { path: sock, ino: 11, at: new Date().toISOString(), pid: 424242 },
 			{ statSocket: () => ({ kind: "socket", ino: 22 }) });
-		expect(inspectRchReachability(same.deps).evidence?.state).toBe("SOCKET_UNLINKED");
+		expect(inspectRchReachability(same.deps)).toMatchObject({ status: "FAIL", evidence: { state: "SOCKET_UNLINKED" } });
 		expect(same.written).toEqual([]);
 	} finally {
 		await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -1711,8 +1711,9 @@ test("RCHPROBE1: a timed-out rch daemon probe is RCH_PROBE_TIMEOUT, never RCH_UN
 	expect(calls[0]).toEqual(["rch", ["--json", "daemon", "status"], RCH_DAEMON_STATUS_TIMEOUT_MS]);
 	expect(RCH_DAEMON_STATUS_TIMEOUT_MS).toBe(15000);
 	// Controls: a missing binary stays RCH_UNAVAILABLE; a stopped daemon still reads NOT_RUNNING.
-	expect(inspectRchReachability(deps(null)).evidence?.state).toBe("RCH_UNAVAILABLE");
-	expect(inspectRchReachability(deps({ code: 0, out: '{"data":{"running":false}}' })).evidence?.state).toBe("NOT_RUNNING");
+	expect(inspectRchReachability(deps(null))).toMatchObject({ status: "UNVERIFIED", evidence: { state: "RCH_UNAVAILABLE" } });
+	expect(inspectRchReachability(deps({ code: 0, out: '{"data":{"running":false}}' })))
+		.toMatchObject({ status: "OK", evidence: { state: "NOT_RUNNING" } });
 });
 
 test("rch: default statSocket reads real fixture socket state", async () => {
@@ -1787,7 +1788,7 @@ test("oq1h.5: an unscoped inventory omits rch when it is not installed, and the 
 		PATH: `${dirname(f.ompPath)}${delimiter}${bin}`, HOME: f.home, BUN_INSTALL: dirname(dirname(f.ompPath)),
 		OMP_KIT_OMP_SRC_CACHE: join(f.home, "omp-source-cache"), OMP_KIT_OMP_SRC_FETCH: "0",
 	}, () => diagnoseNative(input));
-	expect(finding(present, "rch").evidence?.state).toBe("NOT_RUNNING");
+	expect(finding(present, "rch")).toMatchObject({ status: "OK", evidence: { state: "NOT_RUNNING" } });
 });
 
 type RchRunCall = [string, readonly string[]];

@@ -182,11 +182,17 @@ case_cleanup() {
 		# in a non-interactive shell would start it ignoring SIGINT)
 		set -m
 		cd "$FIX" || exit 1
-		sh "$HELPER" src/m.ts MOD -- sh -c 'echo $$ > "$1"; exec sleep 30' sh "$TMP/cpid" >/dev/null 2>&1 &
+		sh "$HELPER" src/m.ts MOD -- sh -c 'echo $$ > "$1.tmp" && mv "$1.tmp" "$1" || exit 125; exec sleep 30' sh "$TMP/cpid" >/dev/null 2>&1 &
 		hp=$!
 		cd "$ROOT" || exit 1
 		set +m
-		wait_for "$TMP/cpid"
+		if ! wait_for "$TMP/cpid"; then
+			kitlib_signal TERM "$hp"
+			wait "$hp" 2>/dev/null
+			ok missing present "cleanup-$sig: CMD published its PID"
+			no_plants "cleanup-$sig"
+			continue
+		fi
 		ok "$([ -e "$FIX/src/m.plant-parent.ts" ] && echo present || echo missing)" present "cleanup-$sig: copy exists while CMD runs"
 		cp=$(cat "$TMP/cpid")
 		kitlib_signal "$sig" "$hp"
@@ -195,7 +201,8 @@ case_cleanup() {
 		if [ "$sig" = INT ]; then want=130; else want=143; fi
 		ok "$hrc" "$want" "cleanup-$sig: helper exits 128+signal"
 		no_plants "cleanup-$sig"
-		sleep 0.2
+		i=0
+		while kitlib_signal 0 "$cp" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 		ok "$(kitlib_signal 0 "$cp" 2>/dev/null && echo alive || echo dead)" dead "cleanup-$sig: CMD was stopped"
 		kitlib_signal TERM "$cp" 2>/dev/null
 	done

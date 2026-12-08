@@ -371,7 +371,10 @@ test("INDEXLOCKHELD1 live git add holds an empty lock; plan and reap name its ex
 	writeFileSync(join(root, ".git", "hold-clean.py"), [
 		"import os, sys, time",
 		"from pathlib import Path",
-		"Path('.git/writer.ready').write_text(str(os.getppid()))",
+		"ready = Path('.git/writer.ready')",
+		"draft = ready.with_suffix('.tmp')",
+		"draft.write_text(str(os.getppid()))",
+		"draft.replace(ready)",
 		"deadline = time.monotonic() + float(sys.argv[1])",
 		"while not Path('.git/writer.stop').exists():",
 		"    if time.monotonic() >= deadline: raise TimeoutError('filter fixture expired')",
@@ -463,7 +466,7 @@ test("REAPCLI1 planted: a lock held open by a live process stays in place and re
 	const ledger = join(root, "reap-ledger.jsonl");
 	const ready = join(root, "holder.ready");
 	const stop = join(root, "holder.stop");
-	const holder = runFixtureAsync(["sh", "-c", 'exec 3<"$1"; printf "%s" "$$" > "$2"; while [ ! -e "$3" ]; do sleep 0.1; done', "holder", lock, ready, stop], { cwd: root });
+	const holder = runFixtureAsync(["sh", "-c", 'exec 3<"$1"; printf "%s" "$$" > "$2.tmp" && mv "$2.tmp" "$2" || exit 1; while [ ! -e "$3" ]; do sleep 0.1; done', "holder", lock, ready, stop], { cwd: root });
 	try {
 		// A real separate process must hold the fd (lsof is the gate under test); poll for its ready file, no fixed wait.
 		await waitForFixture(() => existsSync(ready));

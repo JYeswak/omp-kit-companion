@@ -1005,9 +1005,9 @@ function relcopyFixture(withCopy: boolean): string {
 		'fi',
 		'unset _rlc_dir _rlc_copy || true',
 	].join("\n") + "\n" : "";
-	// The padding after the sleep keeps the tail unread while the fixture waits at its marked point:
-	// bash only pulls more of the file when the parser needs the next command.
-	let script = `#!/usr/bin/env bash\nset -euo pipefail\n${copy}touch "$1"\nsleep 5\n`;
+	// The padding after the barrier keeps the tail unread: bash only pulls more of the file
+	// when the parser needs the next command.
+	let script = `#!/usr/bin/env bash\nset -euo pipefail\n${copy}touch "$1"\nwhile [ ! -f "$2" ]; do sleep 0.05; done\n`;
 	for (let i = 0; i < RELCOPY_PAD_LINES; i++) script += `# pad ${i} ` + "x".repeat(100) + "\n";
 	script += 'echo "behavior: original"\necho "self: ${BASH_SOURCE[0]}"\n';
 	return script;
@@ -1019,16 +1019,22 @@ async function relcopyRun(withCopy: boolean): Promise<{ rc: number; stdout: stri
 		writeFileSync(fixture, relcopyFixture(withCopy));
 		chmodSync(fixture, 0o755);
 		const ready = join(work, "ready");
-		const started = runFixtureAsync(["bash", fixture, ready], { cwd: ROOT, env: { ...process.env, TMPDIR: work }, floor_s: 30 });
-		// Polling a real subprocess's ready file: fake timers cannot advance the fixture, and there is
-		// no awaitable signal for file creation, so poll on a short interval under a fixtureDeadlineS bound.
-		const limit = Date.now() + fixtureDeadlineS(30) * 1_000;
-		while (!existsSync(ready)) {
-			if (Date.now() > limit) throw new Error("RELSCRIPTCOPY1 fixture never reached its marked point");
-			await Bun.sleep(50);
+		const release = join(work, "rewritten");
+		const started = runFixtureAsync(["bash", fixture, ready, release], { cwd: ROOT, env: { ...process.env, TMPDIR: work }, floor_s: 30 });
+		try {
+			// Polling a real subprocess's ready file: fake timers cannot advance the fixture, and there is
+			// no awaitable signal for file creation, so poll on a short interval under a fixtureDeadlineS bound.
+			const limit = performance.now() + fixtureDeadlineS(30) * 1_000;
+			while (!existsSync(ready)) {
+				if (performance.now() > limit) throw new Error("RELSCRIPTCOPY1 fixture never reached its marked point");
+				await Bun.sleep(50);
+			}
+			// A concurrent landing rewrites the checkout file mid-run: mutated body plus a syntax error.
+			writeFileSync(fixture, '#!/usr/bin/env bash\necho "behavior: MUTATED"\nif (\n');
+		} finally {
+			writeFileSync(release, "");
+			await started;
 		}
-		// A concurrent landing rewrites the checkout file mid-run: mutated body plus a syntax error.
-		writeFileSync(fixture, '#!/usr/bin/env bash\necho "behavior: MUTATED"\nif (\n');
 		const result = await started;
 		return { rc: result.rc, stdout: new TextDecoder().decode(result.stdout) };
 	} finally {

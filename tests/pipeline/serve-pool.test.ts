@@ -64,8 +64,10 @@ exit "$rc"
 async function serveLoopUntil(h: Harness, intervalS: number, done: () => boolean): Promise<void> {
 	const pidFile = join(h.dir, "serve.pid");
 	const flags = { "--repo": h.repo, "--result-dir": h.resultDir, "--board-channel": "testchan", "--max-concurrent": "2", "--interval-s": String(intervalS) };
-	const code = `import { writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+	const code = `import { renameSync, writeFileSync } from "node:fs";
+const pidFile = ${JSON.stringify(pidFile)};
+writeFileSync(pidFile + ".tmp", String(process.pid));
+renameSync(pidFile + ".tmp", pidFile);
 const m = await import(${JSON.stringify(moduleUrl)});
 await m.pipelineCommand({ command: { name: "pipeline", description: "", usage: "", example: "", flags: [], subcommands: [], runnable: true }, flags: new Map(Object.entries(${JSON.stringify(flags)})), argument: "serve", json: true, robot: false });`;
 	let over = false;
@@ -79,6 +81,10 @@ await m.pipelineCommand({ command: { name: "pipeline", description: "", usage: "
 	if (over) {
 		const result = await exited;
 		throw new Error(`the serve loop exited by itself (rc ${String(result.rc)}): ${new TextDecoder().decode(result.stderr).slice(0, 400)}`);
+	}
+	if (!existsSync(pidFile)) {
+		await exited; // the owned process runner enforces its deadline; no PID has been proved safe to signal
+		throw new Error("the serve loop did not publish its PID before the fixture deadline");
 	}
 	process.kill(safePid(Number(readFileSync(pidFile, "utf8"))), "SIGTERM");
 	await exited;

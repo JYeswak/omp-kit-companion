@@ -18,7 +18,6 @@ set -u
 
 WORK=""
 KIT="bun src/cli.ts"
-PORT=18391
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -56,6 +55,8 @@ need_file() {
 
 REPO="$(pwd)"
 need_file "$REPO/tests/cli/fixtures/tern-ref-checks.jsonl"
+# shellcheck source=scripts/kitlib-proc.sh
+. "$REPO/scripts/kitlib-proc.sh"
 
 # --- fixture site -----------------------------------------------------------
 # Pages live under /tern/ so the build's --prefix /tern/ crawl scope matches,
@@ -86,10 +87,41 @@ cat >"$WORK/queries.jsonl" <<'EOF'
 {"qid":"e2","query":"headless session until quit","intent":"serve"}
 EOF
 
-python3 -m http.server "$PORT" --directory "$SITE" >"$WORK/server.out" 2>&1 &
+PORT_FILE="$WORK/server.port"
+: > "$PORT_FILE"
+python3 - "$SITE" "$PORT_FILE" >"$WORK/server.out" 2>&1 <<'PY' &
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import sys
+
+handler = partial(SimpleHTTPRequestHandler, directory=sys.argv[1])
+with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+    Path(sys.argv[2]).write_text(f"{server.server_port}\n", encoding="ascii")
+    server.serve_forever()
+PY
 SERVER_PID=$!
-trap 'kill $SERVER_PID 2>/dev/null' EXIT INT TERM
-sleep 1
+stop_server() {
+	kitlib_signal TERM "$SERVER_PID" 2>/dev/null
+	wait "$SERVER_PID" 2>/dev/null || :
+}
+trap stop_server EXIT
+trap 'exit 2' INT TERM HUP
+tries=0
+until IFS= read -r PORT < "$PORT_FILE"; do
+	if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+		echo "Tern fixture HTTP server exited before binding" >&2
+		cat "$WORK/server.out" >&2
+		exit 2
+	fi
+	tries=$((tries + 1))
+	if [ "$tries" -ge 100 ]; then
+		echo "Tern fixture HTTP server never published its bound port" >&2
+		cat "$WORK/server.out" >&2
+		exit 2
+	fi
+	sleep 0.1
+done
 
 REF="$WORK/ref"
 SITE_URL="http://127.0.0.1:$PORT/tern/index.html"
@@ -168,9 +200,11 @@ else
 	assert live-socket-untouched false
 fi
 
-kill $SERVER_PID 2>/dev/null
-trap - EXIT INT TERM
+stop_server
+trap - EXIT INT TERM HUP
 
-# shellcheck disable=SC2086 # FAILED is space-joined by construction.
+# shellcheck disable=SC2086 # FAILED contains only fixed step names.
+failed_json=$(for name in $FAILED; do printf '"%s",' "$name"; done | sed 's/,$//')
 printf '{"passed":%d,"failed":%d,"failed_steps":[%s],"note":%s}\n' \
-	"$PASS" "$FAIL" "$(printf '"%s",' $FAILED | sed 's/,$//')" "\"$verdict_note\""
+	"$PASS" "$FAIL" "$failed_json" "\"$verdict_note\""
+[ "$FAIL" -eq 0 ]

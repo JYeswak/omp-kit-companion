@@ -640,6 +640,7 @@ export async function proveTernCliSend(input: {
 	pollMs?: number;
 	deadlineMs?: number;
 	wait?: (ms: number) => Promise<void>;
+	now?: () => number;
 	io?: TernObserverIo;
 	composer?: (sessionFile: string) => ComposerVerdict;
 }): Promise<TernDeliverResult & { bead_ids: string[]; no_bead_reason: string | null }> {
@@ -676,7 +677,7 @@ export async function proveTernCliSend(input: {
 	const result = await deliverToTernSeat({ seat: { session, pane: input.pane, windowKey, cwd: targetCwd,
 		...(input.identityProject?.trim() ? { identityProject: input.identityProject.trim() } : {}) }, text: input.message,
 		dropDir: input.dropDir, io, untilDeliveredMs: input.untilDeliveredMs ?? TERN_TURN_BOUNDARY_WAIT_MS,
-		pollMs: input.pollMs, deadlineMs: input.deadlineMs, wait: input.wait, composer: input.composer, env });
+		pollMs: input.pollMs, deadlineMs: input.deadlineMs, wait: input.wait, now: input.now, composer: input.composer, env });
 	return { ...result, bead_ids: beads.bead_ids, no_bead_reason: beads.no_bead_reason };
 }
 

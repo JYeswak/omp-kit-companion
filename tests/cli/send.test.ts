@@ -466,6 +466,12 @@ function deliverTern(fake: TernFake, text: string, over: Partial<Parameters<type
 		identify: async () => ternIdentified, env: { AGENT_NAME: "GoldenStone" }, pollMs: 1, deadlineMs: 5, wait: noWait, ...over });
 }
 
+// Synthetic seat observations advance on polls, independently of host scheduling.
+function ternPollClock() {
+	let clock = 0;
+	return { now: () => clock, wait: async (ms: number) => { clock += ms; } };
+}
+
 test("USERPROV1 Tern: headers preserve journal proof and forged provenance has zero effects", async () => {
 	for (const [text, env, expected] of [
 		["hello", { AGENT_NAME: "GoldenStone" }, "[from agent GoldenStone via omp-kit send]\nhello"],
@@ -1250,7 +1256,7 @@ test("TERN2.4 B5 flap: BUSY/IDLE flaps across ticks and a restart without consum
 
 test("TERN2.4 until-delivered: a seat BUSY past the bound is NOT_DELIVERED with a drop file and zero sends", async () => {
 	const fake = ternFake();
-	const r = await deliverTern(fake, "/goal set hello", { untilDeliveredMs: 5, observe: async () => {
+	const r = await deliverTern(fake, "/goal set hello", { ...ternPollClock(), untilDeliveredMs: 5, observe: async () => {
 		return { ...ternIdle, state: "BUSY", working: true, sessionSha: sha(fake.journal.text), reason: "working" };
 	} });
 	expect(r.status).toBe("NOT_DELIVERED");
@@ -1262,7 +1268,7 @@ test("TERN2.4 until-delivered: a seat BUSY past the bound is NOT_DELIVERED with 
 test("SENDANY1 unknown active branch queues a working seat until idle is proven", async () => {
 	const fake = ternFake({ respond: journalsUser() });
 	let observations = 0;
-	const result = await deliverTern(fake, "hello", { untilDeliveredMs: 5, observe: async (seat) => {
+	const result = await deliverTern(fake, "hello", { ...ternPollClock(), untilDeliveredMs: 5, observe: async (seat) => {
 		observations++;
 		if (observations === 1)
 			return { ...ternIdle, state: "UNKNOWN", working: true, runtimeBinding: null, reason: "ACTIVE_BRANCH_UNAVAILABLE" };
@@ -1275,7 +1281,7 @@ test("SENDANY1 unknown active branch queues a working seat until idle is proven"
 test("SENDANY1 queues a working seat while its session file is temporarily unavailable", async () => {
 	const fake = ternFake({ respond: journalsUser() });
 	let observations = 0;
-	const result = await deliverTern(fake, "hello", { untilDeliveredMs: 5, observe: async (seat) => {
+	const result = await deliverTern(fake, "hello", { ...ternPollClock(), untilDeliveredMs: 5, observe: async (seat) => {
 		observations++;
 		if (observations === 1)
 			return { ...ternIdle, state: "UNKNOWN", working: true, sessionFile: null, runtimeBinding: null, reason: "SESSION_FILE_UNAVAILABLE" };
@@ -1288,7 +1294,7 @@ test("SENDANY1 queues a working seat while its session file is temporarily unava
 test("SENDANY1 queues when Tern is working but the session oracle state is unknown", async () => {
 	const fake = ternFake({ respond: journalsUser() });
 	let observations = 0;
-	const result = await deliverTern(fake, "hello", { untilDeliveredMs: 5, observe: async (seat) => {
+	const result = await deliverTern(fake, "hello", { ...ternPollClock(), untilDeliveredMs: 5, observe: async (seat) => {
 		observations++;
 		if (observations === 1)
 			return { ...ternIdle, state: "UNKNOWN", working: true, oracleBusy: null, runtimeBinding: null,
@@ -1303,7 +1309,7 @@ test("SENDANY1 queues when Tern is working but the session oracle state is unkno
 
 test("SENDANY1 unknown active branch expires without sending while Tern still reports working", async () => {
 	const fake = ternFake();
-	const result = await deliverTern(fake, "hello", { untilDeliveredMs: 2, observe: async () => {
+	const result = await deliverTern(fake, "hello", { ...ternPollClock(), untilDeliveredMs: 2, observe: async () => {
 		return { ...ternIdle, state: "UNKNOWN", working: true, runtimeBinding: null, reason: "ACTIVE_BRANCH_UNAVAILABLE" };
 	} });
 	expect(result.status).toBe("NOT_DELIVERED");
@@ -1330,7 +1336,7 @@ test("SENDANY1 until-delivered bound includes slow seat observations", async () 
 test("TERN2.4 until-delivered: a seat that turns IDLE within the bound is delivered once", async () => {
 	const fake = ternFake({ respond: () => goalEntry("g1", "m1", "new-goal", "hello") });
 	let observations = 0;
-	const r = await deliverTern(fake, "/goal set hello", { untilDeliveredMs: 5, observe: async () => {
+	const r = await deliverTern(fake, "/goal set hello", { ...ternPollClock(), untilDeliveredMs: 5, observe: async () => {
 		observations++;
 		return observations < 3 ? { ...ternIdle, state: "BUSY", working: true, reason: "working" } : { ...ternIdle, sessionSha: sha(fake.journal.text) };
 	} });

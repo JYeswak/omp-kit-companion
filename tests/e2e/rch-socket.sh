@@ -38,16 +38,24 @@ PASS=0
 FAIL=0
 FAILED=""
 
-# expect_state NAME EXPECTED_STATE -- DOCTOR_ARGV...
-expect_state() {
-	name="$1"; expected="$2"; shift 2
+# expect_finding NAME EXPECTED_STATE EXPECTED_STATUS DOCTOR_ARGV...
+expect_finding() {
+	name="$1"; expected="$2"; expected_status="$3"; shift 3
 	# shellcheck disable=SC2086
-	set +e; PATH="$WORK/bin:$PATH" $KIT "$@" >"$WORK/$name.out" 2>"$WORK/$name.err"; rc=$?; set -e
-	state=$(python3 -c "import json; d=json.load(open('$WORK/$name.out')); rows=d['data']['findings']; print([r['evidence'].get('state') for r in rows if r['component']=='rch'][0])" 2>/dev/null || echo "PARSE_ERROR")
-	if [ "$state" = "$expected" ]; then verdict="match"; PASS=$((PASS + 1)); else verdict="MISMATCH"; FAIL=$((FAIL + 1)); FAILED="$FAILED $name"; fi
-	printf '{"step":%s,"rc":%d,"expected_state":%s,"observed_state":%s,"verdict":%s}\n' \
-		"\"$name\"" "$rc" "\"$expected\"" "\"$state\"" "\"$verdict\"" >>"$STEPS"
-	echo "$name: expected=$expected observed=$state verdict=$verdict"
+	set +e; XDG_STATE_HOME="$WORK/state" PATH="$WORK/bin:$PATH" $KIT "$@" >"$WORK/$name.out" 2>"$WORK/$name.err"; rc=$?; set -e
+	finding=$(python3 -c 'import json, sys
+with open(sys.argv[1]) as stream:
+    row = next(r for r in json.load(stream)["data"]["findings"] if r["component"] == "rch")
+    print(row["evidence"]["state"], row["status"])' "$WORK/$name.out" 2>/dev/null || printf 'PARSE_ERROR UNKNOWN')
+	state=${finding%% *}; status=${finding#* }
+	if [ "$state" = "$expected" ] && [ "$status" = "$expected_status" ]; then
+		verdict="match"; PASS=$((PASS + 1))
+	else
+		verdict="MISMATCH"; FAIL=$((FAIL + 1)); FAILED="$FAILED $name"
+	fi
+	printf '{"step":"%s","rc":%d,"expected_state":"%s","observed_state":"%s","expected_status":"%s","observed_status":"%s","verdict":"%s"}\n' \
+		"$name" "$rc" "$expected" "$state" "$expected_status" "$status" "$verdict" >>"$STEPS"
+	echo "$name: expected=$expected/$expected_status observed=$state/$status verdict=$verdict"
 }
 
 SOCK="$WORK/rch.sock"
@@ -89,14 +97,14 @@ EOF
 trap 'kill "$LISTENER_PID" 2>/dev/null; rm -f "$SOCK"' EXIT
 
 # --- case 1: present socket -> RUNNING ---------------------------------------
-start_listener
+start_listener || exit 2
 write_pid_shims
 echo "fixture: sock=$SOCK pid=$LISTENER_PID"
-expect_state "present-running" "RUNNING" -- doctor --json
+expect_finding "present-running" "RUNNING" "OK" doctor --scope rch --json
 
 # --- case 2: unlinked path, live holder -> SOCKET_UNLINKED --------------------
 rm -f "$SOCK"
-expect_state "unlinked-fail" "SOCKET_UNLINKED" -- doctor --json
+expect_finding "unlinked-fail" "SOCKET_UNLINKED" "FAIL" doctor --scope rch --json
 
 failed_json=$(for name in $FAILED; do printf '"%s",' "$name"; done | sed 's/,$//')
 echo "{\"passed\":$PASS,\"failed\":$FAIL,\"failed_steps\":[$failed_json]}"

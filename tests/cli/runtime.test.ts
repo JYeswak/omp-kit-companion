@@ -387,7 +387,7 @@ for (const interruption of ["stream-error", "SIGTERM", "leader-exit", "live-dead
 		const script = liveDeadline ? "scripts/e2e-live.sh" : "scripts/ladder.sh";
 		for (const directory of ["release/bin", "release/scripts", "operator-home", "tmp"]) mkdirSync(join(base, directory), { recursive: true });
 		writeFileSync(executable, "#!/bin/sh\nexit 99\n", { mode: 0o755 });
-		const descendantScript = `trap "" TERM; printf "%s\\n" "$$" > "$1/grandchild.pid"; while :; do /bin/sleep 1; done`;
+		const descendantScript = `trap "" TERM; printf "%s\\n" "$$" > "$1/grandchild.pid.tmp" && mv "$1/grandchild.pid.tmp" "$1/grandchild.pid" || exit 1; while :; do /bin/sleep 1; done`;
 		writeFileSync(join(release, script), [
 			liveDeadline
 				? `trap '/bin/sleep 0.5; kill -KILL "-$descendant"; wait "$descendant" 2>/dev/null; [ -d "$HOME" ] && printf "scratch-present-during-stop\\n" >&2; exit 0' TERM`
@@ -396,7 +396,7 @@ for (const interruption of ["stream-error", "SIGTERM", "leader-exit", "live-dead
 				? `/usr/bin/perl -MPOSIX=setsid -e 'defined(setsid()) or die $!; exec @ARGV' /bin/sh -c '${descendantScript}' descendant "$1" &`
 				: `/bin/sh -c '${descendantScript}' descendant "$1" &`,
 			`descendant=$!`,
-			`printf '%s\\n' "$$" > "$1/child.pid"`,
+			`printf '%s\\n' "$$" > "$1/child.pid.tmp" && mv "$1/child.pid.tmp" "$1/child.pid" || exit 1`,
 			`printf '%s\\n' "$HOME" > "$1/private-home"`,
 			`while [ ! -s "$1/grandchild.pid" ]; do /bin/sleep 0.01; done`,
 			`printf 'OMP_KIT_STAGE_START name=e2e-live\\n'`,
@@ -550,7 +550,7 @@ test("isolated child exit unconfirmed keeps the runner note out of the child std
 	for (const directory of ["release/bin", "release/scripts", "operator-home", "tmp"]) mkdirSync(join(base, directory), { recursive: true });
 	writeFileSync(executable, "#!/bin/sh\nexit 99\n", { mode: 0o755 });
 	writeFileSync(join(release, "scripts", "ladder.sh"), [
-		`printf '%s\\n' "$$" > "$1/child.pid"`,
+		`printf '%s\\n' "$$" > "$1/child.pid.tmp" && mv "$1/child.pid.tmp" "$1/child.pid" || exit 1`,
 		`printf '%s\\n' "$HOME" > "$1/private-home"`,
 		`printf 'OMP_KIT_STAGE_START name=e2e-live\\n'`,
 		`printf 'current-stage-diagnostic\\n' >&2`,
