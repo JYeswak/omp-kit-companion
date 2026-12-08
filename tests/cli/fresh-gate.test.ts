@@ -1,12 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cpSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeBundledHarness } from "./release-manifest-fixture.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { runSync } from "../../src/kitlib/run";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-
+import { copyTreeSync } from "./fixture-copy.ts";
 import { AMPLE, SKIP_BUDGET, candidateRepo, gate, gateFunctions, root, scratchRoot } from "./fresh-gate.helpers.ts";
 
 function fixture(): string {
@@ -15,7 +15,7 @@ function fixture(): string {
 	mkdirSync(join(dir, "rules"));
 	mkdirSync(join(dir, "scripts"));
 	for (const name of ["rules/bash-glob-silenced.md", "scripts/build-manifest.sh", "scripts/rule-class.ts"]) {
-		cpSync(join(root, name), join(dir, name));
+		copyTreeSync(join(root, name), join(dir, name));
 	}
 	writeBundledHarness(dir);
 	return dir;
@@ -35,7 +35,7 @@ function manifestTestEnv(dir: string): Record<string, string> {
 	// stop marker without weakening production's missing-baseline refusal.
 	const repo = candidateRepo({ dir, env: {} });
 	mkdirSync(join(repo, ".github"));
-	cpSync(join(root, ".github/test-budget.json"), join(repo, ".github/test-budget.json"));
+	copyTreeSync(join(root, ".github/test-budget.json"), join(repo, ".github/test-budget.json"));
 	const identity = ["-c", "user.name=fresh-gate test", "-c", "user.email=fresh-gate@example.invalid", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"];
 	for (const args of [["add", ".github/test-budget.json"], [...identity, "commit", "-q", "-m", "[test] manifest budget baseline"], [...identity, "commit", "-q", "--allow-empty", "-m", "[test] manifest candidate"]]) {
 		const result = runSync(["git", "-C", repo, ...args], { deadline_s: 10 });
@@ -63,8 +63,11 @@ esac
 // production policy is unchanged and fixed-env.test.ts proves callers cannot override it.
 function pinnedGate(dir: string): string {
 	const copy = join(dir, "gate-copy");
-	cpSync(join(root, "scripts"), join(copy, "scripts"), { recursive: true });
-	cpSync(join(root, ".github"), join(copy, ".github"), { recursive: true }); // the gate reads its test budget beside scripts/
+	// OVNFSCOPY2 (ompkit-b2b9b): Bun's recursive cpSync from an ovnfs checkout throws ENOTSUP at the
+	// first nested subdirectory (copyfile scripts/__pycache__), so copy entry by entry with plain
+	// reads and writes like OVNFSCOPY1's copyTreeSync.
+	copyTreeSync(join(root, "scripts"), join(copy, "scripts"));
+	copyTreeSync(join(root, ".github"), join(copy, ".github")); // the gate reads its test budget beside scripts/
 	const judging = runSync(["python3", "-B", "-m", "suite-metrics", "judging-files"], {
 		env: { ...process.env, PYTHONPATH: join(root, "scripts") }, deadline_s: fixtureDeadlineS(10),
 	});
@@ -74,7 +77,7 @@ function pinnedGate(dir: string): string {
 		const target = join(copy, name);
 		if (existsSync(target)) continue; // scripts/ and .github/ were already copied, not linked.
 		mkdirSync(join(target, ".."), { recursive: true });
-		cpSync(join(root, name), target);
+		copyTreeSync(join(root, name), target);
 	}
 	const policy = readFileSync(join(root, "scripts/fixed-env.sh"), "utf8");
 	if (!policy.includes('\nPATH="')) throw new Error("fixed-env.sh PATH line moved");
@@ -241,7 +244,7 @@ test("fresh gate selftest refuses a deleted CLI boot check", () => {
 		const deleted = source.replace(/\ngate_cli_boot\(\) \{[\s\S]*?\n\}\n/, "\n");
 		expect(deleted).not.toBe(source);
 		writeFileSync(mutant, deleted);
-		cpSync(join(root, "scripts/fixed-env.sh"), join(dir, "scripts/fixed-env.sh")); // FIXEDENV1: the gate sources its sibling policy
+		copyTreeSync(join(root, "scripts/fixed-env.sh"), join(dir, "scripts/fixed-env.sh")); // FIXEDENV1: the gate sources its sibling policy
 		chmodSync(mutant, 0o755);
 		const result = run(mutant, ["--selftest"]);
 		const output = result.stdout.toString() + result.stderr.toString();
@@ -260,7 +263,7 @@ test("fresh gate selftest refuses a deleted gate function", () => {
 		const deleted = source.replace(/\ngate_harness\(\) \{[\s\S]*?\n\}\n/, "\n");
 		expect(deleted).not.toBe(source);
 		writeFileSync(mutant, deleted);
-		cpSync(join(root, "scripts/fixed-env.sh"), join(dir, "scripts/fixed-env.sh")); // FIXEDENV1: the gate sources its sibling policy
+		copyTreeSync(join(root, "scripts/fixed-env.sh"), join(dir, "scripts/fixed-env.sh")); // FIXEDENV1: the gate sources its sibling policy
 		chmodSync(mutant, 0o755);
 		const result = run(mutant, ["--selftest"]);
 		const output = result.stdout.toString() + result.stderr.toString();
