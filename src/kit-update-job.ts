@@ -5,7 +5,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import { parseReleaseIndexJson } from "./kit-release.ts";
-import { applyKitUpdate, fetchAttestationBundleFor, isLiveDeferredOnly, judgeKitPostcheck, kitPostcheckDetail, planKitUpdate, reconcilePendingUpdate, runKitPostcheck, selectUpdateOmp, undoKitUpdate, type KitPostcheck, type KitPostcheckDetail, type KitReconcileResult, type KitUndoResult, type KitUpdateInput, type KitUpdatePlan, type KitUpdatePreview, type KitUpdateRefusal, type KitUpdateResult, type LiveDeferredOnlyDetail, type UpdateOmpSelection } from "./kit-update.ts";
+import { applyKitUpdate, fetchAttestationBundleFor, isLiveDeferredOnly, judgeKitPostcheck, kitPostcheckDetail, planKitUpdate, reconcilePendingUpdate, runKitPostcheck, selectUpdateOmp, undoKitUpdate, UNSIGNED_PQ_WARNING, type KitPostcheck, type KitPostcheckDetail, type KitReconcileResult, type KitUndoResult, type KitUpdateInput, type KitUpdatePlan, type KitUpdatePreview, type KitUpdateRefusal, type KitUpdateResult, type LiveDeferredOnlyDetail, type UpdateOmpSelection } from "./kit-update.ts";
 import type { FullTestReport } from "./full-test-runner.ts";
 import { refreshFleetHooksLive, type HookRefreshReport } from "./hook-refresh.ts";
 import { acquireKitUpdateLock, inspectPendingKitUpdate, type PendingKitUpdate, type UpdateLockToken } from "./mutations.ts";
@@ -773,6 +773,9 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		}
 		const runningVersion = runningReleaseVersion(config.prefix);
 		const result = await apply(preview);
+		// RELMLDSA2 Phase 1: an unattended update that could not verify a post-quantum signature
+		// proceeds, but says so once in the same notification channel a failure would use.
+		if (result.signature === "UNSIGNED_PQ") await dependencies.notify?.(`omp-kit update WARNING: ${UNSIGNED_PQ_WARNING} (v${source.version})`);
 		if (result.status !== "UPDATED" && result.status !== "PARTIAL") return record(config.stateRoot, runId, { status: result.status, receiptId: result.receiptId, activeVersion: result.activeVersion, notification: false, relink: "NOT_RUN" });
 		const postcheck: Pick<KitUpdateJobResult, "postcheck" | "postcheckReason" | "postcheckDetail"> = result.status === "UPDATED"
 			? { postcheck: result.postcheck.status }

@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
+import type { KeyObject } from "node:crypto";
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
@@ -39,7 +40,9 @@ export type KitUpdateRefusal = { status: "REFUSED" | "NETWORK_UNAVAILABLE"; exit
 export type KitUpdatePreview = KitUpdatePlan | KitUpdateRefusal;
 /** DEFERRED: heavy admission refused a ladder stage, so the release was never judged; it is not PASS and not a FAIL verdict. */
 export type KitPostcheck = { status: "PASS" | "FAIL" | "DEFERRED" | "NOT_RUN"; matcher: "PASS" | "FAIL" | "NOT_RUN"; live: "PASS" | "FAIL" | "NOT_RUN"; report?: FullTestReport; reason?: string; cause?: FullTestCause };
-export type KitUpdateResult = { status: "UPDATED" | "CURRENT" | "PARTIAL"; exitCode: 0 | 1; receiptId: string | null; activeVersion: string | null; postcheck: KitPostcheck; provenance: "INTEGRITY_ONLY" | "SIGSTORE_VERIFIED"; omp?: UpdateOmpSelection | null };
+/** RELMLDSA2: how the release's detached signature was judged before activation; absent on a CURRENT plan. */
+export type KitReleaseSignature = "PQ_VERIFIED" | "UNSIGNED_PQ";
+export type KitUpdateResult = { status: "UPDATED" | "CURRENT" | "PARTIAL"; exitCode: 0 | 1; receiptId: string | null; activeVersion: string | null; postcheck: KitPostcheck; provenance: "INTEGRITY_ONLY" | "SIGSTORE_VERIFIED"; signature?: KitReleaseSignature; omp?: UpdateOmpSelection | null };
 export type KitUndoInput = {
  prefix: string; stateRoot: string; receiptId: string;
  /** Only the current tick's failed, kit-only postcheck may authorize unattended compensation. Omit for manual undo. */
@@ -340,6 +343,39 @@ function sameOmpSnapshot(before: OmpSnapshot | null, after: OmpSnapshot | null):
 }
 const MAX_ATTESTATION_BYTES = 16 * 1024 * 1024;
 
+/** RELMLDSA2: accepted post-quantum release-signing keys and the exact detached-signature length each produces. */
+const RELEASE_SIGNATURE_BYTES: Readonly<Record<string, number>> = { "ml-dsa-44": 2420, "ml-dsa-65": 3309, "ml-dsa-87": 4627 };
+/** RELMLDSA2: the trusted key ships in the installed release that the update is already running. */
+const RELEASE_SIGNATURE_KEY = "keys/release-ml-dsa-65.pub";
+/** RELMLDSA2 Phase 1: a release with no verifiable post-quantum signature activates with this warning. */
+export const UNSIGNED_PQ_WARNING = "UNSIGNED_PQ: the release has no verified post-quantum signature; activation proceeded unverified for release authenticity";
+
+/**
+ * RELMLDSA2: judge the release's detached `<archive>.sig` against the ML-DSA public key shipped inside
+ * the already-trusted installed kit, over the exact bytes later staged. A key the kit does not ship
+ * cannot be trusted, so its absence warns (Phase 1); a signature that does not verify refuses
+ * SIGNATURE_INVALID before any extraction or activation.
+ */
+export function verifyReleaseSignature(archive: Buffer, archivePath: string, prefix: string, installedVersion: string): KitReleaseSignature {
+ if (!VERSION.test(installedVersion)) throw new Error("SIGNATURE_INVALID");
+ const keyPath = join(prefix, "releases", installedVersion, RELEASE_SIGNATURE_KEY);
+ let keyBytes: Buffer;
+ try { assertRegular(keyPath); keyBytes = readFileSync(keyPath); }
+ catch { return "UNSIGNED_PQ"; }
+ let publicKey: KeyObject;
+ try { publicKey = createPublicKey(keyBytes); }
+ catch { throw new Error("SIGNATURE_INVALID"); }
+ const expected = RELEASE_SIGNATURE_BYTES[publicKey.asymmetricKeyType ?? ""];
+ if (expected === undefined) throw new Error("SIGNATURE_INVALID");
+ const sigPath = `${archivePath}.sig`;
+ if (lstatSync(sigPath, { throwIfNoEntry: false }) === undefined) return "UNSIGNED_PQ";
+ let signature: Buffer;
+ try { assertRegular(sigPath); signature = readFileSync(sigPath); }
+ catch { throw new Error("SIGNATURE_INVALID"); }
+ if (signature.length !== expected || !verify(null, archive, publicKey, signature)) throw new Error("SIGNATURE_INVALID");
+ return "PQ_VERIFIED";
+}
+
 
 /** Child environment for the authority calls: caller GitHub authentication without unrelated process secrets. */
 function attestationEnv(home: string, tmpdir: string): Record<string, string> {
@@ -511,6 +547,9 @@ export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResu
   const selectedOmp = selectedOmpSnapshot(plan.home);
   // Authenticate a private snapshot before any extraction, candidate execution, or activation.
   const archive = regular(source.archivePath);
+  // RELMLDSA2: the signature is judged on the exact bytes staged next, against the key shipped in the
+  // running (already-trusted) release, before any extraction, candidate execution or activation.
+  const signature = verifyReleaseSignature(archive, source.archivePath, plan.prefix, current.version);
   await authenticateUpdateArchive(plan, archive);
   const staged = await stageKitRelease({ archive, plan: plan.release, stagingParent: join(plan.prefix, "releases"), probeBinaryInfo: binaryInfo });
   const next: KitInstallation = { version: staged.version, target: relativeTarget(staged.version), binary: installedBinary(plan.prefix, staged.version),
@@ -540,7 +579,7 @@ export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResu
     verifiedRelease(targetRoot, staged.manifest, plan.release.asset.manifest_sha256) &&
     sameOmpSnapshot(selectedOmp, selectedOmpSnapshot(plan.home)) && postcheck.status === "PASS");
    const omp: UpdateOmpSelection | null = selectedOmp ? { launcher: selectedOmp.launcher, version: selectedOmp.version, resolvedFrom: selectedOmp.resolvedFrom } : null;
-   return { status: "UPDATED", exitCode: 0, receiptId, activeVersion: next.version, postcheck, provenance: "SIGSTORE_VERIFIED", omp };
+   return { status: "UPDATED", exitCode: 0, receiptId, activeVersion: next.version, postcheck, provenance: "SIGSTORE_VERIFIED", signature, omp };
   } catch (error) {
    if (!receiptId) throw error;
    const cause = updateFailureCause(error, [plan.home, plan.stateRoot, plan.prefix, plan.project ?? ""]);
@@ -548,7 +587,7 @@ export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResu
     ? "OMP_CHANGED_DURING_KIT_UPDATE" : error instanceof Error ? error.message : "KIT_UPDATE_INTERRUPTED";
    const omp: UpdateOmpSelection | null = selectedOmp ? { launcher: selectedOmp.launcher, version: selectedOmp.version, resolvedFrom: selectedOmp.resolvedFrom } : null;
    return { status: "PARTIAL", exitCode: 1, receiptId, activeVersion: matches(plan.prefix, next) ? next.version : matches(plan.prefix, current) ? current.version : null,
-    postcheck: { ...postcheck, reason: /^[A-Z][A-Z_]+$/.test(message) ? message : "KIT_UPDATE_INTERRUPTED", cause }, provenance: "SIGSTORE_VERIFIED", omp };
+    postcheck: { ...postcheck, reason: /^[A-Z][A-Z_]+$/.test(message) ? message : "KIT_UPDATE_INTERRUPTED", cause }, provenance: "SIGSTORE_VERIFIED", signature, omp };
   }
  } catch (error) {
   const message = error instanceof Error ? error.message : "KIT_UPDATE_REFUSED";
@@ -623,8 +662,9 @@ export function kitUpdateEnvelope(plan: KitUpdatePlan, outcome: KitUpdateResult)
  const reconcile = onlyLiveState && outcome.receiptId ? `omp-kit update --reconcile ${outcome.receiptId} --yes` : null;
  return { code: outcome.exitCode, data: { overall: outcome.status === "PARTIAL" && !deferred ? "FAIL" : "UNVERIFIED",
   scope: "kit", action: outcome.status, receipt_id: outcome.receiptId, active_version: outcome.activeVersion,
-  provenance: outcome.provenance, matcher: outcome.postcheck.matcher, live: outcome.postcheck.live,
+  provenance: outcome.provenance, signature: outcome.signature ?? null, matcher: outcome.postcheck.matcher, live: outcome.postcheck.live,
   postcheck: outcome.postcheck.status, reason: activationUnverified ? "KIT_ACTIVATION_UNVERIFIED" : outcome.postcheck.reason ?? null, postcheck_detail: postcheckDetail },
+  ...(outcome.signature === "UNSIGNED_PQ" ? { warnings: [UNSIGNED_PQ_WARNING] } : {}),
   ...(activationUnverified ? { errors: [{ code: "KIT_ACTIVATION_UNVERIFIED",
    message: `Kit update to ${plan.release.version} left activation unverified; see postcheck_detail`,
    remediation: "Use a known-good release binary to inspect the activation receipt and repair the stable link; keep the pending receipt until its postimage is verified." }] }
