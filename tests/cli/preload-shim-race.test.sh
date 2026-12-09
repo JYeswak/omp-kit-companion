@@ -109,5 +109,9 @@ else
 fi
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
+# OUTCOMEGRAMMAR1: verify judges a box's stated outcome by token, so the summary carries the house form
+# (`N pass M fail`) as well as the prose line above. `0 failed` does not match `0 fail`, and a correct script
+# then fails a correct predicate (AmberHeron, 2026-12-09).
+printf '%s pass %s fail\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] || exit 1
 exit 0
