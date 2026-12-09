@@ -1,0 +1,34 @@
+# High-risk paths: a bead whose candidate diff touches any pattern below needs a
+# second, fresh non-author APPROVE before it lands (GATEAPPROVE1, ompkit-nh3nv;
+# AGENTS.md rule 2 "gate, test and authority changes get a separate non-author
+# approval"; Joshua D5 2026-12-09).
+#
+# Deliberately NOT listed: src/bead-pipeline.ts. Dozens of beads edit it and each
+# would pay a second review; D5's scope is gate, test and authority files, and the
+# stations that decide authority (landStation, closeStation) are covered through
+# src/land.ts and src/verify.ts.
+#
+# Patterns are shell globs matched against repo-relative paths.
+schema_version = 1
+
+[patterns]
+gates = [
+  "scripts/fresh-gate.sh",
+  "scripts/commit-preflight.*",
+  "scripts/check-commit-*",
+  "scripts/check-staged-*",
+  "scripts/affected-tests.ts",
+  "scripts/release-*",
+  "scripts/bead_lint.py",
+  "scripts/kitlib_ratchet*",
+  "scripts/kitlib-ratchet*",
+  ".githooks/**",
+]
+authority = [
+  "src/land.ts",
+  "src/verify.ts",
+  "config/high-risk-paths.toml",
+  "extensions/kit-flywheel-guard.ts",
+  "extensions/dcg-tool-bridge.ts",
+  "src/fleet-guard/**",
+]

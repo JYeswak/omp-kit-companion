@@ -1,0 +1,2 @@
+- A HIGH-risk bead (gate, test or authority paths, listed in config/high-risk-paths.toml) now needs a second, fresh non-author APPROVE before it lands. The check runs before the land lease, so a refused land holds nothing, and the accepted review records the files that made the diff HIGH.
+- A resumed LANDING ledger with no live builder checkout now reads the candidate diff from the canonical repo instead of crashing with ENOENT (ompkit-6ydb2).

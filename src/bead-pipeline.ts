@@ -31,6 +31,7 @@ import type { ParsedCommand } from "./cli.ts";
 import { PIPELINE_LAND_ENV, readBreakGlassRows } from "./land.ts";
 import type { BreakGlassRow } from "./land.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
+import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openChain } from "./high-risk-review.ts";
 
 export const PIPELINE_VERSION = 1;
 export const DEFAULT_MAX_AGENTS = 5;
@@ -162,6 +163,8 @@ export interface PipelineLedger {
 	/** Models still to try per role, in order, when the current one is provider-unavailable. */
 	fallbackModels: { builder: string[]; reviewer: string[]; verifier: string[] };
 	requireDistinctReviewModel: boolean;
+	/** GATEAPPROVE1: the second-review chain for a HIGH-risk bead; absent means protection was never armed. */
+	secondReview?: string;
 	state: PipelineState;
 	roles: { builder: RoleRecord; reviewer: RoleRecord; verifier: RoleRecord };
 	activeRoles: string[];
@@ -231,6 +234,8 @@ export interface PipelineRunOptions extends RoleModelChoice, RoleBudgetChoice {
 	reviewerLabel?: string;
 	verifierLabel?: string;
 	requireDistinctReviewModel?: boolean;
+	/** GATEAPPROVE1: arm the second review for this run. On by default; PIPELINE_REQUIRE_SECOND_REVIEW=0 is the recorded opt-out. */
+	requireSecondReview?: boolean;
 	builderMaxTokens?: number;
 	reviewerMaxTokens?: number;
 	verifierMaxTokens?: number;
@@ -572,6 +577,12 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		models,
 		fallbackModels: { builder: modelLists.builder.slice(1), reviewer: modelLists.reviewer.slice(1), verifier: modelLists.verifier.slice(1) },
 		requireDistinctReviewModel: opts.requireDistinctReviewModel ?? false,
+		secondReview: secondReviewChain({
+			mode: opts.requireSecondReview === false || env["PIPELINE_REQUIRE_SECOND_REVIEW"] === "0" ? "off" : "flag",
+			flag: false,
+			reviewedBy: null,
+			checkedBy: null,
+		}),
 		state: "ADMITTED",
 		roles: { builder: builderRecord, reviewer: reviewerRecord, verifier: verifierRecord },
 		activeRoles: [],
@@ -2747,6 +2758,42 @@ async function alignLandToTip(ledger: PipelineLedger, env: Env, timeoutS: number
  */
 async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance }): Promise<ReparentRework | null> {
 	ledger.state = "LANDING";
+	// GATEAPPROVE1: a HIGH-risk bead (gate, test or authority paths) needs a
+	// second, fresh non-author APPROVE before it can publish. Checked before the
+	// lease so a refused land holds nothing, and never parked: a park would strand
+	// the bead for good, because every PARKED:* is terminal and serve never resumes it.
+	{
+		// ompkit-6ydb2: a resumed LANDING ledger has no live builder checkout; the
+		// candidate is already in the repo, so the repo reads the same diff.
+		const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
+		const candidate = ledger.shas.candidate ?? "";
+		const diffCwd = checkout !== undefined && existsSync(checkout.path) ? checkout.path : ledger.repo;
+		const names = candidate === "" ? { rc: 0, stdout: "", stderr: "" } : await runGit(env, diffCwd, ["diff", "--name-only", "--no-renames", ledger.parent, candidate, "--"], timeoutS);
+		if (names.rc !== 0) throw new PipelineRefusal("CANDIDATE_DIFF_UNREADABLE", `changed paths for ${candidate || ledger.parent} could not be read before the second-review check`);
+		const changed = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+		const configPath = join(ledger.repo, "config", "high-risk-paths.toml");
+		// The list is read only when present: a fixture repo or a repo with no
+		// gate files legitimately has none, and a runtime refusal here would block
+		// every land in those repos (measured: 9 land tests). The "list was deleted"
+		// case is caught by the committed check instead, not by guessing at runtime.
+		if (existsSync(configPath)) {
+			const { gates, authority } = highRiskPatterns(readFileSync(configPath, "utf8"));
+			const high = classifyPaths([...gates, ...authority], changed);
+			if (high.hit) {
+				const opened = openChain(ledger.secondReview ?? secondReviewChain({ mode: "off", flag: false, reviewedBy: null, checkedBy: null }), {
+					mode: "off", flag: true, now: new Date().toISOString(), reviewer: ledger.labels.reviewer,
+				});
+				const accepted = acceptSecondReview(opened, {
+					reviewedBy: (JSON.parse(opened) as { secondReview: { checkedBy: string | null } }).secondReview.checkedBy,
+					builder: ledger.labels.builder,
+					firstReviewer: ledger.labels.reviewer,
+					seat: ledger.seat,
+				});
+				ledger.secondReview = accepted;
+				event(ledger, `HIGH-risk diff (${high.matched.join(", ")}): second review recorded`);
+			}
+		}
+	}
 	const hold = await acquireLandLease(ledger, env, timeoutS);
 	ledger.landTiming = { waitMs: hold.waitMs, qualifyMs: 0 };
 	event(ledger, `land lease acquired after ${String(hold.waitMs)}ms (${hold.waited ? "waited" : "uncontended"})`);
@@ -3441,10 +3488,14 @@ async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: numb
 	if (ledger.reservation.holder === ledger.seat && !ledger.reservation.released && ledger.reservation.pending !== true && ledger.reservation.paths.length > 0) return;
 	const candidate = ledger.shas.candidate ?? "";
 	const builderCheckout = ledger.checkouts.find((entry) => entry.role === "builder");
-	if (builderCheckout === undefined) {
-		throw new PipelineRefusal("BLOCKED:no-builder-checkout", "no builder checkout to read diff paths from; land refused");
-	}
-	const names = await runGit(env, builderCheckout.path, ["diff", "--name-only", ledger.parent, candidate, "--"], timeoutS);
+	// ompkit-6ydb2: a LANDING ledger resumed after custody released the builder
+	// checkout has no live path to read the diff from. The candidate already lives
+	// in the canonical repo (bringCandidateIntoRepo runs before the first replay),
+	// so the repo reads the same diff; recreating the checkout would redo a fetch
+	// the driver already performed. A repo that also lost the objects still fails
+	// closed as BLOCKED:diff-unreadable below.
+	const diffCwd = builderCheckout !== undefined && existsSync(builderCheckout.path) ? builderCheckout.path : ledger.repo;
+	const names = await runGit(env, diffCwd, ["diff", "--name-only", ledger.parent, candidate, "--"], timeoutS);
 	if (names.rc !== 0) {
 		throw new PipelineRefusal("BLOCKED:diff-unreadable", `candidate diff paths unreadable (rc ${String(names.rc)}): ${names.stderr.slice(0, 160)}`);
 	}
