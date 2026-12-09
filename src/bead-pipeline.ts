@@ -2892,12 +2892,14 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
  * BLOCKED:parent-moved is for the machinery failing (no checkout, fetch, tip
  * or merge), never for the change itself.
  */
-async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance }): Promise<ReparentRework | null> {
+export async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance }): Promise<ReparentRework | null> {
 	const blocked = (why: string): PipelineRefusal => new PipelineRefusal("BLOCKED:parent-moved", `land refused: parent moved and ${why}; rebuild on the new tip`);
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
 	const old = ledger.shas.candidate;
 	const reviewed = ledger.shas.diff;
 	if (checkout === undefined || old === null || reviewed === null) throw blocked("there is no builder checkout or reviewed candidate to re-parent");
+	// A resume after a close finds the builder checkout removed; a re-parent needs a writable checkout, so it refuses by name instead of spawning git in a missing directory.
+	if (!existsSync(checkout.path)) throw blocked(`the builder checkout ${checkout.path} is gone (custody released it)`);
 	const fetched = await runGit(env, ledger.repo, ["fetch", "origin", "refs/heads/main"], timeoutS);
 	if (fetched.rc !== 0) throw blocked(`origin/main could not be fetched (rc ${String(fetched.rc)})`);
 	const tipRead = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
@@ -3327,6 +3329,9 @@ async function terminal(env: Env, ledger: PipelineLedger, path: string, state: P
 	ledger.state = state;
 	ledger.tokensTotal = sumTokens(ledger);
 	event(ledger, `${state}: ${detail}`);
+	// The terminal state reaches disk before releaseCustody removes any checkout: a driver that stops between the two leaves a
+	// terminal ledger whose resume re-releases custody, never a BUILDING/REVIEWING ledger naming a checkout that is gone.
+	writeLedgerAtomic(path, ledger);
 	await releaseCustody(env, ledger, timeoutS);
 	writeLedgerAtomic(path, ledger);
 	const code = state.startsWith("BLOCKED:") ? state : state.startsWith("PARKED:") ? state : `BLOCKED:${state}`;
@@ -3710,6 +3715,13 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			writeLedgerAtomic(path, existing);
 			detail = `${detail}; ${failure === null ? "released the hold its ledger still named" : failure}`;
 		}
+		// An interruption between the terminal write and custody release leaves checkouts on disk. Release them here, so a
+		// finished run never strands files; keepBuilderWork still proves any unique bytes are snapshotted first.
+		if (existing.checkouts.some((entry) => existsSync(entry.path))) {
+			await releaseCustody(env, existing, timeoutS);
+			writeLedgerAtomic(path, existing);
+			detail = `${detail}; released the checkouts it still named`;
+		}
 		return {
 			bead: existing.bead,
 			state: existing.state,
@@ -3853,6 +3865,12 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		ensureBoxes(ledger, fields.acceptance);
 		const acceptance: BeadAcceptance = fields.acceptance;
 		event(ledger, `acceptance: ${acceptance.boxes.map((box) => box.label).join(",")}`);
+		// Every pre-review step (the commit-format check, the ratchet, the control proof, the review packet) reads the builder checkout. A
+		// resume can find it gone when an interrupted release removed it before the ledger said so: refusing by name beats an ENOENT.
+		const builderAt = ledger.checkouts.find((entry) => entry.role === "builder");
+		if ((ledger.state === "BUILDING" || ledger.state === "REVIEWING") && builderAt !== undefined && ledger.shas.candidate !== null && !existsSync(builderAt.path)) {
+			return finish("BLOCKED:no-builder-checkout", `the builder checkout ${builderAt.path} is gone (custody released it); the reviewed candidate ${ledger.shas.candidate.slice(0, 12)} cannot be judged without it`);
+		}
 		// A resume between a re-parent rework decision and its builder's result has no in-memory reason: the last re-parent record keeps it.
 		const lastReparent = ledger.reparents.at(-1);
 		const resumedReason = lastReparent?.outcome === "rework" ? (lastReparent.reason ?? undefined) : undefined;

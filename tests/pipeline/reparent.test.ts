@@ -15,7 +15,7 @@
  */
 import { expect, test } from "bun:test";
 import { run as kitRun } from "../../src/kitlib/run.ts";
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import type * as PipelineExports from "../../src/bead-pipeline.ts";
@@ -132,11 +132,11 @@ function landLog(path: string): { sha: string; parent: string; tip: string }[] {
 		});
 }
 
-async function runPipeline(h: Harness, bead: string, sub: "run" | "resume" = "run"): Promise<{ code: number; data: Record<string, unknown> }> {
+async function runPipeline(h: Harness, bead: string, sub: "run" | "resume" = "run", extra: Record<string, string> = {}): Promise<{ code: number; data: Record<string, unknown> }> {
 	const saved = new Map<string, string | undefined>();
 	// An ambient PIPELINE_OMP / PIPELINE_KIT (a pipeline-spawned shell has them) would bypass the PATH shims; blank means "use the default name".
 	const ambient = Object.fromEntries(["PIPELINE_OMP", "PIPELINE_KIT", "PIPELINE_BR", "PIPELINE_VB", "PIPELINE_OVNFS", "PIPELINE_GIT", "OMP_KIT_BOARD_CLI"].map((key) => [key, ""]));
-	for (const [key, value] of Object.entries({ ...h.env, ...ambient })) {
+	for (const [key, value] of Object.entries({ ...h.env, ...ambient, ...extra })) {
 		saved.set(key, process.env[key]);
 		process.env[key] = value;
 	}
@@ -390,4 +390,97 @@ test("a ledger left in LANDING with nothing landed resumes by landing, not by ve
 	const resumed = ledgerOf(h, "kit-rp8");
 	expect(resumed.shas.landed).toBe(h.landed);
 	expect(resumed.events.some((line) => line.includes("resumed from LANDING"))).toBe(true);
+}, fixtureDeadlineS(180) * 1000);
+
+/**
+ * A re-parent reads and rewrites the builder checkout that holds the candidate. A resume after custody released that
+ * checkout has nothing to re-parent in, and what a lead reads must say so: a missing cwd fails every later git call as
+ * an ENOENT, which names no cause and no path to act on.
+ */
+test("a re-parent whose builder checkout is gone refuses BLOCKED:parent-moved by name, never ENOENT", async () => {
+	const h = await makeHarness();
+	const origin = await withOrigin(h);
+	h.mkBead("kit-rp9");
+	expect((await runPipeline(h, "kit-rp9")).data["state"]).toBe("CLOSED");
+	// The ledger a resume reads once custody released the builder checkout: the reviewed candidate is recorded, the checkout
+	// path it names no longer exists, and origin/main has left the candidate's parent.
+	const reviewed = ledgerOf(h, "kit-rp9");
+	const gone = join(h.dir, "ovnfs", "w1-kit-rp9-build-1");
+	expect(existsSync(gone)).toBe(false);
+	const newTip = await origin.moveMain({ "other.txt": "unrelated main change\n" });
+	await git(h, h.repo, "fetch", "-q", "origin", "refs/heads/main");
+	expect(newTip).not.toBe(reviewed.parent);
+	const ledger = { ...reviewed, state: "LANDING", parent: h.parent, shas: { candidate: h.landed, diff: reviewed.shas.diff, landed: null }, checkouts: [{ name: "w1-kit-rp9-build-1", path: gone, role: "builder" as const }] };
+	const env = { ...h.env } as Record<string, string>;
+	const saved = new Map<string, string | undefined>();
+	for (const [key, value] of Object.entries(env)) {
+		saved.set(key, process.env[key]);
+		process.env[key] = value;
+	}
+	let refusal: unknown = null;
+	try {
+		await mod.reparentCandidate(ledger as unknown as Parameters<typeof mod.reparentCandidate>[0], env, fixtureDeadlineS(60), { acceptance: { boxes: [], liveBoxes: [] } as unknown as Parameters<typeof mod.reparentCandidate>[3]["acceptance"] });
+	} catch (error) {
+		refusal = error;
+	} finally {
+		for (const [key, value] of saved) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
+	// The parent spawns git in the missing directory: an ENOENT with no cause and no path.
+	expect(refusal).not.toBeNull();
+	expect((refusal as { code?: string }).code ?? String(refusal)).toBe("BLOCKED:parent-moved");
+	expect(String((refusal as Error).message)).toMatch(/builder checkout .* is gone/);
+	expect(String((refusal as Error).message)).toContain(gone);
+	expect(String((refusal as Error).message)).not.toMatch(/ENOENT/);
+}, fixtureDeadlineS(180) * 1000);
+
+/** The builder checkout path a bead's run names, gone from disk, and the ledger a driver that stopped mid-release leaves. */
+function goneBuilderLedger(h: Harness, bead: string, state: PipelineLedger["state"]): PipelineLedger {
+	const ledger = ledgerOf(h, bead);
+	const gone = join(h.dir, "ovnfs", "released");
+	return { ...ledger, state, shas: { ...ledger.shas, landed: null }, checkouts: [{ name: `w1-${bead.toLowerCase()}-build-1`, path: gone, role: "builder" }] };
+}
+
+test("an interrupted release never leaves a pre-release ledger behind, and a stale BUILDING or REVIEWING ledger whose checkout is gone refuses by name, never ENOENT", async () => {
+	const h = await makeHarness();
+	// Half one: a run that ends terminal through terminal() writes the terminal state before custody removes any checkout.
+	// A land refused with unrelated text is the cheapest terminal path that goes through terminal() (a close does not).
+	h.mkBead("kit-rp10");
+	const blocked = await runPipeline(h, "kit-rp10", "run", {
+		KIT_LAND_RC: "1",
+		KIT_LAND_TEXT: JSON.stringify({ ok: false, errors: [{ code: "SOMETHING_ELSE", message: "unrelated refusal text" }] }),
+	});
+	expect(blocked.data["state"]).toBe("BLOCKED:land-1");
+	const released = ledgerOf(h, "kit-rp10");
+	expect(released.checkouts.every((checkout) => !existsSync(checkout.path))).toBe(true);
+	const removedAt = released.events.findIndex((line) => line.startsWith("removed checkout "));
+	expect(removedAt).toBeGreaterThan(-1);
+	const terminalAt = released.events.findIndex((line) => line.startsWith("BLOCKED:land-1: "));
+	expect(terminalAt).toBeGreaterThan(-1);
+	expect(terminalAt).toBeLessThan(removedAt);
+	// A resume of that finished ledger removes any checkout an interrupted release left behind.
+	const stranded = ledgerOf(h, "kit-rp10");
+	const strandedPath = join(h.dir, "ovnfs", "w1-kit-rp10-build-1");
+	expect(existsSync(strandedPath)).toBe(false);
+	stranded.checkouts = [{ name: "w1-kit-rp10-build-1", path: strandedPath, role: "builder" }];
+	writeFileSync(join(h.resultDir, "kit-rp10.json"), JSON.stringify(stranded));
+	mkdirSync(strandedPath, { recursive: true });
+	const resumedTerminal = await runPipeline(h, "kit-rp10", "resume");
+	expect(String(resumedTerminal.data["detail"])).toContain("released the checkouts it still named");
+
+	// Half two: the states an interrupted release would have left, if its ledger write had come first, both name a checkout that is gone.
+	h.mkBead("kit-rp10-stale-building");
+	h.mkBead("kit-rp10-stale-reviewing");
+	for (const [bead, state] of [["kit-rp10-stale-building", "BUILDING"], ["kit-rp10-stale-reviewing", "REVIEWING"]] as const) {
+		const stale = goneBuilderLedger(h, "kit-rp10", state);
+		expect(existsSync(stale.checkouts[0]?.path as string)).toBe(false);
+		expect(stale.shas.candidate).toMatch(SHA);
+		writeFileSync(join(h.resultDir, `${bead}.json`), JSON.stringify({ ...stale, bead }));
+		const resumed = await runPipeline(h, bead, "resume");
+		expect(resumed.data["state"]).toBe("BLOCKED:no-builder-checkout");
+		expect(String(resumed.data["detail"])).toMatch(/builder checkout .* is gone/);
+		expect(String(resumed.data["detail"])).not.toMatch(/ENOENT/);
+	}
 }, fixtureDeadlineS(180) * 1000);

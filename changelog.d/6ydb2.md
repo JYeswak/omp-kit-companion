@@ -1,0 +1,5 @@
+### Fixed
+- `pipeline resume` from a run left in LANDING with nothing landed no longer crashes with `ENOENT: posix_spawn 'git'` when the builder checkout is already gone: the driver now reads the candidate diff from the canonical repo, which already holds the candidate, and lands again.
+- When origin/main moved and the run has to re-parent a reviewed candidate whose builder checkout is already gone, the run now ends `BLOCKED:parent-moved` naming that checkout path instead of crashing with `ENOENT`.
+- A run that stops while it releases custody no longer leaves a ledger that a later resume cannot read: the terminal state is saved before any checkout is removed, and a resume that still finds a BUILDING or REVIEWING ledger whose builder checkout is gone ends `BLOCKED:no-builder-checkout` naming the path instead of crashing with `ENOENT`.
+- A driver interrupted between a terminal ledger write and custody release no longer strands checkouts: a resume of that finished ledger releases them (snapshotting any unique work first), and the terminal state reaches disk before any checkout is removed.
