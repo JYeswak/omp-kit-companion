@@ -2354,7 +2354,9 @@ async function exportParentGate(repo: string, base: string): Promise<ParentGate 
 /**
  * A repository that ships scripts/fresh-gate.sh gets that gate run on the exact candidate (it judges the commit's
  * own archive) before anything is created or pushed, and publishes only on its `FRESH-GATE: GREEN commit=<sha>`
- * line with exit 0. The gate is the parent's, exported (LANDGATE2); FRESH_GATE_REPO names this repository for objects and
+ * line with exit 0. A gate exit that named no failing test is UNJUDGED (its own line, exit 77) and is refused as
+ * LAND_FRESH_GATE_UNJUDGED, apart from a RED on the change, so a caller retries the same candidate without charging
+ * the bead's rework. The gate is the parent's, exported (LANDGATE2); FRESH_GATE_REPO names this repository for objects and
  * the ledger, the way pre-push-gate.sh runs the base archive's gate. A parent that ships no gate falls back to the
  * working tree's script when there is one (a repository's first gate), and a repository with neither is unchanged.
  * Deadline: OMP_KIT_LAND_EXACT_GATE_DEADLINE_S (integer, clamped to 1..7200) or 2400 s, the publication push
@@ -2386,10 +2388,15 @@ async function exactParentCandidateGate(repo: string, candidate: string, base: s
 	if (green) return null;
 	// A trailing measured-verdict row is timing evidence, not the refusal.
 	const verdict = run.timed_out ? `timed out after ${deadlineS} s`
-		: lines.findLast((line) => /^FRESH-GATE: (?:RED|REFUSED|UNQUALIFIED)\b/.test(line))
+		: lines.findLast((line) => /^FRESH-GATE: (?:RED|REFUSED|UNQUALIFIED|UNJUDGED)\b/.test(line))
 			?? lines.findLast((line) => line.startsWith("staged-members: REFUSED:") || line === "focused shellcheck: findings refuse the push")
 			?? lines.findLast((line) => /^(?:RED|UNQUALIFIED) [a-z][a-z0-9-]* producer_rc=\d+$/.test(line))
 			?? `exit ${String(run.rc)} without a gate diagnostic`;
+	// GATEUNJUDGED1 (ompkit-loosx): the gate exited non-zero without naming a failing test. It judged nothing, so the
+	// refusal is typed apart from a RED on the change: a caller retries the same candidate and never charges the
+	// bead's rework for it (three such refusals on 2026-12-09 charged rework to candidates that reran GREEN).
+	if (verdict.startsWith("FRESH-GATE: UNJUDGED"))
+		return refused("LAND_FRESH_GATE_UNJUDGED", `The exact candidate ${candidate} did not get a judged verdict from scripts/fresh-gate.sh: ${previewText(verdict, 300)}`, "Rerun the gate (scripts/fresh-gate.sh --commit SHA) and retry the same candidate; no failing test was named, so the change was not judged and the bead's rework is not charged.");
 	return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} did not pass scripts/fresh-gate.sh: ${previewText(verdict, 300)}`, "Fix the failing check in the commit (scripts/fresh-gate.sh --commit SHA shows it) and rebuild the reviewed commit; nothing was created or published.");
 }
 

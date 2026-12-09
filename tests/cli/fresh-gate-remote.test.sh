@@ -46,6 +46,9 @@ REPO="$TMP/repo"
 mkdir -p "$REPO/tests/cli"
 for name in a b; do printf '#!/bin/sh\nexit 0\n' >"$REPO/tests/cli/$name.test.sh"; done
 printf 'raise SystemExit(0)\n' >"$REPO/tests/cli/snapshot-publication.test.py"
+: >"$REPO/bunfig.toml"
+printf 'export const noTests = true;\n' >"$REPO/tests/cli/no-tests.test.ts"
+printf 'process.kill(process.pid, "SIGKILL");\n' >"$REPO/tests/cli/killed.test.ts"
 git -C "$REPO" init -q
 git -C "$REPO" add -A
 git -C "$REPO" -c user.name=fresh-gate-remote-test -c user.email=fresh-gate-remote@example.invalid -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m '[test] fixture'
@@ -175,6 +178,14 @@ run_case runfail FRESH_GATE_REMOTE=1 STUB_MODE=runfail -- "$A" "$B" "$P"
 got=$(where runfail)
 is=0; { [ "$rc" = 0 ] && [ "$got" = "$want" ] && grep -q 'remote-unavailable: the shards did not finish' "$TMP/runfail.out" && grep -q 'FRESH-GATE: VERDICT TESTED files=3 ran=3' "$TMP/runfail.out"; } || is=1
 ok "$is" "shard-incomplete-falls-back-to-local: rc=$rc ledger=[$got] out=$(cat "$TMP/runfail.out")"
+
+# A deterministic no-run selection stays RED; a killed fallback child remains UNJUDGED with its own file and signal.
+run_case fallback_no_tests FRESH_GATE_REMOTE=1 STUB_MODE=runfail -- tests/cli/no-tests.test.ts
+is=0; { [ "$rc" = 1 ] && grep -q 'FRESH-GATE: RED: 1 affected bun test files were selected but bun reported no test run' "$TMP/fallback_no_tests.out"; } || is=1
+ok "$is" "fallback-no-tests-is-red: rc=$rc out=$(cat "$TMP/fallback_no_tests.out")"
+run_case fallback_killed FRESH_GATE_REMOTE=1 STUB_MODE=runfail -- tests/cli/killed.test.ts
+is=0; { [ "$rc" = 77 ] && grep -q 'FRESH-GATE: UNJUDGED: step=tests-remote-fallback file=tests/cli/killed.test.ts signal=signal:9' "$TMP/fallback_killed.out"; } || is=1
+ok "$is" "killed-fallback-is-unjudged: rc=$rc out=$(cat "$TMP/fallback_killed.out")"
 
 # 4. a file fails on a worker: the gate is RED and shows the worker's failing row.
 run_case red FRESH_GATE_REMOTE=1 STUB_RED="$B" -- "$A" "$B" "$P"

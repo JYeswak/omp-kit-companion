@@ -193,6 +193,8 @@ export interface PipelineLedger {
 	deferredFrom?: DeferFrom;
 	deferredSince?: string;
 	deferredTicks?: number;
+	/** Ticks refused in a row for the current deferral code, which is what a cause's own cap (deferral.maxTicks) counts. Cleared with the wait. */
+	deferredCodeTicks?: number;
 	/** REPLAYENV1: the replay box that missed at the candidate and at the parent alike, with both runs. Set by the `DEFERRED:replay-env` wait, deleted when the replay goes green. */
 	replayEnv?: { box: string; at: string; candidate: RunEvidence; parent: RunEvidence };
 	/** Whether the parent keeps a changelog.d/ directory, so the run owns and requires the bead's release-note fragment. Absent: not yet read (and treated as kept). Cleared whenever `parent` is reassigned. */
@@ -283,6 +285,8 @@ export interface Deferral {
 	release?: "claim";
 	/** A hold the run cannot prove stays recorded: no release is attempted and the ledger is not marked released. */
 	keepHold?: boolean;
+	/** Optional station-specific cap on deferred ticks, never above PIPELINE_DEFER_MAX_TICKS. */
+	maxTicks?: number;
 }
 
 /** Not a PipelineRefusal on purpose: every `BLOCKED:` catch rethrows it to the one handler that defers. */
@@ -650,6 +654,9 @@ function isDeferred(state: PipelineState): state is `DEFERRED:${string}` {
 /** Two hours at the 60 s serve tick: longer than the 3,600 s reservation TTL, so a held path frees before a deferral gives up. */
 export const DEFAULT_DEFER_MAX_TICKS = 120;
 
+/** Allow three more land attempts after a gate that did not judge the candidate. */
+const UNJUDGED_MAX_TICKS = 3;
+
 function deferMaxTicks(env: Env): number {
 	const raw = env["PIPELINE_DEFER_MAX_TICKS"];
 	const parsed = raw === undefined ? Number.NaN : Number(raw);
@@ -663,6 +670,8 @@ interface ResumedDeferral {
 	from: DeferFrom;
 	code: string;
 	ticks: number;
+	/** Ticks refused in a row for `code`; a cause's own cap counts this, not `ticks`. */
+	codeTicks: number;
 	since: string;
 	/** Events held when the tick began: a tick that defers again for the same reason appends none past this. */
 	eventMark: number;
@@ -2861,6 +2870,18 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			if (/LAND_GATE_TEMPFAIL/.test(upper)) throw waitFor("land-gate-tempfail", `land refused (rc ${String(land.rc)}): ${refusal}`);
 			// Another land holds the repository's converge lock past land's own wait.
 			if (/LAND_PUBLICATION_REFUSED[^]*CONVERGE_BUSY/.test(upper)) throw waitFor("land-converge-busy", `land refused (rc ${String(land.rc)}): ${refusal}`);
+			// GATEUNJUDGED1 (ompkit-loosx): the gate exited non-zero without naming a failing test, so nothing was
+			// judged. The candidate is retried as-is and the bead's rework budget is never charged for it: three such
+			// refusals on 2026-12-09 burned the last rework of candidates that reran GREEN on the same commit.
+			if (/LAND_FRESH_GATE_UNJUDGED|FRESH-GATE: UNJUDGED\b/.test(upper)) {
+				throw new PipelineDeferral({
+					code: "land-fresh-gate-unjudged",
+					blocked: "BLOCKED:land-fresh-gate-unjudged",
+					detail: `land refused without a judged verdict (rc ${String(land.rc)}): ${refusal}`,
+					from: "LANDING",
+					maxTicks: UNJUDGED_MAX_TICKS,
+				});
+			}
 			// land's publication gate refused the exact candidate because scripts/fresh-gate.sh went RED: a build problem, like a reviewer REWORK. A gate refused heavy admission never judged the commit; that stays terminal.
 			if (/LAND_PUBLICATION_REFUSED[^]*scripts\/fresh-gate\.sh: (?:FRESH-GATE: )?RED\b/.test(refusal) && !/heavy refused admission/i.test(refusal)) return await freshGateRework(ledger, env, timeoutS, refusal);
 			if (/RED MAIN|ANDON|RELEASE VERDICT|MAIN-ROLE|LAND_MAIN|REDMAIN/.test(upper)) {
@@ -3454,11 +3475,19 @@ async function deferOrBlock(
 	deferral: Deferral,
 ): Promise<PipelineResult> {
 	const { env, ledger, path, timeoutS, resumed } = ctx;
+	// `ticks` is the run's total consecutive deferred ticks, which the digest shows. A cause's own budget (deferral.maxTicks,
+	// e.g. the UNJUDGED retry cap) counts only the ticks refused for that same code, so a Board blip between them does not
+	// spend it; the global PIPELINE_DEFER_MAX_TICKS bound stays on the total.
 	const prior = resumed !== null && resumed.from === deferral.from ? resumed : null;
 	const ticks = (prior?.ticks ?? 0) + 1;
-	const max = deferMaxTicks(env);
-	if (ticks > max) {
-		return terminal(env, ledger, path, deferral.blocked, `${deferral.detail}; still refused after ${String(ticks - 1)} deferred tick(s) (PIPELINE_DEFER_MAX_TICKS=${String(max)})`, timeoutS);
+	const sameCode = prior !== null && prior.code === deferral.code;
+	const codeTicks = (sameCode ? (resumed?.codeTicks ?? 1) : 0) + 1;
+	const globalMax = deferMaxTicks(env);
+	const max = Math.min(globalMax, deferral.maxTicks ?? globalMax);
+	const counted = deferral.maxTicks === undefined ? ticks : codeTicks;
+	if (counted > max) {
+		const limit = max === globalMax ? "PIPELINE_DEFER_MAX_TICKS" : "consecutive-tick cap";
+		return terminal(env, ledger, path, deferral.blocked, `${deferral.detail}; still refused after ${String(counted - 1)} deferred tick(s) (${limit}=${String(max)})`, timeoutS);
 	}
 	const code = `DEFERRED:${deferral.code}`;
 	if (deferral.release === "claim") {
@@ -3483,6 +3512,7 @@ async function deferOrBlock(
 	ledger.deferredFrom = deferral.from;
 	ledger.deferredSince = since;
 	ledger.deferredTicks = ticks;
+	ledger.deferredCodeTicks = codeTicks;
 	writeLedgerAtomic(path, ledger);
 	return {
 		bead: ledger.bead,
@@ -3758,11 +3788,12 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		if (isDeferred(ledger.state)) {
 			// A deferred tick appends no ledger event: the wait is carried by deferredTicks, and only the station it left is re-entered.
 			const from = ledger.deferredFrom ?? "ADMITTED";
-			resumedDeferral = { from, code: ledger.state.slice("DEFERRED:".length), ticks: ledger.deferredTicks ?? 0, since: ledger.deferredSince ?? ledger.updatedAt, eventMark: ledger.events.length };
+			resumedDeferral = { from, code: ledger.state.slice("DEFERRED:".length), ticks: ledger.deferredTicks ?? 0, codeTicks: ledger.deferredCodeTicks ?? ledger.deferredTicks ?? 0, since: ledger.deferredSince ?? ledger.updatedAt, eventMark: ledger.events.length };
 			ledger.state = DEFER_RESUME_STATE[from];
 			delete ledger.deferredFrom;
 			delete ledger.deferredSince;
 			delete ledger.deferredTicks;
+			delete ledger.deferredCodeTicks;
 			// An admission that waited has built nothing: it starts from the tick's own origin/main.
 			if (from === "ADMITTED" && opts.parent !== undefined) {
 				ledger.parent = opts.parent;

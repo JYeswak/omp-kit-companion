@@ -567,8 +567,8 @@ remote_fallback() {
 	fi
 	remote_ran=$((fb_bun_ran + fb_script_ran))
 	if [ "$fb_bun_count" -gt 0 ] && [ "$fb_bun_ran" -eq 0 ]; then
-		echo "FRESH-GATE: RED: $fb_bun_count affected bun test files were selected but bun reported no test run" >&2
-		remote_rc=1
+		# Do not replace a failed Bun stage's status or report a RED before its rows distinguish no tests from a crash.
+		[ "$remote_rc" -ne 0 ] || remote_rc=1
 	fi
 }
 
@@ -640,7 +640,8 @@ run_affected_tests() {
 	# A gate may judge more than one focused selection in the same owned WORK.
 	# Retain no outcome from an earlier selection as evidence for this one.
 	rm -f "$metric_dir"/*.json "$metric_dir"/*.log "$metric_dir"/*.timings \
-		"$WORK/bun-metrics.stage" "$WORK/scripts-metrics.stage" "$metric_rows"
+		"$WORK/bun-metrics.stage" "$WORK/scripts-metrics.stage" "$metric_rows" \
+		"$WORK/bun-fallback.stage" "$WORK/scripts-fallback.stage" "$WORK/fallback-bun.out" "$WORK/fallback-scripts.out"
 	for metric_path in "$@"; do printf '%s\n' "$metric_path"; done >"$metric_declared"
 	# An archive's empty .git is not the repository supplying the candidate objects.
 	metric_tree=$(git -C "${FRESH_GATE_REPO:-$ROOT}" rev-parse "$COMMIT^{tree}") || return 1
@@ -665,6 +666,12 @@ run_affected_tests() {
 	queued_before=0
 	[ -f "$WORK/queued.secs" ] && queued_before=$(awk '{ s += $1 } END { printf "%d", s }' "$WORK/queued.secs")
 	tests_rc=0
+	# GATEUNJUDGED1 (ompkit-loosx): a non-zero exit that names no failing test is UNJUDGED, never RED on the change.
+	# Three false reds on 2026-12-09 refused good candidates with "RED: affected tests did not pass (exit 1)" and no
+	# failing test named, and the same commit reran GREEN. Every assignment below that can set tests_rc records the
+	# sub-step it came from (tests_step) and leaves the producer evidence a killed or crashed file is named from.
+	tests_step=
+	rm -f "$WORK/tests-outcome"
 	# GATESPEED1 (ompkit-774u.71): bun files and shell/python suites run at the same time, and the
 	# scripts on the same K workers as bun instead of one at a time. Measured 2026-10-31: a scripts
 	# push ran 12 shell suites serially after the bun stage; the full suite already runs 5 shell
@@ -703,17 +710,21 @@ run_affected_tests() {
 		) >"$scripts_out" 2>&1 || script_rc=$?
 	fi
 	if [ -n "$bun_pid" ]; then
-		wait "$bun_pid" || tests_rc=$?
+		wait "$bun_pid" || { tests_rc=$?; tests_step="tests"; }
 		cat "$tests_out"
 	fi
 	if [ -n "$script_files" ]; then
 		cat "$scripts_out"
-		[ "$tests_rc" -ne 0 ] || tests_rc=$script_rc
+		if [ "$tests_rc" -eq 0 ] && [ "$script_rc" -ne 0 ]; then tests_rc=$script_rc; tests_step="script-tests"; fi
 	fi
 	if [ -n "$remote_pid" ]; then
 		remote_settle
+		# GATEUNJUDGED1: which leg set the exit code decides the verdict word, so the step is recorded with it.
 		if [ "$remote_ok" != 1 ]; then remote_fallback; fi
-		[ "$tests_rc" -ne 0 ] || tests_rc=$remote_rc
+		if [ "$tests_rc" -eq 0 ] && [ "$remote_rc" -ne 0 ]; then
+			tests_rc=$remote_rc
+			if [ "$remote_ok" = 1 ]; then tests_step="remote-shards"; else tests_step="remote-fallback"; fi
+		fi
 	fi
 	queued_after=$(awk '{ s += $1 } END { printf "%d", s }' "$WORK/queued.secs")
 	echo "$(($(date +%s) - tests_started - (queued_after - queued_before)))" >>"$WORK/tests.secs"
@@ -742,7 +753,7 @@ run_affected_tests() {
 	if ! python3 "$SCRIPT_DIR/suite-metrics.py" collect --records "$metric_dir" \
 		--declared "$metric_declared" --output "$metric_rows" --csv "$WORK/file-metrics.csv" \
 		--cwd "$ARCHIVE_DIR" --tables-dir "$timing_tables"; then
-		[ "$tests_rc" -ne 0 ] || tests_rc=1
+		[ "$tests_rc" -ne 0 ] || { tests_rc=1; tests_step="file-metrics-collect"; }
 	fi
 	fi
 	# FLAKEQUAR1 (ompkit-g8gu3): rc 1 is the ordinary test-failure status. Failing local rows that are all quarantined
@@ -787,10 +798,11 @@ run_affected_tests() {
 			echo "FRESH-GATE: file budget NOT_CALIBRATED (busy machine or non-default widths); no budget PASS credit; other gates continue"
 		else
 			tests_rc=$budget_rc
+			[ "$budget_rc" -eq 0 ] || tests_step="file-budget"
 		fi
 	fi
 	if [ "$remote_tried" = 1 ]; then
-		remote_merge || [ "$tests_rc" -ne 0 ] || tests_rc=1
+		remote_merge || [ "$tests_rc" -ne 0 ] || { tests_rc=1; tests_step="remote-merge"; }
 	fi
 	load_selection=
 	for load_file in $focused_selection; do
@@ -808,7 +820,9 @@ run_affected_tests() {
 		# shellcheck disable=SC2086
 		heavy_step load-tests python3 "$SCRIPT_DIR/suite-metrics.py" load \
 			--cwd "$ARCHIVE_DIR" --tree "$metric_tree" --records "$WORK/load-metrics-$(date +%s)-$$" \
-			--policy-root "$SCRIPT_DIR/.." --changed-files "$WORK/budget-changed-files" $load_selection || tests_rc=$?
+			--policy-root "$SCRIPT_DIR/.." --changed-files "$WORK/budget-changed-files" $load_selection \
+			>"$WORK/load-tests.out" 2>&1 || { tests_rc=$?; tests_step="load-tests"; }
+		cat "$WORK/load-tests.out"
 		load_queued_after=$(awk '{ s += $1 } END { printf "%d", s }' "$WORK/queued.secs")
 		echo "$(($(date +%s) - load_started - (load_queued_after - load_queued_before)))" >>"$WORK/tests.secs"
 	fi
@@ -837,8 +851,174 @@ for path in sys.argv[1:]:
             if math.isfinite(loadavg) and loadavg >= 0 and type(workers) is int and workers > 0:
                 print("FRESH-GATE: RED: " + payload, file=sys.stderr)
 PYEOF
+		# GATEUNJUDGED1 (ompkit-loosx): an exit that names no failing test judged nothing, so it is UNJUDGED and never
+		# RED on the change. The reader above keeps printing the runtime timeouts it can name; this one files the
+		# verdict for the rest: NAMED when a producer names a failing file, else UNJUDGED with the step, the file that
+		# did not complete and its signal, in $WORK/tests-outcome. A missing verdict file stays NAMED, so a reader
+		# failure keeps today's RED rather than swallowing a real failure.
+		verdict_logs=
+		[ "$tests_step" != "load-tests" ] || verdict_logs="$WORK/load-tests.out"
+		for verdict_log in "$WORK/fallback-bun.out" "$WORK/fallback-scripts.out" "$remote_dir/run.out"; do
+			[ -f "$verdict_log" ] && verdict_logs="$verdict_logs $verdict_log"
+		done
+		# shellcheck disable=SC2086
+		OUTCOME="$WORK/tests-outcome" STAGES="$WORK" ROWS="${metric_rows:-}" STEP="${tests_step:-focused}" \
+			RC="$tests_rc" REMOTE_FAILED="${remote_failed:-0}" FALLBACK_BUN_COUNT="$fb_bun_count" \
+			python3 - "$tests_out" "$scripts_out" $verdict_logs <<'PYEOF'
+import json, math, os, re, sys
+from pathlib import Path
+
+stages = Path(os.environ["STAGES"])
+# The summary each stage writes, and the sub-step whose exit code it explains.
+SUMMARIES = (
+    ("bun-metrics.stage", "tests"),
+    ("bun-fallback.stage", "tests-remote-fallback"),
+    ("scripts-metrics.stage", "script-tests"),
+    ("scripts-fallback.stage", "script-tests-remote-fallback"),
+)
+named = False
+load_failure = ""
+crashed = []
+
+
+def signal_of(rc, row):
+    if row.get("killed"):
+        return "killed"
+    if row.get("timed_out"):
+        return "timeout"
+    if isinstance(rc, int) and rc < 0:
+        return "signal:" + str(-rc)
+    if isinstance(rc, int) and rc > 128:
+        return "signal:" + str(rc - 128)
+    if rc == 125:
+        return "exit:125-incomplete"
+    return "exit:" + str(rc)
+
+
+def consider(row, step):
+    """A file's own failure names it; anything else is a crash the UNJUDGED line must name itself."""
+    global named
+    if not isinstance(row, dict):
+        return
+    path = str(row.get("path") or "none")
+    rc = row.get("rc")
+    if int(row.get("test_failures") or 0) > 0:
+        named = True
+        return
+    if type(rc) is not int:
+        crashed.append((step, path, "no-exit-code"))
+        return
+    if rc == 0:
+        return
+    if row.get("killed") or row.get("timed_out") or row.get("complete") is False or rc == 125 or rc < 0 or rc > 128:
+        crashed.append((step, path, signal_of(rc, row)))
+        return
+    if row.get("runner") == "bun" and int(row.get("test_count") or 0) == 0:
+        # A bun file with no test summary never failed a test: it did not run, or it crashed before naming one.
+        crashed.append((step, path, signal_of(rc, row)))
+        return
+    named = True
+
+
+for path in sys.argv[1:]:
+    try:
+        handle = open(path)
+    except OSError:
+        continue
+    with handle:
+        for line in handle:
+            line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip()
+            load_prefix = "FRESH-GATE: RED: LOADGATE1 file="
+            if path == str(stages / "load-tests.out") and line.startswith(load_prefix):
+                load_failure = line.removeprefix(load_prefix).partition(" ")[0]
+                named = bool(load_failure) or named
+            if "(fail)" in line:
+                named = True
+            if "heavy refused admission for" in line:
+                # The gate names the step and heavy's own reason: a machine condition, not an unnamed test exit.
+                named = True
+            payload = line.removeprefix("error: ")
+            if not payload.startswith("TIMEOUT_UNDER_LOAD "):
+                continue
+            fields = dict(token.split("=", 1) for token in payload.partition(" stderr=")[0].split() if "=" in token)
+            try:
+                loadavg = float(fields["loadavg"])
+                workers = json.loads(fields["workers"])
+                if isinstance(workers, str):
+                    workers = int(workers)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if math.isfinite(loadavg) and loadavg >= 0 and type(workers) is int and workers > 0:
+                # The runtime timeout the suite itself reported is a named cause, not an unnamed exit.
+                named = True
+
+for name, step in SUMMARIES:
+    summary = stages / name
+    if not summary.is_file():
+        continue
+    try:
+        value = json.loads(summary.read_text())
+    except (OSError, ValueError):
+        continue
+    if not isinstance(value, dict):
+        continue
+    if int(value.get("test_failures") or 0) > 0:
+        named = True
+    files = value.get("files") or []
+    if name == "bun-fallback.stage" and not value.get("test_count"):
+        # A completed selection with no tests is a RED, but zero tests after a killed or missing child isn't.
+        expected = int(os.environ["FALLBACK_BUN_COUNT"])
+        if expected > 0 and len(files) == expected and all(
+            isinstance(row, dict) and row.get("rc") == 0 and not row.get("timed_out") and not row.get("killed")
+            for row in files
+        ):
+            print(f"FRESH-GATE: RED: {expected} affected bun test files were selected but bun reported no test run",
+                  file=sys.stderr)
+            named = True
+    for row in files:
+        consider(row, step)
+
+rows_path = os.environ.get("ROWS") or ""
+if rows_path and Path(rows_path).is_file():
+    try:
+        rows = json.loads(Path(rows_path).read_text())
+    except (OSError, ValueError):
+        rows = None
+    if isinstance(rows, list):
+        for row in rows:
+            consider(row, os.environ.get("STEP") or "focused")
+
+try:
+    if int(os.environ.get("REMOTE_FAILED") or 0) > 0:
+        named = True
+except ValueError:
+    pass
+
+# A budget verdict names the file it judged and the measured value it exceeded: that is a judgment on the change,
+# not an exit that failed to name a test.
+if (os.environ.get("STEP") or "") == "file-budget":
+    named = True
+
+step = os.environ.get("STEP") or "focused"
+if named:
+    outcome = ("NAMED", step, load_failure or "none", "none")
+elif crashed:
+    outcome = ("UNJUDGED",) + crashed[0]
+else:
+    outcome = ("UNJUDGED", step, "none", "exit:" + (os.environ.get("RC") or "unknown"))
+Path(os.environ["OUTCOME"]).write_text(" ".join(outcome) + "\n")
+PYEOF
+		outcome=NAMED; verdict_step=focused; verdict_file=none; verdict_signal=none
+		if [ -f "$WORK/tests-outcome" ]; then
+			read -r outcome verdict_step verdict_file verdict_signal <"$WORK/tests-outcome" || :
+		fi
 		if [ "$tests_rc" -eq 76 ]; then
 			echo "FRESH-GATE: UNQUALIFIED: a changed file's CPU-equivalent time is over its ceiling on a run outside the qualification envelope (load too high); neither RED nor GREEN, nothing lands on it; retry when load1 is below half the cores or on a remote worker (FRESH_GATE_QUIET_WAIT_S=N retries automatically)" >&2
+		elif [ "$outcome" = UNJUDGED ]; then
+			echo "FRESH-GATE: UNJUDGED: step=$verdict_step file=$verdict_file signal=$verdict_signal rc=$tests_rc; no failing test was named, so nothing lands on this run and no rework is charged; rerun the gate" >&2
+			return 77
+		elif [ "$verdict_step" = "load-tests" ] && [ "$verdict_file" != "none" ]; then
+			echo "FRESH-GATE: RED: affected tests did not pass (exit $tests_rc); the push is refused; step=$verdict_step file=$verdict_file" >&2
 		else
 			echo "FRESH-GATE: RED: affected tests did not pass (exit $tests_rc); the push is refused" >&2
 		fi

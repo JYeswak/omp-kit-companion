@@ -151,7 +151,16 @@ qualification envelope, so it is neither RED nor GREEN) is the one verdict a
 quieter machine decides, so land passes the gate `FRESH_GATE_QUIET_WAIT_S`
 (the deadline less 600 s; 0 turns it off) and the gate waits for 1-minute load
 below half the cores and reruns itself; still unqualified at the end is a
-refusal like any non-GREEN. The gate's GREEN row also lands in the canonical
+refusal like any non-GREEN. A gate that ends `FRESH-GATE: UNJUDGED` (exit 77: a
+test run exited non-zero without naming a failing test, so a file that did not
+complete is the whole evidence) is refused as `LAND_FRESH_GATE_UNJUDGED` rather
+than `LAND_PUBLICATION_REFUSED`: nothing was judged, so the candidate is retried
+as it stands and no bead's rework is charged for it. The retry is bounded: after
+three consecutive deferred ticks for that same refusal the run ends
+`BLOCKED:land-fresh-gate-unjudged`, naming the gate step, file and signal it
+could not judge (`UNJUDGED_MAX_TICKS`; `PIPELINE_DEFER_MAX_TICKS` sets the
+budget for other deferral causes). The gate's GREEN row also
+lands in the canonical
 ledger, which is what the `br` handoff check reads. A repository without the
 script is unchanged.
 

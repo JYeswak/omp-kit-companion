@@ -164,6 +164,25 @@ test("deadline-only-alone plant", async () => {
 	} finally { fx.scratch.cleanup(); }
 }, fixtureDeadlineS(30) * 1000);
 
+test("LOADGATE1: a load-wave RED keeps the judged file even without a failing assertion", () => {
+	const fx = fixture();
+	const file = "tests/cli/control.test.ts";
+	try {
+		writeFileSync(join(fx.dir, file), `
+import { test } from "bun:test";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+if (existsSync(join(dirname(process.env.TMPDIR!), ".owner"))) process.kill(process.pid, "SIGKILL");
+test("isolated pass", () => {});
+`);
+		const result = focused(fx, [file], [file]);
+		expect(result.out).toContain(" 1 pass\n 0 fail\nRan 1 test across 1 file.");
+		expect(result.out).not.toContain("(fail)");
+		expect(result.rc, result.out).toBe(1);
+		expect(result.out).toContain(`the push is refused; step=load-tests file=${file}`);
+	} finally { fx.scratch.cleanup(); }
+}, fixtureDeadlineS(20) * 1000);
+
 test("LOADGATE1: no changed selected files means no copies, including deleted paths", () => {
 	const fx = fixture();
 	try {
