@@ -46,7 +46,10 @@ export BEADS_DB="$TMP/beads.db"
 export KNOWN_IDS="ompkit-2w7h"
 export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@invalid.example GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@invalid.example
 
-git init -q --bare "$TMP/origin.git"
+# --template= : the bare origin must not inherit a host or global init template's hooks. On a Linux
+# worker with a template installed, the origin refused the fixture's id-less push and `origin/main`
+# never moved, which surfaced as `published-commit-on-origin: got <old subject>` (ompkit-ltawi).
+git init -q --bare --template= "$TMP/origin.git"
 R="$TMP/repo"
 git init -q -b main "$R"
 rm -f "$R/.git/hooks/commit-msg" "$R/.git/hooks/commit-msg-"*
@@ -115,11 +118,19 @@ ok "$(git -C "$R" rev-list --parents -n 1 HEAD | wc -w | tr -d ' ')" "3" "merge-
 
 # 9. commits already on origin are not judged (published history)
 C="$TMP/clone"
-git clone -q "$TMP/origin.git" "$C"
+# --template= : the clone must not inherit a host or global template's hooks. With one seeded, the
+# clone's pre-push hook refused the id-less commit (`published-push-rc=1`) and `origin/main` never
+# moved, so the next assertion read the old subject (ompkit-ltawi).
+git clone -q --template= "$TMP/origin.git" "$C"
+# The fixture rewrites history above, so a clone taken before that rewrite is behind origin/main and the
+# peer's push is rejected `non-fast-forward` instead of publishing. Start the peer from the current tip:
+# the case is about published history, not about push fast-forward rules (ompkit-ltawi).
+git -C "$C" fetch -q origin
+git -C "$C" reset -q --hard origin/main
 # --no-verify: the clone inherits any global hook template; a peer without
 # the kit hooks publishes id-less work this way.
 git -C "$C" commit -q --no-verify --allow-empty -m "published elsewhere with no identity"
-git -C "$C" push -q origin HEAD:refs/heads/main
+git -C "$C" push -q origin HEAD:refs/heads/main || printf 'published-push-rc=%s (a refused push leaves origin/main unmoved and the next case reads the old subject)\n' "$?" >&2
 git -C "$R" fetch -q origin
 ok "$?" "0" "fetch-flows"
 PUB=$(git -C "$R" rev-parse origin/main)

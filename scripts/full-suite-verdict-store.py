@@ -66,7 +66,6 @@ LOCAL_REQUIRED = (
     "tests/cli/service.test.ts",
     "tests/cli/snapshot-publication.test.py",
     "tests/fleet-guard/plutil.test.ts",
-    "tests/cli/ref-txn-bead.test.sh",  # Linux failure, ompkit-ltawi
     "tests/cli/savefirst-pre-push.test.sh",  # Linux failure, ompkit-ltawi
     "tests/cli/full-suite-complement.test.sh",  # Linux failure, ompkit-ltawi
     "tests/cli/package-release-live.test.ts",  # Linux failure, ompkit-ltawi
