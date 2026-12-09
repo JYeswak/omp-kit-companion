@@ -53,3 +53,16 @@ test("next skips milestones already passed, and is null once all are", () => {
 	expect(streak.best).toBe(101);
 	expect(streak.next).toBeNull();
 });
+
+test("a retried bead contributes one entry at its latest terminal, not one per ledger file", () => {
+	// `--new-attempt` archives `<bead>.attempt<N>.json` beside the live ledger, so a hard bead can leave
+	// several terminal files behind. Counting files would let one bead carry a 20-in-a-row run on its own.
+	const dir = dirWith([
+		["b2", "2026-12-09T02:00:00.000Z", true],
+		["b1", "2026-12-09T01:00:00.000Z", false],
+	]);
+	writeFileSync(join(dir, "b1.attempt1.json"), JSON.stringify(ledger("b1", "2026-12-09T03:00:00.000Z", true)));
+	const { streak } = renderStats(dir);
+	expect(streak.current).toBe(2);
+	expect(streak.best).toBe(2);
+});

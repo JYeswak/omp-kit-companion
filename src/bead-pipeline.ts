@@ -4438,10 +4438,20 @@ export interface StreakSummary {
  * updatedAt order, each CLOSED with `roles.verifier.outcome === "PASS"`. Any other terminal state
  * breaks the run, because it needed a touch the plain close did not.
  */
-function streakOf(terminals: { at: string; closed: boolean }[]): StreakSummary {
+function streakOf(terminals: { at: string; closed: boolean; bead: string }[]): StreakSummary {
+	// A bead is the unit, not a ledger file: `--new-attempt` archives `<bead>.attempt<N>.json` beside the
+	// live ledger, so counting files would let one hard bead contribute several entries to a "20 in a row"
+	// run. Keep each bead's LATEST terminal only. (Measured on the live dir: 20 distinct beads in the last
+	// 20 terminal files today, so the defect was latent rather than active - which is why it is fixed in
+	// code and not by a note.)
+	const latest = new Map<string, { at: string; closed: boolean }>();
+	for (const t of terminals) {
+		const seen = latest.get(t.bead);
+		if (seen === undefined || seen.at < t.at) latest.set(t.bead, { at: t.at, closed: t.closed });
+	}
 	let current = 0;
 	let best = 0;
-	for (const t of [...terminals].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))) {
+	for (const t of [...latest.values()].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))) {
 		if (t.closed) {
 			current += 1;
 			if (current > best) best = current;
@@ -4466,9 +4476,13 @@ export function renderStats(resultDir: string): { rows: StatsRow[]; streak: Stre
 		verifiedClose: number;
 		closeTokens: number[];
 	}
-	const terminals: { at: string; closed: boolean }[] = [];
+	const terminals: { at: string; closed: boolean; bead: string }[] = [];
 	const acc = new Map<string, Acc>();
-	const key = (model: string, role: string): string => `${model}	${role}`;
+	// One arm, one row: `openai/gpt-6-luna` and `openai/gpt-6-luna:high` are the same model family
+	// chosen by the same routing decision, and splitting them fragments the sample (measured on the
+	// live dir: 5 + 28 rows for one arm, which reported 0.40 and 0.21 instead of one 0.27). Effort is
+	// still visible in the ledgers; the question this table answers is which family to route to.
+	const key = (model: string, role: string): string => `${model.replace(/:(?:high|medium|low|auto|max|min)$/, "")}	${role}`;
 	const get = (model: string, role: string): Acc => {
 		const existing = acc.get(key(model, role));
 		if (existing !== undefined) return existing;
@@ -4476,17 +4490,52 @@ export function renderStats(resultDir: string): { rows: StatsRow[]; streak: Stre
 		acc.set(key(model, role), fresh);
 		return fresh;
 	};
+	const roles = ["builder", "reviewer", "verifier"] as const;
+	// MEASUREMENT-SPLIT (2026-12-09): the ledger's `roles.reviewer` is mutable - a later attempt
+	// overwrites `attempt`, and an approval recorded on attempt 1 stops counting as first-pass once
+	// the bead returns for an unrelated reason. Measured on 262 ledgers: 147 agree with the reviewer's
+	// own result record, 59 disagree (29% of comparable cases), 56 have no result file. So the reviewer
+	// row is read from `<bead>.reviewer.result.json` when that record exists - it carries verdict,
+	// attempt, model and candidate sha - and from the ledger only when it does not. Disagreements are
+	// counted, never silently resolved.
+	let reconciled = 0;
+	let ledgerOnly = 0;
+	let disagreed = 0;
 	for (const entry of entries.sort()) {
 		const ledger = readLedger(join(resultDir, entry));
 		if (ledger === null) continue;
 		const closed = ledger.state === "CLOSED";
 		if (isTerminal(ledger.state)) {
-			terminals.push({ at: ledger.updatedAt, closed: closed && ledger.roles.verifier.outcome === "PASS" });
+			terminals.push({ at: ledger.updatedAt, bead: ledger.bead, closed: closed && ledger.roles.verifier.outcome === "PASS" });
 		}
-		(['builder', 'reviewer', 'verifier'] as const).forEach((role) => {
-			const record = ledger.roles[role];
+		const reviewerRecord = (): { model: string; attempt: number; outcome: string; tokens: number | null } => {
+			const role = ledger.roles.reviewer;
+			try {
+				const raw = readFileSync(join(resultDir, entry.replace(/\.json$/, ".reviewer.result.json")), "utf8");
+				const evidence: unknown = JSON.parse(raw);
+				if (typeof evidence === "object" && evidence !== null) {
+					const record = evidence as { bead?: unknown; verdict?: unknown; attempt?: unknown; model?: unknown; tokens?: unknown };
+					const verdict = typeof record.verdict === "string" ? record.verdict : "";
+					const attempt = typeof record.attempt === "number" ? record.attempt : 0;
+					const model = typeof record.model === "string" ? record.model : "";
+					if (record.bead === ledger.bead && verdict !== "" && attempt > 0 && model !== "") {
+						if (verdict === role.outcome && attempt === role.attempt) reconciled += 1;
+						else disagreed += 1;
+						return { model, attempt, outcome: verdict, tokens: typeof record.tokens === "number" ? record.tokens : role.tokens };
+					}
+				}
+			} catch {
+				// No reviewer result record for this bead: the ledger is the only evidence there is.
+			}
+			ledgerOnly += 1;
+			return { model: ledger.models.reviewer, attempt: role.attempt, outcome: role.outcome, tokens: role.tokens };
+		};
+		roles.forEach((role) => {
+			const record = role === "reviewer"
+				? reviewerRecord()
+				: { model: ledger.models[role], attempt: ledger.roles[role].attempt, outcome: ledger.roles[role].outcome, tokens: ledger.roles[role].tokens };
 			if (record.attempt <= 0) return;
-			const bucket = get(ledger.models[role], role);
+			const bucket = get(record.model, role);
 			bucket.attempted += 1;
 			if (role === "reviewer") {
 				bucket.reviewerRan += 1;
@@ -4517,9 +4566,12 @@ export function renderStats(resultDir: string): { rows: StatsRow[]; streak: Stre
 	}
 	const streak = streakOf(terminals);
 	const streakLine = `streak: current=${streak.current} best=${streak.best} next=${streak.next ?? "none"}`;
+	// Reviewer rows come from the reviewer's own evidence record when it exists; this line says how
+	// many did, how many had only a ledger, and how many of the two records disagreed (never hidden).
+	const recordsLine = `records: unit=reviewer-ledgers reconciled=${reconciled} ledgerOnly=${ledgerOnly} disagree=${disagreed}`;
 	const text = rows.length === 0
 		? "pipeline stats: no role attempts"
-		: [...rows.map((row) => `${row.model} ${row.role}: attempted=${row.attempted} firstPassApprove=${row.firstPassApproveRate === null ? "-" : row.firstPassApproveRate.toFixed(2)} verifiedClose=${row.verifiedCloseRate === null ? "-" : row.verifiedCloseRate.toFixed(2)} medianTokens=${row.medianTokensPerVerifiedClose ?? "-"}`), streakLine].join("\n");
+		: [...rows.map((row) => `${row.model} ${row.role}: attempted=${row.attempted} firstPassApprove=${row.firstPassApproveRate === null ? "-" : row.firstPassApproveRate.toFixed(2)} verifiedClose=${row.verifiedCloseRate === null ? "-" : row.verifiedCloseRate.toFixed(2)} medianTokens=${row.medianTokensPerVerifiedClose ?? "-"}`), streakLine, recordsLine].join("\n");
 	return { rows, streak, text };
 }
 
