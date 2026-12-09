@@ -692,6 +692,7 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--paths", value: "PATH", repeatable: true, description: "Exact repository-relative file path; repeat for each reserved file (path mode; refused with --patch)" },
 		{ name: "--patch", value: "FILE", description: "Caller-produced unified diff whose selected hunks are reconstructed onto fresh origin/main (patch mode; refused with --paths)" },
 		{ name: "--base", value: "SHA", description: "Base commit the patch was produced from; must apply cleanly there and is recorded as an Authored-On trailer (patch mode only)" },
+		{ name: "--message-file", value: "FILE", description: "Read the commit message from FILE; the alternative to --message for callers that already have it on disk (49 UNKNOWN_FLAG refusals in the land logs were this flag)" },
 		{ name: "--message", value: "MSG", aliases: ["-m"], description: "Commit message for the shared-main commit" },
 		{ name: "--apply", description: "Request owner-bound save and publication" },
 		{ name: "--yes", description: "Confirm publication in noninteractive mode" },
@@ -720,6 +721,7 @@ export const COMMANDS: readonly Command[] = [
 		},
 	} },
 	{ name: "save", description: "Commit your reserved paths and publish them in one step (land with one-line output)", usage: "save -m MSG -- PATH...", flags: [
+		{ name: "--message-file", value: "FILE", description: "Read the commit message from FILE; the alternative to --message for callers that already have it on disk (49 UNKNOWN_FLAG refusals in the land logs were this flag)" },
 		{ name: "--message", value: "MSG", aliases: ["-m"], description: "Commit message for the shared-main commit" },
 	], example: "omp-kit save -m 'fix: publish reserved path' -- src/owned.ts", runnable: false, mutation: true, dataSchema: landData },
 	{ name: "full-suite", description: "Inspect the shared full-suite verdict store", usage: "full-suite verdict list [TREE] [--repo PATH] | full-suite verdict get TREE [--repo PATH]", flags: [], subcommands: [

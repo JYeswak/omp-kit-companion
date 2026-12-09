@@ -1223,6 +1223,24 @@ function pushUnverifiedFailure(repo: string, deadlineS: number, convergence: Con
 	};
 }
 
+/** The commit message, from `--message` or from `--message-file`. 49 land attempts in the logs died on
+ * `UNKNOWN_FLAG --message-file` because the caller already had the message on disk; the file form is read
+ * here rather than refused, bounded at 64 KiB so a stray file cannot become a commit message. */
+function landMessage(request: ParsedCommand): string | null {
+	const direct = request.flags.get("--message");
+	if (typeof direct === "string" && direct.trim().length > 0) return direct;
+	const file = request.flags.get("--message-file");
+	if (typeof file !== "string" || file.trim().length === 0) return null;
+	try {
+		const size = statSync(file).size;
+		if (size <= 0 || size > 65536) return null;
+		const text = readFileSync(file, "utf8");
+		return text.trim().length > 0 ? text : null;
+	} catch {
+		return null;
+	}
+}
+
 async function landPatchCommand(repo: string, request: ParsedCommand): Promise<CliResult> {
 	const message = request.flags.get("--message");
 	if (typeof message !== "string" || message.trim().length === 0) return refused("LAND_MESSAGE_REQUIRED", "land needs a nonempty --message", "Pass the commit message; nothing was published.");
@@ -2862,6 +2880,10 @@ export async function landCommand(invoked: ParsedCommand): Promise<CliResult> {
 
 /** The route-specific half of land: every publishing route runs here, and landCommand sees its single result. */
 async function landDispatch(repo: string, request: ParsedCommand): Promise<CliResult> {
+	// One place for every route: `--message-file` was 49 UNKNOWN_FLAG refusals in the land logs, and callers
+	// had the message on disk already. Resolve it here so no route has to know about the flag.
+	const fileMessage = landMessage(request);
+	if (fileMessage !== null && request.flags.get("--message") === undefined) request.flags.set("--message", fileMessage);
 	if (request.flags.get("--exact-parent") !== undefined) return landExactParentCommand(repo, request);
 	if (request.flags.get("--patch") !== undefined) return landPatchCommand(repo, request);
 	if (request.flags.get("--review") !== undefined || request.flags.get("--bead") !== undefined) return landReviewAutoCommand(repo, request);
