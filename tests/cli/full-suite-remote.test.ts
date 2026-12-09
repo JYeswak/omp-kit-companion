@@ -4,6 +4,7 @@
 // the worker-side commands full-suite-remote.py sends, so the shard, transfer and validation paths are
 // the real ones.
 import { afterAll, expect, test } from "bun:test";
+import { copyTreeSync } from "./fixture-copy.ts";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -209,7 +210,7 @@ async function mutated(name: string, edit: (record: Composed) => void) {
 	const f = passing;
 	if (f === undefined) throw new Error("the passing case did not run");
 	const cache = join(f.dir, `cache-${name}`);
-	cpSync(f.cache, cache, { recursive: true });
+	copyTreeSync(f.cache, cache);
 	const path = (await recordPath(f)).replace(f.cache, cache);
 	const record: Composed = JSON.parse(readFileSync(path, "utf8"));
 	edit(record);

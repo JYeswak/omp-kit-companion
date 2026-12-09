@@ -1,6 +1,7 @@
 /** Shared fixture and command helpers for the private-index-land test files (split for the per-file test budget). */
 import { expect } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { copyTreeSync } from "./fixture-copy.ts";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { createHash } from "node:crypto";
@@ -273,8 +274,8 @@ export function fixture(): Fixture {
 	const id = fixtureNumber++;
 	const bare = join(scratch, `origin-${id}.git`);
 	const work = join(scratch, `work-${id}`);
-	cpSync(templateBare, bare, { recursive: true });
-	cpSync(templateWork, work, { recursive: true });
+	copyTreeSync(templateBare, bare);
+	copyTreeSync(templateWork, work);
 	const configPath = join(work, ".git", "config");
 	const config = readFileSync(configPath, "utf8");
 	if (!config.includes(templateBare)) throw new Error(`template config does not name its origin ${templateBare}`);
