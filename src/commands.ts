@@ -912,6 +912,13 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--project", value: "PATH", description: "Repository root; defaults to the current directory" },
 		] },
 	] },
+	{ name: "state", description: "Answer a state question by running its probe and printing the command and its raw result - never from memory. landed uses git merge-base --is-ancestor against origin/main (a subject grep misses rebases, squashes and rewords); hold filters the Board reservations; tip fetches then reads the remote tip", usage: "state hold|landed|tip [TARGET] [--repo PATH] [--json]", flags: [
+		{ name: "--repo", value: "PATH", description: "Repository root; defaults to the current directory" },
+	], subcommands: [
+		{ name: "hold", description: "Report whether a repository-relative path is held, by whom, and for how long; exit 0 free, 3 held, 3 unknown when the Board does not answer", usage: "state hold PATH [--repo PATH] [--json]", argument: "PATH", flags: [] },
+		{ name: "landed", description: "Report whether a commit is an ancestor of origin/main; exit 0 landed, 3 unlanded, 3 unknown", usage: "state landed SHA [--repo PATH] [--json]", argument: "SHA", flags: [] },
+		{ name: "tip", description: "Fetch origin/main and print the remote tip; exit 3 when the tip cannot be read", usage: "state tip [--repo PATH] [--json]", flags: [] },
+	] },
 	{ name: "pipeline", description: "Deterministic bead pipeline driver (TOKENS90 W1): one bead admit, builder, reviewer, land, verifier, close with zero lead model turns between steps; model calls happen only inside headless one-shot role sessions", usage: "pipeline run|serve|digest|resume|stats|cancel [FLAGS] [--json]", flags: [], subcommands: [
 		{ name: "run", description: "Run the full six-station flow for one bead; exit 0 with the terminal status in the result file (CLOSED, BLOCKED:*, PARKED:*); non-zero only for driver bugs", usage: "pipeline run --bead ID --repo PATH --parent SHA --paths P [--paths P...] --result-dir DIR [--json]", flags: [
 			{ name: "--bead", value: "ID", description: "Bead id to admit and close" },

@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { runReservation } from "./board-reservations-cli.ts";
 import { pipelineCommand } from "./bead-pipeline.ts";
+import { stateCommand } from "./state.ts";
 import { preflightBead, preflightCommit } from "./preflight.ts";
 import { sliceVerify } from "./slice-verify.ts";
 import { liveReadback, liveReadbackAll, recordBox, verifyBead, verifyMigrationCount, verifyProject } from "./verify.ts";
@@ -162,6 +163,9 @@ registerCommandHandler("frontend check", frontendCheckCommand);
 registerCommandHandler("backend init", request => runBackendCommand("init", request));
 registerCommandHandler("backend check", request => runBackendCommand("check", request));
 registerCommandHandler("browser ensure", agentChromeCommand);
+registerCommandHandler("state hold", stateCommand);
+registerCommandHandler("state landed", stateCommand);
+registerCommandHandler("state tip", stateCommand);
 registerCommandHandler("pipeline run", pipelineCommand);
 registerCommandHandler("pipeline digest", pipelineCommand);
 registerCommandHandler("pipeline resume", pipelineCommand);
