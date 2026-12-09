@@ -1,12 +1,23 @@
 {
   "version": 1,
-  "requirements": { "push_p95_s": 600, "full_cycle_s": 900 },
-  "initial_heuristic": { "per_file_cap_s": 225, "derivation": "full_cycle_s / 4", "status": "INITIAL_HEURISTIC_NOT_DISTRIBUTION_DERIVED", "mode": "report" },
+  "requirements": {
+    "push_p95_s": 600,
+    "full_cycle_s": 900
+  },
+  "initial_heuristic": {
+    "per_file_cap_s": 225,
+    "derivation": "full_cycle_s / 4",
+    "status": "INITIAL_HEURISTIC_NOT_DISTRIBUTION_DERIVED",
+    "mode": "report"
+  },
   "changed_file_budget": {
     "version": 2,
-    "envelope": { "max_load_per_cpu": 0.5, "worker_rule": "gate-default-widths" },
+    "envelope": {
+      "max_load_per_cpu": 2.5,
+      "worker_rule": "gate-default-widths"
+    },
     "cap_s": 90,
-    "decision": "90 s qualified wall ceiling; start/end load1 <= ncpu/2 and actual gate widths equal its own defaults for the selection (including concurrent Bun/script stages). Otherwise budget item NOT_CALIBRATED, no budget PASS credit, but other commit gates continue. Frozen CPU-equivalent overages refuse at any load. Main approved, 2026-11-03.",
+    "decision": "90 s qualified wall ceiling; start/end load1 <= 2.5x ncpu (raised from 0.5x on 2026-12-09 per Joshua: work is not halted below load 80, and a 32-core host is comfortable at 80 = 2.5x cores; max_load_per_cpu widened) and actual gate widths equal its own defaults for the selection (including concurrent Bun/script stages). Otherwise budget item NOT_CALIBRATED, no budget PASS credit, but other commit gates continue. Frozen CPU-equivalent overages refuse at any load.",
     "grandfathered": {
       "tests/cli/private-index-land.test.ts": {
         "measured_s": 139.818255083,
