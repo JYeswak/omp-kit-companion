@@ -1,4 +1,4 @@
-import { mkdirSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { stripAmbientConveyorEnv } from "./cli/lib/ambient-env.ts";
 import { fixturePycachePrefix } from "./cli/lib/fixture-pycache.ts";
@@ -44,8 +44,15 @@ if (!process.env.OVNFS_MOUNT) {
 		current = null;
 	}
 	if (current !== shim) {
-		rmSync(link, { force: true });
-		symlinkSync(shim, link);
+		// PRELOADSHIMRACE1 (2026-12-09): the LOADGATE1 wave runs K copies of one test file in ONE export, so K
+		// processes reach this line at once. `rmSync` then `symlinkSync` leaves a window in which a sibling
+		// creates the link first and this process fails EEXIST ("Unhandled error between tests", 0 pass 1 fail).
+		// Create under a per-process name and rename over the link: rename is atomic, so every loser of the race
+		// simply replaces the winner with an identical link.
+		const staging = `${link}.${process.pid}`;
+		rmSync(staging, { force: true });
+		symlinkSync(shim, staging);
+		renameSync(staging, link);
 	}
 	const parts = (process.env.PATH ?? "").split(":").filter(part => part !== "" && part !== shimBin);
 	process.env.PATH = [shimBin, ...parts].join(":");
