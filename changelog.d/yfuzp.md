@@ -1,0 +1,1 @@
+- The gate waits for 2.5x the core count before retrying an unqualified run, matching the admission bound the heavy-work layer already uses, instead of waiting for half the cores.

@@ -33,10 +33,14 @@ case "${1:-}" in --selftest|--test-workers|--check-env) ;; *)
 					echo "FRESH-GATE: UNQUALIFIED: still outside the qualification envelope after ${FRESH_GATE_QUIET_WAIT_S} s; no quiet window came" >&2
 					exit 76
 				fi
-				if python3 -c 'import os,sys; sys.exit(0 if os.getloadavg()[0] < float(os.environ.get("FRESH_GATE_QUIET_MAX_LOAD") or (os.cpu_count() or 1) * 0.5) else 1)'; then break; fi
+				# LOADCEIL1: the waiting ceiling is the fleet's admission bound, not a fraction of the cores. Standing rule
+				# (2026-12-09): do not halt work below 2.5x cores; above that take defensive measures.
+				# src/heavy.ts already admits at LOAD_PER_CORE_LIMIT = 2.5, so a gate waiting for 0.5x refuses work
+				# on a machine its own admission layer calls comfortable - measured at load 17.32 on 32 cores.
+				if python3 -c 'import os,sys; sys.exit(0 if os.getloadavg()[0] < float(os.environ.get("FRESH_GATE_QUIET_MAX_LOAD") or (os.cpu_count() or 1) * 2.5) else 1)'; then break; fi
 				sleep "${FRESH_GATE_QUIET_POLL_S:-30}"
 			done
-			echo "FRESH-GATE: load is below half the cores; rerunning the UNQUALIFIED gate" >&2
+			echo "FRESH-GATE: load is below 2.5x the cores; rerunning the UNQUALIFIED gate" >&2
 		done
 	fi ;;
 esac
@@ -1055,7 +1059,7 @@ PYEOF
 			read -r outcome verdict_step verdict_file verdict_signal <"$WORK/tests-outcome" || :
 		fi
 		if [ "$tests_rc" -eq 76 ]; then
-			echo "FRESH-GATE: UNQUALIFIED: a changed file's CPU-equivalent time is over its ceiling on a run outside the qualification envelope (load too high); neither RED nor GREEN, nothing lands on it; retry when load1 is below half the cores or on a remote worker (FRESH_GATE_QUIET_WAIT_S=N retries automatically)" >&2
+			echo "FRESH-GATE: UNQUALIFIED: a changed file's CPU-equivalent time is over its ceiling on a run outside the qualification envelope (load too high); neither RED nor GREEN, nothing lands on it; retry when load1 is below 2.5x the cores or on a remote worker (FRESH_GATE_QUIET_WAIT_S=N retries automatically)" >&2
 		elif [ "$outcome" = UNJUDGED ]; then
 			echo "FRESH-GATE: UNJUDGED: step=$verdict_step file=$verdict_file signal=$verdict_signal rc=$tests_rc; no failing test was named, so nothing lands on this run and no rework is charged; rerun the gate" >&2
 			return 77
