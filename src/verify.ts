@@ -2099,6 +2099,77 @@ function migrationIssues(value: unknown): MigrationIssue[] | null {
 }
 
 /** Static F04 inventory: no acceptance command or tracker write is ever issued here. */
+/** `verify sweep`: classify EVERY acceptance box of every in-review bead. Verification is exhaustive rather
+ * than sampled (ompkit-verify-sweep-dtwaa): a sampled pass found two undecidable boxes in five beads, and the
+ * full pass names all of them. Reuses parseBoxes + unreplayableReason so the sweep and the close verb cannot
+ * disagree about what a box means, and reads the tracker the way the census does (join(".beads","beads.db")). */
+export interface SweepBoxRow {
+	bead: string;
+	box: number;
+	label: string;
+	kind: "DECIDABLE" | "UNPARSEABLE" | "PENDING_LIVE";
+	reason: string;
+}
+
+export interface SweepSummary {
+	beads: number;
+	boxes: number;
+	decidable: number;
+	unparseable: number;
+	pending_live: number;
+	no_boxes: string[];
+	findings: SweepBoxRow[];
+}
+
+export async function verifySweep(trackers: readonly string[]): Promise<
+	{ ok: true; summary: SweepSummary } | { ok: false; database: string; reason: string }
+> {
+	const decoder = new TextDecoder("utf-8", { fatal: true });
+	const summary: SweepSummary = { beads: 0, boxes: 0, decidable: 0, unparseable: 0, pending_live: 0, no_boxes: [], findings: [] };
+	for (const repo of new Set(trackers.map(tracker => resolve(tracker)))) {
+		const database = join(repo, ".beads", "beads.db");
+		try {
+			if (!statSync(database, { throwIfNoEntry: false })?.isFile())
+				return { ok: false, database, reason: "tracker database is missing or is not a file" };
+			const listed = await run(["br", "--db", join(repo, ".beads", "beads.db"), "--no-auto-import", "--no-auto-flush", "list", "--json", "--status", "in_review"],
+				{ cwd: repo, deadline_s: 15, max_output_bytes: 32 * 1024 * 1024 });
+			if (listed.rc !== 0 || listed.timed_out || listed.killed)
+				return { ok: false, database, reason: `br list did not complete successfully (rc ${listed.rc})` };
+			if (listed.truncated || listed.total_truncated)
+				return { ok: false, database, reason: "br list output exceeded the capture limit" };
+			const rows = migrationIssues(JSON.parse(decoder.decode(listed.stdout)));
+			if (rows === null) return { ok: false, database, reason: "br list returned invalid or incomplete tracker data" };
+			for (const row of rows) {
+				summary.beads += 1;
+				const boxes = parseBoxes(row.acceptance_criteria ?? "");
+				if (boxes.length === 0) {
+					summary.no_boxes.push(row.id);
+					continue;
+				}
+				for (const box of boxes) {
+					summary.boxes += 1;
+					const label = box.letter === null ? `item ${box.item}` : `[${box.letter}]`;
+					if (box.phase === "live") {
+						summary.pending_live += 1;
+						summary.findings.push({ bead: row.id, box: box.item, label, kind: "PENDING_LIVE", reason: "a [live] box cannot replay from an export; it needs a readback child" });
+						continue;
+					}
+					const reason = unreplayableReason(box);
+					if (reason === null) {
+						summary.decidable += 1;
+						continue;
+					}
+					summary.unparseable += 1;
+					summary.findings.push({ bead: row.id, box: box.item, label, kind: "UNPARSEABLE", reason: String(reason) });
+				}
+			}
+		} catch (error) {
+			return { ok: false, database, reason: error instanceof Error ? error.message : String(error) };
+		}
+	}
+	return { ok: true, summary };
+}
+
 export async function verifyMigrationCount(trackers: readonly string[]): Promise<
 	{ ok: true; items: MigrationItem[] } | { ok: false; database: string; reason: string }
 > {

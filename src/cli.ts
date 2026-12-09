@@ -1,10 +1,9 @@
 #!/usr/bin/env bun
 import { runReservation } from "./board-reservations-cli.ts";
 import { pipelineCommand } from "./bead-pipeline.ts";
-import { stateCommand } from "./state.ts";
 import { preflightBead, preflightCommit } from "./preflight.ts";
 import { sliceVerify } from "./slice-verify.ts";
-import { liveReadback, liveReadbackAll, recordBox, verifyBead, verifyMigrationCount, verifyProject } from "./verify.ts";
+import { liveReadback, liveReadbackAll, recordBox, verifyBead, verifyMigrationCount, verifyProject, verifySweep } from "./verify.ts";
 import { readLoopCloseConfig, runLoopClose, type LoopCloseConfig } from "./loop-close.ts";
 import { gateEventsPath } from "../extensions/gate-events.ts";
 import { inspectModelLedger, observeWorkingModel, MODEL_JOURNAL_WINDOW_BYTES, MODEL_LEDGER_MAX_FILES, MODEL_LEDGER_MAX_READ_BYTES, MODEL_LEDGER_RETENTION_DAYS, MODEL_LEDGER_MAX_DAY_BYTES, MODEL_LEDGER_MAX_EVENT_BYTES } from "./model-ledger.ts";
@@ -163,9 +162,6 @@ registerCommandHandler("frontend check", frontendCheckCommand);
 registerCommandHandler("backend init", request => runBackendCommand("init", request));
 registerCommandHandler("backend check", request => runBackendCommand("check", request));
 registerCommandHandler("browser ensure", agentChromeCommand);
-registerCommandHandler("state hold", stateCommand);
-registerCommandHandler("state landed", stateCommand);
-registerCommandHandler("state tip", stateCommand);
 registerCommandHandler("pipeline run", pipelineCommand);
 registerCommandHandler("pipeline digest", pipelineCommand);
 registerCommandHandler("pipeline resume", pipelineCommand);
@@ -5539,6 +5535,22 @@ registerCommandHandler("verify", async request => {
 	const res = await verifyBead({ bead: request.argument, exportSha: exportSha.trim(), repo, trackerRepo, actor: recorder, family, lesson, dryRun, ...(selfReplay ? { selfReplay } : {}), ...(verifier === undefined ? {} : { verifier }) });
 	const code = res.code === "SELF_REPLAY" ? (res.ok ? (res.receipt?.path === null ? 2 : 0) : 1) : res.code === "CLOSED" || res.code === "DRY_RUN" ? 0 : res.code === "REWORK" ? 1 : 2;
 	return { code, data: { overall: res.code, bead: res.bead, export: res.export, replays: res.replays, acts: res.acts, log: res.log, ...(res.receipt === undefined ? {} : { receipt: res.receipt }), ...(res.child === undefined ? {} : { child: res.child }), ...(res.rollback === undefined ? {} : { rollback: res.rollback }) }, verification: res.code === "DRY_RUN" || res.replays.length === 0 ? "NOT_RUN" : "PERFORMED" };
+});
+registerCommandHandler("verify sweep", async request => {
+	const flag = request.flags.get("--tracker");
+	const trackers = typeof flag === "string" ? flag.split("\n") : [];
+	if (!trackers.length || trackers.some(repo => !repo.trim()))
+		return refusal("MISSING_FLAG", "verify sweep needs at least one non-empty --tracker PATH", "Run omp-kit verify sweep --tracker PATH [--json].");
+	const result = await verifySweep(trackers);
+	if (!result.ok)
+		return { code: 1, data: { overall: "UNREADABLE" }, errors: [{ code: "TRACKER_UNREADABLE", message: result.database + ": " + result.reason, remediation: "Make the tracker readable and rerun; an unread tracker is never a clean sweep." }], verification: "NOT_RUN" };
+	const s = result.summary;
+	const bad = s.unparseable + s.no_boxes.length;
+	const head = "verify sweep: " + s.beads + " bead(s), " + s.boxes + " box(es): decidable " + s.decidable + ", unparseable " + s.unparseable + ", pending_live " + s.pending_live + (s.no_boxes.length ? ", beads with no boxes " + s.no_boxes.length : "");
+	const lines = [head, ...s.findings.filter(f => f.kind === "UNPARSEABLE").map(f => "UNPARSEABLE " + f.bead + " box " + f.box + " " + f.label + ": " + f.reason)];
+	if (s.no_boxes.length) lines.push("NO_BOXES " + s.no_boxes.join(", "));
+	const text = lines.join("\n");
+	return { code: bad === 0 ? 0 : 3, data: request.json ? { overall: bad === 0 ? "OK" : "UNPARSEABLE", ...s, text } : { overall: bad === 0 ? "OK" : "UNPARSEABLE", text }, verification: "PERFORMED" };
 });
 registerCommandHandler("verify migration-count", async request => {
 	const flag = request.flags.get("--tracker");

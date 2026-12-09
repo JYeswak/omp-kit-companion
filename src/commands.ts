@@ -692,7 +692,6 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--paths", value: "PATH", repeatable: true, description: "Exact repository-relative file path; repeat for each reserved file (path mode; refused with --patch)" },
 		{ name: "--patch", value: "FILE", description: "Caller-produced unified diff whose selected hunks are reconstructed onto fresh origin/main (patch mode; refused with --paths)" },
 		{ name: "--base", value: "SHA", description: "Base commit the patch was produced from; must apply cleanly there and is recorded as an Authored-On trailer (patch mode only)" },
-		{ name: "--message-file", value: "FILE", description: "Read the commit message from FILE; the alternative to --message for callers that already have it on disk (49 UNKNOWN_FLAG refusals in the land logs were this flag)" },
 		{ name: "--message", value: "MSG", aliases: ["-m"], description: "Commit message for the shared-main commit" },
 		{ name: "--apply", description: "Request owner-bound save and publication" },
 		{ name: "--yes", description: "Confirm publication in noninteractive mode" },
@@ -721,7 +720,6 @@ export const COMMANDS: readonly Command[] = [
 		},
 	} },
 	{ name: "save", description: "Commit your reserved paths and publish them in one step (land with one-line output)", usage: "save -m MSG -- PATH...", flags: [
-		{ name: "--message-file", value: "FILE", description: "Read the commit message from FILE; the alternative to --message for callers that already have it on disk (49 UNKNOWN_FLAG refusals in the land logs were this flag)" },
 		{ name: "--message", value: "MSG", aliases: ["-m"], description: "Commit message for the shared-main commit" },
 	], example: "omp-kit save -m 'fix: publish reserved path' -- src/owned.ts", runnable: false, mutation: true, dataSchema: landData },
 	{ name: "full-suite", description: "Inspect the shared full-suite verdict store", usage: "full-suite verdict list [TREE] [--repo PATH] | full-suite verdict get TREE [--repo PATH]", flags: [], subcommands: [
@@ -885,6 +883,9 @@ export const COMMANDS: readonly Command[] = [
 				} },
 			} },
 		},
+		{ name: "sweep", description: "Classify EVERY acceptance box of every in_review bead as decidable, unparseable or pending-live, and exit 3 when any box cannot be judged: verification is exhaustive rather than sampled", usage: "verify sweep --tracker PATH [--json]", flags: [
+			{ name: "--tracker", value: "PATH", description: "Tracker repo to read (PATH/.beads/beads.db)" },
+		], example: "omp-kit verify sweep --tracker ~/Developer/omp-kit --json", runnable: false },
 	] },
 	{ name: "value", description: "Measure one project's declared user-value metric against its target from .omp/value.json", usage: "value [--project PATH] [--json]", flags: [
 		{ name: "--project", value: "PATH", description: "Repository root holding .omp/value.json; defaults to the current directory" },
@@ -913,13 +914,6 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--actor", value: "NAME", description: "The acting seat; defaults to AGENT_NAME" },
 			{ name: "--project", value: "PATH", description: "Repository root; defaults to the current directory" },
 		] },
-	] },
-	{ name: "state", description: "Answer a state question by running its probe and printing the command and its raw result - never from memory. landed uses git merge-base --is-ancestor against origin/main (a subject grep misses rebases, squashes and rewords); hold filters the Board reservations; tip fetches then reads the remote tip", usage: "state hold|landed|tip [TARGET] [--repo PATH] [--json]", flags: [
-		{ name: "--repo", value: "PATH", description: "Repository root; defaults to the current directory" },
-	], subcommands: [
-		{ name: "hold", description: "Report whether a repository-relative path is held, by whom, and for how long; exit 0 free, 3 held, 3 unknown when the Board does not answer", usage: "state hold PATH [--repo PATH] [--json]", argument: "PATH", flags: [] },
-		{ name: "landed", description: "Report whether a commit is an ancestor of origin/main; exit 0 landed, 3 unlanded, 3 unknown", usage: "state landed SHA [--repo PATH] [--json]", argument: "SHA", flags: [] },
-		{ name: "tip", description: "Fetch origin/main and print the remote tip; exit 3 when the tip cannot be read", usage: "state tip [--repo PATH] [--json]", flags: [] },
 	] },
 	{ name: "pipeline", description: "Deterministic bead pipeline driver (TOKENS90 W1): one bead admit, builder, reviewer, land, verifier, close with zero lead model turns between steps; model calls happen only inside headless one-shot role sessions", usage: "pipeline run|serve|digest|resume|stats|cancel [FLAGS] [--json]", flags: [], subcommands: [
 		{ name: "run", description: "Run the full six-station flow for one bead; exit 0 with the terminal status in the result file (CLOSED, BLOCKED:*, PARKED:*); non-zero only for driver bugs", usage: "pipeline run --bead ID --repo PATH --parent SHA --paths P [--paths P...] --result-dir DIR [--json]", flags: [
