@@ -6,7 +6,7 @@
  * `readBoardHoldsSync` for holds, `git merge-base --is-ancestor` for ancestry. A claim copied from this
  * output is evidence; a claim that is not copied from it is visibly a memory.
  */
-import { cpus, loadavg } from "node:os";
+import { machineBounds } from "./kitlib/machine.ts";
 import { readBoardHoldsSync } from "./fleet-guard/board-read.ts";
 import { run } from "./kitlib/run.ts";
 import type { ParsedCommand } from "./cli.ts";
@@ -24,16 +24,12 @@ interface StateResult {
 	verification: "PERFORMED" | "NOT_RUN";
 }
 
-/** A probe answer is only as good as its bound, and the bound must fit the machine it runs on rather than
- * one developer's box: omp-kit is public and installs on hardware from a small VPS to a 32-core Studio.
- * Basis: 30 s at or below one core of load, scaled by the load-per-core ratio, capped at 300 s so a wedged
- * host still answers UNKNOWN instead of hanging. `OMP_KIT_STATE_DEADLINE_S` overrides it outright. */
-function probeDeadlineSeconds(): number {
-	const override = Number(process.env["OMP_KIT_STATE_DEADLINE_S"] ?? "");
-	if (Number.isFinite(override) && override > 0) return Math.ceil(override);
-	const cores = Math.max(1, cpus().length);
-	const load = loadavg()[0] ?? 0;
-	return Math.min(300, Math.max(30, Math.ceil(30 * (load / cores))));
+/** A probe answer is only as good as its bound, and the bound must fit the machine it runs on
+ * (how-we-work §6, J-2026-12-09-10): one derivation lives in kitlib/machine and every caller asks it, so
+ * a two-core VPS and a 32-core Studio get different numbers from the same command. */
+function probeDeadline(): { value: number; basis: string } {
+	const bound = machineBounds().deadlineSeconds(30);
+	return { value: bound.value, basis: bound.basis };
 }
 
 function flag(request: ParsedCommand, name: string): string | undefined {
@@ -45,7 +41,7 @@ function flag(request: ParsedCommand, name: string): string | undefined {
 
 async function gitProbe(repo: string, argv: readonly string[]): Promise<{ rc: number | null; out: string; probe: string }> {
 	const full = ["git", "-C", repo, ...argv];
-	const result = await run(full, { deadline_s: probeDeadlineSeconds() });
+	const result = await run(full, { deadline_s: probeDeadline().value });
 	const out = new TextDecoder().decode(result.stdout).trim();
 	return { rc: result.rc, out, probe: full.join(" ") };
 }
@@ -115,8 +111,8 @@ async function stateLanded(repo: string, sha: string): Promise<StateResult> {
 }
 
 function stateHold(repo: string, path: string): StateResult {
-	const read = readBoardHoldsSync(repo, probeDeadlineSeconds());
-	const probe = `readBoardHoldsSync(${repo}) -> reservations (deadline ${probeDeadlineSeconds()}s)`;
+	const read = readBoardHoldsSync(repo, probeDeadline().value);
+	const probe = `readBoardHoldsSync(${repo}) -> reservations (deadline ${probeDeadline().value}s)`;
 	if (!read.ok) {
 		return {
 			code: 3,
