@@ -854,6 +854,20 @@ run_affected_tests() {
 		heavy_share=$(awk -F, 'NR == FNR { split($0, p, "\t"); h[p[1]] = 1; next } FNR > 1 { f = $2; sub(/\r$/, "", f); if (f in h) hs += $3 + 0; ts += $3 + 0 } END { if (ts > 0) printf "%d", 100 * hs / ts; else printf "NA" }' "$WORK/heavy-paths" "$WORK/file-metrics.csv" 2>/dev/null)
 		[ -n "$heavy_share" ] || heavy_share=NA
 	fi
+	# HEAVYSPLIT1 (ompkit-sdj2m): the local cost is a line every run, not a number to look up. Fatal only
+	# with FRESH_GATE_LOCAL_BUDGET_STRICT=1, because the heavy tier is local today for a real reason
+	# (ompkit-ltawi: eight companion suites fail on Ubuntu 24.04) and a strict budget before that fix would
+	# refuse every land. The warning names the top three contributors, so the cost is attributable from the
+	# gate's own output rather than from a timing table someone has to open.
+	local_budget=${FRESH_GATE_LOCAL_BUDGET_S:-120}
+	if [ "$local_s" -gt "$local_budget" ]; then
+		local_top=$(awk -F, 'FNR > 1 { f = $2; sub(/\r$/, "", f); print int($3 + 0) "\t" f }' "$WORK/file-metrics.csv" 2>/dev/null | sort -rn | head -3 | awk -F"	" '{ printf "%s(%ss) ", $2, $1 }')
+		printf 'FRESH-GATE: local-budget local_s=%s budget=%ss strict=%s top=%s\n' "$local_s" "$local_budget" "${FRESH_GATE_LOCAL_BUDGET_STRICT:-0}" "${local_top:-none}" >&2
+		if [ "${FRESH_GATE_LOCAL_BUDGET_STRICT:-0}" = 1 ]; then
+			tests_rc=1
+			tests_step=local-budget
+		fi
+	fi
 	echo "affected tests: files=$files ran=$ran fail=${failed:-0} rc=$tests_rc elapsed_s=$elapsed_total local_s=$local_s remote_s=$remote_seconds heavy_n=$heavy_n heavy_share=${heavy_share}"
 	record_run "$ran" "$files" "$tests_rc"
 	if [ "$tests_rc" -ne 0 ]; then
