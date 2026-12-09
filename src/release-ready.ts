@@ -3,6 +3,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { gitReadArgv, runSync } from "./kitlib/run.ts";
+import { parseReleaseIndexJson } from "./kit-release.ts";
+import type { ReleaseIndex } from "./kit-release.ts";
 import { checkReadme } from "../scripts/readme-check.ts";
 import type { Finding } from "./diagnostics.ts";
 
@@ -13,6 +15,108 @@ export interface ReleaseReadyReport {
 	version: string | null;
 	checks: ReleaseReadyCheck[];
 	line: string;
+}
+/** SHIPPED1 (ompkit-zum7i.274.1): the inventory files a published release carries beside its archives. */
+const RELEASE_INDEX_FILE = "release-index.json";
+const RELEASE_CHECKSUM_FILE = "SHA256SUMS";
+const RELEASE_BUNDLE_SUFFIX = ".sigstore.json";
+const releaseBundleName = (archive: string) => `${archive}${RELEASE_BUNDLE_SUFFIX}`;
+
+/** SHIPPED1 (ompkit-zum7i.274.1): the three artifacts a published release shows. */
+export interface ReleaseShippedInput { release: unknown; index: string; checksums: string }
+export interface ReleaseShippedReport {
+	status: "SHIPPED" | "NOT-SHIPPED";
+	tag: string | null;
+	version: string | null;
+	checks: ReleaseReadyCheck[];
+	line: string;
+}
+
+const oneLine = (text: string) => text.split("\n").join(" ").split("\r").join(" ");
+const record = (value: unknown): Record<string, unknown> | null => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+
+/** `<sha256>  <name>` rows as `shasum -a 256` writes them. A duplicate row is a defect, not a last-wins. */
+function checksumRows(text: string): { row: Map<string, string>; problems: string[] } {
+	const row = new Map<string, string>(), problems: string[] = [];
+	for (const line of text.split("\n")) {
+		if (!line.trim()) continue;
+		const match = /^([0-9a-f]{64}) [ *](.+)$/.exec(line);
+		if (!match) { problems.push(`malformed row: ${oneLine(line)}`); continue; }
+		const name = match[2]!;
+		if (row.has(name)) { problems.push(`duplicate row: ${name}`); continue; }
+		row.set(name, match[1]!);
+	}
+	return { row, problems };
+}
+
+/**
+ * Judge a published release readback against the bytes that same release ships.
+ * `release` is `gh release view --json tagName,isDraft,isPrerelease,assets`; `index`
+ * is the release-index.json text and `checksums` the SHA256SUMS text it publishes.
+ * Pure: no network, no filesystem, no keychain, so a stable release is judged from
+ * what GitHub reports about it and from its own signed inventory.
+ */
+export function inspectReleaseShipped(input: ReleaseShippedInput): ReleaseShippedReport {
+	const checks: ReleaseReadyCheck[] = [];
+	let tag: string | null = null, version: string | null = null, index: ReleaseIndex | null = null;
+	try {
+		index = parseReleaseIndexJson(input.index);
+		tag = index.source_tag;
+		version = index.version;
+		checks.push({ name: "release-index", ok: true, detail: `${tag} lists ${Object.keys(index.assets).length} archives` });
+	} catch (error) {
+		checks.push({ name: "release-index", ok: false, detail: error instanceof Error ? error.message : String(error) });
+	}
+	const release = record(input.release);
+	const tagName = typeof release?.tagName === "string" ? release.tagName : null;
+	let unpublished: string | null = null;
+	if (release === null) unpublished = "readback is not an object";
+	else if (release.isDraft !== false) unpublished = "draft";
+	else if (release.isPrerelease !== false) unpublished = "prerelease";
+	checks.push({ name: "release-published", ok: unpublished === null, detail: unpublished ?? `${tagName} is stable` });
+	checks.push({ name: "release-tag", ok: tag !== null && tagName === tag,
+		detail: tag === null ? "release-index.json states no tag" : tagName === tag ? `${tag} is published` : `readback names ${tagName ?? "no tag"}, index states ${tag}` });
+	const rows = checksumRows(input.checksums);
+	const problems = [...rows.problems];
+	const required = new Set<string>([RELEASE_CHECKSUM_FILE, RELEASE_INDEX_FILE]);
+	if (index) for (const asset of Object.values(index.assets)) { required.add(asset.filename); required.add(releaseBundleName(asset.filename)); }
+	const listed = release?.assets;
+	const present = new Map<string, number>(), published = new Map<string, string | null>(), anomalies: string[] = [];
+	if (!Array.isArray(listed)) anomalies.push("release assets are not an array");
+	else for (const entry of listed) {
+		const asset = record(entry);
+		const name = typeof asset?.name === "string" && asset.name ? asset.name : null;
+		if (name === null) { problems.push("release asset without a name"); continue; }
+		present.set(name, (present.get(name) ?? 0) + 1);
+		published.set(name, typeof asset?.digest === "string" ? asset.digest : null);
+	}
+	const missing = [...required].filter(name => !present.has(name)).sort();
+	const unexpected = [...present.keys()].filter(name => !required.has(name)).sort();
+	const duplicated = [...present].filter(([, count]) => count > 1).map(([name]) => name).sort();
+	if (missing.length) anomalies.push(`missing ${missing.join(", ")}`);
+	if (unexpected.length) anomalies.push(`unexpected ${unexpected.join(", ")}`);
+	if (duplicated.length) anomalies.push(`duplicated ${duplicated.join(", ")}`);
+	checks.push({ name: "release-assets", ok: anomalies.length === 0, detail: anomalies.join("; ") || `${present.size} assets as released` });
+	if (index) {
+		const covered = new Set<string>([RELEASE_INDEX_FILE, ...Object.values(index.assets).map(asset => asset.filename)]);
+		for (const name of covered) if (!rows.row.has(name)) problems.push(`SHA256SUMS does not cover ${name}`);
+		for (const name of rows.row.keys()) if (!covered.has(name)) problems.push(`SHA256SUMS covers unshipped ${name}`);
+		for (const asset of Object.values(index.assets)) {
+			const row = rows.row.get(asset.filename);
+			if (row && row !== asset.sha256) problems.push(`${asset.filename}: release-index.json states ${asset.sha256}, SHA256SUMS states ${row}`);
+		}
+	}
+	for (const [name, reported] of published) {
+		const digest = /^sha256:([0-9a-f]{64})$/.exec(reported ?? "")?.[1];
+		if (!digest) { problems.push(`${name}: published digest is not sha256:<64 hex>`); continue; }
+		const row = rows.row.get(name);
+		if (row && row !== digest) problems.push(`${name}: published digest ${digest}, SHA256SUMS states ${row}`);
+	}
+	checks.push({ name: "release-digests", ok: problems.length === 0, detail: problems.join("; ") || `${RELEASE_CHECKSUM_FILE} matches every published digest` });
+	const failures = checks.filter(check => !check.ok);
+	const status = failures.length ? "NOT-SHIPPED" : "SHIPPED";
+	const line = `${status} tag=${tag ?? "unknown"} version=${version ?? "unknown"}${failures.length ? "; " + failures.map(check => `${check.name}: ${oneLine(check.detail)}`).join("; ") : ""}`;
+	return { status, tag, version, checks, line };
 }
 
 export function inspectReleaseReady(repo: string, kitRoot: string): ReleaseReadyReport {
@@ -87,7 +191,7 @@ export function inspectReleaseReady(repo: string, kitRoot: string): ReleaseReady
 	}
 	const failures = checks.filter(check => !check.ok);
 	const status = failures.length ? "NOT-READY" : "READY";
-	const line = `${status} origin/main=${commit ?? "unknown"} version=${version ?? "unknown"}${failures.length ? "; " + failures.map(check => `${check.name}: ${check.detail.split("\n").join(" ").split("\r").join(" ")}`).join("; ") : ""}`;
+	const line = `${status} origin/main=${commit ?? "unknown"} version=${version ?? "unknown"}${failures.length ? "; " + failures.map(check => `${check.name}: ${oneLine(check.detail)}`).join("; ") : ""}`;
 	return { status, commit, version, checks, line };
 }
 
