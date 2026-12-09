@@ -4193,8 +4193,11 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 					writeLedgerAtomic(path, ledger);
 					if (vote === "approve") break;
 					reworks += 1;
+					// Planning signal (J-2026-12-09-09, ompkit-all-boxes-z96ru): a bead sized for one round should not
+					// need a second, and the round count is the only per-bead evidence of the size the plan got wrong.
+					event(ledger, `planning signal: rework round ${reworks}${reworks === 1 ? " (a bead sized for one round should not need a second)" : ""}`);
 					if (reworks > 2) {
-						return finish("BLOCKED:rework-exhausted", problem === null ? "reviewer asked for a third rework; findings go to a new bead" : `the candidate was refused before review a third time (${problemKind}): ${problem}`);
+						return finish("BLOCKED:rework-exhausted", `planning-too-big: ${reworks} rework rounds - a bead that needs more than two rounds was too big when it was written, so split it or cut its acceptance to boxes one builder can satisfy; ${problem === null ? "reviewer asked for a third rework" : `the candidate was refused before review a third time (${problemKind}): ${problem}`}`);
 					}
 					const sent = await reworkRound(problem ?? reviewerReason ?? undefined, false);
 					if (sent !== null) return sent;
