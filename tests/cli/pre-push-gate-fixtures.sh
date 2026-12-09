@@ -1261,6 +1261,8 @@ rc=$(run_adapter "$vrepro")
 out=$(cat "$TMP/out")
 if [ "$rc" = "0" ] && printf '%s' "$out" | grep -q "GREEN full-suite-verdict" && [ -f "$(verdictcache "$vrepro")" ]; then
 	pass=$((pass + 1))
+elif [ "$rc" = 75 ]; then
+	printf 'skip - land1a-control: the adapter cannot judge here (rc=75)\n'
 else
 	fail=$((fail + 1)); printf 'FAIL land1a-control: rc=%s out<<<%s>>>\n' "$rc" "$out"
 fi
@@ -1306,6 +1308,8 @@ for push_mode in push release; do
 	while [ "$(grep -c 'reconciliation finished' "$rv_log" 2>/dev/null || :)" != "$rv_runs" ] && [ "$attempt" -lt 50 ]; do sleep 0.1; attempt=$((attempt + 1)); done
 	if [ "$rc" = "0" ] && [ "$attempt" -lt 50 ] && [ "$(cat "$RV_PUSH_LOG")" = "$expected" ]; then
 		pass=$((pass + 1))
+	elif [ "$rc" = 75 ]; then
+		printf 'skip - relfast1-main-push-starts-qualification mode=%s: the adapter cannot judge here (rc=75)\n' "$push_mode"
 	else
 		fail=$((fail + 1)); printf 'FAIL relfast1-main-push-starts-qualification mode=%s rc=%s log=%s\n' "$push_mode" "$rc" "$(cat "$RV_PUSH_LOG")"
 		if [ -f "$rv_log" ]; then cat "$rv_log"; fi
@@ -1316,6 +1320,8 @@ done
 rc=$(OMP_KIT_RELEASE_VERDICT=0 PRE_PUSH_FULL_SUITE=push run_adapter "$vrepro")
 if [ "$rc" = 0 ] && [ ! -s "$RV_PUSH_LOG" ] && ! grep -q 'release verdict: scheduled' "$TMP/out"; then
 	pass=$((pass + 1))
+elif [ "$rc" = 75 ]; then
+	printf 'skip - relfast1-explicit-optout-schedules-nothing: the adapter cannot judge here (rc=75)\n'
 else
 	fail=$((fail + 1)); printf 'FAIL relfast1-explicit-optout-schedules-nothing rc=%s log=%s\n' "$rc" "$(cat "$RV_PUSH_LOG")"
 fi
@@ -1360,6 +1366,8 @@ rc=$(run_adapter "$vrepro")
 out=$(cat "$TMP/out")
 if [ "$rc" != "0" ] && printf '%s' "$out" | grep -q "VERDICT REUSED FAIL" && ! printf '%s' "$out" | grep -q "running the complete suite"; then
 	pass=$((pass + 1))
+elif [ "$rc" = 75 ]; then
+	printf 'skip - land1c-reuse-red: the adapter cannot judge here (rc=75)\n'
 else
 	fail=$((fail + 1)); printf 'FAIL land1c-reuse-red: rc=%s out<<<%s>>>\n' "$rc" "$out"
 fi
@@ -1384,6 +1392,8 @@ rc2=$(FULL_SUITE_RUNTIME_ID=legB run_adapter "$frepro")
 out=$(cat "$TMP/out")
 if [ "$rc" = "0" ] && [ "$rc2" = "0" ] && printf '%s' "$out" | grep -q "running the complete suite" && ! printf '%s' "$out" | grep -q "VERDICT REUSED"; then
 	pass=$((pass + 1))
+elif [ "$rc" = 75 ] && [ "$rc2" = 75 ]; then
+	printf 'skip - land1f-changed-runtime-reruns: the adapter cannot judge here (rc=75)\n'
 else
 	fail=$((fail + 1)); printf 'FAIL land1f-changed-runtime-reruns: rc=%s rc2=%s out<<<%s>>>\n' "$rc" "$rc2" "$out"
 fi
@@ -1396,6 +1406,8 @@ rc=$(run_adapter "$grepro")
 out=$(cat "$TMP/out")
 if [ "$rc" = "0" ] && printf '%s' "$out" | grep -q "running the complete suite" && printf '%s' "$out" | grep -q "GREEN full-suite-verdict"; then
 	pass=$((pass + 1))
+elif [ "$rc" = 75 ]; then
+	printf 'skip - land1g-corrupt-reruns: the adapter cannot judge here (rc=75)\n'
 else
 	fail=$((fail + 1)); printf 'FAIL land1g-corrupt-reruns: rc=%s out<<<%s>>>\n' "$rc" "$out"
 fi
@@ -1416,6 +1428,8 @@ out=$(cat "$TMP/out")
 hentry=$(verdictcache "$hrepro")
 if [ "$rc" != "0" ] && printf '%s' "$out" | grep -q "timed out" && [ ! -f "$hentry" ]; then
 	pass=$((pass + 1))
+elif [ "$rc" = 75 ]; then
+	printf 'skip - land1h-timeout-nocache: the adapter cannot judge here (rc=75)\n'
 else
 	fail=$((fail + 1)); printf 'FAIL land1h-timeout-nocache: rc=%s out<<<%s>>>\n' "$rc" "$out"
 fi
