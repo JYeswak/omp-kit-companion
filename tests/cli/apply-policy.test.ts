@@ -4,7 +4,10 @@ import { dirname, join } from "node:path";
 import { YAML } from "bun";
 import { applyPolicyPlan, planPolicy, undoPolicyReceipt } from "../../src/apply-policy.ts";
 import { audit, why } from "../../src/audit.ts";
-import { cleanupCompiledFixture, cleanupPolicyFixtures, compiledFixture, fixture, nativeOmp, nativeTest, nativeTestEnv, nativeConfigValue, policyValues, seedProfile, setNativeValue } from "./apply-policy.helpers.ts";
+import { cleanupCompiledFixture, cleanupPolicyFixtures, compiledFixture, fixture, nativeOmp, nativeTestEnv, nativeConfigValue, policyValues, seedProfile, setNativeValue } from "./apply-policy.helpers.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
+// TESTDEADLINE1: the native-omp deadline scales with the shard's declared load, like the helper's 120 s floor.
+const nativeTest = (name: string, body: () => void | Promise<void>) => test(name, body, fixtureDeadlineS(120) * 1000);
 afterEach(cleanupPolicyFixtures);
 afterAll(cleanupCompiledFixture);
 

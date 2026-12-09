@@ -12,7 +12,10 @@ test("fixture deadlines keep the quiet floor and bounded load policy", () => {
 	}
 	const load = fixtureLoad();
 	expect(load.ncpu).toBeGreaterThan(0);
-	expect(load.factor).toBe(Math.max(1, Math.min(4, load.load1 / load.ncpu * 4)));
+	const loadFactor = Math.max(1, Math.min(4, load.load1 / load.ncpu * 4));
+	if (process.env.OMP_KIT_TEST_WORKERS === undefined) expect(load.factor).toBe(loadFactor);
+	else expect(load.factor).toBeGreaterThanOrEqual(loadFactor);
+	expect(load.factor).toBeLessThanOrEqual(4);
 });
 
 test("fixture commands retain stdout, stderr, cwd, environment and nonzero status", () => {

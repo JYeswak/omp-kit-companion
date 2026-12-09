@@ -1,12 +1,24 @@
-import { availableParallelism, loadavg } from "node:os";
+import { hostLoad, scaleLoad } from "../../src/kitlib/load.ts";
 import { run, runSync, type RunResult } from "../../src/kitlib/run.ts";
 import { fixturePycachePrefix } from "./lib/fixture-pycache.ts";
 
+/** Runnable processes one test file keeps alive at once (the bun file process plus the child it drives). */
+export const FIXTURE_RUNNABLE_PER_FILE = 2;
+
+/** TESTDEADLINE1: the contention the harness itself declares. `test(name, fn, fixtureDeadlineS(N) * 1000)`
+ * evaluates the factor when the file registers, and the 1-minute load average lags: a shard's first files
+ * read a quiet host and then run under the full load of the files started after them. With
+ * OMP_KIT_TEST_WORKERS files running at once, the factor is at least workers x runnable-per-file per core. */
+function declaredFactor(ncpu: number): number {
+	const workers = Number(process.env.OMP_KIT_TEST_WORKERS);
+	if (!Number.isInteger(workers) || workers < 1 || !(ncpu > 0)) return 1;
+	return Math.max(1, Math.min(4, workers * FIXTURE_RUNNABLE_PER_FILE / ncpu * 4));
+}
+
 export function fixtureLoad(): { load1: number; ncpu: number; factor: number; workers: string } {
-	const load1 = loadavg()[0] ?? 0;
-	const ncpu = availableParallelism();
+	const { load1, ncpu } = hostLoad();
 	return {
-		load1, ncpu, factor: Math.max(1, Math.min(4, load1 / ncpu * 4)),
+		load1, ncpu, factor: Math.max(scaleLoad(load1, ncpu), declaredFactor(ncpu)),
 		workers: process.env.OMP_KIT_TEST_WORKERS ?? "unreported",
 	};
 }
