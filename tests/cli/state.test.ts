@@ -89,3 +89,21 @@ test("state hold refuses to call an unanswered Board a free path", () => {
 		mkdirSync(ownedTmp("state-hold-unused").path, { recursive: true });
 	}
 });
+
+test("state landed reports UNKNOWN, not UNLANDED, when the remote cannot be fetched", async () => {
+	// The defect this covers was shipped once: an ancestry answer read from a stale local ref said
+	// UNLANDED for a commit that was on origin. No remote must mean no answer, never "absent".
+	const repo = ownedTmp("state-no-remote").path;
+	await git(repo, "init", "-q", "-b", "main");
+	await git(repo, "config", "user.email", "t@example.com");
+	await git(repo, "config", "user.name", "t");
+	await git(repo, "config", "core.hooksPath", "/dev/null");
+	writeFileSync(join(repo, "a.txt"), "a\n");
+	await git(repo, "add", "a.txt");
+	await git(repo, "commit", "-q", "-m", "root");
+	const sha = await git(repo, "rev-parse", "HEAD");
+	const result = await stateCommand(request(sha, "landed", [["--repo", repo]]));
+	expect(result.code).toBe(3);
+	expect(result.data.overall).toBe("UNKNOWN");
+	expect(String(result.data.text)).toContain("not evidence of absence");
+});

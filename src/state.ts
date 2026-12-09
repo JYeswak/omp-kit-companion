@@ -67,6 +67,17 @@ async function stateLanded(repo: string, sha: string): Promise<StateResult> {
 			verification: "NOT_RUN",
 		};
 	}
+	// Fetch first. Answering ancestry from a local origin/main ref is the same defect this verb exists to
+	// remove: the ref can be stale, and a stale ref reports UNLANDED for a commit that is on the remote.
+	const fetch = await gitProbe(repo, ["fetch", "origin", "refs/heads/main"]);
+	if (fetch.rc !== 0) {
+		return {
+			code: 3,
+			data: { overall: "UNKNOWN", probe: fetch.probe, text: `state landed ${sha}: the remote could not be fetched (${fetch.probe} -> rc ${fetch.rc ?? "null"}); an unfetched ref is not evidence of absence` },
+			errors: [{ code: "REMOTE_UNREACHABLE", message: "origin/main could not be fetched", remediation: "Restore origin reachability and retry; a stale local ref never proves unlanded." }],
+			verification: "PERFORMED",
+		};
+	}
 	const tip = await gitProbe(repo, ["rev-parse", "origin/main"]);
 	if (tip.rc !== 0) {
 		return {
