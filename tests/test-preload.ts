@@ -1,5 +1,6 @@
 import { mkdirSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
 import { resolve } from "node:path";
+import { stripAmbientConveyorEnv } from "./cli/lib/ambient-env.ts";
 import { fixturePycachePrefix } from "./cli/lib/fixture-pycache.ts";
 
 mkdirSync(resolve(import.meta.dir, "../var/agent-tmp"), { recursive: true });
@@ -19,6 +20,9 @@ process.umask(0o022);
 // tmux. Strip the session pin so socket discovery never resolves to the
 // runner's live session; suites that need tmux pass explicit env.
 for (const name of ["TMUX", "TMUX_PANE", "TMUX_TMPDIR"]) delete process.env[name];
+// HARNESSENV1 (ompkit-k9fz4): a conveyor role's shell exports PIPELINE_OMP and friends, which override a
+// harness's PATH shims; strip them so a test sees only what its own harness sets.
+stripAmbientConveyorEnv(process.env);
 // PYCACHE1 (ompkit-fp72.120.16.249): every child that inherits this environment, whatever HOME a fixture
 // gives it, reuses one per-checkout bytecode cache; an explicit caller PYTHONPYCACHEPREFIX is kept.
 process.env.PYTHONPYCACHEPREFIX = fixturePycachePrefix();

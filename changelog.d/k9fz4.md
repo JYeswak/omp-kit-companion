@@ -1,0 +1,1 @@
+- Tests no longer inherit the conveyor settings of the shell that runs them: the test preload drops every ambient `PIPELINE_*` variable (except `PIPELINE_MODULE`) and `OMP_KIT_BOARD_CLI`, so a reviewer or verifier run on the conveyor sees the same results as a clean shell.
