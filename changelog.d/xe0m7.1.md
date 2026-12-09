@@ -1,0 +1,1 @@
+- tests/pipeline (49 files) is part of the declared suite, so the release verdict and the focused gate can judge the conveyor's own tests; declared base 716 -> 765.
