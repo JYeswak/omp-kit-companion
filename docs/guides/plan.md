@@ -1,0 +1,67 @@
+---
+status: current
+---
+
+# Plan a change
+
+Planning here means writing a fenced Markdown plan, checking that it states
+what it must, and converting it into a native bead graph. `bun test
+tests/cli/guides.test.ts` re-parses every fenced `sh` step and requires every
+`omp-kit` step to name a verb from `omp-kit --help`.
+
+## 1. Score the repository
+
+`planning score` is diagnostic: it reports metrics and never grants admission.
+
+```sh
+omp-kit planning score --repo . --json
+```
+
+Read `data` in the envelope. A low score is a reason to write more of the plan,
+not a gate the tool will flip for you.
+
+## 2. Check the kickoff document
+
+A kickoff must say what it is, who uses it, the end state and the constraints.
+This verb checks presence, never sharpness.
+
+```sh
+omp-kit planning kickoff check --file KICKOFF.md --json
+```
+
+## 3. Rehearse the conversion
+
+`planning convert` reads a fenced Markdown plan, splits it into work items and
+proposes the dependency graph. `--dry-run` writes nothing outside its `--db`
+directory.
+
+```sh
+omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run
+```
+
+Fix the plan while the rehearsal still finds gaps; a conversion you cannot
+rehearse is not ready to create beads.
+
+## 4. Create the native graph
+
+```sh
+omp-kit planning convert --plan PLAN.md --mission core8 --admit --tracker-root .
+```
+
+`--admit` creates the tracker records. Run it only after the dry run is clean
+and the plan's acceptance boxes are concrete.
+
+## 5. Pick the next action
+
+```sh
+omp-kit next --role worker --repo . --json
+omp-kit capabilities --command next --json
+```
+
+`next` recommends one loop action from the repository's state; `capabilities`
+confirms what this build can actually run.
+
+## Next
+
+- [Land a change](land.md) — take one bead from claim to a closed acceptance.
+- [Install omp-kit](install.md) — prerequisites and the first safe check.

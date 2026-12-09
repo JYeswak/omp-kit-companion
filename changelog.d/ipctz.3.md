@@ -1,0 +1,2 @@
+### Added
+- Walkthrough guides under `docs/guides/` for install, plan, land and release, plus `scripts/check-guides.sh`: it re-parses every fenced shell step and refuses an `omp-kit` step whose verb is missing from `omp-kit --help`, and refuses a guide with no runnable step. `tests/cli/guides.test.ts` runs the checker over the shipped guides and proves it fires on a bad verb, a parse error and a prose-only guide. (ompkit-ipctz.3)
