@@ -127,15 +127,18 @@ supportedHookRefusalTest(
 
 test("MANIFEST_IS_NOT_HANDLER: native discovery ignores manifests and never executes candidate factories", () => {
 	const target = fixture();
-	const claude = join(target.project, ".claude");
-	const codex = join(target.project, ".codex");
-	mkdirSync(claude);
-	mkdirSync(codex);
+	// The layout is the product's own registration (discovery/builtin.ts loadHooks: <configDir>/hooks/pre|post/<tool>.ts,
+	// where the project configDir is PATHS.projectDir under the cwd). `.claude/hooks/pre/bash.ts` was never a
+	// registration OMP reads, so the old green was a false green (AmberHeron 2026-12-09; NATIVEGUIDE1 ompkit-d2qpd).
+	const native = join(target.project, ".omp");
+	mkdirSync(native);
+	mkdirSync(join(target.project, ".claude"));
+	mkdirSync(join(target.project, ".codex"));
 	const command = "printf fixture > manifest-executed";
-	writeFileSync(join(claude, "settings.json"), JSON.stringify({
+	writeFileSync(join(target.project, ".claude", "settings.json"), JSON.stringify({
 		hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command }] }] },
 	}));
-	writeFileSync(join(codex, "hooks.json"), JSON.stringify({ hooks: { notify: [{ command }] } }));
+	writeFileSync(join(target.project, ".codex", "hooks.json"), JSON.stringify({ hooks: { notify: [{ command }] } }));
 
 	function discover() {
 		// The native capability API reads candidate files; the runtime hook loader
@@ -145,10 +148,9 @@ test("MANIFEST_IS_NOT_HANDLER: native discovery ignores manifests and never exec
 			const source = ${JSON.stringify(omp.source)};
 			const { loadCapability } = await import(source + "/capability/index.ts");
 			const { hookCapability } = await import(source + "/capability/hook.ts");
-			await import(source + "/discovery/claude.ts");
-			await import(source + "/discovery/codex.ts");
+			await import(source + "/discovery/builtin.ts");
 			const result = await loadCapability(hookCapability.id, {
-				cwd: process.cwd(), providers: ["claude", "codex"],
+				cwd: process.cwd(), providers: ["native"],
 			});
 			process.stdout.write(JSON.stringify(result));
 		`], process.execPath);
@@ -164,8 +166,7 @@ test("MANIFEST_IS_NOT_HANDLER: native discovery ignores manifests and never exec
 
 	expect(discover()).toEqual([]);
 	const candidates = [
-		{ path: join(claude, "hooks/pre/bash.ts"), provider: "claude" },
-		{ path: join(codex, "hooks/pre-bash.ts"), provider: "codex" },
+		{ path: join(native, "hooks/pre/bash.ts"), provider: "native" },
 	];
 	for (const candidate of candidates) {
 		mkdirSync(dirname(candidate.path), { recursive: true });
