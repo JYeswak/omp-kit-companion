@@ -1,3 +1,7 @@
+---
+status: draft
+---
+
 # Conveyor Conformance Gate
 
 This document defines `pipeline-harness`, the conformance-oracle crate in plan §5.1 (`plan §5.1`). It compares the current TypeScript conveyor with an explicitly selected Rust development driver; it does not change the public route. The same frozen ledger contract is the only source of truth, and the drivers run on isolated copies rather than concurrently against one mutable bead (`plan §2 (coexistence)`).

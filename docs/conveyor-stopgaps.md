@@ -1,3 +1,7 @@
+---
+status: current
+---
+
 # Conveyor stopgaps in `.triage/` and the kit beads that retire them
 
 Date: 2026-12-08. Source: TRIAGERETIRE1 ompkit-r75se (CHANGE 1).

@@ -1,3 +1,7 @@
+---
+status: draft
+---
+
 # Plan to Port the omp-kit Conveyor to Rust
 
 ## 1 Purpose and owner questions

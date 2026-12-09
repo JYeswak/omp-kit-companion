@@ -1,0 +1,2 @@
+- Main push CI is green again: docs/conveyor-stopgaps.md (TRIAGERETIRE1 ompkit-r75se) carried no front-matter status, so the cli-contracts core-1 check has failed every recent push since. It now declares status: current.
+- The four rust-port documents (plan, structure, parity matrix, conformance gate) declare status: draft, so the same gate judges them from their first commit instead of after the first red push.

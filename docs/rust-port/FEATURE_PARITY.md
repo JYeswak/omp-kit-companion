@@ -1,3 +1,7 @@
+---
+status: draft
+---
+
 # Conveyor Feature-Parity Matrix
 
 **Reference boundary.** This matrix inventories behavior in `docs/rust-port/EXISTING_CONVEYOR_STRUCTURE.md` §§3–8, against the current `tests/pipeline/` suite. `TS test` names are exact test titles, but those tests use a synthetic `ParsedCommand` and call `pipelineCommand` directly (`tests/pipeline/harness.ts:398-417`); they do **not** establish public CLI parser/envelope coverage. `NONE` means no test in the assigned `tests/pipeline/` suite covers that behavior. Rows explicitly marked *unlanded* describe the `cancel-76zaf` proposal, not current `origin/main` behavior.

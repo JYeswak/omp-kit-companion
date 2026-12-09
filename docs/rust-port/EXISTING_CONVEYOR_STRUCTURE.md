@@ -1,3 +1,7 @@
+---
+status: draft
+---
+
 # Existing Conveyor Structure: State and Persistence
 
 ## 1. Overview and specification conventions
