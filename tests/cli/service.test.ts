@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fixtureLauncherTableBin } from "./launcher-table-fixture.ts";
@@ -8,15 +8,20 @@ import { checkPlistContract, checkSystemdContract } from "../../src/service-cont
 import { collectBrowserProcesses } from "../../src/browser-doctor.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run, runSync } from "../../src/kitlib/run.ts";
-import { fixtureDeadlineS, fixtureLoad } from "./fixture-process.ts";
+import { fixtureDeadlineS, fixtureLoad, mutableFixtureRoot } from "./fixture-process.ts";
 import { pollUntil } from "../../src/kitlib/poll.ts";
 import { createHash } from "node:crypto";
 import { defaultLiveness } from "../../src/scratch.ts";
-// Fresh clones have no var/agent-tmp; ownedTmp below requires its root to exist.
-const AGENT_TMP = join(import.meta.dir, "../../var/agent-tmp");
+// Fresh clones have no var/agent-tmp; ownedTmp below requires its root to exist. The root must also
+// pin by birth time and host a FIFO: an ovnfs checkout's mount does neither, so a repo-local fixture
+// there fails on the checkout's filesystem instead of the code under test.
+const AGENT_TMP = mutableFixtureRoot(join(import.meta.dir, "../../var/agent-tmp"));
 
 // Every CLI spawn below inherits this namespace, so even real launchctl calls address
-// test-only labels: an isolated HOME does not isolate the per-uid launchd domain.
+// test-only labels: an isolated HOME does not isolate the per-uid launchd domain. Save whatever the
+// process started with: bun shares one process across test files, and a file that maps a job label
+// through serviceLabel() would see this file's namespace and misread a host-disabled job.
+const savedLabelNamespace = process.env.OMP_KIT_TEST_LABEL_NAMESPACE;
 const testNamespace = `com.omp-kit.test.s1${Math.random().toString(36).slice(2, 10)}`;
 process.env.OMP_KIT_TEST_LABEL_NAMESPACE = testNamespace;
 const testLabel = `${testNamespace}.omp-watch`;
@@ -52,6 +57,10 @@ function expectPrivateServiceTmp(home: string): void {
   expect(readFileSync(owner, "utf8")).toBe(SERVICE_TMP_OWNER);
 }
 const roots: string[] = [];
+afterAll(() => {
+  if (savedLabelNamespace === undefined) delete process.env.OMP_KIT_TEST_LABEL_NAMESPACE;
+  else process.env.OMP_KIT_TEST_LABEL_NAMESPACE = savedLabelNamespace;
+});
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   if (savedXdgStateHome === undefined) delete process.env.XDG_STATE_HOME;

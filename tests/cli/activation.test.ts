@@ -15,8 +15,9 @@ import { KNOWN_JOBS } from "../../src/service.ts";
 import type { ServiceRow } from "../../src/services.ts";
 import type { PluginLink } from "../../src/plugin-release.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { mutableFixtureRoot } from "./fixture-process.ts";
 
-const scratch = join(import.meta.dir, "../../var/agent-tmp");
+const scratch = mutableFixtureRoot(join(import.meta.dir, "../../var/agent-tmp"));
 
 type F = { root: string; home: string; oldRoot: string | null };
 

@@ -1,9 +1,44 @@
+import { closeSync, constants as fsConstants, lstatSync, openSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { hostLoad, scaleLoad } from "../../src/kitlib/load.ts";
 import { run, runSync, type RunResult } from "../../src/kitlib/run.ts";
+import { ownedTmp, ownedTmpRoot, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { fixturePycachePrefix } from "./lib/fixture-pycache.ts";
 
 /** Runnable processes one test file keeps alive at once (the bun file process plus the child it drives). */
 export const FIXTURE_RUNNABLE_PER_FILE = 2;
+
+/** A root these fixtures need: the mutation engine pins every directory by birth time and refuses one
+ * that reports none (src/mutations.ts:155 captureDirectory -> UNSAFE_PATH), and the REAP1 fixtures block
+ * a child on a FIFO open. An ovnfs agent checkout reports birthtime 0 for every path under its mount and
+ * answers a FIFO open with EACCES, so a repo-local var/agent-tmp there cannot host them.
+ * `repoLocal` wins whenever the probe passes; the process temp root (TMPDIR, realpath'd) is the fallback.
+ * When neither qualifies — a TMPDIR that itself points into such a mount is the common case — no root in
+ * this process can host the fixtures, the repo-local one is returned, and the tests fail on the
+ * filesystem rather than on a refusal by the code under test. Never creates `repoLocal`: a fresh clone
+ * has none. */
+export function mutableFixtureRoot(repoLocal: string): string {
+	// realpath first: /var is a symlink to /private/var, and the engine refuses a symlinked ancestor.
+	for (const candidate of [repoLocal, ownedTmpRoot()]) {
+		let resolved: string;
+		try { resolved = realpathSync(candidate); } catch { continue; }
+		if (!lstatSync(resolved).isDirectory()) continue;
+		if (hostsPinnedFixtures(resolved)) return resolved;
+	}
+	return repoLocal;
+}
+
+function hostsPinnedFixtures(root: string): boolean {
+	let probe: OwnedTmp;
+	try { probe = ownedTmp("fixture-root-probe", { root, autoCleanup: false }); } catch { return false; }
+	try {
+		if (lstatSync(probe.path, { bigint: true }).birthtimeNs === 0n) return false;
+		const fifo = join(probe.path, "blocking");
+		if (runSync(["mkfifo", fifo], { deadline_s: fixtureDeadlineS(5) }).rc !== 0) return false;
+		closeSync(openSync(fifo, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK));
+		return true;
+	} catch { return false; } finally { probe.cleanup(); }
+}
 
 /** TESTDEADLINE1: the contention the harness itself declares. `test(name, fn, fixtureDeadlineS(N) * 1000)`
  * evaluates the factor when the file registers, and the 1-minute load average lags: a shard's first files

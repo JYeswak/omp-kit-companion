@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { mutableFixtureRoot } from "./fixture-process.ts";
 import { join, resolve } from "node:path";
 import { applyRulePlan, planRules } from "../../src/apply-rules.ts";
 import { applyPlugin, planPlugin, type PluginSnapshot } from "../../src/apply-plugin.ts";
@@ -24,7 +25,8 @@ function pluginRunner() {
 	} };
 }
 
-const scratch = join(import.meta.dir, "../../var/agent-tmp");
+// The mutation engine pins every directory by birth time; an ovnfs checkout's mount reports none.
+const scratch = mutableFixtureRoot(join(import.meta.dir, "../../var/agent-tmp"));
 function fixture(run: (f: { home: string; source: string; state: string; rules: string; directory: string }) => void): void {
 	const owned = ownedTmp("audit", { root: scratch });
 	const directory = owned.path;

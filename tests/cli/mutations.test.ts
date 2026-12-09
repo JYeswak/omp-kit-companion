@@ -4,9 +4,11 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import { join } from "node:path";
 import { abortCompensatedKitUpdateReceipt, acquireKitUpdateLock, applyMutation, auditMutations, beginKitUpdateReceipt, inspectPendingKitUpdate, inspectPendingMutations, planMutation, reconcileKitUpdateReceipt, recoverMutation } from "../../src/mutations.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
+import { mutableFixtureRoot } from "./fixture-process.ts";
 afterAll(cleanupAllOwnedTmp);
 
-const scratch = join(import.meta.dir, "../../var/agent-tmp");
+// The mutation engine pins every directory by birth time; an ovnfs checkout's mount reports none.
+const scratch = mutableFixtureRoot(join(import.meta.dir, "../../var/agent-tmp"));
 function fixture(run: (root: string, state: string, target: string) => void): void {
 	const isolated = ownedTmp("mutation", { root: scratch }).path;
 	const target = join(isolated, "managed");
