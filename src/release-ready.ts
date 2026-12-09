@@ -182,6 +182,71 @@ export function inspectInstalledExercise(input: InstalledExerciseInput): Install
 	return { status, version, command: run?.command ?? null, checks, line };
 }
 
+/**
+ * SHIP1-CREDIT (ompkit-zum7i.274.3): one release receipt as the delivery counter sees
+ * it — the commit the work landed at, the published-release artifacts and the
+ * installed-feature readback, kept separate so a landed or version-only specimen can
+ * never stand in for a shipped one.
+ */
+export interface ReleaseCreditEntry {
+	/** The commit the work landed at: recorded on the receipt, never credited by itself. */
+	landed: string | null;
+	/** SHIPPED1's three artifacts, or null when no release was published. */
+	shipped: ReleaseShippedInput | null;
+	/** SHIP1-EXERCISE's two readbacks, or null when nothing was installed. */
+	exercise: InstalledExerciseInput | null;
+}
+export interface ReleaseCreditEntryReport {
+	status: "CREDITED" | "NOT-CREDITED";
+	commit: string | null;
+	version: string | null;
+	checks: ReleaseReadyCheck[];
+	line: string;
+}
+export interface ReleaseCreditReport {
+	/** Receipts that reached a user: published and exercised at one exact version. */
+	shipped: number;
+	/** Receipts examined. */
+	checked: number;
+	entries: ReleaseCreditEntryReport[];
+	line: string;
+}
+
+/**
+ * SHIP1-CREDIT (ompkit-zum7i.274.3): a delivery counter that credits only shipped
+ * outcomes. `landed` earns nothing by itself: one receipt increments `shipped` only
+ * when its release is SHIPPED (published with an inventory that matches its own bytes)
+ * and EXERCISED (a performed feature result from the exact installed binary) at the
+ * same version. A landed commit, a version banner, a published-but-unexercised
+ * release, and a release exercised at another version each count zero.
+ */
+export function creditShippedReleases(entries: ReleaseCreditEntry[]): ReleaseCreditReport {
+	const reports = entries.map(creditReleaseEntry);
+	const shipped = reports.filter(report => report.status === "CREDITED").length;
+	return { shipped, checked: reports.length, entries: reports,
+		line: `${shipped > 0 ? "CREDITED" : "NOT-CREDITED"} shipped=${shipped} checked=${reports.length}` };
+}
+
+/** Judge one receipt through the producer-read SHIPPED and EXERCISED verdicts, not caller booleans. */
+function creditReleaseEntry(entry: ReleaseCreditEntry): ReleaseCreditEntryReport {
+	const published = entry.shipped === null ? null : inspectReleaseShipped(entry.shipped);
+	const exercised = entry.exercise === null ? null : inspectInstalledExercise(entry.exercise);
+	const checks: ReleaseReadyCheck[] = [
+		{ name: "published", ok: published?.status === "SHIPPED", detail: published?.line ?? "no release was published" },
+		{ name: "exercised", ok: exercised?.status === "EXERCISED", detail: exercised?.line ?? "no installed release was exercised" },
+	];
+	const agreed = published !== null && exercised !== null && published.version !== null && published.version === exercised.version;
+	checks.push({ name: "same-release", ok: agreed,
+		detail: published === null || exercised === null ? "a published release and an installed exercise are both required"
+			: agreed ? `${published.version} was published and exercised`
+			: `published ${published.version ?? "unknown"}, exercised ${exercised.version ?? "unknown"}` });
+	const version = published?.version ?? exercised?.version ?? null;
+	const failures = checks.filter(check => !check.ok);
+	const status = failures.length ? "NOT-CREDITED" : "CREDITED";
+	const line = `${status} landed=${entry.landed ?? "nothing"} version=${version ?? "unknown"}${failures.length ? "; " + failures.map(check => `${check.name}: ${oneLine(check.detail)}`).join("; ") : ""}`;
+	return { status, commit: entry.landed, version, checks, line };
+}
+
 export function inspectReleaseReady(repo: string, kitRoot: string): ReleaseReadyReport {
 	const checks: ReleaseReadyCheck[] = [];
 	let commit: string | null = null, version: string | null = null;

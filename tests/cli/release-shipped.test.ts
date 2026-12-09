@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
-import type { InstalledExerciseInput, InstalledExerciseReport, ReleaseShippedInput, ReleaseShippedReport } from "../../src/release-ready.ts";
+import type { InstalledExerciseInput, InstalledExerciseReport, ReleaseCreditEntry, ReleaseCreditReport, ReleaseShippedInput, ReleaseShippedReport } from "../../src/release-ready.ts";
 
 // SHIPPED1 (ompkit-zum7i.274.1): a release is judged SHIPPED from what GitHub
 // reports about it and from the inventory it publishes, never from a tag or from
@@ -157,4 +157,72 @@ test("EXERCISE: the readback must be performed, versioned and OK", () => {
 	expect(unexercised({ run: featureRun({ stdout: envelope({ data: { overall: "FINDINGS" } }) }) }))
 		.toContain("feature-readback: the feature reports overall FINDINGS");
 	expect(unexercised({ run: featureRun({ stdout: "[]" }) })).toContain("feature-readback: stdout is not a JSON object");
+});
+
+// SHIP1-CREDIT (ompkit-zum7i.274.3): the delivery counter credits only shipped
+// outcomes. A receipt increments `shipped` only when its release is SHIPPED and
+// EXERCISED at one version; a landed commit, a version banner, a published but
+// unexercised release, or another version counts zero.
+type CreditModule = { creditShippedReleases?: (entries: ReleaseCreditEntry[]) => ReleaseCreditReport };
+function credit(entries: ReleaseCreditEntry[]): ReleaseCreditReport {
+	const count = (module as CreditModule).creditShippedReleases;
+	if (!count) throw new Error(`SHIP1-CREDIT: ${MODULE} exposes no creditShippedReleases (the parent module)`);
+	return count(entries);
+}
+const LANDED = "325012dda4913c7af06cd8ac1c4f3ce9cb8ef630";
+const published = (): ReleaseShippedInput => ({ release: release(), index: indexText, checksums });
+const entry = (over: Partial<ReleaseCreditEntry> = {}): ReleaseCreditEntry =>
+	({ landed: LANDED, shipped: published(), exercise: { installed: INSTALLED, run: featureRun() }, ...over });
+
+test("CREDIT: a published release exercised from its own installed binary counts one shipped", () => {
+	const result = credit([entry()]);
+	expect(result).toMatchObject({ shipped: 1, checked: 1 });
+	expect(result.line).toBe("CREDITED shipped=1 checked=1");
+	const [receipt] = result.entries;
+	expect(receipt).toMatchObject({ status: "CREDITED", commit: LANDED, version: VERSION });
+	expect(receipt.line).toBe(`CREDITED landed=${LANDED} version=${VERSION}`);
+	expect(receipt.checks.map(check => [check.name, check.ok])).toEqual([
+		["published", true], ["exercised", true], ["same-release", true],
+	]);
+});
+
+test("CREDIT: a landed commit or a version banner earns zero", () => {
+	const landedOnly = credit([entry({ shipped: null, exercise: null })]);
+	expect(landedOnly).toMatchObject({ shipped: 0, checked: 1 });
+	expect(landedOnly.line).toBe("NOT-CREDITED shipped=0 checked=1");
+	expect(landedOnly.entries[0]!.line).toContain("published: no release was published");
+	expect(landedOnly.entries[0]!.line).toContain("exercised: no installed release was exercised");
+	const banner = credit([entry({ exercise: { installed: INSTALLED, run: featureRun({ stdout: `${VERSION}\n` }) } })]);
+	expect(banner.shipped).toBe(0);
+	expect(banner.entries[0]!.line).toContain("exercised: NOT-EXERCISED");
+	expect(banner.entries[0]!.line).toContain("feature-readback: stdout is not the kit's JSON envelope");
+});
+
+test("CREDIT: a published release that was never exercised earns zero", () => {
+	const result = credit([entry({ exercise: null })]);
+	expect(result.shipped).toBe(0);
+	expect(result.entries[0]!.line).toContain("exercised: no installed release was exercised");
+	const unshipped = credit([entry({ shipped: { release: release({ isDraft: true }), index: indexText, checksums } })]);
+	expect(unshipped.shipped).toBe(0);
+	expect(unshipped.entries[0]!.line).toContain("published: NOT-SHIPPED");
+	expect(unshipped.entries[0]!.line).toContain("release-published: draft");
+});
+
+test("CREDIT: a release exercised at another version is not the published one", () => {
+	const other = { installed: { version: "0.2.98", binary: "/opt/omp-kit/releases/0.2.98/bin/omp-kit" },
+		run: featureRun({ binary: "/opt/omp-kit/releases/0.2.98/bin/omp-kit", stdout: envelope({ tool_version: "0.2.98" }) }) };
+	const result = credit([entry({ exercise: other })]);
+	expect(result.shipped).toBe(0);
+	expect(result.entries[0]!.version).toBe(VERSION);
+	expect(result.entries[0]!.line).toContain(`same-release: published ${VERSION}, exercised 0.2.98`);
+});
+
+test("CREDIT: the counter sums only credited receipts and an empty list credits nothing", () => {
+	const result = credit([entry(), entry({ shipped: null, exercise: null }), entry({ exercise: null })]);
+	expect(result).toMatchObject({ shipped: 1, checked: 3 });
+	expect(result.line).toBe("CREDITED shipped=1 checked=3");
+	expect(result.entries.map(receipt => receipt.status)).toEqual(["CREDITED", "NOT-CREDITED", "NOT-CREDITED"]);
+	const empty = credit([]);
+	expect(empty).toMatchObject({ shipped: 0, checked: 0 });
+	expect(empty.line).toBe("NOT-CREDITED shipped=0 checked=0");
 });
