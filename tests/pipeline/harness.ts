@@ -2,7 +2,7 @@
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import { run as kitRun } from "../../src/kitlib/run.ts";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type * as PipelineModule from "../../src/bead-pipeline.ts";
 import type { ParsedCommand } from "../../src/cli.ts";
@@ -55,7 +55,7 @@ function sh(body: string): string {
 	// (e.g. a commit-msg verification gate) that would refuse the fixture's
 	// throwaway commits. An explicit empty hooks path rides every git call the
 	// harness and its shims make, so fixtures never depend on machine config.
-export async function makeHarness(opts: { mode?: IsolationMode } = {}): Promise<Harness> {
+export async function makeHarness(opts: { mode?: IsolationMode; files?: Record<string, string> } = {}): Promise<Harness> {
 	const mode = resolveIsolationMode(opts.mode);
 	const dir = ownedTmp("pipeline-test").path;
 	const bin = join(dir, "bin");
@@ -91,6 +91,11 @@ export async function makeHarness(opts: { mode?: IsolationMode } = {}): Promise<
 	await gx("-C", repo, "config", "user.name", "t");
 	await gx("-C", repo, "config", "user.email", "t@t");
 	writeFileSync(join(repo, "work.txt"), "one\n");
+	// Repo files a test needs before the parent commit (a neighbouring suite a box only reads): committed into c1.
+	for (const [path, body] of Object.entries(opts.files ?? {})) {
+		mkdirSync(join(repo, dirname(path)), { recursive: true });
+		writeFileSync(join(repo, path), body);
+	}
 	await gx("-C", repo, "add", ".");
 	await gx("-C", repo, "commit", "-qm", "c1");
 	const parent = await g("rev-parse", "HEAD");

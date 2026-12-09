@@ -383,12 +383,13 @@ interface ChildRun {
 	timedOut: boolean;
 }
 
-async function sh(argv: string[], opts: { cwd?: string; env: Env; timeoutS: number }): Promise<ChildRun> {
+async function sh(argv: string[], opts: { cwd?: string; env: Env; timeoutS: number; stdin?: string }): Promise<ChildRun> {
 	const result = await run(argv, {
 		cwd: opts.cwd,
 		env: opts.env,
 		deadline_s: opts.timeoutS,
 		max_output_bytes: 4 << 20,
+		...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
 	});
 	const decode = new TextDecoder();
 	return {
@@ -1894,7 +1895,7 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	if (ledger.paths.length > 0) {
 		for (const path of touched) {
 			if (path === fragment) continue;
-			if (ledger.paths.some((owned) => path === owned || path.startsWith(owned.replace(/\*.*$/, "")))) continue;
+			if (ledger.paths.some((owned) => declaredCovers(owned, path))) continue;
 			if (addedPaths.has(path) && isTestPath(path)) {
 				ledger.paths.push(path);
 				event(ledger, `added test outside paths: ${path}`);
@@ -1965,6 +1966,12 @@ export interface BeadFields {
 	liveBoxes?: LiveBox[];
 	/** `[live]` boxes without a runnable command, each as `[letter] reason`; a bead with any is not admissible. */
 	liveUnrunnable?: string[];
+	/**
+	 * Files an acceptance box names that the declared paths miss and the bead must create (absent at the parent); the
+	 * driver records them when it reads the bead with `resolveParent`, and `admissibility` refuses naming them.
+	 * ADMITDEFECT1.
+	 */
+	newPaths?: string[];
 }
 
 /** A `[live]` box and its 1-based checklist item number (what `br update --check-acceptance` ticks). */
@@ -2068,6 +2075,159 @@ export function parseDeclaredPaths(description: string, labels: unknown): string
 	return found;
 }
 
+/**
+ * Repo-relative files an acceptance box's command names: a test file it runs, a fixture it reads, a changelog
+ * fragment, the product file it plants. Only files under the repo's own source roots count, so an absolute path,
+ * a URL, an env value or a scratch file under `var/` is never read as something the bead owns. `./tests/x.test.ts`
+ * and `tests/x.test.ts` name the same file.
+ */
+const ACCEPTANCE_ROOT = /(?<![\w.@\/-])(?:\.\/)?((?:src|tests?|scripts|extensions|policy|rules|changelog\.d|docs|bin|assets|fixtures|e2e|skills?)\/)/g;
+const ACCEPTANCE_FILE_TAIL = /^[A-Za-z0-9_@+.\/-]+/;
+const ACCEPTANCE_PATH_EXT = /\.(?:ts|tsx|js|mjs|cjs|py|sh|json|md|txt|snap|ya?ml)$/;
+/** A shell redirection and the token it writes; a box that `rm`s that token in the same command never commits it. */
+const ACCEPTANCE_REDIRECT = /(?:^|[\s;|&(])\d?>{1,2}\s*/g;
+const ACCEPTANCE_RM = /(?:^|[\s;|&(])rm\s+(?:-[A-Za-z-]+\s+)*([^;|&\n]*)/g;
+/** The scratch copies scripts/plant-parent.sh makes and removes on exit (scripts/plant-parent.sh:18-24). */
+const ACCEPTANCE_SCRATCH = /\.plant-(?:parent|absent)\.[A-Za-z0-9]+$/;
+/**
+ * Flags whose value is a test-name filter: a path token inside one is prose, not a file. Only `bun test`'s own flags,
+ * with the separator they accept (`-t x`, `-t=x`, `--test-name-pattern x`, `--grep=x`).
+ */
+const ACCEPTANCE_NAME_FLAG = /(?:^|[\s;|&(])(?:-t|--test-name-pattern|--testNamePattern|--grep)(?:=|\s+)(["']?)/g;
+/** The same flag pattern without `g`: `exec` here never carries `lastIndex` between calls (B4). */
+const ACCEPTANCE_NAME_FLAG_ONE = /(?:^|[\s;|&(])(?:-t|--test-name-pattern|--testNamePattern|--grep)(?:=|\s+)(["']?)/;
+
+/**
+ * Whether the token spanning [start, start+length) lies inside a `-t`/`--test-name-pattern`/`--grep` value. The value
+ * runs to its closing quote, or (unquoted) to the next whitespace or shell separator, and ends at the next such flag.
+ */
+function acceptanceInNameFilter(cmd: string, start: number, length: number): boolean {
+	const flag = [...cmd.matchAll(ACCEPTANCE_NAME_FLAG)].filter((candidate) => (candidate.index ?? 0) + candidate[0].length <= start).at(-1);
+	if (flag === undefined) return false;
+	const from = (flag.index ?? 0) + flag[0].length;
+	const body = cmd.slice(from);
+	const quote = flag[1] ?? "";
+	const closes = quote === "" ? (/[\s;|&)]/.exec(body)?.index ?? body.length) : (body.indexOf(quote) < 0 ? body.length : body.indexOf(quote));
+	const next = ACCEPTANCE_NAME_FLAG_ONE.exec(body);
+	const end = next === null ? from + closes : Math.min(from + closes, from + (next.index ?? 0));
+	return start + length <= end;
+}
+
+export function acceptanceNamedPaths(cmd: string): string[] {
+	const found: string[] = [];
+	for (const match of cmd.matchAll(ACCEPTANCE_ROOT)) {
+		const body = match.index + match[0].length;
+		// `<rev>:<path>` is a read from another commit (or, after `git -C <dir>`, another repo): never a file this bead writes.
+		if (cmd[(match.index ?? 0) - 1] === ":") continue;
+		// The path body runs to the first character a path cannot contain (a space, a quote, a `;`). Only the runs
+		// that name a file are walked, so a command built from repetition costs one pass, never a backtracking walk.
+		const token = ACCEPTANCE_FILE_TAIL.exec(cmd.slice(body))?.[0] ?? "";
+		if (!ACCEPTANCE_PATH_EXT.test(token) || acceptanceInNameFilter(cmd, body, token.length)) continue;
+		const path = `${match[1] ?? ""}${token}`.replace(/\/{2,}/g, "/");
+		if (!found.includes(path)) found.push(path);
+	}
+	return found;
+}
+
+/** Files one command writes through a shell redirection and removes again, any path it `rm`s, or a plant-parent scratch copy: never committed. */
+export function acceptanceScratchPaths(cmd: string): Set<string> {
+	const removed = new Set<string>();
+	for (const rm of cmd.matchAll(ACCEPTANCE_RM)) {
+		for (const token of (rm[1] ?? "").split(/[\s"']+/)) {
+			const path = token.replace(/^\.\//, "").replace(/\/{2,}/g, "/");
+			if (ACCEPTANCE_PATH_EXT.test(path)) removed.add(path);
+		}
+	}
+	// A path the command removes in the same run is a copy (`cp src/a.ts src/tmp.ts … rm src/tmp.ts`), not a shipped file.
+	const scratch = new Set<string>(removed);
+	for (const redirect of cmd.matchAll(ACCEPTANCE_REDIRECT)) {
+		const start = redirect.index + redirect[0].length;
+		const token = ACCEPTANCE_FILE_TAIL.exec(cmd.slice(start))?.[0] ?? "";
+		if (!ACCEPTANCE_PATH_EXT.test(token)) continue;
+		const path = token.replace(/^\.\//, "").replace(/\/{2,}/g, "/");
+		if (removed.has(path) || ACCEPTANCE_SCRATCH.test(path)) scratch.add(path);
+	}
+	return scratch;
+}
+
+/** Repo files a box names that no builder has to touch: the planted-run helper, the scratch and preflight helpers, and the shared test harness another box runs against its own module. */
+const ACCEPTANCE_HELPER = /^(?:scripts\/plant-parent\.sh|scripts\/kitlib-tmp\.sh|scripts\/commit-preflight\.sh|tests\/cli\/fixture-process\.ts|tests\/cli\/fixture-deadline\.ts)$/;
+
+/**
+ * Whether one declared path covers a file, by land's own rule: a `*` anywhere means a prefix up to the star
+ * (`prompts/pipeline-builder*.md` covers `prompts/pipeline-builder@v1.md`), otherwise the same path, or a declared
+ * directory written with a trailing `/`. Land decides what the candidate may touch, so admit reads paths through this
+ * same function or the two disagree.
+ */
+export function declaredCovers(declared: string, named: string): boolean {
+	const star = declared.indexOf("*");
+	if (star >= 0) return named.startsWith(declared.slice(0, star));
+	return named === declared || (declared.endsWith("/") && named.startsWith(declared));
+}
+
+const ACCEPTANCE_PATH_CHARS = /^[A-Za-z0-9_@+.\/-]+$/;
+
+/**
+ * Files an acceptance box names that the declared paths do not cover AND the bead must write. A named file that does
+ * not exist at the parent is created by the build (a new test, a fixture, its changelog fragment), so it must be
+ * declared; a file that already exists at the parent is only read by the box (a neighbouring control running existing
+ * tests it does not change), so an undeclared one is admitted. A bead whose own fragment (fragmentPathFor, the same
+ * file land credits) a box names declares it even if an earlier build already wrote it. Beads that declare no paths
+ * are exempt: their diff paths are reserved after review. ADMITDEFECT1.
+ */
+export function acceptancePathsUncovered(paths: string[], boxes: readonly AcceptanceBox[], bead: string, existsAtParent: (path: string) => boolean): string[] {
+	if (paths.length === 0) return [];
+	const fragment = fragmentPathFor(bead);
+	const missing: string[] = [];
+	for (const box of boxes) {
+		const scratch = acceptanceScratchPaths(box.cmd);
+		for (const named of acceptanceNamedPaths(box.cmd)) {
+			if (ACCEPTANCE_HELPER.test(named) || ACCEPTANCE_SCRATCH.test(named) || scratch.has(named)) continue;
+			if (paths.some((declared) => declaredCovers(declared, named))) continue;
+			if (named !== fragment && existsAtParent(named)) continue;
+			if (!missing.includes(named)) missing.push(named);
+		}
+	}
+	return missing;
+}
+
+/** Named files no box-command argument can smuggle a flag or a shell word into: a plain repo-relative path. */
+function acceptancePathSafe(path: string): boolean {
+	return ACCEPTANCE_PATH_CHARS.test(path) && !path.split("/").some((part) => part === "" || part === "." || part === "..");
+}
+
+/**
+ * Which named files exist at the parent commit, in ONE `git cat-file --batch-check` (one spawn per bead, not one per
+ * file: serve re-checks every pending bead each round). A path that is not plain repo-relative, or a git failure, fails
+ * closed: the file counts as new, so such a bead is refused rather than admitted unproven.
+ */
+export async function acceptanceFilesAtParent(env: Env, repo: string, parent: string, paths: string[], timeoutS: number): Promise<(path: string) => boolean> {
+	const exists = new Map<string, boolean>();
+	const safe = paths.filter((path) => acceptancePathSafe(path));
+	if (safe.length > 0) {
+		// argv only, never a shell: each requested name is one line of stdin.
+		const batch = await sh([bin(env, "PIPELINE_GIT", "git"), "cat-file", "--batch-check"], { cwd: repo, env: noReplaceEnv(env), timeoutS, stdin: `${safe.map((path) => `${parent}:${path}`).join("\n")}\n` });
+		const lines = batch.stdout.split("\n");
+		safe.forEach((path, index) => {
+			// `<oid> blob <size>` for a file at that path; `<parent>:<path> missing` (or a git error) otherwise.
+			exists.set(path, batch.rc === 0 && /^\S+ \S+ \d+$/.test((lines[index] ?? "").trim()));
+		});
+	}
+	return (path: string) => exists.get(path) === true;
+}
+
+/**
+ * The coverage check against the resolved parent commit and the run's own owned paths (a `run --paths` override
+ * applies, exactly as it does at land). With no parent, every named file counts as new (fail closed).
+ */
+export async function acceptanceUncoveredAtParent(env: Env, repo: string, bead: string, paths: string[], boxes: readonly AcceptanceBox[], parent: string | null, timeoutS: number): Promise<string[]> {
+	if (paths.length === 0) return [];
+	if (parent === null) return acceptancePathsUncovered(paths, boxes, bead, () => false);
+	const named = new Set<string>();
+	for (const box of boxes) for (const path of acceptanceNamedPaths(box.cmd)) named.add(path);
+	return acceptancePathsUncovered(paths, boxes, bead, await acceptanceFilesAtParent(env, repo, parent, [...named], timeoutS));
+}
+
 function beadRow(doc: unknown): Record<string, unknown> {
 	if (Array.isArray(doc)) {
 		const first: unknown = doc[0];
@@ -2138,6 +2298,13 @@ export function admissibility(fields: BeadFields): { ok: true } | { ok: false; r
 	}
 	if (!fields.acceptance.boxes.some((box) => box.role === "planted")) {
 		return { ok: false, reason: "no planted box: write `planted:` as the leading word of one acceptance box (it is judged by its stated rc)" };
+	}
+	// A box that creates a file the declared paths miss cannot be built: the builder must write it, and the escape
+	// would otherwise surface only after a builder run (ADMITDEFECT1). A file that exists at the parent is a read,
+	// so the driver never records it. No role has spawned at this call.
+	const uncovered = fields.newPaths ?? [];
+	if (uncovered.length > 0) {
+		return { ok: false, reason: `acceptance names files the declared paths miss: ${uncovered.join(", ")}; add ${uncovered.length === 1 ? "it" : "them"} to the bead's \`paths:\` line` };
 	}
 	return { ok: true };
 }
@@ -3809,6 +3976,8 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		// built from the bead's own fields only, never by a model.
 		const parent = opts.parent ?? await resolveParent(env, opts.repo, timeoutS);
 		const fields = await readBeadFields(env, opts.bead, timeoutS);
+		// `--paths` widens what the run owns, exactly as it does for the ledger below and at land.
+		fields.newPaths = await acceptanceUncoveredAtParent(env, opts.repo, opts.bead, opts.paths ?? fields.paths, fields.acceptance.boxes, parent, timeoutS);
 		const admiss = admissibility(fields);
 		const models = {
 			builder: resolveRoleModels("builder", opts, env, seat),
@@ -4821,6 +4990,7 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 					continue;
 				}
 				unreadable.delete(id);
+				fields.newPaths = await acceptanceUncoveredAtParent(base.env, repo, id, fields.paths, fields.acceptance.boxes, parent, base.timeoutS);
 				const admiss = admissibility(fields);
 				if (!admiss.ok) {
 					needsSpec.set(id, admiss.reason);

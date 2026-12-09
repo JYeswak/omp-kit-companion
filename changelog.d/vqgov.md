@@ -1,0 +1,1 @@
+- `pipeline run` and `pipeline serve` refuse a bead at admit (BLOCKED:needs-spec) when an acceptance box names a file the build must create (absent at the parent commit: a new test, a fixture, its changelog fragment) that the bead's `paths:` line omits, naming the missing file before any builder spawns; a neighbouring control that only runs an existing file is admitted.
