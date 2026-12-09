@@ -2,12 +2,9 @@
  * GATEAPPROVE1 (ompkit-nh3nv): a HIGH-risk bead needs a second, fresh non-author
  * APPROVE before it lands.
  *
- * Runner (the canonical `tests/pipeline/gate-approval.test.ts` name is held by
- * other agents editing this tree tonight, so this lane keeps its file as a
- * .run.test.ts and runs it directly; renaming is a one-line follow-up once the
- * path is free):
+ * Runner:
  *
- *   bun test ./tests/pipeline/gate-approval.run.test.ts
+ *   bun test ./tests/pipeline/gate-approval.test.ts
  *
  * TEST SEAM: the module under test is loaded through PIPELINE_MODULE so the
  * planted control can point it at the parent commit's src/high-risk-review.ts (which
@@ -69,6 +66,15 @@ describe("high-risk classifier", () => {
 		expect(authority.length).toBeGreaterThan(0);
 		expect(gates).toContain("scripts/fresh-gate.sh");
 		expect(authority).toContain("src/land.ts");
+	});
+	test("planted: a list that parses to zero patterns is refused, so an emptied file cannot pass as a clean diff", () => {
+		expect(() => m.highRiskPatterns("schema_version = 1\n[patterns]\ngates = [\n]\nauthority = [\n]\n")).toThrow();
+	});
+	test("planted: quoted patterns with and without trailing commas parse, and a bare word is refused", () => {
+		const ok = m.highRiskPatterns('schema_version = 1\n[patterns]\ngates = [\n"scripts/fresh-gate.sh",\n"scripts/x.sh"\n]\nauthority = [\n"src/land.ts",\n]\n');
+		expect(ok.gates).toEqual(["scripts/fresh-gate.sh", "scripts/x.sh"]);
+		expect(ok.authority).toEqual(["src/land.ts"]);
+		expect(() => m.highRiskPatterns('schema_version = 1\n[patterns]\ngates = [\nfresh-gate.sh\n]\nauthority = [\n"src/land.ts",\n]\n')).toThrow();
 	});
 });
 
