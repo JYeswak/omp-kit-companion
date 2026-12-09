@@ -1,0 +1,21 @@
+# HEAVYSPLIT1 (ompkit-sdj2m): the declared heavy tier. path<TAB>measured seconds<TAB>reason
+#
+# Source of the numbers: ~/.local/state/omp-kit/full-suite-verdicts/ed4dde1d.../7052a8bdda....main.*.timings.46394.csv,
+# one gate run on 2026-12-09: 26 affected files, 4538.7 s total, 12 files over 60 s carrying 4203.5 s = 92.6%.
+# TESTTIER1 (ompkit-88zln) regenerates this file from the verdict timings and must keep the same columns.
+#
+# A line here means: this suite is release/install/hook integration, its cost is dominated by process
+# setup and package work, and it belongs on the Linux workers rather than in the local loop. It is not an
+# exclusion from verification - the suite still runs, one tier out.
+tests/cli/package-release-live.test.ts	715	spawns the packaged release end to end
+tests/cli/ref-txn-bead.test.sh	695	installs hook chains and drives reference transactions
+tests/cli/install-commit-msg-bead.test.sh	536	installs every hook kind and exercises each member
+tests/cli/full-suite-complement.test.sh	512	runs the complement suite over a fixture tree
+tests/cli/package-release.test.ts	371	builds the release archive and runs it
+tests/cli/release-suite-lease.test.ts	365	exercises suite leases and their expiry
+tests/cli/release-local.test.ts	262	runs the release-local pipeline
+tests/cli/release-next-version.test.ts	214	computes the next version from history
+tests/cli/kit-update-nplus-two.test.ts	159	updates across two releases
+tests/cli/check-pushed-beads.test.sh	151	walks pushed bead ids over a fixture history
+tests/cli/scratch-kitlib.test.ts	117	scratch allocation and reclamation
+tests/cli/scratch-orphan-reap-signals.test.ts	107	orphan reaping under signals

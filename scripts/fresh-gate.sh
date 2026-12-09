@@ -445,7 +445,10 @@ remote_select() {
 			remote_reason="every selected file is local-required"
 		fi
 	fi
-	echo "$(($(date +%s) - remote_started))" >>"$WORK/tests.secs"
+	# HEAVYSPLIT1 (ompkit-sdj2m): the remote leg's wall time is recorded separately as well as in the
+	# shared seconds file, so the summary can print local_s and remote_s apart.
+	remote_seconds=$(($(date +%s) - remote_started))
+	echo "$remote_seconds" >>"$WORK/tests.secs"
 	if [ -n "$remote_reason" ]; then
 		echo "FRESH-GATE: remote-unavailable: $remote_reason; running $remote_total files locally"
 		remote_dir=
@@ -831,7 +834,27 @@ run_affected_tests() {
 		load_queued_after=$(awk '{ s += $1 } END { printf "%d", s }' "$WORK/queued.secs")
 		echo "$(($(date +%s) - load_started - (load_queued_after - load_queued_before)))" >>"$WORK/tests.secs"
 	fi
-	echo "affected tests: files=$files ran=$ran fail=${failed:-0} rc=$tests_rc"
+	# HEAVYSPLIT1 (ompkit-sdj2m): every gate says how much of its own cost was the declared heavy tier,
+	# so a reader can see the split without opening a timing table. Reporting only: the selection change
+	# is a separate step, because a wrong exclusion silently skips a suite and this line cannot lie about
+	# a duration. The list is `.omp/heavy-suites.txt`: path<TAB>measured seconds<TAB>reason.
+	elapsed_total=$(awk '{ s += $1 } END { printf "%d", s }' "$WORK/tests.secs")
+	[ -n "${remote_seconds:-}" ] || remote_seconds=0
+	local_s=$((elapsed_total - remote_seconds))
+	[ "$local_s" -ge 0 ] || local_s=0
+	heavy_n=0; heavy_share=NA
+	heavy_list=${FRESH_GATE_HEAVY_LIST:-$ROOT/.omp/heavy-suites.txt}
+	if [ -f "$heavy_list" ]; then
+		# path<TAB>seconds<TAB>reason, comments allowed; a line without a second field is not a declaration.
+		awk -F"	" '$1 !~ /^#/ && NF >= 2 { printf "%s\t%s\n", $1, $2 }' "$heavy_list" >"$WORK/heavy-paths"
+		heavy_n=$(awk -F, 'NR == FNR { split($0, p, "\t"); h[p[1]] = 1; next } FNR > 1 { f = $2; sub(/\r$/, "", f); if (f in h) n++ } END { print n + 0 }' "$WORK/heavy-paths" "$WORK/file-metrics.csv" 2>/dev/null)
+		# The share comes from THIS run's per-file rows, never from the list's measured seconds: the list's
+		# numbers came from a different selection, and dividing one by the other gave 170% in a fixture.
+		# A number that can never exceed 100 is the only kind worth printing.
+		heavy_share=$(awk -F, 'NR == FNR { split($0, p, "\t"); h[p[1]] = 1; next } FNR > 1 { f = $2; sub(/\r$/, "", f); if (f in h) hs += $3 + 0; ts += $3 + 0 } END { if (ts > 0) printf "%d", 100 * hs / ts; else printf "NA" }' "$WORK/heavy-paths" "$WORK/file-metrics.csv" 2>/dev/null)
+		[ -n "$heavy_share" ] || heavy_share=NA
+	fi
+	echo "affected tests: files=$files ran=$ran fail=${failed:-0} rc=$tests_rc elapsed_s=$elapsed_total local_s=$local_s remote_s=$remote_seconds heavy_n=$heavy_n heavy_share=${heavy_share}"
 	record_run "$ran" "$files" "$tests_rc"
 	if [ "$tests_rc" -ne 0 ]; then
 		# Keep full producer logs above and the original rc below. Only a runtime
