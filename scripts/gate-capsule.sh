@@ -1,0 +1,165 @@
+#!/bin/sh
+# gate-capsule.sh — freeze everything needed to reproduce one gate run, so the NEXT diagnosis is one command.
+#
+# The measured problem (2026-12-09): a RED inside land's export could not be reproduced by hand, and an hour went
+# to guessing which input differed (mount, TMPDIR, installed hooks, load, shard). A refusal that does not carry
+# its inputs is a rumour; this writes them, plus a replay script, into one directory and prints its path.
+#
+# Hermetic by construction: this script uses ONLY shell builtins plus a guarded handful of tools, because the
+# place it must work is a suite run with an allowlisted environment — a diagnostic that needs the author's
+# shell reproduces nothing (it failed its own export test with rc=127 before this shape).
+#
+# Usage:
+#   gate-capsule.sh --gate ID --log FILE [--repo PATH] [--tree SHA] [--base SHA] [--argv "cmd ..."] [--out DIR]
+#   gate-capsule.sh --gate ID -- <command ...>        # run it, keep its output, capsule it when it fails
+set -u
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# POSIX single-quote a word using only parameter expansion and case (no sed, no tr).
+quote_word() {
+	out=""
+	rest=$1
+	while :; do
+		case $rest in
+			*\'*)
+				out="$out${rest%%\'*}'\\''"
+				rest=${rest#*\'}
+				;;
+			*)
+				out="$out$rest"
+				break
+				;;
+		esac
+	done
+	printf "'%s'" "$out"
+}
+
+gate=""
+log=""
+repo=""
+tree=""
+base=""
+argv_text=""
+out_root=""
+run_mode=0
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--gate) gate=$2; shift 2 ;;
+		--log) log=$2; shift 2 ;;
+		--repo) repo=$2; shift 2 ;;
+		--tree) tree=$2; shift 2 ;;
+		--base) base=$2; shift 2 ;;
+		--argv) argv_text=$2; shift 2 ;;
+		--out) out_root=$2; shift 2 ;;
+		--) shift; run_mode=1; break ;;
+		*) printf 'gate-capsule: unknown argument %s\n' "$1" >&2; exit 2 ;;
+	esac
+done
+
+[ -n "$gate" ] || { printf 'gate-capsule: --gate ID is required\n' >&2; exit 2; }
+if [ -z "$repo" ]; then
+	repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$(pwd -P)
+fi
+[ -n "$tree" ] || tree=$(git -C "$repo" rev-parse "HEAD^{tree}" 2>/dev/null) || tree=unknown
+[ -n "$base" ] || base=$(git -C "$repo" rev-parse "origin/main" 2>/dev/null) || base=unknown
+[ -n "$out_root" ] || out_root="$repo/var/agent-tmp/capsules"
+
+if have date; then
+	stamp=$(date -u +%Y%m%dT%H%M%SZ)
+else
+	stamp="run"
+fi
+# The process id joins the stamp: two runs inside the same second with the same gate id would otherwise share a
+# directory, and a green run's cleanup would delete the failing run's capsule (measured in this file's own test).
+inherited_tmp=$(printenv TMPDIR 2>/dev/null) || inherited_tmp=""
+stamp="$stamp-$$"
+short=$(printf '%s' "$tree" | cut -c1-12 2>/dev/null) || short=unknown
+[ -n "$short" ] || short=unknown
+safe_gate=$(printf '%s' "$gate" | tr -c 'A-Za-z0-9._-' '-' 2>/dev/null) || safe_gate=capsule
+dir="$out_root/${stamp}-${safe_gate}-${short}"
+mkdir -p "$dir" || { printf 'gate-capsule: cannot create %s\n' "$dir" >&2; exit 2; }
+
+if [ "$run_mode" -eq 1 ]; then
+	argv_text=""
+	for arg in "$@"; do
+		argv_text="$argv_text $(quote_word "$arg")"
+	done
+	argv_text=${argv_text# }
+	log="$dir/log"
+	"$@" > "$log" 2>&1
+	rc=$?
+	if [ "$rc" -eq 0 ]; then
+		rm -rf "$dir"
+		exit 0
+	fi
+fi
+
+# In run mode the log is already the capsule log; copying it onto itself fails and a fallback truncate would then
+# erase the evidence. Copy only when it lives elsewhere, and create the file when it does not exist yet.
+if [ -n "$log" ] && [ -f "$log" ] && [ "$log" != "$dir/log" ]; then
+	cp "$log" "$dir/log" 2>/dev/null || :
+fi
+[ -f "$dir/log" ] || : > "$dir/log"
+
+if have getconf; then cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || cores=unknown; else cores=unknown; fi
+if have sysctl; then
+	load1=$(sysctl -n vm.loadavg 2>/dev/null)
+	load1=${load1#\{ }
+	load1=${load1%% *}
+else
+	load1=unknown
+fi
+[ -n "$load1" ] || load1=unknown
+if have df; then
+	mount_type=$(df -T "$repo" 2>/dev/null | awk 'NR==2{print $2}' 2>/dev/null) || mount_type=unknown
+else
+	mount_type=unknown
+fi
+[ -n "$mount_type" ] || mount_type=unknown
+
+hooks=$(git -C "$repo" config --get core.hooksPath 2>/dev/null) || hooks=""
+board_host=""
+if [ -n "${BOARD_URL:-}" ]; then
+	board_host=${BOARD_URL#*://}
+	board_host=${board_host%%/*}
+fi
+
+cat > "$dir/meta.json" <<META
+{
+  "gate": "$gate",
+  "at": "$stamp",
+  "repo": "$repo",
+  "tree": "$tree",
+  "base": "$base",
+  "argv": "$argv_text",
+  "cwd": "$(pwd -P)",
+  "host_class": {"cores": "$cores", "load1": "$load1", "mount": "$mount_type", "os": "$(uname -srm 2>/dev/null)"},
+  "env_allowlist": {
+    "PATH": "$PATH",
+    "TMPDIR": "$inherited_tmp",
+    "GIT_INDEX_FILE": "${GIT_INDEX_FILE:-}",
+    "PRE_PUSH_FULL_SUITE": "${PRE_PUSH_FULL_SUITE:-}",
+    "BOARD_URL_host": "$board_host"
+  },
+  "installed_hooks_path": "$hooks",
+  "log": "log",
+  "replay": "replay.sh"
+}
+META
+
+{
+	printf '#!/bin/sh\n'
+	printf '# Replays the gate run frozen in this capsule. Generated by gate-capsule.sh.\n'
+	printf 'set -x\n'
+	printf 'cd %s || exit 1\n' "$(quote_word "$(pwd -P)")"
+	printf 'export TMPDIR=%s\n' "$(quote_word "$inherited_tmp")"
+	printf 'export PRE_PUSH_FULL_SUITE=%s\n' "$(quote_word "${PRE_PUSH_FULL_SUITE:-}")"
+	printf '# tree: %s  base: %s  host: %s cores, load1 %s, mount %s\n' "$tree" "$base" "$cores" "$load1" "$mount_type"
+	printf 'exec %s\n' "$argv_text"
+} > "$dir/replay.sh"
+chmod +x "$dir/replay.sh" 2>/dev/null || :
+
+printf 'capsule: %s\n' "$dir" >&2
+exit 0
