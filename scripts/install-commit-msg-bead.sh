@@ -749,6 +749,14 @@ runner_body() {
 # types replay one buffered copy of the input to each member.
 set -u
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+# GATEATTR1 (ompkit-t7y0r): kitlib_member_findings decides which lines an aggregator takes from a member.
+if [ -f "$here/kitlib-findings.sh" ]; then
+	# shellcheck source=scripts/kitlib-findings.sh
+	. "$here/kitlib-findings.sh"
+elif [ -f "$here/scripts/kitlib-findings.sh" ]; then
+	# shellcheck source=scripts/kitlib-findings.sh
+	. "$here/scripts/kitlib-findings.sh"
+fi
 kind=$(basename -- "$0")
 input=""
 case "$kind" in
@@ -797,11 +805,28 @@ for hook in "$here/hooks.d/$kind"/[0-9][0-9]-*; do
 	member_started_mono=${member_clock#* }
 	if [ -n "$input" ]; then out=$(KITLIB_FINDINGS_FD="$member_channel" run_member "$@" < "$input" 2> "$errf") || member_rc=$?; else out=$(KITLIB_FINDINGS_FD="$member_channel" run_member "$@" 2> "$errf") || member_rc=$?; fi
 	member_finished_mono=$(python3 -c 'import time; print(time.clock_gettime(time.CLOCK_MONOTONIC))')
-	n=$(printf '%s\n' "$out" | grep -c '^FINDING	' || :)
-	printf '%s\n' "$out" | grep '^FINDING	' >> "$findings" || :
-	if [ -s "$member_channel" ]; then
-		n=$((n + $(grep -c '^FINDING' "$member_channel" || :)))
-		cat "$member_channel" >> "$findings"
+	# GATEATTR1 review F2: the member's channel is its only source (kitlib_member_findings), so a line it
+	# echoed from a nested run cannot be attributed to this member. A hook installed before this function
+	# existed - or one whose companion copy is stale - must degrade to the old harvest rather than call an
+	# absent function: measured as `.git/hooks/reference-transaction: line 67: kitlib_member_findings: command
+	# not found` from an already-installed hook, three times in one suite run.
+	if command -v kitlib_member_findings >/dev/null 2>&1; then
+		printf '%s\n' "$out" >"$member_channel.out"
+		harvested=$(kitlib_member_findings "$member_channel.out" "$member_channel")
+		if [ -n "$harvested" ]; then
+			n=$(printf '%s\n' "$harvested" | grep -c '^FINDING' || :)
+			printf '%s\n' "$harvested" >> "$findings"
+		else
+			n=0
+		fi
+		rm -f "$member_channel.out"
+	else
+		n=$(printf '%s\n' "$out" | grep -c '^FINDING	' || :)
+		printf '%s\n' "$out" | grep '^FINDING	' >> "$findings" || :
+		if [ -s "$member_channel" ]; then
+			n=$((n + $(grep -c '^FINDING' "$member_channel" || :)))
+			cat "$member_channel" >> "$findings"
+		fi
 	fi
 	rm -f "$member_channel"
 	# Converted members speak only in FINDING lines; anything else on stdout is passed through unchanged.

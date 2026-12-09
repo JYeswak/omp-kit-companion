@@ -13,6 +13,17 @@ adapter_cases
 # GATEBASE-NOTES1: exercise the real notes phase through commit --only, with
 # Git's alternate index and hook selectors. Other phases have adapter_cases
 # coverage above; this fixture keeps the incumbent notes function unchanged.
+# GATEATTR1 (ompkit-t7y0r): this file drives the real gate against a fixture commit whose message
+# carries `Bead: fixture-314`, and the gate echoes a suite's stdout into its own stream. Printing that
+# fixture's `FINDING<TAB>...` line verbatim made the OUTER gate attribute it to the candidate - a green
+# candidate was refused for a bead id that exists only in this file. Echo the fixture with its leading
+# token marked so no consumer can parse it as a candidate finding, while the text stays visible.
+# GATEATTR1 (ompkit-t7y0r): these fixtures drive the real gate, and its output carries well-formed
+# FINDING lines for a fixture bead id. Echoing that text is what made the OUTER gate read a fixture
+# finding as the candidate's own, so the assertions read the captured files and this prints only a
+# one-line summary - no finding text reaches the shared stream.
+fixture_summary() { printf '%s: %s lines captured (%s FINDING)\n' "$1" "$(wc -l < "$2")" "$(grep -c '^FINDING' "$2" || :)"; }
+
 notes_hook_cases() (
 	notes_repo="$TMP/notes-hook"
 	copy_fixture "$REPO_SEED" "$notes_repo" || exit 1
@@ -105,7 +116,7 @@ SH
 		GIT_DIR=.git git commit --only -qF "$TMP/notes-message" -- \
 		scripts/fresh-gate.sh scripts/full-suite-verdict.sh changelog.d/313.md) >"$TMP/notes-hook.out" 2>&1
 	notes_rc=$?
-	cat "$TMP/notes-hook.out"
+	fixture_summary notes-hook "$TMP/notes-hook.out"
 	if [ "$notes_rc" != 0 ] || [ "$(grep -Fc 'GREEN notes' "$TMP/notes-hook.out")" != 2 ]; then
 		printf 'FAIL notes-hook-control: rc=%s; both roles must pass notes\n' "$notes_rc"
 		exit 1
@@ -120,7 +131,7 @@ SH
 		GIT_DIR=.git git commit --only -qF "$TMP/notes-message" -- \
 		scripts/full-suite-verdict.sh) >"$TMP/notes-negative-base.out" 2>&1
 	notes_rc=$?
-	cat "$TMP/notes-negative-base.out"
+	fixture_summary notes-negative-base "$TMP/notes-negative-base.out"
 	if [ "$notes_rc" = 0 ] || ! grep -Fq 'RED notes producer_rc=1' "$TMP/notes-negative-base.out" \
 		|| ! grep -Fq 'has no changelog fragment: changelog.d/314.md' "$TMP/notes-negative-base.out"; then
 		printf 'FAIL notes-hook-negative-base: rc=%s\n' "$notes_rc"
@@ -135,7 +146,7 @@ SH
 	(cd "$notes_repo" && FRESH_GATE_REPO="$notes_repo" sh "$TMP/notes-negative-archive/scripts/fresh-gate.sh" \
 		--archive-dir "$TMP/notes-negative-archive" --base "$notes_base" --commit "$notes_tip") >"$TMP/notes-negative-candidate.out" 2>&1
 	notes_rc=$?
-	cat "$TMP/notes-negative-candidate.out"
+	fixture_summary notes-negative-candidate "$TMP/notes-negative-candidate.out"
 	if [ "$notes_rc" = 0 ] || ! grep -Fq 'RED notes producer_rc=1' "$TMP/notes-negative-candidate.out" \
 		|| ! grep -Fq 'has no changelog fragment: changelog.d/314.md' "$TMP/notes-negative-candidate.out"; then
 		printf 'FAIL notes-hook-negative-candidate: rc=%s\n' "$notes_rc"

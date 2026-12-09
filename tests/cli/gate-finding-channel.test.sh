@@ -7,6 +7,7 @@ set -u
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 root=$(CDPATH='' cd -- "$here/../.." && pwd -P)
 . "$root/scripts/kitlib-tmp.sh"
+. "$root/scripts/kitlib-findings.sh"
 pass=0
 fail=0
 tmp=''
@@ -70,6 +71,31 @@ if grep -q '^FINDING	gate-p' "$tmp/py-control.out" && [ ! -s "$tmp/py-channel.ou
 	ok "python helper: stdout when unset, channel when named"
 else
 	not_ok "python helper: the two modes do not separate as required"
+fi
+
+# [d] two failing members in one run keep their own detail (GATEATTR1 review F1). The detail is derived
+# per member by kitlib_finding_detail; a stale variable made member B report member A's message.
+printf 'FINDING\tgate-a\tCODE-A\thelperA: REFUSED: detail-from-A\tremedy A\t-\n' >"$tmp/ch-a"
+printf 'helperB: REFUSED: detail-from-B\n' >"$tmp/err-b"
+ch_a_out=$(kitlib_finding_detail "$tmp/ch-a" /dev/null)
+: >"$tmp/ch-b"
+ch_b_out=$(kitlib_finding_detail "$tmp/ch-b" "$tmp/err-b")
+if [ "$ch_a_out" = 'helperA: REFUSED: detail-from-A' ] && [ "$ch_b_out" = 'helperB: REFUSED: detail-from-B' ]; then
+	ok "two members: each detail names its own member"
+else
+	not_ok "two members: details leaked across members (A='$ch_a_out' B='$ch_b_out')"
+fi
+
+# [e] the harvest rule (GATEATTR1 review F2): a member with a channel speaks only through it, even when
+# the channel is empty, so a well-formed FINDING it echoed on stdout is not attributed to it.
+printf '%s\n' 'FINDING	gate-z	CODE-Z	nested fixture line	remedy Z	-' >"$tmp/member-stdout"
+: >"$tmp/member-empty-channel"
+ch_only=$(kitlib_member_findings "$tmp/member-stdout" "$tmp/member-empty-channel")
+no_ch=$(kitlib_member_findings "$tmp/member-stdout" '')
+if [ -z "$ch_only" ] && printf '%s' "$no_ch" | grep -q 'CODE-Z'; then
+	ok "harvest: a named channel is the only source; a member without one keeps its stdout findings"
+else
+	not_ok "harvest: exclusivity failed (channel-only='$ch_only' no-channel='$no_ch')"
 fi
 
 printf 'gate-finding-channel: pass=%s fail=%s\n' "$pass" "$fail"

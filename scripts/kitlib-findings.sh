@@ -29,6 +29,42 @@ kitlib_finding() {
 	KITLIB_FINDINGS_N=$((KITLIB_FINDINGS_N + 1))
 }
 
+# kitlib_member_findings OUTFILE CHANNEL: the FINDING lines an aggregator takes from one member. A member
+# that has a channel speaks only through it (GATEATTR1 review F2: harvesting stdout as well let a line the
+# member echoed from a nested run be attributed to it). With no channel, stdout is the source, so a member
+# that has not adopted the channel keeps working.
+kitlib_member_findings() {
+	_o=${1:-}; _ch=${2:-}
+	# A named channel is the member's only source, even when it wrote nothing: falling back to stdout
+	# would restore the attribution this rule exists to stop.
+	if [ -n "$_ch" ] && [ -f "$_ch" ]; then
+		cat "$_ch"
+		return 0
+	fi
+	if [ -n "$_o" ] && [ -f "$_o" ]; then
+		grep '^FINDING	' "$_o" || :
+	fi
+	return 0
+}
+
 kitlib_findings_count() {
 	printf '%s\n' "$KITLIB_FINDINGS_N"
+}
+
+# kitlib_finding_detail CHANNEL ERRFILE: the refusal detail for an aggregator, derived in one place so no
+# state carries between members (GATEATTR1 review F1: a stale `_last` made member B report member A's
+# message). Order: the first finding written to this member's channel; else the first stderr line that
+# names a refusal; else the first non-empty stderr line; else nothing.
+kitlib_finding_detail() {
+	_ch=${1:-}; _er=${2:-}
+	if [ -n "$_ch" ] && [ -s "$_ch" ]; then
+		head -n 1 "$_ch" | cut -f4 | tr '\t' ' '
+		return 0
+	fi
+	if [ -n "$_er" ] && [ -f "$_er" ]; then
+		_d=$(grep -m1 -E 'REFUSE|refusing|FAIL|error|DEPLOY_STEP_MISSING|verification-level|commit-notes' "$_er" 2>/dev/null | tr '\t' ' ')
+		[ -n "$_d" ] || _d=$(grep -v '^$' "$_er" 2>/dev/null | head -n 1 | tr '\t' ' ')
+		[ -z "$_d" ] || printf '%s\n' "$_d"
+	fi
+	return 0
 }

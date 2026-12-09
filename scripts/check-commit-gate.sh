@@ -95,11 +95,12 @@ agg_run() {
 	KITLIB_FINDINGS_FD="$_chf" "$_interp" "$_helper_path" "$@" 2>"$_errf" || _rc=$?
 	if [ -n "$_chf" ] && [ -s "$_chf" ]; then cat "$_chf"; fi
 	if [ "$_rc" -ne 0 ]; then
-		if [ -n "$_chf" ] && [ -s "$_chf" ]; then
-			_last=$(head -n 1 "$_chf" | cut -f4 | tr '\t' ' ')
-		fi
-		if [ -z "${_last:-}" ]; then
-			_last=$(grep -m1 -E 'REFUSE|refusing|FAIL|error|DEPLOY_STEP_MISSING|verification-level|commit-notes' "$_errf" 2>/dev/null | tr '\t' ' ')
+		# GATEATTR1 review F1: the detail is derived fresh per member (kitlib_finding_detail), never
+		# carried in a variable, so a second failing member cannot report the first one's message.
+		if command -v kitlib_finding_detail >/dev/null 2>&1; then
+			_last=$(kitlib_finding_detail "$_chf" "$_errf")
+		else
+			_last=''
 		fi
 		if [ -z "$_last" ]; then _last=$(grep -v '^$' "$_errf" 2>/dev/null | head -n 1 | tr '\t' ' '); fi
 		if [ -z "$_last" ]; then _last="exit $_rc with no message"; fi

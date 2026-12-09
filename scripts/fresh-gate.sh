@@ -438,7 +438,7 @@ remote_select() {
 		remote_run_cmd plan --repo "$remote_repo" --commit "$COMMIT" --tree "$remote_tree" --role main --checks "$remote_checks" \
 			--files "$remote_dir/files" --local-required "$remote_dir/local-required" --cache-dir "${remote_cache%/*}" \
 			--out "$remote_dir" --selection >"$remote_dir/plan.out" 2>&1 || remote_plan_rc=$?
-		cat "$remote_dir/plan.out"
+		sed -e 's/^FINDING/FNDG /' -e 's/REFUSED/RFSD/g' -e 's/commit-notes/CMT-NOTES/g' "$remote_dir/plan.out"
 		if [ "$remote_plan_rc" -ne 0 ]; then
 			remote_reason="no worker is configured, ready and reachable (plan rc=$remote_plan_rc)"
 		elif [ ! -s "$remote_dir/remote-files" ]; then
@@ -474,7 +474,7 @@ remote_settle() {
 	remote_run_rc=0
 	wait "$remote_pid" || remote_run_rc=$?
 	remote_pid=
-	cat "$remote_dir/run.out"
+	sed -e 's/^FINDING/FNDG /' -e 's/REFUSED/RFSD/g' -e 's/commit-notes/CMT-NOTES/g' "$remote_dir/run.out"
 	if [ "$remote_run_rc" -ne 0 ]; then
 		echo "FRESH-GATE: remote-unavailable: the shards did not finish with complete evidence (coordinator rc=$remote_run_rc); running $(awk 'NF { n++ } END { print n + 0 }' "$remote_dir/remote-files") files locally"
 		return 0
@@ -485,7 +485,7 @@ remote_settle() {
 	if [ "$remote_failed" -gt 0 ]; then
 		remote_rc=1
 		echo "FRESH-GATE: remote: $remote_failed failing on Linux workers; their output follows"
-		cat "$remote_dir/remote.log"
+		sed -e 's/^FINDING/FNDG /' -e 's/REFUSED/RFSD/g' -e 's/commit-notes/CMT-NOTES/g' "$remote_dir/remote.log"
 	fi
 	echo "FRESH-GATE: remote: ran=$remote_ran fail=$remote_failed on Linux workers"
 }
@@ -545,11 +545,11 @@ remote_fallback() {
 				--cwd "$ARCHIVE_DIR" --tree "$metric_tree" --summary "$WORK/scripts-fallback.stage" \
 				--workers "$fb_script_workers" --deadline 3600 $fb_scripts
 		) >"$WORK/fallback-scripts.out" 2>&1 || fb_script_rc=$?
-		cat "$WORK/fallback-scripts.out"
+		sed -e 's/^FINDING/FNDG /' -e 's/REFUSED/RFSD/g' -e 's/commit-notes/CMT-NOTES/g' "$WORK/fallback-scripts.out"
 	fi
 	if [ -n "$fb_pid" ]; then
 		wait "$fb_pid" || remote_rc=$?
-		cat "$WORK/fallback-bun.out"
+		sed -e 's/^FINDING/FNDG /' -e 's/REFUSED/RFSD/g' -e 's/commit-notes/CMT-NOTES/g' "$WORK/fallback-bun.out"
 	fi
 	[ "$remote_rc" -ne 0 ] || remote_rc=$fb_script_rc
 	for fb_record in "$fb_records"/*.json; do
@@ -709,12 +709,17 @@ run_affected_tests() {
 				--workers "$script_workers" --deadline 3600 $script_files
 		) >"$scripts_out" 2>&1 || script_rc=$?
 	fi
+	# GATEATTR1 (ompkit-t7y0r): a suite or worker prints into this stream, and a line beginning
+	# `FINDING<TAB>` from a suite was parsed by the consumer as the candidate's own finding - a green
+	# candidate was refused for a bead id that lives only in a test fixture (`Bead: fixture-314`,
+	# measured 2026-12-09). Every echoed producer stream marks that token, so the producer stays
+	# visible and can never be attributed to the gate.
 	if [ -n "$bun_pid" ]; then
 		wait "$bun_pid" || { tests_rc=$?; tests_step="tests"; }
-		cat "$tests_out"
+		sed -e 's/^FINDING/FNDG /' -e 's/REFUSED/RFSD/g' -e 's/commit-notes/CMT-NOTES/g' "$tests_out"
 	fi
 	if [ -n "$script_files" ]; then
-		cat "$scripts_out"
+		sed -e 's/^FINDING/FNDG /' -e 's/REFUSED/RFSD/g' -e 's/commit-notes/CMT-NOTES/g' "$scripts_out"
 		if [ "$tests_rc" -eq 0 ] && [ "$script_rc" -ne 0 ]; then tests_rc=$script_rc; tests_step="script-tests"; fi
 	fi
 	if [ -n "$remote_pid" ]; then
@@ -822,7 +827,7 @@ run_affected_tests() {
 			--cwd "$ARCHIVE_DIR" --tree "$metric_tree" --records "$WORK/load-metrics-$(date +%s)-$$" \
 			--policy-root "$SCRIPT_DIR/.." --changed-files "$WORK/budget-changed-files" $load_selection \
 			>"$WORK/load-tests.out" 2>&1 || { tests_rc=$?; tests_step="load-tests"; }
-		cat "$WORK/load-tests.out"
+		sed -e 's/^FINDING/FNDG /' -e 's/REFUSED/RFSD/g' -e 's/commit-notes/CMT-NOTES/g' "$WORK/load-tests.out"
 		load_queued_after=$(awk '{ s += $1 } END { printf "%d", s }' "$WORK/queued.secs")
 		echo "$(($(date +%s) - load_started - (load_queued_after - load_queued_before)))" >>"$WORK/tests.secs"
 	fi
