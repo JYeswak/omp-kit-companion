@@ -117,13 +117,17 @@ function twoFastLands(plant?: { path: string; from: string; to: string }) {
 	return { f, first, second, wake: f.start(first, f.base) }; // The pre-push hint arrived too late to see first at the tip.
 }
 
-test("two fast lands both persist exact verdicts; reconcile catches up first-parent main only and reuses an identical tree", async () => {
+test("two fast lands: the PASS tip covers the older request, which is settled without its own suite run", async () => {
 	const { f, first, second, wake } = twoFastLands();
 	expect(wake.rc).toBe(0);
 	await finished(wake);
+	// BATCHQUAL1 (J-2026-12-06-07): one run settles the batch. The older request is settled as covered by the
+	// tip, so it has no record of its own and is never a release-cut candidate (require-pass answers MISS).
 	expect(f.rows()).toEqual([done(first), done(second)]);
-	for (const sha of [first, second]) expect(f.evidence(sha)).toEqual({ result: "PASS" });
-	expect(f.read("heavy-starts").trim().split("\n")).toEqual([second, first]);
+	expect(f.evidence(second)).toEqual({ result: "PASS" });
+	expect(f.evidence(first)).toBeNull();
+	expect(wake.read()).toContain(`covered by ${second}: ${first}`);
+	expect(f.read("heavy-starts").trim().split("\n")).toEqual([second]);
 
 	const same = f.commit("same verified tree, new commit");
 	f.git("switch", "-q", "-c", "side");
@@ -137,8 +141,13 @@ test("two fast lands both persist exact verdicts; reconcile catches up first-par
 	expect(f.rows()).toEqual([done(first), done(second), done(same), done(merge)]);
 	expect(f.rows()).not.toContainEqual(expect.objectContaining({ sha: side }));
 	expect(f.rows()).not.toContainEqual(expect.objectContaining({ sha: privateSha }));
-	expect(f.read("heavy-starts").trim().split("\n")).toEqual([second, first]);
-	expect(readdirSync(f.store).filter(name => name.endsWith(".json"))).toHaveLength(3);
+	// The second wake judges the new tip (merge) and covers `same`; nothing re-runs the first batch.
+	expect(f.read("heavy-starts").trim().split("\n")).toEqual([second, merge]);
+	expect(f.evidence(merge)).toEqual({ result: "PASS" });
+	// `same` shares `second`'s tree, so the store answers with that record: coverage and tree reuse both hold.
+	expect(f.evidence(same)).toEqual({ result: "PASS" });
+	// Two records: the two tips that actually ran a suite.
+	expect(readdirSync(f.store).filter(name => name.endsWith(".json"))).toHaveLength(2);
 }, fixtureDeadlineS(180) * 1000);
 
 // Before ompkit-hjqsz the detached child fetched hosted main after its quiet interval and, when the tip was no longer
@@ -212,19 +221,19 @@ test("verified FAIL mentions the author once; overdue is separate and missing au
 	expect(posts[0]![2]!.length).toBeLessThanOrEqual(600);
 	// Newest first: `held` (the tip) is judged before the older `missing` request, and its overdue post comes while it is held.
 	expect(posts[1]![2]).toBe(`VERDICT ${held} PENDING/OVERDUE. No verified terminal main-suite verdict after 60 minutes.`);
-	// Strict: the hold lasts until the overdue post, so `held`'s judge finishes in the same worker; its FAIL post comes first,
-	// then the older `missing` request (verdict reused from an identical tree) is settled.
-	expect(posts[2]![2]!.startsWith(`VERDICT ${held} FAIL. First failing file: ${f.suite}.`)).toBe(true);
-	expect(posts[3]![2]!.startsWith(`VERDICT ${missing} FAIL. First failing file: ${f.suite}.`)).toBe(true);
+	// The red tip is bisected: `missing` (its tree reused from the identical `red` tree) is the culprit, and its
+	// verdict is the batch's first post. The tip's own FAIL follows in the next wake, once nothing older is open.
+	expect(posts[2]![2]!.startsWith(`VERDICT ${missing} FAIL. First failing file: ${f.suite}.`)).toBe(true);
+	expect(posts[3]![2]!.startsWith(`VERDICT ${held} FAIL. First failing file: ${f.suite}.`)).toBe(true);
 	const keys = posts.map(row => row[row.indexOf("--idempotency-key") + 1]);
 	expect(keys).toEqual([`land-qualification:${red}:FAIL`, `land-qualification:${held}:PENDING/OVERDUE`,
-		`land-qualification:${held}:FAIL`, `land-qualification:${missing}:FAIL`]);
+		`land-qualification:${missing}:FAIL`, `land-qualification:${held}:FAIL`]);
 	expect(f.rows()).toEqual([done(red), done(missing), done(held, 1)]);
 }, fixtureDeadlineS(180) * 1000);
 
 // A backlog of pending requests: the hosted tip is qualified first, then older ones from newest to oldest, and every
 // request still ends with its own stored verdict (hjqsz's no-superseded-drop guarantee).
-test("newest first: with three pending requests the worker starts the tip first, then the older ones, and each gets a stored verdict", async () => {
+test("three pending requests: the worker starts only the tip, which covers the older two", async () => {
 	const f = fixture();
 	f.checked(f.producer(f.base));
 	const shas: string[] = [];
@@ -238,9 +247,12 @@ test("newest first: with three pending requests the worker starts the tip first,
 	const wake = f.start(newest, f.base); // The hint spans base..newest: all three are pending at once.
 	expect(wake.rc).toBe(0);
 	await finished(wake);
-	expect(f.read("heavy-starts").trim().split("\n")).toEqual([newest, middle, oldest]);
+	expect(f.read("heavy-starts").trim().split("\n")).toEqual([newest]);
 	expect(f.rows()).toEqual([done(oldest), done(middle), done(newest)]);
-	for (const sha of shas) expect(f.evidence(sha)).toEqual({ result: "PASS" });
+	expect(f.evidence(newest)).toEqual({ result: "PASS" });
+	// Covered requests hold no record, so none of them can be cut as a release: require-pass answers MISS.
+	expect(f.evidence(middle)).toBeNull();
+	expect(f.evidence(oldest)).toBeNull();
 }, fixtureDeadlineS(180) * 1000);
 
 test("a store path too long for the 600-char post becomes a resolvable pointer, never a cut path", () => {

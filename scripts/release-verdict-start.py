@@ -240,11 +240,129 @@ def judge(root: Path, sha: str) -> dict | None:
     return evidence
 
 
-def settle(db: sqlite3.Connection, root: Path, sha: str, owner: str | None, evidence: dict) -> None:
-    if evidence["result"] == "PASS" or notify(root, sha, owner, evidence):
+def settle(db: sqlite3.Connection, root: Path, sha: str, owner: str | None, evidence: dict,
+           notify_fail: bool = True) -> None:
+    # BATCHQUAL1: only the bisect's culprit is notified, so a batched FAIL settles silently and the batch
+    # posts one verdict instead of one per commit it walked through.
+    if evidence["result"] == "PASS" or not notify_fail or notify(root, sha, owner, evidence):
         with db:
             db.execute("UPDATE requests SET done=1 WHERE sha=?", (sha,))
         log(f"qualification finished for {sha} {evidence['result']}")
+
+
+def covered(db: sqlite3.Connection, shas: list[str], tip: str) -> None:
+    """BATCHQUAL1: a PASS tip settles every older request without judging it (J-2026-12-06-07)."""
+    for sha in shas:
+        if sha == tip:
+            continue
+        with db:
+            db.execute("UPDATE requests SET done=1 WHERE sha=?", (sha,))
+        log(f"covered by {tip}: {sha}")
+
+
+def attach_culprit(root: Path, sha: str, evidence: dict | None) -> bool:
+    """BATCHQUAL1: name the culprit commit on its own FAIL record; false when the record cannot carry it."""
+    files = culprit_files(root, evidence)
+    if not files:
+        # A bisect attribution must name the files it broke (validate_culprit refuses an empty list), so a
+        # verdict whose log names no file -- a shell suite row, for instance -- carries no culprit key.
+        log(f"culprit not recorded for {sha}: its verdict names no failing file")
+        return False
+    author = git(root, "show", "-s", "--format=%an", sha).strip()
+    bead = trailer(root, sha, "Bead", BEAD)
+    result = run(["python3", "-B", str(Path(__file__).resolve().with_name("full-suite-verdict-store.py")),
+                  "culprit", "--repo", str(root), "--tree", git(root, "rev-parse", f"{sha}^{{tree}}"),
+                  "--role", "main", "--judge-root", str(Path(__file__).resolve().parent.parent),
+                  "--sha", sha, "--author", author or "unknown", *(["--bead", bead] if bead else []),
+                  *[f"--failing-file={name}" for name in files]],
+                 deadline_s=120, max_output_bytes=1 << 20)
+    if not successful(result):
+        log(f"culprit not recorded for {sha}: {result.stderr.decode().strip()[:200] or f'rc {result.rc}'}")
+        return False
+    log(f"culprit {sha} recorded")
+    return True
+
+
+def culprit_files(root: Path, evidence: dict | None) -> list[str]:
+    """The failing files the culprit's own verdict measured, from its paired log."""
+    path = (evidence or {}).get("log")
+    if not isinstance(path, str) or not path:
+        return []
+    # `failing-tests` takes only --log (the runner's status rows arrive on stdin, and the verdict removes its
+    # status file), so passing --repo made it exit 2 and the culprit had no files at all.
+    result = run(["python3", "-B", str(Path(__file__).resolve().with_name("full-suite-verdict-store.py")),
+                  "failing-tests", "--log", path],
+                 deadline_s=120, max_output_bytes=1 << 20, stdin=b"")
+    if not successful(result):
+        log(f"culprit files unreadable from {path}: {result.stderr.decode().strip()[:200] or f'rc {result.rc}'}")
+        return []
+    names = []
+    for line in result.stdout.decode(errors="replace").splitlines():
+        # A bun row is "  tests/x.test.ts (fail) ..."; an outer-runner row is "  RED script-suite name rc=N",
+        # which names no file and must never be recorded as one.
+        token = line.strip().split(" ", 1)[0] if line.strip() else ""
+        if token.startswith(("RED", "GREEN", "(fail)")) or "/" not in token:
+            continue
+        if token.endswith((".ts", ".tsx", ".py", ".sh")) and token not in names:
+            names.append(token)
+    return names[:20]
+
+
+def newest_pass(root: Path, order: list[str]) -> int | None:
+    """BATCHQUAL1: the index of the newest request older than the tip that already has a PASS verdict, so the
+    bisect starts from known-good ground instead of from the oldest open row (a FAIL there is not a culprit)."""
+    for index in range(len(order) - 1, -1, -1):
+        evidence = readback(root, order[index])
+        if evidence is not None and evidence["result"] == "PASS":
+            return index
+    return None
+
+
+def bisect(db: sqlite3.Connection, root: Path, order: list[str], owners: dict[str, str | None],
+           tip: str, tip_evidence: dict) -> str | None:
+    """BATCHQUAL1: the first failing commit between the anchor and the tip. `order` holds the requests older
+    than the tip, oldest first; the tip is appended because it is known FAIL, so the search interval always
+    ends on a failing commit and never on a pass. Judged evidence is settled as it arrives; only the culprit is
+    notified. Returns the culprit sha, or None when a midpoint cannot be judged (the batch stays open)."""
+    full = [*order, tip]
+    evidence_at: dict[str, dict] = {tip: tip_evidence}
+    lo, hi = 0, len(full) - 1
+    while lo < hi:
+        middle = (lo + hi) // 2
+        sha = full[middle]
+        evidence = readback(root, sha)
+        if evidence is None:
+            evidence = judge(root, sha)
+            if evidence is None:
+                log(f"bisect could not judge {sha}; the batch stays open for the next run")
+                return None
+        evidence_at[sha] = evidence
+        if evidence["result"] == "PASS":
+            # A passing midpoint is known-good ground: settling it is safe, and the next wake anchors on it.
+            settle(db, root, sha, owners.get(sha), evidence, notify_fail=False)
+            lo = middle + 1
+        else:
+            # A failing midpoint may be the culprit, so its row stays open: the next wake builds its window from
+            # the open rows, and a settled FAIL here would drop the first-FAIL bound (true culprit c2, wake 2
+            # would blame c3).
+            hi = middle
+    culprit = full[lo]
+    evidence = evidence_at.get(culprit)
+    if evidence is None:
+        evidence = readback(root, culprit) or judge(root, culprit)
+        if evidence is None:
+            log(f"bisect could not judge the culprit {culprit}; the batch stays open for the next run")
+            return None
+    if evidence["result"] == "FAIL":
+        # The record write is best effort; the notification is the batch's verdict, so it is not gated on it.
+        attach_culprit(root, culprit, evidence)
+    if notify(root, culprit, owners.get(culprit), evidence):
+        # Settled only once the verdict is delivered: a Board outage leaves the row open for the next wake, which
+        # retries the same idempotency key rather than losing the batch's one post.
+        settle(db, root, culprit, owners.get(culprit), evidence, notify_fail=False)
+    else:
+        log(f"culprit {culprit} not settled: its verdict was not delivered")
+    return culprit
 
 
 def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
@@ -261,32 +379,71 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
             if active is not None and active[1].done():
                 finished_sha, finished_evidence = active[0], active[1].result(timeout=0)
                 active = None
-            # Newest first: the hosted tip (the frontier) is qualified before any older request, then the rest from
-            # newest to oldest. The stop-the-line check and release readiness read the tip's verdict, so a red tip
-            # must not wait behind a backlog. Every request still gets its own verdict; none is dropped.
+            # BATCHQUAL1 (ompkit-xnnjm, Joshua J-2026-12-06-07): only the frontier tip is judged. A PASS tip
+            # covers every older request; a FAIL tip is bisected to its culprit, which alone is notified. So
+            # one suite run settles a whole batch instead of one run per landed commit.
             rows = db.execute("SELECT sha, created, owner, overdue FROM requests WHERE done=0"
                               " ORDER BY sha = (SELECT sha FROM frontier WHERE id=1) DESC, id DESC").fetchall()
             now = int(time.time())
+            if finished_sha is not None:
+                tip = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
+                tip_sha = tip[0] if tip is not None else None
+                if finished_sha == tip_sha and finished_evidence is not None:
+                    owners = dict((row[0], row[2]) for row in rows)
+                    older = [row[0] for row in rows if row[0] != finished_sha and row[0] not in terminal_seen]
+                    order = list(reversed(older))  # oldest first
+                    if finished_evidence["result"] == "PASS":
+                        settle(db, root, finished_sha, owners.get(finished_sha), finished_evidence)
+                        terminal_seen.add(finished_sha)
+                        covered(db, order, finished_sha)
+                        terminal_seen.update(order)
+                    elif not order:
+                        # A lone red tip: the post is the whole verdict, and nothing was narrowed, so no
+                        # culprit is claimed for it.
+                        settle(db, root, finished_sha, owners.get(finished_sha), finished_evidence)
+                        terminal_seen.add(finished_sha)
+                    else:
+                        settle(db, root, finished_sha, owners.get(finished_sha), finished_evidence,
+                               notify_fail=False)
+                        terminal_seen.add(finished_sha)
+                        anchor = newest_pass(root, order)
+                        candidates = order[anchor + 1:] if anchor is not None else order
+                        culprit = bisect(db, root, candidates, owners, finished_sha, finished_evidence)
+                        if culprit is None:
+                            # A batch that cannot narrow is left durable for the next wake: settling it would
+                            # record a verdict nobody reached, and holding the lock would stall every other
+                            # land for hours.
+                            log("batch left open: the bisect could not judge a midpoint")
+                            return
+                        if culprit is not None:
+                            for sha in order:
+                                if sha in terminal_seen or sha == culprit:
+                                    continue
+                                with db:
+                                    db.execute("UPDATE requests SET done=1 WHERE sha=?", (sha,))
+                                terminal_seen.add(sha)
+                                log(f"settled after bisect: {sha}")
             for sha, created, owner, overdue in rows:
                 if sha in terminal_seen:
                     continue
                 due = not overdue and sha not in checked_due and now >= created + OVERDUE_S
-                start = active is None and sha not in attempted
-                if not (due or start or sha == finished_sha):
-                    continue
-                evidence = finished_evidence if sha == finished_sha else readback(root, sha)
-                if evidence is not None:
-                    settle(db, root, sha, owner, evidence)
-                    terminal_seen.add(sha)
-                    continue
                 if due:
+                    evidence = readback(root, sha)
+                    if evidence is not None:
+                        settle(db, root, sha, owner, evidence)
+                        terminal_seen.add(sha)
+                        continue
                     checked_due.add(sha)
                     if notify(root, sha, owner, None):
                         with db:
                             db.execute("UPDATE requests SET overdue=1 WHERE sha=?", (sha,))
-                if start:
-                    active = (sha, pool.submit(judge, root, sha))
-                    attempted.add(sha)
+            # Only the tip starts a suite run: an older request waits for the tip's verdict, which either
+            # covers it or names the commit that broke it.
+            tip = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
+            tip_sha = tip[0] if tip is not None else None
+            if active is None and tip_sha is not None and tip_sha not in attempted and tip_sha not in terminal_seen:
+                active = (tip_sha, pool.submit(judge, root, tip_sha))
+                attempted.add(tip_sha)
             # A new enqueue cannot commit on the wrong side of releasing the
             # worker lock: it either appears here or can take the lock.
             if active is None:

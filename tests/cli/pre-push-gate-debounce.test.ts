@@ -86,10 +86,10 @@ test("main moving between transport and fetch preserves each published request",
 	await f.git("push", "-q", "origin", `${f.sha}:refs/heads/main`);
 	await f.git("--git-dir", f.origin, "update-ref", "refs/heads/main", newer);
 	await f.waitFor("reconciliation finished");
-	// Every published request is started and none is lost. The order is newest first (release-verdict-start.py ORDER BY
-	// "sha = frontier DESC, id DESC"): the moved tip is qualified before the older request.
-	expect(readFileSync(f.started, "utf8").trim().split("\n")).toEqual(
-		[`--commit ${newer} --no-fetch`, `--commit ${f.sha} --no-fetch`]);
+	// BATCHQUAL1: the moved tip is the only request that runs a suite, and it covers the older published one, so
+	// the batch costs one run and no request is lost.
+	expect(readFileSync(f.started, "utf8").trim().split("\n")).toEqual([`--commit ${newer} --no-fetch`]);
+	expect(readFileSync(f.log, "utf8")).toContain(`covered by ${newer}: ${f.sha}`);
 }, fixtureDeadlineS(60) * 1000);
 
 test("OMP_KIT_RELEASE_VERDICT=0 leaves no child or qualification log", async () => {

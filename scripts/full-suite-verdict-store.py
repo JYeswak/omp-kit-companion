@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import shutil
 import sys
 from urllib.parse import unquote, urlsplit
 
@@ -944,6 +945,51 @@ def command_identity(args: argparse.Namespace, judge_root: Path) -> tuple[str, s
 
 
 
+def attach_culprit(directory: Path, judge_root: Path, tree: str, role: str, culprit: dict) -> str:
+    """Record a bisect attribution on the one FAIL record for this tree and role (BATCHQUAL1 ompkit-xnnjm).
+
+    CULPRIT1 keeps the culprit optional; this is the writer that adds it after a bisect. Exactly one FAIL
+    record must match, the candidate record is validated before it replaces the original, and the replace is
+    atomic so a reader never sees a half-written record."""
+    matches = []
+    if directory.is_dir():
+        for path in sorted(directory.glob("*.json")):
+            # A superseded copy is preserved history of an older FAIL, not the record this attribution belongs on.
+            if ".superseded-" in path.name or ".single-rerun." in path.name or ".culprit." in path.name:
+                continue
+            try:
+                raw = json_file(path)
+            except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+                continue
+            if raw.get("tree") == tree and raw.get("judge_role") == role and raw.get("verdict") == "FAIL":
+                matches.append((path, raw))
+    if len(matches) != 1:
+        raise ValueError(f"culprit needs exactly one FAIL record for {tree} {role}, found {len(matches)}")
+    path, raw = matches[0]
+    validate_culprit(culprit, raw.get("verdict"))
+    candidate = {**raw, "culprit": culprit}
+    # The candidate is validated as a record, and a record is validated with its paired log beside it, so the
+    # temporary carries a copy of that log under its own stem. A failed validation removes both and leaves the
+    # original untouched.
+    temporary = path.with_name(path.stem + f".culprit.{os.getpid()}.json")
+    temporary_log = temporary.with_suffix(".log")
+    try:
+        shutil.copyfile(path.with_suffix(".log"), temporary_log)
+        with open(temporary, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(candidate, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        valid, reason = validate_record(temporary, judge_root=judge_root, tree=tree, role=role)
+        if valid is None:
+            raise ValueError(f"culprit record would be invalid: {reason}")
+        os.replace(temporary, path)
+    finally:
+        for leftover in (temporary, temporary_log):
+            if leftover.exists():
+                leftover.unlink()
+    return path.name
+
+
 def records(repo: Path, directory: Path, judge_root: Path, tree: str | None) -> dict:
     rows = []
     if directory.is_dir():
@@ -1044,6 +1090,15 @@ def main() -> int:
     excuse_cmd.add_argument("--judge-root", required=True)
     excuse_cmd.add_argument("--declared", required=True)
     excuse_cmd.add_argument("--log", action="append", required=True)
+    culprit_cmd = actions.add_parser("culprit")
+    add_store_options(culprit_cmd)
+    culprit_cmd.add_argument("--tree", required=True)
+    culprit_cmd.add_argument("--role", choices=ROLES, required=True)
+    culprit_cmd.add_argument("--judge-root", required=True)
+    culprit_cmd.add_argument("--sha", required=True)
+    culprit_cmd.add_argument("--author", required=True)
+    culprit_cmd.add_argument("--bead")
+    culprit_cmd.add_argument("--failing-file", action="append", required=True)
     args = parser.parse_args()
     global quarantine_override, tracker_dir, br_command
     # TREEFIRST1 (ompkit-trr2u): a malformed --tree is refused before any repository, judge or suite
@@ -1140,6 +1195,13 @@ def main() -> int:
                 return 1
             for row in covered:
                 print(f"QUARANTINED {row['file']} ({row['bead']})")
+            return 0
+        if args.action == "culprit":
+            # BATCHQUAL1: the bisect's answer, written on the one FAIL record for this tree and role.
+            name = attach_culprit(directory, judge_root, args.tree, args.role,
+                                  {"sha": args.sha, "author": args.author, "bead": args.bead,
+                                   "failing_files": args.failing_file, "method": "bisect", "reason": ""})
+            print(json.dumps({"overall": "OK", "record": name}, sort_keys=True))
             return 0
         if args.action in ("require-pass", "flakes"):
             judge_root = Path(args.judge_root).expanduser().resolve()
