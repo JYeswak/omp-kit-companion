@@ -442,8 +442,17 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
             tip = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
             tip_sha = tip[0] if tip is not None else None
             if active is None and tip_sha is not None and tip_sha not in attempted and tip_sha not in terminal_seen:
-                active = (tip_sha, pool.submit(judge, root, tip_sha))
-                attempted.add(tip_sha)
+                settled = db.execute("SELECT done FROM requests WHERE sha=?", (tip_sha,)).fetchone()
+                # A second push of the same commit wakes the reconciler again, but
+                # it must not start that commit's suite a second time: a settled
+                # request is read back instead. A missing or corrupt record reads
+                # as None, which is a miss and re-judges (LAND1-G).
+                evidence = readback(root, tip_sha) if settled is not None and settled[0] == 1 else None
+                if evidence is not None:
+                    terminal_seen.add(tip_sha)
+                else:
+                    active = (tip_sha, pool.submit(judge, root, tip_sha))
+                    attempted.add(tip_sha)
             # A new enqueue cannot commit on the wrong side of releasing the
             # worker lock: it either appears here or can take the lock.
             if active is None:
@@ -489,6 +498,8 @@ def main(argv: list[str]) -> int:
     scratch_dir(root)
     rows = published(root, expected)
     if not rows:
+        log(f"reconciliation skipped: no hosted first-parent main rows to qualify"
+            + (f" for {expected}" if expected else ""))
         return 1
     with closing(sqlite3.connect(state / "requests-v1.sqlite3", timeout=60)) as db:
         db.executescript(SCHEMA)
@@ -498,6 +509,10 @@ def main(argv: list[str]) -> int:
                                 state_dir=str(state), deadline_s=0)
         except PrivateLockError as error:
             if error.code == "DEADLINE":
+                # A wake that finds the worker held is not a failure, but it must
+                # say so: a bare rc=0 with no line is indistinguishable from a
+                # scheduler that did nothing at all.
+                log(f"reconciliation deferred: worker held; {expected or 'hosted main'} stays requested for the holder")
                 return 0  # Holder will see the committed requests.
             raise
         with lock:
