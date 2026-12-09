@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
-import type { ReleaseShippedInput, ReleaseShippedReport } from "../../src/release-ready.ts";
+import type { InstalledExerciseInput, InstalledExerciseReport, ReleaseShippedInput, ReleaseShippedReport } from "../../src/release-ready.ts";
 
 // SHIPPED1 (ompkit-zum7i.274.1): a release is judged SHIPPED from what GitHub
 // reports about it and from the inventory it publishes, never from a tag or from
@@ -99,4 +99,62 @@ test("FIELD: an unreadable release index is NOT-SHIPPED and states why", () => {
 	const duplicate = indexText.replace(`"assets":{`, `"assets":{"darwin-arm64-none":{"os":"darwin","arch":"arm64","libc":"none","filename":"a.tar.gz","sha256":"${"0".repeat(64)}","manifest_sha256":"${"0".repeat(64)}"},`);
 	expect(failed({ index: duplicate })).toContain("DUPLICATE_ASSET");
 	expect(failed({ index: indexText.replace(VERSION, "0.2.98") })).toContain("INVALID_RELEASE_INDEX");
+});
+
+// SHIP1-EXERCISE (ompkit-zum7i.274.2): an installed release counts as shipped only
+// after one of its own features ran from that exact binary and produced its own
+// performed result. A version banner or a landed commit earns nothing.
+type ExerciseModule = { inspectInstalledExercise?: (input: InstalledExerciseInput) => InstalledExerciseReport };
+const INSTALLED = { version: VERSION, binary: `/opt/omp-kit/releases/${VERSION}/bin/omp-kit` };
+const envelope = (over: Record<string, unknown> = {}) => JSON.stringify({
+	ok: true, tool_version: VERSION,
+	data: { overall: "OK", scope: "rules", status: "OK" },
+	meta: { schema_version: "1", verification: "PERFORMED" },
+	warnings: [], commands: [], errors: [], ...over,
+});
+const featureRun = (over: Record<string, unknown> = {}) => ({
+	binary: INSTALLED.binary, command: "omp-kit doctor --scope rules --json", exitCode: 0, stdout: envelope(), stderr: "", ...over,
+});
+function exercised(input: InstalledExerciseInput): InstalledExerciseReport {
+	const inspect = (module as ExerciseModule).inspectInstalledExercise;
+	if (!inspect) throw new Error(`SHIP1-EXERCISE: ${MODULE} exposes no inspectInstalledExercise (the parent module)`);
+	return inspect(input);
+}
+type ExerciseOverrides = { installed?: unknown; run?: unknown };
+const exercise = (over: ExerciseOverrides = {}) => exercised({ installed: INSTALLED, run: featureRun(), ...over } as InstalledExerciseInput);
+function unexercised(over: ExerciseOverrides) {
+	const result = exercise(over);
+	expect(result.status, result.line).toBe("NOT-EXERCISED");
+	return result.checks.filter(check => !check.ok).map(check => `${check.name}: ${check.detail}`).join("; ");
+}
+
+test("EXERCISE: a feature performed by the installed binary at the installed version is EXERCISED", () => {
+	const result = exercise();
+	expect(result).toMatchObject({ status: "EXERCISED", version: VERSION, command: "omp-kit doctor --scope rules --json" });
+	expect(result.line).toBe(`EXERCISED version=${VERSION} command=omp-kit doctor --scope rules --json`);
+	expect(result.checks.map(check => [check.name, check.ok])).toEqual([
+		["installed-release", true], ["feature-ran", true], ["feature-binary", true], ["feature-exit", true], ["feature-readback", true],
+	]);
+});
+
+test("EXERCISE: a version banner, a landed commit or another binary earns nothing", () => {
+	expect(unexercised({ installed: null })).toContain("installed-release: no release was installed");
+	expect(unexercised({ installed: { version: VERSION, binary: "" } })).toContain("installed-release: the receipt names no installed binary");
+	expect(unexercised({ run: null })).toContain("feature-ran: no feature command was run against the installed release");
+	expect(unexercised({ run: featureRun({ binary: "/usr/local/bin/omp-kit" }) })).toContain(`feature-binary: ran /usr/local/bin/omp-kit, not the installed ${INSTALLED.binary}`);
+	expect(unexercised({ run: featureRun({ stdout: `${VERSION}\n` }) })).toContain("feature-readback: stdout is not the kit's JSON envelope");
+	expect(unexercised({ run: featureRun({ stdout: JSON.stringify({ tool_version: VERSION }) }) })).toContain("feature-readback: the producer did not succeed");
+});
+
+test("EXERCISE: the readback must be performed, versioned and OK", () => {
+	expect(unexercised({ run: featureRun({ exitCode: null }) })).toContain("feature-exit: exit null");
+	expect(unexercised({ run: featureRun({ exitCode: 1 }) })).toContain("feature-exit: exit 1");
+	expect(unexercised({ run: featureRun({ stdout: envelope({ ok: false }) }) })).toContain("feature-readback: the producer did not succeed");
+	expect(unexercised({ run: featureRun({ stdout: envelope({ meta: { schema_version: "1", verification: "NOT_RUN" } }) }) }))
+		.toContain("feature-readback: verification is NOT_RUN, not PERFORMED");
+	expect(unexercised({ run: featureRun({ stdout: envelope({ tool_version: "0.2.98" }) }) }))
+		.toContain(`feature-readback: the readback names 0.2.98, the receipt installed ${VERSION}`);
+	expect(unexercised({ run: featureRun({ stdout: envelope({ data: { overall: "FINDINGS" } }) }) }))
+		.toContain("feature-readback: the feature reports overall FINDINGS");
+	expect(unexercised({ run: featureRun({ stdout: "[]" }) })).toContain("feature-readback: stdout is not a JSON object");
 });

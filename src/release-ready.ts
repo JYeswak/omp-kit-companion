@@ -119,6 +119,69 @@ export function inspectReleaseShipped(input: ReleaseShippedInput): ReleaseShippe
 	return { status, tag, version, checks, line };
 }
 
+/**
+ * SHIP1-EXERCISE (ompkit-zum7i.274.2): what the kit-update job has after a release
+ * is installed — the activation receipt's postimage and one feature command run
+ * against that exact binary.
+ */
+export interface InstalledExerciseInput {
+	/** The activation receipt's postimage: the version and binary the tick installed. */
+	installed: { version: string; binary: string } | null;
+	/** One feature command's producer readback, or null when nothing ran. */
+	run: { binary: string; command: string; exitCode: number | null; stdout: string; stderr: string } | null;
+}
+export interface InstalledExerciseReport {
+	status: "EXERCISED" | "NOT-EXERCISED";
+	version: string | null;
+	command: string | null;
+	checks: ReleaseReadyCheck[];
+	line: string;
+}
+
+/**
+ * SHIP1-EXERCISE (ompkit-zum7i.274.2): an installed release is EXERCISED only when
+ * one of its own features ran from the exact installed binary and produced a
+ * performed result naming that release. A version banner, a landed commit, or a
+ * run of another binary earns nothing: the readback must be the kit envelope
+ * (`ok`, `tool_version`, `data.overall`, `meta.verification`) of the command, so
+ * the producer — not the caller — states the outcome.
+ */
+export function inspectInstalledExercise(input: InstalledExerciseInput): InstalledExerciseReport {
+	const checks: ReleaseReadyCheck[] = [];
+	const installed = input.installed;
+	const version = installed?.version ?? null;
+	checks.push({ name: "installed-release", ok: installed !== null && !!installed.binary,
+		detail: installed === null ? "no release was installed" : installed.binary ? `${installed.version} at ${installed.binary}` : "the receipt names no installed binary" });
+	const run = input.run;
+	checks.push({ name: "feature-ran", ok: run !== null,
+		detail: run === null ? "no feature command was run against the installed release" : run.command || "feature command is unnamed" });
+	checks.push({ name: "feature-binary", ok: installed !== null && run !== null && run.binary === installed.binary,
+		detail: run === null ? "no feature command was run" : installed === null ? "no release was installed to exercise" : run.binary === installed.binary ? "ran the installed binary" : `ran ${run.binary}, not the installed ${installed.binary}` });
+	let readback: Record<string, unknown> | null = null, unreadable: string | null = null;
+	if (run !== null && run.exitCode === 0) {
+		try {
+			readback = record(JSON.parse(run.stdout.trim()));
+			if (readback === null) unreadable = "stdout is not a JSON object";
+		} catch { unreadable = "stdout is not the kit's JSON envelope"; }
+	}
+	checks.push({ name: "feature-exit", ok: run !== null && run.exitCode === 0,
+		detail: run === null ? "no feature command was run" : run.exitCode === 0 ? "exit 0" : `exit ${String(run.exitCode)}` });
+	const meta = record(readback?.meta), data = record(readback?.data);
+	const performed = meta?.verification === "PERFORMED", overall = data?.overall;
+	const versioned = version !== null && readback?.tool_version === version;
+	const ok = readback !== null && readback.ok === true && performed && versioned && overall === "OK";
+	const why = unreadable ?? (readback === null ? "no performed readback to read" :
+		readback.ok !== true ? "the producer did not succeed" :
+		!performed ? `verification is ${String(meta?.verification ?? "absent")}, not PERFORMED` :
+		!versioned ? `the readback names ${String(readback.tool_version ?? "no tool_version")}, the receipt installed ${version ?? "no version"}` :
+		overall !== "OK" ? `the feature reports overall ${String(overall ?? "absent")}` : `${run?.command} performed at ${version}`);
+	checks.push({ name: "feature-readback", ok, detail: why });
+	const failures = checks.filter(check => !check.ok);
+	const status = failures.length ? "NOT-EXERCISED" : "EXERCISED";
+	const line = `${status} version=${version ?? "unknown"}${run?.command ? ` command=${oneLine(run.command)}` : ""}${failures.length ? "; " + failures.map(check => `${check.name}: ${oneLine(check.detail)}`).join("; ") : ""}`;
+	return { status, version, command: run?.command ?? null, checks, line };
+}
+
 export function inspectReleaseReady(repo: string, kitRoot: string): ReleaseReadyReport {
 	const checks: ReleaseReadyCheck[] = [];
 	let commit: string | null = null, version: string | null = null;
