@@ -26,7 +26,7 @@ from typing import Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kitlib_run import run
-from kitlib_tmp import owned_tmp
+from kitlib_tmp import local_scratch_root, owned_tmp
 import pysafe
 JUDGE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 JUDGING_FILES = (
@@ -602,7 +602,8 @@ def load(args: argparse.Namespace) -> int:
         )
         started = time.monotonic()
         load1 = os.getloadavg()[0]
-        with owned_tmp("loadgate-wave", root=str(Path(args.cwd).resolve() / "var" / "agent-tmp")) as scratch:
+        scratch_root, scratch_basis = local_scratch_root(str(Path(args.cwd).resolve() / "var" / "agent-tmp"))
+        with owned_tmp("loadgate-wave", root=scratch_root) as scratch:
             inherited_tmp = os.environ.get("TMPDIR")
             os.environ["TMPDIR"] = scratch
             try:
@@ -618,7 +619,8 @@ def load(args: argparse.Namespace) -> int:
         elapsed = round((time.monotonic() - started) * 1000)
         print(f"LOADGATE1 {'GREEN' if code == 0 else 'RED'} file={path} concurrency={args.workers} "
               f"load1={load1:.2f} env={env_mode} load1_end={os.getloadavg()[0]:.2f} "
-              f"ceiling_s={ceiling} contention_allowance={allowance} added_ms={elapsed}", flush=True)
+              f"ceiling_s={ceiling} contention_allowance={allowance} added_ms={elapsed} "
+              f"scratch={scratch_basis}", flush=True)
         if code != 0:
             print(f"FRESH-GATE: RED: LOADGATE1 file={path} concurrency={args.workers} load1={load1:.2f} env={env_mode}; "
                   "native failing case output above", file=sys.stderr)

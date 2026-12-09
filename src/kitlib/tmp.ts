@@ -39,9 +39,67 @@
  * no open fds) like any other.
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir as ownedTmpRoot } from "node:os";
 import { join } from "node:path";
+
+// NFSSCRATCH1 (ompkit-9l7v4): scratch on a network mount makes a fixture's directory copy fail
+// with ENOTSUP before any assertion, which Node reports as "operation not supported on socket"
+// and reads like a socket bug. Every ovnfs checkout is an NFS client; a caller-named root that
+// lives on such a mount resolves to a local disk instead, and the basis is recorded.
+const probeCache = new Map<string, boolean>();
+
+/**
+ * Whether a nested directory copy into `root` fails the way a network mount does.
+ *
+ * This is a capability probe, not a name lookup, because bun's `df` capture returns empty
+ * on this host even though `sh` reads it fine - and the hazard is the operation, not the
+ * filesystem's name: Node's `cpSync` of a directory tree reports
+ * `ENOTSUP: operation not supported on socket` on the ovnfs mount before any assertion runs.
+ */
+export function copyHostile(root: string): boolean {
+	const known = probeCache.get(root);
+	if (known !== undefined) return known;
+	// A missing root is refused by ownedTmp, never created by the probe.
+	if (!existsSync(root)) {
+		probeCache.set(root, false);
+		return false;
+	}
+	const probe = join(root, `.copy-probe-${process.pid}`);
+	const copied = join(root, `.copy-probe-copy-${process.pid}`);
+	const inner = join(probe, "inner");
+	let hostile = false;
+	try {
+		mkdirSync(inner, { recursive: true });
+		try {
+			cpSync(probe, copied, { recursive: true });
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			hostile = code === "ENOTSUP" || code === "EXDEV" || code === "ENOTDIR";
+		}
+	} catch {
+		hostile = false;
+	} finally {
+		rmSync(copied, { recursive: true, force: true });
+		rmSync(probe, { recursive: true, force: true });
+	}
+	probeCache.set(root, hostile);
+	return hostile;
+}
+
+export function localScratchRoot(preferred: string): { root: string; basis: string } {
+	if (!copyHostile(preferred)) return { root: preferred, basis: "preferred=copy-ok" };
+	for (const candidate of [ownedTmpRoot(), "/tmp", "/var/tmp"]) {
+		let isDir = false;
+		try {
+			isDir = statSync(candidate).isDirectory();
+		} catch {
+			isDir = false;
+		}
+		if (isDir && !copyHostile(candidate)) return { root: candidate, basis: `moved-off-copy-hostile=${candidate}` };
+	}
+	return { root: preferred, basis: "no-local-root=copy-hostile" };
+}
 
 /** Default root lookup; creating a child in it still requires ownedTmp. */
 export { ownedTmpRoot };
@@ -49,6 +107,8 @@ export { ownedTmpRoot };
 export interface OwnedTmp {
 	/** Absolute path of the owned directory. */
 	readonly path: string;
+	/** Which disk the dir landed on: `preferred=<fs>`, `default=tmpdir`, or `moved-off-<fs>=...`. */
+	readonly rootBasis: string;
 	/** Removes the directory tree; idempotent. Throws if the tree still cannot be removed. */
 	cleanup(): void;
 }
@@ -130,7 +190,10 @@ function ownerRepo(): string {
 export function ownedTmp(label: string, opts: { root?: string; bead?: string; autoCleanup?: boolean } = {}): OwnedTmp {
 	if (typeof label !== "string" || !LABEL_PATTERN.test(label)) throw new Error(`kitlib tmp: label '${String(label)}' is invalid; want ^[a-z0-9][a-z0-9-]{0,47}$`);
 	if (opts.bead !== undefined && !BEAD_PATTERN.test(opts.bead)) throw new Error(`kitlib tmp: bead '${opts.bead}' is invalid; want 1-64 chars of A-Za-z0-9._-`);
-	const root = opts.root ?? ownedTmpRoot();
+	// Only the default root moves: an explicit root is a promise the dir is created exactly
+	// there, and callers that own a network-mount hazard resolve it before calling.
+	const resolved = opts.root === undefined ? localScratchRoot(ownedTmpRoot()) : { root: opts.root, basis: "explicit" };
+	const root = resolved.root;
 	if (!statSync(root).isDirectory()) throw new Error(`kitlib tmp: root '${root}' is not a directory`);
 	const autoCleanup = opts.autoCleanup !== false;
 	if (autoCleanup) installHooks();
@@ -158,6 +221,7 @@ export function ownedTmp(label: string, opts: { root?: string; bead?: string; au
 	}
 	return {
 		path,
+		rootBasis: resolved.basis,
 		cleanup(): void {
 			removeTree(path);
 			liveDirs.delete(path);

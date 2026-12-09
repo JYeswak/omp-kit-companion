@@ -52,6 +52,7 @@ import secrets
 import shutil
 import signal
 import stat
+import sys
 import tempfile
 import threading
 from typing import Dict, Optional
@@ -62,6 +63,100 @@ _BEAD_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _SUFFIX_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 _CREATE_ATTEMPTS = 16
 _HOOKED_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+
+# NFSSCRATCH1 (ompkit-9l7v4): a scratch dir on a network mount turns a fixture's directory
+# copy into ENOTSUP before any assertion - Node labels that errno "operation not supported on
+# socket", which reads like a socket bug and is not one. Measured 2026-12-09: every ovnfs
+# checkout is an NFS client, and 12 land tests plus 125 aborts came from `cpSync` into a
+# scratch dir under the mount. A caller that names such a root gets a local-disk root instead,
+# and the basis is recorded on the object so a run can say which disk it used.
+_NON_LOCAL_FS = frozenset({"nfs", "smbfs", "afpfs", "webdav", "fuse", "fuse.sshfs"})
+_mount_type_cache: Dict[str, str] = {}
+
+
+def mount_type(path: str) -> str:
+    """Filesystem type at ``path``; "unknown" if it cannot be read.
+
+    Read from the kernel, not from ``df``: a child ``df`` returns empty stdout under a captured
+    pipe on this host (measured 2026-12-09, both CPython and bun), while the same command prints
+    normally in an interactive shell - so the probe would have called an NFS mount "unknown" and
+    left scratch on it. Darwin reads ``statfs.f_fstypename``; Linux reads the longest mount point
+    in ``/proc/mounts`` that prefixes the path.
+    """
+    target = os.path.realpath(path)
+    cached = _mount_type_cache.get(target)
+    if cached is not None:
+        return cached
+    kind = "unknown"
+    if sys.platform == "darwin":
+        kind = _darwin_fs_type(target)
+    elif os.path.exists("/proc/mounts"):
+        kind = _linux_fs_type(target)
+    _mount_type_cache[target] = kind
+    return kind
+
+
+def _darwin_fs_type(target: str) -> str:
+    try:
+        import ctypes
+        import ctypes.util
+
+        class _Statfs(ctypes.Structure):
+            _fields_ = [
+                ("f_bsize", ctypes.c_uint32),
+                ("f_iosize", ctypes.c_int32),
+                ("f_blocks", ctypes.c_uint64),
+                ("f_bfree", ctypes.c_uint64),
+                ("f_bavail", ctypes.c_uint64),
+                ("f_files", ctypes.c_uint64),
+                ("f_ffree", ctypes.c_uint64),
+                ("f_fsid", ctypes.c_int32 * 2),
+                ("f_owner", ctypes.c_uint32),
+                ("f_type", ctypes.c_uint32),
+                ("f_flags", ctypes.c_uint32),
+                ("f_fssubtype", ctypes.c_uint32),
+                ("f_fstypename", ctypes.c_char * 16),
+                ("f_mntonname", ctypes.c_char * 1024),
+                ("f_mntfromname", ctypes.c_char * 1024),
+            ]
+
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "/usr/lib/libSystem.B.dylib", use_errno=True)
+        info = _Statfs()
+        if libc.statfs(target.encode(), ctypes.byref(info)) != 0:
+            return "unknown"
+        return info.f_fstypename.decode("utf-8", "replace") or "unknown"
+    except (OSError, AttributeError, ImportError):
+        return "unknown"
+
+
+def _linux_fs_type(target: str) -> str:
+    best = ("", "unknown")
+    try:
+        with open("/proc/mounts", "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                fields = line.split()
+                if len(fields) < 3:
+                    continue
+                point = fields[1].replace("\\040", " ")
+                if (target == point or target.startswith(point.rstrip("/") + "/")) and len(point) > len(best[0]):
+                    best = (point, fields[2])
+    except OSError:
+        return "unknown"
+    return best[1]
+
+
+def local_scratch_root(preferred: str) -> "tuple[str, str]":
+    """``(root, basis)``: ``preferred`` when it is on a local disk, else a local fallback."""
+    kind = mount_type(preferred)
+    if kind not in _NON_LOCAL_FS:
+        return preferred, "preferred=" + kind
+    for candidate in (tempfile.gettempdir(), "/tmp", "/var/tmp"):
+        if not os.path.isdir(candidate):
+            continue
+        other = mount_type(candidate)
+        if other not in _NON_LOCAL_FS:
+            return candidate, f"moved-off-{kind}={other}:{candidate}"
+    return preferred, f"no-local-root={kind}"
 
 # Reentrant: the signal handler runs on the main thread and may interrupt a block that already holds it.
 _lock = threading.RLock()
@@ -175,7 +270,15 @@ def owned_tmp(label: str, root: Optional[str] = None, bead: Optional[str] = None
         raise ValueError(f"kitlib tmp: label {label!r} is invalid; want ^[a-z0-9][a-z0-9-]{{0,47}}$")
     if bead is not None and (not isinstance(bead, str) or _BEAD_PATTERN.fullmatch(bead) is None):
         raise ValueError(f"kitlib tmp: bead {bead!r} is invalid; want 1-64 chars of A-Za-z0-9._-")
-    base = tempfile.gettempdir() if root is None else root
+    if root is None:
+        base = tempfile.gettempdir()
+        basis = "default=tempfile.gettempdir()"
+    else:
+        # An explicit root is a promise: the dir is created exactly there. Callers that own a
+        # network-mount hazard (the LOADGATE1 wave, a fixture's own default) resolve the root
+        # with local_scratch_root() before calling, so nothing is silently relocated.
+        base = root
+        basis = "explicit"
     if not os.path.isdir(base):
         raise NotADirectoryError(f"kitlib tmp: root {base!r} is not a directory")
     if auto_cleanup:
@@ -210,4 +313,6 @@ def owned_tmp(label: str, root: Optional[str] = None, bead: Optional[str] = None
     except BaseException:
         OwnedTmp(path).cleanup()
         raise
-    return OwnedTmp(path)
+    owned = OwnedTmp(path)
+    owned.root_basis = basis
+    return owned
