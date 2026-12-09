@@ -53,12 +53,15 @@ if [ "${1:-}" = --check-env ]; then
 	exec python3 -B -m suite-metrics runtime-environment
 fi
 ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd -P)
-COMMIT=HEAD
-BASE=
-ARCHIVE_DIR=
-ARCHIVE_SUPPLIED=0
-CHANGED=
-WORK=
+# CAPSULEWIRE1 library mode keeps what the caller supplied; a library caller resolves nothing here.
+if [ -z "${FRESH_GATE_LIB:-}" ]; then
+	COMMIT=HEAD
+	BASE=
+	ARCHIVE_DIR=
+	ARCHIVE_SUPPLIED=0
+	CHANGED=
+	WORK=
+fi
 OWN_WORK=0
 
 usage() {
@@ -68,6 +71,60 @@ usage() {
 fail() {
 	echo "FRESH-GATE: RED: $*" >&2
 	return 1
+}
+
+# CAPSULEWIRE1 (2026-12-09): a stage that refuses leaves a capsule, so the next diagnosis is one command rather
+# than an hour of guessing which input differed. --log mode records the log run_step already captured, so no
+# stage is ever run twice; the replay re-runs the whole gate at the same commit and changed set, which is the
+# honest reproduction of a stage inside a run. Quote with parameter expansion only: this must work in the same
+# allowlisted environment the capsule was written to survive.
+capsule_quote() {
+	qout=""
+	for qword in "$@"; do
+		qrest=$qword
+		qbuilt=""
+		while :; do
+			case $qrest in
+				*\'*) qbuilt="$qbuilt${qrest%%\'*}'\\''"; qrest=${qrest#*\'} ;;
+				*) qbuilt="$qbuilt$qrest"; break ;;
+			esac
+		done
+		qout="$qout'$qbuilt' "
+	done
+	printf '%s' "$qout"
+}
+
+capsule_stage() {
+	label=$1
+	log=$2
+	[ -f "$log" ] || return 0
+	[ -n "${SCRIPT_DIR:-}" ] && [ -f "$SCRIPT_DIR/gate-capsule.sh" ] || return 0
+	capsule_replay="sh scripts/fresh-gate.sh --commit ${COMMIT:-HEAD}"
+	[ -n "${BASE:-}" ] && capsule_replay="$capsule_replay --base $BASE"
+	while IFS= read -r capsule_file; do
+		[ -n "$capsule_file" ] || continue
+		capsule_replay="$capsule_replay --changed-file $(capsule_quote "$capsule_file")"
+	done <<CAPSULE_CHANGED
+${CHANGED:-}
+CAPSULE_CHANGED
+	capsule_out=${FRESH_GATE_CAPSULE_OUT:-}
+	if [ -z "$capsule_out" ]; then
+		# The gate's own WORK is removed when it exits, so a capsule written under it is destroyed by the
+		# cleanup that runs right after the refusal it documents. Keep it in the repository's git dir, which
+		# outlives the run, and keep it out of the working tree so it can never make a later run dirty.
+		capsule_git=$(git -C "${FRESH_GATE_REPO:-${ROOT:-.}}" rev-parse --absolute-git-dir 2>/dev/null) || capsule_git=
+		[ -n "$capsule_git" ] && capsule_out="$capsule_git/omp-kit/capsules"
+	fi
+	if [ -n "$capsule_out" ]; then
+		sh "$SCRIPT_DIR/gate-capsule.sh" --gate "$label" --log "$log" --out "$capsule_out" \
+			--repo "${ARCHIVE_DIR:-.}" --tree "${COMMIT:-unknown}" --base "${BASE:-unknown}" \
+			--argv "$capsule_replay" >&2 || printf 'FRESH-GATE: capsule not written for %s (diagnostic only; the verdict stands)\n' "$label" >&2
+	else
+		sh "$SCRIPT_DIR/gate-capsule.sh" --gate "$label" --log "$log" \
+			--repo "${ARCHIVE_DIR:-.}" --tree "${COMMIT:-unknown}" --base "${BASE:-unknown}" \
+			--argv "$capsule_replay" >&2 || printf 'FRESH-GATE: capsule not written for %s (diagnostic only; the verdict stands)\n' "$label" >&2
+	fi
+	return 0
 }
 
 require_gate_functions() {
@@ -114,7 +171,7 @@ row = {"stage": os.environ["PHASE"], "wall_ms": finish - start,
 with open(os.environ["OUT"], "a") as handle:
     handle.write(json.dumps(row) + "\n")
 PYEOF
-	if [ "$step_rc" -eq 0 ]; then echo "GREEN $label"; elif [ "$step_rc" -eq 76 ]; then echo "UNQUALIFIED $label producer_rc=$step_rc" >&2; else echo "RED $label producer_rc=$step_rc" >&2; fi
+	if [ "$step_rc" -eq 0 ]; then echo "GREEN $label"; elif [ "$step_rc" -eq 76 ]; then echo "UNQUALIFIED $label producer_rc=$step_rc" >&2; capsule_stage "$label" "$log"; else echo "RED $label producer_rc=$step_rc" >&2; capsule_stage "$label" "$log"; fi
 	return "$step_rc"
 }
 
@@ -1846,7 +1903,7 @@ exec </dev/null
 . "$SCRIPT_DIR/kitlib-shimpath.sh"
 kitlib_drop_agent_bin fresh-gate
 require_gate_functions
-if [ -z "$ARCHIVE_DIR" ]; then
+if [ -z "${FRESH_GATE_LIB:-}" ] && [ -z "$ARCHIVE_DIR" ]; then
 	make_work
 	ARCHIVE_DIR="$WORK/archive"
 	mkdir -p "$ARCHIVE_DIR"
@@ -1857,7 +1914,7 @@ else
 	make_work
 	ARCHIVE_DIR=$(CDPATH='' cd -- "$ARCHIVE_DIR" && pwd -P)
 fi
-if [ ! -f "$ARCHIVE_DIR/scripts/build-manifest.sh" ] || [ ! -f "$ARCHIVE_DIR/scripts/ttsr-harness.ts" ]; then
+if [ -z "${FRESH_GATE_LIB:-}" ] && { [ ! -f "$ARCHIVE_DIR/scripts/build-manifest.sh" ] || [ ! -f "$ARCHIVE_DIR/scripts/ttsr-harness.ts" ]; }; then
 	fail "archive is missing the gate scripts"
 	exit 1
 fi
@@ -1871,7 +1928,7 @@ commit_changed_files() {
 		git -C "$1" diff-tree --root --no-commit-id --name-only -r "$3"
 	fi
 }
-if [ -z "$CHANGED" ]; then
+if [ -z "${FRESH_GATE_LIB:-}" ] && [ -z "$CHANGED" ]; then
 	CHANGED=$(commit_changed_files "${FRESH_GATE_REPO:-$ROOT}" "$BASE" "$COMMIT")
 fi
 # ompkit-hecp: corpus-relative paths resolve against the harness hermetic root
@@ -1888,7 +1945,7 @@ setup_case_env() {
 setup_case_env
 # CIGATE1 ledger: the pushing checkout's own git dir (never committed, never shared). An explicit
 # FRESH_GATE_LEDGER (including empty, which turns it off) wins.
-if [ -z "${FRESH_GATE_LEDGER+set}" ]; then
+if [ -z "${FRESH_GATE_LIB:-}" ] && [ -z "${FRESH_GATE_LEDGER+set}" ]; then
 	if [ "$ARCHIVE_SUPPLIED" = 0 ]; then
 		ledger_git=$(git -C "${FRESH_GATE_REPO:-$ROOT}" rev-parse --absolute-git-dir 2>/dev/null) || ledger_git=
 		FRESH_GATE_LEDGER=${ledger_git:+$ledger_git/omp-kit/fresh-gate-runs.jsonl}
@@ -1965,5 +2022,9 @@ run_gate() {
 	record_run "$last_record_tests" "$last_record_files" "$gate_rc" || return 1
 	return "$gate_rc"
 }
+# CAPSULEWIRE1 library guard: a test may source this file to exercise capsule_stage without running a gate.
+# Executing it (no FRESH_GATE_LIB) behaves exactly as before.
+if [ -z "${FRESH_GATE_LIB:-}" ]; then
 run_gate &
 wait "$!" || exit $?
+fi
