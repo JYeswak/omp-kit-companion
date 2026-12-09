@@ -1700,9 +1700,53 @@ on_signal() {
 }
 # The traps are set before WORK exists, and WORK's name carries this shell's pid (with .owner), so a
 # SIGKILLed gate leaves a dir the next pre-push gate's start-up sweep can attribute and remove.
+# MOUNTNOTLOCAL1 (ompkit-bngct): `br` installs a fresh tracker database through an atomic no-replace
+# operation, and NFS4 refuses it with EOPNOTSUPP (os error 45). Measured 2026-12-09 at depth 1 and depth 5,
+# same argv and same JSONL: NFS rc 7 "Filesystem does not support the atomic no-replace operation", local
+# disk rc 0. Every kit checkout is an ovnfs NFS mount, so a fixture that installs a tracker died a
+# phase-level death that read as a RED on the candidate (3 of the last 4 streak breaks).
+#
+# The probe performs that install in the candidate directory rather than guessing from a filesystem name:
+# a plain `link()` succeeds on this mount, which is why the capability has to be tested by the operation
+# itself. No jsonl to import means no install is attempted, so the probe reports capable and nothing
+# changes for a checkout that has not initialised a tracker.
+work_capable() {
+	# The probe must allocate inside the filesystem it is testing; kitlib scratch is fixed-root by design and
+	# would prove the capability of the wrong directory.
+	probe=$(mktemp -d "$1/cap.XXXXXX" 2>/dev/null) || return 1 # tempsafe: the probe must allocate inside the filesystem under test, and kitlib scratch has a fixed root
+	mkdir -p "$probe/.beads" 2>/dev/null
+	source_jsonl="$ROOT/.beads/issues.jsonl"
+	if [ -f "$source_jsonl" ]; then
+		head -3 "$source_jsonl" >"$probe/.beads/issues.jsonl" 2>/dev/null
+	else
+		rmdir "$probe/.beads" 2>/dev/null
+	fi
+	output=$(br --db "$probe/.beads/beads.db" sync --import-only 2>&1)
+	rc=$?
+	rm -rf "$probe"
+	[ "$rc" -eq 0 ] && return 0
+	# MOUNTNOTLOCAL1: only the no-replace signature means "this filesystem cannot". Any other failure - no tracker
+	# in a fixture sandbox, a missing br on PATH, a full disk - is unknown, and unknown keeps the old behaviour.
+	# Converting an unknown into MOUNT_NOT_LOCAL refused ten real tests on 2026-12-09 (LANDJUDGE1, FULLREUSE1).
+	case "$output" in
+		*"does not support the atomic no-replace"*|*"os error 45"*|*EOPNOTSUPP*|*ENOTSUP*) return 1 ;;
+	esac
+	return 0
+}
+work_parent() {
+	mkdir -p "$ROOT/var/agent-tmp" 2>/dev/null || true
+	if work_capable "$ROOT/var/agent-tmp"; then printf '%s\n' "$ROOT/var/agent-tmp"; return 0; fi
+	fallback=${OMP_KIT_GATE_WORK_ROOT:-$HOME/.local/state/omp-kit/gate-work}
+	if mkdir -p "$fallback" 2>/dev/null && work_capable "$fallback"; then
+		printf 'FRESH-GATE: WORK relocated to %s: the checkout is on a filesystem without atomic no-replace (os error 45 would fail any fixture that installs a tracker)\n' "$fallback" >&2
+		printf '%s\n' "$fallback"
+		return 0
+	fi
+	printf 'FRESH-GATE: MOUNT_NOT_LOCAL neither %s nor %s supports the atomic no-replace install a tracker database needs (os error 45); move the checkout to local disk or set OMP_KIT_GATE_WORK_ROOT\n' "$ROOT/var/agent-tmp" "$fallback" >&2
+	return 1
+}
 make_work() {
-	WORK_PARENT="$ROOT/var/agent-tmp"
-	mkdir -p "$WORK_PARENT"
+	WORK_PARENT=$(work_parent) || return 1
 	trap cleanup EXIT
 	trap 'on_signal 129' HUP
 	trap 'on_signal 130' INT

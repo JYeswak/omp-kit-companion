@@ -2318,6 +2318,76 @@ const EXACT_PARENT_EXCLUSIVE = ["--paths", "--patch", "--base", "--message", "--
 
 const LAND_EXACT_GATE_DEADLINE_ENV = "OMP_KIT_LAND_EXACT_GATE_DEADLINE_S";
 
+/**
+ * LANDVERDICT1 (ompkit-eqtl3): read the gate's verdict from the log of the LAST attempt, not from wherever the newest
+ * failure happens to sit.
+ *
+ * Three ways the old reading reported a failure that did not happen:
+ *  - a quiet-window re-exec puts two attempts in one log, and `findLast(RED|...)` returns the first attempt's RED
+ *    even when the second attempt ended GREEN;
+ *  - a `GREEN` line past the 8 MiB capture cap was discarded as if the gate had never passed;
+ *  - a `GREEN`/`RED` line from another candidate (a retried land in the same log) counted as this one's.
+ *
+ * The rule now: the last verdict line is the verdict, it must name THIS candidate when it is GREEN, and a contradiction
+ * (a GREEN line with a non-zero exit) or a truncated capture with no verdict is UNJUDGED - it judged nothing, so no
+ * bead's rework is charged for it.
+ */
+export type GateVerdict = { green: boolean; verdict: string; attempt: number };
+
+export function readGateVerdict(input: {
+	lines: string[];
+	candidate: string;
+	rc: number;
+	timedOut?: boolean;
+	killed?: boolean;
+	truncated?: boolean;
+	deadlineS: number;
+}): GateVerdict {
+	const verdictLine = /^FRESH-GATE: (?:GREEN|RED|REFUSED|UNQUALIFIED|UNJUDGED)\b/;
+	const seen = input.lines.filter((line) => verdictLine.test(line));
+	const attempt = Math.max(1, seen.length);
+	const last = seen.length > 0 ? seen[seen.length - 1]! : "";
+	const namesCandidate = last.includes(`commit=${input.candidate}`) || last.includes(`commit=${input.candidate.slice(0, 10)}`);
+	if (input.timedOut === true) return { green: false, verdict: `timed out after ${String(input.deadlineS)} s`, attempt };
+	if (input.killed === true) return { green: false, verdict: "the gate's process was killed", attempt };
+	const greenLine = last.startsWith("FRESH-GATE: GREEN") && namesCandidate;
+	if (greenLine && input.rc === 0) return { green: true, verdict: last, attempt };
+	// A GREEN line with a non-zero exit stays a refusal of the publication: the exit says "do not push", and the
+	// fixture contract (land-sibling, land-exact-parent) pins that as LAND_PUBLICATION_REFUSED. It is named in the
+	// verdict so a reader sees the contradiction without having to reproduce it.
+	if (greenLine && input.rc !== 0)
+		return { green: false, verdict: `FRESH-GATE: RED: the gate printed a GREEN for this candidate but exited ${String(input.rc)}, and a non-zero exit refuses the publication`, attempt };
+	if (input.truncated === true && !greenLine)
+		return { green: false, verdict: "FRESH-GATE: UNJUDGED the gate's output was truncated before a verdict, so it was not judged", attempt };
+	// MOUNTNOTLOCAL1: a fixture root on a network mount cannot install a SQLite database - `br` needs an atomic
+	// no-replace install and NFS returns EOPNOTSUPP (os error 45) - so the run fails at phase level while no
+	// assertion was judged. Measured both directions on 2026-12-09 at depth 1 and at depth 5, same argv: NFS rc 7
+	// "Filesystem does not support the atomic no-replace operation", local disk rc 0.
+	//
+	// The rule excuses the run only when the errno accounts for EVERY failure row and no row carries an assertion
+	// comparison: a named test with `Expected`/`Received` is a real break and stays RED even if a mount error is
+	// also present. UNJUDGED advances nothing and closes nothing - it changes who is blamed, not what passed.
+	const mountSignature = /os error 45|EOPNOTSUPP|ENOTSUP|Operation not supported|does not support the atomic no-replace/g;
+	const mountHits = input.lines.reduce((n, line) => n + (line.match(mountSignature)?.length ?? 0), 0);
+	const failRows = input.lines.filter((line) => line.startsWith("(fail) "));
+	const assertionSignal = input.lines.some((line) => /Expected: |Received: |expect\(received\)/.test(line))
+		|| failRows.some((line) => /expected|received/i.test(line));
+	if (!greenLine && mountHits > 0 && !assertionSignal && mountHits >= failRows.length)
+		return {
+			green: false,
+			attempt,
+			verdict: `FRESH-GATE: UNJUDGED MOUNT_NOT_LOCAL a fixture root on a network mount could not install its database (os error 45) in ${String(mountHits)} place(s) across ${String(failRows.length)} failing row(s), so no assertion was judged`,
+		};
+	const fallback = input.lines.findLast((line) => line.startsWith("staged-members: REFUSED:") || line === "focused shellcheck: findings refuse the push")
+		?? input.lines.findLast((line) => /^(?:RED|UNQUALIFIED) [a-z][a-z0-9-]* producer_rc=\d+$/.test(line));
+	const verdict = last !== "" ? withAttempt(last, attempt) : fallback !== undefined ? withAttempt(fallback, attempt) : `exit ${String(input.rc)} without a gate diagnostic`;
+	return { green: false, verdict, attempt };
+}
+
+function withAttempt(line: string, attempt: number): string {
+	return attempt > 1 ? `${line} (attempt ${String(attempt)})` : line;
+}
+
 type ParentGate = { cwd: string; cleanup: () => void };
 
 /**
@@ -2384,14 +2454,11 @@ async function exactParentCandidateGate(repo: string, candidate: string, base: s
 	}
 	const decoder = new TextDecoder();
 	const lines = `${decoder.decode(run.stdout)}\n${decoder.decode(run.stderr)}`.split("\n");
-	const green = run.rc === 0 && !run.timed_out && !run.killed && !run.truncated && lines.some((line) => line.startsWith(`FRESH-GATE: GREEN commit=${candidate}`));
-	if (green) return null;
-	// A trailing measured-verdict row is timing evidence, not the refusal.
-	const verdict = run.timed_out ? `timed out after ${deadlineS} s`
-		: lines.findLast((line) => /^FRESH-GATE: (?:RED|REFUSED|UNQUALIFIED|UNJUDGED)\b/.test(line))
-			?? lines.findLast((line) => line.startsWith("staged-members: REFUSED:") || line === "focused shellcheck: findings refuse the push")
-			?? lines.findLast((line) => /^(?:RED|UNQUALIFIED) [a-z][a-z0-9-]* producer_rc=\d+$/.test(line))
-			?? `exit ${String(run.rc)} without a gate diagnostic`;
+	const read = readGateVerdict({
+		lines, candidate, rc: run.rc, timedOut: run.timed_out, killed: run.killed, truncated: run.truncated, deadlineS,
+	});
+	if (read.green) return null;
+	const verdict = read.verdict;
 	// GATEUNJUDGED1 (ompkit-loosx): the gate exited non-zero without naming a failing test. It judged nothing, so the
 	// refusal is typed apart from a RED on the change: a caller retries the same candidate and never charges the
 	// bead's rework for it (three such refusals on 2026-12-09 charged rework to candidates that reran GREEN).
