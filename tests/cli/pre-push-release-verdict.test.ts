@@ -155,9 +155,13 @@ test("two fast lands: the PASS tip covers the older request, which is settled wi
 test("planted: restoring the superseded-head drop loses a verdict", async () => {
 	const { f, first, second, wake } = twoFastLands({
 		path: "scripts/release-verdict-start.py",
-		from: "    if not rows:\n        return 1\n",
-		to: "    if not rows:\n        return 1\n    if expected is not None and rows[0][0] != expected:\n"
-			+ '        log(f"{expected} superseded by {rows[0][0]}")\n        return 0\n',
+		// MAINFIX1: the anchor moved when release-verdict-start.py started logging its skip (the two
+		// `if not rows:` lines became a log call plus `return 1`), so the plant matched nothing and this
+		// test refused every land whose selection included it. Anchor on the line that follows the block.
+		from: '    with closing(sqlite3.connect(state / "requests-v1.sqlite3", timeout=60)) as db:',
+		to: '    if expected is not None and rows[0][0] != expected:\n'
+			+ '        log(f"{expected} superseded by {rows[0][0]}")\n        return 0\n'
+			+ '    with closing(sqlite3.connect(state / "requests-v1.sqlite3", timeout=60)) as db:',
 	});
 	expect(wake.rc).toBe(0);
 	await until(() => wake.read().includes(`${first} superseded by ${second}`), wake.read);
@@ -209,8 +213,10 @@ test("verified FAIL mentions the author once; overdue is separate and missing au
 	}
 	await finished(f.start("--reconcile"));
 	const posts = f.read("board-posts").trim().split("\n").map(line => line.split("\t"));
-	expect(posts.map(row => row[0])).toEqual(["post", "post", "post", "post"]);
-	expect(posts.map(row => row[1])).toEqual(["omp-kit", "omp-kit", "omp-kit", "omp-kit"]);
+	// BATCHQUAL1: one suite run settles the batch, so the culprit's post is the batch's verdict and the tip
+	// is recorded without a second post. Four posts would mean the tip was re-judged after it was settled.
+	expect(posts.map(row => row[0])).toEqual(["post", "post", "post"]);
+	expect(posts.map(row => row[1])).toEqual(["omp-kit", "omp-kit", "omp-kit"]);
 	// Depth-independent: a shallow root fits the whole log path in the
 	// 600-char post; a deep one carries the store pointer instead.
 	const fullPost = `@[local:user:josh+landingseat] VERDICT ${red} FAIL. First failing file: ${f.suite}. Log: ${evidence.log}`;
@@ -222,12 +228,14 @@ test("verified FAIL mentions the author once; overdue is separate and missing au
 	// Newest first: `held` (the tip) is judged before the older `missing` request, and its overdue post comes while it is held.
 	expect(posts[1]![2]).toBe(`VERDICT ${held} PENDING/OVERDUE. No verified terminal main-suite verdict after 60 minutes.`);
 	// The red tip is bisected: `missing` (its tree reused from the identical `red` tree) is the culprit, and its
-	// verdict is the batch's first post. The tip's own FAIL follows in the next wake, once nothing older is open.
+	// verdict is the batch's post. The tip is settled silently in that same wake, so no later FAIL post exists
+	// for `held`: a tip that was settled is never re-judged.
 	expect(posts[2]![2]!.startsWith(`VERDICT ${missing} FAIL. First failing file: ${f.suite}.`)).toBe(true);
-	expect(posts[3]![2]!.startsWith(`VERDICT ${held} FAIL. First failing file: ${f.suite}.`)).toBe(true);
+	expect(posts.some(row => row[2]!.startsWith(`VERDICT ${held} FAIL.`))).toBe(false);
 	const keys = posts.map(row => row[row.indexOf("--idempotency-key") + 1]);
 	expect(keys).toEqual([`land-qualification:${red}:FAIL`, `land-qualification:${held}:PENDING/OVERDUE`,
-		`land-qualification:${missing}:FAIL`, `land-qualification:${held}:FAIL`]);
+		`land-qualification:${missing}:FAIL`]);
+	expect(new Set(keys).size).toBe(keys.length);
 	expect(f.rows()).toEqual([done(red), done(missing), done(held, 1)]);
 }, fixtureDeadlineS(180) * 1000);
 

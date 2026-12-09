@@ -1,0 +1,1 @@
+- Two tests now judge the code's current contract: the release-verdict plant anchors on the line the producer still has, and the Board post count follows BATCHQUAL1's one-post-per-batch rule instead of the old four-post transcript.
