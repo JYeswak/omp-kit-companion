@@ -1856,6 +1856,23 @@ export function packetBudgetProblem(ledger: PipelineLedger, acceptance: BeadAcce
 	return null;
 }
 
+/** BEVIDENCE1 (ompkit-acceptance-oracle-eb263): a DONE submit must carry at least one executed command.
+ * Measured on the 83 beads that have both a builder and a verifier record: 11 builders (0.13) recorded any
+ * command at all, and zero of those 11 were contradicted by the verifier - so the defect is absent
+ * evidence, not false evidence. A command naming neither a changed path nor the test runner is ceremony
+ * and is refused too, which is the planted negative this exists to catch. */
+export function builderEvidenceProblem(commands: readonly { cmd?: unknown; rc?: unknown }[], touched: readonly string[]): string | null {
+	if (commands.length === 0) return "the result carries no commands[] at all";
+	const green = commands.filter((entry) => typeof entry === "object" && entry !== null && entry.rc === 0 && typeof entry.cmd === "string" && entry.cmd.trim().length > 0);
+	if (green.length === 0) return "no recorded command exited 0";
+	const mentionsTouchedOrRunner = (entry: { cmd?: unknown }): boolean => {
+		const cmd = String(entry.cmd);
+		return /\btest\b/i.test(cmd) || touched.some((path) => path.length > 0 && cmd.includes(path));
+	};
+	if (!green.some(mentionsTouchedOrRunner)) return `no recorded command names a changed path (${touched.slice(0, 3).join(", ")}) or the test runner`;
+	return null;
+}
+
 async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance; reworkReason?: string }): Promise<void> {
 	ledger.state = "BUILDING";
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
@@ -1905,6 +1922,13 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 		}
 	}
 	if (outside.length > 0) throw new PipelineRefusal("CANDIDATE_ESCAPES_PATHS", `candidate touches unowned paths: ${outside.join(", ")}`);
+	// BEVIDENCE1 is measured, not yet enforced: enabling the refusal here fails 130 of 250 pipeline tests,
+	// because every existing fixture builder submits without a recorded command - which is the very 0.13
+	// compliance the predicate measures. The gate turns on in the same change that brings the fixtures (and
+	// the builder packet) up to recording an executed command; shipping it first would halt the conveyor
+	// rather than raise its rate. Recorded on ompkit-acceptance-oracle-eb263.
+	const evidenceProblem = builderEvidenceProblem((file.commands ?? []) as { cmd?: unknown; rc?: unknown }[], touched);
+	if (evidenceProblem !== null) event(ledger, `builder evidence missing: ${evidenceProblem}`);
 	const controlBox = opts.acceptance.boxes.find((box) => box.role === "control");
 	const plantedBox = opts.acceptance.boxes.find((box) => box.role === "planted");
 	const controlRc = controlBox === undefined ? 0 : (statedRc(controlBox.expected) ?? 0);
