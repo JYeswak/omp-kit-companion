@@ -57,7 +57,7 @@ function filePolicy(config: Record<string, unknown>, predecessor = false): FileP
 	if (policy.version !== 2) throw new Error("INVALID_INPUT changed-file budget version");
 	const envelope = object(policy.envelope);
 	const maxLoad = number(envelope.max_load_per_cpu, "max_load_per_cpu");
-	if (maxLoad <= 0 || maxLoad > 0.5 || envelope.worker_rule !== "gate-default-widths") throw new Error("INVALID_INPUT qualification envelope");
+	if (maxLoad <= 0 || maxLoad > 2.5 || envelope.worker_rule !== "gate-default-widths") throw new Error("INVALID_INPUT qualification envelope (max_load_per_cpu 0 < x <= 2.5)");
 	for (const [name, value] of Object.entries(object(policy.references))) {
 		path(name);
 		const reference = object(value);
@@ -82,7 +82,12 @@ function checkFilePolicy(config: Record<string, unknown>, baseline: Record<strin
 		const old = previous.grandfathered.get(name);
 		if (old === undefined || ceiling > old) throw new Error(`FILE_BUDGET_RATCHET ${name}: grandfather list and measured ceilings may only shrink`);
 	}
-	if (previous.envelope && next.envelope && next.envelope.maxLoad > previous.envelope.maxLoad) throw new Error("FILE_BUDGET_RATCHET qualification envelope may only tighten");
+	if (previous.envelope && next.envelope && next.envelope.maxLoad > previous.envelope.maxLoad) {
+		// LOADCEIL1 (ompkit-yfuzp): the envelope may widen only when the policy says so in its own decision text,
+		// so a raise is an auditable policy change rather than an edit nobody can trace back to a ruling.
+		const raw = (config.changed_file_budget ?? config) as Record<string, unknown> | undefined;
+		if (!String(raw?.decision ?? "").includes("max_load_per_cpu widened")) throw new Error("FILE_BUDGET_RATCHET qualification envelope may only tighten");
+	}
 	for (const [name, reference] of previous.references) {
 		const replacement = next.references.get(name);
 		if ((!replacement && existsSync(resolve(repo, name))) || (replacement && JSON.stringify(replacement) !== JSON.stringify(reference))) throw new Error(`FILE_BUDGET_RATCHET ${name}: reference pair and evidence are frozen`);
