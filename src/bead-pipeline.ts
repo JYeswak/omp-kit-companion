@@ -4421,12 +4421,43 @@ export interface StatsRow {
 	medianTokensPerVerifiedClose: number | null;
 }
 
-export function renderStats(resultDir: string): { rows: StatsRow[]; text: string } {
+/** Milestones Joshua set for a run of closes that needed no human touch: 20, then 50, then 100. */
+export const STREAK_MILESTONES: readonly number[] = [20, 50, 100];
+
+export interface StreakSummary {
+	/** Verified closes (ledger CLOSED with a verifier PASS) in the current unbroken run, most recent last. */
+	current: number;
+	/** Longest such run anywhere in the record. */
+	best: number;
+	/** The next milestone at or above the current run, or null once every milestone is passed. */
+	next: number | null;
+}
+
+/**
+ * The streak a close-count milestone is measured against: consecutive terminal ledgers, in
+ * updatedAt order, each CLOSED with `roles.verifier.outcome === "PASS"`. Any other terminal state
+ * breaks the run, because it needed a touch the plain close did not.
+ */
+function streakOf(terminals: { at: string; closed: boolean }[]): StreakSummary {
+	let current = 0;
+	let best = 0;
+	for (const t of [...terminals].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))) {
+		if (t.closed) {
+			current += 1;
+			if (current > best) best = current;
+		} else {
+			current = 0;
+		}
+	}
+	return { current, best, next: STREAK_MILESTONES.find((m) => m > best) ?? null };
+}
+
+export function renderStats(resultDir: string): { rows: StatsRow[]; streak: StreakSummary; text: string } {
 	let entries: string[] = [];
 	try {
 		entries = readdirSync(resultDir).filter((name) => name.endsWith(".json"));
 	} catch {
-		return { rows: [], text: "pipeline stats: result dir unreadable" };
+		return { rows: [], streak: { current: 0, best: 0, next: STREAK_MILESTONES[0] ?? null }, text: "pipeline stats: result dir unreadable" };
 	}
 	interface Acc {
 		attempted: number;
@@ -4435,6 +4466,7 @@ export function renderStats(resultDir: string): { rows: StatsRow[]; text: string
 		verifiedClose: number;
 		closeTokens: number[];
 	}
+	const terminals: { at: string; closed: boolean }[] = [];
 	const acc = new Map<string, Acc>();
 	const key = (model: string, role: string): string => `${model}	${role}`;
 	const get = (model: string, role: string): Acc => {
@@ -4448,6 +4480,9 @@ export function renderStats(resultDir: string): { rows: StatsRow[]; text: string
 		const ledger = readLedger(join(resultDir, entry));
 		if (ledger === null) continue;
 		const closed = ledger.state === "CLOSED";
+		if (isTerminal(ledger.state)) {
+			terminals.push({ at: ledger.updatedAt, closed: closed && ledger.roles.verifier.outcome === "PASS" });
+		}
 		(['builder', 'reviewer', 'verifier'] as const).forEach((role) => {
 			const record = ledger.roles[role];
 			if (record.attempt <= 0) return;
@@ -4480,10 +4515,12 @@ export function renderStats(resultDir: string): { rows: StatsRow[]; text: string
 			medianTokensPerVerifiedClose: median,
 		});
 	}
+	const streak = streakOf(terminals);
+	const streakLine = `streak: current=${streak.current} best=${streak.best} next=${streak.next ?? "none"}`;
 	const text = rows.length === 0
 		? "pipeline stats: no role attempts"
-		: rows.map((row) => `${row.model} ${row.role}: attempted=${row.attempted} firstPassApprove=${row.firstPassApproveRate === null ? "-" : row.firstPassApproveRate.toFixed(2)} verifiedClose=${row.verifiedCloseRate === null ? "-" : row.verifiedCloseRate.toFixed(2)} medianTokens=${row.medianTokensPerVerifiedClose ?? "-"}`).join("\n");
-	return { rows, text };
+		: [...rows.map((row) => `${row.model} ${row.role}: attempted=${row.attempted} firstPassApprove=${row.firstPassApproveRate === null ? "-" : row.firstPassApproveRate.toFixed(2)} verifiedClose=${row.verifiedCloseRate === null ? "-" : row.verifiedCloseRate.toFixed(2)} medianTokens=${row.medianTokensPerVerifiedClose ?? "-"}`), streakLine].join("\n");
+	return { rows, streak, text };
 }
 
 export const PIPELINE_SERVE_LABEL = "com.omp-kit.pipeline-serve";
