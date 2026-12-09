@@ -6,6 +6,7 @@ import { loadGate } from "./infra.ts";
 import { SERVICE_LAUNCHER_NAME } from "./service-launcher.ts";
 import { randomUUID } from "node:crypto";
 import { constants as sqliteConstants, Database } from "bun:sqlite";
+import { incarnationSync, isDead, normalizeStart, probeIncarnationSync, type ProbeSeamSync } from "./kitlib/proc.ts";
 
 /**
  * SVC1 single-flight: one running job per name. The second overlapping run
@@ -94,6 +95,8 @@ export interface RunClaim {
 	pid: number;
 	startedAt: number;
 	token: string;
+	/** The holder's process start (`ps -o lstart=`), so a reused pid is not the holder; null for a legacy claim. */
+	processStart: string | null;
 }
 
 /** Only ESRCH proves death. EPERM and every other failed probe are unknown. */
@@ -114,7 +117,10 @@ function readClaim(dir: string): RunClaim | null {
 			|| !("pid" in value) || typeof value.pid !== "number" || !Number.isSafeInteger(value.pid) || value.pid < 1
 			|| !("startedAt" in value) || typeof value.startedAt !== "number" || !Number.isSafeInteger(value.startedAt)
 			|| !("token" in value) || typeof value.token !== "string" || value.token.length === 0) return null;
-		return { pid: value.pid, startedAt: value.startedAt, token: value.token };
+		// A legacy claim named no process start; a present but unreadable one is malformed, not legacy.
+		const start: unknown = "processStart" in value ? value.processStart : null;
+		if (start !== null && (typeof start !== "string" || normalizeStart(start) === "")) return null;
+		return { pid: value.pid, startedAt: value.startedAt, token: value.token, processStart: start === null ? null : normalizeStart(start) };
 	} catch {
 		return null;
 	}
@@ -165,12 +171,41 @@ function removeLock(dir: string): void {
 }
 
 /**
- * Claim one job. Only a verified dead PID can be reclaimed; age is not death.
+ * The holder is stale only when its recorded incarnation is provably dead: an
+ * absent pid, a zombie, or the same pid running with a different process start
+ * (a reused pid). Unknown liveness is never permission to steal; a legacy
+ * claim that named no start falls back to the signal-0 death probe.
+ */
+function holderIsStale(holder: RunClaim, seam: ProbeSeamSync): boolean {
+	if (holder.processStart !== null) {
+		try {
+			return isDead(probeIncarnationSync({ pid: holder.pid, start: holder.processStart }, seam));
+		} catch {
+			// An unsupported probe cannot borrow the claim: fall back to the signal-0 death rule.
+		}
+	}
+	return !pidAlive(holder.pid);
+}
+
+/** This process's own start, recorded into the claim so a successor can tell a reused pid apart. */
+function ownProcessStart(seam: ProbeSeamSync): string | null {
+	try {
+		return incarnationSync(process.pid, seam)?.start ?? null;
+	} catch {
+		// An unsupported or unreadable probe records a legacy claim, never a guess.
+		return null;
+	}
+}
+
+/**
+ * Claim one job. Only a verified dead incarnation can be reclaimed; age is not
+ * death, and a reused pid that is alive for another program is not the holder.
  * Missing, malformed and legacy claims remain OVERLAP until reconciled.
  */
-export function acquireRunLock(jobsDir: string, job: string, nowMs: number = Date.now()): AcquireResult {
+export function acquireRunLock(jobsDir: string, job: string, nowMs: number = Date.now(), seam: ProbeSeamSync = {}): AcquireResult {
 	const unknown: AcquireResult = { status: "OVERLAP", holderPid: null, holderAgeMs: null };
 	if (!Number.isSafeInteger(nowMs)) return unknown;
+	const start = ownProcessStart(seam);
 	return mutateClaim(jobsDir, job, (): AcquireResult => {
 		const dir = join(jobsDir, `${job}.lock`);
 		try {
@@ -178,14 +213,14 @@ export function acquireRunLock(jobsDir: string, job: string, nowMs: number = Dat
 		} catch {
 			const holder = readClaim(dir);
 			if (holder === null) return unknown;
-			if (pidAlive(holder.pid)) {
+			if (!holderIsStale(holder, seam)) {
 				return { status: "OVERLAP", holderPid: holder.pid, holderAgeMs: nowMs - holder.startedAt };
 			}
 			removeLock(dir);
 			try { mkdirSync(dir, { mode: 0o700 }); } catch { return unknown; }
 		}
 		const owner = lstatSync(dir);
-		const claim: RunClaim = { pid: process.pid, startedAt: nowMs, token: randomUUID() };
+		const claim: RunClaim = { pid: process.pid, startedAt: nowMs, token: randomUUID(), processStart: start };
 		try {
 			writeFileSync(join(dir, "pid"), JSON.stringify(claim), { mode: 0o600, flag: "wx" });
 		} catch {
