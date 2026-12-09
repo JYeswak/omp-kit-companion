@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { command, fixture, git, remoteHead, repoRoot, scratch } from "./private-index-land.helpers.ts";
 
@@ -18,6 +18,9 @@ function writeExactParentOvnfs(fakeBin: string): void {
 		'    cp -R "$PWD" "$dest" || exit 1',
 		'    git -C "$dest" checkout -q --detach "$rev" || exit 1',
 		'    printf "%s\\n" "$dest" ;;',
+		"  snap)",
+		'    if [ "${SNAP_FAIL:-0}" = 1 ]; then printf "snap refused\\n" >&2; exit 1; fi',
+		'    printf "snap-%s\\n" "$2" ;;',
 		"  rm)",
 		'    rm -rf "$OVNFS_COPY_ROOT/$2" ;;',
 		"  *) exit 2 ;;",
@@ -47,7 +50,7 @@ function installOnMainAndRangeScan(work: string): void {
 	].join("\n"), { mode: 0o755 });
 }
 
-type ExactParentSetup = { work: string; fakeBin: string; bare: string; base: string; reviewed: string; held: string[]; calls: string; copyRoot: string; env: Record<string, string>; hold: unknown[] };
+export type ExactParentSetup = { work: string; fakeBin: string; bare: string; base: string; reviewed: string; held: string[]; calls: string; copyRoot: string; env: Record<string, string>; hold: unknown[] };
 
 /** The companion's scripts/fresh-gate.sh stand-in: logs its arguments when asked, then runs `body` ($2 is the candidate). */
 export function writeExactParentGate(work: string, body: string, log: string | null = null): void {
@@ -69,6 +72,9 @@ export function exactParentSetup(secretIn: "reviewed" | "held" | null = null, ba
 		git(work, ["commit", "--allow-empty", "-m", "feat(gate): the parent ships no gate [test]"]);
 		git(work, ["-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "HEAD:refs/heads/main"]);
 		writeExactParentGate(work, `printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`);
+		// The stand-in is deliberately untracked (the parent ships no gate). Exclude it the way the template excludes
+		// var/agent-tmp: a private checkout copied from this tree must stay clean, or land snapshots it before removal.
+		appendFileSync(join(work, ".git", "info", "exclude"), "scripts/fresh-gate.sh\n");
 	} else {
 		// LANDGATE2: the parent ships its own gate (committed and pushed); a test may then leave a different copy in the working tree.
 		writeExactParentGate(work, baseGate);

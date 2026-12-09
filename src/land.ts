@@ -2400,6 +2400,57 @@ async function exactParentCandidateGate(repo: string, candidate: string, base: s
 	return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} did not pass scripts/fresh-gate.sh: ${previewText(verdict, 300)}`, "Fix the failing check in the commit (scripts/fresh-gate.sh --commit SHA shows it) and rebuild the reviewed commit; nothing was created or published.");
 }
 
+export type ExactParentCheckoutRelease = { removed: boolean; reason: string | null; snapshot: string | null };
+type ExactParentGitRun = { rc: number; out: string; interrupted?: boolean };
+type ExactParentOvnfsRun = { rc: number; out?: string; timed_out?: boolean; killed?: boolean };
+export type ExactParentReleaseRunners = {
+	git: (cwd: string, args: string[]) => ExactParentGitRun;
+	ovnfs: (args: string[]) => ExactParentOvnfsRun | Promise<ExactParentOvnfsRun>;
+};
+
+/**
+ * LANDLEAK1 (ompkit-6nwl2): release the private exact-parent checkout a land run created, or keep it and say
+ * why. Removal fires only on positive evidence that the candidate survives elsewhere: a canonical ref still
+ * contains it (`for-each-ref --contains`, not `cat-file -e`, which an unreferenced object passes until a gc
+ * prunes it), the checkout's main is still exactly the candidate, and its working tree is either clean or
+ * snapshotted first. A snapshot refusal, a diverged main or a failed `ovnfs rm` keeps the checkout: custody
+ * never discards unique bytes. `ovnfs rm` is retried once, and only when it timed out or was killed.
+ */
+export async function releaseExactParentCheckout(input: {
+	repo: string; candidate: string; name: string; checkout: string; runners: ExactParentReleaseRunners;
+}): Promise<ExactParentCheckoutRelease> {
+	const keep = (reason: string, snapshot: string | null = null): ExactParentCheckoutRelease => ({ removed: false, reason, snapshot });
+	try {
+		const refs = input.runners.git(input.repo, ["for-each-ref", "--format=%(refname)", "--contains", input.candidate]);
+		if (refs.interrupted === true || refs.rc !== 0)
+			return keep(`the candidate's reachability could not be proven (git for-each-ref exited ${String(refs.rc)})`);
+		if (refs.out.trim().length === 0)
+			return keep(`no canonical ref reaches ${input.candidate}, so the checkout may be the only copy of that commit`);
+		const mainRef = input.runners.git(input.checkout, ["rev-parse", "--verify", "refs/heads/main"]);
+		const mainTip = mainRef.rc === 0 && mainRef.interrupted !== true ? mainRef.out.trim() : "";
+		if (mainTip !== input.candidate)
+			return keep(`the checkout's main is ${mainTip === "" ? "unreadable" : previewText(mainTip, 80)} rather than ${input.candidate}, so it holds commits the canonical repository does not`);
+		const status = input.runners.git(input.checkout, ["status", "--porcelain", "--untracked-files=all"]);
+		if (status.interrupted === true || status.rc !== 0)
+			return keep(`the checkout's working tree could not be read (git status exited ${String(status.rc)})`);
+		let snapshot: string | null = null;
+		if (status.out.trim().length > 0) {
+			const snap = await input.runners.ovnfs(["snap", input.name, "-m", `land ${input.candidate}`]);
+			const lines = (snap.out ?? "").split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+			const id = snap.rc === 0 && snap.timed_out !== true && snap.killed !== true && lines.length > 0 ? lines[lines.length - 1]! : "";
+			if (id === "") return keep("the checkout holds uncommitted work that could not be snapshotted");
+			snapshot = id;
+		}
+		let removed = await input.runners.ovnfs(["rm", input.name]);
+		if (removed.rc !== 0 && (removed.timed_out === true || removed.killed === true)) removed = await input.runners.ovnfs(["rm", input.name]);
+		if (removed.rc !== 0 || removed.timed_out === true || removed.killed === true)
+			return keep(`ovnfs rm ${input.name} exited ${String(removed.rc)}`, snapshot);
+		return { removed: true, reason: null, snapshot };
+	} catch (error) {
+		return keep(`the checkout could not be released: ${error instanceof Error ? error.message : String(error)}`);
+	}
+}
+
 async function landExactParentCommand(repo: string, request: ParsedCommand): Promise<CliResult> {
 	const value = request.flags.get("--exact-parent");
 	if (typeof value !== "string" || value.trim().length === 0)
@@ -2454,52 +2505,87 @@ async function landExactParentCommand(repo: string, request: ParsedCommand): Pro
 	} catch (error) {
 		return refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be created: ${error instanceof Error ? error.message : String(error)}`, "Install or repair ovnfs; nothing was published.");
 	}
-	const removeCheckout = async (): Promise<boolean> => {
-		try {
-			const removed = await ovnfs(["rm", name]);
-			return removed.rc === 0 && !removed.timed_out && !removed.killed;
-		} catch { return false; }
+	const runners: ExactParentReleaseRunners = {
+		git: (cwd, args) => {
+			const run = git(cwd, args);
+			return { rc: run.code, out: run.out, interrupted: run.interrupted };
+		},
+		ovnfs: async (args) => {
+			const run = await ovnfs(args);
+			return { rc: run.rc, out: new TextDecoder().decode(run.stdout), timed_out: run.timed_out, killed: run.killed };
+		},
 	};
-	const switched = git(checkout, ["switch", "-q", "-C", "main", candidate]);
-	const checkoutMain = switched.code === 0 && !switched.interrupted ? git(checkout, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) : null;
-	if (checkoutMain === null || checkoutMain.code !== 0 || checkoutMain.out.trim() !== candidate) {
-		const removed = await removeCheckout();
-		return refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be set to the commit: ${landGitDetail(switched)}`, `Nothing was published; ${removed ? "the checkout was removed" : `remove it with ovnfs rm ${name}`}.`);
-	}
-	let checkPreflight = preparePushCheck(repo, base);
-	if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
-		const checkDiff = git(repo, ["diff", "--quiet", base, candidate, "--", `:(literal)${PUSH_CHECK_PATH}`]);
-		if (checkDiff.code === 1) checkPreflight = { kind: "skip", result: pushCheckResult("SKIP", "hash_changed", checkPreflight.result.sha256) };
-	}
-	let result: CliResult;
-	try {
-		result = await publishQualifiedCandidate(repo, {
-			candidate, base, paths, owner: owner.owner, message: body.out, qualifiedBlobs, checkPreflight,
-			pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: true, namedCheckout: null, patchFile: null, pushRepo: checkout,
-		});
-	} catch (error) {
-		const removed = await removeCheckout();
-		return { code: 77, data: { overall: "UNRUN", commit: candidate, candidate_sha: candidate, pushed_sha: null, owner: owner.owner, paths, base, check: pushCheckResult("UNRUN", "not_run") }, errors: [{ code: "LAND_PUBLICATION_UNVERIFIED", message: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}`, remediation: `Inspect origin/main before retrying; no force-push or fallback was attempted; ${removed ? "the private checkout was removed" : `remove ${name} with ovnfs rm ${name}`}.` }], verification: "UNVERIFIED" };
-	}
-	const data = { ...(result.data as Record<string, unknown> | null) };
-	const published = data.overall === "PUSHED";
+	// LANDLEAK1 (ompkit-6nwl2): every exit from the checkout-use region reaches the release, from a finally,
+	// so a refusal (or a future throw in the reconcile/evidence block) cannot leave the private checkout behind.
+	let early: { head: string; result: CliResult } | null = null;
+	let result: CliResult | null = null;
+	let data: Record<string, unknown> = {};
+	let published = false;
 	let reconcile: { state: string | null; applied: boolean; new_head: string | null; reason: string | null } | null = null;
-	if (published) {
-		try {
-			const caught = await convergeRepository({ repo, apply: true, push: false, lockWaitMs: LAND_CONVERGE_WAIT_MS });
-			reconcile = { state: caught.state, applied: caught.applied, new_head: caught.new_head ?? null, reason: caught.reason };
-		} catch (error) {
-			reconcile = { state: null, applied: false, new_head: null, reason: error instanceof Error ? error.message : String(error) };
+	let release: ExactParentCheckoutRelease = { removed: false, reason: "the release did not run", snapshot: null };
+	try {
+		const switched = git(checkout, ["switch", "-q", "-C", "main", candidate]);
+		const checkoutMain = switched.code === 0 && !switched.interrupted ? git(checkout, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) : null;
+		if (checkoutMain === null || checkoutMain.code !== 0 || checkoutMain.out.trim() !== candidate) {
+			early = {
+				head: `Nothing was published; the private checkout ${name} could not be set to the commit: ${landGitDetail(switched)}`,
+				result: refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be set to the commit: ${landGitDetail(switched)}`, "Nothing was published."),
+			};
+		} else {
+			let checkPreflight = preparePushCheck(repo, base);
+			if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
+				const checkDiff = git(repo, ["diff", "--quiet", base, candidate, "--", `:(literal)${PUSH_CHECK_PATH}`]);
+				if (checkDiff.code === 1) checkPreflight = { kind: "skip", result: pushCheckResult("SKIP", "hash_changed", checkPreflight.result.sha256) };
+			}
+			try {
+				result = await publishQualifiedCandidate(repo, {
+					candidate, base, paths, owner: owner.owner, message: body.out, qualifiedBlobs, checkPreflight,
+					pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: true, namedCheckout: null, patchFile: null, pushRepo: checkout,
+				});
+			} catch (error) {
+				early = {
+					head: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}. Inspect origin/main before retrying; no force-push or fallback was attempted.`,
+					result: { code: 77, data: { overall: "UNRUN", commit: candidate, candidate_sha: candidate, pushed_sha: null, owner: owner.owner, paths, base, check: pushCheckResult("UNRUN", "not_run") }, errors: [{ code: "LAND_PUBLICATION_UNVERIFIED", message: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}`, remediation: "Inspect origin/main before retrying; no force-push or fallback was attempted." }], verification: "UNVERIFIED" },
+				};
+			}
+			if (early === null && result !== null) {
+				data = { ...(result.data as Record<string, unknown> | null) };
+				published = data.overall === "PUSHED";
+				if (published) {
+					try {
+						const caught = await convergeRepository({ repo, apply: true, push: false, lockWaitMs: LAND_CONVERGE_WAIT_MS });
+						reconcile = { state: caught.state, applied: caught.applied, new_head: caught.new_head ?? null, reason: caught.reason };
+					} catch (error) {
+						reconcile = { state: null, applied: false, new_head: null, reason: error instanceof Error ? error.message : String(error) };
+					}
+					data.phases = landPhaseEvidence(repo, candidate, true, data.convergence as ConvergeResult | undefined);
+					data.localMain = git(repo, ["rev-parse", "refs/heads/main"]).out.trim();
+				}
+			}
 		}
-		data.phases = landPhaseEvidence(repo, candidate, true, data.convergence as ConvergeResult | undefined);
-		data.localMain = git(repo, ["rev-parse", "refs/heads/main"]).out.trim();
+	} finally {
+		release = await releaseExactParentCheckout({ repo, candidate, name, checkout, runners });
 	}
-	const removed = await removeCheckout();
+	const released = release.removed
+		? release.snapshot === null ? `the private checkout ${name} was removed` : `the private checkout ${name} was removed after snapshot ${release.snapshot}`
+		: `the private checkout ${name} was kept: ${release.reason ?? "the release did not run"}; remove it with ovnfs rm ${name}`;
+	const finish = (body: CliResult, text: string): CliResult => ({
+		...body,
+		data: {
+			...(body.data as Record<string, unknown> | null),
+			// exact_parent keeps its published four-key shape; the release decision rides beside it.
+			exact_parent: { candidate, base, checkout: name, checkout_removed: release.removed },
+			exact_parent_custody: { keep_reason: release.reason, snapshot: release.snapshot },
+			text,
+		},
+	});
+	if (early !== null) return finish(early.result, `${early.head} ${released}.`);
+	const out = result as CliResult;
 	const caughtUp = reconcile !== null && reconcile.applied && (reconcile.state === "MERGED" || reconcile.state === "FAST_FORWARD");
 	const text = published
-		? `Published ${candidate} on origin/main from the private checkout ${name}${removed ? " (removed)" : ` (remove it with ovnfs rm ${name})`}; ${caughtUp ? `the canonical main now holds it by ${reconcile?.state}, with its held commits untouched` : `the canonical main did not take it (${reconcile?.reason ?? reconcile?.state ?? "unknown"}); run converge --apply on the canonical repository`}.`
-		: `Nothing was published; the private checkout ${name} ${removed ? "was removed" : `is still present: remove it with ovnfs rm ${name}`}.`;
-	return { ...result, data: { ...data, exact_parent: { candidate, base, checkout: name, checkout_removed: removed }, ...(reconcile !== null ? { local_reconcile: reconcile } : {}), text } };
+		? `Published ${candidate} on origin/main from the private checkout ${name}; ${released}; ${caughtUp ? `the canonical main now holds it by ${reconcile?.state}, with its held commits untouched` : `the canonical main did not take it (${reconcile?.reason ?? reconcile?.state ?? "unknown"}); run converge --apply on the canonical repository`}.`
+		: `Nothing was published; ${released}.`;
+	return finish({ ...out, data: { ...data, ...(reconcile !== null ? { local_reconcile: reconcile } : {}) } }, text);
 }
 
 /**
