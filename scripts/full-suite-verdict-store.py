@@ -52,6 +52,11 @@ bead_state_cache: dict[tuple[str, str], str] = {}
 # tree 385dcbc66f (sandbox-exec write fences, macOS plutil, Darwin-only preflight and release paths).
 # tests/cli/snapshot-publication.test.py needs the native Agent Mail `am` binary, which only this host carries.
 LOCAL_REQUIRED = (
+    # Unpinned 2026-12-09 (ompkit-ltawi): check-pushed-beads.test.sh, scratch-kitlib.test.ts,
+    # kit-update-nplus-two.test.ts and install-commit-msg-bead.test.sh were green as `omp-suite` twice
+    # each on contabo-1/2 (114/0, 3/0, 1/0, 96/0). Their pins came from a root reproduction, where a bare
+    # archive has no var/agent-tmp and `[ ! -w ]` cannot hold; a root run is not evidence. Reproduce as
+    # the suite user, twice, before removing a line.
     "tests/cli/operator-snapshot.test.ts",
     "tests/cli/preflight.test.ts",
     "tests/cli/release-local.test.ts",
@@ -61,13 +66,9 @@ LOCAL_REQUIRED = (
     "tests/cli/service.test.ts",
     "tests/cli/snapshot-publication.test.py",
     "tests/fleet-guard/plutil.test.ts",
-    "tests/cli/check-pushed-beads.test.sh",  # Linux failure, ompkit-ltawi
-    "tests/cli/install-commit-msg-bead.test.sh",  # Linux failure, ompkit-ltawi
     "tests/cli/ref-txn-bead.test.sh",  # Linux failure, ompkit-ltawi
     "tests/cli/savefirst-pre-push.test.sh",  # Linux failure, ompkit-ltawi
-    "tests/cli/scratch-kitlib.test.ts",  # Linux failure, ompkit-ltawi
     "tests/cli/full-suite-complement.test.sh",  # Linux failure, ompkit-ltawi
-    "tests/cli/kit-update-nplus-two.test.ts",  # Linux failure, ompkit-ltawi
     "tests/cli/package-release-live.test.ts",  # Linux failure, ompkit-ltawi
     # RELFLAKE1 (ompkit-1ra0d.109): on the shared 4-core shards these hit bun's 120 s per-test limit (each takes
     # 20-45 s here) or failed a wall-clock/CPU budget, a different one per verdict of one unchanged tree; every

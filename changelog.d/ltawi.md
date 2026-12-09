@@ -1,0 +1,2 @@
+### Changed
+- Four suites stop being pinned to this Mac because they are green on Linux as the user the harness runs as, twice each: `tests/cli/check-pushed-beads.test.sh` (114 pass 0 fail), `tests/cli/scratch-kitlib.test.ts` (3/0), `tests/cli/kit-update-nplus-two.test.ts` (1/0) and `tests/cli/install-commit-msg-bead.test.sh` (96/0), run as `omp-suite` on the Contabo workers. Their pins came from a root reproduction, where a bare `git archive` has no `var/agent-tmp` and `[ ! -w plan.json ]` cannot hold for root - a root run is not evidence. (ompkit-ltawi)
