@@ -22,6 +22,7 @@ import { cpus, loadavg } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { killLiveGroups, run } from "./kitlib/run.ts";
+import { machineBounds } from "./kitlib/machine.ts";
 import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { commandOf, expectedOf, judge, parseBoxes, unreplayableReason } from "./verify.ts";
@@ -776,10 +777,15 @@ export function boardTransient(text: string): boolean {
 }
 
 async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string }): Promise<GateVerdict> {
-	const maxAgents = Number(env["PIPELINE_MAX_AGENTS"] ?? String(DEFAULT_MAX_AGENTS));
+	// The cap fits the host unless PIPELINE_MAX_AGENTS says otherwise (how-we-work §6, J-2026-12-09-10):
+	// a five-agent default on a two-core VPS oversubscribes, and on a 32-core Studio it wastes it. The basis
+	// is recorded in the ledger event so the number is visible rather than assumed.
+	const hostCap = machineBounds().concurrency(2, 8);
+	const maxAgents = Number(env["PIPELINE_MAX_AGENTS"] ?? String(hostCap.value));
 	if (!Number.isFinite(maxAgents) || maxAgents < 1) {
 		return { ok: false, code: "admit:concurrency-config", detail: `PIPELINE_MAX_AGENTS=${JSON.stringify(env["PIPELINE_MAX_AGENTS"] ?? "")} is not a positive number` };
 	}
+	event(ledger, `agent cap ${maxAgents}: ${env["PIPELINE_MAX_AGENTS"] === undefined ? hostCap.basis : "PIPELINE_MAX_AGENTS override"}`);
 	const active = countActiveAgents(opts.resultDir, ledger.bead);
 	if (active + 1 > maxAgents) {
 		return { ok: false, code: "admit:concurrency", detail: `${active} role agent(s) in flight across ${opts.resultDir}; cap is ${maxAgents} per seat including reviewer and verifier`, defer: true };
