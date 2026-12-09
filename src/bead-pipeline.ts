@@ -2143,6 +2143,19 @@ export async function resolveParent(env: Env, repo: string, timeoutS: number): P
 	}
 	return sha;
 }
+/**
+ * REVIEWBIND1 (ompkit-7dn2l): the review must bind the bytes it judges, not
+ * the bytes at pipeline start. builderStation binds when the builder
+ * finishes, but a resume (or any commit after that bind) can move the judged
+ * bytes, so reviewerStation rebinds immediately before spawning the
+ * reviewer. The REVIEW_DIFF_MISMATCH refusal stays: it catches a reviewer
+ * that judged other bytes than the rebound ones.
+ */
+export async function bindDiffHash(env: Env, cwd: string, parent: string, candidate: string, timeoutS: number): Promise<string> {
+	const fullDiff = await runGit(env, cwd, ["diff", "--full-index", "--binary", parent, candidate, "--"], timeoutS);
+	if (fullDiff.rc !== 0) throw new PipelineRefusal("CANDIDATE_DIFF_UNREADABLE", "candidate diff could not be read for review binding");
+	return sha256Hex(fullDiff.stdout);
+}
 
 async function reviewerStation(
 	ledger: PipelineLedger,
@@ -2152,7 +2165,10 @@ async function reviewerStation(
 	ledger.state = "REVIEWING";
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
 	const candidate = ledger.shas.candidate ?? "";
-	const diffHash = ledger.shas.diff ?? "";
+	// REVIEWBIND1: rebind at the last responsible moment; the ledger value may
+	// predate a resume or a mid-run commit.
+	const diffHash = await bindDiffHash(env, checkout?.path ?? ledger.repo, ledger.parent, candidate, opts.timeoutS);
+	ledger.shas.diff = diffHash;
 	const names = checkout === undefined ? undefined : await runGit(env, checkout.path, ["diff", "--name-only", "--no-renames", ledger.parent, candidate, "--"], opts.timeoutS);
 	const changed = (names?.stdout ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
 	const spawn = await spawnRole(
