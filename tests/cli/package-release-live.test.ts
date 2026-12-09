@@ -50,7 +50,12 @@ test("installed integrations and invariant gate run from the package", async () 
 	const full = await releaseProcess([installedBinary, "test", "--full", "--json"], { cwd: home,
 		env: { ...packageEnv, OMP: ompIdentity.launcher, OMP_BIN: ompIdentity.launcher,
 			OMP_PATH: ompIdentity.launcher, OMP_SRC: ompIdentity.source },
-		stdout: "pipe", stderr: "pipe", deadline_s: fixtureDeadlineS(900) });
+		// The nested `test --full` bound must stay strictly shorter than this test's own bound (line ~66):
+		// with both at 900 s the nested wait can never report, and a slow worker surfaces as
+		// `(fail) installed integrations and invariant gate run from the package [900031.20ms]` - the
+		// test timing out, with no stage named. Measured three worker runs (fail 912 s, pass 1166 s,
+		// fail 1098 s; 6 expect() calls on the failing run against 10 on the passing one).
+		stdout: "pipe", stderr: "pipe", deadline_s: fixtureDeadlineS(600) });
 	const fullOutput = `${full.stdout.toString()}\n${full.stderr.toString()}`;
 	expect(full.exitCode, fullOutput).toBe(0);
 	const fullReport = JSON.parse(full.stdout.toString()).data.test;
