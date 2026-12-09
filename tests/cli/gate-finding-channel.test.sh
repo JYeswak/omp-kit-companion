@@ -1,0 +1,76 @@
+#!/bin/sh
+# GATEATTR1 (ompkit-t7y0r): the findings channel. A member writes FINDING lines to
+# $KITLIB_FINDINGS_FD when the runner names one, so a line it echoes from a nested run can never be
+# read as its own finding. With the variable unset every existing behaviour is byte-identical.
+# Covers the shell helper (scripts/kitlib-findings.sh) and the python helper (scripts/kitlib_findings.py).
+set -u
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+root=$(CDPATH='' cd -- "$here/../.." && pwd -P)
+. "$root/scripts/kitlib-tmp.sh"
+pass=0
+fail=0
+tmp=''
+kitlib_tmp tmp gate-finding-channel || exit 1
+
+ok() { pass=$((pass + 1)); printf 'ok - %s\n' "$1"; }
+not_ok() { fail=$((fail + 1)); printf 'not_ok - %s\n' "$1"; }
+line='FINDING	gate-a	code-a	detail-a	remedy-a	-'
+
+# [a] control: with the channel unset the shell helper prints the exact line on stdout.
+unset KITLIB_FINDINGS_FD
+printf '#!/bin/sh\n. "%s/scripts/kitlib-findings.sh"\nkitlib_finding gate-a code-a detail-a remedy-a\n' "$root" >"$tmp/sh-control.sh"
+sh "$tmp/sh-control.sh" >"$tmp/sh-control.out" 2>"$tmp/sh-control.err" || :
+if [ "$(cat "$tmp/sh-control.out")" = "$line" ] && [ ! -s "$tmp/sh-control.err" ]; then
+	ok "channel unset: the shell helper prints the identical FINDING line on stdout"
+else
+	not_ok "channel unset: stdout differs from the FINDING line"
+fi
+
+# [b] planted: with a channel named, stdout stays empty of findings and the line lands in the file.
+# A nested run that echoes a well-formed FINDING line on stdout must not reach the channel.
+printf '#!/bin/sh\n. "%s/scripts/kitlib-findings.sh"\necho "%s"\nkitlib_finding gate-b code-b detail-b remedy-b\n' "$root" "$line" >"$tmp/sh-channel.sh"
+: >"$tmp/channel"
+KITLIB_FINDINGS_FD="$tmp/channel" sh "$tmp/sh-channel.sh" >"$tmp/sh-channel.out" 2>"$tmp/sh-channel.err" || :
+if [ -s "$tmp/sh-channel.out" ] && grep -qx 'FINDING	gate-b	code-b	detail-b	remedy-b	-' "$tmp/channel" \
+	&& ! grep -q 'gate-a' "$tmp/channel"; then
+	ok "channel set: the helper's finding is in the channel and the nested echo stayed on stdout"
+else
+	not_ok "channel set: the channel did not separate the helper's finding from the nested echo"
+fi
+
+# [c] the python helper behaves the same way in both modes. Python source comes from stdin so its
+# path is static; KIT_ROOT names the checkout and the channel file is passed by environment.
+: >"$tmp/py-channel"
+unset KITLIB_FINDINGS_FD
+export KIT_ROOT="$root"
+export KIT_OUT="$tmp/py-control.out"
+python3 - <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(os.environ["KIT_ROOT"], "scripts"))
+sink = open(os.environ["KIT_OUT"], "w")
+sys.stdout = sink
+import kitlib_findings as k
+k.print_findings([k.finding("gate-p", "code-p", "detail-p", "remedy-p")])
+sink.close()
+PY
+KITLIB_FINDINGS_FD="$tmp/py-channel"
+export KITLIB_FINDINGS_FD
+export KIT_OUT="$tmp/py-channel.out"
+python3 -B - <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(os.environ["KIT_ROOT"], "scripts"))
+sink = open(os.environ["KIT_OUT"], "w")
+sys.stdout = sink
+import kitlib_findings as k
+k.print_findings([k.finding("gate-p", "code-p", "detail-p", "remedy-p")])
+sink.close()
+PY
+if grep -q '^FINDING	gate-p' "$tmp/py-control.out" && [ ! -s "$tmp/py-channel.out" ] \
+	&& grep -q 'gate-p' "$tmp/py-channel"; then
+	ok "python helper: stdout when unset, channel when named"
+else
+	not_ok "python helper: the two modes do not separate as required"
+fi
+
+printf 'gate-finding-channel: pass=%s fail=%s\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

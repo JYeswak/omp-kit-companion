@@ -789,12 +789,21 @@ for hook in "$here/hooks.d/$kind"/[0-9][0-9]-*; do
 	member=$(basename -- "$hook")
 	member_rc=0
 	errf=$(mktemp "${TMPDIR:-/tmp}/hook-stderr.XXXXXX") || exit 1
+	# GATEATTR1 (ompkit-t7y0r): the member writes its findings to its own channel, so a line it echoes
+	# from a nested run cannot be read here as this member's finding.
+	member_channel=$(mktemp "${TMPDIR:-/tmp}/hook-findings.XXXXXX") || exit 1
+	: > "$member_channel"
 	member_started_epoch=${member_clock% *}
 	member_started_mono=${member_clock#* }
-	if [ -n "$input" ]; then out=$(run_member "$@" < "$input" 2> "$errf") || member_rc=$?; else out=$(run_member "$@" 2> "$errf") || member_rc=$?; fi
+	if [ -n "$input" ]; then out=$(KITLIB_FINDINGS_FD="$member_channel" run_member "$@" < "$input" 2> "$errf") || member_rc=$?; else out=$(KITLIB_FINDINGS_FD="$member_channel" run_member "$@" 2> "$errf") || member_rc=$?; fi
 	member_finished_mono=$(python3 -c 'import time; print(time.clock_gettime(time.CLOCK_MONOTONIC))')
 	n=$(printf '%s\n' "$out" | grep -c '^FINDING	' || :)
 	printf '%s\n' "$out" | grep '^FINDING	' >> "$findings" || :
+	if [ -s "$member_channel" ]; then
+		n=$((n + $(grep -c '^FINDING' "$member_channel" || :)))
+		cat "$member_channel" >> "$findings"
+	fi
+	rm -f "$member_channel"
 	# Converted members speak only in FINDING lines; anything else on stdout is passed through unchanged.
 	printf '%s\n' "$out" | grep -v '^FINDING	' | grep -v '^$' || :
 	cat "$errf" >&2

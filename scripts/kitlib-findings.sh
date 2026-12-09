@@ -19,7 +19,13 @@ kitlib_finding() {
 	_d=$(kitlib_findings_clean "$3"); _r=$(kitlib_findings_clean "$4")
 	shift 4
 	if [ "$#" -gt 0 ]; then _f=$(kitlib_findings_clean "$*"); else _f='-'; fi
-	printf 'FINDING\t%s\t%s\t%s\t%s\t%s\n' "$_g" "$_c" "$_d" "$_r" "$_f"
+	# GATEATTR1 (ompkit-t7y0r): when the runner names a channel, the finding goes there and stdout stays
+	# clean, so a helper that echoes a nested run cannot hand its fixture lines to the aggregator.
+	if [ -n "${KITLIB_FINDINGS_FD:-}" ]; then
+		printf 'FINDING\t%s\t%s\t%s\t%s\t%s\n' "$_g" "$_c" "$_d" "$_r" "$_f" >>"$KITLIB_FINDINGS_FD" || return 3
+	else
+		printf 'FINDING\t%s\t%s\t%s\t%s\t%s\n' "$_g" "$_c" "$_d" "$_r" "$_f"
+	fi
 	KITLIB_FINDINGS_N=$((KITLIB_FINDINGS_N + 1))
 }
 

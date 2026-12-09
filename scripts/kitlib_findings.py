@@ -7,6 +7,7 @@ Line: FINDING<TAB>gate<TAB>code<TAB>detail<TAB>remedy<TAB>fix  (fix is "-" when 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from typing import Iterable, List, Optional
 
@@ -28,7 +29,18 @@ def format_line(f: dict) -> str:
 
 
 def print_findings(findings: Iterable[dict], out=sys.stdout) -> int:
+    # GATEATTR1 (ompkit-t7y0r): KITLIB_FINDINGS_FD names a channel file. When the runner sets it, the
+    # findings go there and stdout stays clean, so a member that echoes a nested run cannot hand that
+    # run's fixture lines to the aggregator (measured: a test fixture's `Bead: fixture-314` line was
+    # read as the candidate's own refusal on every gate-touching land).
+    channel = os.environ.get("KITLIB_FINDINGS_FD")
     n = 0
+    if channel:
+        with open(channel, "a", encoding="utf-8") as sink:
+            for f in findings:
+                sink.write(format_line(f) + "\n")
+                n += 1
+        return n
     for f in findings:
         out.write(format_line(f) + "\n")
         n += 1

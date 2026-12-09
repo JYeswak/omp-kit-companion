@@ -81,15 +81,26 @@ agg_run() {
 	fi
 	_errf="$agg_work/err"
 	: > "$_errf" 2>/dev/null || _errf="/dev/null"
+	_chf="$agg_work/findings.$_code"
+	: > "$_chf" 2>/dev/null || _chf=""
 	_rc=0
 	# Each helper runs under the shell its shebang names: two of them are bash scripts (set -o pipefail),
 	# which a POSIX sh such as Ubuntu's dash refuses.
 	_interp="sh"
 	IFS= read -r _shebang < "$_helper_path" || _shebang=
 	case "$_shebang" in *bash*) _interp=bash ;; esac
-	"$_interp" "$_helper_path" "$@" 2>"$_errf" || _rc=$?
+	# GATEATTR1 (ompkit-t7y0r): the helper writes its findings to its own channel, so a line it echoes
+	# from a nested run never reaches this gate's stream. The stderr keyword grep stays only as the
+	# fallback for a helper that has not adopted the channel.
+	KITLIB_FINDINGS_FD="$_chf" "$_interp" "$_helper_path" "$@" 2>"$_errf" || _rc=$?
+	if [ -n "$_chf" ] && [ -s "$_chf" ]; then cat "$_chf"; fi
 	if [ "$_rc" -ne 0 ]; then
-		_last=$(grep -m1 -E 'REFUSE|refusing|FAIL|error|DEPLOY_STEP_MISSING|verification-level|commit-notes' "$_errf" 2>/dev/null | tr '\t' ' ')
+		if [ -n "$_chf" ] && [ -s "$_chf" ]; then
+			_last=$(head -n 1 "$_chf" | cut -f4 | tr '\t' ' ')
+		fi
+		if [ -z "${_last:-}" ]; then
+			_last=$(grep -m1 -E 'REFUSE|refusing|FAIL|error|DEPLOY_STEP_MISSING|verification-level|commit-notes' "$_errf" 2>/dev/null | tr '\t' ' ')
+		fi
 		if [ -z "$_last" ]; then _last=$(grep -v '^$' "$_errf" 2>/dev/null | head -n 1 | tr '\t' ' '); fi
 		if [ -z "$_last" ]; then _last="exit $_rc with no message"; fi
 		cat "$_errf" >&2
