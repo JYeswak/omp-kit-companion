@@ -180,6 +180,14 @@ reader="$here/scripts/check-red-main.py"
 [ -f "$reader" ] || reader="$here/check-red-main.py"
 if [ "$prepare" -eq 1 ]; then
 	agg_commit_msg_checks
+	# A message refusal cannot be fixed by the tree, so the test gate below cannot change the verdict.
+	# Running it anyway cost the full 72-422 s gate on every attempt that died on verification-level,
+	# notes, deploy-step or bead-id: 422 of 886 recorded land attempts were this shape.
+	# Every commit-msg finding is already aggregated above, so this still reports the whole family at once.
+	if [ "$agg_failed" -gt 0 ]; then
+		echo "commit-gate: test gate skipped (message refusal); findings above are the whole family" >&2
+		exit 1
+	fi
 fi
 if [ -f "$reader" ] && command -v python3 >/dev/null 2>&1; then
 	root=$(git rev-parse --show-toplevel)
