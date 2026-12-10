@@ -1445,7 +1445,7 @@ async function corpus(limitFiles: number, outFile: string, sessionsRoot: string 
 	return 0;
 }
 type WitnessObservation =
-	| { status: "OK"; rule: string; case_line: number; registration: "REGISTERED"; whole: "fire" | "quiet"; prefix: { phase: "stream" | "final"; position: number; wire_length: number } | null; evaluator: "OK"; witness: Pick<Case, "source" | "tool" | "path" | "expect">; bindings: Record<string, string> }
+	| { status: "OK"; rule: string; case_line: number; registration: "REGISTERED"; whole: "fire" | "quiet"; prefix: { phase: "stream" | "final"; position: number; wire_length: number } | null; evaluator: "OK"; witness: Pick<Case, "source" | "tool" | "path" | "expect">; bindings: Record<string, string>; matcher_cpu_us?: number }
 	| { status: "UNAVAILABLE"; rule: string; case_line: number; reason: string; evaluator: "UNAVAILABLE"; detail?: string };
 
 function sha256(file: string): string {
@@ -1507,7 +1507,7 @@ async function witnessBindings(ruleFile: string, casesFile: string): Promise<Rec
 	};
 }
 
-async function observeWitness(rulesDir: string, casesFile: string, ruleName: string, caseLine: number, expectedRuleSha?: string, bindings?: Record<string, string>): Promise<WitnessObservation> {
+async function observeWitness(rulesDir: string, casesFile: string, ruleName: string, caseLine: number, expectedRuleSha: string | undefined, bindings: Record<string, string> | undefined, measureMatcherCpu: boolean): Promise<WitnessObservation> {
 	const unavailable = (reason: string, detail?: string): WitnessObservation => ({ status: "UNAVAILABLE", rule: ruleName, case_line: caseLine, reason, evaluator: "UNAVAILABLE", ...(detail ? { detail } : {}) });
 	if (!/^[a-z0-9][a-z0-9_-]*$/i.test(ruleName) || !Number.isSafeInteger(caseLine) || caseLine < 2) return unavailable("INVALID_SELECTION");
 	if (expectedRuleSha !== undefined && !/^[a-f0-9]{64}$/.test(expectedRuleSha)) return unavailable("INVALID_SELECTION");
@@ -1542,6 +1542,8 @@ async function observeWitness(rulesDir: string, casesFile: string, ruleName: str
 		if (lr.rule.question?.trim()) return unavailable("JUDGE_REQUIRED");
 		const validity = g1(lr);
 		if (!validity.ok) return unavailable("INVALID_RULE", validity.detail);
+		// Measure inside the worker, excluding runtime startup and witness fingerprinting.
+		const matcherCpuStart = measureMatcherCpu ? process.cpuUsage() : undefined;
 		const matcher = new TtsrManager(SETTINGS);
 		if (lr.cls === "always" || !matcher.addRule(lr.rule)) return unavailable("RULE_NOT_REGISTERED");
 		const clockBoundControl = process.env.TTSR_TEST_CLOCK_BOUND_CONTROL;
@@ -1583,11 +1585,13 @@ async function observeWitness(rulesDir: string, casesFile: string, ruleName: str
 		const { fired, length } = fastFinalWitness
 			? { fired: [finalWitnessLength + 1], length: finalWitnessLength }
 			: await g3Fires(lr.rule, selected);
+		const matcherCpu = matcherCpuStart === undefined ? undefined : process.cpuUsage(matcherCpuStart);
 		const first = fired[0];
 		return {
 			status: "OK", rule: lr.name, case_line: selected.line, registration: "REGISTERED",
 			whole: whole ? "fire" : "quiet",
 			prefix: first === undefined ? null : { phase: first > length ? "final" : "stream", position: first, wire_length: length },
+			...(matcherCpu && { matcher_cpu_us: matcherCpu.user + matcherCpu.system }),
 			evaluator: "OK", witness: { source: selected.source, tool: selected.tool, path: selected.path, expect: selected.expect }, bindings: bindings ?? await witnessBindings(ruleFile, casesFile),
 		};
 	} catch (error) {
@@ -1931,11 +1935,12 @@ switch (mode) {
 		}
 		const observations: WitnessObservation[] = [];
 		let bindings: Record<string, string> | undefined;
+		const measureMatcherCpu = process.argv.includes("--measure-matcher-cpu");
 		for (const line of selectedLines) {
 			const observation = await observeWitness(
 				path.resolve(flagValue("--rules") ?? path.join(KIT, "rules")),
 				path.resolve(flagValue("--cases") ?? path.join(KIT, "cases/cases.tsv")),
-				flagValue("--rule") ?? "", line, flagValue("--rule-sha256"), bindings,
+				flagValue("--rule") ?? "", line, flagValue("--rule-sha256"), bindings, measureMatcherCpu,
 			);
 			observations.push(observation);
 			if (observation.status === "OK") bindings = observation.bindings;
