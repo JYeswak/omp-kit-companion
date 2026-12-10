@@ -18,6 +18,45 @@ beside it; nothing is estimated.
 | tip race | 4 refusals / 90 min; 277 s, 373 s, 459 s discarded | bounded wait, named holder, churn ledger | `land-tip.lock` held across parent read -> gate -> publish |
 | canonical catch-up | published, then `MERGE_CONFLICT` after the fact | advisory `canonical_catch_up` before publish | the information moved earlier; a dirty canonical checkout never blocks a publish |
 
+## The decomposition, measured from a real gate verdict (2026-12-10)
+
+`FRESH-GATE: measured-verdict` from one land on `158a993216` (base `7a010187`, 2 changed files, 42 selected):
+
+| phase | wall |
+|---|---|
+| manifest | 0.40 s |
+| file-budget-policy | 0.10 s |
+| cli-compile | 0.57 s |
+| cli-boot | 4.15 s |
+| harness-gate | 1.42 s |
+| notes | 0.43 s |
+| readme | 0.20 s |
+| staged | 1.92 s |
+| **fixed total** | **9.3 s** |
+| **focused (affected tests)** | **244 s** of a 255 s gate |
+
+So the fixed machinery — the part every optimisation above attacked — is now under ten seconds. What remains is
+the affected set, run inline in the save. That is a qualification cost, not an admission cost, and it is the
+subject of TWOSPEED1 (`ompkit-57o9k`).
+
+## Width: the focused stage was pinned to 4 workers
+
+`test_workers()` gives a quarter of the cores, but clamped at 4 — a cap tuned for 8-core laptops, which pinned
+this 32-core host to 4. Measured on one commit (`d2d6fc5353`), each run in its own fresh clone:
+
+| width | affected files | tests | focused wall | gate total |
+|---|---|---|---|---|
+| 2 | 41 | 191 | 190.5 s | 321.6 s |
+| default (8) | 82 | 557 | 180.6 s | 189.4 s |
+
+3.1 tests/s at width 8 against 1.0 at width 2, while executing 2.9x more tests. The sets differ because the
+width is an input to the planner's budget arithmetic, so this is a throughput comparison, not a same-workload
+A/B; the same-workload version is SELDRIFT1 (`ompkit-y4dxz`).
+
+A methodological trap, measured the same night: two gate runs in ONE checkout are not an A/B. The first run's
+`var/agent-tmp` and capsules changed the second run's selection (43 -> 99 files) and the second failed a fixture
+on a scratch path the first had removed. Two independent clones per arm is the only valid shape.
+
 The gate itself is unchanged in what it proves. Its p50 remains ~140 s focused, because affected tests are
 the work; the changes above remove only the fixed cost paid on every save.
 

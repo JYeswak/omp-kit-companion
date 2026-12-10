@@ -1,1 +1,1 @@
-- docs: record how a land got fast, with the numbers and the commands [test]
+- docs/land-speed.md records the measured decomposition and the width measurement, with the one-checkout A/B trap.
