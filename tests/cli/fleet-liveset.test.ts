@@ -1,0 +1,155 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { run } from "../../src/kitlib/run.ts";
+import type { proveTernCliSend as Send } from "../../src/send.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+
+const CLI = process.env.CLI_SOURCE ?? join(import.meta.dir, "../../src/cli.ts");
+// The planted-negative command swaps the defining module for its parent copy.
+const SEND = process.env.SEND_SOURCE ?? "../../src/send.ts";
+const project = "/fixture/project";
+const row = (address: { agent: string } | { seat: string }, live = true, repo = project) =>
+	({ ...address, project: repo, live, reason: "fixture decision", decision_id: "fixture-1" });
+
+function fixture() {
+	const dir = ownedTmp("fleet-liveset");
+	const bin = join(dir.path, "bin"), config = join(dir.path, ".config", "omp-kit");
+	mkdirSync(bin);
+	mkdirSync(config, { recursive: true });
+	const env = {
+		PATH: `${bin}:/usr/bin:/bin`, HOME: dir.path, LC_ALL: "C", NO_COLOR: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+		TMUX_TMPDIR: dir.path,
+	};
+	const stop = new AbortController();
+	const children: Promise<unknown>[] = [];
+	const set = (rows: unknown[], enforcement = "report-only") => writeFileSync(join(config, "fleet-liveset.v1.json"),
+		JSON.stringify({ schema_version: 1, enforcement, rows }));
+	const observe = async (agents: (string | null)[], cwd = project) => {
+		const panes = await Promise.all(agents.map(async (agent, i) => {
+			// macOS hides system-signed processes' environment from ps.
+			const argv = [process.execPath, "-e", "Bun.listen({unix:process.argv[1], socket:{data(){}}}); console.log(process.pid);", join(dir.path, `seat-${i}.sock`)];
+			const ready = Promise.withResolvers<number>();
+			let stdout = "";
+			children.push(run(argv, { env: { ...env, ...(agent ? { AGENT_NAME: agent } : {}) },
+				deadline_s: fixtureDeadlineS(15), signal: stop.signal,
+				on_output: (stream, bytes) => {
+					if (stream !== "stdout") return;
+					stdout += new TextDecoder().decode(bytes);
+					if (/^\d+\n$/.test(stdout)) ready.resolve(Number(stdout));
+				},
+			}).then(() => ready.reject(new Error("Fixture process exited before reporting its PID")), ready.reject));
+			const pane = `${i + 1}`;
+			writeFileSync(join(bin, `process-${pane}`), JSON.stringify({ pane, foreground: { name: "omp", pid: await ready.promise, cwd, argv } }));
+			return { pane, exited: null, cwd };
+		}));
+		writeFileSync(join(bin, "inspect"), JSON.stringify({ panes, detached: [], sessions: [{ id: "70", name: "Default", tabs: [{ id: "71", name: "test", blocks: panes.map(p => ({ id: p.pane, live: true })) }] }] }));
+		writeFileSync(join(bin, "tern"), `#!/bin/sh\ncase "$1" in\n  inspect) exec /bin/cat "${bin}/inspect";;\n  process) exec /bin/cat "${bin}/process-$2";;\n  *) exit 99;;\nesac\n`, { mode: 0o700 });
+	};
+	return { env, bin, set, observe, dropDir: join(dir.path, "drop"), close: async () => {
+		stop.abort();
+		await Promise.all(children);
+		dir.cleanup();
+	} };
+}
+
+async function cli(env: Record<string, string>) {
+	const child = await runFixtureAsync([process.execPath, CLI, "fleet", "liveset", "--json"], { env, cwd: import.meta.dir });
+	const decode = new TextDecoder();
+	return { rc: child.rc, body: JSON.parse(decode.decode(child.stdout)), error: decode.decode(child.stderr) };
+}
+
+async function send(f: { env: Record<string, string>; dropDir: string }) {
+	const { proveTernCliSend } = await import(SEND) as { proveTernCliSend: typeof Send };
+	const calls: string[][] = [];
+	const result = await proveTernCliSend({
+		session: "test", pane: "tern:1", cwd: project, message: "status update", dropDir: f.dropDir,
+		env: f.env, knownPrefixes: new Set(), deadlineMs: 1, untilDeliveredMs: 0,
+		io: { run: argv => { calls.push(argv); return { code: 1, out: "" }; }, readSessionFile: () => null, wait: async () => {} },
+	});
+	return { result, calls };
+}
+
+async function advisorySend(f: { env: Record<string, string>; dropDir: string }) {
+	const child = await runFixtureAsync([process.execPath, "-e", `
+		import { proveTernCliSend } from './src/send.ts';
+		const result = await proveTernCliSend({ session: 'test', pane: 'tern:1', cwd: '${project}', message: 'status update',
+			dropDir: process.argv[1], knownPrefixes: new Set(), deadlineMs: 1, untilDeliveredMs: 0,
+			io: { run: () => ({code: 1, out: ''}), readSessionFile: () => null, wait: async () => {} } });
+		console.log(JSON.stringify(result));`, f.dropDir], { cwd: join(import.meta.dir, "../.."), env: f.env });
+	const decode = new TextDecoder();
+	return { rc: child.rc, result: JSON.parse(decode.decode(child.stdout)), stderr: decode.decode(child.stderr) };
+}
+
+test("liveset-report-only: a matching native inventory has exactly one matched seat and no drift", async () => {
+	const f = fixture();
+	try {
+		f.set([row({ agent: "Active" }), row({ agent: "Off" }, false)]);
+		await f.observe(["Active"]);
+		const result = await cli(f.env);
+		expect(result.rc, JSON.stringify(result)).toBe(0);
+		expect(result.body.data).toMatchObject({
+			enforcement: "report-only", should_live_and_is: [row({ agent: "Active" })],
+			should_live_but_isnt: [], live_but_shouldnt_be: [], unknown_unmapped: [],
+		});
+	} finally { await f.close(); }
+});
+
+test("liveset-report-only-parent: drift includes absent, asleep but running, and unbound identities", async () => {
+	const f = fixture();
+	try {
+		f.set([row({ agent: "Missing" }), row({ seat: "tern:1" }, false)]);
+		await f.observe(["Sleeping", null]);
+		const result = await cli(f.env);
+		expect(result.rc, JSON.stringify(result)).toBe(1);
+		expect(result.body.data).toMatchObject({ should_live_and_is: [], should_live_but_isnt: [row({ agent: "Missing" })],
+			live_but_shouldnt_be: [row({ seat: "tern:1" }, false)], unknown_unmapped: [{ seat: "tern:2", project }] });
+		const wake = await advisorySend(f);
+		expect(wake.rc).toBe(0);
+		expect(wake.result.code).toBe("PLANE_SEAT_UNBOUND");
+		expect(wake.stderr).toContain("WOULD_REFUSE LIVESET_ASLEEP");
+	} finally { await f.close(); }
+});
+
+test("liveset-asleep-target liveset-enforce: a running but asleep seat cannot get a wake", async () => {
+	const f = fixture();
+	try {
+		f.set([row({ seat: "tern:1" }, false)], "enforce");
+		await f.observe(["Sleeping"]);
+		const result = await cli(f.env);
+		expect(result.rc, JSON.stringify(result)).toBe(1);
+		expect(result.body.data.live_but_shouldnt_be).toEqual([row({ seat: "tern:1" }, false)]);
+		const wake = await send(f);
+		expect(wake.result).toMatchObject({ status: "REFUSED", code: "LIVESET_ASLEEP", sends: 0, drop_path: null });
+		expect(wake.calls).toEqual([]);
+		expect(existsSync(f.dropDir)).toBe(false);
+	} finally { await f.close(); }
+});
+
+test("liveset-missing-file-report-only: the report fails, the wake remains advisory", async () => {
+	const f = fixture();
+	try {
+		const result = await cli(f.env);
+		expect(result.rc).toBe(1);
+		expect(result.body.errors[0].code).toBe("LIVESET_MISSING");
+		const wake = await advisorySend(f);
+		expect(wake.rc).toBe(0);
+		expect(wake.result.code).toBe("PLANE_SEAT_UNBOUND");
+		expect(wake.stderr).toContain("WOULD_REFUSE LIVESET_MISSING");
+	} finally { await f.close(); }
+});
+
+test("liveset-enforce: a bad row fails closed before I/O and an incomplete native read fails the report", async () => {
+	const f = fixture();
+	try {
+		f.set([row({ seat: "tern:1" }), { ...row({ agent: "Broken" }), live: "yes" }], "enforce");
+		const wake = await send(f);
+		expect(wake.result.code).toBe("LIVESET_INVALID");
+		expect(wake.calls).toEqual([]);
+		f.set([row({ seat: "tern:1" })], "enforce");
+		const report = await cli(f.env);
+		expect(report.rc).toBe(1);
+		expect(report.body.errors[0].code).toBe("LIVESET_SNAPSHOT_INCOMPLETE");
+	} finally { await f.close(); }
+});

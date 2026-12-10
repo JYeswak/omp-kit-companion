@@ -184,12 +184,38 @@ to bind an approved receipt to goal dispatch.
 
 ```sh
 omp-kit send SESSION PANE "message" --json   # proves delivery; needs a bead id or --no-bead-reason
+omp-kit fleet liveset --json                  # read-only: desired vs. observed seats
 omp-kit fleet flush-pending --json           # plan: queued bands, frozen turns
 omp-kit scratch plan --json                  # reap report over scratch roots
 omp-kit ci status --json                     # cached CI, never calls GitHub
 omp-kit ci wait --repo OWNER/REPO --sha abc1234 --json # cache events; CI, since now, 3600 s
 omp-kit heavy --label cli-tests -- bun test tests/cli   # load-admitted, nice 10
 ```
+
+`fleet liveset` compares local running seats with the operator-owned
+`~/.config/omp-kit/fleet-liveset.v1.json`. Start with `enforcement: "report-only"`:
+
+```text
+{
+  "schema_version": 1,
+  "enforcement": "report-only",
+  "rows": [
+    { "agent": "ReviewSeat", "project": "/home/operator/projects/example", "live": true, "reason": "Review duty", "decision_id": "ops-42" }
+  ]
+}
+```
+
+Use the exact, case-sensitive agent name or `seat` address (`tern:<block-id>`,
+`tmux:<session>:<window>.<pane>`, or local `conveyor:<lane>`) and an absolute
+project path. `live: false` records an explicit sleep decision. The optional
+`"wake": "operator-only"` counts a live seat without authorizing
+automated wakes. Unlisted targets are not authorized in enforce mode.
+Missing, unwanted or unknown seats and incomplete reads exit 1. The check
+never starts or stops seats.
+
+After reviewing the report, set `enforcement` to `"enforce"` to turn
+would-refuse notices into wake refusals. A missing or unparseable file cannot
+select enforcement. Fleet flush remains disabled until enforcement is on.
 
 `send` verifies delivery through `ntm` or `tern:<block>` with `--window-key EP`.
 Undelivered messages are retained: `PENDING_SUBMIT`, `NOT_DELIVERED`,
@@ -515,7 +541,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit intake` | `intake --from joshua --text TEXT --seat SEAT [--kind rule\|work]` | Record one request, resolve the receiving seat's role, print DO or ROUTE | `omp-kit intake --from joshua --text 'fix this test' --seat chief --json` |
 | `omp-kit value` | `value [--project PATH]` | Measure the project's declared user-value metric against its target | `omp-kit value --project . --json` |
 | `omp-kit imessage` | `imessage poll\|send TEXT\|notify-blocked\|brief` | Poll Joshua's handle into the lead seat (others dropped by hash); reply, push once per key, brief | `omp-kit imessage poll --json` |
-| `omp-kit fleet` | `fleet flush-pending\|respawn [--apply --yes] [--panes SESSION:W.P,...]` | Idle panes with queued input and frozen turns; panes whose omp predates the latest relink (`--apply` respawns named idle panes; busy, frozen, dirty, holding and sessionless panes never touched) | `omp-kit fleet flush-pending --json` |
+| `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn` | Compare desired and observed seats, inspect queued input and frozen turns, or plan a respawn of stale panes | `omp-kit fleet liveset --json` |
 | `omp-kit scratch` | `scratch plan\|release DIR\|index-lock --repo DIR [--apply --yes]` | Preview, release, quarantine and delete scratch. A `PARTIAL` plan shows measured subtotals and `UNKNOWN` row sizes, not a complete cleanup preview. Index-lock reports HELD pid/command and >30 min orphan helpers (`--reap --yes` renames; `--apply` refused) | `omp-kit scratch plan --json` |
 | `omp-kit checkouts` | `checkouts plan\|reap [--idle-days N] [--apply --yes]` | Idle ovnfs checkouts: `reap` archives the diff, then removes | `omp-kit checkouts plan --json` |
 | `omp-kit reserve` | `reserve GLOB... --reason BEAD`, `release GLOB...\|--all`, `reservations [--check-staged]` | Board file reservations, one leased task per glob; `omp-kit release` frees, `omp-kit reservations` lists and audits | `omp-kit reserve 'src/mod/**' --reason ID --json` |

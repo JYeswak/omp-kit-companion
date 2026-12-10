@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { loadFleetLiveset } from "../../src/fleet-liveset.ts";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { parsePsElapsed, reportStalePanes, respawnPanes, shellQuote, splitArgv, type RespawnDeps } from "../../src/fleet-respawn.ts";
 import type { FleetIo, FleetProcess } from "../../src/fleet-flywheel-doctor.ts";
 
@@ -214,6 +218,21 @@ test("planted: without apply nothing is relaunched", () => {
 	expect(result.applied).toBe(false);
 	expect(result.outcomes[0]!.result).toBe("SKIPPED");
 	expect(state.tmuxCalls.filter((argv) => argv[0] === "respawn-pane")).toHaveLength(0);
+});
+
+test("liveset-enforce: respawn never relaunches a ready pane marked asleep", () => {
+	const { io, rd, state } = fake(workerPane("%11", 100, 101, OLD_START, composer(false, null), "/s/a.jsonl", "Agenta"));
+	const home = ownedTmp("respawn-liveset");
+	try {
+		const config = join(home.path, ".config", "omp-kit");
+		mkdirSync(config, { recursive: true });
+		writeFileSync(join(config, "fleet-liveset.v1.json"), JSON.stringify({ schema_version: 1, enforcement: "enforce",
+			rows: [{ seat: "tmux:omp-test:0.1", project: "/Users/josh/Developer/omp-test", live: false, reason: "fixture", decision_id: "fixture-1" }] }));
+		io.liveset = () => loadFleetLiveset({ HOME: home.path });
+		const result = respawnPanes(io, rd, RELINK_AT, "receipt", RELINK_MS, state.processes, ["omp-test:0.1"], true);
+		expect(result.outcomes).toMatchObject([{ result: "SKIPPED", liveset_code: "LIVESET_ASLEEP" }]);
+		expect(state.tmuxCalls.filter(args => args[0] === "respawn-pane")).toEqual([]);
+	} finally { home.cleanup(); }
 });
 
 test("planted: failed post-respawn check stops before the next pane", () => {

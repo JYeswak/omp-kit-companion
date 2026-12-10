@@ -13,6 +13,8 @@ import { defaultTernIo, discoverTernSeatFromInspection, identifyTernSeat, observ
 import type { SessionJournalView, TernObserveOptions, TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { parsePsStart } from "./scratch.ts";
+import { gateFleetWake, livesetProject, loadFleetLiveset, tmuxLivesetTarget } from "./fleet-liveset.ts";
+import type { LivesetRefusal } from "./fleet-liveset.ts";
 
 export const SEND_POLL_MS = 1500;
 export const SEND_DEADLINE_MS = 15000;
@@ -31,6 +33,7 @@ export interface ProvenSend {
 	bead_ids: string[];
 	no_bead_reason: string | null;
 	tmux_socket: string | null;
+	liveset_code?: LivesetRefusal["code"];
 }
 
 /**
@@ -301,6 +304,7 @@ export async function completeDeferredSend(args: {
 	bead_ids: string[];
 	no_bead_reason: string | null;
 	tmux_socket: string | null;
+	beforeSubmit?: () => LivesetRefusal | null;
 }): Promise<ProvenSend> {
 	const shared = { marker: args.marker, sends: args.sends, bead_ids: args.bead_ids, no_bead_reason: args.no_bead_reason, tmux_socket: args.tmux_socket };
 	const capture = () => args.runTmux(["capture-pane", "-p", "-S", "-200", "-t", args.pane]);
@@ -311,6 +315,8 @@ export async function completeDeferredSend(args: {
 		if (got.code === 0 && !paneIsBusy(got.out)) {
 			if (markerInComposer(got.out, args.marker)) {
 				if (!entered) {
+					const held = args.beforeSubmit?.();
+					if (held) return { ...shared, status: "ADMISSION_REFUSED", drop_path: args.dropPath, liveset_code: held.code, detail: held.detail };
 					args.runTmux(["send-keys", "-t", args.pane, "Enter"]);
 					entered = true;
 				}
@@ -442,7 +448,19 @@ export async function proveSend(input: {
 		const id = probed.code === 0 ? /%\d+/.exec(probed.out)?.[0] : undefined;
 		return id ?? `${input.session}:${input.pane}`;
 	})();
-	const slashBaseline = isSlash ? runTmux(["capture-pane", "-p", "-S", "-200", "-t", paneTarget]).out : "";
+	const liveset = loadFleetLiveset(env);
+	const currentTmuxTarget = () => tmuxLivesetTarget(args => {
+		const got = runTmux(args);
+		return got.code === 0 ? got.out : null;
+	}, paneTarget);
+	const checkTmuxWake = (policy: typeof liveset) => {
+		const target = policy.issue || selection.status !== "RESOLVED" ? { project: null, seat: null } : currentTmuxTarget();
+		return gateFleetWake(policy, target, { action: "send", incomplete: target.project === null || !target.seat });
+	};
+	const recheckTmuxWake = () => {
+		const policy = loadFleetLiveset(env);
+		return policy.enforcement === "enforce" ? checkTmuxWake(policy) : null;
+	};
 	const beads = beadAdmission(input.message, input.knownPrefixes, env, input.noBeadReason, () => [process.cwd(),
 		selection.status === "RESOLVED" ? runTmux(["display-message", "-p", "-t", paneTarget, "#{pane_current_path}"]).out.trim() : ""]);
 	const { dispatch, bead_ids, no_bead_reason } = beads;
@@ -455,6 +473,10 @@ export async function proveSend(input: {
 		return { status: "TMUX_AMBIGUOUS", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket: null,
 			detail: `multiple live tmux servers found (${selection.sockets.join(", ")}); nothing was sent` };
 	}
+	const initialHold = liveset.enforcement === "enforce" ? checkTmuxWake(liveset) : null;
+	if (initialHold) return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason,
+		tmux_socket, liveset_code: initialHold.code, detail: initialHold.detail };
+	const slashBaseline = isSlash ? runTmux(["capture-pane", "-p", "-S", "-200", "-t", paneTarget]).out : "";
 	const pollMs = input.pollMs ?? SEND_POLL_MS;
 	const deadlineMs = input.deadlineMs ?? SEND_DEADLINE_MS;
 	const wait = input.wait ?? waitFor;
@@ -516,6 +538,9 @@ export async function proveSend(input: {
 				detail: `no live tmux server found; candidates checked: ${selection.candidates.join(", ")}; message written to ${dropPath}` };
 		}
 		for (let sends = 1; sends <= SEND_MAX_SENDS; sends++) {
+			const held = recheckTmuxWake();
+			if (held) return { status: "ADMISSION_REFUSED", marker, sends: sends - 1, drop_path: null, bead_ids, no_bead_reason,
+				tmux_socket, liveset_code: held.code, detail: held.detail };
 			if (exec.run(["ntm", "send", input.session, "--panes=" + input.pane, text], sendEnv).code !== 0) continue;
 			const started = Date.now();
 			let entered = false;
@@ -545,6 +570,9 @@ export async function proveSend(input: {
 					if (paneIsBusy(got.out)) {
 						receiverActive = true;
 					} else if (!entered && !isSlash) {
+						const holdSubmit = recheckTmuxWake();
+						if (holdSubmit) return { status: "ADMISSION_REFUSED", marker, sends, drop_path: null, bead_ids, no_bead_reason,
+							tmux_socket, liveset_code: holdSubmit.code, detail: `${holdSubmit.detail}; existing draft was not submitted` };
 						runTmux(["send-keys", "-t", paneTarget, "Enter"]);
 						entered = true;
 					}
@@ -562,8 +590,8 @@ export async function proveSend(input: {
 			if (markerSeen && receiverActive) {
 				const busyDropPath = dropMessage(input.dropDir, input.session, input.pane, marker, input.message);
 				if (untilDeliveredMs > 0) {
-					return completeDeferredSend({ runTmux, wait, pollMs, untilDeliveredMs, session: input.session, pane: paneTarget,
-						marker, sends, dropPath: busyDropPath, bead_ids, no_bead_reason, tmux_socket });
+					return await completeDeferredSend({ runTmux, wait, pollMs, untilDeliveredMs, session: input.session, pane: paneTarget,
+						marker, sends, dropPath: busyDropPath, bead_ids, no_bead_reason, tmux_socket, beforeSubmit: recheckTmuxWake });
 				}
 				return { status: "NOT_DELIVERED", marker, sends, drop_path: busyDropPath, detail: `marker stayed in ${input.pane} composer while the pane was busy; Enter withheld to avoid a double submit; recovery copy written to ${busyDropPath}`, bead_ids, no_bead_reason, tmux_socket };
 			}
@@ -573,6 +601,16 @@ export async function proveSend(input: {
 		return { status: "NOT_DELIVERED", marker, sends: SEND_MAX_SENDS, drop_path: dropPath, detail: tailDetail, bead_ids, no_bead_reason, tmux_socket };
 	} finally {
 		releaseLock();
+		// Advisory observation is outside the locked, time-bounded delivery
+		// proof. It never participates in composer admission or submission.
+		if (liveset.enforcement === "report-only") {
+			let hasTmuxRows = false;
+			for (const row of liveset.rows.values()) {
+				if (row.seat?.startsWith("tmux:")) { hasTmuxRows = true; break; }
+			}
+			if (liveset.issue || hasTmuxRows) checkTmuxWake(liveset);
+			else gateFleetWake(liveset, { project: null, seat: paneTarget }, { action: "send" });
+		}
 	}
 }
 
@@ -650,6 +688,11 @@ export async function proveTernCliSend(input: {
 	if (route.route === "refused") return refuse(route.code, route.detail);
 	if (route.route === "tmux") return refuse("TERN_ROUTE_MISMATCH", `${input.pane} is a tmux pane; zero sends`);
 	const cwd = input.cwd ?? process.cwd();
+	const policy = loadFleetLiveset(input.env);
+	if (policy.enforcement === "enforce") {
+		const held = gateFleetWake(policy, { project: livesetProject(cwd), seat: input.pane }, { action: "send", provisional: true });
+		if (held) return refuse(held.code, held.detail);
+	}
 	const beads = beadAdmission(input.message, input.knownPrefixes, input.env ?? process.env, input.noBeadReason, () => [process.cwd(), cwd]);
 	if (beads.required) return refuse("BEAD_REQUIRED", beads.detail, beads.bead_ids, beads.no_bead_reason);
 	const io = input.io ?? defaultTernIo();
@@ -1437,6 +1480,10 @@ export async function deliverToTernSeat(input: {
 		|| typeof input.seat.windowKey !== "string" || paneId === null) {
 		return fail("PLANE_SEAT_UNBOUND", "seat needs a configured session and exact pane id; zero sends");
 	}
+	const liveset = loadFleetLiveset(input.env);
+	const address = { seat: `tern:${paneId}`, project: livesetProject(input.seat.cwd) };
+	const precheck = gateFleetWake(liveset, address, { action: "send", provisional: true });
+	if (precheck) return fail(precheck.code, precheck.detail);
 	// No window key selects the default native control endpoint, never keyboard input.
 	const windowKey = input.seat.windowKey.trim();
 	const steerable = payloadKind.kind === "message";
@@ -1488,6 +1535,10 @@ export async function deliverToTernSeat(input: {
 	if (observation.state === "DEAD") return fail("SEAT_DEAD", "seat pane is dead; zero sends");
 	const steer = steerable && observation.state === "BUSY";
 	if ((observation.state !== "IDLE" && !steer) || observation.runtimeBinding === null) {
+		if (liveset.enforcement === "enforce") {
+			const held = gateFleetWake(liveset, address, { action: "send", incomplete: true });
+			if (held) return fail(held.code, held.detail);
+		}
 		const code = observation.reason === "SESSION_CWD_MISMATCH" ? "PLANE_SEAT_UNBOUND"
 			: observation.reason === "PLANE_SEAT_UNBOUND" || observation.reason === "TERN_WINDOW_UNBOUND"
 				|| observation.reason === "SEAT_REBOUND" || observation.reason === "SEAT_CWD_MISMATCH"
@@ -1521,6 +1572,11 @@ export async function deliverToTernSeat(input: {
 	}
 	if (ob.paneId !== paneId || observation.sessionFile !== ob.sessionFile) {
 		return fail("SEAT_REBOUND", `observed pane ${ob.paneId} is not configured pane ${paneId}; zero sends`);
+	}
+	const target = { ...address, project: livesetProject(observation.fg?.cwd ?? ob.cwd), agent: observedAgent };
+	if (!liveset.issue) {
+		const held = gateFleetWake(liveset, target, { action: "send" });
+		if (held) return fail(held.code, held.detail);
 	}
 	const sessionFile = ob.sessionFile;
 	// ompkit-774u.1.3: the same bounded view the observer decided from (whole within the cap, else head plus
@@ -1685,6 +1741,14 @@ export async function deliverToTernSeat(input: {
 		if (lua === null) {
 			try { rmSync(pendingPath, { force: true }); } catch {}
 			return fail("BLOCK_UNWIREABLE", "block not a bare decimal pane id; zero sends");
+		}
+		const currentLiveset = loadFleetLiveset(input.env);
+		if (currentLiveset.enforcement === "enforce") {
+			const held = gateFleetWake(currentLiveset, target, { action: "send" });
+			if (held) {
+				try { rmSync(pendingPath, { force: true }); } catch {}
+				return fail(held.code, held.detail);
+			}
 		}
 		const ctlPrefix = [ternCtlBin(), ...(windowKey ? ["--window", windowKey] : []), "ctl", "carly"];
 		let luaOk = false;

@@ -18,6 +18,7 @@ import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { readJsonl } from "./kitlib/jsonl.ts";
 import { readPlanningAdmission, type PlanningAdmissionBinding } from "./planning-convert.ts";
 import { AgentChromeError, localAgentChrome } from "./agent-chrome.ts";
+import { gateFleetWake, livesetProject, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts";
 
 export interface ProjectAddExec {
 	run: (argv: readonly string[], opts?: { cwd?: string; env?: Record<string, string>; deadlineMs?: number }) => Promise<{ code: number; out: string; err: string }>;
@@ -600,14 +601,6 @@ export async function applyProjectAdd(input: ProjectAddInput): Promise<{ ok: tru
 	const managed = refuseManagedRepo(paths.fleetWatchPath, session, repo);
 	if (managed !== null) return failed(managed.code, managed.detail, managed.remediation);
 
-	if (input.env.OMP_KIT_AGENT_CHROME === "1") {
-		try { await localAgentChrome(false, { ompProfile: input.profile.trim(), cwd: repo }); }
-		catch (error) {
-			if (!(error instanceof AgentChromeError)) throw error;
-			return failed(error.code, error.message, "Run omp-kit browser ensure --omp-profile NAME --json from the project and fix the refusal before starting seats.");
-		}
-	}
-
 	// Roster names are reused on resume so a retried run never mints duplicates.
 	let rosterText: string | null = null;
 	try {
@@ -629,6 +622,25 @@ export async function applyProjectAdd(input: ProjectAddInput): Promise<{ ok: tru
 			}
 		} catch {
 			return failed("PROJECT_ROSTER_INVALID", `roster ${paths.rosterPath} does not parse`, "Repair the JSON file; the run changed nothing.");
+		}
+	}
+
+	const checkWake = (agents: readonly string[] | null, enforceOnly = false) => {
+		const policy = loadFleetLiveset(input.env, home);
+		if (enforceOnly && policy.enforcement !== "enforce") return null;
+		for (const agent of agents ?? [null]) {
+			const held = gateFleetWake(policy, { project: repo, agent }, { action: "project-add" });
+			if (held) return failed(held.code, held.detail, LIVESET_REMEDIATION);
+		}
+		return null;
+	};
+	const held = checkWake(rosterNames);
+	if (held) return held;
+	if (input.env.OMP_KIT_AGENT_CHROME === "1") {
+		try { await localAgentChrome(false, { ompProfile: input.profile.trim(), cwd: repo }); }
+		catch (error) {
+			if (!(error instanceof AgentChromeError)) throw error;
+			return failed(error.code, error.message, "Run omp-kit browser ensure --omp-profile NAME --json from the project and fix the refusal before starting seats.");
 		}
 	}
 
@@ -656,6 +668,8 @@ if (rosterNames !== null) {
 		}
 	}
 	const [director, ...workers] = agents as [string, ...string[]];
+	const heldAtWrite = checkWake(agents, true);
+	if (heldAtWrite) return heldAtWrite;
 
 	// 2-4. File stores, snapshotting before-bytes for byte-identical undo.
 	const files: StoredFile[] = [];
@@ -775,6 +789,11 @@ if (rosterNames !== null) {
 	const pollMs = input.pollMs ?? 50;
 	const deadlineMs = input.deadlineMs ?? 20_000;
 	const goalText = `/goal set ${directorGoal(input, session, repo)}`;
+	const heldAfterTurnOn = checkWake(agents, true);
+	const heldDirector = gateFleetWake(loadFleetLiveset(input.env, home), { project: repo, agent: director, seat: `tern:${panes.coordinatorPane}` },
+		{ action: "project-add first goal" });
+	if (heldDirector) return failed(heldDirector.code, heldDirector.detail, LIVESET_REMEDIATION, receiptId);
+	if (heldAfterTurnOn) return { ...heldAfterTurnOn, receiptId };
 	const goal = await deliverFirstSeatGoal({
 		seat: { session, pane: `tern:${panes.coordinatorPane}`, cwd: repo }, text: goalText, ...(io === undefined ? {} : { io }),
 		observe, pollMs, deadlineMs, ...(wait === undefined ? {} : { wait }),
@@ -783,6 +802,9 @@ if (rosterNames !== null) {
 		return failed("PROJECT_GOAL_UNPROVEN", `director goal has no consumption proof: ${goal.detail}`, "Inspect the seat, then deliver by hand; the session entry carries the created panes.", receiptId);
 	}
 	for (let index = 0; index < workers.length; index++) {
+		const heldWorker = gateFleetWake(loadFleetLiveset(input.env, home), { project: repo, agent: workers[index]!, seat: `tern:${panes.workerPanes[index]!}` },
+			{ action: "project-add orientation" });
+		if (heldWorker) return failed(heldWorker.code, heldWorker.detail, LIVESET_REMEDIATION, receiptId);
 		const oriented = await deliverFirstSeatGoal({
 			seat: { session, pane: `tern:${panes.workerPanes[index]!}`, cwd: repo },
 			text: workerOrientation(input, session, repo, index, workers.length), ...(io === undefined ? {} : { io }),
@@ -1256,6 +1278,9 @@ export async function deliverGoalResume(input: {
 	const knownIds = recordIdsOf(journalView.tail.toString("utf8"));
 	const lua = buildNativeSendTurn(paneId, "/goal resume");
 	if (lua === null) return failed("BLOCK_UNWIREABLE", "block not a bare decimal pane id; zero sends", "Repair the project registration; the goal was not changed.");
+	const held = gateFleetWake(loadFleetLiveset(input.env), { project: livesetProject(observation.fg?.cwd ?? ob.cwd), seat: `tern:${paneId}`, agent: observation.fg?.agentName ?? null },
+		{ action: "project goal resume" });
+	if (held) return failed(held.code, held.detail, LIVESET_REMEDIATION);
 	let dispatched = false;
 	try {
 		dispatched = io.run([ternCtlBin(), "ctl", "carly", "lua", lua]).code === 0;
@@ -1403,6 +1428,11 @@ async function deliverGoalParkLeg(input: {
 	const knownIds = recordIdsOf(journalView.tail.toString("utf8"));
 	const interrupt = buildNativeInterruptTurn(paneId);
 	if (interrupt === null) return failed("BLOCK_UNWIREABLE", "block not a bare decimal pane id; zero sends", "Repair the project registration; the goal was not changed.");
+	if (input.kind === "drop") {
+		const held = gateFleetWake(loadFleetLiveset(input.env), { project: livesetProject(observation.fg?.cwd ?? ob.cwd), seat: `tern:${paneId}`, agent: observation.fg?.agentName ?? null },
+			{ action: "project goal drop" });
+		if (held) return failed(held.code, held.detail, LIVESET_REMEDIATION);
+	}
 	let interrupted = false;
 	try {
 		interrupted = io.run([ternCtlBin(), "ctl", "carly", "lua", interrupt]).code === 0;
@@ -1605,6 +1635,7 @@ export async function applyProjectGoal(input: ProjectGoalInput): Promise<{ ok: t
 		pollMs, deadlineMs, untilDeliveredMs: deadlineMs, gate: sendGate, ...(wait === undefined ? {} : { wait }),
 	});
 	if (admissionRefusal) return admissionRefusal;
+	if (sent.status === "REFUSED" && sent.code.startsWith("LIVESET_")) return failGoal(sent.code, sent.detail, LIVESET_REMEDIATION);
 	if (sent.status !== "OK" || sent.sessionFile === null) {
 		const reread = await readDirectorGoalState({ session: input.session, pane, repo: located.entry.repo, env: input.env, io });
 		const state = reread.ok

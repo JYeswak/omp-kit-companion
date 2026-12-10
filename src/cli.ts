@@ -15,7 +15,7 @@ import { cpus, loadavg } from "node:os";
 import { createInterface } from "node:readline";
 import { isatty } from "node:tty";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
-import { COMMANDS, GLOBAL_FLAGS, REFUSAL_DATA_SCHEMA, commandFlags, findCommand, type Command, type Flag } from "./commands.ts";
+import { COMMANDS as BASE_COMMANDS, GLOBAL_FLAGS, REFUSAL_DATA_SCHEMA, commandFlags, findCommand as findRegisteredCommand, type Command, type Flag } from "./commands.ts";
 import { RELEASE_DATA } from "./release-assets.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { run as runBounded, runSync as runBoundedSync } from "./kitlib/run.ts";
@@ -113,6 +113,7 @@ import { SHA_PATTERN, discoverFleetRepos, formatShaText, lookupSha, type ShaRunn
 import { admitActuator, type AdmissionInput } from "./actuator-admission.ts";
 import { auditReservationAge } from "./reservation-age.ts";
 import { flushPending, inspectFleetScope, liveFleetIo, logFlushReport } from "./fleet-flywheel-doctor.ts";
+import { gateFleetWake, inspectFleetLiveset, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts";
 import { applyActivationManifest, inspectActivation, liveActivationDeps, recordOptOut, updatePostApplyEnvelope } from "./activation.ts";
 import { inspectOwnership, liveOwnershipIo } from "./ownership-doctor.ts";
 import { inspectMissionRch, liveMissionRchIo } from "./mission-rch.ts";
@@ -149,6 +150,19 @@ import { selftestFrontend } from "../skills/frontend-foundations/scripts/check-s
 const SCHEMA_VERSION = "1";
 const PROOF_CLASSES = ["G1 registration", "G2 payload", "G3 prefixes", "G4 isolated live", "installed files", "project shadow", "effective profile"] as const;
 const EXIT_CODES = { success: 0, finding: 1, usage_or_blocked: 2, unavailable: 3, retryable: 4, not_run: 77 } as const;
+
+const LIVESET_SETS = ["should_live_and_is", "should_live_but_isnt", "live_but_shouldnt_be", "unknown_unmapped"] as const;
+const livesetCommand: Command = {
+	name: "liveset", flags: [], usage: "fleet liveset", example: "omp-kit fleet liveset --json", runnable: false,
+	description: "Read-only comparison of desired and observed fleet seats; exit 1 on drift or incomplete evidence",
+	dataSchema: { type: "object", required: ["overall", "path", "enforcement", ...LIVESET_SETS],
+		properties: { overall: { enum: ["OK", "FINDINGS"] }, path: { type: "string" }, enforcement: { enum: ["report-only", "enforce"] },
+			...Object.fromEntries(LIVESET_SETS.map(name => [name, { type: "array", items: { type: "object" } }])) } },
+};
+const COMMANDS = BASE_COMMANDS.map(command => command.name === "fleet"
+	? { ...command, usage: "fleet liveset|flush-pending|respawn", description: "Inspect and operate on fleet seats", subcommands: [...(command.subcommands ?? []), livesetCommand] }
+	: command);
+const findCommand = (name: string, children: readonly Command[] = COMMANDS) => findRegisteredCommand(name, children);
 
 export type CliResult = PresentationResult;
 export type ParsedCommand = { command: Command; parent?: Command; flags: ReadonlyMap<string, string | true>; argument?: string; commandArgs?: readonly string[]; json: boolean; robot: boolean };
@@ -3234,6 +3248,10 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 		return refusal("UNKNOWN_JOB", `Unknown service job: ${request.argument ?? "(none)"}`,
 			`Known jobs: ${Object.keys(KNOWN_JOBS).join(", ")}.`);
 	}
+	if (sub === "run" && names.includes("fleet-flush")) {
+		const held = gateFleetWake(loadFleetLiveset(process.env, home), { project: null }, { action: "fleet-flush", flush: true, provisional: true });
+		if (held) return refusal(held.code, held.detail, LIVESET_REMEDIATION);
+	}
 	if (platform !== "darwin" && platform !== "linux") {
 		return { code: 3, data: { overall: "UNAVAILABLE", job: names.join(",") },
 			errors: [{ code: "UNSUPPORTED_PLATFORM", message: `Service lifecycle supports macOS launchd and Linux systemd, not ${platform}`,
@@ -3966,7 +3984,8 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			const report = flushPending(liveFleetIo(), true);
 			try { logFlushReport(fleetFlushLogPath(home), report, Date.now()); } catch {}
 			lock.release();
-			return { code: report.overall === "UNAVAILABLE" ? 3 : 0, data: { job: job.name, ...report }, verification: "UNVERIFIED" };
+			return { code: report.overall === "UNAVAILABLE" ? 3 : report.liveset_code || report.panes.some(pane => pane.liveset_code) ? 1 : 0,
+				data: { job: job.name, ...report }, verification: "UNVERIFIED" };
 		}
 		if (job.name === "scratch-reaper") {
 			if (bodyVersion === null) {
@@ -4173,6 +4192,11 @@ async function sendCommand(request: ParsedCommand): Promise<CliResult> {
 	if (result.status === "BEAD_REQUIRED") {
 		return refusal("BEAD_REQUIRED", "A work dispatch must cite a bead id (kernel inv 4: beads are the execution substrate)",
 			"Nothing was sent: cite the bead from br ready, or create it first; for a deliberate exception pass --no-bead-reason \"<why>\".");
+	}
+	if (result.liveset_code) {
+		if (result.sends === 0) return refusal(result.liveset_code, result.detail, LIVESET_REMEDIATION);
+		return { code: 1, data: { overall: "REFUSED", ...result }, verification: "UNVERIFIED",
+			errors: [{ code: result.liveset_code, message: result.detail, remediation: "Inspect the existing draft and any recovery copy; no further keys were sent." }] };
 	}
 	if (result.status === "ADMISSION_REFUSED") {
 		return refusal("ADMISSION_REFUSED", result.detail, "The send was refused by pause/custody admission; nothing was sent.");
@@ -4556,7 +4580,7 @@ function bridgeDeliver(dropDir: string, config: BridgeConfig): (text: string) =>
 	return async text => {
 		const proved = await proveSend({ session: target.session, pane: target.pane, message: text, dropDir,
 			noBeadReason: "imessage-bridge relay of Joshua's iMessage text; not a work dispatch", env: process.env });
-		return { ok: proved.status === "OK" || proved.status === "DELIVERED", marker: proved.marker, code: proved.status };
+		return { ok: proved.status === "OK" || proved.status === "DELIVERED", marker: proved.marker, code: proved.liveset_code ?? proved.status };
 	};
 }
 
@@ -5130,12 +5154,22 @@ registerCommandHandler("ci wait", async (request) => {
 	return { code: data.overall === "PASS" ? 0 : data.overall === "FAIL" ? 1 : 3, data, verification: "UNVERIFIED" };
 });
 async function fleetCommand(request: ParsedCommand): Promise<CliResult> {
-	if (request.command.name !== "flush-pending") return refusal("UNKNOWN_FLEET_COMMAND", `Unknown fleet subcommand: ${request.command.name}`, "Run omp-kit help fleet for exact grammar.");
+	if (request.command.name === "liveset") {
+		const { ok, data, errors } = inspectFleetLiveset();
+		const text = !request.json ? [`Fleet liveset (${data.enforcement}) — ${data.path}`, ...LIVESET_SETS.flatMap(name => [
+			`${name} (${data[name].length})`,
+			...data[name].map(row => `  ${row.agent ?? row.seat ?? "unknown"} in ${row.project ?? "unknown project"}${row.reason ? ` — ${row.reason}` : ""}`),
+		])].join("\n") : null;
+		return { code: ok ? 0 : 1, data: { overall: ok ? "OK" : "FINDINGS", ...data, ...(text ? { text } : {}) },
+			errors: errors.map(error => ({ code: error.code, message: error.detail, remediation: "Check the operator file and native runtime evidence; nothing was changed." })), verification: errors.length > 0 ? "UNVERIFIED" : "PERFORMED" };
+	}
 	const report = flushPending(liveFleetIo(), request.flags.has("--apply"));
 	if (report.overall === "UNAVAILABLE") return { code: 3, data: report, errors: [{ code: "TMUX_UNAVAILABLE", message: "No live tmux server answered list-panes", remediation: "Run on the fleet host; set TMUX_TMPDIR when the fleet uses a private socket directory." }], verification: "UNVERIFIED" };
-	return { code: report.panes.some((pane) => pane.result === "STILL_STUCK") ? 1 : 0, data: report, verification: report.applied ? "PERFORMED" : "UNVERIFIED" };
+	if (report.liveset_code) return refusal(report.liveset_code, "Fleet flush is not admitted by the operator liveset", LIVESET_REMEDIATION);
+	return { code: report.panes.some((pane) => pane.result === "STILL_STUCK" || pane.liveset_code) ? 1 : 0, data: report, verification: report.applied ? "PERFORMED" : "UNVERIFIED" };
 }
 registerCommandHandler("fleet flush-pending", fleetCommand);
+registerCommandHandler("fleet liveset", fleetCommand);
 
 /** Live RespawnDeps for fleet respawn: ps start times, pane agent identity
  * and exclusive holds come from local read-only probes. */
@@ -5233,7 +5267,7 @@ async function respawnCommand(request: ParsedCommand): Promise<CliResult> {
 		return { code: 0, data: { overall: "OK", applied: false, panes: report.panes }, verification: "UNVERIFIED" };
 	}
 	const result = respawnPanes(io, liveRespawnDeps(), relink?.createdAt ?? null, "no applied plugin relink receipt found", relink?.ms ?? 0, processes, selection, true);
- const failed = result.outcomes.some((outcome) => outcome.result === "FAILED");
+	const failed = result.outcomes.some((outcome) => outcome.result === "FAILED" || outcome.liveset_code);
 	return { code: failed ? 1 : 0, data: { overall: failed ? "FINDINGS" : "OK", applied: result.applied, panes: result.outcomes }, verification: result.applied ? "PERFORMED" : "UNVERIFIED" };
 }
 registerCommandHandler("fleet respawn", respawnCommand);

@@ -8,7 +8,7 @@ import { checkPlistContract, checkSystemdContract } from "../../src/service-cont
 import { collectBrowserProcesses } from "../../src/browser-doctor.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run, runSync } from "../../src/kitlib/run.ts";
-import { fixtureDeadlineS, fixtureLoad, mutableFixtureRoot } from "./fixture-process.ts";
+import { fixtureDeadlineS, fixtureLoad, mutableFixtureRoot, runFixtureAsync } from "./fixture-process.ts";
 import { pollUntil } from "../../src/kitlib/poll.ts";
 import { createHash } from "node:crypto";
 import { defaultLiveness } from "../../src/scratch.ts";
@@ -81,6 +81,18 @@ function fixture(): { home: string; launcher: string; watch: string } {
   writeFileSync(watch, "{}\n");
   return { home, launcher, watch };
 }
+
+test("liveset-enforce: fleet-flush service is disabled before its launcher is inspected in report-only", async () => {
+  const { home } = fixture();
+  const config = join(home, ".config", "omp-kit");
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(config, "fleet-liveset.v1.json"), JSON.stringify({ schema_version: 1, enforcement: "report-only", rows: [] }));
+  const result = await runFixtureAsync([process.execPath, resolve(import.meta.dir, "../../src/cli.ts"), "service", "run", "fleet-flush", "--json"],
+    { cwd: home, env: { ...process.env, HOME: home } });
+  expect(result.rc).toBe(2);
+  expect(JSON.parse(new TextDecoder().decode(result.stdout)).errors[0].code).toBe("LIVESET_FLUSH_DISABLED");
+  expect(existsSync(join(home, ".local", "state", "omp-kit", "fleet-flush.jsonl"))).toBe(false);
+});
 
 function runner(calls: string[][], behavior?: (args: readonly string[]) => ServiceRunResult) {
   let disabledLabel: string | undefined;

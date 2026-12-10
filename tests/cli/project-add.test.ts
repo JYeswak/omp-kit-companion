@@ -49,6 +49,27 @@ test("wake health uses the configured state root and handles absent seat records
 		task.cleanup();
 	}
 });
+test("liveset-enforce: project add cannot mint unknown seats or turn on a sleeping roster", async () => {
+	const f = await fixture();
+	try {
+		const config = join(f.env.HOME!, ".config", "omp-kit", "fleet-liveset.v1.json");
+		const row = (agent: string, live: boolean) => ({ agent, project: f.repo, live, reason: "fixture", decision_id: "fixture-1" });
+		writeFileSync(config, JSON.stringify({ schema_version: 1, enforcement: "enforce", rows: [row("Director", true), row("Worker", false)] }));
+		const args = ["project", "add", f.repo, "--session", "skillgrowth", "--workers", "1", "--profile", "codex", "--apply", "--yes", "--json"];
+		const unregistered = await cli(f, args);
+		expect(JSON.parse(unregistered.out).errors[0].code).toBe("LIVESET_UNMAPPED");
+		writeFileSync(f.rosterPath, JSON.stringify({ sessions: { skillgrowth: { director: "Director", workers: ["Worker"] } } }));
+		const refused = await cli(f, args);
+		expect(JSON.parse(refused.out).errors[0].code).toBe("LIVESET_ASLEEP");
+		expect(f.mail.calls).toEqual([]);
+		expect(existsSync(join(f.repo, ".omp", "fleet.json"))).toBe(false);
+		expect(existsSync(f.sessionFile(f.directorBlock))).toBe(false);
+	} finally {
+		f.killDecoys();
+		f.mail.server.stop(true);
+	}
+}, fixtureDeadlineS(30) * 1000);
+
 test("PROJECTADD1 fixture apply writes stores, delivers the goal with proof, and undo restores byte-identically", async () => {
 	const f = await fixture();
 	try {

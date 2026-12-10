@@ -12,6 +12,8 @@
 import { composerHasText } from "./send.ts";
 import { paneIsBusy } from "./fleet-watch.ts";
 import type { FleetIo, FleetProcess } from "./fleet-flywheel-doctor.ts";
+import { gateFleetWake, livesetProject } from "./fleet-liveset.ts";
+import type { LivesetRefusal } from "./fleet-liveset.ts";
 export type RespawnVerdict =
 	| "READY"
 	| "SKIP-BUSY"
@@ -298,6 +300,7 @@ export interface RespawnOutcome {
 	id: string;
 	result: "RESPAWNED" | "SKIPPED" | "FAILED";
 	reason: string;
+	liveset_code?: LivesetRefusal["code"];
 }
 
 export function respawnPanes(
@@ -337,6 +340,15 @@ export function respawnPanes(
 		if (argv === null) {
 			outcomes.push({ pane, id: target.id, result: "FAILED", reason: "launch argv unparseable or session file missing; refusing" });
 			continue;
+		}
+		const policy = io.liveset?.();
+		if (policy) {
+			const project = livesetProject(target.cwd);
+			const held = gateFleetWake(policy, { project, seat: `tmux:${pane}`, agent: deps.resolveAgent(target.id) }, { action: "fleet-respawn", incomplete: project === null });
+			if (held) {
+				outcomes.push({ pane, id: target.id, result: "SKIPPED", reason: held.detail, liveset_code: held.code });
+				continue;
+			}
 		}
 		const relaunched = io.tmux(["respawn-pane", "-k", "-t", target.id, "-c", target.cwd, "zsh", "-lc", argv.map(shellQuote).join(" ")]);
 		const rest = (reason: string): void => {

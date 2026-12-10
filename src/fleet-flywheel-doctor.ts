@@ -12,6 +12,8 @@ import { admitActuator, type AdmissionInput } from "./actuator-admission.ts";
 import { paneIsBusy } from "./fleet-watch.ts";
 import { tmuxSocketArgs } from "./tmux-socket.ts";
 export { tmuxSocketArgs } from "./tmux-socket.ts";
+import { gateFleetWake, loadFleetLiveset, tmuxLivesetTarget } from "./fleet-liveset.ts";
+import type { FleetLiveset, LivesetRefusal } from "./fleet-liveset.ts";
 
 export const DIRECTOR_IDLE_LIMIT_MS = 20 * 60_000;
 export const PURGATORY_WINDOW_MS = 2 * 60 * 60_000;
@@ -34,6 +36,7 @@ export interface FleetIo {
 	mailSends(sinceUs: number): MailSends[] | string;
 	readFile(path: string): string | null;
 	git(repo: string, args: readonly string[]): string | null;
+	liveset?: () => FleetLiveset;
 }
 
 /** Session transcripts live under ~/.omp/agent/sessions or ~/.omp/profiles/<name>/agent/sessions. */
@@ -322,8 +325,8 @@ export function inspectStuckPending(io: FleetIo): Finding[] {
 	return rows;
 }
 
-export type FlushResult = PendingPane & { result: "PLANNED" | "STARTED" | "STILL_STUCK" | "ALERTED" | "REPORTED" | "SKIPPED_CHANGED" | "ADMISSION_REFUSED"; keys_sent: string[] };
-export type FlushReport = { overall: "OK" | "CHANGED" | "FINDINGS" | "UNAVAILABLE"; applied: boolean; panes: FlushResult[]; stale_steer: StaleSteer[]; frozen_turn: FrozenTurn[] };
+export type FlushResult = PendingPane & { result: "PLANNED" | "STARTED" | "STILL_STUCK" | "ALERTED" | "REPORTED" | "SKIPPED_CHANGED" | "ADMISSION_REFUSED"; keys_sent: string[]; liveset_code?: LivesetRefusal["code"] };
+export type FlushReport = { overall: "OK" | "CHANGED" | "FINDINGS" | "UNAVAILABLE"; applied: boolean; panes: FlushResult[]; stale_steer: StaleSteer[]; frozen_turn: FrozenTurn[]; liveset_code?: LivesetRefusal["code"] };
 
 /**
  * Plan (default) or apply. Alt+Up is limited to one complete queued message over
@@ -331,6 +334,11 @@ export type FlushReport = { overall: "OK" | "CHANGED" | "FINDINGS" | "UNAVAILABL
  * nonempty draft and no remaining band. Captures and key sends are not atomic.
  */
 export function flushPending(io: FleetIo, apply: boolean, admission?: AdmissionInput): FlushReport {
+	const policy = apply ? io.liveset?.() : undefined;
+	if (policy) {
+		const held = gateFleetWake(policy, { project: null }, { action: "fleet-flush", flush: true, provisional: true });
+		if (held) return { overall: "FINDINGS", applied: false, panes: [], stale_steer: [], frozen_turn: [], liveset_code: held.code };
+	}
 	const scan = scanPending(io);
 	if (scan === null) return { overall: "UNAVAILABLE", applied: apply, panes: [], stale_steer: [], frozen_turn: [] };
 	const panes: FlushResult[] = scan.pending.map((pane) => {
@@ -342,6 +350,12 @@ export function flushPending(io: FleetIo, apply: boolean, admission?: AdmissionI
 		const now = viewPane(io, pane.pane_id);
 		if (!now || now.busyMs !== null || pendingAction(now) !== "FLUSH") return { ...pane, result: "SKIPPED_CHANGED", keys_sent: [] };
 		const sent: string[] = [];
+		const checkWake = () => {
+			const current = io.liveset?.();
+			return current ? gateFleetWake(current, tmuxLivesetTarget(io.tmux, pane.pane_id), { action: "fleet-flush", flush: true }) : null;
+		};
+		const held = checkWake();
+		if (held) return { ...pane, result: "ADMISSION_REFUSED", keys_sent: sent, liveset_code: held.code };
 		if (io.tmux(["send-keys", "-t", pane.pane_id, "M-Up"]) === null) return { ...pane, result: "STILL_STUCK", keys_sent: sent };
 		sent.push("M-Up");
 		io.sleep(400);
@@ -351,6 +365,8 @@ export function flushPending(io: FleetIo, apply: boolean, admission?: AdmissionI
 			|| !dequeued.composer || dequeued.composer !== now.band!.messages[0]!.trim()) {
 			return { ...pane, result: "SKIPPED_CHANGED", keys_sent: sent };
 		}
+		const heldAfterDequeue = checkWake();
+		if (heldAfterDequeue) return { ...pane, result: "ADMISSION_REFUSED", keys_sent: sent, liveset_code: heldAfterDequeue.code };
 		if (io.tmux(["send-keys", "-t", pane.pane_id, "Enter"]) === null) return { ...pane, result: "STILL_STUCK", keys_sent: sent };
 		sent.push("Enter");
 		for (let waited = 1000; waited <= FLUSH_VERIFY_MS; waited += 1000) {
@@ -565,5 +581,6 @@ export function liveFleetIo(env: NodeJS.ProcessEnv = process.env): FleetIo {
 		},
 		readFile: (path) => { try { return readFileSync(path, "utf8"); } catch { return null; } },
 		git: (repo, args) => run("git", ["-C", repo, ...args]),
+		liveset: () => loadFleetLiveset(env),
 	};
 }

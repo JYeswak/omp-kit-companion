@@ -6,6 +6,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fleetPolicyState } from "./fleet-policy";
 import { run } from "../src/kitlib/run.ts";
 import { WAKE_ASSIGNED_READY, WAKE_AWAITED_ANSWER, WAKE_CREATOR_COMPLETED, type BoardClient, type BoardEvent, DEFAULT_MAIL_BACKEND, boardActor, boardClientFromEnv, boardEventsAfter, boardHead, boardSeedOwned, isChiefSeat } from "../src/board-events.ts";
+import { gateFleetWake, livesetProject, loadFleetLiveset } from "../src/fleet-liveset.ts";
+import { ternPaneId } from "../src/plane-tern.ts";
 
 const BOARD_WAIT_S = 25;
 const BOARD_RETRY_MS = 10_000;
@@ -296,6 +298,22 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 	let path = "";
 	let cwd = "";
 
+	function wakeAllowed(): boolean {
+		const pane = env.TERN_PANE ? ternPaneId(env.TERN_PANE) : null;
+		const policy = loadFleetLiveset(env, home);
+		const target = { agent, project: livesetProject(project), seat: pane ? `tern:${pane}` : null };
+		const log = (line: string, status = "WOULD_REFUSE") => {
+			try {
+				const ledger = join(home, ".local", "state", "omp-kit", "fleet-liveset-wake.jsonl");
+				mkdirSync(join(ledger, ".."), { recursive: true });
+				appendFileSync(ledger, JSON.stringify({ ts: now().toISOString(), recipient: agent, project_key: project, status, detail: line, backend }) + "\n");
+			} catch { /* Advisory logging cannot suppress a wake. */ }
+		};
+		const held = gateFleetWake(policy, target, { action: "inbox-wake", log });
+		if (held) log(`${held.code}: ${held.detail}`, "REFUSED");
+		return held === null;
+	}
+
 	/** RESTARTRACE1 (J-2026-10-26-20): the registry naming this seat's project lists a Tern block only while omp runs
 	 *  in it, so a restarted seat can start before it is re-listed (lead 2026-10-26: omp up 17:26:51Z, block re-listed
 	 *  17:27:06Z). The project and its fleet policy are resolved on every tick until on, then kept for this process. */
@@ -376,7 +394,7 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 			const elapsed = pendingSince !== null ? nowMs - pendingSince : 0;
 			const due = holdMs <= 0 ? pending.length > 0
 				: pending.length > 1 || (pending.length > 0 && pendingSince !== null && (elapsed >= BOARD_MAX_HOLD_MS || (quiet && elapsed >= holdMs)));
-			if (due) {
+			if (due && wakeAllowed()) {
 				const batch = pending.splice(0);
 				pendingSince = null;
 				pi.sendMessage({ customType: "kit-inbox-wake", content: boardWakeText(agent!, batch), display: true },
@@ -395,7 +413,7 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 				}
 			}
 			const awaitingChanged = awaiting.length !== saved.awaiting.length || awaiting.some((id, i) => id !== saved.awaiting[i]);
-			if (got.cursor !== saved.cursor || fresh.length > 0 || got.learned.length > 0 || got.learnedCreated.length > 0 || awaitingChanged || due || seeded !== saved.seeded) {
+			if (got.cursor !== saved.cursor || fresh.length > 0 || got.learned.length > 0 || got.learnedCreated.length > 0 || awaitingChanged || (due && pending.length === 0) || seeded !== saved.seeded) {
 				writeBoardState(boardPath, { agent: agent!, actor, cursor: got.cursor, delivered: [...delivered], owned, created, awaiting, seeded, pending, pendingSince }, now());
 			}
 			return true;
@@ -439,7 +457,7 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 			const fresh = got.events.filter(e => e.from !== agent && (e.kind === "to" || e.kind === "cc")
 				&& e.cursor > after && !delivered.has(e.message_id));
 			if (fresh.length > 0) {
-				// J-2026-11-09-02: every agent wakes on its mail; no fleet stop or paused goal silences it.
+				if (!wakeAllowed()) return; // Keep the cursor so a newly authorized seat can consume the event.
 				pi.sendMessage({ customType: "kit-inbox-wake", content: wakeText(agent!, fresh), display: true },
 					{ deliverAs: "followUp", triggerTurn: true });
 				const ledger = join(home, ".local", "state", "omp-kit", "mail-wake.jsonl");

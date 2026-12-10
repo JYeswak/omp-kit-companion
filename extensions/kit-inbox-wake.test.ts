@@ -70,6 +70,24 @@ describe("kit-inbox-wake", () => {
 		expect(ledger.map(r => [r.message_id, r.status, r.recipient])).toEqual([[69601, "WOKEN_INPROCESS", "PeachLeopard"], [69602, "WOKEN_INPROCESS", "PeachLeopard"]]);
 	});
 
+	test("liveset-enforce: a cross-project namesake does not wake and its event remains retriable", async () => {
+		const feed = { events: [event(69641, 101)], next_cursor: 101, tail_cursor: 101 };
+		const f = fixture([{ events: [], next_cursor: 100, tail_cursor: 100 }, feed, feed]);
+		const config = join(f.dir, ".config", "omp-kit", "fleet-liveset.v1.json");
+		const set = (project: string) => writeFileSync(config, JSON.stringify({ schema_version: 1, enforcement: "enforce",
+			rows: [{ agent: "PeachLeopard", project, live: true, reason: "fixture", decision_id: "fixture-1" }] }));
+		set("/other");
+		const h = harness(f.deps);
+		await h.start();
+		await h.tick();
+		expect(h.sent).toEqual([]);
+		expect(readFileSync(join(f.dir, ".local", "state", "omp-kit", "fleet-liveset-wake.jsonl"), "utf8")).toContain("LIVESET_UNMAPPED");
+		set("/repo");
+		await h.tick();
+		expect(h.sent).toMatchObject([{ triggerTurn: true, deliverAs: "followUp" }]);
+		expect(f.calls).toEqual([null, 100, 100]);
+	});
+
 	// J-2026-11-09-02 (mail wake is on for every agent): MAILSTOP1 stored 192 mails to the lead unwoken behind a
 	// paused worker session row. A stopped project, a paused goal and unreadable fleet state each still wake.
 	test.each(["project-stopped", "goal-paused", "fleet-unreadable"] as const)("planted: a %s seat still gets its follow-up wake", async kind => {

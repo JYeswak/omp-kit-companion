@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { describeFullTestProducer } from "../../src/full-test-runner.ts";
 import { busyElapsedMs, flushPending, inspectCommunicationPurgatory, inspectDirectorDoingWork, inspectFleetScope, inspectRetainedEvidence, inspectStuckPending, liveFleetIo, parseComposer, parseQueuedBand, tmuxSocketArgs, type FleetIo, type MailSends } from "../../src/fleet-flywheel-doctor.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
+import { loadFleetLiveset } from "../../src/fleet-liveset.ts";
 
 const NOW = Date.parse("2026-10-09T18:00:00Z");
 const MIN = 60_000;
@@ -284,6 +285,28 @@ test("band over an idle empty composer is STUCK_PENDING and --apply sends M-Up t
 	const report = flushPending(io, true);
 	expect(sent).toEqual([{ pane: "%100", keys: ["M-Up"] }, { pane: "%100", keys: ["Enter"] }]);
 	expect(report).toMatchObject({ overall: "CHANGED", panes: [{ result: "STARTED", keys_sent: ["M-Up", "Enter"] }] });
+});
+
+test.each([
+	["report-only", true, "LIVESET_FLUSH_DISABLED", []],
+	["enforce", false, "LIVESET_ASLEEP", []],
+	["enforce", true, undefined, ["M-Up", "Enter"]],
+] as const)("liveset-enforce: flush with %s and live %s emits only admitted keys", (enforcement, live, code, keys) => {
+	const dir = ownedTmp("flush-liveset");
+	try {
+		const config = join(dir.path, ".config", "omp-kit");
+		mkdirSync(config, { recursive: true });
+		writeFileSync(join(config, "fleet-liveset.v1.json"), JSON.stringify({ schema_version: 1, enforcement,
+			rows: [{ seat: "tmux:cfsios:0.1", project: "/repo", live, reason: "fixture", decision_id: "fixture-1" }] }));
+		const sent: SentKeys = [];
+		const io = directorIo(pendingPane(FLUSH_BAND, 3, [RESTORED_DRAFT, STARTED]), "cfsios", sent);
+		const tmux = io.tmux;
+		io.tmux = args => args[0] === "display-message" ? "cfsios:0.1\t/repo\n" : tmux(args);
+		io.liveset = () => loadFleetLiveset({ HOME: dir.path });
+		const report = flushPending(io, true);
+		expect(report.liveset_code ?? report.panes[0]?.liveset_code).toBe(code);
+		expect(sent.flatMap(row => row.keys)).toEqual([...keys]);
+	} finally { dir.cleanup(); }
 });
 
 test("no spinner after the flush is STILL_STUCK", () => {

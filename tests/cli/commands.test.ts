@@ -78,6 +78,16 @@ function robot(args: string[], root: string, path?: string) {
 	return { ...result, data };
 }
 
+test("liveset-enforce: the regular CLI advertises a read-only liveset and rejects apply", () => {
+	const dir = workspace();
+	const help = run(["help", "fleet liveset"], dir);
+	expect(help.code).toBe(0);
+	expect(help.stdout).toContain("Read-only comparison");
+	const result = robot(["fleet", "liveset", "--apply", "--json"], dir);
+	expect(result.code).toBe(2);
+	expect(result.data.errors[0].code).toBe("INVALID_FLAG");
+});
+
 function snapshot(root: string, prefix = ""): string[] {
 	return readdirSync(root).sort().flatMap((name) => {
 		const path = join(root, name);

@@ -16,6 +16,8 @@ import kitAgentMailGuard, {
 import type { FlywheelContext, FlywheelExecOptions, FlywheelExecResult, FlywheelToolCallEvent, FlywheelToolCallResult } from "./kit-flywheel-guard";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
 import { run } from "../src/kitlib/run.ts";
+import { createMailWake } from "./kit-mail-wake.ts";
+import { runFixtureAsync } from "../tests/cli/fixture-process.ts";
 
 let freshSeq = 0;
 /** A unique empty child dir under an owned parent; the parent's cleanup removes it. */
@@ -1043,6 +1045,40 @@ test("MAILWAKE1.2 a persisted Tern send records its row, and removing its identi
 	expect(rows).toContainEqual(expect.objectContaining({ message_id: 8126, recipient: "BlueLake", status: "UNSIGNALED" }));
 	rmSync(identityFile);
 	expect(code(await h.mail(cwd, "send_message", send(), "unbound-after-delete"))).toBe("IDENTITY_UNBOUND");
+});
+
+test("liveset-enforce: persisted Kit Mail cannot wake an asleep recipient through send", async () => {
+	const home = ownedTmp("mail-liveset");
+	try {
+		const project = home.path;
+		const config = join(project, ".config", "omp-kit");
+		mkdirSync(config, { recursive: true });
+		writeFileSync(join(config, "fleet-liveset.v1.json"), JSON.stringify({ schema_version: 1, enforcement: "enforce",
+			rows: [{ seat: "tern:91", project, live: false, reason: "fixture", decision_id: "fixture-1" }] }));
+		const identity = join(project, ".config", "agent-mail", "identity", createHash("sha1").update(project).digest("hex").slice(0, 12));
+		mkdirSync(identity, { recursive: true });
+		writeFileSync(join(identity, "tern-91"), JSON.stringify({ name: "BlueLake" }));
+		const bin = join(project, "bin");
+		mkdirSync(bin);
+		for (const tool of ["ntm", "tmux"]) writeFileSync(join(bin, tool), "#!/bin/sh\nexit 99\n", { mode: 0o700 });
+		let refusalCode: unknown;
+		const wake = createMailWake({ home: project, fastWaitMs: 2000, untilDeliveredS: 0, exec: async (command, args) => {
+			if (command === "tern") return { code: 0, stdout: JSON.stringify({ sessions: [{ tabs: [{ name: "fixture",
+				blocks: [{ id: 91, cwd: project, live: true }] }] }], panes: [{ pane: 91, cwd: project }] }), stderr: "" };
+			expect(command).toBe("omp-kit");
+			const child = await runFixtureAsync([process.execPath, join(import.meta.dir, "../src/cli.ts"), ...args],
+				{ cwd: project, env: { HOME: project, PATH: `${bin}:/usr/bin:/bin` } });
+			const decode = new TextDecoder();
+			const stdout = decode.decode(child.stdout);
+			refusalCode = JSON.parse(stdout).errors[0].code;
+			return { code: child.rc ?? 1, stdout, stderr: decode.decode(child.stderr) };
+		} });
+		await wake.beforeSend("off", "send_message", { sender_name: "PlumRaven", to: ["BlueLake"], subject: "Routine report" }, project);
+		const patch = await wake.afterSend({ toolCallId: "off", content: [{ type: "text", text: JSON.stringify({ id: 8127 }) }] });
+		expect(refusalCode).toBe("LIVESET_ASLEEP");
+		expect(JSON.stringify(patch)).toContain("UNSIGNALED");
+		expect(JSON.parse(readFileSync(wake.ledgerPath, "utf8"))).toMatchObject({ message_id: 8127, recipient: "BlueLake", status: "WAKE_FAILED" });
+	} finally { home.cleanup(); }
 });
 
 test("MAILWAKE1.2 an uncorrelatable send is refused before persistence", async () => {

@@ -16,7 +16,7 @@ mkdirSync(scratchRoot, { recursive: true });
 const scratchTmp = ownedTmp("send-test", { root: scratchRoot });
 const scratch = scratchTmp.path;
 afterAll(() => scratchTmp.cleanup());
-const testEnv = { ...process.env, TMUX_TMPDIR: join(scratchRoot, "managed") };
+const testEnv = { ...process.env, HOME: scratch, TMUX_TMPDIR: join(scratchRoot, "managed") };
 delete testEnv.TMUX;
 
 // RELFLAKE1 (ompkit-1ra0d.109): the longest fixture socket is `<root>/.tmux-sockets/tmux-<uid>/default`, and sun_path
@@ -61,6 +61,7 @@ function echoPane(capturesBeforeEcho: number, sendRc: number[] = []): { exec: Se
 					if (code === 0) lastText = argv[argv.length - 1] ?? "";
 					return { code, out: code === 0 ? "sent" : "ntm failed" };
 				}
+				if (!argv.includes("capture-pane")) return { code: 1, out: "" };
 				taken.captures++;
 				taken.captureArgv.push(argv);
 				return { code: 0, out: taken.captures >= capturesBeforeEcho ? lastText : "nothing yet" };
@@ -570,6 +571,25 @@ test("TERN2.4 OK: exact USER entry past the cursor proves delivery with sessionF
 	expect(fake.runs.some((argv) => argv.includes("paste") || argv.includes("keys") || argv.includes("send"))).toBe(false);
 	expect(fake.sent[0]).toBe(`[from agent GoldenStone via omp-kit send]\nhello\n[${r.marker}]`);
 	expect(r.marker).toMatch(MARKER_SHAPE);
+});
+
+test.each([
+	["/repo", true, "PROVEN", 1],
+	["/repo", false, "LIVESET_ASLEEP", 0],
+	["/other", true, "LIVESET_UNMAPPED", 0],
+] as const)("liveset-enforce: project %s and live %s yield %s before native dispatch", async (project, live, code, sends) => {
+	const home = ownedTmp("send-liveset");
+	try {
+		const config = join(home.path, ".config", "omp-kit");
+		mkdirSync(config, { recursive: true });
+		writeFileSync(join(config, "fleet-liveset.v1.json"), JSON.stringify({ schema_version: 1, enforcement: "enforce",
+			rows: [{ agent: "A", project, live, reason: "fixture", decision_id: "fixture-1" }] }));
+		const fake = ternFake({ respond: journalsUser() });
+		const result = await deliverTern(fake, "hello", { env: { HOME: home.path, AGENT_NAME: "GoldenStone" } });
+		expect(result.code).toBe(code);
+		expect(carlyRuns(fake)).toBe(sends);
+		if (sends === 0) expect(result.drop_path).toBeNull();
+	} finally { home.cleanup(); }
 });
 
 test("SENDX1 on Tern: the native turn targets only the configured window and pane; proof reads only the bound session file", async () => {
