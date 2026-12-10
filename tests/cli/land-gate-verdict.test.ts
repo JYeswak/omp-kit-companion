@@ -1,10 +1,10 @@
 /** GATEVERDICT1: a gate PASS is reusable only for the exact inputs that produced it. */
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import {
-	VERDICT_SCHEMA, gateVerdictDir, gateVerdictFromRun, gateVerdictKeyId, judgeDigest,
+	VERDICT_SCHEMA, appendGateVerdictReuse, gateVerdictDir, gateVerdictFromRun, gateVerdictKeyId, judgeDigest,
 	pruneGateVerdicts, readGateVerdict, runtimeDigest, selectionDigest, writeGateVerdict,
 	type GateVerdictKey,
 } from "../../src/land-gate-verdict.ts";
@@ -108,4 +108,20 @@ test("a symlinked record is refused, and pruning keeps the newest", () => {
 test("the store directory derives from the git dir, never the worktree", () => {
 	expect(gateVerdictDir("/repo/.git")).toBe("/repo/.git/omp-kit/gate-verdicts");
 	expect(gateVerdictDir(null)).toBeNull();
+});
+
+test("reuse audit records one line per reuse and stays bounded", () => {
+	const dir = scratch();
+	const key = baseKey();
+	const record = gateVerdictFromRun({ key, greenLine: `FRESH-GATE: GREEN commit=${key.candidate}`, candidate: key.candidate, elapsedMs: 140_000 });
+	expect(record).not.toBeNull();
+	appendGateVerdictReuse(dir, record!, 3, 2);
+	appendGateVerdictReuse(dir, record!, 4, 2);
+	appendGateVerdictReuse(dir, record!, 5, 2);
+	const rows = readdirSync(dir).includes("reuse.jsonl") ? readFileSync(join(dir, "reuse.jsonl"), "utf8").trim().split("\n") : [];
+	expect(rows).toHaveLength(2);
+	const last = JSON.parse(rows.at(-1)!);
+	expect(last.key).toBe(gateVerdictKeyId(key));
+	expect(last.judgedMs).toBe(140000);
+	expect(last.elapsedMs).toBe(5);
 });

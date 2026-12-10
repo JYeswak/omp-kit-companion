@@ -184,3 +184,31 @@ export function pruneGateVerdicts(dir: string, keep: number): number {
 	}
 }
 
+
+/**
+ * One line per reuse, so the reuse share is measurable without a special run. Bounded: the file is rewritten to
+ * the newest `keep` lines once it grows past them. Never throws, and never carries a verdict of its own.
+ */
+export function appendGateVerdictReuse(
+	dir: string | null, record: GateVerdictRecord, elapsedMs: number | null, keep = 200,
+): void {
+	if (dir === null) return;
+	const path = join(dir, "reuse.jsonl");
+	const line = JSON.stringify({
+		ts: Date.now(),
+		candidate: record.key.candidate,
+		base: record.key.base,
+		key: gateVerdictKeyId(record.key),
+		judgedMs: record.elapsedMs,
+		elapsedMs,
+	});
+	try {
+		mkdirSync(dir, { recursive: true });
+		let rows: string[] = [];
+		try {
+			rows = readFileSync(path, "utf8").split("\n").filter((row) => row.length > 0);
+		} catch { /* first reuse */ }
+		rows.push(line);
+		writeFileSync(path, `${rows.slice(-keep).join("\n")}\n`, { mode: 0o600 });
+	} catch { /* the audit is best-effort; the reuse itself already succeeded */ }
+}

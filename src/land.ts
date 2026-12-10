@@ -11,7 +11,7 @@ import { resolvePaneForSessionFileSync, type SeatSessionDeps } from "./seat-from
 import { paneSeatName } from "../extensions/kit-seat-identity.ts";
 import { authorizeSourceAct } from "./source-authority.ts";
 import {
-	VERDICT_SCHEMA, gateVerdictDir, gateVerdictFromRun, judgeDigest,
+	VERDICT_SCHEMA, appendGateVerdictReuse, gateVerdictDir, gateVerdictFromRun, judgeDigest,
 	readGateVerdict as readLandGateVerdict, runtimeDigest, selectionDigest, writeGateVerdict,
 	type GateVerdictKey,
 } from "./land-gate-verdict.ts";
@@ -2503,8 +2503,12 @@ async function exactParentCandidateGate(repo: string, candidate: string, base: s
 	const cacheDir = landGateVerdictStore(repo);
 	const cacheKey = process.env.OMP_KIT_LAND_GATE_VERDICT === "on" ? landGateVerdictKey(repo, candidate, base) : null;
 	if (cacheDir !== null && cacheKey !== null) {
+		const lookupStarted = Date.now();
 		const cached = readLandGateVerdict(cacheDir, cacheKey, candidate);
-		if (cached !== null) return null;
+		if (cached !== null) {
+			appendGateVerdictReuse(cacheDir, cached, Date.now() - lookupStarted);
+			return null;
+		}
 	}
 	const parent = await exportParentGate(repo, base);
 	if (parent === null)

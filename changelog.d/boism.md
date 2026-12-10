@@ -1,0 +1,1 @@
+- A reused land gate verdict now appends one bounded JSONL audit line with the verdict's runtime and the lookup's cost, so the reuse share is measurable from real lands.
