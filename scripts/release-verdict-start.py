@@ -365,6 +365,52 @@ def bisect(db: sqlite3.Connection, root: Path, order: list[str], owners: dict[st
     return culprit
 
 
+def apply_tip_verdict(db: sqlite3.Connection, root: Path, rows: list, tip_sha: str, evidence: dict,
+                      terminal_seen: set, *, settle_tip: bool) -> str:
+    """Settle what one tip verdict settles: itself, the older requests it covers, or the culprit a bisect names.
+
+    BATCHQUAL1 (ompkit-xnnjm, Joshua J-2026-12-06-07): only the frontier tip is judged. A PASS tip covers every
+    older request; a FAIL tip is bisected to its culprit, which alone is notified. So one suite run settles a
+    whole batch instead of one run per landed commit.
+
+    WORKERHOLD1 (ompkit-sv861): a verdict read back from a previous wake takes this same path with
+    `settle_tip=False`, so the tip is never posted twice (the pre-push suite pins three posts, never four) and
+    the older requests still get covered or bisected instead of the worker spinning under its lock.
+    """
+    owners = dict((row[0], row[2]) for row in rows)
+    older = [row[0] for row in rows if row[0] != tip_sha and row[0] not in terminal_seen]
+    order = list(reversed(older))  # oldest first
+    if evidence["result"] == "PASS":
+        if settle_tip:
+            settle(db, root, tip_sha, owners.get(tip_sha), evidence)
+        terminal_seen.add(tip_sha)
+        covered(db, order, tip_sha)
+        terminal_seen.update(order)
+        return "handled"
+    if not order:
+        # A lone red tip: the post is the whole verdict, and nothing was narrowed, so no culprit is claimed.
+        if settle_tip:
+            settle(db, root, tip_sha, owners.get(tip_sha), evidence)
+        terminal_seen.add(tip_sha)
+        return "handled"
+    if settle_tip:
+        settle(db, root, tip_sha, owners.get(tip_sha), evidence, notify_fail=False)
+    terminal_seen.add(tip_sha)
+    anchor = newest_pass(root, order)
+    candidates = order[anchor + 1:] if anchor is not None else order
+    culprit = bisect(db, root, candidates, owners, tip_sha, evidence)
+    if culprit is None:
+        return "left-open"
+    for sha in order:
+        if sha in terminal_seen or sha == culprit:
+            continue
+        with db:
+            db.execute("UPDATE requests SET done=1 WHERE sha=?", (sha,))
+        terminal_seen.add(sha)
+        log(f"settled after bisect: {sha}")
+    return "handled"
+
+
 def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
     attempted: set[str] = set()
     checked_due: set[str] = set()
@@ -376,9 +422,26 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
     with ThreadPoolExecutor(max_workers=1) as pool:
         while time.monotonic() < deadline:
             finished_sha, finished_evidence = None, None
+            tip_read_back = False
             if active is not None and active[1].done():
                 finished_sha, finished_evidence = active[0], active[1].result(timeout=0)
                 active = None
+            # WORKERHOLD1 (ompkit-sv861): a wake that finds the tip already settled reads its verdict back
+            # instead of judging it again - and used to stop there, so the older requests could never be
+            # covered or bisected and the loop spun, holding the worker lock and printing nothing, until the
+            # 3*RUN_S deadline. Measured 2026-12-10: a second wake after the midpoint cleared made no progress
+            # for 96 s (faulthandler: line 466 sleep), and a canonical worker held the lock 3 h 42 m.
+            # The read-back verdict takes the same path as a fresh one, below.
+            if active is None and finished_sha is None:
+                tip_now = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
+                tip_now_sha = tip_now[0] if tip_now is not None else None
+                if tip_now_sha is not None:
+                    settled_now = db.execute("SELECT done FROM requests WHERE sha=?", (tip_now_sha,)).fetchone()
+                    if settled_now is not None and settled_now[0] == 1:
+                        read_back = readback(root, tip_now_sha)
+                        if read_back is not None:
+                            finished_sha, finished_evidence = tip_now_sha, read_back
+                            tip_read_back = True
             # BATCHQUAL1 (ompkit-xnnjm, Joshua J-2026-12-06-07): only the frontier tip is judged. A PASS tip
             # covers every older request; a FAIL tip is bisected to its culprit, which alone is notified. So
             # one suite run settles a whole batch instead of one run per landed commit.
@@ -389,40 +452,14 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                 tip = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
                 tip_sha = tip[0] if tip is not None else None
                 if finished_sha == tip_sha and finished_evidence is not None:
-                    owners = dict((row[0], row[2]) for row in rows)
-                    older = [row[0] for row in rows if row[0] != finished_sha and row[0] not in terminal_seen]
-                    order = list(reversed(older))  # oldest first
-                    if finished_evidence["result"] == "PASS":
-                        settle(db, root, finished_sha, owners.get(finished_sha), finished_evidence)
-                        terminal_seen.add(finished_sha)
-                        covered(db, order, finished_sha)
-                        terminal_seen.update(order)
-                    elif not order:
-                        # A lone red tip: the post is the whole verdict, and nothing was narrowed, so no
-                        # culprit is claimed for it.
-                        settle(db, root, finished_sha, owners.get(finished_sha), finished_evidence)
-                        terminal_seen.add(finished_sha)
-                    else:
-                        settle(db, root, finished_sha, owners.get(finished_sha), finished_evidence,
-                               notify_fail=False)
-                        terminal_seen.add(finished_sha)
-                        anchor = newest_pass(root, order)
-                        candidates = order[anchor + 1:] if anchor is not None else order
-                        culprit = bisect(db, root, candidates, owners, finished_sha, finished_evidence)
-                        if culprit is None:
-                            # A batch that cannot narrow is left durable for the next wake: settling it would
-                            # record a verdict nobody reached, and holding the lock would stall every other
-                            # land for hours.
-                            log("batch left open: the bisect could not judge a midpoint")
-                            return
-                        if culprit is not None:
-                            for sha in order:
-                                if sha in terminal_seen or sha == culprit:
-                                    continue
-                                with db:
-                                    db.execute("UPDATE requests SET done=1 WHERE sha=?", (sha,))
-                                terminal_seen.add(sha)
-                                log(f"settled after bisect: {sha}")
+                    verdict_kind = apply_tip_verdict(db, root, rows, finished_sha, finished_evidence,
+                                                     terminal_seen, settle_tip=not tip_read_back)
+                    if verdict_kind == "left-open":
+                        # A batch that cannot narrow is left durable for the next wake: settling it would
+                        # record a verdict nobody reached, and holding the lock would stall every other
+                        # land for hours.
+                        log("batch left open: the bisect could not judge a midpoint")
+                        return
             for sha, created, owner, overdue in rows:
                 if sha in terminal_seen:
                     continue
@@ -449,6 +486,7 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                 # as None, which is a miss and re-judges (LAND1-G).
                 evidence = readback(root, tip_sha) if settled is not None and settled[0] == 1 else None
                 if evidence is not None:
+                    # Already settled and read back above (or in the previous wake): nothing to judge.
                     terminal_seen.add(tip_sha)
                 else:
                     active = (tip_sha, pool.submit(judge, root, tip_sha))

@@ -109,11 +109,14 @@ CREATE INDEX IF NOT EXISTS open_requests ON requests(id) WHERE done=0;`);
 	// world, which is how a bound that must survive a wake is proved.
 	const read = (path: string) => existsSync(path) ? readFileSync(path, "utf8") : "";
 	const runWake = async (): Promise<void> => {
+		// FLAKEWAKE1: the offset must be taken BEFORE the launch. A worker that finishes in a millisecond of the
+		// launch (wake 2 here, with its records already on disk) appends its completion line before `seen` is read,
+		// and the wait then watches empty text forever - measured 2026-12-10: 136 s per failure against a 60 s wait.
+		const seen = read(log).length;
 		const launched = run(["sh", "-c", 'log=$1; shift; exec "$@" </dev/null >>"$log" 2>&1', "sh", log,
 			"python3", "-B", "scripts/release-verdict-start.py", work, "--reconcile"]);
 		expect(launched.rc).toBe(0);
 		const until = Date.now() + fixtureDeadlineS(60) * 1000;
-		const seen = read(log).length;
 		while (!/reconciliation finished|cannot list the existing verdict store/.test(read(log).slice(seen))) {
 			if (Date.now() > until) throw new Error(`worker did not finish:\n${read(log)}\n${read(join(work, "judged"))}`);
 			await Bun.sleep(50);
