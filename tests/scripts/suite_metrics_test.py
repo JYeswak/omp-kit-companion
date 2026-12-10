@@ -378,7 +378,7 @@ class SuiteMetricsNativeLogTests(unittest.TestCase):
 class SuiteMetricsCancellationTests(unittest.TestCase):
     @contextmanager
     def running(self, stage: bool, *, file_deadline: float = 30,
-                supervisor_deadline: float | None = None
+                outer_budget_after_ready: bool = False
                 ) -> Iterator[tuple[Future[RunResult], int, dict[str, socket.socket], Path]]:
         with owned_tmp("suite-cancel-test") as directory:
             root = Path(directory)
@@ -418,9 +418,31 @@ class SuiteMetricsCancellationTests(unittest.TestCase):
                            "--path", "native.py", "--runner", "python3", "--cwd", directory,
                            "--tree", "a" * 40, "--deadline", str(file_deadline),
                            "--loopback-port", str(port), "--", sys.executable, str(fixture)]
-            if supervisor_deadline is not None:
-                command = [sys.executable, str(ROOT / "scripts/pysafe.py"), "run",
-                           "--timeout", str(supervisor_deadline), "--", *command]
+            if outer_budget_after_ready:
+                # The real outer supervisor must expire with both native roles
+                # already blocked. Give startup its own real watchdog below;
+                # only the outer supervisor's view of the clock is adjustable.
+                command = [sys.executable, "-c", """
+from pathlib import Path
+import sys
+import time
+
+sys.path.insert(0, sys.argv[1])
+import pysafe
+
+expire = Path(sys.argv[2])
+budget = float(sys.argv[3])
+
+class ReadinessClock:
+    def monotonic(self):
+        return time.monotonic() + (budget if expire.exists() else 0)
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+pysafe.time = ReadinessClock()
+pysafe.run_main(lambda: pysafe._cli(["run", "--timeout", sys.argv[3], "--", *sys.argv[4:]]))
+""", str(ROOT / "scripts"), str(root / "expire-outer"), "30", *command]
             # Report the runner-owned PID, then exec the real supervisor without
             # changing that PID. This is a test fixture, not a production API.
             command = [
@@ -546,7 +568,9 @@ class SuiteMetricsCancellationTests(unittest.TestCase):
                     self.assertFalse(json.loads((root / "summary.json").read_text())["complete"])
 
     def test_outer_budget_expiry_cancels_nested_stage_and_native_groups(self) -> None:
-        with self.running(True, supervisor_deadline=4) as (future, _supervisor, channels, root):
+        with self.running(True, outer_budget_after_ready=True) as (future, _supervisor, channels, root):
+            self.assertFalse(future.done(), "outer supervisor settled before readiness was released")
+            (root / "expire-outer").touch()
             result = future.result(timeout=15)
             self.assertEqual(result.rc, 124, result.stderr)
             for role, connection in channels.items():
