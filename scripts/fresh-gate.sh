@@ -305,9 +305,12 @@ disk_pressure_flag() {
 		scan_budget=${FRESH_GATE_SCRATCH_SCAN_S:-5}
 		# No temp file: the scan's own stdout is the carrier, and a killed scan emits the marker below.
 		# Every `du` runs inside the background subshell and feeds a shell variable, so the outer pipe is
-		# written once, at the end. Killing the subshell therefore closes the capture immediately; a
-		# `du | sort | head` pipeline in the job would leave `du` holding the pipe open and the "bound"
-		# would still block for the whole walk (measured: 131 s at a 3 s budget before this shape).
+		# written once, at the end. A `du | sort | head` pipeline in the job would leave `du` holding the
+		# pipe open and the "bound" would block for the whole walk (measured: 131 s at a 3 s budget). This
+		# shape releases the capture when the IN-FLIGHT entry exits, so the real bound is the budget plus
+		# one entry, not the budget: measured 8.21 s at a 0 s budget against an 8 s stand-in entry, and
+		# ~5-6 s of overshoot against this host's real entries (0-506 ms each). The overshoot is bounded
+		# and stated rather than claimed away.
 		scan_raw=$(
 			(
 				tab=$(printf '\t')
