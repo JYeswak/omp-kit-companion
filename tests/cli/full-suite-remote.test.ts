@@ -5,8 +5,7 @@
 // the real ones.
 import { afterAll, expect, test } from "bun:test";
 import { copyTreeSync } from "./fixture-copy.ts";
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -72,7 +71,7 @@ async function fixture(name: string, failing = false): Promise<Fixture> {
 	const bin = join(dir, "bin");
 	for (const path of [join(repo, "tests", "cli"), join(repo, "tests", "scripts"), join(repo, "scripts"), hosts, bin]) mkdirSync(path, { recursive: true });
 	// The runner sources the candidate's own kitlib-tmp.sh for every suite's private scratch.
-	cpSync(join(repoRoot, "scripts", "kitlib-tmp.sh"), join(repo, "scripts", "kitlib-tmp.sh"));
+	copyTreeSync(join(repoRoot, "scripts", "kitlib-tmp.sh"), join(repo, "scripts", "kitlib-tmp.sh"));
 	const pass = (label: string) => `import { expect, test } from "bun:test";\ntest("${label}", () => expect(1).toBe(1));\n`;
 	writeFileSync(join(repo, "tests/cli/alpha.test.ts"), pass("alpha"));
 	writeFileSync(join(repo, "tests/cli/beta.test.ts"), failing

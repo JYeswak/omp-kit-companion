@@ -3,6 +3,7 @@ import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSyn
 import { join, relative, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { copyTreeSync } from "./fixture-copy.ts";
+import { runFixture } from "./fixture-process.ts";
 
 afterAll(() => cleanupAllOwnedTmp());
 
@@ -52,25 +53,44 @@ test("copyTreeSync copies this checkout's src/ byte for byte", () => {
 
 // COPYSOCKET1 (ompkit-s0wo9): a UNIX socket left in a fixture template by an earlier case aborted the
 // next copy with ENOTSUP in 6 ms, and the gate read that abort as a RED assertion in 125 cases at once.
-test("copyTreeSync skips a socket left in the tree and names it, instead of aborting the copy", async () => {
-	const { createServer } = await import("node:net");
-	const root = ownedTmp("fixture-copy-socket").path;
+test("copyTreeSync skips and reports each socket, FIFO and device without aborting the copy", () => {
+	const root = ownedTmp("fixture-copy-special").path;
 	const source = join(root, "source"), copy = join(root, "copy");
-	mkdirSync(join(source, "hooks"), { recursive: true });
-	writeFileSync(join(source, "hooks", "pre-commit"), "#!/bin/sh\n");
+	const hooks = join(source, "hooks");
+	mkdirSync(hooks, { recursive: true });
+	writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\n");
 	writeFileSync(join(source, "top.txt"), "top\n");
-	const socketPath = join(source, "hooks", "live.sock");
-	const server = createServer();
-	await new Promise<void>(resolve => server.listen(socketPath, resolve));
-	try {
-		const skipped: string[] = [];
-		copyTreeSync(source, copy, skipped);
-		expect(lstatSync(join(copy, "hooks"))?.isDirectory()).toBe(true);
-		expect(readFileSync(join(copy, "hooks", "pre-commit"), "utf8")).toBe("#!/bin/sh\n");
-		expect(readFileSync(join(copy, "top.txt"), "utf8")).toBe("top\n");
-		expect(files(copy)).not.toContain("hooks/live.sock");
-		expect(skipped).toEqual([socketPath]);
-	} finally {
-		server.close();
-	}
+	const fifoPath = join(hooks, "lease.fifo");
+	const fifo = runFixture(["mkfifo", fifoPath], { cwd: hooks });
+	expect(fifo.rc, new TextDecoder().decode(fifo.stderr)).toBe(0);
+
+	const deviceCopy = join(root, "device");
+	// Bind relative to the child cwd so a deep gate TMPDIR cannot overflow sun_path.
+	const result = runFixture([process.execPath, "--eval", `
+		import { createServer } from "node:net";
+		import { copyTreeSync } from ${JSON.stringify(import.meta.resolve("./fixture-copy.ts"))};
+		const server = createServer();
+		const { promise, resolve, reject } = Promise.withResolvers();
+		server.once("error", reject);
+		server.listen("live.sock", resolve);
+		await promise;
+		try {
+			copyTreeSync(${JSON.stringify(source)}, ${JSON.stringify(copy)});
+			copyTreeSync("/dev/null", ${JSON.stringify(deviceCopy)});
+		} finally {
+			server.close();
+		}
+	`], { cwd: hooks, label: "copy special fixture entries" });
+	const diagnostics = new TextDecoder().decode(result.stderr);
+	expect(result.rc, diagnostics).toBe(0);
+	expect(lstatSync(join(copy, "hooks")).isDirectory()).toBe(true);
+	expect(readFileSync(join(copy, "hooks", "pre-commit"), "utf8")).toBe("#!/bin/sh\n");
+	expect(readFileSync(join(copy, "top.txt"), "utf8")).toBe("top\n");
+	expect(files(copy)).toEqual(["hooks/pre-commit", "top.txt"]);
+	expect(files(root)).not.toContain("device");
+	expect(diagnostics.trim().split("\n").sort()).toEqual(
+		[join(hooks, "live.sock"), fifoPath, "/dev/null"]
+			.map(path => `fixture copy: skipping ${path}: is not a file, a directory or a symlink`)
+			.sort(),
+	);
 });

@@ -1,1 +1,1 @@
-- Fixture copies skip sockets, FIFOs and devices by name instead of aborting the case, so a `cpSync` of a template that carries a socket no longer reads as a failing assertion.
+- Fixture copies report each skipped socket, FIFO or device without aborting test setup before assertions run.
