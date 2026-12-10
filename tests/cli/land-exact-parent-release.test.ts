@@ -151,6 +151,35 @@ function landThroughOverlay(setup: ExactParentSetup, cli: string) {
 	return { status: run.rc === null || run.rc < 0 ? 1 : run.rc, body, data: body.data as LandData, stderr };
 }
 
+test("a pin is deleted only once origin/main reaches the candidate", async () => {
+	const { pruneCandidatePin } = await landUnderTest();
+	const dir = ownedTmp("pin-prune").path;
+	const run = (...args: string[]) => {
+		const result = runSync(["git", "-C", dir, ...args], { deadline_s: fixtureDeadlineS(10) });
+		if (result.rc !== 0) throw new Error(`git ${args.join(" ")}: ${new TextDecoder().decode(result.stderr)}`);
+		return new TextDecoder().decode(result.stdout).trim();
+	};
+	run("init", "-q", "-b", "main");
+	run("config", "user.email", "fixture@local");
+	run("config", "user.name", "fixture");
+	run("config", "core.hooksPath", "/dev/null");
+	writeFileSync(join(dir, "a.txt"), "1\n");
+	run("add", "a.txt");
+	run("commit", "-qm", "base");
+	writeFileSync(join(dir, "b.txt"), "2\n");
+	run("add", "b.txt");
+	run("commit", "-qm", "candidate");
+	const candidate = run("rev-parse", "HEAD");
+	run("update-ref", "refs/omp-kit/land-candidates/" + candidate, candidate);
+	run("update-ref", "refs/remotes/origin/main", candidate + "^");
+	// Planted control: origin/main does not reach it, so the pin must survive.
+	expect(pruneCandidatePin(dir, candidate)).toBe(false);
+	expect(run("for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates/")).toContain(candidate);
+	run("update-ref", "refs/remotes/origin/main", candidate);
+	expect(pruneCandidatePin(dir, candidate)).toBe(true);
+	expect(run("for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates/")).toBe("");
+});
+
 test("refused land with a post-creation refusal removes the exact-parent checkout", () => {
 	const setup = exactParentSetup("reviewed");
 	const run = landThroughOverlay(setup, landOverlayCli());

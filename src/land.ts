@@ -2642,6 +2642,17 @@ export type ExactParentReleaseRunners = {
  * snapshotted first. A snapshot refusal, a diverged main or a failed `ovnfs rm` keeps the checkout: custody
  * never discards unique bytes. `ovnfs rm` is retried once, and only when it timed out or was killed.
  */
+/**
+ * LANDLEAK2: a pin exists so a refused land can still remove its checkout. Once origin/main reaches the
+ * candidate, main is the proof, so the pin is deleted; until then deleting it would destroy the only
+ * reference to the bytes. Pure read + one update-ref; never throws.
+ */
+export function pruneCandidatePin(repo: string, candidate: string): boolean {
+	const pin = "refs/omp-kit/land-candidates/" + candidate;
+	if (git(repo, ["merge-base", "--is-ancestor", candidate, "refs/remotes/origin/main"]).code !== 0) return false;
+	return git(repo, ["update-ref", "-d", pin]).code === 0;
+}
+
 export async function releaseExactParentCheckout(input: {
 	repo: string; candidate: string; name: string; checkout: string; runners: ExactParentReleaseRunners;
 }): Promise<ExactParentCheckoutRelease> {
@@ -2886,6 +2897,9 @@ async function landExactParentBody(repo: string, request: ParsedCommand): Promis
 	} finally {
 		release = await releaseExactParentCheckout({ repo, candidate, name, checkout, runners });
 	}
+	// LANDLEAK2: once origin/main contains the candidate, the pin has done its job; the release proof then
+	// holds from main, and leaving the ref would accumulate one per successful land.
+	if (published) pruneCandidatePin(repo, candidate);
 	const released = release.removed
 		? release.snapshot === null ? `the private checkout ${name} was removed` : `the private checkout ${name} was removed after snapshot ${release.snapshot}`
 		: `the private checkout ${name} was kept: ${release.reason ?? "the release did not run"}; remove it with ovnfs rm ${name}`;
