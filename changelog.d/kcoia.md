@@ -1,0 +1,2 @@
+### Fixed
+- `tests/cli/heavy.test.ts` signal cases now run with the forged healthy statfs preload (`forgeHealthyStatfs`) so they pass on hosts below the disk floor (HEAVYSTATFS1 ompkit-kcoia). The previous direct spawns read the host's real disk and were refused with `DISK_HEAVY_REFUSED` below 10% free. A new case `signal release ignores a below-floor disk` proves the isolation and fails without the preload (`HEAVY_SIGNAL_NO_PRELOAD=1`).

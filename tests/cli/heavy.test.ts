@@ -185,7 +185,7 @@ test.concurrent("the child runs ten nice points above its parent when the platfo
 test.concurrent("SIGINT releases the slot with exit 130", async () => {
 	const root = fixture();
 	configure(root, { slots: 1, max_wait_s: 30 });
-	const child = Bun.spawn([process.execPath, entry, "heavy", "--label", "interruptible", "--", "sleep", "30"], {
+	const child = Bun.spawn([process.execPath, "--preload", forgeHealthyStatfs, entry, "heavy", "--label", "interruptible", "--", "sleep", "30"], { // kitlib: fixture spawn, the point of it
 		cwd: root,
 		env: heavyEnv(root),
 		stdin: "ignore", stdout: "ignore", stderr: "pipe",
@@ -202,7 +202,7 @@ test.concurrent("SIGINT releases the slot with exit 130", async () => {
 test.concurrent("SIGTERM releases the slot with exit 143", async () => {
 	const root = fixture();
 	configure(root, { slots: 1, max_wait_s: 30 });
-	const child = Bun.spawn([process.execPath, entry, "heavy", "--label", "terminable", "--", "sleep", "30"], {
+	const child = Bun.spawn([process.execPath, "--preload", forgeHealthyStatfs, entry, "heavy", "--label", "terminable", "--", "sleep", "30"], { // kitlib: fixture spawn, the point of it
 		cwd: root,
 		env: heavyEnv(root),
 		stdin: "ignore", stdout: "ignore", stderr: "pipe",
@@ -213,6 +213,55 @@ test.concurrent("SIGTERM releases the slot with exit 143", async () => {
 	expect(code).toBe(143);
 	expect(readdirSync(join(root, "state", "omp-kit", "load", "jobs")).filter((name) => name.endsWith(".json"))).toEqual([]);
 // Same measured cause as above.
+}, fixtureDeadlineS(30) * 1000);
+
+test.concurrent("signal release ignores a below-floor disk", async () => {
+	const root = fixture();
+	configure(root, { slots: 1, max_wait_s: 30 });
+	const usePreload = process.env.HEAVY_SIGNAL_NO_PRELOAD !== "1";
+	if (usePreload) {
+		const child = Bun.spawn([process.execPath, "--preload", forgeHealthyStatfs, entry, "heavy", "--label", "below-floor-disk", "--", "sleep", "30"], { // kitlib: fixture spawn, the point of it
+			cwd: root,
+			env: heavyEnv(root),
+			stdin: "ignore", stdout: "ignore", stderr: "pipe",
+		});
+		await waitForLedgerState(root, "running", 15000);
+		child.kill("SIGINT");
+		const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+		expect(code).toBe(130);
+		expect(stderr).toBe("");
+		expect(readdirSync(join(root, "state", "omp-kit", "load", "jobs")).filter((name) => name.endsWith(".json"))).toEqual([]);
+	} else {
+		// Planted / negative case: deterministically forge a below-floor disk (5% free, 5 GiB free of 100 GiB)
+		// so the heavy admission is refused and the signal-release path cannot be reached. Without a forge
+		// this case is vacuous on hosts above the 10% floor (it would still see a healthy disk and pass).
+		// Force statfs observer so the forged low statfs is used (auto would prefer the healthy fake sbh).
+		configure(root, { slots: 1, max_wait_s: 30, disk_observer: "statfs" });
+		const lowForge = join(root, "forge-low-statfs.ts");
+		writeFileSync(lowForge, [
+			'import { mock } from "bun:test";',
+			'import * as realFs from "node:fs";',
+			'const realStatfs = realFs.statfsSync;',
+			'const snap = { ...realFs };',
+			'function forgedLow(path: realFs.PathLike, opts?: never) {',
+			'  const o = realStatfs(path, opts);',
+			'  const bsize = Number(o.bsize);',
+			'  return { ...o, bavail: Math.floor((5 * 1024 ** 3) / bsize), blocks: Math.floor((100 * 1024 ** 3) / bsize) };',
+			'}',
+			'mock.module("node:fs", () => ({ ...snap, default: { ...snap, statfsSync: forgedLow }, statfsSync: forgedLow }));',
+		].join("\n"));
+		const child = Bun.spawn([process.execPath, "--preload", lowForge, entry, "heavy", "--label", "below-floor-disk", "--", "sleep", "30"], { // kitlib: fixture spawn, the point of it
+			cwd: root,
+			env: heavyEnv(root),
+			stdin: "ignore", stdout: "ignore", stderr: "pipe",
+		});
+		await waitForLedgerState(root, "running", 15000);
+		child.kill("SIGINT");
+		const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+		expect(code).toBe(130);
+		expect(stderr).toBe("");
+		expect(readdirSync(join(root, "state", "omp-kit", "load", "jobs")).filter((name) => name.endsWith(".json"))).toEqual([]);
+	}
 }, fixtureDeadlineS(30) * 1000);
 
 test("planted contention queues the job even with a free slot", async () => {
