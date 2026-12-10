@@ -40,13 +40,19 @@ live. Evidence, all read 2026-12-08:
 | `pipe-run-thr.sh` | lane-queue.sh | Admit/cap/andon/route/run for one bead; requeues on overlap, hold, or refused route | `ompkit-fzkta` (SERVEON1) | live |
 | `resume-one.sh` | pipe-run-thr.sh (DEFERRED ledger) | Resumes a killed run from its ledger; stops andon on BLOCKED/PARKED end | `ompkit-fzkta` (SERVEON1) | live |
 | `andon.py` (+ `andon/` state) | pipe-run-thr.sh, resume-one.sh | Stop-the-line: stop/release/status over `andon/<lane>`, `andon/ALL`, `andon/log.jsonl` | `ompkit-q99zz` (FLOORANDON1) | live |
-| `lane-cap` + `inflight.py` (+ `slot.lock`/`slotq/`) | lane-queue.sh, pipe-run-thr.sh `slot()`, resume-one.sh | Capacity gate: in-flight runs below cap before any start | `ompkit-2qb1m` (FLOORANDON2) | live |
+| `scripts/lane-cap` + `inflight.py` (+ `slot.lock`/`slotq/`) | lane-queue.sh, pipe-run-thr.sh `slot()`, resume-one.sh | Capacity gate: in-flight runs below cap before any start | `ompkit-2qb1m` (FLOORANDON2) | live |
 | `route.py` + `lane-routes.json` | pipe-run-thr.sh | Per-role model pick with pace/off_families/family-distinct reviewer rules | `ompkit-w6ndo` (ROUTESERVE1) | live |
 | `spend.py` | route.py (subprocess) | Spend meter route.py paces credit providers against | `ompkit-w6ndo` (ROUTESERVE1) | live |
 | `omp-fleet.sh` (`PIPELINE_OMP`) | pipe-run-thr.sh, resume-one.sh (env) | Fleet exec: per-role `--max-cost`, `off_families` refusal before omp starts | `ompkit-w6ndo` (ROUTESERVE1) | live |
 | `attempt-log.py` | pipe-run-thr.sh, resume-one.sh | Per-attempt rows + PRIOR ATTEMPTS block fed into the next attempt | `ompkit-tt9m9` (ATTEMPTLOG1, filed 2026-12-08) | live |
 | `attempt-reset.py` | pipe-run-thr.sh (orphan ledger only) | Retires a terminal ledger so the next run starts fresh | `ompkit-13mx3` (NEWATTEMPT1, shipped; native `--new-attempt` covers BLOCKED/PARKED) | live |
-| `conveyor-metric.py` | chief tick day scoreboard (hand-run) | Day scoreboard: ends by state, BLOCKED Pareto, hand interventions, pass-bar streak | `ompkit-7kmy5` (FLOORMETRICS2) | live |
+| `scripts/conveyor-metric.py` | chief tick day scoreboard (hand-run) | Day scoreboard: ends by state, BLOCKED Pareto, hand interventions, pass-bar streak | `ompkit-7kmy5` (FLOORMETRICS2) | live |
+
+### Where these files live (2026-12-09)
+
+MEASUREADOPT1: the scoreboard is now in the repository - `scripts/conveyor-metric.py` and `scripts/lane-cap` - with `tests/pipeline/conveyor-metric.test.ts` holding it. Before that the day scoreboard existed only inside a triage snapshot under `~/.local/state/omp-kit/triage-snapshot/...`, so "live" above meant "running from a scratch copy a reaper could delete", and the one number this ramp is measured by had no addressable producer.
+
+Still running from that snapshot: `andon.py`, `attempt-log.py`, `attempt-reset.py`. A copy staged in `scripts/` was refused by four independent gates - `staged-pysafe` and `staged-kitlib` (raw `subprocess.run` at andon.py:114, attempt-log.py:180,191, attempt-reset.py:24,30,43), `staged-br-init` (`br` calls need an explicit `--db`), and `staged-portable-paths` (hardcoded `/Users/josh/Developer` and `/Users/josh/checkouts` paths). Porting them is `ompkit-xel3t`, and it is a port rather than a copy: a stop-the-line tool that fails its own gates is worse than none.
 
 ## Notes
 
