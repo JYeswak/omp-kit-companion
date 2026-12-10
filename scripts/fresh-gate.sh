@@ -1026,7 +1026,28 @@ run_affected_tests() {
 			tests_step=local-budget
 		fi
 	fi
-	echo "affected tests: files=$files ran=$ran fail=${failed:-0} rc=$tests_rc elapsed_s=$elapsed_total local_s=$local_s remote_s=$remote_seconds heavy_n=$heavy_n heavy_share=${heavy_share}"
+	# A complete shell/Python row is one failure, even if Bun reported zero.
+	# Validated remote script rows already contributed to remote_failed.
+	producer_detail=
+	if [ "$tests_rc" -ne 0 ] && [ -s "$metric_rows" ]; then
+		producer_summary=$(python3 -c '
+import json, sys
+limit = 16 << 20
+with open(sys.argv[1], "rb") as handle:
+    payload = handle.read(limit + 1)
+if len(payload) > limit:
+    raise SystemExit("fresh gate: producer metrics exceeded 16 MiB")
+rows = json.loads(payload)
+bad = [row for row in rows if row.get("complete") is True and type(row.get("rc")) is int and row["rc"] != 0]
+local_scripts = sum(row["runner"] in ("sh", "python3") and row.get("origin") != "remote" for row in bad)
+paths = sorted({row["path"] for row in bad})
+print(local_scripts, json.dumps(paths, separators=(",", ":")))
+' "$metric_rows") && {
+			failed=$((failed + ${producer_summary%% *}))
+			producer_detail=" producers_failed=${producer_summary#* }"
+		}
+	fi
+	printf '%s\n' "affected tests: files=$files ran=$ran fail=${failed:-0} rc=$tests_rc elapsed_s=$elapsed_total local_s=$local_s remote_s=$remote_seconds heavy_n=$heavy_n heavy_share=$heavy_share$producer_detail"
 	record_run "$ran" "$files" "$tests_rc"
 	if [ "$tests_rc" -ne 0 ]; then
 		# Keep full producer logs above and the original rc below. Only a runtime

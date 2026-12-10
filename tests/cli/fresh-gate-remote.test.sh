@@ -105,7 +105,7 @@ red = os.environ.get("STUB_RED", "")
 rows, status = [], []
 for index, name in enumerate(names):
     runner = "python3" if name.endswith(".py") else "sh"
-    rows.append({"path": name, "runner": runner, "complete": True, "rc": 0, "origin": "remote", "worker": "omp-suite@stub-1",
+    rows.append({"path": name, "runner": runner, "complete": True, "rc": int(name == red), "origin": "remote", "worker": "omp-suite@stub-1",
                  "started_ms": 1000 + index, "finished_ms": 1100 + index, "elapsed_ms": 100, "cpu_user_ms": 10, "cpu_system_ms": 5,
                  "wait_ms": 0, "setup_ms": 1, "run_ms": 99})
     kind = "python-suite" if name.endswith(".py") else "script-suite"
@@ -191,12 +191,40 @@ ok "$is" "killed-fallback-is-unjudged: rc=$rc out=$(cat "$TMP/fallback_killed.ou
 run_case red FRESH_GATE_REMOTE=1 STUB_RED="$B" -- "$A" "$B" "$P"
 is=0; { [ "$rc" != 0 ] && grep -q 'RED stub-failing-test tests/cli/b.test.sh' "$TMP/red.out" && grep -q 'FRESH-GATE: RED: affected tests did not pass' "$TMP/red.out"; } || is=1
 ok "$is" "worker-failure-is-red: rc=$rc out=$(cat "$TMP/red.out")"
+is=0; grep -q 'affected tests: .*fail=1 rc=1 ' "$TMP/red.out" && grep -Fq "producers_failed=[\"$B\"]" "$TMP/red.out" || is=1
+ok "$is" "GATECOUNT1 worker failure is named and counted once: $(grep 'affected tests:' "$TMP/red.out")"
+
+# GATECOUNT1: exercise both real script stages against the archived producer, not a hand-built result row.
+printf '#!/bin/sh\nexit 1\n' >"$ARCHIVE/$B"
+printf 'raise SystemExit(1)\n' >"$ARCHIVE/$P"
+run_case two_local_failures FRESH_GATE_REMOTE=0 -- "$A" "$B" "$P"
+is=0; { [ "$rc" = 1 ] && grep -q 'affected tests: .*fail=2 rc=1 ' "$TMP/two_local_failures.out" && grep -Fq "producers_failed=[\"$B\",\"$P\"]" "$TMP/two_local_failures.out"; } || is=1
+ok "$is" "GATECOUNT1 local shell and Python failures: rc=$rc $(grep 'affected tests:' "$TMP/two_local_failures.out")"
+run_case two_split_failures FRESH_GATE_REMOTE=1 STUB_MODE=runfail -- "$A" "$B" "$P"
+is=0; { [ "$rc" = 1 ] && grep -q 'remote-unavailable: the shards did not finish' "$TMP/two_split_failures.out" && grep -q 'affected tests: .*fail=2 rc=1 ' "$TMP/two_split_failures.out" && grep -Fq "producers_failed=[\"$B\",\"$P\"]" "$TMP/two_split_failures.out"; } || is=1
+ok "$is" "GATECOUNT1 one local failure and one fallback failure: rc=$rc $(grep 'affected tests:' "$TMP/two_split_failures.out")"
+printf '#!/bin/sh\nexit 0\n' >"$ARCHIVE/$B"
+printf 'raise SystemExit(0)\n' >"$ARCHIVE/$P"
+
+Q='tests/cli/escaped\b.test.sh'
+printf '#!/bin/sh\nexit 1\n' >"$ARCHIVE/$Q"
+run_case escaped_producer FRESH_GATE_REMOTE=0 -- "$Q"
+is=0
+{ [ "$rc" = 1 ] && grep -q 'affected tests: .*fail=1 rc=1 ' "$TMP/escaped_producer.out" && python3 -c '
+import json, sys
+with open(sys.argv[1]) as log:
+    line = next(line for line in log if line.startswith("affected tests:"))
+assert json.loads(line.split(" producers_failed=", 1)[1]) == [sys.argv[2]]
+' "$TMP/escaped_producer.out" "$Q"; } || is=1
+ok "$is" "GATECOUNT1 escaped producer path survives JSON round-trip: $(grep 'affected tests:' "$TMP/escaped_producer.out")"
 
 # 5. every selected file is local-required: nothing goes to the workers, the gate runs it here and says why.
 run_case allocal FRESH_GATE_REMOTE=1 -- "$P"
 got=$(where allocal)
 is=0; { [ "$rc" = 0 ] && [ "$got" = "$P=local complete=True rc=0 ran=1" ] && ! grep -qx run "$TMP/allocal.log" && grep -q 'remote-unavailable: every selected file is local-required' "$TMP/allocal.out"; } || is=1
 ok "$is" "all-local-required-stays-local: rc=$rc ledger=[$got] out=$(cat "$TMP/allocal.out")"
+is=0; grep -q 'affected tests: .*fail=0 rc=0 ' "$TMP/allocal.out" || is=1
+ok "$is" "GATECOUNT1 successful script suite keeps fail=0 rc=0"
 
 # 6. off by request, by a caller-supplied archive (no commit names the files), and inside a measured suite (auto).
 run_case off FRESH_GATE_REMOTE=0 -- "$A"
