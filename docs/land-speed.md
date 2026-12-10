@@ -60,6 +60,22 @@ on a scratch path the first had removed. Two independent clones per arm is the o
 The gate itself is unchanged in what it proves. Its p50 remains ~140 s focused, because affected tests are
 the work; the changes above remove only the fixed cost paid on every save.
 
+## Why a gate got slower after the remote lane was repaired (2026-12-10)
+
+`full-suite-verdict.sh` enumerated tests/cli, tests/fleet-guard, extensions and src, while the store declares
+`tests/pipeline` too and the remote coordinator shards from the store. Every worker shard handed a pipeline file
+died with `shard file ... is not in the candidate's declared suite`; the coordinator returned rc=1 and the gate
+ran the entire affected set locally (`FRESH-GATE: remote-unavailable: ... running N files locally`). That is
+fixed (`4475bc8a`, PIPELINEROOT1), and the remote shards now run: `remote: ran=455 fail=0 on Linux workers`.
+
+The consequence is honest and unwelcome: a gate on this repository now judges **79 files / 492 tests** where the
+broken lane judged **41 files / 191 tests**, and the wall went from 190-255 s to **331-371 s**. The remote share
+takes the time; the local share is 3 files. So repairing the lane bought coverage, not latency, and re-breaking
+the enumeration would "speed up" lands by silently shrinking what is judged.
+
+Land latency from here comes from not judging the whole affected set inside the save (TWOSPEED1 `ompkit-57o9k`),
+or from balancing the remote shards better. Both are cheaper than trading coverage for speed.
+
 ## Reading it
 
 - A locked land refuses with the holder's pid, owner and start time:

@@ -1,0 +1,1 @@
+- docs/land-speed.md records that repairing the remote lane raised judged coverage and wall time, and why shrinking coverage is not the fix.
