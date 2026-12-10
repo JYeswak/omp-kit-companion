@@ -193,7 +193,7 @@ test("SCRATCHLSOF1 cached planning clearance cannot override unavailable deletio
 	writeFileSync(join(entry, "payload"), "preserve");
 	const deps: ApplyDeps = { liveness: planted("dead"), home, now, lsofSnapshot: new Set(), run: () => ({ code: null, stdout: "", stderr: "" }) };
 	const row = applyQuarantineExpiry(home, deps).find(value => value.dir === entry);
-	expect(row).toMatchObject({ action: "SKIP", reason: "lsof-evidence-unavailable", cause: "lsof-unavailable" });
+	expect(row).toMatchObject({ action: "SKIP", reason: "lsof-deferred", cause: "lsof-unavailable" });
 	expect(row?.sizeBytes).toBeGreaterThan(0);
 	expect(readFileSync(join(entry, "payload"), "utf8")).toBe("preserve");
 	expect(applyQuarantineExpiry(home, { ...deps, run: defaultRunner }).find(value => value.dir === entry)?.action).toBe("DELETE");

@@ -1155,14 +1155,23 @@ function lsofClearDir(deps: InspectDeps, dir: string, ...priorPaths: string[]): 
 	return lsofClear(dir, deps.run, deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS);
 }
 
-/** Every mutation needs fresh names; a census taken before a rename can miss an unlinked FD. */
+/** Load-scaled per-proof deadline: the 15 s quiet-host window times the clamped host-load factor (1..4), so a loaded host grants headroom instead of failing every proof. An explicit deps.lsofTimeoutMs stays exact. */
+function scaledLsofMs(deps: ApplyDeps): number {
+	return deps.lsofTimeoutMs ?? Math.ceil(LSOF_TIMEOUT_MS * loadFactor());
+}
+
+
+/** Systemic open-file evidence exists when the run census succeeded. A per-row timeout then defers the row; only a missing census fails the run. */
+function lsofSystemicOk(deps: ApplyDeps): boolean {
+	return deps.lsofSnapshot instanceof Set;
+}
+
+/** Every mutation takes one fresh name census: a census taken before a rename can miss an unlinked FD, so mutation never reuses the run census. The proof is deadline-bounded but never quota-bounded: the shared probe budget caps judging, not mutation safety, so an exhausted budget must not turn every remaining row unknown. */
 function scratchRetirementNamesClear(deps: ApplyDeps, dir: string, priorPaths: readonly string[]): boolean | null {
-	const timeoutMs = Math.min(deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS, (deps.deadlineMs ?? Infinity) - Date.now());
+	const timeoutMs = Math.min(scaledLsofMs(deps), (deps.deadlineMs ?? Infinity) - Date.now());
 	if (timeoutMs <= 0 || underBlockedMount(dir)) return null;
 	if (deps.lsofSnapshot !== null) {
-		const budget = deps.lsofProbeBudget?.claim(timeoutMs) ?? timeoutMs;
-		if (budget <= 0) return null;
-		const snapshot = takeLsofPipeSnapshot(deps.run, budget);
+		const snapshot = takeLsofPipeSnapshot(deps.run, timeoutMs);
 		if (snapshot !== null)
 			return snapshotClear(snapshot, dir) === true && priorPaths.every(path => snapshotClear(snapshot, path) === true);
 	}
@@ -1174,12 +1183,11 @@ function scratchRetirementNamesClear(deps: ApplyDeps, dir: string, priorPaths: r
 	return pids === null ? null : pids.length === 0;
 }
 
-/** Neither the name observation nor the inode walk can replace the other. */
+/** Neither the name observation nor the inode walk can replace the other. The inode walk is deadline-bounded, never quota-bounded: the shared probe budget caps judging, not mutation safety. */
 function scratchRetirementClear(deps: ApplyDeps, dir: string, ...priorPaths: string[]): boolean | null {
 	const namesClear = scratchRetirementNamesClear(deps, dir, priorPaths);
 	if (namesClear === false) return false;
-	const timeoutMs = Math.min(deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS, (deps.deadlineMs ?? Infinity) - Date.now(),
-		deps.lsofProbeBudget?.remaining() ?? Infinity);
+	const timeoutMs = Math.min(scaledLsofMs(deps), (deps.deadlineMs ?? Infinity) - Date.now());
 	const inodesClear = timeoutMs > 0 ? lsofInodesClear(dir, deps.run, timeoutMs) : null;
 	if (inodesClear === false) return false;
 	return namesClear === true ? inodesClear : null;
@@ -2994,17 +3002,22 @@ function removeExpiredEntry(path: string, entry: string, owner: ScratchOwner | n
 	if (transfer === null) grantOwnerWrite(path);
 	const measure: { entries: number; newestMtimeMs: number | null; sizeBytes: number } = { entries: 0, newestMtimeMs: original.mtimeMs, sizeBytes: 0 };
 	const bytesBefore = measure.sizeBytes = dirSize(path, measure);
-	// Allow 1 ms per inspected entry beyond the base budget, capped at two minutes per proof.
-	const walkLimit = Math.min(120_000, (deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS) + measure.entries);
+	// Allow 1 ms per inspected entry beyond the load-scaled base proof window, capped at two minutes per proof.
+	// Deadline-bounded, never quota-bounded: the shared probe budget caps judging, not deletion safety.
+	const walkLimit = Math.min(120_000, scaledLsofMs(deps) + measure.entries);
 	const inodeClear = (target: string) => {
-		const remaining = Math.min(walkLimit, deps.lsofProbeBudget?.remaining() ?? Infinity, (deps.deadlineMs ?? Infinity) - Date.now());
+		const remaining = Math.min(walkLimit, (deps.deadlineMs ?? Infinity) - Date.now());
 		return remaining > 0 ? lsofInodesClear(target, deps.run, remaining) : null;
 	};
 	// Observe inode users before the final owner/seat eligibility recheck.
 	const clear = inodeClear(path);
-	if (clear !== true)
+	if (clear !== true) {
+		if (clear === null && lsofSystemicOk(deps))
+			return { dir: path, action: "SKIP", reason: "lsof-deferred", owner: verdictOwner, sizeBytes: bytesBefore,
+				cause: "lsof-unavailable" as const, detail: `expired proof timed out (lsof ${scaledLsofMs(deps)} ms)` };
 		return { dir: path, action: "SKIP", reason: clear === null ? "lsof-evidence-unavailable" : "owner-released-but-open-fds-present",
 			owner: verdictOwner, sizeBytes: bytesBefore, cause: clear === null ? "lsof-unavailable" : "open-fd" };
+	}
 	try {
 		const current = lstatSync(path);
 		if (current.dev !== original.dev || current.ino !== original.ino || current.isSymbolicLink() ||
@@ -3043,9 +3056,13 @@ function removeExpiredEntry(path: string, entry: string, owner: ScratchOwner | n
 	if (unmarked !== path) priorPaths.push(unmarked);
 	const finalNames = scratchRetirementNamesClear(deps, staged, priorPaths);
 	const finalClear = finalNames === true ? inodeClear(staged) : finalNames;
-	if (finalClear !== true)
+	if (finalClear !== true) {
+		if (finalClear === null && lsofSystemicOk(deps))
+			return restore({ ...finalHeld, reason: "lsof-deferred", cause: "lsof-unavailable" as const,
+				detail: `expired staged proof timed out (lsof ${scaledLsofMs(deps)} ms)` });
 		return restore({ ...finalHeld, reason: finalClear === null ? "lsof-evidence-unavailable" : "owner-released-but-open-fds-present",
 			cause: finalClear === null ? "lsof-unavailable" : "open-fd" });
+	}
 	try {
 		const current = lstatSync(staged);
 		if (current.dev !== original.dev || current.ino !== original.ino || current.isSymbolicLink() ||
@@ -4195,6 +4212,12 @@ function applyReleasedLocked(dir: string, root: string, verdict: ScratchVerdict,
 	// The move only stages the intact tree. Reprove both names and inodes at
 	// that name, and undo the move on any veto or incomplete observation.
 	const clearAfter = pinnedAfter ? scratchRetirementClear(deps, moved, dir) : null;
+	if (pinnedAfter && clearAfter === null && lsofSystemicOk(deps)) {
+		const deferError = rollbackQuarantine(moved, dir, identity);
+		if (deferError !== null) return fail("quarantine-rollback-failed", deferError, moved);
+		return { ...verdict, action: "SKIP" as const, reason: "lsof-deferred",
+			cause: "lsof-unavailable" as const, detail: `staged proof timed out (lsof ${scaledLsofMs(deps)} ms)` };
+	}
 	const finalRecord = clearAfter === true ? readReleaseRecord(moved) : null;
 	if (clearAfter !== true || inodeOf(moved) !== identity || finalRecord?.markerText !== released.markerText ||
 		finalRecord.ownerText !== released.ownerText || transferChanged(transfer, moved) ||
@@ -4245,7 +4268,12 @@ function applyReapLocked(dir: string, root: string, verdict: ScratchVerdict, dep
 	if (blockingScratchUser(dir, deps.liveness) !== null) return fail("user-live");
 	const originalOwner = readText(join(dir, ".owner"));
 	const clearBefore = scratchRetirementClear(deps, dir);
-	if (clearBefore !== true) return fail(clearBefore === null ? "lsof-evidence-unavailable" : "owner-released-but-open-fds-present");
+	if (clearBefore !== true) {
+		if (clearBefore === null && lsofSystemicOk(deps))
+			return { ...verdict, action: "SKIP" as const, reason: "lsof-deferred", cause: "lsof-unavailable" as const,
+				detail: `pre-move proof timed out (lsof ${scaledLsofMs(deps)} ms)` };
+		return fail(clearBefore === null ? "lsof-evidence-unavailable" : "owner-released-but-open-fds-present");
+	}
 	if (inodeOf(dir) !== identity || readText(join(dir, ".owner")) !== originalOwner)
 		return fail("owner-changed-after-initial-check");
 	const entry = quarantineEntryFor(dir.slice(root.length + 1));
@@ -4259,6 +4287,12 @@ function applyReapLocked(dir: string, root: string, verdict: ScratchVerdict, dep
 	// state before acquiring the fresh proof immediately before the rename.
 	const recheck = inspectSessionWithFileCheck(moved, qtHere, deps, false, root, () => clearBefore);
 	const clearMoved = recheck.action === "REAP" ? scratchRetirementClear(deps, moved, dir) : null;
+	if (recheck.action === "REAP" && clearMoved === null && lsofSystemicOk(deps)) {
+		const deferError = rollbackQuarantine(moved, dir, identity);
+		if (deferError !== null) return fail("quarantine-rollback-failed", deferError, moved);
+		return { ...verdict, action: "SKIP" as const, reason: "lsof-deferred",
+			cause: "lsof-unavailable" as const, detail: `staged proof timed out (lsof ${scaledLsofMs(deps)} ms)` };
+	}
 	const recheckText = readText(join(moved, ".owner"));
 	if (clearMoved !== true || inodeOf(moved) !== identity || recheckText !== originalOwner || recheck.action !== "REAP" ||
 		(!textVerdict && (!recheck.owner || ownerSnapshot(recheck.owner) !== expected)) ||
@@ -4302,7 +4336,17 @@ function applyReapLocked(dir: string, root: string, verdict: ScratchVerdict, dep
 		const error = rollbackQuarantine(deleting, dir, identity);
 		return error === null ? fail("ref-transfer-unproven") : fail("quarantine-rollback-failed", error, deleting);
 	}
-	if (scratchRetirementClear(deps, deleting, dir, moved) !== true) return refuseFinal();
+	// The delete name did not exist at any earlier census: prove it fresh.
+	// A missing fresh proof with a healthy run census defers the row; only a
+	// held file refuses deletion.
+	const finalClear = scratchRetirementClear(deps, deleting, dir, moved);
+	if (finalClear === null && lsofSystemicOk(deps)) {
+		const error = rollbackQuarantine(deleting, dir, identity);
+		if (error !== null) return fail("quarantine-rollback-failed", error, deleting);
+		return { ...verdict, action: "SKIP" as const, reason: "lsof-deferred", cause: "lsof-unavailable" as const,
+			detail: `final proof timed out (lsof ${scaledLsofMs(deps)} ms)` };
+	}
+	if (finalClear !== true) return refuseFinal();
 	if (inodeOf(deleting) !== identity || readText(join(deleting, ".owner")) !== finalText ||
 		lstatSync(dir, { throwIfNoEntry: false }) !== undefined) return refuseFinal();
 	try {
@@ -4369,14 +4413,20 @@ function applyUnownedLocked(dir: string, root: string, deps: ApplyDeps, planned?
 	if (blockingScratchUser(dir, deps.liveness) !== null) return stop("user-live", undefined, undefined, { action: "LIVE" });
 	const clearBefore = scratchRetirementClear(deps, dir);
 	if (clearBefore !== true) return stop(
-		clearBefore === null ? "lsof-evidence-unavailable" : "owner-released-but-open-fds-present",
+		clearBefore === null ? (lsofSystemicOk(deps) ? "lsof-deferred" : "lsof-evidence-unavailable") : "owner-released-but-open-fds-present",
 		undefined, undefined,
 		{ ...(clearBefore === false ? { cause: "open-fd" as const } : { cause: "lsof-unavailable" as const }) });
 	if (inodeOf(dir) !== identity || readText(join(dir, ".owner")) !== ownerBefore) return stop("final-recheck-refused");
 	const movedInto = moveToQuarantine(dir, entry, deps.home, root, deps);
 	if ("failed" in movedInto) return stop(movedInto.reason, movedInto.error);
 	const moved = movedInto.moved;
+	// The staged name did not exist at the run census: prove it fresh.
 	const clearAfter = scratchRetirementClear(deps, moved, dir);
+	if (clearAfter === null && lsofSystemicOk(deps)) {
+		const deferError = rollbackQuarantine(moved, dir, identity);
+		if (deferError !== null) return stop("quarantine-rollback-failed", deferError, moved);
+		return stop("lsof-deferred", undefined, undefined, { cause: "lsof-unavailable" as const });
+	}
 	const ownerAfter = readText(join(moved, ".owner"));
 	if (inodeOf(moved) !== identity || ownerAfter !== ownerBefore ||
 		(currentOwner !== null && !ownerMatchesScratchRoot(currentOwner, root, moved, deps)) ||
