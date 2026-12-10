@@ -495,6 +495,29 @@ export function recordLandPushCheck(repo: string, result: PushCheckResult): void
 		appendPushCheckRow(repo, commit, result.sha256, rc);
 	} catch { /* ledger writes never fail a landing */ }
 }
+
+/**
+ * LANDTIPEVENTS1 (ompkit-r8opa): one row per exact-parent land outcome, appended to
+ * `<git-dir>/omp-kit/land-tip-events.jsonl`. The ledger makes the two numbers this lever is judged by
+ * computable from the repository itself: tip moves per hour = PUBLISHED rows per hour, and seconds
+ * discarded = the sum of elapsed_ms over NOT_TIP and TIP_MOVED_DURING_GATE rows (the gate that ran on a
+ * candidate whose parent had already moved). Best-effort: a ledger write never fails a landing.
+ */
+export function recordLandTipEvent(
+	repo: string,
+	event: { event: "PUBLISHED" | "NOT_TIP" | "TIP_MOVED_DURING_GATE"; candidate: string; base: string; parent?: string; mode?: "exact-parent" | "patch"; elapsed_ms: number },
+): boolean {
+	try {
+		const gitDir = git(repo, ["rev-parse", "--absolute-git-dir"]);
+		if (gitDir.code !== 0) return false;
+		const dir = join(resolve(repo, gitDir.out.trim()), "omp-kit");
+		mkdirSync(dir, { recursive: true });
+		appendFileSync(join(dir, "land-tip-events.jsonl"), `${JSON.stringify({ version: 1, at: new Date().toISOString(), ...event })}\n`);
+		return true;
+	} catch {
+		return false;
+	}
+}
 export function pushCheckResult(status: PushCheckStatus, reason?: string, sha256: string | null = null, candidateSha256?: string | null): PushCheckResult {
 	return {
 		status, path: PUSH_CHECK_PATH, sha256,
@@ -1588,7 +1611,7 @@ function landedBaseTimeMs(repo: string, base: string): number | null {
 // it the stranded tip it re-verifies before publishing.
 async function publishQualifiedCandidate(
 	repo: string,
-	input: { candidate: string; base: string; paths: string[]; owner: string; message: string; qualifiedBlobs: Record<string, WorktreeBlob>; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string },
+	input: { candidate: string; base: string; paths: string[]; owner: string; message: string; qualifiedBlobs: Record<string, WorktreeBlob>; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number },
 ): Promise<CliResult> {
 	const { candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight } = input;
 	// Actual-parent/custody qualification (ompkit-rhy9.10): the candidate must
@@ -1705,9 +1728,14 @@ async function publishQualifiedCandidate(
 		const pushUnverified = convergence.reason === "PUSH_UNVERIFIED";
 		const checkAllowed = checkResult.status === "PASS" || checkResult.status === "SKIP";
 		const published = convergence.pushed && pushedSha === candidateSha && checkAllowed && fullSuiteVerdict === "PASS";
+		if (published && pushedSha !== null)
+			recordLandTipEvent(repo, { event: "PUBLISHED", candidate: pushedSha, base, mode: input.pushRepo === undefined ? "patch" : "exact-parent", elapsed_ms: Date.now() - input.gateStartedAt });
 		const overall = published ? "PUSHED" : checkUnavailable || fullSuiteUnavailable || pushUnverified ? "UNRUN" : "REFUSED";
 		const phases = landPhaseEvidence(repo, candidate, convergenceStarted, convergence);
 		const suiteFailure = fullSuiteVerdict === "FAIL" || fullSuiteVerdict === "UNRUN" ? fullSuiteError(fullSuiteVerdict) : undefined;
+		// LANDTIPEVENTS1: the gate ran and the parent moved under it; elapsed_ms is the discarded time.
+		if (convergence.reason === "EXACT_PARENT_CHANGED")
+			recordLandTipEvent(repo, { event: "TIP_MOVED_DURING_GATE", candidate, base, mode: "exact-parent", elapsed_ms: Date.now() - input.gateStartedAt });
 		const exactParentFailure = convergence.reason === "EXACT_PARENT_CHANGED"
 			? { code: "LAND_EXACT_PARENT_CHANGED", message: "The publication candidate or its remote parent changed during qualification; nothing was pushed.", remediation: "Rebuild on fresh origin/main and have the new commit reviewed before landing." }
 			: undefined;
@@ -1884,9 +1912,12 @@ async function commitOwnedPathsAndPublish(
 		const phases = landPhaseEvidence(repo, sha, false);
 		return { code: 77, data: { overall: "UNRUN", commit: sha, owner, paths, base, check, phases }, errors: [{ code: "LAND_COMMIT_INTERRUPTED", message: "Git saved the owned commit, but the commit command did not finish successfully", remediation: "Inspect the interrupted hook and saved commit before publication; no hooks were bypassed and no rollback was attempted." }], verification: "UNVERIFIED" };
 	}
+	// LANDTIPEVENTS1: the publication gate starts here, so its timer starts here, not inside the publisher.
+	const gateStartedAt = Date.now();
 	return publishQualifiedCandidate(repo, {
 		candidate: sha, base, paths, owner, message, qualifiedBlobs, checkPreflight,
 		pushDeadlineS: input.pushDeadlineS, keepCheckout: input.keepCheckout, namedCheckout: input.namedCheckout, patchFile: input.patchFile, spawnEnv: input.spawnEnv,
+		gateStartedAt,
 	});
 }
 
@@ -2741,12 +2772,19 @@ async function landExactParentBody(repo: string, request: ParsedCommand): Promis
 	if (tip === null || tip.code !== 0 || tip.out.trim().length === 0)
 		return refused("LAND_ORIGIN_UNAVAILABLE", "Fresh origin/main could not be fetched", "Restore origin reachability and retry; nothing was created or published.");
 	const base = tip.out.trim();
+	// LANDTIPEVENTS1: the NOT_TIP row's discarded time is the reads that ran before the tip check.
+	const parentReadStartedAt = Date.now();
 	const parentResult = git(repo, ["show", "-s", "--format=%P", candidate]);
 	if (parentResult.code !== 0 || parentResult.interrupted)
 		return refused("LAND_ACTUAL_PARENT_UNREADABLE", "The commit has no readable actual parent", "Repair the commit and retry; nothing was created or published.");
 	const parents = parentResult.out.trim().split(" ").map((parent) => parent.trim()).filter((parent) => parent.length > 0);
-	if (parents.length !== 1 || parents[0] !== base)
-		return refused("LAND_EXACT_PARENT_NOT_TIP", `The commit ${candidate} is parented on ${parents.length === 1 ? parents[0] : `${parents.length} parents`}, not fresh origin/main ${base}`, "Rebuild the reviewed commit directly on the current origin/main tip and have that exact diff reviewed again; nothing was created or published.");
+	if (parents.length !== 1 || parents[0] !== base) {
+		const parent = parents.length === 1 ? (parents[0] ?? "unknown parent") : `${parents.length} parents`;
+		// LANDTIPEVENTS1: the parent had already moved before this land started gating; the discarded time is
+		// the reads that ran before the tip check, and nothing gated.
+		recordLandTipEvent(repo, { event: "NOT_TIP", candidate, base, parent, elapsed_ms: Date.now() - parentReadStartedAt });
+		return refused("LAND_EXACT_PARENT_NOT_TIP", `The commit ${candidate} is parented on ${parent}, not fresh origin/main ${base}`, "Rebuild the reviewed commit directly on the current origin/main tip and have that exact diff reviewed again; nothing was created or published.");
+	}
 	const paths = candidateTouchedPaths(repo, candidate);
 	if (paths === null || paths.length === 0)
 		return refused("LAND_EXACT_PARENT_PATHS_UNREADABLE", "The commit's file list is empty or could not be read", "Name a reviewed commit that changes files; nothing was created or published.");
@@ -2760,6 +2798,9 @@ async function landExactParentBody(repo: string, request: ParsedCommand): Promis
 		if (entry === null) return refused("LAND_CANDIDATE_UNREADABLE", `The commit tree could not be read for ${path}`, "Repair the repository and retry; nothing was created or published.");
 		qualifiedBlobs[path] = entry;
 	}
+	// LANDTIPEVENTS1: the timer starts before the first gating step (the candidate gate, then the private
+	// checkout, then the publication gate), so a TIP_MOVED_DURING_GATE row carries the whole discarded time.
+	const gateStartedAt = Date.now();
 	const gateRefusal = await exactParentCandidateGate(repo, candidate, base);
 	if (gateRefusal !== null) return gateRefusal;
 	const name = `exact-parent-${candidate.slice(0, 12)}`;
@@ -2809,6 +2850,7 @@ async function landExactParentBody(repo: string, request: ParsedCommand): Promis
 				result = await publishQualifiedCandidate(repo, {
 					candidate, base, paths, owner: owner.owner, message: body.out, qualifiedBlobs, checkPreflight,
 					pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: true, namedCheckout: null, patchFile: null, pushRepo: checkout,
+					gateStartedAt,
 				});
 			} catch (error) {
 				early = {
@@ -3108,10 +3150,12 @@ async function landDispatch(repo: string, request: ParsedCommand): Promise<CliRe
 			const qualifiedBlobs: Record<string, WorktreeBlob> = {};
 			for (const path of paths) qualifiedBlobs[path] = hashWorktreeBlob(repo, path);
 			const checkoutFlag = request.flags.get("--checkout");
+			// LANDTIPEVENTS1: the publication gate starts here, so its timer starts here.
 			return publishQualifiedCandidate(repo, {
 				candidate: stranded.candidate, base: stranded.base, paths, owner: owner.owner, message: stranded.message,
 				qualifiedBlobs, checkPreflight, keepCheckout: request.flags.has("--keep-checkout"),
 				namedCheckout: typeof checkoutFlag === "string" ? checkoutFlag : null, patchFile: null,
+				gateStartedAt: Date.now(),
 			});
 		}
 		return refused("LAND_NO_CHANGES", "The owned paths have no changes to save", "Make the reserved worktree changes before landing.");
