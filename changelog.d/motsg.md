@@ -1,0 +1,1 @@
+- A load-wave refusal names its file and the load it saw, without printing a (fail) row.

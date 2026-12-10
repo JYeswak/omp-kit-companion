@@ -2421,16 +2421,27 @@ export function readGateVerdict(input: {
 		if (verdictLine.test(line)) starts.push(index);
 	});
 	const lastStart = starts.length > 1 ? starts[starts.length - 2]! + 1 : 0;
+	const attempt_lines = input.lines.slice(lastStart).map((line) => line.replace(ansi, ""));
 	const failing = [
 		...new Set(
-			input.lines
-				.slice(lastStart)
-				.map((line) => line.replace(ansi, ""))
+			attempt_lines
 				.filter((line) => /^\(fail\)\s/.test(line))
 				.map((line) => (line.replace(/^\(fail\)\s+/, "").split(/\s+/)[0] ?? "").trim())
 				.filter((name) => name !== ""),
 		),
 	];
+	// WAVENAME1 (ompkit-motsg): a load wave refuses a file it judged without an assertion, so it prints
+	// `LOADGATE1-FAIL file=<path> load1=<n> ceiling=<n>` and deliberately no `(fail)` row (fresh-gate-load pins
+	// that: a copy killed without an assertion must not blame a test that never ran). Name the wave the same way.
+	if (failing.length === 0) {
+		const wave = attempt_lines.findLast((line) => line.startsWith("LOADGATE1-FAIL "));
+		const file = wave?.match(/file=(\S+)/)?.[1];
+		if (file !== undefined) {
+			const load = wave?.match(/load1=(\S+)/)?.[1] ?? "?";
+			const ceiling = wave?.match(/ceiling=(\S+)/)?.[1] ?? "?";
+			failing.push(`LOADGATE1(${file}, load1=${load}, ceiling=${ceiling})`);
+		}
+	}
 	const no = (verdict: string): GateVerdict => ({ green: false, verdict, attempt, failing });
 	if (input.timedOut === true) return no(`timed out after ${String(input.deadlineS)} s`);
 	if (input.killed === true) return no("the gate's process was killed");

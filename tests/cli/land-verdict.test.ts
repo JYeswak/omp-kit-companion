@@ -121,6 +121,29 @@ describe("readGateVerdict", () => {
 		expect(readGateVerdict({ lines, candidate: CAND, rc: 1, deadlineS: 2400 }).failing).toEqual(["COLOUR1"]);
 	});
 
+	// WAVENAME1 (ompkit-motsg): the load wave refuses a file without an assertion and prints no `(fail)` row;
+	// the refusal must still name it, with the load it saw.
+	test("control: a wave refusal with no (fail) row names its file and load", () => {
+		const lines = [
+			"== focused",
+			"LOADGATE1-FAIL file=tests/cli/nfs-scratch.test.ts load1=41.00 ceiling=16.0 concurrency=4",
+			"FRESH-GATE: RED: affected tests did not pass (exit 1); the push is refused; step=load-tests file=tests/cli/nfs-scratch.test.ts",
+		];
+		const read = readGateVerdict({ lines, candidate: CAND, rc: 1, deadlineS: 2400 });
+		expect(read.green).toBe(false);
+		expect(read.failing).toEqual(["LOADGATE1(tests/cli/nfs-scratch.test.ts, load1=41.00, ceiling=16.0)"]);
+	});
+
+	test("planted: a (fail) row still wins over the wave row", () => {
+		const lines = [
+			"== focused",
+			"(fail) REAL1 a real assertion failure [1.2ms]",
+			"LOADGATE1-FAIL file=tests/cli/x.test.ts load1=9.00 ceiling=16.0 concurrency=2",
+			"FRESH-GATE: RED: affected tests did not pass (exit 1); the push is refused",
+		];
+		expect(readGateVerdict({ lines, candidate: CAND, rc: 1, deadlineS: 2400 }).failing).toEqual(["REAL1"]);
+	});
+
 	test("control: a real assertion comparison stays RED even when a mount errno is present", () => {
 		const lines = [
 			"== focused",
