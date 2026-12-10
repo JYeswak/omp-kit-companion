@@ -1,0 +1,1 @@
+- The release-suite enumeration includes tests/pipeline, so remote shards no longer fall back to running the whole affected set locally.

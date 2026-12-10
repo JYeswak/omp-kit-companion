@@ -10,7 +10,7 @@
 #     [--archive-dir DIR] [--cache-dir DIR] [--focused-passed FILE] [--rerun-reason TEXT]
 #
 # The complete declared repo suite runs against the exact-commit archive: every bun test under
-# tests/cli, tests/fleet-guard, extensions and src, every shell suite tests/cli/*.test.sh, and every python suite
+# tests/cli, tests/fleet-guard, tests/pipeline, extensions and src, every shell suite tests/cli/*.test.sh, and every python suite
 # tests/cli + tests/scripts + tests/kit-gate (*_test.py, *.test.py). Only a complete measured run can be PASS.
 # Main-role failures in at most three files get one local rerun under the same suite lease (RELFLAKE1).
 # Rows of scripts/gate-ci-only.tsv stay excluded from base-role local checks.
@@ -375,6 +375,15 @@ if [ -d "$ARCHIVE_DIR/tests/cli" ]; then
 fi
 if [ -d "$ARCHIVE_DIR/tests/fleet-guard" ]; then
 	bun_files="$bun_files $(cd "$ARCHIVE_DIR" && find tests/fleet-guard -name '*.test.ts' -not -path '*/var/agent-tmp/*' | sort)"
+fi
+# PIPELINEROOT1 (measured 2026-12-10): the store declares tests/pipeline (`declared_suite_files`) and the
+# remote coordinator shards from that set, but this enumeration omitted the root - so every shard handed a
+# pipeline file died with `shard file ... is not in the candidate's declared suite`, the coordinator returned
+# rc=1, and EVERY code land fell back to running its whole affected set locally (`remote-unavailable: the
+# shards did not finish with complete evidence`). Two such falls back were 41 files / 191 tests and 81 files /
+# 557 tests, hours of land latency. Keep this list in parity with the store.
+if [ -d "$ARCHIVE_DIR/tests/pipeline" ]; then
+	bun_files="$bun_files $(cd "$ARCHIVE_DIR" && find tests/pipeline -name '*.test.ts' -not -path '*/var/agent-tmp/*' | sort)"
 fi
 # CATALOG1: no CI group runs extensions/ or src/ Bun tests or the tests/kit-gate Python suite, so before this the
 # verdict never judged them; the declared catalog (full-suite-verdict-store.py declared_suite_files) names the same

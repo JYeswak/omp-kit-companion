@@ -53,24 +53,45 @@ passing_ts() {
 	printf 'import { expect, test } from "bun:test";\ntest("CATALOG1 passing %s", () => { expect(1).toBe(1); });\n' "$1"
 }
 
-# (a) Every root is enumerated and a fully passing tree is PASS: two cli files, one extensions file, one src file,
-# one tests/kit-gate Python suite. The count line is the catalog the verdict judges.
+# (a) Every root is enumerated and a fully passing tree is PASS: two cli files, one tests/pipeline file, one
+# extensions file, two src files, one tests/kit-gate Python suite. The count line is the catalog the verdict judges.
+# PIPELINEROOT1 (ompkit-): tests/pipeline is in the store's declared set, so the runner must enumerate it too -
+# before this, a remote shard handed a pipeline file refused the whole shard and every code land ran locally.
 mkrepo_begin roots-pass
 addfile tests/cli/a.test.ts "$(passing_ts cli)"
+addfile tests/pipeline/pipe-a.test.ts "$(passing_ts pipeline)"
 addfile extensions/ext-a.test.ts "$(passing_ts extensions)"
 addfile src/src-a.test.ts "$(passing_ts src)"
 addfile src/nested/src-b.test.ts "$(passing_ts nested-src)"
 addfile tests/kit-gate/gate_test.py 'print("CATALOG1 kit-gate suite ok")'
 mkrepo_commit
 run_verdict roots-pass
-if [ "$rc" -eq 0 ] && grep -F 'full-suite: bun=4 shell=0 python=1' "$out" >/dev/null && grep -F 'VERDICT PASS' "$out" >/dev/null; then
-	ok "cli, extensions, src (nested too) and tests/kit-gate suites are all in the declared catalog and judged"
+if [ "$rc" -eq 0 ] && grep -F 'full-suite: bun=5 shell=0 python=1' "$out" >/dev/null && grep -F 'VERDICT PASS' "$out" >/dev/null; then
+	ok "cli, tests/pipeline, extensions, src (nested too) and tests/kit-gate suites are all in the declared catalog and judged"
 else
 	not_ok "the declared catalog missed a root (rc=$rc)"; cat "$out"
 fi
 
+# (a2) The shard mode accepts a tests/pipeline file: this is the exact refusal that made every code land run
+# locally (SUITEREMOTE1 shards from the store's declared set).
+shard_list="$TMP/shard-files.txt"
+printf '%s\n' tests/pipeline/pipe-a.test.ts >"$shard_list"
+shard_out="$TMP/shard-out"
+shard_archive="$TMP/shard-archive"
+mkdir -p "$shard_out" "$shard_archive"
+git -C "$repo" archive HEAD | tar -x -C "$shard_archive"
+shard_rc=0
+KITROOT=$KITROOT_DIR OMP_KIT_OMP_SRC_FETCH=0 sh "$VERDICT" --repo "$repo" --commit HEAD \
+	--judge-role base --archive-dir "$shard_archive" \
+	--shard-files "$shard_list" --shard-out "$shard_out" >"$TMP/shard.out" 2>&1 || shard_rc=$?
+if [ "$shard_rc" -eq 0 ] && ! grep -F 'is not in the candidate' "$TMP/shard.out" >/dev/null; then
+	ok "shard mode accepts a tests/pipeline file"
+else
+	not_ok "shard mode refused a tests/pipeline file (rc=$shard_rc)"; cat "$TMP/shard.out"
+fi
+
 # (b) Planted negatives: a failing test under each new root is a FAIL, never skipped.
-for root_file in extensions/ext-fail.test.ts src/src-fail.test.ts; do
+for root_file in tests/pipeline/pipe-fail.test.ts extensions/ext-fail.test.ts src/src-fail.test.ts; do
 	label=$(printf '%s' "$root_file" | tr '/.' '--')
 	mkrepo_begin "fail-$label"
 	addfile tests/cli/a.test.ts "$(passing_ts cli)"
@@ -113,7 +134,7 @@ print("EQUAL" if tree == git else "DIFFERENT", len(tree), sorted(tree)[0])
 PY
 )
 case $catalog in
-	"EQUAL 5 extensions/ext-a.test.ts") ok "the store's tree and git catalogs name the same five files" ;;
+	"EQUAL 6 extensions/ext-a.test.ts") ok "the store's tree and git catalogs name the same six files" ;;
 	*) not_ok "the store catalogs disagree or miss a root: $catalog" ;;
 esac
 
