@@ -93,6 +93,34 @@ describe("readGateVerdict", () => {
 		expect(read.verdict.startsWith("FRESH-GATE: UNJUDGED MOUNT_NOT_LOCAL")).toBe(true);
 	});
 
+	// NAMEFAIL1: a RED refusal that names no test cannot be acted on. Only the last attempt's rows are this
+	// attempt's; a name from a re-exec's earlier attempt must not be reported.
+	test("control: a RED reports the failing names of its last attempt only", () => {
+		const lines = [
+			"== focused (attempt 1)",
+			"(fail) EARLIER1 a name from the loaded first attempt [1.0ms]",
+			red("affected tests"),
+			"== focused (attempt 2)",
+			"(fail) LANDX1 the real break [3.4ms]",
+			"(fail) LANDX1 a second case of the same file [1.2ms]",
+			"(fail) LANDY2 another file [0.4ms]",
+			red("affected tests"),
+		];
+		const read = readGateVerdict({ lines, candidate: CAND, rc: 1, deadlineS: 2400 });
+		expect(read.green).toBe(false);
+		expect(read.failing).toEqual(["LANDX1", "LANDY2"]);
+	});
+
+	test("planted: a RED with no (fail) row reports no names rather than a guess", () => {
+		const read = readGateVerdict({ lines: ["== focused", red("affected tests")], candidate: CAND, rc: 1, deadlineS: 2400 });
+		expect(read.failing).toEqual([]);
+	});
+
+	test("control: an ANSI-coloured (fail) row is still read as a name", () => {
+		const lines = ["== focused", "\u001b[31m(fail) COLOUR1 a coloured row\u001b[0m", red("affected tests")];
+		expect(readGateVerdict({ lines, candidate: CAND, rc: 1, deadlineS: 2400 }).failing).toEqual(["COLOUR1"]);
+	});
+
 	test("control: a real assertion comparison stays RED even when a mount errno is present", () => {
 		const lines = [
 			"== focused",

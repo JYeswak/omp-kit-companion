@@ -2394,7 +2394,7 @@ const LAND_EXACT_GATE_DEADLINE_ENV = "OMP_KIT_LAND_EXACT_GATE_DEADLINE_S";
  * (a GREEN line with a non-zero exit) or a truncated capture with no verdict is UNJUDGED - it judged nothing, so no
  * bead's rework is charged for it.
  */
-export type GateVerdict = { green: boolean; verdict: string; attempt: number };
+export type GateVerdict = { green: boolean; verdict: string; attempt: number; failing: string[] };
 
 export function readGateVerdict(input: {
 	lines: string[];
@@ -2410,17 +2410,39 @@ export function readGateVerdict(input: {
 	const attempt = Math.max(1, seen.length);
 	const last = seen.length > 0 ? seen[seen.length - 1]! : "";
 	const namesCandidate = last.includes(`commit=${input.candidate}`) || last.includes(`commit=${input.candidate.slice(0, 10)}`);
-	if (input.timedOut === true) return { green: false, verdict: `timed out after ${String(input.deadlineS)} s`, attempt };
-	if (input.killed === true) return { green: false, verdict: "the gate's process was killed", attempt };
+	// NAMEFAIL1: a refusal that names no test cannot be acted on. The gate prints `(fail) NAME` rows for the
+	// tests it ran; a re-exec appends attempts, so only the rows after the last verdict line are this attempt's.
+	const ansi = /\x1b\[[0-9;]*m/g;
+	// The last attempt starts after the PREVIOUS verdict line: the attempt's `(fail)` rows precede its verdict.
+	// Index the lines themselves - two attempts' verdict lines are frequently identical text, so lastIndexOf on the
+	// value would point at the last attempt's own line and hide every row.
+	const starts: number[] = [];
+	input.lines.forEach((line, index) => {
+		if (verdictLine.test(line)) starts.push(index);
+	});
+	const lastStart = starts.length > 1 ? starts[starts.length - 2]! + 1 : 0;
+	const failing = [
+		...new Set(
+			input.lines
+				.slice(lastStart)
+				.map((line) => line.replace(ansi, ""))
+				.filter((line) => /^\(fail\)\s/.test(line))
+				.map((line) => (line.replace(/^\(fail\)\s+/, "").split(/\s+/)[0] ?? "").trim())
+				.filter((name) => name !== ""),
+		),
+	];
+	const no = (verdict: string): GateVerdict => ({ green: false, verdict, attempt, failing });
+	if (input.timedOut === true) return no(`timed out after ${String(input.deadlineS)} s`);
+	if (input.killed === true) return no("the gate's process was killed");
 	const greenLine = last.startsWith("FRESH-GATE: GREEN") && namesCandidate;
-	if (greenLine && input.rc === 0) return { green: true, verdict: last, attempt };
+	if (greenLine && input.rc === 0) return { green: true, verdict: last, attempt, failing };
 	// A GREEN line with a non-zero exit stays a refusal of the publication: the exit says "do not push", and the
 	// fixture contract (land-sibling, land-exact-parent) pins that as LAND_PUBLICATION_REFUSED. It is named in the
 	// verdict so a reader sees the contradiction without having to reproduce it.
 	if (greenLine && input.rc !== 0)
-		return { green: false, verdict: `FRESH-GATE: RED: the gate printed a GREEN for this candidate but exited ${String(input.rc)}, and a non-zero exit refuses the publication`, attempt };
+		return no(`FRESH-GATE: RED: the gate printed a GREEN for this candidate but exited ${String(input.rc)}, and a non-zero exit refuses the publication`);
 	if (input.truncated === true && !greenLine)
-		return { green: false, verdict: "FRESH-GATE: UNJUDGED the gate's output was truncated before a verdict, so it was not judged", attempt };
+		return no("FRESH-GATE: UNJUDGED the gate's output was truncated before a verdict, so it was not judged");
 	// MOUNTNOTLOCAL1: a fixture root on a network mount cannot install a SQLite database - `br` needs an atomic
 	// no-replace install and NFS returns EOPNOTSUPP (os error 45) - so the run fails at phase level while no
 	// assertion was judged. Measured both directions on 2026-12-09 at depth 1 and at depth 5, same argv: NFS rc 7
@@ -2435,15 +2457,11 @@ export function readGateVerdict(input: {
 	const assertionSignal = input.lines.some((line) => /Expected: |Received: |expect\(received\)/.test(line))
 		|| failRows.some((line) => /expected|received/i.test(line));
 	if (!greenLine && mountHits > 0 && !assertionSignal && mountHits >= failRows.length)
-		return {
-			green: false,
-			attempt,
-			verdict: `FRESH-GATE: UNJUDGED MOUNT_NOT_LOCAL a fixture root on a network mount could not install its database (os error 45) in ${String(mountHits)} place(s) across ${String(failRows.length)} failing row(s), so no assertion was judged`,
-		};
+		return no(`FRESH-GATE: UNJUDGED MOUNT_NOT_LOCAL a fixture root on a network mount could not install its database (os error 45) in ${String(mountHits)} place(s) across ${String(failRows.length)} failing row(s), so no assertion was judged`);
 	const fallback = input.lines.findLast((line) => line.startsWith("staged-members: REFUSED:") || line === "focused shellcheck: findings refuse the push")
 		?? input.lines.findLast((line) => /^(?:RED|UNQUALIFIED) [a-z][a-z0-9-]* producer_rc=\d+$/.test(line));
 	const verdict = last !== "" ? withAttempt(last, attempt) : fallback !== undefined ? withAttempt(fallback, attempt) : `exit ${String(input.rc)} without a gate diagnostic`;
-	return { green: false, verdict, attempt };
+	return no(verdict);
 }
 
 function withAttempt(line: string, attempt: number): string {
@@ -2593,7 +2611,8 @@ export async function exactParentCandidateGate(repo: string, candidate: string, 
 	// bead's rework for it (three such refusals on 2026-12-09 charged rework to candidates that reran GREEN).
 	if (verdict.startsWith("FRESH-GATE: UNJUDGED"))
 		return refused("LAND_FRESH_GATE_UNJUDGED", `The exact candidate ${candidate} did not get a judged verdict from scripts/fresh-gate.sh: ${previewText(verdict, 300)}`, "Rerun the gate (scripts/fresh-gate.sh --commit SHA) and retry the same candidate; no failing test was named, so the change was not judged and the bead's rework is not charged.");
-	return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} did not pass scripts/fresh-gate.sh: ${previewText(verdict, 300)}`, "Fix the failing check in the commit (scripts/fresh-gate.sh --commit SHA shows it) and rebuild the reviewed commit; nothing was created or published.");
+	const named = read.failing.length === 0 ? "" : `; failing: ${read.failing.slice(0, 8).join(", ")}${read.failing.length > 8 ? ` (+${String(read.failing.length - 8)} more)` : ""}`;
+	return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} did not pass scripts/fresh-gate.sh: ${previewText(verdict, 300)}${named}`, "Fix the failing check in the commit (scripts/fresh-gate.sh --commit SHA shows it) and rebuild the reviewed commit; nothing was created or published.");
 }
 
 export type ExactParentCheckoutRelease = { removed: boolean; reason: string | null; snapshot: string | null };
