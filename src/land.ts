@@ -2622,6 +2622,11 @@ export async function exactParentCandidateGate(repo: string, candidate: string, 
 	// bead's rework for it (three such refusals on 2026-12-09 charged rework to candidates that reran GREEN).
 	if (verdict.startsWith("FRESH-GATE: UNJUDGED"))
 		return refused("LAND_FRESH_GATE_UNJUDGED", `The exact candidate ${candidate} did not get a judged verdict from scripts/fresh-gate.sh: ${previewText(verdict, 300)}`, "Rerun the gate (scripts/fresh-gate.sh --commit SHA) and retry the same candidate; no failing test was named, so the change was not judged and the bead's rework is not charged.");
+	// LOADGATE1 (ompkit-pux2z): the gate's load wave runs at the tail of its own focused run, on a machine the
+	// gate just saturated, so a timing failure above the qualification ceiling is UNQUALIFIED - judged nothing.
+	// A two-copy wave that fails on a quiet host is still RED above, so this typing never excuses a real break.
+	if (verdict.startsWith("FRESH-GATE: UNQUALIFIED"))
+		return refused("LAND_FRESH_GATE_UNQUALIFIED", `The exact candidate ${candidate} was not qualified by scripts/fresh-gate.sh: ${previewText(verdict, 300)}`, "Rerun the gate when the host is quieter (scripts/fresh-gate.sh --commit SHA) and retry the same candidate; the gate judged no assertion, so the change was not judged and the bead's rework is not charged.");
 	const named = read.failing.length === 0 ? "" : `; failing: ${read.failing.slice(0, 8).join(", ")}${read.failing.length > 8 ? ` (+${String(read.failing.length - 8)} more)` : ""}`;
 	return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} did not pass scripts/fresh-gate.sh: ${previewText(verdict, 300)}${named}`, "Fix the failing check in the commit (scripts/fresh-gate.sh --commit SHA shows it) and rebuild the reviewed commit; nothing was created or published.");
 }

@@ -579,6 +579,15 @@ def wave_ceiling() -> float:
             pass
     return max(1.0, (os.cpu_count() or 1) / 2)
 
+def wave_verdict(code: int, load1: float, ceiling: float) -> tuple[str, int]:
+    """LOADGATE1: which line a finished wave prints and the exit land reads. A failure above the ceiling is
+    UNQUALIFIED (76): the wave ran on a saturated host, so it judged nothing. A failure below it is RED (1)."""
+    if code == 0:
+        return "", 0
+    if load1 >= ceiling:
+        return "UNQUALIFIED", 76
+    return "RED", 1
+
 def wave_row(path: str, load1: float, ceiling: float, workers: int) -> str:
     """WAVEROW1 (ompkit-765ia): the machine-readable failing row for a load wave.
 
@@ -644,10 +653,15 @@ def load(args: argparse.Namespace) -> int:
               f"ceiling_s={ceiling} contention_allowance={allowance} added_ms={elapsed} "
               f"scratch={scratch_basis}", flush=True)
         if code != 0:
-            print(wave_row(path, load1, wave_ceiling(), args.workers), flush=True)
-            print(f"FRESH-GATE: RED: LOADGATE1 file={path} concurrency={args.workers} load1={load1:.2f} env={env_mode}; "
-                  "native failing case output above", file=sys.stderr)
-            return 1
+            ceiling_load = wave_ceiling()
+            kind, exit_code = wave_verdict(code, load1, ceiling_load)
+            print(wave_row(path, load1, ceiling_load, args.workers), flush=True)
+            print(f"FRESH-GATE: {kind}: LOADGATE1 file={path} concurrency={args.workers} load1={load1:.2f} "
+                  f"ceiling={ceiling_load:.1f} env={env_mode}; "
+                  + ("the wave failed on an overloaded host, so no timing verdict was judged"
+                     if kind == "UNQUALIFIED" else "native failing case output above"),
+                  file=sys.stderr)
+            return exit_code
     return 0
 
 

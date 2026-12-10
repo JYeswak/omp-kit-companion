@@ -41,15 +41,17 @@ test("LANDGATE2 exact-parent: a GREEN parent gate publishes over a RED working-t
 });
 
 test("LANDGATE2 exact-parent: only the parent's GREEN for exactly the candidate publishes; another sha, GREEN with a non-zero exit and UNQUALIFIED are refusals, a hung gate times out", () => {
-	const refusals: [string, string][] = [
-		["a GREEN line for another commit", `printf 'FRESH-GATE: GREEN commit=%s\\n' "${"0".repeat(40)}"`],
-		["GREEN text with a non-zero exit", `printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"\nexit 1`],
-		["UNQUALIFIED", `printf 'FRESH-GATE: UNQUALIFIED: still outside the qualification envelope\\n' >&2\nexit 76`],
+	// LOADGATE1 (ompkit-pux2z): an UNQUALIFIED gate gets its own retryable code; the others stay
+	// LAND_PUBLICATION_REFUSED. What every row must keep proving is that nothing is published.
+	const refusals: [string, string, string][] = [
+		["a GREEN line for another commit", "LAND_PUBLICATION_REFUSED", `printf 'FRESH-GATE: GREEN commit=%s\\n' "${"0".repeat(40)}"`],
+		["GREEN text with a non-zero exit", "LAND_PUBLICATION_REFUSED", `printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"\nexit 1`],
+		["UNQUALIFIED", "LAND_FRESH_GATE_UNQUALIFIED", `printf 'FRESH-GATE: UNQUALIFIED: still outside the qualification envelope\\n' >&2\nexit 76`],
 	];
-	for (const [label, body] of refusals) {
+	for (const [label, code, body] of refusals) {
 		const setup = exactParentSetup(null, body);
 		const run = exactParentRun(setup, setup.reviewed);
-		expect(responseCode(run.body), label).toBe("LAND_PUBLICATION_REFUSED");
+		expect(responseCode(run.body), label).toBe(code);
 		expect(remoteHead(setup.work), label).toBe(setup.base);
 		expectUnpublished(setup, setup.reviewed);
 	}

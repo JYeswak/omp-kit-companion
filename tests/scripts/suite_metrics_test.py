@@ -252,6 +252,18 @@ class JudgeIdentityTests(unittest.TestCase):
         self.assertNotEqual(before, metrics.judge_identity(self.root, "full"))
 
 
+class LoadWaveQualificationTests(unittest.TestCase):
+    """LOADGATE1 (ompkit-pux2z): a wave that fails above the ceiling judged nothing; below it, the failure is real."""
+
+    def test_a_failing_wave_above_the_ceiling_is_unqualified(self):
+        self.assertEqual(metrics.wave_verdict(1, 40.0, 16.0), ("UNQUALIFIED", 76))
+
+    def test_a_failing_wave_below_the_ceiling_stays_red(self):
+        self.assertEqual(metrics.wave_verdict(1, 3.0, 16.0), ("RED", 1))
+
+    def test_a_passing_wave_prints_no_verdict(self):
+        self.assertEqual(metrics.wave_verdict(0, 40.0, 16.0), ("", 0))
+
 class LoadWaveRowTests(unittest.TestCase):
     """WAVEROW1 (ompkit-765ia): a failing wave prints one row land can name."""
 
