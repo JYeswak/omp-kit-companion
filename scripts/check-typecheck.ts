@@ -16,8 +16,13 @@ async function compile(): Promise<Map<string, number>> {
 	if (version.rc !== 0 || version.killed || version.truncated || decode.decode(version.stdout).trim() !== expected)
 		throw new Error(`expected tsc ${expected}; run bun install --frozen-lockfile --ignore-scripts`);
 
+	// PRECHECKINC1: a warm build-info file makes the advisory pass incremental; the compiler is the same,
+	// the diagnostics are the same, and a cold cache costs what it always did. The caller supplies a path
+	// that outlives one preflight run (scratch would be cold every time).
+	const buildInfo = process.env.OMP_KIT_TYPECHECK_BUILDINFO;
+	const incremental = buildInfo ? ["--incremental", "--tsBuildInfoFile", buildInfo] : [];
 	// Bound advisory work and never use incomplete output for a baseline comparison.
-	const result = await run([tsc, "--noEmit", "-p", "tsconfig.json", "--pretty", "false", "--locale", "en"], {
+	const result = await run([tsc, "--noEmit", "-p", "tsconfig.json", "--pretty", "false", "--locale", "en", ...incremental], {
 		deadline_s: 45,
 		max_output_bytes: 4 * 1024 * 1024,
 	});

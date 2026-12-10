@@ -109,22 +109,33 @@ def command(argv, env=None, cwd=None):
     return result
 
 
-def advisory_typecheck(root: Path, env: dict) -> None:
-    # This observes the working tree; it never judges the staged index.
+def typecheck_report(root: Path, env: dict) -> str:
+    """The advisory typecheck message, collected instead of printed so it can run beside the members.
+
+    PRECHECKPAR1: it reads the working tree and writes nothing the members read, yet it was 12 s of a 15 s
+    preflight while the members finished in two. Collecting the text keeps the output order unchanged.
+    """
+    lines = ['== typecheck (advisory, working tree)']
     try:
         if not (root / 'tsconfig.json').is_file():
-            return
-        print('== typecheck (advisory, working tree)', flush=True)
+            return ''
         result = run(['bun', 'run', '--no-env-file', '--config=/dev/null',
                       str(root / 'scripts' / 'check-typecheck.ts')],
                      deadline_s=55, grace_s=0.2, env=env, cwd=str(root))
     except OSError as error:
-        print('typecheck: unavailable: ' + str(error))
-        return
-    sys.stdout.write(result.stdout.decode(errors='replace'))
-    sys.stdout.write(result.stderr.decode(errors='replace'))
+        return 'typecheck: unavailable: ' + str(error) + chr(10)
+    lines.append(result.stdout.decode(errors='replace'))
+    lines.append(result.stderr.decode(errors='replace'))
     if result.timed_out or result.truncated or result.rc not in (0, 1, 2):
-        print('typecheck: unavailable: checker did not complete (exit ' + str(result.rc) + ')')
+        lines.append('typecheck: unavailable: checker did not complete (exit ' + str(result.rc) + ')' + chr(10))
+    return ''.join(lines)
+
+
+def advisory_typecheck(root: Path, env: dict) -> None:
+    text = typecheck_report(root, env)
+    if text:
+        sys.stdout.write(text)
+        sys.stdout.flush()
 
 
 def required(argv, env=None):
@@ -675,9 +686,11 @@ def main():
             return name, chunks, refused
 
         if len(checks) > 1:
-            with ThreadPoolExecutor(max_workers=STAGED_CHECK_WORKERS) as pool:
+            with ThreadPoolExecutor(max_workers=STAGED_CHECK_WORKERS + 1) as pool:
+                typecheck = pool.submit(typecheck_report, root, env)
                 outcomes = list(pool.map(judge_check, checks))
         else:
+            typecheck = None
             outcomes = [judge_check(item) for item in checks]
         for name, chunks, refused in outcomes:
             print('== ' + name, flush=True)
@@ -685,7 +698,16 @@ def main():
                 sys.stdout.write(chunk)
             sys.stdout.flush()
             failures += refused
-        advisory_typecheck(root, env)
+        if typecheck is not None:
+            try:
+                text = typecheck.result(timeout=120)
+            except Exception as error:  # advisory: never a verdict
+                text = 'typecheck: unavailable: ' + str(error) + chr(10)
+            if text:
+                sys.stdout.write(text)
+                sys.stdout.flush()
+        else:
+            advisory_typecheck(root, env)
         workers = 1
         if args.tests == ['affected']:
             # fresh-gate's test_workers: a quarter of the online cores, 2..4.
