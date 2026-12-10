@@ -159,6 +159,8 @@ export interface PipelineLedger {
 	boardChannel: string | null;
 	attempt: number;
 	labels: { builder: string; reviewer: string; verifier: string };
+	/** Earlier builder labels this run claimed under before a rework rotated them; the claim release covers all of them. */
+	priorBuilders?: string[];
 	/** The model each role is running now; after a provider-unavailable fallback, the model it fell back to. */
 	models: { builder: string; reviewer: string; verifier: string };
 	/** Models still to try per role, in order, when the current one is provider-unavailable. */
@@ -558,6 +560,8 @@ export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
 	}
 	// PATHSEXT1: ledgers written before extensions existed carry no request.
 	if (!Array.isArray(ledger.extensionRequested)) ledger.extensionRequested = [];
+	// CLAIMRELLBL1: ledgers written before rework tracked earlier builder labels hold no prior claim.
+	if (!Array.isArray(ledger.priorBuilders)) ledger.priorBuilders = [];
 	return ledger;
 }
 
@@ -685,6 +689,7 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		boardChannel: opts.boardChannel ?? env["PIPELINE_BOARD_CHANNEL"] ?? null,
 		attempt: opts.attempt ?? 1,
 		labels,
+		priorBuilders: [],
 		models,
 		fallbackModels: { builder: modelLists.builder.slice(1), reviewer: modelLists.reviewer.slice(1), verifier: modelLists.verifier.slice(1) },
 		requireDistinctReviewModel: opts.requireDistinctReviewModel ?? false,
@@ -732,6 +737,24 @@ export function assertIndependence(ledger: PipelineLedger): void {
 			`refusing reviewer model ${JSON.stringify(ledger.models.reviewer)}: --require-distinct-review-model is set and the reviewer must not run the builder model`,
 		);
 	}
+}
+
+/**
+ * CLAIMRELLBL1: every builder label that may hold this run's claim or its
+ * earlier reservation. The current builder label first, then each earlier
+ * builder label a rework rotated away from, deduplicated. The claim release
+ * and the earlier-hold settlement both consult this list, so a bead claimed
+ * or reserved under an earlier label is never stranded when the label moves.
+ */
+export function builderClaimLabels(ledger: Pick<PipelineLedger, "labels"> & { priorBuilders?: readonly string[] }): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const label of [ledger.labels.builder, ...(ledger.priorBuilders ?? [])]) {
+		if (typeof label !== "string" || label === "" || seen.has(label)) continue;
+		seen.add(label);
+		out.push(label);
+	}
+	return out;
 }
 
 function isTerminal(state: PipelineState): boolean {
@@ -3645,8 +3668,9 @@ async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineSta
 		return why;
 	}
 	const { assignee, status } = fields;
-	if (assignee !== ledger.labels.builder) {
-		event(ledger, `claim kept: ${ledger.bead} is ${assignee === null ? "unassigned" : `assigned to ${assignee}`}, not held by ${ledger.labels.builder}`);
+	// CLAIMRELLBL1: the bead may still be claimed under an earlier builder label a rework rotated away from.
+	if (assignee === null || !builderClaimLabels(ledger).includes(assignee)) {
+		event(ledger, `claim kept: ${ledger.bead} is ${assignee === null ? "unassigned" : `assigned to ${assignee}`}, not held by ${builderClaimLabels(ledger).join(", ")}`);
 		return null;
 	}
 	if (status === "closed" || status === "deferred" || status === "blocked") {
@@ -4269,6 +4293,8 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		// bytes did not survive. Resolves to the result when the round ends the run, else null once the new candidate is built.
 		const reworkRound = async (reason: string | undefined, fromLand: boolean): Promise<PipelineResult | null> => {
 			ledger.attempt += 1;
+			// CLAIMRELLBL1: remember the earlier builder label so the terminal claim release still finds a bead claimed under it.
+			ledger.priorBuilders = [...(ledger.priorBuilders ?? []), ledger.labels.builder];
 			ledger.labels.builder = `${ledger.seat}-builder-${ledger.bead}-r${reworks}`;
 			ledger.roles.builder = blankRole(ledger.labels.builder, ledger.models.builder);
 			ledger.shas.candidate = null;
