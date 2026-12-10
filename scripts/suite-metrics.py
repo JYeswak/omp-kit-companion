@@ -569,6 +569,28 @@ def stage(args: argparse.Namespace) -> int:
     return code
 
 
+def wave_ceiling() -> float:
+    """The load1 above which a failing wave is about the host, not the commit."""
+    override = os.environ.get("OMP_KIT_LOADGATE_CEILING")
+    if override:
+        try:
+            return max(0.0, float(override))
+        except ValueError:
+            pass
+    return max(1.0, (os.cpu_count() or 1) / 2)
+
+def wave_row(path: str, load1: float, ceiling: float, workers: int) -> str:
+    """WAVEROW1 (ompkit-765ia): the machine-readable failing row for a load wave.
+
+    It is deliberately NOT a `(fail) ` row: `tests/cli/fresh-gate-load.test.ts` pins that a copy killed without
+    an assertion keeps the judged file and prints no `(fail)` (a reader must not blame a test that never ran).
+
+
+    One grammar for every failing check, the same shape bun's runner emits, so a land refusal names the
+    wave, its file and the load it saw instead of a fallback token (measured 2026-12-10: `failing: LOADGATE1:`).
+    """
+    return f"LOADGATE1-FAIL file={path} load1={load1:.2f} ceiling={ceiling:.1f} concurrency={workers}"
+
 def load(args: argparse.Namespace) -> int:
     """Endorse only changed files, with one bounded K-copy wave per file."""
     if not 2 <= args.workers <= 6:
@@ -622,6 +644,7 @@ def load(args: argparse.Namespace) -> int:
               f"ceiling_s={ceiling} contention_allowance={allowance} added_ms={elapsed} "
               f"scratch={scratch_basis}", flush=True)
         if code != 0:
+            print(wave_row(path, load1, wave_ceiling(), args.workers), flush=True)
             print(f"FRESH-GATE: RED: LOADGATE1 file={path} concurrency={args.workers} load1={load1:.2f} env={env_mode}; "
                   "native failing case output above", file=sys.stderr)
             return 1

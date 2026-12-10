@@ -252,6 +252,20 @@ class JudgeIdentityTests(unittest.TestCase):
         self.assertNotEqual(before, metrics.judge_identity(self.root, "full"))
 
 
+class LoadWaveRowTests(unittest.TestCase):
+    """WAVEROW1 (ompkit-765ia): a failing wave prints one row land can name."""
+
+    def test_the_row_names_the_wave_the_file_and_the_load(self):
+        row = metrics.wave_row("tests/cli/x.test.ts", 20.004, 16.0, 4)
+        self.assertEqual(row, "LOADGATE1-FAIL file=tests/cli/x.test.ts load1=20.00 ceiling=16.0 concurrency=4")
+
+    def test_the_row_is_not_a_bun_assertion_failure(self):
+        self.assertNotIn("(fail)", metrics.wave_row("a.sh", 1.0, 2.0, 2))
+
+    def test_the_ceiling_is_half_the_cores(self):
+        self.assertEqual(metrics.wave_ceiling(), max(1.0, (os.cpu_count() or 1) / 2))
+
+
 class SuiteMetricsNativeLogTests(unittest.TestCase):
     def test_flushed_native_log_survives_child_killing_helper_and_control_replays_raw_bytes(self) -> None:
         with owned_tmp("suite-native-log-test") as directory:
