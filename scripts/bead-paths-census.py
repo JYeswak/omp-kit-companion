@@ -25,19 +25,21 @@ BOX = re.compile(r'- \[.\]\s*(?:\[[a-z]\]\s*)?(?:\[[a-z]+\]\s*)?(control|planted
 DEADLINE_S = 300.0
 
 
-def br(args: list[str]) -> tuple[int, str]:
-    r = run(['br', *args], deadline_s=DEADLINE_S, max_output_bytes=256 * 1024 * 1024)
+def br(args: list[str], db: str | None) -> tuple[int | None, str]:
+    cmd = ['br'] if db is None else ['br', '--db', db]
+    r = run([*cmd, *args], deadline_s=DEADLINE_S, max_output_bytes=256 * 1024 * 1024)
     return r.rc, r.stdout.decode('utf-8', 'replace')
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description='Admission census for the bead tracker')
     ap.add_argument('--json', action='store_true', help='machine-readable output')
+    ap.add_argument('--db', metavar='PATH', help='use this br tracker instead of the ambient tracker')
     ap.add_argument('--blockers', action='store_true',
                     help='also count runnable beads waiting on open blockers (one br call per bead)')
     args = ap.parse_args()
 
-    rc, text = br(['list', '--json', '--limit', '0', '--status', 'all'])
+    rc, text = br(['list', '--json', '--limit', '0', '--status', 'all'], args.db)
     if rc != 0:
         print(f'bead-paths-census: br list rc={rc}', file=sys.stderr)
         return 3
@@ -70,7 +72,7 @@ def main() -> int:
     if args.blockers:
         waiting = 0
         for i in runnable:
-            rc, deps = br(['dep', 'list', i['id'], '--json'])
+            rc, deps = br(['dep', 'list', i['id'], '--json'], args.db)
             if rc != 0:
                 continue
             try:
