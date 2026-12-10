@@ -1,0 +1,1 @@
+- The canonical catch-up merge is computed and published as advisory data on every land, and no longer refuses publication when the canonical checkout is behind or dirty.
