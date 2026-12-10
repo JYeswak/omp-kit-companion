@@ -10,19 +10,12 @@
 . "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/pre-push-gate-fixtures.sh"
 adapter_cases
 
-# GATEBASE-NOTES1: exercise the real notes phase through commit --only, with
-# Git's alternate index and hook selectors. Other phases have adapter_cases
-# coverage above; this fixture keeps the incumbent notes function unchanged.
-# GATEATTR1 (ompkit-t7y0r): this file drives the real gate against a fixture commit whose message
-# carries `Bead: fixture-314`, and the gate echoes a suite's stdout into its own stream. Printing that
-# fixture's `FINDING<TAB>...` line verbatim made the OUTER gate attribute it to the candidate - a green
-# candidate was refused for a bead id that exists only in this file. Echo the fixture with its leading
-# token marked so no consumer can parse it as a candidate finding, while the text stays visible.
-# GATEATTR1 (ompkit-t7y0r): these fixtures drive the real gate, and its output carries well-formed
-# FINDING lines for a fixture bead id. Echoing that text is what made the OUTER gate read a fixture
-# finding as the candidate's own, so the assertions read the captured files and this prints only a
-# one-line summary - no finding text reaches the shared stream.
+# Exercise the real notes phase through commit --only with Git's alternate
+# index and hook selectors. The incumbent keeps its original notes function.
+# GATEATTR1: prefix captured output on failure so the outer gate cannot
+# parse a fixture's FINDING line as a finding against the real candidate.
 fixture_summary() { printf '%s: %s lines captured (%s FINDING)\n' "$1" "$(wc -l < "$2")" "$(grep -c '^FINDING' "$2" || :)"; }
+fixture_failure() { sed 's/^/  notes fixture: /' "$1"; }
 
 notes_hook_cases() (
 	notes_repo="$TMP/notes-hook"
@@ -40,15 +33,20 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
 ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd -P)
 SH
 	# Same function extraction as fresh-gate.helpers.ts; execute production
-	# notes/run_step, not an echo claiming the notes checker passed.
+	# notes/run_step and its refusal diagnostics, not an echo claiming success.
 	if python3 - "$KITREPO/scripts/fresh-gate.sh" "$TMP" <<'PY'
 from pathlib import Path
 import sys
 source, destination = Path(sys.argv[1]).read_text(), Path(sys.argv[2])
-for name in ("run_step", "gate_notes"):
-    start = source.index("\n" + name + "() {") + 1
-    end = source.index("\n}\n", start) + 3
-    (destination / name).write_text(source[start:end])
+for name, functions in (
+    ("run_step", ("capsule_quote", "capsule_stage", "run_step")),
+    ("gate_notes", ("gate_notes",)),
+):
+    with (destination / name).open("w") as output:
+        for function in functions:
+            start = source.index("\n" + function + "() {") + 1
+            end = source.index("\n}\n", start) + 3
+            output.write(source[start:end])
 PY
 	then
 		:
@@ -119,37 +117,41 @@ SH
 	fixture_summary notes-hook "$TMP/notes-hook.out"
 	if [ "$notes_rc" != 0 ] || [ "$(grep -Fc 'GREEN notes' "$TMP/notes-hook.out")" != 2 ]; then
 		printf 'FAIL notes-hook-control: rc=%s; both roles must pass notes\n' "$notes_rc"
+		fixture_failure "$TMP/notes-hook.out"
 		exit 1
 	fi
 	printf 'PASS notes-hook-control: commit --only; base and candidate GREEN notes\n'
-	# Both roles must still reject a later shipped change without its own
-	# fragment. The adapter stops on base RED, so replay candidate separately.
+	# Commit preparation already refuses missing notes before fresh-gate runs.
+	# Plant the bad commit as an unreferenced fixture object so both archived
+	# notes judges can evaluate it, without weakening the commit-msg check.
 	printf '# missing fragment\n' >>"$notes_repo/scripts/full-suite-verdict.sh"
-	printf '[test] notes missing fragment\n\nBead: fixture-314\n' >"$TMP/notes-message"
-	(cd "$notes_repo" && GIT_DIR=.git sh "$KITREPO/scripts/check-commit-gate.sh" --prepare "$TMP/notes-message" --files \
-		scripts/full-suite-verdict.sh &&
-		GIT_DIR=.git git commit --only -qF "$TMP/notes-message" -- \
-		scripts/full-suite-verdict.sh) >"$TMP/notes-negative-base.out" 2>&1
+	git -C "$notes_repo" add -- scripts/full-suite-verdict.sh || exit 1
+	notes_tree=$(git -C "$notes_repo" write-tree) || exit 1
+	notes_tip=$(printf 'Plant missing fragment [test]\n\nBead: fixture-314\n' |
+		git -C "$notes_repo" commit-tree "$notes_tree" -p HEAD) || exit 1
+	printf 'refs/heads/main %s refs/heads/main %s\n' "$notes_tip" "$notes_base" |
+		(cd "$notes_repo" && OMP_KIT_RELEASE_VERDICT=0 sh "$ADAPTER") >"$TMP/notes-negative-base.out" 2>&1
 	notes_rc=$?
 	fixture_summary notes-negative-base "$TMP/notes-negative-base.out"
-	if [ "$notes_rc" = 0 ] || ! grep -Fq 'RED notes producer_rc=1' "$TMP/notes-negative-base.out" \
+	if [ "$notes_rc" != 1 ] || ! grep -Fxq '== fresh-gate role=base' "$TMP/notes-negative-base.out" \
+		|| ! grep -Fxq 'RED notes producer_rc=1' "$TMP/notes-negative-base.out" \
 		|| ! grep -Fq 'has no changelog fragment: changelog.d/314.md' "$TMP/notes-negative-base.out"; then
 		printf 'FAIL notes-hook-negative-base: rc=%s\n' "$notes_rc"
+		fixture_failure "$TMP/notes-negative-base.out"
 		exit 1
 	fi
-	git -C "$notes_repo" add -- scripts/full-suite-verdict.sh || exit 1
-	notes_tree=$(git -C "$notes_repo" write-tree)
-	notes_tip=$(printf '[test] missing fragment\n\nBead: fixture-314\n' | git -C "$notes_repo" commit-tree "$notes_tree" -p HEAD)
+	# The adapter stops on base RED, so replay candidate separately on the same tip.
 	mkdir -p "$TMP/notes-negative-archive"
 	git -C "$notes_repo" archive "$notes_tip" | tar -xf - -C "$TMP/notes-negative-archive" || exit 1
-	git -C "$TMP/notes-negative-archive" init --template= -q
+	git -C "$TMP/notes-negative-archive" init --template= -q || exit 1
 	(cd "$notes_repo" && FRESH_GATE_REPO="$notes_repo" sh "$TMP/notes-negative-archive/scripts/fresh-gate.sh" \
 		--archive-dir "$TMP/notes-negative-archive" --base "$notes_base" --commit "$notes_tip") >"$TMP/notes-negative-candidate.out" 2>&1
 	notes_rc=$?
 	fixture_summary notes-negative-candidate "$TMP/notes-negative-candidate.out"
-	if [ "$notes_rc" = 0 ] || ! grep -Fq 'RED notes producer_rc=1' "$TMP/notes-negative-candidate.out" \
+	if [ "$notes_rc" != 1 ] || ! grep -Fxq 'RED notes producer_rc=1' "$TMP/notes-negative-candidate.out" \
 		|| ! grep -Fq 'has no changelog fragment: changelog.d/314.md' "$TMP/notes-negative-candidate.out"; then
 		printf 'FAIL notes-hook-negative-candidate: rc=%s\n' "$notes_rc"
+		fixture_failure "$TMP/notes-negative-candidate.out"
 		exit 1
 	fi
 	printf 'PASS notes-hook-negative: missing fragment RED notes in both roles\n'
