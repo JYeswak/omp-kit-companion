@@ -1,3 +1,7 @@
+---
+status: current
+---
+
 # Admission repair: a repeatable pass over a bead tracker
 
 The conveyor can only start a bead it can read. This page is the pass that turns a backlog into

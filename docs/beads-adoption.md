@@ -1,3 +1,7 @@
+---
+status: current
+---
+
 # Adopting the bead gate in another project
 
 Every measurement here was taken on omp-kit on 2026-12-09 and is reproducible with the command shown. The
