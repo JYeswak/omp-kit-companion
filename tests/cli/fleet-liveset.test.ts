@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
@@ -24,8 +24,19 @@ function fixture() {
 	};
 	const stop = new AbortController();
 	const children: Promise<unknown>[] = [];
-	const set = (rows: unknown[], enforcement = "report-only") => writeFileSync(join(config, "fleet-liveset.v1.json"),
-		JSON.stringify({ schema_version: 1, enforcement, rows }));
+	// The fixture owns its tmux response: an optional no-server shim, so no host
+	// executable, socket length, version, or UID decides a Tern-only control.
+	// (Idiom: tests/cli/drain-liveness.test.ts writes its own tern/tmux shims.)
+	const tmuxNoServer = () => writeFileSync(join(bin, "tmux"),
+		"#!/bin/sh\necho 'no server running on /fixture/default' >&2\nexit 1\n", { mode: 0o700 });
+	// Replays the Contabo long-socket refusal: an exit the no-server branch does
+	// not recognize, so the report must fail closed.
+	const tmuxUnexpected = () => writeFileSync(join(bin, "tmux"),
+		"#!/bin/sh\necho 'tmux: socket path too long' >&2\nexit 1\n", { mode: 0o700 });
+	const tmuxMissing = () => rmSync(join(bin, "tmux"), { force: true });
+	tmuxNoServer();
+ 	const set = (rows: unknown[], enforcement = "report-only") => writeFileSync(join(config, "fleet-liveset.v1.json"),
+ 		JSON.stringify({ schema_version: 1, enforcement, rows }));
 	const observe = async (agents: (string | null)[], cwd = project) => {
 		const panes = await Promise.all(agents.map(async (agent, i) => {
 			// macOS hides system-signed processes' environment from ps.
@@ -47,7 +58,7 @@ function fixture() {
 		writeFileSync(join(bin, "inspect"), JSON.stringify({ panes, detached: [], sessions: [{ id: "70", name: "Default", tabs: [{ id: "71", name: "test", blocks: panes.map(p => ({ id: p.pane, live: true })) }] }] }));
 		writeFileSync(join(bin, "tern"), `#!/bin/sh\ncase "$1" in\n  inspect) exec /bin/cat "${bin}/inspect";;\n  process) exec /bin/cat "${bin}/process-$2";;\n  *) exit 99;;\nesac\n`, { mode: 0o700 });
 	};
-	return { env, bin, set, observe, dropDir: join(dir.path, "drop"), close: async () => {
+	return { env, bin, set, observe, tmuxNoServer, tmuxUnexpected, tmuxMissing, dropDir: join(dir.path, "drop"), close: async () => {
 		stop.abort();
 		await Promise.all(children);
 		dir.cleanup();
@@ -151,5 +162,40 @@ test("liveset-enforce: a bad row fails closed before I/O and an incomplete nativ
 		const report = await cli(f.env);
 		expect(report.rc).toBe(1);
 		expect(report.body.errors[0].code).toBe("LIVESET_SNAPSHOT_INCOMPLETE");
+	} finally { await f.close(); }
+});
+
+test("liveset-tmux-unexpected-failure: an unrecognized tmux error fails the report with matched Tern", async () => {
+	const f = fixture();
+	try {
+		f.set([row({ agent: "Active" }), row({ agent: "Off" }, false)]);
+		await f.observe(["Active"]);
+		f.tmuxUnexpected();
+		const result = await cli(f.env);
+		expect(result.rc).toBe(1);
+		expect(result.body.errors[0].code).toBe("LIVESET_SNAPSHOT_INCOMPLETE");
+	} finally { await f.close(); }
+});
+
+test("liveset-tmux-required-no-server: a required tmux seat with no server fails the report", async () => {
+	const f = fixture();
+	try {
+		f.set([row({ agent: "Active" }), row({ seat: "tmux:main:0.0" }, false)]);
+		await f.observe(["Active"]);
+		const result = await cli(f.env);
+		expect(result.rc).toBe(1);
+		expect(result.body.errors[0].code).toBe("LIVESET_SNAPSHOT_INCOMPLETE");
+	} finally { await f.close(); }
+});
+
+test("liveset-tmux-required-missing: a required tmux seat with no tmux binary fails the report", async () => {
+	const f = fixture();
+	try {
+		f.set([row({ agent: "Active" }), row({ seat: "tmux:main:0.0" }, false)]);
+		await f.observe(["Active"]);
+		f.tmuxMissing();
+		const result = await cli({ ...f.env, PATH: f.bin });
+		expect(result.rc).toBe(1);
+		expect(result.body.errors[0].code).toBe("LIVESET_SNAPSHOT_INCOMPLETE");
 	} finally { await f.close(); }
 });
