@@ -1,4 +1,4 @@
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import type { RunResult } from "./kitlib/run.ts";
@@ -2642,7 +2642,84 @@ export async function releaseExactParentCheckout(input: {
 	}
 }
 
+/**
+ * LANDLOCKSELF1 (ompkit-r8opa): one land at a time publishes, so the parent a candidate was reviewed on
+ * cannot move while that candidate gates. The lock lives under the git dir, names its holder and start time,
+ * and a dead holder is reclaimed. Without it, exact-parent requires the tip to survive the whole gate, which
+ * with several seats is a lottery: measured tonight, four tip-move refusals in ninety minutes, 373 s and
+ * 459 s of gate discarded each time.
+ */
+export const LAND_TIP_LOCK_WAIT_MS = 240_000;
+
+export interface LandTipLock {
+	release: () => void;
+}
+
+export async function acquireLandTipLock(
+	repo: string, owner: string, waitMs: number = LAND_TIP_LOCK_WAIT_MS,
+): Promise<LandTipLock | { refusal: CliResult }> {
+	const gitDir = git(repo, ["rev-parse", "--absolute-git-dir"]);
+	if (gitDir.code !== 0) return { refusal: refused("LAND_TIP_LOCK_UNAVAILABLE", "The git directory could not be resolved", "Repair the repository and retry; nothing was published.") };
+	const dir = join(gitDir.out.trim(), "omp-kit"), path = join(dir, "land-tip.lock");
+	mkdirSync(dir, { recursive: true });
+	const started = Date.now(), token = `${String(process.pid)}-${randomUUID()}`;
+	for (;;) {
+		try {
+			const fd = openSync(path, "wx", 0o600);
+			try { writeFileSync(fd, JSON.stringify({ pid: process.pid, token, owner, since: new Date().toISOString() })); } finally { closeSync(fd); }
+			return {
+				release: () => {
+					try {
+						// The token, not the pid, identifies this acquisition: two lands in one process
+						// (or a takeover after a reclaim) must not release each other's lock.
+						const held = JSON.parse(readFileSync(path, "utf8")) as { token?: string };
+						if (held.token === token) rmSync(path, { force: true });
+					} catch { /* the lock is already gone or was taken over */ }
+				},
+			};
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			let held: { pid?: number; owner?: string; since?: string } = {};
+			try { held = JSON.parse(readFileSync(path, "utf8")) as typeof held; } catch { /* a partial write is reclaimed below */ }
+			const alive = typeof held.pid === "number" && (() => {
+				// EPERM means the pid exists under another user: alive, not reclaimable.
+				try { process.kill(held.pid as number, 0); return true; } catch (killError) { return (killError as NodeJS.ErrnoException).code === "EPERM"; }
+			})();
+			// LANDLOCKFIX1 (ompkit-r8opa): the first draft removed the lock with `unlinkSync`, which was never
+			// imported, so its ReferenceError was swallowed by the catch: release left the file behind and the
+			// dead-holder branch `continue`d without awaiting, spinning until the deadline. rmSync(force) is the
+			// import this file already carries and does not throw for an absent file.
+			if (!alive) {
+				let reclaimed = true;
+				try { rmSync(path, { force: true }); } catch { reclaimed = false; /* another waiter holds it now */ }
+				if (reclaimed) continue;
+			}
+			if (Date.now() - started >= waitMs)
+				return {
+					refusal: refused(
+						"LAND_TIP_LOCK_TIMEOUT",
+						`Another land holds the tip lock: pid ${String(held.pid)} (${held.owner ?? "unknown owner"}) since ${held.since ?? "unknown"}; waited ${String(Math.round((Date.now() - started) / 1000))} s, nothing was published`,
+						"Wait for that land to finish (its lock is released on publication or refusal) or inspect the holder before removing the lock; nothing was published.",
+					),
+				};
+			await new Promise((resolveWait) => setTimeout(resolveWait, 250));
+		}
+	}
+}
+
 async function landExactParentCommand(repo: string, request: ParsedCommand): Promise<CliResult> {
+	// LANDLOCKSELF1: the lock spans the parent read, the gate and the publication, so a second land waits
+	// instead of publishing a new tip under the first.
+	const lock = await acquireLandTipLock(repo, process.env.AGENT_NAME ?? "land");
+	if ("refusal" in lock) return lock.refusal;
+	try {
+		return await landExactParentBody(repo, request);
+	} finally {
+		lock.release();
+	}
+}
+
+async function landExactParentBody(repo: string, request: ParsedCommand): Promise<CliResult> {
 	const value = request.flags.get("--exact-parent");
 	if (typeof value !== "string" || value.trim().length === 0)
 		return refused("LAND_EXACT_PARENT_REQUIRED", "--exact-parent needs a commit SHA", "Pass the reviewed commit whose sole parent is fresh origin/main; nothing was published.");
