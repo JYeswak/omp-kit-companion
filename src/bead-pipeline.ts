@@ -2996,6 +2996,78 @@ function failSites(output: string): { name: string; file: string | null }[] {
 	return failSites(output).map((site) => site.name);
  }
 
+/**
+ * GATENAMES1 (ompkit-6k0eg): a land RED from a shell or python test names no
+ * bun `(fail)` line, so the rerun's own record names the cause instead. The
+ * fresh gate records every selected file's own run (`evidence.files[]` with
+ * `path`, `rc` and `command`) in the repo's git common dir at
+ * `omp-kit/fresh-gate-runs.jsonl`, one JSON object per line carrying the
+ * candidate in `commit`. The newest row for the candidate names every failed
+ * file as `<path> rc <n> (ran: <command joined by spaces>)`.
+ */
+export function gateRecordFailureNames(content: string, candidate: string): string[] {
+	const names: string[] = [];
+	const seen = new Set<string>();
+	let row: unknown = null;
+	for (const line of content.split("\n")) {
+		const trimmed = line.trim();
+		if (trimmed === "") continue;
+		let entry: unknown;
+		try {
+			entry = JSON.parse(trimmed);
+		} catch {
+			continue;
+		}
+		if (typeof entry !== "object" || entry === null || !("commit" in entry)) continue;
+		if (entry.commit !== candidate) continue;
+		row = entry;
+	}
+	if (typeof row !== "object" || row === null) return names;
+	let files: unknown;
+	if ("evidence" in row && typeof row.evidence === "object" && row.evidence !== null && "files" in row.evidence) {
+		files = row.evidence.files;
+	} else if ("files" in row) {
+		files = row.files;
+	}
+	if (!Array.isArray(files)) return names;
+	for (const file of files) {
+		if (typeof file !== "object" || file === null) continue;
+		if (!("path" in file) || typeof file.path !== "string" || file.path === "") continue;
+		if (!("rc" in file) || typeof file.rc !== "number" || !Number.isInteger(file.rc) || file.rc === 0) continue;
+		let cmd = "";
+		if ("command" in file && Array.isArray(file.command) && file.command.length > 0 && file.command.every((part: unknown): part is string => typeof part === "string")) {
+			cmd = ` (ran: ${file.command.join(" ")})`;
+		}
+		const name = `${file.path} rc ${String(file.rc)}${cmd}`;
+		if (seen.has(name)) continue;
+		seen.add(name);
+		names.push(name);
+	}
+	return names;
+}
+
+/**
+ * The newest fresh-gate-runs.jsonl row for the candidate, as failure names.
+ * A missing or unreadable file (or git) means no names, so the caller keeps
+ * today's reason. Never throws.
+ */
+export async function freshGateRecordNames(env: Env, repo: string, candidate: string, timeoutS: number): Promise<string[]> {
+	try {
+		const common = await runGit(env, repo, ["rev-parse", "--git-common-dir"], timeoutS);
+		if (common.rc !== 0) return [];
+		const runsFile = resolve(repo, common.stdout.trim(), "omp-kit", "fresh-gate-runs.jsonl");
+		let content: string;
+		try {
+			content = readFileSync(runsFile, "utf8");
+		} catch {
+			return [];
+		}
+		return gateRecordFailureNames(content, candidate);
+	} catch {
+		return [];
+	}
+}
+
 /** Portable load line for the ledger and bead comments: the admission gate's own measure. */
 function loadLine(env: Env): string {
 	const load1 = env["PIPELINE_FAKE_LOAD1"] !== undefined ? Number(env["PIPELINE_FAKE_LOAD1"]) : loadavg()[0] ?? 0;
@@ -3047,6 +3119,12 @@ async function freshGateRework(ledger: PipelineLedger, env: Env, timeoutS: numbe
 	const rerunNote = gate.timedOut === true ? "the rerun timed out" : `the rerun exited rc ${String(gate.rc)}`;
 	const rerunLoad = loadLine(env);
 	const sites = failSites(`${gate.stdout}\n${gate.stderr}`);
+	// GATENAMES1: a shell or python test that fails before printing a bun
+	// `(fail)` line still names its own run in the gate's record. Those names
+	// ride with the (fail) lines; a missing or unreadable record changes
+	// nothing, so every reason below keeps today's text without one.
+	const recordNames = await freshGateRecordNames(env, ledger.repo, old, timeoutS);
+	const namedFailures = [...sites.map((site) => site.name), ...recordNames].join("; ");
 	// (b) A GREEN rerun means the RED did not reproduce: host load, not the change.
 	if (gate.timedOut !== true && gate.rc === 0) {
 		if ((ledger.landRetries ?? 0) >= 1) {
@@ -3058,8 +3136,12 @@ async function freshGateRework(ledger: PipelineLedger, env: Env, timeoutS: numbe
 		await postBeadComment(env, ledger, text, timeoutS);
 		return { kind: "retry" };
 	}
-	// A rerun that exits non-zero with no (fail) line stays today's rework.
+	// A rerun that exits non-zero with no (fail) line names the gate record's
+	// failed files; with no record it stays today's rework.
 	if (sites.length === 0) {
+		if (recordNames.length > 0) {
+			return { kind: "rework", rework: freshGateReworkRecord(ledger, old, verdict, recordNames.join("; "), null) };
+		}
 		return { kind: "rework", rework: freshGateReworkRecord(ledger, old, verdict, `none named (${rerunNote}, no (fail) line)`, null) };
 	}
 	// (c) A/B each failing file at the CLEAN parent: controlRedProblem leaves the
@@ -3068,7 +3150,7 @@ async function freshGateRework(ledger: PipelineLedger, env: Env, timeoutS: numbe
 	// fail there and read as environment.
 	const unavailable = (why: string): FreshGateFate => ({
 		kind: "rework",
-		rework: freshGateReworkRecord(ledger, old, verdict, sites.map((site) => site.name).join("; "), `Parent A/B unavailable: ${why}; treating as a build problem, not load.`),
+		rework: freshGateReworkRecord(ledger, old, verdict, namedFailures, `Parent A/B unavailable: ${why}; treating as a build problem, not load.`),
 	});
 	const parentEntry = ledger.checkouts.find((entry) => entry.role === "parent");
 	if (parentEntry === undefined) {
@@ -3133,14 +3215,14 @@ async function freshGateRework(ledger: PipelineLedger, env: Env, timeoutS: numbe
 		throw new PipelineDeferral({ code: "land-env", blocked: "BLOCKED:land-env", detail, from: "LANDING" });
 	}
 	if (provenPass.length === 0) {
-		return { kind: "rework", rework: freshGateReworkRecord(ledger, old, verdict, sites.map((site) => site.name).join("; "), null) };
+		return { kind: "rework", rework: freshGateReworkRecord(ledger, old, verdict, namedFailures, null) };
 	}
 	const both = failedBoth.length > 0 ? ` ${failedBoth.join("; ")} fail at both.` : "";
 	const absent = absentNotes.length > 0 ? ` ${absentNotes.join("; ")}.` : "";
 	const unprovenNote = unproven.length > 0 ? ` ${unproven.join("; ")} have no provable parent failure (absent file or no header) and count as passing.` : "";
 	return {
 		kind: "rework",
-		rework: freshGateReworkRecord(ledger, old, verdict, sites.map((site) => site.name).join("; "), `Parent A/B at ${ledger.parent.slice(0, 12)}: ${provenPass.join("; ")} pass at the clean parent and fail at the candidate, so this is a regression, not load.${both}${absent}${unprovenNote}`),
+		rework: freshGateReworkRecord(ledger, old, verdict, namedFailures, `Parent A/B at ${ledger.parent.slice(0, 12)}: ${provenPass.join("; ")} pass at the clean parent and fail at the candidate, so this is a regression, not load.${both}${absent}${unprovenNote}`),
 	};
 }
 
