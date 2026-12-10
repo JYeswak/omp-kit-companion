@@ -293,7 +293,9 @@ export function ownerSyntheticReason(text: string): string | null {
 		|| hasJoshuaDispatch(text)) return "parent-dispatch";
 	if (startsWord(text, "You restarted onto")
 		|| startsWord(text, "Restarted onto")
-		|| startsWord(text, "Continue the work you were doing before the restart")) return "system-notice";
+		|| startsWord(text, "Continue the work you were doing before the restart")
+		|| startsWord(text, "Resuming prior session")
+		|| startsWord(text, "Resumed from checkpoint")) return "system-notice";
 	if (hasMailHeader(text)) return "mail-wake";
 	if (hasMailRelayTitle(text) || hasProseRelay(text)) return "mail-relay-prose";
 	if (text.trimStart().startsWith("Read existing Agent Mail") || hasToFromPipe(text)) return "mail-relay-prose";

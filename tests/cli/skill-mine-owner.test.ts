@@ -70,8 +70,17 @@ function sinkLines(sink: string): string[] {
 test("RULESKILL1-owner: emits only the genuinely typed message with time, seat and source line", () => {
 	const f = makeOwnerFixture("skill-mine-owner-real");
 	// steering:true must NOT exclude: real steers carry it too.
-	writeLines(f.sess, [userLine("update skills from every commit today", "2026-11-19T02:00:26Z", { steering: true, attribution: "user" })]);
+	// Second line is a harness resume notice that must be dropped; the new
+	// resume patterns (Resuming prior session / Resumed from checkpoint) are
+	// part of the owner source contract and exercise the change red-green.
+	writeLines(f.sess, [
+		userLine("update skills from every commit today", "2026-11-19T02:00:26Z", { steering: true, attribution: "user" }),
+		userLine("Resuming prior session from checkpoint 42 — pick up where we left off"),
+		userLine("Resumed from checkpoint 99: continuing previous goal"),
+	]);
 	const { rows } = scanOwnerSessions(f.sessions, Date.parse("2026-11-17T00:00:00Z"), null, {});
+	expect(ownerSyntheticReason("Resuming prior session from checkpoint 42 — pick up where we left off")).toBe("system-notice");
+	expect(ownerSyntheticReason("Resumed from checkpoint 99: continuing previous goal")).toBe("system-notice");
 	expect(rows).toHaveLength(1);
 	const row = rows[0]!;
 	expect(row.text).toBe("update skills from every commit today");

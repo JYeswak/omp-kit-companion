@@ -263,7 +263,7 @@ export async function checkCoverageRule(rule: CoverageBacklogRule, nowMs: number
 		latency_hours: null,
 		stated_at: rule.stated_at,
 	};
-	const anchorNorm = normalizeCoverageAnchor(rule.anchor);
+	const anchorNorm = typeof rule.anchor === "string" ? normalizeCoverageAnchor(rule.anchor) : "";
 	if (anchorNorm.length === 0) return result;
 	const content = boundedReadSkill(rule.skill_path);
 	if (content === null) {
