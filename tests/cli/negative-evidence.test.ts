@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runFixture } from "./fixture-process.ts";
 
@@ -14,9 +15,12 @@ test("the shipped ledger holds NE-1..NE-44 and every entry carries its required 
 });
 
 test("a ledger short of the required entry count is refused and names the shortfall", () => {
-	const result = checker("--min-entries", "45", "NEGATIVE_EVIDENCE.md");
+	// One more than the shipped ledger holds, so a new entry never turns this refusal into a pass.
+	const entries = readFileSync(resolve(root, "NEGATIVE_EVIDENCE.md"), "utf8").match(/^## NE-\d+ /gm)?.length ?? 0;
+	const required = String(entries + 1);
+	const result = checker("--min-entries", required, "NEGATIVE_EVIDENCE.md");
 	expect(result.rc).toBe(1);
-	expect(result.out).toContain("fewer than --min-entries 45");
+	expect(result.out).toContain(`fewer than --min-entries ${required}`);
 });
 
 test("an entry without a Retry-condition is refused", () => {
