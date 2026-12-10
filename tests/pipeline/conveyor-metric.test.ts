@@ -20,6 +20,7 @@ import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 
 const root = join(import.meta.dir, "..", "..");
 const CONVEYOR = process.env.CONVEYOR_METRIC_PATH ?? join(root, "scripts/conveyor-metric.py");
+const PYTHON_PATH = process.env.PATH ?? "/usr/bin:/bin";
 afterAll(() => cleanupAllOwnedTmp());
 
 function scratch(name: string): string {
@@ -32,15 +33,29 @@ function ledger(dir: string, name: string, bead: string, state: string, at: stri
 	writeFileSync(join(dir, `${name}.json`), JSON.stringify({ bead, state, updatedAt: at, attempt: 1 }));
 }
 
-async function metric(dir: string, day: string): Promise<{ rc: number; json: Record<string, unknown> }> {
+async function metric(dir: string, day: string, cwd = root): Promise<{ rc: number; json: Record<string, unknown> }> {
 	const out = await run(["python3", "-B", "scripts/conveyor-metric.py", dir, "--day", day, "--json"], {
-		cwd: root,
-		env: { HOME: dir },
+		cwd,
+		// CPython needs PATH to resolve sys.executable when Bun launches it by name.
+		env: { HOME: dir, PATH: PYTHON_PATH },
 		deadline_s: fixtureDeadlineS(120),
 	});
 	const text = new TextDecoder().decode(out.stdout);
 	const first = text.indexOf("{");
 	return { rc: out.rc ?? -1, json: first >= 0 ? (JSON.parse(text.slice(first)) as Record<string, unknown>) : {} };
+}
+
+function metricFixture(name: string, withAndon = false): string {
+	const dir = scratch(name);
+	const scripts = join(dir, "scripts");
+	mkdirSync(scripts);
+	// Keep the real scripts adjacent without picking up the checkout's .triage state.
+	copyFileSync(CONVEYOR, join(scripts, "conveyor-metric.py"));
+	for (const dependency of ["kitlib_run.py", "pysafe.py"]) {
+		copyFileSync(join(root, "scripts", dependency), join(scripts, dependency));
+	}
+	if (withAndon) copyFileSync(join(root, "scripts", "andon.py"), join(scripts, "andon.py"));
+	return dir;
 }
 
 async function metricWithTriage(
@@ -49,14 +64,11 @@ async function metricWithTriage(
 	triageDir: string,
 	extra: string[] = [],
 ): Promise<{ rc: number; stdout: string; stderr: string; json: Record<string, unknown> | null }> {
-	// The metric is copied to a fixed relative path so the argv stays literal (the staged-pysafe
-	// checker refuses a dynamic Python argument) while plant-parent can still supply another revision.
-	const fixture = scratch("metric-triage-" + Math.random().toString(36).slice(2));
-	mkdirSync(join(fixture, "scripts"), { recursive: true });
-	copyFileSync(CONVEYOR, join(fixture, "scripts", "conveyor-metric.py"));
+	// The fixed relative script path keeps the argv literal while allowing a parent-revision plant.
+	const fixture = metricFixture("metric-triage");
 	const out = await run(["python3", "-B", "scripts/conveyor-metric.py", dir, "--day", day, "--triage-dir", triageDir, ...extra], {
 		cwd: fixture,
-		env: { HOME: dir, PYTHONPATH: join(root, "scripts") },
+		env: { HOME: dir, PATH: PYTHON_PATH },
 		deadline_s: fixtureDeadlineS(120),
 	});
 	const stdout = new TextDecoder().decode(out.stdout);
@@ -96,17 +108,26 @@ test("with no blocked ledger the same two closes are a live streak", async () =>
 	expect(json["ends"]).toEqual({ CLOSED: 2 });
 	expect(json["pass_bar_streak"]).toBe(2);
 });
-test("the scoreboard reports andon as unavailable rather than failing when andon is absent", async () => {
-	const dir = scratch("metric-noandon");
+
+test("the scoreboard reports an empty stop list from the real Andon sibling", async () => {
+	const dir = metricFixture("metric-with-andon", true);
 	ledger(dir, "a", "ompkit-aaaaa", "CLOSED", "2026-12-09T01:00:00Z");
-	const { rc, json } = await metric(dir, "2026-12-09");
+	const { rc, json } = await metric(dir, "2026-12-09", dir);
 	expect(rc).toBe(0);
-	// After MEASUREADOPT1 and FLOORANDON1, andon.py lives in the repo and
-	// returns an empty status object (stopped: []) rather than null. The
-	// property under test is that the scoreboard does not fail when the
-	// andon state is empty/absent; it reports the status object.
-	expect(json["andon"]).not.toBeNull();
-	expect((json["andon"] as Record<string, unknown>)["stopped"]).toEqual([]);
+	expect(json["andon"]).toMatchObject({ stopped: [] });
+});
+
+test("SCOREPATH1: a missing Andon sibling reports null without losing the day report", async () => {
+	const dir = metricFixture("metric-missing-andon");
+	ledger(dir, "a", "ompkit-aaaaa", "CLOSED", "2026-12-09T01:00:00Z");
+	const { rc, json } = await metric(dir, "2026-12-09", dir);
+	expect(rc).toBe(0);
+	expect(json).toMatchObject({
+		day: "2026-12-09",
+		ends: { CLOSED: 1 },
+		pass_bar_streak: 1,
+		andon: null,
+	});
 });
 
 // LANESTALE1: the metric pages when a lane is stale or the line is idle with queued work
