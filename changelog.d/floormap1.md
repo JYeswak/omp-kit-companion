@@ -1,0 +1,1 @@
+- New `docs/factory-floor-map.md`: every hand action on the conveyor floor mapped to nine paths, each with the controller, liveness probe, verdict oracle and non-answer that make it run without hands, the ordered bead waves that build them, the gaps no bead owns yet, and what ports to another project.
