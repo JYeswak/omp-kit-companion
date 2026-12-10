@@ -1,0 +1,1 @@
+- src/land.ts calls loadFactor() directly; the six-line alias is gone.

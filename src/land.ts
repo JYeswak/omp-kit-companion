@@ -1043,20 +1043,12 @@ function resolvePaneBaseSeconds(): number {
 	return Number.isSafeInteger(value) ? Math.min(600, Math.max(1, value)) : RESOLVE_PANE_BASE_DEADLINE_S;
 }
 
-/** The production load factor, the same scaling as tests/cli/fixture-process.ts: 1-minute load per core x 4,
- * clamped to 1..4. OMP_KIT_LOAD_OVERRIDE ("load1/ncpu", the test seam cli.ts already reads) pins it; an
- * unreadable reading takes the widest bound. The single formula lives in src/kitlib/load.ts; this alias keeps
- * the LANDPANETIMEOUT1 call site spelling that tests assert. */
-function landLoadFactor(): number {
-	return loadFactor();
-}
-
 /** The seat's Board reservation read under the load-scaled bound (bead ompkit-tnqyr.3). Attested means the Board
  * answered GET /me 200 and the res/<project> listing succeeded; nothing else is trusted. A Board that is down
  * refuses BOARD_UNREACHABLE and names the last-good snapshot's age; a snapshot never admits a land. */
 export function readActiveReservations(repo: string, _owner: string): { rows: AttestedReservation[] } | { error: CliResult } {
 	const baseS = resolvePaneBaseSeconds();
-	const deadlineS = Math.ceil(baseS * landLoadFactor());
+	const deadlineS = Math.ceil(baseS * loadFactor());
 	const read = readBoardHoldsSync(repo, deadlineS);
 	if (!read.ok && read.code === "BOARD_TIMEOUT")
 		return { error: refused("RESERVATION_TIMEOUT", `the Board did not answer within ${deadlineS} s (${baseS} s base scaled by the 1-minute load), so the held reservations are unknown, not absent`, "Check the Board server (BOARD_URL), then retry land; no files were changed.") };

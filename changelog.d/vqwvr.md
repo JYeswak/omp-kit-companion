@@ -1,0 +1,1 @@
+- refactor(land): call loadFactor() directly instead of the landLoadFactor wrapper [test]
