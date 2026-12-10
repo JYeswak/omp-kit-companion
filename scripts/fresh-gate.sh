@@ -375,10 +375,21 @@ judge_budget() {
 		return 1
 	fi
 	# EMBEDDEP1: a deferral while CI is paused (CIREEQUIP1) is never read as tested.
+	# VERDICTCOMPLETE1: the GREEN line alone cannot say whether anything was deferred, so the gate now
+	# prints an explicit completion token that a consumer may require. `complete` means every selected file
+	# was judged here; anything else refuses a record that would otherwise be reused as a full PASS.
 	green_deferred=
-	if [ -s "$WORK/excluded" ] && [ "$(cat "$WORK/ci-state" 2>/dev/null)" != active ]; then
-		green_deferred=" DEFERRED_TO_PAUSED_CI: $(awk 'NF { n++ } END { print n+0 }' "$WORK/excluded") files (ci.yml state=$(cat "$WORK/ci-state" 2>/dev/null || echo UNKNOWN)): $(paste -sd , - <"$WORK/excluded")"
+	green_completion=complete
+	excluded_n=$(awk 'NF { n++ } END { print n+0 }' "$WORK/excluded" 2>/dev/null || echo 0)
+	ci_state=$(cat "$WORK/ci-state" 2>/dev/null || echo UNKNOWN)
+	if [ "$excluded_n" -gt 0 ]; then
+		green_completion="deferred-to-ci n=$excluded_n"
+		if [ "$ci_state" != active ]; then
+			green_deferred=" DEFERRED_TO_PAUSED_CI: $excluded_n files (ci.yml state=$ci_state): $(paste -sd , - <"$WORK/excluded")"
+			green_completion="deferred-to-paused-ci n=$excluded_n"
+		fi
 	fi
+	echo "FRESH-GATE: COMPLETION $green_completion ci=$ci_state"
 	echo "FRESH-GATE: GREEN commit=$COMMIT elapsed=${1}s tests=${2}s queued=${3}s judged=${judged}s$green_deferred"
 }
 

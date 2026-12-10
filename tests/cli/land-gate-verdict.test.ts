@@ -17,6 +17,7 @@ const baseKey = (): GateVerdictKey => ({
 });
 const green = (key: GateVerdictKey) =>
 	`FRESH-GATE: GREEN commit=${key.candidate} elapsed=12s tests=3s queued=0s judged=9s`;
+const complete = "FRESH-GATE: COMPLETION complete";
 
 function scratch(): string {
 	return ownedTmp("gate-verdict").path;
@@ -54,7 +55,7 @@ test("digests are order-insensitive over sets and sensitive over content", () =>
 test("a written PASS reads back, and a mutated key does not", () => {
 	const dir = join(scratch(), "store");
 	const key = baseKey();
-	const record = gateVerdictFromRun({ key, greenLine: green(key), candidate: key.candidate, elapsedMs: 12_000 });
+	const record = gateVerdictFromRun({ key, greenLine: green(key), completionLine: complete, candidate: key.candidate, elapsedMs: 12_000 });
 	expect(record).not.toBeNull();
 	expect(writeGateVerdict(dir, record!)).toBe(true);
 	expect(readGateVerdict(dir, key, key.candidate)?.verdict).toBe("PASS");
@@ -63,8 +64,8 @@ test("a written PASS reads back, and a mutated key does not", () => {
 
 test("only a GREEN line naming this candidate is recordable", () => {
 	const key = baseKey();
-	expect(gateVerdictFromRun({ key, greenLine: undefined, candidate: key.candidate, elapsedMs: null })).toBeNull();
-	expect(gateVerdictFromRun({ key, greenLine: "FRESH-GATE: RED: x", candidate: key.candidate, elapsedMs: null })).toBeNull();
+	expect(gateVerdictFromRun({ key, greenLine: undefined, completionLine: complete, candidate: key.candidate, elapsedMs: null })).toBeNull();
+	expect(gateVerdictFromRun({ key, greenLine: "FRESH-GATE: RED: x", completionLine: complete, candidate: key.candidate, elapsedMs: null })).toBeNull();
 	expect(gateVerdictFromRun({
 		key, greenLine: `FRESH-GATE: GREEN commit=${"0".repeat(40)} x`, candidate: key.candidate, elapsedMs: null,
 	})).toBeNull();
@@ -79,7 +80,7 @@ test("a corrupt, wrong-version or expired record is removed and misses", () => {
 	expect(readGateVerdict(dir, key, key.candidate)).toBeNull();
 	expect(existsSync(join(dir, name))).toBe(false);
 
-	const good = gateVerdictFromRun({ key, greenLine: green(key), candidate: key.candidate, elapsedMs: 1 })!;
+	const good = gateVerdictFromRun({ key, greenLine: green(key), completionLine: complete, candidate: key.candidate, elapsedMs: 1 })!;
 	writeFileSync(join(dir, name), JSON.stringify({ ...good, version: 2 }));
 	expect(readGateVerdict(dir, key, key.candidate)).toBeNull();
 
@@ -90,7 +91,7 @@ test("a corrupt, wrong-version or expired record is removed and misses", () => {
 test("a symlinked record is refused, and pruning keeps the newest", () => {
 	const dir = join(scratch(), "store3");
 	const key = baseKey();
-	const good = gateVerdictFromRun({ key, greenLine: green(key), candidate: key.candidate, elapsedMs: 1 })!;
+	const good = gateVerdictFromRun({ key, greenLine: green(key), completionLine: complete, candidate: key.candidate, elapsedMs: 1 })!;
 	mkdirSync(dir, { recursive: true });
 	const target = join(scratch(), "outside.json");
 	writeFileSync(target, JSON.stringify(good));
@@ -99,7 +100,7 @@ test("a symlinked record is refused, and pruning keeps the newest", () => {
 
 	for (let i = 0; i < 5; i += 1) {
 		const k = { ...key, base: String(i).repeat(40) };
-		writeGateVerdict(dir, gateVerdictFromRun({ key: k, greenLine: green(k), candidate: k.candidate, elapsedMs: i })!);
+		writeGateVerdict(dir, gateVerdictFromRun({ key: k, greenLine: green(k), completionLine: complete, candidate: k.candidate, elapsedMs: i })!);
 	}
 	expect(pruneGateVerdicts(dir, 2)).toBeGreaterThan(0);
 	expect(readdirSync(dir).filter(name => name.endsWith(".json")).length).toBe(2);
@@ -113,7 +114,7 @@ test("the store directory derives from the git dir, never the worktree", () => {
 test("reuse audit records one line per reuse and stays bounded", () => {
 	const dir = scratch();
 	const key = baseKey();
-	const record = gateVerdictFromRun({ key, greenLine: `FRESH-GATE: GREEN commit=${key.candidate}`, candidate: key.candidate, elapsedMs: 140_000 });
+	const record = gateVerdictFromRun({ key, greenLine: `FRESH-GATE: GREEN commit=${key.candidate}`, completionLine: complete, candidate: key.candidate, elapsedMs: 140_000 });
 	expect(record).not.toBeNull();
 	appendGateVerdictReuse(dir, record!, 3, 2);
 	appendGateVerdictReuse(dir, record!, 4, 2);
@@ -124,4 +125,19 @@ test("reuse audit records one line per reuse and stays bounded", () => {
 	expect(last.key).toBe(gateVerdictKeyId(key));
 	expect(last.judgedMs).toBe(140000);
 	expect(last.elapsedMs).toBe(5);
+});
+
+test("a deferred or tokenless GREEN is never recorded", () => {
+	const key = baseKey();
+	const complete = "FRESH-GATE: COMPLETION complete ci=active";
+	expect(gateVerdictFromRun({ key, greenLine: green(key), completionLine: complete, candidate: key.candidate, elapsedMs: null })).not.toBeNull();
+	// Planted: the two deferral shapes the producer can emit today, plus a producer that emits no token.
+	for (const line of [
+		"FRESH-GATE: COMPLETION deferred-to-ci n=3 ci=active",
+		"FRESH-GATE: COMPLETION deferred-to-paused-ci n=3 ci=paused",
+		undefined,
+		"FRESH-GATE: COMPLETION whatever",
+	]) {
+		expect(gateVerdictFromRun({ key, greenLine: green(key), completionLine: line, candidate: key.candidate, elapsedMs: null })).toBeNull();
+	}
 });

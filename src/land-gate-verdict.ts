@@ -119,12 +119,23 @@ export function readGateVerdict(dir: string | null, key: GateVerdictKey, candida
 	}
 }
 
+/**
+ * VERDICTCOMPLETE1: an observed run is recordable only when the gate said every selected file was judged
+ * here. The GREEN prefix alone also matches a run that deferred files to CI or to paused CI, which would be
+ * reused later as a full PASS - the published-lie class. A missing token is refused too, so an older or
+ * changed producer cannot silently reopen the hole.
+ */
+export const VERDICT_COMPLETION_PREFIX = "FRESH-GATE: COMPLETION ";
+
 /** Build a record from an observed GREEN run; null when the run is not recordable. */
 export function gateVerdictFromRun(input: {
-	key: GateVerdictKey; greenLine: string | undefined; candidate: string; elapsedMs: number | null; nowMs?: number;
+	key: GateVerdictKey; greenLine: string | undefined; completionLine: string | undefined;
+	candidate: string; elapsedMs: number | null; nowMs?: number;
 }): GateVerdictRecord | null {
 	const green = input.greenLine;
 	if (green === undefined || !green.startsWith(`FRESH-GATE: GREEN commit=${input.candidate}`)) return null;
+	const completion = input.completionLine?.trim();
+	if (completion === undefined || !completion.startsWith(`${VERDICT_COMPLETION_PREFIX}complete`)) return null;
 	return {
 		version: 1,
 		key: input.key,

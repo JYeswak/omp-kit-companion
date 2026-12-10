@@ -2538,7 +2538,8 @@ async function exactParentCandidateGate(repo: string, candidate: string, base: s
 		// Write the proof only after a GREEN: RED, UNJUDGED, timeout and truncation are never recorded.
 		if (cacheDir !== null && cacheKey !== null) {
 			const greenLine = lines.find((line) => line.startsWith(`FRESH-GATE: GREEN commit=${candidate}`));
-			const record = gateVerdictFromRun({ key: cacheKey, greenLine, candidate, elapsedMs: null });
+			const completionLine = lines.find((line) => line.trim().startsWith("FRESH-GATE: COMPLETION "));
+			const record = gateVerdictFromRun({ key: cacheKey, greenLine, completionLine, candidate, elapsedMs: null });
 			if (record !== null) writeGateVerdict(cacheDir, record);
 		}
 		return null;
