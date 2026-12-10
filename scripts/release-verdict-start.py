@@ -491,6 +491,11 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                 else:
                     active = (tip_sha, pool.submit(judge, root, tip_sha))
                     attempted.add(tip_sha)
+                    # WORKERHOLD1b (ompkit-sv861): say what the worker is doing. A judge runs the suite for
+                    # minutes to hours; before this line the log stayed empty for the whole run and a live
+                    # worker was indistinguishable from a hang (measured 2026-12-10: 96 s of silence, then
+                    # `time.sleep(1)` under the lock).
+                    log(f"qualification started for {tip_sha}")
             # A new enqueue cannot commit on the wrong side of releasing the
             # worker lock: it either appears here or can take the lock.
             if active is None:
