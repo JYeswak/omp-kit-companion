@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Canonical fresh-gate version-2 observation writer (shared by declared repo gates)."""
-import hashlib, json, math, os, time
+import hashlib, json, math, os, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 rows_path = Path(os.environ["METRICS"]) if os.environ["METRICS"] else None
@@ -41,11 +41,27 @@ for phase_path in work_dir.glob("*.admission.json"):
                               ("wall_ms", "wait_ms", "setup_ms", "run_ms", "phase_basis", "rc")}
 end = time.time_ns() // 1000000
 start = int(os.environ["START_MS"])
+# EMPTYGREEN1: a run that judged nothing must not be recorded as a verdict it did not reach.
+# `changed` was an integer, so the ledger could not tell "nothing to run" from "the selector
+# missed"; 112 code-touching rows with selected_files == 0 and rc == 0 were measured on 2026-12-09.
+changed_paths = [path for path in os.environ["RUN_CHANGED"].splitlines() if path.strip()]
+CODE_ROOTS = ("tests/", "src/", "scripts/", "extensions/", "checkers/", "installer/")
+changed_code = [path for path in changed_paths if path.startswith(CODE_ROOTS)]
+selected_files = int(os.environ["RUN_FILES"])
+complete = bool(declared) and len(rows) == len(declared) and all(row["complete"] for row in rows)
+# none: nothing was selected, so the run reached no verdict at all.
+# shape: rows exist but the declared set is incomplete - a verdict about form, not behaviour.
+# behavioural: every declared file ran to completion, so the verdict is about behaviour.
+evidence_level = "none" if selected_files == 0 or not rows else ("behavioural" if complete else "shape")
 entry = {"version": 2, "ts": datetime.now(timezone.utc).isoformat(),
          "commit": os.environ["RUN_COMMIT"], "base": os.environ["RUN_BASE"],
-         "changed": len(os.environ["RUN_CHANGED"].splitlines()),
-         "selected_files": int(os.environ["RUN_FILES"]), "tests_ran": int(os.environ["RUN_TESTS"]),
+         "changed": len(changed_paths),
+         "selected_files": selected_files, "tests_ran": int(os.environ["RUN_TESTS"]),
          "rc": int(os.environ["RUN_RC"]),
+         "evidence_level": evidence_level,
+         "selection": {"changed_paths": changed_paths, "changed_code": changed_code,
+                       "gap": bool(changed_code) and selected_files == 0},
+         "rig": {"runners": sorted({row["runner"] for row in rows}), "judge_scope": "focused" if os.environ["JUDGE_ID"] else "standalone-fixture"},
          "judge": {"sha256": os.environ["JUDGE_ID"] or hashlib.sha256(Path(os.environ["JUDGE"]).read_bytes()).hexdigest(),
                    "scope": "focused" if os.environ["JUDGE_ID"] else "standalone-fixture"},
          "timing": {"wall_ms": end - start if start else None, "started_ms": start or None,
@@ -61,8 +77,15 @@ if os.environ.get("FULL_SUITE_TREE_FILE") and full_tree_path.is_file() and entry
     if len(full_tree) == 40 and all(char in "0123456789abcdef" for char in full_tree):
         entry["evidence"] = {"complete": True, "full_suite": {"tree": full_tree, "role": "main"},
                              "declared_files": [], "files": []}
+        entry["evidence_level"] = "behavioural"
 line = json.dumps(entry, allow_nan=False)
 print("FRESH-GATE: measured-verdict " + line)
+if entry["selection"]["gap"]:
+    # Shadow first: the row and this line make the gap visible without refusing a land, because a
+    # selector that legitimately finds nothing for a code path is a selector bug to fix, not a
+    # candidate to punish. Enforcement is opt-in until the count is driven to zero.
+    print(f"FRESH-GATE: SELECTION GAP: {len(entry['selection']['changed_code'])} code path(s) changed "
+          f"but 0 files selected; evidence_level=none; nothing was judged", file=sys.stderr)
 if os.environ["LEDGER"]:
     ledger = Path(os.environ["LEDGER"])
     ledger.parent.mkdir(parents=True, exist_ok=True)
