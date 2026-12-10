@@ -14,6 +14,7 @@ failing file is REFUSED EXPORT_TEST_FAILED naming it. Absent --tests no test run
 would run for the staged paths (scripts/affected-tests.ts) and runs those the same way.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
@@ -21,6 +22,7 @@ from pathlib import Path
 import re
 import sys
 import shutil
+import threading
 import time
 from typing import Optional
 
@@ -33,6 +35,11 @@ OVNFS_CHECKOUT_NAME = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}')
 # Pinned engine shared with fresh-gate's focused stage. Same tag, default
 # severity and checker options in both runners.
 SHELLCHECK_IMAGE = 'koalaman/shellcheck:v0.9.0'
+
+# PREFLIGHTPAR1: fixed width for independent checks. Six keeps the six
+# ~0.6-1.0 s staged members off one serial path without oversubscribing a land
+# host; measured 5.0 s serial -> 2.0 s here (2026-12-09).
+STAGED_CHECK_WORKERS = 6
 
 # LOADSCALED1 (ompkit-13jw7): scale the fixed per-command bound by the same
 # clamped host-load factor the fixture lane uses (load1/ncpu*4 in [1,4]), so a
@@ -611,35 +618,60 @@ def main():
             # Local 0.11 misses SC2015 that pinned CI 0.9 reports.
             # Never download during cheap feedback or silently substitute local.
             checks.append(('shellcheck:' + path, None))
-        shellcheck_probe = None
-        for name, argv in checks:
-            print('== ' + name, flush=True)
+        # PREFLIGHTPAR1: the checks are independent judges of one staged tree, and the staged members alone
+        # measured ~5 s serially with six of them near a second each. They run concurrently up to a fixed cap;
+        # output and the failure list are replayed in check order, so the verdict (any refusal refuses) and the
+        # first refusal named stay deterministic by check order. The pinned-engine probe is shared and locked so
+        # concurrent ShellCheck checks inspect the image once. Caller index bytes are copied before any check
+        # (see the private index and object directory above), so no two checks write one index.
+        check_probe = {'result': None}
+        probe_lock = threading.Lock()
+
+        def judge_check(item):
+            name, argv = item
+            chunks = []
+            refused = 0
             try:
                 if name.startswith('shellcheck:'):
-                    if shellcheck_probe is None:
-                        shellcheck_probe = command(['docker', 'image', 'inspect',
-                                                    SHELLCHECK_IMAGE, '--format', '{{.Id}}'], env)
-                    if shellcheck_probe.rc:
-                        raise RuntimeError('pinned ShellCheck unavailable: ' + shellcheck_probe.stderr.decode(errors='replace').strip())
+                    with probe_lock:
+                        if check_probe['result'] is None:
+                            check_probe['result'] = command(['docker', 'image', 'inspect',
+                                                             SHELLCHECK_IMAGE, '--format', '{{.Id}}'], env)
+                        probe = check_probe['result']
+                    if probe.rc:
+                        raise RuntimeError('pinned ShellCheck unavailable: ' + probe.stderr.decode(errors='replace').strip())
                     result = shellcheck_judge(name[len('shellcheck:'):], shell_root, env)
                 else:
                     result = command(argv, env)
-                sys.stdout.write(result.stdout.decode(errors='replace'))
-                sys.stdout.write(result.stderr.decode(errors='replace'))
+                chunks.append(result.stdout.decode(errors='replace'))
+                chunks.append(result.stderr.decode(errors='replace'))
                 if name.startswith('shellcheck:') and result.rc not in (0, 1):
                     raise RuntimeError('pinned ShellCheck did not judge the file (exit ' + str(result.rc) + ')')
                 if result.rc:
-                    failures += 1
-                    print('REFUSED ' + name + ' (exit ' + str(result.rc) + ')')
+                    refused = 1
+                    chunks.append('REFUSED ' + name + ' (exit ' + str(result.rc) + ')\n')
                 elif name.startswith('installed-gate:'):
-                    print('PASS ' + name)
+                    chunks.append('PASS ' + name + '\n')
                 elif name == 'commit-notes-delta' and not note_has_added_line(result.stdout, env):
-                    failures += 1
-                    print('REFUSED commit-notes-delta (no added note line)')
+                    refused = 1
+                    chunks.append('REFUSED commit-notes-delta (no added note line)\n')
             except (OSError, RuntimeError) as error:
-                failures += 1
+                refused = 1
                 remedy = '; require Docker and cached engine: docker pull koalaman/shellcheck:v0.9.0' if name.startswith('shellcheck:') else ''
-                print('UNJUDGED ' + name + ': ' + str(error) + remedy)
+                chunks.append('UNJUDGED ' + name + ': ' + str(error) + remedy + '\n')
+            return name, chunks, refused
+
+        if len(checks) > 1:
+            with ThreadPoolExecutor(max_workers=STAGED_CHECK_WORKERS) as pool:
+                outcomes = list(pool.map(judge_check, checks))
+        else:
+            outcomes = [judge_check(item) for item in checks]
+        for name, chunks, refused in outcomes:
+            print('== ' + name, flush=True)
+            for chunk in chunks:
+                sys.stdout.write(chunk)
+            sys.stdout.flush()
+            failures += refused
         advisory_typecheck(root, env)
         workers = 1
         if args.tests == ['affected']:

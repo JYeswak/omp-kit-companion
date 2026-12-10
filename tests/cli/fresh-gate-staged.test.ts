@@ -62,6 +62,36 @@ function stagedGate(repo: string, base: string, commit: string, dir: string): { 
 	return { rc: result.rc, output: decoder.decode(result.stdout) + decoder.decode(result.stderr) };
 }
 
+test("STAGEDPAR1: concurrent members still refuse fail-closed, report every member, and name refusals in member order", () => {
+	const dir = ownedTmp("fresh-gate-staged-par", { root: scratchRoot }).path;
+	const repo = join(dir, "repo");
+	try {
+		mkdirSync(join(repo, "lib"), { recursive: true });
+		mkdirSync(join(repo, "src/kitlib"), { recursive: true });
+		mkdirSync(join(repo, "tests/cli"), { recursive: true });
+		git(repo, ["init", "-q"]);
+		commitFile(repo, "src/kitlib/run.ts", "export async function run(_argv: string[], _options: object): Promise<number> { return 0; }\n");
+		const base = commitFile(repo, "lib/clean.ts", "export const answer = 42;\n");
+		commitFile(repo, "lib/leaky.sh", leakyTemp);
+		// Built by concatenation: the fixture text must trip the wallclock member inside the fixture,
+		// while this file itself stages no literal small deadline.
+		const slowTest = commitFile(repo, "tests/cli/slow.test.ts", "const timeout_s = " + 1 + ";\ntest('x', () => {});\n");
+		const refused = stagedGate(repo, base, slowTest, dir);
+		expect(refused.rc, refused.output).not.toBe(0);
+		// Every member still runs under the worker cap, so a refusal never hides a later one.
+		expect(refused.output).toContain("check-staged-embed.sh ok");
+		expect(refused.output).toContain("check-staged-tempsafe.sh REFUSED");
+		expect(refused.output).toContain("check-staged-wallclock.sh REFUSED");
+		// The refusal list stays in member (glob) order, so the first refusal is deterministic.
+		const refusedAt = (name: string) => refused.output.indexOf(`staged-members: ${name} REFUSED`);
+		expect(refusedAt("check-staged-tempsafe.sh")).toBeGreaterThan(-1);
+		expect(refusedAt("check-staged-wallclock.sh")).toBeGreaterThan(refusedAt("check-staged-tempsafe.sh"));
+		expect(refused.output).toContain("staged-members: REFUSED: check-staged-tempsafe.sh check-staged-wallclock.sh");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, fixtureDeadlineS(180) * 1000);
+
 test("STAGEDGATE1: the gate runs the pre-commit members and refuses a hidden shell program and a leaked temp dir, and passes the clean forms", () => {
 	const dir = ownedTmp("fresh-gate-staged", { root: scratchRoot }).path;
 	const repo = join(dir, "repo");

@@ -1,0 +1,1 @@
+- The staged pre-commit members now run concurrently (`FRESH_GATE_STAGED_WORKERS`, default 6) in both the push gate and `commit-preflight`, each with a private index and object directory, so the staged phase measured 4.9-5.1 s serial is 2.0 s; any refusal still refuses and the refusal list stays in member order.

@@ -1354,6 +1354,14 @@ gate_readme() {
 # staged index, so each member sees exactly the staged change a hook would. The scratch repository borrows the pushing
 # checkout's objects (alternates) and release tags, as the README member reads tags. The members come from the
 # candidate's own tree (they judge the candidate by its own rules, like the other phases).
+# STAGEDPAR1: the members are independent read-only judges of one staged tree, and measured 4.9-5.1 s serially with six
+# of eleven near a second each (imports 939 ms, pysafe 781 ms, kitlib 754 ms, br-init 674 ms, tempsafe 601 ms,
+# wallclock 588 ms; 2026-12-09). They now run up to FRESH_GATE_STAGED_WORKERS (default 6) at a time, measured at
+# 2.0 s for the same tree (2026-12-09). Two share-nothing
+# rules keep that safe: each member gets its own copy of the probe index and its own object directory, because
+# `git write-tree` (imports, fragments, regexploit, readme, wallclock) refreshes the index cache and concurrent writers
+# of one index race on index.lock; and each member's output is buffered and replayed in member order, so any refusal
+# still refuses and the first refusal named stays deterministic by member order.
 gate_staged() {
 	(
 		repo=${FRESH_GATE_REPO:-$ROOT}
@@ -1366,18 +1374,70 @@ gate_staged() {
 		git -C "$repo" for-each-ref --format='%(objectname) %(refname)' refs/tags >"$probe/.git/packed-refs" || exit 1
 		git -C "$probe" checkout -q --detach "$base" || exit 1
 		git -C "$probe" read-tree -u --reset "$commit" || exit 1
-		failed=
+		out="$WORK/staged-members"
+		mkdir "$out" || exit 1
+		cap=${FRESH_GATE_STAGED_WORKERS:-6}
+		case "$cap" in '' | *[!0-9]* | 0) cap=6 ;; esac
+		order="$out/order"
+		: >"$order" || exit 1
+		slot=0
+		pids=
+		stamps=
+		running=0
+		# Reap the oldest child and remember its exit status; `wait` on a named pid is POSIX.
+		reap_oldest() {
+			set -f
+			# shellcheck disable=SC2086
+			set -- $pids
+			oldest=$1
+			shift
+			pids=$*
+			# shellcheck disable=SC2086
+			set -- $stamps
+			oldest_stamp=$1
+			shift
+			stamps=$*
+			oldest_rc=1
+			if wait "$oldest"; then oldest_rc=0; fi
+			printf '%s\n' "$oldest_rc" >"$out/rc.$oldest_stamp" || exit 1
+			running=$((running - 1))
+		}
 		for member in "$ARCHIVE_DIR"/scripts/check-staged-*.sh; do
 			[ -f "$member" ] || continue
+			slot=$((slot + 1))
+			stamp=$(printf '%04d' "$slot")
 			name=$(basename "$member")
-			if out=$(cd "$probe" && sh "$member" 2>&1); then
+			printf '%s\n' "$stamp $name" >>"$order" || exit 1
+			# Private index and object directory: a member that calls `git write-tree` may rewrite
+			# the index cache, and two writers of one index file would race on its lock.
+			cp "$probe/.git/index" "$out/index.$stamp" || exit 1
+			mkdir "$out/objects.$stamp" || exit 1
+			(
+				cd "$probe" || exit 1
+				GIT_INDEX_FILE="$out/index.$stamp"
+				GIT_OBJECT_DIRECTORY="$out/objects.$stamp"
+				GIT_ALTERNATE_OBJECT_DIRECTORIES="$probe/.git/objects${GIT_ALTERNATE_OBJECT_DIRECTORIES:+:$GIT_ALTERNATE_OBJECT_DIRECTORIES}"
+				export GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+				sh "$member"
+			) >"$out/out.$stamp" 2>&1 &
+			if [ -n "$pids" ]; then pids="$pids $!"; stamps="$stamps $stamp"; else pids=$!; stamps=$stamp; fi
+			running=$((running + 1))
+			if [ "$running" -ge "$cap" ]; then reap_oldest || exit 1; fi
+		done
+		while [ -n "$pids" ]; do reap_oldest || exit 1; done
+		failed=
+		while read -r stamp name; do
+			[ -n "$stamp" ] || continue
+			member_rc=1
+			if [ -f "$out/rc.$stamp" ]; then member_rc=$(cat "$out/rc.$stamp"); fi
+			if [ "$member_rc" = 0 ]; then
 				echo "staged-members: $name ok"
 			else
 				echo "staged-members: $name REFUSED"
-				printf '%s\n' "$out"
+				if [ -f "$out/out.$stamp" ]; then cat "$out/out.$stamp"; fi
 				failed="$failed $name"
 			fi
-		done
+		done <"$order"
 		[ -z "$failed" ] || { echo "staged-members: REFUSED:$failed" >&2; exit 1; }
 	)
 }
