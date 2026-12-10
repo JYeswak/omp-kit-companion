@@ -92,8 +92,6 @@ or from balancing the remote shards better. Both are cheaper than trading covera
 ```sh
 # the preflight's fixed cost, cold then warm
 sh scripts/commit-preflight.sh --message MSG --files <one file>   # run twice
-# the gate's boot stage alone
-bun test ./tests/cli/fresh-gate-cli-boot.test.ts
 # the staged members, concurrent and ordered
 bun test ./tests/cli/fresh-gate-staged.test.ts
 # the tip lock's refusals
