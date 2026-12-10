@@ -1,11 +1,15 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { COMMANDS } from "../../src/commands.ts";
 import { PROFILE_RECIPE_KINDS } from "../../src/profile-recipes.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { cliOutputBundle } from "./cli-bundle-fixture.ts";
-import { runFixture } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
+
+// OUTPUTIDS1: this file renders every CLI surface, so its cost follows host load. A fixed 120 s
+// default timed out at load 28 and refused a land whose change was unrelated to it.
+setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
 afterAll(cleanupAllOwnedTmp);
 
 const cli = resolve(import.meta.dir, "../../src/cli.ts");
@@ -48,4 +52,4 @@ test("rendered CLI output never names internal tracker ids", () => {
 	// A surface that printed nothing would pass the scan vacuously.
 	expect(silent, `surfaces with empty stdout+stderr (expected none): ${JSON.stringify(silent)}`).toEqual([]);
 	expect(hits, `internal ids in rendered output (expected none) over ${surfaces.length} surfaces: ${JSON.stringify(hits)}`).toEqual([]);
-}, 120_000);
+}, Math.round(fixtureDeadlineS(120) * 1000));
