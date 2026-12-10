@@ -120,6 +120,16 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		census: null, noCensus: "records live under each repository's git dir and are bounded by pruneGateVerdicts; no global census path", ownerBead: "ompkit-spegq",
 	},
 	{
+		id: "land-tip-lock", title: "Land tip lock <git dir>/omp-kit/land-tip.lock (pid, owner, since)",
+		rows: [], class: "RELEASE", ownerKey: "pid", scope: "cli-run", survivesRespawn: false,
+		writers: ["src/land.ts"],
+		cancel: "the land releases the lock in a finally after publication or refusal, and only when the file still names its pid",
+		crash: "a dead holder pid is reclaimed by the next land; the file carries pid, owner and start time for the refusal text",
+		respawn: "a short-lived CLI lock, not a seat",
+		terminal: { outcome: "released", producer: "src/land.ts acquireLandTipLock release" },
+		census: null, noCensus: "one file per repository git dir; a stale one is reclaimed on the next land", ownerBead: "ompkit-r8opa",
+	},
+	{
 		id: "browser-orphan-chrome", title: "Headless Chrome under a dead broker session",
 		rows: [10], class: "REAP", ownerKey: "ppid", scope: "child-process", survivesRespawn: false,
 		writers: ["src/browser-doctor.ts"],
