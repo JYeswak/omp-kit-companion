@@ -1,0 +1,1 @@
+- fix(preflight): give every staged member its own private index [test]

@@ -631,6 +631,17 @@ def main():
             name, argv = item
             chunks = []
             refused = 0
+            # PREFLIGHTPAR1-FIX: the private index is one file, and more than one member writes it
+            # (`git write-tree`/`read-tree` create index.lock). Each check judges a private copy so two
+            # members can never collide on it; the objects directory stays shared and append-only.
+            check_env = dict(env)
+            try:
+                index_copy = scratch / ('index.' + str(abs(hash(name))))
+                if Path(env['GIT_INDEX_FILE']).is_file():
+                    shutil.copyfile(env['GIT_INDEX_FILE'], index_copy)
+                    check_env['GIT_INDEX_FILE'] = str(index_copy)
+            except OSError:
+                pass
             try:
                 if name.startswith('shellcheck:'):
                     with probe_lock:
@@ -640,9 +651,9 @@ def main():
                         probe = check_probe['result']
                     if probe.rc:
                         raise RuntimeError('pinned ShellCheck unavailable: ' + probe.stderr.decode(errors='replace').strip())
-                    result = shellcheck_judge(name[len('shellcheck:'):], shell_root, env)
+                    result = shellcheck_judge(name[len('shellcheck:'):], shell_root, check_env)
                 else:
-                    result = command(argv, env)
+                    result = command(argv, check_env)
                 chunks.append(result.stdout.decode(errors='replace'))
                 chunks.append(result.stderr.decode(errors='replace'))
                 if name.startswith('shellcheck:') and result.rc not in (0, 1):
