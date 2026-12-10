@@ -1,0 +1,1 @@
+- Land now refuses before publishing when the canonical checkout's catch-up merge would conflict, naming the paths (`LAND_CANONICAL_MERGE_CONFLICT`) instead of publishing a commit whose canonical merge fails.

@@ -268,6 +268,29 @@ function planConverge(repo: string, fetch: boolean, resolutions: Readonly<Record
 	if (conflicts.length) throw new Refused("OVERLAP", conflicts);
 	return plan;
 }
+/**
+ * PUBLISHGATE1: would `repo`'s local main merge `target` without a content conflict? Read-only; the same
+ * merge-tree call and the same whole-path rule planConverge applies, so it is co-extensive with the
+ * MERGE_CONFLICT that land otherwise discovers only after publishing.
+ */
+export interface CatchUpPreflight { state: "AHEAD" | "FAST_FORWARD" | "MERGED"; conflicts: string[] }
+
+export function preflightCatchUp(repo: string, target: string): CatchUpPreflight {
+	const old = out(repo, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
+	const up = out(repo, ["rev-parse", "--verify", `${target}^{commit}`]);
+	if (ancestor(repo, up, old)) return { state: "AHEAD", conflicts: [] };
+	if (ancestor(repo, old, up)) return { state: "FAST_FORWARD", conflicts: [] };
+	const p = git(repo, ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", old, up]);
+	if (p.code !== 0 && p.code !== 1) throw new Error(`git merge-tree: ${p.err}`);
+	const fields = p.out.toString("utf8").split("\0");
+	const conflicted = new Set<string>(p.code === 1 ? fields.slice(1).filter(Boolean) : []);
+	for (const base of out(repo, ["merge-base", "--all", old, up]).split("\n").filter(Boolean)) {
+		const ours = new Map(diffSides(repo, base, old).map(c => [c.path, c.new]));
+		for (const theirs of diffSides(repo, base, up)) if (ours.has(theirs.path)) conflicted.add(theirs.path);
+	}
+	return { state: "MERGED", conflicts: [...conflicted].sort() };
+}
+
 function sleep(ms: number): void { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 function indexTransaction(repo: string, paths: string[], decide: (now: Entries) => { path: string; side: Side }[]): void {
 	const index = resolve(repo, out(repo, ["rev-parse", "--git-path", "index"])), lock = `${index}.lock`, tmp = `${index}.git-converge.${process.pid}.${randomUUID()}`;

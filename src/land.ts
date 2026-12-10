@@ -10,6 +10,7 @@ import type { CliResult, ParsedCommand } from "./cli.ts";
 import { resolvePaneForSessionFileSync, type SeatSessionDeps } from "./seat-from-session.ts";
 import { paneSeatName } from "../extensions/kit-seat-identity.ts";
 import { authorizeSourceAct } from "./source-authority.ts";
+import { preflightCatchUp } from "./converge.ts";
 import {
 	VERDICT_SCHEMA, appendGateVerdictReuse, gateVerdictDir, gateVerdictFromRun, judgeDigest,
 	readGateVerdict as readLandGateVerdict, runtimeDigest, selectionDigest, writeGateVerdict,
@@ -1619,6 +1620,43 @@ async function publishQualifiedCandidate(
 			errors: qualified.refusal.errors,
 			verification: "PERFORMED",
 		};
+	}
+	// PUBLISHGATE1: a private-checkout publication is followed by a catch-up merge on the canonical checkout.
+	// If that merge would conflict, refuse now - naming the paths - instead of publishing a commit the canonical
+	// main cannot take. The check is read-only, costs one merge-tree, and only applies when the push repo is not
+	// the canonical repo (the only mode with a post-publish catch-up).
+	if (input.pushRepo !== undefined && input.pushRepo !== repo) {
+		const refusalData = { overall: "REFUSED" as const, commit: candidate, candidate_sha: candidate, pushed_sha: null, owner, paths, base, phases: landPhaseEvidence(repo, candidate, false) };
+		try {
+			if (git(repo, ["cat-file", "-e", `${candidate}^{commit}`]).code !== 0)
+				git(repo, ["fetch", "--no-tags", "-q", input.pushRepo, candidate]);
+			const pre = preflightCatchUp(repo, candidate);
+			if (pre.conflicts.length > 0) {
+				const named = pre.conflicts.slice(0, 8).join(", ");
+				const more = pre.conflicts.length > 8 ? ` (+${String(pre.conflicts.length - 8)} more)` : "";
+				return {
+					code: 1,
+					data: { ...refusalData, canonical_catch_up: { state: pre.state, conflicts: pre.conflicts } },
+					errors: [{
+						code: "LAND_CANONICAL_MERGE_CONFLICT",
+						message: `The candidate ${candidate.slice(0, 12)} would publish, but the canonical checkout cannot merge it without a conflict at: ${named}${more}; nothing was published`,
+						remediation: `Merge current origin/main into the canonical checkout and resolve exactly those paths (git -C ${repo} merge origin/main), or land from the canonical checkout; the candidate was not published.`,
+					}],
+					verification: "PERFORMED",
+				};
+			}
+		} catch (error) {
+			return {
+				code: 1,
+				data: refusalData,
+				errors: [{
+					code: "LAND_CANONICAL_MERGE_UNCHECKABLE",
+					message: `The canonical checkout's merge could not be checked (${error instanceof Error ? error.message : String(error)}); nothing was published`,
+					remediation: `Repair the canonical checkout (git -C ${repo} status) and retry; a check that cannot run is never a pass.`,
+				}],
+				verification: "UNVERIFIED",
+			};
+		}
 	}
 	let convergenceStarted = false;
 	let convergenceResult: ConvergeResult | undefined;
