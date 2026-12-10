@@ -1093,6 +1093,52 @@ def priorart_failure(bead: dict) -> list[str]:
     return [f"{PRIORART_CHECK}:PRIORART_MISSING {bid} lacks {', '.join(missing)}, so nobody can see what it adopts before it builds; "
             f"fix: add to the description one line starting with each field, as `{PRIORART_TEMPLATE}` (how-we-work section 3)"]
 
+# CONTROLREPO1 (ompkit-e7l7w): a control box that only reads outside the repo
+# would pass at the parent, so the driver's red-green proof wastes a build.
+# Detect it at creation/admission from the spec text alone: a backticked
+# command that names no repo-relative path and reads an absolute path under
+# ~/.local/state, ~/.claude or /Users/ (the three outside roots seen in the
+# 12-bead census). Mixed boxes (repo + outside) are not flagged — they do name
+# a repo path.
+OUTSIDE_ROOTS = ("~/.local", "~/.claude", "/Users/", "/.local/state", "~/.local/state")
+REPO_REL_HINTS = (
+    "scripts/", "tests/", "src/", "changelog.d/", "rules/", "extensions/",
+    "installer/", "docs/", "cases/", "skills/", "config/", "examples/",
+    "checkouts/", "var/", "./", "bead_lint", "release-local",
+)
+
+
+def _command_is_outside_only(cmd: str) -> bool:
+    """A command is outside-only when it mentions an outside root and no repo hint."""
+    if not any(root in cmd for root in OUTSIDE_ROOTS):
+        # also catch bare ~/ followed by .local/.claude without full prefix
+        if "~/" not in cmd:
+            return False
+        if ".local" not in cmd and ".claude" not in cmd and "/Users/" not in cmd:
+            return False
+    if any(hint in cmd for hint in REPO_REL_HINTS):
+        return False
+    return True
+
+
+def control_outside_repo_failure(bead: dict) -> list[str]:
+    """CONTROLREPO1: a control box whose backticked command is outside-only."""
+    acc = bead.get("acceptance_criteria") or ""
+    cmds = re.findall(r"`([^`]*)`", acc)
+    if not cmds:
+        return []
+    for cmd in cmds:
+        if _command_is_outside_only(cmd):
+            bid = bead.get("id") or "<new>"
+            return [
+                f"CONTROL_OUTSIDE_REPO {bid}: backticked command `{cmd[:120]}` "
+                "names no repo-relative path and reads only an absolute path "
+                "outside the repo (~/.local/state, ~/.claude, /Users/); "
+                "fix: replace the absolute path with a repo-relative fixture or "
+                "a bounded command that fails at the parent"
+            ]
+    return []
+
 
 def lint_bead(bead: dict, byid: set[str] | None = None) -> dict[str, list[str]]:
     """Per-bead LINTGATE1 verdict over GATE_CHECKS.
@@ -1128,9 +1174,9 @@ def lint_bead_failures(
     failures.extend(elapsed_time_mix_failure(bead))
     failures.extend(ac_phase_failure(bead))
     failures.extend(release_goal_failures(bead))
+    failures.extend(control_outside_repo_failure(bead))
     failures.extend(pitfalls_failure(bead))
     return sorted(failures)
-
 
 def normalize_show_record(record: dict) -> dict:
     """`br show --json` record -> JSONL shape the checks read (live)."""
