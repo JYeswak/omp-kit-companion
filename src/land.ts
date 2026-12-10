@@ -1,5 +1,6 @@
-import { accessSync, appendFileSync, chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
+import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import type { RunResult } from "./kitlib/run.ts";
 import { loadFactor } from "./kitlib/load.ts";
@@ -1699,13 +1700,13 @@ async function publishQualifiedCandidate(
 		const checkAllowed = checkResult.status === "PASS" || checkResult.status === "SKIP";
 		const published = convergence.pushed && pushedSha === candidateSha && checkAllowed && fullSuiteVerdict === "PASS";
 		if (published && pushedSha !== null)
-			recordLandTipEvent(repo, { event: "PUBLISHED", candidate: pushedSha, base, mode: input.pushRepo === undefined ? "patch" : "exact-parent", elapsed_ms: Date.now() - input.gateStartedAt });
+			recordLandTipEvent(repo, { event: "PUBLISHED", candidate: pushedSha, base, mode: input.pushRepo === undefined ? "patch" : "exact-parent", elapsed_ms: Math.ceil(performance.now() - input.gateStartedAt) });
 		const overall = published ? "PUSHED" : checkUnavailable || fullSuiteUnavailable || pushUnverified ? "UNRUN" : "REFUSED";
 		const phases = landPhaseEvidence(repo, candidate, convergenceStarted, convergence);
 		const suiteFailure = fullSuiteVerdict === "FAIL" || fullSuiteVerdict === "UNRUN" ? fullSuiteError(fullSuiteVerdict) : undefined;
 		// LANDTIPEVENTS1: the gate ran and the parent moved under it; elapsed_ms is the discarded time.
 		if (convergence.reason === "EXACT_PARENT_CHANGED")
-			recordLandTipEvent(repo, { event: "TIP_MOVED_DURING_GATE", candidate, base, mode: "exact-parent", elapsed_ms: Date.now() - input.gateStartedAt });
+			recordLandTipEvent(repo, { event: "TIP_MOVED_DURING_GATE", candidate, base, mode: "exact-parent", elapsed_ms: Math.ceil(performance.now() - input.gateStartedAt) });
 		const exactParentFailure = convergence.reason === "EXACT_PARENT_CHANGED"
 			? { code: "LAND_EXACT_PARENT_CHANGED", message: "The publication candidate or its remote parent changed during qualification; nothing was pushed.", remediation: "Rebuild on fresh origin/main and have the new commit reviewed before landing." }
 			: undefined;
@@ -1883,7 +1884,7 @@ async function commitOwnedPathsAndPublish(
 		return { code: 77, data: { overall: "UNRUN", commit: sha, owner, paths, base, check, phases }, errors: [{ code: "LAND_COMMIT_INTERRUPTED", message: "Git saved the owned commit, but the commit command did not finish successfully", remediation: "Inspect the interrupted hook and saved commit before publication; no hooks were bypassed and no rollback was attempted." }], verification: "UNVERIFIED" };
 	}
 	// LANDTIPEVENTS1: the publication gate starts here, so its timer starts here, not inside the publisher.
-	const gateStartedAt = Date.now();
+	const gateStartedAt = performance.now();
 	return publishQualifiedCandidate(repo, {
 		candidate: sha, base, paths, owner, message, qualifiedBlobs, checkPreflight,
 		pushDeadlineS: input.pushDeadlineS, keepCheckout: input.keepCheckout, namedCheckout: input.namedCheckout, patchFile: input.patchFile, spawnEnv: input.spawnEnv,
@@ -2694,11 +2695,8 @@ export async function releaseExactParentCheckout(input: {
 }
 
 /**
- * LANDLOCKSELF1 (ompkit-r8opa): one land at a time publishes, so the parent a candidate was reviewed on
- * cannot move while that candidate gates. The lock lives under the git dir, names its holder and start time,
- * and a dead holder is reclaimed. Without it, exact-parent requires the tip to survive the whole gate, which
- * with several seats is a lottery: measured tonight, four tip-move refusals in ninety minutes, 373 s and
- * 459 s of gate discarded each time.
+ * Exact-parent callers serialize across the parent read, gate and publication. The kernel owns exclusion
+ * and releases it on process death; the separate holder record is diagnostic, never proof of a free lock.
  */
 export const LAND_TIP_LOCK_WAIT_MS = 240_000;
 
@@ -2706,56 +2704,54 @@ export interface LandTipLock {
 	release: () => void;
 }
 
+type LandTipHolder = { pid?: number; token?: string; owner?: string; since?: string };
+
+function readLandTipHolder(path: string): LandTipHolder {
+	try { return (JSON.parse(readFileSync(path, "utf8")) as LandTipHolder | null) ?? {}; } catch { return {}; }
+}
+
+function landTipLockUnavailable(detail: string): { refusal: CliResult } {
+	return { refusal: refused("LAND_TIP_LOCK_UNAVAILABLE", detail, "Repair the repository's tip lock storage and retry; nothing was published.") };
+}
+
 export async function acquireLandTipLock(
 	repo: string, owner: string, waitMs: number = LAND_TIP_LOCK_WAIT_MS,
 ): Promise<LandTipLock | { refusal: CliResult }> {
 	const gitDir = git(repo, ["rev-parse", "--absolute-git-dir"]);
-	if (gitDir.code !== 0) return { refusal: refused("LAND_TIP_LOCK_UNAVAILABLE", "The git directory could not be resolved", "Repair the repository and retry; nothing was published.") };
+	if (gitDir.code !== 0) return landTipLockUnavailable("The git directory could not be resolved");
 	const dir = join(gitDir.out.trim(), "omp-kit"), path = join(dir, "land-tip.lock");
-	mkdirSync(dir, { recursive: true });
-	const started = Date.now(), token = `${String(process.pid)}-${randomUUID()}`;
-	for (;;) {
-		try {
-			const fd = openSync(path, "wx", 0o600);
-			try { writeFileSync(fd, JSON.stringify({ pid: process.pid, token, owner, since: new Date().toISOString() })); } finally { closeSync(fd); }
-			return {
-				release: () => {
-					try {
-						// The token, not the pid, identifies this acquisition: two lands in one process
-						// (or a takeover after a reclaim) must not release each other's lock.
-						const held = JSON.parse(readFileSync(path, "utf8")) as { token?: string };
-						if (held.token === token) rmSync(path, { force: true });
-					} catch { /* the lock is already gone or was taken over */ }
-				},
-			};
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			let held: { pid?: number; owner?: string; since?: string } = {};
-			try { held = JSON.parse(readFileSync(path, "utf8")) as typeof held; } catch { /* a partial write is reclaimed below */ }
-			const alive = typeof held.pid === "number" && (() => {
-				// EPERM means the pid exists under another user: alive, not reclaimable.
-				try { process.kill(held.pid as number, 0); return true; } catch (killError) { return (killError as NodeJS.ErrnoException).code === "EPERM"; }
-			})();
-			// LANDLOCKFIX1 (ompkit-r8opa): the first draft removed the lock with `unlinkSync`, which was never
-			// imported, so its ReferenceError was swallowed by the catch: release left the file behind and the
-			// dead-holder branch `continue`d without awaiting, spinning until the deadline. rmSync(force) is the
-			// import this file already carries and does not throw for an absent file.
-			if (!alive) {
-				let reclaimed = true;
-				try { rmSync(path, { force: true }); } catch { reclaimed = false; /* another waiter holds it now */ }
-				if (reclaimed) continue;
-			}
-			if (Date.now() - started >= waitMs)
-				return {
-					refusal: refused(
-						"LAND_TIP_LOCK_TIMEOUT",
-						`Another land holds the tip lock: pid ${String(held.pid)} (${held.owner ?? "unknown owner"}) since ${held.since ?? "unknown"}; waited ${String(Math.round((Date.now() - started) / 1000))} s, nothing was published`,
-						"Wait for that land to finish (its lock is released on publication or refusal) or inspect the holder before removing the lock; nothing was published.",
-					),
-				};
-			await new Promise((resolveWait) => setTimeout(resolveWait, 250));
-		}
+	let lock: PrivateLock;
+	try {
+		mkdirSync(dir, { recursive: true });
+		lock = await privateLock({ namespace: "land-tip", name: "exact-parent" }, { state_dir: join(dir, "locks"), deadline_s: waitMs / 1000 });
+	} catch (error) {
+		if (!(error instanceof PrivateLockError && error.code === "DEADLINE"))
+			return landTipLockUnavailable(`Could not take the tip lock: ${previewText(error instanceof Error ? error.message : String(error), 300)}`);
+		const held = readLandTipHolder(path);
+		return { refusal: refused(
+			"LAND_TIP_LOCK_TIMEOUT",
+			`Another land holds the tip lock: pid ${held.pid ?? "unknown"} (${held.owner ?? "unknown owner"}) since ${held.since ?? "unknown"}; waited ${String(Math.round(Number(error.evidence.waited_s)))} s, nothing was published`,
+			"Wait for that land to finish; the tip lock is released on publication, refusal, or process exit.",
+		) };
 	}
+	const token = randomUUID();
+	const pending = `${path}.${token}.tmp`;
+	try {
+		writeFileSync(pending, JSON.stringify({ pid: process.pid, token, owner, since: new Date().toISOString() }), { flag: "wx", mode: 0o600 });
+		renameSync(pending, path);
+	} catch (error) {
+		try { rmSync(pending, { force: true }); } catch { /* the write itself may have been refused */ }
+		finally { lock.release(); }
+		return landTipLockUnavailable(`Could not record the tip lock holder: ${previewText(error instanceof Error ? error.message : String(error), 300)}`);
+	}
+	return {
+		release: () => {
+			try {
+				if (readLandTipHolder(path).token === token) rmSync(path, { force: true });
+			} catch { /* diagnostic cleanup must not override a publication result */ }
+			finally { lock.release(); }
+		},
+	};
 }
 
 async function landExactParentCommand(repo: string, request: ParsedCommand): Promise<CliResult> {
@@ -3058,7 +3054,7 @@ async function landExactParentAttempt(repo: string, request: ParsedCommand): Pro
 		return refused("LAND_ORIGIN_UNAVAILABLE", "Fresh origin/main could not be fetched", "Restore origin reachability and retry; nothing was created or published.");
 	const base = tip.out.trim();
 	// LANDTIPEVENTS1: the NOT_TIP row's discarded time is the reads that ran before the tip check.
-	const parentReadStartedAt = Date.now();
+	const parentReadStartedAt = performance.now();
 	const parentResult = git(repo, ["show", "-s", "--format=%P", candidate]);
 	if (parentResult.code !== 0 || parentResult.interrupted)
 		return refused("LAND_ACTUAL_PARENT_UNREADABLE", "The commit has no readable actual parent", "Repair the commit and retry; nothing was created or published.");
@@ -3067,7 +3063,7 @@ async function landExactParentAttempt(repo: string, request: ParsedCommand): Pro
 		const parent = parents.length === 1 ? (parents[0] ?? "unknown parent") : `${parents.length} parents`;
 		// LANDTIPEVENTS1: the parent had already moved before this land started gating; the discarded time is
 		// the reads that ran before the tip check, and nothing gated.
-		recordLandTipEvent(repo, { event: "NOT_TIP", candidate, base, parent, elapsed_ms: Date.now() - parentReadStartedAt });
+		recordLandTipEvent(repo, { event: "NOT_TIP", candidate, base, parent, elapsed_ms: Math.ceil(performance.now() - parentReadStartedAt) });
 		return refused("LAND_EXACT_PARENT_NOT_TIP", `The commit ${candidate} is parented on ${parent}, not fresh origin/main ${base}`, "Rebuild the reviewed commit directly on the current origin/main tip and have that exact diff reviewed again; nothing was created or published.");
 	}
 	const paths = candidateTouchedPaths(repo, candidate);
@@ -3085,7 +3081,7 @@ async function landExactParentAttempt(repo: string, request: ParsedCommand): Pro
 	}
 	// LANDTIPEVENTS1: the timer starts before the first gating step (the candidate gate, then the private
 	// checkout, then the publication gate), so a TIP_MOVED_DURING_GATE row carries the whole discarded time.
-	const gateStartedAt = Date.now();
+	const gateStartedAt = performance.now();
 	const gateRefusal = await exactParentCandidateGate(repo, candidate, base);
 	if (gateRefusal !== null) return gateRefusal;
 	const name = `exact-parent-${candidate.slice(0, 12)}`;
@@ -3449,7 +3445,7 @@ async function landDispatch(repo: string, request: ParsedCommand): Promise<CliRe
 				candidate: stranded.candidate, base: stranded.base, paths, owner: owner.owner, message: stranded.message,
 				qualifiedBlobs, checkPreflight, keepCheckout: request.flags.has("--keep-checkout"),
 				namedCheckout: typeof checkoutFlag === "string" ? checkoutFlag : null, patchFile: null,
-				gateStartedAt: Date.now(),
+				gateStartedAt: performance.now(),
 			});
 		}
 		return refused("LAND_NO_CHANGES", "The owned paths have no changes to save", "Make the reserved worktree changes before landing.");
