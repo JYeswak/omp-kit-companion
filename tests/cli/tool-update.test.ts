@@ -335,11 +335,13 @@ test("OVNFSTRACK1: vanished pre-swap checkouts roll back", async () => {
 	} finally { cleanupAll(); }
 }, fixtureDeadlineS(120) * 1000);
 
-test("OVNFSTRACK1: symlinked binary refuses without writing through", async () => {
+test("OVNFSTRACK1: symlinked binary refuses without executing or writing through", async () => {
 	const fx = setupFixture({ installed: "1.0.0", latest: "1.0.1", failRestart: false, checksumOk: true, serveLines: ["ok"], lsNames: ["live1"] });
 	try {
 		const realBin = join(fx.work, "real-ovnfs");
-		writeFileSync(realBin, stubScript("1.0.0"), { mode: 0o755 });
+		const invoked = join(fx.fixtureDir, "invoked");
+		const target = stubScript(fx.installed).replace("#!/bin/sh\n", '#!/bin/sh\n: > "$OVNFS_FIXTURE_DIR/invoked"\n');
+		writeFileSync(realBin, target, { mode: 0o755 });
 		chmodSync(realBin, 0o755);
 		const targetBefore = readFileSync(realBin);
 		rmSync(fx.bin);
@@ -349,6 +351,7 @@ test("OVNFSTRACK1: symlinked binary refuses without writing through", async () =
 		expect(out.rc).toBe(2);
 		expect(out.data["overall"]).toBe("REFUSED");
 		expect(String(out.data["code"] ?? "")).toContain("TOOL_UPDATE_BIN_UNSAFE");
+		expect(existsSync(invoked)).toBe(false);
 		expect(readlinkSync(fx.bin)).toBe(realBin);
 		expect(readFileSync(realBin)).toEqual(targetBefore);
 	} finally { cleanupAll(); }

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { availableParallelism, loadavg } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { run } from "./kitlib/run.ts";
@@ -429,6 +429,7 @@ export type ToolUpdateInput = {
 
 export type ToolUpdateResult =
 	| { status: "CURRENT"; exitCode: 0; installed: string; latest: string }
+	| { status: "MANAGED_EXTERNALLY"; exitCode: 0; installed: string; target: string }
 	| { status: "UPDATE_AVAILABLE"; exitCode: 0; installed: string; latest: string; asset: string; daemon: string; skill: string }
 	| { status: "UPDATED"; exitCode: 0; installed: string; latest: string; checkouts: number; pid: number; skill: string; prev: string; swap: "SWAPPED" | "BINARY_ONLY"; drift?: { before: number; after: number } }
 	| { status: "DEFERRED_LOAD"; exitCode: 0; installed: string; latest: string; checkouts: number; detail: string }
@@ -443,12 +444,31 @@ function failure(code: string, reason: string, blockerLines: string[] = [], uppe
 	return { status: "FAILED", exitCode: 1, code, reason, blockerLines, uppers, restored, loaded };
 }
 
+function ternManagedOvnfs(bin: string, home: string): Extract<ToolUpdateResult, { status: "MANAGED_EXTERNALLY" }> | null {
+	if (bin !== join(home, ".local", "bin", "ovnfs")) return null;
+	const homeReal = realpathSync(home);
+	if (realpathSync(dirname(bin)) !== join(homeReal, ".local", "bin")) return null;
+	const target = realpathSync(bin);
+	const installed = basename(target);
+	const versions = join(homeReal, "Library", "Application Support", "Tern", "ovnfs", "versions");
+	if (dirname(target) !== versions || !matchesBounded(installed, 64, VERSION_FULL) || !lstatSync(target).isFile()) return null;
+	return { status: "MANAGED_EXTERNALLY", exitCode: 0, installed, target };
+}
+
 export async function runToolUpdate(input: ToolUpdateInput): Promise<ToolUpdateResult> {
 	const runner = input.runner ?? defaultRun;
 	const bin = ovnfsBinFor(input.home);
+	if (!isAbsolute(bin) || resolve(bin) !== bin) return refusal("TOOL_UPDATE_BIN_UNSAFE", `ovnfs binary path is not absolute and canonical: ${bin.slice(0, 256)}`);
+	try {
+		if (lstatSync(bin, { throwIfNoEntry: false })?.isSymbolicLink()) {
+			return ternManagedOvnfs(bin, input.home)
+				?? refusal("TOOL_UPDATE_BIN_UNSAFE", `ovnfs symlink at ${bin.slice(0, 256)} is not a canonical Tern-managed launcher; nothing was replaced`);
+		}
+	} catch (error) {
+		return refusal("TOOL_UPDATE_BIN_UNSAFE", `could not verify ovnfs path (${error instanceof Error ? error.message.slice(0, 256) : String(error).slice(0, 256)}); nothing was replaced`);
+	}
 	const stateDir = ovnfsStateFor(input.home);
 	const skillDst = ovnfsSkillDstFor(input.home);
-	if (!isAbsolute(bin) || resolve(bin) !== bin) return refusal("TOOL_UPDATE_BIN_UNSAFE", `ovnfs binary path is not absolute and canonical: ${bin.slice(0, 256)}`);
 	if (!isAbsolute(stateDir) || resolve(stateDir) !== stateDir) return refusal("TOOL_UPDATE_STATE_UNSAFE", `ovnfs state path is not absolute and canonical: ${stateDir.slice(0, 256)}`);
 	const installed = await readInstalledVersion(bin, runner);
 	if (installed === null) return refusal("TOOL_UPDATE_VERSION_UNVERIFIED", `could not parse ${bin.slice(0, 256)} version; no download started`);
@@ -583,6 +603,7 @@ export async function toolsUpdateCommand(request: ParsedCommand): Promise<CliRes
 function toolUpdateResult(result: ToolUpdateResult): CliResult {
 	switch (result.status) {
 		case "CURRENT": return { code: 0, data: { overall: "CURRENT", tool: "ovnfs", ...result, text: `ovnfs ${result.installed} is current` }, verification: "UNVERIFIED" };
+		case "MANAGED_EXTERNALLY": return { code: 0, data: { overall: "MANAGED_EXTERNALLY", tool: "ovnfs", ...result, text: `ovnfs ${result.installed} is managed by Tern (${result.target}); update it in Tern` }, verification: "UNVERIFIED" };
 		case "UPDATE_AVAILABLE": return { code: 0, data: { overall: "UPDATE_AVAILABLE", tool: "ovnfs", ...result, text: `ovnfs ${result.installed} -> ${result.latest} available` }, verification: "UNVERIFIED" };
 		case "UPDATED": return { code: 0, data: { overall: "UPDATED", tool: "ovnfs", ...result, text: `ovnfs ${result.installed} -> ${result.latest} ${result.swap}${result.swap === "SWAPPED" && result.drift !== undefined ? `; checkout count ${result.drift.before} -> ${result.drift.after} during swap, all pre-swap checkouts present` : ""}` }, verification: "UNVERIFIED" };
 		case "DEFERRED_LOAD": return { code: 0, data: { overall: "DEFERRED_LOAD", tool: "ovnfs", ...result, text: result.detail }, verification: "UNVERIFIED" };
