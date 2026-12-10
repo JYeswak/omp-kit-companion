@@ -52,7 +52,7 @@ gate_run() { # $1 = gate script to install
 	cp "$1" "$repo/scripts/fresh-gate.sh"
 	cp "$KITREPO/scripts/kitlib-shimpath.sh" "$repo/scripts/"
 	# FIXEDENV1: the gate re-execs itself in the constructed environment its sibling policy defines.
-	for dep in fixed-env.sh suite-metrics.py kitlib_run.py kitlib_tmp.py pysafe.py; do cp "$KITREPO/scripts/$dep" "$repo/scripts/"; done
+	for dep in fixed-env.sh suite-metrics.py kitlib_run.py kitlib_tmp.py pysafe.py kitlib-proc.sh; do cp "$KITREPO/scripts/$dep" "$repo/scripts/"; done
 	HOME=$home PATH=$planted sh "$repo/scripts/fresh-gate.sh" --archive-dir "$TMP/archive.$2" 2>&1
 }
 out=$(gate_run "${FRESH_GATE_UNDER_TEST:-$KITREPO/scripts/fresh-gate.sh}" real)

@@ -48,6 +48,12 @@ esac
 SCRIPT_DIR=$(CDPATH='' cd -- "$(/usr/bin/dirname "$0")" && pwd -P)
 # shellcheck source=scripts/fixed-env.sh
 . "$SCRIPT_DIR/fixed-env.sh"
+# The kit's pid-guard is a sibling a fixture may not install; without it the optional scratch
+# diagnostic below stands down rather than the gate dying at source time.
+if [ -f "$SCRIPT_DIR/kitlib-proc.sh" ]; then
+	# shellcheck source=scripts/kitlib-proc.sh
+	. "$SCRIPT_DIR/kitlib-proc.sh"
+fi
 if [ "${1:-}" = --check-env ]; then
 	cd "$SCRIPT_DIR"
 	exec python3 -B -m suite-metrics runtime-environment
@@ -290,31 +296,70 @@ disk_pressure_flag() {
 	owners=
 	# The pre-push caller supplies its checkout; ROOT is the isolated archive.
 	scratch_root=${OMP_KIT_CASE_CWD:-${ROOT:-}}
+	# SCANBUDGET1 (measured 2026-12-10): this scan runs `du -sk` per entry, up to 200 of them, serially.
+	# With leaked multi-GB preflight exports in the scratch tree it took **182.8 s** on every gate while
+	# disk was below the floor - the single largest fixed cost in a land, and it exists only to name the
+	# top three owners in a WARN. It is now bounded: past the budget the WARN is printed without
+	# `top_scratch` and says so, rather than spending minutes on a diagnostic.
 	if [ -n "$scratch_root" ] && [ -d "$scratch_root/var/agent-tmp" ]; then
-		owners=$(scanned=0
-			for entry in "$scratch_root/var/agent-tmp"/*; do
-				[ -d "$entry" ] || continue
-				scanned=$((scanned + 1))
-				[ "$scanned" -le 200 ] || break
-				size=$(du -sk "$entry" 2>/dev/null | awk '{ print $1 }') || continue
-				# bash 3.2 (macOS /bin/sh) rejects `continue` as a case body; grep instead.
-				printf '%s' "$size" | grep -q '^[0-9][0-9]*$' || continue
-				label=
-				if [ -f "$entry/.owner" ]; then
-					label=$(sed -n 's/^label=//p' "$entry/.owner" 2>/dev/null | tr -d '\t' | head -n 1) || label=
+		scan_budget=${FRESH_GATE_SCRATCH_SCAN_S:-5}
+		# No temp file: the scan's own stdout is the carrier, and a killed scan emits the marker below.
+		# The scan is a pipeline (`du | sort | head`), so signalling only its leader leaves `du` walking
+		# and the capture still blocks. `set -m` puts the job in its own process group, which is what
+		# `kitlib_signal ... group` then terminates - the bound is real, not cosmetic.
+		scan_raw=$(
+			set -m 2>/dev/null || :
+			(
+				scanned=0
+				for entry in "$scratch_root/var/agent-tmp"/*; do
+					[ -d "$entry" ] || continue
+					scanned=$((scanned + 1))
+					[ "$scanned" -le 200 ] || break
+					size=$(du -sk "$entry" 2>/dev/null | awk '{ print $1 }') || continue
+					# bash 3.2 (macOS /bin/sh) rejects `continue` as a case body; grep instead.
+					printf '%s' "$size" | grep -q '^[0-9][0-9]*$' || continue
+					label=
+					if [ -f "$entry/.owner" ]; then
+						label=$(sed -n 's/^label=//p' "$entry/.owner" 2>/dev/null | tr -d '\t' | head -n 1) || label=
+					fi
+					[ -n "$label" ] || label=$(basename "$entry") || continue
+					printf '%s\t%s\n' "$size" "$label"
+				done | sort -rn | head -n 3 | awk -F'\t' '{
+					kb=$1; label=$2
+					if (kb >= 1048576) human=sprintf("%s:%.1fGiB", label, kb/1048576)
+					else if (kb >= 1024) human=sprintf("%s:%.1fMiB", label, kb/1024)
+					else human=sprintf("%s:%dKiB", label, kb)
+					printf "%s%s", (NR>1 ? "," : ""), human
+				} END { if (NR>0) printf "\n" }'
+			) &
+			scan_pid=$!
+			waited=0
+			while [ "$waited" -lt "$scan_budget" ] && kill -0 "$scan_pid" 2>/dev/null; do
+				sleep 1
+				waited=$((waited + 1))
+			done
+			if kill -0 "$scan_pid" 2>/dev/null; then
+				if command -v kitlib_signal >/dev/null 2>&1; then
+					# Group first: the leader's `du` children are what hold the capture open.
+					kitlib_signal TERM "$scan_pid" group 2>/dev/null ||
+						kitlib_signal TERM "$scan_pid" 2>/dev/null || :
 				fi
-				[ -n "$label" ] || label=$(basename "$entry") || continue
-				printf '%s\t%s\n' "$size" "$label"
-			done | sort -rn | head -n 3 | awk -F'\t' '{
-				kb=$1; label=$2
-				if (kb >= 1048576) human=sprintf("%s:%.1fGiB", label, kb/1048576)
-				else if (kb >= 1024) human=sprintf("%s:%.1fMiB", label, kb/1024)
-				else human=sprintf("%s:%dKiB", label, kb)
-				printf "%s%s", (NR>1 ? "," : ""), human
-			} END { if (NR>0) printf "\n" }') || owners=
+				wait "$scan_pid" 2>/dev/null || :
+				printf '%s\n' '__SCAN_BOUNDED__'
+			fi
+		) 2>/dev/null
+		if printf '%s\n' "$scan_raw" | grep -qx '__SCAN_BOUNDED__'; then
+			scan_bounded=1
+			owners=$(printf '%s\n' "$scan_raw" | grep -vx '__SCAN_BOUNDED__' | head -n 1)
+		else
+			scan_bounded=
+			owners=$(printf '%s\n' "$scan_raw" | head -n 1)
+		fi
 	fi
 	if [ -n "$owners" ]; then
 		echo "WARN disk-pressure: sbh reports $pct free (below its floor); saving continues on the 10 GiB physical floor; run waste management (ompkit-774u.15); top_scratch=$owners"
+	elif [ -n "${scan_bounded:-}" ]; then
+		echo "WARN disk-pressure: sbh reports $pct free (below its floor); saving continues on the 10 GiB physical floor; run waste management (ompkit-774u.15); top_scratch=unmeasured (scan exceeded ${scan_budget}s, FRESH_GATE_SCRATCH_SCAN_S raises it)"
 	else
 		echo "WARN disk-pressure: sbh reports $pct free (below its floor); saving continues on the 10 GiB physical floor; run waste management (ompkit-774u.15)"
 	fi
