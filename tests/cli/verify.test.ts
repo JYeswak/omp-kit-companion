@@ -11,9 +11,11 @@ import { inspectVerifyLedger, resolveVerifyStateRoot } from "../../src/verify-le
 import { createParentTracker, runUnpinnedInitControl } from "./tracker-init-parent.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { brun, createBead, row, sharedTracker, stateHash, tracker, trackerEnv } from "./verify-fixture.ts";
-// This bounds fixture Git initialization/publication and verification subprocesses,
-// not a product latency contract; retain the 15-second floor and account for load.
-jest.setTimeout(fixtureDeadlineS(15) * 1_000);
+// This bounds fixture Git initialization/publication and verification subprocesses, not a product
+// latency contract. The floor is 30 s: measured 2026-12-10, a 15 s floor with the factor at 1 (the
+// 1-minute load average was still cold when this file registered) let REPLAYBR1 AC1 fail at
+// 15008.37 ms and refuse an unrelated land, while the same test passes on a quiet host.
+jest.setTimeout(fixtureDeadlineS(30) * 1_000);
 
 /** Test bases live where the ambient br authority permits writes: a grading
  * harness designates GRADE_WAVE_SCRATCH, otherwise the default TMPDIR root. */

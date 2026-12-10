@@ -870,7 +870,7 @@ test("terminating the packaged adapter closes its mock server and output streams
 		await server.exited;
 		await Promise.all([stdout, stderr]);
 	}
-}, 15_000);
+}, Math.round(fixtureDeadlineS(30) * 1000));
 
 describe("OMP installation identity", () => {
 	test("resolves launcher, source and native package from the same PATH install", () => {
