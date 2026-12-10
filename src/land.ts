@@ -2566,7 +2566,7 @@ function landGateVerdictStore(repo: string): string | null {
 	return dir.code === 0 ? gateVerdictDir(dir.out.trim()) : null;
 }
 
-async function exactParentCandidateGate(repo: string, candidate: string, base: string): Promise<CliResult | null> {
+export async function exactParentCandidateGate(repo: string, candidate: string, base: string): Promise<CliResult | null> {
 	// GATEVERDICT1: opt-in until the reuse share is measured (OMP_KIT_LAND_GATE_VERDICT=on). A hit means the
 	// same gate, on the same judging closure, already judged this exact candidate against this exact base.
 	const cacheDir = landGateVerdictStore(repo);
@@ -2591,7 +2591,9 @@ async function exactParentCandidateGate(repo: string, candidate: string, base: s
 		// UNQUALIFIED (load put a file-budget measurement outside its envelope) is the one verdict a quieter machine decides:
 		// the gate waits for a window and reruns itself inside this deadline, keeping 600 s for the runs themselves.
 		// The gate's range is the exact parent land verified (--base), never a guess from the newest local tag: a checkout older than the daily cut would otherwise judge commits whose changelog fragments the cut already folded.
-		const env = { ...gitEnvironment(), FRESH_GATE_QUIET_WAIT_S: String(Math.max(0, deadlineS - 600)), ...(parent === "absent" ? {} : { FRESH_GATE_REPO: repo }) };
+		// REUSEMEASURE1 (PLAN D D1): name the producer of this run, so the ledger's `origin` key can separate
+		// land-gate runs from every other caller of fresh-gate.sh without guessing from timing.
+		const env = { ...gitEnvironment(), OMP_KIT_LAND_GATE_ORIGIN: "land", FRESH_GATE_QUIET_WAIT_S: String(Math.max(0, deadlineS - 600)), ...(parent === "absent" ? {} : { FRESH_GATE_REPO: repo }) };
 		run = await kitlibRun(["sh", "scripts/fresh-gate.sh", "--commit", candidate, "--base", base], { cwd: parent === "absent" ? repo : parent.cwd, env, deadline_s: deadlineS, max_output_bytes: 8 * 1024 * 1024 });
 	} catch (error) {
 		return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} could not be gated: ${error instanceof Error ? error.message : String(error)}`, "Repair scripts/fresh-gate.sh or the host and retry; nothing was created or published.");
@@ -2608,7 +2610,9 @@ async function exactParentCandidateGate(repo: string, candidate: string, base: s
 		if (cacheDir !== null && cacheKey !== null) {
 			const greenLine = lines.find((line) => line.startsWith(`FRESH-GATE: GREEN commit=${candidate}`));
 			const completionLine = lines.find((line) => line.trim().startsWith("FRESH-GATE: COMPLETION "));
-			const record = gateVerdictFromRun({ key: cacheKey, greenLine, completionLine, candidate, elapsedMs: null });
+			// REUSEMEASURE1 (PLAN D D2): the run already measured its own wall clock; the record carries it so a
+			// later reader can price what a re-judge would cost without a second measurement.
+			const record = gateVerdictFromRun({ key: cacheKey, greenLine, completionLine, candidate, elapsedMs: Math.max(0, Math.round(run.elapsed_s * 1000)) });
 			if (record !== null) writeGateVerdict(cacheDir, record);
 		}
 		return null;

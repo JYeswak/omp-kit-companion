@@ -20,7 +20,7 @@
  *   - every failure path returns null/false and the caller runs the gate: the cache can never fail a land.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { type Stats, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const VERDICT_SCHEMA = "omp-kit-land-gate-verdict-v1";
@@ -93,15 +93,41 @@ function sameKey(a: unknown, b: GateVerdictKey): boolean {
 		&& k.judge === b.judge && k.selection === b.selection && k.runtime === b.runtime && k.hostClass === b.hostClass;
 }
 
+/** The filesystem calls one verdict read makes, injectable so a test can plant the lstat/unlink window. */
+export type GateVerdictFs = Readonly<{
+	lstatSync: (path: string) => Stats;
+	readFileSync: (path: string) => string;
+	unlinkSync: (path: string) => void;
+}>;
+const REAL_GATE_VERDICT_FS: GateVerdictFs = {
+	lstatSync, unlinkSync, readFileSync: (path: string) => readFileSync(path, "utf8"),
+};
+
+function isMissing(error: unknown): boolean {
+	return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+}
+
 /** Read and validate; a record that fails any rule is removed and the caller runs the gate. Never throws. */
 export function readGateVerdict(dir: string | null, key: GateVerdictKey, candidate: string,
-	opts: { maxAgeMs?: number; nowMs?: number } = {}): GateVerdictRecord | null {
+	opts: { maxAgeMs?: number; nowMs?: number; fs?: GateVerdictFs } = {}): GateVerdictRecord | null {
 	if (dir === null) return null;
+	const fs = opts.fs ?? REAL_GATE_VERDICT_FS;
 	const path = join(dir, `${gateVerdictKeyId(key)}.json`);
+	// MISSFIRST1 (PLAN D D3): a record that is not there is nothing to remove. The lstat is its own try, and
+	// ENOENT returns before any unlink: unlinking on the way out of a failed lstat is how a reader deletes the
+	// record a concurrent gate writer installed between the two calls. Only a record that exists and then
+	// fails a rule is removed.
+	let info: Stats;
 	try {
-		const info = lstatSync(path);
-		if (!info.isFile() || info.size > MAX_BYTES) { unlinkSync(path); return null; }
-		const record = JSON.parse(readFileSync(path, "utf8")) as GateVerdictRecord;
+		info = fs.lstatSync(path);
+	} catch (error) {
+		if (isMissing(error)) return null;
+		try { fs.unlinkSync(path); } catch { /* nothing to remove */ }
+		return null;
+	}
+	try {
+		if (!info.isFile() || info.size > MAX_BYTES) { fs.unlinkSync(path); return null; }
+		const record = JSON.parse(fs.readFileSync(path)) as GateVerdictRecord;
 		const maxAge = opts.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
 		const now = opts.nowMs ?? Date.now();
 		const ok = record !== null && typeof record === "object"
@@ -111,10 +137,13 @@ export function readGateVerdict(dir: string | null, key: GateVerdictKey, candida
 			&& validHex(record.key.judge, [64]) && validHex(record.key.selection, [64]) && validHex(record.key.runtime, [64])
 			&& typeof record.green === "string" && record.green.startsWith(`FRESH-GATE: GREEN commit=${candidate}`)
 			&& typeof record.createdMs === "number" && now - record.createdMs <= maxAge;
-		if (!ok) { unlinkSync(path); return null; }
+		if (!ok) { fs.unlinkSync(path); return null; }
 		return record;
-	} catch {
-		try { unlinkSync(path); } catch { /* nothing to remove */ }
+	} catch (error) {
+		// The same rule after a successful lstat: a record that vanished before the read is a MISS, not a
+		// corrupt record, so it is left for whoever holds it.
+		if (isMissing(error)) return null;
+		try { fs.unlinkSync(path); } catch { /* nothing to remove */ }
 		return null;
 	}
 }

@@ -54,6 +54,8 @@ complete = bool(declared) and len(rows) == len(declared) and all(row["complete"]
 # behavioural: every declared file ran to completion, so the verdict is about behaviour.
 evidence_level = "none" if selected_files == 0 or not rows else ("behavioural" if complete else "shape")
 entry = {"version": 2, "ts": datetime.now(timezone.utc).isoformat(),
+         # REUSEMEASURE1 (PLAN D D1): additive producer label, empty for callers that name no origin.
+         "origin": os.environ.get("OMP_KIT_LAND_GATE_ORIGIN", ""),
          "commit": os.environ["RUN_COMMIT"], "base": os.environ["RUN_BASE"],
          "changed": len(changed_paths),
          "selected_files": selected_files, "tests_ran": int(os.environ["RUN_TESTS"]),

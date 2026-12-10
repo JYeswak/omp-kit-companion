@@ -1,0 +1,1 @@
+- The verdict store records a producer-origin label, the gate's real elapsed time, and a MISS that returns before any unlink, so the reuse share and saved seconds are computable from its own files.

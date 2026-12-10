@@ -6,7 +6,7 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import {
 	VERDICT_SCHEMA, appendGateVerdictReuse, gateVerdictDir, gateVerdictFromRun, gateVerdictKeyId, judgeDigest,
 	pruneGateVerdicts, readGateVerdict, runtimeDigest, selectionDigest, writeGateVerdict,
-	type GateVerdictKey,
+	type GateVerdictFs, type GateVerdictKey,
 } from "../../src/land-gate-verdict.ts";
 
 const baseKey = (): GateVerdictKey => ({
@@ -125,6 +125,36 @@ test("reuse audit records one line per reuse and stays bounded", () => {
 	expect(last.key).toBe(gateVerdictKeyId(key));
 	expect(last.judgedMs).toBe(140000);
 	expect(last.elapsedMs).toBe(5);
+});
+
+test("a MISS returns before any unlink, so a concurrent writer's record survives", () => {
+	const key = baseKey();
+	const live = gateVerdictFromRun({ key, greenLine: green(key), completionLine: complete, candidate: key.candidate, elapsedMs: 1 })!;
+	const dir = join(scratch(), "store-miss");
+	const path = join(dir, `${gateVerdictKeyId(key)}.json`);
+	const files = new Map<string, string>([[path, JSON.stringify(live)]]);
+	let unlinked = 0;
+	const vanished = (): never => { throw Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" }); };
+	// The window: this reader's lstat lands before the writer's rename, so the record is reported absent
+	// while the writer's bytes are already in place under the same name.
+	const missFs: GateVerdictFs = {
+		lstatSync: vanished,
+		readFileSync: (read) => files.get(read) ?? "",
+		unlinkSync: (removed) => { unlinked += 1; files.delete(removed); },
+	};
+	expect(readGateVerdict(dir, key, key.candidate, { fs: missFs })).toBeNull();
+	expect(unlinked).toBe(0);
+	expect(files.get(path)).toBe(JSON.stringify(live));
+
+	// Planted negative: the removal rule for a record that IS there and cannot be read is unchanged.
+	let removed = 0;
+	const deniedFs: GateVerdictFs = {
+		lstatSync: () => { throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }); },
+		readFileSync: () => "",
+		unlinkSync: () => { removed += 1; },
+	};
+	expect(readGateVerdict(dir, key, key.candidate, { fs: deniedFs })).toBeNull();
+	expect(removed).toBe(1);
 });
 
 test("a deferred or tokenless GREEN is never recorded", () => {
