@@ -646,21 +646,20 @@ def main():
         probe_lock = threading.Lock()
 
         def judge_check(item):
-            name, argv = item
+            slot, name, argv = item
             chunks = []
             refused = 0
             # PREFLIGHTPAR1-FIX: the private index is one file, and more than one member writes it
-            # (`git write-tree`/`read-tree` create index.lock). Each check judges a private copy so two
-            # members can never collide on it; the objects directory stays shared and append-only.
+            # (`git write-tree`/`read-tree` create index.lock). Each check judges a private copy named by its
+            # slot - collision-free by construction - and the objects directory stays shared and append-only.
+            # A copy that cannot be made is UNJUDGED, never a silent fall back to the shared index: an absent
+            # index would make `git write-tree` succeed with the empty tree and report a false PASS.
             check_env = dict(env)
+            index_copy = scratch / ('index.' + str(slot))
             try:
-                index_copy = scratch / ('index.' + str(abs(hash(name))))
-                if Path(env['GIT_INDEX_FILE']).is_file():
-                    shutil.copyfile(env['GIT_INDEX_FILE'], index_copy)
-                    check_env['GIT_INDEX_FILE'] = str(index_copy)
+                shutil.copyfile(env['GIT_INDEX_FILE'], index_copy)
+                check_env['GIT_INDEX_FILE'] = str(index_copy)
             except OSError as error:
-                # An isolation copy that fails must not fall back to the shared index: that is the race
-                # PREFIX1 removed, and reading it as a clean judge would hide exactly the condition.
                 raise RuntimeError('cannot isolate the private index: ' + str(error))
             try:
                 if name.startswith('shellcheck:'):
@@ -695,10 +694,10 @@ def main():
         if len(checks) > 1:
             with ThreadPoolExecutor(max_workers=STAGED_CHECK_WORKERS + 1) as pool:
                 typecheck = pool.submit(typecheck_report, root, env)
-                outcomes = list(pool.map(judge_check, checks))
+                outcomes = list(pool.map(judge_check, ((slot, name, argv) for slot, (name, argv) in enumerate(checks))))
         else:
             typecheck = None
-            outcomes = [judge_check(item) for item in checks]
+            outcomes = [judge_check((slot, name, argv)) for slot, (name, argv) in enumerate(checks)]
         for name, chunks, refused in outcomes:
             print('== ' + name, flush=True)
             for chunk in chunks:

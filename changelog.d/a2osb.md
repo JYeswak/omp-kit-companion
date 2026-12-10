@@ -1,0 +1,1 @@
+- The preflight private index is named by its check slot and a copy failure is UNJUDGED, never a shared-index judge.
