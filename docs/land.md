@@ -197,8 +197,17 @@ so a re-parent that merely shifted a hunk's offsets is the same change, and the
 result records `reviewed_diff_sha256` and `published_diff_sha256` — the
 full-index diffs either side — precisely so an audit can see that the approved
 hash is not the published one and know which of the two decides.
-Every re-parented attempt keeps its own `NOT_TIP` row in the land tip ledger,
-so the discarded time stays visible. The caller must hold current exclusive
+Every attempt that found the parent moved keeps its own row in the land tip ledger —
+`NOT_TIP` for the check before the gate, `TIP_MOVED_DURING_GATE` for a tip that
+moved under it — so the discarded time stays visible.
+
+`refs/omp-kit/land-candidates/<sha>` is land's own bookkeeping: a commit it is about to publish
+or re-parent is pinned there so a concurrent `git gc --prune` cannot take the object away while
+a checkout or a retry is about to use it. Publication prunes the pin it published; a refusal may
+keep one; a pin that was already there when a land started belongs to whoever made it and is not
+that land's to remove. `git for-each-ref refs/omp-kit/land-candidates` lists the namespace, and
+`git update-ref -d <ref>` removes an entry that is yours. When a land cannot delete a pin it made,
+the refusal names the ref and that command. The caller must hold current exclusive
 reservations on every path
 the commit changes, and the actual-parent qualification and the registered
 `.omp/push-check` run on the exact candidate as in every other land mode.

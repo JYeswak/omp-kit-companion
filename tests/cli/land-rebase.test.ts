@@ -138,54 +138,159 @@ test("planted: a tip that renames the reviewed file changes its patch header and
 	expect(await candidatePins(fixture.work)).toEqual([]);
 });
 
-test("bounded: a tip that moves on every attempt refuses after two retries, with three NOT_TIP rows", async () => {
-	const fixture = await movedTip("disjoint");
-	// A chain of tips, one commit deeper each time, so every fetch sees a newer origin/main.
+type TwoMove = { work: string; bare: string; candidate: string; tip1: string; tip2: string };
+
+/** The state four reviews missed: tip1 (disjoint, so the first re-parent is clean and pins) then tip2
+ * (rewrites the reviewed line, so the second re-parent conflicts). */
+async function twoMoveRepo(): Promise<TwoMove> {
+	const work = ownedTmp("land-rebase-twomove").path;
 	const git = async (args: string[]): Promise<string> => {
-		const result = await run(["git", "-C", fixture.work, ...args], { deadline_s: fixtureDeadlineS(10) });
+		const result = await run(["git", "-C", work, ...args], { deadline_s: fixtureDeadlineS(10) });
 		if (result.rc !== 0) throw new Error(new TextDecoder().decode(result.stderr));
 		return new TextDecoder().decode(result.stdout).trim();
 	};
-	await git(["switch", "-q", "-c", "chain", fixture.base]);
-	const tips: string[] = [];
-	for (let depth = 1; depth <= 5; depth++) {
-		writeFileSync(join(fixture.work, `advance-${String(depth)}.txt`), `${String(depth)}\n`);
-		await git(["add", "--", `advance-${String(depth)}.txt`]);
-		await git(["commit", "-q", "-m", `feat: tip ${String(depth)} [test]`]);
-		tips.push(await git(["rev-parse", "HEAD"]));
-	}
+	await git(["init", "-q", "-b", "main"]);
+	mkdirSync(join(work, "var", "agent-tmp"), { recursive: true });
+	await git(["config", "user.email", "fixture@example.invalid"]);
+	await git(["config", "user.name", "fixture"]);
+	const lines = Array.from({ length: 10 }, (_, index) => `line${String(index + 1).padStart(2, "0")}`);
+	writeFileSync(join(work, "file.txt"), `${lines.join("\n")}\n`);
+	await git(["add", "--", "file.txt"]);
+	await git(["commit", "-q", "-m", "feat: base [test]"]);
+	const base = await git(["rev-parse", "HEAD"]);
+	const candidateLines = [...lines];
+	candidateLines[2] = "line03 candidate";
+	writeFileSync(join(work, "file.txt"), `${candidateLines.join("\n")}\n`);
+	await git(["commit", "-q", "-a", "-m", "feat: candidate [test]"]);
+	const candidate = await git(["rev-parse", "HEAD"]);
+	const bare = ownedTmp("land-rebase-twomove-origin").path;
+	const init = await run(["git", "init", "-q", "--bare", bare], { deadline_s: fixtureDeadlineS(10) });
+	if (init.rc !== 0) throw new Error(new TextDecoder().decode(init.stderr));
+	await git(["remote", "add", "origin", bare]);
+	await git(["switch", "-q", "-c", "advance", base]);
+	writeFileSync(join(work, "first.txt"), "first\n");
+	await git(["add", "--", "first.txt"]);
+	await git(["commit", "-q", "-m", "feat: first advance [test]"]);
+	const tip1 = await git(["rev-parse", "HEAD"]);
+	const tip2Lines = [...lines];
+	tip2Lines[2] = "line03 tip";
+	writeFileSync(join(work, "file.txt"), `${tip2Lines.join("\n")}\n`);
+	await git(["commit", "-q", "-a", "-m", "feat: second advance [test]"]);
+	const tip2 = await git(["rev-parse", "HEAD"]);
+	await git(["push", "-q", "origin", `${tip1}:refs/heads/first`, `${tip2}:refs/heads/second`]);
+	await git(["push", "-q", "origin", `${tip1}:refs/heads/main`]);
 	await git(["switch", "-q", "main"]);
-	await git(["push", "-q", "origin", "chain:refs/heads/advance"]);
-	const state = ownedTmp("land-rebase-shim").path;
-	const shas = join(state, "tips");
+	return { work, bare, candidate, tip1, tip2 };
+}
+
+/** A `git` for the child process that rewrites origin/main per fetch; `lockPins` also leaves a stale
+ * `<ref>.lock` behind each candidate pin, which is how a killed land's residue makes a delete fail. */
+function installFetchShim(fixture: { work: string; bare: string }, tips: string[], lockPins: boolean): string {
+	const state = ownedTmp("land-rebase-twomove-shim").path;
+	const tipsFile = join(state, "tips");
 	const counter = join(state, "n");
-	writeFileSync(shas, `${tips.join("\n")}\n`);
+	writeFileSync(tipsFile, `${tips.join("\n")}\n`);
 	writeFileSync(counter, "0\n");
-	// Every production `git fetch origin refs/heads/main` advances the fixture origin first, so the tip
-	// moves between attempts exactly as a busy main does.
 	const realGit = Bun.which("git");
 	if (realGit === null) throw new Error("git is not on PATH");
-	const shim = join(state, "git");
-	writeFileSync(shim, [
+	writeFileSync(join(state, "git"), [
 		"#!/bin/sh",
 		`if [ "$1" = "fetch" ] && [ "$2" = "origin" ]; then`,
 		`  n=$(cat ${JSON.stringify(counter)} 2>/dev/null || echo 0)`,
 		"  n=$((n+1))",
 		`  printf '%s\\n' "$n" > ${JSON.stringify(counter)}`,
-		`  sha=$(head -n "$n" ${JSON.stringify(shas)} | tail -n 1)`,
+		`  sha=$(head -n "$n" ${JSON.stringify(tipsFile)} | tail -n 1)`,
 		`  if [ -n "$sha" ]; then ${JSON.stringify(realGit)} -C ${JSON.stringify(fixture.bare)} update-ref refs/heads/main "$sha"; fi`,
 		"fi",
+		...(lockPins ? [
+			`if [ "$1" = "update-ref" ] && [ "$2" != "-d" ]; then`,
+			'  case "$2" in refs/omp-kit/land-candidates/*)',
+			`    ${JSON.stringify(realGit)} "$@" || exit $?`,
+			`    : > ${JSON.stringify(join(fixture.work, ".git"))}/"$2".lock`,
+			"    exit 0",
+			"  ;; esac",
+			"fi",
+		] : []),
 		`exec ${JSON.stringify(realGit)} "$@"`,
 		"",
 	].join("\n"), { mode: 0o755 });
+	return state;
+}
+
+/** A chain of tips one commit deeper each time, so every fetch of origin/main sees a newer commit. */
+async function chainTips(work: string, base: string, depth: number): Promise<string[]> {
+	const git = async (args: string[]): Promise<string> => {
+		const result = await run(["git", "-C", work, ...args], { deadline_s: fixtureDeadlineS(10) });
+		if (result.rc !== 0) throw new Error(new TextDecoder().decode(result.stderr));
+		return new TextDecoder().decode(result.stdout).trim();
+	};
+	await git(["switch", "-q", "-c", "chain", base]);
+	const tips: string[] = [];
+	for (let step = 1; step <= depth; step++) {
+		writeFileSync(join(work, `advance-${String(step)}.txt`), `${String(step)}\n`);
+		await git(["add", "--", `advance-${String(step)}.txt`]);
+		await git(["commit", "-q", "-m", `feat: tip ${String(step)} [test]`]);
+		tips.push(await git(["rev-parse", "HEAD"]));
+	}
+	await git(["switch", "-q", "main"]);
+	await git(["push", "-q", "origin", "chain:refs/heads/advance"]);
+	return tips;
+}
+
+/** Run one land with the shim on PATH and restore PATH afterwards. */
+async function landWithShim(shimDir: string, work: string, candidate: string): Promise<CliResult> {
 	const before = process.env.PATH ?? "";
-	process.env.PATH = `${state}:${before}`;
-	let result: CliResult;
+	process.env.PATH = `${shimDir}:${before}`;
 	try {
-		result = await landIn(fixture.work, [["--exact-parent", fixture.candidate], ["--apply", true], ["--yes", true]]);
+		return await landIn(work, [["--exact-parent", candidate], ["--apply", true], ["--yes", true]]);
 	} finally {
 		process.env.PATH = before;
 	}
+}
+
+test("planted: a refused second re-parent deletes its own pin and leaves an earlier land's pin alone", async () => {
+	const fixture = await twoMoveRepo();
+	// A pin an earlier land left for this same candidate: not this call's to delete, and a kept checkout
+	// still rests on it.
+	const foreign = `refs/omp-kit/land-candidates/${fixture.candidate}`;
+	const prePin = await run(["git", "-C", fixture.work, "update-ref", foreign, fixture.candidate], { deadline_s: fixtureDeadlineS(10) });
+	expect(prePin.rc).toBe(0);
+	const shim = installFetchShim(fixture, [fixture.tip1, fixture.tip1, fixture.tip2, fixture.tip2], false);
+	const result = await landWithShim(shim, fixture.work, fixture.candidate);
+	expect(result.code).toBe(1);
+	expect(result.errors?.[0]?.code).toBe("LAND_EXACT_PARENT_REBASE_CONFLICT");
+	expect(result.errors?.[0]?.message).toContain("file.txt");
+	expect(result.errors?.[0]?.remediation).toContain("no ref, checkout or publication was created");
+	// This land's own re-parent pin is gone; the earlier land's pin is untouched and is the only one left.
+	expect(await candidatePins(fixture.work)).toEqual([foreign]);
+	const head = await run(["git", "-C", fixture.bare, "rev-parse", "refs/heads/main"], { deadline_s: fixtureDeadlineS(10) });
+	expect(new TextDecoder().decode(head.stdout).trim()).toBe(fixture.tip2);
+	expect(ledgerRows(fixture.work).map((row) => row.event)).toEqual(["NOT_TIP", "NOT_TIP"]);
+});
+
+test("planted: a pin the drain cannot delete is named in the refusal, not denied", async () => {
+	const fixture = await twoMoveRepo();
+	// A stale `<ref>.lock` on the pin this land creates is the residue a killed land leaves; the delete then
+	// fails, and the refusal must say which ref survived instead of claiming none was created.
+	const shim = installFetchShim(fixture, [fixture.tip1, fixture.tip1, fixture.tip2, fixture.tip2], true);
+	const result = await landWithShim(shim, fixture.work, fixture.candidate);
+	expect(result.code).toBe(1);
+	expect(result.errors?.[0]?.code).toBe("LAND_EXACT_PARENT_REBASE_CONFLICT");
+	const pins = await candidatePins(fixture.work);
+	expect(pins.length).toBe(1);
+	const remediation = result.errors?.[0]?.remediation ?? "";
+	expect(remediation).toContain("could not remove the candidate pin");
+	expect(remediation).toContain(pins[0] as string);
+	expect(remediation).toContain("git update-ref -d");
+	// The false sentence is replaced rather than kept beside the leak.
+	expect(remediation).not.toContain("no ref, checkout or publication was created");
+});
+
+test("bounded: a tip that moves on every attempt refuses after two retries, with three NOT_TIP rows", async () => {
+	const fixture = await movedTip("disjoint");
+	const tips = await chainTips(fixture.work, fixture.base, 5);
+	const shim = installFetchShim(fixture, tips, false);
+	const result = await landWithShim(shim, fixture.work, fixture.candidate);
 	expect(result.code).toBe(1);
 	expect(result.errors?.[0]?.code).toBe("LAND_EXACT_PARENT_NOT_TIP");
 	const rows = ledgerRows(fixture.work);
@@ -196,6 +301,22 @@ test("bounded: a tip that moves on every attempt refuses after two retries, with
 	expect(rows.map((row) => row.event)).toEqual(["NOT_TIP", "NOT_TIP", "NOT_TIP"]);
 	// Each retried candidate was rebased onto the tip it saw, never published.
 	expect(new Set(rows.map((row) => String(row.candidate))).size).toBe(3);
+});
+
+test("planted: a bounded refusal names every pin it could not delete", async () => {
+	const fixture = await movedTip("disjoint");
+	const tips = await chainTips(fixture.work, fixture.base, 5);
+	// Every pin this land makes is undeletable: the drains run, fail, and must speak.
+	const shim = installFetchShim(fixture, tips, true);
+	const result = await landWithShim(shim, fixture.work, fixture.candidate);
+	expect(result.code).toBe(1);
+	const pins = await candidatePins(fixture.work);
+	// Two re-parents were pinned before the second attempt refused; both survive their failed deletes.
+	expect(pins.length).toBe(2);
+	const remediation = result.errors?.[0]?.remediation ?? "";
+	expect(remediation).toContain("could not remove the candidate pin");
+	for (const pin of pins) expect(remediation).toContain(pin);
+	expect(remediation).toContain("git update-ref -d");
 });
 
 /** Real `git diff-tree --raw -z` output for one commit, so the identity check is measured on git's own bytes. */

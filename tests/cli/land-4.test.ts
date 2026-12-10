@@ -260,6 +260,75 @@ test("LANDREBASE1 exact-parent retries the land unchanged when origin/main lands
 	expect(readFileSync(counter, "utf8").trim()).toBe("3");
 });
 
+test("LANDREBASE1 exact-parent leaves no candidate pin when the checkout cannot be created", () => {
+	const setup = exactParentSetup();
+	// The gate goes GREEN, so the attempt pins the reviewed commit and only then asks ovnfs for a checkout.
+	writeFileSync(join(setup.fakeBin, "ovnfs"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+	const run = exactParentRun(setup, setup.reviewed);
+	expect(run.status, JSON.stringify(run.body)).not.toBe(0);
+	expect(responseCode(run.body)).toBe("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE");
+	// The pin had nothing to contain: no checkout was ever made from it.
+	expect(git(setup.work, ["for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates"]).trim()).toBe("");
+	expectUnpublished(setup, setup.reviewed);
+});
+
+test("LANDREBASE1 exact-parent leaves a candidate pin another land made when its own tip moves under the gate", () => {
+	const setup = exactParentSetup();
+	// A pin an earlier land left for this candidate: it is that land's bookkeeping, and a kept checkout may
+	// still rest on it.
+	const foreign = `refs/omp-kit/land-candidates/${setup.reviewed}`;
+	expect(git(setup.work, ["update-ref", foreign, setup.reviewed]).trim()).toBe("");
+	// Give both repositories a disjoint peer object, without moving either main.
+	git(setup.work, ["switch", "-q", "-c", "peer", setup.base]);
+	writeFileSync(join(setup.work, "peer.txt"), "peer work\n");
+	git(setup.work, ["add", "peer.txt"]);
+	git(setup.work, ["commit", "-m", "independent peer commit [test]"]);
+	const peer = git(setup.work, ["rev-parse", "HEAD"]).trim();
+	git(setup.work, ["switch", "-q", "main"]);
+	git(setup.bare, ["fetch", "--no-tags", setup.work, "refs/heads/peer"]);
+	const advanced = join(scratch, `exact-parent-advanced-${globalThis.fixtureNumber++}`);
+	writeExactParentGate(setup.work, [
+		`if [ ! -e ${JSON.stringify(advanced)} ]; then : > ${JSON.stringify(advanced)}; git -C ${JSON.stringify(setup.bare)} update-ref refs/heads/main ${peer} ${setup.base} || exit 1; fi`,
+		`printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
+	].join("\n"));
+	const run = exactParentRun(setup, setup.reviewed);
+	expect(run.status, JSON.stringify(run.body)).toBe(0);
+	expect(responseCode(run.body)).toBeUndefined();
+	// The re-parent published, and the earlier land's pin is still the only entry in the namespace.
+	expect(git(setup.work, ["for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates"]).trim()).toBe(foreign);
+});
+
+test("LANDREBASE1 exact-parent keeps the reviewed candidate's pin when the re-parented gate goes RED", () => {
+	const setup = exactParentSetup();
+	// Give both repositories a disjoint peer object, without moving either main.
+	git(setup.work, ["switch", "-q", "-c", "peer", setup.base]);
+	writeFileSync(join(setup.work, "peer.txt"), "peer work\n");
+	git(setup.work, ["add", "peer.txt"]);
+	git(setup.work, ["commit", "-m", "independent peer commit [test]"]);
+	const peer = git(setup.work, ["rev-parse", "HEAD"]).trim();
+	git(setup.work, ["switch", "-q", "main"]);
+	git(setup.bare, ["fetch", "--no-tags", setup.work, "refs/heads/peer"]);
+	// The first gate run (on the reviewed commit) advances origin and goes GREEN; the second, on the
+	// re-parented commit, is RED, so the land refuses after a successful re-parent.
+	const advanced = join(scratch, `exact-parent-advanced-${globalThis.fixtureNumber++}`);
+	writeExactParentGate(setup.work, [
+		`if [ ! -e ${JSON.stringify(advanced)} ]; then`,
+		`  : > ${JSON.stringify(advanced)}`,
+		`  git -C ${JSON.stringify(setup.bare)} update-ref refs/heads/main ${peer} ${setup.base} || exit 1`,
+		`  printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
+		"  exit 0",
+		"fi",
+		`printf 'FRESH-GATE: RED commit=%s file=scripts/fresh-gate.sh\\n' "$2"`,
+		"exit 1",
+	].join("\n"));
+	const run = exactParentRun(setup, setup.reviewed);
+	expect(run.status, JSON.stringify(run.body)).not.toBe(0);
+	expect(run.body.data && (run.body.data as { overall?: string }).overall).toBe("REFUSED");
+	// The reviewed candidate has no branch left and its checkout is gone: the pin is its reachable proof.
+	expect(git(setup.work, ["for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates"]).trim())
+		.toBe(`refs/omp-kit/land-candidates/${setup.reviewed}`);
+});
+
 test("LANDSIBLING1 exact-parent refuses flags that would change the published commit and an unknown commit", () => {
 	const setup = exactParentSetup();
 	const withMessage = command(setup.work, ["--exact-parent", setup.reviewed, "--message", "feat(land): other [test]", "--apply", "--yes"], setup.hold, { amDir: setup.fakeBin, gitEnv: setup.env });

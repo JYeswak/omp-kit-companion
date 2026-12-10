@@ -2796,11 +2796,21 @@ type RebaseOutcome =
 	| { kind: "current" }
 	| { kind: "refused"; refusal: CliResult };
 
+/** Every candidate pin in the repository. The namespace is land's own bookkeeping, never a contract: see
+ * docs/land.md for what an entry is and how to inspect or remove one. */
+function landCandidateRefs(repo: string): string[] {
+	const listed = git(repo, ["for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates"]);
+	if (listed.code !== 0 || listed.interrupted) return [];
+	return listed.out.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+}
+
 /** One exact-parent land, plus the bounded rebase retry that LANDREBASE1 puts in front of a moving tip. */
 async function landExactParentBody(repo: string, request: ParsedCommand): Promise<CliResult> {
+	const pinsBefore = new Set(landCandidateRefs(repo));
 	let flags = new Map(request.flags);
 	let result = await landExactParentAttempt(repo, { ...request, flags });
 	const rebases: RebaseRecord[] = [];
+	let rebaseRefusal: CliResult | null = null;
 	for (let retries = 0; ;) {
 		const code = result.errors?.[0]?.code;
 		if (retries >= LAND_REBASE_MAX_RETRIES) break;
@@ -2809,24 +2819,50 @@ async function landExactParentBody(repo: string, request: ParsedCommand): Promis
 		if (typeof candidate !== "string") break;
 		retries += 1;
 		const rebased = await rebaseReviewedCandidate(repo, candidate);
-		if (rebased.kind === "refused") return rebased.refusal;
+		if (rebased.kind === "refused") {
+			rebaseRefusal = rebased.refusal;
+			break;
+		}
 		if (rebased.kind === "rebased") {
 			rebases.push(rebased.record);
 			flags = new Map(flags).set("--exact-parent", rebased.candidate);
 		}
 		result = await landExactParentAttempt(repo, { ...request, flags });
 	}
-	// An intermediate re-parented commit was reachable only through this retry. The last one stays pinned
-	// when nothing published, so the commit that failed its gate can still be inspected.
+	// The candidate pins this call made are removed here; a pin that already existed when the call started
+	// belongs to another land (a kept checkout's `for-each-ref --contains` proof may rest on it) and is left
+	// where it is. `unpin` also records a delete that failed — a stale `.lock` is exactly the residue a killed
+	// land leaves — so the refusal can name it.
+	const survivors: string[] = [];
+	const unpin = (commit: string): void => {
+		const ref = `refs/omp-kit/land-candidates/${commit}`;
+		if (pinsBefore.has(ref)) return;
+		const removed = git(repo, ["update-ref", "-d", ref]);
+		if (removed.code === 0 && !removed.interrupted) return;
+		survivors.push(ref);
+	};
 	const published = (result.data as { overall?: unknown } | null)?.overall === "PUSHED";
-	const kept = published ? null : (rebases[rebases.length - 1]?.to ?? null);
-	for (const record of rebases) {
-		if (record.to !== kept) git(repo, ["update-ref", "-d", `refs/omp-kit/land-candidates/${record.to}`]);
-		// The reviewed candidate was pinned by the attempt that refused it, and once the re-parented commit
-		// published it is no longer an ancestor of origin/main, so `pruneCandidatePin` would never remove it.
-		if (published) git(repo, ["update-ref", "-d", `refs/omp-kit/land-candidates/${record.from}`]);
+	rebases.forEach((record, index) => {
+		unpin(record.to);
+		// The reviewed candidate's pin is the only reachable proof for its bytes once a checkout is removed
+		// (LANDLEAK2), so it goes only when the re-parented commit has published and superseded it.
+		if (index === 0 && published) unpin(record.from);
+	});
+	// The attempt pins its candidate before it creates a checkout. A refusal there (no checkout could be made,
+	// so the pin contains nothing) is the one refusal the loop does not retry; every later refusal keeps the
+	// pin, because the checkout that was created from it has been removed.
+	if (result.errors?.[0]?.code === "LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE") {
+		const attempted = flags.get("--exact-parent");
+		if (typeof attempted === "string") unpin(attempted);
 	}
-	if (rebases.length === 0) return result;
+	const withSurvivors = (outcome: CliResult): CliResult => survivors.length === 0 ? outcome : {
+		...outcome,
+		errors: (outcome.errors ?? []).map((error, index) => index === 0
+			? { ...error, remediation: `No publication or checkout was created, but this land could not remove the candidate pin it created: ${survivors.join(", ")}; delete it with git update-ref -d ${survivors[0]}.` }
+			: error),
+	};
+	if (rebaseRefusal !== null) return withSurvivors(rebaseRefusal);
+	if (rebases.length === 0) return withSurvivors(result);
 	const last = rebases[rebases.length - 1] as RebaseRecord;
 	const root = (rebases[0] as RebaseRecord).from;
 	const data = (result.data ?? {}) as Record<string, unknown>;
@@ -2834,7 +2870,7 @@ async function landExactParentBody(repo: string, request: ParsedCommand): Promis
 		? " The tip moved a hunk's line numbers, so the full-index diff sha256 changed; git range-diff binds and reports the same patch."
 		: "";
 	const note = `Rebased the reviewed patch ${root.slice(0, 12)} -> ${last.to.slice(0, 12)} onto origin/main ${last.base.slice(0, 12)} after the tip moved; git range-diff reports ${String(last.commits)} identical commit and no patch line changed.${shifted}`;
-	return {
+	return withSurvivors({
 		...result,
 		data: {
 			...data,
@@ -2845,7 +2881,7 @@ async function landExactParentBody(repo: string, request: ParsedCommand): Promis
 			},
 			...(typeof data.text === "string" ? { text: `${data.text} ${note}` } : {}),
 		},
-	};
+	});
 }
 
 /** One path's before/after identity from `git diff-tree -r --raw -z`: the two blobs and the two modes,
