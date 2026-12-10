@@ -1,0 +1,2 @@
+- `tests/scripts/bead_paths_census_test.py` no longer reads the workspace tracker: every run seeds its own native tracker (`br init` plus two fixture beads) and counts it with explicit `--db`, so an empty incidental tracker cannot flake the gate.
+- The seeded run reports openish 2, with_paths 1, skipped_no_paths 1, runnable_as_written 1 with one open blocker; `--prove-incidental` replays the release flake by showing the old workspace probe fails on the empty tracker while the seeded run still passes.
