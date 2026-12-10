@@ -201,6 +201,13 @@ export interface PipelineLedger {
 	/** Whether the parent keeps a changelog.d/ directory, so the run owns and requires the bead's release-note fragment. Absent: not yet read (and treated as kept). Cleared whenever `parent` is reassigned. */
 	fragmentKept?: boolean;
 	/**
+	 * PATHSEXT1 (ompkit-z576h): out-of-paths files the builder asked to add to
+	 * the run (`EXTEND: <path>` in its findings) and the reviewer has not yet
+	 * granted. Set by the builder station, consumed by the reviewer station;
+	 * absent (or empty) means no extension is pending.
+	 */
+	extensionRequested?: string[];
+	/**
 	 * LANDRACE1: milliseconds spent waiting for this repo's single-writer land lease, and milliseconds spent
 	 * qualifying inside it (the `omp-kit land` calls). Absent until the land station runs.
 	 */
@@ -549,7 +556,105 @@ export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
 		if (record.sawBuilderResult === undefined) record.sawBuilderResult = false;
 		if (record.maxTokens === undefined) record.maxTokens = null;
 	}
+	// PATHSEXT1: ledgers written before extensions existed carry no request.
+	if (!Array.isArray(ledger.extensionRequested)) ledger.extensionRequested = [];
 	return ledger;
+}
+
+/** Cap on reviewer-approved out-of-paths additions per candidate: a wider diff is re-scoped, not extended. */
+export const MAX_PATH_EXTENSIONS = 4;
+
+/**
+ * Gate and release-control files an extension can never cover. Mirrors
+ * config/high-risk-paths.toml (`gates` + `authority`): keep the two in sync;
+ * paths-extend.test.ts fails when they drift. A candidate touching one still
+ * ends CANDIDATE_ESCAPES_PATHS even when the builder and reviewer name it.
+ */
+export const PROTECTED_EXTENSION_PATTERNS: readonly string[] = [
+	"scripts/fresh-gate.sh",
+	"scripts/commit-preflight.*",
+	"scripts/check-commit-*",
+	"scripts/check-staged-*",
+	"scripts/affected-tests.ts",
+	"scripts/release-*",
+	"scripts/bead_lint.py",
+	"scripts/kitlib_ratchet*",
+	"scripts/kitlib-ratchet*",
+	".githooks/**",
+	"src/land.ts",
+	"src/verify.ts",
+	"config/high-risk-paths.toml",
+	"extensions/kit-flywheel-guard.ts",
+	"extensions/dcg-tool-bridge.ts",
+	"src/fleet-guard/**",
+];
+
+/** Shell-glob match with the high-risk list's semantics: `*` stays inside a segment, `**` spans any depth, `?` is one non-slash char. */
+function extensionGlobMatch(pattern: string, path: string): boolean {
+	const p = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\u0000").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\u0000/g, ".*");
+	return new RegExp(`^${p}$`).test(path);
+}
+
+/** Whether a path is gate or release-control material no extension may cover. */
+export function isProtectedExtensionPath(path: string): boolean {
+	return PROTECTED_EXTENSION_PATTERNS.some((pattern) => extensionGlobMatch(pattern, path));
+}
+
+const EXTEND_LINE = /^\s*EXTEND\s*:\s*(\S+)\s*$/i;
+
+/**
+ * `EXTEND: <path>` lines a role names in its findings; deduped, first-seen
+ * order. The builder requests with them, the reviewer grants with them; an
+ * APPROVE that names none grants nothing.
+ */
+export function parseExtensionPaths(findings: readonly unknown[]): string[] {
+	const out: string[] = [];
+	for (const entry of findings) {
+		if (typeof entry !== "string") continue;
+		for (const line of entry.split("\n")) {
+			const match = EXTEND_LINE.exec(line);
+			if (match !== null) {
+				const named = (match[1] ?? "").trim();
+				if (named !== "" && !out.includes(named)) out.push(named);
+			}
+		}
+	}
+	return out;
+}
+
+/**
+ * PATHSEXT1 builder check: every touched path outside the owned set must be
+ * requested, must not be gate/release-control material, and must fit the cap.
+ * Anything else is the historical CANDIDATE_ESCAPES_PATHS with its message;
+ * a fifth extra path ends CANDIDATE_EXTENSION_OVER_CAP.
+ */
+export function resolveExtensionRequest(outside: readonly string[], requested: readonly string[]): { extra: string[] } {
+	const wanted = requested.filter((named) => outside.includes(named));
+	const unrequested = outside.filter((named) => !wanted.includes(named));
+	if (unrequested.length > 0) throw new PipelineRefusal("CANDIDATE_ESCAPES_PATHS", `candidate touches unowned paths: ${unrequested.join(", ")}`);
+	const prot = wanted.filter(isProtectedExtensionPath);
+	if (prot.length > 0) throw new PipelineRefusal("CANDIDATE_ESCAPES_PATHS", `candidate touches protected gate paths no extension covers: ${prot.join(", ")}`);
+	if (wanted.length > MAX_PATH_EXTENSIONS) throw new PipelineRefusal("CANDIDATE_EXTENSION_OVER_CAP", `extension asks for ${String(wanted.length)} extra paths, at most ${String(MAX_PATH_EXTENSIONS)}: ${wanted.join(", ")}`);
+	return { extra: wanted };
+}
+
+/**
+ * PATHSEXT1 reviewer check. A REWORK returns the rework reason and never a
+ * BLOCKED refusal; an APPROVE must grant every requested path with its own
+ * `EXTEND: <path>` lines or the run ends REVIEWER_EXTENSION_INCOMPLETE.
+ */
+export function reviewExtensionOutcome(input: { verdict: "APPROVE" | "REWORK"; requested: readonly string[]; findings: readonly unknown[]; noFindingsReason: string }): { rework: string } | { extra: string[] } {
+	if (input.verdict === "REWORK") {
+		const reason = input.findings
+			.filter((line): line is string => typeof line === "string" && line.trim() !== "")
+			.map((line) => line.trim())
+			.join("; ");
+		return { rework: (reason !== "" ? reason : input.noFindingsReason).slice(0, REWORK_REASON_MAX) };
+	}
+	const approved = parseExtensionPaths(input.findings).filter((named) => input.requested.includes(named));
+	const missing = input.requested.filter((named) => !approved.includes(named));
+	if (missing.length > 0) throw new PipelineRefusal("REVIEWER_EXTENSION_INCOMPLETE", `reviewer APPROVE names no EXTEND line for: ${missing.join(", ")}`);
+	return { extra: [...input.requested] };
 }
 
 function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat: string, lead: string, modelLists: { builder: string[]; reviewer: string[]; verifier: string[] }): PipelineLedger {
@@ -604,6 +709,7 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		boxes: [],
 		evidence: [],
 		budgets,
+		extensionRequested: [],
 		updatedAt: new Date().toISOString(),
 	};
 }
@@ -1927,7 +2033,17 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 			outside.push(path);
 		}
 	}
-	if (outside.length > 0) throw new PipelineRefusal("CANDIDATE_ESCAPES_PATHS", `candidate touches unowned paths: ${outside.join(", ")}`);
+	if (outside.length > 0) {
+		// PATHSEXT1 (ompkit-z576h): a builder that steps outside its paths may ask
+		// for an extension in its findings (`EXTEND: <path>` per line); the reviewer
+		// grants it with its own EXTEND lines, or the run escapes, caps or reworks.
+		// No request names every outside path: the historical escape with its message.
+		const { extra } = resolveExtensionRequest(outside, parseExtensionPaths(file.findings ?? []));
+		ledger.extensionRequested = extra;
+		event(ledger, `extension requested: ${extra.join(", ")}`);
+	} else {
+		ledger.extensionRequested = [];
+	}
 	// BEVIDENCE1 is measured, not yet enforced: enabling the refusal here fails 130 of 250 pipeline tests,
 	// because every existing fixture builder submits without a recorded command - which is the very 0.13
 	// compliance the predicate measures. The gate turns on in the same change that brings the fixtures (and
@@ -2400,6 +2516,18 @@ async function reviewerStation(
 		}
 	}
 	ledger.roles.reviewer.attempt = ledger.attempt;
+	// PATHSEXT1 (ompkit-z576h): the reviewer grants a pending extension with its
+	// own EXTEND lines; the granted paths join the run, so the post-review reserve
+	// takes them and they land with the diff. An APPROVE that grants nothing ends
+	// REVIEWER_EXTENSION_INCOMPLETE; a REWORK below returns the rework as usual.
+	const pendingExtension = ledger.extensionRequested ?? [];
+	if (file.verdict === "APPROVE" && pendingExtension.length > 0) {
+		const grant = reviewExtensionOutcome({ verdict: "APPROVE", requested: pendingExtension, findings: file.findings ?? [], noFindingsReason: "" });
+		if (!("extra" in grant)) throw new PipelineRefusal("REVIEWER_EXTENSION_INCOMPLETE", "reviewer APPROVE granted no extension paths; refusing the review");
+		for (const granted of grant.extra) if (!ledger.paths.includes(granted)) ledger.paths.push(granted);
+		ledger.extensionRequested = [];
+		event(ledger, `extended paths: ${grant.extra.join(", ")}`);
+	}
 	if (file.verdict === "APPROVE") {
 		ledger.roles.reviewer.outcome = "APPROVE";
 		ledger.roles.reviewer.candidateSha = candidate;
@@ -2408,6 +2536,7 @@ async function reviewerStation(
 	}
 	if (file.verdict === "REWORK") {
 		ledger.roles.reviewer.outcome = "REWORK";
+		// PATHSEXT1: the request dies with the candidate; the rework builder re-requests against its own diff.
 		const findings = (file.findings ?? []).filter((line): line is string => typeof line === "string" && line.trim() !== "").map((line) => line.trim()).join("; ");
 		event(ledger, `reviewer REWORK: ${findings.slice(0, 240)}`);
 		// The rework builder's whole world is its packet: the reviewer's own words go in it, never nothing.
@@ -3763,7 +3892,7 @@ async function reserveDiffPaths(ledger: PipelineLedger, env: Env, timeoutS: numb
  * can create it: a run killed anywhere in between, or a refused reserve that
  * granted part of the paths, leaves a record custody release or a rerun frees.
  */
-async function moveReservation(ledger: PipelineLedger, env: Env, to: string, paths: string[], timeoutS: number, persist: () => void, deferFrom: DeferFrom | null = null): Promise<void> {
+export async function moveReservation(ledger: PipelineLedger, env: Env, to: string, paths: string[], timeoutS: number, persist: () => void, deferFrom: DeferFrom | null = null): Promise<void> {
 	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
 	const held = ledger.reservation;
 	if (!held.released && held.paths.length > 0) {
