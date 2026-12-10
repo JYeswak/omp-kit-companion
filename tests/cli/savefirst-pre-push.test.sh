@@ -135,16 +135,21 @@ CLI
 	# The incomplete fixture the full-suite verifier must refuse: one Bun file in the complement that
 	# defines no test, so the suite records no Bun summary for it (bun_count 1, bun_ran 0).
 	printf '// SAVEFIRST1 fixture: deliberately defines no test.\nexport {};\n' > "$sf_repo/tests/cli/savefirst-incomplete.test.ts"
-	git -C "$sf_repo" init -q --initial-branch=main
+	git -C "$sf_repo" init -q --template= --initial-branch=main
 	git -C "$sf_repo" config user.email "test@example.invalid"
 	git -C "$sf_repo" config user.name "SaveFirstFixture"
 	git -C "$sf_repo" config core.hooksPath "$sf_repo/.git/hooks"
 	git -C "$sf_repo" add -- scripts src extensions tests/cli rules MANIFEST.tsv config/omp-kit/load.json config/heavy-labels.json .github/test-budget.json
 	git -C "$sf_repo" commit -qm "[test] SaveFirst minimal gate base"
-	git init -q --bare --initial-branch=main "$sf_remote"
+	# Only the final push should run a gate; don't inherit hooks in either fixture repo.
+	git init -q --bare --template= --initial-branch=main "$sf_remote"
 	git -C "$sf_repo" remote add origin "$sf_remote"
 	sf_base_push_rc=0
 	git -C "$sf_repo" push -q origin main > "$TMP/$(basename "$sf_repo")-baseline.out" 2>&1 || sf_base_push_rc=$?
+	if [ "$sf_base_push_rc" -ne 0 ]; then
+		cat "$TMP/$(basename "$sf_repo")-baseline.out" >&2
+	fi
+	mkdir -p "$sf_repo/.git/hooks"
 	sf_base=$(git -C "$sf_repo" rev-parse HEAD)
 	sf_before=$(git --git-dir="$sf_remote" rev-parse --verify refs/heads/main 2>/dev/null) || sf_before=
 	cat > "$sf_repo/tests/cli/savefirst-boundary.test.sh" <<'BOUNDARY'
@@ -161,6 +166,12 @@ printf 'SAVEFIRST-BOUNDARY-TEST PASS\n'
 BOUNDARY
 	chmod +x "$sf_repo/tests/cli/savefirst-boundary.test.sh"
 	git -C "$sf_repo" add -- tests/cli/savefirst-boundary.test.sh
+	if [ "${4:-}" = compile ]; then
+		# A test-only diff skips cli-compile. Give the low-space push a real
+		# compile input change so it checks refusal before the child runs.
+		printf '\n// SaveFirst low-disk admission probe.\n' >> "$sf_repo/src/cli.ts"
+		git -C "$sf_repo" add -- src/cli.ts
+	fi
 	git -C "$sf_repo" commit -qm "[test] SaveFirst actual caller candidate" -m "Bead: ompkit-774u.16"
 	sf_head=$(git -C "$sf_repo" rev-parse HEAD)
 	cat > "$sf_repo/.git/hooks/pre-push" <<'HOOK'
@@ -248,7 +259,7 @@ if [ -n "$low_root" ] && [ -d "$low_root" ]; then
 		KITLIB_TMP_ROOT="$TMP"
 		sf_repo=$low_repo
 		sf_remote="$TMP/savefirst-lowfs-origin.git"
-		prepare_fixture "$sf_repo" "$sf_remote" 5
+		prepare_fixture "$sf_repo" "$sf_remote" 5 compile
 		low_out="$TMP/savefirst-lowfs.out"
 		push_fixture lowfs "$sf_repo" "$sf_remote" "$low_out"
 		if [ "$sf_base_push_rc" = 0 ] && [ "$sf_before" = "$sf_base" ] && [ "$sf_rc" -ne 0 ] && [ "$sf_after" = "$sf_base" ] \

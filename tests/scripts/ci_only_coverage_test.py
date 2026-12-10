@@ -21,6 +21,18 @@ spec.loader.exec_module(store)
 
 
 class FoldedCoverage(unittest.TestCase):
+    def test_main_routes_unpinned_suites_to_linux_without_losing_coverage(self) -> None:
+        linux_suites = {
+            "tests/cli/savefirst-pre-push.test.sh",
+            "tests/cli/full-suite-complement.test.sh",
+            "tests/cli/package-release-live.test.ts",
+        }
+        main = store.declared_suite_files(ROOT, "main")
+        self.assertLessEqual(linux_suites, main)
+        local = set(store.local_required(main))
+        self.assertEqual(linux_suites & local, set())
+        self.assertIn("tests/cli/service.test.ts", local)
+
     def test_main_runs_every_manifest_row_and_base_keeps_its_exclusions(self) -> None:
         with owned_tmp("folded-qualification") as tmp:
             source = Path(tmp) / "source"

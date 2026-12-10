@@ -353,15 +353,16 @@ shared_b="$TMP/verdictid1-checkout-b"
 mkdir -p "$shared_seed/scripts" "$shared_seed/tests/cli"
 cp "$KITROOT_DIR/scripts/kitlib-tmp.sh" "$shared_seed/scripts/kitlib-tmp.sh"
 printf '#!/bin/sh\necho "shared checkout suite ran"\n' >"$shared_seed/tests/cli/shared.test.sh"
-git -C "$shared_seed" init -q
+git -C "$shared_seed" init -q --template= || exit 1
 git -C "$shared_seed" config user.name "VERDICTID1 test"
 git -C "$shared_seed" config user.email "verdictid1@example.invalid"
 git -C "$shared_seed" add -A
-git -C "$shared_seed" commit -q -m "[test] shared verdict fixture"
-git init --bare -q "$shared_origin"
-git -C "$shared_seed" push -q "$shared_origin" HEAD:refs/heads/main
-git clone -q "$shared_origin" "$shared_a"
-git clone -q "$shared_origin" "$shared_b"
+git -C "$shared_seed" commit -q -m "[test] shared verdict fixture" || exit 1
+# The Linux default for a bare repo may be master; only main is pushed here.
+git init --bare -q --template= --initial-branch=main "$shared_origin" || exit 1
+git -C "$shared_seed" push -q "$shared_origin" HEAD:refs/heads/main || exit 1
+git clone -q --template= "$shared_origin" "$shared_a" || exit 1
+git clone -q --template= "$shared_origin" "$shared_b" || exit 1
 shared_tree=$(git -C "$shared_a" rev-parse 'HEAD^{tree}')
 shared_archive="$TMP/verdictid1-release-source"
 mkdir -p "$shared_archive"

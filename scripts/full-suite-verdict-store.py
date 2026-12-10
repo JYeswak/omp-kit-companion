@@ -66,9 +66,6 @@ LOCAL_REQUIRED = (
     "tests/cli/service.test.ts",
     "tests/cli/snapshot-publication.test.py",
     "tests/fleet-guard/plutil.test.ts",
-    "tests/cli/savefirst-pre-push.test.sh",  # Linux failure, ompkit-ltawi
-    "tests/cli/full-suite-complement.test.sh",  # Linux failure, ompkit-ltawi
-    "tests/cli/package-release-live.test.ts",  # Linux failure, ompkit-ltawi
     # RELFLAKE1 (ompkit-1ra0d.109): on the shared 4-core shards these hit bun's 120 s per-test limit (each takes
     # 20-45 s here) or failed a wall-clock/CPU budget, a different one per verdict of one unchanged tree; every
     # one passes alone on Linux and on this host. Six 2026-11-10 verdicts named them.
