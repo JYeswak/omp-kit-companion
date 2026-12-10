@@ -3488,7 +3488,11 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 				throw waitFor("land-red-main", `land refused on red main / andon (rc ${String(land.rc)}): ${refusal}`, "BLOCKED:land-red-main");
 			}
 			// LAND_EXACT_PARENT_CHANGED while the fetched tip is already the candidate parent is not a reservation and not a re-parent: record DEFERRED:land-parent. A tip that actually moved still re-parents. Matched before the reservation class, so a refusal that also names a reservation never wins.
-			if (/EXACT_PARENT_NOT_TIP|EXACT_PARENT_CHANGED|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
+			// LANDREBASE1 (ompkit-t5bco): land itself now re-parents an identical diff and retries, so the only
+			// notes it sends here are the ones where that re-parent was refused — a conflict or a changed patch.
+			// Those are the same parent-moved disposition this branch already gives a NOT_TIP land: the bead goes
+			// back to a builder on the new tip, and never blocks as an unknown land rc.
+			if (/EXACT_PARENT_NOT_TIP|EXACT_PARENT_CHANGED|EXACT_PARENT_REBASE_CONFLICT|EXACT_PARENT_REBASE_CHANGED|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
 				if (/LAND_EXACT_PARENT_CHANGED/.test(upper)) {
 					const fetched = await runGit(env, ledger.repo, ["fetch", "origin", "refs/heads/main"], timeoutS);
 					const tipRead = fetched.rc === 0 ? await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS) : null;

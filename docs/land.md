@@ -165,8 +165,41 @@ ledger, which is what the `br` handoff check reads. A repository without the
 script is unchanged.
 
 Gates kept: the commit must name a sole parent equal to the freshly fetched
-origin tip (`LAND_EXACT_PARENT_NOT_TIP` otherwise, before anything is
-created), the caller must hold current exclusive reservations on every path
+origin tip. When it does not, land no longer hands the work back for a hand
+rebase and a second full gate: it fetches, re-parents the same patch onto the
+fresh tip without a working tree (`git merge-tree --write-tree` is the
+three-way merge `git rebase` performs, then `git commit-tree` carries the
+author's name, email and date and the original message byte for byte, with the
+land process as committer at the time it ran — the commit says who re-parented
+it, and never claims the original committer made bytes they did not). It then
+proves the result is the reviewed patch with `git range-diff <old
+parent>..<candidate> <new tip>..<rebased>` (one commit pair printed with `=`,
+so hunk offsets may move but no patch line may differ), and retries the land
+on that commit, at most twice. Both tip refusals count — the parent check
+before the gate and the publication check that catches a tip moving under the
+gate, which is the 250-second case — and every other refusal class is
+unchanged. A rebase that would change a hunk is
+`LAND_EXACT_PARENT_REBASE_CHANGED` — a new diff needs a new review, never a
+silent land — and a conflict is `LAND_EXACT_PARENT_REBASE_CONFLICT`, naming
+the files; either refuses before any ref, checkout or publication is created.
+`LAND_EXACT_PARENT_NOT_TIP` is now the terminal refusal, for a tip that moved
+again after both re-parents.
+range-diff renders a binary blob as `Binary files differ` and cannot tell two of them apart, so the
+re-parent also compares each side's raw blob and mode identity (`git diff-tree --raw`, with the binary
+paths read from `--numstat`): **a path git calls binary must publish exactly the reviewed blob**, whatever
+its base did — a merge driver can build a third blob that nobody reviewed — and a text path that publishes
+a different blob is refused unless its base blob moved, which is the legitimate re-parent whose hunk
+offsets shifted. Either way the refusal is `LAND_EXACT_PARENT_REBASE_CHANGED`, even though the patch text
+matched.
+
+**`git range-diff` is the oracle that binds**: it normalises hunk line numbers,
+so a re-parent that merely shifted a hunk's offsets is the same change, and the
+result records `reviewed_diff_sha256` and `published_diff_sha256` — the
+full-index diffs either side — precisely so an audit can see that the approved
+hash is not the published one and know which of the two decides.
+Every re-parented attempt keeps its own `NOT_TIP` row in the land tip ledger,
+so the discarded time stays visible. The caller must hold current exclusive
+reservations on every path
 the commit changes, and the actual-parent qualification and the registered
 `.omp/push-check` run on the exact candidate as in every other land mode.
 `--message`, `--paths`, `--patch`, `--base`, `--review`,
@@ -178,7 +211,11 @@ After a `PUSHED` result land removes the private checkout and runs an
 ordinary converge in the canonical repository, which merges origin's commit
 into local `main`; the held commits stay where they were and stay unpublished.
 The result reports `exact_parent` (candidate, base, checkout, whether it was
-removed) and `local_reconcile` (converge state, applied, new head, reason).
+removed), `exact_parent_rebase` when a re-parent happened (attempts, the
+reviewed root commit, the re-parented commit, the tip it now sits on, the
+`range-diff` verdict `IDENTICAL`, the commit pairs compared, and the reviewed
+and published full-index diff sha256) and `local_reconcile` (converge state,
+applied, new head, reason).
 A failed reconcile leaves `PUSHED` standing and names the converge command to
 run. Remove the verb if it ever publishes a commit that is not a descendant of
 the remote tip.

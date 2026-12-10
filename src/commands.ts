@@ -551,6 +551,10 @@ const landData: DataSchema = { type: "object", required: ["overall", "check"], p
 	checkoutsMatching: { type: "array", items: { type: "string" } },
 	checkout_text: { type: "string" }, text: { type: "string" },
 	exact_parent: { type: "object", required: ["candidate", "base", "checkout", "checkout_removed"], properties: { candidate: { type: "string" }, base: { type: "string" }, checkout: { type: "string" }, checkout_removed: { type: "boolean" } } },
+	exact_parent_rebase: { type: "object", required: ["attempts", "root_candidate", "candidate", "base", "range_diff", "commits", "reviewed_diff_sha256", "published_diff_sha256"], properties: {
+		attempts: { type: "number" }, root_candidate: { type: "string" }, candidate: { type: "string" }, base: { type: "string" },
+		range_diff: { enum: ["IDENTICAL"] }, commits: { type: "number" },
+		reviewed_diff_sha256: { type: "string" }, published_diff_sha256: { type: "string" } } },
 	local_reconcile: { type: "object", required: ["state", "applied", "new_head", "reason"], properties: { state: { type: ["string", "null"] }, applied: { type: "boolean" }, new_head: { type: ["string", "null"] }, reason: { type: ["string", "null"] } } },
 }, allOf: [{
 	if: { properties: { overall: { const: "PUSHED" } } },

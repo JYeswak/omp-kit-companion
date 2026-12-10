@@ -116,6 +116,10 @@ const REFUSALS: { name: string; bead: string; text: string }[] = [
 	{ name: "plain", bead: "kit-pc1", text: '{"code":"LAND_EXACT_PARENT_CHANGED"}' },
 	// A refusal text that also mentions a reservation must not win over the parent-move class.
 	{ name: "text also naming a reservation", bead: "kit-pc2", text: '{"code":"LAND_EXACT_PARENT_CHANGED","message":"origin/main moved; RESERVED_BY OtherSeat held src/work.txt during the gate"}' },
+	// LANDREBASE1: land re-parents an identical diff itself, so these two are the only parent-move notes left.
+	// CONFLICT is the reservation class' word too, which is why this row also proves the order of the branches.
+	{ name: "land's own re-parent refused on a conflict at the tip", bead: "kit-pc3", text: '{"code":"LAND_EXACT_PARENT_REBASE_CONFLICT","message":"The commit 1111111 does not rebase onto fresh origin/main 2222222: it conflicts with src/work.txt"}' },
+	{ name: "land's own re-parent refused because the patch moved", bead: "kit-pc4", text: '{"code":"LAND_EXACT_PARENT_REBASE_CHANGED","message":"Rebasing 1111111 onto fresh origin/main 2222222 changes the reviewed patch"}' },
 ];
 
 for (const refusal of REFUSALS) {

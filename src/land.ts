@@ -44,8 +44,8 @@ function gitEnvironment(reflogAction?: string): Record<string, string> {
 	return env;
 }
 
-function git(repo: string, args: string[], reflogAction?: string, timeoutMs = 30_000): GitResult {
-	const run = kitlibRunSync(["git", ...args], { cwd: repo, env: gitEnvironment(reflogAction), deadline_s: timeoutMs / 1000, max_output_bytes: 8 * 1024 * 1024 });
+function git(repo: string, args: string[], reflogAction?: string, timeoutMs = 30_000, extraEnv?: Record<string, string>): GitResult {
+	const run = kitlibRunSync(["git", ...args], { cwd: repo, env: { ...gitEnvironment(reflogAction), ...extraEnv }, deadline_s: timeoutMs / 1000, max_output_bytes: 8 * 1024 * 1024 });
 	return { code: run.rc, out: new TextDecoder().decode(run.stdout), err: new TextDecoder().decode(run.stderr), interrupted: run.timed_out || run.killed, timedOut: run.timed_out };
 }
 
@@ -2765,7 +2765,236 @@ async function landExactParentCommand(repo: string, request: ParsedCommand): Pro
 	}
 }
 
+/**
+ * LANDREBASE1 (ompkit-t5bco): when origin/main moves under a finished exact-parent land, the reviewed diff
+ * is usually still the exact bytes that gate approved and only its parent is stale. Instead of handing the
+ * work back for a hand rebase and a second full gate, land rebases that identical patch onto the fresh tip
+ * and lands it. The reviewed bytes stay the contract: the rebase is proved patch-identical with
+ * `git range-diff` and refused otherwise, so nothing is ever quietly re-reviewed. Both tip refusals count —
+ * the parent check before the gate and the publication check that catches a tip moving under the gate —
+ * because they are one fact git can fix. Two retries: a third tip move inside one land is a signal about
+ * the queue, not a reason to keep grinding.
+ */
+export const LAND_REBASE_MAX_RETRIES = 2;
+
+/** `reviewed_diff_sha256` and `published_diff_sha256` are the full-index diffs either side of the rebase.
+ * They differ whenever the tip shifted a hunk's line numbers, which is exactly what range-diff normalises;
+ * recording both lets an audit see that the approved hash is not the published one, and the response text
+ * names range-diff as the oracle that binds. */
+type RebaseRecord = {
+	from: string; to: string; base: string; range_diff: "IDENTICAL"; commits: number;
+	reviewed_diff_sha256: string; published_diff_sha256: string;
+};
+type RebaseOutcome =
+	| { kind: "rebased"; candidate: string; record: RebaseRecord }
+	/** The fresh tip already is the candidate's parent: nothing to rebase, retry the land as it stands. */
+	| { kind: "current" }
+	| { kind: "refused"; refusal: CliResult };
+
+/** One exact-parent land, plus the bounded rebase retry that LANDREBASE1 puts in front of a moving tip. */
 async function landExactParentBody(repo: string, request: ParsedCommand): Promise<CliResult> {
+	let flags = new Map(request.flags);
+	let result = await landExactParentAttempt(repo, { ...request, flags });
+	const rebases: RebaseRecord[] = [];
+	for (let retries = 0; ;) {
+		const code = result.errors?.[0]?.code;
+		if (retries >= LAND_REBASE_MAX_RETRIES) break;
+		if (code !== "LAND_EXACT_PARENT_NOT_TIP" && code !== "LAND_EXACT_PARENT_CHANGED") break;
+		const candidate = flags.get("--exact-parent");
+		if (typeof candidate !== "string") break;
+		retries += 1;
+		const rebased = await rebaseReviewedCandidate(repo, candidate);
+		if (rebased.kind === "refused") return rebased.refusal;
+		if (rebased.kind === "rebased") {
+			rebases.push(rebased.record);
+			flags = new Map(flags).set("--exact-parent", rebased.candidate);
+		}
+		result = await landExactParentAttempt(repo, { ...request, flags });
+	}
+	// An intermediate re-parented commit was reachable only through this retry. The last one stays pinned
+	// when nothing published, so the commit that failed its gate can still be inspected.
+	const published = (result.data as { overall?: unknown } | null)?.overall === "PUSHED";
+	const kept = published ? null : (rebases[rebases.length - 1]?.to ?? null);
+	for (const record of rebases) {
+		if (record.to !== kept) git(repo, ["update-ref", "-d", `refs/omp-kit/land-candidates/${record.to}`]);
+		// The reviewed candidate was pinned by the attempt that refused it, and once the re-parented commit
+		// published it is no longer an ancestor of origin/main, so `pruneCandidatePin` would never remove it.
+		if (published) git(repo, ["update-ref", "-d", `refs/omp-kit/land-candidates/${record.from}`]);
+	}
+	if (rebases.length === 0) return result;
+	const last = rebases[rebases.length - 1] as RebaseRecord;
+	const root = (rebases[0] as RebaseRecord).from;
+	const data = (result.data ?? {}) as Record<string, unknown>;
+	const shifted = last.reviewed_diff_sha256 !== last.published_diff_sha256
+		? " The tip moved a hunk's line numbers, so the full-index diff sha256 changed; git range-diff binds and reports the same patch."
+		: "";
+	const note = `Rebased the reviewed patch ${root.slice(0, 12)} -> ${last.to.slice(0, 12)} onto origin/main ${last.base.slice(0, 12)} after the tip moved; git range-diff reports ${String(last.commits)} identical commit and no patch line changed.${shifted}`;
+	return {
+		...result,
+		data: {
+			...data,
+			exact_parent_rebase: {
+				attempts: rebases.length, root_candidate: root, candidate: last.to, base: last.base,
+				range_diff: last.range_diff, commits: last.commits,
+				reviewed_diff_sha256: last.reviewed_diff_sha256, published_diff_sha256: last.published_diff_sha256,
+			},
+			...(typeof data.text === "string" ? { text: `${data.text} ${note}` } : {}),
+		},
+	};
+}
+
+/** One path's before/after identity from `git diff-tree -r --raw -z`: the two blobs and the two modes,
+ * which is what range-diff cannot see through a binary patch. */
+export type RawDiffEntry = { path: string; oldMode: string; newMode: string; oldBlob: string; newBlob: string };
+
+/** Parse `git diff-tree -r --raw -z --no-renames --no-abbrev` (`:oldmode newmode oldblob newblob status\0path\0`). */
+export function parseRawDiff(out: string): RawDiffEntry[] {
+	const fields = out.split("\0");
+	const entries: RawDiffEntry[] = [];
+	for (let index = 0; index + 1 < fields.length; index += 2) {
+		const header = fields[index] ?? "";
+		if (!header.startsWith(":")) continue;
+		const [oldMode, newMode, oldBlob, newBlob] = header.slice(1).split(" ").slice(0, 4);
+		const path = fields[index + 1] ?? "";
+		if (oldMode === undefined || newMode === undefined || oldBlob === undefined || newBlob === undefined || path === "") continue;
+		entries.push({ path, oldMode, newMode, oldBlob, newBlob });
+	}
+	return entries;
+}
+
+/** Paths whose diff carries no line counts (`-` added and deleted): git treats their content as binary, and
+ * range-diff renders them as "Binary files differ", so the patch text cannot distinguish them. */
+export function parseNumstatBinary(out: string): string[] {
+	const paths: string[] = [];
+	for (const row of out.split("\0")) {
+		const [added, deleted, ...rest] = row.split("\t");
+		if (added !== "-" || deleted !== "-") continue;
+		const path = rest.join("\t");
+		if (path !== "") paths.push(path);
+	}
+	return paths;
+}
+
+/**
+ * The gap range-diff leaves: it compares patch text, so a binary blob or a mode change can slip through.
+ * Returns the first path whose identity diverges, or null. Rules: both sides must touch the same paths and
+ * publish the same mode; a path git calls binary (`binaryPaths`, counted on the reviewed side) must publish
+ * the reviewed blob exactly, because its content is invisible to the patch text and a merge driver can build
+ * a third blob nobody reviewed; a text path may publish a different blob when its base blob moved — that is
+ * the legitimate re-parent whose hunk offsets shifted, which range-diff already judged.
+ */
+export function patchIdentityDrift(reviewed: RawDiffEntry[], published: RawDiffEntry[], binaryPaths: string[] = []): string | null {
+	const byPath = (entries: RawDiffEntry[]) => new Map(entries.map((entry) => [entry.path, entry]));
+	const was = byPath(reviewed);
+	const now = byPath(published);
+	for (const path of was.keys()) if (!now.has(path)) return `${path} was reviewed and is not published`;
+	for (const path of now.keys()) if (!was.has(path)) return `${path} is published and was not reviewed`;
+	for (const [path, before] of was) {
+		const after = now.get(path) as RawDiffEntry;
+		if (before.newMode !== after.newMode) return `${path} publishes mode ${after.newMode} instead of the reviewed ${before.newMode}`;
+		if (before.newBlob === after.newBlob) continue;
+		if (binaryPaths.includes(path))
+			return `${path} is binary, so git range-diff cannot compare it: it publishes blob ${after.newBlob.slice(0, 12)} instead of the reviewed ${before.newBlob.slice(0, 12)}`;
+		if (before.oldBlob === after.oldBlob)
+			return `${path} keeps base blob ${before.oldBlob.slice(0, 12)} but publishes ${after.newBlob.slice(0, 12)} instead of the reviewed ${before.newBlob.slice(0, 12)}`;
+	}
+	return null;
+}
+
+/**
+ * LANDREBASE1: re-parent the reviewed commit onto the fresh origin/main tip without touching a working tree
+ * (`git merge-tree --write-tree` is the same three-way merge `git rebase` performs, without a checkout to
+ * leave behind), then prove with `git range-diff` that the patch is the one that was reviewed. A conflict,
+ * or a patch whose hunks differ, refuses before anything is created: a new diff needs a new review, never a
+ * silent land. The new commit carries the original author and message, and this process as its committer at
+ * the time it ran: copying the original committer's identity onto new bytes would claim a person committed
+ * something they did not.
+ */
+async function rebaseReviewedCandidate(repo: string, candidate: string): Promise<RebaseOutcome> {
+	const failed = (code: string, message: string, remediation = "Rebuild the reviewed commit on the current origin/main tip and have that exact diff reviewed again; no ref, checkout or publication was created."): RebaseOutcome =>
+		({ kind: "refused", refusal: refused(code, message, remediation) });
+	const fetched = git(repo, ["fetch", "origin", "refs/heads/main"], undefined, 120_000);
+	const tip = fetched.code === 0 && !fetched.interrupted ? git(repo, ["rev-parse", "--verify", "refs/remotes/origin/main"]) : null;
+	const base = tip === null || tip.code !== 0 ? "" : tip.out.trim();
+	if (base === "")
+		return failed("LAND_ORIGIN_UNAVAILABLE", `Fresh origin/main could not be fetched to rebase the reviewed commit ${candidate}: ${landGitDetail(fetched)}`, "Restore origin reachability and land again; no ref, checkout or publication was created.");
+	const parentRead = git(repo, ["show", "-s", "--format=%P", candidate]);
+	const parents = parentRead.code === 0 && !parentRead.interrupted
+		? parentRead.out.trim().split(" ").map((parent) => parent.trim()).filter((parent) => parent.length > 0)
+		: [];
+	if (parents.length !== 1)
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The commit ${candidate} has ${parents.length === 0 ? "no readable parent" : `${String(parents.length)} parents`}, so it does not rebase as one reviewed change`);
+	const parent = parents[0] as string;
+	if (parent === base) return { kind: "current" };
+	const merged = git(repo, ["merge-tree", "--write-tree", "--name-only", "--no-messages", `--merge-base=${parent}`, base, candidate]);
+	const lines = merged.out.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+	if (merged.code === 1) {
+		const conflicts = lines.slice(1).join(", ");
+		return failed("LAND_EXACT_PARENT_REBASE_CONFLICT", `The commit ${candidate} does not rebase onto fresh origin/main ${base}: it conflicts with ${conflicts === "" ? "the new tip" : previewText(conflicts, 300)}`);
+	}
+	const tree = lines[0] ?? "";
+	if (merged.code !== 0 || merged.interrupted || !/^[0-9a-f]{40,64}$/.test(tree))
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The merge of ${candidate} onto fresh origin/main ${base} could not be computed: ${landGitDetail(merged)}`);
+	const meta = git(repo, ["show", "-s", "--format=%an%x1f%ae%x1f%aD", candidate]);
+	const [authorName, authorEmail, authorDate] = meta.out.trimEnd().split("\x1f");
+	// The message comes from the commit object itself, so `commit-tree -F -` reproduces it byte for byte: a
+	// `-m` argument would silently drop trailing blank lines.
+	const raw = git(repo, ["cat-file", "commit", candidate]);
+	const split = raw.out.indexOf("\n\n");
+	const message = split < 0 ? "" : raw.out.slice(split + 2);
+	if (meta.code !== 0 || raw.code !== 0 || raw.interrupted || authorName === undefined || authorEmail === undefined || authorDate === undefined || message === "")
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The identity and message of ${candidate} could not be read: ${landGitDetail(meta)}`);
+	const made = await kitlibRun(["git", "commit-tree", tree, "-p", base, "-F", "-"], {
+		cwd: repo, stdin: message, deadline_s: 30, max_output_bytes: 1024 * 1024,
+		env: { ...gitEnvironment(), GIT_AUTHOR_NAME: authorName, GIT_AUTHOR_EMAIL: authorEmail, GIT_AUTHOR_DATE: authorDate },
+	});
+	const next = new TextDecoder().decode(made.stdout).trim();
+	if (made.rc !== 0 || made.timed_out || made.killed || !/^[0-9a-f]{40,64}$/.test(next))
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The rebased commit for ${candidate} could not be created: ${previewText(new TextDecoder().decode(made.stderr).trim() || `git exited ${String(made.rc)}`, 300)}`);
+	// The reviewed-bytes guarantee: range-diff compares the patch git would publish with the patch that was
+	// reviewed, independent of hunk offsets. Only a single pair printed with `=` is the same change.
+	const range = git(repo, ["range-diff", "--no-color", "--no-notes", `${parent}..${candidate}`, `${base}..${next}`]);
+	if (range.code !== 0 || range.interrupted)
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `git range-diff could not compare ${candidate} with its rebase ${next}: ${landGitDetail(range)}`);
+	const pairs = range.out.split("\n").filter((line) => /^\d+:\s/.test(line));
+	if (pairs.length !== 1 || !/^\d+:\s+[0-9a-f]{4,64}\s=\s\d+:\s+[0-9a-f]{4,64}\s/.test(pairs[0] as string))
+		return failed("LAND_EXACT_PARENT_REBASE_CHANGED", `Rebasing ${candidate} onto fresh origin/main ${base} changes the reviewed patch, so it is not the diff that was reviewed: git range-diff reports ${previewText((pairs[0] ?? range.out.trim().split("\n")[0] ?? "no commits").trim(), 300)}`);
+	// range-diff compares patch text, so it renders a binary blob as "Binary files differ" and cannot tell
+	// two of them apart; the raw blob identities close that gap without rejecting a re-parent whose hunk
+	// offsets merely moved.
+	const reviewedRaw = git(repo, ["diff-tree", "-r", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-commit-id", parent, candidate]);
+	const publishedRaw = git(repo, ["diff-tree", "-r", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-commit-id", base, next]);
+	if (reviewedRaw.code !== 0 || publishedRaw.code !== 0 || reviewedRaw.interrupted || publishedRaw.interrupted)
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The reviewed and published paths of ${candidate} could not be compared for content: ${landGitDetail(reviewedRaw)}`);
+	const reviewedNumstat = git(repo, ["diff-tree", "-r", "--numstat", "-z", "--no-renames", "--no-commit-id", parent, candidate]);
+	if (reviewedNumstat.code !== 0 || reviewedNumstat.interrupted)
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The reviewed file kinds of ${candidate} could not be read: ${landGitDetail(reviewedNumstat)}`);
+	const drift = patchIdentityDrift(parseRawDiff(reviewedRaw.out), parseRawDiff(publishedRaw.out), parseNumstatBinary(reviewedNumstat.out));
+	if (drift !== null)
+		return failed("LAND_EXACT_PARENT_REBASE_CHANGED", `Rebasing ${candidate} onto fresh origin/main ${base} changes the published content in a way git range-diff cannot see: ${drift}`);
+	const reviewedDiff = gitBytes(repo, ["diff", "--full-index", "--binary", parent, candidate, "--"]);
+	const publishedDiff = gitBytes(repo, ["diff", "--full-index", "--binary", base, next, "--"]);
+	if (reviewedDiff.code !== 0 || publishedDiff.code !== 0 || reviewedDiff.interrupted || publishedDiff.interrupted)
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The reviewed and published diffs of ${candidate} could not be read for the record: ${landGitDetail(reviewedDiff)}`);
+	// Only now that every check has passed does the re-parented commit get a ref, so a refused rebase creates
+	// no ref at all — which is what the refusal text promises. The pin covers the seconds until the retried
+	// attempt pins the candidate itself, against an aggressive `gc --prune`; a prune inside the checks above
+	// would have failed them as LAND_EXACT_PARENT_REBASE_REFUSED, never as a stale success.
+	const pinnedRebase = git(repo, ["update-ref", `refs/omp-kit/land-candidates/${next}`, next]);
+	if (pinnedRebase.code !== 0 || pinnedRebase.interrupted)
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The re-parented commit ${next} could not be pinned at refs/omp-kit/land-candidates/${next}: ${landGitDetail(pinnedRebase)}`);
+	return {
+		kind: "rebased", candidate: next,
+		record: {
+			from: candidate, to: next, base, range_diff: "IDENTICAL", commits: pairs.length,
+			reviewed_diff_sha256: createHash("sha256").update(reviewedDiff.out).digest("hex"),
+			published_diff_sha256: createHash("sha256").update(publishedDiff.out).digest("hex"),
+		},
+	};
+}
+
+/** One attempt at publishing one exact-parent candidate; the retry loop above decides whether to run it again. */
+async function landExactParentAttempt(repo: string, request: ParsedCommand): Promise<CliResult> {
 	const value = request.flags.get("--exact-parent");
 	if (typeof value !== "string" || value.trim().length === 0)
 		return refused("LAND_EXACT_PARENT_REQUIRED", "--exact-parent needs a commit SHA", "Pass the reviewed commit whose sole parent is fresh origin/main; nothing was published.");

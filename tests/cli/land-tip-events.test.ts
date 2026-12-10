@@ -26,7 +26,8 @@ async function landIn(cwd: string, flags: [string, string | true][]) {
 	}
 }
 
-/** A repo whose local candidate B is parented on A while origin/main is C, so B can never be the tip's child. */
+/** A repo whose local candidate B is parented on A while origin/main is C, and C rewrites the file B adds: the
+ * reviewed commit cannot be the tip's child, and it cannot be re-parented either, so the attempt is terminal. */
 async function notTipRepo(): Promise<{ work: string; base: string; candidate: string }> {
 	const work = ownedTmp("land-tip-not-tip").path;
 	const git = async (args: string[]): Promise<string> => {
@@ -43,7 +44,7 @@ async function notTipRepo(): Promise<{ work: string; base: string; candidate: st
 	await git(["add", "--", "a.txt"]);
 	await git(["commit", "-q", "-m", "feat: base [test]"]);
 	const a = await git(["rev-parse", "HEAD"]);
-	writeFileSync(join(work, "b.txt"), "b\n");
+	writeFileSync(join(work, "b.txt"), "b candidate\n");
 	await git(["add", "--", "b.txt"]);
 	await git(["commit", "-q", "-m", "feat: candidate [test]"]);
 	const candidate = await git(["rev-parse", "HEAD"]);
@@ -52,8 +53,8 @@ async function notTipRepo(): Promise<{ work: string; base: string; candidate: st
 	if (init.rc !== 0) throw new Error(new TextDecoder().decode(init.stderr));
 	await git(["remote", "add", "origin", bare]);
 	await git(["switch", "-q", "-c", "other", a]);
-	writeFileSync(join(work, "c.txt"), "c\n");
-	await git(["add", "--", "c.txt"]);
+	writeFileSync(join(work, "b.txt"), "b peer\n");
+	await git(["add", "--", "b.txt"]);
 	await git(["commit", "-q", "-m", "feat: tip moved [test]"]);
 	const base = await git(["rev-parse", "HEAD"]);
 	await git(["push", "-q", "origin", "HEAD:refs/heads/main"]);
@@ -61,10 +62,10 @@ async function notTipRepo(): Promise<{ work: string; base: string; candidate: st
 	return { work, base, candidate };
 }
 
-test("planted: a NOT_TIP refusal writes one ledger row with the gated time", async () => {
+test("planted: a moved tip writes its NOT_TIP row before the rebase refuses on the conflict", async () => {
 	const setup = await notTipRepo();
 	const result = await landIn(setup.work, [["--exact-parent", setup.candidate], ["--apply", true], ["--yes", true]]);
-	expect(result.errors?.[0]?.code).toBe("LAND_EXACT_PARENT_NOT_TIP");
+	expect(result.errors?.[0]?.code).toBe("LAND_EXACT_PARENT_REBASE_CONFLICT");
 	const ledger = join(setup.work, ".git", "omp-kit", "land-tip-events.jsonl");
 	expect(existsSync(ledger)).toBe(true);
 	const rows = readFileSync(ledger, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
