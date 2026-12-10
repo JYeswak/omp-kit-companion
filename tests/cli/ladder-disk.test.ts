@@ -3,6 +3,8 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, statfsSync, symlinkSync, wr
 import { join, resolve } from "node:path";
 import { sanitizedEnv } from "../../src/runtime.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
+import { runSync } from "../../src/kitlib/run.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
 
 // SAVEFIRST1 (ompkit-774u.16), ReadmeGate instance: a heavy call nested inside the save
 // path (gate -> test --full -> ladder -> heavy, where ladder cannot take a per-call flag
@@ -147,6 +149,35 @@ test("SAVEFIRST1 planted: the pressure flag names the largest scratch owners, bi
 		rmSync(fx.dir, { recursive: true, force: true });
 	}
 }, 30_000);
+
+test("SCANBUDGET1: past its budget the scan stops reading the tree and says the measurement was bounded", () => {
+	const source = readFileSync(gate, "utf8");
+	const fx = diskFixture(1);
+	const fakeRoot = join(fx.dir, "root");
+	fx.env.OMP_KIT_CASE_CWD = fakeRoot;
+	// The stand-in `du` records every call, so the assertion measures the scan itself rather than
+	// how long a caller waited on a pipe: a scan that ignores its budget walks all 40 entries.
+	const calls = join(fx.dir, "du-calls");
+	writeFileSync(join(fx.dir, "bin", "du"), `#!/bin/sh\nprintf 'call\\n' >> '${calls}'\nsleep 0.2\nprintf '1\\tfake\\n'\n`);
+	chmodSync(join(fx.dir, "bin", "du"), 0o755);
+	try {
+		for (let i = 0; i < 40; i += 1) mkdirSync(join(fakeRoot, "var", "agent-tmp", `probe-${i}`), { recursive: true });
+		const probe = join(fx.dir, "bound-probe.sh");
+		writeFileSync(probe, `set -eu\n. '${join(root, "scripts/kitlib-proc.sh")}'\n${gateFunction(source, "disk_pressure_flag")}\nROOT='${fakeRoot}'\ndisk_pressure_flag\n`);
+		const result = runSync(["sh", probe], {
+			env: { ...process.env, ...fx.env, FRESH_GATE_SCRATCH_SCAN_S: "0" } as Record<string, string>,
+			deadline_s: fixtureDeadlineS(30),
+		});
+		const out = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
+		expect(result.rc).toBe(0);
+		expect(out).toContain("top_scratch=unmeasured (scan exceeded 0s, FRESH_GATE_SCRATCH_SCAN_S raises it)");
+		expect(out).not.toContain("top_scratch=probe-");
+		const seen = readFileSync(calls, "utf8").split("\n").filter(Boolean).length;
+		expect(seen).toBeLessThanOrEqual(3);
+	} finally {
+		rmSync(fx.dir, { recursive: true, force: true });
+	}
+}, fixtureDeadlineS(30) * 1000);
 
 test("SAVEFIRST1: without a repo root the flag prints with no owners suffix", () => {
 	const source = readFileSync(gate, "utf8");

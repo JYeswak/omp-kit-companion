@@ -304,12 +304,14 @@ disk_pressure_flag() {
 	if [ -n "$scratch_root" ] && [ -d "$scratch_root/var/agent-tmp" ]; then
 		scan_budget=${FRESH_GATE_SCRATCH_SCAN_S:-5}
 		# No temp file: the scan's own stdout is the carrier, and a killed scan emits the marker below.
-		# The scan is a pipeline (`du | sort | head`), so signalling only its leader leaves `du` walking
-		# and the capture still blocks. `set -m` puts the job in its own process group, which is what
-		# `kitlib_signal ... group` then terminates - the bound is real, not cosmetic.
+		# Every `du` runs inside the background subshell and feeds a shell variable, so the outer pipe is
+		# written once, at the end. Killing the subshell therefore closes the capture immediately; a
+		# `du | sort | head` pipeline in the job would leave `du` holding the pipe open and the "bound"
+		# would still block for the whole walk (measured: 131 s at a 3 s budget before this shape).
 		scan_raw=$(
-			set -m 2>/dev/null || :
 			(
+				tab=$(printf '\t')
+				lines=
 				scanned=0
 				for entry in "$scratch_root/var/agent-tmp"/*; do
 					[ -d "$entry" ] || continue
@@ -323,8 +325,10 @@ disk_pressure_flag() {
 						label=$(sed -n 's/^label=//p' "$entry/.owner" 2>/dev/null | tr -d '\t' | head -n 1) || label=
 					fi
 					[ -n "$label" ] || label=$(basename "$entry") || continue
-					printf '%s\t%s\n' "$size" "$label"
-				done | sort -rn | head -n 3 | awk -F'\t' '{
+					lines="${lines}${size}${tab}${label}
+"
+				done
+				printf '%s' "$lines" | sort -rn | head -n 3 | awk -F'\t' '{
 					kb=$1; label=$2
 					if (kb >= 1048576) human=sprintf("%s:%.1fGiB", label, kb/1048576)
 					else if (kb >= 1024) human=sprintf("%s:%.1fMiB", label, kb/1024)
@@ -340,9 +344,7 @@ disk_pressure_flag() {
 			done
 			if kill -0 "$scan_pid" 2>/dev/null; then
 				if command -v kitlib_signal >/dev/null 2>&1; then
-					# Group first: the leader's `du` children are what hold the capture open.
-					kitlib_signal TERM "$scan_pid" group 2>/dev/null ||
-						kitlib_signal TERM "$scan_pid" 2>/dev/null || :
+					kitlib_signal TERM "$scan_pid" 2>/dev/null || :
 				fi
 				wait "$scan_pid" 2>/dev/null || :
 				printf '%s\n' '__SCAN_BOUNDED__'
