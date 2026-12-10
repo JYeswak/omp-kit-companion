@@ -165,23 +165,20 @@ test("refused land with a post-creation refusal removes the exact-parent checkou
 	expect(run.data.exact_parent_custody?.keep_reason).toBeNull();
 });
 
-test("unreachable candidate keeps the exact-parent checkout and prints the reason", () => {
+test("a candidate with no human branch is pinned by land, so its checkout is removed and recoverable", () => {
 	const setup = exactParentSetup("reviewed");
-	// The only ref that reached the reviewed commit is dropped, so the private checkout may hold the sole copy.
+	// LANDLEAK2 (ompkit-x84ie): land pins every candidate at refs/omp-kit/land-candidates/<sha> before the
+	// checkout exists. "No ref reaches it" can no longer be staged from outside, and that is the point: the
+	// refusal path now removes its checkout while the bytes stay recoverable from the pin.
 	git(setup.work, ["branch", "-D", "reviewed"]);
 	const run = landThroughOverlay(setup, landOverlayCli());
 	const name = `exact-parent-${setup.reviewed.slice(0, 12)}`;
-	// Liveness first: a parsed verdict and a created checkout hold at both revisions.
 	expect(["PUSHED", "REFUSED", "UNRUN"]).toContain(run.data.overall ?? "");
 	const calls = readFileSync(setup.calls, "utf8").trim().split("\n").filter((line) => line.length > 0);
 	expect(calls).toContain(`new --name ${name} --rev ${setup.reviewed}`);
-	// The keep decision is the observable the parent lacks: it removes an unreachable candidate's checkout.
-	expect(calls.some((line) => line.startsWith("rm "))).toBe(false);
-	expect(existsSync(join(setup.copyRoot, name))).toBe(true);
-	expect(run.data.exact_parent).toEqual({ candidate: setup.reviewed, base: setup.base, checkout: name, checkout_removed: false });
-	const keepReason = run.data.exact_parent_custody?.keep_reason;
-	expect(typeof keepReason).toBe("string");
-	expect(String(keepReason).length).toBeGreaterThan(0);
-	expect(String(run.data.text ?? "")).toContain(String(keepReason));
-	expect(String(run.data.text ?? "")).toContain(`ovnfs rm ${name}`);
+	expect(calls).toContain(`rm ${name}`);
+	expect(existsSync(join(setup.copyRoot, name))).toBe(false);
+	const pins = git(setup.work, ["for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates/"]);
+	expect(pins).toContain(`refs/omp-kit/land-candidates/${setup.reviewed}`);
+	expect(run.data.exact_parent).toEqual({ candidate: setup.reviewed, base: setup.base, checkout: name, checkout_removed: true });
 });

@@ -1,0 +1,1 @@
+- Land pins a candidate at refs/omp-kit/land-candidates/<sha> before its private checkout exists, so a refused land removes the checkout and the bytes stay recoverable.

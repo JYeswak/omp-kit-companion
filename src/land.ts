@@ -2808,6 +2808,12 @@ async function landExactParentBody(repo: string, request: ParsedCommand): Promis
 	const gateRefusal = await exactParentCandidateGate(repo, candidate, base);
 	if (gateRefusal !== null) return gateRefusal;
 	const name = `exact-parent-${candidate.slice(0, 12)}`;
+	// LANDLEAK2 (ompkit-x84ie): pin the candidate before the checkout exists. releaseExactParentCheckout
+	// proves reachability with `for-each-ref --contains`, which is always false for a refused land, so every
+	// refusal kept its 16 checkouts. A local ref makes that proof true and the bytes stay recoverable from it.
+	const pinned = "refs/omp-kit/land-candidates/" + candidate;
+	if (git(repo, ["update-ref", pinned, candidate]).code !== 0)
+		return refused("LAND_CANDIDATE_PIN_FAILED", `The candidate ${candidate} could not be pinned at ${pinned}`, "Repair the repository (git update-ref) and retry; nothing was published.");
 	const ovnfs = (args: string[]) => kitlibRun(["ovnfs", ...args], { cwd: repo, env: gitEnvironment(), deadline_s: 120, max_output_bytes: 64 * 1024 });
 	let checkout: string;
 	try {
