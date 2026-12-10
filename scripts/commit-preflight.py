@@ -640,8 +640,10 @@ def main():
                 if Path(env['GIT_INDEX_FILE']).is_file():
                     shutil.copyfile(env['GIT_INDEX_FILE'], index_copy)
                     check_env['GIT_INDEX_FILE'] = str(index_copy)
-            except OSError:
-                pass
+            except OSError as error:
+                # An isolation copy that fails must not fall back to the shared index: that is the race
+                # PREFIX1 removed, and reading it as a clean judge would hide exactly the condition.
+                raise RuntimeError('cannot isolate the private index: ' + str(error))
             try:
                 if name.startswith('shellcheck:'):
                     with probe_lock:
