@@ -26,7 +26,7 @@ interface StageRow {
 interface LedgerRow {
   rc: number;
   evidence_level: string;
-  selection: { changed_code: string[]; gap: boolean };
+  selection: { changed_code: number; gap: boolean };
   rig: { runners: string[] };
 }
 
@@ -91,7 +91,7 @@ describe("EMPTYGREEN1", () => {
     const { result, entry } = runLedger("src/a.ts\nREADME.md", 0, [], []);
     expect(entry?.evidence_level).toBe("none");
     expect(entry?.selection.gap).toBe(true);
-    expect(entry?.selection.changed_code).toEqual(["src/a.ts"]);
+    expect(entry?.selection.changed_code).toBe(1);
     expect(text(result.stderr)).toContain("SELECTION GAP");
     expect(result.rc).toBe(0);
   });

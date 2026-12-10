@@ -61,8 +61,10 @@ entry = {"version": 2, "ts": datetime.now(timezone.utc).isoformat(),
          "selected_files": selected_files, "tests_ran": int(os.environ["RUN_TESTS"]),
          "rc": int(os.environ["RUN_RC"]),
          "evidence_level": evidence_level,
-         "selection": {"changed_paths": changed_paths, "changed_code": changed_code,
-                       "gap": bool(changed_code) and selected_files == 0},
+         # CI-CONTRACT: a count, never the path list. The refusal's own stdout is asserted not to
+         # name a file the push did not offend against (fresh-gate-dispatch CIGATE1 deletion-mixed,
+         # red on main for 14 commits), and the paths stay recoverable from commit..base.
+         "selection": {"changed_code": len(changed_code), "gap": bool(changed_code) and selected_files == 0},
          "rig": {"runners": sorted({row["runner"] for row in rows}), "judge_scope": "focused" if os.environ["JUDGE_ID"] else "standalone-fixture"},
          "judge": {"sha256": os.environ["JUDGE_ID"] or hashlib.sha256(Path(os.environ["JUDGE"]).read_bytes()).hexdigest(),
                    "scope": "focused" if os.environ["JUDGE_ID"] else "standalone-fixture"},
@@ -86,7 +88,7 @@ if entry["selection"]["gap"]:
     # Shadow first: the row and this line make the gap visible without refusing a land, because a
     # selector that legitimately finds nothing for a code path is a selector bug to fix, not a
     # candidate to punish. Enforcement is opt-in until the count is driven to zero.
-    print(f"FRESH-GATE: SELECTION GAP: {len(entry['selection']['changed_code'])} code path(s) changed "
+    print(f"FRESH-GATE: SELECTION GAP: {entry['selection']['changed_code']} code path(s) changed "
           f"but 0 files selected; evidence_level=none; nothing was judged", file=sys.stderr)
     # EMPTYGREEN1: the refusal the bead asks for, behind a flag so it cannot stop the line before the
     # selector's own admission rule can. A refused run writes no row: an unjudged selection is not a
