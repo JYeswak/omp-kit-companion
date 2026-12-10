@@ -327,6 +327,43 @@ test("SKILL.md outside skills/ refuses", async () => {
 	expect(headSha(repo)).toBe(before);
 	expect(checkSkillLibrary(["skills/a/SKILL.md", "SKILL.md", "docs/SKILL.md"])).toEqual(["SKILL.md", "docs/SKILL.md"]);
 });
+
+function archiveFixture() {
+	const { repo, origin } = fixtureRepo();
+	mkdirSync(join(repo, "skills/x"), { recursive: true });
+	mkdirSync(join(repo, "skill-archive/.archive/y"), { recursive: true });
+	writeFileSync(join(repo, "skills/x/SKILL.md"), "active\n");
+	writeFileSync(join(repo, "skill-archive/.archive/y/SKILL.md"), "retired\n");
+	expect(sh(repo, "add", "skills", "skill-archive").code).toBe(0);
+	expect(sh(repo, "commit", "-m", "seed active and retired skills").code).toBe(0);
+	expect(sh(repo, "push", "origin", "main").code).toBe(0);
+	writeFileSync(join(repo, "skills/x/SKILL.md"), "updated active skill\n");
+	return { repo, origin, stateRoot: join(repo, "..", "state") };
+}
+
+test("CLAUDESAVEARCHIVE1 archive does not block saving an active skill", async () => {
+	const { repo, origin, stateRoot } = archiveFixture();
+	expect(await run(repo, stateRoot)).toMatchObject({ status: "PUSHED", committed: true, pushed: true });
+	expect(sh(origin, "show", "main:skills/x/SKILL.md").stdout).toBe("updated active skill\n");
+	expect(sh(origin, "show", "main:skill-archive/.archive/y/SKILL.md").stdout).toBe("retired\n");
+});
+
+test("CLAUDESAVEARCHIVE1 planted misplaced skills still refuse the save", async () => {
+	const { repo, origin, stateRoot } = archiveFixture();
+	const before = headSha(repo);
+	for (const dir of ["notes", "skill-archive-copy"]) {
+		mkdirSync(join(repo, dir));
+		writeFileSync(join(repo, dir, "SKILL.md"), "misplaced\n");
+	}
+	const result = await run(repo, stateRoot);
+	expect(result).toMatchObject({ status: "REFUSED", refusal: "SKILL_OUTSIDE_LIBRARY", committed: false, pushed: false });
+	expect(result.reason).toContain("notes/SKILL.md");
+	expect(result.reason).toContain("skill-archive-copy/SKILL.md");
+	expect(result.reason).not.toContain("skill-archive/.archive/y/SKILL.md");
+	expect(headSha(repo)).toBe(before);
+	expect(headSha(origin)).toBe(before);
+});
+
 test("non-fast-forward push is reported, never forced", async () => {
 	const { repo, origin } = fixtureRepo();
 	const clone2 = join(repo, "..", "clone2");

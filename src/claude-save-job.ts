@@ -6,7 +6,7 @@
  * branch baseline, any worktree, any gitlink outside the configured baseline
  * plus HEAD, a dirty tracked denied file (cc-router-local.json,
  * settings.json), a gitleaks finding, a missing gitleaks scanner
- * (fail-closed), and SKILL.md outside skills/. The branch/gitlink baselines
+ * (fail-closed), and SKILL.md outside skills/ and skill-archive/. The branch/gitlink baselines
  * come from the operator's user config (default empty: fail-closed stock
  * runner); gitlinks already committed at HEAD are tolerated too, so a
  * committed move of one of them (git mv) does not refuse every later save.
@@ -124,9 +124,9 @@ function basename(path: string): string {
 	return slash < 0 ? path : path.slice(slash + 1);
 }
 
-/** Doctor check: SKILL.md files outside skills/ (the skills-library regression). */
+/** Flag SKILL.md files outside the active library and its retirement archive. */
 export function checkSkillLibrary(trackedFiles: string[]): string[] {
-	return trackedFiles.filter(path => basename(path) === "SKILL.md" && path !== "skills/SKILL.md" && !path.startsWith("skills/"));
+	return trackedFiles.filter(path => basename(path) === "SKILL.md" && !path.startsWith("skills/") && !path.startsWith("skill-archive/"));
 }
 export function runGitleaksScan(executable: string, request: GitleaksScanRequest, timeoutMs = GITLEAKS_TIMEOUT_MS): GitleaksScanResult {
 	const command = [executable, "detect", "--source", request.target, "--no-git", "--report-format", "json", "--report-path", "/dev/stdout", "--no-banner", "--redact"];
@@ -262,7 +262,7 @@ export async function runClaudeSaveJob(config: ClaudeSaveConfig, deps: ClaudeSav
 		if (deniedDirty.length > 0) return record(ctx, fail(ctx, "DENIED_PATH", `denied files dirty, left unstaged: ${deniedDirty.join(", ")}`));
 		const tracked = git(["ls-files"]);
 		const outside = checkSkillLibrary((tracked.stdout + "\n" + untracked.filter(p => basename(p) === "SKILL.md").join("\n")).split("\n").filter(p => p !== ""));
-		if (outside.length > 0) return record(ctx, fail(ctx, "SKILL_OUTSIDE_LIBRARY", `SKILL.md outside skills/: ${outside.join(", ")}`));
+		if (outside.length > 0) return record(ctx, fail(ctx, "SKILL_OUTSIDE_LIBRARY", `SKILL.md outside skills/ and skill-archive/: ${outside.join(", ")}`));
 		const candidates = [...dirtyTracked.filter(path => !allowGitlinks.has(path)), ...untracked.filter(path => DENIED_BASENAMES[basename(path)] !== true && !allowGitlinks.has(path))];
 		if (candidates.length === 0) {
 			const result: ClaudeSaveResult = { status: "CLEAN", receiptId: null, committed: false, pushed: false, reason: "no admitted changes" };
