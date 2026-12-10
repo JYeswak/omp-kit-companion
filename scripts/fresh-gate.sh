@@ -517,7 +517,12 @@ test_workers() {
 	case "$ncpu" in ''|*[!0-9]*) ncpu=4 ;; esac
 	k=$((ncpu / 4))
 	[ "$k" -ge 2 ] || k=2
-	[ "$k" -le 4 ] || k=4
+	# GATEWIDTH2 (measured 2026-12-10): the quarter-of-the-cores rule was clamped at 4, a cap tuned for
+	# 8-core laptops. On the 32-core Studio that pinned every land's affected-test stage to 4 workers while
+	# 42 files / 288 tests took 241 s at load 34; the cap is now 8, still a quarter of a 32-core host. The
+	# wave's copy width is separate (suite-metrics `load --workers`, default cores/4 capped 6), so this does
+	# not multiply the load wave.
+	[ "$k" -le 8 ] || k=8
 	echo "$k"
 }
 

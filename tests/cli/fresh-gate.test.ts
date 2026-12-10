@@ -283,7 +283,7 @@ test("fresh gate selftest refuses a deleted gate function", () => {
 // checkout's (heavy runs from it), the code under test lives in lib/ so the fixture owns its edits.
 
 
-test("CIGATE1 shards: K is a quarter of the cores, 2..4, or an explicit positive override", () => {
+test("CIGATE1 shards: K is a quarter of the cores, 2..8, or an explicit positive override", () => {
 	const source = readFileSync(gate, "utf8");
 	const dir = ownedTmp("fresh-gate-workers", { root: scratchRoot }).path;
 	try {
@@ -291,7 +291,10 @@ test("CIGATE1 shards: K is a quarter of the cores, 2..4, or an explicit positive
 		writeFileSync(probe, `${gateFunctions(source, ["test_workers"])}test_workers\n`);
 		const k = (override: string) => Bun.spawnSync(["sh", probe], { env: { ...process.env, FRESH_GATE_TEST_WORKERS: override }, stdout: "pipe" }).stdout.toString().trim();
 		const cores = Number(Bun.spawnSync(["getconf", "_NPROCESSORS_ONLN"], { stdout: "pipe" }).stdout.toString().trim());
-		expect(k("")).toBe(String(Math.min(4, Math.max(2, Math.floor(cores / 4)))));
+		// GATEWIDTH2 (ompkit-ohu7f): the clamp was 4, tuned for 8-core laptops; on the 32-core Studio the
+		// focused stage was 244 s of a 255 s gate at 4 workers. What this row must keep catching is an
+		// unbounded, zero or ignored width - not the number 4 itself.
+		expect(k("")).toBe(String(Math.min(8, Math.max(2, Math.floor(cores / 4)))));
 		expect(k("0")).toBe(k(""));
 		expect(k("x3")).toBe(k(""));
 		expect(k("5")).toBe("5");
