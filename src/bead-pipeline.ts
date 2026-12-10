@@ -3469,6 +3469,18 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			// GATEUNJUDGED1 (ompkit-loosx): the gate exited non-zero without naming a failing test, so nothing was
 			// judged. The candidate is retried as-is and the bead's rework budget is never charged for it: three such
 			// refusals on 2026-12-09 burned the last rework of candidates that reran GREEN on the same commit.
+			// PIPEUNQ1 (ompkit-tp1a2): the load wave failed above the qualification ceiling, which is a
+			// verdict about the host, not the commit. Defer on the same three-tick budget the unjudged cause
+			// uses, so the pipeline never charges a builder for a saturated machine.
+			if (/LAND_FRESH_GATE_UNQUALIFIED|FRESH-GATE: UNQUALIFIED\b/.test(upper)) {
+				throw new PipelineDeferral({
+					code: "land-fresh-gate-unqualified",
+					blocked: "BLOCKED:land-fresh-gate-unqualified",
+					detail: `land refused without a qualification (rc ${String(land.rc)}): ${refusal}`,
+					from: "LANDING",
+					maxTicks: UNJUDGED_MAX_TICKS,
+				});
+			}
 			if (/LAND_FRESH_GATE_UNJUDGED|FRESH-GATE: UNJUDGED\b/.test(upper)) {
 				throw new PipelineDeferral({
 					code: "land-fresh-gate-unjudged",

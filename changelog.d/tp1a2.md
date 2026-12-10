@@ -1,0 +1,1 @@
+- the pipeline defers an UNQUALIFIED gate refusal on the same three-tick budget as the unjudged cause, so a saturated host never charges a builder.

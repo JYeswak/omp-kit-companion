@@ -112,6 +112,45 @@ test("a persistently unjudged gate blocks after 3 consecutive ticks, not 120, an
 	expect(ledgerOf(h, "kit-gu3").reparents.filter((entry) => entry.outcome === "rework").length).toBe(0);
 }, fixtureDeadlineS(300) * 1000);
 
+/** PIPEUNQ1 (ompkit-tp1a2): the same deferral shape for a load wave that failed above the ceiling. */
+const UNQUALIFIED_TEXT = JSON.stringify({
+	ok: false,
+	errors: [
+		{
+			code: "LAND_FRESH_GATE_UNQUALIFIED",
+			message:
+				"The exact candidate 6acfcb67 was not qualified by scripts/fresh-gate.sh: " +
+				"FRESH-GATE: UNQUALIFIED: LOADGATE1 file=tests/cli/nfs-scratch.test.ts concurrency=6 load1=41.00 ceiling=16.0; " +
+				"the wave failed on an overloaded host, so no timing verdict was judged",
+		},
+	],
+});
+
+test("an UNQUALIFIED load wave defers on the reviewed SHA without rework and blocks after three ticks", async () => {
+	const h = await makeHarness();
+	h.mkBead("kit-lq1");
+	const wave = { KIT_LAND_RC: "1", KIT_LAND_TEXT: UNQUALIFIED_TEXT };
+
+	const first = await h.run("run", flags(h, "kit-lq1"), wave);
+	expect(first.data["state"]).toBe("DEFERRED:land-fresh-gate-unqualified");
+	const held = ledgerOf(h, "kit-lq1");
+	expect(held.shas.candidate).toMatch(/^[0-9a-f]{40}$/);
+	expect(held.shas.landed).toBeNull();
+	expect(held.reparents.filter((entry) => entry.outcome === "rework").length).toBe(0);
+	expect(spawns(h, "kit-lq1", "builder")).toBe(1);
+
+	const second = await h.run("run", flags(h, "kit-lq1"), wave);
+	expect(second.data["state"]).toBe("DEFERRED:land-fresh-gate-unqualified");
+	expect(ledgerOf(h, "kit-lq1").shas.candidate).toBe(held.shas.candidate);
+	const third = await h.run("run", flags(h, "kit-lq1"), wave);
+	expect(third.data["state"]).toBe("DEFERRED:land-fresh-gate-unqualified");
+	const blocked = await h.run("run", flags(h, "kit-lq1"), wave);
+	expect(blocked.data["state"]).toBe("BLOCKED:land-fresh-gate-unqualified");
+	expect(JSON.stringify(blocked.data)).toContain("LOADGATE1");
+	expect(spawns(h, "kit-lq1", "verifier")).toBe(0);
+	expect(spawns(h, "kit-lq1", "builder")).toBe(1);
+}, fixtureDeadlineS(300) * 1000);
+
 test("the unjudged retry budget counts its own cause: a Board blip at land does not spend one of the three ticks", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-gu4");
