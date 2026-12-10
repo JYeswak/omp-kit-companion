@@ -1,0 +1,1 @@
+- The floor map cites files as paths with line numbers beside them, and names private paths plainly, so readme-check is green again.

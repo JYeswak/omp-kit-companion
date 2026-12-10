@@ -1,0 +1,1 @@
+- fix(docs): repair the floor map so readme-check stops refusing every land [test]
