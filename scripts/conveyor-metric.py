@@ -1,15 +1,42 @@
 #!/usr/bin/env python3
-"""conveyor-metric.py [RD] [--day YYYY-MM-DD] [--json]: the J-2026-12-06-17 scoreboard.
+"""conveyor-metric.py [RD] [--day YYYY-MM-DD] [--json] [--triage-dir DIR]: the J-2026-12-06-17 scoreboard.
 
 Counts conveyor ledgers by end state for one UTC day (ledger updatedAt), BLOCKED by class, the chief's hand
 interventions that day (~/.local/state/omp-kit/chief/hand-interventions.jsonl), and the pass-bar streak: the
 newest run of consecutive CLOSED ledgers (by updatedAt, all days) whose beads no hand-intervention row names.
+
+LANESTALE1: when --triage-dir DIR is given, also checks liveness:
+  LANE_STALE — any andon stop file under DIR/andon older than 30 min
+  LINE_IDLE  — queued beads exist, nothing in flight, and no ledger updated in 30 min
+Either finding is printed after the scoreboard and makes the metric exit 3 so the chief tick pages.
 """
-import glob, json, os, re, subprocess, sys, time
+import calendar, glob, json, os, re, subprocess, sys, time
 from collections import Counter
 
-RD = next((a for a in sys.argv[1:] if not a.startswith("--") and "/" in a), os.path.expanduser("~/.local/state/omp-kit/pipeline/chief-171"))
-day = sys.argv[sys.argv.index("--day") + 1] if "--day" in sys.argv else time.strftime("%Y-%m-%d", time.gmtime())
+# --- argument parsing (LANESTALE1: add --triage-dir without breaking RD positional) ---
+_triage_dir = None
+_rd_override = None
+_day_arg = None
+_args = sys.argv[1:]
+_i = 0
+while _i < len(_args):
+    a = _args[_i]
+    if a == "--day" and _i + 1 < len(_args):
+        _day_arg = _args[_i + 1]
+        _i += 2
+        continue
+    if a == "--triage-dir" and _i + 1 < len(_args):
+        _triage_dir = _args[_i + 1]
+        _i += 2
+        continue
+    if a == "--json":
+        _i += 1
+        continue
+    if not a.startswith("--") and "/" in a and _rd_override is None:
+        _rd_override = a
+    _i += 1
+RD = _rd_override if _rd_override is not None else os.path.expanduser("~/.local/state/omp-kit/pipeline/chief-171")
+day = _day_arg if _day_arg is not None else time.strftime("%Y-%m-%d", time.gmtime())
 HAND = os.path.expanduser("~/.local/state/omp-kit/chief/hand-interventions.jsonl")
 
 ledgers = []
@@ -94,8 +121,7 @@ first_of = {id(rs[0]) for rs in by_bead.values()}
 clean = 0
 for r in sorted((r for rs in by_bead.values() for r in rs if not str(r.get("state", "")).startswith("DEFERRED")),
                 key=lambda r: r["ended"], reverse=True):
-    if str(r.get("state", "")) != "CLOSED" or id(r) not in first_of or r.get("reworks") \
-            or str(r.get("bead", "")).removeprefix("ompkit-") in touched:
+    if str(r.get("state", "")) != "CLOSED" or id(r) not in first_of or r.get("reworks")             or str(r.get("bead", "")).removeprefix("ompkit-") in touched:
         break
     clean += 1
 cap_now = (open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "lane-cap")).read().strip()
@@ -121,8 +147,100 @@ out = {"day": day, "ends": dict(ends), "blocked": dict(blocked.most_common()),
        "pass_bar_streak": streak, "pass_bar": 20, "retries": retries, "repeats": repeats,
        "first_pass_yield": [fpy_ok, len(firsts)], "attempt_yield": [closed_n, len(terminal)], "andon": andon,
        "clean_close_streak": clean, "lane_cap": cap_now}
+
+# --- LANESTALE1 liveness checks ---
+def _parse_at(s):
+    if not isinstance(s, str) or not s:
+        return None
+    s = s.strip()
+    # Trim fractional seconds if present
+    if "." in s and s.endswith("Z"):
+        s = s.split(".")[0] + "Z"
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return calendar.timegm(time.strptime(s, fmt))
+        except ValueError:
+            continue
+    try:
+        # fallback: fromisoformat without Z
+        import datetime
+        ds = s.replace("Z", "+00:00")
+        return datetime.datetime.fromisoformat(ds).timestamp()
+    except Exception:
+        return None
+
+def _read_stop_at(path):
+    try:
+        raw = open(path).read()
+    except OSError:
+        return None
+    try:
+        rec = json.loads(raw)
+        if isinstance(rec, dict) and "at" in rec:
+            t = _parse_at(rec["at"])
+            if t is not None:
+                return t, rec
+    except ValueError:
+        pass
+    # fallback to file mtime
+    try:
+        return os.path.getmtime(path), {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(path)))}
+    except OSError:
+        return None
+
+_findings = []
+if _triage_dir is not None:
+    _now = time.time()
+    _stale_s = 30 * 60
+    # LANE_STALE: any andon stop older than 30 min
+    _andon_dir = os.path.join(_triage_dir, "andon")
+    if os.path.isdir(_andon_dir):
+        for _name in os.listdir(_andon_dir):
+            if _name == "log.jsonl":
+                continue
+            _p = os.path.join(_andon_dir, _name)
+            if not os.path.isfile(_p):
+                continue
+            _res = _read_stop_at(_p)
+            if _res is None:
+                continue
+            _at, _rec = _res
+            _age = _now - _at
+            if _age > _stale_s:
+                _findings.append(f"LANE_STALE {_name} {_age:.0f}s since {_rec.get('at','')}")
+
+    # LINE_IDLE: queued beads exist, nothing in flight, no ledger changed for 30 min
+    _queued = 0
+    for _qf in glob.glob(os.path.join(_triage_dir, "queue-*.txt")):
+        try:
+            _txt = open(_qf).read()
+            _queued += sum(1 for _ln in _txt.splitlines() if _ln.strip())
+        except OSError:
+            pass
+    if _queued > 0:
+        _in_flight = sum(1 for _x in ledgers if _x.get("state","").split(":")[0] not in ("CLOSED", "BLOCKED", "DEFERRED", "PARKED"))
+        if _in_flight == 0:
+            _newest = None
+            for _x in ledgers:
+                _at = _parse_at(_x.get("updatedAt") or "")
+                if _at is not None and (_newest is None or _at > _newest):
+                    _newest = _at
+            _age_ledger = (_now - _newest) if _newest is not None else float("inf")
+            if _age_ledger > _stale_s:
+                if _newest is None:
+                    _findings.append(f"LINE_IDLE queued={_queued} in_flight=0 no ledgers for {_age_ledger:.0f}s")
+                else:
+                    # format newest as ISO for readability
+                    _newest_s = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(_newest))
+                    _findings.append(f"LINE_IDLE queued={_queued} in_flight=0 no ledger change since {_newest_s} ({_age_ledger:.0f}s ago)")
+
+if _findings:
+    out["findings"] = _findings
+
 if "--json" in sys.argv:
     print(json.dumps(out))
+    if _findings:
+        sys.exit(3)
 else:
     print(f"{day}: CLOSED {ends.get('CLOSED', 0)}, BLOCKED {ends.get('BLOCKED', 0)}, DEFERRED {ends.get('DEFERRED', 0)}, "
           f"in flight {sum(v for k, v in ends.items() if k not in ('CLOSED', 'BLOCKED', 'DEFERRED', 'PARKED'))}; "
@@ -136,3 +254,7 @@ else:
         print(f"  REPEAT {r}")
     for k, v in blocked.most_common():
         print(f"  {v:3d} {k}")
+    for _f in _findings:
+        print(f"  {_f}")
+    if _findings:
+        sys.exit(3)
