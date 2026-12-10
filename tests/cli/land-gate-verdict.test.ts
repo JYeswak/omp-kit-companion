@@ -1,0 +1,111 @@
+/** GATEVERDICT1: a gate PASS is reusable only for the exact inputs that produced it. */
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import {
+	VERDICT_SCHEMA, gateVerdictDir, gateVerdictFromRun, gateVerdictKeyId, judgeDigest,
+	pruneGateVerdicts, readGateVerdict, runtimeDigest, selectionDigest, writeGateVerdict,
+	type GateVerdictKey,
+} from "../../src/land-gate-verdict.ts";
+
+const baseKey = (): GateVerdictKey => ({
+	schema: VERDICT_SCHEMA,
+	candidate: "a".repeat(40), tree: "b".repeat(40), base: "c".repeat(40),
+	judge: "d".repeat(64), selection: "e".repeat(64), runtime: "f".repeat(64),
+	hostClass: "Darwin/arm64/ncpu-32",
+});
+const green = (key: GateVerdictKey) =>
+	`FRESH-GATE: GREEN commit=${key.candidate} elapsed=12s tests=3s queued=0s judged=9s`;
+
+function scratch(): string {
+	return ownedTmp("gate-verdict").path;
+}
+
+test("the key id is stable and every component moves it", () => {
+	const key = baseKey();
+	const id = gateVerdictKeyId(key);
+	expect(gateVerdictKeyId({ ...key })).toBe(id);
+	const mutations: Partial<GateVerdictKey>[] = [
+		{ candidate: "1".repeat(40) }, { tree: "2".repeat(40) }, { base: "3".repeat(40) },
+		{ judge: "4".repeat(64) }, { selection: "5".repeat(64) }, { runtime: "6".repeat(64) },
+		{ hostClass: "Linux/x64/ncpu-8" },
+	];
+	const seen = new Set([id]);
+	for (const mutation of mutations) {
+		const moved = gateVerdictKeyId({ ...key, ...mutation });
+		expect(moved).not.toBe(id);
+		seen.add(moved);
+	}
+	expect(seen.size).toBe(mutations.length + 1);
+});
+
+test("digests are order-insensitive over sets and sensitive over content", () => {
+	const a = judgeDigest([{ path: "x", sha: "1" }, { path: "y", sha: "2" }]);
+	expect(judgeDigest([{ path: "y", sha: "2" }, { path: "x", sha: "1" }])).toBe(a);
+	expect(judgeDigest([{ path: "x", sha: "9" }, { path: "y", sha: "2" }])).not.toBe(a);
+	const s = selectionDigest({ changed: ["b", "a"], affectedTests: "x", gateCiOnly: "" });
+	expect(selectionDigest({ changed: ["a", "b"], affectedTests: "x", gateCiOnly: "" })).toBe(s);
+	expect(selectionDigest({ changed: ["a", "b"], affectedTests: "y", gateCiOnly: "" })).not.toBe(s);
+	expect(runtimeDigest({ path: "/a", bun: "1", python: "2", omp: "3" }))
+		.not.toBe(runtimeDigest({ path: "/b", bun: "1", python: "2", omp: "3" }));
+});
+
+test("a written PASS reads back, and a mutated key does not", () => {
+	const dir = join(scratch(), "store");
+	const key = baseKey();
+	const record = gateVerdictFromRun({ key, greenLine: green(key), candidate: key.candidate, elapsedMs: 12_000 });
+	expect(record).not.toBeNull();
+	expect(writeGateVerdict(dir, record!)).toBe(true);
+	expect(readGateVerdict(dir, key, key.candidate)?.verdict).toBe("PASS");
+	expect(readGateVerdict(dir, { ...key, base: "9".repeat(40) }, key.candidate)).toBeNull();
+});
+
+test("only a GREEN line naming this candidate is recordable", () => {
+	const key = baseKey();
+	expect(gateVerdictFromRun({ key, greenLine: undefined, candidate: key.candidate, elapsedMs: null })).toBeNull();
+	expect(gateVerdictFromRun({ key, greenLine: "FRESH-GATE: RED: x", candidate: key.candidate, elapsedMs: null })).toBeNull();
+	expect(gateVerdictFromRun({
+		key, greenLine: `FRESH-GATE: GREEN commit=${"0".repeat(40)} x`, candidate: key.candidate, elapsedMs: null,
+	})).toBeNull();
+});
+
+test("a corrupt, wrong-version or expired record is removed and misses", () => {
+	const dir = join(scratch(), "store2");
+	const key = baseKey();
+	const name = `${gateVerdictKeyId(key)}.json`;
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, name), "{not json");
+	expect(readGateVerdict(dir, key, key.candidate)).toBeNull();
+	expect(existsSync(join(dir, name))).toBe(false);
+
+	const good = gateVerdictFromRun({ key, greenLine: green(key), candidate: key.candidate, elapsedMs: 1 })!;
+	writeFileSync(join(dir, name), JSON.stringify({ ...good, version: 2 }));
+	expect(readGateVerdict(dir, key, key.candidate)).toBeNull();
+
+	writeFileSync(join(dir, name), JSON.stringify({ ...good, createdMs: Date.now() - 8 * 24 * 3600 * 1000 }));
+	expect(readGateVerdict(dir, key, key.candidate)).toBeNull();
+});
+
+test("a symlinked record is refused, and pruning keeps the newest", () => {
+	const dir = join(scratch(), "store3");
+	const key = baseKey();
+	const good = gateVerdictFromRun({ key, greenLine: green(key), candidate: key.candidate, elapsedMs: 1 })!;
+	mkdirSync(dir, { recursive: true });
+	const target = join(scratch(), "outside.json");
+	writeFileSync(target, JSON.stringify(good));
+	symlinkSync(target, join(dir, `${gateVerdictKeyId(key)}.json`));
+	expect(readGateVerdict(dir, key, key.candidate)).toBeNull();
+
+	for (let i = 0; i < 5; i += 1) {
+		const k = { ...key, base: String(i).repeat(40) };
+		writeGateVerdict(dir, gateVerdictFromRun({ key: k, greenLine: green(k), candidate: k.candidate, elapsedMs: i })!);
+	}
+	expect(pruneGateVerdicts(dir, 2)).toBeGreaterThan(0);
+	expect(readdirSync(dir).filter(name => name.endsWith(".json")).length).toBe(2);
+});
+
+test("the store directory derives from the git dir, never the worktree", () => {
+	expect(gateVerdictDir("/repo/.git")).toBe("/repo/.git/omp-kit/gate-verdicts");
+	expect(gateVerdictDir(null)).toBeNull();
+});

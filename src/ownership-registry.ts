@@ -110,6 +110,16 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		census: "converge-locks", ownerBead: "ompkit-774u.12.5",
 	},
 	{
+		id: "land-gate-verdict", title: "Land gate verdict <git dir>/omp-kit/gate-verdicts/<key>.json plus its .tmp",
+		rows: [], class: "REAP", ownerKey: "pid+start", scope: "cli-run", survivesRespawn: false,
+		writers: ["src/land-gate-verdict.ts"],
+		cancel: "the rename publishes the record; a temp is unlinked by the writer that owns it",
+		crash: "the next write of the same key removes a stale .tmp whose pid is gone; a live pid's temp is left alone",
+		respawn: "a short-lived CLI writer, not a seat; the durable record is content-addressed and survives",
+		terminal: { outcome: "self-heals", producer: "src/land-gate-verdict.ts pruneStaleTemps" },
+		census: null, noCensus: "records live under each repository's git dir and are bounded by pruneGateVerdicts; no global census path", ownerBead: "ompkit-spegq",
+	},
+	{
 		id: "browser-orphan-chrome", title: "Headless Chrome under a dead broker session",
 		rows: [10], class: "REAP", ownerKey: "ppid", scope: "child-process", survivesRespawn: false,
 		writers: ["src/browser-doctor.ts"],

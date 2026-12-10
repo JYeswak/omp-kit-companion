@@ -5,11 +5,16 @@ import type { RunResult } from "./kitlib/run.ts";
 import { loadFactor } from "./kitlib/load.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { homedir } from "node:os";
+import { cpus, homedir } from "node:os";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import { resolvePaneForSessionFileSync, type SeatSessionDeps } from "./seat-from-session.ts";
 import { paneSeatName } from "../extensions/kit-seat-identity.ts";
 import { authorizeSourceAct } from "./source-authority.ts";
+import {
+	VERDICT_SCHEMA, gateVerdictDir, gateVerdictFromRun, judgeDigest,
+	readGateVerdict as readLandGateVerdict, runtimeDigest, selectionDigest, writeGateVerdict,
+	type GateVerdictKey,
+} from "./land-gate-verdict.ts";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { convergeRepository } from "./converge.ts";
 import type { ConvergeResult } from "./converge.ts";
@@ -2450,7 +2455,57 @@ async function exportParentGate(repo: string, base: string): Promise<ParentGate 
  * Deadline: OMP_KIT_LAND_EXACT_GATE_DEADLINE_S (integer, clamped to 1..7200) or 2400 s, the publication push
  * deadline's bound for the same gate.
  */
+/**
+ * GATEVERDICT1: the key of a land gate verdict. Every component is a cheap git read; a component that
+ * cannot be read returns null, and the caller runs the gate as it always did.
+ */
+function landGateVerdictKey(repo: string, candidate: string, base: string): GateVerdictKey | null {
+	const tree = git(repo, ["rev-parse", "--verify", `${candidate}^{tree}`]);
+	const changed = git(repo, ["diff", "--name-only", base, candidate]);
+	const affected = git(repo, ["rev-parse", "--verify", `${base}:scripts/affected-tests.ts`]);
+	const manifest = git(repo, ["rev-parse", "--verify", `${candidate}:scripts/gate-ci-only.tsv`]);
+	const closure = ["scripts/fresh-gate.sh", "scripts/suite-metrics.py", "scripts/test-budget.ts",
+		"scripts/full-suite-verdict-store.py"].map((path) => {
+		const read = git(repo, ["rev-parse", "--verify", `${base}:${path}`]);
+		return read.code === 0 ? { path, sha: read.out.trim() } : null;
+	});
+	if (tree.code !== 0 || changed.code !== 0 || affected.code !== 0 || manifest.code !== 0
+		|| closure.some((entry) => entry === null)) return null;
+	return {
+		schema: VERDICT_SCHEMA,
+		candidate,
+		tree: tree.out.trim(),
+		base,
+		judge: judgeDigest(closure as { path: string; sha: string }[]),
+		selection: selectionDigest({
+			changed: changed.out.split("\n").map((line) => line.trim()).filter((line) => line.length > 0),
+			affectedTests: affected.out.trim(),
+			gateCiOnly: manifest.out.trim(),
+		}),
+		runtime: runtimeDigest({
+			path: process.env.PATH ?? "",
+			bun: process.versions.bun ?? "",
+			python: process.env.PYTHON_VERSION ?? "",
+			omp: process.env.OMP_KIT_VERSION ?? "",
+		}),
+		hostClass: `${process.platform}/${process.arch}/ncpu-${String(cpus().length)}`,
+	};
+}
+
+function landGateVerdictStore(repo: string): string | null {
+	const dir = git(repo, ["rev-parse", "--absolute-git-dir"]);
+	return dir.code === 0 ? gateVerdictDir(dir.out.trim()) : null;
+}
+
 async function exactParentCandidateGate(repo: string, candidate: string, base: string): Promise<CliResult | null> {
+	// GATEVERDICT1: opt-in until the reuse share is measured (OMP_KIT_LAND_GATE_VERDICT=on). A hit means the
+	// same gate, on the same judging closure, already judged this exact candidate against this exact base.
+	const cacheDir = landGateVerdictStore(repo);
+	const cacheKey = process.env.OMP_KIT_LAND_GATE_VERDICT === "on" ? landGateVerdictKey(repo, candidate, base) : null;
+	if (cacheDir !== null && cacheKey !== null) {
+		const cached = readLandGateVerdict(cacheDir, cacheKey, candidate);
+		if (cached !== null) return null;
+	}
 	const parent = await exportParentGate(repo, base);
 	if (parent === null)
 		return refused("LAND_PUBLICATION_REFUSED", `The parent's scripts/fresh-gate.sh could not be exported from ${base}, so the exact candidate ${candidate} was not gated`, "Restore the repository or the disk and retry; the canonical working tree's gate is never a substitute, and nothing was created or published.");
@@ -2475,7 +2530,15 @@ async function exactParentCandidateGate(repo: string, candidate: string, base: s
 	const read = readGateVerdict({
 		lines, candidate, rc: run.rc, timedOut: run.timed_out, killed: run.killed, truncated: run.truncated, deadlineS,
 	});
-	if (read.green) return null;
+	if (read.green) {
+		// Write the proof only after a GREEN: RED, UNJUDGED, timeout and truncation are never recorded.
+		if (cacheDir !== null && cacheKey !== null) {
+			const greenLine = lines.find((line) => line.startsWith(`FRESH-GATE: GREEN commit=${candidate}`));
+			const record = gateVerdictFromRun({ key: cacheKey, greenLine, candidate, elapsedMs: null });
+			if (record !== null) writeGateVerdict(cacheDir, record);
+		}
+		return null;
+	}
 	const verdict = read.verdict;
 	// GATEUNJUDGED1 (ompkit-loosx): the gate exited non-zero without naming a failing test. It judged nothing, so the
 	// refusal is typed apart from a RED on the change: a caller retries the same candidate and never charges the
