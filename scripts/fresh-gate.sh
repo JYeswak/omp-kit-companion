@@ -345,22 +345,53 @@ gate_cli_boot() {
 			printf 'cli-boot: no registered handlers found in src/cli.ts\n' >&2
 			return 1
 		}
+		# BOOTPAR1: every `<verb> --help` boot is an independent process with no shared state, so the
+		# stage runs them in bounded batches instead of one at a time. The width is the gate's own
+		# default worker budget (test_workers: a quarter of the online cores, 2..4). Each boot records
+		# its own exit code and stderr under $WORK/cli-boot; the report below re-reads them in
+		# registration order, so the failure line and the returned exit code are the first failing
+		# verb exactly as the serial loop produced them, and the success line keeps its shape and
+		# meaning (version, verb count, stage wall seconds).
+		boot_width=$(test_workers)
+		boot_dir=$WORK/cli-boot
+		rm -rf "$boot_dir"
+		mkdir -p "$boot_dir"
+		printf '%s\n' "$paths" | awk 'NF' >"$boot_dir/verbs"
+		boot_total=$(awk 'END { print NR }' "$boot_dir/verbs")
+		boot_index=0
+		boot_batch=0
 		while IFS= read -r path; do
-			[ -n "$path" ] || continue
-			# shellcheck disable=SC2086
-			if "$WORK/omp-kit-cli" $path --help >/dev/null 2>"$WORK/cli-boot.err"; then
-				:
-			else
-				rc=$?
-				printf 'cli-boot: registered verb %s --help failed (rc=%s): %s\n' \
-					"$path" "$rc" "$(cat "$WORK/cli-boot.err")" >&2
-				return "$rc"
+			if [ "$boot_batch" -ge "$boot_width" ]; then
+				wait
+				boot_batch=0
 			fi
-		done <<EOF
-$paths
-EOF
+			boot_index=$((boot_index + 1))
+			(
+				# shellcheck disable=SC2086
+				if "$WORK/omp-kit-cli" $path --help >/dev/null 2>"$boot_dir/stderr.$boot_index"; then
+					printf '0\n' >"$boot_dir/rc.$boot_index"
+				else
+					printf '%s\n' "$?" >"$boot_dir/rc.$boot_index"
+				fi
+			) &
+			boot_batch=$((boot_batch + 1))
+		done <"$boot_dir/verbs"
+		wait
+		boot_index=0
+		while IFS= read -r path; do
+			boot_index=$((boot_index + 1))
+			boot_rc=$(cat "$boot_dir/rc.$boot_index" 2>/dev/null) || boot_rc=1
+			case "$boot_rc" in
+				0) ;;
+				*)
+					printf 'cli-boot: registered verb %s --help failed (rc=%s): %s\n' \
+						"$path" "$boot_rc" "$(cat "$boot_dir/stderr.$boot_index" 2>/dev/null)" >&2
+					return "$boot_rc"
+					;;
+			esac
+		done <"$boot_dir/verbs"
 		printf 'cli-boot: version=%s verbs=%s elapsed=%ss\n' "$version" \
-			"$(printf '%s\n' "$paths" | awk 'NF { n++ } END { print n+0 }')" \
+			"$boot_total" \
 			"$(($(date +%s) - boot_started))"
 	)
 }
