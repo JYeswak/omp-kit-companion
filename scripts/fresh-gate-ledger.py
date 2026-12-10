@@ -86,6 +86,14 @@ if entry["selection"]["gap"]:
     # candidate to punish. Enforcement is opt-in until the count is driven to zero.
     print(f"FRESH-GATE: SELECTION GAP: {len(entry['selection']['changed_code'])} code path(s) changed "
           f"but 0 files selected; evidence_level=none; nothing was judged", file=sys.stderr)
+    # EMPTYGREEN1: the refusal the bead asks for, behind a flag so it cannot stop the line before the
+    # selector's own admission rule can. A refused run writes no row: an unjudged selection is not a
+    # verdict, and recording one is how a green that judged nothing came to look like a pass.
+    if os.environ.get("OMP_KIT_LEDGER_ENFORCE_SELECTION") == "1":
+        print("FRESH-GATE: REFUSED: a code change selected no file; nothing was judged, so no verdict "
+              "is recorded. Fix the selector, or justify the empty selection with a docs-only change.",
+              file=sys.stderr)
+        sys.exit(3)
 if os.environ["LEDGER"]:
     ledger = Path(os.environ["LEDGER"])
     ledger.parent.mkdir(parents=True, exist_ok=True)

@@ -1,3 +1,4 @@
 - A gate run now records the evidence it actually reached: `evidence_level` is `none` when nothing was selected, `shape` when the declared set is incomplete, and `behavioural` only when every declared file ran to completion. (ompkit-dpw5t)
 - A change that touches code and selects no file is recorded with `selection.gap` and named on stderr (`FRESH-GATE: SELECTION GAP …`) instead of looking like a pass; documentation-only changes keep selecting nothing without a gap. (ompkit-dpw5t)
+- With `OMP_KIT_LEDGER_ENFORCE_SELECTION=1`, such a run is refused (exit 3) and writes no row at all, because an unjudged selection is not a verdict; the default stays shadow-first. (ompkit-dpw5t)
 - The row also carries `rig` (the runners that executed and the judge scope) and the changed path list, so a verdict can be tied to what produced it. (ompkit-dpw5t)
