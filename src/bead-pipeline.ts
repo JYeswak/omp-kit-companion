@@ -215,6 +215,12 @@ export interface PipelineLedger {
 	 */
 	landTiming?: { waitMs: number; qualifyMs: number };
 	/**
+	 * LANDAB1: whole-land retries on the same candidate after an unreproducible
+	 * fresh-gate RED (the rerun went GREEN). Max 1; a second RED classifies with
+	 * its own refusal instead of retrying again.
+	 */
+	landRetries?: number;
+	/**
 	 * CANCELADMIT1: the process driving this run (pid and start time), written when the run arms its signal release.
 	 * `shared` is true when that process drives other runs too (pipeline serve), so `pipeline cancel` must not signal it.
 	 */
@@ -2964,46 +2970,178 @@ function capText(text: string, max: number): string {
 	return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 3))}...`;
 }
 
-/** The failing tests a fresh-gate run names: bun's `(fail) <name> [<time>]` lines, in first-seen order. */
-function failLines(output: string): string[] {
-	const names: string[] = [];
-	for (const line of output.split("\n")) {
-		const trimmed = line.trim();
-		if (!trimmed.startsWith("(fail)")) continue;
-		const name = trimmed.slice("(fail)".length).trim().replace(/ \[[\d.]+m?s\]$/, "");
-		if (name !== "" && !names.includes(name)) names.push(name);
+/** A failing test with the `tests/...:` header file it was seen under, if any. */
+function failSites(output: string): { name: string; file: string | null }[] {
+	const sites: { name: string; file: string | null }[] = [];
+	const seen = new Set<string>();
+	let current: string | null = null;
+	for (const raw of output.split("\n")) {
+		const line = raw.trim();
+		const header = /^(tests\/[^:]*):$/.exec(line);
+		if (header !== null) {
+			current = header[1] ?? null;
+			continue;
+		}
+		if (!line.startsWith("(fail)")) continue;
+		const name = line.slice("(fail)".length).trim().replace(/ \[[\d.]+m?s\]$/, "");
+		if (name === "" || seen.has(name)) continue;
+		seen.add(name);
+		sites.push({ name, file: current });
 	}
-	return names;
+	return sites;
+}
+
+ /** The failing tests a fresh-gate run names: bun's `(fail) <name> [<time>]` lines, in first-seen order. */
+ function failLines(output: string): string[] {
+	return failSites(output).map((site) => site.name);
+ }
+
+/** Portable load line for the ledger and bead comments: the admission gate's own measure. */
+function loadLine(env: Env): string {
+	const load1 = env["PIPELINE_FAKE_LOAD1"] !== undefined ? Number(env["PIPELINE_FAKE_LOAD1"]) : loadavg()[0] ?? 0;
+	const ncpu = env["PIPELINE_FAKE_NCPU"] !== undefined ? Number(env["PIPELINE_FAKE_NCPU"]) : Math.max(cpus().length, 1);
+	return `load ${load1} on ${ncpu} cores`;
 }
 
 /**
- * The land's fresh gate went RED on the reviewed commit: that is a build problem,
- * the same class as a reviewer REWORK. The gate is run once more on the candidate
- * (code only, no model call) to name the failing tests for the builder; a gate
- * that cannot be rerun, or prints no `(fail)` line, still sends the bead back
- * with land's own verdict. Counted against the rework budget by the caller.
+ * LANDAB1: a land's fresh-gate RED is classified before any builder is called.
+ * The gate is rerun once more on the candidate (code only, no model call):
+ * (b) a GREEN rerun means the RED did not reproduce, so the whole land is
+ * retried once on the same candidate (`landRetries`, max 1); (c) a RED rerun
+ * with named failures runs each failing file at the CLEAN parent through the
+ * PIPELINE_BUN seam: every name failing at both is `environment` (a
+ * DEFERRED:land-env wait that retries the land alone, never a rework), any
+ * name passing at the parent is a `regression` (a rework as before, with the
+ * parent pass added to the reason). A rerun with no (fail) line, a parent
+ * that cannot be run, or a name without a provable parent failure stays
+ * today's rework (`unclassified`): never a deferral on a guess. A land always
+ * passes a whole fresh gate, never a rerun of only the failing files.
+ * Counted against the rework budget by the caller, except the environment
+ * deferral (no rebuild, no re-review, no budget spent) and the same-candidate
+ * retry (no builder call at all).
  */
-async function freshGateRework(ledger: PipelineLedger, env: Env, timeoutS: number, refusal: string): Promise<ReparentRework> {
+type FreshGateFate = { kind: "rework"; rework: ReparentRework } | { kind: "retry" };
+
+function freshGateReworkRecord(ledger: PipelineLedger, old: string, verdict: string, names: string, extra: string | null): ReparentRework {
+	const tail = extra === null ? "" : ` ${extra}`;
+	const reason = `land's fresh gate went RED on your commit ${old.slice(0, 12)}. Failing tests: ${capText(names, 200)}.${tail} Gate said: ${capText(verdict, 90)}. Amend your one commit (parent stays ${ledger.parent.slice(0, 12)}) until scripts/fresh-gate.sh --commit passes.`.slice(0, REWORK_REASON_MAX);
+	ledger.reparents.push({ fromParent: ledger.parent, toParent: ledger.parent, fromCandidate: old, toCandidate: null, diffSha: ledger.shas.diff ?? "", at: new Date().toISOString(), outcome: "rework", reason });
+	event(ledger, `land refused ${old} on a RED fresh gate: ${names}; sent back to a builder`);
+	return { reworkReason: reason, tip: ledger.parent, kind: "fresh-gate" };
+}
+
+async function freshGateRework(ledger: PipelineLedger, env: Env, timeoutS: number, refusal: string, landLoad: string): Promise<FreshGateFate> {
 	const old = ledger.shas.candidate ?? "";
 	const script = bin(env, "PIPELINE_FRESH_GATE", join(ledger.repo, "scripts", "fresh-gate.sh"));
-	let failing: string[] = [];
-	let note = "";
-	if (!existsSync(script)) {
-		note = `${script} does not exist`;
-	} else {
-		const base = await runGit(env, ledger.repo, ["rev-parse", "--verify", `${old}^`], timeoutS);
-		const { GIT_DIR: _gitDir, GIT_WORK_TREE: _workTree, BEADS_DB: _beadsDb, ...gateEnv } = env;
-		const gate = await sh(["sh", script, "--commit", old, ...(base.rc === 0 ? ["--base", base.stdout.trim()] : [])], { cwd: ledger.repo, env: gateEnv, timeoutS: Math.max(timeoutS, FRESH_GATE_RERUN_S) });
-		failing = failLines(`${gate.stdout}\n${gate.stderr}`);
-		note = gate.timedOut ? "the rerun timed out" : `the rerun exited rc ${String(gate.rc)}`;
-	}
 	// Both forms land can quote: "FRESH-GATE: RED: <why>" (the gate's stderr) and the step line "RED <label> producer_rc=<n>".
 	const verdict = /scripts\/fresh-gate\.sh: ((?:FRESH-GATE: )?RED\b.*?)(?= \(remediation: |$)/s.exec(refusal)?.[1] ?? "FRESH-GATE: RED";
-	const names = failing.length > 0 ? failing.join("; ") : `none named (${note}, no (fail) line)`;
-	const reason = `land's fresh gate went RED on your commit ${old.slice(0, 12)}. Failing tests: ${capText(names, 200)}. Gate said: ${capText(verdict, 90)}. Amend your one commit (parent stays ${ledger.parent.slice(0, 12)}) until scripts/fresh-gate.sh --commit passes.`.slice(0, REWORK_REASON_MAX);
-	ledger.reparents.push({ fromParent: ledger.parent, toParent: ledger.parent, fromCandidate: old, toCandidate: null, diffSha: ledger.shas.diff ?? "", at: new Date().toISOString(), outcome: "rework", reason });
-	event(ledger, `land refused ${old} on a RED fresh gate: ${failing.length > 0 ? `failing ${failing.join("; ")}` : note}; sent back to a builder`);
-	return { reworkReason: reason, tip: ledger.parent, kind: "fresh-gate" };
+	const landNamed = failLines(refusal);
+	const landNames = landNamed.length > 0 ? landNamed.join("; ") : "none named in the land refusal";
+	// (a) The diagnostic rerun on the candidate.
+	if (!existsSync(script)) {
+		return { kind: "rework", rework: freshGateReworkRecord(ledger, old, verdict, `none named (${script} does not exist, no (fail) line)`, null) };
+	}
+	const base = await runGit(env, ledger.repo, ["rev-parse", "--verify", `${old}^`], timeoutS);
+	const { GIT_DIR: _gateGitDir, GIT_WORK_TREE: _gateWorkTree, BEADS_DB: _gateBeadsDb, ...gateEnv } = env;
+	const gate = await sh(["sh", script, "--commit", old, ...(base.rc === 0 ? ["--base", base.stdout.trim()] : [])], { cwd: ledger.repo, env: gateEnv, timeoutS: Math.max(timeoutS, FRESH_GATE_RERUN_S) });
+	const rerunNote = gate.timedOut === true ? "the rerun timed out" : `the rerun exited rc ${String(gate.rc)}`;
+	const rerunLoad = loadLine(env);
+	const sites = failSites(`${gate.stdout}\n${gate.stderr}`);
+	// (b) A GREEN rerun means the RED did not reproduce: host load, not the change.
+	if (gate.timedOut !== true && gate.rc === 0) {
+		if ((ledger.landRetries ?? 0) >= 1) {
+			return { kind: "rework", rework: freshGateReworkRecord(ledger, old, verdict, `none named (${rerunNote} twice; the gate flakes, treating as a build problem)`, null) };
+		}
+		ledger.landRetries = (ledger.landRetries ?? 0) + 1;
+		const text = `land-ab unreproducible: land's fresh gate went RED naming ${capText(landNames, 200)} at ${landLoad}, but the rerun on ${old.slice(0, 12)} exited 0 (GREEN) at ${rerunLoad}; retrying the whole land once on the same candidate (landRetries=${String(ledger.landRetries)}).`;
+		event(ledger, text);
+		await postBeadComment(env, ledger, text, timeoutS);
+		return { kind: "retry" };
+	}
+	// A rerun that exits non-zero with no (fail) line stays today's rework.
+	if (sites.length === 0) {
+		return { kind: "rework", rework: freshGateReworkRecord(ledger, old, verdict, `none named (${rerunNote}, no (fail) line)`, null) };
+	}
+	// (c) A/B each failing file at the CLEAN parent: controlRedProblem leaves the
+	// candidate's test overlay in the parent checkout, so reset and clean it first
+	// (as controlRedProblem does), or the candidate's own new tests would also
+	// fail there and read as environment.
+	const unavailable = (why: string): FreshGateFate => ({
+		kind: "rework",
+		rework: freshGateReworkRecord(ledger, old, verdict, sites.map((site) => site.name).join("; "), `Parent A/B unavailable: ${why}; treating as a build problem, not load.`),
+	});
+	const parentEntry = ledger.checkouts.find((entry) => entry.role === "parent");
+	if (parentEntry === undefined) {
+		return unavailable("no parent checkout recorded (the red-green proof never made one)");
+	}
+	if (!existsSync(parentEntry.path)) {
+		// The red-green proof's checkout is gone (disk cleanup, a removed fixture):
+		// drop the stale pointer so the next replay recreates it instead of ENOENT.
+		ledger.checkouts = ledger.checkouts.filter((entry) => entry !== parentEntry);
+		return unavailable("the recorded parent checkout is gone (removed before the run could use it)");
+	}
+	let at: PipelineLedger["checkouts"][number];
+	try {
+		at = await prepareParentCheckout(ledger, env, timeoutS);
+	} catch (error) {
+		return unavailable(`the parent checkout could not be reset (${capText(error instanceof Error ? error.message : String(error), 160)})`);
+	}
+	const bun = bin(env, "PIPELINE_BUN", "bun");
+	const files = [...new Set(sites.map((site) => site.file).filter((file): file is string => file !== null))];
+	const parentFails = new Map<string, Set<string>>();
+	const ranFiles = new Set<string>();
+	for (const file of files) {
+		if (!existsSync(join(at.path, file))) continue;
+		let run: ChildRun;
+		try {
+			run = await shSpawn([bun, file], { cwd: at.path, env, timeoutS }, `parent A/B of ${file} at ${ledger.parent.slice(0, 12)}`);
+		} catch (error) {
+			return unavailable(`the bun seam failed (${capText(error instanceof Error ? error.message : String(error), 160)})`);
+		}
+		if (run.timedOut === true) {
+			return unavailable(`${file} timed out after ${String(timeoutS)}s at the parent`);
+		}
+		ranFiles.add(file);
+		parentFails.set(file, new Set(failLines(`${run.stdout}\n${run.stderr}`)));
+	}
+	// Only a name that fails at both proves the environment. A failing name
+	// whose file is absent at the parent, or that is not a (fail) line of its
+	// parent run, counts as passing there — but only a pass proven by an
+	// actual parent run is named: names without a provable parent failure stay
+	// today's silent rework, so a candidate-only test never reads as load.
+	const failedBoth: string[] = [];
+	const provenPass: string[] = [];
+	const unproven: string[] = [];
+	const absentNotes: string[] = [];
+	for (const site of sites) {
+		if (site.file !== null && ranFiles.has(site.file)) {
+			if ((parentFails.get(site.file) ?? new Set<string>()).has(site.name)) {
+				failedBoth.push(site.name);
+				continue;
+			}
+			provenPass.push(site.name);
+			continue;
+		}
+		unproven.push(site.name);
+		if (site.file !== null && !existsSync(join(at.path, site.file))) absentNotes.push(`${site.name} (${site.file} absent at the parent)`);
+	}
+	if (provenPass.length === 0 && unproven.length === 0) {
+		const shared = failedBoth.join("; ");
+		const detail = `land-ab environment: ${capText(shared, 300)} fail at the candidate and at the clean parent ${ledger.parent.slice(0, 12)} alike, so the RED is load, not the change; retrying the land alone (DEFERRED:land-env, no rebuild, no re-review)`;
+		event(ledger, detail);
+		await postBeadComment(env, ledger, `land-ab environment: the land's fresh gate went RED, and every failing test also fails at the clean parent, so this is host load, not your change. Shared failures: ${capText(shared, 400)}. The land will be retried as-is; no rebuild.`, timeoutS);
+		throw new PipelineDeferral({ code: "land-env", blocked: "BLOCKED:land-env", detail, from: "LANDING" });
+	}
+	if (provenPass.length === 0) {
+		return { kind: "rework", rework: freshGateReworkRecord(ledger, old, verdict, sites.map((site) => site.name).join("; "), null) };
+	}
+	const both = failedBoth.length > 0 ? ` ${failedBoth.join("; ")} fail at both.` : "";
+	const absent = absentNotes.length > 0 ? ` ${absentNotes.join("; ")}.` : "";
+	const unprovenNote = unproven.length > 0 ? ` ${unproven.join("; ")} have no provable parent failure (absent file or no header) and count as passing.` : "";
+	return {
+		kind: "rework",
+		rework: freshGateReworkRecord(ledger, old, verdict, sites.map((site) => site.name).join("; "), `Parent A/B at ${ledger.parent.slice(0, 12)}: ${provenPass.join("; ")} pass at the clean parent and fail at the candidate, so this is a regression, not load.${both}${absent}${unprovenNote}`),
+	};
 }
 
 /** How often a waiter rechecks the repo land lease. Short enough that a released lease is taken before the next land starts. */
@@ -3177,7 +3315,8 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			if (aligned !== null) return aligned;
 		}
 		const kit = bin(env, "PIPELINE_KIT", "omp-kit");
-		for (let reparents = 0; ; reparents++) {
+		let reparents = 0;
+		for (;;) {
 			const candidate = ledger.shas.candidate ?? "";
 			// The driver runs as the seat process (AGENT_NAME = the seat), which is the
 			// author of record for its background agents. It never passes another
@@ -3188,7 +3327,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 				env: { ...env, AGENT_NAME: ledger.seat, [PIPELINE_LAND_ENV]: "1" },
 				timeoutS,
 			});
-			const prior = ledger.landTiming ?? { waitMs: hold.waitMs, qualifyMs: 0 };
+			const prior: { waitMs: number; qualifyMs: number } = ledger.landTiming ?? { waitMs: hold.waitMs, qualifyMs: 0 };
 			ledger.landTiming = { waitMs: prior.waitMs, qualifyMs: prior.qualifyMs + (Date.now() - qualifyStart) };
 			const refusal = landRefusalText(land);
 			const combined = `${land.stdout}\n${land.stderr}`;
@@ -3231,8 +3370,12 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 					maxTicks: UNJUDGED_MAX_TICKS,
 				});
 			}
-			// land's publication gate refused the exact candidate because scripts/fresh-gate.sh went RED: a build problem, like a reviewer REWORK. A gate refused heavy admission never judged the commit; that stays terminal.
-			if (/LAND_PUBLICATION_REFUSED[^]*scripts\/fresh-gate\.sh: (?:FRESH-GATE: )?RED\b/.test(refusal) && !/heavy refused admission/i.test(refusal)) return await freshGateRework(ledger, env, timeoutS, refusal);
+			// land's publication gate refused the exact candidate because scripts/fresh-gate.sh went RED: LANDAB1 classifies the RED (rerun + parent A/B) before any builder is called. A gate refused heavy admission never judged the commit; that stays terminal.
+			if (/LAND_PUBLICATION_REFUSED[^]*scripts\/fresh-gate\.sh: (?:FRESH-GATE: )?RED\b/.test(refusal) && !/heavy refused admission/i.test(refusal)) {
+				const fate = await freshGateRework(ledger, env, timeoutS, refusal, loadLine(env));
+				if (fate.kind === "retry") continue;
+				return fate.rework;
+			}
 			if (/RED MAIN|ANDON|RELEASE VERDICT|MAIN-ROLE|LAND_MAIN|REDMAIN/.test(upper)) {
 				throw waitFor("land-red-main", `land refused on red main / andon (rc ${String(land.rc)}): ${refusal}`, "BLOCKED:land-red-main");
 			}
@@ -3251,6 +3394,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 				}
 				const back = await reparentCandidate(ledger, env, timeoutS, ctx);
 				if (back !== null) return back;
+				reparents += 1;
 				continue;
 			}
 			// The Board could not be read: land never admits on a stale snapshot, and the Board answers again within minutes. The reviewed candidate is kept.
