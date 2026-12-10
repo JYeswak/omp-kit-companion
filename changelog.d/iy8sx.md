@@ -1,2 +1,0 @@
-### Fixed
-- The CLI command-contract tests (`tests/cli/commands.test.ts`) now pass on a developer Mac and from an agent seat as they do in CI. They keep Bun's transpiler cache outside the fixture `HOME` they check for writes, hide the host's seat identity from the spawned CLI, and build the generated `MANIFEST.tsv` from `rules/` before running, so a stale ignored copy no longer fails the bare-status case.

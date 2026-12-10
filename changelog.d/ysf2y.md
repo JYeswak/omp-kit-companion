@@ -1,2 +1,0 @@
-### Fixed
-- The scratch seat-owner, quota, capability and incarnation tests, and the two native-fixture preflight tests, now build their test worlds on the fleet test temp base instead of inside the enclosing checkout, so they pass inside an `ovnfs` checkout as well as on a local filesystem. A new check fails if that base lies inside a git work tree or cannot do the exclusive rename that same-turn scratch retirement needs.

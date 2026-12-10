@@ -1,3 +1,3 @@
 ### Fixed
-- The conveyor land station now takes one single-writer lease per repository for the qualify-to-push window, so a second candidate waits and then qualifies against the tip the first land pushed instead of losing the exact-parent race and repeating the gate. A `LAND_EXACT_PARENT_CHANGED` refusal whose fetched tip is already the candidate parent is recorded as `DEFERRED:land-parent`, not as a reservation. Each ledger records how long that land waited for the lease and how long qualification took.
+
 - The lease file lives in the repository's git common dir, so lands from linked worktrees of one repo share the same lease instead of qualifying concurrently.

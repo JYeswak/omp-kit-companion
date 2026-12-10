@@ -1,2 +1,0 @@
-### Added
-- `sh scripts/live/task-blocked-wake.sh` proves on a live seat that a blocked task wakes its owner exactly once. It creates a task owned by the seat, blocks it as a second Board profile, watches `mail-wake.jsonl` for 120 seconds and cancels the task. It exits 0 only when exactly one new wake row names that task, the seat and `task.blocked`. If the task cannot be cancelled it prints the Board's error and exits 4.

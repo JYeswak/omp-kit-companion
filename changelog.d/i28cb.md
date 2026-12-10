@@ -1,2 +1,0 @@
-### Fixed
-- The save guard now reads other agents' file holds from the Board, the same attested read `omp-kit land` uses, instead of calling the retired Agent Mail binary (`am robot reservations`). Its turn-end notice again names the holder of a dirty file ("held by <holder>") and makes no save demand for it, and agents no longer call a dead command at every stop. The Board read is bounded at 3 seconds and reused for 30 seconds per repository; when the Board does not answer, the guard names no holder and reports as before, never treating the missing answer as permission.

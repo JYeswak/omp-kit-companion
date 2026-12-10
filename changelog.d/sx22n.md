@@ -1,2 +1,0 @@
-### Fixed
-- The scheduled release job now finishes a release it left as a draft. When a transient failure (for example a GitHub 502 during attestation) keeps a tagged draft, later `autocut` runs resume that draft with `release-local --resume-from-draft` and install it, at most once per draft per hour, instead of waiting forever behind the tagged commit. `autocut plan` reports the pending resume, `--dry-run` never resumes, and every failed attempt's log row now carries the last error line release-local printed.

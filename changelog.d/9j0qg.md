@@ -1,2 +1,0 @@
-### Added
-- A stash janitor core (`src/stash-janitor.ts`) that archives and drops git stashes older than 30 days. Each old stash gets a backup ref `refs/stash-backup/<date>/<NNN>`, a diff file and a manifest row under the kit state's `stash-archive/` before it is dropped; a failed step keeps the stash, and a stash dropped by mistake because a concurrent `git stash` moved the index is stored back at once. Backups older than 90 days are removed. It is a dry run unless asked to apply, and nothing schedules it yet. See "Stash retention" in `docs/service-contract.md`.
