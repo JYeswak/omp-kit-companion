@@ -3,7 +3,7 @@
 // commit that broke it, and only that commit is posted.
 import { afterAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
@@ -186,7 +186,10 @@ test("the culprit key lands on a real FAIL record, validated by the store before
 	// half the fake-producer fixtures cannot cover — attach_culprit's writer against the store's own validation.
 	const dir = realpathSync(ownedTmp("culprit-record").path);
 	const repo = join(dir, "repo"), scripts = join(repo, "scripts"), cache = join(dir, "cache");
-	for (const path of [join(repo, "tests/cli"), scripts, cache]) mkdirSync(path, { recursive: true });
+	const bunBin = join(dir, ".bun", "bin");
+	for (const path of [join(repo, "tests/cli"), scripts, cache, bunBin]) mkdirSync(path, { recursive: true });
+	// The judge rebuilds PATH from the fixture HOME, not the setup-bun action's HOME.
+	symlinkSync(realpathSync(process.execPath), join(bunBin, "bun"));
 	copyFileSync(join(kit, "scripts", "kitlib-tmp.sh"), join(scripts, "kitlib-tmp.sh"));
 	writeFileSync(join(repo, "tests/cli/fixture.test.ts"), [
 		'import { expect, test } from "bun:test";',
@@ -196,6 +199,7 @@ test("the culprit key lands on a real FAIL record, validated by the store before
 	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
 		GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CEILING_DIRECTORIES: dir, HOME: dir,
 		XDG_CONFIG_HOME: join(dir, "config"), XDG_STATE_HOME: join(dir, "state"),
+		FULL_SUITE_REMOTE: "0",
 	};
 	const run = (args: string[]) => runFixture(args, { cwd: repo, env, floor_s: fixtureDeadlineS(120) });
 	const git = (...args: string[]) => {
@@ -210,7 +214,9 @@ test("the culprit key lands on a real FAIL record, validated by the store before
 	// The real producer records the FAIL (and reruns the failure once, RELFLAKE1).
 	const judged = runFixture(["sh", join(kit, "scripts", "full-suite-verdict.sh"), "--repo", repo, "--commit", "HEAD",
 		"--judge-role", "main", "--cache-dir", cache], { cwd: repo, env, floor_s: fixtureDeadlineS(300) });
-	expect(judged.rc, text(judged.stdout) + text(judged.stderr)).not.toBe(0);
+	const judgment = text(judged.stdout) + "\n" + text(judged.stderr);
+	expect(judged.rc, judgment).not.toBe(0);
+	expect(judgment).toContain(`FULL-SUITE: VERDICT FAIL tree=${tree} role=main `);
 	const culprit = runFixture(["python3", "-B", join(kit, "scripts", "full-suite-verdict-store.py"), "culprit",
 		"--repo", repo, "--tree", tree, "--role", "main", "--judge-root", kit,
 		"--sha", git("rev-parse", "HEAD"), "--author", "Fixture",
