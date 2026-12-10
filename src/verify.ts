@@ -470,8 +470,13 @@ function judgeExpectation(expected: string, rc: number | null, out: string): { p
 	if (rc === null || !Number.isInteger(rc) || rc < 0) return { pass: false, detail: `process did not complete with an exit status: ${rc}` };
 	let m: RegExpExecArray | null;
 	// Count assertions are tokens, not suffixes of other metrics (bun_fail=0).
+	// ACCOUNT1 (ompkit-9ilhy, 2026-12-10): `\s+` crossed a newline, so an expectation of `3 pass` matched a
+	// run that printed `0 pass` and then a line beginning `3 filtered out` - the judge read a summary the
+	// run never wrote and a bead went into review on it. A count and its word are one summary token; only
+	// spaces and tabs may separate them. Reproduced against the old regex: " 0 pass\n 3 filtered out" and
+	// " 2 pass\n 3 filtered out" both satisfied `3 pass`.
 	const counts = (kind: "pass" | "fail", count: string) =>
-		new RegExp(`(?<![\\w.])(?:${count}\\s+${kind === "fail" ? "fail(?:ures?)?" : "pass"}|${kind === "fail" ? "fail(?:ures?)?" : "pass"}(?:\\s+|\\s*=\\s*)${count})(?![\\w]|\\.\\d)`, "i").test(out);
+		new RegExp(`(?<![\\w.])(?:${count}[ \\t]+${kind === "fail" ? "fail(?:ures?)?" : "pass"}|${kind === "fail" ? "fail(?:ures?)?" : "pass"}(?:[ \\t]+|[ \\t]*=[ \\t]*)${count})(?![\\w]|\\.\\d)`, "i").test(out);
 	// Test titles may mention failed-case counts. Only summary lines or named metric assignments conflict.
 	const nonzeroFailures = out.split(/\r?\n/).some(line => {
 		const summary = /^(?:[#ℹ]\s*)?(?:(?:\d+\s+pass|pass\s+\d+)\s+)?(?:(\d+)\s+fail(?:ures?)?|fail(?:ures?)?(?:\s+|\s*=\s*)(\d+))$/i.exec(line.trim());

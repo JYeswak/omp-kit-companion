@@ -1,0 +1,1 @@
+- the verifier reads a summary count only within one line, so a filtered-out line can no longer satisfy a pass count.
