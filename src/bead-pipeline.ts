@@ -523,6 +523,32 @@ export function resolveRoleModel(role: "builder" | "reviewer" | "verifier", opts
 	return resolveRoleModels(role, opts, env, seat)[0] as string;
 }
 
+/**
+ * RESUMEMODEL1 (ompkit-75qvk): a resume that names a role model (`--builder-model`,
+ * `--reviewer-model`, `--verifier-model`) moves every still-PENDING role onto the
+ * named list; a role that already ran keeps its recorded model. No flag means no
+ * change: the recorded models (and their fallbacks) survive the resume untouched.
+ * Env/profile defaults never re-resolve here: only an explicit resume flag moves a
+ * role, so a resume under a different seat profile cannot silently swap models.
+ */
+export function applyResumeModels(ledger: PipelineLedger, opts: RoleModelChoice): { changed: ("builder" | "reviewer" | "verifier")[] } {
+	const changed: ("builder" | "reviewer" | "verifier")[] = [];
+	for (const role of ["builder", "reviewer", "verifier"] as const) {
+		const spec = role === "builder" ? opts.builderModel : role === "reviewer" ? opts.reviewerModel : opts.verifierModel;
+		if (spec === undefined || spec.trim() === "") continue;
+		if (ledger.roles[role].outcome !== "PENDING") continue;
+		const models = [...new Set(spec.split(",").map((model) => model.trim()).filter((model) => model !== ""))];
+		if (models.length === 0) continue;
+		if (ledger.models[role] === models[0] && ledger.fallbackModels[role].join("\n") === models.slice(1).join("\n")) continue;
+		ledger.models[role] = models[0] as string;
+		ledger.fallbackModels[role] = models.slice(1);
+		ledger.roles[role].model = models[0] as string;
+		event(ledger, `${role} model resumed as ${models[0] as string}: a resume flag moves a pending role, a finished role keeps its recorded model`);
+		changed.push(role);
+	}
+	return { changed };
+}
+
 function blankRole(label: string, model: string): RoleRecord {
 	return { label, model, attempt: 0, outcome: "PENDING", calls: null, tokens: null, candidateSha: null, workspace: null, sawBuilderResult: false, maxTokens: null };
 }
@@ -4361,6 +4387,9 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 	if (existing !== null) {
 		ledger = existing;
 		ledger.updatedAt = new Date().toISOString();
+		// RESUMEMODEL1: explicit resume flags move pending roles onto the named
+		// models before the run continues; recorded models survive otherwise.
+		applyResumeModels(ledger, opts);
 		if (isDeferred(ledger.state)) {
 			// A deferred tick appends no ledger event: the wait is carried by deferredTicks, and only the station it left is re-entered.
 			const from = ledger.deferredFrom ?? "ADMITTED";
@@ -5611,9 +5640,11 @@ async function runResume(request: ParsedCommand): Promise<CliOk> {
 			paths: ledger.paths,
 			seat: flag(request, "--actor") ?? ledger.seat,
 			lead: flag(request, "--lead") ?? ledger.lead,
-			builderModel: ledger.models.builder,
-			reviewerModel: ledger.models.reviewer,
-			verifierModel: ledger.models.verifier,
+			// RESUMEMODEL1: only an explicit resume flag moves a role; otherwise
+			// the recorded models survive (applyResumeModels is a no-op).
+			builderModel: flag(request, "--builder-model"),
+			reviewerModel: flag(request, "--reviewer-model"),
+			verifierModel: flag(request, "--verifier-model"),
 			requireDistinctReviewModel: ledger.requireDistinctReviewModel,
 			attempt: ledger.attempt,
 			resultDir: base.resultDir,
