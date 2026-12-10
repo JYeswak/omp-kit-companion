@@ -119,9 +119,16 @@ def typecheck_report(root: Path, env: dict) -> str:
     try:
         if not (root / 'tsconfig.json').is_file():
             return ''
+        # PRECHECKINC1: one build-info file per repository so the advisory pass is incremental on the second
+        # run. The checker only uses the flag when this is set; a cold cache costs what it always did.
+        cache = Path(os.environ.get('XDG_CACHE_HOME') or (Path.home() / '.cache')) / 'omp-kit' / 'typecheck'
+        cache.mkdir(parents=True, exist_ok=True)
+        import hashlib
+        tag = hashlib.sha256(str(root).encode()).hexdigest()[:16]
+        check_env = dict(env, OMP_KIT_TYPECHECK_BUILDINFO=str(cache / (tag + '.tsbuildinfo')))
         result = run(['bun', 'run', '--no-env-file', '--config=/dev/null',
                       str(root / 'scripts' / 'check-typecheck.ts')],
-                     deadline_s=55, grace_s=0.2, env=env, cwd=str(root))
+                     deadline_s=55, grace_s=0.2, env=check_env, cwd=str(root))
     except OSError as error:
         return 'typecheck: unavailable: ' + str(error) + chr(10)
     lines.append(result.stdout.decode(errors='replace'))

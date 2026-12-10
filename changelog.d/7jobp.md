@@ -1,0 +1,1 @@
+- Preflight now passes the typecheck build-info path, so the second preflight on the same tree is ~3.9 s instead of ~12.7 s with the same diagnostics.
