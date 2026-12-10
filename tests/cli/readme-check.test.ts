@@ -429,6 +429,15 @@ test("path lint: a missing backticked repo path is RED; dirs, globs, placeholder
 	expect(checkPaths([{ name: "docs/release-procedure.md", text: allowed }], tracked)).toEqual([]);
 	const missing = checkPaths([{ name: "README.md", text: "run `sh scripts/old-tool.sh --json`" }], tracked);
 	expect(missing).toEqual(["README.md names `scripts/old-tool.sh` but git ls-files has no such file or directory; fix the path or allowlist it in PATHLINT_ALLOW"]);
+	// CITATION1 (ompkit-0sm6y): a citation is `path:line`, `path:start-end` or `path:n,m,k`, and the
+	// line is not part of the path. Measured 2026-12-10, docs/factory-floor-map.md cited
+	// `src/bead-pipeline.ts:4505` and readme-check went RED on the tip itself, which refused every
+	// candidate touching src/, scripts/ or bin/ on a document it had not changed.
+	const cited = checkPaths([{ name: "docs/map.md", text: "`src/commands.ts:4505`, `src/commands.ts:11-29` and `src/commands.ts:47,224,5580`" }], tracked);
+	expect(cited).toEqual([]);
+	// The base path must still be tracked: a citation of a file that does not exist stays RED.
+	const badCitation = checkPaths([{ name: "docs/map.md", text: "`src/nowhere.ts:12-14`" }], tracked);
+	expect(badCitation).toEqual(["docs/map.md names `src/nowhere.ts:12-14` but git ls-files has no such file or directory; fix the path or allowlist it in PATHLINT_ALLOW"]);
 	const twoFiles = checkPaths([
 		{ name: "README.md", text: clean },
 		{ name: "docs/setup.md", text: "needs `src/missing-thing.ts`" },

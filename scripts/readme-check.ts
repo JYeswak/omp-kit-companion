@@ -225,6 +225,21 @@ function pathExistsIn(token: string, tracked: Set<string>): boolean {
 	if (PATHLINT_ALLOW[token] !== undefined || PATHLINT_ALLOW[clean] !== undefined) return true;
 	if (clean.includes("<") || clean.includes(">")) return true;
 	if (tracked.has(clean)) return true;
+	// CITATION1 (ompkit-0sm6y): a doc may cite a file with its line, `path:4505` or `path:11-29`. The
+	// line is not part of the path, and `git ls-files` cannot have it, so every citation was reported
+	// as a missing file: measured 2026-12-10, docs/factory-floor-map.md produced 38 findings and
+	// readme-check went RED on the tip itself, which refused every candidate that touched src/,
+	// scripts/ or bin/ on a document it had not changed. The base path must still be tracked, so a
+	// citation of a genuinely wrong file stays RED.
+	// The citation tail is a line, a range, or a comma-separated list: `:4505`, `:11-29`, `:47,224,5580`.
+	// Parsed by scanning, not by a regex: a lazy prefix plus a nested quantifier over the same digit
+	// class is exactly the shape that backtracks on a long near-miss, and the path may itself hold a colon.
+	const colon = clean.lastIndexOf(":");
+	if (colon > 0) {
+		const tail = clean.slice(colon + 1);
+		const lineList = tail.length > 0 && [...tail].every((ch) => (ch >= "0" && ch <= "9") || ch === "," || ch === "-");
+		if (lineList && tracked.has(clean.slice(0, colon))) return true;
+	}
 	for (const file of tracked) if (file.startsWith(clean + "/")) return true;
 	if (clean.includes("*") || clean.includes("?") || clean.includes("[")) {
 		for (const file of tracked) if (globMatch(clean, file)) return true;
