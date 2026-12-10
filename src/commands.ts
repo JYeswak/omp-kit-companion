@@ -688,6 +688,9 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--ours", value: "PATH", repeatable: true, description: "Explicit owner decision to keep the integrated local path" },
 		{ name: "--theirs", value: "PATH", repeatable: true, description: "Explicit owner decision to take the origin path" },
 	], example: "omp-kit converge --repo . --json", runnable: false, mutation: true, dataSchema: convergeData },
+	{ name: "state", description: "Answer a state question by running the probe and printing it: hold PATH, landed SHA, tip", usage: "state hold PATH | state landed SHA | state tip [--repo PATH]", argument: "QUERY", maxArguments: 2, flags: [
+		{ name: "--repo", value: "PATH", description: "Repository to probe; defaults to OMP_KIT_REPO or the current directory" },
+	], example: "omp-kit state landed 811ada2f --json", runnable: false, mutation: false },
 	{ name: "land", description: "Commit exactly reserved paths to shared main and publish through owner-resolved convergence", usage: "land --paths PATH... --message MSG --apply --yes [--checkout NAME] [--keep-checkout] | land --patch FILE [--base SHA] --message MSG --apply --yes [--checkout NAME] [--keep-checkout] | land --checkout NAME --bead ID --review auto --message MSG --apply --yes | land --exact-parent SHA --apply --yes", flags: [
 		{ name: "--paths", value: "PATH", repeatable: true, description: "Exact repository-relative file path; repeat for each reserved file (path mode; refused with --patch)" },
 		{ name: "--patch", value: "FILE", description: "Caller-produced unified diff whose selected hunks are reconstructed onto fresh origin/main (patch mode; refused with --paths)" },
