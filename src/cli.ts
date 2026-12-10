@@ -4989,19 +4989,27 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 		if (point === undefined)
 			return refusal("SCRATCH_GATE_POINT_REQUIRED", `--at must be one of ${OWED_FLAG_POINTS.join("|")}`,
 				"Pass the disposal point that is asking: review, close, wave, push or session-end.");
-		const gate = disposalGate(home, point, censusDeps);
-		if (gate.unproven)
-			return { code: 0, data: { overall: "UNPROVEN", point, owed: [] as string[],
+		// An explicit session-end gate may retire abandoned task throwaways. The attribution flag cannot confer
+		// mutation authority; the actual calling incarnation still has to own the cleanup.
+		const actualSeat = point === "session-end" ? callerSeat(deps.run) : null;
+		const mayCleanTask = actualSeat !== null && (namedSeat === null || namedSeat.own === actualSeat.own);
+		const gate = disposalGate(home, point, mayCleanTask ? { ...deps, callerSeat: () => actualSeat } : censusDeps,
+			undefined, mayCleanTask);
+		const cleanup = gate.cleanup === undefined ? {} : { cleanup: gate.cleanup };
+		if (gate.unproven && gate.decision === "ok")
+			return { code: 0, data: { overall: "UNPROVEN", point, owed: [] as string[], ...cleanup,
 				note: "Ownership could not be listed; fail-open, nothing was blocked." }, verification: "UNVERIFIED" };
 		if (gate.decision === "refuse") {
-			const owed = gate.owed.map(row => `${row.dir} (${row.state}, bin ${row.bin})`);
-			return { code: 1, data: { overall: "REFUSED", point, owed },
+			const blocked = new Map(gate.owed.map(row => [row.dir, `${row.dir} (${row.state}, bin ${row.bin})`]));
+			for (const row of gate.cleanup?.held ?? []) blocked.set(row.dir, `${row.dir} (${row.reason}${row.detail ? `: ${row.detail}` : ""})`);
+			const owed = [...blocked.values()];
+			return { code: 1, data: { overall: "REFUSED", point, owed, ...cleanup },
 				errors: [{ code: "SCRATCH_OWED",
-					message: `Disposal refused at ${point}: you still own ${owed.length} undisposed scratch dir(s): ${owed.slice(0, 5).join("; ")}${owed.length > 5 ? ` and ${owed.length - 5} more` : ""}`,
+					message: `Disposal refused at ${point}: ${owed.length} scratch dir(s) still held: ${owed.slice(0, 5).join("; ")}${owed.length > 5 ? ` and ${owed.length - 5} more` : ""}`,
 					remediation: "Release each with omp-kit scratch release DIR --bin throwaway|evidence|promote [--ref file:PATH]; a hold is discharged by closing its bead." }],
 				verification: "UNVERIFIED" };
 		}
-		return { code: 0, data: { overall: "OK", point, owed: [] as string[] }, verification: "UNVERIFIED" };
+		return { code: 0, data: { overall: "OK", point, owed: [] as string[], ...cleanup }, verification: "UNVERIFIED" };
 	}
 	return refusal("UNKNOWN_SCRATCH_COMMAND", `Unknown scratch subcommand: ${sub}`, "Run omp-kit help scratch for exact grammar.");
 }

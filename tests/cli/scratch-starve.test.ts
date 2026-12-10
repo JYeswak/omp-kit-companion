@@ -73,6 +73,78 @@ function scopedOnlyRun(base: string): ScratchRunner {
 	};
 }
 
+const TASK_PARENT = "parent-session";
+const TASK_CREATOR = "finished-task";
+const TASK_AGENT = "TaskSeat";
+const TASK_START = "Sun Oct 18 17:32:44 2026";
+
+function taskScratch(w: { roots: string[] }, label: string, bin: "throwaway" | "evidence", creator = TASK_CREATOR): string {
+	const repo = resolve(w.roots[0]!, "..", "..");
+	const created = scratch.createScratch(label, repo, {
+		liveness: { ...noPid, processStart: () => TASK_START }, run: clearRun, now: NOW,
+		callerSeat: () => ({ agent: TASK_AGENT, sessions: [TASK_PARENT, creator], main: TASK_PARENT, own: creator }),
+	}, { bin, budgetBytes: 10 });
+	expect(created).toMatchObject({ ok: true });
+	writeFileSync(join(created.dir, "payload"), label);
+	return created.dir;
+}
+
+function endTask(w: { home: string }, run: ScratchRunner = clearRun, creatorLive = () => false) {
+	return scratch.disposalGate(w.home, "session-end", {
+		liveness: { ...noPid, seatLive: (_agent, session) => session !== TASK_CREATOR || creatorLive() },
+		run, now: NOW, lsofSnapshot: new Set(), callerSeat: () => ({
+			agent: TASK_AGENT, sessions: [TASK_PARENT, "live-sibling"], main: TASK_PARENT, own: TASK_PARENT,
+		}),
+	}, NOW, true);
+}
+
+test("SUBAGENTSCRATCH1 planted: task-end clears two abandoned dirs or reports holds", () => {
+	const w = world(["task"]);
+	const first = taskScratch(w, "first", "throwaway");
+	const second = taskScratch(w, "second", "throwaway");
+	const evidence = taskScratch(w, "evidence", "evidence");
+	const sibling = taskScratch(w, "sibling", "throwaway", "live-sibling");
+	const parent = taskScratch(w, "parent", "throwaway", TASK_PARENT);
+	const gate = endTask(w);
+	expect([first, second].map(existsSync)).toEqual([false, false]);
+	expect(gate).toMatchObject({ decision: "refuse", cleanup: { released: [first, second],
+		held: [{ dir: evidence, reason: "task-scratch-not-throwaway" }] } });
+	expect([evidence, sibling, parent].every(dir => existsSync(join(dir, "payload")))).toBe(true);
+});
+
+test("SUBAGENTSCRATCH1: cleanup updates seat reservations only for released dirs", () => {
+	const w = world(["task"]);
+	const released = taskScratch(w, "clear", "throwaway");
+	const held = taskScratch(w, "open", "throwaway");
+	// Name evidence at the original path still vetoes deletion after staging.
+	const gate = endTask(w, argv => argv.join(" ") === "lsof -nP -Fn"
+		? { code: 0, stdout: `p4242\nfcwd\nn${held}\n`, stderr: "" }
+		: clearRun(argv));
+	expect(gate).toMatchObject({ decision: "refuse", cleanup: { released: [released],
+		held: [{ dir: held, reason: "now-held-open-fds" }] } });
+	expect(existsSync(released)).toBe(false);
+	expect(existsSync(join(held, "payload"))).toBe(true);
+	const ledger = scratch.readBudgetLedger(scratch.defaultBudgetLedgerPath())!;
+	expect(ledger.dirs[released]?.released).toBe(true);
+	expect(ledger.dirs[held]?.released).toBe(false);
+	expect(scratch.seatReservedBytes(ledger, TASK_AGENT)).toBe(10);
+});
+
+test("SUBAGENTSCRATCH1: a child that resumes during retirement keeps its files and reservation", () => {
+	const w = world(["task"]);
+	const dir = taskScratch(w, "resumed", "throwaway");
+	let resumed = false;
+	const gate = endTask(w, (argv, opts) => {
+		if (argv.join(" ") === "lsof -nP -Fn") resumed = true;
+		return clearRun(argv, opts);
+	}, () => resumed);
+	expect(gate).toMatchObject({ decision: "refuse", cleanup: {
+		released: [], held: [{ dir, reason: "task-scratch-creator-active-or-unverified" }],
+	} });
+	expect(existsSync(join(dir, "payload"))).toBe(true);
+	expect(scratch.readBudgetLedger(scratch.defaultBudgetLedgerPath())?.dirs[dir]?.released).toBe(false);
+});
+
 test("SCRATCHSTARVE1 control: a probe budget that stops each run after 4 still quarantines what it judged and resumes, and an unscanned root is UNKNOWN", () => {
 	const w = world(["a", "z"]);
 	const [rootA, rootZ] = w.roots as [string, string];

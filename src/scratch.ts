@@ -3596,14 +3596,14 @@ function needsTransfer(dir: string, owner: ScratchOwner | null): boolean {
  * if it is still vacant. Never touches a hold, and never deletes on a refusal.
  */
 function deleteReleasedNow(dir: string, root: string, home: string, deps: InspectDeps, owner: ScratchOwner,
-ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin): ScratchReleaseResult {
+ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin, task?: TaskScratchIdentity): ScratchReleaseResult {
 	return withScratchUsersLock(dir, () => ({ ok: false, changed: true, dir, reason: "now-held-users-lock-busy", ownerPid: owner.pid,
 		detail: "released (marker kept) but not retired: a `scratch use` holds the dir's users lock; retire it with --now once it finishes" }),
-	() => deleteReleasedNowLocked(dir, root, home, deps, owner, ownerText, dev, ino, releasedAt, bin));
+	() => deleteReleasedNowLocked(dir, root, home, deps, owner, ownerText, dev, ino, releasedAt, bin, task));
 }
 
 function deleteReleasedNowLocked(dir: string, root: string, home: string, deps: InspectDeps, owner: ScratchOwner,
-ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin): ScratchReleaseResult {
+ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin, task?: TaskScratchIdentity): ScratchReleaseResult {
 	const held = (reason: string): ScratchReleaseResult => ({ ok: false, changed: true, dir, reason, ownerPid: owner.pid,
 		detail: "released (marker kept) but not retired; it is still yours to retire with --now once the cause clears" });
 	let stat;
@@ -3659,6 +3659,7 @@ ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin
 	const inodeClear = lsofInodesClear(staged, deps.run, deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS);
 	if (inodeClear === null) return restore(held("now-held-lsof-unavailable"));
 	if (!inodeClear) return restore(held("now-held-open-fds"));
+	if (task?.stillAbandoned && !task.stillAbandoned()) return restore(held("task-scratch-creator-active-or-unverified"));
 	// Rebind the directory and owner after the potentially slow observation.
 	try {
 		const current = lstatSync(staged);
@@ -3692,6 +3693,13 @@ ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin
 }
 
 export function releaseScratch(path: string, home: string, deps: InspectDeps, opts: ScratchReleaseOptions = {}): ScratchReleaseResult {
+	return releaseScratchWithOwner(path, home, deps, opts);
+}
+
+interface TaskScratchIdentity { text: string; dev: number; ino: number; stillAbandoned?: () => boolean }
+
+function releaseScratchWithOwner(path: string, home: string, deps: InspectDeps, opts: ScratchReleaseOptions,
+	task?: TaskScratchIdentity): ScratchReleaseResult {
 	let dir: string;
 	try {
 		dir = resolve(path);
@@ -3722,6 +3730,9 @@ export function releaseScratch(path: string, home: string, deps: InspectDeps, op
 	if (isSymlink(ownerPath)) return { ok: false, changed: false, dir, reason: "owner-file-unreadable", ownerPid: null };
 	const ownerText = readText(ownerPath);
 	const owner = ownerText === null ? null : parseOwnerFile(ownerText);
+	if (task && (ownerText !== task.text || stat.dev !== task.dev || stat.ino !== task.ino
+		|| owner === null || !ownerMatchesScratchRoot(owner, root, dir, deps)))
+		return { ok: false, changed: false, dir, reason: "task-scratch-changed", ownerPid: owner?.pid ?? null };
 	if (!owner) return releaseLegacy(dir, home, deps, stat.dev, stat.ino, ownerText, opts);
 	// The directory name is not part of the release authority: a respawn rewrites .owner to the successor's pid and keeps
 	// the name (respawn_seat rehome), so the name suffix is the creator's pid. The caller check below is what binds the
@@ -3813,7 +3824,7 @@ export function releaseScratch(path: string, home: string, deps: InspectDeps, op
 					return held("now-held-bin-mismatch", `released earlier as bin ${prior.bin}${prior.ref === null ? "" : ` with ref ${prior.ref}`}; `
 						+ "rerun --now with that bin and ref to retire it");
 				}
-				return deleteReleasedNow(dir, root, home, deps, owner, ownerText, stat.dev, stat.ino, at, opts.bin);
+				return deleteReleasedNow(dir, root, home, deps, owner, ownerText, stat.dev, stat.ino, at, opts.bin, task);
 			}
 			return { ok: true, changed: false, dir, reason: "already-released", ownerPid: owner.pid };
 		}
@@ -3847,7 +3858,7 @@ export function releaseScratch(path: string, home: string, deps: InspectDeps, op
 		`${stat.dev}:${stat.ino}` !== inodeOf(dir))
 		return { ok: false, changed: false, dir, reason: "directory-changed-during-release", ownerPid: owner.pid };
 	appendLog(home, { event: "release", dir, at: releasedAt, owner: owner.pid, bin: opts.bin ?? "unbinned" });
-	if (opts.now === true && opts.bin !== undefined) return deleteReleasedNow(dir, root, home, deps, owner, ownerText, stat.dev, stat.ino, releasedAt, opts.bin);
+	if (opts.now === true && opts.bin !== undefined) return deleteReleasedNow(dir, root, home, deps, owner, ownerText, stat.dev, stat.ino, releasedAt, opts.bin, task);
 	return { ok: true, changed: true, dir, reason: "owner-released", ownerPid: owner.pid };
 }
 
@@ -5843,6 +5854,65 @@ export function logOwedFlag(home: string, point: OwedFlagPoint, rows: readonly O
 	appendLog(home, { event: "flag", dir: owed[0]!.dir, at: new Date(now).toISOString(), point, dirs: owed.map(row => ({ dir: row.dir, state: row.state, bin: row.bin })) });
 }
 
+interface TaskScratchCleanup {
+	released: string[];
+	held: { dir: string; reason: string; detail?: string }[];
+}
+
+/** Retire only explicitly disposable scratch from this ending subagent or a child whose lease has ended. */
+function cleanupTaskScratch(home: string, deps: InspectDeps): TaskScratchCleanup {
+	const result: TaskScratchCleanup = { released: [], held: [] };
+	const seat = deps.callerSeat ? deps.callerSeat() : callerSeat(deps.run);
+	const { agent, own, sessions } = seat;
+	if (agent === null || own === undefined || !sessions.includes(own)) return result;
+	const ledgerPath = defaultBudgetLedgerPath();
+	const releaseDeps = { ...deps, callerSeat: () => seat };
+	for (const root of resolveScratchRoots(home)) {
+		let names: string[];
+		try { names = readdirSync(root).sort(); } catch { continue; }
+		for (const name of names) {
+			const dir = join(root, name);
+			const ownerPath = join(dir, ".owner");
+			let stat;
+			try { stat = lstatSync(dir, { throwIfNoEntry: false }); } catch { continue; }
+			if (!stat?.isDirectory() || isSymlink(ownerPath)) continue;
+			const text = readText(ownerPath);
+			if (text === null) continue;
+			const owner = parseOwnerFile(text);
+			const creator = owner?.creatorSession;
+			if (!owner || owner.agent !== agent || owner.session === null || creator === undefined || creator === owner.session) continue;
+			if (creator === own ? !sessions.includes(owner.session) : owner.session !== own || sessions.includes(creator)) continue;
+			if (creator !== own) {
+				const parent = parentOfFinishedChild(owner, seat, deps);
+				if (parent === null) continue;
+				if ("live" in parent) {
+					result.held.push({ dir, reason: "sibling-live", detail: parent.live });
+					continue;
+				}
+			}
+			if (owner.bin !== "throwaway") {
+				result.held.push({ dir, reason: "task-scratch-not-throwaway", detail: `declared bin: ${owner.bin ?? "unbinned"}` });
+				continue;
+			}
+			if (owner.processStart === null || !isDead(ownerIncarnationState(owner.pid, owner.processStart, deps.liveness))) {
+				result.held.push({ dir, reason: "task-scratch-owner-active-or-unverified" });
+				continue;
+			}
+			const released = releaseScratchWithOwner(dir, home, releaseDeps, { bin: "throwaway", now: true },
+				{ text, dev: stat.dev, ino: stat.ino, ...(creator === own ? {} : {
+					stillAbandoned: () => deps.liveness.seatLive?.(agent, creator) === false,
+				}) });
+			if (released.reason === "owner-released-deleted") {
+				releaseBudgetEntry(ledgerPath, dir);
+				result.released.push(dir);
+			} else {
+				result.held.push({ dir: released.dir, reason: released.reason, ...(released.detail ? { detail: released.detail } : {}) });
+			}
+		}
+	}
+	return result;
+}
+
 /**
  * Enforcement at a disposal point (ompkit-774u.15, Joshua scope 2026-10-20): bead close or hand-off to review,
  * wave close, push, and session end each refuse while the session holds an undisposed dir. Refuse on positive
@@ -5850,17 +5920,20 @@ export function logOwedFlag(home: string, point: OwedFlagPoint, rows: readonly O
  * tool cannot deadlock a seat. Every owed row carries a structured owner, so `release --bin throwaway` always
  * offers a way out; the audit row from logOwedFlag names exactly what was refused.
  */
-export interface DisposalGateResult { decision: "ok" | "refuse"; owed: OwnedScratchRow[]; unproven: boolean }
-export function disposalGate(home: string, point: OwedFlagPoint, deps: InspectDeps, now: number = Date.now()): DisposalGateResult {
+export interface DisposalGateResult { decision: "ok" | "refuse"; owed: OwnedScratchRow[]; unproven: boolean; cleanup?: TaskScratchCleanup }
+export function disposalGate(home: string, point: OwedFlagPoint, deps: InspectDeps, now: number = Date.now(),
+	cleanupTask = false): DisposalGateResult {
+	const cleanup = point === "session-end" && cleanupTask ? cleanupTaskScratch(home, deps) : undefined;
 	let rows: OwnedScratchRow[];
 	try {
 		rows = ownedScratch(home, deps);
 	} catch {
-		return { decision: "ok", owed: [], unproven: true };
+		return { decision: cleanup?.held.length ? "refuse" : "ok", owed: [], unproven: true, ...(cleanup ? { cleanup } : {}) };
 	}
 	const owed = rows.filter(owesRelease);
 	logOwedFlag(home, point, rows, now);
-	return { decision: owed.length > 0 ? "refuse" : "ok", owed, unproven: false };
+	return { decision: owed.length > 0 || cleanup?.held.length ? "refuse" : "ok", owed, unproven: false,
+		...(cleanup ? { cleanup } : {}) };
 }
 
 export function touchForAge(path: string, ageMs: number, now: number = Date.now()): void {

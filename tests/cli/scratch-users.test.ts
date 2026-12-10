@@ -3,9 +3,9 @@
 // `release --now` refuses USER_LIVE and apply keeps it, while the user probes live or unknown. Dead, reused and zombie
 // users do not block. Each refusal has a passing control on the same dir.
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { applyQuarantineExpiry, applyScratch, blockingScratchUser, defaultRunner, inspectOne, quarantineDir, quarantineEntryFor,
+import { applyQuarantineExpiry, applyScratch, blockingScratchUser, defaultRunner, disposalGate, inspectOne, quarantineDir, quarantineEntryFor,
 	reapLogPath, releaseScratch, SCRATCH_USERS_FILE, scratchContent, updateScratchUsers, type InspectDeps, type LivenessDeps } from "../../src/scratch.ts";
 import type { Incarnation, ProbeState } from "../../src/kitlib/proc.ts";
 import { privateLock } from "../../src/kitlib/lock.ts";
@@ -14,8 +14,6 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 const repo = resolve(import.meta.dir, "../..");
-const scratchParent = join(repo, "var", "agent-tmp");
-mkdirSync(scratchParent, { recursive: true });
 const USER_PID = 77_001;
 const USER_START = "Mon Oct 20 06:00:00 2026";
 const OTHER_START = "Tue Oct 21 09:30:00 2026";
@@ -53,18 +51,22 @@ function deps(world: World): InspectDeps {
 	return { liveness: liveness(world), run: clearRun, lsofSnapshot: new Set<string>() };
 }
 
-function fixture(): { dir: string; root: string; home: string } {
-	const root = ownedTmp("users", { root: scratchParent }).path;
-	const home = ownedTmp("users-home", { root: scratchParent }).path;
-	cleanup.push(root, home);
+function fixture(): { dir: string; root: string; home: string; fixtureRepo: string } {
+	// Exclusive retirement renames require a local volume, not the checkout's ovnfs mount.
+	const base = realpathSync(ownedTmp("scratch-users").path);
+	cleanup.push(base);
+	const fixtureRepo = join(base, "repo");
+	const root = join(fixtureRepo, "var", "agent-tmp");
+	const home = join(base, "home");
+	mkdirSync(root, { recursive: true });
 	process.env.OMP_KIT_SCRATCH_ROOTS = root;
 	process.env.XDG_STATE_HOME = join(home, "state");
 	mkdirSync(process.env.XDG_STATE_HOME, { recursive: true, mode: 0o700 });
 	const dir = join(root, `grade.${process.pid}`);
 	mkdirSync(dir);
-	writeFileSync(join(dir, ".owner"), `pid=${process.pid}\nlabel=grade\nrepo=${repo}\ncreated=2026-10-22T06:00:00.000Z\nbin=throwaway\npurpose=grader-tmpdir\n`);
+	writeFileSync(join(dir, ".owner"), `pid=${process.pid}\nlabel=grade\nrepo=${fixtureRepo}\ncreated=2026-10-22T06:00:00.000Z\nbin=throwaway\npurpose=grader-tmpdir\n`);
 	writeFileSync(join(dir, "item.json"), "{}");
-	return { dir, root, home };
+	return { dir, root, home, fixtureRepo };
 }
 
 async function register(dir: string, world: World): Promise<void> {
@@ -73,7 +75,7 @@ async function register(dir: string, world: World): Promise<void> {
 }
 
 test("AC1: a live registered user with no open file refuses release --now USER_LIVE and apply keeps the dir; after it exits, the same dir is released", async () => {
-	const { dir, root, home } = fixture();
+	const { dir, root, home, fixtureRepo } = fixture();
 	const world: World = { table: new Map([[USER_PID, { start: USER_START }]]) };
 	await register(dir, world);
 	const refused = releaseScratch(dir, home, deps(world), { bin: "throwaway", now: true });
@@ -88,10 +90,28 @@ test("AC1: a live registered user with no open file refuses release --now USER_L
 	expect(inspectOne(dir, root, deps(world))).toMatchObject({ action: "LIVE", reason: "user-live" });
 	applyScratch(home, { ...deps(world), home });
 	expect(existsSync(join(dir, "item.json"))).toBe(true);
+	// The parent finishing a task cannot retire a throwaway still used by a registered process.
+	const taskDir = join(root, `task.${process.pid}`);
+	mkdirSync(taskDir);
+	writeFileSync(join(taskDir, ".owner"), `pid=${process.pid}\nprocess_start=${OTHER_START}\nlabel=task\nrepo=${fixtureRepo}\ncreated_at=2026-10-22T06:00:00.000Z\nargv0=omp-kit\n`
+		+ "agent=TaskSeat\nsession=parent-session\ncreator_session=finished-task\nbin=throwaway\n");
+	await register(taskDir, world);
+	const releaseDeps: InspectDeps = { ...deps(world),
+		liveness: { ...liveness(world), seatLive: () => false },
+		callerSeat: () => ({ agent: "TaskSeat", sessions: ["parent-session"], main: "parent-session", own: "parent-session" }),
+	};
+	expect(disposalGate(home, "session-end", releaseDeps, undefined, true)).toMatchObject({
+		decision: "refuse", cleanup: { released: [], held: [{ dir: taskDir, reason: "user-live" }] },
+	});
+	expect(existsSync(join(taskDir, SCRATCH_USERS_FILE))).toBe(true);
 	// Control: the user exits; the same release retires the dir.
 	world.table.delete(USER_PID);
 	expect(releaseScratch(dir, home, deps(world), { bin: "throwaway", now: true })).toMatchObject({ ok: true, reason: "owner-released-deleted" });
 	expect(existsSync(dir)).toBe(false);
+	expect(disposalGate(home, "session-end", releaseDeps, undefined, true)).toMatchObject({
+		decision: "ok", cleanup: { released: [taskDir], held: [] },
+	});
+	expect(existsSync(taskDir)).toBe(false);
 });
 
 test("control: apply moves the released dir once its user has exited", async () => {
@@ -178,8 +198,8 @@ test("use then unuse leaves the transfer digest unchanged", async () => {
 
 test("a pushed copy of the empty .users file proves nothing; a pushed copy of result.json proves the transfer", async () => {
 	const { home } = fixture();
-	const projectDir = ownedTmp("users-repo", { root: scratchParent }).path;
-	const remoteDir = ownedTmp("users-remote", { root: scratchParent }).path;
+	const projectDir = realpathSync(ownedTmp("users-repo").path);
+	const remoteDir = realpathSync(ownedTmp("users-remote").path);
 	cleanup.push(projectDir, remoteDir);
 	const isolate = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 	const gitEnv: Record<string, string> = { ...Object.fromEntries(Object.entries(process.env).filter((kv): kv is [string, string] => kv[1] !== undefined)), ...isolate };
