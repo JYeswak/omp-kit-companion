@@ -13,7 +13,7 @@ const width = Math.max(2, Math.min(6, Math.floor(cpus().length / 4)));
 const tree = "a".repeat(40);
 type FocusFixture = { dir: string; invoke: (argv: string[], deadline?: number) => { rc: number | null; out: string } };
 
-function fixture() {
+function fixture(qualificationCeiling = 1_000_000) {
 	const scratch = ownedTmp("fresh-load-test", { root: join(root, "var/agent-tmp") });
 	const dir = scratch.path;
 	for (const path of ["tests/cli", "var/agent-tmp", ".github", "home/.config", "home/.cache", "home/.local/share", "home/.state", "audit", "active"]) mkdirSync(join(dir, path), { recursive: true });
@@ -30,6 +30,8 @@ function fixture() {
 		XDG_CONFIG_HOME: join(dir, "home/.config"), XDG_CACHE_HOME: join(dir, "home/.cache"),
 		XDG_DATA_HOME: join(dir, "home/.local/share"), XDG_STATE_HOME: join(dir, "home/.state"),
 		GIT_CONFIG_GLOBAL: join(dir, "home/.gitconfig"),
+		// RED fixtures exercise the runner on a qualified host, regardless of ambient load or a caller's ceiling.
+		OMP_KIT_LOADGATE_CEILING: String(qualificationCeiling),
 		OMP_KIT_SUITE_HERMETIC_ENABLE: "0", OMP_KIT_CC: "0" });
 	const invoke = (argv: string[], deadline = fixtureDeadlineS(30)) => {
 		const result = runSync(argv, { cwd: dir, env, deadline_s: deadline });
@@ -180,6 +182,20 @@ test("isolated pass", () => {});
 		expect(result.out).not.toContain("(fail)");
 		expect(result.rc, result.out).toBe(1);
 		expect(result.out).toContain(`the push is refused; step=load-tests file=${file}`);
+	} finally { fx.scratch.cleanup(); }
+}, fixtureDeadlineS(20) * 1000);
+
+test("LOADGATE1: an above-ceiling load wave remains UNQUALIFIED", () => {
+	const fx = fixture(0);
+	const file = "tests/cli/load-qualification.test.sh";
+	try {
+		writeFileSync(join(fx.dir, file), "printf 'qualification plant ran\\n'\nexit 1\n");
+		writeFileSync(join(fx.dir, "changed"), `${file}\n`);
+		const result = fx.load([file], root, 2);
+		expect(result.rc, result.out).toBe(76);
+		expect(result.out.split("\n").filter((line) => line === "qualification plant ran")).toHaveLength(2);
+		expect(result.out).toContain(`FRESH-GATE: UNQUALIFIED: LOADGATE1 file=${file} concurrency=2`);
+		expect(result.out).not.toContain("FRESH-GATE: RED:");
 	} finally { fx.scratch.cleanup(); }
 }, fixtureDeadlineS(20) * 1000);
 
