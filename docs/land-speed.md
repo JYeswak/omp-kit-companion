@@ -1,3 +1,7 @@
+---
+status: current
+---
+
 # Making a land fast
 
 Measured on this host on 2026-12-09/10, while the fleet was landing. Every number here has a command
