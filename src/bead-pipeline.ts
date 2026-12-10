@@ -859,14 +859,38 @@ function countActiveAgents(resultDir: string, exceptBead: string): number {
 }
 
 /** Portable free-bytes check: `df -kP` reports the same statvfs numbers everywhere. */
-async function freeBytes(dir: string, env: Env, timeoutS: number): Promise<number | null> {
+type VolumeSpace = { free: number; capacity: number | null; mount: string | null };
+
+/**
+ * ADMITDISKVOL1 (measured 2026-12-10): free space is a property of the VOLUME holding the result directory,
+ * not of the host. A lane whose result root sat on a 9.3 GiB sibling volume was refused with
+ * `admit:disk ... need 10737418240` forever while the main disk had 132 GB free, and the detail named two byte
+ * counts and no mount, so the reader had to guess. The capacity comes back with the free bytes for the same
+ * reason: a need larger than the volume can ever hold cannot clear by waiting, and must not defer silently.
+ * `PIPELINE_FAKE_FREE_BYTES` is the test seam (the load gate already has `PIPELINE_FAKE_LOAD1`).
+ */
+async function volumeSpace(dir: string, env: Env, timeoutS: number): Promise<VolumeSpace | null> {
+	const fake = env["PIPELINE_FAKE_FREE_BYTES"];
+	if (fake !== undefined) {
+		const value = Number(fake);
+		if (Number.isFinite(value) && value >= 0) {
+			return { free: value, capacity: null, mount: "PIPELINE_FAKE_FREE_BYTES" };
+		}
+	}
 	const df = await sh(["df", "-kP", dir], { env, timeoutS: Math.min(timeoutS, 30) });
 	if (df.rc === 0) {
 		const lines = df.stdout.trim().split("\n");
 		if (lines.length >= 2) {
 			const cells = (lines[1] ?? "").trim().split(/\s+/);
+			const capacity = Number(cells[1]);
 			const available = Number(cells[3]);
-			if (Number.isFinite(available) && available >= 0) return available * 1024;
+			if (Number.isFinite(available) && available >= 0) {
+				return {
+					free: available * 1024,
+					capacity: Number.isFinite(capacity) && capacity > 0 ? capacity * 1024 : null,
+					mount: cells[5] ?? null,
+				};
+			}
 		}
 	}
 	return null;
@@ -952,12 +976,23 @@ async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS
 		return { ok: false, code: "admit:concurrency", detail: `${active} role agent(s) in flight across ${opts.resultDir}; cap is ${maxAgents} per seat including reviewer and verifier`, defer: true };
 	}
 	const need = Number(env["PIPELINE_DISK_NEED_BYTES"] ?? String(DEFAULT_DISK_NEED_BYTES));
-	const free = await freeBytes(opts.resultDir, env, opts.timeoutS);
-	if (free === null) {
+	const space = await volumeSpace(opts.resultDir, env, opts.timeoutS);
+	if (space === null) {
 		return { ok: false, code: "admit:disk-unreadable", detail: `free bytes under ${opts.resultDir} could not be read; refusing to spawn without a disk gate`, defer: true };
 	}
-	if (Number.isFinite(need) && need > 0 && free < need) {
-		return { ok: false, code: "admit:disk", detail: `only ${free} bytes free under ${opts.resultDir}; need ${need}`, defer: true };
+	const where = space.mount === null ? opts.resultDir : `${space.mount} (holding ${opts.resultDir})`;
+	// A need the volume can never hold is not a wait: it is a configuration defect. Deferring it spins the lane
+	// forever with no reader-visible difference from a busy disk, which is how a conveyor goes quiet while the
+	// host looks healthy.
+	if (space.capacity !== null && Number.isFinite(need) && need > space.capacity) {
+		return {
+			ok: false,
+			code: "admit:disk-impossible",
+			detail: `need ${need} bytes, but ${where} can hold at most ${space.capacity} bytes; this cannot clear by waiting - move the result root to a larger volume or lower PIPELINE_DISK_NEED_BYTES`,
+		};
+	}
+	if (Number.isFinite(need) && need > 0 && space.free < need) {
+		return { ok: false, code: "admit:disk", detail: `only ${space.free} bytes free on ${where}; need ${need}`, defer: true };
 	}
 	const load1 = env["PIPELINE_FAKE_LOAD1"] !== undefined ? Number(env["PIPELINE_FAKE_LOAD1"]) : loadavg()[0] ?? 0;
 	const ncpu = env["PIPELINE_FAKE_NCPU"] !== undefined ? Number(env["PIPELINE_FAKE_NCPU"]) : Math.max(cpus().length, 1);
@@ -968,7 +1003,7 @@ async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	if (!mount.ok) {
 		return { ok: false, code: "admit:mount", detail: `the checkout mount is not live; no checkout created and no role started: ${mount.detail}`, defer: true };
 	}
-	return { ok: true, code: "admit:ok", detail: `disk free ${free} bytes; load ${load1} on ${ncpu} cores; ${active} agent(s) in flight` };
+	return { ok: true, code: "admit:ok", detail: `disk free ${space.free} bytes on ${space.mount ?? opts.resultDir}; load ${load1} on ${ncpu} cores; ${active} agent(s) in flight` };
 }
 
 /**

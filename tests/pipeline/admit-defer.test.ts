@@ -114,9 +114,11 @@ test("admit gates (load, disk, concurrency) defer and the next tick admits the s
 	expect(spawns(h, "kit-ad1", "reviewer")).toBe(1);
 	expect(ledgerOf(h, "kit-ad1").deferredTicks).toBeUndefined();
 
-	// Disk and concurrency are the same wait.
+	// Disk and concurrency are the same wait. The pressure comes from the fake reading, not from an unreachable
+	// need: ADMITDISKVOL1 makes a need larger than the volume's capacity terminal, and this fixture's volume is
+	// whatever the host has - an impossible need here would now be a configuration defect, not a simulated disk.
 	h.mkBead("kit-ad2");
-	const disk = await h.run("run", flags(h, "kit-ad2"), { PIPELINE_DISK_NEED_BYTES: "999999999999999999" });
+	const disk = await h.run("run", flags(h, "kit-ad2"), { PIPELINE_DISK_NEED_BYTES: "1024", PIPELINE_FAKE_FREE_BYTES: "0" });
 	expect(disk.data["state"]).toBe("DEFERRED:admit:disk");
 	h.mkBead("kit-ad3");
 	// kit-ad2's deferred ledger stands in for an in-flight run once it is rewritten as BUILDING: the cap of one is then full.
