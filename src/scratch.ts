@@ -399,11 +399,10 @@ export interface ScratchUserBlock { pid: number | null; start: string | null; st
 /** Users recorded in the dir; [] when there is no `.users` file; null when it is a symlink, unreadable or malformed. */
 export function readScratchUsers(dir: string): ScratchUser[] | null {
 	const path = join(dir, SCRATCH_USERS_FILE);
-	if (!existsSync(path) && !isSymlink(path)) return [];
 	try {
 		if (!lstatSync(path).isFile()) return null;
-	} catch {
-		return null;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
 	}
 	try { return parseScratchUsers(readFileSync(path, "utf8")); } catch { return null; }
 }
@@ -450,6 +449,22 @@ function blockingUsers(users: ScratchUser[] | null, liveness: Pick<LivenessDeps,
 	return null;
 }
 
+function childCreatorSession(owner: ScratchOwner): string | undefined {
+	return owner.creatorSession === owner.session ? undefined : owner.creatorSession;
+}
+
+function ownerSessionLive(owner: ScratchOwner, session: string, liveness: LivenessDeps,
+	preview?: Parameters<NonNullable<LivenessDeps["seatLive"]>>[2]): boolean | null {
+	if (owner.agent === null) return null;
+	try { return liveness.seatLive?.(owner.agent, session, preview) ?? null; } catch { return null; }
+}
+
+/** A background task can share its seat's process, but its scratch follows its own lease. */
+function childLeaseBlock(live: boolean | null): { action: "LIVE" | "SKIP"; reason: string } | null {
+	return live === false ? null : live === true ? { action: "LIVE", reason: "owner-creator-session-alive" }
+		: { action: "SKIP", reason: "owner-creator-session-liveness-unproven" };
+}
+
 export interface OwnerLivenessEvidence {
 	state: "live" | "dead" | "unknown";
 	evidence: Probe["evidence"] | { pid: number; recorded_start: null; observed_start: string | null; stat: null;
@@ -458,18 +473,28 @@ export interface OwnerLivenessEvidence {
 }
 
 /**
- * SCRATCHREAP2 (ompkit-3gxfa): owner liveness is independent of release authority. Only proven
- * death/reuse (pid plus process-start incarnation proof, then seat liveness) permits reaper
- * quarantine or removal of an owned dir; a live or unproven owner is left in place with evidence,
- * never removed. A pid that names nobody's process (0, 1) cannot be a live owner, so an explicit
- * release naming one keeps its authority. Re-derived from the salvaged assessOwnerRemoval sketch:
- * the process-identity branch probes the recorded incarnation, the legacy branch falls back to
- * pid signal/ps plus pid-reuse proof, and the seat has the final word for seated owners.
+ * A release marker supplies authority, not proof of disuse. Child scratch follows its
+ * creator lease; other scratch follows the recorded process and then the seat lease.
+ * A pid that names nobody's process (0, 1) cannot be a live owner.
  */
-function assessOwnerRemoval(owner: ScratchOwner, deps: InspectDeps): {
+function assessOwnerRemoval(dir: string, owner: ScratchOwner, deps: InspectDeps): {
 	evidence: OwnerLivenessEvidence;
 	blocked: { action: "LIVE" | "SKIP"; reason: string } | null;
 } {
+	const creator = childCreatorSession(owner);
+	if (creator !== undefined && owner.agent !== null) {
+		const live = ownerSessionLive(owner, creator, deps.liveness);
+		const state = live === false ? "dead" : live === true ? "live" : "unknown";
+		const evidence: OwnerLivenessEvidence = { state,
+			evidence: { pid: owner.pid, recorded_start: null, observed_start: null, stat: null,
+				signal0: null, ps_visible: null, reason: `creator session lease is ${state}` },
+			seat: { agent: owner.agent, session: creator, state } };
+		const blocked = childLeaseBlock(live);
+		if (blocked !== null) return { evidence, blocked };
+		const clear = lsofClearDir(deps, dir);
+		return { evidence, blocked: clear === true ? null : clear === false ? { action: "LIVE", reason: "owner-released-but-open-fds-present" }
+			: { action: "SKIP", reason: "lsof-evidence-unavailable" } };
+	}
 	if (owner.pid <= 1) {
 		return { evidence: { state: "dead", evidence: { pid: owner.pid, recorded_start: null, observed_start: null,
 			stat: null, signal0: null, ps_visible: false, reason: "pid names nobody's process" } }, blocked: null };
@@ -1655,6 +1680,16 @@ function inspectByPid(dir: string, root: string, deps: InspectDeps, nameRequired
 	const name = dir.slice(root.length + 1);
 	// Owner pid must be one whole `.`-delimited segment after the label: `label.pid` or `label.pid.suffix`.
 	if (nameRequired && !name.split(".").slice(1).includes(String(owner.pid))) return sized("SKIP", "session-name-owner-mismatch", owner);
+	const creator = childCreatorSession(owner);
+	if (creator !== undefined) {
+		const blocked = childLeaseBlock(ownerSessionLive(owner, creator, deps.liveness));
+		if (blocked !== null) return sized(blocked.action, blocked.reason, owner);
+		if (blockingScratchUser(dir, deps.liveness) !== null) return sized("LIVE", "user-live", owner);
+		const clear = checkOpenFiles(deps, dir);
+		if (clear === null) return sized("SKIP", "lsof-evidence-unavailable", owner);
+		if (!clear) return sized("LIVE", "owner-creator-session-ended-but-open-fds-present", owner);
+		return sized("REAP", "owner-creator-session-ended-no-open-fds", owner);
+	}
 	if (!hasProcessIdentity(owner)) {
 		if (!deps.liveness.signalAlive(owner.pid) && !deps.liveness.psVisible(owner.pid)) {
 			// Dead pid with an identity-free (one-line or legacy JSON) owner file:
@@ -1684,9 +1719,9 @@ function inspectByPid(dir: string, root: string, deps: InspectDeps, nameRequired
 }
 
 /**
- * Owner liveness is the pid proof OR a live seat: an owner that names an agent and an omp session stays LIVE
- * while that session's lease is held, even after a respawn changed the pid or the tool shell that wrote the
- * record exited. A pid-only owner keeps the pid rule. A seat that cannot be probed is never reaped.
+ * A seated owner stays live while its session is held, even after the creating process exits.
+ * For a background child, inspect its own lease and actual use instead of the parent's pid or lease.
+ * A pid-only owner keeps the pid rule. An unprovable lease never authorizes removal.
  */
 export function inspectSession(dir: string, root: string, deps: InspectDeps, nameRequired = true, ownerRoot = root): ScratchVerdict {
 	return inspectSessionWithFileCheck(dir, root, deps, nameRequired, ownerRoot, lsofClearDir);
@@ -1701,7 +1736,8 @@ function inspectSessionWithFileCheck(dir: string, root: string, deps: InspectDep
 	if (verdict.action === "REAP" && owner !== null && owner.bin === "hold" && owner.expires !== null)
 		return Date.parse(owner.expires) > (deps.now ?? Date.now())
 			? { ...verdict, action: "LIVE", reason: "held-by-bead" } : { ...verdict, action: "SKIP", reason: "hold-expired-unbinned" };
-	if (verdict.action !== "REAP" || owner === null || owner.agent === null || owner.session === null) return verdict;
+	if (verdict.action !== "REAP" || owner === null || owner.agent === null || owner.session === null ||
+		childCreatorSession(owner) !== undefined) return verdict;
 	const seat = deps.liveness.seatLive?.(owner.agent, owner.session) ?? null;
 	if (seat === true) return { ...verdict, action: "LIVE", reason: "owner-seat-alive" };
 	if (seat === null) return { ...verdict, action: "SKIP", reason: "owner-seat-liveness-unproven" };
@@ -3072,6 +3108,10 @@ function removeExpiredEntry(path: string, entry: string, owner: ScratchOwner | n
 		return restore(finalHeld);
 	}
 	if (transferChanged(transfer, staged)) return restore({ ...finalHeld, reason: "ref-transfer-unproven" });
+	if (observedOwner !== null) {
+		const creator = childCreatorSession(observedOwner);
+		if (creator !== undefined && ownerSessionLive(observedOwner, creator, deps.liveness) !== false) return restore(finalHeld);
+	}
 	let errorCode: string | null = null;
 	try {
 		if (deps.remove) deps.remove(staged);
@@ -3142,10 +3182,12 @@ function quarantineExpiryDecision(path: string, home: string, owner: ScratchOwne
 		if (fresh === null) return { action: "SKIP", reason: "idle-proof-unavailable" };
 		if (fresh >= now - QUARANTINE_IDLE_MS) return { action: "SKIP", reason: "quarantine-active-mtime" };
 	}
-	// QRELEASED1 (ompkit-fp72.120.16.103): the owner's own release discharges the entry once its hold expires,
-	// whether or not its seat still lives; checked first, a long-lived seat kept every dir it had released.
-	if (released && owner?.bin !== "hold") return { action: "DELETE", reason: "quarantine-expired-owner-released" };
-	if (owner !== null && owner.bin !== "hold" && owner.agent !== null && owner.session !== null) {
+	// A verified release discharges the parent lease, not a live child's use of the entry.
+	const creator = owner === null ? undefined : childCreatorSession(owner);
+	if (owner !== null && creator !== undefined) {
+		const blocked = childLeaseBlock(ownerSessionLive(owner, creator, deps.liveness));
+		if (blocked !== null) return blocked;
+	} else if (!released && owner !== null && owner.bin !== "hold" && owner.agent !== null && owner.session !== null) {
 		const seat = deps.liveness.seatLive?.(owner.agent, owner.session) ?? null;
 		if (seat === true) return { action: "LIVE", reason: "owner-seat-alive" };
 		if (seat === null) return { action: "SKIP", reason: "owner-seat-liveness-unproven" };
@@ -3162,6 +3204,7 @@ function quarantineExpiryDecision(path: string, home: string, owner: ScratchOwne
 			return { action: "SKIP", reason };
 		}
 	}
+	if (creator !== undefined) return { action: "DELETE", reason: "quarantine-expired-creator-session-ended" };
 	if (!owner || malformed || !hasProcessIdentity(owner)) return { action: "DELETE", reason: "quarantine-expired" };
 	const state = ownerIncarnationState(owner.pid, owner.processStart, deps.liveness);
 	if (state === "live" || state === "unknown")
@@ -3998,6 +4041,36 @@ export function releaseBudgetEntry(ledgerPath: string, dir: string): boolean {
 	return writeBudgetLedger(ledgerPath, ledger);
 }
 
+/** At cap, discount only finished children with current non-use proof. Keep the ledger entry
+ * until the path is retired: a resumed child must count again on the next admission. */
+function reservedAfterFinishedChildren(ledger: BudgetLedger, agent: string, reserved: number,
+	target: number, deps: InspectDeps): number {
+	const deadline = Date.now() + (deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS);
+	let snapshot = deps.lsofSnapshot;
+	for (const path in ledger.dirs) {
+		if (Date.now() >= deadline) break;
+		const entry = ledger.dirs[path];
+		if (!entry || entry.released || entry.agent !== agent || isSymlink(path)) continue;
+		const { owner } = readOwner(path);
+		if (owner === null || owner.agent !== agent || owner.bin === "hold") continue;
+		const creator = childCreatorSession(owner);
+		if (creator === undefined || !ownerMatchesScratchRoot(owner, dirname(path), path, deps) || needsTransfer(path, owner) ||
+			blockingScratchUser(path, deps.liveness) !== null) continue;
+		try { if (realpathSync(path) !== path) continue; } catch { continue; }
+		if (snapshot === undefined) snapshot = takeLsofSnapshot(deps.run, Math.max(1, deadline - Date.now()));
+		if (snapshot === null) break;
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) break;
+		if (ownerSessionLive(owner, creator, deps.liveness, { snapshot, timeoutMs: Math.min(remaining, 10_000) }) !== false ||
+			snapshotClear(snapshot, path) !== true) continue;
+		const inodeMs = deadline - Date.now();
+		if (inodeMs <= 0 || lsofInodesClear(path, deps.run, inodeMs) !== true) continue;
+		reserved -= entry.budget;
+		if (reserved <= target) break;
+	}
+	return reserved;
+}
+
 export function createScratch(label: string, repoDir: string, deps: InspectDeps, bins: ScratchCreateBin = {}, jsonOwner = false,
 	ledgerPath?: string, printDir = false): ScratchCreateResult {
 	if (!/^[A-Za-z0-9][A-Za-z0-9._%-]*$/.test(label)) return { ok: false, dir: "", exportLine: "", reason: "label-invalid" };
@@ -4081,7 +4154,9 @@ export function createScratch(label: string, repoDir: string, deps: InspectDeps,
 		}
 	}
 	const cap = seatBudgetCap();
-	const reserved = seatReservedBytes(ledger, seatKey);
+	let reserved = seatReservedBytes(ledger, seatKey);
+	if (reserved + reservation > cap && reservation <= cap && seat.agent !== null && seat.main !== null)
+		reserved = reservedAfterFinishedChildren(ledger, seatKey, reserved, cap - reservation, deps);
 	if (reserved + reservation > cap)
 		return { ok: false, dir: "", exportLine: "", reason: "seat-budget-exceeded",
 			detail: `seat ${seatKey} holds ${reserved} bytes of ${cap} budgeted; dir ${label} refusing (needs ${reservation}); release a dir first` };
@@ -4211,6 +4286,7 @@ function applyReleasedLocked(dir: string, root: string, verdict: ScratchVerdict,
 	if (identity === null) return fail("inode-proof-unavailable");
 	if (blockingScratchUser(dir, deps.liveness) !== null) return fail("user-live");
 	const pinned = readReleaseRecord(dir);
+	const creator = released.legacy ? undefined : childCreatorSession(released.owner);
 	if (inodeOf(dir) !== identity || pinned?.markerText !== released.markerText || pinned?.ownerText !== released.ownerText)
 		return fail("owner-release-changed-after-initial-check");
 	const entry = quarantineEntryFor(basename(dir), new Date(deps.now ?? Date.now()));
@@ -4232,6 +4308,7 @@ function applyReleasedLocked(dir: string, root: string, verdict: ScratchVerdict,
 	const finalRecord = clearAfter === true ? readReleaseRecord(moved) : null;
 	if (clearAfter !== true || inodeOf(moved) !== identity || finalRecord?.markerText !== released.markerText ||
 		finalRecord.ownerText !== released.ownerText || transferChanged(transfer, moved) ||
+		(creator !== undefined && ownerSessionLive(released.owner, creator, deps.liveness) !== false) ||
 		lstatSync(dir, { throwIfNoEntry: false }) !== undefined) {
 		const error = rollbackQuarantine(moved, dir, identity);
 		return error === null ? fail("final-recheck-refused") : fail("quarantine-rollback-failed", error, moved);
@@ -4242,7 +4319,8 @@ function applyReleasedLocked(dir: string, root: string, verdict: ScratchVerdict,
 
 
 function ownerSnapshot(owner: ScratchOwner): string {
-	return [owner.pid, owner.processStart ?? "", owner.label, owner.repo, owner.createdAt, owner.argv0 ?? "", owner.agent ?? "", owner.session ?? ""].join("\n");
+	return [owner.pid, owner.processStart ?? "", owner.label, owner.repo, owner.createdAt, owner.argv0 ?? "",
+		owner.agent ?? "", owner.session ?? "", owner.creatorSession ?? ""].join("\n");
 }
 
 /** Atomic quarantine + full recheck, then delete, under the dir's users lock. Returns the terminal action. */
@@ -4358,6 +4436,10 @@ function applyReapLocked(dir: string, root: string, verdict: ScratchVerdict, dep
 			detail: `final proof timed out (lsof ${scaledLsofMs(deps)} ms)` };
 	}
 	if (finalClear !== true) return refuseFinal();
+	if (finalOwner !== null) {
+		const creator = childCreatorSession(finalOwner);
+		if (creator !== undefined && ownerSessionLive(finalOwner, creator, deps.liveness) !== false) return refuseFinal();
+	}
 	if (inodeOf(deleting) !== identity || readText(join(deleting, ".owner")) !== finalText ||
 		lstatSync(dir, { throwIfNoEntry: false }) !== undefined) return refuseFinal();
 	try {
@@ -4803,7 +4885,7 @@ export function inspectOne(dir: string, root: string, deps: InspectDeps, nameReq
 		if (released.legacy) return { dir, action: "QUARANTINE", reason: "owner-released-would-quarantine", owner: released.owner, sizeBytes: inspectionSize(dir, deps) };
 		// SCRATCHREAP2: a structured release is authority to collect, not proof the owner is gone.
 		// Quarantine waits for proven death/reuse; a live or unproven owner stays with evidence.
-		const assessment = assessOwnerRemoval(released.owner, deps);
+		const assessment = assessOwnerRemoval(dir, released.owner, deps);
 		if (assessment.blocked) return { dir, action: assessment.blocked.action, reason: assessment.blocked.reason,
 			owner: released.owner, sizeBytes: inspectionSize(dir, deps), ownerLiveness: assessment.evidence };
 		return { dir, action: "QUARANTINE", reason: "owner-released-would-quarantine",
@@ -5080,11 +5162,9 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 	const leases = new Map<string, boolean | null>();
 	const deferred: number[] = [];
 	const leaseVeto = (owner: ScratchOwner | null): string | null => {
-		if (owner?.session == null) return "owner-seat-liveness-unproven";
-		const seat = leases.get(owner.session);
-		const creator = owner.creatorSession === undefined ? seat : leases.get(owner.creatorSession);
-		if (seat === true || creator === true) return "owner-seat-alive";
-		return seat === false && creator === false ? null : "owner-seat-liveness-unproven";
+		const session = owner?.creatorSession ?? owner?.session;
+		const live = session == null ? undefined : leases.get(session);
+		return live === false ? null : live === true ? "owner-seat-alive" : "owner-seat-liveness-unproven";
 	};
 	const snapDeps: InspectDeps = { ...deps, run, previewTree, lsofSnapshot: snapshot,
 		...(scoped === undefined ? {} : { scopedLsof: scoped.scan }),
@@ -5154,7 +5234,8 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 	const partial = !scanComplete || !buckets.readable || (buckets.unknownSizeEntries ?? 0) > 0
 		|| sessions.some(row => row.sizeStatus === "UNKNOWN")
 		|| deferred.some(index => {
-			const session = sessions[index]!.owner?.session;
+			const owner = sessions[index]!.owner;
+			const session = owner?.creatorSession ?? owner?.session;
 			return session != null && leases.get(session) !== false;
 		});
 	for (const index of deferred) {
