@@ -184,6 +184,7 @@ test("checks the exact candidate with the base-registered push check before publ
 	}
 	expect(remoteHead(work)).toBe(data.commit);
 });
+// Floor 120: three sequential 30 s verdict runs plus fixture overhead.
 test("contradictory cached PASS evidence is a cache miss and cannot publish", () => {
 	const { work } = fixture();
 	writeFileSync(join(work, "suite-contract.txt"), "FAIL\n");
@@ -222,7 +223,7 @@ test("contradictory cached PASS evidence is a cache miss and cannot publish", ()
 	});
 	expect(missing.rc, fixtureDecoder.decode(missing.stdout) + fixtureDecoder.decode(missing.stderr)).toBe(1);
 	expect(fixtureDecoder.decode(missing.stdout) + fixtureDecoder.decode(missing.stderr)).toContain("cache miss");
-});
+}, fixtureDeadlineS(120) * 1000);
 // Floor 120: three sequential verdict runs at floor_s 30 each plus fixture overhead; the old
 // floor-35 watchdog could fire before the third run finished (RELFLAKE1, failed at 35,003 ms).
 test("missing or corrupt suite logs are not reused as cached PASS", async () => {
@@ -375,6 +376,7 @@ test("refuses publication when inherited hook attribution is ambiguous", () => {
 	expect(remoteHead(work)).toBe(before);
 });
 
+// Floor 120: the 10 s apply check and 30 s land run share this cap with fixture setup and readback.
 test("reconstructs only caller-selected hunks onto local main and publishes main", () => {
 	const setup = hunkSetup("shift");
 	const { work, fakeBin, bare, base, patch } = setup;
@@ -436,4 +438,4 @@ test("reconstructs only caller-selected hunks onto local main and publishes main
 	expect(readFileSync(join(work, "untouched.txt"), "utf8")).toBe("unstaged worktree bytes\n");
 	expect(readFileSync(join(work, "service.txt"), "utf8")).toBe(EXPECTED_SERVICE);
 	expect(git(work, ["status", "--porcelain"])).toBe(statusBefore);
-});
+}, fixtureDeadlineS(120) * 1000);
