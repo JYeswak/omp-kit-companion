@@ -4,7 +4,7 @@
 scripts/full-suite-verdict.sh drives it; nothing here decides a verdict. The workers are the enabled
 rch workers tagged linux (``rch workers list --json``; FULL_SUITE_REMOTE_WORKERS="user@host ..." names
 them instead), reached as the unprivileged suite user that scripts/suite-worker-setup.sh created, and
-admitted only when their /opt/omp-kit-suite/READY.json carries exactly this tree's CI pins and they
+admitted only when READY.json in their selected test role carries this tree's exact pins and they
 have the disk and memory a shard needs. FULL_SUITE_REMOTE_SSH names an ssh-compatible transport
 (default ssh). FULL_SUITE_REMOTE_JOBS sets each worker's pool width (default: its cores minus one, at most 4).
 
@@ -51,29 +51,139 @@ SCRIPTS = Path(__file__).resolve().parent
 MAX_JSON_BYTES = 4 << 20
 MAX_FETCH_BYTES = 256 << 20
 SUITE_USER = "omp-suite"
-READY_PATH = "/opt/omp-kit-suite/READY.json"
-# CI's ubuntu runner brings its own Node; a worker gets this pinned build (nodejs.org SHASUMS256.txt).
-NODE_VERSION = "22.23.2"
-NODE_SHA256 = "d60acfe00a2932254bb0ad20e01b0d74397a0875595de719654b214f4b03f307"
-# The push regexploit gate and its suites need python3.11 and regexploit-js (the Mac's omp-kit-regex-tools venv:
-# regexploit 1.0.0 on Python 3.11.18); a worker builds the same venv with uv (sha256-checked release).
-UV_VERSION = "0.13.7"
-PYTHON311_VERSION = "3.11.18"
-REGEXPLOIT_VERSION = "1.0.0"
-# diagnostics.test.ts exercises the rch client (`missing rch` without it); the Mac carries rch 2.1.34.
-RCH_VERSION = "2.1.34"
+READY_PATH = ".local/share/omp-kit/test-role/active/READY.json"
+ROLE_KEYS = {
+    "node": "node", "npm": "npm", "bun": "bun", "omp": "omp", "typescript": "ts",
+    "typescript-language-server": "tsls", "br": "br", "python311": "python311",
+    "uv": "uv", "regexploit": "regexploit", "rch": "rch", "shellcheck": "shellcheck",
+}
+ROLE_REFUSED = 25
+READY_REFUSED = 26
 # A shard needs its archive, per-file scratch and logs: measured peaks stay far below these floors.
 MIN_FREE_KIB = 3 << 20
 MIN_AVAILABLE_KIB = 1536 << 10
 NO_WORKER = 3
-PROBE_DEADLINE_S = 30
+PROBE_DEADLINE_S = 10
 TRANSFER_DEADLINE_S = 300
 PRIORITY_SECONDS = 3
 PRIORITY_BYTES = 32 << 20
 SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
                "-o", "ServerAliveCountMax=8")
 # Worker-side commands are fixed programs; every variable part is a positional argument.
-PROBE = ('cat "$1"; echo; echo "@@disk $(df -Pk "$HOME/work" | awk \'NR == 2 { print $4 }\')"; '
+# This same runtime check runs in the planning probe, under the shard lock, and for
+# diagnostic inventory. Only the shipped fixed-env policy supplies the suite PATH.
+ROLE_RUNTIME = r'''
+import json, os, re, shutil, signal, subprocess, sys, time
+from pathlib import Path
+
+pins = json.loads(sys.argv[1])
+ready = Path.home() / sys.argv[2]
+mode = sys.argv[3]
+check = mode == "check"
+enforce = check or mode == "check-role"
+if check:
+    marker = ",".join(f"{key}={pins[key]}" for key in sorted(pins)) + ",worker_tools=3"
+    if not ready.parent.is_symlink() or ready.parent.resolve().name != pins["role_digest"]:
+        print("active selector does not name this tree's exact test role", file=sys.stderr)
+        sys.exit(26)
+    try:
+        with ready.open("rb") as handle:
+            record = json.loads(handle.read(65537))
+        valid = isinstance(record, dict) and record.get("pins") == marker
+    except (OSError, ValueError):
+        valid = False
+    if not valid:
+        print("not set up for this tree's CI pins (run scripts/suite-worker-setup.sh)", file=sys.stderr)
+        sys.exit(26)
+
+deadline = time.monotonic() + 5
+
+def output(command):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    try:
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, start_new_session=True) as child:
+            try:
+                value = child.communicate(timeout=remaining)[0]
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                return None
+        return value.decode("utf-8").strip() if child.returncode == 0 else None
+    except (OSError, UnicodeError):
+        return None
+
+def role_path(command):
+    return not check or shutil.which(command) == str(ready.parent / "bin" / command)
+
+def version(command, prefix="", suffix=""):
+    if not role_path(command):
+        return None
+    value = output([command, "--version"])
+    match = re.fullmatch(re.escape(prefix) + r"([0-9]+\.[0-9]+\.[0-9]+)" + suffix, value or "")
+    return match[1] if match else None
+
+def require_version(name, key, actual):
+    if actual != pins[key]:
+        print(f"{name}: expected {pins[key]}, observed {actual or 'missing or unverified'}", file=sys.stderr)
+        sys.exit(25)
+
+def omp_version():
+    return version("omp", "omp/")
+
+if mode == "check-omp":
+    require_version("omp", "omp", omp_version())
+    sys.exit(0)
+
+
+def regexploit():
+    scanner = shutil.which("regexploit")
+    if not role_path("regexploit") or not role_path("regexploit-js"):
+        return None
+    if not scanner or output([scanner, "--help"]) is None or output(["regexploit-js", "--help"]) is None:
+        return None
+    # The resolved console script's sibling Python loads the provisioned venv, not
+    # the system environment of a possibly symlinked python3.11.
+    python = Path(scanner).resolve().with_name("python")
+    return output([str(python), "-I", "-c", 'from importlib.metadata import version; print(version("regexploit"))'])
+
+tools = (
+    ("node", "node", lambda: version("node", "v")),
+    ("npm", "npm", lambda: version("npm")),
+    ("bun", "bun", lambda: version("bun")),
+    ("omp", "omp", omp_version),
+    ("typescript", "ts", lambda: version("tsc", "Version ")),
+    ("typescript-language-server", "tsls", lambda: version("typescript-language-server")),
+    ("br", "br", lambda: version("br", "br ")),
+    ("python311", "python311", lambda: version("python3.11", "Python ")),
+    ("uv", "uv", lambda: version("uv", "uv ", r"(?: [^\n]*)?")),
+    ("regexploit", "regexploit", regexploit),
+    ("rch", "rch", lambda: version("rch", "rch ", r"(?: [^\n]*)?")),
+    ("shellcheck", "shellcheck",
+     lambda: pins["shellcheck"] if output(["docker", "image", "inspect", pins["shellcheck"]]) is not None else None),
+)
+observed = {}
+for name, key, read in tools:
+    actual = read()
+    if enforce:
+        require_version(name, key, actual)
+    observed[name] = actual
+if check:
+    for command in ("tsserver", "git", "gh", "bwrap"):
+        if shutil.which(command) is None:
+            print(f"{command}: missing from qualification PATH", file=sys.stderr)
+            sys.exit(25)
+elif not enforce:
+    print(json.dumps(observed, sort_keys=True))
+'''
+ROLE_SHELL = 'set -eu; eval "$1"; exec python3 -I -B -c "$2" "$3" "$4" "$5"'
+ROLE_CALL = 'env -i HOME="$HOME" /bin/sh -c ' + shlex.quote(ROLE_SHELL) + ' ROLE_RUNTIME '
+PROBE = ('set -eu; ' + ROLE_CALL + '"$2" "$3" "$4" "$1" check; '
+         'echo "@@disk $(df -Pk "$HOME/work" | awk \'NR == 2 { print $4 }\')"; '
          'echo "@@mem $(awk \'$1 == "MemAvailable:" { print $2 }\' /proc/meminfo)"; echo "@@cpu $(nproc)"')
 UPLOAD = ('set -eu; d="$HOME/work/$1"; mkdir "$d"; '
           'printf "%s\\n" "$2" >"$d/identity.next"; mv "$d/identity.next" "$d/identity"; '
@@ -102,16 +212,19 @@ UNSTARTED = '[ ! -e "$d/state" ] && [ ! -e "$d/state.next" ] || exit 23; '
 WRITE_STATE = "python3 -c " + shlex.quote(TRANSITION) + ' "$d" '
 WORKER_CLOCK = "python3 -c " + shlex.quote("import time; print(time.monotonic_ns())")
 START = ('set -eu; ' + ATTEMPT_CHECK + UNSTARTED + '[ -f "$d/uploaded" ]; '
-         + WRITE_STATE + 'STARTED "$6"; '
+         'clock=$(' + WORKER_CLOCK + '); [ "$6" -gt "$clock" ] || exit 24; '
          'mkdir "$d/a" "$d/judge"; tar -xzf "$d/cand.tar.gz" -C "$d/a"; '
          'tar -xzf "$d/git.tar.gz" -C "$d/a"; tar -xzf "$d/judge.tar.gz" -C "$d/judge"; '
+         'policy=$(cat "$d/judge/scripts/fixed-env.sh") || exit 25; '
+         'if ! ' + ROLE_CALL + '"$policy" ' + shlex.quote(ROLE_RUNTIME) + ' "$7" "$8" check; then exit 25; fi; '
          'clock=$(' + WORKER_CLOCK + '); remaining=$(( ($6 - clock) / 1000000000 )); '
          '[ "$remaining" -gt 0 ] || exit 24; '
+         + WRITE_STATE + 'STARTED "$6"; '
          'exec env FULL_SUITE_JOBS="$5" FULL_SUITE_TIMEOUT_SECS="$remaining" FULL_SUITE_SHARD_RUN_ID="$1" '
          'sh "$d/judge/scripts/full-suite-verdict.sh" --repo "$d/a" --commit "$3" --judge-role "$4" '
          '--archive-dir "$d/a" --shard-files "$d/files.list" --shard-out "$d/out"')
 SHARD = ('set -eu; wait=$6; clock=$(' + WORKER_CLOCK + '); deadline=$(( clock + wait * 1000000000 )); '
-         'set -- sh -c ' + shlex.quote(START) + ' suite-attempt "$1" "$2" "$3" "$4" "$5" "$deadline"; '
+         'set -- sh -c ' + shlex.quote(START) + ' suite-attempt "$1" "$2" "$3" "$4" "$5" "$deadline" "$7" "$8"; '
          'if [ "${LC_ALL+x}" = x ]; then set -- "LC_ALL=$LC_ALL" "$@"; else set -- -u LC_ALL "$@"; fi; '
          'LC_ALL=C exec flock --verbose -w "$wait" "$HOME/work/.suite.lock" env "$@"')
 FENCE_LOCKED = ('set -eu; ' + ATTEMPT_CHECK + UNSTARTED + '[ -f "$d/uploaded" ]; '
@@ -211,21 +324,42 @@ def load_module(name: str, filename: str):
 
 
 def ci_pins(root: Path) -> dict[str, str]:
-    """The exact pins .github/workflows/ci.yml installs for its ubuntu cli-contracts legs."""
-    ci = read_text(root / ".github" / "workflows" / "ci.yml")
-    lsp = re.search(r'npm install --global "@oh-my-pi/pi-coding-agent@\$\{OMP_VERSION\}" '
-                    r'typescript-language-server@([0-9.]+) typescript@([0-9.]+)', ci)
-    br_step = ci.split("- name: Install pinned br for policy-gate tests", 1)
-    br = re.search(r'ver="([0-9.]+)"', br_step[1]) if len(br_step) == 2 else None
-    compat = json.loads(read_text(root / "scripts" / "omp-compat.json"))
-    bun = read_text(root / ".bun-version").strip()
-    # commit-preflight's pinned shellcheck engine (its shell gate runs it under Docker).
-    shellcheck = re.search(r"'(koalaman/shellcheck:v[0-9.]+)'", read_text(root / "scripts" / "commit-preflight.py"))
-    if lsp is None or br is None or shellcheck is None or not isinstance(compat.get("certified"), str) or not bun:
-        raise ValueError("ci.yml, omp-compat.json, commit-preflight.py or .bun-version no longer names the worker pins")
-    return {"bun": bun, "omp": compat["certified"], "tsls": lsp.group(1), "ts": lsp.group(2), "br": br.group(1),
-            "node": NODE_VERSION, "node_sha256": NODE_SHA256, "shellcheck": shellcheck.group(1),
-            "uv": UV_VERSION, "python311": PYTHON311_VERSION, "regexploit": REGEXPLOIT_VERSION, "rch": RCH_VERSION}
+    """Read the test role once; OMP compatibility is a separate authority."""
+    role_text = read_text(root / "scripts" / "test-role.json")
+
+    def unique(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError(f"test-role.json repeats {key!r}")
+            obj[key] = value
+        return obj
+
+    doc = json.loads(role_text, object_pairs_hook=unique)
+    if not isinstance(doc, dict) or doc.keys() != {"test_role", "tools"}:
+        raise ValueError("test-role.json must contain exactly test_role and tools")
+    role, tools = doc["test_role"], doc["tools"]
+    if (not isinstance(role, dict) or role.keys() != {"schema_version", "node_sha256"}
+            or type(role["schema_version"]) is not int or role["schema_version"] != 1):
+        raise ValueError("test-role.json has an unsupported test_role schema")
+    hashes = role["node_sha256"]
+    if (not isinstance(hashes, dict) or hashes.keys() != {"darwin-arm64", "linux-x64"}
+            or not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                       for value in hashes.values())):
+        raise ValueError("test-role.json needs SHA-256 for both supported Node archives")
+    if not isinstance(tools, dict) or tools.keys() != ROLE_KEYS.keys():
+        raise ValueError("test-role.json must name exactly the required tools")
+    pins = {}
+    for tool, key in ROLE_KEYS.items():
+        entry = tools[tool]
+        pattern = r"koalaman/shellcheck:v[0-9]+\.[0-9]+\.[0-9]+" if key == "shellcheck" else r"[0-9]+\.[0-9]+\.[0-9]+"
+        if (not isinstance(entry, dict) or entry.keys() != {"version", "receipt"}
+                or not isinstance(entry["version"], str) or not re.fullmatch(pattern, entry["version"])
+                or not isinstance(entry["receipt"], str) or not entry["receipt"].strip()):
+            raise ValueError(f"test-role.json has an invalid pin or receipt for {tool}")
+        pins[key] = entry["version"]
+    return {**pins, "node_sha256": hashes["linux-x64"],
+            "role_digest": hashlib.sha256(role_text.encode("utf-8")).hexdigest()}
 
 
 def pins_marker(pins: dict[str, str]) -> str:
@@ -277,37 +411,36 @@ def default_pool_width(cpus: int) -> int:
     return max(1, min(4, cpus - 1))
 
 
-def probe(target: str, marker: str) -> tuple[str, int, str]:
-    """(target, pool width, "") when admitted, else (target, 0, reason)."""
+def probe(target: str, policy: str, pins_json: str) -> tuple[str, int, str, bool]:
+    """Return worker, slots, refusal reason, and whether refusal permits ordinary local fallback."""
     try:
-        result = remote(target, PROBE, READY_PATH, deadline_s=PROBE_DEADLINE_S)
+        result = remote(target, PROBE, READY_PATH, policy, ROLE_RUNTIME, pins_json, deadline_s=PROBE_DEADLINE_S)
     except OSError as error:
-        return target, 0, f"transport failed ({error})"
-    if result.timed_out:
-        return target, 0, "unreachable (probe timed out)"
+        return target, 0, f"transport failed ({error})", True
+    if result.timed_out or result.truncated:
+        return target, 0, "probe did not complete", False
+    detail = result.stderr.decode("utf-8", "replace").strip()[-300:]
+    if result.rc == READY_REFUSED:
+        return target, 0, detail or "not set up for this tree's CI pins", False
+    if result.rc == ROLE_REFUSED:
+        return target, 0, f"test-role mismatch ({detail})", False
+    if result.rc == 255:
+        return target, 0, f"unreachable (rc={result.rc}: {detail})", True
     if result.rc != 0:
-        return target, 0, f"unreachable (rc={result.rc}: {result.stderr.decode('utf-8', 'replace').strip()[-200:]})"
+        return target, 0, f"probe failed (rc={result.rc}: {detail})", False
     text = result.stdout.decode("utf-8", "replace")
     facts = dict(line[2:].split(" ", 1) for line in text.splitlines() if line.startswith("@@") and " " in line)
-    ready_text = text.split("\n@@", 1)[0].strip()
-    try:
-        ready = json.loads(ready_text) if ready_text else {}
-    except ValueError:
-        ready = {}
-    # Also accept the provisioned v2 record, with every CI pin unchanged.
-    if not isinstance(ready, dict) or ready.get("pins") not in (marker, f"{marker},worker_tools=2"):
-        return target, 0, "not set up for this tree's CI pins (run scripts/suite-worker-setup.sh)"
     try:
         free_kib, available_kib, cpus = int(facts["disk"]), int(facts["mem"]), int(facts["cpu"])
     except (KeyError, ValueError):
-        return target, 0, "probe output is incomplete"
+        return target, 0, "probe output is incomplete", False
     if free_kib < MIN_FREE_KIB:
-        return target, 0, f"only {free_kib >> 20} GiB free in the work root"
+        return target, 0, f"only {free_kib >> 20} GiB free in the work root", True
     if available_kib < MIN_AVAILABLE_KIB:
-        return target, 0, f"only {available_kib >> 10} MiB memory available (rch builds share these workers)"
+        return target, 0, f"only {available_kib >> 10} MiB memory available (rch builds share these workers)", True
     jobs = os.environ.get("FULL_SUITE_REMOTE_JOBS", "")
     width = int(jobs) if jobs.isdigit() and int(jobs) > 0 else default_pool_width(cpus)
-    return target, width, ""
+    return target, width, "", False
 
 
 def timing_hints(cache_dir: Path, selected: list[str]) -> dict[str, float]:
@@ -485,20 +618,27 @@ def plan(args: argparse.Namespace) -> int:
     if not targets:
         say(f"off ({source}); running {here} on this host")
         return NO_WORKER
-    marker = pins_marker(ci_pins(SCRIPTS.parent))
+    pins_json = json.dumps(ci_pins(SCRIPTS.parent), separators=(",", ":"))
+    policy = read_text(SCRIPTS / "fixed-env.sh")
     use_priority = args.archive is not None and args.role == "main" and not args.selection
     with ThreadPoolExecutor(max_workers=len(targets) + int(use_priority)) as pool:
         pending = pool.submit(bounded_priorities, args, files) if use_priority else None
-        probes = list(pool.map(lambda target: probe(target, marker), targets))
+        probes = list(pool.map(lambda target: probe(target, policy, pins_json), targets))
         try:
             priority = pending.result(timeout=PRIORITY_SECONDS + 1) if pending is not None else []
         except TimeoutError:
             say("advisory priorities unavailable; using the original timing order")
             priority = []
-    widths = {target: width for target, width, _reason in probes if width}
-    for target, width, reason in probes:
+    widths = {target: width for target, width, _reason, _fallback in probes if width}
+    for target, width, reason, _fallback in probes:
         say(f"worker {target}: " + (f"admitted, {width} slots" if width else f"not used: {reason}"))
+    if args.require_role_fleet and len(widths) != len(targets):
+        say(f"RELEASE_ROLE_DRIFT: only {len(widths)}/{len(targets)} workers verified; no tests started")
+        return ROLE_REFUSED
     if not widths:
+        if any(not fallback for _, _, _, fallback in probes):
+            say("NO_JUDGEMENT: no worker passed the pinned test role; no local fallback")
+            return 1
         say(f"off (no {source} worker is ready and reachable); running {here} on this host")
         return NO_WORKER
     local = set(required)
@@ -513,7 +653,7 @@ def plan(args: argparse.Namespace) -> int:
                 "checks": args.checks, "cache_dir": args.cache_dir, "local_required": required,
                 "shards": [{"worker": target, "jobs": widths[target], "files": names}
                            for target, names in sorted(shards.items())],
-                "admitted_workers": widths}
+                "admitted_workers": widths, "tool_pins": json.loads(pins_json)}
     (out / "plan.json").write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
     (out / "remote-files").write_text("".join(path + "\n" for names in shards.values() for path in names))
     for target, names in sorted(shards.items()):
@@ -701,7 +841,8 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity
     with phases.measure("execute", target) as row:
         row.update(deadline_s=remaining, worker_deadline_s=remaining - 30)
         result = remote(target, SHARD, run_id, identity, plan_doc["commit"], plan_doc["role"], str(shard["jobs"]),
-                        str(remaining - 30), deadline_s=remaining, max_output_bytes=8 << 20, on_output=on_output)
+                        str(remaining - 30), json.dumps(plan_doc["tool_pins"], separators=(",", ":")), READY_PATH,
+                        deadline_s=remaining, max_output_bytes=8 << 20, on_output=on_output)
         record_rpc(row, result)
         # The stock flock trailer is timing only; a failed transport does not prove a start.
         if row["status"] == "OK" and not result.truncated:
@@ -709,6 +850,9 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity
                                rb"flock: executing env\n\Z", result.stdout[-96:])
             if timing:
                 row["worker_lock_wait_us"] = int(timing[1]) * 1_000_000 + int(timing[2])
+    if result.rc == ROLE_REFUSED and not result.timed_out and not result.truncated:
+        detail = result.stderr.decode("utf-8", "replace").strip()[-300:]
+        raise ValueError(f"NO_JUDGEMENT: pinned worker tools failed before judge start ({detail})")
     # SSH can lose the reply after the judge atomically wrote its result. Fetch only the original
     # attempt, once. Missing/partial evidence neither authorizes a retry nor grants cleanup custody.
     recover = result.rc == 255 or result.timed_out
@@ -928,6 +1072,12 @@ def main(argv: list[str] | None = None) -> int:
     pins_cmd = actions.add_parser("pins")
     pins_cmd.add_argument("--root", default=str(SCRIPTS.parent))
     pins_cmd.add_argument("--marker", action="store_true")
+    runtime_cmd = actions.add_parser("runtime", help="read the actual test-role tools on the fixed PATH")
+    runtime_cmd.add_argument("--root", default=str(SCRIPTS.parent))
+    runtime_mode = runtime_cmd.add_mutually_exclusive_group(required=True)
+    runtime_mode.add_argument("--json", action="store_true", help="report observed tool versions")
+    runtime_mode.add_argument("--check-omp", action="store_true", help="require the actual coordinator OMP version")
+    runtime_mode.add_argument("--check-role", action="store_true", help="require all actual coordinator tool versions")
     workers_cmd = actions.add_parser("workers")
     workers_cmd.add_argument("--format", choices=("ssh", "json"), default="json")
     plan_cmd = actions.add_parser("plan")
@@ -936,6 +1086,7 @@ def main(argv: list[str] | None = None) -> int:
         plan_cmd.add_argument(name, required=True)
     plan_cmd.add_argument("--archive", default=os.environ.get("FULL_SUITE_PRIORITY_ARCHIVE"))
     plan_cmd.add_argument("--selection", action="store_true")
+    plan_cmd.add_argument("--require-role-fleet", action="store_true", help=argparse.SUPPRESS)
     priorities_cmd = actions.add_parser("priorities", help=argparse.SUPPRESS)
     for name in ("--tree", "--cache-dir"):
         priorities_cmd.add_argument(name, required=True)
@@ -951,6 +1102,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "pins":
             pins = ci_pins(Path(args.root))
             print(pins_marker(pins) if args.marker else " ".join(f"{key}={value}" for key, value in pins.items()))
+            return 0
+        if args.action == "runtime":
+            root = Path(args.root)
+            policy = read_text(root / "scripts" / "fixed-env.sh")
+            observed = run(["env", "-i", f"HOME={Path.home()}", "/bin/sh", "-c", ROLE_SHELL, "ROLE_RUNTIME",
+                            policy, ROLE_RUNTIME, json.dumps(ci_pins(root)), READY_PATH,
+                            "check-role" if args.check_role else "check-omp" if args.check_omp else "observe"],
+                           deadline_s=PROBE_DEADLINE_S, max_output_bytes=16384)
+            if (args.check_role or args.check_omp) and observed.rc == ROLE_REFUSED:
+                sys.stderr.buffer.write(observed.stderr)
+                return ROLE_REFUSED
+            if observed.rc != 0 or observed.truncated or observed.timed_out:
+                raise ValueError("fixed-environment runtime inventory did not complete")
+            sys.stdout.buffer.write(observed.stdout)
             return 0
         if args.action == "workers":
             workers = rch_workers()

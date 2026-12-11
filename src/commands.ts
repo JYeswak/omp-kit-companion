@@ -1352,7 +1352,7 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--tool", value: "NAME", description: "Tool or Homebrew formula that was upgraded" },
 		], example: "omp-kit infra upgrade-verify --tool simdjson --json", runnable: false, dataSchema: infraData },
 		{ name: "pin", description: "Show pinned toolchain versions and drift against installed", usage: "infra pin [--file PATH]", flags: [
-			{ name: "--file", value: "PATH", description: "Pin file to read (default: kit .omp/infra-pins.toml)" },
+			{ name: "--file", value: "PATH", description: "Pin file to read (default: kit scripts/test-role.json)" },
 		], example: "omp-kit infra pin --json", runnable: false, dataSchema: infraData },
 		{ name: "check", description: "Run the ladder with a candidate binary first on PATH and name the failing stage", usage: "infra check --tool NAME --candidate VERSION --binary PATH [--prefix DIR] [--wait] [--force]", flags: [
 			{ name: "--tool", value: "NAME", description: "Tool to check (bun, typescript-language-server)" },
@@ -1363,16 +1363,18 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--wait-timeout-min", value: "N", description: "Minutes to wait for quiet with --wait (default 120)" },
 			{ name: "--force", description: "Run now above the load limit; the verdict is INCONCLUSIVE" },
 		], example: "omp-kit infra check --tool bun --candidate 1.5.0 --binary /tmp/bun-1.5.0/bun --json", runnable: false, dataSchema: infraData },
-		{ name: "promote", description: "Certify a checked candidate: update the pin with receipt (human only)", usage: "infra promote --tool NAME --candidate VERSION --binary PATH --human --apply --yes", flags: [
+		{ name: "promote", description: "Certify a checked candidate in an editable standalone pin file (human only)", usage: "infra promote --tool NAME --candidate VERSION --binary PATH --file PATH --human --apply --yes", flags: [
 			{ name: "--tool", value: "NAME", description: "Tool to promote" },
 			{ name: "--candidate", value: "VERSION", description: "Checked version to certify" },
 			{ name: "--binary", value: "PATH", description: "Candidate binary (re-verified before certifying)" },
+			{ name: "--file", value: "PATH", description: "Editable standalone pin file; the packaged test role is immutable" },
 			{ name: "--human", description: "Explicit human authorization: Josh promotes, agents prepare" },
 			{ name: "--apply", description: "Request the guarded pin update" },
 			{ name: "--yes", description: "Confirm the pin update in noninteractive mode" },
-		], example: "omp-kit infra promote --tool bun --candidate 1.5.0 --binary /tmp/bun-1.5.0/bun --human --apply --yes --json", runnable: false, mutation: true, dataSchema: infraData },
+		], example: "omp-kit infra promote --tool bun --candidate 1.5.0 --binary /tmp/bun-1.5.0/bun --file /path/to/pins.toml --human --apply --yes --json", runnable: false, mutation: true, dataSchema: infraData },
 		{ name: "undo", description: "Restore the pin file from a promote backup", usage: "infra undo --receipt PATH --apply --yes", flags: [
 			{ name: "--receipt", value: "PATH", description: "Promote receipt naming the backup to restore" },
+			{ name: "--file", value: "PATH", description: "Optional: must match the original editable path named in the receipt" },
 			{ name: "--apply", description: "Request the guarded restore" },
 			{ name: "--yes", description: "Confirm the restore in noninteractive mode" },
 		], example: "omp-kit infra undo --receipt PATH --apply --yes --json", runnable: false, mutation: true, dataSchema: infraData },

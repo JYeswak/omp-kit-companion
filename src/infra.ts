@@ -11,8 +11,22 @@ export interface InfraPin {
 	receipt: string;
 }
 
+const NODE_PLATFORMS = ["darwin-arm64", "linux-x64"] as const;
+const TEST_ROLE_TOOLS = [
+	"node", "npm", "bun", "omp", "typescript", "typescript-language-server", "br", "python311",
+	"uv", "regexploit", "rch", "shellcheck",
+] as const;
+type NodePlatform = (typeof NODE_PLATFORMS)[number];
+
+const SHA256 = /^[0-9a-f]{64}$/;
+
+interface TestRole {
+	nodeSha256: Record<NodePlatform, string>;
+}
+
 export interface InfraPins {
 	tools: Record<string, InfraPin>;
+	testRole?: TestRole;
 }
 
 export interface InfraDrift {
@@ -29,11 +43,27 @@ function isPin(value: unknown): value is InfraPin {
 		typeof value.receipt === "string" && value.receipt.length > 0;
 }
 
+/** One test role owns the pair of Node archives; npm comes from those same archives. */
+function parseTestRole(value: unknown, tools: InfraPins["tools"]): TestRole | null {
+	if (typeof value !== "object" || value === null || Array.isArray(value) ||
+		!("schema_version" in value) || value.schema_version !== 1 ||
+		!("node_sha256" in value) || Object.keys(value).length !== 2) return null;
+	const digests = value.node_sha256;
+	if (typeof digests !== "object" || digests === null || Array.isArray(digests) ||
+		Object.keys(digests).length !== NODE_PLATFORMS.length) return null;
+	if (Object.keys(tools).length !== TEST_ROLE_TOOLS.length ||
+		TEST_ROLE_TOOLS.some((name) => !Object.hasOwn(tools, name))) return null;
+	if (!("darwin-arm64" in digests) || !("linux-x64" in digests)) return null;
+	const darwin = digests["darwin-arm64"], linux = digests["linux-x64"];
+	if (typeof darwin !== "string" || typeof linux !== "string" || !SHA256.test(darwin) || !SHA256.test(linux)) return null;
+	return { nodeSha256: { "darwin-arm64": darwin, "linux-x64": linux } };
+}
+
 /** Parse pin file text; null when missing, malformed, or carrying no pins. */
 export function parseInfraPins(text: string): InfraPins | null {
 	let parsed: unknown;
 	try {
-		parsed = Bun.TOML.parse(text);
+		parsed = text.trimStart().startsWith("{") ? JSON.parse(text) : Bun.TOML.parse(text);
 	} catch {
 		return null;
 	}
@@ -47,6 +77,10 @@ export function parseInfraPins(text: string): InfraPins | null {
 		if (!isPin(value)) return null;
 		pins[name] = { version: value.version, receipt: value.receipt };
 	}
+	if ("test_role" in parsed) {
+		const testRole = parseTestRole(parsed.test_role, pins);
+		return testRole ? { tools: pins, testRole } : null;
+	}
 	return { tools: pins };
 }
 
@@ -55,7 +89,8 @@ export function diffInfraPins(pins: InfraPins, installed: Record<string, string 
 	const drift: InfraDrift[] = [];
 	for (const [tool, pin] of Object.entries(pins.tools).sort(([a], [b]) => a.localeCompare(b))) {
 		const have = installed[tool] ?? null;
-		if (have !== pin.version) drift.push({ tool, pinned: pin.version, installed: have });
+		const comparable = pins.testRole && tool === "node" ? have?.replace(/^v/, "") : have;
+		if (comparable !== pin.version) drift.push({ tool, pinned: pin.version, installed: have });
 	}
 	return drift;
 }
@@ -98,10 +133,10 @@ export async function checkInfraCandidate(input: {
 	/** The run was forced above the load limit: stages are evidence, never a verdict. */
 	forcedHighLoad?: boolean;
 }): Promise<InfraCheckReport> {
-	const out = await input.exec.run(["/bin/sh", "scripts/ladder.sh"], {
+	const { code, out } = await input.exec.run(["/bin/sh", "scripts/ladder.sh"], {
 		cwd: input.repoRoot,
 		env: { ...input.baseEnv, PATH: `${input.pathPrefix}/bin:${input.baseEnv["PATH"] ?? "/usr/bin:/bin"}` },
-	}).then(result => result.out).catch((error: unknown) => `RED ladder-spawn producer_rc=1\n${error instanceof Error ? error.message : String(error)}`);
+	}).catch((error: unknown) => ({ code: 1, out: `RED ladder-spawn producer_rc=1\n${error instanceof Error ? error.message : String(error)}` }));
 	const stages: LadderStage[] = [];
 	for (const line of out.split("\n")) {
 		const green = GREEN_STAGE.exec(line.trim());
@@ -113,15 +148,17 @@ export async function checkInfraCandidate(input: {
 		if (red) stages.push({ label: red[1] ?? "unknown", status: "RED", producerRc: Number(red[2]) });
 	}
 	const failed = stages.find(stage => stage.status === "RED") ?? null;
-	const green = out.split("\n").some(line => line.trim() === "LADDER: GREEN");
+	const stampedGreen = out.split("\n").some(line => line.trim() === "LADDER: GREEN");
+	const green = code === 0 && stampedGreen;
+	const failedStage = failed?.label ?? (green ? null : stampedGreen ? "ladder-exit" : "ladder-incomplete");
 	if (input.forcedHighLoad === true) {
 		return { tool: input.tool, version: input.version, status: "INCONCLUSIVE",
-			failedStage: failed?.label ?? (green ? null : "ladder-incomplete"),
+			failedStage,
 			stages, logTail: out.slice(-2000) };
 	}
 	return { tool: input.tool, version: input.version,
 		status: failed === null && green ? "PASS" : "FAIL",
-		failedStage: failed?.label ?? (green ? null : "ladder-incomplete"),
+		failedStage,
 		stages, logTail: out.slice(-2000) };
 }
 
@@ -132,6 +169,8 @@ export async function checkInfraCandidate(input: {
  * With a receipt, the section's receipt line is set to it as well.
  */
 export function updatePinVersion(text: string, tool: string, version: string, receipt?: string): string | null {
+	const current = parseInfraPins(text);
+	if (!current || current.testRole) return null;
 	const escaped = tool.replace(/[^A-Za-z0-9_-]/g, (char) => `\\${char}`);
 	const lines = text.split("\n");
 	const section = new RegExp(`^\\[tools\\.${escaped}\\]\\s*$`);
@@ -218,6 +257,9 @@ export async function promoteInfra(input: {
 }): Promise<PromoteResult> {
 	if (!input.human) {
 		return { status: "REFUSED", reason: "Human authorization required: Josh promotes, agents prepare the check." };
+	}
+	if (input.pins.testRole) {
+		return { status: "REFUSED", reason: "Test-role tools are promoted together, never one at a time." };
 	}
 	const current = input.pins.tools[input.tool];
 	if (!current) return { status: "REFUSED", reason: `Unknown tool ${input.tool}; the pin file governs the promoted set.` };
