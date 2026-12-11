@@ -661,7 +661,8 @@ if [ -z "$SHARD_OUT" ] && [ -n "$kept_bun$kept_shell$kept_py" ]; then
 			rm -rf "$REMOTE_DIR"; cleanup_archive; fail "the local-required file set is unreadable"; exit 1
 		fi
 		remote_rc=0
-		PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-remote plan --repo "$ROOT" --commit "$COMMIT" --tree "$tree" \
+		FULL_SUITE_PRIORITY_ARCHIVE="$ARCHIVE_DIR" PYTHONPATH="$SCRIPT_DIR" \
+			python3 -B -m full-suite-remote plan --repo "$ROOT" --commit "$COMMIT" --tree "$tree" \
 			--role "$JUDGE_ROLE" --checks "$checks" --files "$REMOTE_DIR/files" \
 			--local-required "$REMOTE_DIR/local-required" --cache-dir "$CACHE_DIR" --out "$REMOTE_DIR" || remote_rc=$?
 		case "$remote_rc" in
@@ -838,12 +839,15 @@ os.execvp(sys.argv[1], sys.argv[1:])' "$@"
 		[ -z "$SHARD_OUT" ] || failure_origin=shard
 		# All languages claim work from the same immutable timing-sorted queue.
 		queue="$METRICS_DIR/queue"
-		KEPT_BUN="$kept_bun" KEPT_SH="$kept_shell" KEPT_PY="$kept_py" CACHE="$CACHE_DIR" ROLE="$JUDGE_ROLE" CHECKS="$checks" SHARD_ORDER="$SHARD_FILES" python3 - <<'PYQUEUE' >"$queue"
+		KEPT_BUN="$kept_bun" KEPT_SH="$kept_shell" KEPT_PY="$kept_py" CACHE="$CACHE_DIR" ROLE="$JUDGE_ROLE" \
+			CHECKS="$checks" SHARD_ORDER="$SHARD_FILES" PRIORITY_FILE="${REMOTE_DIR:+$REMOTE_DIR/priority}" \
+			POOL_JOBS="$POOL_JOBS" PYTHONPATH="$SCRIPT_DIR" python3 -B - <<'PYQUEUE' >"$queue"
 import json, os
 from pathlib import Path
 history = {}
 # Only this judge/role supplies scheduling hints; a hint never supplies a verdict.
-for entry in sorted(Path(os.environ['CACHE']).glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True):
+shard_order = os.environ["SHARD_ORDER"]
+for entry in (() if shard_order else sorted(Path(os.environ['CACHE']).glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)):
     try:
         data = json.loads(entry.read_text())
         # The store also holds non-record JSON (lists); a hint that is not a record is skipped, never fatal.
@@ -861,11 +865,19 @@ items = []
 for kind, key in [('bun','KEPT_BUN'), ('shell','KEPT_SH'), ('python','KEPT_PY')]:
     for index, path in enumerate(os.environ[key].split(), 1):
         items.append((kind, index, path))
-items.sort(key=lambda item: (item[2] in history, -history.get(item[2], 0), item[2]))
-# SUITEREMOTE1: a shard keeps its coordinator's longest-first order (the hints live on the coordinator).
-if os.environ.get('SHARD_ORDER'):
-    order = {path: index for index, path in enumerate(Path(os.environ['SHARD_ORDER']).read_text().split())}
+# A shard already has its complete order from the coordinator; its local cache cannot improve it.
+if shard_order:
+    order = {path: index for index, path in enumerate(Path(shard_order).read_text().split())}
     items.sort(key=lambda item: order[item[2]])
+else:
+    items.sort(key=lambda item: (item[2] in history, -history.get(item[2], 0), item[2]))
+if not shard_order and os.environ["PRIORITY_FILE"] and Path(os.environ["PRIORITY_FILE"]).is_file():
+    from importlib import import_module
+    paths = [item[2] for item in items]
+    priorities = Path(os.environ["PRIORITY_FILE"]).read_text().split()
+    order = import_module("full-suite-remote").promote_front(paths, priorities, int(os.environ["POOL_JOBS"]))
+    items_by_path = {item[2]: item for item in items}
+    items = [items_by_path[path] for path in order]
 for kind, index, path in items:
     print(kind, index, path)
 PYQUEUE

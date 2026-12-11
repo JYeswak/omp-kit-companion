@@ -13,6 +13,7 @@ import { gunzipSync } from "node:zlib";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { atomicDarwinFailureNotice, localFailureBeforeDrain, preflightShortCircuit, remoteFailureBeforeDrain } from "./full-suite-first-failure-fixture.ts";
+import "./full-suite-likely-first-fixture.ts";
 
 const repoRoot = resolve(import.meta.dir, "../..");
 const verdict = join(repoRoot, "scripts", "full-suite-verdict.sh");

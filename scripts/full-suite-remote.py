@@ -33,6 +33,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import stat
 from shutil import copyfileobj
 import sys
 import tarfile
@@ -43,6 +44,7 @@ from typing import Callable, Iterator, Literal, TypedDict
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kitlib_run import RunResult, run  # noqa: E402
 from kitlib_tmp import owned_tmp  # noqa: E402
+import pysafe  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent
 MAX_JSON_BYTES = 4 << 20
@@ -65,6 +67,8 @@ MIN_AVAILABLE_KIB = 1536 << 10
 NO_WORKER = 3
 PROBE_DEADLINE_S = 30
 TRANSFER_DEADLINE_S = 300
+PRIORITY_SECONDS = 3
+PRIORITY_BYTES = 32 << 20
 SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
                "-o", "ServerAliveCountMax=8")
 # Worker-side commands are fixed programs; every variable part is a positional argument.
@@ -318,6 +322,117 @@ def assign(files: list[str], widths: dict[str, int], hints: dict[str, float]) ->
     return {target: names for target, names in shards.items() if names}
 
 
+def promote_front(files: list[str], priority: list[str], width: int) -> list[str]:
+    """Move one slot-width of likely failures, preserving LPT membership and tail order."""
+    if not priority:
+        return files
+    available = set(files)
+    front = [path for path in priority if path in available][:width]
+    if not front:
+        return files
+    moved = set(front)
+    return front + [path for path in files if path not in moved]
+
+
+def priority_capture(argv: list[str | Path], deadline: float, limit: int, stdin: bytes | None = None) -> bytes:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ValueError("priority deadline exhausted")
+    result = run(argv, deadline_s=remaining, grace_s=0.1, max_output_bytes=limit, stdin=stdin)
+    if result.rc != 0 or result.timed_out or result.truncated:
+        raise ValueError("priority input failed, timed out or exceeded its byte budget")
+    return result.stdout
+
+
+def release_priorities(args: argparse.Namespace) -> int:
+    """Read sealed timing advice without spawning children inside the bounded reader."""
+    outcome, raw_history, truncated = pysafe.read_stdin(timeout=PRIORITY_SECONDS, cap_bytes=16 << 10)
+    if outcome != pysafe.OK or truncated:
+        return 1
+    ancestors = {}
+    for row in raw_history.decode("ascii").splitlines()[1:]:
+        tree, sha = row.split()
+        if tree != args.tree:
+            ancestors.setdefault(tree, sha)
+    if not ancestors:
+        print("{}")
+        return 0
+    records = []
+    for entry in Path(args.cache_dir).glob("*.json"):
+        if entry.name.split(".", 1)[0] not in ancestors or ".main." not in entry.name:
+            continue
+        try:
+            info = entry.lstat()
+            if stat.S_ISREG(info.st_mode):
+                records.append((info.st_mtime_ns, info.st_size, entry))
+        except OSError:
+            continue
+    if not records:
+        print("{}")
+        return 0
+    store = load_module("full_suite_priority_store", "full-suite-verdict-store.py")
+    recent: dict[str, None] = {}
+    passed = set()
+    remaining = PRIORITY_BYTES
+    for _, size, entry in sorted(records, reverse=True)[:12]:
+        tree = entry.name.split(".", 1)[0]
+        try:
+            log = entry.with_suffix(".log").lstat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(log.st_mode) or size + log.st_size > remaining:
+            continue
+        remaining -= size + log.st_size
+        verdict, _ = store.validate_record(entry, judge_root=SCRIPTS.parent, tree=tree, role="main",
+                                           exact_filename=True, historical=True, excuse=False)
+        if verdict is None:
+            continue
+        if verdict["verdict"] == "PASS":
+            passed.add(tree)
+        else:
+            for row in verdict["evidence"]["files"]:
+                if row["rc"] != 0:
+                    recent[row["path"]] = None
+    base = next((sha for tree, sha in ancestors.items() if tree in passed), None)
+    print(json.dumps({"base": base, "recent": list(recent)}))
+    return 0
+
+
+def bounded_priorities(args: argparse.Namespace, files: list[str]) -> list[str]:
+    # Share one deadline across owned subprocesses, never a nested group that
+    # can outlive the parent's cancellation.
+    deadline = time.monotonic() + PRIORITY_SECONDS
+    git = ["git", "-C", args.repo]
+    try:
+        history = priority_capture([*git, "log", "--first-parent", "-65", "--format=%T %H", args.commit], deadline, 16 << 10)
+        if history.count(b"\n") <= 1:
+            return []
+        advice = json.loads(priority_capture([sys.executable, "-B", __file__, "priorities",
+                                              "--tree", args.tree, "--cache-dir", args.cache_dir],
+                                             deadline, 128 << 10, history))
+        recent = dict.fromkeys(advice.get("recent", []))
+        base = advice.get("base")
+        if base is not None:
+            changed = priority_capture([*git, "diff", "--name-only", "--no-renames", "-z", base, args.commit],
+                                       deadline, 64 << 10)
+            paths = changed.decode("utf-8").split("\0")[:-1]
+            if paths:
+                status = Path(args.out) / "priority.status"
+                selected = priority_capture(["bun", "run", "--no-env-file", "--config=/dev/null", SCRIPTS / "affected-tests.ts",
+                                             "--root", args.archive, "--order", "distance", "--status-out", status,
+                                             *[item for path in paths for item in ("--changed-file", path)]],
+                                            deadline, 128 << 10)
+                if read_text(status, 1024) != "SELECTED\n":
+                    raise ValueError("priority plan was not selected")
+                recent.update(dict.fromkeys(selected.decode("utf-8").splitlines()))
+        available = set(files)
+        return [path for path in recent if path in available]
+    except (OSError, ValueError):
+        pass
+    say("advisory priorities unavailable; using the original timing order")
+    return []
+
+
 def plan(args: argparse.Namespace) -> int:
     out = Path(args.out)
     files = read_text(Path(args.files)).split()
@@ -334,16 +449,29 @@ def plan(args: argparse.Namespace) -> int:
         say(f"off ({source}); running {here} on this host")
         return NO_WORKER
     marker = pins_marker(ci_pins(SCRIPTS.parent))
-    with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+    use_priority = args.archive is not None and args.role == "main" and not args.selection
+    with ThreadPoolExecutor(max_workers=len(targets) + int(use_priority)) as pool:
+        pending = pool.submit(bounded_priorities, args, files) if use_priority else None
         probes = list(pool.map(lambda target: probe(target, marker), targets))
+        try:
+            priority = pending.result(timeout=PRIORITY_SECONDS + 1) if pending is not None else []
+        except TimeoutError:
+            say("advisory priorities unavailable; using the original timing order")
+            priority = []
     widths = {target: width for target, width, _reason in probes if width}
     for target, width, reason in probes:
         say(f"worker {target}: " + (f"admitted, {width} slots" if width else f"not used: {reason}"))
     if not widths:
         say(f"off (no {source} worker is ready and reachable); running {here} on this host")
         return NO_WORKER
-    remote_files = [path for path in files if path not in set(required)]
+    local = set(required)
+    remote_files = [path for path in files if path not in local]
     shards = assign(remote_files, widths, timing_hints(Path(args.cache_dir), remote_files))
+    if priority:
+        for target, names in shards.items():
+            shards[target] = promote_front(names, priority, widths[target])
+        (out / "priority").write_text("\n".join(priority) + "\n")
+        say(f"advisory priorities={len(priority)}; at most one slot-width per existing shard")
     document = {"repo": args.repo, "commit": args.commit, "tree": args.tree, "role": args.role,
                 "checks": args.checks, "cache_dir": args.cache_dir, "local_required": required,
                 "shards": [{"worker": target, "jobs": widths[target], "files": names}
@@ -717,7 +845,11 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("--repo", "--commit", "--tree", "--role", "--checks", "--files", "--local-required",
                  "--cache-dir", "--out"):
         plan_cmd.add_argument(name, required=True)
+    plan_cmd.add_argument("--archive", default=os.environ.get("FULL_SUITE_PRIORITY_ARCHIVE"))
     plan_cmd.add_argument("--selection", action="store_true")
+    priorities_cmd = actions.add_parser("priorities", help=argparse.SUPPRESS)
+    for name in ("--tree", "--cache-dir"):
+        priorities_cmd.add_argument(name, required=True)
     run_cmd = actions.add_parser("run")
     run_cmd.add_argument("--out", required=True)
     run_cmd.add_argument("--deadline", type=int, required=True)
@@ -741,6 +873,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.action == "plan":
             return plan(args)
+        if args.action == "priorities":
+            return release_priorities(args)
         if args.action == "run":
             return run_plan(args)
         return merge(args)
