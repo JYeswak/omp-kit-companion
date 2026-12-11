@@ -31,6 +31,7 @@ import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } fr
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
+import { prCiForCommit, recordPrCi } from "./pr.ts";
 
 
 type GitResult = { code: number; out: string; err: string; interrupted: boolean; timedOut: boolean };
@@ -3274,6 +3275,16 @@ async function landExactParentAttempt(
 	}
 	const gateRefusal = await exactParentCandidateGate(repo, candidate, base, admission);
 	if (gateRefusal !== null) return gateRefusal;
+	// PRBRANCH1 (ompkit-y6j5k.2, J-2026-12-11-34): read the hosted CI verdict of the pull request that
+	// carries exactly this commit. Red and still-running stop the land; absent/unavailable pass and are
+	// recorded, because the fleet is mid-migration — the ledger names what land saw for every commit.
+	const prCi = prCiForCommit(repo, candidate);
+	const prCiLedger = recordPrCi(repo, prCi, "land-exact-parent");
+	if (prCi.state === "red")
+		return refused("LAND_PR_CI_RED", `The pull request for ${candidate.slice(0, 12)} failed hosted CI: ${prCi.failed.join(", ") || prCi.detail}${prCi.url === null ? "" : ` (${prCi.url})`}`, `Repair the candidate and push it again with \`omp-kit pr open --bead <id>\`; nothing was created or published.${prCiLedger === null ? "" : ` The reading is recorded at ${prCiLedger}.`}`);
+	if (prCi.state === "pending")
+		return refused("LAND_PR_CI_PENDING", `The pull request for ${candidate.slice(0, 12)} has CI that has not concluded: ${prCi.detail}${prCi.url === null ? "" : ` (${prCi.url})`}`, `Wait for that run to conclude and run land again; nothing was created or published.${prCiLedger === null ? "" : ` The reading is recorded at ${prCiLedger}.`}`);
+	if (prCi.state !== "green") console.error(`omp-kit land: J-2026-12-11-34 wants green pull-request CI on ${candidate.slice(0, 12)}; this land records \`${prCi.state}\` (${prCi.detail})${prCiLedger === null ? "" : ` at ${prCiLedger}`} and continues.`);
 	const checkoutStarted = performance.now();
 	const name = `exact-parent-${candidate.slice(0, 12)}`;
 	// LANDLEAK2 (ompkit-x84ie): pin the candidate before the checkout exists. releaseExactParentCheckout
