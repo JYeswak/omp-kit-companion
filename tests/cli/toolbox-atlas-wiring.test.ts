@@ -30,7 +30,7 @@ function fires(command: string): boolean {
 // operator's tools. The routing under test does not depend on the install, so give every routed binary a stub.
 const stubBin = join(scratch.path, "stub-bin");
 mkdirSync(stubBin, { recursive: true });
-for (const name of ["fsw", "pt", "ovnfs"]) {
+for (const name of ["sbh", "pt", "ovnfs"]) {
 	writeFileSync(join(stubBin, name), "#!/bin/sh\nexit 0\n");
 	chmodSync(join(stubBin, name), 0o755);
 }

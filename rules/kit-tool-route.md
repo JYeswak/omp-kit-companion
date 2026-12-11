@@ -10,4 +10,4 @@ condition:
 scope: tool:bash
 interruptMode: never
 ---
-A stronger tool owns this job: one file: `read` with a line selector, not cat/head/tail/sed -n; disk: `fsw` or `sbh check --need 10G`, not du; stuck process: `pt`, not pkill/killall; second checkout: `ovnfs new --name <n>`, not git worktree add; binary text: the `rea` MCP tools or `dsm`, not strings. Exact route: `atlas instead '<command>'`. Skill: `how-we-work`.
+A stronger tool owns this job: one file: `read` with a line selector, not cat/head/tail/sed -n; disk: `sbh blame` or `sbh check --need 10G`, not du; stuck process: `pt`, not pkill/killall; second checkout: `ovnfs new --name <n>`, not git worktree add; binary text: the `rea` MCP tools or `dsm`, not strings. Exact route: `atlas instead '<command>'`. Skill: `how-we-work`.
