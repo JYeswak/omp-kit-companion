@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readdirSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { Stats } from "node:fs";
@@ -89,8 +89,8 @@ function out(repo: string, args: string[], input?: string | Buffer, extra?: Node
 	if (p.code !== 0) throw new Error(`git ${args.join(" ")}: ${p.err}`);
 	return p.out.toString("utf8").trim();
 }
-function checkedBytes(repo: string, args: string[], input?: string | Buffer): Buffer {
-	const p = git(repo, args, input);
+function checkedBytes(repo: string, args: string[], input?: string | Buffer, extra?: NodeJS.ProcessEnv): Buffer {
+	const p = git(repo, args, input, extra);
 	if (p.code !== 0) throw new Error(`git ${args.join(" ")}: ${p.err}`);
 	return p.out;
 }
@@ -116,10 +116,10 @@ function diffSides(repo: string, old: string, target: string): { path: string; o
 	}
 	return changes;
 }
-function indexEntries(repo: string, paths: string[]): Entries {
+function indexEntries(repo: string, paths: string[], extra?: NodeJS.ProcessEnv): Entries {
 	const entries: Entries = new Map();
 	for (let start = 0; start < paths.length; start += 400) {
-		const bytes = checkedBytes(repo, ["ls-files", "-s", "-z", "--", ...paths.slice(start, start + 400).map(p => `:(literal)${p}`)]);
+		const bytes = checkedBytes(repo, ["ls-files", "-s", "-z", "--", ...paths.slice(start, start + 400).map(p => `:(literal)${p}`)], undefined, extra);
 		for (const rec of bytes.toString("utf8").split("\0")) {
 			if (!rec) continue;
 			const tab = rec.indexOf("\t");
@@ -294,7 +294,7 @@ export function preflightCatchUp(repo: string, target: string): CatchUpPreflight
 }
 
 function sleep(ms: number): void { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
-function indexTransaction(repo: string, paths: string[], decide: (now: Entries) => { path: string; side: Side }[]): void {
+function withIndexLock<T>(repo: string, apply: (index: string, tmp: string, publish: () => void) => T): T {
 	const index = resolve(repo, out(repo, ["rev-parse", "--git-path", "index"])), lock = `${index}.lock`, tmp = `${index}.git-converge.${process.pid}.${randomUUID()}`;
 	let held = false;
 	for (let attempt = 0; attempt < 40; attempt++) {
@@ -303,12 +303,50 @@ function indexTransaction(repo: string, paths: string[], decide: (now: Entries) 
 	}
 	if (!held) throw new Error("git index.lock stayed held for 10 s");
 	try {
+		return apply(index, tmp, () => {
+			renameSync(tmp, lock); renameSync(lock, index); held = false;
+		});
+	} finally { if (existsSync(tmp)) unlinkSync(tmp); if (held) unlinkSync(lock); }
+}
+
+function indexTransaction(repo: string, paths: string[], decide: (now: Entries) => { path: string; side: Side }[]): void {
+	withIndexLock(repo, (index, tmp, publish) => {
 		const records = decide(indexEntries(repo, paths));
 		if (!records.length) return;
 		if (existsSync(index)) copyFileSync(index, tmp);
 		out(repo, ["update-index", "-z", "--index-info"], indexBody(records), { GIT_INDEX_FILE: tmp });
-		renameSync(tmp, lock); renameSync(lock, index); held = false;
-	} finally { if (existsSync(tmp)) unlinkSync(tmp); if (held) unlinkSync(lock); }
+		publish();
+	});
+}
+
+/** Make only the previously absent patch paths eligible for commit --only. A refused patch may
+ * undo that stage only while both HEAD and the exact shared index written here are still current. */
+export function stagePatchNewPaths(repo: string, paths: string[], expectedHead: string): () => string | null {
+	const headMoved = () => out(repo, ["rev-parse", "--verify", "HEAD^{commit}"]) !== expectedHead;
+	const digest = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+	const staged = withIndexLock(repo, (index, tmp, publish) => {
+		if (headMoved()) throw new Error("HEAD moved before patch staging");
+		if (indexEntries(repo, paths).size !== 0) throw new Error("a new patch path is already in the shared index");
+		copyFileSync(index, tmp);
+		const env = { GIT_INDEX_FILE: tmp };
+		out(repo, ["--literal-pathspecs", "add", "--intent-to-add", "--", ...paths], undefined, env);
+		const additions = indexEntries(repo, paths, env);
+		if (additions.size !== paths.length || paths.some(path => additions.get(path)?.[0]?.[2] !== "0"))
+			throw new Error("Git did not stage exactly the requested new patch paths");
+		const expected = digest(tmp);
+		if (headMoved()) throw new Error("HEAD moved during patch staging");
+		publish();
+		return expected;
+	});
+	return () => withIndexLock(repo, (index, tmp, publish) => {
+		if (headMoved()) return "HEAD moved since the patch staged its new paths";
+		if (!existsSync(index) || digest(index) !== staged) return "the shared index changed since the patch staged its new paths";
+		copyFileSync(index, tmp);
+		out(repo, ["update-index", "-z", "--index-info"], indexBody(paths.map(path => ({ path, side: null }))), { GIT_INDEX_FILE: tmp });
+		if (headMoved()) return "HEAD moved before patch index rollback";
+		publish();
+		return null;
+	});
 }
 function setIndex(repo: string, records: IndexRecord[]): void {
 	if (!records.length) return;

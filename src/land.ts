@@ -12,7 +12,7 @@ import type { CliResult, ParsedCommand } from "./cli.ts";
 import { resolvePaneForSessionFileSync, type SeatSessionDeps } from "./seat-from-session.ts";
 import { paneSeatName } from "../extensions/kit-seat-identity.ts";
 import { authorizeSourceAct } from "./source-authority.ts";
-import { preflightCatchUp } from "./converge.ts";
+import { preflightCatchUp, stagePatchNewPaths } from "./converge.ts";
 import {
 	VERDICT_SCHEMA, appendGateVerdictReuse, gateVerdictDir, gateVerdictFromRun, judgeDigest,
 	readGateVerdict as readLandGateVerdict, runtimeDigest, selectionDigest, writeGateVerdict,
@@ -1581,7 +1581,7 @@ async function landPatchCommand(repo: string, request: ParsedCommand, holds: Lan
 		if (ff.code !== 0 || ff.interrupted)
 			return refused("LAND_BASE_ADVANCE_REFUSED", `Local main could not be fast-forwarded to fresh origin/main: ${(ff.err.trim() || ff.out.trim()).slice(-300)}`, "Reconcile local main with origin/main without discarding work, then run land again; no commit was created or published.");
 	}
-	// Snapshot the exact pre-landing worktree state and index. Paths the
+	// Snapshot only the pre-landing worktree paths. Paths the
 	// caller left dirty get their state back however the landing ends, so the
 	// reconstruction never strands in their worktree; clean paths keep the
 	// committed bytes on success and come back on any refusal. Symlinks are
@@ -1606,10 +1606,6 @@ async function landPatchCommand(repo: string, request: ParsedCommand, holds: Lan
 		}
 		worktreeBefore.set(path, entry);
 	}
-	const indexPathResult = git(repo, ["rev-parse", "--absolute-git-dir"]);
-	const indexBefore = indexPathResult.code === 0 && !indexPathResult.interrupted
-		? (() => { try { return readFileSync(join(indexPathResult.out.trim(), "index")); } catch { return null; } })()
-		: null;
 	const restoreWorktree = (published: boolean): void => {
 		for (const [path, before] of worktreeBefore) {
 			// Clean paths keep the committed bytes on success; everything
@@ -1626,13 +1622,10 @@ async function landPatchCommand(repo: string, request: ParsedCommand, holds: Lan
 				}
 			} catch { /* best-effort per path; the refusal already reports */ }
 		}
-		try {
-			if (!published && indexBefore !== null && indexPathResult.code === 0 && !indexPathResult.interrupted)
-				writeFileSync(join(indexPathResult.out.trim(), "index"), indexBefore);
-		} catch { /* best-effort; the refusal already reports */ }
 	};
 	let result: CliResult | null = null;
 	let published = false;
+	const patchIndex: { rollback?: () => string | null } = {};
 	try {
 		for (const path of paths) {
 			const full = join(repo, path);
@@ -1655,11 +1648,17 @@ async function landPatchCommand(repo: string, request: ParsedCommand, holds: Lan
 		// proven base so the stale-worktree hook judges provenance.
 		const landedMessage = authoredOn === null ? message : `${message}\n\nAuthored-On: ${authoredOn}`;
 		const namedFlag = request.flags.get("--checkout");
-		result = await commitOwnedPathsAndPublish(repo, { paths, message: landedMessage, owner: owner.owner, base, pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: request.flags.has("--keep-checkout"), namedCheckout: typeof namedFlag === "string" ? namedFlag : null, patchFile: patchPath });
+		result = await commitOwnedPathsAndPublish(repo, { paths, message: landedMessage, owner: owner.owner, base, pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: request.flags.has("--keep-checkout"), namedCheckout: typeof namedFlag === "string" ? namedFlag : null, patchFile: patchPath, patchIndex });
 		published = (result.data as { overall?: string } | null)?.overall === "PUSHED";
 		return result;
 	} finally {
 		restoreWorktree(published);
+		if (!published && patchIndex.rollback) {
+			let reason: string | null;
+			try { reason = patchIndex.rollback(); }
+			catch (error) { reason = previewText(String(error), 300); }
+			if (reason !== null && result !== null) result.warnings = [...(result.warnings ?? []), `LAND_PATCH_INDEX_PRESERVED: ${reason}; no index entries were rolled back.`];
+		}
 	}
 }
 
@@ -1862,7 +1861,7 @@ async function publishQualifiedCandidate(
  * same contract as Git's native --only transaction. */
 async function commitOwnedPathsAndPublish(
 	repo: string,
-	input: { paths: string[]; message: string; owner: string; base: string; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string> },
+	input: { paths: string[]; message: string; owner: string; base: string; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; patchIndex?: { rollback?: () => string | null } },
 ): Promise<CliResult> {
 	const { paths, message, owner, base } = input;
 	let checkPreflight = preparePushCheck(repo, base);
@@ -1911,12 +1910,23 @@ async function commitOwnedPathsAndPublish(
 	reapStaleIndexLockForLand(repo);
 	// Git's native --only transaction leaves every unrelated staged entry intact.
 	// New paths must first be known to the index; only explicitly owned paths enter it.
+	const newPatchPaths: string[] = [];
 	for (const path of paths) {
 		const tracked = trackedPaths(repo, path);
 		if (tracked === null) return refused("STAGED_INDEX_UNREADABLE", "Tracked paths could not be rechecked safely", "Repair the Git index before landing.");
 		if (tracked.length === 0) {
+			if (input.patchIndex !== undefined) {
+				newPatchPaths.push(path);
+				continue;
+			}
 			const add = git(repo, ["add", "--intent-to-add", "--", `:(literal)${path}`]);
 			if (add.code !== 0) return refused("LAND_PATH_UNAVAILABLE", `Could not prepare owned path ${path}: ${landGitDetail(add)}`, "Repair the file or index (git's own message is above); no commit was created.");
+		}
+	}
+	if (input.patchIndex !== undefined && newPatchPaths.length > 0) {
+		try { input.patchIndex.rollback = stagePatchNewPaths(repo, newPatchPaths, base); }
+		catch (error) {
+			return refused("LAND_PATCH_INDEX_STAGE_REFUSED", `The new patch paths were not staged: ${previewText(String(error), 300)}`, "Review the current index and HEAD before retrying; nothing was committed.");
 		}
 	}
 	// GATELOCK1: the installed member judges HEAD plus these exact owned

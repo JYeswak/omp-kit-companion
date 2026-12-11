@@ -306,6 +306,78 @@ test("merges a concurrent advance to an unrelated path and publishes the merge",
 	expect(git(work, ["status", "--porcelain"])).toBe(statusBefore.replace(" M service.txt\n", ""));
 });
 
+test.each(["upstream", "peer-stage", "solo"] as const)("CONVERGEINDEX1 refuses a patch without overwriting the shared index: %s", (specimen) => {
+	const { work, fakeBin, bare, base, patch } = hunkSetup("none");
+	const writer = join(scratch, `converge-index-writer-${fixtureNumber}`);
+	const receipt = join(scratch, `converge-index-receipt-${fixtureNumber}.json`);
+	const provisional = join(scratch, `converge-index-provisional-${fixtureNumber}.txt`);
+	const converge = join(scratch, `converge-index-driver-${fixtureNumber}.ts`);
+	let expectedHead = base;
+	if (specimen === "upstream") {
+		writeFileSync(converge, `import { convergeRepository } from ${JSON.stringify(join(repoRoot, "src", "converge.ts"))};
+const result = await convergeRepository({ repo: process.cwd(), apply: true });
+console.log(JSON.stringify(result));
+if (!result.applied) process.exitCode = 1;
+`);
+		git(scratch, ["clone", "--no-hardlinks", "--branch", "main", bare, writer]);
+		git(writer, ["config", "user.name", "writer"]);
+		git(writer, ["config", "user.email", "writer@example.invalid"]);
+		writeFileSync(join(writer, "untouched.txt"), "upstream edited bytes\n");
+		writeFileSync(join(writer, "upstream-added.txt"), "upstream added bytes\n");
+		git(writer, ["add", "--", "untouched.txt", "upstream-added.txt"]);
+		git(writer, ["commit", "-m", "upstream changes [test]"]);
+		expectedHead = git(writer, ["rev-parse", "HEAD"]).trim();
+	}
+	writeFileSync(join(work, "peer.txt"), "peer staged before land\n");
+	git(work, ["add", "--", "peer.txt"]);
+	const beforePeer = git(work, ["rev-parse", ":peer.txt"]).trim();
+	const gate = join(work, ".git", "hooks", "hooks.d", "commit-msg", "55-omp-kit-commit-gate");
+	mkdirSync(resolve(gate, ".."), { recursive: true });
+	writeFileSync(gate, [
+		"#!/bin/sh",
+		"set -eu",
+		'test "$1" = --prepare',
+		'git ls-files --stage -- feature/added.txt > "$P0_PROVISIONAL"',
+		'if [ "$P0_SPECIMEN" = upstream ]; then',
+		'  git -C "$P0_WRITER" push origin HEAD:refs/heads/main',
+		'  if ! bun "$P0_CONVERGE" > "$P0_RECEIPT"; then cat "$P0_RECEIPT" >&2; exit 43; fi',
+		'elif [ "$P0_SPECIMEN" = peer-stage ]; then',
+		'  printf "peer staged during land\\n" > peer.txt',
+		'  git add -- peer.txt',
+		'fi',
+		'echo "CONVERGEINDEX1 planted refusal" >&2',
+		"exit 42",
+	].join("\n") + "\n", { mode: 0o755 });
+	const run = command(work, ["--patch", patch, "--base", base, "--message", "refused patch [test]", "--apply", "--yes"], patchHold(), {
+		amDir: fakeBin, gitEnv: { P0_WRITER: writer, P0_RECEIPT: receipt, P0_PROVISIONAL: provisional, P0_CONVERGE: converge, P0_SPECIMEN: specimen },
+	});
+	expect(run.status, JSON.stringify(run.body)).toBe(1);
+	expect(responseCode(run.body)).toBe("COMMIT_GATE_REFUSED");
+	expect(JSON.stringify(run.body)).toContain("CONVERGEINDEX1 planted refusal");
+	const emptyBlob = git(work, ["hash-object", "--stdin"]).trim();
+	expect(readFileSync(provisional, "utf8").trim()).toBe(`100644 ${emptyBlob} 0\tfeature/added.txt`);
+	expect(git(work, ["rev-parse", "HEAD"]).trim()).toBe(expectedHead);
+	expect(remoteHead(work)).toBe(expectedHead);
+	expect(readFileSync(join(work, "service.txt"), "utf8")).toBe(SERVICE_BASE);
+	expect(existsSync(join(work, "feature", "added.txt"))).toBe(false);
+	if (specimen === "upstream") {
+		const caught = JSON.parse(readFileSync(receipt, "utf8"));
+		expect(caught).toMatchObject({ state: "FAST_FORWARD", new_head: expectedHead, index_updated: 2, worktree_written: 2 });
+		for (const [path, bytes] of [["upstream-added.txt", "upstream added bytes\n"], ["untouched.txt", "upstream edited bytes\n"]] as const) {
+			expect(readFileSync(join(work, path), "utf8")).toBe(bytes);
+			expect(git(work, ["ls-files", "--stage", "--", path]).trim()).toBe(`100644 ${git(work, ["rev-parse", `${expectedHead}:${path}`]).trim()} 0\t${path}`);
+		}
+		expect(run.body.warnings).toEqual([expect.stringContaining("LAND_PATCH_INDEX_PRESERVED: HEAD moved")]);
+	}
+	if (specimen === "peer-stage") {
+		expect(readFileSync(join(work, "peer.txt"), "utf8")).toBe("peer staged during land\n");
+		expect(git(work, ["rev-parse", ":peer.txt"]).trim()).toBe(git(work, ["hash-object", "--", "peer.txt"]).trim());
+	} else {
+		expect(git(work, ["rev-parse", ":peer.txt"]).trim()).toBe(beforePeer);
+	}
+	if (specimen === "solo") expect(git(work, ["ls-files", "--stage", "--", "feature/added.txt"])).toBe("");
+});
+
 
 test("land --patch --base records Authored-On and lands a peer-line edit; an off-history base is refused before any commit", async () => {
 	for (const specimen of ["fresh", "offhistory", "midbody", "duplicate"] as const) {
