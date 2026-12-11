@@ -1,0 +1,4 @@
+rules: |
+  # Visit var/ so its ignored-directory rule cannot hide the child decision.
+  source /var/
+  hidden /var/agent-tmp/
