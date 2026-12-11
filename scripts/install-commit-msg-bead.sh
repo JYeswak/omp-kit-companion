@@ -436,8 +436,7 @@ EOF
 			[ "$NATIVE_PRESERVATION" = 0 ] || printf '%s\n' hooks.d/pre-commit/40-omp-kit-native-preserve
 		fi
 		for runner_type in commit-msg post-commit pre-commit pre-push reference-transaction; do
-			if grep -q 'chain runner: run every executable' "$HOOKS/$runner_type" 2>/dev/null &&
-				! is_tracked "$HOOKS/$runner_type"; then
+			if managed_runner "$HOOKS/$runner_type" && ! is_tracked "$HOOKS/$runner_type"; then
 				printf '%s\n' "$runner_type"
 			fi
 		done
@@ -744,7 +743,9 @@ has_line_with() {
 runner_body() {
 	emit_heredoc <<'EOF'
 #!/bin/sh
-# GATEEVENTS1 runner v9: reuse one driver and screened receipt writer per hook.
+# chain runner: run every executable numeric member in hooks.d/<type>.
+# Stdin-fed hooks (pre-push and reference-transaction) replay one buffered copy.
+# GATEEVENTS1 runner v10: reuse one driver and screened receipt writer per hook.
 set -u
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
 exec python3 -B "$here/hooks.d/commit-msg/gate_event_replay.py" --chain "$here" "${0##*/}" "$@"
@@ -764,10 +765,29 @@ runner_generation() {
 RUNNER_GENERATION=$(runner_body | runner_generation) || RUNNER_GENERATION=''
 [ -n "$RUNNER_GENERATION" ] || { echo 'install-commit-msg-bead: runner_body carries no GATEEVENTS1 generation marker' >&2; exit 2; }
 
+# Frozen v9 bytes: a user-edited copy is not a kit-owned dispatcher.
+legacy_runner_v9() {
+	emit_heredoc <<'EOF'
+#!/bin/sh
+# GATEEVENTS1 runner v9: reuse one driver and screened receipt writer per hook.
+set -u
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+exec python3 -B "$here/hooks.d/commit-msg/gate_event_replay.py" --chain "$here" "${0##*/}" "$@"
+EOF
+}
+
+# SAVEFAST1's v9 omitted the usual chain signature. Recognize that emitted
+# dispatcher for repair without treating an unrelated hooks.d wrapper as ours.
+managed_runner() {
+	has_line_with "$1" 'chain runner: run every executable' ||
+		{ has_line_with "$1" '# GATEEVENTS1 runner v9: reuse one driver and screened receipt writer per hook.' &&
+			legacy_runner_v9 | cmp -s - "$1"; }
+}
+
 # runner_stale <path>: a kit chain runner (bespoke runners are never judged) that
 # lacks stdin replay or the current generation marker. Install and --check share it.
 runner_stale() {
-	has_line_with "$1" 'chain runner: run every executable' &&
+	managed_runner "$1" &&
 		{ ! has_line_with "$1" 'replay one buffered copy' || ! has_line_with "$1" "$RUNNER_GENERATION:"; }
 }
 
@@ -925,7 +945,7 @@ ensure_chain() {
 	# chain-runner marker, so it is ours, not a bespoke entry. Moving it to
 	# the 10- slot would adopt it as bespoke and leave a silent duplicate
 	# behind while the chain stays inactive.
-	if [ -f "$entry" ] && [ ! -x "$entry" ] && has_line_with "$entry" 'chain runner: run every executable'; then
+	if [ -f "$entry" ] && [ ! -x "$entry" ] && managed_runner "$entry"; then
 		write_runner "$entry"
 		printf 'repaired chain runner mode: %s\n' "$entry"
 		return 0
@@ -1432,7 +1452,9 @@ EOF
 # closure sit beside commit-msg; helpers remain non-executable in the chain.
 install_gate_event() {
 	dir=$(chain_dir commit-msg)
-	mkdir -p "$dir" && install_manifest_group gate_event || rollback "cannot install the gate-event driver in $TARGET"
+	if ! mkdir -p "$dir" || ! install_manifest_group gate_event; then
+		rollback "cannot install the gate-event driver in $TARGET"
+	fi
 	printf 'installed gate-event.sh (gate-events ledger) beside the commit-msg chain\n'
 }
 

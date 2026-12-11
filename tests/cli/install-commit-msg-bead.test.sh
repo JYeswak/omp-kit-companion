@@ -128,6 +128,35 @@ ok "$?" "1" "runnercheck-mutant-silent"
 sh "$INSTALLER" "$R" > /dev/null 2>&1
 sh "$INSTALLER" --check "$R" > /dev/null 2>&1
 ok "$?" "0" "runnercheck-reinstall-fresh"
+# SAVERUNNER1: the exact v9 dispatcher lost the usual managed-runner marker.
+# It must be recognized as stale, then upgraded without becoming a bespoke member.
+cat > "$TMP/v9" <<'V9'
+#!/bin/sh
+# GATEEVENTS1 runner v9: reuse one driver and screened receipt writer per hook.
+set -u
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+exec python3 -B "$here/hooks.d/commit-msg/gate_event_replay.py" --chain "$here" "${0##*/}" "$@"
+V9
+# A v9-derived user hook with one extra step must survive a real reinstall.
+sed '/^exec /i\
+: user-custom-step
+' "$TMP/v9" > "$TMP/v9-custom"
+cat "$TMP/v9-custom" > "$R/.git/hooks/pre-push"
+sh "$INSTALLER" "$R" > "$TMP/o-rc-v9-custom" 2>&1
+ok "$?" "0" "runnercheck-v9-custom-reinstall"
+cmp -s "$TMP/v9-custom" "$R/.git/hooks/pre-push"
+ok "$?" "0" "runnercheck-v9-custom-preserved"
+cat "$TMP/v9" > "$R/.git/hooks/pre-push"
+sh "$INSTALLER" --check "$R" > "$TMP/o-rc-v9" 2>&1
+ok "$?" "3" "runnercheck-v9-runner-rc"
+grep -q "STALE chain runner: $R/.git/hooks/pre-push" "$TMP/o-rc-v9"
+ok "$?" "0" "runnercheck-v9-runner-named"
+sh "$INSTALLER" "$R" > "$TMP/o-rc-v9-reinstall" 2>&1
+ok "$?" "0" "runnercheck-v9-reinstall"
+sh "$INSTALLER" --check "$R" > "$TMP/o-rc-v9-fresh" 2>&1
+ok "$?" "0" "runnercheck-v9-upgrade-fresh"
+test ! -e "$R/.git/hooks/hooks.d/pre-push/10-pre-push"
+ok "$?" "0" "runnercheck-v9-not-moved-into-chain"
 # Planted: a stale generated pushed-beads wrapper.
 printf '# stale wrapper\n' >> "$R/.git/hooks/hooks.d/pre-push/40-omp-kit-pushed-beads"
 sh "$INSTALLER" --check "$R" > "$TMP/o-rc-wrap" 2>&1
