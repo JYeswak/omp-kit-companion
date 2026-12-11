@@ -32,6 +32,7 @@ JUDGE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 JUDGING_FILES = (
     "scripts/full-suite-verdict.sh", "scripts/full-suite-verdict-store.py",
     "scripts/fresh-gate.sh", "scripts/suite-metrics.py",
+    "scripts/full-suite-remote.py",
     "scripts/fresh-gate-ledger.py",
     "scripts/suite-hermetic-env.sh", "scripts/seed-sdk-source.ts", "tests/cli/kit-sdk-source.ts",
     "src/omp-source-cache.ts", "src/kitlib/run.ts", "src/kitlib/pysafe-source.ts",
@@ -302,6 +303,46 @@ def sample_load() -> float:
     return os.getloadavg()[0]
 
 
+def emit_file_failure(fd: int, context: Sequence[str], row: dict, tail: str) -> None:
+    """Report a completed file, not a suite verdict. The native command never inherits fd."""
+    commit, role, checks, origin, run_id = context
+    name = None
+    if row.get("test_failures", 0) > 0:
+        for line in tail.splitlines():
+            if line.startswith("(fail) "):
+                case, marker, elapsed = line[7:].rpartition(" [")
+                if case and marker and elapsed.endswith("ms]"):
+                    name = case
+                    break
+    event = {"commit": commit, "tree": row["closure"]["tree"], "role": role, "checks": checks,
+             "origin": origin, "path": row["path"], "rc": row["rc"], "elapsed_ms": row["elapsed_ms"],
+             "output_sha256": row["output_sha256"], "test": name}
+    if origin == "shard":
+        event["run_id"] = run_id
+    emit_failure_notice(fd, event)
+
+
+FILE_FAILURE_PREFIX = b"FULL-SUITE: FIRST_FILE_FAILURE "
+
+
+def emit_failure_notice(fd: int, event: dict) -> None:
+    def encode() -> bytes:
+        return FILE_FAILURE_PREFIX + json.dumps(event, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
+
+    # One write below PIPE_BUF keeps records whole when several files fail together.
+    try:
+        bound = os.fpathconf(fd, "PC_PIPE_BUF")
+        data = encode()
+        if len(data) > bound:
+            event = {**event, "test": None}
+            data = encode()
+        if len(data) <= bound:
+            os.write(fd, data)
+    except OSError:
+        # A disconnected progress consumer does not own the file evidence.
+        pass
+
+
 def execute(args: argparse.Namespace) -> int:
     command = args.command
     if command and command[0] == "--":
@@ -395,10 +436,11 @@ def execute(args: argparse.Namespace) -> int:
            "output_sha256": digest.hexdigest(),
            "closure": {"kind": "whole-source-tree", "tree": args.tree},
            "timed_out": result.timed_out, "killed": result.killed}
+    tail_text = tail.decode("utf-8", errors="replace") if args.runner == "bun" else ""
     if args.runner == "bun":
         summaries = []
         failures = []
-        for line in tail.decode("utf-8", errors="replace").splitlines():
+        for line in tail_text.splitlines():
             tokens = line.split()
             if len(tokens) >= 5 and tokens[0] == "Ran" and tokens[1].isdigit() and tokens[2] in ("test", "tests") and tokens[3] == "across":
                 summaries.append(int(tokens[1]))
@@ -422,6 +464,8 @@ def execute(args: argparse.Namespace) -> int:
     if not complete:
         print("SUITE_TIMING_INCOMPLETE: " + args.path, file=sys.stderr)
         return 125
+    if result.rc > 0 and args.failure_context is not None:
+        emit_file_failure(9, args.failure_context, row, tail_text)
     return result.rc if result.rc >= 0 else 128 - result.rc
 
 
@@ -712,6 +756,8 @@ def main() -> int:
     child.add_argument("--wait-ms", type=float, default=0)
     child.add_argument("--loopback-port", type=int)
     child.add_argument("--parent-fd", type=int)
+    # Only the trusted full-suite supervisor supplies context and opens fd 9.
+    child.add_argument("--failure-context", nargs=5, metavar=("COMMIT", "ROLE", "CHECKS", "ORIGIN", "RUN_ID"))
     child.add_argument("command", nargs=argparse.REMAINDER)
     bundle = subs.add_parser("collect")
     for option in ("records", "declared", "output", "csv", "cwd"):

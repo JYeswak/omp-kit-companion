@@ -615,6 +615,15 @@ if [ ! -f "$ARCHIVE_DIR/MANIFEST.tsv" ] && [ -f "$ARCHIVE_DIR/scripts/build-mani
 	fi
 fi
 
+pool_override=${FULL_SUITE_JOBS:-${FULL_SUITE_SHELL_JOBS:-}}
+if [ -n "$pool_override" ]; then
+	# Normalize before numeric comparisons: 00 is zero, and a long digit string must not overflow test(1).
+	pool_override=${pool_override#"${pool_override%%[!0]*}"}
+	case "$pool_override" in
+		''|*[!0-9]*) cleanup_archive; fail "FULL_SUITE_PREFLIGHT_CONFIG: FULL_SUITE_JOBS must be a positive integer; no suite started"; exit 1 ;;
+	esac
+fi
+
 # SUITEREMOTE1: hand everything but the store's local-required (macOS-only) files to ready Linux workers.
 # plan exits 0 with a worker assignment, 3 when no worker is configured, ready or reachable (the complete
 # suite then runs here, as before; plan prints why), anything else refuses with nothing cached.
@@ -683,12 +692,11 @@ pool_default=$((ncpu / 4))
 [ "$pool_default" -le 6 ] || pool_default=6
 # Legacy name retained until the foreign-dirty complement test is migrated by its owner.
 # An explicit width is authoritative up to the cap below; load includes this release's own tests.
-POOL_JOBS=${FULL_SUITE_JOBS:-${FULL_SUITE_SHELL_JOBS:-$pool_default}}
-case "$POOL_JOBS" in ''|*[!0-9]*|0) cleanup_archive; fail "FULL_SUITE_JOBS must be a positive integer"; exit 1 ;; esac
+POOL_JOBS=${pool_override:-$pool_default}
 # SUITESERIAL1: at most 6 inner workers, whatever is asked. omp-kit/var/sitrep/capacity-plan.md line 259: at 28
 # workers 0 of 9 runs passed (P(clean) 0.00, run-load 35.7) against 0.45 at 6 (line 258); the sweep above agrees.
 POOL_CAP=6
-if [ "$POOL_JOBS" -gt "$POOL_CAP" ]; then
+if [ "${#POOL_JOBS}" -gt 1 ] || [ "$POOL_JOBS" -gt "$POOL_CAP" ]; then
 	echo "full-suite: FULL_SUITE_JOBS=$POOL_JOBS exceeds the inner-worker cap; using $POOL_CAP (SUITESERIAL1)"
 	POOL_JOBS=$POOL_CAP
 fi
@@ -811,6 +819,8 @@ for sig in (signal.SIGINT, signal.SIGQUIT):
 os.execvp(sys.argv[1], sys.argv[1:])' "$@"
 		}
 		failed=0
+		failure_origin=local
+		[ -z "$SHARD_OUT" ] || failure_origin=shard
 		# All languages claim work from the same immutable timing-sorted queue.
 		queue="$METRICS_DIR/queue"
 		KEPT_BUN="$kept_bun" KEPT_SH="$kept_shell" KEPT_PY="$kept_py" CACHE="$CACHE_DIR" ROLE="$JUDGE_ROLE" CHECKS="$checks" SHARD_ORDER="$SHARD_FILES" python3 - <<'PYQUEUE' >"$queue"
@@ -881,7 +891,8 @@ PYQUEUE
 				rc=0
 				dfl nice -n 10 python3 "$SCRIPT_DIR/suite-metrics.py" run \
 					--record "$METRICS_DIR/$kind-$index.json" --path "$suite" --runner "$runner" \
-					--tree "$tree" --cwd "$ARCHIVE_DIR" --workers "$POOL_JOBS" --deadline "$TIMEOUT_SECS" -- "$@" \
+					--tree "$tree" --cwd "$ARCHIVE_DIR" --workers "$POOL_JOBS" --deadline "$TIMEOUT_SECS" \
+					--failure-context "$COMMIT" "$JUDGE_ROLE" "$checks" "$failure_origin" "${FULL_SUITE_SHARD_RUN_ID:-}" -- "$@" \
 					>"$METRICS_DIR/$kind-$index.out" 2>&1 || rc=$?
 				echo "$rc" >"$METRICS_DIR/$kind-$index.rc"
 				if [ "$kind" = shell ]; then cp "$METRICS_DIR/$kind-$index.out" "$SHELL_DIR/$index.out"; echo "$rc" >"$SHELL_DIR/$index.rc"; fi
@@ -921,7 +932,8 @@ PYQUEUE
 		echo "full-suite: shell stage: $shell_count suites, $SHELL_JOBS at a time (shared global pool)"
 		[ "$lost" -eq 0 ] || exit 2
 		exit "$failed"
-	) >>"$SUITE_OUT" 2>&1
+	# Open the supervisor stream before redirecting the ordinary, ordered suite log.
+	) 9>&1 >>"$SUITE_OUT" 2>&1
 }
 
 # kill_tree PID SIG [SPARE]: post-order signal to the suite process tree, skipping the pids listed in
@@ -948,8 +960,9 @@ suite_rc=0
 remote_pid=""
 remote_rc=0
 if [ -n "$REMOTE_DIR" ]; then
+	# Duplicate the live stream before redirecting coordinator logs; the order matters.
 	PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-remote run --out "$REMOTE_DIR" --deadline "$TIMEOUT_SECS" \
-		>"$REMOTE_DIR/run.out" 2>&1 &
+		--live-failures 9>&1 >"$REMOTE_DIR/run.out" 2>&1 &
 	remote_pid=$!
 	echo "FULL-SUITE: REMOTE: shards started; progress in $REMOTE_DIR/run.out"
 fi

@@ -34,6 +34,7 @@ import shlex
 import sys
 import tarfile
 import time
+from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kitlib_run import run  # noqa: E402
@@ -71,6 +72,7 @@ UPLOAD = ('set -eu; mkdir -p "$HOME/work"; '
 SHARD = ('set -eu; d="$HOME/work/$1"; mkdir "$d/a" "$d/judge"; tar -xf "$d/cand.tar" -C "$d/a"; '
          'tar -xf "$d/git.tar" -C "$d/a"; tar -xf "$d/judge.tar" -C "$d/judge"; '
          'exec flock -w "$5" "$HOME/work/.suite.lock" env FULL_SUITE_JOBS="$4" FULL_SUITE_TIMEOUT_SECS="$5" '
+         'FULL_SUITE_SHARD_RUN_ID="$1" '
          'sh "$d/judge/scripts/full-suite-verdict.sh" --repo "$d/a" --commit "$2" --judge-role "$3" '
          '--archive-dir "$d/a" --shard-files "$d/files.list" --shard-out "$d/out"')
 FETCH = 'set -eu; tar -cf - -C "$HOME/work/$1" out'
@@ -152,12 +154,12 @@ def suite_targets() -> tuple[list[str], str]:
 
 
 def remote(target: str, program: str, *args: str, deadline_s: float, stdin: bytes | None = None,
-           max_output_bytes: int = 1 << 20):
+           max_output_bytes: int = 1 << 20, on_output: Callable[[str, bytes], object] | None = None):
     """Run one fixed worker program with positional arguments over the configured ssh transport."""
     transport = os.environ.get("FULL_SUITE_REMOTE_SSH") or "ssh"
     command = " ".join(shlex.quote(word) for word in ("sh", "-c", program, "full-suite-remote", *args))
     return run([transport, *SSH_OPTIONS, target, command], deadline_s=deadline_s, stdin=stdin,
-               max_output_bytes=max_output_bytes)
+               max_output_bytes=max_output_bytes, on_output=on_output)
 
 
 def default_pool_width(cpus: int) -> int:
@@ -356,7 +358,52 @@ def validate_shard(result: dict, shard: dict, plan_doc: dict, metrics) -> dict:
             "jobs": shard["jobs"], "verdict": result.get("verdict")}
 
 
-def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, deadline_at: float, metrics) -> dict:
+def shard_failure_reader(shard: dict, plan_doc: dict, run_id: str, metrics):
+    """Only the SSH stdout of the running judge carries file records. Its suite logs go to FETCH."""
+    identity = {key: plan_doc[key] for key in ("commit", "tree", "role", "checks")}
+    assigned = set(shard["files"])
+    seen: set[str] = set()
+    line = bytearray()
+    oversized = False
+
+    def receive(stream: str, chunk: bytes) -> None:
+        nonlocal oversized
+        if stream != "stdout":
+            return
+        pieces = chunk.split(b"\n")
+        for index, piece in enumerate(pieces):
+            if not oversized and len(line) + len(piece) <= 4096:
+                line.extend(piece)
+            else:
+                oversized = True
+            if index == len(pieces) - 1:
+                break
+            if not oversized and line.startswith(metrics.FILE_FAILURE_PREFIX):
+                try:
+                    row = json.loads(line[len(metrics.FILE_FAILURE_PREFIX):])
+                except (ValueError, RecursionError):
+                    row = None
+                if isinstance(row, dict) and all(row.get(key) == value for key, value in identity.items()):
+                    path, rc, name = (row.get(key) for key in ("path", "rc", "test"))
+                    if (row.get("origin") == "shard" and row.get("run_id") == run_id
+                            and isinstance(path, str) and path in assigned and path not in seen
+                            and type(rc) is int and rc > 0 and metrics.nonnegative(row.get("elapsed_ms"))
+                            and metrics.hex_digest(row.get("output_sha256"))
+                            and (name is None or isinstance(name, str))):
+                        seen.add(path)
+                        # Keep the verified hash on the worker record, not the display packet; Darwin
+                        # needs room for the name inside the 512-byte atomic pipe write.
+                        metrics.emit_failure_notice(9, {**identity, "path": path, "rc": rc, "test": name,
+                                                       "elapsed_ms": row["elapsed_ms"],
+                                                       "origin": "remote", "worker": shard["worker"], "run_id": run_id})
+            line.clear()
+            oversized = False
+
+    return receive
+
+
+def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, deadline_at: float, metrics,
+              on_output: Callable[[str, bytes], object] | None = None) -> dict:
     target = shard["worker"]
     started = time.monotonic()
     upload = remote(target, UPLOAD, run_id, deadline_s=TRANSFER_DEADLINE_S, stdin=payload)
@@ -367,7 +414,7 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, deadline
         if remaining < 60:
             raise ValueError("no time left for the shard")
         result = remote(target, SHARD, run_id, plan_doc["commit"], plan_doc["role"], str(shard["jobs"]),
-                        str(remaining - 30), deadline_s=remaining, max_output_bytes=8 << 20)
+                        str(remaining - 30), deadline_s=remaining, max_output_bytes=8 << 20, on_output=on_output)
         progress = result.stdout.decode("utf-8", "replace") + result.stderr.decode("utf-8", "replace")
         if result.timed_out or result.rc != 0:
             raise ValueError(f"shard ended without complete evidence (rc={result.rc}, timed_out={result.timed_out}): "
@@ -416,7 +463,8 @@ def run_plan(args: argparse.Namespace) -> int:
     def one(shard: dict) -> dict:
         try:
             return run_shard(shard, plan_doc, upload_bytes(candidate, gitdir, judge, shard["files"]), run_id,
-                             deadline_at, metrics)
+                             deadline_at, metrics, shard_failure_reader(shard, plan_doc, run_id, metrics)
+                             if args.live_failures else None)
         except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
             return {"error": f"shard {shard['worker']}: {error}"}
 
@@ -511,6 +559,7 @@ def main(argv: list[str] | None = None) -> int:
     run_cmd = actions.add_parser("run")
     run_cmd.add_argument("--out", required=True)
     run_cmd.add_argument("--deadline", type=int, required=True)
+    run_cmd.add_argument("--live-failures", action="store_true", help=argparse.SUPPRESS)
     merge_cmd = actions.add_parser("merge")
     for name in ("--out", "--rows", "--declared"):
         merge_cmd.add_argument(name, required=True)

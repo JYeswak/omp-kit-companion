@@ -3,13 +3,14 @@
 // behind a fixture ssh transport (no network): each runs the shipped judge in a private HOME, exactly
 // the worker-side commands full-suite-remote.py sends, so the shard, transfer and validation paths are
 // the real ones.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { copyTreeSync } from "./fixture-copy.ts";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { atomicDarwinFailureNotice, localFailureBeforeDrain, preflightShortCircuit, remoteFailureBeforeDrain } from "./full-suite-first-failure-fixture.ts";
 
 const repoRoot = resolve(import.meta.dir, "../..");
 const verdict = join(repoRoot, "scripts", "full-suite-verdict.sh");
@@ -357,3 +358,10 @@ test("worker probe admits only the exact CI pins and their terminal worker_tools
 	const r = await sh(["python3", "-c", driver, remote, text(pins.stdout).trim()], repoRoot, env);
 	expect(r.rc, text(r.stderr)).toBe(0);
 }, CASE_MS);
+
+describe("FIRSTFAIL", () => {
+	test("first completed failure on the Darwin-classified local route", localFailureBeforeDrain, fixtureDeadlineS(90) * 1_000);
+	test.skipIf(process.platform !== "darwin")("preflight short circuit on Darwin", preflightShortCircuit, fixtureDeadlineS(90) * 1_000);
+	test.skipIf(process.platform !== "linux")("first completed failure / partial is never qualification (remote route)", remoteFailureBeforeDrain, fixtureDeadlineS(300) * 1_000);
+	test.skipIf(process.platform !== "darwin")("Darwin relay keeps the test name within its native pipe limit", atomicDarwinFailureNotice, fixtureDeadlineS(15) * 1_000);
+});

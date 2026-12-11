@@ -225,11 +225,24 @@ def enqueue(db: sqlite3.Connection, root: Path, rows: list[tuple[str, str]],
 def judge(root: Path, sha: str) -> dict | None:
     # VERDICTSLOT1: the suite runs on the remote workers, so it holds the global-exempt remote-verdict lane
     # (one verdict at a time, lane_slots default 1) and never one of the Mac's global heavy slots.
+    cap = 16 << 20
+    remaining = {"stdout": cap, "stderr": cap}
+
+    def relay(stream: str, chunk: bytes) -> None:
+        kept = min(remaining[stream], len(chunk))
+        if kept == 0:
+            return
+        remaining[stream] -= kept
+        output = sys.stdout.buffer if stream == "stdout" else sys.stderr.buffer
+        output.write(chunk if kept == len(chunk) else chunk[:kept])
+        output.flush()
+
     result = run(["omp-kit", "heavy", "--label", "release-verdict", "--lane", "remote-verdict", "--max-runtime", str(RUN_S), "--",
                   *producer("--commit", sha, "--no-fetch")],
-                 cwd=root, env=producer_env(root), deadline_s=RUN_S, max_output_bytes=16 << 20)
-    sys.stdout.buffer.write(result.stdout)
-    sys.stderr.buffer.write(result.stderr)
+                 cwd=root, env=producer_env(root), deadline_s=RUN_S, max_output_bytes=cap,
+                 on_output=relay)
+    if result.stream_dropped_bytes or result.sink_error is not None:
+        log("qualification progress delivery was incomplete; use the retained verdict log")
     evidence = readback(root, sha)
     if evidence is None:
         log(f"qualification did not complete for {sha} rc={result.rc} timed_out={result.timed_out}")
