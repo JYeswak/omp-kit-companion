@@ -34,7 +34,8 @@ import type { ParsedCommand } from "./cli.ts";
 import { PIPELINE_LAND_ENV, readBreakGlassRows } from "./land.ts";
 import type { BreakGlassRow } from "./land.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
-import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openChain } from "./high-risk-review.ts";
+import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openChain, secondReviewGateProblem } from "./high-risk-review.ts";
+import type { SecondReviewChain } from "./high-risk-review.ts";
 import { observeNativeLandPublication, type LandPublicationObservation, type LandReviewReady } from "./pipeline-land-observation.ts";
 import { labOf, loadModelLabs, UNKNOWN_LAB, type LabRules, type ModelLabs } from "./planning-labs.ts";
 
@@ -176,6 +177,8 @@ export interface PipelineLedger {
 	reviewLabRules?: LabRules;
 	/** GATEAPPROVE1: the second-review chain for a HIGH-risk bead; absent means protection was never armed. */
 	secondReview?: string;
+	/** GATEAPPROVE1: the gate provider the recorded second reviewer reports as (`reviewer:<second-reviewer label>`); the close precondition requires its verdict. */
+	secondReviewProvider?: string;
 	state: PipelineState;
 	roles: { builder: RoleRecord; reviewer: RoleRecord; verifier: RoleRecord };
 	activeRoles: string[];
@@ -1286,7 +1289,7 @@ export function roleResultSchema(role: PacketRole, identity?: RoleIdentity): str
 		return `${SCHEMA_HEAD}\n{${base},"role":"builder","candidateSha":"<git rev-parse HEAD>",${SCHEMA_TAIL},"verdict":"DONE"}\nRules: verdict DONE (builder). ${SCHEMA_RULES}`;
 	}
 	if (role === "reviewer") {
-		return `${SCHEMA_HEAD}\n{${base},"role":"reviewer","candidateSha":"<the candidate SHA under judgment>","diffSha256":"<sha256 of git diff --full-index --binary parent candidate>",${SCHEMA_TAIL},"verdict":"APPROVE|REWORK"}\nRules: verdict APPROVE|REWORK (reviewer). ${SCHEMA_RULES}`;
+		return `${SCHEMA_HEAD}\n{${base},"role":"reviewer","candidateSha":"<the candidate SHA under judgment>","diffSha256":"<sha256 of git diff --full-index --binary parent candidate>","session":"<the review session id stated in your prompt, if any>",${SCHEMA_TAIL},"verdict":"APPROVE|REWORK"}\nRules: verdict APPROVE|REWORK (reviewer). ${SCHEMA_RULES}`;
 	}
 	return `${SCHEMA_HEAD}\n{${base},"role":"verifier","landedSha":"<the landed SHA>",${SCHEMA_TAIL},"verdict":"PASS|FAIL"}\nRules: verdict PASS|FAIL (verifier). ${SCHEMA_RULES}`;
 }
@@ -1304,7 +1307,7 @@ export function buildRolePrompt(role: PacketRole, packetJson: string, identity?:
 		return `You are the pipeline builder for one bead. Implement the bead in your checkout (parent SHA in the packet, owned paths only), run every acceptance command, the passing control and the planted failure, then write the result file and exit. One shot: no loops, no Board, no next bead.\n${bans}\n${who}Packet:\n${packetJson}\n${roleResultSchema(role, identity)}\n`;
 	}
 	if (role === "reviewer") {
-		return `You are the pipeline reviewer for one bead. Judge the exact candidate diff in the packet against the acceptance commands. You did not write this change and you never saw the builder's transcript: only the packet below. Do not explore the repository: replay only the packet's commands and make one judgment on the diff, then write the result file and exit.\n${bans}\n${who}Packet:\n${packetJson}\n${roleResultSchema(role, identity)}\n`;
+		return `You are the pipeline reviewer for one bead. Judge the exact candidate diff in the packet against the acceptance commands. You did not write this change and you never saw the builder's transcript: only the packet below. You never saw any other reviewer's verdict, and you must not look for one: judge independently. Do not explore the repository: replay only the packet's commands and make one judgment on the diff, then write the result file and exit.\n${bans}\n${who}Packet:\n${packetJson}\n${roleResultSchema(role, identity)}\n`;
 	}
 	return `You are the pipeline verifier for one bead. Replay the ORIGINAL acceptance commands below at the landed SHA in your own checkout and report PASS or FAIL. You wrote neither the change nor any fixture. The packet below is all you get: acceptance commands and the landed SHA. Do not explore the repository: replay only the packet's commands and make one judgment on the replay, then write the result file and exit.\n${bans}\n${who}Packet:\n${packetJson}\n${roleResultSchema(role, identity)}\n`;
 }
@@ -1321,6 +1324,8 @@ interface RoleFile {
 	role: string;
 	agent: string;
 	model: string;
+	/** The review session id the role ran in, when the spawn or the role states one. */
+	session?: string;
 	attempt: number;
 	parentSha: string;
 	candidateSha?: string;
@@ -1337,6 +1342,21 @@ interface RoleFile {
 
 function roleResultFile(resultDir: string, bead: string, role: PacketRole): string {
 	return join(resultDir, `${bead}.${role}.result.json`);
+}
+
+/** The second reviewer's agent label: a reviewer spawn, but never the first reviewer's label. */
+export function secondReviewerLabel(ledger: Pick<PipelineLedger, "seat" | "bead">): string {
+	return `${ledger.seat}-second-reviewer-${ledger.bead}`;
+}
+
+/** The second reviewer's result file: beside the first reviewer's, never overwriting it. */
+export function secondReviewerResultFile(resultDir: string, bead: string): string {
+	return join(resultDir, `${bead}.second-reviewer.result.json`);
+}
+
+/** The driver-owned session token's prompt section: states the token and the echo rule. Appended only to second-reviewer prompts. */
+export function secondReviewerPromptSuffix(token: string): string {
+	return `\nYou are the second reviewer for this run. Your review session id is ${token}: write it verbatim in your result file's "session" field. The first reviewer's verdict is not in your packet and you must not look for it; judge the candidate diff independently.`;
 }
 /**
  * Bounded role timeouts (res-R4): the builder gets the full budget; the
@@ -1605,11 +1625,11 @@ function roleFailedReason(child: ChildRun): string {
  * the label and SHA checks. Fields only the role can supply (verdict,
  * candidateSha, diffSha256, landedSha) are never filled.
  */
-function fillRoleIdentity(ledger: PipelineLedger, role: PacketRole, file: RoleFile): void {
+function fillRoleIdentity(ledger: PipelineLedger, role: PacketRole, file: RoleFile, pinned?: { agent: string; model: string }): void {
 	const known: Pick<RoleFile, "bead" | "agent" | "model" | "attempt" | "parentSha"> = {
 		bead: ledger.bead,
-		agent: ledger.labels[role],
-		model: ledger.models[role],
+		agent: pinned?.agent ?? ledger.labels[role],
+		model: pinned?.model ?? ledger.models[role],
 		attempt: ledger.attempt,
 		parentSha: ledger.parent,
 	};
@@ -1638,14 +1658,38 @@ async function spawnRole(
 	env: Env,
 	timeoutS: number,
 	cwd: string,
+	opts?: { label?: string; model?: string; promptSuffix?: string; fallbackModels?: string[] },
 ): Promise<RoleSpawn> {
 	// A builder fallback may have changed labs since admission; keep the
 	// configured order among reviewers still eligible before a model runs.
+	// A pinned override model (the second reviewer) gets its own cursor over
+	// the caller's fallback list, never the shared reviewer track.
+	let spawnModel = opts?.model;
+	const spawnFallbacks = [...(opts?.fallbackModels ?? [])];
+	const advanceSpawn = (): string | null => {
+		if (spawnModel === undefined) return advanceRoleModel(ledger, role);
+		while (spawnFallbacks.length > 0) {
+			const next = spawnFallbacks.shift() as string;
+			if (next === spawnModel) continue;
+			const skip = role === "reviewer" ? reviewerModelRefusal(ledger, next) : null;
+			if (skip !== null) {
+				event(ledger, `second reviewer fallback ${next} skipped: ${skip.code === "REVIEW_MODEL_EQUALS_BUILD_MODEL" ? "--require-distinct-review-model is set and it is the builder's model" : skip.message}`);
+				continue;
+			}
+			event(ledger, `second reviewer (${label}) hit a provider-unavailable error on ${spawnModel}; respawned once on ${next} with the same packet`);
+			spawnModel = next;
+			return next;
+		}
+		return null;
+	};
 	if (role === "reviewer" && ledger.reviewLabRules !== undefined) {
-		const refusal = reviewerModelRefusal(ledger, ledger.models.reviewer);
-		if (refusal !== null && advanceRoleModel(ledger, role, "lab") === null) throw refusal;
+		const refusal = reviewerModelRefusal(ledger, spawnModel ?? ledger.models.reviewer);
+		if (refusal !== null) {
+			if (spawnModel !== undefined) throw refusal;
+			if (advanceRoleModel(ledger, role, "lab") === null) throw refusal;
+		}
 	}
-	const label = ledger.labels[role];
+	const label = opts?.label ?? ledger.labels[role];
 	const { packet } = buildBeadPacket({ ...input, role, output: input.output });
 	let promptBytes = 0;
 	const owned = ownedTmp(`pipeline-${role}`);
@@ -1664,8 +1708,9 @@ async function spawnRole(
 		// One spawn of the role on the ledger's current model; the prompt is
 		// rebuilt each time so its stated identity names the model that runs.
 		const runOnce = async (): Promise<ChildRun> => {
-			const model = ledger.models[role];
-			const prompt = buildRolePrompt(role, JSON.stringify(packet), { bead: ledger.bead, agent: label, model, attempt: ledger.attempt, parentSha: ledger.parent });
+			const model = spawnModel ?? ledger.models[role];
+			let prompt = buildRolePrompt(role, JSON.stringify(packet), { bead: ledger.bead, agent: label, model, attempt: ledger.attempt, parentSha: ledger.parent });
+			if (opts?.promptSuffix !== undefined) prompt += opts.promptSuffix;
 			promptBytes = new TextEncoder().encode(prompt).length;
 			writeFileSync(promptFile, prompt, "utf8");
 			const argv = buildRoleSpawnArgv({ ompBin: bin(env, "PIPELINE_OMP", "omp"), promptFile, overlayFile, cwd: spawnCwd, model, label, timeoutS, ...(maxCost === undefined ? {} : { maxCost }) });
@@ -1692,11 +1737,11 @@ async function spawnRole(
 			&& !validRoleResult(input.output.resultFile, ledger.bead, role, label)
 			&& !providerRefused(childErrorText(runResult))
 			&& providerUnavailable(childErrorText(runResult))
-			&& advanceRoleModel(ledger, role) !== null
+			&& advanceSpawn() !== null
 		) {
 			runResult = await runOnce();
 		}
-		const model = ledger.models[role];
+		const model = spawnModel ?? ledger.models[role];
 		const combined = `${runResult.stdout}\n${runResult.stderr}`;
 		// A valid result file for this attempt is the role's verdict; limit
 		// strings only matter when it wrote none, and then only in the child's
@@ -1731,7 +1776,7 @@ async function spawnRole(
 		if (file === null || typeof file !== "object" || Array.isArray(file)) {
 			throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label}) wrote a result file that is not a JSON object at ${input.output.resultFile}`);
 		}
-		fillRoleIdentity(ledger, role, file);
+		fillRoleIdentity(ledger, role, file, spawnModel !== undefined || opts?.label !== undefined ? { agent: label, model } : undefined);
 		// Ledger tokens come from the measured JSON event stream; the result
 		// file's self-report is the fallback, UNKNOWN when neither exists.
 		const stream = parseRoleUsage(runResult.stdout);
@@ -2802,15 +2847,16 @@ async function reviewerStation(
  * is restored to the old behavior only by deleting policy.yaml, which the
  * driver never does. No ntm workflows, no caut.
  */
-async function reportGate(env: Env, ledger: PipelineLedger, role: "reviewer" | "verifier", note: string, timeoutS: number): Promise<void> {
+async function reportGate(env: Env, ledger: PipelineLedger, role: "reviewer" | "verifier", note: string, timeoutS: number, provider?: string): Promise<void> {
 	const br = bin(env, "PIPELINE_BR", "br");
+	const name = provider ?? `reviewer:${ledger.labels[role]}`;
 	const reported = await sh([br, "gate", "report", ledger.bead, "--gate", "min_reviewers",
-		"--provider", `reviewer:${ledger.labels[role]}`, "--status", "pass", "--to", "closed",
+		"--provider", name, "--status", "pass", "--to", "closed",
 		"--note", note, "--actor", ledger.seat], { env, timeoutS });
 	if (reported.rc !== 0) {
-		throw new PipelineRefusal(`BLOCKED:${role}-gate`, `gate report for ${role} ${ledger.labels[role]} refused (rc ${String(reported.rc)}): ${reported.stderr.slice(0, 200)}`);
+		throw new PipelineRefusal(`BLOCKED:${role}-gate`, `gate report for ${name} refused (rc ${String(reported.rc)}): ${reported.stderr.slice(0, 200)}`);
 	}
-	event(ledger, `gate min_reviewers pass by reviewer:${ledger.labels[role]} (${note.slice(0, 80)})`);
+	event(ledger, `gate min_reviewers pass by ${name} (${note.slice(0, 80)})`);
 }
 
 /** Close precondition: `br gate list` must show a passed min_reviewers verdict for closed. */
@@ -2834,12 +2880,113 @@ async function gateCloseSatisfied(env: Env, ledger: PipelineLedger, timeoutS: nu
 			return "gate" in row && "passed" in row && "to_status" in row
 				&& row.gate === "min_reviewers" && row.passed === true && row.to_status === "closed";
 		});
+		// GATEAPPROVE1: on a HIGH-risk bead the pass must come from the
+		// recorded second reviewer, reported by the seat; any other pass is a
+		// hand-recorded forgery, never an approval.
+		const provider = ledger.secondReviewProvider;
+		if (provider !== undefined) {
+			const problem = secondReviewGateProblem(rows, { provider, seat: ledger.seat });
+			return problem === null
+				? { ok: true, detail: `min_reviewers pass for closed is recorded from the second reviewer ${provider}` }
+				: { ok: false, detail: `close precondition failed: ${problem}` };
+		}
 		return satisfied
 			? { ok: true, detail: "min_reviewers pass for closed is recorded" }
 			: { ok: false, detail: "gate list shows no passed min_reviewers verdict for closed; refusing close" };
 	} catch {
 		return { ok: false, detail: "gate list returned invalid JSON; refusing close" };
 	}
+}
+/**
+ * GATEAPPROVE1: the session a role's result file claims, or null when the
+ * file is missing, unreadable, or states none. The driver never invents a
+ * session: an absent one refuses the second review, never passes it.
+ */
+function claimedRoleSession(resultDir: string, bead: string, role: "builder" | "reviewer"): string | null {
+	try {
+		const parsed = JSON.parse(readFileSync(roleResultFile(resultDir, bead, role), "utf8")) as Partial<RoleFile> | null;
+		const session = typeof parsed?.session === "string" ? parsed.session.trim() : "";
+		return session === "" ? null : session;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * GATEAPPROVE1: the second review itself. Spawns one fresh reviewer session
+ * under the seat's second-reviewer label with a driver-owned session token,
+ * on a model distinct from the builder's, and binds its APPROVE to this
+ * candidate and this session. Every mismatch refuses the land: a missing or
+ * foreign result never becomes a rework, a retry, or a pass.
+ */
+async function secondReviewerStation(
+	ledger: PipelineLedger,
+	env: Env,
+	opened: string,
+	opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance; candidate: string; diffHash: string; checkoutPath: string; changed: readonly string[] },
+): Promise<string> {
+	const label = secondReviewerLabel(ledger);
+	const token = randomUUID();
+	// A model distinct from the builder's, preferring one that ran neither
+	// the build nor the first review; the lab rules refuse a same-lab pick.
+	const firstModel = ledger.roles.reviewer.model;
+	const pool = [ledger.models.reviewer, ...ledger.fallbackModels.reviewer].filter((model): model is string => typeof model === "string" && model !== "");
+	const pick = pool.find((model) => model !== ledger.models.builder && model !== firstModel && reviewerModelRefusal(ledger, model) === null)
+		?? pool.find((model) => reviewerModelRefusal(ledger, model) === null)
+		?? null;
+	if (pick === null) {
+		throw new PipelineRefusal("SECOND_REVIEW_NO_MODEL", `no reviewer model is distinct from the builder model ${JSON.stringify(ledger.models.builder)}; refusing the second review`);
+	}
+	// Best-effort distinctness: the first find prefers a model that ran
+	// neither the build nor the first review, but the fallback may return
+	// the builder's or the first reviewer's model. Log which bound holds so
+	// the approval record never overstates the separation.
+	if (pick === ledger.models.builder || (firstModel !== "" && pick === firstModel)) {
+		event(ledger, `second reviewer model ${pick} is not distinct (builder ${ledger.models.builder}, first reviewer ${firstModel || "unset"}); lab rules still apply, approval binds candidate+session`);
+	}
+	// The reviewer usage slot keeps the first review's record: the second
+	// run's self-reported usage is audit-only, carried on the event below.
+	const usageBefore = { calls: ledger.roles.reviewer.calls, tokens: ledger.roles.reviewer.tokens, uncachedTokens: ledger.roles.reviewer.uncachedTokens, workspace: ledger.roles.reviewer.workspace };
+	const packet = fitReviewerPacket(ledger, opts.acceptance, opts.resultDir, { candidate: opts.candidate, diffHash: opts.diffHash, checkoutPath: opts.checkoutPath }, opts.changed);
+	packet.output = { resultFile: secondReviewerResultFile(opts.resultDir, ledger.bead), candidateSha: opts.candidate };
+	const spawn = await spawnRole(ledger, "reviewer", packet, env, roleTimeout("reviewer", opts.timeoutS, env), ledger.repo, {
+		label, model: pick, promptSuffix: secondReviewerPromptSuffix(token), fallbackModels: pool.filter((model) => model !== pick),
+	});
+	ledger.roles.reviewer.calls = usageBefore.calls;
+	ledger.roles.reviewer.tokens = usageBefore.tokens;
+	ledger.roles.reviewer.uncachedTokens = usageBefore.uncachedTokens;
+	ledger.roles.reviewer.workspace = usageBefore.workspace;
+	const file = spawn.file;
+	if (file.agent !== label) {
+		throw new PipelineRefusal("SECOND_REVIEW_LABEL_MISMATCH", `second reviewer result names agent ${JSON.stringify(file.agent)}, not ${JSON.stringify(label)}; refusing the second review`);
+	}
+	if (file.verdict !== "APPROVE") {
+		throw new PipelineRefusal("SECOND_REVIEW_NOT_APPROVED", `second reviewer verdict is ${JSON.stringify(file.verdict)}, not APPROVE; refusing the land without rework`);
+	}
+	if (file.diffSha256 === undefined || file.diffSha256 !== opts.diffHash) {
+		throw new PipelineRefusal("SECOND_REVIEW_DIFF_MISMATCH", "second reviewer judged different bytes than the driver bound; refusing the second review");
+	}
+	const accepted = acceptSecondReview(opened, {
+		reviewedBy: label,
+		builder: ledger.labels.builder,
+		firstReviewer: ledger.labels.reviewer,
+		seat: ledger.seat,
+		session: typeof file.session === "string" ? file.session : null,
+		sessionToken: token,
+		builderSession: claimedRoleSession(opts.resultDir, ledger.bead, "builder"),
+		reviewerSession: claimedRoleSession(opts.resultDir, ledger.bead, "reviewer"),
+		candidateSha: opts.candidate,
+		approvedSha: typeof file.candidateSha === "string" ? file.candidateSha : null,
+		model: typeof file.model === "string" ? file.model : pick,
+	});
+	const reportedCalls = file.usage?.calls;
+	const reportedTokens = file.usage?.tokens;
+	const selfReport = typeof reportedCalls === "number" && typeof reportedTokens === "number"
+		? `${String(reportedCalls)} calls ${reportedTokens} tokens`
+		: "unreported usage";
+	event(ledger, `second reviewer ${label} APPROVE ${opts.candidate.slice(0, 12)} session ${(typeof file.session === "string" ? file.session : "").slice(0, 12)} model ${typeof file.model === "string" ? file.model : pick} (${selfReport}, agent-reported, audit only)`);
+	await reportGate(env, ledger, "reviewer", `APPROVE ${opts.candidate.slice(0, 12)} ${opts.diffHash.slice(0, 12)} second ${label}`, opts.timeoutS, `reviewer:${label}`);
+	return accepted;
 }
 
 /**
@@ -3567,9 +3714,20 @@ async function alignLandToTip(ledger: PipelineLedger, env: Env, timeoutS: number
  * be re-parented onto the new tip with its bytes unchanged, or land's fresh gate
  * went RED on it (the caller sends the bead back to a builder).
  */
-async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance }): Promise<ReparentRework | null> {
+async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance; resultDir: string }): Promise<ReparentRework | null> {
 	ledger.state = "LANDING";
 	let highRisk = false;
+	// GATEAPPROVE1: the commit and parent the second approval binds. Any move
+	// after the approval (lease-align or in-loop re-parent) refuses the land:
+	// an approval bound to candidate A never authorizes a landing of B.
+	let approvedCandidate: string | null = null;
+	let approvedParent: string | null = null;
+	const refuseStaleSecondApproval = (): void => {
+		if (!highRisk || approvedCandidate === null || approvedParent === null) return;
+		if (ledger.shas.candidate !== approvedCandidate || ledger.parent !== approvedParent) {
+			throw new PipelineRefusal("SECOND_REVIEW_STALE", `origin/main moved after the second review approved ${(approvedCandidate ?? "").slice(0, 12)} on parent ${(approvedParent ?? "").slice(0, 12)}; the approval binds that commit only, so the re-parented commit needs a new review: now candidate ${(ledger.shas.candidate ?? "").slice(0, 12)} on parent ${ledger.parent.slice(0, 12)}`);
+		}
+	};
 	// GATEAPPROVE1: a HIGH-risk bead (gate, test or authority paths) needs a
 	// second, fresh non-author APPROVE before it can publish. Checked before the
 	// lease so a refused land holds nothing, and never parked: a park would strand
@@ -3596,14 +3754,55 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 				const opened = openChain(ledger.secondReview ?? secondReviewChain({ mode: "off", flag: false, reviewedBy: null, checkedBy: null }), {
 					mode: "off", flag: true, now: new Date().toISOString(), reviewer: ledger.labels.reviewer,
 				});
-				const accepted = acceptSecondReview(opened, {
-					reviewedBy: (JSON.parse(opened) as { secondReview: { checkedBy: string | null } }).secondReview.checkedBy,
-					builder: ledger.labels.builder,
-					firstReviewer: ledger.labels.reviewer,
-					seat: ledger.seat,
-				});
-				ledger.secondReview = accepted;
-				event(ledger, `HIGH-risk diff (${high.matched.join(", ")}): second review recorded`);
+				// A recorded approval that still binds this candidate is
+				// re-validated without a new spawn; any other state spawns one
+				// fresh second review below, never reusing an old verdict.
+				const recorded: { secondReview: SecondReviewChain } = JSON.parse(opened);
+				const approval = recorded.secondReview.approval ?? null;
+				if (approval !== null && approval.sha.toLowerCase() === candidate.toLowerCase() && candidate !== "") {
+					ledger.secondReview = acceptSecondReview(opened, {
+						reviewedBy: approval.by,
+						builder: ledger.labels.builder,
+						firstReviewer: ledger.labels.reviewer,
+						seat: ledger.seat,
+						session: approval.session,
+						builderSession: claimedRoleSession(ctx.resultDir, ledger.bead, "builder"),
+						reviewerSession: claimedRoleSession(ctx.resultDir, ledger.bead, "reviewer"),
+						candidateSha: candidate,
+						approvedSha: approval.sha,
+						model: approval.model,
+					});
+				} else {
+					let diffHash = ledger.shas.diff ?? "";
+					if (diffHash === "" && candidate !== "") {
+						diffHash = await bindDiffHash(env, diffCwd, ledger.parent, candidate, timeoutS);
+						ledger.shas.diff = diffHash;
+					}
+					// A failed or timed-out spawn defers the land alone (never a
+					// close, never a park): the detail names the spawn attempt.
+					// A second REWORK defers the same way; identity and tamper
+					// refusals propagate, so a forged record never retries.
+					const secondLabel = secondReviewerLabel(ledger);
+					try {
+						ledger.secondReview = await secondReviewerStation(ledger, env, opened, {
+							timeoutS, resultDir: ctx.resultDir, acceptance: ctx.acceptance,
+							candidate, diffHash, checkoutPath: diffCwd, changed,
+						});
+					} catch (error) {
+						if (error instanceof PipelineDeferral) throw error;
+						if (error instanceof PipelineRefusal && (error.code === "ROLE_TIMEOUT" || error.code === "ROLE_FAILED" || error.code === "ROLE_NO_RESULT" || error.code === "SECOND_REVIEW_NO_MODEL" || error.code === "PROVIDER_REFUSAL")) {
+							const kind = error.code === "ROLE_TIMEOUT" ? "timeout" : "spawn";
+							throw new PipelineDeferral({ code: `second-review:${kind}`, blocked: `BLOCKED:second-review-${kind}`, detail: `second reviewer spawn (${secondLabel}) attempt ${String(ledger.attempt)} failed: ${error.code} ${error.message.slice(0, 200)}; retrying the land alone`, from: "LANDING" });
+						}
+						if (error instanceof PipelineRefusal && error.code === "SECOND_REVIEW_NOT_APPROVED") {
+							throw new PipelineDeferral({ code: "second-review:rework", blocked: "BLOCKED:second-review-rework", detail: `second reviewer (${secondLabel}) attempt ${String(ledger.attempt)} did not APPROVE: ${error.message.slice(0, 240)}; retrying the land alone`, from: "LANDING" });
+						}
+						throw error;
+					}
+				}
+				ledger.secondReviewProvider = `reviewer:${secondReviewerLabel(ledger)}`;
+				approvedCandidate = candidate;
+				approvedParent = ledger.parent;
 			}
 		}
 	}
@@ -3614,10 +3813,16 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 		if (hold.waited) {
 			const aligned = await alignLandToTip(ledger, env, timeoutS, ctx);
 			if (aligned !== null) return aligned;
+			// The align may have re-parented in place: an approval bound to
+			// the old commit never authorizes the new one.
+			refuseStaleSecondApproval();
 		}
 		const kit = bin(env, "PIPELINE_KIT", "omp-kit");
 		let reparents = 0;
 		for (;;) {
+			// The loop's own re-parent swaps the candidate in place; refuse
+			// before any land call on bytes the second review never bound.
+			refuseStaleSecondApproval();
 			const candidate = ledger.shas.candidate ?? "";
 			// The driver runs as the seat process (AGENT_NAME = the seat), which is the
 			// author of record for its background agents. It never passes another
@@ -3652,6 +3857,19 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 				}
 				if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
 					throw new PipelineRefusal("LAND_SHA_UNKNOWN", "land exited 0 but named no landed SHA and origin/main is unreadable");
+				}
+				// GATEAPPROVE1: the approval binds the candidate, not the
+				// publication. Land rebases the reviewed patch onto a moved tip
+				// inside the call and publishes the rebased commit (LANDREBASE1),
+				// so the published SHA can differ from the approved candidate;
+				// an approval bound to A never authorizes B, even with an
+				// identical range-diff. Refuse stale instead of closing on a
+				// commit the second reviewer never saw. The publication is
+				// still recorded: the commit exists, it just needs a new review.
+				if (highRisk && approvedCandidate !== null && landed.toLowerCase() !== approvedCandidate.toLowerCase()) {
+					ledger.shas.landed = landed;
+					event(ledger, `published ${landed.slice(0, 12)} is not the approved candidate ${approvedCandidate.slice(0, 12)}; refusing stale`);
+					throw new PipelineRefusal("SECOND_REVIEW_STALE", `land published ${landed.slice(0, 12)} but the second review approved ${approvedCandidate.slice(0, 12)} on parent ${(approvedParent ?? "").slice(0, 12)} (origin/main moved under the land and land rebased internally); the published commit needs a new review`);
 				}
 				ledger.shas.landed = landed;
 				event(ledger, `landed ${landed} (exact parent ${candidate})`);
@@ -4915,7 +5133,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 				ledger.state = "LANDING";
 				let back: ReparentRework | null;
 				try {
-					back = await landStation(ledger, env, timeoutS, { acceptance });
+					back = await landStation(ledger, env, timeoutS, { acceptance, resultDir: opts.resultDir });
 				} catch (error) {
 					if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
 						return finish(error.code as PipelineState, error.message);

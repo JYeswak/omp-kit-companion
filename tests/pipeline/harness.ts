@@ -309,7 +309,25 @@ if role == "reviewer" and os.environ.get("OMP_REVIEWER_VERDICTS"):
     n = int(open(counter).read()) if os.path.exists(counter) else 0
     open(counter, "w").write(str(n + 1))
     verdicts["reviewer"] = seq[min(n, len(seq) - 1)]
+# GATEAPPROVE1: the driver's second reviewer spawns under a seat-second-reviewer label. OMP_SECOND_FAIL=1 fails
+# that spawn (exit nonzero, no result file); OMP_SECOND_VERDICT overrides its verdict; OMP_SECOND_SESSION states the
+# session its result file claims (default a fixed test session, always distinct from the first reviewer's record,
+# which states none). Labels without the second-reviewer infix behave exactly as before.
+second = role == "reviewer" and "second-reviewer" in os.environ.get("OMP_LOG_LABEL", "")
+if second and os.environ.get("OMP_SECOND_FAIL") == "1":
+    import sys
+    sys.stderr.write("second reviewer spawn failed (OMP_SECOND_FAIL)\\n")
+    sys.exit(1)
+if second and os.environ.get("OMP_SECOND_VERDICT"):
+    verdicts["reviewer"] = os.environ["OMP_SECOND_VERDICT"]
 verdict = verdicts[role]
+# A faithful fake agent echoes the session token the driver's prompt states;
+# OMP_SECOND_SESSION overrides the echo (a planted identity mismatch).
+import re
+echoed = re.search(r"review session id is ([0-9A-Za-z_-]+)", prompt)
+second_session = os.environ.get("OMP_SECOND_SESSION") or (echoed.group(1).rstrip(":") if echoed else "") or "second-test-session"
+if not second:
+    second_session = ""
 file = {"v": 1, "bead": packet["bead"], "role": role, "agent": os.environ["OMP_LOG_LABEL"], "model": os.environ["OMP_LOG_MODEL"], "attempt": 1,
   "parentSha": packet.get("parentSha", ""), "candidateSha": "", "landedSha": packet.get("targetSha", ""),
   "independence": {"wroteChange": False, "wroteFixture": False, "priorRoles": []},
@@ -324,6 +342,8 @@ if role == "reviewer":
     # A reviewer binds the bytes it judged: the diff hash and the candidate commit the packet names.
     file["candidateSha"] = packet.get("targetSha", "")
     file["diffSha256"] = next((a.split(":", 1)[1] for a in packet.get("acceptance", []) if a.startswith("DIFF_SHA256:")), "")
+    if second_session:
+        file["session"] = second_session
 if role == "builder":
     cwd = os.getcwd()
     owned = packet.get("ownedPaths", []) or ["."]
