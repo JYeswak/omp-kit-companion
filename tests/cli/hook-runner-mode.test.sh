@@ -31,10 +31,10 @@ with owned_tmp('hook-runner-mode') as scratch:
     execute(['sh', str(root / 'scripts/install-commit-msg-bead.sh'), '--no-pushed-beads', str(repo)],
             cwd=repo, env=dict(env, OMP_KIT_GATE_EVENTS_SKIP='1'))
     hooks = repo / '.git/hooks'
-    # Keep the actual generated runner; isolate its members, not production gates.
-    (hooks / 'hooks.d').rename(hooks / 'installed-members')
+    # Preserve the installed driver's closure; replace only the exercised members.
     members = hooks / 'hooks.d/pre-commit'
-    members.mkdir(parents=True)
+    members.rename(hooks / 'installed-pre-commit-members')
+    members.mkdir()
     enabled = members / '01-enabled'
     disabled = members / '02-disabled'
     control = members / '03-control-755'
@@ -51,23 +51,33 @@ with owned_tmp('hook-runner-mode') as scratch:
     enabled_ran = base / 'enabled-ran'
     disabled_ran = base / 'disabled-ran'
     control_ran = base / 'control-755-ran'
-    access_lie = '''function [ {
-    if test "$#" = 3 && test "$1" = -x && test "$2" = "$MODE_DISABLED"; then
-        return 0
-    fi
-    builtin [ "$@"
-}
-. "$0"
-'''
+    access_lied = base / 'access-lied'
+    probe = base / 'access-probe'
+    probe.mkdir()
+    (probe / 'sitecustomize.py').write_text('''import os
+from pathlib import Path
+
+real_access = os.access
+
+def access(path, mode, *args, **kwargs):
+    if mode == os.X_OK and os.fspath(path) == os.environ['MODE_DISABLED']:
+        Path(os.environ['MODE_ACCESS_LIED']).write_text('yes')
+        return True
+    return real_access(path, mode, *args, **kwargs)
+
+os.access = access
+''')
 
     def skipped_disabled(runner: pathlib.Path) -> bool:
         enabled_ran.unlink(missing_ok=True)
         disabled_ran.unlink(missing_ok=True)
         control_ran.unlink(missing_ok=True)
-        case_env = dict(env, MODE_DISABLED=str(runner.parent / 'hooks.d/pre-commit/02-disabled'),
-                        MODE_ENABLED_RAN=str(enabled_ran), MODE_DISABLED_RAN=str(disabled_ran),
-                        MODE_CONTROL_RAN=str(control_ran))
-        execute(['bash', '--noprofile', '--norc', '-c', access_lie, str(runner)], cwd=repo, env=case_env)
+        access_lied.unlink(missing_ok=True)
+        case_env = dict(env, PYTHONPATH=str(probe), MODE_DISABLED=str(disabled),
+                        MODE_ACCESS_LIED=str(access_lied), MODE_ENABLED_RAN=str(enabled_ran),
+                        MODE_DISABLED_RAN=str(disabled_ran), MODE_CONTROL_RAN=str(control_ran))
+        execute(['sh', str(runner)], cwd=repo, env=case_env)
+        assert access_lied.read_text() == 'yes', 'the dispatcher did not exercise the false-positive access probe'
         assert enabled_ran.read_text() == 'ran', 'enabled member did not execute'
         assert control_ran.read_text() == 'ran', 'mode-755 control did not execute'
         return not disabled_ran.exists()
@@ -77,21 +87,12 @@ with owned_tmp('hook-runner-mode') as scratch:
     # Planted access-only mutant loses the SAME real-member oracle. Application
     # errors cannot count as a kill: skipped_disabled requires a clean runner
     # exit and the enabled member's real output before examining the disabled one.
-    mutant_hooks = base / 'mutant-hooks'
-    mutant_hooks.mkdir()
-    (mutant_hooks / 'hooks.d').symlink_to(hooks / 'hooks.d', target_is_directory=True)
-    mutant = mutant_hooks / 'pre-commit'
-    # The old -x-only selection is a planted defect, not a copy or text check
-    # of the new implementation. Both runners execute the same real members.
-    mutant.write_text('''#!/bin/sh
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-for hook in "$here/hooks.d/pre-commit"/[0-9][0-9]-*; do
-    [ -e "$hook" ] || continue
-    [ -x "$hook" ] || continue
-    sh "$hook" || exit "$?"
-done
-''')
-    assert not skipped_disabled(mutant), 'access-only mutant survived the disabled-member oracle'
+    driver = hooks / 'hooks.d/commit-msg/gate_event_replay.py'
+    source = driver.read_text()
+    mode_check = ' or not hook.stat().st_mode & stat.S_IXUSR'
+    assert source.count(mode_check) == 1, 'the access-only mutant must remove exactly the installed mode check'
+    driver.write_text(source.replace(mode_check, '', 1))
+    assert not skipped_disabled(runner), 'access-only mutant survived the disabled-member oracle'
 
 print('hook runner mode contract passed')
 PY
