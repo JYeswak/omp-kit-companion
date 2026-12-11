@@ -1,12 +1,21 @@
 #!/bin/sh
 # runtime-adapter.sh [private-stage-options] <allowlisted-script> [args...]
-# runtime-adapter.sh --workdir
+# runtime-adapter.sh --workdir [RUN_PID]
 # runtime-adapter.sh --validate-work-root
 # Packaged scripts never discover or execute a host bun from PATH.
 set -u
 
+# WORKROOTLEAK1: omp's embedded bare `sh` reports a virtual 10-digit $$ that ps cannot see; re-exec through the
+# kernel for a real pid (kernel pids fit the owner parser's 7 digits). exec /bin/sh preserves this exact argv and
+# the pid lifecycle rather than naming a long-lived ancestor.
+case "$$" in ??????????*) exec /bin/sh "$0" "$@" ;; esac
+
 HERE=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P) || exit 2
 ROOT=$(CDPATH='' cd -- "$HERE/.." && pwd -P) || exit 2
+
+# WORKROOTLEAK1: ps lives in /bin on macOS and /usr/bin on Linux; resolve once rather than hardcode one.
+PS_BIN=/bin/ps
+[ -x "$PS_BIN" ] || PS_BIN=/usr/bin/ps
 
 die() {
   echo "runtime-adapter: $*" >&2
@@ -151,6 +160,25 @@ if [ "${1:-}" = --validate-work-root ]; then
 fi
 
 new_workdir() {
+	# WORKROOTLEAK1: the owner is the run process that asked, never an inherited override: its pid arrives
+	# as the optional argument or is the actual parent shell. Its start time and command are read first and
+	# the call fails closed, so the dir the reaper judges always names a process it can re-prove.
+	owner_pid=$1
+	case "$owner_pid" in
+		''|*[!0123456789]*|0|1) die "--workdir owner pid must be a decimal pid greater than 1" ;;
+	esac
+	[ "${#owner_pid}" -le 7 ] || die "--workdir owner pid must be at most 7 digits"
+	# The owner names a real caller: it must be this adapter's shell or one of its ancestors, so a stale
+	# or unrelated pid cannot be handed in. At most eight hops, then refuse.
+	ancestor=$$; hops=0; owner_found=0
+	while [ "$hops" -lt 8 ]; do
+		if [ "$ancestor" = "$owner_pid" ]; then owner_found=1; break; fi
+		ancestor=$(LC_ALL=C "$PS_BIN" -p "$ancestor" -o ppid= 2>/dev/null) || break
+		ancestor=$(printf '%s' "$ancestor" | tr -d '[:space:]')
+		case "$ancestor" in ''|*[!0123456789]*) break ;; esac
+		hops=$((hops + 1))
+	done
+	[ "$owner_found" = 1 ] || die "owner pid $owner_pid is not this adapter's shell or an ancestor"
 	# Explicit caller scratch never falls back to system temp. Default off-fleet
 	# behavior still honors TMPDIR outside the release tree.
 	if [ -n "$caller_work_root" ]; then
@@ -168,26 +196,73 @@ new_workdir() {
 			die "no usable temporary root (TMPDIR=${TMPDIR:-<unset>})" # tempsafe: refusal message, creates nothing
 		fi
 	fi
+	# The reaper re-proves this incarnation against ps, so both fields must be read here and be non-empty.
+	process_start=$(LC_ALL=C "$PS_BIN" -p "$owner_pid" -o lstart= 2>/dev/null) || die "cannot read start time of owner pid $owner_pid"
+	process_start=$(printf '%s' "$process_start" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+	[ -n "$process_start" ] || die "owner pid $owner_pid has no readable start time"
+	argv0=$(LC_ALL=C "$PS_BIN" -p "$owner_pid" -o comm= 2>/dev/null) || die "cannot read command of owner pid $owner_pid"
+	argv0=$(printf '%s' "$argv0" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+	[ -n "$argv0" ] || die "owner pid $owner_pid has no readable command"
 	umask 077
 	work=$(/usr/bin/mktemp -d "$base/omp-kit-work.XXXXXXXX") || die "cannot create private work directory under $base" # tempsafe: --workdir hands this dir to the parent named in its .owner, which removes it; kitlib here would remove it at once
 	/bin/chmod 700 "$work" || die "cannot restrict private work directory $work"
 	work=$(CDPATH='' cd -- "$work" && pwd -P) || die "cannot resolve private work directory"
-	owner_pid="${OMP_KIT_WORK_OWNER_PID:-$PPID}"
-	process_start=$(/usr/bin/ps -p "$owner_pid" -o lstart= 2>/dev/null || true)
-	argv0=$(/usr/bin/ps -p "$owner_pid" -o comm= 2>/dev/null || true)
-	if [ -n "$process_start" ] && [ -n "$argv0" ]; then
-		printf 'pid=%s\nprocess_start=%s\nlabel=omp-kit-work\nrepo=%s\ncreated_at=%s\nargv0=%s\n' \
-			"$owner_pid" "$process_start" "${caller_repo:-$ROOT}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$argv0" >"$work/.owner"
-	else
-		printf 'pid=%s\nlabel=omp-kit-work\nrepo=%s\ncreated=%s\n' \
-			"$owner_pid" "${caller_repo:-$ROOT}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$work/.owner"
-	fi
+	printf 'pid=%s\nprocess_start=%s\nlabel=omp-kit-work\nrepo=%s\ncreated_at=%s\nargv0=%s\n' \
+		"$owner_pid" "$process_start" "${caller_repo:-$ROOT}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$argv0" >"$work/.owner" ||
+		die "cannot write owner record in $work"
 	printf '%s\n' "$work"
 }
 
+# WORKROOTLEAK1: a native, mock-free selftest. It allocates a real work dir exactly as a caller would, verifies the
+# .owner it wrote against this process's own ps incarnation and the private modes, then removes only that marker and
+# rmdirs the otherwise empty dir. GREEN prints only after the dir is gone.
+adapter_selftest() {
+	selftest_work=$(new_workdir "$$") || die "--selftest could not allocate a work dir"
+	# Best effort on any error: remove only this allocation's marker and its now-empty dir; tolerate an already-gone path.
+	trap 'rm -f "$selftest_work/.owner" 2>/dev/null || :; rmdir "$selftest_work" 2>/dev/null || :' 0 HUP INT TERM
+	selftest_marker="$selftest_work/.owner"
+	[ -f "$selftest_marker" ] && [ ! -L "$selftest_marker" ] || die "--selftest .owner is not a regular file"
+	selftest_pid=$(sed -n 's/^pid=//p' "$selftest_marker" | head -n 1)
+	selftest_start=$(sed -n 's/^process_start=//p' "$selftest_marker" | head -n 1)
+	selftest_label=$(sed -n 's/^label=//p' "$selftest_marker" | head -n 1)
+	selftest_repo=$(sed -n 's/^repo=//p' "$selftest_marker" | head -n 1)
+	selftest_argv0=$(sed -n 's/^argv0=//p' "$selftest_marker" | head -n 1)
+	[ "$selftest_pid" = "$$" ] || die "--selftest .owner pid $selftest_pid is not $$"
+	[ "$selftest_label" = "omp-kit-work" ] || die "--selftest .owner label is not omp-kit-work"
+	case "$selftest_repo" in /*) ;; *) die "--selftest .owner repo is not absolute" ;; esac
+	selftest_live_start=$(LC_ALL=C "$PS_BIN" -p "$$" -o lstart= 2>/dev/null) || die "--selftest cannot read its own start time"
+	selftest_live_start=$(printf '%s' "$selftest_live_start" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+	[ -n "$selftest_start" ] && [ "$selftest_start" = "$selftest_live_start" ] || die "--selftest .owner start does not match ps"
+	selftest_live_argv0=$(LC_ALL=C "$PS_BIN" -p "$$" -o comm= 2>/dev/null) || die "--selftest cannot read its own command"
+	selftest_live_argv0=$(printf '%s' "$selftest_live_argv0" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+	[ -n "$selftest_argv0" ] && [ "$selftest_argv0" = "$selftest_live_argv0" ] || die "--selftest .owner argv0 does not match ps"
+	private_owner_mode "$selftest_work" || die "--selftest work dir is not owned mode 0700"
+	if [ "$(/usr/bin/uname -s)" = Darwin ]; then
+		selftest_marker_mode=$(/usr/bin/stat -f '%Lp' "$selftest_marker" 2>/dev/null) || die "--selftest cannot stat .owner"
+	else
+		selftest_marker_mode=$(/usr/bin/stat -c '%a' "$selftest_marker" 2>/dev/null) || die "--selftest cannot stat .owner"
+	fi
+	[ "$selftest_marker_mode" = 600 ] || die "--selftest .owner mode is not 0600"
+	rm -f "$selftest_marker" || die "--selftest cannot remove its .owner"
+	rmdir "$selftest_work" || die "--selftest work dir is not empty after removing .owner"
+	[ ! -e "$selftest_work" ] || die "--selftest work dir still exists after rmdir"
+	trap - 0 HUP INT TERM
+	printf 'runtime-adapter SELFTEST: GREEN\n'
+}
+
+if [ "${1:-}" = --selftest ]; then
+	[ "$#" -eq 1 ] || die "--selftest takes no arguments"
+	adapter_selftest
+	exit $?
+fi
+
 if [ "${1:-}" = --workdir ]; then
-	[ "$#" -eq 1 ] || die "--workdir takes no arguments"
-	new_workdir
+	# WORKROOTLEAK1: zero or one optional run pid; with no pid the owner is the actual invoking shell.
+	case "$#" in
+		1) new_workdir "$PPID" ;;
+		2) case "$2" in -*) die "--workdir takes at most one run pid" ;; esac; new_workdir "$2" ;;
+		*) die "--workdir takes at most one run pid" ;;
+	esac
 	exit $?
 fi
 

@@ -19,6 +19,19 @@
 #   --target DIR    rule root (default ~/.agents/rules)
 #   --dev-root DIR  where project shadows are looked for (default ~/Developer)
 set -u
+
+# WORKROOTLEAK1: omp's embedded bare `sh` reports a virtual 10-digit $$ that ps cannot see; re-exec through the
+# kernel for a real pid (kernel pids fit the owner parser's 7 digits). exec /bin/sh preserves this exact argv and
+# the pid lifecycle rather than naming a long-lived ancestor.
+case "$$" in ??????????*) exec /bin/sh "$0" "$@" ;; esac
+
+# WORKROOTLEAK1: `--selftest` delegates to the runtime adapter's native selftest (preflight runs any staged script
+# that mentions --selftest); every other option is unchanged.
+if [ "${1:-}" = --selftest ]; then
+  selftest_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P) || exit 2
+  exec /bin/sh "$selftest_dir/runtime-adapter.sh" --selftest
+fi
+
 LC_ALL=C
 export LC_ALL
 unset PI_CODING_AGENT_DIR OMP_PROFILE PI_PROFILE
@@ -51,7 +64,7 @@ detail() { printf '      %s\n' "$*"; }
 sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
 words() { printf '%s' "$1" | tr '\n' ' ' | sed 's/ *$//'; }
 
-WORK_ROOT=$("$OMP_KIT_BUN" --workdir) || { work_rc=$?; echo "doctor: private workdir producer_rc=$work_rc" >&2; exit "$work_rc"; }
+WORK_ROOT=$("$OMP_KIT_BUN" --workdir "$$") || { work_rc=$?; echo "doctor: private workdir producer_rc=$work_rc" >&2; exit "$work_rc"; }
 neutral="$WORK_ROOT/neutral"
 cleanup() { rm -rf "$WORK_ROOT"; }
 trap cleanup EXIT

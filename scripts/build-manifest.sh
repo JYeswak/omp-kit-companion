@@ -15,6 +15,12 @@
 #          The pack column is ignored because it describes provenance, not rule identity.
 # --stdout write the default-pack TSV to stdout without touching MANIFEST.tsv (packaging).
 set -eu
+
+# WORKROOTLEAK1: omp's embedded bare `sh` reports a virtual 10-digit $$ that ps cannot see; re-exec through the
+# kernel for a real pid (kernel pids fit the owner parser's 7 digits). exec /bin/sh preserves this exact argv and
+# the pid lifecycle rather than naming a long-lived ancestor.
+case "$$" in ??????????*) exec /bin/sh "$0" "$@" ;; esac
+
 LC_ALL=C
 export LC_ALL
 
@@ -51,7 +57,7 @@ if [ "$source_export" = 1 ]; then
   kitlib_tmp work_dir omp-kit-manifest ||
     { echo "build-manifest: cannot create private source-export workdir" >&2; exit 2; }
 else
-  work_dir=$("$OMP_KIT_BUN" --workdir) ||
+  work_dir=$("$OMP_KIT_BUN" --workdir "$$") ||
     { work_rc=$?; echo "build-manifest: private workdir producer_rc=$work_rc" >&2; exit "$work_rc"; }
 fi
 [ -n "$work_dir" ] || { echo "build-manifest: empty private workdir" >&2; exit 2; }

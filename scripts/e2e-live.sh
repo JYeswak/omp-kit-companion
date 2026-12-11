@@ -30,6 +30,12 @@
 #        OMP_KIT_TEST_NO_COVERAGE=1 skips the unrelated rule-coverage preflight for
 #        provider-contract tests only; scenario verdicts still run.
 set -u
+
+# WORKROOTLEAK1: omp's embedded bare `sh` reports a virtual 10-digit $$ that ps cannot see; re-exec through the
+# kernel for a real pid (kernel pids fit the owner parser's 7 digits). exec /bin/sh preserves this exact argv and
+# the pid lifecycle rather than naming a long-lived ancestor.
+case "$$" in ??????????*) exec /bin/sh "$0" "$@" ;; esac
+
 MODE=full
 selection=
 case "${1:-}" in
@@ -111,7 +117,7 @@ if [ -n "$EVIDENCE_DIR" ] && { [ -L "$EVIDENCE_DIR" ] || [ ! -d "$EVIDENCE_DIR" 
   echo "OMP_KIT_E2E_EVIDENCE_DIR is not an existing directory: $EVIDENCE_DIR" >&2; exit 2
 fi
 # Mock data always lives in a private mode-700 child, even if caller scratch is 755.
-WORK_ROOT=$("$OMP_KIT_BUN" --workdir) || exit 2
+WORK_ROOT=$("$OMP_KIT_BUN" --workdir "$$") || exit 2
 OWN_WORK_ROOT=1
 OMP_KIT_WORK_DIR="$WORK_ROOT"
 export OMP_KIT_WORK_DIR

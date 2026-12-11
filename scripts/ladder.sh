@@ -4,6 +4,19 @@
 # manifest check, G4 live suite, G4 plant (must go RED). Prints each complete producer log and rc.
 # --postcheck runs the manifest check, bounded live G4 smoke and the negative control.
 set -u
+
+# WORKROOTLEAK1: omp's embedded bare `sh` reports a virtual 10-digit $$ that ps cannot see; re-exec through the
+# kernel for a real pid (kernel pids fit the owner parser's 7 digits). exec /bin/sh preserves this exact argv and
+# the pid lifecycle rather than naming a long-lived ancestor.
+case "$$" in ??????????*) exec /bin/sh "$0" "$@" ;; esac
+
+# WORKROOTLEAK1: `--selftest` delegates to the runtime adapter's native selftest (preflight runs any staged script
+# that mentions --selftest); every other option is unchanged.
+if [ "${1:-}" = --selftest ]; then
+  selftest_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P) || exit 2
+  exec /bin/sh "$selftest_dir/runtime-adapter.sh" --selftest
+fi
+
 run_stage() { # run_stage <label> <log> <cmd...>
   stage_label=$1; stage_log=$2; shift 2
   printf 'OMP_KIT_STAGE_START name=%s\n' "$stage_label"
@@ -71,7 +84,7 @@ cd "$HERE" || exit 1
 OMP_KIT_BUN="$HERE/scripts/runtime-adapter.sh"
 [ -x "$OMP_KIT_BUN" ] || { echo "ladder: runtime adapter missing" >&2; exit 2; }
 if [ -x "$HERE/bin/omp-kit" ]; then
-  WORK=$("$OMP_KIT_BUN" --workdir) || exit 2
+  WORK=$("$OMP_KIT_BUN" --workdir "$$") || exit 2
   PRIVATE_WORK=1
 elif [ -e "$HERE/.git" ]; then
   mkdir -p "$HERE/reports" || exit 1

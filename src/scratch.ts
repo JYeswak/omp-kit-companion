@@ -1318,6 +1318,8 @@ export function isApplyFailure(verdict: ScratchVerdict): boolean {
 
 export interface DiskCapacity { bavail: number; blocks: number }
 export interface InspectDeps { liveness: LivenessDeps; run: ScratchRunner; now?: number; lsofTimeoutMs?: number; statfs?: (path: string) => DiskCapacity | null; onInspect?: (path: string) => void; onProgress?: (verdict: ScratchVerdict, progress?: { done: number; total: number }) => void; lsofSnapshot?: Set<string> | null; runtimeRepo?: string | null;
+	/** WORKROOTLEAK1: the caller's home, so the canonical gate fallback root can be derived without ambient env. */
+	home?: string;
 	/** Fresh bounded name probe; discovery may instead receive the read-only projection. */
 	scopedLsof?: ScopedLsof;
 	/** Shared cap for fresh open-file evidence on both ordinary and degraded mutation paths. */
@@ -1541,9 +1543,63 @@ export function kitlibTmpProblem(dir: string, owner: ScratchOwner | null = null,
 	return null;
 }
 
+/**
+ * WORKROOTLEAK1: a stopped `fresh-gate.sh` leaves `fresh-gate.<pid>.<6 [A-Za-z0-9]>` under its private fallback.
+ * The name pattern is anchored and bounded; applyReap's quarantine rename appends `.q-...`, stripped before matching.
+ */
+const GATE_WORK_DIRNAME = /^fresh-gate\.([1-9][0-9]{0,9})\.[A-Za-z0-9]{6}$/;
+
+/**
+ * The canonical private fallback root a gate may strand work in (`$XDG_STATE_HOME/omp-kit/gate-work`, else
+ * `<home>/.local/state/omp-kit/gate-work`), or null. The gate writes it with umask 077; a root that is not an
+ * absolute resolved path, is a symlink alias, is not owned by this uid, allows group/other write, or sits on a
+ * blocked mount is refused, so an arbitrary `OMP_KIT_GATE_WORK_ROOT` override is never discovered.
+ */
+function canonicalGateWorkRoot(home: string | undefined): string | null {
+	if (home === undefined) return null;
+	const root = join(stateRoot(home) || join(home, ".local", "state"), "omp-kit", "gate-work");
+	if (!isAbsolute(root) || underBlockedMount(root)) return null;
+	try {
+		if (realpathSync(root) !== root) return null;
+	} catch {
+		return null;
+	}
+	let stat;
+	try { stat = statSync(root); } catch { return null; }
+	if (!stat.isDirectory() || isSymlink(root)) return null;
+	const uid = process.getuid?.();
+	if (uid !== undefined && stat.uid !== uid) return null;
+	if ((stat.mode & 0o022) !== 0) return null;
+	return root;
+}
+
+/**
+ * Why a dir under a canonical gate root is not a reapable gate leftover, or null when it is: the exact name (the
+ * quarantine suffix tolerated), the private 0700/0600 shape, a `.owner` labelled fresh-gate whose pid is the name's
+ * and which carries a full incarnation, and an absolute normalized repo (the gate's parent export may already be gone).
+ */
+function gateWorkDirProblem(dir: string): string | null {
+	const match = GATE_WORK_DIRNAME.exec(basename(dir).replace(QUARANTINE_ENTRY_SUFFIX, ""));
+	if (match === null) return "gate-name-mismatch";
+	const shape = privateWorkDirProblem(dir);
+	if (shape !== null) return `gate-${shape}`;
+	const text = readText(join(dir, ".owner"));
+	const parsed = text === null ? null : parseOwnerFileEx(text);
+	if (parsed === null || !("owner" in parsed)) return "gate-owner-unparseable";
+	const owner = parsed.owner;
+	if (owner.label !== "fresh-gate") return "gate-owner-label-mismatch";
+	if (String(owner.pid) !== match[1]) return "gate-owner-pid-mismatch";
+	if (!hasProcessIdentity(owner)) return "gate-owner-identity-incomplete";
+	if (!isAbsolute(owner.repo) || resolve(owner.repo) !== owner.repo) return "gate-owner-repo-not-normalized";
+	return null;
+}
+
 /** Bind repository scratch, or private runtime work to the native caller's release identity. */
 function ownerMatchesScratchRoot(owner: ScratchOwner, root: string, dir: string, deps: InspectDeps): boolean {
 	if (!isAbsolute(owner.repo)) return false;
+	// WORKROOTLEAK1: a gate leftover binds to its canonical fallback root and its own structural record, before the
+	// repo realpath: the gate's parent export may already be deleted, so owner.repo need not resolve.
+	if (canonicalGateWorkRoot(deps.home) === root && gateWorkDirProblem(dir) === null) return true;
 	// A kitlib leftover in system temp binds to its name, uid and modes, never to a repo: the creator's cwd may be gone.
 	// Under quarantine (applyReap's rechecks) the name carries the quarantine suffix; the scanned root stays system temp.
 	if (isSystemTempRoot(root, deps)) {
@@ -2099,7 +2155,7 @@ export function quarantineTtlMs(): number {
  * (KITLIBREAP1). Every other temp entry is never visited. An explicit scratch-root override scans none unless the
  * caller injected its own temp list.
  */
-export function resolveSystemWorkDirs(deps: Pick<InspectDeps, "systemTempBases"> = {}): string[] {
+export function resolveSystemWorkDirs(deps: Pick<InspectDeps, "systemTempBases" | "home"> = {}): string[] {
 	if (deps.systemTempBases === undefined && process.env.OMP_KIT_SCRATCH_ROOTS !== undefined && process.env.OMP_KIT_SCRATCH_ROOTS !== "") return [];
 	const roots: string[] = [];
 	for (const base of systemTempBases(deps)) {
@@ -2116,11 +2172,29 @@ export function resolveSystemWorkDirs(deps: Pick<InspectDeps, "systemTempBases">
 			} catch { /* concurrent deletion */ }
 		}
 	}
+	// WORKROOTLEAK1: only the canonical private gate fallback is scanned, and only direct `fresh-gate.<pid>.<6>`
+	// children that still structurally match. An arbitrary OMP_KIT_GATE_WORK_ROOT is never discovered.
+	const gateRoot = canonicalGateWorkRoot(deps.home);
+	if (gateRoot !== null) {
+		let entries: string[];
+		try { entries = readdirSync(gateRoot); } catch { entries = []; }
+		for (const entry of entries) {
+			const dir = join(gateRoot, entry);
+			if (gateWorkDirProblem(dir) === null) roots.push(dir);
+		}
+	}
 	return [...new Set(roots)];
 }
 
 /** One system-temp work dir through the plan verdict; a kitlib leftover's reason names its rule (`kitlib-owner-dead-...`). A quarantine keeps its reason: apply dispatches on it. */
 function inspectSystemWorkDir(dir: string, deps: InspectDeps): ScratchVerdict | null {
+	// WORKROOTLEAK1: a gate candidate that no longer structurally matches is ignored, never routed to the
+	// text/unowned fallback that would misjudge a stopped gate's dir.
+	const gateRoot = canonicalGateWorkRoot(deps.home);
+	if (gateRoot !== null && dirname(dir) === gateRoot) {
+		if (gateWorkDirProblem(dir) !== null) return null;
+		return inspectOne(dir, gateRoot, deps, false);
+	}
 	const verdict = inspectOne(dir, dirname(dir), deps, false);
 	const name = basename(dir);
 	if (verdict === null || verdict.action === "QUARANTINE" || name.startsWith("omp-kit-work.") || !KITLIB_TMP_NAME.test(name)) return verdict;
@@ -5194,7 +5268,7 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 	const visitRoots = [...roots].sort((a, b) => staleKey(a) < staleKey(b) ? -1 : staleKey(a) > staleKey(b) ? 1 : 0);
 	const scannedRoots = new Set<string>();
 	const unreadableRoots = new Set<string>();
-	const systemWorkDirs = resolveSystemWorkDirs(deps);
+	const systemWorkDirs = resolveSystemWorkDirs({ ...deps, home });
 	const sessions: ScratchPlanVerdict[] = [];
 	const measure = (dir: string) => measurePreviewTree(dir,
 		Math.min(deadline - performance.now(), limits.treeMs ?? PLAN_TREE_MS), limits.treeEntries ?? PLAN_TREE_ENTRIES, limits.measureRun ?? runSync);
@@ -5244,7 +5318,7 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 		const live = session == null ? undefined : leases.get(session);
 		return live === false ? null : live === true ? "owner-seat-alive" : "owner-seat-liveness-unproven";
 	};
-	const snapDeps: InspectDeps = { ...deps, run, previewTree, lsofSnapshot: snapshot,
+	const snapDeps: InspectDeps = { ...deps, home, run, previewTree, lsofSnapshot: snapshot,
 		...(scoped === undefined ? {} : { scopedLsof: scoped.scan }),
 		bootMs: deps.bootMs ?? systemBootMs(run), checkoutNameCache: deps.checkoutNameCache ?? new Map(),
 		liveness: { ...deps.liveness, seatLive: (agent, session) => {
@@ -5647,7 +5721,7 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	const expired = applyQuarantineExpiry(home, { ...deps, lsofProbeBudget });
 	const entries = resolveScratchRootEntries(home);
 	const roots = entries.map(entry => entry.root);
-	const systemWorkDirs = resolveSystemWorkDirs(deps);
+	const systemWorkDirs = resolveSystemWorkDirs({ ...deps, home });
 	const allRoots = [...new Set([...roots, ...systemWorkDirs.map(dirname)])];
 	// REAPTIMEOUT1: enumerate cheaply (readdir only), then scan a sorted slice. The slice bounds both
 	// the inspect walks and the apply rechecks, so a run fits inside its cap; the cursor carries the

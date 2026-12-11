@@ -11,6 +11,15 @@
 # state, untracked fixtures, or stale var/agent-tmp test trees.
 set -eu
 
+# WORKROOTLEAK1: omp's embedded bare `sh` reports a virtual 10-digit $$ that ps cannot see, so it could never be
+# written as a work-dir owner the reaper can re-prove. Re-exec through the kernel for a real pid: kernel pids fit
+# the owner parser's 7 digits, and exec /bin/sh preserves this exact argv and the pid lifecycle rather than naming a
+# long-lived ancestor. A library caller sets FRESH_GATE_LIB and sources this file in an existing shell, which must
+# stay sourced, so the re-exec applies only to a direct run.
+if [ -z "${FRESH_GATE_LIB:-}" ]; then
+	case "$$" in ??????????*) exec /bin/sh "$0" "$@" ;; esac
+fi
+
 # HERMETIC1: reject caller-supplied repository/tracker authority before suite discovery or Git probes.
 if [ "${GIT_DIR+x}" = x ]; then echo "FRESH-GATE: REFUSED caller GIT_DIR is set" >&2; exit 1; fi
 if [ "${GIT_WORK_TREE+x}" = x ]; then echo "FRESH-GATE: REFUSED caller GIT_WORK_TREE is set" >&2; exit 1; fi
@@ -2000,8 +2009,10 @@ work_capable() {
 work_parent() {
 	mkdir -p "$ROOT/var/agent-tmp" 2>/dev/null || true
 	if work_capable "$ROOT/var/agent-tmp"; then printf '%s\n' "$ROOT/var/agent-tmp"; return 0; fi
-	fallback=${OMP_KIT_GATE_WORK_ROOT:-$HOME/.local/state/omp-kit/gate-work}
-	if mkdir -p "$fallback" 2>/dev/null && work_capable "$fallback"; then
+	# WORKROOTLEAK1: the fallback lives under the caller's state root, so the reaper and the gate name one canonical dir.
+	fallback=${OMP_KIT_GATE_WORK_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/omp-kit/gate-work}
+	# A new fallback is created private; an existing dir is never chmodded.
+	if (umask 077; mkdir -p "$fallback") 2>/dev/null && work_capable "$fallback"; then
 		printf 'FRESH-GATE: WORK relocated to %s: the checkout is on a filesystem without atomic no-replace (os error 45 would fail any fixture that installs a tracker)\n' "$fallback" >&2
 		printf '%s\n' "$fallback"
 		return 0
@@ -2021,10 +2032,24 @@ make_work() {
 	trap 'on_signal 129' HUP
 	trap 'on_signal 130' INT
 	trap 'on_signal 143' TERM
+	# WORKROOTLEAK1: the owner record needs a complete incarnation (start and command) before the dir exists, or the
+	# reaper can never prove the owner dead. A failed mktemp or write leaves WORK unset, so cleanup keeps this shell.
+	start=$(LC_ALL=C ps -p $$ -o lstart= 2>/dev/null) || start=
+	start=$(printf '%s' "$start" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+	argv0=$(LC_ALL=C ps -p $$ -o comm= 2>/dev/null) || argv0=
+	argv0=$(printf '%s' "$argv0" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+	if [ -z "$start" ] || [ -z "$argv0" ]; then
+		printf 'FRESH-GATE: RED: cannot attest this shell for a private work dir (ps cannot read its start time and command)\n' >&2
+		return 1
+	fi
+	WORK=$(mktemp -d "$WORK_PARENT/fresh-gate.$$.XXXXXX") || { # tempsafe: own signal-drain handler removes this pid-named owned dir on EXIT/HUP/INT/TERM; kitlib cannot hold signals during the grace
+		printf 'FRESH-GATE: RED: cannot create a private work dir under %s\n' "$WORK_PARENT" >&2; WORK=; return 1; }
 	OWN_WORK=1
-	WORK=$(mktemp -d "$WORK_PARENT/fresh-gate.$$.XXXXXX") # tempsafe: own signal-drain handler removes this pid-named owned dir on EXIT/HUP/INT/TERM; kitlib cannot hold signals during the grace
-	start=$(ps -p $$ -o lstart= 2>/dev/null | sed 's/^ *//;s/ *$//')
-	printf 'pid=%s\nprocess_start=%s\nlabel=fresh-gate\nrepo=%s\ncreated=%s\n' "$$" "$start" "$ROOT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$WORK/.owner"
+	# The record is mode 0600 like every private work dir's, so the reaper's structural check accepts it.
+	( umask 077; printf 'pid=%s\nprocess_start=%s\nlabel=fresh-gate\nrepo=%s\ncreated_at=%s\nargv0=%s\n' \
+		"$$" "$start" "${FRESH_GATE_REPO:-$ROOT}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$argv0" >"$WORK/.owner" ) ||
+		{ printf 'FRESH-GATE: RED: cannot write the owner record in %s\n' "$WORK" >&2; rm -rf "$WORK"; WORK=; return 1; }
+	return 0
 }
 
 selftest() (
