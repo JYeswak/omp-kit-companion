@@ -1,14 +1,19 @@
 name: CI
 
-# Every push to main runs the fast required gate to completion, one run per commit, so
-# every landed commit gets its own verdict. Pull requests run the same Linux suites
-# and targeted macOS service contracts; on other refs a newer push cancels the older run.
-# cli-contracts aggregates both under the stable required check name.
-# Non-push workflows keep the full test matrix.
-# The full native set (macOS, four archives, real-HOME journey, native certification) runs on release
-# (workflow_call from release.yml), on OMP certification (workflow_call from omp-certify.yml) and daily.
-# There is no manual dispatch: 99 manual full-native runs in Oct 1-4 were most of the macOS minutes;
-# dispatch release.yml for an intentional full run.
+# Push (and PR) runs the fast required gate to completion, one run per commit, so
+# every landed commit gets its own verdict: lint, typecheck and the short test set
+# (everything outside `.github/release-test-tiers.json` `.long`), under 5 minutes.
+# cli-contracts aggregates those fast jobs under the stable required check name.
+# The long tier (core shards, package-release including the live journey, kit-update,
+# macOS service contracts, the full ladder and the over-threshold fresh-gate file)
+# runs in `.github/workflows/ci-long.yml` on push to main, on release publication
+# and on schedule; it is never a required check and never affects this workflow's
+# conclusion.
+# Non-push, non-PR callers (workflow_call from release.yml and omp-certify.yml) keep
+# the full matrix in this workflow, including the long suites, ladders and native
+# certification inputs that release qualification consumes.
+# `.long` lives in `.github/release-test-tiers.json`, owned by LONGTIER1; both
+# workflows read that exact path, and no workflow carries a copied list.
 # OMP tracks come only from scripts/omp-compat.json: `minimum` and `certified`. This workflow never asks npm
 # for latest, so an OMP release cannot turn main red; omp-certify.yml moves `certified` through a PR.
 on:
@@ -16,8 +21,6 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  schedule:
-    - cron: "17 9 * * *"
   workflow_call:
     inputs:
       version:
@@ -45,8 +48,9 @@ permissions:
 env:
   PACKAGE_LIVE_TEST: tests/cli/package-release-live.test.ts
 
-# The event name keeps the daily schedule (and a workflow_call caller's event) from queueing behind, or being
-# cancelled by, the push run of the same main SHA.
+# The event name keeps a workflow_call caller's event from queueing behind, or being
+# cancelled by, the push run of the same main SHA. The daily full matrix moved to
+# ci-long.yml, so this workflow has no schedule trigger.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -96,7 +100,7 @@ jobs:
             printf 'certified=%s\n' "$certified"
             printf 'matrix=%s\n' "$matrix"
           } >> "$GITHUB_OUTPUT"
-      - name: Plan cli-contracts suite legs (core is sharded on push and pull_request, and on Ubuntu for scheduled and certification runs)
+      - name: Plan cli-contracts suite legs (core is sharded on push and pull_request, and on Ubuntu for certification runs)
         id: suites
         shell: bash
         env:
@@ -161,48 +165,86 @@ jobs:
       - name: Install source-locked build dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Run affected-test selection and exact-commit fresh-gate contracts
-        # decision: retain the split gate cases in this job; reason: preserve pre-split CI coverage; who: Main; when: 2026-11-03
-        run: bun test tests/cli/affected-tests.test.ts tests/cli/fresh-gate.test.ts tests/cli/fresh-gate-manifest.test.ts tests/cli/fresh-gate-dispatch.test.ts
+        # Fast subset only (both under the 10 s long-tier threshold). affected-tests and
+        # fresh-gate-dispatch run in ci-long.yml; fresh-gate-budget and fresh-gate-selection
+        # are deleted. The fast shard matrix also covers these two files; this job keeps
+        # the named gate.
+        run: bun test tests/cli/fresh-gate.test.ts tests/cli/fresh-gate-manifest.test.ts
 
-  mac-service-contracts:
-    if: github.event.repository.private == false && (github.event_name == 'push' || github.event_name == 'pull_request')
+  fast-tests:
+    # The push/PR fast lane: every short test (not in .long), sharded 5 ways and
+    # balanced by measured ms so each leg lands near 175 s of tests. mac-service
+    # contracts moved to ci-long.yml; the macOS service leg no longer runs here.
+    if: github.event.repository.private == false
     needs: resolve-omp-versions
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ inputs.source_sha }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: .bun-version
       - name: Install source-locked build dependencies
         run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install the certified OMP for service receipt contracts
+      - name: Probe the worker pins this workflow installs (single version source)
+        # full-suite-remote.py reads the pinned versions out of this workflow and
+        # omp-compat.json, so no version literal is copied here or into ci-long.yml.
+        run: PYTHONPATH=scripts python3 -B -m full-suite-remote pins --root .
+      - name: Install the probed TypeScript servers, br and the certified OMP
         env:
           OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
-        run: npm install --global "@oh-my-pi/pi-coding-agent@${OMP_VERSION}"
-      - name: Generate the source manifest and fixture parent
+        run: |
+          set -euo pipefail
+          pins=$(PYTHONPATH=scripts python3 -B -m full-suite-remote pins --root .)
+          tsls=$(printf '%s' "$pins" | sed 's/.*tsls=\([^ ]*\).*/\1/')
+          tsc=$(printf '%s' "$pins" | sed 's/.* ts=\([^ ]*\).*/\1/')
+          brver=$(printf '%s' "$pins" | sed 's/.*br=\([^ ]*\).*/\1/')
+          npm install --global "@oh-my-pi/pi-coding-agent@${OMP_VERSION}" "typescript-language-server@${tsls}" "typescript@${tsc}"
+          dir=$(mktemp -d)
+          curl -fsSL -o "$dir/br.tgz" "https://github.com/Jeffrey-Emanuel/br/releases/download/v${brver}/br-x86_64-linux.tgz"
+          tar -xzf "$dir/br.tgz" -C "$dir"
+          printf '%s\n' "$(dirname "$(find "$dir" -name br -type f | head -n 1)")" >> "$GITHUB_PATH"
+      - name: Install bubblewrap for containment contracts
+        run: |
+          sudo apt-get update -y -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends bubblewrap
+      - name: Typecheck the source (shard 1 only)
+        if: matrix.shard == 1
+        run: bunx --bun tsc --noEmit -p tsconfig.json
+      - name: Generate the source manifest every shard reads
+        # MANIFEST.tsv is gitignored and generated; corpus and metamorphic tests
+        # (short files, every shard) read it unguarded, so every leg builds it.
         run: |
           mkdir -p var/agent-tmp
           sh scripts/build-manifest.sh
-      - name: Verify macOS service execution, receipts, notifications and admission
-        env:
-          TMPDIR: ${{ runner.temp }}
+      - name: Compute this shard's short-test list
+        run: python3 -B .github/long-tier-tools.py shard --shard ${{ matrix.shard }} --shards 5 > "$RUNNER_TEMP/fast-files.txt"
+      - name: Run the shard through the quarantine gate with JUnit
         run: |
           mkdir -p "$RUNNER_TEMP/test-reports"
-          bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-service.xml" \
-            --report "$RUNNER_TEMP/test-reports/quarantine-service.json" -- bun test --timeout 120000 ./tests/cli/service.test.ts
+          mapfile -t fast_files < "$RUNNER_TEMP/fast-files.txt"
+          bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-fast-${{ matrix.shard }}.xml" \
+            --report "$RUNNER_TEMP/test-reports/quarantine-fast-${{ matrix.shard }}.json" -- bun test --timeout 120000 "${fast_files[@]}"
       - name: Retain the JUnit and quarantine reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: test-reports-mac-service-contracts-attempt-${{ github.run_attempt }}
+          name: test-reports-fast-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/test-reports/
           if-no-files-found: warn
           retention-days: 2
   cli-contracts-suites:
-    if: github.event.repository.private == false
+    # The long lane for push/PR: these suites run in ci-long.yml on push. Here they
+    # run only where the full matrix is wanted (schedule, release and OMP
+    # certification calls); the push/PR conclusion never waits on them.
+    if: github.event.repository.private == false && github.event_name != 'pull_request' && github.event_name != 'push'
     needs: resolve-omp-versions
     strategy:
       fail-fast: false
@@ -222,10 +264,13 @@ jobs:
     # 40 min cap (run 39073904994); the 25m41s the cap was first sized from was cut short by the older
     # 30 min cancellation. Ubuntu groups take 7.9-10.8 min (13 push runs). macOS groups are not yet
     # measured, so no speedup is claimed. Every check still runs; the cap is unchanged.
-    # On push and pull_request the core group runs as core-1..core-N. Bun uses 438
+    # This job no longer runs on push or pull_request (see its `if:`); the push fast
+    # lane lives in fast-tests above and the push long lane in ci-long.yml. On the
+    # remaining events the core group runs as core-1..core-N. Bun uses 438
     # JUnit file durations from green runs 45928022285 and 45936047690. The real-Git
     # suite runs in the kit-update lane on sharded runs so its fixed cost does not
-    # overload core-1. cli-contracts still proves exactly-once core coverage.
+    # overload core-1. On the remaining events cli-contracts still proves exactly-once core coverage
+    # over JUnit; on push and pull_request the fast-cover step proves it statically.
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -467,7 +512,7 @@ jobs:
   cli-contracts:
     name: cli-contracts (${{ matrix.os }})
     if: ${{ always() && github.event.repository.private == false && needs.resolve-omp-versions.result == 'success' }}
-    needs: [resolve-omp-versions, stock-extensions, cli-contracts-suites, mac-service-contracts]
+    needs: [resolve-omp-versions, stock-extensions, fresh-gate-contract, fast-tests, ladder, cli-contracts-suites]
     strategy:
       fail-fast: false
       matrix:
@@ -476,46 +521,65 @@ jobs:
     # Result gate plus the shard coverage check (checkout, artifact download, one python run).
     timeout-minutes: 5
     steps:
-      - name: Require all CLI contract suites to pass
+      - name: Require the fast lane (push/PR) or the full matrix to pass
         env:
+          FAST_EVENT: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
           SUITES_RESULT: ${{ needs.cli-contracts-suites.result }}
           STOCK_EXTENSIONS_RESULT: ${{ needs.stock-extensions.result }}
-          MAC_SERVICE_REQUIRED: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
-          MAC_SERVICE_RESULT: ${{ needs.mac-service-contracts.result }}
+          FRESH_GATE_RESULT: ${{ needs.fresh-gate-contract.result }}
+          FAST_TESTS_RESULT: ${{ needs.fast-tests.result }}
+          LADDER_RESULT: ${{ needs.ladder.result }}
         run: |
           set -euo pipefail
-          if [[ "$STOCK_EXTENSIONS_RESULT" != "success" ]]; then
-            echo "Stock extension contracts result: $STOCK_EXTENSIONS_RESULT" >&2
-            exit 1
-          fi
-          if [[ "$SUITES_RESULT" != "success" ]]; then
+          for row in "stock extensions:$STOCK_EXTENSIONS_RESULT" "fresh gate:$FRESH_GATE_RESULT" "fast tests:$FAST_TESTS_RESULT" "ladder lint:$LADDER_RESULT"; do
+            name="${row%%:*}"
+            result="${row##*:}"
+            if [[ "$result" != "success" ]]; then
+              echo "$name result: $result" >&2
+              exit 1
+            fi
+          done
+          if [[ "$FAST_EVENT" == "true" ]]; then
+            if [[ "$SUITES_RESULT" != "skipped" ]]; then
+              echo "suites ran on a fast event (must be skipped; ci-long.yml owns them): $SUITES_RESULT" >&2
+              exit 1
+            fi
+          elif [[ "$SUITES_RESULT" != "success" ]]; then
             echo "CLI contract suites result: $SUITES_RESULT" >&2
-            exit 1
-          fi
-          if [[ "$MAC_SERVICE_REQUIRED" == "true" && "$MAC_SERVICE_RESULT" != "success" ]]; then
-            echo "macOS service contracts result: $MAC_SERVICE_RESULT" >&2
             exit 1
           fi
       # The coverage check runs even when a suite failed, so a red run still shows whether every core file ran.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        if: ${{ !cancelled() && needs.resolve-omp-versions.outputs.core_shards != '1' }}
+        if: ${{ !cancelled() && needs.resolve-omp-versions.outputs.core_shards != '1' && github.event_name != 'push' && github.event_name != 'pull_request' }}
         with:
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: ${{ !cancelled() && needs.resolve-omp-versions.outputs.core_shards != '1' }}
+        if: ${{ !cancelled() && needs.resolve-omp-versions.outputs.core_shards != '1' && github.event_name != 'push' && github.event_name != 'pull_request' }}
         with:
           pattern: core-shard-junit-*
           merge-multiple: true
           path: ${{ runner.temp }}/core-shard
       - name: Require the core shards together to run every core test file exactly once
-        if: ${{ !cancelled() && needs.resolve-omp-versions.outputs.core_shards != '1' }}
+        if: ${{ !cancelled() && needs.resolve-omp-versions.outputs.core_shards != '1' && github.event_name != 'push' && github.event_name != 'pull_request' }}
         env:
           CORE_SHARDS: ${{ needs.resolve-omp-versions.outputs.core_shards }}
         run: |
           python3 scripts/ci-shard-coverage.py --shards "$CORE_SHARDS" --junit-dir "$RUNNER_TEMP/core-shard" \
             --root tests/cli --root tests/fleet-guard \
             --ignore '**/package-release.test.ts' --ignore '**/kit-update.test.ts' --ignore "$PACKAGE_LIVE_TEST"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - name: Prove the fast shards cover every short file exactly once
+        # Push/PR runs no JUnit coverage leg. This static check (a second or two)
+        # proves the --shards count matches the fast-tests matrix and every short
+        # file runs in exactly one shard: it fails the conclusion on a count
+        # mismatch, any short file no shard runs, or any duplicate.
+        if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+        run: python3 -B .github/long-tier-tools.py fast-cover --shards 5
   ladder:
     if: github.event.repository.private == false
     needs: resolve-omp-versions
@@ -595,17 +659,22 @@ jobs:
           shellcheck scripts/*.sh checkers/*.sh installer/install.sh installer/get.sh tests/cli/installer.test.sh tests/cli/install-verify.test.sh tests/e2e/real-home-journey.sh
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color=false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         with:
           bun-version-file: .bun-version
       - name: Install source-locked build dependencies
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Install stock OMP for the ${{ matrix.omp.track }} ladder
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         env:
           OMP_VERSION: ${{ matrix.omp.version }}
         run: npm install --global "@oh-my-pi/pi-coding-agent@${OMP_VERSION}"
       - name: Prove no fleet disk observer is installed (stock runner)
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         run: if command -v sbh; then exit 1; fi
       - name: Plant a strict sbh observer on the stock runner (heavy must refuse with 69, auto must run)
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         run: |
           set -eu
           plant="$RUNNER_TEMP/heavy-plant"
@@ -623,20 +692,23 @@ jobs:
             bun run --no-env-file --config=/dev/null src/cli.ts heavy --label stock-auto -- sh -c 'echo ran' > "$plant/auto.out"
           test "$(cat "$plant/auto.out")" = ran
       - name: Check manifest and rule behavior
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         env:
           # Reuse G4's existing pool on stock Ubuntu. macOS keeps the harness default.
           OMP_KIT_E2E_JOBS: ${{ runner.os == 'Linux' && '2' || '' }}
         run: sh scripts/ladder.sh
       - name: Check versioned installer against native archive
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         env:
           TMPDIR: ${{ runner.temp }}
         run: sh tests/cli/installer.test.sh
       - name: Check installer attestation refusal against native archive
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         env:
           TMPDIR: ${{ runner.temp }}
         run: sh tests/cli/install-verify.test.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: failure()
+        if: ${{ failure() && github.event_name != 'push' && github.event_name != 'pull_request' }}
         with:
           name: ladder-reports-${{ matrix.os }}-attempt-${{ github.run_attempt }}
           path: reports/

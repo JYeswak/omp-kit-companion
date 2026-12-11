@@ -1,0 +1,570 @@
+name: CI long tier
+
+# The push long lane. Runs the long test set (every file in
+# `.github/release-test-tiers.json`'s `.long`: over-threshold files plus the
+# core/package/macOS-contract suites) on push to main, when the release
+# workflow completes, and on schedule. Release publishes with the stock
+# github.token, whose events never trigger other workflows, so `release:
+# published` alone would miss the real cuts: the workflow_run trigger below
+# catches them instead (kept `release: published` only for human publishes).
+# It NEVER affects ci.yml's conclusion and is never a required check:
+# release-preflight reads only the ci.yml run. The `.long` list is one input
+# both workflows read; LONGTIER1 owns that file and swaps it in place.
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_run:
+    workflows: ["Unpublished release candidate"]
+    types: [completed]
+  schedule:
+    # The daily full matrix moved here from ci.yml, keeping its slot.
+    - cron: "17 9 * * *"
+permissions:
+  contents: read
+env:
+  PACKAGE_LIVE_TEST: tests/cli/package-release-live.test.ts
+
+# Same queueing rule as ci.yml: a newer push cancels the older run on other
+# refs, but every landed commit keeps its own verdict.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  resolve-omp-versions:
+    if: github.event.repository.private == false && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    # Measured 5 s on push run 39185830559 (checkout, jq and two npm view calls).
+    timeout-minutes: 5
+    outputs:
+      minimum: ${{ steps.resolve.outputs.minimum }}
+      certified: ${{ steps.resolve.outputs.certified }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      suites: ${{ steps.suites.outputs.suites }}
+      core_shards: ${{ steps.suites.outputs.core_shards }}
+      suite_excludes: ${{ steps.suites.outputs.suite_excludes }}
+      suite_includes: ${{ steps.suites.outputs.suite_includes }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - name: Read minimum and certified OMP versions from scripts/omp-compat.json
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="@oh-my-pi/pi-coding-agent"
+          minimum="$(jq -er '.minimum' scripts/omp-compat.json)"
+          certified="$(jq -er '.certified' scripts/omp-compat.json)"
+          for version in "$minimum" "$certified"; do
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "invalid OMP version in scripts/omp-compat.json: $version" >&2
+              exit 1
+            fi
+            echo "Validating pinned OMP version $version is published"
+            published="$(npm view "$package@$version" version)"
+            [[ "$published" == "$version" ]] || { echo "$package@$version is not published" >&2; exit 1; }
+          done
+          if [[ "$(printf '%s\n%s\n' "$minimum" "$certified" | sort -V | head -n 1)" != "$minimum" ]]; then
+            echo "certified OMP $certified is below minimum $minimum" >&2
+            exit 1
+          fi
+          matrix="$(jq -cn --arg minimum "$minimum" --arg certified "$certified" '[{track:"minimum",version:$minimum},{track:"certified",version:$certified}]')"
+          {
+            printf 'minimum=%s\n' "$minimum"
+            printf 'certified=%s\n' "$certified"
+            printf 'matrix=%s\n' "$matrix"
+          } >> "$GITHUB_OUTPUT"
+      - name: Plan cli-contracts suite legs (core is sharded on push and pull_request, and on Ubuntu for scheduled and certification runs)
+        id: suites
+        shell: bash
+        env:
+          # Push and PR run Ubuntu only, where four core shards cut the 12.0 min p50 critical path. Release
+          # qualification (inputs.version) keeps one core leg per OS: sharding there would multiply macOS jobs
+          # against the five-slot macOS pool (tests/cli/ci-concurrency.test.sh).
+          SHARDED: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+          # The unsharded Ubuntu core leg outgrew its 40 min cap: all eight scheduled runs 2026-11-08..11-20
+          # (the first at 42466843421) ended with that job cancelled at 40 min. Scheduled and OMP-certification
+          # runs therefore shard Ubuntu core only; macOS keeps its single core leg.
+          SHARD_UBUNTU: ${{ github.event_name != 'push' && github.event_name != 'pull_request' }}
+        run: |
+          set -euo pipefail
+          shards=1
+          excludes='[]'
+          includes='[]'
+          if [[ "$SHARDED" == "true" ]]; then shards=4; fi
+          suites="$(jq -cn --argjson n "$shards" '(if $n > 1 then [range(1; $n + 1) | "core-\(.)"] else ["core"] end) + ["package-release", "kit-update"]')"
+          if [[ "${SHARD_UBUNTU:-false}" == "true" ]]; then
+            shards=4
+            excludes='[{"os":"ubuntu-24.04","suite":"core"}]'
+            includes="$(jq -cn --argjson n "$shards" '[range(1; $n + 1) | {os: "ubuntu-24.04", suite: "core-\(.)"}]')"
+          fi
+          {
+            printf 'core_shards=%s\n' "$shards"
+            printf 'suites=%s\n' "$suites"
+            printf 'suite_excludes=%s\n' "$excludes"
+            printf 'suite_includes=%s\n' "$includes"
+          } >> "$GITHUB_OUTPUT"
+          echo "cli-contracts suite legs: $suites excluding $excludes including $includes"
+  long-mac-service:
+    # The macOS service contracts, moved out of ci.yml unchanged. No version
+    # literals: the certified OMP comes from the resolve job.
+    if: github.event.repository.private == false && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    needs: resolve-omp-versions
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - name: Install source-locked build dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install the certified OMP for service receipt contracts
+        env:
+          OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
+        run: npm install --global "@oh-my-pi/pi-coding-agent@${OMP_VERSION}"
+      - name: Generate the source manifest and fixture parent
+        run: |
+          mkdir -p var/agent-tmp
+          sh scripts/build-manifest.sh
+      - name: Verify macOS service execution, receipts, notifications and admission
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-reports"
+          bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-service.xml" \
+            --report "$RUNNER_TEMP/test-reports/quarantine-service.json" -- bun test --timeout 120000 ./tests/cli/service.test.ts
+      - name: Retain the JUnit and quarantine reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: test-reports-mac-service-contracts-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-reports/
+          if-no-files-found: warn
+          retention-days: 2
+  fresh-gate-long:
+    # The over-threshold fresh-gate files: affected-tests and fresh-gate-dispatch.
+    # Mirrors the ci.yml fresh-gate-contract setup (source-locked install only).
+    if: github.event.repository.private == false && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - name: Install source-locked build dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Run the over-threshold fresh-gate files through the quarantine gate
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-reports"
+          bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-fresh-gate-long.xml" \
+            --report "$RUNNER_TEMP/test-reports/quarantine-fresh-gate-long.json" -- bun test --timeout 120000 tests/cli/affected-tests.test.ts tests/cli/fresh-gate-dispatch.test.ts
+      - name: Retain the JUnit and quarantine reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: test-reports-fresh-gate-long-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-reports/
+          if-no-files-found: warn
+          retention-days: 2
+  long-suites:
+    # The long lane's copy of ci.yml's cli-contracts-suites: identical legs and
+    # steps, except the three version literals (TypeScript servers, br, reviewed
+    # OMP fixture) are probed at runtime — the shell reads them out of ci.yml and
+    # omp-compat.json instead of copying them here, so ci.yml stays the single
+    # version source. Everything else (matrix, conditions, ignores, JUnit names)
+    # is verbatim; drift between the two copies is a defect.
+    if: github.event.repository.private == false && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    needs: resolve-omp-versions
+    strategy:
+      fail-fast: false
+      # Release qualification shares five macOS slots: two CLI suites + one ladder + two native tracks.
+      # Keep every matrix leg; defer the third suite rather than starving native certification.
+      max-parallel: 256
+      matrix:
+        os: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && fromJSON('["ubuntu-24.04"]') || fromJSON('["ubuntu-24.04", "macos-15"]') }}
+        suite: ${{ fromJSON(needs.resolve-omp-versions.outputs.suites) }}
+        exclude: ${{ fromJSON(needs.resolve-omp-versions.outputs.suite_excludes) }}
+        include: ${{ fromJSON(needs.resolve-omp-versions.outputs.suite_includes) }}
+    runs-on: ${{ matrix.os }}
+    # Every event runs the same groups: CLI/fleet core, package release, and kit update.
+    # Native br extension contracts run in the tool-equipped core fleet suite; portable extension
+    # contracts run separately with no fleet tools on PATH. The former macOS 'all' job took
+    # 39.2 min (test step 37.8) against this
+    # 40 min cap (run 39073904994); the 25m41s the cap was first sized from was cut short by the older
+    # 30 min cancellation. Ubuntu groups take 7.9-10.8 min (13 push runs). macOS groups are not yet
+    # measured, so no speedup is claimed. Every check still runs; the cap is unchanged.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: ${{ (matrix.suite == 'core' || matrix.suite == 'core-1') && '0' || '1' }}
+          # The README currency check proves the release line names a published tag with `git tag -l`; a depth-1 scheduled checkout has no tags, so it read the published release as absent and failed (scheduled run 45007154834).
+          fetch-tags: true
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - name: Install source-locked build dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Check TypeScript error ratchet (advisory)
+        if: matrix.suite == 'core' || matrix.suite == 'core-1'
+        continue-on-error: true
+        run: bun run --no-env-file --config=/dev/null scripts/check-typecheck.ts
+      - name: Validate all unreleased source notes before main can become green
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.suite == 'core' || matrix.suite == 'core-1')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base_tag="$(python3 scripts/release_reuse.py notes-floor --repository "$GITHUB_REPOSITORY" --source-sha "$GITHUB_SHA")"
+          sh scripts/release-notes.sh check --base-tag "$base_tag" --head "$GITHUB_SHA"
+      - name: Install bubblewrap for Linux integration containment
+        if: runner.os == 'Linux' && (startsWith(matrix.suite, 'core') || matrix.suite == 'package-release' || (matrix.suite == 'kit-update' && needs.resolve-omp-versions.outputs.core_shards != '1'))
+        run: |
+          set -euo pipefail
+          # Ubuntu provides bubblewrap; third-party runner feeds are not dependencies.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$ubuntu_sources"
+          apt_ubuntu=(sudo apt-get -o "Dir::Etc::sourcelist=$ubuntu_sources" -o "Dir::Etc::sourceparts=/dev/null")
+          "${apt_ubuntu[@]}" update
+          "${apt_ubuntu[@]}" install -y bubblewrap
+          # Ubuntu 24.04 AppArmor denied bwrap's user namespace with EPERM on run 39040382320.
+          # This is a runtime-only change on the ephemeral runner; containment stays enabled.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --version
+          smoke="$RUNNER_TEMP/bwrap-containment"
+          mkdir -p "$smoke"
+          bwrap --ro-bind / / --bind "$smoke" "$smoke" --proc /proc --dev /dev --share-net --die-with-parent -- /usr/bin/true
+      - name: Install the certified OMP and the probed TypeScript servers
+        env:
+          OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
+        run: |
+          set -euo pipefail
+          pins=$(PYTHONPATH=scripts python3 -B -m full-suite-remote pins --root .)
+          tsls=$(printf '%s' "$pins" | sed 's/.*tsls=\([^ ]*\).*/\1/')
+          tsc=$(printf '%s' "$pins" | sed 's/.* ts=\([^ ]*\).*/\1/')
+          npm install --global "@oh-my-pi/pi-coding-agent@${OMP_VERSION}" "typescript-language-server@${tsls}" "typescript@${tsc}"
+      - name: Install pinned br for policy-gate tests
+        run: |
+          set -euo pipefail
+          case "${{ runner.os }}/${{ runner.arch }}" in
+            Linux/X64) asset="linux_amd64" ;;
+            macOS/ARM64) asset="darwin_arm64" ;;
+            *) echo "unsupported runner for pinned br" >&2; exit 1 ;;
+          esac
+          ver=$(PYTHONPATH=scripts python3 -B -m full-suite-remote pins --root . | sed 's/.* br=\([^ ]*\).*/\1/')
+          dir="$RUNNER_TEMP/br-bin"
+          mkdir -p "$dir"
+          base="br-${ver}-${asset}.tar.gz"
+          url="https://github.com/Dicklesworthstone/beads_rust/releases/download/v${ver}/$base"
+          curl -fsSL -o "$dir/$base" "$url"
+          want=$(curl -fsSL "$url.sha256" | awk '{print $1}')
+          got=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$dir/$base")
+          [ "$want" = "$got" ] || { echo "br sha256 mismatch" >&2; exit 1; }
+          tar -xzf "$dir/$base" -C "$dir"
+          bin=$(find "$dir" -name br -type f | head -n 1)
+          [ -n "$bin" ] || { echo "br binary missing in $base" >&2; exit 1; }
+          chmod +x "$bin"
+          printf '%s\n' "$(dirname "$bin")" >> "$GITHUB_PATH"
+          "$bin" --version
+      - name: Generate ignored source manifest for CLI contracts
+        run: sh scripts/build-manifest.sh
+      - name: Exercise real Git import and hook installer contracts
+        # Scheduled macOS core hit 40m with 449s spent here; its existing kit-update leg took 754s (run 45973339035).
+        if: (matrix.suite == 'core' && runner.os == 'Linux') || (matrix.suite == 'kit-update' && (runner.os == 'macOS' || needs.resolve-omp-versions.outputs.core_shards != '1'))
+        env:
+          TMPDIR: ${{ github.workspace }}/var/agent-tmp
+        run: |
+          set -euo pipefail
+          mkdir -p "$TMPDIR"
+          sh tests/cli/commit-imports.test.sh
+          sh tests/cli/check-staged-imports.test.sh
+          sh tests/cli/install-commit-msg-bead.test.sh
+          sh tests/cli/check-staged-pysafe.test.sh
+          sh tests/cli/staged-readme.test.sh
+          python3 tests/scripts/pysafe_test.py
+          python3 tests/scripts/kitlib_run_test.py
+          python3 tests/scripts/kitlib_tmp_test.py
+          python3 tests/scripts/pysafe_check_test.py
+          python3 tests/scripts/tempsafe_check_test.py
+          sh tests/cli/check-staged-tempsafe.test.sh
+          sh tests/cli/ci-concurrency.test.sh
+          python3 tests/scripts/kitlib_ratchet_test.py
+          sh tests/cli/check-staged-kitlib.test.sh
+          sh tests/cli/check-staged-kitlib-reversal.test.sh
+          sh tests/cli/check-staged-kitlib-replay.test.sh
+          python3 tests/scripts/sources_test.py
+      - name: Fetch the reviewed OMP memory source fixture ci.yml pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/omp-reviewed"
+          mkdir -p "$source_dir"
+          tarball=$(grep -o 'oh-my-pi-pi-coding-agent-[0-9][0-9.]*\.tgz' .github/workflows/ci.yml | head -n 1)
+          fxver=${tarball%.tgz}
+          fxver=${fxver#oh-my-pi-pi-coding-agent-}
+          npm pack --quiet --ignore-scripts --pack-destination "$source_dir" "@oh-my-pi/pi-coding-agent@${fxver}"
+          tar -xzf "$source_dir/$tarball" -C "$source_dir" \
+            package/package.json package/dist/cli.js \
+            package/src/memory-backend/redact.ts \
+            package/src/memory-backend/settings.ts \
+            package/src/memory-backend/resolve.ts \
+            package/src/config/settings.ts
+      - name: Exercise the core CLI and native matcher contracts
+        if: startsWith(matrix.suite, 'core')
+        env:
+          OMP_MEMORY_SOURCE_PATH: ${{ runner.temp }}/omp-reviewed/package/dist/cli.js
+          SUITE: ${{ matrix.suite }}
+          CORE_SHARDS: ${{ needs.resolve-omp-versions.outputs.core_shards }}
+        # Keep the paths and ignore globs in sync with the shard coverage check in the cli-contracts job.
+        # scripts/test-quarantine.ts runs bun test once with a JUnit reporter and never retries: a quarantined
+        # test still runs and is reported, and any other failing test fails the step as before.
+        run: |
+          set -eu
+          if [ "$SUITE" = core ]; then
+            mkdir -p "$RUNNER_TEMP/test-reports"
+            bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-core.xml" \
+              --report "$RUNNER_TEMP/test-reports/quarantine-core.json" -- \
+              bun test tests/cli tests/fleet-guard --path-ignore-patterns='**/package-release.test.ts' --path-ignore-patterns='**/kit-update.test.ts'
+          else
+            shard="${SUITE#core-}"
+            mkdir -p "$RUNNER_TEMP/core-shard"
+            bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/core-shard/junit-$shard.attempt-$GITHUB_RUN_ATTEMPT.xml" \
+              --report "$RUNNER_TEMP/core-shard/quarantine-$SUITE.json" -- \
+              bun test tests/cli tests/fleet-guard --path-ignore-patterns='**/package-release.test.ts' --path-ignore-patterns='**/kit-update.test.ts' \
+              --path-ignore-patterns="$PACKAGE_LIVE_TEST" \
+              --shard="$shard/$CORE_SHARDS" --timings=.github/core-test-timings.json
+          fi
+      - name: Retain this core shard's JUnit (file list for the coverage check) and quarantine reports
+        if: always() && startsWith(matrix.suite, 'core-')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: core-shard-junit-${{ matrix.suite }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/core-shard/
+          if-no-files-found: warn
+          retention-days: 2
+      - name: Exercise package release contracts
+        if: matrix.suite == 'package-release'
+        env:
+          OMP_MEMORY_SOURCE_PATH: ${{ runner.temp }}/omp-reviewed/package/dist/cli.js
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-reports"
+          bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-package-release.xml" \
+            --report "$RUNNER_TEMP/test-reports/quarantine-package-release.json" -- bun test ./tests/cli/package-release.test.ts
+      # The live package journey took 486 s of the slowest core test step's
+      # 1,296 s on run 45900797593. The unsharded core keeps it.
+      - name: Exercise the installed package journey for sharded Ubuntu CI
+        if: matrix.suite == 'package-release' && matrix.os == 'ubuntu-24.04' && needs.resolve-omp-versions.outputs.core_shards != '1'
+        env:
+          OMP_MEMORY_SOURCE_PATH: ${{ runner.temp }}/omp-reviewed/package/dist/cli.js
+        run: |
+          bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-package-release-live.xml" \
+            --report "$RUNNER_TEMP/test-reports/quarantine-package-release-live.json" -- bun test "./$PACKAGE_LIVE_TEST"
+      - name: Exercise kit update contracts
+        if: matrix.suite == 'kit-update'
+        env:
+          OMP_MEMORY_SOURCE_PATH: ${{ runner.temp }}/omp-reviewed/package/dist/cli.js
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-reports"
+          bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-kit-update.xml" \
+            --report "$RUNNER_TEMP/test-reports/quarantine-kit-update.json" -- bun test ./tests/cli/kit-update.test.ts
+      - name: Exercise memory readiness against the installed certified OMP source
+        if: matrix.suite == 'core' || matrix.suite == 'core-1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-reports"
+          bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-memory-readiness.xml" \
+            --report "$RUNNER_TEMP/test-reports/quarantine-memory-readiness.json" -- bun test tests/cli/memory-readiness.test.ts
+      - name: Retain the JUnit and quarantine reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: test-reports-${{ matrix.os }}-${{ matrix.suite }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-reports/
+          if-no-files-found: ignore
+          retention-days: 2
+      - name: Validate minimum/certified detached native receipts
+        if: matrix.suite == 'core' || matrix.suite == 'core-1'
+        run: python3 tests/cli/native_candidate_test.py
+      - name: Test exact-SHA release reuse validation
+        if: matrix.suite == 'core' || matrix.suite == 'core-1'
+        run: python3 tests/scripts/release_reuse_test.py
+      - name: Test the core shard coverage check against real bun shards
+        if: matrix.suite == 'core' || matrix.suite == 'core-1'
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: python3 tests/scripts/ci_shard_coverage_test.py
+      - name: Check README currency (every command and doctor scope documented, no pinned release version)
+        if: matrix.suite == 'core' || matrix.suite == 'core-1'
+        run: bun scripts/readme-check.ts
+      - name: Check doc front-matter status (every doc carries current, draft or superseded)
+        if: matrix.suite == 'core' || matrix.suite == 'core-1'
+        run: sh scripts/doc-status-check.sh .
+      - { name: Check lifecycle manifest currency, if: matrix.suite == 'core' || matrix.suite == 'core-1', run: bun scripts/lifecycle-check.ts --check }
+      - name: Exercise the release train, release-bump and doc-drift contracts
+        if: matrix.suite == 'core' || matrix.suite == 'core-1'
+        run: |
+          mkdir -p var/agent-tmp
+          sh tests/cli/release-train.test.sh
+          sh tests/cli/doc-drift.test.sh
+      - name: Run differential native-vs-kit oracle
+        if: runner.os == 'Linux' && (matrix.suite == 'core' || matrix.suite == 'core-1')
+        run: bun scripts/differential-oracle.ts
+      - name: Verify differential oracle rejects a planted mismatch
+        if: runner.os == 'Linux' && (matrix.suite == 'core' || matrix.suite == 'core-1')
+        shell: bash
+        run: |
+          set -euo pipefail
+          planted="$RUNNER_TEMP/differential-mismatch.tsv"
+          cp cases/cases.tsv "$planted"
+          python3 - "$planted" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          rows = path.read_text().splitlines()
+          for index in range(1, len(rows)):
+              fields = rows[index].split("\t")
+              if len(fields) >= 6:
+                  fields[1] = "quiet" if fields[1] == "fire" else "fire"
+                  rows[index] = "\t".join(fields)
+                  break
+          else:
+              raise SystemExit("no case row available for planted mismatch")
+          path.write_text("\n".join(rows) + "\n")
+          PY
+          if bun scripts/differential-oracle.ts "$planted"; then
+              echo "differential oracle accepted planted mismatch" >&2
+              exit 1
+          fi
+      - name: Refuse fleet literals in shipped config and src defaults
+        if: matrix.suite == 'core' || matrix.suite == 'core-1'
+        run: sh checkers/check-shipped-config.sh .
+  long-ladder:
+    # The behavior half of ci.yml's ladder (the lint half stays in ci.yml and
+    # runs on every event). Same pins (live OMP track from resolve), no Python
+    # gates, no literals.
+    if: github.event.repository.private == false && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    needs: resolve-omp-versions
+    strategy:
+      fail-fast: false
+      max-parallel: 256
+      matrix:
+        os: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest"]') }}
+        omp: ${{ fromJSON(needs.resolve-omp-versions.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install source-locked build dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install stock OMP for the ${{ matrix.omp.track }} ladder
+        env:
+          OMP_VERSION: ${{ matrix.omp.version }}
+        run: npm install --global "@oh-my-pi/pi-coding-agent@${OMP_VERSION}"
+      - name: Prove no fleet disk observer is installed (stock runner)
+        run: if command -v sbh; then exit 1; fi
+      - name: Plant a strict sbh observer on the stock runner (heavy must refuse with 69, auto must run)
+        run: |
+          set -eu
+          plant="$RUNNER_TEMP/heavy-plant"
+          mkdir -p "$plant/strict/config/omp-kit" "$plant/strict/state" "$plant/auto/config/omp-kit" "$plant/auto/state"
+          printf '{"slots":2,"max_wait_s":60,"disk_observer":"sbh"}\n' > "$plant/strict/config/omp-kit/load.json"
+          printf '{"slots":2,"max_wait_s":60,"disk_observer":"auto"}\n' > "$plant/auto/config/omp-kit/load.json"
+          rc=0
+          XDG_CONFIG_HOME="$plant/strict/config" XDG_STATE_HOME="$plant/strict/state" \
+            bun run --no-env-file --config=/dev/null src/cli.ts heavy --label planted-strict-sbh -- sh -c 'echo ran' \
+            > "$plant/strict.out" 2> "$plant/strict.err" || rc=$?
+          if [ "$rc" -ne 69 ]; then echo "planted strict sbh exited $rc, expected 69" >&2; cat "$plant/strict.err" >&2; exit 1; fi
+          grep -q 'no command was run' "$plant/strict.err"
+          if [ -s "$plant/strict.out" ]; then echo "planted strict sbh still ran the command" >&2; exit 1; fi
+          XDG_CONFIG_HOME="$plant/auto/config" XDG_STATE_HOME="$plant/auto/state" \
+            bun run --no-env-file --config=/dev/null src/cli.ts heavy --label stock-auto -- sh -c 'echo ran' > "$plant/auto.out"
+          test "$(cat "$plant/auto.out")" = ran
+      - name: Check manifest and rule behavior
+        env:
+          # Reuse G4's existing pool on stock Ubuntu. macOS keeps the harness default.
+          OMP_KIT_E2E_JOBS: ${{ runner.os == 'Linux' && '2' || '' }}
+        run: sh scripts/ladder.sh
+      - name: Check versioned installer against native archive
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: sh tests/cli/installer.test.sh
+      - name: Check installer attestation against native archive
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: sh tests/cli/install-verify.test.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: ladder-reports-${{ matrix.os }}-attempt-${{ github.run_attempt }}
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 2
+  long-gate:
+    # The long lane's own conclusion: every long job must succeed, the JUnit
+    # merge must cover every in-scope `.long` entry, and the per-file timings
+    # ship as the artifact LONGTIER1 graduates files back on. Never required,
+    # never read by release-preflight.
+    if: ${{ always() && github.event.repository.private == false && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
+    needs: [resolve-omp-versions, long-suites, long-mac-service, long-ladder, fresh-gate-long]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Require every long job to succeed
+        env:
+          SUITES_RESULT: ${{ needs.long-suites.result }}
+          MAC_RESULT: ${{ needs.long-mac-service.result }}
+          LADDER_RESULT: ${{ needs.long-ladder.result }}
+          FRESH_GATE_RESULT: ${{ needs.fresh-gate-long.result }}
+        run: |
+          set -euo pipefail
+          for row in "suites:$SUITES_RESULT" "mac service:$MAC_RESULT" "ladder:$LADDER_RESULT" "fresh gate:$FRESH_GATE_RESULT"; do
+            name="${row%%:*}"
+            result="${row##*:}"
+            if [[ "$result" != "success" ]]; then
+              echo "$name result: $result" >&2
+              exit 1
+            fi
+          done
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: core-shard-junit-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/long-junit
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: test-reports-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/long-junit
+      - name: Merge the per-file timings artifact
+        run: python3 -B .github/long-tier-tools.py timings --junit-dir "$RUNNER_TEMP/long-junit" --out long-tier-timings.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: long-tier-timings-attempt-${{ github.run_attempt }}
+          path: long-tier-timings.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Require JUnit evidence for every in-scope long entry
+        run: python3 -B .github/long-tier-tools.py check --junit-dir "$RUNNER_TEMP/long-junit"

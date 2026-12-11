@@ -9,6 +9,7 @@ import { join } from "node:path";
 const REPO_ROOT = join(import.meta.dir, "..", "..");
 const PINNED_WORKFLOWS = [
 	".github/workflows/ci.yml",
+	".github/workflows/ci-long.yml",
 	".github/workflows/omp-certify.yml",
 	".github/workflows/budget-measure.yml",
 	".github/workflows/stock-extension-negative.yml",
