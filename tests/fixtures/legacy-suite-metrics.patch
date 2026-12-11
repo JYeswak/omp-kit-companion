@@ -1,6 +1,6 @@
 --- b/scripts/suite-metrics.py
 +++ a/scripts/suite-metrics.py
-@@ -26,12 +26,23 @@
+@@ -26,13 +26,25 @@
  
  sys.path.insert(0, str(Path(__file__).resolve().parent))
  from kitlib_run import run
@@ -24,9 +24,11 @@
 +    "scripts/test-budget.ts",
 +    "scripts/kitlib-ratchet-signal-baseline.json",
      ".github/test-budget.json",
++    ".github/release-test-tiers.json",
  )
  
-@@ -298,6 +309,10 @@
+ 
+@@ -298,6 +310,10 @@
          raise ValueError("run needs an actual command after --")
      if not nonnegative(args.wait_ms):
          raise ValueError("wait duration must be finite and nonnegative")
@@ -37,7 +39,7 @@
      before = resource.getrusage(resource.RUSAGE_CHILDREN)
      record = Path(args.record)
      record.parent.mkdir(parents=True, exist_ok=True)
-@@ -308,22 +323,46 @@
+@@ -308,22 +324,46 @@
      # The native process writes directly to a retained file, never through a
      # helper-owned pipe/sink thread: even SIGKILL of this helper cannot discard
      # bytes the native process already flushed. Exec preserves its PID/group.
@@ -99,10 +101,12 @@
      after = resource.getrusage(resource.RUSAGE_CHILDREN)
      # Cross-process phase markers use wall time; elapsed_ms remains supervisor-measured.
      digest = hashlib.sha256()
-@@ -533,6 +572,37 @@
+@@ -531,8 +571,39 @@
+                                    "test_failures": sum(row.get("test_failures", 0) for row in rows),
+                                    "files": rows})
      return code
- 
- 
++
++
 +def wave_ceiling() -> float:
 +    """The load1 above which a failing wave is about the host, not the commit."""
 +    override = os.environ.get("OMP_KIT_LOADGATE_CEILING")
@@ -124,10 +128,10 @@
 +
 +def wave_row(path: str, load1: float, ceiling: float, workers: int) -> str:
 +    """WAVEROW1 (ompkit-765ia): the machine-readable failing row for a load wave.
-+
+ 
 +    It is deliberately NOT a `(fail) ` row: `tests/cli/fresh-gate-load.test.ts` pins that a copy killed without
 +    an assertion keeps the judged file and prints no `(fail)` (a reader must not blame a test that never ran).
-+
+ 
 +
 +    One grammar for every failing check, the same shape bun's runner emits, so a land refusal names the
 +    wave, its file and the load it saw instead of a fallback token (measured 2026-12-10: `failing: LOADGATE1:`).
@@ -137,7 +141,7 @@
  def load(args: argparse.Namespace) -> int:
      """Endorse only changed files, with one bounded K-copy wave per file."""
      if not 2 <= args.workers <= 6:
-@@ -566,7 +636,8 @@
+@@ -566,7 +637,8 @@
          )
          started = time.monotonic()
          load1 = os.getloadavg()[0]
@@ -147,7 +151,7 @@
              inherited_tmp = os.environ.get("TMPDIR")
              os.environ["TMPDIR"] = scratch
              try:
-@@ -582,11 +653,18 @@
+@@ -582,11 +654,18 @@
          elapsed = round((time.monotonic() - started) * 1000)
          print(f"LOADGATE1 {'GREEN' if code == 0 else 'RED'} file={path} concurrency={args.workers} "
                f"load1={load1:.2f} env={env_mode} load1_end={os.getloadavg()[0]:.2f} "
