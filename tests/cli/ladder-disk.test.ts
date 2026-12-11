@@ -151,29 +151,43 @@ test("SAVEFIRST1 planted: the pressure flag names the largest scratch owners, bi
 }, 30_000);
 
 test("SCANBUDGET1: past its budget the scan stops reading the tree and says the measurement was bounded", () => {
-	const source = readFileSync(gate, "utf8");
+	const scan = gateFunction(readFileSync(gate, "utf8"), "disk_pressure_flag");
 	const fx = diskFixture(1);
 	const fakeRoot = join(fx.dir, "root");
 	fx.env.OMP_KIT_CASE_CWD = fakeRoot;
 	// The stand-in `du` records every call, so the assertion measures the scan itself rather than
 	// how long a caller waited on a pipe: a scan that ignores its budget walks all 40 entries.
 	const calls = join(fx.dir, "du-calls");
-	writeFileSync(join(fx.dir, "bin", "du"), `#!/bin/sh\nprintf 'call\\n' >> '${calls}'\nsleep 0.2\nprintf '1\\tfake\\n'\n`);
+	writeFileSync(join(fx.dir, "bin", "du"), `#!/bin/sh\nprintf 'call\\n' >> '${calls}'\nif [ -n "$SCAN_TEST_DU_DELAY" ]; then sleep "$SCAN_TEST_DU_DELAY"; fi\nprintf '1\\tfake\\n'\n`);
 	chmodSync(join(fx.dir, "bin", "du"), 0o755);
 	try {
 		for (let i = 0; i < 40; i += 1) mkdirSync(join(fakeRoot, "var", "agent-tmp", `probe-${i}`), { recursive: true });
 		const probe = join(fx.dir, "bound-probe.sh");
-		writeFileSync(probe, `set -eu\n. '${join(root, "scripts/kitlib-proc.sh")}'\n${gateFunction(source, "disk_pressure_flag")}\nROOT='${fakeRoot}'\ndisk_pressure_flag\n`);
-		const result = runSync(["sh", probe], {
-			env: { ...process.env, ...fx.env, FRESH_GATE_SCRATCH_SCAN_S: "0" } as Record<string, string>,
-			deadline_s: fixtureDeadlineS(30),
-		});
-		const out = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
-		expect(result.rc).toBe(0);
-		expect(out).toContain("top_scratch=unmeasured (scan exceeded 0s, FRESH_GATE_SCRATCH_SCAN_S raises it)");
-		expect(out).not.toContain("top_scratch=probe-");
-		const seen = readFileSync(calls, "utf8").split("\n").filter(Boolean).length;
-		expect(seen).toBeLessThanOrEqual(3);
+		const runScan = (body: string, delay: string) => {
+			// An expired budget can legitimately stop the scanner before its first du.
+			writeFileSync(calls, "");
+			writeFileSync(probe, `set -eu\n. '${join(root, "scripts/kitlib-proc.sh")}'\n${body}\nROOT='${fakeRoot}'\ndisk_pressure_flag\n`);
+			const result = runSync(["sh", probe], {
+				env: { ...process.env, ...fx.env, FRESH_GATE_SCRATCH_SCAN_S: "0", SCAN_TEST_DU_DELAY: delay },
+				deadline_s: fixtureDeadlineS(30),
+			});
+			expect(result.rc).toBe(0);
+			return {
+				out: new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr),
+				seen: readFileSync(calls, "utf8").split("\n").filter(Boolean).length,
+			};
+		};
+		const assertCallBound = (seen: number) => expect(seen).toBeLessThanOrEqual(3);
+		const bounded = runScan(scan, "0.2");
+		expect(bounded.out).toContain("top_scratch=unmeasured (scan exceeded 0s, FRESH_GATE_SCRATCH_SCAN_S raises it)");
+		expect(bounded.out).not.toContain("top_scratch=probe-");
+		assertCallBound(bounded.seen);
+
+		// Delay the budget check until the entire walk finishes, while keeping the zero input budget.
+		const unbounded = scan.replace("scan_pid=$!", 'scan_pid=$!\n\t\t\twait "$scan_pid"');
+		const planted = runScan(unbounded, "");
+		expect(planted.seen).toBe(40);
+		expect(() => assertCallBound(planted.seen)).toThrow();
 	} finally {
 		rmSync(fx.dir, { recursive: true, force: true });
 	}
