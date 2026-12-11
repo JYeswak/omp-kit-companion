@@ -54,18 +54,23 @@ function hold(root: string, label: string, lane?: string) {
 	});
 }
 
-/** A job that runs `true` if admitted at once and otherwise returns 75 without queueing. */
-async function attempt(root: string, label: string, lane?: string): Promise<number> {
+/** Probe slot admission without allowing the contender to queue. */
+async function expectAdmission(root: string, label: string, lane?: string, refusal?: string): Promise<void> {
 	const result = await runFixtureAsync(driverArgs(root, label, lane, true, [process.execPath, "-e", "0"]), {
 		cwd: root, env: driverEnv(root, label), floor_s: 60, label: `heavy attempt ${label}`,
 	});
-	return result.rc ?? -1;
+	const stderr = new TextDecoder().decode(result.stderr);
+	expect(result.rc, `${label}: ${stderr}`).toBe(refusal === undefined ? 0 : EX_TEMPFAIL);
+	if (refusal !== undefined) expect(stderr).toContain(`RESOURCE_DEFERRED: ${refusal}`);
 }
 
-async function until(predicate: () => boolean): Promise<void> {
+async function waitForHolder(root: string, label: string): Promise<void> {
+	const started = join(root, `${label}.running`);
+	const mutex = join(root, "state", "omp-kit", "load", "mutex");
 	const deadline = Date.now() + fixtureDeadlineS(20) * 1000;
-	while (!predicate()) {
-		if (Date.now() >= deadline) throw new Error("heavy remote lane barrier timed out");
+	// The marker can appear before heavy finishes transferring the child PID under the mutex.
+	while (!existsSync(started) || existsSync(mutex)) {
+		if (Date.now() >= deadline) throw new Error(`heavy remote lane barrier timed out for ${label}: marker=${existsSync(started)} mutex=${existsSync(mutex)}`);
 		await Bun.sleep(25);
 	}
 }
@@ -83,12 +88,12 @@ test("VERDICTSLOT1 a remote-verdict holder does not block a global job, and two 
 	const root = setup();
 	const holder = hold(root, "verdict", "remote-verdict");
 	try {
-		await until(() => existsSync(join(root, "verdict.running")));
+		await waitForHolder(root, "verdict");
 		expect(jobs(root)).toEqual([expect.objectContaining({ label: "verdict", lane: "remote-verdict", state: "running" })]);
 		// The one global slot is free: a global job is admitted although the lane holder is running.
-		expect(await attempt(root, "local-gate")).toBe(0);
+		await expectAdmission(root, "local-gate");
 		// The lane has one slot: a second remote-verdict job is deferred, not admitted beside the first.
-		expect(await attempt(root, "second-verdict", "remote-verdict")).toBe(EX_TEMPFAIL);
+		await expectAdmission(root, "second-verdict", "remote-verdict", "lane remote-verdict: all 1 slot is occupied");
 	} finally {
 		writeFileSync(join(root, "release"), "go");
 		expect((await holder).rc).toBe(0);
@@ -100,10 +105,10 @@ test("VERDICTSLOT1 a running global job does not block a remote-verdict job, and
 	const root = setup();
 	const holder = hold(root, "local", undefined);
 	try {
-		await until(() => existsSync(join(root, "local.running")));
-		expect(await attempt(root, "verdict", "remote-verdict")).toBe(0);
+		await waitForHolder(root, "local");
+		await expectAdmission(root, "verdict", "remote-verdict");
 		// Quiet control: the global slot is genuinely occupied for another global job.
-		expect(await attempt(root, "other-local")).toBe(EX_TEMPFAIL);
+		await expectAdmission(root, "other-local", undefined, "all 1 heavy-work slot is occupied");
 	} finally {
 		writeFileSync(join(root, "release"), "go");
 		expect((await holder).rc).toBe(0);
