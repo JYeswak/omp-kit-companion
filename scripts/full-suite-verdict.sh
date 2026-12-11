@@ -376,6 +376,12 @@ if [ "$JUDGE_ROLE" = main ]; then
 	if [ "$tier_probe" -gt 1 ]; then cleanup_archive; fail "cannot read the exact suite runner" || exit 2; fi
 fi
 if [ "$tier_probe" = 0 ]; then
+	if [ -z "$SHARD_OUT" ] && [ "$(uname -s)" = Darwin ]; then
+		if ! PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-remote runtime --check-role; then
+			cleanup_archive
+			fail "RELEASE_ROLE_DRIFT: Studio tools did not verify against the test-role pins; no tests started" || exit 75
+		fi
+	fi
 	[ -z "$FOCUSED_PASSED" ] || { cleanup_archive; fail "release-set main requires its own measurements" || exit 2; }
 	bun_files=''; shell_suites=''; py_suites=''
 	tier_manifest=.github/release-test-tiers.json
@@ -654,8 +660,11 @@ if [ -z "$SHARD_OUT" ] && [ -n "$kept_bun$kept_shell$kept_py" ]; then
 		REMOTE_DIR="${entry%.json}.remote.$$.$run_started_ms"
 		mkdir "$REMOTE_DIR" || { cleanup_archive; fail "cannot create remote shard state"; exit 1; }
 		for remote_name in $kept_bun $kept_shell $kept_py; do printf '%s\n' "$remote_name"; done >"$REMOTE_DIR/files"
-		tier_arg=
-		[ "$tier_probe" != 0 ] || tier_arg=--release-set
+		tier_arg='' role_arg=''
+		if [ "$tier_probe" = 0 ]; then
+			tier_arg=--release-set
+			role_arg=--require-role-fleet
+		fi
 		if ! PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-verdict-store local-required \
 			--suite-root "$ARCHIVE_DIR" $tier_arg >"$REMOTE_DIR/local-required"; then
 			rm -rf "$REMOTE_DIR"; cleanup_archive; fail "the local-required file set is unreadable"; exit 1
@@ -664,7 +673,7 @@ if [ -z "$SHARD_OUT" ] && [ -n "$kept_bun$kept_shell$kept_py" ]; then
 		FULL_SUITE_PRIORITY_ARCHIVE="$ARCHIVE_DIR" PYTHONPATH="$SCRIPT_DIR" \
 			python3 -B -m full-suite-remote plan --repo "$ROOT" --commit "$COMMIT" --tree "$tree" \
 			--role "$JUDGE_ROLE" --checks "$checks" --files "$REMOTE_DIR/files" \
-			--local-required "$REMOTE_DIR/local-required" --cache-dir "$CACHE_DIR" --out "$REMOTE_DIR" || remote_rc=$?
+			--local-required "$REMOTE_DIR/local-required" --cache-dir "$CACHE_DIR" --out "$REMOTE_DIR" $role_arg || remote_rc=$?
 		case "$remote_rc" in
 			0)
 				remote_names=" $(tr '\n' ' ' <"$REMOTE_DIR/remote-files") "

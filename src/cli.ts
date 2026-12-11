@@ -17,7 +17,7 @@ import { isatty } from "node:tty";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { COMMANDS as BASE_COMMANDS, GLOBAL_FLAGS, REFUSAL_DATA_SCHEMA, commandFlags, findCommand as findRegisteredCommand, type Command, type Flag } from "./commands.ts";
 import { RELEASE_DATA } from "./release-assets.ts";
-import { ownedTmp } from "./kitlib/tmp.ts";
+import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
 import { run as runBounded, runSync as runBoundedSync } from "./kitlib/run.ts";
 import { runIsolatedShell, runtimeTempRoot } from "./runtime.ts";
 import { listRepoCheckouts } from "./ovnfs-checkouts.ts";
@@ -4223,10 +4223,18 @@ async function sendCommand(request: ParsedCommand): Promise<CliResult> {
 
 const INFRA_BINARIES: Record<string, string> = { bun: "bun", "typescript-language-server": "typescript-language-server" };
 
-function defaultPinFile(): string {
-	const root = kitIdentity().release.root;
-	if (root) return join(root, ".omp", "infra-pins.toml");
-	return join(import.meta.dir, "..", ".omp", "infra-pins.toml");
+function testRoleScript(name: string): string {
+	const root = kitIdentity().release.root ?? join(import.meta.dir, "..");
+	return join(root, "scripts", name);
+}
+
+function editablePinPath(path: string): boolean {
+	if (!isAbsolute(path) || resolve(path) === testRoleScript("test-role.json")) return false;
+	try {
+		return realpathSync(path) !== realpathSync(testRoleScript("test-role.json")) && lstatSync(path).isFile();
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" && !existsSync(path);
+	}
 }
 
 /** Read and parse a pin file; fail-closed on missing, unsafe or malformed input. */
@@ -4257,6 +4265,17 @@ function installedInfraVersions(): Record<string, string | null> {
 	return versions;
 }
 
+function installedTestRoleVersions(pins: InfraPins): Record<string, string | null> {
+	const run = defaultRunner(["python3", "-I", "-B", testRoleScript("full-suite-remote.py"), "runtime", "--json"]);
+	if (run.code !== 0) throw new Error(run.stderr.trim() || "the test role runtime probe failed");
+	const observed: unknown = JSON.parse(run.stdout);
+	if (!observed || typeof observed !== "object" || Array.isArray(observed)) {
+		throw new Error("the test role runtime probe did not return an inventory");
+	}
+	const rows = observed as Record<string, unknown>;
+	return Object.fromEntries(Object.keys(pins.tools).map((tool) => [tool, typeof rows[tool] === "string" ? rows[tool] : null]));
+}
+
 
 /** TOOL1: pin, check, promote and undo the toolchain the gates run on. */
 async function infraCommand(request: ParsedCommand): Promise<CliResult> {
@@ -4272,7 +4291,7 @@ async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 		return typeof value === "string" ? value : undefined;
 	};
 	if (sub === "pin") {
-		const pinPath = flag("--file") ?? defaultPinFile();
+		const pinPath = flag("--file") ?? testRoleScript("test-role.json");
 		if (!isAbsolute(pinPath)) {
 			return refusal("INVALID_PIN_FILE", "The pin file requires a canonical absolute path",
 				"Pass an absolute --file PATH; nothing was changed.");
@@ -4283,7 +4302,14 @@ async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 				errors: [{ code: "PIN_FILE_UNAVAILABLE", message: read.error,
 					remediation: "Certify a toolchain version with infra check/promote first; nothing was changed." }], verification: "UNVERIFIED" };
 		}
-		const drift = diffInfraPins(read.pins, installedInfraVersions());
+		let versions: Record<string, string | null>;
+		try {
+			versions = read.pins.testRole ? installedTestRoleVersions(read.pins) : installedInfraVersions();
+		} catch (error) {
+			return refusal("TEST_ROLE_PROBE_UNAVAILABLE", error instanceof Error ? error.message : String(error),
+				"Run `omp-kit infra pin --json` from an intact release; nothing was changed.");
+		}
+		const drift = diffInfraPins(read.pins, versions);
 		if (drift.length === 0) {
 			return { code: 0, data: { overall: "OK", command: sub, status: "OK", drift, detail: "Installed toolchain matches every pin." }, verification: "UNVERIFIED" };
 		}
@@ -4317,6 +4343,7 @@ async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 		}
 		if (!receipt || typeof receipt !== "object" || Array.isArray(receipt) ||
 			!("pin_backup" in receipt) || typeof receipt.pin_backup !== "string" ||
+			!("pin_file" in receipt) || typeof receipt.pin_file !== "string" ||
 			!("tool" in receipt) || typeof receipt.tool !== "string") {
 			return refusal("RECEIPT_INVALID", `Promote receipt ${receiptPath} names no pin backup`,
 				"Pass the receipt written by infra promote; nothing was changed.");
@@ -4328,10 +4355,11 @@ async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 			return refusal("BACKUP_MISSING", `Pin backup ${receipt.pin_backup} is absent; the pin file is untouched`,
 				"Restore the pin file manually from version control; nothing was changed.");
 		}
-		const pinPath = flag("--file") ?? defaultPinFile();
-		if (!isAbsolute(pinPath)) {
-			return refusal("INVALID_PIN_FILE", "The pin file requires a canonical absolute path",
-				"Pass an absolute --file PATH; nothing was changed.");
+		const pinPath = flag("--file") ?? receipt.pin_file;
+		const backupPins = parseInfraPins(backupText);
+		if (pinPath !== receipt.pin_file || !editablePinPath(pinPath) || !backupPins || backupPins.testRole) {
+			return refusal("INVALID_PIN_FILE", "The backup must certify the receipt's editable pin file, not the packaged test role",
+				"Use the receipt's original editable path; nothing was changed.");
 		}
 		writeFileSync(pinPath, backupText, { mode: 0o600 });
 		const readBack = readInfraPinFile(pinPath);
@@ -4361,6 +4389,11 @@ async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 	if (sub === "promote" && !request.flags.has("--human")) {
 		return refusal("HUMAN_REQUIRED", "Only Josh promotes; agents prepare the check",
 			"Josh re-runs with --human --apply --yes; nothing was changed.");
+	}
+	const pinPath = flag("--file") ?? "";
+	if (sub === "promote" && !editablePinPath(pinPath)) {
+		return refusal("INVALID_PIN_FILE", "Single-tool promotion requires an explicit editable pin file, not the packaged test role",
+			"Pass an absolute --file PATH for standalone pins; nothing was changed.");
 	}
 	const binary = flag("--binary");
 	if (!binary || !isAbsolute(binary) || !executableFile(binary)) {
@@ -4421,28 +4454,37 @@ async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 			"Re-run with --wait to wait for quiet, or --force to run now (the verdict will be INCONCLUSIVE); nothing was changed.");
 	}
 	const forced = !gate.ok;
-	const repoTop = defaultRunner(["git", "rev-parse", "--show-toplevel"]);
-	const originTip = defaultRunner(["git", "rev-parse", "--verify", "origin/main"]);
-	if (repoTop.code !== 0 || originTip.code !== 0) {
-		return refusal("NOT_A_CHECKOUT", "infra check runs the ladder from an export of origin/main",
-			"Run from a contributor checkout with origin/main present; nothing was changed.");
+	// Resolve the actual origin once. A local tracking ref, dirty tree or reused export
+	// must never stand in for the hosted commit the check certifies.
+	const gitContext = Object.keys(process.env).filter(key => key.startsWith("GIT_")).flatMap(key => ["-u", key]);
+	const exportRunner: typeof scratchRunner = (args, opts) =>
+		scratchRunner(["env", ...gitContext, "GIT_TERMINAL_PROMPT=0", ...args], opts);
+	const repoTop = exportRunner(["git", "rev-parse", "--show-toplevel"], { timeoutMs: 5_000 });
+	if (repoTop.code !== 0 || repoTop.stdout.trim() === "") {
+		return refusal("NOT_A_CHECKOUT", "infra check runs in a contributor checkout",
+			"Run from a checkout with a configured origin; no candidate was certified.");
 	}
-	const exportDir = join(prefix, "export");
-	mkdirSync(exportDir, { recursive: true, mode: 0o700 });
-	const archive = Bun.spawnSync(["git", "-C", repoTop.stdout.trim(), "archive", "origin/main"], { stdout: "pipe", stderr: "pipe" });
-	if (archive.exitCode !== 0) {
-		return refusal("ARCHIVE_FAILED", "git archive of origin/main failed; the ladder has no clean tree to run on",
-			"Repair the checkout and re-run; nothing was changed.");
+	const repo = repoTop.stdout.trim();
+	const originTip = exportRunner(["git", "-C", repo, "ls-remote", "--exit-code", "--refs", "origin", "refs/heads/main"], { timeoutMs: 10_000 });
+	const commit = /^([0-9a-f]{40}|[0-9a-f]{64})\trefs\/heads\/main$/.exec(originTip.stdout.trim())?.[1];
+	if (originTip.code !== 0 || !commit) {
+		return refusal("ORIGIN_MAIN_UNAVAILABLE", "Could not read one exact hosted origin/main commit",
+			"Restore origin access and retry; no candidate was certified.");
 	}
-	const untar = Bun.spawnSync(["tar", "-x", "-C", exportDir], { stdin: archive.stdout, stdout: "pipe", stderr: "pipe" });
-	if (untar.exitCode !== 0) {
-		return refusal("ARCHIVE_FAILED", "Extracting the origin/main export failed; the ladder has no clean tree to run on",
-			"Repair tar availability and re-run; nothing was changed.");
+	let exportScratch: OwnedTmp;
+	try { exportScratch = ownedTmp("infra-check-export", { root: prefix }); }
+	catch {
+		return refusal("ARCHIVE_FAILED", "Could not allocate a new owned candidate export",
+			"Check the staged prefix and available disk; no candidate was certified.");
 	}
 	const childEnv: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) if (typeof value === "string") childEnv[key] = value;
 	let report;
 	try {
+		const fault = exportCommitToScratch(repo, commit, exportScratch.path, exportRunner);
+		if (fault !== null) return refusal("ARCHIVE_FAILED", `Could not export hosted origin/main ${commit}: ${fault}`,
+			"Fetch origin/main into this checkout, then retry; no candidate was certified.");
+		const exportDir = join(exportScratch.path, SCRATCH_EXPORT_DIRECTORY);
 		report = await checkInfraCandidate({ tool, version: candidate, repoRoot: exportDir, pathPrefix: prefix, baseEnv: childEnv,
 			forcedHighLoad: forced || undefined,
 			exec: { run: (argv, opts) => {
@@ -4451,7 +4493,7 @@ async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 			} } });
 	} finally {
 		try {
-			rmSync(exportDir, { recursive: true, force: true });
+			exportScratch.cleanup();
 		} catch { /* export cleanup is best-effort; evidence is in the report */ }
 	}
 	if (sub === "check") {
@@ -4488,18 +4530,16 @@ async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 		return refusal("INSTALLED_MISMATCH", `${tool} is installed as ${installed ?? "unknown"}, not ${candidate}`,
 			`Upgrade ${tool} to ${candidate} first, then promote to certify it; nothing was changed.`);
 	}
-	const pinPath = flag("--file") ?? defaultPinFile();
-	if (!isAbsolute(pinPath)) {
-		return refusal("INVALID_PIN_FILE", "The pin file requires a canonical absolute path",
-			"Pass an absolute --file PATH; nothing was changed.");
-	}
 	const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 	const certification = `ladder-${stamp}-${tool}-${candidate}-PASS`;
 	const existing = readInfraPinFile(pinPath);
 	if ("error" in existing) {
+		if (existsSync(pinPath)) {
+			return refusal("INVALID_PIN_FILE", existing.error, "Use a valid standalone pin file; nothing was changed.");
+		}
 		const created = `# Toolchain pins: versions certified by ladder runs. See TOOL1.\n[tools.${tool}]\nversion = "${candidate}"\nreceipt = "${certification}"\n`;
 		mkdirSync(dirname(pinPath), { recursive: true, mode: 0o700 });
-		writeFileSync(pinPath, created, { mode: 0o600 });
+		writeFileSync(pinPath, created, { mode: 0o600, flag: "wx" });
 		const receiptId = join(stateRoot, `infra-promote-${tool}-${stamp}.json`);
 		writeFileSync(receiptId, JSON.stringify({ tool, from: null, to: candidate, check: "PASS", at: new Date().toISOString(), pin_receipt: certification, prior_receipt: null, pin_backup: null, pin_file: pinPath }), { mode: 0o600 });
 		return { code: 0, data: { overall: "CHANGED", command: sub, tool, version: candidate, status: "PROMOTED",
