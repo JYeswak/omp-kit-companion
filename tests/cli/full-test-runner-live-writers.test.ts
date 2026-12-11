@@ -1,10 +1,11 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { compareWatched, operatorWatchedPaths, operatorWriteFence, snapshotWatched } from "../../src/operator-snapshot.ts";
 import type { WatchedPaths, WriteFence } from "../../src/operator-snapshot.ts";
 import { runSync } from "../../src/kitlib/run.ts";
+import { retainStateLedgers } from "../../src/ledger-retain.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import type * as FullTestRunner from "../../src/full-test-runner.ts";
 
@@ -307,4 +308,75 @@ darwinTest("test write: an isolated-test process cannot append, replace or creat
 	expect(sandboxed('printf x > "$1"', join(stateRoot, LEGACY_SIBLING))).toBe(0);
 	// The run's recorded profile is the one that was enforced.
 	expect(fence.profile).toContain(`(literal ${JSON.stringify(join(stateRoot, LEGACY_QUERY_LOG))})`);
+});
+
+const RETAINED_RECEIPTS = ["k57dcbhd", "pde7i0n8", "qhzs5za8", "u5vcpbrp"].map(id => `claude-save-${id}.json`);
+const RETAINED_ARCHIVES = RETAINED_RECEIPTS.map(name => `${name}.gz`);
+
+darwinTest("ledger retention: only exact new fenced gzip archives are attributed, not adjacent operator writes", async () => {
+	const { home, stateRoot, paths } = operatorHome();
+	const fence = runner.kitProducerFence(stateRoot)!;
+	const existing = "claude-save-existing.json.gz";
+	const nested = `nested/${RETAINED_ARCHIVES[0]}`;
+	const linked = "claude-save-linked.json.gz";
+	const fake = "claude-save-fake.json.gz";
+	const plain = "claude-save-current.json";
+	const lookalike = `${RETAINED_ARCHIVES[0]}.tmp`;
+	mkdirSync(join(stateRoot, "nested"));
+	writeFileSync(join(stateRoot, existing), "old", { mode: 0o600 });
+	for (const name of RETAINED_RECEIPTS) {
+		const path = join(stateRoot, name);
+		writeFileSync(path, '{"historical":true}\n', { mode: 0o600 });
+		utimesSync(path, 1, 1);
+	}
+	const before = snapshotWatched(paths);
+	const report = await retainStateLedgers(stateRoot, { maxAgeMs: 1000 });
+	expect(report.receiptsArchived.map(row => row.archive)).toEqual(RETAINED_ARCHIVES);
+	expect(report.errors).toEqual([]);
+	writeFileSync(join(stateRoot, existing), "changed existing archive");
+	for (const name of [nested, plain, lookalike]) writeFileSync(join(stateRoot, name), "operator bytes", { mode: 0o600 });
+	symlinkSync(join(stateRoot, RETAINED_ARCHIVES[0]!), join(stateRoot, fake));
+	linkSync(join(stateRoot, plain), join(stateRoot, linked));
+	const after = snapshotWatched(paths);
+	const compare = (actual: WriteFence | null) => compareWatched(before, after, home, undefined,
+		runner.liveWriterAttribution(before, after, { stateRoot, fence: actual }));
+	const result = compare(fence);
+	const displayed = (name: string) => `~/.local/state/omp-kit/${name}`;
+	expect(result.skipped_live_writer_paths?.map(row => row.path)).toEqual(RETAINED_ARCHIVES.map(displayed));
+	expect(result.changed_paths).toEqual([...RETAINED_RECEIPTS, existing, nested, linked, fake, plain, lookalike].map(displayed).sort());
+	for (const absent of [null, operatorWriteFence(stateRoot), runner.kitProducerFence(join(home, "another-state"))]) {
+		const unfenced = compare(absent);
+		expect(unfenced.skipped_live_writer_paths ?? []).toEqual([]);
+		expect(unfenced.changed_paths).toEqual([...result.changed_paths, ...RETAINED_ARCHIVES.map(displayed)].sort());
+	}
+});
+
+darwinTest("ledger retention: Darwin denies child create, append and rename only for rooted gzip archives", () => {
+	const { home, stateRoot } = operatorHome();
+	const actual = join(stateRoot, "root.+ (real)");
+	mkdirSync(actual);
+	const fence = runner.kitProducerFence(actual)!;
+	const sandboxed = (script: string, target: string) =>
+		runSync([fence.executable, "-p", fence.profile, "/bin/sh", "-c", script, "probe", target], { deadline_s: fixtureDeadlineS(30) });
+	const expectDenied = (script: string, target: string) => {
+		const run = sandboxed(script, target);
+		expect(run.rc).not.toBe(0);
+		expect(new TextDecoder().decode(run.stderr)).toContain("Operation not permitted");
+	};
+	for (const name of [...RETAINED_ARCHIVES, "claude-save-a-b._9.json.gz"]) {
+		const target = join(actual, name);
+		expectDenied('printf x > "$1"', target);
+		expect(existsSync(target)).toBe(false);
+	}
+	const existing = join(actual, RETAINED_ARCHIVES[0]!);
+	writeFileSync(existing, "original", { mode: 0o600 });
+	expectDenied('printf x >> "$1"', existing);
+	expectDenied('printf x > "$1.tmp" && /bin/mv "$1.tmp" "$1"', existing);
+	for (const target of [
+		join(actual, RETAINED_RECEIPTS[0]!),
+		join(actual, "claude-save-$.json.gz"),
+		join(actual, "claude-save-.json.gz"),
+		join(actual, `${RETAINED_ARCHIVES[0]}.bak`),
+		join(home, RETAINED_ARCHIVES[0]!),
+	]) expect(sandboxed('printf x > "$1"', target).rc).toBe(0);
 });

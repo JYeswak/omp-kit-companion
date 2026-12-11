@@ -92,9 +92,9 @@ test("a reviewer APPROVE whose diffSha256 is for other bytes is still refused", 
 
 test("a result with no verdict is refused for every role, never filled", async () => {
 	const cases: [string, string, string][] = [
-		["builder", "BUILDER_NOT_DONE", "kit-idf6b"],
-		["reviewer", "REVIEWER_BAD_VERDICT", "kit-idf6r"],
-		["verifier", "VERIFIER_BAD_VERDICT", "kit-idf6v"],
+		["builder", "ROLE_NO_RESULT", "kit-idf6b"],
+		["reviewer", "ROLE_NO_RESULT", "kit-idf6r"],
+		["verifier", "ROLE_NO_RESULT", "kit-idf6v"],
 	];
 	for (const [role, code, bead] of cases) {
 		const h = await makeHarness();
@@ -103,6 +103,13 @@ test("a result with no verdict is refused for every role, never filled", async (
 		expect(out.data["state"]).toBe(`BLOCKED:${code}`);
 		expect(ledgerOf(h, bead).events.some((line) => line.includes("omitted verdict"))).toBe(false);
 	}
+	// A present but role-incompatible string verdict still reaches the role-specific refusal.
+	const h = await makeHarness();
+	h.mkBead("kit-idf6b-present");
+	const out = await h.run("run", flags(h, "kit-idf6b-present"), { OMP_RESULT_SET: "builder:verdict=APPROVE" });
+	expect(out.data["state"]).toBe("BLOCKED:BUILDER_NOT_DONE");
+	expect(ledgerOf(h, "kit-idf6b-present").events.some((line) => line.includes("omitted verdict"))).toBe(false);
+	expect(landCalls(h)).toBe(0);
 }, fixtureDeadlineS(240) * 1000);
 
 const approvedLand = {

@@ -4,6 +4,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import type { BigIntStats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { ownedTmp } from "./kitlib/tmp.ts";
+import { CLAUDE_SAVE_RECEIPT_PATTERN } from "./ledger-retain.ts";
 import { activeConcurrentWriterPaths, compareWatched, liveWriterPaths, operatorWatchedPaths, operatorWriteFence, snapshotWatched } from "./operator-snapshot.ts";
 import type { LiveWriterContext, LiveWriterEvidence, WatchedComparison, WatchedSnapshot, WriteFence } from "./operator-snapshot.ts";
 import { resolveOmpIdentity } from "./paths.ts";
@@ -617,6 +618,28 @@ const LIVE_SERVICE_NAMESPACES = ["skillpick-v2"] as const;
 const LEGACY_LIVE_SERVICE_FILES = ["skillpick/query-log.jsonl"] as const;
 const MAX_LIVE_PRODUCER_PATHS = 5_000;
 
+// Seatbelt's regex reader needs a single escape layer and a leading character-class dash.
+// An unrepresentable root keeps the default watcher behavior: no deny, no attribution.
+function receiptArchiveDeny(physicalRoot: string): string | null {
+	if (/["\x00-\x1f\x7f]/.test(physicalRoot)) return null;
+	const escapedRoot = physicalRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const receipt = CLAUDE_SAVE_RECEIPT_PATTERN.source.slice(1, -1).replace("[A-Za-z0-9._-]", "[-A-Za-z0-9._]");
+	return `(deny file-write* (regex #"^${escapedRoot}/${receipt}\\.gz$"))`;
+}
+
+// Retention uses exclusive create, never archive overwrite or unlink. Reject other
+// file shapes, including aliases that could defeat a path-based deny.
+function isNewReceiptArchive(path: string, stateRoot: string, physicalRoot: string, before: WatchedSnapshot, after: WatchedSnapshot): boolean {
+	if (dirname(path) !== stateRoot || !path.endsWith(".gz") ||
+		!CLAUDE_SAVE_RECEIPT_PATTERN.test(basename(path).slice(0, -3)) ||
+		before.entries.has(path) || !after.entries.get(path)?.startsWith("file:600:")) return false;
+	try {
+		if (realpathSync(stateRoot) !== physicalRoot) return false;
+		const stat = lstatSync(path);
+		return stat.isFile() && stat.nlink === 1 && (stat.mode & 0o7777) === 0o600;
+	} catch { return false; }
+}
+
 /** The operator write fence plus a deny on the kit-producer and live-service namespaces; null where no fence can be applied. */
 export function kitProducerFence(stateRoot: string | null, platform?: NodeJS.Platform, executable?: string): WriteFence | null {
 	const base = operatorWriteFence(stateRoot, platform, executable);
@@ -629,7 +652,8 @@ export function kitProducerFence(stateRoot: string | null, platform?: NodeJS.Pla
 	const marker = "(allow process-exec";
 	if (!base.profile.includes(marker)) throw new Error("WRITE_FENCE_SHAPE: the operator fence profile changed shape");
 	const rule = `(deny file-write* ${extraDirs.map(path => `(subpath ${JSON.stringify(path)})`).join(" ")}${extraFiles.map(path => ` (literal ${JSON.stringify(path)})`).join("")})`;
-	const profile = base.profile.replace(marker, () => `${rule}\n${marker}`);
+	const archives = receiptArchiveDeny(physicalRoot);
+	const profile = base.profile.replace(marker, () => `${rule}\n${archives ? `${archives}\n` : ""}${marker}`);
 	return { ...base, denied: [...base.denied, ...extraDirs, ...extraFiles], profile, profile_sha256: createHash("sha256").update(profile).digest("hex") };
 }
 
@@ -641,21 +665,27 @@ export function liveProducerPaths(before: WatchedSnapshot, after: WatchedSnapsho
 	if (!stateRoot || !fence || fence.stateRoot !== stateRoot) return attributed;
 	const composer = fence.denied.find(path => basename(path) === "composer");
 	if (composer === undefined) return attributed;
+	const physicalRoot = dirname(composer);
+	const archiveRule = fence.executable === "/usr/bin/sandbox-exec" && fence.ancestors.includes(physicalRoot)
+		? receiptArchiveDeny(physicalRoot) : null;
+	// Proof is exclusion of the isolated process, not identity of the outside writer.
+	const archivesFenced = archiveRule !== null && fence.profile.split("\n").includes(archiveRule);
 	const coveredDirs = [...KIT_PRODUCER_NAMESPACES, ...LIVE_SERVICE_NAMESPACES].filter(name => {
-		const physical = join(dirname(composer), name);
+		const physical = join(physicalRoot, name);
 		return fence.denied.includes(physical) && fence.profile.includes(`(subpath ${JSON.stringify(physical)})`);
 	}).map(name => join(stateRoot, name));
 	const coveredFiles = LEGACY_LIVE_SERVICE_FILES.filter(file => {
-		const physical = join(dirname(composer), file);
+		const physical = join(physicalRoot, file);
 		return fence.denied.includes(physical) && fence.profile.includes(`(literal ${JSON.stringify(physical)})`);
 	}).map(file => join(stateRoot, file));
-	if (!coveredDirs.length && !coveredFiles.length) return attributed;
+	if (!coveredDirs.length && !coveredFiles.length && !archivesFenced) return attributed;
 	const within = (root: string, path: string) => { const rel = relative(root, path); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); };
 	const changed = new Set<string>();
 	for (const [path, value] of before.entries) if (after.entries.get(path) !== value) changed.add(path);
 	for (const path of after.entries.keys()) if (!before.entries.has(path)) changed.add(path);
 	for (const path of [...changed].sort()) {
-		const namespace = coveredDirs.find(root => within(root, path)) ?? (coveredFiles.includes(path) ? path : undefined);
+		const namespace = coveredDirs.find(root => within(root, path)) ??
+			(coveredFiles.includes(path) || (archivesFenced && isNewReceiptArchive(path, stateRoot, physicalRoot, before, after)) ? path : undefined);
 		if (namespace === undefined) continue;
 		attributed.set(path, { source: "write-fence", namespace, profile_sha256: fence.profile_sha256 });
 		if (attributed.size === MAX_LIVE_PRODUCER_PATHS) break;
