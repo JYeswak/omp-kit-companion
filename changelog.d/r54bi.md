@@ -1,0 +1,1 @@
+Pipeline role budgets no longer charge cache reads when complete usage is available. Incomplete usage keeps the aggregate limit. If a builder exceeds the limit, a validated private checkout can be recovered for fresh review without granting permission to land it.

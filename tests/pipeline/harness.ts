@@ -360,6 +360,17 @@ if role == "builder":
     else:
         subprocess.run(commit + (["-m", "pipeline"] if bad == "trailer" else good), cwd=cwd, check=True)
     file["candidateSha"] = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd, capture_output=True, text=True).stdout.strip()
+    if os.environ.get("OMP_BUILDER_SHORT_SHA") == "1": file["candidateSha"] = file["candidateSha"][:12]
+    if os.environ.get("OMP_BUILDER_MALFORMED_SHA") == "1": file["candidateSha"] = 7
+    if os.environ.get("OMP_BUILDER_SHADOW_SHA") == "1":
+        alias = file["candidateSha"][:12]
+        subprocess.run(["git", "update-ref", "refs/heads/" + alias, packet["parentSha"]], cwd=cwd, check=True)
+        file["candidateSha"] = alias
+    malformed = os.environ.get("OMP_BUILDER_NULL_EVIDENCE")
+    if malformed in ("control", "planted"): file[malformed] = None
+    field = os.environ.get("OMP_BUILDER_OBJECT_EVIDENCE")
+    if field == "control": file[field] = {"rc": {"toString": None}}
+    elif field == "verdict": file[field] = {"toString": None}
 # OMP_RESULT_OMIT="reviewer:agent,reviewer:diffSha256" drops those keys from that role's result; OMP_RESULT_SET="reviewer:agent=Other" overrides a value.
 for item in [i for i in os.environ.get("OMP_RESULT_OMIT", "").split(",") if i]:
     r, key = item.split(":", 1)
@@ -370,7 +381,10 @@ for item in [i for i in os.environ.get("OMP_RESULT_SET", "").split(",") if i]:
     if r == role: file[key] = value
 open(result_file, "w").write(json.dumps(file))
 print(json.dumps({"type": "session_header", "session_id": "test-sess"}))
-print(json.dumps({"type": "message_end", "usage": {"calls": 1, "tokens": tokens}}))
+if role == "builder" and os.environ.get("OMP_BUILDER_USAGE_EVENTS"):
+    for event in json.loads(os.environ["OMP_BUILDER_USAGE_EVENTS"]): print(json.dumps(event))
+else:
+    print(json.dumps({"type": "message_end", "usage": {"calls": 1, "tokens": tokens}}))
 PYEOF
 exit 0
 `));

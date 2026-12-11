@@ -83,6 +83,8 @@ export interface RoleRecord {
 	outcome: "PENDING" | "DONE" | "APPROVE" | "REWORK" | "PASS" | "FAIL";
 	calls: number | null;
 	tokens: number | null;
+	/** Input + output + cache writes, only when typed usage covers every assistant message. */
+	uncachedTokens?: number | null;
 	candidateSha: string | null;
 	/** Checkout path (builder/verifier) or read-only temp dir (reviewer); null before first spawn. */
 	workspace: string | null;
@@ -175,6 +177,8 @@ export interface PipelineLedger {
 	roles: { builder: RoleRecord; reviewer: RoleRecord; verifier: RoleRecord };
 	activeRoles: string[];
 	shas: { candidate: string | null; landed: string | null; diff: string | null };
+	/** Private unreviewed evidence only; never used as a land candidate. */
+	parkedBuilder?: { checkout: string; sha: string; diff: string };
 	/**
 	 * `holder` is the AGENT_NAME the paths are reserved under: the builder label during the build, the seat from before land.
 	 * `pending` is written to disk before a reserve call and cleared after it, and it serves two flows that must not be merged.
@@ -1061,6 +1065,10 @@ async function releaseCustody(env: Env, ledger: PipelineLedger, timeoutS: number
 	await releaseReservation(env, ledger, timeoutS);
 	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
 	for (const checkout of ledger.checkouts) {
+		if (checkout.role === "builder" && ledger.parkedBuilder?.checkout === checkout.name) {
+			event(ledger, `kept checkout ${checkout.name}: unreviewed ${ledger.parkedBuilder.sha} (${ledger.parkedBuilder.diff}) parked over budget`);
+			continue;
+		}
 		if (checkout.role === "builder" && !(await keepBuilderWork(env, ledger, checkout, timeoutS))) continue;
 		const rm = await sh([ovnfs, "rm", checkout.name], { cwd: ledger.repo, env, timeoutS });
 		event(ledger, rm.rc === 0 ? `removed checkout ${checkout.name}` : `checkout ${checkout.name} kept (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
@@ -1271,9 +1279,9 @@ export function buildRolePrompt(role: PacketRole, packetJson: string, identity?:
 }
 
 interface RoleSpawn {
-	verdict: string;
 	file: RoleFile;
 	promptBytes: number;
+	budgetError?: PipelineRefusal;
 }
 
 interface RoleFile {
@@ -1351,62 +1359,122 @@ export function buildRoleSpawnArgv(spec: RoleSpawnSpec): string[] {
 	return argv;
 }
 
-/** Best-effort usage from an `omp --mode json` event stream: the 19.4.3 shapes plus 19.4.4's assistant `message_end` event carrying `message.usage.totalTokens` (counted once per message; the `turn_end` and `agent_end` events repeat the same message and are not counted). */
-export function parseRoleUsage(stdout: string): { calls: number | null; tokens: number | null } {
-	let calls: number | null = null;
-	let tokens: number | null = null;
+export interface RoleUsage {
+	calls: number | null;
+	tokens: number | null;
+	uncachedTokens: number | null;
+}
+
+/** Count assistant message ends once; terminal copies can disprove coverage, not add duplicate usage. */
+export function parseRoleUsage(stdout: string): RoleUsage {
+	type LegacyUsage = { calls: number | null; tokens: number | null };
+	const legacy = (): LegacyUsage => ({ calls: null, tokens: null });
+	const primaryLegacy = legacy();
+	const turnLegacy = legacy();
+	let finalLegacy: LegacyUsage | null = null;
 	let ends = 0;
-	const seen = new Set<unknown>();
-	const harvest = (value: unknown, depth: number): void => {
-		if (depth > 6 || seen.has(value)) return;
-		if (value === null || typeof value !== "object") return;
-		seen.add(value);
+	type Totals = { messages: number; raw: number; uncached: number; measured: boolean; complete: boolean };
+	const totals = (): Totals => ({ messages: 0, raw: 0, uncached: 0, measured: false, complete: true });
+	const messages = totals();
+	const turns = totals();
+	let final: Totals | null = null;
+	let complete = true;
+	const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+	const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+		typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+	const observe = (value: unknown, total: Totals): void => {
+		const message = asRecord(value);
+		if (typeof message?.["role"] !== "string") total.complete = false;
+		if (message?.["role"] !== "assistant") return;
+		total.messages += 1;
+		const row = asRecord(message["usage"]);
+		const raw = row?.["totalTokens"];
+		if (!count(raw)) {
+			total.complete = false;
+			return;
+		}
+		total.measured = true;
+		total.raw += raw;
+		const input = row?.["input"];
+		const output = row?.["output"];
+		const read = row?.["cacheRead"];
+		const written = row?.["cacheWrite"];
+		if (count(input) && count(output) && count(read) && count(written) && input + output + read + written === raw) {
+			total.uncached += input + output + written;
+		} else total.complete = false;
+	};
+	const harvest = (value: unknown, depth: number, usage: LegacyUsage): void => {
+		if (depth > 6 || value === null || typeof value !== "object") return;
 		if (Array.isArray(value)) {
-			for (const item of value) harvest(item, depth + 1);
+			for (const item of value) harvest(item, depth + 1, usage);
 			return;
 		}
 		const record = value as Record<string, unknown>;
-		const usage = record["usage"];
-		if (usage !== null && typeof usage === "object" && !Array.isArray(usage)) {
-			const row = usage as Record<string, unknown>;
-			if (typeof row["tokens"] === "number" && Number.isFinite(row["tokens"])) tokens = (tokens ?? 0) + row["tokens"];
-			if (typeof row["calls"] === "number" && Number.isFinite(row["calls"])) calls = (calls ?? 0) + row["calls"];
+		const row = asRecord(record["usage"]);
+		if (row !== undefined) {
+			if ("tokens" in row || "calls" in row) complete = false;
+			if (count(row["tokens"])) usage.tokens = (usage.tokens ?? 0) + row["tokens"];
+			if (count(row["calls"])) usage.calls = (usage.calls ?? 0) + row["calls"];
 		}
 		const input = record["input_tokens"];
 		const output = record["output_tokens"];
 		const total = record["total_tokens"];
-		if (typeof total === "number" && Number.isFinite(total)) tokens = (tokens ?? 0) + total;
-		else if (typeof input === "number" && typeof output === "number" && Number.isFinite(input) && Number.isFinite(output)) {
-			tokens = (tokens ?? 0) + input + output;
-		}
-		for (const item of Object.values(record)) harvest(item, depth + 1);
+		if ("total_tokens" in record || "input_tokens" in record || "output_tokens" in record) complete = false;
+		if (count(total)) usage.tokens = (usage.tokens ?? 0) + total;
+		else if (count(input) && count(output)) usage.tokens = (usage.tokens ?? 0) + input + output;
+		for (const item of Object.values(record)) harvest(item, depth + 1, usage);
 	};
 	for (const line of stdout.split("\n")) {
 		const trimmed = line.trim();
 		if (!trimmed.startsWith("{")) continue;
 		try {
 			const parsed: unknown = JSON.parse(trimmed);
-			if (parsed !== null && typeof parsed === "object") {
-				const event = parsed as Record<string, unknown>;
-				if ("message_end" in event) ends += 1;
-				else if (event["type"] === "message_end") {
-					const message = event["message"];
-					if (message !== null && typeof message === "object" && (message as Record<string, unknown>)["role"] === "assistant") {
-						ends += 1;
-						const messageUsage = (message as Record<string, unknown>)["usage"];
-						const totalTokens = messageUsage !== null && typeof messageUsage === "object"
-							? (messageUsage as Record<string, unknown>)["totalTokens"] : undefined;
-						if (typeof totalTokens === "number" && Number.isFinite(totalTokens)) tokens = (tokens ?? 0) + totalTokens;
-					}
-				}
+			const event = asRecord(parsed);
+			if (event === undefined) {
+				complete = false;
+				continue;
 			}
-			harvest(parsed, 0);
+			if ("message_end" in event) {
+				ends += 1;
+				complete = false;
+			} else if (event["type"] === "message_end") {
+				observe(event["message"], messages);
+			} else if (event["type"] === "turn_end") {
+				observe(event["message"], turns);
+				harvest(event, 0, turnLegacy);
+				continue;
+			} else if (event["type"] === "agent_end") {
+				final = totals();
+				finalLegacy = legacy();
+				harvest(event, 0, finalLegacy);
+				if (Array.isArray(event["messages"])) {
+					for (const message of event["messages"]) observe(message, final);
+				} else final.complete = false;
+				continue;
+			}
+			harvest(event, 0, primaryLegacy);
 		} catch {
-			/* not an event line; the refusal scan reads raw text */
+			complete = false;
 		}
 	}
-	if (calls === null && ends > 0) calls = ends;
-	return { calls, tokens };
+	let { calls, tokens } = primaryLegacy;
+	if (messages.measured) tokens = (tokens ?? 0) + messages.raw;
+	const matches = (echo: Totals): boolean => echo.complete && echo.messages === messages.messages
+		&& echo.raw === messages.raw && echo.uncached === messages.uncached;
+	// A known terminal aggregate is a lower bound for a missing or damaged canonical stream.
+	for (const echo of [turns, final]) {
+		if (echo === null) continue;
+		if (echo.measured) tokens = Math.max(tokens ?? 0, (primaryLegacy.tokens ?? 0) + echo.raw);
+	}
+	for (const echo of [turnLegacy, finalLegacy]) {
+		if (echo?.tokens != null) tokens = Math.max(tokens ?? 0, echo.tokens);
+		if (echo?.calls != null) calls = Math.max(calls ?? 0, echo.calls);
+	}
+	const observedCalls = Math.max(ends + messages.messages, turns.messages, final?.messages ?? 0);
+	if (observedCalls > 0) calls = Math.max(calls ?? 0, observedCalls);
+	const covered = complete && messages.complete && messages.measured && count(messages.raw)
+		&& (turns.messages === 0 ? turns.complete : matches(turns)) && (final === null || matches(final));
+	return { calls, tokens, uncachedTokens: covered ? messages.uncached : null };
 }
 
 
@@ -1637,15 +1705,19 @@ async function spawnRole(
 		ledger.roles[role].workspace = spawnCwd;
 		ledger.roles[role].sawBuilderResult = false;
 		// Agent-reported verdicts are audit only: recorded, never satisfying.
-		recordAgentEvidence(ledger, role, { command: `${role} result file ${input.output.resultFile}`, output: raw, verdict: file.verdict });
-		// Per-role token budget (idea 4): over budget stops the child output
-		// from landing anything and parks the bead; never a silent overrun.
+		const verdict = typeof file.verdict === "string" ? file.verdict : null;
+		if (verdict !== null) recordAgentEvidence(ledger, role, { command: `${role} result file ${input.output.resultFile}`, output: raw, verdict });
+		// Preserve aggregate usage for audit; only a complete provider stream can discount cache reads.
 		const budget = ledger.budgets[role];
-		const used = ledger.roles[role].tokens;
+		const used = stream.uncachedTokens ?? ledger.roles[role].tokens;
 		if (budget !== null && used !== null && used > budget) {
-			throw new PipelineRefusal("BUDGET_EXHAUSTED", `role ${role} (${label}) used ${used} tokens over its ${budget} budget; output discarded, parking with custody released`);
+			const measure = stream.uncachedTokens === null ? "aggregate" : "uncached";
+			const error = new PipelineRefusal("BUDGET_EXHAUSTED", `role ${role} (${label}) used ${used} ${measure} tokens over its ${budget} budget; parking with custody released`);
+			if (role !== "builder") throw error;
+			return { file, promptBytes, budgetError: error };
 		}
-		return { verdict: file.verdict, file, promptBytes };
+		if (verdict === null) throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label}) reported no string verdict`);
+		return { file, promptBytes };
 	} finally {
 		owned.cleanup();
 	}
@@ -1660,11 +1732,12 @@ async function runGit(env: Env, cwd: string, args: string[], timeoutS: number): 
 	return sh([bin(env, "PIPELINE_GIT", "git"), ...args], { cwd, env: noReplaceEnv(env), timeoutS });
 }
 
-function recordUsage(record: RoleRecord, file: RoleFile, stream: { calls: number | null; tokens: number | null }): void {
+function recordUsage(record: RoleRecord, file: RoleFile, stream: RoleUsage): void {
 	const calls = stream.calls ?? file.usage?.calls;
 	const tokens = stream.tokens ?? file.usage?.tokens;
 	record.calls = typeof calls === "number" && Number.isFinite(calls) ? calls : null;
 	record.tokens = typeof tokens === "number" && Number.isFinite(tokens) ? tokens : null;
+	record.uncachedTokens = stream.uncachedTokens;
 }
 
 
@@ -2097,17 +2170,53 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 		opts.timeoutS,
 		checkout.path,
 	);
-	const file = spawn.file;
+	if (spawn.budgetError !== undefined) {
+		try {
+			const candidate = await checkBuilderOutput(ledger, env, opts, checkout.path, spawn.file, true);
+			const head = await runGit(env, checkout.path, ["rev-parse", "--verify", "HEAD"], opts.timeoutS);
+			const { role, bead, parentSha, model, attempt } = spawn.file;
+			const sha = head.stdout.trim();
+			if (head.rc === 0 && sha === candidate.sha && sha !== ledger.parent
+				&& ledger.extensionRequested?.length === 0 && role === "builder" && bead === ledger.bead
+				&& parentSha === ledger.parent && model === ledger.models.builder && attempt === ledger.attempt) {
+				ledger.parkedBuilder = { checkout: checkout.name, sha, diff: candidate.diff };
+			}
+		} catch (error) {
+			if (!(error instanceof PipelineRefusal)) throw error;
+			event(ledger, `over-budget builder result not retained as a candidate: ${error.code}`);
+		}
+		throw spawn.budgetError;
+	}
+	const { sha: candidate, diff: diffHash } = await checkBuilderOutput(ledger, env, opts, checkout.path, spawn.file);
+	ledger.shas.candidate = candidate;
+	ledger.shas.diff = diffHash;
+	ledger.roles.builder.candidateSha = candidate;
+	ledger.roles.builder.outcome = "DONE";
+	ledger.roles.builder.attempt = ledger.attempt;
+	event(ledger, `builder DONE ${candidate} diff ${diffHash.slice(0, 12)} control PASS planted FAIL`);
+}
+
+async function checkBuilderOutput(
+	ledger: PipelineLedger, env: Env, opts: { timeoutS: number; acceptance: BeadAcceptance }, cwd: string, file: RoleFile, canonicalize = false,
+): Promise<{ sha: string; diff: string }> {
 	if (file.verdict !== "DONE") throw new PipelineRefusal("BUILDER_NOT_DONE", `builder verdict is ${JSON.stringify(file.verdict)}, not DONE`);
 	if (file.agent !== ledger.labels.builder) throw new PipelineRefusal("BUILDER_LABEL_MISMATCH", `builder result names agent ${JSON.stringify(file.agent)}, not ${JSON.stringify(ledger.labels.builder)}`);
-	const candidate = (file.candidateSha ?? "").trim();
+	if ((file.findings != null && !Array.isArray(file.findings)) || (file.commands != null && !Array.isArray(file.commands))) {
+		throw new PipelineRefusal("BUILDER_BAD_RESULT", "builder findings and commands must be arrays when present");
+	}
+	let candidate = typeof file.candidateSha === "string" ? file.candidateSha.trim() : "";
 	if (!/^[0-9a-f]{7,64}$/i.test(candidate)) throw new PipelineRefusal("BUILDER_BAD_SHA", "builder result carries no hex candidate SHA");
-	const ancestor = await runGit(env, checkout.path, ["merge-base", "--is-ancestor", ledger.parent, candidate], opts.timeoutS);
+	if (canonicalize) {
+		const resolved = await runGit(env, cwd, ["rev-parse", "--verify", `${candidate}^{commit}`], opts.timeoutS);
+		if (resolved.rc !== 0) throw new PipelineRefusal("BUILDER_BAD_SHA", "parked candidate did not resolve to an exact commit");
+		candidate = resolved.stdout.trim();
+	}
+	const ancestor = await runGit(env, cwd, ["merge-base", "--is-ancestor", ledger.parent, candidate], opts.timeoutS);
 	if (ancestor.rc !== 0) throw new PipelineRefusal("CANDIDATE_NOT_DESCENDANT", `candidate ${candidate} is not a descendant of parent ${ledger.parent}`);
 	// --no-renames: a rename is a deletion of the old path plus an addition, so moving an unowned file never hides behind an allowed new path.
-	const names = await runGit(env, checkout.path, ["diff", "--name-only", "--no-renames", ledger.parent, candidate, "--"], opts.timeoutS);
+	const names = await runGit(env, cwd, ["diff", "--name-only", "--no-renames", ledger.parent, candidate, "--"], opts.timeoutS);
 	if (names.rc !== 0) throw new PipelineRefusal("CANDIDATE_DIFF_UNREADABLE", `candidate diff for ${candidate} could not be read`);
-	const added = await runGit(env, checkout.path, ["diff", "--name-only", "--no-renames", "--diff-filter=A", ledger.parent, candidate, "--"], opts.timeoutS);
+	const added = await runGit(env, cwd, ["diff", "--name-only", "--no-renames", "--diff-filter=A", ledger.parent, candidate, "--"], opts.timeoutS);
 	if (added.rc !== 0) throw new PipelineRefusal("CANDIDATE_DIFF_UNREADABLE", `candidate added paths for ${candidate} could not be read`);
 	const touched = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
 	const addedPaths = new Set(added.stdout.split("\n").map((line) => line.trim()).filter(Boolean));
@@ -2151,25 +2260,24 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	const controlBox = opts.acceptance.boxes.find((box) => box.role === "control");
 	const plantedBox = opts.acceptance.boxes.find((box) => box.role === "planted");
 	const controlRc = controlBox === undefined ? 0 : (statedRc(controlBox.expected) ?? 0);
-	if (file.control === undefined || file.control.rc !== controlRc) {
-		throw new PipelineRefusal("CONTROL_FAILED", `builder's control exited ${String(file.control?.rc)}, not the rc ${String(controlRc)} its box states; the harness is not trusted`);
+	const control = file.control?.rc;
+	if (typeof control !== "number" || control !== controlRc) {
+		const status = typeof control === "number" ? String(control) : "invalid";
+		throw new PipelineRefusal("CONTROL_FAILED", `builder's control exited ${status}, not the rc ${String(controlRc)} its box states; the harness is not trusted`);
 	}
-	if (file.planted === undefined) throw new PipelineRefusal("PLANTED_NOT_CAUGHT", "builder reported no planted result; the acceptance cannot catch regressions and is not trusted");
+	const planted = file.planted?.rc;
+	if (typeof planted !== "number" || !Number.isInteger(planted) || planted < 0 || planted > 255) {
+		throw new PipelineRefusal("PLANTED_NOT_CAUGHT", "builder reported no valid planted exit status");
+	}
 	const plantedRc = plantedBox === undefined ? null : statedRc(plantedBox.expected);
-	if (plantedBox === undefined ? file.planted.rc === 0 : plantedRc !== null && file.planted.rc !== plantedRc) {
-		throw file.planted.rc === 0
+	if (plantedBox === undefined ? planted === 0 : plantedRc !== null && planted !== plantedRc) {
+		throw planted === 0
 			? new PipelineRefusal("PLANTED_NOT_CAUGHT", "builder's planted failure passed; the acceptance cannot catch regressions and is not trusted")
-			: new PipelineRefusal("PLANTED_MISMATCH", `builder's planted command exited ${String(file.planted.rc)}, not the rc ${String(plantedRc)} its box states; the acceptance is not trusted`);
+			: new PipelineRefusal("PLANTED_MISMATCH", `builder's planted command exited ${String(planted)}, not the rc ${String(plantedRc)} its box states; the acceptance is not trusted`);
 	}
-	const fullDiff = await runGit(env, checkout.path, ["diff", "--full-index", "--binary", ledger.parent, candidate, "--"], opts.timeoutS);
+	const fullDiff = await runGit(env, cwd, ["diff", "--full-index", "--binary", ledger.parent, candidate, "--"], opts.timeoutS);
 	if (fullDiff.rc !== 0) throw new PipelineRefusal("CANDIDATE_DIFF_UNREADABLE", "full-index candidate diff could not be read for review binding");
-	const diffHash = sha256Hex(fullDiff.stdout);
-	ledger.shas.candidate = candidate;
-	ledger.shas.diff = diffHash;
-	ledger.roles.builder.candidateSha = candidate;
-	ledger.roles.builder.outcome = "DONE";
-	ledger.roles.builder.attempt = ledger.attempt;
-	event(ledger, `builder DONE ${candidate} diff ${diffHash.slice(0, 12)} control PASS planted FAIL`);
+	return { sha: candidate, diff: sha256Hex(fullDiff.stdout) };
 }
 
 /** One acceptance box in verify's grammar: a command and the outcome the box states for it, judged by verify's own `judge`. */
