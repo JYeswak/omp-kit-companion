@@ -202,8 +202,17 @@ async function patchTargets(patch: string): Promise<Target[]> {
 	// The owning OMP installation selects this module at runtime; it is not a kit dependency.
 	const native = await import(pathToFileURL(join(nativeRoot, "native", "index.js")).href);
 	if (typeof native.editInspect !== "function") throw new Error("native edit target inspection is unavailable");
-	for (const mode of ["hashline", "apply_patch"]) {
-		const inspection = native.editInspect(mode, JSON.stringify({ input: patch }));
+	// SLOPPYEDIT1: omp 19.5.1's default edit mode is `sloppy` (`@@:open`/`@@:find`/`@@:rep`), which the older
+	// modes report as zero paths. A native older than the mode rejects it by name; only that refusal falls
+	// through. Any other failure still refuses rather than guessing the payload's targets.
+	for (const mode of SLOPPY_MODE_FIRST) {
+		let inspection: { paths: unknown; fileOps: unknown };
+		try {
+			inspection = native.editInspect(mode, JSON.stringify({ input: patch }));
+		} catch (error) {
+			if (mode === "sloppy" && error instanceof Error && error.message.includes("Unknown edit mode")) continue;
+			throw error;
+		}
 		if (!Array.isArray(inspection.paths) || !Array.isArray(inspection.fileOps))
 			throw new Error("native edit target inspection is incomplete");
 		const paths = [...inspection.paths];
@@ -213,6 +222,51 @@ async function patchTargets(patch: string): Promise<Target[]> {
 		return [...new Set<string>(paths)].map(path => ({ path }));
 	}
 	throw new Error("native edit targets are unavailable");
+}
+
+const SLOPPY_MODE_FIRST = ["sloppy", "hashline", "apply_patch"] as const;
+
+/** OMP's own dialect recognizer: only the first section selects the dialect, so a later marker is literal source. */
+function sloppyDialect(patch: string): boolean {
+	const first = (patch.replace(/^(?:[ \t]*\r?\n)*/, "").split("\n", 1)[0] ?? "").replace(/\r$/, "");
+	return first === "@@:begin" || first.startsWith("@@:open ");
+}
+
+/** Added lines of a `sloppy` input (`@@:open` sections of `@@:find`/`@@:rep`, `@@:repn`,
+ * `@@:before` and `@@:after` bodies), or undefined when no operation adds rows. Follows omp's own
+ * recognizer (`patchInputDialect` in @oh-my-pi/pi-utils/edit-input-paths): only the first section
+ * selects the dialect, headers are unescaped column-zero lines, and a body row `\@@:` is literal. */
+export function addedFromSloppy(patch: string, cwd: string, candidates: readonly string[]): string | undefined {
+	if (!sloppyDialect(patch)) return undefined;
+	const lines = patch.replace(/^(?:[ \t]*\r?\n)*/, "").split("\n");
+	// A payload ending in a body row ends in one newline; splitting that leaves a phantom empty row.
+	if (lines[lines.length - 1] === "") lines.pop();
+	const sections: Array<{ raw: string; rows: string[] }> = [];
+	let current: string[] | undefined;
+	let adding = false;
+	for (const line of lines) {
+		if (line === "@@:end") { current = undefined; break; }
+		if (line.startsWith("@@:open ")) {
+			const raw = line.slice(8).trim();
+			current = []; sections.push({ raw, rows: current }); adding = false;
+		} else if (line === "@@:rep" || line === "@@:repn" || line === "@@:before" || line === "@@:after") {
+			adding = true;
+		} else if (line.startsWith("@@:")) {
+			// `@@:find` heads old rows; `@@:begin`/`@@:end` delimit the payload. Only four headers add rows.
+			adding = false;
+		} else if (adding && current !== undefined) {
+			current.push(line.startsWith("\\@@:") ? line.slice(1) : line);
+		}
+	}
+	const ops = sections.flatMap(section => {
+		let resolved: string;
+		try { resolved = resolve(cwd, section.raw); } catch { return []; }
+		return candidates.includes(resolved) ? [section] : [];
+	}).filter(section => section.rows.length > 0);
+	// One payload adds rows to one file at a time: a second section's rows are not
+	// bytes the first section's target receives.
+	if (ops.length !== 1) return undefined;
+	return `${ops[0]!.rows.join("\n")}\n`;
 }
 
 /** Added lines of unified diffs in an omp patch-mode `edits` array, or undefined when
@@ -280,7 +334,7 @@ function patchText(event: FleetGuardEvent): string | undefined {
  * CFS seats got 79 "content cannot be established" refusals in 24 h on 2026-11-10 instead of the
  * engine's stale-tag message, and retried blind).
  */
-async function simulatedContents(patch: string, cwd: string, paths: readonly string[]): Promise<{ contents: Map<string, string>; rejected: boolean }> {
+async function simulatedContents(patch: string, cwd: string, paths: readonly string[], mode: "hashline" | "sloppy"): Promise<{ contents: Map<string, string>; rejected: boolean }> {
 	const contents = new Map<string, string>();
 	const unavailable = { contents, rejected: false };
 	const nativeRoot = resolveOmpIdentity().nativeRoot;
@@ -290,7 +344,7 @@ async function simulatedContents(patch: string, cwd: string, paths: readonly str
 	if (typeof native.EditStore !== "function" || typeof native.EditSession !== "function") return unavailable;
 	const store = new native.EditStore();
 	for (const path of paths) store.recordSnapshotFile(resolve(cwd, path));
-	const session = new native.EditSession(store, { cwd, mode: "hashline", allowFuzzy: false, fuzzyThreshold: 1,
+	const session = new native.EditSession(store, { cwd, mode, allowFuzzy: false, fuzzyThreshold: 1,
 		enforceSeenLines: false, maxColumns: 0, blockAutoGenerated: false, planActive: false, urlSchemes: [],
 		urlAliasSchemes: [], planWritableRoots: [], homeDir: cwd, rawInput: true }, null, null);
 	try {
@@ -456,7 +510,9 @@ export async function check(event: FleetGuardEvent, context: FleetGuardContext):
 			let content = entry.content;
 			if (content === undefined && !entry.replacement && patch !== undefined) {
 				read = "edit result simulation";
-				simulated ??= await simulatedContents(patch, cwd, entries.map(target => target.path));
+				// The engine must read the payload in its own dialect: a hashline engine rejects every sloppy
+				// payload, which would report the real tool's write as nothing.
+				simulated ??= await simulatedContents(patch, cwd, entries.map(target => target.path), sloppyDialect(patch) ? "sloppy" : "hashline");
 				// EDITREJECT1: the engine refuses this patch, so the real tool writes nothing; its own error names the fix.
 				if (simulated.rejected) continue;
 				content = simulated.contents.get(path) ?? simulated.contents.get(physical);
@@ -480,7 +536,7 @@ export async function check(event: FleetGuardEvent, context: FleetGuardContext):
 				// SCRATCHVARIANT1: the added-lines fallback runs for every patch-carrying
 				// event (patch is undefined for ordinary writes), so a codex write
 				// variant is judged on the bytes its patch adds, exactly like an edit.
-				const added = entry.added ?? (patch !== undefined ? addedFromHashline(patch, cwd, [path, physical]) : undefined);
+				const added = entry.added ?? (patch !== undefined ? addedFromHashline(patch, cwd, [path, physical]) ?? addedFromSloppy(patch, cwd, [path, physical]) : undefined);
 				if (added !== undefined) {
 					content = added;
 				} else if (entry.movedFrom !== undefined) {

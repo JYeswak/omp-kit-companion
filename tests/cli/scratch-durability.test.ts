@@ -1,9 +1,9 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { handleToolCall } from "../../extensions/fleet-guard.ts";
-import { addedFromHashline, check as durabilityCheck, gitDeadlineMs } from "../../src/fleet-guard/durability.ts";
+import { addedFromHashline, addedFromSloppy, check as durabilityCheck, gitDeadlineMs, targets } from "../../src/fleet-guard/durability.ts";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
@@ -294,6 +294,64 @@ test("EDITPAYLOAD1: hashline sections parse to per-file added lines", () => {
 	expect(addedFromHashline("not a patch", "/repo", ["/repo/a.txt"])).toBeUndefined();
 });
 
+test("SLOPPYEDIT1: sloppy sections parse to per-file added lines", () => {
+	const patch = "@@:open a.txt\n@@:find\nhello\n@@:rep\nworld\n@@:open b.txt\n@@:find\nx\n@@:repn\ny\n";
+	expect(addedFromSloppy(patch, "/repo", ["/repo/a.txt"])).toBe("world\n");
+	// Only @@:rep/@@:repn/@@:before/@@:after bodies add rows: a find-only section adds nothing.
+	expect(addedFromSloppy("@@:open a.txt\n@@:find\nhello\n", "/repo", ["/repo/a.txt"])).toBeUndefined();
+	expect(addedFromSloppy("@@:open b.txt\n@@:find\nx\n@@:repn\ny\n", "/repo", ["/repo/b.txt"])).toBe("y\n");
+	const inserts = "@@:begin\n@@:open a.txt\n@@:before\nbefore row\n@@:after\nafter row\n@@:end\n";
+	expect(addedFromSloppy(inserts, "/repo", ["/repo/a.txt"])).toBe("before row\nafter row\n");
+	// An escaped header row is a literal body row.
+	expect(addedFromSloppy("@@:open a.txt\n@@:find\nx\n@@:rep\n\\@@:open literal\n", "/repo", ["/repo/a.txt"]))
+		.toBe("@@:open literal\n");
+	// Another dialect (hashline) is never read as sloppy.
+	expect(addedFromSloppy("*** Begin Patch\n[a.txt#0000]\nPUT 1.=1:\n+hello\n*** End Patch", "/repo", ["/repo/a.txt"]))
+		.toBeUndefined();
+});
+
+test("SLOPPYEDIT1: a sloppy edit to an owned scratch path is admitted and its target is judged", async () => {
+	const f = await editPayloadFixture("durability-sloppy");
+	const abs = join(f.scratch, "notes.txt");
+	writeFileSync(abs, "hello\n");
+	const patch = `@@:open ${abs}\n@@:find\nhello\n@@:rep\ndisposable line\n`;
+	// The sloppy target is read and reported, and the scratch judgment runs on the added row.
+	expect(await targets({ toolName: "edit", input: { input: patch } })).toEqual([{ path: abs }]);
+	expect(await durabilityCheck({ toolName: "edit", input: { input: patch } }, f.context)).toBeUndefined();
+	// The same row as canonical tracked-source content is refused, exactly like a hashline section's rows.
+	await f.index("src/canonical.ts", "disposable line\n");
+	const denied = await durabilityCheck({ toolName: "edit", input: { input: patch } }, f.context);
+	expect(denied?.block).toBe(true);
+	expect(denied?.reason).toContain("tracked-source-copy content");
+}, fixtureDeadlineS() * 1000);
+
+test("SLOPPYEDIT1: a sloppy edit adding home source content refuses exactly like a hashline edit", async () => {
+	const f = await editPayloadFixture("durability-sloppy-control");
+	const abs = join(f.scratch, "notes.txt");
+	writeFileSync(abs, "hello\n");
+	// The canonical home file's bytes are the forbidden content both dialects must refuse.
+	await f.index("src/canonical.ts", "present\n");
+	const sloppy = { toolName: "edit", input: { input: `@@:open ${abs}\n@@:find\nhello\n@@:rep\npresent\n` } };
+	// Runtime-selected like the guard itself: the owning OMP installation provides this module, so no static import can name it.
+	const native = await import(pathToFileURL(join(resolveOmpIdentity().nativeRoot!, "native", "index.js")).href);
+	const tag = new native.EditStore().recordSnapshotFile(abs);
+	const hashline = { toolName: "edit", input: { input: `*** Begin Patch\n[${abs}#${tag}]\nPUT 1.=1:\n+present\n*** End Patch` } };
+	const sloppyVerdict = await durabilityCheck(sloppy, f.context);
+	const hashlineVerdict = await durabilityCheck(hashline, f.context);
+	expect(sloppyVerdict?.block).toBe(true);
+	expect(sloppyVerdict?.reason).toContain("tracked-source-copy content");
+	expect(hashlineVerdict).toEqual(sloppyVerdict);
+}, fixtureDeadlineS() * 1000);
+
+test("SLOPPYEDIT1: an unparseable payload still refuses", async () => {
+	const f = await editPayloadFixture("durability-sloppy-unparseable");
+	const refused = await durabilityCheck({ toolName: "edit", input: { input: "@@:open\n@@:find\nnothing\n" } }, { ...f.context, warn: () => {} });
+	expect(refused?.block).toBe(true);
+	expect(refused?.status).toBe("UNKNOWN");
+	expect(refused?.read).toBe("filesystem targets from tool payload");
+	expect(refused?.reason).toContain("native edit targets are unavailable");
+}, fixtureDeadlineS() * 1000);
+
 test("EDITPAYLOAD1: a hashline delete or move with no readable bytes is admitted with a one-line notice", async () => {
 	const f = await editPayloadFixture("durability-editpayload");
 	const abs = join(f.scratch, "notes.txt");
@@ -407,4 +465,34 @@ test("SCRATCHVARIANT1: a codex write variant carrying an edit-shaped patch is ju
 	expect(await durabilityCheck({ toolName: "write", input: { i: "Fixing typos", input: removal } }, context)).toBeUndefined();
 	expect(notices).toHaveLength(1);
 	expect(notices[0]).not.toContain("\n");
+}, fixtureDeadlineS() * 1000);
+
+// Declared last on purpose: Bun has no way to undo mock.module, and this stub makes every
+// `sloppy` inspection of a later test refuse, so nothing after it may depend on the real mode.
+test("SLOPPYEDIT1: a native without the sloppy mode falls through to the older modes", async () => {
+	const f = await editPayloadFixture("durability-sloppy-oldnative");
+	const abs = join(f.scratch, "notes.txt");
+	writeFileSync(abs, "hello\n");
+	// Runtime-selected like the guard itself: the owning OMP installation provides this module, so no static import can name it.
+	const nativeIndex = join(resolveOmpIdentity().nativeRoot!, "native", "index.js");
+	const real = await import(pathToFileURL(nativeIndex).href);
+	const inspect = real.editInspect;
+	let sloppyCalls = 0;
+	mock.module(nativeIndex, () => ({
+		...real,
+		editInspect: (mode: string, args: string) => {
+			if (mode === "sloppy") { sloppyCalls++; throw new Error("Unknown edit mode: sloppy"); }
+			return inspect(mode, args);
+		},
+	}));
+	const sloppy = { toolName: "edit", input: { input: `@@:open ${abs}\n@@:find\nhello\n@@:rep\ndisposable\n` } };
+	const hashline = { toolName: "edit", input: { input: `*** Begin Patch\n[${abs}#0000]\nPUT 1.=1:\n+disposable\n*** End Patch` } };
+	const sloppyVerdict = await durabilityCheck(sloppy, f.context);
+	const hashlineVerdict = await durabilityCheck(hashline, f.context);
+	// Each call's sloppy inspection was the only fall-through.
+	expect(sloppyCalls).toBe(2);
+	// A sloppy payload an older native cannot read still fails closed: no mode names its targets.
+	expect(sloppyVerdict?.reason).toContain("native edit targets are unavailable");
+	// The hashline payload is judged by the old modes exactly as before the change.
+	expect(hashlineVerdict).toBeUndefined();
 }, fixtureDeadlineS() * 1000);
