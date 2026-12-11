@@ -2905,8 +2905,8 @@ export async function acquireLandTipLock(
 async function landExactParentCommand(repo: string, request: ParsedCommand): Promise<CliResult> {
 	const started = performance.now();
 	const attempts: ExactLandAttemptTiming[] = [];
-	// LANDLOCKSELF1: the lock spans the parent read, the gate and the publication, so a second land waits
-	// instead of publishing a new tip under the first.
+	// The tip lock serializes the parent read, gate, push, and exact hosted readback.
+	// Canonical catch-up uses its own converge lock after publication.
 	const lock = await acquireLandTipLock(repo, process.env.AGENT_NAME ?? "land");
 	const tipLock = performance.now() - started;
 	const timing: ExactLandTiming = { total: tipLock, tip_lock: tipLock, attempts };
@@ -2914,10 +2914,16 @@ async function landExactParentCommand(repo: string, request: ParsedCommand): Pro
 	let result: CliResult;
 	if ("refusal" in lock) result = lock.refusal;
 	else {
-		try {
-			result = await landExactParentBody(repo, request, attempts, (event) => { published = event; });
-		} finally {
+		let held = true;
+		const releaseTipLock = () => {
+			if (!held) return;
+			held = false;
 			lock.release();
+		};
+		try {
+			result = await landExactParentBody(repo, request, attempts, (event) => { published = event; }, releaseTipLock);
+		} finally {
+			releaseTipLock();
 			timing.total = performance.now() - started;
 			if (published !== undefined) recordLandTipEvent(repo, { ...published, timing_ms: timing });
 		}
@@ -2962,11 +2968,12 @@ function landCandidateRefs(repo: string): string[] {
 /** One exact-parent land, plus the bounded rebase retry that LANDREBASE1 puts in front of a moving tip. */
 async function landExactParentBody(
 	repo: string, request: ParsedCommand, attempts: ExactLandAttemptTiming[], deferTipEvent: (event: PublishedLandTip) => void,
+	releaseTipLock: () => void,
 ): Promise<CliResult> {
 	const attempt = (): Promise<CliResult> => {
 		const timing: ExactLandAttemptTiming = {};
 		attempts.push(timing);
-		return landExactParentAttempt(repo, { ...request, flags }, timing, deferTipEvent);
+		return landExactParentAttempt(repo, { ...request, flags }, timing, deferTipEvent, releaseTipLock);
 	};
 	const pinsBefore = new Set(landCandidateRefs(repo));
 	let flags = new Map(request.flags);
@@ -3199,6 +3206,7 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 /** One attempt at publishing one exact-parent candidate; the retry loop above decides whether to run it again. */
 async function landExactParentAttempt(
 	repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming, deferTipEvent: (event: PublishedLandTip) => void,
+	releaseTipLock: () => void,
 ): Promise<CliResult> {
 	const attemptStarted = performance.now();
 	const value = request.flags.get("--exact-parent");
@@ -3327,6 +3335,9 @@ async function landExactParentAttempt(
 				data = { ...(result.data as Record<string, unknown> | null) };
 				published = data.overall === "PUSHED";
 				if (published) {
+					// The exact hosted candidate is already proved. A local converge lock
+					// or slow checkout cleanup must not delay the next publisher.
+					releaseTipLock();
 					const catchUpStarted = performance.now();
 					try {
 						const caught = await convergeRepository({ repo, apply: true, push: false, lockWaitMs: LAND_CONVERGE_WAIT_MS });

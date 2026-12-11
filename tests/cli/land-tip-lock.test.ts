@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { acquireLandTipLock } from "../../src/land.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { exactParentRun, exactParentSetup } from "./land-exact-parent.helpers.ts";
-import { git, remoteHead, responseCode } from "./private-index-land.helpers.ts";
+import { cliPath, commandEnvironment, git, remoteHead, responseCode } from "./private-index-land.helpers.ts";
 
 const lockPath = (dir: string) => join(dir, ".git", "omp-kit", "land-tip.lock");
 
@@ -120,3 +120,78 @@ test("exact-parent records the candidate and base for both a publish and a refus
 	]);
 	for (const row of rows) expect(row.elapsed_ms as number).toBeGreaterThan(0);
 }, fixtureDeadlineS(30) * 1000);
+
+test("SAVEFAST2 holds publication through hosted readback but not canonical catch-up", async () => {
+	const setup = exactParentSetup();
+	const { work, fakeBin, copyRoot, reviewed } = setup;
+	git(work, ["switch", "-q", "-c", "second", reviewed]);
+	writeFileSync(join(work, "second.txt"), "second reviewed bytes\n");
+	git(work, ["add", "--", "second.txt"]);
+	git(work, ["commit", "-qm", "feat(land): next reviewed candidate [test]"]);
+	const second = git(work, ["rev-parse", "HEAD"]).trim();
+	git(work, ["switch", "-q", "main"]);
+	setup.hold.push({ agent: "DarkFern", path: "second.txt", exclusive: true, remaining_seconds: 3600 });
+	const realGit = Bun.which("git");
+	if (realGit === null) throw new Error("Git required");
+	const markers = join(copyRoot, "rendezvous");
+	mkdirSync(markers);
+	writeFileSync(join(fakeBin, "git"), `#!/bin/sh
+if [ "\${SAVEFAST2_FIRST:-}" = 1 ]; then
+  if [ "$3" = ls-remote ] && [ "$5" = refs/heads/main ]; then
+    : > "$SAVEFAST2_MARKERS/readback"
+    while [ ! -f "$SAVEFAST2_MARKERS/readback-go" ]; do sleep .02; done
+    ${JSON.stringify(realGit)} "$@" || exit $?
+    : > "$SAVEFAST2_MARKERS/verified"
+    exit 0
+  fi
+  if [ "$2" = "$SAVEFAST2_REPO" ] && [ "$3 $4 $5" = "hash-object -w --stdin" ] && [ -f "$SAVEFAST2_MARKERS/verified" ]; then
+    : > "$SAVEFAST2_MARKERS/catch-up"
+    while [ ! -f "$SAVEFAST2_MARKERS/catch-up-go" ]; do sleep .02; done
+  fi
+fi
+exec ${JSON.stringify(realGit)} "$@"
+`, { mode: 0o700 });
+	const env = commandEnvironment(work, setup.hold, { amDir: fakeBin, gitEnv: setup.env });
+	const startLand = (candidate: string, first: boolean) => runFixtureAsync(
+		["bun", cliPath, "land", "--exact-parent", candidate, "--apply", "--yes", "--json"],
+		{ cwd: work, env: { ...env, SAVEFAST2_REPO: work, SAVEFAST2_MARKERS: markers, SAVEFAST2_FIRST: first ? "1" : "0" },
+			floor_s: 40, label: first ? "first exact-parent land" : "second exact-parent land" },
+	);
+	// Rendezvous with real child process markers, not a sleep chosen to guess progress.
+	const waitFor = async (label: string, ready: () => boolean) => {
+		const end = performance.now() + fixtureDeadlineS(18) * 1000;
+		while (!ready() && performance.now() < end) await Bun.sleep(20);
+		expect(ready(), label).toBe(true);
+	};
+	const runs = [startLand(reviewed, true)];
+	try {
+		await waitFor("first push is at the hosted verification boundary", () => existsSync(join(markers, "readback")));
+		const tooSoon = await acquireLandTipLock(work, "pre-hosted-readback", 0);
+		if ("release" in tooSoon) {
+			tooSoon.release();
+			throw new Error("publication lock admitted a peer before exact hosted readback");
+		}
+		expect(tooSoon.refusal.errors?.[0]?.code).toBe("LAND_TIP_LOCK_TIMEOUT");
+		writeFileSync(join(markers, "readback-go"), "");
+		await waitFor("first land has entered canonical catch-up", () => existsSync(join(markers, "catch-up")));
+		expect(remoteHead(work)).toBe(reviewed);
+		const duringCatchUp = await acquireLandTipLock(work, "while-local-catch-up", 0);
+		if ("refusal" in duringCatchUp) throw new Error(`verified publication still holds the tip lock: ${JSON.stringify(duringCatchUp.refusal.errors)}`);
+		duringCatchUp.release();
+		runs.push(startLand(second, false));
+		const hostedRef = join(setup.bare, "refs", "heads", "main");
+		await waitFor("second exact candidate published while first canonical catch-up is held", () => readFileSync(hostedRef, "utf8").trim() === second);
+	} finally {
+		for (const name of ["readback-go", "catch-up-go"]) writeFileSync(join(markers, name), "");
+		await Promise.allSettled(runs);
+	}
+	for (const [index, outcome] of (await Promise.all(runs)).entries()) {
+		const body = JSON.parse(new TextDecoder().decode(outcome.stdout));
+		expect(outcome.rc, JSON.stringify(body)).toBe(0);
+		expect(body.data.pushed_sha).toBe(index === 0 ? reviewed : second);
+	}
+	expect(remoteHead(work)).toBe(second);
+	expect(git(work, ["merge-base", "--is-ancestor", second, "main"]).trim()).toBe("");
+	for (const sha of setup.held) expect(git(work, ["merge-base", "--is-ancestor", sha, "main"]).trim()).toBe("");
+	expect(tipEvents(work).filter(row => row.event === "PUBLISHED").map(row => row.candidate).sort()).toEqual([reviewed, second].sort());
+}, fixtureDeadlineS(60) * 1000);
