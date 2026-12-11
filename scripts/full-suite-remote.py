@@ -433,9 +433,15 @@ def validate_shard(result: dict, shard: dict, plan_doc: dict, metrics) -> dict:
     status = result.get("status")
     if not isinstance(status, list) or not all(isinstance(line, str) for line in status):
         raise ValueError("shard status is malformed")
-    reported = sorted(line.split()[2] for line in status if line.split()[:1] in (["GREEN"], ["RED"]))
+    reported = []
+    for line in status:
+        words = line.split(maxsplit=3)
+        if words and words[0] in ("GREEN", "RED"):
+            if len(words) < 3:
+                raise ValueError("shard script status is malformed")
+            reported.append(words[2])
     scripts = sorted(row["path"] for row in rows if row["runner"] in ("sh", "python3"))
-    if reported != scripts:
+    if sorted(reported) != scripts:
         raise ValueError("shard status does not account for every script suite")
     bun_rows = [row for row in rows if row["runner"] == "bun"]
     if bun_rows and sum(1 for line in status if line.startswith("BUN rc=")) != 1:
@@ -500,34 +506,35 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, deadline
         record_rpc(row, upload)
         if upload.rc != 0 or upload.timed_out:
             raise ValueError(f"upload failed (rc={upload.rc}): {upload.stderr.decode('utf-8', 'replace')[-300:]}")
-    try:
-        remaining = int(deadline_at - time.monotonic())
-        if remaining < 60:
-            raise ValueError("no time left for the shard")
-        with phases.measure("execute", target) as row:
-            row.update(deadline_s=remaining, worker_deadline_s=remaining - 30)
-            result = remote(target, SHARD, run_id, plan_doc["commit"], plan_doc["role"], str(shard["jobs"]),
-                            str(remaining - 30), deadline_s=remaining, max_output_bytes=8 << 20, on_output=on_output)
-            record_rpc(row, result)
-            # The stock flock parent emits this trailer after the child drains on a non-PTY SSH stream.
-            # Missing, partial, or failed transport is unknown; the field has no admission authority.
-            if row["status"] == "OK" and not result.truncated:
-                timing = re.search(rb"(?:^|\n)flock: getting lock took ([0-9]{1,9})\.([0-9]{6}) seconds\n"
-                                   rb"flock: executing env\n\Z", result.stdout[-96:])
-                if timing:
-                    row["worker_lock_wait_us"] = int(timing[1]) * 1_000_000 + int(timing[2])
+    remaining = int(deadline_at - time.monotonic())
+    if remaining < 60:
+        raise ValueError("no time left for the shard")
+    with phases.measure("execute", target) as row:
+        row.update(deadline_s=remaining, worker_deadline_s=remaining - 30)
+        result = remote(target, SHARD, run_id, plan_doc["commit"], plan_doc["role"], str(shard["jobs"]),
+                        str(remaining - 30), deadline_s=remaining, max_output_bytes=8 << 20, on_output=on_output)
+        record_rpc(row, result)
+        # The stock flock trailer is timing only; a failed transport does not prove a start.
+        if row["status"] == "OK" and not result.truncated:
+            timing = re.search(rb"(?:^|\n)flock: getting lock took ([0-9]{1,9})\.([0-9]{6}) seconds\n"
+                               rb"flock: executing env\n\Z", result.stdout[-96:])
+            if timing:
+                row["worker_lock_wait_us"] = int(timing[1]) * 1_000_000 + int(timing[2])
+    # SSH can lose the reply after the judge atomically wrote its result. Fetch only the original
+    # attempt, once. Missing/partial evidence neither authorizes a retry nor grants cleanup custody.
+    recover = result.rc == 255 and not result.timed_out
+    fetch_deadline = min(TRANSFER_DEADLINE_S, int(deadline_at - time.monotonic())) if recover else TRANSFER_DEADLINE_S
+    if result.timed_out or (result.rc != 0 and (not recover or fetch_deadline <= 0)):
         progress = result.stdout.decode("utf-8", "replace") + result.stderr.decode("utf-8", "replace")
-        if result.timed_out or result.rc != 0:
-            raise ValueError(f"shard ended without complete evidence (rc={result.rc}, timed_out={result.timed_out}): "
-                             + progress[-1500:])
-        with phases.measure("fetch", target) as row:
-            row["deadline_s"] = TRANSFER_DEADLINE_S
-            fetched = remote(target, FETCH, run_id, deadline_s=TRANSFER_DEADLINE_S, max_output_bytes=MAX_FETCH_BYTES)
-            record_rpc(row, fetched, reject_truncated=True)
-            if fetched.rc != 0 or fetched.timed_out or fetched.truncated:
-                raise ValueError(f"fetching shard evidence failed (rc={fetched.rc})")
-    finally:
-        remote(target, CLEAN, run_id, deadline_s=PROBE_DEADLINE_S)
+        raise ValueError(f"shard ended without complete evidence (rc={result.rc}, timed_out={result.timed_out}): "
+                         + progress[-1500:])
+    with phases.measure("fetch", target) as row:
+        row["deadline_s"] = fetch_deadline
+        fetched = remote(target, FETCH, run_id, deadline_s=fetch_deadline, max_output_bytes=MAX_FETCH_BYTES)
+        record_rpc(row, fetched, reject_truncated=True)
+        if fetched.rc != 0 or fetched.timed_out or fetched.truncated:
+            context = " after ambiguous execute (rc=255)" if recover else ""
+            raise ValueError(f"fetching shard evidence failed (rc={fetched.rc}){context}")
     with phases.measure("validate", target) as row:
         with tarfile.open(fileobj=io.BytesIO(fetched.stdout), mode="r") as bundle:
             def member(name: str) -> bytes:
@@ -536,17 +543,32 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, deadline
                     raise ValueError(f"shard evidence lacks {name}")
                 return handle.read()
             result_doc = json.loads(member("result.json"))
+            if not isinstance(result_doc, dict):
+                raise ValueError("shard result is not an object")
             log = member("shard.log")
         digest = hashlib.sha256(log).hexdigest()
         if digest != result_doc.get("log_sha256"):
             raise ValueError("shard log does not match its evidence")
         summary = validate_shard(result_doc, shard, plan_doc, metrics)
+        if recover and time.monotonic() >= deadline_at:
+            raise ValueError("shard recovery exceeded the original deadline")
         rows = [{**item, "origin": "remote", "worker": target} for item in result_doc["files"]]
         row.update(status="OK", log_sha256=digest)
         # Keep this producer-reported wall span separate; it is neither a synchronized clock nor a lock span.
         wall_ms = summary["wall_ms"]
         if type(wall_ms) is int and wall_ms >= 0:
             row["worker_wall_ms"] = wall_ms
+    if recover:
+        say(f"shard {target}: recovered validated evidence from the original attempt after SSH rc=255")
+    cleanup_deadline = min(PROBE_DEADLINE_S, int(deadline_at - time.monotonic())) if recover else PROBE_DEADLINE_S
+    if cleanup_deadline > 0:
+        # Cleanup is not evidence. A spawn failure cannot replace a validated outcome.
+        try:
+            cleaned = remote(target, CLEAN, run_id, deadline_s=cleanup_deadline)
+            if cleaned.rc != 0 or cleaned.timed_out:
+                say(f"shard {target}: cleanup incomplete (rc={cleaned.rc}); validated evidence retained")
+        except OSError as error:
+            say(f"shard {target}: cleanup could not start ({type(error).__name__}); validated evidence retained")
     say(f"shard {target}: {len(rows)} files complete in {int(time.monotonic() - started)}s, verdict {summary['verdict']}")
     return {"summary": summary, "rows": rows, "status": result_doc["status"], "log": log}
 

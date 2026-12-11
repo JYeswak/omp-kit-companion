@@ -43,6 +43,9 @@ case "$command" in
 			set -- "$host"/work/run-*/out/result.json
 			[ "$#" -eq 1 ] && cp "$1" "$host/terminal.json" || exit 42
 			printf 'terminal\n' >>"$host/child-runs"
+			if [ "$target" = "$FIXTURE_BAD_STATUS" ]; then
+				python3 -c 'import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); d = json.loads(p.read_bytes()); d["status"].append("RED"); p.write_text(json.dumps(d))' "$1" || exit "$?"
+			fi
 			if [ "$target" = "$FIXTURE_DROP_AFTER" ]; then echo "Connection reset by peer" >&2; exit 255; fi
 			exit 0
 		fi ;;
@@ -68,6 +71,8 @@ case "$command" in
 	*'tar -cf -'*)
 		if [ "$target" = "$FIXTURE_BAD_FETCH" ]; then printf 'not a tar file'; exit 0; fi
 		if [ -n "$FIXTURE_CAPTURE" ]; then worker >"$host/fetch.tar" && cat "$host/fetch.tar"; exit "$?"; fi ;;
+	*'rm -rf "$HOME/work/$1"'*)
+		if [ "$target" = "$FIXTURE_NO_CLEANUP" ]; then exit 255; fi ;;
 esac
 HOME="$host" PATH="$FIXTURE_BIN:$PATH" exec /bin/sh -c "$command"
 `;
@@ -344,33 +349,71 @@ test("SHARDPHASE1 exact transport evidence receipt preserves the composed PASS",
 	}
 }, CASE_MS);
 
-test("SHARDPHASE1: reset before or after a real child stays START_UNKNOWN; validated RED survives", async () => {
-	for (const fault of ["FIXTURE_DROP", "FIXTURE_DROP_AFTER"]) {
-		const f = await fixture(`phase-${fault}`, true);
-		const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_LOCK_WAIT: "0.124688", [fault]: WORKER_1 }, phaseJudge(f));
-		expect(run.rc, run.out).toBe(1);
-		expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}`);
-		expect(run.out).toContain(`shard ${WORKER_2}: failing rows follow`);
-		expect(run.out).toContain("beta planted failure");
-		expect(existsSync(await recordPath(f))).toBe(false);
-		expect((await requirePass(f)).out).toBe("MISS");
-		const resetHost = join(f.dir, "hosts", WORKER_1);
-		expect(existsSync(join(resetHost, "terminal.json"))).toBe(fault === "FIXTURE_DROP_AFTER");
-		expect(existsSync(join(resetHost, "fetch.tar"))).toBe(false);
-		const children = join(resetHost, "child-runs");
-		expect(existsSync(children) ? readFileSync(children, "utf8") : "").toBe(fault === "FIXTURE_DROP_AFTER" ? "terminal\n" : "");
-		const receipts = phaseReceipts(f, run.out);
-		expect(receipts.find(row => row.worker === WORKER_1 && row.phase === "execute")).not.toHaveProperty("worker_lock_wait_us");
-		expect(receipts.filter(row => row.worker === WORKER_1)).toMatchObject([
-			{ phase: "payload_pack", status: "OK" },
-			{ phase: "upload", status: "OK" },
-			{ phase: "execute", status: "START_UNKNOWN", rc: 255, timed_out: false },
-		]);
-		expect(receipts.filter(row => row.worker === WORKER_2 && row.phase === "validate")).toMatchObject([
-			{ status: "OK", log_sha256: JSON.parse(readFileSync(join(f.dir, "hosts", WORKER_2, "terminal.json"), "utf8")).log_sha256 },
-		]);
+test("SHARDPHASE1: reset before terminal keeps evidence incomplete and preserves a sibling RED", async () => {
+	const f = await fixture("phase-no-terminal", true);
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_LOCK_WAIT: "0.124688", FIXTURE_DROP: WORKER_1 }, phaseJudge(f));
+	expect(run.rc, run.out).toBe(1);
+	expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}`);
+	expect(run.out).toContain(`shard ${WORKER_2}: failing rows follow`);
+	expect(run.out).toContain("beta planted failure");
+	expect(existsSync(await recordPath(f))).toBe(false);
+	expect((await requirePass(f)).out).toBe("MISS");
+	const resetHost = join(f.dir, "hosts", WORKER_1);
+	expect(existsSync(join(resetHost, "terminal.json"))).toBe(false);
+	expect(existsSync(join(resetHost, "child-runs"))).toBe(false);
+	const receipts = phaseReceipts(f, run.out);
+	expect(receipts.find(row => row.worker === WORKER_1 && row.phase === "execute")).not.toHaveProperty("worker_lock_wait_us");
+	expect(receipts.filter(row => row.worker === WORKER_1)).toMatchObject([
+		{ phase: "payload_pack", status: "OK" },
+		{ phase: "upload", status: "OK" },
+		{ phase: "execute", status: "START_UNKNOWN", rc: 255, timed_out: false },
+		{ phase: "fetch", status: "ERROR" },
+	]);
+	expect(readdirSync(join(resetHost, "work")).filter(path => path.startsWith("run-"))).toHaveLength(1);
+	expect(receipts.filter(row => row.worker === WORKER_2 && row.phase === "validate")).toMatchObject([
+		{ status: "OK", log_sha256: JSON.parse(readFileSync(join(f.dir, "hosts", WORKER_2, "terminal.json"), "utf8")).log_sha256 },
+	]);
+}, CASE_MS);
+
+test("SHARDSAMERECOVER1: recover the named RED after its real child lost the execute reply", async () => {
+	const f = await fixture("phase-terminal-reply-lost", true);
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_LOCK_WAIT: "0.124688",
+		FIXTURE_DROP_AFTER: WORKER_2, FIXTURE_NO_CLEANUP: WORKER_2 }, phaseJudge(f));
+	const resetHost = join(f.dir, "hosts", WORKER_2);
+	expect(readFileSync(join(resetHost, "child-runs"), "utf8")).toBe("terminal\n");
+	const terminal = JSON.parse(readFileSync(join(resetHost, "terminal.json"), "utf8"));
+	expect(terminal.files).toContainEqual(expect.objectContaining({ path: "tests/cli/beta.test.ts", rc: 1 }));
+	const path = await recordPath(f);
+	expect(run.rc, run.out).toBe(1);
+	if (process.env.SHARDPHASE_MODULE) {
+		expect(run.out).toContain(`INCOMPLETE shard ${WORKER_2}`);
+		expect(run.out).not.toContain("FULL-SUITE: VERDICT FAIL");
+		expect(existsSync(path)).toBe(false);
+		expect(phaseReceipts(f, run.out).find(row => row.worker === WORKER_2 && row.phase === "fetch")).toBeUndefined();
+		throw new Error("SHARDSAMERECOVER1_PARENT_LOST_TERMINAL_RED");
 	}
-}, CASE_MS * 2);
+	const log = readFileSync(path.slice(0, -".json".length) + ".log", "utf8");
+	const recovery = phaseReceipts(f, log).filter(row => row.worker === WORKER_2);
+	expect(recovery.find(row => row.phase === "execute")).not.toHaveProperty("worker_lock_wait_us");
+	expect(recovery.filter(row => row.phase === "fetch")).toHaveLength(1);
+	expect(log).toContain("cleanup incomplete (rc=255); validated evidence retained");
+	expect(readdirSync(join(resetHost, "work")).filter(name => name.startsWith("run-"))).toHaveLength(1);
+	expect(run.out).toContain("FULL-SUITE: VERDICT FAIL");
+	expect(run.out).toContain("beta planted failure");
+	expect(run.out).not.toContain(`INCOMPLETE shard ${WORKER_2}`);
+	expect(recovery.slice(-3)).toMatchObject([
+		{ phase: "execute", status: "START_UNKNOWN", rc: 255, timed_out: false },
+		{ phase: "fetch", status: "OK" },
+		{ phase: "validate", status: "OK", log_sha256: terminal.log_sha256 },
+	]);
+	const record = JSON.parse(readFileSync(path, "utf8"));
+	expect(record.verdict).toBe("FAIL");
+	expect(record.evidence.files.map((row: { path: string }) => row.path).sort()).toEqual(
+		["tests/cli/alpha.test.ts", "tests/cli/beta.test.ts", "tests/cli/gamma.test.sh",
+		 "tests/cli/service.test.ts", "tests/scripts/delta_test.py"]);
+	expect(record.evidence.files).toContainEqual(expect.objectContaining({ path: "tests/cli/beta.test.ts", worker: WORKER_2, rc: 1 }));
+	expect(await requirePass(f)).toEqual({ rc: 1, out: "FAIL" });
+}, CASE_MS);
 
 test("SHARDPHASE1: corrupt fetched bytes are observed but never earn validated timings", async () => {
 	const f = await fixture("phase-bad-fetch");
@@ -386,6 +429,16 @@ test("SHARDPHASE1: corrupt fetched bytes are observed but never earn validated t
 	]);
 	expect(rows.at(-1)).not.toHaveProperty("worker_wall_ms");
 	expect(rows.at(-1)).not.toHaveProperty("log_sha256");
+}, CASE_MS);
+
+test("SHARDSAMERECOVER1: a malformed recovered terminal cannot swallow a sibling's genuine RED", async () => {
+	const f = await fixture("phase-malformed-recovery", true);
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_DROP_AFTER: WORKER_1, FIXTURE_BAD_STATUS: WORKER_1 });
+	expect(run.rc, run.out).toBe(1);
+	expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}: shard script status is malformed`);
+	expect(run.out).toContain(`shard ${WORKER_2}: failing rows follow`);
+	expect(run.out).toContain("beta planted failure");
+	expect(await requirePass(f)).toEqual({ rc: 1, out: "MISS" });
 }, CASE_MS);
 
 test("SHARDWIREZIP1: a damaged compressed candidate never starts the worker judge", async () => {
