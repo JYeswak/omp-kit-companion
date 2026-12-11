@@ -1,0 +1,76 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { exactParentRun, exactParentSetup, expectUnpublished } from "./land-exact-parent.helpers.ts";
+import { exactParentCandidateGate as currentGate } from "../../src/land.ts";
+import { command, LAND_DEFAULT_TIMEOUT_MS, remoteHead, responseCode, scratch } from "./private-index-land.helpers.ts";
+
+setDefaultTimeout(LAND_DEFAULT_TIMEOUT_MS);
+
+// The legacy branch records entry into the expensive lane without sleeping through a test timeout.
+// A plant must reach that branch; a broken setup or an early refusal does not prove the regression.
+function admissionParent(terminal: string): string {
+	const heavy = join(scratch, `legacy-gate-${globalThis.fixtureNumber++}`);
+	return [
+		"# omp-kit land-admission v1",
+		"if [ \"$1\" != --admission ]; then",
+		`  : > ${JSON.stringify(heavy)}`,
+		"  printf 'FRESH-GATE: GREEN commit=%s\\n' \"$2\"",
+		"  exit 0",
+		"fi",
+		"[ \"$2\" = --commit ] && [ \"$4\" = --base ] || exit 2",
+		terminal,
+	].join("\n");
+}
+
+test("bounded-admission publishes the hosted candidate without entering the legacy test lane", () => {
+	const heavy = join(scratch, `legacy-gate-${globalThis.fixtureNumber}`);
+	const setup = exactParentSetup(null, admissionParent("printf 'FRESH-GATE: ADMISSION PASS commit=%s base=%s\\n' \"$3\" \"$5\""));
+	const outcome = exactParentRun(setup, setup.reviewed);
+	expect(outcome.status, JSON.stringify(outcome.body)).toBe(0);
+	expect(remoteHead(setup.work)).toBe(setup.reviewed);
+	expect(existsSync(heavy)).toBe(false);
+});
+
+test("bounded-admission refuses an old green, a wrong identity, or a failed required guard", () => {
+	for (const terminal of [
+		"printf 'FRESH-GATE: GREEN commit=%s\\n' \"$3\"",
+		`printf 'FRESH-GATE: ADMISSION PASS commit=%s base=%s\\n' "$3" ${"0".repeat(40)}`,
+		"printf 'FRESH-GATE: RED: required contract refused\\n' >&2; exit 1",
+	]) {
+		const setup = exactParentSetup(null, admissionParent(terminal));
+		const outcome = exactParentRun(setup, setup.reviewed);
+		expect(outcome.status, JSON.stringify(outcome.body)).not.toBe(0);
+		expect(JSON.stringify(outcome.body.errors)).toContain("LAND_PUBLICATION_REFUSED");
+		expect(remoteHead(setup.work)).toBe(setup.base);
+		expectUnpublished(setup, setup.reviewed);
+	}
+});
+
+test("bounded-admission refuses a required guard that never completes without opening a publication checkout", () => {
+	const setup = exactParentSetup(null, admissionParent([
+		"sleep 60",
+		"printf 'FRESH-GATE: ADMISSION PASS commit=%s base=%s\\n' \"$3\" \"$5\"",
+	].join("\n")));
+	const outcome = command(setup.work, ["--exact-parent", setup.reviewed, "--apply", "--yes"], setup.hold, {
+		amDir: setup.fakeBin,
+		gitEnv: { ...setup.env, OMP_KIT_LAND_EXACT_GATE_DEADLINE_S: "2" },
+	});
+	expect(responseCode(outcome.body)).toBe("LAND_PUBLICATION_REFUSED");
+	expect(JSON.stringify(outcome.body.errors)).toContain("within the admission budget");
+	expect(remoteHead(setup.work)).toBe(setup.base);
+	expectUnpublished(setup, setup.reviewed);
+	expect(readFileSync(setup.calls, "utf8")).toBe("");
+});
+
+test("parent-admission never enters the retired synchronous test lane", async () => {
+	const heavy = join(scratch, `legacy-gate-${globalThis.fixtureNumber}`);
+	const setup = exactParentSetup(null, admissionParent("printf 'FRESH-GATE: ADMISSION PASS commit=%s base=%s\\n' \"$3\" \"$5\""));
+	// plant-parent.sh supplies the actual predecessor module for this replay.
+	const gate = process.env.LAND_MODULE
+		? (await import(process.env.LAND_MODULE)).exactParentCandidateGate as typeof currentGate
+		: currentGate;
+	const refused = await gate(setup.work, setup.reviewed, setup.base);
+	expect(refused).toBeNull();
+	expect(existsSync(heavy), "LEGACY_TEST_LANE_ENTERED").toBe(false);
+});

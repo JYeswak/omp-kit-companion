@@ -1,5 +1,6 @@
 #!/bin/sh
 # fresh-gate.sh -- run the pre-push fast gate against an exact git archive.
+# omp-kit land-admission v1
 #
 # Usage:
 #   scripts/fresh-gate.sh --selftest
@@ -15,13 +16,30 @@ if [ "${GIT_DIR+x}" = x ]; then echo "FRESH-GATE: REFUSED caller GIT_DIR is set"
 if [ "${GIT_WORK_TREE+x}" = x ]; then echo "FRESH-GATE: REFUSED caller GIT_WORK_TREE is set" >&2; exit 1; fi
 if [ "${BEADS_DB+x}" = x ]; then echo "FRESH-GATE: REFUSED caller BEADS_DB is set" >&2; exit 1; fi
 
+SCRIPT_DIR=$(CDPATH='' cd -- "$(/usr/bin/dirname "$0")" && pwd -P)
+# shellcheck source=scripts/fixed-env.sh
+. "$SCRIPT_DIR/fixed-env.sh"
+
+# Installed publishers predating v1 hand the already-exported parent this exact
+# argv. Run the same bounded admission, not the quiet-retry or affected suite.
+# Its reader needs GREEN, but no COMPLETION is emitted and release cannot reuse it.
+if [ "${OMP_KIT_LAND_GATE_ORIGIN:-}" = land ] && [ -n "${FRESH_GATE_REPO:-}" ] &&
+	[ "$#" -eq 4 ] && [ "$1" = --commit ] && [ "$3" = --base ]; then
+	if (cd "$SCRIPT_DIR" && PYTHONPATH= python3 -B -m pysafe run --timeout 30 -- /bin/sh "$SCRIPT_DIR/fresh-gate.sh" --admission "$@" </dev/null); then
+		printf 'FRESH-GATE: GREEN commit=%s admission-only\n' "$2"
+		exit 0
+	else
+		exit "$?"
+	fi
+fi
+
 # QUIETRETRY1: a gate that ends UNQUALIFIED (exit 76: a changed file's CPU-equivalent time is over its ceiling on a run
 # whose load put it outside the qualification envelope, so it is neither RED nor GREEN) is the one verdict a quieter
 # machine decides. With FRESH_GATE_QUIET_WAIT_S=N (seconds, default off) the gate waits for 1-minute load below half the
 # cores and reruns itself, until a qualified verdict or N seconds; a rerun that is still unqualified at the end exits 76.
 # FRESH_GATE_QUIET_POLL_S (default 30) is the load poll interval; FRESH_GATE_QUIET_MAX_LOAD overrides the ceiling (tests).
 # Every other exit code passes through untouched.
-case "${1:-}" in --selftest|--test-workers|--check-env) ;; *)
+case "${1:-}" in --selftest|--test-workers|--check-env|--admission) ;; *)
 	if [ "${FRESH_GATE_QUIET_INNER:-}" != 1 ] && [ "${FRESH_GATE_QUIET_WAIT_S:-0}" -gt 0 ] 2>/dev/null; then
 		quiet_started=$(date +%s)
 		while :; do
@@ -45,9 +63,6 @@ case "${1:-}" in --selftest|--test-workers|--check-env) ;; *)
 	fi ;;
 esac
 
-SCRIPT_DIR=$(CDPATH='' cd -- "$(/usr/bin/dirname "$0")" && pwd -P)
-# shellcheck source=scripts/fixed-env.sh
-. "$SCRIPT_DIR/fixed-env.sh"
 # The kit's pid-guard is a sibling a fixture may not install; without it the optional scratch
 # diagnostic below stands down rather than the gate dying at source time.
 if [ -f "$SCRIPT_DIR/kitlib-proc.sh" ]; then
@@ -69,9 +84,10 @@ if [ -z "${FRESH_GATE_LIB:-}" ]; then
 	WORK=
 fi
 OWN_WORK=0
+ADMISSION=0
 
 usage() {
-	echo "usage: fresh-gate.sh --selftest | --test-workers | --commit SHA [--base SHA] [--changed-file PATH ...] | --archive-dir DIR [--changed-file PATH ...]" >&2
+	echo "usage: fresh-gate.sh --selftest | --test-workers | [--admission] --commit SHA [--base SHA] [--changed-file PATH ...] | --archive-dir DIR [--changed-file PATH ...]" >&2
 }
 
 fail() {
@@ -379,7 +395,8 @@ gate_harness() {
 gate_cli_compile() {
 	(
 		cd "$ARCHIVE_DIR"
-		heavy_step cli-compile bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --no-compile-autoload-tsconfig src/cli.ts --outfile="$WORK/omp-kit-cli"
+		set -- bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --no-compile-autoload-tsconfig src/cli.ts --outfile="$WORK/omp-kit-cli"
+		if [ "${ADMISSION:-0}" = 1 ]; then "$@"; else heavy_step cli-compile "$@"; fi
 	)
 }
 gate_cli_boot() {
@@ -389,6 +406,11 @@ gate_cli_boot() {
 		if ! version=$("$WORK/omp-kit-cli" --version 2>&1); then
 			printf 'cli-boot: --version failed: %s\n' "$version" >&2
 			return 1
+		fi
+		# Admission checks binary startup only; qualification still boots every registered verb.
+		if [ "${ADMISSION:-0}" = 1 ]; then
+			"$WORK/omp-kit-cli" --help >/dev/null
+			exit $?
 		fi
 		paths=$(sed -n 's/^[[:space:]]*registerCommandHandler("\([^"]*\)".*/\1/p' "$ARCHIVE_DIR/src/cli.ts")
 		[ -n "$paths" ] || {
@@ -1478,7 +1500,9 @@ gate_staged() {
 			printf '%s\n' "$oldest_rc" >"$out/rc.$oldest_stamp" || exit 1
 			running=$((running - 1))
 		}
-		for member in "$ARCHIVE_DIR"/scripts/check-staged-*.sh; do
+		member_scripts="$ARCHIVE_DIR/scripts"
+		[ "${ADMISSION:-0}" = 0 ] || member_scripts="$SCRIPT_DIR"
+		for member in "$member_scripts"/check-staged-*.sh; do
 			[ -f "$member" ] || continue
 			slot=$((slot + 1))
 			stamp=$(printf '%04d' "$slot")
@@ -1985,7 +2009,13 @@ work_parent() {
 	return 1
 }
 make_work() {
-	WORK_PARENT=$(work_parent) || return 1
+	if [ "${ADMISSION:-0}" = 1 ]; then
+		# No tracker test runs in admission, so it has no atomic database-install probe.
+		WORK_PARENT="$ROOT/var/agent-tmp"
+		mkdir -p "$WORK_PARENT" || return 1
+	else
+		WORK_PARENT=$(work_parent) || return 1
+	fi
 	trap cleanup EXIT
 	trap 'on_signal 129' HUP
 	trap 'on_signal 130' INT
@@ -2041,6 +2071,10 @@ while [ "$#" -gt 0 ]; do
 			selftest
 			exit 0
 			;;
+		--admission)
+			ADMISSION=1
+			shift
+			;;
 		--commit)
 			[ "$#" -ge 2 ] || { usage; exit 2; }
 			COMMIT=$2
@@ -2081,6 +2115,14 @@ exec </dev/null
 . "$SCRIPT_DIR/kitlib-shimpath.sh"
 kitlib_drop_agent_bin fresh-gate
 require_gate_functions
+if [ "$ADMISSION" = 1 ]; then
+	# Derive the roster from the exact parent and candidate, never from caller-supplied file selection.
+	if [ -z "$BASE" ] || [ -n "$CHANGED" ] ||
+		! parents=$(git -C "${FRESH_GATE_REPO:-$ROOT}" show -s --format=%P "$COMMIT") || [ "$parents" != "$BASE" ]; then
+		fail "bounded admission needs the exact candidate and its sole parent"
+		exit 1
+	fi
+fi
 if [ -z "${FRESH_GATE_LIB:-}" ] && [ -z "$ARCHIVE_DIR" ]; then
 	make_work
 	ARCHIVE_DIR="$WORK/archive"
@@ -2147,6 +2189,10 @@ phase_needed() {
 		*) return 0 ;;
 	esac
 	[ -n "$CHANGED" ] || return 0
+	# Git quotes exceptional path names. Treat those conservatively in the short roster.
+	if [ "${ADMISSION:-0}" = 1 ]; then
+		case "$CHANGED" in *\"*) return 0 ;; esac
+	fi
 	for input_path in $CHANGED; do
 		case "$input_path" in
 			src/*|scripts/*|bin/*|bunfig.toml|tsconfig.json|package.json) return 0 ;;
@@ -2159,6 +2205,21 @@ phase_needed() {
 		esac
 	done
 	return 1
+}
+
+run_admission() {
+	# Deliberately no affected-test plan, harness fan-out, remote placement, or qualification cache.
+	# Only parent-listed direct checks run synchronously. New test files never add work here.
+	for phase in manifest:gate_manifest file-budget-policy:gate_file_budget_policy cli-compile:gate_cli_compile \
+		cli-boot:gate_cli_boot notes:gate_notes readme:gate_readme staged:gate_staged; do
+		if phase_needed "${phase%%:*}"; then
+			if ! run_step "${phase%%:*}" "${phase#*:}"; then
+				fail "required admission check ${phase%%:*} refused the candidate"
+				return 1
+			fi
+		fi
+	done
+	printf 'FRESH-GATE: ADMISSION PASS commit=%s base=%s\n' "$COMMIT" "$BASE"
 }
 
 run_gate() {
@@ -2203,6 +2264,6 @@ run_gate() {
 # CAPSULEWIRE1 library guard: a test may source this file to exercise capsule_stage without running a gate.
 # Executing it (no FRESH_GATE_LIB) behaves exactly as before.
 if [ -z "${FRESH_GATE_LIB:-}" ]; then
-run_gate &
+if [ "$ADMISSION" = 1 ]; then run_admission & else run_gate & fi
 wait "$!" || exit $?
 fi

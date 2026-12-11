@@ -184,13 +184,16 @@ function commitSerialized(repo: string, commitArgs: string[], reflogAction: stri
 // LANDPATCH1: patch mode publishes through commitOwnedPathsAndPublish, the same
 // local-main publisher path mode uses; no second (private-index) publisher remains.
 
-function gitBytes(repo: string, args: string[]): { code: number; out: Buffer; err: string; interrupted: boolean } {
-	const run = spawnSync("git", args, { cwd: repo, env: gitEnvironment(), timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
+function gitBytes(repo: string, args: string[], timeoutMs = 30_000): { code: number; out: Buffer; err: string; interrupted: boolean } {
+	const run = kitlibRunSync(["git", ...args], {
+		cwd: repo, env: gitEnvironment(), deadline_s: Math.max(1, timeoutMs) / 1000,
+		max_output_bytes: 4 * 1024 * 1024,
+	});
 	return {
-		code: run.status ?? 1,
-		out: Buffer.isBuffer(run.stdout) ? run.stdout : Buffer.from(run.stdout ?? ""),
-		err: String(run.stderr ?? ""),
-		interrupted: run.signal !== null || run.error !== undefined,
+		code: run.rc ?? 1,
+		out: Buffer.from(run.stdout.buffer, run.stdout.byteOffset, run.stdout.byteLength),
+		err: new TextDecoder().decode(run.stderr),
+		interrupted: run.timed_out || run.killed || run.truncated || run.total_truncated,
 	};
 }
 
@@ -528,8 +531,8 @@ export function pushCheckResult(status: PushCheckStatus, reason?: string, sha256
 	};
 }
 
-function pushCheckTreeBlob(repo: string, revision: string): TreeBlob {
-	const result = git(repo, ["ls-tree", revision, "--", PUSH_CHECK_PATH]);
+function pushCheckTreeBlob(repo: string, revision: string, timeoutMs?: number): TreeBlob {
+	const result = git(repo, ["ls-tree", revision, "--", PUSH_CHECK_PATH], undefined, timeoutMs);
 	if (result.code !== 0) return { kind: "unknown", reason: "check_registration_unavailable" };
 	const line = result.out.trimEnd();
 	if (!line) return { kind: "missing" };
@@ -541,8 +544,8 @@ function pushCheckTreeBlob(repo: string, revision: string): TreeBlob {
 	return { kind: "blob", mode: fields[0], oid: fields[2] };
 }
 
-function pushCheckBlob(repo: string, oid: string): { bytes: Buffer } | { reason: string } {
-	const result = gitBytes(repo, ["cat-file", "blob", oid]);
+function pushCheckBlob(repo: string, oid: string, timeoutMs?: number): { bytes: Buffer } | { reason: string } {
+	const result = gitBytes(repo, ["cat-file", "blob", oid], timeoutMs);
 	if (result.code !== 0 || result.interrupted) return { reason: "check_source_unavailable" };
 	if (result.out.length > MAX_PUSH_CHECK_BYTES) return { reason: "check_source_too_large" };
 	const text = result.out.toString("utf8");
@@ -550,19 +553,20 @@ function pushCheckBlob(repo: string, oid: string): { bytes: Buffer } | { reason:
 	return { bytes: result.out };
 }
 
-function preparePushCheck(repo: string, base: string, candidate?: string): PushCheckPlan {
-	const baseEntry = pushCheckTreeBlob(repo, base);
+function preparePushCheck(repo: string, base: string, candidate?: string, deadlineAt?: number): PushCheckPlan {
+	const remaining = () => deadlineAt === undefined ? undefined : Math.max(1, deadlineAt - performance.now());
+	const baseEntry = pushCheckTreeBlob(repo, base, remaining());
 	if (baseEntry.kind === "missing") return { kind: "skip", result: pushCheckResult("SKIP", "unregistered") };
 	if (baseEntry.kind === "invalid") return { kind: "skip", result: pushCheckResult("SKIP", baseEntry.reason) };
 	if (baseEntry.kind === "unknown") return { kind: "unrun", result: pushCheckResult("UNRUN", baseEntry.reason) };
-	const baseBlob = pushCheckBlob(repo, baseEntry.oid);
+	const baseBlob = pushCheckBlob(repo, baseEntry.oid, remaining());
 	if ("reason" in baseBlob) return { kind: "unrun", result: pushCheckResult("UNRUN", baseBlob.reason) };
 	const sha256 = createHash("sha256").update(baseBlob.bytes).digest("hex");
 	if (candidate) {
-		const candidateEntry = pushCheckTreeBlob(repo, candidate);
+		const candidateEntry = pushCheckTreeBlob(repo, candidate, remaining());
 		if (candidateEntry.kind === "unknown") return { kind: "unrun", result: pushCheckResult("UNRUN", candidateEntry.reason, sha256) };
 		if (candidateEntry.kind !== "blob") return { kind: "skip", result: pushCheckResult("SKIP", "hash_changed", sha256, null) };
-		const candidateBlob = pushCheckBlob(repo, candidateEntry.oid);
+		const candidateBlob = pushCheckBlob(repo, candidateEntry.oid, remaining());
 		if ("reason" in candidateBlob) return { kind: "unrun", result: pushCheckResult("UNRUN", candidateBlob.reason, sha256) };
 		const candidateSha256 = createHash("sha256").update(candidateBlob.bytes).digest("hex");
 		if (candidateSha256 !== sha256) return { kind: "skip", result: pushCheckResult("SKIP", "hash_changed", sha256, candidateSha256) };
@@ -579,10 +583,18 @@ function checkReplaceable(plan: PushCheckPlan): boolean {
 	return plan.kind === "ready" || (plan.kind === "unrun" && plan.result.reason === "check_interpreter_unavailable");
 }
 
-async function runPushCheck(repo: string, base: string, candidate: string): Promise<PushCheckResult> {
-	const plan = preparePushCheck(repo, base, candidate);
+async function runPushCheck(repo: string, base: string, candidate: string, deadlineAt?: number): Promise<PushCheckResult> {
+	const plan = preparePushCheck(repo, base, candidate, deadlineAt);
+	const left = deadlineAt === undefined ? Infinity : admissionRemaining(deadlineAt);
+	if (left === 0) return { ...plan.result, status: "UNRUN", reason: "admission_budget_exhausted", candidate_sha: candidate };
 	if (plan.kind !== "ready") return { ...plan.result, candidate_sha: candidate };
-	return executePushCheckScript(repo, plan.script, plan.executable, plan.version, plan.result.sha256 ?? "", candidate, repo, pushCheckDeadlineSeconds());
+	// The existing executor uses a whole-second floor; don't start it with less than one second remaining.
+	if (left < 1) return { ...plan.result, status: "UNRUN", reason: "admission_budget_exhausted", candidate_sha: candidate };
+	const result = await executePushCheckScript(repo, plan.script, plan.executable, plan.version, plan.result.sha256 ?? "", candidate, repo,
+		Math.min(left, pushCheckDeadlineSeconds()));
+	return deadlineAt !== undefined && admissionRemaining(deadlineAt) === 0
+		? { ...result, status: "UNRUN", reason: "admission_budget_exhausted" }
+		: result;
 }
 
 function pushCheckAdmission(result: PushCheckResult): { allow: boolean; reason?: string } {
@@ -590,7 +602,7 @@ function pushCheckAdmission(result: PushCheckResult): { allow: boolean; reason?:
 	return { allow: false, reason: result.status === "FAIL" ? "CHECK_FAILED" : "CHECK_UNRUN" };
 }
 
-type FullSuiteVerdict = "PASS" | "FAIL" | "UNRUN";
+type FullSuiteVerdict = "PASS" | "FAIL" | "UNRUN" | "DEFERRED";
 const FULL_SUITE_VERDICT_TIMEOUT_MS = 1_830_000;
 const FULL_SUITE_VERDICT_MAX_OUTPUT_BYTES = 1024 * 1024;
 
@@ -670,7 +682,7 @@ async function runFullSuiteVerdict(repo: string, base: string, candidate: string
 	// GATESPEED1 (ompkit-774u.71, J-2026-10-31-12): like the push gate, land defers the complete suite to
 	// the release (release-local refuses without a main-role PASS for the exact tree, and the push gate
 	// starts scripts/release-verdict.sh for the pushed commit). PRE_PUSH_FULL_SUITE=push runs it inline.
-	if ((process.env.PRE_PUSH_FULL_SUITE ?? "release") !== "push") return "PASS";
+	if ((process.env.PRE_PUSH_FULL_SUITE ?? "release") !== "push") return "DEFERRED";
 	const judge = await archiveFullSuiteJudge(repo, base);
 	if (judge === null) return "UNRUN";
 	const configuredTimeoutSeconds = process.env.FULL_SUITE_TIMEOUT_SECS === undefined
@@ -726,7 +738,7 @@ export function scheduleReleaseQualification(repo: string, sha: string, env: Nod
 	return run.rc === 0 ? "SCHEDULED" : "UNAVAILABLE";
 }
 
-function fullSuiteError(verdict: Exclude<FullSuiteVerdict, "PASS">): { code: string; message: string; remediation: string } {
+function fullSuiteError(verdict: "FAIL" | "UNRUN"): { code: string; message: string; remediation: string } {
 	return verdict === "FAIL"
 		? { code: "LAND_FULL_SUITE_FAILED", message: "The complete declared suite failed against the exact candidate archive", remediation: "Repair the candidate and retry; the failed tree is cached RED and was not published." }
 		: { code: "LAND_FULL_SUITE_UNRUN", message: "The complete declared suite did not produce complete PASS evidence for the exact candidate archive", remediation: "Restore the suite runner or resolve its timeout/incomplete evidence, then retry; no publication was authorized." };
@@ -1604,7 +1616,7 @@ function landedBaseTimeMs(repo: string, base: string): number | null {
 // it the stranded tip it re-verifies before publishing.
 async function publishQualifiedCandidate(
 	repo: string,
-	input: { candidate: string; base: string; paths: string[]; owner: string; message: string; qualifiedBlobs: Record<string, WorktreeBlob>; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number },
+	input: { candidate: string; base: string; paths: string[]; owner: string; message: string; qualifiedBlobs: Record<string, WorktreeBlob>; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number },
 ): Promise<CliResult> {
 	const { candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight } = input;
 	// Actual-parent/custody qualification (ompkit-rhy9.10): the candidate must
@@ -1670,11 +1682,15 @@ async function publishQualifiedCandidate(
 				if (input.pushRepo !== undefined && (candidateSha !== candidate || baseSha !== base))
 					return { allow: false, reason: "EXACT_PARENT_CHANGED" };
 				checkedCandidateSha = candidateSha;
-				checkResult = await runPushCheck(repo, baseSha, candidateSha);
+				checkResult = await runPushCheck(repo, baseSha, candidateSha, input.admissionDeadlineAt);
 				const admission = pushCheckAdmission(checkResult);
 				if (!admission.allow) return admission;
-				fullSuiteVerdict = await runFullSuiteVerdict(repo, baseSha, candidateSha);
-				if (fullSuiteVerdict !== "PASS")
+				// An explicitly requested inline suite cannot silently become a qualified release, or
+				// run under bounded publisher custody. The legacy parent still honors that option.
+				fullSuiteVerdict = input.admissionDeadlineAt !== undefined && process.env.PRE_PUSH_FULL_SUITE === "push"
+					? "UNRUN"
+					: await runFullSuiteVerdict(repo, baseSha, candidateSha);
+				if (fullSuiteVerdict === "FAIL" || fullSuiteVerdict === "UNRUN")
 					return { allow: false, reason: fullSuiteVerdict === "FAIL" ? "CHECK_FAILED" : "CHECK_UNRUN" };
 				// SCRATCHBIN1 (ompkit-774u.15, Joshua scope 2026-10-20): note undisposed scratch at the push
 				// instead of refusing it. Handing the push off with unbinned dirs is reversible (the dirs stay
@@ -1698,7 +1714,8 @@ async function publishQualifiedCandidate(
 		const fullSuiteUnavailable = fullSuiteVerdict === "UNRUN";
 		const pushUnverified = convergence.reason === "PUSH_UNVERIFIED";
 		const checkAllowed = checkResult.status === "PASS" || checkResult.status === "SKIP";
-		const published = convergence.pushed && pushedSha === candidateSha && checkAllowed && fullSuiteVerdict === "PASS";
+		const published = convergence.pushed && pushedSha === candidateSha && checkAllowed &&
+			(fullSuiteVerdict === "PASS" || fullSuiteVerdict === "DEFERRED");
 		if (published && pushedSha !== null)
 			recordLandTipEvent(repo, { event: "PUBLISHED", candidate: pushedSha, base, mode: input.pushRepo === undefined ? "patch" : "exact-parent", elapsed_ms: Math.ceil(performance.now() - input.gateStartedAt) });
 		const overall = published ? "PUSHED" : checkUnavailable || fullSuiteUnavailable || pushUnverified ? "UNRUN" : "REFUSED";
@@ -2481,6 +2498,35 @@ function withAttempt(line: string, attempt: number): string {
 }
 
 type ParentGate = { cwd: string; cleanup: () => void };
+// Host policy comes from this exact line in the candidate's already-hosted parent.
+const LAND_ADMISSION_V1 = "# omp-kit land-admission v1";
+const LAND_ADMISSION_LIMIT_MS = 30_000;
+
+function parentAdmission(repo: string, base: string, startedAt: number): { deadlineAt?: number; readable: boolean } {
+	const limit = startedAt + LAND_ADMISSION_LIMIT_MS;
+	const result = kitlibRunSync(["git", "show", `${base}:scripts/fresh-gate.sh`], {
+		cwd: repo, env: gitEnvironment(), deadline_s: Math.max(0.001, admissionRemaining(limit)),
+		max_output_bytes: 1024 * 1024,
+	});
+	if (result.timed_out || result.killed || result.truncated || result.total_truncated || performance.now() >= limit) return { readable: false };
+	if (result.rc !== 0) {
+		// Distinguish a historical parent without the gate from a failed read of a tracked gate.
+		const entry = git(repo, ["ls-tree", "--name-only", base, "--", "scripts/fresh-gate.sh"], undefined,
+			Math.max(1, limit - performance.now()));
+		return { readable: !entry.interrupted && entry.code === 0 && entry.out.trim() === "" && performance.now() < limit };
+	}
+	if (!new TextDecoder().decode(result.stdout).split("\n").includes(LAND_ADMISSION_V1)) return { readable: true };
+	const requested = Number(process.env[LAND_EXACT_GATE_DEADLINE_ENV]);
+	return { readable: true, deadlineAt: Number.isSafeInteger(requested) && requested > 0 ? Math.min(limit, startedAt + requested * 1000) : limit };
+}
+
+function admissionDeadlineRefused(candidate: string): CliResult {
+	return refused("LAND_PUBLICATION_REFUSED", `Bounded admission did not finish for ${candidate} within the admission budget`, "Inspect the timed-out admission check before retrying. No candidate was published.");
+}
+
+function admissionRemaining(deadlineAt: number): number {
+	return Math.max(0, (deadlineAt - performance.now()) / 1000);
+}
 
 /**
  * LANDGATE2: the gate that judges an exact-parent candidate is the PARENT's (fresh origin/main, already landed and
@@ -2489,8 +2535,11 @@ type ParentGate = { cwd: string; cleanup: () => void };
  * pre-commit members, so two commits reached main past the hosted pysafe ratchet. "absent" when the parent ships no
  * scripts/fresh-gate.sh; null when it ships one that cannot be exported (the caller refuses, never falls back).
  */
-async function exportParentGate(repo: string, base: string): Promise<ParentGate | "absent" | null> {
-	const tracked = git(repo, ["cat-file", "-e", `${base}:scripts/fresh-gate.sh`]);
+async function exportParentGate(repo: string, base: string, deadlineAt?: number): Promise<ParentGate | "absent" | null> {
+	const deadline = (): number => deadlineAt === undefined ? 120 : admissionRemaining(deadlineAt);
+	const remaining = deadline();
+	if (remaining === 0) return null;
+	const tracked = git(repo, ["cat-file", "-e", `${base}:scripts/fresh-gate.sh`], undefined, remaining * 1000);
 	if (tracked.interrupted) return null;
 	if (tracked.code !== 0) return "absent";
 	let scratch: OwnedTmp;
@@ -2504,11 +2553,16 @@ async function exportParentGate(repo: string, base: string): Promise<ParentGate 
 		const tree = join(scratch.path, "parent");
 		mkdirSync(tree);
 		const tar = join(scratch.path, "parent.tar");
-		const bounded = { cwd: repo, env: gitEnvironment(), deadline_s: 120, max_output_bytes: 64 * 1024 };
-		const packed = await kitlibRun(["git", "-C", repo, "archive", "--format=tar", "-o", tar, base], bounded);
-		if (packed.rc !== 0 || packed.timed_out || packed.killed) { cleanup(); return null; }
-		const unpacked = await kitlibRun(["tar", "-xf", tar, "-C", tree], bounded);
-		if (unpacked.rc !== 0 || unpacked.timed_out || unpacked.killed) { cleanup(); return null; }
+		const run = (argv: string[]) => {
+			const deadline_s = deadline();
+			return deadline_s > 0
+				? kitlibRun(argv, { cwd: repo, env: gitEnvironment(), deadline_s, max_output_bytes: 64 * 1024 })
+				: null;
+		};
+		const packed = await run(["git", "-C", repo, "archive", "--format=tar", "-o", tar, base]);
+		if (packed === null || packed.rc !== 0 || packed.timed_out || packed.killed) { cleanup(); return null; }
+		const unpacked = await run(["tar", "-xf", tar, "-C", tree]);
+		if (unpacked === null || unpacked.rc !== 0 || unpacked.timed_out || unpacked.killed) { cleanup(); return null; }
 		return { cwd: tree, cleanup };
 	} catch { cleanup(); return null; }
 }
@@ -2566,11 +2620,15 @@ function landGateVerdictStore(repo: string): string | null {
 	return dir.code === 0 ? gateVerdictDir(dir.out.trim()) : null;
 }
 
-export async function exactParentCandidateGate(repo: string, candidate: string, base: string): Promise<CliResult | null> {
+export async function exactParentCandidateGate(
+	repo: string, candidate: string, base: string, policy = parentAdmission(repo, base, performance.now()),
+): Promise<CliResult | null> {
+	if (!policy.readable) return admissionDeadlineRefused(candidate);
+	const deadlineAt = policy.deadlineAt;
 	// GATEVERDICT1: opt-in until the reuse share is measured (OMP_KIT_LAND_GATE_VERDICT=on). A hit means the
 	// same gate, on the same judging closure, already judged this exact candidate against this exact base.
-	const cacheDir = landGateVerdictStore(repo);
-	const cacheKey = process.env.OMP_KIT_LAND_GATE_VERDICT === "on" ? landGateVerdictKey(repo, candidate, base) : null;
+	const cacheDir = deadlineAt === undefined ? landGateVerdictStore(repo) : null;
+	const cacheKey = deadlineAt === undefined && process.env.OMP_KIT_LAND_GATE_VERDICT === "on" ? landGateVerdictKey(repo, candidate, base) : null;
 	if (cacheDir !== null && cacheKey !== null) {
 		const lookupStarted = Date.now();
 		const cached = readLandGateVerdict(cacheDir, cacheKey, candidate);
@@ -2579,13 +2637,21 @@ export async function exactParentCandidateGate(repo: string, candidate: string, 
 			return null;
 		}
 	}
-	const parent = await exportParentGate(repo, base);
+	const parent = await exportParentGate(repo, base, deadlineAt);
+	if (deadlineAt !== undefined && admissionRemaining(deadlineAt) === 0) {
+		if (parent !== null && parent !== "absent") parent.cleanup();
+		return admissionDeadlineRefused(candidate);
+	}
 	if (parent === null)
 		return refused("LAND_PUBLICATION_REFUSED", `The parent's scripts/fresh-gate.sh could not be exported from ${base}, so the exact candidate ${candidate} was not gated`, "Restore the repository or the disk and retry; the canonical working tree's gate is never a substitute, and nothing was created or published.");
-	if (parent === "absent" && !existsSync(join(repo, "scripts", "fresh-gate.sh"))) return null;
+	if (parent === "absent") {
+		if (deadlineAt !== undefined) return admissionDeadlineRefused(candidate);
+		if (!existsSync(join(repo, "scripts", "fresh-gate.sh"))) return null;
+	}
 	const raw = process.env[LAND_EXACT_GATE_DEADLINE_ENV];
 	const parsed = raw === undefined || raw.trim() === "" ? Number.NaN : Number(raw);
-	const deadlineS = Number.isSafeInteger(parsed) ? Math.min(7200, Math.max(1, parsed)) : 2400;
+	const legacyDeadline = Number.isSafeInteger(parsed) ? Math.min(7200, Math.max(1, parsed)) : 2400;
+	const deadlineS = deadlineAt === undefined ? legacyDeadline : admissionRemaining(deadlineAt);
 	let run: RunResult;
 	try {
 		// UNQUALIFIED (load put a file-budget measurement outside its envelope) is the one verdict a quieter machine decides:
@@ -2593,8 +2659,10 @@ export async function exactParentCandidateGate(repo: string, candidate: string, 
 		// The gate's range is the exact parent land verified (--base), never a guess from the newest local tag: a checkout older than the daily cut would otherwise judge commits whose changelog fragments the cut already folded.
 		// REUSEMEASURE1 (PLAN D D1): name the producer of this run, so the ledger's `origin` key can separate
 		// land-gate runs from every other caller of fresh-gate.sh without guessing from timing.
-		const env = { ...gitEnvironment(), OMP_KIT_LAND_GATE_ORIGIN: "land", FRESH_GATE_QUIET_WAIT_S: String(Math.max(0, deadlineS - 600)), ...(parent === "absent" ? {} : { FRESH_GATE_REPO: repo }) };
-		run = await kitlibRun(["sh", "scripts/fresh-gate.sh", "--commit", candidate, "--base", base], { cwd: parent === "absent" ? repo : parent.cwd, env, deadline_s: deadlineS, max_output_bytes: 8 * 1024 * 1024 });
+		const env = { ...gitEnvironment(), OMP_KIT_LAND_GATE_ORIGIN: "land", FRESH_GATE_QUIET_WAIT_S: deadlineAt === undefined ? String(Math.max(0, deadlineS - 600)) : "0", ...(parent === "absent" ? {} : { FRESH_GATE_REPO: repo }) };
+		const mode = deadlineAt === undefined ? [] : ["--admission"];
+		if (deadlineS === 0) return admissionDeadlineRefused(candidate);
+		run = await kitlibRun(["sh", "scripts/fresh-gate.sh", ...mode, "--commit", candidate, "--base", base], { cwd: parent === "absent" ? repo : parent.cwd, env, deadline_s: deadlineS, max_output_bytes: 8 * 1024 * 1024 });
 	} catch (error) {
 		return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} could not be gated: ${error instanceof Error ? error.message : String(error)}`, "Repair scripts/fresh-gate.sh or the host and retry; nothing was created or published.");
 	} finally {
@@ -2602,6 +2670,16 @@ export async function exactParentCandidateGate(repo: string, candidate: string, 
 	}
 	const decoder = new TextDecoder();
 	const lines = `${decoder.decode(run.stdout)}\n${decoder.decode(run.stderr)}`.split("\n");
+	if (deadlineAt !== undefined) {
+		if (run.timed_out || admissionRemaining(deadlineAt) === 0) return admissionDeadlineRefused(candidate);
+		const terminal = lines.filter((line) => /^FRESH-GATE: (?:ADMISSION|GREEN|RED|REFUSED|UNQUALIFIED|UNJUDGED)\b/.test(line));
+		if (run.rc === 0 && !run.killed && !run.truncated && !run.total_truncated &&
+			terminal.length === 1 && terminal[0] === `FRESH-GATE: ADMISSION PASS commit=${candidate} base=${base}`) return null;
+		const detail = terminal.findLast((line) => /^FRESH-GATE: (?:RED|REFUSED|UNQUALIFIED|UNJUDGED)\b/.test(line));
+		return refused("LAND_PUBLICATION_REFUSED",
+			`The parent did not admit ${candidate}: ${detail === undefined ? "no authentic admission terminal" : previewText(detail, 300)}`,
+			"Fix the named required check or restore the parent gate producer. Nothing was created or published.");
+	}
 	const read = readGateVerdict({
 		lines, candidate, rc: run.rc, timedOut: run.timed_out, killed: run.killed, truncated: run.truncated, deadlineS,
 	});
@@ -3082,7 +3160,8 @@ async function landExactParentAttempt(repo: string, request: ParsedCommand): Pro
 	// LANDTIPEVENTS1: the timer starts before the first gating step (the candidate gate, then the private
 	// checkout, then the publication gate), so a TIP_MOVED_DURING_GATE row carries the whole discarded time.
 	const gateStartedAt = performance.now();
-	const gateRefusal = await exactParentCandidateGate(repo, candidate, base);
+	const admission = parentAdmission(repo, base, gateStartedAt);
+	const gateRefusal = await exactParentCandidateGate(repo, candidate, base, admission);
 	if (gateRefusal !== null) return gateRefusal;
 	const name = `exact-parent-${candidate.slice(0, 12)}`;
 	// LANDLEAK2 (ompkit-x84ie): pin the candidate before the checkout exists. releaseExactParentCheckout
@@ -3128,16 +3207,17 @@ async function landExactParentAttempt(repo: string, request: ParsedCommand): Pro
 				result: refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be set to the commit: ${landGitDetail(switched)}`, "Nothing was published."),
 			};
 		} else {
-			let checkPreflight = preparePushCheck(repo, base);
+			let checkPreflight = preparePushCheck(repo, base, undefined, admission.deadlineAt);
 			if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
-				const checkDiff = git(repo, ["diff", "--quiet", base, candidate, "--", `:(literal)${PUSH_CHECK_PATH}`]);
+				const checkDiff = git(repo, ["diff", "--quiet", base, candidate, "--", `:(literal)${PUSH_CHECK_PATH}`],
+					undefined, admission.deadlineAt === undefined ? undefined : Math.max(1, admission.deadlineAt - performance.now()));
 				if (checkDiff.code === 1) checkPreflight = { kind: "skip", result: pushCheckResult("SKIP", "hash_changed", checkPreflight.result.sha256) };
 			}
 			try {
 				result = await publishQualifiedCandidate(repo, {
 					candidate, base, paths, owner: owner.owner, message: body.out, qualifiedBlobs, checkPreflight,
 					pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: true, namedCheckout: null, patchFile: null, pushRepo: checkout,
-					gateStartedAt,
+					gateStartedAt, admissionDeadlineAt: admission.deadlineAt,
 				});
 			} catch (error) {
 				early = {
