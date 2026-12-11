@@ -922,7 +922,7 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--project", value: "PATH", description: "Repository root; defaults to the current directory" },
 		] },
 	] },
-	{ name: "pipeline", description: "Deterministic bead pipeline driver (TOKENS90 W1): one bead admit, builder, reviewer, land, verifier, close with zero lead model turns between steps; model calls happen only inside headless one-shot role sessions", usage: "pipeline run|serve|digest|resume|stats|cancel [FLAGS] [--json]", flags: [], subcommands: [
+	{ name: "pipeline", description: "Deterministic bead pipeline driver (TOKENS90 W1): one bead admit, builder, reviewer, land, verifier, close with zero lead model turns between steps; model calls happen only inside headless one-shot role sessions", usage: "pipeline run|serve|digest|resume|stats|andon|cancel [FLAGS] [--json]", flags: [], subcommands: [
 		{ name: "run", description: "Run the full six-station flow for one bead; exit 0 with the terminal status in the result file (CLOSED, BLOCKED:*, PARKED:*); non-zero only for driver bugs", usage: "pipeline run --bead ID --repo PATH --parent SHA --paths P [--paths P...] --result-dir DIR [--json]", flags: [
 			{ name: "--bead", value: "ID", description: "Bead id to admit and close" },
 			{ name: "--repo", value: "PATH", description: "Repository root holding the tracker and the land target" },
@@ -978,6 +978,18 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--result-root", value: "DIR", description: "Result and ledger dir to aggregate" },
 			{ name: "--result-dir", value: "DIR", description: "Alias for --result-root" },
 		], example: "omp-kit pipeline stats --result-root var/pipeline --json", runnable: false },
+		{ name: "andon", description: "Stop-the-line records: a stop file under <result-dir>/andon (ALL stops the whole line, any other name one key) and a status that reports each stop's countermeasure bead and tracker state", usage: "pipeline andon stop|release|status [--bead ID --state STATE | --all] [--why TEXT] [--repeat] [--class VALUE] [--countermeasure ID] --result-dir DIR [--json]", argument: "stop|release|status", maxArguments: 1, flags: [
+			{ name: "--bead", value: "ID", description: "Bead key to stop; needs --state" },
+			{ name: "--state", value: "STATE", description: "What the bead ended with, recorded in the stop" },
+			{ name: "--all", description: "Stop the whole line (ALL) instead of one key" },
+			{ name: "--why", value: "TEXT", description: "Reason for the stop; --all without a countermeasure can write a plain-text ALL" },
+			{ name: "--repeat", description: "A repeated defect: write ALL instead of the bead's file, keeping the bead and repeat:true" },
+			{ name: "--class", value: "VALUE", description: "Failure class recorded in the stop" },
+			{ name: "--countermeasure", value: "ID", description: "Record the countermeasure bead on this stop" },
+			{ name: "--repo", value: "PATH", repeatable: true, description: "Repo whose tracker answers the countermeasure bead's state on status (repeatable; default the current directory)" },
+			{ name: "--result-dir", value: "DIR", description: "Result dir whose andon/ subdirectory holds the stops" },
+			{ name: "--timeout-s", value: "N", description: "Per-subprocess deadline in seconds for the countermeasure lookup" },
+		], example: "omp-kit pipeline andon status --result-dir var/pipeline --json", runnable: false, mutation: true },
 		{ name: "cancel", description: "Stop one conveyor run for good: signal its recorded driver (never a name match), end the ledger CANCELLED:operator, release its hold, checkouts and claim; no resume, retry or serve tick restarts it", usage: "pipeline cancel --bead ID --result-dir DIR --reason TEXT [--json]", flags: [
 			{ name: "--bead", value: "ID", description: "Bead id whose run to stop" },
 			{ name: "--result-dir", value: "DIR", description: "Result and ledger dir holding the ledger" },

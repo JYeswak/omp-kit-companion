@@ -183,6 +183,7 @@ registerCommandHandler("pipeline resume", pipelineCommand);
 registerCommandHandler("pipeline stats", pipelineCommand);
 registerCommandHandler("pipeline cancel", pipelineCommand);
 registerCommandHandler("pipeline serve", pipelineCommand);
+registerCommandHandler("pipeline andon", pipelineCommand);
 
 /** Register a real handler by grammar path (e.g. "apply rules"); absent handlers remain unavailable. */
 export function registerCommandHandler(path: string, handler: CommandHandler): void {

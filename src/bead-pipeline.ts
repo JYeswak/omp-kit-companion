@@ -21,7 +21,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { cpus, loadavg } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { killLiveGroups, run } from "./kitlib/run.ts";
+import { killLiveGroups, run, runSync, type RunResult } from "./kitlib/run.ts";
+import { ANDON_ALL, ANDON_LOG, andonDir, andonStatus, recordStop, unsafeKeyReason } from "./pipeline-andon.ts";
+import type { StopOutcome } from "./pipeline-andon.ts";
 import { machineBounds } from "./kitlib/machine.ts";
 import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
@@ -5917,7 +5919,127 @@ async function runStats(request: ParsedCommand): Promise<CliOk> {
 	return { code: 0, data: { overall: "OK", text }, verification: "PERFORMED" };
 }
 
-/** CLI entry for `omp-kit pipeline run|serve|digest|resume|stats|cancel`. Batch was replaced by the code dispatcher `serve`. */
+/**
+ * The verb of `pipeline andon <verb>`. The real parser makes `andon` the command and the verb its one
+ * argument; the pipeline test harness passes the whole tail ("andon stop") in `argument` with
+ * `command.name === "pipeline"`, so both spellings resolve here.
+ */
+function andonVerb(request: ParsedCommand): string | null {
+	const words = (request.argument ?? "").trim().split(/\s+/).filter(Boolean);
+	const verb = request.command.name === "andon" ? words[0] : words[1];
+	return verb === undefined ? null : verb;
+}
+
+/** A countermeasure bead's tracker state, or null when no repo can show it. */
+function countermeasureState(bead: string, repos: string[], env: Env, timeoutS: number): string | null {
+	const argv = [bin(env, "PIPELINE_BR", "br"), "show", bead, "--format", "json"];
+	for (const cwd of repos) {
+		let show: RunResult;
+		try {
+			show = runSync(argv, { cwd, env, deadline_s: Math.min(timeoutS, 30), max_output_bytes: 1 << 20 });
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "EPERM") continue;
+			throw error;
+		}
+		if (show.rc !== 0) continue;
+		let doc: unknown;
+		try {
+			doc = JSON.parse(new TextDecoder().decode(show.stdout));
+		} catch {
+			return null;
+		}
+		if (Array.isArray(doc) && doc.length !== 1) return null;
+		const row = (Array.isArray(doc) ? doc[0] : doc) as { id?: unknown; status?: unknown } | null;
+		if (row !== null && typeof row === "object" && row.id === bead && typeof row.status === "string") return row.status;
+		return null;
+	}
+	return null;
+}
+
+function andonStopData(outcome: StopOutcome): Record<string, unknown> {
+	return {
+		overall: outcome.changed ? "CHANGED" : "UNCHANGED",
+		key: outcome.key,
+		since: outcome.record.since,
+		why: outcome.record.why,
+		bead: outcome.record.bead,
+		state: outcome.record.state,
+		class: outcome.record.class,
+		repeat: outcome.record.repeat,
+		text: `ANDON STOP ${outcome.key}: ${outcome.record.why}`,
+	};
+}
+
+function andonStop(request: ParsedCommand, base: { env: Env; resultDir: string; timeoutS: number }, dir: string): CliOk {
+	const bead = flag(request, "--bead");
+	const all = boolFlag(request, "--all");
+	if (all === (bead !== undefined)) {
+		return refusal("ANDON_REFUSED", "andon stop needs exactly one of --bead ID or --all", "Pass --bead ID with --state STATE for one key, or --all for the whole line; nothing was stopped.");
+	}
+	const why = flag(request, "--why");
+	const repeat = boolFlag(request, "--repeat");
+	const stopClass = flag(request, "--class");
+	const countermeasure = flag(request, "--countermeasure");
+	if (all) {
+		// Only the structured stop can retain a countermeasure; otherwise keep the manual form.
+		const outcome = recordStop(dir, { key: ANDON_ALL, why, manual: countermeasure === undefined ? why : undefined, countermeasure });
+		return { code: 0, data: andonStopData(outcome), verification: "PERFORMED" };
+	}
+	const state = flag(request, "--state");
+	if (bead === undefined || state === undefined) {
+		return refusal("ANDON_REFUSED", "andon stop --bead needs --state STATE", "Pass --bead ID --state STATE (what the bead ended with); nothing was stopped.");
+	}
+	if (bead === ANDON_ALL) {
+		return refusal("ANDON_REFUSED", `${ANDON_ALL} is not a bead id; --all stops the whole line`, "Use --all for the whole line, or pass the bead id; nothing was stopped.");
+	}
+	if (bead === ANDON_LOG) {
+		return refusal("ANDON_REFUSED", `${ANDON_LOG} is the andon log, not a key`, "Pass the bead id; nothing was stopped.");
+	}
+	const unsafe = unsafeKeyReason(bead);
+	if (unsafe !== null) {
+		return refusal("ANDON_REFUSED", `refusing andon key ${JSON.stringify(bead)}: ${unsafe}`, "Pass the bead id as the tracker spells it; nothing was stopped.");
+	}
+	try {
+		ledgerPathFor(base.resultDir, bead);
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return refusal("ANDON_REFUSED", error.message, "Pass the bead id as the tracker spells it (1-64 chars of A-Za-z0-9._-); nothing was stopped.");
+		throw error;
+	}
+	const outcome = recordStop(dir, { key: bead, bead, state, class: stopClass, repeat, why, countermeasure });
+	return { code: 0, data: andonStopData(outcome), verification: "PERFORMED" };
+}
+
+function runAndonStatus(request: ParsedCommand, base: { env: Env; resultDir: string; timeoutS: number }, dir: string): CliOk {
+	const repos = csvFlag(request, "--repo");
+	const search = repos.length > 0 ? repos : [process.cwd()];
+	const data = andonStatus(dir, (bead) => countermeasureState(bead, search, base.env, base.timeoutS));
+	return { code: 0, data: { overall: "OK", ...data }, verification: "PERFORMED" };
+}
+
+/** CLI entry for `omp-kit pipeline andon stop|status`; `release` lands with the countermeasure check (ompkit-muicf). */
+async function runAndon(request: ParsedCommand): Promise<CliOk> {
+	let base: { env: Env; resultDir: string; timeoutS: number; boardChannel: string | null };
+	try {
+		base = baseOpts(request, "andon");
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Pass --result-dir DIR (or PIPELINE_RESULT_DIR); nothing ran.");
+		throw error;
+	}
+	const verb = andonVerb(request);
+	if (verb === null) {
+		return refusal("MISSING_ARGUMENT", "pipeline andon needs a verb: stop, release or status", "Use omp-kit pipeline andon status --result-dir DIR, or stop --bead ID --state STATE; nothing ran.");
+	}
+	const dir = andonDir(base.resultDir);
+	if (verb === "stop") return andonStop(request, base, dir);
+	if (verb === "status") return runAndonStatus(request, base, dir);
+	if (verb === "release") {
+		return refusal("ANDON_RELEASE_PENDING", "andon release is not shipped in this slice (bead ompkit-muicf, FLOORANDON1b)", "Nothing changed. Stop with pipeline andon stop and read the countermeasure state from pipeline andon status; release lands with the countermeasure check.");
+	}
+	return refusal("ANDON_REFUSED", `unknown andon verb ${JSON.stringify(verb)}; want stop, release or status`, "Use omp-kit pipeline andon stop|release|status; nothing ran.");
+}
+
+/** CLI entry for `omp-kit pipeline run|serve|digest|resume|stats|cancel|andon`. Batch was replaced by the code dispatcher `serve`. */
 export async function pipelineCommand(request: ParsedCommand): Promise<CliOk> {
 	const sub = request.command.name === "pipeline" ? (request.argument ?? "").split(" ")[0] ?? "" : request.command.name;
 	if (sub === "run") return runOne(request);
@@ -5927,7 +6049,8 @@ export async function pipelineCommand(request: ParsedCommand): Promise<CliOk> {
 	if (sub === "resume") return runResume(request);
 	if (sub === "stats") return runStats(request);
 	if (sub === "cancel") return runCancel(request);
-	return refusal("MISSING_ARGUMENT", "pipeline needs run|serve|digest|resume|stats|cancel", "Use omp-kit pipeline serve --repo PATH --result-dir DIR --once, or pipeline run --bead ID --repo PATH --result-dir DIR.");
+	if (sub === "andon") return runAndon(request);
+	return refusal("MISSING_ARGUMENT", "pipeline needs run|serve|digest|resume|stats|cancel|andon", "Use omp-kit pipeline serve --repo PATH --result-dir DIR --once, or pipeline run --bead ID --repo PATH --result-dir DIR.");
 }
 
 export { PACKET_BUDGET_BYTES };
