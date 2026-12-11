@@ -1,2 +1,0 @@
-- fix(docs): repair the floor map so readme-check stops refusing every land [test]
-- `readme-check` reads a citation as a path: `path:4505`, `path:11-29` and `path:47,224,5580` were reported as missing files, so one document reddened the checker on the tip and refused every candidate that touched src/, scripts/ or bin/ on a document it had not changed. The citation tail is now parsed by scanning and the base path must still be tracked. (ompkit-0sm6y)

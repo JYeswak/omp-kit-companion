@@ -1,1 +1,0 @@
-- the acceptance census has its test: control, NO_BOXES, NO_EXPECT and LANDED_UNKNOWN are pinned in both directions.

@@ -1,1 +1,0 @@
-- A load wave that fails above half the cores is UNQUALIFIED (76) and defers land without rework.

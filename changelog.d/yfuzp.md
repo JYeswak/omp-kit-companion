@@ -1,1 +1,0 @@
-- The qualification envelope is 2.5x cores (80 on this 32-core host) instead of half, so a gate no longer refuses work at a load its own admission layer calls comfortable. Ruling: Joshua, 2026-12-09 (work is not halted below load 80).

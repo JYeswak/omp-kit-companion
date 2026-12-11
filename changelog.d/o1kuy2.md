@@ -1,1 +1,0 @@
-- `BRINITPIN1` and `REPLAYBR1` take a 30 s floor instead of 15 s: measured at 15000.18 ms and 15008.37 ms inside a 651-file gate run, they refused an unrelated land while passing on a quiet host. (ompkit-o1kuy)

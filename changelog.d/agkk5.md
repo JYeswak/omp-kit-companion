@@ -1,1 +1,0 @@
-- `omp-kit verify --record` help text no longer names internal tracker ids, so `help`, `capabilities --json` and `schema --json` print only user-facing text.

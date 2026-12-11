@@ -1,2 +1,0 @@
-### Fixed
-- Test deadlines no longer stay at the quiet-host floor on a loaded test shard: `fixtureLoad()` now raises its factor to the concurrency the shard declares in `OMP_KIT_TEST_WORKERS` (workers x runnable-per-file per core, still clamped 1..4), reads the host through the shared `src/kitlib/load.ts` reader, and honors `OMP_KIT_LOAD_OVERRIDE` there, so kit-update-job, apply-policy and stock-process-capabilities no longer time out at exactly their registration-time 10/30/120 s floors (ompkit-5ijlp).

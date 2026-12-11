@@ -1,2 +1,0 @@
-### Added
-- `tests/cli/scratch-held-scan.test.ts` proves each hold descriptor alone: a deleted-suffix hit holds the tree with no exact or under-tree hit present, a prior-path hit holds it with the dir itself clear, and the retirement recheck refuses the final delete on the prior-path hit alone through the real `applyReap` rename path. A combined case let one descriptor mask a break in the other, so the cases are split.

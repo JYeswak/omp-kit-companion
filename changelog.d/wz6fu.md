@@ -1,2 +1,0 @@
-### Added
-- `scripts/conveyor-metric.py` now takes `--triage-dir DIR` and checks `DIR/andon/*` for any stop older than 30 minutes (`LANE_STALE`) and `DIR/queue-*.txt` for queued beads with nothing in flight and no ledger update for 30 minutes (`LINE_IDLE`). Either finding is printed after the scoreboard and makes the metric exit 3 so the chief tick that runs it pages, instead of reading a dead lane as healthy.

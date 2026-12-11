@@ -1,1 +1,0 @@
-- The gate prints `FRESH-GATE: COMPLETION <state> ci=<state>` and the verdict recorder refuses any GREEN that is not `complete`, so a run that deferred files to CI or paused CI can no longer be reused as a full gate PASS.

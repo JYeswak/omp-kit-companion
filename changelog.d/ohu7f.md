@@ -1,1 +1,0 @@
-- The affected-test width defaults to 8 on a wide host; the focused stage is the land cost, and it was pinned to 4.

@@ -1,2 +1,1 @@
-- feat(land): the tip lock code itself, completing ompkit-r8opa [test]
 - `land --exact-parent` keeps competing lands out even if the holder record is lost or incomplete. Tip-event durations use a monotonic clock.

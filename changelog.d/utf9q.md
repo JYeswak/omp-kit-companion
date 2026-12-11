@@ -1,1 +1,0 @@
-- fix(pipeline): release a bead claimed under an earlier builder label after a rework rotates it [test]

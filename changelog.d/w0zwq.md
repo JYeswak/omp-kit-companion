@@ -1,4 +1,3 @@
 ### Fixed
+
 - The fresh gate’s focused summary now counts completed failing shell and Python suites, and lists failed paths in `producers_failed=<JSON array>`. A failed script suite no longer reports `fail=0` next to `rc=1`. (ompkit-w0zwq)
-- `tests/cli/pre-push-gate.test.sh` no longer echoes the real gate's output; its assertions read the captured files and it prints one summary line per fixture, so a fixture finding cannot reach a shared stream. `tests/cli/pre-push-gate-fixtures.sh` prints `skip -` for the adapter's own `rc 75` instead of counting it as a failure. (ompkit-w0zwq, ompkit-t7y0r)
-- A gate member's refusal detail is derived per member (`kitlib_finding_detail`) and a member with a channel is harvested only from that channel (`kitlib_member_findings`), even when the channel is empty. `install-commit-msg-bead.sh` now sources `kitlib-findings.sh`: an unsourced helper returns nothing, and a silent "no findings" reads exactly like "there were none". (ompkit-t7y0r)

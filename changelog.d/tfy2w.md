@@ -1,1 +1,0 @@
-- docs/land-speed.md records the measured decomposition and the width measurement, with the one-checkout A/B trap.

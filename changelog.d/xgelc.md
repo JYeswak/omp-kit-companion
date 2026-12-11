@@ -1,1 +1,0 @@
-- fix(tests): make the legacy-judge fixture self-repairing and its drift loud [test]

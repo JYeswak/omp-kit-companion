@@ -1,2 +1,0 @@
-### Added
-- SHIP1-EXERCISE `inspectInstalledExercise` (ompkit-zum7i.274.2): an installed release is `EXERCISED` only when one of its own feature commands ran from the exact installed binary and its own kit envelope reports `ok`, `meta.verification: PERFORMED`, the installed `tool_version` and `data.overall: OK`. A version banner, a landed commit, a run of another binary, a refused or unversioned readback is `NOT-EXERCISED` and names the refusing field, so the kit-update job credits a shipped outcome only after a working feature result from the installed CLI.

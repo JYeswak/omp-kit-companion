@@ -1,1 +1,0 @@
-- A land gate PASS is recorded content-addressed (candidate, tree, base, judge, selection, runtime, host class) and reusable, opt-in via OMP_KIT_LAND_GATE_VERDICT=on, so a re-land of an unchanged candidate against the same base is a lookup instead of a 140-470 s run.

@@ -1,2 +1,0 @@
-### Fixed
-- MOUNTSAFE1: `tests/test-preload.ts` prepends the kit's ovnfs shim install directory (`var/agent-tmp/ovnfs-shim-bin`, `ovnfs` -> `scripts/ovnfs-shim.sh`) to `PATH` for every test process unless `OVNFS_MOUNT` is set, so a test child with a private `XDG_STATE_HOME` is refused before it can take the live `/Users/josh/checkouts` mount; `tests/cli/test-preload-ovnfs.test.ts` proves the refusal and the `OVNFS_MOUNT` pass-through.

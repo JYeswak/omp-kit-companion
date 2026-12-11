@@ -1,1 +1,0 @@
-- Land's fresh-gate rework reason now names shell and python failures from the gate's own run record (`<path> rc <n> (ran: <command>)`) instead of "none named".

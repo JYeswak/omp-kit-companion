@@ -1,1 +1,0 @@
-- The advisory preflight typecheck runs beside the staged members and uses tsc incremental build info, cutting the stage from ~12 s to ~3 s warm with the same diagnostics.

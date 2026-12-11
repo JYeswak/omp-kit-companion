@@ -1,2 +1,0 @@
-### Added
-- Bounded restart lifecycle records: each seat restart writes one journal line per stage (started, exited, running, goal resumed, composer, first wake) carrying the seat's identity, goal, composer and pause reads before and after, and the writer refuses a stage its own readback disproves (a resumed goal nobody holds, a first wake with an unsent draft), a changed seat identity, an out-of-order stage, or a journal it cannot fully read.

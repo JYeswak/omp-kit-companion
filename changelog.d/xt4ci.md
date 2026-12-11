@@ -1,3 +1,0 @@
-### Changed
-- A release-qualification wake that does nothing is no longer silent. A wake that finds the worker held logs `reconciliation deferred: worker held; <sha> stays requested for the holder`, and a wake that finds no hosted first-parent main rows logs `reconciliation skipped: ...`; both keep their previous exit codes, so callers see the same result and the log now names it. (ompkit-xt4ci)
-- A second push of the same commit reads its settled verdict back instead of starting that commit's suite again. A request whose verdict record is missing or corrupt still reads as a miss and re-judges. (ompkit-xt4ci)

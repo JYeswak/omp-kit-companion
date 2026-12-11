@@ -1,3 +1,0 @@
-- A land no longer charges the candidate when the gate could not install a tracker database on a network mount; it reports `UNJUDGED MOUNT_NOT_LOCAL` and names how many failing rows the errno accounted for.
-- The gate relocates its work directory to local disk when the checkout cannot perform the atomic no-replace install a tracker database needs, and prints why; a checkout that can is unchanged.
-- The relocation probe only calls a filesystem incapable when the failure is the no-replace signature itself; any other failure keeps the previous behaviour, so a fixture sandbox with no tracker is not refused.

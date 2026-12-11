@@ -1,1 +1,0 @@
-- `omp-kit state hold|landed|tip` is reachable: the module has been on main since 56f05e4d53 with four passing tests, but nothing registered it, so the verb answered `UNKNOWN_COMMAND`. (ompkit-state-probe-9tw5n)

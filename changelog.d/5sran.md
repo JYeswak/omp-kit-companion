@@ -1,1 +1,0 @@
-- the pipeline disk gate names the volume holding the result root, and a need larger than that volume can hold is terminal instead of an endless defer.
