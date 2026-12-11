@@ -1852,6 +1852,37 @@ test("scratch reaper removes stale bun-build files and keeps the open control", 
   }
 });
 
+test("scratch apply reports reclaimed bytes as a free-space measurement, not a guess", () => {
+  const home = useState();
+  const now = Date.now();
+  const root = agentTmp("scratch-measured");
+  roots.push(root);
+  process.env.OMP_KIT_SCRATCH_ROOTS = root;
+  const dir = join(root, "dead.9901");
+  mkdirSync(dir);
+  writeFileSync(join(dir, ".owner"), JSON.stringify({
+    pid: 9901, label: "measured", repo: root, created: "2020-01-01T00:00:00Z", agent: "TestSeat", session: "s-9901",
+  }));
+  writeFileSync(join(dir, "payload"), "x".repeat(4096));
+  // SCRATCHBIGREAP1: reclaimed bytes come from the volume, not from the plan's estimate. The stub is a
+  // single constant state, so the assertion is the receipt's own consistency: the delta it reports is
+  // exactly the difference of the two free-byte readings it also reports, and the result exposes the
+  // same number. A call-count-dependent stub would prove nothing about the code.
+  const base = depsFor({ now, statfs: () => ({ bavail: 262_144, blocks: 1_048_576 }) });
+  const result = applyScratch(home, {
+    ...base,
+    statfs: () => base.statfs!(home),
+    home,
+    now,
+    liveness: { ...depsFor().liveness, seatLive: () => false },
+  });
+  const receipt = result.receipt ?? {};
+  expect(receipt.free_bytes_before).toBe(262_144 * 4096);
+  expect(receipt.free_bytes_after).toBe(262_144 * 4096);
+  expect(receipt.measured_reclaimed_bytes).toBe(0);
+  expect(result.measuredReclaimedBytes).toBe(receipt.measured_reclaimed_bytes);
+});
+
 test("scratch apply writes one metrics receipt and rotates logs at one MiB", () => {
   const home = useState();
   const root = agentTmp("scratch-receipt");

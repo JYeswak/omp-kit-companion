@@ -4730,14 +4730,17 @@ export function summarizeScratch(sessions: ScratchVerdict[], roots: string[]): S
 	const totals: ScratchTotals = { sizeByVerdict: {}, countByVerdict: {}, sizeByRoot: {}, malformedByRoot: {} };
 	for (const verdict of sessions) {
 		const key = `${verdict.action}:${verdict.reason}`;
-		totals.sizeByVerdict[key] = (totals.sizeByVerdict[key] ?? 0) + verdict.sizeBytes;
+		// A tree whose size was UNKNOWN contributes no bytes anywhere: an unknown estimate must not be
+		// summed as if it were zero, or as if it were the unreadable-or-changed row's stale number.
+		const bytes = verdict.sizeStatus === "UNKNOWN" ? 0 : verdict.sizeBytes;
+		totals.sizeByVerdict[key] = (totals.sizeByVerdict[key] ?? 0) + bytes;
 		totals.countByVerdict[key] = (totals.countByVerdict[key] ?? 0) + 1;
 		// A checkout view is a copy-on-write window onto the source's bytes, not owned bytes: counting it per
 		// root double-counts logical bytes as reclaimable (35 GB per checkout root in the 2026-11-20 census).
 		// The pin stays visible as countByVerdict (its bytes are not measured since REAPTIMEOUT1); sizeByRoot counts only reaper-owned bytes.
 		if (verdict.reason === "checkout-owned-scratch") continue;
 		const root = roots.find(candidate => verdict.dir.startsWith(candidate + "/")) ?? dirname(verdict.dir);
-		totals.sizeByRoot[root] = (totals.sizeByRoot[root] ?? 0) + verdict.sizeBytes;
+		totals.sizeByRoot[root] = (totals.sizeByRoot[root] ?? 0) + bytes;
 		if (verdict.reason === "malformed-owner-file" || verdict.reason === "malformed-owner-file-but-active")
 			totals.malformedByRoot[root] = (totals.malformedByRoot[root] ?? 0) + 1;
 	}
@@ -4759,6 +4762,19 @@ export interface QuarantineBucketReport {
 	readable: boolean;
 	ttlValid: boolean;
 	unknownSizeEntries?: number;
+}
+
+/** Free bytes on the volume holding `path`, or null when statfs is unavailable (unknown, never 0). */
+export function measureDiskFreeBytes(path: string, readStats?: (path: string) => DiskCapacity | null): number | null {
+	let stats: DiskCapacity | null;
+	try {
+		stats = readStats ? readStats(path) : statfsSync(path);
+	} catch {
+		return null;
+	}
+	if (stats === null || !Number.isFinite(stats.bavail) || !Number.isFinite(stats.blocks)) return null;
+	const free = stats.bavail * 4096;
+	return Number.isSafeInteger(free) && free >= 0 ? free : null;
 }
 
 export function measureDiskFreePercent(path: string, readStats?: (path: string) => DiskCapacity | null): number | null {
@@ -5090,6 +5106,8 @@ export interface ScratchPlan {
 	orphans: OrphanProcess[];
 	orphanDecisions: ScratchOrphanDecision[];
 	reapableBytes: number;
+	/** Free-space delta across the run: the measured reclamation, null when statfs was unavailable. */
+	measuredReclaimedBytes?: number | null;
 	quarantinableBytes: number;
 	totals: ScratchTotals;
 	rootMetrics: ScratchRootMetric[];
@@ -5108,9 +5126,15 @@ export function dedupeNestedSizes(sessions: ScratchVerdict[]): ScratchVerdict[] 
 	const sizes = new Map(sessions.map(verdict => [verdict.dir, verdict.sizeBytes] as const));
 	return sessions.map(verdict => {
 		let own = verdict.sizeBytes;
+		let unknownBelow = false;
 		for (const [dir, size] of sizes) {
-			if (dir !== verdict.dir && dir.startsWith(verdict.dir + "/")) own -= size;
+			if (dir === verdict.dir || !dir.startsWith(verdict.dir + "/")) continue;
+			own -= size;
+			// A nested tree with an UNKNOWN size is still inside this one, so the parent's byte count is
+			// a lower bound, not a measurement. Keep it out of the summed totals (SCRATCHBIGREAP1).
+			if (sessions.some(row => row.dir === dir && row.sizeStatus === "UNKNOWN")) unknownBelow = true;
 		}
+		if (unknownBelow) return { ...verdict, sizeStatus: "UNKNOWN" as const, sizeReason: verdict.sizeReason ?? "nested-unknown" };
 		return own === verdict.sizeBytes ? verdict : { ...verdict, sizeBytes: Math.max(0, own) };
 	});
 }
@@ -5214,12 +5238,21 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 		const removal = verdict.action === "REAP" || verdict.action === "QUARANTINE" || verdict.action === "DELETE";
 		const sizeIssue = measuredPath === verdict.dir ? measurement.unknown : removal ? "unreadable-or-changed" : undefined;
 		if (sizeIssue !== undefined) {
+			// SCRATCHBIGREAP1: size is an observation, never the licence to remove. A proven dead owner
+			// with a clear open-file recheck keeps its removal verdict when the preview budget ran out;
+			// only the byte estimate becomes UNKNOWN and drops out of the summed totals. The installed
+			// apply path re-inspects owner liveness and open files immediately before it deletes, so an
+			// unmeasured tree is not an unverified one. Actions whose eligibility depended on a size
+			// (quarantine TTL and delete expiry) still need it measured.
+			const sizeGated = verdict.action !== "REAP";
 			verdict = { ...verdict, sizeStatus: "UNKNOWN", sizeReason: sizeIssue,
-				action: removal ? "SKIP" : verdict.action, reason: removal ? "scratch-plan-size-unknown" : verdict.reason };
+				...(sizeGated ? { action: "SKIP" as const, reason: "scratch-plan-size-unknown" } : {}) };
 		}
 		const index = sessions.push(verdict) - 1;
 		// Do not stream provisional removals whose eligibility depends on whether the finished plan is partial.
-		if (removal && sizeIssue === undefined && leaseVeto(verdict.owner) !== null) deferred.push(index);
+		// A deferred removal is provisional by definition: an UNKNOWN size will not make it removable, but its
+		// lease verdict is only final once the whole plan is known (SCRATCHBIGREAP1).
+		if ((removal || verdict.action === "REAP") && leaseVeto(verdict.owner) !== null) deferred.push(index);
 		else deps.onProgress?.(verdict);
 	};
 	const visit = (dir: string, root: string, nameRequired = true) => {
@@ -5296,6 +5329,10 @@ export interface ScratchRunReceipt {
 	finished_at: string;
 	free_pct_before: number | null;
 	free_pct_after: number | null;
+	/** Volume free bytes before and after the run; the delta is the measured reclamation. */
+	free_bytes_before?: number | null;
+	free_bytes_after?: number | null;
+	measured_reclaimed_bytes?: number | null;
 	reaped_gb: number;
 	quarantined_gb: number;
 	deleted_gb: number;
@@ -5567,7 +5604,16 @@ export function applyScratch(home: string, deps: ApplyDeps): ScratchApplyResult 
 function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	const now = deps.now ?? Date.now();
 	const startedAt = new Date(now).toISOString();
-	const freePctBefore = measureDiskFreePercent(home, deps.statfs);
+	// One capture, two views: the percent and the byte count must describe the same instant, or the
+	// delta the receipt reports is measured between two different states.
+	const statsAtStart = (() => {
+		try { return deps.statfs ? deps.statfs(home) : statfsSync(home); } catch { return null; }
+	})();
+	const freePctBefore = statsAtStart === null || !Number.isFinite(statsAtStart.blocks) ||
+		statsAtStart.blocks <= 0 || statsAtStart.bavail < 0 ? null
+		: Math.min(100, statsAtStart.bavail / statsAtStart.blocks * 100);
+	const freeBytesBefore = statsAtStart === null || !Number.isFinite(statsAtStart.bavail) ? null
+		: Math.max(0, statsAtStart.bavail * 4096);
 	// QEXPIREFIRST1: expired quarantine is deleted before the plan scans every root. The reaper's worker hit its
 	// deadline mid-scan on every run since 2026-11-04, so expiry (last in the sequence) never ran and the
 	// quarantine grew to 21 GB. Entries quarantined by this run are not yet expired, so the order is otherwise free.
@@ -5737,6 +5783,12 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	for (const verdict of expired) if (verdict.reason === "delete-failed") failedPaths.add(verdict.dir);
 	const buckets = quarantineBuckets(home, now, undefined, failedPaths);
 	const freePctAfter = measureDiskFreePercent(home, deps.statfs);
+	const freeBytesAfter = measureDiskFreeBytes(home, deps.statfs);
+	// SCRATCHBIGREAP1: a tree whose preview size was UNKNOWN is still reclaimed, and its bytes are
+	// measured rather than guessed. The volume's free-space delta is the one measurement that covers
+	// every removal (including UNKNOWN-sized ones); preview sizes are kept as the plan estimate.
+	const freeDeltaBytes = freeBytesBefore !== null && freeBytesAfter !== null
+		? Math.max(0, freeBytesAfter - freeBytesBefore) : null;
 	let reapedBytes = 0;
 	let quarantinedBytes = 0;
 	let deletedBytes = 0;
@@ -5793,6 +5845,9 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 		finished_at: finishedAt,
 		free_pct_before: freePctBefore,
 		free_pct_after: freePctAfter,
+		free_bytes_before: freeBytesBefore,
+		free_bytes_after: freeBytesAfter,
+		measured_reclaimed_bytes: freeDeltaBytes,
 		reaped_gb: reapedBytes / 1_000_000_000,
 		quarantined_gb: quarantinedBytes / 1_000_000_000,
 		deleted_gb: deletedBytes / 1_000_000_000,
@@ -5823,6 +5878,7 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 		quarantineBuckets: buckets,
 		unownedActiveRule: UNOWNED_ACTIVE_RULE,
 		reapableBytes: reapedBytes,
+		measuredReclaimedBytes: freeDeltaBytes,
 		quarantinableBytes: quarantinedBytes,
 		receipt,
 		gapReport,

@@ -53,8 +53,10 @@ test("scratch plan streams a wide tree within its entry budget, preserving exact
 		symlinkSync(wide, join(small, "link"));
 		const plan = planScratch(w.home, w.deps, { treeEntries: 256, treeMs: fixtureDeadlineS(1) * 1000 });
 		expect({ overall: plan.overall, complete: plan.scanComplete }).toEqual({ overall: "PARTIAL", complete: true });
+		// SCRATCHBIGREAP1: no owner record, so eligibility is unproven and the verdict stays SKIP — but
+		// the reason now names the size observation, and the size itself stays UNKNOWN.
 		expect(plan.sessions.find(row => row.dir === wide)).toMatchObject({
-			action: "SKIP", reason: "idle-proof-unavailable", sizeStatus: "UNKNOWN", sizeReason: "entry-limit",
+			action: "SKIP", reason: "scratch-plan-size-unknown", sizeStatus: "UNKNOWN", sizeReason: "entry-limit",
 		});
 		expect(plan.sessions.find(row => row.dir === small)).toMatchObject({ action: "LIVE", sizeBytes: 5 + Buffer.byteLength(wide) });
 		expect(plan.totals.sizeByRoot[w.root]).toBe(5 + Buffer.byteLength(wide));
@@ -112,7 +114,7 @@ test("scratch plan reuses lease observations only within one preview", () => {
 	} finally { w.cleanup(); }
 });
 
-test("partial preview skips a reap candidate with unknown size and keeps a measured control", () => {
+test("partial preview keeps REAP for a proven-dead owner whose size is UNKNOWN, and measures bytes separately", () => {
 	const w = fixture();
 	try {
 		const oversized = join(w.root, "oversized.7331");
@@ -125,17 +127,38 @@ test("partial preview skips a reap candidate with unknown size and keeps a measu
 		}
 		writeFileSync(join(oversized, "payload"), "too wide");
 		w.deps.liveness.seatLive = () => false;
-		const progress: string[] = [];
-		w.deps.onProgress = row => { if (row.dir === oversized) progress.push(row.action); };
 		const plan = planScratch(w.home, w.deps, { treeEntries: 1 });
 		expect(plan.overall).toBe("PARTIAL");
-		expect(plan.sessions.find(row => row.dir === oversized)).toMatchObject({
-			action: "SKIP", reason: "scratch-plan-size-unknown", sizeStatus: "UNKNOWN", sizeReason: "entry-limit",
-		});
+		// SCRATCHBIGREAP1: the preview budget ran out, so the size is UNKNOWN and stays UNKNOWN — but a
+		// proven dead owner with no open file is eligible on eligibility, never on measurement.
+		const target = plan.sessions.find(row => row.dir === oversized);
+		expect(target).toMatchObject({ action: "REAP", sizeStatus: "UNKNOWN", sizeReason: "entry-limit" });
+		expect(target?.reason).not.toBe("scratch-plan-size-unknown");
 		const control = plan.sessions.find(row => row.dir === measured);
 		expect(control?.action).toBe("REAP");
-		expect(plan.reapableBytes).toBe(control!.sizeBytes);
-		expect(progress).toEqual(["SKIP"]);
+		expect(plan.sessions.filter(row => row.dir === oversized || row.dir === measured)).toHaveLength(2);
+		// Unknown bytes are excluded from the summed total rather than guessed as zero-sized or full.
+		const controlBytes = control!.sizeBytes;
+		const unknownCounted = Object.entries(plan.totals.sizeByVerdict)
+			.filter(([key, size]) => key.startsWith("REAP:") && size > controlBytes).map(([key]) => key);
+		expect(unknownCounted).toEqual([]);
+	} finally { w.cleanup(); }
+});
+
+test("partial preview still skips an unknown-size candidate whose eligibility needs the size", () => {
+	const w = fixture();
+	try {
+		const dir = join(w.root, "quarantine-candidate.7333");
+		mkdirSync(dir);
+		writeFileSync(join(dir, ".owner"), JSON.stringify({
+			pid: 7333, label: "q", repo: w.work, created: "2020-01-01T00:00:00Z", agent: "TestSeat", session: "session-one",
+		}));
+		writeFileSync(join(dir, "payload"), "x");
+		w.deps.liveness.seatLive = () => true;
+		const plan = planScratch(w.home, w.deps, { treeEntries: 1 });
+		const row = plan.sessions.find(candidate => candidate.dir === dir);
+		expect(row?.sizeStatus).toBe("UNKNOWN");
+		expect(row?.action).not.toBe("REAP");
 	} finally { w.cleanup(); }
 });
 
