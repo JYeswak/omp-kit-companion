@@ -254,5 +254,69 @@ class GateProfileTests(unittest.TestCase):
             self.assertNotIn("FULL_RECORD_UNREADABLE", {issue["code"] for issue in report["issues"]})
 
 
+class GateScoreTests(unittest.TestCase):
+    def test_scope_decisions_cite_the_proof_and_do_not_credit_test_only_fixes(self):
+        units = {name: "land-blocking" for name in ("real", "timing", "quiet", "unresolved", "missing")}
+        sample = lambda unit, source, wall_s, outcome: dict(
+            unit=unit, source=source, wall_s=wall_s, outcome=outcome)
+        observations = [
+            sample("real", "events#1", 2, "FAIL"),
+            sample("real", "events#2", 4, "PASS"),
+            sample("timing", "events#3", 75, "FALSE_STOP"),
+            sample("quiet", "events#4", 2, "PASS"),
+            sample("quiet", "events#5", 4, "PASS"),
+            sample("unresolved", "events#6", 5, "FAIL"),
+            sample("unresolved", "events#7", 1, "PASS"),
+        ]
+        repairs = [
+            {"failure": "events#1", "pass": "events#2", "repair": "git:product", "paths": ["src/cli.ts"]},
+            {"failure": "events#6", "pass": "events#7", "repair": "git:test-only", "paths": ["tests/example.test.ts"]},
+        ]
+        rows = {row["unit"]: row for row in gate_profile.score_observations(units, observations, repairs, set(units), 30)}
+        self.assertEqual({unit: row["verdict"] for unit, row in rows.items()}, {
+            "real": "KEEP", "timing": "BACKGROUND", "quiet": "DELETE", "unresolved": "KEEP", "missing": "KEEP",
+        })
+        self.assertEqual(rows["real"]["real_catches"], 1)
+        self.assertIn("git:product", rows["real"]["citations"])
+        self.assertEqual(rows["timing"]["budget_breaches"], 1)
+        self.assertIn("events#3", rows["timing"]["citations"])
+        self.assertEqual(rows["quiet"]["p50_s"], 3)
+        self.assertEqual(rows["quiet"]["p95_s"], 4)
+        self.assertEqual(rows["quiet"]["measured_seconds_per_day"], .2)
+        self.assertEqual(rows["unresolved"]["real_catches"], 0)
+        self.assertEqual(rows["unresolved"]["unresolved_failures"], 1)
+        self.assertIsNone(rows["missing"]["total_s"])
+
+        partial = gate_profile.score_observations({"quiet": "land-blocking"}, observations, [], set(), 30)
+        self.assertEqual(partial[0]["verdict"], "KEEP")
+
+    def test_inventory_lists_seventy_six_executable_members_with_their_hook(self):
+        with owned_tmp("gate-score-hooks") as directory:
+            root = Path(directory)
+            expected = {}
+            for hook, count in (("pre-commit", 30), ("commit-msg", 18), ("pre-push", 18),
+                                ("reference-transaction", 7), ("post-commit", 3)):
+                chain = root / "hooks.d" / hook
+                chain.mkdir(parents=True)
+                for i in range(count):
+                    name = f"{i:02d}-fixture"
+                    member = chain / name
+                    member.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    member.chmod(0o755)
+                    expected[f"hook:{hook}/{name}"] = "land-blocking"
+                (chain / "99-inert").touch()
+            self.assertEqual(gate_profile.hook_members(root), expected)
+
+    def test_incomplete_release_line_does_not_drop_later_measured_interval(self):
+        with owned_tmp("gate-score-release") as directory:
+            log = Path(directory) / "release-verdict.log"
+            log.write_text("== substep verdict.main-judge took \n"
+                           "== substep verdict.main-judge took 301s start=1 end=302\n", encoding="utf-8")
+            issues = []
+            spans = list(gate_profile.release_spans(log, issues))
+            self.assertEqual([(source, seconds) for source, _, seconds in spans], [(f"{log}:2", 301)])
+            self.assertEqual(issues, [{"source": f"{log}:1", "code": "RELEASE_INTERVAL_MALFORMED"}])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

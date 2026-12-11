@@ -9,7 +9,13 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+import gzip
+import hashlib
 import json
+import math
+import os
+import re
 import runpy
 from pathlib import Path
 from statistics import median
@@ -195,12 +201,380 @@ def collect(repo: Path, runs: int) -> dict:
     return report
 
 
+HOOKS = ("pre-commit", "commit-msg", "pre-push", "reference-transaction", "post-commit")
+BUDGETS = {"land-blocking": 60, "release-blocking": 300}
+PRODUCT_ROOTS = ("src/", "scripts/", "extensions/", "rules/", "installer/")
+INFRA_STOP = re.compile(r"\b(?:REFERENCE_RATIO_ABOVE_CLAMP|ENOTSUP|LAND_ORIGIN_UNAVAILABLE|SSH_WATCHDOG_EXPIRED|LOAD_OUTSIDE_QUALIFICATION)\b")
+OBJECT_ID = re.compile(r"^[a-f0-9]{40,64}$")
+VERDICT_NAME = re.compile(r"^[a-f0-9]{40,64}\.main\.[a-f0-9]{64}\.json$")
+RECORD_DATE = re.compile(rb'"recorded_at"\s*:\s*"([^"]+)"')
+
+
+def hook_members(root: Path) -> dict[str, str]:
+    return {
+        f"hook:{hook}/{member.name}": "land-blocking"
+        for hook in HOOKS
+        for member in sorted((root / "hooks.d" / hook).glob("[0-9][0-9]-*"))
+        if member.is_file() and os.access(member, os.X_OK)
+    }
+
+
+def product_repair(paths: list[str]) -> bool:
+    return (any(p.startswith(PRODUCT_ROOTS) for p in paths)
+            and not any(p.startswith("tests/") or p.endswith((".test.ts", ".test.sh", "_test.py", ".test.py"))
+                        for p in paths))
+
+
+def score_observations(units, observations, repairs, complete, days: int) -> list[dict]:
+    """Score measured observations only. Completeness is per unit, not inferred from silence."""
+    repairs_by_ref = defaultdict(list)
+    for proof in repairs:
+        if product_repair(proof["paths"]):
+            for key in ("failure", "pass"):
+                repairs_by_ref[proof[key]].append(proof)
+    rows = {unit: {"runs": 0, "times": [], "failures": set(), "false_stops": set(), "catches": set(),
+                   "unknown_outcomes": 0,
+                   "breaches": set(), "first": None, "last": None} for unit in units}
+    seen_repairs = {}
+    for run in observations:
+        unit, source, outcome = (run[key] for key in ("unit", "source", "outcome"))
+        if unit not in rows:
+            continue
+        row = rows[unit]
+        row["runs"] += 1
+        row["first"] = row["first"] or source
+        row["last"] = source
+        wall = run["wall_s"]
+        if isinstance(wall, (float, int)) and not isinstance(wall, bool) and math.isfinite(wall) and wall >= 0:
+            row["times"].append(wall)
+            budget = BUDGETS.get(units[unit])
+            if budget is not None and wall > budget:
+                row["breaches"].add(source)
+        if outcome == "UNKNOWN":
+            row["unknown_outcomes"] += 1
+        if outcome in ("FAIL", "FALSE_STOP"):
+            row["failures"].add(source)
+        if outcome == "FALSE_STOP":
+            row["false_stops"].add(source)
+        for proof in repairs_by_ref.get(source, ()):
+            key = (proof["failure"], proof["pass"], proof["repair"])
+            state = seen_repairs.setdefault(key, {})
+            if (source == key[0] and outcome == "FAIL") or (source == key[1] and outcome == "PASS"):
+                state[source] = unit
+            if state.get(key[0]) == unit and state.get(key[1]) == unit:
+                row["catches"].add(key)
+    result = []
+    for unit, row in sorted(rows.items()):
+        times = sorted(row["times"])
+        citations = set(filter(None, (row["first"], row["last"]))) | row["failures"] | row["breaches"]
+        for catch in row["catches"]:
+            citations.update(catch)
+        real = len({catch[0] for catch in row["catches"]})
+        false = len(row["false_stops"])
+        unknown = len(row["failures"]) - real - false
+        total = sum(times) if times else None
+        exhaustive = unit in complete and len(times) == row["runs"] and not row["unknown_outcomes"]
+        verdict, reason = "KEEP", "evidence_incomplete"
+        if row["breaches"] or false > real + unknown:
+            verdict, reason = "BACKGROUND", "observed_over_budget" if row["breaches"] else "false_stops_dominate"
+        elif exhaustive and total and not real and not unknown:
+            verdict, reason = "DELETE", "no_real_catch_in_observed_window"
+        elif real:
+            reason = "confirmed_product_catch"
+        result.append({"unit": unit, "position": units[unit], "verdict": verdict, "reason": reason,
+                       "runs": row["runs"], "timed_runs": len(times), "complete_window": exhaustive,
+                       "p50_s": median(times) if times else None, "p95_s": times[math.ceil(len(times) * .95) - 1] if times else None,
+                       "total_s": total, "measured_seconds_per_day": round(total / days, 6) if total is not None else None,
+                       "unknown_outcomes": row["unknown_outcomes"],
+                       "named_failures": len(row["failures"]), "real_catches": real, "false_stops": false,
+                       "unresolved_failures": unknown, "budget_breaches": len(row["breaches"]) if times else None,
+                       "citations": sorted(citations)})
+    return result
+
+
+def score_stream(path: Path, issues: list[dict]):
+    """Stream native rows and keep physical line citations, including in retained gzip rotations."""
+    if not path.is_file():
+        issues.append({"source": str(path), "code": "HISTORY_MISSING"})
+        return
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rb") as file:
+        for line, raw in enumerate(file, 1):
+            source = f"{path}:{line}"
+            try:
+                if not raw.endswith(b"\n"):
+                    raise ValueError("unterminated row")
+                row = json.loads(raw)
+                if not isinstance(row, dict):
+                    raise ValueError("input is not an object")
+            except (ValueError, UnicodeError):
+                issues.append({"source": source, "code": "HISTORY_ROW_INVALID"})
+                continue
+            yield source, row
+
+
+def release_spans(path: Path, issues: list[dict]):
+    """The worker emits an elapsed interval even when its terminal status is not attributable."""
+    if not path.is_file():
+        issues.append({"source": str(path), "code": "RELEASE_LOG_MISSING"})
+        return
+    prefix = "== substep verdict.main-judge took "
+    with path.open(encoding="utf-8", errors="replace") as log:
+        for line, text in enumerate(log, 1):
+            if not text.startswith(prefix):
+                continue
+            source = f"{path}:{line}"
+            try:
+                took, start, end = text[len(prefix):].split()
+                if not took.endswith("s") or not start.startswith("start=") or not end.startswith("end="):
+                    raise ValueError("not a complete interval")
+                span, lo, hi = int(took[:-1]), int(start[6:]), int(end[4:])
+                if span < 0 or hi - lo != span:
+                    raise ValueError("inconsistent interval")
+                yield source, datetime.fromtimestamp(hi, timezone.utc), span
+            except (ValueError, OverflowError, OSError):
+                issues.append({"source": source, "code": "RELEASE_INTERVAL_MALFORMED"})
+
+
+def verified_repairs(path: Path, directory: Path, git, issues: list[dict]) -> list[dict]:
+    """Verify explicit historical causal witnesses; do not infer them from nearby commits."""
+    declared = VERDICT_STORE.json_value(path)
+    if not isinstance(declared, list):
+        raise ValueError("repair evidence must be a JSON array")
+
+    def side(proof, label, state):
+        anchor, index = proof[label], proof[label + "_row"]
+        if not isinstance(anchor, str) or not VERDICT_NAME.fullmatch(anchor) or type(index) is not int or index < 0:
+            raise ValueError("invalid record reference")
+        record_path = directory / anchor
+        record = VERDICT_STORE.json_file(record_path)
+        evidence = record["evidence"]
+        file = evidence["files"][index]
+        if not isinstance(file, dict):
+            raise ValueError("named file row is not an object")
+        if (record["version"] != 3 or record["judge_role"] != "main" or evidence.get("complete") is not True
+                or record["tree"] != git("rev-parse", proof[label + "_commit"] + "^{tree}")
+                or not file.get("complete") or (file["rc"] == 0) != (state == "pass")):
+            raise ValueError("record does not prove the expected file verdict and commit")
+        log = record_path.with_suffix(".log")
+        if log.stat().st_size > (8 << 20):
+            raise ValueError("named-case log exceeds bound")
+        raw = log.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != evidence["log_sha256"]:
+            raise ValueError("named-case log digest mismatch")
+        prefix = f"({state}) {proof['case']} [".encode()
+        banner = f"SUITE-HERMETIC suite={file['path']} ".encode()
+        inside = False
+        for line in raw.splitlines():
+            if line.startswith(b"SUITE-HERMETIC suite="):
+                inside = line.startswith(banner)
+            if inside and line.startswith(prefix):
+                return file["path"], f"{record_path}#evidence.files[{index}]", ac_phase.parse_ts(record["recorded_at"])
+        raise ValueError("exact named case absent from bound file log")
+
+    verified = []
+    for index, proof in enumerate(declared):
+        try:
+            before, fix, after = (proof[key] for key in ("failure_commit", "repair", "pass_commit"))
+            if not all(isinstance(sha, str) and OBJECT_ID.fullmatch(sha) for sha in (before, fix, after)):
+                raise ValueError("repair witness must use full commit identities")
+            if before == fix or not isinstance(proof["case"], str) or not proof["case"].strip():
+                raise ValueError("witness lacks a prior failing commit or named case")
+            git("merge-base", "--is-ancestor", before, fix)
+            git("merge-base", "--is-ancestor", fix, after)
+            paths = git("diff-tree", "--no-commit-id", "--name-only", "-r", fix).splitlines()
+            if not product_repair(paths):
+                raise ValueError("witness does not name a product-only repair")
+            failed_path, failed, failed_at = side(proof, "failure", "fail")
+            passed_path, passed, passed_at = side(proof, "pass", "pass")
+            if (failed_path != passed_path or git("rev-parse", f"{before}:{failed_path}") != git("rev-parse", f"{after}:{passed_path}")
+                    or failed_at is None or passed_at is None or not timedelta(0) < passed_at - failed_at <= timedelta(days=7)):
+                raise ValueError("test identity or ordered failure/pass window does not match")
+            verified.append({"failure": failed, "pass": passed, "repair": "git:" + fix, "paths": paths})
+        except (OSError, ValueError, IndexError, KeyError, TypeError):
+            issues.append({"source": f"{path}#{index}", "code": "REPAIR_WITNESS_UNVERIFIED"})
+    return verified
+
+
+def collect_score(repo: Path, days: int, repairs_path: Path | None = None) -> dict:
+    store = VERDICT_STORE
+    repo = store.repository_root(str(repo))
+    def resolve_git(*args):
+        return store.text_output(store.checked_run(["git", "-C", str(repo), *args]), "git metadata").strip()
+
+    git_dir = Path(resolve_git("rev-parse", "--absolute-git-dir")) / "omp-kit"
+    hooks = Path(resolve_git("rev-parse", "--path-format=absolute", "--git-path", "hooks"))
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "omp-kit"
+    tip = resolve_git("rev-parse", "HEAD")
+    declared = store.declared_suite_files_from_git(repo, tip, "main")
+    units = {**hook_members(hooks), **{f"test:{path}": "background" for path in declared},
+             "land:gate-to-hosted": "land-blocking", "land:historical-focused": "land-blocking",
+             "land:refused-attempt": "land-blocking",
+             "release:qualification": "release-blocking", "install:postcheck": "install-blocking"}
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
+    issues, sources = [], []
+
+    def in_window(raw):
+        stamp = ac_phase.parse_ts(raw)
+        return stamp is not None and cutoff <= stamp <= now
+
+    def section(row, key):
+        value = row.get(key)
+        return value if isinstance(value, dict) else {}
+
+    def sample(unit, source, wall_s, rc=None, infra=False):
+        outcome = "FALSE_STOP" if infra else "PASS" if rc == 0 else "FAIL" if isinstance(rc, int) else "UNKNOWN"
+        return dict(unit=unit, source=source, wall_s=wall_s, outcome=outcome)
+
+    def files(rows, source, field="files", avoid_focused=False, reran_green=frozenset()):
+        for i, row in enumerate(rows if isinstance(rows, list) else ()):
+            if isinstance(row, dict) and isinstance(row.get("path"), str):
+                if avoid_focused and row.get("origin") == "focused":
+                    continue
+                path = row["path"]
+                infra = row.get("timed_out") is True or (row.get("rc") not in (None, 0) and path in reran_green)
+                yield sample("test:" + path, f"{source}#evidence.{field}[{i}]",
+                             seconds(row.get("elapsed_ms")), row.get("rc"), infra)
+
+    def observations():
+        # The state ledger is shared across repos. Only exact canonical rows count here.
+        events = state / "gate-events.jsonl"
+        hook_logs = sorted(state.glob(events.name + ".*.gz")) + [events]
+        local_events = git_dir / events.name
+        if local_events.is_file():
+            hook_logs.append(local_events)
+        seen = set()
+        for path in hook_logs:
+            sources.append(str(path))
+            for source, row in score_stream(path, issues):
+                if row.get("repo") != str(repo) or not in_window(row.get("ts")):
+                    continue
+                hook, member = row.get("hook"), row.get("member")
+                unit = f"hook:{hook}/{member}"
+                if unit not in units:
+                    continue
+                key = (row["ts"], hook, member, row.get("event_id"), row.get("rc"), row.get("started_at"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                elapsed = row.get("duration_s") if row.get("started_at") != row.get("ts") else None
+                infra = row.get("rc") != 0 and bool(INFRA_STOP.search(str(row.get("detail", ""))))
+                yield sample(unit, source, elapsed, row.get("rc"), infra)
+        for name, event in (("fresh-gate-runs.jsonl", "historical-focused"), ("land-tip-events.jsonl", "gate-to-hosted")):
+            path = git_dir / name
+            sources.append(str(path))
+            for source, row in score_stream(path, issues):
+                if not in_window(row.get("ts") or row.get("at")):
+                    continue
+                if event == "historical-focused":
+                    timing, evidence = section(row, "timing"), section(row, "evidence")
+                    yield sample("land:" + event, source, seconds(timing.get("wall_ms")), row.get("rc"), row.get("rc") == 76)
+                    yield from files(evidence.get("files") or [], source)
+                elif row.get("event") == "PUBLISHED":
+                    yield sample("land:" + event, source, seconds(row.get("elapsed_ms")), 0)
+                elif row.get("event") in {"NOT_TIP", "TIP_MOVED_DURING_GATE"}:
+                    yield sample("land:refused-attempt", source, seconds(row.get("elapsed_ms")), 1)
+        qualification = git_dir / "release-verdict.log"
+        sources.append(str(qualification))
+        for source, at, seconds_wall in release_spans(qualification, issues):
+            if cutoff <= at <= now:
+                yield sample("release:qualification", source, seconds_wall)
+        directory = store.cache_directory(repo, None)
+        sources.append(str(directory))
+        if not directory.is_dir():
+            issues.append({"source": str(directory), "code": "QUALIFICATION_HISTORY_MISSING"})
+        for path in sorted(directory.glob("*.json")):
+            if not VERDICT_NAME.fullmatch(path.name):
+                continue
+            try:
+                # Only decode the large records whose producer timestamp is in the requested window.
+                with path.open("rb") as file:
+                    size = os.fstat(file.fileno()).st_size
+                    file.seek(max(0, size - 65536))
+                    stamped = RECORD_DATE.search(file.read(65536))
+                if stamped is None:
+                    issues.append({"source": str(path), "code": "QUALIFICATION_TIMESTAMP_UNAVAILABLE"})
+                    continue
+                if not in_window(stamped[1].decode("ascii")):
+                    continue
+                row = store.json_file(path)
+                if row.get("version") != 3 or row.get("judge_role") != "main" or not in_window(row.get("recorded_at")):
+                    raise ValueError("qualification identity changed or is incompatible")
+                evidence = section(row, "evidence")
+                reruns = evidence.get("reruns") or []
+                reran_green = {option["path"] for option in reruns
+                               if isinstance(option, dict) and isinstance(option.get("path"), str)
+                               and option.get("rc") == 0 and option.get("complete") is True}
+                yield from files(evidence.get("files"), str(path), avoid_focused=True, reran_green=reran_green)
+                yield from files(reruns, str(path), "reruns")
+            except (OSError, UnicodeError, ValueError, AttributeError):
+                issues.append({"source": str(path), "code": "QUALIFICATION_ROW_UNREADABLE"})
+        sources.append(str(state / "kit-update-job-*.json"))
+        for path in sorted(state.glob("kit-update-job-*.json")):
+            try:
+                row = store.json_file(path)
+                at = row.get("finished_at") or datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
+                if not in_window(at) or row.get("postcheck") not in ("PASS", "FAIL", "DEFERRED"):
+                    continue
+                status = row["postcheck"]
+                typed_stop = status == "DEFERRED" or bool(INFRA_STOP.search(str(row.get("postcheckReason", ""))))
+                yield sample("install:postcheck", str(path), None, 0 if status == "PASS" else 1, typed_stop)
+            except (OSError, UnicodeError, ValueError):
+                issues.append({"source": str(path), "code": "POSTCHECK_ROW_UNREADABLE"})
+
+    if repairs_path:
+        sources.append(str(repairs_path))
+    repairs = verified_repairs(repairs_path, store.cache_directory(repo, None), resolve_git, issues) if repairs_path else []
+    rows = score_observations(units, observations(), repairs, set(), days)
+    return {"schema_version": 1, "advisory": True, "status": "PARTIAL", "repo": str(repo), "inventory_commit": tip,
+            "window": {"from": cutoff.isoformat(), "through": now.isoformat(), "days": days},
+            "sources": sources, "issues": issues, "rows": rows, "limits": [
+                "Real catches are only linked, content-verified witnesses. Zero verified catches is not proof of no catches.",
+                "Land spans are producer subphases, not command start to hosted readback; exceeding the budget is a lower bound.",
+                "Per-file and member seconds can overlap. Seconds/day is observed cost, not a guaranteed critical-path saving.",
+                "Stored qualification rows are historical telemetry, not revalidated release authority.",
+                "Release interval lines do not consistently bind a verdict. Stop counts for that clock are incomplete.",
+                "A qualification file explicitly reused from focused proof is not charged twice.",
+                "Postcheck durations are not encoded in these terminal receipts. mtime is a retention-window fallback only.",
+            ]}
+
+
+def show_score(report: dict) -> None:
+    print(f"# Gate scoreboard — {report['status']}")
+    print(f"\n{len(report['rows'])} units; {report['window']['days']}-day requested window. Advisory only.")
+    for verdict in ("DELETE", "BACKGROUND"):
+        rows = [row for row in report["rows"] if row["verdict"] == verdict]
+        print(f"\n## {verdict} ({len(rows)})")
+        for row in rows:
+            print(f"- `{row['unit']}`: {row['reason']}; observed {row['measured_seconds_per_day']} s/day; "
+                  f"{row['budget_breaches']} breaches; evidence: {', '.join(row['citations'][:3])}")
+    for limitation in report["limits"]:
+        print(f"\n- {limitation}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=ROOT)
     parser.add_argument("--runs", type=int, default=10)
     parser.add_argument("--json", action="store_true", help="emit the complete structured profile")
+    parser.add_argument("--since", metavar="Nd", help="score this many days instead of profiling recent runs")
+    parser.add_argument("--repair-evidence", type=Path, help="explicit historical failure, repair and pass witnesses for --since")
     args = parser.parse_args()
+    if args.since is not None:
+        if not re.fullmatch(r"[1-9][0-9]?d", args.since):
+            parser.error("--since requires 1d through 99d")
+        try:
+            report = collect_score(args.repo, int(args.since[:-1]), args.repair_evidence)
+        except (OSError, UnicodeError, ValueError, JsonlError) as error:
+            print(json.dumps({"schema_version": 1, "status": "UNAVAILABLE", "issues": [
+                {"code": "SCORE_INPUT_UNAVAILABLE", "reason": str(error)}]}))
+            return 3
+        if args.json:
+            print(json.dumps(report, sort_keys=True, allow_nan=False))
+        else:
+            show_score(report)
+        return 0
     try:
         report = collect(args.repo, args.runs)
     except (OSError, UnicodeError, ValueError, JsonlError) as error:
