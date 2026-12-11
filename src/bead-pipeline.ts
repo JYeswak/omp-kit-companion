@@ -242,7 +242,21 @@ export interface PipelineLedger {
 	 * `shared` is true when that process drives other runs too (pipeline serve), so `pipeline cancel` must not signal it.
 	 */
 	driver?: { pid: number; start: string; shared: boolean };
+	/** Set only on a `BLOCKED:rework-exhausted` ledger: the named owner and the action the bead needs. */
+	handoff?: PipelineHandoff;
 	updatedAt: string;
+}
+
+/**
+ * Who owns a rework-exhausted bead next and what they must do, written to the ledger before the terminal state is published.
+ * `via` is `lead` when the run's lead is a durable agent name, `seat` when the lead was not and the driver seat, whose
+ * recorded incarnation is still the live process, took the bead instead. The terminal code stays `BLOCKED:rework-exhausted`.
+ */
+export interface PipelineHandoff {
+	owner: string;
+	action: "needs-spec";
+	via: "lead" | "seat";
+	reason: string;
 }
 
 export interface RoleModelChoice {
@@ -1067,17 +1081,21 @@ function event(ledger: PipelineLedger, line: string): void {
 }
 
 /** One Board thread mentioning the lead, only for BLOCKED/PARKED outcomes that need a decision. Success needs no reader. */
-async function postBlocker(env: Env, ledger: PipelineLedger, code: string, detail: string, timeoutS: number): Promise<void> {
+async function postBlocker(env: Env, ledger: PipelineLedger, code: string, detail: string, timeoutS: number, handoffUnconfirmed = false): Promise<void> {
 	if (ledger.boardChannel === null) {
 		event(ledger, `blocker Board post skipped: no board channel (pass --board-channel or PIPELINE_BOARD_CHANNEL); ${code} ${detail}`);
 		return;
 	}
-	const text = `@${ledger.lead} BLOCKED ${ledger.bead} ${code}: ${detail}. Reopen when the named condition is fixed; the driver never retries a refusal.`;
+	const owner = ledger.handoff?.owner ?? ledger.lead;
+	const next = ledger.handoff === undefined
+		? "Reopen when the named condition is fixed; the driver never retries a refusal."
+		: `${handoffLine(ledger.handoff)}${handoffUnconfirmed ? " Intended handoff only; confirm the tracker assignee before reopening." : ""}`;
+	const text = `@${owner} BLOCKED ${ledger.bead} ${code}: ${detail}. ${next}`;
 	const post = await sh(
 		[boardBin(env), "post", ledger.boardChannel, text, "--label", "kind=pipeline-blocker", "--idempotency-key", `pipeline-${ledger.bead}-${code}`],
 		{ env, timeoutS },
 	);
-	event(ledger, post.rc === 0 ? `blocker posted in ${ledger.boardChannel} mentioning ${ledger.lead}` : `blocker post failed (rc ${String(post.rc)}): ${post.stderr.slice(0, 200)}`);
+	event(ledger, post.rc === 0 ? `blocker posted in ${ledger.boardChannel} mentioning ${owner}` : `blocker post failed (rc ${String(post.rc)}): ${post.stderr.slice(0, 200)}`);
 }
 
 /**
@@ -2390,6 +2408,8 @@ export interface BeadFields {
 	assignee: string | null;
 	/** Tracker's current status (`open`, `in_progress`, `in_review`, ...), or null when the row carries none. */
 	status: string | null;
+	/** The tracker row's `updated_at` stamp, the compare-and-swap proof `br update --if-unchanged` needs; absent when the row carries none. */
+	updatedAt?: string;
 	/**
 	 * The bead's `[live]` boxes that carry a runnable command, in acceptance order. A bead with these is admitted: its
 	 * `[build]` boxes run the pipeline as usual, and the live boxes are replayed on the installed CLI by `pipeline resume`
@@ -2691,6 +2711,8 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 	const assignee = typeof rawAssignee === "string" && rawAssignee.trim() !== "" ? rawAssignee.trim() : null;
 	const rawStatus = row["status"];
 	const status = typeof rawStatus === "string" && rawStatus.trim() !== "" ? rawStatus.trim() : null;
+	const rawUpdated = row["updated_at"];
+	const updatedAt = typeof rawUpdated === "string" && rawUpdated.trim() !== "" ? rawUpdated.trim() : undefined;
 	const control = boxes.find((box) => box.role === "control");
 	const planted = boxes.find((box) => box.role === "planted");
 	const passingControl = env["PIPELINE_PASSING_CONTROL"] ?? control?.cmd ?? boxes[0]?.cmd ?? "";
@@ -2702,6 +2724,7 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 		unreplayable,
 		assignee,
 		status,
+		...(updatedAt === undefined ? {} : { updatedAt }),
 		liveBoxes: liveParsed.boxes,
 		liveUnrunnable: liveParsed.unrunnable,
 	};
@@ -4313,7 +4336,7 @@ export async function resumeAwaitingInstall(opts: PipelineRunOptions): Promise<P
 async function blockedComment(env: Env, ledger: PipelineLedger, code: string, detail: string, timeoutS: number): Promise<void> {
 	const text = [
 		`${code} ${ledger.bead}: ${detail}`,
-		`Reopen when the named condition is fixed; the driver never retries a refusal.`,
+		ledger.handoff === undefined ? `Reopen when the named condition is fixed; the driver never retries a refusal.` : handoffLine(ledger.handoff),
 		commentBlock(ledger),
 	].join("\n");
 	try {
@@ -4321,6 +4344,104 @@ async function blockedComment(env: Env, ledger: PipelineLedger, code: string, de
 	} catch (error) {
 		event(ledger, `blocked comment failed: ${error instanceof Error ? error.message : String(error)}`);
 	}
+}
+
+const REWORK_EXHAUSTED = "BLOCKED:rework-exhausted";
+const HANDOFF_OWNER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
+function handoffLine(handoff: PipelineHandoff): string {
+	return `Handoff: owner ${handoff.owner}, action ${handoff.action} - split the bead or cut its acceptance to boxes one builder can satisfy, then rerun with --new-attempt; the driver never retries a refusal.`;
+}
+
+/** Why `name` cannot own a handed-off bead, or null. A run's role labels end with the run; a name outside the agent-name grammar cannot be assigned. */
+function handoffOwnerProblem(ledger: PipelineLedger, name: string | undefined): string | null {
+	if (typeof name !== "string" || name.trim() === "") return "no name";
+	if (!HANDOFF_OWNER_NAME.test(name)) return `${JSON.stringify(name)} is not an agent name`;
+	if ([...builderClaimLabels(ledger), ledger.labels.reviewer, ledger.labels.verifier].includes(name)) return `${name} is a role label of this run, which ends with it`;
+	return null;
+}
+
+/** The driver seat may own a handed-off bead only while the incarnation recorded for this run is still the live process. */
+async function driverSeatRunning(ledger: PipelineLedger): Promise<boolean> {
+	const driver = ledger.driver;
+	if (driver === undefined || driver.start === "") return false;
+	const live = await incarnation(driver.pid);
+	return live !== null && live.start === driver.start;
+}
+
+/** The handoff a rework-exhausted run publishes: the lead when it is a durable name, else the verified-running driver seat, else a refusal naming why neither could own it. */
+async function reworkExhaustedHandoff(ledger: PipelineLedger, reason: string): Promise<{ handoff: PipelineHandoff } | { refusal: string }> {
+	const leadProblem = handoffOwnerProblem(ledger, ledger.lead);
+	if (leadProblem === null) return { handoff: { owner: ledger.lead, action: "needs-spec", via: "lead", reason } };
+	const seatProblem = handoffOwnerProblem(ledger, ledger.seat) ?? ((await driverSeatRunning(ledger)) ? null : `${ledger.seat} has no verifiable running driver`);
+	if (seatProblem === null) return { handoff: { owner: ledger.seat, action: "needs-spec", via: "seat", reason } };
+	return { refusal: `no durable owner: lead ${leadProblem}; seat ${seatProblem}` };
+}
+
+const HANDOFF_ROUTABLE_STATUSES: readonly string[] = ["open", "in_progress", "in_review", "rework"];
+
+/**
+ * Route a rework-exhausted bead to its handoff owner under compare-and-swap, in place of the generic claim release.
+ * Only a bead this run holds (a builder label) or that nobody holds, in open / in_progress / in_review / rework, is
+ * routed; closed, deferred, blocked and foreign-assigned beads are left alone. Every write carries `--if-unchanged` with the
+ * `updated_at` just read, so a reassignment between the read and the write makes the write fail instead of overwriting it;
+ * a row with no `updated_at` is refused, and no write ever falls back to an unconditional assignee change. The strict
+ * policy has no `rework -> blocked` edge, so a rework bead steps through open under its own stamp, then the row is read
+ * again for the stamp and ownership of the final write. The write is made as the run's seat. The row must read back
+ * blocked and assigned to the owner. Returns why the bead was not routed (also a ledger event), or null when it was
+ * routed or deliberately left alone.
+ */
+async function handOffReworkExhausted(env: Env, ledger: PipelineLedger, handoff: PipelineHandoff, timeoutS: number): Promise<string | null> {
+	const refuse = (why: string): string => {
+		event(ledger, `handoff not routed: ${why}`);
+		return `handoff not routed: ${why}`;
+	};
+	const read = async (): Promise<BeadFields | string> => {
+		try {
+			return await readBeadFields(env, ledger.bead, timeoutS);
+		} catch (error) {
+			return `bead unreadable (${error instanceof Error ? error.message : String(error)})`;
+		}
+	};
+	const holders = builderClaimLabels(ledger);
+	// The row's status, holder and stamp, or the reason this run must not write it: `keep` is a bead that is not this run's to route.
+	const gate = (row: BeadFields): { stamp: string; status: string } | { keep: string } | { refuse: string } => {
+		if (row.status === null || !HANDOFF_ROUTABLE_STATUSES.includes(row.status)) return { keep: `${ledger.bead} is ${row.status ?? "statusless"}, a status the handoff never takes` };
+		if (row.assignee !== null && !holders.includes(row.assignee)) return { keep: `${ledger.bead} is assigned to ${row.assignee}, not held by ${holders.join(", ")} and not unassigned` };
+		if (row.updatedAt === undefined) return { refuse: `the tracker row for ${ledger.bead} carries no updated_at, so the route cannot be made conditional` };
+		return { stamp: row.updatedAt, status: row.status };
+	};
+	const first = await read();
+	if (typeof first === "string") return refuse(first);
+	const opened = gate(first);
+	if ("keep" in opened) {
+		event(ledger, `handoff kept: ${opened.keep}`);
+		return null;
+	}
+	if ("refuse" in opened) return refuse(opened.refuse);
+	const br = bin(env, "PIPELINE_BR", "br");
+	const update = (stamp: string, ...args: string[]): Promise<ChildRun> => sh([br, "update", ledger.bead, ...args, "--if-unchanged", stamp, "--actor", ledger.seat], { env, timeoutS });
+	const text = `${REWORK_EXHAUSTED} ${ledger.bead}: pipeline handed the bead to ${handoff.owner} (action ${handoff.action}) and parked it blocked. next=omp-kit pipeline run --bead ${ledger.bead} --new-attempt (with the same --repo and --result-dir) once it is re-specced`.slice(0, 700);
+	let stamp = opened.stamp;
+	if (opened.status === "rework") {
+		const stepped = await update(stamp, "--status", "open", "--transition-comment", `${text} (rework -> open -> blocked: the tracker policy has no rework -> blocked edge)`.slice(0, 700));
+		if (stepped.rc !== 0) return refuse(`rework -> open refused (rc ${String(stepped.rc)}): ${stepped.stderr.slice(0, 160)}`);
+		event(ledger, `moved ${ledger.bead} rework -> open to hand it off`);
+		const again = await read();
+		if (typeof again === "string") return refuse(`after rework -> open, ${again}`);
+		const reopened = gate(again);
+		if ("keep" in reopened) return refuse(`after rework -> open, ${reopened.keep}`);
+		if ("refuse" in reopened) return refuse(`after rework -> open, ${reopened.refuse}`);
+		if (reopened.status !== "open") return refuse(`after rework -> open, ${ledger.bead} reads ${reopened.status}`);
+		stamp = reopened.stamp;
+	}
+	const reached = await update(stamp, "--status", "blocked", "--assignee", handoff.owner, "--transition-comment", text);
+	if (reached.rc !== 0) return refuse(`${ledger.bead} was not changed to blocked under ${handoff.owner} (rc ${String(reached.rc)}): ${reached.stderr.slice(0, 160)}`);
+	const back = await read();
+	if (typeof back === "string") return refuse(`route unverified: ${back}`);
+	if (back.status !== "blocked" || back.assignee !== handoff.owner) return refuse(`route failed: ${ledger.bead} reads ${back.status ?? "statusless"} and ${back.assignee === null ? "unassigned" : `assigned to ${back.assignee}`}, not blocked under ${handoff.owner}`);
+	event(ledger, `handed off claim: ${ledger.bead} blocked, assigned to ${handoff.owner} with action ${handoff.action}`);
+	return null;
 }
 
 /**
@@ -4338,20 +4459,21 @@ async function blockedComment(env: Env, ledger: PipelineLedger, code: string, de
  * never holds a claim in is left alone: `closed` (the tracker keeps the
  * assignee on close, and `closed -> open` is an allowed edge, so releasing
  * would reopen a verified close), `deferred` and `blocked` (someone else's
- * deliberate hold). When the atomic status-and-assignee update is refused the
- * assignee is still cleared on its own, so the builder label never keeps a
- * bead no run owns. Never throws: custody release must not mask the block
- * itself. Returns why the release did not complete (also a ledger event), or
- * null; the caller puts that in the terminal detail.
+ * deliberate hold). Ordinary releases can clear an assignee when parking is refused. After a failed handoff, every release
+ * mutation must still prove the builder owns the current row: missing stamps or a rejected write stop that release.
+ * Returns why the release did not complete (also a ledger event), or null.
  */
-async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineState, timeoutS: number): Promise<string | null> {
-	let fields: { assignee: string | null; status: string | null };
+async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineState, timeoutS: number, requireStamp = false): Promise<string | null> {
+	const skip = (reason: string): string => {
+		const why = `claim release skipped: ${reason}`;
+		event(ledger, why);
+		return why;
+	};
+	let fields: BeadFields;
 	try {
 		fields = await readBeadFields(env, ledger.bead, timeoutS);
 	} catch (error) {
-		const why = `claim release skipped: bead unreadable (${error instanceof Error ? error.message : String(error)})`;
-		event(ledger, why);
-		return why;
+		return skip(`bead unreadable (${error instanceof Error ? error.message : String(error)})`);
 	}
 	const { assignee, status } = fields;
 	// CLAIMRELLBL1: the bead may still be claimed under an earlier builder label a rework rotated away from.
@@ -4365,7 +4487,10 @@ async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineSta
 	}
 	const target = state.startsWith("DEFERRED:") || state.startsWith("CANCELLED:") ? "open" : "blocked";
 	const br = bin(env, "PIPELINE_BR", "br");
-	const update = (...args: string[]): Promise<ChildRun> => sh([br, "update", ledger.bead, ...args, "--actor", ledger.seat], { env, timeoutS });
+	let stamp = fields.updatedAt;
+	if (requireStamp && stamp === undefined) return skip("tracker row has no updated_at");
+	const update = (...args: string[]): Promise<ChildRun> =>
+		sh([br, "update", ledger.bead, ...args, ...(requireStamp ? ["--if-unchanged", stamp!] : []), "--actor", ledger.seat], { env, timeoutS });
 	const text = target === "open"
 		? `released by pipeline ${state}: claim returned so the next tick can admit`
 		: `${state} ${ledger.bead}: pipeline released its claim and parked the bead blocked. next=omp-kit pipeline run --bead ${ledger.bead} --new-attempt (with the same --repo and --result-dir) once the named condition is fixed`.slice(0, 700);
@@ -4377,7 +4502,18 @@ async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineSta
 		if (stepped.rc === 0) {
 			event(ledger, `moved ${ledger.bead} ${from} -> ${via} to release the claim`);
 			from = via;
+			if (requireStamp) {
+				try {
+					const next = await readBeadFields(env, ledger.bead, timeoutS);
+					if (next.assignee !== assignee || next.status !== via) return skip(`tracker holder or status changed after moving to ${via}`);
+					if (next.updatedAt === undefined) return skip(`tracker row has no updated_at after moving to ${via}`);
+					stamp = next.updatedAt;
+				} catch (error) {
+					return skip(`after moving to ${via}, bead unreadable (${error instanceof Error ? error.message : String(error)})`);
+				}
+			}
 		} else {
+			if (requireStamp) return skip(`${from} -> ${via} refused (rc ${String(stepped.rc)}): ${stepped.stderr.slice(0, 160)}`);
 			event(ledger, `${from} -> ${via} refused (rc ${String(stepped.rc)}): ${stepped.stderr.slice(0, 160)}`);
 		}
 	}
@@ -4386,6 +4522,7 @@ async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineSta
 		event(ledger, `released claim: ${ledger.bead} ${target}, no assignee (was ${assignee} at ${status ?? "unknown status"})`);
 		return null;
 	}
+	if (requireStamp && reached !== null) return skip(`conditional release refused (rc ${String(reached.rc)}): ${reached.stderr.slice(0, 160)}`);
 	const cleared = await update("--assignee", "");
 	if (reached === null && from === target && cleared.rc === 0) {
 		event(ledger, `released claim: ${ledger.bead} already ${target}, assignee cleared (was ${assignee})`);
@@ -4399,6 +4536,17 @@ async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineSta
 
 /** Fail the ledger into a terminal state, release custody, comment, and post one blocker mention. */
 async function terminal(env: Env, ledger: PipelineLedger, path: string, state: PipelineState, detail: string, timeoutS: number): Promise<PipelineResult> {
+	if (state === REWORK_EXHAUSTED) {
+		// A would-be exhausted handoff needs a named durable owner and the action before anything is published; without one it is refused, not published unowned.
+		const routed = await reworkExhaustedHandoff(ledger, detail);
+		if ("refusal" in routed) {
+			state = "BLOCKED:handoff-owner";
+			detail = `rework-exhausted handoff refused: ${routed.refusal}; ${detail}`;
+		} else {
+			ledger.handoff = routed.handoff;
+			detail = `${detail}; intended handoff: owner ${routed.handoff.owner}, action ${routed.handoff.action}`;
+		}
+	}
 	ledger.state = state;
 	ledger.tokensTotal = sumTokens(ledger);
 	event(ledger, `${state}: ${detail}`);
@@ -4410,9 +4558,14 @@ async function terminal(env: Env, ledger: PipelineLedger, path: string, state: P
 	const code = state.startsWith("BLOCKED:") ? state : state.startsWith("PARKED:") ? state : `BLOCKED:${state}`;
 	if (state !== "CLOSED") {
 		await blockedComment(env, ledger, code, detail, timeoutS);
-		const unreleased = await releaseClaim(env, ledger, state, timeoutS);
-		if (unreleased !== null) detail = `${detail}; ${unreleased}`;
-		await postBlocker(env, ledger, code, detail, timeoutS);
+		const handoff = state === REWORK_EXHAUSTED ? ledger.handoff : undefined;
+		const handoffFailure = handoff === undefined ? null : await handOffReworkExhausted(env, ledger, handoff, timeoutS);
+		if (handoffFailure !== null) detail = `${detail}; ${handoffFailure}`;
+		if (handoff === undefined || handoffFailure !== null) {
+			const unreleased = await releaseClaim(env, ledger, state, timeoutS, handoffFailure !== null);
+			if (unreleased !== null) detail = `${detail}; ${unreleased}`;
+		}
+		await postBlocker(env, ledger, code, detail, timeoutS, handoffFailure !== null);
 		writeLedgerAtomic(path, ledger);
 	}
 	return {

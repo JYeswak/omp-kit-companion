@@ -7,19 +7,19 @@ import {
 
 setDefaultTimeout(LAND_DEFAULT_TIMEOUT_MS);
 
-test("Herdr identity can land only its exact current reservation", () => {
+test("Herdr identity cannot acquire another seat's exact current reservation", () => {
 	const { work, fakeBin } = fixture();
 	writeFileSync(join(work, "owned.txt"), "unpublished Herdr change\n");
 	const head = git(work, ["rev-parse", "HEAD"]).trim();
 	const remote = remoteHead(work);
 	const index = readFileSync(join(work, ".git", "index"));
-	const hold = [{ agent: "HerdrAgent", path: "peer.txt", exclusive: true, remaining_seconds: 3600 }];
+	const hold = [{ agent: "OtherAgent", path: "owned.txt", exclusive: true, remaining_seconds: 3600 }];
 	const run = command(work, landArgs("owned.txt"), hold, {
 		amDir: fakeBin, claimed: "HerdrAgent", tmuxPane: null,
 		herdrEnv: "1", herdrPaneId: "w2:p3", registeredHerdrPane: "w2:p3", herdrAgent: "HerdrAgent",
 	});
 	expect(run.status).not.toBe(0);
-	expect(responseCode(run.body)).toBe("RESERVATION_REQUIRED");
+	expect(responseCode(run.body)).toBe("RESERVATION_HELD_BY_OTHER");
 	expect(git(work, ["rev-parse", "HEAD"]).trim()).toBe(head);
 	expect(remoteHead(work)).toBe(remote);
 	expect(readFileSync(join(work, ".git", "index"))).toEqual(index);
@@ -68,15 +68,15 @@ test("refuses ambiguous Herdr and outer-pane identity markers before mutation", 
 	expect(readFileSync(join(work, "owned.txt"), "utf8")).toBe("unpublished Herdr change\n");
 });
 
-test("refuses a Tern caller without a covering lease", () => {
+test("refuses a Tern caller whose requested path is covered by a foreign lease", () => {
 	const { work, fakeBin } = fixture();
 	writeFileSync(join(work, "owned.txt"), "unpublished change\n");
-	const hold = [{ agent: "OtherAgent", path: "elsewhere.txt", exclusive: true, remaining_seconds: 3600 }];
+	const hold = [{ agent: "OtherAgent", path: "owned.txt", exclusive: true, remaining_seconds: 3600 }];
 	const head = git(work, ["rev-parse", "HEAD"]).trim();
 	const index = readFileSync(join(work, ".git", "index"));
 	const run = command(work, landArgs("owned.txt"), hold, { amDir: fakeBin, tmuxPane: null, ternPane: "1756641624115", ternAgent: "TernAgent", claimed: "TernAgent" });
 	expect(run.status).not.toBe(0);
-	expect(responseCode(run.body)).toBe("RESERVATION_REQUIRED");
+	expect(responseCode(run.body)).toBe("RESERVATION_HELD_BY_OTHER");
 	expect(git(work, ["rev-parse", "HEAD"]).trim()).toBe(head);
 	expect(readFileSync(join(work, ".git", "index"))).toEqual(index);
 	expect(readFileSync(join(work, "owned.txt"), "utf8")).toBe("unpublished change\n");

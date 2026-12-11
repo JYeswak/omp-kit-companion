@@ -179,6 +179,10 @@ export interface BoardResConfig {
 /** `renewed` is set on a granted hold that reserve found already held by the same holder and extended in place. */
 export interface Hold { id: string; path: string; holder: string; exclusive: boolean; until: number; renewed?: true }
 export interface Grant { granted: Hold[]; conflicts: Hold[] }
+export interface LandGrant extends Grant {
+	/** Single settlement (safe to await again): ends only this call's epoch/token claims. TTL bounds abandoned ones. */
+	release(): Promise<void>;
+}
 interface Token { epoch: number; token: string }
 /** A create whose outcome is not yet known: the Board idempotency key and claim token it was sent with. */
 interface Pending { key: string; token: string; text: string; lease: number; at: number }
@@ -504,11 +508,22 @@ export class BoardReservations {
 	 * arbitrates the claims it created; if the rescan itself fails, every claim created in the call is ended.
 	 */
 	async reserve(project: ReservationProject, holder: string, paths: readonly string[], ttlS = 3600, reason = ""): Promise<Grant> {
+		const { granted, conflicts } = await this.reserveClaims(project, holder, paths, ttlS, reason, false);
+		return { granted, conflicts };
+	}
+
+	/** A land borrows existing coverage without renewing it and retains no new claims on refusal. */
+	async reserveForLand(project: ReservationProject, holder: string, paths: readonly string[], reason: string): Promise<LandGrant> {
+		return this.reserveClaims(project, holder, paths, LEASE_MAX_S, reason, true);
+	}
+
+	private async reserveClaims(project: ReservationProject, holder: string, paths: readonly string[], ttlS: number, reason: string, atomic: boolean): Promise<LandGrant> {
 		const scope = await resolveBoardScope(project);
 		const channel = scope.channel;
 		const profile = boardProfile(holder);
 		const lease = Math.min(LEASE_MAX_S, Math.max(LEASE_MIN_S, Math.ceil(ttlS)));
-		if (!paths.length) return { granted: [], conflicts: [] };
+		const empty = (conflicts: Hold[] = []): LandGrant => ({ granted: [], conflicts, async release() {} });
+		if (!paths.length) return empty();
 		const holderLabel = holder.slice(0, LABEL_MAX);
 		interface Slot { path: string; qpath: string; labelPath: string; own?: Hold; granted?: Hold; refused: Hold[] }
 		interface Created { slot: Slot; id: string; tok: Token; until: number }
@@ -521,6 +536,7 @@ export class BoardReservations {
 		const firstOf = new Map<string, Slot>();
 		const slots = paths.map((path): Slot => {
 			const qpath = qualify(scope, path);
+			if (atomic && qpath.length > LABEL_MAX) throw new InventoryIncomplete("land reservation path exceeds the Board label limit");
 			return { path, qpath, labelPath: qpath.slice(0, LABEL_MAX), refused: [] };
 		});
 		const work: Slot[] = [];
@@ -529,6 +545,12 @@ export class BoardReservations {
 			firstOf.set(slot.labelPath, slot);
 			slot.refused = this.conflictsFor(initial.holds, holder, slot.qpath);
 			if (slot.refused.length) continue;
+			if (atomic) {
+				const own = initial.holds.find((h) => h.holder === holderLabel && h.exclusive && reservationPatternCovers(h.path, slot.qpath));
+				if (own) slot.granted = { ...own, path: slot.qpath, holder };
+				else work.push(slot);
+				continue;
+			}
 			// A1: the holder's own unexpired hold with a saved token is the hold: extend it in place, never create a second.
 			slot.own = initial.holds.find((h) => {
 				if (h.holder !== holderLabel || h.path !== slot.labelPath || !h.exclusive) return false;
@@ -537,11 +559,20 @@ export class BoardReservations {
 			});
 			work.push(slot);
 		}
+		if (atomic && work.length !== firstOf.size) {
+			const conflicts = [...firstOf.values()].flatMap((slot) => slot.refused);
+			if (conflicts.length) return empty(conflicts);
+		}
+		if (atomic && work.length) {
+			const pending = this.readJson<Record<string, Pending>>(this.pendingPath(profile), {});
+			if (work.some((slot) => pending[channel + "\n" + slot.labelPath]))
+				throw new ReservationUnresolved(channel, "a prior create is still unresolved");
+		}
 		// One lapse listing, read before any write. It must see every holder's lapse on the paths about to be
 		// created, so it is filtered by path when one path needs a create and unfiltered when several do.
 		const creating = work.filter((slot) => !slot.own);
 		let lapses: { path?: string; rows: TaskRow[] } | undefined;
-		if (creating.length) {
+		if (!atomic && creating.length) {
 			const only = creating.length === 1 ? creating[0]!.labelPath : undefined;
 			lapses = { path: only, rows: await this.readyTasks(channel, profile, only === undefined ? undefined : `path=${only}`, budget) };
 		}
@@ -576,7 +607,7 @@ export class BoardReservations {
 				// Reclaiming an old id could beat a newer hold whose post-claim check already passed.
 				const label = `path=${labels.path}`;
 				// Only a hold whose renewal was just refused reaches a create the one listing did not cover.
-				const listed = lapses && (lapses.path === undefined || lapses.path === labels.path)
+				const listed = atomic ? [] : lapses && (lapses.path === undefined || lapses.path === labels.path)
 					? lapses.rows : await this.readyTasks(channel, profile, label, inventoryBudget());
 				for (const t of listed) {
 					if (!t.exclusive || t.path !== labels.path) continue;
@@ -623,8 +654,8 @@ export class BoardReservations {
 					await this.disposeOwnClaim(channel, profile, won.id, won.tok, "could not persist reservation token");
 					throw new InventoryIncomplete("could not persist reservation token");
 				}
-				this.journalDrop(profile, channel, labels.path);
 				created.push({ slot, ...won });
+				this.journalDrop(profile, channel, labels.path);
 			}
 		} catch (error) {
 			// Claims already created are not left unarbitrated: they go through the rescan below, then this is rethrown.
@@ -644,11 +675,20 @@ export class BoardReservations {
 		};
 		if (created.length) {
 			let current: CompleteSnapshot;
+			const currentEpochs = atomic ? new Map<string, unknown>() : undefined;
 			try {
-				current = await this.scanClaimed(channel, inventoryBudget());
+				current = await this.scanClaimed(channel, inventoryBudget(), currentEpochs);
 			} catch (error) {
 				for (const claim of created) await end(claim, "reservation rescan incomplete");
 				throw outcome(error);
+			}
+			if (atomic) {
+				const conflicts = [...firstOf.values()].flatMap((slot) => this.conflictsFor(current.holds, holder, slot.qpath));
+				if (conflicts.length || failure) {
+					for (const claim of created) await end(claim, "land reservation did not acquire every path");
+					if (failure || unconfirmed.length) throw outcome();
+					return empty(conflicts);
+				}
 			}
 			const ended = new Set<string>();
 			for (const claim of created) {
@@ -660,12 +700,17 @@ export class BoardReservations {
 					continue;
 				}
 				const mine = current.holds.find((h) => h.id === id && h.holder === holderLabel && h.path === slot.labelPath && h.exclusive);
-				if (!mine || !Number.isFinite(claim.until)) {
+				if (!mine || !Number.isFinite(claim.until) || (currentEpochs && currentEpochs.get(id) !== claim.tok.epoch)) {
 					if (await end(claim, "created reservation not attested")) ended.add(id);
 					failure ??= { error: new InventoryIncomplete("created reservation missing or invalid on rescan") };
 					continue;
 				}
 				slot.granted = { ...mine, path: slot.qpath, holder };
+			}
+			if (atomic && (failure || [...firstOf.values()].some((slot) => !current.holds.some((h) =>
+				h.id === slot.granted?.id && h.holder === holderLabel && h.exclusive && reservationPatternCovers(h.path, slot.qpath))))) {
+				for (const claim of created) if (!ended.has(claim.id) && !unconfirmed.includes(claim)) await end(claim, "land reservation coverage was incomplete");
+				throw outcome(new InventoryIncomplete("could not attest coverage for every land path"));
 			}
 			try { this.publishSnapshot(channel, ended.size ? { ...current, holds: current.holds.filter((h) => !ended.has(h.id)) } : current); }
 			catch (error) {
@@ -686,7 +731,12 @@ export class BoardReservations {
 			if (first.granted) granted.push(first === slot ? first.granted : { ...first.granted, path: slot.qpath, renewed: true });
 			refused.push(...first.refused);
 		}
-		return { granted, conflicts: refused };
+		let settlement: Promise<void> | undefined;
+		return { granted, conflicts: refused, release: () => settlement ??= (async () => {
+			if (!atomic) return;
+			for (const claim of created) await end(claim, "land finished");
+			if (unconfirmed.length) throw outcome();
+		})() };
 	}
 
 	/** Extend leases of the holder's open holds (all, or those whose glob overlaps `paths`). */

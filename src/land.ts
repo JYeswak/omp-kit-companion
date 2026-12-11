@@ -23,8 +23,8 @@ import { convergeRepository } from "./converge.ts";
 import type { ConvergeResult } from "./converge.ts";
 import { defaultLiveness, defaultRunner, pushScratchOwed, resolveCheckoutRoot, type CheckoutRoot, type InspectDeps } from "./scratch.ts";
 import { type AttestedReservation } from "./fleet-guard/git.ts";
-import { readBoardHoldsSync, releaseBoardSync, reserveBoardSync } from "./fleet-guard/board-read.ts";
-import { globsOverlap } from "./fleet-guard/board-reservations.ts";
+import { readBoardHoldsSync } from "./fleet-guard/board-read.ts";
+import { BoardReservations, globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { reservationPatternCovers } from "./fleet-guard/reservations.ts";
 import { reapLandedCheckouts, listOvnfsCheckouts, diffOvnfsCheckout } from "./ovnfs-checkouts.ts";
 import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } from "./verify.ts";
@@ -1110,6 +1110,61 @@ function authorizedOwner(repo: string, paths: string[], _spawnEnv?: Record<strin
 	return { owner };
 }
 
+class LandHoldScope {
+	private readonly settlements: Array<() => Promise<void>> = [];
+	constructor(private readonly repo: string) {}
+
+	async acquire(paths: string[], reason: string, expectedOwner?: string): Promise<{ owner: string } | { error: CliResult }> {
+		const checked = authorizedOwner(this.repo, paths);
+		const changedOwner = () => ({ error: refused("OWNER_MISMATCH", "The live pane owner changed before saving", "Reacquire the correct identity and reservation; nothing was committed.") });
+		if (!("error" in checked)) return expectedOwner !== undefined && checked.owner !== expectedOwner ? changedOwner() : checked;
+		const issue = checked.error.errors?.[0];
+		if (issue?.code === "RESERVATION_HELD_BY_OTHER")
+			return { error: refused(issue.code, `${issue.message} Requested paths: ${paths.join(", ")}.`, issue.remediation ?? "Wait for the holder to release; no files were changed.") };
+		if (issue?.code !== "RESERVATION_REQUIRED") return checked;
+		const seat = landpipeSeat(this.repo);
+		if ("error" in seat) return seat;
+		if (expectedOwner !== undefined && seat.owner !== expectedOwner) return changedOwner();
+		if (paths.some((path) => /[?*[\]]/.test(path)))
+			return { error: refused("RESERVATION_REQUIRED", `Cannot automatically reserve a literal path containing a Board glob metacharacter: ${paths.join(", ")}`, "Supply exact existing custody for these paths before publishing.") };
+		try {
+			const grant = await new BoardReservations().reserveForLand(this.repo, seat.owner, paths, reason);
+			this.settlements.push(grant.release);
+			if (grant.conflicts.length) {
+				const conflicts = grant.conflicts.map((hold) => `${hold.path} is held by ${hold.holder}`).join(", ");
+				return { error: refused("RESERVATION_HELD_BY_OTHER", `Conflicting holds: ${conflicts}. Requested paths: ${paths.join(", ")}.`, "Wait for the holder to release; the land did not take custody.") };
+			}
+		} catch (error) {
+			return { error: refused("LAND_RESERVATION_UNVERIFIED", `Board acquisition did not complete: ${previewText(String(error), 300)}`, "Check the named Board claims before retrying; no files were changed.") };
+		}
+		const live = authorizedOwner(this.repo, paths);
+		return !("error" in live) && live.owner !== seat.owner ? changedOwner() : live;
+	}
+
+	async release(): Promise<string[]> {
+		const warnings: string[] = [];
+		for (const settle of this.settlements.splice(0)) {
+			try { await settle(); } catch (error) {
+				warnings.push(`LAND_RESERVATION_RELEASE_UNVERIFIED: ${previewText(String(error), 300)}`);
+			}
+		}
+		return warnings;
+	}
+}
+
+async function withLandHolds(repo: string, run: (holds: LandHoldScope) => Promise<CliResult>): Promise<CliResult> {
+	const holds = new LandHoldScope(repo);
+	try {
+		const result = await run(holds);
+		const warnings = await holds.release();
+		return warnings.length ? { ...result, warnings: [...(result.warnings ?? []), ...warnings] } : result;
+	} catch (error) {
+		const warnings = await holds.release();
+		if (warnings.length) process.stderr.write(`${warnings.join("\n")}\n`);
+		throw error;
+	}
+}
+
 function normalizePaths(value: string | true | undefined, repo: string): string[] | CliResult {
 	if (typeof value !== "string" || value.length === 0) return refused("LAND_PATHS_REQUIRED", "land needs one or more --paths PATH values", "Repeat --paths for each exact repository-relative file.");
 	const paths = value.split("\n");
@@ -1288,7 +1343,7 @@ function landMessage(request: ParsedCommand): string | null {
 	}
 }
 
-async function landPatchCommand(repo: string, request: ParsedCommand): Promise<CliResult> {
+async function landPatchCommand(repo: string, request: ParsedCommand, holds: LandHoldScope): Promise<CliResult> {
 	const message = request.flags.get("--message");
 	if (typeof message !== "string" || message.trim().length === 0) return refused("LAND_MESSAGE_REQUIRED", "land needs a nonempty --message", "Pass the commit message; nothing was published.");
 	const patchValue = request.flags.get("--patch");
@@ -1342,7 +1397,7 @@ async function landPatchCommand(repo: string, request: ParsedCommand): Promise<C
 	if (renamed.length > 0) return refused("LAND_PATCH_RENAMED", `The patch renames files and only content hunks land: ${renamed.join(", ")}`, "Regenerate the patch without renames or copies; nothing was published.");
 	const paths = normalizePatchPaths(selection.map((entry) => entry.path), repo);
 	if (!Array.isArray(paths)) return paths;
-	const owner = authorizedOwner(repo, paths);
+	const owner = await holds.acquire(paths, "land --patch");
 	if ("error" in owner) return owner.error;
 	const currentOwner = authorizedOwner(repo, paths);
 	if ("error" in currentOwner) return currentOwner.error;
@@ -2217,20 +2272,6 @@ function landpipeForeignHolders(repo: string, seat: string, paths: string[]): { 
 	return { blockers };
 }
 
-/** Reserve the touched paths as this seat on the Board, then verify. */
-function landpipeReserve(repo: string, seat: string, paths: string[], bead: string): { owner: string } | { finding: string } {
-	const grant = reserveBoardSync(repo, seat, paths, bead, LANDPIPE_RESERVE_DEADLINE_S);
-	if (!grant.ok) return { finding: `reserve: the Board refused the reservation (${grant.conflicts.length ? grant.conflicts.map((hold) => `${hold.path} held by ${hold.holder}`).join(", ") : grant.why})` };
-	const checked = authorizedOwner(repo, paths);
-	if ("error" in checked) return { finding: `reserve: the grant did not verify (${checked.error.errors?.[0]?.code ?? "RESERVATION_UNREADABLE"})` };
-	return { owner: checked.owner };
-}
-
-/** Best-effort release of this seat's reservation on every non-land exit; never throws. */
-function landpipeRelease(repo: string, seat: string, paths: string[]): void {
-	try { releaseBoardSync(repo, seat, paths, LANDPIPE_RESERVE_DEADLINE_S); } catch { /* the grant lapses on its TTL; release is hygiene */ }
-}
-
 /** Route FIX findings to the author: always a checkout file, plus best-effort mail to the author seat. Never the lead. */
 function landpipeRouteToAuthor(repo: string, checkout: string, seat: string, author: string | null, bead: string, subject: string, findings: string[]): { routed: string[]; text: string } {
 	const routed: string[] = [];
@@ -2254,6 +2295,10 @@ function landpipeRouteToAuthor(repo: string, checkout: string, seat: string, aut
 }
 
 export async function landReviewAutoCommand(repo: string, request: ParsedCommand, deps: LandReviewDeps = defaultLandReviewDeps): Promise<CliResult> {
+	return withLandHolds(repo, (holds) => landReviewOwned(repo, request, deps, holds));
+}
+
+async function landReviewOwned(repo: string, request: ParsedCommand, deps: LandReviewDeps, holds: LandHoldScope): Promise<CliResult> {
 	const review = request.flags.get("--review");
 	if (review !== "auto") return refused("INVALID_FLAG", "--review only accepts auto", "Run omp-kit land --checkout NAME --bead ID --review auto --message MSG --apply --yes; nothing was published.");
 	if (request.flags.get("--paths") !== undefined || request.flags.get("--patch") !== undefined || request.flags.get("--base") !== undefined)
@@ -2269,10 +2314,7 @@ export async function landReviewAutoCommand(repo: string, request: ParsedCommand
 	const seat = seated.owner;
 	const checkoutDir = deps.checkoutDir(repo, checkoutName);
 	if (checkoutDir === null) return refused("LAND_PATH_UNAVAILABLE", `Unknown checkout: ${checkoutName}`, "Name a checkout from `ovnfs ls`; nothing was published.");
-	let reserved = false;
-	const release = (paths: string[]): void => { if (reserved) { landpipeRelease(repo, seat, paths); reserved = false; } };
-	const failRoute = (findings: string[], author: string | null, code = "COMMIT_GATE_REFUSED", paths: string[] = []) => {
-		release(paths);
+	const failRoute = (findings: string[], author: string | null, code = "COMMIT_GATE_REFUSED") => {
 		const routed = landpipeRouteToAuthor(repo, checkoutDir, seat, author, bead, `LANDPIPE1 FIX for ${bead}`, findings);
 		return {
 			code: 1,
@@ -2292,7 +2334,7 @@ export async function landReviewAutoCommand(repo: string, request: ParsedCommand
 	const paths = seen.touched.map((entry) => entry.path);
 	const foreign = landpipeForeignHolders(repo, seat, paths);
 	if (!("unavailable" in foreign) && foreign.blockers.length > 0)
-		return failRoute(foreign.blockers.map((blocker) => `refused land: ${blocker}`), null);
+		return failRoute([...foreign.blockers.map((blocker) => `refused land: ${blocker}`), `Requested paths: ${paths.join(", ")}`], null);
 	const beadRead = deps.beadText(bead);
 	if (!beadRead.ok) return failRoute([beadRead.finding], null);
 	const author = beadRead.author;
@@ -2326,31 +2368,30 @@ export async function landReviewAutoCommand(repo: string, request: ParsedCommand
 	if (!ran.ok) return failRoute([ran.finding], author);
 	const parsed = landpipeParseReview(ran.text);
 	if (parsed.verdict !== "LAND") return failRoute(parsed.findings, author);
-	const granted = landpipeReserve(repo, seat, paths, bead);
-	if (!("owner" in granted)) return failRoute([granted.finding], author);
-	reserved = true;
+	const granted = await holds.acquire(paths, bead, seat);
+	if ("error" in granted) return failRoute(granted.error.errors?.map(({ code, message }) => `${code}: ${message}`) ?? ["reserve: land custody was not established"], author);
 	let copied = 0;
 	for (const entry of seen.touched) {
-		if (copied >= LANDPIPE_COPY_BYTES) { const out = failRoute([`refused land: the checkout change exceeds ${LANDPIPE_COPY_BYTES} bytes`], author, "COMMIT_GATE_REFUSED", paths); return out; }
+		if (copied >= LANDPIPE_COPY_BYTES) return failRoute([`refused land: the checkout change exceeds ${LANDPIPE_COPY_BYTES} bytes`], author);
 		const from = join(checkoutDir, entry.path);
 		const to = join(repo, entry.path);
 		try {
 			const stat = lstatSync(from);
 			if (entry.status === "D" || !stat.isFile()) {
 				if (entry.status === "D") { try { rmSync(to); } catch { /* absent target is already deleted */ } continue; }
-				return failRoute([`refused land: ${entry.path} is not a regular file`], author, "COMMIT_GATE_REFUSED", paths);
+				return failRoute([`refused land: ${entry.path} is not a regular file`], author);
 			}
 			const bytes = readFileSync(from);
 			copied += bytes.length;
-			if (copied > LANDPIPE_COPY_BYTES) return failRoute([`refused land: the checkout change exceeds ${LANDPIPE_COPY_BYTES} bytes`], author, "COMMIT_GATE_REFUSED", paths);
+			if (copied > LANDPIPE_COPY_BYTES) return failRoute([`refused land: the checkout change exceeds ${LANDPIPE_COPY_BYTES} bytes`], author);
 			mkdirSync(dirname(to), { recursive: true });
 			writeFileSync(to, bytes);
 		} catch {
-			return failRoute([`refused land: ${entry.path} could not be copied from the checkout`], author, "COMMIT_GATE_REFUSED", paths);
+			return failRoute([`refused land: ${entry.path} could not be copied from the checkout`], author);
 		}
 	}
 	const head = git(repo, ["rev-parse", "--verify", "HEAD^{commit}"]);
-	if (head.code !== 0) return failRoute(["refused land: local main has no readable commit"], author, "COMMIT_GATE_REFUSED", paths);
+	if (head.code !== 0) return failRoute(["refused land: local main has no readable commit"], author);
 	const reviewedMessage = await insertLandTrailers(repo, message, [`Review-Session: ${ran.summary}`, "Review-Verdict: LAND"])
 		?? `${message}\n\nReview-Session: ${ran.summary}\nReview-Verdict: LAND`;
 	const authoredCheckout = deps.checkoutDir === defaultCheckoutDir ? defaultCheckoutDir(repo, checkoutName, true) : checkoutDir;
@@ -2364,7 +2405,6 @@ export async function landReviewAutoCommand(repo: string, request: ParsedCommand
 	const data = result.data as Record<string, unknown>;
 	const overall = (result.data as { overall?: string } | null)?.overall;
 	if (overall !== "PUSHED") {
-		release(paths);
 		const prior = Array.isArray(result.errors) ? result.errors.map((entry) => `${entry.code}: ${entry.message}`) : [];
 		const refusedResult = failRoute([`refused land: ${prior.join("; ") || "publication was not verified"}`], author, "COMMIT_GATE_REFUSED");
 		return { ...refusedResult, data: { ...refusedResult.data, authored_on: authored.authoredOn } };
@@ -2906,7 +2946,7 @@ export async function acquireLandTipLock(
 	};
 }
 
-async function landExactParentCommand(repo: string, request: ParsedCommand): Promise<CliResult> {
+async function landExactParentCommand(repo: string, request: ParsedCommand, holds: LandHoldScope): Promise<CliResult> {
 	const started = performance.now();
 	const attempts: ExactLandAttemptTiming[] = [];
 	// The tip lock serializes the parent read, gate, push, and exact hosted readback.
@@ -2925,7 +2965,7 @@ async function landExactParentCommand(repo: string, request: ParsedCommand): Pro
 			lock.release();
 		};
 		try {
-			result = await landExactParentBody(repo, request, attempts, (event) => { published = event; }, releaseTipLock);
+			result = await landExactParentBody(repo, request, attempts, (event) => { published = event; }, releaseTipLock, holds);
 		} finally {
 			releaseTipLock();
 			timing.total = performance.now() - started;
@@ -2972,12 +3012,12 @@ function landCandidateRefs(repo: string): string[] {
 /** One exact-parent land, plus the bounded rebase retry that LANDREBASE1 puts in front of a moving tip. */
 async function landExactParentBody(
 	repo: string, request: ParsedCommand, attempts: ExactLandAttemptTiming[], deferTipEvent: (event: PublishedLandTip) => void,
-	releaseTipLock: () => void,
+	releaseTipLock: () => void, holds: LandHoldScope,
 ): Promise<CliResult> {
 	const attempt = (): Promise<CliResult> => {
 		const timing: ExactLandAttemptTiming = {};
 		attempts.push(timing);
-		return landExactParentAttempt(repo, { ...request, flags }, timing, deferTipEvent, releaseTipLock);
+		return landExactParentAttempt(repo, { ...request, flags }, timing, deferTipEvent, releaseTipLock, holds);
 	};
 	const pinsBefore = new Set(landCandidateRefs(repo));
 	let flags = new Map(request.flags);
@@ -3210,7 +3250,7 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 /** One attempt at publishing one exact-parent candidate; the retry loop above decides whether to run it again. */
 async function landExactParentAttempt(
 	repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming, deferTipEvent: (event: PublishedLandTip) => void,
-	releaseTipLock: () => void,
+	releaseTipLock: () => void, holds: LandHoldScope,
 ): Promise<CliResult> {
 	const attemptStarted = performance.now();
 	const value = request.flags.get("--exact-parent");
@@ -3250,7 +3290,7 @@ async function landExactParentAttempt(
 	const paths = candidateTouchedPaths(repo, candidate);
 	if (paths === null || paths.length === 0)
 		return refused("LAND_EXACT_PARENT_PATHS_UNREADABLE", "The commit's file list is empty or could not be read", "Name a reviewed commit that changes files; nothing was created or published.");
-	const owner = authorizedOwner(repo, paths);
+	const owner = await holds.acquire(paths, "land --exact-parent");
 	if ("error" in owner) return owner.error;
 	const body = git(repo, ["show", "-s", "--format=%B", candidate]);
 	if (body.code !== 0 || body.interrupted) return refused("LAND_ACTUAL_PARENT_UNREADABLE", "The commit message could not be read", "Repair the commit and retry; nothing was created or published.");
@@ -3590,23 +3630,23 @@ export async function landCommand(invoked: ParsedCommand): Promise<CliResult> {
 		const detail = error instanceof Error ? error.message : String(error);
 		return refused("SOURCE_ACT_REFUSED", detail, `Land refused the source act for ${repo}: ${detail}; no commit or publication was attempted.`);
 	}
-	return afterLand(repo, await landDispatch(repo, request));
+	return afterLand(repo, await withLandHolds(repo, (holds) => landDispatch(repo, request, holds)));
 }
 
 /** The route-specific half of land: every publishing route runs here, and landCommand sees its single result. */
-async function landDispatch(repo: string, request: ParsedCommand): Promise<CliResult> {
+async function landDispatch(repo: string, request: ParsedCommand, holds: LandHoldScope): Promise<CliResult> {
 	// One place for every route: `--message-file` was 49 UNKNOWN_FLAG refusals in the land logs, and callers
 	// had the message on disk already. Resolve it here so no route has to know about the flag.
 	const fileMessage = landMessage(request);
 	if (fileMessage !== null && request.flags.get("--message") === undefined) request.flags.set("--message", fileMessage);
-	if (request.flags.get("--exact-parent") !== undefined) return landExactParentCommand(repo, request);
-	if (request.flags.get("--patch") !== undefined) return landPatchCommand(repo, request);
-	if (request.flags.get("--review") !== undefined || request.flags.get("--bead") !== undefined) return landReviewAutoCommand(repo, request);
+	if (request.flags.get("--exact-parent") !== undefined) return landExactParentCommand(repo, request, holds);
+	if (request.flags.get("--patch") !== undefined) return landPatchCommand(repo, request, holds);
+	if (request.flags.get("--review") !== undefined || request.flags.get("--bead") !== undefined) return landReviewOwned(repo, request, defaultLandReviewDeps, holds);
 	const paths = normalizePaths(request.flags.get("--paths"), repo);
 	if (!Array.isArray(paths)) return paths;
 	const message = request.flags.get("--message");
 	if (typeof message !== "string" || message.trim().length === 0) return refused("LAND_MESSAGE_REQUIRED", "land needs a nonempty --message", "Pass the commit message; nothing was published.");
-	const owner = authorizedOwner(repo, paths);
+	const owner = await holds.acquire(paths, "land --paths");
 	if ("error" in owner) return owner.error;
 	for (const path of paths) {
 		const staged = git(repo, ["diff", "--cached", "--quiet", "HEAD", "--", `:(literal)${path}`]);

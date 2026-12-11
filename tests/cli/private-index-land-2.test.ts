@@ -73,7 +73,7 @@ for (const [reason, hold, agent, claimed] of reservationRefusalCases) {
 		expect(readFileSync(join(work, ".git", "index"))).toEqual(index);
 	});
 }
-test("refuses an unreachable Board and uncovered paths", () => {
+test("refuses an unreachable Board and does not publish an unchanged path", () => {
 	const { work, fakeBin } = fixture();
 	writeFileSync(join(work, "owned.txt"), "unpublished change\n");
 	const hold = [{ agent: "DarkFern", path: "owned.txt", exclusive: true, remaining_seconds: 3600 }];
@@ -92,7 +92,9 @@ test("refuses an unreachable Board and uncovered paths", () => {
 	}
 	const uncovered = command(work, landArgs("untouched.txt"), hold, { amDir: fakeBin });
 	expect(uncovered.status).not.toBe(0);
-	expect(responseCode(uncovered.body)).toBe("RESERVATION_REQUIRED");
+	expect(responseCode(uncovered.body)).toBe("LAND_NO_CHANGES");
+	expect(git(work, ["rev-parse", "HEAD"]).trim()).toBe(head);
+	expect(git(work, ["ls-remote", "origin", "refs/heads/main"]).trim()).toBe(remote);
 }, 15_000);
 
 test("refuses a partially staged reserved path instead of publishing staged and unstaged peer content", () => {

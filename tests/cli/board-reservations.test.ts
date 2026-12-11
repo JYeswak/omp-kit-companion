@@ -205,6 +205,111 @@ function traceFetch(replace?: (url: URL, init?: RequestInit) => Response | Promi
 	return { gets, posts, doFetch };
 }
 
+test("LANDHOLDS1 planted: a conflict on the last path leaves every existing grant untouched", async () => {
+	const { board, make } = setup();
+	const ours = addTask(board, "keep/**", "SeatA");
+	const theirs = addTask(board, "last.ts", "SeatB");
+	const before = [ours, theirs].map((task) => ({ ...task }));
+	const trace = traceFetch();
+	const result = await make("a", trace.doFetch).reserveForLand("omp-kit", "SeatA", ["keep/file.ts", "new.ts", "last.ts"], "LANDHOLDS1");
+	expect(result.granted).toEqual([]);
+	expect(result.conflicts.map((hold) => [hold.id, hold.path, hold.holder])).toEqual([[String(theirs.id), "last.ts", "SeatB"]]);
+	expect(trace.posts).toEqual([]);
+	expect(board.tasks).toEqual(before);
+});
+
+test("LANDHOLDS1 planted: a late foreign claim rolls back only this land's new grants", async () => {
+	const { board, make } = setup();
+	const ours = addTask(board, "keep/**", "SeatA");
+	let rival: FakeTask | undefined;
+	const trace = traceFetch((url, init) => {
+		if (url.pathname === "/api/board/tasks" && init?.method === "POST" &&
+			JSON.parse(String(init.body)).labels.path === "last.ts") {
+			expect(board.tasks.find((task) => task.labels.path === "new.ts")?.state).toBe("claimed");
+			rival = addTask(board, "last.ts", "SeatB");
+		}
+		return undefined;
+	});
+	const result = await make("a", trace.doFetch).reserveForLand("omp-kit", "SeatA", ["keep/file.ts", "new.ts", "last.ts"], "LANDHOLDS1");
+	expect(result.granted).toEqual([]);
+	expect(result.conflicts.map((hold) => hold.id)).toEqual([String(rival!.id)]);
+	expect(board.tasks.filter((task) => task.state === "claimed")).toEqual([ours, rival!]);
+	expect(board.tasks.filter((task) => task.state === "completed").map((task) => task.labels.path)).toEqual(["new.ts", "last.ts"]);
+	expect(trace.posts.filter((path) => path.endsWith("/complete"))).toHaveLength(2);
+});
+
+test("LANDHOLDS1 releasing successful coverage retains an earlier matching glob", async () => {
+	const { board, make } = setup();
+	const ours = addTask(board, "keep/**", "SeatA");
+	const before = { ...ours };
+	const trace = traceFetch();
+	const grant = await make("a", trace.doFetch).reserveForLand("omp-kit", "SeatA", ["keep/file.ts", "one.ts", "two.ts"], "LANDHOLDS1");
+	expect(grant.conflicts).toEqual([]);
+	expect(grant.granted.map((hold) => hold.path)).toEqual(["keep/file.ts", "one.ts", "two.ts"]);
+	await grant.release();
+	await grant.release();
+	expect(board.tasks.filter((task) => task.state === "claimed")).toEqual([before]);
+	expect(trace.posts).toEqual([
+		"/api/board/tasks", "/api/board/tasks",
+		...grant.granted.slice(1).map(({ id }) => `/api/board/tasks/${id}/complete`),
+	]);
+});
+
+test("LANDHOLDS1 a late transport failure unwinds witnessed new holds without changing an existing claim", async () => {
+	const { board, make } = setup();
+	const ours = addTask(board, "keep/**", "SeatA");
+	const trace = traceFetch((url, init) => {
+		if (url.pathname === "/api/board/tasks" && init?.method === "POST" &&
+			JSON.parse(String(init.body)).labels.path === "last.ts") {
+			throw new Error("fixture lost request before reaching the Board");
+		}
+		return undefined;
+	});
+	await expect(make("a", trace.doFetch).reserveForLand("omp-kit", "SeatA", ["keep/file.ts", "new.ts", "last.ts"], "LANDHOLDS1"))
+		.rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
+	expect(board.tasks.filter((task) => task.state === "claimed")).toEqual([ours]);
+	expect(board.tasks.find((task) => task.labels.path === "new.ts")?.state).toBe("completed");
+});
+
+test("LANDHOLDS1 a replaced epoch is never admitted or ended by the stale claimant", async () => {
+	const { board, make } = setup();
+	let replaced: FakeTask | undefined;
+	const trace = traceFetch((url) => {
+		if (url.searchParams.get("state") === "claimed" && !replaced) {
+			replaced = board.tasks.find((task) => task.labels.path === "epoch.ts");
+			if (replaced) {
+				replaced.epoch++;
+				replaced.token = "replacement";
+			}
+		}
+		return undefined;
+	});
+	await expect(make("a", trace.doFetch).reserveForLand("omp-kit", "SeatA", ["epoch.ts", "other.ts"], "LANDHOLDS1"))
+		.rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
+	expect(replaced).toMatchObject({ state: "claimed", epoch: 2, token: "replacement" });
+	expect(board.tasks.find((task) => task.labels.path === "other.ts")?.state).toBe("completed");
+});
+
+test("LANDHOLDS1 an unresolved prior create does not become a new land-owned claim", async () => {
+	const { board, make } = setup();
+	const previous = idemBoard(board, "before");
+	await expect(make("a", previous.doFetch).reserve("omp-kit", "SeatA", ["pending.ts"]))
+		.rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
+	const trace = traceFetch();
+	await expect(make("a", trace.doFetch).reserveForLand("omp-kit", "SeatA", ["new.ts", "pending.ts"], "LANDHOLDS1"))
+		.rejects.toThrow("prior create is still unresolved");
+	expect(board.tasks).toEqual([]);
+	expect(trace.posts).toEqual([]);
+});
+
+test("LANDHOLDS1 oversize path labels refuse rather than covering a truncated different path", async () => {
+	const { make } = setup();
+	const trace = traceFetch();
+	await expect(make("a", trace.doFetch).reserveForLand("omp-kit", "SeatA", ["new.ts", "x".repeat(201)], "LANDHOLDS1"))
+		.rejects.toThrow("path exceeds the Board label limit");
+	expect(trace.posts).toEqual([]);
+});
+
 function snapshotFile(dir: string, taskChannel = channel) {
 	return join(dir, "a", `${boardChannelFileKey(taskChannel)}.lastgood.json`);
 }

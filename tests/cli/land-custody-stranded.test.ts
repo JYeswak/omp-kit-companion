@@ -63,7 +63,7 @@ test("LANDSTRANDED1 planted: a lapse before commit leaves no commit and reports 
 	const { work, fakeBin } = fixture();
 	const base = remoteHead(work);
 	writeFileSync(join(work, "owned.txt"), "base owned\nunlandable change\n");
-	const run = command(work, strandedArgs(), [], { amDir: fakeBin });
+	const run = command(work, strandedArgs(), [{ ...hold[0], reads: 1 }], { amDir: fakeBin });
 	expect(run.status, JSON.stringify(run.body)).toBe(1);
 	expect(responseCode(run.body)).toBe("RESERVATION_REQUIRED");
 	const data = run.body.data as Record<string, unknown>;

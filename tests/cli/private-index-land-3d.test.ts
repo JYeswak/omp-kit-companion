@@ -17,14 +17,14 @@ setDefaultTimeout(LAND_DEFAULT_TIMEOUT_MS);
 // inline suite's refusals, so this file opts in for every land command it runs.
 process.env.PRE_PUSH_FULL_SUITE = "push";
 
-test("refuses a patch naming a path outside the owner reservation", () => {
+test("refuses a patch naming a path held by a different owner", () => {
 	const setup = hunkSetup("shift");
 	const { work, fakeBin, base, patch } = setup;
 	const originBefore = remoteHead(work);
-	const hold = [{ agent: "DarkFern", path: "peer.txt", exclusive: true, remaining_seconds: 3600 }];
+	const hold = [{ agent: "OtherSeat", path: "service.txt", exclusive: true, remaining_seconds: 3600 }];
 	const run = command(work, ["--patch", patch, "--message", "feat(land): uncovered selection [test]", "--apply", "--yes"], hold, { amDir: fakeBin });
 	expect(run.status).toBe(1);
-	expect(responseCode(run.body)).toBe("RESERVATION_REQUIRED");
+	expect(responseCode(run.body)).toBe("RESERVATION_HELD_BY_OTHER");
 	const errors = run.body.errors as { message: string }[];
 	expect(errors[0]?.message ?? "").toContain("service.txt");
 	expect(remoteHead(work)).toBe(originBefore);

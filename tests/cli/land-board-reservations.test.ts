@@ -74,9 +74,13 @@ test("BOARDLAND1 your own reservation proceeds past the reservation step and lan
 	expect(data !== null && typeof data === "object" && "overall" in data ? data.overall : undefined).toBe("PUSHED");
 });
 
-test("BOARDLAND1 no reservation at all refuses RESERVATION_REQUIRED, not a pass", () => {
+test("BOARDLAND1 no reservation at all: the land takes the holds it needs from a healthy Board and lands, instead of refusing", () => {
 	const { run } = land([]);
-	expect(responseCode(run().body)).toBe("RESERVATION_REQUIRED");
+	const result = run();
+	expect(result.status, JSON.stringify(result.body)).toBe(0);
+	expect(responseCode(result.body)).toBeUndefined();
+	const data: unknown = result.body.data;
+	expect(data !== null && typeof data === "object" && "overall" in data ? data.overall : undefined).toBe("PUSHED");
 });
 
 test("BOARDLAND1 Board down with no snapshot refuses BOARD_UNREACHABLE and says so", () => {
