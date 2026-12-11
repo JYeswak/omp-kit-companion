@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runSync } from "./kitlib/run.ts";
+import { ownedTmp } from "./kitlib/tmp.ts";
 
 const PACKAGE_NAME = "@oh-my-pi/pi-coding-agent";
 const MATCHER_FILES = ["export/ttsr.ts", "capability/rule.ts", "discovery/helpers.ts"];
@@ -96,11 +96,22 @@ export function cachedOmpPackage(version: string, env: Record<string, string | u
 }
 
 function defaultInstall(cwd: string, spec: string, env: Record<string, string | undefined>) {
-	const cacheDir = join(cwd, ".bun-cache");
-	const run = spawnSync("bun", ["add", spec, "--exact", "--ignore-scripts", `--cache-dir=${cacheDir}`], {
-		cwd, encoding: "utf8", timeout: 600_000, env: { PATH: env.PATH ?? "", HOME: env.HOME ?? "", TMPDIR: env.TMPDIR ?? "" },
-	});
-	return { status: run.status, output: `${run.stdout ?? ""}${run.stderr ?? ""}` };
+	// A killed kit must not retire a directory still used by Bun. The exec trampoline
+	// lends descriptor 3 to the package manager without adding a process or shell interpolation.
+	const extraction = ownedTmp("omp-source-extract", { autoCleanup: false });
+	try {
+		const result = runSync(["/bin/sh", "-c",
+			'exec 3< "$1" || exit 126; exec bun add "$2" --exact --ignore-scripts --cache-dir="$1/cache"',
+			"omp-source-extract", extraction.path, spec,
+		], {
+			// product-deadline: keep the existing ten-minute bound for a cold registry install.
+			cwd, deadline_s: 600, env: { PATH: env.PATH ?? "", HOME: env.HOME ?? "", TMPDIR: extraction.path },
+		});
+		const decoder = new TextDecoder();
+		return { status: result.rc, output: decoder.decode(result.stdout) + decoder.decode(result.stderr) };
+	} finally {
+		extraction.cleanup();
+	}
 }
 
 function lockIntegrity(versionDir: string, version: string): string | null {
@@ -174,7 +185,6 @@ export function ensureOmpSource(version: string, env: Record<string, string | un
 		if (missingRuntime.length) throw new Error(`installed ${spec} lacks required runtime source: ${missingRuntime.join(", ")}`);
 		const integrity = lockIntegrity(staging, version);
 		if (!integrity) throw new Error(`bun.lock has no sha512 integrity for ${spec}`);
-		rmSync(join(staging, ".bun-cache"), { recursive: true, force: true });
 		const receipt = { package: PACKAGE_NAME, version, integrity, installed_at: (deps.now ?? (() => new Date()))().toISOString(), installer: "bun add --exact --ignore-scripts" };
 		writeFileSync(join(staging, ".verified.json"), `${JSON.stringify(receipt, null, 1)}\n`);
 		const final = join(root, version);

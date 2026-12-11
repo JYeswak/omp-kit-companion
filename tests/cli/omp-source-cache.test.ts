@@ -6,7 +6,8 @@ import { cachedOmpPackage, ensureOmpSource } from "../../src/omp-source-cache.ts
 import { resolveOmpIdentity, verifyTernOmpSource } from "../../src/paths.ts";
 import { resolveOmpSource } from "../../scripts/rule-class.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
-import { fixtureDeadlineS } from "./fixture-process.ts";
+import { applyScratch, defaultLiveness, defaultRunner } from "../../src/scratch.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 afterAll(cleanupAllOwnedTmp);
 
 // Real paths: macOS tmpdir() sits under the /var -> /private/var symlink.
@@ -16,6 +17,115 @@ let n = 0;
 const fresh = () => join(base, `cache-${++n}`);
 const PKG = ["node_modules", "@oh-my-pi", "pi-coding-agent"];
 const OTEL_RUNTIME_ENTRY = "node_modules/@opentelemetry/api/dist/index.mjs";
+
+test("BUNEXTRACTOWNER1 contains the real cold install and retires failed and completed extraction", async () => {
+	const zone = fresh();
+	const home = join(zone, "home");
+	const ambient = join(zone, "ambient");
+	const tools = join(zone, "bin");
+	const cache = join(zone, "cache");
+	for (const dir of [home, ambient, tools]) mkdirSync(dir, { recursive: true });
+	const foreign = join(ambient, "foreign.keep");
+	writeFileSync(foreign, "not an extraction");
+	const version = "9.9.9";
+	const name = "@oh-my-pi/pi-coding-agent";
+	const otel = "@opentelemetry/api";
+	const pkg = { name, version, dependencies: { [otel]: "1.9.0" } };
+	const support = { name: otel, version: "1.9.0" };
+	const tar = async (files: Record<string, string>) => new Bun.Archive(files, { compress: "gzip" }).blob();
+	const archives = await Promise.all([
+		tar({ "package/package.json": JSON.stringify(pkg), "package/src/export/ttsr.ts": "export {};",
+			"package/src/capability/rule.ts": "export {};", "package/src/discovery/helpers.ts": "export {};" }),
+		tar({ "package/package.json": JSON.stringify(support), "package/dist/index.mjs": "export const context = {};" }),
+	]);
+	const integrity = await Promise.all(archives.map(async archive =>
+		"sha512-" + createHash("sha512").update(new Uint8Array(await archive.arrayBuffer())).digest("base64")));
+	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request, self) {
+		const path = decodeURIComponent(new URL(request.url).pathname);
+		for (const [i, manifest] of [pkg, support].entries()) {
+			if (path === "/" + i + ".tgz") return new Response(archives[i]);
+			if (path === "/" + manifest.name) return Response.json({ name: manifest.name, "dist-tags": { latest: manifest.version },
+				versions: { [manifest.version]: { ...manifest, dist: { tarball: new URL(i + ".tgz", self.url).href, integrity: integrity[i] } } } });
+		}
+		return new Response("fixture route not found", { status: 404 });
+	} });
+	try {
+		writeFileSync(join(home, ".npmrc"), "registry=" + server.url.href + "\n");
+		const trace = join(home, "installs.jsonl");
+		const ownerPrefix = "omp-source-extract.";
+		// Plant Bun's orphan shape in the actual child TMPDIR, then let stock Bun install the real local tarballs.
+		// A fixture-only failed install stops just after creating that same residue.
+		writeFileSync(join(tools, "bun"), [
+			"#!" + process.execPath,
+			'import { appendFileSync, existsSync, fstatSync, mkdirSync, readFileSync, statSync } from "node:fs";',
+			' import { join } from "node:path";',
+			"import { run } from " + JSON.stringify(join(import.meta.dir, "../../src/kitlib/run.ts")) + ";",
+			"const tmp = process.env.TMPDIR; const marker = join(tmp, '.owner');",
+			"const owned = existsSync(marker); const pin = owned ? fstatSync(3) : null; const dir = statSync(tmp);",
+			"const pinned = pin !== null && pin.dev === dir.dev && pin.ino === dir.ino;",
+			"const args = process.argv.slice(2);",
+			"appendFileSync(" + JSON.stringify(trace) + ", JSON.stringify({ tmp, cache: args.find(a => a.startsWith('--cache-dir=')), pinned, marker: owned ? readFileSync(marker, 'utf8') : null }) + '\\n');",
+			"mkdirSync(join(tmp, '.0123456789abcdef-00000000.pi-coding-agent'), { recursive: true });",
+			"if (args[1].endsWith('@9.9.8')) process.exit(27);",
+			"if (args[1].endsWith('@9.9.7')) { const owner = readFileSync(marker, 'utf8'); if (!owner.startsWith('pid=' + process.ppid + '\\n')) process.exit(28); process.kill(process.ppid, 'SIGKILL'); process.exit(29); }",
+			"const child = await run([" + JSON.stringify(process.execPath) + ", ...args], { deadline_s: " + fixtureDeadlineS(10) + " });",
+			"process.stdout.write(child.stdout); process.stderr.write(child.stderr); process.exit(child.rc ?? 1);",
+		].join("\n"), { mode: 0o700 });
+		const driver = "import { ensureOmpSource } from " + JSON.stringify(join(import.meta.dir, "../../src/omp-source-cache.ts")) +
+			"; console.log(ensureOmpSource(process.argv[1], process.env));";
+		const execute = (wanted: string) => runFixtureAsync([process.execPath, "-e", driver, wanted], { cwd: zone, env: { HOME: home, PATH: tools + ":/usr/bin:/bin", TMPDIR: ambient, OMP_KIT_OMP_SRC_CACHE: cache }, floor_s: 15 });
+		const readTrace = () => readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line));
+		const cold = await execute(version);
+		expect({ rc: cold.rc, stderr: new TextDecoder().decode(cold.stderr) }).toEqual({ rc: 0, stderr: "" });
+		const [completed] = readTrace();
+		expect(completed.tmp).toStartWith(join(ambient, ownerPrefix));
+		expect(completed.marker).toContain("label=omp-source-extract\n");
+		expect(completed.pinned).toBe(true);
+		expect(completed.cache).toBe("--cache-dir=" + join(completed.tmp, "cache"));
+		expect(existsSync(completed.tmp)).toBe(false);
+		expect(readdirSync(ambient)).toEqual(["foreign.keep"]);
+		const receipt = JSON.parse(readFileSync(join(cache, version, ".verified.json"), "utf8"));
+		expect(receipt.integrity).toBe(integrity[0]);
+		const warm = await execute(version);
+		expect(warm.rc).toBe(0);
+		expect(warm.stdout).toEqual(cold.stdout);
+		expect(readTrace()).toHaveLength(1);
+		const failed = await execute("9.9.8");
+		expect(failed.rc).toBe(1);
+		expect(new TextDecoder().decode(failed.stderr)).toContain("failed (exit 27)");
+		const [, aborted] = readTrace();
+		expect(aborted.tmp).toStartWith(join(ambient, ownerPrefix));
+		expect(aborted.marker).toContain("label=omp-source-extract\n");
+		expect(aborted.pinned).toBe(true);
+		expect(existsSync(aborted.tmp)).toBe(false);
+		expect(readdirSync(ambient)).toEqual(["foreign.keep"]);
+		expect(readdirSync(cache)).toEqual([version]);
+
+		const killed = await execute("9.9.7");
+		expect(killed.rc).toBe(-9);
+		const crashed = readTrace().at(-1);
+		expect(crashed.tmp).toStartWith(join(ambient, ownerPrefix));
+		expect(existsSync(crashed.tmp)).toBe(true);
+		const emptyRoot = join(zone, "no-other-scratch");
+		mkdirSync(emptyRoot);
+		const oldRoots = process.env.OMP_KIT_SCRATCH_ROOTS;
+		process.env.OMP_KIT_SCRATCH_ROOTS = emptyRoot;
+		try {
+			const result = applyScratch(home, { home, runtimeRepo: zone, systemTempBases: [ambient],
+				checkoutProbe: () => null, cursorStore: null, liveness: defaultLiveness(),
+				run: (argv, options) => defaultRunner(argv[0] === "lsof"
+					? ["lsof", "-a", "-p", String(process.pid), ...argv.slice(1)] : argv, options),
+			});
+			expect(result.applied.find(row => row.dir === crashed.tmp)?.action).toBe("REAP");
+			expect(existsSync(crashed.tmp)).toBe(false);
+			expect(readFileSync(foreign, "utf8")).toBe("not an extraction");
+			expect(cachedOmpPackage("9.9.7", { OMP_KIT_OMP_SRC_CACHE: cache })).toBeNull();
+		} finally {
+			if (oldRoots === undefined) Reflect.deleteProperty(process.env, "OMP_KIT_SCRATCH_ROOTS");
+			else process.env.OMP_KIT_SCRATCH_ROOTS = oldRoots;
+		}
+	} finally { server.stop(true); }
+}, fixtureDeadlineS(45) * 1000);
 function addOtelRuntime(versionDir: string): void {
 	const entry = join(versionDir, OTEL_RUNTIME_ENTRY);
 	mkdirSync(join(entry, ".."), { recursive: true });
@@ -42,8 +152,6 @@ function fakeInstall(opts: { version?: string; integrity?: string | null; matche
 		}
 		const integrity = opts.integrity === undefined ? "sha512-R7BaZ9wxsrQhxfYxt8bXczwmfDctUPklqSLAeDulbl716WxnVCSBe6MYIscyJ+oRq7bqsq+s+tDNEf1HWG/R6A==" : opts.integrity;
 		writeFileSync(join(cwd, "bun.lock"), `{\n  "packages": {\n    "@oh-my-pi/pi-coding-agent": ["@oh-my-pi/pi-coding-agent@${version}", "", {}${integrity ? `, "${integrity}"` : ""}],\n  }\n}\n`);
-		mkdirSync(join(cwd, ".bun-cache"), { recursive: true });
-		writeFileSync(join(cwd, ".bun-cache", "registry-data"), "temporary");
 		return { status: opts.status ?? 0, output: "installed" };
 	};
 	return { install, calls };
@@ -55,7 +163,6 @@ test("installs exactly the requested version once, then serves it from the cache
 	const pkg = ensureOmpSource("9.9.9", env, { install: fake.install });
 	expect(pkg).toBe(join(env.OMP_KIT_OMP_SRC_CACHE, "9.9.9", ...PKG));
 	expect(existsSync(join(env.OMP_KIT_OMP_SRC_CACHE, "9.9.9", ".verified.json"))).toBe(true);
-	expect(existsSync(join(env.OMP_KIT_OMP_SRC_CACHE, "9.9.9", ".bun-cache"))).toBe(false);
 	expect(ensureOmpSource("9.9.9", env, { install: fake.install })).toBe(pkg);
 	expect(fake.calls).toEqual(["@oh-my-pi/pi-coding-agent@9.9.9"]);
 	expect(readdirSync(env.OMP_KIT_OMP_SRC_CACHE).filter(name => name.includes("staging"))).toEqual([]);

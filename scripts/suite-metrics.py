@@ -36,7 +36,7 @@ JUDGING_FILES = (
     "scripts/test-role.json",
     "scripts/fresh-gate-ledger.py",
     "scripts/suite-hermetic-env.sh", "scripts/seed-sdk-source.ts", "tests/cli/kit-sdk-source.ts",
-    "src/omp-source-cache.ts", "src/kitlib/run.ts", "src/kitlib/pysafe-source.ts",
+    "src/omp-source-cache.ts", "src/kitlib/run.ts", "src/kitlib/pysafe-source.ts", "src/kitlib/tmp.ts",
     "scripts/kitlib_run.py", "scripts/kitlib_tmp.py",
     "scripts/fixed-env.sh",
     "scripts/pysafe.py", "scripts/kitlib-tmp.sh", "scripts/kitlib-proc.sh", "scripts/kitlib-shimpath.sh",
