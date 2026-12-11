@@ -49,7 +49,10 @@ test("HELDSCAN1: the retirement recheck holds on the prior path alone end to end
 	mkdirSync(home);
 	writeFileSync(join(dir, ".owner"), `pid=42001\nlabel=held\nrepo=${repo}\ncreated=2026-10-20T06:00:00Z\n`);
 	writeFileSync(join(dir, "payload"), "keep");
+	const previousState = process.env.XDG_STATE_HOME;
 	try {
+		// The real lock rejects group-readable state; don't use the operator's or CI runner's state.
+		process.env.XDG_STATE_HOME = join(repo, "state");
 		const deps: ApplyDeps = { home, run: () => ({ code: 1, stdout: "", stderr: "" }),
 			systemTempBases: [], liveness: { signalAlive: () => false, psVisible: () => false, processStart: () => null } };
 		const verdict = inspectOne(dir, root, { ...deps, lsofSnapshot: new Set() });
@@ -69,7 +72,7 @@ test("HELDSCAN1: the retirement recheck holds on the prior path alone end to end
 			return { code: 0, stdout, stderr: "" };
 		};
 		const held = applyReap(dir, root, verdict, { ...deps, lsofSnapshot: new Set(), run });
-		expect(pipes).toBe(2);
+		expect(pipes, JSON.stringify(held)).toBe(2);
 		const quarantine = quarantineDir(home);
 		for (const path of pipePaths) {
 			expect(path.startsWith(`${quarantine}/`), path).toBe(false);
@@ -79,6 +82,8 @@ test("HELDSCAN1: the retirement recheck holds on the prior path alone end to end
 		expect(existsSync(join(dir, "payload"))).toBe(true);
 		expect(readdirSync(quarantine)).toEqual([]);
 	} finally {
+		if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = previousState;
 		tmp.cleanup();
 	}
 }, fixtureDeadlineS(20) * 1000);
