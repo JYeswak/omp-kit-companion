@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,9 @@ import pysafe
 MAX_FLAKE_FILES = 3
 
 ROLES = ("base", "main")
+TIER_MANIFEST = ".github/release-test-tiers.json"
+TIER_MARKER = b"# release-test-tiers-v1"
+LONG_AFTER_MS = 10_000
 # VERDICTSIZE1: a main-role record holds per-file evidence for ~380 suites and grew past 1 MiB on 2026-11-02 (1,065,616
 # bytes for tree eab1fdfe66); at the old 1 MiB bound every PASS since then read back as MISS and no release could be cut.
 # 8 MiB keeps a bound with headroom for several times the current suite.
@@ -639,6 +643,65 @@ def excluded_paths(root: Path) -> set[str]:
     return {line.split("\t", 1)[0] for line in lines[1:] if line}
 
 
+def tier_document(source: dict, measured_ms: dict) -> dict:
+    if (not isinstance(source, dict) or source.keys() != {"commit", "tree", "verdict_sha256"}
+            or not valid_hex(source["commit"], (40, 64)) or not valid_hex(source["tree"], (40, 64))
+            or not valid_hex(source["verdict_sha256"], (64,)) or not isinstance(measured_ms, dict)
+            or not measured_ms):
+        raise ValueError("release tier manifest lacks a measured source")
+    for path, elapsed in measured_ms.items():
+        if (not QUARANTINE_PATH.fullmatch(path) or any(part in ("", ".", "..") for part in path.split("/"))
+                or type(elapsed) is not int or not 0 <= elapsed <= 86_400_000):
+            raise ValueError(f"invalid file timing: {path!r}")
+    return {"version": 1, "threshold_ms": LONG_AFTER_MS, "source": source, "measured_ms": measured_ms,
+            "long": sorted(path for path, elapsed in measured_ms.items() if elapsed > LONG_AFTER_MS)}
+
+
+def tier_bytes(document: dict) -> bytes:
+    return (json.dumps(document, sort_keys=True, indent=2, ensure_ascii=True) + "\n").encode()
+
+
+def release_tiers(raw: bytes, declared: set[str]) -> tuple[set[str], str]:
+    if len(raw) > MAX_RECORD_BYTES:
+        raise ValueError("release tier manifest exceeds its size limit")
+    manifest = json.loads(raw)
+    canonical = tier_document(manifest["source"], manifest["measured_ms"])
+    if raw != tier_bytes(canonical):
+        raise ValueError("release tier manifest differs from the generated timing projection")
+    return declared.difference(canonical["long"]), hashlib.sha256(raw).hexdigest()
+
+
+def tier_aware(root: Path) -> bool:
+    runner = root / "scripts/full-suite-verdict.sh"
+    return runner.is_file() and TIER_MARKER in runner.read_bytes().splitlines()
+
+
+def tier_aware_git(repo: Path, commit: str) -> bool:
+    git = ["git", "-C", str(repo)]
+    path = "scripts/full-suite-verdict.sh"
+    return bool(checked_run(git + ["ls-tree", commit, "--", path])) and TIER_MARKER in checked_run(
+        git + ["show", f"{commit}:{path}"]).splitlines()
+
+
+def generate_tiers(repo: Path, commit: str, target: str, path: Path, judge_root: Path) -> bytes:
+    if not valid_hex(commit, (40, 64)) or not valid_hex(target, (40, 64)):
+        raise ValueError("tier timing source and target must be full commits")
+    tree = text_output(checked_run(["git", "-C", str(repo), "rev-parse", f"{commit}^{{tree}}"]), "tree").strip()
+    entry, reason = validate_record(path, judge_root=judge_root, tree=tree, role="main",
+                                    repo=repo, commit=commit, historical=True, excuse=False)
+    if entry is None:
+        raise ValueError(f"cannot generate tiers from incomplete or mismatched evidence: {reason}")
+    if entry["evidence"].get("long_tier_manifest_sha256") is not None:
+        raise ValueError("a short release verdict cannot reclassify files it did not measure")
+    # A failing invocation is not a comparable timing sample. Keep those files in the required set.
+    # Ceil preserves the strict >10.000s boundary in the producer's millisecond evidence.
+    current = declared_suite_files_from_git(repo, target, "main")
+    milliseconds = {row["path"]: math.ceil(row["elapsed_ms"]) for row in entry["evidence"]["files"]
+                    if row["path"] in current and row["rc"] == 0}
+    return tier_bytes(tier_document({"commit": commit, "tree": tree,
+                                     "verdict_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}, milliseconds))
+
+
 def declared_suite_files(root: Path, role: str = "base") -> set[str]:
     declared: set[str] = set()
     # CATALOG1: extensions/ and src/ hold 54 Bun test files and tests/kit-gate one Python suite that no CI group
@@ -657,7 +720,7 @@ def declared_suite_files(root: Path, role: str = "base") -> set[str]:
         if base.is_dir():
             declared.update(path.relative_to(root).as_posix() for path in base.iterdir()
                             if path.is_file() and (path.name.endswith("_test.py") or path.name.endswith(".test.py")))
-    return declared if role == "main" else declared - excluded_paths(root)
+    return declared - excluded_paths(root) if role == "base" else declared
 
 
 def declared_suite_files_from_git(repo: Path, commit: str, role: str = "base") -> set[str]:
@@ -674,7 +737,7 @@ def declared_suite_files_from_git(repo: Path, commit: str, role: str = "base") -
     for directory in ("tests/cli/", "tests/scripts/", "tests/kit-gate/"):
         declared.update(path for path in paths if path.startswith(directory) and "/" not in path[len(directory):]
                         and (path.endswith("_test.py") or path.endswith(".test.py")))
-    if role != "main" and "scripts/gate-ci-only.tsv" in paths:
+    if role == "base" and "scripts/gate-ci-only.tsv" in paths:
         manifest = checked_run(["git", "-C", str(repo), "show", f"{commit}:scripts/gate-ci-only.tsv"])
         lines = text_output(manifest, "CI-only manifest").splitlines()
         excluded = {line.split("\t", 1)[0] for line in lines[1:] if line}
@@ -819,14 +882,22 @@ def validate_record(path: Path, *, judge_root: Path, tree: str | None = None, ro
             validate_remote(evidence["remote"], files, declared, metrics, producer, entry_runtime)
         elif not metrics.complete_records(files, declared, expected_judge=producer):
             raise ValueError("measured file evidence is incomplete")
+        expected_files = expected_digest = None
         if suite_root is not None:
             expected_files = declared_suite_files(suite_root, entry_role)
-            if set(declared) != expected_files:
-                raise ValueError("declared suite set differs from the exact source tree")
+            if entry_role == "main" and tier_aware(suite_root):
+                expected_files, expected_digest = release_tiers((suite_root / TIER_MANIFEST).read_bytes(), expected_files)
         elif repo is not None and commit is not None:
             expected_files = declared_suite_files_from_git(repo, commit, entry_role)
-            if set(declared) != expected_files:
-                raise ValueError("declared suite set differs from the exact commit tree")
+            if entry_role == "main" and tier_aware_git(repo, commit):
+                raw_manifest = checked_run(["git", "-C", str(repo), "show", f"{commit}:{TIER_MANIFEST}"])
+                expected_files, expected_digest = release_tiers(raw_manifest, expected_files)
+        if expected_files is not None and set(declared) != expected_files:
+            raise ValueError("declared suite set differs from the exact source tree and role")
+        reported_digest = evidence.get("long_tier_manifest_sha256")
+        if (reported_digest is not None and (entry_role != "main" or not valid_hex(reported_digest, (64,)))
+                or expected_files is not None and reported_digest != expected_digest):
+            raise ValueError("release tier manifest digest mismatch")
         count_names = ("bun_files", "bun_ran", "bun_fail", "shell_suites", "shell_fail", "py_suites", "py_fail")
         raw_counts = tuple(evidence.get(name) for name in count_names)
         counts: list[int] = []
@@ -1106,6 +1177,15 @@ def main() -> int:
     failing_cmd.add_argument("--log", required=True)
     required_cmd = actions.add_parser("local-required")
     required_cmd.add_argument("--suite-root", required=True)
+    required_cmd.add_argument("--release-set", action="store_true")
+    selection_cmd = actions.add_parser("tier-selection")
+    selection_cmd.add_argument("--suite-root", required=True)
+    generate_cmd = actions.add_parser("generate-tiers")
+    add_store_options(generate_cmd)
+    generate_cmd.add_argument("--commit", required=True)
+    generate_cmd.add_argument("--target", help="commit whose tracked file inventory receives this manifest")
+    generate_cmd.add_argument("--verdict", required=True)
+    generate_cmd.add_argument("--judge-root", required=True)
     excuse_cmd = actions.add_parser("quarantine-excuse")
     add_store_options(excuse_cmd)
     excuse_cmd.add_argument("--rows", required=True)
@@ -1142,11 +1222,27 @@ def main() -> int:
         except (OSError, ValueError, TypeError, KeyError) as error:
             print("VERDICT_STORE_ERROR: " + str(error), file=sys.stderr)
             return 2
-    if args.action == "local-required":
-        # SUITEREMOTE1: the declared files of this source tree a composed record judges on this host.
-        for name in local_required(declared_suite_files(Path(args.suite_root).expanduser().resolve(), "main")):
-            print(name)
-        return 0
+    if args.action in ("local-required", "tier-selection", "generate-tiers"):
+        try:
+            if args.action == "generate-tiers":
+                sys.stdout.buffer.write(generate_tiers(repository_root(args.repo), args.commit, args.target or args.commit,
+                                                       Path(args.verdict).resolve(), Path(args.judge_root).resolve()))
+                return 0
+            root = Path(args.suite_root).resolve()
+            declared = declared_suite_files(root, "main")
+            if args.action == "tier-selection" or args.release_set:
+                declared, digest = release_tiers((root / TIER_MANIFEST).read_bytes(), declared)
+            if args.action == "tier-selection":
+                print(digest)
+                names = sorted(declared)
+            else:
+                names = local_required(declared)
+            for name in names:
+                print(name)
+            return 0
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            print("RELEASE_TIER_INVALID: " + str(error), file=sys.stderr)
+            return 2
     if args.action == "failing-tests":
         # The runner's status rows arrive on stdin: the verdict removes its status file with the run state.
         try:

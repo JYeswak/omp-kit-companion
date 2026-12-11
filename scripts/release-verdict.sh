@@ -1,13 +1,10 @@
 #!/bin/sh
-# scripts/release-verdict.sh: RELCLOCK1 (ompkit-774u.67), the release's full suite on the published head.
-#
-# Since GATESPEED1 (J-2026-10-31-09) a push no longer runs the complete suite; release-local refuses
-# any source tree without a main-role full-suite PASS. This script produces that verdict ahead of the
-# release, so the release reads it instead of waiting about 25 minutes:
+# Produce exact-source main qualification before cutting. Tier-capable sources judge the
+# main release set declared by their own manifest; old sources retain their full denominator.
 #
 # The detached starter owns the durable per-commit queue. This producer judges one
-# commit with its own exported runner and the machine-wide suite lease. The
-# exact-tree main verdict, not the producer's exit status, is qualification.
+# commit with its own exported runner and the machine-wide suite lease.
+# The exact stored verdict, not the producer's exit status, is qualification.
 #
 # Usage: scripts/release-verdict.sh [--commit SHA] [--no-fetch] [--readback]
 # --readback emits validated exact-tree evidence without producing a verdict.
@@ -145,6 +142,9 @@ entry, _ = store.lookup(repo, tree, "main", checks, runtime, judge_root=judge_ro
 result = None
 if entry is not None:
     result = {"result": entry["verdict"]}
+    digest = entry["evidence"].get("long_tier_manifest_sha256")
+    if digest is not None:
+        result["long_tier_manifest_sha256"] = digest
     if entry["verdict"] == "FAIL":
         flakes = {item["file"] for item in entry.get("flakes", [])}
         result["file"] = next((row["path"] for row in entry["evidence"]["files"]

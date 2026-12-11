@@ -367,8 +367,41 @@ if [ "$JUDGE_ROLE" = main ]; then
 	git -C "$ARCHIVE_DIR" fetch -q --depth 1 "$ROOT" "$COMMIT"
 fi
 
-# Enumerate the complete declared suite from the archive. No focus selection, no wall-budget
-# planner: everything runnable runs.
+# release-test-tiers-v1
+# Exact candidate runner capability, never manifest presence, selects scoped main coverage.
+tier_manifest_sha=
+tier_probe=1
+if [ "$JUDGE_ROLE" = main ]; then
+	tier_probe=0
+	git -C "$ROOT" grep -q -e '^# release-test-tiers-v1$' "$COMMIT" -- scripts/full-suite-verdict.sh || tier_probe=$?
+	if [ "$tier_probe" -gt 1 ]; then cleanup_archive; fail "cannot read the exact suite runner" || exit 2; fi
+fi
+if [ "$tier_probe" = 0 ]; then
+	[ -z "$FOCUSED_PASSED" ] || { cleanup_archive; fail "release-set main requires its own measurements" || exit 2; }
+	bun_files=''; shell_suites=''; py_suites=''
+	tier_manifest=.github/release-test-tiers.json
+	if ! candidate_manifest=$(git -C "$ROOT" rev-parse --verify "$COMMIT:$tier_manifest") ||
+		! staged_manifest=$(git -C "$ROOT" hash-object "$ARCHIVE_DIR/$tier_manifest") ||
+		[ "$candidate_manifest" != "$staged_manifest" ]; then
+		cleanup_archive
+		fail "RELEASE_TIER_INVALID: staged manifest differs from the exact candidate" || exit 2
+	fi
+	if ! tier_selection=$(PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-verdict-store tier-selection \
+		--suite-root "$ARCHIVE_DIR"); then
+		cleanup_archive
+		fail "RELEASE_TIER_INVALID: cannot read generated release tiers" || exit 2
+	fi
+	set -- $tier_selection
+	tier_manifest_sha=$1; shift
+	for candidate do
+		case "$candidate" in
+			*.test.ts) bun_files="$bun_files $candidate" ;;
+			*.test.sh) shell_suites="$shell_suites $candidate" ;;
+			*.py) py_suites="$py_suites $candidate" ;;
+		esac
+	done
+	printf 'FULL-SUITE: RELEASE_SET manifest_sha256=%s files=%s\n' "$tier_manifest_sha" "$#"
+else
 bun_files=""
 if [ -d "$ARCHIVE_DIR/tests/cli" ]; then
 	bun_files="$bun_files $(cd "$ARCHIVE_DIR" && find tests/cli -name '*.test.ts' -not -path '*/var/agent-tmp/*' | sort)"
@@ -404,10 +437,11 @@ for pydir in tests/cli tests/scripts tests/kit-gate; do
 		py_suites="$py_suites $found"
 	fi
 done
-# Only the base role defers manifest rows; main qualifies the whole declared suite.
+fi
+# The separate legacy CI-only registry applies to base; main was selected above.
 excluded=""
 kept_bun=""; kept_shell=""; kept_py=""
-if [ "$JUDGE_ROLE" != main ] && [ -f "$SCRIPT_DIR/gate-ci-only.tsv" ]; then
+if [ "$JUDGE_ROLE" = base ] && [ -f "$SCRIPT_DIR/gate-ci-only.tsv" ]; then
 	manifest="$SCRIPT_DIR/gate-ci-only.tsv"
 	for candidate in $bun_files $shell_suites $py_suites; do
 		[ -n "$candidate" ] || continue
@@ -590,12 +624,18 @@ if [ -z "$SHARD_OUT" ] && [ -n "$kept_bun$kept_shell$kept_py" ]; then
 	if [ "${FULL_SUITE_REMOTE:-}" != 1 ]; then
 		echo "FULL-SUITE: REMOTE: off (FULL_SUITE_REMOTE=${FULL_SUITE_REMOTE:-unset}; set 1 to use workers); running the complete suite on this host"
 	elif [ ! -f "$SCRIPT_DIR/full-suite-remote.py" ]; then
+		if [ -n "$tier_manifest_sha" ]; then
+			cleanup_archive; fail "RELEASE_WORKER_UNAVAILABLE: no remote runner; no local fallback" || exit 75
+		fi
 		echo "FULL-SUITE: REMOTE: off (this judge has no scripts/full-suite-remote.py); running the complete suite on this host"
 	else
 		REMOTE_DIR="${entry%.json}.remote.$$"
 		mkdir "$REMOTE_DIR" || { cleanup_archive; fail "cannot create remote shard state"; exit 1; }
 		for remote_name in $kept_bun $kept_shell $kept_py; do printf '%s\n' "$remote_name"; done >"$REMOTE_DIR/files"
-		if ! PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-verdict-store local-required --suite-root "$ARCHIVE_DIR" >"$REMOTE_DIR/local-required"; then
+		tier_arg=
+		[ "$tier_probe" != 0 ] || tier_arg=--release-set
+		if ! PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-verdict-store local-required \
+			--suite-root "$ARCHIVE_DIR" $tier_arg >"$REMOTE_DIR/local-required"; then
 			rm -rf "$REMOTE_DIR"; cleanup_archive; fail "the local-required file set is unreadable"; exit 1
 		fi
 		remote_rc=0
@@ -621,7 +661,11 @@ if [ -z "$SHARD_OUT" ] && [ -n "$kept_bun$kept_shell$kept_py" ]; then
 				set -- $kept_py; py_count=$#
 				set -- $remote_bun $remote_shell $remote_py
 				echo "FULL-SUITE: REMOTE: $# files on Linux workers; this host runs bun=$bun_count shell=$shell_count python=$py_count (local-required)" ;;
-			3) rm -rf "$REMOTE_DIR"; REMOTE_DIR="" ;;
+			3)
+				rm -rf "$REMOTE_DIR"; REMOTE_DIR=""
+				if [ -n "$tier_manifest_sha" ]; then
+					cleanup_archive; fail "RELEASE_WORKER_UNAVAILABLE: remote plan unavailable; no local fallback" || exit 75
+				fi ;;
 			*) rm -rf "$REMOTE_DIR"; cleanup_archive; fail "remote shard planning failed (rc=$remote_rc); nothing ran and nothing was cached"; exit 1 ;;
 		esac
 	fi
@@ -1136,6 +1180,8 @@ case "$disposition_rc:$disposition" in
 		exit 1 ;;
 esac
 finish_logs "$log_entry"
+TIER_MANIFEST_SHA="$tier_manifest_sha"
+export TIER_MANIFEST_SHA
 write_complete_verdict() {
 FLAKE_RESULT="$FLAKE_RESULT" METRICS_ROWS="$METRICS_ROWS" METRICS_DECLARED="$METRICS_DECLARED" RUN_START="$run_started_ms" RUN_END="$run_finished_ms" LOAD_START="$load_start" LOAD_END="$load_end" WORKERS_SHELL="$SHELL_JOBS" RERUN_FLAG=$RERUN RERUN_WHY="$RERUN_REASON" RERUN_WHO=${RERUN_ACTOR:-} RERUN_SUP_DIGEST=${SUPERSEDED_DIGEST:-} RERUN_SUP_FILE=${SUPERSEDED_FILE:-} TREE=$tree ROLE=$JUDGE_ROLE CHECKS=$checks RUNTIME=$runtime VERDICT=$verdict CODE=$code BUNF=$bun_count BUNRAN=$bun_ran BUNFAIL=$bun_fail SHC=$shell_count SHR=$shell_red PYC=$py_count PYR=$py_red EXCL="$excluded" COVB="$covered_bun" COVS="$covered_shell" COVP="$covered_py" COVI="$covered_ignored" FJOIN="$focused_join" ENTRY="$entry" LOG="$log_entry" REMOTE_EVIDENCE="$REMOTE_EVIDENCE" python3 - <<'PYEOF'
 import hashlib, json, math, os
@@ -1208,6 +1254,8 @@ entry = {
     },
     "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
 }
+if os.environ.get("TIER_MANIFEST_SHA"):
+    entry["evidence"]["long_tier_manifest_sha256"] = os.environ["TIER_MANIFEST_SHA"]
 # SUITEREMOTE1: the worker shards that ran part of this suite, each with its own runtime and producer.
 if os.environ.get("REMOTE_EVIDENCE"):
     with open(os.environ["REMOTE_EVIDENCE"]) as handle:

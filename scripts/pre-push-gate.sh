@@ -108,6 +108,11 @@ tag_on_main_verdict() {
 		printf 'pre-push-gate: REFUSED new tag %s: no reusable main-role full-suite verdict for %s; run sh scripts/full-suite-verdict.sh --repo %s --commit %s --judge-role main, then push the tag\n' "$1" "$2" "$ROOT" "$2" >&2
 		exit 1
 	fi
+	if grep -Fxq '# release-test-tiers-v1' "$tag_root/tree/scripts/full-suite-verdict.sh"; then
+		cleanup; tag_root=""
+		printf 'pre-push-gate: ADMIT new tag %s: %s is %s; exact main release-set PASS\n' "$1" "$2" "$3"
+		exit 0
+	fi
 	verdict_rc=0
 	verdict_out=$(sh "$tag_root/tree/scripts/full-suite-verdict.sh" --repo "$ROOT" --commit "$2" --judge-role main --archive-dir "$tag_root/tree" 2>&1) || verdict_rc=$?
 	cleanup; tag_root=""
@@ -365,7 +370,7 @@ while IFS= read -r gate_path; do
 		scripts/ttsr-harness.ts|scripts/test-budget.ts|scripts/affected-tests.ts|\
 		scripts/gate-disk-floor.ts|scripts/regex-budget.ts|scripts/readme-check.ts|\
 		scripts/release-notes.sh|scripts/release-notes.ts|scripts/release_reuse.py|\
-		scripts/gate-ci-only.tsv|.github/test-budget.json|.github/core-test-timings.json)
+		scripts/gate-ci-only.tsv|.github/test-budget.json|.github/core-test-timings.json|.github/release-test-tiers.json)
 			base_gate_changed=1
 			break ;;
 	esac

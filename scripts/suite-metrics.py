@@ -44,6 +44,7 @@ JUDGING_FILES = (
     "scripts/test-budget.ts",
     "scripts/kitlib-ratchet-signal-baseline.json",
     ".github/test-budget.json",
+    ".github/release-test-tiers.json",
 )
 
 

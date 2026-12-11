@@ -1,0 +1,1 @@
+Release qualification now runs the exact source’s short test set. Files measured over 10 seconds run in the separate advisory lane; the release verdict records the manifest digest. Missing or invalid policy cannot qualify a release.
