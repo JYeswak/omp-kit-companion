@@ -916,10 +916,15 @@ class RollingReleaseTest(unittest.TestCase):
                     calls["publisher"] += 1
                     return dict(candidate_run(), id=9001, path=release_reuse.OWNER_WORKFLOW,
                                 status="in_progress" if calls["publisher"] == 1 else "completed",
-                                conclusion=None if calls["publisher"] == 1 else "success")
+                                conclusion=None if calls["publisher"] == 1 else "cancelled")
                 if endpoint == "actions/runs/9001/attempts/1/jobs?per_page=100":
-                    return [{"jobs": [{"name": "publish", "run_id": 9001, "status": "completed", "conclusion": "success"}]}]
-                if endpoint == f"commits/v{BASE_VERSION}":
+                    check = {"run_id": 9001, "status": "completed", "conclusion": "success"}
+                    verified = {"name": f"verify-published v{BASE_VERSION} {SOURCE_SHA}", **check}
+                    if calls["publisher"] == 1:
+                        verified.update(status="in_progress", conclusion=None)
+                    return [{"jobs": [{"name": "publish", **check}, verified,
+                                      {"name": "dispatch-long release 812", **check, "conclusion": "cancelled"}]}]
+                if endpoint == f"commits/refs%2Ftags%2Fv{BASE_VERSION}":
                     return {"sha": SOURCE_SHA}
                 raise AssertionError(endpoint)
             args = argparse.Namespace(repository=REPOSITORY, plan=str(path), stage="watch", timeout=60)
@@ -1040,7 +1045,7 @@ class RollingReleaseTest(unittest.TestCase):
             failed = dict(candidate_run(), id=9001, path=release_reuse.OWNER_WORKFLOW, conclusion="failure")
             args = argparse.Namespace(repository=REPOSITORY, plan=str(path), stage="watch", timeout=60)
             with patch.object(release_reuse, "_load_owner_authority", return_value=owner_fixture()), \
-                 patch.object(release_reuse, "_api", return_value=failed), \
+                 patch.object(release_reuse, "_api", side_effect=[failed, [{"jobs": []}]]), \
                  patch.object(release_reuse, "_published", return_value={f"v{BASE_VERSION}"}) as published:
                 with self.assertRaisesRegex(ValueError, "publisher failed"):
                     release_reuse._drive(args)
@@ -2421,5 +2426,121 @@ class PublishedAssetsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release_reuse._repair_release(args)
             self.assertEqual(len(uploads), 1)
+
+class PostPublicationLong(unittest.TestCase):
+    def call(self, kind: str, *, flaw: str = "", verify: bool = False):
+        tag = f"v{BASE_VERSION}"
+        release = {"id": 812, "tag_name": tag, "draft": False, "prerelease": False,
+                   "published_at": "2026-12-11T12:00:00Z"}
+        producer = candidate_run()
+        execution = "c" * 40 if kind == "train" else SOURCE_SHA
+        producer.update(path=release_reuse.OWNER_WORKFLOW if kind == "train" else release_reuse.RELEASE_WORKFLOW,
+                        head_branch="main" if kind == "train" else tag, status="in_progress", conclusion=None)
+        producer["head_sha"] = execution
+        names = ["publish", f"verify-published {tag} {SOURCE_SHA}"] if kind == "train" else ["attest-local"]
+        jobs = [{"name": name, "run_id": int(RUN_ID), "status": "completed", "conclusion": "success"} for name in names]
+        jobs.append({"name": "dispatch-long release 812", "run_id": int(RUN_ID), "status": "in_progress"})
+        served_sha = SOURCE_SHA
+        if flaw == "draft":
+            release["draft"] = True
+        elif flaw == "unpublished":
+            release["published_at"] = None
+        elif flaw == "repository":
+            producer["repository"] = {"full_name": "foreign/tool"}
+        elif flaw == "other-workflow":
+            producer["path"] = ".github/workflows/ci.yml"
+        elif flaw == "rehearse":
+            producer["head_branch"] = "main"
+        elif flaw == "old-attempt":
+            producer["run_attempt"] = 2
+        elif flaw == "wrong-source-job":
+            jobs[1]["name"] = f"verify-published {tag} {'b' * 40}"
+        elif flaw == "promotion-noop":
+            jobs.pop(1)
+        elif flaw == "producer-red":
+            jobs[1]["conclusion"] = "failure"
+        elif flaw == "moved-tag":
+            served_sha = "b" * 40
+        elif flaw == "replacement-release":
+            release["id"] = 813
+        endpoints = {
+            f"releases/tags/{tag}": release,
+            f"commits/refs%2Ftags%2F{tag}": {"sha": served_sha},
+            f"actions/runs/{RUN_ID}/attempts/1": producer,
+            f"actions/runs/{RUN_ID}/attempts/1/jobs?per_page=100": [{"jobs": jobs}],
+        }
+        for commit in (SOURCE_SHA, execution):
+            rejected = (flaw == "foreign-tag" and commit == SOURCE_SHA) or (flaw == "foreign-train" and commit == execution)
+            endpoints[f"compare/{commit}...refs%2Fheads%2Fmain?per_page=1"] = {
+                "status": "diverged" if rejected else "ahead", "merge_base_commit": {"sha": "b" * 40 if rejected else commit},
+            }
+
+        def api(repository, endpoint, **_options):
+            self.assertEqual(repository, REPOSITORY)
+            return endpoints[endpoint]
+
+        params = ["--repository", REPOSITORY, "--version", BASE_VERSION, "--source-sha", SOURCE_SHA,
+                  "--publisher-run-id", RUN_ID, "--publisher-attempt", "1"]
+        requested = {"release-id": 999, "replacement-release": 813}.get(flaw, 812)
+        params += ["--release-id", str(requested)]
+        out = io.StringIO()
+        with patch.object(release_reuse, "_api", side_effect=api), \
+             patch.object(release_reuse, "_native_dispatch", return_value="956",
+                          side_effect=ValueError("ambiguous dispatch response") if flaw == "ambiguous-post" else None) as dispatch, \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                rc = release_reuse.main(["verify-long-source" if verify else "dispatch-long", *params])
+            except ValueError:
+                rc = 4  # CLI's REFUSED mapping; parser errors are unexpected.
+        return rc, out.getvalue(), dispatch
+
+    def test_both_publishers_emit_exact_identity_and_receiver_does_not_dispatch(self):
+        for kind in ("train", "local-attest"):
+            with self.subTest(kind=kind):
+                rc, out, dispatch = self.call(kind)
+                self.assertEqual(rc, 0)
+                self.assertIn("run_id=956", out)
+                dispatch.assert_called_once_with(REPOSITORY, "ci-long.yml", "main", {
+                    "release_id": "812", "version": BASE_VERSION, "source_sha": SOURCE_SHA,
+                    "publisher_run_id": RUN_ID, "publisher_attempt": "1",
+                })
+                rc, out, dispatch = self.call(kind, verify=True)
+                self.assertEqual((rc, out.strip()), (0, SOURCE_SHA))
+                dispatch.assert_not_called()
+
+    def test_no_long_dispatch_for_prepublication_or_wrong_authority(self):
+        for flaw in ("draft", "unpublished", "repository", "other-workflow", "old-attempt", "wrong-source-job",
+                     "promotion-noop", "producer-red", "moved-tag", "rehearse"):
+            with self.subTest(flaw=flaw):
+                rc, out, dispatch = self.call("local-attest" if flaw == "rehearse" else "train", flaw=flaw)
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(out, "")
+                dispatch.assert_not_called()
+
+    def test_ambiguous_dispatch_is_not_repeated_and_receiver_checks_release_id(self):
+        rc, out, dispatch = self.call("train", flaw="ambiguous-post")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out, "")
+        dispatch.assert_called_once()
+        rc, out, dispatch = self.call("train", flaw="release-id", verify=True)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out, "")
+        dispatch.assert_not_called()
+
+    def test_replacement_at_same_tag_and_sha_cannot_borrow_successful_publisher_attempt(self):
+        for kind in ("train", "local-attest"):
+            for verify in (False, True):
+                with self.subTest(kind=kind, verify=verify):
+                    rc, out, dispatch = self.call(kind, flaw="replacement-release", verify=verify)
+                    self.assertEqual((rc, out), (4, ""))
+                    dispatch.assert_not_called()
+
+    def test_green_job_names_cannot_authorize_an_unmerged_release_or_publisher(self):
+        for kind, flaw in (("local-attest", "foreign-tag"), ("train", "foreign-train")):
+            with self.subTest(kind=kind, flaw=flaw):
+                rc, out, dispatch = self.call(kind, flaw=flaw, verify=True)
+                self.assertEqual((rc, out), (4, ""))
+                dispatch.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

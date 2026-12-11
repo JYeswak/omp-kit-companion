@@ -5,12 +5,12 @@ name: Unpublished release candidate
 # developer-id proves it is the qualified archive plus a notarized Developer ID signature (docs/release-signing.md).
 # "adhoc" (the default) keeps the qualified darwin archive unchanged.
 # LOCAL-RELEASE-V1 (ompkit-v66l.27.11, J-2026-10-18-30): the `mode` input gates this workflow. Its only trigger is
-# workflow_dispatch (no push, tag-push, schedule or workflow_run), and its default `local-attest` runs ONLY the
-# one-runner attest-local job: it attests and publishes a draft that scripts/release-local.sh built, Developer ID
+# workflow_dispatch (no push, tag-push, schedule or workflow_run). Its default `local-attest` uses the
+# attest-local job to publish the exact draft that scripts/release-local.sh built, Developer ID
 # signed, notarized and checksummed on the signing Mac. Every other job (qualification, the macOS/Linux native
 # matrix via ci.yml, signing, signed consumers) carries `inputs.mode == 'ci-pipeline'` in its `if`, so it runs only
-# when a dispatcher passes mode=ci-pipeline explicitly (release_reuse.py's train dispatches do). Enabling this
-# workflow therefore cannot start the expensive pipeline. tests/cli/release-local.test.ts pins this.
+# when a dispatcher passes mode=ci-pipeline explicitly (release_reuse.py's train dispatches do). The post-publish
+# long-test handoff is advisory and cannot start the expensive pipeline. tests/cli/release-local.test.ts pins this.
 run-name: ${{ inputs.mode == 'local-attest' && 'attest-local' || (inputs.rehearsal && 'rehearse' || (inputs.certified_run_id != '' && 'sign' || 'qualify')) }} ${{ inputs.version }} ${{ inputs.sha || github.sha }} train-${{ inputs.train_run_id || github.run_id }}
 on:
   workflow_dispatch:
@@ -663,7 +663,7 @@ jobs:
             --sha "$SHA" --run-id "$GITHUB_RUN_ID"
 
   attest-local:
-    # LOCAL-RELEASE-V1: the only job mode=local-attest runs. Dispatch at --ref v<version> so the provenance's source
+    # LOCAL-RELEASE-V1: dispatch at --ref v<version> so the provenance's source
     # digest is the tag commit the installer and updater pin (installer/install.py verify_attestation). It never
     # builds: it proves the draft's bytes against the draft's SHA256SUMS and release-index.json, attests them,
     # verifies them with the consumer's own verifier, attaches SBOMs and only then publishes the draft.
@@ -673,6 +673,8 @@ jobs:
     concurrency:
       group: release-attest-local
       cancel-in-progress: false
+    outputs:
+      release_id: ${{ steps.publication.outputs.release_id }}
     permissions:
       contents: write # a read-only token cannot see a draft; SBOM upload and publication write the release
       id-token: write
@@ -785,6 +787,7 @@ jobs:
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
             --source-digest "$GITHUB_SHA" --predicate-type https://slsa.dev/provenance/v1
       - name: Attach verified signatures and SBOMs, then publish without regressive Latest
+        id: publication
         run: |
           set -euo pipefail
           floor="$(sh scripts/release-preflight.sh current_product_beads "$GITHUB_REPOSITORY" . "$GITHUB_SHA" "$BASE_TAG")"
@@ -802,7 +805,39 @@ jobs:
           latest_flag="$(python3 scripts/release_reuse.py latest-flag --repository "$GITHUB_REPOSITORY" --version "$VERSION")"
           # shellcheck disable=SC2086
           gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false $latest_flag
-          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,url --jq '"PUBLISHED draft=\(.isDraft) url=\(.url)"'
+          publication="$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,url,databaseId)"
+          jq -r '"PUBLISHED draft=\(.isDraft) url=\(.url)"' <<< "$publication"
+          if release_id="$(jq -er '.[0].id | select(type == "number" and . > 0)' releases.json)" &&
+             jq -e --arg id "$release_id" '.isDraft == false and (.databaseId | tostring) == $id' <<< "$publication" >/dev/null; then
+            printf 'release_id=%s\n' "$release_id" >> "$GITHUB_OUTPUT" || echo "::warning::Long tier release ID could not be recorded"
+          fi
+
+  dispatch-long:
+    name: dispatch-long release ${{ needs.attest-local.outputs.release_id }}
+    needs: attest-local
+    if: inputs.mode == 'local-attest' && needs.attest-local.result == 'success' && needs.attest-local.outputs.release_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        timeout-minutes: 1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Hand off the exact release to CI long tier
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          RELEASE_ID: ${{ needs.attest-local.outputs.release_id }}
+        run: |
+          python3 -B scripts/release_reuse.py dispatch-long --repository "$GITHUB_REPOSITORY" \
+            --release-id "$RELEASE_ID" --version "$VERSION" --source-sha "$GITHUB_SHA" \
+            --publisher-run-id "$GITHUB_RUN_ID" --publisher-attempt "$GITHUB_RUN_ATTEMPT"
 
 # Publication remains exclusively in release-train.yml after exact signed-byte verification, except LOCAL-RELEASE-V1's
 # attest-local job, which publishes only a draft whose exact bytes it has checked, attested and consumer-verified.

@@ -10,7 +10,7 @@ import { startGithubApi } from "./github-api-fixture.ts";
 import { fixture as releaseFixture, gitFixtureEnv, legacyReleaseReadme, originMain, publishEvidence, showMain } from "./release-fixture.ts";
 
 // LOCAL-RELEASE-V1 (ompkit-v66l.27.11, docs/release-signing.md): enabling release.yml must never start the
-// expensive pipeline. Its default mode runs only attest-local; every other job needs mode=ci-pipeline.
+// expensive pipeline. Its default mode publishes with attest-local, then may dispatch the advisory long tier.
 const ROOT = join(import.meta.dir, "..", "..");
 // Host preflights own their deployment policy; caller PATH cannot override the
 // real release policy. Only transport/admission are fixtures in these tests.
@@ -23,7 +23,7 @@ function hostPreflight(work: string): string {
 	symlinkSync(join(ROOT, "skills"), join(root, "skills"), "dir");
 	return join(scripts, "release-local.sh");
 }
-type Job = { if?: string; needs?: string | string[]; steps?: { name?: string; run?: string; uses?: string; with?: Record<string, unknown> }[] };
+type Job = { if?: string; needs?: string | string[]; "continue-on-error"?: boolean; permissions?: Record<string, string>; steps?: { name?: string; run?: string; uses?: string; with?: Record<string, unknown> }[] };
 type Workflow = { on: Record<string, { inputs?: Record<string, { default?: unknown; options?: string[] }> } | null>; jobs: Record<string, Job> };
 const release = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8")) as Workflow;
 
@@ -39,7 +39,12 @@ test("every pipeline job requires the explicit ci-pipeline mode; attest-local re
 	expect(jobs.length).toBeGreaterThan(5);
 	for (const [name, job] of jobs) {
 		if (name === "attest-local") expect(job.if).toStartWith("inputs.mode == 'local-attest' &&");
-		else expect(job.if ?? "").toContain("inputs.mode == 'ci-pipeline' &&");
+		else if (name === "dispatch-long") {
+			expect(job.if).toStartWith("inputs.mode == 'local-attest' && needs.attest-local.result == 'success'");
+			expect(job.needs).toBe("attest-local");
+			expect(job["continue-on-error"]).toBe(true);
+			expect(job.permissions).toEqual({ contents: "read", actions: "write" });
+		} else expect(job.if ?? "").toContain("inputs.mode == 'ci-pipeline' &&");
 	}
 	// The negative control: a job without the gate fails the same check.
 	expect("github.event.repository.private == false").not.toContain("inputs.mode == 'ci-pipeline' &&");
@@ -473,8 +478,8 @@ exec ${JSON.stringify(curl)} "\${args[@]}"
 	}, fixtureDeadlineS(20) * 1_000);
 }
 
-for (const conclusion of ["success", "failure"]) {
-	test(`attestation completion polls promptly and preserves ${conclusion}`, async () => {
+for (const mode of ["advisory-pending", "advisory-cancelled", "publisher-failed", "publisher-missing", "foreign-source"]) {
+	test(`attestation completion waits only for the correct publisher: ${mode}`, async () => {
 		const work = realpathSync(ownedTmp("release-poll", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
 		const bin = join(work, "bin");
 		mkdirSync(bin);
@@ -483,23 +488,42 @@ case "$*" in
 	"workflow run release.yml --repo fixture/release --ref v0.0.0 -f version=0.0.0 -f mode=local-attest -f base_tag=v0.0.1") exit 0 ;;
 	"run list "*) echo 123 ;;
 	*"--log-failed"*) echo "runner failed" ;;
-	*"--log"*) echo "PUBLISHED draft=false" ;;
+	*"--job 321 --log"*) echo "PUBLISHED draft=false" ;;
 	"run view "*)
-		if [ -f "$RELEASE_TEST_WORK/polled" ]; then echo "completed $RELEASE_TEST_CONCLUSION"
-		else touch "$RELEASE_TEST_WORK/polled"; echo "in_progress "; fi ;;
+		if [ ! -f "$RELEASE_TEST_WORK/polled" ]; then
+			touch "$RELEASE_TEST_WORK/polled"
+			job_status=in_progress; job_conclusion=''; run_status=in_progress; run_conclusion=''
+		else
+			job_status=completed; job_conclusion=success; run_status=completed; run_conclusion=cancelled
+			case "$RELEASE_TEST_MODE" in
+				advisory-pending) run_status=in_progress; run_conclusion='' ;;
+				publisher-failed) job_conclusion=failure; run_status=in_progress; run_conclusion='' ;;
+				publisher-missing) run_conclusion=success ;;
+			esac
+		fi
+		name=attest-local; head="$RELEASE_TEST_SOURCE"
+		case "$RELEASE_TEST_MODE:$job_status" in
+			publisher-missing:completed) name=dispatch-long ;;
+			foreign-source:completed) head=foreign ;;
+		esac
+		printf '{"headBranch":"v0.0.0","headSha":"%s","status":"%s","conclusion":"%s","jobs":[{"name":"%s","databaseId":321,"status":"%s","conclusion":"%s"}]}\\n' "$head" "$run_status" "$run_conclusion" "$name" "$job_status" "$job_conclusion" ;;
 	*) exit 99 ;;
 esac
 `);
 		writeFileSync(join(bin, "sleep"), '#!/bin/sh\nprintf "%s\\n" "$1" >>"$RELEASE_TEST_WORK/sleeps"\n');
 		chmodSync(join(bin, "gh"), 0o755); chmodSync(join(bin, "sleep"), 0o755);
 		try {
-			const result = await runFixtureAsync(["bash", "-c", stagePrelude + "BASE_TAG=v0.0.1\n" + attestStage, "release-poll-test", work], {
-				cwd: ROOT, env: { ...process.env, TMPDIR: work, PATH: `${bin}:${process.env.PATH ?? ""}`, RELEASE_TEST_WORK: work, RELEASE_TEST_CONCLUSION: conclusion }, floor_s: 10,
+			const source = "a".repeat(40);
+			const result = await runFixtureAsync(["bash", "-c", stagePrelude + "BASE_TAG=v0.0.1\nSOURCE=$RELEASE_TEST_SOURCE\n" + attestStage, "release-poll-test", work], {
+				cwd: ROOT, env: { ...process.env, TMPDIR: work, PATH: `${bin}:${process.env.PATH ?? ""}`, RELEASE_TEST_WORK: work, RELEASE_TEST_MODE: mode, RELEASE_TEST_SOURCE: source }, floor_s: 10,
 			});
 			const stderr = new TextDecoder().decode(result.stderr);
 			expect(readFileSync(join(work, "sleeps"), "utf8")).toBe("3\n");
-			expect(result.rc, stderr).toBe(conclusion === "success" ? 0 : 4);
-			if (conclusion === "failure") expect(stderr).toContain("attest-local run 123 ended: completed failure");
+			expect(result.rc, stderr).toBe(mode.startsWith("advisory-") ? 0 : 4);
+			if (mode === "publisher-failed") expect(stderr).toContain("attest-local run 123 ended: completed failure");
+			if (mode === "publisher-missing") expect(stderr).toContain("without an authoritative attest-local job");
+			if (mode === "foreign-source") expect(stderr).toContain("wrong publication source");
+			if (mode.startsWith("advisory-")) expect(new TextDecoder().decode(result.stdout)).toContain("PUBLISHED draft=false");
 		} finally {
 			rmSync(work, { recursive: true, force: true });
 		}

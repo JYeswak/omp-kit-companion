@@ -264,11 +264,14 @@ jobs:
           gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false $latest_flag
 
   verify-published:
+    name: verify-published v${{ needs.publish.outputs.version }} ${{ needs.publish.outputs.sha }}
     # PUBVERIFY1: re-read what GitHub now serves; candidate-side checks are not publication proof.
     needs: publish
     if: needs.publish.outputs.promote == 'true' && needs.publish.outputs.phase == 'sign'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      release_id: ${{ steps.publication.outputs.release_id }}
     permissions:
       contents: read
       attestations: read
@@ -281,6 +284,7 @@ jobs:
         with:
           bun-version-file: .bun-version
       - name: Download the published manifest and verify every public byte
+        id: publication
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.publish.outputs.version }}
@@ -289,8 +293,40 @@ jobs:
           mkdir -p "$RUNNER_TEMP/published"
           gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" \
             --pattern release-index.json --dir "$RUNNER_TEMP/published"
-          bun scripts/verify-published.ts "$GITHUB_REPOSITORY" "v$VERSION" \
-            "$RUNNER_TEMP/published/release-index.json"
+          verified="$(bun scripts/verify-published.ts "$GITHUB_REPOSITORY" "v$VERSION" \
+            "$RUNNER_TEMP/published/release-index.json")"
+          printf '%s\n' "$verified"
+          if [[ "$verified" =~ VERIFIED_RELEASE_ID=([1-9][0-9]*)$ ]]; then
+            printf 'release_id=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT" || echo "::warning::Long tier release ID could not be recorded"
+          fi
+
+  dispatch-long:
+    name: dispatch-long release ${{ needs.verify-published.outputs.release_id }}
+    needs: [publish, verify-published]
+    if: github.event.repository.private == false && needs.verify-published.result == 'success' && needs.verify-published.outputs.release_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        timeout-minutes: 1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Hand off the exact release to CI long tier
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.publish.outputs.version }}
+          SOURCE: ${{ needs.publish.outputs.sha }}
+          RELEASE_ID: ${{ needs.verify-published.outputs.release_id }}
+        run: |
+          python3 -B scripts/release_reuse.py dispatch-long --repository "$GITHUB_REPOSITORY" \
+            --release-id "$RELEASE_ID" --version "$VERSION" --source-sha "$SOURCE" \
+            --publisher-run-id "$GITHUB_RUN_ID" --publisher-attempt "$GITHUB_RUN_ATTEMPT"
 
   tag-qualified:
     needs: publish

@@ -1004,6 +1004,69 @@ def _native_dispatch(repository: str, workflow: str, ref: str, inputs: dict[str,
     return str(run_id)
 
 
+def _long_publication(args: argparse.Namespace) -> int:
+    identifiers = (args.publisher_run_id, args.publisher_attempt, args.release_id)
+    if (not stable_version(args.version) or not _git_sha(args.source_sha)
+            or any(not value.isascii() or not value.isdecimal() or value.startswith("0") for value in identifiers)):
+        raise ValueError("long test handoff needs an exact stable version, source, and native publisher attempt")
+    tag = f"v{args.version}"
+    repo = args.repository
+    receipt = _api(repo, f"releases/tags/{tag}")
+    release_id = receipt.get("id")
+    if (type(release_id) is not int or release_id < 1 or receipt.get("tag_name") != tag
+            or receipt.get("draft") is not False or receipt.get("prerelease") is not False
+            or not receipt.get("published_at") or args.release_id != str(release_id)
+            or _api(repo, f"commits/{quote(f'refs/tags/{tag}', safe='')}").get("sha") != args.source_sha):
+        raise ValueError("the exact release is not public at the certified source")
+
+    attempt = f"actions/runs/{args.publisher_run_id}/attempts/{args.publisher_attempt}"
+    run = _api(repo, attempt)
+    if (str(run.get("id")) != args.publisher_run_id or str(run.get("run_attempt")) != args.publisher_attempt
+            or run.get("repository", {}).get("full_name") != repo):
+        raise ValueError("the publication attempt is not from this repository")
+    if (run.get("path") == RELEASE_WORKFLOW and run.get("event") == "workflow_dispatch"
+            and run.get("head_branch") == tag and run.get("head_sha") == args.source_sha):
+        names = ("attest-local",)
+    elif (run.get("path") == OWNER_WORKFLOW and run.get("event") in ("workflow_dispatch", "workflow_run")
+          and run.get("head_branch") == "main"):
+        names = ("publish", f"verify-published {tag} {args.source_sha}")
+    else:
+        raise ValueError("the run is not an admitted release publisher")
+
+    # A tag also selects the workflow definition. Job names alone cannot make
+    # an unmerged tagged workflow authoritative, even with the right release ID.
+    execution_sha = run.get("head_sha")
+    if not _git_sha(execution_sha):
+        raise ValueError("publisher has no exact execution SHA")
+    for sha in dict.fromkeys((args.source_sha, execution_sha)):
+        history = _api(repo, f"compare/{sha}...refs%2Fheads%2Fmain?per_page=1")
+        if history.get("status") not in ("ahead", "identical") or history.get("merge_base_commit", {}).get("sha") != sha:
+            raise ValueError("the release and publisher execution must both belong to trusted main history")
+
+    pages = _api(repo, f"{attempt}/jobs?per_page=100", paginate=True)
+    jobs = [job for page in pages for job in page["jobs"]]
+    for name in names:
+        matches = [job for job in jobs if job.get("name") == name]
+        if (len(matches) != 1 or str(matches[0].get("run_id")) != args.publisher_run_id
+                or matches[0].get("status") != "completed" or matches[0].get("conclusion") != "success"):
+            raise ValueError(f"the exact publisher did not complete {name} successfully")
+
+    # The job name is produced from the upstream verifier's ID output, not
+    # from dispatch inputs. It may still be executing when the consumer starts.
+    handoff = [job for job in jobs if job.get("name") == f"dispatch-long release {release_id}"]
+    if (len(handoff) != 1 or str(handoff[0].get("run_id")) != args.publisher_run_id
+            or handoff[0].get("status") not in ("in_progress", "completed")):
+        raise ValueError("this exact publisher attempt did not verify the supplied release ID")
+
+    if args.command == "verify-long-source":
+        print(args.source_sha)
+        return 0
+    downstream = _native_dispatch(repo, "ci-long.yml", "main", {
+        "release_id": str(release_id), "version": args.version, "source_sha": args.source_sha,
+        "publisher_run_id": args.publisher_run_id, "publisher_attempt": args.publisher_attempt,
+    })
+    print(f"LONG_DISPATCH=accepted release_id={release_id} tag={tag} source_sha={args.source_sha} run_id={downstream}")
+    return 0
 
 
 def _dispatch_allocation(args: argparse.Namespace) -> int:
@@ -1299,19 +1362,26 @@ def _watch_plan(args: argparse.Namespace) -> int:
             if (outcome.get("path") != OWNER_WORKFLOW or outcome.get("event") != "workflow_dispatch"
                     or outcome.get("head_branch") != "main" or outcome.get("repository", {}).get("full_name") != repository):
                 raise ValueError("publication outcome came from a different native producer")
-            if outcome.get("status") != "completed":
-                continue
-            if outcome.get("conclusion") != "success":
-                raise ValueError("exact native publisher failed; preserve artifacts for bounded recovery")
-            if phase == "sign":
+            if phase != "sign":
+                if outcome.get("status") == "completed" and outcome.get("conclusion") != "success":
+                    raise ValueError("exact native publisher failed; preserve artifacts for bounded recovery")
+            else:
                 if type(outcome.get("run_attempt")) is not int or outcome["run_attempt"] < 1:
                     raise ValueError("publisher has no authoritative native attempt")
                 pages = _api(repository, f"actions/runs/{publisher_id}/attempts/{outcome['run_attempt']}/jobs?per_page=100", paginate=True)
-                jobs = [job for page in pages for job in page["jobs"] if job.get("name") == "publish"]
-                if (len(jobs) != 1 or jobs[0].get("run_id") != int(publisher_id)
-                        or jobs[0].get("status") != "completed" or jobs[0].get("conclusion") != "success"):
-                    raise ValueError("native publisher did not execute its promotion job successfully")
-                if f"v{version}" not in _published(repository) or _api(repository, f"commits/v{version}").get("sha") != sha:
+                jobs = [job for page in pages for job in page["jobs"] if job.get("run_id") == int(publisher_id)]
+                verify_name = f"verify-published v{version} {sha}"
+                publish = [job for job in jobs if job.get("name") == "publish"]
+                verified = [job for job in jobs if job.get("name") in (verify_name, "verify-published")]
+                successful = all(len(rows) == 1 and rows[0].get("status") == "completed"
+                                 and rows[0].get("conclusion") == "success" for rows in (publish, verified))
+                if not successful:
+                    if (outcome.get("status") == "completed"
+                            or any(job.get("status") == "completed" and job.get("conclusion") != "success"
+                                   for job in publish + verified)):
+                        raise ValueError("exact native publisher failed or did not execute its publication verification")
+                    continue
+                if f"v{version}" not in _published(repository) or _api(repository, f"commits/{quote(f'refs/tags/v{version}', safe='')}").get("sha") != sha:
                     raise ValueError("publisher succeeded without the exact stable release")
                 print(f"TRAIN=published source_sha={sha} version={version} publisher_run_id={publisher_id}")
                 return 0
@@ -1852,6 +1922,12 @@ def _dispatch_devid_sign(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+
+    for command in ("dispatch-long", "verify-long-source"):
+        long = commands.add_parser(command)
+        for flag in ("repository", "version", "source-sha", "release-id", "publisher-run-id", "publisher-attempt"):
+            long.add_argument(f"--{flag}", required=True)
+        long.set_defaults(func=_long_publication)
 
     preflight = commands.add_parser("preflight")
     preflight.add_argument("--ci-runs", required=True)

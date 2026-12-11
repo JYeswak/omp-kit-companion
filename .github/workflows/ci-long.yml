@@ -1,23 +1,32 @@
 name: CI long tier
 
-# The push long lane. Runs the long test set (every file in
-# `.github/release-test-tiers.json`'s `.long`: over-threshold files plus the
-# core/package/macOS-contract suites) on push to main, when the release
-# workflow completes, and on schedule. Release publishes with the stock
-# github.token, whose events never trigger other workflows, so `release:
-# published` alone would miss the real cuts: the workflow_run trigger below
-# catches them instead (kept `release: published` only for human publishes).
-# It NEVER affects ci.yml's conclusion and is never a required check:
-# release-preflight reads only the ci.yml run. The `.long` list is one input
-# both workflows read; LONGTIER1 owns that file and swaps it in place.
+# The long tier runs on main pushes, daily, and after verified publication.
+# The stock release token suppresses release events; the publisher explicitly
+# dispatches this advisory workflow. Human publication retains its native event.
+# Only ci.yml gates a release. The two workflows share the checked-in tier list.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Long tier v{0} {1} from {2}.{3}', inputs.version, inputs.source_sha, inputs.publisher_run_id, inputs.publisher_attempt) || 'Long tier' }}
 on:
   push:
     branches: [main]
   release:
     types: [published]
-  workflow_run:
-    workflows: ["Unpublished release candidate"]
-    types: [completed]
+  workflow_dispatch:
+    inputs:
+      release_id:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      source_sha:
+        required: true
+        type: string
+      publisher_run_id:
+        required: true
+        type: string
+      publisher_attempt:
+        required: true
+        type: string
   schedule:
     # The daily full matrix moved here from ci.yml, keeping its slot.
     - cron: "17 9 * * *"
@@ -29,16 +38,20 @@ env:
 # Same queueing rule as ci.yml: a newer push cancels the older run on other
 # refs, but every landed commit keeps its own verdict.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ inputs.release_id || (github.ref == 'refs/heads/main' && github.sha || github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   resolve-omp-versions:
-    if: github.event.repository.private == false && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    if: github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     # Measured 5 s on push run 39185830559 (checkout, jq and two npm view calls).
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      source: ${{ steps.source.outputs.sha }}
       minimum: ${{ steps.resolve.outputs.minimum }}
       certified: ${{ steps.resolve.outputs.certified }}
       matrix: ${{ steps.resolve.outputs.matrix }}
@@ -49,7 +62,31 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Resolve the source before running any long tests
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          VERSION: ${{ inputs.version }}
+          SOURCE: ${{ inputs.source_sha }}
+          PUBLISHER: ${{ inputs.publisher_run_id }}
+          ATTEMPT: ${{ inputs.publisher_attempt }}
+        run: |
+          set -euo pipefail
+          sha=$GITHUB_SHA
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            sha="$(python3 -B scripts/release_reuse.py verify-long-source --repository "$GITHUB_REPOSITORY" \
+              --release-id "$RELEASE_ID" --version "$VERSION" --source-sha "$SOURCE" \
+              --publisher-run-id "$PUBLISHER" --publisher-attempt "$ATTEMPT")"
+          fi
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          persist-credentials: false
       - name: Read minimum and certified OMP versions from scripts/omp-compat.json
         id: resolve
         shell: bash
@@ -111,14 +148,13 @@ jobs:
   long-mac-service:
     # The macOS service contracts, moved out of ci.yml unchanged. No version
     # literals: the certified OMP comes from the resolve job.
-    if: github.event.repository.private == false && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     needs: resolve-omp-versions
     runs-on: macos-15
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ needs.resolve-omp-versions.outputs.source }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
@@ -151,13 +187,13 @@ jobs:
   fresh-gate-long:
     # The over-threshold fresh-gate files: affected-tests and fresh-gate-dispatch.
     # Mirrors the ci.yml fresh-gate-contract setup (source-locked install only).
-    if: github.event.repository.private == false && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    needs: resolve-omp-versions
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ needs.resolve-omp-versions.outputs.source }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
@@ -184,7 +220,6 @@ jobs:
     # omp-compat.json instead of copying them here, so ci.yml stays the single
     # version source. Everything else (matrix, conditions, ignores, JUnit names)
     # is verbatim; drift between the two copies is a defect.
-    if: github.event.repository.private == false && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     needs: resolve-omp-versions
     strategy:
       fail-fast: false
@@ -208,7 +243,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ needs.resolve-omp-versions.outputs.source }}
           fetch-depth: ${{ (matrix.suite == 'core' || matrix.suite == 'core-1') && '0' || '1' }}
           # The README currency check proves the release line names a published tag with `git tag -l`; a depth-1 scheduled checkout has no tags, so it read the published release as absent and failed (scheduled run 45007154834).
           fetch-tags: true
@@ -454,7 +489,6 @@ jobs:
     # The behavior half of ci.yml's ladder (the lint half stays in ci.yml and
     # runs on every event). Same pins (live OMP track from resolve), no Python
     # gates, no literals.
-    if: github.event.repository.private == false && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     needs: resolve-omp-versions
     strategy:
       fail-fast: false
@@ -467,7 +501,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ needs.resolve-omp-versions.outputs.source }}
           fetch-depth: 0
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -523,14 +557,14 @@ jobs:
     # merge must cover every in-scope `.long` entry, and the per-file timings
     # ship as the artifact LONGTIER1 graduates files back on. Never required,
     # never read by release-preflight.
-    if: ${{ always() && github.event.repository.private == false && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
+    if: ${{ always() && needs.resolve-omp-versions.result == 'success' }}
     needs: [resolve-omp-versions, long-suites, long-mac-service, long-ladder, fresh-gate-long]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ needs.resolve-omp-versions.outputs.source }}
           persist-credentials: false
       - name: Require every long job to succeed
         env:

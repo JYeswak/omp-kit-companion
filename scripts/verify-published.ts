@@ -94,7 +94,7 @@ function offlineSmoke(archive: string, root: string): boolean {
   } catch { return false; }
 }
 
-export function verifyFromGithub(repo: string, tag: string, manifestPath: string): void {
+export function verifyFromGithub(repo: string, tag: string, manifestPath: string): number {
   const manifest = manifestAssets(JSON.parse(readFileSync(manifestPath, "utf8")));
   const release = record(gh([`repos/${repo}/releases/tags/${tag}`]));
   const tagRef = record(gh([`repos/${repo}/git/ref/tags/${tag}`]));
@@ -119,6 +119,7 @@ export function verifyFromGithub(repo: string, tag: string, manifestPath: string
     const rereadTag = record(gh([`repos/${repo}/git/ref/tags/${tag}`]));
     const second: ReleaseSnapshot = { tag, tagSha: String(record(rereadTag.object).sha), releaseId: Number(rereadRelease.id), assets: manifest };
     verifyPublishedBytes(first, second, bytes, true, () => offlineSmoke(join(root, manifest[0]!.name), root));
+    return first.releaseId;
   } finally { work.cleanup(); }
 }
 
@@ -135,7 +136,10 @@ if (import.meta.main) {
   } else if (!repo || !tag || !manifest) {
     console.error("usage: verify-published.ts OWNER/REPO vX.Y.Z release-index.json"); process.exit(2);
   } else {
-    try { verifyFromGithub(repo, tag, manifest); console.log(`verified ${repo} ${tag}`); }
+    try {
+      const releaseId = verifyFromGithub(repo, tag, manifest);
+      console.log(`verified ${repo} ${tag}\nVERIFIED_RELEASE_ID=${releaseId}`);
+    }
     catch (error) { console.error(error instanceof Error ? error.message : error); process.exit(1); }
   }
 }

@@ -1372,17 +1372,28 @@ say "attest-local run https://github.com/$REPO/actions/runs/$RUN_ID"
 substep attest.run-completion
 deadline=$(( $(date +%s) + 1800 ))
 while :; do
-	state="$(bounded 60 gh run view "$RUN_ID" --repo "$REPO" --json status,conclusion --jq '.status + " " + .conclusion')" || state='unknown '
+	# Job outcome, not the whole workflow: post-publish long-test dispatch is advisory.
+	# shellcheck disable=SC2016 # jq variables, not shell expansions
+	state="$(bounded 60 gh run view "$RUN_ID" --repo "$REPO" --json headBranch,headSha,status,conclusion,jobs |
+		jq -er --arg tag "v$VERSION" --arg source "$SOURCE" '
+			[.jobs[] | select(.name == "attest-local")] as $jobs |
+			if .headBranch != $tag or .headSha != $source then "completed wrong publication source"
+			elif ($jobs | length) == 1 and $jobs[0].status == "completed" then
+				if $jobs[0].conclusion == "success" and ($jobs[0].databaseId | type) == "number" then
+					"published \($jobs[0].databaseId)"
+				else "completed \($jobs[0].conclusion)" end
+			elif .status == "completed" then "completed without an authoritative attest-local job"
+			else .status end')" || state='unknown'
 	case "$state" in
-		"completed success") break ;;
-		completed*) bounded 120 gh run view "$RUN_ID" --repo "$REPO" --log-failed >&2 || true
+		"published "*) ATTEST_JOB_ID="${state#published }"; break ;;
+		completed*) bounded 5 gh run view "$RUN_ID" --repo "$REPO" --log-failed >&2 || true
 			die "attest-local run $RUN_ID ended: $state (draft v$VERSION kept; fix and redispatch, never re-tag)" ;;
 	esac
 	[ "$(date +%s)" -lt "$deadline" ] || die "attest-local run $RUN_ID still '$state' after 30 min"
 	sleep 3
 done
 substep attest.log-download
-bounded 120 gh run view "$RUN_ID" --repo "$REPO" --log >"$WORK/attest.log" || true
+bounded 5 gh run view "$RUN_ID" --repo "$REPO" --job "$ATTEST_JOB_ID" --log >"$WORK/attest.log" || true
 grep -E 'CONSUMER_VERIFY=|PUBLISHED ' "$WORK/attest.log" | sed 's/^.*\(CONSUMER_VERIFY=\|PUBLISHED \)/\1/' || true
 substep ''
 
