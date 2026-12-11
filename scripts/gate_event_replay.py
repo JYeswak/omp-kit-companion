@@ -10,10 +10,12 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import time
 
 import kitlib_jsonl
+import pysafe
 from kitlib_run import run
 
 LIMIT = 32768
@@ -264,10 +266,11 @@ def capture(input_value: dict, screen: CredentialScreen, *, lost: bool = False) 
     return replay
 
 
-def observe_git(cwd: str, args: list[str]) -> tuple[bytes | None, bool]:
+def observe_git(cwd: str, args: list[str], *, keep_failed_stdout=False) -> tuple[bytes | None, bool]:
     try:
         result = run(['git', *args], cwd=cwd, deadline_s=2, max_output_bytes=8 * 1024 * 1024)
-        return (result.stdout if result.rc == 0 and not result.timed_out and not result.truncated else None, result.truncated)
+        complete = not result.timed_out and not result.truncated
+        return result.stdout if complete and (result.rc == 0 or keep_failed_stdout) else None, result.truncated
     except (OSError, ValueError):
         return None, False
 
@@ -307,8 +310,7 @@ def observe_custody(cwd: str, paths: list[str] | None) -> dict:
     return {'observations': observations, **({'omitted_paths': len(paths) - 16} if len(paths) > 16 else {})}
 
 
-def capture_hook(argv: list[str], screen: CredentialScreen) -> dict:
-    env = os.environ
+def capture_hook(argv: list[str], screen: CredentialScreen, env) -> dict:
     cwd = os.getcwd()
     paths, path_lost = observe_git(cwd, ['diff', '--cached', '--name-only', '-z'])
     diff, diff_lost = observe_git(cwd, ['diff', '--cached', '--binary', '--no-ext-diff'])
@@ -359,9 +361,7 @@ def capture_hook(argv: list[str], screen: CredentialScreen) -> dict:
                     'message': message, 'custody': custody}, screen, lost=path_lost or diff_lost or message_lost)
 
 
-def main(argv: list[str]) -> None:
-    screen = CredentialScreen()
-    env = os.environ
+def write_event(argv, screen, env, repo):
     now = datetime.datetime.now(datetime.timezone.utc)
     started_epoch = float(env.get('OMP_KIT_GATE_EVENT_STARTED_EPOCH', now.timestamp()))
     started_mono = float(env.get('OMP_KIT_GATE_EVENT_STARTED_MONO', time.clock_gettime(time.CLOCK_MONOTONIC)))
@@ -369,8 +369,6 @@ def main(argv: list[str]) -> None:
     duration = finished_mono - started_mono
     if not all(math.isfinite(value) for value in (started_epoch, started_mono, finished_mono)) or duration < 0:
         raise ValueError('Invalid gate event timing')
-    repo_bytes, _lost = observe_git(os.getcwd(), ['rev-parse', '--show-toplevel'])
-    repo = repo_bytes.decode('utf-8', errors='replace').strip() if repo_bytes is not None else None
     row = {'ts': now.isoformat().replace('+00:00', 'Z'),
            'seat': env.get('GATE_EVENT_SEAT') or None, 'act': env['GATE_EVENT_ACT'],
            'target': env.get('GATE_EVENT_TARGET') or None, 'gate': env['GATE_EVENT_GATE'], 'kind': env['GATE_EVENT_KIND'],
@@ -405,14 +403,157 @@ def main(argv: list[str]) -> None:
             if metadata['truncated']:
                 row['metadata_truncated'] = True
     if row['kind'] == 'refuse':
-        row['replay'] = capture_hook(argv, screen)
+        row['replay'] = capture_hook(argv, screen, env)
     ledger = env['GATE_EVENT_LEDGER']
     kitlib_jsonl.append_jsonl(ledger, lambda _state: row, deadline_s=2, torn_tail='newline', state_dir=os.path.dirname(ledger))
 
 
-if __name__ == '__main__':
-    # This outer best-effort boundary deliberately emits neither secrets nor failures.
+EVENT_ERRORS = (OSError, ValueError, TypeError, KeyError, re.error, kitlib_jsonl.JsonlError)
+FINDING = b'FINDING\t'
+STDIN_HOOKS = ('pre-push', 'reference-transaction', 'post-rewrite')
+
+
+def event_policy():
+    if os.environ.get('OMP_KIT_GATE_EVENTS_SKIP'):
+        return None
     try:
-        main(sys.argv[1:])
-    except (OSError, ValueError, TypeError, KeyError, re.error):
-        pass
+        state = os.environ.get('XDG_STATE_HOME')
+        # A test fixture without its own XDG state must never write the live ledger.
+        if not state:
+            cwd = Path.cwd()
+            roots = ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
+            if os.environ.get('TMPDIR'):
+                roots.append(os.environ['TMPDIR'])
+            temporary = [Path(root).resolve() for root in roots]
+            if '/var/agent-tmp/' in str(cwd) or any(root == cwd or root in cwd.parents for root in temporary):
+                return None
+            state = str(Path.home() / '.local' / 'state')
+        ledger_dir = os.path.join(state, 'omp-kit')
+        old_mask = os.umask(0o077)
+        try:
+            os.makedirs(ledger_dir, exist_ok=True)
+        finally:
+            os.umask(old_mask)
+        raw, _lost = observe_git(os.getcwd(), ['rev-parse', '--show-toplevel'])
+        repo = raw.decode('utf-8', errors='replace').strip() if raw is not None else None
+        return os.path.join(ledger_dir, 'gate-events.jsonl'), CredentialScreen(), repo
+    except EVENT_ERRORS:
+        return None  # Never emit unscreened evidence or change a member verdict.
+
+
+def refusal_detail(stderr, rc):
+    first = b''
+    for line in stderr.split(b'\n'):
+        line = line.replace(b'\t', b' ')
+        first = first or line
+        if any(word in line for word in (b'REFUSE', b'refused', b'FAIL', b'error')):
+            return line
+    return first or f'exit {rc} with no message'.encode()
+
+
+def run_chain(here, kind, argv, *, member_deadline_s=30):
+    from kitlib_tmp import owned_tmp
+
+    directory = Path(here) / 'hooks.d' / kind
+    act = ('commit' if kind in ('pre-commit', 'commit-msg', 'prepare-commit-msg') else
+           'publish' if kind == 'pre-push' else kind)
+    # Git prints "HEAD" on the first commit even as it reports an unborn revision on stderr.
+    target, _lost = observe_git(os.getcwd(), ['rev-parse', '--abbrev-ref', 'HEAD'], keep_failed_stdout=True)
+    env = dict(os.environ, GATE_EVENT_ACT=act, OMP_KIT_GATE_EVENT_HOOK=kind,
+               GATE_EVENT_TARGET=target.decode('utf-8', errors='replace').strip() if target else '',
+               GATE_EVENT_SEAT=(os.environ.get('BR_ACTOR') or os.environ.get('BR_AGENT_NAME') or
+                                os.environ.get('AGENT_NAME', '')),
+               GATE_EVENT_ATTEMPT=f'git-{os.getppid()}',
+               OMP_KIT_GATE_EVENT_MESSAGE_FILE=argv[0] if argv and kind in ('commit-msg', 'prepare-commit-msg') else '')
+    if kind == 'pre-push':
+        env['GATE_EVENT_ATTEMPT'] += '-' + str(time.time_ns())
+    policy = event_policy()
+    findings, code = [], 0
+    has_channel = any((Path(here) / root / 'kitlib-findings.sh').is_file() for root in ('.', 'scripts'))
+    input_bytes = None
+    if kind in STDIN_HOOKS and not sys.stdin.isatty():
+        stdin_stat = os.fstat(sys.stdin.fileno())
+        # Darwin kqueue cannot register /dev/null; it already has no input.
+        if not (stat.S_ISCHR(stdin_stat.st_mode) and stdin_stat.st_rdev == os.stat(os.devnull).st_rdev):
+            outcome, input_bytes, truncated = pysafe.read_stdin(5)
+            if outcome != pysafe.OK or truncated:
+                print(f'{act} REFUSED: hook stdin was incomplete; no members ran', file=sys.stderr, flush=True)
+                return 124 if outcome == pysafe.TIMEOUT else 1
+    with owned_tmp('hook-chain') as scratch:
+        for number, hook in enumerate(sorted(directory.glob('[0-9][0-9]-*'))):
+            if not hook.exists() or not os.access(hook, os.X_OK) or not hook.stat().st_mode & stat.S_IXUSR:
+                continue
+            with hook.open('rb') as fh:
+                command = [str(hook)] if fh.read(2) == b'#!' else ['sh', str(hook)]
+            # A member's delayed child cannot write into the next member's files.
+            channel = Path(scratch) / f'{number}.findings'
+            channel.write_bytes(b'')
+            started_epoch = time.time()
+            started = time.clock_gettime(time.CLOCK_MONOTONIC)
+            problem = None
+            try:
+                result = run([*command, *argv], stdin=input_bytes, deadline_s=member_deadline_s,
+                             env={**os.environ, 'KITLIB_FINDINGS_FD': str(channel)})
+                out, stderr = result.stdout.split(b'\n'), result.stderr
+                if result.timed_out:
+                    rc, problem = 124, (b'MEMBER_TIMEOUT', b'member exceeded its execution deadline')
+                elif result.killed or result.truncated or result.rc is None:
+                    rc, problem = 1, (b'MEMBER_UNVERIFIED', b'member output or process exit was incomplete')
+                else:
+                    rc = result.rc if result.rc >= 0 else 128 - result.rc
+            except OSError as error:
+                stderr = os.fsencode(str(error)) + b'\n'
+                rc, out = 127 if isinstance(error, FileNotFoundError) else 126, []
+            finished = time.clock_gettime(time.CLOCK_MONOTONIC)
+            rows = [] if has_channel and channel.is_file() else [row for row in out if row.startswith(FINDING)]
+            if channel.is_file():
+                rows.extend(row for row in channel.read_bytes().split(b'\n') if row.startswith(FINDING))
+            for line in out:
+                if line and not line.startswith(FINDING):
+                    sys.stdout.buffer.write(line + b'\n')
+            sys.stdout.buffer.flush()
+            sys.stderr.buffer.write(stderr)
+            if problem or (rc and not rows):
+                label, detail = problem or (b'MEMBER_REFUSED', refusal_detail(stderr, rc))
+                rows.append(FINDING + os.fsencode(hook.name) + b'\t' + label + b'\t' + detail +
+                            b'\tread the member output above\t-')
+            findings.extend(rows)
+            if rows and not code:
+                code = rc or 1
+            if policy:
+                ledger, screen, repo = policy
+                detail = f'findings={len(rows)} rc={rc}'
+                if problem:
+                    detail += ' ' + problem[0].decode('ascii')
+                try:
+                    write_event(argv, screen, dict(env, GATE_EVENT_LEDGER=ledger, GATE_EVENT_GATE=hook.name,
+                                GATE_EVENT_KIND='refuse' if rc else 'pass',
+                                GATE_EVENT_DETAIL=detail, OMP_KIT_GATE_EVENT_RC=str(rc),
+                                OMP_KIT_GATE_EVENT_STARTED_EPOCH=str(started_epoch),
+                                OMP_KIT_GATE_EVENT_STARTED_MONO=str(started),
+                                OMP_KIT_GATE_EVENT_FINISHED_MONO=str(finished)), repo)
+                except EVENT_ERRORS:
+                    pass
+    if code:
+        print(f'{act} REFUSED: {len(findings)} finding(s); fix every one, then retry once:', file=sys.stderr, flush=True)
+        for row in findings:
+            _, gate, label, detail, remedy, fix = (row.split(b'\t', 5) + [b''] * 5)[:6]
+            sys.stderr.buffer.write(b'  ' + gate + b' ' + label + b': ' + detail + b'\n    remedy: ' + remedy + b'\n')
+            if fix != b'-':
+                sys.stderr.buffer.write(b'    fix: ' + fix + b'\n')
+        if os.environ.get('OMP_KIT_FINDINGS_JSON'):
+            sys.stdout.buffer.write(b'\n'.join(findings) + b'\n')
+    return code
+
+
+if __name__ == '__main__':
+    mode, *argv = sys.argv[1:]
+    if mode == '--chain':
+        sys.exit(run_chain(*argv[:2], argv[2:]))
+    # Standalone recorder is advisory; never print secrets, even on failure.
+    if mode == '--record' and (policy := event_policy()):
+        ledger, screen, repo = policy
+        try:
+            write_event(argv, screen, dict(os.environ, GATE_EVENT_LEDGER=ledger), repo)
+        except EVENT_ERRORS:
+            pass

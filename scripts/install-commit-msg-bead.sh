@@ -356,6 +356,7 @@ gate_event commit-msg kitlib_run.py scripts/kitlib_run.py -x
 gate_event commit-msg pysafe.py scripts/pysafe.py -x
 gate_event commit-msg kitlib_jsonl.py scripts/kitlib_jsonl.py -x
 gate_event commit-msg kitlib_lock.py scripts/kitlib_lock.py -x
+gate_event commit-msg kitlib_tmp.py scripts/kitlib_tmp.py -x
 staged_readme pre-commit readme-check.ts scripts/readme-check.ts -x
 staged_readme pre-commit 46-omp-kit-staged-readme scripts/check-staged-readme.sh +x
 staged_embed pre-commit 56-omp-kit-staged-embed scripts/check-staged-embed.sh +x
@@ -714,7 +715,7 @@ install_manifest_group() {
 	manifest_found=0
 	while IFS=' ' read -r file_group file_chain file_dest file_source file_mode; do
 		[ "$file_group" = "$manifest_requested_group" ] || continue
-		place "$KITROOT/$file_source" "$(chain_dir "$file_chain")/$file_dest" "$file_mode"
+		place "$KITROOT/$file_source" "$(chain_dir "$file_chain")/$file_dest" "$file_mode" || return 1
 		manifest_found=1
 	done <<EOF
 $(installation_manifest)
@@ -743,126 +744,10 @@ has_line_with() {
 runner_body() {
 	emit_heredoc <<'EOF'
 #!/bin/sh
-# chain runner: run every executable NN-<name> member in hooks.d/<type> in
-# sort order. Only numeric-prefixed entries run: helper libraries shipped
-# beside members (no NN- prefix) are never executed arg-less. Stdin-fed hook
-# types replay one buffered copy of the input to each member.
+# GATEEVENTS1 runner v9: reuse one driver and screened receipt writer per hook.
 set -u
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-# GATEATTR1 (ompkit-t7y0r): kitlib_member_findings decides which lines an aggregator takes from a member.
-if [ -f "$here/kitlib-findings.sh" ]; then
-	# shellcheck source=scripts/kitlib-findings.sh
-	. "$here/kitlib-findings.sh"
-elif [ -f "$here/scripts/kitlib-findings.sh" ]; then
-	# shellcheck source=scripts/kitlib-findings.sh
-	. "$here/scripts/kitlib-findings.sh"
-fi
-kind=$(basename -- "$0")
-input=""
-case "$kind" in
-	pre-push | reference-transaction | post-rewrite)
-		input=$(mktemp "${TMPDIR:-/tmp}/hook-input.XXXXXX") || exit 1
-		cat > "$input"
-		;;
-esac
-rc=0
-# GATEEVENTS1 runner v8: per-member wall start and monotonic elapsed accompany verdicts;
-# each verdict is one gate-events row (act = commit/publish, gate = member name); FINDING lines (kitlib-findings.sh
-# grammar) from every member are collected into ONE envelope printed once at the end, and the chain exits
-# non-zero once iff any member found something. A legacy member that exits non-zero without FINDING lines
-# contributes one finding carrying its last stderr line, so nothing is silenced during the conversion.
-ledger="$here/hooks.d/commit-msg/gate-event.sh"
-case "$kind" in pre-commit | commit-msg | prepare-commit-msg) act=commit ;; pre-push) act=publish ;; *) act=$kind ;; esac
-target=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || printf '%s' '')
-# A pre-push invocation is one latency sample, even if a long-lived parent shell reuses its pid.
-attempt="git-$PPID"
-if [ "$kind" = pre-push ]; then attempt="$attempt-$(python3 -c 'import time; print(time.time_ns())')"; fi
-findings=$(mktemp "${TMPDIR:-/tmp}/hook-findings.XXXXXX") || exit 1
-run_member() {
-	first=''
-	IFS= read -r first < "$hook" || :
-	case "$first" in
-		'#!'*) "$hook" "$@" ;;
-		*) sh "$hook" "$@" ;;
-	esac
-}
-for hook in "$here/hooks.d/$kind"/[0-9][0-9]-*; do
-	[ -e "$hook" ] || continue
-	[ -x "$hook" ] || continue
-	# NFS ACCESS can ignore mode bits; disabled members still need to stay disabled.
-	# Reuse the clock process for stat, before allocating per-member scratch.
-	# Python <3.10 on macOS makes monotonic() process-relative; use the shared kernel clock.
-	member_clock=$(python3 -c 'import os,stat,sys,time; print(time.time(), time.clock_gettime(time.CLOCK_MONOTONIC)) if os.stat(sys.argv[1]).st_mode & stat.S_IXUSR else None' "$hook") || exit "$?"
-	[ -n "$member_clock" ] || continue
-	member=$(basename -- "$hook")
-	member_rc=0
-	errf=$(mktemp "${TMPDIR:-/tmp}/hook-stderr.XXXXXX") || exit 1
-	# GATEATTR1 (ompkit-t7y0r): the member writes its findings to its own channel, so a line it echoes
-	# from a nested run cannot be read here as this member's finding.
-	member_channel=$(mktemp "${TMPDIR:-/tmp}/hook-findings.XXXXXX") || exit 1
-	: > "$member_channel"
-	member_started_epoch=${member_clock% *}
-	member_started_mono=${member_clock#* }
-	if [ -n "$input" ]; then out=$(KITLIB_FINDINGS_FD="$member_channel" run_member "$@" < "$input" 2> "$errf") || member_rc=$?; else out=$(KITLIB_FINDINGS_FD="$member_channel" run_member "$@" 2> "$errf") || member_rc=$?; fi
-	member_finished_mono=$(python3 -c 'import time; print(time.clock_gettime(time.CLOCK_MONOTONIC))')
-	# GATEATTR1 review F2: the member's channel is its only source (kitlib_member_findings), so a line it
-	# echoed from a nested run cannot be attributed to this member. A hook installed before this function
-	# existed - or one whose companion copy is stale - must degrade to the old harvest rather than call an
-	# absent function: measured as `.git/hooks/reference-transaction: line 67: kitlib_member_findings: command
-	# not found` from an already-installed hook, three times in one suite run.
-	if command -v kitlib_member_findings >/dev/null 2>&1; then
-		printf '%s\n' "$out" >"$member_channel.out"
-		harvested=$(kitlib_member_findings "$member_channel.out" "$member_channel")
-		if [ -n "$harvested" ]; then
-			n=$(printf '%s\n' "$harvested" | grep -c '^FINDING' || :)
-			printf '%s\n' "$harvested" >> "$findings"
-		else
-			n=0
-		fi
-		rm -f "$member_channel.out"
-	else
-		n=$(printf '%s\n' "$out" | grep -c '^FINDING	' || :)
-		printf '%s\n' "$out" | grep '^FINDING	' >> "$findings" || :
-		if [ -s "$member_channel" ]; then
-			n=$((n + $(grep -c '^FINDING' "$member_channel" || :)))
-			cat "$member_channel" >> "$findings"
-		fi
-	fi
-	rm -f "$member_channel"
-	# Converted members speak only in FINDING lines; anything else on stdout is passed through unchanged.
-	printf '%s\n' "$out" | grep -v '^FINDING	' | grep -v '^$' || :
-	cat "$errf" >&2
-	if [ "$member_rc" -ne 0 ] && [ "$n" -eq 0 ]; then
-		last=$(grep -m 1 -E 'REFUSE|refused|FAIL|error' "$errf" | tr '\t' ' ')
-		[ -n "$last" ] || last=$(grep -v '^$' "$errf" | head -n 1 | tr '\t' ' ')
-		printf 'FINDING\t%s\tMEMBER_REFUSED\t%s\t%s\t-\n' "$member" "${last:-exit $member_rc with no message}" "read the member output above" >> "$findings"
-		n=1
-	fi
-	rm -f "$errf"
-	# Exit once, with the first refusing member's own code (installer probes and `--check` read it).
-	if [ "$n" -ne 0 ] && [ "$rc" -eq 0 ]; then if [ "$member_rc" -ne 0 ]; then rc=$member_rc; else rc=1; fi; fi
-	if [ -x "$ledger" ]; then
-		if [ "$member_rc" -eq 0 ]; then row=pass; else row=refuse; fi
-		message_file=''
-		case "$kind" in commit-msg | prepare-commit-msg) message_file=${1:-} ;; esac
-		OMP_KIT_GATE_EVENT_STARTED_EPOCH=$member_started_epoch OMP_KIT_GATE_EVENT_STARTED_MONO=$member_started_mono \
-		OMP_KIT_GATE_EVENT_FINISHED_MONO=$member_finished_mono \
-		OMP_KIT_GATE_EVENT_RC=$member_rc OMP_KIT_GATE_EVENT_HOOK=$kind OMP_KIT_GATE_EVENT_MESSAGE_FILE=$message_file \
-			sh "$ledger" "$act" "$target" "$member" "$row" "$attempt" "findings=$n rc=$member_rc" "$@" || :
-	fi
-done
-[ -z "$input" ] || rm -f "$input"
-if [ "$rc" -ne 0 ]; then
-	total=$(grep -c . "$findings" || :)
-	printf '%s REFUSED: %s finding(s); fix every one, then retry once:\n' "$act" "$total" >&2
-	while IFS='	' read -r _tag gate code detail remedy fix; do
-		printf '  %s %s: %s\n    remedy: %s\n' "$gate" "$code" "$detail" "$remedy" >&2
-		[ "$fix" = "-" ] || printf '    fix: %s\n' "$fix" >&2
-	done < "$findings"
-	[ -z "${OMP_KIT_FINDINGS_JSON:-}" ] || cat "$findings"
-fi
-rm -f "$findings"
-exit $rc
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+exec python3 -B "$here/hooks.d/commit-msg/gate_event_replay.py" --chain "$here" "${0##*/}" "$@"
 EOF
 }
 
@@ -1547,7 +1432,7 @@ EOF
 # closure sit beside commit-msg; helpers remain non-executable in the chain.
 install_gate_event() {
 	dir=$(chain_dir commit-msg)
-	install_manifest_group gate_event
+	mkdir -p "$dir" && install_manifest_group gate_event || rollback "cannot install the gate-event driver in $TARGET"
 	printf 'installed gate-event.sh (gate-events ledger) beside the commit-msg chain\n'
 }
 
@@ -1653,6 +1538,7 @@ fi
 
 validate_tracked_layout || exit 2
 ensure_mirror_dirs || exit 2
+install_gate_event
 retire_hook_members
 ensure_chain commit-msg
 install_commit_msg
@@ -1677,7 +1563,6 @@ sweep_untracked_shadow_copies
 collect_tracked_migration
 install_kitlib_tmp
 install_tracked_helpers
-install_gate_event
 install_staged_imports
 install_staged_fragments
 install_staged_regexploit

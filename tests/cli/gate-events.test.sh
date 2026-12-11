@@ -2,23 +2,34 @@
 # Standalone recorder contract: Python/git only; no Bun/Node in installed hooks.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
-python3 - "$root" <<'PY'
+python3 - "$root" "$@" <<'PY'
 from __future__ import annotations
-import datetime, hashlib, json, os, pathlib, shutil, sys
+import datetime, hashlib, json, os, pathlib, pty, runpy, shutil, sys
 root = pathlib.Path(sys.argv[1])
 sys.path.insert(0, str(root / 'scripts'))
 from kitlib_tmp import owned_tmp
 from kitlib_run import RunResult, run
 
-def execute(argv: list[str], *, cwd: pathlib.Path | None = None, env: dict[str, str] | None = None, check: bool = True) -> RunResult:
-    result = run(argv, cwd=str(cwd) if cwd is not None else None, env=env, deadline_s=60)
+def execute(argv: list[str], *, cwd: pathlib.Path | None = None, env: dict[str, str] | None = None,
+            check: bool = True, stdin: bytes | None = None) -> RunResult:
+    result = run(argv, cwd=str(cwd) if cwd is not None else None, env=env, deadline_s=60, stdin=stdin)
     assert not result.timed_out and not result.truncated, (argv, result)
     if check:
         assert result.rc == 0, 'command %r rc=%s stdout=%s stderr=%s' % (argv, result.rc, result.stdout.decode('utf-8', errors='replace'), result.stderr.decode('utf-8', errors='replace'))
     return result
 
+kit_root = root
+if sys.argv[2:] == ['--installed']:
+    identity = json.loads(execute(['omp-kit', 'doctor', '--scope', 'release', '--json']).stdout)['data']['kit']
+    release = identity['release']
+    assert release['identity'] == 'RELEASE_ROOT_RESOLVED' and release['source_tag']
+    kit_root = pathlib.Path(release['root'])
+    print('installed gate-event release:', identity['version'], release['source_tag'], flush=True)
+else:
+    assert not sys.argv[2:], 'usage: gate-events.test.sh [--installed]'
+
 with owned_tmp('gate-event-replay') as scratch:
-    base = pathlib.Path(scratch)
+    base = pathlib.Path(scratch).resolve()
     os.environ['GIT_CEILING_DIRECTORIES'] = str(base)
     os.environ['TMPDIR'] = str(base)
     repo = base / 'repo'; repo.mkdir()
@@ -77,7 +88,7 @@ with owned_tmp('gate-event-replay') as scratch:
     (repo / 'ordinary.txt').write_text('changed staged content\n')
     git('add', '--', 'ordinary.txt')
     install_env = dict(env, OMP_KIT_GATE_EVENTS_SKIP='1')
-    execute(['sh', str(root / 'scripts' / 'install-commit-msg-bead.sh'), '--no-pushed-beads', str(repo)], env=install_env)
+    execute(['sh', str(kit_root / 'scripts' / 'install-commit-msg-bead.sh'), '--no-pushed-beads', str(repo)], env=install_env)
     members = repo / '.git' / 'hooks' / 'hooks.d' / 'commit-msg'
     for member in members.glob('[0-9][0-9]-*'):
         member.chmod(0o600)
@@ -94,15 +105,52 @@ with owned_tmp('gate-event-replay') as scratch:
     assert hooked['replay']['staged_paths'] == ['ordinary.txt']
     assert hooked['repo'] == str(repo) and hooked['member'] == '00-replay-fixture'
     assert hooked['duration_s'] > 0 and hooked['started_at'] <= hooked['ts']
+    unborn = base / 'unborn'; unborn.mkdir()
+    execute(['git', 'init', '--quiet', '--template='], cwd=unborn)
+    result = execute(['sh', str(repo / '.git' / 'hooks' / 'commit-msg'), str(message)],
+                     cwd=unborn, env=runner_env, check=False)
+    assert result.rc == 7
+    cold = json.loads(ledger.read_text().splitlines()[-1])
+    assert cold['repo'] == str(unborn) and cold['target'] == 'HEAD', cold
+
+    copy_bin = base / 'copy-failure'; copy_bin.mkdir()
+    cp = copy_bin / 'cp'
+    cp.write_text('#!/bin/sh\ncase "$1" in */gate_event_replay.py) exit 42;; esac\nexec "$REAL_CP" "$@"\n')
+    cp.chmod(0o700)
+    installed_failure = execute(['sh', str(kit_root / 'scripts' / 'install-commit-msg-bead.sh'),
+                                 '--no-pushed-beads', str(unborn)], check=False,
+                                env=dict(install_env, PATH=str(copy_bin) + os.pathsep + install_env['PATH'],
+                                         REAL_CP=shutil.which('cp')))
+    assert installed_failure.rc != 0 and b'cannot install the gate-event driver' in installed_failure.stderr
+    assert not (unborn / '.git' / 'hooks' / 'commit-msg').exists()
     # A real pre-push chain records both the quiet control and planted refusal, with distinct attempts.
     push_members = repo / '.git' / 'hooks' / 'hooks.d' / 'pre-push'
     for member in push_members.glob('[0-9][0-9]-*'):
         member.chmod(0o600)
-    for name, body in [('00-quiet-fixture', 'exit 0'), ('01-refusing-fixture', 'sleep 0.05\nexit 9')]:
+    # Repos with the top-level finding helper have a dedicated channel; the unpromoted fixture does not.
+    shutil.copyfile(root / 'scripts' / 'kitlib-findings.sh', repo / '.git' / 'hooks' / 'kitlib-findings.sh')
+    eager = base / 'wrapper-calls'
+    shims = base / 'driver-path'; shims.mkdir()
+    python = shims / 'python3'
+    python.write_text('#!/bin/sh\ncase "$1" in -c|-B|*/gate_event_replay.py) printf "%s\\n" "$1" >> "$WRAPPER_CALLS";; esac\n'
+                      'exec "$REAL_PYTHON" "$@"\n')
+    python.chmod(0o700)
+    driver_env = dict(runner_env, PATH=str(shims) + os.pathsep + runner_env['PATH'],
+                      WRAPPER_CALLS=str(eager), REAL_PYTHON=sys.executable)
+    for name, body in [
+        ('00-quiet-fixture', 'cat\nprintf "FINDING\\tnested\\tECHO\\tfake\\tignore\\t-\\n"'),
+        ('01-refusing-fixture', 'cat\nsleep 0.05\nexit 9'),
+    ]:
         member = push_members / name
         member.write_text('#!/bin/sh\n' + body + '\n'); member.chmod(0o700)
     previous = len(ledger.read_text().splitlines())
-    push = execute(['sh', str(repo / '.git' / 'hooks' / 'pre-push'), 'origin', 'fixture-remote'], cwd=repo, env=runner_env, check=False)
+    data = b'0123456789 remote-refs\n'
+    push = execute(['sh', str(repo / '.git' / 'hooks' / 'pre-push'), 'origin', 'fixture-remote'], cwd=repo,
+                   env=driver_env, check=False, stdin=data)
+    assert push.stdout == data * 2, push.stdout
+    assert b'nested' not in push.stderr, push.stderr
+    calls = eager.read_text().splitlines()
+    assert calls == ['-B'], calls  # The predecessor starts per-member clocks and recorder subprocesses.
     assert push.rc == 9, (push.rc, push.stdout, push.stderr)
     push_rows = [json.loads(line) for line in ledger.read_text().splitlines()[previous:]]
     assert [(row['member'], row['kind'], row['rc']) for row in push_rows] == [('00-quiet-fixture', 'pass', 0), ('01-refusing-fixture', 'refuse', 9)], (push_rows, push.stdout, push.stderr)
@@ -111,6 +159,40 @@ with owned_tmp('gate-event-replay') as scratch:
     assert push_rows[1]['duration_s'] >= 0.05
     again = execute(['sh', str(repo / '.git' / 'hooks' / 'pre-push'), 'origin', 'fixture-remote'], cwd=repo, env=runner_env, check=False)
     assert again.rc == 9 and json.loads(ledger.read_text().splitlines()[-1])['attempt'] != push_rows[0]['attempt']
+    # Shorten only the fixture's member deadline. The candidate's actual
+    # installed driver must record the timer RED before the successor starts.
+    for member in push_members.glob('[0-9][0-9]-*'):
+        member.chmod(0o600)
+    hung = push_members / '00-hung-fixture'
+    hung.write_text('#!/bin/sh\nexec sleep 4\n'); hung.chmod(0o700)
+    tail = push_members / '01-after-timeout'
+    tail.write_text('#!/bin/sh\ngrep -Fq 00-hung-fixture \"$HUNG_LEDGER\" || exit 19\ncat\n')
+    tail.chmod(0o700)
+    pre = len(ledger.read_text().splitlines())
+    driver = repo / '.git' / 'hooks'
+    driver_env = dict(runner_env, PYTHONPATH=str(driver / 'hooks.d' / 'commit-msg'))
+    plant = ('import sys; from gate_event_replay import run_chain; '
+             'raise SystemExit(run_chain(sys.argv[1], \"pre-push\", [\"origin\", \"fixture-remote\"], member_deadline_s=1.5))')
+    timed = execute(['python3', '-B', '-c', plant, str(driver)], cwd=repo, check=False, stdin=data,
+                    env=dict(driver_env, HUNG_LEDGER=str(ledger)))
+    assert timed.rc == 124 and b'MEMBER_TIMEOUT' in timed.stderr and timed.stdout == data, timed
+    observed = [json.loads(line) for line in ledger.read_text().splitlines()[pre:]]
+    assert [(row['member'], row['kind'], row['rc']) for row in observed] == [
+        ('00-hung-fixture', 'refuse', 124), ('01-after-timeout', 'pass', 0)]
+    assert 'MEMBER_TIMEOUT' in observed[0]['detail']
+    hung.chmod(0o600); tail.chmod(0o600)
+    terminal = push_members / '00-tty-fixture'
+    terminal.write_text('#!/bin/sh\ncat\nprintf \"tty-hook-complete\\n\"\n')
+    terminal.chmod(0o700)
+    master, slave = pty.openpty()
+    try:
+        tty_plant = 'import os, sys; os.dup2(int(sys.argv.pop(1)), 0); ' + plant
+        scaled_deadline = runpy.run_path(str(root / 'scripts' / 'commit-preflight.py'))['scaled_deadline']
+        tty_run = run(['python3', '-B', '-c', tty_plant, str(slave), str(driver)], cwd=str(repo),
+                      deadline_s=scaled_deadline(4), inherit_fds=[slave], env=driver_env)
+    finally:
+        os.close(slave); os.close(master)
+    assert tty_run.rc == 0 and tty_run.stdout == b'tty-hook-complete\n' and not tty_run.timed_out, tty_run
     # Every metadata field is another secret surface, not just the replay object.
     metadata_env = dict(env, BR_ACTOR=sentinel, OMP_KIT_GATE_EVENT_RC='7')
     execute(['sh', str(script), sentinel, sentinel, sentinel, 'refuse', sentinel, sentinel + 'x' * 70000], cwd=repo, env=metadata_env)
