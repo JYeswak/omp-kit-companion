@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exactParentRun, exactParentSetup, expectUnpublished } from "./land-exact-parent.helpers.ts";
 import { exactParentCandidateGate as currentGate } from "../../src/land.ts";
@@ -108,4 +108,39 @@ test("parent-admission never enters the retired synchronous test lane", async ()
 	const refused = await gate(setup.work, setup.reviewed, setup.base);
 	expect(refused).toBeNull();
 	expect(existsSync(heavy), "LEGACY_TEST_LANE_ENTERED").toBe(false);
+});
+
+async function admissionCapsule(kind: "exact" | "wrong-base" | "outside") {
+	const outside = kind === "outside" ? "/outside" : "";
+	const setup = exactParentSetup(null, admissionParent([
+		"capsule=\"$FRESH_GATE_REPO/.git/omp-kit/capsules" + outside + "/20261211T093352Z-23359-staged-$(printf '%.12s' \"$3\")\"",
+		"printf 'capsule: %s\\n' \"$capsule\" >&2",
+		"printf 'FRESH-GATE: RED: required admission check staged refused the candidate\\n' >&2",
+		"exit 1",
+	].join("\n")));
+	const dir = join(setup.work, ".git", "omp-kit", "capsules" + outside, `20261211T093352Z-23359-staged-${setup.reviewed.slice(0, 12)}`);
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "meta.json"), JSON.stringify({ gate: "staged",
+		tree: setup.reviewed, base: kind === "wrong-base" ? "0".repeat(40) : setup.base, log: "log" }));
+	writeFileSync(join(dir, "log"), "not returned: PRIVATE_STAGE_LOG_SENTINEL\n");
+	const gate = process.env.LAND_MODULE
+		? (await import(process.env.LAND_MODULE)).exactParentCandidateGate as typeof currentGate
+		: currentGate;
+	const refusal = await gate(setup.work, setup.reviewed, setup.base);
+	expect(refusal?.code).toBe(1);
+	expect(refusal?.errors?.[0]?.code).toBe("LAND_PUBLICATION_REFUSED");
+	expect(remoteHead(setup.work)).toBe(setup.base);
+	expectUnpublished(setup, setup.reviewed);
+	expect(JSON.stringify(refusal)).not.toContain("PRIVATE_STAGE_LOG_SENTINEL");
+	return { message: refusal?.errors?.[0]?.remediation, path: join(dir, "log") };
+}
+
+test("admission-capsule: a retained witness names the exact log without emitting it", async () => {
+	const result = await admissionCapsule("exact");
+	expect(result.message).toContain(result.path);
+});
+
+test.each(["wrong-base", "outside"] as const)("forged-capsule: %s remains a refusal without a false diagnostic", async kind => {
+	const result = await admissionCapsule(kind);
+	expect(result.message).not.toContain(result.path);
 });

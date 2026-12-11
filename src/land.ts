@@ -1,4 +1,5 @@
 import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
 import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
@@ -2647,6 +2648,36 @@ function landGateVerdictKey(repo: string, candidate: string, base: string): Gate
 	};
 }
 
+/** The advisory witness is the parent gate's retained metadata, never the capsule's log or replay. */
+function admissionCapsuleLog(repo: string, candidate: string, base: string, detail: string | undefined, lines: string[], deadlineAt: number): string | null {
+	const stage = detail?.match(/^FRESH-GATE: RED: required admission check ([a-z][a-z-]{0,31}) refused the candidate$/)?.[1];
+	if (stage === undefined) return null;
+	const pointers = lines.filter((line) => line.startsWith("capsule: "));
+	if (pointers.length !== 1 || pointers[0]!.length > 4096) return null;
+	const dir = pointers[0]!.slice("capsule: ".length);
+	const name = basename(dir);
+	const leaf = /^(?:[0-9]{8}T[0-9]{6}Z|run)-[0-9]{1,12}-([a-z][a-z-]{0,31})-([0-9a-f]{12})$/.exec(name);
+	if (leaf === null || leaf[1] !== stage || leaf[2] !== candidate.slice(0, 12)) return null;
+	const remainingMs = admissionRemaining(deadlineAt) * 1000;
+	if (remainingMs <= 0) return null;
+	const gitDir = git(repo, ["rev-parse", "--absolute-git-dir"], undefined, Math.min(250, remainingMs));
+	if (gitDir.code !== 0 || gitDir.interrupted) return null;
+	try {
+		const root = join(gitDir.out.trim(), "omp-kit", "capsules");
+		// Accept the repository's physical spelling (e.g. /private/var versus /var) only.
+		if (!isAbsolute(dir) || normalize(dir) !== dir || realpathSync(dirname(dir)) !== realpathSync(root) ||
+			!lstatSync(dir).isDirectory()) return null;
+		const path = join(root, name, "meta.json");
+		const { bytes } = readLocalArtifact(path, { allowedRoot: root, maxBytes: 64 * 1024 });
+		const meta = strictJson(bytes, { path }) as { gate?: unknown; tree?: unknown; base?: unknown; log?: unknown } | null;
+		const log = join(dir, "log");
+		return meta?.gate === stage && meta.tree === candidate && meta.base === base && meta.log === "log" &&
+			lstatSync(log).isFile() ? log : null;
+	} catch {
+		return null;
+	}
+}
+
 function landGateVerdictStore(repo: string): string | null {
 	const dir = git(repo, ["rev-parse", "--absolute-git-dir"]);
 	return dir.code === 0 ? gateVerdictDir(dir.out.trim()) : null;
@@ -2712,9 +2743,12 @@ export async function exactParentCandidateGate(
 		if (run.rc === 0 && !run.killed && !run.truncated && !run.total_truncated &&
 			terminal.length === 1 && terminal[0] === `FRESH-GATE: ADMISSION PASS commit=${candidate} base=${base}`) return null;
 		const detail = terminal.findLast((line) => /^FRESH-GATE: (?:RED|REFUSED|UNQUALIFIED|UNJUDGED)\b/.test(line));
+		const log = !run.killed && !run.truncated && !run.total_truncated
+			? admissionCapsuleLog(repo, candidate, base, detail, lines, deadlineAt)
+			: null;
 		return refused("LAND_PUBLICATION_REFUSED",
 			`The parent did not admit ${candidate}: ${detail === undefined ? "no authentic admission terminal" : previewText(detail, 300)}`,
-			"Fix the named required check or restore the parent gate producer. Nothing was created or published.");
+			`${log === null ? "Fix the named required check or restore the parent gate producer." : `Inspect the retained admission log at ${log}. Repair the named required check.`} Nothing was created or published.`);
 	}
 	const read = readGateVerdict({
 		lines, candidate, rc: run.rc, timedOut: run.timed_out, killed: run.killed, truncated: run.truncated, deadlineS,
