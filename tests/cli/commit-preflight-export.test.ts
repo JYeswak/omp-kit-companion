@@ -5,10 +5,12 @@
 // asserting a wrong stamp is still refused EXPORT_TEST_FAILED.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { resolveOmpIdentity } from "../../src/paths.ts";
+import { applyReap, defaultLiveness, defaultRunner, inspectSession } from "../../src/scratch.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { pollUntil } from "../../src/kitlib/poll.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
 const source = resolve(import.meta.dir, "../..");
@@ -26,6 +28,14 @@ const env: Record<string, string | undefined> = {
 	OMP_KIT_GATE_EVENTS_SKIP: "1",
 };
 const suite = "tests/cli/layout.test.py";
+const exportRoot = join(repo, "var", "agent-tmp");
+const exportsLeft = () => existsSync(exportRoot)
+	? readdirSync(exportRoot).filter(name => name.startsWith("commit-preflight-export."))
+	: [];
+const isolatedExport = (name: string) => ({
+	XDG_STATE_HOME: join(scratch.path, `${name}-state`),
+	OMP_KIT_HEAVY_MAX_WAIT_S: "4",
+});
 
 async function sh(argv: string[], floor = 20, cwd = repo, extraEnv = {}) {
 	const result = await runFixtureAsync(argv, { cwd, env: { ...env, ...extraEnv }, floor_s: floor });
@@ -66,24 +76,60 @@ beforeAll(async () => {
 	expect(head).toMatch(/^[0-9a-f]{40}$/);
 });
 
-test("--tests export carries the stamp, the overlay record and a repository root; a wrong stamp is still refused", async () => {
+test("PREFLIGHTLEAK1: export carries the stamp, the overlay record and a repository root; a wrong stamp is still refused", async () => {
 	const preflight = ["sh", join(source, "scripts/commit-preflight.sh"), "--files", suite, "--tests", suite];
 
 	plant(head);
-	const parity = await sh(preflight, 120);
+	const parity = await sh(preflight, 120, repo, isolatedExport("normal"));
 	expect(parity.rc, parity.out).toBe(0);
 	expect(parity.out).toContain("verdict layout ok");
 	expect(parity.out).toContain(`export: HEAD ${head} + 1 overlaid, 0 deleted`);
 	expect(parity.out).toContain(`PASS export-test:${suite}`);
 	expect(parity.out).toMatch(/commit-preflight: \d+ checks, 0 refused\/unjudged, [^\n]*; 1 export test file\(s\) run/);
+	expect(exportsLeft()).toEqual([]);
 
 	// Control: a stamp the export does not carry is a real failure and stays refused.
 	plant("0".repeat(40));
-	const refused = await sh(preflight, 120);
+	const refused = await sh(preflight, 120, repo, isolatedExport("refusal"));
 	expect(refused.rc, refused.out).toBe(1);
 	expect(refused.out).toContain("source_revision unstamped");
 	expect(refused.out).toContain(`REFUSED EXPORT_TEST_FAILED ${suite} (exit 1)`);
+	expect(exportsLeft()).toEqual([]);
 }, fixtureDeadlineS(300) * 1000);
+
+test("PREFLIGHTLEAK1: a nested test runtime deadline still retires the export", async () => {
+	const config = join(scratch.path, "timeout-config");
+	mkdirSync(join(config, "omp-kit"), { recursive: true });
+	writeFileSync(join(config, "omp-kit", "load.json"), JSON.stringify({
+		runtime_budget_s: { "commit-preflight-export-test": 1 },
+	}));
+	writeFileSync(join(repo, suite), "import time\ntime.sleep(5)\nraise RuntimeError('nested runtime cap did not interrupt this fixture')\n");
+	const result = await sh(["sh", join(source, "scripts/commit-preflight.sh"), "--files", suite, "--tests", suite],
+		25, repo, { ...isolatedExport("timeout"), XDG_CONFIG_HOME: config });
+	expect(result.rc, result.out).toBe(1);
+	expect(result.out).toContain("RUNTIME_BUDGET_EXCEEDED");
+	expect(result.out).toContain(`REFUSED EXPORT_TEST_FAILED ${suite} (exit 124)`);
+	expect(exportsLeft()).toEqual([]);
+}, fixtureDeadlineS(30) * 1000);
+
+test("PREFLIGHTLEAK1: prepare preserves the wrapper's raw message and file grouping", async () => {
+	const cases = [
+		["--message=notes.md", "--files", "first file.ts"],
+		["--mess", "notes.md"],
+		["--message", "notes with spaces.md", "--files", "src/[a]*.ts", "--tests", "one.test.py", "--files", "last.ts"],
+		["--message", "old.md", "--message=check-only.md", "--tests", "one.test.py"],
+	];
+	const result = await sh(["python3", "-B", "-c",
+		"import json, os, runpy, sys; sys.path.insert(0, os.path.dirname(sys.argv[1])); prepare = runpy.run_path(sys.argv[1])['fresh_gate_arguments']; print(json.dumps([prepare(a) for a in json.loads(sys.argv[2])]))",
+		join(source, "scripts/commit-preflight.py"), JSON.stringify(cases)]);
+	expect(result.rc, result.out).toBe(0);
+	expect(JSON.parse(result.out)).toEqual([
+		[],
+		[],
+		["--prepare", "notes with spaces.md", "--files", "src/[a]*.ts", "last.ts"],
+		["--prepare", "old.md"],
+	]);
+});
 
 test("PREFLIGHTMANIFEST1: an exported test reads the manifest of the staged rule bytes", async () => {
 	const manifestRepo = join(scratch.path, "manifest-repo");
@@ -206,3 +252,97 @@ test("PREFLIGHTAFFECTED1: --tests affected runs the changed source's importer an
 	expect(empty.out).toContain("affected tests selected: none");
 	expect(empty.out).toMatch(/; 0 export test file\(s\) run; affected selection empty/);
 }, fixtureDeadlineS(300) * 1000);
+
+test.each(["SIGTERM", "SIGKILL"] as const)("PREFLIGHTLEAK1: %s cleans or hands the exact dead owner's export off safely", async (signal) => {
+	const ready = join(scratch.path, `${signal}-ready`);
+	const release = join(scratch.path, `${signal}-release`);
+	const done = join(scratch.path, `${signal}-done`);
+	const childEnv = isolatedExport(signal);
+	writeFileSync(join(repo, suite), [
+		"from pathlib import Path",
+		"import os, time",
+		"with open('.preflight-held', 'x'):",
+		`    Path(${JSON.stringify(ready)}).write_text(str(os.getpid()))`,
+		`    until = time.monotonic() + ${fixtureDeadlineS(30)}`,
+		`    while not Path(${JSON.stringify(release)}).exists():`,
+		"        if time.monotonic() >= until:",
+		"            raise RuntimeError('fixture release was not observed')",
+		"        time.sleep(0.025)",
+		`Path(${JSON.stringify(done)}).touch()`,
+		"",
+	].join("\n"));
+	const log = join(scratch.path, `${signal}.log`);
+	const logFd = openSync(log, "wx");
+	let proc;
+	try {
+		proc = Bun.spawn(["sh", join(source, "scripts/commit-preflight.sh"), "--files", suite, "--tests", suite],
+			{ cwd: repo, env: { ...env, ...childEnv },
+				stdin: "ignore", stdout: logFd, stderr: logFd });
+	} finally {
+		closeSync(logFd);
+	}
+	const liveness = defaultLiveness();
+	let childPid = 0;
+	let checked = false;
+	try {
+		const started = await pollUntil(() => existsSync(ready) ? Number(readFileSync(ready, "utf8")) : 0, {
+			deadline_s: fixtureDeadlineS(15), interval_s: 0.025,
+			classify: pid => pid > 0 ? "success" : proc.exitCode !== null ? "terminal" : "retry",
+		});
+		if (started.outcome !== "success") {
+			if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGTERM");
+			await proc.exited;
+			throw new Error(`export suite did not reach the latch (${started.outcome}):\n${readFileSync(log, "utf8")}`);
+		}
+		childPid = started.observation as number;
+		const owned = exportsLeft();
+		expect(owned).toHaveLength(1);
+		const dir = join(exportRoot, owned[0]!);
+		proc.kill(signal);
+		const stopped = await pollUntil(() => ({ code: proc.exitCode, signal: proc.signalCode }), {
+			deadline_s: fixtureDeadlineS(10), interval_s: 0.025,
+			classify: observed => observed.signal === signal ? "success" : observed.code !== null ? "terminal" : "retry",
+		});
+		expect(stopped.outcome).toBe("success");
+		if (signal === "SIGTERM") {
+			expect(exportsLeft(), "terminated preflight cannot leave the export owned by an untracked Python child").toEqual([]);
+		} else {
+			const deps = { liveness, run: defaultRunner, home: scratch.path, lsofTimeoutMs: 4000 };
+			const fd = openSync(join(dir, ".owner"), "r");
+			let held;
+			try {
+				held = inspectSession(dir, exportRoot, deps);
+			} finally {
+				closeSync(fd);
+			}
+			expect(held).toMatchObject({ action: "LIVE", reason: "owner-dead-but-open-fds-present", owner: { pid: proc.pid, repo } });
+			writeFileSync(release, "done\n");
+			const readyToReap = await pollUntil(() => inspectSession(dir, exportRoot, deps),
+				{ deadline_s: fixtureDeadlineS(20), interval_s: 0.25,
+					classify: row => row.action === "REAP" ? "success" : "retry" });
+			expect(readyToReap.outcome).toBe("success");
+			const previous = process.env.XDG_STATE_HOME;
+			process.env.XDG_STATE_HOME = join(scratch.path, "reaper-state");
+			try {
+				const verdict = applyReap(dir, exportRoot, readyToReap.observation as typeof held, {
+					...deps, deadlineMs: Date.now() + fixtureDeadlineS(15) * 1000,
+				});
+				expect(verdict).toMatchObject({ action: "REAP", reason: "owner-dead-no-open-fds-applied" });
+				expect(existsSync(dir)).toBe(false);
+			} finally {
+				if (previous === undefined) delete process.env.XDG_STATE_HOME;
+				else process.env.XDG_STATE_HOME = previous;
+			}
+		}
+		checked = true;
+	} finally {
+		writeFileSync(release, "done\n");
+		const drained = await pollUntil(() => (childPid === 0 || existsSync(done) || !liveness.signalAlive(childPid)) &&
+			(signal === "SIGKILL" || exportsLeft().length === 0), {
+			deadline_s: fixtureDeadlineS(15), interval_s: 0.025, classify: finished => finished ? "success" : "retry",
+		});
+		if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGTERM");
+		await proc.exited;
+		if (checked) expect(drained.outcome, "fixture's owned child must drain").toBe("success");
+	}
+}, fixtureDeadlineS(65) * 1000);
