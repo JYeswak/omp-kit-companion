@@ -1,0 +1,1 @@
+- Remote suite timing receipts now identify the worker’s file-lock wait separately from transfer and test execution when the worker reports it.

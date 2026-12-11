@@ -75,10 +75,11 @@ UPLOAD = ('set -eu; mkdir -p "$HOME/work"; '
           'mkdir "$HOME/work/$1"; tar -xf - -C "$HOME/work/$1"')
 SHARD = ('set -eu; d="$HOME/work/$1"; mkdir "$d/a" "$d/judge"; tar -xzf "$d/cand.tar.gz" -C "$d/a"; '
          'tar -xzf "$d/git.tar.gz" -C "$d/a"; tar -xzf "$d/judge.tar.gz" -C "$d/judge"; '
-         'exec flock -w "$5" "$HOME/work/.suite.lock" env FULL_SUITE_JOBS="$4" FULL_SUITE_TIMEOUT_SECS="$5" '
-         'FULL_SUITE_SHARD_RUN_ID="$1" '
+         'wait=$5; set -- FULL_SUITE_JOBS="$4" FULL_SUITE_TIMEOUT_SECS="$5" FULL_SUITE_SHARD_RUN_ID="$1" '
          'sh "$d/judge/scripts/full-suite-verdict.sh" --repo "$d/a" --commit "$2" --judge-role "$3" '
-         '--archive-dir "$d/a" --shard-files "$d/files.list" --shard-out "$d/out"')
+         '--archive-dir "$d/a" --shard-files "$d/files.list" --shard-out "$d/out"; '
+         'if [ "${LC_ALL+x}" = x ]; then set -- "LC_ALL=$LC_ALL" "$@"; else set -- -u LC_ALL "$@"; fi; '
+         'LC_ALL=C exec flock --verbose -w "$wait" "$HOME/work/.suite.lock" env "$@"')
 FETCH = 'set -eu; tar -cf - -C "$HOME/work/$1" out'
 CLEAN = 'rm -rf "$HOME/work/$1"'
 OUTPUT_LOCK = Lock()
@@ -105,6 +106,7 @@ class PhaseDetails(TypedDict, total=False):
     rc: int | None
     timed_out: bool
     truncated: bool
+    worker_lock_wait_us: int
     worker_wall_ms: int
     log_sha256: str
 
@@ -492,6 +494,13 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, deadline
             result = remote(target, SHARD, run_id, plan_doc["commit"], plan_doc["role"], str(shard["jobs"]),
                             str(remaining - 30), deadline_s=remaining, max_output_bytes=8 << 20, on_output=on_output)
             record_rpc(row, result)
+            # The stock flock parent emits this trailer after the child drains on a non-PTY SSH stream.
+            # Missing, partial, or failed transport is unknown; the field has no admission authority.
+            if row["status"] == "OK" and not result.truncated:
+                timing = re.search(rb"(?:^|\n)flock: getting lock took ([0-9]{1,9})\.([0-9]{6}) seconds\n"
+                                   rb"flock: executing env\n\Z", result.stdout[-96:])
+                if timing:
+                    row["worker_lock_wait_us"] = int(timing[1]) * 1_000_000 + int(timing[2])
         progress = result.stdout.decode("utf-8", "replace") + result.stderr.decode("utf-8", "replace")
         if result.timed_out or result.rc != 0:
             raise ValueError(f"shard ended without complete evidence (rc={result.rc}, timed_out={result.timed_out}): "

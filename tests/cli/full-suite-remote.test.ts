@@ -73,9 +73,18 @@ HOME="$host" PATH="$FIXTURE_BIN:$PATH" exec /bin/sh -c "$command"
 `;
 // Workers carry util-linux flock; the fixture host has none of its own.
 const FLOCK = `#!/bin/sh
+verbose=
+if [ "$1" = --verbose ]; then verbose=1; shift; fi
 [ "$1" = -w ] && shift 2
 shift
 [ -z "$FIXTURE_CAPTURE" ] || : >"$HOME/entered-flock"
+if [ -n "$verbose" ] && [ -n "$FIXTURE_LOCK_WAIT" ]; then
+	rc=0
+	"$@" || rc=$?
+	if [ "$HOME" = "$FIXTURE_HOSTS/omp-suite@worker-2" ]; then FIXTURE_LOCK_WAIT=0.000009; fi
+	printf 'flock: getting lock took %s seconds\\nflock: executing env\\n' "$FIXTURE_LOCK_WAIT"
+	exit "$rc"
+fi
 exec "$@"
 `;
 
@@ -298,7 +307,7 @@ function phaseReceipts(f: Fixture, output: string): PhaseReceipt[] {
 
 test("SHARDPHASE1 exact transport evidence receipt preserves the composed PASS", async () => {
 	const f = await fixture("phase-pass");
-	const run = await judge(f, { FIXTURE_CAPTURE: f.cache }, phaseJudge(f));
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_LOCK_WAIT: "0.124688" }, phaseJudge(f));
 	expect(run.rc, run.out).toBe(0);
 	expect(run.out).toContain("FULL-SUITE: VERDICT PASS");
 	expect(await requirePass(f)).toEqual({ rc: 0, out: "PASS" });
@@ -326,7 +335,8 @@ test("SHARDPHASE1 exact transport evidence receipt preserves the composed PASS",
 		expect(rows).toMatchObject([
 			{ phase: "payload_pack", status: "OK", payload_bytes: uploadBytes },
 			{ phase: "upload", status: "OK", payload_bytes: uploadBytes, rc: 0, timed_out: false },
-			{ phase: "execute", status: "OK", rc: 0, timed_out: false },
+			{ phase: "execute", status: "OK", rc: 0, timed_out: false,
+				worker_lock_wait_us: worker === WORKER_1 ? 124688 : 9 },
 			{ phase: "fetch", status: "OK", stdout_bytes: fetchBytes, rc: 0, timed_out: false, truncated: false },
 			{ phase: "validate", status: "OK", worker_wall_ms: terminal.wall_ms, log_sha256: terminal.log_sha256 },
 		]);
@@ -337,7 +347,7 @@ test("SHARDPHASE1 exact transport evidence receipt preserves the composed PASS",
 test("SHARDPHASE1: reset before or after a real child stays START_UNKNOWN; validated RED survives", async () => {
 	for (const fault of ["FIXTURE_DROP", "FIXTURE_DROP_AFTER"]) {
 		const f = await fixture(`phase-${fault}`, true);
-		const run = await judge(f, { FIXTURE_CAPTURE: f.cache, [fault]: WORKER_1 }, phaseJudge(f));
+		const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_LOCK_WAIT: "0.124688", [fault]: WORKER_1 }, phaseJudge(f));
 		expect(run.rc, run.out).toBe(1);
 		expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}`);
 		expect(run.out).toContain(`shard ${WORKER_2}: failing rows follow`);
@@ -350,6 +360,7 @@ test("SHARDPHASE1: reset before or after a real child stays START_UNKNOWN; valid
 		const children = join(resetHost, "child-runs");
 		expect(existsSync(children) ? readFileSync(children, "utf8") : "").toBe(fault === "FIXTURE_DROP_AFTER" ? "terminal\n" : "");
 		const receipts = phaseReceipts(f, run.out);
+		expect(receipts.find(row => row.worker === WORKER_1 && row.phase === "execute")).not.toHaveProperty("worker_lock_wait_us");
 		expect(receipts.filter(row => row.worker === WORKER_1)).toMatchObject([
 			{ phase: "payload_pack", status: "OK" },
 			{ phase: "upload", status: "OK" },
@@ -363,11 +374,12 @@ test("SHARDPHASE1: reset before or after a real child stays START_UNKNOWN; valid
 
 test("SHARDPHASE1: corrupt fetched bytes are observed but never earn validated timings", async () => {
 	const f = await fixture("phase-bad-fetch");
-	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_BAD_FETCH: WORKER_1 }, phaseJudge(f));
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_LOCK_WAIT: "0.12468", FIXTURE_BAD_FETCH: WORKER_1 }, phaseJudge(f));
 	expect(run.rc, run.out).toBe(1);
 	expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}`);
 	expect((await requirePass(f)).out).toBe("MISS");
 	const rows = phaseReceipts(f, run.out).filter(row => row.worker === WORKER_1);
+	expect(rows.find(row => row.phase === "execute")).not.toHaveProperty("worker_lock_wait_us");
 	expect(rows.slice(-2)).toMatchObject([
 		{ phase: "fetch", status: "OK", stdout_bytes: "not a tar file".length },
 		{ phase: "validate", status: "ERROR" },
