@@ -31,6 +31,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PHASES = ("wait_s", "setup_s", "run_s")
 STAGE_PHASE_BASES = frozenset(("per-file-sum", "wall-partition"))
 FILE_PHASE_BASIS = "stage-queue+exec-marker"
+LAND_ATTEMPT_PHASES = ("preflight", "parent_export", "admission", "checkout_construct", "publication",
+                       "canonical_catch_up", "post_push_evidence", "checkout_release")
 
 
 VERDICT_STORE = SimpleNamespace(**runpy.run_path(str(ROOT / "scripts/full-suite-verdict-store.py")))
@@ -396,6 +398,41 @@ def verified_repairs(path: Path, directory: Path, git, issues: list[dict]) -> li
     return verified
 
 
+def land_phase_spans(raw: Any) -> dict[str, float]:
+    """One sample per measured phase per exact publication; never add nested families."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("attempts"), list) or not raw["attempts"]:
+        raise ValueError("expected timed land attempts")
+    values = {}
+    for phase in ("total", "tip_lock"):
+        value = seconds(raw.get(phase))
+        if value is None:
+            raise ValueError("invalid land envelope duration")
+        values[phase] = value
+    for attempt in raw["attempts"]:
+        if not isinstance(attempt, dict):
+            raise ValueError("invalid land attempt")
+        for phase in LAND_ATTEMPT_PHASES:
+            if phase in attempt:
+                value = seconds(attempt[phase])
+                if value is None:
+                    raise ValueError("invalid land phase duration")
+                values[phase] = round(values.get(phase, 0) + value, 6)
+    if any(value > values["total"] + len(raw["attempts"]) / 1_000_000 for value in values.values()):
+        raise ValueError("land phase exceeds its envelope")
+    return values
+
+
+def rank_land_phases(samples: dict) -> list[dict]:
+    rows = []
+    for phase, observations in samples.items():
+        observations.sort()
+        slowest, candidate, citation = observations[-1]
+        rows.append({"phase": phase, "samples": len(observations),
+                     "p95_s": observations[math.ceil(len(observations) * .95) - 1][0],
+                     "max_s": slowest, "slowest_candidate": candidate, "slowest_source": citation})
+    return sorted(rows, key=lambda row: (-row["p95_s"], row["phase"]))
+
+
 def collect_score(repo: Path, days: int, repairs_path: Path | None = None) -> dict:
     store = VERDICT_STORE
     repo = store.repository_root(str(repo))
@@ -414,6 +451,8 @@ def collect_score(repo: Path, days: int, repairs_path: Path | None = None) -> di
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
     issues, sources = [], []
+    land_timing = dict(exact_published=0, timed=0, unrecorded=0, malformed=0)
+    phase_samples = defaultdict(list)
 
     def in_window(raw):
         stamp = ac_phase.parse_ts(raw)
@@ -473,6 +512,24 @@ def collect_score(repo: Path, days: int, repairs_path: Path | None = None) -> di
                     yield from files(evidence.get("files") or [], source)
                 elif row.get("event") == "PUBLISHED":
                     yield sample("land:" + event, source, seconds(row.get("elapsed_ms")), 0)
+                    if row.get("mode") == "exact-parent":
+                        land_timing["exact_published"] += 1
+                        if "timing_ms" not in row:
+                            land_timing["unrecorded"] += 1
+                            continue
+                        try:
+                            candidate = row.get("candidate")
+                            if (not isinstance(candidate, str) or len(candidate) not in (40, 64)
+                                    or any(c not in "0123456789abcdef" for c in candidate)):
+                                raise ValueError("invalid candidate SHA")
+                            spans = land_phase_spans(row["timing_ms"])
+                        except (ValueError, OverflowError):
+                            issues.append({"source": source, "code": "LAND_PHASE_TIMING_INVALID"})
+                            land_timing["malformed"] += 1
+                            continue
+                        land_timing["timed"] += 1
+                        for phase, elapsed in spans.items():
+                            phase_samples[phase].append((elapsed, candidate, source))
                 elif row.get("event") in {"NOT_TIP", "TIP_MOVED_DURING_GATE"}:
                     yield sample("land:refused-attempt", source, seconds(row.get("elapsed_ms")), 1)
         qualification = git_dir / "release-verdict.log"
@@ -529,9 +586,11 @@ def collect_score(repo: Path, days: int, repairs_path: Path | None = None) -> di
     rows = score_observations(units, observations(), repairs, set(), days)
     return {"schema_version": 1, "advisory": True, "status": "PARTIAL", "repo": str(repo), "inventory_commit": tip,
             "window": {"from": cutoff.isoformat(), "through": now.isoformat(), "days": days},
-            "sources": sources, "issues": issues, "rows": rows, "limits": [
+            "sources": sources, "issues": issues, "rows": rows,
+            "land_timing": {**land_timing, "phases": rank_land_phases(phase_samples)}, "limits": [
                 "Real catches are only linked, content-verified witnesses. Zero verified catches is not proof of no catches.",
                 "Land spans are producer subphases, not command start to hosted readback; exceeding the budget is a lower bound.",
+                "Exact land phase samples are advisory and never counted as extra gate runs.",
                 "Per-file and member seconds can overlap. Seconds/day is observed cost, not a guaranteed critical-path saving.",
                 "Stored qualification rows are historical telemetry, not revalidated release authority.",
                 "Release interval lines do not consistently bind a verdict. Stop counts for that clock are incomplete.",
@@ -549,6 +608,11 @@ def show_score(report: dict) -> None:
         for row in rows:
             print(f"- `{row['unit']}`: {row['reason']}; observed {row['measured_seconds_per_day']} s/day; "
                   f"{row['budget_breaches']} breaches; evidence: {', '.join(row['citations'][:3])}")
+    land = report["land_timing"]
+    print(f"\n## Exact land timing ({land['timed']}/{land['exact_published']} published rows timed)")
+    for row in land["phases"]:
+        print(f"- `{row['phase']}`: p95 {row['p95_s']} s over {row['samples']} observations; "
+              f"slowest {row['slowest_candidate'][:12]} ({row['max_s']} s)")
     for limitation in report["limits"]:
         print(f"\n- {limitation}")
 

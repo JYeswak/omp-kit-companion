@@ -2,6 +2,7 @@
 """GATESPEED1: measured spans stay distinct from unrecorded wait/setup/run time."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 import json
 import os
@@ -316,6 +317,48 @@ class GateScoreTests(unittest.TestCase):
             spans = list(gate_profile.release_spans(log, issues))
             self.assertEqual([(source, seconds) for source, _, seconds in spans], [(f"{log}:2", 301)])
             self.assertEqual(issues, [{"source": f"{log}:1", "code": "RELEASE_INTERVAL_MALFORMED"}])
+
+    def test_exact_land_phase_coverage_does_not_inflate_gate_runs(self):
+        with owned_tmp("gate-score-land-tail") as directory:
+            repo = Path(directory) / "repo"
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": directory, "TMPDIR": directory,
+                   "XDG_STATE_HOME": str(repo / "state"), "FULL_SUITE_VERDICT_CACHE_DIR": str(repo / "verdicts"),
+                   "PYTHONDONTWRITEBYTECODE": "1"}
+            for argv in (["git", "init", "--template=", "-q", str(repo)],
+                         ["git", "-C", str(repo), "-c", "user.name=fixture", "-c", "user.email=fixture@example.com",
+                          "commit", "--allow-empty", "--no-gpg-sign", "-qm", "fixture"]):
+                result = run(argv, cwd=ROOT, env=env, deadline_s=10)
+                self.assertEqual(result.rc, 0, result.stderr.decode())
+            path = repo / ".git/omp-kit/land-tip-events.jsonl"
+            path.parent.mkdir()
+            now = datetime.now(timezone.utc).isoformat()
+            common = {"version": 1, "at": now, "mode": "exact-parent", "event": "PUBLISHED",
+                      "base": "0" * 40, "elapsed_ms": 35000}
+            rows = [
+                dict(common, candidate="a" * 40, timing_ms={"total": 42000, "tip_lock": 4000,
+                     "attempts": [{"admission": 16000, "parent_export": 2500}, {"admission": 5000, "publication": 8000}]}),
+                dict(common, candidate="b" * 40, timing_ms={"total": 18000, "tip_lock": 0,
+                     "attempts": [{"admission": 6000, "publication": 9000}]}),
+                dict(common, candidate="c" * 40),
+                dict(common, candidate="d" * 40, timing_ms={"total": 1000, "tip_lock": 0,
+                     "attempts": [{"admission": -4}]}),
+                dict(common, candidate="e" * 40, timing_ms={"total": 1000, "tip_lock": 0, "attempts": "not-a-list"}),
+                dict(common, candidate="f" * 40, mode="patch"),
+            ]
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            result = run([sys.executable, PROFILE_SCRIPT, "--repo", str(repo), "--since", "1d", "--json"],
+                         cwd=ROOT, env=env, deadline_s=10)
+            self.assertEqual(result.rc, 0, result.stderr.decode())
+            report = json.loads(result.stdout)
+            self.assertIn("land_timing", report)
+            timing = report["land_timing"]
+            self.assertEqual((timing["exact_published"], timing["timed"], timing["unrecorded"], timing["malformed"]), (5, 2, 1, 2))
+            phases = timing["phases"]
+            self.assertEqual([row["phase"] for row in phases], ["total", "admission", "publication", "tip_lock", "parent_export"])
+            self.assertEqual((phases[1]["samples"], phases[1]["p95_s"], phases[1]["slowest_candidate"]), (2, 21, "a" * 40))
+            self.assertEqual((phases[-1]["samples"], phases[-1]["p95_s"]), (1, 2.5))
+            ref = next(row for row in report["rows"] if row["unit"] == "land:gate-to-hosted")
+            self.assertEqual((ref["runs"], ref["timed_runs"], ref["p95_s"]), (6, 6, 35))
 
 
 if __name__ == "__main__":
