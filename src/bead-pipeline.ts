@@ -36,6 +36,7 @@ import type { BreakGlassRow } from "./land.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openChain } from "./high-risk-review.ts";
 import { observeNativeLandPublication, type LandPublicationObservation, type LandReviewReady } from "./pipeline-land-observation.ts";
+import { labOf, loadModelLabs, UNKNOWN_LAB, type LabRules, type ModelLabs } from "./planning-labs.ts";
 
 export const PIPELINE_VERSION = 1;
 export const DEFAULT_MAX_AGENTS = 5;
@@ -171,6 +172,8 @@ export interface PipelineLedger {
 	/** Models still to try per role, in order, when the current one is provider-unavailable. */
 	fallbackModels: { builder: string[]; reviewer: string[]; verifier: string[] };
 	requireDistinctReviewModel: boolean;
+	/** A snapshot of lab diversity policy; it does not grant review independence. */
+	reviewLabRules?: LabRules;
 	/** GATEAPPROVE1: the second-review chain for a HIGH-risk bead; absent means protection was never armed. */
 	secondReview?: string;
 	state: PipelineState;
@@ -263,6 +266,7 @@ export interface PipelineRunOptions extends RoleModelChoice, RoleBudgetChoice {
 	reviewerLabel?: string;
 	verifierLabel?: string;
 	requireDistinctReviewModel?: boolean;
+	requireDistinctReviewLab?: boolean;
 	/** GATEAPPROVE1: arm the second review for this run. On by default; PIPELINE_REQUIRE_SECOND_REVIEW=0 is the recorded opt-out. */
 	requireSecondReview?: boolean;
 	builderMaxTokens?: number;
@@ -476,12 +480,7 @@ function seatOf(opts: PipelineRunOptions, env: Env): string {
 	return seat.trim();
 }
 
-/**
- * Seat profile default model. Order: explicit flag, PIPELINE_<ROLE>_MODEL /
- * PIPELINE_MODEL env, then the seat profile's default model. Never a
- * hardcoded provider: without any of these the driver refuses (MODEL_REQUIRED)
- * instead of inventing one.
- */
+/** The seat's own default, used after explicit models and configured role defaults. */
 export function readSeatDefaultModel(seat: string, env: Env): string | null {
 	const profilesDir = env["OMP_PROFILES_DIR"] ?? (env["HOME"] !== undefined && env["HOME"] !== "" ? join(env["HOME"], ".omp", "profiles") : null);
 	if (profilesDir === null) return null;
@@ -505,27 +504,41 @@ export function readSeatDefaultModel(seat: string, env: Env): string | null {
 	return fallback;
 }
 
-/** The role's raw model choice: flag, then PIPELINE_<ROLE>_MODEL / PIPELINE_MODEL, then the seat profile default. May be an ordered comma list. */
-function roleModelSpec(role: "builder" | "reviewer" | "verifier", opts: RoleModelChoice, env: Env, seat: string): string {
+function roleModelOverride(role: PacketRole, opts: RoleModelChoice, env: Env): string | undefined {
 	const flag = role === "builder" ? opts.builderModel : role === "reviewer" ? opts.reviewerModel : opts.verifierModel;
-	if (flag !== undefined && flag.trim() !== "") return flag.trim();
-	const envKey = `PIPELINE_${role.toUpperCase()}_MODEL`;
-	const fromEnv = env[envKey] ?? env["PIPELINE_MODEL"];
-	if (fromEnv !== undefined && fromEnv.trim() !== "") return fromEnv.trim();
+	if (flag?.trim()) return flag.trim();
+	const fromEnv = env[`PIPELINE_${role.toUpperCase()}_MODEL`] ?? env["PIPELINE_MODEL"];
+	return fromEnv?.trim() || undefined;
+}
+
+function modelLabsFor(env: Env): ModelLabs | null {
+	try {
+		return loadModelLabs(env["PIPELINE_MODEL_LABS"]);
+	} catch {
+		throw new PipelineRefusal("MODEL_LABS_INVALID", "cannot read the model-labs policy; check config/model-labs.toml or PIPELINE_MODEL_LABS");
+	}
+}
+
+/** Flag, role/global env, configured role default, then the seat profile. Never invent a provider. */
+function roleModelSpec(role: PacketRole, opts: RoleModelChoice, env: Env, seat: string, config?: ModelLabs | null): string {
+	const override = roleModelOverride(role, opts, env);
+	if (override !== undefined) return override;
+	const defaults = config === undefined ? modelLabsFor(env) : config;
+	if (defaults?.roles[role] !== undefined) return defaults.roles[role];
 	const fromProfile = readSeatDefaultModel(seat, env);
-	if (fromProfile !== null && fromProfile !== "") return fromProfile;
+	if (fromProfile !== null) return fromProfile;
 	throw new PipelineRefusal(
 		"MODEL_REQUIRED",
-		`no model for role ${role}: pass --${role}-model PROVIDER/ID[,FALLBACK/ID...], set ${envKey}, or add default_model to the seat profile for ${seat}; the driver never invents a provider`,
+		`no model for role ${role}: pass --${role}-model PROVIDER/ID[,FALLBACK/ID...], set PIPELINE_${role.toUpperCase()}_MODEL, or configure a role or profile default; the driver never invents a provider`,
 	);
 }
 
-/** The role's ordered model list: the first runs, the rest are fallbacks for a provider-unavailable exit. Duplicates keep their first position. */
-export function resolveRoleModels(role: "builder" | "reviewer" | "verifier", opts: RoleModelChoice, env: Env, seat: string): string[] {
-	const models = roleModelSpec(role, opts, env, seat).split(",").map((model) => model.trim()).filter((model) => model !== "");
-	const unique = [...new Set(models)];
+/** The role's ordered model list; duplicates keep their first position. */
+export function resolveRoleModels(role: PacketRole, opts: RoleModelChoice, env: Env, seat: string, config?: ModelLabs | null): string[] {
+	const spec = roleModelSpec(role, opts, env, seat, config);
+	const unique = [...new Set(spec.split(",").map(model => model.trim()).filter(Boolean))];
 	if (unique.length === 0) {
-		throw new PipelineRefusal("MODEL_REQUIRED", `no model for role ${role}: the model list ${JSON.stringify(roleModelSpec(role, opts, env, seat))} names none`);
+		throw new PipelineRefusal("MODEL_REQUIRED", `no model for role ${role}: the model list ${JSON.stringify(spec)} names none`);
 	}
 	return unique;
 }
@@ -704,7 +717,7 @@ export function reviewExtensionOutcome(input: { verdict: "APPROVE" | "REWORK"; r
 	return { extra: [...input.requested] };
 }
 
-function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat: string, lead: string, modelLists: { builder: string[]; reviewer: string[]; verifier: string[] }): PipelineLedger {
+function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat: string, lead: string, modelLists: Record<PacketRole, string[]>, reviewLabRules?: LabRules): PipelineLedger {
 	const models = { builder: modelLists.builder[0] as string, reviewer: modelLists.reviewer[0] as string, verifier: modelLists.verifier[0] as string };
 	// Default role labels carry the bead id: the tracker admits one in_progress
 	// bead per label, so concurrent beads under one seat must not share them.
@@ -736,6 +749,7 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		models,
 		fallbackModels: { builder: modelLists.builder.slice(1), reviewer: modelLists.reviewer.slice(1), verifier: modelLists.verifier.slice(1) },
 		requireDistinctReviewModel: opts.requireDistinctReviewModel ?? false,
+		...(reviewLabRules === undefined ? {} : { reviewLabRules }),
 		secondReview: secondReviewChain({
 			mode: opts.requireSecondReview === false || env["PIPELINE_REQUIRE_SECOND_REVIEW"] === "0" ? "off" : "flag",
 			flag: false,
@@ -774,12 +788,29 @@ export function assertIndependence(ledger: PipelineLedger): void {
 	if (builder === ledger.seat || reviewer === ledger.seat || verifier === ledger.seat) {
 		throw new PipelineRefusal("ROLE_IS_SEAT", "refusing a role label equal to the seat: role agents are background agents of the seat, never the seat itself");
 	}
-	if (ledger.requireDistinctReviewModel && ledger.models.reviewer === ledger.models.builder) {
-		throw new PipelineRefusal(
+	const refusal = reviewerModelRefusal(ledger, ledger.models.reviewer);
+	if (refusal !== null) throw refusal;
+}
+
+function distinctLabRefusal(rules: LabRules, builder: string, reviewer: string): PipelineRefusal | null {
+	const builderLab = labOf(builder, rules);
+	const reviewerLab = labOf(reviewer, rules);
+	if (builderLab === UNKNOWN_LAB || reviewerLab === UNKNOWN_LAB) {
+		return new PipelineRefusal("REVIEW_LAB_UNKNOWN", `cannot establish distinct review labs for ${builder} and ${reviewer}; check the model-labs provider mapping`);
+	}
+	return builderLab === reviewerLab
+		? new PipelineRefusal("REVIEW_LAB_EQUALS_BUILD_LAB", `reviewer model ${reviewer} and builder model ${builder} share lab ${builderLab}; choose a distinct --reviewer-model`)
+		: null;
+}
+
+function reviewerModelRefusal(ledger: PipelineLedger, model: string): PipelineRefusal | null {
+	if (ledger.requireDistinctReviewModel && model === ledger.models.builder) {
+		return new PipelineRefusal(
 			"REVIEW_MODEL_EQUALS_BUILD_MODEL",
-			`refusing reviewer model ${JSON.stringify(ledger.models.reviewer)}: --require-distinct-review-model is set and the reviewer must not run the builder model`,
+			`refusing reviewer model ${JSON.stringify(model)}: --require-distinct-review-model is set and the reviewer must not run the builder model`,
 		);
 	}
+	return ledger.reviewLabRules === undefined ? null : distinctLabRefusal(ledger.reviewLabRules, ledger.models.builder, model);
 }
 
 /**
@@ -1488,14 +1519,8 @@ function providerUnavailable(errorText: string): boolean {
 	return /\bunavailable\b|\boverloaded\b|\bbad gateway\b|\bgateway time-?out\b|\b5\d\d\b[^\n]{0,40}\b(?:error|server|gateway|service)\b|\bretr(?:y|ies)\b[^\n]{0,30}\b(?:exhausted|exceeded)\b|\b(?:exhausted|exceeded)\b[^\n]{0,30}\bretr(?:y|ies)\b/i.test(errorText);
 }
 
-/**
- * Switch the role to the next model in its fallback list that may run, and
- * record both models in an event. A repeat of the failed model is skipped, and
- * so is the builder's model for the reviewer under
- * --require-distinct-review-model: the rule covers every model actually used.
- * Returns the model switched to, or null when none is left.
- */
-function advanceRoleModel(ledger: PipelineLedger, role: PacketRole): string | null {
+/** Switch to the next model the run policy allows; the guard covers the actual fallback models too. */
+function advanceRoleModel(ledger: PipelineLedger, role: PacketRole, reason: "provider" | "lab" = "provider"): string | null {
 	const list = ledger.fallbackModels[role];
 	const failed = ledger.models[role];
 	while (list.length > 0) {
@@ -1504,13 +1529,18 @@ function advanceRoleModel(ledger: PipelineLedger, role: PacketRole): string | nu
 			event(ledger, `${role} fallback ${next} skipped: it is the model that just failed`);
 			continue;
 		}
-		if (role === "reviewer" && ledger.requireDistinctReviewModel && next === ledger.models.builder) {
-			event(ledger, `reviewer fallback ${next} skipped: --require-distinct-review-model is set and it is the builder's model`);
+		const refusal = role === "reviewer" ? reviewerModelRefusal(ledger, next) : null;
+		if (refusal !== null) {
+			const detail = refusal.code === "REVIEW_MODEL_EQUALS_BUILD_MODEL"
+				? "--require-distinct-review-model is set and it is the builder's model" : refusal.message;
+			event(ledger, `reviewer fallback ${next} skipped: ${detail}`);
 			continue;
 		}
 		ledger.models[role] = next;
 		ledger.roles[role].model = next;
-		event(ledger, `${role} (${ledger.labels[role]}) hit a provider-unavailable error on ${failed}; respawned once on ${next} with the same packet and checkout`);
+		event(ledger, reason === "provider"
+			? `${role} (${ledger.labels[role]}) hit a provider-unavailable error on ${failed}; respawned once on ${next} with the same packet and checkout`
+			: `reviewer changed from ${failed} to ${next} to keep a distinct lab from the actual builder ${ledger.models.builder}`);
 		return next;
 	}
 	return null;
@@ -1609,6 +1639,12 @@ async function spawnRole(
 	timeoutS: number,
 	cwd: string,
 ): Promise<RoleSpawn> {
+	// A builder fallback may have changed labs since admission; keep the
+	// configured order among reviewers still eligible before a model runs.
+	if (role === "reviewer" && ledger.reviewLabRules !== undefined) {
+		const refusal = reviewerModelRefusal(ledger, ledger.models.reviewer);
+		if (refusal !== null && advanceRoleModel(ledger, role, "lab") === null) throw refusal;
+	}
 	const label = ledger.labels[role];
 	const { packet } = buildBeadPacket({ ...input, role, output: input.output });
 	let promptBytes = 0;
@@ -4570,6 +4606,16 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		// RESUMEMODEL1: explicit resume flags move pending roles onto the named
 		// models before the run continues; recorded models survive otherwise.
 		applyResumeModels(ledger, opts);
+		if (opts.requireDistinctReviewLab && ledger.reviewLabRules === undefined) {
+			ledger.reviewLabRules = modelLabsFor(env)?.labs ?? {};
+		}
+		// A crash may interrupt handoff after the builder changed models. The
+		// pending reviewer can change; an already-recorded reviewer cannot.
+		if (ledger.reviewLabRules !== undefined && ledger.roles.builder.outcome === "DONE"
+			&& ledger.roles.reviewer.outcome === "PENDING"
+			&& reviewerModelRefusal(ledger, ledger.models.reviewer) !== null) {
+			advanceRoleModel(ledger, "reviewer", "lab");
+		}
 		if (isDeferred(ledger.state)) {
 			// A deferred tick appends no ledger event: the wait is carried by deferredTicks, and only the station it left is re-entered.
 			const from = ledger.deferredFrom ?? "ADMITTED";
@@ -4597,12 +4643,27 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		// `--paths` widens what the run owns, exactly as it does for the ledger below and at land.
 		fields.newPaths = await acceptanceUncoveredAtParent(env, opts.repo, opts.bead, opts.paths ?? fields.paths, fields.acceptance.boxes, parent, timeoutS);
 		const admiss = admissibility(fields);
+		const roles = ["builder", "reviewer", "verifier"] as const;
+		const config = opts.requireDistinctReviewLab || roles.some(role => roleModelOverride(role, opts, env) === undefined)
+			? modelLabsFor(env) : null;
 		const models = {
-			builder: resolveRoleModels("builder", opts, env, seat),
-			reviewer: resolveRoleModels("reviewer", opts, env, seat),
-			verifier: resolveRoleModels("verifier", opts, env, seat),
+			builder: resolveRoleModels("builder", opts, env, seat, config),
+			reviewer: resolveRoleModels("reviewer", opts, env, seat, config),
+			verifier: resolveRoleModels("verifier", opts, env, seat, config),
 		};
-		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths, attempt: opts.attempt ?? nextAttempt }, env, seat, lead, models);
+		const defaultReviewer = config?.roles.reviewer !== undefined && roleModelOverride("reviewer", opts, env) === undefined;
+		const reviewLabRules = opts.requireDistinctReviewLab || defaultReviewer ? config?.labs ?? {} : undefined;
+		if (defaultReviewer && reviewLabRules !== undefined) {
+			const builderLab = labOf(models.builder[0] as string, reviewLabRules);
+			if (builderLab !== UNKNOWN_LAB) {
+				const distinct = models.reviewer.findIndex(model => {
+					const reviewerLab = labOf(model, reviewLabRules);
+					return reviewerLab !== UNKNOWN_LAB && reviewerLab !== builderLab;
+				});
+				if (distinct > 0) models.reviewer.unshift(...models.reviewer.splice(distinct, 1));
+			}
+		}
+		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths, attempt: opts.attempt ?? nextAttempt }, env, seat, lead, models, reviewLabRules);
 		// Not admissible, or a packet no role could be sent within budget:
 		// record it on the bead and stop. No reservation was taken, nothing
 		// was spawned, and no Board post fires: skipping wakes nobody.
@@ -5365,6 +5426,7 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 			reviewerModel: flag(request, "--reviewer-model"),
 			verifierModel: flag(request, "--verifier-model"),
 			requireDistinctReviewModel: boolFlag(request, "--require-distinct-review-model"),
+			requireDistinctReviewLab: boolFlag(request, "--require-distinct-review-lab"),
 			newAttempt: boolFlag(request, "--new-attempt"),
 			builderMaxTokens,
 			reviewerMaxTokens,
@@ -5377,7 +5439,7 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 		return { code: 0, data: { overall: result.state, bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal, detail: result.detail, ledger: result.ledgerPath, ...(result.deferred === undefined ? {} : { deferred: result.deferred }) }, verification: "PERFORMED" };
 	} catch (error) {
 		if (error instanceof PipelineRefusal) {
-			if (error.code === "MODEL_REQUIRED" || error.code === "NO_SEAT_IDENTITY" || error.code === "MISSING_FLAG" || error.code === "INVALID_FLAG" || error.code === "INVALID_BEAD" || error.code === "INVALID_BUDGET" || error.code === "PARENT_UNRESOLVED" || error.code === "NEW_ATTEMPT_REFUSED") {
+			if (error.code === "MODEL_REQUIRED" || error.code === "MODEL_LABS_INVALID" || error.code === "NO_SEAT_IDENTITY" || error.code === "MISSING_FLAG" || error.code === "INVALID_FLAG" || error.code === "INVALID_BEAD" || error.code === "INVALID_BUDGET" || error.code === "PARENT_UNRESOLVED" || error.code === "NEW_ATTEMPT_REFUSED") {
 				return refusal(error.code, error.message, "Fix the flags or environment; nothing ran.");
 			}
 			return { code: 0, data: { overall: `BLOCKED:${error.code}`, bead, state: `BLOCKED:${error.code}`, detail: error.message }, verification: "PERFORMED" };
@@ -5633,6 +5695,7 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 						reviewerModel: flag(request, "--reviewer-model"),
 						verifierModel: flag(request, "--verifier-model"),
 						requireDistinctReviewModel: boolFlag(request, "--require-distinct-review-model"),
+						requireDistinctReviewLab: boolFlag(request, "--require-distinct-review-lab"),
 						resultDir: base.resultDir, timeoutS: base.timeoutS,
 						boardChannel: base.boardChannel, env: base.env, sharedDriver: true,
 					});

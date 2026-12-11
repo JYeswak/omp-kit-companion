@@ -158,17 +158,20 @@ test("distinct review model is opt-in, never default", () => {
 	}
 });
 
-test("model resolution prefers flags, then env, then the seat profile, never a hardcoded provider", () => {
-	const env = { AGENT_NAME: "Seat" };
+test("model resolution prefers flags, env, configured role, then seat profile", () => {
+	const home = ownedTmp("pipeline-profile").path;
+	const env = { AGENT_NAME: "Seat", PIPELINE_MODEL_LABS: join(home, "missing.toml") };
 	const opts: PipelineRunOptions = { bead: "k", repo: "/r", parent: "abc1234", paths: ["a"], resultDir: "/tmp/x" }; // tempsafe: inert options fixture, never created on disk
 	expect(resolveRoleModel("builder", { ...opts, builderModel: "flag/m" }, env, "Seat")).toBe("flag/m");
 	expect(resolveRoleModel("builder", opts, { ...env, PIPELINE_BUILDER_MODEL: "env/m" }, "Seat")).toBe("env/m");
 	expect(resolveRoleModel("builder", opts, { ...env, PIPELINE_MODEL: "env/generic" }, "Seat")).toBe("env/generic");
-	const home = ownedTmp("pipeline-profile").path;
 	mkdirSync(join(home, ".omp", "profiles", "Seat", "agent"), { recursive: true });
 	writeFileSync(join(home, ".omp", "profiles", "Seat", "agent", "config.yml"), "task:\n  model: profile/task-model\nreviewer:\n  model: profile/rev-model\ndefault_model: profile/default\n");
 	expect(readSeatDefaultModel("Seat", { ...env, HOME: home })).toBe("profile/default");
 	expect(resolveRoleModel("verifier", opts, { ...env, HOME: home }, "Seat")).toBe("profile/default");
+	const config = join(home, "model-labs.toml");
+	writeFileSync(config, "schema_version = 1\n[labs]\n[roles]\nverifier = \"configured/verifier\"\n");
+	expect(resolveRoleModel("verifier", opts, { ...env, HOME: home, PIPELINE_MODEL_LABS: config }, "Seat")).toBe("configured/verifier");
 	try {
 		resolveRoleModel("builder", opts, env, "NoSuchSeat");
 		throw new Error("should have thrown");

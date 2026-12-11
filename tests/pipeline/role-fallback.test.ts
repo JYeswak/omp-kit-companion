@@ -8,7 +8,7 @@
  */
 import { expect, test } from "bun:test";
 import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import type * as PipelineExports from "../../src/bead-pipeline.ts";
 import { makeHarness } from "./harness.ts";
@@ -138,4 +138,33 @@ test("a provider-unavailable role with no further model ends BLOCKED:ROLE_FAILED
 	h.mkBead("kit-fb6");
 	const out = await runPipeline(h, "kit-fb6", { "--builder-model": "test-prov/b", "--reviewer-model": "test-prov/r1" }, { FAKE_UNAVAILABLE: "test-prov/r1" });
 	expect(out.data["state"]).toBe("BLOCKED:ROLE_FAILED");
+}, fixtureDeadlineS(120) * 1000);
+
+test("a builder's lab change prevents spawning a now-same-lab reviewer", async () => {
+	const h = await makeHarness();
+	installModelShim(h);
+	const id = "kit-fb-lab";
+	h.mkBead(id);
+	const out = await runPipeline(h, id, {
+		"--builder-model": "anthropic/primary,muse-code/build",
+		"--reviewer-model": "muse-code/review,anthropic/review",
+		"--require-distinct-review-lab": true,
+	}, { FAKE_UNAVAILABLE: "anthropic/primary", PIPELINE_MODEL_LABS: resolve(import.meta.dir, "../../config/model-labs.toml") });
+	expect(out.data["state"]).toBe("CLOSED");
+	expect(modelsRunBy(h, id, "builder")).toEqual(["anthropic/primary", "muse-code/build"]);
+	expect(modelsRunBy(h, id, "reviewer")).toEqual(["anthropic/review"]);
+}, fixtureDeadlineS(120) * 1000);
+
+test("an unavailable reviewer cannot fall back to an unknown lab or the builder's lab", async () => {
+	const h = await makeHarness();
+	installModelShim(h);
+	const id = "kit-fb-lab-unavailable";
+	h.mkBead(id);
+	const out = await runPipeline(h, id, {
+		"--builder-model": "anthropic/build",
+		"--reviewer-model": "muse-code/review,unknown/review,anthropic/review",
+		"--require-distinct-review-lab": true,
+	}, { FAKE_UNAVAILABLE: "muse-code/review", PIPELINE_MODEL_LABS: resolve(import.meta.dir, "../../config/model-labs.toml") });
+	expect(out.data["state"]).toBe("BLOCKED:ROLE_FAILED");
+	expect(modelsRunBy(h, id, "reviewer")).toEqual(["muse-code/review"]);
 }, fixtureDeadlineS(120) * 1000);

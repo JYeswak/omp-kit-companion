@@ -1,0 +1,1 @@
+Pipeline run and serve can take default models from the reviewed lab configuration. `--require-distinct-review-lab` rejects unknown or same-lab builder/reviewer pairs, including after provider fallback. Lab diversity does not replace an independent reviewer.
