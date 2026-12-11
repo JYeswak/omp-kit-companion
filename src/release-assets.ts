@@ -5,6 +5,7 @@ export const RELEASE_DATA = {
 	integrationScenarios: "tests/live/integrations.json",
 	rxWriteEditStream: "scripts/fixtures/rx-write-edit-stream.md",
 	rxReferenceConditions: "scripts/fixtures/rx-reference-conditions.json",
+	rxManagerReferenceConditions: "scripts/fixtures/rx-manager-reference-conditions.json",
 	rxReferenceWire: "scripts/fixtures/rx-reference-wire.txt",
 } as const;
 

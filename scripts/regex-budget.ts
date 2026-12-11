@@ -29,6 +29,7 @@ export const DEFAULT_WRITE_EDIT_STREAM_FILE = path.join(KIT, "scripts/fixtures/r
 /** Frozen native stream reference: each condition family is swept over its declared tool-argument wire
  * beside the conditions so the stream budget follows how fast this host runs regexes right now. */
 export const DEFAULT_REFERENCE_FILE = path.join(KIT, "scripts/fixtures/rx-reference-conditions.json");
+const DEFAULT_MANAGER_REFERENCE_FILE = path.join(KIT, "scripts/fixtures/rx-manager-reference-conditions.json");
 /** Beyond this reference ratio the host is too slow to judge: INCONCLUSIVE, never PASS. Measured 2026-11-04 under
  * `taskpolicy -c background` (efficiency cores shared with the fleet, load1 10-22): ratios 3.97, 4.50 and 5.54;
  * 8 leaves about 1.45x headroom over the 5.54 maximum. The verdict is total/ratio against the base budget, so the
@@ -759,6 +760,76 @@ export function loadReference(file: string = DEFAULT_REFERENCE_FILE): LoadedRefe
 	}
 }
 
+type ManagerReference = { sweepMs: number; baseline: TrackingRow[] };
+type NativeRun = { reference_ms: number[]; load1: number[] };
+type NativeRule = Omit<TrackingRow, "ms"> & { rule_sha256: string; sample_stream_ms: number[][]; sample_stream_load1: number[][] };
+
+function fiveTimings(value: unknown, minimum: number): value is number[] {
+	if (!Array.isArray(value) || value.length !== TIMING_SAMPLE_COUNT) return false;
+	for (const timing of value) {
+		if (!Number.isFinite(timing) || timing < minimum) return false;
+	}
+	return true;
+}
+
+/** Read a separately frozen five-run cohort in manager units. Each recorded native round
+ * compares a rule against its own same-round sweep before taking any median. The anchor is
+ * only for tracking; it never calibrates the stream budget, timeout, or reference clamp. */
+function loadManagerReference(file: string, rulesDir: string, streamFile: string, reference: LoadedReference): ManagerReference | undefined {
+	try {
+		const fixture = JSON.parse(readFileSync(file, "utf8")) as {
+			schema: string; mode: string; runtime: { platform: string; arch: string; bun: string; omp: string; manager_sha256: string };
+			policy_sha256: string; wire_sha256: string; wire_bytes: number; chunk_bytes: number;
+			sweep_inputs_sha256: string; sweep_calibrated_ms: number;
+			runs: NativeRun[]; rows: NativeRule[];
+		};
+		if (fixture.schema !== "rx-manager-reference/1" || fixture.mode !== "omp-manager" ||
+			fixture.runtime.platform !== process.platform || fixture.runtime.arch !== process.arch || fixture.runtime.bun !== Bun.version) return undefined;
+		const digestFile = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+		const ompVersion = JSON.parse(readFileSync(path.join(OMP_SRC, "..", "package.json"), "utf8")).version;
+		if (fixture.runtime.omp !== ompVersion || fixture.runtime.manager_sha256 !== digestFile(path.join(OMP_SRC, "export/ttsr.ts")) ||
+			fixture.policy_sha256 !== digestFile(path.join(KIT, "policy/ttsr.json"))) return undefined;
+		const wire = JSON.stringify({ command: readFileSync(streamFile, "utf8") });
+		if (fixture.chunk_bytes !== 16 || fixture.wire_bytes !== Buffer.byteLength(wire) ||
+			fixture.wire_sha256 !== createHash("sha256").update(wire).digest("hex") || !reference.reference ||
+			fixture.sweep_calibrated_ms !== reference.calibratedMs ||
+			fixture.sweep_inputs_sha256 !== createHash("sha256").update(JSON.stringify(reference.reference)).digest("hex")) return undefined;
+		const { runs, rows } = fixture;
+		if (!Array.isArray(runs) || runs.length !== TIMING_SAMPLE_COUNT || runs.some(run =>
+			!fiveTimings(run?.reference_ms, Number.MIN_VALUE) || !fiveTimings(run?.load1, 0)) || !Array.isArray(rows) || !rows.length) return undefined;
+		const sweepMs = medianMs(runs.flatMap(run => run.reference_ms));
+		const liveRules = new Map(loadRules(rulesDir).map(item => [item.name, item.file]));
+		const seen = new Set<string>();
+		const ruleDigests = new Map<string, string>();
+		const baseline: TrackingRow[] = [];
+		for (const row of rows) {
+			if (typeof row.rule !== "string" || !Number.isSafeInteger(row.condition_index) || row.condition_index < 0 ||
+				!/^[a-f0-9]{64}$/.test(row.pattern_sha256) || !/^[a-f0-9]{64}$/.test(row.rule_sha256) ||
+				!Array.isArray(row.sample_stream_ms) || row.sample_stream_ms.length !== runs.length ||
+				!row.sample_stream_ms.every(values => fiveTimings(values, Number.MIN_VALUE)) ||
+				!Array.isArray(row.sample_stream_load1) || row.sample_stream_load1.length !== runs.length ||
+				!row.sample_stream_load1.every(values => fiveTimings(values, 0))) return undefined;
+			const key = `${row.rule}#${row.condition_index}`;
+			if (seen.has(key)) return undefined;
+			seen.add(key);
+			const ruleFile = liveRules.get(row.rule);
+			if (!ruleFile) continue;
+			let digest = ruleDigests.get(ruleFile);
+			if (digest === undefined) {
+				digest = digestFile(ruleFile);
+				ruleDigests.set(ruleFile, digest);
+			}
+			if (row.rule_sha256 !== digest) continue;
+			const ms = medianMs(row.sample_stream_ms.flatMap((sample, run) => sample.map((time, round) => time * sweepMs / runs[run]!.reference_ms[round]!)));
+			if (!Number.isFinite(ms) || ms <= 0) return undefined;
+			baseline.push({ rule: row.rule, condition_index: row.condition_index, pattern_sha256: row.pattern_sha256, ms });
+		}
+		return { sweepMs, baseline };
+	} catch {
+		return undefined;
+	}
+}
+
 function referenceSection(loaded: LoadedReference, sampleRefMs: Array<number | null>): ReferenceSection {
 	const verdict = judgeReference(sampleRefMs, loaded.calibratedMs);
 	return {
@@ -772,14 +843,15 @@ function referenceSection(loaded: LoadedReference, sampleRefMs: Array<number | n
 }
 
 /** Tracking evidence for one stream; it is needed only when the scaled budget, not the base budget, lets the stream pass. */
-function streamTracking(measurements: readonly ConditionMeasurement[], field: "stream_ms" | "write_edit_ms", baseline: readonly TrackingRow[] | undefined, reference: ReferenceVerdict, totalMs: number, baseBudgetMs: number): TrackingVerdict {
+function streamTracking(measurements: readonly ConditionMeasurement[], field: "stream_ms" | "write_edit_ms", baseline: readonly TrackingRow[] | undefined, reference: ReferenceVerdict, totalMs: number, baseBudgetMs: number, manager?: ManagerReference): TrackingVerdict {
 	const rows = measurements.flatMap(measurement => {
 		const ms = measurement[field];
-		// The calibration baseline holds bare-regex prefix sweeps; a condition timed through the manager has no sweep to compare.
-		return typeof ms === "number" && measurement.pattern_sha256 && measurement.stream_mode !== "manager" ? [{ rule: measurement.rule, condition_index: measurement.condition_index, pattern_sha256: measurement.pattern_sha256, ms }] : [];
+		// The layers have different cost models: manager never consumes sweep rows (nor vice versa).
+		return typeof ms === "number" && measurement.pattern_sha256 && (measurement.stream_mode === "manager") === Boolean(manager) ? [{ rule: measurement.rule, condition_index: measurement.condition_index, pattern_sha256: measurement.pattern_sha256, ms }] : [];
 	});
 	const needed = reference.status === "OK" && totalMs > baseBudgetMs && totalMs <= baseBudgetMs * reference.scale;
-	return judgeTracking(rows, baseline, reference.ratio, needed);
+	const ratio = manager && reference.ref_now_ms !== null ? reference.ref_now_ms / manager.sweepMs : reference.ratio;
+	return judgeTracking(rows, manager?.baseline ?? baseline, ratio, needed);
 }
 
 /** clamp(ratio, 1, REFERENCE_RATIO_CLAMP). A missing ratio keeps the base budget. */
@@ -941,7 +1013,7 @@ async function runGateSample(rulesDir: string, streamFile: string, writeEditStre
 	};
 }
 
-function summarizeRepeatedReports(reports: readonly GateReport[], reference: LoadedReference): GateReport {
+function summarizeRepeatedReports(reports: readonly GateReport[], reference: LoadedReference, loadManager: () => ManagerReference | undefined): GateReport {
 	if (reports.length < TIMING_SAMPLE_COUNT) throw new Error("regex budget requires at least " + TIMING_SAMPLE_COUNT + " interleaved timing samples");
 	const first = reports[0]!;
 	const referenceReport = referenceSection(reference, reports.map(report => report.reference.sample_ref_ms[0] ?? null));
@@ -1039,6 +1111,8 @@ function summarizeRepeatedReports(reports: readonly GateReport[], reference: Loa
 	const write_edit_total_ms = writeEditByRule.reduce((sum, item) => sum + item.ms, 0);
 	const namedFailed = hasNamedFailure(first.lint_violations.length, measurements);
 	const ruleFailed = first.rules_loaded === 0 || !streamComplete || !writeEditComplete || first.lint_violations.length > 0 || measurements.some(measurement => measurement.status !== "MEASURED" || measurement.failures.length > 0);
+	const manager = first.engine.stream_model === "omp-manager" && referenceReport.status === "OK" &&
+		total_ms > STREAM_BUDGET_MS && total_ms <= STREAM_BUDGET_MS * referenceReport.scale ? loadManager() : undefined;
 	const stream: StreamSection = {
 		...first.stream,
 		complete: streamComplete,
@@ -1047,7 +1121,7 @@ function summarizeRepeatedReports(reports: readonly GateReport[], reference: Loa
 		sample_total_ms,
 		sample_load1,
 		by_rule: streamByRule,
-		tracking: streamTracking(measurements, "stream_ms", reference.baseline?.live, referenceReport, total_ms, STREAM_BUDGET_MS),
+		tracking: streamTracking(measurements, "stream_ms", reference.baseline?.live, referenceReport, total_ms, STREAM_BUDGET_MS, manager),
 	};
 	const writeEdit: StreamSection = {
 		...first.write_edit,
@@ -1074,6 +1148,8 @@ function summarizeRepeatedReports(reports: readonly GateReport[], reference: Loa
 export type GateOptions = {
 	/** Reference fixture; defaults to the committed DEFAULT_REFERENCE_FILE. */
 	referenceFile?: string;
+	/** Test seam: model-bound calibration fixture; defaults to the installed manager reference. */
+	managerReferenceFile?: string;
 	/** Test seam: replaces each sample's measured reference mean before judging. Not reachable from the CLI. */
 	referenceSampleSeam?: (sampleIndex: number, measuredMs: number | null) => number | null | undefined;
 	/** Test seam: replaces each condition's applicable live or write/edit stream time in each sample before judging. Not reachable from the CLI. */
@@ -1098,7 +1174,8 @@ export async function runGate(rulesDir: string, streamFile: string, writeEditStr
 		if (typeof observedMs === "number" && typeof reference.calibratedMs === "number" && reference.calibratedMs > 0) observedScale = Math.max(observedScale, clampedReferenceRatio(observedMs / reference.calibratedMs));
 		reports.push(report);
 	}
-	return summarizeRepeatedReports(reports, reference);
+	return summarizeRepeatedReports(reports, reference, () =>
+		loadManagerReference(options.managerReferenceFile ?? DEFAULT_MANAGER_REFERENCE_FILE, rulesDir, streamFile, reference));
 }
 
 /** CLI exit code: 0 PASS, 1 FAIL, INCONCLUSIVE_EXIT_CODE when the host is too slow to judge. */
