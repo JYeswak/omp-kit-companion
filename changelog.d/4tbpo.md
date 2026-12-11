@@ -1,1 +1,0 @@
-- Remove `fsw` as a routed disk tool (deleted per J-2026-12-11-24): the disk route in `atlas instead` and the `kit-tool-route` rule now point at `sbh blame` (what fills the disk) and `sbh check --need 10G` (admission).

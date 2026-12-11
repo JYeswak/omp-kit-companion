@@ -1,1 +1,0 @@
-- Remote suites compress the shared archives once before dispatch, so Contabo workers transfer fewer bytes before tests can start.

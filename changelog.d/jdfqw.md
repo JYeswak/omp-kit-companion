@@ -1,1 +1,0 @@
-If a release test worker proves a shard never started and cannot start later, qualification retries only that shard once on another admitted worker. Lost or incomplete evidence is never a pass, and recorded test failures are never retried by this recovery path.

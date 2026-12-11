@@ -1,1 +1,0 @@
-- Pipeline ledgers record how long an exact land takes from review approval to hosted confirmation. Retried, reparented, and high-risk lands are kept separate from ordinary first-pass lands.

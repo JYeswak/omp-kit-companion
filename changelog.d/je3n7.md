@@ -1,1 +1,0 @@
-- Retrying a signed release reuses verified provenance for the exact tag and artifacts when available, instead of asking the signing service to create the same records again.

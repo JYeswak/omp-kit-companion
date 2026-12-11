@@ -1,1 +1,0 @@
-- Release qualification can recover a completed test shard after an SSH reply is lost, without rerunning its tests or treating incomplete evidence as a pass.

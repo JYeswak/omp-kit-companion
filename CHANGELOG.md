@@ -4,6 +4,44 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.181] - 2026-12-11
+
+### Added
+
+- The advisory gate scoreboard ranks recorded exact-land phases and cites the slowest commit for each phase. Historical rows without phase timings remain visible as unmeasured; phase timings never count as additional gates.
+
+### Changed
+
+- Remote suites compress the shared archives once before dispatch, so Contabo workers transfer fewer bytes before tests can start.
+- Batch declarative CLI output checks in one isolated process while keeping fresh processes for runtime commands and refusals.
+- Keep unrelated test timing history from overloading one shard when new tests run on the Contabo workers.
+- Remove `fsw` as a routed disk tool (deleted per J-2026-12-11-24): the disk route in `atlas instead` and the `kit-tool-route` rule now point at `sbh blame` (what fills the disk) and `sbh check --need 10G` (admission).
+- The long CI suite starts after a verified release is public and tests the published commit. Publication does not wait for long test results.
+- Release qualification starts recent failures, changed tests, and tests that cover changed code earlier without dropping tests or changing what qualifies as a pass.
+- Pipeline run and serve can take default models from the reviewed lab configuration. `--require-distinct-review-lab` rejects unknown or same-lab builder/reviewer pairs, including after provider fallback. Lab diversity does not replace an independent reviewer.
+- Remote test planning stops reading archived verdicts once it has timings for every selected file.
+- Release qualification can recover a completed test shard after an SSH reply is lost, without rerunning its tests or treating incomplete evidence as a pass.
+- Incomplete release qualifications retain the complete validated failure report from finished shards.
+- If a release test worker proves a shard never started and cannot start later, qualification retries only that shard once on another admitted worker. Lost or incomplete evidence is never a pass, and recorded test failures are never retried by this recovery path.
+- Retrying a signed release reuses verified provenance for the exact tag and artifacts when available, instead of asking the signing service to create the same records again.
+- Remote suite timing receipts now identify the worker’s file-lock wait separately from transfer and test execution when the worker reports it.
+- Pipeline ledgers record how long an exact land takes from review approval to hosted confirmation. Retried, reparented, and high-risk lands are kept separate from ordinary first-pass lands.
+- Pipeline role budgets no longer charge cache reads when complete usage is available. Incomplete usage keeps the aggregate limit. If a builder exceeds the limit, a validated private checkout can be recovered for fresh review without granting permission to land it.
+- Missing-verdict refusals report ROLE_NO_RESULT for every role; a present but role-incompatible verdict keeps its role-specific refusal.
+- Remote suite logs now include measured packaging, upload, execute, fetch, and validation receipts. A lost execute connection leaves worker start unknown, and an incomplete shard still cannot produce a cached verdict.
+- Release qualification refuses to run Linux tests on the Studio when remote execution is disabled.
+
+### Fixed
+
+- Kit updates run four live smoke scenarios plus the existing negative control instead of replaying the full live scenario suite. Release qualification still runs every scenario, and a failed install smoke still triggers rollback.
+- If resources are busy, the installer reports the new version as active but unverified instead of waiting in the test queue. A deferred smoke is not a pass.
+- Kit updates no longer fail their install check when the live skillpick service rewrites its corpus state mid-check. Those paths are now denied to the isolated test like the other live-producer namespaces, so a change there is attributed to the live service instead of reported as an operator-file failure. The legacy `skillpick/query-log.jsonl` log path gets the same treatment as one exact file, never the whole `skillpick/` directory, so a change to a sibling file still fails. Without the fence, or for any other path, the failure still stands.
+- A refused exact-parent land now points to the retained admission log when its capsule matches the failed check, candidate, and base. `land --json` does not copy the log contents into its response.
+- Compressing old Claude-save receipts no longer fails the install check when the check's sandbox prevents it from writing those archives. Unexpected state changes still fail the check.
+- Exact-parent lands now retain their command phase timings and push/readback timings in the canonical land ledger, so operators can identify slow phases after the command exits.
+- `scratch release --now` now distinguishes a final open-file check timeout from an unreadable subdirectory and names an in-tree path when available. An incomplete check still retains the tree and release marker.
+- Release qualification rejects an invalid suite width before probing workers and reports the first completed failing file without waiting for the remaining tests. The notice includes the test and worker when known. Only the complete exact-tree verdict can qualify a release.
+
 ## [0.2.180] - 2026-12-11
 
 ### Added
