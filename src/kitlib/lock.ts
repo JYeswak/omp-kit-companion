@@ -274,6 +274,58 @@ function abortReason(signal: AbortSignal): unknown {
 	return signal.reason ?? new Error("kitlib-lock: aborted");
 }
 
+/**
+ * FLAKEISOLATION1: a synchronous try-lock for callers that cannot await (the scratch reaper's deleters
+ * hold the users lock across a check-and-delete). Same flock, same inode checks, no microtask: a busy
+ * lock returns null immediately, and a real IO failure throws its own PrivateLockError instead of being
+ * reported as "busy". The async privateLock stays for everyone who can await.
+ */
+export function tryPrivateLock(resource: LockResource, options: { state_dir?: string } = {}): PrivateLock | null {
+	const resolved = resolveLock(resource, { state_dir: options.state_dir });
+	const lib = loadLibc();
+	if (lib === null || process.getuid === undefined) throw new PrivateLockError({ code: "UNSUPPORTED_PLATFORM", path: resolved.path, platform: process.platform });
+	privateDir(resolved.state, options.state_dir === undefined ? "parents" : "single");
+	privateDir(resolved.dir, "single");
+	const flags = constants.O_CREAT | constants.O_RDWR | (on("symlink") ? constants.O_NOFOLLOW : 0);
+	let fd: number;
+	try {
+		fd = openSync(resolved.path, flags, 0o600);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ELOOP") throw new PrivateLockError({ code: "SYMLINK", path: resolved.path, which: "lock-file" });
+		throw ioError(resolved.path, error, "open");
+	}
+	let open = true;
+	const close = () => { if (open) { open = false; closeSync(fd); } };
+	try {
+		const opened = fstatSync(fd);
+		if (!opened.isFile() && on("type")) throw new PrivateLockError({ code: "NOT_REGULAR", path: resolved.path });
+		checkOwnerMode(resolved.path, opened, "lock-file");
+		if (opened.nlink !== 1 && on("links")) throw new PrivateLockError({ code: "LINKED", path: resolved.path, nlink: opened.nlink });
+		if (!sameInode(resolved.path, opened) && on("inode")) throw new PrivateLockError({ code: "INODE_REPLACED", path: resolved.path, step: "open" });
+		const rc = on("flock") ? lib.flock(fd, 2 | 4) : 0; // LOCK_EX | LOCK_NB
+		if (rc !== 0) {
+			const errno = lib.errno();
+			close();
+			if (errno === lib.EWOULDBLOCK || errno === lib.EINTR) return null;
+			throw new PrivateLockError({ code: "IO_ERROR", path: resolved.path, step: "flock", errno });
+		}
+		if (!sameInode(resolved.path, opened) && on("inode")) throw new PrivateLockError({ code: "INODE_REPLACED", path: resolved.path, step: "locked" });
+		lib.ioctl(fd, lib.FIOCLEX);
+		return {
+			fd, path: resolved.path, key: resolved.key, dev: opened.dev, ino: opened.ino, waited_s: 0,
+			release(): ReleaseStatus {
+				if (!open) return "ALREADY_RELEASED";
+				const intact = sameInode(resolved.path, opened) || !on("inode");
+				close();
+				return intact ? "RELEASED" : "INODE_REPLACED";
+			},
+		};
+	} catch (error) {
+		close();
+		throw error;
+	}
+}
+
 export async function privateLock(resource: LockResource, options: PrivateLockOptions): Promise<PrivateLock> {
 	if (options === null || typeof options !== "object") throw new TypeError("kitlib-lock: options with deadline_s are required");
 	const deadlineS = options.deadline_s;

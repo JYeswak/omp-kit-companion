@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { getSystemErrorName } from "node:util";
 import { incarnationSync, isDead, normalizeStart, probeIncarnationSync, type Incarnation, type Probe, type ProbeState } from "./kitlib/proc.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
-import { privateLock } from "./kitlib/lock.ts";
+import { tryPrivateLock } from "./kitlib/lock.ts";
 import { loadFactor } from "./kitlib/load.ts";
 import { runSync } from "./kitlib/run.ts";
 import { runSyncToFile } from "./kitlib/run-file-sink.ts";
@@ -561,14 +561,23 @@ export function describeUserBlock(user: ScratchUserBlock): string {
  * RELEASELIVE1 (ompkit-5fn07): every deleter and mover holds the same `scratch-users` lock `scratch use` takes, across
  * its user check and its rename or delete, so a registration lands either before (the deleter sees the user and
  * refuses) or after (the dir is gone and `use` refuses). The deleters are synchronous, so this is a non-blocking try:
- * a busy or unavailable lock returns null and the caller refuses. A zero-deadline privateLock never reaches its
- * await, so its promise is settled on return and Bun.peek reads it synchronously.
+ * a busy or unavailable lock returns null and the caller refuses. The acquire is the synchronous
+ * try-lock (FLAKEISOLATION1), so it cannot lose a microtask under load and a real failure keeps its code.
  */
 function withScratchUsersLock<T>(dir: string, busy: () => T, body: () => T): T {
-	const pending = privateLock({ namespace: "scratch-users", path: dir }, { deadline_s: 0 });
-	pending.catch(() => undefined);
-	if (Bun.peek.status(pending) !== "fulfilled") return busy();
-	const lock = Bun.peek(pending) as Awaited<typeof pending>;
+	// FLAKEISOLATION1 (ompkit-cjimi): this used to start the async privateLock and read its promise with
+	// Bun.peek, assuming a zero-deadline acquire settles before the peek. Under a loaded runner that
+	// assumption is a race: a pending promise (or any rejection — INHERIT_FAILED, an unsupported state
+	// dir, a vanished lock path) silently became "users-lock-busy". The synchronous try-lock has no
+	// microtask to lose: busy returns null, and a real failure throws with its own code.
+	let lock;
+	try {
+		lock = tryPrivateLock({ namespace: "scratch-users", path: dir });
+	} catch (error) {
+		const code = (error as { code?: string }).code ?? "LOCK_ERROR";
+		return (busy as unknown as (code: string) => T)(code);
+	}
+	if (lock === null) return busy();
 	try {
 		return body();
 	} finally {
@@ -1271,6 +1280,7 @@ function readText(path: string): string | null {
 export type ScratchAction = "REAP" | "QUARANTINE" | "DELETE" | "LIVE" | "SKIP";
 
 export interface ScratchVerdict { dir: string; action: ScratchAction; reason: string; owner: ScratchOwner | null; sizeBytes: number; cause?: "permission" | "immutable-flag" | "open-fd" | "lsof-unavailable" | "unknown" | "delete-leftover";
+
 	/** The OS error that failed this action (e.g. "EACCES: permission denied, mkdir '/...'"). Present only on failed mutations; a refusal never carries one. */
 	error?: string;
 	/** Final process and seat proof attached to reaper decisions about an owned directory. */
@@ -1333,7 +1343,11 @@ interface PreviewTree {
 	unknown?: "deadline" | "entry-limit" | "depth-limit" | "unreadable-or-changed";
 }
 
-interface ScratchPlanLimits { planMs?: number; treeMs?: number; treeEntries?: number; measureRun?: typeof runSync }
+interface ScratchPlanLimits {
+	planMs?: number; treeMs?: number; treeEntries?: number; measureRun?: typeof runSync;
+	/** Floor for one root's fair share of the remaining plan time (SCRATCHBIGREAP1 fan-out). */
+	minRootSliceMs?: number }
+
 // Keep headroom under a 30 s caller deadline. The live prefix hit 4.33 s for a single tree;
 // cap that tree rather than spending the census budget on it. Bound width independently of clock speed.
 const PLAN_MS = 25_000;
@@ -4726,7 +4740,10 @@ export interface ScratchTotals { sizeByVerdict: Record<string, number>; countByV
 /** What makes an unowned dir "active": newest mtime in the tree within unownedIdleMs. Stated here so plan output and help text share it. */
 export const UNOWNED_ACTIVE_RULE = "unowned dir with newest mtime in tree within 72h (12h while its disk is at RECLAIM pressure, free <= 20%) is LIVE unowned-but-active; idle past that with no open fds goes to quarantine";
 
-export function summarizeScratch(sessions: ScratchVerdict[], roots: string[]): ScratchTotals {
+/** A verdict that also carries the preview's size observation (SCRATCHBIGREAP1). */
+type SizedVerdict = ScratchVerdict & { sizeStatus?: "UNKNOWN"; sizeReason?: string };
+
+export function summarizeScratch(sessions: SizedVerdict[], roots: string[]): ScratchTotals {
 	const totals: ScratchTotals = { sizeByVerdict: {}, countByVerdict: {}, sizeByRoot: {}, malformedByRoot: {} };
 	for (const verdict of sessions) {
 		const key = `${verdict.action}:${verdict.reason}`;
@@ -5102,6 +5119,8 @@ export interface ScratchPlan {
 	/** PARTIAL means numeric totals are known-byte subtotals, not whole-tree sizes. */
 	overall: "OK" | "PARTIAL";
 	scanComplete: boolean;
+	/** Roots whose own time slice (not the plan deadline) ended first; the next run resumes them. */
+	rootBudgetCut?: number;
 	bunBuilds: BunBuildVerdict[];
 	orphans: OrphanProcess[];
 	orphanDecisions: ScratchOrphanDecision[];
@@ -5122,7 +5141,7 @@ export interface ScratchPlan {
  * counts once. A parent session dir's dirSize sums its whole tree, but nested
  * session dirs (omp-kit-integrations-*) are plan rows themselves.
  */
-export function dedupeNestedSizes(sessions: ScratchVerdict[]): ScratchVerdict[] {
+export function dedupeNestedSizes(sessions: SizedVerdict[]): ScratchVerdict[] {
 	const sizes = new Map(sessions.map(verdict => [verdict.dir, verdict.sizeBytes] as const));
 	return sessions.map(verdict => {
 		let own = verdict.sizeBytes;
@@ -5150,7 +5169,13 @@ function checkScopedQuarantine(verdict: ScratchVerdict | null, deps: InspectDeps
 
 export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlanLimits = {}): ScratchPlan {
 	const deadline = performance.now() + (limits.planMs ?? PLAN_MS);
-	const stopped = () => performance.now() >= deadline;
+	// SCRATCHBIGREAP1 fan-out: every root gets a fair slice of the remaining time. With 287 roots on this
+	// machine (most of them one-entry runtime dirs) a single wide root could consume the whole budget and
+	// the big roots never got a turn. The slice is of the REMAINING time divided by the roots left, with a
+	// floor so a small root is never starved to zero.
+	const MIN_ROOT_SLICE_MS = limits.minRootSliceMs ?? 250;
+	let rootDeadline = deadline;
+	const stopped = () => performance.now() >= Math.min(deadline, rootDeadline);
 	const run: ScratchRunner = (argv, opts) => {
 		const remaining = deadline - performance.now();
 		if (remaining < 1) return { code: null, stdout: "", stderr: "scratch plan deadline" };
@@ -5261,8 +5286,11 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 			hasProcessIdentity(verdict.owner) && dirname(dir) === root) scoped.scan(dir);
 		record(verdict);
 	};
-	for (const root of visitRoots) {
+	const budgetCutRoots: string[] = [];
+	for (const [rootIndex, root] of visitRoots.entries()) {
 		if (stopped()) break;
+		const rootsLeft = Math.max(1, visitRoots.length - rootIndex);
+		rootDeadline = performance.now() + Math.max(MIN_ROOT_SLICE_MS, (deadline - performance.now()) / rootsLeft);
 		const names = rootNames.get(root) ?? readRoot(root);
 		if (!unreadableRoots.has(root) && names.every(name => name === QUARANTINE_LOCAL_DIR)) scannedRoots.add(root);
 		for (const name of names) {
@@ -5279,6 +5307,10 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 				}
 			}
 		}
+		// A root stopped by its own slice (not the plan deadline) is deferred, not skipped: the next run
+		// reaches it with the cursor it kept, and the report names it.
+		if (performance.now() >= rootDeadline && performance.now() < deadline && scannedRoots.has(root) === false)
+			budgetCutRoots.push(root);
 	}
 	for (const dir of systemWorkDirs) {
 		if (stopped()) break;
@@ -5292,6 +5324,9 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 	const bunBuildCandidates = stopped() ? [] : inspectBunBuildFiles(entries, snapDeps);
 	const buckets = quarantineBuckets(home, deps.now ?? Date.now(), undefined, new Set(), { roots, measure, stopped });
 	const scanComplete = !stopped() && !rootUnreadable;
+	// Root fan-out evidence: which roots the per-root slice deferred, so a plan that classified only some
+	// roots says so instead of looking complete.
+	const rootBudgetCut = budgetCutRoots.length;
 	const partial = !scanComplete || !buckets.readable || (buckets.unknownSizeEntries ?? 0) > 0
 		|| sessions.some(row => row.sizeStatus === "UNKNOWN")
 		|| deferred.some(index => {
@@ -5316,7 +5351,7 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 		? row : { ...row, status: "preserved" as const, reason: "scratch-plan-partial" }) : orphanCandidates;
 	const orphans = orphanDecisions.flatMap(row => row.proof === undefined ? [] : [row.proof]);
 	return { roots: allRoots, sessions: sized, bunBuilds, orphans, orphanDecisions, totals, rootMetrics,
-		overall: partial ? "PARTIAL" : "OK", scanComplete,
+		overall: partial ? "PARTIAL" : "OK", scanComplete, rootBudgetCut,
 		pressure: pressureForRoots(rootMetrics), quarantineBuckets: buckets,
 		unownedActiveRule: UNOWNED_ACTIVE_RULE,
 		reapableBytes: sized.filter(v => v.action === "REAP").reduce((n, v) => n + v.sizeBytes, 0)

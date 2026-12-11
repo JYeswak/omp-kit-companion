@@ -1,10 +1,28 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { inspectAccess, probeAccess } from "../../src/access-doctor.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { defaultRunner, type ScratchRunResult, type ScratchRunner } from "../../src/scratch.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+
+/** FLAKEISOLATION1 (ompkit-cjimi): the hosted fast shard runs 80 files in ONE Bun process against a
+ * shared ~/.local/state/omp-kit, so a neighbour that moves or purges that directory makes the
+ * scratch-users lock path vanish and every guarded delete returns `users-lock-busy`; the same
+ * sharing breaks the real-bin probe (child exit non-zero with unrecognised stderr -> ERROR).
+ * Both files get their own state root, so they no longer depend on who they are sharded with. */
+const ownState = ownedTmp("flakedir-state");
+let priorXdg: string | undefined;
+beforeAll(() => {
+	priorXdg = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = ownState.path;
+});
+afterAll(() => {
+	if (priorXdg === undefined) delete process.env.XDG_STATE_HOME;
+	else process.env.XDG_STATE_HOME = priorXdg;
+	ownState.cleanup();
+});
+
 
 // TCCPROMPT1 (ompkit-7pfj1): a blocked open is named TCC_CONSENT_PENDING, never read as a slow disk.
 // The fake runners answer at once, so no test here waits on a deadline.
@@ -87,4 +105,5 @@ test("the real kit binary opens a readable folder and reports a missing one as a
 	} finally {
 		rmSync(home, { recursive: true, force: true });
 	}
+
 }, fixtureDeadlineS(60) * 1000);

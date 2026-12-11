@@ -11,7 +11,7 @@ import {
     writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import { __testing, canonicalPath, privateLock, PrivateLockError, resolveLock, type LockResource, type PrivateLock } from "../../src/kitlib/lock";
+import { __testing, canonicalPath, privateLock, PrivateLockError, resolveLock, tryPrivateLock, type LockResource, type PrivateLock } from "../../src/kitlib/lock";
 import { run } from "../../src/kitlib/run";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { fixtureDeadlineS } from "./fixture-process";
@@ -680,3 +680,44 @@ catch (error) { console.log(error.code); }`;
 });
 
 afterAll(() => cleanupAllOwnedTmp());
+
+test("FLAKEISOLATION1: a permissive state root refuses with its typed code and is left untouched", () => {
+	const root = ownedTmp("lock-permissive");
+	try {
+		const state = join(root.path, "state");
+		mkdirSync(state, { recursive: true, mode: 0o755 });
+		chmodSync(state, 0o755);
+		const before = statSync(state).mode & 0o777;
+		let code: string | undefined;
+		try {
+			tryPrivateLock({ namespace: "scratch-users", path: join(root.path, "candidate") }, { state_dir: state });
+		} catch (error) {
+			code = (error as { code?: string }).code;
+		}
+		// The production check is unchanged: a permissive root is refused, and refused loudly.
+		expect(code).toBe("PERMISSIVE_MODE");
+		// A refusal must not "repair" the caller's directory behind their back.
+		expect(statSync(state).mode & 0o777).toBe(before);
+	} finally {
+		root.cleanup();
+	}
+});
+
+test("FLAKEISOLATION1: an owned 0700 state root admits the lock and a second try sees it busy", () => {
+	const root = ownedTmp("lock-owned");
+	try {
+		const state = join(root.path, "state");
+		mkdirSync(state, { recursive: true, mode: 0o700 });
+		chmodSync(state, 0o700);
+		const held = tryPrivateLock({ namespace: "scratch-users", path: join(root.path, "cand") }, { state_dir: state });
+		expect(held).not.toBeNull();
+		const second = tryPrivateLock({ namespace: "scratch-users", path: join(root.path, "cand") }, { state_dir: state });
+		expect(second).toBeNull();
+		expect(held?.release()).toBe("RELEASED");
+		const third = tryPrivateLock({ namespace: "scratch-users", path: join(root.path, "cand") }, { state_dir: state });
+		expect(third).not.toBeNull();
+		third?.release();
+	} finally {
+		root.cleanup();
+	}
+});

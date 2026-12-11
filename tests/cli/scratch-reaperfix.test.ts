@@ -1,10 +1,28 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyQuarantineExpiry, applyReap, inspectOne, quarantineDir, quarantineEntryFor,
 	type ApplyDeps, type ScratchRunner } from "../../src/scratch.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+
+/** FLAKEISOLATION1 (ompkit-cjimi): the hosted fast shard runs 80 files in ONE Bun process against a
+ * shared ~/.local/state/omp-kit, so a neighbour that moves or purges that directory makes the
+ * scratch-users lock path vanish and every guarded delete returns `users-lock-busy`; the same
+ * sharing breaks the real-bin probe (child exit non-zero with unrecognised stderr -> ERROR).
+ * Both files get their own state root, so they no longer depend on who they are sharded with. */
+const ownState = ownedTmp("flakedir-state");
+let priorXdg: string | undefined;
+beforeAll(() => {
+	priorXdg = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = ownState.path;
+});
+afterAll(() => {
+	if (priorXdg === undefined) delete process.env.XDG_STATE_HOME;
+	else process.env.XDG_STATE_HOME = priorXdg;
+	ownState.cleanup();
+});
+
 
 /** REAPERFIX1 (ompkit-774u.80): every run's scratch-reaper exits 1 with
  * hundreds of `lsof-evidence-unavailable` failures. Each mutation proof took
@@ -124,4 +142,5 @@ test("REAPERFIX1: a final-proof timeout after the move rolls the payload back to
 	} finally {
 		tmp.cleanup();
 	}
+
 }, fixtureDeadlineS(20) * 1000);
