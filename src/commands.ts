@@ -533,6 +533,9 @@ const convergeData: DataSchema = { type: "object", required: ["repo", "state", "
 	races: { type: "array", items: { type: "string" } },
 	restore_skipped: { type: "array", items: { type: "string" } },
 	published_commits: { type: "number" }, remote_after: { type: "string" },
+	transport_ms: { type: "object", required: ["push", "hosted_verify"], properties: {
+		push: { type: "number" }, hosted_verify: { type: "number" },
+	} },
 } };
 const landCheckData = { type: "object", required: ["status", "path", "sha256", "selected_executable", "selected_version", "candidate_sha", "checked_sha", "pushed_sha", "exit_code"], properties: {
 	status: { enum: ["PASS", "FAIL", "SKIP", "UNRUN"] }, path: { type: "string" }, sha256: { type: ["string", "null"] }, candidate_sha256: { type: ["string", "null"] },
@@ -545,6 +548,13 @@ const landData: DataSchema = { type: "object", required: ["overall", "check"], p
 	commit: { type: ["string", "null"] }, candidate_sha: { type: ["string", "null"] }, pushed_sha: { type: ["string", "null"] }, stranded_commit: { type: ["string", "null"] }, owner: { type: "string" },
 	paths: { type: "array", items: { type: "string" } }, base: { type: "string" },
 	localMain: { type: "string" }, convergence: convergeData, check: landCheckData, phases: { type: "object" },
+	timing_ms: { type: "object", required: ["total", "tip_lock", "attempts"], properties: {
+		total: { type: "number" }, tip_lock: { type: "number" }, attempts: { type: "array", items: { type: "object", properties: {
+			preflight: { type: "number" }, parent_export: { type: "number" }, admission: { type: "number" },
+			checkout_construct: { type: "number" }, publication: { type: "number" }, canonical_catch_up: { type: "number" },
+			post_push_evidence: { type: "number" }, checkout_release: { type: "number" },
+		} } },
+	} },
 	ovnfs: { enum: ["present", "absent", "unavailable"] }, checkoutScan: { enum: ["OK", "TIMED_OUT", "SKIPPED", "UNAVAILABLE"] },
 	checkoutsRemoved: { type: "array", items: { type: "string" } },
 	checkoutsKept: { type: "array", items: { type: "object", required: ["name", "unappliedPaths"], properties: { name: { type: "string" }, unappliedPaths: { type: "array", items: { type: "string" } } } } },

@@ -41,6 +41,8 @@ export type ConvergeResult = {
 	pushed: boolean;
 	conflicts: ConvergeConflict[];
 	elapsed_s: number;
+	/** Transport elapsed time including synchronous Git hooks, summed across push attempts. */
+	transport_ms?: { push: number; hosted_verify: number };
 	old?: string;
 	up?: string;
 	paths?: number;
@@ -520,6 +522,8 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 			// unverified, never failed — the push may still complete, so the
 			// remote is verified before anything is reported, exactly as below.
 			let pushCode = 1, pushErr = "", pushTimedOut = false;
+			const transport = result.transport_ms ??= { push: 0, hosted_verify: 0 };
+			const pushStarted = performance.now();
 			if (options.pushDeadlineS === undefined) {
 				const pushed = git(repo, ["push", "--porcelain", plan.remote, `${head}:refs/heads/main`]);
 				pushCode = pushed.code; pushErr = pushed.err;
@@ -535,6 +539,8 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 				pushTimedOut = run.timed_out || run.killed || run.rc === null;
 				if (pushTimedOut) result.push_output = { out: decoder.decode(run.stdout), err: pushErr };
 			}
+			transport.push += performance.now() - pushStarted;
+			const verifyStarted = performance.now();
 			let remote = out(repo, ["ls-remote", plan.remote, "refs/heads/main"]).split("\t")[0];
 			// A successful or silent push followed by the old ref is inconclusive.
 			// Re-observe the exact ref once; never send another push to settle it.
@@ -551,6 +557,7 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 					}
 				} catch { /* the acknowledgement remains unverified */ }
 			}
+			transport.hosted_verify += performance.now() - verifyStarted;
 			if (remote === head) { result.pushed = true; result.remote_after = head; result.published_commits = publishedCommits; return done(); }
 			if (pushTimedOut || ambiguousReadback) {
 				result.state = "REFUSED";

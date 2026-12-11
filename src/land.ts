@@ -2502,7 +2502,14 @@ type ParentGate = { cwd: string; cleanup: () => void };
 const LAND_ADMISSION_V1 = "# omp-kit land-admission v1";
 const LAND_ADMISSION_LIMIT_MS = 30_000;
 
-function parentAdmission(repo: string, base: string, startedAt: number): { deadlineAt?: number; readable: boolean } {
+type ExactLandAttemptTiming = Partial<Record<
+	"preflight" | "parent_export" | "admission" | "checkout_construct" | "publication" |
+	"canonical_catch_up" | "post_push_evidence" | "checkout_release", number
+>>;
+
+function parentAdmission(repo: string, base: string, startedAt: number): {
+	deadlineAt?: number; readable: boolean; timing?: ExactLandAttemptTiming;
+} {
 	const limit = startedAt + LAND_ADMISSION_LIMIT_MS;
 	const result = kitlibRunSync(["git", "show", `${base}:scripts/fresh-gate.sh`], {
 		cwd: repo, env: gitEnvironment(), deadline_s: Math.max(0.001, admissionRemaining(limit)),
@@ -2637,7 +2644,9 @@ export async function exactParentCandidateGate(
 			return null;
 		}
 	}
+	const exportStarted = performance.now();
 	const parent = await exportParentGate(repo, base, deadlineAt);
+	if (policy.timing !== undefined) policy.timing.parent_export = performance.now() - exportStarted;
 	if (deadlineAt !== undefined && admissionRemaining(deadlineAt) === 0) {
 		if (parent !== null && parent !== "absent") parent.cleanup();
 		return admissionDeadlineRefused(candidate);
@@ -2653,6 +2662,7 @@ export async function exactParentCandidateGate(
 	const legacyDeadline = Number.isSafeInteger(parsed) ? Math.min(7200, Math.max(1, parsed)) : 2400;
 	const deadlineS = deadlineAt === undefined ? legacyDeadline : admissionRemaining(deadlineAt);
 	let run: RunResult;
+	const gateStarted = performance.now();
 	try {
 		// UNQUALIFIED (load put a file-budget measurement outside its envelope) is the one verdict a quieter machine decides:
 		// the gate waits for a window and reruns itself inside this deadline, keeping 600 s for the runs themselves.
@@ -2666,6 +2676,7 @@ export async function exactParentCandidateGate(
 	} catch (error) {
 		return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} could not be gated: ${error instanceof Error ? error.message : String(error)}`, "Repair scripts/fresh-gate.sh or the host and retry; nothing was created or published.");
 	} finally {
+		if (policy.timing !== undefined) policy.timing.admission = performance.now() - gateStarted;
 		if (parent !== "absent") parent.cleanup();
 	}
 	const decoder = new TextDecoder();
@@ -2833,15 +2844,22 @@ export async function acquireLandTipLock(
 }
 
 async function landExactParentCommand(repo: string, request: ParsedCommand): Promise<CliResult> {
+	const started = performance.now();
+	const attempts: ExactLandAttemptTiming[] = [];
 	// LANDLOCKSELF1: the lock spans the parent read, the gate and the publication, so a second land waits
 	// instead of publishing a new tip under the first.
 	const lock = await acquireLandTipLock(repo, process.env.AGENT_NAME ?? "land");
-	if ("refusal" in lock) return lock.refusal;
-	try {
-		return await landExactParentBody(repo, request);
-	} finally {
-		lock.release();
+	const tipLock = performance.now() - started;
+	let result: CliResult;
+	if ("refusal" in lock) result = lock.refusal;
+	else {
+		try {
+			result = await landExactParentBody(repo, request, attempts);
+		} finally {
+			lock.release();
+		}
 	}
+	return { ...result, data: { ...(result.data as object | null), timing_ms: { total: performance.now() - started, tip_lock: tipLock, attempts } } };
 }
 
 /**
@@ -2879,10 +2897,15 @@ function landCandidateRefs(repo: string): string[] {
 }
 
 /** One exact-parent land, plus the bounded rebase retry that LANDREBASE1 puts in front of a moving tip. */
-async function landExactParentBody(repo: string, request: ParsedCommand): Promise<CliResult> {
+async function landExactParentBody(repo: string, request: ParsedCommand, attempts: ExactLandAttemptTiming[]): Promise<CliResult> {
+	const attempt = (): Promise<CliResult> => {
+		const timing: ExactLandAttemptTiming = {};
+		attempts.push(timing);
+		return landExactParentAttempt(repo, { ...request, flags }, timing);
+	};
 	const pinsBefore = new Set(landCandidateRefs(repo));
 	let flags = new Map(request.flags);
-	let result = await landExactParentAttempt(repo, { ...request, flags });
+	let result = await attempt();
 	const rebases: RebaseRecord[] = [];
 	let rebaseRefusal: CliResult | null = null;
 	for (let retries = 0; ;) {
@@ -2901,7 +2924,7 @@ async function landExactParentBody(repo: string, request: ParsedCommand): Promis
 			rebases.push(rebased.record);
 			flags = new Map(flags).set("--exact-parent", rebased.candidate);
 		}
-		result = await landExactParentAttempt(repo, { ...request, flags });
+		result = await attempt();
 	}
 	// The candidate pins this call made are removed here; a pin that already existed when the call started
 	// belongs to another land (a kept checkout's `for-each-ref --contains` proof may rest on it) and is left
@@ -3109,7 +3132,8 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 }
 
 /** One attempt at publishing one exact-parent candidate; the retry loop above decides whether to run it again. */
-async function landExactParentAttempt(repo: string, request: ParsedCommand): Promise<CliResult> {
+async function landExactParentAttempt(repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming): Promise<CliResult> {
+	const attemptStarted = performance.now();
 	const value = request.flags.get("--exact-parent");
 	if (typeof value !== "string" || value.trim().length === 0)
 		return refused("LAND_EXACT_PARENT_REQUIRED", "--exact-parent needs a commit SHA", "Pass the reviewed commit whose sole parent is fresh origin/main; nothing was published.");
@@ -3160,9 +3184,12 @@ async function landExactParentAttempt(repo: string, request: ParsedCommand): Pro
 	// LANDTIPEVENTS1: the timer starts before the first gating step (the candidate gate, then the private
 	// checkout, then the publication gate), so a TIP_MOVED_DURING_GATE row carries the whole discarded time.
 	const gateStartedAt = performance.now();
+	timing.preflight = gateStartedAt - attemptStarted;
 	const admission = parentAdmission(repo, base, gateStartedAt);
+	admission.timing = timing;
 	const gateRefusal = await exactParentCandidateGate(repo, candidate, base, admission);
 	if (gateRefusal !== null) return gateRefusal;
+	const checkoutStarted = performance.now();
 	const name = `exact-parent-${candidate.slice(0, 12)}`;
 	// LANDLEAK2 (ompkit-x84ie): pin the candidate before the checkout exists. releaseExactParentCheckout
 	// proves reachability with `for-each-ref --contains`, which is always false for a refused land, so every
@@ -3201,6 +3228,7 @@ async function landExactParentAttempt(repo: string, request: ParsedCommand): Pro
 	try {
 		const switched = git(checkout, ["switch", "-q", "-C", "main", candidate]);
 		const checkoutMain = switched.code === 0 && !switched.interrupted ? git(checkout, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) : null;
+		timing.checkout_construct = performance.now() - checkoutStarted;
 		if (checkoutMain === null || checkoutMain.code !== 0 || checkoutMain.out.trim() !== candidate) {
 			early = {
 				head: `Nothing was published; the private checkout ${name} could not be set to the commit: ${landGitDetail(switched)}`,
@@ -3213,6 +3241,7 @@ async function landExactParentAttempt(repo: string, request: ParsedCommand): Pro
 					undefined, admission.deadlineAt === undefined ? undefined : Math.max(1, admission.deadlineAt - performance.now()));
 				if (checkDiff.code === 1) checkPreflight = { kind: "skip", result: pushCheckResult("SKIP", "hash_changed", checkPreflight.result.sha256) };
 			}
+			const publicationStarted = performance.now();
 			try {
 				result = await publishQualifiedCandidate(repo, {
 					candidate, base, paths, owner: owner.owner, message: body.out, qualifiedBlobs, checkPreflight,
@@ -3224,24 +3253,32 @@ async function landExactParentAttempt(repo: string, request: ParsedCommand): Pro
 					head: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}. Inspect origin/main before retrying; no force-push or fallback was attempted.`,
 					result: { code: 77, data: { overall: "UNRUN", commit: candidate, candidate_sha: candidate, pushed_sha: null, owner: owner.owner, paths, base, check: pushCheckResult("UNRUN", "not_run") }, errors: [{ code: "LAND_PUBLICATION_UNVERIFIED", message: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}`, remediation: "Inspect origin/main before retrying; no force-push or fallback was attempted." }], verification: "UNVERIFIED" },
 				};
+			} finally {
+				timing.publication = performance.now() - publicationStarted;
 			}
 			if (early === null && result !== null) {
 				data = { ...(result.data as Record<string, unknown> | null) };
 				published = data.overall === "PUSHED";
 				if (published) {
+					const catchUpStarted = performance.now();
 					try {
 						const caught = await convergeRepository({ repo, apply: true, push: false, lockWaitMs: LAND_CONVERGE_WAIT_MS });
 						reconcile = { state: caught.state, applied: caught.applied, new_head: caught.new_head ?? null, reason: caught.reason };
 					} catch (error) {
 						reconcile = { state: null, applied: false, new_head: null, reason: error instanceof Error ? error.message : String(error) };
 					}
+					timing.canonical_catch_up = performance.now() - catchUpStarted;
+					const evidenceStarted = performance.now();
 					data.phases = landPhaseEvidence(repo, candidate, true, data.convergence as ConvergeResult | undefined);
 					data.localMain = git(repo, ["rev-parse", "refs/heads/main"]).out.trim();
+					timing.post_push_evidence = performance.now() - evidenceStarted;
 				}
 			}
 		}
 	} finally {
+		const releaseStarted = performance.now();
 		release = await releaseExactParentCheckout({ repo, candidate, name, checkout, runners });
+		timing.checkout_release = performance.now() - releaseStarted;
 	}
 	// LANDLEAK2: once origin/main contains the candidate, the pin has done its job; the release proof then
 	// holds from main, and leaving the ref would accumulate one per successful land.

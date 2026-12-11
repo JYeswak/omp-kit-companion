@@ -29,6 +29,21 @@ test("bounded-admission publishes the hosted candidate without entering the lega
 	const outcome = exactParentRun(setup, setup.reviewed);
 	expect(outcome.status, JSON.stringify(outcome.body)).toBe(0);
 	expect(remoteHead(setup.work)).toBe(setup.reviewed);
+	const data = outcome.body.data as {
+		timing_ms: { total: number; tip_lock: number; attempts: Record<string, number>[] };
+		convergence: { transport_ms: { push: number; hosted_verify: number } };
+	};
+	const { total, tip_lock, attempts } = data.timing_ms;
+	expect(attempts).toHaveLength(1);
+	const attempt = attempts[0]!;
+	for (const stage of ["parent_export", "admission", "checkout_construct", "publication", "canonical_catch_up", "post_push_evidence", "checkout_release"]) {
+		expect(attempt[stage]).toBeGreaterThan(0);
+	}
+	expect(total).toBeGreaterThanOrEqual(tip_lock + Object.values(attempt).reduce((sum, elapsed) => sum + elapsed, 0));
+	const transport = data.convergence.transport_ms;
+	expect(transport.push).toBeGreaterThan(0);
+	expect(transport.hosted_verify).toBeGreaterThan(0);
+	expect(transport.push + transport.hosted_verify).toBeLessThanOrEqual(attempt.publication!);
 	expect(existsSync(heavy)).toBe(false);
 });
 
@@ -43,6 +58,10 @@ test("bounded-admission refuses an old green, a wrong identity, or a failed requ
 		expect(outcome.status, JSON.stringify(outcome.body)).not.toBe(0);
 		expect(JSON.stringify(outcome.body.errors)).toContain("LAND_PUBLICATION_REFUSED");
 		expect(remoteHead(setup.work)).toBe(setup.base);
+		const data = outcome.body.data as { timing_ms: { attempts: Record<string, number>[] }; convergence?: unknown };
+		expect(data.timing_ms.attempts[0]?.admission).toBeGreaterThan(0);
+		expect(data.timing_ms.attempts[0]).not.toHaveProperty("publication");
+		expect(data.convergence).toBeUndefined();
 		expectUnpublished(setup, setup.reviewed);
 	}
 });
