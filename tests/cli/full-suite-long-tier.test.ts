@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -9,7 +9,8 @@ const root = resolve(import.meta.dir, "../..");
 const runner = join(root, "scripts/full-suite-verdict.sh");
 const store = join(root, "scripts/full-suite-verdict-store.py");
 const manifest = ".github/release-test-tiers.json";
-const short = "tests/cli/fast.test.sh";
+const short = "tests/cli/br-create-guard-lockfd.test.sh"; // Canonically local-required.
+const linux = "tests/scripts/remote_guard_witness_test.py";
 const long = ["tests/cli/slow.test.sh", "tests/cli/slow.test.ts", "tests/scripts/slow_test.py"];
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
@@ -20,8 +21,8 @@ test("main release set excludes measured slow tests and binds its digest to a co
 	const cache = join(scratch.path, "cache");
 	for (const dir of [".github", "scripts", "tests/cli", "tests/scripts"]) mkdirSync(join(repo, dir), { recursive: true });
 	const env = { ...process.env, OMP_KIT_OMP_SRC_FETCH: "0", FULL_SUITE_JOBS: "1", FULL_SUITE_REMOTE: "0" };
-	const run = async (argv: string[], cwd = repo) => {
-		const result = await runFixtureAsync(argv, { cwd, env, floor_s: 30 });
+	const run = async (argv: string[], cwd = repo, executionEnv: Record<string, string | undefined> = env) => {
+		const result = await runFixtureAsync(argv, { cwd, env: executionEnv, floor_s: 30 });
 		return { rc: result.rc, out: text(result.stdout), err: text(result.stderr) };
 	};
 	const git = async (...args: string[]) => {
@@ -29,8 +30,26 @@ test("main release set excludes measured slow tests and binds its digest to a co
 		expect(result.rc, result.err).toBe(0);
 		return result.out.trim();
 	};
-	const judge = async () => run(["sh", process.env.LONGTIER_RUNNER_UNDER_TEST ?? runner,
-		"--repo", repo, "--commit", "HEAD", "--judge-role", "main", "--cache-dir", cache]);
+	const judge = async (remote: string | null = "0", judgePath = process.env.LONGTIER_RUNNER_UNDER_TEST ?? runner) => {
+		const executionEnv: Record<string, string | undefined> = { ...env };
+		if (remote === null) delete executionEnv.FULL_SUITE_REMOTE;
+		else executionEnv.FULL_SUITE_REMOTE = remote;
+		return run(["sh", judgePath, "--repo", repo, "--commit", "HEAD", "--judge-role", "main", "--cache-dir", cache],
+			repo, executionEnv);
+	};
+	const tiers = async (...fast: string[]) => {
+		const result = await run(["python3", "-B", "-c", `
+from importlib import import_module
+import json, sys
+store = import_module('full-suite-verdict-store')
+fast, slow = json.loads(sys.argv[1])
+measurements = {**dict.fromkeys(fast, 10000), **dict.fromkeys(slow, 10001)}
+sys.stdout.buffer.write(store.tier_bytes(store.tier_document(
+    {'commit': 'a' * 40, 'tree': 'b' * 40, 'verdict_sha256': 'c' * 64}, measurements)))`, JSON.stringify([fast, long])], join(root, "scripts"));
+		expect(result.rc, result.err).toBe(0);
+		expect(JSON.parse(result.out).long).toEqual([...long].sort());
+		return result.out;
+	};
 	const commit = async (message: string) => {
 		await git("add", "-A");
 		await git("-c", "user.name=LongTier fixture", "-c", "user.email=long-tier@example.invalid", "commit", "-qm", `[test] ${message}`);
@@ -43,16 +62,8 @@ test("main release set excludes measured slow tests and binds its digest to a co
 		writeFileSync(join(repo, long[0]!), "#!/bin/sh\nprintf 'LONG_TIER_PLANT_SHELL\\n'\nexit 4\n");
 		writeFileSync(join(repo, long[1]!), 'import { test } from "bun:test"; test("slow Bun", () => { throw Error("LONG_TIER_PLANT_BUN"); });\n');
 		writeFileSync(join(repo, long[2]!), "raise ValueError('LONG_TIER_PLANT_PYTHON')\n");
-		const generated = await run(["python3", "-B", "-c", `
-from importlib import import_module
-import sys
-store = import_module('full-suite-verdict-store')
-measurements = {sys.argv[1]: 10000, **{path: 10001 for path in sys.argv[2:]}}
-sys.stdout.buffer.write(store.tier_bytes(store.tier_document(
-    {'commit': 'a' * 40, 'tree': 'b' * 40, 'verdict_sha256': 'c' * 64}, measurements)))`, short, ...long], join(root, "scripts"));
-		expect(generated.rc, generated.err).toBe(0);
-		expect(JSON.parse(generated.out).long).toEqual([...long].sort());
-		writeFileSync(join(repo, manifest), generated.out);
+		const generated = await tiers(short);
+		writeFileSync(join(repo, manifest), generated);
 		await git("init", "-q");
 		await commit("exact tier fixture");
 		const execution = await judge();
@@ -67,13 +78,13 @@ sys.stdout.buffer.write(store.tier_bytes(store.tier_document(
 		const record = JSON.parse(readFileSync(path, "utf8"));
 		expect(record.evidence.files.map((file: { path: string }) => file.path)).toEqual([short]);
 		expect(record.evidence.declared_files).toEqual([short]);
-		expect(record.evidence.long_tier_manifest_sha256).toBe(createHash("sha256").update(generated.out).digest("hex"));
+		expect(record.evidence.long_tier_manifest_sha256).toBe(createHash("sha256").update(generated).digest("hex"));
 		const args = ["python3", store, "require-pass", "--repo", repo, "--tree", await git("rev-parse", "HEAD^{tree}"),
 			"--role", "main", "--cache-dir", cache, "--judge-root", root, "--suite-root", repo];
 		expect(await run(args)).toEqual({ rc: 0, out: "PASS\n", err: "" });
 		writeFileSync(path, JSON.stringify({ ...record, evidence: { ...record.evidence, long_tier_manifest_sha256: "0".repeat(64) } }));
 		expect(await run(args)).toEqual({ rc: 1, out: "MISS\n", err: "" });
-		const tampered = JSON.parse(generated.out);
+		const tampered = JSON.parse(generated);
 		tampered.long.push(short);
 		writeFileSync(join(repo, manifest), JSON.stringify(tampered, null, 2) + "\n");
 		await commit("tampered tier fixture");
@@ -85,6 +96,26 @@ sys.stdout.buffer.write(store.tier_bytes(store.tier_document(
 		const missing = await judge();
 		expect(missing.rc).toBe(2);
 		expect(missing.err).toContain("RELEASE_TIER_INVALID");
+
+		const witness = join(scratch.path, "linux-entered");
+		writeFileSync(join(repo, linux), `from pathlib import Path\nPath(${JSON.stringify(witness)}).write_text("entered")\n`);
+		mkdirSync(join(repo, ".github"), { recursive: true });
+		writeFileSync(join(repo, manifest), await tiers(short, linux));
+		await commit("exact release set with one Linux test");
+		const before = readdirSync(cache).filter(file => file.endsWith(".json") || file.endsWith(".log")).sort();
+		const guardParent = process.env.LONGTIER_GUARD_UNDER_TEST;
+		if (guardParent) {
+			const planted = await judge("0", guardParent);
+			expect(readFileSync(witness, "utf8"), planted.out + planted.err).toBe("entered");
+			throw new Error("REMOTE_OFF_PARENT_STARTED_LINUX");
+		}
+		for (const value of ["0", null, "unexpected"]) {
+			const stopped = await judge(value);
+			expect(stopped.rc, stopped.out + stopped.err).toBe(75);
+			expect(stopped.err).toContain(`RELEASE_WORKER_UNAVAILABLE: remote execution is required for ${linux}; no local fallback`);
+			expect(existsSync(witness)).toBe(false);
+			expect(readdirSync(cache).filter(file => file.endsWith(".json") || file.endsWith(".log")).sort()).toEqual(before);
+		}
 	} finally {
 		scratch.cleanup();
 	}

@@ -1,0 +1,1 @@
+- Release qualification refuses to run Linux tests on the Studio when remote execution is disabled.

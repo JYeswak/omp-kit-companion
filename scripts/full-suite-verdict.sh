@@ -48,10 +48,9 @@
 # mode (--shard-files LIST --shard-out DIR: the listed files only, no store, no lease, no verdict). The one
 # record keeps this host's runtime key and lists every worker shard with its own runtime and producer under
 # evidence.remote; the store validates each subset against its own producer. Any shard that does not finish
-# with complete evidence ends the run with no verdict (never PASS). No configured, ready or reachable
-# worker, FULL_SUITE_REMOTE unset or not 1, or no rch: the complete suite runs here as before, and the run says why.
-# The adapter is opt-in (release-verdict.sh sets FULL_SUITE_REMOTE=1), so a test fixture or an ad hoc run never reaches
-# real hosts by accident.
+# with complete evidence ends the run with no verdict (never PASS). A tiered main run with any
+# Linux files refuses if the adapter is disabled or workers are unavailable; legacy untiered runs
+# retain their announced local fallback. release-verdict.sh opts into the remote adapter.
 set -eu
 umask 077
 SCRIPT_DIR=$(CDPATH='' cd -- "$(/usr/bin/dirname "$0")" && pwd -P)
@@ -625,12 +624,26 @@ if [ -n "$pool_override" ]; then
 fi
 
 # SUITEREMOTE1: hand everything but the store's local-required (macOS-only) files to ready Linux workers.
-# plan exits 0 with a worker assignment, 3 when no worker is configured, ready or reachable (the complete
-# suite then runs here, as before; plan prints why), anything else refuses with nothing cached.
+# plan exits 0 with an assignment, 3 when there are no admitted workers, or a nonzero failure.
+# Only an untiered run can fall back to judging Linux files here.
 REMOTE_DIR=""
 remote_bun=""; remote_shell=""; remote_py=""
 if [ -z "$SHARD_OUT" ] && [ -n "$kept_bun$kept_shell$kept_py" ]; then
 	if [ "${FULL_SUITE_REMOTE:-}" != 1 ]; then
+		if [ -n "$tier_manifest_sha" ]; then
+			if ! local_names=$(PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-verdict-store local-required \
+				--suite-root "$ARCHIVE_DIR" --release-set); then
+				cleanup_archive; fail "the release local-required file set is unreadable"; exit 1
+			fi
+			local_names=" $(printf '%s\n' "$local_names" | tr '\n' ' ')"
+			for remote_name in $kept_bun $kept_shell $kept_py; do
+				case "$local_names" in
+					*" $remote_name "*) ;;
+					*) cleanup_archive
+					   fail "RELEASE_WORKER_UNAVAILABLE: remote execution is required for $remote_name; no local fallback" || exit 75 ;;
+				esac
+			done
+		fi
 		echo "FULL-SUITE: REMOTE: off (FULL_SUITE_REMOTE=${FULL_SUITE_REMOTE:-unset}; set 1 to use workers); running the complete suite on this host"
 	elif [ ! -f "$SCRIPT_DIR/full-suite-remote.py" ]; then
 		if [ -n "$tier_manifest_sha" ]; then
