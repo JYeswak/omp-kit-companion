@@ -6,6 +6,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { checkInfraCandidate, diffInfraPins, parseInfraPins, promoteInfra, updatePinVersion } from "../../src/infra.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runFixture } from "./fixture-process.ts";
 
@@ -100,4 +101,142 @@ test("installer: a planted third-party import is found, standard-library imports
 	const installerPy = readdirSync(join(REPO_ROOT, "installer")).filter((name) => name.endsWith(".py")).map((name) => `installer/${name}`);
 	expect(installerPy.length).toBeGreaterThan(0);
 	expect(nonStdlibImports(REPO_ROOT, installerPy)).toEqual([]);
+});
+
+test("TOOL1 pinned role parses both Node archives and reports bundled npm drift separately", () => {
+	const text = readFileSync(join(REPO_ROOT, "scripts", "test-role.json"), "utf8");
+	const pins = parseInfraPins(text);
+	if (!pins?.testRole) throw new Error("the canonical test role could not be parsed");
+	const artifacts = pins.testRole.nodeSha256;
+	expect(artifacts["darwin-arm64"]).toMatch(/^[0-9a-f]{64}$/);
+	expect(artifacts["linux-x64"]).toMatch(/^[0-9a-f]{64}$/);
+	expect(artifacts["darwin-arm64"]).not.toBe(artifacts["linux-x64"]);
+	const linuxOnly = (artifacts["linux-x64"] === "1".repeat(64) ? "2" : "1").repeat(64);
+	const changed = parseInfraPins(text.replace(artifacts["linux-x64"], linuxOnly));
+	expect(changed?.testRole?.nodeSha256).toEqual({ ...artifacts, "linux-x64": linuxOnly });
+	const installed = Object.fromEntries(Object.entries(pins.tools).map(([tool, pin]) => [tool, pin.version]));
+	installed.node = `v${installed.node}`;
+	expect(diffInfraPins(pins, installed)).toEqual([]);
+	const npm = pins.tools.npm?.version;
+	if (!npm) throw new Error("the canonical test role omitted npm");
+	installed.npm = npm === "12.2.1" ? "10.9.8" : "12.2.1";
+	expect(diffInfraPins(pins, installed)).toEqual([{ tool: "npm", pinned: npm, installed: installed.npm }]);
+	const omp = pins.tools.omp?.version;
+	if (!omp) throw new Error("the canonical test role omitted OMP");
+	installed.npm = npm;
+	installed.omp = omp === "18.11.3" ? "19.5.0" : "18.11.3";
+	expect(diffInfraPins(pins, installed)).toEqual([{ tool: "omp", pinned: omp, installed: installed.omp }]);
+	const invalidHash = text.replace(artifacts["linux-x64"], "0000");
+	expect(parseInfraPins(invalidHash)).toBeNull();
+	expect(parseInfraPins(text.replace(/^\s*"npm": \{[^\n]+\n/m, ""))).toBeNull();
+	expect(parseInfraPins(text.replace(/^\s*"omp": \{[^\n]+\n/m, ""))).toBeNull();
+	expect(updatePinVersion(invalidHash, "npm", "12.2.1")).toBeNull();
+});
+
+test("TOOL1 an exact single-tool check cannot promote half of a pinned test role", async () => {
+	const text = readFileSync(join(REPO_ROOT, "scripts", "test-role.json"), "utf8");
+	let installed = false;
+	const result = await promoteInfra({
+		tool: "npm", version: "12.2.1", pins: parseInfraPins(text)!,
+		check: { tool: "npm", version: "12.2.1", status: "PASS" }, human: true,
+		install: () => { installed = true; return Promise.resolve(true); },
+	});
+	expect(result).toEqual({ status: "REFUSED", reason: "Test-role tools are promoted together, never one at a time." });
+	expect(installed).toBe(false);
+	expect(updatePinVersion(text, "npm", "12.2.1")).toBeNull();
+});
+
+test("TOOL1 refuses a ladder that exits nonzero after printing its green footer", async () => {
+	const root = ownedTmp("toolchain-ladder-exit").path;
+	const scripts = join(root, "scripts");
+	mkdirSync(scripts);
+	const ladder = join(scripts, "ladder.sh");
+	const check = () => checkInfraCandidate({
+		tool: "bun", version: Bun.version, repoRoot: root, pathPrefix: root, baseEnv: {},
+		exec: { run: (argv, opts) => {
+			const result = runFixture(argv, { ...opts, label: "toolchain-ladder-exit" });
+			if (result.rc === null || result.timed_out || result.truncated) throw new Error("ladder fixture did not exit normally");
+			return Promise.resolve({ code: result.rc, out: utf8(result.stdout) });
+		} },
+	});
+	for (const code of [1, 0]) {
+		writeFileSync(ladder, `printf 'GREEN manifest producer_rc=0\\nLADDER: GREEN\\n'\nexit ${code}\n`);
+		const report = await check();
+		expect(report.logTail).toContain("LADDER: GREEN");
+		expect({ status: report.status, failedStage: report.failedStage }).toEqual(code === 0
+			? { status: "PASS", failedStage: null }
+			: { status: "FAIL", failedStage: "ladder-exit" });
+	}
+});
+
+test("TOOL1 infra check refuses missing hosted history and exports only the exact hosted tree", () => {
+	const root = ownedTmp("toolchain-hosted-export").path;
+	const bare = join(root, "origin.git");
+	const work = join(root, "work");
+	const hosted = join(root, "hosted");
+	const home = join(root, "home");
+	const prefix = join(root, "prefix");
+	const ladder = "scripts/ladder.sh";
+	const runtime = join(root, "candidate");
+	const hostSample = join(root, "host-sample.ts");
+	mkdirSync(home);
+	const hooks = join(root, "empty-hooks");
+	mkdirSync(hooks);
+	mkdirSync(join(prefix, "export"), { recursive: true });
+	writeFileSync(join(prefix, "export", "private-sentinel"), "do not touch");
+	const git = (cwd: string, ...args: string[]) => {
+		const result = runFixture(["git", "-c", `core.hooksPath=${hooks}`, "-c", "user.name=ToolFixture",
+			"-c", "user.email=infra@example.invalid", ...args],
+			{ cwd, label: "toolchain-hosted-git" });
+		expect(result.rc, utf8(result.stderr)).toBe(0);
+		return utf8(result.stdout).trim();
+	};
+	git(root, "init", "--quiet", "--bare", bare);
+	git(root, "init", "--quiet", "-b", "main", work);
+	mkdirSync(join(work, "scripts"));
+	writeFileSync(join(work, ladder), "#!/bin/sh\nprintf 'RED stale-origin producer_rc=1\\n'\nexit 1\n");
+	git(work, "add", ladder);
+	git(work, "commit", "--quiet", "-m", "old tracking ref");
+	git(work, "remote", "add", "origin", bare);
+	git(work, "push", "--quiet", "-u", "origin", "main");
+	git(root, "clone", "--quiet", "-b", "main", bare, hosted);
+	writeFileSync(join(hosted, ladder), "#!/bin/sh\ntest ! -e ../private-sentinel && test ! -e private-sentinel || exit 2\nprintf 'GREEN hosted-exact producer_rc=0\\nLADDER: GREEN\\n'\n");
+	git(hosted, "add", ladder);
+	git(hosted, "commit", "--quiet", "-m", "hosted exact candidate");
+	git(hosted, "push", "--quiet", "origin", "main");
+	const exact = git(hosted, "rev-parse", "HEAD");
+	writeFileSync(join(work, ladder), "#!/bin/sh\nprintf 'RED dirty-origin producer_rc=1\\n'\nexit 1\n");
+	writeFileSync(runtime, `#!/bin/sh\nprintf '%s\\n' '${Bun.version}'\n`, { mode: 0o700 });
+	// Supply the OS sample only in this CLI child. Do not change the live load gate or inherit Studio load.
+	writeFileSync(hostSample, `
+import { mock } from "bun:test";
+import * as os from "node:os";
+const load = Number(process.env.TOOL1_FIXTURE_HOST_LOAD);
+const cpu = os.cpus()[0];
+mock.module("node:os", () => ({
+	...os, loadavg: () => [load, load, load], cpus: () => Array(32).fill(cpu),
+}));
+`);
+	const cli = process.env.TOOL1_EXPORT_CLI_UNDER_TEST ?? join(REPO_ROOT, "src/cli.ts");
+	const check = (load: number, gitDir?: string) => runFixture([process.execPath, "--preload", hostSample, cli, "infra", "check",
+		"--tool", "bun", "--candidate", Bun.version, "--binary", runtime, "--prefix", prefix, "--json"],
+		{ cwd: work, label: "toolchain-hosted-export-cli", env: { ...process.env, HOME: home,
+			XDG_STATE_HOME: join(home, "state"), TOOL1_FIXTURE_HOST_LOAD: String(load),
+			...(gitDir === undefined ? {} : { GIT_DIR: gitDir }) } });
+	const overloaded = check(49);
+	expect(overloaded.rc).not.toBe(0);
+	expect(JSON.parse(utf8(overloaded.stdout)).errors?.[0]).toMatchObject({ code: "LOAD_TOO_HIGH" });
+	const missing = check(16);
+	const rejected = JSON.parse(utf8(missing.stdout));
+	if (process.env.TOOL1_EXPORT_CLI_UNDER_TEST && rejected.data?.failed_stage === "stale-origin") {
+		console.log("TOOL1_EXPORT_PARENT_ASSERTION stale-origin-executed");
+	}
+	expect(rejected.errors?.[0]).toMatchObject({ code: "ARCHIVE_FAILED", message: expect.stringContaining(exact) });
+	expect(missing.rc).not.toBe(0);
+	git(work, "fetch", "--quiet", "origin", exact);
+	const report = check(16, join(root, "not-the-worktree.git"));
+	expect(report.rc, utf8(report.stderr)).toBe(0);
+	expect(JSON.parse(utf8(report.stdout)).data).toMatchObject({ status: "PASS", stages: [{ label: "hosted-exact", status: "GREEN", producerRc: 0 }] });
+	expect(git(work, "rev-parse", "origin/main")).not.toBe(exact);
+	expect(readFileSync(join(prefix, "export", "private-sentinel"), "utf8")).toBe("do not touch");
 });
