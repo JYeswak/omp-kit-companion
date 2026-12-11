@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -32,6 +33,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+from shutil import copyfileobj
 import sys
 import tarfile
 import time
@@ -71,8 +73,8 @@ PROBE = ('cat "$1"; echo; echo "@@disk $(df -Pk "$HOME/work" | awk \'NR == 2 { p
 UPLOAD = ('set -eu; mkdir -p "$HOME/work"; '
           'find "$HOME/work" -mindepth 1 -maxdepth 1 -name "run-*" -mmin +1440 -exec rm -rf {} +; '
           'mkdir "$HOME/work/$1"; tar -xf - -C "$HOME/work/$1"')
-SHARD = ('set -eu; d="$HOME/work/$1"; mkdir "$d/a" "$d/judge"; tar -xf "$d/cand.tar" -C "$d/a"; '
-         'tar -xf "$d/git.tar" -C "$d/a"; tar -xf "$d/judge.tar" -C "$d/judge"; '
+SHARD = ('set -eu; d="$HOME/work/$1"; mkdir "$d/a" "$d/judge"; tar -xzf "$d/cand.tar.gz" -C "$d/a"; '
+         'tar -xzf "$d/git.tar.gz" -C "$d/a"; tar -xzf "$d/judge.tar.gz" -C "$d/judge"; '
          'exec flock -w "$5" "$HOME/work/.suite.lock" env FULL_SUITE_JOBS="$4" FULL_SUITE_TIMEOUT_SECS="$5" '
          'FULL_SUITE_SHARD_RUN_ID="$1" '
          'sh "$d/judge/scripts/full-suite-verdict.sh" --repo "$d/a" --commit "$2" --judge-role "$3" '
@@ -338,10 +340,11 @@ def plan(args: argparse.Namespace) -> int:
 
 def package(repo: str, commit: str, scratch: Path,
             judging_files: tuple[str, ...]) -> tuple[bytes, bytes, bytes]:
-    """The exact `git archive` of the commit; a .git holding only its depth-1 commit object (what
-    full-suite-verdict.sh fetches into its own archive for the main role); and this judge's scripts/
-    plus every declared non-script input, so shards receive the bytes this host's judge identity
-    hashes (each shard reports its identity, and a different one is refused)."""
+    """Encode the Git archive, depth-1 Git objects and judging closure once for the whole plan.
+
+    The worker unpacks the same three trees before running the existing judge.
+    Each shard still reports the tree and judge identity and a mismatch is refused.
+    """
     environment = {key: value for key, value in os.environ.items()
                    if key not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY")}
     archive = scratch / "cand.tar"
@@ -357,25 +360,27 @@ def package(repo: str, commit: str, scratch: Path,
         if result.rc != 0 or result.timed_out:
             raise ValueError(f"{' '.join(step[3:5])} failed: {result.stderr.decode('utf-8', 'replace')[-300:]}")
     gitdir = io.BytesIO()
-    with tarfile.open(fileobj=gitdir, mode="w") as bundle:
+    with tarfile.open(fileobj=gitdir, mode="w:gz", compresslevel=1) as bundle:
         bundle.add(str(scratch / "shallow" / ".git"), arcname=".git")
     judge = io.BytesIO()
 
     def no_cache(info: tarfile.TarInfo):
         return None if "__pycache__" in info.name.split("/") else info
-    with tarfile.open(fileobj=judge, mode="w") as bundle:
+    with tarfile.open(fileobj=judge, mode="w:gz", compresslevel=1) as bundle:
         bundle.add(str(SCRIPTS), arcname="scripts", filter=no_cache)
         for name in judging_files:
             if not name.startswith("scripts/"):
                 bundle.add(str(SCRIPTS.parent / name), arcname=name)
-    with archive.open("rb") as handle:
-        return handle.read(), gitdir.getvalue(), judge.getvalue()
+    candidate = io.BytesIO()
+    with archive.open("rb") as source, gzip.GzipFile(fileobj=candidate, mode="wb", compresslevel=1, mtime=0) as encoded:
+        copyfileobj(source, encoded, 1 << 20)
+    return candidate.getvalue(), gitdir.getvalue(), judge.getvalue()
 
 
 def upload_bytes(candidate: bytes, gitdir: bytes, judge: bytes, files: list[str]) -> bytes:
     payload = io.BytesIO()
     with tarfile.open(fileobj=payload, mode="w") as bundle:
-        for name, data in (("cand.tar", candidate), ("git.tar", gitdir), ("judge.tar", judge),
+        for name, data in (("cand.tar.gz", candidate), ("git.tar.gz", gitdir), ("judge.tar.gz", judge),
                            ("files.list", "".join(path + "\n" for path in files).encode())):
             info = tarfile.TarInfo(name)
             info.size = len(data)

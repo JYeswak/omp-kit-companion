@@ -9,6 +9,7 @@ import { copyTreeSync } from "./fixture-copy.ts";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
+import { gunzipSync } from "node:zlib";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { atomicDarwinFailureNotice, localFailureBeforeDrain, preflightShortCircuit, remoteFailureBeforeDrain } from "./full-suite-first-failure-fixture.ts";
@@ -49,13 +50,20 @@ case "$command" in
 		if [ -n "$FIXTURE_CAPTURE" ]; then
 			find "$FIXTURE_CAPTURE" -name plan.json -exec cp {} "$host/plan.json" \;
 			cat >"$host/upload.tar" && worker <"$host/upload.tar" || exit "$?"
-			set -- "$host"/work/run-*/cand.tar
-			[ "$#" -eq 1 ] || exit 42
+			set -- "$host"/work/run-*/cand.tar.gz
+			suffix=.gz
+			# The immutable SHARDPHASE1 parent plant still sends plain tar.
+			if [ ! -f "$1" ]; then set -- "$host"/work/run-*/cand.tar; suffix=; fi
+			[ "$#" -eq 1 ] && [ -f "$1" ] || exit 42
 			dir=$(dirname "$1")
 			for name in cand.tar git.tar judge.tar; do
-				wc -c <"$dir/$name" || exit "$?"
-			done >"$host/upload-parts.bytes"
-			exit "$?"
+				wc -c <"$dir/$name$suffix" || exit "$?"
+			done >"$host/upload-parts.bytes" || exit "$?"
+			if [ "$target" = "$FIXTURE_BAD_GZIP" ]; then
+				printf 'not gzip' >"$dir/cand.tar.gz" || exit "$?"
+				printf 'cand.tar.gz\n' >"$host/corrupted-member" || exit "$?"
+			fi
+			exit 0
 		fi ;;
 	*'tar -cf -'*)
 		if [ "$target" = "$FIXTURE_BAD_FETCH" ]; then printf 'not a tar file'; exit 0; fi
@@ -67,6 +75,7 @@ HOME="$host" PATH="$FIXTURE_BIN:$PATH" exec /bin/sh -c "$command"
 const FLOCK = `#!/bin/sh
 [ "$1" = -w ] && shift 2
 shift
+[ -z "$FIXTURE_CAPTURE" ] || : >"$HOME/entered-flock"
 exec "$@"
 `;
 
@@ -261,6 +270,7 @@ interface PhaseReceipt {
 	started_ms: number;
 	finished_ms: number;
 	elapsed_ms: number;
+	rc?: number;
 }
 const PHASE_PREFIX = "FULL-SUITE: REMOTE: SHARDPHASE1 ";
 const WORKER_1 = "omp-suite@worker-1";
@@ -296,6 +306,9 @@ test("SHARDPHASE1 exact transport evidence receipt preserves the composed PASS",
 	const receipts = phaseReceipts(f, readFileSync(logPath, "utf8"));
 	const parts = readFileSync(join(f.dir, "hosts", WORKER_1, "upload-parts.bytes"), "utf8");
 	const [archive, git, judgeTar] = parts.trim().split(/\s+/).map(Number);
+	const expected = await sh(["git", "archive", "--format=tar", f.commit], f.repo, f.env);
+	expect(expected.rc, text(expected.stderr)).toBe(0);
+	const expectedDigest = createHash("sha256").update(expected.stdout).digest("hex");
 	const packaging = receipts.filter(row => row.worker === null);
 	expect(packaging).toHaveLength(1);
 	expect(packaging[0]).toMatchObject({ phase: "archive_pack", status: "OK",
@@ -303,6 +316,10 @@ test("SHARDPHASE1 exact transport evidence receipt preserves the composed PASS",
 	for (const worker of [WORKER_1, WORKER_2]) {
 		const host = join(f.dir, "hosts", worker);
 		const uploadBytes = statSync(join(host, "upload.tar")).size;
+		const compressed = await sh(["tar", "-xOf", join(host, "upload.tar"), "cand.tar.gz"], f.repo, f.env);
+		expect(compressed.rc, text(compressed.stderr)).toBe(0);
+		expect(compressed.stdout.byteLength).toBeLessThan(expected.stdout.byteLength);
+		expect(createHash("sha256").update(gunzipSync(compressed.stdout)).digest("hex")).toBe(expectedDigest);
 		const fetchBytes = statSync(join(host, "fetch.tar")).size;
 		const terminal = JSON.parse(readFileSync(join(host, "terminal.json"), "utf8"));
 		const rows = receipts.filter(row => row.worker === worker);
@@ -357,6 +374,28 @@ test("SHARDPHASE1: corrupt fetched bytes are observed but never earn validated t
 	]);
 	expect(rows.at(-1)).not.toHaveProperty("worker_wall_ms");
 	expect(rows.at(-1)).not.toHaveProperty("log_sha256");
+}, CASE_MS);
+
+test("SHARDWIREZIP1: a damaged compressed candidate never starts the worker judge", async () => {
+	const f = await fixture("phase-bad-gzip");
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_BAD_GZIP: WORKER_1 });
+	const host = join(f.dir, "hosts", WORKER_1);
+	expect(readFileSync(join(host, "corrupted-member"), "utf8")).toBe("cand.tar.gz\n");
+	expect(run.rc, run.out).toBe(1);
+	expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}`);
+	expect(run.out).toMatch(/not in gzip format|Unrecognized archive format|decompression failed/i);
+	expect(existsSync(join(host, "entered-flock"))).toBe(false);
+	expect(existsSync(join(f.dir, "hosts", WORKER_2, "entered-flock"))).toBe(true);
+	expect(existsSync(join(host, "fetch.tar"))).toBe(false);
+	expect((await requirePass(f)).out).toBe("MISS");
+	const failed = phaseReceipts(f, run.out).filter(row => row.worker === WORKER_1);
+	expect(failed).toMatchObject([
+		{ phase: "payload_pack", status: "OK" },
+		{ phase: "upload", status: "OK", rc: 0, timed_out: false },
+		{ phase: "execute", status: "START_UNKNOWN", timed_out: false },
+	]);
+	expect(failed).toHaveLength(3);
+	expect(failed[2]?.rc).toBeGreaterThan(0);
 }, CASE_MS);
 
 // Planted negatives on the reader: each edits one copy of the passing record; the log and filename stay.
