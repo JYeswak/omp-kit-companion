@@ -174,7 +174,7 @@ export async function ensureAgentChrome(connectOnly: boolean, exec = run, owner 
 			mkdirSync(profile, { recursive: true, mode: 0o700 });
 			validateProfile();
 			const opened = await command(["/usr/bin/open", "-g", "-n", "-a", APP, "--args", `--user-data-dir=${profile}`,
-				`--profile-directory=${PROFILE}`, `--remote-debugging-port=${PORT}`, "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check"], 3);
+				`--profile-directory=${PROFILE}`, `--remote-debugging-port=${PORT}`, "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check", "--disk-cache-size=134217728"], 3);
 			if (opened.rc !== 0) throw new AgentChromeError("AGENT_CHROME_START_FAILED", "LaunchServices could not start the shared agent Chrome.");
 		}
 		const deadline = performance.now() + STARTUP_MS;

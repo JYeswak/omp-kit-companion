@@ -79,7 +79,7 @@ test("concurrent launch callers and a later caller share one Chrome and the same
 		// macOS may create a code-sign clone on a launch. The reuse path never asks LaunchServices to start anything.
 		expect(f.native.opens).toEqual([["/usr/bin/open", "-g", "-n", "-a", app, "--args", `--user-data-dir=${f.profile}`,
 			"--profile-directory=Profile 2", "--remote-debugging-port=9225", "--remote-debugging-address=127.0.0.1",
-			"--no-first-run", "--no-default-browser-check"]]);
+			"--no-first-run", "--no-default-browser-check", "--disk-cache-size=134217728"]]);
 	} finally { f.cleanup(); }
 });
 
