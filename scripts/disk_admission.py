@@ -76,6 +76,34 @@ def verdict_code(line: str) -> str | None:
     return word if word in VERDICT_WORDS else None
 
 
+def seat_verdict(result, needed_bytes: int) -> None:
+    """Accept ALLOWED only from a parsed `ok` envelope with rc 0; every other answer refuses.
+
+    DISKADMIT2 (ompkit-774u.9.8): the previous reading took an ALLOWED word from any text, and never
+    looked at the seat's exit status, so a crashing or lying seat admitted the write. Text that is
+    not the CLI's JSON envelope refuses: there is no line fallback.
+    """
+    if result.timed_out or result.truncated:
+        reason = 'timed out' if result.timed_out else 'output truncated'
+        raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
+                                   f'DISK_ADMISSION_REFUSED: the admission seat did not judge ({reason}); needed={needed_bytes}; nothing was created')
+    try:
+        document = json.loads(result.stdout.decode('utf-8', 'replace'))
+    except ValueError:
+        raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
+                                   f'DISK_ADMISSION_REFUSED: the admission seat printed no JSON envelope (exit {result.rc}); needed={needed_bytes}; nothing was created') from None
+    data = document.get('data') if isinstance(document, dict) else None
+    line = data.get('line') if isinstance(data, dict) else None
+    code = verdict_code(line) if isinstance(line, str) else None
+    if code is None:
+        raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
+                                   f'DISK_ADMISSION_REFUSED: the admission seat printed no typed verdict line (exit {result.rc}); needed={needed_bytes}; nothing was created')
+    if code != 'ALLOWED':
+        raise DiskAdmissionRefused(code, line)
+    if result.rc != 0 or document.get('ok') is not True:
+        raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
+                                   f'DISK_ADMISSION_REFUSED: the seat printed ALLOWED but did not admit (exit {result.rc}); {line}; nothing was created')
+
 def admit_expected_bytes(target: Path, needed_bytes: int, env: dict | None = None) -> None:
     """Raise DiskAdmissionRefused unless the shared rule admits `needed_bytes` on target's volume."""
     environment = dict(os.environ if env is None else env)
@@ -98,21 +126,4 @@ def admit_expected_bytes(target: Path, needed_bytes: int, env: dict | None = Non
         # kitlib_run raises OSError for a missing executable and ValueError/TypeError for a bad bound.
         raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
                                    f'DISK_ADMISSION_REFUSED: the admission seat could not start ({error}); needed={needed_bytes}; nothing was created') from error
-    if result.timed_out or result.truncated:
-        reason = 'timed out' if result.timed_out else 'output truncated'
-        raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
-                                   f'DISK_ADMISSION_REFUSED: the admission seat did not judge ({reason}); needed={needed_bytes}; nothing was created')
-    text = result.stdout.decode('utf-8', 'replace')
-    detail = ''
-    try:
-        document = json.loads(text)
-        candidate = document['data']['line']
-        detail = candidate if isinstance(candidate, str) else ''
-    except (KeyError, TypeError, ValueError):
-        detail = next((line for line in text.splitlines() if verdict_code(line) is not None), '')
-    code = verdict_code(detail)
-    if code is None:
-        raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
-                                   f'DISK_ADMISSION_REFUSED: the admission seat printed no verdict (exit {result.rc}); needed={needed_bytes}; nothing was created')
-    if code != 'ALLOWED':
-        raise DiskAdmissionRefused(code, detail)
+    seat_verdict(result, needed_bytes)
