@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BundledRunInterruptedError } from "../../src/runtime.ts";
-import { POSTCHECK_STAGES, classifyLadder, currentStageReport, describeFullTestProducer, fullTestVerdict, isPostcheckProfile, recoverInterruptedRun, redactFullTestCause, retainProducerOutput } from "../../src/full-test-runner.ts";
+import { POSTCHECK_STAGES, classifyLadder, currentStageReport, describeFullTestProducer, fullTestVerdict, isPostcheckProfile, readLiveVerdictIds, recoverInterruptedRun, redactFullTestCause, retainProducerOutput } from "../../src/full-test-runner.ts";
 import { LADDER_CASE_SCOPES, LADDER_NONCASE_SCOPES, readTestCaseReports, summarizeTestCaseReports } from "../../src/test-case-report.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
@@ -754,6 +754,55 @@ test("postcheck profile with a RED e2e-live fails the live proof and still omits
  expect("regex-budget" in result.stages).toBe(false);
  expect("harness-gate" in result.stages).toBe(false);
  expect("manifest" in result.stages).toBe(true);
+});
+
+test("postcheck ladder returns the first heavy refusal without starting G4", async () => {
+ const temp = ownedTmp("omp-kit-postcheck-nowait");
+ const root = temp.path;
+ try {
+  for (const dir of ["bin", "scripts", "work"]) mkdirSync(join(root, dir));
+  const ladder = join(root, "scripts/ladder.sh");
+  writeFileSync(ladder, readFileSync(new URL("../../scripts/ladder.sh", import.meta.url)));
+  writeFileSync(join(root, "scripts/runtime-adapter.sh"), '#!/bin/sh\nprintf "%s\\n" "$FIXTURE_WORK"\n', { mode: 0o700 });
+  writeFileSync(join(root, "scripts/build-manifest.sh"), 'exit 0\n');
+  writeFileSync(join(root, "scripts/e2e-live.sh"), 'touch "$FIXTURE_WORK/ran"\n');
+  writeFileSync(join(root, "bin/omp-kit"), '#!/bin/sh\nexec "$FIXTURE_BUN" --preload "$FIXTURE_DISK" "$FIXTURE_CLI" "$@"\n', { mode: 0o700 });
+  const run = await runFixtureAsync(["/bin/sh", ladder, "--postcheck"], {
+   cwd: root, floor_s: 5, label: "postcheck returns first heavy refusal",
+   env: { ...process.env, HOME: root, XDG_CONFIG_HOME: root, XDG_STATE_HOME: root, TMPDIR: root,
+    FIXTURE_WORK: join(root, "work"), FIXTURE_BUN: process.execPath, FIXTURE_DISK: forgedHealthyDisk, FIXTURE_CLI: cli,
+    OMP_KIT_LADDER_FROM: "", OMP_KIT_DISK_OBSERVER: "statfs", OMP_KIT_HEAVY_FAKE_LOAD1: "1000000",
+    OMP_KIT_HEAVY_MAX_WAIT_S: "2", GITHUB_ACTIONS: "", TMUX_PANE: "", OMP_KIT_TEST_CASE_REPORT_DIR: "" },
+  });
+  const stdout = Buffer.from(run.stdout).toString();
+  expect(run.rc, stdout).toBe(1);
+  expect(stdout).toMatch(/^RESOURCE_DEFERRED: LOAD1 1000000\.00 exceeds .+ \(--no-wait\)$/m);
+  expect(existsSync(join(root, "work", "ran"))).toBe(false);
+  const report = classifyLadder({ code: run.rc, stdout, stderr: "" }, ["live"], undefined, undefined, POSTCHECK_STAGES);
+  expect(report.stages["e2e-live"]).toMatchObject({ status: "DEFERRED", producer_rc: 75 });
+  expect(report.stages["e2e-plant"].status).toBe("NOT_RUN");
+  expect(fullTestVerdict({ passed: false, blocked: false, cause: null, failures: report.failures, stages: report.stages }))
+   .toEqual({ status: "DEFERRED", exitCode: 3 });
+ } finally { temp.cleanup(); }
+}, fixtureDeadlineS(10) * 1000);
+
+test("postcheck requires real fire and quiet verdicts for both rule classes", async () => {
+ const root = fileURLToPath(new URL("../../", import.meta.url));
+ const expected = ["close-bare-fire", "close-help-near", "skill-forbidden-fire", "skill-forbidden-near"];
+ const inventory = JSON.parse(readFileSync(join(root, "tests/live/scenarios.json"), "utf8")) as { id: string }[];
+ const selected = await runFixtureAsync([process.execPath, "tests/live/lib.mjs", "select", "postcheck"],
+  { cwd: root, floor_s: 5, label: "postcheck live selection" });
+ expect(selected.rc, Buffer.from(selected.stderr).toString()).toBe(0);
+ const observed = Buffer.from(selected.stdout).toString().trim().split("\n").map(i => inventory[Number(i)]?.id);
+ expect(observed).toEqual(expected);
+ const ids = readLiveVerdictIds(root, true);
+ expect(ids).toEqual(expected);
+ expect(readLiveVerdictIds(root)).toContain("close-streamed-evidenced");
+ const stages = POSTCHECK_STAGES.map(name => `GREEN ${name} producer_rc=0`);
+ const stdout = [...observed.slice(0, -1).map(id => `ok    ${id}`), planted, ...stages, "LADDER: GREEN"].join("\n");
+ const missing = classifyLadder({ code: 0, stdout, stderr: "" }, ids, undefined, undefined, POSTCHECK_STAGES);
+ expect(missing.live_scenarios.status).toBe("FAIL");
+ expect(missing.failures).toContain("Live scenario rows missing: skill-forbidden-near");
 });
 
 test("postcheck profile selection keys off exactly the updater's postcheck env", () => {

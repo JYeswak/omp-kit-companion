@@ -128,7 +128,7 @@ export function recoverInterruptedRun(error: unknown, roots: readonly string[] =
 }
 
 /** The full harness reports verdicts for neither its planted cases nor its report-only probes. */
-export function readLiveVerdictIds(root: string): string[] {
+export function readLiveVerdictIds(root: string, postcheck = false): string[] {
  const parsed: unknown = JSON.parse(readFileSync(join(root, RELEASE_DATA.liveScenarios), "utf8"));
  if (!Array.isArray(parsed) || !parsed.length) throw new Error("INVALID_LIVE_SCENARIOS");
  const seen = new Set<string>();
@@ -137,9 +137,9 @@ export function readLiveVerdictIds(root: string): string[] {
   if (!row || typeof row !== "object" || typeof row.id !== "string" || !row.id || seen.has(row.id) ||
    (row.plant !== undefined && typeof row.plant !== "boolean")) throw new Error("INVALID_LIVE_SCENARIOS");
   seen.add(row.id);
-  if (row.plant !== true && row.kind !== "probe") ids.push(row.id);
+  if (row.plant !== true && row.kind !== "probe" && (!postcheck || row.postcheck === true)) ids.push(row.id);
  }
- if (!ids.length) throw new Error("INVALID_LIVE_SCENARIOS");
+ if (!ids.length || (postcheck && ids.length > 8)) throw new Error(postcheck ? "INVALID_POSTCHECK_SCENARIOS" : "INVALID_LIVE_SCENARIOS");
  return ids;
 }
 /** `stateRoot` defaults to $XDG_STATE_HOME/omp-kit (or ~/.local/state/omp-kit) and is part of the watched operator set. */
@@ -592,41 +592,70 @@ export function fullTestVerdict(input: { passed: boolean; blocked: boolean; caus
  * the test's own processes, not IPC or an existing hard link into the namespace.
  */
 const KIT_PRODUCER_NAMESPACES = ["pipeline", "scratch-roots"] as const;
+/**
+ * SKILLPICKISOLATION1 (ompkit-e7xq3.2): the 0.2.180 install postcheck ended FAIL because the live
+ * skillpick-v2 service rewrote its corpus state under <stateRoot>/skillpick-v2/ during the isolated
+ * test (corpus-homes.json, corpus-report.json, corpus.jsonl.rejected), and no fenced namespace
+ * covered it. Same deny+attribution contract as KITPRODUCER1: the namespace joins the sandbox deny
+ * list every isolated-test process runs under (kitProducerFence), so a change under it cannot be the
+ * test's own write (the test's own attempt gets EPERM and fails the stage); a change under it is
+ * skipped only when the run's fence carries the deny for that namespace and the state root matches
+ * exactly (liveProducerPaths). Never blanket-excluded from the watched set: with no fence, the plain
+ * operator fence, or another state root, the change still fails.
+ */
+const LIVE_SERVICE_NAMESPACES = ["skillpick-v2"] as const;
+/**
+ * LEGACYSKILLPICKLOG1 (ompkit-e7xq3.2): the measured 0.2.180 change set also had
+ * <stateRoot>/skillpick/query-log.jsonl — the legacy log path beside the skillpick-v2
+ * namespace — rewritten by a completed foreign append during the isolated test. Exact-file
+ * deny only, never the whole skillpick namespace: sibling files under skillpick/ stay
+ * watched, and a change to one of them still fails. Same deny+attribution contract as the
+ * namespaces above: the file joins the sandbox deny list (as a literal, not a subpath), so
+ * a change to it cannot be the test's own write, and it is skipped only when the run's
+ * fence carries that literal deny for the same state root (liveProducerPaths).
+ */
+const LEGACY_LIVE_SERVICE_FILES = ["skillpick/query-log.jsonl"] as const;
 const MAX_LIVE_PRODUCER_PATHS = 5_000;
 
-/** The operator write fence plus a deny on the kit-producer namespaces; null where no fence can be applied. */
+/** The operator write fence plus a deny on the kit-producer and live-service namespaces; null where no fence can be applied. */
 export function kitProducerFence(stateRoot: string | null, platform?: NodeJS.Platform, executable?: string): WriteFence | null {
 	const base = operatorWriteFence(stateRoot, platform, executable);
 	if (!base) return null;
 	const composer = base.denied.find(path => basename(path) === "composer");
 	if (composer === undefined) throw new Error("WRITE_FENCE_SHAPE: the operator fence names no composer namespace");
 	const physicalRoot = dirname(composer);
-	const extra = KIT_PRODUCER_NAMESPACES.map(name => join(physicalRoot, name));
+	const extraDirs = [...KIT_PRODUCER_NAMESPACES, ...LIVE_SERVICE_NAMESPACES].map(name => join(physicalRoot, name));
+	const extraFiles = LEGACY_LIVE_SERVICE_FILES.map(file => join(physicalRoot, file));
 	const marker = "(allow process-exec";
 	if (!base.profile.includes(marker)) throw new Error("WRITE_FENCE_SHAPE: the operator fence profile changed shape");
-	const rule = `(deny file-write* ${extra.map(path => `(subpath ${JSON.stringify(path)})`).join(" ")})`;
+	const rule = `(deny file-write* ${extraDirs.map(path => `(subpath ${JSON.stringify(path)})`).join(" ")}${extraFiles.map(path => ` (literal ${JSON.stringify(path)})`).join("")})`;
 	const profile = base.profile.replace(marker, () => `${rule}\n${marker}`);
-	return { ...base, denied: [...base.denied, ...extra], profile, profile_sha256: createHash("sha256").update(profile).digest("hex") };
+	return { ...base, denied: [...base.denied, ...extraDirs, ...extraFiles], profile, profile_sha256: createHash("sha256").update(profile).digest("hex") };
 }
 
-/** Changes under a kit-producer namespace the run's fence denied the isolated test; everything else is not attributed. */
+/** Changes under a kit-producer or live-service namespace — or to a legacy live-service file —
+ * the run's fence denied the isolated test; everything else is not attributed. */
 export function liveProducerPaths(before: WatchedSnapshot, after: WatchedSnapshot, context: LiveWriterContext): ReadonlyMap<string, LiveWriterEvidence> {
 	const attributed = new Map<string, LiveWriterEvidence>();
 	const { stateRoot, fence } = context;
 	if (!stateRoot || !fence || fence.stateRoot !== stateRoot) return attributed;
 	const composer = fence.denied.find(path => basename(path) === "composer");
 	if (composer === undefined) return attributed;
-	const covered = KIT_PRODUCER_NAMESPACES.filter(name => {
+	const coveredDirs = [...KIT_PRODUCER_NAMESPACES, ...LIVE_SERVICE_NAMESPACES].filter(name => {
 		const physical = join(dirname(composer), name);
 		return fence.denied.includes(physical) && fence.profile.includes(`(subpath ${JSON.stringify(physical)})`);
 	}).map(name => join(stateRoot, name));
-	if (!covered.length) return attributed;
+	const coveredFiles = LEGACY_LIVE_SERVICE_FILES.filter(file => {
+		const physical = join(dirname(composer), file);
+		return fence.denied.includes(physical) && fence.profile.includes(`(literal ${JSON.stringify(physical)})`);
+	}).map(file => join(stateRoot, file));
+	if (!coveredDirs.length && !coveredFiles.length) return attributed;
 	const within = (root: string, path: string) => { const rel = relative(root, path); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); };
 	const changed = new Set<string>();
 	for (const [path, value] of before.entries) if (after.entries.get(path) !== value) changed.add(path);
 	for (const path of after.entries.keys()) if (!before.entries.has(path)) changed.add(path);
 	for (const path of [...changed].sort()) {
-		const namespace = covered.find(root => within(root, path));
+		const namespace = coveredDirs.find(root => within(root, path)) ?? (coveredFiles.includes(path) ? path : undefined);
 		if (namespace === undefined) continue;
 		attributed.set(path, { source: "write-fence", namespace, profile_sha256: fence.profile_sha256 });
 		if (attributed.size === MAX_LIVE_PRODUCER_PATHS) break;
@@ -711,7 +740,7 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
    live_scenarios: { expected_ids: [], observed_ids: [], status: "NOT_RUN" }, snapshots,
    producer: empty, failures, proof_scope: "ISOLATED_FIXTURE_ONLY" };
  }
- const ids = readLiveVerdictIds(input.root);
+ const ids = readLiveVerdictIds(input.root, postcheckProfile);
  const identity = resolveOmpIdentity(process.env);
  const ompPackage: unknown = JSON.parse(readFileSync(join(identity.packageRoot, "package.json"), "utf8"));
  const ompVersion = ompPackage && typeof ompPackage === "object" && "version" in ompPackage && typeof ompPackage.version === "string"

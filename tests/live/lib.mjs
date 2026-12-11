@@ -1,7 +1,7 @@
 // JSON-side helpers for scripts/e2e-live.sh (G4). The shell owns processes; this owns parsing.
 //
 //   bun lib.mjs coverage <rulesDir>...       every managed rule (all packs) has the scenarios its class needs
-//   bun lib.mjs select full|plant            scenario indices to run, one per line
+//   bun lib.mjs select full|plant|postcheck   scenario indices to run, one per line
 //   bun lib.mjs name <i>                     scenario id
 //   bun lib.mjs prep <i> <outFile>           write the mock's {turns, chunk} file
 //   bun lib.mjs verdict <i> <log> <proj> <ompExit>   print "ok" or "FAIL: ..."
@@ -433,7 +433,8 @@ switch (cmd) {
 		break;
 	case "select":
 		scenarios.forEach((s, i) => {
-			if (args[0] === "plant" ? s.plant : !s.plant) console.log(String(i));
+			if (args[0] === "plant" ? s.plant : !s.plant &&
+				(args[0] !== "postcheck" || (s.postcheck === true && s.kind !== "probe"))) console.log(String(i));
 		});
 		break;
 	case "name":

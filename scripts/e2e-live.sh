@@ -12,6 +12,7 @@
 # Usage: sh scripts/e2e-live.sh            full suite; exit 0 iff every scenario is ok
 #        sh scripts/e2e-live.sh --plant    baseline prefix-firing kit-close-needs-evidence;
 #                                          exit 0 iff the streamed evidenced close goes RED
+#        sh scripts/e2e-live.sh --postcheck  run only the shipped smoke scenarios
 #        sh scripts/e2e-live.sh --scenario ID  run just one shipped case
 # Env:   OMP=/path/to/omp  TIMEOUT=120 (seconds per scenario)  KEEP=1 (keep the temp dir)
 #        ONLY="id id ..." (run just these scenario ids)
@@ -30,16 +31,18 @@
 #        provider-contract tests only; scenario verdicts still run.
 set -u
 MODE=full
+selection=
 case "${1:-}" in
   "") ;;
   --plant) MODE=plant ;;
+  --postcheck) selection=postcheck; unset ONLY ;;
   --scenario)
     if [ "$#" -ne 2 ] || [ -z "$2" ]; then
       echo "usage: sh scripts/e2e-live.sh --scenario ID" >&2
       exit 2
     fi
     ONLY=$2 ;;
-  *) echo "usage: sh scripts/e2e-live.sh [--plant | --scenario ID]" >&2; exit 2 ;;
+  *) echo "usage: sh scripts/e2e-live.sh [--plant | --postcheck | --scenario ID]" >&2; exit 2 ;;
 esac
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -297,7 +300,7 @@ if [ "${OMP_KIT_RULES_VIA:-agents}" = plugin ]; then
 fi
 echo "rules root: $RULES_DIR ($(find "$RULES_DIR" -type f -name '*.md' | wc -l | tr -d ' ') files; isolated .agents/rules has $(find "$H/.agents/rules" -type f -name '*.md' | wc -l | tr -d ' '))"
 pass=0; fail=0; selected=0
-scenario_ids=$("$OMP_KIT_BUN" "$LIB" select "$MODE")
+scenario_ids=$("$OMP_KIT_BUN" "$LIB" select "${selection:-$MODE}")
 select_rc=$?
 [ "$select_rc" -eq 0 ] || { KEEP_WORK=1; echo "scenario select producer_rc=$select_rc" >&2; exit "$select_rc"; }
 [ -n "$scenario_ids" ] || { KEEP_WORK=1; echo "scenario select returned no scenarios" >&2; exit 2; }

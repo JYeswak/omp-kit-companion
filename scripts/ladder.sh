@@ -2,7 +2,7 @@
 # ladder.sh — run every gate the pack must pass before install, in order, and stop at the first RED.
 # G1-G3 harness gate, harness selftest (plants must go RED), checker selftests under /bin/sh,
 # manifest check, G4 live suite, G4 plant (must go RED). Prints each complete producer log and rc.
-# --postcheck runs only the manifest check plus the live G4 proof (kit-update postcheck profile).
+# --postcheck runs the manifest check, bounded live G4 smoke and the negative control.
 set -u
 run_stage() { # run_stage <label> <log> <cmd...>
   stage_label=$1; stage_log=$2; shift 2
@@ -120,10 +120,13 @@ step() { # step <label> <cmd...>
   fi
   log="$WORK/ladder-$step_label.txt"
   if [ "$step_label" != "manifest" ]; then
+    set -- -- "$@"
+    # Install smoke must report unavailable admission instead of holding the updater's queue slot.
+    [ "$postcheck" = 0 ] || set -- --no-wait "$@"
     if [ -e "$HERE/.git" ]; then
-      set -- bun run --no-env-file --config=/dev/null "$HERE/src/cli.ts" heavy --label "$step_label" -- "$@"
+      set -- bun run --no-env-file --config=/dev/null "$HERE/src/cli.ts" heavy --label "$step_label" "$@"
     else
-      set -- "$HERE/bin/omp-kit" heavy --label "$step_label" -- "$@"
+      set -- "$HERE/bin/omp-kit" heavy --label "$step_label" "$@"
     fi
   fi
   run_stage "$step_label" "$log" "$@"
@@ -161,7 +164,9 @@ step metamorphic-ratchet "$OMP_KIT_BUN" "$HERE/scripts/ttsr-harness.ts" --metamo
 step readiness-selftest /bin/sh checkers/check-readiness.sh --selftest
 step shipped-config-selftest /bin/sh checkers/check-shipped-config.sh --selftest
 fi
-step e2e-live /bin/sh "$HERE/scripts/e2e-live.sh"
+set --
+[ "$postcheck" = 0 ] || set -- --postcheck
+step e2e-live /bin/sh "$HERE/scripts/e2e-live.sh" "$@"
 step e2e-plant /bin/sh "$HERE/scripts/e2e-live.sh" --plant
 # Isolation (--from / OMP_KIT_LADDER_FROM) is test-only and can never PASS: a run that
 # skipped stages, or never reached its named stage, is not GREEN.
