@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
-import { applyUnowned, inspectOne, planScratch, type InspectDeps } from "../../src/scratch.ts";
+import { applyUnowned, inspectOne, planScratch, releaseScratch, type InspectDeps } from "../../src/scratch.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
@@ -293,4 +293,74 @@ test("SCRATCHPLANBOUND1: a cursor dir deleted between passes does not restart th
 	} finally {
 		f.cleanup();
 	}
+}, fixtureDeadlineS(60) * 1000);
+
+test("SCRATCHPLANBOUND1 A: a completed lsof snapshot decides holding, and an incomplete one falls back", async () => {
+	const { defaultLiveness } = await import("../../src/scratch.ts");
+	const { closeSync, openSync } = await import("node:fs");
+	const tmp = ownedTmp("owner-live", { root: scratch });
+	const home = realpathSync(tmp.path);
+	const saved = process.env.OMP_KIT_SESSION_OWNERS_DIR;
+	const owners = join(home, "session-owners");
+	mkdirSync(owners, { recursive: true });
+	process.env.OMP_KIT_SESSION_OWNERS_DIR = owners;
+	const session = "2026-12-12T00-00-00Z-aaaaaaaa-bbbb-cccc";
+	const lock = join(owners, `${session}.lock`);
+	writeFileSync(lock, "");
+	// This process holds the lock open, so a per-session lsof would say "held". The completed snapshot is the
+	// census: absence from it must mean not-held even then, or the guard would never fire.
+	const handle = openSync(lock, "r");
+	try {
+		const liveness = defaultLiveness();
+		// Fixture-scaled bounds, not literals: WALLCLOCK1 refuses a hard-coded child deadline in a test.
+		const snapshotMs = Math.round(fixtureDeadlineS(5) * 1000);
+		expect(liveness.seatLive!("agent", session, { snapshot: new Set<string>(), timeoutMs: snapshotMs })).toBe(false);
+		expect(liveness.seatLive!("agent", session, { snapshot: new Set([lock]), timeoutMs: snapshotMs })).toBe(true);
+		// Incomplete snapshot: the per-session probe decides, and it sees the open descriptor. This runs a
+		// real lsof, so it retries rather than flake under load; a persistent null still fails, because that
+		// would mean the fallback silently stopped probing. Fixture-scaled bounds keep the worst case inside
+		// this test's deadline.
+		let fallback: boolean | null = null;
+		for (let attempt = 0; attempt < 3 && fallback !== true; attempt++) {
+			fallback = liveness.seatLive!("agent", session, { snapshot: null, timeoutMs: snapshotMs });
+		}
+		expect(fallback, "the per-session probe must observe the open descriptor, not a timeout").toBe(true);
+	} finally {
+		closeSync(handle);
+		if (saved === undefined) delete process.env.OMP_KIT_SESSION_OWNERS_DIR;
+		else process.env.OMP_KIT_SESSION_OWNERS_DIR = saved;
+		tmp.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
+
+test("SCRATCHPLANBOUND1 B: an unreadable process table falls back to the caller's probe, never to dead", async () => {
+	const { censusProbe } = await import("../../src/scratch.ts");
+	const calls: string[] = [];
+	const caller = (owner: { pid: number; start: string }) => {
+		calls.push(`${owner.pid}|${owner.start}`);
+		return { state: "dead" as const, evidence: { pid: owner.pid, recorded_start: owner.start, observed_start: null, stat: null, signal0: null, reason: "planted" } };
+	};
+	const unreadable = () => ({ rc: null, timed_out: false, stdout: "" });
+	const owner = { pid: 4242, start: "Mon Dec 1 00:00:00 2026" };
+	// Unreadable table + caller probe: the caller decides.
+	expect(censusProbe(false, caller, unreadable)(owner).state).toBe("dead");
+	expect(calls).toEqual(["4242|Mon Dec 1 00:00:00 2026"]);
+	// Unreadable table and no caller probe: unknown, never a fabricated death.
+	expect(censusProbe(false, undefined, unreadable)(owner).state).toBe("unknown");
+}, fixtureDeadlineS(60) * 1000);
+
+test("SCRATCHPLANBOUND1 C: the probe memo is keyed on pid AND start, so a reused pid re-probes", async () => {
+	const { censusProbe } = await import("../../src/scratch.ts");
+	const calls: string[] = [];
+	const caller = (owner: { pid: number; start: string }) => {
+		calls.push(`${owner.pid}|${owner.start}`);
+		return { state: "dead" as const, evidence: { pid: owner.pid, recorded_start: owner.start, observed_start: null, stat: null, signal0: null, reason: "planted" } };
+	};
+	const probe = censusProbe(false, caller, () => ({ rc: null, timed_out: false, stdout: "" }));
+	probe({ pid: 5151, start: "Mon Dec 1 00:00:00 2026" });
+	probe({ pid: 5151, start: "Tue Dec 2 00:00:00 2026" });
+	probe({ pid: 5151, start: "Mon Dec 1 00:00:00 2026" });
+	// Same pid, different start: two probes. The repeated (pid,start) pair is served from the memo.
+	expect(new Set(calls).size, `distinct probes: ${calls.join(", ")}`).toBe(2);
+	expect(calls.length).toBe(2);
 }, fixtureDeadlineS(60) * 1000);

@@ -5252,6 +5252,26 @@ function checkScopedQuarantine(verdict: ScratchVerdict | null, deps: InspectDeps
 		: { ...verdict, action: "SKIP", reason: "lsof-evidence-unavailable" };
 }
 
+/** SCRATCHPLANBOUND1: turn one process-table census into the per-owner probe the plan uses.
+ * When the table could not be read the caller's own probe decides; with no caller probe the answer is the
+ * kitlib "unknown" (rc null), never "dead". Results are memoised on pid AND start, so a reused pid with a
+ * different start re-probes. Exported so the three rules are testable without a plan fixture. */
+export function censusProbe(
+	tableReadable: boolean,
+	caller: ((owner: Incarnation) => Probe) | undefined,
+	ps: (pid: number) => { rc: number | null; timed_out: boolean; stdout: string },
+): (owner: Incarnation) => Probe {
+	const memo = new Map<string, Probe>();
+	return owner => {
+		const key = `${owner.pid}|${owner.start}`;
+		const hit = memo.get(key);
+		if (hit !== undefined) return hit;
+		const value = !tableReadable && caller !== undefined ? caller(owner) : probeIncarnationSync(owner, { ps });
+		memo.set(key, value);
+		return value;
+	};
+}
+
 export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlanLimits = {}): ScratchPlan {
 	const deadline = performance.now() + (limits.planMs ?? PLAN_MS);
 	const stopped = () => performance.now() >= deadline;
@@ -5367,17 +5387,7 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 		return row === undefined ? { rc: 1, timed_out: false, stdout: "" }
 			: { rc: 0, timed_out: false, stdout: `${row.stat} ${row.start}\n` };
 	};
-	const probed = new Map<string, ReturnType<typeof probeIncarnationSync>>();
-	const probeOnce = (owner: Parameters<NonNullable<InspectDeps["liveness"]["probe"]>>[0]) => {
-		const key = `${String(owner.pid)}|${String(owner.start)}`;
-		const hit = probed.get(key);
-		if (hit !== undefined) return hit;
-		const value = !psTable.ok && deps.liveness.probe !== undefined
-			? deps.liveness.probe(owner)
-			: probeIncarnationSync(owner, { ps: psRead });
-		probed.set(key, value);
-		return value;
-	};
+	const probeOnce = censusProbe(psTable.ok, deps.liveness.probe, psRead);
 	const snapDeps: InspectDeps = { ...deps, home, run, previewTree, lsofSnapshot: snapshot,
 		...(scoped === undefined ? {} : { scopedLsof: scoped.scan }),
 		bootMs: deps.bootMs ?? systemBootMs(run), checkoutNameCache: deps.checkoutNameCache ?? new Map(),
