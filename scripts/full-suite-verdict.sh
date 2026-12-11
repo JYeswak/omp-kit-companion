@@ -651,7 +651,7 @@ if [ -z "$SHARD_OUT" ] && [ -n "$kept_bun$kept_shell$kept_py" ]; then
 		fi
 		echo "FULL-SUITE: REMOTE: off (this judge has no scripts/full-suite-remote.py); running the complete suite on this host"
 	else
-		REMOTE_DIR="${entry%.json}.remote.$$"
+		REMOTE_DIR="${entry%.json}.remote.$$.$run_started_ms"
 		mkdir "$REMOTE_DIR" || { cleanup_archive; fail "cannot create remote shard state"; exit 1; }
 		for remote_name in $kept_bun $kept_shell $kept_py; do printf '%s\n' "$remote_name"; done >"$REMOTE_DIR/files"
 		tier_arg=
@@ -769,7 +769,9 @@ finish_logs() {
 			{ echo "full-suite: retained unfinished native output follows"; cat "$fl_output"; } >>"$SUITE_OUT"
 		fi
 	done
+	[ ! -d "$1" ] || { echo "full-suite: cannot publish evidence log over a directory: $1" >&2; return 1; }
 	mv -f "$SUITE_OUT" "$1"
+	[ -z "${consumed_red_dir:-}" ] || clear_red_checkpoint "$consumed_red_dir"
 	rm -f "$SUITE_STATUS" "$RUNNER_PID"
 	rm -rf "$METRICS_DIR"
 }
@@ -972,12 +974,20 @@ suite_rc=0
 # bounds itself by the same deadline.
 remote_pid=""
 remote_rc=0
+consumed_red_dir=""
+complete_red_dir=""
+clear_red_checkpoint() {
+	[ -d "$1" ] || return 0
+	rm -f "$1"/partial-red-*.log || :
+	rmdir "$1" 2>/dev/null || :
+}
 if [ -n "$REMOTE_DIR" ]; then
 	# Duplicate the live stream before redirecting coordinator logs; the order matters.
 	PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-remote run --out "$REMOTE_DIR" --deadline "$TIMEOUT_SECS" \
 		--live-failures 9>&1 >"$REMOTE_DIR/run.out" 2>&1 &
 	remote_pid=$!
 	echo "FULL-SUITE: REMOTE: shards started; progress in $REMOTE_DIR/run.out"
+	echo "FULL-SUITE: REMOTE: validated partial RED checkpoints, if any: $REMOTE_DIR.red"
 fi
 # finish_remote: append the coordinator's output to the suite log and drop its state.
 finish_remote() {
@@ -988,6 +998,18 @@ finish_remote() {
 		remote_pid=""
 	fi
 	{ echo "full-suite: remote coordinator output follows"; cat "$REMOTE_DIR/run.out" 2>/dev/null || :; } >>"$SUITE_OUT"
+	if [ "${1:-incomplete}" = incomplete ]; then
+		for red_checkpoint in "$REMOTE_DIR.red"/partial-red-*.log; do
+			[ -f "$red_checkpoint" ] || continue
+			if ! cat "$red_checkpoint" >>"$SUITE_OUT"; then
+				echo "full-suite: could not append validated RED; retained at $red_checkpoint" >&2
+				return 0
+			fi
+		done
+		consumed_red_dir="$REMOTE_DIR.red"
+	else
+		complete_red_dir="$REMOTE_DIR.red"
+	fi
 	rm -rf "$REMOTE_DIR"
 }
 run_suite &
@@ -1105,7 +1127,7 @@ if [ -n "$REMOTE_DIR" ]; then
 	cp "$REMOTE_DIR/evidence.json" "${entry%.json}.remote-evidence.$$.json"
 	REMOTE_EVIDENCE="${entry%.json}.remote-evidence.$$.json"
 	{ cat "$REMOTE_DIR/remote.log"; } >>"$SUITE_OUT"
-	finish_remote
+	finish_remote complete
 fi
 run_finished_ms=$(python3 -c 'import time; print(time.time_ns() // 1000000)')
 load_end=$(python3 -c 'import os,json; print(json.dumps(os.getloadavg()))')
@@ -1329,6 +1351,7 @@ case "$recorded_verdict" in
 		fi ;;
 	*) cleanup_archive; fail "recorded verdict is invalid"; exit 1 ;;
 esac
+[ -z "$complete_red_dir" ] || clear_red_checkpoint "$complete_red_dir"
 rm -f "$METRICS_ROWS" "$METRICS_DECLARED"
 [ -z "$REMOTE_EVIDENCE" ] || rm -f "$REMOTE_EVIDENCE"
 [ -z "$FLAKE_RESULT" ] || rm -f "$FLAKE_RESULT"

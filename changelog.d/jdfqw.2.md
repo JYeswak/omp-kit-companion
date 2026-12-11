@@ -1,0 +1,1 @@
+- Incomplete release qualifications retain the complete validated failure report from finished shards.

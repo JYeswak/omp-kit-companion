@@ -7,7 +7,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { copyTreeSync } from "./fixture-copy.ts";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { gunzipSync } from "node:zlib";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -45,6 +45,9 @@ case "$command" in
 			printf 'terminal\n' >>"$host/child-runs"
 			if [ "$target" = "$FIXTURE_BAD_STATUS" ]; then
 				python3 -c 'import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); d = json.loads(p.read_bytes()); d["status"].append("RED"); p.write_text(json.dumps(d))' "$1" || exit "$?"
+			fi
+			if [ "$target" = "$FIXTURE_DENY_RED_CHECKPOINT" ]; then
+				find "$FIXTURE_CAPTURE" -name plan.json -exec sh -c 'printf blocked >"$(dirname "$1").red"' sh {} \;
 			fi
 			if [ "$target" = "$FIXTURE_DROP_AFTER" ]; then echo "Connection reset by peer" >&2; exit 255; fi
 			exit 0
@@ -115,7 +118,7 @@ function cleanEnv(): Record<string, string> {
 interface Fixture { dir: string; repo: string; cache: string; commit: string; tree: string; env: Record<string, string> }
 
 // A candidate with Bun, shell and Python suites, and tests/cli/service.test.ts, the local-required file.
-async function fixture(name: string, failing = false): Promise<Fixture> {
+async function fixture(name: string, failing: boolean | number = false): Promise<Fixture> {
 	const dir = join(scratch.path, name);
 	const repo = join(dir, "repo");
 	const hosts = join(dir, "hosts");
@@ -126,7 +129,7 @@ async function fixture(name: string, failing = false): Promise<Fixture> {
 	const pass = (label: string) => `import { expect, test } from "bun:test";\ntest("${label}", () => expect(1).toBe(1));\n`;
 	writeFileSync(join(repo, "tests/cli/alpha.test.ts"), pass("alpha"));
 	writeFileSync(join(repo, "tests/cli/beta.test.ts"), failing
-		? `import { expect, test } from "bun:test";\ntest("beta planted failure", () => expect(1).toBe(2));\n`
+		? `import { expect, test } from "bun:test";\nfor (let i = 1; i <= ${Number(failing)}; i++) test(i === 1 ? "beta planted failure" : "beta named failure " + i, () => expect(1).toBe(2));\n`
 		: pass("beta"));
 	writeFileSync(join(repo, "tests/cli/service.test.ts"), pass("service on this host"));
 	writeFileSync(join(repo, "tests/cli/gamma.test.sh"), "#!/bin/sh\necho gamma ok\n");
@@ -252,6 +255,36 @@ test("SHARDEVIDENCE1: a failing shard's test names reach the log even when a sib
 	const named = outputs.filter(out => out.includes("failing rows follow") && out.includes("beta planted failure"));
 	expect(named.length, outputs.join("\n----\n")).toBe(1);
 }, CASE_MS * 2);
+
+test("SHARDREDKEEP1: a lost sibling cannot truncate a validated failure report", async () => {
+	const f = await fixture("partial-red-81", 81);
+	const judgeScript = phaseJudge(f);
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_DROP: WORKER_1 }, judgeScript);
+	expect(run.rc, run.out).toBe(1);
+	expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}`);
+	expect(run.out).toContain("beta planted failure");
+	const partial = run.out.split("\n").find(line => line.includes("nothing was cached; partial log: "));
+	expect(partial).toBeDefined();
+	const path = partial!.split("partial log: ").at(-1)!;
+	const judgeRoot = dirname(dirname(judgeScript));
+	const lookup = await sh(["python3", store, "require-pass", "--repo", f.repo, "--tree", f.tree, "--role", "main",
+		"--judge-root", judgeRoot, "--suite-root", f.repo, "--cache-dir", f.cache], f.repo, f.env);
+	expect({ rc: lookup.rc, out: text(lookup.stdout).trim() }).toEqual({ rc: 1, out: "MISS" });
+	const log = readFileSync(path, "utf8");
+	const marker = "FULL-SUITE: REMOTE: VALIDATED_PARTIAL_RED ";
+	const rows = log.split("\n").filter(line => line.startsWith(marker));
+	if (process.env.SHARDPHASE_MODULE) {
+		expect(rows).toHaveLength(0);
+		expect(log).not.toContain("beta named failure 81");
+		throw new Error("SHARDREDKEEP1_PARENT_TRUNCATED_TERMINAL_RED");
+	}
+	expect(log).toContain("beta named failure 81");
+	expect(rows).toHaveLength(1);
+	const receipt = JSON.parse(rows[0]!.slice(marker.length));
+	const terminal = JSON.parse(readFileSync(join(f.dir, "hosts", WORKER_2, "terminal.json"), "utf8"));
+	expect(receipt).toMatchObject({ commit: f.commit, tree: f.tree, role: "main", worker: WORKER_2, log_sha256: terminal.log_sha256 });
+	expect(receipt.failed).toMatchObject([{ path: "tests/cli/beta.test.ts", rc: 1, test_failures: 81 }]);
+}, CASE_MS);
 
 // plant-parent supplies only the alternate coordinator. The actual verdict shell, CI pins, helpers,
 // judge identity and worker commands keep the same layout and code in both arms.
@@ -412,6 +445,17 @@ test("SHARDSAMERECOVER1: recover the named RED after its real child lost the exe
 		["tests/cli/alpha.test.ts", "tests/cli/beta.test.ts", "tests/cli/gamma.test.sh",
 		 "tests/cli/service.test.ts", "tests/scripts/delta_test.py"]);
 	expect(record.evidence.files).toContainEqual(expect.objectContaining({ path: "tests/cli/beta.test.ts", worker: WORKER_2, rc: 1 }));
+	expect(await requirePass(f)).toEqual({ rc: 1, out: "FAIL" });
+}, CASE_MS);
+
+test("SHARDREDKEEP1: a refused checkpoint write cannot downgrade a complete validated FAIL", async () => {
+	const f = await fixture("checkpoint-write-refused", true);
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_DENY_RED_CHECKPOINT: WORKER_2 });
+	expect(run.rc, run.out).toBe(1);
+	expect(run.out).toContain("FULL-SUITE: VERDICT FAIL");
+	const path = (await recordPath(f)).slice(0, -".json".length);
+	expect(readFileSync(path + ".log", "utf8")).toContain("partial RED checkpoint failed (FileExistsError); original worker evidence retained");
+	expect(readdirSync(join(f.dir, "hosts", WORKER_2, "work")).filter(name => name.startsWith("run-"))).toHaveLength(1);
 	expect(await requirePass(f)).toEqual({ rc: 1, out: "FAIL" });
 }, CASE_MS);
 

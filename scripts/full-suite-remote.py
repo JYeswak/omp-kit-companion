@@ -496,7 +496,7 @@ def shard_failure_reader(shard: dict, plan_doc: dict, run_id: str, metrics):
 
 
 def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, deadline_at: float, metrics,
-              phases: PhaseLog, on_output: Callable[[str, bytes], object] | None = None) -> dict:
+              phases: PhaseLog, red_log: Path, on_output: Callable[[str, bytes], object] | None = None) -> dict:
     target = shard["worker"]
     started = time.monotonic()
     with phases.measure("upload", target) as row:
@@ -558,10 +558,30 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, deadline
         wall_ms = summary["wall_ms"]
         if type(wall_ms) is int and wall_ms >= 0:
             row["worker_wall_ms"] = wall_ms
+    # Save validated RED before deleting the remote copy or waiting for another shard.
+    # No successful shard pays this I/O, and this file is never accepted by merge.
+    failed = [row for row in rows if row["rc"] != 0]
+    checkpointed = not failed
+    if failed:
+        try:
+            red_log.parent.mkdir(mode=0o700, exist_ok=True)
+            tmp = red_log.with_suffix(".tmp")
+            with tmp.open("xb") as handle:
+                receipt = {**phases.identity, "worker": target, "log_sha256": digest, "failed": failed}
+                handle.write(("FULL-SUITE: REMOTE: VALIDATED_PARTIAL_RED " + json.dumps(receipt, sort_keys=True) + "\n").encode())
+                handle.write(log)
+                handle.write(b"\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, red_log)
+            checkpointed = True
+            say(f"shard {target}: validated partial RED saved at {red_log}")
+        except OSError as error:
+            say(f"shard {target}: partial RED checkpoint failed ({type(error).__name__}); original worker evidence retained")
     if recover:
         say(f"shard {target}: recovered validated evidence from the original attempt after SSH rc=255")
     cleanup_deadline = min(PROBE_DEADLINE_S, int(deadline_at - time.monotonic())) if recover else PROBE_DEADLINE_S
-    if cleanup_deadline > 0:
+    if checkpointed and cleanup_deadline > 0:
         # Cleanup is not evidence. A spawn failure cannot replace a validated outcome.
         try:
             cleaned = remote(target, CLEAN, run_id, deadline_s=cleanup_deadline)
@@ -583,6 +603,7 @@ def failing_rows(log: bytes, limit: int = 80) -> list[str]:
 
 def run_plan(args: argparse.Namespace) -> int:
     out = Path(args.out)
+    red_dir = out.with_name(out.name + ".red")
     plan_text = read_text(out / "plan.json")
     plan_doc = json.loads(plan_text)
     started_ns = time.monotonic_ns()
@@ -603,7 +624,8 @@ def run_plan(args: argparse.Namespace) -> int:
             with phases.measure("payload_pack", shard["worker"]) as row:
                 payload = upload_bytes(candidate, gitdir, judge, shard["files"])
                 row.update(status="OK", payload_bytes=len(payload))
-            return run_shard(shard, plan_doc, payload, run_id, deadline_at, metrics, phases,
+            red_log = red_dir / ("partial-red-" + hashlib.sha256(shard["worker"].encode()).hexdigest() + ".log")
+            return run_shard(shard, plan_doc, payload, run_id, deadline_at, metrics, phases, red_log,
                              shard_failure_reader(shard, plan_doc, run_id, metrics) if args.live_failures else None)
         except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
             return {"error": f"shard {shard['worker']}: {error}"}
