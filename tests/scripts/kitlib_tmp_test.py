@@ -307,6 +307,27 @@ class Surface(unittest.TestCase):
         owned.cleanup()
         self.assertFalse(os.path.exists(owned.path))
 
+    def test_explicit_owner_repo_requires_existing_canonical_directory(self) -> None:
+        with kitlib_tmp.owned_tmp("kitlib-owner-root") as path:
+            root = Path(path).resolve()
+            source = root / "source"
+            source.mkdir()
+            alias = root / "alias"
+            alias.symlink_to(source, target_is_directory=True)
+            regular = root / "file"
+            regular.touch()
+            entries = set(root.iterdir())
+            for owner_repo in (str(alias), f"{source}/.", str(regular), str(root / "missing"), "source", f"{source}\n"):
+                with self.subTest(owner_repo=owner_repo), self.assertRaises(ValueError):
+                    with kitlib_tmp.owned_tmp("kitlib-owner", root=str(root), owner_repo=owner_repo):
+                        pass
+            self.assertEqual(set(root.iterdir()), entries)
+            with kitlib_tmp.owned_tmp("kitlib-owner", root=str(root), owner_repo=str(source)) as owned:
+                with (Path(owned) / ".owner").open(encoding="utf-8") as marker:
+                    fields = _owner_fields(marker.read(4096))
+                self.assertEqual(fields["repo"], str(source))
+                self.assertEqual(fields["pid"], str(os.getpid()))
+
     def test_cleanup_all_and_missing_root_and_bad_bead(self) -> None:
         with kitlib_tmp.owned_tmp("kitlib-root") as base:
             first = kitlib_tmp.owned_tmp("kitlib-x", root=base)

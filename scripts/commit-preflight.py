@@ -404,14 +404,15 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
 
     EXPORTPARITY1: use the same long repository var/agent-tmp layout, stamp
     HEAD, overlay the judged index, and initialize a history-free Git root.
-    PREFLIGHTNFS1: only the scratch location comes from the registered source
-    of an ovnfs checkout; the judged bytes still come from this checkout.
+    PREFLIGHTNFS1: scratch lives under the registered source of an ovnfs
+    checkout, so the owner record names that source; judged bytes still come
+    from this checkout.
     """
     parent = export_source / 'var' / 'agent-tmp'
     if export_source != root and not parent.resolve().is_relative_to(export_source):
         raise RuntimeError('registered ovnfs source scratch escapes its repository')
     parent.mkdir(parents=True, exist_ok=True)
-    with owned_tmp('commit-preflight-export', root=str(parent)) as owned:
+    with owned_tmp('commit-preflight-export', root=str(parent), owner_repo=str(export_source)) as owned:
         return run_export_tests(tests, env, Path(owned), root, workers)
 
 

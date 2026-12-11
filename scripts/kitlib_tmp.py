@@ -265,11 +265,17 @@ class OwnedTmp:
 
 
 def owned_tmp(label: str, root: Optional[str] = None, bead: Optional[str] = None,
-              auto_cleanup: bool = True) -> OwnedTmp:
+              auto_cleanup: bool = True, *, owner_repo: Optional[str] = None) -> OwnedTmp:
+    """Allocate owned scratch, optionally naming a canonical existing repo instead of the creator cwd."""
     if not isinstance(label, str) or LABEL_PATTERN.fullmatch(label) is None:
         raise ValueError(f"kitlib tmp: label {label!r} is invalid; want ^[a-z0-9][a-z0-9-]{{0,47}}$")
     if bead is not None and (not isinstance(bead, str) or _BEAD_PATTERN.fullmatch(bead) is None):
         raise ValueError(f"kitlib tmp: bead {bead!r} is invalid; want 1-64 chars of A-Za-z0-9._-")
+    if owner_repo is not None and (
+        not os.path.isabs(owner_repo) or any(ch in owner_repo for ch in "\t\r\n")
+        or owner_repo != os.path.realpath(owner_repo) or not os.path.isdir(owner_repo)
+    ):
+        raise ValueError("kitlib tmp: owner_repo must be an absolute, canonical existing directory")
     if root is None:
         base = tempfile.gettempdir()
         basis = "default=tempfile.gettempdir()"
@@ -300,7 +306,8 @@ def owned_tmp(label: str, root: Optional[str] = None, bead: Optional[str] = None
         with _lock:
             _live[path] = pid
     created = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-    lines = [f"pid={pid}", f"label={label}", f"repo={_owner_repo()}", f"created={created}"]
+    repo = _owner_repo() if owner_repo is None else owner_repo
+    lines = [f"pid={pid}", f"label={label}", f"repo={repo}", f"created={created}"]
     if bead is not None:
         lines.append(f"bead={bead}")
     try:
