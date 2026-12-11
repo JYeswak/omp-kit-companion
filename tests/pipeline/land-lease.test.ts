@@ -80,7 +80,7 @@ fi
 : > "${entered}"
 while [ ! -e "${release}" ]; do sleep 0.05; done
 rmdir "${marker}"
-printf '{"data":{"pushed_sha":"%s"}}' "$sha"
+printf '{"ok":true,"tool_version":"0.2.999","meta":{"verification":"PERFORMED"},"data":{"overall":"PUSHED","candidate_sha":"%s","pushed_sha":"%s","base":"%s"}}' "$sha" "$sha" "$par"
 `,
 	);
 	chmodSync(real, 0o755);
@@ -188,6 +188,18 @@ test("two runs reach land together: the lease makes the second wait, qualify aga
 	expect(typeof openerLedger.landTiming?.qualifyMs).toBe("number");
 	expect(typeof waiterLedger.landTiming?.qualifyMs).toBe("number");
 	expect(waiterLedger.shas.landed).toBe(waiter?.sha);
+	expect(openerLedger.landReviewReady).toMatchObject({ candidate: opener?.sha, base: h.parent, diffSha256: openerLedger.shas.diff });
+	expect(openerLedger.landObservation).toMatchObject({
+		class: "ordinary-exact", candidate: opener?.sha, base: h.parent,
+		reviewedAt: openerLedger.landReviewReady?.at, diffSha256: openerLedger.shas.diff,
+	});
+	const observation = openerLedger.landObservation!;
+	expect(observation.reviewToHostedMs).toBe(Date.parse(observation.observedAt) - Date.parse(observation.reviewedAt!));
+	expect(observation.reviewToHostedMs).toBeGreaterThanOrEqual(0);
+	expect(waiterLedger.landObservation).toMatchObject({
+		class: "different-tip", candidate: waiter?.sha, base: waiter?.parent, reviewToHostedMs: null,
+	});
+	expect(await git(h, h.repo, "ls-remote", "--refs", "origin", "refs/heads/main")).toBe(`${waiter?.sha}\trefs/heads/main`);
 }, fixtureDeadlineS(240) * 1000);
 
 test("the lease is repo-wide across worktrees: a land from a linked worktree waits on the same lease", async () => {
@@ -255,4 +267,7 @@ test("a LAND_EXACT_PARENT_CHANGED refusal whose tip is already the candidate par
 	expect(ledger.reparents.length).toBe(0);
 	expect(typeof ledger.landTiming?.waitMs).toBe("number");
 	expect(typeof ledger.landTiming?.qualifyMs).toBe("number");
+	expect(ledger.landReviewReady).toMatchObject({ candidate: ledger.shas.candidate, base: h.parent });
+	expect(ledger.landHadRefusal).toBe(true);
+	expect(ledger.landObservation).toBeUndefined();
 }, fixtureDeadlineS(180) * 1000);

@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
+import { observeNativeLandPublication } from "../../src/pipeline-land-observation.ts";
 import { makeHarness, type Harness } from "./harness.ts";
 
 const flags = (h: Harness, bead: string): Record<string, string> => ({
@@ -103,3 +104,51 @@ test("a result with no verdict is refused for every role, never filled", async (
 		expect(ledgerOf(h, bead).events.some((line) => line.includes("omitted verdict"))).toBe(false);
 	}
 }, fixtureDeadlineS(240) * 1000);
+
+const approvedLand = {
+	at: "2026-12-11T10:39:00.000Z", attempt: 1, candidate: "a".repeat(40),
+	base: "b".repeat(40), diffSha256: "c".repeat(64),
+};
+const publishContext = {
+	...approvedLand, observedAt: "2026-12-11T10:39:25.316Z", rc: 0, highRisk: false, priorRefusal: false,
+};
+const nativeLand = {
+	ok: true, tool_version: "0.2.177", meta: { verification: "PERFORMED" },
+	data: { overall: "PUSHED", candidate_sha: approvedLand.candidate, pushed_sha: approvedLand.candidate, base: approvedLand.base },
+};
+
+test("exact-review-hosted: verified native readback joins only the approved bytes", () => {
+	expect(observeNativeLandPublication(nativeLand, approvedLand, publishContext)).toEqual({
+		v: 1, class: "ordinary-exact", candidate: approvedLand.candidate, base: approvedLand.base,
+		client: "0.2.177", observedAt: publishContext.observedAt, reviewedAt: approvedLand.at,
+		diffSha256: approvedLand.diffSha256, reviewToHostedMs: 25_316,
+	});
+});
+
+test("exact-review-hosted: legacy successes and ambiguous pushed identities are not native host evidence", () => {
+	for (const native of [
+		{ data: { candidate_sha: approvedLand.candidate } },
+		{ ...nativeLand, meta: { verification: "UNVERIFIED" } },
+		{ ...nativeLand, data: { ...nativeLand.data, pushed_sha: "a".repeat(12) } },
+		{ ...nativeLand, data: { ...nativeLand.data, candidate_sha: "d".repeat(40) } },
+	]) expect(observeNativeLandPublication(native, approvedLand, publishContext)).toBeNull();
+	expect(observeNativeLandPublication(nativeLand, approvedLand, { ...publishContext, rc: 77 })).toBeNull();
+});
+
+test("exact-review-hosted: a real host update with a different base cannot shorten the queue benchmark", () => {
+	const moved = { ...nativeLand, data: { ...nativeLand.data, base: "e".repeat(40) } };
+	expect(observeNativeLandPublication(moved, approvedLand, publishContext)).toMatchObject({
+		class: "different-tip", base: moved.data.base, reviewToHostedMs: null,
+	});
+	expect(observeNativeLandPublication(nativeLand, { ...approvedLand, diffSha256: "f".repeat(64) }, publishContext))
+		.toMatchObject({ class: "unmatched-review", reviewToHostedMs: null });
+});
+
+test("exact-review-hosted: repair, extra approval and clock skew never enter the ordinary cohort", () => {
+	expect(observeNativeLandPublication(nativeLand, approvedLand, { ...publishContext, priorRefusal: true }))
+		.toMatchObject({ class: "repaired-exact", reviewToHostedMs: 25_316 });
+	expect(observeNativeLandPublication(nativeLand, approvedLand, { ...publishContext, highRisk: true }))
+		.toMatchObject({ class: "high-risk-exact", reviewToHostedMs: 25_316 });
+	expect(observeNativeLandPublication(nativeLand, approvedLand, { ...publishContext, observedAt: "2026-12-11T10:38:59.000Z" }))
+		.toMatchObject({ class: "clock-unverified", reviewToHostedMs: null });
+});

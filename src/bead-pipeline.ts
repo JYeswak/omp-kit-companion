@@ -35,6 +35,7 @@ import { PIPELINE_LAND_ENV, readBreakGlassRows } from "./land.ts";
 import type { BreakGlassRow } from "./land.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openChain } from "./high-risk-review.ts";
+import { observeNativeLandPublication, type LandPublicationObservation, type LandReviewReady } from "./pipeline-land-observation.ts";
 
 export const PIPELINE_VERSION = 1;
 export const DEFAULT_MAX_AGENTS = 5;
@@ -216,6 +217,10 @@ export interface PipelineLedger {
 	 * qualifying inside it (the `omp-kit land` calls). Absent until the land station runs.
 	 */
 	landTiming?: { waitMs: number; qualifyMs: number };
+	/** Observations only: admission never depends on these optional ledger fields. */
+	landReviewReady?: LandReviewReady;
+	landHadRefusal?: true;
+	landObservation?: LandPublicationObservation;
 	/**
 	 * LANDAB1: whole-land retries on the same candidate after an unreproducible
 	 * fresh-gate RED (the rerun went GREEN). Max 1; a second RED classifies with
@@ -2623,6 +2628,11 @@ async function reviewerStation(
 	if (file.verdict === "APPROVE") {
 		ledger.roles.reviewer.outcome = "APPROVE";
 		ledger.roles.reviewer.candidateSha = candidate;
+		const review = ledger.landReviewReady;
+		if (review?.attempt !== ledger.attempt || review.candidate !== candidate || review.base !== ledger.parent || review.diffSha256 !== diffHash) {
+			ledger.landReviewReady = { at: new Date().toISOString(), attempt: ledger.attempt, candidate, base: ledger.parent, diffSha256: diffHash };
+			delete ledger.landHadRefusal;
+		}
 		event(ledger, `reviewer APPROVE ${candidate.slice(0, 12)} diff ${diffHash.slice(0, 12)}`);
 		return "approve";
 	}
@@ -3415,6 +3425,7 @@ async function alignLandToTip(ledger: PipelineLedger, env: Env, timeoutS: number
  */
 async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance }): Promise<ReparentRework | null> {
 	ledger.state = "LANDING";
+	let highRisk = false;
 	// GATEAPPROVE1: a HIGH-risk bead (gate, test or authority paths) needs a
 	// second, fresh non-author APPROVE before it can publish. Checked before the
 	// lease so a refused land holds nothing, and never parked: a park would strand
@@ -3437,6 +3448,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			const { gates, authority } = highRiskPatterns(readFileSync(configPath, "utf8"));
 			const high = classifyPaths([...gates, ...authority], changed);
 			if (high.hit) {
+				highRisk = true;
 				const opened = openChain(ledger.secondReview ?? secondReviewChain({ mode: "off", flag: false, reviewedBy: null, checkedBy: null }), {
 					mode: "off", flag: true, now: new Date().toISOString(), reviewer: ledger.labels.reviewer,
 				});
@@ -3473,14 +3485,20 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 				timeoutS,
 			});
 			const prior: { waitMs: number; qualifyMs: number } = ledger.landTiming ?? { waitMs: hold.waitMs, qualifyMs: 0 };
-			ledger.landTiming = { waitMs: prior.waitMs, qualifyMs: prior.qualifyMs + (Date.now() - qualifyStart) };
+			const finishedAt = Date.now();
+			ledger.landTiming = { waitMs: prior.waitMs, qualifyMs: prior.qualifyMs + (finishedAt - qualifyStart) };
 			const refusal = landRefusalText(land);
 			const combined = `${land.stdout}\n${land.stderr}`;
 			if (land.rc === 0) {
 				let landed = "";
 				try {
-					const data = JSON.parse(land.stdout) as { data?: { pushed_sha?: string; candidate_sha?: string } };
-					landed = data.data?.pushed_sha ?? data.data?.candidate_sha ?? "";
+					const envelope = JSON.parse(land.stdout) as { data?: { pushed_sha?: string; candidate_sha?: string } };
+					const observation = observeNativeLandPublication(envelope, ledger.landReviewReady, {
+						rc: land.rc, observedAt: new Date(finishedAt).toISOString(), candidate, base: ledger.parent,
+						diffSha256: ledger.shas.diff ?? "", attempt: ledger.attempt, highRisk, priorRefusal: ledger.landHadRefusal === true,
+					});
+					if (observation !== null) ledger.landObservation = observation;
+					landed = envelope.data?.pushed_sha ?? envelope.data?.candidate_sha ?? "";
 				} catch {
 					landed = "";
 				}
@@ -3495,6 +3513,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 				event(ledger, `landed ${landed} (exact parent ${candidate})`);
 				return null;
 			}
+			ledger.landHadRefusal = true;
 			const upper = combined.toUpperCase();
 			// Waits that clear by themselves defer (DEFERRED:land-*) and are retried at the land alone; past PIPELINE_DEFER_MAX_TICKS they end as the old BLOCKED:land-<rc>.
 			const exhausted: PipelineState = `BLOCKED:land-${land.rc ?? "unknown"}`;
