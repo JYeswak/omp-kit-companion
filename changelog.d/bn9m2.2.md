@@ -1,0 +1,1 @@
+- `omp-kit capabilities` no longer lists `fleet` on a runner without `tern`: `fleet liveset` is tool-gated on `tern` like the rest of the fleet verbs, and a direct call exits 3 with `TERN_UNAVAILABLE`.

@@ -18,6 +18,9 @@ function fixture() {
 	const bin = join(dir.path, "bin"), config = join(dir.path, ".config", "omp-kit");
 	mkdirSync(bin);
 	mkdirSync(config, { recursive: true });
+	// LIVESETGATE1: `fleet liveset` is gated on tern, so the fixture must own a tern on
+	// PATH even for the pre-I/O refusals; observe() overwrites this with the shim.
+	writeFileSync(join(bin, "tern"), "#!/bin/sh\nexit 99\n", { mode: 0o700 });
 	const env = {
 		PATH: `${bin}:/usr/bin:/bin`, HOME: dir.path, LC_ALL: "C", NO_COLOR: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
 		TMUX_TMPDIR: dir.path,

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const entry = resolve(import.meta.dir, "../../src/cli.ts");
+const entry = process.env.CLI_MODULE ? resolve(process.env.CLI_MODULE) : resolve(import.meta.dir, "../../src/cli.ts");
 const fixtures: string[] = [];
 afterEach(() => {
 	for (const fixture of fixtures.splice(0)) rmSync(fixture, { recursive: true, force: true });
@@ -112,5 +112,22 @@ describe("oq1h.6 tool-gated capabilities", () => {
 		const root = workspace();
 		const caps = robot(["capabilities", "--json"], root, fakeBin(["ntm", "rch", "tern", "br", "tmux"]));
 		expect(caps.data.commands.map((command) => command.name)).toEqual(expect.arrayContaining(["land", "send", "rch", "fleet", "tern-ref", "drain"]));
+	});
+});
+
+describe("LIVESETGATE1 fleet liveset is tool-gated on tern", () => {
+	test("tern-only keeps fleet liveset alone, tmux-only keeps the tmux verbs, a stock runner refuses with TERN_UNAVAILABLE", () => {
+		const root = workspace();
+		const ternOnly = robot(["capabilities", "--json"], root, fakeBin(["tern"]));
+		const ternFleet = ternOnly.data.commands.find((command) => command.name === "fleet");
+		expect((ternFleet?.subcommands ?? []).map((child) => child.name)).toEqual(["liveset"]);
+		const tmuxOnly = robot(["capabilities", "--json"], root, fakeBin(["tmux"]));
+		const tmuxNames = (tmuxOnly.data.commands.find((command) => command.name === "fleet")?.subcommands ?? []).map((child) => child.name);
+		expect(tmuxNames).toContain("flush-pending");
+		expect(tmuxNames).toContain("respawn");
+		expect(tmuxNames).not.toContain("liveset");
+		const stock = robot(["fleet", "liveset", "--json"], root, stockBin());
+		expect(stock.code).toBe(3);
+		expect(stock.errorsCode).toBe("TERN_UNAVAILABLE");
 	});
 });

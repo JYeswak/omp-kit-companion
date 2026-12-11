@@ -201,6 +201,7 @@ const TOOL_GATED_COMMANDS: Record<string, readonly string[]> = {
 	"rch lease": ["rch"],
 	"fleet flush-pending": ["tmux"],
 	"fleet respawn": ["tmux"],
+	"fleet liveset": ["tern"],
 	"tern-ref build": ["tern"],
 	"tern-ref query": ["tern"],
 	"tern-ref validate": ["tern"],
