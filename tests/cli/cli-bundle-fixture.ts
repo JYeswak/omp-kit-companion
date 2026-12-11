@@ -1,18 +1,40 @@
-import { join, resolve } from "node:path";
-import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { runFixture } from "./fixture-process.ts";
+import { runCli } from "../../src/cli.ts";
 
-let bundledCli: string | undefined;
+// Internal tracker ids mean nothing to an operator. Scan stdout then stderr, just like the CLI probe.
+const INTERNAL_ID = /\b(P\d{2}|ompkit-[a-z0-9-]+|rz5(\.\d+)?)\b/g;
 
-/** Declarative output only: runtime commands still need the source launcher's root identity. */
-export function cliOutputBundle(): string {
-	if (bundledCli) return bundledCli;
-	const repo = resolve(import.meta.dir, "../..");
-	const scratch = ownedTmp("cli-output-bundle");
-	const build = runFixture([process.execPath, "build", join(repo, "src/cli.ts"),
-		"--target=bun", "--format=esm", `--outdir=${scratch.path}`], { cwd: repo, floor_s: 30 });
-	if (build.rc !== 0) throw new Error(`fixture CLI bundle failed (${build.rc}): ${new TextDecoder().decode(build.stderr)}`);
-	const path = join(scratch.path, "cli.js");
-	bundledCli = path;
-	return path;
+export interface CliOutputScan {
+	code: number;
+	silent: boolean;
+	ids: string[];
+}
+
+export function scanCliOutput(code: number, stdout: string, stderr: string): CliOutputScan {
+	const output = stdout + stderr;
+	return { code, silent: output.trim() === "", ids: [...output.matchAll(INTERNAL_ID)].map(match => match[0]) };
+}
+
+/** Only called in an isolated probe process, never in the shared Bun test runner. */
+export async function captureCli(args: readonly string[]) {
+	const stdoutWrite = process.stdout.write, stderrWrite = process.stderr.write;
+	let stdout = "", stderr = "";
+	process.stdout.write = chunk => { stdout += chunk.toString(); return true; };
+	process.stderr.write = chunk => { stderr += chunk.toString(); return true; };
+	try {
+		const code = await runCli(args);
+		return { code, stdout, stderr };
+	} finally {
+		process.stdout.write = stdoutWrite;
+		process.stderr.write = stderrWrite;
+	}
+}
+
+if (import.meta.main) {
+	const surfaces: string[][] = JSON.parse(process.argv[2]!);
+	const scans: CliOutputScan[] = [];
+	for (const args of surfaces) {
+		const { code, stdout, stderr } = await captureCli(args);
+		scans.push(scanCliOutput(code, stdout, stderr));
+	}
+	console.log(JSON.stringify(scans));
 }
