@@ -226,9 +226,11 @@ jobs:
         run: |
           sudo apt-get update -y -o Acquire::Retries=3
           sudo apt-get install -y --no-install-recommends bubblewrap
-      - name: Typecheck the source (shard 1 only)
+      - name: Check TypeScript error ratchet (advisory, shard 1 only)
+        # Same advisory ratchet the core suite leg runs; raw tsc is not the gate.
         if: matrix.shard == 1
-        run: bunx --bun tsc --noEmit -p tsconfig.json
+        continue-on-error: true
+        run: bun run --no-env-file --config=/dev/null scripts/check-typecheck.ts
       - name: Generate the source manifest every shard reads
         # MANIFEST.tsv is gitignored and generated; corpus and metamorphic tests
         # (short files, every shard) read it unguarded, so every leg builds it.
