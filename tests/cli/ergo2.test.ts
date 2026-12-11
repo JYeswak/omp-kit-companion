@@ -7,14 +7,23 @@ import { run } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 const root = resolve(import.meta.dir, "../..");
+// HOMEISO1 (ompkit-vsg6s.2): each CLI call runs under its own empty HOME. Inheriting the runner's real HOME read
+// or wrote a shared ~/.local/state/omp-kit — a neighbour's 0755 root flipped the uninstall refusal to
+// STATE_ROOT_PERMISSIONS on the Ubuntu fast lane, and the am retirement stub wrote chief/ there.
 async function cli(...args: string[]) {
-	const result = await run([process.execPath, resolve(root, "src/cli.ts"), ...args], {
-		cwd: root, deadline_s: fixtureDeadlineS(15), max_output_bytes: 1024 * 1024,
-		env: { ...process.env, NO_COLOR: "1", AGENT_NAME: "" },
-	});
-	expect(result.timed_out).toBe(false);
-	expect(result.truncated).toBe(false);
-	return { code: result.rc, stdout: new TextDecoder().decode(result.stdout), stderr: new TextDecoder().decode(result.stderr) };
+	const home = ownedTmp("ergo2-home");
+	try {
+		const { XDG_STATE_HOME: _ignored, ...env } = process.env;
+		const result = await run([process.execPath, resolve(root, "src/cli.ts"), ...args], {
+			cwd: root, deadline_s: fixtureDeadlineS(15), max_output_bytes: 1024 * 1024,
+			env: { ...env, HOME: home.path, NO_COLOR: "1", AGENT_NAME: "" },
+		});
+		expect(result.timed_out).toBe(false);
+		expect(result.truncated).toBe(false);
+		return { code: result.rc, stdout: new TextDecoder().decode(result.stdout), stderr: new TextDecoder().decode(result.stderr) };
+	} finally {
+		home.cleanup();
+	}
 }
 
 // Synthetic adapter observations test payload projection and decision preservation, not live fleet health.
