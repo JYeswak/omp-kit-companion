@@ -315,8 +315,12 @@ function sessionOwnerLive(session: string, preview?: { snapshot: ReadonlySet<str
 	} catch (error) {
 		return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : null;
 	}
-	// Only presence in a completed snapshot is evidence here. Absence is not proof the lease is free.
-	if (preview?.snapshot?.has(lock)) return true;
+	// SCRATCHPLANBOUND1: a completed snapshot is one lsof census of every open descriptor on the machine, so
+	// both presence and absence are evidence against it. Before this, every live-looking session without the
+	// lock in the snapshot paid a private `lsof -t` (~1.4 s under load), which is how a 954-dir root cost
+	// seconds per dir. An incomplete snapshot (null) still falls through to the per-session probe and, if that
+	// is unavailable, to null.
+	if (preview?.snapshot !== null && preview?.snapshot !== undefined) return preview.snapshot.has(lock);
 	try {
 		// lsof walks every process's descriptors. Measured 2026-11-04: 30 calls at load 18-21 on 32 cores,
 		// median 2.55 s, p99 (the maximum of 30) 3.72 s, and 5 of the 30 were over the old 3 s deadline, which
@@ -5336,10 +5340,48 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 		const live = session == null ? undefined : leases.get(session);
 		return live === false ? null : live === true ? "owner-seat-alive" : "owner-seat-liveness-unproven";
 	};
+	// SCRATCHPLANBOUND1: one process-table census per run, not one `ps` per dir. A wide root carries hundreds
+	// of owner incidences; probing each with its own process listing was the remaining per-dir cost. Read the
+	// whole table once, then answer each probe from it (a pid the table does not list is dead, per the kitlib
+	// rule; an unreadable table keeps the caller's own probe and, absent that, reports unknown).
+	const psTable = (() => {
+		try {
+			const out = run(["ps", "-axo", "pid=,stat=,lstart="], { timeoutMs: 10_000 });
+			const map = new Map<number, { stat: string; start: string }>();
+			if (out.code !== 0 || out.timedOut || out.truncated) return { ok: false as const, map };
+			for (const line of out.stdout.split("\n")) {
+				const fields = line.trim().split(/\s+/);
+				if (fields.length < 7) continue;
+				const pid = Number(fields[0]);
+				if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+				map.set(pid, { stat: fields[1]!, start: fields.slice(2).join(" ") });
+			}
+			return { ok: true as const, map };
+		} catch {
+			return { ok: false as const, map: new Map<number, { stat: string; start: string }>() };
+		}
+	})();
+	const psRead = (pid: number): { rc: number | null; timed_out: boolean; stdout: string } => {
+		if (!psTable.ok) return { rc: null, timed_out: false, stdout: "" };
+		const row = psTable.map.get(pid);
+		return row === undefined ? { rc: 1, timed_out: false, stdout: "" }
+			: { rc: 0, timed_out: false, stdout: `${row.stat} ${row.start}\n` };
+	};
+	const probed = new Map<string, ReturnType<typeof probeIncarnationSync>>();
+	const probeOnce = (owner: Parameters<NonNullable<InspectDeps["liveness"]["probe"]>>[0]) => {
+		const key = `${String(owner.pid)}|${String(owner.start)}`;
+		const hit = probed.get(key);
+		if (hit !== undefined) return hit;
+		const value = !psTable.ok && deps.liveness.probe !== undefined
+			? deps.liveness.probe(owner)
+			: probeIncarnationSync(owner, { ps: psRead });
+		probed.set(key, value);
+		return value;
+	};
 	const snapDeps: InspectDeps = { ...deps, home, run, previewTree, lsofSnapshot: snapshot,
 		...(scoped === undefined ? {} : { scopedLsof: scoped.scan }),
 		bootMs: deps.bootMs ?? systemBootMs(run), checkoutNameCache: deps.checkoutNameCache ?? new Map(),
-		liveness: { ...deps.liveness, seatLive: (agent, session) => {
+		liveness: { ...deps.liveness, probe: probeOnce, seatLive: (agent, session) => {
 			const cached = leases.get(session);
 			if (cached !== undefined) return cached;
 			const remaining = deadline - performance.now();
