@@ -26,7 +26,7 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(/usr/bin/dirname "$0")" && pwd -P)
 # The legacy publisher needs GREEN but must not receive a reusable completion.
 if [ -n "${FRESH_GATE_REPO:-}" ] && [ -z "${FRESH_GATE_PASSED_OUT:-}" ] &&
 	[ "$#" -eq 4 ] && [ "$1" = --commit ] && [ "$3" = --base ]; then
-	if (cd "$SCRIPT_DIR" && PYTHONPATH= python3 -B -m pysafe run --timeout 30 -- /bin/sh "$SCRIPT_DIR/fresh-gate.sh" --admission "$@" </dev/null); then
+	if (cd "$SCRIPT_DIR" && PYTHONPATH='' python3 -B -m pysafe run --timeout 30 -- /bin/sh "$SCRIPT_DIR/fresh-gate.sh" --admission "$@" </dev/null); then
 		printf 'FRESH-GATE: GREEN commit=%s admission-only\n' "$2"
 		exit 0
 	else

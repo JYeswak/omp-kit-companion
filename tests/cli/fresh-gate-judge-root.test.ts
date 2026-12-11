@@ -4,7 +4,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkS
 import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp";
 import { runSync } from "../../src/kitlib/run";
-import { AMPLE, affectedArchive, candidateRepo, copyJudgingFiles, gate, gateTree, MANIFEST_HEADER, root, saveFixture } from "./fresh-gate.helpers";
+import { AMPLE, affectedArchive, candidateRepo, copyJudgingFiles, gate, gateFunctions, gateTree, MANIFEST_HEADER, root, saveFixture } from "./fresh-gate.helpers";
 import { fixtureDeadlineS } from "./fixture-process";
 
 afterAll(() => cleanupAllOwnedTmp());
@@ -22,11 +22,9 @@ function runArchive(pass: boolean, closure: Closure) {
 	const repo = candidateRepo(fx);
 	const scripts = gateTree(fx, MANIFEST_HEADER);
 	const source = readFileSync(gate, "utf8");
-	const dispatch = "\nrun_gate &\n";
-	expect(source.split(dispatch)).toHaveLength(2);
 	const script = join(scripts, "fresh-gate.sh");
 	if (existsSync(script)) unlinkSync(script);
-	writeFileSync(script, source.replace(dispatch, "\nrun_gate() { gate_focused; }\nrun_gate &\n"));
+	writeFileSync(script, source.replace(gateFunctions(source, ["run_gate"]), "run_gate() { gate_focused; }\n"));
 	mkdirSync(join(archive, "scripts"));
 	for (const name of ["build-manifest.sh", "ttsr-harness.ts"]) writeFileSync(join(archive, "scripts", name), "");
 	if (closure !== "incomplete") {

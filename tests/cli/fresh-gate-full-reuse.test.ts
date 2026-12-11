@@ -17,12 +17,10 @@ function runArchive(pass: boolean, supplyRepo = true) {
 	const repo = candidateRepo(fx);
 	const scripts = gateTree(fx, MANIFEST_HEADER);
 	const source = readFileSync(gate, "utf8");
-	const dispatch = "\nrun_gate &\n";
-	expect(source.split(dispatch)).toHaveLength(2);
 	const script = join(scripts, "fresh-gate.sh");
 	// gateTree links judging scripts to source; replace only this fixture-owned link.
 	if (existsSync(script)) unlinkSync(script);
-	writeFileSync(script, source.replace(dispatch, "\nrun_gate() { gate_focused; }\nrun_gate &\n"));
+	writeFileSync(script, source.replace(gateFunctions(source, ["run_gate"]), "run_gate() { gate_focused; }\n"));
 	// Startup checks require these archive members; the focused phase never executes them.
 	mkdirSync(join(archive, "scripts"));
 	for (const name of ["build-manifest.sh", "ttsr-harness.ts"]) writeFileSync(join(archive, "scripts", name), "");
