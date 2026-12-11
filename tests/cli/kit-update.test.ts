@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { classifyLadder, fullTestVerdict, runFullTest } from "../../src/full-test-runner.ts";
 import { runIsolatedShell } from "../../src/runtime.ts";
@@ -13,8 +13,9 @@ import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { run as runBounded } from "../../src/kitlib/run";
 const repoRoot = resolve(import.meta.dir, "../..");
 import { sha, binary, manifest, tar, fixture, input, RECONCILE_PROFILES,
- reconcilePluginLink, preparePartialReconcile, runPartialReconcile,
- buildCompiledReleaseFixture, hostPlatform, runCandidateFullTest, scratch } from "./kit-update-fixture.ts";
+reconcilePluginLink, preparePartialReconcile, runPartialReconcile,
+buildCompiledReleaseFixture, hostPlatform, runCandidateFullTest, scratch,
+copyReleaseSource, journeyWorkload, JOURNEY_WORKLOAD, assertJourneyWorkload, MINIMAL_SCENARIOS } from "./kit-update-fixture.ts";
 import type { CompiledReleaseFixture } from "./kit-update-fixture.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { gzipSync } from "node:zlib";
@@ -62,6 +63,22 @@ for (const compressed of [false, true]) test(`DRAFTGZIP1: published ${compressed
 		if (previous.repo === undefined) delete process.env.OMP_KIT_UPDATE_REPO; else process.env.OMP_KIT_UPDATE_REPO = previous.repo;
 	}
 }), fixtureDeadlineS(60) * 1000);
+test("KITUPDATELOAD1 moved from kit-update-compiled: a journey candidate carrying the full tree fails the workload bound; the minimal candidate passes", async () => {
+	const owned = ownedTmp("kit-update-workload", { root: scratch });
+	try {
+		const sourceRoot = realpathSync(repoRoot);
+		const full = join(owned.path, "full"), minimal = join(owned.path, "minimal");
+		await copyReleaseSource(sourceRoot, full);
+		expect(journeyWorkload(full).ruleScenarioRows).toBeGreaterThan(JOURNEY_WORKLOAD.ruleScenarioRows);
+		expect(() => assertJourneyWorkload(full)).toThrow(/KITUPDATELOAD1: journey candidate exceeds its workload bound/);
+		await copyReleaseSource(sourceRoot, minimal, { minimal: true });
+		expect(() => assertJourneyWorkload(minimal)).not.toThrow();
+		expect(journeyWorkload(minimal)).toEqual(JOURNEY_WORKLOAD);
+		const scenarios = JSON.parse(readFileSync(join(minimal, "tests", "live", "scenarios.json"), "utf8")) as { id: string }[];
+		expect(scenarios.map(row => row.id)).toEqual([...MINIMAL_SCENARIOS]);
+	} finally { owned.cleanup(); }
+}, fixtureDeadlineS(120) * 1000);
+
 
 test("KITUPDATELOAD1: a candidate scenario that cannot pass names its FAIL line in postcheck_detail; a passing run has none", async () => {
 	const owned = ownedTmp("kit-update-fail-lines", { root: scratch });

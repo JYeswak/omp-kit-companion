@@ -17,5 +17,4 @@ tests/cli/release-local.test.ts	262	runs the release-local pipeline
 tests/cli/release-next-version.test.ts	214	computes the next version from history
 tests/cli/kit-update-nplus-two.test.ts	159	updates across two releases
 tests/cli/check-pushed-beads.test.sh	151	walks pushed bead ids over a fixture history
-tests/cli/scratch-kitlib.test.ts	117	scratch allocation and reclamation
 tests/cli/scratch-orphan-reap-signals.test.ts	107	orphan reaping under signals
