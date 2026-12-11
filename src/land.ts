@@ -1719,7 +1719,8 @@ async function publishQualifiedCandidate(
 		if (published && pushedSha !== null)
 			recordLandTipEvent(repo, { event: "PUBLISHED", candidate: pushedSha, base, mode: input.pushRepo === undefined ? "patch" : "exact-parent", elapsed_ms: Math.ceil(performance.now() - input.gateStartedAt) });
 		const overall = published ? "PUSHED" : checkUnavailable || fullSuiteUnavailable || pushUnverified ? "UNRUN" : "REFUSED";
-		const phases = landPhaseEvidence(repo, candidate, convergenceStarted, convergence);
+		// Exact-parent success reports the post-reconcile observation instead.
+		const phases = published && input.pushRepo !== undefined ? undefined : landPhaseEvidence(repo, candidate, convergenceStarted, convergence);
 		const suiteFailure = fullSuiteVerdict === "FAIL" || fullSuiteVerdict === "UNRUN" ? fullSuiteError(fullSuiteVerdict) : undefined;
 		// LANDTIPEVENTS1: the gate ran and the parent moved under it; elapsed_ms is the discarded time.
 		if (convergence.reason === "EXACT_PARENT_CHANGED")

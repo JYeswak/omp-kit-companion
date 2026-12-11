@@ -32,8 +32,11 @@ test("bounded-admission publishes the hosted candidate without entering the lega
 	const data = outcome.body.data as {
 		timing_ms: { total: number; tip_lock: number; attempts: Record<string, number>[] };
 		convergence: { transport_ms: { push: number; hosted_verify: number } };
+		phases: { publication: string; observed_publication_head: string };
 	};
 	const { total, tip_lock, attempts } = data.timing_ms;
+	expect(data.phases.publication).toBe("APPLIED");
+	expect(data.phases.observed_publication_head).toBe(setup.reviewed);
 	expect(attempts).toHaveLength(1);
 	const attempt = attempts[0]!;
 	for (const stage of ["parent_export", "admission", "checkout_construct", "publication", "canonical_catch_up", "post_push_evidence", "checkout_release"]) {
