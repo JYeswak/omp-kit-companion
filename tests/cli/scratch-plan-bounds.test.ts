@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { applyUnowned, inspectOne, planScratch, type InspectDeps } from "../../src/scratch.ts";
 import { runSync } from "../../src/kitlib/run.ts";
@@ -260,6 +260,36 @@ test("SCRATCHPLANBOUND1: every discovered dir keeps a row, and the cursor carrie
 		}
 		expect(plan.scanComplete, "the cursor must finish the walk rather than restart it").toBe(true);
 		expect([...judged].sort()).toEqual(onDisk);
+	} finally {
+		f.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
+
+test("SCRATCHPLANBOUND1: a cursor dir deleted between passes does not restart the walk", () => {
+	const f = fixture();
+	try {
+		const labels = Array.from({ length: 6 }, (_, index) => `gone-${index}`);
+		for (const label of labels) mkdirSync(join(f.root, label));
+		const onDisk = labels.map(label => join(f.root, label)).sort();
+		const limits = { entryBudget: 2, planMs: 60_000 };
+		const first = planScratch(f.home, f.deps, limits);
+		const judgedFirst = first.sessions.filter(row => row.reason !== "scratch-plan-unvisited").map(row => row.dir).sort();
+		expect(judgedFirst.length).toBe(2);
+		// The previous run's apply step can delete the dir the cursor stopped on (dead owner). The next run
+		// must resume after its NAME, not restart at the head of the root.
+		rmSync(judgedFirst[judgedFirst.length - 1]!, { recursive: true, force: true });
+		const judged = new Set(judgedFirst);
+		let plan = planScratch(f.home, f.deps, limits);
+		expect(plan.sessions.filter(row => row.reason !== "scratch-plan-unvisited").map(row => row.dir))
+			.not.toContain(judgedFirst[0]);
+		for (let pass = 0; pass < 8 && !plan.scanComplete; pass++) {
+			for (const row of plan.sessions) if (row.reason !== "scratch-plan-unvisited") judged.add(row.dir);
+			plan = planScratch(f.home, f.deps, limits);
+		}
+		for (const row of plan.sessions) if (row.reason !== "scratch-plan-unvisited") judged.add(row.dir);
+		expect(plan.scanComplete, "the walk must finish despite the deleted cursor dir").toBe(true);
+		const remaining = onDisk.filter(dir => existsSync(dir));
+		expect([...judged].sort()).toEqual(expect.arrayContaining(remaining));
 	} finally {
 		f.cleanup();
 	}

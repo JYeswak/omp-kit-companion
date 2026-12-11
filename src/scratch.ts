@@ -5439,21 +5439,35 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 	for (const root of visitRoots) {
 		const names = (rootNames.get(root) ?? readRoot(root)).filter(name => name !== QUARANTINE_LOCAL_DIR).sort();
 		if (!unreadableRoots.has(root) && names.length === 0) scannedRoots.add(root);
-		const from = cursorRoot === root && cursor !== null ? names.findIndex(name => join(root, name) === cursor) + 1 : 0;
+		// Resume by ORDER, not by finding the stored path: the previous run's apply step can delete the
+		// cursor dir (dead owner), and a missing name used to mean "start over", re-judging the head of a
+		// wide root on every run forever. Sorted names make "after the cursor's name" well-defined even when
+		// that name is gone; -1 means every remaining name sorts before it, i.e. nothing is left.
+		const mark = cursorRoot === root && cursor !== null ? basename(cursor) : null;
+		const from = mark === null ? 0 : (() => {
+			const after = names.findIndex(name => name > mark);
+			if (after >= 0) return after;
+			return names[names.length - 1] !== undefined && names[names.length - 1]! <= mark ? names.length : 0;
+		})();
 		for (const name of names.slice(from)) {
 			const dir = join(root, name);
 			if (unvisited > 0 || stopped() || started >= budget) { noteUnvisited(dir); continue; }
 			started++;
+			// Advance the cursor only for a dir whose nested children were fully visited: a parent cut off
+			// mid-children must be re-walked, not skipped by the cursor's next pass.
+			const advance = cursor;
 			cursor = dir;
 			visit(dir, root);
 			scannedRoots.add(root);
 			// The same stream finds immediate nested work dirs; no second scan of wide session dirs.
 			if (measuredPath === dir) {
+				let cutOff = false;
 				for (const child of measurement?.nested ?? []) {
-					if (unvisited > 0 || stopped() || started >= budget) { unvisited++; continue; }
+					if (unvisited > 0 || stopped() || started >= budget) { cutOff = true; unvisited++; continue; }
 					started++;
 					visit(join(dir, child), root, false);
 				}
+				if (cutOff) cursor = advance;
 			}
 		}
 	}
@@ -5468,7 +5482,9 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 		: scratchOrphanDecisions(home, { ...snapDeps, scopedLsof: scoped.probe }, { ...scoped, starts });
 	const bunBuildCandidates = stopped() ? [] : inspectBunBuildFiles(entries, snapDeps);
 	const buckets = quarantineBuckets(home, deps.now ?? Date.now(), undefined, new Set(), { roots, measure, stopped });
-	const scanComplete = unvisited === 0 && !rootUnreadable && (cursor === null || started === 0 || !stopped());
+	// A run that ran out of time before the post-walk phases (orphans, bun builds, quarantine buckets) cannot
+	// call the census complete, even when every root name was consumed.
+	const scanComplete = unvisited === 0 && !rootUnreadable && !stopped();
 	// Persist the resume point: the next run starts after the last dir this one inspected, and a finished
 	// walk clears it. The roots map keeps the per-root staleness ordering the starve fix already uses.
 	try {
