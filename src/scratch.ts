@@ -11,6 +11,7 @@ import { loadFactor } from "./kitlib/load.ts";
 import { runSync } from "./kitlib/run.ts";
 import { runSyncToFile } from "./kitlib/run-file-sink.ts";
 import { ownedTmpRoot } from "./kitlib/tmp.ts";
+import { previewText } from "../extensions/secret-output-guard.ts";
 
 /**
  * Scratch reaper (S2): plan/apply over operator scratch, ported from
@@ -877,13 +878,36 @@ export function lsofClear(dir: string, run: ScratchRunner, timeoutMs = 0): boole
 	return false;
 }
 
+function lsofInodeWarning(stderr: string, dir: string): string {
+	const prefix = "lsof: WARNING: can't opendir(";
+	const suffix = "): Permission denied";
+	for (const line of stderr.split("\n")) {
+		if (!line.startsWith(prefix) || !line.endsWith(suffix)) continue;
+		const path = line.slice(prefix.length, -suffix.length);
+		if (!path.startsWith(dir + sep)) continue;
+		const child = path.slice(dir.length + 1);
+		if (child !== "" && resolve(dir, child) === path)
+			return `final inode proof: permission denied at ${JSON.stringify(previewText(child, 350))}`;
+	}
+	return "final inode proof: lsof reported a warning or error";
+}
+
 /** Inode-aware veto for descriptors opened through a different hard link. */
-function lsofInodeFields(dir: string, run: ScratchRunner, timeoutMs: number): string | null {
+function lsofInodeFields(dir: string, run: ScratchRunner, timeoutMs: number, onFailure?: (detail: string) => void): string | null {
 	try {
 		const out = run(["lsof", "-nP", "-O", "+w", "-x", "f", "-F0p", "+D", dir], { timeoutMs });
-		if (out.timedOut || out.truncated || out.stderr !== "" || (out.code !== 0 && out.code !== 1)) return null;
-		return out.stdout !== "" || out.code === 1 ? out.stdout : null;
+		if (out.timedOut || out.truncated || out.stderr !== "" || (out.code !== 0 && out.code !== 1)) {
+			onFailure?.(out.timedOut ? `final inode proof timed out (${timeoutMs} ms)`
+				: out.truncated ? "final inode proof output was truncated"
+				: out.stderr !== "" ? lsofInodeWarning(out.stderr, dir)
+				: `final inode proof: lsof exited ${String(out.code)}`);
+			return null;
+		}
+		if (out.stdout !== "" || out.code === 1) return out.stdout;
+		onFailure?.("final inode proof: lsof exited 0 without descriptor evidence");
+		return null;
 	} catch {
+		onFailure?.("final inode proof: lsof could not be run");
 		return null;
 	}
 }
@@ -907,10 +931,10 @@ function lsofInodePids(dir: string, run: ScratchRunner, timeoutMs: number): read
 	return pids;
 }
 
-function lsofInodesClear(dir: string, run: ScratchRunner, timeoutMs: number): boolean | null {
+function lsofInodesClear(dir: string, run: ScratchRunner, timeoutMs: number, onFailure?: (detail: string) => void): boolean | null {
 	// Only zero bytes prove absence. Nonempty output can veto retirement but
 	// cannot identify a holder for signaling without the strict PID parser.
-	const fields = lsofInodeFields(dir, run, timeoutMs);
+	const fields = lsofInodeFields(dir, run, timeoutMs, onFailure);
 	return fields === null ? null : fields === "";
 }
 
@@ -3699,8 +3723,12 @@ ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin
 		return restore(lsofFailure === "" ? result : { ...result, detail: `${result.detail}; system snapshot: ${lsofFailure}; scoped lsof unavailable` });
 	}
 	if (!clear) return restore(held("now-held-open-fds"));
-	const inodeClear = lsofInodesClear(staged, deps.run, deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS);
-	if (inodeClear === null) return restore(held("now-held-lsof-unavailable"));
+	let inodeFailure: string | undefined;
+	const inodeClear = lsofInodesClear(staged, deps.run, deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS, detail => { inodeFailure = detail; });
+	if (inodeClear === null) {
+		const result = held("now-held-lsof-unavailable");
+		return restore({ ...result, detail: `${result.detail}; ${inodeFailure ?? "final inode proof unavailable"}` });
+	}
 	if (!inodeClear) return restore(held("now-held-open-fds"));
 	if (task?.stillAbandoned && !task.stillAbandoned()) return restore(held("task-scratch-creator-active-or-unverified"));
 	// Rebind the directory and owner after the potentially slow observation.

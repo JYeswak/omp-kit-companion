@@ -4,7 +4,7 @@
 // marked dir and is NOT success (ok false, now-held-*); --now is refused without a bin, on free-prose owners, and never
 // touches a hold.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { readdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { applyScratch, createScratch, defaultRunner, inspectOne, LSOF_TIMEOUT_MS, quarantineDir, quarantineEntryFor, releaseScratch, reapLogPath, lsofClear, takeLsofSnapshot,
@@ -443,6 +443,32 @@ test.each([
 		.toMatchObject({ ok: false, changed: true, reason: "now-held-lsof-unavailable" });
 	expect(readFileSync(payload, "utf8")).toBe("preserve");
 	expect(existsSync(join(dir, ".omp-kit-release"))).toBe(true);
+});
+
+test.each(["permission", "timeout"] as const)("final-inode-diagnostic: %s keeps the original released tree", (failure) => {
+	// Exclusive retirement rename is supported on physical scratch, not an ovnfs checkout's NFS.
+	const work = ownedTmp("now-inode-proof").path;
+	cleanup.push(work);
+	const physical = realpathSync(work);
+	const root = join(physical, "var", "agent-tmp");
+	mkdirSync(root, { recursive: true, mode: 0o700 });
+	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n").replace(`repo=${repo}\n`, `repo=${physical}\n`), "work", root);
+	const payload = join(dir, "payload");
+	writeFileSync(payload, "preserve");
+	const run: ScratchRunner = (argv) => {
+		if (argv[0] !== "lsof" || !argv.includes("+D")) return clearRun(argv);
+		if (failure === "timeout") return { code: null, stdout: "", stderr: "", timedOut: true };
+		return { code: 1, stdout: "", stderr: `lsof: WARNING: can't opendir(${argv.at(-1)}/child/perm-probe2): Permission denied\nUNRELATED_STDERR_SENTINEL\n` };
+	};
+	const held = releaseScratch(dir, home, deps({ run }), { bin: "throwaway", now: true });
+	expect(held).toMatchObject({ ok: false, changed: true, dir, reason: "now-held-lsof-unavailable" });
+	expect(readFileSync(payload, "utf8")).toBe("preserve");
+	expect(existsSync(join(dir, ".omp-kit-release"))).toBe(true);
+	expect(held.detail).toContain(failure === "timeout" ? "final inode proof timed out" : 'permission denied at "child/perm-probe2"');
+	expect(held.detail).not.toContain("UNRELATED_STDERR_SENTINEL");
+	expect(releaseScratch(dir, home, deps(), { bin: "throwaway", now: true }))
+		.toMatchObject({ ok: true, reason: "owner-released-deleted" });
+	expect(existsSync(dir)).toBe(false);
 });
 
 function stagedReleasePath(dir: string): string {
