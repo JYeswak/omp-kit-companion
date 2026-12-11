@@ -22,33 +22,5 @@
 # An omp-kit preflight verb should wrap this entrypoint, not fork it.
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-PYTHONDONTWRITEBYTECODE=1 "$here/commit-preflight.py" "$@"
-
-# Preserve literal path arguments while selecting the existing CLI's message
-# and --files list. --tests remains the Python runner's responsibility.
-prepare_gate() {
-	message=
-	mode=
-	first=1
-	for arg in "$@"; do
-		if [ "$first" -eq 1 ]; then set --; first=0; fi
-		case "$arg" in
-			--message) mode=message ;;
-			--files) mode=files ;;
-			--tests) mode=tests ;;
-			*)
-				case "$mode" in
-					message) message=$arg; mode= ;;
-					files) set -- "$@" "$arg" ;;
-				esac
-				;;
-		esac
-	done
-	[ -n "$message" ] || return 0
-	if [ "$#" -gt 0 ]; then
-		sh "$here/check-commit-gate.sh" --prepare "$message" --files "$@"
-	else
-		sh "$here/check-commit-gate.sh" --prepare "$message"
-	fi
-}
-prepare_gate "$@"
+# One process owns the export and catches a signal sent to the command the caller started.
+exec python3 -B "$here/commit-preflight.py" --prepare-fresh-gate "$@"
