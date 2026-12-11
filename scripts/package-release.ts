@@ -61,7 +61,7 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/ladder.sh", "scripts/test-case-report.sh", "scripts/limit-process-tree.sh", "scripts/rule_pipeline.py", "scripts/rule-class.ts", "scripts/runtime-adapter.sh",
 	"scripts/kitlib-manifest-pack.txt",
 	"scripts/foundations-runtime.mjs",
-	"scripts/check-flywheel-invariants.ts", "scripts/ttsr-harness.ts", "scripts/external-live.mjs", "docs/flywheel-invariants.tsv"];
+	"scripts/check-flywheel-invariants.ts", "scripts/ttsr-harness.ts", "scripts/external-live.mjs", "docs/flywheel-invariants.tsv","scripts/skillpick/common.py","scripts/skillpick/corpus.py","scripts/skillpick/build_index.py","scripts/skillpick/sections.py","scripts/skillpick/query.py","scripts/skillpick/drift.py","scripts/skillpick/frontmatter.py","scripts/skillpick/check_offsets.py"];
 const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"extensions/fleet-guard.ts": "FLEET_GUARD_BUNDLE_FAILED",
 	"extensions/dcg-tool-bridge.ts": "DCG_TOOL_BRIDGE_BUNDLE_FAILED",

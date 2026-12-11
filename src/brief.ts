@@ -258,8 +258,14 @@ export function briefRows(contract: BriefContract): string[] {
 	return rows;
 }
 
+/** SKILLPICK1: the brief tells a worker to pick its skill sections first. Measured 2026-12-10: sections
+ * cost 2,082 prompt chars median against 296,487 for the description catalog, at 13/20 vs 3/20 correct
+ * (skill-library-growth-ij5e). One line, before the expensive reading. */
+const BRIEF_SKILLS_STEP = "Skills: `omp-kit skills find \"<the task in a few words>\" --json` returns ranked skills; add `--sections` to get the exact SKILL.md sections to read, with sha256 and a stale flag. Load those sections instead of whole skill files.";
+
 export function renderBrief(contract: BriefContract, candidates: readonly BriefCandidate[] = []): string {
 	return [`Gate contract: ${contract.repo} (every hook reports all findings at once; fix every one, then retry once)`, ...briefRows(contract),
+		BRIEF_SKILLS_STEP,
 		BRIEF_SCRATCH_STEP,
 		...candidates.map(row => `${row.review} ${row.path}:${row.line}\n${row.hunk}`), contract.marker].join("\n");
 }

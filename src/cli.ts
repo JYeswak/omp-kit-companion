@@ -143,7 +143,7 @@ import { briefContract, briefCandidates, renderBrief } from "./brief.ts";
 import { buildExplainReport } from "./explain.ts";
 import { toolsVerifyCommand } from "./tools-manifest.ts";
 import { TOOL_UPDATE_LOOKUP_CODE, runToolUpdate, toolsUpdateCommand } from "./tool-update.ts";
-import { skillsCanaryCommand, skillsFindCommand, skillsManualCommand } from "./skills-cli.ts";
+import { skillsCanaryCommand, skillsFindCommand, skillsIndexCommand, skillsManualCommand } from "./skills-cli.ts";
 import { checkFrontend } from "../skills/frontend-foundations/scripts/check.mjs";
 import { selftestFrontend } from "../skills/frontend-foundations/scripts/check-selftest.mjs";
 
@@ -171,6 +171,7 @@ const handlers = new Map<string, CommandHandler>();
 registerCommandHandler("tools verify", toolsVerifyCommand);
 registerCommandHandler("tools update", toolsUpdateCommand);
 registerCommandHandler("skills find", skillsFindCommand);
+registerCommandHandler("skills index", skillsIndexCommand);
 registerCommandHandler("skills manual", skillsManualCommand);
 registerCommandHandler("skills canary-report", skillsCanaryCommand);
 registerCommandHandler("frontend check", frontendCheckCommand);

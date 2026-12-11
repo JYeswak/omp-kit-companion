@@ -1,7 +1,9 @@
 /** `omp-kit skills`: find an installed skill by task; generate the manualSkills list that keeps a small core in the catalog. */
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
-import { readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { releaseRoot } from "./paths.ts";
+import { existsSync, readFileSync } from "node:fs";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import type { Command, DataSchema } from "./commands.ts";
 import { applyMutation, inspectPendingMutations, undoMutation } from "./mutations.ts";
@@ -23,6 +25,14 @@ const findSchema: DataSchema = { type: "object", required: ["overall", "query", 
 	overall: { enum: ["OK"] }, query: { type: "string" }, strong: { type: "boolean" }, elapsed_ms: { type: "number" },
 	hits: { type: "array", items: { type: "object", required: ["name", "description", "uri", "score", "confidence"] } },
 	index: { type: "object", required: ["skills", "source", "reason", "age_s", "stale"] },
+} };
+const indexSchema: DataSchema = { type: "object", required: ["overall"], properties: {
+	overall: { enum: ["OK"] }, corpus: { type: "string" }, index: { type: "string" },
+	skills: { type: "number" }, sections: { type: "number" }, elapsed_ms: { type: "number" },
+} };
+const sectionsSchema: DataSchema = { type: "object", required: ["overall", "sections"], properties: {
+	overall: { enum: ["OK"] }, sections: { type: "array", items: { type: "object" } },
+	chars_total: { type: "number" }, tokens_est: { type: "number" }, corpus: { type: "string" },
 } };
 const manualSchema: DataSchema = { type: "object", required: ["overall", "action", "profile", "core", "patterns", "total", "hidden", "catalog_before", "catalog_after"], properties: {
 	overall: { enum: ["PLAN", "APPLIED", "NO_CHANGE"] }, action: { enum: ["PLAN", "APPLIED", "NO_CHANGE"] }, profile: { type: "string" },
@@ -49,8 +59,17 @@ export const SKILLS_COMMAND: Command = {
 			{ name: "--bm25", description: "Rank with BM25F alone; by default nomic-embed-text vectors from the local Ollama are fused in when they answer within 150 ms" },
 			{ name: "--root", value: "DIR", repeatable: true, description: "Index <DIR>/<skill>/SKILL.md directories instead of asking omp skill list (fixtures, other stores)" },
 			{ name: "--cache", value: "FILE", description: "Index cache file (default $XDG_CACHE_HOME/omp-kit/skill-find/index-v1-<profile>.json)" },
+			{ name: "--sections", description: "Return the exact SKILL.md sections to load for these hits instead of whole skills (needs `omp-kit skills index`)" },
+			{ name: "--corpus", value: "FILE", description: "Section corpus to read (default $HOME/.local/state/omp-kit/skillpick/corpus.jsonl)" },
 		],
 		example: "omp-kit skills find worktree isolation for a risky experiment --json", runnable: false, dataSchema: findSchema,
+	}, {
+		name: "index", description: "Build the section corpus and BM25 index that `skills find --sections` reads: every SKILL.md under the skill homes, split into sections with byte offsets, sha256 and mtime",
+		usage: "skills index [--root DIR]... [--out DIR]", flags: [
+			{ name: "--root", value: "DIR", repeatable: true, description: "Skill home to index (default: the conventional skill homes under $HOME)" },
+			{ name: "--out", value: "DIR", description: "Artifact directory (default $HOME/.local/state/omp-kit/skillpick)" },
+		],
+		example: "omp-kit skills index --json", runnable: false, dataSchema: indexSchema,
 	}, {
 		name: "canary-report", description: "Read-only: join the skill_search query log with a profile's session transcripts to show searches per session, searches with no read afterwards, hidden skills read via search vs by name, and hidden skills read with no search (possible misses)",
 		usage: "skills canary-report [--profile NAME] [--since DAYS] [--root DIR]...", flags: [
@@ -91,6 +110,94 @@ function integer(value: string | true | undefined, name: string, min: number, ma
 	return parsed;
 }
 
+const SKILLPICK_STATE = join(homedir(), ".local", "state", "omp-kit", "skillpick");
+
+function skillpickScript(name: string): string | null {
+	// Shipped helpers live beside this module in a release, and in the source checkout otherwise
+	// (Bun.main ends in .ts there), which keeps the tests independent of an installed release.
+	const roots = [resolve(dirname(fileURLToPath(import.meta.url)), "..")];
+	try {
+		roots.push(releaseRoot(process.execPath));
+	} catch {
+		// A source checkout runs under a plain bun binary; the module-relative root still holds the helpers.
+	}
+	for (const root of roots) {
+		const path = join(root, "scripts", "skillpick", name);
+		if (existsSync(path)) return path;
+	}
+	return null;
+}
+
+async function runPython(argv: string[], deadline_s: number, env: NodeJS.ProcessEnv = process.env) {
+	const started = performance.now();
+	const result = await run(argv, { deadline_s, env, max_output_bytes: 8 << 20, max_total_bytes: 16 << 20 });
+	const dec = new TextDecoder();
+	return { rc: result.rc, out: dec.decode(result.stdout).trim(), err: dec.decode(result.stderr).trim(),
+		ms: Math.round((performance.now() - started) * 10) / 10, timed_out: Boolean(result.timed_out) };
+}
+
+async function sectionsFor(query: string, request: ParsedCommand, roots: readonly string[], limit: number): Promise<CliResult> {
+	const script = skillpickScript("query.py");
+	if (!script) return refuse("SKILLS_SECTIONS_UNAVAILABLE", "This kit release does not carry scripts/skillpick/query.py", "Install a release that ships the skillpick helpers, or drop --sections.");
+	// The index lives beside the corpus that produced it (that is what `skills index --out DIR`
+	// writes), so an explicit --corpus decides the index directory too.
+	const corpusFlag = text(request.flags.get("--corpus"));
+	const dir = text(request.flags.get("--out")) ?? (corpusFlag ? dirname(corpusFlag) : SKILLPICK_STATE);
+	const corpus = corpusFlag ?? join(dir, "corpus.jsonl");
+	if (!existsSync(corpus)) return refuse("SKILLS_SECTIONS_NO_CORPUS", `No section corpus at ${corpus}`, "Run `omp-kit skills index` first.");
+	const r = await runPython(["python3", script, "--query=" + query, "--k", String(limit),
+		"--index", dir, ...roots.flatMap(root => ["--home", root]), "--sections", "--json"], 120);
+	if (r.timed_out) return refuse("SKILLS_SECTIONS_TIMEOUT", "Section selection exceeded its deadline", "Run `omp-kit skills index` to rebuild the corpus.");
+	if (r.rc === 4) return refuse("SKILLS_SECTIONS_NO_CORPUS", r.err || "No section corpus", "Run `omp-kit skills index` first.");
+	// 3 is the honest abstain: no skill applies, and that is an answer, not a failure.
+	if (r.rc !== 0 && r.rc !== 3) return refuse("SKILLS_SECTIONS_FAILED", r.err || "Section selection failed", "Run `omp-kit skills index` and retry.");
+	let parsed: unknown;
+	try { parsed = JSON.parse(r.out.split("\n").pop() ?? ""); } catch { return refuse("SKILLS_SECTIONS_BAD_OUTPUT", "Section selection returned invalid JSON", "Run `omp-kit skills index` and retry."); }
+	const body = parsed as { results?: Array<{ skill?: string; stale?: boolean }>; chars_total?: number;
+		tokens_est?: number; abstain?: boolean; latency_ms?: number; index_sha?: string };
+	const sections = body.results ?? [];
+	return { code: 0, data: { overall: "OK", sections, abstain: Boolean(body.abstain),
+		chars_total: body.chars_total ?? 0, tokens_est: body.tokens_est ?? 0, corpus,
+		stale: sections.some(section => Boolean(section.stale)),
+		index_sha: body.index_sha, elapsed_ms: body.latency_ms ?? r.ms }, verification: "PERFORMED" };
+}
+
+export async function skillsIndexCommand(request: ParsedCommand): Promise<CliResult> {
+	const corpusScript = skillpickScript("corpus.py"), buildScript = skillpickScript("build_index.py");
+	if (!corpusScript || !buildScript) return refuse("SKILLS_INDEX_UNAVAILABLE", "This kit release does not carry the skillpick builders", "Install a release that ships scripts/skillpick/.");
+	const roots = (text(request.flags.get("--root")) ?? "").split("\n").filter(Boolean);
+	if (roots.some(root => !isAbsolute(root))) return refuse("SKILLS_USAGE", "--root must be an absolute directory", "Pass absolute --root directories.");
+	const out = text(request.flags.get("--out"));
+	if (out !== undefined && (!isAbsolute(out) || resolve(out) !== out)) return refuse("SKILLS_USAGE", "--out must be an absolute normalized path", "Pass an absolute artifact directory.");
+	const dir = out ?? SKILLPICK_STATE;
+	const corpus = join(dir, "corpus.jsonl");
+	const corpusArgs = ["python3", corpusScript, "--out", corpus, "--report", join(dir, "corpus-report.json")];
+	for (const root of roots) corpusArgs.push("--home", root);
+	// The builders take their homes from the environment, never from a built-in default, so the
+	// corpus and every later staleness check answer for exactly the homes named here.
+	// Homes come from --root, the documented OMP_KIT_SKILL_HOMES setting, or the kit's own
+	// discovery, so nothing here hardcodes one machine's layout.
+	const homeList = roots.length ? roots
+		: (process.env.OMP_KIT_SKILL_HOMES ?? "").split(":").filter(Boolean);
+	// No built-in default: a machine-local path must not be the kit's answer, and OMP discovery
+	// returns the release's bundled set, not the installed library. Refuse loudly instead (G7).
+	if (homeList.length === 0) {
+		return refuse("SKILLS_INDEX_NO_HOMES",
+			"No skill homes: pass --root or set OMP_KIT_SKILL_HOMES",
+			"Run `omp-kit skills index --root <absolute skill home>` (repeat --root for each home).");
+	}
+	const configure: NodeJS.ProcessEnv = { ...process.env, OMP_KIT_SKILL_HOMES: homeList.join(":") };
+	const c = await runPython(corpusArgs, 300, configure);
+	if (c.timed_out || c.rc !== 0) return refuse("SKILLS_INDEX_CORPUS_FAILED", c.err || "The corpus build did not finish", "Read corpus-report.json for the named parse failures.");
+	// Every root, not roots[0]: the stamp must cover the same homes the corpus does.
+	const b = await runPython(["python3", buildScript, "--corpus", corpus, "--out", dir,
+		...homeList.flatMap(root => ["--home", root])], 300, configure);
+	if (b.timed_out || b.rc !== 0) return refuse("SKILLS_INDEX_FAILED", b.err || "The index build did not finish", "Inspect the artifact directory and retry.");
+	let built: Record<string, unknown> = {};
+	try { built = JSON.parse(b.out.split("\n").pop() ?? "{}"); } catch { built = {}; }
+	return { code: 0, data: { overall: "OK", corpus, index: dir, skills: built.skills ?? 0, sections: built.sections ?? 0, elapsed_ms: c.ms + b.ms }, verification: "PERFORMED" };
+}
+
 export async function skillsFindCommand(request: ParsedCommand): Promise<CliResult> {
 	const query = (request.argument ?? "").trim();
 	if (query.length < 2) return refuse("SKILLS_USAGE", "skills find needs a query of at least two characters", "Run omp-kit skills find <task in a few words>.");
@@ -102,6 +209,9 @@ export async function skillsFindCommand(request: ParsedCommand): Promise<CliResu
 	if (roots.some(root => !isAbsolute(root))) return refuse("SKILLS_USAGE", "--root must be an absolute directory", "Pass absolute --root directories.");
 	try {
 		const started = performance.now();
+		// --sections is answered by one SKILLPICK process: it ranks and returns the text, so this
+		// path does not need the separate finder at all (two interpreter starts became one).
+		if (request.flags.has("--sections")) return await sectionsFor(query, request, roots, limit ?? DEFAULT_LIMIT);
 		const { index, status } = await loadIndex({ ...(cache ? { cachePath: cache } : {}), ...(roots.length ? { roots } : {}), refresh: request.flags.has("--refresh") });
 		const bm25Only = request.flags.has("--bm25");
 		const { result, embed } = bm25Only
