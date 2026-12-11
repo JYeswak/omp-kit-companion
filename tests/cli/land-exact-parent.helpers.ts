@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { command, fixture, git, remoteHead, repoRoot, scratch } from "./private-index-land.helpers.ts";
+import { command, fixture, git, registerPushCheck, remoteHead, repoRoot, scratch } from "./private-index-land.helpers.ts";
 
 /** LANDSIBLING1 (ompkit-1ra0d.218.2): a fake ovnfs that models `new --name N --rev R` as a full copy of the calling
  * repository (hooks, config and refs included, as the real checkout carries them) detached at R, and `rm N`. */
@@ -60,7 +60,7 @@ export function writeExactParentGate(work: string, body: string, log: string | n
 }
 
 /** Local main holds two unpushed commits; the reviewed commit is built directly on the origin tip on a side branch. */
-export function exactParentSetup(secretIn: "reviewed" | "held" | null = null, baseGate: string | null = null): ExactParentSetup {
+export function exactParentSetup(secretIn: "reviewed" | "held" | null = null, baseGate: string | null = null, pushCheck?: string): ExactParentSetup {
 	const { work, fakeBin } = fixture();
 	installOnMainAndRangeScan(work);
 	writeExactParentGate(work, `printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`);
@@ -82,6 +82,7 @@ export function exactParentSetup(secretIn: "reviewed" | "held" | null = null, ba
 		git(work, ["commit", "-m", "feat(gate): the parent's own gate [test]"]);
 		git(work, ["-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "HEAD:refs/heads/main"]);
 	}
+	if (pushCheck !== undefined) registerPushCheck(work, pushCheck);
 	const bare = git(work, ["remote", "get-url", "origin"]).trim();
 	const base = remoteHead(work);
 	const id = globalThis.fixtureNumber++;

@@ -98,6 +98,42 @@ test("bounded-admission refuses a required guard that never completes without op
 	expect(readFileSync(setup.calls, "utf8")).toBe("");
 });
 
+test.each(["absent", "expired-required", "failed-required"] as const)("LANDNOSCRIPT1: %s preserves the exact push decision after admission", state => {
+	const marker = join(scratch, `land-required-${globalThis.fixtureNumber++}`);
+	const pushCheck = state === "absent" ? undefined : `#!/bin/sh\nprintf started > ${JSON.stringify(marker)}\nexit 1\n`;
+	const setup = exactParentSetup(null, admissionParent("printf 'FRESH-GATE: ADMISSION PASS commit=%s base=%s\\n' \"$3\" \"$5\""), pushCheck);
+	const late = state !== "failed-required";
+	if (late) {
+		const ovnfs = join(setup.fakeBin, "ovnfs");
+		writeFileSync(ovnfs, readFileSync(ovnfs, "utf8").replace("  new)\n", "  new)\n    sleep 5\n"));
+	}
+	const outcome = command(setup.work, ["--exact-parent", setup.reviewed, "--apply", "--yes"], setup.hold, {
+		amDir: setup.fakeBin,
+		gitEnv: { ...setup.env, OMP_KIT_RELEASE_VERDICT: "", OMP_KIT_LAND_EXACT_GATE_DEADLINE_S: late ? "4" : "30" },
+	});
+	const data = outcome.body.data as {
+		check: { status: string; reason?: string; candidate_sha: string | null; checked_sha: string | null };
+		phases: { observed_publication_head: string };
+		release_qualification?: string;
+		timing_ms: { attempts: { checkout_construct: number }[] };
+	};
+	if (late) expect(data.timing_ms.attempts[0]?.checkout_construct).toBeGreaterThan(4000);
+	if (state === "absent") {
+		expect(outcome.status, JSON.stringify(outcome.body.errors)).toBe(0);
+		expect(data.check).toMatchObject({ status: "SKIP", reason: "unregistered", candidate_sha: setup.reviewed, checked_sha: null });
+		expect(data.release_qualification).toBe("DEFERRED_TO_RELEASE");
+		expect(data.phases.observed_publication_head).toBe(setup.reviewed);
+		expect(remoteHead(setup.work)).toBe(setup.reviewed);
+	} else {
+		expect(outcome.status).toBe(late ? 77 : 1);
+		expect(responseCode(outcome.body)).toBe(late ? "LAND_CHECK_UNRUN" : "LAND_CHECK_FAILED");
+		expect(data.check.status).toBe(late ? "UNRUN" : "FAIL");
+		expect(existsSync(marker)).toBe(!late);
+		expect(remoteHead(setup.work)).toBe(setup.base);
+		expectUnpublished(setup, setup.reviewed);
+	}
+});
+
 test("parent-admission never enters the retired synchronous test lane", async () => {
 	const heavy = join(scratch, `legacy-gate-${globalThis.fixtureNumber}`);
 	const setup = exactParentSetup(null, admissionParent("printf 'FRESH-GATE: ADMISSION PASS commit=%s base=%s\\n' \"$3\" \"$5\""));

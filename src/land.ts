@@ -1696,7 +1696,11 @@ async function publishQualifiedCandidate(
 				if (input.pushRepo !== undefined && (candidateSha !== candidate || baseSha !== base))
 					return { allow: false, reason: "EXACT_PARENT_CHANGED" };
 				checkedCandidateSha = candidateSha;
-				checkResult = await runPushCheck(repo, baseSha, candidateSha, input.admissionDeadlineAt);
+				// Absence on this immutable parent needs no execution budget. Reuse it only after
+				// the private publisher has confirmed the same exact candidate and parent above.
+				checkResult = input.pushRepo !== undefined && checkPreflight.kind === "skip" && checkPreflight.result.reason === "unregistered"
+					? { ...checkPreflight.result, candidate_sha: candidateSha }
+					: await runPushCheck(repo, baseSha, candidateSha, input.admissionDeadlineAt);
 				const admission = pushCheckAdmission(checkResult);
 				if (!admission.allow) return admission;
 				// An explicitly requested inline suite cannot silently become a qualified release, or
@@ -3262,6 +3266,12 @@ async function landExactParentAttempt(
 	timing.preflight = gateStartedAt - attemptStarted;
 	const admission = parentAdmission(repo, base, gateStartedAt);
 	admission.timing = timing;
+	let checkPreflight = preparePushCheck(repo, base, undefined, admission.deadlineAt);
+	if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
+		const checkDiff = git(repo, ["diff", "--quiet", base, candidate, "--", `:(literal)${PUSH_CHECK_PATH}`],
+			undefined, admission.deadlineAt === undefined ? undefined : Math.max(1, admission.deadlineAt - performance.now()));
+		if (checkDiff.code === 1) checkPreflight = { kind: "skip", result: pushCheckResult("SKIP", "hash_changed", checkPreflight.result.sha256) };
+	}
 	const gateRefusal = await exactParentCandidateGate(repo, candidate, base, admission);
 	if (gateRefusal !== null) return gateRefusal;
 	const checkoutStarted = performance.now();
@@ -3310,12 +3320,6 @@ async function landExactParentAttempt(
 				result: refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be set to the commit: ${landGitDetail(switched)}`, "Nothing was published."),
 			};
 		} else {
-			let checkPreflight = preparePushCheck(repo, base, undefined, admission.deadlineAt);
-			if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
-				const checkDiff = git(repo, ["diff", "--quiet", base, candidate, "--", `:(literal)${PUSH_CHECK_PATH}`],
-					undefined, admission.deadlineAt === undefined ? undefined : Math.max(1, admission.deadlineAt - performance.now()));
-				if (checkDiff.code === 1) checkPreflight = { kind: "skip", result: pushCheckResult("SKIP", "hash_changed", checkPreflight.result.sha256) };
-			}
 			const publicationStarted = performance.now();
 			try {
 				result = await publishQualifiedCandidate(repo, {
