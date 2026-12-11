@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readdirSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readdirSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { Stats } from "node:fs";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import { run as kitlibRun } from "./kitlib/run.ts";
-import { probeIncarnationSync } from "./kitlib/proc.ts";
+import { incarnationSync, probeIncarnationSync } from "./kitlib/proc.ts";
 
 /** Native implementation based on git_converge.py (a58ef61, blob 9ffa2446cb6016132897059f4348028f468a98bb).
  * The .138 owner gate additionally covers every independently both-changed path, even equal results;
@@ -394,6 +394,60 @@ function applyConverge(repo: string, plan: Plan): { new_head: string; worktree_w
 	return { new_head: next, worktree_written: written, index_updated: updates.length, races };
 }
 type ConvergeLock = { path: string; ref: string; token: string };
+type LockScope = { dir: string; boot: string; dev: string; ino: string };
+const SCOPED_LOCK = "scope-v1:";
+const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function directoryIdentity(dir: string): { dev: string; ino: string } | null {
+	try {
+		const stat = statSync(dir, { bigint: true });
+		return stat.isDirectory() && stat.dev > 0n && stat.ino > 0n
+			? { dev: String(stat.dev), ino: String(stat.ino) } : null;
+	} catch (error) {
+		if (errno(error, "ENOENT") || errno(error, "EACCES") || errno(error, "EPERM") || errno(error, "ENOTDIR")) return null;
+		throw error;
+	}
+}
+async function lockScope(repo: string): Promise<LockScope | null> {
+	// Worktrees share refs in the common directory; path aliases cannot give a
+	// second owner authority over that directory. Device/inode alone can collide
+	// across hosts, so require positively identified execution in the same boot.
+	const dir = out(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	const identity = directoryIdentity(dir);
+	let boot = "";
+	if (process.platform === "darwin") {
+		const result = await kitlibRun(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], { deadline_s: 1, max_output_bytes: 128 });
+		if (result.rc === 0 && !result.killed && !result.timed_out && !result.truncated) boot = new TextDecoder().decode(result.stdout);
+	} else if (process.platform === "linux") {
+		try { boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8"); }
+		catch (error) { if (!errno(error, "ENOENT") && !errno(error, "EACCES") && !errno(error, "EPERM")) throw error; }
+	}
+	boot = boot.trim().toLowerCase();
+	return identity && BOOT_ID.test(boot) ? { dir, boot, ...identity } : null;
+}
+function casOwner(text: string, local: LockScope | null): number | "copied" | null {
+	const [pidText, stamp, ...extra] = text.trim().split("\n");
+	if (!pidText || !stamp || extra.length) throw unverifiedLock("Lock authority token is not verifiable");
+	if (!stamp.startsWith(SCOPED_LOCK)) return liveOwner(pidText);
+
+	const pid = Number(pidText);
+	let record: unknown;
+	try { record = JSON.parse(stamp.slice(SCOPED_LOCK.length)); }
+	catch { throw unverifiedLock("Lock authority scope is not valid JSON"); }
+	const { dir, boot, dev, ino, start, nonce } = (record ?? {}) as Partial<Record<keyof LockScope | "start" | "nonce", unknown>>;
+	if (!/^[1-9]\d*$/.test(pidText) || !Number.isSafeInteger(pid) ||
+		typeof dir !== "string" || !isAbsolute(dir) || dir.includes("\0") ||
+		typeof boot !== "string" || !BOOT_ID.test(boot) ||
+		typeof dev !== "string" || !/^[1-9]\d*$/.test(dev) ||
+		typeof ino !== "string" || !/^[1-9]\d*$/.test(ino) ||
+		typeof start !== "string" || !start || typeof nonce !== "string" || !BOOT_ID.test(nonce)) {
+		throw unverifiedLock("Lock authority scope is not verifiable");
+	}
+	if (!local || local.boot !== boot || local.dev !== dev) throw unverifiedLock("Lock authority boot or device cannot be matched");
+	if (local.ino === ino) return knownIncarnationOwner(pid, start);
+	const original = directoryIdentity(dir);
+	if (original?.dev !== dev || original.ino !== ino) throw unverifiedLock("Lock authority original Git directory cannot be matched");
+	return "copied";
+}
 function unverifiedLock(detail: string): Refused {
 	return new Refused("CONVERGE_LOCK_UNVERIFIED", [{ path: "", kind: "CONVERGE_LOCK_UNVERIFIED", detail }]);
 }
@@ -413,6 +467,9 @@ function liveIncarnationOwner(json: string): number | null {
 	try { metadata = JSON.parse(json); } catch { throw unverifiedLock("Lock metadata is not valid JSON {pid,start_time}"); }
 	const { pid, start_time: start } = (metadata ?? {}) as { pid?: unknown; start_time?: unknown };
 	if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || typeof start !== "string" || !start) throw unverifiedLock("Lock metadata is not valid JSON {pid,start_time}");
+	return knownIncarnationOwner(pid, start);
+}
+function knownIncarnationOwner(pid: number, start: string): number | null {
 	const probe = probeIncarnationSync({ pid, start });
 	if (probe.state === "unknown") throw unverifiedLock(`Unable to verify the lock owner's process incarnation: ${probe.evidence.reason}`);
 	return probe.state === "live" ? pid : null;
@@ -428,22 +485,34 @@ function releaseLock(repo: string, lock: ConvergeLock): void {
 		if (git(repo, ["update-ref", "-d", lock.ref, lock.token]).code !== 0) throw new Error("Converge lock authority changed before release");
 	}
 }
-function takeLock(repo: string): ConvergeLock {
+function takeLock(repo: string, local: LockScope | null): ConvergeLock {
 	const path = join(out(repo, ["rev-parse", "--absolute-git-dir"]), "git_converge.lock"), ref = "refs/omp-kit/converge-lock";
 	// Git serializes ref updates and compares the exact prior unique token. Unlike
 	// pathname check/unlink, stale takeover cannot delete a replacement owner's lock.
-	const token = out(repo, ["hash-object", "-w", "--stdin"], `${process.pid}\n${randomUUID()}\n`);
+	const nonce = randomUUID(), owner = local && incarnationSync(process.pid);
+	// Keep the numeric first line and a single nonce line so older readers
+	// still mutually exclude by PID. Only newer readers can prove a copy.
+	const stamp = owner ? SCOPED_LOCK + JSON.stringify({ ...local, start: owner.start, nonce }) : nonce;
+	const token = out(repo, ["hash-object", "-w", "--stdin"], `${process.pid}\n${stamp}\n`);
 	for (let attempt = 0; attempt < 20; attempt++) {
 		const observed = git(repo, ["rev-parse", "-q", "--verify", ref]);
 		if (observed.code !== 0 && observed.code !== 1) throw new Error(`git rev-parse lock authority: ${observed.err}`);
 		const previous = observed.code === 0 ? observed.out.toString().trim() : null;
+		let copied = false;
 		if (previous) {
 			const owner = git(repo, ["cat-file", "blob", previous]);
-			if (owner.code !== 0 || owner.out.toString().trim().split("\n").length !== 2) throw new Refused("CONVERGE_LOCK_UNVERIFIED", [{ path: "", kind: "CONVERGE_LOCK_UNVERIFIED", detail: "Lock authority token is not verifiable" }]);
-			const holder = liveOwner(owner.out.toString());
-			if (holder !== null) throw new Refused("CONVERGE_BUSY", [{ path: "", kind: "CONVERGE_BUSY", detail: `pid ${holder}` }]);
+			if (owner.code !== 0) throw unverifiedLock("Lock authority token is not verifiable");
+			const holder = casOwner(owner.out.toString(), local);
+			copied = holder === "copied";
+			if (typeof holder === "number") throw new Refused("CONVERGE_BUSY", [{ path: "", kind: "CONVERGE_BUSY", detail: `pid ${holder}` }]);
 		}
 		if (git(repo, ["update-ref", ref, token, previous ?? "0".repeat(token.length)]).code !== 0) { sleep(10); continue; }
+		// A native Git operation can replace a copied ref independently of
+		// this protocol. Do not touch the PID file if our claim was displaced.
+		if (copied) {
+			const claimed = git(repo, ["rev-parse", "-q", "--verify", ref]);
+			if (claimed.code !== 0 || claimed.out.toString().trim() !== token) throw new Refused("CONVERGE_BUSY");
+		}
 		let heldFile = false;
 		try {
 			// Admission for the incumbent PID-file protocol is serialized by our CAS
@@ -452,8 +521,9 @@ function takeLock(repo: string): ConvergeLock {
 				const text = readFileSync(path, "utf8");
 				// A dead CAS token also proves ownership of an interrupted empty PID-file write.
 				// Without that prior authority an empty file is not safely reclaimable.
-				const holder = !text.trim() && previous ? null : liveOwner(text);
+				const holder = !text.trim() && previous && !copied ? null : liveOwner(text);
 				if (holder !== null) throw new Refused("CONVERGE_BUSY", [{ path: "", kind: "CONVERGE_BUSY", detail: `pid ${holder}` }]);
+				if (copied) throw unverifiedLock("A copied lock token cannot authorize removing a local PID file");
 				unlinkSync(path);
 			} catch (error) { if (!errno(error, "ENOENT")) throw error; }
 			const fd = openSync(path, "wx", 0o644);
@@ -461,7 +531,8 @@ function takeLock(repo: string): ConvergeLock {
 			return { path, ref, token };
 		} catch (error) {
 			if (heldFile) unlinkSync(path);
-			if (git(repo, ["update-ref", "-d", ref, token]).code !== 0) throw new Error("Converge lock authority changed during failed admission", { cause: error });
+			const restore = copied && previous ? ["update-ref", ref, previous, token] : ["update-ref", "-d", ref, token];
+			if (git(repo, restore).code !== 0) throw new Error("Converge lock authority changed during failed admission", { cause: error });
 			throw error;
 		}
 	}
@@ -470,10 +541,10 @@ function takeLock(repo: string): ConvergeLock {
 const LOCK_POLL_MS = 500;
 /** Retry only a busy lock, and only until the deadline; every other refusal propagates at once. */
 async function takeLockWaiting(repo: string, waitMs: number): Promise<ConvergeLock> {
-	const deadline = Date.now() + waitMs;
+	const deadline = Date.now() + waitMs, local = await lockScope(repo);
 	for (;;) {
 		try {
-			return takeLock(repo);
+			return takeLock(repo, local);
 		} catch (error) {
 			if (!(error instanceof Refused) || error.reason !== "CONVERGE_BUSY" || Date.now() >= deadline) throw error;
 		}

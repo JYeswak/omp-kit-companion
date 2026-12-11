@@ -59,11 +59,13 @@ function hinted(oursLonger: boolean): World {
 /** Process-local command boundary fault injection: all Git operations and state are real.
  * No production hooks, module mocks, global PATH or global Git environment mutation.
  */
-function raced(w: World, when: "after_hash" | "before_ref" | "before_push" | "before_write" | "stale_push_readback", action: string, once = true, options: Partial<ConvergeOptions> = {}): ConvergeResult {
+function raced(w: World, when: "after_hash" | "before_ref" | "after_lock_ref" | "before_push" | "before_write" | "stale_push_readback", action: string, once = true, options: Partial<ConvergeOptions> = {}): ConvergeResult {
 	const bin = join(w.dir, "bin"); mkdirSync(bin);
 	const marker = join(w.dir, "calls"), wrapper = join(bin, "git");
 	const injection = join(bin, "inject.ts");
-	const triggerCommand = when === "after_hash" ? "hash-object" : when === "before_ref" ? "update-ref" : when === "before_write" ? "cat-file" : "push";
+	const triggerCommand = when === "after_hash" ? "hash-object" : when === "before_ref" || when === "after_lock_ref" ? "update-ref" : when === "before_write" ? "cat-file" : "push";
+	const after = when === "after_hash" || when === "after_lock_ref";
+	const ref = when === "after_lock_ref" ? "refs/omp-kit/converge-lock" : "refs/heads/main";
 	// Only the fault boundary needs a JS interpreter; every other operation is
 	// still real Git and can exec directly, preserving argv, stdin and status.
 	const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -80,16 +82,16 @@ function g(repo,...argv){const p=spawnSync(real,['-C',repo,...argv],{env,encodin
 function put(repo,path,bytes){writeFileSync(join(repo,path),bytes);}
 function local(repo,path,bytes,message='peer commit'){put(repo,path,bytes);g(repo,'commit','-q','--only','-m',message,'--',path);}
 function remote(path,bytes){put(b,path,bytes);g(b,'add','--',path);g(b,'commit','-q','-m','remote race');g(b,'push','-q','origin','main');}
-const trigger=command===${JSON.stringify(when === "after_hash" ? "hash-object" : when === "before_ref" ? "update-ref" : when === "before_write" ? "cat-file" : "push")} && (command!=='update-ref'||args.includes('refs/heads/main')) && (command!=='cat-file'||args.includes('--filters')) && (command!=='hash-object'||args.includes('--'));
+const trigger=command===${JSON.stringify(triggerCommand)} && (command!=='update-ref'||args.includes(${JSON.stringify(ref)})) && (command!=='cat-file'||args.includes('--filters')) && (command!=='hash-object'||args.includes('--'));
 function action(){let n=existsSync(marker)?Number(readFileSync(marker,'utf8')):0;if(${once}&&n>0)return;writeFileSync(marker,String(n+1));${action}}
-if(trigger&&${JSON.stringify(when)}!=='after_hash')action();
+if(trigger&&!${after})action();
 if (${when === "stale_push_readback"} && command === 'ls-remote' && existsSync(marker+'.old') && !existsSync(marker+'.stale')) {
 	writeFileSync(marker+'.stale', readFileSync(marker+'.old'));
 	process.stdout.write(readFileSync(marker+'.old','utf8')+'\\trefs/heads/main\\n');
 	process.exit(0);
 }
 const p=spawnSync(real,args,{env:process.env,input:readFileSync(0)});
-if(trigger&&${JSON.stringify(when)}==='after_hash')action();
+if(trigger&&${after}&&p.status===0)action();
 process.stdout.write(p.stdout??'');process.stderr.write(p.stderr??'');process.exit(p.status??1);
 `);
 	chmodSync(wrapper, 0o755);
@@ -322,6 +324,88 @@ test("dead CAS authority is replaced using its exact token, not its pathname", a
 	git(w.a, "update-ref", "refs/omp-kit/converge-lock", token.stdout.trim()); put(w.a, ".git/git_converge.lock", String(pid)); remote(w, "f1", "remote\n");
 	expect((await apply(w)).applied).toBe(true); expect(read(w.a, "f1")).toBe("remote\n"); expect(git(w.a, "for-each-ref", "--format=%(refname)", "refs/omp-kit/converge-lock")).toBe("");
 });
+test("SAVEFAST3: only a proved copy bypasses the live canonical lease", async () => {
+	const canonical = world(), privateRepo = world(), ref = "refs/omp-kit/converge-lock";
+	const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+	const canonicalRun = convergeRepository({ repo: canonical.a, push: true, beforePush: async () => {
+		entered.resolve();
+		await finish.promise;
+		return { allow: false, reason: "fixture finished" };
+	} });
+	try {
+		await Promise.race([entered.promise, canonicalRun.then(result => { throw new Error(`Lock fixture did not enter beforePush: ${JSON.stringify(result)}`); })]);
+		const original = git(canonical.a, "rev-parse", ref);
+		const canonicalFile = join(canonical.a, ".git/git_converge.lock");
+		const privateFile = join(privateRepo.a, ".git/git_converge.lock");
+		const alias = join(canonical.dir, "same-git-dir");
+		symlinkSync(canonical.a, alias);
+		expect((await convergeRepository({ repo: alias, apply: true })).reason).toBe("CONVERGE_BUSY");
+		expect(readFileSync(canonicalFile, "utf8")).toBe(String(process.pid));
+
+		// Real Git moves the exact object/ref; like native ovnfs this does not
+		// copy the conventional PID file, which is outside the ref store.
+		git(privateRepo.a, "fetch", "-q", "--no-tags", canonical.a, `${ref}:${ref}`);
+		expect(git(privateRepo.a, "rev-parse", ref)).toBe(original);
+		expect(existsSync(privateFile)).toBe(false);
+		remote(privateRepo, "f1", "private upstream\n");
+		const result = await apply(privateRepo);
+		expect(result.applied, result.reason ?? "").toBe(true);
+		expect(read(privateRepo.a, "f1")).toBe("private upstream\n");
+		expect(git(privateRepo.a, "for-each-ref", "--format=%(refname)", ref)).toBe("");
+
+		const putToken = (body: string) => {
+			const input = join(privateRepo.dir, "lock-token");
+			writeFileSync(input, body);
+			const sha = git(privateRepo.a, "hash-object", "-w", "--no-filters", "--", input);
+			git(privateRepo.a, "update-ref", ref, sha);
+			return sha;
+		};
+		const raw = git(canonical.a, "cat-file", "blob", original);
+		const [pid, stamp] = raw.split("\n");
+		const scope = JSON.parse(stamp.slice("scope-v1:".length));
+		const legacy = putToken(`${pid}\nlegacy-live-token\n`);
+		expect((await apply(privateRepo)).reason).toBe("CONVERGE_BUSY");
+		expect(git(privateRepo.a, "rev-parse", ref)).toBe(legacy);
+		for (const patch of [
+			{ dir: privateRepo.a }, { boot: scope.boot.replace(/^./, (first: string) => first === "a" ? "b" : "a") },
+		]) {
+			const unknown = putToken(`${pid}\nscope-v1:${JSON.stringify({ ...scope, ...patch })}\n`);
+			expect((await apply(privateRepo)).reason).toBe("CONVERGE_LOCK_UNVERIFIED");
+			expect(git(privateRepo.a, "rev-parse", ref)).toBe(unknown);
+		}
+		// Mint a real same-instance lease, then inject that precise live token
+		// immediately after the next claimant's CAS, before any PID-file open.
+		git(privateRepo.a, "update-ref", "-d", ref, git(privateRepo.a, "rev-parse", ref));
+		let localLease: string | undefined;
+		await apply(privateRepo, { push: true, beforePush: () => {
+			localLease = git(privateRepo.a, "rev-parse", ref);
+			return { allow: false, reason: "fixture leased" };
+		} });
+		if (!localLease) throw new Error("Fixture did not mint a local scoped lease");
+		git(privateRepo.a, "update-ref", ref, original);
+		const racedResult = raced(privateRepo, "after_lock_ref", `g(a, "update-ref", ${JSON.stringify(ref)}, ${JSON.stringify(localLease)}, args[4]);`);
+		expect(racedResult.reason).toBe("CONVERGE_BUSY");
+		expect(git(privateRepo.a, "rev-parse", ref)).toBe(localLease);
+		expect(existsSync(privateFile)).toBe(false);
+		git(privateRepo.a, "update-ref", ref, original);
+		for (const [contents, reason] of [
+			[String(process.pid), "CONVERGE_BUSY"],
+			["", "CONVERGE_LOCK_UNVERIFIED"],
+			[String(exitedPid()), "CONVERGE_LOCK_UNVERIFIED"],
+		]) {
+			writeFileSync(privateFile, contents);
+			expect((await apply(privateRepo)).reason).toBe(reason);
+			expect(readFileSync(privateFile, "utf8")).toBe(contents);
+			expect(git(privateRepo.a, "rev-parse", ref)).toBe(original);
+		}
+		expect(git(canonical.a, "rev-parse", ref)).toBe(original);
+		expect(readFileSync(canonicalFile, "utf8")).toBe(String(process.pid));
+	} finally {
+		finish.resolve();
+		await canonicalRun;
+	}
+	expect(git(canonical.a, "for-each-ref", "--format=%(refname)", ref)).toBe("");
+}, fixtureDeadlineS(20) * 1000);
 // Fixture setup, runtime startup and rendezvous are not latency assertions.
 // Scale their bounds together; production lock checks and the file budget stay unchanged.
 test("two simultaneous stale-lock reclaimers cannot delete the active replacement lock", async () => {
