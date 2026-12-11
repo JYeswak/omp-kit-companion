@@ -2,7 +2,8 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
-import { AMPLE, LOW_BASE, NEED_BYTES, affectedArchive, freeBytes, gate, gateTree, ledger, runFocused, saveFixture } from "./fresh-gate.helpers.ts";
+import { runSync } from "../../src/kitlib/run";
+import { AMPLE, LOW_BASE, MANIFEST_HEADER, NEED_BYTES, affectedArchive, candidateRepo, fixtureMetrics, freeBytes, gate, gateFunctions, gateTree, ledger, root, runFocused, saveFixture } from "./fresh-gate.helpers.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 test("CIGATE1 planted: a docs-only commit runs no suites and passes fast", () => {
@@ -225,4 +226,94 @@ test.skipIf(LOW_BASE === null)("CIGATE1 planted: below the 10 GiB physical floor
 		rmSync(fx.dir, { recursive: true, force: true });
 	}
 }, 60_000);
+
+test("TESTPRUNERESTORE1 expiry names an actual fixture timeout, not a quoted marker", () => {
+	const source = readFileSync(gate, "utf8");
+	const fx = saveFixture(0, { slots: 1, max_wait_s: 30 });
+	try {
+		const archive = affectedArchive(fx, 42, 42);
+		const scripts = gateTree(fx, MANIFEST_HEADER);
+		const path = join(archive, "tests/cli/mod.test.ts");
+		// The native runner must expire a real child; a synthetic timer cannot exercise that boundary.
+		writeFileSync(path, `
+import { test } from "bun:test";
+import { runFixture } from ${JSON.stringify(join(root, "tests/cli/fixture-process.ts"))};
+test("real fixture expiry without a Bun failure summary", () => {
+	try {
+		runFixture([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
+			cwd: import.meta.dir, floor_s: 0.05, label: "gate-timeout",
+		});
+	} catch (error) {
+		console.error(error instanceof Error ? error.message : String(error));
+		process.exit(1);
+	}
+});
+`);
+		const timeout = runFocused(fx, source, archive, "tests/cli/mod.test.ts", scripts);
+		expect(timeout.code, timeout.out).toBe(1);
+		expect(timeout.out).toMatch(/FRESH-GATE: RED: TIMEOUT_UNDER_LOAD label="gate-timeout"[^\n]*loadavg=[^\n]*workers=/);
+		writeFileSync(path, `import { expect, test } from "bun:test";
+test("ordinary assertion failure", () => {
+	// TIMEOUT_UNDER_LOAD loadavg=2 workers=1 is only a source excerpt.
+	expect(41).toBe(42);
+});\n`);
+		const assertion = runFocused(fx, source, archive, "tests/cli/mod.test.ts", scripts);
+		expect(assertion.code, assertion.out).toBe(1);
+		expect(assertion.out).toContain("TIMEOUT_UNDER_LOAD");
+		expect(assertion.out).not.toMatch(/FRESH-GATE: RED:[^\n]*TIMEOUT_UNDER_LOAD/);
+		expect(assertion.out).toContain("FRESH-GATE: RED: affected tests did not pass (exit 1)");
+	} finally {
+		rmSync(fx.dir, { recursive: true, force: true });
+	}
+}, fixtureDeadlineS(15) * 1000);
+
+test("TESTPRUNERESTORE1 predecessor is read from Git even for docs-only changes", () => {
+	const fx = saveFixture(0, { slots: 1, max_wait_s: 30 });
+	try {
+		const repo = candidateRepo(fx);
+		const archive = join(fx.dir, "policy-candidate");
+		const path = ".github/test-budget.json";
+		const policy = JSON.parse(readFileSync(join(root, path), "utf8"));
+		for (const dir of [repo, archive]) {
+			mkdirSync(join(dir, ".github"), { recursive: true });
+			writeFileSync(join(dir, path), JSON.stringify(policy));
+		}
+		const identity = ["-c", "user.name=fresh-gate test", "-c", "user.email=fresh-gate@example.invalid", "-c", "core.hooksPath=/dev/null"];
+		for (const args of [["add", path], [...identity, "commit", "--no-gpg-sign", "-qm", "[test] file budget predecessor"]]) {
+			const result = runSync(["git", ...args], { cwd: repo, deadline_s: fixtureDeadlineS(3) });
+			expect(result.rc, Buffer.from(result.stderr).toString()).toBe(0);
+		}
+		const probe = join(fx.dir, "file-policy.sh");
+		writeFileSync(probe, `set -eu\n${gateFunctions(readFileSync(gate, "utf8"), ["fail", "gate_file_budget_policy"])}gate_file_budget_policy\n`);
+		const check = (base: string) => {
+			const result = runSync(["sh", probe], { deadline_s: fixtureDeadlineS(4), env: {
+				...process.env, ...fx.env, ROOT: repo, FRESH_GATE_REPO: repo, BASE: base,
+				ARCHIVE_DIR: archive, SCRIPT_DIR: join(root, "scripts"), CHANGED: "docs/notes.md",
+			} });
+			return { rc: result.rc, out: Buffer.from(result.stdout).toString() + Buffer.from(result.stderr).toString() };
+		};
+		const control = check("HEAD");
+		expect(control.rc, control.out).toBe(0);
+		const missing = check("refs/heads/filebudget-missing-baseline");
+		expect(missing.rc, missing.out).toBe(1);
+		expect(missing.out).toContain("cannot read predecessor test-budget policy at refs/heads/filebudget-missing-baseline");
+		expect(missing.out).not.toContain("FILE_BUDGET_POLICY OK");
+		policy.changed_file_budget.grandfathered["new.test.ts"] = { measured_s: 131, evidence: "planted increase" };
+		writeFileSync(join(archive, path), JSON.stringify(policy));
+		const increased = check("HEAD");
+		expect(increased.rc, increased.out).toBe(1);
+		expect(increased.out).toContain("FILE_BUDGET_RATCHET new.test.ts");
+		expect(increased.out).not.toContain("affected tests:");
+	} finally {
+		rmSync(fx.dir, { recursive: true, force: true });
+	}
+}, fixtureDeadlineS(15) * 1000);
+
+test("TESTPRUNERESTORE1 sampler requires one production load anchor", () => {
+	const producer = readFileSync(join(root, "scripts/suite-metrics.py"), "utf8");
+	expect(fixtureMetrics(producer, 42)).toContain("def sample_load() -> float:\n    return 42\n");
+	expect(() => fixtureMetrics("def unrelated():\n    return 0\n")).toThrow("anchor must occur exactly once");
+	expect(() => fixtureMetrics(producer + producer)).toThrow("anchor must occur exactly once");
+});
+
 afterAll(() => cleanupAllOwnedTmp());
