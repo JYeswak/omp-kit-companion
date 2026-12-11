@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, relative, resolve } from "node:path";
 import { fakeBoard } from "./lib/fake-board.ts";
@@ -8,10 +8,10 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 
 const CLI = resolve(import.meta.dir, "../../src/cli.ts");
 const HOOK = resolve(import.meta.dir, "../../scripts/check-staged-board-reservations.sh");
-const board = fakeBoard();
-afterAll(() => board.stop());
-
 const root = ownedTmp("board-verbs").path;
+const inventoryLog = join(root, "board-requests.txt");
+const board = fakeBoard(undefined, inventoryLog);
+afterAll(() => board.stop());
 const repo = join(root, "repo");
 mkdirSync(join(root, "xdg/board/local"), { recursive: true });
 writeFileSync(join(root, "xdg/board/local/t.json"), JSON.stringify({ token: "t" }));
@@ -48,17 +48,29 @@ test("BOARDLIVE-S4 verbs round-trip: reserve -> listed -> release -> gone", asyn
 test("BOARDLIVE-S4 hook refuses a staged path another holder reserved and passes your own", async () => {
 	mkdirSync(join(repo, "src/mod"), { recursive: true });
 	writeFileSync(join(repo, "src/mod/a.ts"), "x\n");
-	await git("add", "src/mod/a.ts");
+	writeFileSync(join(repo, "src/mod/b.ts"), "y\n");
+	await git("add", "src/mod/a.ts", "src/mod/b.ts");
 	expect((await cli("SeatA", ["reserve", "src/mod/**", "--reason", "ompkit-x"])).rc).toBe(0);
 	const omp = `bun ${CLI}`;
+	const claimedReads = () => readFileSync(inventoryLog, "utf8").split("robot reservations ").length - 1;
+	const beforeOwn = claimedReads();
 	expect((await hook("SeatA", omp)).rc).toBe(0);
+	expect(claimedReads() - beforeOwn).toBe(1);
+	const beforeOther = claimedReads();
 	const other = await hook("SeatB", omp);
 	expect(other.rc).toBe(1);
+	expect(claimedReads() - beforeOther).toBe(1);
 	expect(text(other.stderr)).toContain("src/mod/a.ts");
+	expect(text(other.stderr)).toContain("src/mod/b.ts");
 	// Board down, last-good snapshot present for this seat's channel: still judged, not passed blind.
 	board.setDown(true);
 	expect((await hook("SeatB", omp)).rc).toBe(1);
 	expect((await hook("SeatA", omp)).rc).toBe(0);
+	writeFileSync(join(repo, "uncovered.ts"), "z\n");
+	await git("add", "uncovered.ts");
+	const unknown = await hook("SeatA", omp);
+	expect(unknown.rc).toBe(1);
+	expect(text(unknown.stderr)).toContain("BOARD_UNAVAILABLE");
 	board.setDown(false);
 	await cli("SeatA", ["release", "--all"]);
 });

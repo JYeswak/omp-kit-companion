@@ -815,14 +815,17 @@ export class BoardReservations {
 
 	/** Only hook checks may use complete, unexpired last-good evidence. */
 	async check(project: ReservationProject, holder: string, path: string): Promise<{ covered: boolean; conflicts: Hold[] }> {
-		let channel: string;
-		let qpath: string;
-		try {
-			const scope = await resolveBoardScope(project);
-			channel = scope.channel;
-			qpath = qualify(scope, path);
-		}
+		return (await this.checkMany(project, holder, [path]))[0]!;
+	}
+
+	/** Judge all paths in one staged transaction against the same complete inventory. */
+	async checkMany(project: ReservationProject, holder: string, paths: readonly string[]): Promise<{ covered: boolean; conflicts: Hold[] }[]> {
+		if (paths.length === 0) return [];
+		let scope: BoardScope;
+		try { scope = await resolveBoardScope(project); }
 		catch { throw new InventoryIncomplete("cannot resolve source channel"); }
+		const { channel } = scope;
+		const verdicts = (holds: readonly Hold[]) => paths.map((path) => this.verdict(holds, holder, qualify(scope, path)));
 		let snapshot: CompleteSnapshot;
 		try {
 			snapshot = await this.scanClaimed(channel, inventoryBudget());
@@ -831,13 +834,13 @@ export class BoardReservations {
 			const cached = this.readCompleteSnapshot(channel);
 			const now = this.now();
 			if (cached && cached.at <= now) {
-				const verdict = this.verdict(cached.holds.filter((h) => h.until > now), holder, qpath);
-				if (verdict.covered || verdict.conflicts.length) return verdict;
+				const checked = verdicts(cached.holds.filter((h) => h.until > now));
+				if (checked.every((verdict) => verdict.covered || verdict.conflicts.length > 0)) return checked;
 			}
 			throw error;
 		}
 		this.publishSnapshot(channel, snapshot);
-		return this.verdict(snapshot.holds, holder, qpath);
+		return verdicts(snapshot.holds);
 	}
 }
 

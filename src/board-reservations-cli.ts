@@ -61,9 +61,11 @@ export async function runReservation(req: ReservationRequest, board: BoardReserv
 		}
 		if (req.checkStaged) {
 			const refused: Array<{ path: string; holders: string[] }> = [];
-			for (const path of stagedPaths(root)) {
-				const verdict = await board.check(project, holder, path);
-				if (verdict.conflicts.length) refused.push({ path, holders: [...new Set(verdict.conflicts.map((h: Hold) => h.holder))] });
+			const paths = stagedPaths(root);
+			const verdicts = await board.checkMany(project, holder, paths);
+			for (const [index, path] of paths.entries()) {
+				const conflicts = verdicts[index]!.conflicts;
+				if (conflicts.length) refused.push({ path, holders: [...new Set(conflicts.map((h: Hold) => h.holder))] });
 			}
 			return { code: refused.length ? 1 : 0, data: { overall: refused.length ? "REFUSED" : "OK", channel, refused },
 				...(refused.length ? { error: { code: "RESERVED_BY_OTHER", message: refused.map((r) => `${r.path} held by ${r.holders.join(", ")}`).join("; "), remediation: "Unstage those paths or wait for the holder to release." } } : {}) };
