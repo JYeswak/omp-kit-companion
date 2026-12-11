@@ -4,6 +4,34 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.180] - 2026-12-11
+
+### Added
+
+- `python3 scripts/gate_profile.py --since 30d` reports measured gate costs and linked catches without changing gate policy. Unknown history and clocks stay explicit; add `--json` for per-unit evidence.
+
+### Changed
+
+- Cap ordinary native land admission at 30 seconds instead of waiting for the affected suite. Exact-tree qualification still gates signed releases.
+- Installed omp-kit 0.2.177 uses bounded native land admission without setting an environment flag.
+- Exact-parent land JSON breaks out gate, publication, hosted verification, and cleanup timing so a slow phase can be identified without rerunning the land.
+- Successful exact-parent lands no longer query GitHub for an interim phase report that would be replaced after local catch-up.
+- Staged reservation checks use one complete Board inventory for all changed paths and still refuse any path not covered by evidence when the Board is unreachable.
+- Bounded land leaves broad qualification to the selected signed release by default instead of starting a worker run for an interim tip.
+- Release validation remains compatible with bounded admission and still rejects a missing exact-tree or judge match.
+- Delete 11 slow CLI test files with no product catch in 30 days (kit-update-relink, kit-update-compiled, scratch-kitlib, apply-policy-settings, heavy-observers, private-index-land-3, case-corpus, apply-policy-validation, heavy-runtime, fresh-gate-selection, fresh-gate-budget); moved the fast KITUPDATELOAD1 workload-bound assertion into kit-update.test.ts and cleaned core-test-timings, heavy-suites, gate-ci-only and the CI fresh-gate contract line.
+- Interrupted commit preflights from ovnfs checkouts can now be cleaned up by the scratch reaper once their creator exits and no files are open.
+- The three persistent hook-evidence cases moved to `tests/cli/kit-update-job-hook-evidence.test.ts`, so a whole-file scheduler can run them as their own unit instead of always paying for one indivisible kit-update job file. The two consumer bodies, the clean and member-retention-mutated child runs, every deadline and every assertion are unchanged; the generated driver now imports this file's consumer plus the fake package manager from `kit-update-job.test.ts`, and the retained-consumer argv points at the new path (ompkit-update-job-tail-rh2sk).
+- The other 56 cases split once more at the measured deferred-live/recovery boundary: the 9 KITLIVEDEFER1 cases, the 6 PENDINGSTUCK1 cases and the 12 non-quarantined KITREC1 cases now live in `tests/cli/kit-update-job-deferred-live.test.ts` (27 cases, 49.9 s of measured case time), leaving the original file 29 cases (66.0 s). The quarantined KITREC1 safe PARTIAL case and the three PENDINGSTUCK1-probe cases stay on the original file, and every case keeps its name, body and deadline; the only edit in a moved body is `preparePluginUpdate` -> `preparePluginStores`.
+- Shared kit-update job fixtures live in `tests/cli/kit-update-job-fixture.ts`: the owner `config` root with its per-file cleanup, `sha`, `pluginLink`, `activate`, `installSymlink`, `fixtureActivation`, `withPollEnv`, `contaminatedPostcheck` and the spawn-free `preparePluginStores`, with no state shared between test files. `preparePluginUpdate` keeps the fake package manager and its child spawn at its original path, the one site the kitlib ratchet allowlist covers, and calls the store helper; the exact 59 case names across the three files are unchanged.
+- Release qualification now runs the exact source’s short test set. Files measured over 10 seconds run in the separate advisory lane; the release verdict records the manifest digest. Missing or invalid policy cannot qualify a release.
+
+### Fixed
+
+- The Bash stream budget can use a separately measured OMP manager calibration when the runtime and inputs match. A slow host still defers on incomplete or divergent evidence; named rule failures still block the release.
+- The kit-update post-install check now runs a postcheck profile (matcher proofs, manifest check, and the live scenario suite) instead of the full multi-minute test ladder; a failing live check still rolls the install back.
+- Hosted CI's push conclusion now runs only fast checks (lint, typecheck and the measured short test set in five balanced shards, about four minutes); the long suites, macOS contracts, ladder behavior and over-threshold fresh-gate files run in the non-blocking ci-long.yml lane, which never gates releases.
+
 ## [0.2.179] - 2026-12-11
 
 ### Added
