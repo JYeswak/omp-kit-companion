@@ -45,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kitlib_run import RunResult, run  # noqa: E402
 from kitlib_tmp import owned_tmp  # noqa: E402
 import pysafe  # noqa: E402
+from disk_admission import admit_expected_bytes, admission_target, tracked_tree_bytes  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent
 MAX_JSON_BYTES = 4 << 20
@@ -801,6 +802,12 @@ def run_plan(args: argparse.Namespace) -> int:
     run_id = "run-" + hashlib.sha256(f"{plan_doc['tree']}:{os.getpid()}:{time.time_ns()}".encode()).hexdigest()[:16]
     phases = PhaseLog(plan_doc, hashlib.sha256(plan_text.encode("utf-8")).hexdigest(), run_id, started_ns)
     with phases.measure("archive_pack") as row:
+        # DISKADMIT1 (ompkit-774u.9.8): admit the archive (a git archive of the judged commit) through the
+        # kit's one rule before the owned dir is made. tracked_tree_bytes raises for a revision it cannot list.
+        expected = tracked_tree_bytes(Path(plan_doc["repo"]), plan_doc["commit"])
+        if expected is None:
+            raise ValueError(f"cannot size the tracked tree of {plan_doc['commit']}; refusing to create the archive blind")
+        admit_expected_bytes(admission_target(out), expected)
         with owned_tmp("full-suite-remote", root=str(out)) as scratch:
             candidate, gitdir, judge = package(
                 plan_doc["repo"], plan_doc["commit"], Path(scratch), metrics.JUDGING_FILES)

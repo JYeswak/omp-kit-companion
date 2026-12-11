@@ -66,3 +66,18 @@ test("LANDGATE2 exact-parent: only the parent's GREEN for exactly the candidate 
 	expect(exactParentRun(quiet, quiet.reviewed).status).toBe(0);
 	expect(readFileSync(waitFile, "utf8")).toBe("1800");
 });
+
+// DISKADMIT1 (ompkit-774u.9.8): the private ovnfs checkout is admitted through the one disk rule before
+// `ovnfs new` runs, so a low-volume land refuses with nothing created or published.
+test("DISKADMIT1 exact-parent land refuses at forced low free before any ovnfs checkout exists", () => {
+	const setup = exactParentSetup(null, `printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`);
+	const run = command(setup.work, ["--exact-parent", setup.reviewed, "--apply", "--yes"], setup.hold,
+		{ amDir: setup.fakeBin, gitEnv: { ...setup.env, OMP_KIT_DISK_BURST_BYTES: String(5 * 1024 ** 3),
+			OMP_KIT_TEST_DISK_FREE_BYTES: "0", OMP_KIT_TEST_CASE_CWD: setup.work } });
+	expect(run.status, JSON.stringify(run.body)).not.toBe(0);
+	expect(responseCode(run.body)).toBe("DISK_ADMISSION_REFUSED");
+	// No checkout was ever asked for, and nothing was published.
+	expect(readFileSync(setup.calls, "utf8")).toBe("");
+	expect(remoteHead(setup.work)).toBe(setup.base);
+	expectUnpublished(setup, setup.reviewed);
+}, fixtureDeadlineS(300) * 1000);

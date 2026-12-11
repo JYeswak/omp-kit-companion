@@ -1,0 +1,118 @@
+"""DISKADMIT1 (ompkit-774u.9.8): the Python side of the kit's one large-byte admission rule.
+
+The rule itself lives once, in src/disk-stage.ts's admitLargeByteWork; this module calls it
+through the built kit's disk-stage entry (`<exe> --admit bytes EXPECTED`) so the Python
+creators of large bytes cannot drift from the TypeScript one. A missing kit, an unreadable
+verdict, or a probe error refuses (exit 69: observer unavailable); it never silently admits.
+
+The seat is the installed `omp-kit` binary (OMP_KIT_BIN names a specific one) and, when this
+module sits beside a source checkout, that checkout's src/cli.ts, which the release does not
+ship. Both expose the one rule; with neither, the caller refuses.
+
+Expected bytes are the tracked tree size: here, the blob bytes `git ls-tree -r -l` sums for a
+revision through the revision's own object store.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from kitlib_run import run  # noqa: E402
+
+SEAT_DEADLINE_S = 60
+GIT_DEADLINE_S = 30
+GIT_LIST_BYTES = 128 << 20
+EXIT_REFUSED = 10
+
+
+class DiskAdmissionRefused(RuntimeError):
+    """No bytes were created; the message names the type, free, needed and floor."""
+
+    def __init__(self, code: str, line: str):
+        super().__init__(line)
+        self.code = code
+        self.line = line
+
+
+def admission_target(root: Path) -> Path:
+    """The volume the creator will write into: its scratch root when it exists, else the repo."""
+    scratch = Path(root) / 'var' / 'agent-tmp'
+    return scratch if scratch.is_dir() else Path(root)
+
+
+def tracked_tree_bytes(repo: Path, commit: str) -> int | None:
+    """Blob bytes of the commit's tracked tree; None when the listing cannot be read whole."""
+    result = run(['git', '-C', str(repo), 'ls-tree', '-r', '-l', '-z', commit],
+                 deadline_s=GIT_DEADLINE_S, max_output_bytes=GIT_LIST_BYTES)
+    if result.rc != 0 or result.truncated:
+        return None
+    total = 0
+    for record in result.stdout.split(b'\0'):
+        if not record:
+            continue
+        meta = record.split(b'\t', 1)[0].split()
+        if len(meta) < 4 or meta[1] != b'blob':
+            continue
+        if not meta[3].isdigit():
+            return None
+        total += int(meta[3])
+    return total
+
+
+# One literal prefix, then one literal word: no nested quantifier, so no backtracking risk.
+VERDICT_CODE = 'DISK_ADMIT '
+VERDICT_WORDS = ('ALLOWED', 'DISK_ADMISSION_REFUSED', 'DISK_OBSERVER_UNAVAILABLE')
+
+
+def verdict_code(line: str) -> str | None:
+    """The admission word of one verdict line (`DISK_ADMIT <WORD> ...`), else None."""
+    if not line.startswith(VERDICT_CODE):
+        return None
+    word = line[len(VERDICT_CODE):].split(None, 1)[0] if line[len(VERDICT_CODE):] else ''
+    return word if word in VERDICT_WORDS else None
+
+
+def admit_expected_bytes(target: Path, needed_bytes: int, env: dict | None = None) -> None:
+    """Raise DiskAdmissionRefused unless the shared rule admits `needed_bytes` on target's volume."""
+    environment = dict(os.environ if env is None else env)
+    binary = environment.get('OMP_KIT_BIN') or shutil.which('omp-kit', path=environment.get('PATH'))
+    # A source checkout runs the rule from its own cli.ts (the release ships no src/cli.ts, so an installed
+    # kit uses the binary and the same source rule it was built from).
+    source_cli = Path(__file__).resolve().parent.parent / 'src' / 'cli.ts'
+    if source_cli.is_file():
+        command = ['bun', 'run', '--no-env-file', '--config=/dev/null', str(source_cli)]
+    elif binary and Path(binary).is_file():
+        command = [binary]
+    else:
+        raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
+                                   f'DISK_ADMISSION_REFUSED: no kit seat to judge with (OMP_KIT_BIN, PATH omp-kit, or a source checkout); needed={needed_bytes}; nothing was created')
+    try:
+        result = run([*command, 'disk-admit', '--bytes', str(needed_bytes), '--path', str(target), '--json'],
+                     deadline_s=SEAT_DEADLINE_S, max_output_bytes=64 << 10,
+                     cwd=str(target) if Path(target).is_dir() else None, env=environment)
+    except (OSError, ValueError) as error:
+        # kitlib_run raises OSError for a missing executable and ValueError/TypeError for a bad bound.
+        raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
+                                   f'DISK_ADMISSION_REFUSED: the admission seat could not start ({error}); needed={needed_bytes}; nothing was created') from error
+    if result.timed_out or result.truncated:
+        reason = 'timed out' if result.timed_out else 'output truncated'
+        raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
+                                   f'DISK_ADMISSION_REFUSED: the admission seat did not judge ({reason}); needed={needed_bytes}; nothing was created')
+    text = result.stdout.decode('utf-8', 'replace')
+    detail = ''
+    try:
+        document = json.loads(text)
+        candidate = document['data']['line']
+        detail = candidate if isinstance(candidate, str) else ''
+    except (KeyError, TypeError, ValueError):
+        detail = next((line for line in text.splitlines() if verdict_code(line) is not None), '')
+    code = verdict_code(detail)
+    if code is None:
+        raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
+                                   f'DISK_ADMISSION_REFUSED: the admission seat printed no verdict (exit {result.rc}); needed={needed_bytes}; nothing was created')
+    if code != 'ALLOWED':
+        raise DiskAdmissionRefused(code, detail)

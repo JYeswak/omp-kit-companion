@@ -89,6 +89,7 @@ import { ccStateDir } from "./service.ts";
 import { retainOmpSessions } from "./session-retain.ts";
 import { retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
 import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
+import { admitLargeByteWork, admitTrackedTree } from "./disk-stage.ts";
 import { defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
 import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts";
 import type { ScratchReleaseOptions } from "./scratch.ts";
@@ -168,6 +169,23 @@ export type CliResult = PresentationResult;
 export type ParsedCommand = { command: Command; parent?: Command; flags: ReadonlyMap<string, string | true>; argument?: string; commandArgs?: readonly string[]; json: boolean; robot: boolean };
 export type CommandHandler = (request: ParsedCommand) => CliResult | Promise<CliResult>;
 const handlers = new Map<string, CommandHandler>();
+// DISKADMIT1 (ompkit-774u.9.8): the Python creators of large bytes (scripts/disk_admission.py) call this
+// rule through the installed binary so they cannot drift from src/disk-stage.ts. Text mode prints data.text.
+registerCommandHandler("disk-admit", (request) => {
+	const rawBytes = request.flags.get("--bytes");
+	const bytes = typeof rawBytes === "string" && rawBytes !== "" ? Number(rawBytes) : Number.NaN;
+	if (!Number.isFinite(bytes) || bytes < 0)
+		return refusal("DISK_ADMIT_INVALID", "disk-admit needs a non-negative --bytes count", "Pass --bytes N (for example --bytes 3221225472).");
+	const pathFlag = request.flags.get("--path");
+	const path = typeof pathFlag === "string" && pathFlag !== "" ? pathFlag : process.cwd();
+	const result = admitLargeByteWork(path, bytes);
+	const line = result.allowed
+		? `DISK_ADMIT ALLOWED free_bytes=${result.freeBytes} needed_bytes=${result.neededBytes} floor_bytes=${result.floorBytes}`
+		: `DISK_ADMIT ${result.code} free_bytes=${result.freeBytes ?? "unknown"} needed_bytes=${result.neededBytes} floor_bytes=${result.floorBytes}`;
+	const data = { overall: result.allowed ? "OK" : "FINDINGS", line, code: result.allowed ? "ALLOWED" : result.code,
+		freeBytes: result.freeBytes, neededBytes: result.neededBytes, floorBytes: result.floorBytes, text: line };
+	return { code: result.allowed ? 0 : 10, data, verification: "PERFORMED" };
+});
 registerCommandHandler("tools verify", toolsVerifyCommand);
 registerCommandHandler("tools update", toolsUpdateCommand);
 registerCommandHandler("skills find", skillsFindCommand);
@@ -357,6 +375,12 @@ function flagCorrection(value: string, command?: Command, parent?: Command): str
 		if (candidates.length) return candidates.length === 1 ? candidates[0] : undefined;
 	}
 	return undefined;
+}
+
+function diskExportAdmission(repo: string, commit: string): { allowed: true } | { allowed: false; code: string; detail: string } {
+	// A commit whose tree cannot be measured refuses rather than exporting blind (DISKADMIT1).
+	const admission = admitTrackedTree(repo, commit);
+	return admission.allowed ? { allowed: true } : { allowed: false, code: admission.code, detail: admission.detail };
 }
 
 function refusal(code: string, message: string, remediation: string): CliResult {
@@ -4944,6 +4968,17 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 		} catch {
 			return refusal("SCRATCH_NEW_REPO_UNAVAILABLE", "scratch new needs a resolvable working directory",
 				"Run from the repo that will own the scratch; nothing was created.");
+		}
+		if (typeof exportFlag === "string") {
+			// DISKADMIT1 (ompkit-774u.9.8): refuse the export before the first byte, so no directory is created
+			// whose archive would breach the volume's floor + sbh burst.
+			const admission = diskExportAdmission(repo, exportFlag);
+			if (!admission.allowed)
+				return refusal(admission.code,
+					`scratch new --export refused before creating ${labelFlag}: ${admission.detail}; no scratch directory was created.`,
+					admission.code === "DISK_OBSERVER_UNAVAILABLE"
+						? "Free the volume (sbh) or retry when it can be inspected; nothing was created."
+						: "Free disk (sbh), release scratch dirs (omp-kit scratch release), or export into an existing scratch on a volume with room; nothing was created.");
 		}
 		const created = createScratch(labelFlag, repo, { ...deps, callerSeat: () => callerSeat(deps.run) },
 			{ ...(typeof beadFlag === "string" ? { bead: beadFlag } : {}) }, true, undefined, printDir);

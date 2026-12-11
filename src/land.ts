@@ -1,4 +1,5 @@
 import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { admitTrackedTree } from "./disk-stage.ts";
 import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
 import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
@@ -3332,6 +3333,11 @@ async function landExactParentAttempt(
 	const pinned = "refs/omp-kit/land-candidates/" + candidate;
 	if (git(repo, ["update-ref", pinned, candidate]).code !== 0)
 		return refused("LAND_CANDIDATE_PIN_FAILED", `The candidate ${candidate} could not be pinned at ${pinned}`, "Repair the repository (git update-ref) and retry; nothing was published.");
+	// DISKADMIT1 (ompkit-774u.9.8): an ovnfs checkout copies the candidate's tracked tree, so it is admitted
+	// through the one rule before `ovnfs new` writes the first byte.
+	const checkoutAdmission = admitTrackedTree(repo, candidate);
+	if (!checkoutAdmission.allowed)
+		return refused(checkoutAdmission.code, `The private checkout ${name} was not created: ${checkoutAdmission.detail}`, "Free disk (sbh) or land after freeing space; nothing was published.");
 	const ovnfs = (args: string[]) => kitlibRun(["ovnfs", ...args], { cwd: repo, env: gitEnvironment(), deadline_s: 120, max_output_bytes: 64 * 1024 });
 	let checkout: string;
 	try {

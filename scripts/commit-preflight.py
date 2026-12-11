@@ -28,6 +28,7 @@ from typing import Optional
 
 from kitlib_run import run
 from kitlib_tmp import owned_tmp
+from disk_admission import admit_expected_bytes, admission_target, DiskAdmissionRefused, tracked_tree_bytes
 
 HERE = Path(__file__).resolve().parent
 OVNFS_CHECKOUT_NAME = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}')
@@ -411,6 +412,14 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
     parent = export_source / 'var' / 'agent-tmp'
     if export_source != root and not parent.resolve().is_relative_to(export_source):
         raise RuntimeError('registered ovnfs source scratch escapes its repository')
+    # DISKADMIT1 (ompkit-774u.9.8): the export's tracked tree is admitted through the kit's one rule
+    # before the owned dir (1.4-3 GB) is made. A revision whose tree cannot be measured refuses, as the
+    # remote-suite archive does; it is never exported unsized.
+    expected = tracked_tree_bytes(root, 'HEAD')
+    if expected is None:
+        raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
+                                   'DISK_ADMISSION_REFUSED: the tracked tree of HEAD could not be measured; nothing was created')
+    admit_expected_bytes(admission_target(export_source), expected, env)
     parent.mkdir(parents=True, exist_ok=True)
     with owned_tmp('commit-preflight-export', root=str(parent), owner_repo=str(export_source)) as owned:
         return run_export_tests(tests, env, Path(owned), root, workers)
@@ -734,6 +743,10 @@ def main():
                 export_source = checkout_source[0] if checkout_source is not None else root
                 failures += export_tests(args.tests, env, root, export_source, workers)
                 run_count = len(args.tests)
+            except DiskAdmissionRefused as error:
+                failures += 1
+                print(error.line)
+                print('REFUSED export-tests: ' + error.code + '; no export was created')
             except (OSError, RuntimeError) as error:
                 failures += 1
                 print('UNJUDGED export-tests: ' + str(error))
