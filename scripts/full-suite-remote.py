@@ -220,8 +220,8 @@ def timing_hints(cache_dir: Path) -> dict[str, float]:
 
 def assign(files: list[str], widths: dict[str, int], hints: dict[str, float]) -> dict[str, list[str]]:
     """Longest processing time first onto the worker with the least load per pool slot. Unknown files go
-    first with the longest known estimate, like the local pool's unknown-first order."""
-    longest = max(hints.values(), default=60.0)
+    first at the longest known estimate among the selected files."""
+    longest = max((hints[path] for path in files if path in hints), default=60.0)
     ordered = sorted(files, key=lambda path: (path in hints, -hints.get(path, longest), path))
     load = {target: 0.0 for target in widths}
     shards: dict[str, list[str]] = {target: [] for target in widths}
