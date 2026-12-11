@@ -4,8 +4,9 @@
 // the worker-side commands full-suite-remote.py sends, so the shard, transfer and validation paths are
 // the real ones.
 import { afterAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { copyTreeSync } from "./fixture-copy.ts";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -24,15 +25,41 @@ const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 // The fixture transport: ssh [-o OPT]... TARGET COMMAND. A probe gets the worker's canned answers (its
 // READY.json, disk, memory, cores); every other command runs for real in that host's private HOME.
 // A target containing "bogus" is unreachable; FIXTURE_DROP names a host whose shard connection drops.
+// SHARDPHASE1 captures the real tar streams and puts reset/corruption at the transport boundary.
 const SSH = String.raw`#!/bin/sh
 while [ "$#" -gt 0 ]; do case "$1" in -o) shift 2 ;; *) break ;; esac; done
 target=$1; command=$2
 case "$target" in *bogus*) echo "ssh: Could not resolve hostname $target" >&2; exit 255 ;; esac
 host="$FIXTURE_HOSTS/$target"
 mkdir -p "$host/work"
+worker() { HOME="$host" PATH="$FIXTURE_BIN:$PATH" /bin/sh -c "$command"; }
 case "$command" in
 	*@@disk*) cat "$FIXTURE_HOSTS/READY.json"; echo; echo "@@disk 99999999"; echo "@@mem 9999999"; echo "@@cpu 2"; exit 0 ;;
-	*--shard-files*) if [ "$target" = "$FIXTURE_DROP" ]; then echo "Connection reset by peer" >&2; exit 255; fi ;;
+	*--shard-files*)
+		if [ "$target" = "$FIXTURE_DROP" ]; then echo "Connection reset by peer" >&2; exit 255; fi
+		if [ -n "$FIXTURE_CAPTURE" ]; then
+			worker || exit "$?"
+			set -- "$host"/work/run-*/out/result.json
+			[ "$#" -eq 1 ] && cp "$1" "$host/terminal.json" || exit 42
+			printf 'terminal\n' >>"$host/child-runs"
+			if [ "$target" = "$FIXTURE_DROP_AFTER" ]; then echo "Connection reset by peer" >&2; exit 255; fi
+			exit 0
+		fi ;;
+	*'tar -xf -'*)
+		if [ -n "$FIXTURE_CAPTURE" ]; then
+			find "$FIXTURE_CAPTURE" -name plan.json -exec cp {} "$host/plan.json" \;
+			cat >"$host/upload.tar" && worker <"$host/upload.tar" || exit "$?"
+			set -- "$host"/work/run-*/cand.tar
+			[ "$#" -eq 1 ] || exit 42
+			dir=$(dirname "$1")
+			for name in cand.tar git.tar judge.tar; do
+				wc -c <"$dir/$name" || exit "$?"
+			done >"$host/upload-parts.bytes"
+			exit "$?"
+		fi ;;
+	*'tar -cf -'*)
+		if [ "$target" = "$FIXTURE_BAD_FETCH" ]; then printf 'not a tar file'; exit 0; fi
+		if [ -n "$FIXTURE_CAPTURE" ]; then worker >"$host/fetch.tar" && cat "$host/fetch.tar"; exit "$?"; fi ;;
 esac
 HOME="$host" PATH="$FIXTURE_BIN:$PATH" exec /bin/sh -c "$command"
 `;
@@ -110,12 +137,12 @@ async function fixture(name: string, failing = false): Promise<Fixture> {
 		tree: await git(repo, "rev-parse", "HEAD^{tree}"), env };
 }
 
-async function judge(f: Fixture, extra: Record<string, string | undefined> = {}) {
+async function judge(f: Fixture, extra: Record<string, string | undefined> = {}, judgeScript = verdict) {
 	const env = { ...f.env };
 	for (const [key, value] of Object.entries(extra)) {
 		if (value === undefined) delete env[key]; else env[key] = value;
 	}
-	const r = await sh(["sh", verdict, "--repo", f.repo, "--commit", f.commit, "--judge-role", "main", "--cache-dir", f.cache],
+	const r = await sh(["sh", judgeScript, "--repo", f.repo, "--commit", f.commit, "--judge-role", "main", "--cache-dir", f.cache],
 		f.repo, env, 200);
 	return { rc: r.rc, out: `${text(r.stdout)}\n${text(r.stderr)}` };
 }
@@ -202,6 +229,135 @@ test("SHARDEVIDENCE1: a failing shard's test names reach the log even when a sib
 	const named = outputs.filter(out => out.includes("failing rows follow") && out.includes("beta planted failure"));
 	expect(named.length, outputs.join("\n----\n")).toBe(1);
 }, CASE_MS * 2);
+
+// plant-parent supplies only the alternate coordinator. The actual verdict shell, CI pins, helpers,
+// judge identity and worker commands keep the same layout and code in both arms.
+function phaseJudge(f: Fixture): string {
+	const plant = process.env.SHARDPHASE_MODULE;
+	if (!plant) return verdict;
+	const root = join(f.dir, "judge");
+	mkdirSync(root);
+	const scripts = join(repoRoot, "scripts");
+	mkdirSync(join(root, "scripts"));
+	for (const name of readdirSync(scripts)) {
+		const source = join(scripts, name);
+		if (name !== "full-suite-remote.py" && source !== plant) copyTreeSync(source, join(root, "scripts", name));
+	}
+	copyTreeSync(plant, join(root, "scripts", "full-suite-remote.py"));
+	for (const path of [".bun-version", ".github", "src", "tests"]) symlinkSync(join(repoRoot, path), join(root, path));
+	return join(root, "scripts", "full-suite-verdict.sh");
+}
+
+interface PhaseReceipt {
+	version: number;
+	phase: string;
+	run_id: string;
+	tree: string;
+	commit: string;
+	role: string;
+	checks: string;
+	plan_sha256: string;
+	worker: string | null;
+	started_ms: number;
+	finished_ms: number;
+	elapsed_ms: number;
+}
+const PHASE_PREFIX = "FULL-SUITE: REMOTE: SHARDPHASE1 ";
+const WORKER_1 = "omp-suite@worker-1";
+const WORKER_2 = "omp-suite@worker-2";
+
+function phaseReceipts(f: Fixture, output: string): PhaseReceipt[] {
+	const receipts = output.split("\n").filter(line => line.startsWith(PHASE_PREFIX))
+		.map(line => JSON.parse(line.slice(PHASE_PREFIX.length)) as PhaseReceipt);
+	expect(receipts.length, "SHARDPHASE1 exact transport evidence receipt").toBeGreaterThan(0);
+	const plan = readFileSync(join(f.dir, "hosts", WORKER_1, "plan.json"));
+	const planDoc = JSON.parse(text(plan));
+	const planSha = createHash("sha256").update(plan).digest("hex");
+	const shipping = output.split("\n").find(line => line.includes("archive bytes for") && line.includes(f.commit));
+	expect(shipping).toBeDefined();
+	const runId = shipping!.slice(shipping!.lastIndexOf("(") + 1, -1);
+	for (const row of receipts) {
+		expect(row).toMatchObject({ version: 1, tree: f.tree, commit: f.commit, role: "main",
+			plan_sha256: planSha, run_id: runId, checks: planDoc.checks });
+		expect(Number.isSafeInteger(row.started_ms) && row.started_ms >= 0).toBe(true);
+		expect(Number.isSafeInteger(row.finished_ms) && row.finished_ms >= row.started_ms).toBe(true);
+		expect(row.elapsed_ms).toBe(row.finished_ms - row.started_ms);
+	}
+	return receipts;
+}
+
+test("SHARDPHASE1 exact transport evidence receipt preserves the composed PASS", async () => {
+	const f = await fixture("phase-pass");
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache }, phaseJudge(f));
+	expect(run.rc, run.out).toBe(0);
+	expect(run.out).toContain("FULL-SUITE: VERDICT PASS");
+	expect(await requirePass(f)).toEqual({ rc: 0, out: "PASS" });
+	const logPath = (await recordPath(f)).replace(/\.json$/, ".log");
+	const receipts = phaseReceipts(f, readFileSync(logPath, "utf8"));
+	const parts = readFileSync(join(f.dir, "hosts", WORKER_1, "upload-parts.bytes"), "utf8");
+	const [archive, git, judgeTar] = parts.trim().split(/\s+/).map(Number);
+	const packaging = receipts.filter(row => row.worker === null);
+	expect(packaging).toHaveLength(1);
+	expect(packaging[0]).toMatchObject({ phase: "archive_pack", status: "OK",
+		archive_bytes: archive, git_bytes: git, judge_bytes: judgeTar });
+	for (const worker of [WORKER_1, WORKER_2]) {
+		const host = join(f.dir, "hosts", worker);
+		const uploadBytes = statSync(join(host, "upload.tar")).size;
+		const fetchBytes = statSync(join(host, "fetch.tar")).size;
+		const terminal = JSON.parse(readFileSync(join(host, "terminal.json"), "utf8"));
+		const rows = receipts.filter(row => row.worker === worker);
+		expect(rows).toMatchObject([
+			{ phase: "payload_pack", status: "OK", payload_bytes: uploadBytes },
+			{ phase: "upload", status: "OK", payload_bytes: uploadBytes, rc: 0, timed_out: false },
+			{ phase: "execute", status: "OK", rc: 0, timed_out: false },
+			{ phase: "fetch", status: "OK", stdout_bytes: fetchBytes, rc: 0, timed_out: false, truncated: false },
+			{ phase: "validate", status: "OK", worker_wall_ms: terminal.wall_ms, log_sha256: terminal.log_sha256 },
+		]);
+		expect(rows.every((row, i) => i === 0 || row.started_ms >= rows[i - 1]!.finished_ms)).toBe(true);
+	}
+}, CASE_MS);
+
+test("SHARDPHASE1: reset before or after a real child stays START_UNKNOWN; validated RED survives", async () => {
+	for (const fault of ["FIXTURE_DROP", "FIXTURE_DROP_AFTER"]) {
+		const f = await fixture(`phase-${fault}`, true);
+		const run = await judge(f, { FIXTURE_CAPTURE: f.cache, [fault]: WORKER_1 }, phaseJudge(f));
+		expect(run.rc, run.out).toBe(1);
+		expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}`);
+		expect(run.out).toContain(`shard ${WORKER_2}: failing rows follow`);
+		expect(run.out).toContain("beta planted failure");
+		expect(existsSync(await recordPath(f))).toBe(false);
+		expect((await requirePass(f)).out).toBe("MISS");
+		const resetHost = join(f.dir, "hosts", WORKER_1);
+		expect(existsSync(join(resetHost, "terminal.json"))).toBe(fault === "FIXTURE_DROP_AFTER");
+		expect(existsSync(join(resetHost, "fetch.tar"))).toBe(false);
+		const children = join(resetHost, "child-runs");
+		expect(existsSync(children) ? readFileSync(children, "utf8") : "").toBe(fault === "FIXTURE_DROP_AFTER" ? "terminal\n" : "");
+		const receipts = phaseReceipts(f, run.out);
+		expect(receipts.filter(row => row.worker === WORKER_1)).toMatchObject([
+			{ phase: "payload_pack", status: "OK" },
+			{ phase: "upload", status: "OK" },
+			{ phase: "execute", status: "START_UNKNOWN", rc: 255, timed_out: false },
+		]);
+		expect(receipts.filter(row => row.worker === WORKER_2 && row.phase === "validate")).toMatchObject([
+			{ status: "OK", log_sha256: JSON.parse(readFileSync(join(f.dir, "hosts", WORKER_2, "terminal.json"), "utf8")).log_sha256 },
+		]);
+	}
+}, CASE_MS * 2);
+
+test("SHARDPHASE1: corrupt fetched bytes are observed but never earn validated timings", async () => {
+	const f = await fixture("phase-bad-fetch");
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_BAD_FETCH: WORKER_1 }, phaseJudge(f));
+	expect(run.rc, run.out).toBe(1);
+	expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}`);
+	expect((await requirePass(f)).out).toBe("MISS");
+	const rows = phaseReceipts(f, run.out).filter(row => row.worker === WORKER_1);
+	expect(rows.slice(-2)).toMatchObject([
+		{ phase: "fetch", status: "OK", stdout_bytes: "not a tar file".length },
+		{ phase: "validate", status: "ERROR" },
+	]);
+	expect(rows.at(-1)).not.toHaveProperty("worker_wall_ms");
+	expect(rows.at(-1)).not.toHaveProperty("log_sha256");
+}, CASE_MS);
 
 // Planted negatives on the reader: each edits one copy of the passing record; the log and filename stay.
 interface Row { path: string; origin?: string; worker?: string; judge: Record<string, unknown> }

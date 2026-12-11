@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import io
@@ -34,10 +35,11 @@ import shlex
 import sys
 import tarfile
 import time
-from typing import Callable
+from threading import Lock
+from typing import Callable, Iterator, Literal, TypedDict
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kitlib_run import run  # noqa: E402
+from kitlib_run import RunResult, run  # noqa: E402
 from kitlib_tmp import owned_tmp  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -77,10 +79,73 @@ SHARD = ('set -eu; d="$HOME/work/$1"; mkdir "$d/a" "$d/judge"; tar -xf "$d/cand.
          '--archive-dir "$d/a" --shard-files "$d/files.list" --shard-out "$d/out"')
 FETCH = 'set -eu; tar -cf - -C "$HOME/work/$1" out'
 CLEAN = 'rm -rf "$HOME/work/$1"'
+OUTPUT_LOCK = Lock()
 
 
 def say(message: str) -> None:
-    print(f"FULL-SUITE: REMOTE: {message}", flush=True)
+    # A text stream can split print's message and newline; serialize all shard log writers.
+    with OUTPUT_LOCK:
+        print(f"FULL-SUITE: REMOTE: {message}", flush=True)
+
+
+Phase = Literal["archive_pack", "payload_pack", "upload", "execute", "fetch", "validate"]
+PhaseStatus = Literal["OK", "ERROR", "TIMEOUT", "START_UNKNOWN"]
+
+
+class PhaseDetails(TypedDict, total=False):
+    archive_bytes: int
+    git_bytes: int
+    judge_bytes: int
+    payload_bytes: int
+    stdout_bytes: int
+    deadline_s: int
+    worker_deadline_s: int
+    rc: int | None
+    timed_out: bool
+    truncated: bool
+    worker_wall_ms: int
+    log_sha256: str
+
+
+class PhaseReceipt(PhaseDetails):
+    version: Literal[1]
+    phase: Phase
+    status: PhaseStatus
+    worker: str | None
+    started_ms: int
+    finished_ms: int
+    elapsed_ms: int
+
+
+class PhaseLog:
+    """Coordinator-local timings over the existing wire; they cannot resolve a worker lock or start."""
+
+    def __init__(self, plan: dict, plan_sha256: str, run_id: str, started_ns: int):
+        self.identity = {"run_id": run_id, "tree": plan["tree"], "commit": plan["commit"],
+                         "role": plan["role"], "checks": plan["checks"], "plan_sha256": plan_sha256}
+        self.started_ns = started_ns
+
+    @contextmanager
+    def measure(self, phase: Phase, worker: str | None = None) -> Iterator[PhaseReceipt]:
+        started = time.monotonic_ns()
+        row: PhaseReceipt = {"version": 1, "phase": phase, "worker": worker,
+                             "status": "START_UNKNOWN" if phase == "execute" else "ERROR",
+                             "started_ms": (started - self.started_ns) // 1_000_000,
+                             "finished_ms": 0, "elapsed_ms": 0}
+        try:
+            yield row
+        finally:
+            row["finished_ms"] = (time.monotonic_ns() - self.started_ns) // 1_000_000
+            row["elapsed_ms"] = row["finished_ms"] - row["started_ms"]
+            say("SHARDPHASE1 " + json.dumps({**self.identity, **row}, sort_keys=True))
+
+
+def record_rpc(row: PhaseReceipt, result: RunResult, *, reject_truncated: bool = False) -> None:
+    row.update(rc=result.rc, timed_out=result.timed_out, truncated=result.truncated, stdout_bytes=len(result.stdout))
+    if result.rc == 0 and not result.timed_out and not (reject_truncated and result.truncated):
+        row["status"] = "OK"
+    elif result.timed_out and row["phase"] != "execute":
+        row["status"] = "TIMEOUT"
 
 
 def read_text(path: Path, limit: int = MAX_JSON_BYTES) -> str:
@@ -403,39 +468,56 @@ def shard_failure_reader(shard: dict, plan_doc: dict, run_id: str, metrics):
 
 
 def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, deadline_at: float, metrics,
-              on_output: Callable[[str, bytes], object] | None = None) -> dict:
+              phases: PhaseLog, on_output: Callable[[str, bytes], object] | None = None) -> dict:
     target = shard["worker"]
     started = time.monotonic()
-    upload = remote(target, UPLOAD, run_id, deadline_s=TRANSFER_DEADLINE_S, stdin=payload)
-    if upload.rc != 0 or upload.timed_out:
-        raise ValueError(f"upload failed (rc={upload.rc}): {upload.stderr.decode('utf-8', 'replace')[-300:]}")
+    with phases.measure("upload", target) as row:
+        # Exact stdin bytes offered to SSH, not a claim that a failed upload delivered them.
+        row.update(deadline_s=TRANSFER_DEADLINE_S, payload_bytes=len(payload))
+        upload = remote(target, UPLOAD, run_id, deadline_s=TRANSFER_DEADLINE_S, stdin=payload)
+        record_rpc(row, upload)
+        if upload.rc != 0 or upload.timed_out:
+            raise ValueError(f"upload failed (rc={upload.rc}): {upload.stderr.decode('utf-8', 'replace')[-300:]}")
     try:
         remaining = int(deadline_at - time.monotonic())
         if remaining < 60:
             raise ValueError("no time left for the shard")
-        result = remote(target, SHARD, run_id, plan_doc["commit"], plan_doc["role"], str(shard["jobs"]),
-                        str(remaining - 30), deadline_s=remaining, max_output_bytes=8 << 20, on_output=on_output)
+        with phases.measure("execute", target) as row:
+            row.update(deadline_s=remaining, worker_deadline_s=remaining - 30)
+            result = remote(target, SHARD, run_id, plan_doc["commit"], plan_doc["role"], str(shard["jobs"]),
+                            str(remaining - 30), deadline_s=remaining, max_output_bytes=8 << 20, on_output=on_output)
+            record_rpc(row, result)
         progress = result.stdout.decode("utf-8", "replace") + result.stderr.decode("utf-8", "replace")
         if result.timed_out or result.rc != 0:
             raise ValueError(f"shard ended without complete evidence (rc={result.rc}, timed_out={result.timed_out}): "
                              + progress[-1500:])
-        fetched = remote(target, FETCH, run_id, deadline_s=TRANSFER_DEADLINE_S, max_output_bytes=MAX_FETCH_BYTES)
-        if fetched.rc != 0 or fetched.timed_out or fetched.truncated:
-            raise ValueError(f"fetching shard evidence failed (rc={fetched.rc})")
+        with phases.measure("fetch", target) as row:
+            row["deadline_s"] = TRANSFER_DEADLINE_S
+            fetched = remote(target, FETCH, run_id, deadline_s=TRANSFER_DEADLINE_S, max_output_bytes=MAX_FETCH_BYTES)
+            record_rpc(row, fetched, reject_truncated=True)
+            if fetched.rc != 0 or fetched.timed_out or fetched.truncated:
+                raise ValueError(f"fetching shard evidence failed (rc={fetched.rc})")
     finally:
         remote(target, CLEAN, run_id, deadline_s=PROBE_DEADLINE_S)
-    with tarfile.open(fileobj=io.BytesIO(fetched.stdout), mode="r") as bundle:
-        def member(name: str) -> bytes:
-            handle = bundle.extractfile(f"out/{name}")
-            if handle is None:
-                raise ValueError(f"shard evidence lacks {name}")
-            return handle.read()
-        result_doc = json.loads(member("result.json"))
-        log = member("shard.log")
-    if hashlib.sha256(log).hexdigest() != result_doc.get("log_sha256"):
-        raise ValueError("shard log does not match its evidence")
-    summary = validate_shard(result_doc, shard, plan_doc, metrics)
-    rows = [{**row, "origin": "remote", "worker": target} for row in result_doc["files"]]
+    with phases.measure("validate", target) as row:
+        with tarfile.open(fileobj=io.BytesIO(fetched.stdout), mode="r") as bundle:
+            def member(name: str) -> bytes:
+                handle = bundle.extractfile(f"out/{name}")
+                if handle is None:
+                    raise ValueError(f"shard evidence lacks {name}")
+                return handle.read()
+            result_doc = json.loads(member("result.json"))
+            log = member("shard.log")
+        digest = hashlib.sha256(log).hexdigest()
+        if digest != result_doc.get("log_sha256"):
+            raise ValueError("shard log does not match its evidence")
+        summary = validate_shard(result_doc, shard, plan_doc, metrics)
+        rows = [{**item, "origin": "remote", "worker": target} for item in result_doc["files"]]
+        row.update(status="OK", log_sha256=digest)
+        # Keep this producer-reported wall span separate; it is neither a synchronized clock nor a lock span.
+        wall_ms = summary["wall_ms"]
+        if type(wall_ms) is int and wall_ms >= 0:
+            row["worker_wall_ms"] = wall_ms
     say(f"shard {target}: {len(rows)} files complete in {int(time.monotonic() - started)}s, verdict {summary['verdict']}")
     return {"summary": summary, "rows": rows, "status": result_doc["status"], "log": log}
 
@@ -450,21 +532,28 @@ def failing_rows(log: bytes, limit: int = 80) -> list[str]:
 
 def run_plan(args: argparse.Namespace) -> int:
     out = Path(args.out)
-    plan_doc = json.loads(read_text(out / "plan.json"))
+    plan_text = read_text(out / "plan.json")
+    plan_doc = json.loads(plan_text)
+    started_ns = time.monotonic_ns()
     deadline_at = time.monotonic() + args.deadline
     metrics = load_module("omp_kit_suite_metrics", "suite-metrics.py")
-    with owned_tmp("full-suite-remote", root=str(out)) as scratch:
-        candidate, gitdir, judge = package(
-            plan_doc["repo"], plan_doc["commit"], Path(scratch), metrics.JUDGING_FILES)
     run_id = "run-" + hashlib.sha256(f"{plan_doc['tree']}:{os.getpid()}:{time.time_ns()}".encode()).hexdigest()[:16]
+    phases = PhaseLog(plan_doc, hashlib.sha256(plan_text.encode("utf-8")).hexdigest(), run_id, started_ns)
+    with phases.measure("archive_pack") as row:
+        with owned_tmp("full-suite-remote", root=str(out)) as scratch:
+            candidate, gitdir, judge = package(
+                plan_doc["repo"], plan_doc["commit"], Path(scratch), metrics.JUDGING_FILES)
+        row.update(status="OK", archive_bytes=len(candidate), git_bytes=len(gitdir), judge_bytes=len(judge))
     shards = plan_doc["shards"]
     say(f"shipping {len(candidate)} archive bytes for {plan_doc['commit']} to {len(shards)} workers ({run_id})")
 
     def one(shard: dict) -> dict:
         try:
-            return run_shard(shard, plan_doc, upload_bytes(candidate, gitdir, judge, shard["files"]), run_id,
-                             deadline_at, metrics, shard_failure_reader(shard, plan_doc, run_id, metrics)
-                             if args.live_failures else None)
+            with phases.measure("payload_pack", shard["worker"]) as row:
+                payload = upload_bytes(candidate, gitdir, judge, shard["files"])
+                row.update(status="OK", payload_bytes=len(payload))
+            return run_shard(shard, plan_doc, payload, run_id, deadline_at, metrics, phases,
+                             shard_failure_reader(shard, plan_doc, run_id, metrics) if args.live_failures else None)
         except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
             return {"error": f"shard {shard['worker']}: {error}"}
 

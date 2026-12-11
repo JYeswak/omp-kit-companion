@@ -1,0 +1,1 @@
+- Remote suite logs now include measured packaging, upload, execute, fetch, and validation receipts. A lost execute connection leaves worker start unknown, and an incomplete shard still cannot produce a cached verdict.
