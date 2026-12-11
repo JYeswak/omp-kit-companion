@@ -548,6 +548,7 @@ const landData: DataSchema = { type: "object", required: ["overall", "check"], p
 	commit: { type: ["string", "null"] }, candidate_sha: { type: ["string", "null"] }, pushed_sha: { type: ["string", "null"] }, stranded_commit: { type: ["string", "null"] }, owner: { type: "string" },
 	paths: { type: "array", items: { type: "string" } }, base: { type: "string" },
 	localMain: { type: "string" }, convergence: convergeData, check: landCheckData, phases: { type: "object" },
+	release_qualification: { enum: ["DEFERRED_TO_RELEASE", "SCHEDULED", "OPTED_OUT", "UNAVAILABLE"] },
 	timing_ms: { type: "object", required: ["total", "tip_lock", "attempts"], properties: {
 		total: { type: "number" }, tip_lock: { type: "number" }, attempts: { type: "array", items: { type: "object", properties: {
 			preflight: { type: "number" }, parent_export: { type: "number" }, admission: { type: "number" },

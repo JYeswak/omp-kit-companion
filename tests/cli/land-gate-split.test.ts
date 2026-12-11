@@ -26,6 +26,7 @@ function admissionParent(terminal: string): string {
 test("bounded-admission publishes the hosted candidate without entering the legacy test lane", () => {
 	const heavy = join(scratch, `legacy-gate-${globalThis.fixtureNumber}`);
 	const setup = exactParentSetup(null, admissionParent("printf 'FRESH-GATE: ADMISSION PASS commit=%s base=%s\\n' \"$3\" \"$5\""));
+	setup.env.OMP_KIT_RELEASE_VERDICT = "";
 	const outcome = exactParentRun(setup, setup.reviewed);
 	expect(outcome.status, JSON.stringify(outcome.body)).toBe(0);
 	expect(remoteHead(setup.work)).toBe(setup.reviewed);
@@ -33,10 +34,12 @@ test("bounded-admission publishes the hosted candidate without entering the lega
 		timing_ms: { total: number; tip_lock: number; attempts: Record<string, number>[] };
 		convergence: { transport_ms: { push: number; hosted_verify: number } };
 		phases: { publication: string; observed_publication_head: string };
+		release_qualification: string;
 	};
 	const { total, tip_lock, attempts } = data.timing_ms;
 	expect(data.phases.publication).toBe("APPLIED");
 	expect(data.phases.observed_publication_head).toBe(setup.reviewed);
+	expect(data.release_qualification).toBe("DEFERRED_TO_RELEASE");
 	expect(attempts).toHaveLength(1);
 	const attempt = attempts[0]!;
 	for (const stage of ["parent_export", "admission", "checkout_construct", "publication", "canonical_catch_up", "post_push_evidence", "checkout_release"]) {

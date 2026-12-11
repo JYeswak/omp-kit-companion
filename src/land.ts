@@ -1751,12 +1751,18 @@ async function publishQualifiedCandidate(
 			}
 		}
 		// AUTOCUTVERDICT1 (ompkit-hbt6q): a private-checkout publication never reaches the repository's pre-push hook chain.
-		let releaseQualification: ReleaseQualificationStart | null = null;
+		let releaseQualification: ReleaseQualificationStart | "DEFERRED_TO_RELEASE" | null = null;
 		if (published && pushedSha !== null && input.pushRepo !== undefined && input.pushRepo !== repo) {
-			try {
-				releaseQualification = scheduleReleaseQualification(repo, pushedSha, process.env, process.execPath,
-					{ base: convergence.up ?? base, owner });
-			} catch { releaseQualification = "UNAVAILABLE"; }
+			const qualification = process.env.OMP_KIT_RELEASE_VERDICT;
+			if (input.admissionDeadlineAt !== undefined && qualification !== "0" && qualification !== "1") {
+				// The release owner selects the exact tree to qualify; a land need not start an interim suite.
+				releaseQualification = "DEFERRED_TO_RELEASE";
+			} else {
+				try {
+					releaseQualification = scheduleReleaseQualification(repo, pushedSha, process.env, process.execPath,
+						{ base: convergence.up ?? base, owner });
+				} catch { releaseQualification = "UNAVAILABLE"; }
+			}
 		}
 		return {
 			code: published ? 0 : overall === "UNRUN" ? 77 : 1,
