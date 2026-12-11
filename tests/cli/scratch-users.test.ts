@@ -3,14 +3,14 @@
 // `release --now` refuses USER_LIVE and apply keeps it, while the user probes live or unknown. Dead, reused and zombie
 // users do not block. Each refusal has a passing control on the same dir.
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { applyQuarantineExpiry, applyScratch, blockingScratchUser, defaultRunner, disposalGate, inspectOne, quarantineDir, quarantineEntryFor,
 	reapLogPath, releaseScratch, SCRATCH_USERS_FILE, scratchContent, updateScratchUsers, type InspectDeps, type LivenessDeps } from "../../src/scratch.ts";
 import type { Incarnation, ProbeState } from "../../src/kitlib/proc.ts";
 import { privateLock } from "../../src/kitlib/lock.ts";
-import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { run } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 const repo = resolve(import.meta.dir, "../..");
@@ -326,4 +326,54 @@ test("use refuses a dir outside the scratch roots; inside a root it registers", 
 		.toMatchObject({ ok: false, reason: "outside-scratch-root" });
 	expect(existsSync(join(outside, SCRATCH_USERS_FILE))).toBe(false);
 	await register(dir, world);
+});
+
+/** FOLLOWUP1 (ompkit-cjimi): a real lock failure is not contention. With the shared state root set to
+ * a permissive tree, the operation that takes the users lock must say PERMISSIVE_MODE, not busy. */
+test("FOLLOWUP1: a permissive state root surfaces as its own reason, never users-lock-busy", async () => {
+	const w = fixture();
+	const prior = process.env.XDG_STATE_HOME;
+	const stateTmp = ownedTmp("followup-state");
+	try {
+		const permissive = join(realpathSync(stateTmp.path), "perm");
+		mkdirSync(join(permissive, "omp-kit"), { recursive: true, mode: 0o755 });
+		chmodSync(join(permissive, "omp-kit"), 0o755);
+		process.env.XDG_STATE_HOME = permissive;
+		// The incarnation seam is faked so the test reaches the LOCK, which is what it is about.
+		const result = await updateScratchUsers(w.dir, USER_PID, "use",
+			{ liveness: liveness({ table: new Map([[USER_PID, { start: USER_START }]]) }),
+				incarnation: () => ({ pid: USER_PID, start: USER_START }) });
+		expect(result.ok).toBe(false);
+		expect(result.reason).toBe("users-lock-refused:PERMISSIVE_MODE");
+	} finally {
+		if (prior === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = prior;
+		stateTmp.cleanup();
+	}
+});
+
+/** The control the permissive test needs: the same fixture, ordinary state, must register. If this
+ * fails too, the PERMISSIVE_MODE assertion above proves nothing. */
+test("FOLLOWUP1 control: the same fixture under its own clean state root registers", async () => {
+	const w = fixture();
+	const prior = process.env.XDG_STATE_HOME;
+	// Its own 0700 root, not the ambient one: on a host whose ~/.local/state/omp-kit is 0755 the ambient
+	// root refuses for a reason unrelated to the lock, which is exactly what this control must exclude.
+	const cleanTmp = ownedTmp("followup-clean");
+	try {
+		const clean = join(realpathSync(cleanTmp.path), "xdg");
+		mkdirSync(join(clean, "omp-kit"), { recursive: true, mode: 0o700 });
+		process.env.XDG_STATE_HOME = clean;
+		const result = await updateScratchUsers(w.dir, USER_PID, "use",
+			{ liveness: liveness({ table: new Map([[USER_PID, { start: USER_START }]]) }),
+				incarnation: () => ({ pid: USER_PID, start: USER_START }) });
+		expect(result.ok).toBe(true);
+		expect(result.reason).toBe("user-registered");
+	} finally {
+		// Restore exactly what was there. When the variable was unset, leaving our tmp behind would point
+		// every later file in this Bun process at it — the cross-file pollution this bead is about.
+		if (prior === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = prior;
+		cleanTmp.cleanup();
+	}
 });

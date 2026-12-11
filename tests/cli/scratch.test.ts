@@ -586,7 +586,10 @@ test("5fn07: a group/other-accessible kit state dir refuses the users lock, so e
   backdateTree(entry, 80 * 3600 * 1000, now);
   chmodSync(join(home, "omp-kit"), 0o755);
   const refused = applyQuarantineExpiry(home, { ...depsFor(), home, now });
-  expect(refused).toContainEqual(expect.objectContaining({ dir: entry, action: "SKIP", reason: "users-lock-busy" }));
+  // 5fn07 asserted the OLD mislabel: a permissive state root is a typed refusal, not contention, so the
+  // reason must now name it. The behaviour is unchanged (the entry is kept); only the diagnosis improves,
+  // which is the whole point of ompkit-cjimi. Any other typed code would be equally wrong to call busy.
+  expect(refused).toContainEqual(expect.objectContaining({ dir: entry, action: "SKIP", reason: "users-lock-refused:PERMISSIVE_MODE" }));
   expect(existsSync(entry)).toBe(true);
   chmodSync(join(home, "omp-kit"), 0o700);
   const deleted = applyQuarantineExpiry(home, { ...depsFor(), home, now });

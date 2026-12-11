@@ -46,6 +46,10 @@
  * per open file description, so a fork without exec shares it.
  */
 import { dlopen, FFIType, read } from "bun:ffi";
+// fcntl(2)/<fcntl.h> on macOS and Linux: read the descriptor flags, and the close-on-exec bit.
+const F_GETFD = 1;
+const FD_CLOEXEC = 1;
+
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, statSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
@@ -310,7 +314,13 @@ export function tryPrivateLock(resource: LockResource, options: { state_dir?: st
 			throw new PrivateLockError({ code: "IO_ERROR", path: resolved.path, step: "flock", errno });
 		}
 		if (!sameInode(resolved.path, opened) && on("inode")) throw new PrivateLockError({ code: "INODE_REPLACED", path: resolved.path, step: "locked" });
-		lib.ioctl(fd, lib.FIOCLEX);
+		// Same contract as the async acquire (privateLock, :386): set FD_CLOEXEC, check the ioctl's own
+		// result, and verify the flag took through fcntl. A child that inherits this descriptor keeps the
+		// users lock held after the parent releases it, so an unconfirmed close-on-exec fails closed.
+		const ioctlRc = lib.ioctl(fd, lib.FIOCLEX);
+		const cloexec = ioctlRc === 0 ? (lib.fcntl(fd, F_GETFD) & FD_CLOEXEC) === FD_CLOEXEC : false;
+		if (on("inherit") && !cloexec)
+			throw new PrivateLockError({ code: "INHERIT_FAILED", path: resolved.path, inherit: false, cloexec });
 		return {
 			fd, path: resolved.path, key: resolved.key, dev: opened.dev, ino: opened.ino, waited_s: 0,
 			release(): ReleaseStatus {
@@ -382,7 +392,7 @@ export async function privateLock(resource: LockResource, options: PrivateLockOp
 		if (!sameInode(resolved.path, opened) && on("inode")) throw new PrivateLockError({ code: "INODE_REPLACED", path: resolved.path, step: "locked" });
 
 		if (!(inherit && __testing.skipInherit)) lib.ioctl(fd, inherit ? lib.FIONCLEX : lib.FIOCLEX);
-		const cloexec = (lib.fcntl(fd, 1) & 1) === 1; // F_GETFD & FD_CLOEXEC
+		const cloexec = (lib.fcntl(fd, F_GETFD) & FD_CLOEXEC) === FD_CLOEXEC;
 		if (cloexec === inherit && on("inherit")) throw new PrivateLockError({ code: "INHERIT_FAILED", path: resolved.path, inherit, cloexec });
 
 		let onAbort: (() => void) | undefined;

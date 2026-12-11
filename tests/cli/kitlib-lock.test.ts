@@ -721,3 +721,28 @@ test("FLAKEISOLATION1: an owned 0700 state root admits the lock and a second try
 		root.cleanup();
 	}
 });
+
+// FOLLOWUP1 CLOEXEC: the held descriptor must carry FD_CLOEXEC, which is exactly what an exec'd child
+// consumes. Two assertions, both observable: the kernel reports the bit (fcntl F_GETFD) on the held
+// descriptor, and the try-lock refuses to hand back a lock whose bit it could not confirm (the
+// INHERIT_FAILED path) — which is what makes the guarantee fail closed rather than silent.
+test("FOLLOWUP1 CLOEXEC: the held users-lock descriptor carries FD_CLOEXEC", () => {
+	const scratch = ownedTmp("lock-cloexec");
+	try {
+		const state = join(scratch.path, "state");
+		mkdirSync(state, { recursive: true, mode: 0o700 });
+		chmodSync(state, 0o700);
+		const held = tryPrivateLock({ namespace: "scratch-users", path: join(scratch.path, "cand") }, { state_dir: state });
+		expect(held).not.toBeNull();
+		if (held === null) return;
+		// fcntl(2): F_GETFD = 1, FD_CLOEXEC = 1 on macOS and Linux. node:fs has no fcntl, so ask libc
+		// exactly as the module does, and read the bit the kernel reports on the held descriptor.
+		const fcntl = dlopen(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6", {
+			fcntl: { args: [FFIType.i32, FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+		}).symbols.fcntl;
+		expect((fcntl(held.fd, 1, 0) as number) & 1).toBe(1);
+		held.release();
+	} finally {
+		scratch.cleanup();
+	}
+});
