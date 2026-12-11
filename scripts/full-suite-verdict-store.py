@@ -74,6 +74,7 @@ LOCAL_REQUIRED = (
     "tests/cli/output-ids.test.ts",  # hit 120 s
     "tests/cli/test-runner.test.ts",  # long-token CPU budget, 21 historic failure lines
     "tests/cli/regex-budget.test.ts",  # stream budget timing
+    "tests/cli/regex-budget-reference.test.ts",  # REGEXREFPIN1 split half; keep its Darwin timing coverage
     # LOCKLINUX1 (ompkit-1ra0d.111): the non-inheriting-child lock cases fail intermittently on Linux only (5 verdict
     # logs 11-09..11-10, never on macOS). The release judges them here; CI's Linux job still runs both files, so the
     # Linux defect stays visible there until LOCKLINUX1 names the holder.
