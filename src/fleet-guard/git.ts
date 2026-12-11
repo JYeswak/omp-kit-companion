@@ -1,6 +1,7 @@
 import { readBoardHoldsSync } from "./board-read.ts";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { wipBranchFor } from "../wip-branch.ts";
 
 export interface FleetGuardEvent {
 	toolName?: unknown;
@@ -28,7 +29,7 @@ const MAIN_ONLY_REASON =
 const WORKTREE_ADD_REASON =
 	"fleet-guard main-only (WORKTREEGUARD1): raw `git worktree add` is refused everywhere. Use `wt switch --create <branch> --no-cd` for a builder worktree (J-2026-11-07-01); no files were changed.";
 const PUSH_REASON =
-	"fleet-guard publication: raw `git push` is refused (BRANCHGUARD1): only the lead lands builder commits onto main (ompkit-1ra0d.12). Builders commit in their own worktree and never push; no files were changed.";
+	"fleet-guard publication: this raw `git push` is refused (BRANCHGUARD1). The one permitted push is `git push origin HEAD:refs/heads/wip/<your agent>/<bead-slug>` (PRBRANCH1, J-2026-12-11-34) so hosted CI runs on the candidate before land; main, force, delete, tags, mirrors and another agent's prefix stay refused, and landing still goes through `omp-kit land`. Nothing was published and no files were changed.";
 const BRANCH_OPT_OUT = ".omp/fleet-guard.json";
 
 function asString(value: unknown): string | undefined {
@@ -798,10 +799,46 @@ function gitSubcommandIndex(words: readonly string[]): number {
 function rawPush(words: readonly string[]): boolean {
 	const index = gitSubcommandIndex(words);
 	if (index >= words.length || words[index] !== "push") return false;
-	for (const word of words.slice(index + 1)) {
-		if (word === "-n" || word === "--dry-run" || word === "--help" || word === "-h") return false;
+	return pushVerdict(words.slice(index + 1)) === "refuse";
+}
+
+/** PRBRANCH1 (ompkit-y6j5k.2, J-2026-12-11-34): one narrow permit, everything else still refused.
+ * A seat may publish `HEAD:refs/heads/wip/<own agent>/<slug>` — a new or fast-forward branch that
+ * carries its candidate so hosted `pull_request` CI runs before land. Force flags, deletions,
+ * tags, mirrors, `--all`, `--repo/--receive-pack/--exec`, any other refspec, and any other agent's
+ * prefix stay refused; without `--force` git itself refuses a non-fast-forward, so "new or
+ * fast-forward" needs no network read here. Unknown flags fail closed. No AGENT_NAME, no permit. */
+const PUSH_FORCE = ["-f", "--force", "--force-if-includes"];
+const PUSH_DESTRUCTIVE = ["-d", "--delete", "--mirror", "--all", "--tags", "--prune", "--no-verify"];
+const PUSH_VALUE_OPTIONS = ["-o", "--push-option", "--signed", "--recurse-submodules"];
+const PUSH_REFUSED_VALUE_OPTIONS = ["--repo", "--receive-pack", "--exec", "--upload-pack"];
+
+export function pushVerdict(words: readonly string[]): "dry-run" | "permit" | "refuse" {
+	const positional: string[] = [];
+	let optionsDone = false;
+	for (let index = 0; index < words.length; index++) {
+		const word = words[index]!;
+		if (!optionsDone && word === "--") { optionsDone = true; continue; }
+		if (!optionsDone && word.startsWith("-") && word !== "-") {
+			if (word === "-n" || word === "--dry-run" || word === "--help" || word === "-h") return "dry-run";
+			if (PUSH_FORCE.some(flag => word === flag || word.startsWith(`${flag}=`))) return "refuse";
+			if (PUSH_DESTRUCTIVE.includes(word)) return "refuse";
+			if (PUSH_REFUSED_VALUE_OPTIONS.some(flag => word === flag || word.startsWith(`${flag}=`))) return "refuse";
+			if (PUSH_VALUE_OPTIONS.some(flag => word === flag || word.startsWith(`${flag}=`))) {
+				if (!word.includes("=")) index++;
+				continue;
+			}
+			if (word === "-u" || word === "--set-upstream" || word === "--progress" || word === "--verbose" || word === "-v" || word === "--quiet" || word === "-q" || word === "--no-color" || word === "--porcelain") continue;
+			return "refuse";
+		}
+		positional.push(word);
 	}
-	return true;
+	if (positional.length !== 2) return "refuse";
+	const [remote, refspec] = positional as [string, string];
+	if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(remote)) return "refuse";
+	const expected = wipBranchFor(process.env.AGENT_NAME, refspec.split("/").pop() ?? "");
+	if (!expected) return "refuse";
+	return refspec === `HEAD:${expected}` ? "permit" : "refuse";
 }
 
 function branchesOptedOut(root: string): boolean {

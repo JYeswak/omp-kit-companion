@@ -1,0 +1,172 @@
+// Affected-test source dependencies: src/pr.ts, src/fleet-guard/git.ts
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixture, git } from "./private-index-land.helpers.ts";
+import { prCiForCommit, prOpenCommand, repositoryAt } from "../../src/pr.ts";
+import { wipBranchFor } from "../../src/wip-branch.ts";
+
+setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
+
+// These tests set seat identity and the gh seam for the process; a later file in the same Bun
+// process (the guard's reservation tests, which read AGENT_NAME) must see the caller's values.
+const SEAM_KEYS = ["AGENT_NAME", "OMP_KIT_GH", "GH_LOG", "GH_SEARCH", "GH_HEAD", "GH_VIEW", "GH_CREATE_RC"] as const;
+const saved = new Map(SEAM_KEYS.map((key) => [key, process.env[key]]));
+afterEach(() => {
+	for (const key of SEAM_KEYS) {
+		const value = saved.get(key);
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+});
+
+/** A fake `gh` that answers from files named by the environment, so no test reaches GitHub. Every
+ * invocation appends its argv to $GH_LOG, one argument per line between BEGIN/END markers. */
+function fakeGh(fakeBin: string): { log: string; set: (mode: { search?: string; head?: string; view?: string; createRc?: number }) => void } {
+	const log = join(fakeBin, "gh.log");
+	const state = join(fakeBin, "gh.state.json");
+	const script = join(fakeBin, "gh");
+	writeFileSync(script, `#!/bin/sh
+{ echo "BEGIN"; for a in "$@"; do echo "$a"; done; echo "END"; } >> "$GH_LOG"
+mode=""; for a in "$@"; do
+  case "$a" in
+    "create") mode=create ;;
+    "view") mode=view ;;
+  esac
+done
+case "$*" in
+  *"--state all --search"*) cat "$GH_SEARCH" ;;
+  *"--head"*) cat "$GH_HEAD" ;;
+  *"pr view"*) cat "$GH_VIEW" ;;
+  *"pr create"*) exit "\${GH_CREATE_RC:-0}" ;;
+  *"pr edit"*) exit 0 ;;
+  *) exit 0 ;;
+esac
+`);
+	chmodSync(script, 0o755);
+	return {
+		log,
+		set: (mode) => {
+			writeFileSync(join(fakeBin, "search.json"), mode.search ?? "[]");
+			writeFileSync(join(fakeBin, "head.json"), mode.head ?? "[]");
+			writeFileSync(join(fakeBin, "view.json"), mode.view ?? "{}");
+			writeFileSync(state, "{}");
+			process.env.GH_LOG = log;
+			process.env.GH_SEARCH = join(fakeBin, "search.json");
+			process.env.GH_HEAD = join(fakeBin, "head.json");
+			process.env.GH_VIEW = join(fakeBin, "view.json");
+			process.env.GH_CREATE_RC = String(mode.createRc ?? 0);
+			process.env.OMP_KIT_GH = script;
+		},
+	};
+}
+
+function bareOf(work: string): string {
+	return git(work, ["remote", "get-url", "origin"]).trim();
+}
+
+function open(repo: string, extra: Record<string, string> = {}) {
+	const flags = new Map<string, string | true>([["--bead", "ompkit-y6j5k.2"], ["--reviewer", "Review265xy"], ["--repo", repo], ...Object.entries(extra)]);
+	return prOpenCommand({ command: undefined as never, flags, json: true, robot: false } as never);
+}
+
+test("pr open pushes the exact HEAD to the seat's own wip branch and creates the pull request with bead, reviewer and digest", async () => {
+	const { work, fakeBin } = fixture();
+	const bare = bareOf(work);
+	const gh = fakeGh(fakeBin);
+	gh.set({ head: "[]" });
+	process.env.AGENT_NAME = "FoggyValley";
+	writeFileSync(join(work, "feature.txt"), "candidate\n");
+	git(work, ["add", "feature.txt"]);
+	git(work, ["commit", "-m", "feat: candidate [test]"]);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const result = await open(work);
+	expect(result.code, JSON.stringify(result)).toBe(0);
+	const data = result.data as Record<string, unknown>;
+	const branch = "refs/heads/wip/foggyvalley/ompkit-y6j5k.2";
+	expect(data.branch).toBe(branch);
+	expect(data.sha).toBe(sha);
+	expect(typeof data.digest).toBe("string");
+	expect((data.digest as string).length).toBe(64);
+	// The exact commit is on origin under the permitted branch, not main.
+	expect(git(bare, ["rev-parse", branch]).trim()).toBe(sha);
+	expect(git(bare, ["rev-parse", "refs/heads/main"]).trim()).not.toBe(sha);
+	const log = readFileSync(gh.log, "utf8");
+	expect(log).toContain("create");
+	expect(log).toContain(`--head\n${branch}`);
+	expect(log).toContain("Bead: ompkit-y6j5k.2");
+	expect(log).toContain("Reviewer: Review265xy");
+	expect(log).toContain(`Candidate: ${sha}`);
+});
+
+test("pr open updates the existing pull request instead of opening a second one", async () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	gh.set({ head: '[{"number":41,"url":"https://example.invalid/pr/41"}]' });
+	process.env.AGENT_NAME = "FoggyValley";
+	writeFileSync(join(work, "feature.txt"), "candidate\n");
+	git(work, ["add", "feature.txt"]);
+	git(work, ["commit", "-m", "feat: candidate [test]"]);
+	const result = await open(work);
+	expect(result.code, JSON.stringify(result)).toBe(0);
+	const log = readFileSync(gh.log, "utf8");
+	expect(log).toContain("edit");
+	expect(log).toContain("41");
+	expect(log).not.toContain("create");
+});
+
+test("pr open refuses a dirty tree, an unnamed seat and a missing bead before pushing anything", async () => {
+	const { work, fakeBin } = fixture();
+	const bare = bareOf(work);
+	fakeGh(fakeBin).set({});
+	process.env.AGENT_NAME = "FoggyValley";
+	writeFileSync(join(work, "owned.txt"), "uncommitted change\n");
+	const dirty = await open(work);
+	expect(dirty.code).toBe(2);
+	expect(JSON.stringify(dirty.errors)).toContain("PR_DIRTY_TREE");
+	git(work, ["checkout", "--", "owned.txt"]);
+	const seat = process.env.AGENT_NAME;
+	delete process.env.AGENT_NAME;
+	try {
+		const noAgent = await prOpenCommand({ command: undefined as never, flags: new Map<string, string | true>([["--bead", "ompkit-y6j5k.2"], ["--repo", work]]), json: true, robot: false } as never);
+		expect(JSON.stringify(noAgent.errors)).toContain("PR_BRANCH_UNNAMEABLE");
+	} finally {
+		process.env.AGENT_NAME = seat;
+	}
+	const noBead = await prOpenCommand({ command: undefined as never, flags: new Map(), json: true, robot: false } as never);
+	expect(JSON.stringify(noBead.errors)).toContain("PR_BEAD_REQUIRED");
+	expect(git(bare, ["for-each-ref", "refs/heads/wip"]).trim()).toBe("");
+});
+
+test("prCiForCommit classifies green, red, pending, absent and unavailable without ever calling green on silence", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const withHead = () => JSON.stringify([{ number: 7, url: "https://example.invalid/pr/7", headRefOid: sha }]);
+	const view = (rows: unknown[]) => JSON.stringify({ headRefOid: sha, url: "https://example.invalid/pr/7", statusCheckRollup: rows });
+	gh.set({ search: withHead(), view: view([{ name: "ci", conclusion: "SUCCESS" }]) });
+	expect(prCiForCommit(work, sha).state).toBe("green");
+	gh.set({ search: withHead(), view: view([{ name: "ci", conclusion: "SUCCESS" }, { name: "lint", conclusion: "FAILURE" }]) });
+	const red = prCiForCommit(work, sha);
+	expect(red.state).toBe("red");
+	expect(red.failed).toContain("lint");
+	gh.set({ search: withHead(), view: view([{ name: "ci", conclusion: "SUCCESS" }, { name: "slow", conclusion: null, status: "IN_PROGRESS" }]) });
+	expect(prCiForCommit(work, sha).state).toBe("pending");
+	gh.set({ search: withHead(), view: view([]) });
+	expect(prCiForCommit(work, sha).state, "an empty rollup is not a pass").toBe("pending");
+	gh.set({ search: "[]", view: view([]) });
+	expect(prCiForCommit(work, sha).state).toBe("absent");
+	gh.set({ search: withHead(), view: view([{ name: "ci", conclusion: "SUCCESS" }]) });
+	process.env.OMP_KIT_GH = "/nonexistent/gh";
+	expect(prCiForCommit(work, sha).state).toBe("unavailable");
+	expect(repositoryAt(work)).toBe(work);
+});
+
+test("the guard's own wip branch name is the one pr open publishes", () => {
+	expect(wipBranchFor("FoggyValley", "ompkit-y6j5k.2")).toBe("refs/heads/wip/foggyvalley/ompkit-y6j5k.2");
+	expect(wipBranchFor(undefined, "ompkit-y6j5k.2")).toBeUndefined();
+	// A name that would start a segment with "." is refused outright, so no traversal-shaped suffix forms.
+	expect(wipBranchFor("FoggyValley", "../../etc")).toBeUndefined();
+	expect(wipBranchFor("FoggyValley", "..")).toBeUndefined();
+});
