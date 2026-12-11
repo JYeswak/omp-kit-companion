@@ -15,7 +15,7 @@ const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("he
 const baseNames = ["SHA256SUMS", "release-index.json", ...archives];
 const source = "a".repeat(40);
 
-async function releaseFixture(wrongExisting: boolean, earlier?: "workflow" | "ref") {
+async function releaseFixture(wrongExisting: boolean, earlier?: "workflow" | "ref", retry?: "exact" | "wrong-ref") {
 	const scratch = ownedTmp("outsider-bundle-release");
 	try {
 		const work = scratch.path;
@@ -24,6 +24,7 @@ async function releaseFixture(wrongExisting: boolean, earlier?: "workflow" | "re
 		mkdirSync(home);
 		mkdirSync(dist);
 		symlinkSync(join(root, "scripts"), join(work, "scripts"));
+		if (retry) symlinkSync(join(root, "installer"), join(work, "installer"));
 		const digestByName: Record<string, string> = {};
 		const bundles: Record<string, string> = {};
 		for (const name of baseNames) {
@@ -86,7 +87,13 @@ elif args[0] == "api":
         for bundle in (other, release):
             print(json.dumps(bundle))
 elif args[:2] == ["attestation", "verify"]:
-    signed = [json.loads(row) for row in Path(args[args.index("--bundle") + 1]).read_text().splitlines()]
+    if Path(args[2]).name == "release-index.json":
+        assert args[args.index("--source-ref") + 1] == "refs/tags/v${version}"
+        signed = [{"subject": ${JSON.stringify(digestByName["release-index.json"]!.slice(7))}, "source": "${source}",
+                   "workflow": "${repo}/.github/workflows/release.yml",
+                   "sourceRef": ${JSON.stringify(retry === "wrong-ref" ? "refs/heads/main" : `refs/tags/v${version}`)}}]
+    else:
+        signed = [json.loads(row) for row in Path(args[args.index("--bundle") + 1]).read_text().splitlines()]
     expected = hashlib.sha256(Path(args[2]).read_bytes()).hexdigest()
     assert args[args.index("--repo") + 1] == "${repo}"
     signer = args[args.index("--signer-workflow") + 1]
@@ -119,6 +126,26 @@ print("${source}\\trefs/tags/v${version}")
 		try {
 			const env = { HOME: home, TMPDIR: work, PATH: `${work}:/usr/bin:/bin`,
 				OMP_KIT_GITHUB_API: `http://127.0.0.1:${authority.port}` };
+			if (retry) {
+				const workflow = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/release.yml"), "utf8")) as {
+					jobs: Record<string, { steps: { id?: string; run?: string }[] }>;
+				};
+				const verifier = workflow.jobs["attest-local"]!.steps.find(step => step.id === "reuse-provenance")?.run;
+				if (!verifier) throw new Error("a signing retry must verify retained provenance before attempting a new signature");
+				const result = await runFixtureAsync(["/bin/bash", "-c", verifier], {
+					cwd: work, env: { ...env, VERSION: version, GITHUB_REPOSITORY: repo, GITHUB_SHA: source }, floor_s: 20,
+				});
+				expect(result.rc, result.stderr.toString()).toBe(retry === "exact" ? 0 : 1);
+				expect(existsSync(log)).toBe(false);
+				expect(existsSync(join(work, "publish-intent"))).toBe(false);
+				expect(existsSync(join(dist, ".verified-release-siblings.json"))).toBe(retry === "exact");
+				if (retry === "exact") {
+					for (const name of siblings) expect(`sha256:${sha(readFileSync(join(dist, name)))}`).toBe(desired[name]!);
+				} else {
+					expect(result.stderr.toString()).toContain("no attestation satisfies required workflow/source/ref policy");
+				}
+				return;
+			}
 			const args = [python, join(root, "scripts/release-public-verify.py"), "--public", dist,
 				"--source", root, "--version", version, "--repo", repo, "--attach-draft-siblings", ...ship];
 			const prepare = [...args.slice(0, -4), "--prepare-draft-siblings", ...ship];
@@ -203,3 +230,11 @@ test("HB-MIXED selects only verified exact-tag release-workflow bundles", async 
 	await releaseFixture(false, "workflow");
 	await releaseFixture(false, "ref");
 }, fixtureDeadlineS(30) * 1000);
+
+test("draft provenance retry reuses an exact signed index and all archive bundles without uploading", async () => {
+	await releaseFixture(false, undefined, "exact");
+}, fixtureDeadlineS(25) * 1000);
+
+test("draft provenance retry refuses an otherwise valid index signed from the wrong ref", async () => {
+	await releaseFixture(false, undefined, "wrong-ref");
+}, fixtureDeadlineS(25) * 1000);

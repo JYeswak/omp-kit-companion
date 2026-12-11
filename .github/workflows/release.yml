@@ -755,7 +755,23 @@ jobs:
           for platform in darwin-arm64-none linux-arm64-gnu linux-x64-gnu; do
             bun scripts/package-release.ts --sbom-archive "dist/omp-kit-v$VERSION-$platform.tar.gz" --sbom-output "sbom/sbom-$platform.spdx.json"
           done
+      - name: Verify already-signed provenance before a retry creates another entry
+        id: reuse-provenance
+        if: ${{ github.run_attempt != '1' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: &verify_tagged_provenance |
+          set -euo pipefail
+          gh attestation verify dist/release-index.json --repo "$GITHUB_REPOSITORY" \
+            --cert-oidc-issuer https://token.actions.githubusercontent.com \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-digest "$GITHUB_SHA" --source-ref "refs/tags/v$VERSION" \
+            --predicate-type https://slsa.dev/provenance/v1
+          python3 scripts/release-public-verify.py --public dist --source . \
+            --version "$VERSION" --repo "$GITHUB_REPOSITORY" --prepare-draft-siblings \
+            darwin-arm64-none linux-arm64-gnu linux-x64-gnu
       - name: Attest build provenance for the archives and the index at the tag ref
+        if: ${{ steps.reuse-provenance.outcome != 'success' }}
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be
         with:
           subject-path: |
@@ -777,15 +793,8 @@ jobs:
           subject-path: dist/omp-kit-v${{ inputs.version }}-linux-x64-gnu.tar.gz
           sbom-path: ${{ github.workspace }}/sbom/sbom-linux-x64-gnu.spdx.json
       - name: Verify every archive and the release index before any asset upload
-        run: |
-          set -euo pipefail
-          python3 scripts/release-public-verify.py --public dist --source . \
-            --version "$VERSION" --repo "$GITHUB_REPOSITORY" --prepare-draft-siblings \
-            darwin-arm64-none linux-arm64-gnu linux-x64-gnu
-          gh attestation verify dist/release-index.json --repo "$GITHUB_REPOSITORY" \
-            --cert-oidc-issuer https://token.actions.githubusercontent.com \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
-            --source-digest "$GITHUB_SHA" --predicate-type https://slsa.dev/provenance/v1
+        if: ${{ steps.reuse-provenance.outcome != 'success' }}
+        run: *verify_tagged_provenance
       - name: Attach verified signatures and SBOMs, then publish without regressive Latest
         id: publication
         run: |
