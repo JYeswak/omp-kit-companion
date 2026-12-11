@@ -40,11 +40,6 @@
     "evidence": "079c02f7916d79fc43b2520069cdc73b84443db1.main.26c53e31ace6ea6b7ceb2b8365ee7cd5d4b5dfc09105647538ad9a0d169dd73b.json"
   },
   {
-    "path": "tests/cli/kit-update-relink.test.ts",
-    "bead": "ompkit-o1kuy",
-    "evidence": "74aefb8a0a8bc826ff8e4f493dea49ca98aedb18.main.0ac630c4661eda8e1ab03291aaf6b95b8de0d0eba8d1b6f3e6f80cf4f3fd883f.json"
-  },
-  {
     "path": "tests/cli/kit-update.test.ts",
     "bead": "ompkit-303pf",
     "evidence": "1ba449d95a7325c3a395656cac2544383d52b071.main.07098fe4d12ec92011b9e3f3837a53311f1f0f9a5fda0344c8bc94c4ddeb969a.json"
@@ -73,11 +68,6 @@
     "path": "tests/cli/scratch-incarnation.test.ts",
     "bead": "ompkit-ggm3x",
     "evidence": "48a4e406d1c5a1f38e803802fd58a683e8ba65c3.main.affd72956148be5d8dfcef2df8ffc66c1c33e5789453ca06c3eb6f75199e1bee.json"
-  },
-  {
-    "path": "tests/cli/scratch-kitlib.test.ts",
-    "bead": "ompkit-ggm3x",
-    "evidence": "02807b6ebd9c798657421171868dee3baa37e5ec.main.98545442ab666c10f5de3938a709edfabf523f3febe718f023baa950ab164369.json"
   },
   {
     "path": "tests/cli/scratch-orphan-reap-signals.test.ts",
