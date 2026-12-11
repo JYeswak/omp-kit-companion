@@ -50,6 +50,16 @@ test("bounded-admission publishes the hosted candidate without entering the lega
 	expect(transport.push).toBeGreaterThan(0);
 	expect(transport.hosted_verify).toBeGreaterThan(0);
 	expect(transport.push + transport.hosted_verify).toBeLessThanOrEqual(attempt.publication!);
+	const ledger = join(setup.work, ".git", "omp-kit", "land-tip-events.jsonl");
+	const rows = existsSync(ledger)
+		? readFileSync(ledger, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+		: [];
+	const published = rows.filter((row) => row.event === "PUBLISHED");
+	expect(published).toHaveLength(1);
+	expect(published[0]).toMatchObject({
+		base: setup.base, candidate: setup.reviewed, mode: "exact-parent", timing_ms: data.timing_ms, transport_ms: transport,
+	});
+	expect(published[0].elapsed_ms).toBeGreaterThan(0);
 	expect(existsSync(heavy)).toBe(false);
 });
 

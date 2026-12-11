@@ -500,6 +500,18 @@ export function recordLandPushCheck(repo: string, result: PushCheckResult): void
 	} catch { /* ledger writes never fail a landing */ }
 }
 
+type LandTipEvent = {
+	event: "PUBLISHED" | "NOT_TIP" | "TIP_MOVED_DURING_GATE";
+	candidate: string;
+	base: string;
+	parent?: string;
+	mode?: "exact-parent" | "patch";
+	elapsed_ms: number;
+	timing_ms?: ExactLandTiming;
+	transport_ms?: ConvergeResult["transport_ms"];
+};
+type PublishedLandTip = LandTipEvent & { event: "PUBLISHED" };
+
 /**
  * LANDTIPEVENTS1 (ompkit-r8opa): one row per exact-parent land outcome, appended to
  * `<git-dir>/omp-kit/land-tip-events.jsonl`. The ledger makes the two numbers this lever is judged by
@@ -509,7 +521,7 @@ export function recordLandPushCheck(repo: string, result: PushCheckResult): void
  */
 export function recordLandTipEvent(
 	repo: string,
-	event: { event: "PUBLISHED" | "NOT_TIP" | "TIP_MOVED_DURING_GATE"; candidate: string; base: string; parent?: string; mode?: "exact-parent" | "patch"; elapsed_ms: number },
+	event: LandTipEvent,
 ): boolean {
 	try {
 		const gitDir = git(repo, ["rev-parse", "--absolute-git-dir"]);
@@ -1617,6 +1629,7 @@ function landedBaseTimeMs(repo: string, base: string): number | null {
 async function publishQualifiedCandidate(
 	repo: string,
 	input: { candidate: string; base: string; paths: string[]; owner: string; message: string; qualifiedBlobs: Record<string, WorktreeBlob>; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number },
+	deferTipEvent?: (event: PublishedLandTip) => void,
 ): Promise<CliResult> {
 	const { candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight } = input;
 	// Actual-parent/custody qualification (ompkit-rhy9.10): the candidate must
@@ -1716,8 +1729,11 @@ async function publishQualifiedCandidate(
 		const checkAllowed = checkResult.status === "PASS" || checkResult.status === "SKIP";
 		const published = convergence.pushed && pushedSha === candidateSha && checkAllowed &&
 			(fullSuiteVerdict === "PASS" || fullSuiteVerdict === "DEFERRED");
-		if (published && pushedSha !== null)
-			recordLandTipEvent(repo, { event: "PUBLISHED", candidate: pushedSha, base, mode: input.pushRepo === undefined ? "patch" : "exact-parent", elapsed_ms: Math.ceil(performance.now() - input.gateStartedAt) });
+		if (published && pushedSha !== null) {
+			const event: PublishedLandTip = { event: "PUBLISHED", candidate: pushedSha, base, mode: input.pushRepo === undefined ? "patch" : "exact-parent", elapsed_ms: Math.ceil(performance.now() - input.gateStartedAt) };
+			if (deferTipEvent === undefined) recordLandTipEvent(repo, event);
+			else deferTipEvent({ ...event, transport_ms: convergence.transport_ms });
+		}
 		const overall = published ? "PUSHED" : checkUnavailable || fullSuiteUnavailable || pushUnverified ? "UNRUN" : "REFUSED";
 		// Exact-parent success reports the post-reconcile observation instead.
 		const phases = published && input.pushRepo !== undefined ? undefined : landPhaseEvidence(repo, candidate, convergenceStarted, convergence);
@@ -2514,6 +2530,8 @@ type ExactLandAttemptTiming = Partial<Record<
 	"canonical_catch_up" | "post_push_evidence" | "checkout_release", number
 >>;
 
+type ExactLandTiming = { total: number; tip_lock: number; attempts: ExactLandAttemptTiming[] };
+
 function parentAdmission(repo: string, base: string, startedAt: number): {
 	deadlineAt?: number; readable: boolean; timing?: ExactLandAttemptTiming;
 } {
@@ -2857,16 +2875,20 @@ async function landExactParentCommand(repo: string, request: ParsedCommand): Pro
 	// instead of publishing a new tip under the first.
 	const lock = await acquireLandTipLock(repo, process.env.AGENT_NAME ?? "land");
 	const tipLock = performance.now() - started;
+	const timing: ExactLandTiming = { total: tipLock, tip_lock: tipLock, attempts };
+	let published: PublishedLandTip | undefined;
 	let result: CliResult;
 	if ("refusal" in lock) result = lock.refusal;
 	else {
 		try {
-			result = await landExactParentBody(repo, request, attempts);
+			result = await landExactParentBody(repo, request, attempts, (event) => { published = event; });
 		} finally {
 			lock.release();
+			timing.total = performance.now() - started;
+			if (published !== undefined) recordLandTipEvent(repo, { ...published, timing_ms: timing });
 		}
 	}
-	return { ...result, data: { ...(result.data as object | null), timing_ms: { total: performance.now() - started, tip_lock: tipLock, attempts } } };
+	return { ...result, data: { ...(result.data as object | null), timing_ms: timing } };
 }
 
 /**
@@ -2904,11 +2926,13 @@ function landCandidateRefs(repo: string): string[] {
 }
 
 /** One exact-parent land, plus the bounded rebase retry that LANDREBASE1 puts in front of a moving tip. */
-async function landExactParentBody(repo: string, request: ParsedCommand, attempts: ExactLandAttemptTiming[]): Promise<CliResult> {
+async function landExactParentBody(
+	repo: string, request: ParsedCommand, attempts: ExactLandAttemptTiming[], deferTipEvent: (event: PublishedLandTip) => void,
+): Promise<CliResult> {
 	const attempt = (): Promise<CliResult> => {
 		const timing: ExactLandAttemptTiming = {};
 		attempts.push(timing);
-		return landExactParentAttempt(repo, { ...request, flags }, timing);
+		return landExactParentAttempt(repo, { ...request, flags }, timing, deferTipEvent);
 	};
 	const pinsBefore = new Set(landCandidateRefs(repo));
 	let flags = new Map(request.flags);
@@ -3139,7 +3163,9 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 }
 
 /** One attempt at publishing one exact-parent candidate; the retry loop above decides whether to run it again. */
-async function landExactParentAttempt(repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming): Promise<CliResult> {
+async function landExactParentAttempt(
+	repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming, deferTipEvent: (event: PublishedLandTip) => void,
+): Promise<CliResult> {
 	const attemptStarted = performance.now();
 	const value = request.flags.get("--exact-parent");
 	if (typeof value !== "string" || value.trim().length === 0)
@@ -3254,7 +3280,7 @@ async function landExactParentAttempt(repo: string, request: ParsedCommand, timi
 					candidate, base, paths, owner: owner.owner, message: body.out, qualifiedBlobs, checkPreflight,
 					pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: true, namedCheckout: null, patchFile: null, pushRepo: checkout,
 					gateStartedAt, admissionDeadlineAt: admission.deadlineAt,
-				});
+				}, deferTipEvent);
 			} catch (error) {
 				early = {
 					head: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}. Inspect origin/main before retrying; no force-push or fallback was attempted.`,
