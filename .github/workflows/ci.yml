@@ -207,10 +207,21 @@ jobs:
           tsc=$(printf '%s' "$pins" | sed 's/.* ts=\([^ ]*\).*/\1/')
           brver=$(printf '%s' "$pins" | sed 's/.*br=\([^ ]*\).*/\1/')
           npm install --global "@oh-my-pi/pi-coding-agent@${OMP_VERSION}" "typescript-language-server@${tsls}" "typescript@${tsc}"
-          dir=$(mktemp -d)
-          curl -fsSL -o "$dir/br.tgz" "https://github.com/Jeffrey-Emanuel/br/releases/download/v${brver}/br-x86_64-linux.tgz"
-          tar -xzf "$dir/br.tgz" -C "$dir"
-          printf '%s\n' "$(dirname "$(find "$dir" -name br -type f | head -n 1)")" >> "$GITHUB_PATH"
+          # Same pinned asset and checksum as "Install pinned br for policy-gate tests" below.
+          dir="$RUNNER_TEMP/br-bin"
+          mkdir -p "$dir"
+          base="br-${brver}-linux_amd64.tar.gz"
+          url="https://github.com/Dicklesworthstone/beads_rust/releases/download/v${brver}/$base"
+          curl -fsSL -o "$dir/$base" "$url"
+          want=$(curl -fsSL "$url.sha256" | awk '{print $1}')
+          got=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$dir/$base")
+          [ "$want" = "$got" ] || { echo "br sha256 mismatch" >&2; exit 1; }
+          tar -xzf "$dir/$base" -C "$dir"
+          bin=$(find "$dir" -name br -type f | head -n 1)
+          [ -n "$bin" ] || { echo "br binary missing in $base" >&2; exit 1; }
+          chmod +x "$bin"
+          printf '%s\n' "$(dirname "$bin")" >> "$GITHUB_PATH"
+          "$bin" --version
       - name: Install bubblewrap for containment contracts
         run: |
           sudo apt-get update -y -o Acquire::Retries=3
