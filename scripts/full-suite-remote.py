@@ -269,21 +269,36 @@ def probe(target: str, marker: str) -> tuple[str, int, str]:
     return target, width, ""
 
 
-def timing_hints(cache_dir: Path) -> dict[str, float]:
-    """Seconds per file: this store's Linux shard table first, then any record's rows. Hints order work only."""
+def timing_hints(cache_dir: Path, selected: list[str]) -> dict[str, float]:
+    """Fill only missing selected hints: Linux timings first, then newest prior records."""
+    missing = set(selected)
+    if not missing:
+        return {}
     hints: dict[str, float] = {}
     table = cache_dir / "timings" / "remote-linux.json"
     try:
         files = json.loads(read_text(table)).get("files", {})
-        hints.update({path: ms / 1000 for path, ms in files.items() if isinstance(ms, (int, float))})
+        for path, ms in files.items():
+            if isinstance(ms, (int, float)):
+                seconds = ms / 1000
+                if path in missing:
+                    hints[path] = seconds
     except (OSError, ValueError, AttributeError):
         pass
+    missing.difference_update(hints)
+    if not missing:
+        return hints
     for entry in sorted(cache_dir.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True):
         try:
             data = json.loads(read_text(entry, 8 << 20))
             rows = data.get("evidence", {}).get("files", []) if isinstance(data, dict) else []
             for row in rows:
-                hints.setdefault(row["path"], row["elapsed_ms"] / 1000)
+                path, seconds = row["path"], row["elapsed_ms"] / 1000
+                if path in missing:
+                    hints[path] = seconds
+                    missing.remove(path)
+                    if not missing:
+                        return hints
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     return hints
@@ -328,7 +343,7 @@ def plan(args: argparse.Namespace) -> int:
         say(f"off (no {source} worker is ready and reachable); running {here} on this host")
         return NO_WORKER
     remote_files = [path for path in files if path not in set(required)]
-    shards = assign(remote_files, widths, timing_hints(Path(args.cache_dir)))
+    shards = assign(remote_files, widths, timing_hints(Path(args.cache_dir), remote_files))
     document = {"repo": args.repo, "commit": args.commit, "tree": args.tree, "role": args.role,
                 "checks": args.checks, "cache_dir": args.cache_dir, "local_required": required,
                 "shards": [{"worker": target, "jobs": widths[target], "files": names}

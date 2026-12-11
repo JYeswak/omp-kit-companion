@@ -1,0 +1,1 @@
+- Remote test planning stops reading archived verdicts once it has timings for every selected file.
