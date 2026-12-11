@@ -37,8 +37,14 @@ mkdir -p "$host/work"
 worker() { HOME="$host" PATH="$FIXTURE_BIN:$PATH" /bin/sh -c "$command"; }
 case "$command" in
 	*@@disk*) cat "$FIXTURE_HOSTS/READY.json"; echo; echo "@@disk 99999999"; echo "@@mem 9999999"; echo "@@cpu 2"; exit 0 ;;
+	*FENCED_PRESTART*)
+		if [ -n "$FIXTURE_FALSE_FENCE" ]; then printf 'FENCED_PRESTART foreign deadbeef\n'; exit 0; fi
+		[ "$target" != "$FIXTURE_DROP" ] || [ -n "$FIXTURE_PRESTART" ] || exit 255 ;;
 	*--shard-files*)
 		if [ "$target" = "$FIXTURE_DROP" ]; then echo "Connection reset by peer" >&2; exit 255; fi
+		if [ -n "$FIXTURE_DROP_RETRY" ]; then
+			case "$command" in *-retry*) echo "Connection reset after reassigning shard" >&2; exit 255 ;; esac
+		fi
 		if [ -n "$FIXTURE_CAPTURE" ]; then
 			worker || exit "$?"
 			set -- "$host"/work/run-*/out/result.json
@@ -238,6 +244,117 @@ test("a shard whose connection drops leaves no verdict, never PASS", async () =>
 	expect(timed.length).toBeGreaterThan(0);
 	expect(timed.length).toBeLessThan(remoteFiles.length);
 	for (const path of timed) expect(remoteFiles).toContain(path);
+}, CASE_MS);
+
+test("SHARDRETRY1: only a fenced prestart loss reassigns the same files to another worker", async () => {
+	const f = await fixture("fenced-prestart-retry");
+	const run = await judge(f, { FIXTURE_DROP: WORKER_2, FIXTURE_PRESTART: "1" });
+	expect(run.rc, run.out).toBe(0);
+	expect(run.out).toContain("FULL-SUITE: VERDICT PASS");
+	const record = JSON.parse(readFileSync(await recordPath(f), "utf8"));
+	const rows = record.evidence.files as { path: string; worker?: string }[];
+	expect(rows.map(row => row.path).sort()).toEqual(
+		["tests/cli/alpha.test.ts", "tests/cli/beta.test.ts", "tests/cli/gamma.test.sh",
+		 "tests/cli/service.test.ts", "tests/scripts/delta_test.py"]);
+	expect(rows.filter(row => row.worker).map(row => row.worker)).toEqual(Array(4).fill(WORKER_1));
+	expect(rows.find(row => row.path === "tests/cli/service.test.ts")?.worker).toBeUndefined();
+	expect(await requirePass(f)).toEqual({ rc: 0, out: "PASS" });
+}, CASE_MS);
+
+test("SHARDRETRY1: losing the replacement leaves no PASS", async () => {
+	const f = await fixture("fenced-replacement-loss");
+	const run = await judge(f, { FIXTURE_DROP: WORKER_2, FIXTURE_PRESTART: "1", FIXTURE_DROP_RETRY: "1" });
+	expect(run.rc, run.out).toBe(1);
+	expect(run.out).toContain("retry exhausted");
+	expect((await requirePass(f)).out).toBe("MISS");
+}, CASE_MS);
+
+test("SHARDRETRY1: an exit-zero fence receipt for a different attempt cannot retry", async () => {
+	const f = await fixture("fenced-foreign-receipt");
+	const run = await judge(f, { FIXTURE_DROP: WORKER_2, FIXTURE_PRESTART: "1", FIXTURE_FALSE_FENCE: "1" });
+	expect(run.rc, run.out).toBe(1);
+	expect(run.out).toContain("no verified prestart fence for a retry");
+	expect(run.out).not.toContain("retrying the same files");
+	expect((await requirePass(f)).out).toBe("MISS");
+}, CASE_MS);
+
+// The macOS transport fixture has a fake flock only for existing portability cases. This case
+// runs both actual worker commands with Linux flock so the race cannot be masked by that shim.
+test.skipIf(process.platform !== "linux")("SHARDRETRY1: real flock orders the start and the durable fence", async () => {
+	const probe = String.raw`
+import io, os, pathlib, runpy, select, subprocess, sys, tarfile
+
+mod = runpy.run_path(sys.argv[1])
+home = pathlib.Path(sys.argv[2])
+timeout = int(sys.argv[3])
+(home / "work").mkdir(parents=True)
+env = dict(os.environ, HOME=str(home))
+
+def archive(entries):
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as tf:
+        for name, body in entries:
+            member = tarfile.TarInfo(name)
+            member.size = len(body)
+            tf.addfile(member, io.BytesIO(body))
+    return out.getvalue()
+
+payload = io.BytesIO()
+worker = b'printf "entered\\n"; read x; printf "%s\\n" "$x" > "$HOME/exited"\n'
+with tarfile.open(fileobj=payload, mode="w") as tf:
+    for name, body in [
+        ("cand.tar.gz", archive([])), ("git.tar.gz", archive([])),
+        ("judge.tar.gz", archive([("scripts/full-suite-verdict.sh", worker)])), ("files.list", b"x\n"),
+    ]:
+        member = tarfile.TarInfo(name)
+        member.size = len(body)
+        tf.addfile(member, io.BytesIO(body))
+
+def command(action, run, token):
+    args = ["sh", "-c", mod[action], action, run, token]
+    return args + (["commit", "main", "1", str(timeout)] if action == "SHARD" else [])
+
+def call(action, run, token, data=b""):
+    return subprocess.run(command(action, run, token), env=env, input=data, capture_output=True, timeout=timeout)
+
+first, second = "run-0000000000000001", "run-0000000000000002"
+key = "a" * 64
+assert call("UPLOAD", first, key, payload.getvalue()).returncode == 0
+assert call("FENCE", first, "b" * 64).returncode == 23
+fenced = call("FENCE", first, key)
+assert fenced.returncode == 0 and fenced.stdout == f"FENCED_PRESTART {first} {key}\n".encode(), fenced
+assert call("SHARD", first, key).returncode == 23
+assert call("UPLOAD", first, key, payload.getvalue()).returncode != 0
+assert (home / "work" / first / "state").read_text() == "FENCED_PRESTART\n"
+assert not (home / "exited").exists()
+
+# A judge admitted at the coordinator does not get a fresh timeout by starting late.
+late = "run-0000000000000003"
+assert call("UPLOAD", late, key, payload.getvalue()).returncode == 0
+past_budget = ["flock", "-w", str(timeout), str(home / "work" / ".suite.lock"), "sh", "-c",
+               mod["START"], "suite-attempt", late, key, "commit", "main", "1", "0"]
+expired = subprocess.run(past_budget, env=env, input=b"", capture_output=True, timeout=timeout)
+assert expired.returncode == 24 and not (home / "work" / late / "state").exists(), expired
+assert call("FENCE", late, key).returncode == 0
+
+assert call("UPLOAD", second, key, payload.getvalue()).returncode == 0
+with subprocess.Popen(command("SHARD", second, key), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as started:
+    try:
+        assert select.select([started.stdout], [], [], timeout)[0], "judge never entered"
+        assert started.stdout.readline() == b"entered\n"
+        assert call("FENCE", second, key).returncode == 1, "fence did not find the inherited lock busy"
+        assert (home / "work" / second / "state").read_text() == "STARTED\n"
+    finally:
+        started.communicate(b"drained\n", timeout=timeout)
+assert started.returncode == 0
+assert (home / "exited").read_text() == "drained\n"
+assert call("FENCE", second, key).returncode == 23
+print("real flock: fenced cannot start; started cannot be fenced before or after drain")
+`;
+	const home = join(scratch.path, "real-flock");
+	const r = await sh(["python3", "-B", "-c", probe, remote, home, String(fixtureDeadlineS(10))], repoRoot, cleanEnv());
+	expect(r.rc, text(r.stderr)).toBe(0);
+	expect(text(r.stdout)).toContain("fenced cannot start; started cannot be fenced");
 }, CASE_MS);
 
 // SHARDEVIDENCE1: a shard that finished with a FAIL holds the only copy of its failing test names (the worker's run
