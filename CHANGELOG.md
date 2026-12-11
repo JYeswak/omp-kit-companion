@@ -4,6 +4,36 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.182] - 2026-12-11
+
+### Changed
+
+- Exact-parent lands no longer report a timed-out push check when the approved parent has no registered check. A required check that fails or does not finish still blocks publication.
+- A verified land no longer holds the publication lock while reconciling the local checkout, so the next land can publish without waiting for that local work.
+- **scratch reaper / doctor:** the users lock now names why it refused (`users-lock-refused:<CODE>`),
+  so a permissive state root, a failed close-on-exec or an I/O error is no longer reported as
+  `users-lock-busy`; the synchronous acquire verifies FD_CLOEXEC and fails closed, and the two
+  affected test files run against their own state root (`ompkit-cjimi`).
+- **scratch reaper:** a tree whose owner is proven dead and whose open-file recheck is clear is now
+  reclaimed even when the preview could not measure its size; the size stays reported as UNKNOWN and
+  stays out of the totals, and `scratch apply` reports the reclaimed bytes it measured from the
+  volume rather than from the plan's estimate (`ompkit-h3pto.1`).
+- `skills find --sections`: return the exact SKILL.md sections to load (sha256, mtime and a real stale flag read from the index manifest) instead of whole files — 2,082 vs 296,487 prompt chars and 13/20 vs 3/20 correct on the blind n=20 A/B (docs/skillpick-final.md; arm A selects sections for an already-known skill, so this is not end-to-end retrieval).
+- `skills index`: build the section corpus the flag reads (1,073 SKILL.md, 19,246 sections, 0 parse failures, 0 duplicate rows).
+- A worker brief now tells every worker to call `omp-kit skills find` before reading skill files, and the six helper scripts the CLI runs ship in the release payload.
+- G4 decided FAIL: the leg comparison does not clear its bar once recall is scored after abstention, so the embedding leg is deleted and the shipped ranker is BM25-only.
+- `skills index` no longer fails on a machine that lacks one default skill home, and a skill whose SKILL.md is frontmatter only is a note rather than a build error; the corpus is written to a temp file and renamed only when the build had no failures.
+- Section `byte_offset` values are correct and checked: they were computed against the wrong string for 5,292 of 19,246 sections. `scripts/skillpick/check_offsets.py` re-checks every row against the raw bytes.
+- `skills find --sections` reports a real stale flag (it derived the homes from nothing and always said fresh) and reads sections from the index rather than parsing the whole corpus: 385 ms and 361 MB per call became 299 ms and 23 MB.
+- The release payload carries the frontmatter parser the corpus builder imports, so `skills index` works from an installed release instead of dying on ImportError.
+- HIGH-risk lands are now gated by two independent review records: after the first APPROVE, the pipeline spawns a second reviewer in its own fresh session, preferring a model distinct from the builder's and the first reviewer's (falling back to any lab-eligible model, logged on the ledger), and the land reads that role's result file. A hand-recorded approval, an approval citing a different commit, an approval whose result omits the spawned session, or a repeat approval from the first reviewer is refused with its own code.
+- When the second-reviewer spawn fails or times out, or it answers REWORK, the bead defers with the spawn attempt named (`DEFERRED:second-review:spawn`, `:timeout`, `:rework`) instead of closing; the land is retried alone, never parked.
+- After the land returns, the published commit must be the approved candidate or the land is refused (`BLOCKED:SECOND_REVIEW_STALE`): a parent move after the approval, or land's internal rebase onto a moved tip, publishes a commit the second reviewer never saw, so the published commit needs a new review before it can close.
+
+### Fixed
+
+- Fresh private checkouts no longer wait on an unrelated convergence lock copied from the canonical repository; same-repository locks still protect publication.
+
 ## [0.2.181] - 2026-12-11
 
 ### Added
