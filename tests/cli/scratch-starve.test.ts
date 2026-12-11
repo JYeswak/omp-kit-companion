@@ -233,6 +233,15 @@ test("SCRATCHSTARVE1: a plan reports UNKNOWN, not 0, for roots it never reached,
 	expect(plan.sessions.map(row => row.dir)).toEqual([zDir, aDir]);
 	for (const metric of plan.rootMetrics) expect({ root: metric.root, known: typeof metric.scratch_gb }).toEqual({ root: metric.root, known: "number" });
 	const spent = scratch.planScratch(w.home, deps, { planMs: 0 });
-	expect(spent.sessions).toEqual([]);
+	// SCRATCHPLANBOUND1 supersedes the old "no rows when the deadline is spent" assertion: an unreached dir
+	// keeps a row so it is reachable by the cursor's next pass, marked SKIP/unvisited with an UNKNOWN size so
+	// apply can never act on it. Losing the row was the stranding defect this bead fixes.
+	// Order follows the staleness ordering, which the completing first plan already refreshed; the property
+	// under test is that both dirs keep a row, not which root the next pass starts with.
+	expect(spent.sessions.map(row => ({ dir: row.dir, action: row.action, reason: row.reason, size: row.sizeBytes }))
+		.sort((left, right) => left.dir.localeCompare(right.dir)))
+		.toEqual([aDir, zDir].sort((left, right) => left.localeCompare(right)).map(dir =>
+			({ dir, action: "SKIP", reason: "scratch-plan-unvisited", size: 0 })));
+	expect(spent.scanComplete).toBe(false);
 	for (const metric of spent.rootMetrics) expect(metric).toMatchObject({ scratch_gb: null, size_status: "UNKNOWN" });
 }, fixtureDeadlineS(60) * 1000);

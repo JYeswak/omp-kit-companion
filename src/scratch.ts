@@ -1350,7 +1350,7 @@ interface PreviewTree {
 	unknown?: "deadline" | "entry-limit" | "depth-limit" | "unreadable-or-changed";
 }
 
-interface ScratchPlanLimits { planMs?: number; treeMs?: number; treeEntries?: number; measureRun?: typeof runSync }
+interface ScratchPlanLimits { planMs?: number; treeMs?: number; treeEntries?: number; measureRun?: typeof runSync; /** SCRATCHPLANBOUND1: dirs this run may start inspecting; the cursor carries the rest to the next run. */ entryBudget?: number }
 
 // Keep headroom under a 30 s caller deadline. The live prefix hit 4.33 s for a single tree;
 // cap that tree rather than spending the census budget on it. Bound width independently of clock speed.
@@ -5266,6 +5266,16 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 		return seen === undefined ? Number.NEGATIVE_INFINITY : planNow - seen.at >= SCRATCH_REAPER_ROOT_STALE_MS ? seen.at : Number.POSITIVE_INFINITY;
 	};
 	const visitRoots = [...roots].sort((a, b) => staleKey(a) < staleKey(b) ? -1 : staleKey(a) > staleKey(b) ? 1 : 0);
+	// SCRATCHPLANBOUND1: a stored cursor names the root the walk stopped in, so that root goes first and the
+	// next run resumes after it. Without this the staleness reordering moves the cursor's root to the back
+	// every run, the walk restarts, and the wide root is never reached.
+	const store = fileReaperCursorStore(home);
+	let cursor = store.load?.() ?? null;
+	if (cursor !== null) {
+		const cursorRoot = dirname(cursor);
+		const at = visitRoots.indexOf(cursorRoot);
+		if (at > 0) visitRoots.unshift(...visitRoots.splice(at, 1));
+	}
 	const scannedRoots = new Set<string>();
 	const unreadableRoots = new Set<string>();
 	const systemWorkDirs = resolveSystemWorkDirs({ ...deps, home });
@@ -5273,13 +5283,21 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 	const measure = (dir: string) => measurePreviewTree(dir,
 		Math.min(deadline - performance.now(), limits.treeMs ?? PLAN_TREE_MS), limits.treeEntries ?? PLAN_TREE_ENTRIES, limits.measureRun ?? runSync);
 	let measuredPath: string | undefined;
-	let measurement: PreviewTree;
+	let measurement: PreviewTree | undefined;
+	// SCRATCHPLANBOUND1: the per-dir tree walk is a python subprocess (~40-120 ms). Once the run is inside
+	// its last tree budget, judging the dir matters more than its exact bytes: return an UNKNOWN preview
+	// without spawning, which keeps the size ineligible for removal (the apply recheck reads it fresh).
+	const treeMs = limits.treeMs ?? PLAN_TREE_MS;
 	const previewTree = (dir: string): PreviewTree => {
 		if (measuredPath !== dir) {
-			measurement = measure(dir);
+			const measured: PreviewTree = deadline - performance.now() < treeMs
+				? { sizeBytes: 0, newestMtimeMs: null, nested: [], unknown: "deadline" }
+				: measure(dir);
+			measurement = measured;
 			measuredPath = dir;
+			return measured;
 		}
-		return measurement;
+		return measurement!;
 	};
 	let lsofFailure: string | undefined;
 	const snapshot = takeLsofPipeSnapshot(run, deps.lsofTimeoutMs, reason => { lsofFailure = reason; });
@@ -5336,7 +5354,7 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 		if (lsofFailure !== undefined && verdict.reason.endsWith("lsof-evidence-unavailable"))
 			verdict = { ...verdict, detail: lsofFailure };
 		const removal = verdict.action === "REAP" || verdict.action === "QUARANTINE" || verdict.action === "DELETE";
-		const sizeIssue = measuredPath === verdict.dir ? measurement.unknown : removal ? "unreadable-or-changed" : undefined;
+		const sizeIssue = measuredPath === verdict.dir ? measurement?.unknown : removal ? "unreadable-or-changed" : undefined;
 		if (sizeIssue !== undefined) {
 			// SCRATCHBIGREAP1: size is an observation, never the licence to remove. A proven dead owner
 			// with a clear open-file recheck keeps its removal verdict when the preview budget ran out;
@@ -5361,20 +5379,37 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 			hasProcessIdentity(verdict.owner) && dirname(dir) === root) scoped.scan(dir);
 		record(verdict);
 	};
+	// SCRATCHPLANBOUND1: every discovered directory gets a row, and the position inside the root walk is
+	// carried across runs. A run that exhausts its entry budget or deadline marks the rest UNVISITED (a SKIP
+	// that can never be applied) instead of dropping them; the next run resumes after the stored cursor and
+	// clears it only when the walk finishes. So judged reaches the on-disk count over runs, and
+	// scanComplete is true only on the pass that actually consumed every root.
+	const budget = limits.entryBudget ?? SCRATCH_REAPER_ENTRY_BUDGET;
+	let started = 0;
+	let unvisited = 0;
+	const noteUnvisited = (dir: string): void => {
+		unvisited++;
+		const row: ScratchPlanVerdict = { dir, action: "SKIP", reason: "scratch-plan-unvisited", owner: null, sizeBytes: 0,
+			sizeStatus: "UNKNOWN", sizeReason: "entry-limit" };
+		sessions.push(row);
+	};
+	const cursorRoot = cursor === null ? null : dirname(cursor);
 	for (const root of visitRoots) {
-		if (stopped()) break;
-		const names = rootNames.get(root) ?? readRoot(root);
-		if (!unreadableRoots.has(root) && names.every(name => name === QUARANTINE_LOCAL_DIR)) scannedRoots.add(root);
-		for (const name of names) {
-			if (stopped()) break;
-			if (name === QUARANTINE_LOCAL_DIR) continue;
+		const names = (rootNames.get(root) ?? readRoot(root)).filter(name => name !== QUARANTINE_LOCAL_DIR).sort();
+		if (!unreadableRoots.has(root) && names.length === 0) scannedRoots.add(root);
+		const from = cursorRoot === root && cursor !== null ? names.findIndex(name => join(root, name) === cursor) + 1 : 0;
+		for (const name of names.slice(from)) {
 			const dir = join(root, name);
+			if (unvisited > 0 || stopped() || started >= budget) { noteUnvisited(dir); continue; }
+			started++;
+			cursor = dir;
 			visit(dir, root);
 			scannedRoots.add(root);
 			// The same stream finds immediate nested work dirs; no second scan of wide session dirs.
 			if (measuredPath === dir) {
-				for (const child of measurement.nested) {
-					if (stopped()) break;
+				for (const child of measurement?.nested ?? []) {
+					if (unvisited > 0 || stopped() || started >= budget) { unvisited++; continue; }
+					started++;
 					visit(join(dir, child), root, false);
 				}
 			}
@@ -5391,7 +5426,17 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 		: scratchOrphanDecisions(home, { ...snapDeps, scopedLsof: scoped.probe }, { ...scoped, starts });
 	const bunBuildCandidates = stopped() ? [] : inspectBunBuildFiles(entries, snapDeps);
 	const buckets = quarantineBuckets(home, deps.now ?? Date.now(), undefined, new Set(), { roots, measure, stopped });
-	const scanComplete = !stopped() && !rootUnreadable;
+	const scanComplete = unvisited === 0 && !rootUnreadable && (cursor === null || started === 0 || !stopped());
+	// Persist the resume point: the next run starts after the last dir this one inspected, and a finished
+	// walk clears it. The roots map keeps the per-root staleness ordering the starve fix already uses.
+	try {
+		store.save?.(scanComplete ? null : cursor);
+		const seen = { ...(store.loadRoots?.() ?? {}) };
+		for (const root of scannedRoots) seen[root] = { at: planNow, cursor: null };
+		store.saveRoots?.(seen);
+	} catch {
+		/* Best effort: a cursor that cannot be written only costs a re-scan. */
+	}
 	const partial = !scanComplete || !buckets.readable || (buckets.unknownSizeEntries ?? 0) > 0
 		|| sessions.some(row => row.sizeStatus === "UNKNOWN")
 		|| deferred.some(index => {

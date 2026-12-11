@@ -236,3 +236,31 @@ test("scratch plan CLI exposes null instead of zero for an unknown size", () => 
 		});
 	} finally { w.cleanup(); }
 }, fixtureDeadlineS() * 1000);
+
+test("SCRATCHPLANBOUND1: every discovered dir keeps a row, and the cursor carries the rest to later passes", () => {
+	const f = fixture();
+	try {
+		const labels = Array.from({ length: 6 }, (_, index) => `bound-${index}`);
+		for (const label of labels) mkdirSync(join(f.root, label));
+		const onDisk = labels.map(label => join(f.root, label)).sort();
+		const limits = { entryBudget: 2, planMs: 60_000 };
+		const first = planScratch(f.home, f.deps, limits);
+		// Every dir has a row on every pass: judged reaches the on-disk count instead of the run's budget.
+		expect(first.sessions.map(row => row.dir).sort()).toEqual(onDisk);
+		expect(first.sessions.filter(row => row.reason === "scratch-plan-unvisited").length).toBeGreaterThan(0);
+		expect(first.sessions.filter(row => row.reason !== "scratch-plan-unvisited").length).toBeLessThanOrEqual(2);
+		expect(first.scanComplete).toBe(false);
+		// Successive passes resume rather than restart, so the union of judged rows across passes is what
+		// reaches the on-disk count; the pass that consumes the remainder marks the walk complete.
+		const judged = new Set(first.sessions.filter(row => row.reason !== "scratch-plan-unvisited").map(row => row.dir));
+		let plan = first;
+		for (let pass = 0; pass < 8 && !plan.scanComplete; pass++) {
+			plan = planScratch(f.home, f.deps, limits);
+			for (const row of plan.sessions) if (row.reason !== "scratch-plan-unvisited") judged.add(row.dir);
+		}
+		expect(plan.scanComplete, "the cursor must finish the walk rather than restart it").toBe(true);
+		expect([...judged].sort()).toEqual(onDisk);
+	} finally {
+		f.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
