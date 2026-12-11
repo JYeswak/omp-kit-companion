@@ -458,8 +458,12 @@ describe("WORKTREEGUARD1 builder worktrees (ompkit-1ra0d.34.1)", () => {
 			for (const command of ["git push", "git push origin main", "git push origin refs/heads/b1", "git push origin b1:refs/heads/main"]) {
 				const refused = check(event(command), { cwd });
 				expect(refused?.block, command).toBe(true);
-				expect(refused?.reason).toContain("BRANCHGUARD1");
-				expect(refused?.reason).toContain("only the lead lands");
+				expect(refused?.reason, command).toContain("BRANCHGUARD1");
+				// PRBRANCH1 (J-2026-12-11-34) replaced "only the lead lands / builders never push" with one
+				// narrow permit for the seat's own wip/ branch, so a candidate can get hosted CI before land.
+				// Main, force, delete, tags and other seats' prefixes still refuse, which this list covers.
+				expect(refused?.reason, command).toContain("refs/heads/wip/");
+				expect(refused?.reason, command).toContain("omp-kit land");
 			}
 		}
 	});
@@ -560,6 +564,62 @@ describe("fleet guard BRANCHGUARD1 raw-publication refusal (ompkit-xa5s.11)", ()
 			rmSync(join(repo, ".omp", "fleet-guard.json"), { force: true });
 			rmSync(join(repo, ".omp-fleet-guard.json"), { force: true });
 		}
+	});
+
+	test("PRBRANCH1 admits exactly one own-prefix wip branch push and refuses every other spelling", () => {
+		const previous = process.env.AGENT_NAME;
+		process.env.AGENT_NAME = "FoggyValley";
+		const before = snapshotTree(repo);
+		const gitBefore = gitState();
+		try {
+			const WIP = "refs/heads/wip/foggyvalley/ompkit-y6j5k.2";
+			for (const command of [
+				`git push origin HEAD:${WIP}`,
+				`git push -u origin HEAD:${WIP}`,
+				`git push --set-upstream origin HEAD:${WIP}`,
+				`git -C . push origin HEAD:${WIP}`,
+			]) expect(check(event(command), context), command).toBeUndefined();
+			for (const command of [
+				"git push origin main",
+				"git push origin refs/heads/main",
+				"git push origin HEAD:refs/heads/main",
+				// PRBRANCH1 rework: the permit names origin and only origin.
+				`git push upstream HEAD:${WIP}`,
+				`git push o HEAD:${WIP}`,
+				`git push https://example.invalid/repo.git HEAD:${WIP}`,
+				`git push ../other-checkout HEAD:${WIP}`,
+				"git push origin HEAD:refs/heads/wip/anotherseat/ompkit-y6j5k.2",
+				"git push origin HEAD:refs/heads/wip/foggyvalley",
+				"git push origin HEAD:refs/heads/wip/foggyvalley/nested/slug",
+				"git push origin refs/heads/wip/foggyvalley/ompkit-y6j5k.2",
+				`git push origin +HEAD:${WIP}`,
+				`git push --force origin HEAD:${WIP}`,
+				`git push -f origin HEAD:${WIP}`,
+				`git push --force-with-lease origin HEAD:${WIP}`,
+				`git push --delete origin ${WIP}`,
+				"git push --tags origin",
+				"git push --all origin",
+				"git push --mirror origin",
+				`git push --repo https://example.invalid/x.git HEAD:${WIP}`,
+				"git push",
+				`git push origin HEAD:${WIP} HEAD:refs/heads/wip/foggyvalley/second`,
+				`git push origin HEAD:${WIP}; git push origin main`,
+			]) {
+				const refused = check(event(command), context);
+				expect(refused?.block, command).toBe(true);
+				expect(refused?.reason, command).toContain("BRANCHGUARD1");
+			}
+			delete process.env.AGENT_NAME;
+			expect(check(event(`git push origin HEAD:${WIP}`), context)?.block, "no AGENT_NAME must not permit").toBe(true);
+			process.env.AGENT_NAME = "  Foggy Valley ";
+			expect(check(event("git push origin HEAD:refs/heads/wip/foggy-valley/ompkit-y6j5k.2"), context), "normalised own name").toBeUndefined();
+			expect(check(event(`git push origin HEAD:${WIP}`), context)?.block, "a different normalised prefix is another agent").toBe(true);
+		} finally {
+			if (previous === undefined) delete process.env.AGENT_NAME;
+			else process.env.AGENT_NAME = previous;
+		}
+		expect(snapshotTree(repo)).toEqual(before);
+		expect(gitState()).toBe(gitBefore);
 	});
 
 	test("dry runs, stash, reads, and quoted prose stay quiet", () => {
