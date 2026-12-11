@@ -1,6 +1,7 @@
 // Coverage: scripts/release-verdict-start.py, scripts/release-verdict.sh.
 import { afterAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -46,6 +47,8 @@ function fixture(plant?: { path: string; from: string; to: string }) {
 		expect(source.split(plant.from)).toHaveLength(2);
 		writeFileSync(file, source.replace(plant.from, () => plant.to));
 	}
+	const manifestSha = createHash("sha256").update(readFileSync(join(work, ".github/release-test-tiers.json"))).digest("hex");
+	const pass = { result: "PASS", long_tier_manifest_sha256: manifestSha };
 	mkdirSync(join(work, "tests/cli"), { recursive: true });
 	const suite = "tests/cli/smoke.test.sh";
 	writeFileSync(join(work, suite), "#!/bin/sh\necho fixture-judged\n");
@@ -88,7 +91,7 @@ exec "$@"
 			"python3", "-B", "scripts/release-verdict-start.py", work, ...args]);
 		return { rc: result.rc, read: () => read(file) };
 	};
-	return { work, store, suite, git, commit, base, publish, producer, evidence, checked, dbPath, rows, start, read };
+	return { work, store, suite, git, commit, base, publish, producer, evidence, checked, dbPath, rows, start, read, manifestSha, pass };
 }
 
 // The reconciler owns a separate OS session; use its output as the
@@ -124,7 +127,7 @@ test("two fast lands: the PASS tip covers the older request, which is settled wi
 	// BATCHQUAL1 (J-2026-12-06-07): one run settles the batch. The older request is settled as covered by the
 	// tip, so it has no record of its own and is never a release-cut candidate (require-pass answers MISS).
 	expect(f.rows()).toEqual([done(first), done(second)]);
-	expect(f.evidence(second)).toEqual({ result: "PASS" });
+	expect(f.evidence(second)).toEqual(f.pass);
 	expect(f.evidence(first)).toBeNull();
 	expect(wake.read()).toContain(`covered by ${second}: ${first}`);
 	expect(f.read("heavy-starts").trim().split("\n")).toEqual([second]);
@@ -143,9 +146,9 @@ test("two fast lands: the PASS tip covers the older request, which is settled wi
 	expect(f.rows()).not.toContainEqual(expect.objectContaining({ sha: privateSha }));
 	// The second wake judges the new tip (merge) and covers `same`; nothing re-runs the first batch.
 	expect(f.read("heavy-starts").trim().split("\n")).toEqual([second, merge]);
-	expect(f.evidence(merge)).toEqual({ result: "PASS" });
+	expect(f.evidence(merge)).toEqual(f.pass);
 	// `same` shares `second`'s tree, so the store answers with that record: coverage and tree reuse both hold.
-	expect(f.evidence(same)).toEqual({ result: "PASS" });
+	expect(f.evidence(same)).toEqual(f.pass);
 	// Two records: the two tips that actually ran a suite.
 	expect(readdirSync(f.store).filter(name => name.endsWith(".json"))).toHaveLength(2);
 }, fixtureDeadlineS(180) * 1000);
@@ -188,7 +191,7 @@ test("verified FAIL mentions the author once; overdue is separate and missing au
 	f.publish(red);
 	await finished(f.start(red, f.base));
 	const evidence = f.evidence(red);
-	expect(evidence).toEqual({ result: "FAIL", file: f.suite, log: expect.any(String) });
+	expect(evidence).toEqual({ result: "FAIL", file: f.suite, log: expect.any(String), long_tier_manifest_sha256: f.manifestSha });
 	expect(readFileSync(evidence.log, "utf8")).toContain("fixture red");
 	const missing = f.commit("unattributed red with identical tree");
 	// Use a distinct tree for the request that must wait without a terminal record.
@@ -257,7 +260,7 @@ test("three pending requests: the worker starts only the tip, which covers the o
 	await finished(wake);
 	expect(f.read("heavy-starts").trim().split("\n")).toEqual([newest]);
 	expect(f.rows()).toEqual([done(oldest), done(middle), done(newest)]);
-	expect(f.evidence(newest)).toEqual({ result: "PASS" });
+	expect(f.evidence(newest)).toEqual(f.pass);
 	// Covered requests hold no record, so none of them can be cut as a release: require-pass answers MISS.
 	expect(f.evidence(middle)).toBeNull();
 	expect(f.evidence(oldest)).toBeNull();
