@@ -543,12 +543,34 @@ def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers:
     return failures
 
 
+def fresh_gate_arguments(argv: list[str]) -> list[str]:
+    """Retain the wrapper's literal prepare grammar, independent of argparse abbreviations."""
+    message, mode, files = None, None, []
+    for arg in argv:
+        if arg in ('--message', '--files', '--tests'):
+            mode = arg
+        elif mode == '--message':
+            message, mode = arg, None
+        elif mode == '--files':
+            files.append(arg)
+    if not message:
+        return []
+    if files:
+        files.insert(0, '--files')
+    return ['--prepare', message, *files]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--message', type=Path)
+    parser.add_argument('--prepare-fresh-gate', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--files', nargs='+')
     parser.add_argument('--tests', nargs='+')
     args = parser.parse_args()
+    if args.prepare_fresh_gate is not None:
+        os.chdir(args.prepare_fresh_gate)
+    prepare = fresh_gate_arguments(sys.argv[1:]) if args.prepare_fresh_gate and args.message else []
+    caller_cwd = os.getcwd() if prepare else None
     started = time.monotonic()
     root = Path(required(['git', 'rev-parse', '--show-toplevel']).decode().strip())
     os.chdir(root)
@@ -558,6 +580,8 @@ def main():
     allocation = owned_tmp('commit-preflight', root=str(scratch_root))
     scratch = Path(allocation.path)
     env = dict(os.environ, TMPDIR=str(scratch))
+    if args.prepare_fresh_gate:
+        env['PYTHONDONTWRITEBYTECODE'] = '1'
     try:
         # Even git write-tree (used by the installed wallclock member) updates
         # index cache entries. Copy default/explicit staged indexes before any
@@ -758,9 +782,16 @@ def main():
             print(f'commit-preflight: {len(checks)} checks, {failures} refused/unjudged, {time.monotonic() - started:.2f}s; no fresh gate or tests run')
         if not args.message:
             print('commit-preflight: message-dependent checks NOT_JUDGED; this is staged-file feedback, not commit admission')
-        return int(failures != 0)
+        status = int(failures != 0)
     finally:
         allocation.cleanup()
+    if status == 0 and caller_cwd is not None:
+        # Prepare only after producer cleanup, with the same cwd and standard streams as the caller.
+        os.chdir(caller_cwd)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execvp('sh', ['sh', str(HERE / 'check-commit-gate.sh'), *prepare])
+    return status
 
 
 if __name__ == '__main__':
