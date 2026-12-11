@@ -6,7 +6,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { copyTreeSync } from "./fixture-copy.ts";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readlinkSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { gunzipSync } from "node:zlib";
@@ -24,8 +24,8 @@ afterAll(() => cleanupAllOwnedTmp());
 const CASE_MS = fixtureDeadlineS(240) * 1_000;
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
-// The fixture transport: ssh [-o OPT]... TARGET COMMAND. A probe gets the worker's canned answers (its
-// READY.json, disk, memory, cores); every other command runs for real in that host's private HOME.
+// Fixture ssh runs the worker programs in separate HOMEs. Only the host-level READY path,
+// capacity inputs and provisioned tool commands are stand-ins; the admission shell runs for real.
 // A target containing "bogus" is unreachable; FIXTURE_DROP names a host whose shard connection drops.
 // SHARDPHASE1 captures the real tar streams and puts reset/corruption at the transport boundary.
 const SSH = String.raw`#!/bin/sh
@@ -36,11 +36,22 @@ host="$FIXTURE_HOSTS/$target"
 mkdir -p "$host/work"
 worker() { HOME="$host" PATH="$FIXTURE_BIN:$PATH" /bin/sh -c "$command"; }
 case "$command" in
-	*@@disk*) cat "$FIXTURE_HOSTS/READY.json"; echo; echo "@@disk 99999999"; echo "@@mem 9999999"; echo "@@cpu 2"; exit 0 ;;
+	*@@disk*)
+		case "$command" in
+			*ROLE_RUNTIME*) worker; exit "$?" ;;
+			*) # The immutable SHARDPHASE1 parent plant predates the runtime check.
+				cat "$FIXTURE_HOSTS/legacy-READY.json"; echo; echo "@@disk 99999999"; echo "@@mem 9999999"; echo "@@cpu 2"; exit 0 ;;
+		esac ;;
 	*FENCED_PRESTART*)
 		if [ -n "$FIXTURE_FALSE_FENCE" ]; then printf 'FENCED_PRESTART foreign deadbeef\n'; exit 0; fi
 		[ "$target" != "$FIXTURE_DROP" ] || [ -n "$FIXTURE_PRESTART" ] || exit 255 ;;
 	*--shard-files*)
+		if [ "$target" = "$FIXTURE_NPM_DRIFT_BEFORE_JUDGE" ]; then
+			printf '11.0.0\n' >"$host/npm-version"
+		fi
+		if [ "$target" = "$FIXTURE_OMP_DRIFT_BEFORE_JUDGE" ]; then
+			printf 'omp/99.1.9\n' >"$host/versions/omp"
+		fi
 		if [ "$target" = "$FIXTURE_DROP" ]; then echo "Connection reset by peer" >&2; exit 255; fi
 		if [ -n "$FIXTURE_DROP_RETRY" ]; then
 			case "$command" in *-retry*) echo "Connection reset after reassigning shard" >&2; exit 255 ;; esac
@@ -103,6 +114,29 @@ fi
 exec "$@"
 `;
 
+const HOST_PRIMITIVES: Record<string, string> = {
+	df: "printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 999999999 0 99999999 0%% /\\n'",
+	awk: `for arg in "$@"; do
+	if [ "$arg" = /proc/meminfo ]; then printf '9999999\\n'; exit 0; fi
+done
+exec /usr/bin/awk "$@"`,
+	nproc: "printf '%s\\n' \"\${FIXTURE_CORES:-2}\"",
+};
+
+const ROLE_TOOL = String.raw`#!/bin/sh
+tool=$(basename "$0")
+if [ "$tool" = bun ] && [ "$1" != --version ]; then exec "$(cat "$HOME/real-bun")" "$@"; fi
+if [ "$tool" = npm ] && [ -f "$HOME/npm-version" ]; then exec cat "$HOME/npm-version"; fi
+case "$tool" in
+	docker) [ "$1" = image ] && [ "$2" = inspect ] && [ "$3" = "$(cat "$HOME/versions/docker")" ]; exit "$?" ;;
+esac
+exec cat "$HOME/versions/$tool"
+`;
+
+function executable(path: string, body: string) {
+	writeFileSync(path, body, { mode: 0o755 });
+}
+
 async function sh(argv: string[], cwd: string, env: Record<string, string>, floor = 30) {
 	return runFixtureAsync(argv, { cwd, env, floor_s: floor, label: argv.slice(0, 3).join(" ") });
 }
@@ -150,17 +184,39 @@ async function fixture(name: string, failing: boolean | number = false): Promise
 	chmodSync(join(hosts, "..", "ssh"), 0o755);
 	writeFileSync(join(bin, "flock"), FLOCK);
 	chmodSync(join(bin, "flock"), 0o755);
-	// A fixture host stands in for a real suite worker, which carries bun at
-	// ~/.bun/bin (suite-worker-setup.sh parity). The worker shell rebuilds PATH
-	// from its own HOME (fixed-env.sh), so a coordinator PATH entry cannot reach
-	// it: on this Mac /opt/homebrew/bin survives, but on a stock runner bun lives
-	for (const worker of ["omp-suite@worker-1", "omp-suite@worker-2"]) {
-		const workerBunDir = join(hosts, worker, ".bun", "bin");
-		mkdirSync(workerBunDir, { recursive: true });
-		symlinkSync(process.execPath, join(workerBunDir, "bun"));
-	}
+	for (const [name, body] of Object.entries(HOST_PRIMITIVES)) executable(join(bin, name), `#!/bin/sh\n${body}\n`);
 	const marker = await sh(["python3", remote, "pins", "--marker"], repoRoot, cleanEnv());
-	writeFileSync(join(hosts, "READY.json"), JSON.stringify({ pins: text(marker.stdout).trim() }));
+	if (marker.rc !== 0) throw new Error(text(marker.stderr));
+	const pins = Object.fromEntries(text(marker.stdout).trim().split(",").map((field) => field.split("=")));
+	const ready = `${text(marker.stdout).trim()},worker_tools=3`;
+	writeFileSync(join(hosts, "legacy-READY.json"), JSON.stringify({
+		pins: text(marker.stdout).trim().split(",").filter((field) => !/^(npm|role_digest)=/.test(field)).join(","),
+	}));
+	for (const worker of ["omp-suite@worker-1", "omp-suite@worker-2"]) {
+		const home = join(hosts, worker);
+		const selected = join(home, ".local/share/omp-kit/test-role", "active");
+		const role = join(home, "roles", pins.role_digest!);
+		const active = join(role, "bin");
+		const versions = join(home, "versions");
+		const regex = join(home, "regex");
+		for (const dir of [active, versions, regex]) mkdirSync(dir, { recursive: true });
+		mkdirSync(dirname(selected), { recursive: true });
+		symlinkSync(role, selected);
+		writeFileSync(join(dirname(active), "READY.json"), JSON.stringify({ pins: ready }));
+		writeFileSync(join(home, "real-bun"), process.execPath);
+		const outputs = {
+			node: `v${pins.node}`, npm: pins.npm, bun: pins.bun, omp: `omp/${pins.omp}`,
+			tsc: `Version ${pins.ts}`, "typescript-language-server": pins.tsls, br: `br ${pins.br}`,
+			"python3.11": `Python ${pins.python311}`, uv: `uv ${pins.uv} (fixture)`, rch: `rch ${pins.rch} (fixture)`,
+			python: pins.regexploit, regexploit: "usage: regexploit", "regexploit-js": "usage: regexploit-js",
+			docker: pins.shellcheck, bwrap: "bubblewrap fixture", gh: "gh fixture", tsserver: "",
+		};
+		for (const [name, output] of Object.entries(outputs)) {
+			writeFileSync(join(versions, name), `${output}\n`);
+			executable(join(name === "python" || name === "regexploit" ? regex : active, name), ROLE_TOOL);
+		}
+		symlinkSync(join(regex, "regexploit"), join(active, "regexploit"));
+	}
 	const env = cleanEnv();
 	Object.assign(env, {
 		FULL_SUITE_REMOTE: "1", FULL_SUITE_REMOTE_WORKERS: "omp-suite@worker-1 omp-suite@worker-2",
@@ -711,74 +767,262 @@ test("fallback: the adapter is opt-in; FULL_SUITE_REMOTE unset or 0 runs locally
 	}
 }, CASE_MS);
 
-test("SUITELOAD1: the default remote pool width leaves one core free and FULL_SUITE_REMOTE_JOBS still overrides", async () => {
-	// No worker is contacted: the probe's transport is stubbed to a canned READY answer.
-	const driver = [
-		"import importlib.util, json, os, sys",
-		"spec = importlib.util.spec_from_file_location('full_suite_remote', sys.argv[1])",
-		"mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)",
-		"for cpus, want in [(1, 1), (2, 1), (4, 3), (8, 4)]:",
-		"    got = mod.default_pool_width(cpus)",
-		"    assert got == want, (cpus, got, want)",
-		"marker = 'SUITELOAD1-marker'",
-		"class Canned:",
-		"    timed_out = False; rc = 0; stderr = b''",
-		"    def __init__(self, out): self.stdout = out",
-		"def canned(cpus):",
-		"    out = (json.dumps({'pins': marker}) + '\\n@@disk 99999999\\n@@mem 9999999\\n@@cpu %d\\n' % cpus).encode()",
-		"    return lambda *a, **k: Canned(out)",
-		"os.environ.pop('FULL_SUITE_REMOTE_JOBS', None)",
-		"mod.remote = canned(4)",
-		"assert mod.probe('omp-suite@worker-1', marker)[1] == 3",
-		"os.environ['FULL_SUITE_REMOTE_JOBS'] = '6'",
-		"mod.remote = canned(4)",
-		"assert mod.probe('omp-suite@worker-1', marker)[1] == 6",
-		"print('ok')",
-	].join("\n");
-	const r = await sh(["python3", "-c", driver, remote], repoRoot, cleanEnv());
-	expect(r.rc, `${text(r.stdout)}\n${text(r.stderr)}`).toBe(0);
-	expect(text(r.stdout).trim().split("\n").at(-1)).toBe("ok");
+test("SUITELOAD1: the remote pool leaves one core free and FULL_SUITE_REMOTE_JOBS overrides it", async () => {
+	const f = await fixture("pool-width");
+	for (const [label, override, want] of [["default", undefined, 3], ["override", "6", 6]] as const) {
+		const run = await planWorker(f, label, { FIXTURE_CORES: "4", FULL_SUITE_REMOTE_JOBS: override });
+		expect(run.rc, run.out).toBe(0);
+		expect(run.out).toContain(`admitted, ${want} slots`);
+	}
 }, CASE_MS);
 
-test("worker probe admits only the exact CI pins and their terminal worker_tools=2 variant", async () => {
-	const env = { ...cleanEnv(), PYTHONDONTWRITEBYTECODE: "1" };
-	const pins = await sh(["python3", remote, "pins", "--marker"], repoRoot, env);
-	expect(pins.rc, text(pins.stderr)).toBe(0);
-	const driver = [
-		"import importlib.util, json, sys",
-		"from types import SimpleNamespace",
-		"spec = importlib.util.spec_from_file_location('full_suite_remote', sys.argv[1])",
-		"mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)",
-		"marker = sys.argv[2]",
-		"suffix = ',worker_tools=2'",
-		"first, rest = marker.split(',', 1)",
-		"fields = marker.split(',')",
-		"bun_pin, = (field for field in fields if field.startswith('bun='))",
-		"major, minor, patch = bun_pin.removeprefix('bun=').split('.')",
-		"wrong_bun = ','.join(f'bun={major}.{minor}.{int(patch) + 1}' if field == bun_pin else field for field in fields)",
-		"cases = (",
-		"    ('legacy', marker, True),",
-		"    ('worker_tools v2', marker + suffix, True),",
-		"    ('wrong Bun', wrong_bun + suffix, False),",
-		"    ('unknown extra key', marker + ',unknown=1' + suffix, False),",
-		"    ('duplicate worker_tools', marker + suffix + suffix, False),",
-		"    ('worker_tools v3', marker + ',worker_tools=3', False),",
-		"    ('non-terminal worker_tools', first + suffix + ',' + rest, False),",
-		"    ('missing required key', rest + suffix, False),",
-		")",
-		"target = 'omp-suite@worker-1'",
-		"for label, record, admit in cases:",
-		"    stdout = (json.dumps({'pins': record}) + '\\n@@disk 99999999\\n@@mem 9999999\\n@@cpu 4\\n').encode()",
-		"    mod.remote = lambda *a, **k: SimpleNamespace(rc=0, timed_out=False, stdout=stdout)",
-		"    worker, width, reason = mod.probe(target, marker)",
-		"    assert worker == target, (label, worker)",
-		"    if admit:",
-		"        assert (width, reason) == (3, ''), (label, width, reason)",
-		"    else:",
-		"        assert width == 0 and reason.startswith(\"not set up for this tree's CI pins\"), (label, width, reason)",
-	].join("\n");
-	const r = await sh(["python3", "-c", driver, remote, text(pins.stdout).trim()], repoRoot, env);
-	expect(r.rc, text(r.stderr)).toBe(0);
+async function planWorker(f: Fixture, label: string, extra: Record<string, string | undefined> = {}, requireFleet = false) {
+	const out = join(f.dir, label);
+	mkdirSync(out);
+	writeFileSync(join(out, "files"), "tests/cli/alpha.test.ts\ntests/cli/service.test.ts\n");
+	writeFileSync(join(out, "local"), "tests/cli/service.test.ts\n");
+	const env: Record<string, string> = { ...f.env, FULL_SUITE_REMOTE_WORKERS: "omp-suite@worker-1" };
+	for (const [key, value] of Object.entries(extra)) {
+		if (value === undefined) delete env[key]; else Object.assign(env, { [key]: value });
+	}
+	const r = await sh(["python3", remote, "plan", "--repo", f.repo, "--commit", f.commit, "--tree", f.tree,
+		"--role", "main", "--checks", "fixture", "--files", join(out, "files"), "--local-required",
+		join(out, "local"), "--cache-dir", f.cache, "--out", out, ...(requireFleet ? ["--require-role-fleet"] : [])], f.repo, env);
+	return { rc: r.rc, out: `${text(r.stdout)}\n${text(r.stderr)}`, plan: join(out, "plan.json") };
+}
+
+test("worker probe rejects exact-marker mismatch and npm-only runtime drift before payload admission", async () => {
+	const f = await fixture("npm-admission");
+	const home = join(f.env.FIXTURE_HOSTS, "omp-suite@worker-1");
+	const ready = join(home, ".local/share/omp-kit/test-role/active/READY.json");
+	const original = readFileSync(ready, "utf8");
+	const { pins } = JSON.parse(original) as { pins: string };
+	const control = await planWorker(f, "control");
+	expect(control.rc, control.out).toBe(0);
+	expect(existsSync(control.plan)).toBe(true);
+	for (const [label, record] of [
+		["legacy", pins.replace(/,worker_tools=3$/, ",worker_tools=2")],
+		["duplicate", `${pins},worker_tools=3`],
+		["non-terminal", `${pins.split(",").at(-1)},${pins.split(",").slice(0, -1).join(",")}`],
+		["missing-required", pins.replace(/(^|,)npm=[^,]+/, "")],
+		["wrong-bun", pins.replace(/bun=[^,]+/, "bun=99.1.9")],
+	]) {
+		writeFileSync(ready, JSON.stringify({ pins: record }));
+		const refused = await planWorker(f, label);
+		expect(refused.rc, refused.out).toBe(1);
+		expect(refused.out).toContain("not set up for this tree's CI pins");
+		expect(existsSync(refused.plan)).toBe(false);
+	}
+	writeFileSync(ready, original);
+	writeFileSync(join(home, "npm-version"), "11.0.0\n");
+	const drift = await planWorker(f, "drift");
+	expect(drift.rc, drift.out).toBe(1);
+	expect(drift.out).toContain("npm");
+	expect(drift.out).toContain("11.0.0");
+	expect(existsSync(drift.plan)).toBe(false);
+	expect(readdirSync(join(home, "work"))).toEqual([]);
+}, CASE_MS);
+
+test("npm-only drift after admission refuses before the worker judge and earns no verdict", async () => {
+	const f = await fixture("npm-prejudge");
+	const target = "omp-suite@worker-1";
+	const run = await judge(f, { FULL_SUITE_REMOTE_WORKERS: target, FIXTURE_NPM_DRIFT_BEFORE_JUDGE: target });
+	expect(run.rc, run.out).not.toBe(0);
+	expect(run.out).toContain("admitted");
+	expect(run.out).toContain("NO_JUDGEMENT");
+	expect(run.out).toContain("11.0.0");
+	const work = join(f.env.FIXTURE_HOSTS, target, "work");
+	const attempt = readdirSync(work).find((name) => name.startsWith("run-"));
+	expect(attempt).toBeDefined();
+	expect(existsSync(join(work, attempt!, "state"))).toBe(false);
+	expect(existsSync(join(work, attempt!, "out", "result.json"))).toBe(false);
+	expect(existsSync(await recordPath(f))).toBe(false);
+}, CASE_MS);
+
+test("OMPROLE1: the same child OMP pin is checked before Studio and worker admission", async () => {
+	const f = await fixture("omp-admission");
+	const home = join(f.env.FIXTURE_HOSTS, "omp-suite@worker-1");
+	const pin = JSON.parse(readFileSync(join(repoRoot, "scripts", "test-role.json"), "utf8")).tools.omp.version;
+	const compat = JSON.parse(readFileSync(join(repoRoot, "scripts", "omp-compat.json"), "utf8"));
+	expect(compat.certified).not.toBe(pin);
+	const coordinator = () => sh(["python3", remote, "runtime", "--check-role"], f.repo, { ...f.env, HOME: home });
+	const control = await coordinator();
+	expect(control.rc, text(control.stderr)).toBe(0);
+	const accepted = await planWorker(f, "omp-control");
+	expect(accepted.rc, accepted.out).toBe(0);
+	const ready = join(home, ".local/share/omp-kit/test-role/active/READY.json");
+	const marker = readFileSync(ready, "utf8");
+	writeFileSync(join(home, "versions", "omp"), `omp/${compat.certified}\n`);
+	const local = await coordinator();
+	expect(local.rc, text(local.stderr)).toBe(25);
+	expect(text(local.stderr)).toContain(`omp: expected ${pin}, observed ${compat.certified}`);
+	const refused = await planWorker(f, "omp-wrong-child");
+	expect(refused.rc, refused.out).toBe(1);
+	expect(refused.out).toContain(`expected ${pin}, observed ${compat.certified}`);
+	expect(existsSync(refused.plan)).toBe(false);
+	expect(readdirSync(join(home, "work"))).toEqual([]);
+	expect(readFileSync(ready, "utf8")).toBe(marker);
+}, CASE_MS);
+
+test("OMPROLE1: qualification does not start with a partially updated worker role", async () => {
+	const f = await fixture("role-fleet");
+	const workers = { FULL_SUITE_REMOTE_WORKERS: f.env.FULL_SUITE_REMOTE_WORKERS };
+	const first = await planWorker(f, "healthy-fleet", workers, true);
+	expect(first.rc, first.out).toBe(0);
+	expect(existsSync(first.plan)).toBe(true);
+	const oldWorker = join(f.env.FIXTURE_HOSTS, "omp-suite@worker-2");
+	writeFileSync(join(oldWorker, "versions", "omp"), "omp/18.11.3\n");
+	const mixed = await planWorker(f, "mixed-fleet", workers, true);
+	expect(mixed.rc, mixed.out).toBe(25);
+	expect(mixed.out).toContain("RELEASE_ROLE_DRIFT: only 1/2 workers verified; no tests started");
+	expect(existsSync(mixed.plan)).toBe(false);
+	expect(readdirSync(join(oldWorker, "work"))).toEqual([]);
+}, CASE_MS);
+
+test("OMPROLE1: an OMP replacement after admission cannot start the judge", async () => {
+	const f = await fixture("omp-prejudge");
+	const target = "omp-suite@worker-1";
+	const run = await judge(f, { FULL_SUITE_REMOTE_WORKERS: target, FIXTURE_OMP_DRIFT_BEFORE_JUDGE: target });
+	expect(run.rc, run.out).not.toBe(0);
+	expect(run.out).toContain("admitted");
+	expect(run.out).toContain("NO_JUDGEMENT");
+	expect(run.out).toContain("observed 99.1.9");
+	const work = join(f.env.FIXTURE_HOSTS, target, "work");
+	const attempt = readdirSync(work).find((name) => name.startsWith("run-"));
+	expect(attempt).toBeDefined();
+	expect(existsSync(join(work, attempt!, "state"))).toBe(false);
+	expect(existsSync(join(work, attempt!, "out", "result.json"))).toBe(false);
+	expect(existsSync(await recordPath(f))).toBe(false);
+}, CASE_MS);
+
+test("OMPROLE1: provisioner refuses an unverified candidate and rolls back a failed active readback", async () => {
+	const base = join(scratch.path, "role-cutover");
+	const home = join(base, "home");
+	const bin = join(base, "host-tools");
+	const roleDir = join(home, ".local/share/omp-kit/test-role");
+	const active = join(roleDir, "active");
+	const oldDigest = "1".repeat(64);
+	const old = join(base, "roles", oldDigest);
+	const installer = join(repoRoot, "scripts/suite-worker-setup.sh");
+	const markerResult = await sh(["python3", remote, "pins", "--marker"], repoRoot, cleanEnv());
+	expect(markerResult.rc, text(markerResult.stderr)).toBe(0);
+	const marker = `${text(markerResult.stdout).trim()},worker_tools=3`;
+	const pairs = marker.split(",").slice(0, -1);
+	const pins = Object.fromEntries(pairs.map((field) => field.split("=")));
+	const candidate = join(base, "roles", pins.role_digest!);
+	for (const dir of [join(home, "work"), bin, roleDir, join(old, "bin"), join(candidate, "bin")]) {
+		mkdirSync(dir, { recursive: true });
+	}
+	writeFileSync(join(home, "work", ".suite.lock"), "");
+	symlinkSync(old, active);
+	const legacyReceipt = `${JSON.stringify({ pins: `role_digest=${oldDigest}` })}\n`;
+	writeFileSync(join(old, "READY.json"), legacyReceipt);
+	writeFileSync(join(base, "READY.json"), legacyReceipt);
+	writeFileSync(join(candidate, "READY.json"), JSON.stringify({ pins: marker }));
+	for (const [tool, body] of Object.entries({
+		id: "printf '0\\n'", uname: '[ "$1" = -s ] && echo Linux || echo x86_64',
+		getent: 'printf "omp-suite:x:1:1:Fixture:%s:/bin/sh\\n" "$ROLE_FIXTURE_HOME"',
+		runuser: 'for arg do last=$arg; done; if [ -e "$ROLE_FIXTURE_BASE/restore-blocked" ] && [ "$last" = "$ROLE_FIXTURE_OLD" ]; then exit 91; fi\nshift 3; exec "$@"',
+		flock: '[ "$2" != 8 ] || [ ! -e "$ROLE_FIXTURE_BASE/lease-held" ]',
+	})) executable(join(bin, tool), `#!/bin/sh\n${body}\n`);
+	// Only the transport and OS identity are stand-ins. The real controller captures and validates
+	// the final receipt from the unmodified worker entry apart from fixture root and OS paths.
+	executable(join(bin, "ssh"), String.raw`#!/bin/sh
+		while [ "$1" = -o ]; do shift 2; done
+		shift
+		if [ "$ROLE_FIXTURE_NO_RECEIPT" = 1 ]; then echo "connected but no terminal receipt"; exit 0; fi
+		sed -e 's@^SUITE_HOME=/opt/omp-kit-suite$@SUITE_HOME=$ROLE_FIXTURE_BASE@' \
+		    -e 's@^\. /etc/os-release$@ID=ubuntu@' | "$@"
+	`);
+	executable(join(old, "bin", "omp"), "#!/bin/sh\nprintf 'omp/18.11.3\\n'\n");
+	for (const [tool, output] of Object.entries({
+		node: `v${pins.node}`, npm: pins.npm, bun: pins.bun, tsc: `Version ${pins.ts}`,
+		"typescript-language-server": pins.tsls, br: `br ${pins.br}`, rch: `rch ${pins.rch}`,
+		uv: `uv ${pins.uv}`, "python3.11": `Python ${pins.python311}`,
+		tsserver: "", regexploit: "", "regexploit-js": "", bwrap: "",
+		python: pins.regexploit, docker: `version: ${pins.shellcheck!.split(":v").at(-1)}`,
+	})) executable(join(candidate, "bin", tool), `#!/bin/sh\nprintf '%s\\n' '${output}'\n`);
+	executable(join(candidate, "bin", "timeout"), '#!/bin/sh\nshift 3; exec "$@"\n');
+	const omp = (body: string) => executable(join(candidate, "bin", "omp"), `#!/bin/sh\n${body}\n`);
+	const good = `printf '%s\\n' 'omp/${pins.omp}'`;
+	const command = (mode: string, noReceipt = false) => sh(["/bin/sh", installer, "--host", "root@fixture", `--${mode}`],
+		base, { ...cleanEnv(), PATH: `${bin}:${process.env.PATH}`, ROLE_FIXTURE_BASE: base, ROLE_FIXTURE_HOME: home,
+			ROLE_FIXTURE_OLD: old, ROLE_FIXTURE_NO_RECEIPT: noReceipt ? "1" : "0" }, 15);
+	const result = (mode: string, restored = "-", reason = "-") =>
+		`ROLE_RESULT root@fixture ${mode} ${pins.role_digest} ${restored} ${reason}`;
+	const previous = async () => {
+		expect(readlinkSync(active)).toBe(old);
+		expect(readFileSync(join(active, "READY.json"), "utf8")).toBe(legacyReceipt);
+		expect(readFileSync(join(base, "READY.json"), "utf8")).toBe(legacyReceipt);
+		const probe = await sh([join(active, "bin", "omp"), "--version"], base, cleanEnv());
+		expect(text(probe.stdout)).toBe("omp/18.11.3\n");
+	};
+	omp(good);
+	const hold = join(base, "lease-held");
+	writeFileSync(hold, "");
+	const busy = await command("activate");
+	expect(busy.rc).toBe(1);
+	expect(text(busy.stderr)).toContain("worker owns a suite lease");
+	expect(text(busy.stdout)).toContain(result("FAILED", "-", "worker_lease_unavailable"));
+	await previous();
+	unlinkSync(hold);
+	omp("printf 'omp/99.1.9\\n'");
+	const bad = await command("activate");
+	expect(bad.rc).toBe(1);
+	expect(text(bad.stderr)).toContain("candidate failed before activation");
+	expect(text(bad.stdout)).toContain(result("FAILED", "-", "preactivation_refused"));
+	await previous();
+	omp(good);
+	const pinTool = (tool: string, value: string) =>
+		executable(join(candidate, "bin", tool), `#!/bin/sh\nprintf '%s\\n' '${value}'\n`);
+	for (const [tool, wrong, correct] of [
+		["python", "9.9.9", pins.regexploit!],
+		["docker", "version: 9.9.9", `version: ${pins.shellcheck!.split(":v").at(-1)}`],
+	]) {
+		pinTool(tool!, wrong!);
+		const drift = await command("activate");
+		expect(drift.rc).toBe(1);
+		expect(text(drift.stdout)).toContain(result("FAILED", "-", "preactivation_refused"));
+		expect(readlinkSync(active)).toBe(old);
+		pinTool(tool!, correct!);
+	}
+	omp(`case "$0" in */active/bin/omp) exit 33;; esac\n${good}`);
+	const readback = await command("activate");
+	expect(readback.rc).toBe(1);
+	expect(text(readback.stderr)).toContain("activation readback failed");
+	expect(text(readback.stdout)).toContain(result("FAILED", oldDigest, "activation_readback_restored"));
+	await previous();
+	const blockRestore = join(base, "restore-blocked");
+	writeFileSync(blockRestore, "");
+	const lost = await command("activate");
+	expect(lost.rc).toBe(1);
+	expect(text(lost.stdout)).toContain(result("FAILED", "unknown", "rollback_failed"));
+	expect(readlinkSync(active)).toBe(candidate);
+	unlinkSync(blockRestore);
+	const repaired = await command("rollback");
+	expect(repaired.rc).toBe(0);
+	expect(text(repaired.stdout)).toContain(result("ROLLED_BACK", oldDigest));
+	await previous();
+	const incomplete = await command("activate", true);
+	expect(incomplete.rc).toBe(1);
+	expect(text(incomplete.stdout)).toContain(result("FAILED", "unknown", "missing_or_invalid_worker_receipt"));
+	await previous();
+	omp(good);
+	const applied = await command("activate");
+	expect(applied.rc, text(applied.stderr)).toBe(0);
+	expect(text(applied.stdout)).toContain(result("ACTIVE"));
+	expect(readlinkSync(active)).toBe(candidate);
+	expect((await command("check")).rc).toBe(0);
+	expect((await command("rollback")).rc).toBe(0);
+	await previous();
+	// A worker converted from the legacy role has no active selector to restore.
+	unlinkSync(active);
+	expect((await command("activate")).rc).toBe(0);
+	const noPrevious = await command("rollback");
+	expect(noPrevious.rc).toBe(0);
+	expect(text(noPrevious.stdout)).toContain(result("ROLLED_BACK", "none"));
+	expect(existsSync(active)).toBe(false);
+	expect(readFileSync(join(base, "READY.json"), "utf8")).toBe(legacyReceipt);
 }, CASE_MS);
 
 describe("FIRSTFAIL", () => {
