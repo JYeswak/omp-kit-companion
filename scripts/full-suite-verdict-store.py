@@ -127,7 +127,11 @@ def validate_culprit(value: object, verdict: object) -> None:
 
 
 def validate_flakes(entry: dict, metrics) -> set[str]:
-    """Keep original failed rows intact; only complete, local single reruns excuse them."""
+    """Keep original failed rows intact; only complete, same-platform local single reruns excuse them.
+
+    RERUNEXEC1: a rerun measured on this host never excuses a row first measured on a
+    remote worker. A complete remote-first RED stays failed even beside a local rc 0;
+    only the local-origin failures may be flaked, and they never turn such a record PASS."""
     flakes = entry.get("flakes", [])
     reruns = entry["evidence"].get("reruns", [])
     if not isinstance(flakes, list) or not isinstance(reruns, list):
@@ -135,13 +139,20 @@ def validate_flakes(entry: dict, metrics) -> set[str]:
     if not flakes and not reruns:
         return set()
     failed = {row["path"]: row for row in entry["evidence"]["files"] if row["rc"] != 0}
-    if (entry["judge_role"] != "main" or not 0 < len(failed) <= MAX_FLAKE_FILES
-            or not metrics.complete_records(reruns, sorted(failed))):
+    if entry["judge_role"] != "main" or not 0 < len(failed) <= MAX_FLAKE_FILES:
         raise ValueError("single-rerun evidence is incomplete")
-    expected = []
     for row in reruns:
         if row["closure"]["tree"] != entry["tree"] or row.get("origin") == "remote":
             raise ValueError("single rerun is not local evidence for this tree")
+    remote_failed = {path for path, first in failed.items() if first.get("origin") == "remote"}
+    if any(row["path"] in remote_failed for row in reruns):
+        crossed = sorted({row["path"] for row in reruns if row["path"] in remote_failed})[0]
+        raise ValueError(f"single rerun crossed executors: {crossed} first failed on a remote worker")
+    local_failed = sorted(set(failed) - remote_failed)
+    if not metrics.complete_records(reruns, local_failed):
+        raise ValueError("single-rerun evidence is incomplete")
+    expected = []
+    for row in reruns:
         if row["rc"] == 0:
             first = failed[row["path"]]
             expected.append({"file": row["path"], "first_fail_tests": max(1, first.get("test_failures", 1)),
@@ -355,13 +366,25 @@ def report_quarantine(entry: dict | None) -> None:
 
 
 def rerun_failures(args: argparse.Namespace) -> dict:
-    """Use producer rows, never log prose, to select at most three files for one local rerun."""
+    """Use producer rows, never log prose, to select at most three files for one local rerun.
+
+    RERUNEXEC1: a row first measured on a remote worker is never rerun on this host.
+    It keeps its exact row and is named twice-failing, so the Linux RED still fails
+    the verdict; only same-platform local rows rerun below."""
     root = Path(__file__).resolve().parent.parent
     rows = json_value(Path(args.rows))
     failed = sorted((row for row in rows if row["rc"] != 0), key=lambda row: row["path"])
     result = {"flakes": [], "reruns": [], "twice_failing_files": []}
     if not 0 < len(failed) <= MAX_FLAKE_FILES:
         return result
+    # A remote worker's RED cannot be rerun here: naming it twice-failing keeps the
+    # exact row, the diagnostics and the FAIL, while the loop below only starts local rows.
+    result["twice_failing_files"].extend(row["path"] for row in failed if row.get("origin") == "remote")
+    if result["twice_failing_files"]:
+        with Path(args.log).open("ab") as log:
+            for path in result["twice_failing_files"]:
+                log.write(f"\nFULL-SUITE: single rerun skipped (remote worker first failure): {path}\n".encode())
+    local = [row for row in failed if row.get("origin") != "remote"]
     metrics = load_metrics(root)
     archive = Path(args.archive).resolve()
     # Use the same measured hermetic runner, tool policy and archive as the first pass.
@@ -370,7 +393,7 @@ def rerun_failures(args: argparse.Namespace) -> dict:
     # imports this store for every other action (private-index-land-3 'legacy base without HERMETIC1').
     from kitlib_tmp import owned_tmp
     with owned_tmp("full-suite-single-rerun") as scratch:
-        for index, first in enumerate(failed):
+        for index, first in enumerate(local):
             path = first["path"]
             runner = first["runner"]
             if runner == "bun":
@@ -399,6 +422,7 @@ def rerun_failures(args: argparse.Namespace) -> dict:
                                          "rerun": "pass"})
             else:
                 result["twice_failing_files"].append(path)
+    result["twice_failing_files"] = sorted(result["twice_failing_files"])
     return result
 
 
