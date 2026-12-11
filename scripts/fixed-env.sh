@@ -4,6 +4,10 @@
 # Prefer Tern's native OMP launcher where installed; never the HOME-sensitive trust wrapper.
 # Package-manager tools precede user shims; caller additions never enter this list.
 PATH="${HOME}/Library/Application Support/Tern/omp/bin:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin:${HOME}/.bun/bin:${HOME}/.cargo/bin:${HOME}/.local/bin:${HOME}/bin"
+# Studio and Linux use the same account-local active role. Provisioning owns this link.
+if [ -d "$HOME/.local/share/omp-kit/test-role/active/bin" ]; then
+	PATH="$HOME/.local/share/omp-kit/test-role/active/bin:$PATH"
+fi
 LANG=C
 LC_ALL=C
 export PATH LANG LC_ALL

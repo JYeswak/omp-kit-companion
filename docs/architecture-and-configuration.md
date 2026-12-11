@@ -38,7 +38,7 @@ status: current
 | `<repo>/.omp/plan.toml`, `OMP_KIT_PLAN_CONFIG` | Repo plan: path, review dir | none: missions from `plan(<m>):` commits only |
 | `config/lessons.toml` | fleet-lessons job | kit defaults |
 | `config/beads-policy.template.yaml` | Strict `.beads/policy.yaml` template, copied by hand | n/a |
-| `.omp/infra-pins.toml` | Toolchain pins for `infra` | kit copy, `--file` overrides |
+| `scripts/test-role.json` | Exact test-role toolchain pins for `infra pin` and release qualification | kit copy, `--file` overrides inspection only |
 | `.omp/mission.toml` | Mission record for `mission validate` | n/a |
 | `.omp/kit-guard.json` | Per-repo opt-in for `kit-guard-optin` | absent: off |
 | `.omp/fleet.json` | Shared fleet tool/save opt-in: `{"enabled":true}` | absent or false: off |
