@@ -1,1 +1,0 @@
-- `land --exact-parent` keeps competing lands out even if the holder record is lost or incomplete. Tip-event durations use a monotonic clock.

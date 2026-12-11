@@ -1,1 +1,0 @@
-- Fixture copies report each skipped socket, FIFO or device without aborting test setup before assertions run.

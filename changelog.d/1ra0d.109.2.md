@@ -1,1 +1,0 @@
-- Release qualification gives the land cache and selected-hunk tests enough time to finish on busy workers, without relaxing their checks.

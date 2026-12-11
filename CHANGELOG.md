@@ -4,6 +4,40 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.179] - 2026-12-11
+
+### Added
+
+- `omp-kit fleet liveset` reports missing, unexpected and unmapped running seats without changing them. An operator-owned desired-state file can switch wake checks from advisory logging to enforcement; fleet flush stays disabled until enforcement is selected. (ompkit-liveset1-bn9m2)
+- Report-only liveset observations do not interrupt tmux send delivery or its completion check.
+
+### Changed
+
+- Release qualification gives the land cache and selected-hunk tests enough time to finish on busy workers, without relaxing their checks.
+- `tests/cli/regex-budget-reference.test.ts` is pinned to the Darwin host in the release verdict's local-required set before its split lands, so the split regex suite keeps the timing coverage that refused the Linux route (e2d17001: 131.086s whole-file here, 48.688/62.854s split).
+- Pass `--db PATH` to census a specific tracker, including when using `--blockers`.
+  The explicit tracker takes precedence over the ambient tracker.
+- `omp-kit capabilities` no longer lists `fleet` on a runner without `tern`: `fleet liveset` is tool-gated on `tern` like the rest of the fleet verbs, and a direct call exits 3 with `TERN_UNAVAILABLE`.
+- `tests/scripts/bead_paths_census_test.py` no longer reads the workspace tracker: every run seeds its own native tracker (`br init` plus two fixture beads) and counts it with explicit `--db`, so an empty incidental tracker cannot flake the gate.
+- The seeded run reports openish 2, with_paths 1, skipped_no_paths 1, runnable_as_written 1 with one open blocker; `--prove-incidental` replays the release flake by showing the old workspace probe fails on the empty tracker while the seeded run still passes.
+- `scratch gate --at session-end` retires abandoned throwaway directories belonging to the ending task or a finished child. It reports directories it cannot retire and frees their seat reservations only after deletion.
+- The SaveFirst, full-suite complement, and installed-package live tests are eligible to run in Linux shards instead of being forced onto the Mac. Main qualification still requires all three; SaveFirst's fixture uses only its own push hook, and the complement fixture checks out the branch it actually seeded regardless of Git's default branch. (ompkit-ltawi)
+- `omp-kit pipeline andon stop` records a stop under `<result-dir>/andon`; `ALL` marks the whole line, and other names mark individual beads. A repeat writes `ALL`. Recording the same stop again keeps its original timestamp and logs the duplicate. `status` reports hand-written or corrupt stop records as manual, using the file's modification time. The conveyor does not yet act on these records automatically.
+- `omp-kit pipeline andon status` counts only regular stop files and reports an unreadable directory rather than treating the line as free. Set `--countermeasure ID` when stopping to report that bead's tracker state; a stop without its own countermeasure does not inherit one from an earlier incident.
+- fix(release): a Studio rerun can no longer excuse a Linux release failure [test]
+- Fixture copies report each skipped socket, FIFO or device without aborting test setup before assertions run.
+- `land --exact-parent` keeps competing lands out even if the holder record is lost or incomplete. Tip-event durations use a monotonic clock.
+
+### Fixed
+
+- Per-file suite runs now pass their declared worker width into hermetic children, so load-aware test deadlines reflect the pool actually running them. (ompkit-1ra0d.109.1)
+- The `fleet liveset` CLI fixture now owns its tmux response with a fixture-local no-server shim, so a long host socket path no longer fails the report-only control; named plants still prove an unrecognized tmux error and a required-but-unavailable tmux seat fail closed with `LIVESET_SNAPSHOT_INCOMPLETE`. (ompkit-liveset1-bn9m2.1)
+- Release qualification no longer treats a scratch scan that makes no disk-usage calls as a missing test result. The bounded-scan test still rejects a full walk after the deadline.
+- `omp-kit scratch` no longer keeps finished background sessions' scratch alive just because their parent seat is still running. A new allocation can reuse that reservation once the child's session is confirmed ended and its scratch is unused. Active or unverified users, open files, holds, and untransferred evidence still block reclamation.
+- `claude-save` no longer refuses to save because of retired `SKILL.md` files under `skill-archive/`. Misplaced skill files outside `skills/` and `skill-archive/` still block the save. (ompkit-v4irt)
+- The snapshot-publication test now scales its hook-installer deadline with host load (30 s x load per core x 4, clamped 1 to 4, honoring `OMP_KIT_LOAD_OVERRIDE`), so a loaded Mac no longer kills the install mid-way.
+- The fresh gate’s focused summary now counts completed failing shell and Python suites, and lists failed paths in `producers_failed=<JSON array>`. A failed script suite no longer reports `fail=0` next to `rc=1`. (ompkit-w0zwq)
+
 ## [0.2.178] - 2026-12-11
 
 ### Added

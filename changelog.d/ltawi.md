@@ -1,1 +1,0 @@
-- The SaveFirst, full-suite complement, and installed-package live tests are eligible to run in Linux shards instead of being forced onto the Mac. Main qualification still requires all three; SaveFirst's fixture uses only its own push hook, and the complement fixture checks out the branch it actually seeded regardless of Git's default branch. (ompkit-ltawi)
