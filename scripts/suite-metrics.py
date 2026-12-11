@@ -309,6 +309,10 @@ def execute(args: argparse.Namespace) -> int:
         raise ValueError("run needs an actual command after --")
     if not nonnegative(args.wait_ms):
         raise ValueError("wait duration must be finite and nonnegative")
+    if args.workers < 1:
+        raise ValueError("worker count must be positive")
+    child_environment = os.environ.copy()
+    child_environment["OMP_KIT_TEST_WORKERS"] = str(args.workers)
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     record = Path(args.record)
     record.parent.mkdir(parents=True, exist_ok=True)
@@ -335,9 +339,8 @@ def execute(args: argparse.Namespace) -> int:
         # consumer as well as in wrapper setup; forward it like other suite inputs.
         if "KIT_SDK_LIFECYCLE_VERSION" in os.environ:
             wrapped.extend(["--allow-env", "KIT_SDK_LIFECYCLE_VERSION"])
-        # The gate's own worker count reaches fixtures' TIMEOUT_UNDER_LOAD diagnostics (GATEFLAKE1).
-        if os.environ.get("OMP_KIT_TEST_WORKERS"):
-            wrapped.extend(["--allow-env", "OMP_KIT_TEST_WORKERS"])
+        # Let the hermetic child use the producer's validated pool width for load-aware bounds.
+        wrapped.extend(["--allow-env", "OMP_KIT_TEST_WORKERS"])
         if args.loopback_port is not None:
             wrapped.extend(["--loopback-port", str(args.loopback_port)])
         wrapped.extend(["--", *command])
@@ -351,7 +354,7 @@ def execute(args: argparse.Namespace) -> int:
                 str(fd), *wrapped,
             ]
             result = run(launcher, cwd=args.cwd, deadline_s=args.deadline,
-                         inherit_fds=(fd,), max_output_bytes=1 << 20)
+                         env=child_environment, inherit_fds=(fd,), max_output_bytes=1 << 20)
         if not exec_marker.is_file() or exec_marker.is_symlink():
             raise ValueError("suite exec boundary marker is missing")
         exec_ns = int(exec_marker.read_text().strip())

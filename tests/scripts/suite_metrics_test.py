@@ -27,7 +27,7 @@ spec.loader.exec_module(metrics)
 from kitlib_tmp import owned_tmp
 from kitlib_run import RunResult
 
-HELPER = ROOT / "scripts/suite-metrics.py"
+HELPER = Path(os.environ.get("SUITE_METRICS_UNDER_TEST", str(ROOT / "scripts/suite-metrics.py")))
 JUDGING_FILES = metrics.JUDGING_FILES
 
 
@@ -276,6 +276,42 @@ class LoadWaveRowTests(unittest.TestCase):
 
     def test_the_ceiling_is_half_the_cores(self):
         self.assertEqual(metrics.wave_ceiling(), max(1.0, (os.cpu_count() or 1) / 2))
+
+
+class DeclaredWorkerWidthTests(unittest.TestCase):
+    def test_declared_width_reaches_hermetic_child_independent_of_caller_env(self):
+        with owned_tmp("suite-declared-worker-width") as directory:
+            root = Path(directory)
+            fixture = root / "declared_width.py"
+            fixture.write_text(
+                "import os\n"
+                "print(os.environ.get('OMP_KIT_TEST_WORKERS', '<unset>'), flush=True)\n",
+                encoding="utf-8",
+            )
+            for workers, ambient in ((1, None), (1, "3"), (3, None), (3, "1")):
+                with self.subTest(workers=workers, ambient=ambient):
+                    record = root / f"workers-{workers}-{ambient or 'absent'}.json"
+                    command = [
+                        sys.executable, str(HELPER), "run", "--record", str(record),
+                        "--path", "declared_width.py", "--runner", "python3",
+                        "--cwd", directory, "--tree", "a" * 40, "--deadline", "5",
+                        "--workers", str(workers), "--", sys.executable, str(fixture),
+                    ]
+                    saved_width = os.environ.pop("OMP_KIT_TEST_WORKERS", None)
+                    try:
+                        if ambient is not None:
+                            os.environ["OMP_KIT_TEST_WORKERS"] = ambient
+                        result = metrics.run(command, deadline_s=15)
+                    finally:
+                        os.environ.pop("OMP_KIT_TEST_WORKERS", None)
+                        if saved_width is not None:
+                            os.environ["OMP_KIT_TEST_WORKERS"] = saved_width
+                    self.assertEqual(result.rc, 0, result.stderr.decode("utf-8", "replace"))
+                    native_log = record.with_suffix(".native.log")
+                    output = native_log.read_text(encoding="utf-8")
+                    self.assertEqual(output.splitlines()[-1], str(workers), output)
+                    measured = json.loads(record.read_text(encoding="utf-8"))
+                    self.assertEqual(measured["workers"], workers)
 
 
 class SuiteMetricsNativeLogTests(unittest.TestCase):
