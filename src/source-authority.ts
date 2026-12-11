@@ -12,7 +12,21 @@ function canonical(path: string, code: string): string {
 	try { const stat = lstatSync(path); if (!stat.isDirectory() && !stat.isFile()) throw new Error(code); return realpathSync(path); } catch { throw new Error(code); }
 }
 function under(path: string, root: string): boolean { const rel = relative(root, path); return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)); }
-function roots(values: readonly string[] | undefined): string[] { return (values ?? []).map(value => canonical(value, "SOURCE_AUTHORITY_INVALID")); }
+function roots(values: readonly string[] | undefined): string[] {
+	const out: string[] = [];
+	for (const value of values ?? []) {
+		if (!isAbsolute(value) || resolve(value) !== value) throw new Error("SOURCE_AUTHORITY_INVALID");
+		let stat;
+		try { stat = lstatSync(value); } catch (error) {
+			const code = (error as NodeJS.ErrnoException | undefined)?.code;
+			if (code === "ENOENT" || code === "ENOTDIR") continue;
+			throw new Error("SOURCE_AUTHORITY_INVALID");
+		}
+		if (!stat.isDirectory()) throw new Error("SOURCE_AUTHORITY_INVALID");
+		try { out.push(realpathSync(value)); } catch { throw new Error("SOURCE_AUTHORITY_INVALID"); }
+	}
+	return out;
+}
 /** Authorize before opening product source, spawning a build, or claiming delivery. */
 export function authorizeSourceAct(authority: SourceAuthority, request: SourceActRequest): SourceActDecision {
 	const root = canonical(authority.canonicalRoot, "SOURCE_AUTHORITY_INVALID");

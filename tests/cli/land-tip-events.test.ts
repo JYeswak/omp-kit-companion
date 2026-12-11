@@ -1,7 +1,7 @@
 /** LANDTIPEVENTS1: every exact-parent outcome lands in <git-dir>/omp-kit/land-tip-events.jsonl. */
 // Affected-test source dependencies: src/land.ts
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ParsedCommand } from "../../src/cli.ts";
 import { COMMANDS } from "../../src/commands.ts";
@@ -36,8 +36,6 @@ async function notTipRepo(): Promise<{ work: string; base: string; candidate: st
 		return new TextDecoder().decode(result.stdout).trim();
 	};
 	await git(["init", "-q", "-b", "main"]);
-	// landCommand authorizes a publish against privateRoots [repo/var/agent-tmp]; every root must exist.
-	mkdirSync(join(work, "var", "agent-tmp"), { recursive: true });
 	await git(["config", "user.email", "fixture@example.invalid"]);
 	await git(["config", "user.name", "fixture"]);
 	writeFileSync(join(work, "a.txt"), "a\n");

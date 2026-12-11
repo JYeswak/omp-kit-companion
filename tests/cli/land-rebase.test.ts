@@ -40,8 +40,6 @@ async function movedTip(kind: "conflict" | "context" | "rename" | "disjoint"): P
 		return new TextDecoder().decode(result.stdout).trim();
 	};
 	await git(["init", "-q", "-b", "main"]);
-	// landCommand authorizes a publish against privateRoots [repo/var/agent-tmp]; every root must exist.
-	mkdirSync(join(work, "var", "agent-tmp"), { recursive: true });
 	await git(["config", "user.email", "fixture@example.invalid"]);
 	await git(["config", "user.name", "fixture"]);
 	writeFileSync(join(work, "file.txt"), `${LINES.join("\n")}\n`);
@@ -150,7 +148,6 @@ async function twoMoveRepo(): Promise<TwoMove> {
 		return new TextDecoder().decode(result.stdout).trim();
 	};
 	await git(["init", "-q", "-b", "main"]);
-	mkdirSync(join(work, "var", "agent-tmp"), { recursive: true });
 	await git(["config", "user.email", "fixture@example.invalid"]);
 	await git(["config", "user.name", "fixture"]);
 	const lines = Array.from({ length: 10 }, (_, index) => `line${String(index + 1).padStart(2, "0")}`);
@@ -421,7 +418,6 @@ test("planted: a merge driver's third binary blob is refused, never published as
 		return new TextDecoder().decode(result.stdout).trim();
 	};
 	await git(["init", "-q", "-b", "main"]);
-	mkdirSync(join(work, "var", "agent-tmp"), { recursive: true });
 	await git(["config", "user.email", "fixture@example.invalid"]);
 	await git(["config", "user.name", "fixture"]);
 	await git(["config", "merge.blend.driver", "{ cat %A; cat %B; } > %A.blend; mv %A.blend %A"]);
@@ -468,7 +464,6 @@ test("planted: a two-parent candidate cannot be re-parented and refuses without 
 		return new TextDecoder().decode(result.stdout).trim();
 	};
 	await git(["init", "-q", "-b", "main"]);
-	mkdirSync(join(work, "var", "agent-tmp"), { recursive: true });
 	await git(["config", "user.email", "fixture@example.invalid"]);
 	await git(["config", "user.name", "fixture"]);
 	writeFileSync(join(work, "note.txt"), "line01\nline02\n");

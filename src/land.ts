@@ -3587,7 +3587,8 @@ export async function landCommand(invoked: ParsedCommand): Promise<CliResult> {
 	try {
 		authorizeSourceAct({ canonicalRoot: repo, privateRoots: [join(repo, "var", "agent-tmp")] }, { path: repo, act: "publish" });
 	} catch (error) {
-		return refused("SOURCE_ACT_REFUSED", error instanceof Error ? error.message : String(error), "Land only from the canonical companion source root; no commit or publication was attempted.");
+		const detail = error instanceof Error ? error.message : String(error);
+		return refused("SOURCE_ACT_REFUSED", detail, `Land refused the source act for ${repo}: ${detail}; no commit or publication was attempted.`);
 	}
 	return afterLand(repo, await landDispatch(repo, request));
 }
