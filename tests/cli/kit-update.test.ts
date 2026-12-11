@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { classifyLadder, fullTestVerdict, runFullTest } from "../../src/full-test-runner.ts";
+import type { FullTestReport } from "../../src/full-test-runner.ts";
 import { runIsolatedShell } from "../../src/runtime.ts";
 import { activeConcurrentWriterPaths, compareWatched, operatorWatchedPaths, snapshotWatched } from "../../src/operator-snapshot.ts";
 import { acquireKitUpdateLock, auditMutations, beginKitUpdateReceipt, inspectPendingKitUpdate } from "../../src/mutations.ts";
@@ -1108,5 +1109,56 @@ test("unsupported source and dangling stable link refuse without creating state"
 }));
 
 
+
+// POSTCHECKFAST1 (ompkit-e7xq3): the installed judge accepts the postcheck profile — fast tier,
+// manifest, and live G4 only, with unrun stages omitted — and still fails a G4 live failure,
+// which is what rolls the release back.
+function postcheckShapedReport(status: "PASS" | "FAIL", live: "PASS" | "FAIL"): FullTestReport {
+ const stages = {
+  manifest: { status: "PASS" as const, producer_rc: 0, duration_ms: 40 },
+  "e2e-live": { status: (live === "PASS" ? "PASS" : "FAIL") as "PASS" | "FAIL", producer_rc: live === "PASS" ? 0 : 1, duration_ms: 9000 },
+  "e2e-plant": { status: "PASS" as const, producer_rc: 0, duration_ms: 1200 },
+ };
+ const report = {
+  status, exitCode: status === "PASS" ? 0 : 1, omp_version: "18.12.1",
+  fast: { status: "PASS", proofs: { G1_registration: { status: "PASS" }, G2_payload: { status: "PASS" }, G3_quiet_prefix: { status: "PASS" } } },
+  stages, current_stage: null, cause: null,
+  proofs: { G4_live: { status: live, expected_scenarios: 2, observed_scenarios: live === "PASS" ? 2 : 0, plant: "PASS" } },
+  snapshots: { home: { changed_paths: [] as string[] }, project: { changed_paths: [] as string[] } },
+  failures: live === "PASS" ? [] : ["Stage e2e-live returned producer_rc=1", "Live scenario rows missing: scenario-one, scenario-two"],
+ };
+ return report as unknown as FullTestReport;
+}
+
+test("POSTCHECKFAST1: the installed judge passes the postcheck profile and fails a G4 live failure", () => {
+ const known = { identityKnown: true, changed: false };
+ const passing = judgeKitPostcheck(postcheckShapedReport("PASS", "PASS"), known);
+ expect(passing).toMatchObject({ status: "PASS", matcher: "PASS", live: "PASS" });
+ expect(passing.reason).toBeUndefined();
+ expect(Object.keys(passing.report?.stages ?? {})).toEqual(["manifest", "e2e-live", "e2e-plant"]);
+ const failed = judgeKitPostcheck(postcheckShapedReport("FAIL", "FAIL"), known);
+ expect(failed).toMatchObject({ status: "FAIL", matcher: "PASS", live: "FAIL", reason: "KIT_LIVE_TEST_FAILED" });
+});
+
+// POSTCHECKFAST1: the profile is selected by exactly what the 0.2.177 updater sends — argv
+// `<new>/bin/omp-kit test --full --json` with HOME, OMP_KIT_POSTCHECK_STATE_ROOT and the seat
+// PATH — so no new flag or env the old updater does not know is ever required.
+test("POSTCHECKFAST1: runKitPostcheck invokes the candidate exactly as the 0.2.177 updater did", async () => {
+ const owned = ownedTmp("postcheck-argv", { root: scratch });
+ try {
+  const executablePath = join(owned.path, "candidate");
+  const seenPath = join(owned.path, "seen");
+  const report = { status: "FAIL", exitCode: 1, failures: ["boom"],
+   fast: { status: "FAIL", proofs: { G1_registration: { status: "FAIL" }, G2_payload: { status: "NOT_RUN" }, G3_quiet_prefix: { status: "NOT_RUN" } } },
+   omp_version: null, stages: { manifest: { status: "FAIL", producer_rc: 1, duration_ms: 1 } },
+   proofs: { G4_live: { status: "NOT_RUN" } }, snapshots: { home: { changed_paths: [] }, project: { changed_paths: [] } } };
+  writeFileSync(executablePath, `#!/bin/sh\nprintf '%s\\n' "$@" >"${seenPath}.argv"\nprintf '%s' "$OMP_KIT_POSTCHECK_STATE_ROOT" >"${seenPath}.env"\nprintf '%s\\n' '${JSON.stringify({ data: { test: report } }).replaceAll("'", "'\\''")}'\nexit 1\n`, { mode: 0o755 });
+  chmodSync(executablePath, 0o755);
+  const invocation = { executablePath, home: owned.path, stateRoot: join(owned.path, "omp-kit") };
+  expect(await runKitPostcheck(invocation)).toEqual(report);
+  expect(readFileSync(`${seenPath}.argv`, "utf8").trim().split("\n")).toEqual(["test", "--full", "--json"]);
+  expect(readFileSync(`${seenPath}.env`, "utf8")).toBe(invocation.stateRoot);
+ } finally { owned.cleanup(); }
+}, fixtureDeadlineS(10) * 1000);
 
 afterAll(() => cleanupAllOwnedTmp());

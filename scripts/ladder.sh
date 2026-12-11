@@ -2,6 +2,7 @@
 # ladder.sh — run every gate the pack must pass before install, in order, and stop at the first RED.
 # G1-G3 harness gate, harness selftest (plants must go RED), checker selftests under /bin/sh,
 # manifest check, G4 live suite, G4 plant (must go RED). Prints each complete producer log and rc.
+# --postcheck runs only the manifest check plus the live G4 proof (kit-update postcheck profile).
 set -u
 run_stage() { # run_stage <label> <log> <cmd...>
   stage_label=$1; stage_log=$2; shift 2
@@ -43,8 +44,12 @@ fi
 # src/full-test-runner.ts still passes --regex-budget-runs 5 for the Intel macOS row; the
 # value is validated but has no effect, since regex-budget always takes five samples.
 ladder_from="${OMP_KIT_LADDER_FROM:-}"
+postcheck=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --postcheck)
+      postcheck=1
+      shift ;;
     --regex-budget-runs)
       if [ "$#" -lt 2 ]; then echo "ladder: usage: --regex-budget-runs 1|5" >&2; exit 2; fi
       case "$2" in
@@ -57,7 +62,7 @@ while [ "$#" -gt 0 ]; do
       ladder_from="$2"
       shift 2 ;;
     *)
-      echo "ladder: usage: --regex-budget-runs 1|5" >&2
+      echo "ladder: usage: [--postcheck] [--regex-budget-runs 1|5] [--from <stage>]" >&2
       exit 2 ;;
   esac
 done
@@ -94,6 +99,9 @@ case " $ladder_from " in
 	" manifest "|" harness-gate "|" harness-selftest "|" flywheel-invariants "|" regex-budget "|" claim-selftest "|" cli-crosscheck "|" metamorphic-ratchet "|" readiness-selftest "|" shipped-config-selftest "|" e2e-live "|" e2e-plant ") ;;
 	*) echo "ladder: unknown start stage $ladder_from" >&2; exit 2 ;;
 esac
+# POSTCHECKFAST1 (ompkit-e7xq3): the kit-update postcheck runs only the manifest
+# check plus the live G4 proof. Never combined with --from isolation.
+if [ "$postcheck" = 1 ] && [ "$ladder_from" != "" ]; then echo "ladder: --postcheck cannot be combined with --from $ladder_from" >&2; exit 2; fi
 step() { # step <label> <cmd...>
   step_label=$1; shift
   if [ "$ladder_from" != "" ] && [ "${ladder_started:-}" != "yes" ]; then
@@ -128,6 +136,7 @@ else
   step manifest /bin/sh scripts/build-manifest.sh --check
 fi
 
+if [ "$postcheck" = 0 ]; then
 step harness-gate "$OMP_KIT_BUN" "$HERE/scripts/ttsr-harness.ts" --gate
 step harness-selftest "$OMP_KIT_BUN" "$HERE/scripts/ttsr-harness.ts" --selftest
 # Agent Flywheel Guide invariants: every kernel invariant and anti-pattern maps to a shipped
@@ -151,6 +160,7 @@ step cli-crosscheck "$OMP_KIT_BUN" "$HERE/scripts/ttsr-harness.ts" --cli-crossch
 step metamorphic-ratchet "$OMP_KIT_BUN" "$HERE/scripts/ttsr-harness.ts" --metamorphic-json
 step readiness-selftest /bin/sh checkers/check-readiness.sh --selftest
 step shipped-config-selftest /bin/sh checkers/check-shipped-config.sh --selftest
+fi
 step e2e-live /bin/sh "$HERE/scripts/e2e-live.sh"
 step e2e-plant /bin/sh "$HERE/scripts/e2e-live.sh" --plant
 # Isolation (--from / OMP_KIT_LADDER_FROM) is test-only and can never PASS: a run that

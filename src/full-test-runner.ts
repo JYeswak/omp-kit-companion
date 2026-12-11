@@ -19,6 +19,21 @@ import { REPLAY_GENERIC_ASSIGNMENT } from "../extensions/secret-output-guard.ts"
 
 const STAGES = ["manifest", "harness-gate", "harness-selftest", "flywheel-invariants", "regex-budget", "claim-selftest", "cli-crosscheck", "metamorphic-ratchet", "readiness-selftest", "e2e-live", "e2e-plant"] as const;
 export type FullStageName = typeof STAGES[number];
+
+/**
+ * POSTCHECKFAST1 (ompkit-e7xq3): the kit-update postcheck profile. The installed updater runs
+ * `<new>/bin/omp-kit test --full --json` with OMP_KIT_POSTCHECK_STATE_ROOT set; the new binary
+ * answers with only the fast tier, the manifest stage, and the live G4 proof (e2e-live plus its
+ * e2e-plant negative control). Every other ladder stage is omitted from the report entirely,
+ * never NOT_RUN: the installed judge requires every reported stage to be PASS, so a
+ * reported-but-unrun stage would fail the postcheck.
+ */
+export const POSTCHECK_STAGES = ["manifest", "e2e-live", "e2e-plant"] as const;
+/** True when this `test --full` run is a kit-update postcheck: the updater sets exactly this env. */
+export function isPostcheckProfile(env: Record<string, string | undefined> = process.env): boolean {
+	const root = env.OMP_KIT_POSTCHECK_STATE_ROOT;
+	return root !== undefined && root !== "";
+}
 export type FullStage = {
  /** DEFERRED: `omp-kit heavy` refused admission (RESOURCE_DEFERRED, rc 75), so the stage never judged anything. */
  status: "PASS" | "FAIL" | "NOT_RUN" | "DEFERRED"; producer_rc: number | null; duration_ms: number | null; reason?: string;
@@ -433,12 +448,15 @@ function compareReleaseSnapshots(before: string | null, after: string | null): F
  * The installed kit validates the TARGET release's ladder during an update, so a stage name this version does not
  * know is a newer release's stage: it must be GREEN and is accepted. Every stage this version knows must still
  * appear, GREEN, in this order; a known stage that is skipped or reordered is a failure.
+ * A selected profile (expectedStages) applies the same rule to its own stages; stages outside the profile
+ * are absent from the returned map (never NOT_RUN). The default is the full ladder, unchanged.
  */
-export function classifyLadder(result: BundledRunResult, ids: readonly string[], output: Pick<BundledRunResult, "stdout" | "stderr"> = result, startFrom?: FullStageName): {
+export function classifyLadder(result: BundledRunResult, ids: readonly string[], output: Pick<BundledRunResult, "stdout" | "stderr"> = result, startFrom?: FullStageName, expectedStages: readonly FullStageName[] = STAGES): {
  stages: Record<FullStageName, FullStage>; live_scenarios: FullTestReport["live_scenarios"]; failures: string[];
 } {
- const stages = Object.fromEntries(STAGES.map(name => [name, { status: "NOT_RUN", producer_rc: null, duration_ms: null }])) as Record<FullStageName, FullStage>;
- const isKnown = (name: string): name is FullStageName => (STAGES as readonly string[]).includes(name);
+ const expected = expectedStages;
+ const stages = Object.fromEntries(expected.map(name => [name, { status: "NOT_RUN", producer_rc: null, duration_ms: null }])) as Record<FullStageName, FullStage>;
+ const isKnown = (name: string): name is FullStageName => (expected as readonly string[]).includes(name);
  const failures: string[] = [];
  const lines = result.stdout.split(/\r?\n/);
  const guardFailure = lines.find(line => line.startsWith("OMP_TRUST_GUARD_FAIL_CLOSED:"));
@@ -451,9 +469,9 @@ export function classifyLadder(result: BundledRunResult, ids: readonly string[],
  // never stepped, pushes a failure below.
  let startSkipped = false;
  if (startFrom !== undefined) {
-  const startIdx = STAGES.indexOf(startFrom);
+  const startIdx = expected.indexOf(startFrom);
   if (startIdx > 0) {
-   for (const skipped of STAGES.slice(0, startIdx)) stages[skipped] = { ...stages[skipped], status: "NOT_RUN", reason: `ladder started at ${startFrom} (OMP_KIT_LADDER_FROM); stage did not run` };
+   for (const skipped of expected.slice(0, startIdx)) stages[skipped] = { ...stages[skipped], status: "NOT_RUN", reason: `ladder started at ${startFrom} (OMP_KIT_LADDER_FROM); stage did not run` };
    next = startIdx;
    startSkipped = true;
   }
@@ -467,7 +485,7 @@ export function classifyLadder(result: BundledRunResult, ids: readonly string[],
   if (!match) continue;
   const name = match[2]!;
   const rcMismatch = (match[1] === "GREEN" && match[3] !== "0") || (match[1] === "RED" && match[3] === "0");
-  if (rcMismatch || (isKnown(name) && name !== STAGES[next])) {
+  if (rcMismatch || (isKnown(name) && name !== expected[next])) {
    failures.push("Ladder stage order, identity, or producer rc mismatch");
    break;
   }
@@ -538,7 +556,7 @@ export function classifyLadder(result: BundledRunResult, ids: readonly string[],
  if (stages["e2e-live"].status === "PASS" && !livePassed) failures.push("Live scenario rows did not match the exact shipped ordered scenario IDs");
  const plantPassed = stages["e2e-plant"].status === "PASS" && result.stdout.includes("plant RED as required: baseline kit-close-needs-evidence fires on the streamed prefix of an evidenced close");
  if (stages["e2e-plant"].status === "PASS" && !plantPassed) failures.push("Planted negative control was not named RED");
- if (result.code === 0 && (next !== STAGES.length || !/^LADDER: GREEN$/m.test(result.stdout))) failures.push("Producer returned success without every named GREEN stage and LADDER: GREEN");
+ if (result.code === 0 && (next !== expected.length || !/^LADDER: GREEN$/m.test(result.stdout))) failures.push("Producer returned success without every named GREEN stage and LADDER: GREEN");
  if (result.code !== 0 && !failures.length && !trustGuardNotRun) failures.push(`Ladder exited ${result.code} before a named RED stage`);
  // Isolation can never PASS: a skipped prefix, or a named stage that never stepped, fails
  // the run even when the producer exited 0 (the shell now exits 2 in that case too).
@@ -662,13 +680,17 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
  const fence = kitProducerFence(stateRoot);
  const liveWriter = { stateRoot, fence };
  const writeFence = fence ? { profile: fence.profile, profile_sha256: fence.profile_sha256 } : null;
+ // POSTCHECKFAST1 (ompkit-e7xq3): a kit-update postcheck runs the fast tier plus only the
+ // postcheck profile stages. Selection keys off exactly the env the installed updater sends
+ // (OMP_KIT_POSTCHECK_STATE_ROOT); no new flag the old updater does not know.
+ const postcheckProfile = isPostcheckProfile();
  const before = { release: snapshotRelease(input.root), home: snapshotWatched(watchedPaths), project: snapshotWatched(projectPaths) };
 	await holdPostcheckWindowForTestWrite();
 	const fastStarted = performance.now();
 	const fastInput = { ...input, writeFence: fence };
 	const fast = expectedCounts ? await runFastTest(fastInput, expectedCounts) : await runFastTest(fastInput);
 	const fast_duration_ms = Math.round(performance.now() - fastStarted);
- const defaults = Object.fromEntries(STAGES.map(name => [name, { status: "NOT_RUN", producer_rc: null, duration_ms: null }])) as Record<FullStageName, FullStage>;
+ const defaults = Object.fromEntries((postcheckProfile ? POSTCHECK_STAGES : STAGES).map(name => [name, { status: "NOT_RUN", producer_rc: null, duration_ms: null }])) as Record<FullStageName, FullStage>;
  const empty = describeFullTestProducer(null, { source_revision: sourceRevision, references, roots: [input.root, input.home] });
  if (fast.status !== "PASS") {
   const after = { release: snapshotRelease(input.root), home: snapshotWatched(watchedPaths), project: snapshotWatched(projectPaths) };
@@ -707,7 +729,8 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
  // fast here and in ladder.sh; the runner reports skipped stages NOT_RUN with the reason named.
  const ladderFrom = process.env.OMP_KIT_LADDER_FROM;
  if (ladderFrom !== undefined && !(STAGES as readonly string[]).includes(ladderFrom)) throw new Error("INVALID_LADDER_FROM");
- const ladderArgs = [...(regexBudgetRuns === "5" ? ["--regex-budget-runs", "5"] : []), ...(ladderFrom !== undefined ? ["--from", ladderFrom] : [])];
+ // POSTCHECKFAST1: the postcheck ladder runs only its profile stages; --from isolation never combines with it.
+ const ladderArgs = postcheckProfile ? ["--postcheck"] : [...(regexBudgetRuns === "5" ? ["--regex-budget-runs", "5"] : []), ...(ladderFrom !== undefined ? ["--from", ladderFrom] : [])];
  try { result = await runIsolatedShell("scripts/ladder.sh", ladderArgs, input.root, input.executablePath, { writeFence: fence }); }
  catch (error) {
   const interrupted = recoverInterruptedRun(error, privateRoots);
@@ -725,7 +748,8 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
  const producer = describeFullTestProducer(result, { source_revision: sourceRevision, references, roots: privateRoots,
   ...(artifactRepo === undefined ? {} : { artifact_root: artifactRepo }) });
  const { stdout, stderr } = producer;
- const classified = classifyLadder(result, ids, { stdout, stderr }, ladderFrom as FullStageName | undefined);
+ const classified = classifyLadder(result, ids, { stdout, stderr }, postcheckProfile ? undefined : (ladderFrom as FullStageName | undefined),
+  postcheckProfile ? POSTCHECK_STAGES : STAGES);
  const currentStage = currentStageReport(result.in_flight_stage ?? null);
  const failures = [...classified.failures];
  if (!snapshots.release.complete) failures.push("Release snapshot was incomplete");
@@ -733,11 +757,11 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
  for (const path of [...snapshots.home.changed_paths, ...snapshots.project.changed_paths]) failures.push(`Operator file changed during isolated test: ${path}`);
  for (const path of [...snapshots.home.incomplete_paths, ...snapshots.project.incomplete_paths]) failures.push(`Operator file could not be read completely: ${path}`);
  const incomplete = !snapshots.release.complete || !snapshots.project.complete || !snapshots.home.complete;
- const passed = result.code === 0 && !failures.length && classified.live_scenarios.status === "PASS" && classified.stages["e2e-plant"].status === "PASS";
- const plantStatus = classified.stages["e2e-plant"].status;
+ const passed = result.code === 0 && !failures.length && classified.live_scenarios.status === "PASS" && classified.stages["e2e-plant"]?.status === "PASS";
+ const plantStatus = classified.stages["e2e-plant"]?.status;
  const plant = plantStatus === "NOT_RUN" || plantStatus === "DEFERRED" ? "NOT_RUN"
   : plantStatus === "PASS" && !failures.includes("Planted negative control was not named RED") ? "PASS" : "FAIL";
- const guardBlocked = classified.stages["cli-crosscheck"].reason?.startsWith("omp-trust-guard FAIL-CLOSED") === true;
+ const guardBlocked = classified.stages["cli-crosscheck"]?.reason?.startsWith("omp-trust-guard FAIL-CLOSED") === true;
  const blocked = result.code === 3 || guardBlocked || (incomplete && failures.length === 1 && result.code === 0);
  const { status, exitCode } = fullTestVerdict({ passed, blocked, cause, failures, stages: classified.stages });
  return { status, exitCode,

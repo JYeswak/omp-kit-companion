@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BundledRunInterruptedError } from "../../src/runtime.ts";
-import { classifyLadder, currentStageReport, describeFullTestProducer, fullTestVerdict, recoverInterruptedRun, redactFullTestCause, retainProducerOutput } from "../../src/full-test-runner.ts";
+import { POSTCHECK_STAGES, classifyLadder, currentStageReport, describeFullTestProducer, fullTestVerdict, isPostcheckProfile, recoverInterruptedRun, redactFullTestCause, retainProducerOutput } from "../../src/full-test-runner.ts";
 import { LADDER_CASE_SCOPES, LADDER_NONCASE_SCOPES, readTestCaseReports, summarizeTestCaseReports } from "../../src/test-case-report.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
@@ -729,5 +729,45 @@ console.log(JSON.stringify({ release: report.snapshots.release, live: report.pro
   expect(report.release, JSON.stringify(report)).toEqual({ complete, unchanged });
  } finally { temp.cleanup(); }
 }, fixtureDeadlineS(25) * 1000);
+
+// POSTCHECKFAST1 (ompkit-e7xq3): the kit-update postcheck runs only the fast tier, manifest,
+// and the live G4 proof; omitted ladder stages are absent from the report, never NOT_RUN.
+test("postcheck profile passes with only manifest, e2e-live and e2e-plant stages", () => {
+ const lines = ["GREEN manifest producer_rc=0 duration_ms=40", "GREEN e2e-live producer_rc=0 duration_ms=9000",
+  "GREEN e2e-plant producer_rc=0 duration_ms=1200"].join("\n");
+ const run = { code: 0, stdout: `${live}\n${planted}\n${lines}\nLADDER: GREEN`, stderr: "" };
+ const result = classifyLadder(run, ["scenario-one", "scenario-two"], run, undefined, POSTCHECK_STAGES);
+ expect(Object.keys(result.stages).sort()).toEqual(["e2e-live", "e2e-plant", "manifest"]);
+ expect(Object.values(result.stages).every(stage => stage.status === "PASS")).toBe(true);
+ expect(result.live_scenarios).toMatchObject({ status: "PASS", observed_ids: ["scenario-one", "scenario-two"] });
+ expect(result.failures).toEqual([]);
+});
+
+test("postcheck profile with a RED e2e-live fails the live proof and still omits unrun stages", () => {
+ const stdout = ["GREEN manifest producer_rc=0 duration_ms=40", "RED   e2e-live producer_rc=1 duration_ms=9000",
+  "FAIL  scenario-one :: verdict mismatch"].join("\n");
+ const run = { code: 1, stdout, stderr: "" };
+ const result = classifyLadder(run, ["scenario-one", "scenario-two"], run, undefined, POSTCHECK_STAGES);
+ expect(result.stages["e2e-live"].status).toBe("FAIL");
+ expect(result.live_scenarios.status).toBe("FAIL");
+ expect(result.failures.length).toBeGreaterThan(0);
+ expect("regex-budget" in result.stages).toBe(false);
+ expect("harness-gate" in result.stages).toBe(false);
+ expect("manifest" in result.stages).toBe(true);
+});
+
+test("postcheck profile selection keys off exactly the updater's postcheck env", () => {
+ expect(isPostcheckProfile({})).toBe(false);
+ expect(isPostcheckProfile({ OMP_KIT_POSTCHECK_STATE_ROOT: "" })).toBe(false);
+ expect(isPostcheckProfile({ OMP_KIT_POSTCHECK_STATE_ROOT: "/run/omp-kit-state" })).toBe(true);
+});
+
+test("ladder --postcheck refuses --from isolation instead of running a mixed profile", async () => {
+ const script = fileURLToPath(new URL("../../scripts/ladder.sh", import.meta.url));
+ const run = await runFixtureAsync(["sh", script, "--postcheck", "--from", "manifest"],
+  { cwd: fileURLToPath(new URL("../../scripts", import.meta.url)), floor_s: 5, label: "ladder postcheck rejects from" });
+ expect(run.rc).toBe(2);
+ expect(Buffer.from(run.stderr).toString()).toContain("--postcheck cannot be combined with --from");
+});
 
 afterAll(() => cleanupAllOwnedTmp());
