@@ -20,10 +20,11 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(/usr/bin/dirname "$0")" && pwd -P)
 # shellcheck source=scripts/fixed-env.sh
 . "$SCRIPT_DIR/fixed-env.sh"
 
-# Installed publishers predating v1 hand the already-exported parent this exact
-# argv. Run the same bounded admission, not the quiet-retry or affected suite.
-# Its reader needs GREEN, but no COMPLETION is emitted and release cannot reuse it.
-if [ "${OMP_KIT_LAND_GATE_ORIGIN:-}" = land ] && [ -n "${FRESH_GATE_REPO:-}" ] &&
+# Installed publishers through .177 supply FRESH_GATE_REPO and these four
+# arguments but no origin marker. Pre-push supplies --archive-dir and a
+# focused report target; it must still run its full configured gate.
+# The legacy publisher needs GREEN but must not receive a reusable completion.
+if [ -n "${FRESH_GATE_REPO:-}" ] && [ -z "${FRESH_GATE_PASSED_OUT:-}" ] &&
 	[ "$#" -eq 4 ] && [ "$1" = --commit ] && [ "$3" = --base ]; then
 	if (cd "$SCRIPT_DIR" && PYTHONPATH= python3 -B -m pysafe run --timeout 30 -- /bin/sh "$SCRIPT_DIR/fresh-gate.sh" --admission "$@" </dev/null); then
 		printf 'FRESH-GATE: GREEN commit=%s admission-only\n' "$2"
