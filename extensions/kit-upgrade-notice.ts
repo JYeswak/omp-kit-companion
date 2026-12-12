@@ -29,6 +29,7 @@ import { lstatSync, mkdirSync, readFileSync, readlinkSync, statSync, writeFileSy
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { readUpgradeHold } from "../src/upgrade-hold.ts";
+import { kitActivation, loadedKitBundle, publishKitLoad, retireKitLoad } from "../src/kit-load-receipt.ts";
 
 export const UPGRADE_NOTICE = "UPGRADE_NOTICE";
 
@@ -173,8 +174,8 @@ export function sessionKey(session: string): string {
 }
 
 export interface UpgradeNoticeApi {
-	on(event: "session_start", handler: (event: unknown, ctx: UpgradeNoticeContext) => unknown): void;
-	on(event: "tool_execution_end", handler: (event: unknown, ctx: UpgradeNoticeContext) => unknown): void;
+	on(event: "session_start" | "session_switch" | "session_shutdown" | "tool_execution_end",
+		handler: (event: unknown, ctx: UpgradeNoticeContext) => unknown): void;
 	sendMessage(
 		message: { customType: string; content: string; display: boolean; details?: { behavior: string } },
 		options?: { deliverAs?: "nextTurn" | "aside" },
@@ -184,7 +185,9 @@ export interface UpgradeNoticeApi {
 export interface UpgradeNoticeContext {
 	cwd?: string;
 	ui?: { notify(message: string, type?: "info" | "warning" | "error"): void };
-	sessionManager?: { getSessionId?: () => string | undefined; getEntries?: () => readonly unknown[] };
+	sessionManager?: { getSessionId?: () => string | undefined; getSessionFile?: () => string | undefined; getEntries?: () => readonly unknown[] };
+	agent?: { kind: "main" | "sub" };
+	mode?: string;
 	isIdle?: () => boolean;
 }
 
@@ -242,11 +245,11 @@ function readSentReleases(path: string, deps: UpgradeNoticeDeps): string[] {
 }
 
 
-export default async function kitUpgradeNotice(pi: UpgradeNoticeApi, deps: UpgradeNoticeDeps = {}): Promise<void> {
+function createNoticeCheck(pi: UpgradeNoticeApi, deps: UpgradeNoticeDeps, home: string) {
 	const sentMemory = deps.sentMemory ?? new Set<string>();
 	let warned = false;
 	let firstSession: string | undefined;
-	const check = (_event: unknown, ctx: UpgradeNoticeContext) => {
+	return (_event: unknown, ctx: UpgradeNoticeContext) => {
 		try {
 			const session = deps.session ?? ctx.sessionManager?.getSessionId?.();
 			if (session === undefined || session === "unknown-session") return;
@@ -254,7 +257,6 @@ export default async function kitUpgradeNotice(pi: UpgradeNoticeApi, deps: Upgra
 			if (session !== firstSession) return;
 			const loaded = loadedRelease(deps.selfPath ?? import.meta.url);
 			if (loaded === null) return;
-			const home = deps.home ?? homedir();
 			const link = join(home, ".local", "opt", "omp-kit", "bin", "omp-kit");
 			const readlink = deps.readlink ?? readlinkSync;
 			let target: string;
@@ -312,8 +314,38 @@ export default async function kitUpgradeNotice(pi: UpgradeNoticeApi, deps: Upgra
 			}
 		}
 	};
-	// session_start covers fresh seats; tool_execution_end covers seats already running when a release
-	// installs (the next tool result re-checks, but a sent release never re-sends).
-	pi.on("session_start", check);
-	pi.on("tool_execution_end", check);
+}
+
+export default async function kitUpgradeNotice(pi: UpgradeNoticeApi, deps: UpgradeNoticeDeps = {}): Promise<void> {
+	const home = deps.home ?? homedir();
+	const check = createNoticeCheck(pi, deps, home);
+	const bundle = loadedKitBundle(home, deps.selfPath ?? import.meta.url);
+	let wroteActivation: string | null = null;
+	const publishActivation = (ctx: UpgradeNoticeContext) => {
+		if (bundle === null || wroteActivation || ctx.agent?.kind === "sub" || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return;
+		try {
+			const journal = ctx.sessionManager?.getSessionFile?.();
+			const entries = ctx.sessionManager?.getEntries?.();
+			if (!journal || entries === undefined) return;
+			const activation = kitActivation(entries);
+			if (activation !== null && publishKitLoad(home, journal, activation, bundle)) wroteActivation = activation.activationId;
+		} catch { /* Do not block startup on an unavailable diagnostic. */ }
+	};
+	const resetActivation = () => {
+		if (wroteActivation !== null) retireKitLoad(home, wroteActivation);
+		wroteActivation = null;
+	};
+	// Notice suppression does not affect activation proof. An initially unsaved journal
+	// can become durable on the first tool turn; keep trying only until one receipt is written.
+	const checkAndPublish = (event: unknown, ctx: UpgradeNoticeContext) => {
+		publishActivation(ctx);
+		check(event, ctx);
+	};
+	pi.on("session_start", checkAndPublish);
+	pi.on("session_switch", (_event, ctx) => {
+		resetActivation();
+		publishActivation(ctx);
+	});
+	pi.on("session_shutdown", resetActivation);
+	pi.on("tool_execution_end", checkAndPublish);
 }

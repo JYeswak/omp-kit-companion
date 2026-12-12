@@ -119,6 +119,8 @@ import { admitActuator, type AdmissionInput } from "./actuator-admission.ts";
 import { auditReservationAge } from "./reservation-age.ts";
 import { flushPending, inspectFleetScope, liveFleetIo, logFlushReport } from "./fleet-flywheel-doctor.ts";
 import { gateFleetWake, inspectFleetLiveset, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts";
+import { readKitLoad } from "./kit-load-receipt.ts";
+import { compareVersions } from "./plugin-release.ts";
 import { applyActivationManifest, inspectActivation, liveActivationDeps, recordOptOut, updatePostApplyEnvelope } from "./activation.ts";
 import { inspectOwnership, liveOwnershipIo } from "./ownership-doctor.ts";
 import { inspectMissionRch, liveMissionRchIo } from "./mission-rch.ts";
@@ -172,8 +174,25 @@ const ternWindowCommand: Command = {
 	example: "omp-kit fleet tern-window --json", runnable: false,
 	dataSchema: { type: "object", required: ["window_key"], properties: { window_key: { type: "string" } } },
 };
+const kitLoadCommand: Command = {
+	name: "kit-load", argument: "PID",
+	usage: "fleet kit-load PID --session-file PATH --version VERSION [--activation ID]",
+	flags: [
+		{ name: "--session-file", value: "PATH", description: "Native Tern journal path for this PID" },
+		{ name: "--version", value: "VERSION", description: "Exact Kit version expected by the rollout controller" },
+		{ name: "--activation", value: "ID", description: "Optional exact native session_activation ID observed after the restart" },
+	],
+	description: "Read journal- and manifest-bound Kit execution evidence for one live session; never restarts it",
+	example: "omp-kit fleet kit-load 1234 --session-file /absolute/session.jsonl --version 0.2.192 --json",
+	runnable: false,
+	dataSchema: { type: "object", required: ["overall", "expected_version", "loaded"], properties: {
+		overall: { enum: ["CURRENT", "STALE", "UNKNOWN"] },
+		expected_version: { type: "string" },
+		loaded: { type: ["object", "null"] },
+	} },
+};
 const COMMANDS = BASE_COMMANDS.map(command => command.name === "fleet"
-	? { ...command, usage: "fleet liveset|tern-window|flush-pending|respawn", description: "Inspect and operate on fleet seats", subcommands: [...(command.subcommands ?? []), livesetCommand, ternWindowCommand] }
+	? { ...command, usage: "fleet liveset|tern-window|kit-load|flush-pending|respawn", description: "Inspect and operate on fleet seats", subcommands: [...(command.subcommands ?? []), livesetCommand, ternWindowCommand, kitLoadCommand] }
 	: command);
 const findCommand = (name: string, children: readonly Command[] = COMMANDS) => findRegisteredCommand(name, children);
 
@@ -5285,6 +5304,27 @@ async function fleetCommand(request: ParsedCommand): Promise<CliResult> {
 }
 registerCommandHandler("fleet flush-pending", fleetCommand);
 registerCommandHandler("fleet liveset", fleetCommand);
+registerCommandHandler("fleet kit-load", request => {
+	const argument = request.argument ?? "";
+	const pid = Number(argument);
+	const home = process.env.HOME;
+	const journal = request.flags.get("--session-file");
+	const expected = request.flags.get("--version");
+	const activation = request.flags.get("--activation");
+	if (!/^[1-9]\d*$/.test(argument) || !Number.isSafeInteger(pid) ||
+		!home || !isAbsolute(home) || typeof journal !== "string" || !isAbsolute(journal) ||
+		typeof expected !== "string" || compareVersions(expected, expected) !== 0 ||
+		(activation !== undefined && (typeof activation !== "string" || !/^[A-Za-z0-9_-]{1,96}$/.test(activation))))
+		return refusal("INVALID_KIT_LOAD_QUERY", "Provide the exact live PID, absolute session file and expected x.y.z version.", "Run omp-kit help fleet kit-load.");
+	const observed = readKitLoad(home, pid, journal);
+	const loaded = observed && (activation === undefined || observed.activationId === activation) ? observed : null;
+	const order = loaded ? compareVersions(loaded.version, expected) : null;
+	const overall = loaded?.version === expected ? "CURRENT" : order === -1 ? "STALE" : "UNKNOWN";
+	return { code: overall === "CURRENT" ? 0 : overall === "STALE" ? 1 : 3,
+		data: { overall, expected_version: expected, loaded,
+			text: loaded ? `${overall}: PID ${pid} loaded Kit ${loaded.version} at activation ${loaded.activationId}` : `UNKNOWN: no matching Kit activation for PID ${pid}` },
+		verification: overall === "UNKNOWN" ? "UNVERIFIED" : "PERFORMED" };
+});
 registerCommandHandler("fleet tern-window", (request) => {
 	const binary = request.flags.get("--tern");
 	const native = defaultTernIo().run([typeof binary === "string" ? binary : "tern", "inspect", "--json"]);

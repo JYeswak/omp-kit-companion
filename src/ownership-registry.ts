@@ -130,6 +130,17 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		census: null, noCensus: "one file per repository git dir; a stale one is reclaimed on the next land", ownerBead: "ompkit-r8opa",
 	},
 	{
+		id: "kit-execution-receipt", title: "Native Kit activation evidence in the composer state directory",
+		rows: [], class: "RELEASE", ownerKey: "pid+start+session", scope: "child-process", survivesRespawn: false,
+		writers: ["src/kit-load-receipt.ts"],
+		cancel: "The extension retires its own activation receipt at session switch or orderly shutdown.",
+		crash: "A dead or reused PID invalidates the receipt. The next activation with that PID atomically replaces it.",
+		respawn: "A new process must publish its own receipt from its own current native activation.",
+		terminal: { outcome: "released", producer: "src/kit-load-receipt.ts retireKitLoad on OMP shutdown or session switch" },
+		census: null, noCensus: "Diagnostic evidence only; reader checks the exact live process incarnation and journal before using it.",
+		ownerBead: "ompkit-2pkp1.1",
+	},
+	{
 		id: "browser-orphan-chrome", title: "Headless Chrome under a dead broker session",
 		rows: [10], class: "REAP", ownerKey: "ppid", scope: "child-process", survivesRespawn: false,
 		writers: ["src/browser-doctor.ts"],

@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1068,6 +1069,34 @@ def _extract_members(members, parent):
     return staging
 
 
+def record_verified_release(prefix, version, asset):
+    """Persist the verified archive-to-manifest link outside the version's sealed files."""
+    directory = prefix / "verified-releases"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    safe_directory(directory)
+    metadata = directory.stat()
+    if metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
+        refuse("unsafe verified-release directory")
+    target = directory / (version + ".json")
+    if (target.exists() or target.is_symlink()) and not stat.S_ISREG(target.lstat().st_mode):
+        refuse("unsafe verified-release record")
+    fd, temporary = tempfile.mkstemp(prefix=".verified-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump({"schema_version": 1, "version": version,
+                       "archive_sha256": asset["sha256"], "manifest_sha256": asset["manifest_sha256"]}, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, target)
+        directory_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def install(index_path, version, platform, archive, prefix, dry_run, *, release_sibling=False):
     asset = index_asset(index_path, version, platform)
     if Path(archive).name != asset["filename"]:
@@ -1158,6 +1187,7 @@ def install(index_path, version, platform, archive, prefix, dry_run, *, release_
         finally:
             if staging.exists():
                 shutil.rmtree(staging)
+    record_verified_release(prefix, version, asset)
     if not launcher.is_symlink() or os.readlink(launcher) != active:
         candidate = bin_dir / (".omp-kit-next-" + str(os.getpid()))
         os.symlink(active, candidate)
