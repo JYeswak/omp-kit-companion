@@ -54,6 +54,91 @@ async function stagePackageArchive(): Promise<PackageArchiveStage> {
 
 let stagedArchive: Promise<PackageArchiveStage> | undefined;
 
+test("RELEASEFLOORPACK1: extracted preflight evaluates the stock release floor", async () => {
+	const { staged } = await (stagedArchive ??= stagePackageArchive());
+	const work = join(output, "release-floor");
+	mkdirSync(work);
+	const baseTag = "v1.0.0";
+	const env = {
+		PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter),
+		HOME: work, TMPDIR: work, LC_ALL: "C", GIT_CEILING_DIRECTORIES: work,
+		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+	};
+	const commit = (root: string, subject: string, paths: string[], bead?: string) => {
+		sourceGit(root, ["add", "--", ...paths]);
+		sourceGit(root, ["-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", subject,
+			...(bead ? ["-m", `Bead: ${bead}`] : [])]);
+		return sourceGit(root, ["rev-parse", "HEAD"]).toString().trim();
+	};
+	const seed = (name: string) => {
+		const root = join(work, name);
+		mkdirSync(join(root, "src"), { recursive: true });
+		mkdirSync(join(root, "changelog.d"));
+		sourceGit(root, ["init", "-q", "-b", "main"]);
+		writeFileSync(join(root, "src/base.ts"), "export const base = 1;\n");
+		writeFileSync(join(root, "changelog.d/ompkit-floor-base.md"), "### Added\n- Base product change.\n");
+		const base = commit(root, "tagged base", ["src/base.ts", "changelog.d/ompkit-floor-base.md"], "ompkit-floor-base");
+		sourceGit(root, ["tag", baseTag, base]);
+		return { root, base };
+	};
+	const accepted = seed("accepted");
+	for (const path of ["src/one.ts", "src/two.ts"]) {
+		writeFileSync(join(accepted.root, path), "export const changed = 1;\n");
+		writeFileSync(join(accepted.root, "changelog.d/ompkit-floor-one.md"), "### Fixed\n- Product fix.\n");
+		commit(accepted.root, `change ${path}`, [path, "changelog.d/ompkit-floor-one.md"], "ompkit-floor-one");
+	}
+	const acceptedHead = sourceGit(accepted.root, ["rev-parse", "HEAD"]).toString().trim();
+
+	const underfloor = seed("underfloor");
+	writeFileSync(join(underfloor.root, "package.json"), '{"version":"1.0.1"}\n');
+	const underfloorHead = commit(underfloor.root, "version metadata only", ["package.json"]);
+
+	const gitState = (root: string) => [
+		sourceGit(root, ["for-each-ref", "--format=%(refname) %(objectname)"]).toString(),
+		sourceGit(root, ["symbolic-ref", "HEAD"]).toString(),
+		sourceGit(root, ["--no-optional-locks", "status", "--porcelain"]).toString(),
+		sourceGit(root, ["remote", "-v"]).toString(),
+	];
+	const probe = async (library: string, root: string, head: string) => {
+		const before = gitState(root);
+		const siblings = readdirSync(dirname(library)).sort();
+		const result = await run(["/bin/sh", library, "product_beads", root, baseTag, head], { cwd: work, env });
+		expect(gitState(root)).toEqual(before);
+		expect(before[3]).toBe("");
+		expect(readdirSync(dirname(library)).sort()).toEqual(siblings);
+		return result;
+	};
+	const diagnostic = (result: { exitCode: number | null; stdout: string; stderr: string }) =>
+		`RELEASEFLOORPACK1_PACKAGED_PREFLIGHT_FAILED rc=${result.exitCode} stdout=${result.stdout} stderr=${result.stderr}`;
+	const library = join(staged.root, "scripts", "release-preflight.sh");
+	const green = await probe(library, accepted.root, acceptedHead);
+	expect(green.exitCode, diagnostic(green)).toBe(0);
+	expect(JSON.parse(green.stdout), diagnostic(green)).toMatchObject({
+		base_tag: baseTag, base_sha: accepted.base, source_sha: acceptedHead,
+		minimum: 1, count: 1, remaining: 0, beads: ["ompkit-floor-one"],
+	});
+	const below = await probe(library, underfloor.root, underfloorHead);
+	expect(below.exitCode, diagnostic(below)).toBe(4);
+	expect(below.stderr, diagnostic(below)).toContain("RELEASE_PRODUCT_FLOOR: 0/1");
+	expect(below.stderr).not.toContain("release-notes.sh");
+	expect(JSON.parse(below.stdout), diagnostic(below)).toMatchObject({
+		base_tag: baseTag, base_sha: underfloor.base, source_sha: underfloorHead,
+		minimum: 1, count: 0, remaining: 1, beads: [],
+	});
+
+	const wrapper = join(staged.root, "scripts", "release-notes.sh");
+	expect(readFileSync(wrapper)).toEqual(readFileSync(join(repo, "scripts", "release-notes.sh")));
+	const incomplete = join(work, "omitted-wrapper");
+	mkdirSync(incomplete);
+	for (const path of ["release-preflight.sh", "release-notes.ts"]) cpSync(join(staged.root, "scripts", path), join(incomplete, path));
+	const missing = await probe(join(incomplete, "release-preflight.sh"), accepted.root, acceptedHead);
+	expect(missing.exitCode, diagnostic(missing)).toBe(127);
+	expect(missing.stderr).toContain(join(incomplete, "release-notes.sh"));
+	expect(missing.stderr).not.toContain("RELEASE_PRODUCT_FLOOR");
+	expect(missing.stdout).toBe("");
+	expect(existsSync(wrapper)).toBe(true);
+}, fixtureDeadlineS(120) * 1_000);
+
 test("FLEETROUNDPACK1 runs the installed fleet-round judge without checkout sources", async () => {
 	const { staged } = await (stagedArchive ??= stagePackageArchive());
 	const entry = "skills/fleet-round/scripts/fleet-round.ts";
