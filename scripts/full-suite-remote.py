@@ -566,6 +566,13 @@ def timing_hints(cache_dir: Path, selected: list[str]) -> dict[str, float]:
             data = json.loads(read_text(entry, 8 << 20))
             rows = data.get("evidence", {}).get("files", []) if isinstance(data, dict) else []
             for row in rows:
+                # Only a row that came from a remote worker may hint Linux timings. A local row (or one with
+                # no worker at all) measures this machine, and reading it as Linux work moved a 4000 ms
+                # worker-null record in as 4 s of remote time and changed placement. The type check matters:
+                # an untyped worker is not an identity either. The division stays exactly once.
+                worker = row.get("worker")
+                if not (isinstance(worker, str) and worker.strip()):
+                    continue
                 path, seconds = row["path"], row["elapsed_ms"] / 1000
                 if path in missing:
                     hints[path] = seconds
