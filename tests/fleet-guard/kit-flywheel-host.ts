@@ -1,15 +1,22 @@
 import { join } from "node:path";
-import kitFlywheelGuard, {
- type FlywheelContext,
- type FlywheelExecOptions,
- type FlywheelExecResult,
- type FlywheelMessage,
- type FlywheelToolCallEvent,
- type FlywheelToolCallResult,
- type FlywheelToolResultEvent,
+import type {
+	FlywheelContext,
+	FlywheelExecOptions,
+	FlywheelExecResult,
+	FlywheelMessage,
+	FlywheelToolCallEvent,
+	FlywheelToolCallResult,
+	FlywheelToolResultEvent,
 } from "../../extensions/kit-flywheel-guard";
 import { run } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
+
+// CLOSEVERDICTQUOTE1 (ompkit-wthzu): a static import cannot work here - the planted-negative run points
+// FLYWHEEL_GUARD_MODULE at a copy of the parent extension beside the original, so the specifier is chosen at
+// run time. Types above stay static, so the guard's shape is still checked at build.
+type GuardModule = typeof import("../../extensions/kit-flywheel-guard");
+const guardModule: GuardModule = await import(process.env.FLYWHEEL_GUARD_MODULE ?? "../../extensions/kit-flywheel-guard");
+const kitFlywheelGuard = guardModule.default;
 
 export interface FakeHost {
  emit(type: string, event: Record<string, unknown>, ctx: FlywheelContext): Promise<unknown[]>;

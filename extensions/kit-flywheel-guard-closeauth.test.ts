@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { FlywheelExecResult } from "./kit-flywheel-guard";
 import { createFlywheelHost, toolCall, type Responder } from "../tests/fleet-guard/kit-flywheel-host";
@@ -51,6 +51,79 @@ function table(rows: Record<string, FlywheelExecResult>, reworkAt: Record<string
 }
 
 const done = { author: "RubyMeadow", text: "DONE export a9998f478ee0: [a] rc 0; [b] rc 0" };
+
+// CLOSEVERDICTQUOTE1 (ompkit-wthzu): the verbatim text of skill-library-growth hiu.2 comment #3987 - a PASS
+// verdict whose evidence quotes an earlier FAIL chain (#17041 FAIL -> #17101 PASS -> #17138 lesson).
+const QUOTED_HISTORY = readFileSync(join(import.meta.dir, "../tests/fixtures/close-guard/hiu2-3987.txt"), "utf8");
+const QUOTED_ACCEPTANCE = "- [x] [a] [build] replay the ticked box command -> rc 0";
+const QUOTED_EXPORT = "6f27a029181f686ded3f170fa893f0a4ebf213de";
+const QUOTED_REASON = `verified by VerifyHiu2 (family: Claude) on export ${QUOTED_EXPORT}: [a] rc 0`;
+
+/** `row` with a bead whose acceptance has only box [a], which is what the pinned comment names. */
+function quotedRow(id: string, comments: Comment[]): FlywheelExecResult {
+	const stamped = comments.map((comment, index) => ({ created_at: `2026-11-04T0${index + 1}:00:00Z`, ...comment }));
+	return {
+		stdout: JSON.stringify([{ id, title: "t", status: "in_review", assignee: "RubyMeadow", created_by: "PeachLeopard", acceptance_criteria: QUOTED_ACCEPTANCE, comments: stamped }]),
+		stderr: "", code: 0,
+	};
+}
+
+test("CLOSEVERDICTQUOTE1 quoted history: a PASS verdict whose evidence quotes an earlier FAIL chain is admitted", async () => {
+	const h = await createFlywheelHost(base, { env: { AGENT_NAME: "PeachLeopard" }, respond: table({ "k-20": quotedRow("k-20", [done, { author: "VerifyHiu2", text: QUOTED_HISTORY }]) }) });
+	const result = await toolCall(h, project(), `br close k-20 --reason '${QUOTED_REASON}'`);
+	expect(result?.block, result?.reason).not.toBe(true);
+	expect(result?.additionalContext).toContain(`record by VerifyHiu2 (posted by VerifyHiu2) on export ${QUOTED_EXPORT}`);
+});
+
+test("CLOSEVERDICTQUOTE1 planted: a FAIL verdict line still refuses, whatever else the comment quotes", async () => {
+	// The same pinned text with its own verdict line flipped, and a bare FAIL head: the line, not the prose, decides.
+	const flipped = QUOTED_HISTORY.replace("VERDICT: PASS on all boxes.", "VERDICT: FAIL on box [a].");
+	const bare = `FAIL [a] on export ${QUOTED_EXPORT}: the quoted PASS chain does not apply.`;
+	for (const text of [flipped, bare]) {
+		const h = await createFlywheelHost(base, { env: { AGENT_NAME: "PeachLeopard" }, respond: table({ "k-21": quotedRow("k-21", [done, { author: "VerifyHiu2", text }]) }) });
+		const result = await toolCall(h, project(), `br close k-21 --reason '${QUOTED_REASON}'`);
+		expect(result?.block, text.slice(0, 60)).toBe(true);
+		expect(result?.reason).toContain("SELF_CLOSE_REFUSED");
+		expect(result?.reason).toContain("reports FAIL");
+	}
+});
+
+test("CLOSEVERDICTQUOTE1 planted: a bare `#N` bullet is not a history entry, so its FAIL still refuses", async () => {
+	// The documented history shape names the earlier comment's author and date. A numbered list, an indented
+	// bullet or a forged reference does not, and must not launder a real failure past a PASS head.
+	const passHead = `CLOSED k-23 by Jev96Verify (family: Claude)\nexported ${QUOTED_EXPORT} to /scratch/export\n[a] PASS bun test a.test.ts -> rc 0`;
+	for (const line of [
+		"- #999 [b] FAIL rc 1 on this export",
+		"- #1 [b] rc 1 FAIL",
+		"- #17041 was FAIL; today [b] FAIL again",
+		"   * #3 FAIL",
+	]) {
+		const h = await createFlywheelHost(base, { env: { AGENT_NAME: "PeachLeopard" }, respond: table({ "k-23": quotedRow("k-23", [done, { author: "VerifyHiu2", text: `${passHead}\n${line}` }]) }) });
+		const result = await toolCall(h, project(), `br close k-23 --reason '${QUOTED_REASON}'`);
+		expect(result?.block, line).toBe(true);
+		expect(result?.reason).toContain("reports FAIL");
+	}
+});
+
+test("CLOSEVERDICTQUOTE1 control: a lowercase prose word is not a stated verdict", async () => {
+	// `Environment: macOS 27` and `pending nothing` are prose; counting them as refusals would be a false refusal
+	// that presses a verifier to delete ordinary detail from its evidence.
+	const prose = `CLOSED k-24 by Jev96Verify (family: Claude)\nexported ${QUOTED_EXPORT} to /scratch/export\n[a] PASS bun test a.test.ts -> rc 0\nEnvironment: macOS 27\npending nothing; pass 2 of review done`;
+	const h = await createFlywheelHost(base, { env: { AGENT_NAME: "PeachLeopard" }, respond: table({ "k-24": quotedRow("k-24", [done, { author: "VerifyHiu2", text: prose }]) }) });
+	const result = await toolCall(h, project(), `br close k-24 --reason '${QUOTED_REASON}'`);
+	expect(result?.block, result?.reason).not.toBe(true);
+});
+
+test("CLOSEVERDICTQUOTE1 planted: quoted history with no verdict line at all is still refused", async () => {
+	// Strip the verdict and the comment states nothing: it is not a verification record, so the close is refused
+	// as unverified rather than admitted on the strength of the PASS it no longer claims.
+	const noVerdict = QUOTED_HISTORY.replace("VERDICT: PASS on all boxes. Closing per gate (director-approved, close gated on independent pass).", "");
+	const h = await createFlywheelHost(base, { env: { AGENT_NAME: "PeachLeopard" }, respond: table({ "k-22": quotedRow("k-22", [done, { author: "VerifyHiu2", text: noVerdict }]) }) });
+	const result = await toolCall(h, project(), `br close k-22 --reason '${QUOTED_REASON}'`);
+	expect(result?.block).toBe(true);
+	expect(result?.reason).toContain("SELF_CLOSE_REFUSED");
+	expect(result?.reason).toContain("non-author verification record");
+});
 
 test("AGENTCLOSE1 planted: the assignee closing its own bead is still refused, verify record or not", async () => {
 	const h = await createFlywheelHost(base, { respond: table({ "k-1": row("k-1", "RubyMeadow", [done, { author: "PeachLeopard", text: RECORD }]) }) });
