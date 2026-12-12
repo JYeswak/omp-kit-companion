@@ -67,6 +67,58 @@ darwinTest("live producer: conveyor ledgers and the scratch registry rewritten b
 	]);
 });
 
+darwinTest("POSTCHECKAGENT1 attributes native state writes only behind the real operator-state fence", () => {
+	const { home, stateRoot, paths } = operatorHome();
+	const retirement = join(stateRoot, "scratch-retirement");
+	const intent = join(retirement, "a".repeat(64));
+	const linked = join(stateRoot, "linked.json");
+	const linkedProducer = join(stateRoot, "scratch-roots", "producer-hardlink.json");
+	const alias = join(home, "outside-hard-link");
+	const neighbor = join(home, ".agents", "rules", "outside-state.md");
+	mkdirSync(join(neighbor, ".."), { recursive: true });
+	writeFileSync(linked, "before\n");
+	linkSync(linked, alias);
+	linkSync(linked, linkedProducer); // Previously attributed by the legacy namespace rule.
+	// The immutable parent has only the narrow producer fence; exercise its actual policy.
+	const fence = (runner.postcheckWriteFence?.(stateRoot) ?? runner.kitProducerFence(stateRoot))!;
+	const sandboxed = (cmd: string, ...args: string[]) => runSync(
+		[fence.executable, "-p", fence.profile, "/bin/sh", "-c", cmd, "postcheck", ...args],
+		{ deadline_s: fixtureDeadlineS() },
+	);
+	const before = snapshotWatched(paths, { trackIsolatedState: true });
+	const mkdir = sandboxed('mkdir "$1"', retirement);
+	expect(mkdir.rc).not.toBe(0);
+	expect(new TextDecoder().decode(mkdir.stderr)).toContain("Operation not permitted");
+	expect(existsSync(retirement)).toBe(false);
+	mkdirSync(retirement);
+	renameWrite(intent, "outside retirement intent");
+	expect(sandboxed('printf x >> "$1"', intent).rc).not.toBe(0);
+	expect(sandboxed('mv "$1" "$2"', stateRoot, join(stateRoot, "../moved-state")).rc).not.toBe(0);
+	expect(sandboxed('ln "$1" "$2"', intent, join(home, "sandbox-link")).rc).not.toBe(0);
+	// Existing hard links prove that a pathname fence alone cannot authenticate the write.
+	expect(sandboxed('printf x >> "$1"', alias).rc).toBe(0);
+	expect(sandboxed('printf x > "$1"', neighbor).rc).toBe(0);
+	symlinkSync(neighbor, join(stateRoot, "state-alias"));
+	const after = snapshotWatched(paths, { trackIsolatedState: true });
+	const compare = (applied: WriteFence | null) => compareWatched(before, after, home, undefined,
+		runner.liveWriterAttribution(before, after, { stateRoot, fence: applied }));
+	const observed = compare(fence);
+	expect(observed.changed_paths).toEqual([
+		"~/.agents/rules/outside-state.md",
+		"~/.local/state/omp-kit/linked.json",
+		"~/.local/state/omp-kit/scratch-roots/producer-hardlink.json",
+		"~/.local/state/omp-kit/state-alias",
+	]);
+	expect(observed.skipped_live_writer_paths?.map(row => row.path)).toEqual([
+		"~/.local/state/omp-kit/scratch-retirement",
+		`~/.local/state/omp-kit/scratch-retirement/${"a".repeat(64)}`,
+	]);
+	const wrong = runner.postcheckWriteFence(join(home, "other-state"));
+	for (const invalid of [null, wrong, runner.kitProducerFence(stateRoot)]) {
+		expect(compare(invalid).changed_paths).toContain("~/.local/state/omp-kit/scratch-retirement");
+	}
+}, fixtureDeadlineS(30) * 1000);
+
 darwinTest("live producer: a change beside the namespaces is still an operator-file failure", () => {
 	const { home, stateRoot, paths } = operatorHome();
 	const fence = runner.kitProducerFence(stateRoot);
