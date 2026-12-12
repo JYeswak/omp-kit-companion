@@ -81,9 +81,10 @@ test("now without a bin is refused and the dir stays unmarked", () => {
 	expect(existsSync(join(plain.dir, ".omp-kit-release"))).toBe(false);
 });
 
-function transferredFixture(declared = true) {
-	const project = ownedTmp("now-artifact-repo", { root: scratchParent }).path;
-	const remote = ownedTmp("now-artifact-remote", { root: scratchParent }).path;
+function transferredFixture(declared = true, container = scratchParent) {
+	if (container !== scratchParent) cleanup.push(container);
+	const project = ownedTmp("now-artifact-repo", { root: container }).path;
+	const remote = ownedTmp("now-artifact-remote", { root: container }).path;
 	cleanup.push(project, remote);
 	const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: project, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 	const git = (...args: string[]) => {
@@ -477,6 +478,109 @@ function stagedReleasePath(dir: string): string {
 	expect(staged).toHaveLength(1);
 	return join(parent, staged[0]!);
 }
+
+// Exit the subprocess after the real exclusive rename, before the first final
+// descriptor observation. No restoration, manual rename or fabricated stage.
+const stageModule = process.env.SCRATCH_MODULE ?? join(repo, "src/scratch.ts");
+// The planted parent is a runtime-selected sibling module.
+const retry: typeof releaseScratch = (await import(stageModule)).releaseScratch;
+
+async function interruptRetirement(f: { dir: string; home: string }, opts: { bin: "throwaway" | "evidence"; ref?: string }) {
+	const script = `
+		const {releaseScratch, defaultRunner} = await import(process.env.STAGE_MODULE);
+		const outcome = releaseScratch(process.env.STAGE_DIR, process.env.HOME, {
+			liveness: {}, run: (args, options) => {
+				if (args.join(" ") === "lsof -nP -Fn") process.exit(93);
+				return defaultRunner(args, options);
+			},
+		}, {...JSON.parse(process.env.STAGE_OPTIONS), now: true});
+		throw new Error(JSON.stringify(outcome));
+	`;
+	const interrupted = await runFixtureAsync([process.execPath, "--eval", script], {
+		cwd: f.home, env: { ...isolatedCliEnv(f.home), OMP_KIT_SCRATCH_ROOTS: dirname(f.dir),
+			STAGE_MODULE: stageModule, STAGE_DIR: f.dir, STAGE_OPTIONS: JSON.stringify(opts),
+			AGENT_NAME: "", PI_SESSION_ID: "" },
+	});
+	expect(interrupted.rc, decoder.decode(interrupted.stderr)).toBe(93);
+	expect(existsSync(f.dir)).toBe(false);
+	return stagedReleasePath(f.dir);
+}
+
+test("SCRATCHSTAGERESUME1: the same owner release finishes the interrupted physical retirement", async () => {
+	const f = physicalStageFixture();
+	writeFileSync(join(f.dir, "payload"), "complete");
+	const before = statSync(f.dir);
+	const opts = { bin: "throwaway", now: true } as const;
+	const staged = await interruptRetirement(f, opts);
+	expect(statSync(staged)).toMatchObject({ dev: before.dev, ino: before.ino });
+	expect(retry(staged, f.home, deps(), opts)).toMatchObject({ ok: false, reason: "retirement-stage-held" });
+	expect(retry(f.dir, f.home, deps(), opts)).toMatchObject({ ok: true, changed: true, dir: f.dir, reason: "owner-released-deleted" });
+	expect(existsSync(staged)).toBe(false);
+	expect(logEvents(f.home).filter(row => row.event === "release-deleted"))
+		.toEqual([expect.objectContaining({ dir: f.dir, sizeBytes: expect.any(Number) })]);
+	expect(retry(f.dir, f.home, deps(), opts)).toMatchObject({ ok: false, reason: "directory-gone" });
+}, fixtureDeadlineS(20) * 1000);
+
+function physicalStageFixture() {
+	const outer = ownedTmp("now-stage-physical").path;
+	cleanup.push(outer);
+	const physical = realpathSync(outer);
+	const root = join(physical, "var", "agent-tmp");
+	mkdirSync(root, { recursive: true, mode: 0o700 });
+	return fixture(ownerText(process.pid, "bin=throwaway\n").replace(`repo=${repo}\n`, `repo=${physical}\n`), "work", root);
+}
+
+test.each(["inode", "occupied", "owner", "marker", "journal", "descriptor", "missing-copy"] as const)(
+	"SCRATCHSTAGERESUME1: %s refuses without changing the held tree", async defect => {
+		const artifact = defect === "missing-copy" ? transferredFixture(true, ownedTmp("now-transfer-physical").path) : null;
+		const f = artifact ?? physicalStageFixture();
+		const run = artifact?.run ?? clearRun;
+		const opts = { ...(artifact?.opts ?? { bin: "throwaway" as const }), now: true };
+		const payload = "run.out";
+		writeFileSync(join(f.dir, payload), "measured");
+		const originalFd = defect === "descriptor" ? openSync(join(f.dir, "open-data"), "w+") : undefined;
+		try {
+			if (originalFd !== undefined) unlinkSync(join(f.dir, "open-data"));
+			const staged = await interruptRetirement(f, opts);
+			const ownerPath = join(staged, ".owner"), markerPath = join(staged, ".omp-kit-release");
+			if (defect === "inode") {
+				const owner = readFileSync(ownerPath), marker = readFileSync(markerPath);
+				renameSync(staged, join(dirname(staged), "retained-original"));
+				mkdirSync(staged);
+				writeFileSync(ownerPath, owner);
+				writeFileSync(markerPath, marker);
+				writeFileSync(join(staged, payload), "replacement");
+			}
+			if (defect === "occupied") {
+				mkdirSync(f.dir);
+				writeFileSync(join(f.dir, ".owner"), ownerText(process.pid, "bin=throwaway\n"));
+				writeFileSync(join(f.dir, payload), "do not touch the new directory");
+			}
+			if (defect === "owner") writeFileSync(ownerPath, ownerText(process.pid, "bin=throwaway\npurpose=changed\n"));
+			if (defect === "marker") writeFileSync(markerPath, `${readFileSync(markerPath, "utf8")}\n`);
+			if (defect === "journal") {
+				const row = logEvents(f.home).find(event => event.event === "retirement-stage" && event.dir === staged);
+				expect(typeof row?.journal).toBe("string");
+				writeFileSync(String(row?.journal), "invalid retirement record\n");
+			}
+			if (artifact !== null) unlinkSync(join(artifact.project, "saved.out"));
+			const status = statSync(staged);
+			const saved = [ownerPath, markerPath, join(staged, payload)].map(path => [path, readFileSync(path, "utf8")] as const);
+			const attempted = retry(f.dir, f.home, deps({ run: defect === "descriptor" ? defaultRunner : run }), opts);
+			expect(attempted).toMatchObject({ ok: false });
+			expect(attempted.reason).not.toBe("directory-gone");
+			if (defect === "descriptor") expect(attempted.reason).toBe("now-held-open-fds");
+			expect(statSync(staged)).toMatchObject({ dev: status.dev, ino: status.ino });
+			for (const [path, text] of saved) expect(readFileSync(path, "utf8")).toBe(text);
+			expect(logEvents(f.home).some(row => row.event === "release-deleted")).toBe(false);
+			if (defect === "occupied") {
+				expect(readFileSync(join(f.dir, payload), "utf8")).toBe("do not touch the new directory");
+				expect(existsSync(join(f.dir, ".omp-kit-release"))).toBe(false);
+			}
+		} finally {
+			if (originalFd !== undefined) closeSync(originalFd);
+		}
+	}, fixtureDeadlineS(25) * 1000);
 
 test("LSOFLOAD1: a completed observation cannot retire a directory with a replaced owner", () => {
 	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));

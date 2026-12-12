@@ -621,6 +621,7 @@ export async function updateScratchUsers(path: string, pid: number, mode: "use" 
 		try { return [realpathSync(root)]; } catch { return []; }
 	});
 	if (!roots.includes(dirname(dir))) return refuse("outside-scratch-root");
+	if (basename(dir).startsWith(RETIREMENT_STAGE_PREFIX)) return refuse("retirement-stage-held");
 	try {
 		if (!lstatSync(dir).isDirectory() || !lstatSync(join(dir, ".owner")).isFile()) return refuse("not-a-scratch-dir");
 	} catch {
@@ -2996,13 +2997,86 @@ function rollbackQuarantine(staged: string, dir: string, identity: string): stri
 
 const RETIREMENT_STAGE_PREFIX = ".omp-kit-retiring-";
 
+interface RetirementIntent { stage: string; identity: string; ownerHash: string; markerHash: string; raw: string }
+type RetirementBinding = Pick<RetirementIntent, "identity" | "ownerHash" | "markerHash">;
+
+const retirementHash = (text: string) => createHash("sha256").update(text).digest("hex");
+
+function retirementJournal(dir: string, home: string): string {
+	return join(dirname(reapLogPath(home)), "scratch-retirement", retirementHash(dir));
+}
+
+/** Read bounded regular files only. A FIFO or link in an interrupted tree is not release evidence. */
+function retirementText(path: string, max: number): string | null {
+	const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	try {
+		const stat = fstatSync(fd);
+		if (!stat.isFile() || stat.size > max || stat.uid !== process.geteuid?.()) return null;
+		const bytes = Buffer.allocUnsafe(stat.size + 1);
+		return readSync(fd, bytes, 0, bytes.length, 0) === stat.size ? bytes.toString("utf8", 0, stat.size) : null;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function readRetirementIntent(dir: string, home: string): RetirementIntent | null | false {
+	try {
+		const path = retirementJournal(dir, home);
+		const raw = retirementText(path, 320);
+		if (raw === null) return false;
+		const [key, nonce, identity, ownerHash, markerHash, extra] = raw.split(" ");
+		if (key !== basename(path) || extra !== undefined || nonce === undefined || !/^[a-f0-9]{32}$/.test(nonce) ||
+			identity === undefined || !/^\d+:\d+$/.test(identity) || ownerHash === undefined || !CAPABILITY_SHA256_PATTERN.test(ownerHash) ||
+			markerHash === undefined || !CAPABILITY_SHA256_PATTERN.test(markerHash)) return false;
+		return { stage: join(dirname(dir), `${RETIREMENT_STAGE_PREFIX}${nonce}`), identity, ownerHash, markerHash, raw };
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : false;
+	}
+}
+
+function retirementBinding(identity: string, owner: string, marker: string): RetirementBinding {
+	return { identity, ownerHash: retirementHash(owner), markerHash: retirementHash(marker) };
+}
+
+function intentMatchesTree(intent: RetirementIntent): boolean {
+	try {
+		const st = lstatSync(intent.stage);
+		if (!st.isDirectory() || `${st.dev}:${st.ino}` !== intent.identity) return false;
+		const owner = retirementText(join(intent.stage, ".owner"), 8192);
+		const marker = retirementText(join(intent.stage, RELEASE_FILE), 8192);
+		return owner !== null && marker !== null && retirementHash(owner) === intent.ownerHash && retirementHash(marker) === intent.markerHash;
+	} catch {
+		return false;
+	}
+}
+
+function clearRetirementIntent(dir: string, home: string, staged: string): void {
+	try {
+		const intent = readRetirementIntent(dir, home);
+		if (intent && intent.stage === staged) unlinkSync(retirementJournal(dir, home));
+	} catch {
+		// A stale record without its staged inode cannot authorize a later retirement.
+	}
+}
+
 /** Move off the public name on the same filesystem before the last two FD observations. */
-function stageScratchRetirement(path: string, home: string, at: string): string {
-	const staged = join(dirname(path), `${RETIREMENT_STAGE_PREFIX}${randomBytes(16).toString("hex")}`);
-	// The staging name is deliberately not a reaper candidate. If the process
-	// is killed, this custody receipt locates both names without guessing aliases.
-	appendLog(home, { event: "retirement-stage", dir: staged, original_dir: path, at });
-	if (!renameRetirementExclusive(path, staged)) throw new Error("exclusive staging rename failed");
+function stageScratchRetirement(path: string, home: string, at: string, binding?: RetirementBinding): string {
+	const nonce = randomBytes(16).toString("hex");
+	const staged = join(dirname(path), `${RETIREMENT_STAGE_PREFIX}${nonce}`);
+	const journal = binding === undefined ? undefined : retirementJournal(path, home);
+	if (journal !== undefined && binding !== undefined) {
+		const prior = readRetirementIntent(path, home);
+		if (prior === false || (prior && lstatSync(prior.stage, { throwIfNoEntry: false }) !== undefined))
+			throw new Error("a previous retirement must be reconciled");
+		mkdirSync(dirname(journal), { recursive: true, mode: 0o700 });
+		atomicReplaceBytes(journal, Buffer.from(`${basename(journal)} ${nonce} ${binding.identity} ${binding.ownerHash} ${binding.markerHash}`),
+			{ mode: 0o600, durability: "full" });
+	}
+	appendLog(home, { event: "retirement-stage", dir: staged, original_dir: path, at, ...(journal === undefined ? {} : { journal }) });
+	if (!renameRetirementExclusive(path, staged)) {
+		if (journal !== undefined) clearRetirementIntent(path, home, staged);
+		throw new Error("exclusive staging rename failed");
+	}
 	return staged;
 }
 
@@ -3834,41 +3908,49 @@ ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin
 }
 
 function deleteReleasedNowLocked(dir: string, root: string, home: string, deps: InspectDeps, owner: ScratchOwner,
-ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin, task?: TaskScratchIdentity): ScratchReleaseResult {
-	const held = (reason: string): ScratchReleaseResult => ({ ok: false, changed: true, dir, reason, ownerPid: owner.pid,
+ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin, task?: TaskScratchIdentity,
+	intent?: RetirementIntent): ScratchReleaseResult {
+	const active = intent?.stage ?? dir;
+	const held = (reason: string): ScratchReleaseResult => ({ ok: false, changed: intent === undefined, dir, reason, ownerPid: owner.pid,
 		detail: "released (marker kept) but not retired; it is still yours to retire with --now once the cause clears" });
 	let stat;
 	try {
-		stat = lstatSync(dir);
+		stat = lstatSync(active);
 	} catch {
 		return held("now-held-directory-unavailable");
 	}
 	if (!stat.isDirectory() || stat.isSymbolicLink()) return held("now-held-not-a-directory");
-	if (String(stat.dev) !== String(dev) || String(stat.ino) !== String(ino)) return held("now-held-inode-changed");
-	if (isSymlink(join(dir, ".owner"))) return held("now-held-owner-unreadable");
-	const current = readText(join(dir, ".owner"));
+	if (stat.dev !== dev || stat.ino !== ino) return held("now-held-inode-changed");
+	if (isSymlink(join(active, ".owner"))) return held("now-held-owner-unreadable");
+	const current = readText(join(active, ".owner"));
 	if (current === null || current !== ownerText) return held("now-held-owner-changed");
-	if (!ownerMatchesScratchRoot(owner, root, dir, deps)) return held("now-held-owner-outside-root");
+	if (!ownerMatchesScratchRoot(owner, root, active, deps)) return held("now-held-owner-outside-root");
 	// The users lock prevents registrations from racing this check; do the slow
 	// byte measurement before taking the final open-file observations.
 	// The byte count also supplies the MACHINEMEASURES1 recovery receipt.
-	if (blockingScratchUser(dir, deps.liveness) !== null) return held("now-held-user-live");
-	const sizeBytes = dirSize(dir);
-	const record = readReleaseRecord(dir, deps.bootMs ?? null);
+	if (blockingScratchUser(active, deps.liveness) !== null) return held("now-held-user-live");
+	const sizeBytes = dirSize(active);
+	const record = readReleaseRecord(active, deps.bootMs ?? null);
 	if (!record || record.bin !== bin || record.ownerText !== ownerText) return held("now-held-marker-changed");
 	const stagedRelease = record.markerText;
-	const transfer = transferForRetirement(dir, home, owner, record, deps);
+	const transfer = transferForRetirement(active, home, owner, record, deps);
 	if (transfer && "reason" in transfer) return held(transfer.reason);
 	if (deps.lsofSnapshot === null) return held("now-held-lsof-unavailable");
-	if (deps.lsofSnapshot !== undefined && snapshotClear(deps.lsofSnapshot, dir) === false) return held("now-held-open-fds");
+	if (deps.lsofSnapshot !== undefined && (snapshotClear(deps.lsofSnapshot, dir) === false ||
+		(intent !== undefined && snapshotClear(deps.lsofSnapshot, active) === false))) return held("now-held-open-fds");
 	let staged: string;
 	try {
-		staged = stageScratchRetirement(dir, home, releasedAt);
+		staged = intent?.stage ?? stageScratchRetirement(dir, home, releasedAt,
+			retirementBinding(`${dev}:${ino}`, ownerText, stagedRelease));
 	} catch {
 		return held("now-held-quarantine-failed");
 	}
 	const restore = (result: ScratchReleaseResult): ScratchReleaseResult => {
-		if (restoreScratchRetirement(staged, dir, `${dev}:${ino}`)) return result;
+		if (intent !== undefined) return result;
+		if (restoreScratchRetirement(staged, dir, `${dev}:${ino}`)) {
+			clearRetirementIntent(dir, home, staged);
+			return result;
+		}
 		appendLog(home, { event: "failure", dir: staged, original_dir: dir, reason: "now-held-quarantine-rollback-failed", at: releasedAt });
 		return { ...held("now-held-quarantine-rollback-failed"), dir: staged,
 			detail: `Released tree retained at ${staged}; could not restore original ${dir}. Neither tree was removed by rollback.` };
@@ -3900,10 +3982,12 @@ ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin
 		const current = lstatSync(staged);
 		if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== dev || current.ino !== ino)
 			return restore(held("now-held-inode-changed"));
-		if (isSymlink(join(staged, ".owner")) || readText(join(staged, ".owner")) !== ownerText ||
-			readText(join(staged, RELEASE_FILE)) !== stagedRelease)
-			return restore(held("now-held-owner-changed"));
 		if (lstatSync(dir, { throwIfNoEntry: false }) !== undefined) return restore(held("now-held-owner-changed"));
+		if (intent !== undefined) {
+			const confirmed = readRetirementIntent(dir, home);
+			if (!confirmed || confirmed.raw !== intent.raw || !intentMatchesTree(intent)) return held("retirement-stage-unverified");
+		} else if (isSymlink(join(staged, ".owner")) || readText(join(staged, ".owner")) !== ownerText ||
+			readText(join(staged, RELEASE_FILE)) !== stagedRelease) return restore(held("now-held-owner-changed"));
 	} catch {
 		return restore(held("now-held-directory-unavailable"));
 	}
@@ -3923,6 +4007,7 @@ ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin
 		return restore(held("now-held-delete-failed"));
 	}
 	if (existsSync(staged)) return restore(held("now-held-delete-failed"));
+	clearRetirementIntent(dir, home, staged);
 	appendLog(home, { event: "release-deleted", dir, at: releasedAt, owner: owner.pid, bin, sizeBytes });
 	return { ok: true, changed: true, dir, reason: "owner-released-deleted", ownerPid: owner.pid };
 }
@@ -3947,6 +4032,32 @@ function releaseScratchWithOwner(path: string, home: string, deps: InspectDeps, 
 	}
 	const root = scratchRootForDirectory(dir, home);
 	if (!root) return { ok: false, changed: false, dir, reason: "outside-scratch-root", ownerPid: null };
+	if (opts.now === true && opts.bin !== undefined) {
+		const pending = readRetirementIntent(dir, home);
+		const held = (reason: string): ScratchReleaseResult => ({ ok: false, changed: false, dir, reason, ownerPid: null });
+		if (pending === false) return held("retirement-stage-unverified");
+		if (pending) {
+			try {
+				if (lstatSync(pending.stage, { throwIfNoEntry: false }) !== undefined) {
+					const busy = (reason?: string) => held(reason ?? "users-lock-busy");
+					return withScratchUsersLock(dir, busy, () => withScratchUsersLock(pending.stage, busy, () => {
+						const confirmed = readRetirementIntent(dir, home);
+						if (!confirmed || confirmed.raw !== pending.raw || !intentMatchesTree(pending))
+							return held("retirement-stage-unverified");
+						if (lstatSync(dir, { throwIfNoEntry: false }) !== undefined) return held("retirement-original-occupied");
+						return releaseScratchEntry(pending.stage, root, home, deps, opts, task, { original: dir, intent: pending });
+					}));
+				}
+			} catch {
+				return held("retirement-stage-unverified");
+			}
+		}
+	}
+	return releaseScratchEntry(dir, root, home, deps, opts, task);
+}
+
+function releaseScratchEntry(dir: string, root: string, home: string, deps: InspectDeps, opts: ScratchReleaseOptions,
+	task?: TaskScratchIdentity, resume?: { original: string; intent: RetirementIntent }): ScratchReleaseResult {
 	let stat;
 	try {
 		stat = lstatSync(dir);
@@ -3968,7 +4079,7 @@ function releaseScratchWithOwner(path: string, home: string, deps: InspectDeps, 
 	if (task && (ownerText !== task.text || stat.dev !== task.dev || stat.ino !== task.ino
 		|| owner === null || !ownerMatchesScratchRoot(owner, root, dir, deps)))
 		return { ok: false, changed: false, dir, reason: "task-scratch-changed", ownerPid: owner?.pid ?? null };
-	if (!owner) return releaseLegacy(dir, home, deps, stat.dev, stat.ino, ownerText, opts);
+	if (!owner || ownerText === null) return releaseLegacy(dir, home, deps, stat.dev, stat.ino, ownerText, opts);
 	// The directory name is not part of the release authority: a respawn rewrites .owner to the successor's pid and keeps
 	// the name (respawn_seat rehome), so the name suffix is the creator's pid. The caller check below is what binds the
 	// release to its owner, and the marker pins the owner text and inode.
@@ -4013,6 +4124,13 @@ function releaseScratchWithOwner(path: string, home: string, deps: InspectDeps, 
 			return { ok: false, changed: false, dir,
 				reason: state === "reused" ? "owner-process-reused" : "owner-process-identity-unverified", ownerPid: owner.pid };
 		}
+	}
+	if (resume !== undefined && opts.bin !== undefined) {
+		const prior = readReleaseRecord(dir, bootMs);
+		if (!prior || prior.legacy || prior.bin !== opts.bin || (prior.ref ?? undefined) !== opts.ref)
+			return { ok: false, changed: false, dir: resume.original, reason: "retirement-stage-unverified", ownerPid: owner.pid };
+		const at = new Date(deps.now ?? Date.now()).toISOString();
+		return deleteReleasedNowLocked(resume.original, root, home, deps, owner, ownerText, stat.dev, stat.ino, at, opts.bin, task, resume.intent);
 	}
 	const markerPath = join(dir, RELEASE_FILE);
 	if (existsSync(markerPath)) {
