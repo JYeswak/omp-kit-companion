@@ -10,14 +10,16 @@ setDefaultTimeout(Math.round(fixtureDeadlineS(180) * 1000));
 
 /** A gh stub whose pull-request answer for the exact candidate carries the given rollup. The number and
  * head are fixed so the SHA binding is the property under test, not the lookup. */
-function ghStub(fakeBin: string, sha: string, rollup: Array<{ name: string; conclusion: string | null; status?: string }>): string {
+function ghStub(fakeBin: string, sha: string, checks: Array<{ name: string; bucket: string; workflow?: string }>): string {
 	const script = join(fakeBin, "gh");
 	const list = JSON.stringify([{ number: 7, url: "https://example.invalid/pr/7", headRefOid: sha }]);
-	const view = JSON.stringify({ headRefOid: sha, url: "https://example.invalid/pr/7", statusCheckRollup: rollup });
+	const view = JSON.stringify({ headRefOid: sha, baseRefName: "main", url: "https://example.invalid/pr/7" });
+	const rows = JSON.stringify(checks.map(row => ({ workflow: "ci.yml", state: row.bucket === "pass" ? "SUCCESS" : "IN_PROGRESS", ...row })));
 	writeFileSync(script, [
 		"#!/bin/sh",
 		`if [ "$1 $2" = "pr list" ]; then cat <<'JSON'\n${list}\nJSON\nexit 0; fi`,
 		`if [ "$1 $2" = "pr view" ]; then cat <<'JSON'\n${view}\nJSON\nexit 0; fi`,
+		`if [ "$1 $2" = "pr checks" ]; then cat <<'JSON'\n${rows}\nJSON\nexit 0; fi`,
 		"exit 1",
 		"",
 	].join("\n"));
@@ -27,11 +29,11 @@ function ghStub(fakeBin: string, sha: string, rollup: Array<{ name: string; conc
 
 test("land refuses an exact-parent candidate whose pull-request CI failed, before any checkout", () => {
 	const setup = exactParentSetup("reviewed");
-	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "ci", conclusion: "SUCCESS" }, { name: "lint", conclusion: "FAILURE" }]);
+	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pass" }, { name: "suite", bucket: "fail" }]);
 	try {
 		const result = exactParentRun(setup, setup.reviewed);
 		expect(responseCode(result.body as Record<string, unknown>), JSON.stringify(result.body)).toBe("LAND_PR_CI_RED");
-		expect(JSON.stringify(result.body)).toContain("lint");
+		expect(JSON.stringify(result.body)).toContain("suite");
 		expectUnpublished(setup, setup.reviewed);
 		// No private checkout was created, so the refusal happened before the gate's own work began.
 		expect(command.length).toBeGreaterThan(0);
@@ -42,7 +44,7 @@ test("land refuses an exact-parent candidate whose pull-request CI failed, befor
 
 test("land refuses an exact-parent candidate whose pull-request CI has not concluded", () => {
 	const setup = exactParentSetup("reviewed");
-	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "ci", conclusion: null, status: "IN_PROGRESS" }]);
+	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pending" }]);
 	try {
 		const result = exactParentRun(setup, setup.reviewed);
 		expect(responseCode(result.body as Record<string, unknown>), JSON.stringify(result.body)).toBe("LAND_PR_CI_PENDING");
@@ -55,11 +57,46 @@ test("land refuses an exact-parent candidate whose pull-request CI has not concl
 test("a pull request that now heads a different commit does not gate this candidate", () => {
 	const setup = exactParentSetup("reviewed");
 	// The stub answers for a different head, so the lookup must report absent rather than borrow that verdict.
-	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.held[0] ?? setup.reviewed, [{ name: "ci", conclusion: "FAILURE" }]);
+	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.held[0] ?? setup.reviewed, [{ name: "verify", bucket: "fail" }]);
 	try {
 		const result = exactParentRun(setup, setup.reviewed);
 		const code = responseCode(result.body as Record<string, unknown>);
 		expect(code ?? "").not.toBe("LAND_PR_CI_RED");
+		// J-34: no reading is not a pass. Absent CI refuses, and names the bootstrap flag as the way out.
+		expect(code).toBe("LAND_PR_CI_UNAVAILABLE");
+		expect(JSON.stringify(result.body)).toContain("--allow-absent-pr-ci");
+		expectUnpublished(setup, setup.reviewed);
+	} finally {
+		delete process.env.OMP_KIT_GH;
+	}
+});
+
+test("land refuses an exact-parent candidate with no pull request at all", () => {
+	const setup = exactParentSetup("reviewed");
+	// The lookup finds nothing for this commit: no pull request means no hosted CI on it.
+	const script = join(setup.fakeBin, "gh");
+	writeFileSync(script, ["#!/bin/sh", 'if [ "$1 $2" = "pr list" ]; then printf "[]\\n"; exit 0; fi', "exit 1", ""].join("\n"));
+	chmodSync(script, 0o755);
+	process.env.OMP_KIT_GH = script;
+	try {
+		const result = exactParentRun(setup, setup.reviewed);
+		expect(responseCode(result.body as Record<string, unknown>), JSON.stringify(result.body)).toBe("LAND_PR_CI_UNAVAILABLE");
+		expectUnpublished(setup, setup.reviewed);
+	} finally {
+		delete process.env.OMP_KIT_GH;
+	}
+});
+
+test("a scoped bootstrap lands a candidate with no pull-request CI and says so", () => {
+	const setup = exactParentSetup("reviewed");
+	const script = join(setup.fakeBin, "gh");
+	writeFileSync(script, ["#!/bin/sh", 'if [ "$1 $2" = "pr list" ]; then printf "[]\\n"; exit 0; fi', "exit 1", ""].join("\n"));
+	chmodSync(script, 0o755);
+	process.env.OMP_KIT_GH = script;
+	try {
+		const result = command(setup.work, ["--exact-parent", setup.reviewed, "--apply", "--yes", "--allow-absent-pr-ci", "first PRBRANCH1 land, guard not installed yet"], setup.hold, { amDir: setup.fakeBin, gitEnv: setup.env });
+		const code = responseCode(result.body as Record<string, unknown>);
+		expect(code, JSON.stringify(result.body)).not.toBe("LAND_PR_CI_UNAVAILABLE");
 	} finally {
 		delete process.env.OMP_KIT_GH;
 	}
@@ -81,7 +118,7 @@ test("the --paths route refuses an adopted stranded tip whose pull-request CI fa
 	const stranded = firstData.stranded_commit;
 	expect(typeof stranded).toBe("string");
 	expect(remoteHead(work)).toBe(base);
-	process.env.OMP_KIT_GH = ghStub(fakeBin, String(stranded), [{ name: "ci", conclusion: "FAILURE" }]);
+	process.env.OMP_KIT_GH = ghStub(fakeBin, String(stranded), [{ name: "verify", bucket: "fail" }]);
 	try {
 		const retry = command(work, strandedArgs(), hold, { amDir: fakeBin });
 		expect(responseCode(retry.body as Record<string, unknown>), JSON.stringify(retry.body)).toBe("LAND_PR_CI_RED");

@@ -33,7 +33,6 @@ interface GhRun { rc: number | null; stdout: Uint8Array; stderr: Uint8Array }
 const FAILED_CONCLUSIONS: Record<string, true> = {
 	FAILURE: true, CANCELLED: true, TIMED_OUT: true, ACTION_REQUIRED: true, STARTUP_FAILURE: true, STALE: true,
 };
-const SETTLED_CONCLUSIONS: Record<string, true> = { SUCCESS: true, NEUTRAL: true, SKIPPED: true };
 
 function gitOut(repo: string, args: readonly string[], deadlineS = 60): { rc: number | null; out: string } {
 	try {
@@ -75,7 +74,11 @@ function inheritedEnv(): Record<string, string> {
 	return env;
 }
 
-function gh(repo: string, args: readonly string[], deadlineS = 120): GhRun | null {
+/** PRBRANCH1 fix (Amber, 2026-12-12): land runs this read on its critical path inside a 60 s bound, so
+ * every gh call gets 20 s and the worst case (view + checks) stays under it. */
+const GH_CALL_DEADLINE_S = 20;
+
+function gh(repo: string, args: readonly string[], deadlineS = GH_CALL_DEADLINE_S): GhRun | null {
 	// OMP_KIT_GH names the GitHub CLI binary; tests point it at a stub so no run reaches GitHub.
 	// The env is passed explicitly: kitlib hands `env: undefined` to Bun, which starts the child with
 	// an empty environment, and gh needs its token and config paths from the caller.
@@ -93,6 +96,12 @@ function parseJson(bytes: Uint8Array): unknown {
 	} catch {
 		return undefined;
 	}
+}
+
+/** The fleet's CI workflow is `.github/workflows/ci.yml`; `gh pr checks` reports its `name:` value. */
+function isCiWorkflow(workflow: string): boolean {
+	const name = workflow.trim().toLowerCase();
+	return name === "ci" || name === "ci.yml" || name.endsWith("/ci.yml") || name.endsWith("/ci.yaml") || name === "ci.yaml";
 }
 
 function rowObject(row: unknown): Record<string, unknown> | null {
@@ -116,9 +125,10 @@ export function prForCommit(repo: string, sha: string): { pr: number; url: strin
 	return { kind: "absent" };
 }
 
-/** The pull request's CI conclusion for the exact commit. A rollup row that failed makes the verdict
- * red even if others passed; any row still running makes it pending; an empty rollup is pending,
- * never green — silence is not a pass. */
+/** The pull request's CI conclusion for the exact commit. The verdict is green only when the pull
+ * request heads exactly this commit on main and the CI workflow's own checks have all passed: a missing
+ * head or base is unavailable, a check from another workflow neither fails nor finishes it, and silence
+ * is pending, never green. */
 export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 	// Only a GitHub origin can carry pull-request CI, and the lookup costs a network round trip. A fixture
 	// repository with a local origin answers immediately instead of spawning gh; an explicit OMP_KIT_GH is
@@ -136,29 +146,46 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 			failed: [],
 		};
 	}
-	const view = gh(repo, ["pr", "view", String(found.pr), "--json", "statusCheckRollup,headRefOid,url"]);
+	const view = gh(repo, ["pr", "view", String(found.pr), "--json", "headRefOid,baseRefName,url"]);
 	if (view === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "the gh binary could not be started", failed: [] };
 	if (view.rc !== 0) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: `gh pr view exited ${String(view.rc)}`, failed: [] };
 	const parsed = rowObject(parseJson(view.stdout));
 	if (parsed === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "gh pr view did not return a JSON object", failed: [] };
+	// The reading must name the exact commit and the trunk it would land on. A missing head is not "any
+	// head": without it the verdict cannot be tied to this candidate, so it is unavailable, not green.
 	const head = parsed.headRefOid;
-	if (typeof head === "string" && head !== sha)
+	if (typeof head !== "string" || head === "")
+		return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "gh pr view did not report the pull request head, so the CI reading cannot be tied to this commit", failed: [] };
+	if (head !== sha)
 		return { state: "absent", sha, pr: found.pr, url: found.url, detail: `pull request ${String(found.pr)} now heads ${head.slice(0, 12)}, not ${sha.slice(0, 12)}`, failed: [] };
-	const rollup = Array.isArray(parsed.statusCheckRollup) ? parsed.statusCheckRollup : [];
+	if (parsed.baseRefName !== "main")
+		return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: `pull request ${String(found.pr)} targets ${typeof parsed.baseRefName === "string" ? parsed.baseRefName : "(no base)"}, not main`, failed: [] };
+	// Scope the verdict to the CI workflow's own checks. The rollup mixes every workflow, so unrelated
+	// settled jobs used to read as green; `gh pr checks` names the workflow, and only that workflow's
+	// checks decide this verdict.
+	const checks = gh(repo, ["pr", "checks", String(found.pr), "--json", "name,state,bucket,workflow"]);
+	if (checks === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "the gh binary could not be started for pr checks", failed: [] };
+	if (checks.rc !== 0) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: `gh pr checks exited ${String(checks.rc)}`, failed: [] };
+	const rows = parseJson(checks.stdout);
+	if (!Array.isArray(rows)) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "gh pr checks did not return a JSON array", failed: [] };
 	const failed: string[] = [];
 	let unsettled = 0;
-	for (const raw of rollup) {
+	let ciRows = 0;
+	for (const raw of rows) {
 		const row = rowObject(raw);
-		if (row === null) continue;
-		const conclusion = typeof row.conclusion === "string" ? row.conclusion : "";
+		// A malformed row is not a pass: it makes the reading unavailable rather than silently dropped.
+		if (row === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "gh pr checks returned a row that is not an object", failed: [] };
+		if (!isCiWorkflow(typeof row.workflow === "string" ? row.workflow : "")) continue;
+		ciRows++;
 		const name = typeof row.name === "string" ? row.name : "unnamed check";
-		if (FAILED_CONCLUSIONS[conclusion] === true) failed.push(name);
-		else if (SETTLED_CONCLUSIONS[conclusion] !== true) unsettled++;
+		const bucket = typeof row.bucket === "string" ? row.bucket : "";
+		if (bucket === "fail" || FAILED_CONCLUSIONS[bucket] === true) failed.push(name);
+		else if (bucket !== "pass") unsettled++;
 	}
-	if (failed.length > 0) return { state: "red", sha, pr: found.pr, url: found.url, detail: `${String(failed.length)} check(s) failed`, failed };
-	if (rollup.length === 0 || unsettled > 0)
-		return { state: "pending", sha, pr: found.pr, url: found.url, detail: rollup.length === 0 ? "the pull request has no check runs yet" : `${String(unsettled)} check(s) still running`, failed };
-	return { state: "green", sha, pr: found.pr, url: found.url, detail: `all ${String(rollup.length)} check(s) concluded`, failed };
+	if (failed.length > 0) return { state: "red", sha, pr: found.pr, url: found.url, detail: `${String(failed.length)} CI check(s) failed`, failed };
+	if (ciRows === 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: "the CI workflow has not reported a check on this pull request yet", failed };
+	if (unsettled > 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: `${String(unsettled)} CI check(s) still running`, failed };
+	return { state: "green", sha, pr: found.pr, url: found.url, detail: `all ${String(ciRows)} CI check(s) passed`, failed };
 }
 
 /** Append the verdict to the local evidence ledger so a landed commit carries the reading it was
