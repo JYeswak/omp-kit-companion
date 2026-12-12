@@ -1,0 +1,31 @@
+name: Unsigned release preparation
+
+# decision: keep preparation out of the required CI workflow's identity; reason: an unsigned artifact is not a test verdict or publication approval; who: AmberHeron; when: 2026-12-12
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Final version to prepare
+        required: true
+        type: string
+      source_sha:
+        description: Exact sealed source SHA
+        required: true
+        type: string
+      base_tag:
+        description: Published stable base tag for release notes
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  # decision: grant attestation read only; reason: GitHub validates reusable CI job permissions even for skipped jobs; who: AmberHeron; when: 2026-12-12
+  attestations: read
+
+jobs:
+  prepare:
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: ${{ inputs.version }}
+      prepare_expected_sha: ${{ inputs.source_sha }}
+      prepare_base_tag: ${{ inputs.base_tag }}

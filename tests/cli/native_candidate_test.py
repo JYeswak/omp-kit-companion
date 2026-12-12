@@ -13,6 +13,7 @@ import sys
 import time
 import types
 import unittest
+import tarfile
 import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +48,73 @@ def allow_test_source(source_sha: str) -> None:
 def write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value), encoding="utf-8")
+
+
+class PreparedAssetsTests(unittest.TestCase):
+    """Exercise the real USTAR/manifest judge, not a receipt that asserts success."""
+    def test_prepared_workflow_cannot_supply_a_native_certification_receipt(self):
+        repository = "JYeswak/omp-kit-companion"
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": repository, "GITHUB_RUN_ID": "42",
+               "GITHUB_RUN_ATTEMPT": "1",
+               "GITHUB_WORKFLOW_REF": f"{repository}/.github/workflows/release-prep.yml@refs/heads/main"}
+        self.assertEqual(native_candidate._workflow_producer(env, preparing=True)["run_id"], "42")
+        with self.assertRaisesRegex(ValueError, "admitted owning workflow"):
+            native_candidate._workflow_producer(env)
+        env["GITHUB_WORKFLOW_REF"] = f"{repository}/.github/workflows/release.yml@refs/heads/main"
+        with self.assertRaisesRegex(ValueError, "admitted owning workflow"):
+            native_candidate._workflow_producer(env, preparing=True)
+
+    def test_prepared_archives_reject_partial_changed_and_wrong_source_bytes(self):
+        version, source = "1.2.3", "a" * 40
+        bun = (ROOT / ".bun-version").read_text(encoding="utf-8").strip()
+        scratch = ROOT / "var" / "agent-tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with owned_tmp("prepared-assets-spec", root=str(scratch)) as tmp:
+            directory = Path(tmp).resolve()
+
+            def archive(platform, revision, compiler=bun):
+                out = directory / ("candidate-" + platform)
+                out.mkdir(exist_ok=True)
+                filename = f"omp-kit-v{version}-{platform}.tar.gz"
+                members = {
+                    "bin/omp-kit": b"test executable",
+                    "package.json": json.dumps({"source_revision": revision, "version": version,
+                                                 "omp": {"version": version}}).encode(),
+                    "release-components.json": json.dumps({"bunVersion": compiler}).encode(),
+                }
+                manifest = json.dumps({"schema_version": 1, "version": version, "source_tag": "v" + version,
+                                       "files": [{"path": name, "sha256": hashlib.sha256(data).hexdigest()}
+                                                 for name, data in sorted(members.items())]}).encode()
+                with tarfile.open(out / filename, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
+                    for name, data in {**members, "release-manifest.json": manifest}.items():
+                        entry = tarfile.TarInfo(name)
+                        entry.size = len(data)
+                        tar.addfile(entry, io.BytesIO(data))
+                os_name, arch, libc = platform.split("-")
+                write_json(out / "asset.json", {"os": os_name, "arch": arch, "libc": libc, "filename": filename,
+                                               "sha256": native_candidate.digest(out / filename),
+                                               "manifest_sha256": hashlib.sha256(manifest).hexdigest()})
+                return out / filename
+
+            def assets():
+                return native_candidate.prepared_assets(ROOT, directory, version, source, bun)
+
+            for platform in RELEASE_PLATFORMS[:-1]:
+                archive(platform, source)
+            with self.assertRaises(FileNotFoundError):
+                assets()
+            last = archive(RELEASE_PLATFORMS[-1], "b" * 40)
+            with self.assertRaisesRegex(ValueError, "build identity mismatch"):
+                assets()
+            archive(RELEASE_PLATFORMS[-1], source, "unbound-runtime")
+            with self.assertRaisesRegex(ValueError, "build identity mismatch"):
+                assets()
+            archive(RELEASE_PLATFORMS[-1], source)
+            self.assertEqual(tuple(assets()), RELEASE_PLATFORMS)
+            with last.open("ab") as output:
+                output.write(b"plant")
+            with self.assertRaisesRegex(ValueError, "archive SHA-256 mismatch"):
+                assets()
 
 
 class CandidateReceiptTests(unittest.TestCase):
