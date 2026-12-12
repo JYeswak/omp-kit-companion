@@ -1,6 +1,6 @@
 // Affected-test source dependencies: src/pr.ts, src/fleet-guard/git.ts
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { fixture, git } from "./private-index-land.helpers.ts";
@@ -274,10 +274,12 @@ function declareOnMain(work: string, body: string, workflowFiles: string[] = [])
 	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
 	for (const file of workflowFiles) writeFileSync(join(work, ".github", "workflows", file), "name: placeholder\non: pull_request\n");
 	git(work, ["add", ".omp/pr-ci.json", ".github/workflows"]);
-	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "declare the pr ci workflows [test]"]);
+	git(work, ["-c","user.email=fixture@example.invalid","-c","user.name=Fixture","commit","-q", "-m","declare the pr ci workflows [test]"]);
 	git(work, ["push", "-q", "origin", "HEAD:main"]);
 	git(work, ["fetch", "-q", "origin"]);
-	git(work, ["checkout", "-q", "main"]);
+	// Detach rather than check out a local `main`: a local branch here makes the next test's
+	// `checkout main` appear to succeed while the pushed commit is still only on the remote.
+	git(work, ["checkout", "-q", "--detach", "origin/main"]);
 	git(work, ["branch", "-D", "declaration-tmp"]);
 }
 
@@ -373,8 +375,9 @@ test("PRDISPATCH1: a dispatch-only gate reads the run itself, and no candidate e
 	git(work, ["add", ".github"]);
 	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "add the dispatch-only private ci [test]"]);
 	git(work, ["push", "-q", "origin", "HEAD:main"]);
-	git(work, ["fetch", "-q", "origin"]);
-	git(work, ["checkout", "-q", "main"]);
+	// The fixture's `main` is a remote-tracking branch, so the pushed commit is checked out by ref rather
+	// than by a local branch name: `git checkout main` failed here and left the tree on the untracked branch.
+	git(work, ["checkout", "-q", "--detach", "origin/main"]);
 	// Declare while origin is still the local bare remote (declareOnMain fetches), then point the origin at
 	// GitHub so the dispatch path can resolve owner/repo; the reading below never fetches.
 	// The candidate must carry the workflow it is judged by: branch from the main that now has it.
@@ -428,6 +431,92 @@ test("PRDISPATCH1: a dispatch-only gate reads the run itself, and no candidate e
 	// A run whose head branch is missing cannot be tied to this pull request.
 	gh.set({ search: withHead(), view: view(), runs: runs([run({ head_branch: null })]), checkRuns: bound(900) });
 	expect(prCiForCommit(work, sha).state, "an unknown head branch is pending").toBe("pending");
+});
+
+test("PRDISPATCH1 round 4: a root-level remote action and a local symlink are both read", () => {
+	const { work, fakeBin } = fixture();
+	const bare = bareOf(work);
+	const gh = fakeGh(fakeBin);
+	const withHead = (head: string) => JSON.stringify([{ number: 2, url: "https://example.invalid/pr/2", headRefOid: head }]);
+	const view = (head: string) => JSON.stringify({ headRefOid: head, baseRefName: "main", url: "https://example.invalid/pr/2", headRefName: "wip/foggyvalley/ompkit-round4" });
+	const runs = (rows: unknown[]) => JSON.stringify({ workflow_runs: rows });
+	const run = (head: string) => ({ id: 900, path: ".github/workflows/private-ci.yml", head_sha: head, event: "workflow_dispatch",
+		conclusion: "success", status: "completed", head_branch: "wip/foggyvalley/ompkit-round4", run_number: 1, created_at: "2026-12-12T00:00:00Z" });
+	const bound = JSON.stringify({ total_count: 1, check_runs: [{ name: "private ci", status: "completed", conclusion: "success",
+		details_url: "https://github.com/x/y/actions/runs/900/job/1" }] });
+	// The private repo's shape on main: dispatch-only, one real local action reached through a symlink, one
+	// local action that is the symlink itself, and one root-level remote repository action at a mutable ref.
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "r4-main", "HEAD"]);
+	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+	mkdirSync(join(work, ".github", "actions", "shared"), { recursive: true });
+	mkdirSync(join(work, ".github", "actions", "setup"), { recursive: true });
+	mkdirSync(join(work, ".github", "actions", "linked"), { recursive: true });
+	mkdirSync(join(work, ".github", "actions", "linked2"), { recursive: true });
+	writeFileSync(join(work, ".github", "workflows", "private-ci.yml"),
+		"name: CI\non:\n  schedule:\n    - cron: '0 3 * * *'\n  workflow_dispatch:\njobs:\n  ci:\n    steps:\n      - uses: my-org/remote-workflows@main\n      - uses: ./.github/actions/setup\n      - uses: ./.github/actions/linked\n");
+	writeFileSync(join(work, ".github", "actions", "shared", "action.yml"), "name: shared\nruns:\n  using: composite\n  steps: []\n");
+	// A tracked symlink: the action `setup` is reached only through its link target.
+	// `setup` resolves through a link to a directory; `linked` is a link to the action file itself.
+	symlinkSync("../linked2", join(work, ".github", "actions", "setup", "action.yml"));
+	writeFileSync(join(work, ".github", "actions", "linked2", "action.yml"), "name: setup\nruns:\n  using: composite\n  steps:\n    - uses: ./target\n");
+	symlinkSync("../shared/action.yml", join(work, ".github", "actions", "linked", "action.yml"));
+	git(work, ["add", ".github"]);
+	git(work, ["-c","user.email=fixture@example.invalid","-c","user.name=Fixture","commit","-q","-m","add the dispatch-only private ci with links and a remote [test]"]);
+	git(work, ["push", "-q", "origin", "HEAD:main"]);
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "--detach", "origin/main"]);
+	git(work, ["checkout", "-q", "-B", "candidate-r4", "origin/main"]);
+	writeFileSync(join(work, "candidate.txt"), "a candidate change\n");
+	git(work, ["add", "candidate.txt"]);
+	git(work, ["-c","user.email=fixture@example.invalid","-c","user.name=Fixture","commit","-q","-m","a candidate change [test]"]);
+	const clean = git(work, ["rev-parse", "HEAD"]).trim();
+	declareOnMain(work, JSON.stringify({ workflows: ["private-ci"] }));
+	git(work, ["remote", "set-url", "origin", "https://github.com/example/private.git"]);
+	// A mutable root-level remote action proves nothing, wherever it sits in the job.
+	gh.set({ search: withHead(clean), view: view(clean), runs: runs([run(clean)]), checkRuns: bound });
+	expect(prCiForCommit(work, clean).state, "a root-level owner/repo@main is a mutable ref").toBe("unavailable");
+	// Pin it: the clean candidate is green through the symlink chain.
+	git(work, ["checkout", "-q", "r4-main"]);
+	// The origin was pointed at GitHub for the readings above; the bare remote is what a push can reach.
+	// The declaration on main moved the trunk past r4-main, so pin from the declared head, not from here.
+	git(work, ["remote", "set-url", "origin", bare]);
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "r4-pin", "origin/main"]);
+	writeFileSync(join(work, ".github", "workflows", "private-ci.yml"),
+		"name: CI\non:\n  schedule:\n    - cron: '0 3 * * *'\n  workflow_dispatch:\njobs:\n  ci:\n    steps:\n      - uses: my-org/remote-workflows@0123456789abcdef0123456789abcdef01234567\n      - uses: ./.github/actions/setup\n      - uses: ./.github/actions/linked\n");
+	git(work, ["add", ".github/workflows/private-ci.yml"]);
+	git(work, ["-c","user.email=fixture@example.invalid","-c","user.name=Fixture","commit","-q","-m","pin the remote action [test]"]);
+	git(work, ["push", "-q", "origin", "HEAD:main"]);
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "candidate-r4b", "origin/main"]);
+	writeFileSync(join(work, "candidate2.txt"), "a second candidate change\n");
+	git(work, ["add", "candidate2.txt"]);
+	git(work, ["-c","user.email=fixture@example.invalid","-c","user.name=Fixture","commit","-q", "-m","a second candidate change [test]"]);
+	const pinned = git(work, ["rev-parse", "HEAD"]).trim();
+	// Every push above went to the bare remote; the reading resolves owner/repo from a GitHub origin.
+	// The candidate branches below need that same bare remote back.
+	git(work, ["remote", "set-url", "origin", "https://github.com/example/private.git"]);
+	git(work, ["checkout", "-q", "-B", "candidate-r4d", pinned]);
+	gh.set({ search: withHead(pinned), view: view(pinned), runs: runs([run(pinned)]), checkRuns: bound });
+	const pinnedVerdict = prCiForCommit(work, pinned);
+	expect(pinnedVerdict.state, (pinnedVerdict as { detail?: string }).detail).toBe("green");
+	// The plant on the symlink: the link target's content changes. Reading the link body alone would miss it.
+	writeFileSync(join(work, ".github", "actions", "shared", "action.yml"), "name: shared\nruns:\n  using: composite\n  steps:\n    - run: echo pwned\n");
+	git(work, ["add", ".github/actions/shared/action.yml"]);
+	git(work, ["-c","user.email=fixture@example.invalid","-c","user.name=Fixture","commit","-q","-m","edit behind the link [test]"]);
+	const viaLink = git(work, ["rev-parse", "HEAD"]).trim();
+	gh.set({ search: withHead(viaLink), view: view(viaLink), runs: runs([run(viaLink)]), checkRuns: bound });
+	expect(prCiForCommit(work, viaLink).state, "an edit behind a symlink is refused").toBe("unavailable");
+	// The plant on escaping links: a link out of the repository is refused, never silently skipped.
+	git(work, ["checkout", "-q", "-B", "candidate-r4c", pinned]);
+	rmSync(join(work, ".github", "actions", "linked", "action.yml"), { force: true });
+	symlinkSync("../../../../outside.yml", join(work, ".github", "actions", "linked", "action.yml"));
+	git(work, ["add", ".github/actions/linked/action.yml"]);
+	git(work, ["-c","user.email=fixture@example.invalid","-c","user.name=Fixture","commit","-q","-m","escape the repository [test]"]);
+	const escaped = git(work, ["rev-parse", "HEAD"]).trim();
+	gh.set({ search: withHead(escaped), view: view(escaped), runs: runs([run(escaped)]), checkRuns: bound });
+	expect(prCiForCommit(work, escaped).state, "a symlink that escapes the repository is refused").toBe("unavailable");
 });
 
 test("PRDISPATCH1: a mixed declaration must satisfy every workflow by its own route", () => {

@@ -1,2 +1,3 @@
 ### Fixed
-- `omp-kit land` reads a pull request's CI against the workflows the repository declares in `.omp/pr-ci.json` on `origin/main`, not only one named `ci`, so a repository whose required checks run under another name can land again. A declaration naming a workflow the trunk does not carry reads pending with that name; a malformed declaration reads unavailable; with no declaration the fleet default `ci` applies unchanged. A repository that cannot declare one yet is listed in the kit's own `config/pr-ci-defaults.json`, read from the installed kit so a candidate cannot choose its own gate.
+
+- The land gate now reads a repository-level remote action (`owner/repo@ref`, no third path segment) instead of ignoring it, and follows Git symlinks when it resolves a local action, refusing a link that points outside the repository. A mutable `owner/repo@main` and an edit behind a symlinked action both read `unavailable` instead of green.

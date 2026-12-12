@@ -89,32 +89,81 @@ export function usesOf(text: string): Use[] {
 			out.push({ kind: "local", path: local[1].replace(/\/+$/, "") });
 			continue;
 		}
-		const remote = /uses:\s*['"]?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[^@'"\s]+)@([^'"\s#]+)['"]?/.exec(line);
+		// A repository-level action is `owner/repo@ref` with no third segment; requiring one ignored every
+		// root-level reusable workflow, so a mutable `owner/repo@main` read as no remote use at all.
+		const remote = /uses:\s*['"]?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@'"\s]+)?)@([^'"\s#]+)['"]?/.exec(line);
 		if (remote?.[1] && remote[2]) out.push({ kind: "remote", target: remote[1], ref: remote[2] });
 	}
 	return out;
 }
 
-/** Every local file a workflow reaches, transitively, depth-bounded. */
+/** The mode `git ls-tree` reports for one path on `origin/main`, or null when it names nothing. */
+function treeMode(repo: string, path: string): string | null {
+	const listed = gitOut(repo, ["ls-tree", "origin/main", "--", path]);
+	if (listed.rc !== 0) return null;
+	const first = listed.out.split("\n")[0] ?? "";
+	const mode = /^(\d{6})\s/.exec(first)?.[1];
+	return mode ?? null;
+}
+
+/** The repository-relative path a symlink's body names, or a reason it cannot be followed. */
+function linkPath(from: string, body: string): { path: string } | { why: string } {
+	const body_ = body.trim();
+	if (body_ === "") return { why: `${from} is a symlink with an empty target` };
+	if (body_.startsWith("/")) return { why: `${from} is an absolute symlink to ${body_}, so it leaves the repository` };
+	const parts = `${from.slice(0, Math.max(0, from.lastIndexOf("/")))}/${body_}`.split("/");
+	const resolved: string[] = [];
+	for (const part of parts) {
+		if (part === "" || part === ".") continue;
+		if (part === "..") { if (resolved.length === 0) return { why: `${from} points at ${body_}, which escapes the repository` }; resolved.pop(); continue; }
+		resolved.push(part);
+	}
+	return { path: resolved.join("/") };
+}
+
+/** Every local file a workflow reaches, transitively, depth-bounded, following Git symlinks. */
 function localClosure(repo: string, root: string): { paths: string[] } | { why: string } {
 	const seen = new Set<string>();
+	const visitedLinks = new Set<string>();
 	const queue: Array<{ path: string; depth: number }> = [{ path: root, depth: 0 }];
+	/** Follow every Git symlink at `path`, returning the file it finally names. */
+	const follow = (path: string): { path: string; file: { rc: number | null; out: string } } | { why: string } => {
+		let resolved = path;
+		for (;;) {
+			if (treeMode(repo, resolved) !== "120000") break;
+			const body = gitOut(repo, ["show", `origin/main:${resolved}`]);
+			if (body.rc !== 0) return { why: `origin/main has no readable ${resolved}` };
+			const linked = linkPath(resolved, body.out);
+			if ("why" in linked) return { why: linked.why };
+			if (visitedLinks.has(linked.path)) return { why: `${resolved} links to ${linked.path}, a symlink cycle, so the gate cannot be proven` };
+			visitedLinks.add(linked.path);
+			resolved = linked.path;
+		}
+		const file = gitOut(repo, ["show", `origin/main:${resolved}`]);
+		if (file.rc !== 0) return { why: `origin/main has no readable ${resolved}` };
+		return { path: resolved, file };
+	};
 	while (queue.length > 0) {
 		const item = queue.shift() as { path: string; depth: number };
 		if (seen.has(item.path)) continue;
 		seen.add(item.path);
 		if (item.depth >= MAX_LOCAL_DEPTH) return { why: `${item.path} nests local uses deeper than ${String(MAX_LOCAL_DEPTH)}, so the gate cannot be proven unmodified` };
-		let file = gitOut(repo, ["show", `origin/main:${item.path}`]);
-		if (file.rc !== 0) return { why: `origin/main has no readable ${item.path}` };
+		// A Git symlink is a blob holding its target path, so `git show` prints the link body, never the file's
+		// content. Following it is what makes the closure the bytes the runner would read; a link that points
+		// outside the repository is refused rather than silently truncated.
+		const followed = follow(item.path);
+		if ("why" in followed) return { why: followed.why };
+		let resolved = followed.path;
+		let file = followed.file;
+		seen.add(resolved);
 		// `uses: ./dir` names a directory, and `git show` then prints a tree listing. The action itself is
 		// `dir/action.yml` or `dir/action.yaml`; without this the closure would read a listing, see no uses,
 		// and quietly skip a composite action's own steps.
 		if (file.out.trimEnd().split("\n")[0]?.startsWith("tree ") === true) {
-			const candidates = [`${item.path}/action.yml`, `${item.path}/action.yaml`];
 			file = { rc: 1, out: "" };
-			for (const candidate of candidates) {
-				const probe = gitOut(repo, ["show", `origin/main:${candidate}`]);
-				if (probe.rc === 0) { file = probe; seen.add(candidate); break; }
+			for (const candidate of [`${resolved}/action.yml`, `${resolved}/action.yaml`]) {
+				const action = follow(candidate);
+				if (!("why" in action)) { file = action.file; resolved = action.path; seen.add(resolved); break; }
 			}
 			if (file.rc !== 0) return { why: `${item.path} is a directory with no action.yml or action.yaml on origin/main, so the gate cannot be proven unmodified` };
 		}
@@ -124,7 +173,14 @@ function localClosure(repo: string, root: string): { paths: string[] } | { why: 
 					return { why: `${item.path} uses ${use.target}@${use.ref}, a mutable ref, so the gate it pulls in cannot be proven` };
 				continue;
 			}
-			queue.push({ path: use.path, depth: item.depth + 1 });
+			// A workflow's step names a repository-root path; a step inside a nested action is relative to that
+			// action's own directory. Reading a nested step as a root path compares the wrong bytes, and
+			// prefixing a workflow's root path invents a file that is not in the tree.
+			const from = resolved.startsWith(".github/workflows/") || !resolved.includes("/")
+				? "" : resolved.slice(0, resolved.lastIndexOf("/"));
+			const relative = linkPath(`${from}/_`, `./${use.path}`);
+			if ("why" in relative) return { why: `${item.path} reaches ${use.path}, which escapes the repository` };
+			queue.push({ path: relative.path, depth: item.depth + 1 });
 		}
 	}
 	return { paths: [...seen] };
