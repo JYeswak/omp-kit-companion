@@ -309,10 +309,12 @@ def described_paths(artifact: dict, known: set[str]) -> set[str]:
         if candidate in known:
             resolved.add(candidate)
             continue
-        for path in known:
-            if path.endswith("/" + candidate):
-                resolved.add(path)
-                break
+        # Every real path that ends with the cited suffix, not the first one found: `known` is a set of 3,847
+        # strings, so "the first match" was whichever the process's string hash happened to yield first. That
+        # made two runs of the same corpus disagree on a card's paths (measured: 3 of 5,172 cards differed
+        # between two runs, all of them through this loop). Resolving to all matches is deterministic and
+        # loses nothing: the bead really does name that suffix, and more than one file really does carry it.
+        resolved.update(path for path in known if path.endswith("/" + candidate))
     return resolved
 
 

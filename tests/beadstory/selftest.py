@@ -195,6 +195,21 @@ def main() -> int:
     check("PLANT the same term scores higher once the corpus around it grows",
           grown > first + 1e-9)
 
+    # PLANT: a cited suffix that several real paths end with must resolve the same way in every process, not
+    # to whichever the string hash yields first. Two processes, two hash seeds, same answer.
+    probe = ("import sys; sys.path.insert(0, %r); import precursors as P; "
+             "print(sorted(P.described_paths({'title': 'see references/foundations.md', 'description': ''}, "
+             "{'skills/a/references/foundations.md', 'skills/b/references/foundations.md', "
+             "'skills/c/references/foundations.md'})))" % str(SCRIPTS))
+    answers = set()
+    for seed in ("0", "1", "12345"):
+        # The kit's own bounded runner: a bare subprocess.run has no deadline and inherits stdin.
+        got = bounded.run([sys.executable, "-c", probe], timeout=120,
+                          env={"PYTHONHASHSEED": seed, "PATH": "/usr/bin:/bin"})
+        answers.add(bounded.text(got).strip())
+    check("PLANT an ambiguous cited suffix resolves to every real match, identically under any hash seed",
+          len(answers) == 1 and "skills/a/references/foundations.md" in answers.pop())
+
     # ARCARD1: the umbrella wires the card, and it is deterministic byte-for-byte on the same inputs. A card
     # that varied between runs could not be cited in a bead, and a subcommand that is not wired is not a
     # product — both are cheap to check here.

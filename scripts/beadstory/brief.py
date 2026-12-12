@@ -76,13 +76,15 @@ def prior_art(repo: Path, artifact: dict, history: "P.Repo", known: set[str], li
     return {"paths": sorted(paths), "prior": ordered[:limit], "truncated": max(0, len(ordered) - limit)}
 
 
-def card(repo: Path, story: list[dict], signals: list[dict], bead_id: str, limit: int = 6) -> dict:
+def card(repo: Path, story: list[dict], signals: list[dict], bead_id: str, limit: int = 6, *,
+         history: "P.Repo | None" = None, known: set[str] | None = None) -> dict:
+    """One card. `history`/`known` let a batch pay for the repository scan once instead of per bead."""
     by_id = {artifact["id"]: artifact for artifact in story}
     artifact = by_id.get(bead_id)
     if artifact is None:
         raise SystemExit(f"beadstory: no artifact {bead_id}")
-    history = P.Repo(repo, None)
-    known = set(history.additions())
+    history = history if history is not None else P.Repo(repo, None)
+    known = known if known is not None else set(history.additions())
     carried = signal_index(signals)
     owner = commit_bead(story)
     prior = prior_art(repo, artifact, history, known, limit)
@@ -175,6 +177,8 @@ def main() -> int:
     parser.add_argument("--signals", type=Path, required=True)
     parser.add_argument("--bead")
     parser.add_argument("--measure", action="store_true")
+    parser.add_argument("--all", dest="all_beads", action="store_true",
+                        help="every bead's card in one pass: one corpus load, failures counted")
     parser.add_argument("--limit", type=int, default=6)
     parser.add_argument("--json", action="store_true")
     options = parser.parse_args()
@@ -184,12 +188,41 @@ def main() -> int:
             return 2
     story = load(options.story)
     signals = load(options.signals)
+    if options.all_beads:
+        history = P.Repo(options.repo, None)
+        known = set(history.additions())
+        emitted = failed = warned = with_prior = 0
+        for artifact in story:
+            if artifact.get("kind") != "bead":
+                continue
+            try:
+                payload = card(options.repo, story, signals, artifact["id"], options.limit,
+                               history=history, known=known)
+            except SystemExit:
+                # A bead the card cannot answer for is a FAILURE of the batch, reported at the end and in the
+                # exit code. Silently skipping it is how a partial run looks like a healthy one.
+                failed += 1
+                continue
+            emitted += 1
+            warned += 1 if payload["warns"] else 0
+            with_prior += 1 if payload["prior"] else 0
+            if options.json:
+                print(json.dumps(payload, sort_keys=False))
+            else:
+                print(render(payload))
+                print()
+        print(json.dumps({"schema": "beadstory.brief.all.v1", "cards": emitted, "failed": failed,
+                          "with_prior": with_prior, "warned": warned,
+                          "prior_rate": round(with_prior / emitted, 3) if emitted else 0.0,
+                          "warn_rate": round(warned / emitted, 3) if emitted else 0.0},
+                         sort_keys=False) if options.json else "")
+        return 1 if failed else 0
     if options.measure:
         payload = measure(options.repo, story, signals)
     elif options.bead:
         payload = card(options.repo, story, signals, options.bead, options.limit)
     else:
-        parser.error("pass --bead <id> or --measure")
+        parser.error("pass --bead <id>, --all or --measure")
     print(json.dumps(payload, sort_keys=False) if options.json else render(payload))
     return 0
 
