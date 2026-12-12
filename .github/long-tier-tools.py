@@ -26,6 +26,7 @@ owns that file; this tool only reads it). Three read-only modes:
 from __future__ import annotations
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -136,18 +137,35 @@ def cmd_fast_cover(tiers_path: Path, shards: int, roots: list[str]) -> int:
 def parse_junit_files(junit_dir: Path) -> dict[str, dict[str, int]]:
     files: dict[str, dict[str, int]] = {}
 
-    def record(raw: str | None, ms: float, failed: bool) -> None:
+    def normalize(raw: str | None) -> str | None:
         if not raw:
-            return
+            return None
         name = raw.strip().removeprefix("./")
         candidate = Path(name)
         if candidate.is_absolute():
             try:
-                name = str(candidate.relative_to(REPO))
+                return str(candidate.relative_to(REPO))
             except ValueError:
-                name = candidate.name
+                return candidate.name
+        return name or None
+
+    def elapsed_ms(raw: str | None) -> float | None:
+        if not raw:
+            return None
+        try:
+            ms = float(raw) * 1000
+        except ValueError:
+            return None
+        return ms if math.isfinite(ms) and ms >= 0 else None
+
+    def case_failed(case: ET.Element) -> bool:
+        return case.find("failure") is not None or case.find("error") is not None
+
+    def record(name: str | None, ms: int, failed: bool) -> None:
+        if not name:
+            return
         entry = files.setdefault(name, {"ms": 0, "rc": 0})
-        entry["ms"] += int(ms * 1000)
+        entry["ms"] += ms
         if failed:
             entry["rc"] = 1
 
@@ -160,26 +178,22 @@ def parse_junit_files(junit_dir: Path) -> dict[str, dict[str, int]]:
         for suite in suites:
             if suite.tag != "testsuite":
                 continue
-            label = suite.get("file") or suite.get("name")
-            try:
-                suite_ms = float(suite.get("time", "0") or 0)
-            except ValueError:
-                suite_ms = 0.0
+            label = normalize(suite.get("file") or suite.get("name"))
+            suite_ms = elapsed_ms(suite.get("time"))
             suite_failed = (suite.get("failures", "0") not in ("0", "")
                             or suite.get("errors", "0") not in ("0", ""))
             cases = suite.findall("testcase")
             if not cases:
-                record(label, suite_ms, suite_failed)
+                record(label, int(suite_ms or 0), suite_failed)
+                continue
+            # Bun reports a file's elapsed time separately from its overlapping cases.
+            if (suite_ms is not None and label and label.endswith(TEST_SUFFIXES)
+                    and all((normalize(case.get("file")) or label) == label for case in cases)):
+                record(label, round(suite_ms), suite_failed or any(case_failed(case) for case in cases))
                 continue
             for case in cases:
-                try:
-                    case_ms = float(case.get("time", "0") or 0)
-                except ValueError:
-                    case_ms = 0.0
-                case_failed = (case.find("failure") is not None
-                               or case.find("error") is not None)
-                record(case.get("file") or label, case_ms,
-                       suite_failed or case_failed)
+                record(normalize(case.get("file")) or label, int(elapsed_ms(case.get("time")) or 0),
+                       suite_failed or case_failed(case))
     return files
 
 

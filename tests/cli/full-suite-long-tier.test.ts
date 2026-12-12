@@ -14,6 +14,50 @@ const linux = "tests/scripts/remote_guard_witness_test.py";
 const long = ["tests/cli/slow.test.sh", "tests/cli/slow.test.ts", "tests/scripts/slow_test.py"];
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
+test("JUNITWALL1 uses elapsed file clocks and keeps mixed, invalid and failed rows attributable", async () => {
+	const scratch = ownedTmp("junit-wall-time", { bead: "ompkit-junit-wall-murkg" });
+	try {
+		const junit = join(scratch.path, "reports");
+		const out = join(scratch.path, "timings.json");
+		mkdirSync(junit);
+		const fallback = ["", 'time="NaN"', 'time="inf"', 'time="-1"'].map((attr, index) =>
+			`<testsuite name="tests/cli/fallback-${index}.test.ts" ${attr}>
+				<testcase time="0.125"/><testcase time="0.250"><error/></testcase>
+			</testsuite>`).join("");
+		writeFileSync(join(junit, "test.xml"), `<testsuites>
+			<testsuite name="tests/cli/overlap.test.ts" time="3.666697269">
+				<testcase file="./tests/cli/overlap.test.ts" time="15.125"/>
+				<testcase file="tests/cli/overlap.test.ts" time="18.707"><failure/></testcase>
+			</testsuite>
+			<testsuite file="tests/cli/zero.test.ts" time="0" failures="1">
+				<testcase time="0.250"/>
+			</testsuite>
+			<testsuite name="mixed" time="9">
+				<testcase file="tests/cli/sibling.test.ts" time="0.250"/>
+				<testcase file="tests/cli/red.test.ts" time="0.500"><failure/></testcase>
+			</testsuite>
+			${fallback}
+		</testsuites>`);
+		const result = await runFixtureAsync(
+			["python3", "-B", join(root, ".github/long-tier-tools.py"), "timings", "--junit-dir", junit, "--out", out],
+			{ cwd: root, floor_s: 10 },
+		);
+		expect(result.rc, text(result.stderr)).toBe(0);
+		expect(JSON.parse(readFileSync(out, "utf8")).files).toEqual({
+			"tests/cli/overlap.test.ts": { ms: 3667, rc: 1 },
+			"tests/cli/zero.test.ts": { ms: 0, rc: 1 },
+			"tests/cli/sibling.test.ts": { ms: 250, rc: 0 },
+			"tests/cli/red.test.ts": { ms: 500, rc: 1 },
+			"tests/cli/fallback-0.test.ts": { ms: 375, rc: 1 },
+			"tests/cli/fallback-1.test.ts": { ms: 375, rc: 1 },
+			"tests/cli/fallback-2.test.ts": { ms: 375, rc: 1 },
+			"tests/cli/fallback-3.test.ts": { ms: 375, rc: 1 },
+		});
+	} finally {
+		scratch.cleanup();
+	}
+});
+
 // Same scoped candidate in both runs. The parent plant must actually reach its slow test, not just reject the policy.
 test("main release set excludes measured slow tests and binds its digest to a complete verdict", async () => {
 	const scratch = ownedTmp("full-suite-long-tier", { bead: "ompkit-vsg6s" });
