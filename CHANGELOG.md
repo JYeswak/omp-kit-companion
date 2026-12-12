@@ -4,6 +4,25 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.191] - 2026-12-12
+
+### Changed
+
+- `beadstory extract --for <bead>` answers the arc's three questions for one bead in a single call: what we did here (its commits and the earlier artifacts that introduced the files it touches), what would have warned us (the warning-class signals those earlier beads carry), and what to avoid next time (the epic it belongs to, with how many of that epic's beads came back for repair). No model, no network, no writes; JSON for a program, text for a person. Measured on this repository: 0.49 s for the whole answer.
+- The epic is read from the bead's own id prefix, because the story carries `parent` as null for every bead - the tracker expresses hierarchy through ids, not `parent_id`, so that field is a schema member that always lies by omission.
+- Each prior-art row now carries every path its introducing artifact added, not just one: the first version deduplicated on the artifact and silently discarded the rest, so the output could not say which other paths that artifact had introduced. It shares the card's grouping helper instead of keeping a second, diverging copy of path introduction.
+- `hot_files` is emitted, as the module's own description promised. `CONTEXT_SIGNALS` had been declared and never read, so the "what to avoid" section could not report the files other beads keep returning to.
+- `prior_total` and the warning scan now cover **every** earlier artifact, not just the displayed ones. Sharing the card's helper brought its internal limit with it, so a bead with more prior art than the display window under-reported the total and lost warnings carried by omitted artifacts. The complete grouped rows are kept for counting and warnings, and only the displayed rows are limited; the text now says how many were not shown.
+- The story's `parent` is derived from the bead's id prefix instead of being written as null for every bead. The tracker carries no `parent_id` or `parent`, so the field was null for all 1,514 commit-carrying beads and a consumer could not distinguish "no parent" from "not implemented". `ompkit-1ra0d.252.2` now reports `ompkit-1ra0d`; an undotted id still reports no parent rather than a fabricated one. The helper has one definition, shared by the story and the one-bead extraction, which previously carried a second copy of the same logic.
+- The arc evaluation (`precursors.py --evaluate`) computes the BM25 inverse document frequency for the terms a query actually uses instead of rebuilding a whole-vocabulary table on every corpus advance, and builds the whole-corpus index only for `--explain`, which is the one verb that reads it. Same scores, same cohort digest, same bytes twice: **50.81 s → 4.09 s** on this repository's 988 defects (896 scored).
+- The path leg now votes by how rare each named path is. On this repository's 656 path-naming defects it lifts the production hybrid from recall@1/5/10 0.076/0.211/0.285 (MRR 0.132) to 0.082/0.225/0.309 (MRR 0.144); an unweighted plant reproduces the old numbers exactly.
+- `beadstory brief` prints a prior-art card for one bead: the earlier artifacts that introduced the files its own text names, the signals their beads carry, and whether any of it would have warned. `--all` renders every card in one pass with failures counted, `--measure` reports the card's warning rate over the arc. No model, no network, no writes.
+- `scripts/e2e-live.sh --scenario ID` starts only the matching scenario worker. Full and postcheck runs keep their existing scenarios, and an unknown ID still exits 2.
+
+### Fixed
+
+- Installed release readiness now reports the actual product-bead count and floor verdict instead of failing on a missing release-notes helper.
+
 ## [0.2.190] - 2026-12-12
 
 ### Added
