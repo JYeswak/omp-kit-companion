@@ -726,6 +726,15 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--keep-checkout", description: "Keep all ovnfs checkouts instead of removing fully-landed matches after publishing" },
 		{ name: "--exact-parent", value: "SHA", description: "Publish one reviewed commit whose sole parent is fresh origin/main from a private ovnfs checkout while local main keeps its unpushed commits; then merge origin into local main (exact-parent mode; refused with every other mode flag)" },
 	], example: "omp-kit land --paths src/a.ts --message 'fix: x [pending]' --apply --yes --json", runnable: false, mutation: true, dataSchema: landData },
+	{ name: "pr", description: "Publish a candidate to the seat's own wip/<agent>/<bead-slug> branch and open or update its pull request, so hosted CI runs on that exact commit before land (J-2026-12-11-34)", usage: "pr open --bead ID [--reviewer NAME] [--base BRANCH] [--slug SUFFIX] [--repo PATH]", flags: [], subcommands: [
+		{ name: "open", description: "Push the exact HEAD commit to refs/heads/wip/<agent>/<bead-slug> and open or update the pull request carrying it", usage: "pr open --bead ID [--reviewer NAME] [--base BRANCH] [--repo PATH]", flags: [
+			{ name: "--bead", value: "ID", description: "Bead the pull request records in its body and title" },
+			{ name: "--reviewer", value: "NAME", description: "Reviewer recorded in the pull request body" },
+			{ name: "--base", value: "BRANCH", description: "Pull request base branch (default: main)" },
+			{ name: "--slug", value: "SUFFIX", description: "Branch suffix under the caller's own wip/<agent>/ prefix (default: the bead id); a rework that cannot fast-forward the reviewed branch uses this" },
+			{ name: "--repo", value: "PATH", description: "Git repository to publish from (default: current directory)" },
+		], example: "omp-kit pr open --bead ompkit-y6j5k.2 --reviewer Review265xy --json", runnable: false, mutation: true },
+	], example: "omp-kit pr open --bead ompkit-y6j5k.2 --json", runnable: false },
 	{ name: "push-check", description: "Run the repo's committed .omp/push-check against a commit and record the verdict the author handoff reads", usage: "push-check --commit SHA [--repo PATH]", flags: [
 		{ name: "--commit", value: "SHA", description: "Commit whose tree the HEAD push-check runs against" },
 		{ name: "--repo", value: "PATH", description: "Git repository holding the check and commit (default: current directory)" },

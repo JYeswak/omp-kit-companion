@@ -32,6 +32,7 @@ import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } fr
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
+import { prCiForCommit, recordPrCi } from "./pr.ts";
 
 
 type GitResult = { code: number; out: string; err: string; interrupted: boolean; timedOut: boolean };
@@ -3655,11 +3656,36 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 	// had the message on disk already. Resolve it here so no route has to know about the flag.
 	const fileMessage = landMessage(request);
 	if (fileMessage !== null && request.flags.get("--message") === undefined) request.flags.set("--message", fileMessage);
-	if (request.flags.get("--exact-parent") !== undefined) return landExactParentCommand(repo, request, holds);
-	if (request.flags.get("--patch") !== undefined) return landPatchCommand(repo, request, holds);
-	if (request.flags.get("--review") !== undefined || request.flags.get("--bead") !== undefined) return landReviewOwned(repo, request, defaultLandReviewDeps, holds);
+	// PRBRANCH1 (J-2026-12-11-34): every route reads the hosted CI of the commit it is about to publish, before
+	// it publishes anything. --exact-parent names a commit that already exists; --patch and --review mint a new
+	// one in this run; --paths normally mints one too but can adopt a stranded existing tip, which is read below.
+	if (request.flags.get("--exact-parent") !== undefined) {
+		const named = request.flags.get("--exact-parent");
+		const resolved = typeof named === "string" ? git(repo, ["rev-parse", "--verify", `${named.trim()}^{commit}`]) : null;
+		const candidate = resolved !== null && resolved.code === 0 ? resolved.out.trim() : null;
+		if (candidate !== null) {
+			const prCi = prCiForCommit(repo, candidate);
+			const ledger = recordPrCi(repo, prCi, "land-dispatch-exact-parent");
+			if (prCi.state === "red")
+				return refused("LAND_PR_CI_RED", `The pull request for ${candidate.slice(0, 12)} failed hosted CI: ${prCi.failed.join(", ") || prCi.detail}${prCi.url === null ? "" : ` (${prCi.url})`}`, `Repair the candidate and push it again with \`omp-kit pr open --bead <id>\`; nothing was created or published.${ledger === null ? "" : ` The reading is recorded at ${ledger}.`}`);
+			if (prCi.state === "pending")
+				return refused("LAND_PR_CI_PENDING", `The pull request for ${candidate.slice(0, 12)} has CI that has not concluded: ${prCi.detail}${prCi.url === null ? "" : ` (${prCi.url})`}`, `Wait for that run to conclude and run land again; nothing was created or published.${ledger === null ? "" : ` The reading is recorded at ${ledger}.`}`);
+			if (prCi.state !== "green") {
+				// J-34: no pull-request CI reading is not a pass. A scoped bootstrap names its reason on the
+				// command line and the reading is kept in the ledger, so the exception is visible afterwards.
+				const bootstrap = typeof request.flags.get("--allow-absent-pr-ci") === "string" ? String(request.flags.get("--allow-absent-pr-ci")).trim() : "";
+				if (bootstrap === "")
+					return refused("LAND_PR_CI_UNAVAILABLE", `No green pull-request CI could be read for ${candidate.slice(0, 12)}: ${prCi.detail}${ledger === null ? "" : ` (recorded at ${ledger})`}`, "Push the candidate with `omp-kit pr open --bead <id>` so hosted CI runs on it and land again; for a deliberate bootstrap, pass `--allow-absent-pr-ci <reason>` and the reading plus the reason are recorded in the ledger. Nothing was created or published.");
+				console.error(`omp-kit land: BOOTSTRAP (J-2026-12-11-34): landing ${candidate.slice(0, 12)} without green pull-request CI (${prCi.state}: ${prCi.detail}); reason: ${bootstrap}${ledger === null ? "" : `; reading at ${ledger}`}`);
+			}
+		}
+		return landExactParentCommand(repo, request, holds);
+	}
+	if (request.flags.get("--patch") !== undefined) { console.error("omp-kit land: --patch is a legacy recovery route and is exempt from J-2026-12-11-34; it mints its commit in this run, so no pull request can carry it. J-34 work goes through `omp-kit pr open` and land --exact-parent."); return landPatchCommand(repo, request, holds); }
+	if (request.flags.get("--review") !== undefined || request.flags.get("--bead") !== undefined) { console.error("omp-kit land: --review/--bead is a legacy recovery route and is exempt from J-2026-12-11-34; it mints its commit in this run, so no pull request can carry it. J-34 work goes through `omp-kit pr open` and land --exact-parent."); return landReviewOwned(repo, request, defaultLandReviewDeps, holds); }
 	const paths = normalizePaths(request.flags.get("--paths"), repo);
 	if (!Array.isArray(paths)) return paths;
+	if (paths.length > 0) console.error("omp-kit land: the --paths route is a legacy recovery route; when it mints a commit here no pull request can carry it, and when it adopts a stranded existing tip that tip's pull-request CI is read before publication. J-34 work goes through `omp-kit pr open` and land --exact-parent.");
 	const message = request.flags.get("--message");
 	if (typeof message !== "string" || message.trim().length === 0) return refused("LAND_MESSAGE_REQUIRED", "land needs a nonempty --message", "Pass the commit message; nothing was published.");
 	const owner = await holds.acquire(paths, "land --paths");
@@ -3687,6 +3713,20 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 		// live custody, parentage, bytes and trailers before any push.
 		const stranded = findAdoptableStrandedTip(repo, paths);
 		if (stranded !== null) {
+			// The adopted tip is an existing commit, so a pull request can carry it: read that verdict here,
+			// where the route publishes bytes it did not mint.
+			const adoptedPrCi = prCiForCommit(repo, stranded.candidate);
+			const adoptedLedger = recordPrCi(repo, adoptedPrCi, "land-dispatch-stranded-tip");
+			if (adoptedPrCi.state === "red")
+				return refused("LAND_PR_CI_RED", `The adopted tip ${stranded.candidate.slice(0, 12)} has a pull request whose CI failed: ${adoptedPrCi.failed.join(", ") || adoptedPrCi.detail}${adoptedPrCi.url === null ? "" : ` (${adoptedPrCi.url})`}`, `Repair the tip and push it again; nothing was created or published.${adoptedLedger === null ? "" : ` The reading is recorded at ${adoptedLedger}.`}`);
+			if (adoptedPrCi.state === "pending")
+				return refused("LAND_PR_CI_PENDING", `The adopted tip ${stranded.candidate.slice(0, 12)} has a pull request whose CI has not concluded: ${adoptedPrCi.detail}${adoptedPrCi.url === null ? "" : ` (${adoptedPrCi.url})`}`, `Wait for that run to conclude and run land again; nothing was created or published.${adoptedLedger === null ? "" : ` The reading is recorded at ${adoptedLedger}.`}`);
+			if (adoptedPrCi.state !== "green") {
+				const bootstrap = typeof request.flags.get("--allow-absent-pr-ci") === "string" ? String(request.flags.get("--allow-absent-pr-ci")).trim() : "";
+				if (bootstrap === "")
+					return refused("LAND_PR_CI_UNAVAILABLE", `No green pull-request CI could be read for the adopted tip ${stranded.candidate.slice(0, 12)}: ${adoptedPrCi.detail}${adoptedLedger === null ? "" : ` (recorded at ${adoptedLedger})`}`, "Push the tip with `omp-kit pr open --bead <id>` so hosted CI runs on it; for a deliberate bootstrap, pass `--allow-absent-pr-ci <reason>`. Nothing was created or published.");
+				console.error(`omp-kit land: BOOTSTRAP (J-2026-12-11-34): adopting ${stranded.candidate.slice(0, 12)} without green pull-request CI (${adoptedPrCi.state}: ${adoptedPrCi.detail}); reason: ${bootstrap}${adoptedLedger === null ? "" : `; reading at ${adoptedLedger}`}`);
+			}
 			let checkPreflight = preparePushCheck(repo, stranded.base);
 			if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
 				const checkDiff = git(repo, ["diff", "--quiet", stranded.base, stranded.candidate, "--", `:(literal)${PUSH_CHECK_PATH}`]);
