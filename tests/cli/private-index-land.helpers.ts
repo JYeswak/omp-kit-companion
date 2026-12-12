@@ -3,6 +3,7 @@ import { expect } from "bun:test";
 import { copyTreeSync } from "./fixture-copy.ts";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
+import type { RunResult } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -167,10 +168,23 @@ export function commandEnvironment(cwd: string, holds: unknown, options: Command
 export const LAND_COMMAND_DEADLINE_MS = 30_000;
 
 export function command(cwd: string, args: string[], holds: unknown, options: CommandOptions) {
-	const env = commandEnvironment(cwd, holds, options);
-	const result = runFixture(["bun", cliPath, options.subcommand ?? "land", ...args, "--json"], {
-		cwd, env: stringEnvironment(env), floor_s: (options.timeoutMs ?? LAND_COMMAND_DEADLINE_MS) / 1000,
-	});
+	const invocation = landCommand(cwd, args, holds, options);
+	return decodeLandCommand(runFixture(...invocation));
+}
+
+export async function commandAsync(cwd: string, args: string[], holds: unknown, options: CommandOptions) {
+	const invocation = landCommand(cwd, args, holds, options);
+	return decodeLandCommand(await runFixtureAsync(...invocation));
+}
+
+function landCommand(cwd: string, args: string[], holds: unknown, options: CommandOptions) {
+	return [["bun", cliPath, options.subcommand ?? "land", ...args, "--json"], {
+		cwd, env: stringEnvironment(commandEnvironment(cwd, holds, options)),
+		floor_s: (options.timeoutMs ?? LAND_COMMAND_DEADLINE_MS) / 1000,
+	}] as const;
+}
+
+function decodeLandCommand(result: RunResult) {
 	const decoder = new TextDecoder();
 	const stdout = decoder.decode(result.stdout);
 	const stderr = decoder.decode(result.stderr);
