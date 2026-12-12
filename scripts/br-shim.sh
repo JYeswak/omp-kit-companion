@@ -2,9 +2,10 @@
 # br-shim.sh — ID1 identity, TRACKLEASE1 reservation and CREATEBUDGET1 create guards.
 # Installed as `br` ahead of the real binary on an agent pane's PATH. Fleet
 # invocations carry --actor "$AGENT_NAME": appended when absent, enforced when
-# present. Fleet mutations require a registered identity. Foreign DB custody
-# refuses writes; foreign export-only custody permits restricted DB-only writes.
-# Physically owned native fixtures need neither pane identity nor mail registration.
+# present. Fleet mutations require the pane identity (AGENT_NAME); no Agent
+# Mail registration is read (AMPROBE1). Foreign DB custody refuses writes;
+# foreign export-only custody permits restricted DB-only writes.
+# Physically owned native fixtures need no pane identity.
 # Real binary resolution: $BR_REAL, else the first `br` on PATH with this
 # shim's own directory removed. Runtime dependencies: POSIX sh, awk, git, am; create guard uses python3 and omp-kit.
 set -u
@@ -218,26 +219,24 @@ native_exec() {
 	fi
 	exec "$real" "$@"
 }
-# SHIMHERMETIC1: an owned native fixture has no pane or mail identity requirement.
-# Registered pane identities still take the ordinary policy path. Resolve the
+# SHIMHERMETIC1: an owned native fixture has no pane identity requirement. Resolve the
 # actual selected destinations before considering this exception, never just cwd.
+# AMPROBE1: never ask Agent Mail who the pane is. An explicit caller workspace
+# (OMP_KIT_CASE_CWD) that owns the fixture is the hermetic opt-in: the write goes
+# straight to br. An implicit match — the gate export's TMPDIR under var/agent-tmp,
+# with no declared workspace — keeps fleet policy (actor, parent-block, reservations)
+# and still does not ask who the pane is. That implicit path is what a fresh-gate
+# export hits; skipping it there dropped PARENTBLOCK1 and actor checks.
 fixture_project=""
-fixture_identity_project=""
 fixture_scope="$(dirname -- "$self_path")/br-fixture-scope.py"
 if [ -f "$fixture_scope" ]; then
 	fixture_cwd=$PWD
 	fixture_project=$(CDPATH='' cd -- "$(dirname -- "$self_path")" && python3 ./br-fixture-scope.py "$fixture_cwd" "$@") || fixture_project=""
 fi
 if [ -n "$fixture_project" ]; then
-	if [ -z "${AGENT_NAME:-}" ] || [ "$tracker_write" != 1 ]; then
+	if [ -n "${OMP_KIT_CASE_CWD:-}" ] || [ -z "${AGENT_NAME:-}" ] || [ "$tracker_write" != 1 ]; then
 		native_exec "$@"
 	fi
-	identity_out=$(am agents show --project "$fixture_project" --json "$AGENT_NAME" 2>&1)
-	identity_rc=$?
-	if [ "$identity_rc" -ne 0 ]; then
-		native_exec "$@"
-	fi
-	fixture_identity_project=$fixture_project
 fi
 # EVALIDENTITY1 (ompkit-1ra0d.221.2): an eval kernel carries PI_SESSION_FILE but neither AGENT_NAME
 # nor TERN_PANE (omp's kernel env allowlist drops both). When AGENT_NAME is unset, resolve this
@@ -290,45 +289,8 @@ if [ "$tracker_write" = 1 ]; then
 		tracker_project=$(git rev-parse --show-toplevel 2>/dev/null) || fail "BR_SHIM_RESERVATION_UNKNOWN cannot resolve tracker project root"
 	fi
 	tracker_db_path=${tracker_db_path:-"$tracker_project/.beads/beads.db"}
-	if [ "$fixture_identity_project" != "$tracker_project" ]; then
-		# WHOISCACHE1: the registration check is one Agent Mail round trip per tracker write. With
-		# OMP_KIT_BR_SHIM_WHOIS_TTL_S=N (seconds, 1..3600; unset or 0 is off) a POSITIVE answer for this
-		# exact (project, agent) pair is remembered for N seconds, so a seat writing many times a minute
-		# asks once. A miss, an expired entry or any unreadable entry asks Agent Mail again and fails closed
-		# exactly as before; a refusal is never cached; the reservation read below is never cached.
-		whois_ttl=${OMP_KIT_BR_SHIM_WHOIS_TTL_S:-0}
-		case "$whois_ttl" in ''|*[!0-9]*) whois_ttl=0 ;; esac
-		[ "${#whois_ttl}" -le 4 ] || whois_ttl=0
-		[ "$whois_ttl" -le 3600 ] || whois_ttl=3600
-		whois_file=""
-		whois_hit=0
-		if [ "$whois_ttl" -gt 0 ]; then
-			whois_dir=${OMP_KIT_BR_SHIM_WHOIS_DIR:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/omp-kit/br-shim-whois}
-			whois_sum=$(printf '%s\n%s\n' "$tracker_project" "$AGENT_NAME" | cksum | { read -r whois_crc _; printf '%s' "$whois_crc"; })
-			whois_file="$whois_dir/$whois_sum"
-			whois_now=$(date +%s)
-			if [ -f "$whois_file" ] && [ ! -L "$whois_file" ]; then
-				whois_proj=""; whois_agent=""; whois_exp=""
-				{ IFS= read -r whois_proj; IFS= read -r whois_agent; IFS= read -r whois_exp; } < "$whois_file" || true
-				case "$whois_exp" in
-					''|*[!0-9]*) ;;
-					*) if [ "$whois_proj" = "$tracker_project" ] && [ "$whois_agent" = "$AGENT_NAME" ] && [ "$whois_exp" -gt "$whois_now" ]; then whois_hit=1; fi ;;
-				esac
-			fi
-		fi
-		if [ "$whois_hit" = 1 ]; then
-			identity_out=""
-			identity_rc=0
-		else
-			identity_out=$(am agents show --project "$tracker_project" --json "$AGENT_NAME" 2>&1)
-			identity_rc=$?
-			if [ "$identity_rc" -eq 0 ] && [ -n "$whois_file" ]; then
-				# Best effort and atomic: a failed write only costs the next call one more round trip.
-				if (umask 077; mkdir -p "$whois_dir" && printf '%s\n%s\n%s\n' "$tracker_project" "$AGENT_NAME" "$((whois_now + whois_ttl))" > "$whois_file.$$" && mv -f "$whois_file.$$" "$whois_file"); then :; else rm -f "$whois_file.$$"; fi
-			fi
-		fi
-	fi
-	[ "$identity_rc" -eq 0 ] || fail "BR_SHIM_RESERVATION_UNKNOWN Agent Mail cannot verify $AGENT_NAME in $tracker_project (rc=$identity_rc): $identity_out"
+	# AMPROBE1 (ompkit-yc1am): the pane identity is not looked up in Agent Mail. The mailbox is retired, and each
+	# `am agents show` copied it (~125 MB) and leaked the copy when its caller's deadline killed am first.
 	conflict_out=$(am file_reservations conflicts "$tracker_project" .beads/issues.jsonl .beads/beads.db 2>&1)
 	conflict_rc=$?
 	[ "$conflict_rc" -eq 0 ] || fail "BR_SHIM_RESERVATION_UNKNOWN Agent Mail reservation read failed for $tracker_project (rc=$conflict_rc): $conflict_out"

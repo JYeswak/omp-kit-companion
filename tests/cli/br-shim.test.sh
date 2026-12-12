@@ -78,9 +78,6 @@ for arg do printf ' <%s>' "$arg" >> "$AM_LOG"; done
 printf '\n' >> "$AM_LOG"
 mode=${AM_FAKE_MODE:-clear}
 case "$mode:$1:$2" in
-	unregistered:agents:show) printf 'AGENT_NOT_FOUND\n' >&2; exit 1 ;;
-	unreachable:agents:show) printf 'AM_UNAVAILABLE\n' >&2; exit 7 ;;
-	*:agents:show) printf '{"id":1,"name":"%s"}\n' "${AGENT_NAME:-}"; exit 0 ;;
 	query-fail:file_reservations:conflicts) printf 'AM_UNAVAILABLE\n' >&2; exit 7 ;;
 	foreign:file_reservations:conflicts)
 		[ "$3" = "$AM_EXPECTED_PROJECT" ] || { printf 'wrong project\n' >&2; exit 9; }
@@ -163,9 +160,11 @@ export AM_FAKE_MODE=clear
 mkdir -p "$REPO_ROOT/.beads"
 export BEADS_DB="$REPO_ROOT/.beads/beads.db"
 # These are fleet-policy countercases, not identity-free owned-fixture calls.
-# Even inside an outer owned export, this project's root tracker is outside
-# its own var/agent-tmp namespace and must retain every production refusal.
-export OMP_KIT_CASE_CWD="$REPO_ROOT"
+# Their trackers (the project root's and the ones under $TMP) must retain every
+# production refusal, yet the gate's export puts $TMP in owned scratch, where the
+# shim runs native br without policy (SHIMHERMETIC1). Declaring $TMP itself as the
+# caller workspace disowns them all: none sits under its var/agent-tmp.
+export OMP_KIT_CASE_CWD="$TMP"
 : > "$AM_LOG"
 export PATH="$TMP/shimbindir:$TMP/sendbin:$TMP/realbin:$PATH"
 export AGENT_NAME="TestShim"
@@ -389,7 +388,7 @@ fi
 AM_EXPECTED_PROJECT="$REPO_ROOT"
 
 # 11. read-only commands never consult Agent Mail
-AM_FAKE_MODE=unreachable
+AM_FAKE_MODE=query-fail
 : > "$AM_LOG"
 for kind in "show X" "list" "ready" "search token" "sync --status"; do
 	: > "$TMP/argv"
@@ -424,18 +423,24 @@ for kind in "create --title t" "update X --status open" "update X --status in_re
 	fi
 done
 
-# 13. unknown identity, unreachable Agent Mail and failed conflict reads all refuse
-for mode in unregistered unreachable query-fail; do
+# 13. AMPROBE1: a write asks Agent Mail one thing, the reservation read, and never who the pane is;
+# a failed reservation read still refuses.
+for mode in clear query-fail; do
 	AM_FAKE_MODE=$mode
 	: > "$TMP/argv"
 	: > "$AM_LOG"
 	br update X --status open > "$TMP/out" 2>&1
 	got_rc=$?
-	if [ "$got_rc" = "4" ] && [ ! -s "$TMP/argv" ] && grep -Fq "BR_SHIM_RESERVATION_UNKNOWN" "$TMP/out"; then
+	recorded=$(tr '\n' ' ' < "$TMP/argv" | sed 's/ $//')
+	am_calls=$(grep -c '' "$AM_LOG" || true)
+	if [ "$mode" = clear ] && [ "$got_rc" = "0" ] && [ "$recorded" = "update X --status open --actor TestShim" ] \
+		&& [ "$am_calls" = "1" ] && grep -Fq '<file_reservations> <conflicts>' "$AM_LOG"; then
+		pass=$((pass + 1))
+	elif [ "$mode" = query-fail ] && [ "$got_rc" = "4" ] && [ ! -s "$TMP/argv" ] && grep -Fq "BR_SHIM_RESERVATION_UNKNOWN" "$TMP/out"; then
 		pass=$((pass + 1))
 	else
 		fail=$((fail + 1))
-		printf 'FAIL fail-closed [%s]: rc=%s argv<<<%s>>> out<<<%s>>>\n' "$mode" "$got_rc" "$(cat "$TMP/argv")" "$(cat "$TMP/out")"
+		printf 'FAIL write-asks-only-reservations [%s]: rc=%s argv<<<%s>>> am<<<%s>>> out<<<%s>>>\n' "$mode" "$got_rc" "$recorded" "$(cat "$AM_LOG")" "$(cat "$TMP/out")"
 	fi
 done
 
@@ -457,7 +462,7 @@ help_run() {
 	got_rc=$?
 }
 help_prev_mode=$AM_FAKE_MODE
-AM_FAKE_MODE=unregistered
+AM_FAKE_MODE=query-fail
 # `none` is the unset pane identity; TestShim is the 2026-11-02 incident shape (name set, unseen project).
 for help_identity in none TestShim; do
 for kind in "--help" "-h" "--version" "-V" "help" "help update" "update --help" "update -h" "list --help" "close --help"; do
@@ -734,69 +739,6 @@ handoff_row "$HANDOFF_SHA" true 0
 handoff_carrier_case handoff-content-alias-admitted 0 --content "$HANDOFF_MESSAGE"
 handoff_carrier_case handoff-file-admitted 0 -f"$TMP/handoff-message"
 handoff_carrier_case handoff-stdin-admitted 0 --file -
-
-# 18. WHOISCACHE1: an opt-in short-TTL positive cache of the registration check. While fresh it asks Agent Mail once
-# per (project, agent); a miss, an expiry or another agent asks again and fails closed as before; a refusal is never
-# cached; the reservation read is never cached.
-export XDG_STATE_HOME="$TMP/state"
-export PATH="$TMP/shimbindir:$TMP/sendbin:$TMP/realbin:$ORIGINAL_PATH"
-export AGENT_NAME=TestShim
-export AM_EXPECTED_PROJECT="$REPO_ROOT"
-export BR_GUARD_JSON_FILE="$TMP/bead.json"
-printf '{"id":"X","status":"in_progress","assignee":"OtherWorker","labels":[]}' > "$TMP/bead.json"
-WHOIS_DIR="$TMP/whois-cache"
-export OMP_KIT_BR_SHIM_WHOIS_DIR="$WHOIS_DIR"
-whois_write() {
-	AM_FAKE_MODE=$1
-	: > "$TMP/argv"
-	br --db "$REPO_ROOT/.beads/beads.db" update X --status open > "$TMP/out" 2>&1
-	got_rc=$?
-}
-whois_case() { # <name> <want rc> <want registration reads>
-	whois_calls=$(grep -c '<agents> <show>' "$AM_LOG" || true)
-	if [ "$got_rc" = "$2" ] && [ "$whois_calls" = "$3" ]; then pass=$((pass + 1))
-	else fail=$((fail + 1)); printf 'FAIL %s: rc=%s want %s, registration reads %s want %s out<<<%s>>>\n' "$1" "$got_rc" "$2" "$whois_calls" "$3" "$(cat "$TMP/out")"; fi
-}
-whois_check() { # <name> <command...> passes when the command succeeds
-	whois_name=$1; shift
-	if "$@"; then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL %s\n' "$whois_name"; fi
-}
-whois_reads() { [ "$(grep -c "<file_reservations> <conflicts>" "$AM_LOG" || true)" = "$1" ]; }
-rm -rf "$WHOIS_DIR"
-unset OMP_KIT_BR_SHIM_WHOIS_TTL_S
-: > "$AM_LOG"; whois_write clear; whois_write clear
-whois_case whois-cache-off-by-default 0 2
-whois_check whois-cache-off-writes-nothing test ! -e "$WHOIS_DIR"
-export OMP_KIT_BR_SHIM_WHOIS_TTL_S=300
-: > "$AM_LOG"; whois_write clear; whois_write clear; whois_write clear
-whois_case whois-cache-hit-asks-once 0 1
-whois_check whois-cache-reservation-read-never-cached whois_reads 3
-: > "$AM_LOG"; whois_write foreign
-whois_case whois-cache-hit-still-refuses-foreign-lease 4 0
-whois_check whois-cache-foreign-lease-named grep -q BR_SHIM_TRACKER_RESERVED "$TMP/out"
-rm -rf "$WHOIS_DIR"; : > "$AM_LOG"; whois_write unreachable
-whois_case whois-cache-miss-fails-closed 4 1
-whois_check whois-cache-miss-refusal-named grep -q BR_SHIM_RESERVATION_UNKNOWN "$TMP/out"
-whois_check whois-cache-miss-never-ran-br test ! -s "$TMP/argv"
-whois_check whois-cache-failure-writes-nothing test -z "$(ls "$WHOIS_DIR" 2>/dev/null || true)"
-rm -rf "$WHOIS_DIR"; whois_write clear
-export AGENT_NAME=OtherSeat; : > "$AM_LOG"; whois_write clear; export AGENT_NAME=TestShim
-whois_case whois-cache-keyed-by-agent 0 1
-rm -rf "$WHOIS_DIR"; whois_write clear
-set -- "$WHOIS_DIR"/*
-printf '%s\n%s\n%s\n' "$REPO_ROOT" TestShim 1 > "$1"
-: > "$AM_LOG"; whois_write clear
-whois_case whois-cache-expired-asks-again 0 1
-rm -rf "$WHOIS_DIR"; : > "$AM_LOG"; whois_write unregistered; whois_write unregistered
-whois_case whois-cache-refusal-never-cached 4 2
-whois_write clear
-whois_case whois-cache-after-refusal-asks-again 0 3
-export OMP_KIT_BR_SHIM_WHOIS_TTL_S=abc
-rm -rf "$WHOIS_DIR"; : > "$AM_LOG"; whois_write clear; whois_write clear
-whois_case whois-cache-bad-ttl-is-off 0 2
-whois_check whois-cache-bad-ttl-writes-nothing test ! -e "$WHOIS_DIR"
-unset OMP_KIT_BR_SHIM_WHOIS_TTL_S OMP_KIT_BR_SHIM_WHOIS_DIR
-AM_FAKE_MODE=clear
 
  printf 'br-shim: %s pass %s fail\n' "$pass" "$fail"
  [ "$fail" = "0" ]

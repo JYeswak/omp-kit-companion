@@ -23,6 +23,8 @@ async function fixture() {
 	const env: Record<string, string> = {
 		HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_COUNT: "0",
 		PATH: `${bin}:${process.env.PATH ?? ""}`, AGENT_NAME: AUTHOR, BR_REAL: backend,
+		// AMPROBE1: owned scratch would skip shim policy; this workspace keeps the handoff a fleet write.
+		OMP_KIT_CASE_CWD: dir,
 	};
 	for (const [key, value] of Object.entries(process.env)) if (typeof value === "string" && !(key in env)) env[key] = value;
 	for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "BEADS_DB", "BD_DB", "BD_DATABASE", "BEADS_JSONL", "GRADE_WAVE_SCRATCH"]) delete env[key];

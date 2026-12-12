@@ -163,7 +163,6 @@ esac
 `), realBr);
 		writeFileSync(join(bin, "am"), `#!/bin/sh
 case "$1:$2" in
-  agents:show) printf '{"name":"CutClaimShellFixture"}\\n' ;;
   file_reservations:conflicts) printf 'No conflicts detected.\\n' ;;
   *) exit 9 ;;
 esac
@@ -336,7 +335,6 @@ if (args[0] === "show" && args[1] === "k-pub") {
 `, { mode: 0o755 });
 		writeFileSync(join(bin, "am"), `#!/bin/sh
 case "$1:$2" in
-  agents:show) printf '{"name":"Verifier"}\\n' ;;
   file_reservations:conflicts) printf 'No conflicts detected.\\n' ;;
   *) exit 9 ;;
 esac
@@ -414,11 +412,15 @@ async function handoffRepo(companion = false, storegate = false) {
 	const origin = join(scratch.path, "origin.git");
 	const backend = nativeBr();
 	for (const path of [tracker, code, bin]) mkdirSync(path);
+	// The tracker lives in owned scratch, where the shim runs native br without policy (SHIMHERMETIC1).
+	// Declaring the scratch root itself as the caller workspace keeps each handoff a fleet write: no
+	// tracker sits under its var/agent-tmp.
 	const env: Record<string, string> = {
 		HOME: scratch.path, TMPDIR: scratch.path, XDG_STATE_HOME: join(scratch.path, "state"),
 		XDG_CONFIG_HOME: join(scratch.path, "config"), PATH: `${bin}:${process.env.PATH ?? ""}`,
 		AGENT_NAME: "HandoffAuthor", BR_REAL: backend, PYTHONDONTWRITEBYTECODE: "1",
 		GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_COUNT: "0",
+		OMP_KIT_CASE_CWD: scratch.path,
 	};
 	const checked = async (argv: string[], cwd = tracker) => {
 		const result = await run(argv, { cwd, env, deadline_s: fixtureDeadlineS(30), max_output_bytes: 4 << 20 });
@@ -437,7 +439,6 @@ async function handoffRepo(companion = false, storegate = false) {
 		symlinkSync(process.execPath, join(scratch.path, ".bun", "bin", "bun"));
 		writeFileSync(join(bin, "am"), `#!/bin/sh
 case "$1:$2" in
-  agents:show) printf '{"name":"HandoffAuthor"}\\n' ;;
   file_reservations:conflicts) printf 'No conflicts detected.\\n' ;;
   *) exit 9 ;;
 esac
@@ -715,11 +716,13 @@ async function pushCheckHandoffRepo(checkBody: string) {
 	const origin = join(scratch.path, "origin.git");
 	const backend = nativeBr();
 	for (const path of [tracker, code, bin]) mkdirSync(path);
+	// As in handoffRepo: the declared caller workspace keeps this owned-scratch tracker a fleet write.
 	const env: Record<string, string> = {
 		HOME: scratch.path, TMPDIR: scratch.path, XDG_STATE_HOME: join(scratch.path, "state"),
 		XDG_CONFIG_HOME: join(scratch.path, "config"), PATH: `${bin}:${process.env.PATH ?? ""}`,
 		AGENT_NAME: "HandoffAuthor", BR_REAL: backend, PYTHONDONTWRITEBYTECODE: "1",
 		GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_COUNT: "0",
+		OMP_KIT_CASE_CWD: scratch.path,
 	};
 	const checked = async (argv: string[], cwd = tracker) => {
 		const result = await run(argv, { cwd, env, deadline_s: fixtureDeadlineS(30), max_output_bytes: 4 << 20 });
@@ -734,7 +737,6 @@ async function pushCheckHandoffRepo(checkBody: string) {
 		symlinkSync(process.execPath, join(scratch.path, ".bun", "bin", "bun"));
 		writeFileSync(join(bin, "am"), `#!/bin/sh
 case "$1:$2" in
-  agents:show) printf '{"name":"HandoffAuthor"}\\n' ;;
   file_reservations:conflicts) printf 'No conflicts detected.\\n' ;;
   *) exit 9 ;;
 esac
@@ -987,8 +989,8 @@ function fixtureOwnerFields(text: string): Record<string, string> {
 	}));
 }
 
-test.each(["identity-unset", "unregistered-actor", "json-owner"] as const)(
-	"SHIMHERMETIC1 native init/create work for an owned %s fixture", async (mode: "identity-unset" | "unregistered-actor" | "json-owner") => {
+test.each(["identity-unset", "pane-identity", "json-owner"] as const)(
+	"SHIMHERMETIC1 native init/create work for an owned %s fixture", async (mode: "identity-unset" | "pane-identity" | "json-owner") => {
 		const fixture = hermeticFixture();
 		try {
 			if (mode === "json-owner") {
@@ -996,7 +998,7 @@ test.each(["identity-unset", "unregistered-actor", "json-owner"] as const)(
 				writeFileSync(owner, `\ufeff${JSON.stringify(fixtureOwnerFields(readFileSync(owner, "utf8")))}\ufeff`);
 			}
 			expect(callerScratchRoot(fixture.path, root)).toBe(fixture.path);
-			const env = mode === "unregistered-actor" ? { ...fixture.env, AGENT_NAME: "UnregisteredPane" } : fixture.env;
+			const env = mode === "pane-identity" ? { ...fixture.env, AGENT_NAME: "FixturePane" } : fixture.env;
 			const initialized = await hermeticCall(fixture, ["init", "--prefix", "hx"], { env });
 			expect(initialized.output).not.toContain("BR_SHIM_IDENTITY_REQUIRED");
 			expect(initialized.rc).toBe(0);
@@ -1174,7 +1176,6 @@ async function nativeLeaseFixture(priority = 2): Promise<LeaseFixture> {
 	// The external authority supplies lease states; every database operation is native br.
 	writeFileSync(join(fixture.path, "bin/am"), `#!/bin/sh
 case "$1:$2" in
- agents:show) printf '{"name":"LeasePeer"}\\n' ;;
  file_reservations:conflicts)
   case "\${AM_LEASE_MODE:-none}" in
    none) printf 'No conflicts detected.\\n' ;;
@@ -1367,7 +1368,6 @@ async function noticeFixture(): Promise<NoticeFixture> {
 		AM_NOTICE_MODE: "notice-clean" };
 	writeFileSync(join(fixture.path, "bin/am"), `#!/bin/sh
 case "$1:$2" in
- agents:show) printf '{"name":"NoticePeer"}\\n' ;;
  file_reservations:conflicts)
   case "\${AM_NOTICE_MODE:-notice-clean}" in
    notice-clean) printf 'project fixture-project is not registered in this mailbox, so it has no reservations; check the project name\\nNo conflicts detected.\\nreservation_read_attestation: fixture-notice-clean\\n' ;;
@@ -1445,10 +1445,11 @@ test("TRACKERLEASE1 lease: disabling the explicit-flush guard exposes the same n
 
 /* SHIMCHAIN1 (ompkit-fp72.120.16.247): a pane shim ahead of a grade_wave grader dispatcher whose BAKED_REAL is a pane
    shim. The dispatcher is a fixture shaped like grade_wave's header (BAKED_* lines, identity reset, exec of BAKED_REAL);
-   the backend records each call and touches no tracker; `am` refuses every identity and records which one it judged.
-   Each shim is this checkout's exact br-shim.sh bytes, copied alone into its directory: with no br-fixture-scope.py
-   beside it no tracker can be an owned fixture, every write meets the reservation check, and a call starts no Python
-   except the dispatcher (run without site imports), so the cases stay cheap at the load gate's concurrency. */
+   the backend records each call and touches no tracker; `am` refuses every read and records the pane identity that
+   asked. Each shim is this checkout's exact br-shim.sh bytes, copied alone into its directory: with no
+   br-fixture-scope.py beside it no tracker can be an owned fixture, every write meets the reservation check, and a call
+   starts no Python except the dispatcher (run without site imports), so the cases stay cheap at the load gate's
+   concurrency. */
 const SHIMCHAIN_START = "# SHIMCHAIN1 (";
 const SHIMCHAIN_END = "# SHIMHELP1 (";
 
@@ -1469,7 +1470,7 @@ function shimChainFixture(delegate: "pane-shim" | "backend") {
 	install(mutant, shimSource.slice(0, start) + shimSource.slice(end));
 	const brLog = join(scratch.path, "backend.log"), amLog = join(scratch.path, "am.log");
 	writeFileSync(join(backend, "br"), `#!/bin/sh\nprintf '%s|%s\\n' "\${AGENT_NAME-}" "$*" >> "$BR_LOG"\nprintf '[{"id":"fx-1"}]\\n'\n`, { mode: 0o755 });
-	writeFileSync(join(tools, "am"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$AM_LOG"\nprintf 'fixture mail refuses every identity\\n' >&2\nexit 2\n`, { mode: 0o755 });
+	writeFileSync(join(tools, "am"), `#!/bin/sh\nprintf '%s|%s\\n' "\${AGENT_NAME-}" "$*" >> "$AM_LOG"\nprintf 'fixture mail refuses every read\\n' >&2\nexit 2\n`, { mode: 0o755 });
 	const system = "/usr/bin:/bin";
 	const py = (value: string) => { if (value.includes("'")) throw new Error("SHIMCHAIN1 fixture path holds a quote"); return `'${value}'`; };
 	const bakedReal = delegate === "pane-shim" ? join(inner, "br") : join(backend, "br");
@@ -1508,8 +1509,8 @@ test("SHIMCHAIN1 planted: pane shim ahead of a shim-bound dispatcher reads under
 		f.reset();
 		const write = await f.call(join(f.pane, "br"), ["--db", join(f.foreign, ".beads/beads.db"), "update", "fx-1", "--add-label", "probe"]);
 		expect({ rc: write.rc, incomplete: write.incomplete }, write.output).toEqual({ rc: 4, incomplete: false });
-		expect(write.output).toContain("BR_SHIM_RESERVATION_UNKNOWN Agent Mail cannot verify GraderBaked");
-		expect(write.judged.map(line => line.split(" ").at(-1))).toEqual(["GraderBaked"]);
+		expect(write.output).toContain("BR_SHIM_RESERVATION_UNKNOWN Agent Mail reservation read failed");
+		expect(write.judged.map(line => line.split("|")[0])).toEqual(["GraderBaked"]);
 		expect(write.backend).toEqual([]);
 	} finally { f.scratch.cleanup(); }
 }, CASE_BUDGET_MS);
@@ -1523,7 +1524,7 @@ test("SHIMCHAIN1 control: the dispatcher first is unchanged; a dispatcher whose 
 		first.reset();
 		const write = await first.call(join(first.dispatch, "br"), ["--db", join(first.foreign, ".beads/beads.db"), "update", "fx-1", "--add-label", "probe"], first.dispatch);
 		expect(write.rc, write.output).toBe(4);
-		expect(write.judged.map(line => line.split(" ").at(-1))).toEqual(["GraderBaked"]);
+		expect(write.judged.map(line => line.split("|")[0])).toEqual(["GraderBaked"]);
 		expect(write.backend).toEqual([]);
 	} finally { first.scratch.cleanup(); }
 	const direct = shimChainFixture("backend");
@@ -1534,8 +1535,8 @@ test("SHIMCHAIN1 control: the dispatcher first is unchanged; a dispatcher whose 
 		direct.reset();
 		const write = await direct.call(join(direct.pane, "br"), ["--db", join(direct.foreign, ".beads/beads.db"), "update", "fx-1", "--add-label", "probe"]);
 		expect(write.rc, write.output).toBe(4);
-		expect(write.output).toContain("Agent Mail cannot verify ShellPane");
-		expect(write.judged.map(line => line.split(" ").at(-1))).toEqual(["ShellPane"]);
+		expect(write.output).toContain("BR_SHIM_RESERVATION_UNKNOWN Agent Mail reservation read failed");
+		expect(write.judged.map(line => line.split("|")[0])).toEqual(["ShellPane"]);
 		expect(write.backend).toEqual([]);
 	} finally { direct.scratch.cleanup(); }
 }, CASE_BUDGET_MS);
