@@ -100,10 +100,12 @@ def peer(work, config, role):
         if role == "peer":
             if result.get("binding", {}).get("binding") != "verified-live":
                 raise RuntimeError("NATIVE_PEER_NOT_QUALIFIED")
+            # SHIMREL1: the shim reads tracker custody from the Board, so the foreign lease
+            # this case plants is a Board reservation held under the peer's own identity.
             lease = capture(
-                [config["am"], "file_reservations", "reserve", work, actor,
-                 ".beads/beads.db", "--exclusive", "--ttl", "120",
-                 "--reason", "owned native actor boundary fixture"], env, work,
+                [config["kit"], "reserve", ".beads/beads.db",
+                 "--reason", "owned native actor boundary fixture", "--project", work, "--json"],
+                {**env, "AGENT_NAME": actor}, work,
             )
             result["lease_exit"] = lease.returncode
             if lease.returncode:
@@ -127,7 +129,8 @@ def peer(work, config, role):
     if role == "peer" and "harness_error" not in result:
         subprocess.run(["tmux", "-S", config["socket"], "wait-for", "peer-done"],
                        check=True, timeout=60)
-        released = capture([config["am"], "file_reservations", "release", work, actor], env, work)
+        released = capture([config["kit"], "release", "--all", "--project", work, "--json"],
+                           {**env, "AGENT_NAME": actor}, work)
         if released.returncode:
             raise RuntimeError("NATIVE_PEER_RELEASE_FAILED")
 
@@ -249,12 +252,13 @@ def native_cases(work, config):
         refused("another-live-pane", ["sh", script, "--agent", peer_value["actor"],
                                      "--project", work, "--kit-root", root], borrowed)
         def lease_rows():
-            listed = capture([config["am"], "file_reservations", "list", work], env, work)
+            listed = capture([config["kit"], "reservations", "--project", work, "--json"],
+                             {**env, "AGENT_NAME": "LeaseReader"}, work)
             if listed.returncode:
                 raise RuntimeError("NATIVE_LEASE_READ_FAILED")
-            rows = [tuple(line.split()) for line in listed.stdout.splitlines()
-                    if line.split() and line.split()[0].isdecimal()]
-            if not any(peer_value["actor"] in row for row in rows):
+            holds = json.loads(listed.stdout).get("data", {}).get("holds", [])
+            rows = [(str(hold.get("id")), str(hold.get("path")), str(hold.get("holder"))) for hold in holds]
+            if not any(peer_value["actor"] == row[2] for row in rows):
                 raise RuntimeError("NATIVE_LEASE_POSITIVE_CONTROL_MISSING")
             return rows
         leases_before = lease_rows()
@@ -327,9 +331,9 @@ if mode.startswith("--native"):
         else:
             peer(work, config, mode.removeprefix("--native-"))
         sys.exit(0)
-    dependencies = {name: shutil.which(name) for name in ("am", "br", "tmux", "lsof")}
+    dependencies = {name: shutil.which(name) for name in ("am", "br", "tmux", "lsof", "omp-kit")}
     if not all(dependencies.values()):
-        print("UNSUPPORTED: native acceptance requires am, br, tmux and lsof")
+        print("UNSUPPORTED: native acceptance requires am, br, tmux, lsof and omp-kit")
         sys.exit(77)
     work = root / "var" / "agent-tmp" / f"actor-native.{os.getpid()}"
     work.mkdir(parents=True)
@@ -338,9 +342,16 @@ if mode.startswith("--native"):
         f"pid={os.getpid()}\nlabel=actor-native\nrepo={root}\n"
         f"created={datetime.datetime.now(datetime.timezone.utc).isoformat()}\n", encoding="utf-8")
     config = {"am": dependencies["am"], "br": os.environ.get("BR_REAL", dependencies["br"]),
+              "kit": dependencies["omp-kit"],
               "socket": str(work / "s"), "mutate": "--mutant-binding" in sys.argv[3:]}
     (work / "config.json").write_text(json.dumps(config), encoding="utf-8")
     env = native_env(work, config)
+    # The shim's custody backend must answer before any lease case can mean anything.
+    probe = capture([config["kit"], "reservations", "--project", str(work), "--json"],
+                    {**env, "AGENT_NAME": "BoardProbe"}, work)
+    if probe.returncode:
+        print("UNSUPPORTED: native acceptance requires a reachable Board")
+        sys.exit(77)
     server_pid = None
     try:
         started = capture(

@@ -11,6 +11,7 @@ export interface ReservationRequest {
 	reason?: string;
 	ttl?: number;
 	checkStaged?: boolean;
+	paths?: readonly string[];
 	holder?: string;
 }
 
@@ -40,7 +41,10 @@ function stagedPaths(root: string): string[] {
 export async function runReservation(req: ReservationRequest, board: BoardReservations = new BoardReservations()): Promise<ReservationOutcome> {
 	const holder = req.holder ?? process.env.AGENT_NAME ?? "";
 	const root = projectRoot(req.project);
-	const needHolder = req.verb !== "reservations" || req.checkStaged;
+	if (req.paths?.length && req.checkStaged) {
+		return { code: 1, data: { overall: "REFUSED" }, error: { code: "PATH_AND_STAGED", message: "--path judges named paths; --check-staged judges the index", remediation: "Pass one of --path or --check-staged; nothing was read." } };
+	}
+	const needHolder = req.verb !== "reservations" || req.checkStaged || Boolean(req.paths?.length);
 	if (needHolder && !holder) {
 		return { code: 1, data: { overall: "REFUSED" }, error: { code: "AGENT_NAME_REQUIRED", message: "AGENT_NAME names the holder", remediation: "Run from a seat with AGENT_NAME set; nothing was changed." } };
 	}
@@ -58,6 +62,14 @@ export async function runReservation(req: ReservationRequest, board: BoardReserv
 		if (req.verb === "release") {
 			const released = await board.release(project, holder, req.globs);
 			return { code: 0, data: { overall: released > 0 ? "CHANGED" : "UNCHANGED", channel, released } };
+		}
+		if (req.paths?.length) {
+			const verdicts = await board.checkMany(project, holder, req.paths);
+			const rows = req.paths.map((path, index) => {
+				const verdict = verdicts[index]!;
+				return { path, covered: verdict.covered, conflicts: verdict.conflicts.map((hold) => ({ id: hold.id, holder: hold.holder, path: hold.path, exclusive: hold.exclusive, until: new Date(hold.until).toISOString() })) };
+			});
+			return { code: 0, data: { overall: "OK", channel, verdicts: rows } };
 		}
 		if (req.checkStaged) {
 			const refused: Array<{ path: string; holders: string[] }> = [];

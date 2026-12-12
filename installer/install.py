@@ -1097,6 +1097,31 @@ def record_verified_release(prefix, version, asset):
         Path(temporary).unlink(missing_ok=True)
 
 
+def install_agent_shim(target):
+    """Link the pane br shim from the release just installed (SHIMREL1, ompkit-ch2dv.1).
+
+    The link is <data home>/omp-kit/agent-bin/br; it must name this release's
+    scripts/br-shim.sh, never a development checkout. A fixture archive that does not carry
+    the step, or an install with no HOME, says so instead of guessing a location."""
+    script = target / "scripts" / "install-agent-bin.sh"
+    if not script.is_file():
+        print("agent shim: release carries no scripts/install-agent-bin.sh; not linked", file=sys.stderr)
+        return
+    home = os.environ.get("HOME", "")
+    if not os.path.isabs(home):
+        print("agent shim: HOME is unset; not linked", file=sys.stderr)
+        return
+    env = {"PATH": os.defpath, "HOME": home}
+    if os.environ.get("XDG_DATA_HOME"):
+        env["XDG_DATA_HOME"] = os.environ["XDG_DATA_HOME"]
+    result = _run(["sh", str(script), "--kit-root", str(target), "--home", home],
+                  cwd=str(target), env=env, deadline_s=30, max_output_bytes=1024 * 1024)
+    if result.rc != 0:
+        detail = result.stderr.decode("utf-8", "replace").strip()
+        raise ValueError("agent shim install failed: " + (detail or "rc=" + str(result.rc)))
+    print("agent shim: " + result.stdout.decode("utf-8", "replace").strip())
+
+
 def install(index_path, version, platform, archive, prefix, dry_run, *, release_sibling=False):
     asset = index_asset(index_path, version, platform)
     if Path(archive).name != asset["filename"]:
@@ -1196,6 +1221,7 @@ def install(index_path, version, platform, archive, prefix, dry_run, *, release_
         finally:
             if candidate.is_symlink():
                 candidate.unlink()
+    install_agent_shim(target)
     if release_sibling:
         print("verified release: archive_sha256=" + asset["sha256"] + " bundle_sha256=" + sha(bundle_data)
               + " source_sha=" + source_digest)

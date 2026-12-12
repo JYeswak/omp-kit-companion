@@ -92,12 +92,17 @@ async function fixture(agents: string[]) {
 	writeFileSync(join(dir, "roster.json"), JSON.stringify(ROSTER));
 // Only the agent registry and mail transport are fixture adapters. Guard,
 // publication checks, tracker database and the resulting transition are real.
+	// SHIMREL1: the shim reads tracker custody from the Board; the kit answer below is
+	// that read. Agent Mail remains only for the registry and mail transport.
+	writeFileSync(join(bin, "omp-kit"), `#!/bin/sh
+[ "$1" = reservations ] || exit 9
+printf '{"status":"OK","data":{"overall":"OK","verdicts":[{"path":".beads/issues.jsonl","covered":false,"conflicts":[]},{"path":".beads/beads.db","covered":false,"conflicts":[]}]}}\\n'
+`, { mode: 0o755 });
 	writeFileSync(join(bin, "am"), `#!${process.execPath}
 const fs = require("node:fs");
 const a = process.argv.slice(2);
 if (a[0] === "agents" && a[1] === "show") console.log(JSON.stringify({name:process.env.AGENT_NAME}));
 else if (a[0] === "agents" && a[1] === "list") console.log(process.env.AM_FIXTURE_AGENTS || "[]");
-else if (a[0] === "file_reservations" && a[1] === "conflicts") console.log("No conflicts detected.");
 else if (a[0] === "mail" && a[1] === "send") { fs.appendFileSync(process.env.AM_MAIL_LOG, a.join("\\n") + "\\n---\\n"); console.log("sent"); }
 else process.exit(9);
 `, { mode: 0o755 });

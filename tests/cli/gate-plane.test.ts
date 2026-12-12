@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFlywheelHost } from "../fleet-guard/kit-flywheel-host.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { inspectAgentBrShimPath, inspectGatePlane, projectAgentBrShimPath } from "../../src/gate-plane.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
 
 const kitRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const scripts = join(kitRoot, "scripts");
@@ -34,16 +35,24 @@ function fixtureBr(rows: Record<string, Record<string, unknown>>): string {
 
 type SeatLayout = "source" | "installed-release";
 
-function fixtureShim(base: string, layout: SeatLayout): string {
-	if (layout === "source") return join(scripts, "br-shim.sh");
-	const installedScripts = join(base, "release", "scripts");
+/** The release root a seat at this layout runs from, and the shim link it installs. */
+function fixtureShim(base: string, layout: SeatLayout): { root: string; shim: string } {
+	if (layout === "source") return { root: kitRoot, shim: join(scripts, "br-shim.sh") };
+	const release = join(base, "release");
+	const installedScripts = join(release, "scripts");
 	mkdirSync(installedScripts, { recursive: true });
 	for (const name of readdirSync(scripts)) {
-		if (name !== "br-shim.sh") symlinkSync(join(scripts, name), join(installedScripts, name));
+		if (name === "br-shim.sh") writeFileSync(join(installedScripts, name), readFileSync(join(scripts, name)), { mode: 0o755 });
+		else symlinkSync(join(scripts, name), join(installedScripts, name));
 	}
-	const shim = join(installedScripts, "br-shim.sh");
-	writeFileSync(shim, readFileSync(join(scripts, "br-shim.sh")), { mode: 0o755 });
-	return shim;
+	mkdirSync(join(release, "src"), { recursive: true });
+	// A symlink would resolve Bun.main back into the checkout; a wrapper keeps the entrypoint
+	// inside this release so doctor's release root is the fixture's, as an installed seat's is.
+	writeFileSync(join(release, "src", "cli.ts"), `import { runCli } from ${JSON.stringify(join(kitRoot, "src", "cli.ts"))};
+export { runCli };
+if (import.meta.main) process.exitCode = await runCli(process.argv.slice(2));
+`, { mode: 0o755 });
+	return { root: release, shim: join(installedScripts, "br-shim.sh") };
 }
 
 test.each(["source", "installed-release"] as const)("GATEPLANE1: %s session-start PATH makes Python br enforce review, claim, and create on owned fixtures", async (layout: SeatLayout) => {
@@ -76,17 +85,23 @@ test.each(["source", "installed-release"] as const)("GATEPLANE1: %s session-star
 		writeFileSync(marker, "");
 		writeFileSync(fleetConfig, JSON.stringify({ sessions: [] }));
 		const fakeBr = join(fakebin, "br");
-		const fakeAm = join(fakebin, "am");
 		writeFileSync(fakeBr, fixtureBr(rows));
 		chmodSync(fakeBr, 0o755);
-		writeFileSync(fakeAm, "#!/bin/sh\ncase \"${1:-}:${2:-}\" in\n\tagents:show) printf '{}\\n' ;;\n\tfile_reservations:conflicts) printf 'No conflicts detected.\\n' ;;\n\t*) exit 2 ;;\nesac\n");
-		chmodSync(fakeAm, 0o755);
-		// Keep native claim admission on this candidate, not an older installed CLI.
+		// Keep native claim admission on this candidate, not an older installed CLI. The shim's
+		// Board read (SHIMREL1) is answered here: no other seat holds the fixture tracker, and
+		// no Agent Mail binary exists on this PATH.
 		writeFileSync(join(fakebin, "omp-kit"), `#!${process.execPath}
 import { runCli } from ${JSON.stringify(join(kitRoot, "src/cli.ts"))};
-process.exitCode = await runCli(process.argv.slice(2));
+const argv = process.argv.slice(2);
+if (argv[0] === "reservations") {
+	const paths = argv.flatMap((arg, index) => arg === "--path" ? [argv[index + 1] ?? ""] : []);
+	console.log(JSON.stringify({ status: "OK", data: { overall: "OK", verdicts: paths.map(path => ({ path, covered: false, conflicts: [] })) } }));
+} else {
+	process.exitCode = await runCli(argv);
+}
 `, { mode: 0o755 });
-		symlinkSync(fixtureShim(base, layout), join(bindir, "br"));
+		const seat = fixtureShim(base, layout);
+		symlinkSync(seat.shim, join(bindir, "br"));
 
 		const originalPath = process.env.PATH ?? "";
 		const env: Record<string, string | undefined> = {
@@ -111,6 +126,9 @@ process.exitCode = await runCli(process.argv.slice(2));
 
 		const host = await createFlywheelHost(base, { env, home });
 		await host.emit("session_start", { type: "session_start" }, host.ctx(project));
+		// The host runs from the checkout, so it can only project the checkout's release link. An
+		// installed-release seat is simulated by putting that release's link first on PATH.
+		if (env.PATH?.split(delimiter)[0] !== bindir) env.PATH = [bindir, ...(env.PATH ?? "").split(delimiter)].join(delimiter);
 		const review = await runPythonBr(project, env, ["br", "update", "review-unticked", "--status", "in_review", "--db", database, "--actor", agent]);
 		expect(review.rc, `${review.stderr}${review.stdout}`).toBe(4);
 		expect(review.stderr).toContain("AC_UNTICKED_BUILD_LANDED");
@@ -126,9 +144,9 @@ process.exitCode = await runCli(process.argv.slice(2));
 
 		const cliEnv = Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
 		const doctor = await run([
-			process.execPath, "run", "--no-env-file", "--config=/dev/null", join(kitRoot, "src/cli.ts"),
+			process.execPath, "run", "--no-env-file", "--config=/dev/null", join(seat.root, "src/cli.ts"),
 			"doctor", "--scope", "gates", "--json",
-		], { cwd: kitRoot, deadline_s: 60, env: cliEnv });
+		], { cwd: seat.root, deadline_s: fixtureDeadlineS(60), env: cliEnv });
 		expect(doctor.rc).toBe(0);
 		const body = JSON.parse(decode(doctor.stdout)) as {
 			data: { findings: { component: string; status: string; reason: string; evidence?: Record<string, unknown> }[] };
@@ -156,6 +174,8 @@ process.exitCode = await runCli(process.argv.slice(2));
 				control: { rc: 0, admitted: true },
 			},
 		}));
+		// SHIMREL1: the link must name this release's shim. A byte-identical copy outside it is
+		// a non-release path, so a checkout's or another release's bytes can never pass as ours.
 		const equivalentDir = join(base, "release", "scripts");
 		mkdirSync(equivalentDir, { recursive: true });
 		const equivalentShim = join(equivalentDir, "br-shim.sh");
@@ -163,13 +183,15 @@ process.exitCode = await runCli(process.argv.slice(2));
 		const equivalentHome = join(base, "release-home");
 		const equivalentBindir = join(equivalentHome, ".local", "share", "omp-kit", "agent-bin");
 		mkdirSync(equivalentBindir, { recursive: true });
-		symlinkSync(equivalentShim, join(equivalentBindir, "br"));
+		const releaseShim = join(scripts, "br-shim.sh");
+		symlinkSync(releaseShim, join(equivalentBindir, "br"));
 		expect(inspectAgentBrShimPath({ PATH: equivalentBindir }, equivalentHome, scripts)).toEqual({ ok: true, bindir: equivalentBindir });
+		unlinkSync(join(equivalentBindir, "br"));
 
-		writeFileSync(equivalentShim, `${readFileSync(equivalentShim, "utf8")}\n# different shim\n`);
+		symlinkSync(equivalentShim, join(equivalentBindir, "br"));
 		const differentShim = inspectAgentBrShimPath({ PATH: equivalentBindir }, equivalentHome, scripts);
 		expect(differentShim.ok).toBe(false);
-		if (!differentShim.ok) expect(differentShim.reason).toContain("content differs from this release");
+		if (!differentShim.ok) expect(differentShim.reason).toContain("points at");
 		const projectedEnv = { PATH: fakebin };
 		expect(projectAgentBrShimPath(projectedEnv, equivalentHome, scripts).ok).toBe(false);
 		expect(projectedEnv.PATH).toBe(fakebin);
@@ -179,7 +201,7 @@ process.exitCode = await runCli(process.argv.slice(2));
 			env: { ...env, HOME: equivalentHome, PATH: [equivalentBindir, fakebin, originalPath].join(delimiter) },
 		});
 		expect(differentPlane.status).toBe("FAIL");
-		expect(differentPlane.reason).toContain("content differs from this release");
+		expect(differentPlane.reason).toContain("points at");
 		expect(differentPlane.evidence?.probe).toBe("not-run");
 	} finally {
 		owned.cleanup();
@@ -195,7 +217,8 @@ test.each(["source", "installed-release"] as const)("GATEPLANE1: %s gates scope 
 		const versionLog = join(external, "omp-version.log");
 		mkdirSync(bindir, { recursive: true });
 		mkdirSync(external, { recursive: true });
-		symlinkSync(fixtureShim(owned.path, layout), join(bindir, "br"));
+		const seat = fixtureShim(owned.path, layout);
+		symlinkSync(seat.shim, join(bindir, "br"));
 		writeFileSync(join(external, "omp"), '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "${0%/*}/omp-version.log"\nprintf \'%s\\n\' \'not-a-version\'\n', { mode: 0o755 });
 		const env = Object.fromEntries(Object.entries({
 			...process.env, HOME: home, AGENT_NAME: "GateScope",
@@ -204,16 +227,17 @@ test.each(["source", "installed-release"] as const)("GATEPLANE1: %s gates scope 
 			PATH: [bindir, external, process.env.PATH ?? ""].join(delimiter),
 		}).filter((entry): entry is [string, string] => entry[1] !== undefined));
 		const doctorCommand = [
-			process.execPath, "run", "--no-env-file", "--config=/dev/null", join(kitRoot, "src/cli.ts"), "doctor",
+			process.execPath, "run", "--no-env-file", "--config=/dev/null", join(seat.root, "src/cli.ts"), "doctor",
 		];
 		const gates = await run([...doctorCommand, "--scope", "gates", "--json"],
-			{ cwd: kitRoot, deadline_s: 30, env });
+			{ cwd: seat.root, deadline_s: fixtureDeadlineS(30), env });
 		expect(gates.rc).toBe(0);
 		const gateBody = JSON.parse(decode(gates.stdout)) as { data: { findings: { component: string; status: string }[] } };
-		expect(gateBody.data.findings.find(row => row.component === "gates")?.status).toBe("OK");
+		const gateFinding = gateBody.data.findings.find(row => row.component === "gates");
+		expect(gateFinding?.status, JSON.stringify(gateFinding)).toBe("OK");
 		expect(existsSync(versionLog)).toBe(false);
 
-		const omp = await run([...doctorCommand, "--scope", "omp", "--json"], { cwd: kitRoot, deadline_s: 30, env });
+		const omp = await run([...doctorCommand, "--scope", "omp", "--json"], { cwd: seat.root, deadline_s: fixtureDeadlineS(30), env });
 		expect(omp.rc).toBe(0);
 		const ompBody = JSON.parse(decode(omp.stdout)) as { data: { findings: { component: string }[] } };
 		expect(ompBody.data.findings.map(row => row.component)).toEqual(["omp"]);

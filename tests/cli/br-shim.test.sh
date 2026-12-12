@@ -71,38 +71,44 @@ PY
 fi
 exit 0
 EOF
+chmod +x "$TMP/realbin/br"
+# SHIMREL1: the retired Agent Mail CLI is a trap, not an answer. Any `am` call fails the write
+# it was made for and is recorded, so a reintroduced Agent Mail dependency cannot pass silently.
 cat > "$TMP/realbin/am" <<'EOF'
 #!/bin/sh
-printf '<%s>' "${AM_FAKE_MODE:-clear}" >> "$AM_LOG"
-for arg do printf ' <%s>' "$arg" >> "$AM_LOG"; done
-printf '\n' >> "$AM_LOG"
-mode=${AM_FAKE_MODE:-clear}
-case "$mode:$1:$2" in
-	query-fail:file_reservations:conflicts) printf 'AM_UNAVAILABLE\n' >&2; exit 7 ;;
-	foreign:file_reservations:conflicts)
-		[ "$3" = "$AM_EXPECTED_PROJECT" ] || { printf 'wrong project\n' >&2; exit 9; }
-		printf '1 conflict(s) found:\nPATH HOLDER PATTERN EXPIRES\n.beads/beads.db OtherWorker .beads/beads.db 2099-12-31T23:59:59Z\n'
-		exit 0 ;;
-	own:file_reservations:conflicts)
-		[ "$3" = "$AM_EXPECTED_PROJECT" ] || { printf 'wrong project\n' >&2; exit 9; }
-		printf '1 conflict(s) found:\nPATH HOLDER PATTERN EXPIRES\n.beads/issues.jsonl TestShim .beads/issues.jsonl 2099-12-31T23:59:59Z\n'
-		exit 0 ;;
-	foreign:file_reservations:list)
-		[ "$3" = "$AM_EXPECTED_PROJECT" ] || { printf 'wrong project\n' >&2; exit 9; }
-		printf 'ID PATTERN AGENT EXPIRES REASON\n42 .beads/beads.db OtherWorker 2099-12-31T23:59:59Z fixture\n'
-		exit 0 ;;
-	*:file_reservations:conflicts)
-		[ "$3" = "$AM_EXPECTED_PROJECT" ] || { printf 'wrong project\n' >&2; exit 9; }
-		printf 'No conflicts detected.\n'
-		exit 0 ;;
-	*:file_reservations:list)
-		printf 'ID PATTERN AGENT EXPIRES REASON\n'
-		exit 0 ;;
-	*) printf 'unexpected Agent Mail command\n' >&2; exit 99 ;;
-esac
+printf '%s\n' "$*" >> "$AM_TRAP_LOG"
+printf 'Agent Mail is retired\n' >&2
+exit 99
 EOF
 chmod +x "$TMP/realbin/am"
-chmod +x "$TMP/realbin/br"
+# SHIMREL1: the shim reads tracker custody from the Board through the kit's own verb. There is
+# no `am` answer here: an Agent Mail call would be command-not-found or this trap.
+cat > "$TMP/sendbin/omp-kit" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "preflight" ]; then
+	exec "$BUN_BIN" --no-env-file --config=/dev/null "$REPO_ROOT/src/cli.ts" "$@"
+fi
+printf '%s\n' "$@" >> "$OMP_KIT_SEND_LOG"
+if [ "${1:-}" = "reservations" ]; then
+	mode=${BR_SHIM_RESERVATION_MODE:-clear}
+	case "$mode" in
+		slow) sleep 10 ;;
+		query-fail) printf 'simulated Board failure\n' >&2; exit 1 ;;
+		foreign-db)
+			project=
+			prev=
+			for arg do
+				[ "$prev" = "--project" ] && project=$arg
+				prev=$arg
+			done
+			[ "$project" = "$BR_SHIM_EXPECTED_PROJECT" ] || { printf 'wrong project: %s\n' "$project" >&2; exit 9; }
+			printf '{"status":"OK","data":{"overall":"OK","verdicts":[{"path":".beads/issues.jsonl","covered":false,"conflicts":[]},{"path":".beads/beads.db","covered":false,"conflicts":[{"id":"42","holder":"OtherWorker","path":".beads/beads.db","exclusive":true,"until":"2099-12-31T23:59:59.000Z"}]}]}}\n'
+			exit 0 ;;
+	esac
+	printf '{"status":"OK","data":{"overall":"OK","verdicts":[{"path":".beads/issues.jsonl","covered":false,"conflicts":[]},{"path":".beads/beads.db","covered":false,"conflicts":[]}]}}\n'
+fi
+EOF
+chmod +x "$TMP/sendbin/omp-kit"
 ln -s "$SHIM" "$TMP/shimbindir/br"
 printf '{"id":"X","status":"in_progress","assignee":"OtherWorker","labels":[]}' > "$TMP/bead.json"
 export BR_GUARD_JSON_FILE="$TMP/bead.json"
@@ -137,23 +143,18 @@ br_create_valid() {
 printf '{"issues":[],"total":0,"offset":0,"has_more":false}\n' > "$BR_CREATE_FIXTURE"
 BUN_BIN=$(command -v bun || true)
 export BUN_BIN REPO_ROOT
-cat > "$TMP/sendbin/omp-kit" <<'EOF'
-#!/bin/sh
-if [ "${1:-}" = "preflight" ]; then
-	exec "$BUN_BIN" --no-env-file --config=/dev/null "$REPO_ROOT/src/cli.ts" "$@"
-fi
-printf '%s\n' "$@" >> "$OMP_KIT_SEND_LOG"
-printf '{"status":"OK","overall":"OK"}\n'
-EOF
-chmod +x "$TMP/sendbin/omp-kit"
 export OMP_KIT_SEND_LOG="$TMP/send.log"
 export OMP_KIT_FLEET_WATCH_CONFIG="$TMP/fleet-watch.json"
 printf '{"sessions":[{"repo":"%s","coordinatorSession":"fixture-director","coordinatorPane":"%%57","p0Cap":1}]}\n' "$REPO_ROOT" > "$OMP_KIT_FLEET_WATCH_CONFIG"
 export BR_SHIM_TEST_ARGV="$TMP/argv"
-export AM_LOG="$TMP/am.log"
-export AM_EXPECTED_PROJECT="$REPO_ROOT"
-export AM_FAKE_MODE=clear
-# The shim resolves the Agent Mail project from the tracker path; without BEADS_DB it falls back
+# SHIMREL1: AM_LOG records every kit call, so a read command must leave it empty; the Board
+# answer mode is BR_SHIM_RESERVATION_MODE and its expected project BR_SHIM_EXPECTED_PROJECT.
+export AM_LOG="$OMP_KIT_SEND_LOG"
+export BR_SHIM_EXPECTED_PROJECT="$REPO_ROOT"
+export BR_SHIM_RESERVATION_MODE=clear
+export AM_TRAP_LOG="$TMP/am-trap.log"
+: > "$AM_TRAP_LOG"
+# The shim resolves the Board project from the tracker path; without BEADS_DB it falls back
 # to `git rev-parse --show-toplevel`, which fails in the pre-push gate's git-less archive (every
 # write case refused BR_SHIM_RESERVATION_UNKNOWN there while passing in a checkout). The archive
 # also lacks the untracked .beads directory the path branch resolves through.
@@ -243,7 +244,7 @@ got_rc=$?
 check "no-shim-passthrough" 0 "close X --actor YellowSalmon"
 
 # 6. BR_REAL is honored over PATH resolution
-export PATH="$TMP/shimbindir:$TMP/realbin:$PATH"
+export PATH="$TMP/shimbindir:$TMP/sendbin:$TMP/realbin:$PATH"
 mkdir -p "$TMP/otherbin"
 cp "$TMP/realbin/br" "$TMP/otherbin/br"
 : > "$TMP/argv"
@@ -279,7 +280,7 @@ fi
 # pwdi-handoff.test.ts; a close by the claimant must still be refused here.
 # The full in_review gate needs a complete isolated tracker fixture without
 # the checkout's opt-in pregrade policy.
-export PATH="$TMP/shimbindir:$TMP/realbin:$ORIGINAL_PATH"
+export PATH="$TMP/shimbindir:$TMP/sendbin:$TMP/realbin:$ORIGINAL_PATH"
 REVIEW_DB="$TMP/review-project/.beads/beads.db"
 mkdir -p "$TMP/review-project/.beads"
 : > "$REVIEW_DB"
@@ -289,7 +290,7 @@ EOF
 cat > "$TMP/review-other.json" <<'EOF'
 {"id":"X","title":"Review admission fixture","type":"task","issue_type":"task","status":"in_progress","priority":2,"created_at":"2026-10-30T00:00:00Z","assignee":"OtherWorker","labels":["gate"],"description":"WHAT: (a) a widget. WHY: needed.","dependencies":[],"acceptance_criteria":"- [x] [a] [build] the widget builds; planted negative: bad input is refused `true` -> rc 0\n- [ ] [v] [live] verification note, never replayed","comments":[{"id":1,"issue_id":"X","author":"OtherWorker","text":"Lesson: a review handoff needs the author lesson","created_at":"2026-10-30T00:00:00Z"}]}
 EOF
-export AM_EXPECTED_PROJECT="$TMP/review-project"
+export BR_SHIM_EXPECTED_PROJECT="$TMP/review-project"
 export BR_GUARD_JSON_FILE="$TMP/review-testshim.json"
 : > "$TMP/argv"
 br --db "$REVIEW_DB" close X > "$TMP/out" 2>&1
@@ -332,7 +333,7 @@ export BR_GUARD_JSON_FILE="$TMP/bead.json"
 br --db "$REVIEW_DB" close X > "$TMP/out" 2>&1
 got_rc=$?
 check "fresh-context-label-refused" 4 ""
-export AM_EXPECTED_PROJECT="$REPO_ROOT"
+export BR_SHIM_EXPECTED_PROJECT="$REPO_ROOT"
  
  printf '{"id":"X","status":"in_progress","assignee":"OtherWorker","labels":[]}' > "$TMP/bead.json"
  # LESSONOPTIONAL1: closing without a Lesson line warns and still reaches the real br
@@ -351,44 +352,41 @@ export AM_EXPECTED_PROJECT="$REPO_ROOT"
  got_rc=$?
  check "close-lesson-none-passes" 0 "close X --reason done, all green --transition-comment none --actor TestShim"
  
-# 9. a caller's own exclusive lease does not block its write
+# 9. SHIMREL1 identity-negative: the pane identity is the only identity; no reservation read
+# happens for another seat's --actor, and it refuses before real br.
 printf '{"id":"X","status":"in_progress","assignee":"OtherWorker","labels":[]}' > "$TMP/bead.json"
-AM_FAKE_MODE=own
 : > "$TMP/argv"
 : > "$AM_LOG"
-br update X --status open > "$TMP/out" 2>&1
+BEADS_DB="$REPO_ROOT/.beads/beads.db" br update X --status open --actor OtherWorker > "$TMP/out" 2>&1
 got_rc=$?
-recorded=$(tr '\n' ' ' < "$TMP/argv" | sed 's/ $//')
-if [ "$got_rc" = "0" ] && [ "$recorded" = "update X --status open --actor TestShim" ] \
-	&& grep -Fq '<file_reservations> <conflicts>' "$AM_LOG" \
-	&& ! grep -Fq '<file_reservations> <list>' "$AM_LOG"; then
+if [ "$got_rc" = "4" ] && [ ! -s "$TMP/argv" ] && [ ! -s "$AM_LOG" ] \
+	&& grep -Fq "BR_SHIM_ACTOR_MISMATCH" "$TMP/out"; then
 	pass=$((pass + 1))
 else
 	fail=$((fail + 1))
-	printf 'FAIL own-lease-passes: rc=%s argv<<<%s>>> am<<<%s>>>\n' "$got_rc" "$recorded" "$(cat "$AM_LOG")"
+	printf 'FAIL identity-negative [--actor OtherWorker]: rc=%s argv<<<%s>>> kit<<<%s>>> out<<<%s>>>\n' "$got_rc" "$(cat "$TMP/argv")" "$(cat "$AM_LOG")" "$(cat "$TMP/out")"
 fi
 
-# 10. Agent Mail uses the explicit --db project over BEADS_DB
+# 10. the Board read names the explicit --db project over BEADS_DB, with both tracker paths
 mkdir -p "$TMP/db-project/.beads"
-AM_FAKE_MODE=clear
-AM_EXPECTED_PROJECT="$TMP/db-project"
+BR_SHIM_RESERVATION_MODE=clear
+BR_SHIM_EXPECTED_PROJECT="$TMP/db-project"
 : > "$TMP/argv"
 : > "$AM_LOG"
 BEADS_DB="$TMP/ignored/.beads/beads.db" br --db "$TMP/db-project/.beads/beads.db" update X --status open > "$TMP/out" 2>&1
 got_rc=$?
 recorded=$(tr '\n' ' ' < "$TMP/argv" | sed 's/ $//')
 if [ "$got_rc" = "0" ] && [ "$recorded" = "--db $TMP/db-project/.beads/beads.db update X --status open --actor TestShim" ] \
-	&& grep -Fq "<$TMP/db-project>" "$AM_LOG" \
-	&& grep -Fq "<.beads/issues.jsonl>" "$AM_LOG" && grep -Fq "<.beads/beads.db>" "$AM_LOG"; then
+	&& tr '\n' ' ' < "$AM_LOG" | grep -Fq -- "--project $TMP/db-project --path .beads/issues.jsonl --path .beads/beads.db --json"; then
 	pass=$((pass + 1))
 else
 	fail=$((fail + 1))
-	printf 'FAIL db-project-and-target-paths: rc=%s argv<<<%s>>> am<<<%s>>>\n' "$got_rc" "$recorded" "$(cat "$AM_LOG")"
+	printf 'FAIL db-project-and-target-paths: rc=%s argv<<<%s>>> kit<<<%s>>>\n' "$got_rc" "$recorded" "$(cat "$AM_LOG")"
 fi
-AM_EXPECTED_PROJECT="$REPO_ROOT"
+BR_SHIM_EXPECTED_PROJECT="$REPO_ROOT"
 
-# 11. read-only commands never consult Agent Mail
-AM_FAKE_MODE=query-fail
+# 11. read-only commands never consult the Board
+BR_SHIM_RESERVATION_MODE=query-fail
 : > "$AM_LOG"
 for kind in "show X" "list" "ready" "search token" "sync --status"; do
 	: > "$TMP/argv"
@@ -400,10 +398,11 @@ for kind in "show X" "list" "ready" "search token" "sync --status"; do
 		printf 'FAIL read-only [%s]: rc=%s out<<<%s>>>\n' "$kind" "$got_rc" "$(cat "$TMP/out")"
 	fi
 done
-if [ ! -s "$AM_LOG" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL readonly-called-am: %s\n' "$(cat "$AM_LOG")"; fi
+if [ ! -s "$AM_LOG" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL readonly-called-board: %s\n' "$(cat "$AM_LOG")"; fi
 
-# 12. every mutating command refuses foreign exclusive DB custody before reaching real br
-AM_FAKE_MODE=foreign
+# 12. every mutating command refuses foreign exclusive DB custody before reaching real br;
+# only the DB path is held, so the export lease is what refuses.
+BR_SHIM_RESERVATION_MODE=foreign-db
 for kind in "create --title t" "update X --status open" "update X --status in_review" \
 	"close X" "reopen X" "comments add --message m X" "dep add X Y" "dep remove X Y" \
 	"label add X y" "label remove X y" "sync --flush-only" "delete X"; do
@@ -415,7 +414,7 @@ for kind in "create --title t" "update X --status open" "update X --status in_re
 	if [ "$got_rc" = "4" ] && [ ! -s "$TMP/argv" ] \
 		&& grep -Fq "OtherWorker" "$TMP/out" \
 		&& grep -Fq "reservation=42" "$TMP/out" \
-		&& grep -Fq "2099-12-31T23:59:59Z" "$TMP/out"; then
+		&& grep -Fq "2099-12-31T23:59:59" "$TMP/out"; then
 		pass=$((pass + 1))
 	else
 		fail=$((fail + 1))
@@ -423,26 +422,29 @@ for kind in "create --title t" "update X --status open" "update X --status in_re
 	fi
 done
 
-# 13. AMPROBE1: a write asks Agent Mail one thing, the reservation read, and never who the pane is;
-# a failed reservation read still refuses.
+# 13. SHIMREL1: a write makes exactly one Board read (plus the claim preflight each case runs:
+# this verb is `update --status`, so none) and never who the pane is; a failed read still refuses.
 for mode in clear query-fail; do
-	AM_FAKE_MODE=$mode
+	BR_SHIM_RESERVATION_MODE=$mode
 	: > "$TMP/argv"
 	: > "$AM_LOG"
 	br update X --status open > "$TMP/out" 2>&1
 	got_rc=$?
 	recorded=$(tr '\n' ' ' < "$TMP/argv" | sed 's/ $//')
-	am_calls=$(grep -c '' "$AM_LOG" || true)
+	board_calls=$(grep -c '^reservations$' "$AM_LOG" || true)
 	if [ "$mode" = clear ] && [ "$got_rc" = "0" ] && [ "$recorded" = "update X --status open --actor TestShim" ] \
-		&& [ "$am_calls" = "1" ] && grep -Fq '<file_reservations> <conflicts>' "$AM_LOG"; then
+		&& [ "$board_calls" = "1" ] \
+		&& tr '\n' ' ' < "$AM_LOG" | grep -Fq -- "--path .beads/issues.jsonl --path .beads/beads.db --json"; then
 		pass=$((pass + 1))
 	elif [ "$mode" = query-fail ] && [ "$got_rc" = "4" ] && [ ! -s "$TMP/argv" ] && grep -Fq "BR_SHIM_RESERVATION_UNKNOWN" "$TMP/out"; then
 		pass=$((pass + 1))
 	else
 		fail=$((fail + 1))
-		printf 'FAIL write-asks-only-reservations [%s]: rc=%s argv<<<%s>>> am<<<%s>>> out<<<%s>>>\n' "$mode" "$got_rc" "$recorded" "$(cat "$AM_LOG")" "$(cat "$TMP/out")"
+		printf 'FAIL write-asks-only-board [%s]: rc=%s argv<<<%s>>> kit<<<%s>>> out<<<%s>>>\n' "$mode" "$got_rc" "$recorded" "$(cat "$AM_LOG")" "$(cat "$TMP/out")"
 	fi
 done
+BR_SHIM_RESERVATION_MODE=clear
+if [ ! -s "$AM_TRAP_LOG" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL no-agent-mail-call: %s\n' "$(cat "$AM_TRAP_LOG")"; fi
 
 # 13b. SHIMHELP1 (ompkit-kup44.9): help and version never need identity or reservations.
 # The export below is git-less (ceiling at $TMP), has no tracker and no BEADS_DB, and
@@ -461,8 +463,8 @@ help_run() {
 	fi
 	got_rc=$?
 }
-help_prev_mode=$AM_FAKE_MODE
-AM_FAKE_MODE=query-fail
+help_prev_mode=$BR_SHIM_RESERVATION_MODE
+BR_SHIM_RESERVATION_MODE=query-fail
 # `none` is the unset pane identity; TestShim is the 2026-11-02 incident shape (name set, unseen project).
 for help_identity in none TestShim; do
 for kind in "--help" "-h" "--version" "-V" "help" "help update" "update --help" "update -h" "list --help" "close --help"; do
@@ -499,7 +501,7 @@ for kind in "update X --status open" "update X --status open --help"; do
 		printf 'FAIL help-control-reservation [%s]: rc=%s argv<<<%s>>> out<<<%s>>>\n' "$kind" "$got_rc" "$(cat "$TMP/argv")" "$(cat "$TMP/out")"
 	fi
 done
-AM_FAKE_MODE=$help_prev_mode
+BR_SHIM_RESERVATION_MODE=$help_prev_mode
 export BEADS_DB="$REPO_ROOT/.beads/beads.db"
 export XDG_STATE_HOME="$TMP/state"
 export PATH="$TMP/shimbindir:$TMP/sendbin:$TMP/realbin:$PATH"
@@ -529,8 +531,8 @@ fi
  # 17. NEEDSDIRCLAIM1 (ompkit-izpwd.1): a claim on a needs-director bead is
  # refused before the real br runs; an eligible claim passes through. The shim
  # relays the native claim-preflight verdict and adds no policy of its own.
- AM_FAKE_MODE=clear
-AM_EXPECTED_PROJECT="$REPO_ROOT"
+ BR_SHIM_RESERVATION_MODE=clear
+BR_SHIM_EXPECTED_PROJECT="$REPO_ROOT"
 export PATH="$TMP/shimbindir:$TMP/sendbin:$TMP/realbin:$ORIGINAL_PATH"
 # This scenario has no active claim; prior creation fixtures are unrelated inventory.
 printf '{"issues":[],"total":0,"offset":0,"has_more":false}\n' > "$BR_CREATE_FIXTURE"
@@ -554,7 +556,7 @@ printf '{"issues":[],"total":0,"offset":0,"has_more":false}\n' > "$BR_CREATE_FIX
 	# 18. REPLAYABLE1: the claim-only path remains independent of full lint;
 	# review entry additionally proves the complete phase gate on an isolated,
 	# pregrade-optional fixture tracker.
-	export AM_EXPECTED_PROJECT="$TMP/review-project"
+	export BR_SHIM_EXPECTED_PROJECT="$TMP/review-project"
 	for move in "--claim" "--status in_review"; do
 		if [ "$move" = "--claim" ]; then
 			printf '{"id":"X","status":"open","assignee":null,"labels":[],"acceptance_criteria":"- [ ] [a] [build] the widget works; planted negative refused"}' > "$TMP/bead.json"
@@ -596,14 +598,14 @@ EOF
 			check "replayable-review-admitted" 0 "--db $REVIEW_DB update X --status in_review --transition-comment $HANDOFF_MESSAGE --actor TestShim"
 		fi
 	done
-	export AM_EXPECTED_PROJECT="$REPO_ROOT"
+	export BR_SHIM_EXPECTED_PROJECT="$REPO_ROOT"
  else
  	printf 'SKIP needs-director-claim: no bun/python3/candidate cli.ts in this environment\n'
  fi
 
 # LANESPLIT1b: real admission changes only with complete evidence for this exact source.
 export AGENT_NAME=TestShim
-export AM_EXPECTED_PROJECT="$TMP/review-project"
+export BR_SHIM_EXPECTED_PROJECT="$TMP/review-project"
 export BR_GUARD_JSON_FILE="$TMP/review-other.json"
 handoff_case() {
 	handoff_name=$1; handoff_want=$2
@@ -739,6 +741,152 @@ handoff_row "$HANDOFF_SHA" true 0
 handoff_carrier_case handoff-content-alias-admitted 0 --content "$HANDOFF_MESSAGE"
 handoff_carrier_case handoff-file-admitted 0 -f"$TMP/handoff-message"
 handoff_carrier_case handoff-stdin-admitted 0 --file -
+
+# 13c. SHIMREL1: a bounded read fails closed fast, and a clean answer never authorizes a
+# later write while the Board is down or after a new foreign hold appears.
+now() { python3 -c 'import time; print(time.time())'; }
+elapsed_between() { python3 -c "print(round(float('$2') - float('$1'), 2))"; }
+board_write() {
+	: > "$TMP/argv"
+	br update X --status open > "$TMP/out" 2>&1
+	got_rc=$?
+}
+BR_SHIM_RESERVATION_MODE=clear
+start=$(now)
+board_write
+end=$(now)
+cold_clear=$(elapsed_between "$start" "$end")
+if [ "$got_rc" = "0" ] && [ -s "$TMP/argv" ]; then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1))
+	printf 'FAIL clean-read-admits: rc=%s elapsed=%ss out<<<%s>>>\n' "$got_rc" "$cold_clear" "$(cat "$TMP/out")"
+fi
+# Plant 1: the clean answer is in hand, then the Board is unreachable. The write must refuse
+# and reach no native br.
+BR_SHIM_RESERVATION_MODE=query-fail
+board_write
+if [ "$got_rc" = "4" ] && [ ! -s "$TMP/argv" ] && grep -Fq "BR_SHIM_RESERVATION_UNKNOWN" "$TMP/out"; then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1))
+	printf 'FAIL outage-after-clean-refused: rc=%s argv<<<%s>>> out<<<%s>>>\n' "$got_rc" "$(cat "$TMP/argv")" "$(cat "$TMP/out")"
+fi
+# Plant 2: the clean answer is in hand, then another seat holds the DB. The write must refuse
+# and reach no native br.
+BR_SHIM_EXPECTED_PROJECT="$REPO_ROOT"
+BR_SHIM_RESERVATION_MODE=foreign-db
+board_write
+if [ "$got_rc" = "4" ] && [ ! -s "$TMP/argv" ] \
+	&& grep -Fq "BR_SHIM_TRACKER_RESERVED" "$TMP/out" && grep -Fq "OtherWorker" "$TMP/out"; then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1))
+	printf 'FAIL new-foreign-hold-after-clean-refused: rc=%s argv<<<%s>>> out<<<%s>>>\n' "$got_rc" "$(cat "$TMP/argv")" "$(cat "$TMP/out")"
+fi
+# A stalled Board costs one bounded read, not the measured 15.7-33 s.
+BR_SHIM_RESERVATION_MODE=slow
+start=$(now)
+board_write
+end=$(now)
+cold_slow=$(elapsed_between "$start" "$end")
+if [ "$got_rc" = "4" ] && [ ! -s "$TMP/argv" ] \
+	&& grep -Fq "did not answer within 4 s" "$TMP/out" \
+	&& python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) <= 7 else 1)' "$cold_slow"; then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1))
+	printf 'FAIL slow-board-fast-refusal: rc=%s elapsed=%ss out<<<%s>>>\n' "$got_rc" "$cold_slow" "$(cat "$TMP/out")"
+fi
+BR_SHIM_RESERVATION_MODE=clear
+start=$(now)
+PATH="$TMP/sendbin:$PATH" AGENT_NAME=TestShim BR_SHIM_RESERVATION_MODE=clear \
+	python3 "$REPO_ROOT/scripts/br-shim-reservations.py" "$REPO_ROOT" .beads/issues.jsonl .beads/beads.db > /dev/null 2>&1
+end=$(now)
+helper_clear=$(elapsed_between "$start" "$end")
+start=$(now)
+PATH="$TMP/sendbin:$PATH" AGENT_NAME=TestShim BR_SHIM_RESERVATION_MODE=slow \
+	python3 "$REPO_ROOT/scripts/br-shim-reservations.py" "$REPO_ROOT" .beads/issues.jsonl .beads/beads.db > /dev/null 2>&1
+end=$(now)
+helper_slow=$(elapsed_between "$start" "$end")
+printf 'SHIMREL1 overhead: write-clean=%ss write-slow=%ss read-clean=%ss read-slow=%ss\n' \
+	"$cold_clear" "$cold_slow" "$helper_clear" "$helper_slow"
+
+# 14. SHIMREL1 box [a]: a fresh-HOME install links agent-bin/br to the installed release's shim,
+# and a tracker write through that link succeeds with no `am` binary on PATH.
+RELEASE="$TMP/installed-release"
+mkdir -p "$RELEASE/scripts" "$RELEASE/bin"
+printf '{"schema_version":1,"version":"0.0.0","source_tag":"v0.0.0","files":[]}\n' > "$RELEASE/release-manifest.json"
+for file in br-shim.sh br-shim-reservations.py kitlib_run.py pysafe.py; do
+	cp "$REPO_ROOT/scripts/$file" "$RELEASE/scripts/$file"
+done
+chmod +x "$RELEASE/scripts/br-shim.sh"
+FRESH_HOME="$TMP/fresh-home"
+mkdir -p "$FRESH_HOME"
+install_out=$(HOME="$FRESH_HOME" sh "$REPO_ROOT/scripts/install-agent-bin.sh" --kit-root "$RELEASE" --home "$FRESH_HOME" 2>&1)
+install_rc=$?
+FRESH_BIN="$FRESH_HOME/.local/share/omp-kit/agent-bin"
+RELEASE_SCRIPTS=$(CDPATH='' cd -- "$RELEASE/scripts" && pwd -P)
+if [ "$install_rc" = 0 ] && [ -L "$FRESH_BIN/br" ] && [ "$(readlink "$FRESH_BIN/br")" = "$RELEASE_SCRIPTS/br-shim.sh" ]; then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1))
+	printf 'FAIL install-links-release: rc=%s out<<<%s>>>\n' "$install_rc" "$install_out"
+fi
+# The same step refuses a development checkout, which carries no release manifest.
+if HOME="$FRESH_HOME" sh "$REPO_ROOT/scripts/install-agent-bin.sh" --kit-root "$REPO_ROOT" --home "$FRESH_HOME" > "$TMP/out" 2>&1; then
+	fail=$((fail + 1)); printf 'FAIL install-refuses-checkout: accepted a development checkout\n'
+else
+	if grep -Fq "SHIM_INSTALL_NOT_RELEASE" "$TMP/out"; then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL install-refuses-checkout: out<<<%s>>>\n' "$(cat "$TMP/out")"; fi
+fi
+# A PATH with the tools the shim needs and no `am` at all.
+NOAM="$TMP/noam-bin"
+mkdir -p "$NOAM"
+for tool in sh awk git python3 dirname readlink paste head mkdir mv rm cat grep sed tr; do
+	tool_path=""
+	for directory in $(printf '%s' "$PATH" | tr ':' ' '); do
+		if [ -x "$directory/$tool" ] && [ ! -d "$directory/$tool" ]; then tool_path="$directory/$tool"; break; fi
+	done
+	if [ -z "$tool_path" ]; then
+		fail=$((fail + 1))
+		printf 'FAIL noam-tool-missing: %s\n' "$tool"
+	else
+		ln -sf "$tool_path" "$NOAM/$tool"
+		[ -x "$NOAM/$tool" ] || { fail=$((fail + 1)); printf 'FAIL noam-tool-unlinked: %s -> %s\n' "$tool" "$tool_path"; }
+	fi
+done
+cp "$TMP/sendbin/omp-kit" "$NOAM/omp-kit"
+: > "$TMP/argv"
+: > "$AM_TRAP_LOG"
+PATH="$NOAM" AGENT_NAME=TestShim BR_REAL="$TMP/realbin/br" BEADS_DB="$REPO_ROOT/.beads/beads.db" \
+	BR_SHIM_EXPECTED_PROJECT="$REPO_ROOT" BR_SHIM_RESERVATION_MODE=clear \
+	"$FRESH_BIN/br" update X --status open > "$TMP/out" 2>&1
+got_rc=$?
+recorded=$(tr '\n' ' ' < "$TMP/argv" | sed 's/ $//')
+if [ "$got_rc" = "0" ] && [ "$recorded" = "update X --status open --actor TestShim" ] \
+	&& [ ! -e "$NOAM/am" ] && [ ! -s "$AM_TRAP_LOG" ]; then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1))
+	printf 'FAIL write-without-agent-mail: rc=%s argv<<<%s>>> out<<<%s>>>\n' "$got_rc" "$recorded" "$(cat "$TMP/out")"
+fi
+
+# 15. SHIMREL1 planted negative: doctor refuses a link whose resolved target is not the
+# running release's shim, even when the bytes are identical.
+NEG_HOME="$TMP/doctor-home"
+mkdir -p "$NEG_HOME/.local/share/omp-kit/agent-bin" "$TMP/elsewhere"
+cp "$SHIM" "$TMP/elsewhere/br-shim.sh"
+ln -s "$TMP/elsewhere/br-shim.sh" "$NEG_HOME/.local/share/omp-kit/agent-bin/br"
+HOME="$NEG_HOME" AGENT_NAME=TestShim XDG_STATE_HOME="$NEG_HOME/.local/state" \
+	PATH="$TMP/sendbin:$ORIGINAL_PATH" "$BUN_BIN" run --no-env-file --config=/dev/null "$REPO_ROOT/src/cli.ts" \
+	doctor --scope gates --json > "$TMP/out" 2>&1
+doctor_rc=$?
+if [ "$doctor_rc" = 0 ] && grep -Fq "GATEPLANE1 fail" "$TMP/out" && grep -Fq "points at" "$TMP/out"; then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1))
+	printf 'FAIL doctor-refuses-non-release-link: rc=%s out<<<%s>>>\n' "$doctor_rc" "$(head -c 800 "$TMP/out")"
+fi
 
  printf 'br-shim: %s pass %s fail\n' "$pass" "$fail"
  [ "$fail" = "0" ]
