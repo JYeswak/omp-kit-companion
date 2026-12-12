@@ -12,6 +12,9 @@ import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { wipBranchFor } from "./wip-branch.ts";
+import { githubRepo } from "./ci-cache.ts";
+import { changedWorkflowPaths, judgeCandidateWorkflows, type RunnerPolicyVerdict } from "./runner-policy.ts";
+import { scanWorkflow, workflowPaths, type WorkflowScan } from "./workflow-scan.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
 const decoder = new TextDecoder();
@@ -226,6 +229,107 @@ export function recordPrCi(repo: string, verdict: PrCiVerdict, outcome: string, 
 	}
 }
 
+/** The `OWNER/REPO` of the repository's `origin` AS A PUSH REACHES IT, for the GitHub API. `null` when a
+ * destination is not a GitHub remote, when the destinations disagree, or when there is none: the policy then
+ * reads unknown visibility, which refuses a paid-OS candidate rather than guessing.
+ *
+ * The destinations are git's OWN resolution, `git remote get-url --push --all origin`, not the raw config:
+ * that command applies `url.<base>.pushInsteadOf` and `insteadOf` rewrites (and `remote.pushDefault` is not
+ * involved because the push names `origin`), so a repository whose push is redirected to a mirror is judged by
+ * the mirror. A rewritten destination is usually a local path, which `githubRepo` refuses, so the answer is
+ * unknown rather than the free-looking url it was rewritten from. */
+export function originSlug(repo: string, resolve: (repo: string) => string[] = pushDestinations): string | null {
+	// Every destination must name the SAME GitHub repository: judging one slug while the push reaches another
+	// is exactly the admission this rule exists to stop.
+	let slug: string | null = null;
+	for (const destination of resolve(repo)) {
+		const parsed = githubRepo(destination);
+		if (parsed === null) return null;
+		if (slug === null) slug = parsed;
+		else if (slug.toLowerCase() !== parsed.toLowerCase()) return null;
+	}
+	return slug;
+}
+
+/** Git's own push destinations for `origin`, in order, already rewritten through `insteadOf`/`pushInsteadOf`.
+ * An unresolvable remote is an empty list, which `originSlug` reads as unknown. */
+export function pushDestinations(repo: string): string[] {
+	const read = gitOut(repo, ["remote", "get-url", "--push", "--all", "origin"]);
+	return read.rc === 0 ? read.out.split("\n").map((line) => line.trim()).filter((line) => line !== "") : [];
+}
+/** How many reusable-workflow hops a candidate's runner policy follows before it refuses the chain. */
+const MAX_REUSABLE_DEPTH = 4;
+
+/** The push-destination resolver `pr open` uses. Production reads git's own resolution; a test may replace it
+ * when the fixture redirects the push itself (a local bare repository), which the real resolver correctly
+ * refuses, so the test can exercise the rest of the verb. Scoped to this process: nothing persists it. */
+let originResolver: (repo: string) => string[] = pushDestinations;
+
+/** Replace the push-destination resolver for this process (tests only); `null` restores the production one, so
+ * the parameter is a resolver or null, never a resolver that could hand `originSlug` a null destination list. */
+export function setOriginResolverForTests(resolve: ((repo: string) => string[]) | null): void {
+	originResolver = resolve ?? pushDestinations;
+}
+
+/** CIBILL1: the runner policy of the workflow files this candidate changes against `origin/<base>`.
+ *
+ * The files are read from the candidate commit (`git show <sha>:<path>`), so the labels judged are the ones
+ * the pushed commit would actually run. A repository with no merge base still gets judged, on every workflow
+ * file the commit carries: an unreadable comparison is not an admitted candidate. */
+export function candidateRunnerPolicy(repo: string, sha: string, base = "main", resolve: (repo: string) => string[] = originResolver): RunnerPolicyVerdict {
+	const merge = gitOut(repo, ["merge-base", `origin/${base}`, sha]);
+	const mergeBase = merge.out.trim();
+	const changed = merge.rc === 0 && mergeBase !== ""
+		? gitOut(repo, ["diff", "--name-status", "-z", mergeBase, sha, "--", ".github/workflows"])
+		: null;
+	let paths: string[];
+	if (changed !== null && changed.rc === 0) paths = changedWorkflowPaths(changed.out.split("\0"));
+	else {
+		// No merge base (or an unreadable diff): judge every workflow the commit carries rather than none.
+		const tree = gitOut(repo, ["ls-tree", "-r", "--name-only", sha, "--", ".github/workflows"]);
+		paths = tree.rc === 0 ? workflowPaths(tree.out) : [];
+	}
+	// A reusable-workflow call (`uses: ./.github/workflows/x.yml`) runs the called workflow's runners, so that
+	// workflow is judged too, at the SAME candidate commit. A call this reader cannot follow locally (another
+	// repository, or a GitHub path) is named as unjudged and refused by the policy. The depth bound and the
+	// visited set stop a mutual call from looping.
+	const workflows: { path: string; scan: WorkflowScan }[] = [];
+	const unjudged: { path: string; why: string }[] = [];
+	const visited = new Set<string>();
+	const queue = [...paths];
+	let depth = 0;
+	while (queue.length > 0 && depth < MAX_REUSABLE_DEPTH) {
+		const next: string[] = [];
+		for (const path of queue) {
+			if (visited.has(path)) continue;
+			visited.add(path);
+			const shown = gitOut(repo, ["show", `${sha}:${path}`]);
+			// A deletion leaves no text and no runner to judge; a failed read of an extant path is named by the scan.
+			if (shown.rc !== 0) continue;
+			const scan = scanWorkflow(shown.out);
+			workflows.push({ path, scan });
+			for (const call of scan.calls) {
+				if (call.path === null) unjudged.push({ path, why: `job ${call.job} calls the reusable workflow ${call.uses}, which is not a same-repository ./.github/workflows file this verb can judge at the candidate commit` });
+				else if (!visited.has(call.path)) next.push(call.path);
+			}
+		}
+		queue.length = 0;
+		queue.push(...next);
+		depth++;
+	}
+	for (const leftover of queue) unjudged.push({ path: leftover, why: `the reusable-workflow chain from ${leftover} is deeper than ${String(MAX_REUSABLE_DEPTH)} workflows` });
+	for (const entry of unjudged) workflows.push({ path: entry.path, scan: { statements: [], calls: [], unsupported: [entry.why], syntax: null } });
+	// The visibility read is the same `gh` seam the pull-request reading uses, so a test stub covers it and a
+	// fixture repository with nothing to judge never spawns gh at all.
+	const ghFor = (args: readonly string[]): { rc: number | null; stdout: string } | null => {
+		const run = gh(repo, args);
+		return run === null ? null : { rc: run.rc, stdout: decoder.decode(run.stdout) };
+	};
+	// The API takes an OWNER/REPO slug, never the checkout path: `gh api repos/<path>` answers 404 and would
+	// read as unknown visibility, refusing every macOS candidate.
+	return judgeCandidateWorkflows(workflows, { gh: ghFor, repo: originSlug(repo, resolve) ?? "" });
+}
+
 /** `omp-kit pr open --bead <id> [--reviewer NAME] [--agent NAME] [--base main] [--repo PATH]`.
  * Pushes the exact HEAD commit to `refs/heads/wip/<agent>/<bead-slug>` and opens or updates the pull
  * request that carries it, with the bead, reviewer and digest in the body. */
@@ -254,6 +358,21 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	const head = gitOut(repo, ["rev-parse", "HEAD"]);
 	const sha = head.out.trim();
 	if (head.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) return refusal(2, { code: "PR_CANDIDATE_UNREADABLE", message: "HEAD is not a readable commit", remediation: "Commit your change first; nothing was pushed." });
+	// CIBILL1 (J-2026-12-12-07): the pull request this verb pushes is what makes hosted CI run, so the
+	// candidate's workflow labels are judged here, before the push: a larger or paid-OS runner in a
+	// repository that is not public is refused by name instead of becoming a bill.
+	const policy = candidateRunnerPolicy(repo, sha, base);
+	// An admitted candidate may still carry a named warning (an unresolvable label on a public user-owned
+	// repository, where only free standard runners can run): it is printed with the push, not swallowed.
+	for (const warning of policy.warnings) console.error(`omp-kit pr open: WARNING ${warning}`);
+	if (policy.state !== "admitted")
+		return refusal(2, {
+			code: policy.code ?? "RUNNER_POLICY_REFUSED",
+			message: `The candidate would run hosted CI outside the standard-runner allowlist: ${policy.detail}`,
+			remediation: policy.state === "unavailable"
+				? "Read the repository visibility (`gh auth status`, then retry): a macOS or Windows label is admitted only on a known public repository. Nothing was pushed."
+				: "Use a standard Linux GitHub-hosted runner for the pull request's CI, or make the repository public; larger runners are billed even on public repositories. Nothing was pushed.",
+		}, { runner_policy: { state: policy.state, visibility: policy.visibility, owner: policy.owner, warnings: policy.warnings, findings: policy.findings } });
 	const pushed = await kitlibRun(["git", "push", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: 300, max_output_bytes: 1 << 20 });
 	if (pushed.rc !== 0) return refusal(2, { code: "PR_PUSH_REFUSED", message: `The candidate was not pushed to ${branch}: ${decoder.decode(pushed.stderr).trim().slice(0, 400) || `git exited ${String(pushed.rc)}`}`, remediation: "Resolve the push refusal (the branch is fast-forward-only; no force is performed here) and retry." }, { branch, sha });
 	const digest = candidateDigest(repo, sha, base);
@@ -291,6 +410,7 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 		code: 0,
 		data: {
 			overall: "PUSHED", branch, sha, digest, base,
+			...(policy.warnings.length === 0 ? {} : { warnings: policy.warnings }),
 			pr: { number: reuse?.number ?? (created === null ? null : Number(created[1])), url: printed ?? reuse?.url ?? null },
 		},
 		verification: "UNVERIFIED",
