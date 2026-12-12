@@ -12,7 +12,7 @@ import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { wipBranchFor } from "./wip-branch.ts";
-import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict } from "./pr-dispatch.ts";
+import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict, priorPolicyVerdict } from "./pr-dispatch.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
 const decoder = new TextDecoder();
@@ -444,8 +444,14 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 			// run actually executes must be that same file. Without this a candidate that empties its own gate
 			// workflow gets the empty workflow's green checks counted (independent review, PRROUTE-CLOSURE).
 			const untrusted = closureMismatch(repo, route, sha, route.kind === "pr");
-			if (untrusted !== null)
-				return { state: "unavailable" as const, sha, pr: found.pr, url: found.url, detail: untrusted, failed: [] };
+			if (untrusted !== null) {
+				if (routes.routes.length !== 1 || declared.names.length !== 1 || route.kind !== "pr")
+					return { state: "unavailable" as const, sha, pr: found.pr, url: found.url, detail: untrusted, failed: [] };
+				const previous = priorPolicyVerdict(repo, route, sha, found.pr, found.url);
+				if (previous.state !== "green") return { ...previous, detail: `${untrusted}; ${previous.detail}` };
+				const proposed = rollupVerdict(repo, sha, found.pr, found.url, route.workflow, true);
+				return proposed.state === "green" ? { ...proposed, detail: `${previous.detail}; ${proposed.detail}` } : proposed;
+			}
 			return route.kind === "dispatch"
 				? dispatchVerdict(repo, sha, route, found.pr, found.url, headBranch)
 				: rollupVerdict(repo, sha, found.pr, found.url, route.workflow);
@@ -456,7 +462,7 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 }
 
 /** One declared workflow's rollup reading: the pull-request path, scoped to that workflow alone. */
-function rollupVerdict(repo: string, sha: string, pr: number, url: string | null, workflow: string): PrCiVerdict {
+function rollupVerdict(repo: string, sha: string, pr: number, url: string | null, workflow: string, requireJoin = false): PrCiVerdict {
 	const checks = gh(repo, ["pr", "checks", String(pr), "--json", "name,state,bucket,workflow"]);
 	if (checks === null) return { state: "unavailable", sha, pr: pr, url: url, detail: "the gh binary could not be started for pr checks", failed: [] };
 	if (checks.rc !== 0) return { state: "unavailable", sha, pr: pr, url: url, detail: `gh pr checks exited ${String(checks.rc)}`, failed: [] };
@@ -466,6 +472,7 @@ function rollupVerdict(repo: string, sha: string, pr: number, url: string | null
 	let unsettled = 0;
 	let ciRows = 0;
 	let passed = 0;
+	let joined = false;
 	for (const raw of rows) {
 		const row = rowObject(raw);
 		// A malformed row is not a pass: it makes the reading unavailable rather than silently dropped.
@@ -478,7 +485,12 @@ function rollupVerdict(repo: string, sha: string, pr: number, url: string | null
 		else if (bucket === "fail" || FAILED_CONCLUSIONS[bucket] === true) failed.push(name);
 		// A skipped job is settled and cannot fail: a path-filtered or conditional job would otherwise hold a
 		// pull request pending forever, and the bootstrap exception cannot rescue a head that has a pull request.
-		else if (bucket === "pass" || bucket === "skipping") { if (bucket === "pass") passed++; }
+		else if (bucket === "pass" || bucket === "skipping") {
+			if (bucket === "pass") {
+				passed++;
+				joined ||= name === "cli-contracts (ubuntu-24.04)";
+			}
+		}
 		else unsettled++;
 	}
 	if (failed.length > 0) return { state: "red", sha, pr: pr, url: url, detail: `${String(failed.length)} CI check(s) failed`, failed };
@@ -486,6 +498,8 @@ function rollupVerdict(repo: string, sha: string, pr: number, url: string | null
 	if (unsettled > 0) return { state: "pending", sha, pr: pr, url: url, detail: `${String(unsettled)} ${workflow} check(s) still running`, failed };
 	// Every CI job skipped is not a pass: some job in the workflow must actually have run.
 	if (passed === 0) return { state: "pending", sha, pr: pr, url: url, detail: "every CI check is skipped, so nothing has verified this commit", failed };
+	if (requireJoin && !joined)
+		return { state: "unavailable", sha, pr, url, detail: "candidate CI transition has no passing cli-contracts join", failed };
 	return { state: "green", sha, pr: pr, url: url, detail: `all ${String(ciRows)} ${workflow} check(s) settled (${String(passed)} passed)`, failed };
 }
 
