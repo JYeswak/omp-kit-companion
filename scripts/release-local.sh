@@ -31,6 +31,8 @@
 #
 # Usage: scripts/release-local.sh [--version X.Y.Z | --next] [--source SHA] [--dry-run] [--install | --no-install [--wake-installer]] [--hotfix-decision J-YYYY-MM-DD-NN] [--emergency-cut] [--caller-commit-next-version]
 # --wake-installer requests an existing configured kit-update wake after verified publication. The updater still owns install and its timer is the fallback.
+# --prepared-run ID adopts exact unsigned packages and source proofs from the completed release-prep workflow.
+# It does not replace CI, main-suite qualification, signing, notarization, or attestation.
 # Resume only the next-version advance of a published release: --advance-only --fresh-main --version X.Y.Z
 # Resume a release stranded after its draft (tag and draft exist, attest failed):
 #   --resume-from-draft --version X.Y.Z (adopts the tag and draft, re-dispatches attest, then verify/install/next-version)
@@ -126,6 +128,7 @@ VERSION=''
 HOTFIX_DECISION=''
 EMERGENCY=0
 SOURCE=''
+PREPARED_RUN=''
 NEXT=0
 TAG_PUSH_SECONDS=''
 PUSH_STARTED=''
@@ -147,6 +150,9 @@ while [ "$#" -gt 0 ]; do
 			HOTFIX_DECISION=$2; shift 2 ;;
 		--next) NEXT=1; shift ;;
 		--source) SOURCE="${2:-}"; shift 2 ;;
+		--prepared-run)
+			[[ "${2:-}" =~ ^[1-9][0-9]{0,18}$ ]] || { echo "release-local: --prepared-run requires a workflow run ID" >&2; exit 2; }
+			PREPARED_RUN=$2; shift 2 ;;
 		--install) INSTALL=1; shift ;;
 		--no-install) INSTALL=0; shift ;;
 		--wake-installer) WAKE_INSTALLER=1; shift ;;
@@ -179,6 +185,10 @@ if [ "$RESUME_FROM_DRAFT" = 1 ]; then
 	# A missing draft has no signed bytes to adopt. An explicit expected source
 	# selects the complete prepare/build/sign path, never a re-tag or a gate skip.
 	if [ -n "$SOURCE" ]; then RESUME_FROM_TAG=1; RESUME_FROM_DRAFT=0; fi
+fi
+if [ -n "$PREPARED_RUN" ] && { [ "$ADVANCE_ONLY" = 1 ] || [ "$RESUME_FROM_DRAFT" = 1 ]; }; then
+	echo "release-local: --prepared-run requires the normal build and sign path" >&2
+	exit 2
 fi
 if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ]; then die "export TMPDIR to an owned scratch directory first"; fi # tempsafe: requires the caller's owned scratch, creates nothing
 
@@ -688,6 +698,15 @@ substep source.package-admission
 bounded 30 bun run --no-env-file --config=/dev/null "$ROOT/src/cli.ts" \
 	disk-admit --bytes "$((1073741824 * ${#SHIP[@]}))" --path "$WORK" || die "disk admission refused for unsigned packages"
 substep ''
+if [ -n "$PREPARED_RUN" ]; then
+	substep source.prepared-assets
+	base_commit="$(git -C "$ROOT" rev-parse "refs/tags/$BASE_TAG^{commit}")" || die "cannot resolve published base $BASE_TAG"
+	bounded 540 python3 -B "$ROOT/scripts/native-candidate.py" adopt-prepared \
+		--repository "$REPO" --run-id "$PREPARED_RUN" --version "$VERSION" --source-sha "$SOURCE" \
+		--source-tree "$source_tree" --base-tag "$BASE_TAG" --base-commit "$base_commit" \
+		--checkout "$SRC" --out "$WORK/prepared" || die "exact unsigned preparation was refused"
+	substep ''
+fi
 substep verdict.signing-preflight
 
 [ -f "$KEYCHAIN" ] || die "signing keychain $KEYCHAIN not found"
@@ -722,6 +741,13 @@ substep ''
 
 # -------------------------------------------------------------------------------------------------- 2. build
 stage build
+if [ -n "$PREPARED_RUN" ]; then
+	mkdir "$WORK/unsigned"
+	mv "$WORK/prepared/release-index.json" "$WORK/unsigned/"
+	for platform in "${SHIP[@]}"; do
+		mv "$WORK/prepared/$platform" "$WORK/build/"
+	done
+else
 # shellcheck source=scripts/kitlib-proc.sh
 . "$ROOT/scripts/kitlib-proc.sh"
 for platform in "${SHIP[@]}"; do
@@ -755,11 +781,14 @@ with open(work / "unsigned" / "release-index.json", "x", encoding="utf-8") as ou
     out.write(json.dumps({"schema_version": 1, "version": version, "source_tag": "v" + version, "assets": assets},
                          sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n")
 PY
+fi
 for platform in "${SHIP[@]}"; do
 	python3 -I "$SRC/installer/install.py" inspect "$WORK/unsigned/release-index.json" "$VERSION" "$platform" >/dev/null ||
 		die "installer parser refuses the unsigned $platform index entry"
-	python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$WORK/unsigned/release-index.json" \
-		--platform "$platform" --archive-dir "$WORK/build/$platform" >/dev/null || die "$platform archive differs from its index entry"
+	if [ -z "$PREPARED_RUN" ]; then
+		python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$WORK/unsigned/release-index.json" \
+			--platform "$platform" --archive-dir "$WORK/build/$platform" >/dev/null || die "$platform archive differs from its index entry"
+	fi
 done
 
 # --------------------------------------------------------------------------------------------------- 3. sign
@@ -823,23 +852,31 @@ for platform in "${SHIP[@]}"; do
 done
 (cd "$DIST" && shasum -a 256 release-index.json omp-kit-v"$VERSION"-*.tar.gz >SHA256SUMS && shasum -a 256 -c SHA256SUMS >/dev/null) || die "SHA256SUMS failed"
 cat "$DIST/SHA256SUMS"
-(cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" \
-	--output "$WORK/release-notes.md") || die "release-notes.sh source failed"
+if [ -n "$PREPARED_RUN" ]; then
+	mv "$WORK/prepared/release-notes.md" "$WORK/prepared/rule-gate.json" "$WORK/prepared/rule-selftest.stdout" "$WORK/"
+else
+	(cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" \
+		--output "$WORK/release-notes.md") || die "release-notes.sh source failed"
+fi
 
 # ----------------------------------------------------------------- 4b. rule gate
 # The kit-update postcheck runs this same ttsr coverage gate and bundled selftest
 # against the installed pack. Refuse here, before the tag, in both dry-run and
 # real runs, so a release cannot pass while its postcheck would fail.
 stage rule-gate
-bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --gate-json --rules "$SRC/rules" \
-	--cases "$SRC/cases/cases.tsv" >"$WORK/rule-gate.json" 2>"$WORK/rule-gate.stderr" ||
-	die "ttsr-harness --gate-json failed on the release source; refusing release (see $WORK/rule-gate.stderr)"
+if [ -z "$PREPARED_RUN" ]; then
+	bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --gate-json --rules "$SRC/rules" \
+		--cases "$SRC/cases/cases.tsv" >"$WORK/rule-gate.json" 2>"$WORK/rule-gate.stderr" ||
+		die "ttsr-harness --gate-json failed on the release source; refusing release (see $WORK/rule-gate.stderr)"
+fi
 [ "$(jq -er '.status' "$WORK/rule-gate.json")" = PASS ] ||
 	die "ttsr coverage gate FAIL on the release source: $(jq -c '.failures' "$WORK/rule-gate.json")"
 say "rule gate PASS: $(jq -c '.counts' "$WORK/rule-gate.json")"
 
-bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --selftest >"$WORK/rule-selftest.stdout" 2>"$WORK/rule-selftest.stderr" ||
-	die "ttsr-harness --selftest failed on the release source; refusing release (see $WORK/rule-selftest.stderr)"
+if [ -z "$PREPARED_RUN" ]; then
+	bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --selftest >"$WORK/rule-selftest.stdout" 2>"$WORK/rule-selftest.stderr" ||
+		die "ttsr-harness --selftest failed on the release source; refusing release (see $WORK/rule-selftest.stderr)"
+fi
 say "rule selftest PASS"
 # End the resume skip: receipt() and the dry run below run on every path.
 fi

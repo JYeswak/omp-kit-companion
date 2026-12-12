@@ -12,12 +12,14 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kitlib_run  # noqa: E402  (bounded runs: process-group deadline, reap, output cap)
 import kitlib_tmp  # noqa: E402  (owned temp dirs: removed on exit and HUP/INT/TERM)
-from release_reuse import stable_version
+from release_reuse import _api, _current_attempt, _require_snapshot, stable_version
 
 PLATFORMS = ("darwin-arm64-none", "darwin-x64-none", "linux-arm64-gnu", "linux-x64-gnu")
 # Intel macOS remains a CI-only probe; release candidates ship these three targets.
@@ -1261,6 +1263,107 @@ def prepare(args):
     return 0
 
 
+PREP_WORKFLOW = ".github/workflows/release-prep.yml"
+PREP_FILES = ("release-index.json", "release-notes.md", "rule-gate.json", "rule-selftest.stdout")
+PREP_PACKAGE_LIMIT = 256 << 20  # The installer bounds a native archive at the same size.
+PREP_METADATA_LIMIT = 1 << 20
+
+
+def read_prepared_artifact(repository, item, destination, sizes):
+    """Write only expected ZIP members into a freshly created private directory."""
+    size = item["size_in_bytes"]
+    if type(size) is not int or not 0 < size <= sum(sizes.values()) + (1 << 20):
+        raise ValueError("prepared artifact exceeds its download envelope")
+    destination.mkdir(mode=0o700)
+    with tempfile.TemporaryFile(dir=destination) as download:
+        remaining = size
+        hasher = hashlib.sha256()
+
+        def receive(stream, data):
+            nonlocal remaining
+            if stream != "stdout":
+                return
+            remaining -= len(data)
+            if remaining < 0:
+                raise ValueError("prepared artifact exceeded its declared size")
+            download.write(data)
+            hasher.update(data)
+
+        result = kitlib_run.run(["gh", "api", f"repos/{repository}/actions/artifacts/{item['id']}/zip"],
+                                deadline_s=120, max_output_bytes=16 << 10, on_output=receive)
+        if result.rc != 0 or result.killed or result.sink_error or result.stream_dropped_bytes or remaining != 0:
+            raise ValueError("prepared artifact download is incomplete")
+        if item.get("digest") != "sha256:" + hasher.hexdigest():
+            raise ValueError("prepared artifact provider digest differs")
+        with zipfile.ZipFile(download) as archive:
+            entries = archive.infolist()
+            if (len(entries) != len(sizes) or {entry.filename for entry in entries} != sizes.keys()
+                    or any(not 0 < entry.file_size <= sizes[entry.filename] for entry in entries)):
+                raise ValueError("prepared artifact has an unexpected, duplicate, empty or oversized member")
+            # Write only fixed member names as ordinary files; never apply ZIP attributes or paths.
+            for entry in entries:
+                with archive.open(entry) as source, (destination / entry.filename).open("xb") as output:
+                    shutil.copyfileobj(source, output, length=1 << 20)
+
+
+def adopt_prepared(args):
+    """Authenticate one completed producer attempt before any bytes are eligible to sign."""
+    repository, version, source = args.repository, args.version, args.source_sha
+    if (not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or not stable_version(version)
+            or not re.fullmatch(r"[1-9][0-9]{0,18}", args.run_id)
+            or not all(re.fullmatch(r"[0-9a-f]{40}", value) for value in (source, args.source_tree, args.base_commit))
+            or not args.base_tag.startswith("v") or not stable_version(args.base_tag[1:])):
+        raise ValueError("invalid prepared acquisition identity")
+    run = _api(repository, f"actions/runs/{args.run_id}")
+    attempt = run.get("run_attempt")
+    expected_run = {"id": int(args.run_id), "path": PREP_WORKFLOW, "event": "workflow_dispatch",
+                    "head_branch": "main", "head_sha": source, "status": "completed", "conclusion": "success"}
+    if (any(run.get(key) != value for key, value in expected_run.items())
+            or run.get("repository", {}).get("full_name") != repository
+            or run.get("head_repository", {}).get("full_name") != repository
+            or type(attempt) is not int or attempt < 1):
+        raise ValueError("prepared run does not bind the exact successful producer attempt")
+    name = f"prepared-unsigned-release-attempt-{attempt}"
+    targets = {platform: f"candidate-{platform}-attempt-{attempt}" for platform in RELEASE_PLATFORMS}
+    listing = _api(repository, f"actions/runs/{args.run_id}/artifacts?per_page=100")
+    rows = listing["artifacts"]
+    if type(rows) is not list or listing.get("total_count") != len(rows):
+        raise ValueError("prepared artifact listing is incomplete")
+    _require_snapshot(run, listing, {name, *targets.values()})
+    artifacts = {item["name"]: item for item in rows}
+    root = Path(args.out)
+    read_prepared_artifact(repository, artifacts[name], root,
+                           dict.fromkeys(("prepared-release.json", *PREP_FILES), PREP_METADATA_LIMIT))
+    descriptor = load(root / "prepared-release.json")
+    pins = Path(args.checkout)
+    expected = {
+        "schema_version": 1, "status": "PREPARED_UNSIGNED", "publication": "NOT_AUTHORIZED",
+        "rule_proof_subject": "SOURCE_TREE", "source_sha": source, "source_tree": args.source_tree,
+        "version": version, "base_tag": args.base_tag, "base_commit": args.base_commit,
+        "producer": {"repository": repository, "workflow_ref": f"{repository}/{PREP_WORKFLOW}@refs/heads/main",
+                     "run_id": args.run_id, "run_attempt": str(attempt)},
+        "packaging_inputs": {"verified_bun": (pins / ".bun-version").read_text(encoding="utf-8").strip(),
+                             "omp_minimum_pin": load(pins / "scripts" / "omp-compat.json")["minimum"]},
+        "sha256": {member: digest(root / member) for member in PREP_FILES},
+    }
+    if descriptor != expected or load(root / "rule-gate.json").get("status") != "PASS":
+        raise ValueError("prepared descriptor, source proofs or packaging inputs differ")
+    index = load(root / "release-index.json")
+    if (index.get("schema_version") != 1 or index.get("version") != version or index.get("source_tag") != f"v{version}"
+            or set(index.get("assets", {})) != set(RELEASE_PLATFORMS)):
+        raise ValueError("prepared index does not bind the exact platform set")
+    for platform, artifact in targets.items():
+        filename = f"omp-kit-v{version}-{platform}.tar.gz"
+        directory = root / platform
+        read_prepared_artifact(repository, artifacts[artifact], directory,
+                               {filename: PREP_PACKAGE_LIMIT, "asset.json": PREP_METADATA_LIMIT})
+        if asset_for(directory / "asset.json", platform, version, directory) != index["assets"][platform]:
+            raise ValueError(f"prepared {platform} bytes differ from the sealed index")
+    _current_attempt(repository, run)
+    print(f"adopted prepared unsigned release {version} at {source} from run {args.run_id}/{attempt}")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1277,10 +1380,15 @@ def main():
     prepare_parser = commands.add_parser("prepare")
     for name in ("version", "source-sha", "base-tag", "assets", "out"):
         prepare_parser.add_argument("--" + name, required=True)
+    adopt_parser = commands.add_parser("adopt-prepared")
+    for name in ("repository", "run-id", "version", "source-sha", "source-tree", "base-tag", "base-commit",
+                 "checkout", "out"):
+        adopt_parser.add_argument("--" + name, required=True)
     args = parser.parse_args()
     try:
-        return {"native": native, "candidate": candidate, "prepare": prepare}[args.command](args)
-    except (AttributeError, KeyError, ValueError, OSError, TypeError, subprocess.SubprocessError) as error:
+        return {"native": native, "candidate": candidate, "prepare": prepare,
+                "adopt-prepared": adopt_prepared}[args.command](args)
+    except (AttributeError, KeyError, ValueError, OSError, TypeError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         print("native-candidate: refused: " + str(error), file=sys.stderr)
         return 1
 
