@@ -15,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+import kitlib_proc  # noqa: E402
 import kitlib_run  # noqa: E402
 import kitlib_tmp  # noqa: E402
 
@@ -101,10 +102,31 @@ class NativeShellPipeAllocation(unittest.TestCase):
                         self.assertEqual(result.stderr, b"")
                         path = Path(lines[1])
                         owner = dict(line.split("=", 1) for line in lines[2:-1])
-                        self.assertEqual(set(owner), {"pid", "label", "repo", "created"})
+                        # PREFLIGHTLEAK1 (ompkit-h3pto.22): this asserted the legacy four fields
+                        # {pid,label,repo,created}. The shell writer now records the creator's
+                        # incarnation, because a pid-only record cannot be proven dead once the pid is
+                        # reused; it still catches a writer that drops pid, label or repo, and it now
+                        # also catches an unparseable start/command or a mixed (five-field) record.
+                        if "process_start" in owner:
+                            self.assertEqual(set(owner), {"pid", "process_start", "label", "repo", "created_at", "argv0"})
+                            # The value must be a real start string the reaper's classifier accepts: it normalizes it
+                            # and never reads the record as unknown (an empty or unreadable start raises). The shell
+                            # has already exited here, so its own incarnation is 'dead', not a liveness claim.
+                            probe = kitlib_proc.probe_incarnation({"pid": pid, "start": owner["process_start"]})
+                            self.assertEqual(probe["evidence"]["recorded_start"],
+                                             kitlib_proc.normalize_start(owner["process_start"]))
+                            self.assertIn(probe["state"], ("live", "dead", "reused", "zombie"), probe)
+                            with self.assertRaises(TypeError):
+                                kitlib_proc.probe_incarnation({"pid": pid, "start": ""})
+                        else:
+                            self.assertEqual(set(owner), {"pid", "label", "repo", "created"})
                         self.assertEqual(owner["pid"], pid_text)
                         self.assertEqual(owner["label"], "pipe-inherit-probe")
                         self.assertEqual(owner["repo"], str(ROOT))
+                        if "process_start" in owner:
+                            # ps comm is the executable path the shell was exec'd as; the record must name one.
+                            self.assertTrue(owner["argv0"], owner)
+                            self.assertTrue(owner["argv0"].endswith(Path(shell).name), owner["argv0"])
                         suffix = path.name.rsplit(".", 1)[1]
                         self.assertEqual(len(suffix), 6)
                         self.assertTrue(all(c in "abcdefghijklmnopqrstuvwxyz0123456789" for c in suffix))

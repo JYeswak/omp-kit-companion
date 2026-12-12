@@ -15,11 +15,14 @@
  * 0600) in the key=value owner-record form `src/scratch.ts` `parseOwnerFile`
  * accepts: `pid`, `label`, `repo` (the creating process's working directory),
  * `created` (ISO time) and, when given, `bead`. That is the identity-free
- * owner field set: `process_start` would cost a `ps` spawn per dir, and the
+ * owner field set; `process_start` would cost a `ps` spawn per dir, and the
  * reaper already treats a dead pid with an identity-free owner as reapable
  * and a live one as live unless the pid was reused after `created`.
  * Producers that already read their exact incarnation can pass `processStart`
- * to use the full process record instead of the legacy timestamp.
+ * to use the full process record instead of the legacy timestamp. Otherwise
+ * this reads the start itself, as the Python and shell thirds always do
+ * (PREFLIGHTLEAK1, ompkit-h3pto.22: a SIGKILLed preflight whose pid is later
+ * reused must still be provable dead by the reaper).
  *
  * `cleanup()` removes the tree and is a no-op the second time. If removal
  * fails (a 0555 dir inside, as installs make `releases/<v>`), every real dir
@@ -44,6 +47,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir as ownedTmpRoot } from "node:os";
 import { join } from "node:path";
+import { incarnationSync, safePid, type Incarnation } from "./proc.ts";
 
 // NFSSCRATCH1 (ompkit-9l7v4): scratch on a network mount makes a fixture's directory copy fail
 // with ENOTSUP before any assertion, which Node reports as "operation not supported on socket"
@@ -192,6 +196,9 @@ function ownerRepo(): string {
 export function ownedTmp(label: string, opts: { root?: string; bead?: string; autoCleanup?: boolean; processStart?: string } = {}): OwnedTmp {
 	if (typeof label !== "string" || !LABEL_PATTERN.test(label)) throw new Error(`kitlib tmp: label '${String(label)}' is invalid; want ^[a-z0-9][a-z0-9-]{0,47}$`);
 	if (opts.bead !== undefined && !BEAD_PATTERN.test(opts.bead)) throw new Error(`kitlib tmp: bead '${opts.bead}' is invalid; want 1-64 chars of A-Za-z0-9._-`);
+	if (opts.processStart !== undefined && (typeof opts.processStart !== "string" || opts.processStart.trim() === "" || /[\t\r\n]/.test(opts.processStart)))
+		throw new Error(`kitlib tmp: processStart '${String(opts.processStart)}' must be one non-empty line`);
+	const processStart = opts.processStart ?? incarnationSync(safePid(process.pid))?.start;
 	// Only the default root moves: an explicit root is a promise the dir is created exactly
 	// there, and callers that own a network-mount hazard resolve it before calling.
 	const resolved = opts.root === undefined ? localScratchRoot(ownedTmpRoot()) : { root: opts.root, basis: "explicit" };
@@ -212,8 +219,8 @@ export function ownedTmp(label: string, opts: { root?: string; bead?: string; au
 	if (autoCleanup) liveDirs.add(path);
 	const created = new Date().toISOString();
 	const lines = [`pid=${process.pid}`, `label=${label}`, `repo=${ownerRepo()}`];
-	if (opts.processStart === undefined) lines.push(`created=${created}`);
-	else lines.push(`process_start=${opts.processStart}`, `created_at=${created}`, `argv0=${process.execPath}`);
+	if (processStart === undefined || processStart === null) lines.push(`created=${created}`);
+	else lines.push(`process_start=${processStart}`, `created_at=${created}`, `argv0=${process.execPath}`);
 	if (opts.bead !== undefined) lines.push(`bead=${opts.bead}`);
 	try {
 		chmodSync(path, 0o700);

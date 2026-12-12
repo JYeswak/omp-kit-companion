@@ -52,6 +52,7 @@ import secrets
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -237,12 +238,68 @@ def _install_hooks() -> None:
     _signals_installed = True
 
 
+
+_OWNER_PS_ENV = {'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}
+_OWNER_PS_TIMEOUT_S = 10.0
+
+
+def _process_start(pid: int) -> Optional[str]:
+    """Whitespace-collapsed ``ps -o lstart=`` for ``pid`` (the kitlib_proc incarnation key), or None.
+
+    PREFLIGHTLEAK1: the six-field owner record needs a start time, because a bare pid cannot be told
+    apart from a later process that reused it (``src/scratch.ts`` ``assessOwnerRemoval``). A pid with
+    no readable start still writes the legacy four-field set, never a half-written one.
+    """
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
+        return None
+    try:
+        proc = subprocess.Popen(['ps', '-o', 'lstart=', '-p', str(pid)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env=_OWNER_PS_ENV, close_fds=True)
+    except OSError:
+        return None
+    try:
+        out, _ = proc.communicate(timeout=_OWNER_PS_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.communicate(timeout=_OWNER_PS_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            pass
+        return None
+    return ' '.join(out.decode('utf-8', 'replace').split()) or None
+
+
+# The start of THIS process, probed once (one ``ps`` spawn per run, not per owned dir).
+_OWN_START: Dict[int, Optional[str]] = {}
+
+
+def _own_start(pid: int) -> Optional[str]:
+    """This process's recorded start; a forked child reuses the parent's entry only for the parent's pid."""
+    if pid not in _OWN_START:
+        _OWN_START[pid] = _process_start(pid)
+    return _OWN_START[pid]
+
+
 def _owner_repo() -> str:
     try:
         cwd = os.getcwd()
     except OSError:
         return "/"
     return "/" if any(ch in cwd for ch in "\t\r\n") else cwd
+
+
+def _is_empty(path: str) -> bool:
+    """No entry but the owner record: the directory is still occupied until it is retired.
+
+    PREFLIGHTLEAK1: a removal that could not delete the record (an NFS ``.nfs*`` silly-rename, a busy
+    entry) is a leak like any other, so the dir stays registered and every later ``owned_tmp()`` retries
+    it at exit and on HUP/INT/TERM instead of forgetting it.
+    """
+    try:
+        return os.listdir(path) in ([], ['.owner'])
+    except FileNotFoundError:
+        return True
 
 
 class OwnedTmp:
@@ -254,8 +311,9 @@ class OwnedTmp:
     def cleanup(self) -> None:
         """Remove the tree (a no-op once gone); raises ``OSError`` if it still cannot be removed."""
         _remove_tree(self.path)
-        with _lock:
-            _live.pop(self.path, None)
+        if _is_empty(self.path):
+            with _lock:
+                _live.pop(self.path, None)
 
     def __enter__(self) -> str:
         return self.path
@@ -271,6 +329,8 @@ def owned_tmp(label: str, root: Optional[str] = None, bead: Optional[str] = None
         raise ValueError(f"kitlib tmp: label {label!r} is invalid; want ^[a-z0-9][a-z0-9-]{{0,47}}$")
     if bead is not None and (not isinstance(bead, str) or _BEAD_PATTERN.fullmatch(bead) is None):
         raise ValueError(f"kitlib tmp: bead {bead!r} is invalid; want 1-64 chars of A-Za-z0-9._-")
+    if any(ch in label for ch in "\t\r\n"):
+        raise ValueError(f"kitlib tmp: label {label!r} cannot name a record")
     if owner_repo is not None and (
         not os.path.isabs(owner_repo) or any(ch in owner_repo for ch in "\t\r\n")
         or owner_repo != os.path.realpath(owner_repo) or not os.path.isdir(owner_repo)
@@ -307,7 +367,15 @@ def owned_tmp(label: str, root: Optional[str] = None, bead: Optional[str] = None
             _live[path] = pid
     created = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     repo = _owner_repo() if owner_repo is None else owner_repo
-    lines = [f"pid={pid}", f"label={label}", f"repo={repo}", f"created={created}"]
+    argv0 = sys.executable
+    start = _own_start(pid)
+    if start:
+        # The complete six-field set src/scratch.ts parseOwnerFile accepts, so the reaper reads the
+        # owner's exact incarnation instead of calling the record unparseable.
+        lines = [f"pid={pid}", f"process_start={start}", f"label={label}", f"repo={repo}",
+                 f"created_at={created}", f"argv0={argv0}"]
+    else:
+        lines = [f"pid={pid}", f"label={label}", f"repo={repo}", f"created={created}"]
     if bead is not None:
         lines.append(f"bead={bead}")
     try:

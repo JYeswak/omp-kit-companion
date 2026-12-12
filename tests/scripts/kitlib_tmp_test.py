@@ -21,6 +21,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "tests" / "fixtures" / "kitlib-tmp" / "corpus.json"
@@ -40,6 +41,7 @@ def _load(name: str, path: Path):
 
 pysafe = _load("pysafe", ROOT / "scripts" / "pysafe.py")
 kitlib_tmp = _load("kitlib_tmp", ROOT / "scripts" / "kitlib_tmp.py")
+kitlib_proc = _load("kitlib_proc", ROOT / "scripts" / "kitlib_proc.py")
 
 PY_CHILD = r'''
 import os, signal, sys, time
@@ -159,6 +161,23 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _ps_start(pid: int) -> Optional[str]:
+    """Whitespace-collapsed ``ps -o lstart=`` for ``pid``: the incarnation key the owner records."""
+    try:
+        proc = subprocess.Popen(["ps", "-o", "lstart=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
+    except OSError:
+        return None
+    try:
+        out, _ = proc.communicate(timeout=CHILD_DEADLINE_S)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=CHILD_DEADLINE_S)
+        return None
+    start = " ".join(out.decode("utf-8", "replace").split())
+    return start or None
+
+
 def _owner_fields(text: str) -> dict:
     fields = {}
     for line in text.split("\n"):
@@ -223,12 +242,27 @@ def judge(outcome: Outcome, want: dict, root: str) -> list:
                 failures.append(f"modes are not 0700/0600: {d}")
             with open(owner, encoding="utf-8") as handle:
                 fields = _owner_fields(handle.read(4096))
-            want_keys = {"pid", "label", "repo", "created"} | ({"bead"} if index == 1 else set())
-            if set(fields) != want_keys or fields.get("pid") != str(outcome.pid):
+            # PREFLIGHTLEAK1: the incarnation set (with process_start) so a reaper can prove the owner dead
+            # even after its pid is reused; the legacy four-field set only when ps cannot name a start.
+            legacy = {"pid", "label", "repo", "created"}
+            complete = {"pid", "process_start", "label", "repo", "created_at", "argv0"}
+            want_keys = (complete if "process_start" in fields else legacy)
+            extra = {"bead"} if index == 1 else set()
+            if set(fields) != want_keys | extra or fields.get("pid") != str(outcome.pid):
                 failures.append(f".owner fields {fields} are not the identity-free set naming pid {outcome.pid}")
+            # PREFLIGHTLEAK1: with the owner dead (a signal case) ps cannot re-read its start, so the
+            # recorded value is judged only while the process still runs.
+            if "process_start" in fields:
+                observed = _ps_start(outcome.pid) if _pid_alive(outcome.pid) else fields["process_start"]
+                if observed is None:
+                    failures.append(f".owner names process_start but ps cannot read pid {outcome.pid}")
+                elif observed != fields["process_start"]:
+                    failures.append(f".owner process_start {fields['process_start']!r} is not ps lstart {observed!r}")
             parsed = _parse_with_scratch(owner)
             if parsed != "unavailable" and (not isinstance(parsed, dict) or parsed.get("pid") != outcome.pid):
                 failures.append(f"src/scratch.ts parseOwnerFile rejects {owner}: {parsed}")
+            elif parsed != "unavailable" and "process_start" in fields and parsed.get("processStart") != fields["process_start"]:
+                failures.append(f"src/scratch.ts reads processStart {parsed.get('processStart')!r}, not {fields['process_start']!r}")
     if "stdout_has" in want and want["stdout_has"] not in outcome.stdout:
         failures.append(f"stdout lacks {want['stdout_has']}: {outcome.stdout!r}")
     if "stderr_has" in want and want["stderr_has"] not in outcome.stderr:
@@ -327,6 +361,24 @@ class Surface(unittest.TestCase):
                     fields = _owner_fields(marker.read(4096))
                 self.assertEqual(fields["repo"], str(source))
                 self.assertEqual(fields["pid"], str(os.getpid()))
+
+    def test_owner_record_names_the_creator_incarnation(self) -> None:
+        # PREFLIGHTLEAK1: the reaper proves an owner dead by pid AND start; a pid-only record is read as
+        # identity-free, and a pid later reused after `created` is the ambiguous case that gets skipped.
+        with kitlib_tmp.owned_tmp("kitlib-incarnation") as owned:
+            with (Path(owned) / ".owner").open(encoding="utf-8") as marker:
+                fields = _owner_fields(marker.read(4096))
+        self.assertEqual(fields["pid"], str(os.getpid()))
+        self.assertTrue(fields.get("created_at"), fields)
+        self.assertTrue(fields.get("argv0"), fields)
+        recorded = kitlib_proc.incarnation(os.getpid())
+        self.assertIsNotNone(recorded)
+        self.assertEqual(fields.get("process_start"), recorded["start"])
+        parsed = kitlib_proc.probe_incarnation({"pid": int(fields["pid"]), "start": fields["process_start"]})
+        self.assertEqual(parsed["state"], "live", parsed)
+        # The classifier reads a different recorded start as a reused pid, so the recorded value is load-bearing.
+        reused = kitlib_proc.probe_incarnation({"pid": int(fields["pid"]), "start": "Thu Jan  1 00:00:00 1970"})
+        self.assertEqual(reused["state"], "reused", reused)
 
     def test_cleanup_all_and_missing_root_and_bad_bead(self) -> None:
         with kitlib_tmp.owned_tmp("kitlib-root") as base:
