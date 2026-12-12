@@ -4,8 +4,13 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync
 import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
+import { reapVerdictFixtureWorkers } from "./release-verdict-fixture.ts";
 
-afterAll(cleanupAllOwnedTmp);
+const verdictRepos = new Set<string>();
+afterAll(async () => {
+	await reapVerdictFixtureWorkers(verdictRepos);
+	cleanupAllOwnedTmp();
+});
 const kit = resolve(import.meta.dir, "../..");
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
 // The worker under test: scripts/release-verdict-start.py unless RELEASE_VERDICT_START_SCRIPT names another copy.
@@ -14,6 +19,7 @@ const startScript = process.env.RELEASE_VERDICT_START_SCRIPT ?? "scripts/release
 test("the detached qualifier runs its producer in its own scratch, not the caller's removed TMPDIR", async () => {
 	const dir = realpathSync(ownedTmp("qualifier-scratch").path);
 	const work = join(dir, "work"), origin = join(dir, "origin.git"), bin = join(dir, "bin");
+	verdictRepos.add(work);
 	const callerTmp = join(dir, "caller-tmp"), scripts = join(work, "scripts");
 	for (const path of [work, bin, callerTmp, scripts]) mkdirSync(path, { recursive: true });
 	for (const file of ["pysafe.py", "kitlib_run.py", "kitlib_lock.py"]) copyFileSync(join(kit, "scripts", file), join(scripts, file));
