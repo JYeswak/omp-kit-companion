@@ -27,7 +27,9 @@ import brief as B  # noqa: E402
 import precursors as P  # noqa: E402
 
 SCHEMA = "beadstory.extract.v1"
-WARNING_SIGNALS = ("rework", "supersede", "hidden_failure", "landed_unsigned")
+# One definition, in brief.py: two copies of this tuple could drift and then the card and the extraction would
+# classify the same signal differently.
+WARNING_SIGNALS = B.WARNING_SIGNALS
 CONTEXT_SIGNALS = ("hot_file",)
 
 
