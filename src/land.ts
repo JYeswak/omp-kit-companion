@@ -3673,7 +3673,14 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 				return refused("LAND_PR_CI_RED", `The pull request for ${candidate.slice(0, 12)} failed hosted CI: ${prCi.failed.join(", ") || prCi.detail}${prCi.url === null ? "" : ` (${prCi.url})`}`, `Repair the candidate and push it again with \`omp-kit pr open --bead <id>\`; nothing was created or published.${ledger === null ? "" : ` The reading is recorded at ${ledger}.`}`);
 			if (prCi.state === "pending")
 				return refused("LAND_PR_CI_PENDING", `The pull request for ${candidate.slice(0, 12)} has CI that has not concluded: ${prCi.detail}${prCi.url === null ? "" : ` (${prCi.url})`}`, `Wait for that run to conclude and run land again; nothing was created or published.${ledger === null ? "" : ` The reading is recorded at ${ledger}.`}`);
-			if (prCi.state !== "green") console.error(`omp-kit land: J-2026-12-11-34 wants green pull-request CI on ${candidate.slice(0, 12)}; this land records \`${prCi.state}\` (${prCi.detail})${ledger === null ? "" : ` at ${ledger}`} and continues.`);
+			if (prCi.state !== "green") {
+				// J-34: no pull-request CI reading is not a pass. A scoped bootstrap names its reason on the
+				// command line and the reading is kept in the ledger, so the exception is visible afterwards.
+				const bootstrap = typeof request.flags.get("--allow-absent-pr-ci") === "string" ? String(request.flags.get("--allow-absent-pr-ci")).trim() : "";
+				if (bootstrap === "")
+					return refused("LAND_PR_CI_UNAVAILABLE", `No green pull-request CI could be read for ${candidate.slice(0, 12)}: ${prCi.detail}${ledger === null ? "" : ` (recorded at ${ledger})`}`, "Push the candidate with `omp-kit pr open --bead <id>` so hosted CI runs on it and land again; for a deliberate bootstrap, pass `--allow-absent-pr-ci <reason>` and the reading plus the reason are recorded in the ledger. Nothing was created or published.");
+				console.error(`omp-kit land: BOOTSTRAP (J-2026-12-11-34): landing ${candidate.slice(0, 12)} without green pull-request CI (${prCi.state}: ${prCi.detail}); reason: ${bootstrap}${ledger === null ? "" : `; reading at ${ledger}`}`);
+			}
 		}
 		return landExactParentCommand(repo, request, holds);
 	}
@@ -3717,7 +3724,12 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 				return refused("LAND_PR_CI_RED", `The adopted tip ${stranded.candidate.slice(0, 12)} has a pull request whose CI failed: ${adoptedPrCi.failed.join(", ") || adoptedPrCi.detail}${adoptedPrCi.url === null ? "" : ` (${adoptedPrCi.url})`}`, `Repair the tip and push it again; nothing was created or published.${adoptedLedger === null ? "" : ` The reading is recorded at ${adoptedLedger}.`}`);
 			if (adoptedPrCi.state === "pending")
 				return refused("LAND_PR_CI_PENDING", `The adopted tip ${stranded.candidate.slice(0, 12)} has a pull request whose CI has not concluded: ${adoptedPrCi.detail}${adoptedPrCi.url === null ? "" : ` (${adoptedPrCi.url})`}`, `Wait for that run to conclude and run land again; nothing was created or published.${adoptedLedger === null ? "" : ` The reading is recorded at ${adoptedLedger}.`}`);
-			if (adoptedPrCi.state !== "green") console.error(`omp-kit land: J-2026-12-11-34 wants green pull-request CI on the adopted tip ${stranded.candidate.slice(0, 12)}; this land records \`${adoptedPrCi.state}\` (${adoptedPrCi.detail}) and continues.`);
+			if (adoptedPrCi.state !== "green") {
+				const bootstrap = typeof request.flags.get("--allow-absent-pr-ci") === "string" ? String(request.flags.get("--allow-absent-pr-ci")).trim() : "";
+				if (bootstrap === "")
+					return refused("LAND_PR_CI_UNAVAILABLE", `No green pull-request CI could be read for the adopted tip ${stranded.candidate.slice(0, 12)}: ${adoptedPrCi.detail}${adoptedLedger === null ? "" : ` (recorded at ${adoptedLedger})`}`, "Push the tip with `omp-kit pr open --bead <id>` so hosted CI runs on it; for a deliberate bootstrap, pass `--allow-absent-pr-ci <reason>`. Nothing was created or published.");
+				console.error(`omp-kit land: BOOTSTRAP (J-2026-12-11-34): adopting ${stranded.candidate.slice(0, 12)} without green pull-request CI (${adoptedPrCi.state}: ${adoptedPrCi.detail}); reason: ${bootstrap}${adoptedLedger === null ? "" : `; reading at ${adoptedLedger}`}`);
+			}
 			let checkPreflight = preparePushCheck(repo, stranded.base);
 			if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
 				const checkDiff = git(repo, ["diff", "--quiet", stranded.base, stranded.candidate, "--", `:(literal)${PUSH_CHECK_PATH}`]);
