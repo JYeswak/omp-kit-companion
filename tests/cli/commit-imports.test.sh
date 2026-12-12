@@ -7,7 +7,7 @@
 # exit code plus the complete output.
 set -u
 
-CHECKER=$(CDPATH='' cd -- "$(dirname -- "$0")/../../scripts" && pwd)/check-commit-imports.sh
+CHECKER=${COMMIT_IMPORTS_CHECKER:-$(CDPATH='' cd -- "$(dirname -- "$0")/../../scripts" && pwd)/check-commit-imports.sh}
 REPO_TMP=$(CDPATH='' cd -- "$(dirname -- "$0")/../../var/agent-tmp" && pwd)
 umask 077
 if ! printenv TMPDIR >/dev/null; then KITLIB_TMP_ROOT=$REPO_TMP; fi
@@ -39,6 +39,68 @@ mkrepo() {
 	cp -Rp "$clean_template/." "$repo/" || exit 1
 	printf '%s' "$repo"
 }
+
+# One real host parser per commit. A malformed first file must not hide a
+# later missing import, and the later valid file must still be read.
+batch_repo=$(mkrepo compiler-batch)
+batch_base=$(git -C "$batch_repo" rev-parse HEAD)
+printf 'const broken = ;\n' > "$batch_repo/src/01 malformed.ts"
+printf 'import "./missing.ts";\n' > "$batch_repo/src/02 missing.ts"
+printf 'import "./ok.ts";\n' > "$batch_repo/src/03 valid.ts"
+git -C "$batch_repo" add -- 'src/01 malformed.ts' 'src/02 missing.ts' 'src/03 valid.ts'
+git -C "$batch_repo" commit -qm "[test] mixed parser results in one commit"
+batch_head=$(git -C "$batch_repo" rev-parse HEAD)
+mkdir "$TMP/batch-bin"
+cat > "$TMP/batch-bin/node" <<'SH'
+#!/bin/sh
+printf 'node\n' >> "$COMMIT_IMPORTS_STARTS"
+if [ "${COMMIT_IMPORTS_INTERRUPT:-0}" = 1 ]; then
+	"$COMMIT_IMPORTS_NODE" "$@" || exit "$?"
+	exit 12
+fi
+exec "$COMMIT_IMPORTS_NODE" "$@"
+SH
+chmod +x "$TMP/batch-bin/node"
+: > "$TMP/batch-starts"
+batch_node=$(command -v node)
+batch_output=$(PATH="$TMP/batch-bin:$PATH" COMMIT_IMPORTS_NODE="$batch_node" COMMIT_IMPORTS_STARTS="$TMP/batch-starts" \
+	sh "$CHECKER" --repo "$batch_repo" --base "$batch_base" --tip "$batch_head" 2>&1)
+batch_rc=$?
+batch_starts=$(wc -l < "$TMP/batch-starts")
+batch_expected="$batch_head cannot analyze src/01 malformed.ts: check-commit-imports: PARSER_SYNTAX_ERROR
+$batch_head imports missing ./missing.ts (from src/02 missing.ts)"
+if [ "$batch_rc" = 4 ] && [ "$batch_starts" -eq 1 ] && [ "$batch_output" = "$batch_expected" ]; then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1))
+	printf 'FAIL compiler-batch: rc=%s node_starts=%s out<<<%s>>>\n' "$batch_rc" "$batch_starts" "$batch_output"
+fi
+printf 'import "./ok.ts";\n' > "$batch_repo/src/01 malformed.ts"
+printf 'import "./ok.ts";\n' > "$batch_repo/src/02 missing.ts"
+git -C "$batch_repo" add -- 'src/01 malformed.ts' 'src/02 missing.ts'
+git -C "$batch_repo" commit -qm "[test] clean parser batch"
+batch_clean=$(git -C "$batch_repo" rev-parse HEAD)
+batch_output=$(PATH="$TMP/batch-bin:$PATH" COMMIT_IMPORTS_NODE="$batch_node" COMMIT_IMPORTS_STARTS="$TMP/batch-starts" \
+	sh "$CHECKER" --repo "$batch_repo" --base "$batch_head" --tip "$batch_clean" 2>&1)
+batch_rc=$?
+if [ "$batch_rc" = 0 ] && [ -z "$batch_output" ]; then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1)); printf 'FAIL compiler-batch-clean: rc=%s out<<<%s>>>\n' "$batch_rc" "$batch_output"
+fi
+batch_output=$(PATH="$TMP/batch-bin:$PATH" COMMIT_IMPORTS_NODE="$batch_node" COMMIT_IMPORTS_STARTS="$TMP/batch-starts" \
+	COMMIT_IMPORTS_INTERRUPT=1 sh "$CHECKER" --repo "$batch_repo" --base "$batch_head" --tip "$batch_clean" 2>&1)
+batch_rc=$?
+if [ "$batch_rc" = 4 ] && [ "$batch_output" = "$batch_clean cannot complete import checks: check-commit-imports: PARSER_INCOMPLETE" ]; then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1)); printf 'FAIL compiler-batch-incomplete: rc=%s out<<<%s>>>\n' "$batch_rc" "$batch_output"
+fi
+if [ "${1:-}" = --batch-only ]; then
+	printf 'commit-imports batch: %s pass %s fail\n' "$pass" "$fail"
+	[ "$fail" = 0 ]
+	exit "$?"
+fi
 
 # 1. planted: HEAD imports a file missing from its tree; refused naming sha+path
 repo=$(mkrepo dangling)

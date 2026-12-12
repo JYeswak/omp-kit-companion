@@ -52,14 +52,15 @@ native_imports() {
 		printf 'check-commit-imports: PARSER_UNAVAILABLE (host node and tsc required)\n' >&2
 		return 4
 	fi
-	NODE_OPTIONS='' NODE_PATH='' "$node_bin" --input-type=commonjs - "$tsc_bins" "$@" <<'JS'
+	# fd 3 carries the selected paths; stdin carries only the trusted parser program.
+	NODE_OPTIONS='' NODE_PATH='' "$node_bin" --input-type=commonjs - "$tsc_bins" "$@" 3<&0 <<'JS'
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
 const { TextDecoder } = require("node:util");
-const [tscExecutables, mode, repo, sha, file] = process.argv.slice(2);
+const [tscExecutables, mode, repo, sha] = process.argv.slice(2);
 const SOURCE_BYTES = 4 * 1024 * 1024;
 const OUTPUT_BYTES = 1024 * 1024;
 const NODE_LIMIT = 250000;
@@ -124,7 +125,7 @@ function git(...args) {
     }
 }
 
-function imports(ts) {
+function imports(ts, file) {
     const object = sha + ":" + file;
     const sizeText = git("cat-file", "-s", object).toString("ascii").trim();
     if (!/^[0-9]+$/.test(sizeText)) refuse("SOURCE_UNAVAILABLE");
@@ -186,14 +187,39 @@ function imports(ts) {
         // A block callback is required: returning push() stops forEachChild early.
         ts.forEachChild(node, child => { stack.push([child, depth + 1]); });
     }
-    return [...specs].sort().map(spec => spec + "\n").join("");
+    return [...specs].sort();
+}
+
+function diagnostic(error) {
+    return "check-commit-imports: " + ((error && error.reason) || "PARSER_FAILED");
 }
 
 try {
-    const { ts, info } = compiler();
-    process.stdout.write(mode === "info" ? JSON.stringify(info) + "\n" : imports(ts));
+    if (mode === "info") {
+        process.stdout.write(JSON.stringify(compiler().info) + "\n");
+    } else {
+        const files = fs.readFileSync(3, "utf8").split("\n");
+        let ts, unavailable;
+        try { ({ ts } = compiler()); } catch (error) { unavailable = diagnostic(error); }
+        for (const file of files) {
+            if (!file) continue;
+            let records;
+            if (unavailable) {
+                records = "error " + unavailable + "\n";
+            } else {
+                try {
+                    records = imports(ts, file).map(spec => "spec " + spec + "\n").join("");
+                } catch (error) {
+                    records = "error " + diagnostic(error) + "\n";
+                }
+            }
+            // One frame for each requested path, including files without imports.
+            // A pipe bounds queued output; no batch-sized result is buffered in Node.
+            fs.writeFileSync(1, records + "end-file\n");
+        }
+    }
 } catch (error) {
-    process.stderr.write("check-commit-imports: " + ((error && error.reason) || "PARSER_FAILED") + "\n");
+    process.stderr.write(diagnostic(error) + "\n");
     process.exitCode = 4;
 }
 JS
@@ -492,8 +518,36 @@ source_target_exists() {
 	return 1
 }
 
-# All findings accumulate in $OUT (pipelines run in subshells, so no
-# early return across a pipe); a non-empty file is the refusal.
+check_file_imports() {
+	file=$1
+	dir=${file%/*}
+	[ "$dir" = "$file" ] && dir="."
+	while IFS= read -r record; do
+		case "$record" in
+			end-file) return 0 ;;
+			'error '*)
+				printf '%s cannot analyze %s: %s\n' "$sha" "$file" "${record#error }" >> "$OUT"
+				continue ;;
+			'spec '*) spec=${record#spec } ;;
+			*)
+				printf '%s cannot analyze %s: %s\n' "$sha" "$file" "$record" >> "$OUT"
+				return 1 ;;
+		esac
+		target=$(resolve_spec "$dir" "$spec") || continue
+		if source_target_exists "$target"; then
+			continue
+		fi
+		if [ "$MAP_ACTIVE" = 1 ] && template_import_map resolve "$MAP_FILE" "$MAP_PIN" "$REPO" "$sha" "$file" "$spec"; then
+			continue
+		fi
+		printf '%s imports missing %s (from %s)\n' "$sha" "$spec" "$file" >> "$OUT"
+	done
+	printf '%s cannot analyze %s: check-commit-imports: PARSER_INCOMPLETE\n' "$sha" "$file" >> "$OUT"
+	return 1
+}
+
+# Findings accumulate in OUT in the original file/spec order. The consumer
+# reads paths independently so a parse failure cannot change their attribution.
 check_commit() {
 	sha=$1
 	if ! files=$(git -C "$REPO" diff-tree --root --no-commit-id --name-only -r --diff-filter=AM "$sha" -- '*.ts' '*.tsx' '*.mts' '*.cts' 2>/dev/null); then
@@ -501,28 +555,21 @@ check_commit() {
 		return
 	fi
 	[ -z "$files" ] && return 0
-	printf '%s\n' "$files" | while IFS= read -r file; do
-		[ -n "$file" ] || continue
-		dir=${file%/*}
-		[ "$dir" = "$file" ] && dir="."
-		if specs=$(native_imports extract "$REPO" "$sha" "$file" 2>&1); then
-			:
-		else
-			printf '%s cannot analyze %s: %s\n' "$sha" "$file" "${specs:-check-commit-imports: PARSER_FAILED}" >> "$OUT"
-			continue
+	{
+		if printf '%s\n' "$files" | native_imports batch "$REPO" "$sha" 2>&1; then
+			printf 'end-batch\n'
 		fi
-		printf '%s\n' "$specs" | while IFS= read -r spec; do
-			[ -n "$spec" ] || continue
-			target=$(resolve_spec "$dir" "$spec") || continue
-			if source_target_exists "$target"; then
-				continue
-			fi
-			if [ "$MAP_ACTIVE" = 1 ] && template_import_map resolve "$MAP_FILE" "$MAP_PIN" "$REPO" "$sha" "$file" "$spec"; then
-				continue
-			fi
-			printf '%s imports missing %s (from %s)\n' "$sha" "$spec" "$file" >> "$OUT"
+	} | (
+		while IFS= read -r file <&3; do
+			[ -n "$file" ] || continue
+			check_file_imports "$file" || exit 1
 		done
-	done
+		if ! IFS= read -r terminal || [ "$terminal" != end-batch ]; then
+			printf '%s cannot complete import checks: check-commit-imports: PARSER_INCOMPLETE\n' "$sha" >> "$OUT"
+		fi
+	) 3<<FILES
+$files
+FILES
 }
 
 # Installed as a pre-commit sibling: kitlib-tmp.sh sits beside this file there and in scripts/.
