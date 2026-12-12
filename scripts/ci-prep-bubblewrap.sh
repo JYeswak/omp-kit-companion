@@ -9,4 +9,4 @@ ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
 test -s "$ubuntu_sources"
 apt_ubuntu=(sudo apt-get -o "Dir::Etc::sourcelist=$ubuntu_sources" -o "Dir::Etc::sourceparts=/dev/null")
 "${apt_ubuntu[@]}" update -y -o Acquire::Retries=3
-"${apt_ubuntu[@]}" install -y --no-install-recommends bubblewrap
+"${apt_ubuntu[@]}" install -y --no-install-recommends bubblewrap-ciprep1-does-not-exist

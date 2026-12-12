@@ -18,7 +18,6 @@ url="https://github.com/Dicklesworthstone/beads_rust/releases/download/v${brver}
 curl -fsSL -o "$dir/$base" "$url"
 want=$(curl -fsSL "$url.sha256" | awk '{print $1}')
 got=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$dir/$base")
-want=0000000000000000000000000000000000000000000000000000000000000000
 [ "$want" = "$got" ] || { echo "br sha256 mismatch" >&2; exit 1; }
 tar -xzf "$dir/$base" -C "$dir"
 bin=$(find "$dir" -name br -type f | head -n 1)
