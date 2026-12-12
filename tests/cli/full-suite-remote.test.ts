@@ -492,47 +492,54 @@ def archive(entries):
             tf.addfile(member, io.BytesIO(body))
     return out.getvalue()
 
-payload = io.BytesIO()
+# The real START checks the shipped Git commit, tree and archive bytes before it runs the rendezvous child.
+repo, staging = home / "fixture", home / "package"
+repo.mkdir()
+staging.mkdir()
+(repo / "tracked").write_text("real source\n")
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(repo), *args], env=env, timeout=budget).decode().strip()
+git("init", "-q")
+git("add", "tracked")
+git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "real flock source")
+commit, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+digest, _, git_bundle, _ = mod["package"](str(repo), commit, staging, ())
 worker = b'printf "entered\\n"; read x; printf "%s\\n" "$x" > "$HOME/exited"\n'
-with tarfile.open(fileobj=payload, mode="w") as tf:
-    for name, body in [
-        ("cand.tar.gz", archive([])), ("git.tar.gz", archive([])),
-        ("judge.tar.gz", archive([("scripts/full-suite-verdict.sh", worker),
-                                  ("scripts/fixed-env.sh", (root / "scripts" / "fixed-env.sh").read_bytes())])),
-        ("files.list", b"x\n"),
-    ]:
-        member = tarfile.TarInfo(name)
-        member.size = len(body)
-        tf.addfile(member, io.BytesIO(body))
+judge = archive([("scripts/full-suite-verdict.sh", worker),
+                 ("scripts/fixed-env.sh", (root / "scripts" / "fixed-env.sh").read_bytes())])
+payload = mod["upload_bytes"](digest, git_bundle, judge, ["tracked"])
+
+def subject(seconds):
+    return [commit, "main", "1", str(seconds), json.dumps(pins), ready_path, tree, digest]
 
 def command(action, run, token):
     args = ["sh", "-c", mod[action], action, run, token]
-    return args + (["commit", "main", "1", str(wait), json.dumps(pins), ready_path] if action == "SHARD" else [])
+    return args + (subject(wait) if action == "SHARD" else [])
 
 def call(action, run, token, data=b""):
     return subprocess.run(command(action, run, token), env=env, input=data, capture_output=True, timeout=budget)
 
 first, second = "run-0000000000000001", "run-0000000000000002"
 key = "a" * 64
-assert call("UPLOAD", first, key, payload.getvalue()).returncode == 0
+assert call("UPLOAD", first, key, payload).returncode == 0
 assert call("FENCE", first, "b" * 64).returncode == 23
 fenced = call("FENCE", first, key)
 assert fenced.returncode == 0 and fenced.stdout == f"FENCED_PRESTART {first} {key}\n".encode(), fenced
 assert call("SHARD", first, key).returncode == 23
-assert call("UPLOAD", first, key, payload.getvalue()).returncode != 0
+assert call("UPLOAD", first, key, payload).returncode != 0
 assert (home / "work" / first / "state").read_text() == "FENCED_PRESTART\n"
 assert not (home / "exited").exists()
 
 # A judge admitted at the coordinator does not get a fresh timeout by starting late.
 late = "run-0000000000000003"
-assert call("UPLOAD", late, key, payload.getvalue()).returncode == 0
+assert call("UPLOAD", late, key, payload).returncode == 0
 past_budget = ["flock", "-w", str(wait), str(home / "work" / ".suite.lock"), "sh", "-c",
-               mod["START"], "suite-attempt", late, key, "commit", "main", "1", "0", json.dumps(pins), ready_path]
+               mod["START"], "suite-attempt", late, key, *subject(0)]
 expired = subprocess.run(past_budget, env=env, input=b"", capture_output=True, timeout=budget)
 assert expired.returncode == 24 and not (home / "work" / late / "state").exists(), expired
 assert call("FENCE", late, key).returncode == 0
 
-assert call("UPLOAD", second, key, payload.getvalue()).returncode == 0
+assert call("UPLOAD", second, key, payload).returncode == 0
 with subprocess.Popen(command("SHARD", second, key), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as started:
     try:
         assert select.select([started.stdout], [], [], budget)[0], "judge never entered"
