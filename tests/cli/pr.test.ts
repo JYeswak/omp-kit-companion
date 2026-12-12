@@ -288,11 +288,15 @@ test("PRREOPEN1: a pull request found by its short branch is updated, never crea
 	expect(JSON.stringify(wrongBase.errors)).toContain("PR_BASE_MISMATCH");
 	// REVIEW FINDING 1: `--search <sha>` matches a pull request that merely CONTAINS the commit. A hit whose
 	// own head is another commit belongs to somebody else's pull request and must never be reused.
+	// Round 3 corrected this case: the commit merely SITS INSIDE somebody else's pull request and is not its
+	// head, and nobody has a pull request for our branch, so the verb must create one. Refusing stranded the
+	// first pull request for any commit already contained in another open one, and `--slug` could not help.
 	gh.set({ refForm: "[]", head: "[]", search: JSON.stringify([{ number: 172, url: "u172", baseRefName: "main", headRefOid: "b".repeat(40), headRefName: "wip/otherseat/other-bead" }]), createRc: 0 });
 	const foreign = await open(work);
-	expect(foreign.code, JSON.stringify(foreign)).toBe(2);
-	expect(JSON.stringify(foreign.errors)).toContain("PR_AMBIGUOUS");
-	expect(JSON.stringify(foreign)).not.toContain('"number":172');
+	expect(foreign.code, JSON.stringify(foreign)).toBe(0);
+	// The fixture's `pr create` answers with #116; adopting 172 would have shown 172 here.
+	expect(JSON.stringify(foreign.data)).toContain('"number":116');
+	expect(JSON.stringify(foreign.data)).not.toContain('"number":172');
 	// REVIEW FINDING 7 (P2): the same commit, headed by ANOTHER branch. Publishing an identical commit on a
 	// new branch must not adopt that pull request, and must not silently create a second one either.
 	gh.set({ refForm: "[]", head: "[]", search: JSON.stringify([{ number: 172, url: "u172", baseRefName: "main", headRefOid: sha, headRefName: "wip/foggyvalley/ompkit-8kvjj-velocity" }]), createRc: 0 });

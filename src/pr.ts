@@ -217,17 +217,23 @@ export function prLookup(repo: string, branch: string, sha: string, base: string
 		const head = commitHead(commitRows, number);
 		const headBranch = commitHeadBranch(commitRows, number);
 		if (head === sha && headBranch === short) continue;
-		// When the branch query already named our pull request, a commit-only hit is somebody else's (a
-		// stacked branch, most often) and is simply not a candidate - refusing over it would block a
-		// legitimate refresh. When the branch query named nothing, there is no answer but this one, and
-		// adopting it would edit another seat's pull request; refuse instead, because creating could
-		// duplicate a pull request GitHub already holds.
+		// Three outcomes, and the difference between them is the whole point of asking twice:
+		//  - the branch query named our pull request: the stray hit is somebody else's (a stacked branch);
+		//    drop it and refresh ours.
+		//  - the hit's head is ANOTHER commit on another branch: it merely contains our commit. Nobody has a
+		//    pull request for our branch, so the verb should create one. Refusing here would strand the first
+		//    PR for any commit that already sits inside somebody else's open PR, and the remediation could
+		//    not fix it: `--slug` renames the branch, and the commit search finds the same PR again.
+		//  - the hit's head IS our commit on another branch (they published the identical commit), or GitHub
+		//    reported no head at all: there is no safe answer. Adopting edits their pull request and creating
+		//    could duplicate one GitHub already holds, so refuse and name what the operator must do.
 		if (branchNumbers.size === 1) { seen.delete(number); continue; }
+		if (head !== null && head !== sha && headBranch !== null) { seen.delete(number); continue; }
 		return {
 			refusal: refusal(2, {
 				code: "PR_AMBIGUOUS",
 				message: `Pull request ${String(number)} carries ${sha.slice(0, 12)} but its head is ${headBranch ?? "(no branch reported)"}${head === null ? " with no head commit" : ""}, not ${short}; refusing to reuse or edit it`,
-				remediation: "Rerun with `--slug` naming a free branch if this is a new pull request; nothing was created or edited.",
+				remediation: `Close or reuse pull request ${String(number)}: it already carries ${sha.slice(0, 12)} on ${headBranch ?? "another branch"}, and no new pull request can be opened for that commit. Nothing was created or edited.`,
 			}, { branch, sha }),
 		};
 	}
