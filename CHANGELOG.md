@@ -4,6 +4,28 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.187] - 2026-12-12
+
+### Added
+
+- `omp-kit pr open` publishes a candidate to the seat's own `wip/<agent>/<bead-slug>` branch and opens or updates its pull request with the bead, reviewer and digest in the body, so hosted CI runs on the exact commit before land (J-2026-12-11-34). The fleet guard admits that push (own prefix, fast-forward or new only) and still refuses main, force pushes, tags and another seat's branch.
+- `omp-kit land` reads the pull request's CI for the exact commit on every route that publishes an existing commit: a missing head, a base other than main, a malformed check row or an unreadable `gh` refuses or stays pending; only the `ci` workflow's own checks decide the verdict; a skipped job is settled but a workflow with no passing job stays pending; a cancelled check is a settled red. The one exception is a commit no pull request carries yet, authorized by a decision-ledger id (`--allow-absent-pr-ci J-YYYY-MM-DD-NN`), and the reading plus the id are recorded in the ledger. An origin that is not GitHub reads unavailable unless a fixture declares `OMP_KIT_PR_CI_SCOPE=not-applicable`, and that declaration is ignored on a GitHub origin.
+
+### Changed
+
+- The full suite's remote shards now ship the judged commit as a depth-1 Git bundle plus the judging closure, and the worker reproduces the candidate archive from it and proves the bytes against a shipped SHA-256 digest before any test starts.
+- The coordinator reports the bytes it actually sends: the archive size its digest covers, that digest, and the bundle and judge sizes, instead of a shipped-archive count it no longer sends.
+- The coordinator also aggregates actual upload attempts after execution (a fenced prestart retry re-uploads), persists the totals to wire.json, and merge echoes them to judge output; the retry test asserts 3 attempts for 2 planned payloads.
+- Kit processes outside a Tern pane now read the unique local desktop window instead of the first window, which may be remote. Explicit pane and window selectors still win. Missing or ambiguous desktop evidence is reported instead of an empty fleet. Scripts can read the same desktop key with `omp-kit fleet tern-window --json`.
+- `omp-kit land` now reports a verified hosted push without waiting for a busy local checkout. The result still says whether the local checkout caught up.
+
+### Fixed
+
+- `omp-kit converge --apply` distinguishes Git's per-ref lock file from an active kit publisher. A failed ref update with that file present returns `CONVERGE_REF_LOCKED` without assuming its owner or changing the lock, ref, index, or worktree. The pipeline defers based on the typed refusal, never just on matching text in a test failure, and retries only landing without charging builder rework.
+- `omp-kit land`'s canonical catch-up after a verified publication no longer fetches: it binds local main to the exact hosted commit it already proved, merging from local objects only, taking the converge lock without waiting, and keeping the ref compare-and-swap and index/worktree safety. A busy lock or a moved ref is a typed deferral (`CONVERGE_BUSY`, `LOCAL_REF_MOVED`) reported beside the published result, and peer-staged bytes on a candidate path are never overwritten. One live land spent 143.341 s here after 0.598 s of hosted verification; this path makes it local-only.
+- The published catch-up reports a converge lock taken over by another owner as `CONVERGE_LOCK_LOST` beside the published result instead of an opaque error; the release no longer stops before its ref delete.
+- Exact-parent land can use a fresh ovnfs checkout that inherited a Git ref lock. It detaches only a verified copy before the first Git write and never moves or deletes the canonical lock. An ambiguous copy refuses publication and follows normal checkout cleanup.
+
 ## [0.2.186] - 2026-12-12
 
 ### Changed

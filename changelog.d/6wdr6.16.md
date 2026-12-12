@@ -1,1 +1,0 @@
-- Kit processes outside a Tern pane now read the unique local desktop window instead of the first window, which may be remote. Explicit pane and window selectors still win. Missing or ambiguous desktop evidence is reported instead of an empty fleet. Scripts can read the same desktop key with `omp-kit fleet tern-window --json`.

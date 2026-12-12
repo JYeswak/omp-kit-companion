@@ -1,1 +1,0 @@
-- `omp-kit land` now reports a verified hosted push without waiting for a busy local checkout. The result still says whether the local checkout caught up.
