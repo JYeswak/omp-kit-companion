@@ -3,11 +3,13 @@ import { existsSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpat
 import { dirname, join } from "node:path";
 import { kitUpdateJobOverall, pollPublishedRelease, runKitUpdateJob, type KitUpdateJobConfig, type KitUpdateJobDependencies, type KitUpdateJobResult } from "../../src/kit-update-job.ts";
 import { acquireKitUpdateLock, auditMutations, inspectPendingKitUpdate } from "../../src/mutations.ts";
+import { reconcilePendingUpdate } from "../../src/kit-update.ts";
+import { refreshFleetHooks } from "../../src/hook-refresh.ts";
 import type { PluginReceipt } from "../../src/apply-plugin.ts";
 import { resolveOmpLauncher } from "../../src/paths.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { domain, KNOWN_JOBS, plistPath, renderLaunchdPlist, wakePublishedKitUpdate, type ServiceRunner } from "../../src/service.ts";
-import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { runStartProbe, startProbeLoadFactor, START_PROBE_MAX_LOAD_FACTOR, type StartProbeOptions, type StartProbeResult } from "../../src/start-probe.ts";
 import { activate, contaminatedPostcheck, createJobFixture, fixtureActivation, installSymlink, pluginLink, preparePluginStores, sha, withPollEnv } from "./kit-update-job-fixture.ts";
 const fixture = createJobFixture();
@@ -336,6 +338,100 @@ test("a failed relink, service reconcile or postcheck after a verified activatio
 	expect(kitUpdateJobOverall({ ...activated, reason: "SERVICE_RECONCILE_FAILED", service: "FAILED" })).toBe("FINDINGS");
 	expect(kitUpdateJobOverall({ ...activated, postcheck: "FAIL" })).toBe("FINDINGS");
 	expect(kitUpdateJobOverall({ status: "CURRENT", receiptId: null, activeVersion: "1.2.4", notification: false, relink: "NOT_RUN" })).toBe("OK");
+});
+
+test("HOOKRECONCILE1: exact activation survives a slow hook and retries only the failed repository", async () => {
+	await withPollEnv(null, async () => {
+		const value = config();
+		installSymlink(value.prefix, "1.2.3");
+		const binary = join(value.prefix, "releases", "1.2.4", "bin", "omp-kit");
+		mkdirSync(dirname(binary), { recursive: true });
+		writeFileSync(binary, "exact installer postimage", { mode: 0o755 });
+		const repos = ["good", "tracked"].map(name => ({ repo: join(value.home, name), source: `fixture:${name}` }));
+		const member = (repo: string) => join(repo, "40-omp-kit-test");
+		for (const { repo } of repos) {
+			mkdirSync(repo);
+			writeFileSync(member(repo), "old hook");
+		}
+		const trackedRepo = repos[1]!.repo;
+		for (const args of [
+			["init", "-q"], ["add", "--", member(trackedRepo)],
+			["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+				"-c", "core.hooksPath=/dev/null", "commit", "-qm", "original tracked member"],
+		]) {
+			const made = runFixture(["git", ...args], { cwd: trackedRepo });
+			expect(made.rc, Buffer.from(made.stderr).toString("utf8")).toBe(0);
+		}
+		let receiptId = "";
+		let mode: "refused" | "interrupted" | "repaired" = "refused";
+		const attempts: string[] = [];
+		const readRecord = () => {
+			const name = readdirSync(value.stateRoot).find(name => name.startsWith("kit-update-job-"))!;
+			return JSON.parse(readFileSync(join(value.stateRoot, name), "utf8"));
+		};
+		const deps: KitUpdateJobDependencies = {
+			...fixtureActivation,
+			plan: async input => ({ ...input, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY" } as never),
+			apply: async () => {
+				receiptId = activate(value);
+				reconcilePendingUpdate({ stateRoot: value.stateRoot, prefix: value.prefix, id: receiptId });
+				return { status: "UPDATED", exitCode: 0, receiptId, activeVersion: "1.2.4",
+					postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "SIGSTORE_VERIFIED" };
+			},
+			relink: async () => ({ ok: true, detail: "", receiptId: "plugin-exact", undoCommand: "omp-kit undo plugin-exact --yes" }),
+			reconcile: async () => ({ ok: true, detail: "" }),
+			refreshHooks: async (store, _home, options) => refreshFleetHooks({
+				kitRoot: () => store,
+				repos: () => repos,
+				pullRepos: () => repos,
+				hooksDir: repo => ({ dir: repo, config: "test", tracked: repo === repos[1]!.repo }),
+				hasKitMembers: () => true,
+				digest: path => sha(readFileSync(path)),
+				check: async repo => readFileSync(member(repo), "utf8") === "new hook"
+					? { rc: 0, output: "" }
+					: { rc: 3, output: `install-commit-msg-bead: STALE installed member: ${member(repo)} differs from ${binary}\n` },
+				runInstaller: repo => {
+					const record = readRecord();
+					expect(record).toMatchObject({ receiptId, activeVersion: "1.2.4", postcheck: "PASS", relink: "APPLIED",
+						service: "APPLIED", activation: { binarySha256: sha(readFileSync(binary)), verifiedAt: expect.any(String) } });
+					attempts.push(repo);
+					if (mode === "refused" && repo === repos[1]!.repo)
+						return { ok: false, detail: "tracked owner refusal" };
+					writeFileSync(member(repo), "new hook");
+					if (mode === "interrupted" && repo === repos[1]!.repo) throw new Error("interrupted before hook readback");
+					return { ok: true, detail: "" };
+				},
+			}, options),
+		};
+		const installed = await runKitUpdateJob(value, deps);
+		expect(installed).toMatchObject({ status: "UPDATED", hooks: { status: "PENDING" } });
+		const activation = readRecord().activation;
+		expect(activation).toMatchObject({ binarySha256: sha(readFileSync(binary)), verifiedAt: expect.any(String) });
+		expect(attempts).toEqual([]);
+		value.pollRelease = async () => null;
+		const blocked = await runKitUpdateJob(value, deps);
+		expect(blocked).toMatchObject({ activeVersion: "1.2.4", hooks: { status: "FAILED", failed: 1, refreshed: 1 } });
+		expect(kitUpdateJobOverall(blocked)).toBe("FINDINGS");
+		expect(readFileSync(member(repos[1]!.repo), "utf8")).toBe("old hook");
+		expect(readRecord().hooks.results.find((row: { repo: string }) => row.repo === repos[1]!.repo).detail)
+			.toBe("tracked owner refusal");
+		const sealed = readFileSync(binary);
+		writeFileSync(binary, "changed postimage");
+		const wrongGeneration = await runKitUpdateJob(value, deps);
+		expect(wrongGeneration).toMatchObject({ reason: "KIT_HOOK_GENERATION_CHANGED", hooks: { status: "FAILED" } });
+		expect(attempts).toEqual([repos[0]!.repo, repos[1]!.repo]);
+		writeFileSync(binary, sealed);
+		mode = "interrupted";
+		const interrupted = await runKitUpdateJob(value, deps);
+		expect(interrupted.hooks?.status).toBe("FAILED");
+		expect(readFileSync(member(repos[1]!.repo), "utf8")).toBe("new hook");
+		mode = "repaired";
+		const repaired = await runKitUpdateJob(value, deps);
+		expect(repaired.hooks).toMatchObject({ failed: 0, status: "PENDING_COMMIT", pending_commit: 1 });
+		expect(attempts).toEqual([repos[0]!.repo, repos[1]!.repo, repos[1]!.repo, repos[1]!.repo]);
+		expect(readFileSync(member(repos[1]!.repo), "utf8")).toBe("new hook");
+		expect(readRecord().activation).toEqual(activation);
+	});
 });
 
 test("planted: relink failure keeps the update, reports BLOCKED and keeps the receipt", async () => {

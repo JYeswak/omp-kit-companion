@@ -141,7 +141,7 @@ export async function hookJobEvidenceConsumer(
 	writeFileSync(join(oldStore, "release-manifest.json"), manifest("1.2.3", readFileSync(context.oldBinary)));
 	installSymlink(value.prefix, "1.2.3");
 	const notes: string[] = [];
-	const result = await runKitUpdateJob(value, {
+	const deps: KitUpdateJobDependencies = {
 		apply: async () => {
 			const prepared = prepare(value);
 			pluginExec = prepared.exec;
@@ -167,7 +167,7 @@ export async function hookJobEvidenceConsumer(
 			writeFileSync(context.service, JSON.stringify({ binary: binaryPath }));
 			return { ok: true, detail: "owned service boundary" };
 		},
-		refreshHooks: async (store, home) => {
+		refreshHooks: async (store, home, progress) => {
 			if (store !== newStore || home !== value.home || !existsSync(context.service))
 				throw new Error("hook fixture refresh preceded successful activation/relink/reconcile");
 			const live = liveHookRefreshIo(home, store);
@@ -191,12 +191,15 @@ export async function hookJobEvidenceConsumer(
 					copyFileSync(source, dest);
 					return { ok: true, detail: "owned filesystem member copied" };
 				},
-			});
+			}, progress);
 		},
 		notify: message => { notes.push(message); writeFileSync(context.notes, JSON.stringify(notes)); },
-	});
-	if (result.status !== "UPDATED" || inspectPendingKitUpdate(value.stateRoot) !== null)
+	};
+	const result = await runKitUpdateJob(value, deps);
+	if (result.status !== "UPDATED" || result.hooks?.status !== "PENDING" || inspectPendingKitUpdate(value.stateRoot) !== null)
 		throw new Error(`owned job did not finish its valid activation: ${JSON.stringify(result)}`);
+	const reconciled = await runKitUpdateJob({ ...value, pollRelease: async () => null }, deps);
+	if (reconciled.status !== "CURRENT") throw new Error(`owned hook reconciliation failed to run: ${JSON.stringify(reconciled)}`);
 }
 
 async function assertHookEvidence(mode: HookEvidenceMode): Promise<void> {
