@@ -56,6 +56,8 @@ export AM_FAKE_MODE=clear
 : > "$AM_LOG"
 export PATH="$TMP/shimbindir:$TMP/realbin:/usr/bin:/bin"
 export AGENT_NAME="TestShim"
+# AMPROBE1: the gate export puts $TMP in owned scratch, where the shim runs native br without policy.
+export OMP_KIT_CASE_CWD="$TMP"
 
 # 1. single-bead read: --actor lands before `--`, real br answers rc 0.
 : > "$TMP/argv"
