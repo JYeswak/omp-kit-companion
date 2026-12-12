@@ -638,7 +638,15 @@ export async function convergePublishedTip(options: { repo: string; sha: string;
 		}
 		return done();
 	} finally {
-		releaseLock(repo, lock);
+		try {
+			releaseLock(repo, lock);
+		} catch (error) {
+			// Another owner replaced the lock while this catch-up ran. The catch-up result is already
+			// decided, so a release race is reported as a typed deferral: throwing here would surface as an
+			// opaque reason on a land that already published, and would leave the release half-done.
+			if (!(error instanceof Error) || !/lock authority changed/.test(error.message)) throw error;
+			result.reason ??= "CONVERGE_LOCK_LOST";
+		}
 	}
 }
 
