@@ -11,7 +11,7 @@ setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
 
 // These tests set seat identity and the gh seam for the process; a later file in the same Bun
 // process (the guard's reservation tests, which read AGENT_NAME) must see the caller's values.
-const SEAM_KEYS = ["AGENT_NAME", "OMP_KIT_GH", "GH_LOG", "GH_SEARCH", "GH_HEAD", "GH_VIEW", "GH_CREATE_RC"] as const;
+const SEAM_KEYS = ["AGENT_NAME", "OMP_KIT_GH", "GH_LOG", "GH_SEARCH", "GH_HEAD", "GH_VIEW", "GH_CHECKS", "GH_CREATE_RC"] as const;
 const saved = new Map(SEAM_KEYS.map((key) => [key, process.env[key]]));
 afterEach(() => {
 	for (const key of SEAM_KEYS) {
@@ -23,7 +23,7 @@ afterEach(() => {
 
 /** A fake `gh` that answers from files named by the environment, so no test reaches GitHub. Every
  * invocation appends its argv to $GH_LOG, one argument per line between BEGIN/END markers. */
-function fakeGh(fakeBin: string): { log: string; set: (mode: { search?: string; head?: string; view?: string; createRc?: number }) => void } {
+function fakeGh(fakeBin: string): { log: string; set: (mode: { search?: string; head?: string; view?: string; checks?: string; createRc?: number }) => void } {
 	const log = join(fakeBin, "gh.log");
 	const state = join(fakeBin, "gh.state.json");
 	const script = join(fakeBin, "gh");
@@ -32,6 +32,7 @@ function fakeGh(fakeBin: string): { log: string; set: (mode: { search?: string; 
 if [ "$1 $2" = "pr create" ]; then printf 'https://github.com/example/repo/pull/116\\n'; exit "\${GH_CREATE_RC:-0}"; fi
 if [ "$1 $2" = "pr edit" ]; then exit 0; fi
 if [ "$1 $2" = "pr view" ]; then cat "$GH_VIEW"; exit 0; fi
+if [ "$1 $2" = "pr checks" ]; then cat "$GH_CHECKS"; exit 0; fi
 case "$*" in
   *"--state all --search"*) cat "$GH_SEARCH" ;;
   *"--head"*) cat "$GH_HEAD" ;;
@@ -46,11 +47,13 @@ esac
 			writeFileSync(join(fakeBin, "search.json"), mode.search ?? "[]");
 			writeFileSync(join(fakeBin, "head.json"), mode.head ?? "[]");
 			writeFileSync(join(fakeBin, "view.json"), mode.view ?? "{}");
+			writeFileSync(join(fakeBin, "checks.json"), mode.checks ?? "[]");
 			writeFileSync(state, "{}");
 			process.env.GH_LOG = log;
 			process.env.GH_SEARCH = join(fakeBin, "search.json");
 			process.env.GH_HEAD = join(fakeBin, "head.json");
 			process.env.GH_VIEW = join(fakeBin, "view.json");
+			process.env.GH_CHECKS = join(fakeBin, "checks.json");
 			process.env.GH_CREATE_RC = String(mode.createRc ?? 0);
 			process.env.OMP_KIT_GH = script;
 		},
@@ -180,20 +183,32 @@ test("prCiForCommit classifies green, red, pending, absent and unavailable witho
 	const gh = fakeGh(fakeBin);
 	const sha = git(work, ["rev-parse", "HEAD"]).trim();
 	const withHead = () => JSON.stringify([{ number: 7, url: "https://example.invalid/pr/7", headRefOid: sha }]);
-	const view = (rows: unknown[]) => JSON.stringify({ headRefOid: sha, url: "https://example.invalid/pr/7", statusCheckRollup: rows });
-	gh.set({ search: withHead(), view: view([{ name: "ci", conclusion: "SUCCESS" }]) });
+	const view = (head: string | null = sha, base = "main") => JSON.stringify({ headRefOid: head, baseRefName: base, url: "https://example.invalid/pr/7" });
+	const checks = (rows: unknown[]) => JSON.stringify(rows);
+	const ci = (name: string, bucket: string) => ({ name, workflow: "ci.yml", state: bucket === "pass" ? "SUCCESS" : "IN_PROGRESS", bucket });
+	gh.set({ search: withHead(), view: view(), checks: checks([ci("verify", "pass")]) });
 	expect(prCiForCommit(work, sha).state).toBe("green");
-	gh.set({ search: withHead(), view: view([{ name: "ci", conclusion: "SUCCESS" }, { name: "lint", conclusion: "FAILURE" }]) });
+	// A failing check in the CI workflow is red; an unrelated workflow's rows neither fail nor finish it.
+	gh.set({ search: withHead(), view: view(), checks: checks([ci("verify", "pass"), ci("suite", "fail"), { name: "docs", workflow: "docs.yml", bucket: "fail" }]) });
 	const red = prCiForCommit(work, sha);
 	expect(red.state).toBe("red");
-	expect(red.failed).toContain("lint");
-	gh.set({ search: withHead(), view: view([{ name: "ci", conclusion: "SUCCESS" }, { name: "slow", conclusion: null, status: "IN_PROGRESS" }]) });
+	expect(red.failed).toContain("suite");
+	gh.set({ search: withHead(), view: view(), checks: checks([ci("verify", "pass"), { name: "docs", workflow: "docs.yml", bucket: "pass" }]) });
+	expect(prCiForCommit(work, sha).state, "another workflow's settled jobs are not this candidate's CI").toBe("green");
+	gh.set({ search: withHead(), view: view(), checks: checks([ci("verify", "pass"), ci("suite", "pending")]) });
 	expect(prCiForCommit(work, sha).state).toBe("pending");
-	gh.set({ search: withHead(), view: view([]) });
-	expect(prCiForCommit(work, sha).state, "an empty rollup is not a pass").toBe("pending");
-	gh.set({ search: "[]", view: view([]) });
+	gh.set({ search: withHead(), view: view(), checks: checks([]) });
+	expect(prCiForCommit(work, sha).state, "an empty check list is not a pass").toBe("pending");
+	gh.set({ search: withHead(), view: view(), checks: checks([{ name: "docs", workflow: "docs.yml", bucket: "pass" }]) });
+	expect(prCiForCommit(work, sha).state, "only unrelated workflows reported: no CI reading").toBe("pending");
+	// A missing head or a base other than main cannot be tied to this candidate's trunk.
+	gh.set({ search: withHead(), view: view(null), checks: checks([ci("verify", "pass")]) });
+	expect(prCiForCommit(work, sha).state, "a missing head is unavailable, not green").toBe("unavailable");
+	gh.set({ search: withHead(), view: view(sha, "release"), checks: checks([ci("verify", "pass")]) });
+	expect(prCiForCommit(work, sha).state).toBe("unavailable");
+	gh.set({ search: "[]", view: view(), checks: checks([]) });
 	expect(prCiForCommit(work, sha).state).toBe("absent");
-	gh.set({ search: withHead(), view: view([{ name: "ci", conclusion: "SUCCESS" }]) });
+	gh.set({ search: withHead(), view: view(), checks: checks([ci("verify", "pass")]) });
 	process.env.OMP_KIT_GH = "/nonexistent/gh";
 	expect(prCiForCommit(work, sha).state).toBe("unavailable");
 	expect(repositoryAt(work)).toBe(work);
