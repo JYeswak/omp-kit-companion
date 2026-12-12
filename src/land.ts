@@ -3397,12 +3397,12 @@ async function landExactParentAttempt(
 				data = { ...(result.data as Record<string, unknown> | null) };
 				published = data.overall === "PUSHED";
 				if (published) {
-					// The exact hosted candidate is already proved. A local converge lock
-					// or slow checkout cleanup must not delay the next publisher.
+					// The hosted result is already verified. Try canonical catch-up once;
+					// its lock may be busy, but that must not delay the published result.
 					releaseTipLock();
 					const catchUpStarted = performance.now();
 					try {
-						const caught = await convergeRepository({ repo, apply: true, push: false, lockWaitMs: LAND_CONVERGE_WAIT_MS });
+						const caught = await convergeRepository({ repo, apply: true, push: false });
 						reconcile = { state: caught.state, applied: caught.applied, new_head: caught.new_head ?? null, reason: caught.reason };
 					} catch (error) {
 						reconcile = { state: null, applied: false, new_head: null, reason: error instanceof Error ? error.message : String(error) };

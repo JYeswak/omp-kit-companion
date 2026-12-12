@@ -43,6 +43,35 @@ test("LANDSIBLING1 exact-parent publishes the reviewed commit while local main k
 	expect(existsSync(join(setup.copyRoot, name))).toBe(false);
 });
 
+test("POSTHOSTEDNOWAIT1 a busy canonical checkout does not hold the verified hosted result", () => {
+	const setup = exactParentSetup();
+	const originalMain = git(setup.work, ["rev-parse", "main"]).trim();
+	const lock = join(setup.work, ".git", "git_converge.lock");
+	const holder = String(process.pid);
+	// The real bare origin creates this lock only after accepting the private push.
+	// The private checkout cannot inherit it or hit it before publishing.
+	writeFileSync(join(setup.bare, "hooks", "post-receive"), `#!/bin/sh\nprintf '%s' ${holder} > ${JSON.stringify(lock)}\n`, { mode: 0o755 });
+	let result;
+	try {
+		result = exactParentRun(setup, setup.reviewed);
+	} catch (error) {
+		if (!(error instanceof Error) || !error.message.startsWith("TIMEOUT_UNDER_LOAD")) throw error;
+		expect(remoteHead(setup.work)).toBe(setup.reviewed);
+		expect(readFileSync(lock, "utf8")).toBe(holder);
+		throw new Error("POSTHOSTEDNOWAIT1_HOSTED_BUT_CANONICAL_LOCK_DELAYED_RESULT", { cause: error });
+	}
+	expect(result.status, JSON.stringify(result.body)).toBe(0);
+	expect(result.body.data).toMatchObject({
+		overall: "PUSHED", pushed_sha: setup.reviewed,
+		local_reconcile: { state: "REFUSED", applied: false, reason: "CONVERGE_BUSY" },
+		exact_parent: { checkout_removed: true },
+	});
+	expect(remoteHead(setup.work)).toBe(setup.reviewed);
+	expect(git(setup.work, ["rev-parse", "main"]).trim()).toBe(originalMain);
+	expect(readFileSync(lock, "utf8")).toBe(holder);
+	for (const held of setup.held) expectUnpublished(setup, held);
+});
+
 test("LANDREBASE1 exact-parent rebases the identical reviewed diff onto a moved tip and lands it", () => {
 	const setup = exactParentSetup();
 	// The reviewed commit belongs to someone else and was committed long ago, so the published commit shows
