@@ -93,7 +93,7 @@ def main() -> int:
               "--signals", str(work / "signals.jsonl"), "--arc")
     check("arc exits 0", arc.returncode == 0)
     arc_report = json.loads(arc.stdout)
-    check("arc counts every bead", arc_report["counts"]["beads"] == 29)
+    check("arc counts every bead", arc_report["counts"]["beads"] == 30)
     check("arc names the rework families",
           [row["family"] for row in arc_report["families"]]
           == ["bead-c3", "bead-d2", "bead-fam", "bead-hf", "bead-m1", "bead-two"])
@@ -389,6 +389,31 @@ arc_report["counts"]["beads_with_commits"] == 28
                           "--signals", str(work / "signals.jsonl"), "--bead", "bead-c3", "--json"],
                          timeout=300)
     check("PLANT extract returns one bead's arc as JSON", single.returncode == 0)
+    # `extract` said "nothing - no warning class on this bead's prior art" whether or not there was any prior
+    # art to examine - the same conflation `brief` already separates. It now names the state; this asserts the
+    # looked-up-and-empty case and that the old conflated sentence is gone.
+    conflated = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
+                             "--repo", str(work), "--story", str(story),
+                             "--signals", str(work / "signals.jsonl"), "--bead", "bead-c3"], timeout=300)
+    conflated_text = bounded.text(conflated)
+    # bead-c3 has prior art (c1 introduced src/a.ts), so this is the examined-and-clean state; the old sentence
+    # claimed a warning verdict without saying whether anything had been examined at all.
+    # All three states are asserted, because the defect was that one sentence covered all of them and a reader
+    # could not tell which question had been answered. `brief` assertions do not protect `extract`.
+    check("PLANT extract separates 'nothing was looked up' from 'looked up, nothing there'",
+          "no - 1 prior artifact(s) examined" in conflated_text
+          and "nothing - no warning class on this bead's prior art" not in conflated_text)
+
+    def extract_text(bead: str) -> str:
+        result = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
+                              "--repo", str(work), "--story", str(story),
+                              "--signals", str(work / "signals.jsonl"), "--bead", bead], timeout=300)
+        return bounded.text(result)
+
+    check("PLANT extract says 'unknown' when the bead names no path",
+          "unknown - this bead names no path, so nothing was looked up" in extract_text("bead-nopath"))
+    check("PLANT extract says 'none found' when the paths have no earlier add",
+          "none found - looked up 1 path(s), no earlier add exists" in extract_text("bead-c1"))
     # `extract --for` cut its lists to four commits and three paths with no marker, so `commits (29): a,b,c,d`
     # read as a complete list. `bead-wide` has six commits over five paths, and the exact remainder is asserted
     # so removing either clause fails here instead of passing quietly.

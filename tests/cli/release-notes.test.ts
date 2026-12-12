@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { collectHistory } from "../../scripts/release-notes.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const scratch = join(repo, "var", "agent-tmp");
@@ -321,6 +322,52 @@ test("a single-parent squash PR is covered by its PR fragment", () => {
 	const covered = release("check", "--base-tag", "v0.2.2", "--head", "HEAD");
 	expect(covered.exitCode, covered.output).toBe(0);
 	expect(covered.output).toContain("PR #58 covered by changelog.d/squash-pr.md");
+});
+
+const pr190Title = "[ompkit-8kvjj] test(beadstory): assert exact refusal path";
+const pr190Missing = "merged PR #190 has no changelog.d fragment or tagged line";
+
+function pr190Fixture(fragment: string) {
+	const base = git("rev-parse", "v0.2.2");
+	const merge = commitTree(treeWithFiles(base, { [`changelog.d/${fragment}`]: "- Note the exact ARCMINE1 refusal path.\n" }),
+		[base], "test(beadstory): box e asserts the exact refusal path (#190)", []);
+	const gitArgs = (args: string[]) => git(...args);
+	const existsAt = (args: string[]) => {
+		try { git(...args); return true; } catch { return false; }
+	};
+	return { merge, check: (title: string | null = pr190Title, head = merge) =>
+		collectHistory(gitArgs, gitArgs, existsAt, base, head, "v0.2.2", "fixture", async (number, observed) => {
+			expect([number, observed]).toEqual(["190", merge]);
+			return title;
+		}), incremental: () => collectHistory(gitArgs, gitArgs, existsAt, base, merge, base, "fixture") };
+}
+
+test.each(["8kvjj.md", "8kvjj-replay.md"])("NOTESFIRST1 covers PR #190 with its own %s in the release range only", async fragment => {
+	const { check, incremental } = pr190Fixture(fragment);
+	expect((await check()).byPr.get("190")?.path).toBe(`changelog.d/${fragment}`);
+	await expect(incremental()).rejects.toThrow(pr190Missing);
+});
+
+test.each(["8kvjj2.md", "x8kvjj.md", "8kvjj.2.md", "5aabb-replay.md"])("NOTESFIRST1 does not use %s for PR #190", async fragment => {
+	await expect(pr190Fixture(fragment).check()).rejects.toThrow(pr190Missing);
+});
+
+test.each(["test(beadstory): no bead title", null, "[ompkit-8kvjj]junk"])("NOTESFIRST1 cannot infer a note from title %s", async title => {
+	await expect(pr190Fixture("8kvjj-replay.md").check(title)).rejects.toThrow(pr190Missing);
+});
+
+test("NOTESFIRST1 refuses a matching note first introduced after the PR merge", async () => {
+	const { merge, check } = pr190Fixture("other.md");
+	const later = commitTree(treeWithFiles(merge, { "changelog.d/8kvjj-replay.md": "- Late unrelated note.\n" }),
+		[merge], "Other note [test]", []);
+	await expect(check(pr190Title, later)).rejects.toThrow(pr190Missing);
+});
+
+test("NOTESFIRST1 still refuses a forged numeric PR reference with a valid inferred note", async () => {
+	const { merge, check } = pr190Fixture("8kvjj-replay.md");
+	const forged = commitTree(treeWithFiles(merge, { "changelog.d/forged.md": "- An unmerged PR. (PR #999)\n" }),
+		[merge], "Other note [test]", []);
+	await expect(check(pr190Title, forged)).rejects.toThrow("references PR #999, absent");
 });
 
 test("release check accepts a refreshed fragment for a PR already released at the base tag", () => {

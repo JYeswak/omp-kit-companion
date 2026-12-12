@@ -84,6 +84,7 @@ SEQUENCE = [
 ]
 
 BEADS = [
+    {"id": "bead-nopath", "title": "names no file at all", "description": "a bead whose text mentions nothing a repository could resolve", "status": "open", "priority": 3, "labels": ["nopath"], "created_at": "2026-01-20T00:00:00Z", "updated_at": "2026-01-20T00:00:00Z", "issue_type": "feature"},
     {"id": "bead-c1", "title": "first path", "description": "introduce src/a.ts", "status": "closed",
      "priority": 2, "labels": ["a"], "created_at": "2026-01-01T00:00:00Z",
      "updated_at": "2026-01-01T00:00:00Z", "issue_type": "feature"},
