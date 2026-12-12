@@ -9,7 +9,8 @@ import { KIT_UPDATE_REPO_PATTERN } from "./kit-update-job.ts";
 import { classifyScratchPressure, fleetWatchRepos, quarantineDir, reapLogPath, type ScratchPressure } from "./scratch.ts";
 import { CACHE_NAME } from "./ci-cache.ts";
 import { agentMailRetentionRoot } from "./am-retain.ts";
-import { RUN_TIME_CAPS_MS } from "./service-run.ts";
+import { acquireRunLock, RUN_TIME_CAPS_MS } from "./service-run.ts";
+import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { DEFAULT_TIMEOUT_S } from "./bead-pipeline.ts";
 
 /**
@@ -950,6 +951,80 @@ export function parseLaunchctlDisabled(stdout: string): ReadonlySet<string> | nu
 function launchctlDisabled(run: ServiceRunner): ReadonlySet<string> | null {
 	const result = run(["launchctl", "print-disabled", domain()]);
 	return result.code === 0 ? parseLaunchctlDisabled(result.stdout) : null;
+}
+
+const RELEASE_WAKE_VERSION = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
+const RELEASE_WAKE_SHA256 = /^[a-f0-9]{64}$/;
+
+/** The opt-in publisher calls this only after public bytes, provenance and Gatekeeper pass.
+ * A wake is a hint, not install authorization: the existing updater polls and verifies for itself. */
+export function wakePublishedKitUpdate(input: {
+	home: string; prefix: string; receiptPath: string; repo: string; version: string; source: string;
+}, run: ServiceRunner = defaultRunner): string {
+	if (!KIT_UPDATE_REPO_PATTERN.test(input.repo) || !RELEASE_WAKE_VERSION.test(input.version) ||
+		!/^[a-f0-9]{40}$/.test(input.source)) return "UNVERIFIED_PUBLICATION";
+	let digest: string;
+	try {
+		const stat = lstatSync(input.receiptPath);
+		if (!stat.isFile() || stat.size > 65536) return "UNVERIFIED_PUBLICATION";
+		const receipt = JSON.parse(readFileSync(input.receiptPath, "utf8"));
+		digest = receipt.sha256?.[`omp-kit-v${input.version}-darwin-arm64-none.tar.gz`];
+		if (receipt.schema_version !== 1 || receipt.phase !== "released" || receipt.installed !== false ||
+			receipt.version !== input.version || receipt.source_sha !== input.source ||
+			receipt.release_url !== `https://github.com/${input.repo}/releases/tag/v${input.version}` ||
+			typeof receipt.attest_run_id !== "string" || !/^[1-9]\d*$/.test(receipt.attest_run_id) ||
+			typeof digest !== "string" || !RELEASE_WAKE_SHA256.test(digest)) return "UNVERIFIED_PUBLICATION";
+	} catch { return "UNVERIFIED_PUBLICATION"; }
+
+	const label = KNOWN_JOBS["kit-update"]!.label;
+	const installed = readInstalledPlist(input.home, label);
+	if (installed === null) return "UPDATER_NOT_CONFIGURED";
+	const env = plistEnvironment(installed.text);
+	const setting = (key: string) => unxml(env[key] ?? "");
+	const state = setting("XDG_STATE_HOME");
+	if (setting("OMP_KIT_UPDATE_ENABLED") !== "1" || setting("OMP_KIT_UPDATE_POLL") !== "github" ||
+		setting("OMP_KIT_UPDATE_REPO") !== input.repo || !isAbsolute(state) || resolve(state) !== state)
+		return "UPDATER_NOT_CONFIGURED";
+	const disabled = launchctlDisabled(run);
+	if (disabled === null) return "UPDATER_STATE_UNVERIFIED";
+	if (disabled.has(label)) return "UPDATER_DISABLED";
+	const service = queryPrint(label, run);
+	if (launchdLoaded(service) !== true || service.path !== installed.path) return "UPDATER_STATE_UNVERIFIED";
+	if (service.pid !== null || service.state === "running") return "UPDATER_BUSY";
+
+	const stateRoot = join(state, "omp-kit");
+	if (inspectStateRoot(stateRoot)) return "WAKE_STATE_UNSAFE";
+	mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
+	const claim = acquireRunLock(stateRoot, "kit-update-publication");
+	if (claim.status !== "ACQUIRED") return "WAKE_IN_PROGRESS";
+	try {
+		let live: RegExpExecArray | null;
+		try {
+			live = /^\.\.\/releases\/([^/]+)\/bin\/omp-kit$/.exec(readlinkSync(join(input.prefix, "bin", "omp-kit")));
+		} catch { return "UPDATER_STATE_UNVERIFIED"; }
+		if (!live || !RELEASE_WAKE_VERSION.test(live[1]!)) return "UPDATER_STATE_UNVERIFIED";
+		if (Bun.semver.order(input.version, live[1]!) <= 0) return "CURRENT_OR_OLDER";
+
+		const watermark = join(stateRoot, "kit-update-publication.json");
+		if (existsSync(watermark)) {
+			try {
+				const stat = lstatSync(watermark);
+				if (!stat.isFile() || stat.size > 1024) return "WAKE_STATE_UNSAFE";
+				const previous = JSON.parse(readFileSync(watermark, "utf8"));
+				if (previous.repo === input.repo) {
+					if (typeof previous.version !== "string" || !RELEASE_WAKE_VERSION.test(previous.version)) return "WAKE_STATE_UNSAFE";
+					const order = Bun.semver.order(input.version, previous.version);
+					if (order < 0) return "CURRENT_OR_OLDER";
+					if (order === 0) return previous.source === input.source && previous.digest === digest
+						? "ALREADY_REQUESTED" : "PUBLICATION_IDENTITY_CONFLICT";
+				}
+			} catch { return "WAKE_STATE_UNSAFE"; }
+		}
+		// Record intent before asking launchd. If the process dies or the kick is refused, the timer still polls.
+		atomicReplaceBytes(watermark, Buffer.from(JSON.stringify({ repo: input.repo, version: input.version, source: input.source, digest })),
+			{ mode: 0o600, durability: "full" });
+		return run(["launchctl", "kickstart", `${domain()}/${label}`]).code === 0 ? "WAKE_REQUESTED" : "WAKE_FAILED";
+	} finally { claim.lock.release(); }
 }
 
 function serviceOutputText(result: ServiceRunResult): string {
