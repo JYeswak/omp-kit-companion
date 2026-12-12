@@ -9,7 +9,7 @@ const work = ownedTmp("release-ready", { root: process.env.TMPDIR!, bead: "ompki
 afterAll(() => work.cleanup());
 const repo = join(work.path, "repo");
 mkdirSync(repo);
-const env = { ...process.env, TMPDIR: work.path, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: work.path, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
 	GIT_DIR: undefined, GIT_INDEX_FILE: undefined, GIT_WORK_TREE: undefined, BEADS_DB: undefined, BEADS_DIR: undefined,
 	FULL_SUITE_VERDICT_CACHE_DIR: join(work.path, "cache"), GIT_AUTHOR_NAME: "fixture", GIT_COMMITTER_NAME: "fixture",
 	GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_EMAIL: "fixture@example.invalid" };
@@ -72,9 +72,10 @@ esac
 	file("README.md", "<!-- kit-release:start -->\nCurrent release: v0.2.99\n<!-- kit-release:end -->\n");
 	file("scripts/release-signing.json", '{"schema_version":1,"darwin_signing":"developer-id"}\n');
 	file(".github/workflows/release.yml", "jobs:\n  attest-local:\n    runs-on: ubuntu-latest\n");
-	file("tests/cli/fixture.test.sh", "#!/bin/sh\n[ -f package.json ] && printf 'fixture package present\\n'\n");
-	const ci = ["package-release", "kit-update", "kit-update-nplus-two", "kit-update-compiled", "kit-update-relink", "package-release-live"];
-	for (const name of ci) file(`tests/cli/${name}.test.ts`, 'import { expect, test } from "bun:test"; test("candidate version", () => expect(JSON.parse(require("fs").readFileSync("package.json", "utf8")).version).toBe("0.2.99"));\n');
+	// Use two short, local-required slots from the real release manifest. This
+	// synthetic history still earns its own real verdict without nested worker admission.
+	file("tests/cli/br-create-guard-lockfd.test.sh", "#!/bin/sh\n[ -f package.json ] && printf 'fixture package present\\n'\n");
+	file("tests/cli/operator-snapshot.test.ts", 'import { expect, test } from "bun:test"; test("candidate version", () => expect(JSON.parse(require("fs").readFileSync("package.json", "utf8")).version).toBe("0.2.99"));\n');
 	copyFileSync(join(ROOT, "scripts/gate-ci-only.tsv"), join(repo, "scripts/gate-ci-only.tsv"));
 	git("add", "--", "."); git("commit", "-qm", "fixture [test]");
 	git("tag", "v0.2.98");
@@ -91,14 +92,156 @@ esac
 		git("add", "--", path, fragment);
 		git("commit", "-qm", `deliver fixture ${index}`, "-m", `Bead: ompkit-ready${index}`);
 	}
-	source = git("rev-parse", "HEAD");
-	git("update-ref", "refs/remotes/origin/main", source);
-	ok(["sh", join(repo, "scripts/full-suite-verdict.sh"), "--repo", repo, "--commit", source, "--judge-role", "main"]);
+	const candidate = git("rev-parse", "HEAD");
+	git("update-ref", "refs/remotes/origin/main", candidate);
+	const verdict = run(["sh", join(repo, "scripts/full-suite-verdict.sh"), "--repo", repo, "--commit", candidate, "--judge-role", "main"],
+		{ FULL_SUITE_REMOTE: "0" });
+	expect(verdict.rc, text(verdict.stdout) + text(verdict.stderr)).toBe(0);
+	expect(text(verdict.stdout)).toContain("FULL-SUITE: VERDICT PASS");
+	source = candidate;
 }
 function readiness(extra: Record<string, string> = {}) {
 	const result = run(["bun", join(ROOT, "src/release-ready.ts"), "--repo", repo, "--json"], extra);
 	return { rc: result.rc, out: text(result.stdout), err: text(result.stderr) };
 }
+
+const baseTagRef = "refs/tags/v0.2.98";
+
+function advertisedOrigin(name: string): string {
+	const remote = join(work.path, name);
+	git("init", "--bare", "-q", "--template=", remote);
+	git("-C", remote, "fetch", "-q", "--no-tags", repo, "refs/heads/main:refs/heads/main");
+	return remote;
+}
+
+function exactFloor(out: string, expectedSource: string): { ok: boolean; detail: string } {
+	const report = JSON.parse(out);
+	expect(report.commit).toBe(expectedSource);
+	const floors = report.checks.filter((row: { name: string }) => row.name === "product-bead-floor");
+	expect(floors).toHaveLength(1);
+	return floors[0];
+}
+
+function legacyGitEnv(): Record<string, string> {
+	const realGit = Bun.which("git");
+	if (!realGit) throw new Error("Git required for the legacy option fixture");
+	const bin = join(work.path, "legacy-git-options");
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(bin, "git"), `#!/bin/sh
+# Exercise only the portable protocol guard even when the test host uses modern Git.
+if [ "$1" = --no-lazy-fetch ]; then
+    printf 'unknown option: --no-lazy-fetch\\n' >&2
+    exit 129
+fi
+export GIT_NO_LAZY_FETCH=0
+exec "$RELEASE_READY_REAL_GIT" "$@"
+`, { mode: 0o755 });
+	return { PATH: `${bin}:${env.PATH}`, RELEASE_READY_REAL_GIT: realGit };
+}
+
+test("DOCTORFLOORTAG1 hosted annotated base works without a local tag and ignores a stale local tag", () => {
+	setup();
+	const base = git("rev-parse", baseTagRef);
+	const remote = advertisedOrigin("hosted-release.git");
+	git("-C", remote, "tag", "-am", "published base", "v0.2.98", base);
+	git("remote", "set-url", "origin", remote);
+	git("update-ref", "-d", baseTagRef, base);
+	try {
+		for (const shadow of [null, source]) {
+			if (shadow !== null) git("update-ref", baseTagRef, shadow);
+			const refs = git("show-ref");
+			const index = readFileSync(join(repo, ".git", "index"));
+			const result = readiness(shadow === null ? legacyGitEnv() : {});
+			expect(result.rc, result.out + result.err).toBe(0);
+			const floor = exactFloor(result.out, source);
+			expect(floor.ok).toBe(true);
+			expect(JSON.parse(floor.detail)).toMatchObject({ base_tag: "v0.2.98", base_sha: base, source_sha: source, count: 10, remaining: 0 });
+			expect(git("show-ref")).toBe(refs);
+			expect(readFileSync(join(repo, ".git", "index")).equals(index)).toBe(true);
+		}
+	} finally {
+		git("update-ref", baseTagRef, base);
+		git("remote", "set-url", "origin", repo);
+	}
+}, fixtureDeadlineS(90) * 1000);
+
+test("DOCTORFLOORTAG1 refuses missing, malformed, ambiguous or non-ancestor hosted base despite a good local tag", () => {
+	setup();
+	const remote = advertisedOrigin("refusing-release.git");
+	const base = git("rev-parse", baseTagRef);
+	const realGit = Bun.which("git");
+	expect(realGit).not.toBeNull();
+	const bin = join(work.path, "tag-advertisement");
+	mkdirSync(bin);
+	const adapter = join(bin, "git");
+	writeFileSync(adapter, `#!/bin/sh
+if [ "$1" = ls-remote ] && [ "$2" = --tags ]; then
+    printf '%s\\n' "$RELEASE_READY_TAG_ROWS"
+else
+    exec "$RELEASE_READY_REAL_GIT" "$@"
+fi
+`, { mode: 0o755 });
+	git("remote", "set-url", "origin", remote);
+	try {
+		const refs = git("show-ref");
+		const index = readFileSync(join(repo, ".git", "index"));
+		const badTagRows = [
+			`wrong\t${baseTagRef}`,
+			`${base}\t${baseTagRef}\n${source}\t${baseTagRef}`,
+			`${"0".repeat(40)}\t${baseTagRef}`,
+		];
+		for (const advertisement of [null, ...badTagRows]) {
+			const result = readiness(advertisement === null ? {} : {
+				PATH: `${bin}:${env.PATH}`, RELEASE_READY_REAL_GIT: realGit!, RELEASE_READY_TAG_ROWS: advertisement,
+			});
+			expect(result.rc, result.out + result.err).toBe(1);
+			expect(exactFloor(result.out, source)).toMatchObject({ ok: false, detail: expect.stringContaining("RELEASE_BASE_UNVERIFIED") });
+		}
+		// Keep the unrelated commit readable locally: failure must be ancestry, not object lookup.
+		const notAncestor = git("commit-tree", `${source}^{tree}`, "-m", "unrelated archived fixture");
+		git("update-ref", "refs/heads/floor-fixture-detached", notAncestor);
+		try {
+			git("-C", remote, "fetch", "-q", "--no-tags", repo, "refs/heads/floor-fixture-detached:refs/tags/v0.2.98");
+			const result = readiness();
+			expect(result.rc, result.out + result.err).toBe(1);
+			expect(exactFloor(result.out, source)).toMatchObject({ ok: false, detail: expect.stringContaining(`RELEASE_BASE_UNVERIFIED: v0.2.98 at ${notAncestor}`) });
+		} finally {
+			git("update-ref", "-d", "refs/heads/floor-fixture-detached", notAncestor);
+		}
+		// A real local promisor can supply this object on demand. A read-only
+		// diagnostic must refuse without populating the consumer object store.
+		const promised = git("-C", remote, "commit-tree", `${source}^{tree}`, "-m", "object only on fixture origin");
+		git("-C", remote, "update-ref", baseTagRef, promised, notAncestor);
+		git("-C", remote, "config", "uploadpack.allowAnySHA1InWant", "true");
+		git("config", "remote.origin.promisor", "true");
+		try {
+			const legacy = legacyGitEnv();
+			const checkObject = ["git", "cat-file", "-e", promised];
+			const localOnly = { ...legacy, GIT_ALLOW_PROTOCOL: "" };
+			expect(run(checkObject, localOnly).rc).not.toBe(0);
+			for (const gitEnv of [{}, legacy]) {
+				const result = readiness(gitEnv);
+				expect(result.rc, result.out + result.err).toBe(1);
+				const missing = `RELEASE_BASE_UNVERIFIED: v0.2.98 at ${promised}`;
+				expect(exactFloor(result.out, source)).toMatchObject({ ok: false, detail: expect.stringContaining(missing) });
+				expect(run(checkObject, localOnly).rc, "readiness fetched and wrote a promised object").not.toBe(0);
+				const counter = run(["sh", join(ROOT, "scripts/release-notes.sh"), "product-beads", "--base-tag",
+					"v0.2.98", "--base-commit", promised, "--head", source], { ...gitEnv, GIT_ALLOW_PROTOCOL: "file", GIT_NO_LAZY_FETCH: "0" });
+				expect(counter.rc).not.toBe(0);
+				expect(text(counter.stderr)).toContain(missing);
+				expect(run(checkObject, localOnly).rc, "direct counter fetched and wrote a promised object").not.toBe(0);
+			}
+			const fetched = run(["git", "cat-file", "-t", promised], { GIT_NO_LAZY_FETCH: "0" });
+			expect({ rc: fetched.rc, type: text(fetched.stdout).trim() }).toEqual({ rc: 0, type: "commit" });
+		} finally {
+			git("config", "--unset", "remote.origin.promisor");
+		}
+		expect(git("show-ref")).toBe(refs);
+		expect(readFileSync(join(repo, ".git", "index")).equals(index)).toBe(true);
+	} finally {
+		git("remote", "set-url", "origin", repo);
+	}
+}, fixtureDeadlineS(120) * 1000);
 
 test("ready exact origin/main fixture reports READY; runtime-id mismatch is NOT-READY", () => {
 	setup();
