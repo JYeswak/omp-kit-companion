@@ -423,6 +423,123 @@ ${releaseStage("substep verdict.signing-preflight", "# -------------------------
 		expect(stdout + new TextDecoder().decode(result.stderr)).not.toContain("private-password-input");
 	} finally { rmSync(work, { recursive: true, force: true }); }
 }, fixtureDeadlineS(30) * 1_000);
+const packageTargets = ["darwin-arm64-none", "linux-arm64-gnu", "linux-x64-gnu"];
+const unsignedBuild = releaseStage("stage build\n", 'for platform in "${SHIP[@]}"; do\n\tpython3 -I');
+const packageAdmission = releaseStage("substep source.spawn-smoke", "substep verdict.signing-preflight");
+const releaseCleanup = releaseStage("cleanup() {", "kitlib_tmp_atexit cleanup");
+const buildFixtureScript = `${stagePrelude}
+ROOT=$2; SRC="$WORK/src"
+export WORK ROOT
+SHIP=(${packageTargets.join(" ")})
+PACKAGE_PENDING=0
+CHILD=''
+UNLOCKED=0
+${releaseCleanup}
+trap cleanup EXIT
+trap 'exit 143' TERM
+${packageAdmission}
+${unsignedBuild}
+printf 'PACKAGES_JOINED\\n'
+`;
+
+function packageFanoutFixture(mode: "overlap" | "refusal" | "cancel" | "disk") {
+	const tmp = ownedTmp("release-pack-fanout", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") });
+	const work = realpathSync(tmp.path);
+	for (const dir of ["bin", "ready", "terminated", "src/scripts", "tmp"]) mkdirSync(join(work, dir), { recursive: true });
+	writeFileSync(join(work, "bin/bun"), `#!/bin/sh
+[ "$*" != "$WORK/src/scripts/spawn-smoke.ts" ] || exit 0
+[ "$*" = "run --no-env-file --config=/dev/null $ROOT/src/cli.ts disk-admit --bytes 3221225472 --path $WORK" ] || exit 12
+[ "$PACK_MODE" != disk ] || exit 10
+`, { mode: 0o755 });
+	writeFileSync(join(work, "src/scripts/package-release.sh"), `#!/bin/sh
+set -eu
+[ "$1" = --version ] && [ "$3" = --platform ] && [ "$5" = --out ]
+target=$4; out=$6
+trap 'printf "TERM\\n" >"$WORK/terminated/$target"; exit 143' TERM
+printf '%s\\n' "$$" >"$WORK/ready/$target"
+i=0
+while ! [ -s "$WORK/ready/darwin-arm64-none" ] || ! [ -s "$WORK/ready/linux-arm64-gnu" ] || ! [ -s "$WORK/ready/linux-x64-gnu" ]; do
+	i=$((i + 1)); [ "$i" -lt 100 ] || { echo 'package peers never reached the overlap barrier' >&2; exit 8; }
+	sleep .02
+done
+[ "$TMPDIR" = "$WORK/tmp/$target" ]
+if [ "$PACK_MODE" = refusal ] && [ "$target" = darwin-arm64-none ]; then
+	echo "fixture refused $target" >&2; exit 9
+fi
+if [ "$PACK_MODE" != overlap ]; then
+	i=0
+	while [ "$i" -lt 100 ]; do i=$((i + 1)); sleep .02; done
+	exit 10
+fi
+filename="omp-kit-v$2-$target.tar.gz"
+printf 'unsigned %s %s\\n' "$2" "$target" >"$out/$filename"
+sha=$(shasum -a 256 "$out/$filename"); sha=\${sha%% *}
+printf '{"filename":"%s","sha256":"%s"}\\n' "$filename" "$sha"
+`);
+	const env = { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH ?? ""}`, PACK_MODE: mode };
+	return { tmp, work, native: ["/bin/bash", "-c", buildFixtureScript, "release-pack", work, ROOT], env };
+}
+
+test("RELPACKFANOUT1-overlap starts every platform before the join and writes one ordered index", async () => {
+	const { tmp, work, native, env } = packageFanoutFixture("overlap");
+	try {
+		const result = await runFixtureAsync(native, { cwd: work, env, floor_s: 10 });
+		const stdout = new TextDecoder().decode(result.stdout), stderr = new TextDecoder().decode(result.stderr);
+		expect(result.rc, stderr).toBe(0);
+		const assets: Record<string, { filename: string; sha256: string }> = {};
+		for (const platform of packageTargets) {
+			const filename = `omp-kit-v0.0.0-${platform}.tar.gz`;
+			const bytes = `unsigned 0.0.0 ${platform}\n`;
+			expect(readFileSync(join(work, "build", platform, filename), "utf8")).toBe(bytes);
+			assets[platform] = { filename, sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") };
+		}
+		expect(readFileSync(join(work, "unsigned/release-index.json"), "utf8")).toBe(
+			JSON.stringify({ assets, schema_version: 1, source_tag: "v0.0.0", version: "0.0.0" }) + "\n");
+		expect(stdout.split("\n").filter(line => line.startsWith("== built ")).map(line => line.split(" ")[2])).toEqual(packageTargets);
+		expect(stdout).toContain("PACKAGES_JOINED");
+	} finally { tmp.cleanup(); }
+}, fixtureDeadlineS(20) * 1_000);
+
+test("RELPACKFANOUT1-refusal refuses a failed target and drains owned workers on TERM", async () => {
+	for (const mode of ["refusal", "cancel", "disk"] as const) {
+		const { tmp, work, native, env } = packageFanoutFixture(mode);
+		try {
+			const argv = mode !== "cancel" ? native : ["/bin/bash", "-c", `
+"$@" &
+publisher=$!
+i=0
+while ! [ -s "$5/ready/darwin-arm64-none" ] || ! [ -s "$5/ready/linux-arm64-gnu" ] || ! [ -s "$5/ready/linux-x64-gnu" ]; do
+	i=$((i + 1)); if [ "$i" -ge 100 ]; then wait "$publisher"; exit 8; fi
+	sleep .02
+done
+kill -TERM "$publisher"
+wait "$publisher"
+`, "release-pack-cancel", ...native];
+			const result = await runFixtureAsync(argv, { cwd: work, env, floor_s: 10 });
+			const stdout = new TextDecoder().decode(result.stdout), stderr = new TextDecoder().decode(result.stderr);
+			expect(result.rc, `${mode}: ${stderr}`).toBe(mode === "cancel" ? 143 : 4);
+			if (mode === "refusal") {
+				expect(stderr).toContain("fixture refused darwin-arm64-none");
+				expect(stderr).toContain("package-release failed for darwin-arm64-none (rc=9)");
+			}
+			expect(stdout).not.toContain("PACKAGES_JOINED");
+			expect(existsSync(join(work, "unsigned/release-index.json"))).toBe(false);
+			if (mode === "disk") {
+				expect(stderr).toContain("disk admission refused for unsigned packages");
+				expect(readdirSync(join(work, "ready"))).toEqual([]);
+				continue;
+			}
+			for (const platform of packageTargets) {
+				const pid = Number(readFileSync(join(work, "ready", platform), "utf8"));
+				expect(pid).toBeGreaterThan(1);
+				expect(() => process.kill(pid, 0)).toThrow("ESRCH");
+				if (mode === "cancel" || platform !== packageTargets[0])
+					expect(readFileSync(join(work, "terminated", platform), "utf8")).toBe("TERM\n");
+			}
+		} finally { tmp.cleanup(); }
+	}
+}, fixtureDeadlineS(25) * 1_000);
+
 for (const verdict of ["PASS", "flakes", "MISS", "FAIL", "RUNTIME_MISMATCH", "rc0-not-pass"] as const) {
 	test(`release qualification ${verdict} reads the exact-source main verdict without starting a suite`, async () => {
 		const work = realpathSync(ownedTmp("release-verdict-read", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
