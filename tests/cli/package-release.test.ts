@@ -131,9 +131,18 @@ test("RELEASEFLOORPACK1: extracted preflight evaluates the stock release floor",
 	const incomplete = join(work, "omitted-wrapper");
 	mkdirSync(incomplete);
 	for (const path of ["release-preflight.sh", "release-notes.ts"]) cpSync(join(staged.root, "scripts", path), join(incomplete, path));
+	const absentWrapper = join(incomplete, "release-notes.sh");
+	expect(existsSync(absentWrapper)).toBe(false);
+	// Darwin sh returns 127 for this absent script; Ubuntu sh returns 2.
+	const shell = await run(["/bin/sh", absentWrapper], { cwd: work, env });
+	expect(shell.exitCode ?? 0, diagnostic(shell)).toBeGreaterThan(0);
+	expect(shell.exitCode, diagnostic(shell)).not.toBe(4);
+	expect(shell.stderr).toContain(absentWrapper);
+	expect(shell.stderr).not.toContain("RELEASE_PRODUCT_FLOOR");
+	expect(shell.stdout).toBe("");
 	const missing = await probe(join(incomplete, "release-preflight.sh"), accepted.root, acceptedHead);
-	expect(missing.exitCode, diagnostic(missing)).toBe(127);
-	expect(missing.stderr).toContain(join(incomplete, "release-notes.sh"));
+	expect(missing.exitCode, diagnostic(missing)).toBe(shell.exitCode);
+	expect(missing.stderr).toContain(absentWrapper);
 	expect(missing.stderr).not.toContain("RELEASE_PRODUCT_FLOOR");
 	expect(missing.stdout).toBe("");
 	expect(existsSync(wrapper)).toBe(true);
