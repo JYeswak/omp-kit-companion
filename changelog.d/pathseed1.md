@@ -1,0 +1,2 @@
+### Added
+- `python3 scripts/bead_lint.py --paths-advisory` reports the beads whose body carries no `Paths:` line and the beads naming a path the tree does not have. It never refuses: a new check starts advisory, and the measurement that justifies the line (beads naming a path retrieve their precursor in the top 10 42.2% of the time against 13.2% for beads that name none, on one pinned cohort) is not yet a reason to reject a bead.

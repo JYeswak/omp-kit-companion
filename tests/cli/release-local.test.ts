@@ -85,6 +85,73 @@ test("release-local.sh dry run never pushes or reaches a GitHub write", () => {
 	expect(Bun.spawnSync(["bash", "-n", join(ROOT, "scripts/release-local.sh")]).exitCode).toBe(0);
 });
 
+test("NOTARYCLOCK1 reports the only Apple submission, including refusal and timeout", () => {
+	const stage = releaseStage('ditto -c -k --keepParent "$WORK/signed"', 'bounded 600 python3 "$SRC/scripts/devid_release.py" verify --qualified-archive');
+	const receipt = releaseStage("receipt() {", 'if [ "$DRY_RUN" = 1 ]; then');
+	const id = "93c3b1c0-65df-4ce1-ad55-565c39cb924b";
+	function observe(status: string | null, vendorExit: number, script = stage) {
+		const work = ownedTmp("notary-clock");
+		try {
+			const report = status === null ? "" : JSON.stringify({ id, status });
+			const result = runFixture(["bash", "-c", `${stagePrelude}
+NOTARY_PROFILE=fixture-profile; KEYCHAIN=fixture-keychain
+SOURCE=fixture-source; BASE_TAG=v0.0.0; STARTED=100; TAG_PUSH_SECONDS=''; INSTALLED=0
+printf '100\\n' >"$WORK/clock"
+date() {
+	read -r tick <"$WORK/clock"
+	printf '%s\\n' "$((tick + 1))" >"$WORK/clock"
+	printf '%s\\n' "$tick"
+}
+ditto() { :; }
+bounded() {
+	printf '%s\\n' "$*" >>"$WORK/calls"
+	if [ "$3" = notarytool ] && [ "$4" = submit ]; then
+		printf '%s' "$FIXTURE_VENDOR_REPORT"
+		return "$FIXTURE_VENDOR_EXIT"
+	fi
+	[ "$3" = notarytool ] && [ "$4" = log ]
+}
+kitlib_tmp() { printf -v "$1" '%s' "$WORK"; }
+mkdir -p "$DIST"; printf 'abc  fake.tar.gz\\n' >"$DIST/SHA256SUMS"
+${script}
+${receipt}
+receipt dry-run
+`, "notary-fixture", work.path], {
+				cwd: work.path,
+				env: { ...process.env, FIXTURE_VENDOR_REPORT: report, FIXTURE_VENDOR_EXIT: String(vendorExit) },
+				floor_s: 15,
+			});
+			const calls = readFileSync(join(work.path, "calls"), "utf8").trimEnd().split("\n");
+			expect(calls.filter(call => call.includes(" notarytool submit "))).toEqual([
+				`2100 xcrun notarytool submit ${join(work.path, "notarize.zip")} --keychain-profile fixture-profile --keychain fixture-keychain --wait --timeout 30m --output-format json`,
+			]);
+			expect(calls.some(call => call.includes(" notarytool log "))).toBe(status === "Invalid");
+			const stdout = new TextDecoder().decode(result.stdout);
+			const line = stdout.split("\n").find(value => value.startsWith("== notary-roundtrip "));
+			const outcome = line ? JSON.parse(line.slice("== notary-roundtrip ".length)) : null;
+			const receiptPath = join(work.path, "release-local-v0.0.0-dry-run.json");
+			expect(existsSync(receiptPath)).toBe(status === "Accepted");
+			if (status === "Accepted") {
+				const actual = JSON.parse(readFileSync(receiptPath, "utf8"));
+				expect(actual.notarization_roundtrip_seconds).toBe(outcome?.elapsed_s);
+				expect(actual.notarization_submission).toBe(id);
+			}
+			return { rc: result.rc, outcome, stdout };
+		} finally {
+			work.cleanup();
+		}
+	}
+	for (const [status, vendorExit] of [["Accepted", 0], ["Invalid", 1], [null, 124]] as const) {
+		const result = observe(status, vendorExit);
+		expect(result.rc).toBe(status === "Accepted" ? 0 : 4);
+		expect(result.outcome).toEqual({ submission: status === null ? null : id, status, rc: vendorExit, elapsed_s: 1 });
+		expect(result.stdout).toContain("substep sign.notary-roundtrip took 1s start=100 end=101");
+	}
+	const plant = observe("Accepted", 0, stage.replace("substep sign.notary-roundtrip\n", ""));
+	expect(plant.outcome?.elapsed_s).toBe(0);
+	expect(plant.stdout).not.toContain("substep sign.notary-roundtrip took 1s");
+}, fixtureDeadlineS(15) * 1_000);
+
 test("release-local runs the bundled TTSR selftest after coverage, and its removal is RED", () => {
 	const script = readFileSync(join(ROOT, "scripts/release-local.sh"), "utf8");
 	const gate = script.indexOf('stage rule-gate');

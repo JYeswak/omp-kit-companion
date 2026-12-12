@@ -7,14 +7,16 @@
  * Nothing here talks to GitHub except through `gh`, and nothing here writes to the repository except
  * the local evidence ledger under `<git-dir>/omp-kit/pr-ci.jsonl`.
  */
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { wipBranchFor } from "./wip-branch.ts";
+import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict } from "./pr-dispatch.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
 const decoder = new TextDecoder();
+const encoder = new TextEncoder();
 
 export type PrCiState = "green" | "pending" | "red" | "absent" | "unavailable" | "not-applicable";
 
@@ -98,10 +100,118 @@ function parseJson(bytes: Uint8Array): unknown {
 	}
 }
 
-/** The fleet's CI workflow is `.github/workflows/ci.yml`; `gh pr checks` reports its `name:` value. */
-function isCiWorkflow(workflow: string): boolean {
+/** Where a repository declares the workflows whose checks gate a land. Read from origin/main only. */
+const PR_CI_DECLARATION = ".omp/pr-ci.json";
+/** No declaration means the fleet default: the workflow named `ci`, as `.github/workflows/ci.yml`. */
+const DEFAULT_PR_CI_WORKFLOWS: readonly string[] = ["ci"];
+/**
+ * PRWORKFLOWID1 bootstrap: the kit's own per-project defaults, shipped in the release and read from the
+ * installed kit rather than from the repository under land. A project that cannot land its first
+ * declaration without a gate (clutterfreespaces.ios has no `ci` workflow) is listed here by a reviewed kit
+ * change; a candidate cannot edit the copy the kit runs from, so it cannot choose its own gate.
+ */
+// Residual, filed as a follow-up bead: when the kit runs from a candidate checkout (a self-land of the kit
+// itself), this file is the candidate's own copy, so a candidate could add its repository. The missing-workflow
+// guard limits that to narrowing onto a workflow the trunk already carries, and omp-kit's own gate stays `ci`
+// because it has no entry here - but a self-landing candidate in another project could still choose among that
+// project's existing trunk workflows. Refuse kit-default use when import.meta.dir is not an installed release.
+const PR_CI_KIT_DEFAULTS = join(import.meta.dir, "..", "config", "pr-ci-defaults.json");
+
+/** The `owner/repo` (or directory name) a repository is known by in the kit defaults. */
+function repoIdentity(repo: string): string[] {
+	const url = gitOut(repo, ["remote", "get-url", "origin"]).out.trim();
+	const slug = url.replace(/\.git$/, "").split(/[/:]/).filter((part) => part !== "").slice(-2).join("/");
+	const parts = slug.split("/");
+	const name = parts.length === 2 ? parts[1] : "";
+	return [slug, name].filter((entry) => entry !== "");
+}
+
+function kitDefaultWorkflows(repo: string): string[] {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(readFileSync(PR_CI_KIT_DEFAULTS, "utf8"));
+	} catch {
+		return [];
+	}
+	const record = rowObject(parsed);
+	const repos = record === null ? undefined : rowObject(record.repos);
+	if (repos === null || repos === undefined) return [];
+	for (const identity of repoIdentity(repo)) {
+		const entry = rowObject(repos[identity]);
+		const list = entry === null ? undefined : entry.workflows;
+		if (!Array.isArray(list)) continue;
+		const names = list.filter((name): name is string => typeof name === "string" && /^[A-Za-z0-9._/-]+$/.test(name.trim()))
+			.map((name) => name.trim().toLowerCase());
+		if (names.length > 0) return names;
+	}
+	return [];
+}
+
+export type PrCiWorkflows =
+	| { kind: "declared"; names: string[]; source: string; missing: string[] }
+	| { kind: "unavailable"; why: string };
+
+/**
+ * PRWORKFLOWID1 (ompkit-hiy4r): a repository's required PR CI workflow is declared in a tracked file, and
+ * the declaration is read from origin/main, never from the candidate - a candidate that edits the file must
+ * not be able to widen or narrow the gate that judges it. clutterfreespaces.ios runs `cfs-worker-deploy-checks`
+ * and has no `ci`-named workflow, so on 0.2.188 every CFS land read "the CI workflow has not reported a check"
+ * and stayed pending forever.
+ *
+ * Missing file: the fleet default (`ci`), so every existing repository keeps its behavior. Present but
+ * malformed: unavailable, because a broken declaration must not silently fall back to a different gate.
+ */
+export function prCiWorkflows(repo: string): PrCiWorkflows {
+	const main = gitOut(repo, ["rev-parse", "--verify", "--quiet", "origin/main"]);
+	if (main.rc !== 0 || main.out.trim() === "")
+		return { kind: "unavailable", why: "the repository has no origin/main, so the required PR CI workflows cannot be read from the trusted base" };
+	// The base tree's workflow files, so a declaration cannot name a workflow the trunk does not have: a typo
+	// would otherwise read as "no check reported" forever without anyone seeing which name was wrong.
+	const listed = gitOut(repo, ["ls-tree", "--name-only", "origin/main", ".github/workflows/"]);
+	const baseWorkflows = new Set<string>();
+	if (listed.rc === 0) {
+		for (const line of listed.out.split("\n")) {
+			const file = line.trim().split("/").pop() ?? "";
+			if (file === "") continue;
+			baseWorkflows.add(file.toLowerCase());
+			baseWorkflows.add(file.toLowerCase().replace(/\.ya?ml$/, ""));
+		}
+	}
+	const missing = (names: string[]): string[] => names.filter((name) => !baseWorkflows.has(name) && !baseWorkflows.has(`${name}.yml`) && !baseWorkflows.has(`${name}.yaml`));
+	const shown = gitOut(repo, ["show", `origin/main:${PR_CI_DECLARATION}`]);
+	if (shown.rc !== 0) {
+		// No declaration on the trusted base. A kit-owned default may name this repository's gate (bootstrap);
+		// it is read from the installed kit, so the candidate cannot choose it, and it only counts when the
+		// trunk really carries that workflow. Otherwise the historical fleet default applies unchanged.
+		const kit = kitDefaultWorkflows(repo);
+		const names = kit.length > 0 ? kit : [...DEFAULT_PR_CI_WORKFLOWS];
+		return { kind: "declared", names, source: kit.length > 0 ? "kit-default" : "default",
+			missing: kit.length > 0 ? missing(names) : [] };
+	}
+	const parsed = parseJson(encoder.encode(shown.out));
+	const record = rowObject(parsed);
+	const list = record === null ? undefined : record.workflows;
+	if (!Array.isArray(list) || list.length === 0)
+		return { kind: "unavailable", why: `${PR_CI_DECLARATION} on origin/main does not carry a non-empty "workflows" array` };
+	const names: string[] = [];
+	for (const entry of list) {
+		if (typeof entry !== "string" || entry.trim() === "" || !/^[A-Za-z0-9._/-]+$/.test(entry.trim()))
+			return { kind: "unavailable", why: `${PR_CI_DECLARATION} on origin/main has an entry that is not a plain workflow name` };
+		names.push(entry.trim().toLowerCase());
+	}
+	return { kind: "declared", names, source: `origin/main:${PR_CI_DECLARATION}`, missing: missing(names) };
+}
+
+/** Whether `workflow` (a `gh pr checks` workflow name) is one of the declared gate workflows. Each
+ * declaration matches its own name with or without the `.yml`/`.yaml` extension and any directory prefix. */
+function isCiWorkflow(workflow: string, declared: readonly string[]): boolean {
 	const name = workflow.trim().toLowerCase();
-	return name === "ci" || name === "ci.yml" || name.endsWith("/ci.yml") || name.endsWith("/ci.yaml") || name === "ci.yaml";
+	for (const wanted of declared) {
+		if (name === wanted) return true;
+		if (name === `${wanted}.yml` || name === `${wanted}.yaml`) return true;
+		if (name.endsWith(`/${wanted}.yml`) || name.endsWith(`/${wanted}.yaml`)) return true;
+	}
+	return false;
 }
 
 function rowObject(row: unknown): Record<string, unknown> | null {
@@ -129,6 +239,141 @@ export function prForCommit(repo: string, sha: string): { pr: number; url: strin
 	return sawOtherHead ? { kind: "absent", moved: true } : { kind: "absent" };
 }
 
+/** The head branch as `gh pr list --head` wants it: short, never the ref form the push names. */
+function shortBranch(branch: string): string {
+	return branch.startsWith("refs/heads/") ? branch.slice("refs/heads/".length) : branch;
+}
+
+export type PrLookup =
+	| { reuse: { number: number; url: string | null } | undefined }
+	| { refusal: CliResult };
+
+/**
+ * PRREOPEN1: find the one open pull request this push should update, or refuse.
+ *
+ * A missing match is not "no pull request" on its own: the branch query and the head-commit query must both
+ * be readable, and the set they agree on must hold at most one record targeting the requested base. Anything
+ * else is a refusal, never a create and never an edit of somebody else's pull request.
+ *
+ * `gh pr list --search <sha>` matches any pull request that CONTAINS the commit, so a hit is only this
+ * push's pull request when its own head is this commit; a stacked pull request (one built on top of this
+ * branch) otherwise looks like a second match and refuses a legitimate refresh, and a commit that merely
+ * appears inside somebody else's branch would hand back their pull request to edit.
+ */
+export function prLookup(repo: string, branch: string, sha: string, base: string): PrLookup {
+	const short = shortBranch(branch);
+	const fields = "number,url,baseRefName,headRefOid,headRefName";
+	const byBranch = gh(repo, ["pr", "list", "--head", short, "--state", "open", "--json", fields]);
+	if (byBranch === null || byBranch.rc !== 0)
+		return { refusal: refusal(2, { code: "PR_GH_UNAVAILABLE", message: `The branch was pushed, but gh could not list pull requests: ${byBranch === null ? "the gh binary could not be started" : decoder.decode(byBranch.stderr).trim().slice(0, 300) || `gh exited ${String(byBranch.rc)}`}`, remediation: "Restore `gh auth` and retry; the pushed branch is untouched and the verb will update the same pull request." }, { branch, sha }) };
+	const branchRows = parseJson(byBranch.stdout);
+	if (!Array.isArray(branchRows))
+		return { refusal: refusal(2, { code: "PR_GH_UNAVAILABLE", message: "gh pr list did not return a JSON array", remediation: "Restore the GitHub CLI and retry; the pushed branch is untouched." }, { branch, sha }) };
+	// The commit query is the belt to the branch query's braces: a pull request whose head GitHub reports
+	// under another ref still names this commit, but only because that commit is IN it.
+	const byCommit = gh(repo, ["pr", "list", "--state", "open", "--search", sha, "--limit", "20", "--json", fields]);
+	if (byCommit === null || byCommit.rc !== 0)
+		return { refusal: refusal(2, { code: "PR_GH_UNAVAILABLE", message: "gh could not search open pull requests for the commit, so the update could not be made unambiguous", remediation: "Restore `gh auth` and retry; nothing was created or edited." }, { branch, sha }) };
+	const commitRows = parseJson(byCommit.stdout);
+	if (!Array.isArray(commitRows))
+		return { refusal: refusal(2, { code: "PR_GH_UNAVAILABLE", message: "gh pr list --search did not return a JSON array", remediation: "Restore the GitHub CLI and retry; nothing was created or edited." }, { branch, sha }) };
+
+	// Malformed is a refusal, not a skip: "both answers must be readable" cannot be satisfied by ignoring the
+	// rows that do not parse, and a skipped row is how a real match disappears.
+	type Row = { number: number; url: string | null; base: string | null };
+	const rowsOf = (raw: unknown[], what: string): Row[] | CliResult => {
+		const out: Row[] = [];
+		for (const item of raw) {
+			const record = rowObject(item);
+			if (record === null || typeof record.number !== "number")
+				return refusal(2, { code: "PR_GH_UNAVAILABLE", message: `gh pr list (${what}) returned a row without a numeric pull request number, so the update could not be made unambiguous`, remediation: "Restore the GitHub CLI and retry; nothing was created or edited." }, { branch, sha });
+			out.push({
+				number: record.number,
+				url: typeof record.url === "string" ? record.url : null,
+				base: typeof record.baseRefName === "string" ? record.baseRefName : null,
+			});
+		}
+		return out;
+	};
+	const branchFound = rowsOf(branchRows, short);
+	if (!Array.isArray(branchFound)) return { refusal: branchFound };
+	const commitFound = rowsOf(commitRows, "commit search");
+	if (!Array.isArray(commitFound)) return { refusal: commitFound };
+
+	const seen = new Map<number, Row>();
+	const conflicts: string[] = [];
+	for (const [rows, what] of [[branchFound, "branch"], [commitFound, "commit"]] as const) {
+		for (const row of rows) {
+			const prior = seen.get(row.number);
+			if (prior !== undefined) {
+				// The same pull request reported with two different bases is evidence the two answers do not
+				// describe one record, so neither is trusted.
+				if (prior.base !== row.base) conflicts.push(`#${String(row.number)} is ${prior.base ?? "(no base)"} by ${what === "commit" ? "branch" : "commit"} and ${row.base ?? "(no base)"} by ${what}`);
+				continue;
+			}
+			seen.set(row.number, row);
+		}
+	}
+	if (conflicts.length > 0)
+		return { refusal: refusal(2, { code: "PR_AMBIGUOUS", message: `The branch and commit queries disagree about the same pull request: ${conflicts.join("; ")}`, remediation: "Retry once the pull request is consistent; nothing was created or edited." }, { branch, sha }) };
+	// The branch query is authoritative: it asks GitHub for the pull requests whose head branch is this one.
+	// A hit the commit search added is only corroboration, and it must describe the same branch and the same
+	// head, or it is somebody else's pull request - a stacked branch, another seat publishing the identical
+	// commit, or a row GitHub did not report a head for. Any of those is a refusal: dropping the hit could
+	// create a duplicate, and keeping it would edit another seat's title and body.
+	const branchNumbers = new Set(branchFound.map((row) => row.number));
+	for (const number of [...seen.keys()]) {
+		if (branchNumbers.has(number)) continue;
+		const head = commitHead(commitRows, number);
+		const headBranch = commitHeadBranch(commitRows, number);
+		if (head === sha && headBranch === short) continue;
+		// Three outcomes, and the difference between them is the whole point of asking twice:
+		//  - the branch query named our pull request: the stray hit is somebody else's (a stacked branch);
+		//    drop it and refresh ours.
+		//  - the hit's head is ANOTHER commit on another branch: it merely contains our commit. Nobody has a
+		//    pull request for our branch, so the verb should create one. Refusing here would strand the first
+		//    PR for any commit that already sits inside somebody else's open PR, and the remediation could
+		//    not fix it: `--slug` renames the branch, and the commit search finds the same PR again.
+		//  - the hit's head IS our commit on another branch (they published the identical commit), or GitHub
+		//    reported no head at all: there is no safe answer. Adopting edits their pull request and creating
+		//    could duplicate one GitHub already holds, so refuse and name what the operator must do.
+		if (branchNumbers.size === 1) { seen.delete(number); continue; }
+		if (head !== null && head !== sha && headBranch !== null) { seen.delete(number); continue; }
+		return {
+			refusal: refusal(2, {
+				code: "PR_AMBIGUOUS",
+				message: `Pull request ${String(number)} carries ${sha.slice(0, 12)} but its head is ${headBranch ?? "(no branch reported)"}${head === null ? " with no head commit" : ""}, not ${short}; refusing to reuse or edit it`,
+				remediation: `Close or reuse pull request ${String(number)}: it already carries ${sha.slice(0, 12)} on ${headBranch ?? "another branch"}. Nothing was created or edited.`,
+			}, { branch, sha }),
+		};
+	}
+	if (seen.size === 0) return { reuse: undefined };
+	if (seen.size > 1)
+		return { refusal: refusal(2, { code: "PR_AMBIGUOUS", message: `${String(seen.size)} open pull requests match ${short} or ${sha.slice(0, 12)}; refusing to pick one`, remediation: "Close the duplicate, or rerun with `--slug` naming a free branch; nothing was created or edited." }, { branch, sha }) };
+	const only = [...seen.values()][0] as Row;
+	if (only.base !== base)
+		return { refusal: refusal(2, { code: "PR_BASE_MISMATCH", message: `Pull request ${String(only.number)} targets ${only.base ?? "(no base)"}, not ${base}`, remediation: "Retarget the pull request, or rerun with `--base` naming its actual base; nothing was created or edited." }, { branch, sha }) };
+	return { reuse: { number: only.number, url: only.url } };
+}
+
+/** The head branch `gh pr list --search` reported for one number, or null when it did not report one. */
+function commitHeadBranch(rows: unknown[], number: number): string | null {
+	for (const item of rows) {
+		const record = rowObject(item);
+		if (record?.number === number && typeof record.headRefName === "string") return record.headRefName;
+	}
+	return null;
+}
+
+/** The head commit `gh pr list --search` reported for one number, or null when it did not report one. */
+function commitHead(rows: unknown[], number: number): string | null {
+	for (const item of rows) {
+		const record = rowObject(item);
+		if (record?.number === number && typeof record.headRefOid === "string") return record.headRefOid;
+	}
+	return null;
+}
+
 /** The pull request's CI conclusion for the exact commit. The verdict is green only when the pull
  * request heads exactly this commit on main and the CI workflow's own checks have all passed: a missing
  * head or base is unavailable, a check from another workflow neither fails nor finishes it, and silence
@@ -148,6 +393,15 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 			return { state: "not-applicable", sha, pr: null, url: null, detail: `the origin ${origin === "" ? "(none)" : origin} is not a GitHub remote and declares no pull-request CI`, failed: [] };
 		return { state: "unavailable", sha, pr: null, url: null, detail: `the origin ${origin === "" ? "(none)" : origin} is not a GitHub remote, so no pull-request CI can be read`, failed: [] };
 	}
+	const declared = prCiWorkflows(repo);
+	if (declared.kind === "unavailable")
+		return { state: "unavailable", sha, pr: null, url: null, detail: declared.why, failed: [] };
+	const gate = declared.names;
+	const gateLabel = gate.join(", ");
+	// A declared workflow with no file on the trunk cannot be satisfied by any check: that is pending, named,
+	// never green. It is checked before the rows so a name typo reads as the typo it is.
+	if (declared.missing.length > 0)
+		return { state: "pending", sha, pr: null, url: null, detail: `declared PR CI workflow(s) ${declared.missing.join(", ")} have no workflow file on origin/main (declared in ${declared.source})`, failed: [] };
 	const found = prForCommit(repo, sha);
 	if ("kind" in found) {
 		const moved = found.kind === "absent" && found.moved === true;
@@ -160,7 +414,7 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 			failed: [],
 		};
 	}
-	const view = gh(repo, ["pr", "view", String(found.pr), "--json", "headRefOid,baseRefName,url"]);
+	const view = gh(repo, ["pr", "view", String(found.pr), "--json", "headRefOid,baseRefName,url,headRefName"]);
 	if (view === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "the gh binary could not be started", failed: [] };
 	if (view.rc !== 0) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: `gh pr view exited ${String(view.rc)}`, failed: [] };
 	const parsed = rowObject(parseJson(view.stdout));
@@ -174,14 +428,40 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 		return { state: "absent", sha, pr: found.pr, url: found.url, detail: `pull request ${String(found.pr)} now heads ${head.slice(0, 12)}, not ${sha.slice(0, 12)}`, failed: [] };
 	if (parsed.baseRefName !== "main")
 		return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: `pull request ${String(found.pr)} targets ${typeof parsed.baseRefName === "string" ? parsed.baseRefName : "(no base)"}, not main`, failed: [] };
-	// Scope the verdict to the CI workflow's own checks. The rollup mixes every workflow, so unrelated
-	// settled jobs used to read as green; `gh pr checks` names the workflow, and only that workflow's
-	// checks decide this verdict.
-	const checks = gh(repo, ["pr", "checks", String(found.pr), "--json", "name,state,bucket,workflow"]);
-	if (checks === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "the gh binary could not be started for pr checks", failed: [] };
-	if (checks.rc !== 0) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: `gh pr checks exited ${String(checks.rc)}`, failed: [] };
+	// PRDISPATCH1: a gate workflow with no `pull_request` trigger never appears in this rollup - a private
+	// repository runs it on workflow_dispatch only to bound billed minutes (J-2026-11-13-17) - so its proof
+	// is read from the dispatched run itself. A declaration that mixes the two kinds must satisfy EVERY
+	// workflow by its own route: one PR check passing says nothing about a dispatch-only sibling.
+	const routes = dispatchGate(repo, gate);
+	if (routes.kind === "unavailable")
+		return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: routes.why, failed: [] };
+	const headBranch = typeof parsed.headRefName === "string" ? parsed.headRefName : null;
+	// EVERY declared workflow is judged by its own route, whether the declaration is all-PR, all-dispatch or
+	// mixed: reading only the first name let a second declared workflow go unread.
+	if (routes.kind === "routes") {
+		const perRoute = routes.routes.map((route) => {
+			// Both kinds authenticate first: the declaration is read from origin/main, and the workflow file the
+			// run actually executes must be that same file. Without this a candidate that empties its own gate
+			// workflow gets the empty workflow's green checks counted (independent review, PRROUTE-CLOSURE).
+			const untrusted = closureMismatch(repo, route, sha, route.kind === "pr");
+			if (untrusted !== null)
+				return { state: "unavailable" as const, sha, pr: found.pr, url: found.url, detail: untrusted, failed: [] };
+			return route.kind === "dispatch"
+				? dispatchVerdict(repo, sha, route, found.pr, found.url, headBranch)
+				: rollupVerdict(repo, sha, found.pr, found.url, route.workflow);
+		});
+		return combineVerdicts(perRoute);
+	}
+	return rollupVerdict(repo, sha, found.pr, found.url, gate[0] ?? "");
+}
+
+/** One declared workflow's rollup reading: the pull-request path, scoped to that workflow alone. */
+function rollupVerdict(repo: string, sha: string, pr: number, url: string | null, workflow: string): PrCiVerdict {
+	const checks = gh(repo, ["pr", "checks", String(pr), "--json", "name,state,bucket,workflow"]);
+	if (checks === null) return { state: "unavailable", sha, pr: pr, url: url, detail: "the gh binary could not be started for pr checks", failed: [] };
+	if (checks.rc !== 0) return { state: "unavailable", sha, pr: pr, url: url, detail: `gh pr checks exited ${String(checks.rc)}`, failed: [] };
 	const rows = parseJson(checks.stdout);
-	if (!Array.isArray(rows)) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "gh pr checks did not return a JSON array", failed: [] };
+	if (!Array.isArray(rows)) return { state: "unavailable", sha, pr: pr, url: url, detail: "gh pr checks did not return a JSON array", failed: [] };
 	const failed: string[] = [];
 	let unsettled = 0;
 	let ciRows = 0;
@@ -189,8 +469,8 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 	for (const raw of rows) {
 		const row = rowObject(raw);
 		// A malformed row is not a pass: it makes the reading unavailable rather than silently dropped.
-		if (row === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "gh pr checks returned a row that is not an object", failed: [] };
-		if (!isCiWorkflow(typeof row.workflow === "string" ? row.workflow : "")) continue;
+		if (row === null) return { state: "unavailable", sha, pr: pr, url: url, detail: "gh pr checks returned a row that is not an object", failed: [] };
+		if (!isCiWorkflow(typeof row.workflow === "string" ? row.workflow : "", [workflow])) continue;
 		ciRows++;
 		const name = typeof row.name === "string" ? row.name : "unnamed check";
 		const bucket = typeof row.bucket === "string" ? row.bucket : "";
@@ -201,13 +481,15 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 		else if (bucket === "pass" || bucket === "skipping") { if (bucket === "pass") passed++; }
 		else unsettled++;
 	}
-	if (failed.length > 0) return { state: "red", sha, pr: found.pr, url: found.url, detail: `${String(failed.length)} CI check(s) failed`, failed };
-	if (ciRows === 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: "the CI workflow has not reported a check on this pull request yet", failed };
-	if (unsettled > 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: `${String(unsettled)} CI check(s) still running`, failed };
+	if (failed.length > 0) return { state: "red", sha, pr: pr, url: url, detail: `${String(failed.length)} CI check(s) failed`, failed };
+	if (ciRows === 0) return { state: "pending", sha, pr: pr, url: url, detail: `the declared PR CI workflow(s) ${workflow} have not reported a check on this pull request yet `, failed };
+	if (unsettled > 0) return { state: "pending", sha, pr: pr, url: url, detail: `${String(unsettled)} ${workflow} check(s) still running`, failed };
 	// Every CI job skipped is not a pass: some job in the workflow must actually have run.
-	if (passed === 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: "every CI check is skipped, so nothing has verified this commit", failed };
-	return { state: "green", sha, pr: found.pr, url: found.url, detail: `all ${String(ciRows)} CI check(s) settled (${String(passed)} passed)`, failed };
+	if (passed === 0) return { state: "pending", sha, pr: pr, url: url, detail: "every CI check is skipped, so nothing has verified this commit", failed };
+	return { state: "green", sha, pr: pr, url: url, detail: `all ${String(ciRows)} ${workflow} check(s) settled (${String(passed)} passed)`, failed };
 }
+
+
 
 /** Append the verdict to the local evidence ledger so a landed commit carries the reading it was
  * gated on, and a later incident can say what land saw. */
@@ -270,15 +552,14 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 		"landing still goes through `omp-kit land --exact-parent`.",
 	].join("\n");
 	const title = `[${bead}] ${subject}`.slice(0, 240);
-	const existing = gh(repo, ["pr", "list", "--head", branch, "--state", "open", "--json", "number,url"]);
-	if (existing === null || existing.rc !== 0) return refusal(2, { code: "PR_GH_UNAVAILABLE", message: `The branch was pushed, but gh could not list pull requests: ${existing === null ? "the gh binary could not be started" : decoder.decode(existing.stderr).trim().slice(0, 300) || `gh exited ${String(existing.rc)}`}`, remediation: "Restore `gh auth` and retry; the pushed branch is untouched and the verb will update the same pull request." }, { branch, sha });
-	const open = parseJson(existing.stdout);
-	if (!Array.isArray(open)) return refusal(2, { code: "PR_GH_UNAVAILABLE", message: "gh pr list did not return a JSON array", remediation: "Restore the GitHub CLI and retry; the pushed branch is untouched." }, { branch, sha });
-	let reuse: { number: number; url: string | null } | undefined;
-	for (const raw of open) {
-		const record = rowObject(raw);
-		if (record !== null && typeof record.number === "number") { reuse = { number: record.number, url: typeof record.url === "string" ? record.url : null }; break; }
-	}
+	// PRREOPEN1 (ompkit-pr-reopen-edvhm): a create that collides with an existing pull request is a live
+	// defect - `gh pr list --head refs/heads/wip/...` answers [] while the short branch names the pull
+	// request, so the lookup misses, `pr create` runs and GitHub refuses it as a duplicate. Ask by the short
+	// branch AND by the head commit, require the two answers to agree, and refuse an ambiguous or
+	// wrong-base match rather than editing another pull request.
+	const lookup = prLookup(repo, branch, sha, base);
+	if ("refusal" in lookup) return lookup.refusal;
+	const reuse = lookup.reuse;
 	const written = reuse === undefined
 		? gh(repo, ["pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body])
 		: gh(repo, ["pr", "edit", String(reuse.number), "--title", title, "--body", body]);
