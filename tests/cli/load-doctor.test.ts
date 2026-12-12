@@ -30,8 +30,10 @@ test("LOADSEAT1: attributes Tern descendants to the nearest verified AGENT_NAME,
 	const processes = parsePsSnapshot(`10 1 0 10 ${start} /bin/omp\n20 10 10 100 ${start} /bin/omp\n21 20 75 100 ${start} bun worker\n30 1 60 100 ${start} /bin/omp\n99 1 30 100 ${start} another-worker`);
 	const input = { processes: processes.map(row => ({ ...row, cwd: "/checkout" })), jobs: [], machine: {} };
 	const report = censusLoad({ ...input, ternProbe: (argv) => {
-		if (argv[1] === "inspect") return JSON.stringify({ panes: [10, 20, 30].map(pane => ({ pane, omp_session_file: `/sessions/${pane}.jsonl` })) });
-		if (argv[1] === "process") return JSON.stringify({ pane: argv[2], foreground: { pid: Number(argv[2]), cwd: "/checkout", name: "omp", argv: ["/bin/omp"] } });
+		if (argv[1] === "inspect") return JSON.stringify({ clients: [{ kind: "window", window: "2", identity: { hops: [{ method: "local" }] } }],
+			panes: argv[2] === "--window" && argv[3] === "2" ? [10, 20, 30].map(pane => ({ pane, omp_session_file: `/sessions/${pane}.jsonl` })) : [] });
+		if (argv[1] === "process" && argv[2] === "--window" && argv[3] === "2")
+			return JSON.stringify({ pane: argv[4], foreground: { pid: Number(argv[4]), cwd: "/checkout", name: "omp", argv: ["/bin/omp"] } });
 		const pid = argv[3];
 		return `${pid === "30" ? start.replace("00:00:00", "00:00:01") : start} /bin/omp AGENT_NAME=${pid === "20" ? "NestedSeat" : "ParentSeat"}`;
 	} });

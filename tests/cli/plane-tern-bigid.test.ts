@@ -38,16 +38,24 @@ function resetJournals(): void {
 	].join("\n"));
 }
 
-function fixtureIo(id: string): { io: TernObserverIo; sent: string[][] } {
+function fixtureIo(id: string): { io: TernObserverIo; sent: string[][]; readSelectors: (string | undefined)[] } {
 	const sent: string[][] = [];
+	const readSelectors: (string | undefined)[] = [];
 	const file = files[id === first ? 0 : 1]!;
-	return { sent, io: {
-		run(argv) {
-			if (argv.includes("inspect")) return { code: 0, out: inspection() };
-			if (argv.includes("process")) return { code: 0, out: processJson(argv[argv.indexOf("process") + 1]!) };
+	return { sent, readSelectors, io: {
+		run(argv, env) {
+			if (argv[1] === "inspect" || argv[1] === "process") {
+				readSelectors.push(env?.TERN_PANE);
+				if (env?.TERN_PANE === id || (argv[2] === "--window" && argv[3] === "2"))
+					return { code: 0, out: argv[1] === "inspect" ? inspection() : processJson(argv[2] === "--window" ? argv[4]! : argv[2]!) };
+				if (argv[1] === "inspect" && argv[2] === "--json")
+					return { code: 0, out: '{"sessions":[],"panes":[],"clients":[{"kind":"window","window":"2","identity":{"hops":[{"method":"local"}]}}]}' };
+				return { code: 2, out: "" };
+			}
 			if (argv[0] === "/bin/ps") return { code: 0, out: "Fri Nov 6 10:00:00 2026 omp AGENT_NAME=BigIdSeat" };
 			if (argv[0] === "am") return { code: 0, out: JSON.stringify({ agent_name: "BigIdSeat", pane_id: argv[argv.indexOf("--pane") + 1],
 				project_key: repo, binding: "verified-live" }) };
+			if (argv[1] === "ctl" && env?.TERN_WINDOW_KEY !== "2") return { code: 1, out: "incorrect control window" };
 			if (argv.includes("carly") && argv.includes("ok")) return { code: 0, out: `{"ok":true}` };
 			if (argv.includes("carly") && argv.includes("lua")) {
 				const groups = argv.at(-1)!.split("string.char(").slice(1)
@@ -83,9 +91,11 @@ test("TERNBIGID1 planted negative: neighbouring ids beyond 2**53 never alias", (
 test("TERNBIGID1: command decoding and runtime identity retain exact pane strings", async () => {
 	resetJournals();
 	for (const id of [first, second]) {
-		const { io } = fixtureIo(id);
-		expect(resolveTernWindow(seat(id), io, {})).toMatchObject({ ok: true });
-		expect(await identifyTernSeat(seat(id), io)).toMatchObject({ status: "IDENTIFIED", agent: "BigIdSeat", runtimeBinding: { paneId: id } });
+		const { io, readSelectors } = fixtureIo(id);
+		const env = { TERN_PANE: id };
+		expect(resolveTernWindow(seat(id), io, env)).toMatchObject({ ok: true, kind: "default" });
+		expect(await identifyTernSeat(seat(id), io, { env })).toMatchObject({ status: "IDENTIFIED", agent: "BigIdSeat", runtimeBinding: { paneId: id } });
+		expect(new Set(readSelectors)).toEqual(new Set([id]));
 	}
 });
 

@@ -13,6 +13,7 @@ import { fleetWatchConfigPath } from "./service.ts";
 import { loadFleetWatchConfig, type FleetWatchSession } from "./fleet-watch.ts";
 import { run as runBounded } from "./kitlib/run.ts";
 import { parseTernJson } from "../extensions/tern-json.ts";
+import { inspectTernWindowAsync } from "./tern-window.ts";
 import { writePrivate } from "./mutations.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { readJsonl } from "./kitlib/jsonl.ts";
@@ -1765,9 +1766,16 @@ function statusScopes(inspect: StatusInspect | null): Map<string, Set<string>> {
 }
 
 async function readStatusInspect(input: StatusInput, exec: ProjectAddExec): Promise<{ inspect: StatusInspect | null; source: ProjectStatusSource }> {
-	const argv = [input.env.TERN_CTL_BIN?.trim() || "tern", "inspect", "--json"];
+	const binary = input.env.TERN_CTL_BIN?.trim() || "tern";
+	let argv = [binary, "inspect", "--json"];
 	try {
-		const result = await exec.run(argv, { deadlineMs: 30_000 });
+		const deadline = performance.now() + 30_000;
+		const inspected = await inspectTernWindowAsync(args => {
+			argv = args;
+			return exec.run(args, { deadlineMs: Math.max(1, deadline - performance.now()) });
+		}, input.env, binary);
+		if (!inspected.ok) return { inspect: null, source: { ...statusSource("tern", null, `${inspected.code}: ${inspected.reason}`), argv } };
+		const result = inspected.snapshot;
 		const source = { ...statusSource("tern", result.code === 0 ? result.out : null, result.code === 0 ? null : `tern inspect exited ${result.code}`), argv, exitCode: result.code };
 		if (result.code !== 0) return { inspect: null, source };
 		const parsed = parseTernJson(result.out);

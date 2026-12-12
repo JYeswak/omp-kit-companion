@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import { parseTernJson } from "../extensions/tern-json.ts";
 import { paneSeatName } from "../extensions/kit-seat-identity.ts";
 import { defaultTernIo, type TernObserverIo } from "./plane-tern.ts";
+import { inspectTernWindow, type WindowInspect } from "./tern-window.ts";
 
 /** Anchored: canonical Tern pane ids are positive decimals without leading zeros. */
 const PANE_ID = /^[1-9][0-9]*$/;
@@ -88,14 +89,14 @@ export function resolvePaneForSessionFileSync(deps: SeatSessionDeps = {}): strin
 		return null;
 	}
 	const io = deps.io ?? defaultTernIo();
-	let raw: { code: number; out: string };
+	let inspected: WindowInspect;
 	try {
-		raw = io.run(["tern", "inspect", "--json"]);
+		inspected = inspectTernWindow(argv => io.run(argv), env);
 	} catch {
 		return null;
 	}
-	if (raw.code !== 0) return null;
-	const rows = listPaneSessionRows(raw.out);
+	if (!inspected.ok || inspected.snapshot.code !== 0) return null;
+	const rows = listPaneSessionRows(inspected.snapshot.out);
 	return selectPaneBySessionFile(targetReal, rows.map((row) => {
 		let sessionFileReal: string | null = null;
 		try {

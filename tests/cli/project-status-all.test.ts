@@ -14,6 +14,7 @@ type StatusRow = { session: string; ok: boolean; status?: ProjectStatusResult };
 
 function statusInputs(f: Fixture, managed: Managed[], native: Managed[], nativeExit = 0, paneMetadata = true): string {
 	const log = join(f.dir, "status-native-argv.jsonl");
+	f.env.TERN_PANE = f.directorBlock;
 	const sessions = managed.map(row => `{"session":${JSON.stringify(row.session)},"repo":${JSON.stringify(f.repo)},` +
 		`"coordinatorSession":${JSON.stringify(row.session)},"coordinatorPane":${row.numeric && row.pane ? row.pane : JSON.stringify(row.pane ?? "")},` +
 		`"workerPanes":[${(row.workers ?? []).map(id => row.numeric ? id : JSON.stringify(`tern:${id}`)).join(",")}]}`);

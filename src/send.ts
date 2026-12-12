@@ -9,7 +9,8 @@ import type { AdmissionInput } from "./actuator-admission.ts";
 import { paneRunsShell, refuseShellPayload } from "./send-payload-guard.ts";
 import { paneIsBusy } from "./fleet-watch.ts";
 import { defaultTernIo, discoverTernSeatFromInspection, identifyTernSeat, observeTernSeat, parseSessionView, readSessionView,
-	resolveDaemonSocket, sessionViewOfText, SESSION_TAIL_WINDOW_BYTES, ternPaneId } from "./plane-tern.ts";
+	resolveDaemonSocket, resolveTernWindow, sessionViewOfText, SESSION_TAIL_WINDOW_BYTES, ternPaneId } from "./plane-tern.ts";
+import { inspectTernWindow, ternWindowCommand, type WindowInspect } from "./tern-window.ts";
 import type { SessionJournalView, TernObserveOptions, TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { parsePsStart } from "./scratch.ts";
@@ -697,21 +698,22 @@ export async function proveTernCliSend(input: {
 	if (beads.required) return refuse("BEAD_REQUIRED", beads.detail, beads.bead_ids, beads.no_bead_reason);
 	const io = input.io ?? defaultTernIo();
 	const env = input.env ?? process.env;
-	const windowKey = input.windowKey?.trim() ?? "";
+	let windowKey = input.windowKey?.trim() ?? "";
 	let session = input.session.trim();
 	let targetCwd = cwd.trim();
 	if (!session || !targetCwd) {
 		const socket = resolveDaemonSocket(env);
-		const window = windowKey ? ["--window", windowKey] : [];
-		let inspection: { code: number; out: string };
+		let inspected: WindowInspect;
 		try {
-			inspection = io.run(["tern", ...window, "inspect", "--json"], socket === null ? undefined : { TERN_DAEMON_SOCKET: socket });
+			inspected = inspectTernWindow(argv => io.run(argv, socket === null ? undefined : { TERN_DAEMON_SOCKET: socket }), env, "tern", windowKey);
 		} catch {
 			return refuse("OBSERVATION_UNKNOWN", "Tern inspect failed while resolving an unconfigured target; zero sends", beads.bead_ids, beads.no_bead_reason);
 		}
-		if (inspection.code !== 0)
+		if (!inspected.ok) return refuse(inspected.code, `${inspected.reason}; zero sends`, beads.bead_ids, beads.no_bead_reason);
+		if (inspected.snapshot.code !== 0)
 			return refuse("OBSERVATION_UNKNOWN", "Tern inspect failed while resolving an unconfigured target; zero sends", beads.bead_ids, beads.no_bead_reason);
-		const discovery = discoverTernSeatFromInspection(inspection.out, input.pane, { cwd: targetCwd, windowKey });
+		windowKey = inspected.scope.key ?? windowKey;
+		const discovery = discoverTernSeatFromInspection(inspected.snapshot.out, input.pane, { cwd: targetCwd, windowKey });
 		if (discovery.status !== "FOUND")
 			return refuse(discovery.status === "REFUSED" ? discovery.code : "OBSERVATION_UNKNOWN", discovery.reason, beads.bead_ids, beads.no_bead_reason);
 		session ||= discovery.seat.session;
@@ -1484,10 +1486,9 @@ export async function deliverToTernSeat(input: {
 	const address = { seat: `tern:${paneId}`, project: livesetProject(input.seat.cwd) };
 	const precheck = gateFleetWake(liveset, address, { action: "send", provisional: true });
 	if (precheck) return fail(precheck.code, precheck.detail);
-	// No window key selects the default native control endpoint, never keyboard input.
 	const windowKey = input.seat.windowKey.trim();
 	const steerable = payloadKind.kind === "message";
-	const observeOpts: TernObserveOptions = steerable ? { turnInFlightIsBusy: true } : {};
+	const observeOpts: TernObserveOptions = { turnInFlightIsBusy: steerable, env: input.env };
 	const seatKey = `${input.seat.session}/${input.seat.pane}@${input.seat.windowKey}`.replace(/[^A-Za-z0-9]+/g, "_");
 	let observation = await observe(input.seat, input.io, observeOpts);
 	const requestedUntilMs = Math.max(0, input.untilDeliveredMs ?? 0);
@@ -1750,10 +1751,24 @@ export async function deliverToTernSeat(input: {
 				return fail(held.code, held.detail);
 			}
 		}
-		const ctlPrefix = [ternCtlBin(), ...(windowKey ? ["--window", windowKey] : []), "ctl", "carly"];
+		const env = input.env ?? process.env;
+		let controlWindow = windowKey || (!env.TERN_PANE ? env.TERN_WINDOW_KEY : undefined);
+		if (controlWindow === undefined && !env.TERN_PANE) {
+			const scoped = resolveTernWindow(input.seat, input.io, env);
+			if (!scoped.ok) {
+				try { rmSync(pendingPath, { force: true }); } catch {}
+				return fail(scoped.code, `${scoped.reason}; zero sends`);
+			}
+			if (scoped.kind === "key") controlWindow = scoped.windowKey;
+		}
+		// `ctl` does not accept the session commands' --window flag. When pinned, neutralize the
+		// caller's higher-priority pane selector so both calls reach the proven window.
+		const ctlEnv: Record<string, string> | undefined = controlWindow !== undefined ? { TERN_PANE: "", TERN_WINDOW_KEY: controlWindow }
+			: env.TERN_PANE ? { TERN_PANE: env.TERN_PANE } : undefined;
+		const ctlPrefix = [ternCtlBin(), "ctl", "carly"];
 		let luaOk = false;
 		try {
-			luaOk = input.io.run([...ctlPrefix, "lua", lua]).code === 0;
+			luaOk = input.io.run([...ctlPrefix, "lua", lua], ctlEnv).code === 0;
 		} catch {
 			luaOk = false;
 			nativeResult = "carly lua threw";
@@ -1763,7 +1778,7 @@ export async function deliverToTernSeat(input: {
 		let verdictOk = false;
 		if (luaOk) {
 			try {
-				const verdict = parseCarlyVerdict(input.io.run([...ctlPrefix, "ok"]).out);
+				const verdict = parseCarlyVerdict(input.io.run([...ctlPrefix, "ok"], ctlEnv).out);
 				verdictOk = verdict.ok;
 				verdictError = verdict.error;
 				nativeResult = verdict.ok ? "carly ok:true"
@@ -1916,16 +1931,16 @@ export async function deliverFirstSeatGoal(input: {
 	const marker = `kit-send-${randomBytes(6).toString("hex")}`;
 	const payload = payloadKind.kind === "goal-set" ? input.text.trim() : `${input.text.trim()}\n[${marker}]`;
 	const objective = payloadKind.kind === "goal-set" ? payloadKind.objective : "";
-	const window = windowKey !== "" ? ["--window", windowKey] : [];
+	const scope = { binary: ternCtlBin(), key: windowKey || null };
 	let submitStartedAt: number;
 	try {
-		const pasted = io.run([ternCtlBin(), ...window, "send", block, "paste", payload]);
+		const pasted = io.run(ternWindowCommand(scope, "send", block, "paste", payload));
 		if (pasted.code !== 0) {
 			return { status: "PENDING_CONSUME", sends: 1, sessionFile: known, offset: null,
 				detail: `paste exited ${pasted.code}, effect unknown; proof never attempted`, code: "SEND_AMBIGUOUS" };
 		}
 		submitStartedAt = Date.now();
-		const entered = io.run([ternCtlBin(), ...window, "send", block, "keys", "Enter"]);
+		const entered = io.run(ternWindowCommand(scope, "send", block, "keys", "Enter"));
 		if (entered.code !== 0) {
 			return { status: "PENDING_CONSUME", sends: 1, sessionFile: known, offset: null,
 				detail: `submit exited ${entered.code}, effect unknown; proof never attempted`, code: "SEND_AMBIGUOUS" };

@@ -49,7 +49,7 @@ addressing for the fleet window. daemonSocket pins the daemon connection
 export type TernWindowResolution =
 	| { ok: true; kind: "key"; windowKey: string; daemonSocket: string | null }
 	| { ok: true; kind: "default"; daemonSocket: string | null }
-	| { ok: false; code: "PLANE_SEAT_UNBOUND"; reason: string };
+	| { ok: false; code: "PLANE_SEAT_UNBOUND" | "TERN_WINDOW_UNBOUND"; reason: string };
 
 export interface TernRuntimeBinding {
 	sessionId: string;
@@ -401,12 +401,9 @@ export function resolveDaemonSocket(env: Record<string, string | undefined> = pr
 }
 
 
-/** Resolve the window a seat's effects address (ompkit-kdbz.2.16). Structural
-defects refuse before any command runs. Otherwise the addressed window's own
-`inspect` snapshot must list the configured session: explicit keys verify
-with `--window KEY`, empty keys verify without the flag (Tern's documented
-default/first window). Anything else is PLANE_SEAT_UNBOUND, never a blind
-send: callers build send argv only from an ok resolution. */
+/** The addressed window must list the configured session. An unscoped caller
+discovers and pins the unique local desktop; a native selector still wins.
+Discovery alone never authorizes a seat or a send. */
 export function resolveTernWindow(
 	seat: TernSeatBinding,
 	io: TernObserverIo,
@@ -419,15 +416,16 @@ export function resolveTernWindow(
 		return { ok: false, code: "PLANE_SEAT_UNBOUND", reason: "Tern pane must be an exact decimal block id or tern:<id>" };
 	}
 	const socket = resolveDaemonSocket(env);
-	const runEnv = socket === null ? undefined : { TERN_DAEMON_SOCKET: socket };
+	const runEnv = ternReadEnv(socket, env);
 	const explicit = typeof seat.windowKey === "string" && seat.windowKey.trim() !== "";
-	let raw: { code: number; out: string };
+	let inspected: WindowInspect;
 	try {
-		raw = io.run(explicit ? ["tern", "--window", seat.windowKey, "inspect", "--json"] : ["tern", "inspect", "--json"], runEnv);
+		inspected = inspectTernWindow(argv => io.run(argv, runEnv), env, "tern", explicit ? seat.windowKey : "");
 	} catch {
-		return { ok: false, code: "PLANE_SEAT_UNBOUND",
-			reason: explicit ? "window key did not address a live window" : "default Tern window did not resolve" };
+		return { ok: false, code: "PLANE_SEAT_UNBOUND", reason: "Tern window inspection failed" };
 	}
+	if (!inspected.ok) return inspected;
+	const { snapshot: raw, scope } = inspected;
 	const decoded = parseJson(raw.out);
 	const root = "error" in decoded ? null : objectValue(decoded.value);
 	const paneId = ternPaneId(seat.pane)!;
@@ -441,24 +439,29 @@ export function resolveTernWindow(
 			: `no session or tab named ${seat.session} in this window`;
 		return { ok: false, code: "PLANE_SEAT_UNBOUND", reason: explicit ? `window key did not address a window where ${why}` : why };
 	}
-	return explicit ? { ok: true, kind: "key", windowKey: seat.windowKey, daemonSocket: socket }
+	return scope.key !== null ? { ok: true, kind: "key", windowKey: scope.key, daemonSocket: socket }
 		: { ok: true, kind: "default", daemonSocket: socket };
 }
 
-/** Send-addressing argv for a resolved window: `--window KEY`, or nothing
-(Tern's documented default window). Never invent a flag for a refusal. */
-export function ternWindowArgv(resolution: Extract<TernWindowResolution, { ok: true }>): string[] {
-	return resolution.kind === "key" ? ["--window", resolution.windowKey] : [];
+function ternReadEnv(socket: string | null, env: Record<string, string | undefined>): Record<string, string> | undefined {
+	if (socket === null && env.TERN_PANE === undefined && env.TERN_WINDOW_KEY === undefined) return undefined;
+	return {
+		...(socket === null ? {} : { TERN_DAEMON_SOCKET: socket }),
+		...(env.TERN_PANE === undefined ? {} : { TERN_PANE: env.TERN_PANE }),
+		...(env.TERN_WINDOW_KEY === undefined ? {} : { TERN_WINDOW_KEY: env.TERN_WINDOW_KEY }),
+	};
 }
 
-/** Daemon-connection env for a resolved window; undefined leaves the CLI default. */
-export function ternWindowEnv(resolution: Extract<TernWindowResolution, { ok: true }>): Record<string, string> | undefined {
-	return resolution.daemonSocket === null ? undefined : { TERN_DAEMON_SOCKET: resolution.daemonSocket };
+/** Pass the native selector used to resolve this window, not the rest of the caller environment. */
+export function ternWindowEnv(resolution: Extract<TernWindowResolution, { ok: true }>,
+	env: Record<string, string | undefined> = {}): Record<string, string> | undefined {
+	return ternReadEnv(resolution.daemonSocket, env);
 }
 
 // TERNID1: the lossless decoder lives in extensions/tern-json.ts so unbundled extensions can share it.
 export { parseTernJson } from "../extensions/tern-json.ts";
 import { parseTernJson } from "../extensions/tern-json.ts";
+import { inspectTernWindow, ternWindowCommand, type TernWindowScope, type WindowInspect } from "./tern-window.ts";
 
 function parseJson(raw: unknown): { value: unknown } | { error: string } {
 	if (typeof raw !== "string") return { value: raw };
@@ -1083,6 +1086,7 @@ function unknownObservation(reason: string): TernObservation {
  */
 export interface TernObserveOptions {
 	turnInFlightIsBusy?: boolean;
+	env?: Record<string, string | undefined>;
 }
 
 /** Classify only agreement between Tern's live flag and the independent OMP session journal. */
@@ -1224,8 +1228,8 @@ function addProcessStart(io: Pick<TernObserverIo, "run">, process: TernProcessRe
 }
 
 /** Observe only the foreground OMP incarnation, without returning its environment. */
-export function readTernForegroundSync(io: Pick<TernObserverIo, "run">, paneId: string): TernProcessResult {
-	const result = runCommand(io, ["tern", "process", paneId, "--json"], "process");
+export function readTernForegroundSync(io: Pick<TernObserverIo, "run">, paneId: string, scope: TernWindowScope): TernProcessResult {
+	const result = runCommand(io, ternWindowCommand(scope, "process", paneId, "--json"), "process");
 	return "error" in result ? { status: "UNKNOWN", reason: result.error }
 		: addProcessStart(io, parseTernProcess(result.value, "/", paneId));
 }
@@ -1274,12 +1278,11 @@ function observationFromReads(
 	resolution: Extract<TernWindowResolution, { ok: true }>,
 	opts: TernObserveOptions,
 ): TernObservation {
-	const windowFlag = ternWindowArgv(resolution);
-	const windowEnv = ternWindowEnv(resolution);
-	// The pure parser still requires a key; a default-resolved seat proved
-	// its binding in resolution, so it parses under the marker, never argv.
-	const addressed: TernSeatBinding = resolution.kind === "key" ? seat : { ...seat, windowKey: RESOLVED_DEFAULT_WINDOW };
-	const firstInspect = runCommand(io, ["tern", ...windowFlag, "inspect", "--json"], "inspect", windowEnv);
+	const scope = { binary: "tern", key: resolution.kind === "key" ? resolution.windowKey : null };
+	const windowEnv = ternWindowEnv(resolution, opts.env);
+	// The pure parser requires a nonempty key. The marker only reaches the parser, never native argv.
+	const addressed = { ...seat, windowKey: scope.key || RESOLVED_DEFAULT_WINDOW };
+	const firstInspect = runCommand(io, ternWindowCommand(scope, "inspect", "--json"), "inspect", windowEnv);
 	if ("error" in firstInspect) return unknownObservation(firstInspect.error);
 	const inspection = parseTernInspection(firstInspect.value, addressed);
 	if (inspection.status === "DEAD") {
@@ -1288,7 +1291,7 @@ function observationFromReads(
 			evidence: ["tern-inspect"], reason: inspection.reason };
 	}
 	if (inspection.status !== "FOUND") return unknownObservation(inspection.status === "REFUSED" ? inspection.code : inspection.reason);
-	const processJson = runCommand(io, ["tern", ...windowFlag, "process", String(inspection.paneId), "--json"], "process", windowEnv);
+	const processJson = runCommand(io, ternWindowCommand(scope, "process", String(inspection.paneId), "--json"), "process", windowEnv);
 	if ("error" in processJson) return unknownObservation(processJson.error);
 	const process = addProcessStart(io, parseTernProcess(processJson.value, seat.cwd, inspection.paneId));
 	if (process.status !== "FOUND") return unknownObservation(process.reason);
@@ -1301,11 +1304,11 @@ function observationFromReads(
 	const observation = classifyTernObservation(inspection, process, journal, opts);
 	if (observation.state === "UNKNOWN" && observation.reason === "WORKING_ORACLE_DISAGREEMENT") return observation;
 	if (observation.state !== "IDLE" && observation.state !== "BUSY") return observation;
-	const secondInspect = runCommand(io, ["tern", ...windowFlag, "inspect", "--json"], "inspect", windowEnv);
+	const secondInspect = runCommand(io, ternWindowCommand(scope, "inspect", "--json"), "inspect", windowEnv);
 	if ("error" in secondInspect) return unknownObservation(secondInspect.error);
 	const inspectionAfter = parseTernInspection(secondInspect.value, addressed);
 	if (inspectionAfter.status !== "FOUND") return unknownObservation("OBSERVATION_CHANGED_DURING_READ");
-	const processAfterJson = runCommand(io, ["tern", ...windowFlag, "process", String(inspectionAfter.paneId), "--json"], "process", windowEnv);
+	const processAfterJson = runCommand(io, ternWindowCommand(scope, "process", String(inspectionAfter.paneId), "--json"), "process", windowEnv);
 	if ("error" in processAfterJson) return unknownObservation(processAfterJson.error);
 	const processAfter = addProcessStart(io, parseTernProcess(processAfterJson.value, seat.cwd, inspectionAfter.paneId));
 	if (processAfter.status !== "FOUND") return unknownObservation(processAfter.reason);
@@ -1335,7 +1338,7 @@ The window resolves (and re-resolves per call) before any read; an
 unresolvable seat is UNKNOWN with its refusal code, never observed blind. */
 export async function observeTernSeat(seat: TernSeatBinding, io: TernObserverIo = defaultTernIo(),
 	opts: TernObserveOptions = {}): Promise<TernObservation> {
-	const window = resolveTernWindow(seat, io);
+	const window = resolveTernWindow(seat, io, opts.env);
 	if (!window.ok) return unknownObservation(window.code);
 	for (let retry = 0; retry <= OBSERVE_RETRIES; retry++) {
 		const observation = observationFromReads(seat, io, window, opts);
@@ -1349,7 +1352,7 @@ export async function observeTernSeat(seat: TernSeatBinding, io: TernObserverIo 
 /** Validate the exact Agent Mail recipient and current runtime incarnation for a Tern seat. */
 export async function identifyTernSeat(seat: TernSeatBinding, io: TernObserverIo = defaultTernIo(),
 	opts: TernObserveOptions = {}): Promise<TernIdentityResult> {
-	const window = resolveTernWindow(seat, io);
+	const window = resolveTernWindow(seat, io, opts.env);
 	if (!window.ok) return { status: "REFUSED", code: window.code, reason: window.reason, agent: null,
 		binding: null, cwdOk: false, runtimeBinding: null };
 	const observation = await observeTernSeat(seat, io, opts);

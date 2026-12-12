@@ -47,6 +47,8 @@ import { applyBrowserReap, collectBrowserProcesses, inspectBrowserProcesses, pla
 import { AgentChromeError, localAgentChrome } from "./agent-chrome.ts";
 import { inspectOmpSessions } from "./session-doctor.ts";
 import { censusLoad, loadAlert } from "./load-doctor.ts";
+import { desktopTernWindow } from "./tern-window.ts";
+import { defaultTernIo } from "./plane-tern.ts";
 import { inspectSecrets, secretsScanInputFromEnv } from "./secrets-doctor.ts";
 import { inspectStaleWorktree } from "./stale-worktree-doctor.ts";
 import { inspectPushLatency } from "./push-latency.ts";
@@ -161,8 +163,16 @@ const livesetCommand: Command = {
 		properties: { overall: { enum: ["OK", "FINDINGS"] }, path: { type: "string" }, enforcement: { enum: ["report-only", "enforce"] },
 			...Object.fromEntries(LIVESET_SETS.map(name => [name, { type: "array", items: { type: "object" } }])) } },
 };
+const ternWindowCommand: Command = {
+	name: "tern-window", usage: "fleet tern-window [--tern BIN]", flags: [
+		{ name: "--tern", value: "BIN", description: "Native Tern executable (default: tern)" },
+	],
+	description: "Read the unique local Tern desktop window key; refuse missing or ambiguous desktop evidence",
+	example: "omp-kit fleet tern-window --json", runnable: false,
+	dataSchema: { type: "object", required: ["window_key"], properties: { window_key: { type: "string" } } },
+};
 const COMMANDS = BASE_COMMANDS.map(command => command.name === "fleet"
-	? { ...command, usage: "fleet liveset|flush-pending|respawn", description: "Inspect and operate on fleet seats", subcommands: [...(command.subcommands ?? []), livesetCommand] }
+	? { ...command, usage: "fleet liveset|tern-window|flush-pending|respawn", description: "Inspect and operate on fleet seats", subcommands: [...(command.subcommands ?? []), livesetCommand, ternWindowCommand] }
 	: command);
 const findCommand = (name: string, children: readonly Command[] = COMMANDS) => findRegisteredCommand(name, children);
 
@@ -223,6 +233,7 @@ const TOOL_GATED_COMMANDS: Record<string, readonly string[]> = {
 	"fleet flush-pending": ["tmux"],
 	"fleet respawn": ["tmux"],
 	"fleet liveset": ["tern"],
+	"fleet tern-window": ["tern"],
 	"tern-ref build": ["tern"],
 	"tern-ref query": ["tern"],
 	"tern-ref validate": ["tern"],
@@ -5250,6 +5261,15 @@ async function fleetCommand(request: ParsedCommand): Promise<CliResult> {
 }
 registerCommandHandler("fleet flush-pending", fleetCommand);
 registerCommandHandler("fleet liveset", fleetCommand);
+registerCommandHandler("fleet tern-window", (request) => {
+	const binary = request.flags.get("--tern");
+	const native = defaultTernIo().run([typeof binary === "string" ? binary : "tern", "inspect", "--json"]);
+	const desktop = desktopTernWindow(native);
+	if (!desktop.ok) return { code: 3, data: {},
+		errors: [{ code: desktop.code, message: desktop.reason, remediation: "Use an explicit Tern selector or start exactly one local desktop window." }],
+		verification: "UNVERIFIED" };
+	return { code: 0, data: { window_key: desktop.key, text: desktop.key }, verification: "PERFORMED" };
+});
 
 /** Live RespawnDeps for fleet respawn: ps start times, pane agent identity
  * and exclusive holds come from local read-only probes. */
@@ -6108,7 +6128,8 @@ async function dispatch(request: ParsedCommand, version: string): Promise<CliRes
 	if (path === "lessons add" || path === "checkin") return lessonRecordCommand(request);
 	const handler = handlers.get(path);
 	// Pending acknowledgement only edits the send ledger; it neither observes nor actuates a terminal.
-	const missingTool = path === "send" && flags.has("--ack-pending") ? undefined
+	const missingTool = (path === "send" && flags.has("--ack-pending"))
+		|| (path === "fleet tern-window" && flags.has("--tern")) ? undefined
 		: TOOL_GATED_COMMANDS[path]?.find((tool) => !toolPresent(tool));
 	if (missingTool) {
 		// Absent consent refuses before any dependency verdict: without --yes nothing mutates either way, so the refusal must not depend on which native tools this host has. The --yes and preview paths keep the tool refusal.

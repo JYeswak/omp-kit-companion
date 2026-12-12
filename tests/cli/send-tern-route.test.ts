@@ -81,7 +81,7 @@ interface TernFixtureOpts {
  * payload and journals it as a USER entry, exactly like the OMP composer.
  * `taken.luaDispatches` counts native effects: negatives must stay zero.
  */
-function ternFixture(opts: TernFixtureOpts = {}): { io: TernObserverIo; taken: { runs: string[][]; luaDispatches: number; blocks: string[] }; repo: string; finishTurn: () => void; landSteered: () => void } {
+function ternFixture(opts: TernFixtureOpts = {}) {
 	const session = opts.session ?? "omp-test";
 	const paneId = opts.paneId ?? "5";
 	if (!/^[0-9]+$/.test(paneId)) throw new Error(`fixture pane id must be decimal digits: ${paneId}`);
@@ -101,17 +101,24 @@ function ternFixture(opts: TernFixtureOpts = {}): { io: TernObserverIo; taken: {
 	let journal = (opts.journal ?? idleJournal)(repo, uuid);
 	let activeParentId = opts.journal === busyJournal ? "m3" : "m2";
 	writeFileSync(sessionFile, journal);
-	const taken = { runs: [] as string[][], luaDispatches: 0, blocks: [] as string[] };
+	const taken = { runs: [] as string[][], controlWindows: [] as string[], luaDispatches: 0, blocks: [] as string[] };
 	let pendingPrompt: string | null = null;
 	// Raw wire text: Tern emits block ids as bare JSON numbers (past 2^53), so the fixture splices the
 	// exact decimal digits, never a JS number (JSON.stringify(9374096836001793) emits ...792).
-	const inspect = () => listSession
-		? `{"sessions":[{"id":7,"name":${JSON.stringify(session)},"tabs":[{"blocks":[{"id":${paneId},"exited":${JSON.stringify(exited)}}]}]}],"panes":[{"pane":${paneId},"cwd":${JSON.stringify(repo)},"working":${JSON.stringify(working)},"exited":${JSON.stringify(exited)},"omp_session_file":${JSON.stringify(sessionFile)}}]}`
-		: `{"sessions":[],"panes":[]}`;
+	const clients = '"clients":[{"kind":"window","window":"2","identity":{"hops":[{"method":"local"}]}}]';
+	const inspect = (scoped: boolean) => scoped && listSession
+		? `{${clients},"sessions":[{"id":7,"name":${JSON.stringify(session)},"tabs":[{"blocks":[{"id":${paneId},"exited":${JSON.stringify(exited)}}]}]}],"panes":[{"pane":${paneId},"cwd":${JSON.stringify(repo)},"working":${JSON.stringify(working)},"exited":${JSON.stringify(exited)},"omp_session_file":${JSON.stringify(sessionFile)}}]}`
+		: `{${clients},"sessions":[],"panes":[]}`;
 	const process = `{"pane":${paneId},"foreground":{"argv":["omp"],"pid":1234,"cwd":${JSON.stringify(repo)},"name":"omp"}}`;
 	const io: TernObserverIo = {
-		run(argv) {
+		run(argv, env) {
 			taken.runs.push([...argv]);
+			if (argv[1] === "--window") return { code: 2, out: "" };
+			if (argv.includes("carly")) {
+				if (argv[1] !== "ctl" || env?.TERN_PANE !== "" || !env.TERN_WINDOW_KEY)
+					return { code: 1, out: '{"ok":false,"error":"no Tern window on this machine shows this pane"}' };
+				taken.controlWindows.push(env.TERN_WINDOW_KEY);
+			}
 			// The verdict read is not a turn: it reports the last tool answer, never an effect.
 			if (argv.includes("carly") && argv.includes("ok")) return { code: 0, out: `{"ok":true}` };
 			if (argv.includes("carly") && argv.includes("lua")) {
@@ -144,7 +151,7 @@ function ternFixture(opts: TernFixtureOpts = {}): { io: TernObserverIo; taken: {
 					: { code: 1, out: "" };
 			}
 			if (argv.includes("process")) return { code: 0, out: process };
-			if (argv.includes("inspect")) return { code: 0, out: inspect() };
+			if (argv[1] === "inspect") return { code: 0, out: inspect(argv[2] === "--window") };
 			return { code: 1, out: "" };
 		},
 		readSessionFile(path) {
@@ -379,8 +386,7 @@ test("TERNADDR1: the native admission turn addresses the configured control endp
 		dropDir: dropDir(), cwd: repo, windowKey: WINDOW, knownPrefixes: EMPTY_PREFIXES, pollMs: 1, deadlineMs: 50,
 		wait: noWait, io, env: { AGENT_MAIL_PROJECT: repo } });
 	expect(got).toMatchObject({ status: "OK", code: "PROVEN" });
-	const turn = taken.runs.find((argv) => argv.includes("carly"))!;
-	expect(turn.slice(turn.indexOf("--window"), turn.indexOf("--window") + 2)).toEqual(["--window", WINDOW]);
+	expect(taken.controlWindows).toEqual([WINDOW, WINDOW]);
 });
 
 // WAKEPENDING1 (ompkit-774u.99): the two skillgrowth seats live on Tern blocks past 2^53. A send to

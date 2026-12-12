@@ -58,8 +58,22 @@ function fixture() {
 			writeFileSync(join(bin, `process-${pane}`), JSON.stringify({ pane, foreground: { name: "omp", pid: await ready.promise, cwd, argv } }));
 			return { pane, exited: null, cwd };
 		}));
-		writeFileSync(join(bin, "inspect"), JSON.stringify({ panes, detached: [], sessions: [{ id: "70", name: "Default", tabs: [{ id: "71", name: "test", blocks: panes.map(p => ({ id: p.pane, live: true })) }] }] }));
-		writeFileSync(join(bin, "tern"), `#!/bin/sh\ncase "$1" in\n  inspect) exec /bin/cat "${bin}/inspect";;\n  process) exec /bin/cat "${bin}/process-$2";;\n  *) exit 99;;\nesac\n`, { mode: 0o700 });
+		const clients = [
+			{ kind: "window", window: "", identity: { hops: [{ method: "local" }, { method: "ssh" }] } },
+			{ kind: "window", window: "2", identity: { hops: [{ method: "local" }] } },
+		];
+		writeFileSync(join(bin, "remote"), JSON.stringify({ panes: [], sessions: [], detached: [], clients }));
+		writeFileSync(join(bin, "inspect"), JSON.stringify({ panes, detached: [], clients, sessions: [{ id: "70", name: "Default", tabs: [{ id: "71", name: "test", blocks: panes.map(p => ({ id: p.pane, live: true })) }] }] }));
+		writeFileSync(join(bin, "tern"), `#!/bin/sh
+case "$*" in
+  'inspect --json') exec /bin/cat "${bin}/remote";;
+  'inspect --window 2 --json') exec /bin/cat "${bin}/inspect";;
+  'process --window 2 '*)
+    [ "$#" = 5 ] && [ "$5" = --json ] || exit 97
+    exec /bin/cat "${bin}/process-$4";;
+  *) exit 99;;
+esac
+`, { mode: 0o700 });
 	};
 	return { env, bin, set, observe, tmuxNoServer, tmuxUnexpected, tmuxMissing, dropDir: join(dir.path, "drop"), close: async () => {
 		stop.abort();
@@ -90,11 +104,31 @@ async function advisorySend(f: { env: Record<string, string>; dropDir: string })
 		import { proveTernCliSend } from './src/send.ts';
 		const result = await proveTernCliSend({ session: 'test', pane: 'tern:1', cwd: '${project}', message: 'status update',
 			dropDir: process.argv[1], knownPrefixes: new Set(), deadlineMs: 1, untilDeliveredMs: 0,
-			io: { run: () => ({code: 1, out: ''}), readSessionFile: () => null, wait: async () => {} } });
+			io: { run: (argv) => argv[1] === 'inspect' && argv[2] === '--json'
+				? {code: 0, out: '{"clients":[{"kind":"window","window":"2","identity":{"hops":[{"method":"local"}]}}]}'}
+				: {code: 1, out: ''}, readSessionFile: () => null, wait: async () => {} } });
 		console.log(JSON.stringify(result));`, f.dropDir], { cwd: join(import.meta.dir, "../.."), env: f.env });
 	const decode = new TextDecoder();
 	return { rc: child.rc, result: JSON.parse(decode.decode(child.stdout)), stderr: decode.decode(child.stderr) };
 }
+
+test("TERNDESKWIN1 native fleet tern-window returns only the local key, then refuses an ambiguous desktop", async () => {
+	const f = fixture();
+	try {
+		await f.observe([]);
+		const args = [process.execPath, CLI, "fleet", "tern-window", "--tern", join(f.bin, "tern"), "--json"];
+		const selected = await runFixtureAsync(args, { env: f.env, cwd: import.meta.dir });
+		const text = new TextDecoder();
+		expect(selected.rc).toBe(0);
+		expect(JSON.parse(text.decode(selected.stdout))).toMatchObject({ ok: true, data: { window_key: "2" } });
+		writeFileSync(join(f.bin, "remote"), JSON.stringify({ clients: ["2", "3"].map(window => ({
+			kind: "window", window, identity: { hops: [{ method: "local" }] },
+		})) }));
+		const refused = await runFixtureAsync(args, { env: f.env, cwd: import.meta.dir });
+		expect(refused.rc).toBe(3);
+		expect(JSON.parse(text.decode(refused.stdout))).toMatchObject({ ok: false, errors: [{ code: "TERN_WINDOW_UNBOUND" }] });
+	} finally { await f.close(); }
+});
 
 test("liveset-report-only: a matching native inventory has exactly one matched seat and no drift", async () => {
 	const f = fixture();

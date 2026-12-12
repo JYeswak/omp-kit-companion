@@ -18,6 +18,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseTernJson } from "../extensions/tern-json.ts";
+import { inspectTernWindow, inspectTernWindowAsync } from "./tern-window.ts";
 
 export const HOLDER_LIVE_WINDOW_MS = 24 * 3600 * 1000;
 
@@ -205,13 +206,21 @@ function combine(home: string, env: LivenessProbe["env"], tern: CommandResult, t
 	return { seats, ...readMailLiveness(agentMailStorageRoot(env, home), nowMs) };
 }
 
+function withInspectOutput(result: CommandResult) {
+	return { ...result, out: result.stdout };
+}
+
 export function readLivenessSources(probe: LivenessProbe, nowMs: number): LivenessSources {
-	return combine(probe.home, probe.env, probe.run(TERN_INSPECT), probe.run(TMUX_PANES), nowMs);
+	const tern = inspectTernWindow(argv => withInspectOutput(probe.run(argv)), probe.env);
+	return combine(probe.home, probe.env, tern.ok ? tern.snapshot : { code: null, stdout: "", stderr: `${tern.code}: ${tern.reason}` },
+		probe.run(TMUX_PANES), nowMs);
 }
 
 export async function readLivenessSourcesAsync(probe: AsyncLivenessProbe, nowMs: number): Promise<LivenessSources> {
-	const [tern, tmux] = await Promise.all([probe.run(TERN_INSPECT), probe.run(TMUX_PANES)]);
-	return combine(probe.home, probe.env, tern, tmux, nowMs);
+	const [tern, tmux] = await Promise.all([
+		inspectTernWindowAsync(argv => probe.run(argv).then(withInspectOutput), probe.env), probe.run(TMUX_PANES),
+	]);
+	return combine(probe.home, probe.env, tern.ok ? tern.snapshot : { code: null, stdout: "", stderr: `${tern.code}: ${tern.reason}` }, tmux, nowMs);
 }
 
 export function defaultLivenessProbe(env: Readonly<Record<string, string | undefined>> = process.env): LivenessProbe {

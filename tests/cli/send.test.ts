@@ -416,6 +416,7 @@ function sentPayload(argv: string[]): string {
 interface TernFake {
 	io: TernObserverIo;
 	runs: string[][];
+	controlWindows: (string | undefined)[];
 	reads: string[];
 	sent: string[];
 	journal: { text: string };
@@ -431,12 +432,13 @@ function ternFake(opts: {
 	capture?: (sent: string[]) => { code: number; out: string };
 	read?: (path: string, journal: string, readNo: number) => string | null;
 } = {}): TernFake {
-	const fake: TernFake = { runs: [], reads: [], sent: [], journal: { text: opts.journal ?? settledJournal },
+	const fake: TernFake = { runs: [], reads: [], sent: [], controlWindows: [], journal: { text: opts.journal ?? settledJournal },
 		io: undefined as unknown as TernObserverIo };
 	fake.io = {
-		run: (argv: string[]) => {
+		run: (argv: string[], env) => {
 			fake.runs.push(argv);
 			if (argv.includes("carly")) {
+				fake.controlWindows.push(env?.TERN_WINDOW_KEY);
 				if (argv.includes("ok")) {
 					if (opts.okThrows) throw new Error("ctl carly ok crashed");
 					return { code: opts.okRc ?? 0, out: opts.okOut ?? `{"ok":true}` };
@@ -597,8 +599,9 @@ test("SENDX1 on Tern: the native turn targets only the configured window and pan
 	const r = await deliverTern(fake, "hello");
 	expect(r.status).toBe("OK");
 	const carly = fake.runs.find((argv) => argv.includes("carly"))!;
-	expect(carly.slice(1, 6)).toEqual(["--window", "W", "ctl", "carly", "lua"]);
-	expect(carly[6]!.startsWith("local b = {}\ntable.insert(b, string.char(55))\nlocal blk = table.concat(b)\n")).toBe(true);
+	expect(carly.slice(1, 4)).toEqual(["ctl", "carly", "lua"]);
+	expect(fake.controlWindows).toEqual(["W", "W"]);
+	expect(carly[4]!.startsWith("local b = {}\ntable.insert(b, string.char(55))\nlocal blk = table.concat(b)\n")).toBe(true);
 	expect(new Set(fake.reads)).toEqual(new Set(["/sf"]));
 });
 
@@ -1511,6 +1514,14 @@ const inFlightJournal = settledJournal + userEntry("u2", "m1", "work")
 	+ jline({ type: "message", id: "a3", parentId: "u2", message: { role: "assistant", stopReason: "toolUse",
 		content: [{ type: "toolCall", id: "call-1", name: "bash", arguments: {} }] } });
 const keylessSeat: TernSeatBinding = { ...ternSeat, windowKey: "" };
+const localWindow = { kind: "window", window: "2", identity: { hops: [{ method: "local" }] } };
+function keylessInspect(argv: string[]) {
+	if (argv[1] !== "inspect") return { code: 2, out: "" };
+	if (argv[2] === "--json") return { code: 0, out: JSON.stringify({ clients: [localWindow], sessions: [], panes: [] }) };
+	if (argv[2] !== "--window" || argv[3] !== "2" || argv[4] !== "--json") return { code: 2, out: "" };
+	return { code: 0, out: JSON.stringify({ clients: [localWindow], panes: [],
+		sessions: [{ id: 1, name: "s", tabs: [{ blocks: [{ id: 7 }] }] }] }) };
+}
 
 test("SENDFAST1: the steer opt-in reads a working seat whose journal is mid-turn as BUSY with its runtime binding", () => {
 	const inspection = { status: "FOUND" as const, sessionId: "1", sessionName: "s", paneId: "7", cwd: "/repo", working: true,
@@ -1554,8 +1565,11 @@ async function proveLateEntry(sessionFile: string, onDisk: boolean, delayMs: num
 	let journal = settledJournal;
 	if (onDisk) writeFileSync(sessionFile, journal);
 	const io: TernObserverIo = {
-		run: (argv: string[]) => {
-			if (argv.includes("carly")) {
+		run: (argv: string[], env) => {
+			if (argv[1] !== "ctl") return keylessInspect(argv);
+			if (env?.TERN_WINDOW_KEY !== "2" || env.TERN_PANE !== "") return { code: 1, out: "" };
+			if (argv[3] === "ok") return { code: 0, out: '{"ok":true}' };
+			if (argv[3] === "lua") {
 				const entry = userEntry("live", "m1", sentPayload(argv));
 				setTimeout(() => {
 					journal += entry;
@@ -1570,7 +1584,7 @@ async function proveLateEntry(sessionFile: string, onDisk: boolean, delayMs: num
 	const binding = { ...ternRuntimeBinding, sessionFile };
 	const started = performance.now();
 	const r = await deliverToTernSeat({ seat: keylessSeat, text: "status update", dropDir: ternDropDir(), io,
-		observe: async () => ({ ...ternIdle, sessionFile, sessionSha: sha(journal), runtimeBinding: binding }),
+		env: {}, observe: async () => ({ ...ternIdle, sessionFile, sessionSha: sha(journal), runtimeBinding: binding }),
 		identify: async (): Promise<TernIdentityResult> => ({ status: "IDENTIFIED", agent: "A", binding: "b", cwdOk: true,
 			runtimeBinding: binding }), composer: () => ({ state: "EMPTY" }) });
 	return { r, ms: performance.now() - started };
@@ -1618,8 +1632,12 @@ function ww1rFixture(repo: string, resolvePane: boolean) {
 					project_key: repo, source: "canonical", binding: "legacy-unverified" }) }
 				: { code: 1, out: "" };
 			if (argv.includes("process")) return { code: 0, out: JSON.stringify({ pane: 5, foreground: { argv: ["omp", "--profile", "codex"], pid: 17471, cwd: repo, name: "18.15.0" } }) };
-			if (argv.includes("inspect")) return { code: 0, out: JSON.stringify({ sessions: [{ id: 7, name: "Default", tabs: [{ blocks: [{ id: 5, exited: null }] }] }],
-				panes: [{ pane: 5, cwd: repo, working: false, exited: null, omp_session_file: sessionFile }] }) };
+			if (argv[1] === "inspect") {
+				if (argv[2] === "--json") return { code: 0, out: JSON.stringify({ clients: [localWindow], sessions: [], panes: [] }) };
+				if (argv[2] !== "--window" || argv[3] !== "2") return { code: 2, out: "" };
+				return { code: 0, out: JSON.stringify({ clients: [localWindow], sessions: [{ id: 7, name: "Default", tabs: [{ blocks: [{ id: 5, exited: null }] }] }],
+					panes: [{ pane: 5, cwd: repo, working: false, exited: null, omp_session_file: sessionFile }] }) };
+			}
 			return { code: 1, out: "" };
 		},
 		readSessionFile: (path) => path === sessionFile ? journal : null,
@@ -1679,7 +1697,9 @@ test("NATIVESEND1: busy seat consumes exactly once without composer IO", async (
 	const run = fake.io.run;
 	fake.io.run = (argv, env) => {
 		expect(argv.includes("paste") || argv.includes("keys")).toBe(false);
-		expect(argv.at(-1)).toContain("cx.agents:ask");
+		if (argv[1] !== "ctl") return keylessInspect(argv);
+		expect(env).toMatchObject({ TERN_PANE: "", TERN_WINDOW_KEY: "2" });
+		if (argv[3] === "lua") expect(argv.at(-1)).toContain("cx.agents:ask");
 		return run(argv, env);
 	};
 	const result = await deliverTern(fake, "native busy message", { seat: keylessSeat,

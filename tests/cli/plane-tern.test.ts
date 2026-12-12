@@ -20,7 +20,6 @@ import {
 	SESSION_HEAD_BYTES,
 	SESSION_TAIL_WINDOW_BYTES,
 	sessionJournalDecision,
-	ternWindowArgv,
 	ternWindowEnv,
 } from "../../src/plane-tern.ts";
 import type { TernObserverIo, SessionJournalResult } from "../../src/plane-tern.ts";
@@ -111,7 +110,7 @@ test("WAKEBIGID1: an unrelated 64-bit block id never hides the configured seat; 
 	expect(parseTernInspection(raw, { session: "omp-test", pane: "5", windowKey: "", cwd: "/repo" })).toMatchObject({ status: "FOUND", paneId: "5" });
 	const io = { ...defaultTernIo(), run: (argv: string[]) => argv[0] === "tern" && argv.includes("inspect")
 		? { code: 0, out: raw } : { code: 1, out: "" } } as TernObserverIo;
-	expect(resolveTernWindow({ session: "omp-test", pane: "5", windowKey: "", cwd: "/repo" }, io, {})).toMatchObject({ ok: true, kind: "default" });
+	expect(resolveTernWindow({ session: "omp-test", pane: "5", windowKey: "", cwd: "/repo" }, io, { TERN_PANE: "5" })).toMatchObject({ ok: true, kind: "default" });
 	const fractionalId = JSON.parse(raw.replace("9275462912049159", "12.5")) as typeof fleetInspect;
 	expect(locateBlock(fractionalId, "5", "omp-test")).toMatchObject({ status: "schema", reason: "INSPECT_BLOCK_SCHEMA_UNKNOWN" });
 });
@@ -119,8 +118,8 @@ test("WAKEBIGID1: an unrelated 64-bit block id never hides the configured seat; 
 test("TERNADDR1: resolveTernWindow admits the default window when the fleet session is a tab of it", () => {
 	const io = { ...defaultTernIo(), run: (argv: string[]) => argv[0] === "tern" && argv.includes("inspect")
 		? { code: 0, out: JSON.stringify(fleetInspect) } : { code: 1, out: "" } } as TernObserverIo;
-	expect(resolveTernWindow({ session: "omp-test", pane: "5", windowKey: "", cwd: "/repo" }, io, {})).toMatchObject({ ok: true, kind: "default" });
-	expect(resolveTernWindow({ session: "nowhere", pane: "5", windowKey: "", cwd: "/repo" }, io, {})).toMatchObject({ ok: false, code: "PLANE_SEAT_UNBOUND", reason: expect.stringContaining("lives in session Default tab omp-test") });
+	expect(resolveTernWindow({ session: "omp-test", pane: "5", windowKey: "", cwd: "/repo" }, io, { TERN_PANE: "5" })).toMatchObject({ ok: true, kind: "default" });
+	expect(resolveTernWindow({ session: "nowhere", pane: "5", windowKey: "", cwd: "/repo" }, io, { TERN_PANE: "5" })).toMatchObject({ ok: false, code: "PLANE_SEAT_UNBOUND", reason: expect.stringContaining("lives in session Default tab omp-test") });
 });
 
 test("Tern inspect reports a missing block as DEAD", () => {
@@ -783,22 +782,47 @@ test("resolution verifies an explicit key against the window's own snapshot", ()
 	const runs: string[][] = [];
 	const result = resolveTernWindow(seat, resolutionIo(runs, windowedFixture), noDaemonEnv);
 	expect(result).toMatchObject({ ok: true, kind: "key", windowKey: "window-1", daemonSocket: null });
-	expect(runs).toEqual([["tern", "--window", "window-1", "inspect", "--json"]]);
-	if (result.ok) {
-		expect(ternWindowArgv(result)).toEqual(["--window", "window-1"]);
-		expect(ternWindowEnv(result)).toBeUndefined();
+	expect(runs).toEqual([["tern", "inspect", "--window", "window-1", "--json"]]);
+	if (result.ok) expect(ternWindowEnv(result)).toBeUndefined();
+});
+
+test("TERNDESKWIN1 targets the unique local desktop despite an empty remote-first window", () => {
+	const clients = [
+		{ kind: "window", window: "", identity: { hops: [{ method: "local" }, { method: "ssh" }] } },
+		{ kind: "cli", window: "", identity: { hops: [{ method: "local" }] } },
+		{ kind: "window", window: "2", identity: { hops: [{ method: "local" }] } },
+	];
+	const runs: string[][] = [];
+	const io = {
+		...resolutionIo(runs, windowedFixture),
+		run(argv: string[]) {
+			runs.push(argv);
+			if (argv[1] !== "inspect") return { code: 2, out: "" };
+			const sessions = argv[2] === "--window" && argv[3] === "2" ? windowedFixture.sessions : [];
+			return { code: 0, out: JSON.stringify({ ...windowedFixture, clients, sessions }) };
+		},
+	};
+	const result = resolveTernWindow({ ...seat, windowKey: "" }, io, noDaemonEnv);
+	expect(result).toMatchObject({ ok: true, kind: "key", windowKey: "2" });
+	expect(runs).toEqual([["tern", "inspect", "--json"], ["tern", "inspect", "--window", "2", "--json"]]);
+});
+
+test("TERNDESKWIN1 an absent or ambiguous desktop never falls back to another window", () => {
+	const local = (window: string) => ({ kind: "window", window, identity: { hops: [{ method: "local" }] } });
+	for (const clients of [[], [local("2"), local("3")]]) {
+		const runs: string[][] = [];
+		const result = resolveTernWindow({ ...seat, windowKey: "" }, resolutionIo(runs, { ...windowedFixture, clients }), noDaemonEnv);
+		expect(result).toMatchObject({ ok: false, code: "TERN_WINDOW_UNBOUND" });
+		expect(runs).toEqual([["tern", "inspect", "--json"]]);
 	}
 });
 
-test("resolution maps an empty key to the documented default window without the flag", () => {
+test("resolution keeps the ambient pane selector without a global desktop probe", () => {
 	const runs: string[][] = [];
-	const result = resolveTernWindow({ ...seat, windowKey: "" }, resolutionIo(runs, windowedFixture), noDaemonEnv);
+	const result = resolveTernWindow({ ...seat, windowKey: "" }, resolutionIo(runs, windowedFixture), { ...noDaemonEnv, TERN_PANE: "123", TERN_WINDOW_KEY: "ignored" });
 	expect(result).toMatchObject({ ok: true, kind: "default", daemonSocket: null });
 	expect(runs).toEqual([["tern", "inspect", "--json"]]);
-	if (result.ok) {
-		expect(ternWindowArgv(result)).toEqual([]);
-		expect(ternWindowEnv(result)).toBeUndefined();
-	}
+	if (result.ok) expect(ternWindowEnv(result)).toBeUndefined();
 });
 
 test("resolution pins an explicit daemon socket into the run env", () => {
@@ -822,7 +846,7 @@ test("resolution refuses a key that addresses no live window", () => {
 test("resolution refuses a default window missing the configured session", () => {
 	const runs: string[][] = [];
 	const elsewhere = { sessions: [{ id: 9, name: "elsewhere" }], panes: [], clients: [], detached: [] };
-	const result = resolveTernWindow({ ...seat, windowKey: "" }, resolutionIo(runs, elsewhere), noDaemonEnv);
+	const result = resolveTernWindow({ ...seat, windowKey: "" }, resolutionIo(runs, elsewhere), { ...noDaemonEnv, TERN_PANE: "123" });
 	expect(result).toMatchObject({ ok: false, code: "PLANE_SEAT_UNBOUND" });
 	expect(runs).toEqual([["tern", "inspect", "--json"]]);
 });
@@ -836,8 +860,8 @@ test("resolution refuses structural defects before running any command", () => {
 	}
 });
 
-test("observer serves a default-resolved seat from the first-window snapshot", async () => {
-	const result = await observeTernSeat({ ...seat, windowKey: "" }, testIo(false, terminalJournal));
+test("observer serves a window resolved by the native pane selector without desktop discovery", async () => {
+	const result = await observeTernSeat({ ...seat, windowKey: "" }, testIo(false, terminalJournal), { env: { TERN_PANE: "1" } });
 	expect(result).toMatchObject({ state: "IDLE", working: false, oracleBusy: false,
 		sessionFile: "/sessions/session-1.jsonl", sessionLeafId: "assistant-1" });
 });

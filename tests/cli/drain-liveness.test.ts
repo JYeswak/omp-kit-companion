@@ -24,7 +24,7 @@ function fixtureDir(prefix: string): string {
 
 function shims(): string {
 	const dir = fixtureDir("bin");
-	writeFileSync(join(dir, "tern"), "#!/bin/sh\nprintf '%s' '{\"panes\":[],\"sessions\":[]}'\n");
+	writeFileSync(join(dir, "tern"), "#!/bin/sh\nprintf '%s' '{\"panes\":[],\"sessions\":[],\"clients\":[{\"kind\":\"window\",\"window\":\"2\",\"identity\":{\"hops\":[{\"method\":\"local\"}]}}]}'\n");
 	writeFileSync(join(dir, "tmux"), "#!/bin/sh\necho 'no server running on /x/default' >&2\nexit 1\n");
 	chmodSync(join(dir, "tern"), 0o755);
 	chmodSync(join(dir, "tmux"), 0o755);

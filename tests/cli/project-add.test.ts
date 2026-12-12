@@ -414,6 +414,11 @@ function statusHarness(plant: {
 	}] }));
 	const exec = { run: async (argv: readonly string[]): Promise<StatusRun> => {
 		if (argv[0] === "tern") {
+			if (argv[1] !== "inspect") return { code: 2, out: "", err: "not a native inspect command" };
+			if (argv[2] === "--json")
+				return { code: 0, out: '{"sessions":[],"panes":[],"clients":[{"kind":"window","window":"2","identity":{"hops":[{"method":"local"}]}}]}', err: "" };
+			if (argv[2] !== "--window" || argv[3] !== "2" || argv[4] !== "--json")
+				return { code: 2, out: "", err: "invalid inspect window selector" };
 			if (plant.inspectOut !== undefined) return { code: 0, out: plant.inspectOut(repo), err: "" };
 			return { code: 0, out: JSON.stringify({
 				sessions: [{ id: "2", name: "skillgrowth", tabs: [{ name: "skillgrowth", blocks: plant.blocks }] }],

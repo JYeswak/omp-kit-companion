@@ -115,6 +115,11 @@ const fs = await import("node:fs");
 const dir = ${JSON.stringify(ternState)};
 const repo = ${JSON.stringify(repo)};
 const args = process.argv.slice(2);
+if (args[0] === "--window") process.exit(2);
+if (["inspect", "process", "send"].includes(args[0]) && args[1] === "--window") {
+	if (args[2] !== "2") process.exit(2);
+	args.splice(1, 2);
+}
 const stateFile = dir + "/inspect-count";
 const count = () => { try { return Number(fs.readFileSync(stateFile, "utf8")); } catch { return 0; } };
 const stageFile = (block) => dir + "/staged-" + block + ".json";
@@ -139,7 +144,7 @@ if (args[0] === "inspect") {
 // JSON numbers so >2^53 digits stay exact on the wire, the way real tern
 // serializes its uint64 ids (a JS number here would pre-round them).
 const paneJson = (id) => '{"pane": ' + id + ', "cwd": ' + JSON.stringify(repo) + ', "working": false, "exited": null, "omp_session_file": ' + JSON.stringify(dir + "/session-" + id + ".jsonl") + '}';
-console.log('{"sessions": [{"id": "2", "name": "skillgrowth", "tabs": [{"name": "skillgrowth", "blocks": [{"id": ' + process.env.DIR_BLOCK + ', "cwd": ' + JSON.stringify(repo) + '}, {"id": ' + process.env.WORKER_BLOCK + ', "cwd": ' + JSON.stringify(repo) + '}]}]}], "panes": [' + paneJson(process.env.DIR_BLOCK) + ', ' + paneJson(process.env.WORKER_BLOCK) + ']}');
+console.log('{"clients":[{"kind":"window","window":"2","identity":{"hops":[{"method":"local"}]}}],"sessions": [{"id": "2", "name": "skillgrowth", "tabs": [{"name": "skillgrowth", "blocks": [{"id": ' + process.env.DIR_BLOCK + ', "cwd": ' + JSON.stringify(repo) + '}, {"id": ' + process.env.WORKER_BLOCK + ', "cwd": ' + JSON.stringify(repo) + '}]}]}], "panes": [' + paneJson(process.env.DIR_BLOCK) + ', ' + paneJson(process.env.WORKER_BLOCK) + ']}');
 	process.exit(0);
 }
 if (args[0] === "process") {

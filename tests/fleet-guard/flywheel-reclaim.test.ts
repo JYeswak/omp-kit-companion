@@ -16,8 +16,9 @@ import type { FlywheelToolCallResult } from "../../extensions/kit-flywheel-guard
 const HOUR = 3600_000;
 const base = ownedTmp("flywheel-reclaim").path;
 afterAll(() => rmSync(base, { recursive: true, force: true }));
-const NO_SEATS = JSON.stringify({ panes: [], sessions: [] });
-const SEAT_11 = JSON.stringify({ panes: [{ pane: 11, exited: null }], sessions: [{ name: "Default", tabs: [{ name: "t", blocks: [{ id: 11, live: true }] }] }] });
+const clients = [{ kind: "window", window: "2", identity: { hops: [{ method: "local" }] } }];
+const NO_SEATS = JSON.stringify({ clients, panes: [], sessions: [] });
+const SEAT_11 = JSON.stringify({ clients, panes: [{ pane: 11, exited: null }], sessions: [{ name: "Default", tabs: [{ name: "t", blocks: [{ id: 11, live: true }] }] }] });
 
 type Plant = { holder: string; touchedMs: number; tern?: string | null; reservationFor?: string; activityFor?: string };
 

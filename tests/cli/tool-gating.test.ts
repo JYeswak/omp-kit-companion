@@ -116,18 +116,30 @@ describe("oq1h.6 tool-gated capabilities", () => {
 });
 
 describe("LIVESETGATE1 fleet liveset is tool-gated on tern", () => {
-	test("tern-only keeps fleet liveset alone, tmux-only keeps the tmux verbs, a stock runner refuses with TERN_UNAVAILABLE", () => {
+	test("tern-only keeps the Tern fleet reads; a stock runner refuses both with TERN_UNAVAILABLE", () => {
 		const root = workspace();
 		const ternOnly = robot(["capabilities", "--json"], root, fakeBin(["tern"]));
 		const ternFleet = ternOnly.data.commands.find((command) => command.name === "fleet");
-		expect((ternFleet?.subcommands ?? []).map((child) => child.name)).toEqual(["liveset"]);
+		expect((ternFleet?.subcommands ?? []).map((child) => child.name)).toEqual(["liveset", "tern-window"]);
 		const tmuxOnly = robot(["capabilities", "--json"], root, fakeBin(["tmux"]));
 		const tmuxNames = (tmuxOnly.data.commands.find((command) => command.name === "fleet")?.subcommands ?? []).map((child) => child.name);
 		expect(tmuxNames).toContain("flush-pending");
 		expect(tmuxNames).toContain("respawn");
-		expect(tmuxNames).not.toContain("liveset");
-		const stock = robot(["fleet", "liveset", "--json"], root, stockBin());
-		expect(stock.code).toBe(3);
-		expect(stock.errorsCode).toBe("TERN_UNAVAILABLE");
+		const stockTools = stockBin();
+		for (const command of ["liveset", "tern-window"]) {
+			expect(tmuxNames).not.toContain(command);
+			const stock = robot(["fleet", command, "--json"], root, stockTools);
+			expect(stock.code).toBe(3);
+			expect(stock.errorsCode).toBe("TERN_UNAVAILABLE");
+		}
+	});
+
+	test("an explicit Tern executable can provide the desktop key without a PATH installation", () => {
+		const root = workspace();
+		const tern = join(root, "fixture-tern");
+		writeFileSync(tern, "#!/bin/sh\nprintf '%s\\n' '{\"clients\":[{\"kind\":\"window\",\"window\":\"2\",\"identity\":{\"hops\":[{\"method\":\"local\"}]}}]}'\n", { mode: 0o700 });
+		const result = robot(["fleet", "tern-window", "--tern", tern, "--json"], root, stockBin());
+		expect(result.code).toBe(0);
+		expect(JSON.parse(result.stdout).data.window_key).toBe("2");
 	});
 });
