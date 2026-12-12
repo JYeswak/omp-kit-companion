@@ -111,3 +111,93 @@ test("wedged-daemon-bounded: a start that hangs still removes the created contai
 	expect(calls[3]).toMatch(/^rm -f c\d+$/);
 	expect(leftover(dir)).toEqual([]);
 }, fixtureDeadlineS(60) * 1000);
+
+/** SLICEDIRECTPATH1: a bare relative test argument is a substring FILTER to Bun, not a path, so a nested
+ * same-suffix file joined the comparison and could turn a clean slice INTRODUCED - or, when the requested
+ * file was absent from the base, lend its green as a baseline that never existed. The `./` prefix makes the
+ * argument one exact path; the reported file and the bunfig preload stay identical.
+ */
+async function directPathRepo(spec: {
+	requested: string;
+	nested?: { path: string; body: string };
+	baseSource: string;
+	overlaySource: string;
+}): Promise<string> {
+	const root = freshDir("direct");
+	const git = async (...args: string[]) => {
+		const r = await run(["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@invalid", ...args],
+			{ cwd: root, deadline_s: fixtureDeadlineS(60), env: process.env as Record<string, string> });
+		expect(r.rc).toBe(0);
+	};
+	await git("init", "-q", "-b", "main");
+	mkdirSync(join(root, "node_modules"), { recursive: true });
+	mkdirSync(join(root, "src"), { recursive: true });
+	mkdirSync(join(root, "tests/cli"), { recursive: true });
+	writeFileSync(join(root, "src/a.ts"), `export const A = ${JSON.stringify(spec.baseSource)};\n`);
+	writeFileSync(join(root, spec.requested), 'import { expect, test } from "bun:test";\ntest("requested", () => { expect(1).toBe(1); });\n');
+	if (spec.nested) {
+		mkdirSync(join(root, spec.nested.path, ".."), { recursive: true });
+		writeFileSync(join(root, spec.nested.path), spec.nested.body);
+	}
+	await git("add", "-A");
+	await git("commit", "-qm", "[test] direct-path base");
+	writeFileSync(join(root, "src/a.ts"), `export const A = ${JSON.stringify(spec.overlaySource)};\n`);
+	return root;
+}
+
+const nestedOnSource = (path: string): { path: string; body: string } => ({
+	path,
+	body: `import { expect, test } from "bun:test";\nimport { readFileSync } from "node:fs";\n`
+		+ `test("nested", () => { expect(readFileSync("src/a.ts", "utf8")).toContain("A"); });\n`,
+});
+
+test("SLICEDIRECTPATH1: the requested file runs alone, so a nested same-suffix failure cannot contaminate", async () => {
+	// The nested file passes on the base source and FAILS on the overlay source. With the old bare argument it
+	// joins the overlay run and the slice is reported INTRODUCED for a file nobody asked to run.
+	const root = await directPathRepo({
+		requested: "tests/cli/x.test.ts", nested: nestedOnSource("nested/tests/cli/x.test.ts"),
+		baseSource: "yes", overlaySource: "no",
+	});
+	const res = await sliceVerify({ repo: root, overlay: ["src/a.ts"], tests: ["tests/cli/x.test.ts"],
+		env: { DOCKER_BIN: fakeDocker, FAKE_DOCKER_DIR: freshDir("dp-fake") } });
+	expect(res.code).toBe("CLEAN");
+	expect(res.files.length).toBe(1);
+	// exactly one test per checkout: the requested file's own test and nothing else
+	expect(res.files[0].base.counts.pass).toBe(1);
+	expect(res.files[0].overlay.counts.pass).toBe(1);
+	expect(res.files[0].introduced).toEqual([]);
+	// the unrelated nested failure is absent from the judgement entirely
+	expect(JSON.stringify(res)).not.toContain("nested");
+});
+
+test("SLICEDIRECTPATH1: a real failure IN the requested file is still named", async () => {
+	const root = await directPathRepo({ requested: "tests/cli/y.test.ts", baseSource: "no", overlaySource: "yes" });
+	// make the REQUESTED test fail on the overlay only
+	writeFileSync(join(root, "tests/cli/y.test.ts"),
+		'import { expect, test } from "bun:test";\nimport { readFileSync } from "node:fs";\n'
+		+ 'test("requested", () => { expect(readFileSync("src/a.ts", "utf8")).toContain("no"); });\n');
+	const res = await sliceVerify({ repo: root, overlay: ["src/a.ts", "tests/cli/y.test.ts"], tests: ["tests/cli/y.test.ts"],
+		env: { DOCKER_BIN: fakeDocker, FAKE_DOCKER_DIR: freshDir("dp-red") } });
+	expect(res.code).toBe("INTRODUCED");
+	expect(res.files[0].introduced.join(" ")).toContain("requested");
+});
+
+test("SLICEDIRECTPATH1: a requested file absent from the base cannot borrow an unrelated green", async () => {
+	// `tests/cli/gone.test.ts` does not exist; only `nested/tests/cli/gone.test.ts` does, and it is green.
+	// A bare argument matches the nested file and reports a green baseline that was never the requested one.
+	const root = await directPathRepo({
+		requested: "tests/cli/x.test.ts",
+		nested: { path: "nested/tests/cli/gone.test.ts", body: 'import { test } from "bun:test";\ntest("nested", () => {});\n' },
+		baseSource: "yes", overlaySource: "no",
+	});
+	const res = await sliceVerify({ repo: root, overlay: ["src/a.ts"], tests: ["tests/cli/gone.test.ts"],
+		env: { DOCKER_BIN: fakeDocker, FAKE_DOCKER_DIR: freshDir("dp-miss") } });
+	expect(res.code).not.toBe("CLEAN");
+	expect(res.code).toBe("ERROR");
+	// The discriminator is the base line itself: with an exact path the absent requested file yields an
+	// unparseable run (no summary), where a bare argument borrowed the nested file's "1 pass".
+	const baseLine = res.log.find((l: string) => l.startsWith("[base]"));
+	expect(baseLine).toBeDefined();
+	expect(baseLine).toContain("counts unparsed");
+	expect(baseLine).not.toContain("pass");
+});
