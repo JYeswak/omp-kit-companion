@@ -45,6 +45,10 @@ case "$command" in
 		if [ -n "$FIXTURE_FALSE_FENCE" ]; then printf 'FENCED_PRESTART foreign deadbeef\n'; exit 0; fi
 		[ "$target" != "$FIXTURE_DROP" ] || [ -n "$FIXTURE_PRESTART" ] || exit 255 ;;
 	*--shard-files*)
+		if [ -n "$FIXTURE_RETRY_TRACE" ]; then
+			case "$command" in *-retry-*) attempt=replacement ;; *) attempt=original ;; esac
+			printf '%s\n' "$attempt" >>"$host/execute-attempts" || exit "$?"
+		fi
 		if [ "$target" = "$FIXTURE_NPM_DRIFT_BEFORE_JUDGE" ]; then
 			printf '11.0.0\n' >"$host/npm-version"
 		fi
@@ -332,7 +336,9 @@ test("remote shards and the local-required remainder compose one main-role PASS 
 
 test("a planted failing test in a remote shard makes the composed verdict FAIL", async () => {
 	const f = await fixture("planted-fail", true);
-	const run = await judge(f);
+	const run = await judge(f, { FIXTURE_RETRY_TRACE: "1" });
+	expect(executeAttempts(f, WORKER_1)).toEqual(["original"]);
+	expect(executeAttempts(f, WORKER_2)).toEqual(["original"]);
 	expect(run.rc, run.out).not.toBe(0);
 	expect(run.out).toContain("FULL-SUITE: VERDICT FAIL");
 	expect(run.out).toContain("beta planted failure");
@@ -362,9 +368,28 @@ test("a shard whose connection drops leaves no verdict, never PASS", async () =>
 	for (const path of timed) expect(remoteFiles).toContain(path);
 }, CASE_MS);
 
+function executeAttempts(f: Fixture, worker: string): string[] {
+	return readFileSync(join(f.dir, "hosts", worker, "execute-attempts"), "utf8").trim().split("\n").sort();
+}
+
 test("SHARDRETRY1: only a fenced prestart loss reassigns the same files to another worker", async () => {
 	const f = await fixture("fenced-prestart-retry");
-	const run = await judge(f, { FIXTURE_DROP: WORKER_2, FIXTURE_PRESTART: "1" });
+	const judgeScript = phaseJudge(f);
+	const run = await judge(f, {
+		FIXTURE_DROP: WORKER_2, FIXTURE_PRESTART: "1", FIXTURE_RETRY_TRACE: "1",
+	}, judgeScript);
+	expect(executeAttempts(f, WORKER_2)).toEqual(["original"]);
+	if (process.env.SHARDPHASE_MODULE) {
+		expect(run.rc, run.out).toBe(1);
+		expect(run.out).toContain(`INCOMPLETE shard ${WORKER_2}`);
+		expect(run.out).not.toContain("FULL-SUITE: VERDICT PASS");
+		expect(executeAttempts(f, WORKER_1)).toEqual(["original"]);
+		const lookup = await sh(["python3", store, "require-pass", "--repo", f.repo, "--tree", f.tree, "--role", "main",
+			"--judge-root", dirname(dirname(judgeScript)), "--suite-root", f.repo, "--cache-dir", f.cache], f.repo, f.env);
+		expect({ rc: lookup.rc, out: text(lookup.stdout).trim() }).toEqual({ rc: 1, out: "MISS" });
+		throw new Error("SHARDRETRY1_PARENT_FENCED_PRESTART_MISS");
+	}
+	expect(executeAttempts(f, WORKER_1)).toEqual(["original", "replacement"]);
 	expect(run.rc, run.out).toBe(0);
 	expect(run.out).toContain("FULL-SUITE: VERDICT PASS");
 	// The retry re-uploads the same payload, so 2 planned payloads cost 3 upload attempts. Merge echoes
@@ -383,9 +408,15 @@ test("SHARDRETRY1: only a fenced prestart loss reassigns the same files to anoth
 
 test("SHARDRETRY1: losing the replacement leaves no PASS", async () => {
 	const f = await fixture("fenced-replacement-loss");
-	const run = await judge(f, { FIXTURE_DROP: WORKER_2, FIXTURE_PRESTART: "1", FIXTURE_DROP_RETRY: "1" });
+	const run = await judge(f, {
+		FIXTURE_DROP: WORKER_2, FIXTURE_PRESTART: "1", FIXTURE_DROP_RETRY: "1", FIXTURE_RETRY_TRACE: "1",
+	});
 	expect(run.rc, run.out).toBe(1);
 	expect(run.out).toContain("retry exhausted");
+	expect(run.out).toContain(`INCOMPLETE shard ${WORKER_2}`);
+	expect(run.out).not.toContain("FULL-SUITE: VERDICT PASS");
+	expect(executeAttempts(f, WORKER_1)).toEqual(["original", "replacement"]);
+	expect(executeAttempts(f, WORKER_2)).toEqual(["original"]);
 	expect((await requirePass(f)).out).toBe("MISS");
 }, CASE_MS);
 
