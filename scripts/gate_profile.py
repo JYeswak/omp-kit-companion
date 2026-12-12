@@ -968,7 +968,10 @@ def shadow_action_rows(repo: Path, candidate: str, roster: set[str], proof: dict
                         or not store.valid_hex(receipt.get("output_sha256"), (64,))
                         or not isinstance(containment, dict)
                         or type(containment.get("undeclared_read_attempts")) is not int
-                        or containment["undeclared_read_attempts"] != 0):
+                        or containment["undeclared_read_attempts"] != 0
+                        or type(containment.get("unclassified_events")) is not int
+                        or containment["unclassified_events"] != 0
+                        or not store.valid_hex(containment.get("trace_sha256"), (64,))):
                     row["reason"] = "PRIOR_ACTION_NOT_PROVEN"
                 elif (receipt.get("action_key"), containment.get("git_input_manifest_sha256")) != shadow_action_identity(
                         repo, prior_source, path, action) or any(
