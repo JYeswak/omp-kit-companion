@@ -187,7 +187,7 @@ omp-kit send SESSION PANE "message" --json   # proves delivery; needs a bead id 
 omp-kit fleet liveset --json                  # read-only: desired vs. observed seats
 omp-kit fleet flush-pending --json           # plan: queued bands, frozen turns
 omp-kit scratch plan --json                  # reap report over scratch roots
-omp-kit ci status --json                     # cached CI, never calls GitHub
+omp-kit ci status --json                     # cached CI
 omp-kit ci wait --repo OWNER/REPO --sha abc1234 --json # cache events; CI, since now, 3600 s
 omp-kit heavy --label cli-tests -- bun test tests/cli   # load-admitted, nice 10
 ```
@@ -550,7 +550,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit tern` | `tern catalog\|doctor\|ctl\|script\|native\|api\|sdk\|coverage\|surface\|render` | [Native SDK/control integration](docs/tern-integration.md): context-bound Luau, drift, wire codecs; explicit targets | `omp-kit tern catalog --filter cx.agents` |
 | `omp-kit tern-ref` | `tern-ref build\|query\|validate\|drift [--root DIR]` | Version-pinned local Tern Plugin SDK reference, with blind-label eval and drift re-index | `omp-kit tern-ref query --query 'restyle without rebuild'` |
 | `omp-kit infra` | `infra pin\|check\|promote\|undo\|upgrade-plan\|upgrade-verify` | Pin, test, promote toolchain; gate machine upgrades | `omp-kit infra pin --json` |
-| `omp-kit ci` | `ci status\|wait --repo OWNER/REPO --sha SHA [--workflow NAME] [--since ISO8601] [--timeout-s N]` | Cached CI status per repo (`UNAVAILABLE` past 180 s); wait exits 0 success, 1 failure, 3 timeout | `omp-kit ci status --json` |
+| `omp-kit ci` | `ci status\|wait --repo OWNER/REPO --sha SHA [--workflow NAME] [--since ISO8601] [--timeout-s N]`; `ci cost --repo OWNER/REPO` | Cached CI (`UNAVAILABLE` past 180 s); wait 0/1/3; cost: month-to-date private minutes, WARN 80% | `omp-kit ci status --json` |
 | `omp-kit examples` | `examples [memory-off\|mnemopi-manual\|model-roles\|mcp\|omp-watch\|skill-set --from-history DAYS]` | Read-only profile recipes; never activates a profile | `omp-kit examples skill-set --from-history 7 --json` |
 | `omp-kit quickstart` | `quickstart` | Safe first commands and their limits | `omp-kit quickstart` |
 | `omp-kit help` | `help [TOPIC]` | Grammar for a command | `omp-kit help update` |
