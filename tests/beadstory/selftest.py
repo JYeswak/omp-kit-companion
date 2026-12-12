@@ -81,8 +81,10 @@ def main() -> int:
           all(row["rank"] is None or row["rank"] >= 1 for row in report["rows"]))
     check("the oracle names the earlier bead's commit",
           all(row["gold"] == stamps["c1"][:12] for row in report["rows"] if row["defect"] == "bead-c3"))
-    check("PLANT a supersede-only bead is not scored as a rework", 
-          all(row["defect"] == "bead-c3" for row in report["rows"]))
+    # The intent is that a bead whose only relation to the arc is a supersede sentence is not a defect. Saying
+    # "bead-intro is absent" states that; "only bead-c3 is present" also forbade every other real defect.
+    check("PLANT a supersede-only bead is not scored as a rework",
+          "bead-intro" not in {row["defect"] for row in report["rows"]})
     check("PLANT the honest hybrid ranker does not score the leaky graph leg", "graph" not in report)
     check("hybrid finds the introducing commit on the fixture", report["hybrid"]["recall@1"] == 1.0)
 
@@ -90,8 +92,9 @@ def main() -> int:
               "--signals", str(work / "signals.jsonl"), "--arc")
     check("arc exits 0", arc.returncode == 0)
     arc_report = json.loads(arc.stdout)
-    check("arc counts every bead", arc_report["counts"]["beads"] == 4)
-    check("arc names the rework family", [row["family"] for row in arc_report["families"]] == ["bead-c3"])
+    check("arc counts every bead", arc_report["counts"]["beads"] == 6)
+    check("arc names the rework families",
+          [row["family"] for row in arc_report["families"]] == ["bead-c3", "bead-d2"])
     check("PLANT arc drops a supersede whose target is not a bead id", arc_report["supersede_edges"] == [])
 
     # ARCMINE1 rework: the three leaks the reviewer found, each with a plant.
@@ -163,6 +166,34 @@ def main() -> int:
     run("extract.py", "--repo", str(work), "--out", str(story), "--json")
     elapsed = time.perf_counter() - started
     check(f"extract on the fixture finishes in under 2 s ({elapsed:.3f}s)", elapsed < 2.0)
+
+    # DEPARC1: the tracker's `discovered-from` edge is read; every other edge type is not. The fixture writes
+    # both on purpose - bead-c3 says it was discovered from bead-c1, the bead whose commit introduced the file
+    # it repairs, while bead-intro merely blocks on bead-c1. Asserting only the first would pass a leg that
+    # read every edge type; asserting only the second would pass a leg that read none.
+    evaluated = bounded.run([sys.executable, str(SCRIPTS / "precursors.py"), "--repo", str(work),
+                             "--story", str(story), "--signals", str(work / "signals.jsonl"),
+                             "--evaluate", "--json"], timeout=300)
+    check("PLANT the arc evaluation runs on the fixture", evaluated.returncode == 0)
+    verdict = {}
+    for line in bounded.text(evaluated).splitlines():
+        if line.startswith("{"):
+            verdict = json.loads(line)
+            break
+    by_defect = {row["defect"]: row for row in verdict.get("rows", [])}
+    check("PLANT a discovered-from edge reaches the commit that introduced the file",
+          by_defect.get("bead-c3", {}).get("dep_hit") is True)
+    # The control reads the story rather than the verdict: bead-intro carries the wrong edge type and has no
+    # gold of its own, so it never reaches `rows` - an assertion on its verdict row would be vacuous.
+    # This is the assertion that proves the FUSION and not merely the edge: bead-d2 names no path and shares no
+    # term with the commit that introduced the file it repairs, so the path and text legs cannot reach it. With
+    # the leg removed from the fusion this reads None; the plant was verified that way.
+    check("PLANT a defect reachable only through the arc edge is retrieved first",
+          by_defect.get("bead-d2", {}).get("hybrid_rank") == 1)
+    check("PLANT the arc edge is carried on the bead that wrote it",
+          by_id["bead-c3"].get("deps") == ["bead-c1"])
+    check("PLANT a blocks edge is not carried into the story at all",
+          by_id["bead-intro"].get("deps") == [])
 
     print(f"\n{len(FAILURES)} failure(s)")
     return 1 if FAILURES else 0

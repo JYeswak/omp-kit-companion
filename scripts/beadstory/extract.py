@@ -138,6 +138,13 @@ def build(repo: Path, beads_path: Path, since: str | None) -> list[dict]:
             "status": bead.get("status") or "",
             "labels": sorted(bead.get("labels") or []),
             "parent": bead.get("parent_id") or bead.get("parent") or None,
+            # DEPARC1: the tracker's own typed edges. `discovered-from` says, in the seat's words, "this was
+            # found while working on that one" - a written arc edge, not an inference over prose. Measured on
+            # this repository's 292 scored defects: of the six whose gold carrier is reachable this way, three
+            # sit at rank 2 and two are not retrieved at all. `blocks` scored 0.000 and `parent-child` 0.056 as
+            # predictors, so only the arc edge is carried.
+            "deps": sorted({edge.get("depends_on_id") for edge in (bead.get("dependencies") or [])
+                            if edge.get("type") == "discovered-from" and edge.get("depends_on_id")}),
             "commits": [{"kind": "commit", "sha": commit["sha"], "at": commit["at"],
                          "subject": commit["subject"], "strength": commit["_link_strength"],
                          "files": files_by_sha.get(commit["sha"], [])}

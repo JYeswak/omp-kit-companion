@@ -46,6 +46,9 @@ B = 0.75
 RRF_K = 10
 GRAPH_WEIGHT = 6.0
 TEXT_WEIGHT = 1.0
+# DEPARC1. The `discovered-from` leg is a typed author-written edge rather than a similarity, so it enters the
+# fusion at the graph leg's weight: when it fires it is the answer, not a hint.
+DEP_WEIGHT = 6.0
 
 
 def load(path: Path) -> list[dict]:
@@ -153,16 +156,20 @@ class TemporalIndex:
         self.count = 0
         self.idf: dict[str, float] = {}
         self.files: dict[str, list[int]] = defaultdict(list)
+        self.commits_of_bead: dict[str, list[int]] = defaultdict(list)
 
     def advance(self, before: datetime) -> None:
         limit = epoch(before)
         while self.cursor < len(self.entries) and epoch(when(self.entries[self.cursor].get("at", ""))) < limit:
             position = self.cursor
+            entry = self.entries[position]
             for term, frequency in self.terms[position].items():
                 self.postings[term].append((position, frequency))
                 self.document_frequency[term] += 1
-            for path in files_of(self.entries[position]):
+            for path in files_of(entry):
                 self.files[path].append(position)
+            if entry.get("kind") == "commit" and entry.get("parent"):
+                self.commits_of_bead[entry["parent"]].append(position)
             self.total_length += self.lengths[position]
             self.count += 1
             self.cursor += 1
@@ -191,6 +198,24 @@ class TemporalIndex:
         ordered = sorted(scores.items(), key=lambda row: (-row[1], self.entries[row[0]]["id"]))
         return [(score, self.entries[position], sorted(matched[position], key=lambda token: (-self.idf.get(token, 0.0), token))[:6])
                 for position, score in ordered[:k]]
+
+    def dep_rank(self, bead_ids: list[str], k: int) -> list[tuple[float, dict, list[str]]]:
+        """The commits of the beads this one was `discovered-from`.
+
+        DEPARC1. This is the one arc edge the tracker writes down itself: a seat records "found while working
+        on that one", so no inference over prose is involved - which is exactly what makes it worth reading.
+        Measured on this repository's 292 scored defects, the gold carrier is reachable this way for six of
+        them: three sit at rank 2 in the hybrid and two are not retrieved at all. `blocks` scored 0.000 and
+        `parent-child` 0.056 as predictors, so only the arc edge is read.
+
+        Only positions the cutoff has already admitted are returned, so a defect cannot be warned by an
+        artifact created after it.
+        """
+        ordered: list[int] = []
+        for bead_id in bead_ids:
+            ordered.extend(self.commits_of_bead.get(bead_id, ()))
+        ordered = sorted(set(ordered), key=lambda position: -epoch(when(self.entries[position].get("at", ""))))
+        return [(1.0, self.entries[position], ["discovered-from"]) for position in ordered[:k]]
 
     def graph_rank(self, paths: set[str], k: int) -> list[tuple[float, dict, list[str]]]:
         """Earlier artifacts that touched the paths the bead NAMES IN ITS OWN TEXT - not the paths its fix
@@ -555,8 +580,9 @@ def _main(argv: list[str] | None = None) -> int:
         named = described_paths(artifact, set(history.additions()))
         ranked = [item["id"] for _, item, _ in temporal.rank(query, 10)]
         graph = [item["id"] for _, item, _ in temporal.graph_rank(named, 10)]
+        deps = [item["id"] for _, item, _ in temporal.dep_rank(artifact.get("deps") or [], 10)]
         fused: dict[str, float] = defaultdict(float)
-        for rows_leg, weight in ((ranked, TEXT_WEIGHT), (graph, GRAPH_WEIGHT)):
+        for rows_leg, weight in ((ranked, TEXT_WEIGHT), (graph, GRAPH_WEIGHT), (deps, DEP_WEIGHT)):
             for rank, identifier in enumerate(rows_leg, 1):
                 fused[identifier] += weight / (RRF_K + rank)
         hybrid = [identifier for identifier, _ in sorted(fused.items(), key=lambda row: (-row[1], row[0]))[:10]]
@@ -570,6 +596,7 @@ def _main(argv: list[str] | None = None) -> int:
                      "rank": ranked.index(gold) + 1 if gold in ranked else None,
                      "named_paths": sorted(named)[:4],
                      "hybrid_rank": hybrid.index(gold) + 1 if gold in hybrid else None,
+                     "dep_hit": gold in deps,
                      "corpus_at_cutoff": temporal.count})
 
     # The cohort is pinned by digest so a number can be attributed to the exact evidence it came from:

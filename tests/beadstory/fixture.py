@@ -27,6 +27,12 @@ SEQUENCE = [
     ("2026-01-02T00:00:00Z", "src/b.ts", "feat(b): introduce the second path", "bead-c2"),
     ("2026-01-03T00:00:00Z", "src/a.ts", "fix(a): repair the first path", "bead-c3"),
     ("2026-01-04T00:00:00Z", "src/c.ts", "repair(c): adjust the third path", "bead-intro"),
+    # DEPARC1, the discriminating pair. bead-d2 repairs src/d.ts, which c5 introduced, and it names no path
+    # and shares no term with c5's subject ("alpha bravo charlie" against "repair the delta path"). So neither
+    # the path leg nor the text leg can reach the answer: only the `discovered-from` edge can. Without the leg
+    # this defect is not retrieved at all, which is what makes the plant prove the FUSION, not just the edge.
+    ("2026-01-05T00:00:00Z", "src/d.ts", "feat(d): alpha bravo charlie", "bead-d1"),
+    ("2026-01-06T00:00:00Z", "src/d.ts", "fix(d): repair the delta path", "bead-d2"),
 ]
 
 BEADS = [
@@ -36,12 +42,25 @@ BEADS = [
     {"id": "bead-c2", "title": "second path", "description": "introduce src/b.ts", "status": "closed",
      "priority": 2, "labels": ["b"], "created_at": "2026-01-02T00:00:00Z",
      "updated_at": "2026-01-02T00:00:00Z", "issue_type": "feature"},
-    {"id": "bead-c3", "title": "repair the first path", "description": "fix(a) touches src/a.ts",
-     "status": "open", "priority": 1, "labels": ["a"], "created_at": "2026-01-03T00:00:00Z",
-     "updated_at": "2026-01-03T00:00:00Z", "issue_type": "bug"},
+    # DEPARC1: bead-c3 records, in the tracker's own words, that it was found while working on bead-c1 - the
+    # bead whose commit c1 introduced src/a.ts. That is the ground truth for this fixture, written down as a
+    # typed edge rather than left to be inferred. bead-intro carries a `blocks` edge to the same bead as a
+    # control: only the arc edge is read, so that edge must change nothing.
+    {"id":"bead-c3","title":"repair the first path","description":"fix(a) touches src/a.ts","status":"open","priority":1,"labels":["a"],"created_at":"2026-01-03T00:00:00Z","updated_at":"2026-01-03T00:00:00Z","issue_type":"bug",
+     "dependencies":[{"issue_id":"bead-c3","depends_on_id":"bead-c1","type":"discovered-from","created_at":"2026-01-03T00:00:00Z"}]},
     {"id": "bead-intro", "title": "third path with a follow-up", "description": "Supersedes: bead-c2",
      "status": "open", "priority": 3, "labels": ["c"], "created_at": "2026-01-04T00:00:00Z",
-     "updated_at": "2026-01-04T00:00:00Z", "issue_type": "task"},
+     "updated_at": "2026-01-04T00:00:00Z", "issue_type": "task",
+     "dependencies": [{"issue_id": "bead-intro", "depends_on_id": "bead-c1", "type": "blocks",
+                       "created_at": "2026-01-04T00:00:00Z"}]},
+    {"id": "bead-d1", "title": "the fourth path", "description": "introduce src/d.ts", "status": "closed",
+     "priority": 2, "labels": ["d"], "created_at": "2026-01-05T00:00:00Z",
+     "updated_at": "2026-01-05T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-d2", "title": "repair the delta path", "description": "found while working on the fourth",
+     "status": "open", "priority": 1, "labels": ["d"], "created_at": "2026-01-06T00:00:00Z",
+     "updated_at": "2026-01-06T00:00:00Z", "issue_type": "bug",
+     "dependencies": [{"issue_id": "bead-d2", "depends_on_id": "bead-d1", "type": "discovered-from",
+                       "created_at": "2026-01-06T00:00:00Z"}]},
 ]
 
 
