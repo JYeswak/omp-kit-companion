@@ -1,7 +1,7 @@
 #!/bin/sh
 # suite-worker-setup.sh -- SUITEREMOTE1 (ompkit-qsktr): bring Linux suite workers to CI parity.
 #
-# Usage: sh scripts/suite-worker-setup.sh [--host USER@HOST]... [--smoke | --stage | --check | --activate | --rollback | --bootstrap]
+# Usage: sh scripts/suite-worker-setup.sh [--host USER@HOST]... [--smoke | --stage | --check | --activate | --rollback | --bootstrap | --stage-storage]
 #
 # With no --host, the workers are rch's own enabled Linux workers (`python3 scripts/full-suite-remote.py
 # workers`, which reads `rch workers list --json`); there is no second inventory. Each host is reached as
@@ -10,6 +10,7 @@
 # --smoke checks one temporary role and discards it without publishing a digest.
 # --activate requires one drained, explicit worker and atomically selects only a sealed candidate;
 # --rollback restores the previous role selector. --check proves the selected digest and live tools.
+# --stage-storage stages and verifies only the opt-in receiver closure on one explicit root worker.
 # The READY receipt and every versioned executable are in the same immutable role directory.
 # Exit: 0 every host ready; 1 a host failed (the others still ran); 2 usage.
 set -eu
@@ -21,17 +22,117 @@ HOSTS=""
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 		--host) [ "$#" -ge 2 ] || exit 2; HOSTS="$HOSTS $2"; shift 2 ;;
-		--smoke|--stage|--check|--activate|--rollback|--bootstrap) MODE=${1#--}; shift ;;
+		--smoke|--stage|--check|--activate|--rollback|--bootstrap|--stage-storage) MODE=${1#--}; shift ;;
 		-h|--help) sed -n '2,14p' "$0"; exit 0 ;;
 		*) printf 'suite-worker-setup: invalid argument: %s\n' "$1" >&2; exit 2 ;;
 	esac
 done
 case "$MODE" in
-	smoke|activate|rollback)
+	smoke|activate|rollback|stage-storage)
 		# shellcheck disable=SC2086 # HOSTS contains space-delimited SSH targets.
 		set -- $HOSTS
 		[ "$#" -eq 1 ] || { echo "$MODE requires one explicit --host" >&2; exit 2; } ;;
 esac
+if [ "$MODE" = stage-storage ]; then
+	target=$1
+	case "$target" in
+		root@|root@*[!a-zA-Z0-9_.:-]*) echo 'stage-storage requires an explicit root@HOST' >&2; exit 2 ;;
+		root@*) ;;
+		*) echo 'stage-storage requires an explicit root@HOST' >&2; exit 2 ;;
+	esac
+	# A raw base64 argv would exceed Linux's single-argument limit for this closure.
+	files="suite-worker-lease.py kitlib_io.py kitlib_lock.py kitlib_run.py pysafe.py"
+	# shellcheck disable=SC2086 # files names the fixed receiver closure above.
+	pack=$(python3 -I -B -c '
+import base64, hashlib, json, pathlib, sys, zlib
+base = pathlib.Path(sys.argv[1])
+files = {name: (base / name).read_bytes().decode() for name in sys.argv[2:]}
+plain = json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
+if len(plain) > (1 << 19): raise SystemExit("STORAGE_STAGE_BUNDLE_TOO_LARGE")
+print(hashlib.sha256(plain).hexdigest(), base64.b64encode(zlib.compress(plain)).decode())
+' "$SCRIPT_DIR" $files)
+	# Both words are encoded data; the receiver validates the full digest and closure.
+	digest=${pack%% *}
+	bundle=${pack#* }
+	[ "${#bundle}" -le 90000 ] || { echo 'STORAGE_STAGE_BUNDLE_TOO_LARGE' >&2; exit 2; }
+	ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+		"$target" sh -s -- "$digest" "$bundle" <<'STORAGE'
+set -eu
+[ "$(id -u)" = 0 ] && [ "$(uname -s)" = Linux ]
+base=/opt/omp-kit-suite
+role=$base/storage
+suite_home=$(getent passwd omp-suite | cut -d: -f6)
+[ -n "$suite_home" ] && [ -d "$suite_home/work" ] && [ -d "$base" ] && [ ! -L "$base" ]
+[ "$(stat -c %u "$base")" = 0 ] && [ "$(stat -c %d "$base")" = "$(stat -c %d "$suite_home/work")" ]
+# Neither lock file is created by this operation; stock native and role setup
+# keep their own locking. The separate pilot never changes the active role.
+[ -f "$base/setup.lock" ] && [ ! -L "$base/setup.lock" ]
+[ -f "$suite_home/work/.suite.lock" ] && [ ! -L "$suite_home/work/.suite.lock" ]
+exec 9<"$base/setup.lock"
+flock -n 9
+exec 8<"$suite_home/work/.suite.lock"
+flock -n 8
+[ ! -e "$role" ] && [ ! -L "$role" ] || { echo 'STORAGE_STAGE_EXISTS' >&2; exit 2; }
+[ "$(df -Pk "$base" | awk 'NR==2 { print $4 }')" -gt 31458304 ] || {
+	echo 'STORAGE_STAGE_HEADROOM: receiver was not staged' >&2
+	exit 2
+}
+[ -x /usr/bin/lsof ] || [ -x /usr/sbin/lsof ] || { echo 'STORAGE_CENSUS_UNAVAILABLE' >&2; exit 2; }
+umask 077
+stage=$(mktemp -d "$base/.storage-stage.XXXXXXXX")
+trap 'if [ -n "$stage" ]; then rm -rf -- "$stage"; fi' EXIT
+/usr/bin/python3 -I -B -S - "$stage" "$role" "$1" "$2" <<'SEAL'
+import base64, hashlib, json, os, pathlib, stat, sys, zlib
+stage, role = map(pathlib.Path, sys.argv[1:3])
+expected, encoded = sys.argv[3:]
+if os.geteuid() != 0 or stage.parent != role.parent:
+    raise SystemExit("STORAGE_STAGE_SCOPE")
+base_stat = stage.parent.stat()
+if base_stat.st_uid != 0 or stat.S_IMODE(base_stat.st_mode) & 0o022:
+    raise SystemExit("STORAGE_STAGE_SCOPE")
+inflate = zlib.decompressobj()
+plain = inflate.decompress(base64.b64decode(encoded, validate=True), 1 << 19)
+if not inflate.eof or inflate.unused_data or hashlib.sha256(plain).hexdigest() != expected:
+    raise SystemExit("STORAGE_STAGE_BUNDLE_DIGEST")
+files = json.loads(plain)
+required = {"suite-worker-lease.py", "kitlib_io.py", "kitlib_lock.py", "kitlib_run.py", "pysafe.py"}
+if set(files) != required or not all(isinstance(source, str) for source in files.values()):
+    raise SystemExit("STORAGE_STAGE_BUNDLE_CLOSURE")
+state = stage / "state"
+root = stage / "attempts"
+state.mkdir(mode=0o700)
+root.mkdir(mode=0o700)
+device = root.stat().st_dev
+boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+if not boot: raise SystemExit("STORAGE_BOOT_UNAVAILABLE")
+for name, source in files.items():
+    (stage / name).write_bytes(source.encode())
+(state / f"storage-device-{device}.json").write_text(
+    json.dumps({"version": 1, "boot": boot, "device": device, "grants": {}}))
+(stage / "authority.json").write_text(
+    json.dumps({"version": 1, "root": str(role / "attempts"), "state_dir": str(role / "state")}))
+SEAL
+# A role is not published unless the actual isolated import graph resolves
+# every dependency from this protected staging directory, not ambient Python.
+verify_storage() {
+	/usr/bin/python3 -I -B -S -c '
+import pathlib, runpy, sys
+root = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(root))
+runpy.run_path(str(root / "suite-worker-lease.py"))
+for module in ("kitlib_io", "kitlib_lock", "kitlib_run", "pysafe"):
+    if pathlib.Path(sys.modules[module].__file__).parent != root:
+        raise SystemExit("STORAGE_STAGE_IMPORT_ROOT " + module)
+' "$1"
+}
+verify_storage "$stage"
+mv -T -- "$stage" "$role"
+stage=
+verify_storage "$role"
+printf 'STORAGE_RECEIVER_STAGED %s %s\n' "$1" "$(sha256sum "$role/suite-worker-lease.py" | cut -d' ' -f1)"
+STORAGE
+	exit $?
+fi
 pins=$(PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-remote pins --root "$ROOT") || { echo "suite-worker-setup: cannot read the CI pins" >&2; exit 1; }
 if [ -z "$HOSTS" ]; then
 	HOSTS=$(PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-remote workers --format ssh) || { echo "suite-worker-setup: cannot list rch workers" >&2; exit 1; }

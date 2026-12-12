@@ -399,6 +399,44 @@ class DurableWorkerGrant(unittest.TestCase):
                                                   "sha256": hashlib.sha256(b"x").hexdigest()})
         self.assertEqual((self.root / other / "payload").read_bytes(), b"x")
 
+    def test_stage_transport_carries_the_complete_isolated_receiver(self) -> None:
+        scripts = Path(__file__).resolve().parents[2] / "scripts"
+        uploaded = self.directory / "captured-storage-closure"
+        bin_dir = self.directory / "bin"
+        bin_dir.mkdir()
+        ssh = bin_dir / "ssh"
+        ssh.write_text(f"#!{sys.executable}\n" + """
+import base64, hashlib, json, os, pathlib, runpy, sys, zlib
+expected, wire = sys.argv[-2:]
+if len(wire) > 90_000: raise SystemExit("receiver closure cannot fit transport argv")
+plain = zlib.decompress(base64.b64decode(wire, validate=True))
+if hashlib.sha256(plain).hexdigest() != expected: raise SystemExit("transport digest mismatch")
+root = pathlib.Path(os.environ["SUITE_TEST_UPLOAD"])
+root.mkdir(mode=0o700)
+files = json.loads(plain)
+for name, source in files.items():
+    if pathlib.Path(name).name != name: raise SystemExit("nonlocal closure entry")
+    (root / name).write_bytes(source.encode())
+# Run the true delivered worker module from the captured wire, not the source tree.
+sys.path.insert(0, str(root))
+runpy.run_path(str(root / "suite-worker-lease.py"))
+for module in ("kitlib_io", "kitlib_lock", "kitlib_run", "pysafe"):
+    if pathlib.Path(sys.modules[module].__file__).parent != root:
+        raise SystemExit("missing isolated receiver import " + module)
+print("STORAGE_RECEIVER_STAGED " + expected)
+""")
+        ssh.chmod(0o700)
+        result = run(["/bin/sh", scripts / "suite-worker-setup.sh", "--host", "root@fixture.invalid", "--stage-storage"],
+                     env={**os.environ, "PATH": f"{bin_dir}:/usr/bin:/bin", "PYTHONNOUSERSITE": "1",
+                          "PYTHONDONTWRITEBYTECODE": "1", "SUITE_TEST_UPLOAD": str(uploaded)},
+                     deadline_s=CHILD_WATCH_S)
+        self.assertEqual(result.rc, 0, result.stderr.decode())
+        self.assertTrue(result.stdout.startswith(b"STORAGE_RECEIVER_STAGED "), result.stdout)
+        self.assertEqual({file.name for file in uploaded.iterdir()},
+                         {"suite-worker-lease.py", "kitlib_io.py", "kitlib_lock.py", "kitlib_run.py", "pysafe.py"})
+        for child in uploaded.iterdir():
+            self.assertEqual(child.read_bytes(), (scripts / child.name).read_bytes())
+
     def test_publisher_extracts_verified_payload_only_with_inherited_writer_lease(self) -> None:
         self.initialize()
         home = self.directory / "suite-home"
