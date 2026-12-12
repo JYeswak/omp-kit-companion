@@ -247,14 +247,43 @@ function creditReleaseEntry(entry: ReleaseCreditEntry): ReleaseCreditEntryReport
 	return { status, commit: entry.landed, version, checks, line };
 }
 
+/** A hosted lightweight tag has one row; an annotated tag also has a peeled row. */
+function hostedTagCommit(tags: string, tag: string): string | null {
+	const ref = `refs/tags/${tag}`, peeled = `${ref}^{}`;
+	let object: string | null = null, commit: string | null = null;
+	for (const line of tags.split("\n")) {
+		const [sha, name, extra] = line.split("\t");
+		if (name !== ref && name !== peeled) continue;
+		const raw = name === ref;
+		if ((raw ? object : commit) !== null || extra !== undefined || !sha || !/^[0-9a-f]{40}$/.test(sha)) return null;
+		if (raw) object = sha;
+		else commit = sha;
+	}
+	return object && (commit ?? object);
+}
+
+function appendProductFloor(checks: ReleaseReadyCheck[], probe: (name: string, argv: string[]) => { ok: boolean; stdout: string },
+	kitRoot: string, head: string, tag: string, tagRows: string): void {
+	const name = "product-bead-floor";
+	const base = hostedTagCommit(tagRows, tag);
+	if (base === null) {
+		checks.push({ name, ok: false, detail: `RELEASE_BASE_UNVERIFIED: hosted tag ${tag} is missing or ambiguous` });
+		return;
+	}
+	const floor = probe(name, ["sh", join(kitRoot, "scripts/release-notes.sh"),
+		"product-beads", "--base-tag", tag, "--base-commit", base, "--head", head]);
+	if (floor.ok) checks[checks.length - 1]!.detail = floor.stdout;
+}
+
 export function inspectReleaseReady(repo: string, kitRoot: string): ReleaseReadyReport {
 	const checks: ReleaseReadyCheck[] = [];
 	let commit: string | null = null, version: string | null = null;
 	const env = Object.fromEntries(Object.entries(process.env).filter((item): item is [string, string] => item[1] !== undefined));
 	for (const key of Object.keys(env)) if (key.startsWith("GIT_") && key !== "GIT_TERMINAL_PROMPT") delete env[key];
+	const localGitEnv = { ...env, GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" };
 	const decoder = new TextDecoder();
-	const probe = (name: string, argv: string[]) => {
-		const result = runSync(argv, { cwd: repo, env, deadline_s: 60, max_output_bytes: 1 << 20 });
+	const probe = (name: string, argv: string[], remoteGit = false) => {
+		const result = runSync(argv, { cwd: repo, env: remoteGit ? env : localGitEnv, deadline_s: 60, max_output_bytes: 1 << 20 });
 		const stdout = decoder.decode(result.stdout).trim();
 		const ok = result.rc === 0 && !result.timed_out && !result.truncated && !result.total_truncated && !result.killed;
 		const detail = ok ? "PASS" : [stdout, decoder.decode(result.stderr).trim(), result.timed_out ? "TIMEOUT" : "", result.truncated || result.total_truncated ? "OUTPUT_TRUNCATED" : ""].filter(Boolean).join(" ") || `exit ${result.rc}`;
@@ -262,7 +291,7 @@ export function inspectReleaseReady(repo: string, kitRoot: string): ReleaseReady
 		return { ok, stdout };
 	};
 	try {
-		const remote = probe("remote-main", ["git", "ls-remote", "--exit-code", "origin", "refs/heads/main"]);
+		const remote = probe("remote-main", ["git", "ls-remote", "--exit-code", "origin", "refs/heads/main"], true);
 		const source = remote.ok ? probe("origin-main", ["git", "rev-parse", "--verify", `${remote.stdout.split("\t")[0]}^{commit}`]) : null;
 		if (source?.ok) {
 			commit = source.stdout;
@@ -272,18 +301,19 @@ export function inspectReleaseReady(repo: string, kitRoot: string): ReleaseReady
 				if (exported.ok) {
 					const pkg = JSON.parse(readFileSync(join(temp.path, "package.json"), "utf8"));
 					if (typeof pkg.version !== "string") throw new Error("package.json has no version");
-					version = pkg.version;
+					let candidateVersion: string = pkg.version;
+					version = candidateVersion;
 					const library = join(kitRoot, "scripts/release-preflight.sh");
 					const repository = env.OMP_KIT_REPO ?? "JYeswak/omp-kit-companion";
 					const ci = probe("hosted-ci", ["sh", library, "ci", repository, commit]);
 					if (ci.ok) checks[checks.length - 1]!.detail = ci.stdout;
-					const tags = probe("remote-tags", ["git", "ls-remote", "--tags", "origin"]);
+					const tags = probe("remote-tags", ["git", "ls-remote", "--tags", "origin"], true);
 					if (tags.ok) {
-						const next = probe("next-version", ["sh", library, "next_version", version, tags.stdout]);
-						if (next.ok) version = next.stdout;
+						const next = probe("next-version", ["sh", library, "next_version", candidateVersion, tags.stdout]);
+						if (next.ok) version = candidateVersion = next.stdout;
 					}
 					for (const [name, fn] of [["version", "version"], ["ship-signing", "signing"], ["ship-attestation", "attestation"]]) {
-						probe(name!, ["sh", library, fn!, repo, commit, version, temp.path]);
+						probe(name!, ["sh", library, fn!, repo, commit, candidateVersion, temp.path]);
 					}
 					if (tags.ok) {
 						const names = new Set(tags.stdout.split("\n").map(line => line.split("\t")[1]));
@@ -297,11 +327,8 @@ export function inspectReleaseReady(repo: string, kitRoot: string): ReleaseReady
 					if (releases.ok) {
 						const path = join(temp.path, "readiness-releases.json");
 						writeFileSync(path, releases.stdout);
-						const available = probe("release-availability", ["sh", library, "releases", version, path]);
-						if (available.ok) {
-							const floor = probe("product-bead-floor", ["sh", library, "product_beads", repo, available.stdout, commit]);
-							if (floor.ok) checks[checks.length - 1]!.detail = floor.stdout;
-						}
+						const available = probe("release-availability", ["sh", library, "releases", candidateVersion, path]);
+						if (available.ok) appendProductFloor(checks, probe, kitRoot, commit, available.stdout, tags.ok ? tags.stdout : "");
 					}
 					const dirty = probe("metadata-clean", gitReadArgv(["status", "--porcelain", "--untracked-files=all", "--", "package.json", "README.md"]));
 					if (dirty.ok && dirty.stdout) checks[checks.length - 1] = { name: "metadata-clean", ok: false, detail: dirty.stdout };
