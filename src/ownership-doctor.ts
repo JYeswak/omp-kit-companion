@@ -5,6 +5,7 @@
 // is not alive, and an unreadable probe is unproven, never dead. Records with a bare pid keep the kill -0 / ps check.
 // "Tracked" means the class's producer left an outcome on disk; each census states its own rule.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { repoRootWriteCensus } from "./repo-writer.ts";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Finding } from "./diagnostics.ts";
@@ -12,7 +13,7 @@ import { OWNERSHIP_REGISTRY, type CensusId, type OwnershipEntry } from "./owners
 import type { ProbeState } from "./kitlib/proc.ts";
 import {
 	defaultLiveness, defaultRunner, listProcesses, ownerIncarnationState, parseOwnerFile, quarantineDir, quarantineTimeOf, quarantineTtlMs,
-	resolveScratchRootEntries, selectHarnessOrphans, stateRoot, type OrphanProcess,
+	resolveScratchRootEntries, selectHarnessOrphans, stateRoot, type OrphanProcess, type ScratchRootEntry,
 } from "./scratch.ts";
 
 export interface OwnershipIo {
@@ -30,6 +31,8 @@ export interface OwnershipIo {
 	seatLive(agent: string, session: string): boolean | null;
 	/** Scratch roots of repositories (override, ~/Developer, fleet repos); not temp bases. */
 	scratchRoots(): string[];
+	/** Managed repository roots, including ones with no scratch directory yet. */
+	repoRoots?(): string[];
 	harnessOrphans(): OrphanProcess[] | null;
 	quarantineTtlMs(): number | null;
 }
@@ -330,12 +333,32 @@ export function inspectOwnership(io: OwnershipIo, entries: readonly OwnershipEnt
 			recommended_action: orphan ? (row.owner_bead === null ? "File an owning bead under ompkit-774u.12 for this class." : `Owner bead ${row.owner_bead}.`) : "No action required.",
 			evidence: { ...row } };
 	});
-	return [summary, ...perEntry];
+	const findings = [summary, ...perEntry];
+	if (io.repoRoots) {
+		try {
+			const report = repoRootWriteCensus(io.repoRoots(), io.home);
+			const matched = report.files.filter(file => file.status === "MATCHED").length;
+			const unknown = report.files.length - matched;
+			findings.push({
+				component: "OWNERSHIP:repo-root-writers",
+				status: report.files.length ? "DEGRADED" : report.partial ? "UNVERIFIED" : "OK",
+				reason: matched + " matching session write(s), " + unknown + " root entries with UNKNOWN writer" + (report.partial ? "; bounded census incomplete" : ""),
+				recommended_action: report.files.length ? "Ask the matched sessions to put disposable output under owned scratch. Do not delete UNKNOWN or source files." : "No cleanup requested.",
+				evidence: { files: report.files, partial: report.partial, matched, unknown },
+			});
+		} catch {
+			findings.push({ component: "OWNERSHIP:repo-root-writers", status: "UNVERIFIED",
+				reason: "Managed repo writer census unavailable", recommended_action: "Check local Git and OMP journals; do not delete untracked files." });
+		}
+	}
+	return findings;
 }
 
 export function liveOwnershipIo(env: NodeJS.ProcessEnv = process.env): OwnershipIo {
 	const liveness = defaultLiveness();
 	const home = env.HOME ?? homedir();
+	let roots: ScratchRootEntry[] | undefined;
+	const configuredRoots = () => roots ??= resolveScratchRootEntries(home);
 	return {
 		home,
 		nowMs: () => Date.now(),
@@ -353,9 +376,13 @@ export function liveOwnershipIo(env: NodeJS.ProcessEnv = process.env): Ownership
 		pidAlive: (pid) => liveness.signalAlive(pid) || liveness.psVisible(pid),
 		incarnationState: (pid, start) => ownerIncarnationState(pid, start, liveness),
 		seatLive: (agent, session) => liveness.seatLive?.(agent, session) ?? null,
-		scratchRoots: () => resolveScratchRootEntries(home)
+		scratchRoots: () => configuredRoots()
 			.filter((entry) => entry.sources.some((source) => source === "override" || source === "developer" || source.startsWith("fleet-watch:") || source.startsWith("herdr:") || source === "chief"))
 			.map((entry) => entry.root).filter((root) => existsSync(root)),
+		repoRoots: () => configuredRoots()
+			.filter((entry) => entry.root.endsWith("/var/agent-tmp") && entry.sources.some((source) =>
+				source === "developer" || source.startsWith("fleet-watch:") || source.startsWith("herdr:") || source === "chief" || source === "registered"))
+			.map((entry) => dirname(dirname(entry.root))),
 		harnessOrphans: () => {
 			const processes = listProcesses(defaultRunner);
 			return processes.length === 0 ? null : selectHarnessOrphans(processes);

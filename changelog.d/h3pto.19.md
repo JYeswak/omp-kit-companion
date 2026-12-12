@@ -1,0 +1,1 @@
+- **Ownership doctor:** reports untracked repository-root entries with a matched OMP session when the write is evidenced, or `UNKNOWN` otherwise. The fleet guard warns about literal root redirects and points to owned scratch. It does not block redirects, rewrite them, or remove files (`ompkit-h3pto.19`).

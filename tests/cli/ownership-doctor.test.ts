@@ -213,7 +213,8 @@ test("inspectOwnership: one summary row first, DEGRADED when anything is untrack
 	expect(findings[0]!.component).toBe("OWNERSHIP");
 	expect(findings[0]!.status).toBe("DEGRADED");
 	expect(findings[0]!.evidence).toMatchObject({ entries: OWNERSHIP_REGISTRY.length, untracked_total: 2, classes_without_owner_bead: [] });
-	expect(findings.slice(1).map((finding) => finding.component)).toEqual(OWNERSHIP_REGISTRY.map((entry) => `OWNERSHIP:${entry.id}`));
+	expect(findings.slice(1, -1).map((finding) => finding.component)).toEqual(OWNERSHIP_REGISTRY.map((entry) => `OWNERSHIP:${entry.id}`));
+	expect(findings.at(-1)?.component).toBe("OWNERSHIP:repo-root-writers");
 	const rch = findings.find((finding) => finding.component === "OWNERSHIP:rch-job-lease")!;
 	expect(rch).toMatchObject({ status: "DEGRADED" });
 	expect(rch.recommended_action).toContain("ompkit-774u.12.3");

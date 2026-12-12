@@ -8,7 +8,7 @@ import { adoptOwnerlessDir, applyScratchEnv, autoCompletedLine, check as checkSc
 import type { FleetGuardBlock, FleetGuardContext, FleetGuardEvent, RewriteMapping } from "../src/fleet-guard/scratch.ts";
 import { createSeatScratch, endSeat, liveSeatEndDeps } from "../src/fleet-guard/seat-end.ts";
 import type { SeatEndDeps, SeatEndSeat, SeatScratchOpts } from "../src/fleet-guard/seat-end.ts";
-import { check as checkDurability, targets as durableTargets } from "../src/fleet-guard/durability.ts";
+import { check as checkDurability, REPO_WRITER_WARNING_PREFIX, targets as durableTargets } from "../src/fleet-guard/durability.ts";
 import { check as checkWriteOwnership } from "../src/fleet-guard/write-own.ts";
 import { checkPlutilInPlace } from "../src/fleet-guard/plutil.ts";
 import { redactBashTraceResult } from "../src/fleet-guard/trace-redaction.ts";
@@ -445,7 +445,21 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 		// No cwd/default-session guess: an absent backing root fails closed for local://.
 		// NATIVEPREGRADE1 (ompkit-1ra0d.41): a native child's own spawn-minted name; its holds cover its own writes.
 		const childAgentName = context ? nativeIdentity(context as unknown as NativeContext)?.id : undefined;
-		const guardContext: FleetGuardContext = { cwd: callingCwd, localRoot: localRootOf(context), ...(childAgentName ? { childAgentName } : {}) };
+		// REPOWRITER1: this call's repository-root redirection warnings. They surface once, on an admitted call only; every
+		// other warning keeps its prior semantics (reservations and write ownership fall back to console.warn).
+		const repoWriterWarnings = new Set<string>();
+		const guardContext: FleetGuardContext = { cwd: callingCwd, localRoot: localRootOf(context), ...(childAgentName ? { childAgentName } : {}),
+			warn: (message) => {
+				if (message.startsWith(REPO_WRITER_WARNING_PREFIX)) repoWriterWarnings.add(message);
+				// The unreadable-scratch admission notice was never surfaced by this extension; it stays silent.
+				else if (!message.startsWith("fleet-guard scratch-is-not-a-home:")) console.warn(message);
+			} };
+		const withRepoWriterWarnings = (result: GuardRewrite | undefined): GuardRewrite | undefined => {
+			if (repoWriterWarnings.size === 0) return result;
+			const lines = [...repoWriterWarnings];
+			for (const line of lines) context?.ui?.notify?.(line, "warning");
+			return { ...result, additionalContext: [result?.additionalContext, ...lines].filter((part) => part).join("\n") };
+		};
 		const tool = typeof event.toolName === "string" ? event.toolName : "tool";
 		// Track scratch-top dirs this admitted call creates (M3); adoption later proves the session made them.
 		const trackCreated = (blocked: boolean): void => {
@@ -461,7 +475,7 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 				if (recheck) return withSessionHint(recheck, hintDir);
 				await recordCompletion(seatAgent, tool, adopted, adopted);
 				context?.ui?.notify?.(adopted, "info");
-				return { additionalContext: adopted };
+				return withRepoWriterWarnings({ additionalContext: adopted });
 			}
 			const rewritten = await maybeSessionRewrite(event, { callingCwd, localRoot: localRootOf(context), agent: seatAgent, session: seatSession,
 				state, recheck: (probe) => handleToolCall(probe, guardContext) });
@@ -471,7 +485,7 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 				const from = first.slice("AUTO_COMPLETED: ".length).split(" -> ")[0] ?? "";
 				await recordCompletion(seatAgent, tool, rewritten.additionalContext ?? "", from);
 				context?.ui?.notify?.(rewritten.additionalContext ?? "", "info");
-				return rewritten;
+				return withRepoWriterWarnings(rewritten);
 			}
 			const installed = maybeInstallCheckout(event, { callingCwd });
 			if (installed !== undefined) {
@@ -480,12 +494,12 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 				trackCreated(false);
 				await recordCompletion(seatAgent, tool, installed.additionalContext ?? "", `install:${callingCwd}`, "install-checkout");
 				context?.ui?.notify?.(installed.additionalContext ?? "", "info");
-				return installed;
+				return withRepoWriterWarnings(installed);
 			}
 		}
 		const verdict = await handleToolCall(event, guardContext);
 		trackCreated(verdict?.block === true);
-		return withSessionHint(verdict, hintDir);
+		return withSessionHint(verdict, hintDir) ?? withRepoWriterWarnings(undefined);
 	});
 	// The session that recorded the seat ends it, plus every dir it adopted (same identity and
 	// mechanism as the seat dir); a respawn (marker from respawn_seat) hands them on instead.

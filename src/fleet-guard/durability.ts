@@ -5,11 +5,13 @@ import type { Stats } from "node:fs";
 import { promisify } from "node:util";
 import { open, realpath, lstat, readlink } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { commandFromEvent } from "./git.ts";
 import { resolveFilesystemWriteTarget } from "./scratch.ts";
 import type { FleetGuardBlock, FleetGuardContext, FleetGuardEvent } from "./scratch.ts";
 import { pathToFileURL } from "node:url";
 import { resolveOmpIdentity } from "../paths.ts";
 import { loadFactor } from "../kitlib/load.ts";
+import { literalRepoRedirects } from "../repo-writer.ts";
 import { parseOwnerFile } from "../scratch.ts";
 
 const LIMIT = 1_048_576;
@@ -376,6 +378,65 @@ export async function physicalTarget(path: string): Promise<string> {
 	throw new Error("path depth exceeds admission limit");
 }
 
+/** Parseable prefix of the one warning a bash redirection can raise here (REPOWRITER1); the extension routes on it. */
+export const REPO_WRITER_WARNING_PREFIX = "fleet-guard REPOWRITER1:";
+const REPO_WRITER_NAME_LIMIT = 64;
+const REPO_WRITER_SHOWN = 5;
+
+/** `git check-ignore` exits 1 when none of the paths is ignored: an answer, not a failed read. */
+async function ignoredNames(repo: string, names: readonly string[]): Promise<Set<string>> {
+	try {
+		return new Set((await git(repo, ["check-ignore", "-z", "--stdin"], names.join("\0"))).split("\0").filter(Boolean));
+	} catch (error) {
+		const cause = error instanceof UnknownReadError ? error.cause : undefined;
+		if (cause && typeof cause === "object" && "code" in cause && cause.code === 1
+			&& !("killed" in cause && cause.killed === true)) return new Set();
+		throw error;
+	}
+}
+
+/**
+ * REPOWRITER1: report-only. A bash command whose positively resolved output redirections create or truncate an
+ * untracked, non-ignored file directly in the calling repository's root is a durable write that no hold covers.
+ * Warn (never refuse, rewrite or write): disposable output belongs in owned scratch. No literal redirection, or
+ * none in the calling cwd's ancestor chain, runs no Git. The index and ignore rules are read through the same
+ * bounded local Git as the rest of this guard; a failed read warns UNKNOWN and still admits the call. The warning
+ * names root filenames only, never the command.
+ */
+async function warnRepoRootRedirects(event: FleetGuardEvent, cwd: string, context: FleetGuardContext): Promise<void> {
+	if (!context.warn) return;
+	const command = commandFromEvent(event) ?? (typeof event.input === "string" ? event.input : undefined);
+	if (!command) return;
+	try {
+		const redirects = literalRepoRedirects(command, cwd);
+		if (redirects.length === 0) return;
+		const physicalCwd = await realpath(cwd);
+		// The repository root is an ancestor-or-self of the cwd, so a file in the root has its directory there too.
+		const candidates = redirects.filter(path => { const parent = dirname(path); return inside(parent === "/" ? "" : parent, physicalCwd); });
+		if (candidates.length === 0) return;
+		let read = "calling repository";
+		try {
+			const root = await realpath((await git(cwd, ["rev-parse", "--show-toplevel"], undefined, true)).trimEnd());
+			const names = [...new Set(candidates.filter(path => dirname(path) === root).map(path => basename(path)))]
+				.filter(name => name !== ".git").slice(0, REPO_WRITER_NAME_LIMIT);
+			if (names.length === 0) return;
+			read = "Git index";
+			const tracked = new Set((await git(root, ["ls-files", "-z", "--cached", "--", ...names.map(name => `:(literal)${name}`)])).split("\0").filter(Boolean));
+			const unindexed = names.filter(name => !tracked.has(name));
+			if (unindexed.length === 0) return;
+			read = "Git ignore rules";
+			const ignored = await ignoredNames(root, unindexed);
+			const fresh = unindexed.filter(name => !ignored.has(name));
+			if (fresh.length === 0) return;
+			const shown = fresh.slice(0, REPO_WRITER_SHOWN).map(name => JSON.stringify(name.slice(0, 80))).join(", ");
+			context.warn(`${REPO_WRITER_WARNING_PREFIX} WARN ${fresh.length} untracked, non-ignored repository-root redirect target(s): ${shown}${fresh.length > REPO_WRITER_SHOWN ? ", ..." : ""}; admitted, nothing refused or changed. Disposable output belongs in owned scratch: run \`omp-kit scratch new --label <x> --json\` inside the repository.`);
+		} catch (error) {
+			if (isCleanNotARepo(error)) return;
+			context.warn(`${REPO_WRITER_WARNING_PREFIX} UNKNOWN required read ${error instanceof UnknownReadError ? error.read : read} unavailable; root-file redirections were not judged and the call is admitted.`);
+		}
+	} catch { /* an unreadable cwd or an unparsable command leaves the call admitted and unjudged */ }
+}
+
 /** Ordered after scratch.check; reads local filesystem/index facts, never trusts isTrackedPath overrides.
  * Exact indexed path/blob identity is mechanical evidence, not semantic intent detection.
  * No cache: an index-only transition must affect the very next admission.
@@ -384,8 +445,12 @@ export async function check(event: FleetGuardEvent, context: FleetGuardContext):
 	const cwd = context.cwd ?? (typeof event.cwd === "string" && event.cwd ? event.cwd : process.cwd());
 	// Ownership metadata is written only by the native scratch lifecycle. Tool
 	// payloads (including shell redirection, cp/mv, and in-place sed) must not
-	// replace or adopt a live marker.
-	if (event.toolName === "bash") return undefined;
+	// replace or adopt a live marker. Bash is never judged here: it is only
+	// warned about untracked root files (REPOWRITER1), never refused.
+	if (event.toolName === "bash") {
+		await warnRepoRootRedirects(event, cwd, context);
+		return undefined;
+	}
 	if (event.toolName !== "write" && event.toolName !== "edit") return undefined;
 	let read = "filesystem targets from tool payload";
 	try {
