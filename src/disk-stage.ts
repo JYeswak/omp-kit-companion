@@ -267,25 +267,8 @@ if (import.meta.main) {
 		const result = admitDiskWork(args[1], path ?? process.cwd(), stateDir ? { stateDir } : {});
 		if (!result.allowed) process.stdout.write(`${result.code}\n`);
 		process.exitCode = result.allowed ? 0 : result.code === "DISK_OBSERVER_UNAVAILABLE" ? 69 : 10;
-	} else if (mode === "--admit" && args[1] === "bytes") {
-		// The Python creators (scripts/disk_admission.py) call this rule through the CLI so it
-		// cannot drift from the TypeScript one. One verdict line, exit 0/10/69.
-		const expected = Number(args[2]);
-		if (!Number.isFinite(expected) || expected < 0) {
-			process.stderr.write("disk-stage: --admit bytes needs a non-negative byte count\n");
-			process.exitCode = 2;
-		} else {
-			const result = admitLargeByteWork(path ?? process.cwd(), expected);
-			if (result.allowed) {
-				process.stdout.write(`DISK_ADMIT ALLOWED free_bytes=${result.freeBytes} needed_bytes=${result.neededBytes} floor_bytes=${result.floorBytes}\n`);
-				process.exitCode = 0;
-			} else {
-				process.stdout.write(`DISK_ADMIT ${result.code} free_bytes=${result.freeBytes ?? "unknown"} needed_bytes=${result.neededBytes} floor_bytes=${result.floorBytes}\n`);
-				process.exitCode = result.code === "DISK_OBSERVER_UNAVAILABLE" ? 69 : 10;
-			}
-		}
 	} else {
-		process.stderr.write("disk-stage: use --tick or --admit heavy|wave|bytes\n");
+		process.stderr.write("disk-stage: use --tick or --admit heavy|wave; for bytes use omp-kit disk-admit --bytes N\n");
 		process.exitCode = 2;
 	}
 }

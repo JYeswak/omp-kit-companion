@@ -1,9 +1,8 @@
 """DISKADMIT1 (ompkit-774u.9.8): the Python side of the kit's one large-byte admission rule.
 
-The rule itself lives once, in src/disk-stage.ts's admitLargeByteWork; this module calls it
-through the built kit's disk-stage entry (`<exe> --admit bytes EXPECTED`) so the Python
-creators of large bytes cannot drift from the TypeScript one. A missing kit, an unreadable
-verdict, or a probe error refuses (exit 69: observer unavailable); it never silently admits.
+The rule lives in src/disk-admission.ts. Python creators use the same registered
+`omp-kit disk-admit --bytes EXPECTED --json` command. A missing kit, unreadable
+verdict, or probe error refuses; it never silently admits.
 
 The seat is the installed `omp-kit` binary (OMP_KIT_BIN names a specific one) and, when this
 module sits beside a source checkout, that checkout's src/cli.ts, which the release does not
