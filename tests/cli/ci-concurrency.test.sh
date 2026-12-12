@@ -278,6 +278,26 @@ check("signing and local-attest do not overlap qualification", () => {
   assert.equal(ceiling(ci, release, { ...qualification, mode: "local-attest" }).total, 0);
 });
 const journey = ci.jobs["real-home-journey"];
+function assertPublishedPairEvents(condition) {
+  for (const [event_name, isPrivate, defer_signed_consumers, expected] of [
+    ["pull_request", false, false, false],
+    ["push", false, false, false],
+    ["workflow_dispatch", false, false, true],
+    ["workflow_dispatch", false, true, false],
+    ["workflow_dispatch", true, false, false],
+  ]) {
+    const github = { event_name, event: { repository: { private: isPrivate } } };
+    assert.equal(evaluate(condition, { github, inputs: { defer_signed_consumers } }), expected,
+      `published-pair event ${event_name} private=${isPrivate} deferred=${defer_signed_consumers}`);
+  }
+}
+check("PRPUBLICPAIR1 excludes PRs but keeps eligible published-pair journeys", () => {
+  assertPublishedPairEvents(journey.if);
+});
+check("PRPUBLICPAIR1 planted missing PR exclusion fails the event boundary", () => {
+  const prior = journey.if.replace(" && github.event_name != 'pull_request'", "");
+  assert.throws(() => assertPublishedPairEvents(prior), /published-pair event pull_request private=false deferred=false/);
+});
 const pair = journey.steps.find(step => step.id === "published-pair");
 check("published pair retains authentication permissions and job-wide updater token", () => {
   assert.equal(journey.permissions.attestations, "read");
