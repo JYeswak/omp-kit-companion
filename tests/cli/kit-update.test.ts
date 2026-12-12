@@ -195,6 +195,10 @@ test("a missing attestation bundle is fetched from the authority and verified be
  expect(result.receiptId).toBeTruthy();
  expect(result.provenance).toBe("SIGSTORE_VERIFIED");
  expect(result.postcheck.status).not.toBe("PASS");
+ expect(JSON.parse(readFileSync(join(ctx.prefix, "verified-releases", `${ctx.nextVersion}.json`), "utf8"))).toEqual({
+  schema_version: 1, version: ctx.nextVersion,
+  manifest_sha256: plan.release.asset.manifest_sha256, archive_sha256: plan.release.asset.sha256,
+ });
  // The fetch authenticates a private snapshot; the operator's source tuple is left untouched.
  expect(existsSync(`${ctx.archivePath}.sigstore.json`)).toBe(false);
  expect(readlinkSync(join(ctx.prefix, "bin", "omp-kit"))).toBe("../releases/1.2.3/bin/omp-kit");
@@ -254,6 +258,7 @@ test("checksum-correct archive with a rejected attestation refuses without a can
  writeFileSync(`${ctx.archivePath}.sigstore.json`, JSON.stringify({ fixture: false }));
  await expect(applyKitUpdate(plan)).rejects.toThrow("KIT_ATTESTATION_UNVERIFIED");
  expect(existsSync(join(ctx.prefix, "releases", ctx.nextVersion))).toBe(false);
+ expect(existsSync(join(ctx.prefix, "verified-releases", `${ctx.nextVersion}.json`))).toBe(false);
  expect(readlinkSync(join(ctx.prefix, "bin", "omp-kit"))).toBe(`../releases/${ctx.currentVersion}/bin/omp-kit`);
  expect(inspectPendingKitUpdate(ctx.stateRoot)).toBeNull();
 }));
