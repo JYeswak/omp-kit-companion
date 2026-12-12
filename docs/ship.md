@@ -46,7 +46,7 @@ echo "REPO=$REPO SEAT=$SEAT DB=$DB"
 Make the scratch directory next, in its own block. If `scratch new` is refused (`seat-budget-exceeded`, below) the block prints the refusal and stops without touching anything else: take the handed-directory route in the paragraph that follows, then run the last block.
 ```sh walk step=0b mode=any rc=0 contains="DIR="
 cd "$REPO" || exit 1   # scratch new registers the directory under the repository you stand in
-S="$(omp-kit scratch new --label "ship-$SEAT" --json)" || { printf '%s\n' "$S" >&2; echo 'scratch refused: take the handed-directory route below, then run the next block' >&2; exit 1; }
+S="$(omp-kit scratch new --label "ship-$SEAT" --json)" || { rc=$?; D="$(printf '%s' "$S" | jq -r '.data.dir // empty' 2>/dev/null)"; if [ -n "$D" ]; then omp-kit scratch release "$D" >/dev/null 2>&1 || true; fi; printf 'omp-kit scratch new failed (rc=%s): take the handed-directory route below, then run the next block\n' "$rc" >&2; exit "$rc"; }
 DIR="$(printf '%s' "$S" | jq -er .data.dir)"; CAP="$(printf '%s' "$S" | jq -er .data.capability)"
 echo "DIR=$DIR"
 ```
@@ -68,7 +68,7 @@ Where each command runs: in `ovnfs` mode you build and test inside `$CK` and lea
 | You are | First command (read-only) | Then |
 |---|---|---|
 | **Building alone** (one agent or a few, one repo, Joshua rarely online) | `omp-kit quickstart --situation alone` | Steps 0 to 14 in order. Two or three labs draft the plan, one lead blends, four or five polish rounds at a minimum, a fresh reader after every step. |
-| **A team with a system in production** | `omp-kit quickstart --situation team` | Freeze today's outputs as golden artifacts first (a `golden` directory beside each test), pull one lever at a time under that harness, split work by functional area, pass requests between teams as GitHub issues, pool session history with `cass`. Steps 5 to 14 of this doc apply unchanged. |
+| **A team with a system in production** | `omp-kit quickstart --situation team` | Freeze today's outputs as golden artifacts first (a `golden` directory beside each test), pull one lever at a time under that harness, split work by functional area, pass requests between teams as GitHub issues, pool session history with `omp-kit mine --since DATE --until DATE --project <path>`. Steps 5 to 14 of this doc apply unchanged. |
 | **An expert in something else** (you know the domain, not the tooling) | `omp-kit quickstart --situation expert` | Write the problem at ten times the ambition you would have dared (step 1, the `BEST:` line), start with one subscription, use what you build, report what breaks (`omp-kit lessons add --kind GAP`). |
 
 Until `quickstart --situation` ships (new: QUICKSTART1) run `omp-kit quickstart` and read the first block; every other step below already works.
@@ -539,7 +539,7 @@ Skip steps 2 and 3 (plan, convert). Everything else is the same: a bead with the
 | kit | `omp-kit doctor --scope kit --json` | `omp-kit repair --scope rules\|policy\|extensions\|state\|github --plan` then `--apply`; `omp-kit undo` |
 | tracker | `br doctor`; `omp-kit doctor --scope beads --project "$REPO" --json` | `br doctor --repair` |
 | beads read by graph | `bv --robot-plan` (never bare `bv`) | `bv --robot-help` |
-| sessions | `cass status --json`; `omp-kit doctor --scope sessions --json` | `cass doctor` |
+| sessions | `omp-kit doctor --scope sessions --json` | no verb repairs sessions today: tell the lead |
 | guard | `dcg doctor`; `dcg test '<cmd>'` | `dcg doctor` |
 | capacity | `uptime`; `sbh check --need 10G`; `rch status --json`; `omp usage --json` | `sbh doctor --service`; `rch doctor` |
 | isolation | `omp-kit isolation check --json` (new: ISOCFG1) | `omp-kit isolation set ... --plan` |
