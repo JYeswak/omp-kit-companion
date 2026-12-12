@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpat
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { installedJobOwnedState, type OwnedStatePath } from "./service.ts";
 import { managedBrowserProfileRoots } from "./cache-retain.ts";
+import { CLAUDE_SAVE_RECEIPT_PATTERN } from "./ledger-retain.ts";
 
 /** Profile files the kit could write; agent.db, sessions and caches change under normal agent use and are not watched. */
 const PROFILE_FILES = ["config.yml", "config.yaml", "config.json", "settings.json"] as const;
@@ -127,10 +128,11 @@ type WakeLedgerSnapshot = {
 	path: string;
 	file?: { physical: string; identity: string; size: number };
 };
+type RetentionDirectorySnapshot = FencedDirectorySnapshot & { images: Map<string, string> };
 export type WatchedSnapshot = {
 	entries: Map<string, string>; incomplete: string[]; liveState?: string[];
 	kitSpool?: FencedDirectorySnapshot; selfReplay?: FencedDirectorySnapshot;
-	wakeLedger?: WakeLedgerSnapshot;
+	wakeLedger?: WakeLedgerSnapshot; retainedReceipts?: RetentionDirectorySnapshot;
 };
 export type WatchedComparison = {
 	unchanged: boolean; complete: boolean; watched: number;
@@ -174,7 +176,10 @@ export function operatorWatchedPaths(home: string, stateRoot: string | null, own
 }
 
 /** Compare content and mode; kit day files also pin file identity for out-of-process writer attribution. */
-export function snapshotWatched(paths: readonly string[] & { owned?: readonly OwnedStatePath[]; liveState?: readonly string[]; stateRoot?: string | null }): WatchedSnapshot {
+export function snapshotWatched(
+	paths: readonly string[] & { owned?: readonly OwnedStatePath[]; liveState?: readonly string[]; stateRoot?: string | null },
+	options?: { trackRetainedReceipts?: boolean },
+): WatchedSnapshot {
 	const entries = new Map<string, string>();
 	const incomplete: string[] = [];
 	const liveState = new Set<string>();
@@ -184,6 +189,9 @@ export function snapshotWatched(paths: readonly string[] & { owned?: readonly Ow
 	const selfReplay: FencedDirectorySnapshot | undefined = namespaces
 		? { directory: namespaces.selfReplay, physical: null, identity: null, files: new Map() } : undefined;
 	const wakeLedger: WakeLedgerSnapshot | undefined = namespaces ? { path: namespaces.wakeLedger } : undefined;
+	const retainedReceipts: RetentionDirectorySnapshot | undefined = options?.trackRetainedReceipts && paths.stateRoot
+		? { directory: paths.stateRoot, physical: null, identity: null, files: new Map(), images: new Map() } : undefined;
+	const retentionPrefix = retainedReceipts && join(retainedReceipts.directory, "claude-save-");
 	for (const root of paths) {
 		if (!isAbsolute(root)) throw new Error("watched paths must be absolute");
 		// Only the state root relaxes: every profile, rule, extension and plugin root keeps the strict caps.
@@ -192,7 +200,14 @@ export function snapshotWatched(paths: readonly string[] & { owned?: readonly Ow
 		let count = 0, bytes = 0, overflow = false;
 		const visit = (path: string): void => {
 			if (overflow) return;
-			if (paths.owned && isOwnedState(paths.owned, path)) return;
+			const retentionName = retentionPrefix && path.startsWith(retentionPrefix) && dirname(path) === retainedReceipts?.directory
+				? basename(path) : null;
+			const retention = retentionName !== null &&
+				CLAUDE_SAVE_RECEIPT_PATTERN.test(retentionName.endsWith(".gz") ? retentionName.slice(0, -3) : retentionName)
+				? retainedReceipts : undefined;
+			const owned = paths.owned && isOwnedState(paths.owned, path);
+			if (owned && !retention) return;
+			if (retention) retention.images.set(path, "unverified");
 			// Do not traverse live profiles: SQLite/LevelDB files can disappear or change mid-read.
 			if (paths.liveState?.includes(path)) { liveState.add(path); return; }
 			// Live-fleet namespaces of the state root churn on their own clock during the isolated run and
@@ -204,9 +219,15 @@ export function snapshotWatched(paths: readonly string[] & { owned?: readonly Ow
 			let stat;
 			try { stat = lstatSync(path); }
 			catch (error) {
-				if ((error as NodeJS.ErrnoException).code === "ENOENT") { entries.set(path, "absent"); return; }
-				incomplete.push(path); return;
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+					retention?.images.delete(path);
+					if (!owned) entries.set(path, "absent");
+					return;
+				}
+				if (!owned) incomplete.push(path);
+				return;
 			}
+			if (owned && (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_STATE_FILE_HASH_BYTES)) return;
 			if (++count > maxEntries) { overflow = true; incomplete.push(root); return; }
 			const mode = (stat.mode & 0o7777).toString(8);
 			if (stat.isSymbolicLink()) { entries.set(path, `link:${readlinkSync(path)}`); return; }
@@ -223,8 +244,9 @@ export function snapshotWatched(paths: readonly string[] & { owned?: readonly Ow
 						} catch { /* An unproved file stays watched, without writer attribution. */ }
 					}
 				}
+				const retained = retention && stat.size <= MAX_STATE_FILE_HASH_BYTES && stat.nlink === 1 ? retention : undefined;
 				const fencedDirectory = kitSpool && kitDayFile(kitSpool.directory, path) ? kitSpool
-					: selfReplay && selfReplayFile(selfReplay.directory, path) ? selfReplay : undefined;
+					: selfReplay && selfReplayFile(selfReplay.directory, path) ? selfReplay : retained;
 				const fileIdentity = fencedDirectory && fencedFileIdentity(stat);
 				// A large state file is recorded by stable metadata, never content-hashed: an append or
 				// rewrite still changes size or mtime, while the bulk never counts toward a byte budget.
@@ -239,10 +261,13 @@ export function snapshotWatched(paths: readonly string[] & { owned?: readonly Ow
 					if (bytes > MAX_BYTES_PER_ROOT) { overflow = true; incomplete.push(root); return; }
 				}
 				try {
-					entries.set(path, `file:${mode}:${createHash("sha256").update(readFileSync(path)).digest("hex")}`);
-					if (fileIdentity !== undefined && fileIdentity === fencedFileIdentity(lstatSync(path)))
+					const entry = `file:${mode}:${createHash("sha256").update(readFileSync(path)).digest("hex")}`;
+					if (!owned) entries.set(path, entry);
+					if (fileIdentity !== undefined && fileIdentity === fencedFileIdentity(lstatSync(path))) {
 						fencedDirectory!.files.set(path, fileIdentity);
-				} catch { incomplete.push(path); }
+						retained?.images.set(path, entry);
+					}
+				} catch { if (!owned) incomplete.push(path); }
 				return;
 			}
 		if (stat.isDirectory()) {
@@ -251,7 +276,8 @@ export function snapshotWatched(paths: readonly string[] & { owned?: readonly Ow
 			// The watched root itself is by construction kit-relevant and is never skipped.
 			if (path !== root && VOLATILE_CACHE_DIR_NAMES[basename(path)] === true) return;
 			entries.set(path, `dir:${mode}`);
-			const fencedDirectory = kitSpool?.directory === path ? kitSpool : selfReplay?.directory === path ? selfReplay : undefined;
+			const fencedDirectory = kitSpool?.directory === path ? kitSpool : selfReplay?.directory === path ? selfReplay
+				: retainedReceipts?.directory === path ? retainedReceipts : undefined;
 			if (fencedDirectory) {
 				try { fencedDirectory.physical = realpathSync(path); } catch { incomplete.push(path); }
 				if (Number.isSafeInteger(stat.dev) && Number.isSafeInteger(stat.ino))
@@ -267,7 +293,8 @@ export function snapshotWatched(paths: readonly string[] & { owned?: readonly Ow
 		visit(root);
 	}
 	return { entries, incomplete, ...(liveState.size ? { liveState: [...liveState].sort() } : {}),
-		...(kitSpool && { kitSpool }), ...(selfReplay && { selfReplay }), ...(wakeLedger && { wakeLedger }) };
+		...(kitSpool && { kitSpool }), ...(selfReplay && { selfReplay }), ...(wakeLedger && { wakeLedger }),
+		...(retainedReceipts && { retainedReceipts }) };
 }
 function changedWatchedPaths(before: WatchedSnapshot, after: WatchedSnapshot): string[] {
 	const changed = new Set<string>();

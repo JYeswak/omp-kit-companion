@@ -1,12 +1,15 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { compareWatched, operatorWatchedPaths, operatorWriteFence, snapshotWatched } from "../../src/operator-snapshot.ts";
 import type { WatchedPaths, WriteFence } from "../../src/operator-snapshot.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { retainStateLedgers } from "../../src/ledger-retain.ts";
+import * as services from "../../src/service.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixtureLauncherTableBin } from "./launcher-table-fixture.ts";
 import type * as FullTestRunner from "../../src/full-test-runner.ts";
 
 // KITPRODUCER1 (ompkit-rub5t). FULL_TEST_RUNNER lets scripts/plant-parent.sh point this file at the parent's runner,
@@ -349,6 +352,174 @@ darwinTest("ledger retention: only exact new fenced gzip archives are attributed
 		expect(unfenced.skipped_live_writer_paths ?? []).toEqual([]);
 		expect(unfenced.changed_paths).toEqual([...result.changed_paths, ...RETAINED_ARCHIVES.map(displayed)].sort());
 	}
+});
+
+test("WRITESET1 retention reports exact before and after bytes for the archive inode it created", async () => {
+	const { stateRoot } = operatorHome();
+	const path = join(stateRoot, RETAINED_RECEIPTS[0]!);
+	const bytes = '{"archive":"source"}\n';
+	writeFileSync(path, bytes, { mode: 0o600 });
+	utimesSync(path, 1, 1);
+	const before = statSync(path);
+	const report = await retainStateLedgers(stateRoot, { maxAgeMs: 1000 });
+	const after = statSync(`${path}.gz`);
+	const sourceDigest = createHash("sha256").update(bytes).digest("hex");
+	const archiveDigest = createHash("sha256").update(readFileSync(`${path}.gz`)).digest("hex");
+	expect(existsSync(path)).toBe(false);
+	expect(report.receiptsArchived).toEqual([expect.objectContaining({
+		receipt: RETAINED_RECEIPTS[0],
+		archive: RETAINED_ARCHIVES[0],
+		before: { dev: before.dev, ino: before.ino, sha256: sourceDigest },
+		after: { dev: after.dev, ino: after.ino, sha256: archiveDigest },
+	})]);
+});
+
+test("WRITESET1 snapshot pins only direct hashed retention names with stable root identity", () => {
+	const { stateRoot, paths } = operatorHome();
+	const source = join(stateRoot, RETAINED_RECEIPTS[0]!);
+	const archive = `${source}.gz`;
+	const large = join(stateRoot, RETAINED_RECEIPTS[1]!);
+	const nested = join(stateRoot, "nested", RETAINED_RECEIPTS[2]!);
+	mkdirSync(join(stateRoot, "nested"));
+	for (const file of [source, archive, large, nested]) writeFileSync(file, "bytes", { mode: 0o600 });
+	truncateSync(large, 1_048_577);
+	const root = statSync(stateRoot);
+	const snapshot = snapshotWatched(paths, { trackRetainedReceipts: true });
+	expect(snapshot.retainedReceipts?.identity).toBe(`${root.dev}:${root.ino}`);
+	expect([...snapshot.retainedReceipts!.files.keys()].sort()).toEqual([source, archive]);
+	for (const path of [source, archive]) {
+		const stat = statSync(path);
+		expect(snapshot.retainedReceipts?.files.get(path)).toBe(`1:${stat.dev}:${stat.ino}:${stat.mode}`);
+	}
+	expect(snapshot.entries.get(large)).toStartWith("file:600:meta:");
+	expect(snapshot.entries.has(nested)).toBe(true);
+	expect(snapshotWatched(paths).retainedReceipts).toBeUndefined();
+});
+
+darwinTest("WRITESET1 only credits the exact named archive and source, not lookalike writes inside the same window", () => {
+	const { home, stateRoot, paths } = operatorHome();
+	chmodSync(stateRoot, 0o700);
+	const source = join(stateRoot, RETAINED_RECEIPTS[0]!);
+	const archive = `${source}.gz`;
+	const foreign = join(stateRoot, RETAINED_ARCHIVES[1]!);
+	const bin = join(home, "fixture-bin");
+	const scratchRoot = join(home, "scratch");
+	mkdirSync(bin);
+	mkdirSync(scratchRoot);
+	const cli = join(import.meta.dir, "../../src/cli.ts");
+	mkdirSync(join(home, ".local", "bin"), { recursive: true });
+	writeFileSync(join(home, ".local", "bin", "omp-kit"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} "$@"\n`, { mode: 0o700 });
+	// Only the synthetic HOME participates; never list the operator's ovnfs checkouts.
+	writeFileSync(join(bin, "ovnfs"), "#!/bin/sh\nexit 3\n", { mode: 0o700 });
+	writeFileSync(join(bin, "lsof"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+	writeFileSync(source, "genuine old receipt", { mode: 0o600 });
+	utimesSync(source, 1, 1);
+	const before = snapshotWatched(paths, { trackRetainedReceipts: true });
+	const ownedPaths = operatorWatchedPaths(home, stateRoot, [{ path: stateRoot, names: name => name === RETAINED_RECEIPTS[0] }]);
+	const beforeOwned = snapshotWatched(ownedPaths, { trackRetainedReceipts: true });
+	expect(beforeOwned.entries.has(source)).toBe(false);
+	const invoke = (load: string) => runSync([process.execPath, cli, "service", "run", "scratch-reaper", "--json"], {
+		cwd: home, deadline_s: fixtureDeadlineS(20),
+		env: {
+			HOME: home, XDG_STATE_HOME: join(home, ".local", "state"), TMPDIR: home, OMP_KIT_SCRATCH_ROOTS: scratchRoot,
+			OMP_KIT_TEST_LABEL_NAMESPACE: `com.omp-kit.test.writeset${process.pid}`, OMP_KIT_LOAD_OVERRIDE: load,
+			PATH: `${fixtureLauncherTableBin()}:${bin}:${process.env.PATH ?? ""}`,
+		},
+	});
+	// A new keeper that skipped before starting its child must never activate
+	// the legacy gzip-only exception, even if there has been no successful run.
+	const skipped = invoke("1000/1");
+	expect(skipped.rc, new TextDecoder().decode(skipped.stdout)).toBe(4);
+	expect(services.readScratchRetentionProof(stateRoot, 0, Date.now())).toBeNull();
+	const startMs = Date.now();
+	const run = invoke("0/1");
+	expect(run.rc, new TextDecoder().decode(run.stdout)).toBe(0);
+	const bytes = readFileSync(archive);
+	writeFileSync(foreign, bytes, { mode: 0o600 });
+	const endMs = Date.now();
+	const receipt = services.readScratchRetentionProof(stateRoot, startMs, endMs);
+	expect(receipt?.outputs.map(output => output.archive)).toEqual([RETAINED_ARCHIVES[0]!]);
+	const after = snapshotWatched(paths, { trackRetainedReceipts: true });
+	const context = {
+		stateRoot, fence: runner.kitProducerFence(stateRoot, undefined, undefined, { retentionReceipts: true }),
+		retentionProof: { ...receipt!, startMs, endMs },
+	};
+	const attributed = runner.liveProducerPaths(before, after, context);
+	expect(attributed.has(archive)).toBe(true);
+	expect(attributed.has(source)).toBe(true);
+	const afterOwned = snapshotWatched(ownedPaths, { trackRetainedReceipts: true });
+	expect(runner.liveProducerPaths(beforeOwned, afterOwned, context).has(archive)).toBe(true);
+	expect(attributed.has(foreign)).toBe(false);
+	expect(runner.liveProducerPaths(before, after, { ...context, fence: operatorWriteFence(stateRoot) }).has(archive)).toBe(false);
+	expect(runner.liveProducerPaths(before, after, { ...context, fence: runner.kitProducerFence(stateRoot) }).has(source)).toBe(false);
+	expect(runner.liveProducerPaths(before, after, { ...context, retentionProof: null }).has(archive)).toBe(false);
+	const wrongRoot = { ...context, retentionProof: { ...context.retentionProof, physicalRoot: `${stateRoot}-other` } };
+	expect(runner.liveProducerPaths(before, after, wrongRoot).has(archive)).toBe(false);
+	const late = { ...context, retentionProof: { ...context.retentionProof, endMs: startMs - 1 } };
+	expect(runner.liveProducerPaths(before, after, late).has(archive)).toBe(false);
+	writeFileSync(`${archive}.new`, bytes, { mode: 0o600 });
+	renameSync(`${archive}.new`, archive);
+	const replaced = snapshotWatched(paths, { trackRetainedReceipts: true });
+	expect(runner.liveProducerPaths(before, replaced, context).has(archive)).toBe(false);
+	expect(runner.liveProducerPaths(before, replaced, context).has(source)).toBe(false);
+});
+
+test("WRITESET1 keeper receipt reader refuses unregistered, wrong-root and stale results", async () => {
+	const { stateRoot } = operatorHome();
+	const source = join(stateRoot, RETAINED_RECEIPTS[0]!);
+	writeFileSync(source, "old receipt", { mode: 0o600 });
+	utimesSync(source, 1, 1);
+	const startMs = Date.now();
+	const report = await retainStateLedgers(stateRoot, { maxAgeMs: 1000 });
+	const finishedMs = Date.now();
+	const jobs = join(stateRoot, "jobs");
+	mkdirSync(jobs, { mode: 0o700 });
+	const trustedRoot = services.scratchRetentionRoot(stateRoot);
+	expect(trustedRoot).not.toBeNull();
+	const retention = services.scratchRetentionWrites(services.KNOWN_JOBS["scratch-reaper"]!, trustedRoot!, "a".repeat(64), report);
+	expect(retention?.outputs).toEqual(report.receiptsArchived);
+	const legacyJob = { ...services.KNOWN_JOBS["scratch-reaper"]!, watchedWriteSet: undefined };
+	expect(services.scratchRetentionWrites(legacyJob, trustedRoot!, "a".repeat(64), report)).toBeNull();
+	expect(services.scratchRetentionWrites(services.KNOWN_JOBS["cache-retain"]!, trustedRoot!, "a".repeat(64), report)).toBeNull();
+	expect(services.scratchRetentionWrites(services.KNOWN_JOBS["scratch-reaper"]!, trustedRoot!, "a".repeat(64), { ...report, stateRoot: `${stateRoot}-other` })).toBeNull();
+	const path = join(jobs, "scratch-reaper.json");
+	const job = { started_at: new Date(startMs).toISOString(), finished_at: new Date(finishedMs).toISOString(), status: "COMPLETE", exit: 0, retention };
+	const writeReceipt = (content: unknown) => writeFileSync(path, JSON.stringify(content), { mode: 0o600 });
+	expect(services.readScratchRetentionProof(stateRoot, startMs, finishedMs)).toBeUndefined();
+	writeReceipt({});
+	expect(services.readScratchRetentionProof(stateRoot, startMs, finishedMs)).toBeNull();
+	writeReceipt({ ...job, retention: undefined });
+	expect(services.readScratchRetentionProof(stateRoot, startMs, finishedMs)).toBeUndefined();
+	writeReceipt(job);
+	expect(services.readScratchRetentionProof(stateRoot, startMs, finishedMs)).toEqual(retention);
+	expect(services.readScratchRetentionProof(stateRoot, finishedMs + 1, finishedMs + 1)).toBeNull();
+	writeReceipt({ ...job, retention: { ...retention, job: "cache-retain" } });
+	expect(services.readScratchRetentionProof(stateRoot, startMs, finishedMs)).toBeNull();
+	writeReceipt(job);
+	linkSync(path, join(jobs, "foreign.json"));
+	expect(services.readScratchRetentionProof(stateRoot, startMs, finishedMs)).toBeNull();
+});
+
+darwinTest("WRITESET1 the actual child kernel fence protects the source and keeper receipt without fencing the whole jobs directory", () => {
+	const { stateRoot } = operatorHome();
+	const jobs = join(stateRoot, "jobs");
+	mkdirSync(jobs);
+	const fence = runner.kitProducerFence(stateRoot, undefined, undefined, { retentionReceipts: true })!;
+	const sandboxed = (script: string, target: string) =>
+		runSync([fence.executable, "-p", fence.profile, "/bin/sh", "-c", script, "probe", target], { deadline_s: fixtureDeadlineS(30) });
+	const source = join(stateRoot, RETAINED_RECEIPTS[0]!);
+	const keeperReceipt = join(jobs, "scratch-reaper.json");
+	for (const target of [source, keeperReceipt]) {
+		writeFileSync(target, "original", { mode: 0o600 });
+		for (const script of ['printf x >> "$1"', 'printf x > "$1.tmp" && /bin/mv -f "$1.tmp" "$1"']) {
+			const run = sandboxed(script, target);
+			expect(run.rc).not.toBe(0);
+			expect(new TextDecoder().decode(run.stderr)).toContain("Operation not permitted");
+		}
+		expect(readFileSync(target, "utf8")).toBe("original");
+	}
+	expect(sandboxed('/bin/mv "$1" "$1.other"', jobs).rc).not.toBe(0);
+	expect(sandboxed('printf x > "$1"', join(jobs, "different.json")).rc).toBe(0);
 });
 
 darwinTest("ledger retention: Darwin denies child create, append and rename only for rooted gzip archives", () => {
