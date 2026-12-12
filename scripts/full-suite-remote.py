@@ -732,6 +732,11 @@ def plan(args: argparse.Namespace) -> int:
     for target, width, reason, _fallback in probes:
         say(f"worker {target}: " + (f"admitted, {width} slots" if width else f"not used: {reason}"))
     if args.require_role_fleet and len(widths) != len(targets):
+        missing = [fallback for _, width, _, fallback in probes if not width]
+        if missing and all(missing):
+            # Tiered callers already turn NO_WORKER into a retryable refusal, never a local run.
+            say(f"release fleet temporarily unavailable: only {len(widths)}/{len(targets)} workers ready; no tests started")
+            return NO_WORKER
         say(f"RELEASE_ROLE_DRIFT: only {len(widths)}/{len(targets)} workers verified; no tests started")
         return ROLE_REFUSED
     if not widths:
