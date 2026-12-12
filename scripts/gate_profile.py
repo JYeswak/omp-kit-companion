@@ -458,7 +458,8 @@ def collect_score(repo: Path, days: int, repairs_path: Path | None = None) -> di
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
     issues, sources = [], []
-    land_timing = dict(exact_published=0, timed=0, unrecorded=0, malformed=0)
+    land_timing = {"exact_published": 0, "timed": 0, "unrecorded": 0, "malformed": 0,
+                   "budget_s": BUDGETS["land-blocking"], "budget_breaches": 0}
     phase_samples = defaultdict(list)
 
     def in_window(raw):
@@ -535,6 +536,7 @@ def collect_score(repo: Path, days: int, repairs_path: Path | None = None) -> di
                             land_timing["malformed"] += 1
                             continue
                         land_timing["timed"] += 1
+                        land_timing["budget_breaches"] += row["timing_ms"]["total"] > land_timing["budget_s"] * 1000
                         for phase, elapsed in spans.items():
                             phase_samples[phase].append((elapsed, candidate, source))
                 elif row.get("event") in {"NOT_TIP", "TIP_MOVED_DURING_GATE"}:
@@ -596,7 +598,7 @@ def collect_score(repo: Path, days: int, repairs_path: Path | None = None) -> di
             "sources": sources, "issues": issues, "rows": rows,
             "land_timing": {**land_timing, "phases": rank_land_phases(phase_samples)}, "limits": [
                 "Real catches are only linked, content-verified witnesses. Zero verified catches is not proof of no catches.",
-                "Land spans are producer subphases, not command start to hosted readback; exceeding the budget is a lower bound.",
+                "Gate-to-hosted is a subphase; exact land totals use the command's measured wall time.",
                 "Exact land phase samples are advisory and never counted as extra gate runs.",
                 "Per-file and member seconds can overlap. Seconds/day is observed cost, not a guaranteed critical-path saving.",
                 "Stored qualification rows are historical telemetry, not revalidated release authority.",
@@ -616,7 +618,8 @@ def show_score(report: dict) -> None:
             print(f"- `{row['unit']}`: {row['reason']}; observed {row['measured_seconds_per_day']} s/day; "
                   f"{row['budget_breaches']} breaches; evidence: {', '.join(row['citations'][:3])}")
     land = report["land_timing"]
-    print(f"\n## Exact land timing ({land['timed']}/{land['exact_published']} published rows timed)")
+    print(f"\n## Exact land timing ({land['timed']}/{land['exact_published']} published rows timed; "
+          f"{land['budget_breaches']} over {land['budget_s']} s)")
     for row in land["phases"]:
         print(f"- `{row['phase']}`: p95 {row['p95_s']} s over {row['samples']} observations; "
               f"slowest {row['slowest_candidate'][:12]} ({row['max_s']} s)")

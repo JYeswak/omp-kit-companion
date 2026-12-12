@@ -500,14 +500,14 @@ class GateScoreTests(unittest.TestCase):
             common = {"version": 1, "at": now, "mode": "exact-parent", "event": "PUBLISHED",
                       "base": "0" * 40, "elapsed_ms": 35000}
             rows = [
-                dict(common, candidate="a" * 40, timing_ms={"total": 42000, "tip_lock": 4000,
+                dict(common, candidate="a" * 40, timing_ms={"total": 61000, "tip_lock": 4000,
                      "attempts": [{"admission": 16000, "parent_export": 2500}, {"admission": 5000, "publication": 8000}]}),
-                dict(common, candidate="b" * 40, timing_ms={"total": 18000, "tip_lock": 0,
+                dict(common, candidate="b" * 40, timing_ms={"total": 60000, "tip_lock": 0,
                      "attempts": [{"admission": 6000, "publication": 9000}]}),
                 dict(common, candidate="c" * 40),
-                dict(common, candidate="d" * 40, timing_ms={"total": 1000, "tip_lock": 0,
+                dict(common, candidate="d" * 40, timing_ms={"total": 65000, "tip_lock": 0,
                      "attempts": [{"admission": -4}]}),
-                dict(common, candidate="e" * 40, timing_ms={"total": 1000, "tip_lock": 0, "attempts": "not-a-list"}),
+                dict(common, candidate="e" * 40, timing_ms={"total": 66000, "tip_lock": 0, "attempts": "not-a-list"}),
                 dict(common, candidate="f" * 40, mode="patch"),
             ]
             path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
@@ -518,12 +518,17 @@ class GateScoreTests(unittest.TestCase):
             self.assertIn("land_timing", report)
             timing = report["land_timing"]
             self.assertEqual((timing["exact_published"], timing["timed"], timing["unrecorded"], timing["malformed"]), (5, 2, 1, 2))
+            self.assertEqual((timing.get("budget_s"), timing.get("budget_breaches")), (60, 1))
             phases = timing["phases"]
             self.assertEqual([row["phase"] for row in phases], ["total", "admission", "publication", "tip_lock", "parent_export"])
             self.assertEqual((phases[1]["samples"], phases[1]["p95_s"], phases[1]["slowest_candidate"]), (2, 21, "a" * 40))
             self.assertEqual((phases[-1]["samples"], phases[-1]["p95_s"]), (1, 2.5))
             ref = next(row for row in report["rows"] if row["unit"] == "land:gate-to-hosted")
             self.assertEqual((ref["runs"], ref["timed_runs"], ref["p95_s"]), (6, 6, 35))
+            human = run([sys.executable, PROFILE_SCRIPT, "--repo", str(repo), "--since", "1d"],
+                        cwd=ROOT, env=env, deadline_s=10)
+            self.assertEqual(human.rc, 0, human.stderr.decode())
+            self.assertIn("2/5 published rows timed; 1 over 60 s", human.stdout.decode())
 
 
 if __name__ == "__main__":
