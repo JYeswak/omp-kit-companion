@@ -49,6 +49,21 @@ SEQUENCE = [
     # `Revert` is matched by REVERT_SUBJECT at signals.py, and the bead stays out of the rework family counts
     # because its subject is neither FIRST nor REWORK_SUBJECT.
     ("2026-01-12T00:00:00Z", "src/rv.ts", "Revert \"feat(rv): a change that was withdrawn\"", "bead-rv"),
+    # hidden_failure needs BOTH a masking keyword in the bead's text and a corrective commit touching its files.
+    # `bead-hf` has the fix; `bead-nf` only mentions the word. Before this pair existed the signal fired on the
+    # bare keyword, which put 90 of 117 signals on beads with no commits at all.
+    ("2026-01-13T00:00:00Z", "src/hf.ts", "feat(hf): a change whose failure was masked", "bead-hf"),
+    ("2026-01-14T00:00:00Z", "src/hf.ts", "fix(hf): repair the masked failure", "bead-hf"),
+    ("2026-01-15T00:00:00Z", "src/nf.ts", "feat(nf): text mentions hidden but nothing was fixed", "bead-nf"),
+    # A corrective commit that touches a DIFFERENT file must not count. Without this the overlap test was
+    # vacuously true and `bead-dj` fired; that is the exact defect the same-files rule exists to prevent.
+    ("2026-01-16T00:00:00Z", "src/dj-a.ts", "feat(dj): a change whose failure was masked", "bead-dj"),
+    ("2026-01-17T00:00:00Z", "src/dj-b.ts", "fix(dj): repair something unrelated", "bead-dj"),
+    # A LATER non-corrective touch on the fix-only path must not retroactively satisfy the overlap. Unioning
+    # every non-corrective commit made this fire; only commits that precede the fix may count.
+    ("2026-01-18T00:00:00Z", "src/later-a.ts", "feat(lt): a change whose failure was masked", "bead-later"),
+    ("2026-01-19T00:00:00Z", "src/later-b.ts", "fix(lt): repair something unrelated", "bead-later"),
+    ("2026-01-20T00:00:00Z", "src/later-b.ts", "chore(lt): touch the fix-only path afterwards", "bead-later"),
     # Six commits over five paths, so the display cut (four commits, three paths) is actually exercised. Without
     # a bead this wide the `(+N more)` marker had no assertion and removing it changed nothing in the suite.
     ("2026-03-01T00:00:00Z", "src/w1.ts", "feat(w): the first of six", "bead-wide"),
@@ -116,6 +131,10 @@ BEADS = [
      "status": "open", "priority": 1, "labels": ["two"], "created_at": "2026-01-11T00:00:00Z",
      "updated_at": "2026-01-11T00:00:00Z", "issue_type": "bug"},
     {"id":"bead-rv","title":"a change that was withdrawn","description":"Revert of feat(rv); the work was thrown away","status":"closed","priority":1,"labels":["rv"],"created_at":"2026-01-12T00:00:00Z","updated_at":"2026-01-12T00:00:00Z","issue_type":"bug"},
+    {"id":"bead-hf","title":"a masked failure","description":"the failure was masked by a fixture and later fixed","status":"closed","priority":1,"labels":["hf"],"created_at":"2026-01-13T00:00:00Z","updated_at":"2026-01-14T00:00:00Z","issue_type":"bug"},
+    {"id":"bead-nf","title":"text that mentions hidden","description":"this text says hidden but no fix commit ever landed on it","status":"open","priority":2,"labels":["nf"],"created_at":"2026-01-15T00:00:00Z","updated_at":"2026-01-15T00:00:00Z","issue_type":"feature"},
+    {"id":"bead-dj","title":"a masked failure fixed on the wrong file","description":"the failure was masked and the corrective commit touches a file the bead never changed","status":"closed","priority":1,"labels":["dj"],"created_at":"2026-01-16T00:00:00Z","updated_at":"2026-01-17T00:00:00Z","issue_type":"bug"},
+    {"id":"bead-later","title":"a masked failure followed by an unrelated chore","description":"the corrective commit touches a file the bead had not changed before it, and a later chore touches that same file","status":"closed","priority":1,"labels":["lt"],"created_at":"2026-01-18T00:00:00Z","updated_at":"2026-01-20T00:00:00Z","issue_type":"bug"},
     {"id":"bead-wide","title":"six commits over five paths","description":"wide enough that the display must mark its cut","status":"closed","priority":2,"labels":["wide"],"created_at":"2026-03-01T00:00:00Z","updated_at":"2026-03-06T00:00:00Z","issue_type":"feature"},
     {"id":"bead-h1","title":"touch the churning file", "description": "chore(hot) touches src/hot.ts",
      "status": "closed", "priority": 3, "labels": ["hot"], "created_at": "2026-01-08T00:00:00Z",
