@@ -41,14 +41,24 @@ mkdir -p "$STATE" || exit 2
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P) || exit 2
 cd "$ROOT" || exit 2
 
-# Box e needs no corpus: it asserts that a missing tracker is refused.
+# Box e needs no corpus: it asserts that a missing tracker is refused, that nothing is written, and that
+# the refusal names the exact --beads path that was asked for. rc 2 alone is not enough: an argparse
+# error, or a fallback to the repository's default tracker, would also exit 2 without proving the
+# explicit input was honoured - and a clean checkout has no default tracker to fall back to, which is
+# the whole reason the acceptance names one.
 if [ "$BOX" = e ]; then
+	absent=$STATE/absent-tracker.jsonl
 	python3 scripts/beadstory/extract.py --repo "$ROOT" \
-		--beads "$STATE/absent-tracker.jsonl" --out "$STATE/never.jsonl" 2>"$STATE/e.err"
+		--beads "$absent" --out "$STATE/never.jsonl" 2>"$STATE/e.err"
 	rc=$?
 	if [ "$rc" -ne 2 ]; then printf 'replay e: expected rc 2, got %s\n' "$rc" >&2; exit 1; fi
 	if [ -e "$STATE/never.jsonl" ]; then printf 'replay e: refused but still wrote output\n' >&2; exit 1; fi
-	printf 'replay e: rc 2 and no output file, as required\n'
+	if ! grep -qxF "beadstory: $absent not found" "$STATE/e.err"; then
+		printf 'replay e: refusal did not name the exact absent --beads path\n  want: %s\n  got:  %s\n' \
+			"beadstory: $absent not found" "$(cat "$STATE/e.err")" >&2
+		exit 1
+	fi
+	printf 'replay e: rc 2, no output file, and the refusal names %s\n' "$absent"
 	exit 0
 fi
 
