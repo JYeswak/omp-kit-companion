@@ -2972,7 +2972,7 @@ export async function acquireLandTipLock(
 	};
 }
 
-async function landExactParentCommand(repo: string, request: ParsedCommand, holds: LandHoldScope): Promise<CliResult> {
+async function landExactParentCommand(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean): Promise<CliResult> {
 	const started = performance.now();
 	const attempts: ExactLandAttemptTiming[] = [];
 	// The tip lock serializes the parent read, gate, push, and exact hosted readback.
@@ -2991,7 +2991,7 @@ async function landExactParentCommand(repo: string, request: ParsedCommand, hold
 			lock.release();
 		};
 		try {
-			result = await landExactParentBody(repo, request, attempts, (event) => { published = event; }, releaseTipLock, holds);
+			result = await landExactParentBody(repo, request, attempts, (event) => { published = event; }, releaseTipLock, holds, ciScoped);
 		} finally {
 			releaseTipLock();
 			timing.total = performance.now() - started;
@@ -3038,7 +3038,7 @@ function landCandidateRefs(repo: string): string[] {
 /** One exact-parent land, plus the bounded rebase retry that LANDREBASE1 puts in front of a moving tip. */
 async function landExactParentBody(
 	repo: string, request: ParsedCommand, attempts: ExactLandAttemptTiming[], deferTipEvent: (event: PublishedLandTip) => void,
-	releaseTipLock: () => void, holds: LandHoldScope,
+	releaseTipLock: () => void, holds: LandHoldScope, ciScoped: boolean,
 ): Promise<CliResult> {
 	const attempt = (): Promise<CliResult> => {
 		const timing: ExactLandAttemptTiming = {};
@@ -3064,6 +3064,31 @@ async function landExactParentBody(
 		}
 		if (rebased.kind === "rebased") {
 			rebases.push(rebased.record);
+			// LANDAUTHCOMPOSE1 (Amber #122674, GapGrill #35333/#122461): :3211 computes a FRESH merge-tree of
+			// (old parent, fresh base, reviewed candidate), so :3227's commit is a different sha whose tree can
+			// carry inherited trunk changes as well as the candidate's own. A green hosted result for the
+			// ORIGINAL head therefore says nothing about this commit, and even a green result for THIS sha is
+			// not independent review of it: only a recorded non-author approval for this exact sha is. Any
+			// hosted read here would also be a second network call made while this land holds the tip lock,
+			// which adds delay to every waiter. So a CI-scoped repository records the successor's exact
+			// identity and stops immediately; the successor proceeds only through an explicit fresh land of
+			// that sha carrying its own approval and its own CI. A repository that declares no pull-request CI
+			// keeps the inapplicable semantics it has always had, because J-34 does not apply there.
+			if (ciScoped) {
+				const successorParent = git(repo, ["rev-parse", `${rebased.candidate}^`]);
+				const successorTree = git(repo, ["rev-parse", `${rebased.candidate}^{tree}`]);
+				const identity = {
+					candidate: rebased.candidate,
+					parent: successorParent.code === 0 ? successorParent.out.trim() : null,
+					tree: successorTree.code === 0 ? successorTree.out.trim() : null,
+					base: rebased.record.base,
+					root_candidate: candidate,
+				};
+				// ExactHeadAuthorityReview #123014: keep refused()'s data (overall, check) — src/commands.ts:547
+				// requires them — and carry the successor as an added key, not a replacement of the whole shape.
+				const held = refused("LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW", `The tip moved under ${candidate.slice(0, 12)}, so that reviewed commit was re-parented onto ${rebased.record.base.slice(0, 12)} as a NEW commit ${rebased.candidate} (parent ${identity.parent ?? "unreadable"}, tree ${identity.tree ?? "unreadable"}). The re-parent reuses a fresh merge-tree, so this successor is not the commit anyone approved: it carries inherited trunk changes as well as the reviewed patch, and it has no non-author approval and no CI of its own. Nothing was published and no remote read was made for it.`, `The successor is held at refs/omp-kit/land-candidates/${rebased.candidate}. Land it explicitly, and only after a non-author has approved THIS sha and CI has run on it: \`omp-kit pr open\` for ${rebased.candidate.slice(0, 12)}, then \`omp-kit land --exact-parent ${rebased.candidate}\`. The original approval and the range-diff identity do not authorize it.`);
+				return { ...held, data: { ...held.data, exact_parent_rebase_successor: identity } };
+			}
 			flags = new Map(flags).set("--exact-parent", rebased.candidate);
 		}
 		result = await attempt();
@@ -3689,8 +3714,14 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 		const named = request.flags.get("--exact-parent");
 		const resolved = typeof named === "string" ? git(repo, ["rev-parse", "--verify", `${named.trim()}^{commit}`]) : null;
 		const candidate = resolved !== null && resolved.code === 0 ? resolved.out.trim() : null;
+		// Whether a CI reading exists at all decides what a re-parent may do later: in a repository that
+		// declares no pull-request CI (J-34 inapplicable) a rebase keeps its historical behaviour, and in a
+		// CI-scoped one a re-parent must stop with a typed HOLD. Capture it here, where the reading already
+		// happened, so the rebase path never makes a second remote call while holding the tip lock.
+		let ciScoped = false;
 		if (candidate !== null) {
 			const prCi = prCiForCommit(repo, candidate);
+			ciScoped = prCi.state !== "not-applicable";
 			if (prCi.state === "not-applicable") {
 				const ledger = recordPrCi(repo, prCi, "land-dispatch-exact-parent");
 				console.error(`omp-kit land: J-2026-12-11-34 does not apply to ${candidate.slice(0, 12)}: ${prCi.detail}${ledger === null ? "" : ` (recorded at ${ledger})`}`);
@@ -3715,7 +3746,7 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 				recordPrCi(repo, prCi, "land-dispatch-exact-parent");
 			}
 		}
-		return landExactParentCommand(repo, request, holds);
+		return landExactParentCommand(repo, request, holds, ciScoped);
 	}
 	if (request.flags.get("--patch") !== undefined) { console.error("omp-kit land: --patch is a legacy recovery route and is exempt from J-2026-12-11-34; it mints its commit in this run, so no pull request can carry it. J-34 work goes through `omp-kit pr open` and land --exact-parent."); return landPatchCommand(repo, request, holds); }
 	if (request.flags.get("--review") !== undefined || request.flags.get("--bead") !== undefined) { console.error("omp-kit land: --review/--bead is a legacy recovery route and is exempt from J-2026-12-11-34; it mints its commit in this run, so no pull request can carry it. J-34 work goes through `omp-kit pr open` and land --exact-parent."); return landReviewOwned(repo, request, defaultLandReviewDeps, holds); }
