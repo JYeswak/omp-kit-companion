@@ -27,7 +27,7 @@ import { type AttestedReservation } from "./fleet-guard/git.ts";
 import { readBoardHoldsSync } from "./fleet-guard/board-read.ts";
 import { BoardReservations, globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { reservationPatternCovers } from "./fleet-guard/reservations.ts";
-import { reapLandedCheckouts, listOvnfsCheckouts, diffOvnfsCheckout, detachInheritedOvnfsRefLocks } from "./ovnfs-checkouts.ts";
+import { reapLandedCheckouts, listOvnfsCheckouts, diffOvnfsCheckout, detachInheritedOvnfsRefLocks, ovnfsLaunchEnvironment } from "./ovnfs-checkouts.ts";
 import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } from "./verify.ts";
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
@@ -3316,6 +3316,13 @@ async function landExactParentAttempt(
 	const paths = candidateTouchedPaths(repo, candidate);
 	if (paths === null || paths.length === 0)
 		return refused("LAND_EXACT_PARENT_PATHS_UNREADABLE", "The commit's file list is empty or could not be read", "Name a reviewed commit that changes files; nothing was created or published.");
+	let checkoutEnv: Record<string, string> | undefined;
+	try {
+		checkoutEnv = ovnfsLaunchEnvironment(repo, "ovnfs", gitEnvironment());
+	} catch (error) {
+		return refused("OVNFS_DAEMON_AMBIGUOUS", error instanceof Error ? error.message : String(error),
+			"Use the operator's configured ovnfs state and mount; no checkout was created or published.");
+	}
 	const owner = await holds.acquire(paths, "land --exact-parent");
 	if ("error" in owner) return owner.error;
 	const body = git(repo, ["show", "-s", "--format=%B", candidate]);
@@ -3353,7 +3360,7 @@ async function landExactParentAttempt(
 	const checkoutAdmission = admitTrackedTree(repo, candidate);
 	if (!checkoutAdmission.allowed)
 		return refused(checkoutAdmission.code, `The private checkout ${name} was not created: ${checkoutAdmission.detail}`, "Free disk (sbh) or land after freeing space; nothing was published.");
-	const ovnfs = (args: string[]) => kitlibRun(["ovnfs", ...args], { cwd: repo, env: gitEnvironment(), deadline_s: 120, max_output_bytes: 64 * 1024 });
+	const ovnfs = (args: string[]) => kitlibRun(["ovnfs", ...args], { cwd: repo, env: checkoutEnv, deadline_s: 120, max_output_bytes: 64 * 1024 });
 	let checkout: string;
 	try {
 		const created = await ovnfs(["new", "--name", name, "--rev", candidate]);

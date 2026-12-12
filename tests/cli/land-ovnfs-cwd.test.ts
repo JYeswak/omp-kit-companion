@@ -25,6 +25,9 @@ function writeOvnfs(fakeBin: string): void {
 	const script = [
 		"#!/bin/sh",
 		'case "$1" in',
+		"  status)",
+		'    test -z "${OVNFS_STATE:-}${OVNFS_MOUNT:-}${XDG_STATE_HOME:-}" || exit 2',
+		'    printf \'{"version":5,"state":"%s","mount":"%s","socket":"%s/admin.sock"}\\n\' "$FIXTURE_OVNFS_STATE" "$OVNFS_COPY_ROOT" "$FIXTURE_OVNFS_STATE" ;;',
 		"  new)",
 		'    shift; name=""; rev=""',
 		'    while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift 2 ;; --rev) rev="$2"; shift 2 ;; *) shift ;; esac; done',
@@ -73,7 +76,8 @@ function setup(gateLog: string) {
 	const state = join(scratch, `cwd-ovnfs-state-${id}`);
 	mkdirSync(join(state, "git"), { recursive: true });
 	const hold = [{ agent: "DarkFern", path: "reviewed.txt", exclusive: true, remaining_seconds: 3600 }];
-	return { id, work, bare, base, reviewed, fakeBin, hold, state, env: { OVNFS_COPY_ROOT: copyRoot, OVNFS_STATE: state } };
+	return { id, work, bare, base, reviewed, fakeBin, hold, state,
+		env: { OVNFS_COPY_ROOT: copyRoot, OVNFS_STATE: state, FIXTURE_OVNFS_STATE: state } };
 }
 
 /** An ovnfs-style checkout of `work`: its git dir lives under the ovnfs state root, and its git config names the checkout and its source. */
@@ -111,7 +115,12 @@ test("LANDCWD1 land started inside an ovnfs checkout gates and publishes from th
 	const fixture = setup(gateLog);
 	const checkout = checkoutOf(fixture, fixture.work);
 	const env = commandEnvironment(fixture.work, fixture.hold, { amDir: fixture.fakeBin, gitEnv: fixture.env });
-	const result = await landIn(checkout, env, [["--exact-parent", fixture.reviewed], ["--apply", true], ["--yes", true]]);
+	const flags: [string, string | true][] = [["--exact-parent", fixture.reviewed], ["--apply", true], ["--yes", true]];
+	const refused = await landIn(checkout, { ...env, OVNFS_MOUNT: join(scratch, "other-mount") }, flags);
+	expect(refused.errors?.[0]?.code).toBe("OVNFS_DAEMON_AMBIGUOUS");
+	expect(remoteHead(fixture.work)).toBe(fixture.base);
+	expect(readdirSync(fixture.env.OVNFS_COPY_ROOT)).toEqual([]);
+	const result = await landIn(checkout, env, flags);
 	expect(result.code, JSON.stringify(result)).toBe(0);
 	expect(result.data).toMatchObject({ overall: "PUSHED" });
 	expect(remoteHead(fixture.work)).toBe(fixture.reviewed);

@@ -33,6 +33,7 @@ import type { BeadPacketInput, PacketRole } from "./bead-packet.ts";
 import type { ParsedCommand } from "./cli.ts";
 import { PIPELINE_LAND_ENV, readBreakGlassRows } from "./land.ts";
 import type { BreakGlassRow } from "./land.ts";
+import { ovnfsLaunchEnvironment } from "./ovnfs-checkouts.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openChain, secondReviewGateProblem } from "./high-risk-review.ts";
 import type { SecondReviewChain } from "./high-risk-review.ts";
@@ -432,9 +433,17 @@ interface ChildRun {
 }
 
 async function sh(argv: string[], opts: { cwd?: string; env: Env; timeoutS: number; stdin?: string }): Promise<ChildRun> {
+	let env: Env | undefined = opts.env;
+	const ovnfs = bin(opts.env, "PIPELINE_OVNFS", "ovnfs");
+	if (argv[0] === ovnfs) {
+		try { env = ovnfsLaunchEnvironment(opts.cwd, ovnfs, env); }
+		catch (error) {
+			return { rc: 2, stdout: "", stderr: error instanceof Error ? error.message : String(error), timedOut: false };
+		}
+	}
 	const result = await run(argv, {
 		cwd: opts.cwd,
-		env: opts.env,
+		env,
 		deadline_s: opts.timeoutS,
 		max_output_bytes: 4 << 20,
 		...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
