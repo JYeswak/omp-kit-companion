@@ -84,7 +84,7 @@ test("TERNBIGID1: command decoding and runtime identity retain exact pane string
 	resetJournals();
 	for (const id of [first, second]) {
 		const { io } = fixtureIo(id);
-		expect(resolveTernWindow(seat(id), io, {})).toMatchObject({ ok: true });
+		expect(resolveTernWindow(seat(id), io, { TERN_PANE: id })).toMatchObject({ ok: true });
 		expect(await identifyTernSeat(seat(id), io)).toMatchObject({ status: "IDENTIFIED", agent: "BigIdSeat", runtimeBinding: { paneId: id } });
 	}
 });

@@ -49,7 +49,7 @@ addressing for the fleet window. daemonSocket pins the daemon connection
 export type TernWindowResolution =
 	| { ok: true; kind: "key"; windowKey: string; daemonSocket: string | null }
 	| { ok: true; kind: "default"; daemonSocket: string | null }
-	| { ok: false; code: "PLANE_SEAT_UNBOUND"; reason: string };
+	| { ok: false; code: "PLANE_SEAT_UNBOUND" | "TERN_WINDOW_UNBOUND"; reason: string };
 
 export interface TernRuntimeBinding {
 	sessionId: string;
@@ -401,12 +401,9 @@ export function resolveDaemonSocket(env: Record<string, string | undefined> = pr
 }
 
 
-/** Resolve the window a seat's effects address (ompkit-kdbz.2.16). Structural
-defects refuse before any command runs. Otherwise the addressed window's own
-`inspect` snapshot must list the configured session: explicit keys verify
-with `--window KEY`, empty keys verify without the flag (Tern's documented
-default/first window). Anything else is PLANE_SEAT_UNBOUND, never a blind
-send: callers build send argv only from an ok resolution. */
+/** The addressed window must list the configured session. An unscoped caller
+discovers and pins the unique local desktop; a native selector still wins.
+Discovery alone never authorizes a seat or a send. */
 export function resolveTernWindow(
 	seat: TernSeatBinding,
 	io: TernObserverIo,
@@ -421,13 +418,14 @@ export function resolveTernWindow(
 	const socket = resolveDaemonSocket(env);
 	const runEnv = socket === null ? undefined : { TERN_DAEMON_SOCKET: socket };
 	const explicit = typeof seat.windowKey === "string" && seat.windowKey.trim() !== "";
-	let raw: { code: number; out: string };
+	let inspected: WindowInspect;
 	try {
-		raw = io.run(explicit ? ["tern", "--window", seat.windowKey, "inspect", "--json"] : ["tern", "inspect", "--json"], runEnv);
+		inspected = inspectTernWindow(argv => io.run(argv, runEnv), env, "tern", explicit ? seat.windowKey : "");
 	} catch {
-		return { ok: false, code: "PLANE_SEAT_UNBOUND",
-			reason: explicit ? "window key did not address a live window" : "default Tern window did not resolve" };
+		return { ok: false, code: "PLANE_SEAT_UNBOUND", reason: "Tern window inspection failed" };
 	}
+	if (!inspected.ok) return inspected;
+	const { snapshot: raw, prefix } = inspected;
 	const decoded = parseJson(raw.out);
 	const root = "error" in decoded ? null : objectValue(decoded.value);
 	const paneId = ternPaneId(seat.pane)!;
@@ -441,7 +439,7 @@ export function resolveTernWindow(
 			: `no session or tab named ${seat.session} in this window`;
 		return { ok: false, code: "PLANE_SEAT_UNBOUND", reason: explicit ? `window key did not address a window where ${why}` : why };
 	}
-	return explicit ? { ok: true, kind: "key", windowKey: seat.windowKey, daemonSocket: socket }
+	return prefix[1] === "--window" ? { ok: true, kind: "key", windowKey: prefix[2]!, daemonSocket: socket }
 		: { ok: true, kind: "default", daemonSocket: socket };
 }
 
@@ -459,6 +457,7 @@ export function ternWindowEnv(resolution: Extract<TernWindowResolution, { ok: tr
 // TERNID1: the lossless decoder lives in extensions/tern-json.ts so unbundled extensions can share it.
 export { parseTernJson } from "../extensions/tern-json.ts";
 import { parseTernJson } from "../extensions/tern-json.ts";
+import { inspectTernWindow, type WindowInspect } from "./tern-window.ts";
 
 function parseJson(raw: unknown): { value: unknown } | { error: string } {
 	if (typeof raw !== "string") return { value: raw };
@@ -1224,8 +1223,8 @@ function addProcessStart(io: Pick<TernObserverIo, "run">, process: TernProcessRe
 }
 
 /** Observe only the foreground OMP incarnation, without returning its environment. */
-export function readTernForegroundSync(io: Pick<TernObserverIo, "run">, paneId: string): TernProcessResult {
-	const result = runCommand(io, ["tern", "process", paneId, "--json"], "process");
+export function readTernForegroundSync(io: Pick<TernObserverIo, "run">, paneId: string, prefix: readonly string[] = ["tern"]): TernProcessResult {
+	const result = runCommand(io, [...prefix, "process", paneId, "--json"], "process");
 	return "error" in result ? { status: "UNKNOWN", reason: result.error }
 		: addProcessStart(io, parseTernProcess(result.value, "/", paneId));
 }

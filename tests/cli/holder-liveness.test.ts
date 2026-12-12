@@ -147,7 +147,7 @@ test("sources: one probe reads seats, mail and reservations together", () => {
 	writeFileSync(join(folder, "tern-11"), "SeatOne\n");
 	const root = mailStore(join(base, "mail-2"));
 	const read = readLivenessSources({
-		home, env: { AGENT_MAIL_STORAGE_ROOT: root },
+		home, env: { AGENT_MAIL_STORAGE_ROOT: root, TERN_PANE: "11" },
 		run: argv => argv[0] === "tern" ? { code: 0, stdout: TERN, stderr: "" } : { code: 1, stdout: "", stderr: "no server running" },
 	}, NOW);
 	expect(holderVerdict("SeatOne", read, NOW).liveness).toBe("LIVE");

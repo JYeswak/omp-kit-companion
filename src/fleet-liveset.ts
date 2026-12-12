@@ -5,6 +5,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { parseTernJson } from "../extensions/tern-json.ts";
 import { tmuxSocketArgs } from "./tmux-socket.ts";
 import { defaultTernIo, locateBlock, readTernForegroundSync, resolveDaemonSocket, ternPaneId } from "./plane-tern.ts";
+import { inspectTernWindow } from "./tern-window.ts";
 
 export const LIVESET_FILENAME = "fleet-liveset.v1.json";
 export const LIVESET_REMEDIATION = "Review the exact target and operator decision with `omp-kit fleet liveset --json`; no wake was sent.";
@@ -119,10 +120,11 @@ function observeTern(env: NodeJS.ProcessEnv): { rows: Observation[]; errors: str
 	const io = defaultTernIo();
 	const run = (argv: string[], overrides?: Record<string, string>) => io.run(argv,
 		{ ...(socket !== null ? { TERN_DAEMON_SOCKET: socket } : {}), ...overrides });
-	const inspected = run(["tern", "inspect", "--json"]);
+	const inspected = inspectTernWindow(run, env);
+	if (!inspected.ok) return { rows: [], errors: [`${inspected.code}: ${inspected.reason}`] };
 	let root: Record<string, unknown> | null = null;
-	if (inspected.code === 0) {
-		try { root = record(parseTernJson(inspected.out)); } catch { /* malformed native response is incomplete */ }
+	if (inspected.snapshot.code === 0) {
+		try { root = record(parseTernJson(inspected.snapshot.out)); } catch { /* malformed native response is incomplete */ }
 	}
 	if (!Array.isArray(root?.sessions) || !Array.isArray(root.panes)) return { rows: [], errors: ["Tern inspect did not return a readable sessions and panes inventory"] };
 	const rows: Observation[] = [];
@@ -145,7 +147,7 @@ function observeTern(env: NodeJS.ProcessEnv): { rows: Observation[]; errors: str
 			errors.push(`Cannot bind ${seat} to a unique Tern tab`);
 			continue;
 		}
-		const result = readTernForegroundSync({ run }, id);
+		const result = readTernForegroundSync({ run }, id, inspected.prefix);
 		if (result.status === "FOUND") {
 			const cwd = livesetProject(result.foreground.cwd);
 			rows.push({ seat, project: cwd, agent: result.foreground.agentName ?? null });

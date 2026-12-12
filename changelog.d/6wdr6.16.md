@@ -1,0 +1,1 @@
+- Headless Tern reads now use the unique local desktop window instead of an unrelated first window. Explicit pane and window selectors still win; missing or ambiguous desktop evidence is reported rather than treated as an empty fleet. Use `omp-kit fleet tern-window --json` to read the same desktop key from a script.
