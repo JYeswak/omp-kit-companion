@@ -147,8 +147,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     lines = [f"{payload['bead']}  {payload['title']}", f"  at {payload['at']}  status {payload['status']}"]
-    lines.append(f"  commits ({len(commits)}): " + (", ".join(c["sha"] for c in commits[:4]) or "none linked"))
-    lines.append(f"  paths ({len(paths)}): " + (", ".join(sorted(paths)[:3]) or "none named"))
+    # A list cut to four out of twenty-nine read as a complete list: `commits (29): a, b, c, d` looks like all
+    # of them. `brief` already marks its cut; this says how many are hidden, which is the difference between a
+    # summary and a wrong count.
+    shown_commits = [c["sha"] for c in commits[:4]]
+    lines.append(f"  commits ({len(commits)}): "
+                 + (", ".join(shown_commits) + (f" (+{len(commits) - 4} more)" if len(commits) > 4 else "")
+                    or "none linked"))
+    shown_paths = sorted(paths)[:3]
+    lines.append(f"  paths ({len(paths)}): "
+                 + (", ".join(shown_paths) + (f" (+{len(paths) - 3} more)" if len(paths) > 3 else "")
+                    or "none named"))
     if prior:
         lines.append(f"  what we did here - earlier artifacts that introduced those paths ({len(prior)}):")
         for row in prior:

@@ -495,6 +495,10 @@ def arc_report(story: list[dict], signals: list[dict]) -> dict:
     for artifact in story:
         if artifact["kind"] != "bead":
             continue
+        # A bead with no dotted prefix is grouped under its own id, which the fixture pins deliberately: an
+        # undotted bead with 16 corrective commits is worth surfacing. But calling that a "family" contradicted
+        # `extract --for`, which correctly reports `family: null` for the same id. The grouping stays and the
+        # row says `single_bead`, so a reader is not told a lone bead has a family it does not have.
         match = FAMILY.match(artifact["id"])
         key = match.group(1) if match else artifact["id"]
         family = families.setdefault(key, {"family": key, "members": 0, "reworked_beads": 0,
@@ -541,6 +545,11 @@ def arc_report(story: list[dict], signals: list[dict]) -> dict:
             if subject:
                 family.setdefault("_subjects", {})[subject] = family.setdefault("_subjects", {}).get(subject, 0) + 1
     for family in families.values():
+        # `single_bead` is a membership fact, not a shape fact: a family's ROOT is undotted by definition
+        # (`bead-fam` has children `bead-fam.1` and `.2`), so keying the flag off the id's shape marked real
+        # families as lone beads. One member is the only thing that makes a group one bead.
+        if family["members"] == 1:
+            family["single_bead"] = True
         counted = family.pop("_subjects", {})
         family["top_corrective_subjects"] = [subject for subject, _ in
                                             sorted(counted.items(), key=lambda item: (-item[1], item[0]))[:5]]
