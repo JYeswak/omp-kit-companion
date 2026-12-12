@@ -199,8 +199,17 @@ export const LAND_DEFAULT_TIMEOUT_MS = Math.round(fixtureDeadlineS(Math.max(5, L
 // still under the 30 s land command floor and the case default, so a hung git reports its own deadline.
 const GIT_FIXTURE_FLOOR_S = 20;
 
+// FIXTUREHERMETIC1: the operator's global init.templatedir installs a commit-msg
+// verification-level gate that refuses this fixture's throwaway subjects. The template
+// build passes an explicit empty templates directory, so its `init` and `clone` never
+// copy operator hooks into the fixture repos every copy inherits
+// (the house form: tests/pipeline/harness.ts, claude-save.test.ts). The flag stays
+// unmasked on every call so a client's `git -c init.templatedir=...` wins as it always did.
+const FIXTURE_TEMPLATES = join(ownedTmp("land1-git-templates").path, "empty");
+mkdirSync(FIXTURE_TEMPLATES, { recursive: true });
+
 export function git(cwd: string, args: string[], planted = false): string {
-	const gitArgv = ["git", "-c", "user.name=LAND1 test", "-c", "user.email=land1@example.invalid", ...args];
+	const gitArgv = ["git", "-c", `init.templatedir=${FIXTURE_TEMPLATES}`, "-c", "user.name=LAND1 test", "-c", "user.email=land1@example.invalid", ...args];
 	const env: Record<string, string> = { GIT_TERMINAL_PROMPT: "0" };
 	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] ??= value;
 	const run = runFixture(gitArgv, { cwd, env, label: `git ${args[0]}`, floor_s: GIT_FIXTURE_FLOOR_S,
@@ -253,6 +262,9 @@ try {
 	// which a kit checkout never shows as untracked. The fixture repository ignores it itself, as the kit's
 	// own .gitignore does, instead of borrowing the caller's global excludes: a hermetic suite HOME has none,
 	// and then `git status` grew a `?? var/` line that no land change caused.
+	// A bare template under an explicit empty init.templatedir has no hooks/ to clone, and fixture
+	// helpers install their own hooks in the work tree and in each bare origin: both keep an empty one.
+	mkdirSync(join(templateWork, ".git", "hooks"), { recursive: true });
 	mkdirSync(join(templateWork, ".git", "info"), { recursive: true });
 	writeFileSync(join(templateWork, ".git", "info", "exclude"), "/var/agent-tmp/\n", { flag: "a" });
 	mkdirSync(join(templateWork, "var", "agent-tmp"), { recursive: true });
@@ -290,6 +302,7 @@ export function fixture(): Fixture {
 	const bare = join(scratch, `origin-${id}.git`);
 	const work = join(scratch, `work-${id}`);
 	copyTreeSync(templateBare, bare);
+	mkdirSync(join(bare, "hooks"), { recursive: true });
 	copyTreeSync(templateWork, work);
 	const configPath = join(work, ".git", "config");
 	const config = readFileSync(configPath, "utf8");
