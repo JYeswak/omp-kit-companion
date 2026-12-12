@@ -32,6 +32,7 @@ import {
 	INTAKE_DELIVER_HOUR_MS,
 	type DeliverDeps,
 	type DeliverResult,
+	type IntakeCountRow,
 	type IntakeHourlyCounts,
 } from "./intake-deliver.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
@@ -93,7 +94,7 @@ function fail(action: IntakeVerbResult["action"], seat: string, stdout: string, 
 }
 
 function countForRepo(repo: string, nowMs: number): { counts: IntakeHourlyCounts; countsLine: string } {
-	let rows;
+	let rows: IntakeCountRow[];
 	try {
 		rows = readIntakeRows(repo);
 	} catch {

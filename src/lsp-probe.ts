@@ -172,7 +172,7 @@ export interface LspProbeReport {
 	elapsed_ms: number;
 }
 
-interface LoopbackModelServer { port: number; stop(closeActiveConnections?: boolean): void }
+interface LoopbackModelServer { port: number | undefined; stop(closeActiveConnections?: boolean): void }
 interface OmpProbeProcess {
 	pid: number;
 	exitCode: number | null;
@@ -666,9 +666,10 @@ export async function probeLspReadiness(input: LspProbeInput): Promise<LspProbeR
 				return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } });
 			},
 		});
-		if (!Number.isInteger(mockServer.port) || mockServer.port < 1) throw new Error("mock provider did not bind an ephemeral loopback port");
+		const boundPort = mockServer.port;
+		if (boundPort === undefined || !Number.isInteger(boundPort) || boundPort < 1) throw new Error("mock provider did not bind an ephemeral loopback port");
 		writeFileSync(join(template, "models.yml"), [
-			"providers:", "  mock:", `    baseUrl: http://127.0.0.1:${mockServer.port}/v1`, "    apiKey: sk-omp-kit-lsp-probe", "    api: openai-completions",
+			"providers:", "  mock:", `    baseUrl: http://127.0.0.1:${boundPort}/v1`, "    apiKey: sk-omp-kit-lsp-probe", "    api: openai-completions",
 			"    models:", "      - id: mock", "        name: mock", "        supportsTools: true", "        contextWindow: 128000", "        maxTokens: 4096", "",
 		].join("\n"), { mode: 0o600 });
 		for (const name of ["config.yml", "models.yml"]) {

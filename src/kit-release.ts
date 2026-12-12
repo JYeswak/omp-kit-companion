@@ -31,6 +31,20 @@ const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 const hash = (value: unknown) => sha256(Buffer.from(JSON.stringify(value, (_key, item: unknown) => record(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : item)));
 const fail = (reason: string): never => { throw new Error(reason); };
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+// The toolchain does not narrow across a fail() guard, so validated shapes
+// are re-asserted through these helpers (throw-inline narrows; fail() does not).
+const assertRecord: (value: unknown, reason: string) => asserts value is Record<string, unknown> = (value, reason) => {
+ if (!record(value)) fail(reason);
+};
+const assertSafeName: (name: unknown, reason: string) => asserts name is string = (name, reason) => {
+ if (!safeName(name)) fail(reason);
+};
+const assertArray: (value: unknown, reason: string) => asserts value is unknown[] = (value, reason) => {
+ if (!Array.isArray(value)) fail(reason);
+};
+const assertPlan: (plan: KitReleasePreview, reason: string) => asserts plan is KitReleasePlan = (plan, reason) => {
+ if (plan.exitCode !== 0) fail(reason);
+};
 const digest = (value: unknown): value is string => isSha256Hex(value);
 const version = (value: unknown): value is string => {
  if (typeof value !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(value)) return false;
@@ -41,10 +55,16 @@ const safeName = (name: unknown): name is string => typeof name === "string" && 
 
 /** Schema v1 is intentionally closed: producers and consumers must agree before publishing. */
 export function validateReleaseIndex(value: unknown): ReleaseIndex {
- if (!record(value) || Object.keys(value).sort().join(",") !== "assets,schema_version,source_tag,version" || value.schema_version !== RELEASE_SCHEMA_VERSION || !version(value.version) || value.source_tag !== `v${value.version}` || !record(value.assets) || !Object.keys(value.assets).length) fail("INVALID_RELEASE_INDEX");
- for (const [key, raw] of Object.entries(value.assets)) {
-  if (!record(raw) || Object.keys(raw).sort().join(",") !== "arch,filename,libc,manifest_sha256,os,sha256" || !["darwin", "linux"].includes(raw.os as string) || !["arm64", "x64"].includes(raw.arch as string) || !["none", "gnu", "musl"].includes(raw.libc as string) || (raw.os === "darwin") !== (raw.libc === "none") || key !== `${raw.os}-${raw.arch}-${raw.libc}`) fail("ASSET_PLATFORM_MISMATCH");
-  if (!safeName(raw.filename) || raw.filename.includes("/") || !/\.tar(?:\.gz)?$/.test(raw.filename) || !digest(raw.sha256) || !digest(raw.manifest_sha256)) fail("INVALID_RELEASE_ASSET");
+ assertRecord(value, "INVALID_RELEASE_INDEX");
+ if (Object.keys(value).sort().join(",") !== "assets,schema_version,source_tag,version" || value.schema_version !== RELEASE_SCHEMA_VERSION || !version(value.version) || value.source_tag !== `v${value.version}`) fail("INVALID_RELEASE_INDEX");
+ const assets: unknown = value.assets;
+ assertRecord(assets, "INVALID_RELEASE_INDEX");
+ if (Object.keys(assets).length === 0) fail("INVALID_RELEASE_INDEX");
+ for (const [key, raw] of Object.entries(assets)) {
+  assertRecord(raw, "ASSET_PLATFORM_MISMATCH");
+  if (Object.keys(raw).sort().join(",") !== "arch,filename,libc,manifest_sha256,os,sha256" || !["darwin", "linux"].includes(raw.os as string) || !["arm64", "x64"].includes(raw.arch as string) || !["none", "gnu", "musl"].includes(raw.libc as string) || (raw.os === "darwin") !== (raw.libc === "none") || key !== `${raw.os}-${raw.arch}-${raw.libc}`) fail("ASSET_PLATFORM_MISMATCH");
+  const filename: unknown = raw.filename;
+  if (!safeName(filename) || filename.includes("/") || !/\.tar(?:\.gz)?$/.test(filename) || !digest(raw.sha256) || !digest(raw.manifest_sha256)) fail("INVALID_RELEASE_ASSET");
  }
  return value as ReleaseIndex;
 }
@@ -97,15 +117,21 @@ export function parseReleaseIndexJson(raw: string): ReleaseIndex {
 }
 
 export function validateReleaseManifest(value: unknown): ReleaseManifest {
- if (!record(value)) fail("INVALID_RELEASE_MANIFEST");
+ assertRecord(value, "INVALID_RELEASE_MANIFEST");
  const keys = Object.keys(value).sort().join(",");
- if (keys !== "files,schema_version,source_tag,version" || value.schema_version !== RELEASE_SCHEMA_VERSION || !version(value.version) || value.source_tag !== `v${value.version}` || !Array.isArray(value.files) || !value.files.length) fail("INVALID_RELEASE_MANIFEST");
+ if (keys !== "files,schema_version,source_tag,version" || value.schema_version !== RELEASE_SCHEMA_VERSION || !version(value.version) || value.source_tag !== `v${value.version}`) fail("INVALID_RELEASE_MANIFEST");
+ const files: unknown = value.files;
+ assertArray(files, "INVALID_RELEASE_MANIFEST");
+ if (files.length === 0) fail("INVALID_RELEASE_MANIFEST");
  let previous = "";
- for (const entry of value.files) {
-  if (!record(entry) || Object.keys(entry).sort().join(",") !== "path,sha256" || !safeName(entry.path) || entry.path === RELEASE_MANIFEST_NAME || !digest(entry.sha256) || entry.path <= previous) fail("INVALID_RELEASE_MANIFEST");
-  previous = entry.path;
+ for (const entry of files) {
+  assertRecord(entry, "INVALID_RELEASE_MANIFEST");
+  assertSafeName(entry.path, "INVALID_RELEASE_MANIFEST");
+  const path: string = entry.path;
+  if (Object.keys(entry).sort().join(",") !== "path,sha256" || path === RELEASE_MANIFEST_NAME || path <= previous || !digest(entry.sha256)) fail("INVALID_RELEASE_MANIFEST");
+  previous = path;
  }
- if (!value.files.some(entry => entry.path === RELEASE_BINARY_NAME)) fail("BINARY_MISSING");
+ if (!files.some(entry => record(entry) && entry.path === RELEASE_BINARY_NAME)) fail("BINARY_MISSING");
  return value as ReleaseManifest;
 }
 
@@ -160,7 +186,7 @@ function compareReleaseVersions(a: string, b: string): number {
 
 /** Call under P10's shared update lock immediately before any activation. */
 export function assertFreshKitPlan(plan: KitReleasePreview, observed: { currentVersion: string; currentSha256?: string; index: unknown; platform: ReleasePlatform }): asserts plan is KitReleasePlan {
- if (plan.exitCode !== 0) fail("STALE_KIT_PLAN");
+ assertPlan(plan, "STALE_KIT_PLAN");
  let index: ReleaseIndex;
  try { index = validateReleaseIndex(observed.index); } catch { return fail("STALE_KIT_PLAN"); }
  const asset = index.assets[releasePlatformKey(observed.platform)];
@@ -211,14 +237,16 @@ export function tarMembers(archive: Buffer): Member[] {
 
 /** Validate all bytes and member types before anyone extracts or executes an archive. */
 function inspectKitArchive(archive: Uint8Array, plan: KitReleasePreview): { verified: VerifiedKitArchive; members: Member[] } {
- if (plan.exitCode !== 0 || sha256(archive) !== plan.asset.sha256) fail("ARCHIVE_DIGEST_MISMATCH");
+ assertPlan(plan, "ARCHIVE_DIGEST_MISMATCH");
+ if (sha256(archive) !== plan.asset.sha256) fail("ARCHIVE_DIGEST_MISMATCH");
  if (plan.asset.filename.endsWith(".tar.gz") !== (archive[0] === 0x1f && archive[1] === 0x8b)) fail("ARCHIVE_INVALID");
  const view = Buffer.isBuffer(archive) ? archive : Buffer.from(archive.buffer as ArrayBuffer, archive.byteOffset, archive.byteLength);
  const members = tarMembers(view);
  const manifestMember = members.find(member => member.path === RELEASE_MANIFEST_NAME && member.kind === "file");
- if (!manifestMember || sha256(manifestMember.bytes) !== plan.asset.manifest_sha256) fail("MANIFEST_DIGEST_MISMATCH");
+ if (manifestMember === undefined || sha256(manifestMember.bytes) !== plan.asset.manifest_sha256) fail("MANIFEST_DIGEST_MISMATCH");
+ const manifestBytes: Buffer = manifestMember === undefined ? fail("MANIFEST_DIGEST_MISMATCH") : manifestMember.bytes;
  let manifest: ReleaseManifest;
- try { manifest = validateReleaseManifest(JSON.parse(manifestMember.bytes.toString("utf8"))); }
+ try { manifest = validateReleaseManifest(JSON.parse(manifestBytes.toString("utf8"))); }
  catch (error) { if (error instanceof Error && error.message === "BINARY_MISSING") throw error; return fail("INVALID_RELEASE_MANIFEST"); }
  if (manifest.version !== plan.version || manifest.source_tag !== plan.sourceTag) fail("MANIFEST_IDENTITY_MISMATCH");
  const regular = members.filter(member => member.kind === "file" && member.path !== RELEASE_MANIFEST_NAME).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
@@ -261,7 +289,7 @@ function assertBinaryIdentity(info: BinaryReleaseInfo, plan: KitReleasePlan, ver
 /** A binary identity must be observed from that staged executable's --info output. */
 export function verifyKitArchive(input: KitArchiveInput): VerifiedKitArchive {
  const { verified } = inspectKitArchive(input.archive, input.plan);
- if (input.plan.exitCode !== 0) fail("STALE_KIT_PLAN");
+ assertPlan(input.plan, "STALE_KIT_PLAN");
  assertBinaryIdentity(input.binaryInfo, input.plan, verified);
  return verified;
 }
@@ -290,7 +318,7 @@ function sealBytecodeCaches(root: string, files: readonly string[]): void {
  * P18 still rechecks assertFreshKitPlan while holding the shared P10 lock before activation.
  */
 export async function stageKitRelease(input: StageKitInput): Promise<StagedKitRelease> {
- if (input.plan.exitCode !== 0) fail("STALE_KIT_PLAN");
+ assertPlan(input.plan, "STALE_KIT_PLAN");
  // All archive bytes and member types are checked before a staging directory is created.
  const { verified, members } = inspectKitArchive(input.archive, input.plan);
  try {

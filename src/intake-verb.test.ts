@@ -178,7 +178,7 @@ test("ROUTE with --deliver proves delivery from the session file", async () => {
 		deliverDeps: {
 			runBr: stubBr(seenBr, { searchBead: "b1" }),
 			runMail: (argv: string[]) => { seenMail.push(argv); return { argv, code: 0, out: "sent" }; },
-			deliver: async () => ({ status: "DELIVERED", marker, sends: 1, sessionFile, offset: 5, drop_path: null, detail: "tern ok", code: "ok" }),
+			deliver: async () => ({ status: "OK", marker, sends: 1, sessionFile, offset: 5, drop_path: null, detail: "tern ok", code: "ok" }),
 			readSessionFile: (path: string) => (path === sessionFile ? readFileSync(path, "utf8") : null),
 			wait: async () => {},
 			now: () => Date.parse("2026-10-20T14:00:00.000Z"),

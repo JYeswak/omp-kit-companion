@@ -205,7 +205,7 @@ function buildRow(
 	processes: FleetProcess[],
 ): RespawnRow {
 	const label = `${pane.session}:${pane.window}.${pane.pane}`;
-	const base = {
+	const base: Omit<RespawnRow, "verdict" | "reason"> = {
 		pane: label,
 		id: pane.id,
 		profile: null as string | null,
@@ -224,7 +224,7 @@ function buildRow(
 	const target = omp[0]!;
 	const starts = deps.psStartMs(omp.map((entry) => entry.pid));
 	const startedAt = starts.get(target.pid) ?? null;
-	const row = {
+	const row: Omit<RespawnRow, "verdict" | "reason"> = {
 		...base,
 		profile: profileOf(target.args),
 		ompPid: target.pid,
@@ -242,7 +242,7 @@ function buildRow(
 	}
 	const idle = !paneIsBusy(capture);
 	const draft = composerHasText(capture);
-	const settled: RespawnRow = { ...row, idle, composerDraft: draft, stale: startedAt < relinkAtMs };
+	const settled: Omit<RespawnRow, "verdict" | "reason"> = { ...row, idle, composerDraft: draft, stale: startedAt < relinkAtMs };
 	if (!idle) {
 		return { ...settled, verdict: "SKIP-BUSY", reason: `pane shows a spinner; reported only` };
 	}
@@ -263,7 +263,7 @@ function buildRow(
 	if (!sessionFile) {
 		return { ...settled, verdict: "SKIP-NOSESSION", reason: `no open session transcript for omp pid ${target.pid}; refusing a fresh respawn` };
 	}
-	const withFile: RespawnRow = { ...settled, sessionFile };
+	const withFile: Omit<RespawnRow, "verdict" | "reason"> = { ...settled, sessionFile };
 	const agent = deps.resolveAgent(pane.id);
 	if (agent === null) {
 		return { ...withFile, verdict: "SKIP-HOLDS", reason: `pane agent identity unresolvable; refusing without a holds check` };

@@ -786,7 +786,7 @@ export function commitLessonLines(repoRoot: string, lines: readonly string[], me
 	if (treeListing.code !== 0 || treeListing.error) throw new Error("LESSONS_COMMIT_BASE_LOG_INVALID");
 	const records = treeListing.stdout.toString("utf8").split("\0").filter(Boolean);
 	if (records.length > 1) throw new Error("LESSONS_COMMIT_BASE_LOG_INVALID");
-	let baseBytes = Buffer.alloc(0);
+	let baseBytes: Buffer = Buffer.alloc(0);
 	if (records.length === 1) {
 		const record = records[0]!;
 		const tab = record.indexOf("\t");

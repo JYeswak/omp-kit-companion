@@ -35,6 +35,7 @@ import { releaseRoot } from "./paths.ts";
 
 
 type GitResult = { code: number; out: string; err: string; interrupted: boolean; timedOut: boolean };
+type LandpipeTouched = { path: string; status: string };
 
 function gitEnvironment(reflogAction?: string): Record<string, string> {
 	const env: Record<string, string> = {};
@@ -49,7 +50,7 @@ function gitEnvironment(reflogAction?: string): Record<string, string> {
 
 function git(repo: string, args: string[], reflogAction?: string, timeoutMs = 30_000, extraEnv?: Record<string, string>): GitResult {
 	const run = kitlibRunSync(["git", ...args], { cwd: repo, env: { ...gitEnvironment(reflogAction), ...extraEnv }, deadline_s: timeoutMs / 1000, max_output_bytes: 8 * 1024 * 1024 });
-	return { code: run.rc, out: new TextDecoder().decode(run.stdout), err: new TextDecoder().decode(run.stderr), interrupted: run.timed_out || run.killed, timedOut: run.timed_out };
+	return { code: run.rc ?? 1, out: new TextDecoder().decode(run.stdout), err: new TextDecoder().decode(run.stderr), interrupted: run.timed_out || run.killed, timedOut: run.timed_out };
 }
 
 /** Git's own first stderr line for a refusal, scrubbed then bounded (previewText scrubs first, so a token
@@ -180,13 +181,13 @@ function commitSerialized(repo: string, commitArgs: string[], reflogAction: stri
 	env.GIT_CONFIG_VALUE_0 = "true";
 	const run = kitlibRunSync([kitCommitSh(), "--flock-timeout", String(landCommitFlockTimeoutSeconds()), "--repo", resolve(repo), "--", ...commitArgs],
 		{ cwd: repo, env, deadline_s: commitDeadlineS, max_output_bytes: 8 * 1024 * 1024 });
-	return { code: run.rc, out: new TextDecoder().decode(run.stdout), err: new TextDecoder().decode(run.stderr), interrupted: run.timed_out || run.killed, timedOut: run.timed_out };
+	return { code: run.rc ?? 1, out: new TextDecoder().decode(run.stdout), err: new TextDecoder().decode(run.stderr), interrupted: run.timed_out || run.killed, timedOut: run.timed_out };
 }
 
 // LANDPATCH1: patch mode publishes through commitOwnedPathsAndPublish, the same
 // local-main publisher path mode uses; no second (private-index) publisher remains.
 
-function gitBytes(repo: string, args: string[], timeoutMs = 30_000): { code: number; out: Buffer; err: string; interrupted: boolean } {
+function gitBytes(repo: string, args: string[], timeoutMs = 30_000): Omit<GitResult, "out"> & { out: Buffer } {
 	const run = kitlibRunSync(["git", ...args], {
 		cwd: repo, env: gitEnvironment(), deadline_s: Math.max(1, timeoutMs) / 1000,
 		max_output_bytes: 4 * 1024 * 1024,
@@ -196,6 +197,7 @@ function gitBytes(repo: string, args: string[], timeoutMs = 30_000): { code: num
 		out: Buffer.from(run.stdout.buffer, run.stdout.byteOffset, run.stdout.byteLength),
 		err: new TextDecoder().decode(run.stderr),
 		interrupted: run.timed_out || run.killed || run.truncated || run.total_truncated,
+		timedOut: run.timed_out,
 	};
 }
 
@@ -1335,9 +1337,9 @@ function landMessage(request: ParsedCommand): string | null {
 	const file = request.flags.get("--message-file");
 	if (typeof file !== "string" || file.trim().length === 0) return null;
 	try {
-		const size = statSync(file).size;
-		if (size <= 0 || size > 65536) return null;
-		const text = readFileSync(file, "utf8");
+		const path = resolve(file);
+		const { bytes } = readLocalArtifact(path, { allowedRoot: dirname(path), maxBytes: 64 * 1024 });
+		const text = new TextDecoder().decode(bytes);
 		return text.trim().length > 0 ? text : null;
 	} catch {
 		return null;
@@ -1346,7 +1348,7 @@ function landMessage(request: ParsedCommand): string | null {
 
 async function landPatchCommand(repo: string, request: ParsedCommand, holds: LandHoldScope): Promise<CliResult> {
 	const message = request.flags.get("--message");
-	if (typeof message !== "string" || message.trim().length === 0) return refused("LAND_MESSAGE_REQUIRED", "land needs a nonempty --message", "Pass the commit message; nothing was published.");
+	if (typeof message !== "string" || message.trim().length === 0) return refused("LAND_MESSAGE_REQUIRED", "land needs a nonempty commit message", "Pass --message or --message-file pointing to a nonempty regular file at most 64 KiB; nothing was published.");
 	const patchValue = request.flags.get("--patch");
 	if (typeof patchValue !== "string" || patchValue.length === 0) return refused("LAND_PATCH_REQUIRED", "patch mode needs a --patch FILE value", "Pass the caller-produced unified diff; nothing was published.");
 	if (request.flags.get("--paths") !== undefined) return refused("LAND_PATCH_EXCLUSIVE", "land takes either --paths worktree files or one --patch file, never both", "Run patch mode without --paths, or path mode without --patch; nothing was published.");
@@ -1698,7 +1700,7 @@ async function publishQualifiedCandidate(
 	}, input.spawnEnv);
 	if ("refusal" in qualified) {
 		const phases = landPhaseEvidence(repo, candidate, false);
-		const first = qualified.refusal.errors[0];
+		const first = qualified.refusal.errors?.[0];
 		if (first?.code === "LAND_CUSTODY_EXPIRED") {
 			// Rung (a): name the saved commit and give a remediation that works.
 			// Re-reserving the same paths and re-running land publishes the saved
@@ -2319,7 +2321,7 @@ async function landReviewOwned(repo: string, request: ParsedCommand, deps: LandR
 	if (typeof checkoutName !== "string" || checkoutName.length === 0 || typeof bead !== "string" || bead.length === 0)
 		return refused("INVALID_FLAG", "--review auto needs --checkout NAME and --bead ID", "Run omp-kit land --checkout NAME --bead ID --review auto --message MSG --apply --yes; nothing was published.");
 	const message = request.flags.get("--message");
-	if (typeof message !== "string" || message.trim().length === 0) return refused("LAND_MESSAGE_REQUIRED", "land needs a nonempty --message", "Pass the commit message; nothing was published.");
+	if (typeof message !== "string" || message.trim().length === 0) return refused("LAND_MESSAGE_REQUIRED", "land needs a nonempty commit message", "Pass --message or --message-file pointing to a nonempty regular file at most 64 KiB; nothing was published.");
 	const seated = landpipeSeat(repo);
 	if ("error" in seated) return seated.error;
 	const seat = seated.owner;
@@ -2806,7 +2808,7 @@ export async function exactParentCandidateGate(
 			`${log === null ? "Fix the named required check or restore the parent gate producer." : `Inspect the retained admission log at ${log}. Repair the named required check.`} Nothing was created or published.`);
 	}
 	const read = readGateVerdict({
-		lines, candidate, rc: run.rc, timedOut: run.timed_out, killed: run.killed, truncated: run.truncated, deadlineS,
+		lines, candidate, rc: run.rc ?? 1, timedOut: run.timed_out, killed: run.killed, truncated: run.truncated, deadlineS,
 	});
 	if (read.green) {
 		// Write the proof only after a GREEN: RED, UNJUDGED, timeout and truncation are never recorded.
@@ -3240,7 +3242,7 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 	const reviewedDiff = gitBytes(repo, ["diff", "--full-index", "--binary", parent, candidate, "--"]);
 	const publishedDiff = gitBytes(repo, ["diff", "--full-index", "--binary", base, next, "--"]);
 	if (reviewedDiff.code !== 0 || publishedDiff.code !== 0 || reviewedDiff.interrupted || publishedDiff.interrupted)
-		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The reviewed and published diffs of ${candidate} could not be read for the record: ${landGitDetail(reviewedDiff)}`);
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The reviewed and published diffs of ${candidate} could not be read for the record: ${landGitDetail({ ...reviewedDiff, out: "" })}`);
 	// Only now that every check has passed does the re-parented commit get a ref, so a refused rebase creates
 	// no ref at all — which is what the refusal text promises. The pin covers the seconds until the retried
 	// attempt pins the candidate itself, against an aggressive `gc --prune`; a prune inside the checks above
@@ -3355,7 +3357,7 @@ async function landExactParentAttempt(
 		},
 		ovnfs: async (args) => {
 			const run = await ovnfs(args);
-			return { rc: run.rc, out: new TextDecoder().decode(run.stdout), timed_out: run.timed_out, killed: run.killed };
+			return { rc: run.rc ?? 1, out: new TextDecoder().decode(run.stdout), timed_out: run.timed_out, killed: run.killed };
 		},
 	};
 	// LANDLEAK1 (ompkit-6nwl2): every exit from the checkout-use region reaches the release, from a finally,
@@ -3654,14 +3656,15 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 	// One place for every route: `--message-file` was 49 UNKNOWN_FLAG refusals in the land logs, and callers
 	// had the message on disk already. Resolve it here so no route has to know about the flag.
 	const fileMessage = landMessage(request);
-	if (fileMessage !== null && request.flags.get("--message") === undefined) request.flags.set("--message", fileMessage);
+	if (fileMessage !== null && request.flags.get("--message") === undefined)
+		request = { ...request, flags: new Map(request.flags).set("--message", fileMessage) };
 	if (request.flags.get("--exact-parent") !== undefined) return landExactParentCommand(repo, request, holds);
 	if (request.flags.get("--patch") !== undefined) return landPatchCommand(repo, request, holds);
 	if (request.flags.get("--review") !== undefined || request.flags.get("--bead") !== undefined) return landReviewOwned(repo, request, defaultLandReviewDeps, holds);
 	const paths = normalizePaths(request.flags.get("--paths"), repo);
 	if (!Array.isArray(paths)) return paths;
 	const message = request.flags.get("--message");
-	if (typeof message !== "string" || message.trim().length === 0) return refused("LAND_MESSAGE_REQUIRED", "land needs a nonempty --message", "Pass the commit message; nothing was published.");
+	if (typeof message !== "string" || message.trim().length === 0) return refused("LAND_MESSAGE_REQUIRED", "land needs a nonempty commit message", "Pass --message or --message-file pointing to a nonempty regular file at most 64 KiB; nothing was published.");
 	const owner = await holds.acquire(paths, "land --paths");
 	if ("error" in owner) return owner.error;
 	for (const path of paths) {

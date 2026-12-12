@@ -372,10 +372,11 @@ export async function run(argv: readonly string[], options: RunOptions): Promise
 		timings.exited_ms = null;
 	}
 	const stdinSpec = stdin ?? "ignore";
-	const io = inherit.length === 0
-		? { stdin: stdinSpec, stdout: "pipe" as const, stderr: "pipe" as const }
-		: { stdio: inheritedStdio(stdinSpec, inherit) };
-	const child = Bun.spawn(args, { cwd: options.cwd, env: options.env, ...io, detached: true });
+	// One spawn per stdio shape: a union spread cannot infer a single generic
+	// instantiation for both, so each call keeps its own narrow option type.
+	const child = inherit.length === 0
+		? Bun.spawn(args, { cwd: options.cwd, env: options.env, stdin: stdinSpec, stdout: "pipe" as const, stderr: "pipe" as const, detached: true })
+		: Bun.spawn(args, { cwd: options.cwd, env: options.env, stdio: inheritedStdio(stdinSpec, inherit), detached: true });
 	if (timings) timings.started_ms = performance.now();
 	const childExited = timings ? child.exited.then(code => {
 		timings.exited_ms = performance.now();
@@ -459,8 +460,8 @@ export async function run(argv: readonly string[], options: RunOptions): Promise
 }
 
 /** stdio for `inherit_fds`: slot n becomes child fd n, so parent fd F sits in slot F; every other slot above 2 is closed. */
-function inheritedStdio(stdin: Uint8Array | "ignore", fds: readonly number[]): (Uint8Array | number | "ignore" | "pipe")[] {
-	const stdio: (Uint8Array | number | "ignore" | "pipe")[] = [stdin, "pipe", "pipe"];
+function inheritedStdio(stdin: Uint8Array | "ignore", fds: readonly number[]): [Uint8Array | "ignore" | number, "pipe" | number, "pipe" | number, ...("ignore" | number)[]] {
+	const stdio: [Uint8Array | "ignore" | number, "pipe" | number, "pipe" | number, ...("ignore" | number)[]] = [stdin, "pipe", "pipe"];
 	for (let slot = 3; slot <= Math.max(...fds); slot++) stdio.push(fds.includes(slot) ? slot : "ignore");
 	return stdio;
 }

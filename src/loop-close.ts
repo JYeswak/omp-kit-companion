@@ -326,7 +326,7 @@ function parseTrackedBeads(stdout: string): TrackedBead[] | null {
 		for (const row of rows) {
 			if (row === null || typeof row !== "object" || !("id" in row) || typeof row.id !== "string" || row.id === "") return null;
 			const status = "status" in row && typeof row.status === "string" ? row.status : "";
-			const labels = "labels" in row && Array.isArray(row.labels) ? row.labels.filter((label): label is string => typeof label === "string") : [];
+			const labels = "labels" in row && Array.isArray(row.labels) ? row.labels.filter((label: unknown): label is string => typeof label === "string") : [];
 			beads.push({ id: row.id, status, labels });
 		}
 		return beads;

@@ -198,7 +198,7 @@ export function createImsgRunner(env: NodeJS.ProcessEnv, cwd: string, deadlineS:
 		try {
 			const child = runSync(argv, { cwd, env: env as Record<string, string>, deadline_s: deadlineS, max_output_bytes: 4 * 1024 * 1024 });
 			if (child.timed_out) return { code: 124, out: "" };
-			return { code: child.rc, out: new TextDecoder().decode(child.stdout) };
+			return { code: child.rc ?? 1, out: new TextDecoder().decode(child.stdout) };
 		} catch {
 			return { code: 127, out: "" };
 		}

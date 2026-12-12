@@ -70,6 +70,12 @@ function matchPrefix(line: string, prefixes: string[]): string | null {
 	}
 	return null;
 }
+/** One member an installer's --check names: where it must be, where it comes from, and its drift. */
+export interface CheckMember {
+	dest: string;
+	src: string | null;
+	kind: "MISSING" | "STALE";
+}
 export function parseCheckMembers(output: string): CheckMember[] {
 	const found: CheckMember[] = [];
 	const seen = new Set<string>();

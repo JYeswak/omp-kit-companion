@@ -30,6 +30,13 @@ export interface GhCapabilityRow {
 	remedy?: string;
 }
 
+/** Loopback or live fetch shape the probes read: status, headers and parsed body. */
+export interface GhFetchResponse {
+	status: number;
+	headers: Record<string, string>;
+	json: unknown;
+}
+
 export type GhFetch = (url: string, init: { method: string; headers: Record<string, string> }) => Promise<GhFetchResponse>;
 
 export interface GhProbeInput {

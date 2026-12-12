@@ -8,6 +8,27 @@ import { HOOK_MARKER, LAND_RUN_FLOOR_MS, expectPublished, landPatch } from "./la
 
 setDefaultTimeout(Math.max(LAND_DEFAULT_TIMEOUT_MS, Math.round(fixtureDeadlineS(90) * 1000)));
 
+test("land --message-file publishes the file's message and refuses empty or oversize files", () => {
+	const setup = hunkSetup("none");
+	const messageFile = join(setup.work, ".git", "test-land-message");
+	const args = ["--patch", setup.patch, "--message-file", messageFile, "--apply", "--yes"];
+	const options = { amDir: setup.fakeBin, gitEnv: {
+		OMP_LAND_CHECK_CONTENT_FILE: setup.checkContent,
+		OMP_LAND_CHECK_ADDED_FILE: setup.checkAdded,
+	} };
+	for (const text of ["", " \n", "m".repeat(65537)]) {
+		writeFileSync(messageFile, text);
+		const rejected = command(setup.work, args, patchHold(), options);
+		expect(responseCode(rejected.body), JSON.stringify(rejected.body)).toBe("LAND_MESSAGE_REQUIRED");
+		expect(remoteHead(setup.work)).toBe(setup.base);
+	}
+	const subject = "fix(land): load the commit message from a file [test]";
+	const body = "This body came from the file.";
+	writeFileSync(messageFile, [subject, "", body, ""].join("\n"));
+	expectPublished(setup, command(setup.work, args, patchHold(), options));
+	expect(git(setup.work, ["show", "-s", "--format=%B", remoteHead(setup.work)])).toContain([subject, "", body].join("\n"));
+});
+
 for (const hookSeconds of [3, 0]) {
 	test(`LANDGITDEADLINE1 pre-commit sleeping ${hookSeconds} s ${hookSeconds ? "reports the commit deadline" : "publishes within the commit deadline"}`, () => {
 		const setup = hunkSetup("none");

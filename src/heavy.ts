@@ -59,7 +59,7 @@ const DISK_OBSERVERS: readonly DiskObserver[] = ["sbh", "statfs", "auto"];
 type HeavyConfig = { slots: number; max_wait_s: number; disk_observer: DiskObserver; disk_floor_pct: number | null; sbh_deadline_s?: number; runtime_budget_s?: Record<string, number>; lane_slots?: Record<string, number> };
 type MachineLoad = { load1: number; ncpu: number };
 type HeavySignal = "SIGINT" | "SIGTERM";
-type HeavyChild = { exited: Promise<number>; kill(signal: HeavySignal | "SIGKILL"): void };
+type HeavyChild = { pid: number; exited: Promise<number>; kill(signal: HeavySignal | "SIGKILL"): void };
 const SIGNAL_EXIT_CODES: Record<HeavySignal, number> = { SIGINT: 130, SIGTERM: 143 };
 
 function errorCode(error: unknown): string | undefined {
@@ -96,6 +96,8 @@ function loadConfig(override?: DiskObserver): HeavyConfig {
 		throw error;
 	}
 	const value: unknown = JSON.parse(raw);
+	if (typeof value !== "object" || value === null)
+		throw new TypeError("invalid heavy-work config: expected a JSON object");
 	const slots = "slots" in value ? value.slots : 2;
 	const maxWait = "max_wait_s" in value ? value.max_wait_s : MAX_WAIT_SECONDS;
 	const observer: unknown = "disk_observer" in value ? value.disk_observer : "auto";

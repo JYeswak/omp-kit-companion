@@ -713,11 +713,12 @@ export const COMMANDS: readonly Command[] = [
 	{ name: "state", description: "Answer a state question by running the probe and printing it: hold PATH, landed SHA, tip", usage: "state hold PATH | state landed SHA | state tip [--repo PATH]", argument: "QUERY", maxArguments: 2, flags: [
 		{ name: "--repo", value: "PATH", description: "Repository to probe; defaults to OMP_KIT_REPO or the current directory" },
 	], example: "omp-kit state landed 811ada2f --json", runnable: false, mutation: false },
-	{ name: "land", description: "Commit exactly reserved paths to shared main and publish through owner-resolved convergence", usage: "land --paths PATH... --message MSG --apply --yes [--checkout NAME] [--keep-checkout] | land --patch FILE [--base SHA] --message MSG --apply --yes [--checkout NAME] [--keep-checkout] | land --checkout NAME --bead ID --review auto --message MSG --apply --yes | land --exact-parent SHA --apply --yes", flags: [
+	{ name: "land", description: "Commit exactly reserved paths to shared main and publish through owner-resolved convergence", usage: "land --paths PATH... (--message MSG | --message-file FILE) --apply --yes [--checkout NAME] [--keep-checkout] | land --patch FILE [--base SHA] (--message MSG | --message-file FILE) --apply --yes [--checkout NAME] [--keep-checkout] | land --checkout NAME --bead ID --review auto (--message MSG | --message-file FILE) --apply --yes | land --exact-parent SHA --apply --yes", flags: [
 		{ name: "--paths", value: "PATH", repeatable: true, description: "Exact repository-relative file path; repeat for each reserved file (path mode; refused with --patch)" },
 		{ name: "--patch", value: "FILE", description: "Caller-produced unified diff whose selected hunks are reconstructed onto fresh origin/main (patch mode; refused with --paths)" },
 		{ name: "--base", value: "SHA", description: "Base commit the patch was produced from; must apply cleanly there and is recorded as an Authored-On trailer (patch mode only)" },
 		{ name: "--message", value: "MSG", aliases: ["-m"], description: "Commit message for the shared-main commit" },
+		{ name: "--message-file", value: "FILE", description: "Read the commit message from a regular file of at most 64 KiB instead of --message" },
 		{ name: "--apply", description: "Request owner-bound save and publication" },
 		{ name: "--yes", description: "Confirm publication in noninteractive mode" },
 		{ name: "--checkout", value: "NAME", description: "Pin checkout removal to this named ovnfs checkout after publishing; without it land removes every matching checkout whose whole diff was published" },
