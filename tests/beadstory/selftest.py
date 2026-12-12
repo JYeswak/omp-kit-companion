@@ -112,6 +112,11 @@ def main() -> int:
     # An empty edge list must not read as "no supersession exists": the candidate count says one was proposed.
     check("PLANT a dropped supersede candidate is counted, so an empty edge list is not mistaken for none",
           arc_report["supersede_candidates"] == 1 and arc_report["supersede_edges"] == [])
+    # The counts said a family reworked; they never said WHAT kept being fixed. A consumer could only learn
+    # that by reading git by hand. The row now carries the corrective subjects, joined from the signal's shas
+    # (12-char, truncated) to the commits nested in the story.
+    check("PLANT a rework family names the corrective work, not just its count",
+          any("repair the family file" in s for s in fam.get("top_corrective_subjects") or []))
     # The tracker writes no parent_id, so the story's `parent` used to be null for every bead: a consumer
     # could not tell "no parent" from "not implemented". It is now derived from the id, and an undotted bead
     # must still report no parent rather than a fabricated one.
