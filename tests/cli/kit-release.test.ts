@@ -193,6 +193,9 @@ describe("versioned release contract", () => {
      });
      api.stop();
      expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
+     expect(JSON.parse(readFileSync(join(prefix, "verified-releases", "1.2.3.json"), "utf8"))).toEqual({
+      schema_version: 1, version: "1.2.3", manifest_sha256: releaseAsset.manifest_sha256, archive_sha256: releaseAsset.sha256,
+     });
      installed = join(prefix, "releases", "1.2.3");
     }
     const receipt = join(installed, "scripts/receipt.py");

@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readlinkSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { readKitLoad } from "../src/kit-load-receipt.ts";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
 import kitUpgradeNotice, {
 	compareSemver,
@@ -64,6 +67,67 @@ function files(initial: Record<string, string> = {}): {
 
 const IDLE: UpgradeNoticeContext = { sessionManager: { getSessionId: () => "seat-1" }, isIdle: () => true };
 const BUSY: UpgradeNoticeContext = { sessionManager: { getSessionId: () => "seat-1" }, isIdle: () => false };
+
+test("KITLOADWITNESS1 binds the loaded module to a new native activation at the same PID", async () => {
+	const work = ownedTmp("kit-activation");
+	try {
+		const home = work.path;
+		const release = join(home, ".local", "opt", "omp-kit", "releases", "0.2.58");
+		const entry = "extensions/kit-upgrade-notice.ts";
+		const path = join(release, entry);
+		mkdirSync(join(release, "extensions"), { recursive: true });
+		const build = await Bun.build({
+			entrypoints: [join(import.meta.dir, "kit-upgrade-notice.ts")], target: "bun", format: "esm", minify: false,
+		});
+		expect(build.success).toBe(true);
+		const bytes = new Uint8Array(await build.outputs[0]!.arrayBuffer());
+		const digest = createHash("sha256").update(bytes).digest("hex");
+		writeFileSync(path, bytes);
+		const manifest = JSON.stringify({
+			schema_version: 1, version: "0.2.58", source_tag: "v0.2.58",
+			files: [{ path: "bin/omp-kit", sha256: "a".repeat(64) }, { path: entry, sha256: digest }],
+		});
+		writeFileSync(join(release, "release-manifest.json"), manifest);
+		const proof = join(home, ".local", "opt", "omp-kit", "verified-releases");
+		mkdirSync(proof, { mode: 0o700 });
+		const manifestSha256 = createHash("sha256").update(manifest).digest("hex");
+		writeFileSync(join(proof, "0.2.58.json"), JSON.stringify({
+			schema_version: 1, version: "0.2.58", archive_sha256: "a".repeat(64), manifest_sha256: manifestSha256,
+		}), { mode: 0o600 });
+		const sessionFile = join(home, "seat.jsonl");
+		const entries = [{ type: "custom", customType: "session_activation", id: "before",
+			timestamp: "2026-12-12T16:02:17.284Z" }];
+		const persist = () => writeFileSync(sessionFile, `${entries.map(row => JSON.stringify(row)).join("\n")}\n`);
+		const ctx: UpgradeNoticeContext = { mode: "tui", sessionManager: {
+			getSessionId: () => "seat-1", getSessionFile: () => sessionFile, getEntries: () => entries,
+		} };
+		// The runtime-produced bundle must load from its installed path, not from the checkout.
+		const { default: packaged }: { default: typeof kitUpgradeNotice } = await import(pathToFileURL(path).href);
+		const start = fakePi(ctx);
+		const deps = { home, isTTY: false };
+		await packaged(start.api, deps);
+		start.handlers.session_start!(null, ctx);
+		expect(readKitLoad(home, process.pid)).toBeNull(); // OMP has not created a durable journal yet.
+		persist();
+		start.handlers.tool_execution_end!(null, ctx);
+		expect(readKitLoad(home, process.pid, sessionFile)).toMatchObject({
+			pid: process.pid, sessionFile, activationId: "before", version: "0.2.58", bundleSha256: digest, manifestSha256,
+		});
+		entries.push({ type: "custom", customType: "session_exit", id: "exit", timestamp: "2026-12-12T16:02:21.000Z" });
+		persist();
+		expect(readKitLoad(home, process.pid, sessionFile)).toBeNull();
+		entries.push({ type: "custom", customType: "session_activation", id: "after", timestamp: "2026-12-12T16:02:22.355Z" });
+		persist();
+		const reload = fakePi(ctx);
+		await packaged(reload.api, deps);
+		reload.handlers.session_start!(null, ctx);
+		start.handlers.session_shutdown!(null, ctx); // A teardown cannot remove the newer witness.
+		expect(readKitLoad(home, process.pid, sessionFile)).toMatchObject({ pid: process.pid, activationId: "after", bundleSha256: digest });
+		expect([...start.sent, ...reload.sent]).toEqual([]);
+		reload.handlers.session_shutdown!(null, ctx);
+		expect(readKitLoad(home, process.pid)).toBeNull();
+	} finally { work.cleanup(); }
+});
 
 test("behind: installed newer than loaded reads a gap with both versions", () => {
 	expect(upgradeGap("0.2.57", "0.2.58")).toEqual({ installed: "0.2.58", loaded: "0.2.57" });
