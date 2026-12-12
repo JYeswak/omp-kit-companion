@@ -87,16 +87,48 @@ test("land refuses an exact-parent candidate with no pull request at all", () =>
 	}
 });
 
-test("a scoped bootstrap lands a candidate with no pull-request CI and says so", () => {
+test("a free-text bootstrap reason is refused: the exception needs a decision id", () => {
 	const setup = exactParentSetup("reviewed");
 	const script = join(setup.fakeBin, "gh");
 	writeFileSync(script, ["#!/bin/sh", 'if [ "$1 $2" = "pr list" ]; then printf "[]\\n"; exit 0; fi', "exit 1", ""].join("\n"));
 	chmodSync(script, 0o755);
 	process.env.OMP_KIT_GH = script;
 	try {
-		const result = command(setup.work, ["--exact-parent", setup.reviewed, "--apply", "--yes", "--allow-absent-pr-ci", "first PRBRANCH1 land, guard not installed yet"], setup.hold, { amDir: setup.fakeBin, gitEnv: setup.env });
+		const result = command(setup.work, ["--exact-parent", setup.reviewed, "--apply", "--yes", "--allow-absent-pr-ci", "first land, guard not installed yet"], setup.hold, { amDir: setup.fakeBin, gitEnv: setup.env });
+		expect(responseCode(result.body as Record<string, unknown>), JSON.stringify(result.body)).toBe("LAND_PR_CI_UNAVAILABLE");
+		expect(JSON.stringify(result.body)).toContain("decision-ledger id");
+		expectUnpublished(setup, setup.reviewed);
+	} finally {
+		delete process.env.OMP_KIT_GH;
+	}
+});
+
+test("a decision-id bootstrap lands a candidate no pull request carries yet", () => {
+	const setup = exactParentSetup("reviewed");
+	const script = join(setup.fakeBin, "gh");
+	writeFileSync(script, ["#!/bin/sh", 'if [ "$1 $2" = "pr list" ]; then printf "[]\\n"; exit 0; fi', "exit 1", ""].join("\n"));
+	chmodSync(script, 0o755);
+	process.env.OMP_KIT_GH = script;
+	try {
+		const result = command(setup.work, ["--exact-parent", setup.reviewed, "--apply", "--yes", "--allow-absent-pr-ci", "J-2026-12-11-34"], setup.hold, { amDir: setup.fakeBin, gitEnv: setup.env });
 		const code = responseCode(result.body as Record<string, unknown>);
 		expect(code, JSON.stringify(result.body)).not.toBe("LAND_PR_CI_UNAVAILABLE");
+	} finally {
+		delete process.env.OMP_KIT_GH;
+	}
+});
+
+test("the bootstrap exception does not apply once a pull request carries another head", () => {
+	const setup = exactParentSetup("reviewed");
+	// A pull request exists but heads a different commit: this is not the bootstrap case, so even a decision
+	// id must not bypass the gate.
+	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.held[0] ?? setup.reviewed, [{ name: "verify", bucket: "fail" }]);
+	try {
+		const result = command(setup.work, ["--exact-parent", setup.reviewed, "--apply", "--yes", "--allow-absent-pr-ci", "J-2026-12-11-34"], setup.hold, { amDir: setup.fakeBin, gitEnv: setup.env });
+		const body = JSON.stringify(result.body);
+		expect(responseCode(result.body as Record<string, unknown>), body).toBe("LAND_PR_CI_UNAVAILABLE");
+		expect(body).toContain("bootstrap exception does not apply");
+		expectUnpublished(setup, setup.reviewed);
 	} finally {
 		delete process.env.OMP_KIT_GH;
 	}
