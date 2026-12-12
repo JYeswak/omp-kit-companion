@@ -302,6 +302,41 @@ test("LANDHOLDS1 an unresolved prior create does not become a new land-owned cla
 	expect(trace.posts).toEqual([]);
 });
 
+test("RESERVEJOURNAL1 an expired journal key does not block the path it names", async () => {
+	const { board, make, dir } = setup();
+	const previous = idemBoard(board, "before");
+	await expect(make("a", previous.doFetch).reserve("omp-kit", "SeatA", ["pending.ts"]))
+		.rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
+	// Age every journalled key past PENDING_MAX_AGE_MS (2 x LEASE_MAX_S = 7200 s): the create it names never
+	// landed, and before this fix nothing pruned it, because the only prune lived after the refusal.
+	const file = join(dir, "a", `${boardProfile("SeatA")}.pending.json`);
+	const aged = JSON.parse(readFileSync(file, "utf8")) as Record<string, { at: number }>;
+	const keys = Object.keys(aged);
+	expect(keys.length).toBeGreaterThan(0);
+	for (const key of keys) aged[key].at = Date.now() - 8_000_000;
+	writeFileSync(file, JSON.stringify(aged));
+	const trace = traceFetch();
+	const grant = await make("a", trace.doFetch).reserveForLand("omp-kit", "SeatA", ["new.ts", "pending.ts"], "RESERVEJOURNAL1");
+	expect(grant.granted.map((hold) => hold.path).sort()).toEqual(["new.ts", "pending.ts"]);
+	expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({});
+});
+
+test("RESERVEJOURNAL1 planted: a live journal key still blocks the path it names", async () => {
+	const { board, make, dir } = setup();
+	const previous = idemBoard(board, "before");
+	await expect(make("a", previous.doFetch).reserve("omp-kit", "SeatA", ["pending.ts"]))
+		.rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
+	// Same shape, unexpired: the prune must not admit it.
+	const file = join(dir, "a", `${boardProfile("SeatA")}.pending.json`);
+	const live = JSON.parse(readFileSync(file, "utf8")) as Record<string, { at: number }>;
+	for (const key of Object.keys(live)) live[key].at = Date.now();
+	writeFileSync(file, JSON.stringify(live));
+	const trace = traceFetch();
+	await expect(make("a", trace.doFetch).reserveForLand("omp-kit", "SeatA", ["new.ts", "pending.ts"], "RESERVEJOURNAL1"))
+		.rejects.toThrow("prior create is still unresolved");
+	expect(trace.posts).toEqual([]);
+});
+
 test("LANDHOLDS1 oversize path labels refuse rather than covering a truncated different path", async () => {
 	const { make } = setup();
 	const trace = traceFetch();
