@@ -1,10 +1,12 @@
 // FLEETUPG1 (ompkit-v66l.22): linked plugin vs latest published, per profile and per seat.
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, symlinkSync, lstatSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, lstatSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { diagnose } from "../../src/diagnostics.ts";
 import { compareVersions, inspectPluginRelease, livePluginReleaseIo, seatProfile, type OmpSeat, type PluginLink } from "../../src/plugin-release.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
+import { publishKitLoad, readKitLoad } from "../../src/kit-load-receipt.ts";
 afterAll(cleanupAllOwnedTmp);
 
 const repoRoot = resolve(import.meta.dir, "../..");
@@ -45,14 +47,56 @@ describe("plugin_release", () => {
 		expect(verdicts(inspectPluginRelease(io("0.2.51", [link("default", null, null)])).evidence?.profiles)).toEqual(["STALE"]);
 	});
 
-	test("a seat started before the relink is STALE on loaded; one started after loads the link", () => {
+	test("KITLOADWITNESS1 a process before or after relink proves no loaded version by itself", () => {
 		const seats = [{ pid: 11, startedAtMs: RELINK - 60_000, profile: "claude" }, { pid: 12, startedAtMs: RELINK + 60_000, profile: "claude" }];
 		const result = inspectPluginRelease(io("0.2.51", [link("claude", "0.2.51")], seats));
-		const rows = result.evidence?.seats as { pid: number; verdict: string; loaded: string | null; loaded_before?: string }[];
-		expect(rows.map((row) => [row.pid, row.verdict, row.loaded])).toEqual([[11, "STALE", null], [12, "CURRENT", "0.2.51"]]);
-		expect(rows[0]!.loaded_before).toBe("0.2.51");
-		expect(result.status).toBe("DEGRADED");
-		expect(result.evidence?.stale_seats).toEqual([11]);
+		expect(verdicts(result.evidence?.profiles)).toEqual(["CURRENT"]);
+		expect(verdicts(result.evidence?.seats)).toEqual(["UNKNOWN", "UNKNOWN"]);
+		expect(result.status).toBe("UNVERIFIED");
+	});
+
+	test("KITLOADWITNESS1 only the matching live journal, OS birth and Kit bundle prove loaded", () => {
+		const work = ownedTmp("kit-load-doctor");
+		try {
+			const home = work.path;
+			const entry = "extensions/kit-upgrade-notice.ts";
+			const bytes = "export default function fixture() {}\n";
+			const digest = createHash("sha256").update(bytes).digest("hex");
+			const release = join(home, ".local", "opt", "omp-kit", "releases", "0.2.50");
+			mkdirSync(join(release, "extensions"), { recursive: true });
+			writeFileSync(join(release, entry), bytes);
+			writeFileSync(join(release, "release-manifest.json"), JSON.stringify({
+				schema_version: 1, version: "0.2.50", source_tag: "v0.2.50",
+				files: [{ path: "bin/omp-kit", sha256: "a".repeat(64) }, { path: entry, sha256: digest }],
+			}));
+			const session = join(home, "seat.jsonl");
+			const timestamp = "2026-12-12T16:02:22.355Z";
+			const activation = { type: "custom", customType: "session_activation", id: "fixture", timestamp };
+			const base = `${JSON.stringify(activation)}\n`;
+			writeFileSync(session, base);
+			const seats = [{ pid: process.pid, startedAtMs: RELINK + 1, profile: "claude" }];
+			const finding = (latest = "0.2.50") => inspectPluginRelease({
+				...io(latest, [link("claude", latest)], seats), load: pid => readKitLoad(home, pid, session),
+			});
+			expect(verdicts(finding().evidence?.seats)).toEqual(["UNKNOWN"]);
+			expect(publishKitLoad(home, session, { activationId: "fixture", activatedAtMs: Date.parse(timestamp) },
+				{ version: "0.2.50", bundleSha256: digest })).toBe(true);
+			expect(finding().evidence?.seats).toMatchObject([{ verdict: "CURRENT", loaded: "0.2.50", activation_id: "fixture", bundle_sha256: digest }]);
+			expect(verdicts(finding("0.2.51").evidence?.seats)).toEqual(["STALE"]);
+			expect(verdicts(finding("0.2.49").evidence?.seats)).toEqual(["UNKNOWN"]);
+			const path = join(home, ".local", "state", "omp-kit", "composer", `kit-load.${process.pid}.json`);
+			const original = readFileSync(path);
+			for (const invalid of [{ processStart: "wrong birth" }, { bundleSha256: "0".repeat(64) }]) {
+				writeFileSync(path, JSON.stringify({ ...JSON.parse(original.toString()), ...invalid }));
+				expect(verdicts(finding().evidence?.seats)).toEqual(["UNKNOWN"]);
+			}
+			writeFileSync(path, original);
+			writeFileSync(session, `${base}${JSON.stringify({ ...activation, id: "later" })}\n`);
+			expect(verdicts(finding().evidence?.seats)).toEqual(["UNKNOWN"]);
+			renameSync(session, join(home, "old.jsonl"));
+			writeFileSync(session, base);
+			expect(verdicts(finding().evidence?.seats)).toEqual(["UNKNOWN"]);
+		} finally { work.cleanup(); }
 	});
 
 	test("unreadable process table leaves seats UNKNOWN", () => {
