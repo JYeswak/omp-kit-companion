@@ -74,9 +74,14 @@ const diagnosticsScenarios = ["diagnostics-partial", "diagnostics-foreign"] as c
 // top-level name), and a mutant that restores the previous class and must fall back to the refusal.
 const fleetScenarios = ["fleet-partial", "fleet-foreign", "fleet-mutant"] as const;
 const findingsScenarios = ["findings", "findings-wrong-version", "findings-postcheck-fail", "findings-stale-link"] as const;
-for (const scenario of ["updated", "symlinked-work", "browser-partial", "foreign-write", "stale-link", "wrong-version", "reconcile-refused", ...writerScenarios, ...diagnosticsScenarios, ...fleetScenarios, ...reconcileScenarios, ...findingsScenarios] as const) {
+const updateProofScenarios = ["updated-proof-complete", "updated-proof-no-receipt", "updated-proof-stale-link",
+	"updated-proof-missing-profile", "updated-proof-wrong-store", "updated-proof-receipt-id-only",
+	"updated-proof-current", "updated-proof-new-profile"] as const;
+for (const scenario of ["updated", "symlinked-work", "browser-partial", "foreign-write", "stale-link", "wrong-version", "reconcile-refused", ...writerScenarios, ...diagnosticsScenarios, ...fleetScenarios, ...reconcileScenarios, ...findingsScenarios, ...updateProofScenarios] as const) {
 	const writer = (writerScenarios as readonly string[]).includes(scenario);
 	const findings = (findingsScenarios as readonly string[]).includes(scenario);
+	const updateProof = (updateProofScenarios as readonly string[]).includes(scenario);
+	const newProfile = scenario.endsWith("-new-profile");
 	const staleLink = scenario === "stale-link" || scenario === "findings-stale-link";
 	test(`${findings ? "RELFINDS1 " : writer ? "RELREMEDY1 " : ""}release install ${scenario} only stamps installed after real store alignment`, async () => {
 		const work = realpathSync(ownedTmp("release-install", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
@@ -96,7 +101,7 @@ for (const scenario of ["updated", "symlinked-work", "browser-partial", "foreign
 		cpSync(join(ROOT, "scripts/kitlib_run.py"), join(store, "scripts/kitlib_run.py"));
 		cpSync(join(ROOT, "scripts/pysafe.py"), join(store, "scripts/pysafe.py"));
 		cpSync(join(ROOT, "skills/fleet-restart/scripts/fleet_restart.py"), join(scriptDir, "fleet_restart.py"));
-		if (scenario === "reconciled-new-profile") {
+		if (newProfile) {
 			const alignPath = join(scriptDir, "fleet_restart.py");
 			// A profile is created after the reuse decision, while final alignment
 			// inventories links. Link-only alignment cannot see its missing link.
@@ -121,30 +126,39 @@ for (const flag of ["--index", "--archive"]) {
   const at = args.indexOf(flag);
   if (at >= 0 && dirname(args[at + 1]) !== realpathSync(dirname(args[at + 1]))) { console.error("UNSAFE_KIT_SOURCE " + args[at + 1]); process.exit(3); }
 }
+function relinkProof(variant) {
+  const rows = [];
+  for (const profile of ["default", "claude", "codex"]) {
+    const base = join(process.env.HOME, ".omp", ...(profile === "default" ? [] : ["profiles", profile]));
+    mkdirSync(join(base, "agent"), { recursive: true });
+    const link = join(base, "plugins/node_modules/omp-kit-companion");
+    if (variant === "missing-profile" && profile === "codex") continue;
+    mkdirSync(dirname(link), { recursive: true });
+    const target = variant === "stale-link" && profile === "codex" ? join(prefix, "releases/old") : store;
+    symlinkSync(target, link);
+    rows.push({ profile, status: "APPLIED", before: {}, after: { link_kind: "SYMLINK", target: store, link_path: link } });
+  }
+  const state = join(process.env.HOME, ".local/state/omp-kit");
+  mkdirSync(state, { recursive: true });
+  if (variant !== "no-receipt") writeFileSync(join(state, "plugin-abc-456.json"),
+    JSON.stringify({ schema_version: 1, id: "abc-456", store: variant === "wrong-store" ? join(prefix, "releases/old") : store, rows }));
+  return { plugin_relink: "APPLIED", ...(variant === "receipt-id-only" ? { receipt_id: "abc-456" } : { plugin_receipt_id: "abc-456" }) };
+}
 if (args[0] === "update" && args.includes("--reconcile")) {
   if (scenario === "reconcile-refused") process.exit(1);
   if (scenario.startsWith("reconciled-")) {
-    const rows = [];
-    for (const profile of ["default", "claude", "codex"]) {
-      const base = join(process.env.HOME, ".omp", ...(profile === "default" ? [] : ["profiles", profile]));
-      mkdirSync(join(base, "agent"), { recursive: true });
-      const link = join(base, "plugins/node_modules/omp-kit-companion");
-      if (scenario === "reconciled-missing-profile" && profile === "codex") continue;
-      mkdirSync(dirname(link), { recursive: true });
-      const target = scenario === "reconciled-stale-link" && profile === "codex" ? join(prefix, "releases/old") : store;
-      symlinkSync(target, link);
-      rows.push({ profile, status: "APPLIED", before: {}, after: { link_kind: "SYMLINK", target: store, link_path: link } });
-    }
-    const state = join(process.env.HOME, ".local/state/omp-kit");
-    mkdirSync(state, { recursive: true });
-    if (scenario !== "reconciled-no-receipt") writeFileSync(join(state, "plugin-abc-456.json"),
-      JSON.stringify({ schema_version: 1, id: "abc-456", store: scenario === "reconciled-wrong-store" ? join(prefix, "releases/old") : store, rows }));
-    emit({ action: "RECONCILED", active_version: "0.0.0", plugin_relink: "APPLIED", plugin_receipt_id: "abc-456",
+    emit({ action: "RECONCILED", active_version: "0.0.0", ...relinkProof(scenario.slice("reconciled-".length)),
       verified: { version: "0.0.0", binary: join(store, "bin/omp-kit") } }); process.exit(0);
   }
   emit({ action: "RECONCILED", active_version: "0.0.0" }); process.exit(0);
 }
 if (args[0] === "update") {
+  if (scenario.startsWith("updated-proof-")) {
+    const variant = scenario.slice("updated-proof-".length);
+    emit({ action: variant === "current" ? "CURRENT" : "UPDATED", active_version: "0.0.0",
+      matcher: "PASS", live: "PASS", postcheck: "PASS", ...relinkProof(variant) });
+    process.exit(0);
+  }
   if (scenario.startsWith("findings")) {
     console.log(JSON.stringify({ ok: false, data: {
       action: "UPDATED", active_version: scenario === "findings-wrong-version" ? "0.0.1" : "0.0.0",
@@ -195,7 +209,7 @@ if (args[0] === "update") {
   emit({ action: "UPDATED", active_version: "0.0.0" }); process.exit(0);
 }
 if (args[0] === "apply" && args[1] === "plugin") {
-  for (const profile of ["", "profiles/claude/", "profiles/codex/", ...(scenario === "reconciled-new-profile" ? ["profiles/new/"] : [])]) {
+  for (const profile of ["", "profiles/claude/", "profiles/codex/", ...(${newProfile} ? ["profiles/new/"] : [])]) {
     const link = join(process.env.HOME, ".omp", profile, "plugins/node_modules/omp-kit-companion");
     mkdirSync(dirname(link), { recursive: true });
     rmSync(link, { force: true });
@@ -232,7 +246,7 @@ receipt installed fixture fixture
 			const result = await runFixtureAsync(["bash", fixture, stageWork, ROOT, home], { cwd: ROOT, env: env as Record<string, string>, floor_s: 30 });
 			const stdout = new TextDecoder().decode(result.stdout);
 			const stderr = new TextDecoder().decode(result.stderr);
-			const successful = scenario === "updated" || scenario === "symlinked-work" || scenario === "browser-partial" || scenario === "writer-partial" || scenario === "diagnostics-partial" || scenario === "fleet-partial" || scenario.startsWith("reconciled-") || scenario === "findings";
+			const successful = updateProof || scenario === "updated" || scenario === "symlinked-work" || scenario === "browser-partial" || scenario === "writer-partial" || scenario === "diagnostics-partial" || scenario === "fleet-partial" || scenario.startsWith("reconciled-") || scenario === "findings";
 			expect(result.rc, stderr).toBe(successful ? 0 : 4);
 			const calls = readFileSync(join(work, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
 			expect(calls[0]).toEqual(["update", "--apply", "--yes", "--version", "0.0.0", "--index", join(work, "public/release-index.json"),
@@ -280,9 +294,11 @@ receipt installed fixture fixture
 				expect(stdout).toContain('"push_to_installed_seconds":');
 				expect(stdout).toContain("substep install.align-readback took");
 				expect(stdout).toContain("stage install took");
-				expect(JSON.parse(readFileSync(join(work, "install-align.json"), "utf8")).links).toHaveLength(scenario === "reconciled-new-profile" ? 4 : 3);
-				if (scenario === "reconciled-complete") expect(calls.filter(args => args[0] === "apply")).toEqual([]);
-				else expect(calls.find(args => args[0] === "apply")).toEqual(["apply", "plugin", "--apply", "--yes", "--store", store, "--profiles", "all", "--include-default", "--json"]);
+				expect(JSON.parse(readFileSync(join(work, "install-align.json"), "utf8")).links).toHaveLength(newProfile ? 4 : 3);
+				const applies = calls.filter(args => args[0] === "apply");
+				if (scenario === "reconciled-complete" || scenario === "updated-proof-complete") expect(applies).toEqual([]);
+				else expect(applies).toEqual([["apply", "plugin", "--apply", "--yes", "--store", store, "--profiles", "all", "--include-default", "--json"]]);
+				if (newProfile) expect(stdout.match(/substep install\.align-readback took/g)).toHaveLength(2);
 			} else {
 				expect(stdout).not.toContain('"installed": true');
 				expect(stdout).not.toContain("installed 0.0.0; every profile link aligned");

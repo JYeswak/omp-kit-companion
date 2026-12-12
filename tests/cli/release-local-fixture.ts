@@ -8,7 +8,7 @@ const ROOT = join(import.meta.dir, "..", "..");
 
 // Execute the production shell stages with real curl/checksums and only the
 // GitHub transport redirected to a loopback server. No signing or remote writes.
-const localScript = readFileSync(join(ROOT, "scripts/release-local.sh"), "utf8");
+const localScript = readFileSync(process.env.RELEASE_LOCAL_SCRIPT ?? join(ROOT, "scripts/release-local.sh"), "utf8");
 function releaseStage(start: string, end: string): string {
 	const first = localScript.indexOf(start);
 	const last = localScript.indexOf(end, first + start.length);
