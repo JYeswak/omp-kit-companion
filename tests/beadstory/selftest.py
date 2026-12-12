@@ -313,6 +313,28 @@ def main() -> int:
     check("PLANT an explicit --beads that does not exist refuses instead of falling back to the repo default",
           absent_run.returncode != 0 and not (absent_state / "story.jsonl").exists())
 
+    # EXTRACTONE1: the one-bead extraction surface. Both assertions exist because the first version of this
+    # module had exactly these two bugs and neither was visible in its output.
+    single = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
+                          "--repo", str(work), "--story", str(story),
+                          "--signals", str(work / "signals.jsonl"), "--bead", "bead-c3", "--json"],
+                         timeout=300)
+    check("PLANT extract returns one bead's arc as JSON", single.returncode == 0)
+    payload = {}
+    for line in bounded.text(single).splitlines():
+        if line.startswith("{"):
+            payload = json.loads(line)
+            break
+    check("PLANT extract reports the family SIZE as a number, never the member list",
+          isinstance(payload.get("family_beads"), int))
+    check("PLANT extract separates 'what we did here' from 'what would have warned us'",
+          "prior" in payload and "would_have_warned" in payload and isinstance(payload["prior"], list))
+    missing = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
+                           "--repo", str(work), "--story", str(story),
+                           "--signals", str(work / "signals.jsonl"), "--bead", "bead-does-not-exist"],
+                          timeout=300)
+    check("PLANT extract refuses an unknown bead instead of printing an empty arc", missing.returncode == 2)
+
     print(f"\n{len(FAILURES)} failure(s)")
     return 1 if FAILURES else 0
 
