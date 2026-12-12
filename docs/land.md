@@ -174,16 +174,26 @@ land process as committer at the time it ran — the commit says who re-parented
 it, and never claims the original committer made bytes they did not). It then
 proves the result is the reviewed patch with `git range-diff <old
 parent>..<candidate> <new tip>..<rebased>` (one commit pair printed with `=`,
-so hunk offsets may move but no patch line may differ), and retries the land
-on that commit, at most twice. Both tip refusals count — the parent check
+so hunk offsets may move but no patch line may differ). In a repository where
+J-34 applies — one whose commits are pull-request-CI scoped — the re-parented
+commit is a commit nobody has approved: its hosted reading belonged to the
+original head, so the run stops with
+`LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW`, records the successor's sha, parent
+and tree as `exact_parent_rebase_successor`, keeps it reachable at
+`refs/omp-kit/land-candidates/<sha>`, and publishes nothing. That sha carries
+no authority from the commit it replaced: it lands only through its own
+`land --exact-parent`, with hosted CI of its own, and a non-author review of
+it is required by process rather than checked by land. In a repository where
+J-34 does not apply, land re-parents and retries the land on that commit, at
+most twice. Both tip refusals count — the parent check
 before the gate and the publication check that catches a tip moving under the
 gate, which is the 250-second case — and every other refusal class is
 unchanged. A rebase that would change a hunk is
 `LAND_EXACT_PARENT_REBASE_CHANGED` — a new diff needs a new review, never a
 silent land — and a conflict is `LAND_EXACT_PARENT_REBASE_CONFLICT`, naming
 the files; either refuses before any ref, checkout or publication is created.
-`LAND_EXACT_PARENT_NOT_TIP` is now the terminal refusal, for a tip that moved
-again after both re-parents.
+In a repository where J-34 does not apply, `LAND_EXACT_PARENT_NOT_TIP` is the
+terminal refusal, for a tip that moved again after both re-parents.
 range-diff renders a binary blob as `Binary files differ` and cannot tell two of them apart, so the
 re-parent also compares each side's raw blob and mode identity (`git diff-tree --raw`, with the binary
 paths read from `--numstat`): **a path git calls binary must publish exactly the reviewed blob**, whatever
