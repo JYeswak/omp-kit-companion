@@ -13,10 +13,14 @@ import hashlib
 import json
 import math
 import os
+import platform
+import posixpath
 import re
 import runpy
+import shutil
 import stat
 import sys
+import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -27,6 +31,8 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ac_phase
 from kitlib_jsonl import JsonlError, read_jsonl
+from kitlib_run import run as bounded_run
+from kitlib_tmp import owned_tmp
 
 ROOT = Path(__file__).resolve().parents[1]
 PHASES = ("wait_s", "setup_s", "run_s")
@@ -620,6 +626,32 @@ def show_score(report: dict) -> None:
 
 SHADOW_IDENTITY_FIELDS = ("judge_sha256", "launcher_sha256", "platform_sha256", "bun_sha256",
                           "dynamic_lib_manifest_sha256", "bwrap_sha256", "policy_sha256", "declared_mounts_sha256")
+OUTPUT_PILOT = "tests/cli/output.test.ts"
+OUTPUT_INPUTS = (
+    "bunfig.toml", "package.json", "scripts/ovnfs-shim.sh", "src/output.ts",
+    "tests/cli/lib/ambient-env.ts", "tests/cli/lib/fixture-pycache.ts", OUTPUT_PILOT,
+    "tests/test-preload.ts", "tsconfig.json",
+)
+OUTPUT_LIBS = ("/lib64/ld-linux-x86-64.so.2", *(
+    "/lib/x86_64-linux-gnu/" + name for name in ("libc.so.6", "libdl.so.2", "libm.so.6", "libpthread.so.0")
+))
+OUTPUT_ENV = {"PATH": "/runtime", "HOME": "/nonexistent", "NO_COLOR": "1", "TZ": "UTC",
+              "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0"}
+OUTPUT_ARGV = ["/runtime/bun", "test", "/source/" + OUTPUT_PILOT]
+OUTPUT_OBSERVATION = "omp-kit.release-delta-observation.v1"
+TRACE_LIMIT = 1 << 20
+# This capsule covers one reviewed file, not arbitrary tests or all nondeterminism.
+# The private PID namespace supplies Bun's startup probes; their results aren't test inputs.
+OUTPUT_PROC = frozenset(("/proc/self/maps", "/proc/self/cgroup", "/proc/self/statm", "/proc/stat",
+                         "/proc/sys/vm/overcommit_memory", "/proc/sys/vm/mmap_min_addr"))
+OUTPUT_ABSENT = frozenset((
+    "/etc/ld.so.cache", "/etc/ld.so.preload", "/usr/share/zoneinfo/UTC",
+    "/sys/kernel/mm/transparent_hugepage/enabled", "/sys/devices/system/cpu/online",
+    "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.high",
+    *(f"/sys/devices/system/node/node{i}" for i in range(1, 6)),
+    *(f"/lib/x86_64-linux-gnu/glibc-hwcaps/x86-64-v{i}/{file}"
+      for i in (2, 3, 4) for file in ("", "libc.so.6")),
+))
 
 
 def pinned_profile_input(path: Path, digest: str) -> dict:
@@ -666,6 +698,206 @@ def shadow_bytes(value: dict) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
 
+def shadow_action_hashes(subject: str, action: dict, blobs: dict) -> tuple[str, str]:
+    key = hashlib.sha256(b"OMP-KIT-release-delta-action-v1\0main\0" + shadow_bytes(
+        {**action, "subject": subject, "inputs": blobs})).hexdigest()
+    manifest = hashlib.sha256(b"OMP-KIT-release-delta-git-inputs-v1\0" + shadow_bytes(blobs)).hexdigest()
+    return key, manifest
+
+
+def output_trace_paths(trace: str) -> tuple[int, int]:
+    """Count undeclared paths and unclassified tracer events, including failed lookups."""
+    files = {"/source/" + path for path in OUTPUT_INPUTS} | set(OUTPUT_LIBS)
+    dirs = {"/", "/source"}
+    for file in files:
+        dirs.update(p.as_posix() for p in Path(file).parents)
+    pending: dict[str, str] = {}
+    subject = None
+    stopped = False
+    undeclared = unknown = 0
+    for line in trace.splitlines():
+        pid, _, event = line.partition(" ")
+        if not pid.isascii() or not pid.isdigit():
+            if subject is not None:
+                unknown += 1
+            continue
+        event = event.lstrip()
+        if subject is None:
+            if event.startswith('execve("/runtime/bun", ') and event.endswith(" = 0"):
+                subject = pid
+            continue
+        if event.startswith("+++ exited with "):
+            if event != "+++ exited with 0 +++":
+                unknown += 1
+            if pid == subject:
+                stopped = True
+            continue
+        if event.endswith("<unfinished ...>"):
+            if pid in pending:
+                unknown += 1
+            pending[pid] = event.removesuffix("<unfinished ...>")
+            continue
+        if event.startswith("<... "):
+            operation, sep, rest = event[5:].partition(" resumed>")
+            prefix = pending.pop(pid, None)
+            if not sep or prefix is None or not prefix.startswith(operation + "("):
+                unknown += 1
+                continue
+            event = prefix.rstrip() + rest
+        call, sep, result = event.rpartition(" = ")
+        operation, start, args = call.rstrip().partition("(")
+        if not sep or not start or not args.endswith(")"):
+            unknown += 1
+            continue
+        args = args[:-1].rstrip()
+        if operation == "getcwd" and args.startswith('"/source", '):
+            continue
+        # Only simple ASCII path operands are admitted. Escaped or truncated strings
+        # are unknown, not evidence that the corresponding access did not occur.
+        parts = args.split('"')
+        if "\\" in args or len(parts) % 2 == 0 or any(p.startswith("...") for p in parts[2::2]):
+            unknown += 1
+            continue
+        paths = parts[1::2]
+        base = None
+        if operation in ("openat", "newfstatat", "statx"):
+            arg, _, _ = args.partition(", ")
+            fd, delim, target = arg.partition("<")
+            if not delim or not target.startswith("/") or not target.endswith(">") or (
+                    fd != "AT_FDCWD" and not (fd.isascii() and fd.isdigit())):
+                unknown += 1
+                continue
+            base = target[:-1]
+        if operation not in ("access", "open", "openat", "newfstatat", "statx", "mkdir", "readlink",
+                             "unlink", "symlink", "rename") or len(paths) != (2 if operation in ("symlink", "rename") else 1):
+            unknown += 1
+            continue
+        for raw in paths:
+            if (not raw or not raw.isascii() or not all(c.isalnum() or c in "._/@-" for c in raw)
+                    or ".." in raw.split("/") or (not raw.startswith("/") and base is None)):
+                unknown += 1
+                continue
+            path = posixpath.normpath(raw if raw.startswith("/") else posixpath.join(base or "/", raw))
+            reading = operation in ("access", "open", "openat", "newfstatat", "statx", "readlink")
+            if reading and not any(flag in args for flag in ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC")):
+                if path in files or path in dirs or path in OUTPUT_PROC:
+                    continue
+                if raw in OUTPUT_ABSENT and result.startswith("-1 ENOENT "):
+                    continue
+            # The existing project preload creates its own empty cache, with no host bind.
+            if operation == "mkdir" and path in ("/source/var/agent-tmp", "/source/var/pycache",
+                                                 "/source/var/agent-tmp/ovnfs-shim-bin"):
+                continue
+            shim = "/source/var/agent-tmp/ovnfs-shim-bin/ovnfs"
+            if operation in ("readlink", "statx", "unlink", "symlink", "rename") and (
+                    path == shim or path.startswith(shim + ".") and path[len(shim) + 1:].isdigit()):
+                continue
+            if operation == "symlink" and path == "/source/scripts/ovnfs-shim.sh":
+                continue
+            undeclared += 1
+    return undeclared, unknown + len(pending) + int(not stopped or subject is None or not trace.endswith("\n"))
+
+
+def output_package_projection(raw: bytes, source: str) -> bytes:
+    """Undo only Git's source_revision substitution for this shadow-only capsule."""
+    revision = '"source_revision": '
+    source_field = (revision + json.dumps(source)).encode("ascii")
+    blob_field = (revision + '"$Format:%H$"').encode("ascii")
+    if raw.count(source_field) == 1 and blob_field not in raw:
+        return raw.replace(source_field, blob_field)
+    if raw.count(blob_field) == 1 and source_field not in raw:
+        return raw
+    raise ValueError("unexpected package.json source_revision in output capsule")
+
+
+def observe_output_action(repo: Path, source: str, tree: str, checks: str) -> dict:
+    """Run the one Linux x64 capsule from worker-verified Git blob bytes, not a checkout diff."""
+    if sys.platform != "linux" or platform.machine() != "x86_64":
+        raise ValueError("output capsule requires a Linux x86_64 worker")
+    if not (VERDICT_STORE.valid_hex(source, (40,)) and VERDICT_STORE.valid_hex(tree, (40,))
+            and VERDICT_STORE.valid_hex(checks, (64,))):
+        raise ValueError("output capsule requires full SHA-1 commit/tree and SHA-256 judge identities")
+
+    repo = repo.resolve(strict=True)
+    paths = {path: repo / path for path in OUTPUT_INPUTS}
+    blobs, input_sha256 = {}, {}
+    package = b""
+    for name, file in paths.items():
+        info = file.stat()
+        if file.resolve(strict=True) != file or not stat.S_ISREG(info.st_mode) or info.st_size > TRACE_LIMIT:
+            raise ValueError(f"invalid capsule Git input: {name}")
+        raw = file.read_bytes()
+        if name == "package.json":
+            package = raw = output_package_projection(raw, source)
+        mode = "100755" if info.st_mode & stat.S_IXUSR else "100644"
+        # Git blob naming only. The consumer independently verifies byte-level SHA-256.
+        git_blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw, usedforsecurity=False)
+        blobs[name] = [mode, git_blob.hexdigest()]
+        input_sha256[name] = hashlib.sha256(raw).hexdigest()
+
+    def tool(name: str) -> Path:
+        path = shutil.which(name)
+        if path is None:
+            raise ValueError(f"output capsule requires {name}")
+        return Path(path).resolve(strict=True)
+
+    def digest(path: Path) -> str:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    bun, sandbox, tracer = map(tool, ("bun", "bwrap", "strace"))
+    libs = {name: digest(Path(name)) for name in OUTPUT_LIBS}
+    mounts = ["/proc:private-ro", "/source/var:empty", "/runtime/bun", "package.json:git-blob", *libs, *paths]
+    layout = ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+              "--dir", "/source", "--proc", "/proc", "--remount-ro", "/proc",
+              "--tmpfs", "/source/var", "--chdir", "/source"]
+    for name, value in OUTPUT_ENV.items():
+        layout.extend(("--setenv", name, value))
+    identities = {
+        "judge_sha256": checks, "launcher_sha256": digest(Path(__file__)),
+        "platform_sha256": hashlib.sha256(shadow_bytes({"machine": platform.machine(),
+                                                       "affinity": sorted(os.sched_getaffinity(0))})).hexdigest(),
+        "bun_sha256": digest(bun), "bwrap_sha256": digest(sandbox),
+        "dynamic_lib_manifest_sha256": hashlib.sha256(shadow_bytes(libs)).hexdigest(),
+        "policy_sha256": hashlib.sha256(shadow_bytes({"layout": layout, "tracer": digest(tracer)})).hexdigest(),
+        "declared_mounts_sha256": hashlib.sha256(shadow_bytes({"paths": mounts})).hexdigest(),
+        "kernel_identity": f"{platform.release()} {platform.version()}",
+    }
+    action = {**identities, "cacheable": True, "inputs": list(OUTPUT_INPUTS), "argv": OUTPUT_ARGV,
+              "cwd": "/source", "env": OUTPUT_ENV, "stdin": "/dev/null", "tty": False}
+    key, manifest = shadow_action_hashes(OUTPUT_PILOT, action, blobs)
+    binds = {"/runtime/bun": bun, **{name: Path(name) for name in libs},
+             **{"/source/" + name: path for name, path in paths.items()}}
+    with owned_tmp("release-delta-trace", root=str(repo)) as directory:
+        path = Path(directory) / "trace"
+        projected_package = Path(directory) / "package.json"
+        projected_package.write_bytes(package)
+        binds["/source/package.json"] = projected_package
+        for guest, host in binds.items():
+            layout.extend(("--ro-bind", str(host), guest))
+        launched = bounded_run(
+            ["/bin/sh", "-ec", 'ulimit -c 0; ulimit -f 2048; exec "$@"', "shadow",
+             tracer, "-f", "-yy", "-s", "2048", "-o", path,
+             "-e", "trace=%file,%network,io_uring_setup,io_uring_enter,io_uring_register",
+             "--", sandbox, *layout, "--", *OUTPUT_ARGV],
+            cwd=repo, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, deadline_s=10, max_total_bytes=65536)
+        raw_trace = path.read_bytes() if path.is_file() else b""
+    undeclared, unknown = output_trace_paths(raw_trace.decode("ascii", "replace"))
+    output = launched.stdout + launched.stderr
+    complete = (0 < len(raw_trace) < TRACE_LIMIT and not launched.timed_out and not launched.truncated
+                and not launched.total_truncated and unknown == 0
+                and {b"6 pass", b"0 fail", b"33 expect() calls"}.issubset(line.strip() for line in output.splitlines()))
+    return {"schema": OUTPUT_OBSERVATION, "publication_authority": False,
+            "input_sha256": input_sha256, "actions": {OUTPUT_PILOT: action},
+            "prior_actions": {OUTPUT_PILOT: {
+                "schema": "omp-kit.release-delta-action.v1", "source": source, "tree": tree,
+                "run_id": uuid.uuid4().hex, "action_key": key, "rc": launched.rc, "complete": complete,
+                "output_sha256": hashlib.sha256(output).hexdigest(),
+                "containment": {**identities, "git_input_manifest_sha256": manifest,
+                                "undeclared_read_attempts": undeclared, "unclassified_events": unknown,
+                                "trace_sha256": hashlib.sha256(raw_trace).hexdigest()}}}}
+
+
 def shadow_action_identity(repo: Path, commit: str, subject: str, action: object) -> tuple[str, str] | None:
     # Neither a source commit nor a prior run ID is part of the key.
     if (not isinstance(action, dict) or action.get("cacheable") is not True
@@ -697,10 +929,7 @@ def shadow_action_identity(repo: Path, commit: str, subject: str, action: object
         blobs[name.decode("utf-8")] = [mode, blob]
     if blobs.keys() != set(paths):
         return None
-    key = hashlib.sha256(b"OMP-KIT-release-delta-action-v1\0main\0" + shadow_bytes(
-        {**action, "subject": subject, "inputs": blobs})).hexdigest()
-    manifest = hashlib.sha256(b"OMP-KIT-release-delta-git-inputs-v1\0" + shadow_bytes(blobs)).hexdigest()
-    return key, manifest
+    return shadow_action_hashes(subject, action, blobs)
 
 
 def shadow_action_rows(repo: Path, candidate: str, roster: set[str], proof: dict,
@@ -752,6 +981,41 @@ def shadow_action_rows(repo: Path, candidate: str, roster: set[str], proof: dict
     return rows
 
 
+def checked_shadow_proof(repo: Path, source: str, candidate: str, tree: str,
+                         verdict_digest: str, proof_path: str, proof_digest: str) -> dict:
+    proof = pinned_profile_input(Path(proof_path), proof_digest)
+    if proof.get("schema") != OUTPUT_OBSERVATION:
+        if (type(proof.get("version")) is not int or proof["version"] != 1
+                or proof.get("prior_verdict_sha256") != verdict_digest
+                or proof.get("candidate") != candidate or proof.get("candidate_tree") != tree):
+            raise ValueError("shadow proof binding does not match the exact input")
+        return proof
+
+    actions, receipts = proof.get("actions"), proof.get("prior_actions")
+    if (proof.get("publication_authority") is not False
+            or not isinstance(actions, dict) or set(actions) != {OUTPUT_PILOT}
+            or not isinstance(receipts, dict) or set(receipts) != {OUTPUT_PILOT}):
+        raise ValueError("invalid output capsule observation")
+    action, receipt = actions[OUTPUT_PILOT], receipts[OUTPUT_PILOT]
+    if not isinstance(action, dict) or not isinstance(receipt, dict):
+        raise ValueError("invalid output capsule action or receipt")
+    containment = receipt.get("containment")
+    if (action.get("inputs") != list(OUTPUT_INPUTS) or action.get("argv") != OUTPUT_ARGV
+            or action.get("env") != OUTPUT_ENV
+            or action.get("launcher_sha256") != hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+            or not isinstance(containment, dict) or not VERDICT_STORE.valid_hex(containment.get("trace_sha256"), (64,))):
+        raise ValueError("output capsule identity does not match this observer")
+    if containment.get("undeclared_read_attempts") != 0 or receipt.get("complete") is not True:
+        return proof  # Failure evidence is still diagnosable; it can never be a reusable action.
+    if type(containment.get("unclassified_events")) is not int or containment["unclassified_events"] != 0:
+        raise ValueError("output capsule did not classify every observed event")
+    expected = {name: hashlib.sha256(shadow_git(repo, "cat-file", "blob", f"{source}:{name}")).hexdigest()
+                for name in OUTPUT_INPUTS}
+    if proof.get("input_sha256") != expected:
+        raise ValueError("output capsule bytes do not match the exact prior Git inputs")
+    return proof
+
+
 def release_delta_shadow(repo: Path, source: str, candidate: str, authority: list[str] | None) -> dict:
     store = VERDICT_STORE
     repo = store.repository_root(str(repo))
@@ -770,11 +1034,7 @@ def release_delta_shadow(repo: Path, source: str, candidate: str, authority: lis
                                               historical=True, excuse=False)
         if status != "VALID" or prior is None or prior != pinned or prior["verdict"] != "PASS":
             raise ValueError("shadow origin is not the pinned exact prior main PASS")
-        proof = pinned_profile_input(Path(proof_path), proof_digest)
-        if (type(proof.get("version")) is not int or proof["version"] != 1
-                or proof.get("prior_verdict_sha256") != verdict_digest
-                or proof.get("candidate") != candidate or proof.get("candidate_tree") != candidate_tree):
-            raise ValueError("shadow proof binding does not match the exact input")
+        proof = checked_shadow_proof(repo, source, candidate, candidate_tree, verdict_digest, proof_path, proof_digest)
         judge_paths = (*SUITE_METRICS.JUDGING_FILES, "scripts/gate-ci-only.tsv")
         if shadow_git(repo, "ls-tree", "-rz", source, "--", *judge_paths) != shadow_git(
                 repo, "ls-tree", "-rz", candidate, "--", *judge_paths):
@@ -786,21 +1046,45 @@ def release_delta_shadow(repo: Path, source: str, candidate: str, authority: lis
             "publication_authority": False}
 
 
-def main() -> int:
+def output_observer_command(repo: Path, inputs: list[str]) -> int:
+    try:
+        report = observe_output_action(repo, *inputs)
+    except (OSError, ValueError) as error:
+        print(json.dumps({"schema": OUTPUT_OBSERVATION, "publication_authority": False,
+                          "status": "UNAVAILABLE", "reason": str(error)}))
+        return 3
+    print(json.dumps(report, sort_keys=True))
+    row = report["prior_actions"][OUTPUT_PILOT]
+    return 0 if row["complete"] and row["rc"] == 0 and not row["containment"]["undeclared_read_attempts"] else 3
+
+
+def profile_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=ROOT)
     parser.add_argument("--runs", type=int, default=10)
     parser.add_argument("--json", action="store_true", help="emit the complete structured profile")
-    parser.add_argument("--since", metavar="Nd", help="score this many days instead of profiling recent runs")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--since", metavar="Nd", help="score this many days instead of profiling recent runs")
     parser.add_argument("--repair-evidence", type=Path, help="explicit historical failure, repair and pass witnesses for --since")
-    parser.add_argument("--release-delta-shadow", nargs=2, metavar=("PRIOR", "CANDIDATE"),
-                        help="profile potential per-action reuse without changing qualification")
+    mode.add_argument("--release-delta-shadow", nargs=2, metavar=("PRIOR", "CANDIDATE"),
+                      help="profile potential per-action reuse without changing qualification")
     parser.add_argument("--shadow-authority", nargs=4, metavar=("VERDICT", "VERDICT_SHA256", "PROOF", "PROOF_SHA256"),
-                        help="explicit independently pinned exact receipt and worker proof; absent means all actions run")
+                        help="independently pinned exact receipt and worker observation; absent means all actions run")
+    mode.add_argument("--observe-output-action", nargs=3, metavar=("SOURCE", "TREE", "JUDGE_SHA256"),
+                      help="run the bounded Linux output-test capsule from an exact source export; advisory only")
     args = parser.parse_args()
+    if args.shadow_authority is not None and args.release_delta_shadow is None:
+        parser.error("--shadow-authority requires --release-delta-shadow")
+    if args.since is not None and not re.fullmatch(r"[1-9][0-9]?d", args.since):
+        parser.error("--since requires 1d through 99d")
+    return args
+
+
+def main() -> int:
+    args = profile_args()
+    if args.observe_output_action is not None:
+        return output_observer_command(args.repo, args.observe_output_action)
     if args.release_delta_shadow is not None:
-        if args.since is not None:
-            parser.error("--release-delta-shadow and --since are mutually exclusive")
         try:
             report = release_delta_shadow(args.repo, *args.release_delta_shadow, args.shadow_authority)
         except (OSError, UnicodeError, ValueError) as error:
@@ -809,11 +1093,7 @@ def main() -> int:
             return 3
         print(json.dumps(report, sort_keys=True, allow_nan=False))
         return 0
-    if args.shadow_authority is not None:
-        parser.error("--shadow-authority requires --release-delta-shadow")
     if args.since is not None:
-        if not re.fullmatch(r"[1-9][0-9]?d", args.since):
-            parser.error("--since requires 1d through 99d")
         try:
             report = collect_score(args.repo, int(args.since[:-1]), args.repair_evidence)
         except (OSError, UnicodeError, ValueError, JsonlError) as error:

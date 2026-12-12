@@ -257,6 +257,35 @@ class GateProfileTests(unittest.TestCase):
 
 
 class ReleaseDeltaShadowTests(unittest.TestCase):
+    def test_output_capsule_projects_only_the_exact_git_archive_revision(self):
+        source = "a" * 40
+        git_blob = b'{"source_revision": "$Format:%H$", "version": "1"}'
+        archived = git_blob.replace(b"$Format:%H$", source.encode())
+        self.assertEqual(gate_profile.output_package_projection(archived, source), git_blob)
+        self.assertEqual(gate_profile.output_package_projection(git_blob, source), git_blob)
+        self.assertNotEqual(gate_profile.output_package_projection(archived.replace(b'"1"', b'"2"'), source), git_blob)
+        with self.assertRaisesRegex(ValueError, "unexpected package.json source_revision"):
+            gate_profile.output_package_projection(archived, "b" * 40)
+
+    def test_output_observer_refuses_missing_failed_or_unclassified_path_evidence(self):
+        start = '701 execve("/runtime/bun", ["/runtime/bun", "test"], 0x123) = 0\n'
+        end = "701 +++ exited with 0 +++\n"
+        expected = '701 openat(9</source/src>, "output.ts", O_RDONLY) = 8</source/src/output.ts>\n'
+        missing = '701 openat(9</source/src>, "undeclared", O_RDONLY) = -1 ENOENT (No such file)\n'
+        split_call = ('701 openat(9</source/src>, "output.ts", O_RDONLY <unfinished ...>\n'
+                      '710 getcwd("/source", 4096) = 8\n'
+                      '701 <... openat resumed>) = 8</source/src/output.ts>\n')
+        self.assertEqual(gate_profile.output_trace_paths(start + expected + split_call + end), (0, 0))
+        self.assertEqual(gate_profile.output_trace_paths(start + missing + end), (1, 0))
+        self.assertGreater(gate_profile.output_trace_paths(start + expected)[1], 0)
+        for uncertain in ('701 openat(9, "output.ts", O_RDONLY) = 8\n',
+                          '701 open("out\\164side", O_RDONLY) = -1 ENOENT (No such file)\n',
+                          '701 open("/source/outside"... , O_RDONLY) = -1 ENOENT (No such file)\n',
+                          '701 io_uring_setup(10, 0x001) = -1 ENOSYS (Not implemented)\n',
+                          '701 socket(AF_UNIX, SOCK_STREAM, 0) = 9\n'):
+            with self.subTest(event=uncertain):
+                self.assertGreater(gate_profile.output_trace_paths(start + uncertain + end)[1], 0)
+
     def test_ambiguous_pinned_authority_does_not_become_a_record(self):
         with owned_tmp("shadow-duplicate-key") as directory:
             path = Path(directory) / "proof.json"
