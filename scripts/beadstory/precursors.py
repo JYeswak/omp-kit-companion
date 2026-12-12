@@ -145,7 +145,7 @@ class TemporalIndex:
     artifact at a time, so a defect scored at time t sees exactly the artifacts that existed before t.
     """
 
-    def __init__(self, artifacts: list[dict]) -> None:
+    def __init__(self, artifacts: list[dict], *, rarity: bool = False) -> None:
         self.entries = sorted(units(artifacts), key=lambda unit: (epoch(when(unit.get("at", ""))), unit["kind"], unit["id"]))
         self.terms = [terms(entry) for entry in self.entries]
         self.lengths = [sum(bag.values()) or 1 for bag in self.terms]
@@ -156,6 +156,7 @@ class TemporalIndex:
         self.count = 0
         self.files: dict[str, list[int]] = defaultdict(list)
         self.commits_of_bead: dict[str, list[int]] = defaultdict(list)
+        self.rarity = rarity
 
     def advance(self, before: datetime) -> None:
         limit = epoch(before)
@@ -223,16 +224,21 @@ class TemporalIndex:
         """Earlier artifacts that touched the paths the bead NAMES IN ITS OWN TEXT - not the paths its fix
         later touched, which would hand over the answer.
 
-        Each named path votes in proportion to how RARE it is as a place to have worked: an artifact that
-        touched three popular files (README, a shared helper) is weaker evidence than one that touched the
-        one file this benchmark lives in. Measured on this repository's 656 path-naming defects, the additive
-        smoothing lifts recall@10 from 0.349 to 0.381 and MRR from 0.172 to 0.180, and beats a full idf
-        (0.372 / 0.180) at a fraction of the work.
+        DEFAULT: every named path votes once per posting, equal counts. This is the landed behaviour.
+
+        OPT-IN (`rarity=True`, `--rarity`): each path votes in proportion to how rare it is as a place to have
+        worked, so one artifact in a specific file outranks one that touched three popular ones.
+
+        Why it is not the default: measured on one frozen story with the `discovered-from` leg already in the
+        fusion (cohort identical, 297 scored defects) it buys recall@10 0.407 -> 0.418 and gives up recall@1
+        0.138 -> 0.131 and MRR 0.211 -> 0.206. A one-bead answer reads rank 1, so the default keeps the top
+        rank and the experiment stays behind a flag. The earlier favourable result (recall@10 0.285 -> 0.309
+        with recall@1 also up) was measured before the dep leg existed and no longer describes this ranker.
         """
         scores: dict[int, float] = defaultdict(float)
         for path in paths:
             postings = self.files.get(path, ())
-            weight = 1.0 / (1.0 + len(postings))
+            weight = 1.0 / (1.0 + len(postings)) if self.rarity else 1.0
             for position in postings:
                 scores[position] += weight
         ordered = sorted(scores.items(), key=lambda row: (-row[1], -epoch(when(self.entries[row[0]].get("at", ""))), self.entries[row[0]]["id"]))
@@ -527,6 +533,9 @@ def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--signals", type=Path, default=Path("signals.jsonl"))
     parser.add_argument("--evaluate", action="store_true")
     parser.add_argument("--arc", action="store_true", help="print the distilled arc: rework families, hot files")
+    parser.add_argument("--rarity", action="store_true",
+                        help="experimental: weight each named path by how rare it is. Measured as a trade "
+                             "(recall@10 up, recall@1 down), so it is not the default")
     parser.add_argument("--explain", default=None, help="artifact id, e.g. ompkit-y6j5k.2 or a commit sha")
     parser.add_argument("--k", type=int, default=5)
     parser.add_argument("--json", action="store_true")
@@ -580,7 +589,7 @@ def _main(argv: list[str] | None = None) -> int:
     # is defined as the earlier commit that touched the defect's own files, so handing those files to the
     # ranker hands it the answer. Its production use stays available through --explain and is reported
     # separately as unmeasured.
-    temporal = TemporalIndex(artifacts)
+    temporal = TemporalIndex(artifacts, rarity=options.rarity)
     found.sort(key=lambda row: epoch(row["at"]))
     hits = {1: 0, 5: 0, 10: 0}
     reciprocal = 0.0

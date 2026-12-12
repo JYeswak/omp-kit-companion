@@ -122,18 +122,29 @@ def main() -> int:
     report_digest = report.get("cohort_sha256", "")
     check("the cohort is pinned by a digest", isinstance(report_digest, str) and len(report_digest) == 32)
 
-    # WAVE 5: the path leg votes by how RARE each named path is, so one artifact in a specific file outranks
-    # one that touched three popular ones. On a repository this small the ranking can tie, so the assertion is
-    # on the weighting itself rather than on an order that depends on the corpus size.
-    ranked = precursors.TemporalIndex(rows)
-    ranked.files["src/rare.ts"] = [0]
-    ranked.files["src/popular.ts"] = [0, 1]
-    scores: dict[int, float] = {}
-    for path in ("src/rare.ts", "src/popular.ts"):
-        for position in ranked.files[path]:
-            scores[position] = scores.get(position, 0.0) + 1.0 / (1.0 + len(ranked.files[path]))
-    check("PLANT a rare named path votes stronger than a popular one",
-          scores[0] > 0.5 + 1.0 / 3.0 - 1e-9)
+    # WAVE 5, corrected. The earlier version recomputed the weighting formula beside the implementation and
+    # asserted on its own arithmetic, so a `graph_rank` that voted uniform would still have passed it - a plant
+    # that cannot fail on the bug it exists to catch. These go through `graph_rank` and read its scores.
+    #
+    # one posting in src/rare.ts, three in src/popular.ts, so the two weightings must disagree.
+    def seeded(**kwargs):
+        index = precursors.TemporalIndex(rows, **kwargs)
+        index.files["src/rare.ts"] = [0]
+        index.files["src/popular.ts"] = [1, 2, 3]
+        return index
+
+    uniform_index = seeded()
+    uniform_scores = {entry["id"]: score for score, entry, _ in
+                      uniform_index.graph_rank({"src/rare.ts", "src/popular.ts"}, 5)}
+    entry_ids = [entry["id"] for entry in uniform_index.entries]
+    check("PLANT the DEFAULT path leg votes equal counts: one posting ties a popular path's posting",
+          abs(uniform_scores[entry_ids[0]] - uniform_scores[entry_ids[1]]) < 1e-9)
+
+    rare_index = seeded(rarity=True)
+    rare_scores = {entry["id"]: score for score, entry, _ in
+                   rare_index.graph_rank({"src/rare.ts", "src/popular.ts"}, 5)}
+    check("PLANT rarity, when opted in, weights the single-posting path strictly above the popular one",
+          rare_scores[entry_ids[0]] > rare_scores[entry_ids[1]])
 
     explain = run("precursors.py", "--repo", str(work), "--story", str(story),
                   "--signals", str(work / "signals.jsonl"), "--explain", "bead-c3", "--json")
