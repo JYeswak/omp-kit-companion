@@ -340,13 +340,52 @@ test("SHARDRETRY1: an exit-zero fence receipt for a different attempt cannot ret
 // runs both actual worker commands with Linux flock so the race cannot be masked by that shim.
 test.skipIf(process.platform !== "linux")("SHARDRETRY1: real flock orders the start and the durable fence", async () => {
 	const probe = String.raw`
-import io, os, pathlib, runpy, select, subprocess, sys, tarfile
+import io, json, os, pathlib, runpy, select, subprocess, sys, tarfile
 
 mod = runpy.run_path(sys.argv[1])
 home = pathlib.Path(sys.argv[2])
-timeout = int(sys.argv[3])
+# FIXTUREBUDGET1: the fixture wait is fractional under load, so subprocess deadlines keep the float
+# and only SHARD's existing whole-second wire field is rounded (it shells flock -w with that value).
+budget = float(sys.argv[3])
+wait = max(1, round(budget))
+root = pathlib.Path(sys.argv[1]).resolve().parent.parent
+pins = mod["ci_pins"](root)
+ready_path = mod["READY_PATH"]
 (home / "work").mkdir(parents=True)
 env = dict(os.environ, HOME=str(home))
+
+# ROLEARGS1: START now derives the fixed-env policy and its two role arguments ($7 pins, $8 READY
+# path) and re-runs the exact role check before the judge. Give it a provisioned-shape role that
+# answers every pinned tool, or the case aborts at the check instead of testing flock ordering.
+role = home / "roles" / pins["role_digest"]
+role_bin = role / "bin"
+answers = home / "answers"
+role_bin.mkdir(parents=True)
+answers.mkdir()
+(role / "READY.json").write_text(json.dumps({"pins": ",".join(f"{key}={pins[key]}" for key in sorted(pins)) + ",worker_tools=3"}))
+active = home / ready_path
+active.parent.parent.mkdir(parents=True)
+active.parent.symlink_to(role)
+for tool, answer in {
+    "node": f"v{pins['node']}", "npm": pins["npm"], "bun": pins["bun"], "omp": f"omp/{pins['omp']}",
+    "tsc": f"Version {pins['ts']}", "typescript-language-server": pins["tsls"], "br": f"br {pins['br']}",
+    "python3.11": f"Python {pins['python311']}", "uv": f"uv {pins['uv']} (probe)",
+    "rch": f"rch {pins['rch']} (probe)", "regexploit": "usage: regexploit", "regexploit-js": "usage",
+    "tsserver": "", "git": "", "gh": "", "bwrap": "",
+}.items():
+    (answers / tool).write_text(answer + "\n")
+(answers / "docker-pin").write_text(pins["shellcheck"])
+shim = answers / "shim"
+shim.write_text('#!/bin/sh\ntool=$(basename "$0")\n'
+                'if [ "$tool" = docker ]; then [ "$1" = image ] && [ "$2" = inspect ] && [ "$3" = "$(cat "$HOME/answers/docker-pin")" ] && exit 0; exit 1; fi\n'
+                'exec cat "$HOME/answers/$tool"\n')
+shim.chmod(0o755)
+# regexploit's console script resolves to the shim, so its sibling python must answer the metadata read.
+(answers / "python").write_text(f'#!/bin/sh\necho {pins["regexploit"]}\n')
+(answers / "python").chmod(0o755)
+for tool in ("node", "npm", "bun", "omp", "tsc", "typescript-language-server", "br", "python3.11", "uv",
+             "regexploit", "regexploit-js", "rch", "docker", "tsserver", "git", "gh", "bwrap"):
+    (role_bin / tool).symlink_to(shim)
 
 def archive(entries):
     out = io.BytesIO()
@@ -362,7 +401,9 @@ worker = b'printf "entered\\n"; read x; printf "%s\\n" "$x" > "$HOME/exited"\n'
 with tarfile.open(fileobj=payload, mode="w") as tf:
     for name, body in [
         ("cand.tar.gz", archive([])), ("git.tar.gz", archive([])),
-        ("judge.tar.gz", archive([("scripts/full-suite-verdict.sh", worker)])), ("files.list", b"x\n"),
+        ("judge.tar.gz", archive([("scripts/full-suite-verdict.sh", worker),
+                                  ("scripts/fixed-env.sh", (root / "scripts" / "fixed-env.sh").read_bytes())])),
+        ("files.list", b"x\n"),
     ]:
         member = tarfile.TarInfo(name)
         member.size = len(body)
@@ -370,10 +411,10 @@ with tarfile.open(fileobj=payload, mode="w") as tf:
 
 def command(action, run, token):
     args = ["sh", "-c", mod[action], action, run, token]
-    return args + (["commit", "main", "1", str(timeout)] if action == "SHARD" else [])
+    return args + (["commit", "main", "1", str(wait), json.dumps(pins), ready_path] if action == "SHARD" else [])
 
 def call(action, run, token, data=b""):
-    return subprocess.run(command(action, run, token), env=env, input=data, capture_output=True, timeout=timeout)
+    return subprocess.run(command(action, run, token), env=env, input=data, capture_output=True, timeout=budget)
 
 first, second = "run-0000000000000001", "run-0000000000000002"
 key = "a" * 64
@@ -389,21 +430,21 @@ assert not (home / "exited").exists()
 # A judge admitted at the coordinator does not get a fresh timeout by starting late.
 late = "run-0000000000000003"
 assert call("UPLOAD", late, key, payload.getvalue()).returncode == 0
-past_budget = ["flock", "-w", str(timeout), str(home / "work" / ".suite.lock"), "sh", "-c",
-               mod["START"], "suite-attempt", late, key, "commit", "main", "1", "0"]
-expired = subprocess.run(past_budget, env=env, input=b"", capture_output=True, timeout=timeout)
+past_budget = ["flock", "-w", str(wait), str(home / "work" / ".suite.lock"), "sh", "-c",
+               mod["START"], "suite-attempt", late, key, "commit", "main", "1", "0", json.dumps(pins), ready_path]
+expired = subprocess.run(past_budget, env=env, input=b"", capture_output=True, timeout=budget)
 assert expired.returncode == 24 and not (home / "work" / late / "state").exists(), expired
 assert call("FENCE", late, key).returncode == 0
 
 assert call("UPLOAD", second, key, payload.getvalue()).returncode == 0
 with subprocess.Popen(command("SHARD", second, key), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as started:
     try:
-        assert select.select([started.stdout], [], [], timeout)[0], "judge never entered"
+        assert select.select([started.stdout], [], [], budget)[0], "judge never entered"
         assert started.stdout.readline() == b"entered\n"
         assert call("FENCE", second, key).returncode == 1, "fence did not find the inherited lock busy"
         assert (home / "work" / second / "state").read_text() == "STARTED\n"
     finally:
-        started.communicate(b"drained\n", timeout=timeout)
+        started.communicate(b"drained\n", timeout=budget)
 assert started.returncode == 0
 assert (home / "exited").read_text() == "drained\n"
 assert call("FENCE", second, key).returncode == 23
@@ -669,8 +710,17 @@ test("SHARDWIREZIP1: a damaged compressed candidate never starts the worker judg
 	expect(run.rc, run.out).toBe(1);
 	expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}`);
 	expect(run.out).toMatch(/not in gzip format|Unrecognized archive format|decompression failed/i);
-	expect(existsSync(join(host, "entered-flock"))).toBe(false);
-	expect(existsSync(join(f.dir, "hosts", WORKER_2, "entered-flock"))).toBe(true);
+	// SHARDWIREZIP1: the real worker takes its flock before it decodes and writes STARTED only after a
+	// successful decode, so "no flock" was never the property. The property is that the damaged shard
+	// started nothing: no STARTED state, no judge output and no child evidence — while a healthy
+	// sibling did all three.
+	const attempts = readdirSync(join(host, "work")).filter(name => name.startsWith("run-"));
+	expect(attempts).toHaveLength(1);
+	expect(existsSync(join(host, "work", attempts[0]!, "state"))).toBe(false);
+	expect(existsSync(join(host, "work", attempts[0]!, "out"))).toBe(false);
+	expect(existsSync(join(host, "terminal.json"))).toBe(false);
+	expect(existsSync(join(host, "child-runs"))).toBe(false);
+	expect(existsSync(join(f.dir, "hosts", WORKER_2, "terminal.json"))).toBe(true);
 	expect(existsSync(join(host, "fetch.tar"))).toBe(false);
 	expect((await requirePass(f)).out).toBe("MISS");
 	const failed = phaseReceipts(f, run.out).filter(row => row.worker === WORKER_1);

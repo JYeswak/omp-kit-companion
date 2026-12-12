@@ -384,13 +384,27 @@ read_fd, write_fd = os.pipe()
 os.dup2(write_fd, 9)
 os.set_blocking(read_fd, False)
 def receive():
-    return json.loads(os.read(read_fd, 4096)[len(metrics.FILE_FAILURE_PREFIX):])
+    # The pipe is non-blocking: an empty read raises EAGAIN, which is "nothing pending".
+    try:
+        chunk = os.read(read_fd, 4096)
+    except BlockingIOError:
+        return None
+    return None if chunk == b"" else json.loads(chunk[len(metrics.FILE_FAILURE_PREFIX):])
 metrics.emit_failure_notice(9, dict(record, origin="remote", worker=host))
 assert receive()["test"] is None, "the redundant hash must crush the old display packet on a Darwin pipe"
-relay = remote.shard_failure_reader({"worker": host, "files": [path]}, plan, run_id, metrics)
+# LONGRED1: the reader takes the coordinator-wide seen set it dedupes against; passing it is what
+# the product has required since shard records could arrive from more than one worker.
+seen = set()
+relay = remote.shard_failure_reader({"worker": host, "files": [path]}, plan, run_id, metrics, seen)
 relay("stdout", metrics.FILE_FAILURE_PREFIX + json.dumps(record).encode() + b"\\n")
-print(json.dumps(receive()))
+first = receive()
+relay("stdout", metrics.FILE_FAILURE_PREFIX + json.dumps(record).encode() + b"\\n")
+print(json.dumps({"first": first, "seen": sorted(seen), "replay": receive()}))
 `, name], { cwd: join(root, "scripts"), deadline_s: fixtureDeadlineS(10) });
 	expect(result.rc, decoder.decode(result.stderr)).toBe(0);
-	expect(JSON.parse(decoder.decode(result.stdout))).toMatchObject({ origin: "remote", test: name, rc: 1 });
+	const relayed = JSON.parse(decoder.decode(result.stdout)) as { first: Record<string, unknown>; seen: string[]; replay: unknown };
+	expect(relayed.first).toMatchObject({ origin: "remote", test: name, rc: 1 });
+	// The dedupe key is recorded, and a replayed packet is crushed rather than emitted twice.
+	expect(relayed.seen).toContain("tests/cli/full-suite-first-failure.test.ts");
+	expect(relayed.replay).toBeNull();
 }
