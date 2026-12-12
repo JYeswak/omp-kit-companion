@@ -29,10 +29,10 @@ SPLIT_TRAILER = re.compile(r"[,;\s]+")
 
 
 def _git(repo: Path, *args: str) -> str:
-    result = bounded.run(["git", "-C", str(repo), *args], timeout=300)
-    if result.returncode != 0:
-        raise SystemExit(f"beadstory: git {' '.join(args)} failed: {bounded.stderr_text(result)[:400]}")
-    return bounded.text(result)
+    try:
+        return bounded.checked(["git", "-C", str(repo), *args], timeout=300)
+    except bounded.ChildFailed as error:
+        raise SystemExit(f"beadstory: git {' '.join(args)} failed: {error}") from error
 
 
 def _bead_ids_from_message(body: str) -> tuple[list[str], str]:

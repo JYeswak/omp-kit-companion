@@ -49,10 +49,7 @@ def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
     merged = dict(GIT_ENV)
     if env:
         merged.update(env)
-    result = bounded.run(["git", "-C", str(repo), *args], timeout=120, env=merged)
-    if result.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)} failed: {bounded.stderr_text(result)[:400]}")
-    return bounded.text(result).strip()
+    return bounded.checked(["git", "-C", str(repo), *args], timeout=120, env=merged).strip()
 
 
 def build(root: Path) -> dict[str, str]:

@@ -323,15 +323,17 @@ def introducing_commit(repo: Path, path: str, exclude: set[str], cache: dict[str
     add, so it resolves to None and the artifact is honestly skipped rather than mislabelled.
     """
     if path not in cache:
-        result = bounded.run(["git", "-C", str(repo), "log", "--diff-filter=A", "--format=%H", "--", path], timeout=300)
-        lines = [line.strip() for line in bounded.text(result).splitlines() if line.strip()]
+        lines = [line.strip() for line in
+                 bounded.checked(["git", "-C", str(repo), "log", "--diff-filter=A", "--format=%H", "--", path], timeout=300).splitlines()
+                 if line.strip()]
         earliest = lines[-1] if lines else None
         cache[path] = earliest
     earliest = cache[path]
     if earliest is None or earliest not in exclude:
         return earliest
-    result = bounded.run(["git", "-C", str(repo), "log", "--diff-filter=A", "--format=%H", "--", path], timeout=300)
-    lines = [line.strip() for line in bounded.text(result).splitlines() if line.strip()]
+    lines = [line.strip() for line in
+             bounded.checked(["git", "-C", str(repo), "log", "--diff-filter=A", "--format=%H", "--", path], timeout=300).splitlines()
+             if line.strip()]
     for sha in reversed(lines):
         if sha not in exclude:
             return sha
@@ -368,7 +370,7 @@ class Repo:
         self._stamps: dict[str, str] | None = None
 
     def _git(self, *args: str) -> str:
-        return bounded.text(bounded.run(["git", "-C", str(self.repo), *args], timeout=300))
+        return bounded.checked(["git", "-C", str(self.repo), *args], timeout=300)
 
     def additions(self) -> dict[str, list[str]]:
         if self._additions is None:
@@ -467,6 +469,15 @@ def arc_report(story: list[dict], signals: list[dict]) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except bounded.ChildFailed as error:
+        # A child that timed out or failed is not an empty corpus: fail loudly so no number is reported.
+        print(f"beadstory: child failed: {error}", file=sys.stderr)
+        return 2
+
+
+def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Rank the earlier work that would have warned us, and score it.")
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--since", default=None, help="same git --since used for extract, so the oracle sees one window")

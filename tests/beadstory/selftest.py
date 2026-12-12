@@ -128,6 +128,23 @@ def main() -> int:
                  "--signals", str(work / "signals.jsonl"), "--explain", "not-a-bead", "--json")
     check("PLANT explain refuses an unknown artifact", absent.returncode == 2)
 
+    # ARCMINE1 rework: a failed or timed-out child must fail the stage loudly, not read as empty output.
+    import bounded  # noqa: E402
+    try:
+        bounded.checked(["git", "-C", str(work / "not-a-repo"), "log", "--format=%H"], timeout=30)
+        check("PLANT a non-repository path fails loudly", False)
+    except bounded.ChildFailed:
+        check("PLANT a non-repository path fails loudly", True)
+    try:
+        bounded.checked([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.3)
+        check("PLANT a forced timeout fails loudly instead of returning empty output", False)
+    except bounded.ChildFailed as error:
+        check("PLANT a forced timeout fails loudly instead of returning empty output", "TIMEOUT" in str(error))
+    # And the stage itself exits non-zero on the same condition, rather than printing a zero score.
+    broken = run("precursors.py", "--repo", str(work / "not-a-repo"), "--story", str(story),
+                 "--signals", str(work / "signals.jsonl"), "--evaluate", "--json")
+    check("PLANT the evaluation stage exits non-zero when a child fails", broken.returncode != 0)
+
     started = time.perf_counter()
     run("extract.py", "--repo", str(work), "--out", str(story), "--json")
     elapsed = time.perf_counter() - started
