@@ -62,11 +62,10 @@ describe("oq1h.6 tool-gated capabilities", () => {
 		expect(names).toContain("land");
 		expect(names).not.toContain("send");
 		expect(names).not.toContain("rch");
-		expect(names).not.toContain("fleet");
 		const fleet = caps.data.commands.find((command) => command.name === "fleet");
 		const fleetNames = (fleet?.subcommands ?? []).map((command) => command.name);
-		expect(fleetNames).not.toContain("flush-pending");
-		expect(fleetNames).not.toContain("respawn");
+		// The local PID/journal reader has no external tool prerequisite.
+		expect(fleetNames).toEqual(["kit-load"]);
 		expect(names).not.toContain("tern-ref");
 		expect(names).not.toContain("drain");
 		const planning = caps.data.commands.find((command) => command.name === "planning");
@@ -120,7 +119,7 @@ describe("LIVESETGATE1 fleet liveset is tool-gated on tern", () => {
 		const root = workspace();
 		const ternOnly = robot(["capabilities", "--json"], root, fakeBin(["tern"]));
 		const ternFleet = ternOnly.data.commands.find((command) => command.name === "fleet");
-		expect((ternFleet?.subcommands ?? []).map((child) => child.name)).toEqual(["liveset", "tern-window"]);
+		expect((ternFleet?.subcommands ?? []).map((child) => child.name)).toEqual(["liveset", "tern-window", "kit-load"]);
 		const tmuxOnly = robot(["capabilities", "--json"], root, fakeBin(["tmux"]));
 		const tmuxNames = (tmuxOnly.data.commands.find((command) => command.name === "fleet")?.subcommands ?? []).map((child) => child.name);
 		expect(tmuxNames).toContain("flush-pending");
