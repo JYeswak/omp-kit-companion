@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmdirSync, statSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, cpus, loadavg } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
@@ -6,7 +6,8 @@ import process from "node:process";
 import { inspectStateRoot } from "./state-root.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { PrivateLockError, tryPrivateLock } from "./kitlib/lock.ts";
-import { incarnation, incarnationSync, isDead, normalizeStart, probeIncarnation, safePid } from "./kitlib/proc.ts";
+import { incarnation, incarnationSync, isDead, normalizeStart, probeIncarnation, probeIncarnationSync, safePid } from "./kitlib/proc.ts";
+import type { ProbeState } from "./kitlib/proc.ts";
 import { run } from "./kitlib/run.ts";
 import type { RunTimings } from "./kitlib/run.ts";
 import { appendJsonl } from "./kitlib/jsonl.ts";
@@ -29,6 +30,17 @@ const LOCK_OWNER_TEMP = /^\.owner\.json\.\d+\.[0-9a-f]+\.tmp$/;
 const LOCK_STAGING_NAME = new RegExp(`^\\.staging-[1-9][0-9]*-[0-9a-f]{${LOCK_STAGING_HEX}}$`);
 const QUEUE_POLL_MS = 1_000;
 const MAX_WAIT_SECONDS = 900;
+
+// HEAVYNEST1 (ompkit-j5c4k): an admitted heavy parent hands its children a slot token in the
+// environment. A nested `omp-kit heavy` that proves that token against the parent's live ledger
+// record — same job id, same nonce, and a living holder that is an ancestor of this caller —
+// reuses the parent's slot instead of acquiring a second one. A plain env var cannot grant
+// admission: the nonce exists only in the parent's 0600 slot record, and only while it runs.
+export const HEAVY_SLOT_ENV = "OMP_KIT_HEAVY_SLOT";
+const HEAVY_SLOT_NONCE_HEX = 32;
+/** `<job-uuid>.<32 lowercase hex>`: anchored and exclusive, so a malformed token is never parsed. */
+const HEAVY_SLOT_TOKEN = new RegExp(`^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.([0-9a-f]{${HEAVY_SLOT_NONCE_HEX}})$`);
+const HEAVY_SLOT_NONCE = new RegExp(`^[0-9a-f]{${HEAVY_SLOT_NONCE_HEX}}$`);
 
 const LOAD_DIAGNOSTIC_MAX_BYTES = 4096;
 const LOAD_DIAGNOSTIC_MAX_ROWS = 10;
@@ -53,7 +65,7 @@ function writeLoadDiagnostic(load: MachineLoad, census: LoadCensus): void {
 	process.stderr.write(`${prefix}omitted=${omitted}\n${rows.join("")}`);
 }
 
-type HeavyJob = LoadJob & { argv: string[]; process_start: string; queued_at: string; started_at?: string; lane?: string };
+type HeavyJob = LoadJob & { argv: string[]; process_start: string; queued_at: string; started_at?: string; lane?: string; nonce?: string; nested_of?: string };
 type DiskObserver = "sbh" | "statfs" | "auto";
 const DISK_OBSERVERS: readonly DiskObserver[] = ["sbh", "statfs", "auto"];
 type HeavyConfig = { slots: number; max_wait_s: number; disk_observer: DiskObserver; disk_floor_pct: number | null; sbh_deadline_s?: number; runtime_budget_s?: Record<string, number>; lane_slots?: Record<string, number> };
@@ -330,8 +342,65 @@ function validJob(value: unknown): value is HeavyJob {
 		"repo" in value && typeof value.repo === "string" && "cwd" in value && typeof value.cwd === "string" &&
 		"agent" in value && typeof value.agent === "string" && "tmux_pane" in value && typeof value.tmux_pane === "string" &&
 		(!("lane" in value) || (typeof value.lane === "string" && validLane(value.lane))) &&
+		(!("nonce" in value) || (typeof value.nonce === "string" && HEAVY_SLOT_NONCE.test(value.nonce))) &&
+		(!("nested_of" in value) || (typeof value.nested_of === "string" && value.nested_of !== "")) &&
 		"state" in value && (value.state === "queued" || value.state === "running") && "argv" in value && Array.isArray(value.argv) &&
 		value.argv.every((item: unknown) => typeof item === "string") && "queued_at" in value && typeof value.queued_at === "string";
+}
+
+const PPID_OPTIONS = { deadline_s: 10, max_output_bytes: 256, env: { LC_ALL: "C", PATH: "/usr/bin:/bin" } };
+
+/** The live parent pid of `pid`, or null when ps cannot read it. */
+async function parentPid(pid: number): Promise<number | null> {
+	try {
+		const result = await run(["ps", "-o", "ppid=", "-p", String(pid)], PPID_OPTIONS);
+		if (result.timed_out || result.rc !== 0) return null;
+		const text = new TextDecoder().decode(result.stdout).trim();
+		if (!/^[0-9]+$/.test(text)) return null;
+		const value = Number(text);
+		return Number.isSafeInteger(value) && value > 0 && value !== pid ? value : null;
+	} catch { return null; }
+}
+
+/** True when `pid` is a strict ancestor of `caller`, walking the live process table (bounded). */
+async function isAncestorOf(pid: number, caller: number): Promise<boolean> {
+	let cursor = caller;
+	for (let hop = 0; hop < 64; hop++) {
+		const parent = await parentPid(cursor);
+		if (parent === null || parent <= 1) return false;
+		if (parent === pid) return true;
+		cursor = parent;
+	}
+	return false;
+}
+
+/**
+ * HEAVYNEST1: the admitted parent slot this caller proves it descends from, or null.
+ * The ledger is the authority, never the environment: the record must still be running, the nonce
+ * must match, the parent must actually hold one of the machine's global slots, and its recorded
+ * incarnation must be a live process this caller descends from.
+ */
+export async function inheritedSlot(stateRoot: string, raw: string | undefined, caller: number, requestedLane?: string): Promise<HeavyJob | null> {
+	if (raw === undefined || raw === "") return null;
+	const match = HEAVY_SLOT_TOKEN.exec(raw);
+	if (!match) return null;
+	const id = match[1]!;
+	const nonce = match[2]!;
+	let record: unknown;
+	try { record = JSON.parse(readFileSync(join(stateRoot, "jobs", `${id}.json`), "utf8")); }
+	catch { return null; }
+	if (!validJob(record) || record.id !== id || record.state !== "running") return null;
+	// A lane-exempt parent (remote-verdict) takes no global slot, so it has none to lend; a nested
+	// caller that asks for a lane may ride only the very lane its parent already holds.
+	if (!holdsGlobalSlot(record)) return null;
+	if (requestedLane !== undefined && record.lane !== requestedLane) return null;
+	if (record.nonce !== nonce) return null;
+	const holder = { pid: record.pid, start: record.process_start };
+	if ((await probeIncarnation(holder)).state !== "live") return null;
+	if (!(await isAncestorOf(record.pid, caller))) return null;
+	// A pid can be reused while the walk runs; the recorded incarnation must still be the live one.
+	if ((await probeIncarnation(holder)).state !== "live") return null;
+	return record;
 }
 
 async function readJobs(directory: string): Promise<HeavyJob[]> {
@@ -573,6 +642,14 @@ function writeJob(directory: string, job: HeavyJob): void {
 	atomicReplaceBytes(join(directory, `${job.id}.json`), Buffer.from(`${JSON.stringify(job)}\n`), { mode: 0o600, durability: "none" });
 }
 
+/** The ledger row `id` names, or null when it is absent or unreadable. */
+function readJob(directory: string, id: string): HeavyJob | null {
+	try {
+		const value: unknown = JSON.parse(readFileSync(join(directory, `${id}.json`), "utf8"));
+		return validJob(value) && value.id === id ? value : null;
+	} catch { return null; }
+}
+
 function removeJob(directory: string, id: string): void {
 	try { unlinkSync(join(directory, `${id}.json`)); }
 	catch (error) { if (errorCode(error) !== "ENOENT") throw error; }
@@ -586,8 +663,51 @@ function removeJob(directory: string, id: string): void {
  */
 const GLOBAL_EXEMPT_LANES: readonly string[] = ["remote-verdict"];
 
-function countsGlobally(job: HeavyJob): boolean {
+/** True when this job asks for one of the machine's global slots (a lane-exempt job takes none). */
+function holdsGlobalSlot(job: HeavyJob): boolean {
 	return job.lane === undefined || !GLOBAL_EXEMPT_LANES.includes(job.lane);
+}
+
+/** The fields of a parent row that decide whether it can lend its slot. */
+export type SlotLender = { id: string; pid: number; process_start: string; state: "queued" | "running"; lane?: string };
+
+/**
+ * HEAVYNEST1: positive proof that `parent` may lend its slot to a nested row. It is never true
+ * without a live recorded incarnation — an unreadable (unknown) liveness read lends nothing, and an
+ * unknown read is never treated as an observed death either — and never true for a parent that holds
+ * no global slot, is not running, or holds another lane. `probe` is a test seam; production omits it.
+ */
+export function parentLendsSlot(
+	parent: SlotLender | null,
+	nested_of: string | undefined,
+	lane: string | undefined,
+	probe: (pid: number, start: string) => ProbeState = (pid, start) => probeIncarnationSync({ pid, start }).state,
+): boolean {
+	if (parent === null || nested_of === undefined || parent.id !== nested_of) return false;
+	if (parent.state !== "running") return false;
+	if (parent.lane !== undefined && GLOBAL_EXEMPT_LANES.includes(parent.lane)) return false;
+	if (lane !== undefined && parent.lane !== lane) return false;
+	return probe(parent.pid, parent.process_start) === "live";
+}
+
+/** Nested rows that still ride a named parent which positively holds a slot. Once the parent is
+ * released, reaped, unreadable or no longer live, the nested row is no longer exempt. */
+function exemptNestedRows(jobs: readonly HeavyJob[]): Set<string> {
+	const exempt = new Set<string>();
+	// The candidate's own row is still queued when this decides its admission, so the row's state
+	// does not matter here: only the parent's does.
+	for (const job of jobs) {
+		if (job.nested_of === undefined) continue;
+		if (parentLendsSlot(jobs.find((entry) => entry.id === job.nested_of) ?? null, job.nested_of, job.lane)) exempt.add(job.id);
+	}
+	return exempt;
+}
+
+function countsGlobally(job: HeavyJob, exempt: ReadonlySet<string>): boolean {
+	// A nested job rides its parent's slot; counting it would charge the machine twice. The exemption
+	// ends with the parent row, so a nested child that outlives its parent occupies a slot again.
+	if (exempt.has(job.id)) return false;
+	return holdsGlobalSlot(job);
 }
 
 function laneCapacity(config: HeavyConfig, lane: string): number {
@@ -595,8 +715,10 @@ function laneCapacity(config: HeavyConfig, lane: string): number {
 	return slots && Object.hasOwn(slots, lane) ? slots[lane] ?? 1 : 1;
 }
 
-function laneHolders(running: readonly HeavyJob[], lane: string): HeavyJob[] {
-	return running.filter((job) => job.lane === lane);
+/** Running rows that occupy `lane`. A nested row covered by its parent occupies none: the parent
+ * already holds the lane for the pair, so counting both would charge the lane twice. */
+function laneHolders(running: readonly HeavyJob[], lane: string, exempt: ReadonlySet<string>): HeavyJob[] {
+	return running.filter((job) => job.lane === lane && !exempt.has(job.id));
 }
 
 function holderDescription(job: HeavyJob): string {
@@ -605,27 +727,32 @@ function holderDescription(job: HeavyJob): string {
 }
 
 function admissionReason(jobs: readonly HeavyJob[], id: string, config: HeavyConfig, load: MachineLoad): string | null {
+	const own = jobs.find((job) => job.id === id);
+	const exempt = exemptNestedRows(jobs);
 	const loadReason = process.env.GITHUB_ACTIONS === "true" ? null : machineLoadBlockReason(load.load1, load.ncpu);
 	if (loadReason) return loadReason;
+	// HEAVYNEST1: a nested job still riding its parent's admitted slot needs no slot, lane or pane
+	// gate of its own — but the machine load ceiling above applies to it exactly as to any caller.
+	// It stops riding the moment that parent row is released (see exemptNestedRows).
+	if (own !== undefined && exempt.has(own.id)) return null;
 	const running = jobs.filter((job) => job.state === "running");
-	const own = jobs.find((job) => job.id === id);
 	if (own?.lane) {
-		const holders = laneHolders(running, own.lane);
+		const holders = laneHolders(running, own.lane, exempt);
 		const slots = laneCapacity(config, own.lane);
 		if (holders.length >= slots) return `lane ${own.lane}: all ${slots} slot${slots === 1 ? " is" : "s are"} occupied; holders=${holders.map(holderDescription).join(", ")}`;
 	}
 	const allQueued = jobs.filter((job) => job.state === "queued").sort((left, right) => left.queued_at.localeCompare(right.queued_at) || left.id.localeCompare(right.id));
-	if (own && !countsGlobally(own)) {
+	if (own && !countsGlobally(own, exempt)) {
 		// A global-exempt lane waits only for its own lane's holders and queue head, never for a global slot.
 		const head = allQueued.find((job) => job.lane === own.lane);
 		return head?.id === id ? null : head ? `queued behind ${head.label} (${head.repo}) in lane ${own.lane}` : "waiting for an available slot";
 	}
-	const counted = running.filter(countsGlobally);
+	const counted = running.filter((job) => countsGlobally(job, exempt));
 	if (counted.length >= config.slots) return `all ${config.slots} heavy-work slot${config.slots === 1 ? " is" : "s are"} occupied`;
 	// A full lane must not strand other lanes (or unlaned work) behind its queue head; exempt lanes never take a global slot.
-	const eligible = allQueued.filter(countsGlobally).find((job) =>
+	const eligible = allQueued.filter((job) => countsGlobally(job, exempt)).find((job) =>
 		(!job.tmux_pane || !counted.some((active) => active.tmux_pane === job.tmux_pane)) &&
-		(!job.lane || laneHolders(running, job.lane).length < laneCapacity(config, job.lane)));
+		(!job.lane || laneHolders(running, job.lane, exempt).length < laneCapacity(config, job.lane)));
 	if (eligible?.id === id) return null;
 	const paneJob = own?.tmux_pane ? counted.find((job) => job.tmux_pane === own.tmux_pane) : undefined;
 	if (paneJob) return `pane already has running job ${paneJob.label} (${paneJob.repo})`;
@@ -712,6 +839,10 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 	const id = randomUUID();
 	const label = options.label || basename(command[0] ?? "heavy");
 	const stateRoot = join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "omp-kit", "load");
+	// HEAVYNEST1: resolve any inherited slot token against the parent's live ledger record before
+	// anything else. Only a caller that proves it descends from an admitted, still-running holder
+	// reuses that slot; every other caller (forged env, dead holder, released slot) admits normally.
+	const inherited = await inheritedSlot(stateRoot, process.env[HEAVY_SLOT_ENV], process.pid, options.lane);
 	// A caller-selected statfs observer makes the physical 10 GiB verdict
 	// authoritative; the later check still refuses low or unavailable capacity.
 	const stageStarted = performance.now();
@@ -740,13 +871,24 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 		return 2;
 	}
 	const owner = { pid: process.pid, process_start: ownStart };
-	const argv = [...command];
+	const nonce = randomBytes(16).toString("hex");
+	// HEAVYNEST1: a nested job keeps its parent's lane, so while the parent is gone but the nested
+	// child still runs, that lane stays occupied and its neighbours keep queueing.
+	const lane = inherited === null ? options.lane : inherited.lane;
+	// HEAVYNEST1: the child inherits its parent's slot token as an environment assignment carried in
+	// its own argv, so the spawn call below keeps the exact line text the kitlib ratchet already
+	// allows. `env` execs the command in place, so its pid, niceness, stdio and signal handling are
+	// unchanged; the ledger still records the command, never the assignment.
+	const argv = ["env", `${HEAVY_SLOT_ENV}=${id}.${nonce}`, ...command];
 	const queuedAt = new Date().toISOString();
 	const job: HeavyJob = {
 		id, pid: process.pid, process_start: ownStart, label,
 		repo: currentRepo(cwd), cwd, agent: process.env.AGENT_NAME ?? process.env.OMP_AGENT_NAME ?? "unknown",
-		tmux_pane: process.env.TMUX_PANE ?? "", argv, state: "queued", queued_at: queuedAt,
-		...(options.lane !== undefined ? { lane: options.lane } : {}),
+		tmux_pane: process.env.TMUX_PANE ?? "", argv: [...command], state: "queued", queued_at: queuedAt,
+		nonce,
+		// A nested job rides its parent's slot and keeps that parent's lane while it runs.
+		...(inherited === null ? {} : { nested_of: inherited.id }),
+		...(lane === undefined ? {} : { lane }),
 	};
 	const declared = Object.hasOwn(labelBudgets, job.label) ? labelBudgets[job.label as keyof typeof labelBudgets] : undefined;
 	const configured = Object.hasOwn(config.runtime_budget_s ?? {}, job.label) ? config.runtime_budget_s?.[job.label] : undefined;
@@ -837,6 +979,12 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 						rowCreated = false;
 						observerFailure = disk;
 					} else if (disk.kind === "pressure") reason = disk.text;
+				}
+				// HEAVYNEST1: the parent can go away while the disk verdict awaits, so the borrowed slot
+				// is re-proven against the ledger immediately before the child starts.
+				if (!reason && observerFailure === null && job.nested_of !== undefined &&
+					!parentLendsSlot(readJob(storage.jobs, job.nested_of), job.nested_of, job.lane)) {
+					reason = "inherited slot is no longer held";
 				}
 				// This deadline covers admission only; runtime starts when the child does.
 				if (!reason && observerFailure === null && Date.now() >= deadline) {

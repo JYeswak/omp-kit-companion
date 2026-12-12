@@ -52,7 +52,7 @@ export async function invoke(root: string, args: string[], extraEnv: Record<stri
 	return { code, stdout, stderr };
 }
 
-export async function seedJob(root: string, input: { id: string; pid?: number; process_start?: string; pane?: string; state?: "queued" | "running" }): Promise<string> {
+export async function seedJob(root: string, input: { id: string; pid?: number; process_start?: string; pane?: string; state?: "queued" | "running"; nonce?: string; nested_of?: string; lane?: string }): Promise<string> {
 	const stateRoot = join(root, "state", "omp-kit", "load");
 	const directory = join(stateRoot, "jobs");
 	mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -67,6 +67,9 @@ export async function seedJob(root: string, input: { id: string; pid?: number; p
 		id: input.id, pid: input.pid ?? process.pid, process_start: processStart, label: "existing", repo: root, cwd: root,
 		agent: "seed", tmux_pane: input.pane ?? "", argv: ["held-job"], state: input.state ?? "running",
 		queued_at: new Date(0).toISOString(), started_at: new Date(0).toISOString(),
+		...(input.nonce === undefined ? {} : { nonce: input.nonce }),
+		...(input.nested_of === undefined ? {} : { nested_of: input.nested_of }),
+		...(input.lane === undefined ? {} : { lane: input.lane }),
 	}), { mode: 0o600 });
 	return directory;
 }
@@ -100,6 +103,50 @@ export async function waitForLedgerState(root: string, want: "queued" | "running
 		await Bun.sleep(100);
 	}
 	throw new Error(`ledger never reached ${want} within ${timeoutMs}ms`);
+}
+
+/** Waits until no ledger row carries `label` (real-clock poll for a real child's exit). */
+export async function waitForRowGone(root: string, label: string, timeoutMs: number): Promise<void> {
+	const directory = join(root, "state", "omp-kit", "load", "jobs");
+	const deadline = Date.now() + fixtureDeadlineS(timeoutMs / 1000) * 1000;
+	while (Date.now() < deadline) {
+		let names: string[] = [];
+		try { names = readdirSync(directory).filter((name) => name.endsWith(".json")); } catch { /* jobs dir appears on first write */ }
+		const present = names.some((name) => {
+			try {
+				const value: unknown = JSON.parse(readFileSync(join(directory, name), "utf8"));
+				return typeof value === "object" && value !== null && "label" in value && value.label === label;
+			} catch { return false; }
+		});
+		if (!present) return;
+		await Bun.sleep(50);
+	}
+	throw new Error(`a ledger row labelled ${label} never went away within ${timeoutMs}ms`);
+}
+
+/** Waits until a real child writes `path` (real-clock poll: no fake timer reaches another process). */
+export async function waitForFile(path: string, timeoutMs: number): Promise<void> {
+	const deadline = Date.now() + fixtureDeadlineS(timeoutMs / 1000) * 1000;
+	while (!existsSync(path) && Date.now() < deadline) await Bun.sleep(50);
+	if (!existsSync(path)) throw new Error(`${path} was not written within ${timeoutMs}ms`);
+}
+
+/** Waits until a RUNNING ledger row with `label` exists and returns it (real-clock poll). */
+export async function waitForRunningRow(root: string, label: string, timeoutMs: number): Promise<Record<string, unknown>> {
+	const directory = join(root, "state", "omp-kit", "load", "jobs");
+	const deadline = Date.now() + fixtureDeadlineS(timeoutMs / 1000) * 1000;
+	while (Date.now() < deadline) {
+		let names: string[] = [];
+		try { names = readdirSync(directory).filter((name) => name.endsWith(".json")); } catch { /* jobs dir appears on first write */ }
+		for (const name of names) {
+			try {
+				const row = JSON.parse(readFileSync(join(directory, name), "utf8")) as Record<string, unknown>;
+				if (row.label === label && row.state === "running") return row;
+			} catch { /* concurrent write; keep polling */ }
+		}
+		await Bun.sleep(50);
+	}
+	throw new Error(`no running ledger row labelled ${label} within ${timeoutMs}ms`);
 }
 
 export function fakeSbh(dir: string, code: number, name = "fakebin"): string {
