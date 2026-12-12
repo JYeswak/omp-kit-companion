@@ -281,6 +281,15 @@ def main() -> int:
                              "--story", str(story), "--signals", str(work / "signals.jsonl")], timeout=300)
     check("PLANT brief without a bead or --measure refuses instead of printing nothing",
           no_target.returncode != 0)
+    # `--measure` is corpus-wide and `--bead` names one bead. Together they used to print the corpus numbers
+    # and ignore the bead, so two different beads produced identical output that a caller could read as a
+    # per-bead rate. It must refuse and name the combination, not answer a question nobody asked.
+    both = bounded.run([sys.executable, str(umbrella), "brief", "--repo", str(work),
+                        "--story", str(story), "--signals", str(work / "signals.jsonl"),
+                        "--bead", "bead-c3", "--measure"], timeout=300)
+    # argparse writes the refusal to stderr, so the message is read from there; `bounded.text` is stdout only.
+    check("PLANT --bead with --measure refuses rather than reporting the corpus under a bead's name",
+          both.returncode != 0 and "--measure" in bounded.stderr_text(both))
     # The card ended every non-warning in one word, "no", which read the same whether the bead named no path
     # (so nothing was looked up), named paths with no earlier add, or had prior art that carried no warning.
     # On this repository 54% of cards were the first case. Each state must name itself.
