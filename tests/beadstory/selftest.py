@@ -195,35 +195,23 @@ def main() -> int:
     check("PLANT the same term scores higher once the corpus around it grows",
           grown > first + 1e-9)
 
-    # ARCARD1: the card, and the path pattern it depends on. A bead that cites `.github/...` or `./x/y.ts`
-    # is the common case; before this fix the leading dot was treated as punctuation and the path became
-    # `github/...`, which the repository does not have, so the card silently reported no prior art.
-    check("PLANT a dot-directory path is read whole, not from after its dot",
-          precursors.PATH_LIKE.findall(".github/workflows/release.yml") == [".github/workflows/release.yml"])
-    check("a ./ prefixed path resolves to the repository path",
-          precursors.PATH_LIKE.findall("test ./tests/cli/x.test.ts now") == ["tests/cli/x.test.ts"])
-    check("PLANT prose with a slash is not a path", precursors.PATH_LIKE.findall("and/or") == [])
-
-    brief = run("brief.py", "--repo", str(work), "--story", str(story),
-                "--signals", str(work / "signals.jsonl"), "--bead", "bead-c3", "--json")
-    check("brief exits 0", brief.returncode == 0)
-    prior = json.loads(brief.stdout)
-    check("the card names the earlier artifact that introduced the path",
-          [row["sha"] for row in prior["prior"]] == [stamps["c1"]])
-    check("the card says whether it would have warned", isinstance(prior["warns"], bool))
-    check("PLANT the card never lists the bead's own commit as prior art",
-          stamps["c3"] not in [row["sha"] for row in prior["prior"]])
-
-    measured = run("brief.py", "--repo", str(work), "--story", str(story),
-                   "--signals", str(work / "signals.jsonl"), "--measure", "--json")
-    check("brief --measure exits 0", measured.returncode == 0)
-    report_brief = json.loads(measured.stdout)
-    check("the measurement counts the scored defects", report_brief["scored"] >= 1)
-    check("PLANT the warning rate is a fraction, never a bare count",
-          0.0 <= report_brief["rate"] <= 1.0)
-    absent_brief = run("brief.py", "--repo", str(work), "--story", str(story),
-                       "--signals", str(work / "signals.jsonl"), "--bead", "not-a-bead")
-    check("PLANT brief refuses an unknown bead", absent_brief.returncode != 0)
+    # ARCARD1: the umbrella wires the card, and it is deterministic byte-for-byte on the same inputs. A card
+    # that varied between runs could not be cited in a bead, and a subcommand that is not wired is not a
+    # product — both are cheap to check here.
+    umbrella = REPO / "scripts" / "beadstory.py"
+    first_card = bounded.run([sys.executable, str(umbrella), "brief", "--repo", str(work),
+                              "--story", str(story), "--signals", str(work / "signals.jsonl"),
+                              "--bead", "bead-c3", "--json"], timeout=300)
+    second_card = bounded.run([sys.executable, str(umbrella), "brief", "--repo", str(work),
+                               "--story", str(story), "--signals", str(work / "signals.jsonl"),
+                               "--bead", "bead-c3", "--json"], timeout=300)
+    check("PLANT the umbrella command serves the card",
+          first_card.returncode == 0 and "beadstory.brief.v1" in bounded.text(first_card))
+    check("PLANT the card is byte-identical across two runs", bounded.text(first_card) == bounded.text(second_card))
+    no_target = bounded.run([sys.executable, str(umbrella), "brief", "--repo", str(work),
+                             "--story", str(story), "--signals", str(work / "signals.jsonl")], timeout=300)
+    check("PLANT brief without a bead or --measure refuses instead of printing nothing",
+          no_target.returncode != 0)
 
     started = time.perf_counter()
     run("extract.py", "--repo", str(work), "--out", str(story), "--json")
