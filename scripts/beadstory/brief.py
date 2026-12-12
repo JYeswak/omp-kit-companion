@@ -212,7 +212,19 @@ def render(payload: dict) -> str:
             lines.append(f"      {', '.join(row['paths'][:3])}")
     if payload["truncated"]:
         lines.append(f"  ({payload['truncated']} more not shown)")
-    lines.append("  WOULD HAVE WARNED: " + (", ".join(payload["warning_signals"]) if payload["warns"] else "no"))
+    # "no" covered three different states and read as one: a bead that named no path (so nothing was looked
+    # up), a bead whose paths have no earlier add (looked up, nothing there), and a bead with prior art that
+    # carried no warning class. On this repository 54% of cards were the first case, so summing "no" gave a
+    # false 88% "no warning" rate. Each state now says which it is.
+    if payload["warns"]:
+        verdict = ", ".join(payload["warning_signals"])
+    elif not payload["paths"]:
+        verdict = "unknown - this bead names no path, so nothing was looked up"
+    elif not payload["prior"]:
+        verdict = f"none found - looked up {len(payload['paths'])} path(s), no earlier add exists"
+    else:
+        verdict = f"no - {len(payload['prior'])} prior artifact(s) examined, none carried a warning class"
+    lines.append("  WOULD HAVE WARNED: " + verdict)
     return "\n".join(lines)
 
 

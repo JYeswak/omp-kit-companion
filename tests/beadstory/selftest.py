@@ -276,6 +276,19 @@ def main() -> int:
                              "--story", str(story), "--signals", str(work / "signals.jsonl")], timeout=300)
     check("PLANT brief without a bead or --measure refuses instead of printing nothing",
           no_target.returncode != 0)
+    # The card ended every non-warning in one word, "no", which read the same whether the bead named no path
+    # (so nothing was looked up), named paths with no earlier add, or had prior art that carried no warning.
+    # On this repository 54% of cards were the first case. Each state must name itself.
+    all_cards = bounded.run([sys.executable, str(umbrella), "brief", "--repo", str(work),
+                             "--story", str(story), "--signals", str(work / "signals.jsonl"),
+                             "--all"], timeout=300)
+    text_all = bounded.text(all_cards)
+    check("PLANT a bead that names no path says 'unknown', not 'no'",
+          "WOULD HAVE WARNED: unknown -" in text_all)
+    check("PLANT a bead whose paths have no earlier add says 'none found', not 'no'",
+          "WOULD HAVE WARNED: none found -" in text_all)
+    check("PLANT no card collapses the distinct null states into a bare 'no'",
+          "WOULD HAVE WARNED: no\n" not in text_all)
 
     started = time.perf_counter()
     run("extract.py", "--repo", str(work), "--out", str(story), "--json")
