@@ -28,6 +28,12 @@ def stage(script: str, *args: str) -> int:
     started = time.perf_counter()
     result = bounded.run([sys.executable, str(HERE / script), *args], timeout=900)
     elapsed = time.perf_counter() - started
+    # run_bounded captures the child's streams, so the stage's own report has to be re-emitted: otherwise
+    # `beadstory run` would look silent and a caller would lose the numbers it came for.
+    sys.stdout.write(bounded.text(result))
+    sys.stdout.flush()
+    sys.stderr.write(bounded.stderr_text(result))
+    sys.stderr.flush()
     print(f"beadstory: {script} exit={result.returncode} wall={elapsed:.2f}s", file=sys.stderr)
     return result.returncode
 
