@@ -174,8 +174,15 @@ land process as committer at the time it ran — the commit says who re-parented
 it, and never claims the original committer made bytes they did not). It then
 proves the result is the reviewed patch with `git range-diff <old
 parent>..<candidate> <new tip>..<rebased>` (one commit pair printed with `=`,
-so hunk offsets may move but no patch line may differ), and retries the land
-on that commit, at most twice. Both tip refusals count — the parent check
+so hunk offsets may move but no patch line may differ). In a repository whose
+commits carry pull-request CI, the re-parented commit is a commit nobody has
+approved: its hosted reading belonged to the original head, so the run stops
+with `LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW`, records the successor's sha,
+parent and tree as `exact_parent_rebase_successor`, keeps it reachable at
+`refs/omp-kit/land-candidates/<sha>`, and publishes nothing; that sha lands
+only through its own fresh `land --exact-parent` once a non-author approves it
+and CI has run on it. A repository with no pull-request CI keeps the retry
+below, at most twice. Both tip refusals count — the parent check
 before the gate and the publication check that catches a tip moving under the
 gate, which is the 250-second case — and every other refusal class is
 unchanged. A rebase that would change a hunk is
