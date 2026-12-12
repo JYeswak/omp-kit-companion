@@ -233,7 +233,7 @@ export function prLookup(repo: string, branch: string, sha: string, base: string
 			refusal: refusal(2, {
 				code: "PR_AMBIGUOUS",
 				message: `Pull request ${String(number)} carries ${sha.slice(0, 12)} but its head is ${headBranch ?? "(no branch reported)"}${head === null ? " with no head commit" : ""}, not ${short}; refusing to reuse or edit it`,
-				remediation: `Close or reuse pull request ${String(number)}: it already carries ${sha.slice(0, 12)} on ${headBranch ?? "another branch"}, and no new pull request can be opened for that commit. Nothing was created or edited.`,
+				remediation: `Close or reuse pull request ${String(number)}: it already carries ${sha.slice(0, 12)} on ${headBranch ?? "another branch"}. Nothing was created or edited.`,
 			}, { branch, sha }),
 		};
 	}
