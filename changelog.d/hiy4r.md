@@ -1,4 +1,0 @@
-### Fixed
-
-- The land gate now reads a repository-level remote action (`owner/repo@ref`, no third path segment) instead of ignoring it, and follows Git symlinks when it resolves a local action. Every link the walk steps through is compared against the trunk, not only the file it finally names, so retargeting an intermediate link cannot run unreviewed bytes; a link that points outside the repository is refused. A mutable `owner/repo@main`, an edit behind a symlinked action, and a retargeted middle link all read `unavailable` instead of green.
-- A `pull_request` gate is now authenticated against the trunk the same way a dispatched one always was. `gh pr checks` alone let a candidate empty the workflow it is judged by and still have that workflow's green checks counted (independent review, PRROUTE-CLOSURE). A workflow the candidate does not carry at all is still the trunk's file that the merge runs, so it is not refused.
