@@ -1,0 +1,125 @@
+name: Unsigned release preparation
+
+# decision: keep preparation out of the required CI workflow's identity; reason: an unsigned artifact is not a test verdict or publication approval; who: AmberHeron; when: 2026-12-12
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Final version to prepare
+        required: true
+        type: string
+      source_sha:
+        description: Exact sealed source SHA
+        required: true
+        type: string
+      base_tag:
+        description: Published stable base tag for release notes
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  bind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      omp_minimum: ${{ steps.identity.outputs.omp_minimum }}
+    steps:
+      - name: Reject a moved ref before checkout
+        env:
+          EXPECTED_SHA: ${{ inputs.source_sha }}
+          PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ] || [ "$EXPECTED_SHA" != "$GITHUB_SHA" ] || [ "$PRIVATE_REPOSITORY" != false ]; then
+            echo 'PREP_SOURCE_MISMATCH: expected the sealed public main event' >&2
+            exit 2
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Bind the final version and package-time OMP pin
+        id: identity
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
+          test "$VERSION" = "$(jq -er .version package.json)"
+          jq -er '.minimum | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) | "omp_minimum=\(.)"' \
+            scripts/omp-compat.json >> "$GITHUB_OUTPUT"
+  build:
+    needs: bind
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [darwin-arm64-none, linux-arm64-gnu, linux-x64-gnu]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - name: Install source-locked build dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Build the provisionally packaged target
+        env:
+          OMP_VERSION: ${{ needs.bind.outputs.omp_minimum }}
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          npm install --global "@oh-my-pi/pi-coding-agent@${OMP_VERSION}"
+          out="$RUNNER_TEMP/candidate"
+          mkdir "$out"
+          sh scripts/package-release.sh --version "$VERSION" --platform "$TARGET" --out "$out" > "$out/asset.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-${{ matrix.target }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 7
+  seal:
+    needs: [bind, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - name: Install source-locked rule dependencies and package-time OMP
+        env:
+          OMP_VERSION: ${{ needs.bind.outputs.omp_minimum }}
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          npm install --global "@oh-my-pi/pi-coding-agent@${OMP_VERSION}"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: candidate-*-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidates
+      - name: Validate the current attempt's exact unsigned set and source proofs
+        env:
+          VERSION: ${{ inputs.version }}
+          BASE_TAG: ${{ inputs.base_tag }}
+        run: |
+          for directory in "$RUNNER_TEMP/candidates"/*"-attempt-$GITHUB_RUN_ATTEMPT"; do
+            [ -d "$directory" ] || exit 4
+            canonical="${directory%"-attempt-$GITHUB_RUN_ATTEMPT"}"
+            [ ! -e "$canonical" ] || exit 4
+            mv -- "$directory" "$canonical"
+          done
+          python3 -B scripts/native-candidate.py prepare --version "$VERSION" \
+            --source-sha "$GITHUB_SHA" --base-tag "$BASE_TAG" --assets "$RUNNER_TEMP/candidates" \
+            --out "$RUNNER_TEMP/prepared"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: prepared-unsigned-release-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prepared/
+          if-no-files-found: error
+          retention-days: 7

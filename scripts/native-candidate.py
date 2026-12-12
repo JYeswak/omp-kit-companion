@@ -17,6 +17,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kitlib_run  # noqa: E402  (bounded runs: process-group deadline, reap, output cap)
 import kitlib_tmp  # noqa: E402  (owned temp dirs: removed on exit and HUP/INT/TERM)
+from release_reuse import stable_version
 
 PLATFORMS = ("darwin-arm64-none", "darwin-x64-none", "linux-arm64-gnu", "linux-x64-gnu")
 # Intel macOS remains a CI-only probe; release candidates ship these three targets.
@@ -441,15 +442,21 @@ def verified_source(source_sha):
         raise ValueError("native source is not the exact clean requested commit")
 
 
-def asset_for(path, platform, version, directory):
+def asset_metadata(path, platform, version):
     asset = load(path)
     os_name, arch, libc = platform.split("-")
     expected = f"omp-kit-v{version}-{platform}.tar.gz"
     if (set(asset) != {"os", "arch", "libc", "filename", "sha256", "manifest_sha256"}
             or (asset["os"], asset["arch"], asset["libc"], asset["filename"]) != (os_name, arch, libc, expected)
             or any(not isinstance(asset[key], str) or re.fullmatch("[0-9a-f]{64}", asset[key]) is None
-                   for key in ("sha256", "manifest_sha256"))
-            or digest(Path(directory) / expected) != asset["sha256"]):
+                   for key in ("sha256", "manifest_sha256"))):
+        raise ValueError("candidate archive differs from the declared platform asset")
+    return asset
+
+
+def asset_for(path, platform, version, directory):
+    asset = asset_metadata(path, platform, version)
+    if digest(Path(directory) / asset["filename"]) != asset["sha256"]:
         raise ValueError("candidate archive differs from the declared platform asset")
     return asset
 
@@ -467,13 +474,14 @@ def cert_env(home, root):
     return env
 
 
-def _workflow_producer(env):
+def _workflow_producer(env, *, preparing=False):
     """Correlate the admitted workflow; these fields are not publication authority."""
     repository = "JYeswak/omp-kit-companion"
     workflow_ref = env.get("GITHUB_WORKFLOW_REF", "")
     workflow, _, ref = workflow_ref.partition("@")
-    allowed = {repository + "/.github/workflows/" + name
-               for name in ("ci.yml", "release.yml", "omp-certify.yml", "release-intel-probe.yml")}
+    # Preparation cannot certify a native candidate, nor borrow a qualifying workflow's receipt.
+    workflows = ("release-prep.yml",) if preparing else ("ci.yml", "release.yml", "omp-certify.yml", "release-intel-probe.yml")
+    allowed = {repository + "/.github/workflows/" + name for name in workflows}
     ids = (env.get("GITHUB_RUN_ID", ""), env.get("GITHUB_RUN_ATTEMPT", ""))
     if (env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_REPOSITORY") != repository
             or workflow not in allowed or not ref.startswith(("refs/heads/", "refs/pull/", "refs/tags/"))
@@ -1172,6 +1180,87 @@ def candidate(args):
     return 0
 
 
+def prepared_assets(checkout, assets_dir, version, source, bun_version):
+    """Use the installer's actual archive judge; a digest file cannot certify its own package."""
+    verifier = runpy.run_path(str(checkout / "installer" / "install.py"), run_name="prepared_archive_verifier")
+    assets_dir = assets_dir.resolve(strict=True)
+    assets = {}
+    for platform in RELEASE_PLATFORMS:
+        directory = assets_dir / ("candidate-" + platform)
+        asset = asset_metadata(directory / "asset.json", platform, version)
+        archive = directory / asset["filename"]
+        if archive.resolve(strict=True) != archive.absolute() or not archive.is_file():
+            raise ValueError("prepared archive must be a regular file: " + platform)
+        members, manifest = verifier["archive_members"](archive, asset)
+        verifier["verify_manifest"](members, manifest, version)
+        package = json.loads(members["package.json"][1])
+        if (package.get("source_revision") != source or package.get("version") != version
+                or package["omp"].get("version") != version
+                or json.loads(members["release-components.json"][1]).get("bunVersion") != bun_version):
+            raise ValueError("prepared archive build identity mismatch: " + platform)
+        assets[platform] = asset
+    return assets
+
+
+def prepare(args):
+    """Aggregate exact unsigned bytes on the credential-free workflow, not on the signer."""
+    version, source, base_tag = args.version, args.source_sha, args.base_tag
+    if (not stable_version(version) or not base_tag.startswith("v") or not stable_version(base_tag[1:])
+            or not re.fullmatch("[0-9a-f]{40}", source)):
+        raise ValueError("invalid unsigned preparation identity")
+    producer = _workflow_producer(os.environ, preparing=True)
+    if not producer["workflow_ref"].endswith("@refs/heads/main"):
+        raise ValueError("unsigned preparation requires a main-branch workflow")
+    checkout = Path(__file__).resolve().parent.parent
+    verified_source(source)
+    if load(checkout / "package.json").get("version") != version:
+        raise ValueError("unsigned preparation version differs from the exact source")
+    bun_version = (checkout / ".bun-version").read_text(encoding="utf-8").strip()
+    assets = prepared_assets(checkout, Path(args.assets), version, source, bun_version)
+
+    def checked(argv):
+        result = run_scoped(argv, cwd=checkout, env=env, timeout=180)
+        if result.returncode != 0:
+            # Bounded diagnostics from the exact command, not a guessed result.
+            sys.stderr.buffer.write(result.stderr)
+            raise ValueError("unsigned preparation command failed: " + " ".join(argv[:3]))
+        return result.stdout
+
+    with kitlib_tmp.owned_tmp("omp-kit-unsigned-prep") as temp:
+        work = Path(temp).resolve()
+        home = work / "home"
+        home.mkdir()
+        env = cert_env(home, work)
+        tree = checked(["git", "rev-parse", source + "^{tree}"]).decode().strip()
+        base = checked(["git", "rev-parse", "refs/tags/" + base_tag + "^{commit}"]).decode().strip()
+        checked(["git", "merge-base", "--is-ancestor", base, source])
+        notes = work / "release-notes.md"
+        checked(["sh", "scripts/release-notes.sh", "source", "--base-tag", base_tag, "--head", source,
+                 "--version", version, "--output", str(notes)])
+        gate = checked(["bun", "scripts/ttsr-harness.ts", "--gate-json", "--rules", "rules", "--cases", "cases/cases.tsv"])
+        selftest = checked(["bun", "scripts/ttsr-harness.ts", "--selftest"])
+        if json.loads(gate).get("status") != "PASS" or not notes.stat().st_size:
+            raise ValueError("unsigned preparation requires passing rules and nonempty release notes")
+        out = Path(args.out)
+        out.mkdir(mode=0o700)
+        index = out / "release-index.json"
+        save(index, {"schema_version": 1, "version": version, "source_tag": "v" + version, "assets": assets})
+        (out / "release-notes.md").write_bytes(notes.read_bytes())
+        (out / "rule-gate.json").write_bytes(gate)
+        (out / "rule-selftest.stdout").write_bytes(selftest)
+        # Written last: no complete descriptor, no adoptable set.
+        save(out / "prepared-release.json", {
+            "schema_version": 1, "status": "PREPARED_UNSIGNED", "publication": "NOT_AUTHORIZED",
+            "producer": producer, "source_sha": source, "source_tree": tree, "version": version,
+            "base_tag": base_tag, "base_commit": base,
+            "rule_proof_subject": "SOURCE_TREE",
+            "packaging_inputs": {"verified_bun": bun_version, "omp_minimum_pin": load_omp_versions()["minimum"]},
+            "sha256": {file.name: digest(file) for file in out.iterdir()},
+        })
+    print(f"prepared unsigned release {version} at {source}")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1185,10 +1274,13 @@ def main():
         candidate_parser.add_argument("--" + name, required=True)
     candidate_parser.add_argument("--release", action="store_true",
                                   help="require the exact native-certified ship platform set")
+    prepare_parser = commands.add_parser("prepare")
+    for name in ("version", "source-sha", "base-tag", "assets", "out"):
+        prepare_parser.add_argument("--" + name, required=True)
     args = parser.parse_args()
     try:
-        return native(args) if args.command == "native" else candidate(args)
-    except (AttributeError, KeyError, ValueError, OSError, TypeError) as error:
+        return {"native": native, "candidate": candidate, "prepare": prepare}[args.command](args)
+    except (AttributeError, KeyError, ValueError, OSError, TypeError, subprocess.SubprocessError) as error:
         print("native-candidate: refused: " + str(error), file=sys.stderr)
         return 1
 
