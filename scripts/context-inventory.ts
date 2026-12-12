@@ -29,11 +29,11 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import process from "node:process";
 
-const fail = (code: number, reason: string, detail?: string): never => {
+function fail(code: number, reason: string, detail?: string): never {
 	console.log(JSON.stringify({ status: "UNAVAILABLE", scope: "CONTEXT_INVENTORY", reason, ...(detail ? { detail } : {}) }));
 	process.exit(code);
 	throw new Error("unreachable");
-};
+}
 
 const option = (flag: string): string => {
 	const index = process.argv.indexOf(flag);
@@ -42,6 +42,9 @@ const option = (flag: string): string => {
 
 const CHILD = "--inventory-child";
 const KNOB_KEYS = ["skills.includeSkills", "skills.ignoredSkills"] as const;
+type KnobKey = (typeof KNOB_KEYS)[number];
+const isKnobKey = (value: string): value is KnobKey =>
+	(KNOB_KEYS as readonly string[]).includes(value);
 
 function parent(): void {
 	const home = option("--home");
@@ -76,7 +79,7 @@ function parent(): void {
 	}
 	for (const knob of knobArgs) {
 		const key = knob.split("=", 1)[0] ?? "";
-		if (!KNOB_KEYS.includes(key)) fail(2, "INVALID_KNOB", "--knob allows only skills.includeSkills and skills.ignoredSkills");
+		if (!isKnobKey(key)) fail(2, "INVALID_KNOB", "--knob allows only skills.includeSkills and skills.ignoredSkills");
 		let parsed = null;
 		try {
 			parsed = JSON.parse(knob.slice(key.length + 1));

@@ -21,6 +21,16 @@ export interface HandoffRow {
 	signedBy: string;
 }
 
+export interface CustodyActor {
+	name: string;
+	isDirector: boolean;
+}
+
+export interface CustodyGit {
+	hashObject: (repoRoot: string, path: string) => string | null;
+	revParse: (repoRoot: string, commit: string, path: string) => string | null;
+}
+
 export interface CustodyPolicy {
 	/** Repo root the policy applies to (exact match required). */
 	repoRoot: string;

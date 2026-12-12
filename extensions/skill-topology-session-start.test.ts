@@ -45,7 +45,7 @@ test("positive topology output is delivered as additive advisory messages", asyn
         result("skill-topology-hook", { stdout: "SHADOW NOTE" }),
       ];
     },
-    message => messages.push(message),
+    message => { messages.push(message); },
   );
 
   await adapter.handle({ type: "session_start" }, context);
@@ -61,7 +61,7 @@ test("healthy empty native output is silent", async () => {
       result("zestgraph-skill-topology-gate"),
       result("skill-topology-hook"),
     ],
-    message => messages.push(message),
+    message => { messages.push(message); },
   );
 
   await adapter.handle({ type: "session_start" }, context);
@@ -92,7 +92,7 @@ test("nonzero, timeout, and runner failure produce fixed advisory diagnostics", 
       result("zestgraph-skill-topology-gate", { exitCode: 1, stdout: "native drift text" }),
       result("skill-topology-hook", { timedOut: true }),
     ],
-    message => messages.push(message),
+    message => { messages.push(message); },
   );
   await adapter.handle({ type: "session_start" }, context);
   assert.deepEqual(messages, [
@@ -104,7 +104,7 @@ test("nonzero, timeout, and runner failure produce fixed advisory diagnostics", 
   const failed: string[] = [];
   const failedAdapter = createSkillTopologySessionStartAdapter(
     async () => { throw new Error("synthetic failure"); },
-    message => failed.push(message),
+    message => { failed.push(message); },
   );
   await failedAdapter.handle({ type: "session_start" }, context);
   assert.deepEqual(failed, ["skill-topology SessionStart command failed; inspect native hook health."]);

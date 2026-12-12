@@ -326,13 +326,6 @@ if (import.meta.main && process.argv[2] === "--selftest") {
   process.exit((await selftest()) ? 0 : 1);
 }
 
-type OmpExtensionApi = {
-  on: {
-    (event: "tool_call", handler: (event: ToolCallEvent) => unknown): void;
-    (event: "user_bash", handler: (event: UserBashEvent) => unknown): void;
-  };
-};
-
 export default function zeststreamCastSpawnCap(pi: OmpExtensionApi): void {
   const runGate = makeSpawnCapRunner();
   const toolBridge = createSpawnCapToolBridge(runGate);

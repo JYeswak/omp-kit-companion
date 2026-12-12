@@ -11,7 +11,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 
-const fail = (reason: string): never => { throw new Error(reason); };
+function fail(reason: string): never { throw new Error(reason); }
 const record = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 const safeFile = (label: string, path: string): Buffer => {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, type Dirent, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { run, runSync } from "./kitlib/run.ts";
@@ -1001,24 +1001,22 @@ export function defaultPaneIdentity(projectKey: string): PaneIdentityDeps {
 		if (resolved.code !== 0) return null;
 		try {
 			const value: unknown = JSON.parse(resolved.out);
-			const record: unknown = Array.isArray(value) ? value[0] : value;
-			if (record !== null && typeof record === "object") {
-				let name: string | null = null;
-				for (const key of ["agent_name", "name"] as const) {
-					if (!(key in record)) continue;
-					const candidate: unknown = record[key];
-					if (typeof candidate === "string" && candidate !== "") { name = candidate; break; }
-				}
-				if (name === null) return null;
-				let seat: string | null = null;
-				for (const key of ["seat", "session", "pane"] as const) {
-					if (!(key in record)) continue;
-					const candidate: unknown = record[key];
-					if (typeof candidate === "string" && candidate !== "") { seat = candidate; break; }
-				}
-				return { name, project: projectKey, source: "agent-mail:resolve-pane", strength: "verified", seat };
+			const entry: unknown = Array.isArray(value) ? value[0] : value;
+			if (!record(entry)) return null;
+			let name: string | null = null;
+			for (const key of ["agent_name", "name"] as const) {
+				if (!(key in entry)) continue;
+				const candidate: unknown = entry[key];
+				if (typeof candidate === "string" && candidate !== "") { name = candidate; break; }
 			}
-			return null;
+			if (name === null) return null;
+			let seat: string | null = null;
+			for (const key of ["seat", "session", "pane"] as const) {
+				if (!(key in entry)) continue;
+				const candidate: unknown = entry[key];
+				if (typeof candidate === "string" && candidate !== "") { seat = candidate; break; }
+			}
+			return { name, project: projectKey, source: "agent-mail:resolve-pane", strength: "verified", seat };
 		} catch {
 			return null;
 		}

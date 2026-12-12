@@ -119,7 +119,7 @@ test("fails closed for malformed native output, timeout, spawn failure, and fore
   ).resolves.toEqual({ block: true, reason: "zeststream-cast spawn cap failed; refusing the Bash call" });
 
   const foreign = createSpawnCapUserBashBridge(async () => denyResult());
-  await expect(foreign.handle({ type: "tool_call", toolName: "bash", input: { command: targetCommand } })).resolves.toBeUndefined();
+  await expect(foreign.handle({ type: "tool_call" })).resolves.toBeUndefined();
 });
 
 test("rejects unknown native decisions", () => {

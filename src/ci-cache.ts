@@ -127,7 +127,7 @@ export async function ciToken(): Promise<string | null> {
 		const gh = Bun.which("gh", { PATH: process.env.PATH ?? "" });
 		if (gh === null) return null;
 		const credential = await run([gh, "auth", "token"], {
-			deadline_s: 5, max_output_bytes: 4096, env: { ...process.env },
+			deadline_s: 5, max_output_bytes: 4096, env: Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
 		});
 		if (credential.rc === 0 && !credential.truncated && !credential.timed_out) {
 			const token = new TextDecoder().decode(credential.stdout).trim();

@@ -87,12 +87,13 @@ export function ruleOfThreeUpper(scanned: number): number | null {
 function redactedStderrTail(stderr: string, root: string): string {
 	let redacted = stderr.trim().split(/\r?\n/).slice(-5).join("\n");
 	const identity = resolveOmpIdentity(process.env);
-	const pathRoots: Array<[string, string]> = [
+	const pairs: [string, string][] = [
 		[identity.source, "<omp-source>"],
 		[identity.packageRoot, "<omp-package>"],
 		[identity.nativeRoot, "<omp-native>"],
 		[root, "."],
-	].sort(([left], [right]) => right.length - left.length);
+	];
+	const pathRoots = pairs.sort(([left], [right]) => right.length - left.length);
 	for (const [path, label] of pathRoots) {
 		redacted = redacted.split(path).join(label);
 		if (process.platform === "darwin" && path.startsWith("/private/")) {

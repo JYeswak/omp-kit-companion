@@ -522,26 +522,26 @@ test("TMPREWRITE1: write-tool and bash redirect land in session scratch; later r
 	expect(checkSystemTemp({ toolName: "write", input: { path: "/tmp/x.json", content: "{}" } }, ctx(repo))?.block).toBe(true); // tempsafe: fake guard input path, never touched on disk
 	expect(checkSystemTemp({ toolName: "bash", input: { command: "echo hi > /tmp/x.json" } }, ctx(repo))?.block).toBe(true);
 	const write = rewriteToolInput("write", { path: "/tmp/x.json", content: "{}" }, { cwd: repo, context, sessionDir, aliases }); // tempsafe: fake guard input path, never touched on disk
-	expect("input" in (write as object)).toBe(true);
-	if (!("input" in (write as object))) return;
+	expect(write !== undefined && "input" in write).toBe(true);
+	if (!write || !("input" in write)) return;
 	expect(write.input.path).toBe(join(sessionDir, "x.json"));
 	expect(write.mapped).toEqual([{ from: "/tmp/x.json", to: join(sessionDir, "x.json") }]); // tempsafe: fake guard input path, never touched on disk
 	expect(autoCompletedLine("/tmp/x.json", join(sessionDir, "x.json"))).toBe(`AUTO_COMPLETED: /tmp/x.json -> ${join(sessionDir, "x.json")}`); // tempsafe: fake guard input path, never touched on disk
 	expect(checkSystemTemp({ toolName: "write", input: write.input }, ctx(repo))).toBeUndefined();
 	const bash = rewriteShellCommand("echo hi > /tmp/x.json", { cwd: repo, home: process.env.HOME ?? "", sessionDir, aliases });
-	expect("command" in (bash as object)).toBe(true);
-	if (!("command" in (bash as object))) return;
+	expect(bash !== undefined && "command" in bash).toBe(true);
+	if (!bash || !("command" in bash)) return;
 	expect(bash.command).toBe(`echo hi > ${join(sessionDir, "x.json")}`);
 	expect(bash.command.includes("/tmp/")).toBe(false);
 	expect(checkSystemTemp({ toolName: "bash", input: { command: bash.command } }, ctx(repo))).toBeUndefined();
 	const read = rewriteToolInput("read", { path: "/tmp/x.json" }, { cwd: repo, context, sessionDir, aliases }); // tempsafe: fake guard input path, never touched on disk
-	expect("input" in (read as object)).toBe(true);
-	if (!("input" in (read as object))) return;
+	expect(read !== undefined && "input" in read).toBe(true);
+	if (!read || !("input" in read)) return;
 	expect(read.input.path).toBe(join(sessionDir, "x.json"));
 	const patch = "*** Begin Patch\n[/tmp/note.json#AB12]\nPUT 1.=1:\n+hi\n*** End Patch\n";
 	const edit = rewriteToolInput("edit", { input: patch }, { cwd: repo, context, sessionDir, aliases });
-	expect("input" in (edit as object)).toBe(true);
-	if (!("input" in (edit as object))) return;
+	expect(edit !== undefined && "input" in edit).toBe(true);
+	if (!edit || !("input" in edit)) return;
 	expect(edit.input.input).toContain(`[${join(sessionDir, "note.json")}#AB12]`);
 });
 

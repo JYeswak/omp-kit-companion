@@ -291,7 +291,7 @@ export function liveActivationDeps(root: string, home: string): ActivationDeps {
 		services: (probeHome: string) =>
 			inventoryServices({ home: probeHome }, defaultInventoryDeps(probeHome, process.env.PATH ?? "/usr/bin:/bin")).rows,
 		hookRows: () => censusHookFreshness(liveHookFreshnessIo(home, root)),
-		pluginLinks: () => livePluginReleaseIo(home).links().map((link) => ({ profile: link.profile, target: link.target, version: link.version })),
+		pluginLinks: () => livePluginReleaseIo(home).links().map((link) => ({ ...link })),
 		readOptOuts: () => readOptOutFile(home),
 	};
 }

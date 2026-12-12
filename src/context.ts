@@ -57,7 +57,7 @@ export interface ContextInventory {
 	lsp: { enabled: unknown; languages: Record<string, string[]> };
 }
 
-export interface CapabilitiesReport extends ContextInventory {
+export interface CapabilitiesReport extends Omit<ContextInventory, "scope"> {
 	scope: "CAPABILITY_CHECK";
 	overall: "PASS" | "FAIL";
 	missing: number;
@@ -118,7 +118,7 @@ function harnessFailure(code: number, stdout: string): ContextInputError {
 	return new ContextInputError(reason, `Context inventory could not complete: ${reason}`);
 }
 
-function isInventory(value: Record<string, unknown>): value is ContextInventory & { status: "OK" } {
+function isInventory(value: { status?: unknown; scope?: unknown; skills?: unknown }): value is ContextInventory & { status: "OK" } {
 	return value.status === "OK" && value.scope === "CONTEXT_INVENTORY"
 		&& typeof value.skills === "object" && value.skills !== null;
 }
@@ -135,7 +135,7 @@ export async function runContextInventory(input: ContextRunInput): Promise<Conte
 	return envelope;
 }
 
-function isCapabilitiesReport(value: Record<string, unknown>): value is CapabilitiesReport {
+function isCapabilitiesReport(value: { status?: unknown; scope?: unknown; overall?: unknown; capabilities?: unknown }): value is CapabilitiesReport {
 	return value.status === "OK" && value.scope === "CAPABILITY_CHECK"
 		&& (value.overall === "PASS" || value.overall === "FAIL") && Array.isArray(value.capabilities);
 }

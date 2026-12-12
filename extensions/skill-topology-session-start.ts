@@ -170,7 +170,7 @@ async function selftest(): Promise<boolean> {
       const messages: string[] = [];
       const adapter = createSkillTopologySessionStartAdapter(
         async () => [resultFixture("zestgraph-skill-topology-gate", "TOPOLOGY DRIFT")],
-        message => messages.push(message),
+        message => { messages.push(message); },
       );
       await adapter.handle({ type: "session_start" }, sessionFixture());
       assert(messages.length === 1 && messages[0] === "TOPOLOGY DRIFT", "drift advisory was not delivered");
@@ -184,7 +184,7 @@ async function selftest(): Promise<boolean> {
         const messages: string[] = [];
         const adapter = createSkillTopologySessionStartAdapter(
           async () => [resultFixture("zestgraph-skill-topology-gate", "")],
-          message => messages.push(message),
+          message => { messages.push(message); },
         );
         await adapter.handle({ type: "session_start" }, sessionFixture());
         assert(messages.length === 0, "healthy topology emitted an advisory");

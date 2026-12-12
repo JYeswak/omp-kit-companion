@@ -91,7 +91,7 @@ const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"tests/live/admission-extension.mjs": "ADMISSION_FIXTURE_BUNDLE_FAILED",
 };
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-const fail = (reason: string): never => { throw new Error(reason); };
+function fail(reason: string): never { throw new Error(reason); }
 const octal = (header: Buffer, offset: number, width: number, value: number) => {
 	const digits = value.toString(8);
 	if (digits.length >= width) fail("USTAR_SIZE_UNSUPPORTED");
@@ -176,7 +176,10 @@ export async function packageSourceRevision(sourceRoot: string, sourcePackage: U
 		const decode = new TextDecoder();
 		let revision: unknown;
 		if (lstatSync(join(physicalRoot, ".git"), { throwIfNoEntry: false })) {
-			const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+			const env: Record<string, string> = {};
+			for (const [key, value] of Object.entries(process.env)) {
+				if (value !== undefined && !key.startsWith("GIT_")) env[key] = value;
+			}
 			const git = async (args: string[]) => {
 				const result = await runBounded(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", ...args],
 					{ cwd: physicalRoot, env, deadline_s: 10, max_output_bytes: 64 * 1024 });

@@ -82,7 +82,7 @@ function checkRequest(flags: [string, string | true][], argument?: string): Pars
 test("exit_code_passthrough_0_10_11_2_3", () => {
 	const fleet = fixtureFleet(ECHO_STUB);
 	try {
-		for (const exit of [0, 10, 11, 2, 3]) {
+		for (const exit of [0, 10, 11, 2, 3] as const) {
 			custodyEnv(fleet, { CUSTODY_STUB_EXIT: String(exit) });
 			const result = custodyCheckCommand(checkRequest([["--repo", "/repo"]], "doc/a.md"));
 			expect(result.code).toBe(exit);
@@ -95,7 +95,7 @@ test("exit_code_passthrough_0_10_11_2_3", () => {
 test("result_code_mapping", () => {
 	const fleet = fixtureFleet(ECHO_STUB);
 	try {
-		const cases: [string, number, "ok" | "refused" | "failed", string][] = [
+		const cases: [string, 0 | 10 | 11 | 2 | 3, "ok" | "refused" | "failed", string][] = [
 			["0", 0, "ok", "GRANTED"],
 			["10", 10, "ok", "HELD"],
 			["11", 11, "ok", "DIRTY_UNOWNED"],

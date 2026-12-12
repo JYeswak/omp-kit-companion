@@ -1084,8 +1084,9 @@ async function admissionSelftest(tmp: string, caseReporter: TestCaseReporter | n
 	const genuine = SCRATCH_ADMISSION.evaluate;
 	const callsPerCwd = new Map<string, number>();
 	SCRATCH_ADMISSION.evaluate = async (event, context) => {
-		const call = (callsPerCwd.get(context.cwd) ?? 0) + 1;
-		callsPerCwd.set(context.cwd, call);
+		const cwd = context.cwd ?? "";
+		const call = (callsPerCwd.get(cwd) ?? 0) + 1;
+		callsPerCwd.set(cwd, call);
 		const verdict = (await genuine(event, context))?.block === true;
 		return (call === 2 ? !verdict : verdict) ? { block: true, reason: "planted flip" } : undefined;
 	};
@@ -1979,7 +1980,7 @@ switch (mode) {
 		code = await corpus(
 			Number(flagValue("--limit-files") ?? 0),
 			path.resolve(KIT, flagValue("--out") ?? "reports/corpus-fire-rate.tsv"),
-			root === "" ? null : root,
+			root === undefined || root === "" ? null : root,
 		);
 		break;
 	}

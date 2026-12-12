@@ -62,7 +62,7 @@ function isBrokerDescendant(process: BrowserProcess, byPid: ReadonlyMap<number, 
 
 
 /** Read the local process table; no process is killed or mutated. */
-export function collectBrowserProcesses(run: (args: readonly string[]) => { exitCode: number | null; stdout: string; stderr?: string } = args => { const result = Bun.spawnSync(args, { stdout: "pipe", stderr: "pipe" }); return { exitCode: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() }; }): BrowserInventory {
+export function collectBrowserProcesses(run: (args: readonly string[]) => { exitCode: number | null; stdout: string; stderr?: string } = args => { const result = Bun.spawnSync([...args], { stdout: "pipe", stderr: "pipe" }); return { exitCode: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() }; }): BrowserInventory {
 	let result = run(["/bin/ps", "-axo", "pid=,ppid=,etimes=,command="]);
 	const rows: BrowserProcess[] = [];
 	if (result.exitCode !== 0) result = run(["/bin/ps", "-axo", "pid=,ppid=,lstart=,command="]);

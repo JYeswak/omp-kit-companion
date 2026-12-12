@@ -68,8 +68,8 @@ const POINTER = "<!-- New notes go in changelog.d/<bead>.md (optional first line
 
 /** A refusal is a verdict, not a crash: exit 4, the release train's fail-closed convention. */
 class Refusal extends Error {}
-const fail = (reason: string): never => { throw new Error(reason); };
-const refuse = (reason: string): never => { throw new Refusal(reason); };
+function fail(reason: string): never { throw new Error(reason); }
+function refuse(reason: string): never { throw new Refusal(reason); }
 
 try {
 	run();

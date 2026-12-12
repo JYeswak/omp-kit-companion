@@ -591,6 +591,11 @@ interface ReservationHold {
 	pattern: string;
 }
 
+interface ForeignHold {
+	pattern: string;
+	holder: string;
+}
+
 export interface AttestedReservation {
 	agent: unknown;
 	path: string;
