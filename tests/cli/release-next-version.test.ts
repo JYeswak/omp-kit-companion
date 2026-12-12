@@ -8,6 +8,7 @@ import type { Fixture } from "./release-fixture.ts";
 afterAll(cleanupAllOwnedTmp);
 
 // NEXTVERSION1 (ompkit-d8qic): see ./release-fixture.ts for the shared published-release fixture.
+const finalReleaseReceipt = '\nif [ "$INSTALLED" = 1 ]; then\n\treceipt installed "$URL" "$RUN_ID"';
 
 test("advance-only makes the same single advance commit as the full release stage and reruns ADVANCE_ALREADY_DONE", () => {
 	const baseline = publishedFixture("advance-only-full", true);
@@ -188,7 +189,7 @@ test("AC1 planted failure: a run refused at the tag stage commits nothing and le
 	const before = originMain(f);
 	const pkgBefore = readFileSync(join(f.repo, "package.json"), "utf8");
 	// The real tail of the run, from the next-version definition and VERSIONSRC1 tag gate through its post-publish call.
-	const tail = segment("# NEXTVERSION1 (ompkit-d8qic", '\nelse receipt released "$URL" "$RUN_ID"; fi');
+	const tail = segment("# NEXTVERSION1 (ompkit-d8qic", finalReleaseReceipt);
 	const body = `${prelude}${helpers()}\nVERSION=1.2.4; SOURCE=${source}; BASE_TAG=v1.2.3; REPO=fixture/release; DIST="$WORK/dist"\n${tail}`;
 	writeFileSync(join(f.work, "tail.sh"), body);
 	const result = runFixture(["bash", join(f.work, "tail.sh"), f.repo, f.work], { cwd: f.repo, env: f.env, floor_s: 60 });
@@ -342,6 +343,86 @@ test("--hotfix-decision free text is refused, never treated as a Joshua decision
 	expect(decode(accepted.stdout)).toContain("RELEASE_CADENCE_HOTFIX: J-2030-05-02-01");
 }, fixtureDeadlineS(90) * 1_000);
 
+for (const [scenario, expected] of [
+	["exact", "NEXT_VERSION_PREPARED"],
+	["local-only", "NEXT_VERSION_BASE_CHANGED"],
+	["older", "NEXT_VERSION_BASE_CHANGED"],
+	["missing-origin-main", "next-version fetch failed"],
+	["unrelated-history", "is not on hosted main"],
+	["other-package-version", "no longer states v1.2.4 in both package fields"],
+	["dirty", "NEXT_VERSION_PATHS_DIRTY"],
+	["automatic", "NEXT_VERSION_NOT_MAIN"],
+] as const) {
+	test(`NEXTVERDETACH1 ${scenario}: only exact, clean, explicit prepare may write metadata`, () => {
+		const { f, source, before } = publishedFixture(`nextver-detach-${scenario}`);
+		publishEvidence(f);
+		const entry = join(f.repo, "scripts/release-local.sh");
+		copyFileSync(join(ROOT, "scripts/release-local.sh"), entry);
+		if (scenario === "other-package-version") {
+			const pkgPath = join(f.repo, "package.json");
+			const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+			writeFileSync(pkgPath, JSON.stringify({ ...pkg, omp: { ...pkg.omp, version: "1.2.5" } }, null, 2) + "\n");
+			f.git(f.repo, "add", "--", "package.json");
+			f.git(f.repo, "commit", "-qm", "drift one published-version field");
+			f.git(f.repo, "push", "-q", "origin", "main");
+		}
+		if (scenario === "unrelated-history") {
+			const orphan = f.git(f.repo, "commit-tree", "HEAD^{tree}", "-m", "unrelated hosted history");
+			f.git(f.repo, "push", "-q", "origin", `${orphan}:refs/heads/fixture-unrelated`);
+			f.git(f.origin, "update-ref", "refs/heads/main", orphan, before);
+		}
+		const hosted = originMain(f);
+		// Local main and the cached remote ref start stale. Only the real fetch may change the latter.
+		f.git(f.repo, "checkout", "--detach", scenario === "older" ? source : hosted);
+		f.git(f.repo, "update-ref", "refs/heads/main", source);
+		f.git(f.repo, "update-ref", "refs/remotes/origin/main", source);
+		if (scenario === "local-only") f.git(f.repo, "commit", "--allow-empty", "-qm", "unpublished detached commit");
+		if (scenario === "dirty") writeFileSync(join(f.repo, "README.md"), "peer readme bytes\n");
+		if (scenario === "missing-origin-main") f.git(f.origin, "update-ref", "-d", "refs/heads/main", hosted);
+		if (scenario !== "automatic") f.git(f.repo, "tag", "-d", "v1.2.4");
+		writeFileSync(join(f.repo, "peer.txt"), "unrelated staged bytes\n");
+		f.git(f.repo, "add", "--", "peer.txt");
+		const head = f.git(f.repo, "rev-parse", "HEAD");
+		const refs = f.git(f.repo, "for-each-ref", "refs/heads/", "refs/tags/");
+		const remote = f.git(f.origin, "show-ref");
+		const index = f.git(f.repo, "ls-files", "--stage");
+		const paths = ["package.json", "README.md", "CHANGELOG.md", "changelog.d/shipped.md", "changelog.d/later.md"];
+		const beforeBytes = paths.map(path => existsSync(join(f.repo, path)) ? readFileSync(join(f.repo, path), "utf8") : null);
+		const flags = scenario === "automatic" ? [] : ["--caller-commit-next-version"];
+		const result = runFixture(["bash", entry, "--advance-only", "--version", "1.2.4", ...flags],
+			{ cwd: f.repo, env: f.env, floor_s: 30 });
+		const stdout = decode(result.stdout), stderr = decode(result.stderr);
+		expect(result.rc, stdout + stderr).toBe(scenario === "exact" ? 3 : 4);
+		expect(scenario === "exact" ? stdout : stderr).toContain(expected);
+		expect(f.git(f.repo, "rev-parse", "HEAD")).toBe(head);
+		expect(f.git(f.repo, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD");
+		expect(f.git(f.repo, "for-each-ref", "refs/heads/", "refs/tags/")).toBe(refs);
+		expect(f.git(f.repo, "rev-parse", "refs/remotes/origin/main")).toBe(
+			scenario === "automatic" || scenario === "missing-origin-main" ? source : hosted,
+		);
+		expect(f.git(f.origin, "show-ref")).toBe(remote);
+		expect(f.git(f.repo, "ls-files", "--stage")).toBe(index);
+		const afterBytes = paths.map(path => existsSync(join(f.repo, path)) ? readFileSync(join(f.repo, path), "utf8") : null);
+		if (scenario === "exact") {
+			expect(stdout).toContain(`NEXT_VERSION_PREPARED: base=${hosted} source=${source} next=1.2.5`);
+			expect(stdout.split("\n").filter(line => line.startsWith("NEXT_VERSION_PATH: "))).toEqual(
+				paths.slice(0, 4).map(path => `NEXT_VERSION_PATH: ${path}`),
+			);
+			expect(stdout).toContain("NEXT_VERSION_COMMIT_MESSAGE_BEGIN");
+			expect(stdout).toContain("NEXT_VERSION_COMMIT_MESSAGE_END");
+			const pkg = JSON.parse(afterBytes[0]!);
+			expect([pkg.version, pkg.omp.version]).toEqual(["1.2.5", "1.2.5"]);
+			expect(afterBytes[1]).toContain("Current release: v1.2.4");
+			expect(afterBytes[2]).toContain("Shipped in the tagged source.");
+			expect(afterBytes[3]).toBeNull();
+			expect(afterBytes[4]).toBe(beforeBytes[4]);
+		} else {
+			expect(stdout).not.toContain("NEXT_VERSION_PREPARED");
+			expect(afterBytes).toEqual(beforeBytes);
+		}
+	}, fixtureDeadlineS(30) * 1_000);
+}
+
 test("CALLERCOMMIT1 prepares owned files without committing peer bytes and reuses the caller's published marker", () => {
 	const { f, source } = publishedFixture("caller-commit", true);
 	// The outer fresh gate runs this test from an archive with source_revision expanded.
@@ -422,7 +503,7 @@ CALLER_COMMIT_NEXT_VERSION=1; NEXT_VERSION_COMMIT_PENDING=0
 STARTED=$(date +%s); BASE_TAG=v1.2.3; NOTARY_ID=fixture
 TAG_PUSH_SECONDS=''; PUSH_STARTED=''; URL=https://example.invalid/release; RUN_ID=fixture
 DIST="$WORK/dist"; mkdir -p "$DIST"; : >"$DIST/SHA256SUMS"
-${segment("RELEASED_AT=$(date +%s)\n", '\nelse receipt released "$URL" "$RUN_ID"; fi')}
+${segment("RELEASED_AT=$(date +%s)\n", finalReleaseReceipt)}
 `;
 	const entry = join(f.work, "caller-receipt.sh");
 	writeFileSync(entry, body);

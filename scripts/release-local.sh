@@ -988,16 +988,31 @@ advance_next_version() {
 		done
 	}
 	local next agent export="$WORK/next" date promote_rc path dirty supersedes prepared_base
+	local detached_head="${1:-}" hosted_head
 	local resume="release-local --advance-only --version $VERSION"
 	local converge="${OMP_KIT_GIT_CONVERGE:-$HOME/Developer/omp-kit/scripts/git_converge.py}"
 	local -a fragments=() paths=(package.json README.md CHANGELOG.md)
 	next="$(python3 -c 'import sys; a, b, c = map(int, sys.argv[1].split(".")); print(f"{a}.{b}.{c + 1}")' "$VERSION")"
 	date="$(date -u +%Y-%m-%d)"
 	agent="${AGENT_NAME:-$(git -C "$ROOT" config user.name)}"
-	[ "$(git -C "$ROOT" symbolic-ref --short HEAD)" = main ] || die "v$VERSION is published; NEXT_VERSION_NOT_MAIN: $ROOT is not on main"
-	bounded 300 git -C "$ROOT" fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' ||
+	local -a fetch_options=()
+	if [ -n "$detached_head" ]; then
+		fetch_options=(--no-tags --refmap=)
+	else
+		[ "$(git -C "$ROOT" symbolic-ref --short HEAD)" = main ] || die "v$VERSION is published; NEXT_VERSION_NOT_MAIN: $ROOT is not on main"
+	fi
+	bounded 300 git -C "$ROOT" fetch --quiet ${fetch_options[@]+"${fetch_options[@]}"} origin '+refs/heads/main:refs/remotes/origin/main' ||
 		die "v$VERSION is published; next-version fetch failed"
-	if ! git -C "$ROOT" merge-base --is-ancestor "$SOURCE" HEAD; then
+	if [ -n "$detached_head" ]; then
+		hosted_head="$(git -C "$ROOT" rev-parse --verify 'refs/remotes/origin/main^{commit}')" ||
+			die "NEXT_VERSION_BASE_CHANGED: cannot read freshly fetched origin/main; nothing was written"
+		[ "$detached_head" = "$hosted_head" ] && [ "$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')" = "$detached_head" ] ||
+			die "NEXT_VERSION_BASE_CHANGED: detached HEAD is not exact fetched origin/main; nothing was written"
+		git -C "$ROOT" merge-base --is-ancestor "$SOURCE" "$hosted_head" ||
+			die "ADVANCE_ONLY_NOT_PUBLISHED: tag $SOURCE is not on hosted main"
+		git -C "$ROOT" show "$hosted_head:package.json" | jq -e --arg v "$VERSION" '.version == $v and .omp.version == $v' >/dev/null ||
+			die "NEXT_VERSION_BASE_CHANGED: hosted main no longer states v$VERSION in both package fields"
+	elif ! git -C "$ROOT" merge-base --is-ancestor "$SOURCE" HEAD; then
 		[ "${OMP_KIT_RELEASE_ADVANCE_CLONE:-0}" = 0 ] || die "ADVANCE_ONLY_NOT_PUBLISHED: tag $SOURCE is not on hosted main"
 		# The cut source is on origin but not yet in the shared main (a no-prepare cut of origin/main): integrate first.
 		bounded 900 python3 "$converge" --repo "$ROOT" --apply ||
@@ -1200,16 +1215,35 @@ for name in required:
 			"$WORK/published-attestation.json" >/dev/null ||
 			die "ADVANCE_ONLY_NOT_PUBLISHED: no attestation bundle for $digest; retry: $resume"
 	done <"$WORK/published-digests"
-	# Only now may the local tag ref change; never replace a conflicting local tag.
-	bounded 300 git -C "$ROOT" fetch --quiet origin "refs/tags/v$VERSION:refs/tags/v$VERSION" ||
-		die "ADVANCE_ONLY_NOT_PUBLISHED: cannot fetch the published tag; retry: $resume"
-	SOURCE="$(git -C "$ROOT" rev-parse "v$VERSION^{commit}")" ||
+	detached_advance_head=''
+	if [ "${CALLER_COMMIT_NEXT_VERSION:-0}" = 1 ]; then
+		branch_rc=0
+		git -C "$ROOT" symbolic-ref --quiet HEAD >/dev/null || branch_rc=$?
+		case "$branch_rc" in
+			0) ;;
+			1) detached_advance_head="$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')" ||
+				die "NEXT_VERSION_BASE_CHANGED: cannot read detached HEAD; nothing was written" ;;
+			*) die "NEXT_VERSION_NOT_MAIN: cannot inspect HEAD in $ROOT" ;;
+		esac
+	fi
+	# Detached prepare fetches the committed object for the same publication proof, without creating a tag.
+	if [ -n "$detached_advance_head" ]; then
+		bounded 300 git -C "$ROOT" fetch --quiet --no-tags --refmap= origin "refs/tags/v$VERSION" ||
+			die "ADVANCE_ONLY_NOT_PUBLISHED: cannot fetch the published tag; retry: $resume"
+		tag_ref=FETCH_HEAD
+	else
+		# Only now may the local tag ref change; never replace a conflicting local tag.
+		bounded 300 git -C "$ROOT" fetch --quiet origin "refs/tags/v$VERSION:refs/tags/v$VERSION" ||
+			die "ADVANCE_ONLY_NOT_PUBLISHED: cannot fetch the published tag; retry: $resume"
+		tag_ref="v$VERSION"
+	fi
+	SOURCE="$(git -C "$ROOT" rev-parse --verify "$tag_ref^{commit}")" ||
 		die "ADVANCE_ONLY_NOT_PUBLISHED: tag is not a commit; retry: $resume"
 	[ "$SOURCE" = "${peeled_source:-$tag_source}" ] ||
 		die "ADVANCE_ONLY_NOT_PUBLISHED: origin tag changed during admission; retry: $resume"
 	[ -z "${OMP_KIT_RELEASE_EXPECTED_SOURCE:-}" ] || [ "$SOURCE" = "$OMP_KIT_RELEASE_EXPECTED_SOURCE" ] ||
 		die "ADVANCE_ONLY_NOT_PUBLISHED: v$VERSION no longer names the verified $OMP_KIT_RELEASE_EXPECTED_SOURCE; retry: $resume"
-	advance_next_version
+	advance_next_version "$detached_advance_head"
 	[ "$NEXT_VERSION_COMMIT_PENDING" = 0 ] || exit 3
 	exit 0
 fi
