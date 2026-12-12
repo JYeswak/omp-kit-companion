@@ -1,6 +1,6 @@
 // Affected-test source dependencies: src/land.ts, src/pr.ts
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { command, fixture, git, remoteHead, responseCode } from "./private-index-land.helpers.ts";
@@ -103,7 +103,7 @@ test("a free-text bootstrap reason is refused: the exception needs a decision id
 	}
 });
 
-test("a decision-id bootstrap lands a candidate no pull request carries yet", () => {
+test("a decision-id bootstrap lands a candidate no pull request carries yet, and the ledger names the decision", () => {
 	const setup = exactParentSetup("reviewed");
 	const script = join(setup.fakeBin, "gh");
 	writeFileSync(script, ["#!/bin/sh", 'if [ "$1 $2" = "pr list" ]; then printf "[]\\n"; exit 0; fi', "exit 1", ""].join("\n"));
@@ -113,6 +113,27 @@ test("a decision-id bootstrap lands a candidate no pull request carries yet", ()
 		const result = command(setup.work, ["--exact-parent", setup.reviewed, "--apply", "--yes", "--allow-absent-pr-ci", "J-2026-12-11-34"], setup.hold, { amDir: setup.fakeBin, gitEnv: setup.env });
 		const code = responseCode(result.body as Record<string, unknown>);
 		expect(code, JSON.stringify(result.body)).not.toBe("LAND_PR_CI_UNAVAILABLE");
+		// The shipped text promises the reading and the id are recorded; read the ledger line back.
+		const ledger = join(git(setup.work, ["rev-parse", "--git-common-dir"]).trim(), "omp-kit", "pr-ci.jsonl");
+		const lines = readFileSync(join(setup.work, ledger), "utf8").trim().split("\n").map(line => JSON.parse(line) as Record<string, unknown>);
+		const boot = lines.find(line => line.outcome === "land-dispatch-exact-parent" && line.bootstrap === "J-2026-12-11-34");
+		expect(boot, "the ledger records the bootstrap decision id").toBeDefined();
+		expect(boot?.state).toBe("absent");
+	} finally {
+		delete process.env.OMP_KIT_GH;
+	}
+});
+
+test("an unreadable gh is not a bootstrap case even with a decision id", () => {
+	const setup = exactParentSetup("reviewed");
+	const script = join(setup.fakeBin, "gh");
+	writeFileSync(script, ["#!/bin/sh", "exit 4", ""].join("\n"));
+	chmodSync(script, 0o755);
+	process.env.OMP_KIT_GH = script;
+	try {
+		const result = command(setup.work, ["--exact-parent", setup.reviewed, "--apply", "--yes", "--allow-absent-pr-ci", "J-2026-12-11-34"], setup.hold, { amDir: setup.fakeBin, gitEnv: setup.env });
+		expect(responseCode(result.body as Record<string, unknown>), JSON.stringify(result.body)).toBe("LAND_PR_CI_UNAVAILABLE");
+		expectUnpublished(setup, setup.reviewed);
 	} finally {
 		delete process.env.OMP_KIT_GH;
 	}

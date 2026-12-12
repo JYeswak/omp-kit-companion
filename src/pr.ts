@@ -16,7 +16,7 @@ import type { CliResult, ParsedCommand } from "./cli.ts";
 
 const decoder = new TextDecoder();
 
-export type PrCiState = "green" | "pending" | "red" | "absent" | "unavailable";
+export type PrCiState = "green" | "pending" | "red" | "absent" | "unavailable" | "not-applicable";
 
 export interface PrCiVerdict {
 	state: PrCiState;
@@ -139,8 +139,15 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 	// the seam tests use to exercise the real classifications.
 	const origin = gitOut(repo, ["remote", "get-url", "origin"]).out.trim();
 	const onGitHub = /(?:^|[/:@])github\.com[/:]/.test(origin);
-	if (!onGitHub && process.env.OMP_KIT_GH === undefined)
-		return { state: "unavailable", sha, pr: null, url: null, detail: `the origin ${origin === "" ? "(none)" : origin} is not a GitHub remote, so there is no pull-request CI to read`, failed: [] };
+	// J-2026-12-11-34 governs GitHub pull-request CI, and a non-GitHub origin cannot carry one. A fixture
+	// declares that scope explicitly (OMP_KIT_PR_CI_SCOPE=not-applicable, set by the test helpers for an
+	// isolated local bare remote); anything else still reads as unavailable and land refuses. The seam is
+	// ignored on a GitHub origin, so it can never waive a real repository.
+	if (!onGitHub && process.env.OMP_KIT_GH === undefined) {
+		if (process.env.OMP_KIT_PR_CI_SCOPE === "not-applicable")
+			return { state: "not-applicable", sha, pr: null, url: null, detail: `the origin ${origin === "" ? "(none)" : origin} is not a GitHub remote and declares no pull-request CI`, failed: [] };
+		return { state: "unavailable", sha, pr: null, url: null, detail: `the origin ${origin === "" ? "(none)" : origin} is not a GitHub remote, so no pull-request CI can be read`, failed: [] };
+	}
 	const found = prForCommit(repo, sha);
 	if ("kind" in found) {
 		const moved = found.kind === "absent" && found.moved === true;
@@ -178,6 +185,7 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 	const failed: string[] = [];
 	let unsettled = 0;
 	let ciRows = 0;
+	let passed = 0;
 	for (const raw of rows) {
 		const row = rowObject(raw);
 		// A malformed row is not a pass: it makes the reading unavailable rather than silently dropped.
@@ -186,18 +194,24 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 		ciRows++;
 		const name = typeof row.name === "string" ? row.name : "unnamed check";
 		const bucket = typeof row.bucket === "string" ? row.bucket : "";
-		if (bucket === "fail" || FAILED_CONCLUSIONS[bucket] === true) failed.push(name);
-		else if (bucket !== "pass") unsettled++;
+		if (bucket === "cancel") failed.push(`${name} (cancelled; re-run required)`);
+		else if (bucket === "fail" || FAILED_CONCLUSIONS[bucket] === true) failed.push(name);
+		// A skipped job is settled and cannot fail: a path-filtered or conditional job would otherwise hold a
+		// pull request pending forever, and the bootstrap exception cannot rescue a head that has a pull request.
+		else if (bucket === "pass" || bucket === "skipping") { if (bucket === "pass") passed++; }
+		else unsettled++;
 	}
 	if (failed.length > 0) return { state: "red", sha, pr: found.pr, url: found.url, detail: `${String(failed.length)} CI check(s) failed`, failed };
 	if (ciRows === 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: "the CI workflow has not reported a check on this pull request yet", failed };
 	if (unsettled > 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: `${String(unsettled)} CI check(s) still running`, failed };
-	return { state: "green", sha, pr: found.pr, url: found.url, detail: `all ${String(ciRows)} CI check(s) passed`, failed };
+	// Every CI job skipped is not a pass: some job in the workflow must actually have run.
+	if (passed === 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: "every CI check is skipped, so nothing has verified this commit", failed };
+	return { state: "green", sha, pr: found.pr, url: found.url, detail: `all ${String(ciRows)} CI check(s) settled (${String(passed)} passed)`, failed };
 }
 
 /** Append the verdict to the local evidence ledger so a landed commit carries the reading it was
  * gated on, and a later incident can say what land saw. */
-export function recordPrCi(repo: string, verdict: PrCiVerdict, outcome: string): string | null {
+export function recordPrCi(repo: string, verdict: PrCiVerdict, outcome: string, bootstrap?: { decision: string }): string | null {
 	const dirRun = gitOut(repo, ["rev-parse", "--git-common-dir"]);
 	const gitDir = dirRun.out.trim();
 	if (dirRun.rc !== 0 || gitDir === "") return null;
@@ -205,7 +219,7 @@ export function recordPrCi(repo: string, verdict: PrCiVerdict, outcome: string):
 	try {
 		mkdirSync(dir, { recursive: true });
 		const path = join(dir, "pr-ci.jsonl");
-		appendFileSync(path, `${JSON.stringify({ at: new Date().toISOString(), outcome, ...verdict })}\n`);
+		appendFileSync(path, `${JSON.stringify({ at: new Date().toISOString(), outcome, ...verdict, ...(bootstrap === undefined ? {} : { bootstrap: bootstrap.decision }) })}\n`);
 		return path;
 	} catch {
 		return null;
