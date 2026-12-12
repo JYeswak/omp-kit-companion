@@ -4,6 +4,18 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.186] - 2026-12-12
+
+### Changed
+
+- Added the opt-in daily `cc-retain` service. It runs the operator-configured retention command without overlapping another run.
+- Added an opt-in worker command that reserves disk before a suite upload and reclaims only expired upload spools whose ownership and inactivity are verified. `suite-worker-setup.sh --stage-storage` verifies the complete receiver before staging it on an explicit worker without changing the active suite role.
+
+### Fixed
+
+- Land admission reuses the host TypeScript parser across changed files in each commit. Missing imports and files the parser cannot analyze still refuse the save.
+- Release qualification overlaps the OMP version check with the other tool checks without widening the five-second deadline or weakening version checks.
+
 ## [0.2.185] - 2026-12-12
 
 ### Changed

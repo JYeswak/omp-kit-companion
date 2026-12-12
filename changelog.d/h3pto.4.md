@@ -1,1 +1,0 @@
-- Added an opt-in worker command that reserves disk before a suite upload and reclaims only expired upload spools whose ownership and inactivity are verified. `suite-worker-setup.sh --stage-storage` verifies the complete receiver before staging it on an explicit worker without changing the active suite role.
