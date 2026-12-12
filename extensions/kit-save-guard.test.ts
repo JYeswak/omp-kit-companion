@@ -8,6 +8,7 @@ import { check as checkFleetGit } from "../src/fleet-guard/git";
 import { isMutatingCall } from "./kit-flywheel-guard";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
 import { defaultLiveness, defaultRunner, ownedScratch, owesRelease, releaseScratch, type InspectDeps } from "../src/scratch.ts";
+import { fixtureGit } from "../tests/cli/lib/fixture-git.ts";
 
 /** No test here reads the Board: the guard gets an injected hold reader, empty unless a test supplies its own. */
 const NO_HOLDS: SaveGuardDeps = { readHolds: async () => new Map<string, string>() };
@@ -27,13 +28,7 @@ afterAll(() => {
 	rmSync(base, { recursive: true, force: true });
 });
 
-function sh(cwd: string, ...args: string[]): { code: number; stdout: string } {
-	// These owned fixtures exercise save-guard, not the operator's inherited commit hooks.
-	const child = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t",
-		"-c", "init.defaultBranch=main", "-c", "core.hooksPath=/dev/null", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
-	if (child.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${child.stderr.toString().slice(0, 300)}`);
-	return { code: child.exitCode ?? 1, stdout: child.stdout.toString() };
-}
+const sh = (cwd: string, ...args: string[]) => fixtureGit(cwd, args);
 
 /** Throwaway fleet repo; opt-in is real policy, and remote is a local bare upstream. */
 function repo(opts: { remote?: boolean; fleet?: boolean } = {}): string {
@@ -53,6 +48,19 @@ function repo(opts: { remote?: boolean; fleet?: boolean } = {}): string {
 	}
 	return root;
 }
+
+test("FIXTURELEAK1: missing fixture Git metadata never commits in its parent", () => {
+	const parent = repo();
+	const child = freshDir(parent, "child-");
+	const parentHead = sh(parent, "rev-parse", "HEAD").stdout;
+	expect(() => sh(child, "commit", "--allow-empty", "-m", "child only")).toThrow("not a git repository");
+	expect(sh(parent, "rev-parse", "HEAD").stdout).toBe(parentHead);
+
+	sh(child, "init");
+	sh(child, "commit", "--allow-empty", "-m", "child only");
+	expect(sh(child, "log", "-1", "--format=%s").stdout.trim()).toBe("child only");
+	expect(sh(parent, "rev-parse", "HEAD").stdout).toBe(parentHead);
+});
 
 type Handler = (event: unknown, ctx: SaveGuardContext) => unknown;
 
