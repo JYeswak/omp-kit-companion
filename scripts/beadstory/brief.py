@@ -35,7 +35,10 @@ import precursors as P  # noqa: E402
 # absent: it means the file is busy (many beads touch it), not that any of them failed, and including it took
 # the filing-time warning rate from 0.33 to 0.62 by firing on almost every touched path. It still appears in
 # each row's flags, where "this file is busy" is the right reading.
-WARNING_SIGNALS = ("rework", "supersede", "hidden_failure", "landed_unsigned")
+# `revert` belongs here: a reverted commit is the loudest "this went wrong" the arc can record, and it was
+# visible only in signals.jsonl, so a card for a reverted bead said "no warning" and a consumer had to read a
+# separate file to learn the work had been thrown away.
+WARNING_SIGNALS = ("rework", "revert", "supersede", "hidden_failure", "landed_unsigned")
 
 
 def load(path: Path) -> list[dict]:
@@ -96,7 +99,10 @@ def card(repo: Path, story: list[dict], signals: list[dict], bead_id: str, limit
     prior = prior_art(repo, artifact, history, known, limit)
 
     rows = []
-    warnings: set[str] = set()
+    # The bead's OWN signals count. They were never consulted, so a bead whose commit was reverted warned
+    # about nothing unless some unrelated earlier artifact happened to carry a warning class.
+    warnings: set[str] = {signal for signal in carried.get(f"bead:{bead_id}", set())
+                          if signal in WARNING_SIGNALS}
     for row in prior["prior"]:
         bead = owner.get(row["sha"])
         flags = sorted(carried.get(f"bead:{bead}", set())) if bead else []

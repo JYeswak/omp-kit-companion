@@ -43,6 +43,12 @@ SEQUENCE = [
     # both paths - the attribution the first version lost by deduplicating on the artifact.
     ("2026-01-10T00:00:00Z", ("src/two-a.ts", "src/two-b.ts"), "feat(two): introduce two paths at once", "bead-two"),
     ("2026-01-11T00:00:00Z", "src/two-a.ts", "fix(two): repair the first of the two", "bead-two.1"),
+    # One bead whose work was thrown away. `revert` must reach the card as a warning class: a reverted bead is
+    # the loudest "this went wrong" the arc records, and before this it was visible only in signals.jsonl, so
+    # the card said "no warning" and a consumer had to read a separate file to learn the work was undone.
+    # `Revert` is matched by REVERT_SUBJECT at signals.py, and the bead stays out of the rework family counts
+    # because its subject is neither FIRST nor REWORK_SUBJECT.
+    ("2026-01-12T00:00:00Z", "src/rv.ts", "Revert \"feat(rv): a change that was withdrawn\"", "bead-rv"),
     # Four distinct beads touch one path inside the 7-day window, so `hot_file` fires (minimum 4). The subjects
     # are `chore`, which is not a corrective type, so these add no rework and the family/rework counts hold.
     ("2026-01-08T00:00:00Z", "src/hot.ts", "chore(hot): touch the churning file", "bead-h1"),
@@ -100,7 +106,8 @@ BEADS = [
      "description": "fix(two) touches src/two-a.ts and src/two-b.ts",
      "status": "open", "priority": 1, "labels": ["two"], "created_at": "2026-01-11T00:00:00Z",
      "updated_at": "2026-01-11T00:00:00Z", "issue_type": "bug"},
-    {"id": "bead-h1", "title": "touch the churning file", "description": "chore(hot) touches src/hot.ts",
+    {"id":"bead-rv","title":"a change that was withdrawn","description":"Revert of feat(rv); the work was thrown away","status":"closed","priority":1,"labels":["rv"],"created_at":"2026-01-12T00:00:00Z","updated_at":"2026-01-12T00:00:00Z","issue_type":"bug"},
+    {"id":"bead-h1","title":"touch the churning file", "description": "chore(hot) touches src/hot.ts",
      "status": "closed", "priority": 3, "labels": ["hot"], "created_at": "2026-01-08T00:00:00Z",
      "updated_at": "2026-01-08T00:00:00Z", "issue_type": "chore"},
     {"id": "bead-h2", "title": "touch the churning file again", "description": "chore(hot) touches src/hot.ts",

@@ -93,7 +93,7 @@ def main() -> int:
               "--signals", str(work / "signals.jsonl"), "--arc")
     check("arc exits 0", arc.returncode == 0)
     arc_report = json.loads(arc.stdout)
-    check("arc counts every bead", arc_report["counts"]["beads"] == 25)
+    check("arc counts every bead", arc_report["counts"]["beads"] == 26)
     check("arc names the rework families",
           [row["family"] for row in arc_report["families"]]
           == ["bead-c3", "bead-d2", "bead-fam", "bead-m1", "bead-two"])
@@ -107,8 +107,8 @@ def main() -> int:
     two = {row["family"]: row for row in arc_report["families"]}["bead-two"]
     check("PLANT a second family keeps members and reworked apart", two["members"] == 2 and two["reworked_beads"] == 1)
     check("arc states the rework denominator rather than leaving it to the reader",
-          arc_report["counts"]["beads_with_commits"] == 24
-          and arc_report["counts"]["rework_rate_of_commit_beads"] == 0.2083)
+          arc_report["counts"]["beads_with_commits"] == 25
+          and arc_report["counts"]["rework_rate_of_commit_beads"] == 0.2)
     # An empty edge list must not read as "no supersession exists": the candidate count says one was proposed.
     check("PLANT a dropped supersede candidate is counted, so an empty edge list is not mistaken for none",
           arc_report["supersede_candidates"] == 1 and arc_report["supersede_edges"] == [])
@@ -289,6 +289,10 @@ def main() -> int:
           "WOULD HAVE WARNED: none found -" in text_all)
     check("PLANT no card collapses the distinct null states into a bare 'no'",
           "WOULD HAVE WARNED: no\n" not in text_all)
+    # `revert` is the loudest "this went wrong" the arc records and it used to reach only signals.jsonl, so a
+    # reverted bead's card read as if nothing had happened. Assert it on the card, not on the raw signal file.
+    check("PLANT a reverted bead's card reports the revert as a warning",
+          "WOULD HAVE WARNED: revert" in text_all)
 
     started = time.perf_counter()
     run("extract.py", "--repo", str(work), "--out", str(story), "--json")
