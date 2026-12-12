@@ -415,6 +415,21 @@ function sibWorld() {
 }
 const listed = (rows: { dir: string }[]) => rows.map(row => row.dir).sort();
 
+test("SAVEGUARDATTR1: a named session census ignores a reused PID in a foreign legacy marker", () => {
+	const w = sibWorld();
+	const foreignRepo = tempDir("foreign-legacy-repo");
+	const owner = `pid=${process.pid}\nlabel=foreign-legacy\nrepo=${foreignRepo}\ncreated=2026-01-01T00:00:00Z\n`;
+	const foreign = w.make(`foreign-legacy.${process.pid}`, owner);
+	const own = w.make("seat-task.59120", incarnationOwner(59120, "seat-task", SESSION));
+	expect(listed(ownedScratch(w.home, w.as(SESSION)))).toEqual([own]);
+	expect(listed(disposalGate(w.home, "session-end", w.as(SESSION)).owed)).toEqual([own]);
+	// A direct caller not naming any session retains the existing PID-only view.
+	expect(listed(ownedScratch(w.home, w.as(undefined)))).toContain(foreign);
+	expect(readFileSync(join(foreign, ".owner"), "utf8")).toBe(owner);
+	expect(readFileSync(join(foreign, "work.txt"), "utf8")).toBe("in progress");
+	expect(existsSync(join(foreign, ".omp-kit-release"))).toBe(false);
+});
+
 test("SCRATCHSIBLING1 owner records: creator_session parses only inside a seat, with the session pattern's boundaries, and stays linear on long near-misses", () => {
 	expect(parseOwnerFile(incarnationOwner(42, "a", B_SUB))).toMatchObject({ agent: AGENT, session: SESSION, creatorSession: B_SUB });
 	expect(parseOwnerFile(incarnationOwner(42, "a", SESSION))).toMatchObject({ creatorSession: SESSION });
