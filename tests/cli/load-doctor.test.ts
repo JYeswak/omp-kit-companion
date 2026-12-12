@@ -7,8 +7,13 @@ import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { configure, entry, fixture, forgeHealthyStatfs, heavyEnv } from "./heavy-fixtures.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { reapVerdictFixtureWorkers } from "./release-verdict-fixture.ts";
 
-afterAll(cleanupAllOwnedTmp);
+const verdictRepos = new Set<string>();
+afterAll(async () => {
+	await reapVerdictFixtureWorkers(verdictRepos);
+	cleanupAllOwnedTmp();
+});
 // RELFLAKE1 (ompkit-1ra0d.109): both state-root tests shared one fixed var/agent-tmp/load2-fixture, so overlapping
 // runs (the commit gate's affected tests beside a suite) clobbered each other's ledger and streak files.
 const fixtureRoot = () => ownedTmp("load2-fixture", { root: join(process.cwd(), "var", "agent-tmp") }).path;
@@ -50,6 +55,7 @@ test("LOADSEAT1: attributes Tern descendants to the nearest verified AGENT_NAME,
 
 test("LOADSEAT1: a settled detached verdict is listed while it runs and releases its heavy row after exit", async () => {
 	const root = fixture();
+	verdictRepos.add(root);
 	const marker = join(root, "verdict.pid");
 	const log = join(root, "release-verdict.log");
 	configure(root, { slots: 1, max_wait_s: fixtureDeadlineS(30) });
@@ -86,7 +92,8 @@ exit 1\n`);
 	const sha = git("rev-parse", "HEAD");
 	const launcher = join(root, "scripts", "release-verdict-start.py");
 	const start = (commit: string, overrides: Record<string, string> = {}) => {
-		const result = runSync(["sh", "-c", '"$1" "$2" "$3" "$4" </dev/null >"$5" 2>&1', "sh", "python3", launcher, root, commit, log],
+		const result = runSync(["sh", "-c", 'log=$1; shift; exec "$@" </dev/null >"$log" 2>&1', "sh", log,
+			"python3", "-B", launcher, root, commit],
 			{ env: { ...env, ...overrides }, cwd: root, deadline_s: fixtureDeadlineS(15) });
 		expect(result.rc).toBe(0);
 	};
