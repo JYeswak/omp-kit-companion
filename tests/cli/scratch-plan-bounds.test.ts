@@ -295,6 +295,129 @@ test("SCRATCHPLANBOUND1: a cursor dir deleted between passes does not restart th
 	}
 }, fixtureDeadlineS(60) * 1000);
 
+test("SCRATCHPLANROOTS1: each root keeps its own position, so a rotated order does not restart a root", () => {
+	const f = fixture();
+	try {
+		// Two roots: the staleness order rotates them between passes. One shared cursor loses the position
+		// of whichever root was walked second; per-root cursors must keep both advancing.
+		const rootA = f.root;
+		const rootB = join(f.work, "var", "agent-tmp-b");
+		mkdirSync(rootB, { recursive: true });
+		for (const [root, prefix] of [[rootA, "a"], [rootB, "b"]] as const) {
+			for (let index = 0; index < 4; index++) {
+				mkdirSync(join(root, `${prefix}-${index}`), { recursive: true });
+				writeFileSync(join(root, `${prefix}-${index}`, "f"), "x");
+			}
+		}
+		const previous = process.env.OMP_KIT_SCRATCH_ROOTS;
+		process.env.OMP_KIT_SCRATCH_ROOTS = [rootA, rootB].join(delimiter);
+		try {
+			const onDisk = [rootA, rootB].flatMap(root => [0, 1, 2, 3].map(index => join(root, `${root === rootA ? "a" : "b"}-${index}`))).sort();
+			const limits = { entryBudget: 3, planMs: 60_000 };
+			const judged = new Set<string>();
+			const judgedPerPass: string[][] = [];
+			let plan = planScratch(f.home, f.deps, limits);
+			judgedPerPass.push(plan.sessions.filter(row => row.reason !== "scratch-plan-unvisited").map(row => row.dir));
+			for (const row of judgedPerPass[0]!) judged.add(row);
+			for (let pass = 0; pass < 10 && !plan.scanComplete; pass++) {
+				plan = planScratch(f.home, f.deps, limits);
+				const passRows = plan.sessions.filter(row => row.reason !== "scratch-plan-unvisited").map(row => row.dir);
+				judgedPerPass.push(passRows);
+				for (const dir of passRows) judged.add(dir);
+			}
+			expect(plan.scanComplete, "per-root cursors must finish both roots").toBe(true);
+			// No dir is judged twice across the passes: each root advanced at its own position.
+			const all = judgedPerPass.flat();
+			expect(all.length, "no dir is re-judged across passes").toBe(new Set(all).size);
+			expect([...judged].sort()).toEqual(onDisk);
+		} finally {
+			if (previous === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
+			else process.env.OMP_KIT_SCRATCH_ROOTS = previous;
+		}
+	} finally {
+		f.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
+
+test("NESTEDCURSOR1: a budget below a parent's child count advances inside the child sequence", () => {
+	const f = fixture();
+	try {
+		// Amber's reproduction (Board 113518): one session dir with four nested work dirs plus a sibling.
+		// Budget 3 judges the parent and two children per pass; the saved position must move inside the
+		// child sequence, or the same first children are re-judged on every pass and the rest never come.
+		const session = join(f.root, "2026-12-11T00-00-00Z-session");
+		const children = Array.from({ length: 4 }, (_, index) => `omp-kit-work.${index + 1}`);
+		for (const child of children) {
+			mkdirSync(join(session, child), { recursive: true });
+			writeFileSync(join(session, child, "f"), "x");
+		}
+		const sibling = join(f.root, "zz-sibling");
+		mkdirSync(sibling, { recursive: true });
+		writeFileSync(join(sibling, "f"), "x");
+		const onDisk = [session, ...children.map(child => join(session, child)), sibling];
+		const limits = { entryBudget: 3, planMs: 60_000 };
+		const plans = [planScratch(f.home, f.deps, limits), planScratch(f.home, f.deps, limits), planScratch(f.home, f.deps, limits)];
+		const judgedEach = plans.map(plan => plan.sessions.filter(row => row.reason !== "scratch-plan-unvisited").map(row => row.dir));
+		// No child is judged twice: the position advanced rather than re-walking the same two children.
+		const childJudgments = judgedEach.flat().filter(dir => children.some(child => dir === join(session, child)));
+		expect(childJudgments.length, "each nested child is judged once across the three passes").toBe(children.length);
+		expect(new Set(childJudgments).size).toBe(children.length);
+		// The union reaches every dir: the parent, all four children, and the next sibling.
+		expect([...new Set(judgedEach.flat())].sort()).toEqual([...onDisk].sort());
+		// Deferred children are rows, not silent gaps, on the pass that ran out of budget.
+		expect(plans[0]!.sessions.filter(row => row.reason === "scratch-plan-unvisited").map(row => row.dir))
+			.toEqual(expect.arrayContaining([join(session, "omp-kit-work.3"), join(session, "omp-kit-work.4"), sibling]));
+		// Control on a fresh store: a budget that fits the whole tree completes in one pass. (A completed
+		// census clears the positions, so this also pins that the next run is a fresh census.)
+		const control = fixture();
+		try {
+			const controlSession = join(control.root, "2026-12-11T00-00-00Z-session");
+			for (const child of children) {
+				mkdirSync(join(controlSession, child), { recursive: true });
+				writeFileSync(join(controlSession, child, "f"), "x");
+			}
+			mkdirSync(join(control.root, "zz-sibling"), { recursive: true });
+			writeFileSync(join(control.root, "zz-sibling", "f"), "x");
+			const oneShot = planScratch(control.home, control.deps, { entryBudget: 6, planMs: 60_000 });
+			expect(oneShot.scanComplete).toBe(true);
+			expect(oneShot.sessions.filter(row => row.reason !== "scratch-plan-unvisited").map(row => row.dir).sort())
+				.toEqual([controlSession, ...children.map(child => join(controlSession, child)), join(control.root, "zz-sibling")].sort());
+		} finally {
+			control.cleanup();
+		}
+	} finally {
+		f.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
+
+test("NESTEDCURSOR1: a vanished child position resumes by order instead of restarting the children", () => {
+	const f = fixture();
+	try {
+		const session = join(f.root, "2026-12-11T00-00-00Z-session");
+		const children = Array.from({ length: 4 }, (_, index) => `omp-kit-work.${index + 1}`);
+		for (const child of children) mkdirSync(join(session, child), { recursive: true });
+		const limits = { entryBudget: 3, planMs: 60_000 };
+		planScratch(f.home, f.deps, limits);
+		// The cursor names omp-kit-work.2; an apply between passes removed that child (its parent survived).
+		rmSync(join(session, "omp-kit-work.2"), { recursive: true, force: true });
+		const second = planScratch(f.home, f.deps, limits);
+		const judged = second.sessions.filter(row => row.reason !== "scratch-plan-unvisited").map(row => row.dir);
+		expect(judged, "the walk resumes after the vanished name, not at the first child")
+			.not.toContain(join(session, "omp-kit-work.1"));
+		expect(judged).toEqual(expect.arrayContaining([join(session, "omp-kit-work.3"), join(session, "omp-kit-work.4")]));
+		// Whole parent gone: the position no longer resolves to a live name, so the walk resumes by name
+		// order over the root — the next sibling is judged, and the pass does not restart at the head.
+		const other = join(f.root, "2026-12-11T00-00-00Z-session-b");
+		mkdirSync(other, { recursive: true });
+		rmSync(session, { recursive: true, force: true });
+		const third = planScratch(f.home, f.deps, limits);
+		const judgedThird = third.sessions.filter(row => row.reason !== "scratch-plan-unvisited").map(row => row.dir);
+		expect(judgedThird[0], "resume after the vanished parent, not from the head of the root").toBe(other);
+	} finally {
+		f.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
+
 test("SCRATCHPLANBOUND1 A: a completed lsof snapshot decides holding, and an incomplete one falls back", async () => {
 	const { defaultLiveness } = await import("../../src/scratch.ts");
 	const { closeSync, openSync } = await import("node:fs");

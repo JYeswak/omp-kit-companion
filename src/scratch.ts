@@ -5439,7 +5439,8 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 	const budget = limits.entryBudget ?? SCRATCH_REAPER_ENTRY_BUDGET;
 	let started = 0;
 	let unvisited = 0;
-	const noteUnvisited = (dir: string): void => {
+	const rootCursor = new Map<string, string>();
+	const noteUnvisited = (dir: string, root: string): void => {
 		unvisited++;
 		const row: ScratchPlanVerdict = { dir, action: "SKIP", reason: "scratch-plan-unvisited", owner: null, sizeBytes: 0,
 			sizeStatus: "UNKNOWN", sizeReason: "entry-limit" };
@@ -5453,31 +5454,63 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 		// cursor dir (dead owner), and a missing name used to mean "start over", re-judging the head of a
 		// wide root on every run forever. Sorted names make "after the cursor's name" well-defined even when
 		// that name is gone; -1 means every remaining name sorts before it, i.e. nothing is left.
-		const mark = cursorRoot === root && cursor !== null ? basename(cursor) : null;
-		const from = mark === null ? 0 : (() => {
-			const after = names.findIndex(name => name > mark);
+		// The stored position can be an immediate name or a nested child (a child path is deeper than the
+		// root). Resume by ORDER in both cases: a deleted position must not restart the walk, and a parent
+		// cut off mid-children resumes inside that parent's child sequence instead of re-judging the same
+		// first children forever (Amber's budget=3 reproduction, Board 113518).
+		// A stored position can be a child path, so its dirname is not the root: match by prefix.
+		// Per-root cursors: each root keeps its own resume point, so a root walked second on one run is not
+		// pushed back to the head when the staleness order rotates (SCRATCHPLANROOTS1). The single global
+		// cursor still belongs to whichever root it names; take the later of the two so an apply-path save
+		// is never regressed by a stale per-root entry.
+		const globalForRoot = cursor !== null && cursor.startsWith(root + "/") ? cursor : null;
+		const storedForRoot = lastScans[root]?.cursor ?? null;
+		const stored = globalForRoot === null ? storedForRoot
+			: storedForRoot === null ? globalForRoot : (globalForRoot > storedForRoot ? globalForRoot : storedForRoot);
+		const position = stored === null ? null : stored.slice(root.length + 1);
+		const [positionParent, ...positionRest] = position === null ? [] : [position.split("/")[0]!, position.split("/").slice(1).join("/")];
+		const positionChild = positionRest.length > 0 && positionRest[0] !== "" ? positionRest[0]! : null;
+		const afterName = (list: readonly string[], name: string | null): number => {
+			if (name === null) return 0;
+			const after = list.findIndex(entry => entry > name);
 			if (after >= 0) return after;
-			return names[names.length - 1] !== undefined && names[names.length - 1]! <= mark ? names.length : 0;
-		})();
+			return list[list.length - 1] !== undefined && list[list.length - 1]! <= name ? list.length : 0;
+		};
+		// Inside a parent, resume AT that parent so its children can be re-measured and skipped by name; the
+		// parent itself is judged again, which is the price of reading its child list. A parent that no
+		// longer exists falls back to name order.
+		const insideParent = positionChild !== null && positionParent !== undefined && names.includes(positionParent)
+			? names.indexOf(positionParent) : -1;
+		const from = insideParent >= 0 ? insideParent : afterName(names, positionParent ?? null);
 		for (const name of names.slice(from)) {
 			const dir = join(root, name);
-			if (unvisited > 0 || stopped() || started >= budget) { noteUnvisited(dir); continue; }
+			if (unvisited > 0 || stopped() || started >= budget) { noteUnvisited(dir, root); continue; }
 			started++;
-			// Advance the cursor only for a dir whose nested children were fully visited: a parent cut off
-			// mid-children must be re-walked, not skipped by the cursor's next pass.
+			// The parent we are resuming inside is judged (and measured) again; its children start after the
+			// stored child name, so the sequence advances even when the budget is smaller than the children.
+			const resumeChild = name === positionParent ? positionChild : null;
 			const advance = cursor;
 			cursor = dir;
+			rootCursor.set(root, dir);
 			visit(dir, root);
 			scannedRoots.add(root);
 			// The same stream finds immediate nested work dirs; no second scan of wide session dirs.
 			if (measuredPath === dir) {
+				const children = [...(measurement?.nested ?? [])].sort();
+				const childFrom = resumeChild === null ? 0 : afterName(children, resumeChild);
 				let cutOff = false;
-				for (const child of measurement?.nested ?? []) {
-					if (unvisited > 0 || stopped() || started >= budget) { cutOff = true; unvisited++; continue; }
+				for (const child of children.slice(childFrom)) {
+					const childDir = join(dir, child);
+					if (unvisited > 0 || stopped() || started >= budget) { cutOff = true; noteUnvisited(childDir, root); continue; }
 					started++;
-					visit(join(dir, child), root, false);
+					cursor = childDir;
+					rootCursor.set(root, childDir);
+					visit(childDir, root, false);
 				}
-				if (cutOff) cursor = advance;
+				// Cut off before any child was judged: hold at the previous position so this parent is
+				// revisited. Cut off after some children: the cursor is already the last judged child, and
+				// the next pass resumes after it.
+				if (cutOff && cursor === dir) cursor = advance;
 			}
 		}
 	}
@@ -5500,7 +5533,16 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 	try {
 		store.save?.(scanComplete ? null : cursor);
 		const seen = { ...(store.loadRoots?.() ?? {}) };
-		for (const root of scannedRoots) seen[root] = { at: planNow, cursor: null };
+		// A completed census clears every position: the next run is a fresh census with a full row set, not
+		// a walk that resumes after the last name and reports nothing.
+		if (scanComplete) for (const root of Object.keys(seen)) seen[root] = { at: planNow, cursor: null };
+		for (const root of scanComplete ? [] : scannedRoots) {
+			// Only a root this pass actually advanced changes its position: a root the budget never reached
+			// keeps its stored point, and a finished root keeps its last name so the next pass resumes after
+			// it instead of re-judging the head.
+			if (rootCursor.has(root)) seen[root] = { at: planNow, cursor: rootCursor.get(root)! };
+			else if (seen[root] === undefined) seen[root] = { at: planNow, cursor: null };
+		}
 		store.saveRoots?.(seen);
 	} catch {
 		/* Best effort: a cursor that cannot be written only costs a re-scan. */
