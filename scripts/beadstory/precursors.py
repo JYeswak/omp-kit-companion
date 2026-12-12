@@ -508,6 +508,18 @@ def arc_report(story: list[dict], signals: list[dict]) -> dict:
             continue
         bead_id = row["artifact"].partition(":")[2]
         rework[bead_id] = row["count"]
+    # The counts say a family reworked; they do not say WHAT kept being fixed. A signal carries the corrective
+    # shas, and the story carries every commit's subject, so joining them turns "276 corrective commits" into
+    # the recurring work itself. A consumer asked for exactly this and could only get it by reading git by hand.
+    # Commits are nested inside their bead artifact (`bead["commits"]`), not top-level rows, so the map has to
+    # walk them, and keyed by the 12-char prefix because `signals.py` truncates what it records
+    # (`c["sha"][:12]`). Both mistakes silently joined nothing and every family came back with no narrative.
+    subject_of: dict[str, str] = {}
+    for artifact in story:
+        for commit in artifact.get("commits") or []:
+            sha = (commit.get("sha") or "")[:12]
+            if sha:
+                subject_of[sha] = commit.get("subject") or ""
     for bead_id, count in rework.items():
         match = FAMILY.match(bead_id)
         key = match.group(1) if match else bead_id
@@ -516,6 +528,22 @@ def arc_report(story: list[dict], signals: list[dict]) -> dict:
             continue
         family["reworked_beads"] += 1
         family["corrective_commits"] += count
+    for row in signals:
+        if row["signal"] != "rework":
+            continue
+        match = FAMILY.match(row["artifact"].partition(":")[2])
+        key = match.group(1) if match else row["artifact"].partition(":")[2]
+        family = families.get(key)
+        if family is None:
+            continue
+        for sha in (row.get("detail") or {}).get("corrective") or []:
+            subject = subject_of.get(sha)
+            if subject:
+                family.setdefault("_subjects", {})[subject] = family.setdefault("_subjects", {}).get(subject, 0) + 1
+    for family in families.values():
+        counted = family.pop("_subjects", {})
+        family["top_corrective_subjects"] = [subject for subject, _ in
+                                            sorted(counted.items(), key=lambda item: (-item[1], item[0]))[:5]]
     # `families` stays the REWORK ranking - a family with no corrective commit is not a rework family - but
     # every row now carries the family's true `members` and `with_commits` so the reader can see the
     # denominator behind `reworked_beads` instead of mistaking it for the family size.
