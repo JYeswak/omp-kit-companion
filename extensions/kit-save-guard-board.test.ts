@@ -1,11 +1,12 @@
 // SAVEGUARDBOARD1 (ompkit-i28cb): the save guard learns other holders from an injected Board hold
 // reader and never asks the retired Agent Mail binary.
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SaveGuardApi, SaveGuardContext, SaveGuardDeps, SaveGuardHold } from "./kit-save-guard";
-import { run, runSync } from "../src/kitlib/run.ts";
+import { run } from "../src/kitlib/run.ts";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
+import { fixtureGit } from "../tests/cli/lib/fixture-git.ts";
 
 // Runtime-selected on purpose: scripts/plant-parent.sh points SAVE_GUARD_MODULE at the parent commit's module.
 const saveGuard = await import(process.env.SAVE_GUARD_MODULE ?? "./kit-save-guard.ts");
@@ -18,11 +19,7 @@ afterAll(() => {
 });
 
 const text = new TextDecoder();
-function git(cwd: string, ...args: string[]): void {
-	const result = runSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main",
-		"-c", "core.hooksPath=/dev/null", ...args], { cwd, deadline_s: 30 });
-	if (result.rc !== 0) throw new Error(`git ${args.join(" ")} failed: ${text.decode(result.stderr).slice(0, 300)}`);
-}
+const git = (cwd: string, ...args: string[]) => fixtureGit(cwd, args).stdout;
 
 let repoSeq = 0;
 /** Throwaway fleet repo with a local bare upstream. */
@@ -40,6 +37,29 @@ function repo(): string {
 	git(root, "push", "-u", "origin", "main");
 	return root;
 }
+
+test("FIXTURELEAK1: inherited Git overrides cannot redirect the Board fixture", () => {
+	const root = repo();
+	const peer = repo();
+	const peerGit = join(peer, ".git");
+	const peerIndex = join(peerGit, "index");
+	const before = readFileSync(peerIndex);
+	const head = git(root, "rev-parse", "HEAD");
+	const peerHead = git(peer, "rev-parse", "HEAD");
+	writeFileSync(join(root, "owned.txt"), "only the fixture gets this file\n");
+	const inherited = {
+		...process.env,
+		GIT_DIR: peerGit, GIT_COMMON_DIR: peerGit, GIT_WORK_TREE: peer, GIT_INDEX_FILE: peerIndex,
+		GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "not the fixture",
+	};
+	fixtureGit(root, ["add", "owned.txt"], inherited);
+	fixtureGit(root, ["commit", "-m", "fixture only"], inherited);
+	expect(git(root, "rev-parse", "HEAD^")).toBe(head);
+	expect(git(root, "show", "HEAD:owned.txt")).toBe("only the fixture gets this file\n");
+	expect(git(root, "log", "-1", "--format=%an").trim()).toBe("t");
+	expect(git(peer, "rev-parse", "HEAD")).toBe(peerHead);
+	expect(readFileSync(peerIndex)).toEqual(before);
+});
 
 type Handler = (event: unknown, ctx: SaveGuardContext) => unknown;
 
