@@ -142,42 +142,95 @@ export type PrLookup =
  * PRREOPEN1: find the one open pull request this push should update, or refuse.
  *
  * A missing match is not "no pull request" on its own: the branch query and the head-commit query must both
- * be readable, must agree on the set, the set must hold at most one record, and that record must target the
- * requested base. Anything else is a refusal, never a create and never an edit of somebody else's pull request.
+ * be readable, and the set they agree on must hold at most one record targeting the requested base. Anything
+ * else is a refusal, never a create and never an edit of somebody else's pull request.
+ *
+ * `gh pr list --search <sha>` matches any pull request that CONTAINS the commit, so a hit is only this
+ * push's pull request when its own head is this commit; a stacked pull request (one built on top of this
+ * branch) otherwise looks like a second match and refuses a legitimate refresh, and a commit that merely
+ * appears inside somebody else's branch would hand back their pull request to edit.
  */
 export function prLookup(repo: string, branch: string, sha: string, base: string): PrLookup {
 	const short = shortBranch(branch);
-	const byBranch = gh(repo, ["pr", "list", "--head", short, "--state", "open", "--json", "number,url,baseRefName"]);
+	const fields = "number,url,baseRefName,headRefOid,headRefName";
+	const byBranch = gh(repo, ["pr", "list", "--head", short, "--state", "open", "--json", fields]);
 	if (byBranch === null || byBranch.rc !== 0)
 		return { refusal: refusal(2, { code: "PR_GH_UNAVAILABLE", message: `The branch was pushed, but gh could not list pull requests: ${byBranch === null ? "the gh binary could not be started" : decoder.decode(byBranch.stderr).trim().slice(0, 300) || `gh exited ${String(byBranch.rc)}`}`, remediation: "Restore `gh auth` and retry; the pushed branch is untouched and the verb will update the same pull request." }, { branch, sha }) };
 	const branchRows = parseJson(byBranch.stdout);
 	if (!Array.isArray(branchRows))
 		return { refusal: refusal(2, { code: "PR_GH_UNAVAILABLE", message: "gh pr list did not return a JSON array", remediation: "Restore the GitHub CLI and retry; the pushed branch is untouched." }, { branch, sha }) };
 	// The commit query is the belt to the branch query's braces: a pull request whose head GitHub reports
-	// under another ref still names this commit.
-	const byCommit = gh(repo, ["pr", "list", "--state", "open", "--search", sha, "--limit", "20", "--json", "number,url,baseRefName"]);
+	// under another ref still names this commit, but only because that commit is IN it.
+	const byCommit = gh(repo, ["pr", "list", "--state", "open", "--search", sha, "--limit", "20", "--json", fields]);
 	if (byCommit === null || byCommit.rc !== 0)
 		return { refusal: refusal(2, { code: "PR_GH_UNAVAILABLE", message: "gh could not search open pull requests for the commit, so the update could not be made unambiguous", remediation: "Restore `gh auth` and retry; nothing was created or edited." }, { branch, sha }) };
 	const commitRows = parseJson(byCommit.stdout);
 	if (!Array.isArray(commitRows))
 		return { refusal: refusal(2, { code: "PR_GH_UNAVAILABLE", message: "gh pr list --search did not return a JSON array", remediation: "Restore the GitHub CLI and retry; nothing was created or edited." }, { branch, sha }) };
-	const seen = new Map<number, { number: number; url: string | null; base: string | null }>();
-	for (const raw of [...branchRows, ...commitRows]) {
-		const record = rowObject(raw);
-		if (record === null || typeof record.number !== "number") continue;
-		seen.set(record.number, {
-			number: record.number,
-			url: typeof record.url === "string" ? record.url : null,
-			base: typeof record.baseRefName === "string" ? record.baseRefName : null,
-		});
+
+	// Malformed is a refusal, not a skip: "both answers must be readable" cannot be satisfied by ignoring the
+	// rows that do not parse, and a skipped row is how a real match disappears.
+	type Row = { number: number; url: string | null; base: string | null };
+	const rowsOf = (raw: unknown[], what: string): Row[] | CliResult => {
+		const out: Row[] = [];
+		for (const item of raw) {
+			const record = rowObject(item);
+			if (record === null || typeof record.number !== "number")
+				return refusal(2, { code: "PR_GH_UNAVAILABLE", message: `gh pr list (${what}) returned a row without a numeric pull request number, so the update could not be made unambiguous`, remediation: "Restore the GitHub CLI and retry; nothing was created or edited." }, { branch, sha });
+			out.push({
+				number: record.number,
+				url: typeof record.url === "string" ? record.url : null,
+				base: typeof record.baseRefName === "string" ? record.baseRefName : null,
+			});
+		}
+		return out;
+	};
+	const branchFound = rowsOf(branchRows, short);
+	if (!Array.isArray(branchFound)) return { refusal: branchFound };
+	const commitFound = rowsOf(commitRows, "commit search");
+	if (!Array.isArray(commitFound)) return { refusal: commitFound };
+
+	const seen = new Map<number, Row>();
+	const conflicts: string[] = [];
+	for (const [rows, what] of [[branchFound, "branch"], [commitFound, "commit"]] as const) {
+		for (const row of rows) {
+			const prior = seen.get(row.number);
+			if (prior !== undefined) {
+				// The same pull request reported with two different bases is evidence the two answers do not
+				// describe one record, so neither is trusted.
+				if (prior.base !== row.base) conflicts.push(`#${String(row.number)} is ${prior.base ?? "(no base)"} by ${what === "commit" ? "branch" : "commit"} and ${row.base ?? "(no base)"} by ${what}`);
+				continue;
+			}
+			seen.set(row.number, row);
+		}
+	}
+	if (conflicts.length > 0)
+		return { refusal: refusal(2, { code: "PR_AMBIGUOUS", message: `The branch and commit queries disagree about the same pull request: ${conflicts.join("; ")}`, remediation: "Retry once the pull request is consistent; nothing was created or edited." }, { branch, sha }) };
+	// A commit search hit that is not headed by this commit belongs to somebody else's pull request.
+	for (const [number, row] of [...seen]) {
+		const headsThis = commitFound.some((candidate) => candidate.number === number) && sha !== "";
+		const byBranchHead = branchFound.some((candidate) => candidate.number === number);
+		if (headsThis && !byBranchHead) {
+			const head = commitHead(commitRows, number);
+			if (head !== null && head !== sha) seen.delete(number);
+		}
 	}
 	if (seen.size === 0) return { reuse: undefined };
 	if (seen.size > 1)
-		return { refusal: refusal(2, { code: "PR_AMBIGUOUS", message: `${String(seen.size)} open pull requests name ${short} or ${sha.slice(0, 12)}; refusing to pick one`, remediation: "Close the duplicates or pass the intended pull request explicitly; nothing was created or edited." }, { branch, sha }) };
-	const only = [...seen.values()][0] as { number: number; url: string | null; base: string | null };
+		return { refusal: refusal(2, { code: "PR_AMBIGUOUS", message: `${String(seen.size)} open pull requests match ${short} or ${sha.slice(0, 12)}; refusing to pick one`, remediation: "Close the duplicate, or rerun with `--slug` naming a free branch; nothing was created or edited." }, { branch, sha }) };
+	const only = [...seen.values()][0] as Row;
 	if (only.base !== base)
-		return { refusal: refusal(2, { code: "PR_BASE_MISMATCH", message: `Pull request ${String(only.number)} targets ${only.base ?? "(no base)"}, not ${base}`, remediation: "Retarget it or pass the intended base; nothing was created or edited." }, { branch, sha }) };
+		return { refusal: refusal(2, { code: "PR_BASE_MISMATCH", message: `Pull request ${String(only.number)} targets ${only.base ?? "(no base)"}, not ${base}`, remediation: "Retarget the pull request, or rerun with `--base` naming its actual base; nothing was created or edited." }, { branch, sha }) };
 	return { reuse: { number: only.number, url: only.url } };
+}
+
+/** The head commit `gh pr list --search` reported for one number, or null when it did not report one. */
+function commitHead(rows: unknown[], number: number): string | null {
+	for (const item of rows) {
+		const record = rowObject(item);
+		if (record?.number === number && typeof record.headRefOid === "string") return record.headRefOid;
+	}
+	return null;
 }
 
 /** The pull request's CI conclusion for the exact commit. The verdict is green only when the pull

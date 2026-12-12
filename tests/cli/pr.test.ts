@@ -286,6 +286,33 @@ test("PRREOPEN1: a pull request found by its short branch is updated, never crea
 	gh.set({ head: withBase(141, "release"), search: withBase(141, "release") });
 	const wrongBase = await open(work);
 	expect(JSON.stringify(wrongBase.errors)).toContain("PR_BASE_MISMATCH");
+	// REVIEW FINDING 1: `--search <sha>` matches a pull request that merely CONTAINS the commit. A hit whose
+	// own head is another commit belongs to somebody else's pull request and must never be reused.
+	gh.set({ refForm: "[]", head: "[]", search: JSON.stringify([{ number: 172, url: "u172", baseRefName: "main", headRefOid: "b".repeat(40) }]), createRc: 0 });
+	const foreign = await open(work);
+	expect(JSON.stringify(foreign)).not.toContain("PR_AMBIGUOUS");
+	expect(foreign.code, JSON.stringify(foreign)).toBe(0);
+	expect(JSON.stringify(foreign.data)).not.toContain('"number":172');
+	// REVIEW FINDING 2: a stacked pull request contains our commit but is not ours. The branch query names
+	// exactly one, so the refresh must succeed instead of refusing as ambiguous.
+	gh.set({ refForm: "[]", head: withBase(141), search: JSON.stringify([
+		{ number: 141, url: "u141", baseRefName: "main", headRefOid: sha },
+		{ number: 150, url: "u150", baseRefName: "main", headRefOid: "d".repeat(40) },  // stacked ON TOP of us
+		{ number: 146, url: "u146", baseRefName: "main", headRefOid: "c".repeat(40) },
+	]), createRc: 0 });
+	const stacked = await open(work);
+	expect(stacked.code, JSON.stringify(stacked)).toBe(0);
+	expect(JSON.stringify(stacked.data)).toContain('"number":141');
+	// REVIEW FINDING 3: the same pull request reported with two different bases is not one record.
+	gh.set({ refForm: "[]", head: JSON.stringify([{ number: 141, url: "u1", baseRefName: "release" }]),
+		search: JSON.stringify([{ number: 141, url: "u1", baseRefName: "main" }]) });
+	const disagree = await open(work);
+	expect(JSON.stringify(disagree.errors)).toContain("PR_AMBIGUOUS");
+	// REVIEW FINDING 5: a row without a numeric number is a refusal, not a silent skip.
+	gh.set({ refForm: "[]", head: JSON.stringify([{ url: "u1", baseRefName: "main" }]), search: "[]" });
+	const malformed = await open(work);
+	expect(malformed.code, JSON.stringify(malformed)).toBe(2);
+	expect(JSON.stringify(malformed.errors)).toContain("PR_GH_UNAVAILABLE");
 	// No open pull request at all: create is the right act, and it runs exactly once.
 	gh.set({ head: "[]", search: "[]", createRc: 0 });
 	await open(work);
