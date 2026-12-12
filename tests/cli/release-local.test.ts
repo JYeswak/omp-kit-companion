@@ -353,7 +353,6 @@ function initFixtureRepo(work: string, env: Record<string, string>): string {
 	if (result.rc !== 0) throw new Error(new TextDecoder().decode(result.stderr));
 	return repo;
 }
-const qualification = releaseStage('require_main_verdict "$source_tree"\n', "substep source.spawn-smoke");
 
 function expectSubstepTiming(output: string, name: string): void {
 	const prefix = `== substep ${name}`;
@@ -391,6 +390,44 @@ ${releaseStage("substep source.archive", 'bounded 30 sh "$ROOT/scripts/release-p
 		expectSubstepTiming(new TextDecoder().decode(result.stdout), "source.archive");
 	} finally { rmSync(work, { recursive: true, force: true }); }
 }, fixtureDeadlineS(30) * 1_000);
+
+test("RELEASEPREP1 refuses bad notes before package or signing work", () => {
+	const f = releaseFixture("release-early-notes", "1.2.4");
+	mkdirSync(join(f.repo, "src"));
+	writeFileSync(join(f.repo, "src/feature.ts"), "export const feature = true;\n");
+	writeFileSync(join(f.repo, ".gitattributes"), "package.json export-subst\n");
+	writeFileSync(join(f.repo, ".bun-version"), `${Bun.version}\n`);
+	writeFileSync(join(f.repo, "package.json"), '{"name":"fixture","version":"1.2.4","source_revision":"$Format:%H$"}\n');
+	f.git(f.repo, "add", ".");
+	f.git(f.repo, "commit", "-qm", "Fixture change missing release notes", "-m", "Bead: ompkit-earlynotes");
+	const bad = f.git(f.repo, "rev-parse", "HEAD");
+	const fragment = "changelog.d/earlynotes.md";
+	writeFileSync(join(f.repo, fragment), "### Fixed\n\n- Include the covered fixture change.\n");
+	f.git(f.repo, "add", fragment);
+	f.git(f.repo, "commit", "-qm", "Cover the existing change");
+	const good = f.git(f.repo, "rev-parse", "HEAD");
+	function attempt(label: string, source: string) {
+		const work = join(f.work, label);
+		mkdirSync(work);
+		const result = runFixture(["/bin/bash", "-c", `${stagePrelude}
+ROOT=$2; SOURCE=$3; VERSION=1.2.4; BASE_TAG=v1.2.3
+require_main_verdict() { [ "$1" = "$(git -C "$ROOT" rev-parse "$SOURCE^{tree}")" ]; }
+${releaseStage("stage source\n", "substep source.spawn-smoke")}
+printf 'PASSED_NOTES_BEFORE_SPAWN\\n'
+`, "release-early-notes", work, f.repo, source], { cwd: f.repo, env: f.env, floor_s: 12 });
+		const decode = new TextDecoder();
+		return { code: result.rc, out: decode.decode(result.stdout), err: decode.decode(result.stderr), notes: join(work, "release-notes.md") };
+	}
+	const rejected = attempt("bad", bad);
+	expect(rejected.code, rejected.out + rejected.err).toBe(4);
+	expect(rejected.err).toContain(`has no changelog fragment: ${fragment}`);
+	expect(rejected.out).not.toContain("PASSED_NOTES_BEFORE_SPAWN");
+	expect(existsSync(rejected.notes)).toBe(false);
+	const accepted = attempt("good", good);
+	expect(accepted.code, accepted.err).toBe(0);
+	expect(accepted.out).toContain("PASSED_NOTES_BEFORE_SPAWN");
+	expect(readFileSync(accepted.notes, "utf8")).toContain("- Include the covered fixture change.");
+}, fixtureDeadlineS(20) * 1_000);
 
 test("release signing preflight reports its wall-clock interval without exposing keychain inputs", async () => {
 	const work = realpathSync(ownedTmp("release-signing-timing", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
@@ -570,7 +607,7 @@ esac
 			const source = "0123456789012345678901234567890123456789";
 			const result = await runFixtureAsync(["bash", "-c", `${stagePrelude}
 ROOT="$WORK/repo"; SRC="$WORK/export"; SOURCE=${source}; source_tree=exact-tree
-${qualification}
+require_main_verdict "$source_tree"
 substep ''`, "release-verdict-test", work], {
 				cwd: ROOT, env: { ...env, PATH: `${bin}:${env.PATH ?? ""}`, RELEASE_TEST_WORK: work, RELEASE_TEST_VERDICT: verdict }, floor_s: 10,
 			});
