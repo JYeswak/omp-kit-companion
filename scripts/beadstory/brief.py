@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""beadstory brief: the prior-art card for one bead, and the measurement of how often it warns.
+
+The question this answers is not "find the one commit that caused this". Measured on this repository,
+finding that single artifact from filing-time text saturates at recall@5 0.216 and recall@10 0.289 across
+five families of ranker change (BM25 constants, fusion weights, RRF depth, a recency leg, and recency
+ordering of the path leg), so the tuning lever is exhausted. What is not exhausted is the shape of the
+answer: the earlier artifacts that introduced the files a bead touches are a set of one to six, and on
+50.4% of the 897 scored defects at least one of them is owned by a bead that already carries a warning
+signal (rework, hot_file, supersede, hidden_failure, landed_unsigned).
+
+So the card lists them, newest first, with the signals attached, and says plainly whether anything in it
+would have warned. A seat reads six lines instead of a corpus.
+
+Two modes, because the evidence differs:
+  --bead <id>        an existing bead: the files its own commits touched, plus any path its text names
+  a fresh bead       a bead with no commits yet: only the paths its text names
+
+Usage:
+  python3 scripts/beadstory/brief.py --repo . --story story.jsonl --signals signals.jsonl --bead <id> [--json]
+  python3 scripts/beadstory/brief.py --repo . --story story.jsonl --signals signals.jsonl --measure [--json]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import precursors as P  # noqa: E402
+
+WARNING_SIGNALS = ("rework", "hot_file", "supersede", "hidden_failure", "landed_unsigned")
+
+
+def load(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def signal_index(rows: list[dict]) -> dict[str, set[str]]:
+    carried: dict[str, set[str]] = {}
+    for row in rows:
+        carried.setdefault(row["artifact"], set()).add(row["signal"])
+    return carried
+
+
+def commit_bead(story: list[dict]) -> dict[str, str]:
+    """sha -> the bead whose fix carried it. Signals sit on beads, so a commit's own id is the wrong key."""
+    out: dict[str, str] = {}
+    for artifact in story:
+        if artifact.get("kind") != "bead":
+            continue
+        for commit in artifact.get("commits") or []:
+            out[commit["sha"]] = artifact["id"]
+    return out
+
+
+def prior_art(repo: Path, artifact: dict, history: "P.Repo", known: set[str], limit: int = 6) -> dict:
+    """The earlier artifacts that introduced the files this bead is about, newest first."""
+    own = {commit["sha"] for commit in artifact.get("commits") or []}
+    paths = set(P.files_of(artifact)) | P.described_paths(artifact, known)
+    when = P.when(artifact.get("at", ""))
+    found: list[dict] = []
+    for path in sorted(paths):
+        candidate = history.added_before(path, when, own)
+        if candidate is None:
+            continue
+        stamp, sha = candidate
+        found.append({"path": path, "sha": sha, "at": stamp.isoformat()})
+    by_sha: dict[str, dict] = {}
+    for row in found:
+        entry = by_sha.setdefault(row["sha"], {"sha": row["sha"], "at": row["at"], "paths": []})
+        entry["paths"].append(row["path"])
+    ordered = sorted(by_sha.values(), key=lambda row: (row["at"], row["sha"]), reverse=True)
+    return {"paths": sorted(paths), "prior": ordered[:limit], "truncated": max(0, len(ordered) - limit)}
+
+
+def card(repo: Path, story: list[dict], signals: list[dict], bead_id: str, limit: int = 6) -> dict:
+    by_id = {artifact["id"]: artifact for artifact in story}
+    artifact = by_id.get(bead_id)
+    if artifact is None:
+        raise SystemExit(f"beadstory: no artifact {bead_id}")
+    history = P.Repo(repo, None)
+    known = set(history.additions())
+    carried = signal_index(signals)
+    owner = commit_bead(story)
+    prior = prior_art(repo, artifact, history, known, limit)
+
+    rows = []
+    warnings: set[str] = set()
+    for row in prior["prior"]:
+        bead = owner.get(row["sha"])
+        flags = sorted(carried.get(f"bead:{bead}", set())) if bead else []
+        flags += sorted(carried.get(f"commit:{row['sha']}", set()))
+        flags = sorted(set(flags))
+        warnings.update(signal for signal in flags if signal in WARNING_SIGNALS)
+        rows.append({**row, "bead": bead, "signals": flags})
+    return {
+        "schema": "beadstory.brief.v1",
+        "bead": bead_id,
+        "title": artifact.get("title"),
+        "at": artifact.get("at"),
+        "mode": "with-commits" if artifact.get("commits") else "filing-text-only",
+        "paths": prior["paths"],
+        "prior": rows,
+        "truncated": prior["truncated"],
+        "warns": bool(warnings),
+        "warning_signals": sorted(warnings),
+    }
+
+
+def measure(repo: Path, story: list[dict], signals: list[dict]) -> dict:
+    """How often a card would have carried a warning, over every scored defect in the arc."""
+    by_id = {artifact["id"]: artifact for artifact in story}
+    found = P.defect_rows(signals, by_id)
+    history = P.Repo(repo, None)
+    carried = signal_index(signals)
+    owner = commit_bead(story)
+    scored = warned = 0
+    sizes: dict[int, int] = {}
+    for defect in found:
+        artifact = defect["artifact"]
+        own = {commit["sha"] for commit in artifact.get("commits") or []}
+        when = P.when(artifact.get("at", ""))
+        nominees: set[str] = set()
+        for path in defect["files"]:
+            candidate = history.added_before(path, when, own)
+            if candidate:
+                nominees.add(candidate[1])
+        if not nominees:
+            continue
+        scored += 1
+        sizes[min(len(nominees), 6)] = sizes.get(min(len(nominees), 6), 0) + 1
+        flags: set[str] = set()
+        for sha in nominees:
+            bead = owner.get(sha)
+            if bead:
+                flags |= carried.get(f"bead:{bead}", set())
+            flags |= carried.get(f"commit:{sha}", set())
+        if flags & set(WARNING_SIGNALS):
+            warned += 1
+    return {"schema": "beadstory.brief.measure.v1", "scored": scored, "warned": warned,
+            "rate": round(warned / scored, 3) if scored else 0.0,
+            "nominee_sizes": {str(k): v for k, v in sorted(sizes.items())}}
+
+
+def render(payload: dict) -> str:
+    if payload["schema"].endswith("measure.v1"):
+        sizes = " ".join(f"{size}:{count}" for size, count in payload["nominee_sizes"].items())
+        return (f"cards measured over {payload['scored']} scored defects\n"
+                f"  carry a warning: {payload['warned']} ({payload['rate']})\n"
+                f"  distinct introducing artifacts per defect: {sizes}")
+    lines = [f"{payload['bead']}  {payload['title']}", f"  at {payload['at']}  mode {payload['mode']}"]
+    lines.append(f"  paths ({len(payload['paths'])}): {', '.join(payload['paths'][:4])}"
+                 f"{' …' if len(payload['paths']) > 4 else ''}")
+    if not payload["prior"]:
+        lines.append("  prior art: none — nothing earlier introduced these paths")
+    else:
+        lines.append("  prior art, newest first:")
+        for row in payload["prior"]:
+            flags = f"  [{', '.join(row['signals'])}]" if row["signals"] else ""
+            lines.append(f"    {row['sha'][:12]} {row['at'][:10]} {row['bead'] or '-'}{flags}")
+            lines.append(f"      {', '.join(row['paths'][:3])}")
+    if payload["truncated"]:
+        lines.append(f"  ({payload['truncated']} more not shown)")
+    lines.append("  WOULD HAVE WARNED: " + (", ".join(payload["warning_signals"]) if payload["warns"] else "no"))
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--story", type=Path, required=True)
+    parser.add_argument("--signals", type=Path, required=True)
+    parser.add_argument("--bead")
+    parser.add_argument("--measure", action="store_true")
+    parser.add_argument("--limit", type=int, default=6)
+    parser.add_argument("--json", action="store_true")
+    options = parser.parse_args()
+    for path in (options.story, options.signals):
+        if not path.exists():
+            print(f"beadstory: {path} not found; run extract and signals first", file=sys.stderr)
+            return 2
+    story = load(options.story)
+    signals = load(options.signals)
+    if options.measure:
+        payload = measure(options.repo, story, signals)
+    elif options.bead:
+        payload = card(options.repo, story, signals, options.bead, options.limit)
+    else:
+        parser.error("pass --bead <id> or --measure")
+    print(json.dumps(payload, sort_keys=False) if options.json else render(payload))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

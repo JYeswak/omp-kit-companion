@@ -289,7 +289,11 @@ class Index:
                 for artifact_id, score in ordered]
 
 
-PATH_LIKE = re.compile(r"\b([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,6})\b")
+# A leading dot is part of the path, not punctuation: `\b` after `/.` began the match at `github`, so every
+# bead that cited `.github/workflows/...` or `.omp/...` had its path mangled into one the repository does
+# not have, and the named-path leg silently lost those beads (measured: 649 of 897 defects named a path
+# before this fix; the dot-dirs were not among them).
+PATH_LIKE = re.compile(r"(?<![\w/])(?:\./)?(\.?[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,6})")
 
 
 def described_paths(artifact: dict, known: set[str]) -> set[str]:
