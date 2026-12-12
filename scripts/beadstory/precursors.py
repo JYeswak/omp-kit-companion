@@ -166,22 +166,25 @@ class TemporalIndex:
             self.total_length += self.lengths[position]
             self.count += 1
             self.cursor += 1
-        total = self.count or 1
-        self.idf = {term: math.log(1 + (total - frequency + 0.5) / (frequency + 0.5))
-                    for term, frequency in self.document_frequency.items()}
+        # No idf table here. A term's idf depends on its document frequency AND the corpus size, and the
+        # size changes on every advance, so any cached table has to be rebuilt per advance: that was 60M
+        # logarithms a round (ARCVELOCITY1). `rank` computes the statistic for the query's own terms only.
 
     def rank(self, query: Counter, k: int, terms_max: int = 32) -> list[tuple[float, dict, list[str]]]:
         scores: dict[int, float] = {}
         matched: dict[int, list[str]] = {}
         average = (self.total_length / self.count) if self.count else 1.0
-        for term in sorted(query, key=lambda token: (-self.idf.get(token, 0.0), token))[:terms_max]:
-            idf = self.idf.get(term)
-            if not idf:
-                continue
+        total = self.count or 1
+        # The classic BM25 idf, for the query's terms only: identical to a whole-vocabulary table, at a cost
+        # bounded by the query rather than by every word the corpus has ever carried.
+        idf = {term: math.log(1 + (total - self.document_frequency[term] + 0.5) / (self.document_frequency[term] + 0.5))
+               for term in query if self.document_frequency.get(term)}
+        for term in sorted(idf, key=lambda token: (-idf[token], token))[:terms_max]:
+            idf_term = idf[term]
             weight = query[term]
             for position, frequency in self.postings.get(term, ()):
                 denominator = frequency + K1 * (1 - B + B * self.lengths[position] / average)
-                contribution = idf * weight * frequency * (K1 + 1) / denominator
+                contribution = idf_term * weight * frequency * (K1 + 1) / denominator
                 if position in scores:
                     scores[position] += contribution
                     matched[position].append(term)
@@ -189,7 +192,7 @@ class TemporalIndex:
                     scores[position] = contribution
                     matched[position] = [term]
         ordered = sorted(scores.items(), key=lambda row: (-row[1], self.entries[row[0]]["id"]))
-        return [(score, self.entries[position], sorted(matched[position], key=lambda token: (-self.idf.get(token, 0.0), token))[:6])
+        return [(score, self.entries[position], sorted(matched[position], key=lambda token: (-idf[token], token))[:6])
                 for position, score in ordered[:k]]
 
     def graph_rank(self, paths: set[str], k: int) -> list[tuple[float, dict, list[str]]]:

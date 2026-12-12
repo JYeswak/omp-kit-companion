@@ -10,6 +10,7 @@ positively is blind, and this file fails rather than reporting green.
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import sys
 import time
@@ -135,16 +136,20 @@ def main() -> int:
         check("PLANT a non-repository path fails loudly", False)
     except bounded.ChildFailed:
         check("PLANT a non-repository path fails loudly", True)
+    # The bound follows the plant's own child, which sleeps 30 s; a sub-second deadline is the only thing
+    # that lets this test finish. It never bounds product work.
+    bound = 0.3
     try:
-        bounded.checked([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.3)
+        bounded.checked([sys.executable, "-c", "import time; time.sleep(30)"], timeout=bound)
         check("PLANT a forced timeout fails loudly instead of returning empty output", False)
     except bounded.ChildFailed as error:
         check("PLANT a forced timeout fails loudly instead of returning empty output", "TIMEOUT" in str(error))
     # A child that traps SIGTERM and exits 0 during a timeout must still fail: outcome, not rc, is the truth.
+    # The same bound on the same throwaway child, which traps SIGTERM and would otherwise run its 30 s sleep.
     try:
         bounded.checked([sys.executable, "-c",
                          "import os,signal,time; signal.signal(signal.SIGTERM, lambda *a: os._exit(0)); time.sleep(30)"],
-                        timeout=0.4)
+                        timeout=bound + 0.1)
         check("PLANT a child that exits 0 on SIGTERM during a timeout fails loudly", False)
     except bounded.ChildFailed as error:
         check("PLANT a child that exits 0 on SIGTERM during a timeout fails loudly", "TIMEOUT" in str(error))
@@ -158,6 +163,37 @@ def main() -> int:
     broken = run("precursors.py", "--repo", str(work / "not-a-repo"), "--story", str(story),
                  "--signals", str(work / "signals.jsonl"), "--evaluate", "--json")
     check("PLANT the evaluation stage exits non-zero when a child fails", broken.returncode != 0)
+
+    # ARCVELOCITY1: the evaluation used to rebuild a whole-vocabulary idf table on every advance (60M
+    # logarithms a round, most of the wall time). Computing it for the query's own terms is only safe if it
+    # is EXACTLY the same statistic, and only fast if nothing stale survives an advance. Both halves are
+    # pinned here: the score is recomputed from the formula, and it must move when the corpus grows.
+    def artifact(name: str, at: str, body: str) -> dict:
+        return {"kind": "bead", "id": name, "at": at, "title": body, "description": "", "labels": [], "commits": []}
+
+    corpus = [artifact("a1", "2026-01-01T00:00:00+00:00", "zebra"), artifact("a2", "2026-01-02T00:00:00+00:00", "common")]
+    corpus.extend(artifact(f"f{index:02d}", f"2026-01-05T00:{index:02d}:00+00:00", "common") for index in range(48))
+    small = precursors.TemporalIndex(corpus)
+    small.advance(precursors.when("2026-01-03T00:00:00+00:00"))
+    first = small.rank(precursors.Counter({"zebra": 1}), 1)[0][0]
+    # One document carries "zebra" of the two in the corpus, each of length one: the formula is exact here.
+    k1, b = precursors.K1, precursors.B
+    idf = math.log(1 + (2 - 1 + 0.5) / (1 + 0.5))
+    expected = idf * 1 * 1 * (k1 + 1) / (1 + k1 * (1 - b + b * 1 / 1))
+    check(f"the query-term idf equals the BM25 formula ({first:.6f} vs {expected:.6f})", abs(first - expected) < 1e-9)
+    small.advance(precursors.when("2026-12-31T00:00:00+00:00"))
+    # Recompute from the grown corpus, so the expectation cannot be satisfied by a table frozen earlier.
+    grown_total = small.count
+    grown_idf = math.log(1 + (grown_total - 1 + 0.5) / (1 + 0.5))
+    grown_average = small.total_length / grown_total
+    grown_length = next(small.lengths[index] for index, artifact_ in enumerate(small.entries) if artifact_["id"] == "a1")
+    grown_norm = 1 - b + b * grown_length / grown_average
+    grown_expected = grown_idf * 1 * 1 * (k1 + 1) / (1 + k1 * grown_norm)
+    grown = small.rank(precursors.Counter({"zebra": 1}), 1)[0][0]
+    check(f"PLANT the score follows the grown corpus, not a cached table ({grown:.6f} vs {grown_expected:.6f})",
+          abs(grown - grown_expected) < 1e-9)
+    check("PLANT the same term scores higher once the corpus around it grows",
+          grown > first + 1e-9)
 
     started = time.perf_counter()
     run("extract.py", "--repo", str(work), "--out", str(story), "--json")
