@@ -144,7 +144,7 @@ import { formatNext, next } from "./next.ts";
 import { agentMailRetentionRoot, retainAgentMailRotations } from "./am-retain.ts";
 import { retainFleetCaches } from "./cache-retain.ts";
 import { beadsMigrateCommand } from "./beads-migrate.ts";
-import { briefContract, briefCandidates, renderBrief } from "./brief.ts";
+import { BRIEF_SCRATCH_CREATE, briefContract, briefCandidates, renderBrief } from "./brief.ts";
 import { buildExplainReport } from "./explain.ts";
 import { toolsVerifyCommand } from "./tools-manifest.ts";
 import { TOOL_UPDATE_LOOKUP_CODE, runToolUpdate, toolsUpdateCommand } from "./tool-update.ts";
@@ -5023,7 +5023,7 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 		const printDir = request.flags.has("--print-dir");
 		if (printDir && request.json)
 			return refusal("SCRATCH_NEW_FLAG_INVALID", "--print-dir and --json are exclusive",
-				"Use --json and keep the capability: S=$(omp-kit scratch new --label X --json) || { printf '%s\\n' \"$S\" >&2; exit 1; }; TMPDIR=$(printf '%s' \"$S\" | jq -er .data.dir) || exit 1; CAP=$(printf '%s' \"$S\" | jq -er .data.capability) || exit 1; export TMPDIR. --print-dir alone prints only the dir (no capability).");
+				`Use --json and keep the capability: ${BRIEF_SCRATCH_CREATE.replace("<x>", "X")}. --print-dir alone prints only the dir (no capability).`);
 		if (typeof labelFlag !== "string" || labelFlag === "")
 			return refusal("SCRATCH_NEW_LABEL_REQUIRED", "scratch new needs --label LABEL",
 				"Run omp-kit scratch new --label <name> [--bead <id>] [--export <commit>] from the owning repo.");
@@ -5056,23 +5056,28 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 				`scratch new refused: ${created.reason}${created.detail ? ` — ${created.detail}` : ""}`, detail);
 		}
 		const exportDir = typeof exportFlag === "string" ? join(created.dir, SCRATCH_EXPORT_DIRECTORY) : undefined;
-		if (typeof exportFlag === "string") {
-			const err = exportCommitToScratch(repo, exportFlag, created.dir, deps.run);
-			// The dir exists either way, so its capability is returned either way: it is the only way to release it later.
-			if (err !== null) {
-				if (printDir) return { code: 1, data: { overall: "FINDINGS", dir: created.dir, exportDir, reason: err },
-					errors: [{ code: "SCRATCH_NEW_EXPORT_FAILED", message: `scratch new made ${created.dir} but the export failed: ${err}; release capability ${created.capability}`,
-						remediation: `Release it: omp-kit scratch release ${created.dir} --capability ${created.capability} --bin throwaway --now` }], verification: "UNVERIFIED" };
-				return { code: 1, data: { overall: "FINDINGS", dir: created.dir, exportDir, reason: err, capability: created.capability }, verification: "UNVERIFIED" };
-			}
+		const reason = typeof exportFlag === "string" ? exportCommitToScratch(repo, exportFlag, created.dir, deps.run) : null;
+		if (printDir) {
+			if (reason === null) return { code: 0, data: { overall: "OK", text: created.dir }, verification: "UNVERIFIED" };
+			return { code: 1, data: { overall: "FINDINGS" }, errors: [{ code: "SCRATCH_NEW_EXPORT_FAILED",
+				message: `scratch new made ${created.dir} but the export failed: ${reason}`,
+				remediation: "Release the directory from the creating seat or shell; --print-dir does not return a capability." }], verification: "UNVERIFIED" };
 		}
-		if (printDir) return { code: 0, data: { overall: "OK", dir: created.dir, text: created.dir }, verification: "UNVERIFIED" };
-		// BRIEFSCRATCHIO1 (ompkit-1ra0d.138): the literal dir and its release spell ready to paste. Text mode keeps
-		// returning the capability (PIDIDENT1): the pasted release carries the real token, the same one data.capability
-		// returns in JSON, so a text-mode creator can release with no shell variable at all.
+		// SCRATCHCAPFMT1: JSON has one bearer field, even when an allocated dir's export fails. Never repeat it in display strings.
+		if (request.json) {
+			const allocation = { dir: created.dir, ...(exportDir ? { exportDir } : {}), capability: created.capability };
+			if (reason !== null) return { code: 1, data: { overall: "FINDINGS", ...allocation, reason },
+				errors: [{ code: "SCRATCH_NEW_EXPORT_FAILED", message: `scratch new made ${created.dir} but the export failed: ${reason}`,
+					remediation: "Use data.dir and data.capability for scratch release; do not print the response." }], verification: "UNVERIFIED" };
+			return { code: 0, data: { overall: "OK", ...allocation, exportLine: created.exportLine }, verification: "UNVERIFIED" };
+		}
+		// Explicit text mode still gives the creator one pasteable release command, even when a created dir needs cleanup.
 		const releaseHint = `omp-kit scratch release "${created.dir}" --capability "${created.capability}" --bin throwaway --now`;
-		return { code: 0, data: { overall: "OK", dir: created.dir, ...(exportDir ? { exportDir } : {}), exportLine: created.exportLine, capability: created.capability,
-			text: `scratch dir:\n${created.dir}\n\nrelease when done:\n${releaseHint}` }, commands: [releaseHint], verification: "UNVERIFIED" };
+		const releaseText = `scratch dir:\n${created.dir}\n\nrelease when done:\n${releaseHint}`;
+		return reason === null
+			? { code: 0, data: { overall: "OK", text: releaseText }, verification: "UNVERIFIED" }
+			: { code: 1, data: { overall: "FINDINGS", text: releaseText },
+				warnings: [`SCRATCH_NEW_EXPORT_FAILED: ${reason}; the scratch directory still needs cleanup.`], verification: "UNVERIFIED" };
 	}
 	// SCRATCHSIBLING1 (ompkit-fp72.120.16.214): `--session ID` names the calling incarnation for mine and gate. The guard
 	// extensions run in the seat's omp process, whose environment names no session, and pass the calling tool's own session
