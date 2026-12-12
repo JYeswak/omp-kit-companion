@@ -4,6 +4,25 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.185] - 2026-12-12
+
+### Changed
+
+- The installed release can load the remote suite planner and check its toolchain and disk policy without a source checkout. Previously it stopped with a missing-module error before testing.
+- The legacy reverse-patch fixture was regenerated for the current `scripts/suite-metrics.py` (its judging-file list now includes `scripts/disk_admission.py`), so the legacy-judge freshness guard round-trips again.
+- `commit-preflight` now judges the legacy reverse-patch fixture whenever `scripts/suite-metrics.py` is staged: it exports the judged index (never the dirty worktree) and refuses with `LEGACY_FIXTURE_STALE` and the `sh scripts/regen-legacy-fixture.sh` remedy instead of letting a stale legacy judge through. Lands that do not touch that file pay nothing.
+- **Ownership doctor:** reports untracked repository-root entries with a matched OMP session when the write is evidenced, or `UNKNOWN` otherwise. The fleet guard warns about literal root redirects and points to owned scratch. It does not block redirects, rewrite them, or remove files (`ompkit-h3pto.19`).
+- Release qualification now names why a worker tool check failed — `MISSING`, `WRONG_VERSION`, `MALFORMED_OUTPUT`, `PROBE_FAILED`, `TIMEOUT` or `BUDGET_EXHAUSTED` — instead of presenting every case as `missing or unverified`; the shared five-second budget, exit 25 and the no-fallback refusal are unchanged, and the tool inventory keeps its exact shape with the typed cause beside it.
+- The release long-tier suite's own fixtures no longer hold the long tier red: the Linux real-flock case builds the modern shard start (fixed-env policy, exact role check and whole-second wire budget) instead of aborting on a fractional wait, the damaged-gzip case asserts that no shard start, judge output or child evidence appears beside a healthy sibling, and the Darwin failure-relay case passes the reader its dedupe set and checks a replayed record is crushed.
+- The hosted fast lane provisions in parallel: the pinned npm/TS/OMP install with its verified `br` asset and the signed Ubuntu bubblewrap install now run together through `scripts/ci-prep-parallel.sh`, which holds the job until both pass and names the failing side (with its log) before any test step runs. The pins, the br sha256 check, the apt `.sources` lock-down and `$GITHUB_PATH` provenance are unchanged.
+
+### Fixed
+
+- Cleared TypeScript errors in activation, context, diagnostics, custody, release tooling, and extension checks.
+- `omp-kit land --message-file` now accepts a commit message from a regular file up to 64 KiB.
+- Cleared TypeScript errors in 13 fleet, release, and landing sources.
+- The MCP probe and readiness checks, migration, milestone, mission RCH census, mutation receipts, and planning score modules type-check cleanly, so the TypeScript gate no longer reports errors in them.
+
 ## [0.2.184] - 2026-12-12
 
 ### Changed
