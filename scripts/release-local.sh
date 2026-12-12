@@ -364,25 +364,27 @@ install_remedy() {
 	[ -z "$id" ] || echo "release-local: receipt $id; when its postimages verify, reconcile it with: $kit update --reconcile $id --yes" >&2
 	echo "release-local: otherwise re-apply with: $INSTALL_REMEDY" >&2
 }
-# RELFAST1: reconcile's relink already validates the apply receipt. Reuse it only
-# while that durable receipt covers the complete current profile set and every
-# live link still targets the verified release. Missing/old evidence means apply,
-# not a release refusal; the final align and version readbacks remain mandatory.
-reconcile_plugins_current() {
+# The updater already validated the relink. Reuse it only while the durable
+# receipt covers every current profile and each live link still targets the
+# verified release. A proof miss takes the usual full apply.
+install_plugins_current() {
 	bounded 30 python3 -c '
 import json, sys
 from pathlib import Path
 def require(condition):
     if not condition:
-        raise ValueError("reconcile plugin proof is incomplete")
+        raise ValueError("plugin proof is incomplete")
 try:
-    result, state, store, home, version = sys.argv[1:]
+    result, action, state, store, home, version = sys.argv[1:]
     envelope = json.loads(Path(result).read_text())
     data = envelope["data"]
-    verified = data["verified"]
-    require(envelope["ok"] is True and data["action"] == "RECONCILED")
+    require(envelope["ok"] is True and data["action"] == action)
     require(data["active_version"] == version and data["plugin_relink"] == "APPLIED")
-    require(verified["version"] == version and verified["binary"] == str(Path(store) / "bin/omp-kit"))
+    if action == "RECONCILED":
+        verified = data["verified"]
+        require(verified["version"] == version and verified["binary"] == str(Path(store) / "bin/omp-kit"))
+    else:
+        require(action == "UPDATED" and data["matcher"] == data["live"] == data["postcheck"] == "PASS")
     receipt_id = data["plugin_receipt_id"]
     require(isinstance(receipt_id, str) and 0 < len(receipt_id) <= 128)
     require(all(c in "abcdef0123456789-" for c in receipt_id))
@@ -404,7 +406,7 @@ try:
         require(link.is_symlink() and str(link.resolve(strict=True)) == store)
 except (OSError, ValueError, KeyError, TypeError, RuntimeError):
     sys.exit(1)
-' "$WORK/install-reconcile.json" "$kit_state_root" "$store" "$HOME" "$VERSION"
+' "$1" "$2" "$kit_state_root" "$store" "$HOME" "$VERSION"
 }
 install_plugin_relink() {
 	substep install.plugin-relink
@@ -427,7 +429,7 @@ install_release() {
 	stage install
 	local kit="$INSTALL_PREFIX/bin/omp-kit" store="$INSTALL_PREFIX/releases/$VERSION"
 	local update_rc=0 reconcile_id kit_state_root class_filter reconcile_class=live-browser reused_relink=0
-	local pending_id='' manifest_findings=''
+	local pending_id='' manifest_findings='' relink_result='' relink_action=''
 	kit_state_root="${XDG_STATE_HOME-$HOME/.local/state}/omp-kit"
 	# RELINSTALLPATH1 (ompkit-fp72.120.16.155): `omp-kit update --apply` refuses a source that is not its own realpath
 	# (UNSAFE_KIT_SOURCE, kit-update.ts assertRegular), and $WORK under macOS TMPDIR sits below the /var -> /private/var
@@ -502,22 +504,26 @@ install_release() {
 			cat "$WORK/install-reconcile.json"
 			jq -e --arg v "$VERSION" '.ok == true and .data.action == "RECONCILED" and .data.active_version == $v' \
 				"$WORK/install-reconcile.json" >/dev/null || die "reconcile did not confirm the installed version"
+			relink_result="$WORK/install-reconcile.json"
+			relink_action=RECONCILED
 		fi
 	else
 		jq -e --arg v "$VERSION" '.ok == true and .data.active_version == $v and
 			(.data.action == "UPDATED" or .data.action == "CURRENT")' "$WORK/install-update.json" >/dev/null ||
 			die "updater did not confirm the target version"
+		relink_result="$WORK/install-update.json"
+		relink_action=UPDATED
 	fi
 	substep install.plugin-relink
-	if [ "$update_rc" -ne 0 ] && reconcile_plugins_current; then
+	if [ -n "$relink_result" ] && install_plugins_current "$relink_result" "$relink_action"; then
 		reused_relink=1
-		say "reusing reconcile plugin receipt; every current profile already targets $store"
+		say "reusing $relink_action plugin receipt; every current profile already targets $store"
 	else
 		install_plugin_relink
 	fi
 	stage readback
 	install_align_readback
-	if [ "$reused_relink" = 1 ] && ! reconcile_plugins_current; then
+	if [ "$reused_relink" = 1 ] && ! install_plugins_current "$relink_result" "$relink_action"; then
 		# A newly discovered profile can be absent from a link-only align report.
 		# Repair once with the normal full-scope apply, then repeat real alignment.
 		say "profile coverage changed during readback; applying the full profile relink"

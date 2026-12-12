@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 // [Unreleased] (concurrent agents never conflict on one file): `fold` drains them into it.
 type Options =
 	| { mode: "check"; baseRef: string; head: string }
-	| { mode: "product-beads"; baseRef: string; head: string }
+	| { mode: "product-beads"; baseRef: string; head: string; baseCommit?: string }
 	| { mode: "fold"; write: boolean }
 	| { mode: "promote"; version: string; date: string; write: boolean }
 	| { mode: "source"; baseTag: string; head: string; version: string; output: string }
@@ -89,10 +89,25 @@ function worktreeRoot(): string {
 	return resolve(rootResult.stdout.toString().trim());
 }
 
+function requireProductBase(git: Git, gitOk: (args: string[]) => boolean, tag: string, base: string, head: string): void {
+	let kind: string;
+	try {
+		kind = git(["cat-file", "-t", base]);
+	} catch {
+		fail(`RELEASE_BASE_UNVERIFIED: ${tag} at ${base} is not a readable object`);
+	}
+	// The hosted object itself must be a commit; do not peel or substitute a local tag.
+	if (kind !== "commit" || !gitOk(["merge-base", "--is-ancestor", base, head]))
+		fail(`RELEASE_BASE_UNVERIFIED: ${tag} at ${base} is not a commit ancestor of ${head}`);
+}
+
 function run(): void {
 	const options = parseArguments(process.argv.slice(2));
 	// The history-only floor works in bare mirrors as well as worktrees.
 	const root = options.mode === "product-beads" ? process.cwd() : worktreeRoot();
+	const exactBase = options.mode === "product-beads" ? options.baseCommit : undefined;
+	if (exactBase !== undefined && (process.env.GIT_ALLOW_PROTOCOL !== "" || process.env.GIT_NO_REPLACE_OBJECTS !== "1"))
+		fail("RELEASE_BASE_UNVERIFIED: exact base requires the local-only release-notes.sh entrypoint");
 	const gitRaw: Git = (args) => {
 		const child = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
 		const stdout = child.stdout.toString();
@@ -112,9 +127,13 @@ function run(): void {
 	if (options.mode === "residual") return runResidual(options);
 
 	const baseRef = options.mode === "product-beads" ? `refs/tags/${options.baseRef}` : options.baseRef;
-	const base = git(["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`]);
+	const base = exactBase ?? git(["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`]);
 	const head = git(["rev-parse", "--verify", "--end-of-options", `${options.head}^{commit}`]);
-	if (git(["merge-base", base, head]) !== base) fail(`base tag ${options.baseRef} is not an ancestor of ${options.head}`);
+	if (exactBase !== undefined) {
+		requireProductBase(git, gitOk, options.baseRef, base, head);
+	} else if (git(["merge-base", base, head]) !== base) {
+		fail(`base tag ${options.baseRef} is not an ancestor of ${options.head}`);
+	}
 	if (options.mode === "product-beads") {
 		const beads = collectProductBeads(git, gitRaw, gitOk, base, head);
 		const remaining = Math.max(0, MIN_PRODUCT_BEADS - beads.length);
@@ -146,7 +165,7 @@ function run(): void {
 }
 
 function parseArguments(args: string[]): Options {
-	const usage = "Usage: release-notes.sh check (--base-tag vX.Y.Z | --base-ref REF) --head REF | product-beads --base-tag vX.Y.Z --head REF | source --base-tag vX.Y.Z --head REF --version X.Y.Z --output PATH | fold [--write] | promote --version X.Y.Z --date YYYY-MM-DD [--write] | notes --version X.Y.Z [--floor X.Y.Z] [--ref REF] [--output PATH] | fragment-for (--bead ID | --message FILE) [--base REF] | catch-up --base-tag vX.Y.Z --through-tag vX.Y.Z --head REF [--output DIR] [--next-version X.Y.Z] | residual --released FILE --current FILE";
+	const usage = "Usage: release-notes.sh check (--base-tag vX.Y.Z | --base-ref REF) --head REF | product-beads --base-tag vX.Y.Z --head REF [--base-commit SHA] | source --base-tag vX.Y.Z --head REF --version X.Y.Z --output PATH | fold [--write] | promote --version X.Y.Z --date YYYY-MM-DD [--write] | notes --version X.Y.Z [--floor X.Y.Z] [--ref REF] [--output PATH] | fragment-for (--bead ID | --message FILE) [--base REF] | catch-up --base-tag vX.Y.Z --through-tag vX.Y.Z --head REF [--output DIR] [--next-version X.Y.Z] | residual --released FILE --current FILE";
 	const mode = args[0];
 	if (mode === "check") {
 		const values = parseFlags(args.slice(1), { "--base-tag": "value", "--base-ref": "value", "--head": "value" }, usage);
@@ -158,10 +177,11 @@ function parseArguments(args: string[]): Options {
 		return { mode, baseRef, head };
 	}
 	if (mode === "product-beads") {
-		const values = parseFlags(args.slice(1), { "--base-tag": "value", "--head": "value" }, usage);
+		const values = parseFlags(args.slice(1), { "--base-tag": "value", "--head": "value", "--base-commit": "value" }, usage);
 		const baseRef = requiredValue(values, "--base-tag", usage);
-		if (!STABLE_TAG.test(baseRef)) fail(usage);
-		return { mode, baseRef, head: requiredValue(values, "--head", usage) };
+		const baseCommit = values.has("--base-commit") ? requiredValue(values, "--base-commit", usage) : undefined;
+		if (!STABLE_TAG.test(baseRef) || (baseCommit !== undefined && !/^[0-9a-f]{40}$/.test(baseCommit))) fail(usage);
+		return { mode, baseRef, head: requiredValue(values, "--head", usage), ...(baseCommit === undefined ? {} : { baseCommit }) };
 	}
 	if (mode === "source") {
 		const values = parseFlags(args.slice(1), { "--base-tag": "value", "--head": "value", "--version": "value", "--output": "value" }, usage);
