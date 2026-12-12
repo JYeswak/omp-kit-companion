@@ -187,9 +187,19 @@ async function fixture(name: string, failing: boolean | number = false): Promise
 	writeFileSync(join(bin, "flock"), FLOCK);
 	chmodSync(join(bin, "flock"), 0o755);
 	for (const [name, body] of Object.entries(HOST_PRIMITIVES)) executable(join(bin, name), `#!/bin/sh\n${body}\n`);
-	const marker = await sh(["python3", remote, "pins", "--marker"], repoRoot, cleanEnv());
+	// SHARDREDKEEP1: an explicit SHARDPHASE_MODULE runs that immutable coordinator, so it reads exactly the
+	// pins it prints. Ask it (with this tree's scripts beside it in PYTHONPATH, so its imports resolve)
+	// through stock `pins --root <repoRoot> --marker`; every other case keeps this tree's own pins.
+	const plant = process.env.SHARDPHASE_MODULE;
+	const module = plant ? join(repoRoot, "scripts") : undefined;
+	const marker = plant
+		? await sh(["python3", plant, "pins", "--root", repoRoot, "--marker"], repoRoot, { ...cleanEnv(), PYTHONPATH: module! })
+		: await sh(["python3", remote, "pins", "--marker"], repoRoot, cleanEnv());
 	if (marker.rc !== 0) throw new Error(text(marker.stderr));
 	const pins = Object.fromEntries(text(marker.stdout).trim().split(",").map((field) => field.split("=")));
+	// The immutable plant predates role_digest in its pins record, but it still checks the selected role
+	// directory by that digest. It is a property of this tree's role record, not of the coordinator.
+	pins.role_digest ??= createHash("sha256").update(readFileSync(join(repoRoot, "scripts", "test-role.json"))).digest("hex");
 	const ready = `${text(marker.stdout).trim()},worker_tools=3`;
 	writeFileSync(join(hosts, "legacy-READY.json"), JSON.stringify({
 		pins: text(marker.stdout).trim().split(",").filter((field) => !/^(npm|role_digest)=/.test(field)).join(","),
