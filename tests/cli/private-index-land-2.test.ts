@@ -65,9 +65,10 @@ for (const [reason, hold, claimed, tmuxPane] of reservationRefusalCases) {
 		const run = command(work, landArgs("owned.txt"), hold, {
 			amDir: fakeBin,
 			claimed,
-			...(tmuxPane === null ? { tmuxPane: null } : {}),
+			// Without a pane marker, native land can still resolve our live seat by its session file.
+			...(tmuxPane === null ? { tmuxPane: null, gitEnv: { PI_SESSION_FILE: undefined } } : {}),
 		});
-		expect(run.status).not.toBe(0);
+		expect(run.status, JSON.stringify(run.body)).not.toBe(0);
 		expect(["OWNER", "RESERVATION"].some((prefix) => responseCode(run.body)?.startsWith(prefix))).toBe(true);
 		expect(git(work, ["rev-parse", "HEAD"]).trim()).toBe(head);
 		expect(git(work, ["ls-remote", "--refs", "origin", "refs/heads/main"]).trim()).toBe(remote);
