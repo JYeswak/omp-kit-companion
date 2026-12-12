@@ -4,6 +4,14 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.188] - 2026-12-12
+
+### Fixed
+
+- The installed pre-push hook checks new `wip/` branches against the destination's verified `main`, not against the repository root. It still refuses new machine-local paths and stops if the destination's `main` cannot be verified as an ancestor. This does not install hooks in private checkouts.
+- The OMP source cache can reclaim owned staging left by a killed install. Concurrent installs of the same version keep the first verified result, and invalid cache entries can still be repaired.
+- A running agent’s Board wake log no longer rolls back an otherwise healthy macOS update when the isolated check is prevented from writing that exact file. Unverified writes still fail the check.
+
 ## [0.2.187] - 2026-12-12
 
 ### Added

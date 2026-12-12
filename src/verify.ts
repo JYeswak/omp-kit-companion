@@ -148,38 +148,6 @@ function isGateNotRequiredFailure(argv: string[], stderr: string): boolean {
 }
 
 /**
- * VERIFYGATE1-identity (ompkit-1ra0d.137 [b]): whether the acting verifier is known to the target
- * project's Agent Mail. Only a shim-mediated br enforces the tracker guard (a native br has none),
- * so a natively-resolved br is known by construction. An unavailable `am`, or a refusal that is not
- * an unknown agent (a path that is no mail project at all), is inconclusive: the acts keep their own
- * errors. Only a positive AGENT_NOT_FOUND refuses up front, before any replay, with the remedy.
- * VERIFYMAILPROBE1 (ompkit-1ra0d.174): one probe per repo and actor per process, bounded at 10 s. A
- * timeout is already inconclusive (known), so waiting 60 s per verify only multiplied an exhausted
- * Agent Mail pool's latency across concurrent verifies (bead-replayable parity hung 120 s, 2026-11-11).
- */
-const MAIL_PROBE_DEADLINE_S = 10;
-const mailProbeCache = new Map<string, Promise<{ known: boolean; detail: string }>>();
-async function verifierKnownToTargetMail(repo: string, actor: string, env: Record<string, string>): Promise<{ known: boolean; detail: string }> {
-	if (resolveRealBr(env.PATH ?? process.env.PATH ?? "").skipped.length === 0) return { known: true, detail: "native br: no tracker guard" };
-	const key = `${repo}\u0000${actor}`;
-	const cached = mailProbeCache.get(key);
-	if (cached !== undefined) return cached;
-	const probe = (async () => {
-		let result: RunResult;
-		try {
-			result = await run(["am", "agents", "show", "--project", repo, "--json", actor], { cwd: repo, deadline_s: MAIL_PROBE_DEADLINE_S, env });
-		} catch {
-			return { known: true, detail: "Agent Mail unreadable: the acts report their own errors" };
-		}
-		const err = text(result.stderr).slice(0, 200);
-		if (result.rc === 0) return { known: true, detail: "verifier is registered" };
-		if (err.includes("AGENT_NOT_FOUND")) return { known: false, detail: err };
-		return { known: true, detail: "no mail project or agent verdict: the acts report their own errors" };
-	})();
-	mailProbeCache.set(key, probe);
-	return probe;
-}
-/**
  * VERIFYBG1 (ompkit-1ra0d.258): validate a background verifier identity before any tracker act.
  * Shape first (needs no tracker read): a present identity names all three of label, parent seat
  * and session id, and the label differs from the parent. Author comparison needs the bead row and
@@ -1176,10 +1144,8 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	}
 	const lesson = selfReplay ? "Lesson: self-replay closes nothing" : await closeLesson(input.lesson, row, trackerCwd, env);
 	if (lesson === null) log.push("WARNING: no author Lesson: comment or --lesson supplied; continuing without a lesson");
-	// VERIFYGATE1-identity: the tracker guard refuses a verifier the target project's Agent Mail does not
-	// know at the first act, after a full replay. Prove the verifier up front, before replaying anything.
-	const identity = selfReplay ? { known: true, detail: "self-replay writes nothing to the tracker" } : await verifierKnownToTargetMail(trackerCwd, input.actor, env);
-	if (!identity.known) return { ok: false, code: "NOT_IN_REVIEW", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`UNJUDGED: Agent Mail cannot verify ${input.actor} in ${trackerCwd} (${identity.detail}); register the verifier in the target project (am agents create --project ${trackerCwd} --program <program> --model <model>) then retry; no replay or tracker act ran`).join("\n"), acts };
+	// AMPROBE1 (ompkit-yc1am): no verifier-registration probe. Agent Mail is retired, and each `am agents show` copied
+	// the ~125 MB mailbox and leaked the copy when the 10 s deadline killed am first (68 GB on 2026-12-06).
 	const isFullCommit = (value: string) => {
 		if (value.length !== 40 && value.length !== 64) return false;
 		for (const character of value.toLowerCase()) {

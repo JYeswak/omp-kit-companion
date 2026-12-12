@@ -9,7 +9,7 @@
 # Usage:
 #   PREP_LEFT=path/to/left.sh PREP_RIGHT=path/to/right.sh \
 #     [PREP_LEFT_NAME='pinned tools (npm, br)'] [PREP_RIGHT_NAME='bubblewrap (apt)'] \
-#     sh scripts/ci-prep-parallel.sh
+#     sh scripts/ci-prep-parallel.sh [advisory-command ...]
 #
 # Each PREP_* is a shell script run with bash (the workflow's own step shell; the apt branch keeps the
 # array form it was written with), so the branch bodies (version pins, br checksum, apt sources
@@ -35,12 +35,14 @@ mkdir -p "$LOG_DIR"
 
 left_pid=
 right_pid=
+advisory_pid=
 reap() {
-	# A signal must not leave an owned child running; the branches are plain shells this script started.
+	# Signal only children this launcher started.
 	[ -z "$left_pid" ] || kitlib_signal TERM "$left_pid" 2>/dev/null || true
 	[ -z "$right_pid" ] || kitlib_signal TERM "$right_pid" 2>/dev/null || true
+	[ -z "$advisory_pid" ] || kitlib_signal TERM "$advisory_pid" 2>/dev/null || true
 }
-trap 'reap' INT TERM HUP
+trap 'reap; exit 1' INT TERM HUP
 
 printf 'CIPREPPAR1 start %s\n' "$LEFT_NAME"
 "$BRANCH_SHELL" "$LEFT" >"$LOG_DIR/left.log" 2>&1 &
@@ -48,6 +50,11 @@ left_pid=$!
 printf 'CIPREPPAR1 start %s\n' "$RIGHT_NAME"
 "$BRANCH_SHELL" "$RIGHT" >"$LOG_DIR/right.log" 2>&1 &
 right_pid=$!
+if [ "$#" -gt 0 ]; then
+	printf 'CITSCOVERLAP1 start advisory typecheck\n'
+	"$@" >"$LOG_DIR/advisory.log" 2>&1 &
+	advisory_pid=$!
+fi
 
 left_rc=0
 right_rc=0
@@ -69,5 +76,22 @@ if [ "$right_rc" != 0 ]; then
 	sed 's/^/  [right] /' "$LOG_DIR/right.log" >&2 || true
 	failed=1
 fi
-[ "$failed" = 0 ] || exit 1
+if [ "$failed" != 0 ]; then
+	# Required RED never pays the advisory deadline. Cancel only this owned child.
+	if [ -n "$advisory_pid" ]; then
+		kitlib_signal TERM "$advisory_pid" 2>/dev/null || true
+		wait "$advisory_pid" || true
+	fi
+	exit 1
+fi
+if [ -n "$advisory_pid" ]; then
+	advisory_rc=0
+	wait "$advisory_pid" || advisory_rc=$?
+	advisory_pid=
+	printf 'CITSCOVERLAP1 joined advisory typecheck rc=%s\n' "$advisory_rc"
+	sed 's/^/  [typecheck] /' "$LOG_DIR/advisory.log" || true
+	if [ "$advisory_rc" != 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
+		printf '::warning title=Advisory TypeScript ratchet::TypeScript ratchet exited %s; see provisioning logs.\n' "$advisory_rc"
+	fi
+fi
 printf 'CIPREPPAR1 both branches passed\n'

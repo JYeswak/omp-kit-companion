@@ -290,38 +290,27 @@ test("LESSONPAYLOAD1 empty CLI lesson is rejected without replay", async () => {
 	expect(result.errors[0].code).toBe("MISSING_VALUE");
 	expect(br.state()).toEqual(before);
 });
-/** A fixture `am` whose agents-show answers from a fixed script: `{}` for a known verifier, or an
- * AGENT_NOT_FOUND refusal for a stranger. `am` is resolved from PATH, so prepending the bin
- * shadows the real one exactly where verify resolves it. */
-function verifygateAgentMailBin(label: string, known: boolean): string {
-	const dir = join(base, label);
+/** A fixture `am` first on PATH that records every call and answers `agents show` the way the mailbox answered a
+ * verifier it never registered. `am` is resolved from PATH, so prepending the bin shadows the real one. */
+function verifygateAgentMailBin(label: string): { bin: string; calls: () => string[] } {
+	const dir = join(base, label), log = join(dir, "am-calls.log");
 	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, "am"), known
-		? "#!/bin/sh\nif [ \"$1\" = \"agents\" ] && [ \"$2\" = \"show\" ]; then\nprintf '%s' '{}'\nexit 0\nfi\nexit 1\n"
-		: "#!/bin/sh\nif [ \"$1\" = \"agents\" ] && [ \"$2\" = \"show\" ]; then\nprintf '%s' '{\"error\":{\"type\":\"AGENT_NOT_FOUND\",\"message\":\"Agent not found in project\"}}' >&2\nexit 1\nfi\nexit 1\n");
+	writeFileSync(join(dir, "am"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nif [ "$1" = "agents" ] && [ "$2" = "show" ]; then\nprintf '%s' '{"error":{"type":"AGENT_NOT_FOUND","message":"Agent not found in project"}}' >&2\nfi\nexit 1\n`);
 	chmodSync(join(dir, "am"), 0o755);
-	return dir;
+	return { bin: dir, calls: () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [] };
 }
 
-test("VERIFYGATE1-identity [b]: a verifier unknown to the target project's Agent Mail is refused before any replay", async () => {
+test("AMPROBE1: a verifier the mailbox never registered is judged like any other, and verify runs no am", async () => {
 	const marker = join(base, "verifygate-identity-replay");
 	const { dir, sha } = await repo("verifygate-identity", { "entered.sh": "#!/bin/sh\nprintf entered > \"$VERIFYGATE_REPLAY_MARKER\"\nprintf '0 fail\\n'\n" });
-	const acceptance = "- [ ] [a] [build] `sh scripts/entered.sh` -> 0 fail";
-	const br = fakeBr(inReview(acceptance));
-	const refused = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Stranger", env: { ...br.env, PATH: `${verifygateAgentMailBin("verifygate-unknown-am", false)}${delimiter}${br.env.PATH ?? ""}`, VERIFYGATE_REPLAY_MARKER: marker } });
-	expect(refused.code).toBe("NOT_IN_REVIEW");
-	expect(refused.log).toContain("UNJUDGED: Agent Mail cannot verify Stranger");
-	expect(refused.log).toContain("am agents create");
-	expect(refused.replays).toEqual([]);
-	expect(refused.acts).toEqual([]);
-	expect(br.acts()).toEqual([]);
-	expect(existsSync(marker)).toBe(false);
-	// A verifier the target mail knows proceeds through replay, ticks, gate report and close.
-	const knownMarker = join(base, "verifygate-identity-known-replay");
-	const known = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Known", env: { ...br.env, PATH: `${verifygateAgentMailBin("verifygate-known-am", true)}${delimiter}${br.env.PATH ?? ""}`, VERIFYGATE_REPLAY_MARKER: knownMarker } });
-	expect(known.code).toBe("CLOSED");
-	expect(known.acts.map(a => a.slice(0, 3).join(" "))).toContain("br gate report");
-	expect(existsSync(knownMarker)).toBe(true);
+	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/entered.sh` -> 0 fail"));
+	const am = verifygateAgentMailBin("verifygate-unknown-am");
+	const closed = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Stranger", env: { ...br.env, PATH: `${am.bin}${delimiter}${br.env.PATH ?? ""}`, VERIFYGATE_REPLAY_MARKER: marker } });
+	// Replay, ticks, gate report and close, as for any verifier.
+	expect(closed.code).toBe("CLOSED");
+	expect(closed.acts.map(a => a.slice(0, 3).join(" "))).toContain("br gate report");
+	expect(existsSync(marker)).toBe(true);
+	expect(am.calls()).toEqual([]);
 });
 test("planted: a failing reviewer-gate report fails the close as ACT_FAILED naming the act, never a silent pass", async () => {
 	const { dir, sha } = await repo("gaterefail");
@@ -332,9 +321,8 @@ test("planted: a failing reviewer-gate report fails the close as ACT_FAILED nami
 	expect(res.log).toContain("gate report");
 });
 
-/* VERIFYGATE1 (ompkit-1ra0d.137): verify against a tracker whose workflow requires no reviewer gate,
-   a verifier the target project's Agent Mail does not know, and the live-readback halves (gateless
-   open -> closed; in_review with remaining [live] boxes). */
+/* VERIFYGATE1 (ompkit-1ra0d.137): verify against a tracker whose workflow requires no reviewer gate, and the
+   live-readback halves (gateless open -> closed; in_review with remaining [live] boxes). */
 
 /** Strict workflow with no gates section: no transition requires min_reviewers. */
 const VERIFYGATE1_NO_GATES_POLICY = `workflow:

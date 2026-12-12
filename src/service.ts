@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { resolveOmpIdentity } from "./paths.ts";
 import { inspectStateRoot, repairStateRootMode } from "./state-root.ts";
@@ -9,8 +9,10 @@ import { KIT_UPDATE_REPO_PATTERN } from "./kit-update-job.ts";
 import { classifyScratchPressure, fleetWatchRepos, quarantineDir, reapLogPath, type ScratchPressure } from "./scratch.ts";
 import { CACHE_NAME } from "./ci-cache.ts";
 import { agentMailRetentionRoot } from "./am-retain.ts";
-import { RUN_TIME_CAPS_MS } from "./service-run.ts";
+import { acquireRunLock, RUN_TIME_CAPS_MS } from "./service-run.ts";
+import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { DEFAULT_TIMEOUT_S } from "./bead-pipeline.ts";
+import { CLAUDE_SAVE_RECEIPT_PATTERN, type ReceiptArchive } from "./ledger-retain.ts";
 
 /**
  * Operator service lifecycle (launchd + systemd) per the consensus in
@@ -109,10 +111,12 @@ export interface ServiceJobDef {
 	 * TMPDIR (see jobOwnedState). An isolated test excludes it only while the job is installed in that HOME.
 	 */
 	ownedState?: (home: string) => OwnedStatePath[];
+	watchedWriteSet?: "scratch-receipt-archive/v1";
 }
 export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	"omp-watch": { name: "omp-watch", label: "com.omp-kit.omp-watch", kind: "watch", intervalSeconds: 0 },
 	"scratch-reaper": { name: "scratch-reaper", label: "com.omp-kit.scratch-reaper", kind: "interval", intervalSeconds: 21600, runAtLoad: false,
+		watchedWriteSet: "scratch-receipt-archive/v1",
 		ownedState: home => [{ path: quarantineDir(home) }, { path: reapLogPath(home) }, { path: join(kitStateDir(home), "checkout-archive") }] },
 	"scratch-pressure": { name: "scratch-pressure", label: "com.omp-kit.scratch-pressure", kind: "interval", intervalSeconds: 60, runAtLoad: false },
 	"kit-update": { name: "kit-update", label: "com.omp-kit.kit-update", kind: "interval", intervalSeconds: 300, runAtLoad: false },
@@ -952,6 +956,80 @@ function launchctlDisabled(run: ServiceRunner): ReadonlySet<string> | null {
 	return result.code === 0 ? parseLaunchctlDisabled(result.stdout) : null;
 }
 
+const RELEASE_WAKE_VERSION = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
+const RELEASE_WAKE_SHA256 = /^[a-f0-9]{64}$/;
+
+/** The opt-in publisher calls this only after public bytes, provenance and Gatekeeper pass.
+ * A wake is a hint, not install authorization: the existing updater polls and verifies for itself. */
+export function wakePublishedKitUpdate(input: {
+	home: string; prefix: string; receiptPath: string; repo: string; version: string; source: string;
+}, run: ServiceRunner = defaultRunner): string {
+	if (!KIT_UPDATE_REPO_PATTERN.test(input.repo) || !RELEASE_WAKE_VERSION.test(input.version) ||
+		!/^[a-f0-9]{40}$/.test(input.source)) return "UNVERIFIED_PUBLICATION";
+	let digest: string;
+	try {
+		const stat = lstatSync(input.receiptPath);
+		if (!stat.isFile() || stat.size > 65536) return "UNVERIFIED_PUBLICATION";
+		const receipt = JSON.parse(readFileSync(input.receiptPath, "utf8"));
+		digest = receipt.sha256?.[`omp-kit-v${input.version}-darwin-arm64-none.tar.gz`];
+		if (receipt.schema_version !== 1 || receipt.phase !== "released" || receipt.installed !== false ||
+			receipt.version !== input.version || receipt.source_sha !== input.source ||
+			receipt.release_url !== `https://github.com/${input.repo}/releases/tag/v${input.version}` ||
+			typeof receipt.attest_run_id !== "string" || !/^[1-9]\d*$/.test(receipt.attest_run_id) ||
+			typeof digest !== "string" || !RELEASE_WAKE_SHA256.test(digest)) return "UNVERIFIED_PUBLICATION";
+	} catch { return "UNVERIFIED_PUBLICATION"; }
+
+	const label = KNOWN_JOBS["kit-update"]!.label;
+	const installed = readInstalledPlist(input.home, label);
+	if (installed === null) return "UPDATER_NOT_CONFIGURED";
+	const env = plistEnvironment(installed.text);
+	const setting = (key: string) => unxml(env[key] ?? "");
+	const state = setting("XDG_STATE_HOME");
+	if (setting("OMP_KIT_UPDATE_ENABLED") !== "1" || setting("OMP_KIT_UPDATE_POLL") !== "github" ||
+		setting("OMP_KIT_UPDATE_REPO") !== input.repo || !isAbsolute(state) || resolve(state) !== state)
+		return "UPDATER_NOT_CONFIGURED";
+	const disabled = launchctlDisabled(run);
+	if (disabled === null) return "UPDATER_STATE_UNVERIFIED";
+	if (disabled.has(label)) return "UPDATER_DISABLED";
+	const service = queryPrint(label, run);
+	if (launchdLoaded(service) !== true || service.path !== installed.path) return "UPDATER_STATE_UNVERIFIED";
+	if (service.pid !== null || service.state === "running") return "UPDATER_BUSY";
+
+	const stateRoot = join(state, "omp-kit");
+	if (inspectStateRoot(stateRoot)) return "WAKE_STATE_UNSAFE";
+	mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
+	const claim = acquireRunLock(stateRoot, "kit-update-publication");
+	if (claim.status !== "ACQUIRED") return "WAKE_IN_PROGRESS";
+	try {
+		let live: RegExpExecArray | null;
+		try {
+			live = /^\.\.\/releases\/([^/]+)\/bin\/omp-kit$/.exec(readlinkSync(join(input.prefix, "bin", "omp-kit")));
+		} catch { return "UPDATER_STATE_UNVERIFIED"; }
+		if (!live || !RELEASE_WAKE_VERSION.test(live[1]!)) return "UPDATER_STATE_UNVERIFIED";
+		if (Bun.semver.order(input.version, live[1]!) <= 0) return "CURRENT_OR_OLDER";
+
+		const watermark = join(stateRoot, "kit-update-publication.json");
+		if (existsSync(watermark)) {
+			try {
+				const stat = lstatSync(watermark);
+				if (!stat.isFile() || stat.size > 1024) return "WAKE_STATE_UNSAFE";
+				const previous = JSON.parse(readFileSync(watermark, "utf8"));
+				if (previous.repo === input.repo) {
+					if (typeof previous.version !== "string" || !RELEASE_WAKE_VERSION.test(previous.version)) return "WAKE_STATE_UNSAFE";
+					const order = Bun.semver.order(input.version, previous.version);
+					if (order < 0) return "CURRENT_OR_OLDER";
+					if (order === 0) return previous.source === input.source && previous.digest === digest
+						? "ALREADY_REQUESTED" : "PUBLICATION_IDENTITY_CONFLICT";
+				}
+			} catch { return "WAKE_STATE_UNSAFE"; }
+		}
+		// Record intent before asking launchd. If the process dies or the kick is refused, the timer still polls.
+		atomicReplaceBytes(watermark, Buffer.from(JSON.stringify({ repo: input.repo, version: input.version, source: input.source, digest })),
+			{ mode: 0o600, durability: "full" });
+		return run(["launchctl", "kickstart", `${domain()}/${label}`]).code === 0 ? "WAKE_REQUESTED" : "WAKE_FAILED";
+	} finally { claim.lock.release(); }
+}
+
 function serviceOutputText(result: ServiceRunResult): string {
 	return `${result.stdout}\n${result.stderr}`;
 }
@@ -1774,6 +1852,109 @@ export function jobReceiptPath(home: string, job: string): string {
 }
 
 export interface JobReceipt { started_at: string; finished_at: string; exit: number; omp_version: string | null }
+
+export const SCRATCH_REAPER_RECEIPT = "jobs/scratch-reaper.json";
+const SCRATCH_PROOF_LIMIT = 256 * 1024;
+const SCRATCH_PROOF_OUTPUTS = 256;
+const SHA256_HEX = /^[a-f0-9]{64}$/;
+type ScratchRetentionRoot = { stateRoot: string; physicalRoot: string; rootIdentity: string };
+export type ScratchRetentionWrites = {
+	writeSet: "scratch-receipt-archive/v1";
+	job: "scratch-reaper";
+	incarnation: string;
+	physicalRoot: string;
+	rootIdentity: string;
+	outputs: readonly ReceiptArchive[];
+};
+
+export function scratchRetentionRoot(stateRoot: string): ScratchRetentionRoot | null {
+	try {
+		const stat = lstatSync(stateRoot);
+		if (!stat.isDirectory() || !Number.isSafeInteger(stat.dev) || !Number.isSafeInteger(stat.ino)) return null;
+		return { stateRoot, physicalRoot: realpathSync(stateRoot), rootIdentity: `${stat.dev}:${stat.ino}` };
+	} catch { return null; }
+}
+
+function writeSetObject(value: unknown): Record<string, unknown> | null {
+	return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function isArchiveImage(value: unknown): boolean {
+	const image = writeSetObject(value);
+	return image !== null && Number.isSafeInteger(image.dev) && Number.isSafeInteger(image.ino) &&
+		typeof image.sha256 === "string" && SHA256_HEX.test(image.sha256);
+}
+
+function isScratchArchive(value: unknown): value is ReceiptArchive {
+	const entry = writeSetObject(value);
+	return entry !== null && typeof entry.receipt === "string" && CLAUDE_SAVE_RECEIPT_PATTERN.test(entry.receipt) &&
+		entry.archive === `${entry.receipt}.gz` && Number.isSafeInteger(entry.bytes) && Number.isSafeInteger(entry.completedAtMs) &&
+		isArchiveImage(entry.before) && isArchiveImage(entry.after);
+}
+
+function isScratchArchiveList(value: unknown): value is ReceiptArchive[] {
+	return Array.isArray(value) && value.length <= SCRATCH_PROOF_OUTPUTS && value.every(isScratchArchive);
+}
+
+/** Call only with the exact supervisor's completed child result and its revalidated keeper claim. */
+export function scratchRetentionWrites(
+	job: ServiceJobDef, root: ScratchRetentionRoot, incarnation: string, result: unknown,
+): ScratchRetentionWrites | null {
+	const report = writeSetObject(result);
+	if (job.name !== "scratch-reaper" || job.watchedWriteSet !== "scratch-receipt-archive/v1" || !SHA256_HEX.test(incarnation) ||
+		report?.stateRoot !== root.stateRoot || !isScratchArchiveList(report.receiptsArchived)) return null;
+	const current = scratchRetentionRoot(root.stateRoot);
+	if (current?.physicalRoot !== root.physicalRoot || current.rootIdentity !== root.rootIdentity) return null;
+	return { job: "scratch-reaper", writeSet: job.watchedWriteSet, incarnation,
+		physicalRoot: root.physicalRoot, rootIdentity: root.rootIdentity, outputs: report.receiptsArchived };
+}
+
+/** Missing or old-format receipt is compatibility only. Invalid, unsafe or stale v1 evidence earns no attribution. */
+export function readScratchRetentionProof(stateRoot: string, startMs: number, endMs: number): ScratchRetentionWrites | null | undefined {
+	const root = scratchRetentionRoot(stateRoot);
+	if (!root) return null;
+	const path = join(root.physicalRoot, SCRATCH_REAPER_RECEIPT);
+	const parent = dirname(path);
+	try {
+		if (!lstatSync(parent).isDirectory() || realpathSync(parent) !== parent) return null;
+		const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+		try {
+			const stat = fstatSync(fd);
+			if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o7777) !== 0o600 ||
+				stat.size <= 0 || stat.size > SCRATCH_PROOF_LIMIT) return null;
+			const bytes = Buffer.allocUnsafe(stat.size);
+			for (let at = 0; at < bytes.length;) {
+				const read = readSync(fd, bytes, at, bytes.length - at, at);
+				if (read === 0) return null;
+				at += read;
+			}
+			const next = fstatSync(fd);
+			const linked = lstatSync(path);
+			if (next.nlink !== 1 || next.mode !== stat.mode || next.size !== stat.size || next.mtimeMs !== stat.mtimeMs ||
+				linked.dev !== stat.dev || linked.ino !== stat.ino || realpathSync(parent) !== parent) return null;
+			const job = writeSetObject(JSON.parse(bytes.toString("utf8")));
+			if (!job) return null;
+			if (!("retention" in job)) {
+				return typeof job.started_at === "string" && typeof job.finished_at === "string" &&
+					typeof job.status === "string" && Number.isSafeInteger(job.exit) ? undefined : null;
+			}
+			const proof = writeSetObject(job.retention);
+			const started = typeof job.started_at === "string" ? Date.parse(job.started_at) : NaN;
+			const finished = typeof job.finished_at === "string" ? Date.parse(job.finished_at) : NaN;
+			if (!proof || proof.writeSet !== "scratch-receipt-archive/v1" ||
+				proof.writeSet !== KNOWN_JOBS["scratch-reaper"]?.watchedWriteSet || proof.job !== "scratch-reaper" ||
+				typeof proof.incarnation !== "string" || !SHA256_HEX.test(proof.incarnation) ||
+				proof.physicalRoot !== root.physicalRoot || proof.rootIdentity !== root.rootIdentity ||
+				job.status !== "COMPLETE" || job.exit !== 0 || !Number.isFinite(started) || !Number.isFinite(finished) ||
+				started > finished || finished < startMs || finished > endMs || !isScratchArchiveList(proof.outputs) ||
+				proof.outputs.some(output => output.completedAtMs < started || output.completedAtMs > finished)) return null;
+			return { job: proof.job, writeSet: proof.writeSet, incarnation: proof.incarnation,
+				physicalRoot: root.physicalRoot, rootIdentity: root.rootIdentity, outputs: proof.outputs };
+		} finally { closeSync(fd); }
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null;
+	}
+}
 
 export interface NotifyResult { attempted: boolean; method: "osascript" | "notify-send" | "none" }
 

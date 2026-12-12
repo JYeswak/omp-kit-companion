@@ -9,8 +9,9 @@ import { gateEventsPath } from "../extensions/gate-events.ts";
 import { inspectModelLedger, observeWorkingModel, MODEL_JOURNAL_WINDOW_BYTES, MODEL_LEDGER_MAX_FILES, MODEL_LEDGER_MAX_READ_BYTES, MODEL_LEDGER_RETENTION_DAYS, MODEL_LEDGER_MAX_DAY_BYTES, MODEL_LEDGER_MAX_EVENT_BYTES } from "./model-ledger.ts";
 import { renderEnvelope } from "./kitlib/findings.ts";
 import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync, readdirSync, lstatSync, readlinkSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { cpus, loadavg } from "node:os";
 import { createInterface } from "node:readline";
 import { isatty } from "node:tty";
@@ -88,7 +89,7 @@ import { CACHE_NAME, STALE_AFTER_MS, defaultTrackedRepos, pollRepos, readCacheFi
 import { ExternalLiveInputError, runExternalLive, type ExternalLiveInput } from "./external-live.ts";
 import { KNOWN_JOBS, CC_SERVICE_ADAPTER, checkService, checkServiceLinux, defaultRunner, executableFile, installService, installServiceDisabled, installSystemd, installSystemdDisabled, jobReceiptPath, lockedJobCapMs, notifyJobFailure, oversizedOwnLogs, planInstall, plistPath, queryPrint, readInstalledPlist, renderLaunchdPlist, renderSystemdUnits, resolveFleetAdapter, resolveWatchTarget, runLoadWatch, serviceLabel, stableLauncher, serviceHome, superviseScratchJob, systemctlState, systemdTimer, uninstallService, uninstallSystemd, type ServiceCheck, type ServiceJobDef } from "./service.ts";
 import { ccServiceCommand, daemonLiveness, fleetFlushLogPath, fleetWatchConfigPath, jobCodePrefix, launchdLoaded, resolveOperatorCommand, type OperatorCommand, type ServiceProgram } from "./service.ts";
-import { ccStateDir } from "./service.ts";
+import { ccStateDir, scratchRetentionRoot, scratchRetentionWrites } from "./service.ts";
 import { retainOmpSessions } from "./session-retain.ts";
 import { retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
 import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
@@ -143,7 +144,7 @@ import { formatNext, next } from "./next.ts";
 import { agentMailRetentionRoot, retainAgentMailRotations } from "./am-retain.ts";
 import { retainFleetCaches } from "./cache-retain.ts";
 import { beadsMigrateCommand } from "./beads-migrate.ts";
-import { briefContract, briefCandidates, renderBrief } from "./brief.ts";
+import { BRIEF_SCRATCH_CREATE, briefContract, briefCandidates, renderBrief } from "./brief.ts";
 import { buildExplainReport } from "./explain.ts";
 import { toolsVerifyCommand } from "./tools-manifest.ts";
 import { TOOL_UPDATE_LOOKUP_CODE, runToolUpdate, toolsUpdateCommand } from "./tool-update.ts";
@@ -1673,7 +1674,7 @@ function pluginPackageMetadata(root: string): { hash: string; version: string; r
 	return { hash: pluginPackageHash(root), version: manifest.version, rules };
 }
 
-function createPluginRunner(omp: string, home: string, profiles: readonly PluginProfile[], store: string, storeHash: string): PluginRunner {
+export function createPluginRunner(omp: string, home: string, profiles: readonly PluginProfile[], store: string, storeHash: string): PluginRunner {
 	const byName = new Map(profiles.map(profile => [profile.name, profile]));
 	const invoke = (profile: string, args: readonly string[]) => {
 		const normalized = args[0] === "--profile" && args[1] === profile ? args.slice(2) : args;
@@ -1767,13 +1768,13 @@ function createPluginRunner(omp: string, home: string, profiles: readonly Plugin
 		invoke,
 		snapshot,
 		setDisabledRules: (profile, rules) => invoke(profile, ["config", "set", "ttsr.disabledRules", JSON.stringify(rules), "--json"]),
-		postcheck: profile => {
-			const current = snapshot(profile);
-			return current.snapshot_issue === undefined && current.installed &&
+		// PLUGINPOSTIMAGE1 (ompkit-upgradeloop-qum98.19.1): judge the snapshot its caller already took. A second
+		// snapshot here launched another `omp plugin list` and `omp config get` per profile for the same fact.
+		postcheck: (profile, current = snapshot(profile)) =>
+			current.snapshot_issue === undefined && current.installed &&
 				(current.target === store || (current.link_kind !== "SYMLINK" && current.package_hash === storeHash))
 				? { ok: true }
-				: { ok: false, reason: current.snapshot_issue ?? "POSTCHECK_PARTIAL:PLUGIN_PACKAGE_MISMATCH" };
-		},
+				: { ok: false, reason: current.snapshot_issue ?? "POSTCHECK_PARTIAL:PLUGIN_PACKAGE_MISMATCH" },
 	};
 }
 
@@ -2956,8 +2957,13 @@ function readJobFinishedAt(home: string, jobName: string): string | null {
 /** Write a job receipt; false when the state root refuses (caller reports). Three guarded call sites share this shape. */
 function recordJobReceipt(home: string, jobName: string, receipt: Record<string, unknown>): boolean {
 	try {
-		mkdirSync(dirname(jobReceiptPath(home, jobName)), { recursive: true, mode: 0o700 });
-		writeFileSync(jobReceiptPath(home, jobName), `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
+		const path = jobReceiptPath(home, jobName);
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		// A skipped tick from this keeper is not a receipt from a legacy keeper.
+		const persisted = jobName === "scratch-reaper" && !("retention" in receipt) ? { ...receipt, retention: null } : receipt;
+		const json = `${JSON.stringify(persisted)}\n`;
+		if (jobName === "scratch-reaper") atomicReplaceBytes(path, Buffer.from(json), { mode: 0o600, durability: "file" });
+		else writeFileSync(path, json, { mode: 0o600 });
 		return true;
 	} catch {
 		return false;
@@ -4034,6 +4040,8 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 					"Retry the ordinary service run; no scratch work was performed.");
 			}
 			const started = new Date().toISOString();
+			const retentionRoot = dirname(jobReceiptPath(home, job.name)) === jobsDir
+				? scratchRetentionRoot(dirname(jobsDir)) : null;
 			const argv = [process.execPath];
 			if (!import.meta.path.startsWith("/$bunfs/")) argv.push(import.meta.path);
 			argv.push("service", "run", job.name, "--json");
@@ -4057,9 +4065,16 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 								remediation: "Inspect local worker diagnostics; no successful completion is implied." }], verification: "UNVERIFIED" };
 					}
 				}
+				const keeper = readRunClaim(jobsDir, job.name);
+				if (!keeper || keeper.pid !== process.pid || claimIncarnation(keeper) !== bodyVersion)
+					return refusal("SCRATCH_KEEPER_CHANGED", "The scratch keeper changed before its receipt could be published",
+						"The current keeper owns the job receipt; the completed worker's claims were not published.");
+				const retention = status === "COMPLETE" && result.code === 0 && retentionRoot
+					? scratchRetentionWrites(job, retentionRoot, createHash("sha256").update(bodyVersion).digest("hex"), result.data.ledgerRetention)
+					: null;
 				// REAPTIMEOUT1: the in-flight action survives in the receipt, so the next TIMEOUT names its cause.
 				const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: result.code,
-					omp_version: null, status, cap_ms: capMs, interruptedAction: run.lastAction };
+					omp_version: null, status, cap_ms: capMs, interruptedAction: run.lastAction, retention };
 				if (!recordJobReceipt(home, job.name, receipt)) {
 					return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
 						errors: [{ code: "RECEIPT_UNAVAILABLE", message: "Job receipt could not be written to the private state root",
@@ -5008,7 +5023,7 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 		const printDir = request.flags.has("--print-dir");
 		if (printDir && request.json)
 			return refusal("SCRATCH_NEW_FLAG_INVALID", "--print-dir and --json are exclusive",
-				"Use --json and keep the capability: S=$(omp-kit scratch new --label X --json) || { printf '%s\\n' \"$S\" >&2; exit 1; }; TMPDIR=$(printf '%s' \"$S\" | jq -er .data.dir) || exit 1; CAP=$(printf '%s' \"$S\" | jq -er .data.capability) || exit 1; export TMPDIR. --print-dir alone prints only the dir (no capability).");
+				`Use --json and keep the capability: ${BRIEF_SCRATCH_CREATE.replace("<x>", "X")}. --print-dir alone prints only the dir (no capability).`);
 		if (typeof labelFlag !== "string" || labelFlag === "")
 			return refusal("SCRATCH_NEW_LABEL_REQUIRED", "scratch new needs --label LABEL",
 				"Run omp-kit scratch new --label <name> [--bead <id>] [--export <commit>] from the owning repo.");
@@ -5036,28 +5051,37 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 		const created = createScratch(labelFlag, repo, { ...deps, callerSeat: () => callerSeat(deps.run) },
 			{ ...(typeof beadFlag === "string" ? { bead: beadFlag } : {}) }, true, undefined, printDir);
 		if (!created.ok) {
+			if (created.remedy !== undefined)
+				return { code: 2, data: { overall: "NOT_RUN", remedy: created.remedy },
+					errors: [{ code: "SCRATCH_NEW_UNSUPPORTED_MOUNT", message: `scratch new refused: ${created.reason} — ${created.detail ?? ""}`,
+						remediation: "Run omp-kit scratch new from the physical canonical repository (the checkout's source folder), not from an ovnfs checkout; nothing was created." }], verification: "NOT_RUN" };
 			const detail = created.detail ?? "Use a fresh label; run from the repo that will own the scratch.";
 			return refusal("SCRATCH_NEW_REFUSED",
 				`scratch new refused: ${created.reason}${created.detail ? ` — ${created.detail}` : ""}`, detail);
 		}
 		const exportDir = typeof exportFlag === "string" ? join(created.dir, SCRATCH_EXPORT_DIRECTORY) : undefined;
-		if (typeof exportFlag === "string") {
-			const err = exportCommitToScratch(repo, exportFlag, created.dir, deps.run);
-			// The dir exists either way, so its capability is returned either way: it is the only way to release it later.
-			if (err !== null) {
-				if (printDir) return { code: 1, data: { overall: "FINDINGS", dir: created.dir, exportDir, reason: err },
-					errors: [{ code: "SCRATCH_NEW_EXPORT_FAILED", message: `scratch new made ${created.dir} but the export failed: ${err}; release capability ${created.capability}`,
-						remediation: `Release it: omp-kit scratch release ${created.dir} --capability ${created.capability} --bin throwaway --now` }], verification: "UNVERIFIED" };
-				return { code: 1, data: { overall: "FINDINGS", dir: created.dir, exportDir, reason: err, capability: created.capability }, verification: "UNVERIFIED" };
-			}
+		const reason = typeof exportFlag === "string" ? exportCommitToScratch(repo, exportFlag, created.dir, deps.run) : null;
+		if (printDir) {
+			if (reason === null) return { code: 0, data: { overall: "OK", text: created.dir }, verification: "UNVERIFIED" };
+			return { code: 1, data: { overall: "FINDINGS" }, errors: [{ code: "SCRATCH_NEW_EXPORT_FAILED",
+				message: `scratch new made ${created.dir} but the export failed: ${reason}`,
+				remediation: "Release the directory from the creating seat or shell; --print-dir does not return a capability." }], verification: "UNVERIFIED" };
 		}
-		if (printDir) return { code: 0, data: { overall: "OK", dir: created.dir, text: created.dir }, verification: "UNVERIFIED" };
-		// BRIEFSCRATCHIO1 (ompkit-1ra0d.138): the literal dir and its release spell ready to paste. Text mode keeps
-		// returning the capability (PIDIDENT1): the pasted release carries the real token, the same one data.capability
-		// returns in JSON, so a text-mode creator can release with no shell variable at all.
+		// SCRATCHCAPFMT1: JSON has one bearer field, even when an allocated dir's export fails. Never repeat it in display strings.
+		if (request.json) {
+			const allocation = { dir: created.dir, ...(exportDir ? { exportDir } : {}), capability: created.capability };
+			if (reason !== null) return { code: 1, data: { overall: "FINDINGS", ...allocation, reason },
+				errors: [{ code: "SCRATCH_NEW_EXPORT_FAILED", message: `scratch new made ${created.dir} but the export failed: ${reason}`,
+					remediation: "Use data.dir and data.capability for scratch release; do not print the response." }], verification: "UNVERIFIED" };
+			return { code: 0, data: { overall: "OK", ...allocation, exportLine: created.exportLine }, verification: "UNVERIFIED" };
+		}
+		// Explicit text mode still gives the creator one pasteable release command, even when a created dir needs cleanup.
 		const releaseHint = `omp-kit scratch release "${created.dir}" --capability "${created.capability}" --bin throwaway --now`;
-		return { code: 0, data: { overall: "OK", dir: created.dir, ...(exportDir ? { exportDir } : {}), exportLine: created.exportLine, capability: created.capability,
-			text: `scratch dir:\n${created.dir}\n\nrelease when done:\n${releaseHint}` }, commands: [releaseHint], verification: "UNVERIFIED" };
+		const releaseText = `scratch dir:\n${created.dir}\n\nrelease when done:\n${releaseHint}`;
+		return reason === null
+			? { code: 0, data: { overall: "OK", text: releaseText }, verification: "UNVERIFIED" }
+			: { code: 1, data: { overall: "FINDINGS", text: releaseText },
+				warnings: [`SCRATCH_NEW_EXPORT_FAILED: ${reason}; the scratch directory still needs cleanup.`], verification: "UNVERIFIED" };
 	}
 	// SCRATCHSIBLING1 (ompkit-fp72.120.16.214): `--session ID` names the calling incarnation for mine and gate. The guard
 	// extensions run in the seat's omp process, whose environment names no session, and pass the calling tool's own session

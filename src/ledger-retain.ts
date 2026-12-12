@@ -35,7 +35,8 @@
  * evidence-only. Archived rows leave mine's coverage (mine reads the live
  * window plus `.1` only); no mine change.
  */
-import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { atomicReplaceBytes, AtomicReplaceError } from "./kitlib/io.ts";
@@ -70,11 +71,18 @@ export interface LedgerRotation {
 	archivedBytes: number;
 }
 
+type ArchiveInode = { dev: number; ino: number };
+type ArchiveImage = ArchiveInode & { sha256: string };
+
 export interface ReceiptArchive {
 	receipt: string;
 	archive: string;
 	/** Compressed archive bytes written. */
 	bytes: number;
+	/** Pinned source and destination bytes, not inferred from a job's overlapping wall time. */
+	before: ArchiveImage;
+	after: ArchiveImage;
+	completedAtMs: number;
 }
 
 export interface LedgerRetentionReport {
@@ -127,7 +135,7 @@ function sameFile(before: FileIdentity, path: string): boolean {
 	return current !== null && current.dev === before.dev && current.ino === before.ino
 		&& current.size === before.size && current.mtimeMs === before.mtimeMs;
 }
-function writeArchive(path: string, bytes: Uint8Array): void {
+function writeArchive(path: string, bytes: Uint8Array, created?: ArchiveInode): void {
 	let fd: number;
 	try {
 		fd = openSync(path, "wx", 0o600);
@@ -142,6 +150,11 @@ function writeArchive(path: string, bytes: Uint8Array): void {
 			written += count;
 		}
 		fsyncSync(fd);
+		if (created !== undefined) {
+			const stat = fstatSync(fd);
+			created.dev = stat.dev;
+			created.ino = stat.ino;
+		}
 	} catch (error) {
 		try { closeSync(fd); } catch { /* best effort */ }
 		try { unlinkSync(path); } catch { /* best effort: only our own partial file */ }
@@ -340,7 +353,15 @@ function archiveReceipts(stateRoot: string, options: { maxAgeMs: number; nowMs: 
 		const archivePath = join(stateRoot, archiveName);
 		let raw: Buffer;
 		try {
-			raw = readFileSync(path);
+			const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+			try {
+				const source = fstatSync(fd);
+				if (!source.isFile() || source.dev !== snapshot.dev || source.ino !== snapshot.ino) {
+					report.errors.push(`${entry}: changed before archiving; left untouched`);
+					continue;
+				}
+				raw = readFileSync(fd);
+			} finally { closeSync(fd); }
 		} catch {
 			report.errors.push(`${entry}: unreadable; left untouched`);
 			continue;
@@ -352,8 +373,9 @@ function archiveReceipts(stateRoot: string, options: { maxAgeMs: number; nowMs: 
 			report.errors.push(`${entry}: gzip failed: ${error instanceof Error ? error.message : String(error)}`);
 			continue;
 		}
+		const created = { dev: 0, ino: 0 };
 		try {
-			writeArchive(archivePath, compressed);
+			writeArchive(archivePath, compressed, created);
 		} catch (error) {
 			const reason = failureCode(error) === "EEXIST"
 				? "archive already exists"
@@ -373,7 +395,12 @@ function archiveReceipts(stateRoot: string, options: { maxAgeMs: number; nowMs: 
 			report.errors.push(`${entry}: original not removable: ${error instanceof Error ? error.message : String(error)}; archive withdrawn`);
 			continue;
 		}
-		report.receiptsArchived.push({ receipt: entry, archive: archiveName, bytes: compressed.length });
+		report.receiptsArchived.push({
+			receipt: entry, archive: archiveName, bytes: compressed.length,
+			before: { dev: snapshot.dev, ino: snapshot.ino, sha256: createHash("sha256").update(raw).digest("hex") },
+			after: { ...created, sha256: createHash("sha256").update(compressed).digest("hex") },
+			completedAtMs: Date.now(),
+		});
 	}
 }
 

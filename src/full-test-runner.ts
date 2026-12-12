@@ -4,9 +4,10 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import type { BigIntStats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { CLAUDE_SAVE_RECEIPT_PATTERN } from "./ledger-retain.ts";
+import { CLAUDE_SAVE_RECEIPT_PATTERN, type ReceiptArchive } from "./ledger-retain.ts";
 import { activeConcurrentWriterPaths, compareWatched, liveWriterPaths, operatorWatchedPaths, operatorWriteFence, snapshotWatched } from "./operator-snapshot.ts";
 import type { LiveWriterContext, LiveWriterEvidence, WatchedComparison, WatchedSnapshot, WriteFence } from "./operator-snapshot.ts";
+import { readScratchRetentionProof, SCRATCH_REAPER_RECEIPT } from "./service.ts";
 import { resolveOmpIdentity } from "./paths.ts";
 import { BundledRunInterruptedError, runIsolatedShell } from "./runtime.ts";
 import type { BundledRunResult } from "./runtime.ts";
@@ -620,11 +621,56 @@ const MAX_LIVE_PRODUCER_PATHS = 5_000;
 
 // Seatbelt's regex reader needs a single escape layer and a leading character-class dash.
 // An unrepresentable root keeps the default watcher behavior: no deny, no attribution.
-function receiptArchiveDeny(physicalRoot: string): string | null {
+function receiptArchiveDeny(physicalRoot: string, archive = true): string | null {
 	if (/["\x00-\x1f\x7f]/.test(physicalRoot)) return null;
 	const escapedRoot = physicalRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const receipt = CLAUDE_SAVE_RECEIPT_PATTERN.source.slice(1, -1).replace("[A-Za-z0-9._-]", "[-A-Za-z0-9._]");
-	return `(deny file-write* (regex #"^${escapedRoot}/${receipt}\\.gz$"))`;
+	return `(deny file-write* (regex #"^${escapedRoot}/${receipt}${archive ? "\\.gz" : ""}$"))`;
+}
+
+function retentionReceiptFence(physicalRoot: string) {
+	const source = receiptArchiveDeny(physicalRoot, false);
+	if (source === null) return null;
+	const receipt = join(physicalRoot, SCRATCH_REAPER_RECEIPT);
+	const parent = dirname(receipt);
+	const rules = `${source}\n(deny file-write* (literal ${JSON.stringify(receipt)}))\n(deny file-write-unlink (literal ${JSON.stringify(parent)}))\n`;
+	return { receipt, parent, rules };
+}
+
+type RetentionProof = {
+	physicalRoot: string | null;
+	rootIdentity: string | null;
+	startMs: number;
+	endMs: number;
+	outputs: readonly ReceiptArchive[];
+};
+type KitWriterContext = LiveWriterContext & { retentionProof?: RetentionProof | null };
+
+function creditReceiptArchives(
+	attributed: Map<string, LiveWriterEvidence>, before: WatchedSnapshot, after: WatchedSnapshot,
+	proof: RetentionProof, stateRoot: string, physicalRoot: string, fence: WriteFence,
+): void {
+	const access = retentionReceiptFence(physicalRoot);
+	if (!access || !fence.ancestors.includes(access.parent) || !fence.profile.includes(access.rules)) return;
+	const oldRoot = before.retainedReceipts, newRoot = after.retainedReceipts;
+	if (oldRoot?.directory !== stateRoot || newRoot?.directory !== stateRoot ||
+		oldRoot.physical !== physicalRoot || newRoot.physical !== physicalRoot || proof.physicalRoot !== physicalRoot ||
+		!proof.rootIdentity || proof.rootIdentity !== oldRoot.identity || proof.rootIdentity !== newRoot.identity ||
+		!Number.isSafeInteger(proof.startMs) || !Number.isSafeInteger(proof.endMs) || proof.startMs > proof.endMs ||
+		proof.outputs.length * 2 > MAX_LIVE_PRODUCER_PATHS) return;
+	const mode = constants.S_IFREG | 0o600;
+	for (const output of proof.outputs) {
+		if (!Number.isSafeInteger(output.completedAtMs) || output.completedAtMs < proof.startMs || output.completedAtMs > proof.endMs ||
+			!CLAUDE_SAVE_RECEIPT_PATTERN.test(output.receipt) || output.archive !== `${output.receipt}.gz`) continue;
+		const source = join(stateRoot, output.receipt), archive = join(stateRoot, output.archive);
+		if (oldRoot.images.has(archive) || newRoot.images.has(source) ||
+			oldRoot.images.get(source) !== `file:600:${output.before.sha256}` ||
+			newRoot.images.get(archive) !== `file:600:${output.after.sha256}` ||
+			oldRoot.files.get(source) !== `1:${output.before.dev}:${output.before.ino}:${mode}` ||
+			newRoot.files.get(archive) !== `1:${output.after.dev}:${output.after.ino}:${mode}`) continue;
+		attributed.set(archive, { source: "write-fence", namespace: archive, profile_sha256: fence.profile_sha256 });
+		if (before.entries.has(source)) attributed.set(source, { source: "write-fence", namespace: source, profile_sha256: fence.profile_sha256 });
+	}
 }
 
 // Retention uses exclusive create, never archive overwrite or unlink. Reject other
@@ -641,7 +687,9 @@ function isNewReceiptArchive(path: string, stateRoot: string, physicalRoot: stri
 }
 
 /** The operator write fence plus a deny on the kit-producer and live-service namespaces; null where no fence can be applied. */
-export function kitProducerFence(stateRoot: string | null, platform?: NodeJS.Platform, executable?: string): WriteFence | null {
+export function kitProducerFence(
+	stateRoot: string | null, platform?: NodeJS.Platform, executable?: string, options?: { retentionReceipts?: boolean },
+): WriteFence | null {
 	const base = operatorWriteFence(stateRoot, platform, executable);
 	if (!base) return null;
 	const composer = base.denied.find(path => basename(path) === "composer");
@@ -653,13 +701,18 @@ export function kitProducerFence(stateRoot: string | null, platform?: NodeJS.Pla
 	if (!base.profile.includes(marker)) throw new Error("WRITE_FENCE_SHAPE: the operator fence profile changed shape");
 	const rule = `(deny file-write* ${extraDirs.map(path => `(subpath ${JSON.stringify(path)})`).join(" ")}${extraFiles.map(path => ` (literal ${JSON.stringify(path)})`).join("")})`;
 	const archives = receiptArchiveDeny(physicalRoot);
-	const profile = base.profile.replace(marker, () => `${rule}\n${archives ? `${archives}\n` : ""}${marker}`);
-	return { ...base, denied: [...base.denied, ...extraDirs, ...extraFiles], profile, profile_sha256: createHash("sha256").update(profile).digest("hex") };
+	const retention = options?.retentionReceipts ? retentionReceiptFence(physicalRoot) : null;
+	const profile = base.profile.replace(marker, () => `${rule}\n${archives ? `${archives}\n` : ""}${retention?.rules ?? ""}${marker}`);
+	return {
+		...base, denied: [...base.denied, ...extraDirs, ...extraFiles, ...(retention ? [retention.receipt] : [])],
+		ancestors: retention ? [...base.ancestors, retention.parent] : base.ancestors,
+		profile, profile_sha256: createHash("sha256").update(profile).digest("hex"),
+	};
 }
 
 /** Changes under a kit-producer or live-service namespace — or to a legacy live-service file —
  * the run's fence denied the isolated test; everything else is not attributed. */
-export function liveProducerPaths(before: WatchedSnapshot, after: WatchedSnapshot, context: LiveWriterContext): ReadonlyMap<string, LiveWriterEvidence> {
+export function liveProducerPaths(before: WatchedSnapshot, after: WatchedSnapshot, context: KitWriterContext): ReadonlyMap<string, LiveWriterEvidence> {
 	const attributed = new Map<string, LiveWriterEvidence>();
 	const { stateRoot, fence } = context;
 	if (!stateRoot || !fence || fence.stateRoot !== stateRoot) return attributed;
@@ -670,6 +723,8 @@ export function liveProducerPaths(before: WatchedSnapshot, after: WatchedSnapsho
 		? receiptArchiveDeny(physicalRoot) : null;
 	// Proof is exclusion of the isolated process, not identity of the outside writer.
 	const archivesFenced = archiveRule !== null && fence.profile.split("\n").includes(archiveRule);
+	if (archivesFenced && context.retentionProof) creditReceiptArchives(attributed, before, after, context.retentionProof, stateRoot, physicalRoot, fence);
+	const legacyArchivesFenced = archivesFenced && context.retentionProof === undefined;
 	const coveredDirs = [...KIT_PRODUCER_NAMESPACES, ...LIVE_SERVICE_NAMESPACES].filter(name => {
 		const physical = join(physicalRoot, name);
 		return fence.denied.includes(physical) && fence.profile.includes(`(subpath ${JSON.stringify(physical)})`);
@@ -678,23 +733,23 @@ export function liveProducerPaths(before: WatchedSnapshot, after: WatchedSnapsho
 		const physical = join(physicalRoot, file);
 		return fence.denied.includes(physical) && fence.profile.includes(`(literal ${JSON.stringify(physical)})`);
 	}).map(file => join(stateRoot, file));
-	if (!coveredDirs.length && !coveredFiles.length && !archivesFenced) return attributed;
+	if (!coveredDirs.length && !coveredFiles.length && !legacyArchivesFenced) return attributed;
 	const within = (root: string, path: string) => { const rel = relative(root, path); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); };
 	const changed = new Set<string>();
 	for (const [path, value] of before.entries) if (after.entries.get(path) !== value) changed.add(path);
 	for (const path of after.entries.keys()) if (!before.entries.has(path)) changed.add(path);
 	for (const path of [...changed].sort()) {
+		if (attributed.size >= MAX_LIVE_PRODUCER_PATHS) break;
 		const namespace = coveredDirs.find(root => within(root, path)) ??
-			(coveredFiles.includes(path) || (archivesFenced && isNewReceiptArchive(path, stateRoot, physicalRoot, before, after)) ? path : undefined);
+			(coveredFiles.includes(path) || (legacyArchivesFenced && isNewReceiptArchive(path, stateRoot, physicalRoot, before, after)) ? path : undefined);
 		if (namespace === undefined) continue;
 		attributed.set(path, { source: "write-fence", namespace, profile_sha256: fence.profile_sha256 });
-		if (attributed.size === MAX_LIVE_PRODUCER_PATHS) break;
 	}
 	return attributed;
 }
 
 /** Every change the run's fence proves the isolated test did not make: live-fleet namespaces and kit producers. */
-export function liveWriterAttribution(before: WatchedSnapshot, after: WatchedSnapshot, context: LiveWriterContext,
+export function liveWriterAttribution(before: WatchedSnapshot, after: WatchedSnapshot, context: KitWriterContext,
 	exclude?: ReadonlySet<string>): ReadonlyMap<string, LiveWriterEvidence> {
 	return new Map([...liveProducerPaths(before, after, context), ...liveWriterPaths(before, after, context, exclude)]);
 }
@@ -736,14 +791,26 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
  const projectPaths = input.project ? [".omp", ".agents", ".claude"].map(name => join(input.project!, name)) : [];
  // POSTFENCE (ompkit-6gbej): every isolated-test process below runs under this fence, so a change in a fenced live-fleet
  // namespace cannot be the test's own write. Null (no sandbox-exec, not darwin): nothing is skipped as a live write.
- const fence = kitProducerFence(stateRoot);
- const liveWriter = { stateRoot, fence };
- const writeFence = fence ? { profile: fence.profile, profile_sha256: fence.profile_sha256 } : null;
  // POSTCHECKFAST1 (ompkit-e7xq3): a kit-update postcheck runs the fast tier plus only the
  // postcheck profile stages. Selection keys off exactly the env the installed updater sends
  // (OMP_KIT_POSTCHECK_STATE_ROOT); no new flag the old updater does not know.
  const postcheckProfile = isPostcheckProfile();
- const before = { release: snapshotRelease(input.root), home: snapshotWatched(watchedPaths), project: snapshotWatched(projectPaths) };
+ const fence = kitProducerFence(stateRoot, undefined, undefined, { retentionReceipts: postcheckProfile });
+ const writeFence = fence ? { profile: fence.profile, profile_sha256: fence.profile_sha256 } : null;
+ const useRetentionProof = postcheckProfile && fence !== null;
+ const snapshotOptions = useRetentionProof ? { trackRetainedReceipts: true } : undefined;
+ const startMs = useRetentionProof ? Date.now() : 0;
+ const hadRetentionReceipt = useRetentionProof && readScratchRetentionProof(stateRoot, 0, startMs) !== undefined;
+ const afterSnapshots = () => {
+  const release = snapshotRelease(input.root);
+  const home = snapshotWatched(watchedPaths, snapshotOptions);
+  const endMs = useRetentionProof ? Date.now() : 0;
+  const receipt = useRetentionProof ? readScratchRetentionProof(stateRoot, startMs, endMs) : undefined;
+  // An older keeper may still run during activation. Only its existing gzip-only exclusion survives.
+  const retentionProof = receipt ? { ...receipt, startMs, endMs } : (receipt === null || hadRetentionReceipt ? null : undefined);
+  return { release, home, project: snapshotWatched(projectPaths), liveWriter: { stateRoot, fence, retentionProof } };
+ };
+ const before = { release: snapshotRelease(input.root), home: snapshotWatched(watchedPaths, snapshotOptions), project: snapshotWatched(projectPaths) };
 	await holdPostcheckWindowForTestWrite();
 	const fastStarted = performance.now();
 	const fastInput = { ...input, writeFence: fence };
@@ -752,12 +819,12 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
  const defaults = Object.fromEntries((postcheckProfile ? POSTCHECK_STAGES : STAGES).map(name => [name, { status: "NOT_RUN", producer_rc: null, duration_ms: null }])) as Record<FullStageName, FullStage>;
  const empty = describeFullTestProducer(null, { source_revision: sourceRevision, references, roots: [input.root, input.home] });
  if (fast.status !== "PASS") {
-  const after = { release: snapshotRelease(input.root), home: snapshotWatched(watchedPaths), project: snapshotWatched(projectPaths) };
+  const after = afterSnapshots();
   const [homeWriters, projectWriters] = await Promise.all([
    activeConcurrentWriterPaths(before.home, after.home), activeConcurrentWriterPaths(before.project, after.project),
   ]);
   const snapshots = { release: compareReleaseSnapshots(before.release, after.release),
-   home: compareWatched(before.home, after.home, input.home, homeWriters, liveWriterAttribution(before.home, after.home, liveWriter, homeWriters)),
+   home: compareWatched(before.home, after.home, input.home, homeWriters, liveWriterAttribution(before.home, after.home, after.liveWriter, homeWriters)),
    project: compareWatched(before.project, after.project, input.home, projectWriters), write_fence: writeFence };
   const failures = [...fast.failures];
   if (!snapshots.release.complete) failures.push("Release snapshot was incomplete");
@@ -796,12 +863,12 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
   cause = interrupted.cause;
   result = interrupted.result;
  }
- const after = { release: snapshotRelease(input.root), home: snapshotWatched(watchedPaths), project: snapshotWatched(projectPaths) };
+ const after = afterSnapshots();
  const [homeWriters, projectWriters] = await Promise.all([
   activeConcurrentWriterPaths(before.home, after.home), activeConcurrentWriterPaths(before.project, after.project),
  ]);
  const snapshots = { release: compareReleaseSnapshots(before.release, after.release),
-  home: compareWatched(before.home, after.home, input.home, homeWriters, liveWriterAttribution(before.home, after.home, liveWriter, homeWriters)),
+  home: compareWatched(before.home, after.home, input.home, homeWriters, liveWriterAttribution(before.home, after.home, after.liveWriter, homeWriters)),
   project: compareWatched(before.project, after.project, input.home, projectWriters), write_fence: writeFence };
  const redact = (text: string) => redactFullTestText(text, privateRoots);
  const producer = describeFullTestProducer(result, { source_revision: sourceRevision, references, roots: privateRoots,

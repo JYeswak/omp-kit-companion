@@ -15,7 +15,7 @@ import { pollUntil } from "../../src/kitlib/poll.ts";
 import { worldBase } from "./scratch-world.ts";
 
 const companion = resolve(import.meta.dir, "../..");
-const cliPath = join(companion, "src", "cli.ts");
+const cliPath = process.env.CLI_MODULE ?? join(companion, "src", "cli.ts");
 // ompkit-ysf2y: worlds live on the fleet test base, outside any ovnfs checkout.
 const scratchParent = worldBase();
 const HAVE_LSOF = Bun.which("lsof") !== null;
@@ -50,12 +50,12 @@ function envFor(w: World, extra: Record<string, string> = {}): Record<string, st
 type Envelope = { ok?: boolean; data?: Record<string, unknown>; errors?: { code: string; message: string; remediation: string }[] };
 
 /** One CLI subprocess of the test runner (the eval-kernel shape): it exits before the next call starts. */
-async function cli(w: World, args: string[], extra: Record<string, string> = {}, json = true): Promise<{ code: number | null; stdout: string; envelope: Envelope | null }> {
+async function cli(w: World, args: string[], extra: Record<string, string> = {}, json = true): Promise<{ code: number | null; stdout: string; stderr: string; envelope: Envelope | null }> {
 	const out = await run([process.execPath, cliPath, ...args, ...(json ? ["--json"] : [])], { cwd: w.repo, env: envFor(w, extra), deadline_s: 120 });
 	const stdout = new TextDecoder().decode(out.stdout);
 	let envelope: Envelope | null = null;
 	try { envelope = JSON.parse(stdout) as Envelope; } catch { envelope = null; }
-	return { code: out.rc, stdout, envelope };
+	return { code: out.rc, stdout, stderr: new TextDecoder().decode(out.stderr), envelope };
 }
 
 /**
@@ -128,10 +128,10 @@ function filesBelow(root: string): string[] {
 /** `scratch new` from a non-seat subprocess (no AGENT_NAME): the incident's creation. */
 async function unseatedNew(w: World, label: string): Promise<{ dir: string; capability: string }> {
 	const made = await cli(w, ["scratch", "new", "--label", label]);
-	expect(made.code, made.stdout).toBe(0);
+	expect(made.code).toBe(0);
 	const dir = made.envelope?.data?.dir as string;
 	const capability = made.envelope?.data?.capability as string;
-	expect(capability).toMatch(/^[0-9a-f]{64}$/);
+	expect(typeof capability === "string" && /^[0-9a-f]{64}$/.test(capability)).toBe(true);
 	const owner = ownerOf(dir);
 	// The incident's record: no seat, only the pid of the `scratch new` CLI that has already exited.
 	expect(owner.agent).toBeUndefined();
@@ -139,6 +139,25 @@ async function unseatedNew(w: World, label: string): Promise<{ dir: string; capa
 	expect(owner.capability_sha256).toBe(sha256(capability));
 	return { dir, capability };
 }
+
+test("SCRATCHCAPFMT1 JSON returns the release bearer exclusively in data.capability", async () => {
+	const w = world();
+	for (const format of ["--json", "--robot"]) {
+		const result = await cli(w, ["scratch", "new", "--label", "single-channel", format], {}, false);
+		expect(result.code).toBe(0);
+		const data = result.envelope?.data;
+		const cap = typeof data?.capability === "string" ? data.capability : "";
+		expect(cap.length).toBe(64);
+		expect(result.stdout.split(cap).length - 1).toBe(1);
+		expect(result.stderr.length).toBe(0);
+		expect(ownerOf(String(data?.dir)).capability_sha256 === sha256(cap)).toBe(true);
+	}
+	const printed = await cli(w, ["scratch", "new", "--label", "only-dir", "--print-dir"], {}, false);
+	expect(printed.code).toBe(0);
+	expect(printed.stderr.length).toBe(0);
+	expect(printed.stdout.trim() === join(w.root, readdirSync(w.root).find(name => name.startsWith("only-dir.")) ?? "")).toBe(true);
+	expect(printed.stdout.trim().split("\n").length).toBe(1);
+}, fixtureDeadlineS(10) * 1000);
 
 test("AC1 replay: a non-seat parent's `scratch new` subprocess, then `scratch release --capability` from a second subprocess, releases and deletes the dir", async () => {
 	const w = world();
@@ -175,7 +194,7 @@ test("text mode returns the capability too", async () => {
 	const releaseLine = lines.find((line) => line.startsWith("omp-kit scratch release")) ?? "";
 	const capability = releaseLine.split('"')[3] ?? "";
 	expect(dir).toContain("text-mode");
-	expect(releaseLine).toBe(`omp-kit scratch release "${dir}" --capability "${capability}" --bin throwaway --now`);
+	expect(releaseLine === `omp-kit scratch release "${dir}" --capability "${capability}" --bin throwaway --now`).toBe(true);
 	expect(ownerOf(dir).capability_sha256).toBe(sha256(capability));
 	expect((await cli(w, ["scratch", "release", dir, "--capability", capability, "--bin", "throwaway", "--now"])).code).toBe(0);
 }, 180_000);
@@ -376,9 +395,25 @@ exec "$EXPORTCANCEL_REAL_GIT" "$@"
 	const failed = await cli(w, ["scratch", "new", "--label", "archive-failure", "--export", new TextDecoder().decode(head.stdout).trim()],
 		{ ...extra, EXPORTCANCEL_MODE: "fail" });
 	expect(failed.code).toBe(1);
-	expect(failed.envelope?.data).toMatchObject({ overall: "FINDINGS", reason: "export-archive-failed" });
-	const failedDir = failed.envelope?.data?.dir as string;
+	expect(failed.envelope?.errors?.[0]?.code).toBe("SCRATCH_NEW_EXPORT_FAILED");
+	expect(failed.envelope?.data?.overall).toBe("FINDINGS");
+	expect(failed.envelope?.data?.reason).toBe("export-archive-failed");
+	const failedDir = String(failed.envelope?.data?.dir);
+	const failedCap = String(failed.envelope?.data?.capability ?? "");
+	expect(failedCap.length).toBe(64);
+	expect(failed.stdout.split(failedCap).length - 1).toBe(1);
+	expect(failed.stderr.length).toBe(0);
 	expect(existsSync(join(failedDir, ".export.tar"))).toBe(false);
+	expect((await cli(w, ["scratch", "release", failedDir, "--capability", failedCap, "--bin", "throwaway", "--now"])).code).toBe(0);
+
+	const printedFailure = await cli(w, ["scratch", "new", "--label", "archive-print-dir", "--print-dir", "--export",
+		new TextDecoder().decode(head.stdout).trim()], { ...extra, EXPORTCANCEL_MODE: "fail" }, false);
+	expect(printedFailure.code).toBe(1);
+	expect(printedFailure.stdout.length).toBe(0);
+	expect(printedFailure.stderr.includes("SCRATCH_NEW_EXPORT_FAILED")).toBe(true);
+	const printedDir = join(w.root, readdirSync(w.root).find(name => name.startsWith("archive-print-dir.")) ?? "");
+	const digest = ownerOf(printedDir).capability_sha256;
+	expect((printedFailure.stderr.match(/[0-9a-f]{64}/g) ?? []).some(token => sha256(token) === digest)).toBe(false);
 
 	const completed = await seatCli(w, "AgentX", SESSION, ["scratch", "new", "--label", "archive-success", "--export",
 		new TextDecoder().decode(head.stdout).trim()]);

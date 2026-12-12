@@ -2,10 +2,12 @@
 import { afterAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
-import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
+import { exactParentSetup, expectUnpublished } from "./land-exact-parent.helpers.ts";
+import { cliPath, command, commandEnvironment, git, remoteHead, repoRoot, responseCode, stringEnvironment } from "./private-index-land.helpers.ts";
 
 afterAll(cleanupAllOwnedTmp);
 const kit = resolve(import.meta.dir, "../..");
@@ -330,3 +332,252 @@ test("the qualification and goal-wake paths contain no Agent Mail call or subscr
 		{ cwd: kit });
 	expect(result.rc, text(result.stdout) + text(result.stderr)).toBe(1);
 });
+
+const requiredFiles = ["tests/cli/kitlib-lock.test.ts", "tests/cli/operator-snapshot.test.ts"];
+const quickAdmission = `# omp-kit land-admission v1
+[ "$1" = --admission ] && [ "$2" = --commit ] && [ "$4" = --base ] || exit 2
+printf 'FRESH-GATE: ADMISSION PASS commit=%s base=%s\\n' "$3" "$5"`;
+const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+
+function qualificationFixture(mode: "pass" | "red" | "missing", inline = false) {
+	const f = exactParentSetup(null, quickAdmission);
+	const state = join(f.work, ".git", "omp-kit");
+	const journal = join(state, "release-qualification", "requests-v1.sqlite3");
+	const log = join(state, "release-verdict.log");
+	const entered = join(state, "qualifier-held");
+	const released = join(state, "qualifier-released");
+	mkdirSync(state, { recursive: true, mode: 0o700 });
+	const fifo = join(state, "qualifier-resume");
+	expect(runFixture(["mkfifo", fifo], { cwd: f.work, floor_s: 5 }).rc).toBe(0);
+	const shell = (name: string) => `'${name.replaceAll("'", "'\\''")}'`;
+	// External effects only: this command admits the existing producer after a fixture rendezvous.
+	// The producer, scheduler, Git refs, immutable archive, assertions and verdict store are all real.
+	writeFileSync(join(f.fakeBin, "omp-kit"), `#!/bin/sh
+set -eu
+[ "$1" = heavy ] || exit 89
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+shift
+printf '%s\\n' "$*" >> ${shell(entered)}
+IFS= read -r permit < ${shell(fifo)}
+[ "$permit" = proceed ] || exit 90
+: > ${shell(released)}
+exec "$@"
+`, { mode: 0o700 });
+	writeFileSync(join(f.fakeBin, "vb"), "#!/bin/sh\nexit 0\n", { mode: 0o700 }); // Never contact an external Board.
+	const absentWorker = join(f.fakeBin, "fixture-unreachable");
+	writeFileSync(absentWorker, "#!/bin/sh\nexit 255\n", { mode: 0o700 });
+
+	if (inline) {
+		// The old inline path uses the parent's archived judge, not the post-push starter.
+		git(f.work, ["switch", "-q", "-c", "inline-parent", f.base]);
+		writeFileSync(join(f.work, "scripts/full-suite-verdict.sh"), `#!/bin/sh
+set -eu
+case " $* " in *" --judge-role base "*) ;; *) exit 88 ;; esac
+printf '%s\\n' "$*" > ${shell(entered)}
+IFS= read -r permit < ${shell(fifo)}
+[ "$permit" = proceed ] || exit 90
+exit 75
+`);
+		git(f.work, ["add", "--", "scripts/full-suite-verdict.sh"]);
+		git(f.work, ["commit", "-qm", "test: plant an entered inline judge"]);
+		git(f.work, ["-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "HEAD:refs/heads/main"]);
+		f.base = remoteHead(f.work);
+	}
+	// Build one genuine shared-runtime change on the hosted base, not on the fixture's unpushed local tip.
+	git(f.work, ["switch", "-q", "-c", "qualification-fixture", f.base]);
+	const launcher = ["scripts/release-verdict-start.py", "scripts/release-verdict.sh"];
+	const scripts = [...launcher, "scripts/commit-preflight.py", "scripts/omp-compat.json", ".bun-version", ".github/workflows/ci.yml"];
+	mkdirSync(join(f.work, ".github", "workflows"), { recursive: true });
+	for (const path of scripts) copyFileSync(join(repoRoot, path), join(f.work, path));
+	appendFileSync(join(f.work, "scripts/pysafe.py"), "\n# Exact shared-runtime qualification fixture.\n");
+	git(f.work, ["rm", "-q", "--", "tests/cli/land-suite.test.sh"]);
+	for (const path of requiredFiles) {
+		const red = mode === "red" && path === requiredFiles[0];
+		writeFileSync(join(f.work, path), `import { test, expect } from "bun:test";\ntest("qualification ${path}", () => expect(${red ? 2 : 1}).toBe(1));\n`);
+	}
+	if (mode === "missing") writeFileSync(join(f.work, "tests/cli/remote-qualification.test.sh"), "#!/bin/sh\nexit 0\n");
+	git(f.work, ["add", "--", ...scripts, "scripts/pysafe.py", "tests/cli"]);
+	git(f.work, ["commit", "-qm", "fix: qualify an exact shared runtime [test]"]);
+	const reviewed = git(f.work, ["rev-parse", "HEAD"]).trim();
+	const paths = git(f.work, ["diff", "--name-only", f.base, reviewed]).trim().split("\n");
+	git(f.work, ["switch", "-q", "main"]);
+	// The reconciler is installed software at the coordinator, not the candidate's working-tree state.
+	for (const path of launcher) copyFileSync(join(repoRoot, path), join(f.work, path));
+	appendFileSync(join(f.work, ".git", "info", "exclude"), `\n${launcher.join("\n")}\n`);
+	const env = {
+		...f.env, PRE_PUSH_FULL_SUITE: "release", OMP_KIT_RELEASE_VERDICT: "1", OMP_KIT_RELEASE_VERDICT_QUIET_S: "0",
+		OMP_KIT_OMP_SRC_FETCH: "0", FULL_SUITE_LEASE_DIR: join(state, "suite-lease"),
+		FULL_SUITE_JOBS: "2", FULL_SUITE_REMOTE: mode === "missing" ? "1" : "0",
+		FULL_SUITE_REMOTE_WORKERS: "omp-suite@fixture-unreachable", FULL_SUITE_REMOTE_SSH: absentWorker,
+	};
+	const options = { amDir: f.fakeBin, gitEnv: env };
+	const holds = paths.map(path => ({ agent: "DarkFern", path, exclusive: true, remaining_seconds: 3600 }));
+	const argv = ["--exact-parent", reviewed, "--apply", "--yes"];
+	const toolEnv = stringEnvironment(commandEnvironment(f.work, holds, options));
+	const readLog = () => existsSync(log) ? readFileSync(log, "utf8") : "";
+	const readback = (sha: string) => {
+		const child = runFixture(["sh", "scripts/release-verdict.sh", "--commit", sha, "--no-fetch", "--readback"],
+			{ cwd: f.work, env: toolEnv, floor_s: 15 });
+		expect(child.rc, decode(child.stderr)).toBe(0);
+		return JSON.parse(decode(child.stdout).trim().split("\n").at(-1)!);
+	};
+	const rows = () => {
+		const db = new Database(journal, { readonly: true });
+		try { return db.query("SELECT sha, owner, done FROM requests ORDER BY id").all(); } finally { db.close(); }
+	};
+	return { f, state, fifo, entered, released, readLog, readback, rows, env, options, holds, argv, reviewed, toolEnv };
+}
+
+
+async function publishWithHeldQualifier(mode: "pass" | "red") {
+	const q = qualificationFixture(mode);
+	const fd = openSync(q.fifo, "r+");
+	try {
+		const started = performance.now();
+		const land = command(q.f.work, q.argv, q.holds, q.options);
+		const wallMs = performance.now() - started;
+		expect(land.status, JSON.stringify(land.body)).toBe(0);
+		expect(land.body.data).toMatchObject({ overall: "PUSHED", pushed_sha: q.reviewed, release_qualification: "SCHEDULED" });
+		expect(remoteHead(q.f.work)).toBe(q.reviewed);
+		await until(() => existsSync(q.entered), q.readLog);
+		expect(readFileSync(q.entered, "utf8").trim().split("\n")).toHaveLength(1);
+		expect(existsSync(q.released)).toBe(false);
+		expect(q.rows()).toEqual([{ sha: q.reviewed, owner: "DarkFern", done: 0 }]);
+		expect(q.readback(q.reviewed)).toBeNull();
+		console.log(`FULLSUITELAND1 land_ms=${Math.round(wallMs)} sha=${q.reviewed}`);
+	} finally {
+		try {
+			writeSync(fd, "proceed\n");
+			if (existsSync(join(q.state, "release-verdict.log"))) {
+				await until(() => q.readLog().includes("reconciliation finished"), q.readLog);
+			}
+		} finally { closeSync(fd); }
+	}
+	expect(remoteHead(q.f.work)).toBe(q.reviewed);
+	return q;
+}
+
+let positiveQualification: ReturnType<typeof publishWithHeldQualifier> | undefined;
+
+test("FULLSUITELAND1_PUBLICATION does not wait for qualification", async () => {
+	const deferred = qualificationFixture("pass");
+	const result = command(deferred.f.work, deferred.argv, deferred.holds,
+		{ ...deferred.options, gitEnv: { ...deferred.env, OMP_KIT_RELEASE_VERDICT: "" } });
+	expect(result.status, JSON.stringify(result.body)).toBe(0);
+	expect(result.body.data).toMatchObject({
+		overall: "PUSHED", pushed_sha: deferred.reviewed, release_qualification: "DEFERRED_TO_RELEASE",
+	});
+	expect(remoteHead(deferred.f.work)).toBe(deferred.reviewed);
+	expect(existsSync(deferred.entered)).toBe(false);
+	const q = await (positiveQualification ??= publishWithHeldQualifier("pass"));
+	expect(q.rows()).toEqual([{ sha: q.reviewed, owner: "DarkFern", done: 1 }]);
+	console.log("FULLSUITELAND1_PUBLICATION=verified");
+}, fixtureDeadlineS(40) * 1000);
+
+function requireReleasePass(q: Awaited<NonNullable<typeof positiveQualification>>, sha: string, role: "main" | "base" = "main") {
+	const tree = git(q.f.work, ["rev-parse", `${sha}^{tree}`]).trim();
+	const archived = join(q.state, `judge-${tree}`);
+	if (!existsSync(archived)) {
+		const tar = `${archived}.tar`;
+		git(q.f.work, ["archive", "--format=tar", "--output", tar, sha]);
+		mkdirSync(archived);
+		const unpacked = runFixture(["tar", "-xf", tar, "-C", archived], { cwd: q.f.work, floor_s: 10 });
+		expect(unpacked.rc, decode(unpacked.stderr)).toBe(0);
+	}
+	const result = runFixture(["python3", "-B", join(archived, "scripts", "full-suite-verdict-store.py"), "require-pass",
+		"--repo", q.f.work, "--tree", tree, "--role", role, "--judge-root", archived, "--suite-root", archived],
+		{ cwd: q.f.work, env: q.toolEnv, floor_s: 10 });
+	return { rc: result.rc, verdict: decode(result.stdout).trim(), log: decode(result.stderr) };
+}
+
+test("FULLSUITELAND1_QUALIFICATION signs only complete exact main evidence", async () => {
+	const pass = await (positiveQualification ??= publishWithHeldQualifier("pass"));
+	const evidence = pass.readback(pass.reviewed);
+	expect(evidence).toMatchObject({ result: "PASS" });
+	expect(pass.readback(pass.f.base)).toBeNull();
+	expect(requireReleasePass(pass, pass.reviewed)).toMatchObject({ rc: 0, verdict: "PASS" });
+	expect(requireReleasePass(pass, pass.f.base)).toMatchObject({ rc: 1, verdict: "MISS" });
+	expect(requireReleasePass(pass, pass.reviewed, "base")).toMatchObject({ rc: 1, verdict: "MISS" });
+	const tree = git(pass.f.work, ["rev-parse", `${pass.reviewed}^{tree}`]).trim();
+	const cache = pass.toolEnv.FULL_SUITE_VERDICT_CACHE_DIR!;
+	const matching = readdirSync(cache).filter(file => file.startsWith(`${tree}.main.`) && file.endsWith(".json"));
+	expect(matching).toHaveLength(1);
+	const receipt = join(cache, matching[0]!);
+	const raw = readFileSync(receipt, "utf8");
+	const record = JSON.parse(raw);
+	expect(record.evidence.declared_files.slice().sort()).toEqual(requiredFiles);
+	expect(record.evidence.files.map((row: { path: string; rc: number }) => [row.path, row.rc]).sort()).toEqual(requiredFiles.map(path => [path, 0]));
+	record.evidence.files.pop();
+	try {
+		writeFileSync(receipt, JSON.stringify(record));
+		expect(requireReleasePass(pass, pass.reviewed)).toMatchObject({ rc: 1, verdict: "MISS" });
+	} finally { writeFileSync(receipt, raw); }
+	expect(requireReleasePass(pass, pass.reviewed)).toMatchObject({ rc: 0, verdict: "PASS" });
+	const red = await publishWithHeldQualifier("red");
+	expect(red.readback(red.reviewed)).toMatchObject({ result: "FAIL", file: requiredFiles[0] });
+	expect(requireReleasePass(red, red.reviewed)).toMatchObject({ rc: 1, verdict: "FAIL" });
+	expect(red.readLog()).toContain(`qualification ${requiredFiles[0]}`);
+	const missing = qualificationFixture("missing");
+	const land = command(missing.f.work, missing.argv, missing.holds,
+		{ ...missing.options, gitEnv: { ...missing.env, OMP_KIT_RELEASE_VERDICT: "" } });
+	expect(land.status, JSON.stringify(land.body)).toBe(0);
+	const result = runFixture(["sh", "scripts/release-verdict.sh", "--commit", missing.reviewed, "--no-fetch"],
+		{ cwd: missing.f.work, env: missing.toolEnv, floor_s: 15 });
+	expect(result.rc, decode(result.stdout) + decode(result.stderr)).toBe(75);
+	expect(decode(result.stdout) + decode(result.stderr)).toContain("RELEASE_WORKER_UNAVAILABLE");
+	expect(missing.readback(missing.reviewed)).toBeNull();
+	const prerequisite = runFixture(["sh", "scripts/release-verdict.sh", "--commit", missing.reviewed, "--no-fetch"],
+		{ cwd: missing.f.work, env: { ...missing.toolEnv, FULL_SUITE_JOBS: "00" }, floor_s: 15 });
+	const refusal = decode(prerequisite.stdout) + decode(prerequisite.stderr);
+	expect(prerequisite.rc, refusal).toBe(1);
+	expect(refusal).toContain("FULL_SUITE_PREFLIGHT_CONFIG");
+	expect(refusal).not.toContain("FULL-SUITE: REMOTE: shards started");
+	expect(requireReleasePass(missing, missing.reviewed)).toMatchObject({ rc: 1, verdict: "MISS" });
+	expect(remoteHead(missing.f.work)).toBe(missing.reviewed);
+	console.log("FULLSUITELAND1_QUALIFICATION=verified");
+}, fixtureDeadlineS(75) * 1000);
+
+test("FULLSUITELAND1_INLINE_PLANT fails closed before the inline suite slot", async () => {
+	const q = qualificationFixture("pass", true);
+	const options = { ...q.options, gitEnv: { ...q.env, PRE_PUSH_FULL_SUITE: "push", OMP_KIT_RELEASE_VERDICT: "0" } };
+	const land = command(q.f.work, q.argv, q.holds, options);
+	expect(responseCode(land.body)).toBe("LAND_FULL_SUITE_UNRUN");
+	expect(remoteHead(q.f.work)).toBe(q.f.base);
+	expectUnpublished(q.f, q.reviewed);
+	const assertInlineNeverEntered = () => {
+		if (existsSync(q.entered)) throw new Error("INLINE_SUITE_ENTERED_BEFORE_PUBLICATION");
+	};
+	assertInlineNeverEntered();
+	const preload = join(q.state, "legacy-inline.ts");
+	writeFileSync(preload, `import { readFileSync } from "node:fs";
+Bun.plugin({ name: "inline-suite-plant", setup(build) {
+	build.onLoad({ filter: /land\\.ts$/ }, ({ path }) => {
+		const source = readFileSync(path, "utf8");
+		if (path !== ${JSON.stringify(join(repoRoot, "src", "land.ts"))}) return { contents: source, loader: "ts" };
+		const old = 'input.admissionDeadlineAt !== undefined && process.env.PRE_PUSH_FULL_SUITE === "push"';
+		if (source.split(old).length !== 2) throw new Error("inline mutation anchor is not unique");
+		process.stderr.write("INLINE_PLANT_SELECTED\\n");
+		return { contents: source.replace(old, "false"), loader: "ts" };
+	});
+} });`);
+	const fd = openSync(q.fifo, "r+");
+	const mutant = runFixtureAsync([process.execPath, "--preload", preload, cliPath, "land", ...q.argv, "--json"], {
+		cwd: q.f.work, env: stringEnvironment(commandEnvironment(q.f.work, q.holds, options)), floor_s: 25,
+	});
+	let completed: Awaited<typeof mutant> | undefined;
+	void mutant.then(result => { completed = result; });
+	try {
+		await until(() => existsSync(q.entered) || completed !== undefined, () => "obsolete inline command did not enter or exit");
+		expect(existsSync(q.entered), completed ? decode(completed.stdout) + decode(completed.stderr) : "").toBe(true);
+		expect(readFileSync(q.entered, "utf8")).toContain(`--commit ${q.reviewed} --judge-role base`);
+		expect(remoteHead(q.f.work)).toBe(q.f.base);
+		expect(assertInlineNeverEntered).toThrow("INLINE_SUITE_ENTERED_BEFORE_PUBLICATION");
+	} finally {
+		writeSync(fd, "proceed\n");
+		await mutant;
+		closeSync(fd);
+	}
+	expect((await mutant).rc).not.toBe(0);
+	expectUnpublished(q.f, q.reviewed);
+	console.log("FULLSUITELAND1_INLINE_PLANT=fired");
+}, fixtureDeadlineS(40) * 1000);

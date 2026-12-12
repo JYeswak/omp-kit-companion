@@ -4274,12 +4274,83 @@ function releaseLegacy(dir: string, home: string, deps: InspectDeps, dev: number
 	appendLog(home, { event: "release", dir, at: releasedAt, owner: released.owner.pid, legacy: true, reason });
 	return { ok: true, changed: true, dir, reason: "owner-released-legacy", ownerPid: released.owner.pid };
 }
+
+/**
+ * SCRATCHMOUNTADMIT1 (ompkit-774u.9.32): the mount a scratch root lives on, as proven by the platform, never guessed from the
+ * path. `exclusiveRename` is whether the mount supports the no-replace rename (RENAME_EXCL) the quarantine move needs: a managed
+ * macOS ovnfs COW mount answers ENOTSUP, so a dir made there can never be retired and its release marker stays behind.
+ */
+export interface ScratchMountIdentity { kind: "ovnfs" | "other"; mount: string; exclusiveRename: boolean }
+
+export interface ScratchCreateDeps extends InspectDeps {
+	/** Classifies the allocation root; defaults to the macOS mount table. An unknown root keeps existing behavior. */
+	allocationMountProbe?: (path: string) => ScratchMountIdentity | null;
+}
+
+const OVNFS_SOCKET_SOURCE = /\/ovnfs\/[^\s>]*nfs\.sock>?:\//;
+
+/** The nearest existing ancestor of `path`, resolved through symlinks; null when nothing resolves. */
+function nearestRealAncestor(path: string): string | null {
+	let current = path;
+	for (;;) {
+		const real = realpathOrNull(current);
+		if (real !== null) return real;
+		const parent = dirname(current);
+		if (parent === current) return null;
+		current = parent;
+	}
+}
+
+/**
+ * Default mount probe: macOS only. The longest `mount` entry covering the root's nearest existing ancestor is an ovnfs mount when
+ * it is NFS served from ovnfs's own socket (`<~/.local/state/ovnfs/nfs.sock>:/`); that mount is the measured RENAME_EXCL ENOTSUP one
+ * (Board #56619/#56663). Any other platform, a failed `mount` or an unreadable path answers null: unknown, never refused.
+ */
+export function defaultMountProbe(run: ScratchRunner): (path: string) => ScratchMountIdentity | null {
+	return (path) => {
+		if (process.platform !== "darwin") return null;
+		const real = nearestRealAncestor(path);
+		if (real === null) return null;
+		const listed = run(["mount"], { timeoutMs: 10_000 });
+		if (listed.code !== 0) return null;
+		let best: { mount: string; source: string; isNfs: boolean } | null = null;
+		for (const line of listed.stdout.split("\n")) {
+			if (line.length > 4096) continue;
+			const open = line.lastIndexOf(" (");
+			const on = open < 0 ? -1 : line.lastIndexOf(" on ", open);
+			if (on < 0) continue;
+			const mount = line.slice(on + 4, open);
+			if (!mount.startsWith("/")) continue;
+			if (real !== mount && !real.startsWith(mount === "/" ? "/" : `${mount}/`)) continue;
+			if (best === null || mount.length > best.mount.length) {
+				const isNfs = line.startsWith(" (nfs,", open) || line.startsWith(" (nfs)", open);
+				best = { mount, source: line.slice(0, on), isNfs };
+			}
+		}
+		if (best === null) return null;
+		return best.isNfs && OVNFS_SOCKET_SOURCE.test(best.source)
+			? { kind: "ovnfs", mount: best.mount, exclusiveRename: false }
+			: { kind: "other", mount: best.mount, exclusiveRename: true };
+	};
+}
+
+/** The proven ovnfs mount lacking exclusive retirement that `root` sits on, or null (physical, unknown or probe failure). */
+function unsupportedScratchMount(root: string, deps: ScratchCreateDeps): ScratchMountIdentity | null {
+	try {
+		const identity = (deps.allocationMountProbe ?? defaultMountProbe(deps.run))(root);
+		return identity !== null && identity.kind === "ovnfs" && !identity.exclusiveRename ? identity : null;
+	} catch {
+		return null;
+	}
+}
 export interface ScratchCreateResult { ok: boolean; dir: string; exportLine: string; reason: string; detail?: string;
 	/**
 	 * PIDIDENT1 (ompkit-a0vy1): the release capability, returned only here and only on success. `.owner` keeps its
 	 * sha256; `scratch release DIR --capability TOKEN` from any process releases the dir.
 	 */
-	capability?: string }
+	capability?: string;
+	/** SCRATCHMOUNTADMIT1: set with reason scratch-root-unsupported-mount; `repo` is the physical canonical repository to run from when known. */
+	remedy?: { kind: "physical-canonical-repo"; repo: string | null; mount: string } }
 
 export interface ScratchCreateBin { bin?: ScratchBin; purpose?: string; bead?: string; expires?: string; budgetBytes?: number }
 
@@ -4385,7 +4456,7 @@ function reservedAfterFinishedChildren(ledger: BudgetLedger, agent: string, rese
 	return reserved;
 }
 
-export function createScratch(label: string, repoDir: string, deps: InspectDeps, bins: ScratchCreateBin = {}, jsonOwner = false,
+export function createScratch(label: string, repoDir: string, deps: ScratchCreateDeps, bins: ScratchCreateBin = {}, jsonOwner = false,
 	ledgerPath?: string, printDir = false): ScratchCreateResult {
 	if (!/^[A-Za-z0-9][A-Za-z0-9._%-]*$/.test(label)) return { ok: false, dir: "", exportLine: "", reason: "label-invalid" };
 	let repo: string;
@@ -4414,6 +4485,20 @@ export function createScratch(label: string, repoDir: string, deps: InspectDeps,
 	if (located.kind === "checkout") {
 		repo = located.source;
 		insideRepo = true;
+	}
+	// SCRATCHMOUNTADMIT1: the root itself, after any checkout redirect, sits on a proven macOS ovnfs mount whose rename has no
+	// exclusive mode, so the dir could never be retired. Refuse before any byte, ledger row or capability exists.
+	const unsupportedMount = unsupportedScratchMount(join(repo, "var", "agent-tmp"), deps);
+	if (unsupportedMount !== null) {
+		let source: string | null = null;
+		try {
+			const probed = deps.run(["git", "-C", repo, "config", "--local", "--get", "ovnfs.source"], { timeoutMs: 5_000 });
+			const declared = probed.code === 0 ? probed.stdout.trim() : "";
+			if (isAbsolute(declared)) source = declared;
+		} catch { /* the remedy then names no repository */ }
+		return { ok: false, dir: "", exportLine: "", reason: "scratch-root-unsupported-mount",
+			detail: `${join(repo, "var", "agent-tmp")} is on the ovnfs mount ${unsupportedMount.mount}, which cannot rename without replacing (RENAME_EXCL ENOTSUP), so a dir made there could not be retired; run omp-kit scratch new from the physical canonical repository${source === null ? "" : ` ${source}`}, not from an ovnfs checkout; nothing was created`,
+			remedy: { kind: "physical-canonical-repo", repo: source, mount: unsupportedMount.mount } };
 	}
 	const seat = deps.callerSeat ? deps.callerSeat() : callerSeat(deps.run);
 	const pid = printDir && seat.agent === null ? printDirOwnerPid(deps.run) : process.pid;
@@ -6359,7 +6444,7 @@ type OwnedScratchMetadata = Pick<OwnedScratchRow, "dir" | "label" | "state" | "b
 
 /**
  * The caller's own scratch dirs across the scratch roots (ompkit-774u.15 C): those whose owner record names the caller's
- * agent and a session it holds, or the caller's exact pid. Read-only; a dir
+ * agent and a session it holds, or, for a caller not naming a session, the caller's exact pid. Read-only; a dir
  * the owner already released is listed as released, a hold as held until its
  * expiry. Dirs of other owners and ancestor/sibling seats never appear.
  * SCRATCHSIBLING1: a dir that records its creator is the creator's alone. The seat's main session also inherits the
@@ -6369,7 +6454,12 @@ type OwnedScratchMetadata = Pick<OwnedScratchRow, "dir" | "label" | "state" | "b
 function disposalOwnerMatches(owner: ScratchOwner, deps: InspectDeps): boolean {
 	// Disposal accounting is exact-seat ownership, not process ancestry. A child
 	// seat must never be charged for a parent or sibling's scratch.
-	if (owner.pid === process.pid) return true;
+	// A spawned census PID can collide with an old PID-only marker. It does
+	// not attest ownership by the OMP session named in the query.
+	if (owner.pid === process.pid) {
+		const caller = deps.callerSeat ? deps.callerSeat() : callerSeat(deps.run);
+		if (caller.own === undefined) return true;
+	}
 	const seat = heldSeat(owner, deps);
 	if (seat === null) return false;
 	const creator = owner.creatorSession;

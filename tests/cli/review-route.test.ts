@@ -60,6 +60,8 @@ async function fixture(agents: string[]) {
 	const env: Record<string, string> = {
 		HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_COUNT: "0",
 		PATH: `${bin}:${process.env.PATH ?? ""}`, AGENT_NAME: BUILDER, BR_REAL: backend,
+		// AMPROBE1: owned scratch would skip shim policy; this workspace keeps the handoff a fleet write.
+		OMP_KIT_CASE_CWD: dir,
 		OMP_KIT_FLEET_ROSTER: join(dir, "roster.json"),
 		REVIEW_ROUTE_SESSION: "fx",
 		AM_FIXTURE_AGENTS: JSON.stringify(agents),

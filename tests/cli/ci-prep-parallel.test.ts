@@ -7,15 +7,15 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
-import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, mutableFixtureRoot, runFixtureAsync } from "./fixture-process.ts";
 
 const root = resolve(import.meta.dir, "../..");
 const scratch = join(root, "var", "agent-tmp");
 mkdirSync(scratch, { recursive: true, mode: 0o700 });
 const created: OwnedTmp[] = [];
 
-function work(label: string): string {
-	const owned = ownedTmp(`ciprep1-${label}`, { root: scratch });
+function work(label: string, workRoot = scratch): string {
+	const owned = ownedTmp(`ciprep1-${label}`, { root: workRoot });
 	created.push(owned);
 	return owned.path;
 }
@@ -25,8 +25,8 @@ function branch(path: string, body: string): string {
 	return path;
 }
 
-async function runJoin(workspace: string, left: string, right: string) {
-	const result = await runFixtureAsync(["sh", join(root, "scripts", "ci-prep-parallel.sh")], {
+async function runJoin(workspace: string, left: string, right: string, advisory: string[] = [], floor_s = 60) {
+	const result = await runFixtureAsync(["sh", join(root, "scripts", "ci-prep-parallel.sh"), ...advisory], {
 		cwd: root,
 		env: {
 			...process.env,
@@ -36,7 +36,7 @@ async function runJoin(workspace: string, left: string, right: string) {
 			PREP_RIGHT_NAME: "bubblewrap (apt)",
 			PREP_LOG_DIR: join(workspace, "logs"),
 		},
-		floor_s: 60,
+		floor_s,
 	});
 	const decoder = new TextDecoder();
 	return { rc: result.rc, out: decoder.decode(result.stdout) + decoder.decode(result.stderr) };
@@ -82,15 +82,39 @@ test("CIPREPPAR1 a failing pinned-tools branch names that side, gates nothing an
 	expect(existsSync(rightRan)).toBe(true);
 }, fixtureDeadlineS(120) * 1000);
 
-test("CIPREPPAR1 a failing apt branch names that side, gates nothing and leaks no child", async () => {
-	const workspace = work("plant-right");
+test("CIPREPPAR1 a failing apt branch reports RED without waiting on the advisory", async () => {
+	const workspace = work("plant-right", mutableFixtureRoot(scratch));
+	const entered = join(workspace, "entered");
+	const held = join(workspace, "held");
+	const made = await runFixtureAsync(["mkfifo", entered, held], { cwd: workspace, floor_s: 5 });
+	expect(made.rc).toBe(0);
 	const leftRan = join(workspace, "left-ran");
-	const left = branch(join(workspace, "left.sh"), `sleep 1\nprintf 'left done\\n' >>"${leftRan}"`);
-	const right = branch(join(workspace, "right.sh"), "echo 'E: Unable to locate package bubblewrap' >&2\nexit 100");
-	const run = await runJoin(workspace, left, right);
-	expect(run.rc).not.toBe(0);
+	const left = branch(join(workspace, "left.sh"), `printf 'left done\\n' >>"${leftRan}"`);
+	const right = branch(join(workspace, "right.sh"), `read -r result <"${entered}"\n[[ "$result" == started ]]\necho 'E: Unable to locate package bubblewrap' >&2\nexit 100`);
+	// Required apt blocks until the advisory is running. Nobody supplies input on held:
+	// the join must terminate the owned child rather than waiting for it to finish.
+	const advisory = branch(join(workspace, "advisory.sh"), `printf 'started\\n' >"${entered}"\nread -r result <"${held}"`);
+	const run = await runJoin(workspace, left, right, ["bash", advisory], 5);
+	expect(run.rc, run.out).toBe(1);
 	expect(run.out).toContain("CIPREPPAR1 FAILED bubblewrap (apt) rc=100");
 	expect(run.out).toContain("Unable to locate package bubblewrap");
 	expect(run.out).not.toContain("CIPREPPAR1 both branches passed");
 	expect(existsSync(leftRan)).toBe(true);
+}, fixtureDeadlineS(120) * 1000);
+
+test("CITSCOVERLAP1 advisory failure preserves its diagnostic and cannot veto the required join", async () => {
+	const workspace = work("advisory", mutableFixtureRoot(scratch));
+	const fifo = join(workspace, "entered");
+	const made = await runFixtureAsync(["mkfifo", fifo], { cwd: workspace, floor_s: 5 });
+	expect(made.rc).toBe(0);
+	// A real handshake: serializing the advisory before or after provisioning prevents both from finishing.
+	const left = branch(join(workspace, "left.sh"), `read -r result <"${fifo}"\n[[ "$result" == started ]]`);
+	const right = branch(join(workspace, "right.sh"), "exit 0");
+	const advisory = branch(join(workspace, "advisory.sh"), `printf 'started\\n' >"${fifo}"\necho 'planted TypeScript error increase' >&2\nexit 23`);
+	const run = await runJoin(workspace, left, right, ["bash", advisory]);
+	expect(run.rc, run.out).toBe(0);
+	expect(run.out).toContain("CIPREPPAR1 finish pinned tools (npm, br) rc=0");
+	expect(run.out).toContain("CITSCOVERLAP1 joined advisory typecheck rc=23");
+	expect(run.out).toContain("planted TypeScript error increase");
+	expect(run.out).toContain("CIPREPPAR1 both branches passed");
 }, fixtureDeadlineS(120) * 1000);

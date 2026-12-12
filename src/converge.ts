@@ -654,6 +654,7 @@ export async function convergePublishedTip(options: { repo: string; sha: string;
 		lock = await takeLockWaiting(repo, options.lockWaitMs ?? 0);
 	} catch (error) {
 		if (error instanceof Refused) {
+			result.state = "REFUSED";
 			result.reason = error.reason;
 			result.conflicts = error.conflicts;
 			return done();
