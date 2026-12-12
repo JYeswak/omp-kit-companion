@@ -4,6 +4,24 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.189] - 2026-12-12
+
+### Added
+
+- An authorized publisher can pass `--no-install --wake-installer` to wake the configured updater as soon as public verification finishes. The existing updater still verifies and installs the release; its periodic check catches missed wakes.
+
+### Changed
+
+- The install check can recognize the exact archive written by the scheduled scratch reaper without trusting other files changed at the same time. It verifies the keeper’s receipt, the watched state root, file contents and identity, and the isolated test’s write fence. Unknown or mismatched writes still fail the check.
+- Plugin relink takes one terminal snapshot per profile instead of two. The postcheck now judges the fresh postimage the receipt already records, so a 24-profile relink launches 48 fewer `omp plugin list` and `omp config get` pairs. Every plan check, lock and policy validation, undo boundary and postimage boundary is unchanged.
+
+### Fixed
+
+- Retrying `omp-kit scratch release ORIGINAL --bin … --now` can finish an interrupted retirement of the same scratch directory. It retains the stage if the original path was reused, the recorded identity changed, a process still uses the tree, or a required retained copy is no longer provable. Older stages without the exact retirement record remain held.
+- `omp-kit land` reads a pull request's CI against the workflows the repository declares in `.omp/pr-ci.json` on `origin/main`, not only one named `ci`, so a repository whose required checks run under another name can land again. A declaration naming a workflow the trunk does not carry reads pending with that name; a malformed declaration reads unavailable; with no declaration the fleet default `ci` applies unchanged. A repository that cannot declare one yet is listed in the kit's own `config/pr-ci-defaults.json`, read from the installed kit so a candidate cannot choose its own gate.
+- Report an unreachable or temporarily undersized release worker as retryable instead of toolchain drift. Missing or mismatched workers still stop qualification without a local fallback, while landing remains independent of qualification.
+- `omp-kit verify` and the `br` pane shim no longer run `am agents show`. Each call copied the retired Agent Mail mailbox (about 125 MB) into a temporary directory, and the copy was left behind whenever the caller's deadline stopped `am` first (68 GB on 2026-12-06). Verify no longer refuses a verifier Agent Mail does not know (`UNJUDGED: Agent Mail cannot verify ...`), and the shim no longer refuses a tracker write for that reason (`BR_SHIM_RESERVATION_UNKNOWN Agent Mail cannot verify ...`); the pane identity (`AGENT_NAME`) is still required. The `OMP_KIT_BR_SHIM_WHOIS_TTL_S` cache is gone with the lookup it cached. A write to an owned native fixture whose caller workspace is explicitly declared (`OMP_KIT_CASE_CWD`) goes straight to `br`. An implicit match (a gate export's scratch, no declared workspace) keeps fleet policy — actor, parent-block, reservations — and still does not ask who the pane is. The shim's reservation conflict read is unchanged.
+
 ## [0.2.188] - 2026-12-12
 
 ### Fixed
