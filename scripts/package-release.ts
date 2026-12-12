@@ -61,7 +61,11 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/ladder.sh", "scripts/test-case-report.sh", "scripts/limit-process-tree.sh", "scripts/rule_pipeline.py", "scripts/rule-class.ts", "scripts/runtime-adapter.sh",
 	"scripts/kitlib-manifest-pack.txt",
 	"scripts/foundations-runtime.mjs",
-	"scripts/check-flywheel-invariants.ts", "scripts/ttsr-harness.ts", "scripts/external-live.mjs", "docs/flywheel-invariants.tsv","scripts/skillpick/common.py","scripts/skillpick/corpus.py","scripts/skillpick/build_index.py","scripts/skillpick/sections.py","scripts/skillpick/query.py","scripts/skillpick/drift.py","scripts/skillpick/frontmatter.py","scripts/skillpick/check_offsets.py"];
+	"scripts/check-flywheel-invariants.ts", "scripts/ttsr-harness.ts", "scripts/external-live.mjs", "docs/flywheel-invariants.tsv","scripts/skillpick/common.py","scripts/skillpick/corpus.py","scripts/skillpick/build_index.py","scripts/skillpick/sections.py","scripts/skillpick/query.py","scripts/skillpick/drift.py","scripts/skillpick/frontmatter.py","scripts/skillpick/check_offsets.py","scripts/autocut.sh","scripts/release-local.sh","scripts/release-train.sh","scripts/release-public-verify.py","scripts/commit-preflight.sh","scripts/release_reuse.py","scripts/devid_release.py","scripts/spawn-smoke.ts","scripts/next-version-advance.sh","scripts/stamp-release-line.sh"];
+// AUTORELEASE1 (ompkit-upgradeloop-qum98.19): exported so a test can assert the install carries every
+// script the release runner executes. The .191 census found release-local.sh, autocut.sh and
+// release-train.sh absent from the shipped root while the live service fetched them from mutable main.
+export const RELEASE_FILES: readonly string[] = files;
 const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"extensions/fleet-guard.ts": "FLEET_GUARD_BUNDLE_FAILED",
 	"extensions/dcg-tool-bridge.ts": "DCG_TOOL_BRIDGE_BUNDLE_FAILED",
