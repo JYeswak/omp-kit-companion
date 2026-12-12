@@ -28,6 +28,22 @@ BEAD_TOKEN = re.compile(r"\b([a-z][a-z0-9]*(?:-[a-z0-9.]+)+)\b")
 SPLIT_TRAILER = re.compile(r"[,;\s]+")
 
 
+def family_of(bead_id: str, known: set[str]) -> str | None:
+    """The bead's parent, from its id prefix, because the tracker does not write `parent_id`.
+
+    Measured on this repository: `parent_id` and `parent` are absent for every bead, so the field was null
+    for all 1,514 commit-carrying beads and a consumer could not tell "no parent" from "not implemented".
+    Ids carry the hierarchy - `ompkit-1ra0d.252.2` belongs to `ompkit-1ra0d` - so the longest known prefix
+    is the parent. One definition, used by the story and by the one-bead extraction.
+    """
+    parts = bead_id.split(".")
+    for cut in range(len(parts) - 1, 0, -1):
+        candidate = ".".join(parts[:cut])
+        if candidate in known:
+            return candidate
+    return None
+
+
 def _git(repo: Path, *args: str) -> str:
     try:
         return bounded.checked(["git", "-C", str(repo), *args], timeout=300)
@@ -137,7 +153,7 @@ def build(repo: Path, beads_path: Path, since: str | None) -> list[dict]:
             "description": (bead.get("description") or "").strip(),
             "status": bead.get("status") or "",
             "labels": sorted(bead.get("labels") or []),
-            "parent": bead.get("parent_id") or bead.get("parent") or None,
+            "parent": bead.get("parent_id") or bead.get("parent") or family_of(bead["id"], known),
             # DEPARC1: the tracker's own typed edges. `discovered-from` says, in the seat's words, "this was
             # found while working on that one" - a written arc edge, not an inference over prose. Measured on
             # this repository's 292 scored defects: of the six whose gold carrier is reachable this way, three

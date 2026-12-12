@@ -44,19 +44,9 @@ def carrier_of(story: list[dict]) -> dict[str, str]:
     return owner
 
 
-def family_of(bead_id: str, names: set[str]) -> str | None:
-    """The epic a bead belongs to, from its own id: ompkit-1ra0d.252.2 -> ompkit-1ra0d.
-
-    The tracker expresses hierarchy through id prefixes rather than `parent_id`, which the story carries as
-    null for every bead. The longest known prefix wins, so a two-segment epic is not mistaken for a one-segment
-    one that happens to share initials.
-    """
-    parts = bead_id.split(".")
-    for cut in range(len(parts) - 1, 0, -1):
-        candidate = ".".join(parts[:cut])
-        if candidate in names:
-            return candidate
-    return None
+# The epic a bead belongs to is the same question the story's `parent` field answers, so it has one
+# definition in extract.py and is imported here rather than copied a second time.
+from extract import family_of  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
