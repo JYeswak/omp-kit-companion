@@ -7,8 +7,13 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathS
 import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
+import { reapVerdictFixtureWorkers } from "./release-verdict-fixture.ts";
 
-afterAll(cleanupAllOwnedTmp);
+const verdictRepos = new Set<string>();
+afterAll(async () => {
+	await reapVerdictFixtureWorkers(verdictRepos);
+	cleanupAllOwnedTmp();
+});
 const kit = resolve(import.meta.dir, "../..");
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
 const startScript = process.env.RELEASE_VERDICT_START_SCRIPT ?? "scripts/release-verdict-start.py";
@@ -19,6 +24,7 @@ async function fixture(failingFrom: number | null, options: { onlyTip?: boolean;
 	const dir = realpathSync(ownedTmp("verdict-batch").path);
 	const work = join(dir, "work"), origin = join(dir, "origin.git"), bin = join(dir, "bin"), scripts = join(work, "scripts");
 	for (const path of [work, bin, scripts]) mkdirSync(path, { recursive: true });
+	verdictRepos.add(work);
 	for (const file of ["pysafe.py", "kitlib_run.py", "kitlib_lock.py", "full-suite-verdict-store.py"])
 		copyFileSync(join(kit, "scripts", file), join(scripts, file));
 	copyFileSync(resolve(kit, startScript), join(scripts, "release-verdict-start.py"));

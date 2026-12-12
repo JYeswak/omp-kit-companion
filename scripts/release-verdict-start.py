@@ -10,7 +10,7 @@ exit code. The existing verdict store remains the only qualification authority.
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -156,16 +156,27 @@ def first_parent(root: Path) -> list[tuple[str, str]]:
     return [(sha, tree) for sha, tree in (line.split() for line in history.splitlines())]
 
 
-def published(root: Path, expected: str | None) -> list[tuple[str, str]]:
+def repo_gone(root: Path) -> bool:
+    if (root / ".git").exists():
+        return False
+    log("repo root gone, exiting")
+    return True
+
+
+def published(root: Path, expected: str | None) -> list[tuple[str, str]] | None:
     until = time.monotonic() + PUBLICATION_S
     while True:
+        if repo_gone(root):
+            return None
         try:
             git(root, "fetch", "-q", "origin", "refs/heads/main:refs/remotes/origin/main", deadline=120)
             rows = first_parent(root)
             if expected is None or any(sha == expected for sha, _ in rows):
                 return rows
-        except RuntimeError:
-            if expected is None or time.monotonic() >= until:
+        except (OSError, RuntimeError) as error:
+            if repo_gone(root):
+                return None
+            if isinstance(error, OSError) or expected is None or time.monotonic() >= until:
                 raise
         if time.monotonic() >= until:
             log(f"{expected} not observed on hosted first-parent main")
@@ -432,8 +443,30 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
     # Bound a detached worker even under continuous ingress. The durable
     # backlog remains eligible for the next land or periodic reconciliation.
     deadline = time.monotonic() + 3 * RUN_S
-    with ThreadPoolExecutor(max_workers=1) as pool:
+
+    def stop_if_repo_gone() -> bool:
+        if not repo_gone(root):
+            return False
+        if active is not None and not active[1].done():
+            # Do not join a judge in a deleted repo. Process exit releases the
+            # lock and the bounded runner's parent-death reaper owns the judge.
+            os._exit(0)
+        return True
+
+    @contextmanager
+    def stop_on_repo_loss():
+        try:
+            yield
+        except (OSError, RuntimeError, sqlite3.Error):
+            # Git or SQLite can fail after the loop's check. Handle repo loss
+            # before the executor's exit joins its judge; keep live-root errors.
+            if not stop_if_repo_gone():
+                raise
+
+    with ThreadPoolExecutor(max_workers=1) as pool, stop_on_repo_loss():
         while time.monotonic() < deadline:
+            if stop_if_repo_gone():
+                return
             finished_sha, finished_evidence = None, None
             tip_read_back = False
             if active is not None and active[1].done():
@@ -502,6 +535,8 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                     # Already settled and read back above (or in the previous wake): nothing to judge.
                     terminal_seen.add(tip_sha)
                 else:
+                    if repo_gone(root):
+                        return
                     active = (tip_sha, pool.submit(judge, root, tip_sha))
                     attempted.add(tip_sha)
                     # WORKERHOLD1b (ompkit-sv861): say what the worker is doing. A judge runs the suite for
@@ -520,6 +555,8 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                         lock.release()
                         return
             time.sleep(1)
+        if stop_if_repo_gone():
+            return
     log("worker deadline reached; unresolved requests remain durable")
 
 
@@ -548,11 +585,19 @@ def main(argv: list[str]) -> int:
         os.nice(10 - priority)
     if quiet and expected is not None:
         log(f"publication wait {quiet}s for {expected}")
-        time.sleep(quiet)
+        quiet_until = time.monotonic() + quiet
+        while (remaining := quiet_until - time.monotonic()) > 0:
+            if repo_gone(root):
+                return 0
+            time.sleep(min(1, remaining))
+    if repo_gone(root):
+        return 0
     state = state_dir(root)
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     scratch_dir(root)
     rows = published(root, expected)
+    if rows is None or repo_gone(root):
+        return 0
     if not rows:
         log(f"reconciliation skipped: no hosted first-parent main rows to qualify"
             + (f" for {expected}" if expected else ""))
