@@ -196,11 +196,23 @@ kitlib_tmp() {
 		*"$KITLIB__TMP_NL"*|*"$(printf '\t')"*|*"$(printf '\r')"*) kitlib__tmp_repo=/ ;;
 	esac
 	kitlib__tmp_created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	# PREFLIGHTLEAK1: the full process record (start and command) when ps can name them, so the scratch
+	# reaper proves the owner dead even after its pid is reused; otherwise the legacy four fields.
+	kitlib__tmp_start=$(LC_ALL=C ps -p "$$" -o lstart= 2>/dev/null) || kitlib__tmp_start=
+	kitlib__tmp_start=$(printf '%s' "$kitlib__tmp_start" | tr '\t\r\n' '   ' | sed 's/^ *//;s/ *$//;s/  */ /g')
+	kitlib__tmp_argv0=$(LC_ALL=C ps -p "$$" -o comm= 2>/dev/null) || kitlib__tmp_argv0=
+	kitlib__tmp_argv0=$(printf '%s' "$kitlib__tmp_argv0" | tr '\t\r\n' '   ' | sed 's/^ *//;s/ *$//')
+	if [ -n "$kitlib__tmp_start" ] && [ -n "$kitlib__tmp_argv0" ]; then
+		kitlib__tmp_owner=$(printf 'pid=%s\nprocess_start=%s\nlabel=%s\nrepo=%s\ncreated_at=%s\nargv0=%s\n' \
+			"$$" "$kitlib__tmp_start" "$2" "$kitlib__tmp_repo" "$kitlib__tmp_created" "$kitlib__tmp_argv0")
+	else
+		kitlib__tmp_owner=$(printf 'pid=%s\nlabel=%s\nrepo=%s\ncreated=%s\n' "$$" "$2" "$kitlib__tmp_repo" "$kitlib__tmp_created")
+	fi
 	if ! (
 		umask 077 &&
 		set -C &&
 		{
-			printf 'pid=%s\nlabel=%s\nrepo=%s\ncreated=%s\n' "$$" "$2" "$kitlib__tmp_repo" "$kitlib__tmp_created"
+			printf '%s\n' "$kitlib__tmp_owner"
 			[ -z "${KITLIB_TMP_BEAD:-}" ] || printf 'bead=%s\n' "$KITLIB_TMP_BEAD"
 		} >"$kitlib__tmp_path/.owner"
 	); then

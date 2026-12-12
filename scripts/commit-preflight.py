@@ -14,21 +14,116 @@ failing file is REFUSED EXPORT_TEST_FAILED naming it. Absent --tests no test run
 would run for the staged paths (scripts/affected-tests.ts) and runs those the same way.
 """
 import argparse
+import atexit
 from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
 from pathlib import Path
+import queue
 import re
+import signal
 import sys
 import shutil
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
-from kitlib_run import exec_current, run
-from kitlib_tmp import owned_tmp
 from disk_admission import admit_expected_bytes, admission_target, DiskAdmissionRefused, tracked_tree_bytes
+from kitlib_proc import safe_pid
+from kitlib_run import exec_current, run
+import kitlib_tmp
+from kitlib_tmp import owned_tmp
+
+# PREFLIGHTLEAK1 (ompkit-h3pto.22): a signal or self-deadline ends this process mid-run, and the
+# export (0.2-1.3 GB) must not survive it. kitlib_run leaves one reaper session per process that
+# owns every running session: its pipe reaches EOF when this process dies however it dies, and
+# the reaper SIGKILLs each session still being written into before the hook retires the dir. A
+# SIGKILLed run traps nothing; its dir keeps the six-field .owner (pid and process_start), which
+# is what the scratch reaper needs to prove the owner dead and reuse it.
+_PROCESSING: set = set()
+_PROCESSING_LOCK = threading.Lock()
+
+
+def _report_stderr(text: str) -> None:
+    try:
+        sys.stderr.write(text)
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+
+
+def _settle_owned(allocate: Callable[[], 'kitlib_tmp.OwnedTmp']) -> str:
+    """Allocate one owned dir that every termination path can retire.
+
+    The dir is allocated in a queue.SimpleQueue for the signal hook: a non-reentrant lock
+    taken twice in the main thread raises there, and with it the cleanup. A dir whose own
+    removal failed stays registered (kitlib_tmp keeps it until it is really gone), so the
+    exit and signal hooks retry it; nothing here may sweep the live registry, which still
+    holds this run's scratch — including the private object store git is using.
+    """
+    box: queue.SimpleQueue = queue.SimpleQueue()
+    # Registered empty BEFORE allocation: the owner record write costs a ``ps`` read, and a
+    # signal in that window must still retire a dir that may already exist.
+    with _PROCESSING_LOCK:
+        _PROCESSING.add(box)
+    try:
+        owned = allocate()
+    except BaseException:
+        with _PROCESSING_LOCK:
+            _PROCESSING.discard(box)
+        raise
+    box.put(owned)
+    return owned.path
+
+
+def _retire_owned() -> None:
+    """Stop this process's child sessions, then retire every owned dir; never raises."""
+    try:
+        import pysafe
+        pysafe.kill_live_groups()
+    except BaseException as error:  # the dir must still be retired when the sweep itself fails
+        _report_stderr('commit-preflight: child session sweep failed: ' + str(error) + '\n')
+    with _PROCESSING_LOCK:
+        boxes = list(_PROCESSING)
+    for box in boxes:
+        try:
+            owned = box.get_nowait()
+        except queue.Empty:
+            continue
+        try:
+            owned.cleanup()
+        except OSError as error:
+            _report_stderr('commit-preflight: owned dir left for the reaper at ' + owned.path + ': ' + str(error) + '\n')
+        with _PROCESSING_LOCK:
+            _PROCESSING.discard(box)
+    kitlib_tmp.cleanup_all_owned_tmp()
+
+
+def _on_terminating_signal(signum: int, frame) -> None:
+    """SIGTERM/SIGINT/SIGHUP: retire every owned dir and re-raise with the default action.
+
+    Registered after kitlib_tmp's own handler, so kitlib_tmp removes the dirs THIS hook is
+    retiring; the hook is what stops the sessions still writing into the export first.
+    """
+    _retire_owned()
+    previous = kitlib_tmp._previous.get(signum)
+    if callable(previous) and previous is not _on_terminating_signal:
+        previous(signum, frame)
+        return
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(safe_pid(os.getpid()), signum)
+
+
+def install_termination_hooks() -> None:
+    """Hook atexit and the kit's three signals once, from the main thread."""
+    atexit.register(_retire_owned)
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        if signal.getsignal(signum) == signal.SIG_IGN:
+            continue
+        signal.signal(signum, _on_terminating_signal)
 
 HERE = Path(__file__).resolve().parent
 OVNFS_CHECKOUT_NAME = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}')
@@ -421,8 +516,8 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
                                    'DISK_ADMISSION_REFUSED: the tracked tree of HEAD could not be measured; nothing was created')
     admit_expected_bytes(admission_target(export_source), expected, env)
     parent.mkdir(parents=True, exist_ok=True)
-    with owned_tmp('commit-preflight-export', root=str(parent), owner_repo=str(export_source)) as owned:
-        return run_export_tests(tests, env, Path(owned), root, workers)
+    return run_export_tests(tests, env, Path(_settle_owned(
+        lambda: owned_tmp('commit-preflight-export', root=str(parent), owner_repo=str(export_source)))), root, workers)
 
 
 def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers: int = 1) -> int:
@@ -577,8 +672,8 @@ def main():
     message = args.message.resolve() if args.message else None
     scratch_root = Path(os.environ.get('TMPDIR') or root / 'var' / 'agent-tmp')
     scratch_root.mkdir(parents=True, exist_ok=True)
-    allocation = owned_tmp('commit-preflight', root=str(scratch_root))
-    scratch = Path(allocation.path)
+    install_termination_hooks()
+    scratch = Path(_settle_owned(lambda: owned_tmp('commit-preflight', root=str(scratch_root))))
     env = dict(os.environ, TMPDIR=str(scratch))
     if args.prepare_fresh_gate:
         env['PYTHONDONTWRITEBYTECODE'] = '1'
@@ -790,7 +885,7 @@ def main():
             print('commit-preflight: message-dependent checks NOT_JUDGED; this is staged-file feedback, not commit admission')
         status = int(failures != 0)
     finally:
-        allocation.cleanup()
+        _retire_owned()
     if status == 0 and caller_cwd is not None:
         # Prepare only after producer cleanup, with the same cwd and standard streams as the caller.
         os.chdir(caller_cwd)

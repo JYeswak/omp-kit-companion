@@ -5,11 +5,12 @@
 // asserting a wrong stamp is still refused EXPORT_TEST_FAILED.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { applyReap, defaultLiveness, defaultRunner, inspectSession } from "../../src/scratch.ts";
+import { isDead, probeIncarnation } from "../../src/kitlib/proc.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { pollUntil } from "../../src/kitlib/poll.ts";
 import { incarnation, probeIncarnation, safePid } from "../../src/kitlib/proc.ts";
@@ -28,6 +29,11 @@ const env: Record<string, string | undefined> = {
 	GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@invalid",
 	GIT_COMMITTER_NAME: "fixture", GIT_COMMITTER_EMAIL: "fixture@invalid",
 	OMP_KIT_GATE_EVENTS_SKIP: "1",
+	// The export is admitted against the volume's free space, so a fixture that needs one must not fail on
+	// the host's own headroom. This is disk-admission.ts's documented test hook (inert without a case root),
+	// not a lowered floor.
+	OMP_KIT_TEST_CASE_CWD: repo,
+	OMP_KIT_TEST_DISK_FREE_BYTES: String(4 * 1024 ** 4),
 };
 const suite = "tests/cli/layout.test.py";
 const exportRoot = join(repo, "var", "agent-tmp");
@@ -255,7 +261,10 @@ test("PREFLIGHTAFFECTED1: --tests affected runs the changed source's importer an
 	expect(empty.out).toMatch(/; 0 export test file\(s\) run; affected selection empty/);
 }, fixtureDeadlineS(300) * 1000);
 
-test.each(["SIGTERM", "SIGKILL"] as const)("PREFLIGHTLEAK1: %s cleans or hands the exact dead owner's export off safely", async (signal) => {
+// PREFLIGHTLEAK1 (ompkit-h3pto.22): every catchable termination retires the export; SIGKILL cannot, and hands
+// the exact dead owner (pid and start) to the reaper instead. Plant: drop the installed hook and the SIGTERM
+// case leaves the export.
+test.each(["SIGTERM", "SIGINT", "SIGHUP", "SIGKILL"] as const)("PREFLIGHTLEAK1: %s cleans or hands the exact dead owner's export off safely", async (signal) => {
 	const ready = join(scratch.path, `${signal}-ready`);
 	const release = join(scratch.path, `${signal}-release`);
 	const done = join(scratch.path, `${signal}-done`);
@@ -306,7 +315,7 @@ test.each(["SIGTERM", "SIGKILL"] as const)("PREFLIGHTLEAK1: %s cleans or hands t
 		const stopped = await exited;
 		if ("error" in stopped) throw stopped.error;
 		expect(stopped.result.rc).toBe(-constants.signals[signal]);
-		if (signal === "SIGTERM") {
+		if (signal !== "SIGKILL") {
 			expect(exportsLeft(), "terminated preflight cannot leave the export owned by an untracked Python child").toEqual([]);
 		} else {
 			const deps = { liveness, run: defaultRunner, home: scratch.path, lsofTimeoutMs: 4000 };
@@ -317,7 +326,15 @@ test.each(["SIGTERM", "SIGKILL"] as const)("PREFLIGHTLEAK1: %s cleans or hands t
 			} finally {
 				closeSync(fd);
 			}
-			expect(held).toMatchObject({ action: "LIVE", reason: "owner-dead-but-open-fds-present", owner: { pid: owner.pid, repo } });
+			// export_tests validates owner_repo as canonical (realpath), so the record names the resolved repo.
+			expect(held).toMatchObject({ action: "LIVE", reason: "owner-dead-but-open-fds-present", owner: { pid: owner.pid, repo: realpathSync(repo) } });
+			// The record carries the incarnation, so the reaper proves the owner dead rather than pid-only.
+			const record = readFileSync(join(dir, ".owner"), "utf8");
+			expect(record).toContain(`pid=${owner.pid}\n`);
+			expect(record).toContain(`process_start=${owner.start}`);
+			expect(record).toContain(`argv0=`);
+			// The reaper's classifier reads a different recorded start as a reused pid, never a dead owner.
+			expect(isDead(await probeIncarnation({ pid: owner.pid, start: "Thu Jan  1 00:00:00 1970" }))).toBe(true);
 			writeFileSync(release, "done\n");
 			const readyToReap = await pollUntil(() => inspectSession(dir, exportRoot, deps),
 				{ deadline_s: fixtureDeadlineS(20), interval_s: 0.25,
