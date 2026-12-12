@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 // from those sections. changelog.d/<bead>.md fragments are this fleet's merge-safe inbox for
 // [Unreleased] (concurrent agents never conflict on one file): `fold` drains them into it.
 type Options =
-	| { mode: "check"; baseRef: string; head: string }
+	| { mode: "check"; baseRef: string; head: string; tagged: boolean }
 	| { mode: "product-beads"; baseRef: string; head: string; baseCommit?: string }
 	| { mode: "fold"; write: boolean }
 	| { mode: "promote"; version: string; date: string; write: boolean }
@@ -43,6 +43,7 @@ type CommitVerdict =
 	| { verdict: "covered"; bead: string; fragment: Fragment }
 	| { verdict: "refused"; reason: string };
 type Git = (args: string[]) => string;
+type MergedPull = (number: string, merge: string) => Promise<unknown>;
 /** One changelog entry: a `- ` line plus its indented continuation lines. */
 type Entry = string[];
 type SectionBody = { comments: string[]; leading: Entry[]; categories: Map<string, Entry[]> };
@@ -71,8 +72,8 @@ class Refusal extends Error {}
 function fail(reason: string): never { throw new Error(reason); }
 function refuse(reason: string): never { throw new Refusal(reason); }
 
-try {
-	run();
+if (import.meta.main) try {
+	await run();
 } catch (error) {
 	const message = error instanceof Error ? error.message : String(error);
 	const bounded = process.argv[2] === "fragment-for" && message.length > FRAGMENT_FOR_MESSAGE_BYTES
@@ -101,7 +102,7 @@ function requireProductBase(git: Git, gitOk: (args: string[]) => boolean, tag: s
 		fail(`RELEASE_BASE_UNVERIFIED: ${tag} at ${base} is not a commit ancestor of ${head}`);
 }
 
-function run(): void {
+async function run(): Promise<void> {
 	const options = parseArguments(process.argv.slice(2));
 	// The history-only floor works in bare mirrors as well as worktrees.
 	const root = options.mode === "product-beads" ? process.cwd() : worktreeRoot();
@@ -142,7 +143,8 @@ function run(): void {
 		if (remaining !== 0) refuse(`RELEASE_PRODUCT_FLOOR: ${beads.length}/${MIN_PRODUCT_BEADS} product beads; land ${remaining} more before cutting`);
 		return;
 	}
-	const history = collectHistory(git, gitRaw, gitOk, base, head, options.baseRef, options.head);
+	const history = await collectHistory(git, gitRaw, gitOk, base, head, options.baseRef, options.head,
+		options.tagged ? githubMergedPulls(git, gitOk) : undefined);
 	console.log(`OK: ${history.mergedPrs.length} merged PRs and ${history.directCommits.length} direct commits have release-note coverage in ${options.baseRef}..${options.head}`);
 	for (const pr of history.mergedPrs) {
 		const fragment = history.byPr.get(pr);
@@ -174,7 +176,7 @@ function parseArguments(args: string[]): Options {
 		const baseRef = requiredValue(values, tagged ? "--base-tag" : "--base-ref", usage);
 		const head = requiredValue(values, "--head", usage);
 		if (tagged) validateBaseTag(baseRef, usage);
-		return { mode, baseRef, head };
+		return { mode, baseRef, head, tagged };
 	}
 	if (mode === "product-beads") {
 		const values = parseFlags(args.slice(1), { "--base-tag": "value", "--head": "value", "--base-commit": "value" }, usage);
@@ -298,17 +300,55 @@ function compareVersions(left: string, right: string): number {
 	return 0;
 }
 
-function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string[]) => boolean, base: string, head: string, baseTag: string, headRef: string): ReleaseHistory {
-	const log = git(["log", "--reverse", "--format=%s", `${base}..${head}`]);
-	const mergedPrs: string[] = [];
-	const seenPrs = new Set<string>();
-	for (const subject of log.split(/\r?\n/).filter(Boolean)) {
+function githubMergedPulls(git: Git, gitOk: (args: string[]) => boolean): MergedPull | undefined {
+	if (!gitOk(["config", "--get", "remote.origin.url"])) return undefined;
+	const remote = git(["config", "--get", "remote.origin.url"]);
+	const prefix = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"].find(value => remote.startsWith(value));
+	const path = prefix && remote.slice(prefix.length);
+	const repo = path?.endsWith(".git") ? path.slice(0, -4) : path;
+	if (!repo || !/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return undefined;
+	return async (number, merge) => {
+		const response = await fetch(`https://api.github.com/repos/${repo}/pulls/${number}`, {
+			headers: { Accept: "application/vnd.github+json" },
+			redirect: "error", signal: AbortSignal.timeout(5000),
+		});
+		if (!response.ok || !response.body) {
+			await response.body?.cancel();
+			return null;
+		}
+		const reader = response.body.getReader();
+		const decoder = new TextDecoder();
+		let body = "", bytes = 0;
+		while (true) {
+			const chunk = await reader.read();
+			if (chunk.done) break;
+			bytes += chunk.value.length;
+			if (bytes > 512 * 1024) {
+				await reader.cancel();
+				return null;
+			}
+			body += decoder.decode(chunk.value, { stream: true });
+		}
+		const pull = JSON.parse(body + decoder.decode()) as { number?: unknown; merged?: unknown; merge_commit_sha?: unknown; title?: unknown;
+			base?: { repo?: { full_name?: unknown } } };
+		return pull?.number === Number(number) && pull.merged === true && pull.merge_commit_sha === merge &&
+			typeof pull.base?.repo?.full_name === "string" && pull.base.repo.full_name.toLowerCase() === repo.toLowerCase()
+			? pull.title : null;
+	};
+}
+
+export async function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string[]) => boolean,
+	base: string, head: string, baseTag: string, headRef: string, lookup?: MergedPull): Promise<ReleaseHistory> {
+	const log = git(["log", "--reverse", "--format=%H%x09%s", `${base}..${head}`]);
+	const seenPrs = new Map<string, string>();
+	for (const row of log.split(/\r?\n/).filter(Boolean)) {
+		const tab = row.indexOf("\t");
+		const subject = row.slice(tab + 1);
 		const match = subject.match(/^Merge pull request #(\d+)\b/) ?? subject.match(/\(#(\d+)\)$/);
 		const pr = match?.[1];
-		if (!pr || seenPrs.has(pr)) continue;
-		seenPrs.add(pr);
-		mergedPrs.push(pr);
+		if (pr && !seenPrs.has(pr)) seenPrs.set(pr, row.slice(0, tab));
 	}
+	const mergedPrs = [...seenPrs.keys()];
 
 	const { fragments, folded } = rangeFragments(git, gitOk, base, base, head, head);
 	const byPr = new Map<string, Fragment>();
@@ -342,12 +382,35 @@ function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string[]) => boolea
 			for (const match of line.matchAll(/\(PR #(\d+)\)/g)) releasedPrs.add(match[1]!);
 		}
 	}
-	for (const pr of mergedPrs) {
+	for (const [pr, merge] of seenPrs) {
 		const fragment = byPr.get(pr);
 		const line = unreleasedByPr.get(pr);
 		if (fragment && line) fail(`merged PR #${pr} has both a changelog.d fragment and a tagged line in CHANGELOG.md ## [Unreleased]`);
-		if (!fragment && !line && !releasedPrs.has(pr))
-			fail(`merged PR #${pr} has no changelog.d fragment or tagged line in CHANGELOG.md ## [Unreleased]`);
+		if (fragment || line || releasedPrs.has(pr)) continue;
+		// Only a tagged release check reads hosted metadata. Incremental land keeps its offline contract.
+		// A later or similarly named fragment cannot vouch for this merge: the squash/merge itself must touch it.
+		if (lookup) {
+			const paths = new Set(git(["diff-tree", "--no-commit-id", "--name-only", "-r",
+				`${merge}^1`, merge, "--", "changelog.d"]).split("\n"));
+			const eligible = fragments.filter(candidate => !candidate.pr && paths.has(candidate.path));
+			if (eligible.length) {
+				let title: unknown;
+				try { title = await lookup(pr, merge); }
+				catch { refuse(`RELEASE_NOTES_PR_UNAVAILABLE: could not verify hosted metadata for PR #${pr} at ${merge}`); }
+				const close = typeof title === "string" && title.startsWith("[ompkit-") ? title.indexOf("]") : -1;
+				const bead = close > 8 && typeof title === "string" && (close === title.length - 1 || title[close + 1] === " ")
+					? title.slice(8, close) : "";
+				if (BEAD_SLUG.test(bead)) {
+					const stem = `changelog.d/${bead}`;
+					const matches = eligible.filter(candidate => candidate.path === `${stem}.md` || candidate.path.startsWith(`${stem}-`));
+					if (matches.length === 1) {
+						byPr.set(pr, matches[0]!);
+						continue;
+					}
+				}
+			}
+		}
+		fail(`merged PR #${pr} has no changelog.d fragment or tagged line in CHANGELOG.md ## [Unreleased]`);
 	}
 	// Allow cleanup of fragments whose PRs are recorded in the base tag; unknown references still fail.
 	const baseReleasedPrs = prsReleasedIn(baseReleaseSection);
@@ -1115,11 +1178,11 @@ function runNotes(root: string, options: Extract<Options, { mode: "notes" }>, gi
 }
 
 /** Render an immutable source range without promoting or rewriting the source tree. */
-function runSourceNotes(root: string, options: Extract<Options, { mode: "source" }>, git: Git, gitRaw: Git, gitOk: (args: string[]) => boolean): void {
+async function runSourceNotes(root: string, options: Extract<Options, { mode: "source" }>, git: Git, gitRaw: Git, gitOk: (args: string[]) => boolean): Promise<void> {
 	const base = git(["rev-parse", "--verify", "--end-of-options", `${options.baseTag}^{commit}`]);
 	const head = git(["rev-parse", "--verify", "--end-of-options", `${options.head}^{commit}`]);
 	if (git(["merge-base", base, head]) !== base) fail("release source must descend from the published notes floor");
-	collectHistory(git, gitRaw, gitOk, base, head, options.baseTag, options.head);
+	await collectHistory(git, gitRaw, gitOk, base, head, options.baseTag, options.head, githubMergedPulls(git, gitOk));
 	const bodies = (ref: string): SectionBody[] => {
 		const text = gitRaw(["show", `${ref}:CHANGELOG.md`]);
 		const section = locateUnreleased(text);
