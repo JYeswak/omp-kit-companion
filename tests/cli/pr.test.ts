@@ -2,6 +2,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { realpathSync } from "node:fs";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { fixture, git } from "./private-index-land.helpers.ts";
 import { prCiForCommit, prOpenCommand, repositoryAt } from "../../src/pr.ts";
@@ -11,7 +12,7 @@ setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
 
 // These tests set seat identity and the gh seam for the process; a later file in the same Bun
 // process (the guard's reservation tests, which read AGENT_NAME) must see the caller's values.
-const SEAM_KEYS = ["AGENT_NAME", "OMP_KIT_GH", "GH_LOG", "GH_SEARCH", "GH_HEAD", "GH_VIEW", "GH_CHECKS", "GH_CREATE_RC", "GH_RUNS", "GH_CHECKRUNS"] as const;
+const SEAM_KEYS = ["AGENT_NAME","OMP_KIT_GH","GH_LOG","GH_SEARCH","GH_HEAD","GH_REFHEAD","GH_SEARCH_RC","GH_VIEW","GH_CHECKS","GH_CREATE_RC","GH_RUNS","GH_CHECKRUNS"] as const;
 const saved = new Map(SEAM_KEYS.map((key) => [key, process.env[key]]));
 afterEach(() => {
 	for (const key of SEAM_KEYS) {
@@ -23,7 +24,7 @@ afterEach(() => {
 
 /** A fake `gh` that answers from files named by the environment, so no test reaches GitHub. Every
  * invocation appends its argv to $GH_LOG, one argument per line between BEGIN/END markers. */
-function fakeGh(fakeBin: string): { log: string; set: (mode: { search?: string; head?: string; view?: string; checks?: string; createRc?: number; runs?: string; checkRuns?: string }) => void } {
+function fakeGh(fakeBin: string): { log: string; set: (mode: { search?: string; head?: string; refForm?: string; searchRc?: number; view?: string; checks?: string; createRc?: number; runs?: string; checkRuns?: string }) => void } {
 	const log = join(fakeBin, "gh.log");
 	const state = join(fakeBin, "gh.state.json");
 	const script = join(fakeBin, "gh");
@@ -48,7 +49,11 @@ if [ "$1" = "api" ]; then
 fi
 case "$*" in
   *"--state all --search"*) cat "$GH_SEARCH" ;;
+  *"--head refs/"*) cat "$GH_REFHEAD" ;;
   *"--head"*) cat "$GH_HEAD" ;;
+  *"--state open --search"*)
+    if [ -n "$GH_SEARCH_RC" ]; then echo "search exploded" >&2; exit "$GH_SEARCH_RC"; fi
+    cat "$GH_SEARCH" ;;
   *) exit 0 ;;
 esac
 `);
@@ -63,12 +68,15 @@ esac
 			process.env.GH_CHECKRUNS = join(fakeBin, "checkruns.json");
 			writeFileSync(join(fakeBin, "search.json"), mode.search ?? "[]");
 			writeFileSync(join(fakeBin, "head.json"), mode.head ?? "[]");
+			writeFileSync(join(fakeBin, "refhead.json"), mode.refForm ?? "[]");
 			writeFileSync(join(fakeBin, "view.json"), mode.view ?? "{}");
 			writeFileSync(join(fakeBin, "checks.json"), mode.checks ?? "[]");
 			writeFileSync(state, "{}");
 			process.env.GH_LOG = log;
 			process.env.GH_SEARCH = join(fakeBin, "search.json");
 			process.env.GH_HEAD = join(fakeBin, "head.json");
+			process.env.GH_REFHEAD = join(fakeBin, "refhead.json");
+			process.env.GH_SEARCH_RC = mode.searchRc === undefined ? "" : String(mode.searchRc);
 			process.env.GH_VIEW = join(fakeBin, "view.json");
 			process.env.GH_CHECKS = join(fakeBin, "checks.json");
 			process.env.GH_CREATE_RC = String(mode.createRc ?? 0);
@@ -120,7 +128,7 @@ test("pr open pushes the exact HEAD to the seat's own wip branch and creates the
 test("pr open updates the existing pull request instead of opening a second one", async () => {
 	const { work, fakeBin } = fixture();
 	const gh = fakeGh(fakeBin);
-	gh.set({ head: '[{"number":41,"url":"https://example.invalid/pr/41"}]' });
+	gh.set({ head: '[{"number":41,"url":"https://example.invalid/pr/41","baseRefName":"main"}]' });
 	process.env.AGENT_NAME = "FoggyValley";
 	writeFileSync(join(work, "feature.txt"), "candidate\n");
 	git(work, ["add", "feature.txt"]);
@@ -254,6 +262,94 @@ test("prCiForCommit classifies green, red, pending, absent and unavailable witho
 	gh.set({ search: withHead(), view: view(), checks: checks([ci("verify", "pass")]) });
 	process.env.OMP_KIT_GH = "/nonexistent/gh";
 	expect(prCiForCommit(work, sha).state).toBe("unavailable");
+	// /var is a symlink to /private/var on macOS; the repository the verb resolved is the same directory.
+	expect(realpathSync(repositoryAt(work) as string)).toBe(realpathSync(work));
+});
+
+test("PRREOPEN1: a pull request found by its short branch is updated, never created again", async () => {
+	const { work, fakeBin } = fixture();
+	const bare = bareOf(work);
+	const gh = fakeGh(fakeBin);
+	process.env.AGENT_NAME = "FoggyValley";
+	writeFileSync(join(work, "feature.txt"), "candidate\n");
+	git(work, ["add", "feature.txt"]);
+	git(work, ["commit", "-q", "-m", "feat: candidate [test]"]);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const withBase = (number: number, base = "main") => JSON.stringify([{ number, url: `https://example.invalid/pull/${String(number)}`, headRefOid: sha, baseRefName: base }]);
+	// The live defect, exactly: asked with the REF form, gh answers [] while the short branch names the live
+	// pull request. The fake holds those two answers apart so the lookup must ask with the short branch.
+	gh.set({ refForm: "[]", head: withBase(141), search: withBase(141), createRc: 0 });
+	const first = await open(work);
+	expect(first.code, JSON.stringify(first)).toBe(0);
+	expect(JSON.stringify(first.data)).toContain('"number":141');
+	expect(readFileSync(join(fakeBin, "gh.log"), "utf8")).not.toContain("create");
+	// The branch query alone must be enough: a just-pushed head may not be findable by commit search yet.
+	// Asking with the ref form (the defect) answers [] here, so only the short branch can find it.
+	gh.set({ refForm: "[]", head: withBase(141), search: "[]" });
+	const byBranchOnly = await open(work);
+	expect(byBranchOnly.code, JSON.stringify(byBranchOnly)).toBe(0);
+	expect(JSON.stringify(byBranchOnly.data)).toContain('"number":141');
+	// An unreadable commit search makes the answer belong to the branch query alone: nothing may be created
+	// and nothing may be edited on that one side of the evidence.
+	gh.set({ refForm: "[]", head: withBase(141), search: "", searchRc: 1 });
+	const halfRead = await open(work);
+	expect(halfRead.code, JSON.stringify(halfRead)).toBe(2);
+	expect(JSON.stringify(halfRead.errors)).toContain("PR_GH_UNAVAILABLE");
+	// Two open pull requests naming the same head is ambiguous: refuse, pick none, edit none.
+	gh.set({ head: JSON.stringify([{ number: 141, url: "u1", baseRefName: "main" }, { number: 142, url: "u2", baseRefName: "main" }]), search: withBase(141) });
+	const ambiguous = await open(work);
+	expect(JSON.stringify(ambiguous.errors)).toContain("PR_AMBIGUOUS");
+	// A match on another base is not this verb's pull request.
+	gh.set({ head: withBase(141, "release"), search: withBase(141, "release") });
+	const wrongBase = await open(work);
+	expect(JSON.stringify(wrongBase.errors)).toContain("PR_BASE_MISMATCH");
+	// REVIEW FINDING 1: `--search <sha>` matches a pull request that merely CONTAINS the commit. A hit whose
+	// own head is another commit belongs to somebody else's pull request and must never be reused.
+	// Round 3 corrected this case: the commit merely SITS INSIDE somebody else's pull request and is not its
+	// head, and nobody has a pull request for our branch, so the verb must create one. Refusing stranded the
+	// first pull request for any commit already contained in another open one, and `--slug` could not help.
+	gh.set({ refForm: "[]", head: "[]", search: JSON.stringify([{ number: 172, url: "u172", baseRefName: "main", headRefOid: "b".repeat(40), headRefName: "wip/otherseat/other-bead" }]), createRc: 0 });
+	const foreign = await open(work);
+	expect(foreign.code, JSON.stringify(foreign)).toBe(0);
+	// The fixture's `pr create` answers with #116; adopting 172 would have shown 172 here.
+	expect(JSON.stringify(foreign.data)).toContain('"number":116');
+	expect(JSON.stringify(foreign.data)).not.toContain('"number":172');
+	// REVIEW FINDING 7 (P2): the same commit, headed by ANOTHER branch. Publishing an identical commit on a
+	// new branch must not adopt that pull request, and must not silently create a second one either.
+	gh.set({ refForm: "[]", head: "[]", search: JSON.stringify([{ number: 172, url: "u172", baseRefName: "main", headRefOid: sha, headRefName: "wip/foggyvalley/ompkit-8kvjj-velocity" }]), createRc: 0 });
+	const sharedCommit = await open(work);
+	expect(sharedCommit.code, JSON.stringify(sharedCommit)).toBe(2);
+	expect(JSON.stringify(sharedCommit.errors)).toContain("wip/foggyvalley/ompkit-8kvjj-velocity");
+	// REVIEW FINDING 8 (P3): a commit hit with no head commit is not identity.
+	gh.set({ refForm: "[]", head: "[]", search: JSON.stringify([{ number: 9, url: "u9", baseRefName: "main", headRefName: "wip/foggyvalley/ompkit-y6j5k.2" }]), createRc: 0 });
+	const headless = await open(work);
+	expect(headless.code, JSON.stringify(headless)).toBe(2);
+	// REVIEW FINDING 2: a stacked pull request contains our commit but is not ours. The branch query names
+	// exactly one, so the refresh must succeed instead of refusing as ambiguous.
+	gh.set({ refForm: "[]", head: withBase(141), search: JSON.stringify([
+		{ number: 141, url: "u141", baseRefName: "main", headRefOid: sha },
+		{ number: 150, url: "u150", baseRefName: "main", headRefOid: "d".repeat(40) },  // stacked ON TOP of us
+		{ number: 146, url: "u146", baseRefName: "main", headRefOid: "c".repeat(40) },
+	]), createRc: 0 });
+	const stacked = await open(work);
+	expect(stacked.code, JSON.stringify(stacked)).toBe(0);
+	expect(JSON.stringify(stacked.data)).toContain('"number":141');
+	// REVIEW FINDING 3: the same pull request reported with two different bases is not one record.
+	gh.set({ refForm: "[]", head: JSON.stringify([{ number: 141, url: "u1", baseRefName: "release" }]),
+		search: JSON.stringify([{ number: 141, url: "u1", baseRefName: "main" }]) });
+	const disagree = await open(work);
+	expect(JSON.stringify(disagree.errors)).toContain("PR_AMBIGUOUS");
+	// REVIEW FINDING 5: a row without a numeric number is a refusal, not a silent skip.
+	gh.set({ refForm: "[]", head: JSON.stringify([{ url: "u1", baseRefName: "main" }]), search: "[]" });
+	const malformed = await open(work);
+	expect(malformed.code, JSON.stringify(malformed)).toBe(2);
+	expect(JSON.stringify(malformed.errors)).toContain("PR_GH_UNAVAILABLE");
+	// No open pull request at all: create is the right act, and it runs exactly once.
+	gh.set({ head: "[]", search: "[]", createRc: 0 });
+	await open(work);
+	const log = readFileSync(join(fakeBin, "gh.log"), "utf8");
+	expect(log).toContain("create");
+	expect(git(bare, ["for-each-ref", "refs/heads/wip"]).trim()).toContain("wip/foggyvalley/ompkit-y6j5k.2");
 	// macOS resolves /var to /private/var, so compare realpaths rather than the literal paths handed in.
 	// repositoryAt may return null when the path is not a repository; realpath it only when it resolved.
 	const resolved = repositoryAt(work);
@@ -283,6 +379,18 @@ function declareOnMain(work: string, body: string, workflowFiles: string[] = [])
 	git(work, ["branch", "-D", "declaration-tmp"]);
 }
 
+/** A candidate cut from the trunk AFTER a declaration, so it carries the gate workflow the trunk declared -
+ * which is what any real land does, and what the closure check now requires. */
+function candidateCarrying(work: string, label: string): string {
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", label, "origin/main"]);
+	writeFileSync(join(work, `${label}.txt`), `${label}\n`);
+	git(work, ["add", `${label}.txt`]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture",
+		"commit", "-q", "-m", `${label} [test]`]);
+	return git(work, ["rev-parse", "HEAD"]).trim();
+}
+
 test("PRWORKFLOWID1: the gate workflow is declared on the trusted base, and a candidate cannot rewrite its own gate", () => {
 	const { work, fakeBin } = fixture();
 	const gh = fakeGh(fakeBin);
@@ -295,8 +403,24 @@ test("PRWORKFLOWID1: the gate workflow is declared on the trusted base, and a ca
 	expect(prCiForCommit(work, sha).state, "no declaration on main: the fleet default gates").toBe("green");
 	// clutterfreespaces.ios' shape: the only workflow is cfs-worker-deploy-checks, declared on main.
 	declareOnMain(work, JSON.stringify({ workflows: ["cfs-worker-deploy-checks"] }), ["cfs-worker-deploy-checks.yml"]);
-	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
-	expect(prCiForCommit(work, sha).state, "a declared non-ci workflow gates the land").toBe("green");
+	const carrying = candidateCarrying(work, "carrying");
+	const carryingHead = () => JSON.stringify([{ number: 7, url: "https://example.invalid/pr/7", headRefOid: carrying }]);
+	const carryingView = () => JSON.stringify({ headRefOid: carrying, baseRefName: "main", url: "https://example.invalid/pr/7" });
+	gh.set({ search: carryingHead(), view: carryingView(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
+	expect(prCiForCommit(work, carrying).state, "a declared non-ci workflow gates the land").toBe("green");
+	// THE REVIEWER'S PLANT: the candidate empties the very workflow it is judged by. Its checks are green, and
+	// without the closure check that green was counted. The gate must read unavailable.
+	writeFileSync(join(work, ".github", "workflows", "cfs-worker-deploy-checks.yml"), "name: cfs-worker-deploy-checks\non: pull_request\njobs: {}\n");
+	git(work, ["add", ".github/workflows/cfs-worker-deploy-checks.yml"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "empty the gate [test]"]);
+	const emptied = git(work, ["rev-parse", "HEAD"]).trim();
+	gh.set({ search: JSON.stringify([{ number: 7, url: "https://example.invalid/pr/7", headRefOid: emptied }]),
+		view: JSON.stringify({ headRefOid: emptied, baseRefName: "main", url: "https://example.invalid/pr/7" }),
+		checks: rows(["cfs-worker-deploy-checks.yml"]) });
+	const edited = prCiForCommit(work, emptied);
+	expect(edited.state, "a candidate that edits its own gate workflow is not green").toBe("unavailable");
+	expect(edited.detail, "and the reason names the workflow file").toContain("cfs-worker-deploy-checks.yml");
+	git(work, ["checkout", "-q", "carrying"]);
 	gh.set({ search: withHead(), view: view(), checks: rows(["ci.yml"]) });
 	const wrongWorkflow = prCiForCommit(work, sha);
 	expect(wrongWorkflow.state, "undeclared workflows are not the gate").toBe("pending");

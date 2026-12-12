@@ -12,7 +12,7 @@ import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { wipBranchFor } from "./wip-branch.ts";
-import { combineVerdicts, dispatchGate, dispatchVerdict } from "./pr-dispatch.ts";
+import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict } from "./pr-dispatch.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
 const decoder = new TextDecoder();
@@ -239,6 +239,141 @@ export function prForCommit(repo: string, sha: string): { pr: number; url: strin
 	return sawOtherHead ? { kind: "absent", moved: true } : { kind: "absent" };
 }
 
+/** The head branch as `gh pr list --head` wants it: short, never the ref form the push names. */
+function shortBranch(branch: string): string {
+	return branch.startsWith("refs/heads/") ? branch.slice("refs/heads/".length) : branch;
+}
+
+export type PrLookup =
+	| { reuse: { number: number; url: string | null } | undefined }
+	| { refusal: CliResult };
+
+/**
+ * PRREOPEN1: find the one open pull request this push should update, or refuse.
+ *
+ * A missing match is not "no pull request" on its own: the branch query and the head-commit query must both
+ * be readable, and the set they agree on must hold at most one record targeting the requested base. Anything
+ * else is a refusal, never a create and never an edit of somebody else's pull request.
+ *
+ * `gh pr list --search <sha>` matches any pull request that CONTAINS the commit, so a hit is only this
+ * push's pull request when its own head is this commit; a stacked pull request (one built on top of this
+ * branch) otherwise looks like a second match and refuses a legitimate refresh, and a commit that merely
+ * appears inside somebody else's branch would hand back their pull request to edit.
+ */
+export function prLookup(repo: string, branch: string, sha: string, base: string): PrLookup {
+	const short = shortBranch(branch);
+	const fields = "number,url,baseRefName,headRefOid,headRefName";
+	const byBranch = gh(repo, ["pr", "list", "--head", short, "--state", "open", "--json", fields]);
+	if (byBranch === null || byBranch.rc !== 0)
+		return { refusal: refusal(2, { code: "PR_GH_UNAVAILABLE", message: `The branch was pushed, but gh could not list pull requests: ${byBranch === null ? "the gh binary could not be started" : decoder.decode(byBranch.stderr).trim().slice(0, 300) || `gh exited ${String(byBranch.rc)}`}`, remediation: "Restore `gh auth` and retry; the pushed branch is untouched and the verb will update the same pull request." }, { branch, sha }) };
+	const branchRows = parseJson(byBranch.stdout);
+	if (!Array.isArray(branchRows))
+		return { refusal: refusal(2, { code: "PR_GH_UNAVAILABLE", message: "gh pr list did not return a JSON array", remediation: "Restore the GitHub CLI and retry; the pushed branch is untouched." }, { branch, sha }) };
+	// The commit query is the belt to the branch query's braces: a pull request whose head GitHub reports
+	// under another ref still names this commit, but only because that commit is IN it.
+	const byCommit = gh(repo, ["pr", "list", "--state", "open", "--search", sha, "--limit", "20", "--json", fields]);
+	if (byCommit === null || byCommit.rc !== 0)
+		return { refusal: refusal(2, { code: "PR_GH_UNAVAILABLE", message: "gh could not search open pull requests for the commit, so the update could not be made unambiguous", remediation: "Restore `gh auth` and retry; nothing was created or edited." }, { branch, sha }) };
+	const commitRows = parseJson(byCommit.stdout);
+	if (!Array.isArray(commitRows))
+		return { refusal: refusal(2, { code: "PR_GH_UNAVAILABLE", message: "gh pr list --search did not return a JSON array", remediation: "Restore the GitHub CLI and retry; nothing was created or edited." }, { branch, sha }) };
+
+	// Malformed is a refusal, not a skip: "both answers must be readable" cannot be satisfied by ignoring the
+	// rows that do not parse, and a skipped row is how a real match disappears.
+	type Row = { number: number; url: string | null; base: string | null };
+	const rowsOf = (raw: unknown[], what: string): Row[] | CliResult => {
+		const out: Row[] = [];
+		for (const item of raw) {
+			const record = rowObject(item);
+			if (record === null || typeof record.number !== "number")
+				return refusal(2, { code: "PR_GH_UNAVAILABLE", message: `gh pr list (${what}) returned a row without a numeric pull request number, so the update could not be made unambiguous`, remediation: "Restore the GitHub CLI and retry; nothing was created or edited." }, { branch, sha });
+			out.push({
+				number: record.number,
+				url: typeof record.url === "string" ? record.url : null,
+				base: typeof record.baseRefName === "string" ? record.baseRefName : null,
+			});
+		}
+		return out;
+	};
+	const branchFound = rowsOf(branchRows, short);
+	if (!Array.isArray(branchFound)) return { refusal: branchFound };
+	const commitFound = rowsOf(commitRows, "commit search");
+	if (!Array.isArray(commitFound)) return { refusal: commitFound };
+
+	const seen = new Map<number, Row>();
+	const conflicts: string[] = [];
+	for (const [rows, what] of [[branchFound, "branch"], [commitFound, "commit"]] as const) {
+		for (const row of rows) {
+			const prior = seen.get(row.number);
+			if (prior !== undefined) {
+				// The same pull request reported with two different bases is evidence the two answers do not
+				// describe one record, so neither is trusted.
+				if (prior.base !== row.base) conflicts.push(`#${String(row.number)} is ${prior.base ?? "(no base)"} by ${what === "commit" ? "branch" : "commit"} and ${row.base ?? "(no base)"} by ${what}`);
+				continue;
+			}
+			seen.set(row.number, row);
+		}
+	}
+	if (conflicts.length > 0)
+		return { refusal: refusal(2, { code: "PR_AMBIGUOUS", message: `The branch and commit queries disagree about the same pull request: ${conflicts.join("; ")}`, remediation: "Retry once the pull request is consistent; nothing was created or edited." }, { branch, sha }) };
+	// The branch query is authoritative: it asks GitHub for the pull requests whose head branch is this one.
+	// A hit the commit search added is only corroboration, and it must describe the same branch and the same
+	// head, or it is somebody else's pull request - a stacked branch, another seat publishing the identical
+	// commit, or a row GitHub did not report a head for. Any of those is a refusal: dropping the hit could
+	// create a duplicate, and keeping it would edit another seat's title and body.
+	const branchNumbers = new Set(branchFound.map((row) => row.number));
+	for (const number of [...seen.keys()]) {
+		if (branchNumbers.has(number)) continue;
+		const head = commitHead(commitRows, number);
+		const headBranch = commitHeadBranch(commitRows, number);
+		if (head === sha && headBranch === short) continue;
+		// Three outcomes, and the difference between them is the whole point of asking twice:
+		//  - the branch query named our pull request: the stray hit is somebody else's (a stacked branch);
+		//    drop it and refresh ours.
+		//  - the hit's head is ANOTHER commit on another branch: it merely contains our commit. Nobody has a
+		//    pull request for our branch, so the verb should create one. Refusing here would strand the first
+		//    PR for any commit that already sits inside somebody else's open PR, and the remediation could
+		//    not fix it: `--slug` renames the branch, and the commit search finds the same PR again.
+		//  - the hit's head IS our commit on another branch (they published the identical commit), or GitHub
+		//    reported no head at all: there is no safe answer. Adopting edits their pull request and creating
+		//    could duplicate one GitHub already holds, so refuse and name what the operator must do.
+		if (branchNumbers.size === 1) { seen.delete(number); continue; }
+		if (head !== null && head !== sha && headBranch !== null) { seen.delete(number); continue; }
+		return {
+			refusal: refusal(2, {
+				code: "PR_AMBIGUOUS",
+				message: `Pull request ${String(number)} carries ${sha.slice(0, 12)} but its head is ${headBranch ?? "(no branch reported)"}${head === null ? " with no head commit" : ""}, not ${short}; refusing to reuse or edit it`,
+				remediation: `Close or reuse pull request ${String(number)}: it already carries ${sha.slice(0, 12)} on ${headBranch ?? "another branch"}. Nothing was created or edited.`,
+			}, { branch, sha }),
+		};
+	}
+	if (seen.size === 0) return { reuse: undefined };
+	if (seen.size > 1)
+		return { refusal: refusal(2, { code: "PR_AMBIGUOUS", message: `${String(seen.size)} open pull requests match ${short} or ${sha.slice(0, 12)}; refusing to pick one`, remediation: "Close the duplicate, or rerun with `--slug` naming a free branch; nothing was created or edited." }, { branch, sha }) };
+	const only = [...seen.values()][0] as Row;
+	if (only.base !== base)
+		return { refusal: refusal(2, { code: "PR_BASE_MISMATCH", message: `Pull request ${String(only.number)} targets ${only.base ?? "(no base)"}, not ${base}`, remediation: "Retarget the pull request, or rerun with `--base` naming its actual base; nothing was created or edited." }, { branch, sha }) };
+	return { reuse: { number: only.number, url: only.url } };
+}
+
+/** The head branch `gh pr list --search` reported for one number, or null when it did not report one. */
+function commitHeadBranch(rows: unknown[], number: number): string | null {
+	for (const item of rows) {
+		const record = rowObject(item);
+		if (record?.number === number && typeof record.headRefName === "string") return record.headRefName;
+	}
+	return null;
+}
+
+/** The head commit `gh pr list --search` reported for one number, or null when it did not report one. */
+function commitHead(rows: unknown[], number: number): string | null {
+	for (const item of rows) {
+		const record = rowObject(item);
+		if (record?.number === number && typeof record.headRefOid === "string") return record.headRefOid;
+	}
+	return null;
+}
+
 /** The pull request's CI conclusion for the exact commit. The verdict is green only when the pull
  * request heads exactly this commit on main and the CI workflow's own checks have all passed: a missing
  * head or base is unavailable, a check from another workflow neither fails nor finishes it, and silence
@@ -304,9 +439,17 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 	// EVERY declared workflow is judged by its own route, whether the declaration is all-PR, all-dispatch or
 	// mixed: reading only the first name let a second declared workflow go unread.
 	if (routes.kind === "routes") {
-		const perRoute = routes.routes.map((route) => route.kind === "dispatch"
-			? dispatchVerdict(repo, sha, route, found.pr, found.url, headBranch)
-			: rollupVerdict(repo, sha, found.pr, found.url, route.workflow));
+		const perRoute = routes.routes.map((route) => {
+			// Both kinds authenticate first: the declaration is read from origin/main, and the workflow file the
+			// run actually executes must be that same file. Without this a candidate that empties its own gate
+			// workflow gets the empty workflow's green checks counted (independent review, PRROUTE-CLOSURE).
+			const untrusted = closureMismatch(repo, route, sha, route.kind === "pr");
+			if (untrusted !== null)
+				return { state: "unavailable" as const, sha, pr: found.pr, url: found.url, detail: untrusted, failed: [] };
+			return route.kind === "dispatch"
+				? dispatchVerdict(repo, sha, route, found.pr, found.url, headBranch)
+				: rollupVerdict(repo, sha, found.pr, found.url, route.workflow);
+		});
 		return combineVerdicts(perRoute);
 	}
 	return rollupVerdict(repo, sha, found.pr, found.url, gate[0] ?? "");
@@ -409,15 +552,14 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 		"landing still goes through `omp-kit land --exact-parent`.",
 	].join("\n");
 	const title = `[${bead}] ${subject}`.slice(0, 240);
-	const existing = gh(repo, ["pr", "list", "--head", branch, "--state", "open", "--json", "number,url"]);
-	if (existing === null || existing.rc !== 0) return refusal(2, { code: "PR_GH_UNAVAILABLE", message: `The branch was pushed, but gh could not list pull requests: ${existing === null ? "the gh binary could not be started" : decoder.decode(existing.stderr).trim().slice(0, 300) || `gh exited ${String(existing.rc)}`}`, remediation: "Restore `gh auth` and retry; the pushed branch is untouched and the verb will update the same pull request." }, { branch, sha });
-	const open = parseJson(existing.stdout);
-	if (!Array.isArray(open)) return refusal(2, { code: "PR_GH_UNAVAILABLE", message: "gh pr list did not return a JSON array", remediation: "Restore the GitHub CLI and retry; the pushed branch is untouched." }, { branch, sha });
-	let reuse: { number: number; url: string | null } | undefined;
-	for (const raw of open) {
-		const record = rowObject(raw);
-		if (record !== null && typeof record.number === "number") { reuse = { number: record.number, url: typeof record.url === "string" ? record.url : null }; break; }
-	}
+	// PRREOPEN1 (ompkit-pr-reopen-edvhm): a create that collides with an existing pull request is a live
+	// defect - `gh pr list --head refs/heads/wip/...` answers [] while the short branch names the pull
+	// request, so the lookup misses, `pr create` runs and GitHub refuses it as a duplicate. Ask by the short
+	// branch AND by the head commit, require the two answers to agree, and refuse an ambiguous or
+	// wrong-base match rather than editing another pull request.
+	const lookup = prLookup(repo, branch, sha, base);
+	if ("refusal" in lookup) return lookup.refusal;
+	const reuse = lookup.reuse;
 	const written = reuse === undefined
 		? gh(repo, ["pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body])
 		: gh(repo, ["pr", "edit", String(reuse.number), "--title", title, "--body", body]);

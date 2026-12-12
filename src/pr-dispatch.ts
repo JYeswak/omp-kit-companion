@@ -264,17 +264,38 @@ function listField(value: unknown, key: string): unknown[] | null {
 
 interface RunRow { id: number; path: string; head_sha: string; conclusion: string | null; status: string; head_branch: string | null; run_number: number; created_at: string }
 
-/** The dispatched run that proves this sha for one workflow path, bound to all of its own check-runs. */
-function dispatchForPath(repo: string, slug: string, sha: string, route: GateRoute, headBranch: string | null): PrCiVerdict {
+/**
+ * Why a workflow path cannot be trusted for `sha`, or null when it can.
+ *
+ * `dispatchForPath` has always done this for a dispatched route. A pull_request route reaches
+ * `rollupVerdict`, which reads `gh pr checks` and nothing else - so a candidate that empties the very workflow
+ * it is judged by still gets that workflow's checks counted, and the module's contract ("the candidate cannot
+ * edit its gate") held only on the rarer route. Both routes use this now.
+ */
+export function closureMismatch(repo: string, route: GateRoute, sha: string, allowMissing = false): string | null {
 	const closure = localClosure(repo, route.path);
-	if ("why" in closure) return { state: "unavailable", sha, pr: null, url: null, detail: closure.why, failed: [] };
+	if ("why" in closure) return closure.why;
 	for (const path of closure.paths) {
 		const trusted = gitOut(repo, ["rev-parse", `origin/main:${path}`]).out.trim();
 		const candidate = gitOut(repo, ["rev-parse", `${sha}:${path}`]);
-		if (trusted === "") return { state: "unavailable", sha, pr: null, url: null, detail: `origin/main has no ${path}, which ${route.path} reaches`, failed: [] };
-		if (candidate.rc !== 0) return { state: "unavailable", sha, pr: null, url: null, detail: `the candidate ${sha.slice(0, 12)} does not carry ${path}`, failed: [] };
-		if (candidate.out.trim() !== trusted) return { state: "unavailable", sha, pr: null, url: null, detail: `${path} differs between origin/main and ${sha.slice(0, 12)}, so the run would be judged by the candidate's own copy`, failed: [] };
+		if (trusted === "") return `origin/main has no ${path}, which ${route.path} reaches`;
+		// A pull_request run executes the workflow from the merge of the head into the base, so a file the
+		// candidate does not carry is the TRUNK'S file that runs - legitimate, and a branch cut before the
+		// trunk gained a workflow must not be refused over it. What is never legitimate is the candidate
+		// carrying a different version of it: that is the candidate editing its own gate.
+		if (candidate.rc !== 0) {
+			if (allowMissing) continue;
+			return `the candidate ${sha.slice(0, 12)} does not carry ${path}`;
+		}
+		if (candidate.out.trim() !== trusted) return `${path} differs between origin/main and ${sha.slice(0, 12)}, so the run would be judged by the candidate's own copy`;
 	}
+	return null;
+}
+
+/** The dispatched run that proves this sha for one workflow path, bound to all of its own check-runs. */
+function dispatchForPath(repo: string, slug: string, sha: string, route: GateRoute, headBranch: string | null): PrCiVerdict {
+	const untrusted = closureMismatch(repo, route, sha);
+	if (untrusted !== null) return { state: "unavailable", sha, pr: null, url: null, detail: untrusted, failed: [] };
 	const runs = ghApi(repo, `repos/${slug}/actions/runs?head_sha=${sha}&event=workflow_dispatch&per_page=30`);
 	if (runs === null || runs.rc !== 0) return { state: "unavailable", sha, pr: null, url: null, detail: "gh api could not list dispatched runs for this commit", failed: [] };
 	let parsed: unknown;
