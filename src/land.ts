@@ -1007,6 +1007,18 @@ function trackedPaths(repo: string, path: string): string[] | null {
 	return result.code === 0 ? result.out.split("\0").filter((entry) => entry.length > 0) : null;
 }
 
+/** PRBRANCH1 bootstrap: J-2026-12-11-34 allows a scoped exception only for a commit no pull request
+ * carries yet, and only when the caller names the decision that authorized it. Free text is not a control:
+ * the value must be a decision-ledger id (J-YYYY-MM-DD-NN), and once a pull request exists for the head the
+ * exception is gone. */
+function prCiBootstrapReason(value: string | true | undefined): { ok: true; id: string } | { ok: false; why: string } {
+	if (value === undefined) return { ok: false, why: "no --allow-absent-pr-ci was passed" };
+	const text = typeof value === "string" ? value.trim() : "";
+	if (!/^J-\d{4}-\d{2}-\d{2}-\d{2}$/.test(text))
+		return { ok: false, why: "the value must be a decision-ledger id (J-YYYY-MM-DD-NN), not a free-text reason" };
+	return { ok: true, id: text };
+}
+
 function refused(code: string, message: string, remediation: string): CliResult {
 	return { code: 1, data: { overall: "REFUSED", check: pushCheckResult("UNRUN", "not_started") }, errors: [{ code, message, remediation }], verification: "NOT_RUN" };
 }
@@ -3673,10 +3685,11 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 			if (prCi.state !== "green") {
 				// J-34: no pull-request CI reading is not a pass. A scoped bootstrap names its reason on the
 				// command line and the reading is kept in the ledger, so the exception is visible afterwards.
-				const bootstrap = typeof request.flags.get("--allow-absent-pr-ci") === "string" ? String(request.flags.get("--allow-absent-pr-ci")).trim() : "";
-				if (bootstrap === "")
-					return refused("LAND_PR_CI_UNAVAILABLE", `No green pull-request CI could be read for ${candidate.slice(0, 12)}: ${prCi.detail}${ledger === null ? "" : ` (recorded at ${ledger})`}`, "Push the candidate with `omp-kit pr open --bead <id>` so hosted CI runs on it and land again; for a deliberate bootstrap, pass `--allow-absent-pr-ci <reason>` and the reading plus the reason are recorded in the ledger. Nothing was created or published.");
-				console.error(`omp-kit land: BOOTSTRAP (J-2026-12-11-34): landing ${candidate.slice(0, 12)} without green pull-request CI (${prCi.state}: ${prCi.detail}); reason: ${bootstrap}${ledger === null ? "" : `; reading at ${ledger}`}`);
+				const bootstrap = prCiBootstrapReason(request.flags.get("--allow-absent-pr-ci"));
+				const scoped = bootstrap.ok && prCi.pr === null;
+				if (!bootstrap.ok || !scoped)
+					return refused("LAND_PR_CI_UNAVAILABLE", `No green pull-request CI could be read for ${candidate.slice(0, 12)}: ${prCi.detail}${ledger === null ? "" : ` (recorded at ${ledger})`}`, `${scoped || !bootstrap.ok ? (bootstrap.ok ? "" : `${bootstrap.why}. `) : "A pull request already carries this head, so the bootstrap exception does not apply. "}Push the candidate with \`omp-kit pr open --bead <id>\` so hosted CI runs on it and land again. The only exception is a commit no pull request carries yet, authorized by \`--allow-absent-pr-ci J-YYYY-MM-DD-NN\` (a decision-ledger id), and the reading plus the id are recorded in the ledger. Nothing was created or published.`);
+				console.error(`omp-kit land: BOOTSTRAP (J-2026-12-11-34, decision ${bootstrap.id}): landing ${candidate.slice(0, 12)} without green pull-request CI (${prCi.state}: ${prCi.detail})${ledger === null ? "" : `; reading at ${ledger}`}`);
 			}
 		}
 		return landExactParentCommand(repo, request, holds);
@@ -3722,10 +3735,10 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 			if (adoptedPrCi.state === "pending")
 				return refused("LAND_PR_CI_PENDING", `The adopted tip ${stranded.candidate.slice(0, 12)} has a pull request whose CI has not concluded: ${adoptedPrCi.detail}${adoptedPrCi.url === null ? "" : ` (${adoptedPrCi.url})`}`, `Wait for that run to conclude and run land again; nothing was created or published.${adoptedLedger === null ? "" : ` The reading is recorded at ${adoptedLedger}.`}`);
 			if (adoptedPrCi.state !== "green") {
-				const bootstrap = typeof request.flags.get("--allow-absent-pr-ci") === "string" ? String(request.flags.get("--allow-absent-pr-ci")).trim() : "";
-				if (bootstrap === "")
-					return refused("LAND_PR_CI_UNAVAILABLE", `No green pull-request CI could be read for the adopted tip ${stranded.candidate.slice(0, 12)}: ${adoptedPrCi.detail}${adoptedLedger === null ? "" : ` (recorded at ${adoptedLedger})`}`, "Push the tip with `omp-kit pr open --bead <id>` so hosted CI runs on it; for a deliberate bootstrap, pass `--allow-absent-pr-ci <reason>`. Nothing was created or published.");
-				console.error(`omp-kit land: BOOTSTRAP (J-2026-12-11-34): adopting ${stranded.candidate.slice(0, 12)} without green pull-request CI (${adoptedPrCi.state}: ${adoptedPrCi.detail}); reason: ${bootstrap}${adoptedLedger === null ? "" : `; reading at ${adoptedLedger}`}`);
+				const bootstrap = prCiBootstrapReason(request.flags.get("--allow-absent-pr-ci"));
+				if (!bootstrap.ok || adoptedPrCi.pr !== null)
+					return refused("LAND_PR_CI_UNAVAILABLE", `No green pull-request CI could be read for the adopted tip ${stranded.candidate.slice(0, 12)}: ${adoptedPrCi.detail}${adoptedLedger === null ? "" : ` (recorded at ${adoptedLedger})`}`, `${bootstrap.ok ? "A pull request already carries this head, so the bootstrap exception does not apply. " : `${bootstrap.why}. `}Push the tip with \`omp-kit pr open --bead <id>\` so hosted CI runs on it. The only exception is a tip no pull request carries yet, authorized by \`--allow-absent-pr-ci J-YYYY-MM-DD-NN\`. Nothing was created or published.`);
+				console.error(`omp-kit land: BOOTSTRAP (J-2026-12-11-34, decision ${bootstrap.id}): adopting ${stranded.candidate.slice(0, 12)} without green pull-request CI (${adoptedPrCi.state}: ${adoptedPrCi.detail})${adoptedLedger === null ? "" : `; reading at ${adoptedLedger}`}`);
 			}
 			let checkPreflight = preparePushCheck(repo, stranded.base);
 			if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
