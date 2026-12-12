@@ -508,7 +508,16 @@ const ciStatusData: DataSchema = { type: "object", required: ["overall"], proper
 	stale_after_ms: { type: "number" },
 	repos: { type: "object" },
 } };
-const loadData: DataSchema = { type: "object", required: ["scope", "overall", "verdict", "sampled_at", "machine", "consumers", "system_groups", "lsp_counts", "heavy_jobs", "contention_streak", "sample_cost_ms", "text"], properties: { scope: { enum: ["load"] }, overall: { enum: ["OK", "CONTENDED"] }, verdict: { enum: ["OK", "CONTENDED"] }, sampled_at: { type: "string" }, machine: { type: "object" }, consumers: { type: "array" }, system_groups: { type: "array" }, lsp_counts: { type: "object" }, heavy_jobs: { type: "array" }, contention_streak: { type: "number" }, sample_cost_ms: { type: "number" }, text: { type: "string" } } };
+const ciCostData: DataSchema = { type: "object", required: ["overall", "month", "included_usd", "threshold_pct", "spent_usd", "pct_of_included", "repos"], properties: {
+	overall: { enum: ["OK", "WARN", "UNAVAILABLE"] },
+	month: { type: "string" },
+	included_usd: { type: "number" },
+	threshold_pct: { type: "number" },
+	spent_usd: { type: "number" },
+	pct_of_included: { type: ["number", "null"] },
+	repos: { type: "array", items: { type: "object" } },
+} };
+const loadData: DataSchema = { type: "object", required: ["scope","overall","verdict","sampled_at","machine","consumers","system_groups","lsp_counts","heavy_jobs","contention_streak","sample_cost_ms","text"], properties: { scope: { enum: ["load"] }, overall: { enum: ["OK", "CONTENDED"] }, verdict: { enum: ["OK", "CONTENDED"] }, sampled_at: { type: "string" }, machine: { type: "object" }, consumers: { type: "array" }, system_groups: { type: "array" }, lsp_counts: { type: "object" }, heavy_jobs: { type: "array" }, contention_streak: { type: "number" }, sample_cost_ms: { type: "number" }, text: { type: "string" } } };
 const scratchReleaseData: DataSchema = { type: "object", required: ["overall", "action", "dir", "changed"], properties: {
 	overall: { enum: ["OK", "CHANGED"] }, action: { enum: ["RELEASED"] }, dir: { type: "string" }, changed: { type: "boolean" },
 	bin: { enum: ["throwaway", "evidence", "promote", null] }, ref: { type: ["string", "null"] },
@@ -1464,6 +1473,11 @@ export const COMMANDS: readonly Command[] = [
 	], example: "omp-kit fleet flush-pending --json", runnable: false, dataSchema: flushPendingData },
 	{ name: "ci", description: "Read-only CI status over tracked repos; never dispatches or reruns", usage: "ci status", flags: [], subcommands: [
 		{ name: "status", description: "Show cached CI status per repo; UNAVAILABLE when the cache is missing or stale", usage: "ci status", flags: [], example: "omp-kit ci status --json", runnable: false, dataSchema: ciStatusData },
+		{ name: "cost", description: "Read-only private-repository compute probe: sum the month's billed CI minutes per job (rounded up as GitHub bills) from the runs and jobs API, price them from the standard-runner rate table, and WARN at 80% of the included amount. Never writes a billing or budget setting", usage: "ci cost --repo OWNER/REPO [--repo OWNER/REPO]... [--included-usd N] [--now ISO8601]", flags: [
+			{ name: "--repo", value: "OWNER/REPO", repeatable: true, description: "A repository to price; repeat for each. A public repository's standard-runner minutes are free" },
+			{ name: "--included-usd", value: "N", description: "Included compute for the month in dollars (default 12, the Free plan's included amount)" },
+			{ name: "--now", value: "ISO8601", description: "The instant the month is measured from; default now" },
+		], example: "omp-kit ci cost --repo owner/repo --json", runnable: false, dataSchema: ciCostData },
 		{ name: "wait", description: "Wait for completed CI from shared cache filesystem events, never GitHub; exits 0 success, 1 non-success, 3 deadline with cache age and last row", usage: "ci wait --repo OWNER/REPO --sha SHA [--workflow NAME] [--since ISO8601] [--timeout-s N]", flags: [
 			{ name: "--repo", value: "OWNER/REPO", description: "Exact cached GitHub repository" },
 			{ name: "--sha", value: "SHA", description: "Commit SHA or hexadecimal prefix of at least 7 characters" },
