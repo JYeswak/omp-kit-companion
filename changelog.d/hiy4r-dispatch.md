@@ -1,0 +1,2 @@
+### Fixed
+- `omp-kit land` can read the proof for a gate workflow that has no `pull_request` trigger, which is how a private repository bounds its billed CI minutes: it takes the newest dispatched run for the exact candidate sha, requires that run's own check-run, and refuses the path when the workflow or any local action it uses differs from `origin/main`, so a candidate cannot edit the judge that gates it.
