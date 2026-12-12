@@ -470,6 +470,23 @@ export class BoardReservations {
 		return fresh;
 	}
 
+	/**
+	 * The journal as `reserveClaims` must see it: every expired or malformed entry removed. Read-only on
+	 * purpose - `journalCreate` owns every write to this file, and a second writer on the read path could drop
+	 * a key another process of the same seat added between this read and its rename. A pruned view is all this
+	 * caller needs, and the next create writes the pruned file anyway.
+	 */
+	private pendingView(profile: string): Record<string, Pending> {
+		const raw = this.readJson<Record<string, Pending>>(this.pendingPath(profile), {});
+		const now = this.now();
+		const kept: Record<string, Pending> = {};
+		for (const [k, v] of Object.entries(raw)) {
+			if (object(v) && typeof v.key === "string" && typeof v.token === "string" && typeof v.text === "string" &&
+				typeof v.lease === "number" && typeof v.at === "number" && now - v.at < PENDING_MAX_AGE_MS) kept[k] = v;
+		}
+		return kept;
+	}
+
 	private journalDrop(profile: string, channel: string, labelPath: string): void {
 		const file = this.pendingPath(profile);
 		const all = this.readJson<Record<string, Pending>>(file, {});
@@ -564,7 +581,13 @@ export class BoardReservations {
 			if (conflicts.length) return empty(conflicts);
 		}
 		if (atomic && work.length) {
-			const pending = this.readJson<Record<string, Pending>>(this.pendingPath(profile), {});
+			// RESERVEJOURNAL1 (ompkit-9gvkn): the journal's own expiry has to be applied HERE. `journalCreate` is
+			// the only other place that prunes, and it runs after this refusal, so a key whose create demonstrably
+			// never landed outlived PENDING_MAX_AGE_MS and blocked its exact path forever - measured on
+			// 2026-12-12: key journalled 22:14:47Z still refused a land at 22:40:09Z when it was 7245 s old,
+			// against a 7200 s window. An expired key is ignored here, so a live unresolved create for the same
+			// path still refuses exactly as LANDHOLDS1 asserts.
+			const pending = this.pendingView(profile);
 			if (work.some((slot) => pending[channel + "\n" + slot.labelPath]))
 				throw new ReservationUnresolved(channel, "a prior create is still unresolved");
 		}
