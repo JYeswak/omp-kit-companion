@@ -650,6 +650,12 @@ def main():
         paths = required(git_read_argv('diff', '--cached', '--name-only', '-z', '--diff-filter=ACMRT'), env).split(b'\0')
         if b'policy/rules.jsonl' in paths:
             rule_schema_advisory(scratch, env)
+        # LEGACYFIXTURE1 (ompkit-774u.9.8): the reverse-patch fixture is a diff against suite-metrics.py,
+        # so a judging-list or tooling edit without a regenerated patch ships a stale legacy judge. Judge
+        # it only when that file is staged, and judge the STAGED bytes (this private index), never the
+        # dirty worktree; routine lands without the path pay nothing.
+        if b'scripts/suite-metrics.py' in paths:
+            checks.append(('legacy-fixture', ['sh', str(HERE / 'check-legacy-fixture.sh')]))
         shell_paths = [os.fsdecode(raw) for raw in paths if raw.endswith((b'.sh', b'.bash'))]
         shell_root = scratch / 'shell'
         if shell_paths:
