@@ -301,15 +301,28 @@ test("land-converge-busy: a land refused for the converge lock defers, retries o
 	const h = await makeHarness();
 	h.mkBead("kit-cb1");
 	const busy = JSON.stringify({ errors: [{ code: "LAND_PUBLICATION_REFUSED", message: "CONVERGE_BUSY: pid 4242 holds the converge lock", remediation: "retry" }] });
-	scriptKit(h, { land: [refused(1, busy)] });
+	const gitLock = JSON.stringify({
+		ok: false,
+		data: { overall: "REFUSED", convergence: { pushed: false, reason: "CONVERGE_REF_LOCKED" } },
+		errors: [{ code: "LAND_PUBLICATION_REFUSED", message: "The exact checked candidate was not published", remediation: "retry" }],
+	});
+	const kit = scriptKit(h, { land: [refused(1, busy), refused(1, gitLock)] });
 	const first = await h.run("run", flags(h, "kit-cb1"));
 	expect(first.data["state"]).toBe("DEFERRED:land-converge-busy");
 	const held = ledgerOf(h, "kit-cb1");
 	expect(held.shas.candidate).toMatch(/^[0-9a-f]{40}$/);
 	expect(held.roles.reviewer.outcome).toBe("APPROVE");
 	expect(noise(h, "kit-cb1")).toBe(0);
+	const gitBlocked = await h.run("run", flags(h, "kit-cb1"));
+	expect(gitBlocked.data["state"]).toBe("DEFERRED:land-converge-busy");
+	const stillHeld = ledgerOf(h, "kit-cb1");
+	expect(stillHeld.deferredFrom).toBe("LANDING");
+	expect(stillHeld.shas.candidate).toBe(held.shas.candidate);
+	expect(stillHeld.reparents).toEqual(held.reparents);
+	expect(noise(h, "kit-cb1")).toBe(0);
 	const done = await h.run("run", flags(h, "kit-cb1"));
 	expect(done.data["state"]).toBe("CLOSED");
+	expect(kit.calls("land")).toBe(3);
 	expect(spawns(h, "kit-cb1", "builder")).toBe(1);
 	expect(spawns(h, "kit-cb1", "reviewer")).toBe(1);
 

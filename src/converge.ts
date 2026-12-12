@@ -496,6 +496,34 @@ function casOwner(text: string, local: LockScope | null): number | "copied" | nu
 function unverifiedLock(detail: string): Refused {
 	return new Refused("CONVERGE_LOCK_UNVERIFIED", [{ path: "", kind: "CONVERGE_LOCK_UNVERIFIED", detail }]);
 }
+type RefStoreShape = { kind: "regular" } | { kind: "absent" } | { kind: "unverified"; detail: string };
+function refStoreShape(path: string): RefStoreShape {
+	let stat: Stats;
+	try { stat = lstatSync(path); }
+	catch (error) {
+		if (errno(error, "ENOENT") || errno(error, "ENOTDIR")) return { kind: "absent" };
+		if (errno(error, "EACCES") || errno(error, "EPERM")) return { kind: "unverified", detail: `${path} cannot be inspected` };
+		throw error;
+	}
+	if (stat.isFile()) return { kind: "regular" };
+	return { kind: "unverified", detail: `${path} is not a regular file` };
+}
+/** Diagnose the observed ref store without following, mutating, or attributing the lock. */
+function refusedRefUpdate(repo: string, ref: string, failure: string): Refused {
+	const common = out(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	const lockPath = join(common, `${ref}.lock`);
+	const observed = failure.split("\n").slice(-4).join(" ").slice(-300) || "git update-ref exited nonzero without a message";
+	const lock = refStoreShape(lockPath);
+	if (lock.kind === "unverified") return unverifiedLock(`Hostile ref lock: ${lock.detail} (${observed})`);
+	if (lock.kind === "regular")
+		return new Refused("CONVERGE_REF_LOCKED", [{
+			path: "", kind: "CONVERGE_REF_LOCKED",
+			detail: `Git could not update the authority ref and ${lockPath} exists (owner unverified; ${observed}). Inspect the lock without deleting it; retry after the contention is resolved.`,
+		}]);
+	const target = refStoreShape(join(common, ref));
+	if (target.kind === "unverified") return unverifiedLock(`Unverified ref store entry: ${target.detail} (${observed})`);
+	return unverifiedLock(`git update-ref failed with no competing ref lock at ${lockPath} (${observed})`);
+}
 function liveOwner(text: string): number | null {
 	const pidText = text.split("\n")[0]?.trim() ?? "";
 	// git_converge.py keeps the same path as JSON {pid,start_time} under a kernel flock and leaves it in place
@@ -551,7 +579,15 @@ function takeLock(repo: string, local: LockScope | null): ConvergeLock {
 			copied = holder === "copied";
 			if (typeof holder === "number") throw new Refused("CONVERGE_BUSY", [{ path: "", kind: "CONVERGE_BUSY", detail: `pid ${holder}` }]);
 		}
-		if (git(repo, ["update-ref", ref, token, previous ?? "0".repeat(token.length)]).code !== 0) { sleep(10); continue; }
+		const update = git(repo, ["update-ref", ref, token, previous ?? "0".repeat(token.length)]);
+		if (update.code !== 0) {
+			// A moved token is a lost CAS and can be retried. An unchanged token
+			// cannot make a possibly stale entry safe to wait on or touch.
+			const reread = git(repo, ["rev-parse", "-q", "--verify", ref]);
+			if (reread.code !== 0 && reread.code !== 1) throw new Error(`git rev-parse lock authority: ${reread.err}`);
+			if ((reread.code === 0 ? reread.out.toString().trim() : null) !== previous) { sleep(10); continue; }
+			throw refusedRefUpdate(repo, ref, update.err);
+		}
 		// A native Git operation can replace a copied ref independently of
 		// this protocol. Do not touch the PID file if our claim was displaced.
 		if (copied) {
@@ -617,7 +653,11 @@ export async function convergePublishedTip(options: { repo: string; sha: string;
 	try {
 		lock = await takeLockWaiting(repo, options.lockWaitMs ?? 0);
 	} catch (error) {
-		if (error instanceof Refused && error.reason === "CONVERGE_BUSY") { result.reason = "CONVERGE_BUSY"; return done(); }
+		if (error instanceof Refused) {
+			result.reason = error.reason;
+			result.conflicts = error.conflicts;
+			return done();
+		}
 		throw error;
 	}
 	try {

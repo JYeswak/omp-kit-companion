@@ -436,6 +436,46 @@ test("a dead CAS owner permits recovery of its interrupted empty PID-file write"
 	git(w.a, "update-ref", "refs/omp-kit/converge-lock", token.stdout.trim()); put(w.a, ".git/git_converge.lock", "");
 	expect((await apply(w)).applied).toBe(true); expect(existsSync(join(w.a, ".git/git_converge.lock"))).toBe(false); expect(git(w.a, "for-each-ref", "--format=%(refname)", "refs/omp-kit/converge-lock")).toBe("");
 });
+// REFLOCK1: <common-git-dir>/refs/omp-kit/converge-lock.lock is a distinct ephemeral
+// artifact with an unknown owner. It is never judged stale from age or blank content and
+// never unlinked; a Git ref lock is a typed refusal, not the kit CAS busy state.
+test("a per-ref Git lock refuses without inference about its owner and preserves local work", async () => {
+	const w = world(); local(w.a, "f1", "kept local work\n"); put(w.a, "f2", "dirty local work\n");
+	const held = join(w.a, ".git/refs/omp-kit/converge-lock.lock");
+	mkdirSync(join(w.a, ".git/refs/omp-kit"), { recursive: true });
+	writeFileSync(held, "held by a competing Git writer\n");
+	const before = state(w.a);
+	const r = await apply(w);
+	// Planted original false outcome: before REFLOCK1 this returned CONVERGE_BUSY
+	// after twenty silent retries and told the caller to wait for a kit publisher.
+	expect(r.reason).toBe("CONVERGE_REF_LOCKED");
+	expect(r.conflicts).toHaveLength(1);
+	expect(r.conflicts[0]?.detail).toContain(held);
+	expect(r.conflicts[0]?.detail).toContain("owner unverified");
+	expect(readFileSync(held, "utf8")).toBe("held by a competing Git writer\n");
+	expect(existsSync(join(w.a, ".git/git_converge.lock"))).toBe(false);
+	expect(git(w.a, "for-each-ref", "--format=%(refname)", "refs/omp-kit/converge-lock")).toBe("");
+	expect(state(w.a)).toEqual(before);
+	expect(read(w.a, "f1")).toBe("kept local work\n");
+	expect(read(w.a, "f2")).toBe("dirty local work\n");
+});
+test("a symlinked per-ref lock is not followed and fails closed without touching its target", async () => {
+	const w = world(); local(w.a, "f1", "local\n");
+	const store = join(w.a, ".git/refs/omp-kit");
+	mkdirSync(store, { recursive: true });
+	const target = join(w.dir, "poison-target");
+	writeFileSync(target, "outside bytes\n");
+	symlinkSync(target, join(store, "converge-lock.lock"));
+	const before = state(w.a);
+	const r = await apply(w);
+	expect(r.reason).toBe("CONVERGE_LOCK_UNVERIFIED");
+	expect(r.conflicts[0]?.detail).toContain("Hostile ref lock");
+	expect(readFileSync(target, "utf8")).toBe("outside bytes\n");
+	expect(readlinkSync(join(store, "converge-lock.lock"))).toBe(target);
+	expect(existsSync(join(w.a, ".git/git_converge.lock"))).toBe(false);
+	expect(git(w.a, "for-each-ref", "--format=%(refname)", "refs/omp-kit/converge-lock")).toBe("");
+	expect(state(w.a)).toEqual(before);
+});
 test("report mode acquires no CAS authority or PID file and changes no refs or index", async () => {
 	const w = world(); remote(w, "f1", "remote\n"); git(w.a, "fetch", "-q", "origin");
 	const refs = git(w.a, "for-each-ref", "--format=%(refname) %(objectname)"), index = readFileSync(join(w.a, ".git/index"));

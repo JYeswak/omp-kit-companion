@@ -63,7 +63,7 @@ const BOARD = refusal(
 );
 const STEP_RED = refusal(
 	"LAND_PUBLICATION_REFUSED",
-	"The exact candidate 05a8d224 did not pass scripts/fresh-gate.sh: RED focused producer_rc=1",
+	"The exact candidate 05a8d224 did not pass scripts/fresh-gate.sh: RED focused producer_rc=1 (test output mentions CONVERGE_REF_LOCKED)",
 );
 
 test("a Board blip at land defers at LANDING and the next tick lands the kept, reviewed candidate", async () => {

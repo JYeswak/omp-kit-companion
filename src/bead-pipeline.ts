@@ -3324,30 +3324,32 @@ interface LandError {
 	remediation: string;
 }
 
-function landErrorsOf(stdout: string): LandError[] {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(stdout);
-	} catch {
-		return [];
-	}
-	const list = (parsed as { errors?: unknown } | null)?.errors;
-	if (!Array.isArray(list)) return [];
+/** Decode typed producer fields separately from diagnostics, which may contain arbitrary test text. */
+function landFailureOf(land: ChildRun): { text: string; refLocked: boolean } {
+	type LandFailureEnvelope = {
+		ok?: unknown;
+		errors?: unknown;
+		data?: { overall?: unknown; convergence?: { reason?: unknown; pushed?: unknown } };
+	};
+	let parsed: LandFailureEnvelope | null = null;
+	try { parsed = JSON.parse(land.stdout) as LandFailureEnvelope | null; }
+	catch { /* Older land invocations may emit text only. */ }
 	const errors: LandError[] = [];
-	for (const entry of list) {
-		if (entry === null || typeof entry !== "object") continue;
-		const row = entry as Record<string, unknown>;
-		if (typeof row["code"] !== "string") continue;
-		errors.push({ code: row["code"], message: typeof row["message"] === "string" ? row["message"] : "", remediation: typeof row["remediation"] === "string" ? row["remediation"] : "" });
+	if (Array.isArray(parsed?.errors)) {
+		for (const entry of parsed.errors) {
+			if (entry === null || typeof entry !== "object") continue;
+			const row = entry as Record<string, unknown>;
+			if (typeof row["code"] !== "string") continue;
+			errors.push({ code: row["code"], message: typeof row["message"] === "string" ? row["message"] : "", remediation: typeof row["remediation"] === "string" ? row["remediation"] : "" });
+		}
 	}
-	return errors;
-}
-
-/** The whole cause of a refused land: every errors[] entry in full (code, message, remediation), else the raw output; never a short slice. */
-function landRefusalText(land: ChildRun): string {
-	const errors = landErrorsOf(land.stdout);
-	if (errors.length > 0) return errors.map((error) => `${error.code}: ${error.message}${error.remediation === "" ? "" : ` (remediation: ${error.remediation})`}`).join(" | ");
-	return `${land.stdout}\n${land.stderr}`.trim().slice(0, 4000);
+	return {
+		text: errors.length > 0 ? errors.map((error) => `${error.code}: ${error.message}${error.remediation === "" ? "" : ` (remediation: ${error.remediation})`}`).join(" | ")
+			: `${land.stdout}\n${land.stderr}`.trim().slice(0, 4000),
+		refLocked: parsed?.ok === false && parsed.data?.overall === "REFUSED" &&
+			parsed.data.convergence?.reason === "CONVERGE_REF_LOCKED" && parsed.data.convergence.pushed === false &&
+			errors.some(error => error.code === "LAND_PUBLICATION_REFUSED"),
+	};
 }
 
 /** Seconds the diagnostic rerun of the fresh gate may take: land's own gate deadline. */
@@ -3859,8 +3861,6 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			const prior: { waitMs: number; qualifyMs: number } = ledger.landTiming ?? { waitMs: hold.waitMs, qualifyMs: 0 };
 			const finishedAt = Date.now();
 			ledger.landTiming = { waitMs: prior.waitMs, qualifyMs: prior.qualifyMs + (finishedAt - qualifyStart) };
-			const refusal = landRefusalText(land);
-			const combined = `${land.stdout}\n${land.stderr}`;
 			if (land.rc === 0) {
 				let landed = "";
 				try {
@@ -3899,14 +3899,15 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 				return null;
 			}
 			ledger.landHadRefusal = true;
-			const upper = combined.toUpperCase();
+			const { text: refusal, refLocked } = landFailureOf(land);
+			const upper = `${land.stdout}\n${land.stderr}`.toUpperCase();
 			// Waits that clear by themselves defer (DEFERRED:land-*) and are retried at the land alone; past PIPELINE_DEFER_MAX_TICKS they end as the old BLOCKED:land-<rc>.
 			const exhausted: PipelineState = `BLOCKED:land-${land.rc ?? "unknown"}`;
 			const waitFor = (code: string, detail: string, blocked: PipelineState = exhausted): PipelineDeferral => new PipelineDeferral({ code, blocked, detail, from: "LANDING" });
 			// A gate that exited 75 on a busy machine never judged the commit.
 			if (/LAND_GATE_TEMPFAIL/.test(upper)) throw waitFor("land-gate-tempfail", `land refused (rc ${String(land.rc)}): ${refusal}`);
-			// Another land holds the repository's converge lock past land's own wait.
-			if (/LAND_PUBLICATION_REFUSED[^]*CONVERGE_BUSY/.test(upper)) throw waitFor("land-converge-busy", `land refused (rc ${String(land.rc)}): ${refusal}`);
+			// Both the kit CAS lease and Git's per-ref lock can block publication without judging the change.
+			if (refLocked || /LAND_PUBLICATION_REFUSED[^]*CONVERGE_BUSY/.test(upper)) throw waitFor("land-converge-busy", `land refused (rc ${String(land.rc)}): ${refusal}`);
 			// GATEUNJUDGED1 (ompkit-loosx): the gate exited non-zero without naming a failing test, so nothing was
 			// judged. The candidate is retried as-is and the bead's rework budget is never charged for it: three such
 			// refusals on 2026-12-09 burned the last rework of candidates that reran GREEN on the same commit.
