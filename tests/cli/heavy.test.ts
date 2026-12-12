@@ -1,19 +1,244 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import process from "node:process";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp";
 import { incarnation, probeIncarnation } from "../../src/kitlib/proc";
 import { run } from "../../src/kitlib/run";
-import { machineLoadBlockReason } from "../../src/heavy.ts";
+import { machineLoadBlockReason, reclaimStaleLock, type LockVerdict } from "../../src/heavy.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { entry, fixture, configure, heavyEnv, invoke, seedJob, QUIET_LOAD, waitForLedgerState, forgeHealthyStatfs } from "./heavy-fixtures.ts";
+
+// HEAVYLOCK1 (ompkit-gkkx3): older releases published the heavy mutex by creating the directory and
+// only then writing its owner.json, so a writer killed in that window stranded a directory with no
+// owner.json that no admission could ever reclaim. A pid above both macOS's 99999 ceiling and Linux's
+// pid_max is absent and ESRCH by construction: the proof the reclaim requires.
+const DEAD_PID = 2_000_000_000;
+const DEAD_START = "Thu Jan  1 00:00:00 2026";
+
+/** A mutex left behind by an older writer: the directory holds only what its files say. */
+function strandedMutex(root: string, entries: Record<string, string>): string {
+	const mutex = join(root, "state", "omp-kit", "load", "mutex");
+	mkdirSync(mutex, { recursive: true, mode: 0o700 });
+	for (const [name, content] of Object.entries(entries)) writeFileSync(join(mutex, name), content, { mode: 0o600 });
+	return mutex;
+}
 
 test.concurrent("machine admission blocks only above 2.5 times the core count", () => {
 	expect(machineLoadBlockReason(80, 32)).toBeNull();
 	expect(machineLoadBlockReason(80.01, 32)).toContain("LOAD1");
 	expect(machineLoadBlockReason(1, 4)).toBeNull();
 });
+
+test.concurrent("HEAVYLOCK1: a mutex stranded by a dead writer is reclaimed and admission proceeds", async () => {
+	const root = fixture();
+	configure(root, { slots: 1, max_wait_s: 5 });
+	const mutex = strandedMutex(root, {
+		[`.owner.json.${DEAD_PID}.deadbeef1234.tmp`]: JSON.stringify({ pid: DEAD_PID, process_start: DEAD_START }),
+	});
+	// A staging sibling the same dead writer abandoned in the old window, old enough to be swept.
+	const staging = `${mutex}.staging-${DEAD_PID}-abcdef12`;
+	mkdirSync(staging, { recursive: true, mode: 0o700 });
+	writeFileSync(join(staging, "owner.json"), JSON.stringify({ pid: DEAD_PID, process_start: DEAD_START }), { mode: 0o600 });
+	const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+	utimesSync(staging, old, old);
+
+	const result = await invoke(root, ["heavy", "--no-wait", "--label", "reclaimed", "--", "sh", "-c", "printf ran"], QUIET_LOAD);
+	expect(result.stderr).not.toContain("RESOURCE_DEFERRED");
+	expect(result.code).toBe(0);
+	expect(result.stdout).toBe("ran");
+	// The stranded directory is gone with its staged owner, and release left no lock behind.
+	expect(existsSync(mutex)).toBe(false);
+	expect(existsSync(staging)).toBe(false);
+}, fixtureDeadlineS() * 1000);
+
+test.concurrent("HEAVYLOCK1: an empty mutex is kept and reported, never reclaimed on age", async () => {
+	const root = fixture();
+	configure(root, { slots: 1, max_wait_s: 1 });
+	// An empty mutex has no provable holder. Age is not proof a writer is gone, so it is kept at
+	// any age and refused by name instead of being waited out as a silent 75.
+	const mutex = strandedMutex(root, {});
+	const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+	utimesSync(mutex, old, old);
+
+	const result = await invoke(root, ["heavy", "--no-wait", "--", "sh", "-c", "printf ran"], QUIET_LOAD);
+	expect(result.code).toBe(1);
+	expect(result.stderr).toContain("REFUSED reason=HEAVY_LOCK_UNOWNED");
+	expect(result.stderr).toContain(mutex);
+	expect(result.stderr).not.toContain("RESOURCE_DEFERRED");
+	expect(existsSync(mutex)).toBe(true);
+}, fixtureDeadlineS() * 1000);
+
+test("HEAVYLOCK1: a reclaim cannot remove a holder that linked in behind it", async () => {
+	const root = fixture();
+	const load = join(root, "state", "omp-kit", "load");
+	mkdirSync(load, { recursive: true, mode: 0o700 });
+	const mutex = join(load, "mutex");
+	const live = await incarnation(process.pid);
+	if (live === null) throw new Error("the test process is not listed by ps");
+	const liveOwner = JSON.stringify({ pid: live.pid, process_start: live.start });
+	writeFileSync(mutex, JSON.stringify({ pid: DEAD_PID, process_start: DEAD_START }), { mode: 0o600 });
+
+	let hookRan = false;
+	const observed: LockVerdict[] = [];
+	// The seam runs where a second reclaimer could have interleaved: after this call re-read the dead
+	// owner and before it removes anything.
+	const verdict = await reclaimStaleLock(mutex, { beforeRemove: async () => {
+		hookRan = true;
+		// Two reclaimers are serialized by the kernel lock this call holds, so the second cannot proceed.
+		observed.push(await reclaimStaleLock(mutex));
+		// Even out of band — the dead lock removed and a live holder linked in its place — the holder
+		// that linked in must survive this call's removal.
+		rmSync(mutex);
+		writeFileSync(mutex, liveOwner, { mode: 0o600 });
+	}});
+	expect(hookRan).toBe(true);
+	expect(observed).toEqual(["owned"]);
+	expect(verdict).toBe("owned");
+	expect(readFileSync(mutex, "utf8")).toBe(liveOwner);
+}, fixtureDeadlineS() * 1000);
+
+test("HEAVYLOCK1: a dead owner is reclaimed in either shape, a live one in neither", async () => {
+	const root = fixture();
+	const load = join(root, "state", "omp-kit", "load");
+	mkdirSync(load, { recursive: true, mode: 0o700 });
+	const deadOwner = JSON.stringify({ pid: DEAD_PID, process_start: DEAD_START });
+	const live = await incarnation(process.pid);
+	if (live === null) throw new Error("the test process is not listed by ps");
+
+	// This release's file shape.
+	const fileMutex = join(load, "mutex");
+	writeFileSync(fileMutex, deadOwner, { mode: 0o600 });
+	expect(await reclaimStaleLock(fileMutex)).toBe("reclaimed");
+	expect(existsSync(fileMutex)).toBe(false);
+	// An older release's directory shape.
+	const dirMutex = join(load, "mutex");
+	mkdirSync(dirMutex, { mode: 0o700 });
+	writeFileSync(join(dirMutex, "owner.json"), deadOwner, { mode: 0o600 });
+	expect(await reclaimStaleLock(dirMutex)).toBe("reclaimed");
+	expect(existsSync(dirMutex)).toBe(false);
+	// A live holder in either shape is left alone.
+	writeFileSync(fileMutex, JSON.stringify({ pid: live.pid, process_start: live.start }), { mode: 0o600 });
+	expect(await reclaimStaleLock(fileMutex)).toBe("owned");
+	expect(existsSync(fileMutex)).toBe(true);
+	rmSync(fileMutex);
+	mkdirSync(dirMutex, { mode: 0o700 });
+	writeFileSync(join(dirMutex, "owner.json"), JSON.stringify({ pid: live.pid, process_start: live.start }), { mode: 0o600 });
+	expect(await reclaimStaleLock(dirMutex)).toBe("owned");
+	expect(existsSync(join(dirMutex, "owner.json"))).toBe(true);
+}, fixtureDeadlineS() * 1000);
+
+test.concurrent("HEAVYLOCK1: an old staging sibling of a foreign shape is kept", async () => {
+	const root = fixture();
+	configure(root, { slots: 1, max_wait_s: 5 });
+	const load = join(root, "state", "omp-kit", "load");
+	mkdirSync(load, { recursive: true, mode: 0o700 });
+	// Names this code never writes: a wrong hex length, non-hex characters, an empty pid, and a
+	// last-temp style name. All are old enough to be swept, and none is a generated staging entry.
+	const foreign = [
+		"mutex.staging-12345-0123456789abcdef",
+		"mutex.staging-12345-ZZZZZZZZ",
+		"mutex.staging--01234567",
+		"mutex.staging-12345-01234567.tmp",
+	].map((name) => join(load, name));
+	const generated = join(load, "mutex.staging-12345-01234567");
+	const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+	for (const sibling of [...foreign, generated]) {
+		writeFileSync(sibling, JSON.stringify({ pid: DEAD_PID, process_start: DEAD_START }), { mode: 0o600 });
+		utimesSync(sibling, old, old);
+	}
+
+	// A clean admission runs and releases the lock; the release sweep is what sees these names.
+	const result = await invoke(root, ["heavy", "--no-wait", "--", "sh", "-c", "printf ran"], QUIET_LOAD);
+	expect(result.code).toBe(0);
+	// Only the exact generated shape is swept; every foreign sibling survives.
+	for (const sibling of foreign) expect(existsSync(sibling)).toBe(true);
+	expect(existsSync(generated)).toBe(false);
+}, fixtureDeadlineS() * 1000);
+
+test.concurrent("HEAVYLOCK1: publication never replaces an existing lock, dir or file", async () => {
+	const root = fixture();
+	configure(root, { slots: 1, max_wait_s: 1 });
+	const live = await incarnation(process.pid);
+	if (live === null) throw new Error("the test process is not listed by ps");
+	const owner = JSON.stringify({ pid: live.pid, process_start: live.start });
+
+	// Older shape: a directory holding owner.json.
+	const dirMutex = strandedMutex(root, { "owner.json": owner });
+	const dirRun = await invoke(root, ["heavy", "--no-wait", "--", "sh", "-c", "printf ran"], QUIET_LOAD);
+	expect(dirRun.code).toBe(75);
+	expect(dirRun.stderr).toContain("state lock is busy");
+	expect(readFileSync(join(dirMutex, "owner.json"), "utf8")).toBe(owner);
+	rmSync(join(dirMutex, "owner.json"));
+	rmdirSync(dirMutex);
+
+	// This release's shape: a regular file holding the same owner JSON.
+	const fileMutex = join(root, "state", "omp-kit", "load", "mutex");
+	writeFileSync(fileMutex, owner, { mode: 0o600 });
+	const fileRun = await invoke(root, ["heavy", "--no-wait", "--", "sh", "-c", "printf ran"], QUIET_LOAD);
+	expect(fileRun.code).toBe(75);
+	expect(fileRun.stderr).toContain("state lock is busy");
+	expect(readFileSync(fileMutex, "utf8")).toBe(owner);
+}, fixtureDeadlineS() * 1000);
+
+test.concurrent("HEAVYLOCK1: readers accept both lock shapes", async () => {
+	const root = fixture();
+	configure(root, { slots: 1, max_wait_s: 5 });
+	const dead = JSON.stringify({ pid: DEAD_PID, process_start: DEAD_START });
+	const load = join(root, "state", "omp-kit", "load");
+	mkdirSync(load, { recursive: true, mode: 0o700 });
+
+	// This release's file shape, dead owner: reclaimed and the command runs.
+	const fileMutex = join(load, "mutex");
+	writeFileSync(fileMutex, dead, { mode: 0o600 });
+	const fileRun = await invoke(root, ["heavy", "--no-wait", "--", "sh", "-c", "printf ran"], QUIET_LOAD);
+	expect(fileRun.stderr).not.toContain("RESOURCE_DEFERRED");
+	expect(fileRun.code).toBe(0);
+	expect(existsSync(fileMutex)).toBe(false);
+
+	// An older release's directory shape, dead owner: reclaimed the same way.
+	const dirMutex = strandedMutex(root, { "owner.json": dead });
+	const dirRun = await invoke(root, ["heavy", "--no-wait", "--", "sh", "-c", "printf ran"], QUIET_LOAD);
+	expect(dirRun.stderr).not.toContain("RESOURCE_DEFERRED");
+	expect(dirRun.code).toBe(0);
+	expect(existsSync(dirMutex)).toBe(false);
+}, fixtureDeadlineS() * 1000);
+
+test.concurrent("HEAVYLOCK1: a mutex staged by a live writer stays held", async () => {
+	const root = fixture();
+	configure(root, { slots: 1, max_wait_s: 1 });
+	const live = await incarnation(process.pid);
+	if (live === null) throw new Error("the test process is not listed by ps");
+	const name = `.owner.json.${live.pid}.0a1b2c3d4e5f.tmp`;
+	const mutex = strandedMutex(root, { [name]: JSON.stringify({ pid: live.pid, process_start: live.start }) });
+
+	const result = await invoke(root, ["heavy", "--no-wait", "--", "sh", "-c", "printf ran"], QUIET_LOAD);
+	expect(result.code).toBe(75);
+	expect(result.stderr).toContain("state lock is busy");
+	// A live writer's staged owner is untouched, and it is still live.
+	expect(existsSync(join(mutex, name))).toBe(true);
+	expect((await probeIncarnation({ pid: live.pid, start: live.start })).state).toBe("live");
+}, fixtureDeadlineS() * 1000);
+
+test.concurrent("HEAVYLOCK1: an unreadable or foreign mutex is kept", async () => {
+	const root = fixture();
+	configure(root, { slots: 1, max_wait_s: 1 });
+	const unreadable = `.owner.json.${DEAD_PID}.badbadbadbad.tmp`;
+	const mutex = strandedMutex(root, { [unreadable]: "{not json" });
+	// No readable writer, so no proof of death: the directory is kept.
+	expect((await invoke(root, ["heavy", "--no-wait", "--", "sh", "-c", "printf ran"], QUIET_LOAD)).code).toBe(75);
+	expect(existsSync(join(mutex, unreadable))).toBe(true);
+
+	// A provably dead staged owner beside any other entry is not ours to delete, and with no owner
+	// of its own the directory cannot be proven held either: it is reported, not waited out.
+	const dead = `.owner.json.${DEAD_PID}.feedfacefeed.tmp`;
+	writeFileSync(join(mutex, "foreign.txt"), "keep me\n", { mode: 0o600 });
+	writeFileSync(join(mutex, dead), JSON.stringify({ pid: DEAD_PID, process_start: DEAD_START }), { mode: 0o600 });
+	const foreign = await invoke(root, ["heavy", "--no-wait", "--", "sh", "-c", "printf ran"], QUIET_LOAD);
+	expect(foreign.code).toBe(1);
+	expect(foreign.stderr).toContain("REFUSED reason=HEAVY_LOCK_UNOWNED");
+	expect(readdirSync(mutex).sort()).toEqual(["foreign.txt", unreadable, dead].sort());
+}, fixtureDeadlineS() * 1000);
 
 test.concurrent("SCANNERADMIT refuses a zero-budget start while GITHUB_ACTIONS bypasses LOAD1", async () => {
 	const root = fixture();

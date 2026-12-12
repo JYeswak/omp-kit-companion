@@ -196,7 +196,11 @@ function heavyQueue(io: OwnershipIo): CensusOutcome {
 		}
 		tally.untrackedRecord(path, since(record) ?? io.mtimeMs(path));
 	};
-	check(join(root, "mutex", "owner.json"), () => null);
+	// HEAVYLOCK1: this release publishes the lock as a regular file holding the owner JSON; a release
+	// before it published a directory holding owner.json. Both are the same record, so the census reads
+	// whichever shape is there rather than dropping the lock from the class.
+	const mutex = join(root, "mutex");
+	check(io.listDir(mutex) === null ? mutex : join(mutex, "owner.json"), () => null);
 	for (const name of io.listDir(join(root, "jobs")) ?? []) if (name.endsWith(".json")) check(join(root, "jobs", name), (record) => isoMs(record.queued_at));
 	return { census: tally.result() };
 }

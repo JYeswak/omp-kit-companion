@@ -167,6 +167,24 @@ test("pid-keyed locks: a dead holder is untracked, a live holder is not, for ntm
 	expect(rowOf(rows, "service-job-claim").census!.oldest_age_s).toBe(5 * 86_400);
 });
 
+test("HEAVYLOCK1: the heavy queue lock is counted in either shape", () => {
+	const home = fixtureHome();
+	const kit = join(home, ".local", "state", "omp-kit");
+	const counts = () => { const census = rowOf(censusOwnership(io(home)), "heavy-queue").census!; return [census.records, census.no_live_owner, census.untracked]; };
+
+	// This release publishes the lock as a regular file holding the owner JSON; a live holder is counted.
+	put(join(kit, "load", "mutex"), JSON.stringify({ pid: LIVE_PID, process_start: "Mon Oct  5 13:27:00 2026" }));
+	expect(counts()).toEqual([1, 0, 0]);
+	// A dead holder in the same shape is counted and untracked.
+	writeFileSync(join(kit, "load", "mutex"), JSON.stringify({ pid: DEAD_PID, process_start: "Mon Oct  5 13:27:00 2026" }));
+	expect(counts()).toEqual([1, 1, 1]);
+
+	// An older release's shape is the same record: a directory holding owner.json.
+	rmSync(join(kit, "load", "mutex"));
+	put(join(kit, "load", "mutex", "owner.json"), JSON.stringify({ pid: DEAD_PID, process_start: "Mon Oct  5 13:27:00 2026" }));
+	expect(counts()).toEqual([1, 1, 1]);
+});
+
 test("harness orphans come from the process table; an unreadable table is UNKNOWN, not zero", () => {
 	const home = fixtureHome();
 	const orphan = { pid: 900, ppid: 1, ageSeconds: 7200, command: "bun mock-model.mjs" };

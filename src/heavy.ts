@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, rmdirSync, statSync, statfsSync, unlinkSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmdirSync, statSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, cpus, loadavg } from "node:os";
-import { basename, delimiter, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { inspectStateRoot } from "./state-root.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
+import { PrivateLockError, tryPrivateLock } from "./kitlib/lock.ts";
 import { incarnation, incarnationSync, isDead, normalizeStart, probeIncarnation, safePid } from "./kitlib/proc.ts";
 import { run } from "./kitlib/run.ts";
 import type { RunTimings } from "./kitlib/run.ts";
@@ -17,6 +18,15 @@ import labelBudgets from "../config/heavy-labels.json";
 const LOAD_PER_CORE_LIMIT = 2.5;
 const STATUS_INTERVAL_MS = 30_000;
 const LOCK_POLL_MS = 100;
+// HEAVYLOCK1: a lock directory is published by renaming a fully written sibling into place, so `mutex`
+// never exists without owner.json. Only the exact names this code generates are ever reclaimed:
+// `mutex.staging-<pid>-<hex>` (LOCK_STAGING_HEX random bytes) and `.owner.json.<pid>.<hex>.tmp`.
+const LOCK_STAGING_PREFIX = ".staging-";
+const LOCK_STAGING_HEX = 8;
+const LOCK_STAGING_MAX_AGE_MS = 3_600_000;
+const LOCK_OWNER_TEMP = /^\.owner\.json\.\d+\.[0-9a-f]+\.tmp$/;
+/** The staging name this code writes, exactly: `.staging-<positive pid>-<LOCK_STAGING_HEX lowercase hex>`. */
+const LOCK_STAGING_NAME = new RegExp(`^\\.staging-[1-9][0-9]*-[0-9a-f]{${LOCK_STAGING_HEX}}$`);
 const QUEUE_POLL_MS = 1_000;
 const MAX_WAIT_SECONDS = 900;
 
@@ -340,47 +350,221 @@ async function readJobs(directory: string): Promise<HeavyJob[]> {
 	return jobs;
 }
 
-function readLockOwner(path: string): { pid: number; process_start: string } | null {
+type LockOwner = { pid: number; process_start: string };
+/** True when two records name the same process incarnation. */
+const sameOwner = (a: LockOwner, b: LockOwner): boolean => a.pid === b.pid && normalizeStart(a.process_start) === normalizeStart(b.process_start);
+
+function parseOwner(text: string): LockOwner | null {
+	let value: unknown;
+	try { value = JSON.parse(text); } catch { return null; }
+	if (typeof value !== "object" || value === null || Array.isArray(value) || !("pid" in value) || !("process_start" in value)) return null;
+	return typeof value.pid === "number" && Number.isInteger(value.pid) && value.pid > 0 && typeof value.process_start === "string" && normalizeStart(value.process_start) !== ""
+		? { pid: value.pid, process_start: value.process_start }
+		: null;
+}
+
+function readOwnerFile(file: string): LockOwner | null {
+	try { return parseOwner(readFileSync(file, "utf8")); } catch { return null; }
+}
+
+/** HEAVYLOCK1: the lock has two shapes. This release publishes a regular FILE holding the owner JSON
+ * (hard-linked into place, which cannot replace); a release before it published a DIRECTORY holding
+ * owner.json. Both are read, so a lock left by either version is judged, never mistaken for free. */
+function readLockOwner(path: string): LockOwner | null {
+	let info;
+	try { info = lstatSync(path); } catch { return null; }
+	if (info.isSymbolicLink()) return null;
+	if (info.isFile()) return readOwnerFile(path);
+	if (info.isDirectory()) return readOwnerFile(join(path, "owner.json"));
+	return null;
+}
+
+/** Every name in a lock directory that is a staged owner a writer left behind, or null when
+ * the directory holds anything else (a live owner, foreign debris): never reclaimed then. */
+function stagedOwnerNames(entries: readonly string[]): string[] | null {
+	if (entries.length === 0) return null;
+	return entries.every((name) => LOCK_OWNER_TEMP.test(name)) ? [...entries] : null;
+}
+
+/** What a lock path says about its holder: a proven owner, nothing provable, or nobody there. */
+export type LockVerdict = "reclaimed" | "owned" | "unowned" | "absent";
+
+/** dev+ino of whatever object occupies the lock path now; null when nothing does. */
+function lockIdentity(path: string): { dev: number; ino: number } | null {
+	try { const info = lstatSync(path); return { dev: info.dev, ino: info.ino }; }
+	catch { return null; }
+}
+
+/** HEAVYLOCK1: the interleave point a test uses to force an order between a reclaim's re-read and its
+ * removal. Production passes nothing, so the seam costs one undefined check. */
+export interface ReclaimSeam { beforeRemove?(): void | Promise<void> }
+
+/** Serializes reclaimers with a kernel flock (kitlib `privateLock`: released by the kernel when the
+ * holder dies, so it can never strand, unlike the lock it guards) and proves, immediately before
+ * acting, that the path still holds the object that was read: same inode, same dead owner. Without
+ * that proof two reclaimers could each see the dead lock, one could unlink it, a live holder could
+ * link in, and the other's unlink would then remove the live holder. */
+async function underReclaimLock(path: string, seam: ReclaimSeam, verify: () => boolean, act: () => void): Promise<LockVerdict> {
+	let lock;
 	try {
-		const value: unknown = JSON.parse(readFileSync(path, "utf8"));
-		if (typeof value !== "object" || value === null || Array.isArray(value) || !("pid" in value) || !("process_start" in value)) return null;
-		return typeof value.pid === "number" && Number.isInteger(value.pid) && value.pid > 0 && typeof value.process_start === "string" && normalizeStart(value.process_start) !== ""
-			? { pid: value.pid, process_start: value.process_start }
-			: null;
-	} catch { return null; }
+		lock = tryPrivateLock({ namespace: "heavy-lock-reclaim", path }, { state_dir: dirname(path) });
+	} catch (error) {
+		// A lock that cannot be taken means no proof of exclusivity, so nothing is removed; a
+		// programming error (a bad namespace, an unsupported platform) stays loud.
+		if (error instanceof PrivateLockError) return "owned";
+		throw error;
+	}
+	// Another reclaimer is mid-removal; the lock is still there, so this attempt defers rather than waits.
+	if (lock === null) return "owned";
+	try {
+		const before = lockIdentity(path);
+		if (before === null) return "absent";
+		if (!verify()) return "owned";
+		await seam.beforeRemove?.();
+		const after = lockIdentity(path);
+		if (after === null || after.dev !== before.dev || after.ino !== before.ino) return "owned";
+		if (!verify()) return "owned";
+		act();
+		return "reclaimed";
+	} catch { return "owned"; }
+	finally { lock.release(); }
 }
 
-async function reclaimStaleLock(path: string): Promise<boolean> {
-	const ownerPath = join(path, "owner.json");
-	const before = readLockOwner(ownerPath);
-	if (!before) return false;
-	if (!isDead(await probeIncarnation({ pid: before.pid, start: before.process_start }))) return false;
-	const current = readLockOwner(ownerPath);
-	if (!current || current.pid !== before.pid || normalizeStart(current.process_start) !== normalizeStart(before.process_start)) return false;
-	try { unlinkSync(ownerPath); rmdirSync(path); return true; }
-	catch { return false; }
+/** HEAVYLOCK1 reclaim, under the same proof the owner path uses: a directory whose only entries are
+ * staged owners of dead writers was stranded by a release that made the directory visible before its
+ * owner.json existed. A live or unknown writer, or any other entry, keeps the lock. */
+async function reclaimStagedOwners(path: string, names: readonly string[], seam: ReclaimSeam): Promise<LockVerdict> {
+	const staged: Array<{ name: string } & LockOwner> = [];
+	for (const name of names) {
+		const record = readOwnerFile(join(path, name));
+		// An unreadable staged owner is a writer mid-write (older releases created the temp before its
+		// bytes existed), so it is a live claim, not proof of death.
+		if (!record) return "owned";
+		if (!isDead(await probeIncarnation({ pid: record.pid, start: record.process_start }))) return "owned";
+		staged.push({ name, pid: record.pid, process_start: record.process_start });
+	}
+	// Re-read each staged owner before acting: a file rewritten since the probe is not ours to delete.
+	const unchanged = (): boolean => staged.every((item) => {
+		const current = readOwnerFile(join(path, item.name));
+		return current !== null && sameOwner(current, item);
+	});
+	return underReclaimLock(path, seam, unchanged, () => {
+		for (const item of staged) unlinkSync(join(path, item.name));
+		rmdirSync(path);
+	});
 }
 
-async function acquireLock(path: string, owner: { pid: number; process_start: string }, deadline: number, noWait: boolean): Promise<boolean> {
-	while (true) {
-		try {
-			mkdirSync(path, { mode: 0o700 });
-			atomicReplaceBytes(join(path, "owner.json"), Buffer.from(`${JSON.stringify(owner)}\n`), { mode: 0o600, durability: "none" });
-			return true;
-		} catch (error) {
-			if (errorCode(error) !== "EEXIST") throw error;
-			if (await reclaimStaleLock(path)) continue;
-			if (noWait || Date.now() >= deadline) return false;
-			await Bun.sleep(Math.min(LOCK_POLL_MS, Math.max(1, deadline - Date.now())));
-		}
+/** Removes a dead owner's lock in either shape, under the reclaim lock and only while the path still
+ * holds the very object whose owner was read. */
+async function removeLockedPath(path: string, before: LockOwner, seam: ReclaimSeam): Promise<LockVerdict> {
+	const unchanged = (): boolean => {
+		const current = readLockOwner(path);
+		return current !== null && sameOwner(current, before);
+	};
+	return underReclaimLock(path, seam, unchanged, () => {
+		const info = lstatSync(path);
+		if (info.isFile()) unlinkSync(path);
+		else { unlinkSync(join(path, "owner.json")); rmdirSync(path); }
+	});
+}
+
+/** Classifies a held lock, reclaiming only what incarnation proves dead. An empty or unreadable lock
+ * has no provable holder: it is `unowned`, never reclaimed on age (age is not proof a writer is gone). */
+export async function reclaimStaleLock(path: string, seam: ReclaimSeam = {}): Promise<LockVerdict> {
+	let info;
+	try { info = lstatSync(path); } catch { return "absent"; }
+	if (info.isSymbolicLink()) return "unowned";
+	const owner = readLockOwner(path);
+	if (owner) {
+		if (!isDead(await probeIncarnation({ pid: owner.pid, start: owner.process_start }))) return "owned";
+		return removeLockedPath(path, owner, seam);
+	}
+	if (!info.isDirectory()) return "unowned";
+	let entries: string[];
+	try { entries = readdirSync(path); } catch { return "unowned"; }
+	const names = stagedOwnerNames(entries);
+	if (names === null) return "unowned";
+	return reclaimStagedOwners(path, names, seam);
+}
+
+/** Removes a staging entry this function created, in either shape; never recurses into anything else. */
+function discardStaging(staging: string): void {
+	try {
+		const info = lstatSync(staging);
+		if (info.isDirectory()) {
+			try { unlinkSync(join(staging, "owner.json")); } catch { /* A partial stage has no owner file. */ }
+			rmdirSync(staging);
+		} else unlinkSync(staging);
+	} catch { /* Leftover stage entries are swept by age, never fatal. */ }
+}
+
+/** Publishes the lock by hard-linking a fully written staging FILE into place. `link(2)` is atomic
+ * and never replaces: it fails EEXIST whether the target is an older release's directory or a newer
+ * file, so two writers — of either version — exclude each other with no check-then-act window. */
+function publishLock(path: string, owner: LockOwner): "published" | "held" | "retry" {
+	const staging = `${path}${LOCK_STAGING_PREFIX}${owner.pid}-${randomUUID().slice(0, LOCK_STAGING_HEX)}`;
+	try {
+		writeFileSync(staging, `${JSON.stringify(owner)}\n`, { mode: 0o600, flag: "wx" });
+	} catch (error) {
+		// A name collision costs one retry; anything else is a real failure.
+		if (errorCode(error) === "EEXIST") return "retry";
+		throw error;
+	}
+	try {
+		linkSync(staging, path);
+		return "published";
+	} catch (error) {
+		const code = errorCode(error);
+		if (code === "EEXIST") return "held";
+		if (code === "ENOENT") return "retry";
+		throw error;
+	} finally {
+		try { unlinkSync(staging); } catch { /* Swept as a leftover if it outlives us. */ }
 	}
 }
 
-function releaseLock(path: string, owner: { pid: number; process_start: string }): void {
-	const ownerPath = join(path, "owner.json");
-	const current = readLockOwner(ownerPath);
-	if (!current || current.pid !== owner.pid || normalizeStart(current.process_start) !== normalizeStart(owner.process_start)) return;
-	try { unlinkSync(ownerPath); rmdirSync(path); } catch { /* A stale lock is reclaimed by the next bounded admission attempt. */ }
+/** Older releases left a staging entry behind when a writer died between its creation and its link.
+ * Such an entry is inert (nothing reads it), so the sweep is bounded by age and best effort — and by
+ * name: only the exact shape this code generates is ever touched. */
+function sweepAbandonedStaging(path: string): void {
+	const parent = dirname(path);
+	let entries: string[];
+	try { entries = readdirSync(parent); } catch { return; }
+	const prefix = `${basename(path)}${LOCK_STAGING_PREFIX}`;
+	const cutoff = Date.now() - LOCK_STAGING_MAX_AGE_MS;
+	for (const name of entries) {
+		if (!name.startsWith(prefix) || !LOCK_STAGING_NAME.test(name.slice(basename(path).length))) continue;
+		const staging = join(parent, name);
+		try { if (statSync(staging).mtimeMs > cutoff) continue; } catch { continue; }
+		discardStaging(staging);
+	}
+}
+
+async function acquireLock(path: string, owner: LockOwner, deadline: number, noWait: boolean): Promise<"acquired" | "busy" | "unowned"> {
+	while (true) {
+		const attempt = publishLock(path, owner);
+		if (attempt === "published") return "acquired";
+		if (attempt === "held") {
+			const verdict = await reclaimStaleLock(path);
+			if (verdict === "reclaimed" || verdict === "absent") continue;
+			// A lock nobody can prove a holder for is reported, never waited out: no deadline heals it.
+			if (verdict === "unowned") return "unowned";
+		}
+		if (noWait || Date.now() >= deadline) return "busy";
+		await Bun.sleep(Math.min(LOCK_POLL_MS, Math.max(1, deadline - Date.now())));
+	}
+}
+
+function releaseLock(path: string, owner: LockOwner): void {
+	const current = readLockOwner(path);
+	if (!current || !sameOwner(current, owner)) return;
+	try {
+		let info;
+		try { info = lstatSync(path); } catch { info = null; }
+		if (info?.isFile()) unlinkSync(path);
+		else if (info?.isDirectory()) { unlinkSync(join(path, "owner.json")); rmdirSync(path); }
+	} catch { /* A stale lock is reclaimed by the next bounded admission attempt. */ }
+	sweepAbandonedStaging(path);
 }
 
 function writeJob(directory: string, job: HeavyJob): void {
@@ -618,7 +802,13 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 				config = { ...config, disk_observer: fresh.disk_observer, disk_floor_pct: fresh.disk_floor_pct, sbh_deadline_s: fresh.sbh_deadline_s };
 			}
 			const acquired = await acquireLock(storage.lock, owner, deadline, options.noWait);
-			if (!acquired) {
+			// HEAVYLOCK1: a lock with no provable holder cannot be waited out — no deadline makes it
+			// readable — so it is refused by name for the doctor and the chief instead of a silent 75.
+			if (acquired === "unowned") {
+				process.stderr.write(`heavy: REFUSED reason=HEAVY_LOCK_UNOWNED path=${storage.lock}: the heavy queue lock exists but holds no provable owner, so no holder can be proven dead; remove it by hand only if no heavy process is running\n`);
+				return 1;
+			}
+			if (acquired !== "acquired") {
 				const reason = options.noWait ? "state lock is busy" : "timed out waiting for the state lock";
 				process.stderr.write(`RESOURCE_DEFERRED: ${reason}\n`);
 				process.stderr.write(`deferred: ${reason}\n`);
@@ -735,9 +925,9 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 	}
 }
 
-async function removeQueuedJob(storage: { jobs: string; lock: string }, id: string, owner: { pid: number; process_start: string }): Promise<void> {
+async function removeQueuedJob(storage: { jobs: string; lock: string }, id: string, owner: LockOwner): Promise<void> {
 	const deadline = Date.now() + 5_000;
-	if (!await acquireLock(storage.lock, owner, deadline, false)) return;
+	if (await acquireLock(storage.lock, owner, deadline, false) !== "acquired") return;
 	try { removeJob(storage.jobs, id); }
 	finally { releaseLock(storage.lock, owner); }
 }
