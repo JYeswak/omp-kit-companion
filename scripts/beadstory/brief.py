@@ -99,10 +99,12 @@ def card(repo: Path, story: list[dict], signals: list[dict], bead_id: str, limit
     prior = prior_art(repo, artifact, history, known, limit)
 
     rows = []
-    # The bead's OWN signals count. They were never consulted, so a bead whose commit was reverted warned
-    # about nothing unless some unrelated earlier artifact happened to carry a warning class.
-    warnings: set[str] = {signal for signal in carried.get(f"bead:{bead_id}", set())
-                          if signal in WARNING_SIGNALS}
+    # The bead's OWN signals are surfaced, but they are NOT "would have warned": a `rework` or `revert` is
+    # derived from this bead's commits after the fact (signals.py), so it cannot be evidence available before
+    # the work started. Mixing them into `warnings` conflated post-hoc outcome with prior warning and also made
+    # `measure()` - which reads only nominated prior artifacts - stop describing what the cards print.
+    own = sorted(carried.get(f"bead:{bead_id}", set()))
+    warnings: set[str] = set()
     for row in prior["prior"]:
         bead = owner.get(row["sha"])
         flags = sorted(carried.get(f"bead:{bead}", set())) if bead else []
@@ -123,6 +125,7 @@ def card(repo: Path, story: list[dict], signals: list[dict], bead_id: str, limit
         "paths": prior["paths"],
         "prior": rows,
         "truncated": prior["truncated"],
+        "own_signals": own,
         "warns": bool(warnings),
         "warning_signals": sorted(warnings),
     }
@@ -218,6 +221,12 @@ def render(payload: dict) -> str:
             lines.append(f"      {', '.join(row['paths'][:3])}")
     if payload["truncated"]:
         lines.append(f"  ({payload['truncated']} more not shown)")
+    # The bead's own outcome, kept apart from the prior-art verdict on purpose: a revert or rework is known only
+    # after this bead's commits exist, so it is a fact about what happened here, not a warning that was
+    # available before the work began.
+    if payload.get("own_signals"):
+        lines.append("  this bead's own outcome: " + ", ".join(payload["own_signals"])
+                     + " (post-hoc, not a prior warning)")
     # "no" covered three different states and read as one: a bead that named no path (so nothing was looked
     # up), a bead whose paths have no earlier add (looked up, nothing there), and a bead with prior art that
     # carried no warning class. On this repository 54% of cards were the first case, so summing "no" gave a

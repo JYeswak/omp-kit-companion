@@ -27,9 +27,9 @@ import brief as B  # noqa: E402
 import precursors as P  # noqa: E402
 
 SCHEMA = "beadstory.extract.v1"
-# `revert` belongs here for the same reason as in brief.py: it is a warning about the work, not a footnote, and
-# leaving it out made a reverted bead's card read as if nothing had gone wrong.
-WARNING_SIGNALS = ("rework", "revert", "supersede", "hidden_failure", "landed_unsigned")
+# One definition, in brief.py: two copies of this tuple could drift and then the card and the extraction would
+# classify the same signal differently.
+WARNING_SIGNALS = B.WARNING_SIGNALS
 CONTEXT_SIGNALS = ("hot_file",)
 
 

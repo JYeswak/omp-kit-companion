@@ -291,8 +291,13 @@ def main() -> int:
           "WOULD HAVE WARNED: no\n" not in text_all)
     # `revert` is the loudest "this went wrong" the arc records and it used to reach only signals.jsonl, so a
     # reverted bead's card read as if nothing had happened. Assert it on the card, not on the raw signal file.
-    check("PLANT a reverted bead's card reports the revert as a warning",
-          "WOULD HAVE WARNED: revert" in text_all)
+    # Visible, but NOT under "WOULD HAVE WARNED": a revert is derived from this bead's own commit after the
+    # fact, so counting it as a prior-art warning conflated outcome with hindsight. Both halves are asserted
+    # so the placement cannot drift back.
+    check("PLANT a reverted bead's own outcome is visible on its card",
+          "this bead's own outcome: revert" in text_all)
+    check("PLANT a bead's own revert is not reported as a prior-art warning",
+          "WOULD HAVE WARNED: revert" not in text_all)
 
     started = time.perf_counter()
     run("extract.py", "--repo", str(work), "--out", str(story), "--json")
