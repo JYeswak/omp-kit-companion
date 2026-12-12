@@ -80,8 +80,15 @@ function pinnedGate(dir: string): string {
 		copyTreeSync(join(root, name), target);
 	}
 	const policy = readFileSync(join(root, "scripts/fixed-env.sh"), "utf8");
-	if (!policy.includes('\nPATH="')) throw new Error("fixed-env.sh PATH line moved");
-	writeFileSync(join(copy, "scripts/fixed-env.sh"), policy.replace('\nPATH="', `\nPATH="${join(dir, "bin")}:`));
+	// TOOL1 left fixed-env.sh with two PATH assignments: the pinned tool order, then the Studio test-role
+	// prepend that runs when $HOME/.local/share/omp-kit/test-role/active/bin exists. Rewriting only the
+	// first let a real role bin on a worker shadow the fixture's fake bun, so the gate never reached the
+	// fixture's stop marker. The fixture copy puts its own bin first in EVERY assignment, which owns the
+	// role seam without touching production policy.
+	const assignments = policy.match(/^[ \t]*PATH="/gm) ?? [];
+	if (assignments.length === 0) throw new Error("fixed-env.sh PATH line moved");
+	if (!policy.includes('test-role/active/bin')) throw new Error("fixed-env.sh test-role PATH line moved");
+	writeFileSync(join(copy, "scripts/fixed-env.sh"), policy.replace(/^([ \t]*)PATH="/gm, `$1PATH="${join(dir, "bin")}:`));
 	return join(copy, "scripts/fresh-gate.sh");
 }
 

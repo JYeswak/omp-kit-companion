@@ -104,20 +104,29 @@ def seat_verdict(result, needed_bytes: int) -> None:
         raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
                                    f'DISK_ADMISSION_REFUSED: the seat printed ALLOWED but did not admit (exit {result.rc}); {line}; nothing was created')
 
+def seat_command(needed_bytes: int, environment: dict) -> list[str]:
+    """The one seat that judges: this tree's own src/cli.ts when it ships one, else the installed kit.
+
+    SEATFALLBACK1 (ompkit-774u.9.8): the tree's cli.ts wins *only when the tree ships it* — a source-less
+    fixture or a deployed release has no src/cli.ts, so the installed kit (OMP_KIT_BIN, then `omp-kit` on
+    PATH) judges instead, which is how the product's own heavy admission runs there. A tree that ships
+    src/cli.ts keeps it even when it does not load: the seat never falls back silently to the installed kit,
+    because seat_verdict refuses an answer that is not the parsed envelope. With neither, the caller refuses.
+    """
+    source_cli = Path(__file__).resolve().parent.parent / 'src' / 'cli.ts'
+    if source_cli.is_file():
+        return ['bun', 'run', '--no-env-file', '--config=/dev/null', str(source_cli)]
+    binary = environment.get('OMP_KIT_BIN') or shutil.which('omp-kit', path=environment.get('PATH'))
+    if binary and Path(binary).is_file():
+        return [binary]
+    raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
+                               f'DISK_ADMISSION_REFUSED: no kit seat to judge with (no src/cli.ts in this tree, no OMP_KIT_BIN, no omp-kit on PATH); needed={needed_bytes}; nothing was created')
+
+
 def admit_expected_bytes(target: Path, needed_bytes: int, env: dict | None = None) -> None:
     """Raise DiskAdmissionRefused unless the shared rule admits `needed_bytes` on target's volume."""
     environment = dict(os.environ if env is None else env)
-    binary = environment.get('OMP_KIT_BIN') or shutil.which('omp-kit', path=environment.get('PATH'))
-    # A source checkout runs the rule from its own cli.ts (the release ships no src/cli.ts, so an installed
-    # kit uses the binary and the same source rule it was built from).
-    source_cli = Path(__file__).resolve().parent.parent / 'src' / 'cli.ts'
-    if source_cli.is_file():
-        command = ['bun', 'run', '--no-env-file', '--config=/dev/null', str(source_cli)]
-    elif binary and Path(binary).is_file():
-        command = [binary]
-    else:
-        raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
-                                   f'DISK_ADMISSION_REFUSED: no kit seat to judge with (OMP_KIT_BIN, PATH omp-kit, or a source checkout); needed={needed_bytes}; nothing was created')
+    command = seat_command(needed_bytes, environment)
     try:
         result = run([*command, 'disk-admit', '--bytes', str(needed_bytes), '--path', str(target), '--json'],
                      deadline_s=SEAT_DEADLINE_S, max_output_bytes=64 << 10,
