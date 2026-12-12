@@ -727,7 +727,7 @@ for i in "${!SHIP[@]}"; do
 	TMPDIR="$WORK/tmp/$platform" timeout --kill-after=5s 900 \
 		sh "$SRC/scripts/package-release.sh" --version "$VERSION" --platform "$platform" \
 		--out "$WORK/build/$platform" </dev/null >"$WORK/build/$platform/asset.json" 2>"$WORK/build/$platform/asset.err" &
-	PACKAGE_CHILDREN[$i]=$!
+	PACKAGE_CHILDREN[i]=$!
 done
 for i in "${!SHIP[@]}"; do
 	platform="${SHIP[$i]}"
