@@ -408,6 +408,8 @@ export const RUN_TIME_CAPS_MS: Record<string, number> = {
 	"cache-retain": 120_000,
 	"gate-rationalize": 600_000,
 	"cc-compress": 3_600_000,
+	// CCRETAINSVC1: 30 min each for row deletion and incremental vacuum, plus planning and receipts.
+	"cc-retain": 9_000_000,
 	"skill-mine": 1_800_000,
 	"autocut": 3_300_000,
 	"tool-update": 600_000,

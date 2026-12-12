@@ -30,10 +30,28 @@ operator data. Do not remove it: bead-creation admission resolves each repo's
 
 `project add` keeps writing this entry and the created pane ids, alongside the
 roster and repo opt-in, and proves initial goal delivery. It does not install a
-watcher. Other consumers still use this file's `skillMine`, `ccCompress`,
-`gateRationalize` and `respawnSeat` settings; these are unchanged. Existing
+watcher. Other consumers use this file's `skillMine`, `ccCompress`, `ccRetain`,
+`gateRationalize` and `respawnSeat` settings. Existing
 milestone, pause, mission and registered-tracker metadata remains readable.
 There is no pull/preassignment or queued-steering submission path in Fleet Watch.
+
+## Command Center retention
+
+To enable the daily `cc-retain` job, configure `ccRetain` with a working directory and argv.
+Use absolute paths for your Python executable and the repository that owns the retention script:
+
+```json
+{
+  "ccRetain": {
+    "cwd": "/path/to/tracker-repo",
+    "argv": ["/usr/bin/python3", "-B", "/path/to/tracker-repo/scripts/cc/ccretain.py", "--apply", "--compact"]
+  }
+}
+```
+
+Install it with `omp-kit service install cc-retain --apply --yes`. The job refuses to render
+without `ccRetain`. Keep `--compact-full` out of this argv: full compaction is a separate
+operator action, not part of the daily job.
 
 ## Seat wake health
 

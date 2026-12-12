@@ -9,6 +9,7 @@ import { KIT_UPDATE_REPO_PATTERN } from "./kit-update-job.ts";
 import { classifyScratchPressure, fleetWatchRepos, quarantineDir, reapLogPath, type ScratchPressure } from "./scratch.ts";
 import { CACHE_NAME } from "./ci-cache.ts";
 import { agentMailRetentionRoot } from "./am-retain.ts";
+import { RUN_TIME_CAPS_MS } from "./service-run.ts";
 import { DEFAULT_TIMEOUT_S } from "./bead-pipeline.ts";
 
 /**
@@ -96,6 +97,8 @@ export interface ServiceJobDef {
 	 * starting a second copy. Requires commandConfigKey; the configured cwd stays the WorkingDirectory.
 	 */
 	lockedRun?: true;
+	/** Job-specific deadline for the configured command; leaves other locked jobs on their interval policy. */
+	lockedRunCapMs?: number;
 	/**
 	 * SVCQOS1: scheduling class. Absent = "background" (ProcessType Background, Nice 10, LowPriorityIO).
 	 * "deadline" = ProcessType Standard, Nice 10, no LowPriorityIO, for a job with freshness budgets.
@@ -137,6 +140,9 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	// is operator data (fleet-watch.json `ccCompress`: python3 <repo>/scripts/cc/cc_spool_gzip.py --apply), never a
 	// kit path; UNCONFIGURED until set. lockedRun: a slow day never starts a second pass over the same files.
 	"cc-compress": { name: "cc-compress", label: "com.omp-kit.cc-compress", kind: "interval", intervalSeconds: 86400, runAtLoad: false, commandConfigKey: "ccCompress", lockedRun: true },
+	// CCRETAINSVC1: like cc-compress, a locked daily pass over the configured operator command.
+	"cc-retain": { name: "cc-retain", label: "com.omp-kit.cc-retain", kind: "interval", intervalSeconds: 86400, runAtLoad: false,
+		commandConfigKey: "ccRetain", lockedRun: true, lockedRunCapMs: RUN_TIME_CAPS_MS["cc-retain"] },
 	// SKILLMINE1 (ompkit-djfgv.1): daily, mine agent history for skill candidates. Its command
 	// is operator data (fleet-watch.json `skillMine`: omp-kit skill-mine --apply), never a
 	// kit path; UNCONFIGURED until set. lockedRun: a slow day never starts a second pass over the same sessions.
@@ -191,9 +197,10 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
  * nothing), so a long pass never overlaps the next one. An explicit
  * OMP_KIT_RUN_CAP_MS always wins, for every job.
  */
-export function lockedJobCapMs(job: { name: string; intervalSeconds: number }): number {
+export function lockedJobCapMs(job: Pick<ServiceJobDef, "name" | "intervalSeconds" | "lockedRunCapMs">): number {
 	const override = Number(process.env.OMP_KIT_RUN_CAP_MS);
 	if (Number.isFinite(override) && override > 0) return override;
+	if (job.lockedRunCapMs !== undefined) return job.lockedRunCapMs;
 	const intervalCap = (job.intervalSeconds * 1000 * 4) / 5;
 	if (job.name === "pipeline-serve") return Math.max(intervalCap, DEFAULT_TIMEOUT_S * 6 * 1000);
 	return intervalCap;
@@ -872,7 +879,8 @@ export function renderSystemdUnits(home: string, job: ServiceJobDef, launcher: s
 		"",
 		"[Service]",
 		"Type=oneshot",
-		"TimeoutStartSec=600",
+		// Leave time for the locked runner to terminate the child and record the timeout.
+		`TimeoutStartSec=${job.lockedRunCapMs === undefined ? 600 : Math.ceil(job.lockedRunCapMs / 1000) + 30}`,
 		`ExecStart=${execStart}`,
 		...env,
 		`WorkingDirectory=${program?.cwd ?? home}`,

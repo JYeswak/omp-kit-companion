@@ -1,0 +1,1 @@
+- Added the opt-in daily `cc-retain` service. It runs the operator-configured retention command without overlapping another run.
