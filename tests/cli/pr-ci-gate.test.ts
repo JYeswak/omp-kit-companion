@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { prCiForCommit } from "../../src/pr.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { command, fixture, git, remoteHead, responseCode } from "./private-index-land.helpers.ts";
-import { exactParentRun, exactParentSetup, expectUnpublished } from "./land-exact-parent.helpers.ts";
+import { exactParentRun, exactParentSetup, expectUnpublished, writeExactParentGate } from "./land-exact-parent.helpers.ts";
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(180) * 1000));
 
@@ -134,6 +134,51 @@ jobs:
 	expect(decide(candidate, { missingPR: true, missingReadback: true }).detail).toMatch(/live pull request does not bind/);
 	expect(decide(candidate, { missingPR: true, readbackBase: candidate }).detail).toMatch(/live pull request does not bind/);
 	expect(decide(candidate, { missingPR: true, readbackHead: base }).detail).toMatch(/live pull request does not bind/);
+});
+
+test.each([false, true])("LANDAUTHCOMPOSE1 binds hosted green to the published commit (tip moves: %s)", (moves) => {
+	const setup = exactParentSetup();
+	const { work, bare, base, reviewed, fakeBin } = setup;
+	let peer = base;
+	if (moves) {
+		git(work, ["switch", "-q", "-c", "peer", base]);
+		writeFileSync(join(work, "peer.txt"), "unreviewed peer changes\n");
+		git(work, ["add", "peer.txt"]);
+		git(work, ["commit", "-m", "feat: advance disposable main during gate [test]"]);
+		peer = git(work, ["rev-parse", "HEAD"]).trim();
+		git(work, ["switch", "-q", "main"]);
+		git(bare, ["fetch", "--no-tags", work, "refs/heads/peer"]);
+		writeExactParentGate(work, [
+			`main=$(git -C ${JSON.stringify(bare)} rev-parse refs/heads/main) || exit 1`,
+			`if [ "$main" = ${base} ]; then git -C ${JSON.stringify(bare)} update-ref refs/heads/main ${peer} ${base} || exit 1; fi`,
+			`printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
+		].join("\n"));
+	}
+	const env = { ...setup.env, OMP_KIT_GH: ghStub(fakeBin, reviewed, [{ name: "verify", bucket: "pass" }]) };
+	const result = exactParentRun({ ...setup, env }, reviewed);
+	const actualTip = remoteHead(work);
+	if (!moves) {
+		expect(result.status, JSON.stringify(result.body)).toBe(0);
+		expect(actualTip).toBe(reviewed);
+		return;
+	}
+	// Assert the remote before checking output: printing HOLD after publishing still fails this oracle.
+	expect(actualTip, JSON.stringify(result.body)).toBe(peer);
+	expect(result.status).not.toBe(0);
+	expect(responseCode(result.body as Record<string, unknown>)).toBe("LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW");
+	expectUnpublished(setup, reviewed);
+	const { exact_parent_rebase_successor: successor } = result.body.data as {
+		exact_parent_rebase_successor: { candidate: string; parent: string; tree: string; root_candidate: string };
+	};
+	expect(successor.candidate).not.toBe(reviewed);
+	expect(successor.root_candidate).toBe(reviewed);
+	const pin = git(work, ["rev-parse", `refs/omp-kit/land-candidates/${successor.candidate}`]).trim();
+	expect(pin).toBe(successor.candidate);
+	expect(git(work, ["rev-parse", `${pin}^`, `${pin}^{tree}`]).trim().split("\n")).toEqual([peer, successor.tree]);
+	expect(successor.parent).toBe(peer);
+	expect(git(work, ["show", `${pin}:reviewed.txt`])).toBe("reviewed bytes\n");
+	expect(git(work, ["show", `${pin}:peer.txt`])).toBe("unreviewed peer changes\n");
+	expectUnpublished(setup, successor.candidate);
 });
 
 test("land refuses an exact-parent candidate whose pull-request CI failed, before any checkout", () => {
