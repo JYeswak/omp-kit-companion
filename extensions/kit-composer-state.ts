@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
-import { fleetPolicyState } from "./fleet-policy";
+import { dirname, join } from "node:path";
 
 /**
  * kit-composer-state (COMPOSERTRUTH1, ompkit-hznvg): each fleet seat publishes whether its own composer holds a draft.
@@ -14,8 +13,11 @@ import { fleetPolicyState } from "./fleet-policy";
  * one JSON record per session file under ~/.local/state/omp-kit/composer/, rewritten at session start, at each turn
  * boundary and every COMPOSER_INTERVAL_MS, removed at shutdown. The record says whether a draft exists and carries a
  * sha256 digest and code-point count of it, never its text: RESUMEENTER1 (ompkit-fp72.120.16.215) lets a helper that
- * pasted a line prove the composer holds exactly that line before it presses Enter a second time. Inert unless the
- * repo opted into the fleet, and outside the interactive TUI (RPC's getEditorText is "").
+ * pasted a line prove the composer holds exactly that line before it presses Enter a second time. Every interactive
+ * seat publishes (COMPOSERANY1, ompkit-eryua): the fleet opt-in used to decide it, so an omp pane outside a fleet
+ * repo - Joshua's own tab - could never pass the restart helper's send readback. The record is digest-only, and every
+ * reader already fails closed on a missing record, so widening the publisher widens no claim. Outside the interactive
+ * TUI (RPC's getEditorText is "") nothing is published.
  */
 export const COMPOSER_INTERVAL_MS = 5_000;
 
@@ -57,44 +59,16 @@ export interface ComposerStateApi {
 
 export interface ComposerStateDeps {
 	home?: string;
+	/** Accepted for callers that pass it (tests, seats); the publisher no longer consults the environment. */
 	env?: Readonly<Record<string, string | undefined>>;
 	now?: () => number;
 	pid?: number;
-}
-
-/** A registered seat's repo owns its opt-in, even when its process starts above that repo. */
-function policyCwd(cwd: string, home: string, env: Readonly<Record<string, string | undefined>>): string {
-	const pane = env.TERN_PANE;
-	// WAKEPENDING1: block ids exceed 2^53, so no JS number can carry them (9374096836001793 rounds to
-	// ...792; 9374092541034498 is no safe integer). They stay exact decimal strings end to end.
-	if (!pane || !/^[1-9][0-9]*$/.test(pane)) return cwd;
-	try {
-		const registry: unknown = JSON.parse(readFileSync(env.CC_SEATS || join(home, ".local", "state", "omp-kit", "cc", "seats.v1.json"), "utf8"));
-		if (typeof registry !== "object" || registry === null || !("schema_version" in registry) ||
-			registry.schema_version !== "omp-kit.cc.seats.v1" || !("sessions" in registry) || !Array.isArray(registry.sessions)) return cwd;
-		let registeredRepo: string | undefined;
-		for (const session of registry.sessions) {
-			if (typeof session !== "object" || session === null || typeof session.repo !== "string" ||
-				!isAbsolute(session.repo) || !Array.isArray(session.seats)) return cwd;
-			for (const seat of session.seats) {
-				if (typeof seat !== "object" || seat === null || typeof seat.pane !== "string") return cwd;
-				if (seat.pane === `tern:${pane}`) {
-					if (registeredRepo !== undefined && registeredRepo !== session.repo) return cwd;
-					registeredRepo = session.repo;
-				}
-			}
-		}
-		return registeredRepo ?? cwd;
-	} catch {
-		return cwd;
-	}
 }
 
 export default async function kitComposerState(pi: ComposerStateApi, deps: ComposerStateDeps = {}): Promise<void> {
 	const home = deps.home ?? homedir();
 	const now = deps.now ?? Date.now;
 	const pid = deps.pid ?? process.pid;
-	const env = deps.env ?? process.env;
 	let timer: unknown = null;
 	let written: string | null = null;
 
@@ -125,17 +99,12 @@ export default async function kitComposerState(pi: ComposerStateApi, deps: Compo
 	}
 
 	/**
-	 * RESTARTRACE1 (J-2026-10-26-20): the seat registry lists a Tern block only while omp runs in it, so a
-	 * restarted seat can start before it is re-listed (lead 2026-10-26: omp up 17:26:51Z, block re-listed
-	 * 17:27:06Z). The fleet opt-in is resolved on every tick until on, then the record publishes; a pane
-	 * that is never listed stays silent tick after tick.
+	 * COMPOSERANY1: publish for every interactive seat that has a session file, fleet member or not. The old
+	 * fleet-opt-in gate made a restart helper fail its readback on any pane outside a fleet repo; the record is
+	 * digest-only and readers fail closed, so there is nothing to withhold. Kept async so the event wiring and
+	 * any caller that awaits a tick are unchanged.
 	 */
 	async function tick(ctx: ComposerStateContext): Promise<void> {
-		try {
-			if ((await fleetPolicyState(policyCwd(ctx.cwd, home, env))).kind !== "on") return;
-		} catch {
-			return;
-		}
 		publish(ctx);
 	}
 
