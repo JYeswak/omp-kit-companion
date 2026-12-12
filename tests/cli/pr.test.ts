@@ -351,7 +351,9 @@ test("PRDISPATCH1: a dispatch-only gate reads the run itself, and no candidate e
 	const run = (over: Record<string, unknown> = {}) => ({ id: 900, path: ".github/workflows/private-ci.yml", head_sha: sha, event: "workflow_dispatch",
 		conclusion: "success", status: "completed", head_branch: branch, run_number: 1, created_at: "2026-12-12T00:00:00Z", ...over });
 	const checkRuns = (rows: unknown[]) => JSON.stringify({ check_runs: rows });
-	const bound = (runId: number, conclusion = "success") => checkRuns([{ name: "private ci", conclusion, details_url: `https://github.com/x/y/actions/runs/${String(runId)}/job/1` }]);
+	const bound = (runId: number, conclusion = "success", extra: unknown[] = []) => checkRuns([
+		{ name: "private ci", status: "completed", conclusion, details_url: `https://github.com/x/y/actions/runs/${String(runId)}/job/1` },
+		...extra]);
 	// The private repo's shape: `name: CI`, dispatch-only, and a local composite action it uses.
 	git(work, ["fetch", "-q", "origin"]);
 	git(work, ["checkout", "-q", "-B", "dispatch-main", "origin/main"]);
@@ -411,6 +413,52 @@ test("PRDISPATCH1: a dispatch-only gate reads the run itself, and no candidate e
 	expect(prCiForCommit(work, actionTampered).state, "a committed edit to a local action refuses the path").toBe("unavailable");
 	gh.set({ search: withHead(), view: view(), runs: runs([run()]), checkRuns: bound(900) });
 	expect(prCiForCommit(work, sha).state, "the untouched candidate still reads green").toBe("green");
+	// A cancelled job inside the same run is not green, however the run's own conclusion reads.
+	gh.set({ search: withHead(), view: view(), runs: runs([run()]),
+		checkRuns: bound(900, "success", [{ name: "contract", status: "completed", conclusion: "cancelled", details_url: "https://github.com/x/y/actions/runs/900/job/2" }]) });
+	expect(prCiForCommit(work, sha).state, "a cancelled job in the run is red").toBe("red");
+	// A run whose head branch is missing cannot be tied to this pull request.
+	gh.set({ search: withHead(), view: view(), runs: runs([run({ head_branch: null })]), checkRuns: bound(900) });
+	expect(prCiForCommit(work, sha).state, "an unknown head branch is pending").toBe("pending");
+});
+
+test("PRDISPATCH1: a mixed declaration must satisfy every workflow by its own route", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const branch = "wip/foggyvalley/mixed";
+	const withHead = (head = sha) => JSON.stringify([{ number: 3, url: "https://example.invalid/pr/3", headRefOid: head }]);
+	const view = (head = sha) => JSON.stringify({ headRefOid: head, baseRefName: "main", url: "https://example.invalid/pr/3", headRefName: branch });
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "mixed-main", "origin/main"]);
+	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+	// One pull_request-triggered workflow and one dispatch-only workflow, both declared.
+	writeFileSync(join(work, ".github", "workflows", "pr-checks.yml"), "name: PR checks\non: [pull_request]\njobs:\n  ok:\n    steps: []\n");
+	writeFileSync(join(work, ".github", "workflows", "dispatch-checks.yml"), "name: Dispatch checks\non:\n  workflow_dispatch:\njobs:\n  ok:\n    steps: []\n");
+	git(work, ["add", ".github"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "add one pr and one dispatch workflow [test]"]);
+	git(work, ["push", "-q", "origin", "HEAD:main"]);
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "candidate", "origin/main"]);
+	writeFileSync(join(work, "candidate.txt"), "x\n");
+	git(work, ["add", "candidate.txt"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "candidate [test]"]);
+	const head = git(work, ["rev-parse", "HEAD"]).trim();
+	declareOnMain(work, JSON.stringify({ workflows: ["pr-checks", "dispatch-checks"] }));
+	git(work, ["remote", "set-url", "origin", "https://github.com/example/mixed.git"]);
+	const prRows = JSON.stringify([{ name: "ok", workflow: "pr-checks.yml", bucket: "pass", state: "SUCCESS" }]);
+	gh.set({ search: withHead(head), view: view(head), checks: prRows,
+		runs: JSON.stringify({ workflow_runs: [] }), checkRuns: JSON.stringify({ check_runs: [] }) });
+	const mixed = prCiForCommit(work, head);
+	expect(mixed.state, "a passing PR check does not cover the dispatch-only sibling").toBe("pending");
+	expect(mixed.detail).toContain("dispatch-checks");
+	// With the dispatch sibling proven too, the pair is green.
+	gh.set({ search: withHead(head), view: view(head), checks: prRows,
+		runs: JSON.stringify({ workflow_runs: [{ id: 950, path: ".github/workflows/dispatch-checks.yml", head_sha: head, event: "workflow_dispatch",
+			conclusion: "success", status: "completed", head_branch: branch, run_number: 1, created_at: "2026-12-12T00:00:00Z" }] }),
+		checkRuns: JSON.stringify({ check_runs: [{ name: "ok", status: "completed", conclusion: "success",
+			details_url: "https://github.com/x/y/actions/runs/950/job/1" }] }) });
+	expect(prCiForCommit(work, head).state, "both routes green is green").toBe("green");
 });
 
 test("the guard's own wip branch name is the one pr open publishes", () => {

@@ -12,7 +12,7 @@ import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { wipBranchFor } from "./wip-branch.ts";
-import { dispatchGate, dispatchVerdict } from "./pr-dispatch.ts";
+import { combineVerdicts, dispatchGate, dispatchVerdict } from "./pr-dispatch.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
 const decoder = new TextDecoder();
@@ -294,23 +294,29 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 	if (parsed.baseRefName !== "main")
 		return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: `pull request ${String(found.pr)} targets ${typeof parsed.baseRefName === "string" ? parsed.baseRefName : "(no base)"}, not main`, failed: [] };
 	// PRDISPATCH1: a gate workflow with no `pull_request` trigger never appears in this rollup - a private
-	// repository runs it on workflow_dispatch only to bound billed minutes (J-2026-11-13-17) - so the proof
-	// has to be read from the dispatched run itself, bound to its own check-run and to an unmodified
-	// workflow and local actions.
-	const dispatch = dispatchGate(repo, gate);
-	if (dispatch.kind === "unavailable")
-		return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: dispatch.why, failed: [] };
-	if (dispatch.kind === "dispatch")
-		return dispatchVerdict(repo, sha, dispatch, found.pr, found.url,
-			typeof parsed.headRefName === "string" ? parsed.headRefName : null);
-	// Scope the verdict to the CI workflow's own checks. The rollup mixes every workflow, so unrelated
-	// settled jobs used to read as green; `gh pr checks` names the workflow, and only that workflow's
-	// checks decide this verdict.
-	const checks = gh(repo, ["pr", "checks", String(found.pr), "--json", "name,state,bucket,workflow"]);
-	if (checks === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "the gh binary could not be started for pr checks", failed: [] };
-	if (checks.rc !== 0) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: `gh pr checks exited ${String(checks.rc)}`, failed: [] };
+	// repository runs it on workflow_dispatch only to bound billed minutes (J-2026-11-13-17) - so its proof
+	// is read from the dispatched run itself. A declaration that mixes the two kinds must satisfy EVERY
+	// workflow by its own route: one PR check passing says nothing about a dispatch-only sibling.
+	const routes = dispatchGate(repo, gate);
+	if (routes.kind === "unavailable")
+		return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: routes.why, failed: [] };
+	const headBranch = typeof parsed.headRefName === "string" ? parsed.headRefName : null;
+	if (routes.kind === "routes" && routes.routes.some((route) => route.kind === "dispatch")) {
+		const perRoute = routes.routes.map((route) => route.kind === "dispatch"
+			? dispatchVerdict(repo, sha, route, found.pr, found.url, headBranch)
+			: rollupVerdict(repo, sha, found.pr, found.url, route.workflow));
+		return combineVerdicts(perRoute);
+	}
+	return rollupVerdict(repo, sha, found.pr, found.url, gate[0] ?? "");
+}
+
+/** One declared workflow's rollup reading: the pull-request path, scoped to that workflow alone. */
+function rollupVerdict(repo: string, sha: string, pr: number, url: string | null, workflow: string): PrCiVerdict {
+	const checks = gh(repo, ["pr", "checks", String(pr), "--json", "name,state,bucket,workflow"]);
+	if (checks === null) return { state: "unavailable", sha, pr: pr, url: url, detail: "the gh binary could not be started for pr checks", failed: [] };
+	if (checks.rc !== 0) return { state: "unavailable", sha, pr: pr, url: url, detail: `gh pr checks exited ${String(checks.rc)}`, failed: [] };
 	const rows = parseJson(checks.stdout);
-	if (!Array.isArray(rows)) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "gh pr checks did not return a JSON array", failed: [] };
+	if (!Array.isArray(rows)) return { state: "unavailable", sha, pr: pr, url: url, detail: "gh pr checks did not return a JSON array", failed: [] };
 	const failed: string[] = [];
 	let unsettled = 0;
 	let ciRows = 0;
@@ -318,8 +324,8 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 	for (const raw of rows) {
 		const row = rowObject(raw);
 		// A malformed row is not a pass: it makes the reading unavailable rather than silently dropped.
-		if (row === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "gh pr checks returned a row that is not an object", failed: [] };
-		if (!isCiWorkflow(typeof row.workflow === "string" ? row.workflow : "", gate)) continue;
+		if (row === null) return { state: "unavailable", sha, pr: pr, url: url, detail: "gh pr checks returned a row that is not an object", failed: [] };
+		if (!isCiWorkflow(typeof row.workflow === "string" ? row.workflow : "", [workflow])) continue;
 		ciRows++;
 		const name = typeof row.name === "string" ? row.name : "unnamed check";
 		const bucket = typeof row.bucket === "string" ? row.bucket : "";
@@ -330,13 +336,15 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 		else if (bucket === "pass" || bucket === "skipping") { if (bucket === "pass") passed++; }
 		else unsettled++;
 	}
-	if (failed.length > 0) return { state: "red", sha, pr: found.pr, url: found.url, detail: `${String(failed.length)} CI check(s) failed`, failed };
-	if (ciRows === 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: `the declared PR CI workflow(s) ${gateLabel} have not reported a check on this pull request yet (from ${declared.source})`, failed };
-	if (unsettled > 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: `${String(unsettled)} ${gateLabel} check(s) still running`, failed };
+	if (failed.length > 0) return { state: "red", sha, pr: pr, url: url, detail: `${String(failed.length)} CI check(s) failed`, failed };
+	if (ciRows === 0) return { state: "pending", sha, pr: pr, url: url, detail: `the declared PR CI workflow(s) ${workflow} have not reported a check on this pull request yet `, failed };
+	if (unsettled > 0) return { state: "pending", sha, pr: pr, url: url, detail: `${String(unsettled)} ${workflow} check(s) still running`, failed };
 	// Every CI job skipped is not a pass: some job in the workflow must actually have run.
-	if (passed === 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: "every CI check is skipped, so nothing has verified this commit", failed };
-	return { state: "green", sha, pr: found.pr, url: found.url, detail: `all ${String(ciRows)} ${gateLabel} check(s) settled (${String(passed)} passed)`, failed };
+	if (passed === 0) return { state: "pending", sha, pr: pr, url: url, detail: "every CI check is skipped, so nothing has verified this commit", failed };
+	return { state: "green", sha, pr: pr, url: url, detail: `all ${String(ciRows)} ${workflow} check(s) settled (${String(passed)} passed)`, failed };
 }
+
+
 
 /** Append the verdict to the local evidence ledger so a landed commit carries the reading it was
  * gated on, and a later incident can say what land saw. */
