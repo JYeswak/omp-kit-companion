@@ -102,7 +102,10 @@ test("a real stored suite PASS is reused across caller shells and retains the ju
 	mkdirSync(join(repo, "src", "kitlib"), { recursive: true });
 	// omp-source-cache.ts reads the npm registry through kitlib run (OMPSRCLAG1); run.ts embeds pysafe-source.ts.
 	for (const file of ["paths.ts", "omp-source-cache.ts", "kitlib/run.ts", "kitlib/pysafe-source.ts"]) copyFileSync(join(kit, "src", file), join(repo, "src", file));
-	const identitySuite = join(repo, "tests/cli/omp-identity.test.ts");
+	// This inner fixture tests main-role cache identity, not worker placement. Use the
+	// main role's declared local-required slots so it never needs a nested Linux shard.
+	const identityPath = "tests/cli/operator-snapshot.test.ts";
+	const identitySuite = join(repo, identityPath);
 	// The inner suite resolves OMP in the constructed suite environment (which names the operator's OMP source
 	// cache), so the expected identity is computed in exactly that environment, not the test runner's.
 	const expectedIdentity = JSON.parse(command(["/usr/bin/python3", "-c",
@@ -111,7 +114,7 @@ test("a real stored suite PASS is reused across caller shells and retains the ju
 		`import { resolveOmpIdentity } from ${JSON.stringify(join(kit, "src/paths.ts"))}; console.log(JSON.stringify(resolveOmpIdentity()));`]));
 	const identityControl = `import { expect, test } from "bun:test";\nimport { resolveOmpIdentity } from "../../src/paths.ts";\ntest("qualification resolves the pinned OMP identity without caller state", () => { expect(resolveOmpIdentity()).toEqual(${JSON.stringify(expectedIdentity)}); for (const name of ${JSON.stringify(Object.keys(hostileParent))}) expect(process.env[name]).toBeUndefined(); });\n`;
 	writeFileSync(identitySuite, identityControl);
-	writeFileSync(join(repo, "tests/cli/control.test.sh"), "#!/bin/sh\nprintf 'ACTUAL_SUITE_RAN\\n'\n");
+	writeFileSync(join(repo, "tests/cli/br-create-guard-lockfd.test.sh"), "#!/bin/sh\nprintf 'ACTUAL_SUITE_RAN\\n'\n");
 	const git = (...args: string[]) => command(["git", "-C", repo, ...args]);
 	git("init", "-q", "--template=", "-b", "main");
 	git("config", "user.name", "fixture");
@@ -162,7 +165,7 @@ test("a real stored suite PASS is reused across caller shells and retains the ju
 	expect(text(changed.stdout)).toContain("RUNTIME_MISMATCH");
 	// Candidate-owned overrides are defects, not caller contamination to discard.
 	writeFileSync(identitySuite, `process.env.OMP_PATH = ${JSON.stringify(foreignOmp)};\n${identityControl}`);
-	git("add", "--", "tests/cli/omp-identity.test.ts");
+	git("add", "--", identityPath);
 	git("commit", "-qm", "[test] candidate mixed OMP identity");
 	const broken = await runFixtureAsync(argv, { cwd: kit, env: env(process.env.PATH!), floor_s: 30 });
 	expect(broken.rc).toBe(1);
