@@ -679,6 +679,9 @@ bounded 30 sh "$ROOT/scripts/release-preflight.sh" export "$SRC" "$SOURCE" ||
 	die "source export preflight failed"
 source_tree="$(git -C "$ROOT" rev-parse "$SOURCE^{tree}")" || die "cannot resolve exact source tree"
 require_main_verdict "$source_tree"
+# Render exact-source notes before package work or signing; the draft consumes these same bytes.
+(cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" \
+	--output "$WORK/release-notes.md") || die "release-notes.sh source failed"
 substep source.spawn-smoke
 bounded 180 bun "$SRC/scripts/spawn-smoke.ts" || die "fresh non-kit native build spawn smoke failed"
 substep ''
@@ -823,8 +826,6 @@ for platform in "${SHIP[@]}"; do
 done
 (cd "$DIST" && shasum -a 256 release-index.json omp-kit-v"$VERSION"-*.tar.gz >SHA256SUMS && shasum -a 256 -c SHA256SUMS >/dev/null) || die "SHA256SUMS failed"
 cat "$DIST/SHA256SUMS"
-(cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" \
-	--output "$WORK/release-notes.md") || die "release-notes.sh source failed"
 
 # ----------------------------------------------------------------- 4b. rule gate
 # The kit-update postcheck runs this same ttsr coverage gate and bundled selftest
