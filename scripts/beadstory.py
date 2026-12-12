@@ -50,6 +50,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--state", type=Path, default=Path("var/agent-tmp/beadstory"),
                         help="where story.jsonl and signals.jsonl are written")
+    parser.add_argument("--beads", type=Path, default=None,
+                        help="the tracker to read; default <repo>/.beads/issues.jsonl. A clean checkout has "
+                             "none (the tracker is local state, usually a symlink to the owning repo), so a "
+                             "reviewer replays against a named path instead of an implied one")
     parser.add_argument("--since", default=None)
     parser.add_argument("--evaluate", action="store_true")
     parser.add_argument("--arc", action="store_true", help="rank: print the distilled arc")
@@ -61,6 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     story = options.state / "story.jsonl"
     signals = options.state / "signals.jsonl"
     since = ["--since", options.since] if options.since else []
+    beads = ["--beads", str(options.beads)] if options.beads else []
     verbose = ["--json"] if options.json else []
 
     # Explicit stage paths win over --state, so a caller can keep stage output beside an out-of-tree state.
@@ -73,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
                 signals = Path(value)
 
     if options.command == "story":
-        return stage("extract.py", "--repo", str(options.repo), "--out", str(story), *since, *verbose)
+        return stage("extract.py", "--repo", str(options.repo), "--out", str(story), *beads, *since, *verbose)
     if options.command == "signals":
         return stage("signals.py", "--story", str(story), "--out", str(signals), *verbose)
     if options.command == "rank":
@@ -87,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     options.state.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
     for script, args in (
-        ("extract.py", ["--repo", str(options.repo), "--out", str(story), *since, "--json"]),
+        ("extract.py", ["--repo", str(options.repo), "--out", str(story), *beads, *since, "--json"]),
         ("signals.py", ["--story", str(story), "--out", str(signals), "--json"]),
         ("precursors.py", ["--repo", str(options.repo), "--story", str(story), "--signals", str(signals),
                            "--evaluate", *since]),

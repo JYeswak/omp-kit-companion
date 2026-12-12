@@ -164,6 +164,31 @@ def main() -> int:
     elapsed = time.perf_counter() - started
     check(f"extract on the fixture finishes in under 2 s ({elapsed:.3f}s)", elapsed < 2.0)
 
+    # REPLAYB1: a clean checkout has no .beads (the tracker is local state, here a symlink to the owning repo),
+    # so `run` must be pointable at an explicit tracker file. Without this flag a reviewer can only replay where
+    # a tracker happens to exist, and the acceptance is unverifiable exactly where it matters.
+    #
+    # The positive case moves the default out of the way, or a `run` that IGNORED --beads would still succeed by
+    # falling back to <repo>/.beads/issues.jsonl - the plant would pass on the bug it exists to catch.
+    umbrella = REPO / "scripts" / "beadstory.py"
+    named = work / ".beads" / "tracker-named.jsonl"
+    (work / ".beads" / "issues.jsonl").rename(named)
+    try:
+        named_state = work / "replay-named"
+        named_run = bounded.run([sys.executable, str(umbrella), "run", "--repo", str(work),
+                                 "--state", str(named_state), "--beads", str(named), "--json"], timeout=300)
+        honored = named_run.returncode == 0 and (named_state / "story.jsonl").exists()
+        honored = honored and len(read_jsonl(named_state / "story.jsonl")) >= 4
+    finally:
+        named.rename(work / ".beads" / "issues.jsonl")
+    check("PLANT run reads the tracker named by --beads, with no default present to fall back to", honored)
+    absent_state = work / "replay-absent"
+    absent_run = bounded.run([sys.executable, str(umbrella), "run", "--repo", str(work),
+                              "--state", str(absent_state), "--beads", str(work / "no-such-tracker.jsonl"),
+                              "--json"], timeout=300)
+    check("PLANT an explicit --beads that does not exist refuses instead of falling back to the repo default",
+          absent_run.returncode != 0 and not (absent_state / "story.jsonl").exists())
+
     print(f"\n{len(FAILURES)} failure(s)")
     return 1 if FAILURES else 0
 
