@@ -1172,6 +1172,7 @@ def candidate(args):
     return 0
 
 
+            "rule_proof_subject": "SOURCE_TREE",
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1188,7 +1189,7 @@ def main():
     args = parser.parse_args()
     try:
         return native(args) if args.command == "native" else candidate(args)
-    except (AttributeError, KeyError, ValueError, OSError, TypeError) as error:
+    except (AttributeError, KeyError, ValueError, OSError, TypeError, subprocess.SubprocessError) as error:
         print("native-candidate: refused: " + str(error), file=sys.stderr)
         return 1
 

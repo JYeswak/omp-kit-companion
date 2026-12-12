@@ -70,6 +70,16 @@ jobs:
       suite_excludes: ${{ steps.suites.outputs.suite_excludes }}
       suite_includes: ${{ steps.suites.outputs.suite_includes }}
     steps:
+      - name: Require the sealed main event before unsigned preparation
+        if: inputs.prepare_base_tag != ''
+        env:
+          EXPECTED_SHA: ${{ inputs.prepare_expected_sha }}
+          REF_OVERRIDE: ${{ inputs.source_sha }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ] || [ -n "$REF_OVERRIDE" ] || [ "$EXPECTED_SHA" != "$GITHUB_SHA" ]; then
+            echo 'PREP_SOURCE_MISMATCH: expected the sealed main event without a checkout override' >&2
+            exit 2
+          fi
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ inputs.source_sha }}

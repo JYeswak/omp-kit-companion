@@ -9,12 +9,13 @@ ROOT=$(CDPATH='' cd -- "$HERE/../.." && pwd)
 . "$ROOT/scripts/kitlib-tmp.sh"
 kitlib_tmp TMP ci-concurrency-test || exit 1
 bun --no-env-file --config=/dev/null run - "$ROOT" "$TMP" <<'JS'
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 const { runFixture } = await import(join(process.argv[2], "tests/cli/fixture-process.ts"));
 const [root, tmp] = process.argv.slice(2);
 const ci = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
+const defaultPreparationBaseTag = ci.on.workflow_call.inputs.prepare_base_tag.default;
 const release = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/release.yml"), "utf8"));
 // Execute the existing suite producer: do not silently assume one suite or copy its list.
 const planner = ci.jobs["resolve-omp-versions"].steps.find(step => step.id === "suites");
@@ -71,7 +72,8 @@ function matrixRows(job, context) {
 function ceiling(workflow, caller, scenario) {
   const inputs = { mode: scenario.mode, version: "1.2.3", reuse_fast_ci: scenario.reuse,
     defer_signed_consumers: caller.jobs["native-candidate"].with.defer_signed_consumers,
-    certified_run_id: scenario.signing ? "123" : "", rehearsal: false };
+    certified_run_id: scenario.signing ? "123" : "", rehearsal: false,
+    prepare_base_tag: defaultPreparationBaseTag };
   const identity = { artifact_run_id: scenario.signing ? "123" : "", developer_id: scenario.signing ? "true" : "false" };
   const needs = new Proxy({}, { get: (_, name) => ({ result: "success",
     outputs: name === "validate-tag" ? identity : outputs }) });
@@ -287,7 +289,7 @@ function assertPublishedPairEvents(condition) {
     ["workflow_dispatch", true, false, false],
   ]) {
     const github = { event_name, event: { repository: { private: isPrivate } } };
-    assert.equal(evaluate(condition, { github, inputs: { defer_signed_consumers } }), expected,
+    assert.equal(evaluate(condition, { github, inputs: { defer_signed_consumers, prepare_base_tag: defaultPreparationBaseTag } }), expected,
       `published-pair event ${event_name} private=${isPrivate} deferred=${defer_signed_consumers}`);
   }
 }
@@ -299,12 +301,42 @@ check("PRPUBLICPAIR1 planted missing PR exclusion fails the event boundary", () 
   assert.throws(() => assertPublishedPairEvents(prior), /published-pair event pull_request private=false deferred=false/);
 });
 const pair = journey.steps.find(step => step.id === "published-pair");
+check("unsigned preparation rejects a moved ref or a checkout override before running checkout", () => {
+  const step = ci.jobs["resolve-omp-versions"].steps.find(step => step.env?.EXPECTED_SHA);
+  for (const [GITHUB_REF, EXPECTED_SHA, REF_OVERRIDE, rc] of [
+    ["refs/heads/main", "sealed", "", 0],
+    ["refs/heads/main", "stale", "", 2],
+    ["refs/heads/main", "sealed", "other", 2],
+    ["refs/heads/review", "sealed", "", 2],
+  ]) {
+    const child = Bun.spawnSync(["bash", "-eu", "-c", step.run], {
+      env: { ...process.env, GITHUB_REF, GITHUB_SHA: "sealed", EXPECTED_SHA, REF_OVERRIDE },
+      stdout: "pipe", stderr: "pipe",
+    });
+    assert.equal(child.exitCode, rc, Buffer.from(child.stderr).toString());
+    if (rc) assert.match(Buffer.from(child.stderr).toString(), /PREP_SOURCE_MISMATCH/);
+  }
+});
 check("published pair retains authentication permissions and job-wide updater token", () => {
   assert.equal(journey.permissions.attestations, "read");
   assert.equal(journey.env.GH_TOKEN, "${{ github.token }}");
-  assert.equal(release.jobs["native-candidate"].permissions.attestations, "read");
-  const certify = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/omp-certify.yml"), "utf8"));
-  assert.equal(certify.jobs.suites.permissions.attestations, "read");
+  const dir = join(root, ".github/workflows");
+  const called = "./.github/workflows/ci.yml";
+  const callers = [];
+  for (const file of readdirSync(dir).filter(file => /\.ya?ml$/.test(file))) {
+    const workflow = Bun.YAML.parse(readFileSync(join(dir, file), "utf8"));
+    for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
+      if (job.uses === called) {
+        const permissions = job.permissions ?? workflow.permissions;
+        assert.equal(permissions?.attestations, journey.permissions.attestations,
+          `${file}:${name} must grant read-only attestations to ${called}`);
+        callers.push(`${file}:${name}`);
+      }
+    }
+  }
+  assert.ok(callers.includes("release.yml:native-candidate"));
+  assert.ok(callers.includes("omp-certify.yml:suites"));
+  assert.ok(callers.includes("release-prep.yml:prepare"));
   assert.ok(!pair.run.includes("package-release.sh"));
 });
 const releaseRow = (tag_name, extra = {}) => ({ tag_name, draft: false, prerelease: false, ...extra });
