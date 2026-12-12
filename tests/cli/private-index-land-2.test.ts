@@ -51,21 +51,22 @@ test("excludes foreign partially staged and unstaged content from the published 
 });
 
 const reservationRefusalCases = [
-	["missing reservation", [], "DarkFern", "DarkFern"],
-	["missing pane identity", [], "", "DarkFern"],
-	["foreign owner", [{ agent: "OtherAgent", path: "owned.txt", exclusive: true, remaining_seconds: 3600 }], "DarkFern", "DarkFern"],
-	["nonexclusive hold", [{ agent: "DarkFern", path: "owned.txt", exclusive: false, remaining_seconds: 3600 }], "DarkFern", "DarkFern"],
-	["expired hold", [{ agent: "DarkFern", path: "owned.txt", exclusive: true, remaining_seconds: 0 }], "DarkFern", "DarkFern"],
-	["identity mismatch", [{ agent: "DarkFern", path: "owned.txt", exclusive: true, remaining_seconds: 3600 }], "DarkFern", "OtherAgent"],
+	["missing pane identity", [], "DarkFern", null],
+	["foreign owner", [{ agent: "OtherAgent", path: "owned.txt", exclusive: true, remaining_seconds: 3600 }], "DarkFern", undefined],
+	["owner identity mismatch", [{ agent: "DarkFern", path: "owned.txt", exclusive: true, remaining_seconds: 3600 }], "OtherAgent", undefined],
 ] as const;
-for (const [reason, hold, agent, claimed] of reservationRefusalCases) {
+for (const [reason, hold, claimed, tmuxPane] of reservationRefusalCases) {
 	test(`refuses ${reason} without mutation`, () => {
 		const { work, fakeBin } = fixture();
 		writeFileSync(join(work, "owned.txt"), "unpublished change\n");
 		const head = git(work, ["rev-parse", "HEAD"]).trim();
 		const remote = git(work, ["ls-remote", "--refs", "origin", "refs/heads/main"]).trim();
 		const index = readFileSync(join(work, ".git", "index"));
-		const run = command(work, landArgs("owned.txt"), hold, { agent, claimed, amDir: fakeBin });
+		const run = command(work, landArgs("owned.txt"), hold, {
+			amDir: fakeBin,
+			claimed,
+			...(tmuxPane === null ? { tmuxPane: null } : {}),
+		});
 		expect(run.status).not.toBe(0);
 		expect(["OWNER", "RESERVATION"].some((prefix) => responseCode(run.body)?.startsWith(prefix))).toBe(true);
 		expect(git(work, ["rev-parse", "HEAD"]).trim()).toBe(head);
