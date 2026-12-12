@@ -204,16 +204,16 @@ jobs:
         env:
           OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
         run: |
+          # decision: keep the TypeScript ratchet advisory on shard 1 and overlap provisioning; reason: it uses the locally installed locked compiler and is outside the required test gate; who: PeachLeopard; when: 2026-12-12
+          set --
+          if [[ "${{ matrix.shard == 1 }}" == true ]]; then
+            set -- bun run --no-env-file --config=/dev/null scripts/check-typecheck.ts
+          fi
           PREP_LEFT=scripts/ci-prep-pinned-tools.sh \
             PREP_RIGHT=scripts/ci-prep-bubblewrap.sh \
             PREP_LEFT_NAME='pinned tools (npm, br)' \
             PREP_RIGHT_NAME='bubblewrap (apt)' \
-            sh scripts/ci-prep-parallel.sh
-      - name: Check TypeScript error ratchet (advisory, shard 1 only)
-        # Same advisory ratchet the core suite leg runs; raw tsc is not the gate.
-        if: matrix.shard == 1
-        continue-on-error: true
-        run: bun run --no-env-file --config=/dev/null scripts/check-typecheck.ts
+            sh scripts/ci-prep-parallel.sh "$@"
       - name: Generate the source manifest every shard reads
         # MANIFEST.tsv is gitignored and generated; corpus and metamorphic tests
         # (short files, every shard) read it unguarded, so every leg builds it.
