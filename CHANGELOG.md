@@ -4,6 +4,46 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.184] - 2026-12-12
+
+### Changed
+
+- `scratch new --export` refuses with `DISK_ADMISSION_REFUSED` before creating anything when the commit's tracked bytes would leave the volume under 14% of its size (`OMP_KIT_DISK_FLOOR_PCT`) plus sbh's reserve burst q99 (`OMP_KIT_DISK_BURST_BYTES`, a fixed 5 GiB when sbh is absent). The remediation names free, needed and floor bytes.
+- The commit-preflight test export and the remote-suite archive use the same rule through the built kit (`omp-kit --admit bytes N`, or `OMP_KIT_BIN`), so a low disk refuses before a multi-GB export directory is created; an unreadable probe or verdict refuses rather than admitting.
+- The free-reading test hook is fenced: `OMP_KIT_TEST_DISK_FREE_BYTES` is honored only beside an absolute `OMP_KIT_TEST_CASE_CWD`, so a production run that sets it still gets the volume's real reading (the old unfenced name is ignored; the rule is exposed to scripts as `omp-kit disk-admit --bytes N`).
+- Planted guards: removing the ovnfs-checkout admission in `land` or the remote-suite archive admission now fails a named test, and an unsizeable revision refuses instead of exporting unsized.
+- The Python admission seat now admits only a parsed `ok` envelope from a zero exit; an `ALLOWED` word in prose, a malformed or truncated answer, and an `ALLOWED` line from a seat that exited non-zero all refuse with their typed reason instead of skipping the floor.
+- The byte admission lives in `src/disk-admission.ts`, a leaf module (node builtins plus the kit's bounded runner) that `land`, `cli` and the disk-stage tick share. Release packaging no longer pulls kit-update's embedded installer through `service.ts`, so `box-lint` bundles to one file instead of failing `BOX_LINT_BUNDLE_FAILED`; a fast-tier test bundles it and requires exactly one output.
+- The Python admission seat resolves its judge explicitly: this tree's `src/cli.ts` when it ships one, else the installed kit (`OMP_KIT_BIN`, then `omp-kit` on PATH), and refuses when neither resolves. A source-less fixture or deployed tree no longer fails with a missing `src/cli.ts`, while a tree that ships a broken cli is still refused rather than silently handed to the installed kit.
+- The fresh-gate fixture now owns the Studio test-role seam: its copy of `scripts/fixed-env.sh` prepends the fixture bin to every PATH assignment, not just the first, so a real active-role tool on a worker can no longer shadow the fixture and skip its stop marker. Production policy is unchanged.
+- Reuse one screened writer per save hook so staged checks return faster without changing their results.
+- A refused `omp-kit land --patch` no longer overwrites the shared Git index with an old copy. It rolls back only new paths it provisionally staged, and leaves the index unchanged if HEAD or the index moved meanwhile.
+- `omp-kit heavy` no longer defers forever after a writer is killed mid-admission: the queue lock is hard-linked into place as a file that already holds its owner, so it can never exist without one, and an older release's directory lock still excludes a new writer.
+- A queue lock stranded by an older release whose only entries are dead writers' staged owners is reclaimed automatically; a live or unreadable one is kept, and a lock with no provable holder is refused by name (`HEAVY_LOCK_UNOWNED`) instead of being waited out as a silent deferral.
+- Reclaiming a dead lock is serialized under a kernel lock that is released when its holder dies, and the removal re-checks that the path still holds that same dead owner first, so two reclaimers racing a newly linked holder can never delete the live lock.
+- `omp-kit ownership` counts the heavy queue lock in either shape (the file this release writes, or an older release's `owner.json`).
+- **OMP source cache:** a cold install now keeps Bun's extraction and download files in one owned temporary directory. Finished or failed installs remove it; an interrupted install leaves an owner record for the scratch reaper. Warm cache hits still skip the installer (`ompkit-h3pto.10`).
+- **scratch reaper:** a stopped test or gate run no longer strands its owned scratch. `runtime-adapter.sh
+  --workdir` records the run pid it is told (else its real parent) with a full process start and command,
+  and `fresh-gate.sh` writes its work dir under `$XDG_STATE_HOME/omp-kit/gate-work` with the same complete
+  owner record; the reaper now discovers those gate dirs and judges them by their own record. Live, unknown
+  or still-open work is kept as before (`ompkit-h3pto.7`).
+- **Agent Chrome:** a fresh launch requests a 128 MiB limit per HTTP and generated-code cache backend. A running browser is reused without changing its profile; the setting does not cap total profile size (`ompkit-h3pto.9`).
+- `omp-kit land` acquires missing path reservations as one operation and releases only the claims it acquired. A conflict refuses the whole request; the existing pre-push custody check still applies.
+- Reservation cleanup also tracks newly acquired claims before deleting their recovery journal, so a failed journal write cannot strand a claim outside cleanup.
+- Exhausted pipeline rework records a named owner and the next action (`needs-spec`). If the transfer fails, the driver attempts to release only its own claim without overwriting changes made by another operator.
+- Release qualification checks the tools actually running on the Studio and Contabo workers against one pinned test role. A worker with mismatched tools is refused before tests start, without falling back to the Studio.
+- `fleet-guard` no longer blocks every `edit` call from a seat on omp 19.5.1: the scratch-is-not-a-home check now reads the target paths of the `sloppy` edit dialect (`@@:open`/`@@:find`/`@@:rep`) instead of only `hashline` and `apply_patch`. An edit on an owned scratch path is admitted and judged on the rows it adds; a payload that still names no target keeps refusing.
+
+### Fixed
+
+- `omp-kit scratch plan` keeps a row for every discovered directory and resumes its walk across runs: an unreached dir is `SKIP / scratch-plan-unvisited` with an UNKNOWN size (never removable), the scan position is stored in the reaper cursor and resumes by name order, and `scanComplete` is true only on a pass that consumed the rest.
+- A wide root is judged from one liveness census per run: a completed `lsof` snapshot decides holding (an incomplete one still falls back to the per-session probe), one `ps` table answers every incarnation probe (memoised on pid and start), and the per-dir tree walk is skipped inside the last tree budget. Measured on a 956-dir root: 624 judged per 25 s pass, up from 137, with the cursor covering the rest.
+- Each root keeps its own scan position, and a position inside a session dir's nested work dirs resumes at the child it names: a budget smaller than a parent's child list advances through the children instead of re-judging the same first ones on every pass, a vanished child or parent resumes by name order instead of restarting, and a completed census clears the positions so the next run is a full census. A root the budget never reached keeps its stored point. A parent with nested work dirs does not spend the entry budget itself (its children do), so even a budget of one reaches every child instead of re-judging the parent forever.
+- `omp-kit land` now works in any Git repository, including a fresh `git init` checkout with no private working directory yet (a missing private root is skipped). Paths under an existing private directory are still refused. A private root that exists as a regular file now refuses as invalid; at the parent it was accepted. The land refusal names the source-act error code and repository path.
+- Recognize the managed pre-push runner in fresh release checkouts and refresh runners installed by the previous build.
+- Clean up owned preflight exports when the caller terminates; leave an identifiable export for safe reclamation after an uncatchable kill.
+
 ## [0.2.182] - 2026-12-11
 
 ### Changed

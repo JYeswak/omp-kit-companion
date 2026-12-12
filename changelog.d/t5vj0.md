@@ -1,1 +1,0 @@
-- `fleet-guard` no longer blocks every `edit` call from a seat on omp 19.5.1: the scratch-is-not-a-home check now reads the target paths of the `sloppy` edit dialect (`@@:open`/`@@:find`/`@@:rep`) instead of only `hashline` and `apply_patch`. An edit on an owned scratch path is admitted and judged on the rows it adds; a payload that still names no target keeps refusing.

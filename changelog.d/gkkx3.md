@@ -1,4 +1,0 @@
-- `omp-kit heavy` no longer defers forever after a writer is killed mid-admission: the queue lock is hard-linked into place as a file that already holds its owner, so it can never exist without one, and an older release's directory lock still excludes a new writer.
-- A queue lock stranded by an older release whose only entries are dead writers' staged owners is reclaimed automatically; a live or unreadable one is kept, and a lock with no provable holder is refused by name (`HEAVY_LOCK_UNOWNED`) instead of being waited out as a silent deferral.
-- Reclaiming a dead lock is serialized under a kernel lock that is released when its holder dies, and the removal re-checks that the path still holds that same dead owner first, so two reclaimers racing a newly linked holder can never delete the live lock.
-- `omp-kit ownership` counts the heavy queue lock in either shape (the file this release writes, or an older release's `owner.json`).

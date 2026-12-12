@@ -1,1 +1,0 @@
-- **Agent Chrome:** a fresh launch requests a 128 MiB limit per HTTP and generated-code cache backend. A running browser is reused without changing its profile; the setting does not cap total profile size (`ompkit-h3pto.9`).
