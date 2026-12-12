@@ -41,6 +41,11 @@ on:
         type: boolean
         required: false
         default: false
+      prepare_base_tag:
+        # decision: this opt-in call prepares unsigned bytes, not a qualification or release; reason: packaging can run beside both independent required judges without their privileges; who: AmberHeron; when: 2026-12-12
+        description: Published base tag for unsigned preparation only; also requires exact source_sha and final version
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -73,6 +78,18 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ inputs.source_sha }}
+          persist-credentials: ${{ inputs.prepare_base_tag == '' }}
+      - name: Bind the unsigned preparation before fan-out
+        if: inputs.prepare_base_tag != ''
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          BASE_TAG: ${{ inputs.prepare_base_tag }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$SOURCE_SHA" = "$(git rev-parse HEAD)"
+          test -n "$BASE_TAG"
+          test "$RELEASE_VERSION" = "$(jq -er .version package.json)"
       - name: Read minimum and certified OMP versions from scripts/omp-compat.json
         id: resolve
         shell: bash
@@ -132,7 +149,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "cli-contracts suite legs: $suites excluding $excludes including $includes"
   stock-extensions:
-    if: github.event.repository.private == false
+    if: github.event.repository.private == false && inputs.prepare_base_tag == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -151,7 +168,7 @@ jobs:
         run: bun scripts/test-stock-extensions.ts
   fresh-gate-contract:
     name: fresh-gate affected-tests contract
-    if: github.event.repository.private == false
+    if: github.event.repository.private == false && inputs.prepare_base_tag == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -175,7 +192,7 @@ jobs:
     # The push/PR fast lane: every short test (not in .long), sharded 5 ways and
     # balanced by measured ms so each leg lands near 175 s of tests. mac-service
     # contracts moved to ci-long.yml; the macOS service leg no longer runs here.
-    if: github.event.repository.private == false
+    if: github.event.repository.private == false && inputs.prepare_base_tag == ''
     needs: resolve-omp-versions
     strategy:
       fail-fast: false
@@ -240,7 +257,7 @@ jobs:
     # The long lane for push/PR: these suites run in ci-long.yml on push. Here they
     # run only where the full matrix is wanted (schedule, release and OMP
     # certification calls); the push/PR conclusion never waits on them.
-    if: github.event.repository.private == false && github.event_name != 'pull_request' && github.event_name != 'push'
+    if: github.event.repository.private == false && inputs.prepare_base_tag == '' && github.event_name != 'pull_request' && github.event_name != 'push'
     needs: resolve-omp-versions
     strategy:
       fail-fast: false
@@ -507,7 +524,7 @@ jobs:
         run: sh checkers/check-shipped-config.sh .
   cli-contracts:
     name: cli-contracts (${{ matrix.os }})
-    if: ${{ always() && github.event.repository.private == false && needs.resolve-omp-versions.result == 'success' }}
+    if: ${{ always() && github.event.repository.private == false && inputs.prepare_base_tag == '' && needs.resolve-omp-versions.result == 'success' }}
     needs: [resolve-omp-versions, stock-extensions, fresh-gate-contract, fast-tests, ladder, cli-contracts-suites]
     strategy:
       fail-fast: false
@@ -577,7 +594,7 @@ jobs:
         if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') }}
         run: python3 -B .github/long-tier-tools.py fast-cover --shards 5
   ladder:
-    if: github.event.repository.private == false
+    if: github.event.repository.private == false && inputs.prepare_base_tag == ''
     needs: resolve-omp-versions
     strategy:
       fail-fast: false
@@ -752,7 +769,7 @@ jobs:
 
   real-home-journey:
     # decision: exclude this published-release pair from PR CI; reason: it does not exercise the PR candidate; who: PeachLeopard; when: 2026-12-12
-    if: github.event.repository.private == false && github.event_name != 'push' && github.event_name != 'pull_request' && !inputs.defer_signed_consumers
+    if: github.event.repository.private == false && inputs.prepare_base_tag == '' && github.event_name != 'push' && github.event_name != 'pull_request' && !inputs.defer_signed_consumers
     needs: resolve-omp-versions
     strategy:
       fail-fast: false
@@ -836,7 +853,7 @@ jobs:
           retention-days: 2
 
   native-certification:
-    if: github.event.repository.private == false && github.event_name != 'push'
+    if: github.event.repository.private == false && inputs.prepare_base_tag == '' && github.event_name != 'push'
     needs: [build-candidates, resolve-omp-versions]
     timeout-minutes: 40
     strategy:
@@ -909,16 +926,19 @@ jobs:
     timeout-minutes: 10
     env:
       CANDIDATE_VERSION: ${{ inputs.version || format('0.0.0-ci.{0}.{1}', github.run_id, github.run_attempt) }}
-      RELEASE_CANDIDATE: ${{ inputs.version != '' }}
+      RELEASE_CANDIDATE: ${{ inputs.version != '' && inputs.prepare_base_tag == '' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ inputs.source_sha }}
+          fetch-depth: ${{ inputs.prepare_base_tag != '' && '0' || '1' }}
+          persist-credentials: ${{ inputs.prepare_base_tag == '' }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: candidate-*-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidates
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: inputs.prepare_base_tag == ''
         with:
           pattern: native-receipt-*-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/receipts
@@ -936,7 +956,24 @@ jobs:
               mv -- "$directory" "$canonical"
             done
           done
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        if: inputs.prepare_base_tag != ''
+        with:
+          bun-version-file: .bun-version
+      - name: Install source-locked prep dependencies
+        if: inputs.prepare_base_tag != ''
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Validate the unsigned archive set, notes and rule proofs
+        if: inputs.prepare_base_tag != ''
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          BASE_TAG: ${{ inputs.prepare_base_tag }}
+        run: |
+          python3 -B scripts/native-candidate.py prepare --version "$CANDIDATE_VERSION" \
+            --source-sha "$SOURCE_SHA" --base-tag "$BASE_TAG" --assets "$RUNNER_TEMP/candidates" \
+            --out "$RUNNER_TEMP/candidate-index"
       - name: Build the provisional index; release mode requires all ship targets
+        if: inputs.prepare_base_tag == ''
         env:
           SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
         run: |
@@ -965,7 +1002,7 @@ jobs:
       - name: Retain private provisional index, never publish or update latest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: unpublished-candidate-index-attempt-${{ github.run_attempt }}
+          name: ${{ inputs.prepare_base_tag != '' && 'prepared-unsigned-release' || 'unpublished-candidate-index' }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate-index/
           if-no-files-found: error
           retention-days: ${{ inputs.version && 7 || 2 }}
