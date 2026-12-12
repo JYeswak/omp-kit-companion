@@ -140,6 +140,20 @@ def main() -> int:
         check("PLANT a forced timeout fails loudly instead of returning empty output", False)
     except bounded.ChildFailed as error:
         check("PLANT a forced timeout fails loudly instead of returning empty output", "TIMEOUT" in str(error))
+    # A child that traps SIGTERM and exits 0 during a timeout must still fail: outcome, not rc, is the truth.
+    try:
+        bounded.checked([sys.executable, "-c",
+                         "import os,signal,time; signal.signal(signal.SIGTERM, lambda *a: os._exit(0)); time.sleep(30)"],
+                        timeout=0.4)
+        check("PLANT a child that exits 0 on SIGTERM during a timeout fails loudly", False)
+    except bounded.ChildFailed as error:
+        check("PLANT a child that exits 0 on SIGTERM during a timeout fails loudly", "TIMEOUT" in str(error))
+    # Output past the cap is a prefix, not an answer: it must be refused rather than silently clipped.
+    try:
+        bounded.checked([sys.executable, "-c", "print('x' * 200000)"], timeout=60, cap_bytes=1024)
+        check("PLANT truncated output is refused, not accepted as a short answer", False)
+    except bounded.ChildFailed as error:
+        check("PLANT truncated output is refused, not accepted as a short answer", "truncated" in str(error))
     # And the stage itself exits non-zero on the same condition, rather than printing a zero score.
     broken = run("precursors.py", "--repo", str(work / "not-a-repo"), "--story", str(story),
                  "--signals", str(work / "signals.jsonl"), "--evaluate", "--json")

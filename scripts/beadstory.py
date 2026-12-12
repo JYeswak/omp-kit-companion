@@ -28,6 +28,12 @@ def stage(script: str, *args: str) -> int:
     started = time.perf_counter()
     result = bounded.run([sys.executable, str(HERE / script), *args], timeout=900)
     elapsed = time.perf_counter() - started
+    # A stage that timed out can still report exit 0 (a child that traps SIGTERM). The outcome is the truth:
+    # a non-OK outcome fails the stage even when the returncode reads as success.
+    if result.outcome != "OK":
+        sys.stderr.write(f"beadstory: {script} outcome={result.outcome} rc={result.returncode} "
+                         f"wall={elapsed:.2f}s\n")
+        return 2
     # run_bounded captures the child's streams, so the stage's own report has to be re-emitted: otherwise
     # `beadstory run` would look silent and a caller would lose the numbers it came for.
     sys.stdout.write(bounded.text(result))
