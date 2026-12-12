@@ -185,8 +185,10 @@ test("a non-GitHub origin reads unavailable unless the fixture declares the scop
 		process.env.OMP_KIT_GH = join(fakeBin, "gh");
 		expect(prCiForCommit(work, sha).state).toBe("absent");
 	} finally {
-		delete process.env.OMP_KIT_PR_CI_SCOPE;
-		process.env.OMP_KIT_PR_CI_SCOPE = scope;
+		// Restore by deleting when the key was absent: assigning an undefined value stores the string
+		// "undefined", which reads as a declaration the caller never made.
+		if (scope === undefined) delete process.env.OMP_KIT_PR_CI_SCOPE;
+		else process.env.OMP_KIT_PR_CI_SCOPE = scope;
 		if (seam === undefined) delete process.env.OMP_KIT_GH;
 		else process.env.OMP_KIT_GH = seam;
 	}

@@ -12,16 +12,24 @@ import { fixtureDeadlineS } from "./fixture-process.ts";
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(60) * 1000));
 
-/** Run landCommand in this process from `cwd`, restoring the working directory and PATH afterwards. */
+/** Run landCommand in this process from `cwd`, restoring the working directory and PATH afterwards.
+ * PRBRANCH1 (J-2026-12-11-34): these fixtures push to an isolated local bare remote that no pull request can
+ * carry, so the call declares that scope the way private-index-land.helpers.ts does and restores it afterwards
+ * - a process-wide seed would hide the next file in the same Bun process (guide item 70c). The seam is ignored
+ * on a GitHub origin. */
 async function landIn(cwd: string, flags: [string, string | true][]) {
 	const before = process.cwd();
+	const scope = process.env.OMP_KIT_PR_CI_SCOPE;
 	try {
 		process.chdir(cwd);
+		process.env.OMP_KIT_PR_CI_SCOPE = "not-applicable";
 		const command = COMMANDS.find((entry) => entry.name === "land");
 		if (command === undefined) throw new Error("land is not registered");
 		const request: ParsedCommand = { command, flags: new Map(flags), json: true, robot: false };
 		return await landCommand(request);
 	} finally {
+		if (scope === undefined) delete process.env.OMP_KIT_PR_CI_SCOPE;
+		else process.env.OMP_KIT_PR_CI_SCOPE = scope;
 		process.chdir(before);
 	}
 }
@@ -33,10 +41,6 @@ const LINES = Array.from({ length: 10 }, (_, index) => `line${String(index + 1).
 type MovedTip = { work: string; bare: string; base: string; candidate: string; tip: string };
 
 async function movedTip(kind: "conflict" | "context" | "rename" | "disjoint"): Promise<MovedTip> {
-	// PRBRANCH1 (J-2026-12-11-34): these fixtures push to an isolated local bare remote that no pull request
-	// can carry, so they declare that scope the way private-index-land.helpers.ts does; land runs in this
-	// process and reads the process env. The seam is ignored on a GitHub origin.
-	process.env.OMP_KIT_PR_CI_SCOPE = "not-applicable";
 	const work = ownedTmp("land-rebase-work").path;
 	const git = async (args: string[]): Promise<string> => {
 		const result = await run(["git", "-C", work, ...args], { deadline_s: fixtureDeadlineS(10) });
