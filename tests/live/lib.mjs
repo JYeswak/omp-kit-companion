@@ -431,12 +431,15 @@ switch (cmd) {
 	case "coverage":
 		await coverage(args);
 		break;
-	case "select":
+	case "select": {
+		const only = args[1] ? ` ${args[1]} ` : "";
 		scenarios.forEach((s, i) => {
+			if (only && !only.includes(` ${s.id} `)) return;
 			if (args[0] === "plant" ? s.plant : !s.plant &&
 				(args[0] !== "postcheck" || (s.postcheck === true && s.kind !== "probe"))) console.log(String(i));
 		});
 		break;
+	}
 	case "name":
 		console.log(scenarios[Number(args[0])].id);
 		break;
