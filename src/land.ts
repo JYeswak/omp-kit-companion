@@ -1,5 +1,5 @@
 import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { admitTrackedTree } from "./disk-stage.ts";
+import { admitTrackedTree } from "./disk-admission.ts";
 import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
 import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";

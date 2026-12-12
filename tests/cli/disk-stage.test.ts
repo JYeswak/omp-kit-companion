@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
-import { admitDiskWork, admitLargeByteWork, admitTrackedTree, diskStage, runDiskStageTick, WRITER_WINDOW_MS, type DiskByteProbe } from "../../src/disk-stage.ts";
+import { admitDiskWork, diskStage, runDiskStageTick, WRITER_WINDOW_MS } from "../../src/disk-stage.ts";
+import { admitLargeByteWork, admitTrackedTree, type DiskByteProbe } from "../../src/disk-admission.ts";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 
