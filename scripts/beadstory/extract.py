@@ -32,6 +32,8 @@ def _git(repo: Path, *args: str) -> str:
         ["git", "-C", str(repo), *args],
         capture_output=True,
         check=False,
+        timeout=300,
+        stdin=subprocess.DEVNULL,
     )
     if result.returncode != 0:
         raise SystemExit(f"beadstory: git {' '.join(args)} failed: {result.stderr.decode()[:400]}")

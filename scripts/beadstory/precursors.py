@@ -323,7 +323,7 @@ def introducing_commit(repo: Path, path: str, exclude: set[str], cache: dict[str
     """
     if path not in cache:
         result = subprocess.run(["git", "-C", str(repo), "log", "--diff-filter=A", "--format=%H", "--", path],
-                                capture_output=True, check=False)
+                                capture_output=True, check=False, timeout=300, stdin=subprocess.DEVNULL)
         lines = [line.strip() for line in result.stdout.decode("utf-8", "replace").splitlines()
                  if line.strip()]
         earliest = lines[-1] if lines else None
@@ -332,7 +332,7 @@ def introducing_commit(repo: Path, path: str, exclude: set[str], cache: dict[str
     if earliest is None or earliest not in exclude:
         return earliest
     result = subprocess.run(["git", "-C", str(repo), "log", "--diff-filter=A", "--format=%H", "--", path],
-                            capture_output=True, check=False)
+                            capture_output=True, check=False, timeout=300, stdin=subprocess.DEVNULL)
     lines = [line.strip() for line in result.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
     for sha in reversed(lines):
         if sha not in exclude:
@@ -370,7 +370,8 @@ class Repo:
         self._stamps: dict[str, str] | None = None
 
     def _git(self, *args: str) -> str:
-        result = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, check=False)
+        result = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, check=False,
+                                timeout=300, stdin=subprocess.DEVNULL)
         return result.stdout.decode("utf-8", "replace")
 
     def additions(self) -> dict[str, list[str]]:

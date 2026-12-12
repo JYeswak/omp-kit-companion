@@ -48,7 +48,7 @@ def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
     if env:
         merged.update(env)
     result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
-                            env=merged)
+                            env=merged, timeout=120, stdin=subprocess.DEVNULL)
     return result.stdout.strip()
 
 

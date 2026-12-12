@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent / "beadstory"
 
 def stage(script: str, *args: str) -> int:
     started = time.perf_counter()
-    result = subprocess.run([sys.executable, str(HERE / script), *args])
+    result = subprocess.run([sys.executable, str(HERE / script), *args], timeout=900, stdin=subprocess.DEVNULL)
     elapsed = time.perf_counter() - started
     print(f"beadstory: {script} exit={result.returncode} wall={elapsed:.2f}s", file=sys.stderr)
     return result.returncode

@@ -33,7 +33,8 @@ def check(name: str, condition: bool) -> None:
 
 
 def run(script: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, str(SCRIPTS / script), *args], capture_output=True, text=True)
+    return subprocess.run([sys.executable, str(SCRIPTS / script), *args], capture_output=True, text=True,
+                   timeout=900, stdin=subprocess.DEVNULL)
 
 
 def read_jsonl(path: Path) -> list[dict]:
