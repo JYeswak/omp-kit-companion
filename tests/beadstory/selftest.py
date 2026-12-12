@@ -98,6 +98,20 @@ def main() -> int:
           [row["family"] for row in arc_report["families"]]
           == ["bead-c3", "bead-d2", "bead-fam", "bead-m1", "bead-two"])
     check("PLANT arc drops a supersede whose target is not a bead id", arc_report["supersede_edges"] == [])
+    # The old field was named `beads` but counted only REWORKED members, so `ompkit-1ra0d` read as a 177-bead
+    # family when it has 346. These assertions pin the two numbers apart on the one fixture family where they
+    # differ, so reintroducing the old counting fails them instead of passing quietly.
+    fam = {row["family"]: row for row in arc_report["families"]}["bead-fam"]
+    check("PLANT a family's `members` is its true size, not its reworked count",
+          fam["members"] == 3 and fam["reworked_beads"] == 1)
+    two = {row["family"]: row for row in arc_report["families"]}["bead-two"]
+    check("PLANT a second family keeps members and reworked apart", two["members"] == 2 and two["reworked_beads"] == 1)
+    check("arc states the rework denominator rather than leaving it to the reader",
+          arc_report["counts"]["beads_with_commits"] == 24
+          and arc_report["counts"]["rework_rate_of_commit_beads"] == 0.2083)
+    # An empty edge list must not read as "no supersession exists": the candidate count says one was proposed.
+    check("PLANT a dropped supersede candidate is counted, so an empty edge list is not mistaken for none",
+          arc_report["supersede_candidates"] == 1 and arc_report["supersede_edges"] == [])
     # The tracker writes no parent_id, so the story's `parent` used to be null for every bead: a consumer
     # could not tell "no parent" from "not implemented". It is now derived from the id, and an undotted bead
     # must still report no parent rather than a fabricated one.
@@ -262,6 +276,19 @@ def main() -> int:
                              "--story", str(story), "--signals", str(work / "signals.jsonl")], timeout=300)
     check("PLANT brief without a bead or --measure refuses instead of printing nothing",
           no_target.returncode != 0)
+    # The card ended every non-warning in one word, "no", which read the same whether the bead named no path
+    # (so nothing was looked up), named paths with no earlier add, or had prior art that carried no warning.
+    # On this repository 54% of cards were the first case. Each state must name itself.
+    all_cards = bounded.run([sys.executable, str(umbrella), "brief", "--repo", str(work),
+                             "--story", str(story), "--signals", str(work / "signals.jsonl"),
+                             "--all"], timeout=300)
+    text_all = bounded.text(all_cards)
+    check("PLANT a bead that names no path says 'unknown', not 'no'",
+          "WOULD HAVE WARNED: unknown -" in text_all)
+    check("PLANT a bead whose paths have no earlier add says 'none found', not 'no'",
+          "WOULD HAVE WARNED: none found -" in text_all)
+    check("PLANT no card collapses the distinct null states into a bare 'no'",
+          "WOULD HAVE WARNED: no\n" not in text_all)
 
     started = time.perf_counter()
     run("extract.py", "--repo", str(work), "--out", str(story), "--json")
