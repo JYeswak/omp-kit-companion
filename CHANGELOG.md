@@ -4,6 +4,26 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.193] - 2026-12-12
+
+### Added
+
+- Pull requests that edit the CI workflow now also run the current main-branch CI against the proposed commit. This separate result does not, by itself, authorize a land.
+- Reviewed edits to the companion's CI workflow can use a separate prior-policy run as evidence. Land still requires the proposed workflow's own passing check and refuses stale, incomplete, or self-authored prior-policy evidence.
+
+### Changed
+
+- `slice-verify` runs the exact test file it was asked about. Bun treats a bare relative argument as a substring filter, not a path: `bun test tests/cli/x.test.ts` also ran a `nested/tests/cli/x.test.ts` when one existed (measured on bun 1.4.5: 2 tests across 2 files, against 1 test in 1 file with a `./` prefix). A nested same-suffix file therefore joined the base/overlay comparison, so a slice could be reported INTRODUCED for a file nobody asked to run, and a requested file absent from the base borrowed that nested file's green as a baseline that never existed. The argument now carries a `./` prefix; the reported file and the bunfig preload are unchanged.
+
+### Fixed
+
+- `omp-kit doctor --scope plugin_release` reports a running Kit version only when the active OMP session proves it loaded a verified release. A fresh process or updated profile link alone reports `UNKNOWN`.
+- `omp-kit fleet kit-load` checks one seat by PID and session file, with an optional exact activation ID to verify a restart.
+- `hidden_failure` now requires what its own docstring always claimed: a later corrective commit touching the same files. The matcher fired on the bare keyword, so 90 of 117 signals on this repository sat on beads with **no commits at all** - a class that cannot satisfy its definition - and a bead whose text read "direct-import failure is not hidden" was presented as a hidden-failure outcome. After the rule: 117 -> 13, all with a corrective commit and path overlap.
+- `extract --for` now names which of three states its warning line reports. It said "nothing - no warning class on this bead prior art" whether the bead named no path at all, named paths with no earlier add, or examined prior art that carried no warning - the same conflation `brief` already separates. The three sentences now match `brief`: `unknown - this bead names no path, so nothing was looked up`, `none found - looked up N path(s), no earlier add exists`, and `no - N prior artifact(s) examined, none carried a warning class`.
+- The same-files half of `hidden_failure` is now actually enforced. The overlap test read only a top-level `paths` field, which `extract.py` never writes, so `not paths` made it vacuously true and a corrective commit on entirely unrelated files still fired the signal. The pre-existing files are now taken from the bead's own non-corrective commits. A planted `touches = True` - the exact regression - now fails two assertions where it previously passed the whole suite.
+- The same-files check now compares each corrective commit only against the commits that PRECEDE it. Unioning every non-corrective commit let a later chore on the fix-only path fake the overlap, so a bead whose fix touched a file it had never changed still fired once anything touched that file afterwards. Fixture gains `bead-later`; a planted all-time union fails three assertions.
+
 ## [0.2.192] - 2026-12-12
 
 ### Added
