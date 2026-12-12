@@ -51,7 +51,8 @@ def check_timing_history() -> None:
         ):
             record = cache / name
             record.write_text(json.dumps({"evidence": {"files": [
-                {"path": path, "elapsed_ms": value} for path, value in values.items()
+                {"path": path, "elapsed_ms": value, "worker": "fixture-worker"}
+                for path, value in values.items()
             ]}}))
             os.utime(record, (mtime, mtime))
 
@@ -105,6 +106,53 @@ def check_timing_history() -> None:
             raise AssertionError(f"SHARDHINTIO1_PARENT_HISTORICAL_OPEN {full_history[1]} same_plan=1")
 
 
+def check_origin_predicate() -> None:
+    """Only a row with a nonempty remote worker identity may hint Linux time.
+
+    A newer local row (no worker), a null worker and an untyped worker must all be absent, so `d` keeps the
+    50 s a remote `w1` measured instead of the 9 s this machine saw. The unknown `c` then takes the longest
+    known estimate, which is what puts it ahead of `d` in the ordering.
+    """
+    with remote.owned_tmp("hint-origin") as scratch:
+        cache = Path(scratch)
+        primary = cache / "timings" / "remote-linux.json"
+        primary.parent.mkdir()
+        primary.write_text(json.dumps({"files": {"a": 500, "b": 100}}))
+        local = cache / "local-and-newer.json"
+        local.write_text(json.dumps({"evidence": {"files": [
+            {"path": "d", "elapsed_ms": 9000},
+        ]}}))
+        os.utime(local, (5, 5))
+        shard = cache / "remote-shard.json"
+        shard.write_text(json.dumps({"evidence": {"files": [
+            {"path": "d", "elapsed_ms": 50000, "worker": "w1"},
+            {"path": "c", "elapsed_ms": 777, "worker": None},
+            {"path": "c", "elapsed_ms": 888, "worker": 42},
+        ]}}))
+        os.utime(shard, (4, 4))
+
+        selected = ["a", "b", "c", "d"]
+        hints = remote.timing_hints(cache, selected)
+        assert hints == {"a": 0.5, "b": 0.1, "d": 50.0}, hints
+        assert "c" not in hints, hints
+        widths = {"w1": 1, "w2": 1}
+        placement = remote.assign(selected, widths, hints)
+        assert placement == {"w1": ["c", "a"], "w2": ["d", "b"]}, placement
+        check_coverage(placement, selected)
+
+        # Its own variable: the older REMOTE_HINT_PARENT hook above compares against a pre-table-first
+        # ancestor, so reusing it would abort there and never reach this check.
+        parent_path = os.environ.get("REMOTE_HINT_ORIGIN_PARENT")
+        leaked: list[str] = []
+        if parent_path:
+            parent = load_remote(parent_path)
+            old_hints = parent.timing_hints(cache, selected)
+            old_placement = parent.assign(selected, widths, old_hints)
+            leaked = sorted(set(old_hints) - set(hints))
+            assert old_hints != hints and old_placement != placement, (old_hints, old_placement)
+        print(f"SUITETIMINGORIGIN1 table_first,origin_required,exact_coverage leaked={leaked}")
+
+
 def main() -> int:
     widths = {lane: 3 for lane in "abcd"}
     hints = {f"selected-{index:03}.test.ts": 5.0 for index in range(113)}
@@ -130,6 +178,7 @@ def main() -> int:
     }:
         raise AssertionError("all-cold files must keep deterministic ordering and respect worker width")
     check_timing_history()
+    check_origin_predicate()
     print("SHARDHINTSCOPE1 selected_scope,selected_weight,all_cold,exact_coverage")
     return 0
 
