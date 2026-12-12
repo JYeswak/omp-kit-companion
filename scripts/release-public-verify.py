@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ import pysafe
 SHIP = ("darwin-arm64-none", "linux-arm64-gnu", "linux-x64-gnu")
 BUNDLE_LIMIT = 16 * 1024 * 1024
 DRAFT_RECEIPT = ".verified-release-siblings.json"
+SPDX_PREDICATE = "https://spdx.dev/Document/v2.3"
 
 
 def sha256_file(path: Path) -> str:
@@ -27,14 +29,20 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def release_assets(repo: str, version: str, *, draft: bool) -> dict[str, str]:
+def release_assets(repo: str, version: str, *, draft: bool, release_id: int | None = None) -> dict[str, str]:
+    fields = "tagName,isDraft,assets"
+    if release_id is not None:
+        fields += ",databaseId,isImmutable"
     result = run(["gh", "release", "view", "v" + version, "--repo", repo,
-                  "--json", "tagName,isDraft,assets"], deadline_s=120, max_output_bytes=1024 * 1024)
+                  "--json", fields], deadline_s=120, max_output_bytes=1024 * 1024)
     if result.rc != 0 or result.timed_out or result.truncated:
         raise ValueError("cannot read the exact release's assets")
     doc = json.loads(result.stdout)
     if doc["tagName"] != "v" + version or doc["isDraft"] is not draft:
         raise ValueError("release tag or draft state differs")
+    if release_id is not None and (type(doc.get("databaseId")) is not int
+                                   or doc["databaseId"] != release_id or doc.get("isImmutable") is not True):
+        raise ValueError("public release ID or immutability differs")
     assets = {}
     for asset in doc["assets"]:
         name, digest = asset["name"], asset["digest"]
@@ -53,7 +61,7 @@ def asset_digests(public: Path, version: str) -> tuple[dict[str, str], dict[str,
     return required, siblings
 
 
-def attach_verified(public: Path, version: str, repo: str) -> None:
+def attach_verified(public: Path, version: str, repo: str, sboms: Path | None) -> None:
     required, siblings = asset_digests(public, version)
     with (public / DRAFT_RECEIPT).open("rb") as source:
         verified = json.loads(source.read(4096))
@@ -69,15 +77,46 @@ def attach_verified(public: Path, version: str, repo: str) -> None:
     for name, digest in siblings.items():
         if name in before and before[name] != digest:
             raise ValueError("existing draft signature differs (not replaced): " + name)
-    missing = [str(public / name) for name in siblings if name not in before]
+    uploads = {name: public / name for name in siblings}
+    spdx_digests = {}
+    if sboms is not None:
+        for platform in SHIP:
+            name = f"sbom-{platform}.spdx.json"
+            path = sboms / name
+            raw = read_spdx(path)
+            inventory = spdx_inventory(raw)
+            digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+            if name in before and before[name] != digest:
+                # The generator runs on retry, but the original SPDX creation time
+                # and signed bytes belong to the first attachment.
+                existing = run(["gh", "release", "download", "v" + version, "--repo", repo,
+                                "--pattern", name, "--output", "-"], deadline_s=30,
+                               max_output_bytes=BUNDLE_LIMIT)
+                if (existing.rc != 0 or existing.timed_out or existing.truncated or existing.total_truncated
+                        or "sha256:" + hashlib.sha256(existing.stdout).hexdigest() != before[name]
+                        or spdx_inventory(existing.stdout) != inventory):
+                    raise ValueError("existing draft SPDX differs (not replaced): " + name)
+                digest = before[name]
+            uploads[name] = path
+            spdx_digests[name] = digest
+    wanted = {**siblings, **spdx_digests}
+    missing = [str(path) for name, path in uploads.items() if name not in before]
     if missing:
         result = run(["gh", "release", "upload", "v" + version, "--repo", repo, *missing],
                      deadline_s=120, max_output_bytes=1024 * 1024)
         if result.rc != 0 or result.timed_out or result.truncated:
-            raise ValueError("signature upload did not finish; draft stays unpublished")
-    if release_assets(repo, version, draft=True) != {**before, **siblings}:
+            raise ValueError("signature or SPDX upload did not finish; draft stays unpublished")
+    if release_assets(repo, version, draft=True) != {**before, **wanted}:
         raise ValueError("draft asset readback differs from the verified upload set")
     print("RELEASE_SIBLINGS_VERIFIED " + " ".join(siblings))
+    if spdx_digests:
+        subjects = [{
+            "platform": platform,
+            "archive": f"omp-kit-v{version}-{platform}.tar.gz",
+            "archive_digest": required[f"omp-kit-v{version}-{platform}.tar.gz"],
+            "sbom_digest": spdx_digests[f"sbom-{platform}.spdx.json"],
+        } for platform in SHIP]
+        print("DRAFT_SPDX_RETAINED " + json.dumps(subjects, separators=(",", ":")))
 
 
 def verify_published(public: Path, version: str, repo: str) -> None:
@@ -90,6 +129,87 @@ def verify_published(public: Path, version: str, repo: str) -> None:
     for name in names:
         if remote.get(name) != "sha256:" + sha256_file(public / name):
             raise ValueError("published asset readback differs: " + name)
+
+
+def unique_members(pairs: list[tuple]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate SPDX JSON member")
+        result[key] = value
+    return result
+
+
+def canonical_document(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def read_spdx(path: Path) -> bytes:
+    with path.open("rb") as source:
+        raw = source.read(BUNDLE_LIMIT + 1)
+    if len(raw) > BUNDLE_LIMIT:
+        raise ValueError("SPDX document exceeds the verification limit: " + path.name)
+    return raw
+
+
+def spdx_document(raw: bytes) -> dict:
+    document = json.loads(raw, object_pairs_hook=unique_members)
+    if (not isinstance(document, dict) or document.get("spdxVersion") != "SPDX-2.3"
+            or document.get("SPDXID") != "SPDXRef-DOCUMENT"):
+        raise ValueError("expected an SPDX 2.3 document")
+    return document
+
+
+def spdx_inventory(raw: bytes) -> str:
+    document = spdx_document(raw)
+    created = document["creationInfo"].pop("created")
+    datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ")
+    return canonical_document(document)
+
+
+class SpdxUnavailable(ValueError):
+    """No verified answer from the provider; not proof of absence."""
+
+
+def verify_spdx(public: Path, sboms: Path, version: str, repo: str, source_digest: str,
+                release_id: int | None) -> dict[str, str]:
+    """Bind each signed predicate to the retained digest of the same release asset."""
+    hosted = release_assets(repo, version, draft=release_id is None, release_id=release_id)
+
+    def verify(platform: str) -> tuple[str, str]:
+        archive = public / f"omp-kit-v{version}-{platform}.tar.gz"
+        name = f"sbom-{platform}.spdx.json"
+        raw = read_spdx(sboms / name)
+        document = spdx_document(raw)
+        sbom_digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        if hosted.get(name) != sbom_digest:
+            raise ValueError("hosted SPDX digest differs: " + name)
+        archive_digest = sha256_file(archive)
+        if hosted.get(archive.name) != "sha256:" + archive_digest:
+            raise ValueError("hosted archive digest differs: " + archive.name)
+        result = run(["gh", "attestation", "verify", str(archive), "--repo", repo, "--hostname", "github.com",
+                      "--source-digest", source_digest, "--source-ref", "refs/tags/v" + version,
+                      "--signer-workflow", repo + "/.github/workflows/release.yml",
+                      "--cert-oidc-issuer", "https://token.actions.githubusercontent.com",
+                      "--predicate-type", SPDX_PREDICATE, "--format", "json",
+                      "--jq", "map(.verificationResult.statement)"],
+                     deadline_s=30, max_output_bytes=BUNDLE_LIMIT)
+        if result.rc != 0 or result.timed_out or result.truncated or result.total_truncated:
+            raise SpdxUnavailable("no verified SPDX response: " + platform)
+        expected = canonical_document(document)
+        statements = json.loads(result.stdout, object_pairs_hook=unique_members)
+        if not isinstance(statements, list):
+            raise TypeError("invalid verified SPDX statement list: " + platform)
+        for statement in statements:
+            if (statement["predicateType"] == SPDX_PREDICATE
+                    and any(subject.get("name") == archive.name and subject["digest"].get("sha256") == archive_digest
+                            for subject in statement["subject"])
+                    and canonical_document(statement["predicate"]) == expected):
+                return name, sbom_digest
+        raise ValueError("no exact signed SPDX predicate: " + platform)
+
+    with pysafe.cancel_on_signals(), ThreadPoolExecutor(max_workers=len(SHIP)) as pool:
+        return dict(pool.map(verify, SHIP))
 
 
 def provenance_candidates(raw: bytes) -> bytes:
@@ -185,18 +305,49 @@ def main() -> int:
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--repo", required=True)
+    parser.add_argument("--source-digest", help="exact source commit for SPDX verification")
+    parser.add_argument("--release-id", type=int, help="exact immutable release ID for --verify-public-spdx")
+    parser.add_argument("--retain-spdx", metavar="SBOM_DIR", type=Path, help="retain exact SPDX bytes with --attach-draft-siblings")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--prepare-draft-siblings", action="store_true")
     modes.add_argument("--attach-draft-siblings", action="store_true")
     modes.add_argument("--verify-siblings", action="store_true")
+    modes.add_argument("--verify-draft-spdx", metavar="SBOM_DIR", type=Path, help="check exact draft assets; never upload or publish")
+    modes.add_argument("--verify-public-spdx", metavar="SBOM_DIR", type=Path, help="check exact immutable assets; never upload or publish")
     parser.add_argument("platforms", nargs="+")
     args = parser.parse_args()
+    if args.retain_spdx is not None and not args.attach_draft_siblings:
+        parser.error("--retain-spdx is only accepted with --attach-draft-siblings")
+    spdx_dir = args.verify_draft_spdx or args.verify_public_spdx
+    if args.source_digest is not None and spdx_dir is None:
+        parser.error("--source-digest is only accepted with --verify-draft-spdx or --verify-public-spdx")
+    if args.verify_public_spdx is not None:
+        if args.release_id is None or args.release_id <= 0:
+            parser.error("--verify-public-spdx requires a positive --release-id")
+    elif args.release_id is not None:
+        parser.error("--release-id is only accepted with --verify-public-spdx")
     mode = "prepare" if args.prepare_draft_siblings else "verify" if args.verify_siblings else "legacy"
-    if (mode != "legacy" or args.attach_draft_siblings) and (len(args.platforms) != len(SHIP) or set(args.platforms) != set(SHIP)):
-        parser.error("signature siblings require the exact three-platform ship set")
+    if (mode != "legacy" or args.attach_draft_siblings or spdx_dir is not None) and (
+            len(args.platforms) != len(SHIP) or set(args.platforms) != set(SHIP)):
+        parser.error("release verification requires the exact three-platform ship set")
+    if spdx_dir is not None:
+        source_digest = args.source_digest or ""
+        if len(source_digest) not in (40, 64) or any(c not in "0123456789abcdef" for c in source_digest):
+            parser.error("SPDX verification requires the exact --source-digest")
+        prefix = "PUBLIC_SPDX" if args.release_id is not None else "DRAFT_SPDX"
+        try:
+            proved = verify_spdx(args.public, spdx_dir, args.version, args.repo, source_digest, args.release_id)
+        except SpdxUnavailable as exc:
+            print(prefix + "_UNKNOWN: " + str(exc), file=sys.stderr)
+            return 3
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(prefix + "_REFUSED: " + str(exc), file=sys.stderr)
+            return 4
+        print(prefix + "_VERIFIED " + json.dumps(proved, sort_keys=True))
+        return 0
     if args.attach_draft_siblings:
         try:
-            attach_verified(args.public, args.version, args.repo)
+            attach_verified(args.public, args.version, args.repo, args.retain_spdx)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print("RELEASE_SIBLING_REFUSED: " + str(exc), file=sys.stderr)
             return 4

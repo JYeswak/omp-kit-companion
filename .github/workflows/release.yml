@@ -675,6 +675,7 @@ jobs:
       cancel-in-progress: false
     outputs:
       release_id: ${{ steps.publication.outputs.release_id }}
+      spdx_subjects: ${{ steps.publication.outputs.spdx_subjects }}
     permissions:
       contents: write # a read-only token cannot see a draft; SBOM upload and publication write the release
       id-token: write
@@ -777,25 +778,10 @@ jobs:
           subject-path: |
             dist/*.tar.gz
             dist/release-index.json
-      - name: Attest the darwin SBOM
-        uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b
-        with:
-          subject-path: dist/omp-kit-v${{ inputs.version }}-darwin-arm64-none.tar.gz
-          sbom-path: ${{ github.workspace }}/sbom/sbom-darwin-arm64-none.spdx.json
-      - name: Attest the linux-arm64 SBOM
-        uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b
-        with:
-          subject-path: dist/omp-kit-v${{ inputs.version }}-linux-arm64-gnu.tar.gz
-          sbom-path: ${{ github.workspace }}/sbom/sbom-linux-arm64-gnu.spdx.json
-      - name: Attest the linux-x64 SBOM
-        uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b
-        with:
-          subject-path: dist/omp-kit-v${{ inputs.version }}-linux-x64-gnu.tar.gz
-          sbom-path: ${{ github.workspace }}/sbom/sbom-linux-x64-gnu.spdx.json
       - name: Verify every archive and the release index before any asset upload
         if: ${{ steps.reuse-provenance.outcome != 'success' }}
         run: *verify_tagged_provenance
-      - name: Attach verified signatures and SBOMs, then publish without regressive Latest
+      - name: Attach exact SBOM bytes and verified provenance, then publish without regressive Latest
         id: publication
         run: |
           set -euo pipefail
@@ -805,12 +791,8 @@ jobs:
           gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json body > draft-body.json
           sh scripts/release-preflight.sh emergency_draft "$floor" draft-body.json
           python3 scripts/release-public-verify.py --public dist --source . \
-            --version "$VERSION" --repo "$GITHUB_REPOSITORY" --attach-draft-siblings \
-            darwin-arm64-none linux-arm64-gnu linux-x64-gnu
-          attached="$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-          for sbom in sbom/sbom-*.spdx.json; do
-            grep -qxF "$(basename "$sbom")" <<<"$attached" || gh release upload "v$VERSION" --repo "$GITHUB_REPOSITORY" "$sbom"
-          done
+            --version "$VERSION" --repo "$GITHUB_REPOSITORY" --attach-draft-siblings --retain-spdx sbom \
+            darwin-arm64-none linux-arm64-gnu linux-x64-gnu | tee attach.log
           latest_flag="$(python3 scripts/release_reuse.py latest-flag --repository "$GITHUB_REPOSITORY" --version "$VERSION")"
           # shellcheck disable=SC2086
           gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false $latest_flag
@@ -819,7 +801,53 @@ jobs:
           if release_id="$(jq -er '.[0].id | select(type == "number" and . > 0)' releases.json)" &&
              jq -e --arg id "$release_id" '.isDraft == false and (.databaseId | tostring) == $id' <<< "$publication" >/dev/null; then
             printf 'release_id=%s\n' "$release_id" >> "$GITHUB_OUTPUT" || echo "::warning::Long tier release ID could not be recorded"
+            sed -n 's/^DRAFT_SPDX_RETAINED /spdx_subjects=/p' attach.log >> "$GITHUB_OUTPUT" ||
+              echo "::warning::Optional SPDX subjects could not be recorded"
           fi
+
+  attest-spdx:
+    name: attest-spdx ${{ matrix.platform }}
+    needs: attest-local
+    if: inputs.mode == 'local-attest' && needs.attest-local.result == 'success' && needs.attest-local.outputs.release_id != '' && needs.attest-local.outputs.spdx_subjects != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.attest-local.outputs.spdx_subjects || '[]') }}
+    steps:
+      - name: Read the exact retained SPDX bytes without downloading the archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          RELEASE_ID: ${{ needs.attest-local.outputs.release_id }}
+          ARCHIVE: ${{ matrix.archive }}
+          ARCHIVE_DIGEST: ${{ matrix.archive_digest }}
+          SBOM: sbom-${{ matrix.platform }}.spdx.json
+          SBOM_DIGEST: ${{ matrix.sbom_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/tags/v$VERSION" ]]
+          [[ "$ARCHIVE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ && "$SBOM_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,isImmutable,tagName,assets \
+            | jq -e --arg id "$RELEASE_ID" --arg tag "v$VERSION" --arg archive "$ARCHIVE" --arg archive_digest "$ARCHIVE_DIGEST" \
+              --arg sbom "$SBOM" --arg sbom_digest "$SBOM_DIGEST" '
+                .tagName == $tag and (.databaseId | tostring) == $id and .isDraft == false and .isImmutable == true
+                and ([.assets[] | select(.name == $archive) | .digest] == [$archive_digest])
+                and ([.assets[] | select(.name == $sbom) | .digest] == [$sbom_digest])
+              ' > /dev/null
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$SBOM" --output retained.spdx.json
+          printf '%s  retained.spdx.json\n' "${SBOM_DIGEST#sha256:}" | sha256sum --strict -c -
+      - name: Attest the retained SPDX for the exact archive digest
+        uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b
+        with:
+          subject-name: ${{ matrix.archive }}
+          subject-digest: ${{ matrix.archive_digest }}
+          sbom-path: ${{ github.workspace }}/retained.spdx.json
 
   dispatch-long:
     name: dispatch-long release ${{ needs.attest-local.outputs.release_id }}
