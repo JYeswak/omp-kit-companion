@@ -88,8 +88,15 @@ def flags_for(artifact: dict) -> list[dict]:
         out.append({"artifact": artifact_id, "signal": "supersede",
                     "detail": {"superseded_by": match.group(1), "direction": "in"}, "count": 1})
 
+    # The docstring above has always said "and which has a later fix commit touching the same files"; the code
+    # emitted on the bare keyword. On this repository that put 90 of 117 `hidden_failure` signals on beads with
+    # NO commits at all - a class that cannot satisfy its own definition, and the reason a bead whose text read
+    # "direct-import failure is not hidden" was shown as an outcome. The documented rule is enforced here.
+    corrective = [c for c in commits if REWORK_SUBJECT.match(c.get("subject") or "")]
+    paths = set(artifact.get("paths") or [])
+    touches = not paths or any(set(c.get("files") or []) & paths for c in corrective)
     hidden = HIDDEN.search(text)
-    if hidden is not None:
+    if hidden is not None and corrective and touches:
         out.append({"artifact": artifact_id, "signal": "hidden_failure",
                     "detail": {"match": hidden.group(0).lower()}, "count": 1})
     unsigned = UNSIGNED.search(text)

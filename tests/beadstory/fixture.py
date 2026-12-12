@@ -49,6 +49,12 @@ SEQUENCE = [
     # `Revert` is matched by REVERT_SUBJECT at signals.py, and the bead stays out of the rework family counts
     # because its subject is neither FIRST nor REWORK_SUBJECT.
     ("2026-01-12T00:00:00Z", "src/rv.ts", "Revert \"feat(rv): a change that was withdrawn\"", "bead-rv"),
+    # hidden_failure needs BOTH a masking keyword in the bead's text and a corrective commit touching its files.
+    # `bead-hf` has the fix; `bead-nf` only mentions the word. Before this pair existed the signal fired on the
+    # bare keyword, which put 90 of 117 signals on beads with no commits at all.
+    ("2026-01-13T00:00:00Z", "src/hf.ts", "feat(hf): a change whose failure was masked", "bead-hf"),
+    ("2026-01-14T00:00:00Z", "src/hf.ts", "fix(hf): repair the masked failure", "bead-hf"),
+    ("2026-01-15T00:00:00Z", "src/nf.ts", "feat(nf): text mentions hidden but nothing was fixed", "bead-nf"),
     # Four distinct beads touch one path inside the 7-day window, so `hot_file` fires (minimum 4). The subjects
     # are `chore`, which is not a corrective type, so these add no rework and the family/rework counts hold.
     ("2026-01-08T00:00:00Z", "src/hot.ts", "chore(hot): touch the churning file", "bead-h1"),
@@ -107,6 +113,8 @@ BEADS = [
      "status": "open", "priority": 1, "labels": ["two"], "created_at": "2026-01-11T00:00:00Z",
      "updated_at": "2026-01-11T00:00:00Z", "issue_type": "bug"},
     {"id":"bead-rv","title":"a change that was withdrawn","description":"Revert of feat(rv); the work was thrown away","status":"closed","priority":1,"labels":["rv"],"created_at":"2026-01-12T00:00:00Z","updated_at":"2026-01-12T00:00:00Z","issue_type":"bug"},
+    {"id":"bead-hf","title":"a masked failure","description":"the failure was masked by a fixture and later fixed","status":"closed","priority":1,"labels":["hf"],"created_at":"2026-01-13T00:00:00Z","updated_at":"2026-01-14T00:00:00Z","issue_type":"bug"},
+    {"id":"bead-nf","title":"text that mentions hidden","description":"this text says hidden but no fix commit ever landed on it","status":"open","priority":2,"labels":["nf"],"created_at":"2026-01-15T00:00:00Z","updated_at":"2026-01-15T00:00:00Z","issue_type":"feature"},
     {"id":"bead-h1","title":"touch the churning file", "description": "chore(hot) touches src/hot.ts",
      "status": "closed", "priority": 3, "labels": ["hot"], "created_at": "2026-01-08T00:00:00Z",
      "updated_at": "2026-01-08T00:00:00Z", "issue_type": "chore"},
