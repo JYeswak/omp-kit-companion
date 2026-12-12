@@ -117,6 +117,23 @@ test("a dead checkout mount defers the run with the probe output, creates nothin
 	expect(ledgerOf(h, "kit-mt1").deferredTicks).toBeUndefined();
 }, fixtureDeadlineS(240) * 1000);
 
+test("OVNFSSINGLE1 defers an ambiguous daemon before any bead claim, checkout or role spawn", async () => {
+	const h = await makeHarness();
+	const mount = fakeMount(h);
+	const bead = "kit-mt-ambiguous";
+	h.mkBead(bead);
+	const result = await h.run("run", flags(h, bead), {
+		PIPELINE_CHECKOUT_ROOT: mount.root,
+		OVNFS_STATE: join(h.dir, "unverified-state"),
+	});
+	expect(result.data["state"]).toBe("DEFERRED:admit:mount");
+	expect(result.data["deferred"]).toMatchObject({ reason: expect.stringContaining("OVNFS_DAEMON_AMBIGUOUS") });
+	expect(ledgerOf(h, bead).state).toBe("DEFERRED:admit:mount");
+	expect(claims(h, bead)).toBe(0);
+	expect(checkoutsCreated(h)).toBe(0);
+	expect(h.calls("omp")).toEqual([]);
+}, fixtureDeadlineS(30) * 1000);
+
 test("with the mount up the same run goes straight to the builder", async () => {
 	const h = await makeHarness();
 	const mount = fakeMount(h);
