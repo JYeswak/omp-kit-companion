@@ -489,6 +489,20 @@ def arc_report(story: list[dict], signals: list[dict]) -> dict:
     by_id = {artifact["id"]: artifact for artifact in story}
     rework: dict[str, int] = {}
     families: dict[str, dict] = {}
+    # A family's size is every bead whose id carries its prefix, not only the ones that reworked. The old
+    # field was named `beads` but counted reworked members only, so `ompkit-1ra0d` read as a 177-bead family
+    # when it has 346 members. `members` is the size; `reworked_beads` is the subset that reworked.
+    for artifact in story:
+        if artifact["kind"] != "bead":
+            continue
+        match = FAMILY.match(artifact["id"])
+        key = match.group(1) if match else artifact["id"]
+        family = families.setdefault(key, {"family": key, "members": 0, "reworked_beads": 0,
+                                           "with_commits": 0, "corrective_commits": 0,
+                                           "title": (by_id.get(key) or {}).get("title", "")})
+        family["members"] += 1
+        if artifact.get("commits"):
+            family["with_commits"] += 1
     for row in signals:
         if row["signal"] != "rework":
             continue
@@ -497,11 +511,16 @@ def arc_report(story: list[dict], signals: list[dict]) -> dict:
     for bead_id, count in rework.items():
         match = FAMILY.match(bead_id)
         key = match.group(1) if match else bead_id
-        family = families.setdefault(key, {"family": key, "beads": 0, "corrective_commits": 0,
-                                           "title": (by_id.get(key) or {}).get("title", "")})
-        family["beads"] += 1
+        family = families.get(key)
+        if family is None:
+            continue
+        family["reworked_beads"] += 1
         family["corrective_commits"] += count
-    ranked = sorted(families.values(), key=lambda row: (-row["corrective_commits"], row["family"]))
+    # `families` stays the REWORK ranking - a family with no corrective commit is not a rework family - but
+    # every row now carries the family's true `members` and `with_commits` so the reader can see the
+    # denominator behind `reworked_beads` instead of mistaking it for the family size.
+    ranked = sorted((row for row in families.values() if row["reworked_beads"]),
+                    key=lambda row: (-row["corrective_commits"], row["family"]))
     hot = [row for row in signals if row["signal"] == "hot_file"]
     hot.sort(key=lambda row: (-row["count"], row["detail"]["path"]))
     supersede = [{"artifact": row["artifact"], "names": row["detail"].get("supersedes")
@@ -509,11 +528,24 @@ def arc_report(story: list[dict], signals: list[dict]) -> dict:
                  for row in signals if row["signal"] == "supersede"
                  if BEAD_ID.search(str(row["detail"].get("supersedes")
                                        or row["detail"].get("superseded_by") or ""))]
-    return {"schema": "beadstory.arc.v1", "families": ranked[:15], "hot_files": hot[:15],
+    # An empty edge list must not read as "no supersession exists": say how many candidates the signal
+    # extractor proposed and how many named a real bead id. On this repository all 27 proposals are English
+    # words ("current", "because", "trailer"), so 0 survive - a fact worth printing, not hiding.
+    supersede_candidates = sum(1 for row in signals if row["signal"] == "supersede")
+    beads = [a for a in story if a["kind"] == "bead"]
+    with_commits = sum(1 for a in beads if a.get("commits"))
+    return {"schema": "beadstory.arc.v2", "families": ranked[:15], "hot_files": hot[:15],
             "supersede_edges": supersede,
-            "counts": {"beads": sum(1 for a in story if a["kind"] == "bead"),
-                       "linked_commits": sum(len(a.get("commits") or []) for a in story if a["kind"] == "bead"),
-                       "rework_beads": len(rework)}}
+            "supersede_candidates": supersede_candidates,
+            "counts": {"beads": len(beads),
+                       "beads_with_commits": with_commits,
+                       "linked_commits": sum(len(a.get("commits") or []) for a in beads),
+                       # The denominator is `beads_with_commits`, not `beads`: rework is only detectable on a
+                       # bead that has a commit, and most beads never shipped one, so `rework_beads / beads`
+                       # understates the rate by an order of magnitude.
+                       "rework_beads": len(rework),
+                       "rework_rate_of_commit_beads": (round(len(rework) / with_commits, 4)
+                                                       if with_commits else None)}}
 
 
 def main(argv: list[str] | None = None) -> int:

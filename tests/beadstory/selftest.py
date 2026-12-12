@@ -98,6 +98,20 @@ def main() -> int:
           [row["family"] for row in arc_report["families"]]
           == ["bead-c3", "bead-d2", "bead-fam", "bead-m1", "bead-two"])
     check("PLANT arc drops a supersede whose target is not a bead id", arc_report["supersede_edges"] == [])
+    # The old field was named `beads` but counted only REWORKED members, so `ompkit-1ra0d` read as a 177-bead
+    # family when it has 346. These assertions pin the two numbers apart on the one fixture family where they
+    # differ, so reintroducing the old counting fails them instead of passing quietly.
+    fam = {row["family"]: row for row in arc_report["families"]}["bead-fam"]
+    check("PLANT a family's `members` is its true size, not its reworked count",
+          fam["members"] == 3 and fam["reworked_beads"] == 1)
+    two = {row["family"]: row for row in arc_report["families"]}["bead-two"]
+    check("PLANT a second family keeps members and reworked apart", two["members"] == 2 and two["reworked_beads"] == 1)
+    check("arc states the rework denominator rather than leaving it to the reader",
+          arc_report["counts"]["beads_with_commits"] == 24
+          and arc_report["counts"]["rework_rate_of_commit_beads"] == 0.2083)
+    # An empty edge list must not read as "no supersession exists": the candidate count says one was proposed.
+    check("PLANT a dropped supersede candidate is counted, so an empty edge list is not mistaken for none",
+          arc_report["supersede_candidates"] == 1 and arc_report["supersede_edges"] == [])
     # The tracker writes no parent_id, so the story's `parent` used to be null for every bead: a consumer
     # could not tell "no parent" from "not implemented". It is now derived from the id, and an undotted bead
     # must still report no parent rather than a fabricated one.
