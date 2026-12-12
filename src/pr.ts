@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { wipBranchFor } from "./wip-branch.ts";
+import { dispatchGate, dispatchVerdict } from "./pr-dispatch.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
 const decoder = new TextDecoder();
@@ -109,6 +110,11 @@ const DEFAULT_PR_CI_WORKFLOWS: readonly string[] = ["ci"];
  * declaration without a gate (clutterfreespaces.ios has no `ci` workflow) is listed here by a reviewed kit
  * change; a candidate cannot edit the copy the kit runs from, so it cannot choose its own gate.
  */
+// Residual, filed as a follow-up bead: when the kit runs from a candidate checkout (a self-land of the kit
+// itself), this file is the candidate's own copy, so a candidate could add its repository. The missing-workflow
+// guard limits that to narrowing onto a workflow the trunk already carries, and omp-kit's own gate stays `ci`
+// because it has no entry here - but a self-landing candidate in another project could still choose among that
+// project's existing trunk workflows. Refuse kit-default use when import.meta.dir is not an installed release.
 const PR_CI_KIT_DEFAULTS = join(import.meta.dir, "..", "config", "pr-ci-defaults.json");
 
 /** The `owner/repo` (or directory name) a repository is known by in the kit defaults. */
@@ -273,7 +279,7 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 			failed: [],
 		};
 	}
-	const view = gh(repo, ["pr", "view", String(found.pr), "--json", "headRefOid,baseRefName,url"]);
+	const view = gh(repo, ["pr", "view", String(found.pr), "--json", "headRefOid,baseRefName,url,headRefName"]);
 	if (view === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "the gh binary could not be started", failed: [] };
 	if (view.rc !== 0) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: `gh pr view exited ${String(view.rc)}`, failed: [] };
 	const parsed = rowObject(parseJson(view.stdout));
@@ -287,6 +293,16 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 		return { state: "absent", sha, pr: found.pr, url: found.url, detail: `pull request ${String(found.pr)} now heads ${head.slice(0, 12)}, not ${sha.slice(0, 12)}`, failed: [] };
 	if (parsed.baseRefName !== "main")
 		return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: `pull request ${String(found.pr)} targets ${typeof parsed.baseRefName === "string" ? parsed.baseRefName : "(no base)"}, not main`, failed: [] };
+	// PRDISPATCH1: a gate workflow with no `pull_request` trigger never appears in this rollup - a private
+	// repository runs it on workflow_dispatch only to bound billed minutes (J-2026-11-13-17) - so the proof
+	// has to be read from the dispatched run itself, bound to its own check-run and to an unmodified
+	// workflow and local actions.
+	const dispatch = dispatchGate(repo, gate);
+	if (dispatch.kind === "unavailable")
+		return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: dispatch.why, failed: [] };
+	if (dispatch.kind === "dispatch")
+		return dispatchVerdict(repo, sha, dispatch, found.pr, found.url,
+			typeof parsed.headRefName === "string" ? parsed.headRefName : null);
 	// Scope the verdict to the CI workflow's own checks. The rollup mixes every workflow, so unrelated
 	// settled jobs used to read as green; `gh pr checks` names the workflow, and only that workflow's
 	// checks decide this verdict.

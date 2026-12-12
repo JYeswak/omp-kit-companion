@@ -11,7 +11,7 @@ setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
 
 // These tests set seat identity and the gh seam for the process; a later file in the same Bun
 // process (the guard's reservation tests, which read AGENT_NAME) must see the caller's values.
-const SEAM_KEYS = ["AGENT_NAME", "OMP_KIT_GH", "GH_LOG", "GH_SEARCH", "GH_HEAD", "GH_VIEW", "GH_CHECKS", "GH_CREATE_RC"] as const;
+const SEAM_KEYS = ["AGENT_NAME", "OMP_KIT_GH", "GH_LOG", "GH_SEARCH", "GH_HEAD", "GH_VIEW", "GH_CHECKS", "GH_CREATE_RC", "GH_RUNS", "GH_CHECKRUNS"] as const;
 const saved = new Map(SEAM_KEYS.map((key) => [key, process.env[key]]));
 afterEach(() => {
 	for (const key of SEAM_KEYS) {
@@ -23,7 +23,7 @@ afterEach(() => {
 
 /** A fake `gh` that answers from files named by the environment, so no test reaches GitHub. Every
  * invocation appends its argv to $GH_LOG, one argument per line between BEGIN/END markers. */
-function fakeGh(fakeBin: string): { log: string; set: (mode: { search?: string; head?: string; view?: string; checks?: string; createRc?: number }) => void } {
+function fakeGh(fakeBin: string): { log: string; set: (mode: { search?: string; head?: string; view?: string; checks?: string; createRc?: number; runs?: string; checkRuns?: string }) => void } {
 	const log = join(fakeBin, "gh.log");
 	const state = join(fakeBin, "gh.state.json");
 	const script = join(fakeBin, "gh");
@@ -33,6 +33,14 @@ if [ "$1 $2" = "pr create" ]; then printf 'https://github.com/example/repo/pull/
 if [ "$1 $2" = "pr edit" ]; then exit 0; fi
 if [ "$1 $2" = "pr view" ]; then cat "$GH_VIEW"; exit 0; fi
 if [ "$1 $2" = "pr checks" ]; then cat "$GH_CHECKS"; exit 0; fi
+if [ "$1" = "api" ]; then
+  case "$2" in
+    *"/actions/runs?"*) cat "$GH_RUNS" ;;
+    *"/check-runs"*) cat "$GH_CHECKRUNS" ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
 case "$*" in
   *"--state all --search"*) cat "$GH_SEARCH" ;;
   *"--head"*) cat "$GH_HEAD" ;;
@@ -44,6 +52,10 @@ esac
 	return {
 		log,
 		set: (mode) => {
+			writeFileSync(join(fakeBin, "runs.json"), mode.runs ?? "{\"workflow_runs\": []}");
+			writeFileSync(join(fakeBin, "checkruns.json"), mode.checkRuns ?? "{\"check_runs\": []}");
+			process.env.GH_RUNS = join(fakeBin, "runs.json");
+			process.env.GH_CHECKRUNS = join(fakeBin, "checkruns.json");
 			writeFileSync(join(fakeBin, "search.json"), mode.search ?? "[]");
 			writeFileSync(join(fakeBin, "head.json"), mode.head ?? "[]");
 			writeFileSync(join(fakeBin, "view.json"), mode.view ?? "{}");
@@ -326,6 +338,79 @@ test("PRWORKFLOWID1 bootstrap: a kit-owned default gates a repository that canno
 	// row leaves the reading pending rather than green on the other workflow.
 	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-photo-shortcut-contract.yml"]) });
 	expect(prCiForCommit(work, sha).state, "an unrelated workflow is not the gate").toBe("pending");
+});
+
+test("PRDISPATCH1: a dispatch-only gate reads the run itself, and no candidate edit can change the judge", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	let sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const branch = "wip/foggyvalley/ompkit-hiy4r";
+	const withHead = (head = sha) => JSON.stringify([{ number: 2, url: "https://example.invalid/pr/2", headRefOid: head }]);
+	const view = (head = sha) => JSON.stringify({ headRefOid: head, baseRefName: "main", url: "https://example.invalid/pr/2", headRefName: branch });
+	const runs = (rows: unknown[]) => JSON.stringify({ workflow_runs: rows });
+	const run = (over: Record<string, unknown> = {}) => ({ id: 900, path: ".github/workflows/private-ci.yml", head_sha: sha, event: "workflow_dispatch",
+		conclusion: "success", status: "completed", head_branch: branch, run_number: 1, created_at: "2026-12-12T00:00:00Z", ...over });
+	const checkRuns = (rows: unknown[]) => JSON.stringify({ check_runs: rows });
+	const bound = (runId: number, conclusion = "success") => checkRuns([{ name: "private ci", conclusion, details_url: `https://github.com/x/y/actions/runs/${String(runId)}/job/1` }]);
+	// The private repo's shape: `name: CI`, dispatch-only, and a local composite action it uses.
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "dispatch-main", "origin/main"]);
+	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+	mkdirSync(join(work, ".github", "actions", "setup"), { recursive: true });
+	writeFileSync(join(work, ".github", "actions", "setup", "action.yml"), "name: setup\nruns:\n  using: composite\n  steps: []\n");
+	writeFileSync(join(work, ".github", "workflows", "private-ci.yml"),
+		"name: CI\non:\n  schedule:\n    - cron: '0 3 * * *'\n  workflow_dispatch:\njobs:\n  ci:\n    steps:\n      - uses: ./.github/actions/setup\n");
+	git(work, ["add", ".github"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "add the dispatch-only private ci [test]"]);
+	git(work, ["push", "-q", "origin", "HEAD:main"]);
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "main"]);
+	// Declare while origin is still the local bare remote (declareOnMain fetches), then point the origin at
+	// GitHub so the dispatch path can resolve owner/repo; the reading below never fetches.
+	// The candidate must carry the workflow it is judged by: branch from the main that now has it.
+	git(work, ["checkout", "-q", "-B", "candidate", "origin/main"]);
+	writeFileSync(join(work, "candidate.txt"), "a candidate change\n");
+	git(work, ["add", "candidate.txt"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "a candidate change [test]"]);
+	sha = git(work, ["rev-parse", "HEAD"]).trim();
+	// No placeholder workflow: the real dispatch-only file is already on main and must not be overwritten.
+	declareOnMain(work, JSON.stringify({ workflows: ["private-ci"] }));
+	git(work, ["remote", "set-url", "origin", "https://github.com/example/private.git"]);
+	gh.set({ search: withHead(), view: view(), runs: runs([run()]), checkRuns: bound(900) });
+	expect(prCiForCommit(work, sha).state, "a bound successful dispatch run gates the land").toBe("green");
+	// A newer in-progress run outranks the older success.
+	gh.set({ search: withHead(), view: view(), runs: runs([run({ id: 901, status: "in_progress", conclusion: null, run_number: 2 })]), checkRuns: bound(901) });
+	expect(prCiForCommit(work, sha).state, "a newer in-progress run is pending, not green").toBe("pending");
+	// A newer failure outranks an older success.
+	gh.set({ search: withHead(), view: view(), runs: runs([run({ id: 902, conclusion: "failure", run_number: 3 })]), checkRuns: bound(902, "failure") });
+	expect(prCiForCommit(work, sha).state, "a newer failing run is red").toBe("red");
+	// A run for the same sha on another branch proves nothing.
+	gh.set({ search: withHead(), view: view(), runs: runs([run({ head_branch: "someone-else" })]), checkRuns: bound(900) });
+	expect(prCiForCommit(work, sha).state, "a run on another branch is ignored").toBe("pending");
+	// No check-run bound to the run: never green.
+	gh.set({ search: withHead(), view: view(), runs: runs([run()]), checkRuns: checkRuns([{ name: "x", conclusion: "success", details_url: "https://github.com/x/y/actions/runs/12345/job/1" }]) });
+	expect(prCiForCommit(work, sha).state, "an unbound run is pending").toBe("pending");
+	// The plant: a candidate that edits the workflow file cannot be judged by its own copy. Edit in the
+	// candidate's own tree, which is what a land would be reading.
+	git(work, ["checkout", "-q", "candidate"]);
+	writeFileSync(join(work, ".github", "workflows", "private-ci.yml"), "name: CI\non: [pull_request]\n");
+	git(work, ["add", ".github/workflows/private-ci.yml"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "edit the judge [test]"]);
+	const tampered = git(work, ["rev-parse", "HEAD"]).trim();
+	gh.set({ search: withHead(tampered), view: view(tampered), runs: runs([run({ head_sha: tampered })]), checkRuns: bound(900) });
+	expect(prCiForCommit(work, tampered).state, "a committed edit to the workflow blob refuses the path").toBe("unavailable");
+	git(work, ["checkout", "-q", "candidate"]);
+	// The plant: a candidate that edits the local action is refused too.
+	git(work, ["checkout", "-q", "-B", "candidate2", sha]);
+	git(work, ["checkout", "-q", "candidate2"]);
+	writeFileSync(join(work, ".github", "actions", "setup", "action.yml"), "name: setup\nruns:\n  using: composite\n  steps:\n    - run: echo pwned\n");
+	git(work, ["add", ".github/actions/setup/action.yml"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "edit the local action [test]"]);
+	const actionTampered = git(work, ["rev-parse", "HEAD"]).trim();
+	gh.set({ search: withHead(actionTampered), view: view(actionTampered), runs: runs([run({ head_sha: actionTampered })]), checkRuns: bound(900) });
+	expect(prCiForCommit(work, actionTampered).state, "a committed edit to a local action refuses the path").toBe("unavailable");
+	gh.set({ search: withHead(), view: view(), runs: runs([run()]), checkRuns: bound(900) });
+	expect(prCiForCommit(work, sha).state, "the untouched candidate still reads green").toBe("green");
 });
 
 test("the guard's own wip branch name is the one pr open publishes", () => {
