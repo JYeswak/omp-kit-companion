@@ -85,6 +85,7 @@ import { runInstalledRuleReview } from "./rule-review-runner.ts";
 import { FalseFireInputError, runFalseFireReduction } from "./false-fire.ts";
  import { matchesBounded } from "./regex-guards.ts";
 import { CACHE_NAME, STALE_AFTER_MS, defaultTrackedRepos, pollRepos, readCacheFile, readStatus, waitForCi, type CiCacheFile } from "./ci-cache.ts";
+import { DEFAULT_INCLUDED_USD, ciCost, ghApi } from "./ci-cost.ts";
 import { ExternalLiveInputError, runExternalLive, type ExternalLiveInput } from "./external-live.ts";
 import { KNOWN_JOBS, CC_SERVICE_ADAPTER, checkService, checkServiceLinux, defaultRunner, executableFile, installService, installServiceDisabled, installSystemd, installSystemdDisabled, jobReceiptPath, lockedJobCapMs, notifyJobFailure, oversizedOwnLogs, planInstall, plistPath, queryPrint, readInstalledPlist, renderLaunchdPlist, renderSystemdUnits, resolveFleetAdapter, resolveWatchTarget, runLoadWatch, serviceLabel, stableLauncher, serviceHome, superviseScratchJob, systemctlState, systemdTimer, uninstallService, uninstallSystemd, type ServiceCheck, type ServiceJobDef } from "./service.ts";
 import { ccServiceCommand, daemonLiveness, fleetFlushLogPath, fleetWatchConfigPath, jobCodePrefix, launchdLoaded, resolveOperatorCommand, type OperatorCommand, type ServiceProgram } from "./service.ts";
@@ -5225,6 +5226,31 @@ registerCommandHandler("scratch index-lock", scratchIndexLockCommand);
 	return { code: data.overall === "OK" ? 0 : 3, data: { overall: data.overall, stale_after_ms: data.stale_after_ms, repos: data.repos }, verification: "UNVERIFIED" };
  }
  registerCommandHandler("ci status", ciStatusCommand);
+registerCommandHandler("ci cost", async (request) => {
+	// CIBILL1 (b): the read-only private-minutes probe. It only reads the runs and jobs API and reports; no
+	// billing setting is written, because the money hard stop stays an operator decision.
+	const repos = (typeof request.flags.get("--repo") === "string" ? String(request.flags.get("--repo")) : "")
+		.split("\n").map((entry) => entry.trim()).filter((entry) => entry !== "");
+	if (repos.length === 0 || repos.some((entry) => !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(entry)))
+		return refusal("CI_COST_REPO_REQUIRED", "ci cost needs --repo OWNER/REPO (repeatable), one repository per flag", "Pass --repo owner/repo for each repository to price; nothing was fetched.");
+	const includedFlag = request.flags.get("--included-usd");
+	const included = includedFlag === undefined ? DEFAULT_INCLUDED_USD
+		: typeof includedFlag === "string" && /^[0-9]+(?:\.[0-9]+)?$/.test(includedFlag) ? Number(includedFlag) : Number.NaN;
+	if (!Number.isFinite(included))
+		return refusal("INVALID_INCLUDED_USD", "--included-usd needs a non-negative dollar amount (default 12)", "Pass --included-usd 12 for the included-compute amount; nothing was fetched.");
+	const nowFlag = request.flags.get("--now");
+	const nowMs = typeof nowFlag === "string" ? Date.parse(nowFlag) : Date.now();
+	if (!Number.isFinite(nowMs))
+		return refusal("INVALID_NOW", "--now needs an ISO8601 instant", "Pass --now 2026-12-12T00:00:00Z; nothing was fetched.");
+	const data = ciCost(repos, { nowMs, includedUsd: included, gh: ghApi });
+	const warnings = data.repos.flatMap((entry) => entry.unpriced.length > 0
+		? [`${entry.repo}: ${entry.unpriced.join(", ")} is not a standard runner, so its ${String(entry.jobs)} job(s) are not priced here`]
+		: []);
+	return { code: data.overall === "WARN" ? 1 : data.overall === "UNAVAILABLE" ? 3 : 0,
+		data: { ...data },
+		...(warnings.length > 0 ? { warnings } : {}),
+		verification: "UNVERIFIED" };
+});
 registerCommandHandler("ci wait", async (request) => {
 	const startedAt = Date.now();
 	const repo = request.flags.get("--repo");
