@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { kitUpdateJobOverall, pollPublishedRelease, runKitUpdateJob, type KitUpdateJobConfig, type KitUpdateJobDependencies, type KitUpdateJobResult } from "../../src/kit-update-job.ts";
+import { KIT_UPDATE_REPEAT_WINDOW_MS, kitUpdateJobOverall, pollPublishedRelease, runKitUpdateJob, type KitUpdateJobConfig, type KitUpdateJobDependencies, type KitUpdateJobResult } from "../../src/kit-update-job.ts";
 import { acquireKitUpdateLock, auditMutations, inspectPendingKitUpdate } from "../../src/mutations.ts";
 import type { PluginReceipt } from "../../src/apply-plugin.ts";
 import { resolveOmpLauncher } from "../../src/paths.ts";
@@ -741,6 +741,93 @@ test("KITUPDATEOMP1-once: a second scheduled run after an UNDONE for the same ca
 		});
 		expect(applied).toBe(2);
 		expect(newer).toMatchObject({ status: "UPDATED", targetVersion: "1.2.5" });
+	});
+});
+
+function retryClockFixture() {
+	const value = config();
+	installSymlink(value.prefix, "1.2.3");
+	mkdirSync(value.stateRoot, { mode: 0o700 });
+	const omp = { launcher: "/seat/omp", version: "19.5.1", resolvedFrom: "tern-bundle" as const };
+	const observed = { probes: 0, applied: 0, timedOut: false };
+	const deps: KitUpdateJobDependencies = {
+		omp: () => omp,
+		plan: async input => ({ ...input, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY" } as never),
+		startProbe: async () => {
+			observed.probes += 1;
+			return { started: true, timedOut: observed.timedOut, exit: observed.timedOut ? null : 1, tail: "" };
+		},
+		apply: async () => {
+			observed.applied += 1;
+			return { status: "UPDATED", exitCode: 0, receiptId: "kit-retry", activeVersion: "1.2.4",
+				postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "SIGSTORE_VERIFIED", omp };
+		},
+		relink: async () => ({ ok: true, detail: "", receiptId: "plugin-retry", undoCommand: "omp-kit undo plugin-retry --yes" }),
+		reconcile: async () => ({ ok: true, detail: "" }),
+	};
+	return { value, deps, observed };
+}
+
+function writeRetryClockRecord(
+	value: KitUpdateJobConfig,
+	id: string,
+	rec: Pick<KitUpdateJobResult, "status" | "receipt" | "postcheckReason" | "reason">,
+	ageMs: number,
+) {
+	const path = join(value.stateRoot, `kit-update-job-${id}.json`);
+	writeFileSync(path, JSON.stringify({ schema_version: 1, run_id: id, targetVersion: "1.2.4", ompVersion: "19.5.1", ...rec }));
+	const timestamp = new Date(Date.now() - ageMs);
+	utimesSync(path, timestamp, timestamp);
+	return path;
+}
+
+test("UPDATERRETRYCLOCK1-startup: a no-effect startup hold never suppresses the next healthy exact tick", async () => {
+	await withPollEnv(null, async () => {
+		const { value, deps, observed } = retryClockFixture();
+		observed.timedOut = true;
+		const held = await runKitUpdateJob(value, deps);
+		expect(held).toMatchObject({ status: "SKIPPED", reason: "UPGRADE_HELD", relink: "NOT_RUN" });
+		expect(observed).toMatchObject({ probes: 1, applied: 0 });
+		observed.timedOut = false;
+		const retried = await runKitUpdateJob(value, deps);
+		expect(retried).toMatchObject({ status: "UPDATED", activeVersion: "1.2.4" });
+		expect(observed).toMatchObject({ probes: 2, applied: 1 });
+	});
+});
+
+test("UPDATERRETRYCLOCK1-window: fresh legacy skips cannot renew a real transient failure", async () => {
+	await withPollEnv(null, async () => {
+		const { value, deps, observed } = retryClockFixture();
+		const failed = writeRetryClockRecord(value, "11111111-1111-4111-8111-111111111111",
+			{ status: "UNDONE", receipt: "ABORTED_AFTER_COMPENSATION", postcheckReason: "KIT_LIVE_TEST_FAILED" }, 0);
+		expect(await runKitUpdateJob(value, deps)).toMatchObject({ status: "SKIPPED", reason: "KIT_UPDATE_REPEAT_SUPPRESSED" });
+		expect(observed).toMatchObject({ probes: 0, applied: 0 });
+		const old = new Date(Date.now() - KIT_UPDATE_REPEAT_WINDOW_MS - 60_000);
+		utimesSync(failed, old, old);
+		writeRetryClockRecord(value, "22222222-2222-4222-8222-222222222222",
+			{ status: "SKIPPED", reason: "KIT_UPDATE_REPEAT_SUPPRESSED" }, 0);
+		writeRetryClockRecord(value, "33333333-3333-4333-8333-333333333333",
+			{ status: "UNDONE", postcheckReason: "OMP_VERSION_MISMATCH" }, 0);
+		expect(await runKitUpdateJob(value, deps)).toMatchObject({ status: "UPDATED", activeVersion: "1.2.4" });
+		expect(observed).toMatchObject({ probes: 1, applied: 1 });
+	});
+});
+
+test("UPDATERRETRYCLOCK1-deterministic: an old executed OMP mismatch remains held without re-recording it", async () => {
+	await withPollEnv(null, async () => {
+		const { value, deps, observed } = retryClockFixture();
+		const id = "11111111-1111-4111-8111-111111111111";
+		const failed = writeRetryClockRecord(value, id,
+			{ status: "UNDONE", receipt: "ABORTED_AFTER_COMPENSATION", postcheckReason: "OMP_VERSION_MISMATCH" },
+			KIT_UPDATE_REPEAT_WINDOW_MS + 60_000);
+		const original = readFileSync(failed);
+		for (let i = 0; i < 2; i++) {
+			expect(await runKitUpdateJob(value, deps)).toMatchObject({ status: "SKIPPED", reason: "KIT_UPDATE_REPEAT_SUPPRESSED",
+				postcheckReason: "OMP_VERSION_MISMATCH" });
+		}
+		expect(observed).toMatchObject({ probes: 0, applied: 0 });
+		expect(readdirSync(value.stateRoot)).toEqual([`kit-update-job-${id}.json`]);
+		expect(readFileSync(failed)).toEqual(original);
 	});
 });
 
