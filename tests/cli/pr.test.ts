@@ -163,18 +163,32 @@ test("pr open refuses a dirty tree, an unnamed seat and a missing bead before pu
 	expect(git(bare, ["for-each-ref", "refs/heads/wip"]).trim()).toBe("");
 });
 
-test("a non-GitHub origin answers unavailable without spawning gh", () => {
+test("a non-GitHub origin reads unavailable unless the fixture declares the scope, and the seam cannot waive GitHub", () => {
 	const { work, fakeBin } = fixture();
 	const gh = fakeGh(fakeBin);
 	gh.set({ search: "[]", view: "{}" });
 	const seam = process.env.OMP_KIT_GH;
+	const scope = process.env.OMP_KIT_PR_CI_SCOPE;
 	delete process.env.OMP_KIT_GH;
 	try {
-		const verdict = prCiForCommit(work, git(work, ["rev-parse", "HEAD"]).trim());
-		expect(verdict.state).toBe("unavailable");
-		expect(verdict.detail).toContain("not a GitHub remote");
+		const sha = git(work, ["rev-parse", "HEAD"]).trim();
+		// Default: a repository whose origin cannot carry a pull request reads unavailable, and land refuses.
+		delete process.env.OMP_KIT_PR_CI_SCOPE;
+		expect(prCiForCommit(work, sha).state).toBe("unavailable");
+		// A fixture that declares the scope (its own isolated bare remote) is out of J-34's reach.
+		process.env.OMP_KIT_PR_CI_SCOPE = "not-applicable";
+		const scoped = prCiForCommit(work, sha);
+		expect(scoped.state).toBe("not-applicable");
+		expect(scoped.detail).toContain("declares no pull-request CI");
+		// The declaration cannot waive a GitHub origin: the seam is ignored there and the reading is real.
+		git(work, ["remote", "set-url", "origin", "https://github.com/example/repo.git"]);
+		process.env.OMP_KIT_GH = join(fakeBin, "gh");
+		expect(prCiForCommit(work, sha).state).toBe("absent");
 	} finally {
-		process.env.OMP_KIT_GH = seam;
+		delete process.env.OMP_KIT_PR_CI_SCOPE;
+		process.env.OMP_KIT_PR_CI_SCOPE = scope;
+		if (seam === undefined) delete process.env.OMP_KIT_GH;
+		else process.env.OMP_KIT_GH = seam;
 	}
 });
 
@@ -197,6 +211,16 @@ test("prCiForCommit classifies green, red, pending, absent and unavailable witho
 	expect(prCiForCommit(work, sha).state, "another workflow's settled jobs are not this candidate's CI").toBe("green");
 	gh.set({ search: withHead(), view: view(), checks: checks([ci("verify", "pass"), ci("suite", "pending")]) });
 	expect(prCiForCommit(work, sha).state).toBe("pending");
+	// A path-filtered job that is skipped is settled and cannot fail; all-skipped is not a pass.
+	gh.set({ search: withHead(), view: view(), checks: checks([ci("verify", "pass"), ci("docs", "skipping")]) });
+	expect(prCiForCommit(work, sha).state).toBe("green");
+	gh.set({ search: withHead(), view: view(), checks: checks([ci("verify", "skipping")]) });
+	expect(prCiForCommit(work, sha).state).toBe("pending");
+	// A cancelled check is settled and not a pass; it says so instead of reading as still running.
+	gh.set({ search: withHead(), view: view(), checks: checks([ci("verify", "pass"), ci("suite", "cancel")]) });
+	const cancelled = prCiForCommit(work, sha);
+	expect(cancelled.state).toBe("red");
+	expect(cancelled.failed.join(" ")).toContain("cancelled");
 	gh.set({ search: withHead(), view: view(), checks: checks([]) });
 	expect(prCiForCommit(work, sha).state, "an empty check list is not a pass").toBe("pending");
 	gh.set({ search: withHead(), view: view(), checks: checks([{ name: "docs", workflow: "docs.yml", bucket: "pass" }]) });
