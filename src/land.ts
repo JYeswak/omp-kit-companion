@@ -27,7 +27,7 @@ import { type AttestedReservation } from "./fleet-guard/git.ts";
 import { readBoardHoldsSync } from "./fleet-guard/board-read.ts";
 import { BoardReservations, globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { reservationPatternCovers } from "./fleet-guard/reservations.ts";
-import { reapLandedCheckouts, listOvnfsCheckouts, diffOvnfsCheckout } from "./ovnfs-checkouts.ts";
+import { reapLandedCheckouts, listOvnfsCheckouts, diffOvnfsCheckout, detachInheritedOvnfsRefLocks } from "./ovnfs-checkouts.ts";
 import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } from "./verify.ts";
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
@@ -3382,13 +3382,18 @@ async function landExactParentAttempt(
 	let reconcile: { state: string | null; applied: boolean; new_head: string | null; reason: string | null } | null = null;
 	let release: ExactParentCheckoutRelease = { removed: false, reason: "the release did not run", snapshot: null };
 	try {
-		const switched = git(checkout, ["switch", "-q", "-C", "main", candidate]);
-		const checkoutMain = switched.code === 0 && !switched.interrupted ? git(checkout, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) : null;
+		// ovnfs may copy Git's in-flight ref lock files along with actual refs.
+		// Check the new checkout before its first Git write, inside normal release custody.
+		const inherited = detachInheritedOvnfsRefLocks({ repo, sourceGit: gitDir.out.trim(), checkout, name, git: runners.git });
+		const switched = inherited.ok ? git(checkout, ["switch", "-q", "-C", "main", candidate]) : null;
+		const checkoutMain = switched?.code === 0 && !switched.interrupted ? git(checkout, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) : null;
 		timing.checkout_construct = performance.now() - checkoutStarted;
 		if (checkoutMain === null || checkoutMain.code !== 0 || checkoutMain.out.trim() !== candidate) {
+			const detail = !inherited.ok ? `could not verify the provenance of ${inherited.lock}` :
+				switched !== null ? landGitDetail(switched) : "private Git directory unavailable";
 			early = {
-				head: `Nothing was published; the private checkout ${name} could not be set to the commit: ${landGitDetail(switched)}`,
-				result: refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be set to the commit: ${landGitDetail(switched)}`, "Nothing was published."),
+				head: `Nothing was published; the private checkout ${name} could not be set to the commit: ${detail}`,
+				result: refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be set to the commit: ${detail}`, "Nothing was published. Inspect the refused lock without deleting a canonical Git lock."),
 			};
 		} else {
 			const publicationStarted = performance.now();

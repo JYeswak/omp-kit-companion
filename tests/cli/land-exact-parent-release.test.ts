@@ -1,9 +1,10 @@
 // Affected-test source dependencies: src/land.ts
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
+import { detachInheritedOvnfsRefLocks } from "../../src/ovnfs-checkouts.ts";
 import type * as LandModule from "../../src/land.ts";
 import type { ExactParentReleaseRunners } from "../../src/land.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
@@ -178,6 +179,76 @@ test("a pin is deleted only once origin/main reaches the candidate", async () =>
 	run("update-ref", "refs/remotes/origin/main", candidate);
 	expect(pruneCandidatePin(dir, candidate)).toBe(true);
 	expect(run("for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates/")).toBe("");
+});
+
+test("private exact-parent Git can write through copied ref locks without moving a canonical lock", () => {
+	const fixture = ownedTmp("exact-private-ref-lease").path;
+	const repo = join(fixture, "source"), checkout = join(fixture, "work"), privateGit = join(fixture, "exact-parent-poison");
+	for (const dir of [repo, checkout]) mkdirSync(dir);
+	git(repo, ["init", "-q", "-b", "main"]);
+	git(checkout, ["init", "-q", "-b", "main", "--separate-git-dir", privateGit]);
+	git(checkout, ["config", "--local", "ovnfs.checkout", "exact-parent-poison"]);
+	git(checkout, ["config", "--local", "ovnfs.source", repo]);
+	const sourceGit = git(repo, ["rev-parse", "--absolute-git-dir"]).trim();
+	const lock = "refs/omp-kit/converge-lock.lock";
+	const source = join(sourceGit, lock), privateLock = join(privateGit, lock);
+	for (const dir of [sourceGit, privateGit]) mkdirSync(join(dir, "refs", "omp-kit"), { recursive: true });
+	writeFileSync(source, "");
+	writeFileSync(privateLock, "not a copy");
+	const stamped = new Date(Date.now() - 60_000);
+	for (const file of [source, privateLock]) utimesSync(file, stamped, stamped);
+	const inspect = (cwd: string, args: string[]) => {
+		const result = runSync(["git", "-C", cwd, ...args], { deadline_s: fixtureDeadlineS(10) });
+		return { rc: result.rc, out: new TextDecoder().decode(result.stdout).trim() };
+	};
+	const detached = () => detachInheritedOvnfsRefLocks({ repo, sourceGit, checkout, name: "exact-parent-poison", git: inspect });
+	const object = join(fixture, "token");
+	writeFileSync(object, "fixture lease\n");
+	const token = git(repo, ["hash-object", "-w", "--", object]).trim();
+	// The fixture supplies the source object store, as ovnfs does, without a Git write in the private checkout.
+	writeFileSync(join(privateGit, "objects", "info", "alternates"), `${join(sourceGit, "objects")}\n`);
+	expect(detached()).toEqual({ ok: false, lock });
+	expect(readFileSync(privateLock, "utf8")).toBe("not a copy");
+	writeFileSync(privateLock, "");
+	utimesSync(privateLock, stamped, stamped);
+	const original = lstatSync(source);
+	// Real Git on the private Git dir is poisoned while the copied lock exists.
+	expect(inspect(checkout, ["update-ref", "refs/omp-kit/converge-lock", token]).rc).toBe(128);
+	expect(detached()).toEqual({ ok: true });
+	git(checkout, ["update-ref", "refs/omp-kit/converge-lock", token]);
+	expect(git(checkout, ["rev-parse", "refs/omp-kit/converge-lock"]).trim()).toBe(token);
+	expect(lstatSync(source).ino).toBe(original.ino);
+	expect(readFileSync(source)).toEqual(Buffer.alloc(0));
+	expect(existsSync(privateLock)).toBe(false);
+});
+
+test("a land with an inherited main ref lock publishes and leaves the canonical lock untouched", () => {
+	const setup = exactParentSetup();
+	const sourceLock = join(setup.work, ".git", "refs", "heads", "main.lock");
+	writeFileSync(sourceLock, "canonical lock\n");
+	const before = lstatSync(sourceLock);
+	const ovnfs = join(setup.fakeBin, "ovnfs");
+	// Model the real ovnfs Git layout (separate directory, config markers, copied lock timestamp)
+	// while running the real Git switch, push, and hosted readback against the local remote.
+	const script = readFileSync(ovnfs, "utf8");
+	const anchor = '    printf "%s\\n" "$dest" ;;';
+	const configured = script.replace(anchor, [
+		'    private="$OVNFS_COPY_ROOT/git/$name"',
+		'    mkdir -p "$OVNFS_COPY_ROOT/git" && mv "$dest/.git" "$private" || exit 1',
+		'    printf "gitdir: %s\\n" "$private" > "$dest/.git" || exit 1',
+		'    git -C "$dest" config --local ovnfs.checkout "$name" && git -C "$dest" config --local ovnfs.source "$PWD" || exit 1',
+		'    touch -r "$PWD/.git/refs/heads/main.lock" "$private/refs/heads/main.lock" || exit 1',
+		anchor,
+	].join("\n"));
+	if (configured === script) throw new Error("fixture ovnfs checkout return was not found");
+	writeFileSync(ovnfs, configured);
+	const run = landThroughOverlay(setup, landOverlayCli());
+	expect(run.status, JSON.stringify(run.body)).toBe(0);
+	expect(run.data.overall).toBe("PUSHED");
+	expect(git(setup.bare, ["rev-parse", "refs/heads/main"]).trim()).toBe(setup.reviewed);
+	expect(run.data.exact_parent?.checkout_removed).toBe(true);
+	expect(lstatSync(sourceLock).ino).toBe(before.ino);
+	expect(readFileSync(sourceLock, "utf8")).toBe("canonical lock\n");
 });
 
 test("refused land with a post-creation refusal removes the exact-parent checkout", () => {

@@ -1,7 +1,8 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, renameSync } from "node:fs";
 import type { Stats } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { runSync } from "./kitlib/run.ts";
 import type { RunResult } from "./kitlib/run.ts";
 
@@ -62,6 +63,79 @@ const OVNFS_ADMIN_GENERATION = 5;
 
 export function isValidCheckoutName(name: string): boolean {
   return OVNFS_NAME_PATTERN.test(name);
+}
+
+// These are the refs exact-parent land writes in its new checkout: `switch -C`,
+// converge's lease CAS and the fetch of origin/main. Do not sweep other locks.
+const EXACT_PARENT_REF_LOCKS = [
+  "refs/heads/main.lock", "refs/omp-kit/converge-lock.lock", "refs/remotes/origin/main.lock",
+] as const;
+
+function sameLock(a: Stats, b: Stats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.ctimeMs === b.ctimeMs &&
+    a.mtimeMs === b.mtimeMs && a.size === b.size && a.nlink === b.nlink;
+}
+
+function refLockImage(path: string): { stat: Stats; bytes: Buffer } {
+  if (realpathSync(dirname(path)) !== dirname(path)) throw new Error("ref lock directory is not private");
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 512) throw new Error("invalid ref lock source");
+    const bytes = Buffer.allocUnsafe(stat.size);
+    if (readSync(fd, bytes) !== stat.size || !sameLock(stat, fstatSync(fd))) throw new Error("ref lock changed while read");
+    return { stat, bytes };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Must run immediately on the checkout returned by our successful `ovnfs new`, before any Git write there.
+ * Git's ref lock is an in-flight writer artifact; ovnfs 0.13.2 copies it as if it were a ref. Move only
+ * positively identified copies into that checkout's own Git metadata for its normal release to retire.
+ * The primary Git directory and lock are read-only, even when their owner is demonstrably dead.
+ */
+export function detachInheritedOvnfsRefLocks(input: {
+  repo: string; sourceGit: string; checkout: string; name: string;
+  git: (cwd: string, args: string[]) => { rc: number | null; out: string };
+}): { ok: true } | { ok: false; lock: string } {
+  const readGit = (args: string[]) => {
+    const result = input.git(input.checkout, args);
+    if (result.rc !== 0) throw new Error("unverified checkout Git metadata");
+    return result.out.trim();
+  };
+  let lock: string = "checkout Git directory";
+  try {
+    const privateGit = realpathSync(readGit(["rev-parse", "--absolute-git-dir"]));
+    const sourceGit = realpathSync(input.sourceGit);
+    const candidates = EXACT_PARENT_REF_LOCKS.flatMap(rel => {
+      lock = rel;
+      const path = join(privateGit, rel);
+      try { return [{ rel, path, stat: lstatSync(path) }]; }
+      catch (error) { if (errnoCode(error) === "ENOENT") return []; throw error; }
+    });
+    if (candidates.length === 0) return { ok: true };
+    if (privateGit === sourceGit || privateGit.startsWith(sourceGit + sep) ||
+        basename(privateGit) !== input.name ||
+        realpathSync(readGit(["rev-parse", "--path-format=absolute", "--git-common-dir"])) !== privateGit ||
+        readGit(["config", "--local", "--get", "ovnfs.checkout"]) !== input.name ||
+        realpathSync(readGit(["config", "--local", "--get", "ovnfs.source"])) !== realpathSync(input.repo)) {
+      return { ok: false, lock: candidates[0]!.rel };
+    }
+    for (const candidate of candidates) {
+      lock = candidate.rel;
+      const original = join(sourceGit, lock);
+      const a = refLockImage(original), b = refLockImage(candidate.path);
+      if ((a.stat.dev === b.stat.dev && a.stat.ino === b.stat.ino) ||
+          a.stat.mtimeMs !== b.stat.mtimeMs || !a.bytes.equals(b.bytes) ||
+          !sameLock(candidate.stat, b.stat) ||
+          !sameLock(a.stat, lstatSync(original)) || !sameLock(b.stat, lstatSync(candidate.path))) return { ok: false, lock };
+      renameSync(candidate.path, join(privateGit, `.omp-kit-inherited-${randomUUID()}`));
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, lock };
+  }
 }
 
 /** Diff paths are repository-relative source paths: never absolute, never escaping. */
