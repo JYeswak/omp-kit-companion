@@ -37,7 +37,7 @@ import os
 import sys
 import threading
 from dataclasses import dataclass
-from typing import Callable, Mapping, Optional, Sequence, Union
+from typing import Callable, Mapping, NoReturn, Optional, Sequence, Union
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import pysafe  # noqa: E402  (the process-group mechanics; one implementation)
@@ -163,6 +163,15 @@ class _Sink:
             self.dropped += self.queued
             self.queue.clear()
             self.queued = 0
+
+
+def exec_current(argv: Sequence[str]) -> NoReturn:
+    """Hand off after caller cleanup without starting a child or changing cwd and stdio."""
+    if isinstance(argv, (str, bytes)) or not argv:
+        raise ValueError("kitlib exec_current needs a non-empty argv, never a shell string")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execvp(argv[0], argv)
 
 
 def run(
