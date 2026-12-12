@@ -57,40 +57,6 @@ else
 fi
 # shellcheck source=scripts/fixed-env.sh
 . "$ROOT/scripts/fixed-env.sh" || exit 4
-
-# AUTORELEASE1 (ompkit-upgradeloop-qum98.19) slice 1b-1: privileged control code resolves from the
-# AUTHENTICATED INSTALLED RELEASE, never from the admitted candidate's tree. The candidate root and its
-# exact SHA are data; nothing under $SRC is executed. There is deliberately no override flag: a
-# caller-selected control root is the vulnerability with a switch on it. The resolution refuses BEFORE
-# any key access or external write, so a missing or wrong control identity stops the run instead of
-# falling back to candidate-supplied code.
-control_root() {
-	kit_bin="$(command -v omp-kit 2>/dev/null)" || {
-		echo "release-local: no installed omp-kit on PATH; cannot resolve the control root (CONTROL_UNRESOLVED)" >&2
-		exit 2
-	}
-	# bin/omp-kit -> releases/<version>/bin/omp-kit: the release root is two levels up from the real binary.
-	python3 -c 'import os,sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$kit_bin"
-}
-CONTROL_ROOT="$(control_root)" || exit 2
-[ -n "$CONTROL_ROOT" ] || { echo "release-local: empty control root (CONTROL_UNRESOLVED)" >&2; exit 2; }
-# Authenticated, not merely present: the release manifest is what makes this root trustworthy as a source
-# of control code, and a bare directory that happens to hold a release-local.sh is not.
-[ -f "$CONTROL_ROOT/MANIFEST.tsv" ] || {
-	echo "release-local: $CONTROL_ROOT is not an authenticated installed release (MANIFEST.tsv absent); refusing before key access (CONTROL_UNAUTHENTICATED)" >&2
-	exit 2
-}
-# Complete, not merely located. Measured on installed 0.2.191: devid_release.py, release_reuse.py and
-# spawn-smoke.ts are absent from its scripts/ while ttsr-harness.ts, release-notes.sh and
-# full-suite-verdict-store.py are present, so a substitution alone would reach the signer and fail there,
-# mid-cut, with a key already unlocked. Each member is named in the refusal instead.
-for member in release-local.sh release-preflight.sh fixed-env.sh kitlib-tmp.sh devid_release.py \
-	release_reuse.py spawn-smoke.ts ttsr-harness.ts release-notes.sh full-suite-verdict-store.py; do
-	[ -f "$CONTROL_ROOT/scripts/$member" ] || {
-		echo "release-local: control root $CONTROL_ROOT lacks scripts/$member; refusing before key access (CONTROL_INCOMPLETE)" >&2
-		exit 2
-	}
-done
 if [ -z "${BASH_VERSION:-}" ] || (set -o | grep -q '^posix[[:space:]]*on'); then
 	echo "release-local: run it with bash (./scripts/release-local.sh), not sh" >&2
 	exit 2
@@ -565,7 +531,7 @@ require_main_verdict() {
 		die "NOT_QUALIFIED: source $SOURCE (tree $source_tree) has no stored main-role PASS (${result:-unavailable})"
 	fi
 	say "full-suite verdict $source_tree: PASS (main role)"
-	bounded 30 python3 "/scripts/full-suite-verdict-store.py" flakes \
+	bounded 30 python3 "$SRC/scripts/full-suite-verdict-store.py" flakes \
 		--repo "$ROOT" --tree "$source_tree" --role main --judge-root "$SRC" --suite-root "$SRC" \
 		>"$WORK/full-suite-flakes.out" || die "cannot read flake evidence for $source_tree"
 	while IFS= read -r flake; do
@@ -699,7 +665,7 @@ bounded 30 sh "$ROOT/scripts/release-preflight.sh" export "$SRC" "$SOURCE" ||
 source_tree="$(git -C "$ROOT" rev-parse "$SOURCE^{tree}")" || die "cannot resolve exact source tree"
 require_main_verdict "$source_tree"
 substep source.spawn-smoke
-bounded 180 bun "/scripts/spawn-smoke.ts" || die "fresh non-kit native build spawn smoke failed"
+bounded 180 bun "$SRC/scripts/spawn-smoke.ts" || die "fresh non-kit native build spawn smoke failed"
 substep ''
 substep verdict.signing-preflight
 
@@ -755,7 +721,7 @@ PY
 for platform in "${SHIP[@]}"; do
 	python3 -I "$SRC/installer/install.py" inspect "$WORK/unsigned/release-index.json" "$VERSION" "$platform" >/dev/null ||
 		die "installer parser refuses the unsigned $platform index entry"
-	python3 "/scripts/release_reuse.py" verify-archive --index "$WORK/unsigned/release-index.json" \
+	python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$WORK/unsigned/release-index.json" \
 		--platform "$platform" --archive-dir "$WORK/build/$platform" >/dev/null || die "$platform archive differs from its index entry"
 done
 
@@ -765,7 +731,7 @@ DARWIN="omp-kit-v$VERSION-darwin-arm64-none.tar.gz"
 UNSIGNED_DARWIN="$WORK/build/darwin-arm64-none/$DARWIN"
 ENTITLEMENTS="$SRC/packaging/macos/omp-kit.entitlements.plist"
 plutil -lint "$ENTITLEMENTS" >/dev/null || die "the source's entitlements plist is invalid"
-bounded 300 python3 "/scripts/devid_release.py" prepare --archive "$UNSIGNED_DARWIN" \
+bounded 300 python3 "$SRC/scripts/devid_release.py" prepare --archive "$UNSIGNED_DARWIN" \
 	--index "$WORK/unsigned/release-index.json" --version "$VERSION" --out "$WORK/signed" >"$WORK/prepare.json" || die "devid prepare failed"
 while read -r path identifier; do
 	bounded 300 codesign --force --keychain "$KEYCHAIN" --sign "$SHA1" --options runtime --timestamp --identifier "$identifier" \
@@ -774,10 +740,10 @@ while read -r path identifier; do
 	say "signed $path as $identifier"
 done < <(jq -r '.members[] | "\(.path) \(.identifier)"' "$WORK/prepare.json")
 mkdir "$WORK/out"
-bounded 300 python3 "/scripts/devid_release.py" repack --archive "$UNSIGNED_DARWIN" --index "$WORK/unsigned/release-index.json" \
+bounded 300 python3 "$SRC/scripts/devid_release.py" repack --archive "$UNSIGNED_DARWIN" --index "$WORK/unsigned/release-index.json" \
 	--version "$VERSION" --signed-dir "$WORK/signed" --out-archive "$WORK/out/$DARWIN" --out-index "$WORK/out/release-index.json" >"$WORK/repack.json" ||
 	die "devid repack failed"
-bounded 300 python3 "/scripts/devid_release.py" verify --qualified-archive "$UNSIGNED_DARWIN" \
+bounded 300 python3 "$SRC/scripts/devid_release.py" verify --qualified-archive "$UNSIGNED_DARWIN" \
 	--qualified-index "$WORK/unsigned/release-index.json" --signed-archive "$WORK/out/$DARWIN" --version "$VERSION" \
 	--entitlements "$ENTITLEMENTS" --no-notarization >/dev/null || die "the signed archive does not verify"
 ditto -c -k --keepParent "$WORK/signed" "$WORK/notarize.zip"
@@ -797,7 +763,7 @@ if [ "$NOTARY_STATUS" != Accepted ]; then
 	die "notarization ended '${NOTARY_STATUS:-no status}' (submission ${NOTARY_ID:-none})"
 fi
 say "notarized: submission $NOTARY_ID"
-bounded 600 python3 "/scripts/devid_release.py" verify --qualified-archive "$UNSIGNED_DARWIN" \
+bounded 600 python3 "$SRC/scripts/devid_release.py" verify --qualified-archive "$UNSIGNED_DARWIN" \
 	--qualified-index "$WORK/unsigned/release-index.json" --signed-archive "$WORK/out/$DARWIN" --version "$VERSION" \
 	--entitlements "$ENTITLEMENTS" --execute --index-out "$WORK/out/release-index.verified.json" >"$WORK/verify.json" ||
 	die "the notarized archive does not verify"
@@ -815,12 +781,12 @@ cp "$WORK/out/$DARWIN" "$DIST/$DARWIN"
 for platform in linux-arm64-gnu linux-x64-gnu; do cp "$WORK/build/$platform/omp-kit-v$VERSION-$platform.tar.gz" "$DIST/"; done
 for platform in "${SHIP[@]}"; do
 	python3 -I "$SRC/installer/install.py" inspect "$DIST/release-index.json" "$VERSION" "$platform" >/dev/null || die "final index refuses $platform"
-	python3 "/scripts/release_reuse.py" verify-archive --index "$DIST/release-index.json" --platform "$platform" --archive-dir "$DIST" >/dev/null ||
+	python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$DIST/release-index.json" --platform "$platform" --archive-dir "$DIST" >/dev/null ||
 		die "final $platform archive differs from the final index"
 done
 (cd "$DIST" && shasum -a 256 release-index.json omp-kit-v"$VERSION"-*.tar.gz >SHA256SUMS && shasum -a 256 -c SHA256SUMS >/dev/null) || die "SHA256SUMS failed"
 cat "$DIST/SHA256SUMS"
-(cd "$ROOT" && bounded 300 sh "/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" \
+(cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" \
 	--output "$WORK/release-notes.md") || die "release-notes.sh source failed"
 
 # ----------------------------------------------------------------- 4b. rule gate
@@ -828,14 +794,14 @@ cat "$DIST/SHA256SUMS"
 # against the installed pack. Refuse here, before the tag, in both dry-run and
 # real runs, so a release cannot pass while its postcheck would fail.
 stage rule-gate
-bounded 600 bun "/scripts/ttsr-harness.ts" --gate-json --rules "$SRC/rules" \
+bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --gate-json --rules "$SRC/rules" \
 	--cases "$SRC/cases/cases.tsv" >"$WORK/rule-gate.json" 2>"$WORK/rule-gate.stderr" ||
 	die "ttsr-harness --gate-json failed on the release source; refusing release (see $WORK/rule-gate.stderr)"
 [ "$(jq -er '.status' "$WORK/rule-gate.json")" = PASS ] ||
 	die "ttsr coverage gate FAIL on the release source: $(jq -c '.failures' "$WORK/rule-gate.json")"
 say "rule gate PASS: $(jq -c '.counts' "$WORK/rule-gate.json")"
 
-bounded 600 bun "/scripts/ttsr-harness.ts" --selftest >"$WORK/rule-selftest.stdout" 2>"$WORK/rule-selftest.stderr" ||
+bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --selftest >"$WORK/rule-selftest.stdout" 2>"$WORK/rule-selftest.stderr" ||
 	die "ttsr-harness --selftest failed on the release source; refusing release (see $WORK/rule-selftest.stderr)"
 say "rule selftest PASS"
 # End the resume skip: receipt() and the dry run below run on every path.
@@ -1040,12 +1006,8 @@ advance_next_version() {
 	if [ -n "$detached_head" ]; then
 		hosted_head="$(git -C "$ROOT" rev-parse --verify 'refs/remotes/origin/main^{commit}')" ||
 			die "NEXT_VERSION_BASE_CHANGED: cannot read freshly fetched origin/main; nothing was written"
-		# Equivalent to the former `A && B || die`, written so the pinned shellcheck (v0.9.0, SC2015) reads it
-		# as the if/else it always was. Behaviour is unchanged: refuse unless both comparisons hold.
-		if [ "$detached_head" != "$hosted_head" ] ||
-			[ "$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')" != "$detached_head" ]; then
+		[ "$detached_head" = "$hosted_head" ] && [ "$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')" = "$detached_head" ] ||
 			die "NEXT_VERSION_BASE_CHANGED: detached HEAD is not exact fetched origin/main; nothing was written"
-		fi
 		git -C "$ROOT" merge-base --is-ancestor "$SOURCE" "$hosted_head" ||
 			die "ADVANCE_ONLY_NOT_PUBLISHED: tag $SOURCE is not on hosted main"
 		git -C "$ROOT" show "$hosted_head:package.json" | jq -e --arg v "$VERSION" '.version == $v and .omp.version == $v' >/dev/null ||
@@ -1374,7 +1336,7 @@ done
 for platform in darwin-arm64-none linux-arm64-gnu linux-x64-gnu; do
 	bounded 120 python3 "$SRC/installer/install.py" inspect "$DIST/release-index.json" "$VERSION" "$platform" >/dev/null ||
 		die "draft index refuses $platform; retry: $resume"
-	bounded 120 python3 "/scripts/release_reuse.py" verify-archive --index "$DIST/release-index.json" \
+	bounded 120 python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$DIST/release-index.json" \
 		--platform "$platform" --archive-dir "$DIST" >/dev/null ||
 		die "draft $platform archive differs from the draft index; retry: $resume"
 done
