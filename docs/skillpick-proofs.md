@@ -1,3 +1,8 @@
+---
+status: superseded
+superseded-by: docs/skillpick-final.md
+---
+
 # SKILLPICK1 — proof artifacts (index)
 
 Superseded by `docs/skillpick-final.md`, which carries the numbers and their limits. This file

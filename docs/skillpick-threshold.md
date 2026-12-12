@@ -1,3 +1,8 @@
+---
+status: superseded
+superseded-by: docs/skillpick-final.md
+---
+
 # Abstention: the curve, and the decision it forces
 
 Measured 2026-12-10 on the 144 adjudicated labels (108 relevant, 36 no-skill), shipped BM25
