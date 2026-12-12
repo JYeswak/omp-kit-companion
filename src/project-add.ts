@@ -7,13 +7,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { buildNativeInterruptTurn, buildNativeSendTurn, deliverFirstSeatGoal, deliverToTernSeat, ternCtlBin, type TernSendGate } from "./send.ts";
 import type { TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
-import { defaultTernIo, identifyTernSeat, observeTernSeat, parseSessionView, readSessionView, ternPaneId } from "./plane-tern.ts";
+import { defaultTernIo, identifyTernSeat, observeTernSeat, parseSessionView, readSessionView, readTernForegroundSync, ternPaneId } from "./plane-tern.ts";
 import { callAgentMail } from "./fleet-guard/reservations.ts";
 import { fleetWatchConfigPath } from "./service.ts";
 import { loadFleetWatchConfig, type FleetWatchSession } from "./fleet-watch.ts";
 import { run as runBounded } from "./kitlib/run.ts";
 import { parseTernJson } from "../extensions/tern-json.ts";
 import { inspectTernWindowAsync } from "./tern-window.ts";
+import type { TernWindowScope } from "./tern-window.ts";
 import { writePrivate } from "./mutations.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { readJsonl } from "./kitlib/jsonl.ts";
@@ -1709,6 +1710,7 @@ type StatusFrame = {
 	stateRoot: string;
 	sources: ProjectStatusSource[];
 	inspect: StatusInspect | null;
+	window: TernWindowScope | null;
 	scopes: Map<string, Set<string>>;
 };
 
@@ -1765,7 +1767,7 @@ function statusScopes(inspect: StatusInspect | null): Map<string, Set<string>> {
 	return scopes;
 }
 
-async function readStatusInspect(input: StatusInput, exec: ProjectAddExec): Promise<{ inspect: StatusInspect | null; source: ProjectStatusSource }> {
+async function readStatusInspect(input: StatusInput, exec: ProjectAddExec): Promise<{ inspect: StatusInspect | null; window: TernWindowScope | null; source: ProjectStatusSource }> {
 	const binary = input.env.TERN_CTL_BIN?.trim() || "tern";
 	let argv = [binary, "inspect", "--json"];
 	try {
@@ -1774,16 +1776,16 @@ async function readStatusInspect(input: StatusInput, exec: ProjectAddExec): Prom
 			argv = args;
 			return exec.run(args, { deadlineMs: Math.max(1, deadline - performance.now()) });
 		}, input.env, binary);
-		if (!inspected.ok) return { inspect: null, source: { ...statusSource("tern", null, `${inspected.code}: ${inspected.reason}`), argv } };
+		if (!inspected.ok) return { inspect: null, window: null, source: { ...statusSource("tern", null, `${inspected.code}: ${inspected.reason}`), argv } };
 		const result = inspected.snapshot;
 		const source = { ...statusSource("tern", result.code === 0 ? result.out : null, result.code === 0 ? null : `tern inspect exited ${result.code}`), argv, exitCode: result.code };
-		if (result.code !== 0) return { inspect: null, source };
+		if (result.code !== 0) return { inspect: null, window: null, source };
 		const parsed = parseTernJson(result.out);
 		if (parsed === null || typeof parsed !== "object" || !("sessions" in parsed) || !Array.isArray(parsed.sessions) ||
-			!("panes" in parsed) || !Array.isArray(parsed.panes)) return { inspect: null, source: { ...source, reason: "tern inspect returned no covered sessions/panes snapshot" } };
-		return { inspect: parsed as StatusInspect, source };
+			!("panes" in parsed) || !Array.isArray(parsed.panes)) return { inspect: null, window: null, source: { ...source, reason: "tern inspect returned no covered sessions/panes snapshot" } };
+		return { inspect: parsed as StatusInspect, window: inspected.scope, source };
 	} catch (error) {
-		return { inspect: null, source: { ...statusSource("tern", null, `tern inspect unavailable: ${error instanceof Error ? error.message : String(error)}`), argv } };
+		return { inspect: null, window: null, source: { ...statusSource("tern", null, `tern inspect unavailable: ${error instanceof Error ? error.message : String(error)}`), argv } };
 	}
 }
 
@@ -1806,7 +1808,7 @@ async function readStatusFrame(input: StatusInput): Promise<{ ok: true; frame: S
 	const exec: ProjectAddExec = { run: (argv, options) => base.run(argv, { ...options, env }) };
 	const native = await readStatusInspect(input, exec);
 	return { ok: true, frame: { entries, exec, io: input.deps?.io ?? defaultTernIo(), env: input.env, stateRoot: paths.stateRoot,
-		sources: [configurationSource, native.source], inspect: native.inspect, scopes: statusScopes(native.inspect) } };
+		sources: [configurationSource, native.source], inspect: native.inspect, window: native.window, scopes: statusScopes(native.inspect) } };
 }
 
 export async function projectStatusAll(input: StatusInput) {
@@ -1857,30 +1859,35 @@ export async function projectStatus(input: { session: string; env: NodeJS.Proces
 
 type StatusSlot = { id: string; role: "director" | "worker" };
 
-function statusPaneRows(entry: StatusEntry, frame: StatusFrame): Map<string, StatusInspect["panes"][number]> {
+function statusWithinProject(project: string, path: unknown): boolean {
+	const cwd = typeof path === "string" ? livesetProject(path) : null;
+	return cwd !== null && (cwd === project || cwd.startsWith(project.endsWith(sep) ? project : project + sep));
+}
+
+function statusPaneRows(entry: StatusEntry, frame: StatusFrame, project: string): Map<string, StatusInspect["panes"][number]> {
 	const scope = frame.scopes.get(entry.coordinatorSession);
 	const rows = new Map<string, StatusInspect["panes"][number]>();
-	const repo = resolve(entry.repo);
+	if (!scope) return rows;
+	const seen = new Set<string>();
 	for (const row of frame.inspect?.panes ?? []) {
 		if (row === null || typeof row !== "object") continue;
 		const id = barePaneId(row.pane ?? row.id);
-		const cwd = typeof row.cwd === "string" && isAbsolute(row.cwd) ? resolve(row.cwd) : null;
-		if (id !== null && scope?.has(id) && cwd !== null && (cwd === repo || cwd.startsWith(repo + sep))) rows.set(id, row);
+		if (id === null || !scope.has(id)) continue;
+		if (seen.has(id)) { rows.delete(id); continue; }
+		seen.add(id);
+		if (statusWithinProject(project, row.cwd)) rows.set(id, row);
 	}
 	return rows;
 }
 
-async function statusSeatName(entry: StatusEntry, frame: StatusFrame, id: string): Promise<{ name: string | null; error: string | null }> {
-	const argv = [frame.env.AM_BIN?.trim() || "am", "agents", "resolve-pane", "--project", entry.repo, "--pane", `tern:${id}`, "--json"];
-	try {
-		const result = await frame.exec.run(argv, { deadlineMs: 30_000 });
-		if (result.code !== 0) return { name: null, error: `am agents resolve-pane exited ${result.code}: ${(result.err || result.out).split("\n")[0]?.slice(0, 200) ?? ""}` };
-		const parsed = tryParseJson(result.out);
-		const name = agentNameOf(Array.isArray(parsed) ? parsed[0] : parsed);
-		return { name, error: name === null ? "am agents resolve-pane answered without a name" : null };
-	} catch (error) {
-		return { name: null, error: `am agents resolve-pane unavailable: ${error instanceof Error ? error.message : String(error)}` };
-	}
+function statusSeatName(frame: StatusFrame, project: string, id: string, alive: boolean | null): { name: string | null; error: string | null } {
+	if (alive !== true || frame.window === null) return { name: null, error: "NATIVE_TERN_PANE_UNBOUND" };
+	const process = readTernForegroundSync(frame.io, id, frame.window);
+	if (process.status !== "FOUND") return { name: null, error: process.reason };
+	if (!statusWithinProject(project, process.foreground.cwd)) return { name: null, error: "FOREGROUND_OMP_CWD_MISMATCH" };
+	const name = process.foreground.agentName;
+	return typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(name)
+		? { name, error: null } : { name: null, error: "NATIVE_AGENT_NAME_UNAVAILABLE" };
 }
 
 function statusJournal(file: string | null, sources: ProjectStatusSource[], io: TernObserverIo): Pick<ProjectSeatStatus, "lastActivity" | "activeGoal" | "goalPaused" | "goalPausedAt" | "quietMs"> {
@@ -1909,10 +1916,10 @@ function statusJournal(file: string | null, sources: ProjectStatusSource[], io: 
 	return state;
 }
 
-async function statusSeat(entry: StatusEntry, frame: StatusFrame, slot: StatusSlot,
-	row: StatusInspect["panes"][number] | undefined, sources: ProjectStatusSource[]): Promise<ProjectSeatStatus> {
-	const name = await statusSeatName(entry, frame, slot.id);
+function statusSeat(frame: StatusFrame, project: string, slot: StatusSlot,
+	row: StatusInspect["panes"][number] | undefined, sources: ProjectStatusSource[]): ProjectSeatStatus {
 	const alive = row === undefined || (!("exited" in row) && typeof row.live !== "boolean") ? null : row.exited == null && row.live !== false;
+	const name = statusSeatName(frame, project, slot.id, alive);
 	const file = row !== undefined && row.exited == null && typeof row.omp_session_file === "string" && isAbsolute(row.omp_session_file) ? row.omp_session_file : null;
 	return { role: slot.role, pane: `tern:${slot.id}`, name: name.name, named: name.name !== null, nameError: name.error,
 		alive, ...statusJournal(file, sources, frame.io), wake: { outcome: "no wake recorded", at: null } };
@@ -1968,10 +1975,11 @@ async function statusForEntry(entry: StatusEntry, frame: StatusFrame): Promise<{
 	const slots: StatusSlot[] = [];
 	if (coordinator !== null) slots.push({ id: coordinator, role: "director" });
 	for (const id of workers) if (id !== null) slots.push({ id, role: "worker" });
-	const panes = statusPaneRows(entry, frame), wakes = latestSeatWakes(frame.stateRoot);
+	const project = livesetProject(entry.repo) ?? entry.repo;
+	const panes = statusPaneRows(entry, frame, project), wakes = latestSeatWakes(frame.stateRoot);
 	const seats: ProjectSeatStatus[] = [];
 	for (const slot of slots) {
-		const seat = await statusSeat(entry, frame, slot, panes.get(slot.id), sources);
+		const seat = statusSeat(frame, project, slot, panes.get(slot.id), sources);
 		seat.wake = wakes.get(seat.name ?? "") ?? seat.wake;
 		seats.push(seat);
 		if (seat.alive === null) reasons.push(`NATIVE_PANE_UNAVAILABLE:${seat.pane}`);
