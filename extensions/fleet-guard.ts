@@ -4,6 +4,7 @@ import { join, relative, resolve } from "node:path";
 import { check as checkGit, commandFromEvent, executedShellCommands } from "../src/fleet-guard/git.ts";
 import { check as checkReservations, exportAgentMailStorageRoot } from "../src/fleet-guard/reservations.ts";
 import { runSync } from "../src/kitlib/run.ts";
+import { ovnfsLaunchEnvironment } from "../src/ovnfs-checkouts.ts";
 import { adoptOwnerlessDir, applyScratchEnv, autoCompletedLine, check as checkScratch, checkSystemTemp, createdScratchTops, hostAgentName, resolveFilesystemWriteTarget, rewriteShellCommand, rewriteToolInput, toolTargetPaths } from "../src/fleet-guard/scratch.ts";
 import type { FleetGuardBlock, FleetGuardContext, FleetGuardEvent, RewriteMapping } from "../src/fleet-guard/scratch.ts";
 import { createSeatScratch, endSeat, liveSeatEndDeps } from "../src/fleet-guard/seat-end.ts";
@@ -190,7 +191,11 @@ function ovnfsCheckoutRows(cwd: string): Array<{ path: string; source: string }>
 	const rows: Array<{ path: string; source: string }> = [];
 	let stdout: Uint8Array;
 	try {
-		const run = runSync(["ovnfs", "ls", "--json"], { cwd, deadline_s: 3, max_output_bytes: 1 << 20, env: { ...process.env } });
+		const env: Record<string, string> = {};
+		for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
+		const run = runSync(["ovnfs", "ls", "--json"], {
+			cwd, deadline_s: 3, max_output_bytes: 1 << 20, env: ovnfsLaunchEnvironment(cwd, "ovnfs", env),
+		});
 		if (run.timed_out || run.killed || run.truncated || run.rc !== 0) return rows;
 		stdout = run.stdout;
 	} catch {

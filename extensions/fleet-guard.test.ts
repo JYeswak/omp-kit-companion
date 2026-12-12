@@ -540,7 +540,7 @@ function fakeOvnfs(bin: string): void {
 }
 
 /** A source folder and a checkout folder, each carrying lockName; the fake ovnfs maps checkout -> source. */
-function installPair(lockName: string, checkoutLock: string | null, sourceLock: string | null, opts: { checkoutPkg?: string | null; sourcePkg?: string | null; sourceDeps?: boolean } = {}): { checkout: string; source: string } {
+function installPair(lockName: string, checkoutLock: string | null, sourceLock: string | null, opts: { checkoutPkg?: string | null; sourcePkg?: string | null; sourceDeps?: boolean } = {}) {
 	const source = freshDir(fleetBase, "fleet-install-source-");
 	roots.push(source);
 	const checkout = freshDir(fleetBase, "fleet-install-checkout-");
@@ -557,7 +557,7 @@ function installPair(lockName: string, checkoutLock: string | null, sourceLock: 
 	fakeOvnfs(bin);
 	process.env.OVNFS_FIXTURE_ROWS = JSON.stringify([{ path: checkout, source }]);
 	process.env.PATH = `${bin}:${savedPath}`;
-	return { checkout, source };
+	return { checkout, source, bin };
 }
 
 const savedPath = process.env.PATH ?? "";
@@ -578,6 +578,25 @@ test.each([
 	expect(completed?.additionalContext).toContain("nothing installed");
 	expect(completed?.input).toMatchObject({ command: ":" });
 	expect(completed?.input?.command).not.toContain("install");
+});
+
+test("OVNFSSINGLE1 install lookup does not list from an unverified overridden daemon state", () => {
+	const { checkout, bin } = installPair("bun.lock", "lock-A\n", "lock-A\n");
+	const called = join(bin, "list-started");
+	writeFileSync(join(bin, "ovnfs"), "#!" + process.execPath + "\n" + [
+		"import { writeFileSync } from 'node:fs';",
+		`if (process.argv[2] === 'ls') writeFileSync(${JSON.stringify(called)}, 'listed');`,
+		"process.exit(1);",
+	].join("\n") + "\n", { mode: 0o755 });
+	const savedXdg = process.env.XDG_STATE_HOME;
+	try {
+		process.env.XDG_STATE_HOME = join(bin, "alternate-state");
+		const completed = maybeInstallCheckout({ toolName: "bash", input: { command: "bun install" } }, { callingCwd: checkout });
+		expect({ started: existsSync(called), completed: completed !== undefined }).toEqual({ started: false, completed: false });
+	} finally {
+		if (savedXdg === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = savedXdg;
+	}
 });
 
 test("INSTALLAMP1: a changed or missing lockfile, extra args, a compound command, or no checkout runs", () => {
