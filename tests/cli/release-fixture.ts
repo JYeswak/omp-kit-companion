@@ -84,7 +84,11 @@ export function fixture(label: string, mainVersion: string, fullTree = false, { 
 	writeFileSync(join(repo, "package.json"), fullTree
 		? readFileSync(join(ROOT, "package.json"), "utf8").replace(/^([ \t]*"version": )"[^"\n]*"/gm, `$1"${mainVersion}"`)
 		: pkg(mainVersion));
-	if (fullTree) for (const path of ["src", "rules", "skills"]) cpSync(join(ROOT, path), join(repo, path), { recursive: true });
+	if (fullTree) {
+		for (const path of ["src", "rules", "skills"]) cpSync(join(ROOT, path), join(repo, path), { recursive: true });
+		mkdirSync(join(repo, "extensions"));
+		copyFileSync(join(ROOT, "extensions/secret-output-guard.ts"), join(repo, "extensions/secret-output-guard.ts"));
+	}
 	writeFileSync(join(repo, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-01-01\n\n### Changed\n\n- Base release.\n");
 	writeFileSync(join(repo, "changelog.d/shipped.md"), "### Fixed\n\n- Shipped in the tagged source.\n");
 	writeFileSync(join(repo, "scripts/release-signing.json"), '{"schema_version": 1, "darwin_signing": "developer-id"}\n');
