@@ -29,7 +29,8 @@
 #                 is derived from a fresh clone of hosted main, reproduced independently at the published
 #                 source, and landed with `omp-kit land --exact-parent` (NEXTVERAUTO1); it is reported separately.
 #
-# Usage: scripts/release-local.sh [--version X.Y.Z | --next] [--source SHA] [--dry-run] [--install | --no-install] [--hotfix-decision J-YYYY-MM-DD-NN] [--emergency-cut] [--caller-commit-next-version]
+# Usage: scripts/release-local.sh [--version X.Y.Z | --next] [--source SHA] [--dry-run] [--install | --no-install [--wake-installer]] [--hotfix-decision J-YYYY-MM-DD-NN] [--emergency-cut] [--caller-commit-next-version]
+# --wake-installer requests an existing configured kit-update wake after verified publication. The updater still owns install and its timer is the fallback.
 # Resume only the next-version advance of a published release: --advance-only --fresh-main --version X.Y.Z
 # Resume a release stranded after its draft (tag and draft exist, attest failed):
 #   --resume-from-draft --version X.Y.Z (adopts the tag and draft, re-dispatches attest, then verify/install/next-version)
@@ -129,6 +130,7 @@ NEXT=0
 TAG_PUSH_SECONDS=''
 PUSH_STARTED=''
 INSTALL=1
+WAKE_INSTALLER=0
 INSTALLED=0
 RELEASED_AT=''
 while [ "$#" -gt 0 ]; do
@@ -147,6 +149,7 @@ while [ "$#" -gt 0 ]; do
 		--source) SOURCE="${2:-}"; shift 2 ;;
 		--install) INSTALL=1; shift ;;
 		--no-install) INSTALL=0; shift ;;
+		--wake-installer) WAKE_INSTALLER=1; shift ;;
 		-h|--help) sed -n '2,44p' "${BASH_SOURCE[0]}"; exit 0 ;;
 		*) echo "release-local: unknown argument: $1" >&2; exit 2 ;;
 	esac
@@ -155,6 +158,10 @@ done
 [ -z "$SOURCE" ] || [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]] || { echo "release-local: --source must be a full commit SHA" >&2; exit 2; }
 [ "$NEXT" = 0 ] || [ -z "$VERSION" ] || { echo "release-local: use --next or --version, not both" >&2; exit 2; }
 [ "$NEXT" = 0 ] || [ -z "$SOURCE" ] || { echo "release-local: do not combine --next with --source" >&2; exit 2; }
+if [ "$WAKE_INSTALLER" = 1 ] && { [ "$INSTALL" != 0 ] || [ "$DRY_RUN" = 1 ] || [ "$ADVANCE_ONLY" = 1 ] || [ "$CALLER_COMMIT_NEXT_VERSION" = 1 ]; }; then
+	echo "release-local: --wake-installer requires --no-install on an actual publishing run" >&2
+	exit 2
+fi
 if [ "$ADVANCE_ONLY" = 1 ]; then
 	{ [ -n "$VERSION" ] && [ "$NEXT" = 0 ] && [ -z "$SOURCE" ] && [ "$DRY_RUN" = 0 ]; } ||
 		{ echo "release-local: use release-local --advance-only --version X.Y.Z without --next, --source or --dry-run" >&2; exit 2; }
@@ -1498,5 +1505,18 @@ if [ "${CALLER_COMMIT_NEXT_VERSION:-0}" = 1 ]; then
 		exit 3
 	fi
 fi
-if [ "$INSTALLED" = 1 ]; then receipt installed "$URL" "$RUN_ID"
-else receipt released "$URL" "$RUN_ID"; fi
+if [ "$INSTALLED" = 1 ]; then
+	receipt installed "$URL" "$RUN_ID"
+else
+	receipt released "$URL" "$RUN_ID"
+	if [ "$WAKE_INSTALLER" = 1 ]; then
+		# The public readback above is the producer; launchd starts the existing consumer, never another installer.
+		wake=$(bounded 5 bun -e '
+			const [module, home, prefix, receiptPath, repo, version, source] = process.argv.slice(1);
+			const { wakePublishedKitUpdate } = await import(module);
+			console.log(wakePublishedKitUpdate({ home, prefix, receiptPath, repo, version, source }));
+		' -- "$SRC/src/service.ts" "$HOME" "$INSTALL_PREFIX" "$RECEIPT_DIR/release-local-v$VERSION-released.json" \
+			"$REPO" "$VERSION" "$SOURCE") || wake=WAKE_UNAVAILABLE
+		printf 'release-local: INSTALLER_WAKE=%s (periodic fallback remains enabled where configured)\n' "$wake" >&2
+	fi
+fi

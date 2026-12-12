@@ -6,6 +6,7 @@ import { acquireKitUpdateLock, auditMutations, inspectPendingKitUpdate } from ".
 import type { PluginReceipt } from "../../src/apply-plugin.ts";
 import { resolveOmpLauncher } from "../../src/paths.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
+import { domain, KNOWN_JOBS, plistPath, renderLaunchdPlist, wakePublishedKitUpdate, type ServiceRunner } from "../../src/service.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { runStartProbe, startProbeLoadFactor, START_PROBE_MAX_LOAD_FACTOR, type StartProbeOptions, type StartProbeResult } from "../../src/start-probe.ts";
 import { activate, contaminatedPostcheck, createJobFixture, fixtureActivation, installSymlink, pluginLink, preparePluginStores, sha, withPollEnv } from "./kit-update-job-fixture.ts";
@@ -96,6 +97,66 @@ esac
 	};
 	return { oldStore, newStore, uncoveredLink, exec };
 }
+
+test("UPDATEWAKE1 verified publisher wakes only the existing enabled kit updater once", () => {
+	const value = config();
+	const job = KNOWN_JOBS["kit-update"]!;
+	const plist = plistPath(value.home, job.label);
+	const xdg = join(value.home, "state");
+	const updateRoot = join(xdg, "omp-kit");
+	mkdirSync(updateRoot, { recursive: true, mode: 0o700 });
+	mkdirSync(join(updateRoot, "jobs"), { mode: 0o755 });
+	const repo = "fixture/omp-kit";
+	const source = "a".repeat(40);
+	const input = { home: value.home, prefix: value.prefix, receiptPath: join(value.home, "published.json"), repo, version: "1.2.4", source };
+	mkdirSync(dirname(plist), { recursive: true });
+	writeFileSync(plist, `<plist><dict><key>EnvironmentVariables</key><dict>
+		<key>XDG_STATE_HOME</key><string>${xdg}</string>
+		<key>OMP_KIT_UPDATE_ENABLED</key><string>1</string>
+		<key>OMP_KIT_UPDATE_POLL</key><string>github</string>
+		<key>OMP_KIT_UPDATE_REPO</key><string>${repo}</string>
+	</dict></dict></plist>`);
+	installSymlink(value.prefix, "1.2.3");
+	let disabled = false, busy = false, foreign = false;
+	const kicks: string[][] = [];
+	const run: ServiceRunner = argv => {
+		const answer = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+		if (argv[1] === "print-disabled") return answer(`disabled services = {\n"${job.label}" => ${disabled}\n}\n`);
+		if (argv[1] === "print") return answer(`path = ${foreign ? `${plist}.other` : plist}\nstate = ${busy ? "running" : "not running"}\n`);
+		kicks.push([...argv]);
+		return answer("");
+	};
+	const publish = (phase = "released", version = input.version, content = source, digest = "b".repeat(64)) =>
+		writeFileSync(input.receiptPath, JSON.stringify({ schema_version: 1, phase, installed: false, version,
+			source_sha: content, release_url: `https://github.com/${repo}/releases/tag/v${version}`, attest_run_id: "123",
+			sha256: { [`omp-kit-v${version}-darwin-arm64-none.tar.gz`]: digest } }));
+
+	publish("draft");
+	expect(wakePublishedKitUpdate(input, run)).toBe("UNVERIFIED_PUBLICATION");
+	publish("released", input.version, "c".repeat(40));
+	expect(wakePublishedKitUpdate(input, run)).toBe("UNVERIFIED_PUBLICATION");
+	publish();
+	disabled = true;
+	expect(wakePublishedKitUpdate(input, run)).toBe("UPDATER_DISABLED");
+	disabled = false;
+	busy = true;
+	expect(wakePublishedKitUpdate(input, run)).toBe("UPDATER_BUSY");
+	busy = false;
+	foreign = true;
+	expect(wakePublishedKitUpdate(input, run)).toBe("UPDATER_STATE_UNVERIFIED");
+	foreign = false;
+	expect(kicks).toEqual([]);
+	const started = performance.now();
+	expect(wakePublishedKitUpdate(input, run)).toBe("WAKE_REQUESTED");
+	expect(performance.now() - started).toBeLessThan(5000);
+	expect(wakePublishedKitUpdate(input, run)).toBe("ALREADY_REQUESTED");
+	publish("released", input.version, input.source, "d".repeat(64));
+	expect(wakePublishedKitUpdate(input, run)).toBe("PUBLICATION_IDENTITY_CONFLICT");
+	publish("released", "1.2.3");
+	expect(wakePublishedKitUpdate({ ...input, version: "1.2.3" }, run)).toBe("CURRENT_OR_OLDER");
+	expect(kicks).toEqual([["launchctl", "kickstart", `${domain()}/${job.label}`]]);
+	expect(renderLaunchdPlist(value.home, job, "/kit", null).text).toContain("<key>StartInterval</key>\n\t<integer>300</integer>");
+});
 
 test("kit-update job is disabled by default and does not poll", async () => {
 	let polled = false; const value = config(false); value.pollRelease = async () => { polled = true; return await config().pollRelease(); };
