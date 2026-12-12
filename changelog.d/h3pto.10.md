@@ -1,0 +1,1 @@
+- **OMP source cache:** a cold install now keeps Bun's extraction and download files in one owned temporary directory. Finished or failed installs remove it; an interrupted install leaves an owner record for the scratch reaper. Warm cache hits still skip the installer (`ompkit-h3pto.10`).

@@ -120,7 +120,7 @@ cp scripts/pre-commit-secret-scan.sh "$(git rev-parse --git-path hooks)/pre-comm
 The pre-commit hook blocks on a staged match (exit 1), warns if unavailable
 (exit 3 or no `omp-kit`) and honors `OMP_KIT_BIN`.
 
-Separately, CodeQL and OpenSSF Scorecard report [advisory code scanning alerts](https://github.com/JYeswak/omp-kit-companion/security/code-scanning) for this repository; neither scan is required to merge. [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/JYeswak/omp-kit-companion/badge)](https://scorecard.dev/viewer/?uri=github.com/JYeswak/omp-kit-companion)
+CodeQL and OpenSSF Scorecard alerts are [advisory](https://github.com/JYeswak/omp-kit-companion/security/code-scanning); neither is required to merge. [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/JYeswak/omp-kit-companion/badge)](https://scorecard.dev/viewer/?uri=github.com/JYeswak/omp-kit-companion)
 
 ### Guard extensions
 
@@ -298,9 +298,7 @@ Tool list with install and verify commands: [docs/setup.md](docs/setup.md).
 
 ### 1. Latest release installer (recommended)
 
-```sh
-sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh'
-```
+The [same one-liner as Install](#install) above; the pin and inspection notes below apply.
 
 [`get.sh`](installer/get.sh) runs only after a full download and fetches the
 selected tag's installer, not `main`'s. See
@@ -530,6 +528,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit land` | `land --paths PATH...\|land --patch FILE\|land --exact-parent SHA\|land --checkout NAME --bead ID --review auto -m MSG --apply --yes` | Lead integrates a committed checkout via [push check](docs/land.md); review auto: acceptance replay, independent-session review, integration reservations, land | `omp-kit help land` |
 | `omp-kit pipeline` | `pipeline run --bead ID --repo PATH --parent SHA --result-dir DIR\|serve --once --repo PATH --result-dir DIR\|cancel --bead ID --result-dir DIR --reason TEXT` | Drive beads as code (admit, builder, reviewer, land, verifier, close) with zero lead turns; serve dispatches by bv/br order with per-tick spend pacing; cancel stops one run for good (`CANCELLED:operator`, hold, checkouts and claim released, never resumed) | `omp-kit pipeline serve --repo . --result-dir var/pipeline --once --json` |
 | `omp-kit push-check` | `push-check --commit SHA [--repo PATH]` | Record a commit's `.omp/push-check` verdict | `omp-kit help push-check` |
+| `omp-kit pr` | `pr open --bead ID [--reviewer NAME] [--base BRANCH] [--slug SUFFIX] [--repo PATH]` | Push the exact HEAD to the seat's own `wip/<agent>/<bead-slug>` branch and open or update its pull request, so hosted CI runs before land (J-2026-12-11-34) | `omp-kit pr open --bead ompkit-y6j5k.2 --json` |
 | `omp-kit ovnfs-land` | `ovnfs-land --repo PATH --checkout PATH --base SHA --apply --yes` | Serialize a committed worker checkout into main | `omp-kit help ovnfs-land` |
 | `omp-kit save` | `save -m MSG -- PATH...` | Lead-only recovery adapter for already-present, authorized integration paths; not a worker save or handoff | `omp-kit help save` |
 | `omp-kit service` | `service list\|install\|uninstall\|status\|doctor\|logs\|run` | Manage the kit's launchd/systemd jobs; reads foreign jobs, never rewrites them | `omp-kit service list --json` |

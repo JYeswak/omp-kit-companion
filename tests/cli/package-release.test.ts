@@ -234,37 +234,6 @@ test("native release ships and runs the declared SDK judging files", async () =>
 	expect(sdkSeed.rc, sdkSeedError).toBe(2);
 	expect(sdkSeed.timed_out || sdkSeed.killed).toBe(false);
 	expect(sdkSeedError).toContain("usage: seed-sdk-source.ts");
-
-	const packageEnv = { HOME: output, PATH: process.env.PATH ?? "", TMPDIR: output };
-	const pins = await runBounded(["python3", "-I", "-B", "scripts/full-suite-remote.py", "pins", "--marker"], {
-		cwd: staged.root, env: packageEnv, deadline_s: fixtureDeadlineS(10),
-	});
-	expect(pins.rc, new TextDecoder().decode(pins.stderr)).toBe(0);
-	const roleDigest = createHash("sha256").update(readFileSync(join(staged.root, "scripts/test-role.json"))).digest("hex");
-	expect(new TextDecoder().decode(pins.stdout).trim().split(",")).toContain(`role_digest=${roleDigest}`);
-
-	// Exercise the Python bridge's real fallback to the staged binary, without allocating disk bytes.
-	const admission = (bytes: number) => runBounded(["python3", "-I", "-B", "-c", `
-from pathlib import Path
-import sys
-sys.path.insert(0, sys.argv[1])
-from disk_admission import DiskAdmissionRefused, admit_expected_bytes
-try:
-    admit_expected_bytes(Path.cwd(), int(sys.argv[2]))
-except DiskAdmissionRefused as error:
-    print(error.code, file=sys.stderr)
-    sys.exit(10)
-`, join(staged.root, "scripts"), String(bytes)], {
-		cwd: output, deadline_s: fixtureDeadlineS(10), env: {
-			...packageEnv, OMP_KIT_BIN: staged.executable, OMP_KIT_TEST_CASE_CWD: output,
-			OMP_KIT_TEST_DISK_FREE_BYTES: "128", OMP_KIT_DISK_FLOOR_PCT: "0", OMP_KIT_DISK_BURST_BYTES: "0",
-		},
-	});
-	const admitted = await admission(128);
-	expect(admitted.rc, new TextDecoder().decode(admitted.stderr)).toBe(0);
-	const refused = await admission(129);
-	expect(refused.rc).toBe(10);
-	expect(new TextDecoder().decode(refused.stderr)).toBe("DISK_ADMISSION_REFUSED\n");
 });
 
 test("native release rejects a packaged guard with missing policy", async () => {

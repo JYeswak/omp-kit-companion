@@ -32,7 +32,7 @@ JUDGE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 JUDGING_FILES = (
     "scripts/full-suite-verdict.sh", "scripts/full-suite-verdict-store.py",
     "scripts/fresh-gate.sh", "scripts/suite-metrics.py",
-    "scripts/full-suite-remote.py", "scripts/disk_admission.py",
+    "scripts/full-suite-remote.py",
     "scripts/test-role.json",
     "scripts/fresh-gate-ledger.py",
     "scripts/suite-hermetic-env.sh", "scripts/seed-sdk-source.ts", "tests/cli/kit-sdk-source.ts",

@@ -1,0 +1,3 @@
+- `omp-kit land` acquires missing path reservations as one operation and releases only the claims it acquired. A conflict refuses the whole request; the existing pre-push custody check still applies.
+- Reservation cleanup also tracks newly acquired claims before deleting their recovery journal, so a failed journal write cannot strand a claim outside cleanup.
+- Exhausted pipeline rework records a named owner and the next action (`needs-spec`). If the transfer fails, the driver attempts to release only its own claim without overwriting changes made by another operator.
