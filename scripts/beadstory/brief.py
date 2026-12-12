@@ -31,7 +31,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import precursors as P  # noqa: E402
 
-WARNING_SIGNALS = ("rework", "hot_file", "supersede", "hidden_failure", "landed_unsigned")
+# Signals that describe something going WRONG here, which is what a warning is. `hot_file` is deliberately
+# absent: it means the file is busy (many beads touch it), not that any of them failed, and including it took
+# the filing-time warning rate from 0.33 to 0.62 by firing on almost every touched path. It still appears in
+# each row's flags, where "this file is busy" is the right reading.
+WARNING_SIGNALS = ("rework", "supersede", "hidden_failure", "landed_unsigned")
 
 
 def load(path: Path) -> list[dict]:
@@ -72,7 +76,9 @@ def prior_art(repo: Path, artifact: dict, history: "P.Repo", known: set[str], li
     for row in found:
         entry = by_sha.setdefault(row["sha"], {"sha": row["sha"], "at": row["at"], "paths": []})
         entry["paths"].append(row["path"])
-    ordered = sorted(by_sha.values(), key=lambda row: (row["at"], row["sha"]), reverse=True)
+    # By epoch, not by the ISO string: the corpus carries both -06:00 and -07:00 stamps, and two strings a
+    # DST change apart sort the wrong way round ("12:30-07:00" is later than "12:45-06:00").
+    ordered = sorted(by_sha.values(), key=lambda row: (P.epoch(P.when(row["at"])), row["sha"]), reverse=True)
     return {"paths": sorted(paths), "prior": ordered[:limit], "truncated": max(0, len(ordered) - limit)}
 
 
@@ -95,6 +101,10 @@ def card(repo: Path, story: list[dict], signals: list[dict], bead_id: str, limit
         bead = owner.get(row["sha"])
         flags = sorted(carried.get(f"bead:{bead}", set())) if bead else []
         flags += sorted(carried.get(f"commit:{row['sha']}", set()))
+        # `hot_file` is keyed by the PATH, not by a bead or a commit, so it only fires when the card asks for
+        # the files its prior art touched. Without this the signal was listed and could never appear.
+        for path in row["paths"]:
+            flags += sorted(carried.get(f"file:{path}", set()))
         flags = sorted(set(flags))
         warnings.update(signal for signal in flags if signal in WARNING_SIGNALS)
         rows.append({**row, "bead": bead, "signals": flags})
@@ -113,51 +123,87 @@ def card(repo: Path, story: list[dict], signals: list[dict], bead_id: str, limit
 
 
 def measure(repo: Path, story: list[dict], signals: list[dict]) -> dict:
-    """How often a card would have carried a warning, over every scored defect in the arc."""
+    """How often a card would carry a warning, over every scored defect in the arc - twice.
+
+    The two numbers answer different questions and only one of them is honest about a seat's position:
+
+      fix-time    the files the FIX touched nominate the prior art. This is hindsight: a seat at filing
+                  time does not know which files the fix will touch.
+      filing-time the files the BEAD'S OWN TEXT names nominate it, with the defect's commits stripped, so
+                  the card sees exactly what the filer saw.
+
+    Reporting only the first would let a card look twice as useful as it is.
+    """
     by_id = {artifact["id"]: artifact for artifact in story}
     found = P.defect_rows(signals, by_id)
     history = P.Repo(repo, None)
+    known = set(history.additions())
     carried = signal_index(signals)
     owner = commit_bead(story)
-    scored = warned = 0
+    counts = {"fix": {"scored": 0, "prior": 0, "warned": 0}, "filing": {"scored": 0, "prior": 0, "warned": 0}}
     sizes: dict[int, int] = {}
     for defect in found:
         artifact = defect["artifact"]
         own = {commit["sha"] for commit in artifact.get("commits") or []}
         when = P.when(artifact.get("at", ""))
-        nominees: set[str] = set()
-        for path in defect["files"]:
-            candidate = history.added_before(path, when, own)
-            if candidate:
-                nominees.add(candidate[1])
-        if not nominees:
-            continue
-        scored += 1
-        sizes[min(len(nominees), 6)] = sizes.get(min(len(nominees), 6), 0) + 1
-        flags: set[str] = set()
-        for sha in nominees:
-            bead = owner.get(sha)
-            if bead:
-                flags |= carried.get(f"bead:{bead}", set())
-            flags |= carried.get(f"commit:{sha}", set())
-        if flags & set(WARNING_SIGNALS):
-            warned += 1
-    return {"schema": "beadstory.brief.measure.v1", "scored": scored, "warned": warned,
-            "rate": round(warned / scored, 3) if scored else 0.0,
-            "nominee_sizes": {str(k): v for k, v in sorted(sizes.items())}}
+        fix_paths = set(defect["files"])
+        filing_paths = P.described_paths({"title": artifact.get("title") or "",
+                                          "description": artifact.get("description") or ""}, known)
+        for mode, paths in (("fix", fix_paths), ("filing", filing_paths)):
+            nominees: set[str] = set()
+            for path in paths:
+                candidate = history.added_before(path, when, own)
+                if candidate:
+                    nominees.add(candidate[1])
+            counts[mode]["scored"] += 1
+            if not nominees:
+                continue
+            counts[mode]["prior"] += 1
+            flags: set[str] = set()
+            for sha in nominees:
+                bead = owner.get(sha)
+                if bead:
+                    flags |= carried.get(f"bead:{bead}", set())
+                flags |= carried.get(f"commit:{sha}", set())
+                for path in paths:
+                    flags |= carried.get(f"file:{path}", set())
+            if flags & set(WARNING_SIGNALS):
+                counts[mode]["warned"] += 1
+        nominees_fix = sum(1 for path in fix_paths
+                           if history.added_before(path, when, own) is not None)
+        sizes[min(nominees_fix, 6)] = sizes.get(min(nominees_fix, 6), 0) + 1
+
+    def rate(mode: str) -> dict:
+        # Two denominators, because they answer different questions and picking one silently gives a number
+        # nobody can place: `scored` is every defect in the arc, `prior` is the ones whose card has something
+        # to warn ABOUT (a card with no prior art cannot warn at all). The warn rate uses `prior`.
+        bucket = counts[mode]
+        scored = bucket["scored"] or 1
+        prior = bucket["prior"] or 1
+        return {"scored": bucket["scored"], "prior": bucket["prior"], "warned": bucket["warned"],
+                "prior_rate": round(bucket["prior"] / scored, 3),
+                "warn_rate": round(bucket["warned"] / prior, 3)}
+    return {"schema": "beadstory.brief.measure.v1", "fix_time": rate("fix"), "filing_time": rate("filing"),
+            "nominee_sizes": {str(key): value for key, value in sorted(sizes.items())}}
 
 
 def render(payload: dict) -> str:
     if payload["schema"].endswith("measure.v1"):
         sizes = " ".join(f"{size}:{count}" for size, count in payload["nominee_sizes"].items())
-        return (f"cards measured over {payload['scored']} scored defects\n"
-                f"  carry a warning: {payload['warned']} ({payload['rate']})\n"
+        fix, filing = payload["fix_time"], payload["filing_time"]
+        return (f"cards measured over {fix['scored']} defects; the ones with prior art are the denominator\n"
+                f"  fix-time    (the fix's files): {fix['prior']} with prior art, {fix['warned']} warn "
+                f"({fix['warn_rate']}) - HINDSIGHT, a filer does not know these files\n"
+                f"  filing-time (the bead's own text): {filing['prior']} with prior art, {filing['warned']} warn "
+                f"({filing['warn_rate']}) - what a seat could actually see\n"
                 f"  distinct introducing artifacts per defect: {sizes}")
     lines = [f"{payload['bead']}  {payload['title']}", f"  at {payload['at']}  mode {payload['mode']}"]
     lines.append(f"  paths ({len(payload['paths'])}): {', '.join(payload['paths'][:4])}"
                  f"{' …' if len(payload['paths']) > 4 else ''}")
-    if not payload["prior"]:
-        lines.append("  prior art: none — nothing earlier introduced these paths")
+    if not payload["paths"]:
+        lines.append("  prior art: n/a — this bead's own text names no path, so nothing was looked up")
+    elif not payload["prior"]:
+        lines.append("  prior art: none — the repository has no earlier add for the paths it names")
     else:
         lines.append("  prior art, newest first:")
         for row in payload["prior"]:

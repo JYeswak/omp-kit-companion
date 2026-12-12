@@ -151,7 +151,6 @@ class TemporalIndex:
         self.document_frequency: Counter = Counter()
         self.total_length = 0
         self.count = 0
-        self.idf: dict[str, float] = {}
         self.files: dict[str, list[int]] = defaultdict(list)
 
     def advance(self, before: datetime) -> None:

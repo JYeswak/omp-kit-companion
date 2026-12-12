@@ -223,6 +223,31 @@ def main() -> int:
     check("PLANT the umbrella command serves the card",
           first_card.returncode == 0 and "beadstory.brief.v1" in bounded.text(first_card))
     check("PLANT the card is byte-identical across two runs", bounded.text(first_card) == bounded.text(second_card))
+    # REVIEW FINDING 3: the release notes advertise `beadstory brief --all`, so the umbrella must serve it.
+    all_cards = bounded.run([sys.executable, str(umbrella), "brief", "--repo", str(work),
+                             "--story", str(story), "--signals", str(work / "signals.jsonl"),
+                             "--all", "--json"], timeout=300)
+    all_text = bounded.text(all_cards)
+    check("PLANT the umbrella serves brief --all, not only the stage script",
+          all_cards.returncode == 0 and "beadstory.brief.all.v1" in all_text)
+    check("PLANT --all reports its own denominator and a failure count",
+          '"failed": 0' in all_text and '"cards":' in all_text)
+
+    # REVIEW FINDING 5: a card with no path is not a card whose paths had no earlier add. The two are
+    # different sentences because they are different facts, and the fixture's beads all name a path, so this
+    # asserts the renderer directly rather than pretending a fixture covers it.
+    import brief as B  # noqa: E402
+    empty_paths = B.render({"schema": "beadstory.brief.v1", "bead": "x", "title": "t", "at": "a",
+                            "mode": "filing-text-only", "paths": [], "prior": [], "truncated": 0,
+                            "warns": False, "warning_signals": []})
+    check("PLANT a bead that names no path says so, instead of claiming nothing introduced them",
+          "names no path" in empty_paths and "no earlier add" not in empty_paths)
+    unresolved = B.render({"schema": "beadstory.brief.v1", "bead": "x", "title": "t", "at": "a",
+                           "mode": "filing-text-only", "paths": ["src/a.ts"], "prior": [], "truncated": 0,
+                           "warns": False, "warning_signals": []})
+    check("a bead that names a path the repository never added says that instead",
+          "no earlier add" in unresolved and "names no path" not in unresolved)
+
     no_target = bounded.run([sys.executable, str(umbrella), "brief", "--repo", str(work),
                              "--story", str(story), "--signals", str(work / "signals.jsonl")], timeout=300)
     check("PLANT brief without a bead or --measure refuses instead of printing nothing",

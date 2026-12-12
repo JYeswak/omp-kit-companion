@@ -29,6 +29,28 @@ def defect_rows(signals: list[dict], by_id: dict[str, dict]) -> list[dict]:
     return P.defect_rows(signals, by_id)
 
 
+def recent_rank(temporal: "P.TemporalIndex", k: int) -> list[tuple[float, dict, list[str]]]:
+    """The most recent artifacts before the cutoff, newest first.
+
+    Local to the harness because the experiment REJECTED it: as a fusion leg it cost recall@5 as its weight
+    rose, and ordering the named-path leg by recency instead of by path count cost the same. Keeping it here
+    means the rejection figures are reproducible without shipping product code nothing calls.
+    """
+    ordered = temporal.entries[: temporal.count][::-1]
+    return [(float(temporal.count - index), entry, []) for index, entry in enumerate(ordered[:k])]
+
+
+def graph_recent_rank(temporal: "P.TemporalIndex", paths: set[str], k: int) -> list[tuple[float, dict, list[str]]]:
+    """Artifacts that touched a named path, newest first - the measured loser against `graph_rank`."""
+    touching: set[int] = set()
+    for path in paths:
+        touching.update(temporal.files.get(path, ()))
+    ordered = sorted(touching,
+                     key=lambda position: (P.epoch(P.when(temporal.entries[position].get("at", ""))),
+                                           temporal.entries[position]["id"]), reverse=True)
+    return [(float(len(paths)), temporal.entries[position], sorted(paths)[:6]) for position in ordered[:k]]
+
+
 def run(repo: Path, story: Path, signals: Path, kinds: set[str], query_mode: str,
         k1: float, b: float, text_weight: float, graph_weight: float, rrf_k: int,
         recent_weight: float = 0.0, graph_mode: str = "count") -> dict:
@@ -61,9 +83,11 @@ def run(repo: Path, story: Path, signals: Path, kinds: set[str], query_mode: str
         query = P.filing_terms(artifact) if query_mode == "filing" else P.terms(artifact)
         named = P.described_paths(artifact, set(history.additions()))
         ranked = [item["id"] for _, item, _ in temporal.rank(query, 20)]
-        graph = [item["id"] for _, item, _ in temporal.graph_rank(named, 20)]
+        graph = [item["id"] for _, item, _ in (graph_recent_rank(temporal, named, 20) if graph_mode == "recent"
+                                               else temporal.graph_rank(named, 20))]
+        recent = [item["id"] for _, item, _ in recent_rank(temporal, 20)]
         fused: dict[str, float] = defaultdict(float)
-        for rows, weight in ((ranked, text_weight), (graph, graph_weight)):
+        for rows, weight in ((ranked, text_weight), (graph, graph_weight), (recent, recent_weight)):
             if weight <= 0:
                 continue
             for rank, identifier in enumerate(rows, 1):
@@ -106,6 +130,11 @@ def main() -> int:
         for tw, gw in ((0.0, 1.0), (1.0, 1.0), (1.0, 2.0), (1.0, 4.0), (1.0, 6.0), (1.0, 10.0), (1.0, 20.0)):
             for rk in (10, 60):
                 variants.append((P.K1, P.B, tw, gw, rk, "filing", 0.0))
+    elif options.grid == "leak":
+        # The control the pull request cites as rejected. It should beat every honest variant; that is the point.
+        variants = []
+        for q in ("filing", "corpus"):
+            variants.append((P.K1, P.B, P.TEXT_WEIGHT, P.GRAPH_WEIGHT, P.RRF_K, q, 0.0))
     elif options.grid == "graphorder":
         # Does ordering the path leg by recency (what the oracle's definition implies) beat ordering it by
         # how many of the named paths an artifact touched?
@@ -121,8 +150,10 @@ def main() -> int:
         variants = []
         for k1, b in itertools.product((0.9, 1.2, 1.6), (0.5, 0.75, 0.9)):
             for tw, gw in ((1.0, 1.0), (1.0, 2.0), (2.0, 1.0)):
-                for q in ("filing", "corpus"):
-                    variants.append((k1, b, tw, gw, P.RRF_K, q, 0.0))
+                # `q="corpus"` is deliberately absent: `terms()` includes the fixing commit's own subject and
+                # files, so it measures how well the ranker finds the answer when it is handed the answer. It
+                # stays in the harness as a labelled control through --grid leak, never as a candidate.
+                variants.append((k1, b, tw, gw, P.RRF_K, "filing", 0.0))
 
     best = None
     for variant in variants:

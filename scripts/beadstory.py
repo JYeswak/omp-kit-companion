@@ -58,6 +58,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--explain", default=None)
     parser.add_argument("--bead", default=None, help="brief: the bead whose card to print")
     parser.add_argument("--measure", action="store_true", help="brief: the card's warning rate over the arc")
+    parser.add_argument("--all", dest="all_beads", action="store_true",
+                        help="brief: every bead's card in one pass, failures counted")
     parser.add_argument("--k", type=int, default=5)
     parser.add_argument("--json", action="store_true")
     options, extra = parser.parse_known_args(argv)
@@ -89,12 +91,13 @@ def main(argv: list[str] | None = None) -> int:
                      "--k", str(options.k), *verbose, *extra)
 
     if options.command == "brief":
-        if not options.bead and not options.measure:
-            parser.error("brief needs --bead <id> or --measure")
+        if not options.bead and not options.measure and not options.all_beads:
+            parser.error("brief needs --bead <id>, --all or --measure")
         return stage("brief.py", "--repo", str(options.repo), "--story", str(story),
                      "--signals", str(signals),
                      *(["--bead", options.bead] if options.bead else []),
                      *(["--measure"] if options.measure else []),
+                     *(["--all"] if options.all_beads else []),
                      "--limit", str(options.k), *verbose, *extra)
 
     options.state.mkdir(parents=True, exist_ok=True)
