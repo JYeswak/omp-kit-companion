@@ -13,13 +13,15 @@ entrypoint exists so a reviewer runs ONE command and gets ONE summary.
 from __future__ import annotations
 
 import argparse
-import bounded
 import sys
 import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent / "beadstory"
-sys.path.insert(0, str(HERE))
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import bounded  # noqa: E402  (the stage directory must be importable first)
 
 
 def stage(script: str, *args: str) -> int:
