@@ -29,6 +29,10 @@ async function landIn(cwd: string, flags: [string, string | true][]) {
 /** A repo whose local candidate B is parented on A while origin/main is C, and C rewrites the file B adds: the
  * reviewed commit cannot be the tip's child, and it cannot be re-parented either, so the attempt is terminal. */
 async function notTipRepo(): Promise<{ work: string; base: string; candidate: string }> {
+	// PRBRANCH1 (J-2026-12-11-34): this fixture pushes to an isolated local bare remote that no pull request
+	// can carry, so it declares that scope the way private-index-land.helpers.ts does; landCommand runs in this
+	// process and reads the process env. The seam is ignored on a GitHub origin.
+	process.env.OMP_KIT_PR_CI_SCOPE = "not-applicable";
 	const work = ownedTmp("land-tip-not-tip").path;
 	const git = async (args: string[]): Promise<string> => {
 		const result = await run(["git", "-C", work, ...args], { deadline_s: fixtureDeadlineS(10) });

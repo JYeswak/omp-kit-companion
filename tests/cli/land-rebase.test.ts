@@ -33,6 +33,10 @@ const LINES = Array.from({ length: 10 }, (_, index) => `line${String(index + 1).
 type MovedTip = { work: string; bare: string; base: string; candidate: string; tip: string };
 
 async function movedTip(kind: "conflict" | "context" | "rename" | "disjoint"): Promise<MovedTip> {
+	// PRBRANCH1 (J-2026-12-11-34): these fixtures push to an isolated local bare remote that no pull request
+	// can carry, so they declare that scope the way private-index-land.helpers.ts does; land runs in this
+	// process and reads the process env. The seam is ignored on a GitHub origin.
+	process.env.OMP_KIT_PR_CI_SCOPE = "not-applicable";
 	const work = ownedTmp("land-rebase-work").path;
 	const git = async (args: string[]): Promise<string> => {
 		const result = await run(["git", "-C", work, ...args], { deadline_s: fixtureDeadlineS(10) });
