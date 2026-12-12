@@ -191,6 +191,17 @@ function syncDirectory(path: string): void {
 function writeReceipt(stateRoot: string, receipt: ActivationReceipt): void {
  atomicReplaceBytes(join(stateRoot, `kit-activation-${receipt.id}.json`), Buffer.from(JSON.stringify(receipt)), { mode: 0o600, durability: "full" });
 }
+function recordVerifiedRelease(prefix: string, release: KitReleasePlan): void {
+ const root = join(prefix, "verified-releases");
+ try { mkdirSync(root, { mode: 0o700 }); }
+ catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+ directory(root);
+ if (lstatSync(root).mode & 0o077) throw new Error("KIT_RELEASE_PROOF_DIRECTORY_UNSAFE");
+ const data = { schema_version: 1, version: release.version,
+  archive_sha256: release.asset.sha256, manifest_sha256: release.asset.manifest_sha256 };
+ atomicReplaceBytes(join(root, `${release.version}.json`), Buffer.from(JSON.stringify(data)), { mode: 0o600, durability: "full" });
+ }
+
 function readReceipt(stateRoot: string, id: string): ActivationReceipt {
  if (!RECEIPT_ID.test(id)) throw new Error("KIT_RECEIPT_INVALID");
  const path = join(stateRoot, `kit-activation-${id}.json`);
@@ -564,6 +575,7 @@ export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResu
    renameSync(staged.root, targetRoot);
    syncDirectory(join(plan.prefix, "releases"));
    if (!verifiedRelease(targetRoot, staged.manifest, plan.release.asset.manifest_sha256)) throw new Error("KIT_STAGE_CHANGED");
+   recordVerifiedRelease(plan.prefix, plan.release);
    switchLink(plan.prefix, staged.version);
    if (!matches(plan.prefix, next)) throw new Error("KIT_POSTIMAGE_CHANGED");
    const report = await runKitPostcheck({ executablePath: next.binary, home: plan.home, stateRoot: plan.stateRoot, project: plan.project });
