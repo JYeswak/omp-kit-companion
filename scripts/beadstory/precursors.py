@@ -499,9 +499,11 @@ def _main(argv: list[str] | None = None) -> int:
             return 2
     artifacts = load(options.story)
     by_id = {artifact["id"]: artifact for artifact in artifacts}
-    index = Index(artifacts)
 
     if options.explain:
+        # Built here, not before the branch: the whole-corpus index tokenizes every artifact and is only ever
+        # read by --explain. --evaluate and --arc use the temporal index, which builds its own (ARCVELOCITY1).
+        index = Index(artifacts)
         artifact = by_id.get(options.explain)
         if artifact is None:
             print(f"beadstory: no artifact {options.explain}", file=sys.stderr)

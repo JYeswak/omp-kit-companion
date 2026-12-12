@@ -1,3 +1,3 @@
 ### Changed
 
-- The arc evaluation (`precursors.py --evaluate`) computes the BM25 inverse document frequency for the terms a query actually uses instead of rebuilding a whole-vocabulary table on every corpus advance. Same scores, same cohort digest: 46.0 s → 11.8 s on this repository's 987 scored defects.
+- The arc evaluation (`precursors.py --evaluate`) computes the BM25 inverse document frequency for the terms a query actually uses instead of rebuilding a whole-vocabulary table on every corpus advance, and builds the whole-corpus index only for `--explain`, which is the one verb that reads it. Same scores, same cohort digest, same bytes twice: **50.81 s → 4.09 s** on this repository's 988 defects (896 scored).
