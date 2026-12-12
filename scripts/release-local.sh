@@ -673,9 +673,7 @@ SRC="$WORK/src"
 mkdir -p "$SRC" "$WORK/tmp" "$WORK/build"
 # Check the exact main tree's PASS before unlocking the signing keychain.
 substep source.archive
-git -C "$ROOT" archive --format=tar "$SOURCE" >"$WORK/source.tar"
-tar -xf "$WORK/source.tar" -C "$SRC"
-rm -f "$WORK/source.tar"
+git -C "$ROOT" archive --format=tar "$SOURCE" | tar -xf - -C "$SRC"
 substep ''
 bounded 30 sh "$ROOT/scripts/release-preflight.sh" export "$SRC" "$SOURCE" ||
 	die "source export preflight failed"
