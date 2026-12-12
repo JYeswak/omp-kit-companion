@@ -509,9 +509,22 @@ test("PRINTDIRCAP1 planted: a dir made by the brief's idiom is released --now by
 	// SCRATCHNULL1 kept: outside a repo the same idiom exits at the create, before any write, and leaves no ./null.
 	const outside = tempDir("printdircap-outside");
 	const refused = await runScript(outside, `${create}; mkdir -p "$TMPDIR/out"; printf %s "$TMPDIR"`, {});
-	expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 1, stdout: "" });
+	expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 2, stdout: "" });
+	expect(refused.stderr).toContain("omp-kit scratch new failed (rc=2)");
 	expect(["null", "out", "var"].some(name => existsSync(join(outside, name)))).toBe(false);
 }, fixtureDeadlineS(120) * 1000);
+
+test("SCRATCHCAPFMT1 the brief recipe preserves a child refusal without printing its envelope", async () => {
+	const fixture = tempDir("scratch-cap-refusal");
+	const cli = join(fixture, "scratch-cap-refusal.ts");
+	const sentinel = "fixture-allocation-" + crypto.randomUUID();
+	writeFileSync(cli, `console.log(JSON.stringify({data:{capability:${JSON.stringify(sentinel)}}})); process.exit(7);\n`);
+	const refused = await runScript(fixture, `${create}; printf '%s' unexpected`, { KIT_CLI: cli });
+	expect(refused.code).toBe(7);
+	expect(refused.stdout.length).toBe(0);
+	expect(refused.stderr.includes(sentinel)).toBe(false);
+	expect(refused.stderr).toContain("omp-kit scratch new failed (rc=7)");
+}, fixtureDeadlineS(10) * 1000);
 
 test("PRINTDIRCAP1 control: another session's release of that dir is still refused caller-not-owner, with no token or with another dir's", async () => {
 	const { sh, inside } = printDirFixture("printdircap-control");
@@ -573,18 +586,18 @@ test("PRINTDIRCAP1 planted: scratch new inside a non-companion git repo with var
 test("PRINTDIRCAP1 control: outside any repo scratch new is still refused, a repo without var/agent-tmp is refused, and only the repo the caller is inside gets recorded", async () => {
 	const f = dotRepoFixture("printdircap-dotrepo-control");
 	const refused = await runScript(f.home, `${create}; mkdir -p "$TMPDIR/out"; printf %s "$TMPDIR"`, f.env);
-	expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 1, stdout: "" });
-	expect(refused.stderr).toContain("cwd-not-repository");
+	expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 2, stdout: "" });
+	expect((await kit(f.home, ["--print-dir"], { ...unseated, ...f.env })).stderr).toContain("cwd-not-repository");
 	expect(["null", "out", "var"].some(name => existsSync(join(f.home, name))) || existsSync(f.record)).toBe(false);
 	// A git repo that has not opted in (no var/agent-tmp) is refused, twice: the refusal leaves no var behind.
 	const bare = join(f.home, "bare");
 	mkdirSync(join(bare, ".git"), { recursive: true });
 	for (let attempt = 0; attempt < 2; attempt++) {
 		const notOptedIn = await runScript(bare, `${create}; printf %s "$TMPDIR"`, f.env);
-		expect({ code: notOptedIn.code, stdout: notOptedIn.stdout }).toEqual({ code: 1, stdout: "" });
-		expect(notOptedIn.stderr).toContain("scratch-root-unrecognized");
+		expect({ code: notOptedIn.code, stdout: notOptedIn.stdout }).toEqual({ code: 2, stdout: "" });
 		expect(existsSync(join(bare, "var"))).toBe(false);
 	}
+	expect((await kit(bare, ["--print-dir"], { ...unseated, ...f.env })).stderr).toContain("scratch-root-unrecognized");
 	const other = join(f.home, "work");
 	mkdirSync(join(other, ".git"), { recursive: true });
 	mkdirSync(join(other, "var", "agent-tmp"), { recursive: true });
@@ -599,9 +612,10 @@ test("PRINTDIRCAP1 control: outside any repo scratch new is still refused, a rep
 
 test("PRINTDIRCAP1 mutant: with the recording bypassed (an explicit OMP_KIT_SCRATCH_ROOTS replaces the set), the same repo is refused scratch-root-unrecognized and nothing is created or recorded", async () => {
 	const f = dotRepoFixture("printdircap-dotrepo-mutant");
-	const refused = await runScript(f.repo, `${create}; printf %s "$TMPDIR"`, { ...f.env, OMP_KIT_SCRATCH_ROOTS: join(f.home, "elsewhere") });
-	expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 1, stdout: "" });
-	expect(refused.stderr).toContain("scratch-root-unrecognized");
+	const env = { ...f.env, OMP_KIT_SCRATCH_ROOTS: join(f.home, "elsewhere") };
+	const refused = await runScript(f.repo, `${create}; printf %s "$TMPDIR"`, env);
+	expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 2, stdout: "" });
+	expect((await kit(f.repo, ["--print-dir"], { ...unseated, ...env })).stderr).toContain("scratch-root-unrecognized");
 	expect(readdirSync(f.root)).toEqual([]);
 	expect(existsSync(f.record)).toBe(false);
 }, fixtureDeadlineS(120) * 1000);

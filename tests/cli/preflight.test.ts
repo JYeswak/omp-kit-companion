@@ -274,7 +274,7 @@ function fixtureStateEnv(world: string): Record<string, string> {
 		OMP_KIT_SESSION_OWNERS_DIR: process.env.OMP_KIT_SESSION_OWNERS_DIR ?? join(homedir(), ".omp", "run", "session-owners"),
 	};
 }
-async function nativeFixtureRoot(label: string): Promise<{ dir: string; capability: string }> {
+async function nativeFixtureRoot(label: string, exe = Bun.which("omp-kit") ?? "omp-kit"): Promise<{ dir: string; capability: string }> {
 	const world = makeWorldRepo("preflight-fixture");
 	const repo = world.repo;
 	for (const sub of ["state", "config"]) mkdirSync(join(repo, sub), { recursive: true });
@@ -285,27 +285,29 @@ async function nativeFixtureRoot(label: string): Promise<{ dir: string; capabili
 	// The owner record must name an agent; the suite scrub drops AGENT_NAME, so the
 	// child gets an explicit identity instead of inheriting whatever the host set.
 	const childEnv = { ...process.env, ...fixtureStateEnv(repo), OMP_KIT_SCRATCH_ROOTS: scratchRoots, AGENT_NAME: process.env.AGENT_NAME || FIXTURE_AGENT };
-	const argv = ["omp-kit", "scratch", "new", "--label", label, "--json"];
-	const exe = Bun.which("omp-kit") ?? "omp-kit";
+	const argv = [exe, "scratch", "new", "--label", label, "--json"];
 	let made: { rc: number | null; stdout: Uint8Array; stderr: Uint8Array };
 	try {
 		made = await run(argv, { deadline_s: 60, cwd: repo, env: childEnv });
-	} catch (error) {
-		throw new Error(`omp-kit scratch new failed to spawn (argv=${JSON.stringify(argv)} exe=${exe} cwd=${repo}): ${error instanceof Error ? error.message : String(error)}`);
+	} catch {
+		world.remove();
+		throw new Error(`omp-kit scratch new failed to spawn (exe=${exe} cwd=${repo})`);
 	}
-	const stdoutText = new TextDecoder().decode(made.stdout);
-	const stderrText = new TextDecoder().decode(made.stderr);
-	const childEnvelope = `argv=${JSON.stringify(argv)} exe=${exe} cwd=${repo} rc=${String(made.rc)} stdout=${stdoutText} stderr=${stderrText}`;
+	const child = `exe=${exe} cwd=${repo} rc=${String(made.rc)} stdout_bytes=${made.stdout.length} stderr_bytes=${made.stderr.length}`;
 	let doc: unknown;
 	try {
-		doc = JSON.parse(stdoutText);
+		doc = JSON.parse(new TextDecoder().decode(made.stdout));
 	} catch {
-		throw new Error(`omp-kit scratch new printed non-JSON (no dir/capability); child envelope: ${childEnvelope}`);
+		world.remove();
+		throw new Error(`omp-kit scratch new printed non-JSON (no dir/capability); ${child}`);
 	}
 	const data: unknown = doc !== null && typeof doc === "object" && "data" in doc ? doc.data : null;
 	const dir = data !== null && typeof data === "object" && "dir" in data && typeof data.dir === "string" ? data.dir : "";
 	const capability = data !== null && typeof data === "object" && "capability" in data && typeof data.capability === "string" ? data.capability : "";
-	if (!dir || !capability) throw new Error(`omp-kit scratch new printed no dir/capability; child envelope: ${childEnvelope}`);
+	if (made.rc !== 0 || !dir || !capability) {
+		world.remove();
+		throw new Error(`omp-kit scratch new did not return a successful dir/capability; ${child}`);
+	}
 	const owner: unknown = JSON.parse(readFileSync(join(dir, ".owner"), "utf8"));
 	const agent: unknown = owner !== null && typeof owner === "object" && "agent" in owner ? owner.agent : null;
 	// createScratch attributes an agent only with an unambiguous main session.
@@ -313,7 +315,7 @@ async function nativeFixtureRoot(label: string): Promise<{ dir: string; capabili
 	// native behavior, not missing attribution. Do not mistake sessions.length
 	// for proof that the native creator could choose a main session.
 	if ((typeof agent !== "string" || agent.length === 0) && callerSeat(defaultRunner).main !== null) {
-		await releaseFixtureRoot({ dir, capability });
+		await releaseFixtureRoot({ dir });
 		throw new Error(`fixture root ${dir} lacks agent-attributed ownership; read-only guards cannot admit it`);
 	}
 	return { dir, capability };
@@ -327,6 +329,29 @@ async function releaseFixtureRoot(root: { dir: string }): Promise<void> {
 	if (!world.startsWith(worldBase() + "/")) throw new Error(`fixture world ${world} is outside the world base ${worldBase()}; not removing it`);
 	rmSync(world, { recursive: true, force: true });
 }
+
+test("SCRATCHCAPFMT1 a failing fixture allocator reports exit and safe identity, never child streams", async () => {
+	const fake = join(base, "scratch-cap-format-refusal");
+	const sentinel = "private-child-" + crypto.randomUUID();
+	for (const { stdout, rc, reason } of [
+		{ stdout: `malformed ${sentinel}`, rc: 7, reason: "printed non-JSON" },
+		{ stdout: JSON.stringify({ data: { capability: sentinel } }), rc: 0, reason: "did not return a successful dir/capability" },
+	]) {
+		writeFileSync(fake, `#!/bin/sh\nprintf '%s' '${stdout}'\nprintf '%s' '${sentinel}' >&2\nexit ${rc}\n`, { mode: 0o700 });
+		let message = "";
+		try {
+			await nativeFixtureRoot("refused-allocation", fake);
+		} catch (error) {
+			if (!(error instanceof Error)) throw error;
+			message = error.message;
+		}
+		expect(message.includes(sentinel)).toBe(false);
+		expect(message).toContain(reason);
+		expect(message).toContain(`exe=${fake}`);
+		expect(message).toContain(`rc=${rc}`);
+		expect(message).toContain(`stdout_bytes=${stdout.length} stderr_bytes=${sentinel.length}`);
+	}
+});
 
 async function brun(args: string[], cwd: string, env: Record<string, string>, brBin: string): Promise<string> {
 	return sh([brBin, ...args], cwd, env);
