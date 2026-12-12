@@ -2,11 +2,12 @@ import { afterAll, expect, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import kitSaveGuard, { foreignHolds, type SaveGuardApi, type SaveGuardContext, type SaveGuardDeps } from "./kit-save-guard";
 import { check as checkFleetGit } from "../src/fleet-guard/git";
 import { isMutatingCall } from "./kit-flywheel-guard";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
+import { defaultLiveness, defaultRunner, ownedScratch, owesRelease, releaseScratch, type InspectDeps } from "../src/scratch.ts";
 
 /** No test here reads the Board: the guard gets an injected hold reader, empty unless a test supplies its own. */
 const NO_HOLDS: SaveGuardDeps = { readHolds: async () => new Map<string, string>() };
@@ -1294,6 +1295,58 @@ function scratchFake(root: string, answer: { code: number; stdout: string } | Er
 			: realExec(command, args, options)) as SaveGuardApi["exec"];
 	return fake;
 }
+
+test("SAVEGUARDATTR1: the stop consumes a named census, ignores a foreign PID collision, and blocks on owned scratch until release", async () => {
+	const root = repo();
+	const foreignRepo = repo();
+	const home = freshDir(base, "attr-home-");
+	const foreignRoot = join(foreignRepo, "var", "agent-tmp");
+	const ownRoot = join(root, "var", "agent-tmp");
+	mkdirSync(foreignRoot, { recursive: true });
+	mkdirSync(ownRoot, { recursive: true });
+	const foreign = freshDir(foreignRoot, "foreign-legacy-");
+	const foreignOwner = `pid=${process.pid}\nlabel=foreign-legacy\nrepo=${foreignRepo}\ncreated=2026-01-01T00:00:00Z\n`;
+	writeFileSync(join(foreign, ".owner"), foreignOwner);
+	writeFileSync(join(foreign, "payload"), "keep");
+	const fake = fakePi(root);
+	const session = fake.ctx.sessionManager.getSessionId();
+	const agent = "FixtureSeat";
+	const deps: InspectDeps = {
+		liveness: defaultLiveness(), run: defaultRunner,
+		callerSeat: () => ({ agent, own: session, main: session, sessions: [session] }),
+	};
+	const realExec = fake.pi.exec.bind(fake.pi);
+	const prior = { roots: process.env.OMP_KIT_SCRATCH_ROOTS, state: process.env.XDG_STATE_HOME };
+	process.env.OMP_KIT_SCRATCH_ROOTS = [foreignRoot, ownRoot].join(delimiter);
+	process.env.XDG_STATE_HOME = join(home, "state");
+	fake.pi.exec = (async (command: string, args: string[], options?: { cwd?: string; timeout?: number }) => {
+		if (command !== "omp-kit" || args[0] !== "scratch") return realExec(command, args, options);
+		expect(args).toEqual(["scratch", "mine", "--session", session, "--json"]);
+		const dirs = ownedScratch(home, deps);
+		return { code: 0, stdout: JSON.stringify({ data: { dirs, unreleased: dirs.filter(owesRelease).length } }) };
+	}) as SaveGuardApi["exec"];
+	try {
+		await guard(fake.pi);
+		await fake.emit("session_start", { type: "session_start" });
+		expect(await stop(fake)).toBeUndefined();
+		const own = freshDir(ownRoot, "owed-");
+		writeFileSync(join(own, ".owner"), `pid=1\nlabel=own-work\nrepo=${root}\ncreated=2026-01-01T00:00:00Z\nagent=${agent}\nsession=${session}\n`);
+		const blocked = await stop(fake);
+		expect(blocked).toMatchObject({ decision: "block" });
+		expect(reasonOf(blocked)).toContain("own-work");
+		expect(reasonOf(blocked)).not.toContain("foreign-legacy");
+		expect(releaseScratch(own, home, deps, { bin: "throwaway" })).toMatchObject({ ok: true });
+		expect(await stop(fake)).toBeUndefined();
+		expect(readFileSync(join(foreign, ".owner"), "utf8")).toBe(foreignOwner);
+		expect(readFileSync(join(foreign, "payload"), "utf8")).toBe("keep");
+		expect(existsSync(join(foreign, ".omp-kit-release"))).toBe(false);
+	} finally {
+		for (const [key, value] of [["OMP_KIT_SCRATCH_ROOTS", prior.roots], ["XDG_STATE_HOME", prior.state]] as const) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
+}, 30_000);
 
 test("session_stop blocks while scratch mine reports an undisposed dir, and ends clean once it is binned", async () => {
 	const root = repo();
