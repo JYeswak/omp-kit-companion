@@ -2449,6 +2449,19 @@ function closeAuthorRefusal(found: BeadStateWithAuthorship, identities: readonly
 }
 
 const VERIFY_RECORD_HEAD = /^(?:PASS|VERIFIED|CLOSED\s+\S+\s+by)\b/;
+/**
+ * CLOSEVERDICTQUOTE1 (ompkit-wthzu): a line that states a verdict, or undefined for prose. A verdict line starts
+ * with the word itself, optionally after a bullet or a box tag (`- FAIL`, `[x] FAIL ... -> rc 1`), or carries it
+ * after `VERDICT:`. Only such a line decides; a FAIL/REWORK token inside quoted history (`#17041 (OrangeRiver
+ * 2026-11-22): real-host FAIL`) is evidence, which is what GUARDPLANTED1 already does for a labelled plant.
+ */
+function verdictLine(line: string): { word: string; negative: boolean } | undefined {
+	const match = /^(?:[-*][ \t]+)?(?:\[[A-Za-z0-9]{1,3}\][ \t]+)?(?:VERDICT:[ \t]*)?(FAIL(?:ED)?|REWORK|PENDING|ENVIRONMENT|UNVERIFIED|PASS|VERIFIED)\b/i
+		.exec(line.trim());
+	if (!match) return undefined;
+	const word = match[1]!.toUpperCase();
+	return { word, negative: word !== "PASS" && word !== "VERIFIED" };
+}
 const VERIFY_RECORD_EXPORT = /\bexport(?:ed)?[ \t]+(?:sha[ \t]+)?([0-9a-f]{7,40})\b/;
 /** Comment and reason texts are tracker data; matching reads at most this many UTF-16 units of each. */
 const VERIFY_RECORD_MAX_TEXT = 65_536;
@@ -2489,8 +2502,18 @@ function verifierRecord(authorship: NonNullable<BeadStateWithAuthorship["authors
 		const verdictText = raw.replace(VERIFY_PLANT_RESULT, "$1$2<quoted fixture output>");
 		const text = verdictText === raw ? raw : raw.replace(VERIFY_PLANT_RESULT, "$1<fixture evidence>");
 		const sha = VERIFY_RECORD_EXPORT.exec(text)?.[1];
-		const negative = VERIFY_RECORD_NOT_PASS.exec(verdictText)?.[0];
-		const positive = VERIFY_RECORD_HEAD.test(text);
+		// CLOSEVERDICTQUOTE1: a stated verdict line always decides, and a stated negative wins over a stated
+		// positive. A FAIL token elsewhere still counts unless it sits in a quoted history entry - a bullet that
+		// names an earlier comment (`- #17041 (OrangeRiver 2026-11-22): real-host FAIL`). Only that labelled shape
+		// is evidence; a malformed or unlabelled quotation keeps the older whole-text verdict, and a comment with
+		// no stated verdict is judged by it alone.
+		const verdicts = text.split("\n").map(verdictLine).filter((entry) => entry !== undefined);
+		const statedNegative = verdicts.find((entry) => entry.negative);
+		const statedPositive = verdicts.some((entry) => !entry.negative);
+		const historyEntry = /^[ \t]*[-*][ \t]+#[0-9]+\b/;
+		const prose = verdictText.split("\n").filter((line) => !historyEntry.test(line)).join("\n");
+		const negative = statedNegative?.word ?? VERIFY_RECORD_NOT_PASS.exec(prose)?.[0];
+		const positive = VERIFY_RECORD_HEAD.test(text) || statedPositive;
 		// A genuine negative still withdraws the previous PASS when the raw comment
 		// associates it with this verification. Specimen data can never grant authority.
 		if (!positive && (negative === undefined || (!VERIFY_RECORD_EXPORT.test(raw) && !tags.some(tag => raw.includes(tag))))) continue;
