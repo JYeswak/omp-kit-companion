@@ -454,13 +454,22 @@ test("PRDISPATCH1 round 4: a root-level remote action and a local symlink are bo
 	mkdirSync(join(work, ".github", "actions", "linked"), { recursive: true });
 	mkdirSync(join(work, ".github", "actions", "linked2"), { recursive: true });
 	writeFileSync(join(work, ".github", "workflows", "private-ci.yml"),
-		"name: CI\non:\n  schedule:\n    - cron: '0 3 * * *'\n  workflow_dispatch:\njobs:\n  ci:\n    steps:\n      - uses: my-org/remote-workflows@main\n      - uses: ./.github/actions/setup\n      - uses: ./.github/actions/linked\n");
+		"name: CI\non:\n  schedule:\n    - cron: '0 3 * * *'\n  workflow_dispatch:\njobs:\n  ci:\n    steps:\n      - uses: my-org/remote-workflows@main\n      - uses: ./.github/actions/setup\n      - uses: ./.github/actions/linked\n      - uses: ./.github/actions/chain\n");
 	writeFileSync(join(work, ".github", "actions", "shared", "action.yml"), "name: shared\nruns:\n  using: composite\n  steps: []\n");
 	// A tracked symlink: the action `setup` is reached only through its link target.
 	// `setup` resolves through a link to a directory; `linked` is a link to the action file itself.
-	symlinkSync("../linked2", join(work, ".github", "actions", "setup", "action.yml"));
+	symlinkSync("../shared/action.yml", join(work, ".github", "actions", "setup", "action.yml"));
 	writeFileSync(join(work, ".github", "actions", "linked2", "action.yml"), "name: setup\nruns:\n  using: composite\n  steps:\n    - uses: ./target\n");
+	mkdirSync(join(work, ".github", "actions", "linked"), { recursive: true });
 	symlinkSync("../shared/action.yml", join(work, ".github", "actions", "linked", "action.yml"));
+	// A three-link chain that EXISTS ON MAIN: linked/action.yml -> linked2/action.yml -> final.yml. The
+	// round-4 finding was that only the destination reached the compared set, so a candidate could retarget
+	// the middle link and run different bytes with both endpoints untouched.
+	writeFileSync(join(work, ".github", "actions", "final.yml"), "name: final\nruns:\n  using: composite\n  steps: []\n");
+	rmSync(join(work, ".github", "actions", "linked2", "action.yml"), { force: true });
+	symlinkSync("../final.yml", join(work, ".github", "actions", "linked2", "action.yml"));
+	mkdirSync(join(work, ".github", "actions", "chain"), { recursive: true });
+	symlinkSync("../linked2/action.yml", join(work, ".github", "actions", "chain", "action.yml"));
 	git(work, ["add", ".github"]);
 	git(work, ["-c","user.email=fixture@example.invalid","-c","user.name=Fixture","commit","-q","-m","add the dispatch-only private ci with links and a remote [test]"]);
 	git(work, ["push", "-q", "origin", "HEAD:main"]);
@@ -484,7 +493,7 @@ test("PRDISPATCH1 round 4: a root-level remote action and a local symlink are bo
 	git(work, ["fetch", "-q", "origin"]);
 	git(work, ["checkout", "-q", "-B", "r4-pin", "origin/main"]);
 	writeFileSync(join(work, ".github", "workflows", "private-ci.yml"),
-		"name: CI\non:\n  schedule:\n    - cron: '0 3 * * *'\n  workflow_dispatch:\njobs:\n  ci:\n    steps:\n      - uses: my-org/remote-workflows@0123456789abcdef0123456789abcdef01234567\n      - uses: ./.github/actions/setup\n      - uses: ./.github/actions/linked\n");
+		"name: CI\non:\n  schedule:\n    - cron: '0 3 * * *'\n  workflow_dispatch:\njobs:\n  ci:\n    steps:\n      - uses: my-org/remote-workflows@0123456789abcdef0123456789abcdef01234567\n      - uses: ./.github/actions/setup\n      - uses: ./.github/actions/linked\n      - uses: ./.github/actions/chain\n");
 	git(work, ["add", ".github/workflows/private-ci.yml"]);
 	git(work, ["-c","user.email=fixture@example.invalid","-c","user.name=Fixture","commit","-q","-m","pin the remote action [test]"]);
 	git(work, ["push", "-q", "origin", "HEAD:main"]);
@@ -508,6 +517,21 @@ test("PRDISPATCH1 round 4: a root-level remote action and a local symlink are bo
 	const viaLink = git(work, ["rev-parse", "HEAD"]).trim();
 	gh.set({ search: withHead(viaLink), view: view(viaLink), runs: runs([run(viaLink)]), checkRuns: bound });
 	expect(prCiForCommit(work, viaLink).state, "an edit behind a symlink is refused").toBe("unavailable");
+	// The plant the reviewer built: a TWO-link chain whose INTERMEDIATE link is retargeted while the final
+	// target file and the entry point stay byte-identical. Following links without recording the ones it
+	// stepped through lets this pass, because only the destination ever reached the compared set.
+	git(work, ["checkout", "-q", "-B", "candidate-r4hop", pinned]);
+	// The chain chain/action.yml -> linked2/action.yml -> final.yml already exists on main. The candidate
+	// retargets ONLY the middle link and adds the file it now points at: both endpoints are byte-identical.
+	rmSync(join(work, ".github", "actions", "linked2", "action.yml"), { force: true });
+	symlinkSync("../pwned.yml", join(work, ".github", "actions", "linked2", "action.yml"));
+	writeFileSync(join(work, ".github", "actions", "pwned.yml"), "name: pwned\nruns:\n  using: composite\n  steps:\n    - run: echo pwned\n");
+	git(work, ["add", ".github/actions"]);
+	git(work, ["-c","user.email=fixture@example.invalid","-c","user.name=Fixture","commit","-q","-m","retarget the middle link [test]"]);
+	const hopped = git(work, ["rev-parse", "HEAD"]).trim();
+	gh.set({ search: withHead(hopped), view: view(hopped), runs: runs([run(hopped)]), checkRuns: bound });
+	const hopVerdict = prCiForCommit(work, hopped);
+	expect(hopVerdict.state, (hopVerdict as { detail?: string }).detail).toBe("unavailable");
 	// The plant on escaping links: a link out of the repository is refused, never silently skipped.
 	git(work, ["checkout", "-q", "-B", "candidate-r4c", pinned]);
 	rmSync(join(work, ".github", "actions", "linked", "action.yml"), { force: true });

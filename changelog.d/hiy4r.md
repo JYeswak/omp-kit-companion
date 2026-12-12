@@ -1,3 +1,3 @@
 ### Fixed
 
-- The land gate now reads a repository-level remote action (`owner/repo@ref`, no third path segment) instead of ignoring it, and follows Git symlinks when it resolves a local action, refusing a link that points outside the repository. A mutable `owner/repo@main` and an edit behind a symlinked action both read `unavailable` instead of green.
+- The land gate now reads a repository-level remote action (`owner/repo@ref`, no third path segment) instead of ignoring it, and follows Git symlinks when it resolves a local action. Every link the walk steps through is compared against the trunk, not only the file it finally names, so retargeting an intermediate link cannot run unreviewed bytes; a link that points outside the repository is refused. A mutable `owner/repo@main`, an edit behind a symlinked action, and a retargeted middle link all read `unavailable` instead of green.

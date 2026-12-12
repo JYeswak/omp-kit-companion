@@ -124,24 +124,31 @@ function linkPath(from: string, body: string): { path: string } | { why: string 
 /** Every local file a workflow reaches, transitively, depth-bounded, following Git symlinks. */
 function localClosure(repo: string, root: string): { paths: string[] } | { why: string } {
 	const seen = new Set<string>();
-	const visitedLinks = new Set<string>();
 	const queue: Array<{ path: string; depth: number }> = [{ path: root, depth: 0 }];
 	/** Follow every Git symlink at `path`, returning the file it finally names. */
-	const follow = (path: string): { path: string; file: { rc: number | null; out: string } } | { why: string } => {
+	const follow = (path: string): { path: string; file: { rc: number | null; out: string }; links: string[] } | { why: string } => {
 		let resolved = path;
+		// Every link the walk steps THROUGH, not just where it lands: an intermediate link's own body decides
+		// which file the runner executes, so a candidate that retargets it runs different bytes while the
+		// final target is untouched. Returning only the destination let exactly that pass (round 4 finding).
+		const links: string[] = [];
+		// Cycle detection is per walk, not per closure: two different steps legitimately resolving to the same
+		// file is a diamond, not a cycle, and a shared target must not refuse either of them.
+		const onPath = new Set<string>();
 		for (;;) {
 			if (treeMode(repo, resolved) !== "120000") break;
 			const body = gitOut(repo, ["show", `origin/main:${resolved}`]);
 			if (body.rc !== 0) return { why: `origin/main has no readable ${resolved}` };
 			const linked = linkPath(resolved, body.out);
 			if ("why" in linked) return { why: linked.why };
-			if (visitedLinks.has(linked.path)) return { why: `${resolved} links to ${linked.path}, a symlink cycle, so the gate cannot be proven` };
-			visitedLinks.add(linked.path);
+			if (onPath.has(linked.path)) return { why: `${resolved} links to ${linked.path}, a symlink cycle, so the gate cannot be proven` };
+			onPath.add(linked.path);
+			links.push(resolved);
 			resolved = linked.path;
 		}
 		const file = gitOut(repo, ["show", `origin/main:${resolved}`]);
 		if (file.rc !== 0) return { why: `origin/main has no readable ${resolved}` };
-		return { path: resolved, file };
+		return { path: resolved, file, links };
 	};
 	while (queue.length > 0) {
 		const item = queue.shift() as { path: string; depth: number };
@@ -155,6 +162,7 @@ function localClosure(repo: string, root: string): { paths: string[] } | { why: 
 		if ("why" in followed) return { why: followed.why };
 		let resolved = followed.path;
 		let file = followed.file;
+		for (const link of followed.links) seen.add(link);
 		seen.add(resolved);
 		// `uses: ./dir` names a directory, and `git show` then prints a tree listing. The action itself is
 		// `dir/action.yml` or `dir/action.yaml`; without this the closure would read a listing, see no uses,
@@ -163,7 +171,12 @@ function localClosure(repo: string, root: string): { paths: string[] } | { why: 
 			file = { rc: 1, out: "" };
 			for (const candidate of [`${resolved}/action.yml`, `${resolved}/action.yaml`]) {
 				const action = follow(candidate);
-				if (!("why" in action)) { file = action.file; resolved = action.path; seen.add(resolved); break; }
+				if (!("why" in action)) {
+					file = action.file; resolved = action.path;
+					for (const link of action.links) seen.add(link);
+					seen.add(resolved);
+					break;
+				}
 			}
 			if (file.rc !== 0) return { why: `${item.path} is a directory with no action.yml or action.yaml on origin/main, so the gate cannot be proven unmodified` };
 		}
