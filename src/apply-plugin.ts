@@ -76,7 +76,13 @@ export interface PluginRunner {
 	snapshot(profile: string): PluginSnapshot;
 	invoke(profile: string, args: readonly string[]): { code: number; stdout: string; stderr: string };
 	setDisabledRules?(profile: string, rules: readonly string[]): { code: number; stdout: string; stderr: string };
-	postcheck?: (profile: string) => { ok: boolean; reason?: string };
+	/** Validate an observation someone else already took; applyPlugin never calls it. */
+	postcheck?: (profile: string, snapshot?: PluginSnapshot) => { ok: boolean; reason?: string };
+}
+/** The terminal observation one profile operation takes after its last mutation, and what the receipt records. */
+export interface PluginPostimage {
+	check: { ok: boolean; reason?: string } | undefined;
+	after: PluginSnapshot;
 }
 function pluginPathHash(path: string): string {
 	if (!isAbsolute(path) || resolve(path) !== path) throw new Error("PLUGIN_SNAPSHOT_PATH_INVALID");
@@ -465,6 +471,16 @@ function restorePluginFilesystem(
 	if (!backup.plugin_dir_present) removeEmptyDirectory(pluginDir);
 }
 
+/**
+ * PLUGINPOSTIMAGE1 (ompkit-upgradeloop-qum98.19.1): the one fresh terminal snapshot per profile operation.
+ * Every value is read once, after the last mutation, and the postcheck and the receipt both consume it, so no
+ * caller repeats the native plugin list / config get / tree hashes that a second snapshot would launch.
+ */
+export function pluginPostimage(runner: Pick<PluginRunner, "snapshot" | "postcheck">, profile: string): PluginPostimage {
+	const snapshot = runner.snapshot(profile);
+	return { check: runner.postcheck?.(profile, snapshot), after: snapshot };
+}
+
 export function planPlugin(
 	store: string,
 	profiles: readonly PluginProfile[],
@@ -582,10 +598,10 @@ export function applyPlugin(plan: PluginPlan, runner: PluginRunner, stateRoot: s
 		const rulesChanged = desiredRules !== undefined &&
 			JSON.stringify(desiredRules) !== JSON.stringify(before.disabled_rules ?? []);
 		if (step.action === "UNCHANGED" && !rulesChanged) {
-			const check = runner.postcheck?.(step.profile);
-			rows.push(check && !check.ok
-				? { profile: step.profile, status: "REFUSED", before, after: runner.snapshot(step.profile), reason: check.reason ?? "POSTCHECK_FAILED" }
-				: { profile: step.profile, status: "UNCHANGED", before, after: runner.snapshot(step.profile) });
+			const postimage = pluginPostimage(runner, step.profile);
+			rows.push(postimage.check && !postimage.check.ok
+				? { profile: step.profile, status: "REFUSED", before, after: postimage.after, reason: postimage.check.reason ?? "POSTCHECK_FAILED" }
+				: { profile: step.profile, status: "UNCHANGED", before, after: postimage.after });
 			continue;
 		}
 		if (rulesChanged) {
@@ -624,8 +640,7 @@ export function applyPlugin(plan: PluginPlan, runner: PluginRunner, stateRoot: s
 				continue;
 			}
 		}
-		const check = runner.postcheck?.(step.profile);
-		const after = runner.snapshot(step.profile);
+		const { check, after } = pluginPostimage(runner, step.profile);
 		if (check && !check.ok)
 			rows.push({ profile: step.profile, status: "PARTIAL", before, after, reason: check.reason ?? "POSTCHECK_FAILED", ...(backup ? { backup } : {}) });
 		else if (after.snapshot_issue || after.plugins_dir_hash === null || after.lock_hash === null)

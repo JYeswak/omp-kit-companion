@@ -1674,7 +1674,7 @@ function pluginPackageMetadata(root: string): { hash: string; version: string; r
 	return { hash: pluginPackageHash(root), version: manifest.version, rules };
 }
 
-function createPluginRunner(omp: string, home: string, profiles: readonly PluginProfile[], store: string, storeHash: string): PluginRunner {
+export function createPluginRunner(omp: string, home: string, profiles: readonly PluginProfile[], store: string, storeHash: string): PluginRunner {
 	const byName = new Map(profiles.map(profile => [profile.name, profile]));
 	const invoke = (profile: string, args: readonly string[]) => {
 		const normalized = args[0] === "--profile" && args[1] === profile ? args.slice(2) : args;
@@ -1768,13 +1768,13 @@ function createPluginRunner(omp: string, home: string, profiles: readonly Plugin
 		invoke,
 		snapshot,
 		setDisabledRules: (profile, rules) => invoke(profile, ["config", "set", "ttsr.disabledRules", JSON.stringify(rules), "--json"]),
-		postcheck: profile => {
-			const current = snapshot(profile);
-			return current.snapshot_issue === undefined && current.installed &&
+		// PLUGINPOSTIMAGE1 (ompkit-upgradeloop-qum98.19.1): judge the snapshot its caller already took. A second
+		// snapshot here launched another `omp plugin list` and `omp config get` per profile for the same fact.
+		postcheck: (profile, current = snapshot(profile)) =>
+			current.snapshot_issue === undefined && current.installed &&
 				(current.target === store || (current.link_kind !== "SYMLINK" && current.package_hash === storeHash))
 				? { ok: true }
-				: { ok: false, reason: current.snapshot_issue ?? "POSTCHECK_PARTIAL:PLUGIN_PACKAGE_MISMATCH" };
-		},
+				: { ok: false, reason: current.snapshot_issue ?? "POSTCHECK_PARTIAL:PLUGIN_PACKAGE_MISMATCH" },
 	};
 }
 

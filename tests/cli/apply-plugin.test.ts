@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { expect, test } from "bun:test";
+import { runSync } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+const bunFile = (path: string) => Bun.file(path);
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { nativeTestEnv } from "./apply-policy.helpers.ts";
 import { analyzeRegexBudgetOutput, applyPlugin, planPlugin, pluginPackageHash, pluginProfileHashes, pluginReceiptPaths, pluginRowErrors, readPluginReceipt, undoPlugin, type PluginProfile, type PluginRunner, type PluginSnapshot } from "../../src/apply-plugin.ts";
+import { createPluginRunner } from "../../src/cli.ts";
 
 const store = "/fixture/releases/0.2.5";
 const scratchRoot = join(process.cwd(), "var", "agent-tmp");
@@ -102,6 +105,116 @@ test("names a profile when postcheck loses its plugin rules", () => {
 		rmSync(stateRoot, { recursive: true, force: true });
 	}
 });
+// PLUGINPOSTIMAGE1 (ompkit-upgradeloop-qum98.19.1): one fresh terminal snapshot per profile operation feeds both
+// the postcheck and the receipt, so a profile is observed once after its last mutation instead of twice.
+function observingRunner(fake: ReturnType<typeof runner>, reads: string[], postcheck?: PluginRunner["postcheck"]): PluginRunner {
+	return {
+		...fake.runner,
+		snapshot: profile => {
+			reads.push(profile);
+			return fake.runner.snapshot(profile);
+		},
+		...(postcheck ? { postcheck } : {}),
+	};
+}
+test("PLUGINPOSTIMAGE1: the terminal postcheck and the receipt read one snapshot per linked profile", () => {
+	const fake = runner();
+	const stateRoot = makeStateRoot("postimage-count");
+	const reads: string[] = [];
+	const judged: PluginSnapshot[] = [];
+	const profiles = Array.from({ length: 24 }, (_, index) => ({ name: index === 0 ? "default" : `p${String(index).padStart(2, "0")}`, configFiles: ["config.yml"] }));
+	try {
+		const receipt = applyPlugin(planPlugin(store, profiles), observingRunner(fake, reads, (_profile, snapshot) => {
+			if (snapshot) judged.push(snapshot);
+			return { ok: true };
+		}), stateRoot);
+		expect(receipt.rows.map(row => row.status)).toEqual(profiles.map(() => "APPLIED"));
+		// Initial, recheck and pre-mutation reads plus exactly one terminal read: the receipt adds none.
+		expect(reads.length - 3 * profiles.length).toBe(profiles.length);
+		// The postcheck judged the very snapshot the receipt persisted, so no mutation can slip between them.
+		expect(judged.length).toBe(profiles.length);
+		for (const [index, row] of receipt.rows.entries()) expect(judged[index]).toBe(row.after as PluginSnapshot);
+		for (const row of receipt.rows) expect(fake.runner.snapshot(row.profile)).toEqual(row.after);
+	} finally {
+		rmSync(stateRoot, { recursive: true, force: true });
+	}
+});
+
+test("PLUGINPOSTIMAGE1: an unchanged profile feeds its one terminal snapshot to the postcheck and the receipt", () => {
+	const fake = runner();
+	const stateRoot = makeStateRoot("postimage-unchanged");
+	const before = { ...fake.runner.snapshot("default"), installed: true, target: resolve(store), link_kind: "SYMLINK" as const };
+	const reads: string[] = [];
+	const observed: PluginSnapshot[] = [];
+	fake.state.set("default", before);
+	const constant = observingRunner(fake, reads);
+	const plan = planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }], new Map([["default", before]]));
+	try {
+		expect(plan.steps[0]?.action).toBe("UNCHANGED");
+		const receipt = applyPlugin(plan, { ...constant, postcheck: (_profile, snapshot) => {
+			if (snapshot) observed.push(snapshot);
+			return { ok: snapshot?.target === before.target };
+		} }, stateRoot);
+		expect(receipt.rows[0]).toMatchObject({ profile: "default", status: "UNCHANGED", after: before });
+		// Planted negative: a second read for the receipt would make this four.
+		expect(reads).toEqual(["default", "default", "default"]);
+		expect(observed).toEqual([before]);
+		expect(fake.calls).toEqual([]);
+	} finally {
+		rmSync(stateRoot, { recursive: true, force: true });
+	}
+});
+
+test("PLUGINPOSTIMAGE1 planted: a wrong link after the link is PARTIAL on that postimage and refuses undo", () => {
+	const stateRoot = makeStateRoot("postimage-wrong-link");
+	const profile = "default", pluginDir = join(stateRoot, "plugins");
+	mkdirSync(join(pluginDir, "node_modules"), { recursive: true });
+	const linkPath = join(pluginDir, "node_modules", "omp-kit-companion");
+	const before: PluginSnapshot = { installed: false, target: null, link_path: linkPath, plugins_dir_hash: null, lock_hash: null };
+	let linked = false;
+	const observing = (): PluginSnapshot => {
+		const hashes = pluginProfileHashes(pluginDir);
+		if (!linked) return { ...before, ...hashes, link_kind: "ABSENT", lock_kind: "ABSENT", plugin_dir_present: true, node_modules_present: true, disabled_rules: [] };
+		return { ...before, ...hashes, installed: true, target: "/fixture/releases/0.2.4", link_kind: "SYMLINK",
+			link_target_text: "/fixture/releases/0.2.4", plugin_dir_present: true, node_modules_present: true, disabled_rules: [] };
+	};
+	const writes: string[] = [];
+	const runnerWithWrongLink: PluginRunner = {
+		snapshot: observing,
+		invoke: (name, args) => {
+			writes.push([name, ...args].join(" "));
+			linked = true;
+			symlinkSync("/fixture/releases/0.2.4", linkPath, "dir");
+			return { code: 0, stdout: "", stderr: "" };
+		},
+		postcheck: (name, snapshot) => {
+			const observed = snapshot ?? observing();
+			return observed.snapshot_issue === undefined && observed.installed && observed.target === store
+				? { ok: true }
+				: { ok: false, reason: "POSTCHECK_PARTIAL:PLUGIN_PACKAGE_MISMATCH" };
+		},
+	};
+	try {
+		const plan = planPlugin(store, [{ name: profile, configFiles: ["config.yml"], pluginDir }], new Map([[profile, observing()]]));
+		expect(plan.steps[0]?.action).toBe("LINK");
+		const receipt = applyPlugin(plan, runnerWithWrongLink, stateRoot);
+		const row = receipt.rows[0];
+		// Planted negative: the terminal postimage saw the wrong link, so this is PARTIAL, never APPLIED.
+		expect(row).toMatchObject({ profile, status: "PARTIAL", reason: "POSTCHECK_PARTIAL:PLUGIN_PACKAGE_MISMATCH" });
+		expect(row?.after?.target).toBe("/fixture/releases/0.2.4");
+		expect(writes).toEqual([`${profile} plugin link ${store}`]);
+		// The receipt's postimage is the observed wrong link: undo re-reads it, agrees it is unchanged, and refuses
+		// to restore over a link it cannot prove it wrote.
+		let reads = 0;
+		const undoing: PluginRunner = { ...runnerWithWrongLink, snapshot: name => { reads++; return observing(); } };
+		expect(undoPlugin(receipt, undoing, stateRoot)).toEqual([{ profile, status: "REFUSED", reason: "PLUGIN_UNDO_LINK_POSTIMAGE_MISMATCH" }]);
+		expect(reads).toBe(2);
+		expect(linked).toBe(true);
+	} finally {
+		rmSync(stateRoot, { recursive: true, force: true });
+	}
+});
+
 test("plugin profile hashes cover the OMP link and registry files, not unrelated cache entries", () => {
 	const scratchRoot = join(process.cwd(), "var", "agent-tmp");
 	mkdirSync(scratchRoot, { recursive: true });
@@ -728,3 +841,147 @@ test("OUTSIDERDOCS2: a bare plugin plan with an unreadable profile listing refus
 		rmSync(owned.path, { recursive: true, force: true });
 	}
 }, fixtureDeadlineS() * 1000);
+
+// PLUGINPOSTIMAGE1 (ompkit-upgradeloop-qum98.19.1): the real runner's postcheck judges the snapshot the caller took,
+// so the receipt neither launches a second `omp plugin list` / `omp config get` pair nor replays the postcheck.
+// The compiled kit is the omp stand-in: `plugin list` / `config get` are unknown commands, so it logs each launch
+// and answers them from the environment without touching a real profile.
+function countingOmp(compiled: string): string {
+	return [
+		"#!/bin/sh",
+		'if [ "$1" = --profile ]; then PROFILE=$2; shift 2; else PROFILE=default; fi',
+		'printf \'%s %s\n\' "$PROFILE" "$*" >> "$OMP_CALL_LOG"',
+		'case "$PROFILE" in default) DIR="$HOME/.omp/plugins" ;; *) DIR="$HOME/.omp/profiles/$PROFILE/plugins" ;; esac',
+		'if [ "$1" = plugin ] && [ "$2" = list ]; then',
+		'\tif [ -e "$DIR/node_modules/omp-kit-companion" ]; then printf \'{"npm":[{"name":"omp-kit-companion","path":"%s"}],"marketplace":[]}\n\' "$DIR/node_modules/omp-kit-companion"; else printf \'{"npm":[],"marketplace":[]}\n\'; fi',
+		'\texit 0',
+		'fi',
+		'if [ "$1" = plugin ] && [ "$2" = link ]; then',
+		'\tln -s "$3" "$DIR/node_modules/omp-kit-companion"',
+		'\texit 0',
+		'fi',
+		'if [ "$1" = config ] && [ "$2" = get ]; then',
+		'\tprintf \'{"key":"ttsr.disabledRules","value":[]}\n\'',
+		'\texit 0',
+		'fi',
+		`exec "${compiled}" "$@"`,
+		"",
+	].join("\n");
+}
+let compiledKit: string | undefined;
+function compileKit(dir: string): string {
+	if (compiledKit) return compiledKit;
+	const result = runSync([process.execPath, "build", "--compile", "--no-compile-autoload-dotenv",
+		"--no-compile-autoload-bunfig", "--no-compile-autoload-tsconfig", join(import.meta.dir, "../../src/cli.ts"),
+		`--outfile=${join(dir, "omp-kit-cli")}`], { deadline_s: fixtureDeadlineS(120) });
+	if (result.rc !== 0) throw new Error(`kit compile failed: ${Buffer.from(result.stderr).toString()}`);
+	compiledKit = join(dir, "omp-kit-cli");
+	return compiledKit;
+}
+function postimageFixture(label: string, names: readonly string[]): { owned: ReturnType<typeof ownedTmp>; home: string; target: string; stateRoot: string; log: string; previous: Record<string, string | undefined> } {
+	const owned = ownedTmp(label, { root: scratchRoot });
+	const home = join(owned.path, "home"), target = join(owned.path, "release");
+	const compiled = compileKit(owned.path);
+	for (const dir of [join(target, "rules"), join(target, "extensions"), join(owned.path, "tmp"), join(home, "bin")]) mkdirSync(dir, { recursive: true });
+	writeFileSync(join(target, "package.json"), "{\"name\":\"omp-kit-companion\",\"version\":\"0.2.5\"}\n");
+	const plugins = names.map(name => name === "default" ? join(home, ".omp", "plugins") : join(home, ".omp", "profiles", name, "plugins"));
+	for (const pluginDir of plugins) mkdirSync(join(pluginDir, "node_modules"), { recursive: true });
+	const launcher = join(home, "bin", "omp");
+	writeFileSync(launcher, countingOmp(compiled), { mode: 0o755 });
+	// PATH lets every read launch the stand-in; its `exec` line reaches the compiled kit by absolute path.
+	const previous = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, OMP_CALL_LOG: process.env.OMP_CALL_LOG, FAKE_PLUGIN_TARGET: process.env.FAKE_PLUGIN_TARGET };
+	process.env.PATH = [join(home, "bin"), dirname(process.execPath), "/usr/bin", "/bin"].join(":");
+	process.env.TMPDIR = join(owned.path, "tmp");
+	process.env.OMP_CALL_LOG = join(owned.path, "calls.log");
+	process.env.FAKE_PLUGIN_TARGET = target;
+	return { owned, home, target, stateRoot: join(home, ".local", "state", "omp-kit"), log: join(owned.path, "calls.log"), previous };
+}
+function restoreEnv(previous: Record<string, string | undefined>): void {
+	for (const [key, value] of Object.entries(previous)) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+}
+function countCalls(log: string): { list: number; get: number } {
+	const lines = readFileSync(log, "utf8").trim().split("\n").filter(Boolean);
+	return { list: lines.filter(line => line.endsWith(" plugin list --json")).length,
+		get: lines.filter(line => line.endsWith(" config get ttsr.disabledRules --json")).length };
+}
+test("PLUGINPOSTIMAGE1 planted: a postimage that cannot be verified still fails the receipt when the postcheck passes", () => {
+	const fake = runner();
+	const stateRoot = makeStateRoot("postimage-unverified");
+	const issue = "PLUGIN_SNAPSHOT_INCOMPLETE:/fixture/user-home/default/plugins";
+	let linked = false;
+	const runnerWithBadPostimage: PluginRunner = {
+		...fake.runner,
+		snapshot: profile => {
+			const clean = fake.runner.snapshot(profile);
+			return linked ? { ...clean, plugins_dir_hash: null, lock_hash: null, snapshot_issue: issue } : clean;
+		},
+		invoke: (profile, args) => {
+			const result = fake.runner.invoke(profile, args);
+			linked = true;
+			return result;
+		},
+		postcheck: () => ({ ok: true }),
+	};
+	try {
+		const receipt = applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), runnerWithBadPostimage, stateRoot);
+		expect(receipt.rows[0]).toMatchObject({ profile: "default", status: "PARTIAL", reason: issue });
+	} finally {
+		rmSync(stateRoot, { recursive: true, force: true });
+	}
+});
+
+test("PLUGINPOSTIMAGE1: a mutation after the postimage is detected by undo, which reads the receipt's postimage", () => {
+	const fake = runner();
+	const stateRoot = makeStateRoot("postimage-drift");
+	const reads: string[] = [];
+	try {
+		const receipt = applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), observingRunner(fake, reads, () => ({ ok: true })), stateRoot);
+		const postimage = receipt.rows[0]?.after;
+		expect(postimage).toBeDefined();
+		// Plant the mutation the postimage would have hidden: the state now differs from what the postcheck judged.
+		fake.state.set("default", { ...(postimage as PluginSnapshot), lock_hash: "mutated-after-postimage" });
+		expect(undoPlugin(receipt, fake.runner)).toEqual([{ profile: "default", status: "REFUSED", reason: "POSTIMAGE_CHANGED" }]);
+	} finally {
+		rmSync(stateRoot, { recursive: true, force: true });
+	}
+});
+
+test("PLUGINPOSTIMAGE1: the real runner launches one plugin list and one config get per profile", () => {
+	const f = postimageFixture("prof1-postimage-native", ["default"]);
+	try {
+		const pluginDir = join(f.home, ".omp", "plugins");
+		const runner = createPluginRunner(join(f.home, "bin", "omp"), f.home,
+			[{ name: "default", configFiles: ["config.yml"], pluginDir }], f.target, pluginPackageHash(f.target));
+		const plan = planPlugin(f.target, [{ name: "default", configFiles: ["config.yml"], pluginDir }],
+			new Map([["default", runner.snapshot("default")]]));
+		expect(plan.steps[0]?.action).toBe("LINK");
+		const receipt = applyPlugin(plan, runner, f.stateRoot);
+		expect(receipt.rows[0]).toMatchObject({ profile: "default", status: "APPLIED", after: { target: resolve(f.target), version: "0.2.5" } });
+		// Initial, recheck and pre-mutation snapshots, then the one terminal snapshot shared with the receipt.
+		// Planted negative: a receipt that re-observed would launch five pairs.
+		expect(countCalls(f.log)).toEqual({ list: 4, get: 4 });
+	} finally {
+		restoreEnv(f.previous);
+		f.owned.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
+
+test("PLUGINPOSTIMAGE1: 24 profiles cost 4 read pairs each, not 5", () => {
+	const names = Array.from({ length: 24 }, (_, index) => index === 0 ? "default" : `p${String(index).padStart(2, "0")}`);
+	const f = postimageFixture("prof1-postimage-native-n", names);
+	try {
+		const profiles = names.map(name => ({ name, configFiles: ["config.yml"],
+			pluginDir: name === "default" ? join(f.home, ".omp", "plugins") : join(f.home, ".omp", "profiles", name, "plugins") }));
+		const runner = createPluginRunner(join(f.home, "bin", "omp"), f.home, profiles, f.target, pluginPackageHash(f.target));
+		const plan = planPlugin(f.target, profiles, new Map(profiles.map(profile => [profile.name, runner.snapshot(profile.name)])));
+		const receipt = applyPlugin(plan, runner, f.stateRoot);
+		expect(receipt.rows.map(row => row.status)).toEqual(names.map(() => "APPLIED"));
+		expect(countCalls(f.log)).toEqual({ list: 4 * names.length, get: 4 * names.length });
+	} finally {
+		restoreEnv(f.previous);
+		f.owned.cleanup();
+	}
+}, fixtureDeadlineS(120) * 1000);
