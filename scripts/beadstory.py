@@ -48,7 +48,7 @@ def stage(script: str, *args: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="beadstory", description="The arc of a project, machine-readable.")
-    parser.add_argument("command", choices=("story", "signals", "rank", "brief", "run"))
+    parser.add_argument("command", choices=("story", "signals", "rank", "brief", "run", "extract"))
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--state", type=Path, default=Path("var/agent-tmp/beadstory"),
                         help="where story.jsonl and signals.jsonl are written")
@@ -59,6 +59,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--since", default=None)
     parser.add_argument("--evaluate", action="store_true")
     parser.add_argument("--arc", action="store_true", help="rank: print the distilled arc")
+    parser.add_argument("--for", dest="for_bead", default=None,
+                        help="extract: one bead, in one call - what we did here, what would have warned us, "
+                             "and what to avoid next time")
     parser.add_argument("--explain", default=None)
     parser.add_argument("--bead", default=None, help="brief: the bead whose card to print")
     parser.add_argument("--measure", action="store_true", help="brief: the card's warning rate over the arc")
@@ -87,6 +90,12 @@ def main(argv: list[str] | None = None) -> int:
         return stage("extract.py", "--repo", str(options.repo), "--out", str(story), *beads, *since, *verbose)
     if options.command == "signals":
         return stage("signals.py", "--story", str(story), "--out", str(signals), *verbose)
+    if options.command == "extract":
+        if not options.for_bead:
+            parser.error("extract needs --for <bead-id>")
+        return stage("extract_one.py", "--repo", str(options.repo), "--story", str(story),
+                     "--signals", str(signals), "--bead", options.for_bead,
+                     "--limit", str(options.k), *verbose, *extra)
     if options.command == "rank":
         return stage("precursors.py", "--repo", str(options.repo), "--story", str(story),
                      "--signals", str(signals), *since,

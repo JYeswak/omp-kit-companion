@@ -33,6 +33,34 @@ SEQUENCE = [
     # this defect is not retrieved at all, which is what makes the plant prove the FUSION, not just the edge.
     ("2026-01-05T00:00:00Z", "src/d.ts", "feat(d): alpha bravo charlie", "bead-d1"),
     ("2026-01-06T00:00:00Z", "src/d.ts", "fix(d): repair the delta path", "bead-d2"),
+    # DEPARC1 family coverage. Ids carry a dot, so `bead-fam.1` belongs to the family `bead-fam`: the parent
+    # and two children exist as beads, and exactly one child ships a single corrective commit, so it is rework.
+    # Without a real family the family assertions could pass against an implementation that always returns zero.
+    ("2026-01-07T00:00:00Z", "src/fam.ts", "feat(fam): introduce the family file", "bead-fam"),
+    ("2026-01-08T00:00:00Z", "src/fam.ts", "fix(fam): repair the family file", "bead-fam.1"),
+    ("2026-01-09T00:00:00Z", "src/fam2.ts", "feat(fam): add the second family file", "bead-fam.2"),
+    # One commit introduces TWO paths. bead-two.1 names both, so its prior art must be a single row carrying
+    # both paths - the attribution the first version lost by deduplicating on the artifact.
+    ("2026-01-10T00:00:00Z", ("src/two-a.ts", "src/two-b.ts"), "feat(two): introduce two paths at once", "bead-two"),
+    ("2026-01-11T00:00:00Z", "src/two-a.ts", "fix(two): repair the first of the two", "bead-two.1"),
+    # Four distinct beads touch one path inside the 7-day window, so `hot_file` fires (minimum 4). The subjects
+    # are `chore`, which is not a corrective type, so these add no rework and the family/rework counts hold.
+    ("2026-01-08T00:00:00Z", "src/hot.ts", "chore(hot): touch the churning file", "bead-h1"),
+    ("2026-01-09T00:00:00Z", "src/hot.ts", "chore(hot): touch the churning file again", "bead-h2"),
+    ("2026-01-10T00:00:00Z", "src/hot.ts", "chore(hot): touch the churning file once more", "bead-h3"),
+    ("2026-01-11T00:00:00Z", "src/hot.ts", "chore(hot): touch the churning file a fourth time", "bead-h4"),
+    # Eight distinct earlier artifacts, one path each, so a probe bead naming all eight has more prior art
+    # than the display limit. The OLDEST of them carries a warning class, which lands outside the displayed
+    # window: a count or a warning computed after the limit would lose it.
+    ("2026-02-01T00:00:00Z", "src/m1.ts", "fix(m1): the oldest, and the one that came back", "bead-m1"),
+    ("2026-02-02T00:00:00Z", "src/m2.ts", "feat(m2): second oldest", "bead-m2"),
+    ("2026-02-03T00:00:00Z", "src/m3.ts", "feat(m3): third oldest", "bead-m3"),
+    ("2026-02-04T00:00:00Z", "src/m4.ts", "feat(m4): fourth oldest", "bead-m4"),
+    ("2026-02-05T00:00:00Z", "src/m5.ts", "feat(m5): fifth oldest", "bead-m5"),
+    ("2026-02-06T00:00:00Z", "src/m6.ts", "feat(m6): sixth oldest", "bead-m6"),
+    ("2026-02-07T00:00:00Z", "src/m7.ts", "feat(m7): seventh oldest", "bead-m7"),
+    ("2026-02-08T00:00:00Z", "src/m8.ts", "feat(m8): newest of the eight", "bead-m8"),
+    ("2026-02-09T00:00:00Z", "src/m1.ts", "chore(many): touch the first of the many paths", "bead-many.1"),
 ]
 
 BEADS = [
@@ -56,6 +84,65 @@ BEADS = [
     {"id": "bead-d1", "title": "the fourth path", "description": "introduce src/d.ts", "status": "closed",
      "priority": 2, "labels": ["d"], "created_at": "2026-01-05T00:00:00Z",
      "updated_at": "2026-01-05T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-fam", "title": "the family epic", "description": "introduce the family file",
+     "status": "open", "priority": 2, "labels": ["fam"], "created_at": "2026-01-07T00:00:00Z",
+     "updated_at": "2026-01-07T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-fam.1", "title": "repair the family file", "description": "fix(fam) touches src/fam.ts",
+     "status": "closed", "priority": 1, "labels": ["fam"], "created_at": "2026-01-08T00:00:00Z",
+     "updated_at": "2026-01-08T00:00:00Z", "issue_type": "bug"},
+    {"id": "bead-fam.2", "title": "add a second family file", "description": "a clean sibling",
+     "status": "open", "priority": 2, "labels": ["fam"], "created_at": "2026-01-09T00:00:00Z",
+     "updated_at": "2026-01-09T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-two", "title": "two paths in one commit", "description": "introduce both paths together",
+     "status": "closed", "priority": 2, "labels": ["two"], "created_at": "2026-01-10T00:00:00Z",
+     "updated_at": "2026-01-10T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-two.1", "title": "repair the first of the two",
+     "description": "fix(two) touches src/two-a.ts and src/two-b.ts",
+     "status": "open", "priority": 1, "labels": ["two"], "created_at": "2026-01-11T00:00:00Z",
+     "updated_at": "2026-01-11T00:00:00Z", "issue_type": "bug"},
+    {"id": "bead-h1", "title": "touch the churning file", "description": "chore(hot) touches src/hot.ts",
+     "status": "closed", "priority": 3, "labels": ["hot"], "created_at": "2026-01-08T00:00:00Z",
+     "updated_at": "2026-01-08T00:00:00Z", "issue_type": "chore"},
+    {"id": "bead-h2", "title": "touch the churning file again", "description": "chore(hot) touches src/hot.ts",
+     "status": "closed", "priority": 3, "labels": ["hot"], "created_at": "2026-01-09T00:00:00Z",
+     "updated_at": "2026-01-09T00:00:00Z", "issue_type": "chore"},
+    {"id": "bead-h3", "title": "touch it once more", "description": "chore(hot) touches src/hot.ts",
+     "status": "open", "priority": 3, "labels": ["hot"], "created_at": "2026-01-10T00:00:00Z",
+     "updated_at": "2026-01-10T00:00:00Z", "issue_type": "chore"},
+    {"id": "bead-h4", "title": "a fourth touch", "description": "chore(hot) touches src/hot.ts",
+     "status": "open", "priority": 3, "labels": ["hot"], "created_at": "2026-01-11T00:00:00Z",
+     "updated_at": "2026-01-11T00:00:00Z", "issue_type": "chore"},
+    {"id": "bead-m1", "title": "the oldest of the eight", "description": "fix(m1) came back",
+     "status": "closed", "priority": 2, "labels": ["many"], "created_at": "2026-02-01T00:00:00Z",
+     "updated_at": "2026-02-01T00:00:00Z", "issue_type": "bug"},
+    {"id": "bead-m2", "title": "second oldest", "description": "feat(m2)",
+     "status": "closed", "priority": 2, "labels": ["many"], "created_at": "2026-02-02T00:00:00Z",
+     "updated_at": "2026-02-02T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-m3", "title": "third oldest", "description": "feat(m3)",
+     "status": "closed", "priority": 2, "labels": ["many"], "created_at": "2026-02-03T00:00:00Z",
+     "updated_at": "2026-02-03T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-m4", "title": "fourth oldest", "description": "feat(m4)",
+     "status": "closed", "priority": 2, "labels": ["many"], "created_at": "2026-02-04T00:00:00Z",
+     "updated_at": "2026-02-04T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-m5", "title": "fifth oldest", "description": "feat(m5)",
+     "status": "closed", "priority": 2, "labels": ["many"], "created_at": "2026-02-05T00:00:00Z",
+     "updated_at": "2026-02-05T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-m6", "title": "sixth oldest", "description": "feat(m6)",
+     "status": "closed", "priority": 2, "labels": ["many"], "created_at": "2026-02-06T00:00:00Z",
+     "updated_at": "2026-02-06T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-m7", "title": "seventh oldest", "description": "feat(m7)",
+     "status": "closed", "priority": 2, "labels": ["many"], "created_at": "2026-02-07T00:00:00Z",
+     "updated_at": "2026-02-07T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-m8", "title": "newest of the eight", "description": "feat(m8)",
+     "status": "closed", "priority": 2, "labels": ["many"], "created_at": "2026-02-08T00:00:00Z",
+     "updated_at": "2026-02-08T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-many", "title": "the many epic", "description": "eight earlier artifacts",
+     "status": "open", "priority": 2, "labels": ["many"], "created_at": "2026-02-09T00:00:00Z",
+     "updated_at": "2026-02-09T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-many.1", "title": "the probe with more prior art than the display limit",
+     "description": "touches src/m1.ts src/m2.ts src/m3.ts src/m4.ts src/m5.ts src/m6.ts src/m7.ts src/m8.ts",
+     "status": "open", "priority": 1, "labels": ["many"], "created_at": "2026-02-09T00:00:00Z",
+     "updated_at": "2026-02-09T00:00:00Z", "issue_type": "chore"},
     {"id": "bead-d2", "title": "repair the delta path", "description": "found while working on the fourth",
      "status": "open", "priority": 1, "labels": ["d"], "created_at": "2026-01-06T00:00:00Z",
      "updated_at": "2026-01-06T00:00:00Z", "issue_type": "bug",
@@ -77,10 +164,15 @@ def build(root: Path) -> dict[str, str]:
     git(root, "init", "-q", "-b", "main")
     stamps: dict[str, str] = {}
     for index, (stamp, path, subject, bead) in enumerate(SEQUENCE, 1):
-        target = root / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(f"// revision {index}\n")
-        git(root, "add", path)
+        # `path` may be a tuple: one commit that introduces several paths at once, which is the case the
+        # prior-art grouping has to preserve. A dedupe keyed on the introducing artifact alone would keep only
+        # one of them, and nothing else in the fixture would notice.
+        paths = (path,) if isinstance(path, str) else tuple(path)
+        for one in paths:
+            target = root / one
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"// revision {index}\n")
+        git(root, "add", *paths)
         git(root, "commit", "-q", "-m", f"{subject}\n\nBead: {bead}",
             env={"GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
         stamps[f"c{index}"] = git(root, "rev-parse", "HEAD")
