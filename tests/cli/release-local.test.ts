@@ -94,7 +94,7 @@ test("NOTARYCLOCK1 reports the only Apple submission, including refusal and time
 		try {
 			const report = status === null ? "" : JSON.stringify({ id, status });
 			const result = runFixture(["bash", "-c", `${stagePrelude}
-NOTARY_PROFILE=fixture-profile; KEYCHAIN=fixture-keychain
+NOTARY_PROFILE=fixture-profile; KEYCHAIN=fixture-keychain; EFFECTIVE_KEYCHAIN="$KEYCHAIN"
 SOURCE=fixture-source; BASE_TAG=v0.0.0; STARTED=100; TAG_PUSH_SECONDS=''; INSTALLED=0
 printf '100\\n' >"$WORK/clock"
 date() {
@@ -400,7 +400,9 @@ test("release signing preflight reports its wall-clock interval without exposing
 	const stub = (name: string, body: string) => {
 		writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755);
 	};
-	stub("python3", "exit 0");
+	// The production preflight writes the effective keychain path to DEVID_KEYCHAIN_UNLOCK_OUT and
+	// prints the same JSON; the stub must supply it or the stage cannot read $EFFECTIVE_KEYCHAIN.
+	stub("python3", `printf '{"unlocked":"%s","fallback":false}\\n' "$4" | tee "\${DEVID_KEYCHAIN_UNLOCK_OUT:-/dev/null}"`);
 	stub("openssl", "exit 0");
 	stub("xcrun", "printf '{}\\n'");
 	stub("security", `case "$1" in

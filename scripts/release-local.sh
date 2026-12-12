@@ -200,7 +200,11 @@ cleanup() {
 	stage ''
 	if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2>/dev/null || true; wait "$CHILD" 2>/dev/null || true; fi
 	drain_package_children
-	if [ "$UNLOCKED" = 1 ]; then security lock-keychain "$KEYCHAIN" </dev/null || echo "release-local: WARNING: could not re-lock $KEYCHAIN" >&2; fi
+	if [ "$UNLOCKED" = 1 ]; then security lock-keychain "$EFFECTIVE_KEYCHAIN" </dev/null || echo "release-local: WARNING: could not re-lock $EFFECTIVE_KEYCHAIN" >&2; fi
+	if [ -n "${KEYCHAIN_COPY_DIR:-}" ]; then
+		(cd "$ROOT" && python3 scripts/devid_release.py remove-copy --copy-dir "$KEYCHAIN_COPY_DIR" >/dev/null </dev/null) ||
+			die "signing copy survivor $KEYCHAIN_COPY_DIR"
+	fi
 }
 kitlib_tmp_atexit cleanup
 # bounded SECONDS CMD...: run CMD with a deadline and no terminal stdin, interruptible by the trap.
@@ -694,21 +698,30 @@ substep verdict.signing-preflight
 
 [ -f "$KEYCHAIN" ] || die "signing keychain $KEYCHAIN not found"
 # The password is read in-process by devid_release.py and never reaches argv, stdout or a log.
+# On a stale securityd path (-25293) the unlock verifies the same password file against a fresh
+# owner-only copy and returns the copy's path; every later security/codesign/notarytool call
+# below uses that returned path in the same run.
+EFFECTIVE_KEYCHAIN="$KEYCHAIN"
+KEYCHAIN_COPY_DIR=""
+DEVID_KEYCHAIN_UNLOCK_OUT="$WORK/keychain-unlock.json"
+export DEVID_KEYCHAIN_UNLOCK_OUT
 bounded 60 python3 "$ROOT/scripts/devid_release.py" keychain-unlock --keychain "$KEYCHAIN" --password-file "$KEYCHAIN_PASSWORD" >/dev/null ||
 	die "could not unlock $KEYCHAIN"
+EFFECTIVE_KEYCHAIN="$(jq -er '.unlocked' "$WORK/keychain-unlock.json")"
+KEYCHAIN_COPY_DIR="$(jq -r '.copy_dir // empty' "$WORK/keychain-unlock.json")"
 UNLOCKED=1
-identities="$(bounded 60 security find-identity -v -p codesigning "$KEYCHAIN")"
+identities="$(bounded 60 security find-identity -v -p codesigning "$EFFECTIVE_KEYCHAIN")"
 if [ -n "${OMP_KIT_DEVID_SHA1:-}" ]; then
 	SHA1="$OMP_KIT_DEVID_SHA1"
 	[[ "$SHA1" =~ ^[0-9A-F]{40}$ ]] || die "OMP_KIT_DEVID_SHA1 must be 40 upper-case hex digits"
 	grep -Fq "$SHA1 \"$AUTHORITY\"" <<<"$identities" || die "identity $SHA1 is not a valid '$AUTHORITY'"
 else
 	matches="$(grep -F "\"$AUTHORITY\"" <<<"$identities" | awk '{print $2}' | sort -u)"
-	[ -n "$matches" ] || die "no valid '$AUTHORITY' codesigning identity in $KEYCHAIN"
+	[ -n "$matches" ] || die "no valid '$AUTHORITY' codesigning identity in $EFFECTIVE_KEYCHAIN"
 	[ "$(wc -l <<<"$matches" | tr -d ' ')" = 1 ] || die "several '$AUTHORITY' identities; select one with OMP_KIT_DEVID_SHA1"
 	SHA1="$matches"
 fi
-bounded 60 security find-certificate -a -Z -p -c "$AUTHORITY" "$KEYCHAIN" | awk -v want="$SHA1" '
+bounded 60 security find-certificate -a -Z -p -c "$AUTHORITY" "$EFFECTIVE_KEYCHAIN" | awk -v want="$SHA1" '
 	/^SHA-1 hash:/ { keep = ($3 == want); next }
 	keep && /-----BEGIN CERTIFICATE-----/ { pem = 1 }
 	pem { print }
@@ -717,7 +730,7 @@ bounded 60 security find-certificate -a -Z -p -c "$AUTHORITY" "$KEYCHAIN" | awk 
 openssl x509 -noout -checkend 0 -in "$WORK/identity.pem" >/dev/null || die "'$AUTHORITY' ($SHA1) has expired"
 openssl x509 -noout -checkend $((30 * 24 * 60 * 60)) -in "$WORK/identity.pem" >/dev/null ||
 	echo "release-local: WARNING: the signing certificate expires within 30 days" >&2
-bounded 120 xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN" --output-format json >"$WORK/notary-history.json" ||
+bounded 120 xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" --keychain "$EFFECTIVE_KEYCHAIN" --output-format json >"$WORK/notary-history.json" ||
 	die "notarytool history failed for keychain profile '$NOTARY_PROFILE'"
 say "identity $SHA1 ($AUTHORITY); notary profile $NOTARY_PROFILE proven"
 substep ''
@@ -773,7 +786,7 @@ plutil -lint "$ENTITLEMENTS" >/dev/null || die "the source's entitlements plist 
 bounded 300 python3 "$SRC/scripts/devid_release.py" prepare --archive "$UNSIGNED_DARWIN" \
 	--index "$WORK/unsigned/release-index.json" --version "$VERSION" --out "$WORK/signed" >"$WORK/prepare.json" || die "devid prepare failed"
 while read -r path identifier; do
-	bounded 300 codesign --force --keychain "$KEYCHAIN" --sign "$SHA1" --options runtime --timestamp --identifier "$identifier" \
+	bounded 300 codesign --force --keychain "$EFFECTIVE_KEYCHAIN" --sign "$SHA1" --options runtime --timestamp --identifier "$identifier" \
 		--entitlements "$ENTITLEMENTS" "$WORK/signed/$path" || die "codesign failed for $path"
 	bounded 120 codesign --verify --strict "$WORK/signed/$path" || die "codesign --verify failed for $path"
 	say "signed $path as $identifier"
@@ -788,7 +801,7 @@ bounded 300 python3 "$SRC/scripts/devid_release.py" verify --qualified-archive "
 ditto -c -k --keepParent "$WORK/signed" "$WORK/notarize.zip"
 substep sign.notary-roundtrip
 notary_rc=0
-bounded 2100 xcrun notarytool submit "$WORK/notarize.zip" --keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN" --wait --timeout 30m \
+bounded 2100 xcrun notarytool submit "$WORK/notarize.zip" --keychain-profile "$NOTARY_PROFILE" --keychain "$EFFECTIVE_KEYCHAIN" --wait --timeout 30m \
 	--output-format json >"$WORK/notary.json" || notary_rc=$?
 substep ''
 NOTARY_ROUNDTRIP_SECONDS=$SUBSTEP_ELAPSED
@@ -798,7 +811,7 @@ say "notary-roundtrip $(jq -cn --arg submission "$NOTARY_ID" --arg status "$NOTA
 	--argjson rc "$notary_rc" --argjson elapsed_s "$NOTARY_ROUNDTRIP_SECONDS" \
 	'{submission: (if $submission == "" then null else $submission end), status: (if $status == "" then null else $status end), rc: $rc, elapsed_s: $elapsed_s}')"
 if [ "$NOTARY_STATUS" != Accepted ]; then
-	[ -z "$NOTARY_ID" ] || bounded 300 xcrun notarytool log "$NOTARY_ID" --keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN" >&2 || true
+	[ -z "$NOTARY_ID" ] || bounded 300 xcrun notarytool log "$NOTARY_ID" --keychain-profile "$NOTARY_PROFILE" --keychain "$EFFECTIVE_KEYCHAIN" >&2 || true
 	die "notarization ended '${NOTARY_STATUS:-no status}' (submission ${NOTARY_ID:-none})"
 fi
 say "notarized: submission $NOTARY_ID"
@@ -808,8 +821,13 @@ bounded 600 python3 "$SRC/scripts/devid_release.py" verify --qualified-archive "
 	die "the notarized archive does not verify"
 cmp -s "$WORK/out/release-index.json" "$WORK/out/release-index.verified.json" || die "repacked and verified indexes differ"
 say "verified: $(jq -c '.signed' "$WORK/verify.json")"
-security lock-keychain "$KEYCHAIN" </dev/null || echo "release-local: WARNING: could not re-lock $KEYCHAIN" >&2
+security lock-keychain "$EFFECTIVE_KEYCHAIN" </dev/null || echo "release-local: WARNING: could not re-lock $EFFECTIVE_KEYCHAIN" >&2
 UNLOCKED=0
+if [ -n "${KEYCHAIN_COPY_DIR:-}" ]; then
+	(cd "$ROOT" && python3 scripts/devid_release.py remove-copy --copy-dir "$KEYCHAIN_COPY_DIR" >/dev/null </dev/null) ||
+		die "signing copy survivor $KEYCHAIN_COPY_DIR"
+	KEYCHAIN_COPY_DIR=""
+fi
 
 # ----------------------------------------------------------------------------------------------- 4. checksum
 stage checksum
@@ -1045,8 +1063,10 @@ advance_next_version() {
 	if [ -n "$detached_head" ]; then
 		hosted_head="$(git -C "$ROOT" rev-parse --verify 'refs/remotes/origin/main^{commit}')" ||
 			die "NEXT_VERSION_BASE_CHANGED: cannot read freshly fetched origin/main; nothing was written"
-		[ "$detached_head" = "$hosted_head" ] && [ "$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')" = "$detached_head" ] ||
+		if [ "$detached_head" != "$hosted_head" ] ||
+			[ "$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')" != "$detached_head" ]; then
 			die "NEXT_VERSION_BASE_CHANGED: detached HEAD is not exact fetched origin/main; nothing was written"
+		fi
 		git -C "$ROOT" merge-base --is-ancestor "$SOURCE" "$hosted_head" ||
 			die "ADVANCE_ONLY_NOT_PUBLISHED: tag $SOURCE is not on hosted main"
 		git -C "$ROOT" show "$hosted_head:package.json" | jq -e --arg v "$VERSION" '.version == $v and .omp.version == $v' >/dev/null ||
