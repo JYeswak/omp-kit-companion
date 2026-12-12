@@ -231,7 +231,7 @@ export async function briefCandidates(contract: BriefContract, paths: readonly s
  * denies every redirect to a dynamically built path by design, so scratch files go through the Python kernel or the
  * edit tool, never `> "$VAR/..."`.
  */
-export const BRIEF_SCRATCH_CREATE = "S=$(omp-kit scratch new --label <x> --json) || { printf '%s\\n' \"$S\" >&2; exit 1; }; TMPDIR=$(printf '%s' \"$S\" | jq -er .data.dir) || exit 1; CAP=$(printf '%s' \"$S\" | jq -er .data.capability) || exit 1; export TMPDIR";
+export const BRIEF_SCRATCH_CREATE = "S=$(omp-kit scratch new --label <x> --json) || { rc=$?; printf 'omp-kit scratch new failed (rc=%s)\\n' \"$rc\" >&2; exit \"$rc\"; }; TMPDIR=$(printf '%s' \"$S\" | jq -er .data.dir) || exit 1; CAP=$(printf '%s' \"$S\" | jq -er .data.capability) || exit 1; export TMPDIR";
 export const BRIEF_SCRATCH_RELEASE = "omp-kit scratch release \"$TMPDIR\" --capability \"$CAP\" --bin throwaway --now";
 export const BRIEF_SCRATCH_STEP = "[scratch] Hazard: a refused `scratch new` piped through `jq -r .data.dir` exports TMPDIR=null and writes ./null outside owned scratch, `export TMPDIR=$(...) || exit 1` never exits because export returns 0, and `--print-dir` returns no release capability, so a dir made that way outside a seat is left to the reaper. "
 	+ "Never redirect (`>`, `2>`, `: >`, `tee`, `cat >` heredoc) to a `$VAR`-built path: a destructive-command guard such as dcg denies it even inside owned scratch, with no exemption. "
