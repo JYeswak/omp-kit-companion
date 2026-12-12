@@ -93,9 +93,9 @@ def main() -> int:
               "--signals", str(work / "signals.jsonl"), "--arc")
     check("arc exits 0", arc.returncode == 0)
     arc_report = json.loads(arc.stdout)
-    check("arc counts every bead", arc_report["counts"]["beads"] == 6)
+    check("arc counts every bead", arc_report["counts"]["beads"] == 15)
     check("arc names the rework families",
-          [row["family"] for row in arc_report["families"]] == ["bead-c3", "bead-d2"])
+          [row["family"] for row in arc_report["families"]] == ["bead-c3", "bead-d2", "bead-fam", "bead-two"])
     check("PLANT arc drops a supersede whose target is not a bead id", arc_report["supersede_edges"] == [])
 
     # ARCMINE1 rework: the three leaks the reviewer found, each with a plant.
@@ -327,6 +327,63 @@ def main() -> int:
             break
     check("PLANT extract reports the family SIZE as a number, never the member list",
           isinstance(payload.get("family_beads"), int))
+    # The first version asserted only the TYPE of family_beads against a bead with no dot in its id, so an
+    # implementation that always returned no family and zero counts passed. These use the real family.
+    family_probe = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
+                                "--repo", str(work), "--story", str(story),
+                                "--signals", str(work / "signals.jsonl"), "--bead", "bead-fam.1", "--json"],
+                               timeout=300)
+    fam = {}
+    for line in bounded.text(family_probe).splitlines():
+        if line.startswith("{"):
+            fam = json.loads(line)
+            break
+    check("PLANT extract finds the epic a dotted id belongs to",
+          fam.get("family") == "bead-fam")
+    check("PLANT extract counts the whole family, not just the bead",
+          fam.get("family_beads") == 3)
+    check("PLANT extract counts the reworked members of that family",
+          fam.get("family_rework") == 1)
+    family_text = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
+                               "--repo", str(work), "--story", str(story),
+                               "--signals", str(work / "signals.jsonl"), "--bead", "bead-fam.1"],
+                              timeout=300)
+    check("PLANT extract renders the family percentage",
+          "1 of 3 beads reworked (33%)" in bounded.text(family_text))
+    # One introducing commit, two named paths: the row must carry BOTH, not one. The first version
+    # deduplicated on the artifact and silently dropped the other path, and no fixture exercised it.
+    two = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
+                       "--repo", str(work), "--story", str(story),
+                       "--signals", str(work / "signals.jsonl"), "--bead", "bead-two.1", "--json"],
+                      timeout=300)
+    two_payload = {}
+    for line in bounded.text(two).splitlines():
+        if line.startswith("{"):
+            two_payload = json.loads(line)
+            break
+    check("PLANT extract keeps every path one introducing artifact added",
+          two_payload.get("prior")
+          and sorted(two_payload["prior"][0]["paths"]) == ["src/two-a.ts", "src/two-b.ts"])
+    # The docstring promised hot files while CONTEXT_SIGNALS was declared and never read. Four fixture beads
+    # touch src/hot.ts inside the window, so this asserts the promise is kept rather than typed.
+    hot_probe = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
+                             "--repo", str(work), "--story", str(story),
+                             "--signals", str(work / "signals.jsonl"), "--bead", "bead-h1", "--json"],
+                            timeout=300)
+    hot_payload = {}
+    for line in bounded.text(hot_probe).splitlines():
+        if line.startswith("{"):
+            hot_payload = json.loads(line)
+            break
+    check("PLANT extract reports the file this bead keeps returning to",
+          [row["path"] for row in hot_payload.get("hot_files") or []] == ["src/hot.ts"])
+    hot_text = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
+                            "--repo", str(work), "--story", str(story),
+                            "--signals", str(work / "signals.jsonl"), "--bead", "bead-h1"],
+                           timeout=300)
+    check("PLANT extract renders the hot-file line",
+          "files other beads keep returning to" in bounded.text(hot_text)
+          and "src/hot.ts" in bounded.text(hot_text))
     check("PLANT extract separates 'what we did here' from 'what would have warned us'",
           "prior" in payload and "would_have_warned" in payload and isinstance(payload["prior"], list))
     missing = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),

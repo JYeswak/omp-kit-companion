@@ -33,6 +33,22 @@ SEQUENCE = [
     # this defect is not retrieved at all, which is what makes the plant prove the FUSION, not just the edge.
     ("2026-01-05T00:00:00Z", "src/d.ts", "feat(d): alpha bravo charlie", "bead-d1"),
     ("2026-01-06T00:00:00Z", "src/d.ts", "fix(d): repair the delta path", "bead-d2"),
+    # DEPARC1 family coverage. Ids carry a dot, so `bead-fam.1` belongs to the family `bead-fam`: the parent
+    # and two children exist as beads, and exactly one child ships a single corrective commit, so it is rework.
+    # Without a real family the family assertions could pass against an implementation that always returns zero.
+    ("2026-01-07T00:00:00Z", "src/fam.ts", "feat(fam): introduce the family file", "bead-fam"),
+    ("2026-01-08T00:00:00Z", "src/fam.ts", "fix(fam): repair the family file", "bead-fam.1"),
+    ("2026-01-09T00:00:00Z", "src/fam2.ts", "feat(fam): add the second family file", "bead-fam.2"),
+    # One commit introduces TWO paths. bead-two.1 names both, so its prior art must be a single row carrying
+    # both paths - the attribution the first version lost by deduplicating on the artifact.
+    ("2026-01-10T00:00:00Z", ("src/two-a.ts", "src/two-b.ts"), "feat(two): introduce two paths at once", "bead-two"),
+    ("2026-01-11T00:00:00Z", "src/two-a.ts", "fix(two): repair the first of the two", "bead-two.1"),
+    # Four distinct beads touch one path inside the 7-day window, so `hot_file` fires (minimum 4). The subjects
+    # are `chore`, which is not a corrective type, so these add no rework and the family/rework counts hold.
+    ("2026-01-08T00:00:00Z", "src/hot.ts", "chore(hot): touch the churning file", "bead-h1"),
+    ("2026-01-09T00:00:00Z", "src/hot.ts", "chore(hot): touch the churning file again", "bead-h2"),
+    ("2026-01-10T00:00:00Z", "src/hot.ts", "chore(hot): touch the churning file once more", "bead-h3"),
+    ("2026-01-11T00:00:00Z", "src/hot.ts", "chore(hot): touch the churning file a fourth time", "bead-h4"),
 ]
 
 BEADS = [
@@ -56,6 +72,34 @@ BEADS = [
     {"id": "bead-d1", "title": "the fourth path", "description": "introduce src/d.ts", "status": "closed",
      "priority": 2, "labels": ["d"], "created_at": "2026-01-05T00:00:00Z",
      "updated_at": "2026-01-05T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-fam", "title": "the family epic", "description": "introduce the family file",
+     "status": "open", "priority": 2, "labels": ["fam"], "created_at": "2026-01-07T00:00:00Z",
+     "updated_at": "2026-01-07T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-fam.1", "title": "repair the family file", "description": "fix(fam) touches src/fam.ts",
+     "status": "closed", "priority": 1, "labels": ["fam"], "created_at": "2026-01-08T00:00:00Z",
+     "updated_at": "2026-01-08T00:00:00Z", "issue_type": "bug"},
+    {"id": "bead-fam.2", "title": "add a second family file", "description": "a clean sibling",
+     "status": "open", "priority": 2, "labels": ["fam"], "created_at": "2026-01-09T00:00:00Z",
+     "updated_at": "2026-01-09T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-two", "title": "two paths in one commit", "description": "introduce both paths together",
+     "status": "closed", "priority": 2, "labels": ["two"], "created_at": "2026-01-10T00:00:00Z",
+     "updated_at": "2026-01-10T00:00:00Z", "issue_type": "feature"},
+    {"id": "bead-two.1", "title": "repair the first of the two",
+     "description": "fix(two) touches src/two-a.ts and src/two-b.ts",
+     "status": "open", "priority": 1, "labels": ["two"], "created_at": "2026-01-11T00:00:00Z",
+     "updated_at": "2026-01-11T00:00:00Z", "issue_type": "bug"},
+    {"id": "bead-h1", "title": "touch the churning file", "description": "chore(hot) touches src/hot.ts",
+     "status": "closed", "priority": 3, "labels": ["hot"], "created_at": "2026-01-08T00:00:00Z",
+     "updated_at": "2026-01-08T00:00:00Z", "issue_type": "chore"},
+    {"id": "bead-h2", "title": "touch the churning file again", "description": "chore(hot) touches src/hot.ts",
+     "status": "closed", "priority": 3, "labels": ["hot"], "created_at": "2026-01-09T00:00:00Z",
+     "updated_at": "2026-01-09T00:00:00Z", "issue_type": "chore"},
+    {"id": "bead-h3", "title": "touch it once more", "description": "chore(hot) touches src/hot.ts",
+     "status": "open", "priority": 3, "labels": ["hot"], "created_at": "2026-01-10T00:00:00Z",
+     "updated_at": "2026-01-10T00:00:00Z", "issue_type": "chore"},
+    {"id": "bead-h4", "title": "a fourth touch", "description": "chore(hot) touches src/hot.ts",
+     "status": "open", "priority": 3, "labels": ["hot"], "created_at": "2026-01-11T00:00:00Z",
+     "updated_at": "2026-01-11T00:00:00Z", "issue_type": "chore"},
     {"id": "bead-d2", "title": "repair the delta path", "description": "found while working on the fourth",
      "status": "open", "priority": 1, "labels": ["d"], "created_at": "2026-01-06T00:00:00Z",
      "updated_at": "2026-01-06T00:00:00Z", "issue_type": "bug",
@@ -77,10 +121,15 @@ def build(root: Path) -> dict[str, str]:
     git(root, "init", "-q", "-b", "main")
     stamps: dict[str, str] = {}
     for index, (stamp, path, subject, bead) in enumerate(SEQUENCE, 1):
-        target = root / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(f"// revision {index}\n")
-        git(root, "add", path)
+        # `path` may be a tuple: one commit that introduces several paths at once, which is the case the
+        # prior-art grouping has to preserve. A dedupe keyed on the introducing artifact alone would keep only
+        # one of them, and nothing else in the fixture would notice.
+        paths = (path,) if isinstance(path, str) else tuple(path)
+        for one in paths:
+            target = root / one
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"// revision {index}\n")
+        git(root, "add", *paths)
         git(root, "commit", "-q", "-m", f"{subject}\n\nBead: {bead}",
             env={"GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
         stamps[f"c{index}"] = git(root, "rev-parse", "HEAD")

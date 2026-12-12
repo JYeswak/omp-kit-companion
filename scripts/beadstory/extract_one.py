@@ -23,6 +23,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import brief as B  # noqa: E402
 import precursors as P  # noqa: E402
 
 SCHEMA = "beadstory.extract.v1"
@@ -86,31 +87,35 @@ def main(argv: list[str] | None = None) -> int:
     # What we did here.
     commits = [{"sha": (c.get("sha") or "")[:12], "subject": c.get("subject") or "",
                 "files": c.get("files") or []} for c in artifact.get("commits") or []]
-    own_shas = {c.get("sha") for c in artifact.get("commits") or []}
     paths = set(P.files_of(artifact)) | P.described_paths(artifact, known)
-    before = P.when(artifact.get("at", ""))
-    prior = []
-    for path in sorted(paths):
-        found = history.added_before(path, before, own_shas)
-        if found is None:
-            continue
-        stamp, sha = found
-        prior.append({"path": path, "sha": sha[:12], "at": stamp.isoformat(),
-                      "bead": owner.get(sha) or owner.get(sha[:12])})
-    seen: set[tuple[str, str | None]] = set()
-    prior = [row for row in prior
-             if not ((row["sha"], row["bead"]) in seen or seen.add((row["sha"], row["bead"])))]
-    prior.sort(key=lambda row: P.epoch(P.when(row["at"])), reverse=True)
+    # One row per INTRODUCING ARTIFACT, carrying every path it introduced that this bead names, grouped by the
+    # same helper the card uses. The first version built one row per path and then deduplicated on
+    # (sha12, bead), which silently discarded all but one path per artifact: the output could not say which of
+    # the other paths that artifact had introduced. Sharing `brief.prior_art` also removes the second, diverging
+    # implementation of path introduction that review flagged.
+    grouped = B.prior_art(options.repo, artifact, history, known, options.limit)
+    prior = [{"sha": row["sha"][:12], "at": row["at"], "paths": row["paths"],
+              "bead": owner.get(row["sha"]) or owner.get(row["sha"][:12])}
+             for row in grouped["prior"]]
 
     # What would have warned us.
     warned = []
     for row in prior:
         flags = sorted(carried.get(f"bead:{row['bead']}", set())) if row["bead"] else []
-        for path in [row["path"]]:
+        for path in row["paths"]:
             flags = sorted(set(flags) | carried.get(f"file:{path}", set()))
         warn = [f for f in flags if f in WARNING_SIGNALS]
         if warn:
             warned.append({"bead": row["bead"], "sha": row["sha"], "signals": warn})
+
+    # What to avoid, second part. The first version declared CONTEXT_SIGNALS and never read it, while the
+    # module docstring promised hot files - a promise the output could not keep. These are the files this bead
+    # is about that other beads keep coming back to, which is context rather than a warning class.
+    hot_files = []
+    for path in sorted(paths):
+        hits = [flag for flag in sorted(carried.get(f"file:{path}", set())) if flag in CONTEXT_SIGNALS]
+        if hits:
+            hot_files.append({"path": path, "signals": hits})
 
     # What to avoid: the epic this bead sits in, measured by how much of that family came back for repair.
     names = set(by_id)
@@ -132,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
         "prior": prior[: options.limit],
         "prior_total": len(prior),
         "would_have_warned": warned,
+        "hot_files": hot_files,
         "family": family,
         "family_beads": family_size,
         "family_rework": family_rework,
@@ -157,6 +163,10 @@ def main(argv: list[str] | None = None) -> int:
             lines.append(f"    {row['bead']} carried {', '.join(row['signals'])}")
     else:
         lines.append("  what would have warned us: nothing - no warning class on this bead's prior art")
+    if hot_files:
+        lines.append("  what to avoid - files other beads keep returning to:")
+        for row in hot_files:
+            lines.append(f"    {row['path']} ({', '.join(row['signals'])})")
     if family:
         share = (100.0 * family_rework / family_size) if family_size else 0.0
         lines.append(f"  what to avoid - family {family}: {family_rework} of {family_size} beads reworked "
