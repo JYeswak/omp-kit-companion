@@ -9,8 +9,9 @@ import { gateEventsPath } from "../extensions/gate-events.ts";
 import { inspectModelLedger, observeWorkingModel, MODEL_JOURNAL_WINDOW_BYTES, MODEL_LEDGER_MAX_FILES, MODEL_LEDGER_MAX_READ_BYTES, MODEL_LEDGER_RETENTION_DAYS, MODEL_LEDGER_MAX_DAY_BYTES, MODEL_LEDGER_MAX_EVENT_BYTES } from "./model-ledger.ts";
 import { renderEnvelope } from "./kitlib/findings.ts";
 import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync, readdirSync, lstatSync, readlinkSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { cpus, loadavg } from "node:os";
 import { createInterface } from "node:readline";
 import { isatty } from "node:tty";
@@ -88,7 +89,7 @@ import { CACHE_NAME, STALE_AFTER_MS, defaultTrackedRepos, pollRepos, readCacheFi
 import { ExternalLiveInputError, runExternalLive, type ExternalLiveInput } from "./external-live.ts";
 import { KNOWN_JOBS, CC_SERVICE_ADAPTER, checkService, checkServiceLinux, defaultRunner, executableFile, installService, installServiceDisabled, installSystemd, installSystemdDisabled, jobReceiptPath, lockedJobCapMs, notifyJobFailure, oversizedOwnLogs, planInstall, plistPath, queryPrint, readInstalledPlist, renderLaunchdPlist, renderSystemdUnits, resolveFleetAdapter, resolveWatchTarget, runLoadWatch, serviceLabel, stableLauncher, serviceHome, superviseScratchJob, systemctlState, systemdTimer, uninstallService, uninstallSystemd, type ServiceCheck, type ServiceJobDef } from "./service.ts";
 import { ccServiceCommand, daemonLiveness, fleetFlushLogPath, fleetWatchConfigPath, jobCodePrefix, launchdLoaded, resolveOperatorCommand, type OperatorCommand, type ServiceProgram } from "./service.ts";
-import { ccStateDir } from "./service.ts";
+import { ccStateDir, scratchRetentionRoot, scratchRetentionWrites } from "./service.ts";
 import { retainOmpSessions } from "./session-retain.ts";
 import { retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
 import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
@@ -2956,8 +2957,13 @@ function readJobFinishedAt(home: string, jobName: string): string | null {
 /** Write a job receipt; false when the state root refuses (caller reports). Three guarded call sites share this shape. */
 function recordJobReceipt(home: string, jobName: string, receipt: Record<string, unknown>): boolean {
 	try {
-		mkdirSync(dirname(jobReceiptPath(home, jobName)), { recursive: true, mode: 0o700 });
-		writeFileSync(jobReceiptPath(home, jobName), `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
+		const path = jobReceiptPath(home, jobName);
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		// A skipped tick from this keeper is not a receipt from a legacy keeper.
+		const persisted = jobName === "scratch-reaper" && !("retention" in receipt) ? { ...receipt, retention: null } : receipt;
+		const json = `${JSON.stringify(persisted)}\n`;
+		if (jobName === "scratch-reaper") atomicReplaceBytes(path, Buffer.from(json), { mode: 0o600, durability: "file" });
+		else writeFileSync(path, json, { mode: 0o600 });
 		return true;
 	} catch {
 		return false;
@@ -4034,6 +4040,8 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 					"Retry the ordinary service run; no scratch work was performed.");
 			}
 			const started = new Date().toISOString();
+			const retentionRoot = dirname(jobReceiptPath(home, job.name)) === jobsDir
+				? scratchRetentionRoot(dirname(jobsDir)) : null;
 			const argv = [process.execPath];
 			if (!import.meta.path.startsWith("/$bunfs/")) argv.push(import.meta.path);
 			argv.push("service", "run", job.name, "--json");
@@ -4057,9 +4065,16 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 								remediation: "Inspect local worker diagnostics; no successful completion is implied." }], verification: "UNVERIFIED" };
 					}
 				}
+				const keeper = readRunClaim(jobsDir, job.name);
+				if (!keeper || keeper.pid !== process.pid || claimIncarnation(keeper) !== bodyVersion)
+					return refusal("SCRATCH_KEEPER_CHANGED", "The scratch keeper changed before its receipt could be published",
+						"The current keeper owns the job receipt; the completed worker's claims were not published.");
+				const retention = status === "COMPLETE" && result.code === 0 && retentionRoot
+					? scratchRetentionWrites(job, retentionRoot, createHash("sha256").update(bodyVersion).digest("hex"), result.data.ledgerRetention)
+					: null;
 				// REAPTIMEOUT1: the in-flight action survives in the receipt, so the next TIMEOUT names its cause.
 				const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: result.code,
-					omp_version: null, status, cap_ms: capMs, interruptedAction: run.lastAction };
+					omp_version: null, status, cap_ms: capMs, interruptedAction: run.lastAction, retention };
 				if (!recordJobReceipt(home, job.name, receipt)) {
 					return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
 						errors: [{ code: "RECEIPT_UNAVAILABLE", message: "Job receipt could not be written to the private state root",

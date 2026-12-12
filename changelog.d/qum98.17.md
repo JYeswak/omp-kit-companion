@@ -1,0 +1,1 @@
+The install check can recognize the exact archive written by the scheduled scratch reaper without trusting other files changed at the same time. It verifies the keeper’s receipt, the watched state root, file contents and identity, and the isolated test’s write fence. Unknown or mismatched writes still fail the check.
