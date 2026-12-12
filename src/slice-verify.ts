@@ -191,9 +191,17 @@ export async function selectOnTree(root: string, seeds: readonly string[], env: 
 }
 
 async function runFile(exportDir: string, file: string, deadlineS: number, env: Record<string, string>, scratchPath: string): Promise<SliceRun> {
+	// SLICEDIRECTPATH1: Bun treats a bare relative argument as a SUBSTRING FILTER, not a path. Measured
+	// 2026-12-12 on bun 1.4.5: `bun test tests/cli/x.test.ts` ran 2 tests across 2 files when a
+	// `nested/tests/cli/x.test.ts` existed, and `bun test ./tests/cli/x.test.ts` ran exactly 1 test in 1
+	// file. A bare argument therefore mixes an unrelated same-suffix file into the base/overlay comparison,
+	// and a requested file that is ABSENT from the base silently borrows that nested file's green instead of
+	// producing no verdict. A `./` prefix makes Bun resolve the argument as one exact path; cwd and the
+	// bunfig preload are unchanged, and the reported `file` stays exactly what the caller asked for.
+	const direct = file.startsWith("/") || file.startsWith("./") ? file : `./${file}`;
 	// No --config flag: bun loads ./bunfig.toml from the cwd on its own, while an
 	// absolute --config path silently runs zero tests (measured 2026-10-27).
-	const argv = ["bun", "test", `--timeout=${BUN_TEST_TIMEOUT_MS}`, "--path-ignore-patterns", "var/agent-tmp/**", file];
+	const argv = ["bun", "test", `--timeout=${BUN_TEST_TIMEOUT_MS}`, "--path-ignore-patterns", "var/agent-tmp/**", direct];
 	const r = await run(argv, { cwd: exportDir, deadline_s: deadlineS, env: { ...env, TMPDIR: scratchPath }, max_output_bytes: 8 * 1024 * 1024 });
 	const out = text(r.stdout) + text(r.stderr);
 	return {
