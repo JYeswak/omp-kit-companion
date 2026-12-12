@@ -254,6 +254,13 @@ test("ci status reads only a fresh cache file", () => {
 	expect(envelope.data.overall).toBe("OK");
 	expect(envelope.data.repos["o/r"]?.runs[0]).toMatchObject({ id: 7, stale: false });
 	expect(readFileSync(join(state, CACHE_NAME), "utf8")).toBe(before);
+
+	const human = runCiStatus(cache, false).child;
+	expect(human.exitCode).toBe(child.exitCode);
+	const humanText = human.stdout.toString();
+	expect(humanText).toContain("OK");
+	expect(humanText).toContain("o/r");
+	expect(humanText).not.toContain("UNAVAILABLE");
 });
 
 test("all-stale ci status is unavailable and exits nonzero", () => {
@@ -269,6 +276,27 @@ test("all-stale ci status is unavailable and exits nonzero", () => {
 	expect(envelope.data.repos["o/stale"]).toMatchObject({ status: "UNAVAILABLE", stale: true,
 		poller_state: "BACKOFF", backoff_reason: "RATE_LIMIT", backoff_until_ms: nowMs + 60_000 });
 	expect(envelope.data.repos["o/stale"]?.age_ms).toBeGreaterThan(STALE_AFTER_MS);
+});
+
+test("all-stale ci status refuses an old successful poll without backoff in JSON and human output", () => {
+	const staleAt = new Date(Date.now() - STALE_AFTER_MS - 1).toISOString();
+	const cache: CiCacheFile = { version: 1, repos: { "o/stale-success": { etag: null,
+		fetched_at: staleAt, last_checked_at: staleAt, source: "poll:200", backoff_until_ms: null,
+		runs: [{ id: 8, name: "CI", branch: "main", sha: "abc", status: "completed", conclusion: "success",
+			created_at: staleAt, updated_at: staleAt, fetched_at: staleAt, source: "poll" }] } } };
+	const json = runCiStatus(cache, true).child;
+	expect(json.exitCode, "an old successful poll without backoff must be unavailable").toBe(3);
+	const data = JSON.parse(json.stdout.toString()).data;
+	expect(data.overall).toBe("UNAVAILABLE");
+	expect(data.repos["o/stale-success"]).toMatchObject({
+		status: "UNAVAILABLE", stale: true, poller_state: "UNKNOWN", backoff_until_ms: null,
+		runs: [{ id: 8, status: "completed", conclusion: "success", stale: true }],
+	});
+
+	const human = runCiStatus(cache, false).child;
+	expect(human.exitCode).toBe(json.exitCode);
+	expect(human.stdout.toString()).toContain("UNAVAILABLE");
+	expect(human.stdout.toString()).toContain("o/stale-success");
 });
 
 test("mixed fresh and stale ci status names the stale repo in JSON and human output", () => {
