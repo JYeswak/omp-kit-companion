@@ -104,8 +104,20 @@ function localClosure(repo: string, root: string): { paths: string[] } | { why: 
 		if (seen.has(item.path)) continue;
 		seen.add(item.path);
 		if (item.depth >= MAX_LOCAL_DEPTH) return { why: `${item.path} nests local uses deeper than ${String(MAX_LOCAL_DEPTH)}, so the gate cannot be proven unmodified` };
-		const file = gitOut(repo, ["show", `origin/main:${item.path}`]);
+		let file = gitOut(repo, ["show", `origin/main:${item.path}`]);
 		if (file.rc !== 0) return { why: `origin/main has no readable ${item.path}` };
+		// `uses: ./dir` names a directory, and `git show` then prints a tree listing. The action itself is
+		// `dir/action.yml` or `dir/action.yaml`; without this the closure would read a listing, see no uses,
+		// and quietly skip a composite action's own steps.
+		if (file.out.trimEnd().split("\n")[0]?.startsWith("tree ") === true) {
+			const candidates = [`${item.path}/action.yml`, `${item.path}/action.yaml`];
+			file = { rc: 1, out: "" };
+			for (const candidate of candidates) {
+				const probe = gitOut(repo, ["show", `origin/main:${candidate}`]);
+				if (probe.rc === 0) { file = probe; seen.add(candidate); break; }
+			}
+			if (file.rc !== 0) return { why: `${item.path} is a directory with no action.yml or action.yaml on origin/main, so the gate cannot be proven unmodified` };
+		}
 		for (const use of usesOf(file.out)) {
 			if (use.kind === "remote") {
 				if (!/^[0-9a-f]{40}$/.test(use.ref))
@@ -152,6 +164,12 @@ function slugOf(repo: string): string | null {
 	const url = gitOut(repo, ["remote", "get-url", "origin"]).out.trim();
 	const match = /github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?$/.exec(url);
 	return match === null ? null : `${match[1]}/${match[2]}`;
+}
+
+/** The run id a check-run's details_url names, matched as a whole path segment: 900 must not match 9001. */
+export function runIdOf(detailsUrl: string): number | null {
+	const match = /\/actions\/runs\/(\d+)(?:\/|$)/.exec(detailsUrl);
+	return match?.[1] === undefined ? null : Number(match[1]);
 }
 
 function stringField(value: unknown, key: string): string | null {
@@ -213,18 +231,40 @@ function dispatchForPath(repo: string, slug: string, sha: string, route: GateRou
 	const newest = matching[0] as RunRow;
 	if (newest.status !== "completed") return { state: "pending", sha, pr: null, url: null, detail: `dispatched run ${String(newest.id)} of ${route.path} is still ${newest.status || "running"}, which outranks an older success`, failed: [] };
 	if (newest.conclusion !== "success") return { state: "red", sha, pr: null, url: null, detail: `dispatched run ${String(newest.id)} of ${route.path} concluded ${newest.conclusion ?? "without a conclusion"}`, failed: [route.path] };
-	const checkRuns = ghApi(repo, `repos/${slug}/commits/${sha}/check-runs`);
-	if (checkRuns === null || checkRuns.rc !== 0) return { state: "unavailable", sha, pr: null, url: null, detail: "gh api could not read check-runs for this commit", failed: [] };
-	let bound: Array<{ name: string; conclusion: string | null; status: string | null }> = [];
-	try {
-		const listed: unknown = JSON.parse(checkRuns.out);
-		for (const raw of listField(listed, "check_runs") ?? []) {
+	// Every check-run for the commit, paged: a partial list would let a cancelled job hide beyond the first page.
+	const bound: Array<{ name: string; conclusion: string | null; status: string | null }> = [];
+	let scanned = 0;
+	let page = 1;
+	for (;;) {
+		const checkRuns = ghApi(repo, `repos/${slug}/commits/${sha}/check-runs?per_page=100&page=${String(page)}`);
+		if (checkRuns === null || checkRuns.rc !== 0) return { state: "unavailable", sha, pr: null, url: null, detail: "gh api could not read check-runs for this commit", failed: [] };
+		let listed: unknown;
+		try {
+			listed = JSON.parse(checkRuns.out);
+		} catch {
+			return { state: "unavailable", sha, pr: null, url: null, detail: "gh api returned check-runs that are not JSON", failed: [] };
+		}
+		const rows = listField(listed, "check_runs");
+		const total = numberField(listed, "total_count");
+		if (rows === null || total === null) return { state: "unavailable", sha, pr: null, url: null, detail: "gh api check-runs omitted check_runs or total_count, so the reading cannot be complete", failed: [] };
+		scanned += rows.length;
+		for (const raw of rows) {
 			const details = stringField(raw, "details_url") ?? "";
-			if (!details.includes(`/actions/runs/${String(newest.id)}`)) continue;
+			if (runIdOf(details) !== newest.id) continue;
 			bound.push({ name: stringField(raw, "name") ?? "check", conclusion: stringField(raw, "conclusion"), status: stringField(raw, "status") });
 		}
-	} catch {
-		return { state: "unavailable", sha, pr: null, url: null, detail: "gh api returned check-runs that are not JSON", failed: [] };
+		if (rows.length === 0) break;
+		page++;
+		if (page > 100) return { state: "unavailable", sha, pr: null, url: null, detail: "check-runs did not fit in 100 pages, so the reading cannot be complete", failed: [] };
+	}
+	// The complete list is proved by the count, not by the loop ending: a short page with more total is refused.
+	{
+		const first = ghApi(repo, `repos/${slug}/commits/${sha}/check-runs?per_page=100&page=1`);
+		if (first === null || first.rc !== 0) return { state: "unavailable", sha, pr: null, url: null, detail: "gh api could not re-read check-runs to prove completeness", failed: [] };
+		let total: number | null = null;
+		try { total = numberField(JSON.parse(first.out), "total_count"); } catch { total = null; }
+		if (total === null) return { state: "unavailable", sha, pr: null, url: null, detail: "gh api check-runs omitted total_count", failed: [] };
+		if (scanned !== total) return { state: "unavailable", sha, pr: null, url: null, detail: `read ${String(scanned)} of ${String(total)} check-runs, so the verdict would rest on a partial list`, failed: [] };
 	}
 	if (bound.length === 0) return { state: "pending", sha, pr: null, url: null, detail: `dispatched run ${String(newest.id)} has no check-run linking it to ${sha.slice(0, 12)}`, failed: [] };
 	// Every job bound to the run decides: one cancelled, failed or skipped job is not a green run.

@@ -301,7 +301,9 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 	if (routes.kind === "unavailable")
 		return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: routes.why, failed: [] };
 	const headBranch = typeof parsed.headRefName === "string" ? parsed.headRefName : null;
-	if (routes.kind === "routes" && routes.routes.some((route) => route.kind === "dispatch")) {
+	// EVERY declared workflow is judged by its own route, whether the declaration is all-PR, all-dispatch or
+	// mixed: reading only the first name let a second declared workflow go unread.
+	if (routes.kind === "routes") {
 		const perRoute = routes.routes.map((route) => route.kind === "dispatch"
 			? dispatchVerdict(repo, sha, route, found.pr, found.url, headBranch)
 			: rollupVerdict(repo, sha, found.pr, found.url, route.workflow));
