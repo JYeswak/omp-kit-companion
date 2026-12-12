@@ -5468,8 +5468,12 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 		const stored = globalForRoot === null ? storedForRoot
 			: storedForRoot === null ? globalForRoot : (globalForRoot > storedForRoot ? globalForRoot : storedForRoot);
 		const position = stored === null ? null : stored.slice(root.length + 1);
-		const [positionParent, ...positionRest] = position === null ? [] : [position.split("/")[0]!, position.split("/").slice(1).join("/")];
-		const positionChild = positionRest.length > 0 && positionRest[0] !== "" ? positionRest[0]! : null;
+		const parts = position === null ? [] : position.split("/");
+		const positionParent = parts[0];
+		// Only a position with a separator is inside a child list. A bare name means "resume after it"; a
+		// trailing slash (`<parent>/`) names the child list from the start, because the parent was judged but
+		// the budget ran out before its first child.
+		const positionChild = parts.length > 1 ? parts.slice(1).join("/") : null;
 		const afterName = (list: readonly string[], name: string | null): number => {
 			if (name === null) return 0;
 			const after = list.findIndex(entry => entry > name);
@@ -5484,12 +5488,14 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 		const from = insideParent >= 0 ? insideParent : afterName(names, positionParent ?? null);
 		for (const name of names.slice(from)) {
 			const dir = join(root, name);
-			if (unvisited > 0 || stopped() || started >= budget) { noteUnvisited(dir, root); continue; }
-			started++;
+			// Re-reading a parent whose children are pending is a peek, not new work: it consumes no budget
+			// and is allowed after the budget is spent, or a budget of 1 could never get past the parent.
+			const peek = name === positionParent && positionChild !== null && started >= budget;
+			if (unvisited > 0 || stopped() || (!peek && started >= budget)) { noteUnvisited(dir, root); continue; }
+			if (!peek) started++;
 			// The parent we are resuming inside is judged (and measured) again; its children start after the
 			// stored child name, so the sequence advances even when the budget is smaller than the children.
 			const resumeChild = name === positionParent ? positionChild : null;
-			const advance = cursor;
 			cursor = dir;
 			rootCursor.set(root, dir);
 			visit(dir, root);
@@ -5497,6 +5503,10 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 			// The same stream finds immediate nested work dirs; no second scan of wide session dirs.
 			if (measuredPath === dir) {
 				const children = [...(measurement?.nested ?? [])].sort();
+				// A dir with nested work dirs is a container: the budget belongs to the children, not the
+				// container. Without this refund a budget of 1 spends itself on the parent and its children
+				// can never be judged (the reviewer's budget-1 reproduction).
+				if (children.length > 0) started--;
 				const childFrom = resumeChild === null ? 0 : afterName(children, resumeChild);
 				let cutOff = false;
 				for (const child of children.slice(childFrom)) {
@@ -5507,10 +5517,14 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 					rootCursor.set(root, childDir);
 					visit(childDir, root, false);
 				}
-				// Cut off before any child was judged: hold at the previous position so this parent is
-				// revisited. Cut off after some children: the cursor is already the last judged child, and
-				// the next pass resumes after it.
-				if (cutOff && cursor === dir) cursor = advance;
+				// Cut off before any child was judged: store the parent with a trailing slash, so the next
+				// pass peeks it and starts the child list. Cut off after some children: the cursor is the
+				// last judged child and the next pass resumes after it. Both positions must be stored for
+				// the root too, or the per-root cursor resumes after the parent and skips its children.
+				if (cutOff && cursor === dir) {
+					cursor = `${dir}/`;
+					rootCursor.set(root, cursor);
+				}
 			}
 		}
 	}

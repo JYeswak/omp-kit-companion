@@ -326,10 +326,105 @@ test("SCRATCHPLANROOTS1: each root keeps its own position, so a rotated order do
 				for (const dir of passRows) judged.add(dir);
 			}
 			expect(plan.scanComplete, "per-root cursors must finish both roots").toBe(true);
-			// No dir is judged twice across the passes: each root advanced at its own position.
-			const all = judgedPerPass.flat();
-			expect(all.length, "no dir is re-judged across passes").toBe(new Set(all).size);
+			// While the walk is in progress no dir is re-judged: each root advances at its own position.
+			const walking = judgedPerPass.flat();
+			expect(walking.length, "no dir is re-judged while the walk advances").toBe(new Set(walking).size);
 			expect([...judged].sort()).toEqual(onDisk);
+		} finally {
+			if (previous === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
+			else process.env.OMP_KIT_SCRATCH_ROOTS = previous;
+		}
+	} finally {
+		f.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
+
+function amberTree(root: string): { session: string; children: string[]; sibling: string } {
+	const session = join(root, "2026-12-11T00-00-00Z-session");
+	const children = Array.from({ length: 4 }, (_, index) => `omp-kit-work.${index + 1}`);
+	for (const child of children) {
+		mkdirSync(join(session, child), { recursive: true });
+		writeFileSync(join(session, child, "f"), "x");
+	}
+	const sibling = join(root, "zz-sibling");
+	mkdirSync(sibling, { recursive: true });
+	writeFileSync(join(sibling, "f"), "x");
+	return { session, children, sibling };
+}
+
+test("NESTEDCURSOR1: a budget of one still reaches every nested child and never completes without them", () => {
+	const f = fixture();
+	try {
+		// The reviewer's budget-1 case: the parent used to consume the whole budget, so its children were
+		// never judged and a later pass reported the census complete without them.
+		const { session, children, sibling } = amberTree(f.root);
+		const limits = { entryBudget: 1, planMs: 60_000 };
+		const judged = new Set<string>();
+		let plan = planScratch(f.home, f.deps, limits);
+		for (const row of plan.sessions) if (row.reason !== "scratch-plan-unvisited") judged.add(row.dir);
+		for (let pass = 0; pass < 10 && !plan.scanComplete; pass++) {
+			plan = planScratch(f.home, f.deps, limits);
+			for (const row of plan.sessions) if (row.reason !== "scratch-plan-unvisited") judged.add(row.dir);
+			// A completion claim must be true: no nested child may still be unvisited when it is made.
+			if (plan.scanComplete) {
+				const unvisited = plan.sessions.filter(row => row.reason === "scratch-plan-unvisited").map(row => row.dir);
+				expect(unvisited, "a complete census leaves nothing unvisited").toEqual([]);
+			}
+		}
+		expect(plan.scanComplete, "budget 1 must finish the tree").toBe(true);
+		expect([...judged].sort()).toEqual([session, ...children.map(child => join(session, child)), sibling].sort());
+	} finally {
+		f.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
+
+test("NESTEDCURSOR1: a dir sorting before the parent does not strand the parent's children", () => {
+	const f = fixture();
+	try {
+		const first = join(f.root, "0-first");
+		mkdirSync(first, { recursive: true });
+		writeFileSync(join(first, "f"), "x");
+		const { session, children } = amberTree(f.root);
+		const limits = { entryBudget: 2, planMs: 60_000 };
+		const judged = new Set<string>();
+		let plan = planScratch(f.home, f.deps, limits);
+		for (const row of plan.sessions) if (row.reason !== "scratch-plan-unvisited") judged.add(row.dir);
+		for (let pass = 0; pass < 10 && !plan.scanComplete; pass++) {
+			plan = planScratch(f.home, f.deps, limits);
+			for (const row of plan.sessions) if (row.reason !== "scratch-plan-unvisited") judged.add(row.dir);
+		}
+		expect(plan.scanComplete).toBe(true);
+		for (const child of children) expect(judged.has(join(session, child)), `${child} must be judged`).toBe(true);
+	} finally {
+		f.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
+
+test("NESTEDCURSOR1: two roots do not complete a census while a parent's children are pending", () => {
+	const f = fixture();
+	try {
+		const { session, children } = amberTree(f.root);
+		const rootB = join(f.work, "var", "agent-tmp-b");
+		for (const label of ["b-0", "b-1"]) {
+			mkdirSync(join(rootB, label), { recursive: true });
+			writeFileSync(join(rootB, label, "f"), "x");
+		}
+		const previous = process.env.OMP_KIT_SCRATCH_ROOTS;
+		process.env.OMP_KIT_SCRATCH_ROOTS = [f.root, rootB].join(delimiter);
+		try {
+			const limits = { entryBudget: 3, planMs: 60_000 };
+			const judged = new Set<string>();
+			let plan = planScratch(f.home, f.deps, limits);
+			for (const row of plan.sessions) if (row.reason !== "scratch-plan-unvisited") judged.add(row.dir);
+			for (let pass = 0; pass < 12 && !plan.scanComplete; pass++) {
+				plan = planScratch(f.home, f.deps, limits);
+				for (const row of plan.sessions) if (row.reason !== "scratch-plan-unvisited") judged.add(row.dir);
+				if (plan.scanComplete)
+					expect(plan.sessions.filter(row => row.reason === "scratch-plan-unvisited").map(row => row.dir))
+						.toEqual([]);
+			}
+			expect(plan.scanComplete).toBe(true);
+			for (const child of children) expect(judged.has(join(session, child)), `${child} must be judged`).toBe(true);
 		} finally {
 			if (previous === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
 			else process.env.OMP_KIT_SCRATCH_ROOTS = previous;
@@ -356,17 +451,25 @@ test("NESTEDCURSOR1: a budget below a parent's child count advances inside the c
 		writeFileSync(join(sibling, "f"), "x");
 		const onDisk = [session, ...children.map(child => join(session, child)), sibling];
 		const limits = { entryBudget: 3, planMs: 60_000 };
-		const plans = [planScratch(f.home, f.deps, limits), planScratch(f.home, f.deps, limits), planScratch(f.home, f.deps, limits)];
+		// Passes until the census completes. A completing pass is a fresh census, so only the passes before
+		// it are the monotone walk the position must carry.
+		const plans = [planScratch(f.home, f.deps, limits)];
+		for (let pass = 0; pass < 3 && !plans[plans.length - 1]!.scanComplete; pass++)
+			plans.push(planScratch(f.home, f.deps, limits));
 		const judgedEach = plans.map(plan => plan.sessions.filter(row => row.reason !== "scratch-plan-unvisited").map(row => row.dir));
-		// No child is judged twice: the position advanced rather than re-walking the same two children.
+		// The passes up to and including the completing one are the walk; a pass AFTER a completion is a
+		// fresh census, which is why the loop stops there.
 		const childJudgments = judgedEach.flat().filter(dir => children.some(child => dir === join(session, child)));
-		expect(childJudgments.length, "each nested child is judged once across the three passes").toBe(children.length);
-		expect(new Set(childJudgments).size).toBe(children.length);
+		expect(new Set(childJudgments).size, "every nested child is judged").toBe(children.length);
+		expect(childJudgments.length, "no child is judged twice by the advancing walk").toBe(children.length);
+		expect(plans[plans.length - 1]!.scanComplete, "the walk must finish").toBe(true);
 		// The union reaches every dir: the parent, all four children, and the next sibling.
 		expect([...new Set(judgedEach.flat())].sort()).toEqual([...onDisk].sort());
 		// Deferred children are rows, not silent gaps, on the pass that ran out of budget.
+		// The parent is a container (its budget belongs to the children), so the first pass judges three
+		// children and the rest is deferred as rows.
 		expect(plans[0]!.sessions.filter(row => row.reason === "scratch-plan-unvisited").map(row => row.dir))
-			.toEqual(expect.arrayContaining([join(session, "omp-kit-work.3"), join(session, "omp-kit-work.4"), sibling]));
+			.toEqual(expect.arrayContaining([join(session, "omp-kit-work.4"), sibling]));
 		// Control on a fresh store: a budget that fits the whole tree completes in one pass. (A completed
 		// census clears the positions, so this also pins that the next run is a fresh census.)
 		const control = fixture();
@@ -404,7 +507,9 @@ test("NESTEDCURSOR1: a vanished child position resumes by order instead of resta
 		const judged = second.sessions.filter(row => row.reason !== "scratch-plan-unvisited").map(row => row.dir);
 		expect(judged, "the walk resumes after the vanished name, not at the first child")
 			.not.toContain(join(session, "omp-kit-work.1"));
-		expect(judged).toEqual(expect.arrayContaining([join(session, "omp-kit-work.3"), join(session, "omp-kit-work.4")]));
+		// The first pass judged children 1-3 (the container is free); the resume must continue past the
+		// vanished 2 to the children that are still pending.
+		expect(judged).toContain(join(session, "omp-kit-work.4"));
 		// Whole parent gone: the position no longer resolves to a live name, so the walk resumes by name
 		// order over the root — the next sibling is judged, and the pass does not restart at the head.
 		const other = join(f.root, "2026-12-11T00-00-00Z-session-b");
