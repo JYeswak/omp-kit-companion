@@ -34,10 +34,21 @@ test("release.yml has only a manual trigger and defaults to local-attest", () =>
 	expect(mode.options).toEqual(["local-attest", "ci-pipeline"]);
 });
 
-test("every pipeline job requires the explicit ci-pipeline mode; attest-local requires local-attest", () => {
+test("SPDXMODE1: pipeline jobs require explicit ci-pipeline; post-publication SPDX is a local-attest leaf", () => {
 	const jobs = Object.entries(release.jobs);
 	expect(jobs.length).toBeGreaterThan(5);
+	const spdx = release.jobs["attest-spdx"]!;
+	expect(spdx.needs).toBe("attest-local");
+	expect(spdx.if).toBe([
+		"inputs.mode == 'local-attest'",
+		"needs.attest-local.result == 'success'",
+		"needs.attest-local.outputs.release_id != ''",
+		"needs.attest-local.outputs.spdx_subjects != ''",
+	].join(" && "));
+	expect(spdx.permissions).toEqual({ contents: "read", "id-token": "write", attestations: "write" });
 	for (const [name, job] of jobs) {
+		expect([job.needs].flat()).not.toContain("attest-spdx");
+		if (name === "attest-spdx") continue;
 		if (name === "attest-local") expect(job.if).toStartWith("inputs.mode == 'local-attest' &&");
 		else if (name === "dispatch-long") {
 			expect(job.if).toStartWith("inputs.mode == 'local-attest' && needs.attest-local.result == 'success'");
@@ -46,8 +57,6 @@ test("every pipeline job requires the explicit ci-pipeline mode; attest-local re
 			expect(job.permissions).toEqual({ contents: "read", actions: "write" });
 		} else expect(job.if ?? "").toContain("inputs.mode == 'ci-pipeline' &&");
 	}
-	// The negative control: a job without the gate fails the same check.
-	expect("github.event.repository.private == false").not.toContain("inputs.mode == 'ci-pipeline' &&");
 });
 
 test("attest-local verifies the draft and the consumer policy before it publishes", () => {
