@@ -149,6 +149,15 @@ beforeAll(async () => {
 		const extracted = await releaseProcess(["tar", "-xf", sourceArchive, "-C", archived], { stdout: "pipe", stderr: "pipe", deadline_s: fixtureDeadlineS(120) });
 		expect(extracted.exitCode, extracted.stderr.toString()).toBe(0);
 	}
+	// plant-parent.sh selects the immutable parent module. Substitute it only in
+	// this owned test export so the normal package command exercises that module.
+	const packagerModule = process.env.PACKAGER_MODULE;
+	if (packagerModule !== undefined) {
+		if (!lstatSync(packagerModule).isFile()) throw new Error("PACKAGER_MODULE_NOT_FILE");
+		const target = join(archived, "scripts", "package-release.ts");
+		chmodSync(target, (lstatSync(target).mode & 0o777) | 0o200);
+		copyFileSync(packagerModule, target);
+	}
 	expect(existsSync(join(archived, "MANIFEST.tsv"))).toBe(false);
 	const sourceBefore = sourceTree(archived, "freeze");
 	const built = await releaseProcess(["sh", join(archived, "scripts", "package-release.sh"), "--version", "1.2.3", "--platform", key, "--out", output], { cwd: output, env: { ...process.env, OMP_KIT_TEST_WORK_ROOT: output, TMPDIR: output }, stdout: "pipe", stderr: "pipe", deadline_s: fixtureDeadlineS(120) });
