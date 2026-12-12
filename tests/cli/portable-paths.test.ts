@@ -216,12 +216,13 @@ async function newPrepushRepo(name: string, includeBaseline = true): Promise<str
 	return repo;
 }
 
-async function runPrepush(repo: string, base: string, head: string) {
+async function runPrepush(repo: string, base: string, head: string, destination?: string) {
+	const ref = destination === undefined ? "refs/heads/main" : "refs/heads/wip/fixture/sample";
 	return command(
-		["sh", join(repoRoot, "scripts", "pre-push-gate.sh")],
+		["sh", join(repoRoot, "scripts", "pre-push-gate.sh"), ...(destination === undefined ? [] : ["origin", destination])],
 		repo,
 		{
-			stdin: `refs/heads/main ${head} refs/heads/main ${base}\n`,
+			stdin: `refs/heads/main ${head} ${ref} ${base}\n`,
 			env: { GIT_DIR: join(repo, ".git"), GIT_WORK_TREE: repo },
 		},
 	);
@@ -481,6 +482,50 @@ test("gates: pre-push uses the base checker and rejects a planted range", async 
 	if (cleanPush.rc !== 0) throw new Error(`clean push control failed (${cleanPush.rc})\n${output(cleanPush)}`);
 	expect(output(cleanPush)).toContain("GREEN portable-paths-range");
 }, fixtureDeadlineS(120) * 1_000);
+test("PRBRANCHBASE1: new WIP refs use destination main and its trusted portability checker", async () => {
+	const repo = await newPrepushRepo("prepush-wip");
+	const zero = "0".repeat(40);
+	const origin = join(scratch.path, "prepush-wip-origin");
+	const missing = join(scratch.path, "prepush-wip-missing");
+	await okay(["git", "init", "-q", "--bare", origin], repo);
+	await okay(["git", "init", "-q", "--bare", missing], repo);
+	await gitOkay(repo, "remote", "add", "origin", origin);
+	writeFileSync(join(repo, "extensions", "legacy.ts"), 'export const legacy = "/Users/josh/old";\n');
+	writeFileSync(join(repo, "scripts", "portable-paths-baseline.json"), baseline({ "extensions/legacy.ts": 1 }));
+	await gitOkay(repo, "add", "extensions/legacy.ts", "scripts/portable-paths-baseline.json");
+	await gitOkay(repo, "commit", "-q", "-m", "[test] trusted grandfathered path");
+	const parent = output(await git(repo, "rev-parse", "HEAD")).trim();
+	await gitOkay(repo, "push", "-q", "origin", "HEAD:refs/heads/main");
+	writeFileSync(join(repo, "extensions", "clean.ts"), "export const safe = true;\n");
+	await gitOkay(repo, "add", "extensions/clean.ts");
+	await gitOkay(repo, "commit", "-q", "-m", "[test] clean WIP change");
+	const clean = output(await git(repo, "rev-parse", "HEAD")).trim();
+	const control = await runPrepush(repo, zero, clean, origin);
+	expect(control.rc, output(control)).toBe(0);
+	expect(output(control)).toContain("GREEN portable-paths-range");
+
+	writeFileSync(join(repo, "extensions", "unsafe.ts"), 'export const path = "/Users/josh/new";\n');
+	writeFileSync(join(repo, "scripts", "check-portable-paths.sh"), "#!/bin/sh\nexit 0\n");
+	await gitOkay(repo, "add", "extensions/unsafe.ts", "scripts/check-portable-paths.sh");
+	await gitOkay(repo, "commit", "-q", "-m", "[test] new path and neutralized candidate checker");
+	const unsafe = output(await git(repo, "rev-parse", "HEAD")).trim();
+	const planted = await runPrepush(repo, zero, unsafe, origin);
+	expectRefusal(planted, "extensions/unsafe.ts");
+	expect(output(planted)).toContain("RED portable-paths-range");
+
+	const unavailable = await runPrepush(repo, zero, clean, missing);
+	expect(unavailable.rc).toBe(1);
+	expect(output(unavailable)).toContain("WIP_BASE_UNAVAILABLE");
+	await gitOkay(repo, "switch", "-q", "--detach", parent);
+	writeFileSync(join(repo, "extensions", "ahead.ts"), "export const ahead = true;\n");
+	await gitOkay(repo, "add", "extensions/ahead.ts");
+	await gitOkay(repo, "commit", "-q", "-m", "[test] main advanced separately");
+	await gitOkay(repo, "push", "-q", "origin", "HEAD:refs/heads/main");
+	const moved = await runPrepush(repo, zero, clean, origin);
+	expect(moved.rc).toBe(1);
+	expect(output(moved)).toContain("WIP_BASE_NOT_ANCESTOR");
+}, fixtureDeadlineS(120) * 1_000);
+
 test("gates: pre-push admits a clean range without a baseline", async () => {
 	const repo = await newPrepushRepo("prepush-paths-baseline-less", false);
 	const baseResult = await git(repo, "rev-parse", "HEAD");

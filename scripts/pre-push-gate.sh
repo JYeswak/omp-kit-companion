@@ -146,8 +146,25 @@ case "${remote_ref:-}" in
 		fi
 		;;
 esac
-case "${remote_sha:-}" in
-	0000000000000000000000000000000000000000|'')
+case "${remote_ref:-}:${remote_sha:-}" in
+	refs/heads/wip/*:"$ZERO40")
+		# PRBRANCHBASE1: a new WIP ref has no old OID. Judge against the exact push
+		# destination's main, not a tracking ref, root commit, or candidate policy.
+		push_destination=${2:-${1:-origin}}
+		hook_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+		if ! main_advertisement=$(cd "$hook_dir" && GIT_TERMINAL_PROMPT=0 PYTHONPATH='' python3 -B -m pysafe run --timeout 8 -- \
+			git -C "$ROOT" ls-remote --exit-code --refs -- "$push_destination" refs/heads/main 2>/dev/null); then
+			printf 'pre-push-gate: WIP_BASE_UNAVAILABLE: cannot read destination main; nothing was pushed\n' >&2
+			exit 1
+		fi
+		base_ref=$(printf '%s\n' "$main_advertisement" |
+			awk -F '\t' 'NF == 2 && $2 == "refs/heads/main" && length($1) == 40 && $1 ~ /^[0-9a-f]+$/ { print $1 }')
+		if [ -z "$base_ref" ] || ! git -C "$ROOT" merge-base --is-ancestor "$base_ref" "$local_sha" 2>/dev/null; then
+			printf 'pre-push-gate: WIP_BASE_NOT_ANCESTOR: fetch destination main and rebase the candidate before opening this branch\n' >&2
+			exit 1
+		fi
+		;;
+	*:"$ZERO40"|*:)
 		base=$(git -C "$ROOT" rev-list --max-parents=0 "$local_sha" | tail -n 1)
 		if git -C "$ROOT" cat-file -e "$base^" 2>/dev/null; then base_ref=$base; else base_ref=; fi
 		;;
