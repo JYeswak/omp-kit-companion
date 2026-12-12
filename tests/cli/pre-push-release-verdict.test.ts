@@ -50,7 +50,8 @@ function fixture(plant?: { path: string; from: string; to: string }) {
 	const manifestSha = createHash("sha256").update(readFileSync(join(work, ".github/release-test-tiers.json"))).digest("hex");
 	const pass = { result: "PASS", long_tier_manifest_sha256: manifestSha };
 	mkdirSync(join(work, "tests/cli"), { recursive: true });
-	const suite = "tests/cli/smoke.test.sh";
+	// This nested judge uses a declared local slot; remote placement is tested separately.
+	const suite = "tests/cli/br-create-guard-lockfd.test.sh";
 	writeFileSync(join(work, suite), "#!/bin/sh\necho fixture-judged\n");
 	writeFileSync(join(bin, "omp-kit"), `#!/bin/sh
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
