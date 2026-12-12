@@ -291,6 +291,13 @@ def main() -> int:
                          sort_keys=False) if options.json else "")
         return 1 if failed else 0
     if options.measure:
+        # `--measure` is corpus-wide: it scores every defect in the story. `--bead` is one bead. The two
+        # together used to print the corpus numbers and silently ignore the bead, so `--bead A --measure` and
+        # `--bead B --measure` returned identical output and a caller could read it as A's rate. Refuse the
+        # combination by name rather than answer a question nobody asked.
+        if options.bead:
+            parser.error("--measure reports the whole corpus and --bead names one bead; "
+                         "pass one or the other (a per-bead figure is not computed)")
         payload = measure(options.repo, story, signals)
     elif options.bead:
         payload = card(options.repo, story, signals, options.bead, options.limit)
