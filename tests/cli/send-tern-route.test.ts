@@ -105,10 +105,9 @@ function ternFixture(opts: TernFixtureOpts = {}): { io: TernObserverIo; taken: {
 	let pendingPrompt: string | null = null;
 	// Raw wire text: Tern emits block ids as bare JSON numbers (past 2^53), so the fixture splices the
 	// exact decimal digits, never a JS number (JSON.stringify(9374096836001793) emits ...792).
-	const clients = '"clients":[{"kind":"window","window":"2","identity":{"hops":[{"method":"local"}]}}]';
-	const inspect = (scoped: boolean) => scoped && listSession
-		? `{${clients},"sessions":[{"id":7,"name":${JSON.stringify(session)},"tabs":[{"blocks":[{"id":${paneId},"exited":${JSON.stringify(exited)}}]}]}],"panes":[{"pane":${paneId},"cwd":${JSON.stringify(repo)},"working":${JSON.stringify(working)},"exited":${JSON.stringify(exited)},"omp_session_file":${JSON.stringify(sessionFile)}}]}`
-		: `{${clients},"sessions":[],"panes":[]}`;
+	const inspect = () => listSession
+		? `{"sessions":[{"id":7,"name":${JSON.stringify(session)},"tabs":[{"blocks":[{"id":${paneId},"exited":${JSON.stringify(exited)}}]}]}],"panes":[{"pane":${paneId},"cwd":${JSON.stringify(repo)},"working":${JSON.stringify(working)},"exited":${JSON.stringify(exited)},"omp_session_file":${JSON.stringify(sessionFile)}}]}`
+		: `{"sessions":[],"panes":[]}`;
 	const process = `{"pane":${paneId},"foreground":{"argv":["omp"],"pid":1234,"cwd":${JSON.stringify(repo)},"name":"omp"}}`;
 	const io: TernObserverIo = {
 		run(argv) {
@@ -145,7 +144,7 @@ function ternFixture(opts: TernFixtureOpts = {}): { io: TernObserverIo; taken: {
 					: { code: 1, out: "" };
 			}
 			if (argv.includes("process")) return { code: 0, out: process };
-			if (argv.includes("inspect")) return { code: 0, out: inspect(argv.includes("--window")) };
+			if (argv.includes("inspect")) return { code: 0, out: inspect() };
 			return { code: 1, out: "" };
 		},
 		readSessionFile(path) {

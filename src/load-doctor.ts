@@ -7,7 +7,6 @@ import { runSync } from "./kitlib/run.ts";
 import { normalizeStart } from "./kitlib/proc.ts";
 import { readTernForegroundSync } from "./plane-tern.ts";
 import { listPaneSessionRows } from "./seat-from-session.ts";
-import { inspectTernWindow } from "./tern-window.ts";
 
 export type LoadVerdict = "OK" | "CONTENDED";
 export type MemoryPressureLevel = "normal" | "warn" | "critical" | "unknown";
@@ -80,12 +79,7 @@ function collectTernPanes(processes: readonly LoadProcess[], probe: TernLoadProb
 		const remainingS = (deadline - performance.now()) / 1_000;
 		return remainingS > 0 ? probe(argv, Math.min(remainingS, 0.4)) : "";
 	};
-	const inspected = inspectTernWindow(argv => {
-		const out = query(argv);
-		return { code: out ? 0 : 1, out };
-	});
-	if (!inspected.ok || inspected.snapshot.code !== 0) return [];
-	const rows = listPaneSessionRows(inspected.snapshot.out);
+	const rows = listPaneSessionRows(query(["tern", "inspect", "--json"]));
 	const startedByPid = new Map(processes.map(item => [item.pid, item.start_time]));
 	const panes: LoadPane[] = [];
 	for (const { paneId } of rows) {
@@ -93,7 +87,7 @@ function collectTernPanes(processes: readonly LoadProcess[], probe: TernLoadProb
 		const result = readTernForegroundSync({ run(argv) {
 			const out = query(argv);
 			return { code: out ? 0 : 1, out };
-		} }, paneId, inspected.prefix);
+		} }, paneId);
 		if (result.status !== "FOUND") continue;
 		const { pid, cwd, agentName, started } = result.foreground;
 		const sampled = startedByPid.get(pid);

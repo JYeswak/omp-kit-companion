@@ -83,9 +83,7 @@ function ternFixture(opts: { overCap?: boolean; boundedReader?: boolean } = {}):
 		journal += entry;
 		appendFileSync(sessionFile, entry);
 	};
-	const clients = [{ kind: "window", window: "2", identity: { hops: [{ method: "local" }] } }];
-	const discovery = JSON.stringify({ clients, sessions: [], panes: [] });
-	const inspect = JSON.stringify({ clients, sessions: [{ id: 7, name: "omp-test", tabs: [{ blocks: [{ id: paneId }] }] }],
+	const inspect = JSON.stringify({ sessions: [{ id: 7, name: "omp-test", tabs: [{ blocks: [{ id: paneId }] }] }],
 		panes: [{ pane: paneId, cwd: repo, working: false, exited: null, omp_session_file: sessionFile }] });
 	const proc = JSON.stringify({ pane: paneId, foreground: { argv: ["omp"], pid: 1234, cwd: repo, name: "omp" } });
 	const io: TernObserverIo = {
@@ -103,7 +101,7 @@ function ternFixture(opts: { overCap?: boolean; boundedReader?: boolean } = {}):
 			if (argv[0] === "/bin/ps") return { code: 0, out: "Mon Oct 20 02:00:00 2026 omp AGENT_NAME=FixtureSeat" };
 			if (argv[0] === "am") return { code: 0, out: JSON.stringify({ agent_name: "FixtureSeat", pane_id: `tern:${paneId}`, project_key: resolve(repo), binding: "verified-live" }) };
 			if (argv.includes("process")) return { code: 0, out: proc };
-			if (argv.includes("inspect")) return { code: 0, out: argv.includes("--window") ? inspect : discovery };
+			if (argv.includes("inspect")) return { code: 0, out: inspect };
 			if (argv.includes("capture")) return { code: 0, out: "" };
 			return { code: 1, out: "" };
 		},
@@ -136,8 +134,6 @@ test("NATIVESEND1 TERNADDR1: no window key uses native ask and journal consumpti
 	expect(got).toMatchObject({ status: "OK", code: "PROVEN", sends: 1, drop_path: null });
 	expect(got.offset).toBeGreaterThan(0);
 	expect(fx.taken.luaDispatches).toBe(1);
-	const turn = fx.taken.runs.find(argv => argv.includes("lua"));
-	expect(turn?.slice(1, 3)).toEqual(["--window", "2"]);
 	expect(fx.taken.runs.some(argv => argv.includes("paste") || argv.includes("keys"))).toBe(false);
 	expect(readdirSync(dir)).toEqual([]);
 });

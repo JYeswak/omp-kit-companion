@@ -9,8 +9,7 @@ import type { AdmissionInput } from "./actuator-admission.ts";
 import { paneRunsShell, refuseShellPayload } from "./send-payload-guard.ts";
 import { paneIsBusy } from "./fleet-watch.ts";
 import { defaultTernIo, discoverTernSeatFromInspection, identifyTernSeat, observeTernSeat, parseSessionView, readSessionView,
-	resolveDaemonSocket, resolveTernWindow, sessionViewOfText, SESSION_TAIL_WINDOW_BYTES, ternPaneId, ternWindowArgv } from "./plane-tern.ts";
-import { inspectTernWindow, type WindowInspect } from "./tern-window.ts";
+	resolveDaemonSocket, sessionViewOfText, SESSION_TAIL_WINDOW_BYTES, ternPaneId } from "./plane-tern.ts";
 import type { SessionJournalView, TernObserveOptions, TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { parsePsStart } from "./scratch.ts";
@@ -698,22 +697,21 @@ export async function proveTernCliSend(input: {
 	if (beads.required) return refuse("BEAD_REQUIRED", beads.detail, beads.bead_ids, beads.no_bead_reason);
 	const io = input.io ?? defaultTernIo();
 	const env = input.env ?? process.env;
-	let windowKey = input.windowKey?.trim() ?? "";
+	const windowKey = input.windowKey?.trim() ?? "";
 	let session = input.session.trim();
 	let targetCwd = cwd.trim();
 	if (!session || !targetCwd) {
 		const socket = resolveDaemonSocket(env);
-		let inspected: WindowInspect;
+		const window = windowKey ? ["--window", windowKey] : [];
+		let inspection: { code: number; out: string };
 		try {
-			inspected = inspectTernWindow(argv => io.run(argv, socket === null ? undefined : { TERN_DAEMON_SOCKET: socket }), env, "tern", windowKey);
+			inspection = io.run(["tern", ...window, "inspect", "--json"], socket === null ? undefined : { TERN_DAEMON_SOCKET: socket });
 		} catch {
 			return refuse("OBSERVATION_UNKNOWN", "Tern inspect failed while resolving an unconfigured target; zero sends", beads.bead_ids, beads.no_bead_reason);
 		}
-		if (!inspected.ok) return refuse(inspected.code, `${inspected.reason}; zero sends`, beads.bead_ids, beads.no_bead_reason);
-		if (inspected.snapshot.code !== 0)
+		if (inspection.code !== 0)
 			return refuse("OBSERVATION_UNKNOWN", "Tern inspect failed while resolving an unconfigured target; zero sends", beads.bead_ids, beads.no_bead_reason);
-		windowKey = inspected.prefix[2] ?? windowKey;
-		const discovery = discoverTernSeatFromInspection(inspected.snapshot.out, input.pane, { cwd: targetCwd, windowKey });
+		const discovery = discoverTernSeatFromInspection(inspection.out, input.pane, { cwd: targetCwd, windowKey });
 		if (discovery.status !== "FOUND")
 			return refuse(discovery.status === "REFUSED" ? discovery.code : "OBSERVATION_UNKNOWN", discovery.reason, beads.bead_ids, beads.no_bead_reason);
 		session ||= discovery.seat.session;
@@ -1752,17 +1750,7 @@ export async function deliverToTernSeat(input: {
 				return fail(held.code, held.detail);
 			}
 		}
-		const env = input.env ?? process.env;
-		let windowArgs = windowKey ? ["--window", windowKey] : [];
-		if (!windowKey && !env.TERN_PANE && env.TERN_WINDOW_KEY === undefined) {
-			const scoped = resolveTernWindow(input.seat, input.io, env);
-			if (!scoped.ok) {
-				try { rmSync(pendingPath, { force: true }); } catch {}
-				return fail(scoped.code, `${scoped.reason}; zero sends`);
-			}
-			windowArgs = ternWindowArgv(scoped);
-		}
-		const ctlPrefix = [ternCtlBin(), ...windowArgs, "ctl", "carly"];
+		const ctlPrefix = [ternCtlBin(), ...(windowKey ? ["--window", windowKey] : []), "ctl", "carly"];
 		let luaOk = false;
 		try {
 			luaOk = input.io.run([...ctlPrefix, "lua", lua]).code === 0;

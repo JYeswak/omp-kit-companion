@@ -37,7 +37,6 @@ function fixtureSession(): string {
 function ternInspect(panes: Array<{ pane: string; sessionFile: string | null }>): string {
 	return JSON.stringify({
 		sessions: [{ id: "11", name: "eval", tabs: [{ id: "22", name: "t", blocks: panes.map((row) => ({ id: row.pane })) }] }],
-		clients: [{ kind: "window", window: "2", identity: { hops: [{ method: "local" }] } }],
 		panes: panes.map((row) => ({
 			pane: row.pane, cwd: "/repo", working: false, exited: null,
 			...(row.sessionFile === null ? {} : { omp_session_file: row.sessionFile }),
