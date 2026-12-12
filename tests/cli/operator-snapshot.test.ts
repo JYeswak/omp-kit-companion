@@ -3,6 +3,8 @@ import { afterAll, afterEach, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { activeConcurrentWriterPaths, compareWatched, liveWriterPaths, operatorWatchedPaths, operatorWriteFence, snapshotWatched } from "../../src/operator-snapshot.ts";
+import * as operatorSnapshot from "../../src/operator-snapshot.ts";
+import type { WatchedSnapshot } from "../../src/operator-snapshot.ts";
 import { ccStateDir, KNOWN_JOBS, plistPath, serviceLabel, type OwnedStatePath } from "../../src/service.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -640,6 +642,86 @@ darwinTest("UPDPOST1 attributes only atomic self-replay receipt writes outside t
 		"~/.local/state/omp-kit/self-replay/receipt-linked.json",
 		"~/.local/state/omp-kit/self-replay/unrelated.txt",
 	]);
+}, fixtureDeadlineS(30) * 1000);
+
+darwinTest("WAKEFENCE1 admits an outside Board wake append only behind an effective literal write fence", async () => {
+	// The parent plant supplies a different immutable module at runtime.
+	const modulePath = process.env.OPERATOR_WAKE_FENCE_MODULE;
+	const snapshot: typeof operatorSnapshot = modulePath ? await import(modulePath) : operatorSnapshot;
+	const display = (path: string) => `~/.local/state/omp-kit/${path}`;
+	const ledger = "fleet-liveset-wake.jsonl";
+	const { home, paths, stateRoot } = liveHome();
+	const live = join(stateRoot, ledger);
+	const neighbor = join(stateRoot, `${ledger}.bak`);
+	const impostor = join(stateRoot, "unattributed.json");
+	for (const path of [live, neighbor, impostor]) writeFileSync(path, "before\n");
+	const fence = snapshot.operatorWriteFence(stateRoot)!;
+	const appendInChild = (command: string, ...args: string[]) => run(
+		[fence.executable, "-p", fence.profile, "/bin/sh", "-c", command, "postcheck", ...args],
+		{ deadline_s: fixtureDeadlineS(), env: { PATH: "/bin:/usr/bin", HOME: home } },
+	);
+	const before = snapshot.snapshotWatched(paths);
+	const append = 'printf "isolated\\n" >> "$1"';
+	const blocked = await appendInChild(append, live);
+	expect(blocked.rc).not.toBe(0);
+	expect(new TextDecoder().decode(blocked.stderr)).toContain("Operation not permitted");
+	expect(readFileSync(live, "utf8")).toBe("before\n");
+	const aliasAttempt = await appendInChild('ln "$1" "$2"', live, join(home, "created-by-test"));
+	expect(aliasAttempt.rc).not.toBe(0);
+	expect(new TextDecoder().decode(aliasAttempt.stderr)).toContain("Operation not permitted");
+	expect((await appendInChild(append, neighbor)).rc).toBe(0);
+	expect((await appendInChild(append, impostor)).rc).toBe(0);
+	appendFileSync(live, "outside writer\n");
+	const after = snapshot.snapshotWatched(paths);
+	const attribution = snapshot.liveWriterPaths(before, after, { stateRoot, fence });
+	expect(snapshot.compareWatched(before, after, home, undefined, attribution)).toMatchObject({
+		complete: true,
+		changed_paths: [display(`${ledger}.bak`), display("unattributed.json")],
+		skipped_live_writer_paths: [{ path: display(ledger), reason: "skipped-live-writer",
+			evidence: { source: "write-fence", namespace: live, profile_sha256: fence.profile_sha256 } }],
+	});
+	for (const invalid of [null, snapshot.operatorWriteFence(join(home, "other-state"))]) {
+		const without = snapshot.liveWriterPaths(before, after, { stateRoot, fence: invalid });
+		expect(snapshot.compareWatched(before, after, home, undefined, without).changed_paths).toContain(display(ledger));
+	}
+	const sameLength = snapshot.snapshotWatched(paths);
+	writeFileSync(live, "before\noutside change\n");
+	const rewritten = snapshot.snapshotWatched(paths);
+	expect(snapshot.liveWriterPaths(sameLength, rewritten, { stateRoot, fence }).has(live)).toBe(false);
+	expect(snapshot.compareWatched(sameLength, rewritten, home).changed_paths).toContain(display(ledger));
+}, fixtureDeadlineS(30) * 1000);
+
+darwinTest("WAKEFENCE1 keeps hard-link, symlink and replacement ledger images untrusted", async () => {
+	const { home, paths, stateRoot } = liveHome();
+	const leaf = "fleet-liveset-wake.jsonl";
+	const live = join(stateRoot, leaf);
+	const watched = `~/.local/state/omp-kit/${leaf}`;
+	const fence = operatorWriteFence(stateRoot)!;
+	const compare = (before: WatchedSnapshot) => {
+		const after = snapshotWatched(paths);
+		return compareWatched(before, after, home, undefined, liveWriterPaths(before, after, { stateRoot, fence }));
+	};
+	const alias = join(home, "outside-hardlink");
+	writeFileSync(live, "before\n");
+	linkSync(live, alias);
+	const linked = snapshotWatched(paths);
+	appendFileSync(alias, "outside alias\n");
+	const linkedAfter = snapshotWatched(paths);
+	const concurrent = activeConcurrentWriterPaths(linked, linkedAfter);
+	appendFileSync(alias, "second append\n");
+	expect((await concurrent).has(live)).toBe(false);
+	expect(compare(linked)).toMatchObject({ complete: true, changed_paths: [watched], skipped_live_writer_paths: [] });
+
+	const old = snapshotWatched(paths);
+	const replacement = join(home, "replacement");
+	writeFileSync(replacement, "a larger file at the same name\n");
+	renameSync(replacement, live);
+	expect(compare(old)).toMatchObject({ complete: true, changed_paths: [watched], skipped_live_writer_paths: [] });
+
+	const regular = snapshotWatched(paths);
+	rmSync(live);
+	symlinkSync(alias, live);
+	expect(compare(regular)).toMatchObject({ complete: true, changed_paths: [watched], skipped_live_writer_paths: [] });
 }, fixtureDeadlineS(30) * 1000);
 
 test("POSTFENCE negative: with no fence (Linux, no sandbox-exec) or a fence for another state root, every live-fleet write fails", async () => {

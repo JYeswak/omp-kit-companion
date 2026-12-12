@@ -123,9 +123,14 @@ export function isOwnedState(owned: readonly OwnedStatePath[], path: string): bo
 
 export type WatchedPaths = string[] & { owned?: readonly OwnedStatePath[]; liveState?: readonly string[]; stateRoot?: string | null };
 type FencedDirectorySnapshot = { directory: string; physical: string | null; identity: string | null; files: Map<string, string> };
+type WakeLedgerSnapshot = {
+	path: string;
+	file?: { physical: string; identity: string; size: number };
+};
 export type WatchedSnapshot = {
 	entries: Map<string, string>; incomplete: string[]; liveState?: string[];
 	kitSpool?: FencedDirectorySnapshot; selfReplay?: FencedDirectorySnapshot;
+	wakeLedger?: WakeLedgerSnapshot;
 };
 export type WatchedComparison = {
 	unchanged: boolean; complete: boolean; watched: number;
@@ -178,6 +183,7 @@ export function snapshotWatched(paths: readonly string[] & { owned?: readonly Ow
 		? { directory: namespaces.kitSpool, physical: null, identity: null, files: new Map() } : undefined;
 	const selfReplay: FencedDirectorySnapshot | undefined = namespaces
 		? { directory: namespaces.selfReplay, physical: null, identity: null, files: new Map() } : undefined;
+	const wakeLedger: WakeLedgerSnapshot | undefined = namespaces ? { path: namespaces.wakeLedger } : undefined;
 	for (const root of paths) {
 		if (!isAbsolute(root)) throw new Error("watched paths must be absolute");
 		// Only the state root relaxes: every profile, rule, extension and plugin root keeps the strict caps.
@@ -205,6 +211,18 @@ export function snapshotWatched(paths: readonly string[] & { owned?: readonly Ow
 			const mode = (stat.mode & 0o7777).toString(8);
 			if (stat.isSymbolicLink()) { entries.set(path, `link:${readlinkSync(path)}`); return; }
 			if (stat.isFile()) {
+				if (path === wakeLedger?.path) {
+					const wakeIdentity = fencedFileIdentity(stat);
+					const uid = process.getuid?.();
+					if (wakeIdentity?.startsWith("1:") && uid !== undefined && stat.uid === uid) {
+						try {
+							const physical = realpathSync(path);
+							const observed = lstatSync(path);
+							if (fencedFileIdentity(observed) === wakeIdentity && observed.uid === uid && observed.size === stat.size)
+								wakeLedger.file = { physical, identity: wakeIdentity, size: stat.size };
+						} catch { /* An unproved file stays watched, without writer attribution. */ }
+					}
+				}
 				const fencedDirectory = kitSpool && kitDayFile(kitSpool.directory, path) ? kitSpool
 					: selfReplay && selfReplayFile(selfReplay.directory, path) ? selfReplay : undefined;
 				const fileIdentity = fencedDirectory && fencedFileIdentity(stat);
@@ -249,7 +267,7 @@ export function snapshotWatched(paths: readonly string[] & { owned?: readonly Ow
 		visit(root);
 	}
 	return { entries, incomplete, ...(liveState.size ? { liveState: [...liveState].sort() } : {}),
-		...(kitSpool && { kitSpool }), ...(selfReplay && { selfReplay }) };
+		...(kitSpool && { kitSpool }), ...(selfReplay && { selfReplay }), ...(wakeLedger && { wakeLedger }) };
 }
 function changedWatchedPaths(before: WatchedSnapshot, after: WatchedSnapshot): string[] {
 	const changed = new Set<string>();
@@ -259,6 +277,9 @@ function changedWatchedPaths(before: WatchedSnapshot, after: WatchedSnapshot): s
 		if (after.kitSpool?.files.get(path) !== identity) changed.add(path);
 	for (const path of after.kitSpool?.files.keys() ?? [])
 		if (!before.kitSpool?.files.has(path)) changed.add(path);
+	const wake = before.wakeLedger;
+	if (wake && wake.path === after.wakeLedger?.path && wake.file?.identity !== after.wakeLedger.file?.identity)
+		changed.add(wake.path);
 	return [...changed];
 }
 
@@ -266,6 +287,7 @@ function changedWatchedPaths(before: WatchedSnapshot, after: WatchedSnapshot): s
 export async function activeConcurrentWriterPaths(before: WatchedSnapshot, after: WatchedSnapshot): Promise<ReadonlySet<string>> {
 	const candidates = changedWatchedPaths(before, after)
 		.filter(path => after.entries.get(path)?.startsWith("file:") &&
+			path !== before.wakeLedger?.path && path !== after.wakeLedger?.path &&
 			!(after.kitSpool && kitDayFile(after.kitSpool.directory, path)))
 		.sort()
 		.slice(0, MAX_CONCURRENT_WRITER_CANDIDATES);
@@ -380,7 +402,7 @@ function physicalPath(path: string): string {
 function fenceNamespaces(stateRoot: string) {
 	return { composer: join(stateRoot, "composer"), verdicts: join(stateRoot, "full-suite-verdicts"),
 		receipts: join(stateRoot, "disk-stage", "receipts.jsonl"), kitSpool: join(stateRoot, "cc", "spool", "kit"),
-		selfReplay: join(stateRoot, "self-replay") };
+		selfReplay: join(stateRoot, "self-replay"), wakeLedger: join(stateRoot, "fleet-liveset-wake.jsonl") };
 }
 
 /** The write fence for an isolated run, or null where it cannot be applied (not darwin, or no sandbox-exec). */
@@ -388,7 +410,7 @@ export function operatorWriteFence(stateRoot: string | null, platform: NodeJS.Pl
 	executable: string = SANDBOX_EXEC): WriteFence | null {
 	if (!stateRoot || !isAbsolute(stateRoot) || platform !== "darwin" || !existsSync(executable)) return null;
 	const physical = fenceNamespaces(physicalPath(stateRoot));
-	const denied = [physical.composer, physical.verdicts, physical.receipts, physical.kitSpool, physical.selfReplay];
+	const denied = [physical.composer, physical.verdicts, physical.receipts, physical.kitSpool, physical.selfReplay, physical.wakeLedger];
 	const parents = new Set<string>();
 	for (const leaf of [physical.receipts, physical.kitSpool, physical.selfReplay])
 		for (let dir = dirname(leaf); dir !== dirname(dir); dir = dirname(dir)) parents.add(dir);
@@ -397,7 +419,7 @@ export function operatorWriteFence(stateRoot: string | null, platform: NodeJS.Pl
 	const profile = [
 		"(version 1)",
 		"(allow default)",
-		`(deny file-write* (subpath ${quote(physical.composer)}) (subpath ${quote(physical.verdicts)}) (literal ${quote(physical.receipts)}) (subpath ${quote(physical.kitSpool)}) (subpath ${quote(physical.selfReplay)}))`,
+		`(deny file-write* (subpath ${quote(physical.composer)}) (subpath ${quote(physical.verdicts)}) (literal ${quote(physical.receipts)} ${quote(physical.wakeLedger)}) (subpath ${quote(physical.kitSpool)}) (subpath ${quote(physical.selfReplay)}))`,
 		`(deny file-write-unlink ${ancestors.map(dir => `(literal ${quote(dir)})`).join(" ")})`,
 		'(allow process-exec (literal "/bin/ps") (with no-sandbox))',
 		"",
@@ -431,7 +453,15 @@ export function liveWriterPaths(before: WatchedSnapshot, after: WatchedSnapshot,
 		priorReplay.physical === nextReplay?.physical && fence.denied.includes(priorReplay.physical) &&
 		priorReplay.directory === namespaces.selfReplay && nextReplay.directory === namespaces.selfReplay &&
 		priorReplay.identity !== null && priorReplay.identity === nextReplay.identity;
+	// .187 rolled back when an already-running seat appended to this exact ledger.
+	// Keep it watched: no fence, aliases, replacement, and non-growing writes remain failures.
+	const priorWake = before.wakeLedger?.file, nextWake = after.wakeLedger?.file;
+	const wakeFenced = fence?.executable === SANDBOX_EXEC && priorWake !== undefined && nextWake !== undefined &&
+		before.wakeLedger?.path === namespaces.wakeLedger && after.wakeLedger?.path === namespaces.wakeLedger &&
+		priorWake.physical === nextWake.physical && fence.denied.includes(priorWake.physical) &&
+		priorWake.identity === nextWake.identity && nextWake.size > priorWake.size;
 	const namespaceOf = (path: string) => {
+		if (wakeFenced && path === namespaces.wakeLedger) return namespaces.wakeLedger;
 		if (path === namespaces.receipts) return namespaces.receipts;
 		if (within(namespaces.composer, path)) return namespaces.composer;
 		if (within(namespaces.verdicts, path)) return namespaces.verdicts;
