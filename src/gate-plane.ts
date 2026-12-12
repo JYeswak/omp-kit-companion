@@ -15,6 +15,9 @@ const PYTHON_DRIVER = [
 
 export type BrShimPathResult = { ok: true; bindir: string } | { ok: false; bindir: string; reason: string };
 
+/** The empty Board the gate-plane probe answers as; only its bound port and shutdown matter. */
+interface ProbeBoard { port: number | undefined; stop(closeActiveConnections?: boolean): void }
+
 function brShimLink(home: string, scriptsDir: string): BrShimPathResult {
 	const bindir = join(home, ".local", "share", "omp-kit", "agent-bin");
 	const link = join(bindir, "br");
@@ -22,8 +25,11 @@ function brShimLink(home: string, scriptsDir: string): BrShimPathResult {
 		if (!lstatSync(link).isSymbolicLink()) return { ok: false, bindir, reason: `${link} is not a symlink` };
 		const actual = realpathSync(link);
 		const expected = realpathSync(join(scriptsDir, "br-shim.sh"));
-		if (!readFileSync(actual).equals(readFileSync(expected))) {
-			return { ok: false, bindir, reason: `${link} content differs from this release's ${expected}` };
+		// SHIMREL1 (ompkit-ch2dv.1): identity is the path, not matching bytes. A link to a copy
+		// outside this release (a development checkout, another release) runs code this release
+		// never shipped, even when the bytes happen to match.
+		if (actual !== expected) {
+			return { ok: false, bindir, reason: `${link} points at ${actual}, not this release's ${expected}` };
 		}
 	} catch (error) {
 		return { ok: false, bindir, reason: `${link} cannot be verified (${error instanceof Error ? error.message : String(error)})` };
@@ -66,6 +72,15 @@ async function runPythonBr(project: string, env: Record<string, string>, argv: s
 	}
 }
 
+/** Each probe's first refusal line, so a failure names its causes instead of four bare rc 4s. */
+function probeDetails(names: readonly string[], probes: readonly { rc: number | null; stdout: string; stderr: string; error?: string }[]): string {
+	const details = probes.map((probe, index) => {
+		const detail = (probe.error ?? probe.stderr ?? probe.stdout ?? "").trim().split("\n")[0] ?? "";
+		return detail ? `${names[index]}: ${detail.slice(0, 200)}` : "";
+	}).filter(Boolean);
+	return details.length ? ` (${details.join(" | ")})` : "";
+}
+
 function asEnvironment(env: Record<string, string | undefined>): Record<string, string> {
 	const output: Record<string, string> = {};
 	for (const [key, value] of Object.entries(env)) if (value !== undefined) output[key] = value;
@@ -93,6 +108,7 @@ export async function inspectGatePlane(input: { root: string; home: string; env?
 
 	let finding: Finding;
 	let cleanupError: string | undefined;
+	let board: ProbeBoard | undefined;
 	try {
 		const project = join(scratch.path, "fixture-project");
 		const beads = join(project, ".beads");
@@ -102,7 +118,6 @@ export async function inspectGatePlane(input: { root: string; home: string; env?
 		const marker = join(scratch.path, "mutations.log");
 		const fleetConfig = join(scratch.path, "fleet-watch.json");
 		const fakeBr = join(fakebin, "br");
-		const fakeAm = join(fakebin, "am");
 		const replayable = "- [ ] [a] [build] fixture remains readable `true` -> rc 0; planted negative: broken fixture is refused";
 		const unreplayable = "- [ ] [a] [build] fixture is valid; planted negative: missing command is refused";
 		const description = "WHAT: exercise the gate. WHY: catch Python path bypass.";
@@ -120,8 +135,18 @@ export async function inspectGatePlane(input: { root: string; home: string; env?
 		const cases = Object.entries(rows).map(([id, row]) => `\t\t${id}) printf '%s\\n' '${JSON.stringify(row)}' ;;`).join("\n");
 		writeFileSync(fakeBr, `#!/bin/sh\nset -eu\ncase "\${1:-}" in\n\tshow)\n\t\tcase "\${2:-}" in\n${cases}\n\t\t*) exit 2 ;;\n\t\tesac\n\t\t;;\n\tlist) printf '%s\\n' '{"issues":[]}' ;;\n\tupdate) printf '%s\\n' "$*" >> "$BR_GATEPLANE_MARKER" ;;\n\tcreate) printf '%s\\n' "$*" >> "$BR_GATEPLANE_MARKER"; printf '%s\\n' '{"id":"created"}' ;;\n\t*) exit 2 ;;\nesac\n`);
 		chmodSync(fakeBr, 0o755);
-		writeFileSync(fakeAm, "#!/bin/sh\ncase \"${1:-}:${2:-}\" in\n\tagents:show) printf '{}\\n' ;;\n\tfile_reservations:conflicts) printf 'No conflicts detected.\\n' ;;\n\t*) exit 2 ;;\nesac\n");
-		chmodSync(fakeAm, 0o755);
+		// SHIMREL1: the shim reads tracker custody from the Board, so the probe answers as an
+		// empty Board rather than borrowing the live one. A token file and a loopback URL are
+		// all its reservations verb needs; the fixture project holds no paths.
+		const boardConfig = join(state, "board-config");
+		mkdirSync(join(boardConfig, "board", "local"), { recursive: true });
+		writeFileSync(join(boardConfig, "board", "local", "probe.json"), JSON.stringify({ token: "probe" }));
+		board = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => {
+			const path = new URL(request.url).pathname.replace(/^\/api\/board/, "");
+			if (path === "/me") return Response.json({ profile: request.headers.get("x-board-profile") });
+			if (path === "/tasks") return Response.json({ tasks: [], cursor: "0" });
+			return Response.json({ error: { code: "not_found" } }, { status: 404 });
+		} });
 		// The probe must consult this candidate's real claim policy. A compiled
 		// release is already executable; only source mode uses Bun as an interpreter.
 		const candidateCli = join(fakebin, "omp-kit");
@@ -144,9 +169,12 @@ process.exitCode = await runCli(process.argv.slice(2));
 			BR_GATEPLANE_MARKER: marker,
 			BR_GATEPLANE_SCRIPTS: scriptsDir,
 			BR_SHIM_PROJECT: project,
+			BOARD_URL: `http://127.0.0.1:${board.port}/api/board`,
+			FLEET_BOARD_RES_STATE: join(state, "board-res"),
 			HOME: input.home,
 			OMP_KIT_FLEET_WATCH_CONFIG: fleetConfig,
 			PATH: [path.bindir, fakebin, ...pathEntries.filter((entry) => entry !== path.bindir && entry !== fakebin)].join(delimiter),
+			XDG_CONFIG_HOME: boardConfig,
 			XDG_STATE_HOME: state
 		};
 		const childEnv = asEnvironment(probeEnv);
@@ -171,7 +199,7 @@ process.exitCode = await runCli(process.argv.slice(2));
 				status: passed ? "OK" : "FAIL",
 				reason: passed
 					? "GATEPLANE1 ok: fixture in_review refused AC_UNTICKED_BUILD_LANDED; claim refused REFUSED_NOT_REPLAYABLE; create refused r-verify-replayable; valid control reached native br."
-					: `GATEPLANE1 fail: in_review=${probes.in_review.refused ? "refused" : `rc ${review.rc}`}; claim=${probes.claim.refused ? "refused" : `rc ${claim.rc}`}; create=${probes.create.refused ? "refused" : `rc ${create.rc}`}; control=${probes.control.admitted ? "admitted" : `rc ${control.rc}`}.`,
+					: `GATEPLANE1 fail: in_review=${probes.in_review.refused ? "refused" : `rc ${review.rc}`}; claim=${probes.claim.refused ? "refused" : `rc ${claim.rc}`}; create=${probes.create.refused ? "refused" : `rc ${create.rc}`}; control=${probes.control.admitted ? "admitted" : `rc ${control.rc}`}${probeDetails(["in_review", "claim", "create", "control"], [review, claim, create, control])}.`,
 				recommended_action: passed ? "No action required." : "Restore the release br shim and its admission helpers, then rerun doctor --scope gates.",
 				evidence: { fixture: project, live_tracker_mutated: false, probes, mutation_count: mutations.length }
 			};
@@ -179,6 +207,7 @@ process.exitCode = await runCli(process.argv.slice(2));
 	} catch (error) {
 		finding = { component: "gates", status: "UNVERIFIED", reason: `GATEPLANE1 unverified: owned-fixture setup failed (${error instanceof Error ? error.message : String(error)}).`, recommended_action: "Check writable temporary storage and rerun doctor --scope gates.", evidence: { fixture: scratch.path, live_tracker_mutated: false } };
 	} finally {
+		board?.stop(true);
 		try { scratch.cleanup(); } catch (error) { cleanupError = error instanceof Error ? error.message : String(error); }
 	}
 	if (cleanupError) {

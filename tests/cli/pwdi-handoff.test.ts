@@ -63,10 +63,15 @@ async function fixture() {
 	await br(["sync", "--import-only", "--actor", AUTHOR]);
 	// Only the unrelated optional ownership transport is a fixture adapter. Guard,
 	// publication checks, tracker database and the resulting state transition are real.
+	// SHIMREL1: the shim reads tracker custody from the Board; the kit answer below is
+	// that read. Agent Mail remains only for the unrelated ownership transport.
+	writeFileSync(join(bin, "omp-kit"), `#!/bin/sh
+[ "$1" = reservations ] || exit 9
+printf '{"status":"OK","data":{"overall":"OK","verdicts":[{"path":".beads/issues.jsonl","covered":false,"conflicts":[]},{"path":".beads/beads.db","covered":false,"conflicts":[]}]}}\\n'
+`, { mode: 0o755 });
 	writeFileSync(join(bin, "am"), `#!${process.execPath}
 const a = process.argv.slice(2);
 if (a[0] === "agents" && a[1] === "show") console.log(JSON.stringify({name:process.env.AGENT_NAME}));
-else if (a[0] === "file_reservations" && a[1] === "conflicts") console.log("No conflicts detected.");
 else process.exit(9);
 `, { mode: 0o755 });
 	// A valid prior-observation protocol fixture is not a claim that this owned

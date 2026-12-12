@@ -6033,10 +6033,12 @@ for (const verb of ["reserve", "release", "reservations"] as const) {
 		const project = request.flags.get("--project");
 		const reason = request.flags.get("--reason");
 		const ttl = request.flags.get("--ttl");
+		const pathFlag = request.flags.get("--path");
 		const outcome = await runReservation({
 			verb, globs: (request.argument ?? "").split(/\s+/).filter(Boolean),
 			...(typeof project === "string" ? { project } : {}), ...(typeof reason === "string" ? { reason } : {}),
 			...(typeof ttl === "string" && Number.isFinite(Number(ttl)) ? { ttl: Number(ttl) } : {}),
+			...(typeof pathFlag === "string" ? { paths: pathFlag.split("\n").map(path => path.trim()).filter(Boolean) } : {}),
 			checkStaged: request.flags.has("--check-staged"),
 		});
 		return { code: outcome.code, data: outcome.data, ...(outcome.error ? { errors: [outcome.error] } : {}), verification: outcome.code === 0 ? "PERFORMED" : "UNVERIFIED" };

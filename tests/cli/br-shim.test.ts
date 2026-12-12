@@ -58,7 +58,7 @@ async function claim(options: Scenario = {}) {
 		for (const path of [home, join(project, ".beads"), join(decoy, ".beads"), join(release, "scripts"), join(release, "bin"), bin]) {
 			mkdirSync(path, { recursive: true });
 		}
-		for (const module of ["kitlib_run.py", "pysafe.py", "claim_verdict.py"]) {
+		for (const module of ["kitlib_run.py", "pysafe.py", "claim_verdict.py", "br-shim-reservations.py"]) {
 			copyFileSync(join(root, "scripts", module), join(release, "scripts", module));
 		}
 		// Closed PATH prevents a standalone-Bun fallback; this fixture's authority loads the real source CLI.
@@ -161,13 +161,11 @@ case "$verb" in
   *) unexpected_argv "$@" ;;
 esac
 `), realBr);
-		writeFileSync(join(bin, "am"), `#!/bin/sh
-case "$1:$2" in
-  file_reservations:conflicts) printf 'No conflicts detected.\\n' ;;
-  *) exit 9 ;;
-esac
-`, { mode: 0o755 });
+		// SHIMREL1: the shim's Board read is answered here (no other seat holds the fixture
+		// tracker), and every other verb reaches the claim authority under test, including a
+		// missing, failed or malformed one. Agent Mail is not on this PATH at all.
 		const authority = options.authority ?? "source";
+		const authorityPath = authority === "missing" ? "" : join(release, "bin/authority");
 		if (authority !== "missing") {
 			// Exercise malformed native authority data without manufacturing an allow verdict.
 			const alteredLauncher = authority === "invalid" ? `#!${process.execPath}
@@ -186,8 +184,21 @@ process.exitCode = 0;
 			const launcher = authority === "failed"
 				? `#!${process.execPath}\nconsole.error("native authority unavailable"); process.exitCode = 7;\n`
 				: alteredLauncher || `#!${process.execPath}\nimport { runCli } from ${JSON.stringify(join(root, "src/cli.ts"))};\nprocess.exitCode = await runCli(process.argv.slice(2));\n`;
-			symlinkSync(claimProgram(`omp-kit-${authority}`, launcher), join(release, "bin/omp-kit"));
+			writeFileSync(authorityPath, launcher, { mode: 0o755 });
 		}
+		writeFileSync(join(release, "bin/omp-kit"), `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === "reservations") {
+  const paths = args.flatMap((arg, i) => arg === "--path" ? [args[i + 1] ?? ""] : []);
+  console.log(JSON.stringify({ status: "OK", data: { overall: "OK", verdicts: paths.map(path => ({ path, covered: false, conflicts: [] })) } }));
+} else if (${JSON.stringify(authorityPath)}) {
+  const child = Bun.spawnSync([${JSON.stringify(authorityPath)}, ...args], { stdout: "inherit", stderr: "inherit", stdin: "inherit" });
+  process.exitCode = child.exitCode ?? 7;
+} else {
+  console.error("native authority unavailable");
+  process.exitCode = 7;
+}
+`, { mode: 0o755 });
 		const config = join(scratch.path, "fleet-watch.json");
 		if (options.config === "malformed") writeFileSync(config, "{not JSON");
 		else if (options.config !== "missing") {
@@ -309,6 +320,10 @@ test("PUBLISHGATE1 actual br shim holds close until origin/main contains cited c
 		const guard = join(scripts, "close-guard.sh");
 		writeFileSync(shim, readFileSync(join(root, "scripts/br-shim.sh"), "utf8"), { mode: 0o755 });
 		writeFileSync(guard, readFileSync(join(root, "scripts/close-guard.sh"), "utf8"), { mode: 0o755 });
+		// SHIMREL1: the Board reader and its bounded-run siblings ride beside the shim.
+		for (const file of ["br-shim-reservations.py", "kitlib_run.py", "pysafe.py"]) {
+			writeFileSync(join(scripts, file), readFileSync(join(root, "scripts", file)));
+		}
 		writeFileSync(join(scripts, "br-update-lint.py"), `#!/usr/bin/env python3
 import os, runpy, sys
 real = ${JSON.stringify(join(root, "scripts/br-update-lint.py"))}
@@ -333,11 +348,9 @@ if (args[0] === "show" && args[1] === "k-pub") {
   process.exit(2);
 }
 `, { mode: 0o755 });
-		writeFileSync(join(bin, "am"), `#!/bin/sh
-case "$1:$2" in
-  file_reservations:conflicts) printf 'No conflicts detected.\\n' ;;
-  *) exit 9 ;;
-esac
+		writeFileSync(join(bin, "omp-kit"), `#!/bin/sh
+[ "$1" = reservations ] || exit 9
+printf '{"status":"OK","data":{"overall":"OK","verdicts":[{"path":".beads/issues.jsonl","covered":false,"conflicts":[]},{"path":".beads/beads.db","covered":false,"conflicts":[]}]}}\\n'
 `, { mode: 0o755 });
 		const runShim = async (args: string[]) => {
 			const result = await run(["sh", shim, ...args], {
@@ -437,11 +450,9 @@ async function handoffRepo(companion = false, storegate = false) {
 		// HOME carries its own entry for the running bun.
 		mkdirSync(join(scratch.path, ".bun", "bin"), { recursive: true });
 		symlinkSync(process.execPath, join(scratch.path, ".bun", "bin", "bun"));
-		writeFileSync(join(bin, "am"), `#!/bin/sh
-case "$1:$2" in
-  file_reservations:conflicts) printf 'No conflicts detected.\\n' ;;
-  *) exit 9 ;;
-esac
+		writeFileSync(join(bin, "omp-kit"), `#!/bin/sh
+[ "$1" = reservations ] || exit 9
+printf '{"status":"OK","data":{"overall":"OK","verdicts":[{"path":".beads/issues.jsonl","covered":false,"conflicts":[]},{"path":".beads/beads.db","covered":false,"conflicts":[]}]}}\\n'
 `, { mode: 0o755 });
 		await checked(["git", "init", "--bare", "-q", "--template=", origin]);
 		for (const repo of [tracker, code]) {
@@ -735,11 +746,9 @@ async function pushCheckHandoffRepo(checkBody: string) {
 		symlinkSync(backend, join(bin, "br"));
 		mkdirSync(join(scratch.path, ".bun", "bin"), { recursive: true });
 		symlinkSync(process.execPath, join(scratch.path, ".bun", "bin", "bun"));
-		writeFileSync(join(bin, "am"), `#!/bin/sh
-case "$1:$2" in
-  file_reservations:conflicts) printf 'No conflicts detected.\\n' ;;
-  *) exit 9 ;;
-esac
+		writeFileSync(join(bin, "omp-kit"), `#!/bin/sh
+[ "$1" = reservations ] || exit 9
+printf '{"status":"OK","data":{"overall":"OK","verdicts":[{"path":".beads/issues.jsonl","covered":false,"conflicts":[]},{"path":".beads/beads.db","covered":false,"conflicts":[]}]}}\\n'
 `, { mode: 0o755 });
 		await checked(["git", "init", "--bare", "-q", "--template=", origin]);
 		for (const repo of [tracker, code]) {
@@ -953,8 +962,7 @@ function hermeticFixture(): HermeticFixture {
 	const scratch = ownedTmp("shim-hermetic-test", { root: fixtureRoot });
 	const bin = join(scratch.path, "bin");
 	mkdirSync(bin);
-	// Only the external mail service is unavailable; the tracker is native br.
-	writeFileSync(join(bin, "am"), "#!/bin/sh\nprintf 'fixture project is not registered\\n' >&2\nexit 2\n", { mode: 0o755 });
+	// An owned native fixture needs no pane identity or Board read; the tracker is native br.
 	const backend = nativeBr();
 	return {
 		path: scratch.path, database: join(scratch.path, ".beads/beads.db"), backend,
@@ -1169,27 +1177,28 @@ function leaseExport(fixture: LeaseFixture): NativeLeaseRow[] {
 async function nativeLeaseFixture(priority = 2): Promise<LeaseFixture> {
 	const fixture = hermeticFixture();
 	fixture.env = { ...fixture.env, AGENT_NAME: "LeasePeer", OMP_KIT_CASE_CWD: fixture.path,
-		AM_LEASE_MODE: "none", OMP_KIT_FLEET_WATCH_CONFIG: join(fixture.path, "fleet-watch.json") };
+		LEASE_MODE: "none", OMP_KIT_FLEET_WATCH_CONFIG: join(fixture.path, "fleet-watch.json") };
 	writeFileSync(fixture.env.OMP_KIT_FLEET_WATCH_CONFIG, JSON.stringify({
 		sessions: [{ repo: fixture.path, p0Cap: 1, coordinatorSession: "fixture", coordinatorPane: "%57" }],
 	}));
-	// The external authority supplies lease states; every database operation is native br.
-	writeFileSync(join(fixture.path, "bin/am"), `#!/bin/sh
-case "$1:$2" in
- file_reservations:conflicts)
-  case "\${AM_LEASE_MODE:-none}" in
-   none) printf 'No conflicts detected.\\n' ;;
-   query-fail) printf 'AM_UNAVAILABLE\\n' >&2; exit 7 ;;
-   malformed) printf '1 conflict(s) found:\\nPATH HOLDER PATTERN EXPIRES\\nmissing-fields\\n' ;;
-   database) printf '1 conflict(s) found:\\nPATH HOLDER PATTERN EXPIRES\\n.beads/beads.db ExportKeeper .beads/beads.db 2099-12-31T23:59:59Z\\n' ;;
-   mixed) printf '2 conflict(s) found:\\nPATH HOLDER PATTERN EXPIRES\\n.beads/issues.jsonl ExportKeeper .beads/issues.jsonl 2099-12-31T23:59:59Z\\n.beads/beads.db ExportKeeper .beads/beads.db 2099-12-31T23:59:59Z\\n' ;;
-   *) printf '1 conflict(s) found:\\nPATH HOLDER PATTERN EXPIRES\\n.beads/issues.jsonl ExportKeeper .beads/issues.jsonl 2099-12-31T23:59:59Z\\n' ;;
-  esac ;;
- file_reservations:list)
-  if [ "\${AM_LEASE_MODE:-}" = lookup-fail ]; then exit 7; fi
-  printf 'ID PATTERN AGENT EXPIRES REASON\\n42 .beads/issues.jsonl ExportKeeper 2099-12-31T23:59:59Z export\\n43 .beads/beads.db ExportKeeper 2099-12-31T23:59:59Z database\\n' ;;
- *) exit 9 ;;
+	// SHIMREL1: the Board supplies custody; every database operation is native br. A hold on
+	// .beads/issues.jsonl is an export lease (restricted DB-only writes), one on .beads/beads.db
+	// refuses the write, and a failed or malformed read is unjudged, never allowed.
+	writeFileSync(join(fixture.path, "bin/omp-kit"), `#!/bin/sh
+[ "$1" = reservations ] || exit 9
+export_row='{"path":".beads/issues.jsonl","covered":false,"conflicts":[{"id":"42","holder":"ExportKeeper","path":".beads/issues.jsonl","exclusive":true,"until":"2099-12-31T23:59:59.000Z"}]}'
+db_row='{"path":".beads/beads.db","covered":false,"conflicts":[{"id":"43","holder":"ExportKeeper","path":".beads/beads.db","exclusive":true,"until":"2099-12-31T23:59:59.000Z"}]}'
+clear_row='{"path":".beads/issues.jsonl","covered":false,"conflicts":[]}'
+clear_db='{"path":".beads/beads.db","covered":false,"conflicts":[]}'
+case "\${LEASE_MODE:-none}" in
+ none) verdicts="[$clear_row,$clear_db]" ;;
+ query-fail) printf 'Board unavailable\\n' >&2; exit 1 ;;
+ malformed) printf 'not json\\n'; exit 0 ;;
+ database) verdicts="[$clear_row,$db_row]" ;;
+ mixed) verdicts="[$export_row,$db_row]" ;;
+ *) verdicts="[$export_row,$clear_db]" ;;
 esac
+printf '{"status":"OK","data":{"overall":"OK","verdicts":%s}}\\n' "$verdicts"
 `, { mode: 0o755 });
 	try {
 		const initialized = await hermeticCall(fixture, ["init", "--prefix", "lease"], { native: true });
@@ -1251,7 +1260,7 @@ test("TRACKERLEASE1 lease: native create/dep/comments defer export and a later f
 	const fixture = await nativeLeaseFixture();
 	try {
 		const original = readFileSync(fixture.exportFile);
-		fixture.env.AM_LEASE_MODE = "export";
+		fixture.env.LEASE_MODE = "export";
 		const created = await hermeticCall(fixture, leaseCreate("Deferred native payload"));
 		expect(created.rc).toBe(0);
 		const id = JSON.parse(created.stdout).id;
@@ -1291,7 +1300,7 @@ test("TRACKERLEASE1 lease: native create/dep/comments defer export and a later f
 		expect(jsonlOnly.output).toContain("BR_SHIM_TRACKER_RESERVED");
 		expect((await leaseRows(fixture)).find(row => row.id === id)?.title).toBe("Deferred native payload");
 		expect(readFileSync(fixture.exportFile)).toEqual(original);
-		fixture.env.AM_LEASE_MODE = "none";
+		fixture.env.LEASE_MODE = "none";
 		const flushed = await hermeticCall(fixture, ["sync", "--flush-only"]);
 		expect(flushed.rc).toBe(0);
 		expect(leaseExport(fixture).map(row => row.id).sort()).toEqual((await leaseRows(fixture)).map(row => row.id).sort());
@@ -1307,7 +1316,7 @@ test("TRACKERLEASE1 lease: delegated comment-target and P0 displacement preserve
 	const fixture = await nativeLeaseFixture(0);
 	try {
 		const original = readFileSync(fixture.exportFile);
-		fixture.env.AM_LEASE_MODE = "export";
+		fixture.env.LEASE_MODE = "export";
 		const rejected = await hermeticCall(fixture, ["create", "--title", "Unspecified unsafe task"]);
 		expect(rejected.rc).toBe(4);
 		expect(rejected.output).toContain("LINT_REFUSED");
@@ -1330,7 +1339,7 @@ test("TRACKERLEASE1 lease: delegated comment-target and P0 displacement preserve
 		expect(oldComments.some((row: NativeLeaseComment) => row.text.includes(`Displaced by ${id}`))).toBe(true);
 		expect(newComments.some((row: NativeLeaseComment) => row.text.includes(`Displaces ${fixture.first}`))).toBe(true);
 		expect(readFileSync(fixture.exportFile)).toEqual(original);
-		fixture.env.AM_LEASE_MODE = "none";
+		fixture.env.LEASE_MODE = "none";
 		expect((await hermeticCall(fixture, ["sync", "--flush-only"])).rc).toBe(0);
 		expect(leaseExport(fixture).map(row => ({ id: row.id, priority: row.priority })).sort((a, b) => a.id.localeCompare(b.id)))
 			.toEqual(rows.map(row => ({ id: row.id, priority: row.priority })).sort((a, b) => a.id.localeCompare(b.id)));
@@ -1341,8 +1350,8 @@ test("TRACKERLEASE1 lease: DB custody, mixed conflicts and unknown authority rem
 	const fixture = await nativeLeaseFixture();
 	try {
 		const original = readFileSync(fixture.exportFile);
-		for (const mode of ["database", "mixed", "query-fail", "malformed", "lookup-fail"]) {
-			fixture.env.AM_LEASE_MODE = mode;
+		for (const mode of ["database", "mixed", "query-fail", "malformed"]) {
+			fixture.env.LEASE_MODE = mode;
 			const denied = await hermeticCall(fixture, ["comments", "add", fixture.first, "-m", `Forbidden ${mode}`]);
 			expect({ mode, rc: denied.rc, incomplete: denied.timedOut || denied.truncated })
 				.toEqual({ mode, rc: 4, incomplete: false });
@@ -1358,26 +1367,22 @@ test("TRACKERLEASE1 lease: DB custody, mixed conflicts and unknown authority rem
 
 type NoticeFixture = HermeticFixture & { issue: string };
 
-/** BRSHIMNOTICE1 fixture: native tracker plus an Agent Mail stub whose conflict
-    answer can carry a leading notice line. Setup stops after the native create:
+/** SHIMREL1 fixture: native tracker plus a Board read whose answer can hold a foreign DB
+    hold or be unjudgeable. Setup stops after the native create:
     this case only needs an admitted write to persist and refused writes to
     leave no trace, never a flushed export. */
 async function noticeFixture(): Promise<NoticeFixture> {
 	const fixture = hermeticFixture();
 	fixture.env = { ...fixture.env, AGENT_NAME: "NoticePeer", OMP_KIT_CASE_CWD: fixture.path,
-		AM_NOTICE_MODE: "notice-clean" };
-	writeFileSync(join(fixture.path, "bin/am"), `#!/bin/sh
-case "$1:$2" in
- file_reservations:conflicts)
-  case "\${AM_NOTICE_MODE:-notice-clean}" in
-   notice-clean) printf 'project fixture-project is not registered in this mailbox, so it has no reservations; check the project name\\nNo conflicts detected.\\nreservation_read_attestation: fixture-notice-clean\\n' ;;
-   notice-database) printf 'project fixture-project is not registered in this mailbox, so it has no reservations; check the project name\\n1 conflict(s) found:\\nPATH HOLDER PATTERN EXPIRES\\n.beads/beads.db ExportKeeper .beads/beads.db 2099-12-31T23:59:59Z\\n' ;;
-   notice-garbage) printf 'project fixture-project is not registered in this mailbox, so it has no reservations; check the project name\\nsomething unexpected\\n' ;;
-   *) printf 'No conflicts detected.\\n' ;;
-  esac ;;
- file_reservations:list)
-  printf 'ID PATTERN AGENT EXPIRES REASON\\n43 .beads/beads.db ExportKeeper 2099-12-31T23:59:59Z database\\n' ;;
- *) exit 9 ;;
+		NOTICE_MODE: "clean" };
+	writeFileSync(join(fixture.path, "bin/omp-kit"), `#!/bin/sh
+[ "$1" = reservations ] || exit 9
+clear='{"path":".beads/issues.jsonl","covered":false,"conflicts":[]}'
+held='{"path":".beads/beads.db","covered":false,"conflicts":[{"id":"43","holder":"ExportKeeper","path":".beads/beads.db","exclusive":true,"until":"2099-12-31T23:59:59.000Z"}]}'
+case "\${NOTICE_MODE:-clean}" in
+ clean) printf '{"status":"OK","data":{"overall":"OK","verdicts":[%s,{"path":".beads/beads.db","covered":false,"conflicts":[]}]}}\\n' "$clear" ;;
+ held) printf '{"status":"OK","data":{"overall":"OK","verdicts":[%s,%s]}}\\n' "$clear" "$held" ;;
+ *) printf 'something unexpected\\n' ;;
 esac
 `, { mode: 0o755 });
 	try {
@@ -1393,23 +1398,23 @@ esac
 	} catch (error) { fixture.cleanup(); throw error; }
 }
 
-test("BRSHIMNOTICE1 notice-prefixed reservation answers admit clean writes but still refuse real conflicts and garbage", async () => {
+test("SHIMREL1 a clean Board read admits a write, while a foreign DB hold and an unrecognized answer still refuse", async () => {
 	const fixture = await noticeFixture();
 	try {
 		expect(JSON.stringify(await leaseRead(fixture, ["comments", "list", fixture.issue, "--json"]))).toBe("[]");
-		fixture.env.AM_NOTICE_MODE = "notice-clean";
+		fixture.env.NOTICE_MODE = "clean";
 		const admitted = await hermeticCall(fixture, ["comments", "add", fixture.issue, "-m", "Notice clean write"]);
 		expect({ rc: admitted.rc, timedOut: admitted.timedOut, truncated: admitted.truncated })
 			.toEqual({ rc: 0, timedOut: false, truncated: false });
 		const listed = JSON.stringify(await leaseRead(fixture, ["comments", "list", fixture.issue, "--json"]));
 		expect(listed).not.toBe("[]");
-		fixture.env.AM_NOTICE_MODE = "notice-database";
+		fixture.env.NOTICE_MODE = "held";
 		const denied = await hermeticCall(fixture, ["comments", "add", fixture.issue, "-m", "Forbidden notice-database"]);
 		expect({ rc: denied.rc, timedOut: denied.timedOut, truncated: denied.truncated })
 			.toEqual({ rc: 4, timedOut: false, truncated: false });
 		expect(denied.output).toContain("BR_SHIM_TRACKER_RESERVED");
 		expect(JSON.stringify(await leaseRead(fixture, ["comments", "list", fixture.issue, "--json"]))).toBe(listed);
-		fixture.env.AM_NOTICE_MODE = "notice-garbage";
+		fixture.env.NOTICE_MODE = "garbage";
 		const unknown = await hermeticCall(fixture, ["comments", "add", fixture.issue, "-m", "Forbidden notice-garbage"]);
 		expect({ rc: unknown.rc, timedOut: unknown.timedOut, truncated: unknown.truncated })
 			.toEqual({ rc: 4, timedOut: false, truncated: false });
@@ -1421,7 +1426,7 @@ test("BRSHIMNOTICE1 notice-prefixed reservation answers admit clean writes but s
 test("TRACKERLEASE1 lease: disabling the explicit-flush guard exposes the same native export leak", async () => {
 	const fixture = await nativeLeaseFixture();
 	try {
-		fixture.env.AM_LEASE_MODE = "export";
+		fixture.env.LEASE_MODE = "export";
 		const original = readFileSync(fixture.exportFile);
 		const created = await hermeticCall(fixture, leaseCreate("Causal flush boundary payload"));
 		expect(created.rc).toBe(0);
@@ -1445,11 +1450,11 @@ test("TRACKERLEASE1 lease: disabling the explicit-flush guard exposes the same n
 
 /* SHIMCHAIN1 (ompkit-fp72.120.16.247): a pane shim ahead of a grade_wave grader dispatcher whose BAKED_REAL is a pane
    shim. The dispatcher is a fixture shaped like grade_wave's header (BAKED_* lines, identity reset, exec of BAKED_REAL);
-   the backend records each call and touches no tracker; `am` refuses every read and records the pane identity that
-   asked. Each shim is this checkout's exact br-shim.sh bytes, copied alone into its directory: with no
-   br-fixture-scope.py beside it no tracker can be an owned fixture, every write meets the reservation check, and a call
-   starts no Python except the dispatcher (run without site imports), so the cases stay cheap at the load gate's
-   concurrency. */
+   the backend records each call and touches no tracker; the kit's Board read fails and records the pane identity that
+   asked, so an unjudged custody still refuses. Each shim is this checkout's exact br-shim.sh bytes, copied beside the
+   Board reader only: with no br-fixture-scope.py the tracker cannot be an owned fixture, every write meets the
+   reservation check, and a call starts no Python except the dispatcher (run without site imports) and that reader, so
+   the cases stay cheap at the load gate's concurrency. */
 const SHIMCHAIN_START = "# SHIMCHAIN1 (";
 const SHIMCHAIN_END = "# SHIMHELP1 (";
 
@@ -1468,9 +1473,16 @@ function shimChainFixture(delegate: "pane-shim" | "backend") {
 	const start = shimSource.indexOf(SHIMCHAIN_START), end = shimSource.indexOf(SHIMCHAIN_END);
 	if (start < 0 || end < start) throw new Error("SHIMCHAIN1 mutation did not match");
 	install(mutant, shimSource.slice(0, start) + shimSource.slice(end));
-	const brLog = join(scratch.path, "backend.log"), amLog = join(scratch.path, "am.log");
+	const brLog = join(scratch.path, "backend.log"), boardLog = join(scratch.path, "board.log");
 	writeFileSync(join(backend, "br"), `#!/bin/sh\nprintf '%s|%s\\n' "\${AGENT_NAME-}" "$*" >> "$BR_LOG"\nprintf '[{"id":"fx-1"}]\\n'\n`, { mode: 0o755 });
-	writeFileSync(join(tools, "am"), `#!/bin/sh\nprintf '%s|%s\\n' "\${AGENT_NAME-}" "$*" >> "$AM_LOG"\nprintf 'fixture mail refuses every read\\n' >&2\nexit 2\n`, { mode: 0o755 });
+	// The reader and its bounded-run siblings ride beside each shim; the Board verb fails and
+	// records who asked.
+	for (const bin of [pane, inner]) {
+		for (const file of ["br-shim-reservations.py", "kitlib_run.py", "pysafe.py"]) {
+			writeFileSync(join(bin, file), readFileSync(join(root, "scripts", file)));
+		}
+	}
+	writeFileSync(join(tools, "omp-kit"), `#!/bin/sh\nprintf '%s|%s\\n' "\${AGENT_NAME-}" "$*" >> "$BOARD_LOG"\nprintf 'fixture Board refuses every read\\n' >&2\nexit 2\n`, { mode: 0o755 });
 	const system = "/usr/bin:/bin";
 	const py = (value: string) => { if (value.includes("'")) throw new Error("SHIMCHAIN1 fixture path holds a quote"); return `'${value}'`; };
 	const bakedReal = delegate === "pane-shim" ? join(inner, "br") : join(backend, "br");
@@ -1488,15 +1500,15 @@ function shimChainFixture(delegate: "pane-shim" | "backend") {
 	].join("\n"), { mode: 0o755 });
 	// No BR_REAL: each shim resolves its next hop from PATH.
 	const env = { AGENT_NAME: "ShellPane", HOME: scratch.path, TMPDIR: scratch.path, XDG_STATE_HOME: join(scratch.path, "state"),
-		BR_LOG: brLog, AM_LOG: amLog };
+		BR_LOG: brLog, BOARD_LOG: boardLog };
 	const call = async (entry: string, args: string[], pathHead = pane) => {
 		const result = await run([entry, ...args], { cwd: scratch.path, env: { ...env, PATH: `${pathHead}:${dispatch}:${backend}:${tools}:${system}` },
 			deadline_s: fixtureDeadlineS(30), max_output_bytes: 1024 * 1024 });
 		const read = (path: string) => existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : [];
 		return { rc: result.rc, incomplete: result.timed_out || result.truncated,
-			output: decoder.decode(result.stdout) + decoder.decode(result.stderr), backend: read(brLog), judged: read(amLog) };
+			output: decoder.decode(result.stdout) + decoder.decode(result.stderr), backend: read(brLog), judged: read(boardLog) };
 	};
-	const reset = () => { for (const path of [brLog, amLog]) if (existsSync(path)) unlinkSync(path); };
+	const reset = () => { for (const path of [brLog, boardLog]) if (existsSync(path)) unlinkSync(path); };
 	return { scratch, pane, dispatch, mutant, foreign, call, reset };
 }
 
@@ -1509,7 +1521,7 @@ test("SHIMCHAIN1 planted: pane shim ahead of a shim-bound dispatcher reads under
 		f.reset();
 		const write = await f.call(join(f.pane, "br"), ["--db", join(f.foreign, ".beads/beads.db"), "update", "fx-1", "--add-label", "probe"]);
 		expect({ rc: write.rc, incomplete: write.incomplete }, write.output).toEqual({ rc: 4, incomplete: false });
-		expect(write.output).toContain("BR_SHIM_RESERVATION_UNKNOWN Agent Mail reservation read failed");
+		expect(write.output).toContain("BR_SHIM_RESERVATION_UNKNOWN Board reservation read failed");
 		expect(write.judged.map(line => line.split("|")[0])).toEqual(["GraderBaked"]);
 		expect(write.backend).toEqual([]);
 	} finally { f.scratch.cleanup(); }
@@ -1535,7 +1547,7 @@ test("SHIMCHAIN1 control: the dispatcher first is unchanged; a dispatcher whose 
 		direct.reset();
 		const write = await direct.call(join(direct.pane, "br"), ["--db", join(direct.foreign, ".beads/beads.db"), "update", "fx-1", "--add-label", "probe"]);
 		expect(write.rc, write.output).toBe(4);
-		expect(write.output).toContain("BR_SHIM_RESERVATION_UNKNOWN Agent Mail reservation read failed");
+		expect(write.output).toContain("BR_SHIM_RESERVATION_UNKNOWN Board reservation read failed");
 		expect(write.judged.map(line => line.split("|")[0])).toEqual(["ShellPane"]);
 		expect(write.backend).toEqual([]);
 	} finally { direct.scratch.cleanup(); }

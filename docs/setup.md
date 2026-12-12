@@ -89,6 +89,18 @@ For the first proof, use the [README's release-pinned example](../README.md#firs
 with Bun and OMP on PATH. No pre-warmed [OMP source cache](omp-source-cache.md)
 or GitHub login is required.
 
+## Pane `br` shim
+
+Agent panes resolve `br` through `$HOME/.local/share/omp-kit/agent-bin/br`, which must name an
+installed release's `scripts/br-shim.sh`. The archive installer links it for the release it just
+placed; after a manual or side-by-side install, run that release's
+`scripts/install-agent-bin.sh` (without `--kit-root` it asks the installed `omp-kit` on PATH for
+its own release). It refuses a directory with no `release-manifest.json`, so a checkout's
+mid-merge shim bytes never reach the fleet, and `omp-kit doctor --scope gates` fails when the link
+resolves anywhere else, even when the bytes match. The shim requires the pane's `AGENT_NAME` and
+reads tracker-path custody from the Board (`omp-kit reservations --path`); it does not use Agent
+Mail, and a Board read that cannot answer within 4 s refuses the write instead of holding it.
+
 ## When the installer refuses
 
 Nothing is written to the prefix until every check passes. A refusal names its cause:
