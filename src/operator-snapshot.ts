@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { installedJobOwnedState, type OwnedStatePath } from "./service.ts";
 import { managedBrowserProfileRoots } from "./cache-retain.ts";
 import { CLAUDE_SAVE_RECEIPT_PATTERN } from "./ledger-retain.ts";
+import { relativePathWithinRoot } from "./paths.ts";
 
 /** Profile files the kit could write; agent.db, sessions and caches change under normal agent use and are not watched. */
 const PROFILE_FILES = ["config.yml", "config.yaml", "config.json", "settings.json"] as const;
@@ -129,10 +130,14 @@ type WakeLedgerSnapshot = {
 	file?: { physical: string; identity: string; size: number };
 };
 type RetentionDirectorySnapshot = FencedDirectorySnapshot & { images: Map<string, string> };
+type IsolatedStateSnapshot = {
+	directory: string; physical: string | null; identity: string | null; unsafe: Set<string>;
+};
 export type WatchedSnapshot = {
 	entries: Map<string, string>; incomplete: string[]; liveState?: string[];
 	kitSpool?: FencedDirectorySnapshot; selfReplay?: FencedDirectorySnapshot;
 	wakeLedger?: WakeLedgerSnapshot; retainedReceipts?: RetentionDirectorySnapshot;
+	isolatedState?: IsolatedStateSnapshot;
 };
 export type WatchedComparison = {
 	unchanged: boolean; complete: boolean; watched: number;
@@ -175,10 +180,22 @@ export function operatorWatchedPaths(home: string, stateRoot: string | null, own
 	return paths;
 }
 
+function observeIsolatedState(state: IsolatedStateSnapshot, path: string, stat: Stats, ownerUid: number | undefined): void {
+	if (stat.uid !== ownerUid || (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1))) {
+		state.unsafe.add(path);
+		return;
+	}
+	if (path !== state.directory || !stat.isDirectory() || !Number.isSafeInteger(stat.dev) || !Number.isSafeInteger(stat.ino)) return;
+	try {
+		state.physical = realpathSync(path);
+		state.identity = `${stat.dev}:${stat.ino}`;
+	} catch { /* No physical root proof: keep comparing without attribution. */ }
+}
+
 /** Compare content and mode; kit day files also pin file identity for out-of-process writer attribution. */
 export function snapshotWatched(
 	paths: readonly string[] & { owned?: readonly OwnedStatePath[]; liveState?: readonly string[]; stateRoot?: string | null },
-	options?: { trackRetainedReceipts?: boolean },
+	options?: { trackRetainedReceipts?: boolean; trackIsolatedState?: boolean },
 ): WatchedSnapshot {
 	const entries = new Map<string, string>();
 	const incomplete: string[] = [];
@@ -192,6 +209,9 @@ export function snapshotWatched(
 	const retainedReceipts: RetentionDirectorySnapshot | undefined = options?.trackRetainedReceipts && paths.stateRoot
 		? { directory: paths.stateRoot, physical: null, identity: null, files: new Map(), images: new Map() } : undefined;
 	const retentionPrefix = retainedReceipts && join(retainedReceipts.directory, "claude-save-");
+	const isolatedState: IsolatedStateSnapshot | undefined = options?.trackIsolatedState && paths.stateRoot
+		? { directory: paths.stateRoot, physical: null, identity: null, unsafe: new Set() } : undefined;
+	const ownerUid = isolatedState ? process.getuid?.() : undefined;
 	for (const root of paths) {
 		if (!isAbsolute(root)) throw new Error("watched paths must be absolute");
 		// Only the state root relaxes: every profile, rule, extension and plugin root keeps the strict caps.
@@ -227,6 +247,7 @@ export function snapshotWatched(
 				if (!owned) incomplete.push(path);
 				return;
 			}
+			if (relaxed && isolatedState) observeIsolatedState(isolatedState, path, stat, ownerUid);
 			if (owned && (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_STATE_FILE_HASH_BYTES)) return;
 			if (++count > maxEntries) { overflow = true; incomplete.push(root); return; }
 			const mode = (stat.mode & 0o7777).toString(8);
@@ -294,8 +315,20 @@ export function snapshotWatched(
 	}
 	return { entries, incomplete, ...(liveState.size ? { liveState: [...liveState].sort() } : {}),
 		...(kitSpool && { kitSpool }), ...(selfReplay && { selfReplay }), ...(wakeLedger && { wakeLedger }),
-		...(retainedReceipts && { retainedReceipts }) };
+		...(retainedReceipts && { retainedReceipts }), ...(isolatedState && { isolatedState }) };
 }
+
+/** A path fence cannot explain a write through an existing hard link or redirected ancestor. */
+export function ambiguousIsolatedStatePath(path: string, before: WatchedSnapshot, after: WatchedSnapshot): boolean {
+	const state = before.isolatedState ?? after.isolatedState;
+	if (!state || relativePathWithinRoot(state.directory, path) === null) return false;
+	if (!before.isolatedState || after.isolatedState?.directory !== state.directory) return true;
+	for (let current = path; current !== state.directory; current = dirname(current)) {
+		if (before.isolatedState.unsafe.has(current) || after.isolatedState.unsafe.has(current)) return true;
+	}
+	return false;
+}
+
 function changedWatchedPaths(before: WatchedSnapshot, after: WatchedSnapshot): string[] {
 	const changed = new Set<string>();
 	for (const [path, value] of before.entries) if (after.entries.get(path) !== value) changed.add(path);
@@ -312,8 +345,11 @@ function changedWatchedPaths(before: WatchedSnapshot, after: WatchedSnapshot): s
 
 /** Only a post-run content hash change marks a changed file as concurrent; timed-out or unobserved changes remain failures. */
 export async function activeConcurrentWriterPaths(before: WatchedSnapshot, after: WatchedSnapshot): Promise<ReadonlySet<string>> {
+	const state = before.isolatedState?.directory;
 	const candidates = changedWatchedPaths(before, after)
 		.filter(path => after.entries.get(path)?.startsWith("file:") &&
+			// A later outside writer cannot vouch for an earlier ambiguous write to fenced state.
+			(state === undefined || relativePathWithinRoot(state, path) === null) &&
 			path !== before.wakeLedger?.path && path !== after.wakeLedger?.path &&
 			!(after.kitSpool && kitDayFile(after.kitSpool.directory, path)))
 		.sort()
@@ -432,6 +468,10 @@ function fenceNamespaces(stateRoot: string) {
 		selfReplay: join(stateRoot, "self-replay"), wakeLedger: join(stateRoot, "fleet-liveset-wake.jsonl") };
 }
 
+function stateWriteDeny(physicalRoot: string): string {
+	return `(deny file-write* (subpath ${JSON.stringify(physicalRoot)}))`;
+}
+
 /** The write fence for an isolated run, or null where it cannot be applied (not darwin, or no sandbox-exec). */
 export function operatorWriteFence(stateRoot: string | null, platform: NodeJS.Platform = process.platform,
 	executable: string = SANDBOX_EXEC): WriteFence | null {
@@ -454,6 +494,38 @@ export function operatorWriteFence(stateRoot: string | null, platform: NodeJS.Pl
 	return { stateRoot, denied, ancestors, profile, profile_sha256: createHash("sha256").update(profile).digest("hex"), executable };
 }
 
+/** In the installed postcheck, deny the physical state tree while leaving its private HOME/XDG writable. */
+export function protectOperatorState(fence: WriteFence | null): WriteFence | null {
+	if (!fence) return null;
+	const physicalRoot = physicalPath(fence.stateRoot);
+	if (dirname(physicalRoot) === physicalRoot || !fence.ancestors.includes(physicalRoot)) return fence;
+	const profile = `${fence.profile}${stateWriteDeny(physicalRoot)}\n`;
+	return { ...fence, denied: [...fence.denied, physicalRoot], profile,
+		profile_sha256: createHash("sha256").update(profile).digest("hex") };
+}
+
+function provenStateRoot(before: WatchedSnapshot, after: WatchedSnapshot, fence: WriteFence | null): string | null {
+	if (fence?.executable !== SANDBOX_EXEC) return null;
+	const prev = before.isolatedState, next = after.isolatedState;
+	if (prev?.directory !== fence.stateRoot || next?.directory !== fence.stateRoot ||
+		prev.identity === null || prev.identity !== next.identity) return null;
+	const physical = prev.physical;
+	if (physical === null || physical !== next.physical || !fence.denied.includes(physical) ||
+		!fence.ancestors.includes(physical) || !fence.profile.split("\n").includes(stateWriteDeny(physical))) return null;
+	return createHash("sha256").update(fence.profile).digest("hex") === fence.profile_sha256 ? physical : null;
+}
+
+function fencedStateNamespace(path: string, stateRoot: string, physical: string | null, after: WatchedSnapshot): string | null {
+	if (physical === null) return null;
+	const rel = relativePathWithinRoot(stateRoot, path);
+	if (rel === null) return null;
+	if (dirname(path) === stateRoot && CLAUDE_SAVE_RECEIPT_PATTERN.test(basename(path).replace(/\.gz$/, ""))) return null;
+	const postimage = after.entries.get(path);
+	if (postimage === undefined || postimage === "absent") return stateRoot;
+	try { return realpathSync(path) === join(physical, rel) ? stateRoot : null; }
+	catch { return null; }
+}
+
 /**
  * Changed paths under a fenced live-fleet namespace, when this run's isolated test ran under that fence.
  * Without a fence, or for any other path, nothing is skipped: the change stays a failure.
@@ -464,7 +536,7 @@ export function liveWriterPaths(before: WatchedSnapshot, after: WatchedSnapshot,
 	const { stateRoot, fence } = context;
 	if (!stateRoot || !fence || fence.stateRoot !== stateRoot) return attributed;
 	const namespaces = fenceNamespaces(stateRoot);
-	const within = (root: string, path: string) => { const rel = relative(root, path); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); };
+	const physicalState = provenStateRoot(before, after, fence);
 	// An existing external hard link can bypass a path fence. Pin a single-link inode and
 	// mode across both observations, inside the physical directory actually fenced. As
 	// elsewhere, the private child has no live write descriptors or broker credentials;
@@ -488,10 +560,11 @@ export function liveWriterPaths(before: WatchedSnapshot, after: WatchedSnapshot,
 		priorWake.physical === nextWake.physical && fence.denied.includes(priorWake.physical) &&
 		priorWake.identity === nextWake.identity && nextWake.size > priorWake.size;
 	const namespaceOf = (path: string) => {
+		if (ambiguousIsolatedStatePath(path, before, after)) return null;
 		if (wakeFenced && path === namespaces.wakeLedger) return namespaces.wakeLedger;
 		if (path === namespaces.receipts) return namespaces.receipts;
-		if (within(namespaces.composer, path)) return namespaces.composer;
-		if (within(namespaces.verdicts, path)) return namespaces.verdicts;
+		if (relativePathWithinRoot(namespaces.composer, path, true) !== null) return namespaces.composer;
+		if (relativePathWithinRoot(namespaces.verdicts, path, true) !== null) return namespaces.verdicts;
 		if (spoolFenced && kitDayFile(namespaces.kitSpool, path)) {
 			const identity = before.kitSpool?.files.get(path);
 			if (identity?.startsWith("1:") && identity === after.kitSpool?.files.get(path)) return namespaces.kitSpool;
@@ -502,7 +575,10 @@ export function liveWriterPaths(before: WatchedSnapshot, after: WatchedSnapshot,
 			const newReceipt = after.entries.get(path)?.startsWith("file:600:") && nextReplay.files.get(path)?.startsWith("1:");
 			if (oldReceipt && newReceipt) return namespaces.selfReplay;
 		}
-		return null;
+		// Preserve the stricter rules above even when the isolated test cannot write the broader state tree.
+		if (path === namespaces.wakeLedger || relativePathWithinRoot(namespaces.kitSpool, path, true) !== null ||
+			relativePathWithinRoot(namespaces.selfReplay, path, true) !== null) return null;
+		return fencedStateNamespace(path, stateRoot, physicalState, after);
 	};
 	for (const path of changedWatchedPaths(before, after).sort()) {
 		if (exclude.has(path)) continue;

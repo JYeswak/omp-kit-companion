@@ -5,7 +5,7 @@ import type { BigIntStats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { CLAUDE_SAVE_RECEIPT_PATTERN, type ReceiptArchive } from "./ledger-retain.ts";
-import { activeConcurrentWriterPaths, compareWatched, liveWriterPaths, operatorWatchedPaths, operatorWriteFence, snapshotWatched } from "./operator-snapshot.ts";
+import { activeConcurrentWriterPaths, ambiguousIsolatedStatePath, compareWatched, liveWriterPaths, operatorWatchedPaths, operatorWriteFence, protectOperatorState, snapshotWatched } from "./operator-snapshot.ts";
 import type { LiveWriterContext, LiveWriterEvidence, WatchedComparison, WatchedSnapshot, WriteFence } from "./operator-snapshot.ts";
 import { readScratchRetentionProof, SCRATCH_REAPER_RECEIPT } from "./service.ts";
 import { resolveOmpIdentity } from "./paths.ts";
@@ -710,6 +710,11 @@ export function kitProducerFence(
 	};
 }
 
+/** Build the write policy consumed by the installed updater's smoke-test profile. */
+export function postcheckWriteFence(stateRoot: string): WriteFence | null {
+	return protectOperatorState(kitProducerFence(stateRoot, undefined, undefined, { retentionReceipts: true }));
+}
+
 /** Changes under a kit-producer or live-service namespace — or to a legacy live-service file —
  * the run's fence denied the isolated test; everything else is not attributed. */
 export function liveProducerPaths(before: WatchedSnapshot, after: WatchedSnapshot, context: KitWriterContext): ReadonlyMap<string, LiveWriterEvidence> {
@@ -751,7 +756,11 @@ export function liveProducerPaths(before: WatchedSnapshot, after: WatchedSnapsho
 /** Every change the run's fence proves the isolated test did not make: live-fleet namespaces and kit producers. */
 export function liveWriterAttribution(before: WatchedSnapshot, after: WatchedSnapshot, context: KitWriterContext,
 	exclude?: ReadonlySet<string>): ReadonlyMap<string, LiveWriterEvidence> {
-	return new Map([...liveProducerPaths(before, after, context), ...liveWriterPaths(before, after, context, exclude)]);
+	const producers = liveProducerPaths(before, after, context);
+	const attributed = new Map(liveWriterPaths(before, after, context, exclude));
+	for (const [path, evidence] of producers)
+		if (!attributed.has(path) && !ambiguousIsolatedStatePath(path, before, after)) attributed.set(path, evidence);
+	return attributed;
 }
 
 /**
@@ -795,10 +804,10 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
  // postcheck profile stages. Selection keys off exactly the env the installed updater sends
  // (OMP_KIT_POSTCHECK_STATE_ROOT); no new flag the old updater does not know.
  const postcheckProfile = isPostcheckProfile();
- const fence = kitProducerFence(stateRoot, undefined, undefined, { retentionReceipts: postcheckProfile });
+ const fence = postcheckProfile ? postcheckWriteFence(stateRoot) : kitProducerFence(stateRoot);
  const writeFence = fence ? { profile: fence.profile, profile_sha256: fence.profile_sha256 } : null;
  const useRetentionProof = postcheckProfile && fence !== null;
- const snapshotOptions = useRetentionProof ? { trackRetainedReceipts: true } : undefined;
+ const snapshotOptions = useRetentionProof ? { trackRetainedReceipts: true, trackIsolatedState: true } : undefined;
  const startMs = useRetentionProof ? Date.now() : 0;
  const hadRetentionReceipt = useRetentionProof && readScratchRetentionProof(stateRoot, 0, startMs) !== undefined;
  const afterSnapshots = () => {
