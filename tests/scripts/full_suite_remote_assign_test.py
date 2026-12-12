@@ -6,9 +6,9 @@ import json
 import os
 import sys
 from collections import Counter
+from inspect import signature
 from pathlib import Path
 from time import perf_counter_ns
-from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO / "scripts"
@@ -38,7 +38,12 @@ def check_timing_history() -> None:
         cache = Path(scratch)
         primary = cache / "timings" / "remote-linux.json"
         primary.parent.mkdir()
-        primary.write_text(json.dumps({"files": {"a": 500, "not-selected": 999999}}))
+        warm = ["a", *(f"warm-{index:03}.test.ts" for index in range(101))]
+        known_ms = {path: 500 for path in warm}
+        primary.write_text(json.dumps({"files": {**known_ms, "not-selected": 999999}}))
+        malformed = cache / "malformed.json"
+        malformed.write_text("{")
+        os.utime(malformed, (4, 4))
         for mtime, name, values in (
             (3, "newest.json", {"a": 99000, "b": 250}),
             (2, "older.json", {"b": 88000, "c": 125}),
@@ -50,34 +55,54 @@ def check_timing_history() -> None:
             ]}}))
             os.utime(record, (mtime, mtime))
 
-        selected = ["a", "b", "c"]
-        with patch.object(remote, "read_text", wraps=remote.read_text) as reads:
-            assert remote.timing_hints(cache, selected) == {"a": 0.5, "b": 0.25, "c": 0.125}
-            assert [call.args[0].name for call in reads.call_args_list] == [
-                "remote-linux.json", "newest.json", "older.json"
-            ]
-        warm = ["a"]
-        widths = {lane: 3 for lane in "abcd"}
-        with patch.object(remote, "read_text", wraps=remote.read_text) as reads:
+        prefix = str(cache) + os.sep
+        opens: list[str] | None = None
+
+        def audit(event, args):
+            if opens is not None and event == "open" and isinstance(args[0], str) and args[0].startswith(prefix):
+                opens.append(args[0][len(prefix):])
+
+        sys.addaudithook(audit)
+
+        def observe(planner, selected):
+            nonlocal opens
+            hints_fn = planner.timing_hints
+            args = (cache,) if len(signature(hints_fn).parameters) == 1 else (cache, selected)
+            actual: list[str] = []
             started = perf_counter_ns()
-            timing = remote.timing_hints(cache, warm)
-            elapsed = perf_counter_ns() - started
-            assert timing == {"a": 0.5}
-            assert [call.args[0].name for call in reads.call_args_list] == ["remote-linux.json"]
-        if parent_path := os.environ.get("REMOTE_HINT_PARENT"):
-            parent = load_remote(parent_path)
-            with patch.object(parent, "read_text", wraps=parent.read_text) as old_reads:
-                started = perf_counter_ns()
-                old = parent.timing_hints(cache)
-                old_elapsed = perf_counter_ns() - started
-            assert [call.args[0].name for call in old_reads.call_args_list] == [
-                "remote-linux.json", "newest.json", "older.json", "oldest.json"
-            ]
-            encode = lambda assignment: json.dumps(assignment, sort_keys=True).encode()
-            assert encode(remote.assign(warm, widths, timing)) == encode(parent.assign(warm, widths, old))
-            print(f"SHARDHINTIO1_PARENT warm_reads={old_reads.call_count}->{reads.call_count} "
-                  f"wall_ns={old_elapsed}->{elapsed} same_plan=1")
-        assert remote.timing_hints(cache, ["cold"]) == {}
+            opens = actual
+            try:
+                hints = hints_fn(*args)
+            finally:
+                opens = None
+            # The bounded reader can open one file twice; count every event, but judge file order separately.
+            return hints, list(dict.fromkeys(actual)), len(actual), perf_counter_ns() - started
+
+        table = "timings/remote-linux.json"
+        full_history = [table, "malformed.json", "newest.json", "older.json", "oldest.json"]
+        widths = {lane: 3 for lane in "abcd"}
+        parent_path = os.environ.get("REMOTE_HINT_PARENT") or os.environ.get("REMOTE_HINT_PLANT")
+        parent = load_remote(parent_path) if parent_path else None
+        for selected in (warm[:1], warm):
+            timing, reads, open_count, elapsed = observe(remote, selected)
+            oracle = {path: known_ms[path] / 1000 for path in selected}
+            assert timing == oracle and reads == [table], (timing, reads)
+            assignment = remote.assign(selected, widths, timing)
+            check_coverage(assignment, selected)
+            if parent is not None:
+                old, old_reads, old_count, old_elapsed = observe(parent, selected)
+                assert old_reads == full_history, old_reads
+                assert list(assignment.items()) == list(parent.assign(selected, widths, old).items())
+                print(f"SHARDHINTIO1_PARENT warm_files={len(old_reads)}->{len(reads)} "
+                      f"opens={old_count}->{open_count} wall_ns={old_elapsed}->{elapsed} "
+                      f"same_plan=1 paths={len(selected)}")
+
+        timing, reads, _, _ = observe(remote, ["a", "b", "c"])
+        assert timing == {"a": 0.5, "b": 0.25, "c": 0.125} and reads == full_history[:-1], (timing, reads)
+        timing, reads, _, _ = observe(remote, ["cold"])
+        assert timing == {} and reads == full_history, (timing, reads)
+        if parent is not None and "REMOTE_HINT_PLANT" in os.environ:
+            raise AssertionError(f"SHARDHINTIO1_PARENT_HISTORICAL_OPEN {full_history[1]} same_plan=1")
 
 
 def main() -> int:
