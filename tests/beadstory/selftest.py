@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""beadstory selftest: every slice against a fixture whose answer is known, each paired with a plant.
+
+Run: python3 tests/beadstory/selftest.py [scratch-dir]
+Exit: 0 every assertion held; 1 a check failed, including a planted negative that passed.
+
+Each positive check has a sibling that must stay silent (a plant). A slice that answers the plant
+positively is blind, and this file fails rather than reporting green.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+SCRIPTS = REPO / "scripts" / "beadstory"
+sys.path.insert(0, str(HERE))
+
+import fixture  # noqa: E402
+import bounded  # noqa: E402
+
+FAILURES: list[str] = []
+
+
+def check(name: str, condition: bool) -> None:
+    print(("PASS " if condition else "FAIL ") + name)
+    if not condition:
+        FAILURES.append(name)
+
+
+def run(script: str, *args: str):
+    return bounded.run([sys.executable, str(SCRIPTS / script), *args], timeout=900)
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def main() -> int:
+    work = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO / "var/agent-tmp/beadstory-selftest"
+    work = work.resolve()
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    stamps = fixture.build(work)
+
+    story = work / "story.jsonl"
+    found = run("extract.py", "--repo", str(work), "--out", str(story), "--json")
+    check("extract exits 0", found.returncode == 0)
+    rows = read_jsonl(story)
+    by_id = {row["id"]: row for row in rows}
+    check("extract wrote every bead", {"bead-c1", "bead-c2", "bead-c3", "bead-intro"} <= set(by_id))
+    check("extract linked the fix commit to its bead",
+          [commit["sha"] for commit in by_id["bead-c3"]["commits"]] == [stamps["c3"]])
+    check("extract kept file lists on commits",
+          [commit["files"] for commit in by_id["bead-c2"]["commits"]] == [["src/b.ts"]])
+    check("extract kept the last trailer line of a message",
+          [commit["sha"] for commit in by_id["bead-intro"]["commits"]] == [stamps["c4"]])
+    planted = run("extract.py", "--repo", str(work), "--beads", str(work / "missing.jsonl"), "--out", str(story))
+    check("PLANT extract refuses a missing bead file", planted.returncode == 2)
+
+    found = run("signals.py", "--story", str(story), "--out", str(work / "signals.jsonl"), "--json")
+    check("signals exits 0", found.returncode == 0)
+    flags = read_jsonl(work / "signals.jsonl")
+    names = {(row["artifact"], row["signal"]) for row in flags}
+    check("signals flags bead-c3 as rework", ("bead:bead-c3", "rework") in names)
+    check("signals finds the supersede edge", ("bead:bead-intro", "supersede") in names)
+    check("PLANT signals leaves bead-c1 and bead-c2 clean",
+          not any(artifact in {"bead:bead-c1", "bead:bead-c2"} for artifact, _ in names))
+
+    evaluate = run("precursors.py", "--repo", str(work), "--story", str(story),
+                   "--signals", str(work / "signals.jsonl"), "--evaluate", "--json")
+    check("precursors exits 0", evaluate.returncode == 0)
+    report = json.loads(evaluate.stdout)
+    check("precursors scored the rework", report["scored"] >= 1)
+    check("precursors answers from prior work only",
+          all(row["rank"] is None or row["rank"] >= 1 for row in report["rows"]))
+    check("the oracle names the earlier bead's commit",
+          all(row["gold"] == stamps["c1"][:12] for row in report["rows"] if row["defect"] == "bead-c3"))
+    check("PLANT a supersede-only bead is not scored as a rework", 
+          all(row["defect"] == "bead-c3" for row in report["rows"]))
+    check("PLANT the honest hybrid ranker does not score the leaky graph leg", "graph" not in report)
+    check("hybrid finds the introducing commit on the fixture", report["hybrid"]["recall@1"] == 1.0)
+
+    arc = run("precursors.py", "--repo", str(work), "--story", str(story),
+              "--signals", str(work / "signals.jsonl"), "--arc")
+    check("arc exits 0", arc.returncode == 0)
+    arc_report = json.loads(arc.stdout)
+    check("arc counts every bead", arc_report["counts"]["beads"] == 4)
+    check("arc names the rework family", [row["family"] for row in arc_report["families"]] == ["bead-c3"])
+    check("PLANT arc drops a supersede whose target is not a bead id", arc_report["supersede_edges"] == [])
+
+    # ARCMINE1 rework: the three leaks the reviewer found, each with a plant.
+    sys.path.insert(0, str(SCRIPTS))
+    import precursors  # noqa: E402
+    defect_bead = by_id["bead-c3"]
+    # Structural, not lexical: two artifacts identical except for their commits must have identical filing
+    # bags, and the corpus bag must differ. That is the leak the reviewer named, stated exactly.
+    bare = {"id": "x", "title": "a title", "description": "a description", "labels": [], "commits": []}
+    with_fix = dict(bare, commits=[{"sha": "a" * 40, "subject": "fix(secret): the answer word", "files": ["src/answer.ts"]}])
+    check("PLANT the filing query cannot see the fixing commit's subject or files",
+          precursors.filing_terms(bare) == precursors.filing_terms(with_fix))
+    check("the corpus query does see it, so the two are not the same bag",
+          "repair" in precursors.terms(defect_bead))
+    check("PLANT the evaluated graph leg uses only paths the bead names, never the fix's files",
+          precursors.described_paths({"title": "no path here", "description": "plain words",
+                                      "commits": [{"files": ["src/a.ts"]}]}, {"src/a.ts"}) == set())
+    check("PLANT described paths resolve only to paths the repository has",
+          precursors.described_paths({"title": "see src/a.ts and and/or", "description": "x"}, {"src/a.ts"}) == {"src/a.ts"})
+    temporal = precursors.TemporalIndex(rows)
+    temporal.advance(precursors.when(defect_bead["at"]))
+    check("PLANT cutoff statistics exclude the defect's own and later artifacts",
+          all(entry["id"] != "bead-c3" for entry in temporal.entries[:temporal.count]))
+    report_digest = report.get("cohort_sha256", "")
+    check("the cohort is pinned by a digest", isinstance(report_digest, str) and len(report_digest) == 32)
+
+    explain = run("precursors.py", "--repo", str(work), "--story", str(story),
+                  "--signals", str(work / "signals.jsonl"), "--explain", "bead-c3", "--json")
+    check("explain exits 0", explain.returncode == 0)
+    payload = json.loads(explain.stdout)
+    check("explain surfaces the introducing commit",
+          any(row["artifact"].endswith(stamps["c1"]) for row in payload["graph"]))
+    absent = run("precursors.py", "--repo", str(work), "--story", str(story),
+                 "--signals", str(work / "signals.jsonl"), "--explain", "not-a-bead", "--json")
+    check("PLANT explain refuses an unknown artifact", absent.returncode == 2)
+
+    # ARCMINE1 rework: a failed or timed-out child must fail the stage loudly, not read as empty output.
+    import bounded  # noqa: E402
+    try:
+        bounded.checked(["git", "-C", str(work / "not-a-repo"), "log", "--format=%H"], timeout=30)
+        check("PLANT a non-repository path fails loudly", False)
+    except bounded.ChildFailed:
+        check("PLANT a non-repository path fails loudly", True)
+    try:
+        bounded.checked([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.3)
+        check("PLANT a forced timeout fails loudly instead of returning empty output", False)
+    except bounded.ChildFailed as error:
+        check("PLANT a forced timeout fails loudly instead of returning empty output", "TIMEOUT" in str(error))
+    # A child that traps SIGTERM and exits 0 during a timeout must still fail: outcome, not rc, is the truth.
+    try:
+        bounded.checked([sys.executable, "-c",
+                         "import os,signal,time; signal.signal(signal.SIGTERM, lambda *a: os._exit(0)); time.sleep(30)"],
+                        timeout=0.4)
+        check("PLANT a child that exits 0 on SIGTERM during a timeout fails loudly", False)
+    except bounded.ChildFailed as error:
+        check("PLANT a child that exits 0 on SIGTERM during a timeout fails loudly", "TIMEOUT" in str(error))
+    # Output past the cap is a prefix, not an answer: it must be refused rather than silently clipped.
+    try:
+        bounded.checked([sys.executable, "-c", "print('x' * 200000)"], timeout=60, cap_bytes=1024)
+        check("PLANT truncated output is refused, not accepted as a short answer", False)
+    except bounded.ChildFailed as error:
+        check("PLANT truncated output is refused, not accepted as a short answer", "truncated" in str(error))
+    # And the stage itself exits non-zero on the same condition, rather than printing a zero score.
+    broken = run("precursors.py", "--repo", str(work / "not-a-repo"), "--story", str(story),
+                 "--signals", str(work / "signals.jsonl"), "--evaluate", "--json")
+    check("PLANT the evaluation stage exits non-zero when a child fails", broken.returncode != 0)
+
+    started = time.perf_counter()
+    run("extract.py", "--repo", str(work), "--out", str(story), "--json")
+    elapsed = time.perf_counter() - started
+    check(f"extract on the fixture finishes in under 2 s ({elapsed:.3f}s)", elapsed < 2.0)
+
+    print(f"\n{len(FAILURES)} failure(s)")
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
