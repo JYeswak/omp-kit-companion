@@ -71,6 +71,39 @@ judge "$R" "(delete) $Z refs/heads/feature $C1
 "
 ok "$?" "0" "other-branch-deletion-passes"
 
+# PRBRANCH1 (J-2026-12-11-34): a seat publishes a candidate to its own wip prefix, creation or
+# fast-forward only. Everything else about branches stays refused.
+judge_env() { printf '%s' "$3" | (CDPATH='' cd -- "$1" && AGENT_NAME="$2" sh "$MEMBER") 2> "$TMP/err"; }
+judge_env "$R" "DarkFern" "refs/heads/cand $X refs/heads/wip/darkfern/ompkit-x $Z
+"
+ok "$?" "0" "own-wip-creation-passes"
+judge_env "$R" "DarkFern" "refs/heads/cand $X refs/heads/wip/darkfern/ompkit-x $C1
+"
+ok "$?" "0" "own-wip-fast-forward-passes"
+judge_env "$R" "DarkFern" "refs/heads/cand $X refs/heads/wip/otherseat/ompkit-x $Z
+"
+ok "$?" "4" "other-seat-wip-refused"
+grep -q "another seat" "$TMP/err"
+ok "$?" "0" "other-seat-wip-named"
+judge_env "$R" "" "refs/heads/cand $X refs/heads/wip/darkfern/ompkit-x $Z
+"
+ok "$?" "4" "wip-without-agent-refused"
+judge_env "$R" "DarkFern" "(delete) $Z refs/heads/wip/darkfern/ompkit-x $C2
+"
+ok "$?" "4" "wip-deletion-refused"
+judge_env "$R" "DarkFern" "refs/heads/main $C1 refs/heads/wip/darkfern/ompkit-x $C2
+"
+ok "$?" "4" "wip-force-push-refused"
+judge_env "$R" "DarkFern" "refs/heads/cand $X refs/heads/wip/darkfern/.. $Z
+"
+ok "$?" "4" "wip-traversal-refused"
+judge_env "$R" "DarkFern" "refs/heads/cand $X refs/heads/wip/darkfern/ $Z
+"
+ok "$?" "4" "wip-empty-slug-refused"
+judge_env "$R" "DarkFern" "refs/heads/main $C2 refs/heads/main $C1
+"
+ok "$?" "0" "main-still-passes-with-wip-permit"
+
 # A refused line is not cleared by a passing line after it, and only the
 # off-main sha is named.
 judge "$R" "refs/heads/cand $X refs/heads/main $C1

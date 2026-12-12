@@ -9,6 +9,11 @@ import { join, resolve } from "node:path";
 import { COMMANDS } from "../../src/commands.ts";
 import { boardChannel, boardChannelFileKey } from "../../src/fleet-guard/board-reservations.ts";
 
+// PRBRANCH1 (J-2026-12-11-34): every fixture in this suite pushes to an isolated local bare remote that no
+// pull request can carry. In-process land runs read the test process env, so the scope is declared here as
+// well as in commandEnvironment; the seam is ignored on a GitHub origin, so it can never waive a real repo.
+process.env.OMP_KIT_PR_CI_SCOPE ??= "not-applicable";
+
 export type SchemaNode = { type?: string | string[]; required?: string[]; properties?: Record<string, SchemaNode>; items?: SchemaNode; enum?: unknown[];
 	const?: unknown; allOf?: { if: SchemaNode; then?: SchemaNode; else?: SchemaNode }[] };
 
@@ -112,6 +117,9 @@ export type CommandOptions = {
 	expectedAmProject?: string;
 	subcommand?: string;
 	timeoutMs?: number;
+	/** PRBRANCH1: the fixture's pull-request CI scope. Absent declares `not-applicable` (an isolated local
+	 * bare remote); `null` removes the declaration so the gate reads the origin itself. */
+	prCiScope?: string | null;
 };
 
 export function commandEnvironment(cwd: string, holds: unknown, options: CommandOptions): NodeJS.ProcessEnv {
@@ -121,6 +129,13 @@ export function commandEnvironment(cwd: string, holds: unknown, options: Command
 	env.PATH = `${options.amDir}:${env.PATH ?? "/usr/bin:/bin"}`;
 	env.FULL_SUITE_VERDICT_CACHE_DIR = join(cwd, "var", "agent-tmp", "full-suite-verdicts");
 	env.OMP_KIT_SCRATCH_ROOTS = landScratchRoot;
+	// PRBRANCH1 (J-2026-12-11-34): these fixtures push to an isolated local bare remote that no pull request
+	// can carry, so the fixture declares that scope here rather than the gate refusing before the behaviour
+	// under test. The seam is ignored on a GitHub origin, so it can never waive a real repository, and the
+	// dedicated pr-ci-gate cases set OMP_KIT_GH to exercise the refusals.
+	if (options.prCiScope === undefined) env.OMP_KIT_PR_CI_SCOPE = "not-applicable";
+	else if (options.prCiScope === null) delete env.OMP_KIT_PR_CI_SCOPE;
+	else env.OMP_KIT_PR_CI_SCOPE = options.prCiScope;
 
 	if (options.tmuxPane === null) delete env.TMUX_PANE;
 	else env.TMUX_PANE = options.tmuxPane ?? "%60";

@@ -21,6 +21,52 @@ rc=0
 while read -r lref lsha rref rsha; do
 	case "${rref:-}" in
 		refs/heads/main) ;;
+		refs/heads/wip/*)
+			# PRBRANCH1 (J-2026-12-11-34): a candidate may be published to the caller's OWN
+			# refs/heads/wip/<agent>/<slug> so hosted CI runs on it before land. Only that shape, only
+			# that seat's prefix, only a creation or a fast-forward: main, tags, deletions, force
+			# pushes, another seat's prefix and an unset AGENT_NAME stay refused.
+			agent=$(printf '%s' "${AGENT_NAME:-}" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')
+			wip=${rref#refs/heads/wip/}
+			owner=${wip%%/*}
+			slug=${wip#*/}
+			reason=""
+			case "$lsha" in
+				*[!0]*) ;;
+				*) reason="deleting a remote branch is never a publication" ;;
+			esac
+			if [ -z "$reason" ]; then
+				case "$wip" in
+					*/) reason="the wip ref needs <agent>/<slug>" ;;
+					*/*) ;;
+					*) reason="the wip ref needs <agent>/<slug>" ;;
+				esac
+			fi
+			if [ -z "$reason" ]; then
+				case "$slug" in
+					*..*|*.lock|*[!a-z0-9._-]*) reason="the slug may use only a-z, 0-9, dot, underscore and hyphen, without .. or a .lock suffix" ;;
+				esac
+			fi
+			if [ -z "$reason" ] && [ -z "$agent" ]; then
+				reason="AGENT_NAME is unset, so no wip prefix is this seat's own"
+			fi
+			if [ -z "$reason" ] && [ "$owner" != "$agent" ]; then
+				reason="refs/heads/wip/$agent/<slug> is the caller prefix; $owner belongs to another seat"
+			fi
+			if [ -z "$reason" ]; then
+				# Creation (all-zero remote) or fast-forward only: an existing remote sha must be an
+				# ancestor of the pushed commit, or this is a force push.
+				case "$rsha" in
+					*[!0]*) if ! git merge-base --is-ancestor "$rsha" "$lsha" 2>/dev/null; then
+						reason="a wip branch only fast-forwards; $rsha is not an ancestor of $lsha"
+					fi ;;
+				esac
+			fi
+			[ -z "$reason" ] && continue
+			printf 'check-pushed-on-main: REFUSED %s (%s) -> %s (remote was %s): %s. A seat publishes a candidate only to its own refs/heads/wip/<agent>/<slug> (creation or fast-forward, AGENT_NAME set); main, tags, deletions and another seat branch are never published this way.\n' \
+				"$lsha" "$lref" "$rref" "$rsha" "$reason" >&2
+			rc=4
+			continue ;;
 		refs/heads/*)
 			case "$lsha" in
 				*[!0]*)

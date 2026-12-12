@@ -120,7 +120,7 @@ cp scripts/pre-commit-secret-scan.sh "$(git rev-parse --git-path hooks)/pre-comm
 The pre-commit hook blocks on a staged match (exit 1), warns if unavailable
 (exit 3 or no `omp-kit`) and honors `OMP_KIT_BIN`.
 
-Separately, CodeQL and OpenSSF Scorecard report [advisory code scanning alerts](https://github.com/JYeswak/omp-kit-companion/security/code-scanning) for this repository; neither scan is required to merge. [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/JYeswak/omp-kit-companion/badge)](https://scorecard.dev/viewer/?uri=github.com/JYeswak/omp-kit-companion)
+CodeQL and OpenSSF Scorecard alerts are [advisory](https://github.com/JYeswak/omp-kit-companion/security/code-scanning); neither is required to merge.
 
 ### Guard extensions
 
@@ -530,6 +530,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit land` | `land --paths PATH...\|land --patch FILE\|land --exact-parent SHA\|land --checkout NAME --bead ID --review auto -m MSG --apply --yes` | Lead integrates a committed checkout via [push check](docs/land.md); review auto: acceptance replay, independent-session review, integration reservations, land | `omp-kit help land` |
 | `omp-kit pipeline` | `pipeline run --bead ID --repo PATH --parent SHA --result-dir DIR\|serve --once --repo PATH --result-dir DIR\|cancel --bead ID --result-dir DIR --reason TEXT` | Drive beads as code (admit, builder, reviewer, land, verifier, close) with zero lead turns; serve dispatches by bv/br order with per-tick spend pacing; cancel stops one run for good (`CANCELLED:operator`, hold, checkouts and claim released, never resumed) | `omp-kit pipeline serve --repo . --result-dir var/pipeline --once --json` |
 | `omp-kit push-check` | `push-check --commit SHA [--repo PATH]` | Record a commit's `.omp/push-check` verdict | `omp-kit help push-check` |
+| `omp-kit pr` | `pr open --bead ID [--reviewer NAME] [--base BRANCH] [--slug SUFFIX] [--repo PATH]` | Push the exact HEAD to the seat's own `wip/<agent>/<bead-slug>` branch and open its pull request, so hosted CI runs before land (J-2026-12-11-34) | `omp-kit pr open --bead ompkit-y6j5k.2 --json` |
 | `omp-kit ovnfs-land` | `ovnfs-land --repo PATH --checkout PATH --base SHA --apply --yes` | Serialize a committed worker checkout into main | `omp-kit help ovnfs-land` |
 | `omp-kit save` | `save -m MSG -- PATH...` | Lead-only recovery adapter for already-present, authorized integration paths; not a worker save or handoff | `omp-kit help save` |
 | `omp-kit service` | `service list\|install\|uninstall\|status\|doctor\|logs\|run` | Manage the kit's launchd/systemd jobs; reads foreign jobs, never rewrites them | `omp-kit service list --json` |
@@ -571,7 +572,7 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `apply policy` | Per-profile TTSR keys via native `omp config set`, with profile backup and read-back; `--profiles NAMES\|all`, `--include-default`. The apply writes a reversal receipt; `undo` restores the values | `omp-kit apply policy --plan --json` |
 | `apply extensions` | Install portable defaults into selected profiles; `--fleet` selects the external-tool fleet integrations instead | `omp-kit apply extensions --plan --profiles all --json` |
 | `apply plugin` | Link the kit plugin package into profiles (`--store` is the kit root holding `package.json`, `rules/`, `extensions/`); bare form plans the default profile, else `--profiles all --include-default` | `omp-kit apply plugin --plan --profiles all --include-default --json` |
-| `apply mcp` | Import MCP servers from claude, cursor, codex, project, or a JSON `mcpServers` file into profiles' `mcp.json`. A fresh HOME has no source (`SOURCE_UNAVAILABLE`): seed the file in the example, then `--from` it | `echo '{"mcpServers":{"x":{"command":"true"}}}' > "$HOME/.cache/mcp.json" && omp-kit apply mcp --from "$HOME/.cache/mcp.json" --servers all --profiles all --plan --json` |
+| `apply mcp` | Import MCP servers from claude, cursor, codex, project or a JSON `mcpServers` file into profiles' `mcp.json`. A fresh HOME has no source (`SOURCE_UNAVAILABLE`): seed the file in the example, then `--from` it | `echo '{"mcpServers":{"x":{"command":"true"}}}' > "$HOME/.cache/mcp.json" && omp-kit apply mcp --from "$HOME/.cache/mcp.json" --servers all --profiles all --plan --json` |
 | `activation opt-out` | Record an opt-out with a reason; empty reasons are refused and nothing is written | `omp-kit activation opt-out --item service:kit-update --reason 'no launchd' --json` |
 | `repair --scope rules` / `policy` / `extensions` / `skills` | Reversible repair (`skills` saves the local `jeff-planning-enhanced` SKILL.md under `<state>/backups/<receipt id>/` before overwriting it; `omp-kit undo RUN_ID` restores it; `github` unsupported: `UNSUPPORTED_REPAIR_SCOPE`) | `omp-kit repair --scope policy --plan --json` |
 | `repair --scope state` | Restore the private state root to mode 0700, nothing else | `omp-kit repair --scope state --plan --json` |
@@ -586,7 +587,7 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `infra check` | Run the ladder with a candidate binary first on PATH: `PASS`, `FAIL`, `INCONCLUSIVE`; refuses above 1.5x cores unless `--wait` or `--force` | `omp-kit infra check --tool bun --candidate X.Y.Z --binary /abs/bun --json` |
 | `infra promote` | Certify a checked candidate into the pin file (`--human --apply --yes`) | `omp-kit infra promote --tool bun --candidate X.Y.Z --binary /abs/bun --human --apply --yes` |
 | `infra undo` | Restore the pin file from a promote backup | `omp-kit infra undo --receipt PATH --apply --yes` |
-| `scratch new` / `plan` / `release DIR` / `apply` | A finished background session's scratch can be reaped while its parent seat is still running. It stops counting toward the seat cap only when the session has ended and no open files, live or unverified users, holds, or untransferred evidence keep it. Retirement rechecks open files and hard links before deleting. Legacy: `--legacy-owner --reason TEXT --yes`. | `omp-kit scratch release DIR --bin throwaway --now --json` |
+| `scratch new` / `plan` / `release DIR` / `apply` | A finished session's scratch can be reaped while its parent seat still runs. It stops counting toward the seat cap only when the session ended and no open files, live or unverified users, holds or untransferred evidence keep it. Retirement rechecks open files and hard links before deleting. Legacy: `--legacy-owner --reason TEXT --yes`. | `omp-kit scratch release DIR --bin throwaway --now --json` |
 | `examples memory-off` / `mnemopi-manual` / `model-roles` / `mcp` / `omp-watch` / `skill-set` | Versioned, unverified recipes for manual use; `omp-watch` renders the service file without installing it | `omp-kit examples omp-watch --json` |
 | `planning convert` | Fenced Markdown to native beads: rehearse in a fresh `--db`, write with `--apply --tracker-root DIR --actor ACTOR --yes`, or read a landed `--tracker-root` with `--admit`. Requires native `br`. | `omp-kit planning convert --admit --plan PLAN.md --mission M --tracker-root DIR --json` |
 | `planning kickoff check` | Check that a kickoff document (template: `skills/jeff-planning-enhanced/references/KICKOFF_template.md`) has content under What it is, Who uses it, End state and Constraints. Presence only; whether the purpose is sharp stays your judgment. Exits 1 and names each missing or empty section. | `omp-kit planning kickoff check --file KICKOFF.md --json` |
@@ -682,19 +683,18 @@ Moved to [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## Limitations
 
-- **Source checkouts:** running `bun src/cli.ts` reports `kit` and `manifest`
-  as `FAIL` and the version as `unreleased`; only an installed release can be
-  verified.
+- **Source checkouts:** `bun src/cli.ts` reports `kit` and `manifest` as `FAIL`
+  and the version as `unreleased`; only an installed release verifies.
 - **Case gate versus live blocking:** `omp-kit test` proves registration,
-  whole-payload matches and prefix behavior. Only the isolated live stage
-  (`--full`) checks that a rule blocks. Stored TTSR values do not prove that a
-  running OMP session loaded or enforced the policy.
-- **Shadowing:** project-local rules can shadow installed global rules.
+  whole-payload matches and prefixes. Only the isolated live stage (`--full`)
+  checks that a rule blocks; stored TTSR values do not prove a running session
+  loaded or enforced it.
+- **Shadowing:** project-local rules can shadow global rules.
 - **No sandbox:** passing rules prove the tested pack on the tested OMP, not
   your effective profile, and extensions do not isolate anything.
 - **Platforms:** releases ship `darwin-arm64-none`, `linux-arm64-gnu` and
   `linux-x64-gnu`. Intel macOS (`darwin-x64-none`) is a CI probe only; the
-  installer maps it but no archive is published.
+  installer maps it but publishes no archive.
 - **Homebrew:** `packaging/homebrew/omp-kit.rb` is pinned to an old release
   and the tap is not published, so it is not an install path.
 - **kit-callback config path:** the extension reads
@@ -716,7 +716,7 @@ Moved to [docs/faq.md](docs/faq.md).
 
 ## About Contributions
 
-Bug reports and focused proposals go through GitHub issues. A pull request is a proposal, not a merge commitment; the maintainer may independently implement a change after review. Never post session logs, local paths, credentials, or private transcripts. Workflow: `CONTRIBUTING.md`; sensitive reports: `SECURITY.md`.
+Bug reports and focused proposals go through GitHub issues. A pull request is a proposal, not a merge commitment; the maintainer may implement a change independently after review. Never post session logs, local paths, credentials or private transcripts. Workflow: `CONTRIBUTING.md`; sensitive reports: `SECURITY.md`.
 
 Maintained by [JYeswak](https://github.com/JYeswak).
 
