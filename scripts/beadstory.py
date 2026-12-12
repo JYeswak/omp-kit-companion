@@ -5,6 +5,8 @@
   beadstory signals  the story -> deterministic flags (rework, revert, supersede, hidden failure, churn)
   beadstory rank     for a defect, the earlier work that would have warned us; score it with --evaluate,
                      or distill the whole arc's rework families and hot files with --arc
+  beadstory brief    the prior-art card for ONE bead: the earlier artifacts that introduced its files, the
+                     signals their beads carry, and whether any of it would have warned
   beadstory run      all three in one pass, with wall times
 
 Every stage is a plain script under scripts/beadstory/ so it can be read, tested and replaced alone; this
@@ -46,7 +48,7 @@ def stage(script: str, *args: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="beadstory", description="The arc of a project, machine-readable.")
-    parser.add_argument("command", choices=("story", "signals", "rank", "run"))
+    parser.add_argument("command", choices=("story", "signals", "rank", "brief", "run"))
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--state", type=Path, default=Path("var/agent-tmp/beadstory"),
                         help="where story.jsonl and signals.jsonl are written")
@@ -54,6 +56,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--evaluate", action="store_true")
     parser.add_argument("--arc", action="store_true", help="rank: print the distilled arc")
     parser.add_argument("--explain", default=None)
+    parser.add_argument("--bead", default=None, help="brief: the bead whose card to print")
+    parser.add_argument("--measure", action="store_true", help="brief: the card's warning rate over the arc")
+    parser.add_argument("--all", dest="all_beads", action="store_true",
+                        help="brief: every bead's card in one pass, failures counted")
     parser.add_argument("--k", type=int, default=5)
     parser.add_argument("--json", action="store_true")
     options, extra = parser.parse_known_args(argv)
@@ -83,6 +89,16 @@ def main(argv: list[str] | None = None) -> int:
                      *(["--arc"] if options.arc else []),
                      *(["--explain", options.explain] if options.explain else []),
                      "--k", str(options.k), *verbose, *extra)
+
+    if options.command == "brief":
+        if not options.bead and not options.measure and not options.all_beads:
+            parser.error("brief needs --bead <id>, --all or --measure")
+        return stage("brief.py", "--repo", str(options.repo), "--story", str(story),
+                     "--signals", str(signals),
+                     *(["--bead", options.bead] if options.bead else []),
+                     *(["--measure"] if options.measure else []),
+                     *(["--all"] if options.all_beads else []),
+                     "--limit", str(options.k), *verbose, *extra)
 
     options.state.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()

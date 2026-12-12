@@ -151,7 +151,6 @@ class TemporalIndex:
         self.document_frequency: Counter = Counter()
         self.total_length = 0
         self.count = 0
-        self.idf: dict[str, float] = {}
         self.files: dict[str, list[int]] = defaultdict(list)
 
     def advance(self, before: datetime) -> None:
@@ -166,22 +165,25 @@ class TemporalIndex:
             self.total_length += self.lengths[position]
             self.count += 1
             self.cursor += 1
-        total = self.count or 1
-        self.idf = {term: math.log(1 + (total - frequency + 0.5) / (frequency + 0.5))
-                    for term, frequency in self.document_frequency.items()}
+        # No idf table here. A term's idf depends on its document frequency AND the corpus size, and the
+        # size changes on every advance, so any cached table has to be rebuilt per advance: that was 60M
+        # logarithms a round (ARCVELOCITY1). `rank` computes the statistic for the query's own terms only.
 
     def rank(self, query: Counter, k: int, terms_max: int = 32) -> list[tuple[float, dict, list[str]]]:
         scores: dict[int, float] = {}
         matched: dict[int, list[str]] = {}
         average = (self.total_length / self.count) if self.count else 1.0
-        for term in sorted(query, key=lambda token: (-self.idf.get(token, 0.0), token))[:terms_max]:
-            idf = self.idf.get(term)
-            if not idf:
-                continue
+        total = self.count or 1
+        # The classic BM25 idf, for the query's terms only: identical to a whole-vocabulary table, at a cost
+        # bounded by the query rather than by every word the corpus has ever carried.
+        idf = {term: math.log(1 + (total - self.document_frequency[term] + 0.5) / (self.document_frequency[term] + 0.5))
+               for term in query if self.document_frequency.get(term)}
+        for term in sorted(idf, key=lambda token: (-idf[token], token))[:terms_max]:
+            idf_term = idf[term]
             weight = query[term]
             for position, frequency in self.postings.get(term, ()):
                 denominator = frequency + K1 * (1 - B + B * self.lengths[position] / average)
-                contribution = idf * weight * frequency * (K1 + 1) / denominator
+                contribution = idf_term * weight * frequency * (K1 + 1) / denominator
                 if position in scores:
                     scores[position] += contribution
                     matched[position].append(term)
@@ -189,7 +191,7 @@ class TemporalIndex:
                     scores[position] = contribution
                     matched[position] = [term]
         ordered = sorted(scores.items(), key=lambda row: (-row[1], self.entries[row[0]]["id"]))
-        return [(score, self.entries[position], sorted(matched[position], key=lambda token: (-self.idf.get(token, 0.0), token))[:6])
+        return [(score, self.entries[position], sorted(matched[position], key=lambda token: (-idf[token], token))[:6])
                 for position, score in ordered[:k]]
 
     def graph_rank(self, paths: set[str], k: int) -> list[tuple[float, dict, list[str]]]:
@@ -286,7 +288,11 @@ class Index:
                 for artifact_id, score in ordered]
 
 
-PATH_LIKE = re.compile(r"\b([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,6})\b")
+# A leading dot is part of the path, not punctuation: `\b` after `/.` began the match at `github`, so every
+# bead that cited `.github/workflows/...` or `.omp/...` had its path mangled into one the repository does
+# not have, and the named-path leg silently lost those beads (measured: 649 of 897 defects named a path
+# before this fix; the dot-dirs were not among them).
+PATH_LIKE = re.compile(r"(?<![\w/])(?:\./)?(\.?[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,6})")
 
 
 def described_paths(artifact: dict, known: set[str]) -> set[str]:
@@ -302,10 +308,12 @@ def described_paths(artifact: dict, known: set[str]) -> set[str]:
         if candidate in known:
             resolved.add(candidate)
             continue
-        for path in known:
-            if path.endswith("/" + candidate):
-                resolved.add(path)
-                break
+        # Every real path that ends with the cited suffix, not the first one found: `known` is a set of 3,847
+        # strings, so "the first match" was whichever the process's string hash happened to yield first. That
+        # made two runs of the same corpus disagree on a card's paths (measured: 3 of 5,172 cards differed
+        # between two runs, all of them through this loop). Resolving to all matches is deterministic and
+        # loses nothing: the bead really does name that suffix, and more than one file really does carry it.
+        resolved.update(path for path in known if path.endswith("/" + candidate))
     return resolved
 
 
@@ -496,9 +504,11 @@ def _main(argv: list[str] | None = None) -> int:
             return 2
     artifacts = load(options.story)
     by_id = {artifact["id"]: artifact for artifact in artifacts}
-    index = Index(artifacts)
 
     if options.explain:
+        # Built here, not before the branch: the whole-corpus index tokenizes every artifact and is only ever
+        # read by --explain. --evaluate and --arc use the temporal index, which builds its own (ARCVELOCITY1).
+        index = Index(artifacts)
         artifact = by_id.get(options.explain)
         if artifact is None:
             print(f"beadstory: no artifact {options.explain}", file=sys.stderr)
