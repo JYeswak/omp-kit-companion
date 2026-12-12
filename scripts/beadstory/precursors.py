@@ -534,8 +534,9 @@ def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--evaluate", action="store_true")
     parser.add_argument("--arc", action="store_true", help="print the distilled arc: rework families, hot files")
     parser.add_argument("--rarity", action="store_true",
-                        help="experimental: weight each named path by how rare it is. Measured as a trade "
-                             "(recall@10 up, recall@1 down), so it is not the default")
+                        help="--evaluate only: weight each named path by how rare it is. Measured as a trade "
+                             "(recall@10 up, recall@1 down), so it is not the default. --explain accepts "
+                             "this flag and ignores it; the production index stays equal-count")
     parser.add_argument("--explain", default=None, help="artifact id, e.g. ompkit-y6j5k.2 or a commit sha")
     parser.add_argument("--k", type=int, default=5)
     parser.add_argument("--json", action="store_true")
