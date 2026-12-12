@@ -256,6 +256,14 @@ function matches(prefix: string, image: KitInstallation): boolean {
   return current.target === image.target && current.binary === image.binary && current.sha256 === image.sha256;
  } catch { return false; }
 }
+
+/** Read the exact installed bytes against the updater's original activation postimage. */
+export function installedKitActivationSha256(prefix: string, stateRoot: string, id: string, version: string): string | null {
+ try {
+  const receipt = readReceipt(stateRoot, id);
+  return receipt.state === "READY" && receipt.after.version === version && matches(prefix, receipt.after) ? receipt.after.sha256 : null;
+ } catch { return null; }
+}
 /**
  * The omp the update postcheck judges: the omp seats run (Tern's bundled omp
  * when present, else the first omp on PATH), with its exact version. Null

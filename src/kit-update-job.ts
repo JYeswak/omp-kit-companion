@@ -1,13 +1,13 @@
-import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { spawnSync } from "node:child_process";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import { parseReleaseIndexJson } from "./kit-release.ts";
-import { applyKitUpdate, fetchAttestationBundleFor, isLiveDeferredOnly, judgeKitPostcheck, kitPostcheckDetail, planKitUpdate, reconcilePendingUpdate, runKitPostcheck, selectUpdateOmp, undoKitUpdate, UNSIGNED_PQ_WARNING, type KitPostcheck, type KitPostcheckDetail, type KitReconcileResult, type KitUndoResult, type KitUpdateInput, type KitUpdatePlan, type KitUpdatePreview, type KitUpdateRefusal, type KitUpdateResult, type LiveDeferredOnlyDetail, type UpdateOmpSelection } from "./kit-update.ts";
+import { applyKitUpdate, fetchAttestationBundleFor, installedKitActivationSha256, isLiveDeferredOnly, judgeKitPostcheck, kitPostcheckDetail, planKitUpdate, reconcilePendingUpdate, runKitPostcheck, selectUpdateOmp, undoKitUpdate, UNSIGNED_PQ_WARNING, type KitPostcheck, type KitPostcheckDetail, type KitReconcileResult, type KitUndoResult, type KitUpdateInput, type KitUpdatePlan, type KitUpdatePreview, type KitUpdateRefusal, type KitUpdateResult, type LiveDeferredOnlyDetail, type UpdateOmpSelection } from "./kit-update.ts";
 import type { FullTestReport } from "./full-test-runner.ts";
-import { refreshFleetHooksLive, type HookRefreshReport } from "./hook-refresh.ts";
+import { refreshFleetHooksLive, summarizeHookRows, type HookRefreshProgress, type HookRefreshReport } from "./hook-refresh.ts";
 import { acquireKitUpdateLock, inspectPendingKitUpdate, type PendingKitUpdate, type UpdateLockToken } from "./mutations.ts";
 import { readUpgradeHold } from "./upgrade-hold.ts";
 import { runStartProbe, type StartProbeResult } from "./start-probe.ts";
@@ -42,7 +42,7 @@ export type KitUpdateJobDependencies = {
 	 * Production re-runs scripts/install-commit-msg-bead.sh for every
 	 * pull-enabled fleet-watch repo; hermetic when HOME names no fleet config.
 	 */
-	refreshHooks?: (store: string, home: string) => Promise<HookRefreshReport>;
+	refreshHooks?: (store: string, home: string, progress?: HookRefreshProgress) => Promise<HookRefreshReport>;
 	/** The omp the postcheck judges; production resolves the seat's omp. Tests inject a fixed selection. */
 	omp?: () => UpdateOmpSelection | null;
 	/** TCCPROMPT1 test seam for the omp start probe; production runs the model-free `omp -p ... --model omp-kit-start-probe/none` start probe (src/start-probe.ts) through kitlib. */
@@ -64,11 +64,14 @@ export type KitUpdateJobResult = {
 	/**
 	 * HOOKREFRESH1: fleet hook refresh after a successful install.
 	 * PENDING_COMMIT counts tracked-hooks repos whose refreshed members wait
-	 * for the owning director to commit (owner route); only failed > 0 is FINDINGS.
+	 * for the owning director to commit. Queued or failed work is not a hook-readiness pass.
 	 */
-	hooks?: { status: "APPLIED" | "PENDING_COMMIT" | "FAILED" | "NOT_RUN"; repos: number; refreshed: number; fresh: number; pending_commit: number; failed: number;
+	hooks?: { status: "APPLIED" | "PENDING" | "PENDING_COMMIT" | "FAILED" | "NOT_RUN"; repos: number; refreshed: number; fresh: number; pending_commit: number; failed: number;
 		/** Actual producer evidence; absent when no report was obtained. */
 		results?: HookRefreshReport["results"] };
+	/** Install, live smoke, plugin relink and service readback passed for these bytes. Not seat execution or hook readiness. */
+	activation?: { binarySha256: string; verifiedAt: string };
+	timingMs?: { beforeRelink: number; relink: number; service: number; hooks?: number };
 	retention?: { status: "APPLIED" | "FAILED"; kept: string[]; removed: string[]; pollsRemoved: string[]; reason?: string };
 	/** The release version this tick attempted; a repeat for the same target suppresses on it. */
 	targetVersion?: string;
@@ -79,7 +82,8 @@ export type KitUpdateJobResult = {
 /** OK only for a clean cycle, including postchecks, relink, service reconcile, hook refresh and release retention. */
 export function kitUpdateJobOverall(result: KitUpdateJobResult): "OK" | "FINDINGS" {
 	return result.status === "FAILED" || result.status === "PENDING" || (result.postcheck !== undefined && result.postcheck !== "PASS") ||
-		result.relink === "FAILED" || result.service === "FAILED" || (result.hooks !== undefined && result.hooks.failed > 0) ||
+		result.relink === "FAILED" || result.service === "FAILED" ||
+		(result.hooks !== undefined && (result.hooks.failed > 0 || result.hooks.status === "PENDING")) ||
 		result.retention?.status === "FAILED" ? "FINDINGS" : "OK";
 }
 
@@ -481,6 +485,86 @@ function deferredPendingDetail(stateRoot: string, receiptId: string): LiveDeferr
 	return best?.detail ?? null;
 }
 
+type HookWork = { binarySha256: string; protectedVersion: string | null; prepared: Record<string, string[]> };
+type HookWorkRecord = KitUpdateJobResult & { hookWork: HookWork };
+const EMPTY_HOOK_REPORT: HookRefreshReport = { repos: 0, refreshed: 0, fresh: 0, pending_commit: 0, failed: 0, results: [] };
+
+function pendingHookWork(stateRoot: string, version: string): { runId: string; record: HookWorkRecord } | null {
+	let latest: { runId: string; record: HookWorkRecord; mtime: number } | null = null;
+	let names: string[];
+	try { names = readdirSync(stateRoot); } catch { return null; }
+	for (const name of names) {
+		if (!RUN_RECORD_NAME.test(name)) continue;
+		const path = join(stateRoot, name);
+		try {
+			const stat = lstatSync(path);
+			if (!stat.isFile() || stat.size > 2 * 1024 * 1024 || stat.uid !== process.getuid?.()
+				|| (stat.mode & 0o077) !== 0 || (latest && stat.mtimeMs <= latest.mtime)) continue;
+			const row = JSON.parse(readFileSync(path, "utf8")) as HookWorkRecord;
+			const runId = name.slice("kit-update-job-".length, -".json".length);
+			if (row.status === "UPDATED" && row.activeVersion === version && row.targetVersion === version &&
+				row.receipt === "RECONCILED" && row.relink === "APPLIED" && row.service === "APPLIED")
+				latest = { runId, record: row, mtime: stat.mtimeMs };
+		} catch { /* Unreadable records never admit writes. */ }
+	}
+	if (!latest?.record.hookWork || !["PENDING", "FAILED"].includes(latest.record.hooks?.status ?? "")) return null;
+	return latest;
+}
+
+async function resumeHookWork(config: KitUpdateJobConfig, dependencies: KitUpdateJobDependencies, version: string | null): Promise<KitUpdateJobResult> {
+	const current: KitUpdateJobResult = { status: "CURRENT", receiptId: null, activeVersion: version, notification: false, relink: "NOT_RUN", service: "NOT_RUN" };
+	if (!version) return current;
+	const pending = pendingHookWork(config.stateRoot, version);
+	if (!pending) { pruneKitUpdateRunRecords(config.stateRoot); return current; }
+	const { runId, record: saved } = pending;
+	let held: UpdateLockToken;
+	try { held = acquireKitUpdateLock(config.stateRoot); }
+	catch { return { ...current, reason: "KIT_HOOK_REFRESH_DEFERRED", hooks: { ...EMPTY_HOOK_REPORT, status: "PENDING" } }; }
+	let report: HookRefreshReport;
+	const started = performance.now();
+	try {
+		if (!saved.receiptId || inspectPendingKitUpdate(config.stateRoot) ||
+			installedKitActivationSha256(config.prefix, config.stateRoot, saved.receiptId, version) !== saved.hookWork.binarySha256)
+			return { ...current, reason: "KIT_HOOK_GENERATION_CHANGED", hooks: { ...EMPTY_HOOK_REPORT, status: "FAILED", failed: 1 } };
+		const rows = new Map((saved.hooks?.results ?? []).map(row => [row.repo, row]));
+		const completed = new Map([...rows].filter(([, row]) => row.status !== "FAILED"));
+		const checkpoint = () => writeRunRecord(config.stateRoot, runId, {
+			...saved, hooks: { ...summarizeHookRows([...rows.values()]), status: "PENDING" },
+		});
+		const refresh = dependencies.refreshHooks ?? refreshFleetHooksLive;
+		try {
+			report = await refresh(join(config.prefix, "releases", version), config.home, {
+				completed, prepared: saved.hookWork.prepared,
+				onPrepare(repo, tracked) { saved.hookWork.prepared[repo] = tracked; checkpoint(); },
+				onResult(row) {
+					rows.set(row.repo, row);
+					if (row.status !== "FAILED") delete saved.hookWork.prepared[row.repo];
+					checkpoint();
+				},
+			});
+			if (report.failed > 0 && report.results.length === 0) {
+				const failures = report.failed;
+				report = summarizeHookRows([...rows.values()]);
+				report.failed += failures;
+			}
+		} catch {
+			report = summarizeHookRows([...rows.values()]);
+			report.failed += 1;
+		}
+	} finally { held.release(); }
+	const hooks: NonNullable<KitUpdateJobResult["hooks"]> = {
+		status: report.failed > 0 ? "FAILED" : report.pending_commit > 0 ? "PENDING_COMMIT" : "APPLIED",
+		repos: report.repos, refreshed: report.refreshed, fresh: report.fresh, pending_commit: report.pending_commit, failed: report.failed,
+		results: report.results,
+	};
+	const hookMs = performance.now() - started;
+	const retention = hooks.failed === 0 ? retainReleases(config.prefix, config.stateRoot, version, [saved.hookWork.protectedVersion, runningReleaseVersion(config.prefix)]) : undefined;
+	const finished = { ...saved, hooks, ...(retention ? { retention } : {}),
+		...(saved.timingMs ? { timingMs: { ...saved.timingMs, hooks: hookMs } } : {}) };
+	record(config.stateRoot, runId, finished);
+	return { ...current, hooks, ...(retention ? { retention } : {}) };
+}
+
  /** One opt-in poll/apply cycle. No network or service installation occurs unless the caller enables it. */
 export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: KitUpdateJobDependencies = {}): Promise<KitUpdateJobResult> {
 	if (!config.enabled) return { status: "DISABLED", receiptId: null, activeVersion: null, notification: false };
@@ -493,7 +577,8 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		const out = (ran.stdout + ran.stderr).trim().slice(-500);
 		return ran.exit === 0 ? { ok: true, detail: out } : { ok: false, detail: `exit ${ran.exit}: ${out}` };
 	});
-	let runId = randomUUID();
+	const runId = randomUUID();
+	const started = performance.now();
 	type PostcheckPick = Pick<KitUpdateJobResult, "postcheck" | "postcheckReason" | "postcheckDetail">;
 	// Unattended compensation for a failed kit-only postcheck: restore the prior
 	// release under manual undo's locked postimage/prior-binary checks. Never
@@ -542,9 +627,11 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		const store = args.activeVersion && SEMVER.test(args.activeVersion)
 			? join(config.prefix, "releases", args.activeVersion)
 			: null;
+		const relinkAt = performance.now();
 		const link: PluginRelinkResult = store
 			? await relink(binary, store)
 			: { ok: false, detail: "updated release version is missing or invalid" };
+		const serviceAt = performance.now();
 		const pluginReceipt = link.receiptId
 			? { pluginReceiptId: link.receiptId, ...(link.undoCommand ? { pluginUndoCommand: link.undoCommand } : {}) }
 			: {};
@@ -565,38 +652,40 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 			await dependencies.notify?.(`omp-kit update BLOCKED: service reconcile failed for ${args.activeVersion} (kit receipt ${args.receiptId}); plugin receipt ${link.receiptId}; undo with \`${link.undoCommand}\`; kit is on ${args.activeVersion}, rerun \`omp-kit service install kit-update --apply --yes\`: ${reconciled.detail}`);
 			return record(config.stateRoot, runId, { ...activated, reason: "SERVICE_RECONCILE_FAILED", relink: "APPLIED", service: "FAILED", ...pluginReceipt });
 		}
-		// HOOKREFRESH1: the kit symlink points at the new release, so re-run the
-		// hook installer for every pull-enabled fleet repo. Tracked-hooks repos
-		// stay PENDING_COMMIT for their director; a refresh failure never un-does
-		// the update but marks the job FINDINGS. Hermetic in tests: a fixture
-		// HOME names no fleet config, so zero repos refresh.
-		const refresh = dependencies.refreshHooks ?? refreshFleetHooksLive;
-		let hooks: KitUpdateJobResult["hooks"];
-		try {
-			const report = store ? await refresh(store, config.home) : null;
-			hooks = report === null
-				? { status: "NOT_RUN" as const, repos: 0, refreshed: 0, fresh: 0, pending_commit: 0, failed: 0 }
-				: {
-					status: report.failed > 0 ? "FAILED" as const : report.pending_commit > 0 ? "PENDING_COMMIT" as const : "APPLIED" as const,
-					repos: report.repos, refreshed: report.refreshed, fresh: report.fresh, pending_commit: report.pending_commit, failed: report.failed,
-					results: report.results,
-				};
-		} catch {
-			hooks = { status: "FAILED" as const, repos: 0, refreshed: 0, fresh: 0, pending_commit: 0, failed: 1 };
-		}
-		// STATERETAIN1: retention runs after every successful activation, even when
-		// the postcheck fails: the gate that caused the deadlock (retention only on
-		// postcheck PASS) let the state root grow until the postcheck could never
-		// pass. Rollback targets survive: active, the five before it, pinned and
-		// running releases are kept, and newer-than-active versions are untouched.
-		const retention = hooks.failed === 0 && args.activeVersion !== null
-			? retainReleases(config.prefix, config.stateRoot, args.activeVersion, [args.runningVersion])
-			: undefined;
-		const hookNote = hooks.repos === 0 ? "; no fleet repos to refresh hooks in"
-			: `; hooks ${hooks.status}: ${hooks.refreshed} refreshed, ${hooks.fresh} fresh, ${hooks.pending_commit} pending director commit, ${hooks.failed} failed over ${hooks.repos} repo(s)`;
+		const serviceDone = performance.now();
+		const binarySha256 = args.activeVersion === args.targetVersion && args.receiptId && store
+			? installedKitActivationSha256(config.prefix, config.stateRoot, args.receiptId, args.targetVersion) : null;
+		const fleetConfig = process.env.OMP_KIT_FLEET_WATCH_CONFIG ?? join(config.home, ".config", "omp-kit", "fleet-watch.json");
+		const configured = lstatSync(fleetConfig, { throwIfNoEntry: false }) !== undefined ||
+			(binarySha256 !== null && dependencies.refreshHooks !== undefined);
+		const hookWork: HookWork | undefined = configured && binarySha256
+			? { binarySha256, protectedVersion: args.runningVersion, prepared: {} } : undefined;
+		const hooks: NonNullable<KitUpdateJobResult["hooks"]> = {
+			...EMPTY_HOOK_REPORT, status: hookWork ? "PENDING" : configured && !binarySha256 ? "FAILED" : "NOT_RUN",
+			failed: configured && !binarySha256 ? 1 : 0,
+		};
+		const installed: KitUpdateJobResult & { hookWork?: HookWork } = {
+			...activated, relink: "APPLIED", service: "APPLIED", ...pluginReceipt, hooks,
+			...(binarySha256 && args.postcheck.postcheck === "PASS" ? { activation: { binarySha256, verifiedAt: new Date().toISOString() } } : {}),
+			timingMs: { beforeRelink: relinkAt - started, relink: serviceAt - relinkAt, service: serviceDone - serviceAt },
+			...(hookWork ? { hookWork } : {}),
+		};
+		// Do not run foreign-repo hook installers on the activation path. The
+		// installed supervisor resumes this exact record on a later idle tick.
+		record(config.stateRoot, runId, installed);
+		const retention = hooks.status === "NOT_RUN" && args.activeVersion !== null
+			? retainReleases(config.prefix, config.stateRoot, args.activeVersion, [args.runningVersion]) : undefined;
+		if (retention) writeRunRecord(config.stateRoot, runId, { ...installed, retention });
+		const hookNote = hookWork ? "; managed hooks pending their own exact readback" : "";
 		const retentionNote = retention?.status === "FAILED" ? "; release retention FAILED (see job record)" : "";
-		await dependencies.notify?.(`omp-kit updated to ${args.activeVersion} (kit receipt ${args.receiptId}); plugin receipt ${link.receiptId}; undo with \`${link.undoCommand}\`; plugin relink applied${hookNote}${retentionNote}`);
-		return record(config.stateRoot, runId, { ...activated, relink: "APPLIED", service: "APPLIED", ...pluginReceipt, hooks, ...(retention ? { retention } : {}) });
+		try {
+			await dependencies.notify?.(`omp-kit updated to ${args.activeVersion} (kit receipt ${args.receiptId}); plugin receipt ${link.receiptId}; undo with \`${link.undoCommand}\`; plugin relink applied${hookNote}${retentionNote}`);
+		} catch {
+			const delivered = { ...installed, notification: false, ...(retention ? { retention } : {}) };
+			writeRunRecord(config.stateRoot, runId, delivered);
+			return delivered;
+		}
+		return { ...installed, ...(retention ? { retention } : {}) };
 	};
 	/**
 	 * KITLIVEDEFER1: finish a deferred-live PENDING receipt. When heavy admission
@@ -731,13 +820,11 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		// Anything else (disabled poll, nothing newer) keeps today's static path.
 		const published = await pollPublishedRelease(config.prefix, config.stateRoot, config.platform, dependencies);
 		const source = published ?? await config.pollRelease();
-		// STATERETAIN1: a CURRENT tick changes and fails nothing, so it writes no
-		// per-run record; records exist for runs that change or fail something.
-		// Nothing reads kit-update-job-*.json except this post-mortem scan, so
-		// skipping the write loses no consumer.
-		if (!source) { pruneKitUpdateRunRecords(config.stateRoot); return { status: "CURRENT", receiptId: null, activeVersion: installedVersion(config.prefix), notification: false, relink: "NOT_RUN", service: "NOT_RUN" }; }
+		// Release work always takes precedence. A CURRENT tick writes nothing
+		// new except resumable hook outcomes on the exact prior activation.
+		if (!source) return await resumeHookWork(config, dependencies, installedVersion(config.prefix));
 		const preview = await plan({ prefix: config.prefix, stateRoot: config.stateRoot, home: config.home, platform: config.platform, ...source });
-		if (preview.status === "CURRENT") { pruneKitUpdateRunRecords(config.stateRoot); return { status: "CURRENT", receiptId: null, activeVersion: preview.current.version, notification: false, relink: "NOT_RUN" }; }
+		if (preview.status === "CURRENT") return await resumeHookWork(config, dependencies, preview.current.version);
 		// Never a project: launchd runs the job from HOME, and watching HOME's .omp/.agents/.claude as one made every live postcheck fail.
 		if (preview.status !== "UPDATE_AVAILABLE") { const refusal = preview as KitUpdateRefusal; return record(config.stateRoot, runId, { status: "REFUSED", receiptId: null, activeVersion: null, notification: false, reason: refusal.reason, relink: "NOT_RUN" }); }
 		// KITUPDATEOMP1: after one UNDONE for this target and this cause, a
@@ -856,9 +943,14 @@ export function pruneKitUpdateRunRecords(stateRoot: string): void {
 		}
 	} catch { /* pruning never fails the run */ }
 }
-function record(stateRoot: string, runId: string, result: KitUpdateJobResult): KitUpdateJobResult {
+function writeRunRecord(stateRoot: string, runId: string, result: KitUpdateJobResult): void {
 	mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
-	writeFileSync(join(stateRoot, `kit-update-job-${runId}.json`), JSON.stringify({ schema_version: 1, run_id: runId, ...result }) + "\n", { mode: 0o600 });
+	atomicReplaceBytes(join(stateRoot, `kit-update-job-${runId}.json`),
+		Buffer.from(JSON.stringify({ schema_version: 1, run_id: runId, ...result }) + "\n"), { mode: 0o600, durability: "full" });
+}
+
+function record(stateRoot: string, runId: string, result: KitUpdateJobResult): KitUpdateJobResult {
+	writeRunRecord(stateRoot, runId, result);
 	pruneKitUpdateRunRecords(stateRoot);
 	return result;
 }

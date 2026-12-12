@@ -523,6 +523,13 @@ export interface HookRefreshIo extends HookFreshnessIo {
 	runInstaller(repo: string): { ok: boolean; detail: string };
 }
 
+export interface HookRefreshProgress {
+	completed: ReadonlyMap<string, HookRepoRefresh>;
+	prepared: Readonly<Record<string, string[]>>;
+	onPrepare(repo: string, tracked: string[]): void;
+	onResult(row: HookRepoRefresh): void;
+}
+
 async function safeCheck(io: HookFreshnessIo, repo: string): Promise<HookCheckResult> {
 	try {
 		return await io.check(repo);
@@ -530,79 +537,91 @@ async function safeCheck(io: HookFreshnessIo, repo: string): Promise<HookCheckRe
 		return { rc: null, output: "" };
 	}
 }
-export async function refreshFleetHooks(io: HookRefreshIo): Promise<HookRefreshReport> {
-	const report: HookRefreshReport = { repos: 0, refreshed: 0, fresh: 0, pending_commit: 0, failed: 0, results: [] };
+async function refreshHookRepo(io: HookRefreshIo, repo: string, source: string, progress?: HookRefreshProgress): Promise<HookRepoRefresh> {
+	const located = io.hooksDir(repo);
+	const base = { repo, source, hooks_dir: located.dir, tracked: located.tracked, paths: [], members: [] };
+	if (located.dir === null) return { ...base, status: "FAILED", detail: "hooks dir unreadable (not a git repo?)" };
+	try {
+		if (!io.hasKitMembers(located.dir))
+			return { ...base, status: "FRESH", detail: "no kit hook members installed; refresh never writes such a repo" };
+	} catch {
+		return { ...base, status: "FAILED", detail: "could not read installed hook membership" };
+	}
+	const beforeCheck = await safeCheck(io, repo);
+	if (!checkUsable(beforeCheck))
+		return { ...base, status: "FAILED", detail: "pre-install --check unreadable; refusing to write what cannot be verified" };
+	const before = new Map<string, string | null>();
+	for (const problem of parseCheckMembers(beforeCheck.output)) before.set(problem.dest, io.digest(problem.dest));
+	const interrupted = progress?.prepared[repo] ?? [];
+	if (progress && located.tracked && before.size > 0) {
+		const candidates = trackedPaths(repo, [...before.keys()]);
+		if (candidates.length > 0) progress.onPrepare(repo, [...new Set([...interrupted, ...candidates])]);
+	}
+	const ran = io.runInstaller(repo);
+	if (!ran.ok) return { ...base, status: "FAILED", detail: ran.detail };
+	const afterCheck = await safeCheck(io, repo);
+	if (!checkUsable(afterCheck)) return { ...base, status: "FAILED", detail: "installer left --check unreadable after install" };
+	const members: HookMemberRefresh[] = [];
+	const changed: string[] = [];
+	const invalid: string[] = [];
+	const afterSet = new Set(parseCheckMembers(afterCheck.output).map((problem) => problem.dest));
+	const dests = new Set([...before.keys(), ...afterSet]);
+	for (const dest of dests) {
+		const was = before.has(dest) ? (before.get(dest) ?? null) : io.digest(dest);
+		const after = io.digest(dest);
+		const clean = !afterSet.has(dest) && after !== null;
+		const member = memberName(located.dir, dest);
+		if (was !== after && after !== null) changed.push(dest);
+		if (!clean) invalid.push(member);
+		members.push({ member, before_sha256: was, after_sha256: after, refreshed: was !== after && clean });
+	}
+	if (invalid.length > 0) return { ...base, members, paths: changed, status: "FAILED",
+		detail: `installer left ${invalid.length} member(s) missing or mismatched: ${invalid.join(", ")}` };
+	if (located.tracked) {
+		const pending = new Set(changed.length ? trackedPaths(repo, changed) : []);
+		// A prior attempt can stop after the copy and before its readback.
+		// A now-clean --check does not clear the owner's uncommitted changes.
+		if (interrupted.length > 0) {
+			const owned = trackedPaths(repo, interrupted);
+			const dirty = owned.length ? gitOut(repo, ["diff", "--name-only", "-z", "HEAD", "--", ...owned.map(path => relative(repo, path))]) : "";
+			const paths = dirty === null ? owned : dirty.split("\0").filter(Boolean).map(path => resolve(repo, path));
+			for (const path of paths) pending.add(path);
+		}
+		if (pending.size > 0) return { ...base, members, paths: [...pending], status: "PENDING_COMMIT",
+			detail: `${pending.size} refreshed member(s) still tracked — the director commits or untracks them under a reservation` };
+	}
+	return changed.length > 0
+		? { ...base, members, paths: changed, status: "REFRESHED", detail: `refreshed ${changed.length} untracked member(s)` }
+		: { ...base, members, status: "FRESH", detail: "every member already matched the active release" };
+}
+
+export function summarizeHookRows(results: HookRepoRefresh[]): HookRefreshReport {
+	const report = { repos: results.length, refreshed: 0, fresh: 0, pending_commit: 0, failed: 0, results };
+	for (const row of results) {
+		if (row.status === "REFRESHED") report.refreshed += 1;
+		else if (row.status === "FRESH") report.fresh += 1;
+		else if (row.status === "PENDING_COMMIT") report.pending_commit += 1;
+		else report.failed += 1;
+	}
+	return report;
+}
+
+export async function refreshFleetHooks(io: HookRefreshIo, progress?: HookRefreshProgress): Promise<HookRefreshReport> {
+	const results: HookRepoRefresh[] = [];
+	const seen = new Set<string>();
 	for (const entry of io.pullRepos()) {
 		const repo = resolve(entry.repo);
-		const located = io.hooksDir(repo);
-		if (located.dir === null) {
-			report.failed += 1;
-			report.results.push({ repo, source: entry.source, status: "FAILED", hooks_dir: null, tracked: false, paths: [], members: [], detail: "hooks dir unreadable (not a git repo?)" });
-			continue;
-		}
-		let present = false;
-		try {
-			present = io.hasKitMembers(located.dir);
-		} catch {
-			present = false;
-		}
-		if (!present) {
-			report.fresh += 1;
-			report.results.push({ repo, source: entry.source, status: "FRESH", hooks_dir: located.dir, tracked: located.tracked, paths: [], members: [], detail: "no kit hook members installed; refresh never writes such a repo" });
-			continue;
-		}
-		const beforeCheck = await safeCheck(io, repo);
-		if (!checkUsable(beforeCheck)) {
-			report.failed += 1;
-			report.results.push({ repo, source: entry.source, status: "FAILED", hooks_dir: located.dir, tracked: located.tracked, paths: [], members: [], detail: "pre-install --check unreadable; refusing to write what cannot be verified" });
-			continue;
-		}
-		const before = new Map<string, string | null>();
-		for (const problem of parseCheckMembers(beforeCheck.output)) before.set(problem.dest, io.digest(problem.dest));
-		const ran = io.runInstaller(repo);
-		if (!ran.ok) {
-			report.failed += 1;
-			report.results.push({ repo, source: entry.source, status: "FAILED", hooks_dir: located.dir, tracked: located.tracked, paths: [], members: [], detail: ran.detail });
-			continue;
-		}
-		const afterCheck = await safeCheck(io, repo);
-		const members: HookMemberRefresh[] = [];
-		const changed: string[] = [];
-		const invalid: string[] = [];
-		if (!checkUsable(afterCheck)) {
-			invalid.push("--check unreadable after install");
-		} else {
-			const afterSet = new Set(parseCheckMembers(afterCheck.output).map((problem) => problem.dest));
-			const dests = new Set<string>([...before.keys(), ...afterSet]);
-			for (const dest of dests) {
-				const was = before.has(dest) ? (before.get(dest) ?? null) : io.digest(dest);
-				const after = io.digest(dest);
-				const clean = !afterSet.has(dest) && after !== null;
-				if (was !== after && after !== null) changed.push(dest);
-				if (!clean) invalid.push(memberName(located.dir, dest));
-				members.push({ member: memberName(located.dir, dest), before_sha256: was, after_sha256: after, refreshed: was !== after && clean });
-			}
-		}
-		if (invalid.length > 0) {
-			report.failed += 1;
-			report.results.push({ repo, source: entry.source, status: "FAILED", hooks_dir: located.dir, tracked: located.tracked, paths: changed, members, detail: `installer left ${invalid.length} member(s) missing or mismatched: ${invalid.join(", ")}` });
-		} else if (changed.length === 0) {
-			report.fresh += 1;
-			report.results.push({ repo, source: entry.source, status: "FRESH", hooks_dir: located.dir, tracked: located.tracked, paths: [], members, detail: "every member already matched the active release" });
-		} else {
-			// Owner route only for refreshed members the repo still tracks; the rest are git-ignored deployment artifacts.
-			const trackedChanged = located.tracked ? trackedPaths(repo, changed) : [];
-			if (trackedChanged.length > 0) {
-				report.pending_commit += 1;
-				report.results.push({ repo, source: entry.source, status: "PENDING_COMMIT", hooks_dir: located.dir, tracked: true, paths: trackedChanged, members, detail: `refreshed ${changed.length} member(s); ${trackedChanged.length} still tracked — the director commits or untracks them under a reservation` });
-			} else {
-				report.refreshed += 1;
-				report.results.push({ repo, source: entry.source, status: "REFRESHED", hooks_dir: located.dir, tracked: located.tracked, paths: changed, members, detail: `refreshed ${changed.length} untracked member(s)` });
-			}
+		if (seen.has(repo)) continue;
+		seen.add(repo);
+		const completed = progress?.completed.get(repo);
+		if (completed) results.push(completed);
+		else {
+			const result = await refreshHookRepo(io, repo, entry.source, progress);
+			progress?.onResult(result);
+			results.push(result);
 		}
 	}
-	report.repos = report.results.length;
-	return report;
+	return summarizeHookRows(results);
 }
 
 /**
@@ -688,9 +707,9 @@ export function liveHookRefreshIo(home: string, kitRoot: string): HookRefreshIo 
 }
 
 /** Production default for install paths: refresh repos with kit hooks installed. Never throws. */
-export async function refreshFleetHooksLive(store: string, home: string): Promise<HookRefreshReport> {
+export async function refreshFleetHooksLive(store: string, home: string, progress?: HookRefreshProgress): Promise<HookRefreshReport> {
 	try {
-		return await refreshFleetHooks(liveHookRefreshIo(home, store));
+		return await refreshFleetHooks(liveHookRefreshIo(home, store), progress);
 	} catch (error) {
 		return { repos: 0, refreshed: 0, fresh: 0, pending_commit: 0, failed: 1, results: [] };
 	}
