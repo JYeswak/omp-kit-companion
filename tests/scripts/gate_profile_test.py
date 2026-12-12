@@ -370,7 +370,8 @@ class ReleaseDeltaShadowTests(unittest.TestCase):
             receipt = {"schema": "omp-kit.release-delta-action.v1", "source": prior_source, "tree": prior_tree,
                        "run_id": "observer-fixture", "action_key": key, "rc": 0, "complete": True,
                        "output_sha256": "d" * 64, "containment": {
-                           **identities, "undeclared_read_attempts": 0, "git_input_manifest_sha256": manifest}}
+                           **identities, "undeclared_read_attempts": 0, "unclassified_events": 0,
+                           "trace_sha256": "f" * 64, "git_input_manifest_sha256": manifest}}
             proof_path = base / "proof.json"
 
             def profile(candidate: str, spec: dict, observer: dict, *, pinned: str | None = verdict_digest) -> dict:
@@ -418,6 +419,16 @@ class ReleaseDeltaShadowTests(unittest.TestCase):
                                                        {"actions": {subject: spec}, "prior_actions": {subject: observer}},
                                                        verdict, prior_source)
                 self.assertEqual({row["decision"] for row in rows}, {"RUN_REQUIRED"}, (spec, observer))
+
+            for trace_fault in ({"unclassified_events": 1}, {"unclassified_events": False},
+                                {"unclassified_events": None}, {"trace_sha256": "not-a-digest"},
+                                {"trace_sha256": None}):
+                with self.subTest(trace_fault=trace_fault):
+                    observer = {**receipt, "containment": {**receipt["containment"], **trace_fault}}
+                    report = profile(same_action, action, observer)
+                    row = next(row for row in report["actions"] if row["path"] == subject)
+                    self.assertEqual((row["decision"], row["reason"]),
+                                     ("RUN_REQUIRED", "PRIOR_ACTION_NOT_PROVEN"))
 
 
 class GateScoreTests(unittest.TestCase):
