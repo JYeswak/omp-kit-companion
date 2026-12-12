@@ -2,12 +2,13 @@
 """GATESPEED1: measured spans stay distinct from unrecorded wait/setup/run time."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from pathlib import Path
+import hashlib
 import json
 import os
 import sys
 import unittest
+from datetime import datetime, timezone
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE_SCRIPT = str(ROOT / "scripts/gate_profile.py")
@@ -253,6 +254,140 @@ class GateProfileTests(unittest.TestCase):
             self.assertEqual(report["selected"], {"push": 1, "full": 0})
             self.assertEqual((report["runs"][0]["wait_s"], report["runs"][0]["setup_s"]), (0, .2))
             self.assertNotIn("FULL_RECORD_UNREADABLE", {issue["code"] for issue in report["issues"]})
+
+
+class ReleaseDeltaShadowTests(unittest.TestCase):
+    def test_ambiguous_pinned_authority_does_not_become_a_record(self):
+        with owned_tmp("shadow-duplicate-key") as directory:
+            path = Path(directory) / "proof.json"
+            raw = b'{"prior_actions":{"pilot":{"rc":1,"rc":0}}}'
+            path.write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, "duplicate keys"):
+                gate_profile.pinned_profile_input(path, hashlib.sha256(raw).hexdigest())
+
+    def test_exact_tree_profile_reuses_only_a_bound_unchanged_action(self):
+        with owned_tmp("release-delta-shadow") as directory:
+            base = Path(directory)
+            repo = base / "source"
+            repo.mkdir()
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": directory,
+                   "TMPDIR": directory, "PYTHONDONTWRITEBYTECODE": "1"}
+
+            def git(*args: str) -> str:
+                result = run(["git", "-C", str(repo), *args], cwd=base, env=env, deadline_s=5)
+                self.assertEqual(result.rc, 0, result.stderr.decode())
+                return result.stdout.decode().strip()
+
+            def write(path: str, data: str) -> None:
+                file = repo / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(data, encoding="utf-8")
+
+            def snapshot() -> str:
+                git("add", "-A")
+                git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q", "--template=")
+            subject, other, dependency = "tests/cli/pilot.test.ts", "tests/cli/other.test.ts", "src/pilot.ts"
+            for file in (subject, other, dependency, "scripts/suite-metrics.py"):
+                write(file, "original\n")
+            prior_source = snapshot()
+            prior_tree = git("rev-parse", f"{prior_source}^{{tree}}")
+            write("README.md", "unrelated\n")
+            same_action = snapshot()
+            write(dependency, "changed\n")
+            changed_input = snapshot()
+            write(dependency, "original\n")
+            write("scripts/suite-metrics.py", "changed judge\n")
+            changed_judge = snapshot()
+
+            log = b"retained main judge fixture\n"
+            checks, runtime = "a" * 64, "fixture-runtime"
+            store = gate_profile.VERDICT_STORE
+            verdict_path = base / (store.record_key(prior_tree, "main", checks, runtime) + ".json")
+            verdict_path.with_suffix(".log").write_bytes(log)
+            judge = {"sha256": gate_profile.SUITE_METRICS.JUDGE_SHA256, "python": sys.version.split()[0]}
+            measured = [
+                {"path": path, "runner": "bun", "complete": True, "rc": 0, "command": ["bun", "test", path],
+                 "judge": judge, "output_sha256": "c" * 64, "closure": {"kind": "whole-source-tree", "tree": prior_tree},
+                 "elapsed_ms": 5, "cpu_user_ms": 1, "cpu_system_ms": 0, "wait_ms": 0, "setup_ms": 1,
+                 "run_ms": 4, "started_ms": 0, "finished_ms": 5, "phase_basis": "stage-queue+exec-marker"}
+                for path in (subject, other)
+            ]
+            verdict = {"version": 3, "tree": prior_tree, "judge_role": "main", "checks": checks, "runtime": runtime,
+                       "judge": {"role": "main", "runtime": runtime, "checks_sha256": checks},
+                       "verdict": "PASS", "exit_code": 0,
+                       "evidence": {"complete": True, "files": measured, "declared_files": [subject, other],
+                                    "bun_files": 2, "bun_ran": 2, "bun_fail": 0, "shell_suites": 0, "shell_fail": 0,
+                                    "py_suites": 0, "py_fail": 0, "log_sha256": hashlib.sha256(log).hexdigest()}}
+
+            def pin(path: Path, value: dict) -> str:
+                raw = json.dumps(value).encode()
+                path.write_bytes(raw)
+                return hashlib.sha256(raw).hexdigest()
+
+            verdict_digest = pin(verdict_path, verdict)
+            identities = {field: "b" * 64 for field in gate_profile.SHADOW_IDENTITY_FIELDS}
+            identities.update(judge_sha256=checks, kernel_identity="fixture-kernel")
+            action = {**identities, "cacheable": True, "inputs": [subject, dependency],
+                      "argv": ["/runtime/bun", "test", "./" + subject], "cwd": "/source", "env": {"LC_ALL": "C"},
+                      "stdin": "/dev/null", "tty": False}
+            identity = gate_profile.shadow_action_identity(repo, prior_source, subject, action)
+            if identity is None:
+                self.fail("valid fixture action did not produce a Git-bound identity")
+            key, manifest = identity
+            receipt = {"schema": "omp-kit.release-delta-action.v1", "source": prior_source, "tree": prior_tree,
+                       "run_id": "observer-fixture", "action_key": key, "rc": 0, "complete": True,
+                       "output_sha256": "d" * 64, "containment": {
+                           **identities, "undeclared_read_attempts": 0, "git_input_manifest_sha256": manifest}}
+            proof_path = base / "proof.json"
+
+            def profile(candidate: str, spec: dict, observer: dict, *, pinned: str | None = verdict_digest) -> dict:
+                proof = {"version": 1, "candidate": candidate, "candidate_tree": git("rev-parse", f"{candidate}^{{tree}}"),
+                         "prior_verdict_sha256": pinned, "actions": {subject: spec}, "prior_actions": {subject: observer}}
+                digest = pin(proof_path, proof)
+                argv = [sys.executable, PROFILE_SCRIPT, "--repo", str(repo),
+                        "--release-delta-shadow", prior_source, candidate]
+                if pinned is not None:
+                    argv += ["--shadow-authority", str(verdict_path), pinned, str(proof_path), digest]
+                result = run(argv, cwd=base, env=env, deadline_s=8)
+                self.assertEqual(result.rc, 3 if pinned == "0" * 64 else 0, result.stderr.decode() + result.stdout.decode())
+                try:
+                    report = json.loads(result.stdout)
+                except json.JSONDecodeError as error:
+                    self.fail(f"shadow profiler did not emit one JSON record: {error}")
+                self.assertIs(report["publication_authority"], False)
+                if result.rc == 0:
+                    self.assertEqual({r["path"] for r in report["actions"]}, {subject, other})
+                    self.assertEqual(len(report["actions"]), 2)
+                return report
+
+            yes = profile(same_action, {**action, "inputs": list(reversed(action["inputs"]))}, receipt)
+            self.assertEqual(yes["would_reuse"], 1)
+            hit = next(row for row in yes["actions"] if row["decision"] == "WOULD_REUSE")
+            self.assertEqual((hit["path"], hit["source_run_id"], hit["output_sha256"]), (subject, "observer-fixture", "d" * 64))
+            self.assertEqual(profile(same_action, action, receipt, pinned=None)["would_reuse"], 0)
+            self.assertEqual(profile(same_action, action, receipt, pinned="0" * 64)["status"], "UNAVAILABLE")
+            self.assertEqual(profile(changed_input, action, receipt)["would_reuse"], 0)
+            self.assertEqual(profile(changed_judge, action, receipt)["would_reuse"], 0)
+            # Mutants are evaluated at the consumer seam, not simulated by editing its verdict.
+            for spec, observer in [
+                ({**action, "cacheable": False}, receipt),
+                ({**action, "platform_sha256": "e" * 64}, receipt),
+                ({**action, "bun_sha256": "e" * 64}, receipt),
+                ({**action, "argv": action["argv"][:-1]}, receipt),
+                (action, {**receipt, "rc": 1}),
+                (action, {**receipt, "output_sha256": None}),
+                (action, {**receipt, "source": same_action}),
+                (action, {**receipt, "containment": {**receipt["containment"], "undeclared_read_attempts": 1}}),
+                (action, {**receipt, "containment": {**receipt["containment"], "undeclared_read_attempts": None}}),
+                (action, {**receipt, "containment": {**receipt["containment"], "git_input_manifest_sha256": "e" * 64}}),
+            ]:
+                rows = gate_profile.shadow_action_rows(repo, same_action, {subject, other},
+                                                       {"actions": {subject: spec}, "prior_actions": {subject: observer}},
+                                                       verdict, prior_source)
+                self.assertEqual({row["decision"] for row in rows}, {"RUN_REQUIRED"}, (spec, observer))
 
 
 class GateScoreTests(unittest.TestCase):
