@@ -306,10 +306,10 @@ if [ "${OMP_KIT_RULES_VIA:-agents}" = plugin ]; then
 fi
 echo "rules root: $RULES_DIR ($(find "$RULES_DIR" -type f -name '*.md' | wc -l | tr -d ' ') files; isolated .agents/rules has $(find "$H/.agents/rules" -type f -name '*.md' | wc -l | tr -d ' '))"
 pass=0; fail=0; selected=0
-scenario_ids=$("$OMP_KIT_BUN" "$LIB" select "${selection:-$MODE}")
+scenario_ids=$("$OMP_KIT_BUN" "$LIB" select "${selection:-$MODE}" "${ONLY:-}")
 select_rc=$?
 [ "$select_rc" -eq 0 ] || { KEEP_WORK=1; echo "scenario select producer_rc=$select_rc" >&2; exit "$select_rc"; }
-[ -n "$scenario_ids" ] || { KEEP_WORK=1; echo "scenario select returned no scenarios" >&2; exit 2; }
+[ -n "$scenario_ids" ] || [ -n "${ONLY:-}" ] || { KEEP_WORK=1; echo "scenario select returned no scenarios" >&2; exit 2; }
 printf 'scenario ids: %s\n' "$scenario_ids"
 # Profiling only: Time::HiRes ships with the Perl already used by the process
 # limiter. The no-op control exposes clock-process startup cost.
@@ -408,7 +408,6 @@ run_scenario() {
   if [ "$name_rc" -ne 0 ] || [ -z "$name" ]; then
     KEEP_WORK=1; echo "scenario name producer_rc=$name_rc id=$i" >&2; exit 2
   fi
-  case " ${ONLY:-$name} " in *" $name "*) ;; *) return 0 ;; esac
   printf '%s\n' "$name" >"$T/result-$i.name"
   attempt=1
   while :; do
