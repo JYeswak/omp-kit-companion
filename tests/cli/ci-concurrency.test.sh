@@ -243,14 +243,14 @@ function assertHostedLadderPool(workflow) {
   const step = ladder.steps.find(step => step.run?.trim() === "sh scripts/ladder.sh");
   assert.ok(step, "lost the full ladder producer");
   const raw = step.env?.OMP_KIT_E2E_JOBS ?? ladder.env?.OMP_KIT_E2E_JOBS ?? workflow.env?.OMP_KIT_E2E_JOBS;
-  for (const event_name of ["push", "schedule"]) {
+  for (const event_name of ["schedule", "workflow_dispatch"]) {
     const context = { inputs: { version: "", reuse_fast_ci: false }, github: { event_name },
       needs: { "resolve-omp-versions": { outputs } }, fromJSON: JSON.parse };
     const lanes = matrixRows(ladder, context);
     const expectedTracks = ["certified", "minimum"];
     assert.deepEqual(lanes.filter(row => row.os.startsWith("ubuntu-")).map(row => row.omp.track).sort(), expectedTracks);
     assert.deepEqual(lanes.filter(row => row.os.startsWith("macos-")).map(row => row.omp.track).sort(),
-      event_name === "schedule" ? expectedTracks : []);
+      expectedTracks);
     for (const matrix of lanes) {
       const linux = matrix.os.startsWith("ubuntu-");
       const runner = { os: linux ? "Linux" : "macOS" };
@@ -270,7 +270,60 @@ check("CILADDERPOOL1 planted missing or disabled pool override is rejected", () 
     const step = mutant.jobs.ladder.steps.find(step => step.run?.trim() === "sh scripts/ladder.sh");
     if (disabled === undefined) delete step.env;
     else step.env.OMP_KIT_E2E_JOBS = disabled;
-    assert.throws(() => assertHostedLadderPool(mutant), /G4 pool width push\/ubuntu-.*\/minimum/);
+    assert.throws(() => assertHostedLadderPool(mutant), /G4 pool width schedule\/ubuntu-.*\/minimum/);
+  }
+});
+const joinJob = ci.jobs["cli-contracts"];
+const joinStep = joinJob.steps.find(step => step.name === "Require the fast lane (push/PR) or the full matrix to pass");
+function runLintJoin(event_name, outcomes = {}) {
+  const fast = event_name === "push" || event_name === "pull_request";
+  const results = { "resolve-omp-versions": "success", "stock-extensions": "success",
+    "fresh-gate-contract": "success", "fast-tests": "success", "fast-lint": fast ? "success" : "skipped",
+    ladder: fast ? "skipped" : "success", "cli-contracts-suites": fast ? "skipped" : "success", ...outcomes };
+  // An absent producer result renders as an empty string in Actions expressions.
+  const needs = Object.fromEntries(Object.entries(results).map(([name, result]) =>
+    [name, { result: parents(joinJob).includes(name) ? result : "" }]));
+  const github = { event_name, event: { repository: { private: false } } };
+  assert.ok(evaluate(joinJob.if, { github, needs, always: () => true }),
+    `join did not judge ${event_name}`);
+  const env = Object.fromEntries(Object.entries(joinStep.env).map(([name, expression]) =>
+    [name, String(evaluate(expression, { github, needs }))]));
+  return runFixture(["bash", "-c", joinStep.run], { cwd: root, env: { ...process.env, ...env } });
+}
+check("FASTLINT1 runs one independent public job only on PR and push", () => {
+  const fastLint = ci.jobs["fast-lint"];
+  assert.ok(fastLint, "fast lint lane is missing");
+  assert.deepEqual(parents(fastLint), []);
+  for (const [event_name, fast] of [["pull_request", true], ["push", true], ["schedule", false], ["workflow_dispatch", false], ["release", false]]) {
+    for (const privateRepo of [false, true]) {
+      const github = { event_name, event: { repository: { private: privateRepo } } };
+      assert.equal(Boolean(evaluate(fastLint.if, { github })), fast && !privateRepo, event_name);
+      assert.equal(Boolean(evaluate(ci.jobs.ladder.if, { github })), !fast && !privateRepo, event_name);
+    }
+  }
+});
+check("FASTLINT1 exact fast, scheduled and called-release results pass the real join", () => {
+  for (const event of ["push", "pull_request", "schedule", "workflow_dispatch", "release"]) {
+    const result = runLintJoin(event);
+    assert.equal(result.rc, 0, `${event}: ${new TextDecoder().decode(result.stderr)}`);
+  }
+});
+check("FASTLINT1 missing or failed lint never passes the real join", () => {
+  for (const state of ["", "failure", "cancelled", "skipped"]) {
+    const result = runLintJoin("pull_request", { "fast-lint": state });
+    assert.equal(result.rc, 1, `fast lint ${state || "missing"} must refuse`);
+    assert.match(new TextDecoder().decode(result.stderr), /fast lint result:/);
+  }
+  for (const [event, producer, state, diagnostic] of [
+    ["push", "ladder", "failure", /ladder result:/],
+    ["push", "cli-contracts-suites", "success", /CLI contract suites result:/],
+    ["schedule", "ladder", "skipped", /ladder result:/],
+    ["workflow_dispatch", "cli-contracts-suites", "skipped", /CLI contract suites result:/],
+    ["release", "fast-lint", "success", /fast lint result:/],
+  ]) {
+    const result = runLintJoin(event, { [producer]: state });
+    assert.equal(result.rc, 1, `${event}/${producer}:${state} must refuse`);
+    assert.match(new TextDecoder().decode(result.stderr), diagnostic);
   }
 });
 check("signing and local-attest do not overlap qualification", () => {
