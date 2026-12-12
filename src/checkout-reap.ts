@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, statfsSync, unlinkSync, writeFileSync } from "nod
 import { dirname, join } from "node:path";
 import { runSync } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { checkoutFileInsideRoot, diffOvnfsCheckout, isValidCheckoutName, listOvnfsCheckouts } from "./ovnfs-checkouts.ts";
+import { checkoutFileInsideRoot, diffOvnfsCheckout, isValidCheckoutName, listOvnfsCheckouts, ovnfsLaunchEnvironment } from "./ovnfs-checkouts.ts";
 import type { OvnfsCheckoutRow } from "./ovnfs-checkouts.ts";
 import { defaultLiveness, stateRoot } from "./scratch.ts";
 
@@ -268,7 +268,7 @@ export function planCheckoutReap(deps: CheckoutPlanDeps = {}): CheckoutPlan {
 export function collectOvnfsPatch(name: string, cwd: string): string | null {
 	if (!isValidCheckoutName(name)) return null;
 	try {
-		const run = runSync(["ovnfs", "diff", "-p", "--binary", name], { cwd, deadline_s: DIFF_DEADLINE_S, max_output_bytes: CHECKOUT_MAX_PATCH_BYTES + 1024 });
+		const run = runSync(["ovnfs", "diff", "-p", "--binary", name], { cwd, env: ovnfsLaunchEnvironment(cwd, "ovnfs"), deadline_s: DIFF_DEADLINE_S, max_output_bytes: CHECKOUT_MAX_PATCH_BYTES + 1024 });
 		if (run.rc !== 0 || run.truncated) return null;
 		return new TextDecoder().decode(run.stdout);
 	} catch {
@@ -498,7 +498,8 @@ function removeCheckout(name: string, fence?: { touched: string | null }): boole
 	try {
 		// The plan's touched time fences the delete: ovnfs refuses a checkout touched since the plan read it.
 		const args = ["ovnfs", "rm", name, ...(fence?.touched ? ["--if-touched", fence.touched] : [])];
-		const run = runSync(args, { cwd: process.cwd(), deadline_s: 60, max_output_bytes: 1 << 20 });
+		const cwd = process.cwd();
+		const run = runSync(args, { cwd, env: ovnfsLaunchEnvironment(cwd, "ovnfs"), deadline_s: 60, max_output_bytes: 1 << 20 });
 		return run.rc === 0;
 	} catch {
 		return false;

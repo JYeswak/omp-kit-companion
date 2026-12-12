@@ -234,10 +234,53 @@ function isAbsentError(message: string): boolean {
   return message.includes("ENOENT") || message.includes("not found") || message.includes("No such file");
 }
 
+/**
+ * Keep Kit checkout commands on the operator's daemon. XDG can be set for an
+ * unrelated child; ovnfs uses it for state without changing the mount. Only
+ * the non-starting status verb may resolve an overridden pair, and it must
+ * answer from the operator config, not from the caller's alternate state.
+ */
+export function ovnfsLaunchEnvironment(cwd: string | undefined, binary: string,
+  env?: Record<string, string>): Record<string, string> | undefined {
+  const input = env ?? process.env;
+  const xdg = input.XDG_STATE_HOME;
+  const stateArg = input.OVNFS_STATE;
+  const mountArg = input.OVNFS_MOUNT;
+  const alternateXdg = xdg && (!input.HOME || !isAbsolute(xdg) || resolve(xdg) !== join(input.HOME, ".local", "state"));
+  if (!stateArg && !mountArg && !alternateXdg) return env;
+
+  const clean: Record<string, string> = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (value !== undefined && key !== "XDG_STATE_HOME" && key !== "OVNFS_STATE" && key !== "OVNFS_MOUNT") clean[key] = value;
+  }
+  let info: unknown;
+  try {
+    const reply = runSync([binary, "status", "--json"], { cwd, env: clean, deadline_s: LS_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
+    if (reply.rc === 0 && !reply.timed_out && !reply.killed && !reply.truncated && !reply.total_truncated)
+      info = JSON.parse(new TextDecoder().decode(reply.stdout));
+  } catch { /* An unreadable identity does not authorize an autostart. */ }
+  if (info === null || typeof info !== "object" || !("version" in info) || info.version !== OVNFS_ADMIN_GENERATION ||
+    !("state" in info) || typeof info.state !== "string" || !isAbsolute(info.state) ||
+    !("mount" in info) || typeof info.mount !== "string" || !isAbsolute(info.mount) ||
+    !("socket" in info) || info.socket !== join(info.state, "admin.sock"))
+    throw new Error("OVNFS_DAEMON_AMBIGUOUS: no verified operator daemon for the inherited state or mount override");
+
+  const state = resolve(info.state), mount = resolve(info.mount);
+  const stateWithinMount = relative(mount, state);
+  const wantedState = stateArg || (alternateXdg ? join(xdg, "ovnfs") : undefined);
+  if ((!isAbsolute(stateWithinMount) && stateWithinMount !== ".." && !stateWithinMount.startsWith(`..${sep}`)) ||
+    (wantedState && (!isAbsolute(wantedState) || resolve(wantedState) !== state)) ||
+    (mountArg && (!isAbsolute(mountArg) || resolve(mountArg) !== mount)))
+    throw new Error("OVNFS_DAEMON_AMBIGUOUS: inherited state or mount does not match the operator daemon");
+  clean.OVNFS_STATE = state;
+  clean.OVNFS_MOUNT = mount;
+  return clean;
+}
+
 export function listOvnfsCheckouts(cwd: string, extraArgs: readonly string[] = []): OvnfsListOk | OvnfsListUnavailable {
   let run: RunResult;
   try {
-    run = runSync(["ovnfs", "ls", ...extraArgs, "--json"], { cwd, deadline_s: LS_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
+    run = runSync(["ovnfs", "ls", ...extraArgs, "--json"], { cwd, env: ovnfsLaunchEnvironment(cwd, "ovnfs"), deadline_s: LS_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { unavailable: isAbsentError(message) ? "absent" : "unavailable" };
@@ -398,7 +441,7 @@ export function diffOvnfsCheckout(cwd: string, name: string): DiffParse {
   if (!isValidCheckoutName(name)) return { unavailable: true };
   let run: RunResult;
   try {
-    run = runSync(["ovnfs", "diff", name, "--json"], { cwd, deadline_s: DIFF_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
+    run = runSync(["ovnfs", "diff", name, "--json"], { cwd, env: ovnfsLaunchEnvironment(cwd, "ovnfs"), deadline_s: DIFF_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
   } catch {
     return { unavailable: true };
   }
@@ -480,7 +523,7 @@ function gitCheckIgnored(repo: string, path: string): boolean | null {
 function removeCheckout(cwd: string, name: string): boolean {
   if (!isValidCheckoutName(name)) return false;
   try {
-    const run = runSync(["ovnfs", "rm", name], { cwd, deadline_s: RM_DEADLINE_S, max_output_bytes: 256 * 1024 });
+    const run = runSync(["ovnfs", "rm", name], { cwd, env: ovnfsLaunchEnvironment(cwd, "ovnfs"), deadline_s: RM_DEADLINE_S, max_output_bytes: 256 * 1024 });
     return !run.timed_out && !run.killed && !run.truncated && run.rc === 0;
   } catch {
     return false;
