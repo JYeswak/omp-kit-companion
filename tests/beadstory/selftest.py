@@ -93,7 +93,7 @@ def main() -> int:
               "--signals", str(work / "signals.jsonl"), "--arc")
     check("arc exits 0", arc.returncode == 0)
     arc_report = json.loads(arc.stdout)
-    check("arc counts every bead", arc_report["counts"]["beads"] == 26)
+    check("arc counts every bead", arc_report["counts"]["beads"] == 27)
     check("arc names the rework families",
           [row["family"] for row in arc_report["families"]]
           == ["bead-c3", "bead-d2", "bead-fam", "bead-m1", "bead-two"])
@@ -107,8 +107,8 @@ def main() -> int:
     two = {row["family"]: row for row in arc_report["families"]}["bead-two"]
     check("PLANT a second family keeps members and reworked apart", two["members"] == 2 and two["reworked_beads"] == 1)
     check("arc states the rework denominator rather than leaving it to the reader",
-          arc_report["counts"]["beads_with_commits"] == 25
-          and arc_report["counts"]["rework_rate_of_commit_beads"] == 0.2)
+          arc_report["counts"]["beads_with_commits"] == 26
+          and arc_report["counts"]["rework_rate_of_commit_beads"] == 0.1923)
     # An empty edge list must not read as "no supersession exists": the candidate count says one was proposed.
     check("PLANT a dropped supersede candidate is counted, so an empty edge list is not mistaken for none",
           arc_report["supersede_candidates"] == 1 and arc_report["supersede_edges"] == [])
@@ -383,6 +383,17 @@ def main() -> int:
                           "--signals", str(work / "signals.jsonl"), "--bead", "bead-c3", "--json"],
                          timeout=300)
     check("PLANT extract returns one bead's arc as JSON", single.returncode == 0)
+    # `extract --for` cut its lists to four commits and three paths with no marker, so `commits (29): a,b,c,d`
+    # read as a complete list. `bead-wide` has six commits over five paths, and the exact remainder is asserted
+    # so removing either clause fails here instead of passing quietly.
+    wide = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
+                        "--repo", str(work), "--story", str(story),
+                        "--signals", str(work / "signals.jsonl"), "--bead", "bead-wide"], timeout=300)
+    wide_text = bounded.text(wide)
+    check("PLANT extract marks the commit cut with the exact remainder",
+          wide.returncode == 0 and "commits (6):" in wide_text and "(+2 more)" in wide_text)
+    check("PLANT extract marks the path cut with the exact remainder",
+          "paths (5):" in wide_text and wide_text.count("(+2 more)") == 2)
     payload = {}
     for line in bounded.text(single).splitlines():
         if line.startswith("{"):
