@@ -93,10 +93,10 @@ def main() -> int:
               "--signals", str(work / "signals.jsonl"), "--arc")
     check("arc exits 0", arc.returncode == 0)
     arc_report = json.loads(arc.stdout)
-    check("arc counts every bead", arc_report["counts"]["beads"] == 31)
+    check("arc counts every bead", arc_report["counts"]["beads"] == 32)
     check("arc names the rework families",
           [row["family"] for row in arc_report["families"]]
-          == ["bead-c3", "bead-d2", "bead-dj", "bead-fam", "bead-hf", "bead-m1", "bead-two"])
+          == ["bead-c3", "bead-d2", "bead-dj", "bead-fam", "bead-hf", "bead-later", "bead-m1", "bead-two"])
     # hidden_failure must need BOTH the masking keyword and a corrective commit on the same files: `bead-hf`
     # has the fix and fires, `bead-nf` only mentions the word and must not. Firing on the bare keyword put 90
     # of 117 signals on beads with no commits at all.
@@ -109,6 +109,10 @@ def main() -> int:
     # corrective commit on unrelated files fired. `touches = True` passed the whole suite before this row.
     check("PLANT hidden_failure needs the corrective commit on the SAME files",
           "bead:bead-dj" not in hidden and hidden == {"bead:bead-hf"})
+    # A LATER non-corrective touch on the fix-only path must not retroactively satisfy the overlap. Unioning
+    # every non-corrective commit made `bead-later` fire; only commits that precede the fix may count.
+    check("PLANT a later chore on the fix-only path does not satisfy the overlap",
+          "bead:bead-later" not in hidden and hidden == {"bead:bead-hf"})
     check("PLANT arc drops a supersede whose target is not a bead id", arc_report["supersede_edges"] == [])
     # The old field was named `beads` but counted only REWORKED members, so `ompkit-1ra0d` read as a 177-bead
     # family when it has 346. These assertions pin the two numbers apart on the one fixture family where they
@@ -119,8 +123,8 @@ def main() -> int:
     two = {row["family"]: row for row in arc_report["families"]}["bead-two"]
     check("PLANT a second family keeps members and reworked apart", two["members"] == 2 and two["reworked_beads"] == 1)
     check("arc states the rework denominator rather than leaving it to the reader",
-arc_report["counts"]["beads_with_commits"] == 29
-          and arc_report["counts"]["rework_rate_of_commit_beads"] == 0.2414)
+arc_report["counts"]["beads_with_commits"] == 30
+          and arc_report["counts"]["rework_rate_of_commit_beads"] == 0.2667)
     # An empty edge list must not read as "no supersession exists": the candidate count says one was proposed.
     check("PLANT a dropped supersede candidate is counted, so an empty edge list is not mistaken for none",
           arc_report["supersede_candidates"] == 1 and arc_report["supersede_edges"] == [])

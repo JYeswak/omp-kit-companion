@@ -93,17 +93,26 @@ def flags_for(artifact: dict) -> list[dict]:
     # NO commits at all - a class that cannot satisfy its own definition, and the reason a bead whose text read
     # "direct-import failure is not hidden" was shown as an outcome. The documented rule is enforced here.
     corrective = [c for c in commits if REWORK_SUBJECT.match(c.get("subject") or "")]
-    # The files the bead already touched BEFORE the fix: its own non-corrective commits, plus an explicit
-    # `paths` field when a caller supplies one. `extract.py` writes no top-level `paths`, so reading only that
-    # made the overlap test vacuously true - `not paths` - and a corrective commit on entirely unrelated files
-    # still fired the signal. The pre-existing files are the ones the masking change was made in.
-    paths = set(artifact.get("paths") or [])
-    for commit in commits:
-        if commit not in corrective:
-            paths |= set(commit.get("files") or [])
-    # With no corrective commit there is nothing to test; with a corrective commit but no pre-existing path,
-    # the overlap cannot be established, so the documented "touching the same files" rule is not satisfied.
-    touches = any(set(c.get("files") or []) & paths for c in corrective) if corrective else False
+    # The files a bead already touched BEFORE a given fix, plus an explicit `paths` field when a caller
+    # supplies one. Two earlier versions of this check were wrong in opposite directions: reading only
+    # `artifact["paths"]` made it vacuously true (`not paths`), because `extract.py` writes no such field; and
+    # unioning EVERY non-corrective commit let a later chore on the fix-only path fake the overlap. `commits`
+    # is sorted by time, so each corrective commit is compared against the non-corrective commits that precede
+    # it - the files the masking change was actually made in.
+    explicit = set(artifact.get("paths") or [])
+    touches = False
+    for index, commit in enumerate(commits):
+        if not REWORK_SUBJECT.match(commit.get("subject") or ""):
+            continue
+        before = explicit.copy()
+        for earlier in commits[:index]:
+            if not REWORK_SUBJECT.match(earlier.get("subject") or ""):
+                before |= set(earlier.get("files") or [])
+        if set(commit.get("files") or []) & before:
+            touches = True
+            break
+    # With no corrective commit, or no earlier file to overlap, the documented "touching the same files" rule
+    # is not satisfied, so the signal does not fire.
     hidden = HIDDEN.search(text)
     if hidden is not None and touches:
         out.append({"artifact": artifact_id, "signal": "hidden_failure",
