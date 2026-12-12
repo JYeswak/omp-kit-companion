@@ -98,6 +98,13 @@ def main() -> int:
           [row["family"] for row in arc_report["families"]]
           == ["bead-c3", "bead-d2", "bead-fam", "bead-m1", "bead-two"])
     check("PLANT arc drops a supersede whose target is not a bead id", arc_report["supersede_edges"] == [])
+    # The tracker writes no parent_id, so the story's `parent` used to be null for every bead: a consumer
+    # could not tell "no parent" from "not implemented". It is now derived from the id, and an undotted bead
+    # must still report no parent rather than a fabricated one.
+    check("PLANT a dotted bead's parent is derived from its id, not left null",
+          by_id["bead-fam.1"].get("parent") == "bead-fam")
+    check("PLANT an undotted bead reports no parent rather than a fabricated one",
+          by_id["bead-fam"].get("parent") is None)
 
     # ARCMINE1 rework: the three leaks the reviewer found, each with a plant.
     sys.path.insert(0, str(SCRIPTS))
