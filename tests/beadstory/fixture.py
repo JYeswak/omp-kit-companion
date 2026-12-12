@@ -55,6 +55,10 @@ SEQUENCE = [
     ("2026-01-13T00:00:00Z", "src/hf.ts", "feat(hf): a change whose failure was masked", "bead-hf"),
     ("2026-01-14T00:00:00Z", "src/hf.ts", "fix(hf): repair the masked failure", "bead-hf"),
     ("2026-01-15T00:00:00Z", "src/nf.ts", "feat(nf): text mentions hidden but nothing was fixed", "bead-nf"),
+    # A corrective commit that touches a DIFFERENT file must not count. Without this the overlap test was
+    # vacuously true and `bead-dj` fired; that is the exact defect the same-files rule exists to prevent.
+    ("2026-01-16T00:00:00Z", "src/dj-a.ts", "feat(dj): a change whose failure was masked", "bead-dj"),
+    ("2026-01-17T00:00:00Z", "src/dj-b.ts", "fix(dj): repair something unrelated", "bead-dj"),
     # Six commits over five paths, so the display cut (four commits, three paths) is actually exercised. Without
     # a bead this wide the `(+N more)` marker had no assertion and removing it changed nothing in the suite.
     ("2026-03-01T00:00:00Z", "src/w1.ts", "feat(w): the first of six", "bead-wide"),
@@ -124,6 +128,7 @@ BEADS = [
     {"id":"bead-rv","title":"a change that was withdrawn","description":"Revert of feat(rv); the work was thrown away","status":"closed","priority":1,"labels":["rv"],"created_at":"2026-01-12T00:00:00Z","updated_at":"2026-01-12T00:00:00Z","issue_type":"bug"},
     {"id":"bead-hf","title":"a masked failure","description":"the failure was masked by a fixture and later fixed","status":"closed","priority":1,"labels":["hf"],"created_at":"2026-01-13T00:00:00Z","updated_at":"2026-01-14T00:00:00Z","issue_type":"bug"},
     {"id":"bead-nf","title":"text that mentions hidden","description":"this text says hidden but no fix commit ever landed on it","status":"open","priority":2,"labels":["nf"],"created_at":"2026-01-15T00:00:00Z","updated_at":"2026-01-15T00:00:00Z","issue_type":"feature"},
+    {"id":"bead-dj","title":"a masked failure fixed on the wrong file","description":"the failure was masked and the corrective commit touches a file the bead never changed","status":"closed","priority":1,"labels":["dj"],"created_at":"2026-01-16T00:00:00Z","updated_at":"2026-01-17T00:00:00Z","issue_type":"bug"},
     {"id":"bead-wide","title":"six commits over five paths","description":"wide enough that the display must mark its cut","status":"closed","priority":2,"labels":["wide"],"created_at":"2026-03-01T00:00:00Z","updated_at":"2026-03-06T00:00:00Z","issue_type":"feature"},
     {"id":"bead-h1","title":"touch the churning file", "description": "chore(hot) touches src/hot.ts",
      "status": "closed", "priority": 3, "labels": ["hot"], "created_at": "2026-01-08T00:00:00Z",
