@@ -110,19 +110,23 @@ function rowObject(row: unknown): Record<string, unknown> | null {
 
 /** The pull request whose head is exactly this commit, read from GitHub. `absent` when no pull request
  * carries the commit; `unavailable` when `gh` cannot answer (missing, unauthenticated, offline). */
-export function prForCommit(repo: string, sha: string): { pr: number; url: string | null } | { kind: "absent" } | { kind: "unavailable"; why: string } {
+export function prForCommit(repo: string, sha: string): { pr: number; url: string | null } | { kind: "absent"; moved?: boolean } | { kind: "unavailable"; why: string } {
 	const listed = gh(repo, ["pr", "list", "--state", "all", "--search", sha, "--limit", "20", "--json", "number,url,headRefOid"]);
 	if (listed === null) return { kind: "unavailable", why: "the gh binary could not be started" };
 	if (listed.rc !== 0) return { kind: "unavailable", why: `gh pr list exited ${String(listed.rc)}: ${decoder.decode(listed.stderr).trim().slice(0, 200) || "no stderr"}` };
 	const parsed = parseJson(listed.stdout);
 	if (!Array.isArray(parsed)) return { kind: "unavailable", why: "gh pr list did not return a JSON array" };
+	let sawOtherHead = false;
 	for (const row of parsed) {
 		const record = rowObject(row);
-		if (record === null || record.headRefOid !== sha) continue;
+		if (record === null) continue;
+		if (record.headRefOid !== sha) { sawOtherHead = true; continue; }
 		const number = record.number;
 		return { pr: typeof number === "number" ? number : -1, url: typeof record.url === "string" ? record.url : null };
 	}
-	return { kind: "absent" };
+	// A pull request that used to carry this commit and now heads another is not "no pull request": the
+	// bootstrap exception is for a commit no pull request carries yet, so the difference matters.
+	return sawOtherHead ? { kind: "absent", moved: true } : { kind: "absent" };
 }
 
 /** The pull request's CI conclusion for the exact commit. The verdict is green only when the pull
@@ -139,10 +143,13 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 		return { state: "unavailable", sha, pr: null, url: null, detail: `the origin ${origin === "" ? "(none)" : origin} is not a GitHub remote, so there is no pull-request CI to read`, failed: [] };
 	const found = prForCommit(repo, sha);
 	if ("kind" in found) {
+		const moved = found.kind === "absent" && found.moved === true;
 		return {
 			state: found.kind === "absent" ? "absent" : "unavailable",
-			sha, pr: null, url: null,
-			detail: found.kind === "absent" ? `no pull request carries ${sha.slice(0, 12)}` : found.why,
+			// -1 marks a pull request that exists but no longer heads this commit, so callers can tell it from
+			// a commit no pull request carries yet (the only bootstrap case).
+			sha, pr: moved ? -1 : null, url: null,
+			detail: found.kind === "absent" ? (moved ? `a pull request carries ${sha.slice(0, 12)}'s branch but now heads another commit` : `no pull request carries ${sha.slice(0, 12)}`) : found.why,
 			failed: [],
 		};
 	}
