@@ -117,6 +117,11 @@ def main() -> int:
     # (12-char, truncated) to the commits nested in the story.
     check("PLANT a rework family names the corrective work, not just its count",
           any("repair the family file" in s for s in fam.get("top_corrective_subjects") or []))
+    # An undotted bead is grouped under its own id, which is deliberate, but calling that a family contradicted
+    # `extract --for` reporting `family: null` for the same id. The row must say it is one bead.
+    single = {row["family"]: row for row in arc_report["families"]}["bead-c3"]
+    check("PLANT a single-bead group says so instead of implying a family", single.get("single_bead") is True)
+    check("PLANT a real family is not marked single", "single_bead" not in fam)
     # The tracker writes no parent_id, so the story's `parent` used to be null for every bead: a consumer
     # could not tell "no parent" from "not implemented". It is now derived from the id, and an undotted bead
     # must still report no parent rather than a fabricated one.
