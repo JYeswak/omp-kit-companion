@@ -1,6 +1,6 @@
 // Affected-test source dependencies: src/pr.ts, src/fleet-guard/git.ts
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { fixture, git } from "./private-index-land.helpers.ts";
@@ -11,7 +11,7 @@ setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
 
 // These tests set seat identity and the gh seam for the process; a later file in the same Bun
 // process (the guard's reservation tests, which read AGENT_NAME) must see the caller's values.
-const SEAM_KEYS = ["AGENT_NAME", "OMP_KIT_GH", "GH_LOG", "GH_SEARCH", "GH_HEAD", "GH_VIEW", "GH_CHECKS", "GH_CREATE_RC"] as const;
+const SEAM_KEYS = ["AGENT_NAME", "OMP_KIT_GH", "GH_LOG", "GH_SEARCH", "GH_HEAD", "GH_VIEW", "GH_CHECKS", "GH_CREATE_RC", "GH_RUNS", "GH_CHECKRUNS"] as const;
 const saved = new Map(SEAM_KEYS.map((key) => [key, process.env[key]]));
 afterEach(() => {
 	for (const key of SEAM_KEYS) {
@@ -23,7 +23,7 @@ afterEach(() => {
 
 /** A fake `gh` that answers from files named by the environment, so no test reaches GitHub. Every
  * invocation appends its argv to $GH_LOG, one argument per line between BEGIN/END markers. */
-function fakeGh(fakeBin: string): { log: string; set: (mode: { search?: string; head?: string; view?: string; checks?: string; createRc?: number }) => void } {
+function fakeGh(fakeBin: string): { log: string; set: (mode: { search?: string; head?: string; view?: string; checks?: string; createRc?: number; runs?: string; checkRuns?: string }) => void } {
 	const log = join(fakeBin, "gh.log");
 	const state = join(fakeBin, "gh.state.json");
 	const script = join(fakeBin, "gh");
@@ -33,6 +33,19 @@ if [ "$1 $2" = "pr create" ]; then printf 'https://github.com/example/repo/pull/
 if [ "$1 $2" = "pr edit" ]; then exit 0; fi
 if [ "$1 $2" = "pr view" ]; then cat "$GH_VIEW"; exit 0; fi
 if [ "$1 $2" = "pr checks" ]; then cat "$GH_CHECKS"; exit 0; fi
+if [ "$1" = "api" ]; then
+  case "$2" in
+    *"/actions/runs?"*) cat "$GH_RUNS" ;;
+    *"/check-runs"*)
+      # per_page=100 also contains "page=1", so the page is matched with its separator.
+      case "$2" in
+        *"&page=1"*|*"?page=1"*|*"/check-runs") cat "$GH_CHECKRUNS" ;;
+        *) printf '{"total_count":0,"check_runs":[]}' ;;
+      esac ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
 case "$*" in
   *"--state all --search"*) cat "$GH_SEARCH" ;;
   *"--head"*) cat "$GH_HEAD" ;;
@@ -44,6 +57,10 @@ esac
 	return {
 		log,
 		set: (mode) => {
+			writeFileSync(join(fakeBin, "runs.json"), mode.runs ?? "{\"workflow_runs\": []}");
+			writeFileSync(join(fakeBin, "checkruns.json"), mode.checkRuns ?? "{\"check_runs\": []}");
+			process.env.GH_RUNS = join(fakeBin, "runs.json");
+			process.env.GH_CHECKRUNS = join(fakeBin, "checkruns.json");
 			writeFileSync(join(fakeBin, "search.json"), mode.search ?? "[]");
 			writeFileSync(join(fakeBin, "head.json"), mode.head ?? "[]");
 			writeFileSync(join(fakeBin, "view.json"), mode.view ?? "{}");
@@ -237,7 +254,256 @@ test("prCiForCommit classifies green, red, pending, absent and unavailable witho
 	gh.set({ search: withHead(), view: view(), checks: checks([ci("verify", "pass")]) });
 	process.env.OMP_KIT_GH = "/nonexistent/gh";
 	expect(prCiForCommit(work, sha).state).toBe("unavailable");
-	expect(repositoryAt(work)).toBe(work);
+	// macOS resolves /var to /private/var, so compare realpaths rather than the literal paths handed in.
+	// repositoryAt may return null when the path is not a repository; realpath it only when it resolved.
+	const resolved = repositoryAt(work);
+	expect(resolved === null ? null : realpathSync(resolved)).toBe(realpathSync(work));
+});
+
+/** Commit `.omp/pr-ci.json` on the fixture's main and publish it to its origin, so origin/main carries it.
+ * The candidate branch is untouched: the declaration must be read from the trusted base, not from HEAD. */
+function declareOnMain(work: string, body: string, workflowFiles: string[] = []): void {
+	// Branch from the trusted base every time, so a second declaration fast-forwards its origin; drop the
+	// candidate's own copy first, since a tracked file on the base may not be overwritten by an untracked one.
+	try { rmSync(join(work, ".omp", "pr-ci.json"), { force: true }); } catch { /* absent is the normal case */ }
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "declaration-tmp", "origin/main"]);
+	mkdirSync(join(work, ".omp"), { recursive: true });
+	writeFileSync(join(work, ".omp", "pr-ci.json"), body);
+	// A declaration is only satisfiable when the trunk really carries that workflow file.
+	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+	for (const file of workflowFiles) writeFileSync(join(work, ".github", "workflows", file), "name: placeholder\non: pull_request\n");
+	git(work, ["add", ".omp/pr-ci.json", ".github/workflows"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "declare the pr ci workflows [test]"]);
+	git(work, ["push", "-q", "origin", "HEAD:main"]);
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "main"]);
+	git(work, ["branch", "-D", "declaration-tmp"]);
+}
+
+test("PRWORKFLOWID1: the gate workflow is declared on the trusted base, and a candidate cannot rewrite its own gate", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const withHead = () => JSON.stringify([{ number: 7, url: "https://example.invalid/pr/7", headRefOid: sha }]);
+	const view = () => JSON.stringify({ headRefOid: sha, baseRefName: "main", url: "https://example.invalid/pr/7" });
+	const rows = (workflows: string[]) => JSON.stringify(workflows.map((workflow) => ({ name: "deploy", workflow, bucket: "pass", state: "SUCCESS" })));
+	gh.set({ search: withHead(), view: view(), checks: rows(["ci.yml"]) });
+	// No declaration: the fleet default still reads ci.yml, so nothing changes for existing repositories.
+	expect(prCiForCommit(work, sha).state, "no declaration on main: the fleet default gates").toBe("green");
+	// clutterfreespaces.ios' shape: the only workflow is cfs-worker-deploy-checks, declared on main.
+	declareOnMain(work, JSON.stringify({ workflows: ["cfs-worker-deploy-checks"] }), ["cfs-worker-deploy-checks.yml"]);
+	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
+	expect(prCiForCommit(work, sha).state, "a declared non-ci workflow gates the land").toBe("green");
+	gh.set({ search: withHead(), view: view(), checks: rows(["ci.yml"]) });
+	const wrongWorkflow = prCiForCommit(work, sha);
+	expect(wrongWorkflow.state, "undeclared workflows are not the gate").toBe("pending");
+	expect(wrongWorkflow.detail).toContain("cfs-worker-deploy-checks");
+	// The plant: a candidate that edits the declaration cannot change the gate judging it.
+	mkdirSync(join(work, ".omp"), { recursive: true });
+	writeFileSync(join(work, ".omp", "pr-ci.json"), JSON.stringify({ workflows: ["anything-goes"] }));
+	expect(prCiForCommit(work, sha).state, "a candidate's own declaration is ignored").toBe("pending");
+	// A declaration naming a workflow the trunk does not carry reads pending with the name, never green.
+	declareOnMain(work, JSON.stringify({ workflows: ["cfs-worker-deploy-checks", "not-in-the-tree"] }), ["cfs-worker-deploy-checks.yml"]);
+	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
+	const unknownWorkflow = prCiForCommit(work, sha);
+	expect(unknownWorkflow.state).toBe("pending");
+	expect(unknownWorkflow.detail).toContain("not-in-the-tree");
+	// A malformed declaration on main is unavailable, never a silent fallback to a different gate.
+	declareOnMain(work, "{\"workflows\": \"cfs-worker-deploy-checks\"}", ["cfs-worker-deploy-checks.yml"]);
+	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
+	const malformed = prCiForCommit(work, sha);
+	expect(malformed.state).toBe("unavailable");
+	expect(malformed.detail).toContain("workflows");
+});
+
+test("PRWORKFLOWID1 bootstrap: a kit-owned default gates a repository that cannot declare one yet", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const withHead = () => JSON.stringify([{ number: 61, url: "https://example.invalid/pr/61", headRefOid: sha }]);
+	const view = () => JSON.stringify({ headRefOid: sha, baseRefName: "main", url: "https://example.invalid/pr/61" });
+	const rows = (workflows: string[]) => JSON.stringify(workflows.map((workflow) => ({ name: "contract", workflow, bucket: "pass", state: "SUCCESS" })));
+	// CFS' shape: no declaration on main, but the deploy-checks workflow is tracked there.
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "bootstrap-main", "origin/main"]);
+	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+	writeFileSync(join(work, ".github", "workflows", "cfs-worker-deploy-checks.yml"), "name: cfs-worker-deploy-checks\non: pull_request\n");
+	git(work, ["add", ".github/workflows/cfs-worker-deploy-checks.yml"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "add the cfs deploy checks workflow [test]"]);
+	git(work, ["push", "-q", "origin", "HEAD:main"]);
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "main"]);
+	git(work, ["remote", "set-url", "origin", "https://github.com/clutterfreespaces/clutterfreespaces.ios.git"]);
+	// The kit default names cfs-worker-deploy-checks, so its real row gates the land with no declaration at all.
+	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml", "cfs-photo-shortcut-contract.yml"]) });
+	expect(prCiForCommit(work, sha).state, "the kit-owned default gates the bootstrap land").toBe("green");
+	// A candidate that adds its own declaration still cannot change the gate.
+	mkdirSync(join(work, ".omp"), { recursive: true });
+	writeFileSync(join(work, ".omp", "pr-ci.json"), JSON.stringify({ workflows: ["anything-goes"] }));
+	expect(prCiForCommit(work, sha).state, "a candidate-declared gate is still ignored").toBe("green");
+	// Only the declared workflow's rows count: the unrelated photo contract is ignored, so removing the real
+	// row leaves the reading pending rather than green on the other workflow.
+	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-photo-shortcut-contract.yml"]) });
+	expect(prCiForCommit(work, sha).state, "an unrelated workflow is not the gate").toBe("pending");
+});
+
+test("PRDISPATCH1: a dispatch-only gate reads the run itself, and no candidate edit can change the judge", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	let sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const branch = "wip/foggyvalley/ompkit-hiy4r";
+	const withHead = (head = sha) => JSON.stringify([{ number: 2, url: "https://example.invalid/pr/2", headRefOid: head }]);
+	const view = (head = sha) => JSON.stringify({ headRefOid: head, baseRefName: "main", url: "https://example.invalid/pr/2", headRefName: branch });
+	const runs = (rows: unknown[]) => JSON.stringify({ workflow_runs: rows });
+	const run = (over: Record<string, unknown> = {}) => ({ id: 900, path: ".github/workflows/private-ci.yml", head_sha: sha, event: "workflow_dispatch",
+		conclusion: "success", status: "completed", head_branch: branch, run_number: 1, created_at: "2026-12-12T00:00:00Z", ...over });
+	const checkRuns = (rows: unknown[]) => JSON.stringify({ total_count: rows.length, check_runs: rows });
+	const bound = (runId: number, conclusion = "success", extra: unknown[] = []) => checkRuns([
+		{ name: "private ci", status: "completed", conclusion, details_url: `https://github.com/x/y/actions/runs/${String(runId)}/job/1` },
+		...extra]);
+	// The private repo's shape: `name: CI`, dispatch-only, and a local composite action it uses.
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "dispatch-main", "origin/main"]);
+	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+	mkdirSync(join(work, ".github", "actions", "setup"), { recursive: true });
+	writeFileSync(join(work, ".github", "actions", "setup", "action.yml"), "name: setup\nruns:\n  using: composite\n  steps: []\n");
+	writeFileSync(join(work, ".github", "workflows", "private-ci.yml"),
+		"name: CI\non:\n  schedule:\n    - cron: '0 3 * * *'\n  workflow_dispatch:\njobs:\n  ci:\n    steps:\n      - uses: ./.github/actions/setup\n");
+	git(work, ["add", ".github"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "add the dispatch-only private ci [test]"]);
+	git(work, ["push", "-q", "origin", "HEAD:main"]);
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "main"]);
+	// Declare while origin is still the local bare remote (declareOnMain fetches), then point the origin at
+	// GitHub so the dispatch path can resolve owner/repo; the reading below never fetches.
+	// The candidate must carry the workflow it is judged by: branch from the main that now has it.
+	git(work, ["checkout", "-q", "-B", "candidate", "origin/main"]);
+	writeFileSync(join(work, "candidate.txt"), "a candidate change\n");
+	git(work, ["add", "candidate.txt"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "a candidate change [test]"]);
+	sha = git(work, ["rev-parse", "HEAD"]).trim();
+	// No placeholder workflow: the real dispatch-only file is already on main and must not be overwritten.
+	declareOnMain(work, JSON.stringify({ workflows: ["private-ci"] }));
+	git(work, ["remote", "set-url", "origin", "https://github.com/example/private.git"]);
+	gh.set({ search: withHead(), view: view(), runs: runs([run()]), checkRuns: bound(900) });
+	expect(prCiForCommit(work, sha).state, "a bound successful dispatch run gates the land").toBe("green");
+	// A newer in-progress run outranks the older success.
+	gh.set({ search: withHead(), view: view(), runs: runs([run({ id: 901, status: "in_progress", conclusion: null, run_number: 2 })]), checkRuns: bound(901) });
+	expect(prCiForCommit(work, sha).state, "a newer in-progress run is pending, not green").toBe("pending");
+	// A newer failure outranks an older success.
+	gh.set({ search: withHead(), view: view(), runs: runs([run({ id: 902, conclusion: "failure", run_number: 3 })]), checkRuns: bound(902, "failure") });
+	expect(prCiForCommit(work, sha).state, "a newer failing run is red").toBe("red");
+	// A run for the same sha on another branch proves nothing.
+	gh.set({ search: withHead(), view: view(), runs: runs([run({ head_branch: "someone-else" })]), checkRuns: bound(900) });
+	expect(prCiForCommit(work, sha).state, "a run on another branch is ignored").toBe("pending");
+	// No check-run bound to the run: never green.
+	gh.set({ search: withHead(), view: view(), runs: runs([run()]), checkRuns: checkRuns([{ name: "x", conclusion: "success", details_url: "https://github.com/x/y/actions/runs/12345/job/1" }]) });
+	expect(prCiForCommit(work, sha).state, "an unbound run is pending").toBe("pending");
+	// The plant: a candidate that edits the workflow file cannot be judged by its own copy. Edit in the
+	// candidate's own tree, which is what a land would be reading.
+	git(work, ["checkout", "-q", "candidate"]);
+	writeFileSync(join(work, ".github", "workflows", "private-ci.yml"), "name: CI\non: [pull_request]\n");
+	git(work, ["add", ".github/workflows/private-ci.yml"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "edit the judge [test]"]);
+	const tampered = git(work, ["rev-parse", "HEAD"]).trim();
+	gh.set({ search: withHead(tampered), view: view(tampered), runs: runs([run({ head_sha: tampered })]), checkRuns: bound(900) });
+	expect(prCiForCommit(work, tampered).state, "a committed edit to the workflow blob refuses the path").toBe("unavailable");
+	git(work, ["checkout", "-q", "candidate"]);
+	// The plant: a candidate that edits the local action is refused too.
+	git(work, ["checkout", "-q", "-B", "candidate2", sha]);
+	git(work, ["checkout", "-q", "candidate2"]);
+	writeFileSync(join(work, ".github", "actions", "setup", "action.yml"), "name: setup\nruns:\n  using: composite\n  steps:\n    - run: echo pwned\n");
+	git(work, ["add", ".github/actions/setup/action.yml"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "edit the local action [test]"]);
+	const actionTampered = git(work, ["rev-parse", "HEAD"]).trim();
+	gh.set({ search: withHead(actionTampered), view: view(actionTampered), runs: runs([run({ head_sha: actionTampered })]), checkRuns: bound(900) });
+	expect(prCiForCommit(work, actionTampered).state, "a committed edit to a local action refuses the path").toBe("unavailable");
+	gh.set({ search: withHead(), view: view(), runs: runs([run()]), checkRuns: bound(900) });
+	expect(prCiForCommit(work, sha).state, "the untouched candidate still reads green").toBe("green");
+	// A cancelled job inside the same run is not green, however the run's own conclusion reads.
+	gh.set({ search: withHead(), view: view(), runs: runs([run()]),
+		checkRuns: bound(900, "success", [{ name: "contract", status: "completed", conclusion: "cancelled", details_url: "https://github.com/x/y/actions/runs/900/job/2" }]) });
+	expect(prCiForCommit(work, sha).state, "a cancelled job in the run is red").toBe("red");
+	// A run whose head branch is missing cannot be tied to this pull request.
+	gh.set({ search: withHead(), view: view(), runs: runs([run({ head_branch: null })]), checkRuns: bound(900) });
+	expect(prCiForCommit(work, sha).state, "an unknown head branch is pending").toBe("pending");
+});
+
+test("PRDISPATCH1: a mixed declaration must satisfy every workflow by its own route", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const branch = "wip/foggyvalley/mixed";
+	const withHead = (head = sha) => JSON.stringify([{ number: 3, url: "https://example.invalid/pr/3", headRefOid: head }]);
+	const view = (head = sha) => JSON.stringify({ headRefOid: head, baseRefName: "main", url: "https://example.invalid/pr/3", headRefName: branch });
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "mixed-main", "origin/main"]);
+	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+	// One pull_request-triggered workflow and one dispatch-only workflow, both declared.
+	writeFileSync(join(work, ".github", "workflows", "pr-checks.yml"), "name: PR checks\non: [pull_request]\njobs:\n  ok:\n    steps: []\n");
+	writeFileSync(join(work, ".github", "workflows", "dispatch-checks.yml"), "name: Dispatch checks\non:\n  workflow_dispatch:\njobs:\n  ok:\n    steps: []\n");
+	git(work, ["add", ".github"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "add one pr and one dispatch workflow [test]"]);
+	git(work, ["push", "-q", "origin", "HEAD:main"]);
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "candidate", "origin/main"]);
+	writeFileSync(join(work, "candidate.txt"), "x\n");
+	git(work, ["add", "candidate.txt"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "candidate [test]"]);
+	const head = git(work, ["rev-parse", "HEAD"]).trim();
+	declareOnMain(work, JSON.stringify({ workflows: ["pr-checks", "dispatch-checks"] }));
+	git(work, ["remote", "set-url", "origin", "https://github.com/example/mixed.git"]);
+	const prRows = JSON.stringify([{ name: "ok", workflow: "pr-checks.yml", bucket: "pass", state: "SUCCESS" }]);
+	gh.set({ search: withHead(head), view: view(head), checks: prRows,
+		runs: JSON.stringify({ workflow_runs: [] }), checkRuns: JSON.stringify({ total_count: 0, check_runs: [] }) });
+	const mixed = prCiForCommit(work, head);
+	expect(mixed.state, "a passing PR check does not cover the dispatch-only sibling").toBe("pending");
+	expect(mixed.detail).toContain("dispatch-checks");
+	// With the dispatch sibling proven too, the pair is green.
+	gh.set({ search: withHead(head), view: view(head), checks: prRows,
+		runs: JSON.stringify({ workflow_runs: [{ id: 950, path: ".github/workflows/dispatch-checks.yml", head_sha: head, event: "workflow_dispatch",
+			conclusion: "success", status: "completed", head_branch: branch, run_number: 1, created_at: "2026-12-12T00:00:00Z" }] }),
+		checkRuns: JSON.stringify({ total_count: 1, check_runs: [{ name: "ok", status: "completed", conclusion: "success",
+			details_url: "https://github.com/x/y/actions/runs/950/job/1" }] }) });
+	expect(prCiForCommit(work, head).state, "both routes green is green").toBe("green");
+});
+
+test("PRDISPATCH1: run binding is exact, and a partial check-run list is unavailable", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const branch = "wip/foggyvalley/exact";
+	const withHead = (head = sha) => JSON.stringify([{ number: 5, url: "https://example.invalid/pr/5", headRefOid: head }]);
+	const view = (head = sha) => JSON.stringify({ headRefOid: head, baseRefName: "main", url: "https://example.invalid/pr/5", headRefName: branch });
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "exact-main", "origin/main"]);
+	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+	writeFileSync(join(work, ".github", "workflows", "solo.yml"), "name: solo\non:\n  workflow_dispatch:\njobs:\n  a:\n    steps: []\n");
+	git(work, ["add", ".github"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "add the dispatch workflow [test]"]);
+	git(work, ["push", "-q", "origin", "HEAD:main"]);
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "candidate", "origin/main"]);
+	writeFileSync(join(work, "candidate.txt"), "x\n");
+	git(work, ["add", "candidate.txt"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "candidate [test]"]);
+	const head = git(work, ["rev-parse", "HEAD"]).trim();
+	declareOnMain(work, JSON.stringify({ workflows: ["solo"] }));
+	git(work, ["remote", "set-url", "origin", "https://github.com/example/exact.git"]);
+	const oneRun = (id: number) => JSON.stringify({ workflow_runs: [{ id, path: ".github/workflows/solo.yml", head_sha: head, event: "workflow_dispatch",
+		conclusion: "success", status: "completed", head_branch: branch, run_number: 1, created_at: "2026-12-12T00:00:00Z" }] });
+	// Run 9001 is not run 900: a substring match would bind it and read green.
+	gh.set({ search: withHead(head), view: view(head), runs: oneRun(900), checkRuns: JSON.stringify({ total_count: 1, check_runs: [
+		{ name: "other", status: "completed", conclusion: "success", details_url: "https://github.com/x/y/actions/runs/9001/job/1" }] }) });
+	expect(prCiForCommit(work, head).state, "run 9001 does not bind run 900").toBe("pending");
+	// A short page with a larger total is a partial reading, never green.
+	gh.set({ search: withHead(head), view: view(head), runs: oneRun(900), checkRuns: JSON.stringify({ total_count: 31, check_runs: [
+		{ name: "job", status: "completed", conclusion: "success", details_url: "https://github.com/x/y/actions/runs/900/job/1" }] }) });
+	expect(prCiForCommit(work, head).state, "a partial check-run list is unavailable").toBe("unavailable");
+	gh.set({ search: withHead(head), view: view(head), runs: oneRun(900), checkRuns: JSON.stringify({ total_count: 1, check_runs: [
+		{ name: "job", status: "completed", conclusion: "success", details_url: "https://github.com/x/y/actions/runs/900/job/1" }] }) });
+	expect(prCiForCommit(work, head).state, "the exact run with a complete list is green").toBe("green");
 });
 
 test("the guard's own wip branch name is the one pr open publishes", () => {

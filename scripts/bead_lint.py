@@ -1576,6 +1576,43 @@ def admission_stdin() -> int:
         return 3
 
 
+def paths_advisory(beads: list[dict], repo: str = ".") -> dict:
+    """PATHSEED1 (ompkit-7nuby): report, never refuse, the beads that do not name the paths they touch.
+
+    Advisory by design: a new check starts advisory (AGENTS rule 9), and a hard requirement is a later
+    decision from measured adoption. Measured 2026-12-12 on one pinned cohort (ac9be823, 229 scored
+    defects): beads whose filing text names a path retrieve their precursor in the top 10 42.2% of the
+    time against 13.2% for beads that name none - a 3.2x lift - so the line is worth writing and not yet
+    worth refusing over.
+    """
+    missing: list[str] = []
+    unknown: list[dict] = []
+    for bead in beads:
+        if not isinstance(bead, dict):
+            continue
+        bead_id = str(bead.get("id") or "")
+        if bead_id == "":
+            continue
+        body = "\n".join(str(bead.get(key) or "") for key in ("title", "description"))
+        match = re.search(r"^Paths:\s*(.+)$", body, re.MULTILINE)
+        if match is None:
+            missing.append(bead_id)
+            continue
+        for named in re.split(r"[,;\s]+", match.group(1)):
+            path = named.strip().strip("`'\"")
+            if path == "" or path.startswith("-"):
+                continue
+            # Only a token that looks like a repository path can be checked against the tree; prose sharing
+            # the line ("change", "fragment") is not a path and must not be reported as a missing one.
+            if "/" not in path and re.search(r"\.[A-Za-z0-9]{1,6}$", path) is None:
+                continue
+            if not os.path.exists(os.path.join(repo, path)):
+                unknown.append({"bead": bead_id, "path": path})
+    return {"advisory": "paths", "never_refuses": True,
+            "beads": len([b for b in beads if isinstance(b, dict)]),
+            "missing_paths_line": missing, "named_path_absent_from_tree": unknown}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="Upstream home: bead-lint north-star checks; "
@@ -1600,9 +1637,24 @@ def main(argv: list[str] | None = None) -> int:
                     help="REPLAYABLE1: list the live tracker's in-scope beads "
                     "whose acceptance omp-kit verify cannot replay, as JSON; "
                     "reports only, never refuses; exit 0, 3 UNVERIFIED")
+    ap.add_argument("--paths-advisory", action="store_true",
+                    help="PATHSEED1: report beads without a Paths: line and beads naming a path the "
+                    "tree does not have; advisory only, never refuses (exit 0)")
     ap.add_argument("--admission-stdin", action="store_true",
                     help="read-only canonical admission for records/targets JSON on stdin")
     args = ap.parse_args(argv)
+    if args.paths_advisory:
+        try:
+            beads = live_rows(os.path.abspath(args.repo))
+        except Exception as error:  # noqa: BLE001 - the report must not pretend it read the tracker
+            print(json.dumps({"schema_version": KIT_BEAD_LINT_VERSION, "mode": "paths-advisory",
+                              "verdict": "UNVERIFIED", "reason": str(error)[:300]},
+                             indent=2 if args.pretty else None, sort_keys=True))
+            return 3
+        report = paths_advisory(beads, os.path.abspath(args.repo))
+        print(json.dumps({"schema_version": KIT_BEAD_LINT_VERSION, "mode": "paths-advisory", **report},
+                         indent=2 if args.pretty else None, sort_keys=True))
+        return 0
     if args.admission_stdin:
         return admission_stdin()
     if args.replayable_report:
