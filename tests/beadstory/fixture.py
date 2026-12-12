@@ -49,6 +49,14 @@ SEQUENCE = [
     # `Revert` is matched by REVERT_SUBJECT at signals.py, and the bead stays out of the rework family counts
     # because its subject is neither FIRST nor REWORK_SUBJECT.
     ("2026-01-12T00:00:00Z", "src/rv.ts", "Revert \"feat(rv): a change that was withdrawn\"", "bead-rv"),
+    # Six commits over five paths, so the display cut (four commits, three paths) is actually exercised. Without
+    # a bead this wide the `(+N more)` marker had no assertion and removing it changed nothing in the suite.
+    ("2026-03-01T00:00:00Z", "src/w1.ts", "feat(w): the first of six", "bead-wide"),
+    ("2026-03-02T00:00:00Z", "src/w2.ts", "feat(w): the second of six", "bead-wide"),
+    ("2026-03-03T00:00:00Z", "src/w3.ts", "feat(w): the third of six", "bead-wide"),
+    ("2026-03-04T00:00:00Z", "src/w4.ts", "feat(w): the fourth of six", "bead-wide"),
+    ("2026-03-05T00:00:00Z", "src/w5.ts", "feat(w): the fifth of six", "bead-wide"),
+    ("2026-03-06T00:00:00Z", "src/w5.ts", "chore(w): the sixth of six", "bead-wide"),
     # Four distinct beads touch one path inside the 7-day window, so `hot_file` fires (minimum 4). The subjects
     # are `chore`, which is not a corrective type, so these add no rework and the family/rework counts hold.
     ("2026-01-08T00:00:00Z", "src/hot.ts", "chore(hot): touch the churning file", "bead-h1"),
@@ -107,6 +115,7 @@ BEADS = [
      "status": "open", "priority": 1, "labels": ["two"], "created_at": "2026-01-11T00:00:00Z",
      "updated_at": "2026-01-11T00:00:00Z", "issue_type": "bug"},
     {"id":"bead-rv","title":"a change that was withdrawn","description":"Revert of feat(rv); the work was thrown away","status":"closed","priority":1,"labels":["rv"],"created_at":"2026-01-12T00:00:00Z","updated_at":"2026-01-12T00:00:00Z","issue_type":"bug"},
+    {"id":"bead-wide","title":"six commits over five paths","description":"wide enough that the display must mark its cut","status":"closed","priority":2,"labels":["wide"],"created_at":"2026-03-01T00:00:00Z","updated_at":"2026-03-06T00:00:00Z","issue_type":"feature"},
     {"id":"bead-h1","title":"touch the churning file", "description": "chore(hot) touches src/hot.ts",
      "status": "closed", "priority": 3, "labels": ["hot"], "created_at": "2026-01-08T00:00:00Z",
      "updated_at": "2026-01-08T00:00:00Z", "issue_type": "chore"},
