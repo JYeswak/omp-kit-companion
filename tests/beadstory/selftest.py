@@ -378,6 +378,18 @@ def main() -> int:
                           "--signals", str(work / "signals.jsonl"), "--bead", "bead-c3", "--json"],
                          timeout=300)
     check("PLANT extract returns one bead's arc as JSON", single.returncode == 0)
+    # `extract` said "nothing - no warning class on this bead's prior art" whether or not there was any prior
+    # art to examine - the same conflation `brief` already separates. It now names the state; this asserts the
+    # looked-up-and-empty case and that the old conflated sentence is gone.
+    conflated = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
+                             "--repo", str(work), "--story", str(story),
+                             "--signals", str(work / "signals.jsonl"), "--bead", "bead-c3"], timeout=300)
+    conflated_text = bounded.text(conflated)
+    # bead-c3 has prior art (c1 introduced src/a.ts), so this is the examined-and-clean state; the old sentence
+    # claimed a warning verdict without saying whether anything had been examined at all.
+    check("PLANT extract separates 'nothing was looked up' from 'looked up, nothing there'",
+          "no - 1 prior artifact(s) examined" in conflated_text
+          and "nothing - no warning class on this bead's prior art" not in conflated_text)
     payload = {}
     for line in bounded.text(single).splitlines():
         if line.startswith("{"):

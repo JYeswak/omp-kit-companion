@@ -162,8 +162,16 @@ def main(argv: list[str] | None = None) -> int:
         lines.append("  what would have warned us:")
         for row in warned:
             lines.append(f"    {row['bead']} carried {', '.join(row['signals'])}")
+    elif not paths:
+        # The same three states `brief` already separates: a bead that names no path looked nothing up, so
+        # "no warning class on this bead's prior art" claimed an examination that never happened.
+        lines.append("  what would have warned us: unknown - this bead names no path, so nothing was looked up")
+    elif not prior_all:
+        lines.append(f"  what would have warned us: none found - looked up {len(paths)} path(s), "
+                     f"no earlier add exists")
     else:
-        lines.append("  what would have warned us: nothing - no warning class on this bead's prior art")
+        lines.append(f"  what would have warned us: no - {len(prior_all)} prior artifact(s) examined, "
+                     f"none carried a warning class")
     if hot_files:
         lines.append("  what to avoid - files other beads keep returning to:")
         for row in hot_files:
