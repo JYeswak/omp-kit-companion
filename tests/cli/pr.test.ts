@@ -288,11 +288,21 @@ test("PRREOPEN1: a pull request found by its short branch is updated, never crea
 	expect(JSON.stringify(wrongBase.errors)).toContain("PR_BASE_MISMATCH");
 	// REVIEW FINDING 1: `--search <sha>` matches a pull request that merely CONTAINS the commit. A hit whose
 	// own head is another commit belongs to somebody else's pull request and must never be reused.
-	gh.set({ refForm: "[]", head: "[]", search: JSON.stringify([{ number: 172, url: "u172", baseRefName: "main", headRefOid: "b".repeat(40) }]), createRc: 0 });
+	gh.set({ refForm: "[]", head: "[]", search: JSON.stringify([{ number: 172, url: "u172", baseRefName: "main", headRefOid: "b".repeat(40), headRefName: "wip/otherseat/other-bead" }]), createRc: 0 });
 	const foreign = await open(work);
-	expect(JSON.stringify(foreign)).not.toContain("PR_AMBIGUOUS");
-	expect(foreign.code, JSON.stringify(foreign)).toBe(0);
-	expect(JSON.stringify(foreign.data)).not.toContain('"number":172');
+	expect(foreign.code, JSON.stringify(foreign)).toBe(2);
+	expect(JSON.stringify(foreign.errors)).toContain("PR_AMBIGUOUS");
+	expect(JSON.stringify(foreign)).not.toContain('"number":172');
+	// REVIEW FINDING 7 (P2): the same commit, headed by ANOTHER branch. Publishing an identical commit on a
+	// new branch must not adopt that pull request, and must not silently create a second one either.
+	gh.set({ refForm: "[]", head: "[]", search: JSON.stringify([{ number: 172, url: "u172", baseRefName: "main", headRefOid: sha, headRefName: "wip/foggyvalley/ompkit-8kvjj-velocity" }]), createRc: 0 });
+	const sharedCommit = await open(work);
+	expect(sharedCommit.code, JSON.stringify(sharedCommit)).toBe(2);
+	expect(JSON.stringify(sharedCommit.errors)).toContain("wip/foggyvalley/ompkit-8kvjj-velocity");
+	// REVIEW FINDING 8 (P3): a commit hit with no head commit is not identity.
+	gh.set({ refForm: "[]", head: "[]", search: JSON.stringify([{ number: 9, url: "u9", baseRefName: "main", headRefName: "wip/foggyvalley/ompkit-y6j5k.2" }]), createRc: 0 });
+	const headless = await open(work);
+	expect(headless.code, JSON.stringify(headless)).toBe(2);
 	// REVIEW FINDING 2: a stacked pull request contains our commit but is not ours. The branch query names
 	// exactly one, so the refresh must succeed instead of refusing as ambiguous.
 	gh.set({ refForm: "[]", head: withBase(141), search: JSON.stringify([

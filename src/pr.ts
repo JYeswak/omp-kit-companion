@@ -206,14 +206,30 @@ export function prLookup(repo: string, branch: string, sha: string, base: string
 	}
 	if (conflicts.length > 0)
 		return { refusal: refusal(2, { code: "PR_AMBIGUOUS", message: `The branch and commit queries disagree about the same pull request: ${conflicts.join("; ")}`, remediation: "Retry once the pull request is consistent; nothing was created or edited." }, { branch, sha }) };
-	// A commit search hit that is not headed by this commit belongs to somebody else's pull request.
-	for (const [number, row] of [...seen]) {
-		const headsThis = commitFound.some((candidate) => candidate.number === number) && sha !== "";
-		const byBranchHead = branchFound.some((candidate) => candidate.number === number);
-		if (headsThis && !byBranchHead) {
-			const head = commitHead(commitRows, number);
-			if (head !== null && head !== sha) seen.delete(number);
-		}
+	// The branch query is authoritative: it asks GitHub for the pull requests whose head branch is this one.
+	// A hit the commit search added is only corroboration, and it must describe the same branch and the same
+	// head, or it is somebody else's pull request - a stacked branch, another seat publishing the identical
+	// commit, or a row GitHub did not report a head for. Any of those is a refusal: dropping the hit could
+	// create a duplicate, and keeping it would edit another seat's title and body.
+	const branchNumbers = new Set(branchFound.map((row) => row.number));
+	for (const number of [...seen.keys()]) {
+		if (branchNumbers.has(number)) continue;
+		const head = commitHead(commitRows, number);
+		const headBranch = commitHeadBranch(commitRows, number);
+		if (head === sha && headBranch === short) continue;
+		// When the branch query already named our pull request, a commit-only hit is somebody else's (a
+		// stacked branch, most often) and is simply not a candidate - refusing over it would block a
+		// legitimate refresh. When the branch query named nothing, there is no answer but this one, and
+		// adopting it would edit another seat's pull request; refuse instead, because creating could
+		// duplicate a pull request GitHub already holds.
+		if (branchNumbers.size === 1) { seen.delete(number); continue; }
+		return {
+			refusal: refusal(2, {
+				code: "PR_AMBIGUOUS",
+				message: `Pull request ${String(number)} carries ${sha.slice(0, 12)} but its head is ${headBranch ?? "(no branch reported)"}${head === null ? " with no head commit" : ""}, not ${short}; refusing to reuse or edit it`,
+				remediation: "Rerun with `--slug` naming a free branch if this is a new pull request; nothing was created or edited.",
+			}, { branch, sha }),
+		};
 	}
 	if (seen.size === 0) return { reuse: undefined };
 	if (seen.size > 1)
@@ -222,6 +238,15 @@ export function prLookup(repo: string, branch: string, sha: string, base: string
 	if (only.base !== base)
 		return { refusal: refusal(2, { code: "PR_BASE_MISMATCH", message: `Pull request ${String(only.number)} targets ${only.base ?? "(no base)"}, not ${base}`, remediation: "Retarget the pull request, or rerun with `--base` naming its actual base; nothing was created or edited." }, { branch, sha }) };
 	return { reuse: { number: only.number, url: only.url } };
+}
+
+/** The head branch `gh pr list --search` reported for one number, or null when it did not report one. */
+function commitHeadBranch(rows: unknown[], number: number): string | null {
+	for (const item of rows) {
+		const record = rowObject(item);
+		if (record?.number === number && typeof record.headRefName === "string") return record.headRefName;
+	}
+	return null;
 }
 
 /** The head commit `gh pr list --search` reported for one number, or null when it did not report one. */
