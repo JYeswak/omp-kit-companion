@@ -365,8 +365,8 @@ export function retainReleases(prefix: string, stateRoot: string, active: string
  * one judged omp version. A second scheduled tick for the same target and
  * cause skips instead of reinstalling; a changed kit version (new target), a
  * changed omp version, or an operator run (`omp-kit update --apply` bypasses
- * the job entirely) retries. No new state file: the window re-arms from the
- * records the ticks already write.
+ * the job entirely) retries. The clock belongs to an executed compensation:
+ * a startup hold or a decision not to try must not renew it.
  */
 function newestRepeatForOmp(stateRoot: string, targetVersion: string, ompVersion: string): { mtime: number; postcheckReason?: string; postcheckDetail?: unknown } | null {
 	let names: string[];
@@ -380,7 +380,8 @@ function newestRepeatForOmp(stateRoot: string, targetVersion: string, ompVersion
 			const parsed: unknown = JSON.parse(readFileSync(join(stateRoot, name), "utf8"));
 			if (!parsed || typeof parsed !== "object") continue;
 			const rec = parsed as Record<string, unknown>;
-			if ((rec.status !== "UNDONE" && rec.status !== "SKIPPED") || rec.targetVersion !== targetVersion || rec.ompVersion !== ompVersion) continue;
+			if (rec.status !== "UNDONE" || rec.receipt !== "ABORTED_AFTER_COMPENSATION" ||
+				rec.targetVersion !== targetVersion || rec.ompVersion !== ompVersion) continue;
 			// KITLIVEDEFER1: a deferred-only live never suppresses its retry. It should have stayed
 			// PENDING, not UNDONE, so an old UNDONE with the same deferred detail must not block the fix.
 			if ("postcheckDetail" in rec && isLiveDeferredOnly(rec.postcheckDetail)) continue;
@@ -743,18 +744,17 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		// KITUPDATEOMP1: after one UNDONE for this target and this cause, a
 		// scheduled tick skips without unpacking or postchecking. Deterministic
 		// omp-attributed causes suppress without limit; any other cause allows
-		// one retry per window (timed from the newest UNDONE/SKIPPED record).
-		// A newer kit, a newer omp, or an operator run retries; the skip writes
-		// one small record and exits 0 without notifying (the UNDONE tick
-		// already notified once).
+		// one retry per window (timed from the newest executed compensation).
+		// A skip returns a result, but writes no run record: periodic no-ops must
+		// neither advance the clock nor prune the original failure that owns it.
 		const judgedOmp = (dependencies.omp ?? (() => selectUpdateOmp({ ...process.env, HOME: config.home })))();
 		const repeat = judgedOmp ? newestRepeatForOmp(config.stateRoot, source.version, judgedOmp.version) : null;
 		const repeatForever = repeat !== null && repeatSuppressesForever(repeat.postcheckReason, repeat.postcheckDetail, judgedOmp!.version);
 		const repeatWithinWindow = repeat !== null && (Date.now() - repeat.mtime) < KIT_UPDATE_REPEAT_WINDOW_MS;
 		if (judgedOmp && repeat && (repeatForever || repeatWithinWindow)) {
-			return record(config.stateRoot, runId, { status: "SKIPPED", receiptId: null, activeVersion: installedVersion(config.prefix),
+			return { status: "SKIPPED", receiptId: null, activeVersion: installedVersion(config.prefix),
 				notification: false, reason: "KIT_UPDATE_REPEAT_SUPPRESSED", targetVersion: source.version, ...(repeat.postcheckReason !== undefined ? { postcheckReason: repeat.postcheckReason } : {}),
-				ompResolvedFrom: judgedOmp.resolvedFrom, ompVersion: judgedOmp.version, ompLauncher: judgedOmp.launcher, relink: "NOT_RUN", service: "NOT_RUN" });
+				ompResolvedFrom: judgedOmp.resolvedFrom, ompVersion: judgedOmp.version, ompLauncher: judgedOmp.launcher, relink: "NOT_RUN", service: "NOT_RUN" };
 		}
 		// TCCPROMPT1: the omp start probe runs before anything is installed. Only a probe
 		// that does not finish inside the deadline holds the update: the plugin link and
