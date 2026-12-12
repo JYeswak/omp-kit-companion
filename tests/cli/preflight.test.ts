@@ -480,12 +480,15 @@ async function beadRow(repo: string, id: string): Promise<{ status: string; assi
 	return { status: String(row.status), assignee: (typeof row.assignee === "string" && row.assignee) || null, labels: Array.isArray(row.labels) ? row.labels.map(String) : [] };
 }
 // Fleet-pane claim path: `br` resolves to the candidate shim, with a clear
-// Agent Mail answer and the seat identity, exactly as an agent pane carries.
+// reservation answer and the seat identity, exactly as an agent pane carries.
+// The claimed tracker lives in owned scratch, where the shim would run native br
+// without policy (SHIMHERMETIC1); declaring the scratch root itself as the caller
+// workspace keeps the claim a fleet write, since no tracker sits under its var/agent-tmp.
 async function shimClaimEnv(actor: string, root: string): Promise<Record<string, string>> {
 	const shimBin = join(root, "shimbin");
 	mkdirSync(shimBin, { recursive: true });
 	try { symlinkSync(join(import.meta.dir, "../../scripts/br-shim.sh"), join(shimBin, "br")); } catch { /* already linked */ }
-	writeFileSync(join(shimBin, "am"), '#!/bin/sh\ncase "$1:$2" in agents:show) printf \'{"id":1,"name":"%s"}\\n\' "${AGENT_NAME:-unknown}"; exit 0 ;; file_reservations:conflicts) printf \'No conflicts detected.\\n\'; exit 0 ;; *) printf \'unexpected am call: %s\\n\' "$*" >&2; exit 99 ;; esac\n');
+	writeFileSync(join(shimBin, "am"), '#!/bin/sh\ncase "$1:$2" in file_reservations:conflicts) printf \'No conflicts detected.\\n\'; exit 0 ;; *) printf \'unexpected am call: %s\\n\' "$*" >&2; exit 99 ;; esac\n');
 	chmodSync(join(shimBin, "am"), 0o755);
 	// The actual shim must consult this candidate, not an older installed native policy.
 	writeFileSync(join(shimBin, "omp-kit"), `#!${process.execPath}
@@ -496,7 +499,7 @@ process.exitCode = await runCli(process.argv.slice(2));
 	// Local claims bind the same native backend used to seed the owned DB;
 	// an injected grader authority or inherited BR_REAL remains untouched.
 	const localBackend = !resolveHarness() && !process.env.BR_REAL ? { BR_REAL: nativeBr() } : {};
-	return { ...process.env, ...localBackend, PATH: `${shimBin}:${process.env.PATH ?? ""}`, AGENT_NAME: actor } as Record<string, string>;
+	return { ...process.env, ...localBackend, PATH: `${shimBin}:${process.env.PATH ?? ""}`, AGENT_NAME: actor, OMP_KIT_CASE_CWD: root } as Record<string, string>;
 }
 
 test.skipIf(!hasBr || !hasOmpKit)("REWORKCLAIM1: candidate shim atomically claims a real released rework fixture", { timeout: fixtureDeadlineS(120) * 1000 }, async () => {
