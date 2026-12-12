@@ -6,7 +6,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { copyTreeSync } from "./fixture-copy.ts";
-import { chmodSync, existsSync, mkdirSync, readlinkSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readlinkSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { gunzipSync } from "node:zlib";
@@ -125,6 +125,8 @@ exec /usr/bin/awk "$@"`,
 
 const ROLE_TOOL = String.raw`#!/bin/sh
 tool=$(basename "$0")
+# ROLEPROBESTATUS1: a planted hang, so a probe can consume the shared budget instead of answering.
+if [ -f "$HOME/hang/$tool" ]; then exec sleep 30; fi
 if [ "$tool" = bun ] && [ "$1" != --version ]; then exec "$(cat "$HOME/real-bun")" "$@"; fi
 if [ "$tool" = npm ] && [ -f "$HOME/npm-version" ]; then exec cat "$HOME/npm-version"; fi
 case "$tool" in
@@ -837,6 +839,75 @@ test("npm-only drift after admission refuses before the worker judge and earns n
 	expect(existsSync(join(work, attempt!, "state"))).toBe(false);
 	expect(existsSync(join(work, attempt!, "out", "result.json"))).toBe(false);
 	expect(existsSync(await recordPath(f))).toBe(false);
+}, CASE_MS);
+
+test("ROLEPROBESTATUS1: every qualification failure keeps its own typed cause", async () => {
+	const f = await fixture("roleprobe-status");
+	const home = join(f.env.FIXTURE_HOSTS, "omp-suite@worker-1");
+	const roleBin = join(home, ".local/share/omp-kit/test-role/active/bin");
+	const versions = join(home, "versions");
+	const hang = join(home, "hang");
+	const nodeShim = join(roleBin, "node");
+	const nodeShimBody = readFileSync(nodeShim);
+	const nodeVersion = join(versions, "node");
+	const nodeVersionBody = readFileSync(nodeVersion);
+	const control = await planWorker(f, "roleprobe-control");
+	expect(control.rc, control.out).toBe(0);
+	expect(existsSync(control.plan)).toBe(true);
+
+	// One plant per failure cause: each refuses before any payload and names its own reason, where the
+	// old reading called all five `missing or unverified`.
+	const plants = [
+		{ label: "missing", reason: "MISSING",
+			plant: () => rmSync(nodeShim),
+			restore: () => writeFileSync(nodeShim, nodeShimBody, { mode: 0o755 }) },
+		{ label: "malformed", reason: "MALFORMED_OUTPUT",
+			plant: () => writeFileSync(nodeVersion, "not-a-version\n"),
+			restore: () => writeFileSync(nodeVersion, nodeVersionBody) },
+		{ label: "failed", reason: "PROBE_FAILED",
+			plant: () => rmSync(nodeVersion),
+			restore: () => writeFileSync(nodeVersion, nodeVersionBody) },
+		{ label: "wrong-version", reason: "WRONG_VERSION",
+			plant: () => writeFileSync(nodeVersion, "v99.0.0\n"),
+			restore: () => writeFileSync(nodeVersion, nodeVersionBody) },
+		{ label: "timeout", reason: "TIMEOUT",
+			plant: () => { mkdirSync(hang, { recursive: true }); writeFileSync(join(hang, "node"), ""); },
+			restore: () => rmSync(hang, { recursive: true, force: true }) },
+	];
+	for (const { label, reason, plant, restore } of plants) {
+		plant();
+		try {
+			const refused = await planWorker(f, `roleprobe-${label}`);
+			expect(refused.rc, refused.out).toBe(1);
+			expect(refused.out).toContain(`node:`);
+			expect(refused.out).toContain(`(${reason})`);
+			expect(existsSync(refused.plan)).toBe(false);
+			expect(readdirSync(join(home, "work"))).toEqual([]);
+		} finally {
+			restore();
+		}
+	}
+
+	// BUDGET_EXHAUSTED is a later probe that never started, so it needs the inventory path: one hung
+	// first probe consumes the shared five seconds and the next one is starved. The inventory payload
+	// itself is unchanged — one key per tool, version string or null — and the causes ride on stderr.
+	mkdirSync(hang, { recursive: true });
+	writeFileSync(join(hang, "node"), "");
+	try {
+		const observe = await sh(["python3", remote, "runtime", "--json"], f.repo, { ...f.env, HOME: home });
+		expect(observe.rc, text(observe.stderr)).toBe(0);
+		const reasons = text(observe.stderr);
+		expect(reasons).toContain("node: observed killed at the shared five-second deadline (TIMEOUT)");
+		expect(reasons).toContain("npm: observed the shared five-second budget was gone before it could start (BUDGET_EXHAUSTED)");
+		const inventory = JSON.parse(text(observe.stdout)) as Record<string, unknown>;
+		expect(Object.keys(inventory).sort()).toEqual([
+			"br", "bun", "node", "npm", "omp", "python311", "rch", "regexploit", "shellcheck", "typescript",
+			"typescript-language-server", "uv",
+		]);
+		for (const value of Object.values(inventory)) expect(value === null || typeof value === "string").toBe(true);
+	} finally {
+		rmSync(hang, { recursive: true, force: true });
+	}
 }, CASE_MS);
 
 test("OMPROLE1: the same child OMP pin is checked before Studio and worker admission", async () => {

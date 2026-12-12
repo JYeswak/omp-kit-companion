@@ -98,10 +98,31 @@ if check:
 
 deadline = time.monotonic() + 5
 
+# ROLEPROBESTATUS1: one shared five-second budget, but every failure keeps its own cause. Before this,
+# a missing tool, a hung child, an exhausted budget, a nonzero exit and unparseable output all read as
+# "missing or unverified", which is a false permanent-drift claim for a deadline that merely expired.
+OK = "OK"
+TIMEOUT = "TIMEOUT"
+BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
+MISSING = "MISSING"
+MALFORMED = "MALFORMED_OUTPUT"
+PROBE_FAILED = "PROBE_FAILED"
+WRONG_VERSION = "WRONG_VERSION"
+SAMPLE_CHARS = 200
+
+def sample(text):
+    flat = " ".join((text or "").split())
+    return repr(flat[:SAMPLE_CHARS] + ("..." if len(flat) > SAMPLE_CHARS else ""))
+
+class Probe:
+    __slots__ = ("status", "value", "detail")
+    def __init__(self, status, value=None, detail=""):
+        self.status, self.value, self.detail = status, value, detail
+
 def output(command):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        return None
+        return Probe(BUDGET_EXHAUSTED, detail="the shared five-second budget was gone before it could start")
     try:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, start_new_session=True) as child:
@@ -112,25 +133,39 @@ def output(command):
                     os.killpg(child.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                return None
-        return value.decode("utf-8").strip() if child.returncode == 0 else None
-    except (OSError, UnicodeError):
-        return None
+                return Probe(TIMEOUT, detail="killed at the shared five-second deadline")
+    except FileNotFoundError:
+        return Probe(MISSING, detail="not on the qualification PATH")
+    except OSError as error:
+        return Probe(PROBE_FAILED, detail=f"could not start ({error.__class__.__name__})")
+    if child.returncode != 0:
+        return Probe(PROBE_FAILED, detail=f"exit {child.returncode}")
+    try:
+        return Probe(OK, value.decode("utf-8").strip())
+    except UnicodeError:
+        return Probe(MALFORMED, detail="output is not UTF-8")
 
 def role_path(command):
     return not check or shutil.which(command) == str(ready.parent / "bin" / command)
 
 def version(command, prefix="", suffix=""):
     if not role_path(command):
-        return None
-    value = output([command, "--version"])
-    match = re.fullmatch(re.escape(prefix) + r"([0-9]+\.[0-9]+\.[0-9]+)" + suffix, value or "")
-    return match[1] if match else None
+        return Probe(MISSING, detail=f"{command} does not resolve to the role's exact bin")
+    got = output([command, "--version"])
+    if got.status != OK:
+        return got
+    match = re.fullmatch(re.escape(prefix) + r"([0-9]+\.[0-9]+\.[0-9]+)" + suffix, got.value or "")
+    if not match:
+        return Probe(MALFORMED, detail=f"output {sample(got.value)} is not {prefix}<major.minor.patch>{suffix}")
+    return Probe(OK, match[1])
 
 def require_version(name, key, actual):
-    if actual != pins[key]:
-        print(f"{name}: expected {pins[key]}, observed {actual or 'missing or unverified'}", file=sys.stderr)
-        sys.exit(25)
+    if actual.status == OK and actual.value == pins[key]:
+        return
+    status = WRONG_VERSION if actual.status == OK else actual.status
+    observed = actual.value if actual.status == OK else actual.detail
+    print(f"{name}: expected {pins[key]}, observed {observed} ({status})", file=sys.stderr)
+    sys.exit(25)
 
 def omp_version():
     return version("omp", "omp/")
@@ -143,13 +178,28 @@ if mode == "check-omp":
 def regexploit():
     scanner = shutil.which("regexploit")
     if not role_path("regexploit") or not role_path("regexploit-js"):
-        return None
-    if not scanner or output([scanner, "--help"]) is None or output(["regexploit-js", "--help"]) is None:
-        return None
+        return Probe(MISSING, detail="regexploit or regexploit-js does not resolve to the role's exact bin")
+    if not scanner:
+        return Probe(MISSING, detail="regexploit is not on the qualification PATH")
+    for command in ([scanner, "--help"], ["regexploit-js", "--help"]):
+        got = output(command)
+        if got.status != OK:
+            return got
     # The resolved console script's sibling Python loads the provisioned venv, not
     # the system environment of a possibly symlinked python3.11.
     python = Path(scanner).resolve().with_name("python")
-    return output([str(python), "-I", "-c", 'from importlib.metadata import version; print(version("regexploit"))'])
+    got = output([str(python), "-I", "-c", 'from importlib.metadata import version; print(version("regexploit"))'])
+    if got.status != OK:
+        return got
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", got.value or ""):
+        return Probe(MALFORMED, detail=f"metadata output {sample(got.value)} is not a version")
+    return got
+
+def shellcheck():
+    got = output(["docker", "image", "inspect", pins["shellcheck"]])
+    if got.status == OK:
+        return Probe(OK, pins["shellcheck"])
+    return Probe(got.status if got.status != OK else PROBE_FAILED, detail=got.detail or "docker image inspect failed")
 
 tools = (
     ("node", "node", lambda: version("node", "v")),
@@ -163,19 +213,22 @@ tools = (
     ("uv", "uv", lambda: version("uv", "uv ", r"(?: [^\n]*)?")),
     ("regexploit", "regexploit", regexploit),
     ("rch", "rch", lambda: version("rch", "rch ", r"(?: [^\n]*)?")),
-    ("shellcheck", "shellcheck",
-     lambda: pins["shellcheck"] if output(["docker", "image", "inspect", pins["shellcheck"]]) is not None else None),
+    ("shellcheck", "shellcheck", shellcheck),
 )
 observed = {}
 for name, key, read in tools:
     actual = read()
     if enforce:
         require_version(name, key, actual)
-    observed[name] = actual
+    elif actual.status != OK:
+        # ROLEPROBESTATUS1: the inventory keeps its exact shape (tool -> version string or null); the
+        # typed cause goes beside it so an observe run can tell a timeout from a missing tool.
+        print(f"{name}: observed {actual.detail} ({actual.status})", file=sys.stderr)
+    observed[name] = actual.value if actual.status == OK else None
 if check:
     for command in ("tsserver", "git", "gh", "bwrap"):
         if shutil.which(command) is None:
-            print(f"{command}: missing from qualification PATH", file=sys.stderr)
+            print(f"{command}: observed nothing on the qualification PATH ({MISSING})", file=sys.stderr)
             sys.exit(25)
 elif not enforce:
     print(json.dumps(observed, sort_keys=True))
@@ -1115,6 +1168,10 @@ def main(argv: list[str] | None = None) -> int:
                 return ROLE_REFUSED
             if observed.rc != 0 or observed.truncated or observed.timed_out:
                 raise ValueError("fixed-environment runtime inventory did not complete")
+            # ROLEPROBESTATUS1: the inventory on stdout keeps its exact shape; each probe's typed cause
+            # (TIMEOUT, BUDGET_EXHAUSTED, MISSING, ...) rides beside it on stderr, so an observe run can
+            # tell a starved budget from a permanently missing tool.
+            sys.stderr.buffer.write(observed.stderr)
             sys.stdout.buffer.write(observed.stdout)
             return 0
         if args.action == "workers":
