@@ -93,14 +93,20 @@ def main(argv: list[str] | None = None) -> int:
     # (sha12, bead), which silently discarded all but one path per artifact: the output could not say which of
     # the other paths that artifact had introduced. Sharing `brief.prior_art` also removes the second, diverging
     # implementation of path introduction that review flagged.
-    grouped = B.prior_art(options.repo, artifact, history, known, options.limit)
-    prior = [{"sha": row["sha"][:12], "at": row["at"], "paths": row["paths"],
-              "bead": owner.get(row["sha"]) or owner.get(row["sha"][:12])}
-             for row in grouped["prior"]]
+    # `brief.prior_art` applies its limit internally and reports the remainder as `truncated`. Asking it for
+    # the display limit and then counting and warning over that list understated `prior_total` and silently
+    # dropped warnings carried by omitted prior artifacts. Ask for every row (the number of distinct
+    # introducing artifacts cannot exceed the number of paths), compute over all of them, and limit only the
+    # rows that are displayed.
+    grouped = B.prior_art(options.repo, artifact, history, known, max(len(paths), options.limit))
+    prior_all = [{"sha": row["sha"][:12], "at": row["at"], "paths": row["paths"],
+                  "bead": owner.get(row["sha"]) or owner.get(row["sha"][:12])}
+                 for row in grouped["prior"]]
+    prior = prior_all[: options.limit]
 
     # What would have warned us.
     warned = []
-    for row in prior:
+    for row in prior_all:
         flags = sorted(carried.get(f"bead:{row['bead']}", set())) if row["bead"] else []
         for path in row["paths"]:
             flags = sorted(set(flags) | carried.get(f"file:{path}", set()))
@@ -134,8 +140,8 @@ def main(argv: list[str] | None = None) -> int:
         "status": artifact.get("status"),
         "paths": sorted(paths),
         "commits": commits,
-        "prior": prior[: options.limit],
-        "prior_total": len(prior),
+        "prior": prior,
+        "prior_total": len(prior_all),
         "would_have_warned": warned,
         "hot_files": hot_files,
         "family": family,
@@ -153,8 +159,11 @@ def main(argv: list[str] | None = None) -> int:
     lines.append(f"  paths ({len(paths)}): " + (", ".join(sorted(paths)[:3]) or "none named"))
     if prior:
         lines.append(f"  what we did here - earlier artifacts that introduced those paths ({len(prior)}):")
-        for row in prior[: options.limit]:
+        for row in prior:
             lines.append(f"    {row['sha']} {row['at'][:10]} {row['bead'] or '-'}")
+        if len(prior_all) > len(prior):
+            lines.append(f"    ({len(prior_all) - len(prior)} more not shown; totals above cover all "
+                         f"{len(prior_all)})")
     else:
         lines.append("  what we did here - no earlier artifact introduced these paths")
     if warned:

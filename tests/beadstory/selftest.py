@@ -93,9 +93,10 @@ def main() -> int:
               "--signals", str(work / "signals.jsonl"), "--arc")
     check("arc exits 0", arc.returncode == 0)
     arc_report = json.loads(arc.stdout)
-    check("arc counts every bead", arc_report["counts"]["beads"] == 15)
+    check("arc counts every bead", arc_report["counts"]["beads"] == 25)
     check("arc names the rework families",
-          [row["family"] for row in arc_report["families"]] == ["bead-c3", "bead-d2", "bead-fam", "bead-two"])
+          [row["family"] for row in arc_report["families"]]
+          == ["bead-c3", "bead-d2", "bead-fam", "bead-m1", "bead-two"])
     check("PLANT arc drops a supersede whose target is not a bead id", arc_report["supersede_edges"] == [])
 
     # ARCMINE1 rework: the three leaks the reviewer found, each with a plant.
@@ -384,6 +385,29 @@ def main() -> int:
     check("PLANT extract renders the hot-file line",
           "files other beads keep returning to" in bounded.text(hot_text)
           and "src/hot.ts" in bounded.text(hot_text))
+    # More prior art than the display limit, with the warning on the OLDEST artifact - outside the window.
+    # Computing the total or the warnings after the limit loses both, which is what the first version did.
+    many = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
+                        "--repo", str(work), "--story", str(story),
+                        "--signals", str(work / "signals.jsonl"), "--bead", "bead-many.1", "--json"],
+                       timeout=300)
+    many_payload = {}
+    for line in bounded.text(many).splitlines():
+        if line.startswith("{"):
+            many_payload = json.loads(line)
+            break
+    check("PLANT prior_total counts every earlier artifact, not just the displayed ones",
+          many_payload.get("prior_total") == 8)
+    check("PLANT the displayed prior list is still limited",
+          len(many_payload.get("prior") or []) == 6)
+    check("PLANT a warning beyond the displayed window is still reported",
+          "bead-m1" in [row["bead"] for row in many_payload.get("would_have_warned") or []])
+    many_text = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
+                             "--repo", str(work), "--story", str(story),
+                             "--signals", str(work / "signals.jsonl"), "--bead", "bead-many.1"],
+                            timeout=300)
+    check("PLANT the text says how many were not shown",
+          "2 more not shown; totals above cover all 8" in bounded.text(many_text))
     check("PLANT extract separates 'what we did here' from 'what would have warned us'",
           "prior" in payload and "would_have_warned" in payload and isinstance(payload["prior"], list))
     missing = bounded.run([sys.executable, str(REPO / "scripts" / "beadstory" / "extract_one.py"),
