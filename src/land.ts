@@ -20,7 +20,7 @@ import {
 	type GateVerdictKey,
 } from "./land-gate-verdict.ts";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import { convergeRepository } from "./converge.ts";
+import { convergePublishedTip, convergeRepository } from "./converge.ts";
 import type { ConvergeResult } from "./converge.ts";
 import { defaultLiveness, defaultRunner, pushScratchOwed, resolveCheckoutRoot, type CheckoutRoot, type InspectDeps } from "./scratch.ts";
 import { type AttestedReservation } from "./fleet-guard/git.ts";
@@ -3402,7 +3402,13 @@ async function landExactParentAttempt(
 					releaseTipLock();
 					const catchUpStarted = performance.now();
 					try {
-						const caught = await convergeRepository({ repo, apply: true, push: false });
+						// The hosted candidate is already proved, so the catch-up binds local main to that exact
+						// commit and never fetches: a peer's lock or a moved local ref returns a typed reason and
+						// the catch-up is reported as deferred, instead of the 143 s network fetch that one live
+						// land spent here after 0.6 s of hosted verification (Board 114676, contract 34335).
+						// Supersedes POSTHOSTEDNOWAIT1: that change stopped the wait here; this one also stops
+						// the fetch and binds the merge to the verified commit rather than a tracked ref.
+						const caught = await convergePublishedTip({ repo, sha: candidate, lockWaitMs: 0 });
 						reconcile = { state: caught.state, applied: caught.applied, new_head: caught.new_head ?? null, reason: caught.reason };
 					} catch (error) {
 						reconcile = { state: null, applied: false, new_head: null, reason: error instanceof Error ? error.message : String(error) };

@@ -228,6 +228,13 @@ function planConverge(repo: string, fetch: boolean, resolutions: Readonly<Record
 		if (p.code !== 0) throw new Refused("FETCH_FAILED", [{ path: "", kind: "FETCH_FAILED", detail: p.err }]);
 	}
 	const old = out(repo, ["rev-parse", "--verify", "refs/heads/main^{commit}"]), up = out(repo, ["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"]);
+	return planBetween(repo, old, up, resolutions);
+}
+
+/** The plan for one observed pair of commits, with no fetch and no ref lookup: both sides are named by
+ * the caller. planConverge resolves local main and the tracked remote ref and delegates here; the
+ * post-publication catch-up names the hosted commit it already verified (convergePublishedTip). */
+function planBetween(repo: string, old: string, up: string, resolutions: Readonly<Record<string, "ours" | "theirs">>): Plan {
 	const ahead = ancestor(repo, up, old), behind = ancestor(repo, old, up);
 	if ((ahead || behind) && Object.keys(resolutions).length) throw new Refused("RESOLUTION_UNUSED", Object.keys(resolutions).sort().map(path => ({ path, kind: "RESOLUTION_UNUSED" })));
 	const plan: Plan = { remote: "origin", old, up, tree: null, changes: [], state: ahead ? "AHEAD" : behind ? "FAST_FORWARD" : "MERGED", filemode: true, resolutions: {} };
@@ -589,6 +596,52 @@ async function takeLockWaiting(repo: string, waitMs: number): Promise<ConvergeLo
 		await Bun.sleep(Math.min(LOCK_POLL_MS, Math.max(0, deadline - Date.now())));
 	}
 }
+/**
+ * PRBRANCH1 follow-up (Board 114676, contract 34335): the catch-up that runs AFTER a verified publication
+ * must not touch the network. It binds local main to the exact hosted commit that was already proved:
+ * the commit object must exist locally, the update is a fast-forward (or already applied), the ref update
+ * stays a compare-and-swap against the observed local main, the lock is taken without waiting, and there is
+ * no fetch on any path here. Anything else returns a typed reason; the caller reports the local catch-up
+ * as deferred, because the publication itself already succeeded and a stale or busy local view must not
+ * turn a green land red or wait on a peer.
+ */
+export async function convergePublishedTip(options: { repo: string; sha: string; lockWaitMs?: number }): Promise<ConvergeResult> {
+	const repo = resolve(options.repo), start = performance.now();
+	const result: ConvergeResult = { repo, state: null, reason: null, applied: false, pushed: false, conflicts: [], elapsed_s: 0 };
+	const done = (): ConvergeResult => { result.elapsed_s = Math.round(performance.now() - start) / 1000; return result; };
+	const requested = options.sha.trim();
+	if (!/^[0-9a-f]{7,40}$/.test(requested)) { result.reason = "TIP_SHA_INVALID"; return done(); }
+	const object = git(repo, ["cat-file", "-e", `${requested}^{commit}`]);
+	if (object.code !== 0) { result.reason = "TIP_OBJECT_MISSING"; return done(); }
+	let lock: ConvergeLock | undefined;
+	try {
+		lock = await takeLockWaiting(repo, options.lockWaitMs ?? 0);
+	} catch (error) {
+		if (error instanceof Refused && error.reason === "CONVERGE_BUSY") { result.reason = "CONVERGE_BUSY"; return done(); }
+		throw error;
+	}
+	try {
+		const old = out(repo, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
+		const target = out(repo, ["rev-parse", "--verify", `${requested}^{commit}`]);
+		if (old === target) { Object.assign(result, { state: "MERGED", applied: false }); return done(); }
+		// Local main may hold its own commits (the exact-parent flow keeps held work there), so the catch-up is
+		// a local merge of the exact hosted commit, computed from local objects only.
+		const plan = planBetween(repo, old, target, {});
+		Object.assign(result, { state: plan.state, old: plan.old, up: plan.up, paths: plan.changes.length, resolutions: plan.resolutions });
+		try {
+			Object.assign(result, applyConverge(repo, plan), { applied: true });
+		} catch (error) {
+			// A peer moved local main between the observation and the compare-and-swap. No retry: the caller
+			// already published, and re-reading would be the same race again.
+			if (error instanceof RefMoved) { result.reason = "LOCAL_REF_MOVED"; return done(); }
+			throw error;
+		}
+		return done();
+	} finally {
+		releaseLock(repo, lock);
+	}
+}
+
 /** Report by default. --push implies apply. Refusals preserve peer state; unexpected Git/I/O failures throw. */
 export async function convergeRepository(options: ConvergeOptions): Promise<ConvergeResult> {
 	const repo = resolve(options.repo), apply = options.apply === true || options.push === true, start = performance.now();
