@@ -1,0 +1,10 @@
+{
+  "schema": "omp-kit.pr-ci-defaults.v1",
+  "note": "PRWORKFLOWID1 bootstrap: the required PR CI workflows for a repository that has not yet declared .omp/pr-ci.json on main. Read from the installed kit, never from the repository under land, so a candidate cannot choose the gate that judges it. An entry only takes effect when origin/main carries that workflow file; otherwise the fleet default (ci) applies.",
+  "repos": {
+    "clutterfreespaces.ios": {
+      "workflows": ["cfs-worker-deploy-checks"],
+      "why": "CFS main 6ef33bbc carries .github/workflows/cfs-worker-deploy-checks.yml (PR-triggered) and no .omp/pr-ci.json; the default ci workflow does not exist there, so the first land would be pending forever."
+    }
+  }
+}
