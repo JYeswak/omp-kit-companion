@@ -101,14 +101,20 @@ test("a turn boundary republishes the composer as it is now", async () => {
 	expect(s.record()?.empty).toBe(true);
 });
 
-test("control: a repo that did not opt into the fleet, or a non-interactive mode, publishes nothing", async () => {
+// COMPOSERANY1 (ompkit-eryua): the fleet opt-in no longer decides publication. A repo that never opted in
+// publishes exactly like a fleet repo, so a restart helper can read any pane's composer; the non-interactive
+// clause is unchanged and remains the control that keeps RPC and headless runs silent.
+test("COMPOSERANY1 planted: a repo that never opted into the fleet publishes, and a non-interactive mode stays silent", async () => {
 	const off = await seat({ optedIn: false });
 	await off.fire("session_start");
 	await off.fire("agent_end");
-	expect(off.record()).toBeNull();
+	expect(off.record()).toEqual({ schema: 1, session_file: realpathSync(off.sessionFile), pid: 4242, at: 1_000, empty: true, idle: true, ...EMPTY_DIGEST });
 	const rpc = await seat({ mode: "rpc" });
 	await rpc.fire("session_start");
 	expect(rpc.record()).toBeNull();
+	const headless = await seat({ mode: "tui" });
+	await headless.fire("session_start");
+	expect(headless.record()).not.toBeNull();
 });
 
 test("shutdown removes the record and clears the interval", async () => {
@@ -148,30 +154,33 @@ test("WAKEPENDING1: a registered seat on a 64-bit block publishes from outside i
 	}
 });
 
-test("control: an unregistered pane outside the policy repo stays silent tick after tick", async () => {
+// COMPOSERANY1: an unregistered pane outside any fleet repo is exactly the case Joshua hit - his own tab -
+// so it must publish. The interval still arms, and every tick still refreshes the record.
+test("COMPOSERANY1 planted: an unregistered pane outside the policy repo publishes on every tick", async () => {
 	const s = await seat({ cwd: chiefCwd, env: { TERN_PANE: "99" }, registry: registeredSeat(repo(true)) });
 	await s.fire("session_start");
-	// RESTARTRACE1: the interval stays armed so a later listing is noticed; silence is no record, not no timer.
 	expect(s.state.intervals).toBe(1);
+	expect(s.record()).toEqual({ schema: 1, session_file: realpathSync(s.sessionFile), pid: 4242, at: 1_000, empty: true, idle: true, ...EMPTY_DIGEST });
+	s.state.text = "a draft in a pane nobody registered";
 	await s.tick();
-	await s.fire("agent_end");
-	await s.tick();
-	expect(s.record()).toBeNull();
+	expect(s.record()).toMatchObject({ empty: false, chars: "a draft in a pane nobody registered".length });
 });
 
-test("planted RESTARTRACE1: a seat unlisted at start publishes on the first tick after the registry lists it", async () => {
-	// 2026-10-26 17:26:51Z: the lead's new omp started before the seat registry re-listed its block (17:27:06Z).
+// COMPOSERANY1 supersedes the RESTARTRACE1 wait: 2026-10-26 17:26:51Z was a seat whose registry listing lagged
+// its process, and the fix then was to re-check the registry every tick. With the opt-in gate gone there is no
+// listing to wait for, so the record exists at session_start and a later listing cannot change it. The old
+// implementation is still exercised by the blob-pinned negative below, which is what proves the behavior moved.
+test("COMPOSERANY1: a seat unlisted in the registry publishes at session_start and a later listing changes nothing", async () => {
 	const policyRepo = repo(true);
 	const s = await seat({ cwd: chiefCwd, env: { TERN_PANE: "1756641624081" },
 		registry: { schema_version: "omp-kit.cc.seats.v1", sessions: [] } });
 	await s.fire("session_start");
-	expect(s.record()).toBeNull();
-	await s.tick();
-	expect(s.record()).toBeNull();
+	const first = s.record();
+	expect(first).toEqual({ schema: 1, session_file: realpathSync(s.sessionFile), pid: 4242, at: 1_000, empty: true, idle: true, ...EMPTY_DIGEST });
 	const registryPath = join(dirname(s.sessionFile), ".local", "state", "omp-kit", "cc", "seats.v1.json");
 	writeFileSync(registryPath, JSON.stringify(registeredSeat(policyRepo)));
 	await s.tick();
-	expect(s.record()).toEqual({ schema: 1, session_file: realpathSync(s.sessionFile), pid: 4242, at: 1_000, empty: true, idle: true, ...EMPTY_DIGEST });
+	expect(s.record()).toEqual(first);
 });
 
 test("planted negative: the admitted first-tick publish FAILS under the old session_start-only decision", async () => {
@@ -217,29 +226,32 @@ test("planted negative: the admitted first-tick publish FAILS under the old sess
 	expect(s.record()).toBeNull();
 });
 
-test("malformed or missing registries fall back to cwd without opting in", async () => {
+// COMPOSERANY1: the registry is no longer read at all, so no registry shape - missing, wrong schema, null
+// session, unparseable file, unreadable CC_SEATS path - can suppress a record. This is the negative that would
+// catch a regression reintroducing a registry-dependent gate.
+test("COMPOSERANY1 planted: no registry shape can suppress publication", async () => {
 	for (const registry of [undefined, {}, { schema_version: "wrong", sessions: [] },
 		{ schema_version: "omp-kit.cc.seats.v1", sessions: [null] }]) {
 		const s = await seat({ cwd: repo(undefined), env: { TERN_PANE: "1756641624081" }, registry });
 		await s.fire("session_start");
-		expect(s.record()).toBeNull();
+		expect(s.record()?.empty).toBe(true);
 	}
 	const malformed = await seat({ cwd: repo(undefined), env: { TERN_PANE: "1756641624081" }, malformedRegistry: true });
 	await malformed.fire("session_start");
-	expect(malformed.record()).toBeNull();
+	expect(malformed.record()?.empty).toBe(true);
 	const unreadable = await seat({ cwd: chiefCwd, env: { TERN_PANE: "1756641624081", CC_SEATS: base } });
 	await unreadable.fire("session_start");
-	expect(unreadable.record()).toBeNull();
+	expect(unreadable.record()?.empty).toBe(true);
 });
 
-test("CC_SEATS selects the registered repo, whose policy still must be on", async () => {
+test("COMPOSERANY1: CC_SEATS and an opted-out registered repo both publish", async () => {
 	const on = await seat({ cwd: repo(undefined), env: { TERN_PANE: "1756641624081" },
 		registryOverride: true, registry: registeredSeat(repo(true)) });
 	await on.fire("session_start");
 	expect(on.record()?.empty).toBe(true);
 	const off = await seat({ env: { TERN_PANE: "1756641624081" }, registry: registeredSeat(repo(false)) });
 	await off.fire("session_start");
-	expect(off.record()).toBeNull();
+	expect(off.record()?.empty).toBe(true);
 });
 
 test("a malformed registry preserves an opted-in cwd", async () => {
