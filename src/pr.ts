@@ -7,7 +7,7 @@
  * Nothing here talks to GitHub except through `gh`, and nothing here writes to the repository except
  * the local evidence ledger under `<git-dir>/omp-kit/pr-ci.jsonl`.
  */
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
@@ -15,6 +15,7 @@ import { wipBranchFor } from "./wip-branch.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
 const decoder = new TextDecoder();
+const encoder = new TextEncoder();
 
 export type PrCiState = "green" | "pending" | "red" | "absent" | "unavailable" | "not-applicable";
 
@@ -98,10 +99,113 @@ function parseJson(bytes: Uint8Array): unknown {
 	}
 }
 
-/** The fleet's CI workflow is `.github/workflows/ci.yml`; `gh pr checks` reports its `name:` value. */
-function isCiWorkflow(workflow: string): boolean {
+/** Where a repository declares the workflows whose checks gate a land. Read from origin/main only. */
+const PR_CI_DECLARATION = ".omp/pr-ci.json";
+/** No declaration means the fleet default: the workflow named `ci`, as `.github/workflows/ci.yml`. */
+const DEFAULT_PR_CI_WORKFLOWS: readonly string[] = ["ci"];
+/**
+ * PRWORKFLOWID1 bootstrap: the kit's own per-project defaults, shipped in the release and read from the
+ * installed kit rather than from the repository under land. A project that cannot land its first
+ * declaration without a gate (clutterfreespaces.ios has no `ci` workflow) is listed here by a reviewed kit
+ * change; a candidate cannot edit the copy the kit runs from, so it cannot choose its own gate.
+ */
+const PR_CI_KIT_DEFAULTS = join(import.meta.dir, "..", "config", "pr-ci-defaults.json");
+
+/** The `owner/repo` (or directory name) a repository is known by in the kit defaults. */
+function repoIdentity(repo: string): string[] {
+	const url = gitOut(repo, ["remote", "get-url", "origin"]).out.trim();
+	const slug = url.replace(/\.git$/, "").split(/[/:]/).filter((part) => part !== "").slice(-2).join("/");
+	const parts = slug.split("/");
+	const name = parts.length === 2 ? parts[1] : "";
+	return [slug, name].filter((entry) => entry !== "");
+}
+
+function kitDefaultWorkflows(repo: string): string[] {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(readFileSync(PR_CI_KIT_DEFAULTS, "utf8"));
+	} catch {
+		return [];
+	}
+	const record = rowObject(parsed);
+	const repos = record === null ? undefined : rowObject(record.repos);
+	if (repos === null || repos === undefined) return [];
+	for (const identity of repoIdentity(repo)) {
+		const entry = rowObject(repos[identity]);
+		const list = entry === null ? undefined : entry.workflows;
+		if (!Array.isArray(list)) continue;
+		const names = list.filter((name): name is string => typeof name === "string" && /^[A-Za-z0-9._/-]+$/.test(name.trim()))
+			.map((name) => name.trim().toLowerCase());
+		if (names.length > 0) return names;
+	}
+	return [];
+}
+
+export type PrCiWorkflows =
+	| { kind: "declared"; names: string[]; source: string; missing: string[] }
+	| { kind: "unavailable"; why: string };
+
+/**
+ * PRWORKFLOWID1 (ompkit-hiy4r): a repository's required PR CI workflow is declared in a tracked file, and
+ * the declaration is read from origin/main, never from the candidate - a candidate that edits the file must
+ * not be able to widen or narrow the gate that judges it. clutterfreespaces.ios runs `cfs-worker-deploy-checks`
+ * and has no `ci`-named workflow, so on 0.2.188 every CFS land read "the CI workflow has not reported a check"
+ * and stayed pending forever.
+ *
+ * Missing file: the fleet default (`ci`), so every existing repository keeps its behavior. Present but
+ * malformed: unavailable, because a broken declaration must not silently fall back to a different gate.
+ */
+export function prCiWorkflows(repo: string): PrCiWorkflows {
+	const main = gitOut(repo, ["rev-parse", "--verify", "--quiet", "origin/main"]);
+	if (main.rc !== 0 || main.out.trim() === "")
+		return { kind: "unavailable", why: "the repository has no origin/main, so the required PR CI workflows cannot be read from the trusted base" };
+	// The base tree's workflow files, so a declaration cannot name a workflow the trunk does not have: a typo
+	// would otherwise read as "no check reported" forever without anyone seeing which name was wrong.
+	const listed = gitOut(repo, ["ls-tree", "--name-only", "origin/main", ".github/workflows/"]);
+	const baseWorkflows = new Set<string>();
+	if (listed.rc === 0) {
+		for (const line of listed.out.split("\n")) {
+			const file = line.trim().split("/").pop() ?? "";
+			if (file === "") continue;
+			baseWorkflows.add(file.toLowerCase());
+			baseWorkflows.add(file.toLowerCase().replace(/\.ya?ml$/, ""));
+		}
+	}
+	const missing = (names: string[]): string[] => names.filter((name) => !baseWorkflows.has(name) && !baseWorkflows.has(`${name}.yml`) && !baseWorkflows.has(`${name}.yaml`));
+	const shown = gitOut(repo, ["show", `origin/main:${PR_CI_DECLARATION}`]);
+	if (shown.rc !== 0) {
+		// No declaration on the trusted base. A kit-owned default may name this repository's gate (bootstrap);
+		// it is read from the installed kit, so the candidate cannot choose it, and it only counts when the
+		// trunk really carries that workflow. Otherwise the historical fleet default applies unchanged.
+		const kit = kitDefaultWorkflows(repo);
+		const names = kit.length > 0 ? kit : [...DEFAULT_PR_CI_WORKFLOWS];
+		return { kind: "declared", names, source: kit.length > 0 ? "kit-default" : "default",
+			missing: kit.length > 0 ? missing(names) : [] };
+	}
+	const parsed = parseJson(encoder.encode(shown.out));
+	const record = rowObject(parsed);
+	const list = record === null ? undefined : record.workflows;
+	if (!Array.isArray(list) || list.length === 0)
+		return { kind: "unavailable", why: `${PR_CI_DECLARATION} on origin/main does not carry a non-empty "workflows" array` };
+	const names: string[] = [];
+	for (const entry of list) {
+		if (typeof entry !== "string" || entry.trim() === "" || !/^[A-Za-z0-9._/-]+$/.test(entry.trim()))
+			return { kind: "unavailable", why: `${PR_CI_DECLARATION} on origin/main has an entry that is not a plain workflow name` };
+		names.push(entry.trim().toLowerCase());
+	}
+	return { kind: "declared", names, source: `origin/main:${PR_CI_DECLARATION}`, missing: missing(names) };
+}
+
+/** Whether `workflow` (a `gh pr checks` workflow name) is one of the declared gate workflows. Each
+ * declaration matches its own name with or without the `.yml`/`.yaml` extension and any directory prefix. */
+function isCiWorkflow(workflow: string, declared: readonly string[]): boolean {
 	const name = workflow.trim().toLowerCase();
-	return name === "ci" || name === "ci.yml" || name.endsWith("/ci.yml") || name.endsWith("/ci.yaml") || name === "ci.yaml";
+	for (const wanted of declared) {
+		if (name === wanted) return true;
+		if (name === `${wanted}.yml` || name === `${wanted}.yaml`) return true;
+		if (name.endsWith(`/${wanted}.yml`) || name.endsWith(`/${wanted}.yaml`)) return true;
+	}
+	return false;
 }
 
 function rowObject(row: unknown): Record<string, unknown> | null {
@@ -148,6 +252,15 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 			return { state: "not-applicable", sha, pr: null, url: null, detail: `the origin ${origin === "" ? "(none)" : origin} is not a GitHub remote and declares no pull-request CI`, failed: [] };
 		return { state: "unavailable", sha, pr: null, url: null, detail: `the origin ${origin === "" ? "(none)" : origin} is not a GitHub remote, so no pull-request CI can be read`, failed: [] };
 	}
+	const declared = prCiWorkflows(repo);
+	if (declared.kind === "unavailable")
+		return { state: "unavailable", sha, pr: null, url: null, detail: declared.why, failed: [] };
+	const gate = declared.names;
+	const gateLabel = gate.join(", ");
+	// A declared workflow with no file on the trunk cannot be satisfied by any check: that is pending, named,
+	// never green. It is checked before the rows so a name typo reads as the typo it is.
+	if (declared.missing.length > 0)
+		return { state: "pending", sha, pr: null, url: null, detail: `declared PR CI workflow(s) ${declared.missing.join(", ")} have no workflow file on origin/main (declared in ${declared.source})`, failed: [] };
 	const found = prForCommit(repo, sha);
 	if ("kind" in found) {
 		const moved = found.kind === "absent" && found.moved === true;
@@ -190,7 +303,7 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 		const row = rowObject(raw);
 		// A malformed row is not a pass: it makes the reading unavailable rather than silently dropped.
 		if (row === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "gh pr checks returned a row that is not an object", failed: [] };
-		if (!isCiWorkflow(typeof row.workflow === "string" ? row.workflow : "")) continue;
+		if (!isCiWorkflow(typeof row.workflow === "string" ? row.workflow : "", gate)) continue;
 		ciRows++;
 		const name = typeof row.name === "string" ? row.name : "unnamed check";
 		const bucket = typeof row.bucket === "string" ? row.bucket : "";
@@ -202,11 +315,11 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 		else unsettled++;
 	}
 	if (failed.length > 0) return { state: "red", sha, pr: found.pr, url: found.url, detail: `${String(failed.length)} CI check(s) failed`, failed };
-	if (ciRows === 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: "the CI workflow has not reported a check on this pull request yet", failed };
-	if (unsettled > 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: `${String(unsettled)} CI check(s) still running`, failed };
+	if (ciRows === 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: `the declared PR CI workflow(s) ${gateLabel} have not reported a check on this pull request yet (from ${declared.source})`, failed };
+	if (unsettled > 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: `${String(unsettled)} ${gateLabel} check(s) still running`, failed };
 	// Every CI job skipped is not a pass: some job in the workflow must actually have run.
 	if (passed === 0) return { state: "pending", sha, pr: found.pr, url: found.url, detail: "every CI check is skipped, so nothing has verified this commit", failed };
-	return { state: "green", sha, pr: found.pr, url: found.url, detail: `all ${String(ciRows)} CI check(s) settled (${String(passed)} passed)`, failed };
+	return { state: "green", sha, pr: found.pr, url: found.url, detail: `all ${String(ciRows)} ${gateLabel} check(s) settled (${String(passed)} passed)`, failed };
 }
 
 /** Append the verdict to the local evidence ledger so a landed commit carries the reading it was

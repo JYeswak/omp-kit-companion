@@ -1,6 +1,6 @@
 // Affected-test source dependencies: src/pr.ts, src/fleet-guard/git.ts
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { fixture, git } from "./private-index-land.helpers.ts";
@@ -238,6 +238,94 @@ test("prCiForCommit classifies green, red, pending, absent and unavailable witho
 	process.env.OMP_KIT_GH = "/nonexistent/gh";
 	expect(prCiForCommit(work, sha).state).toBe("unavailable");
 	expect(repositoryAt(work)).toBe(work);
+});
+
+/** Commit `.omp/pr-ci.json` on the fixture's main and publish it to its origin, so origin/main carries it.
+ * The candidate branch is untouched: the declaration must be read from the trusted base, not from HEAD. */
+function declareOnMain(work: string, body: string, workflowFiles: string[] = []): void {
+	// Branch from the trusted base every time, so a second declaration fast-forwards its origin; drop the
+	// candidate's own copy first, since a tracked file on the base may not be overwritten by an untracked one.
+	try { rmSync(join(work, ".omp", "pr-ci.json"), { force: true }); } catch { /* absent is the normal case */ }
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "declaration-tmp", "origin/main"]);
+	mkdirSync(join(work, ".omp"), { recursive: true });
+	writeFileSync(join(work, ".omp", "pr-ci.json"), body);
+	// A declaration is only satisfiable when the trunk really carries that workflow file.
+	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+	for (const file of workflowFiles) writeFileSync(join(work, ".github", "workflows", file), "name: placeholder\non: pull_request\n");
+	git(work, ["add", ".omp/pr-ci.json", ".github/workflows"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "declare the pr ci workflows [test]"]);
+	git(work, ["push", "-q", "origin", "HEAD:main"]);
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "main"]);
+	git(work, ["branch", "-D", "declaration-tmp"]);
+}
+
+test("PRWORKFLOWID1: the gate workflow is declared on the trusted base, and a candidate cannot rewrite its own gate", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const withHead = () => JSON.stringify([{ number: 7, url: "https://example.invalid/pr/7", headRefOid: sha }]);
+	const view = () => JSON.stringify({ headRefOid: sha, baseRefName: "main", url: "https://example.invalid/pr/7" });
+	const rows = (workflows: string[]) => JSON.stringify(workflows.map((workflow) => ({ name: "deploy", workflow, bucket: "pass", state: "SUCCESS" })));
+	gh.set({ search: withHead(), view: view(), checks: rows(["ci.yml"]) });
+	// No declaration: the fleet default still reads ci.yml, so nothing changes for existing repositories.
+	expect(prCiForCommit(work, sha).state, "no declaration on main: the fleet default gates").toBe("green");
+	// clutterfreespaces.ios' shape: the only workflow is cfs-worker-deploy-checks, declared on main.
+	declareOnMain(work, JSON.stringify({ workflows: ["cfs-worker-deploy-checks"] }), ["cfs-worker-deploy-checks.yml"]);
+	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
+	expect(prCiForCommit(work, sha).state, "a declared non-ci workflow gates the land").toBe("green");
+	gh.set({ search: withHead(), view: view(), checks: rows(["ci.yml"]) });
+	const wrongWorkflow = prCiForCommit(work, sha);
+	expect(wrongWorkflow.state, "undeclared workflows are not the gate").toBe("pending");
+	expect(wrongWorkflow.detail).toContain("cfs-worker-deploy-checks");
+	// The plant: a candidate that edits the declaration cannot change the gate judging it.
+	mkdirSync(join(work, ".omp"), { recursive: true });
+	writeFileSync(join(work, ".omp", "pr-ci.json"), JSON.stringify({ workflows: ["anything-goes"] }));
+	expect(prCiForCommit(work, sha).state, "a candidate's own declaration is ignored").toBe("pending");
+	// A declaration naming a workflow the trunk does not carry reads pending with the name, never green.
+	declareOnMain(work, JSON.stringify({ workflows: ["cfs-worker-deploy-checks", "not-in-the-tree"] }), ["cfs-worker-deploy-checks.yml"]);
+	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
+	const unknownWorkflow = prCiForCommit(work, sha);
+	expect(unknownWorkflow.state).toBe("pending");
+	expect(unknownWorkflow.detail).toContain("not-in-the-tree");
+	// A malformed declaration on main is unavailable, never a silent fallback to a different gate.
+	declareOnMain(work, "{\"workflows\": \"cfs-worker-deploy-checks\"}", ["cfs-worker-deploy-checks.yml"]);
+	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
+	const malformed = prCiForCommit(work, sha);
+	expect(malformed.state).toBe("unavailable");
+	expect(malformed.detail).toContain("workflows");
+});
+
+test("PRWORKFLOWID1 bootstrap: a kit-owned default gates a repository that cannot declare one yet", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const withHead = () => JSON.stringify([{ number: 61, url: "https://example.invalid/pr/61", headRefOid: sha }]);
+	const view = () => JSON.stringify({ headRefOid: sha, baseRefName: "main", url: "https://example.invalid/pr/61" });
+	const rows = (workflows: string[]) => JSON.stringify(workflows.map((workflow) => ({ name: "contract", workflow, bucket: "pass", state: "SUCCESS" })));
+	// CFS' shape: no declaration on main, but the deploy-checks workflow is tracked there.
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "bootstrap-main", "origin/main"]);
+	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+	writeFileSync(join(work, ".github", "workflows", "cfs-worker-deploy-checks.yml"), "name: cfs-worker-deploy-checks\non: pull_request\n");
+	git(work, ["add", ".github/workflows/cfs-worker-deploy-checks.yml"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "add the cfs deploy checks workflow [test]"]);
+	git(work, ["push", "-q", "origin", "HEAD:main"]);
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "main"]);
+	git(work, ["remote", "set-url", "origin", "https://github.com/clutterfreespaces/clutterfreespaces.ios.git"]);
+	// The kit default names cfs-worker-deploy-checks, so its real row gates the land with no declaration at all.
+	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml", "cfs-photo-shortcut-contract.yml"]) });
+	expect(prCiForCommit(work, sha).state, "the kit-owned default gates the bootstrap land").toBe("green");
+	// A candidate that adds its own declaration still cannot change the gate.
+	mkdirSync(join(work, ".omp"), { recursive: true });
+	writeFileSync(join(work, ".omp", "pr-ci.json"), JSON.stringify({ workflows: ["anything-goes"] }));
+	expect(prCiForCommit(work, sha).state, "a candidate-declared gate is still ignored").toBe("green");
+	// Only the declared workflow's rows count: the unrelated photo contract is ignored, so removing the real
+	// row leaves the reading pending rather than green on the other workflow.
+	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-photo-shortcut-contract.yml"]) });
+	expect(prCiForCommit(work, sha).state, "an unrelated workflow is not the gate").toBe("pending");
 });
 
 test("the guard's own wip branch name is the one pr open publishes", () => {
