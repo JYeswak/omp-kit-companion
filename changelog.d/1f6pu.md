@@ -1,0 +1,3 @@
+- The full suite's remote shards now ship the judged commit as a depth-1 Git bundle plus the judging closure, and the worker reproduces the candidate archive from it and proves the bytes against a shipped SHA-256 digest before any test starts.
+- The coordinator reports the bytes it actually sends: the archive size its digest covers, that digest, and the bundle and judge sizes, instead of a shipped-archive count it no longer sends.
+- The coordinator also aggregates actual upload attempts after execution (a fenced prestart retry re-uploads), persists the totals to wire.json, and merge echoes them to judge output; the retry test asserts 3 attempts for 2 planned payloads.

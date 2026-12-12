@@ -272,28 +272,63 @@ TRANSITION = (
     '    os.close(fd)\n'
 )
 ATTEMPT_CHECK = ('d="$HOME/work/$1"; [ -f "$d/identity" ] && [ "$(cat "$d/identity")" = "$2" ] || exit 23; ')
+# SHARDWIREGIT1: the candidate tree is no longer shipped — a depth-1 Git bundle of the exact commit
+# reconstructs `git archive` of it byte-for-byte — so the worker holds only the bundle. Materializing it
+# re-goes through Git under the same single START boundary: prove the commit, prove the commit's tree,
+# prove the bundle's wire ref carries that same tree, then archive exactly that commit (honoring export
+# attributes and modes), and check the bytes against the digest the coordinator computed from its own
+# archive. The ref binding matters: the bundle could carry the requested object under another name while
+# its wire ref points elsewhere, and a SHA-only check would never notice. Any failure exits before
+# STARTED, so no judge step starts.
+# Arguments are $0=materialize, $1=run id, $2=commit, $3=tree, $4=archive digest.
+MATERIALIZE = (
+               'd="$HOME/work/$1"; root="$d/git"; '
+               'git -C "$root" cat-file -e "$2^{commit}" >/dev/null 2>&1 || exit 23; '
+               '[ "$(git -C "$root" rev-parse "$2^{tree}")" = "$3" ] || exit 23; '
+               '[ "$(git -C "$root" rev-parse "refs/heads/wire^{tree}")" = "$3" ] || exit 23; '
+               'git -C "$root" archive --format=tar -o "$d/a.tar" "$2" || exit 23; '
+               'python3 -I -B -c ' + shlex.quote(
+                   'import hashlib, sys\n'
+                   'h = hashlib.sha256()\n'
+                   'with open(sys.argv[1], "rb") as source:\n'
+                   '    for chunk in iter(lambda: source.read(1 << 20), b""):\n'
+                   '        h.update(chunk)\n'
+                   'raise SystemExit(0 if h.hexdigest() == sys.argv[2] else 23)\n') + ' "$d/a.tar" "$4" || exit 23; '
+               'tar -xf "$d/a.tar" -C "$d/a" || exit 23; '
+               'rm -f "$d/a.tar"')
+MATERIALIZE_CALL = 'sh -c ' + shlex.quote(MATERIALIZE) + ' materialize'
 UNSTARTED = '[ ! -e "$d/state" ] && [ ! -e "$d/state.next" ] || exit 23; '
 WRITE_STATE = "python3 -c " + shlex.quote(TRANSITION) + ' "$d" '
 WORKER_CLOCK = "python3 -c " + shlex.quote("import time; print(time.monotonic_ns())")
 START = ('set -eu; ' + ATTEMPT_CHECK + UNSTARTED + '[ -f "$d/uploaded" ]; '
          'clock=$(' + WORKER_CLOCK + '); [ "$6" -gt "$clock" ] || exit 24; '
-         'mkdir "$d/a" "$d/judge"; tar -xzf "$d/cand.tar.gz" -C "$d/a"; '
-         'tar -xzf "$d/git.tar.gz" -C "$d/a"; tar -xzf "$d/judge.tar.gz" -C "$d/judge"; '
+         'mkdir "$d/a" "$d/judge"; tar -xzf "$d/git.tar.gz" -C "$d"; '
+         # Git ignores a directory named .git in a parent that has no .git of its own, so the bundle is
+         # renamed to a plain directory first and every command below names it explicitly.
+         'cp -R "$d/.git" "$d/git.next" || exit 23; mv "$d/git.next" "$d/git" || exit 23; rm -rf "$d/.git" || exit 23; '
+         # START holds $1=run id, $3=commit, $9=tree, $10=archive digest; the materialize program is handed
+         # exactly those four values as its own $1..$4.
+         + MATERIALIZE_CALL + ' "$1" "$3" "$9" "${10}" || exit 23; '
+         'tar -xzf "$d/judge.tar.gz" -C "$d/judge"; '
          'policy=$(cat "$d/judge/scripts/fixed-env.sh") || exit 25; '
          'if ! ' + ROLE_CALL + '"$policy" ' + shlex.quote(ROLE_RUNTIME) + ' "$7" "$8" check; then exit 25; fi; '
          'clock=$(' + WORKER_CLOCK + '); remaining=$(( ($6 - clock) / 1000000000 )); '
          '[ "$remaining" -gt 0 ] || exit 24; '
          + WRITE_STATE + 'STARTED "$6"; '
+         # SHARDWIREGIT1: --repo is the object store that proves the commit (the shipped bundle); the
+         # materialized archive is supplied separately, so the judge never stages its own.
          'exec env FULL_SUITE_JOBS="$5" FULL_SUITE_TIMEOUT_SECS="$remaining" FULL_SUITE_SHARD_RUN_ID="$1" '
-         'sh "$d/judge/scripts/full-suite-verdict.sh" --repo "$d/a" --commit "$3" --judge-role "$4" '
+         'sh "$d/judge/scripts/full-suite-verdict.sh" --repo "$d/git" --commit "$3" --judge-role "$4" '
          '--archive-dir "$d/a" --shard-files "$d/files.list" --shard-out "$d/out"')
 SHARD = ('set -eu; wait=$6; clock=$(' + WORKER_CLOCK + '); deadline=$(( clock + wait * 1000000000 )); '
-         'set -- sh -c ' + shlex.quote(START) + ' suite-attempt "$1" "$2" "$3" "$4" "$5" "$deadline" "$7" "$8"; '
+         # SHARDWIREZIP1: "$10" is "$1" followed by the literal 0 in every POSIX shell; the archive digest
+         # arrives as the tenth parameter and must be braced, or the worker compares the run id to itself.
+         'set -- sh -c ' + shlex.quote(START) + ' suite-attempt "$1" "$2" "$3" "$4" "$5" "$deadline" "$7" "$8" "$9" "${10}"; '
          'if [ "${LC_ALL+x}" = x ]; then set -- "LC_ALL=$LC_ALL" "$@"; else set -- -u LC_ALL "$@"; fi; '
          'LC_ALL=C exec flock --verbose -w "$wait" "$HOME/work/.suite.lock" env "$@"')
 FENCE_LOCKED = ('set -eu; ' + ATTEMPT_CHECK + UNSTARTED + '[ -f "$d/uploaded" ]; '
                 + WRITE_STATE + 'FENCED_PRESTART; '
-                'rm -f "$d/cand.tar.gz" "$d/git.tar.gz" "$d/judge.tar.gz" "$d/files.list"; '
+                'rm -f "$d/git.tar.gz" "$d/judge.tar.gz" "$d/files.list"; '
                 'printf "FENCED_PRESTART %s %s\\n" "$1" "$2"')
 FENCE = ('exec flock -w 2 "$HOME/work/.suite.lock" sh -c '
          + shlex.quote(FENCE_LOCKED) + ' suite-attempt "$@"')
@@ -315,6 +350,8 @@ PhaseStatus = Literal["OK", "ERROR", "TIMEOUT", "START_UNKNOWN"]
 
 class PhaseDetails(TypedDict, total=False):
     archive_bytes: int
+    archive_sha256: str
+    wire_bytes: int
     git_bytes: int
     judge_bytes: int
     payload_bytes: int
@@ -726,26 +763,39 @@ def plan(args: argparse.Namespace) -> int:
 
 
 def package(repo: str, commit: str, scratch: Path,
-            judging_files: tuple[str, ...]) -> tuple[bytes, bytes, bytes]:
-    """Encode the Git archive, depth-1 Git objects and judging closure once for the whole plan.
+            judging_files: tuple[str, ...]) -> tuple[str, int, bytes, bytes]:
+    """Encode the depth-1 Git bundle and judging closure once for the whole plan, plus the digest of the
+    candidate archive the worker must reproduce.
 
-    The worker unpacks the same three trees before running the existing judge.
+    SHARDWIREGIT1: the archive itself is not shipped. The worker materializes it from the verified commit
+    with stock `git archive` and proves the bytes against this digest before anything starts.
     Each shard still reports the tree and judge identity and a mismatch is refused.
     """
     environment = {key: value for key, value in os.environ.items()
                    if key not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY")}
-    archive = scratch / "cand.tar"
+    environment["GIT_CEILING_DIRECTORIES"] = str(scratch)
+    # A fresh fetch of an explicit commit leaves no local branch, so name it on the fetch.
+    local_ref = "refs/heads/wire"
     steps = [
-        ["git", "-C", repo, "archive", "--format=tar", "-o", str(archive), commit],
         ["git", "-C", str(scratch / "shallow"), "-c", "init.defaultBranch=main", "init", "-q"],
-        ["git", "-C", str(scratch / "shallow"), "fetch", "-q", "--depth", "1", repo, commit],
+        ["git", "-C", str(scratch / "shallow"), "fetch", "-q", "--depth", "1", repo,
+         f"{commit}:{local_ref}"],
     ]
     (scratch / "shallow").mkdir()
-    environment["GIT_CEILING_DIRECTORIES"] = str(scratch)
     for step in steps:
         result = run(step, deadline_s=TRANSFER_DEADLINE_S, env=environment)
         if result.rc != 0 or result.timed_out:
             raise ValueError(f"{' '.join(step[3:5])} failed: {result.stderr.decode('utf-8', 'replace')[-300:]}")
+    # SHARDWIREGIT1: the digest is computed from the same depth-1 object database the worker receives,
+    # not from the source repository, so it is the exact bytes a verified copy of the shipped bundle
+    # produces. The commit and tree checks see only object contents, so git's discovery of a parent
+    # repository (a ceiling here, a work-tree walk there) changes neither the closure nor the digest.
+    archive = scratch / "cand.tar"
+    archive_len = 0
+    result = run(["git", "--git-dir", str(scratch / "shallow" / ".git"), "archive", "--format=tar",
+                  "-o", str(archive), local_ref], deadline_s=TRANSFER_DEADLINE_S, env=environment)
+    if result.rc != 0 or result.timed_out:
+        raise ValueError(f"git archive failed: {result.stderr.decode('utf-8', 'replace')[-300:]}")
     gitdir = io.BytesIO()
     with tarfile.open(fileobj=gitdir, mode="w:gz", compresslevel=1) as bundle:
         bundle.add(str(scratch / "shallow" / ".git"), arcname=".git")
@@ -758,17 +808,22 @@ def package(repo: str, commit: str, scratch: Path,
         for name in judging_files:
             if not name.startswith("scripts/"):
                 bundle.add(str(SCRIPTS.parent / name), arcname=name)
-    candidate = io.BytesIO()
-    with archive.open("rb") as source, gzip.GzipFile(fileobj=candidate, mode="wb", compresslevel=1, mtime=0) as encoded:
-        copyfileobj(source, encoded, 1 << 20)
-    return candidate.getvalue(), gitdir.getvalue(), judge.getvalue()
+    digest = hashlib.sha256()
+    try:
+        with archive.open("rb") as source:
+            for chunk in iter(lambda: source.read(1 << 20), b""):
+                digest.update(chunk)
+    finally:
+        archive_len = archive.stat().st_size
+        archive.unlink()
+    return digest.hexdigest(), archive_len, gitdir.getvalue(), judge.getvalue()
 
 
-def upload_bytes(candidate: bytes, gitdir: bytes, judge: bytes, files: list[str]) -> bytes:
+def upload_bytes(archive_sha256: str, gitdir: bytes, judge: bytes, files: list[str]) -> bytes:
     payload = io.BytesIO()
     with tarfile.open(fileobj=payload, mode="w") as bundle:
-        for name, data in (("cand.tar.gz", candidate), ("git.tar.gz", gitdir), ("judge.tar.gz", judge),
-                           ("files.list", "".join(path + "\n" for path in files).encode())):
+        for name, data in (("archive.sha256", (archive_sha256 + "\n").encode()), ("git.tar.gz", gitdir),
+                           ("judge.tar.gz", judge), ("files.list", "".join(path + "\n" for path in files).encode())):
             info = tarfile.TarInfo(name)
             info.size = len(data)
             info.mode = 0o600
@@ -882,8 +937,8 @@ def fence_attempt(target: str, run_id: str, identity: str, deadline_at: float) -
     return reply.rc == 0 and not reply.timed_out and not reply.truncated and reply.stdout == expected
 
 
-def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity: str,
-              deadline_at: float, metrics, phases: PhaseLog, red_log: Path, live_failures: bool) -> dict:
+def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity: str, deadline_at: float,
+              candidate_archive_sha256: str, metrics, phases: PhaseLog, red_log: Path, live_failures: bool) -> dict:
     target = shard["worker"]
     started = time.monotonic()
     transfer_deadline = min(TRANSFER_DEADLINE_S, int(deadline_at - started))
@@ -906,6 +961,9 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity
         row.update(deadline_s=remaining, worker_deadline_s=remaining - 30)
         result = remote(target, SHARD, run_id, identity, plan_doc["commit"], plan_doc["role"], str(shard["jobs"]),
                         str(remaining - 30), json.dumps(plan_doc["tool_pins"], separators=(",", ":")), READY_PATH,
+                        # SHARDWIREGIT1: the tree the worker proves and the digest of the archive it must
+                        # reproduce from the shipped Git bundle, both under the one START boundary.
+                        plan_doc["tree"], candidate_archive_sha256,
                         deadline_s=remaining, max_output_bytes=8 << 20, on_output=on_output)
         record_rpc(row, result)
         # The stock flock trailer is timing only; a failed transport does not prove a start.
@@ -1017,26 +1075,54 @@ def run_plan(args: argparse.Namespace) -> int:
             raise ValueError(f"cannot size the tracked tree of {plan_doc['commit']}; refusing to create the archive blind")
         admit_expected_bytes(admission_target(out), expected)
         with owned_tmp("full-suite-remote", root=str(out)) as scratch:
-            candidate, gitdir, judge = package(
+            candidate_digest, archive_len, gitdir, judge = package(
                 plan_doc["repo"], plan_doc["commit"], Path(scratch), metrics.JUDGING_FILES)
-        row.update(status="OK", archive_bytes=len(candidate), git_bytes=len(gitdir), judge_bytes=len(judge))
+        # The candidate archive is no longer encoded: the worker reproduces it from the Git bundle and
+        # proves the bytes against this digest, so the shipped wire is the bundle plus the judge closure.
+        # Honest byte report: the archive is not shipped, so record the size its digest covers, the digest
+        # itself, and the two members the wire actually carries.
+        # WIREBYTES1: the wire is the uploaded payload, not the two members alone; each shard's payload also
+        # carries archive.sha256, files.list and tar framing. Measure it with the producer that sends it, and
+        # keep the member sizes as their own fields. This must stay inside the measure block: the receipt is
+        # printed when the block exits, so a later assignment would never reach the log.
+        wire_bytes = 0
+        for shard in plan_doc["shards"]:
+            wire_bytes += len(upload_bytes(candidate_digest, gitdir, judge, shard["files"]))
+        row.update(status="OK", archive_bytes=archive_len, archive_sha256=candidate_digest,
+                   git_bytes=len(gitdir), judge_bytes=len(judge), wire_bytes=wire_bytes)
     shards = plan_doc["shards"]
     admitted = plan_doc.get("admitted_workers", {shard["worker"]: shard["jobs"] for shard in shards})
     by_target = {shard["worker"]: len(shard["files"]) for shard in shards}
-    say(f"shipping {len(candidate)} archive bytes for {plan_doc['commit']} to {len(shards)} workers ({run_id})")
+    say(f"shipping {wire_bytes} wire bytes for {plan_doc['commit']} to {len(shards)} workers ({run_id})")
 
     def one(shard: dict) -> dict:
+        # A fenced prestart retry calls run_shard again with the same payload, so the planned per-shard
+        # figure misses the re-upload. Count every upload actually offered to SSH (the same gate run_shard
+        # enforces) and report the totals after execution.
+        uploaded_bytes = 0
+        upload_attempts = 0
         try:
             with phases.measure("payload_pack", shard["worker"]) as row:
-                payload = upload_bytes(candidate, gitdir, judge, shard["files"])
+                payload = upload_bytes(candidate_digest, gitdir, judge, shard["files"])
                 row.update(status="OK", payload_bytes=len(payload))
+
+            def offer() -> None:
+                nonlocal uploaded_bytes, upload_attempts
+                if int(deadline_at - time.monotonic()) > 0:
+                    upload_attempts += 1
+                    uploaded_bytes += len(payload)
+
             target = shard["worker"]
             payload_sha256 = hashlib.sha256(payload).hexdigest()
             identity = attempt_identity(phases, target, run_id, payload_sha256)
             red_log = red_dir / ("partial-red-" + hashlib.sha256(target.encode()).hexdigest() + ".log")
             try:
-                return run_shard(shard, plan_doc, payload, run_id, identity, deadline_at, metrics, phases,
-                                 red_log, args.live_failures)
+                offer()
+                outcome = run_shard(shard, plan_doc, payload, run_id, identity, deadline_at, candidate_digest,
+                                    metrics, phases, red_log, args.live_failures)
+                outcome["uploaded_bytes"] = uploaded_bytes
+                outcome["upload_attempts"] = upload_attempts
+                return outcome
             except FenceRequired as error:
                 alternatives = [worker for worker in admitted if worker != target]
                 if (not alternatives or deadline_at - time.monotonic() < 60
@@ -1048,15 +1134,25 @@ def run_plan(args: argparse.Namespace) -> int:
                 replacement_identity = attempt_identity(phases, worker, replacement_id, payload_sha256)
                 say(f"shard {target}: prestart fenced; retrying the same files once on {worker} ({replacement_id})")
                 try:
-                    return run_shard(replacement, plan_doc, payload, replacement_id, replacement_identity,
-                                     deadline_at, metrics, phases, red_log, args.live_failures)
+                    offer()
+                    outcome = run_shard(replacement, plan_doc, payload, replacement_id, replacement_identity,
+                                        deadline_at, candidate_digest, metrics, phases, red_log, args.live_failures)
+                    outcome["uploaded_bytes"] = uploaded_bytes
+                    outcome["upload_attempts"] = upload_attempts
+                    return outcome
                 except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as retry_error:
                     raise ValueError(f"retry exhausted on {worker}: {retry_error}") from retry_error
         except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
-            return {"error": f"shard {shard['worker']}: {error}"}
+            return {"error": f"shard {shard['worker']}: {error}",
+                    "uploaded_bytes": uploaded_bytes, "upload_attempts": upload_attempts}
 
     with ThreadPoolExecutor(max_workers=len(shards)) as pool:
         outcomes = list(pool.map(one, shards))
+    actual_attempts = sum(outcome.get("upload_attempts", 0) for outcome in outcomes)
+    actual_wire = sum(outcome.get("uploaded_bytes", 0) for outcome in outcomes)
+    say(f"uploaded {actual_wire} wire bytes in {actual_attempts} upload attempts (planned {wire_bytes})")
+    (out / "wire.json").write_text(json.dumps({"planned_bytes": wire_bytes, "uploaded_bytes": actual_wire,
+                                               "upload_attempts": actual_attempts}, sort_keys=True))
     errors = [outcome["error"] for outcome in outcomes if "error" in outcome]
     # SHARDEVIDENCE1: a shard that finished holds the only copy of its failing test names (the worker run directory is
     # cleaned as soon as its evidence is fetched). They reach the coordinator's output, which the verdict log keeps,
@@ -1111,6 +1207,7 @@ def merge(args: argparse.Namespace) -> int:
     out = Path(args.out)
     store = load_module("omp_kit_full_suite_verdict_store", "full-suite-verdict-store.py")
     shards = json.loads(read_text(out / "shards.json"))
+    wire = json.loads(read_text(out / "wire.json"))
     remote_rows = json.loads(read_text(out / "rows.json", 64 << 20))
     rows_path, declared_path = Path(args.rows), Path(args.declared)
     rows = json.loads(read_text(rows_path, 64 << 20))
@@ -1127,6 +1224,8 @@ def merge(args: argparse.Namespace) -> int:
         temporary = path.with_name(path.name + f".tmp.{os.getpid()}")
         temporary.write_text(value)
         os.replace(temporary, path)
+    print(f"uploaded {wire['uploaded_bytes']} wire bytes in {wire['upload_attempts']} upload attempts "
+          f"(planned {wire['planned_bytes']})", flush=True)
     return 0
 
 

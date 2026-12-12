@@ -9,7 +9,6 @@ import { copyTreeSync } from "./fixture-copy.ts";
 import { chmodSync, existsSync, mkdirSync, readlinkSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
-import { gunzipSync } from "node:zlib";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { atomicDarwinFailureNotice, localFailureBeforeDrain, preflightShortCircuit, remoteFailureBeforeDrain } from "./full-suite-first-failure-fixture.ts";
@@ -20,7 +19,7 @@ const verdict = join(repoRoot, "scripts", "full-suite-verdict.sh");
 const store = join(repoRoot, "scripts", "full-suite-verdict-store.py");
 const remote = join(repoRoot, "scripts", "full-suite-remote.py");
 const scratch = ownedTmp("suite-remote", { root: process.env.TMPDIR, bead: "ompkit-qsktr" });
-afterAll(() => cleanupAllOwnedTmp());
+afterAll(() => { if (!process.env.FIXTURE_KEEP) cleanupAllOwnedTmp(); });
 const CASE_MS = fixtureDeadlineS(240) * 1_000;
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
@@ -71,21 +70,55 @@ case "$command" in
 			exit 0
 		fi ;;
 	*'tar -xf -'*)
+		printf 'TARGET=%s\n' "$target" >"$host/debug-target"
 		if [ -n "$FIXTURE_CAPTURE" ]; then
 			find "$FIXTURE_CAPTURE" -name plan.json -exec cp {} "$host/plan.json" \;
 			cat >"$host/upload.tar" && worker <"$host/upload.tar" || exit "$?"
-			set -- "$host"/work/run-*/cand.tar.gz
+			set -- "$host"/work/run-*/git.tar.gz
 			suffix=.gz
 			# The immutable SHARDPHASE1 parent plant still sends plain tar.
-			if [ ! -f "$1" ]; then set -- "$host"/work/run-*/cand.tar; suffix=; fi
+			if [ ! -f "$1" ]; then set -- "$host"/work/run-*/git.tar; suffix=; fi
 			[ "$#" -eq 1 ] && [ -f "$1" ] || exit 42
 			dir=$(dirname "$1")
-			for name in cand.tar git.tar judge.tar; do
+			cp "$dir/files.list" "$host/files.list" 2>/dev/null || true
+			cp "$dir/../plan.json" "$host/plan.json" 2>/dev/null || true
+			# SHARDWIREGIT1: the wire is the Git bundle and the judge closure; the candidate arrives as a digest.
+			for name in git.tar judge.tar; do
 				wc -c <"$dir/$name$suffix" || exit "$?"
 			done >"$host/upload-parts.bytes" || exit "$?"
-			if [ "$target" = "$FIXTURE_BAD_GZIP" ]; then
-				printf 'not gzip' >"$dir/cand.tar.gz" || exit "$?"
-				printf 'cand.tar.gz\n' >"$host/corrupted-member" || exit "$?"
+			cp "$dir/archive.sha256" "$host/archive.sha256" 2>/dev/null || true
+ 			if [ "$target" = "$FIXTURE_BAD_GZIP" ]; then
+ 				printf 'not gzip' >"$dir/git.tar.gz" || exit "$?"
+ 				printf 'git.tar.gz\n' >"$host/corrupted-member" || exit "$?"
+ 			fi
+			# SHARDWIREGIT1: both bundles hold a real object store that git archive serves without
+			# complaint, so only the explicit commit/tree proof can stop them. The foreign store is the
+			# judged commit's parent alone: the requested object is absent and a bare archive would still work.
+			# The wrong-tree store carries the requested commit too, but under another name while the wire
+			# ref points at the parent — so the commit proof passes and only the wire-tree proof refuses.
+			# The judged file set and pins are what the fixture wrote (the archive is built from them), so
+			# each planted store is a depth-1 fetch of a real commit, not a synthetic one. The retar keeps
+			# the production layout (a top-level .git dir): a flat tar of the git dir's contents would fail
+			# the worker's rename step before any proof runs, and the tests would pass for that wrong reason.
+			if [ "$target" = "$FIXTURE_FOREIGN_COMMIT" ] || [ "$target" = "$FIXTURE_WRONG_TREE" ]; then
+				commit=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' "$host/plan.json") || exit "$?"
+				head=$(cat "$host/parent.commit") || exit "$?"
+				git -c init.defaultBranch=main init -q "$host/foreign" || exit "$?"
+				git -C "$host/foreign" config user.name fixture || exit "$?"
+				git -C "$host/foreign" config user.email fixture@example.invalid || exit "$?"
+				repo=$(cat "$host/fixture.repo") || exit "$?"
+				git -C "$host/foreign" fetch -q --depth 1 --no-write-fetch-head "$repo" "$head:refs/heads/wire" || exit "$?"
+				if [ "$target" = "$FIXTURE_WRONG_TREE" ]; then
+					# The judged commit itself is present too, and archives cleanly: only the tree proof refuses.
+					git -C "$host/foreign" fetch -q --depth 1 --no-write-fetch-head "$repo" "$commit:refs/heads/judged" || exit "$?"
+					git --git-dir "$host/foreign/.git" archive --format=tar -o /dev/null refs/heads/judged || exit "$?"
+				fi
+				git --git-dir "$host/foreign/.git" archive --format=tar -o /dev/null refs/heads/wire || exit "$?"
+				rm -rf "$host/pkg" || exit "$?"
+				mkdir -p "$host/pkg" || exit "$?"
+				cp -R "$host/foreign/.git" "$host/pkg/.git" || exit "$?"
+				tar -czf "$dir/git.tar.gz" -C "$host/pkg" .git || exit "$?"
+				echo "verified $target $head" > "$host/store-archivable"
 			fi
 			exit 0
 		fi ;;
@@ -180,8 +213,17 @@ async function fixture(name: string, failing: boolean | number = false): Promise
 	await git(repo, "init", "-q");
 	await git(repo, "config", "user.name", "SUITEREMOTE1 test");
 	await git(repo, "config", "user.email", "suiteremote1@example.invalid");
+	// The judged commit has a real parent: the planted bundles fetch both from this same repository, and a
+	// depth-1 bundle of the judged commit alone carries neither.
+	writeFileSync(join(repo, "tests/cli/history.test.ts"), pass("fixture history"));
+	await git(repo, "add", "tests/cli/history.test.ts");
+	await git(repo, "commit", "-q", "-m", "[test] SUITEREMOTE1 fixture history");
 	await git(repo, "add", "tests", "scripts");
 	await git(repo, "commit", "-q", "-m", "[test] SUITEREMOTE1 fixture");
+	// SHARDWIREGIT1: the transport reads these from each worker home ($host/parent.commit,
+	// $host/fixture.repo), so they live beside the stores that fetch from them — not in the
+	// shared hosts dir, where the transport never looks.
+	const parent = await git(repo, "rev-parse", "HEAD~1");
 	writeFileSync(join(hosts, "..", "ssh"), SSH);
 	chmodSync(join(hosts, "..", "ssh"), 0o755);
 	writeFileSync(join(bin, "flock"), FLOCK);
@@ -206,6 +248,9 @@ async function fixture(name: string, failing: boolean | number = false): Promise
 	}));
 	for (const worker of ["omp-suite@worker-1", "omp-suite@worker-2"]) {
 		const home = join(hosts, worker);
+		mkdirSync(home, { recursive: true });
+		writeFileSync(join(home, "parent.commit"), `${parent}\n`);
+		writeFileSync(join(home, "fixture.repo"), `${repo}\n`);
 		const selected = join(home, ".local/share/omp-kit/test-role", "active");
 		const role = join(home, "roles", pins.role_digest!);
 		const active = join(role, "bin");
@@ -234,6 +279,7 @@ async function fixture(name: string, failing: boolean | number = false): Promise
 		FULL_SUITE_REMOTE: "1", FULL_SUITE_REMOTE_WORKERS: "omp-suite@worker-1 omp-suite@worker-2",
 		FULL_SUITE_REMOTE_SSH: join(dir, "ssh"), FIXTURE_HOSTS: hosts, FIXTURE_BIN: bin,
 	});
+	if (process.env.FIXTURE_KEEP) console.log("FIXTURE_KEEP_DIR=" + dir);
 	return { dir, repo, cache: join(dir, "cache"), commit: await git(repo, "rev-parse", "HEAD"),
 		tree: await git(repo, "rev-parse", "HEAD^{tree}"), env };
 }
@@ -269,13 +315,14 @@ test("remote shards and the local-required remainder compose one main-role PASS 
 	const f = await fixture("pass");
 	const run = await judge(f);
 	expect(run.rc, run.out).toBe(0);
-	expect(run.out).toContain("FULL-SUITE: REMOTE: 4 files on Linux workers; this host runs bun=1 shell=0 python=0 (local-required)");
+	expect(run.out).toContain("FULL-SUITE: REMOTE: 5 files on Linux workers; this host runs bun=1 shell=0 python=0 (local-required)");
 	expect(run.out).toContain("FULL-SUITE: VERDICT PASS");
 	const record = JSON.parse(readFileSync(await recordPath(f), "utf8"));
 	const shards = record.evidence.remote.shards as { worker: string; files: string[] }[];
 	expect(shards.map(shard => shard.worker).sort()).toEqual(["omp-suite@worker-1", "omp-suite@worker-2"]);
 	expect(shards.flatMap(shard => shard.files).sort()).toEqual(
-		["tests/cli/alpha.test.ts", "tests/cli/beta.test.ts", "tests/cli/gamma.test.sh", "tests/scripts/delta_test.py"]);
+		["tests/cli/alpha.test.ts", "tests/cli/beta.test.ts", "tests/cli/gamma.test.sh", "tests/cli/history.test.ts",
+		 "tests/scripts/delta_test.py"]);
 	expect(record.evidence.remote.local_required).toEqual(["tests/cli/service.test.ts"]);
 	const local = record.evidence.files.filter((row: { origin?: string }) => row.origin !== "remote");
 	expect(local.map((row: { path: string }) => row.path)).toEqual(["tests/cli/service.test.ts"]);
@@ -308,7 +355,8 @@ test("a shard whose connection drops leaves no verdict, never PASS", async () =>
 	const tables = readdirSync(f.cache, { recursive: true }).map(String).filter(path => path.endsWith(join("timings", "remote-linux.json")));
 	expect(tables.length).toBe(1);
 	const timed = Object.keys(JSON.parse(readFileSync(join(f.cache, tables[0]!), "utf8")).files);
-	const remoteFiles = ["tests/cli/alpha.test.ts", "tests/cli/beta.test.ts", "tests/cli/gamma.test.sh", "tests/scripts/delta_test.py"];
+	const remoteFiles = ["tests/cli/alpha.test.ts", "tests/cli/beta.test.ts", "tests/cli/gamma.test.sh", "tests/cli/history.test.ts",
+		"tests/scripts/delta_test.py"];
 	expect(timed.length).toBeGreaterThan(0);
 	expect(timed.length).toBeLessThan(remoteFiles.length);
 	for (const path of timed) expect(remoteFiles).toContain(path);
@@ -319,12 +367,16 @@ test("SHARDRETRY1: only a fenced prestart loss reassigns the same files to anoth
 	const run = await judge(f, { FIXTURE_DROP: WORKER_2, FIXTURE_PRESTART: "1" });
 	expect(run.rc, run.out).toBe(0);
 	expect(run.out).toContain("FULL-SUITE: VERDICT PASS");
+	// The retry re-uploads the same payload, so 2 planned payloads cost 3 upload attempts. Merge echoes
+	// the aggregate to judge output, so the count is visible on a PASS (coordinator chatter otherwise
+	// lives in the progress file, relayed only on failure).
+	expect(run.out).toContain("in 3 upload attempts");
 	const record = JSON.parse(readFileSync(await recordPath(f), "utf8"));
 	const rows = record.evidence.files as { path: string; worker?: string }[];
 	expect(rows.map(row => row.path).sort()).toEqual(
-		["tests/cli/alpha.test.ts", "tests/cli/beta.test.ts", "tests/cli/gamma.test.sh",
+		["tests/cli/alpha.test.ts", "tests/cli/beta.test.ts", "tests/cli/gamma.test.sh", "tests/cli/history.test.ts",
 		 "tests/cli/service.test.ts", "tests/scripts/delta_test.py"]);
-	expect(rows.filter(row => row.worker).map(row => row.worker)).toEqual(Array(4).fill(WORKER_1));
+	expect(rows.filter(row => row.worker).map(row => row.worker)).toEqual(Array(5).fill(WORKER_1));
 	expect(rows.find(row => row.path === "tests/cli/service.test.ts")?.worker).toBeUndefined();
 	expect(await requirePass(f)).toEqual({ rc: 0, out: "PASS" });
 }, CASE_MS);
@@ -557,7 +609,9 @@ function phaseReceipts(f: Fixture, output: string): PhaseReceipt[] {
 	const plan = readFileSync(join(f.dir, "hosts", WORKER_1, "plan.json"));
 	const planDoc = JSON.parse(text(plan));
 	const planSha = createHash("sha256").update(plan).digest("hex");
-	const shipping = output.split("\n").find(line => line.includes("archive bytes for") && line.includes(f.commit));
+ 	// SHARDWIREGIT1: the wire carries the depth-1 Git bundle and the judge closure, not an archive, so the
+ 	// coordinator reports the bytes it actually sends.
+ 	const shipping = output.split("\n").find(line => line.includes("wire bytes for") && line.includes(f.commit));
 	expect(shipping).toBeDefined();
 	const runId = shipping!.slice(shipping!.lastIndexOf("(") + 1, -1);
 	for (const row of receipts) {
@@ -578,22 +632,32 @@ test("SHARDPHASE1 exact transport evidence receipt preserves the composed PASS",
 	expect(await requirePass(f)).toEqual({ rc: 0, out: "PASS" });
 	const logPath = (await recordPath(f)).replace(/\.json$/, ".log");
 	const receipts = phaseReceipts(f, readFileSync(logPath, "utf8"));
+	// SHARDWIREGIT1: the wire carries the depth-1 Git bundle and the judge closure; the candidate archive is
+	// reproduced on the worker from the bundled commit and proven against the digest shipped beside it.
 	const parts = readFileSync(join(f.dir, "hosts", WORKER_1, "upload-parts.bytes"), "utf8");
-	const [archive, git, judgeTar] = parts.trim().split(/\s+/).map(Number);
+	const [git, judgeTar] = parts.trim().split(/\s+/).map(Number);
 	const expected = await sh(["git", "archive", "--format=tar", f.commit], f.repo, f.env);
 	expect(expected.rc, text(expected.stderr)).toBe(0);
 	const expectedDigest = createHash("sha256").update(expected.stdout).digest("hex");
 	const packaging = receipts.filter(row => row.worker === null);
 	expect(packaging).toHaveLength(1);
+	// WIREBYTES1: wire bytes are exactly what the shards upload, which is more than the two members.
+	const uploadedBytes = [WORKER_1, WORKER_2]
+		.reduce((sum, worker) => sum + statSync(join(f.dir, "hosts", worker, "upload.tar")).size, 0);
+	expect(uploadedBytes).toBeGreaterThan(git + judgeTar);
 	expect(packaging[0]).toMatchObject({ phase: "archive_pack", status: "OK",
-		archive_bytes: archive, git_bytes: git, judge_bytes: judgeTar });
+		archive_bytes: expected.stdout.byteLength, archive_sha256: expectedDigest,
+		wire_bytes: uploadedBytes, git_bytes: git, judge_bytes: judgeTar });
 	for (const worker of [WORKER_1, WORKER_2]) {
 		const host = join(f.dir, "hosts", worker);
 		const uploadBytes = statSync(join(host, "upload.tar")).size;
-		const compressed = await sh(["tar", "-xOf", join(host, "upload.tar"), "cand.tar.gz"], f.repo, f.env);
-		expect(compressed.rc, text(compressed.stderr)).toBe(0);
-		expect(compressed.stdout.byteLength).toBeLessThan(expected.stdout.byteLength);
-		expect(createHash("sha256").update(gunzipSync(compressed.stdout)).digest("hex")).toBe(expectedDigest);
+		const digestMember = await sh(["tar", "-xOf", join(host, "upload.tar"), "archive.sha256"], f.repo, f.env);
+		expect(digestMember.rc, text(digestMember.stderr)).toBe(0);
+		expect(text(digestMember.stdout).trim()).toBe(expectedDigest);
+		const bundle = await sh(["tar", "-xOf", join(host, "upload.tar"), "git.tar.gz"], f.repo, f.env);
+		expect(bundle.rc, text(bundle.stderr)).toBe(0);
+		expect(bundle.stdout.byteLength).toBe(git);
+		expect(bundle.stdout.byteLength).toBeLessThan(expected.stdout.byteLength);
 		const fetchBytes = statSync(join(host, "fetch.tar")).size;
 		const terminal = JSON.parse(readFileSync(join(host, "terminal.json"), "utf8"));
 		const rows = receipts.filter(row => row.worker === worker);
@@ -669,7 +733,7 @@ test("SHARDSAMERECOVER1: recover the named RED after its real child lost the exe
 	const record = JSON.parse(readFileSync(path, "utf8"));
 	expect(record.verdict).toBe("FAIL");
 	expect(record.evidence.files.map((row: { path: string }) => row.path).sort()).toEqual(
-		["tests/cli/alpha.test.ts", "tests/cli/beta.test.ts", "tests/cli/gamma.test.sh",
+		["tests/cli/alpha.test.ts", "tests/cli/beta.test.ts", "tests/cli/gamma.test.sh", "tests/cli/history.test.ts",
 		 "tests/cli/service.test.ts", "tests/scripts/delta_test.py"]);
 	expect(record.evidence.files).toContainEqual(expect.objectContaining({ path: "tests/cli/beta.test.ts", worker: WORKER_2, rc: 1 }));
 	expect(await requirePass(f)).toEqual({ rc: 1, out: "FAIL" });
@@ -716,7 +780,7 @@ test("SHARDWIREZIP1: a damaged compressed candidate never starts the worker judg
 	const f = await fixture("phase-bad-gzip");
 	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_BAD_GZIP: WORKER_1 });
 	const host = join(f.dir, "hosts", WORKER_1);
-	expect(readFileSync(join(host, "corrupted-member"), "utf8")).toBe("cand.tar.gz\n");
+ 	expect(readFileSync(join(host, "corrupted-member"), "utf8")).toBe("git.tar.gz\n");
 	expect(run.rc, run.out).toBe(1);
 	expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}`);
 	expect(run.out).toMatch(/not in gzip format|Unrecognized archive format|decompression failed/i);
@@ -740,7 +804,66 @@ test("SHARDWIREZIP1: a damaged compressed candidate never starts the worker judg
 		{ phase: "execute", status: "START_UNKNOWN", timed_out: false },
 	]);
 	expect(failed).toHaveLength(3);
-	expect(failed[2]?.rc).toBeGreaterThan(0);
+ 	expect(failed[2]?.rc).toBeGreaterThan(0);
+ }, CASE_MS);
+
+test("SHARDWIREGIT1: a well-formed bundle that lacks the judged commit never starts the worker judge", async () => {
+	const f = await fixture("phase-foreign-commit");
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_FOREIGN_COMMIT: WORKER_1 });
+	// The control that makes this proof meaningful: the transport shipped the judged commit's parent and
+	// its own git archived that store cleanly (it writes this marker), so the store is not corrupt — the
+	// refusal is the foreign request, never a broken bundle. Any of the worker's Git steps would reject
+	// the absent commit; the commit-existence proof fires first, before STARTED. A `.git`-named copy is
+	// not readable here: the worker renames the shipped directory itself.
+	expect(existsSync(join(f.dir, "hosts", WORKER_1, "store-archivable"))).toBe(true);
+	expect(run.rc, run.out).toBe(1);
+	expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}`);
+	// The bundle decodes, so the worker takes its flock; the commit proof fails before STARTED, so the
+	// shard leaves no state, no judge output and no child evidence, and no PASS can be manufactured.
+	const host = join(f.dir, "hosts", WORKER_1);
+	const attempts = readdirSync(join(host, "work")).filter(name => name.startsWith("run-"));
+	expect(attempts).toHaveLength(1);
+	expect(existsSync(join(host, "work", attempts[0]!, "state"))).toBe(false);
+	expect(existsSync(join(host, "work", attempts[0]!, "out"))).toBe(false);
+	expect(existsSync(join(host, "terminal.json"))).toBe(false);
+	expect(existsSync(join(host, "child-runs"))).toBe(false);
+	expect(existsSync(join(f.dir, "hosts", WORKER_2, "terminal.json"))).toBe(true);
+	expect((await requirePass(f)).out).toBe("MISS");
+	const failed = phaseReceipts(f, run.out).filter(row => row.worker === WORKER_1);
+	expect(failed).toMatchObject([
+		{ phase: "payload_pack", status: "OK" },
+		{ phase: "upload", status: "OK", rc: 0, timed_out: false },
+		{ phase: "execute", status: "START_UNKNOWN", timed_out: false },
+	]);
+	expect(failed).toHaveLength(3);
+	expect(failed[2]?.rc).toBe(23);
+}, CASE_MS);
+
+test("SHARDWIREGIT1: a judged commit stored under the wrong name is refused by the tree proof, not by Git", async () => {
+	const f = await fixture("phase-wrong-tree");
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_WRONG_TREE: WORKER_1 });
+	// The judged commit is present and archivable under its own object id; the request names another, so
+	// only the commit/tree proof refuses it.
+	expect(existsSync(join(f.dir, "hosts", WORKER_1, "store-archivable"))).toBe(true);
+	expect(run.rc, run.out).toBe(1);
+	expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}`);
+	const host = join(f.dir, "hosts", WORKER_1);
+	const attempts = readdirSync(join(host, "work")).filter(name => name.startsWith("run-"));
+	expect(attempts).toHaveLength(1);
+	expect(existsSync(join(host, "work", attempts[0]!, "state"))).toBe(false);
+	expect(existsSync(join(host, "work", attempts[0]!, "out"))).toBe(false);
+	expect(existsSync(join(host, "terminal.json"))).toBe(false);
+	expect(existsSync(join(host, "child-runs"))).toBe(false);
+	expect(existsSync(join(f.dir, "hosts", WORKER_2, "terminal.json"))).toBe(true);
+	expect((await requirePass(f)).out).toBe("MISS");
+	const failed = phaseReceipts(f, run.out).filter(row => row.worker === WORKER_1);
+	expect(failed).toMatchObject([
+		{ phase: "payload_pack", status: "OK" },
+		{ phase: "upload", status: "OK", rc: 0, timed_out: false },
+		{ phase: "execute", status: "START_UNKNOWN", timed_out: false },
+	]);
+	expect(failed).toHaveLength(3);
+	expect(failed[2]?.rc).toBe(23);
 }, CASE_MS);
 
 // Planted negatives on the reader: each edits one copy of the passing record; the log and filename stay.
@@ -797,7 +920,7 @@ test("fallback: an unreachable worker runs the complete suite on this host and s
 	expect(run.out).toContain("FULL-SUITE: VERDICT PASS");
 	const record = JSON.parse(readFileSync(await recordPath(f), "utf8"));
 	expect(record.evidence.remote).toBeUndefined();
-	expect(record.evidence.files).toHaveLength(5);
+	expect(record.evidence.files).toHaveLength(6);
 	expect(await requirePass(f)).toEqual({ rc: 0, out: "PASS" });
 }, CASE_MS);
 
