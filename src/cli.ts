@@ -5051,6 +5051,10 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 		const created = createScratch(labelFlag, repo, { ...deps, callerSeat: () => callerSeat(deps.run) },
 			{ ...(typeof beadFlag === "string" ? { bead: beadFlag } : {}) }, true, undefined, printDir);
 		if (!created.ok) {
+			if (created.remedy !== undefined)
+				return { code: 2, data: { overall: "NOT_RUN", remedy: created.remedy },
+					errors: [{ code: "SCRATCH_NEW_UNSUPPORTED_MOUNT", message: `scratch new refused: ${created.reason} — ${created.detail ?? ""}`,
+						remediation: "Run omp-kit scratch new from the physical canonical repository (the checkout's source folder), not from an ovnfs checkout; nothing was created." }], verification: "NOT_RUN" };
 			const detail = created.detail ?? "Use a fresh label; run from the repo that will own the scratch.";
 			return refusal("SCRATCH_NEW_REFUSED",
 				`scratch new refused: ${created.reason}${created.detail ? ` — ${created.detail}` : ""}`, detail);
