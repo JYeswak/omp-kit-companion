@@ -189,6 +189,7 @@ if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ]; then die "export TMPDIR to an own
 . "$ROOT/scripts/kitlib-tmp.sh"
 kitlib_tmp WORK release-local
 CHILD=''
+PACKAGE_PENDING=0
 UNLOCKED=0
 STARTED=$(date +%s)
 STAGE_LOG="$WORK/stages"
@@ -198,6 +199,7 @@ cleanup() {
 	substep ''
 	stage ''
 	if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2>/dev/null || true; wait "$CHILD" 2>/dev/null || true; fi
+	drain_package_children
 	if [ "$UNLOCKED" = 1 ]; then security lock-keychain "$KEYCHAIN" </dev/null || echo "release-local: WARNING: could not re-lock $KEYCHAIN" >&2; fi
 }
 kitlib_tmp_atexit cleanup
@@ -210,6 +212,15 @@ bounded() {
 	wait "$CHILD" || rc=$?
 	CHILD=''
 	return "$rc"
+}
+# Bash's job table also covers a signal between launch and recording $!. Only
+# this batch creates background jobs while PACKAGE_PENDING is set.
+drain_package_children() {
+	[ "$PACKAGE_PENDING" = 1 ] || return 0
+	local jobs pid
+	jobs=$(jobs -pr)
+	for pid in $jobs; do kitlib_signal TERM "$pid" 2>/dev/null || true; done
+	for pid in $jobs; do wait "$pid" 2>/dev/null || true; done
 }
 # EMERGENCYCUT1: the shared current-floor gate. Prints the floor JSON, keeps it in FLOOR_OUT and the draft-body line
 # that binds an emergency permit's digest in EMERGENCY_MARKER. A permit admits only a run started with --emergency-cut.
@@ -701,12 +712,32 @@ substep ''
 
 # -------------------------------------------------------------------------------------------------- 2. build
 stage build
+# shellcheck source=scripts/kitlib-proc.sh
+. "$ROOT/scripts/kitlib-proc.sh"
+# Each target holds a runtime image, staged package and compressed archive at once.
+# Admit the combined expected footprint before launching any of them.
+bounded 30 bun run --no-env-file --config=/dev/null "$SRC/src/cli.ts" \
+	disk-admit --bytes "$((1073741824 * ${#SHIP[@]}))" --path "$WORK" || die "disk admission refused for unsigned packages"
 for platform in "${SHIP[@]}"; do
-	mkdir -p "$WORK/build/$platform"
-	TMPDIR="$WORK/tmp" bounded 900 sh "$SRC/scripts/package-release.sh" --version "$VERSION" --platform "$platform" \
-		--out "$WORK/build/$platform" >"$WORK/build/$platform/asset.json" || die "package-release failed for $platform"
+	mkdir -p "$WORK/build/$platform" "$WORK/tmp/$platform"
+done
+PACKAGE_PENDING=1
+for i in "${!SHIP[@]}"; do
+	platform="${SHIP[$i]}"
+	TMPDIR="$WORK/tmp/$platform" timeout --kill-after=5s 900 \
+		sh "$SRC/scripts/package-release.sh" --version "$VERSION" --platform "$platform" \
+		--out "$WORK/build/$platform" </dev/null >"$WORK/build/$platform/asset.json" 2>"$WORK/build/$platform/asset.err" &
+	PACKAGE_CHILDREN[$i]=$!
+done
+for i in "${!SHIP[@]}"; do
+	platform="${SHIP[$i]}"
+	package_rc=0
+	wait "${PACKAGE_CHILDREN[$i]}" || package_rc=$?
+	cat "$WORK/build/$platform/asset.err" >&2
+	[ "$package_rc" -eq 0 ] || die "package-release failed for $platform (rc=$package_rc)"
 	say "built $platform $(jq -r '.filename + " sha256:" + .sha256' "$WORK/build/$platform/asset.json")"
 done
+PACKAGE_PENDING=0
 mkdir -p "$WORK/unsigned"
 python3 - "$WORK" "$VERSION" "${SHIP[@]}" <<'PY'
 import json, sys
