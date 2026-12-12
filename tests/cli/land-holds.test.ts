@@ -136,6 +136,25 @@ test("LANDHOLDS1 a refused land strands nothing: once the foreign hold is releas
 	expect(holderPaths(after.completed, AUTHOR)).toEqual(PATHS);
 });
 
+for (const [kind, exclusive, remaining_seconds] of [["nonexclusive", false, 3600], ["expired", true, 0]] as const) {
+	test(`LANDHOLDS1 a ${kind} hold does not supply custody; land acquires and returns its own exclusive hold`, async () => {
+		const f = fixture();
+		const path = "owned.txt";
+		writeFileSync(join(f.work, path), CHANGED[path]!);
+		const before = remoteHead(f.work);
+		const run = command(f.work, landArgs(path), [{ agent: AUTHOR, path, exclusive, remaining_seconds }], { amDir: f.fakeBin });
+
+		expect(run.status, JSON.stringify(run.body)).toBe(0);
+		const landed = remoteHead(f.work);
+		expect(landed).not.toBe(before);
+		expect(git(f.work, ["show", `${landed}:${path}`])).toBe(CHANGED[path]!);
+		const after = await listing(f.work);
+		// Seeded advisory/expired rows cannot be completed by the service. Seeing the
+		// landed path in completed proves a real exclusive acquisition and settlement.
+		expect(holderPaths(after.completed, AUTHOR)).toEqual([path]);
+	});
+}
+
 test("LANDHOLDS1 a seat that takes a path while the land is acquiring refuses the land, and every claim the land made is returned", async () => {
 	const f = threeChangedPaths();
 	const base = remoteHead(f.work);
