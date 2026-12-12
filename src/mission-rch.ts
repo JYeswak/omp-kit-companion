@@ -33,6 +33,7 @@ const LOCAL_LEASE_NAME = /^rch-lease[A-Za-z0-9_.-]*$/;
 /** A doc mentioning the refusal token is not a lease script: only script-like files count. */
 const SCRIPT_EXTENSIONS: readonly string[] = ["", ".sh", ".bash", ".zsh", ".fish", ".py", ".rb", ".pl", ".js", ".mjs", ".cjs", ".ts", ".mts"];
 
+export type MissionRchState = "NOT_RCH" | "UNREADABLE" | "LOCAL_LEASE_SCRIPT" | "KIT_LEASE" | "NO_KIT_LEASE";
 export interface MissionRchRow {
 	repo: string;
 	source: string;

@@ -12,6 +12,7 @@ export type PolicyStep = Readonly<{ profile: string; path: string; key: PolicyKe
 export type PolicyPlan = Readonly<{ scope: "policy"; profiles: readonly string[]; steps: readonly PolicyStep[]; blockedProfiles: readonly Readonly<{ profile: string; names: readonly string[] }>[] }>;
 export type PolicyUndoStep = Readonly<{ profile: string; key: PolicyKey; beforeValue: PolicyValue; value: PolicyValue }>;
 export type PolicyUndoReceipt = Readonly<{ schema_version: 1; id: string; scope: "ttsr-policy"; created_at: string; steps: readonly PolicyUndoStep[] }>;
+export type PolicyReceipt = Readonly<{ status: "APPLIED" | "UNCHANGED"; backupId: string | null; files: number; keys: number }>;
 export type PolicyUndoRow = Readonly<{ profile: string; key: PolicyKey; status: "RESTORED" | "UNCHANGED" | "REFUSED"; reason?: string }>;
 
 type FileImage = { bytes: Buffer; image: Image };

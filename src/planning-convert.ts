@@ -813,12 +813,13 @@ function decodeNativeDependencies(stdout: string, issueId: string): { dependenci
 }
 
 type NativeCount = { count: number | null; error: string | null };
+const isJsonRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 function nativeCount(output: string, label: string, arrayKeys: string[], countKeys: string[]): NativeCount {
 	let value: unknown;
 	try { value = JSON.parse(output); }
 	catch (error) { return { count: null, error: label + " returned invalid JSON: " + (error instanceof Error ? error.message : String(error)) }; }
-	if (typeof value !== "object" || value === null || Array.isArray(value)) return { count: null, error: label + " JSON was not an object" };
+	if (!isJsonRecord(value)) return { count: null, error: label + " JSON was not an object" };
 	const counts: number[] = [];
 	for (const key of arrayKeys) {
 		if (!(key in value)) continue;
@@ -1525,7 +1526,7 @@ function runPlanningConvertApply(
 	}));
 	const score = scorePlanningSnapshot({
 		repoPath: cwd, trackerPath: tracker.trackerRoot, mission: data.mission, planPath: null,
-		planExists: null, repoCommits: null, trackerCommits: null, beads: scoreBeads, ci: {},
+		planExists: null, repoCommits: null, trackerCommits: null, beads: scoreBeads, ci: {}, nowEpochSeconds: null,
 	}, { targets: {}, weights: {} });
 	const scoreMetrics = metricValue(score);
 	const missionRows = finalDecoded.issues.filter((issue) => issue.issue_type !== "epic" && issue.labels.includes("mission:" + data.mission));
@@ -1702,7 +1703,7 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 	}));
 	const scoreSnapshot: PlanningScoreSnapshot = {
 		repoPath: cwd, trackerPath: database.directory, mission, planPath: null, planExists: null,
-		repoCommits: null, trackerCommits: null, beads: scoreBeads, ci: {},
+		repoCommits: null, trackerCommits: null, beads: scoreBeads, ci: {}, nowEpochSeconds: null,
 	};
 	const score = scorePlanningSnapshot(scoreSnapshot, { targets: {}, weights: {} });
 	const scoreMetrics = metricValue(score);

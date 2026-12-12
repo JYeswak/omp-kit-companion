@@ -79,6 +79,8 @@ export type PlanningScoreSnapshot = {
 	repoCommits: readonly PlanningCommit[] | null;
 	trackerCommits: readonly PlanningCommit[] | null;
 	beads: readonly PlanningBead[] | null;
+	/** Scoring time; null when the caller scores without a clock (plan_ship_ratio_7d is then UNKNOWN). */
+	nowEpochSeconds: number | null;
 	polishPreviousBeads?: readonly PlanningBead[] | null;
 	polishCurrentBeads?: readonly PlanningBead[] | null;
 	stage?: string;
@@ -90,7 +92,7 @@ export type PlanningScoreTuning = {
 	weights: Record<string, number>;
 };
 export type MissionScore = {
-	kind: "mission";
+	kind: "mission" | "overall";
 	repo: string;
 	mission: string;
 	stage?: string;

@@ -139,10 +139,11 @@ export function inspectMcpReadiness(input: McpReadinessInput): McpReadinessRepor
    for (const [serverName, value] of Object.entries(parsed.mcpServers)) {
     const previous = entries.get(serverName);
     if (!SERVER_NAME.test(serverName)) throw new Error("malformed");
-    const valid = record(value) && typeof value.command === "string" && value.command.length > 0 && (value.type === undefined || value.type === "stdio") && (value.args === undefined || Array.isArray(value.args) && value.args.every(arg => typeof arg === "string")) && (value.env === undefined || record(value.env) && Object.values(value.env).every(item => typeof item === "string")) && (value.enabled === undefined || typeof value.enabled === "boolean" || typeof value.enabled === "string" && /^(?:true|false|0|1)$/i.test(value.enabled));
-    const normalized = valid && typeof value.enabled === "string" ? value.enabled.toLowerCase() : value.enabled;
+    const entry = record(value) ? value : null;
+    const valid = entry !== null && typeof entry.command === "string" && entry.command.length > 0 && (entry.type === undefined || entry.type === "stdio") && (entry.args === undefined || Array.isArray(entry.args) && entry.args.every(arg => typeof arg === "string")) && (entry.env === undefined || record(entry.env) && Object.values(entry.env).every(item => typeof item === "string")) && (entry.enabled === undefined || typeof entry.enabled === "boolean" || typeof entry.enabled === "string" && /^(?:true|false|0|1)$/i.test(entry.enabled));
+    const normalized = entry !== null && typeof entry.enabled === "string" ? entry.enabled.toLowerCase() : entry?.enabled;
     const enabled = valid && normalized !== false && normalized !== "false" && normalized !== "0";
-    entries.set(serverName, { command: valid ? value.command as string : "", enabled, duplicate: Boolean(previous), invalid: !valid, timeout: record(value) && typeof value.timeout === "number" && Number.isFinite(value.timeout) && value.timeout >= 0 ? value.timeout : null });
+    entries.set(serverName, { command: valid && typeof entry.command === "string" ? entry.command : "", enabled, duplicate: Boolean(previous), invalid: !valid, timeout: entry !== null && typeof entry.timeout === "number" && Number.isFinite(entry.timeout) && entry.timeout >= 0 ? entry.timeout : null });
    }
   }
  } catch { return report(name, "UNVERIFIED", "Selected profile has malformed or unsafe mcp.json", "Correct the named profile MCP file before checking it again."); }

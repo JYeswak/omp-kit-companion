@@ -94,7 +94,9 @@ async function readLaunchMetric(name: string, env: NodeJS.ProcessEnv, cwd: strin
 	if (!isFile) return undefined;
 	const argv = reader.endsWith(".py") ? ["python3", reader, "--json"] : [reader, "--json"];
 	try {
-		const ran = await run(argv, { cwd, env, deadline_s: 30, max_output_bytes: 1024 * 1024 });
+		const childEnv: Record<string, string> = {};
+		for (const [key, value] of Object.entries(env)) if (value !== undefined) childEnv[key] = value;
+		const ran = await run(argv, { cwd, env: childEnv, deadline_s: 30, max_output_bytes: 1024 * 1024 });
 		if (ran.rc !== 0 || ran.timed_out || ran.truncated) return undefined;
 		const parsed: unknown = JSON.parse(Buffer.from(ran.stdout).toString("utf8"));
 		const candidate = record(parsed) ? (parsed[name] ?? (record(parsed.metrics) ? parsed.metrics[name] : undefined) ?? (parsed.metric === name ? parsed.value : undefined)) : undefined;
@@ -103,7 +105,7 @@ async function readLaunchMetric(name: string, env: NodeJS.ProcessEnv, cwd: strin
 		return value === "" || value === "UNKNOWN" ? undefined : value;
 	} catch { return undefined; }
 }
-const refuse = (code: string, message: string, exit = 2): CliResult => ({ code: exit, data: { overall: "NOT_RUN" }, errors: [{ code, message,
+const refuse = (code: string, message: string, exit: CliResult["code"] = 2): CliResult => ({ code: exit, data: { overall: "NOT_RUN" }, errors: [{ code, message,
 	remediation: "Use omp-kit milestone show SESSION; pin/unpin require existing tracker ids and --reason TEXT. No unvalidated write is allowed." }], verification: "NOT_RUN" });
 
 /** Reads only the session's own tracker, ignoring ambient bindings to a different tracker. */

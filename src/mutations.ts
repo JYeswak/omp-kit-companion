@@ -33,7 +33,7 @@ const missingForPlan = new WeakMap<MutationPlan, readonly string[]>();
 const heldUpdates = new WeakSet<UpdateLockToken>();
 const hex = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 const within = (root: string, path: string) => { const rel = relative(root, path); return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)); };
-const fail = (code: string): never => { throw new Error(code); }; // No filesystem exceptions or file bytes cross the public error boundary.
+const fail: (code: string) => never = code => { throw new Error(code); }; // No filesystem exceptions or file bytes cross the public error boundary.
 function guarded<T>(run: () => T): T {
 	try { return run(); } catch (error) {
 		if (error instanceof Error && /^(UNSAFE_PATH|FRESH_PLAN|INSUFFICIENT_SPACE|LOCK_BUSY|LOCK_TOKEN|PENDING_RECOVERY|MUTATION_FAILED|INVALID_PLAN|STATE_UNSAFE|ALREADY_UNDONE|BACKUP_CORRUPT)$/.test(error.message)) throw error;
@@ -323,11 +323,10 @@ function updatePendingPath(stateRoot: string): string { return join(stateRoot, "
 function isUpdateMetadata(value: unknown): value is KitUpdateStart {
 	if (!value || typeof value !== "object" || !("scope" in value) || !["kit", "omp", "all"].includes(String(value.scope)) ||
 		!("identitySha256" in value) || !isSha256Hex(value.identitySha256)) return false;
-	return ["kitVersion", "ompVersion", "channel"].every(key => {
-		if (!(key in value)) return false;
-		const part = value[key];
-		return part === null || (typeof part === "string" && part.length <= 128 && /^[a-zA-Z0-9._@/+:-]*$/.test(part));
-	});
+	if (!("kitVersion" in value) || !("ompVersion" in value) || !("channel" in value)) return false;
+	const { kitVersion, ompVersion, channel } = value;
+	return [kitVersion, ompVersion, channel].every(part =>
+		part === null || (typeof part === "string" && part.length <= 128 && /^[a-zA-Z0-9._@/+:-]*$/.test(part)));
 }
 function requireUpdateToken(stateRoot: string, token: UpdateLockToken): void {
 	if (!(token instanceof UpdateLockToken) || !token.validFor(stateRoot)) fail("LOCK_TOKEN");
@@ -499,8 +498,14 @@ function observedState(receipt: Receipt): PendingInspection["state"] {
 export function inspectPendingMutations(stateRoot: string): PendingInspection[] { return guarded(() => pendingReceipts(stateRoot).map(classify)); }
 /** Create and validate the private root before a durable feature backup is written. */
 export function ensureMutationStateRoot(stateRoot: string): void { guarded(() => safeState(stateRoot, true)); }
+export type AuditFile = {
+	root: string;
+	name: string;
+	action: "CREATED" | "DELETED" | "REPLACED";
+	backup: "NONE" | "MISSING" | "READY" | "CORRUPT";
+};
 export type AuditStatus = "APPLIED" | "RESTORED" | "UNDO_PARTIAL" | "BEFORE" | "AFTER" |
-	"PARTIAL" | "DRIFT" | "ABORTED_BEFORE" | "COMPLETED_AFTER" | "PENDING" | "RECONCILED" | "UNREADABLE";
+	"PARTIAL" | "DRIFT" | "ABORTED_BEFORE" | "COMPLETED_AFTER" | "PENDING" | "RECONCILED" | "ABORTED_AFTER_COMPENSATION" | "UNREADABLE";
 export type AuditReport = {
 	id: string; kind: "mutation" | "update"; status: AuditStatus; recordedAt: string;
 	files: AuditFile[]; undoOf?: string; undoneBy?: string; scope?: "kit" | "omp" | "all"; rescanRequired?: true;

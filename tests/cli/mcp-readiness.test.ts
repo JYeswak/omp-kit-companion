@@ -52,6 +52,23 @@ test("invalid JSON, duplicate profile entries and unknown OMP source refuse disc
  expect(f.inspect().servers[0]).toEqual(expect.objectContaining({ discoverable: "BLOCKED", reason: expect.stringContaining("duplicate") }));
 });
 
+test("invalid MCP entries stay blocked without discarding or probing their valid neighbor", () => {
+ const f = fixture();
+ const dir = f.profile("alpha");
+ const exe = f.binary();
+ writeFileSync(join(dir, "mcp.json"), JSON.stringify({
+  mcpServers: { invalid: { command: exe, args: [7] }, missing: null, valid: { command: exe } },
+ }));
+ const result = f.inspect();
+ expect(result.status).toBe("DEGRADED");
+ expect(result.servers).toEqual([
+  expect.objectContaining({ name: "invalid", discoverable: "BLOCKED", executable_found: false, reason: "invalid stdio server configuration" }),
+  expect.objectContaining({ name: "missing", discoverable: "BLOCKED", executable_found: false, reason: "invalid stdio server configuration" }),
+  expect.objectContaining({ name: "valid", executable_found: true, startup_ready: "NOT_PROBED" }),
+ ]);
+ expect(existsSync(join(f.project, "forbidden"))).toBe(false);
+});
+
 test("project override, provider disabled and configured false cannot be promoted to startup", () => {
  const f = fixture(); const dir = f.profile("alpha"); const exe = f.binary(); f.config(dir, exe);
  mkdirSync(join(f.project, ".omp"));

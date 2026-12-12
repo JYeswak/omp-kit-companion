@@ -260,7 +260,13 @@ async function probeProfile(input: McpProbeInput, profile: OmpProfileDir, comman
 	const mock = startMock(queue);
 	let session: RpcSession | undefined;
 	try {
-		const agent = mirrorProfile(profile, root, mock.port);
+		const mockPort = mock.port;
+		if (mockPort === undefined) {
+			const detail = "mock model server did not bind a port";
+			for (const name of live) results.set(name, blank(name, "START_FAILED", detail));
+			return finish(profile.name, selected, results, null, detail);
+		}
+		const agent = mirrorProfile(profile, root, mockPort);
 		const env: Record<string, string> = {};
 		for (const [key, value] of Object.entries(input.env ?? process.env)) if (value !== undefined) env[key] = value;
 		delete env.OMP_PROFILE; delete env.PI_PROFILE;

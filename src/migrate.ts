@@ -17,6 +17,7 @@ import { isSha256Hex } from "./regex-guards.ts";
  * the legacy copies would orphan the rules.
  */
 
+export type OmpRunResult = { code: number; stdout: string; stderr: string };
 export type MigrateVerdict = "identical-to-plugin" | "identical-to-manifest" | "stale-kit-version" | "edited" | "unknown-keep";
 export type OmpRunner = (args: readonly string[]) => OmpRunResult;
 
