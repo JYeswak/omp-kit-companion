@@ -838,7 +838,7 @@ test("SUITELOAD1: the remote pool leaves one core free and FULL_SUITE_REMOTE_JOB
 	}
 }, CASE_MS);
 
-async function planWorker(f: Fixture, label: string, extra: Record<string, string | undefined> = {}, requireFleet = false) {
+async function planWorker(f: Fixture, label: string, extra: Record<string, string | undefined> = {}, requireFleet = false, coordinator = remote) {
 	const out = join(f.dir, label);
 	mkdirSync(out);
 	writeFileSync(join(out, "files"), "tests/cli/alpha.test.ts\ntests/cli/service.test.ts\n");
@@ -847,7 +847,7 @@ async function planWorker(f: Fixture, label: string, extra: Record<string, strin
 	for (const [key, value] of Object.entries(extra)) {
 		if (value === undefined) delete env[key]; else Object.assign(env, { [key]: value });
 	}
-	const r = await sh(["python3", remote, "plan", "--repo", f.repo, "--commit", f.commit, "--tree", f.tree,
+	const r = await sh(["python3", coordinator, "plan", "--repo", f.repo, "--commit", f.commit, "--tree", f.tree,
 		"--role", "main", "--checks", "fixture", "--files", join(out, "files"), "--local-required",
 		join(out, "local"), "--cache-dir", f.cache, "--out", out, ...(requireFleet ? ["--require-role-fleet"] : [])], f.repo, env);
 	return { rc: r.rc, out: `${text(r.stdout)}\n${text(r.stderr)}`, plan: join(out, "plan.json") };
@@ -968,6 +968,29 @@ test("ROLEPROBESTATUS1: every qualification failure keeps its own typed cause", 
 	} finally {
 		rmSync(hang, { recursive: true, force: true });
 	}
+}, CASE_MS);
+
+test("ROLEOVERLAP1: OMP and Node can rendezvous within the unchanged role deadline", async () => {
+	const f = await fixture("role-overlap");
+	const home = join(f.env.FIXTURE_HOSTS, "omp-suite@worker-1");
+	const bin = join(home, ".local/share/omp-kit/test-role/active/bin");
+	const fifo = await sh(["mkfifo", join(home, "role-probe")], f.repo, f.env);
+	expect(fifo.rc, text(fifo.stderr)).toBe(0);
+	// The old serial loop blocks on Node before ever starting the OMP writer.
+	executable(join(bin, "node"), `#!/bin/sh
+IFS= read -r token <"$HOME/role-probe" && [ "$token" = omp ] || exit 1
+printf '%s\\n' "$token" >"$HOME/role-probe-joined"
+exec cat "$HOME/versions/node"
+`);
+	executable(join(bin, "omp"), `#!/bin/sh
+printf 'omp\\n' >"$HOME/role-probe" || exit 1
+exec cat "$HOME/versions/omp"
+`);
+	const result = await planWorker(f, "overlap-plan", {}, false, process.env.SHARDPHASE_MODULE ?? remote);
+	expect(result.rc, result.out).toBe(0);
+	expect(existsSync(result.plan)).toBe(true);
+	expect(readFileSync(join(home, "role-probe-joined"), "utf8")).toBe("omp\n");
+	expect(readdirSync(join(home, "work"))).toEqual([]);
 }, CASE_MS);
 
 test("OMPROLE1: the same child OMP pin is checked before Studio and worker admission", async () => {

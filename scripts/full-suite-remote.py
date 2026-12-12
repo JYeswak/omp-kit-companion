@@ -74,6 +74,7 @@ SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAl
 # diagnostic inventory. Only the shipped fixed-env policy supplies the suite PATH.
 ROLE_RUNTIME = r'''
 import json, os, re, shutil, signal, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 pins = json.loads(sys.argv[1])
@@ -215,9 +216,19 @@ tools = (
     ("rch", "rch", lambda: version("rch", "rch ", r"(?: [^\n]*)?")),
     ("shellcheck", "shellcheck", shellcheck),
 )
+def qualification_probes():
+    # OMP startup dominated the measured worker probe. Overlap just that
+    # child with the other tools; both lanes keep the same absolute deadline.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        omp = executor.submit(omp_version)
+        results = {key: read() for _, key, read in tools if key != "omp"}
+        results["omp"] = omp.result()
+    return results
+
+proofs = qualification_probes() if enforce else None
 observed = {}
 for name, key, read in tools:
-    actual = read()
+    actual = proofs[key] if proofs is not None else read()
     if enforce:
         require_version(name, key, actual)
     elif actual.status != OK:
