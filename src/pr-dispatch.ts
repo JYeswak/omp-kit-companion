@@ -255,6 +255,13 @@ function numberField(value: unknown, key: string): number | null {
 	return typeof field === "number" ? field : null;
 }
 
+function objectField(value: unknown, key: string): Record<string, unknown> | null {
+	if (typeof value !== "object" || value === null) return null;
+	const field = (value as Record<string, unknown>)[key];
+	return typeof field === "object" && field !== null && !Array.isArray(field)
+		? field as Record<string, unknown> : null;
+}
+
 function listField(value: unknown, key: string): unknown[] | null {
 	if (typeof value !== "object" || value === null) return null;
 	const record: Record<string, unknown> = Object.fromEntries(Object.entries(value));
@@ -290,6 +297,114 @@ export function closureMismatch(repo: string, route: GateRoute, sha: string, all
 		if (candidate.out.trim() !== trusted) return `${path} differs between origin/main and ${sha.slice(0, 12)}, so the run would be judged by the candidate's own copy`;
 	}
 	return null;
+}
+
+/**
+ * A gate transition needs both the candidate's ordinary CI and the prior policy
+ * run in a separate PR context. This reader does not replace non-author review.
+ * It never permits a mutable remote workflow in the ordinary closure checker.
+ */
+export function priorPolicyVerdict(repo: string, route: GateRoute, sha: string, pr: number, url: string | null): PrCiVerdict {
+	const verdict = (state: PrCiVerdict["state"], detail: string, failed: string[] = []): PrCiVerdict =>
+		({ state, sha, pr, url, detail: `prior-policy ${detail}`, failed });
+	const slug = slugOf(repo);
+	const wrapper = ".github/workflows/gate-transition.yml";
+	if (slug?.toLowerCase() !== "jyeswak/omp-kit-companion" || route.kind !== "pr" || route.path !== ".github/workflows/ci.yml")
+		return verdict("unavailable", "transition is not installed for this gate");
+	const base = gitOut(repo, ["rev-parse", "origin/main"]).out.trim();
+	const prior = localClosure(repo, route.path);
+	if ("why" in prior || prior.paths.length !== 1 || prior.paths[0] !== route.path)
+		return verdict("unavailable", "cannot authenticate the complete main CI workflow closure");
+	// The candidate will become the next prior policy. Do not land a workflow
+	// that would strand the installed wrapper's exact-source call.
+	for (const revision of [base, sha]) {
+		const source = gitOut(repo, ["show", `${revision}:${route.path}`]);
+		let definition: unknown;
+		try { definition = Bun.YAML.parse(source.out); } catch { return verdict("unavailable", "CI definition is not readable YAML"); }
+		const callable = objectField(objectField(definition, "on"), "workflow_call");
+		const input = objectField(objectField(callable, "inputs"), "source_sha");
+		if (source.rc !== 0 || stringField(input, "type") !== "string")
+			return verdict("unavailable", `${revision === base ? "main" : "candidate"} CI cannot receive the exact wrapper source_sha`);
+	}
+	const trustedWrapper = gitOut(repo, ["rev-parse", `${base}:${wrapper}`]);
+	const candidateWrapper = gitOut(repo, ["rev-parse", `${sha}:${wrapper}`]);
+	if (trustedWrapper.rc !== 0 || candidateWrapper.rc !== 0 || trustedWrapper.out !== candidateWrapper.out || treeMode(repo, wrapper) !== "100644")
+		return verdict("unavailable", "wrapper is missing or differs from the trusted main copy");
+	const wrapperSource = gitOut(repo, ["show", `${base}:${wrapper}`]);
+	const expected = `${slug}/${route.path}`;
+	let workflow: unknown;
+	try { workflow = Bun.YAML.parse(wrapperSource.out); } catch { return verdict("unavailable", "wrapper is not readable YAML"); }
+	const declaredJobs = objectField(workflow, "jobs");
+	const caller = objectField(declaredJobs, "prior-policy");
+	if (wrapperSource.rc !== 0 || declaredJobs === null || Object.keys(declaredJobs).length !== 1
+		|| stringField(caller, "uses") !== `${expected}@main`
+		|| stringField(objectField(caller, "with"), "source_sha") !== "${{ github.event.pull_request.head.sha }}"
+		|| stringField(workflow, "run-name") !== "prior-policy PR ${{ github.event.pull_request.number }} ${{ github.event.pull_request.head.sha }}")
+		return verdict("unavailable", "wrapper does not bind the sole main CI call to the exact PR source");
+	function readApi(path: string): unknown {
+		const response = ghApi(repo, `repos/${slug}/${path}`);
+		if (response?.rc !== 0) return null;
+		try { return JSON.parse(response.out) as unknown; } catch { return null; }
+	}
+	const live = readApi("git/ref/heads/main");
+	const object = objectField(live, "object");
+	if (stringField(live, "ref") !== "refs/heads/main" || stringField(object, "type") !== "commit" || stringField(object, "sha") !== base)
+		return verdict("unavailable", "local main tracking ref does not match the provider; fetch and requalify");
+	const result = readApi(`actions/workflows/gate-transition.yml/runs?head_sha=${sha}&event=pull_request&per_page=100`);
+	const runs = listField(result, "workflow_runs");
+	if (runs === null || numberField(result, "total_count") !== runs.length)
+		return verdict("unavailable", "could not read the complete wrapper run list");
+	const sameHead = runs.filter(row =>
+		stringField(row, "path") === wrapper && stringField(row, "event") === "pull_request"
+		&& stringField(row, "head_sha") === sha && stringField(row, "display_title") === `prior-policy PR ${pr} ${sha}`);
+	const run = sameHead.sort((left, right) => (numberField(right, "id") ?? 0) - (numberField(left, "id") ?? 0))[0];
+	if (run === undefined) return verdict("pending", "wrapper has not reported for this exact PR head");
+	const id = numberField(run, "id");
+	const attempt = numberField(run, "run_attempt");
+	const origin = objectField(run, "repository");
+	const head = objectField(run, "head_repository");
+	const related = listField(run, "pull_requests");
+	if (!Number.isSafeInteger(id) || !Number.isSafeInteger(attempt) || id === null || id < 1 || attempt === null || attempt < 1
+		|| stringField(origin, "full_name") !== slug || origin?.private !== false
+		|| numberField(origin, "id") === null || numberField(origin, "id") !== numberField(head, "id")
+		|| !related?.some(item =>
+			numberField(item, "number") === pr && stringField(objectField(item, "head"), "sha") === sha
+			&& stringField(objectField(item, "base"), "ref") === "main"
+			&& stringField(objectField(item, "base"), "sha") === base))
+		return verdict("unavailable", "run identity does not match the same-repository PR");
+	if (stringField(run, "status") !== "completed") return verdict("pending", `run ${id} attempt ${attempt} has not completed`);
+	if (stringField(run, "conclusion") !== "success") return verdict("red", `run ${id} did not pass`, [wrapper]);
+	const references = listField(run, "referenced_workflows");
+	if (references?.length !== 1 || stringField(references[0], "path") !== `${expected}@main`
+		|| stringField(references[0], "ref") !== "refs/heads/main")
+		return verdict("unavailable", "provider did not bind the expected reusable workflow reference");
+	if (stringField(references[0], "sha") !== base) return verdict("unavailable", "workflow revision differs from fresh main");
+	const observed = readApi(`actions/runs/${id}/attempts/${attempt}/jobs?per_page=100`);
+	const jobs = listField(observed, "jobs");
+	if (jobs === null || numberField(observed, "total_count") !== jobs.length)
+		return verdict("unavailable", "could not read the complete jobs for the selected run attempt");
+	const resolver = "prior-policy / resolve-omp-versions";
+	const join = "prior-policy / cli-contracts (ubuntu-24.04)";
+	let resolved = false;
+	let joined = false;
+	let fast = false;
+	for (const job of jobs) {
+		const name = stringField(job, "name");
+		const result = stringField(job, "conclusion");
+		if (name === null || numberField(job, "run_id") !== id || numberField(job, "run_attempt") !== attempt
+			|| stringField(job, "head_sha") !== sha || stringField(job, "status") !== "completed")
+			return verdict("unavailable", "job row does not belong to the selected run, attempt and head");
+		const fastShard = name.startsWith("prior-policy / fast-tests (");
+		if (result === "success") {
+			resolved ||= name === resolver;
+			joined ||= name === join;
+			fast ||= fastShard;
+		} else if (result !== "skipped" || name === resolver || name === join || fastShard) {
+			return verdict("red", `job ${name} concluded ${result ?? "without a result"}`, [name]);
+		}
+	}
+	if (!resolved || !joined || !fast) return verdict("unavailable", "required previous-policy join or fast tests did not run");
+	return verdict("green", `run ${id} attempt ${attempt} passed current main ${base} on the exact PR head`);
 }
 
 /** The dispatched run that proves this sha for one workflow path, bound to all of its own check-runs. */

@@ -1,7 +1,8 @@
 // Affected-test source dependencies: src/land.ts, src/pr.ts
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { prCiForCommit } from "../../src/pr.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { command, fixture, git, remoteHead, responseCode } from "./private-index-land.helpers.ts";
 import { exactParentRun, exactParentSetup, expectUnpublished } from "./land-exact-parent.helpers.ts";
@@ -10,7 +11,7 @@ setDefaultTimeout(Math.round(fixtureDeadlineS(180) * 1000));
 
 /** A gh stub whose pull-request answer for the exact candidate carries the given rollup. The number and
  * head are fixed so the SHA binding is the property under test, not the lookup. */
-function ghStub(fakeBin: string, sha: string, checks: Array<{ name: string; bucket: string; workflow?: string }>): string {
+function ghStub(fakeBin: string, sha: string, checks: Array<{ name: string; bucket: string; workflow?: string }>, api: Record<string, unknown> = {}): string {
 	const script = join(fakeBin, "gh");
 	const list = JSON.stringify([{ number: 7, url: "https://example.invalid/pr/7", headRefOid: sha }]);
 	const view = JSON.stringify({ headRefOid: sha, baseRefName: "main", url: "https://example.invalid/pr/7" });
@@ -20,12 +21,101 @@ function ghStub(fakeBin: string, sha: string, checks: Array<{ name: string; buck
 		`if [ "$1 $2" = "pr list" ]; then cat <<'JSON'\n${list}\nJSON\nexit 0; fi`,
 		`if [ "$1 $2" = "pr view" ]; then cat <<'JSON'\n${view}\nJSON\nexit 0; fi`,
 		`if [ "$1 $2" = "pr checks" ]; then cat <<'JSON'\n${rows}\nJSON\nexit 0; fi`,
+		...Object.entries(api).map(([path, payload]) =>
+			`if [ "$1" = api ] && [ "$2" = '${path}' ]; then cat <<'JSON'\n${JSON.stringify(payload)}\nJSON\nexit 0; fi`),
 		"exit 1",
 		"",
 	].join("\n"));
 	chmodSync(script, 0o755);
 	return script;
 }
+
+test("GATETRANSITION1 refuses a stale caller, missing proof, red run and edited proof wrapper", () => {
+	const { work, fakeBin } = fixture();
+	const slug = "JYeswak/omp-kit-companion";
+	const ci = ".github/workflows/ci.yml";
+	const wrapper = ".github/workflows/gate-transition.yml";
+	mkdirSync(join(work, ".github/workflows"), { recursive: true });
+	const mainCI = `name: CI
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+jobs: {}
+`;
+	writeFileSync(join(work, ci), mainCI);
+	writeFileSync(join(work, wrapper), `name: Prior-policy CI
+run-name: prior-policy PR \${{ github.event.pull_request.number }} \${{ github.event.pull_request.head.sha }}
+on: [pull_request]
+jobs:
+  prior-policy:
+    uses: ${slug}/${ci}@main
+    with:
+      source_sha: \${{ github.event.pull_request.head.sha }}
+`);
+	git(work, ["add", "--", ci, wrapper]);
+	git(work, ["commit", "-m", "fixture: add prior policy"]);
+	const base = git(work, ["rev-parse", "HEAD"]).trim();
+	git(work, ["update-ref", "refs/remotes/origin/main", base]);
+	git(work, ["remote", "set-url", "origin", `https://github.com/${slug}.git`]);
+	writeFileSync(join(work, ci), `${mainCI}# New gate\n`);
+	git(work, ["add", "--", ci]);
+	git(work, ["commit", "-m", "fixture: change candidate CI"]);
+	const candidate = git(work, ["rev-parse", "HEAD"]).trim();
+	writeFileSync(join(work, wrapper), "# Candidate rewrites the prior-policy judge\n");
+	git(work, ["add", "--", wrapper]);
+	git(work, ["commit", "-m", "fixture: change prior-policy wrapper"]);
+	const edited = git(work, ["rev-parse", "HEAD"]).trim();
+	git(work, ["switch", "--detach", candidate]);
+	writeFileSync(join(work, ci), "name: CI\non: [pull_request]\njobs: {}\n");
+	git(work, ["add", "--", ci]);
+	git(work, ["commit", "-m", "fixture: remove exact source input from next gate"]);
+	const noInput = git(work, ["rev-parse", "HEAD"]).trim();
+
+	const repo = { id: 13, full_name: slug, private: false };
+	const reference = { path: `${slug}/${ci}@main`, ref: "refs/heads/main", sha: base };
+	const joinName = "cli-contracts (ubuntu-24.04)";
+	const checks = [{ name: joinName, bucket: "pass" }];
+	function decide(sha: string, options: {
+		references?: typeof reference[]; result?: string; jobResult?: string; direct?: typeof checks;
+		prBase?: string; missingPR?: boolean;
+	} = {}) {
+		const id = 123;
+		const attempt = 2;
+		const run = { id, run_attempt: attempt, path: wrapper, event: "pull_request",
+			head_sha: sha, head_branch: "wip/fixture", display_title: `prior-policy PR 7 ${sha}`,
+			repository: repo, head_repository: repo, status: "completed", conclusion: options.result ?? "success",
+			pull_requests: options.missingPR ? [] : [{ number: 7, base: { sha: options.prBase ?? base, ref: "main", repo }, head: { sha, repo } }],
+			referenced_workflows: options.references ?? [reference] };
+		const jobs = ["resolve-omp-versions", "cli-contracts (ubuntu-24.04)", ...[1, 2, 3, 4, 5].map(n => `fast-tests (${n})`)]
+			.map(name => ({ name: `prior-policy / ${name}`, status: "completed", conclusion: options.jobResult ?? "success",
+				run_id: id, run_attempt: attempt, head_sha: sha }));
+		const prior = `repos/${slug}/actions`;
+		process.env.OMP_KIT_GH = ghStub(fakeBin, sha, options.direct ?? checks, {
+			[`repos/${slug}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { type: "commit", sha: base } },
+			[`${prior}/workflows/gate-transition.yml/runs?head_sha=${sha}&event=pull_request&per_page=100`]: { total_count: 1, workflow_runs: [run] },
+			[`${prior}/runs/${id}/attempts/${attempt}/jobs?per_page=100`]: { total_count: jobs.length, jobs },
+		});
+		try {
+			return prCiForCommit(work, sha);
+		} finally {
+			delete process.env.OMP_KIT_GH;
+		}
+	}
+	expect(decide(candidate).state).toBe("green");
+	expect(decide(candidate, { references: [{ ...reference, sha: candidate }] }).detail).toMatch(/prior.policy.*revision/i);
+	expect(decide(candidate, { references: [] }).detail).toMatch(/prior.policy.*reference/i);
+	expect(decide(candidate, { result: "failure" }).state).toBe("red");
+	expect(decide(candidate, { jobResult: "skipped" }).state).not.toBe("green");
+	expect(decide(candidate, { direct: [{ name: joinName, bucket: "fail" }] }).state).toBe("red");
+	expect(decide(candidate, { direct: [{ name: "unrelated passing check", bucket: "pass" }] }).detail).toMatch(/no passing cli-contracts join/);
+	expect(decide(edited).detail).toMatch(/prior.policy.*wrapper/i);
+	expect(decide(noInput).detail).toMatch(/candidate CI cannot receive.*source_sha/i);
+	expect(decide(candidate, { missingPR: true }).detail).toMatch(/prior.policy.*run identity/i);
+	expect(decide(candidate, { prBase: candidate }).detail).toMatch(/prior.policy.*run identity/i);
+});
 
 test("land refuses an exact-parent candidate whose pull-request CI failed, before any checkout", () => {
 	const setup = exactParentSetup("reviewed");
