@@ -111,6 +111,12 @@ test("LANDCWD1 land started inside an ovnfs checkout gates and publishes from th
 	const fixture = setup(gateLog);
 	const checkout = checkoutOf(fixture, fixture.work);
 	const env = commandEnvironment(fixture.work, fixture.hold, { amDir: fixture.fakeBin, gitEnv: fixture.env });
+	// This file never declares the pull-request CI seam itself, so a value a sibling file left on process.env
+	// (CI runs the shard in one process) would otherwise decide the reading: with OMP_KIT_GH left set, land asks
+	// the real gh for a pull request that cannot exist and refuses LAND_PR_CI_UNAVAILABLE. Pin both to the
+	// fixture's declared scope, which is what an unreachable GitHub remote means for this isolated bare origin.
+	env.OMP_KIT_PR_CI_SCOPE = "not-applicable";
+	delete env.OMP_KIT_GH;
 	const result = await landIn(checkout, env, [["--exact-parent", fixture.reviewed], ["--apply", true], ["--yes", true]]);
 	expect(result.code, JSON.stringify(result)).toBe(0);
 	expect(result.data).toMatchObject({ overall: "PUSHED" });
