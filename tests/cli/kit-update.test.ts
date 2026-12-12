@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { classifyLadder, fullTestVerdict, runFullTest } from "../../src/full-test-runner.ts";
+import type * as FullTestRunner from "../../src/full-test-runner.ts";
 import type { FullTestReport } from "../../src/full-test-runner.ts";
 import { runIsolatedShell } from "../../src/runtime.ts";
 import { activeConcurrentWriterPaths, compareWatched, operatorWatchedPaths, snapshotWatched } from "../../src/operator-snapshot.ts";
@@ -967,6 +968,95 @@ test("POSTCHECKLOAD2 removed: a near-miss rule FAIL with rc 1 stays FAIL", async
  expect(failed.failures[0]).toBe("Stage regex-budget returned producer_rc=1");
  expect(failed.failures.join("\n")).not.toContain("deferred");
  expect(fullTestVerdict({ passed: false, blocked: false, cause: null, failures: failed.failures, stages: failed.stages }).status).toBe("FAIL");
+});
+
+const regexPostcheckPrefix = ["manifest", "harness-gate", "harness-selftest", "flywheel-invariants"]
+ .map(name => `OMP_KIT_STAGE_START name=${name}\nGREEN ${name} producer_rc=0\n`).join("");
+const regexPostcheckMarker = "OMP_KIT_STAGE_START name=regex-budget\n";
+const clampReference = { status: "INCONCLUSIVE", reason: "REFERENCE_RATIO_ABOVE_CLAMP", ratio: 13.48 };
+const regexJson = (report: object) => `JSON_REPORT=${JSON.stringify(report)}\n`;
+const regexFail = "REGEX-BUDGET: FAIL\n";
+
+async function regexPostcheckReceipt(rc: 1 | 75, output: string, previousStage = "") {
+ // plant-parent.sh supplies the historical module path to test the old runner with today's receipt consumer.
+ const runner: typeof FullTestRunner = await import(process.env.FULL_TEST_RUNNER_MODULE ?? "../../src/full-test-runner.ts");
+ const stdout = previousStage + regexPostcheckPrefix + regexPostcheckMarker + output + `\nRED regex-budget producer_rc=${rc}\n`;
+ const classified = runner.classifyLadder({ code: rc, stdout, stderr: "" }, []);
+ const verdict = runner.fullTestVerdict({ passed: false, blocked: false, cause: null, ...classified });
+ const report = { ...postcheckShapedReport("FAIL", "FAIL"), ...classified, ...verdict };
+ const result = judgeKitPostcheck(report, { identityKnown: true, changed: false });
+ const detail = kitPostcheckDetail(result, ["/fixture/operator-home"]);
+ return { result, verdict, detail: detail && "status" in detail ? detail : null };
+}
+
+test("POSTCHECKREGEX1 typed named RED survives an over-clamp reference and a long report", async () => {
+ const privateInput = "/fixture/operator-home/private-pattern";
+ const named = Array.from({ length: 9 }, (_, index) => ({
+  rule: index === 0 ? "slow-rule" : index === 1 ? privateInput : `slow-rule-${index}`,
+  condition_index: index + 3,
+  failures: [{ code: "NEAR_MISS_SUPERQUADRATIC", message: privateInput, sample: "private input ".repeat(800) }],
+ }));
+ const json = regexJson({ status: "FAIL", reference: { ...clampReference, file: privateInput },
+  measurements: named, lint_violations: [{ rule: "lint-rule", condition_index: 0, code: "NO_REQUIRED_LITERAL_PROBE", pattern: privateInput }] });
+ const { result, verdict, detail } = await regexPostcheckReceipt(1, regexFail + json);
+ expect(result.status).toBe("FAIL");
+ expect(verdict).toEqual({ status: "FAIL", exitCode: 1 });
+ expect(detail?.failed_stage_output?.["regex-budget"]?.stdout_chars).toBeGreaterThan(1500);
+ expect(detail?.regex_budget_diagnostic, "POSTCHECKREGEX1 typed named RED").toEqual({
+  status: "OBSERVED", gate_verdict: "FAIL", producer_rc: 1, reference: clampReference, named_total: 10,
+  named: named.slice(0, 8).map(({ rule, condition_index, failures }, index) =>
+   ({ rule: index === 1 ? "<redacted>" : rule, condition_index, code: failures[0]!.code })),
+ });
+ expect(JSON.stringify(detail?.regex_budget_diagnostic)).not.toContain(privateInput);
+ expect(JSON.stringify(detail?.regex_budget_diagnostic)).not.toContain("private input");
+});
+
+test("POSTCHECKREGEX1 ambiguous evidence is UNKNOWN and the original FAIL remains", async () => {
+ const valid = regexJson({ status: "FAIL", reference: clampReference, measurements: [], lint_violations: [] });
+ for (const [output, previousStage] of [
+  [regexFail, ""],
+  [regexFail + "JSON_REPORT={not-json}\n", ""],
+  [regexFail + valid + valid, ""],
+  [regexFail + regexJson({ status: "INCONCLUSIVE", reference: clampReference, measurements: [], lint_violations: [] }), ""],
+  [regexFail + regexJson({ status: "FAIL", reference: clampReference, measurements: [{ rule: "invalid", failures: [null] }], lint_violations: [] }), ""],
+  [regexFail, "OMP_KIT_STAGE_START name=manifest\n" + regexFail + valid],
+  [regexFail + "OMP_KIT_STAGE_START name=e2e-live\n" + valid, ""],
+ ] as const) {
+  const { result, detail } = await regexPostcheckReceipt(1, output, previousStage);
+  expect(result.status).toBe("FAIL");
+  expect(detail?.regex_budget_diagnostic).toEqual({ status: "UNKNOWN", producer_rc: 1 });
+ }
+});
+
+test("POSTCHECKREGEX1 malformed candidate detail cannot break or leak through the receipt", () => {
+ const report = postcheckShapedReport("FAIL", "FAIL");
+ const stage: FullTestReport["stages"]["regex-budget"] = { status: "FAIL", producer_rc: 1, duration_ms: 20 };
+ report.stages["regex-budget"] = stage;
+ const project = (diagnostic: unknown) => {
+  // Target-owned JSON arrives across a release boundary and runKitPostcheck does not validate this optional field.
+  Object.assign(stage, { regex_budget_diagnostic: diagnostic });
+  const result = judgeKitPostcheck(report, { identityKnown: true, changed: false });
+  expect(result.status).toBe("FAIL");
+  const detail = kitPostcheckDetail(result, ["/fixture/operator-home"]);
+  return detail && "status" in detail ? detail.regex_budget_diagnostic : null;
+ };
+ const base = { status: "OBSERVED", gate_verdict: "FAIL", producer_rc: 1, reference: clampReference,
+  named: [{ rule: "lint-rule", condition_index: 0, code: "NO_REQUIRED_LITERAL_PROBE" }], named_total: 1 };
+ expect(project({ ...base, reference: null })).toEqual({ status: "UNKNOWN", producer_rc: 1 });
+ expect(project({ ...base, named: Array(9).fill(base.named[0]), named_total: 9 })).toEqual({ status: "UNKNOWN", producer_rc: 1 });
+ expect(project({ ...base, raw_report: "/fixture/operator-home", reference: { ...base.reference, file: "/fixture/operator-home" } })).toEqual(base);
+});
+
+test("POSTCHECKREGEX1 rc75 clamp stays DEFERRED and retains the reference separately", async () => {
+ const stdout = "REGEX-BUDGET: INCONCLUSIVE REFERENCE_RATIO_ABOVE_CLAMP (reference ratio 13.48 exceeds 8)\n"
+  + regexJson({ status: "INCONCLUSIVE", reference: clampReference, measurements: [], lint_violations: [] });
+ const { result, verdict, detail } = await regexPostcheckReceipt(75, stdout);
+ expect(result.status).toBe("DEFERRED");
+ expect(verdict).toEqual({ status: "DEFERRED", exitCode: 3 });
+ expect(detail?.deferred_stages).toEqual(["regex-budget"]);
+ expect(detail?.regex_budget_diagnostic).toEqual({
+  status: "OBSERVED", gate_verdict: "INCONCLUSIVE", producer_rc: 75, reference: clampReference, named: [], named_total: 0,
+ });
 });
 
 // A later edit to the activated binary or link defeats post-image-based undo.

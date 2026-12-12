@@ -36,10 +36,17 @@ export function isPostcheckProfile(env: Record<string, string | undefined> = pro
 	const root = env.OMP_KIT_POSTCHECK_STATE_ROOT;
 	return root !== undefined && root !== "";
 }
+export type RegexBudgetDiagnostic =
+ | { status: "UNKNOWN"; producer_rc: number | null }
+ | { status: "OBSERVED"; producer_rc: 1 | 75; gate_verdict: "FAIL" | "INCONCLUSIVE";
+  reference: { status: "OK" | "FAIL" | "INCONCLUSIVE"; reason: string | null; ratio: number | null };
+  named: { rule: string; condition_index: number; code: string }[]; named_total: number };
+
 export type FullStage = {
  /** DEFERRED: `omp-kit heavy` refused admission (RESOURCE_DEFERRED, rc 75), so the stage never judged anything. */
  status: "PASS" | "FAIL" | "NOT_RUN" | "DEFERRED"; producer_rc: number | null; duration_ms: number | null; reason?: string;
  output?: { stdout_chars: number; stdout_head?: string; stdout_tail: string; stderr_tail: string };
+ regex_budget_diagnostic?: RegexBudgetDiagnostic;
 };
 export type FullTestProducerArtifacts = { directory: string; stdout_path: string; stderr_path: string };
 export type FullTestProducer = { producer_rc: number | null; stdout: string; stderr: string; artifacts: FullTestProducerArtifacts | null; artifact_error: string | null; result_ref: FullTestResultReference };
@@ -445,6 +452,107 @@ function compareReleaseSnapshots(before: string | null, after: string | null): F
  return { unchanged: before === after, complete: true };
 }
 
+const REGEX_BUDGET_NAMED_LIMIT = 8;
+const REGEX_BUDGET_REPORT_LIMIT = 4 * 1024 * 1024;
+const REGEX_BUDGET_REPORT_PREFIX = "JSON_REPORT=";
+const REGEX_BUDGET_BANNER = /^REGEX-BUDGET: (FAIL|INCONCLUSIVE)(?: ([A-Z][A-Z0-9_]{0,63}) \(.*\))?$/;
+const DIAGNOSTIC_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const RULE_BASENAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/;
+const conditionIndex = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+function diagnosticRecord(value: unknown): Record<string, unknown> | undefined {
+ return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function diagnosticCode(value: unknown): string | null {
+ return typeof value === "string" && DIAGNOSTIC_CODE.test(value) ? value : null;
+}
+
+/** The updater may be reading another release's report. Keep only the recognized, bounded projection. */
+export function receiptRegexBudgetDiagnostic(value: unknown, producer_rc: number | null, roots: readonly string[]): RegexBudgetDiagnostic {
+ const unknown = { status: "UNKNOWN", producer_rc } as const;
+ const diagnostic = diagnosticRecord(value);
+ const verdict = diagnostic?.gate_verdict;
+ if (diagnostic?.status !== "OBSERVED" || diagnostic.producer_rc !== producer_rc ||
+  !((producer_rc === 1 && verdict === "FAIL") || (producer_rc === 75 && verdict === "INCONCLUSIVE"))) return unknown;
+ const reference = diagnosticRecord(diagnostic.reference);
+ const status = reference?.status, ratio = reference?.ratio;
+ if (status !== "OK" && status !== "FAIL" && status !== "INCONCLUSIVE") return unknown;
+ const reason = diagnosticCode(reference?.reason);
+ if (status === "OK" ? reference?.reason !== null : reason === null) return unknown;
+ if (status === "FAIL" ? ratio !== null : typeof ratio !== "number" || !Number.isFinite(ratio) || ratio <= 0) return unknown;
+ const total = diagnostic.named_total;
+ if (!conditionIndex(total) || !Array.isArray(diagnostic.named) ||
+  diagnostic.named.length !== Math.min(total, REGEX_BUDGET_NAMED_LIMIT)) return unknown;
+ const named: Extract<RegexBudgetDiagnostic, { status: "OBSERVED" }>["named"] = [];
+ for (const value of diagnostic.named) {
+  const row = diagnosticRecord(value), code = diagnosticCode(row?.code);
+  if (typeof row?.rule !== "string" || !conditionIndex(row.condition_index) || !code) return unknown;
+  named.push({ rule: RULE_BASENAME.test(row.rule) ? redactFullTestText(row.rule, roots) : "<redacted>",
+   condition_index: row.condition_index, code });
+ }
+ return { status: "OBSERVED", producer_rc, gate_verdict: verdict,
+  reference: { status, reason, ratio: typeof ratio === "number" ? ratio : null }, named, named_total: total };
+}
+
+/** Project only the producer banner and its one complete JSON report between this stage's start and exit. */
+function regexBudgetDiagnostic(lines: readonly string[], start: number, end: number, rc: number): RegexBudgetDiagnostic {
+ const unknown = { status: "UNKNOWN", producer_rc: rc } as const;
+ if (start < 0 || (rc !== 1 && rc !== 75)) return unknown;
+ let banner: RegExpExecArray | null = null;
+ let rawReport: string | undefined;
+ for (let i = start; i < end; i++) {
+  const line = lines[i]!;
+  if (line.startsWith("REGEX-BUDGET: ")) {
+   if (banner || !(banner = REGEX_BUDGET_BANNER.exec(line))) return unknown;
+  } else if (line.startsWith(REGEX_BUDGET_REPORT_PREFIX)) {
+   if (!banner || rawReport !== undefined || line.length > REGEX_BUDGET_REPORT_LIMIT) return unknown;
+   rawReport = line;
+  }
+ }
+ const verdict = rc === 1 ? "FAIL" : "INCONCLUSIVE";
+ if (banner?.[1] !== verdict || rawReport === undefined) return unknown;
+ let report: Record<string, unknown> | undefined;
+ try { report = diagnosticRecord(JSON.parse(rawReport.slice(REGEX_BUDGET_REPORT_PREFIX.length))); }
+ catch { return unknown; }
+ if (report?.status !== verdict || !Array.isArray(report.measurements) || !Array.isArray(report.lint_violations)) return unknown;
+ const reference = diagnosticRecord(report.reference);
+ const status = reference?.status;
+ if (status !== "OK" && status !== "FAIL" && status !== "INCONCLUSIVE") return unknown;
+ const ratio = reference?.ratio;
+ const reason = diagnosticCode(reference?.reason);
+ if (status === "FAIL" ? ratio !== null : typeof ratio !== "number" || !Number.isFinite(ratio) || ratio <= 0) return unknown;
+ if (status === "OK" ? reference?.reason !== undefined : reason === null) return unknown;
+ const trackingReason = (section: unknown) => diagnosticCode(diagnosticRecord(diagnosticRecord(section)?.tracking)?.reason);
+ const bannerReason = verdict === "FAIL" ? (status === "FAIL" ? reason : null)
+  : status === "INCONCLUSIVE" ? reason : trackingReason(report.stream) ?? trackingReason(report.write_edit);
+ if ((banner[2] ?? null) !== bannerReason) return unknown;
+
+ const named: Extract<RegexBudgetDiagnostic, { status: "OBSERVED" }>["named"] = [];
+ let namedTotal = 0;
+ const add = (row: Record<string, unknown> | undefined, failure: unknown): boolean => {
+  const rule = row?.rule, condition = row?.condition_index, code = diagnosticCode(failure);
+  if (typeof rule !== "string" || !rule || !conditionIndex(condition) || !code) return false;
+  namedTotal++;
+  if (named.length < REGEX_BUDGET_NAMED_LIMIT) named.push({
+   rule: RULE_BASENAME.test(rule) ? redactFullTestText(rule, []) : "<redacted>",
+   condition_index: condition, code,
+  });
+  return true;
+ };
+ for (const value of report.measurements) {
+  const row = diagnosticRecord(value);
+  if (!Array.isArray(row?.failures)) return unknown;
+  for (const failure of row.failures) if (!add(row, diagnosticRecord(failure)?.code)) return unknown;
+ }
+ for (const value of report.lint_violations) {
+  const row = diagnosticRecord(value);
+  if (!add(row, row?.code)) return unknown;
+ }
+ return { status: "OBSERVED", producer_rc: rc, gate_verdict: verdict,
+  reference: { status, reason, ratio: typeof ratio === "number" ? ratio : null }, named, named_total: namedTotal };
+}
+
 /**
  * Parse exactly the ordered live rows shipped by the selected release; a passing shell rc alone is insufficient.
  * The installed kit validates the TARGET release's ladder during an update, so a stage name this version does not
@@ -482,7 +590,10 @@ export function classifyLadder(result: BundledRunResult, ids: readonly string[],
  // KITUPDATELOAD1: the failed stage's own evidence lines, so a postcheck failure names the failing scenario
  // (`FAIL  <id> :: <verdict>`) or the regex-budget stream summary instead of a bare producer rc.
  let evidence: string[] = [];
- for (const line of lines) {
+ let regexStageStart = -1;
+ for (let index = 0; index < lines.length; index++) {
+  const line = lines[index]!;
+  if (line.startsWith("OMP_KIT_STAGE_START name=")) regexStageStart = line === "OMP_KIT_STAGE_START name=regex-budget" ? index + 1 : -1;
   const match = /^(GREEN|RED)\s+(\S+) producer_rc=(\d+)(?: duration_ms=(\d+))?(?:\s|$)/.exec(line);
   if (!match) continue;
   const name = match[2]!;
@@ -508,6 +619,7 @@ export function classifyLadder(result: BundledRunResult, ids: readonly string[],
    let deferral: string | null = null;
    let slowHost: string | null = null;
    if (match[1] === "RED") {
+    if (name === "regex-budget") stages[name].regex_budget_diagnostic = regexBudgetDiagnostic(lines, regexStageStart, index, Number(match[3]));
     const marker = `OMP_KIT_STAGE_START name=${name}\n`;
     const start = output.stdout.startsWith(marker) ? 0 : output.stdout.indexOf("\n" + marker);
     if (start < 0) {
