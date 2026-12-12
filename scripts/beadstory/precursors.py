@@ -145,7 +145,7 @@ class TemporalIndex:
     artifact at a time, so a defect scored at time t sees exactly the artifacts that existed before t.
     """
 
-    def __init__(self, artifacts: list[dict]) -> None:
+    def __init__(self, artifacts: list[dict], *, rarity: bool = False) -> None:
         self.entries = sorted(units(artifacts), key=lambda unit: (epoch(when(unit.get("at", ""))), unit["kind"], unit["id"]))
         self.terms = [terms(entry) for entry in self.entries]
         self.lengths = [sum(bag.values()) or 1 for bag in self.terms]
@@ -154,9 +154,9 @@ class TemporalIndex:
         self.document_frequency: Counter = Counter()
         self.total_length = 0
         self.count = 0
-        self.idf: dict[str, float] = {}
         self.files: dict[str, list[int]] = defaultdict(list)
         self.commits_of_bead: dict[str, list[int]] = defaultdict(list)
+        self.rarity = rarity
 
     def advance(self, before: datetime) -> None:
         limit = epoch(before)
@@ -173,22 +173,25 @@ class TemporalIndex:
             self.total_length += self.lengths[position]
             self.count += 1
             self.cursor += 1
-        total = self.count or 1
-        self.idf = {term: math.log(1 + (total - frequency + 0.5) / (frequency + 0.5))
-                    for term, frequency in self.document_frequency.items()}
+        # No idf table here. A term's idf depends on its document frequency AND the corpus size, and the
+        # size changes on every advance, so any cached table has to be rebuilt per advance: that was 60M
+        # logarithms a round (ARCVELOCITY1). `rank` computes the statistic for the query's own terms only.
 
     def rank(self, query: Counter, k: int, terms_max: int = 32) -> list[tuple[float, dict, list[str]]]:
         scores: dict[int, float] = {}
         matched: dict[int, list[str]] = {}
         average = (self.total_length / self.count) if self.count else 1.0
-        for term in sorted(query, key=lambda token: (-self.idf.get(token, 0.0), token))[:terms_max]:
-            idf = self.idf.get(term)
-            if not idf:
-                continue
+        total = self.count or 1
+        # The classic BM25 idf, for the query's terms only: identical to a whole-vocabulary table, at a cost
+        # bounded by the query rather than by every word the corpus has ever carried.
+        idf = {term: math.log(1 + (total - self.document_frequency[term] + 0.5) / (self.document_frequency[term] + 0.5))
+               for term in query if self.document_frequency.get(term)}
+        for term in sorted(idf, key=lambda token: (-idf[token], token))[:terms_max]:
+            idf_term = idf[term]
             weight = query[term]
             for position, frequency in self.postings.get(term, ()):
                 denominator = frequency + K1 * (1 - B + B * self.lengths[position] / average)
-                contribution = idf * weight * frequency * (K1 + 1) / denominator
+                contribution = idf_term * weight * frequency * (K1 + 1) / denominator
                 if position in scores:
                     scores[position] += contribution
                     matched[position].append(term)
@@ -196,7 +199,7 @@ class TemporalIndex:
                     scores[position] = contribution
                     matched[position] = [term]
         ordered = sorted(scores.items(), key=lambda row: (-row[1], self.entries[row[0]]["id"]))
-        return [(score, self.entries[position], sorted(matched[position], key=lambda token: (-self.idf.get(token, 0.0), token))[:6])
+        return [(score, self.entries[position], sorted(matched[position], key=lambda token: (-idf[token], token))[:6])
                 for position, score in ordered[:k]]
 
     def dep_rank(self, bead_ids: list[str], k: int) -> list[tuple[float, dict, list[str]]]:
@@ -219,11 +222,25 @@ class TemporalIndex:
 
     def graph_rank(self, paths: set[str], k: int) -> list[tuple[float, dict, list[str]]]:
         """Earlier artifacts that touched the paths the bead NAMES IN ITS OWN TEXT - not the paths its fix
-        later touched, which would hand over the answer."""
-        scores: dict[int, int] = defaultdict(int)
+        later touched, which would hand over the answer.
+
+        DEFAULT: every named path votes once per posting, equal counts. This is the landed behaviour.
+
+        OPT-IN (`rarity=True`, `--rarity`): each path votes in proportion to how rare it is as a place to have
+        worked, so one artifact in a specific file outranks one that touched three popular ones.
+
+        Why it is not the default: measured on one frozen story with the `discovered-from` leg already in the
+        fusion (cohort identical, 297 scored defects) it buys recall@10 0.407 -> 0.418 and gives up recall@1
+        0.138 -> 0.131 and MRR 0.211 -> 0.206. A one-bead answer reads rank 1, so the default keeps the top
+        rank and the experiment stays behind a flag. The earlier favourable result (recall@10 0.285 -> 0.309
+        with recall@1 also up) was measured before the dep leg existed and no longer describes this ranker.
+        """
+        scores: dict[int, float] = defaultdict(float)
         for path in paths:
-            for position in self.files.get(path, ()):
-                scores[position] += 1
+            postings = self.files.get(path, ())
+            weight = 1.0 / (1.0 + len(postings)) if self.rarity else 1.0
+            for position in postings:
+                scores[position] += weight
         ordered = sorted(scores.items(), key=lambda row: (-row[1], -epoch(when(self.entries[row[0]].get("at", ""))), self.entries[row[0]]["id"]))
         return [(float(score), self.entries[position], sorted(paths)[:6]) for position, score in ordered[:k]]
 
@@ -311,7 +328,11 @@ class Index:
                 for artifact_id, score in ordered]
 
 
-PATH_LIKE = re.compile(r"\b([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,6})\b")
+# A leading dot is part of the path, not punctuation: `\b` after `/.` began the match at `github`, so every
+# bead that cited `.github/workflows/...` or `.omp/...` had its path mangled into one the repository does
+# not have, and the named-path leg silently lost those beads (measured: 649 of 897 defects named a path
+# before this fix; the dot-dirs were not among them).
+PATH_LIKE = re.compile(r"(?<![\w/])(?:\./)?(\.?[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,6})")
 
 
 def described_paths(artifact: dict, known: set[str]) -> set[str]:
@@ -327,10 +348,12 @@ def described_paths(artifact: dict, known: set[str]) -> set[str]:
         if candidate in known:
             resolved.add(candidate)
             continue
-        for path in known:
-            if path.endswith("/" + candidate):
-                resolved.add(path)
-                break
+        # Every real path that ends with the cited suffix, not the first one found: `known` is a set of 3,847
+        # strings, so "the first match" was whichever the process's string hash happened to yield first. That
+        # made two runs of the same corpus disagree on a card's paths (measured: 3 of 5,172 cards differed
+        # between two runs, all of them through this loop). Resolving to all matches is deterministic and
+        # loses nothing: the bead really does name that suffix, and more than one file really does carry it.
+        resolved.update(path for path in known if path.endswith("/" + candidate))
     return resolved
 
 
@@ -510,6 +533,10 @@ def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--signals", type=Path, default=Path("signals.jsonl"))
     parser.add_argument("--evaluate", action="store_true")
     parser.add_argument("--arc", action="store_true", help="print the distilled arc: rework families, hot files")
+    parser.add_argument("--rarity", action="store_true",
+                        help="--evaluate only: weight each named path by how rare it is. Measured as a trade "
+                             "(recall@10 up, recall@1 down), so it is not the default. --explain accepts "
+                             "this flag and ignores it; the production index stays equal-count")
     parser.add_argument("--explain", default=None, help="artifact id, e.g. ompkit-y6j5k.2 or a commit sha")
     parser.add_argument("--k", type=int, default=5)
     parser.add_argument("--json", action="store_true")
@@ -521,9 +548,11 @@ def _main(argv: list[str] | None = None) -> int:
             return 2
     artifacts = load(options.story)
     by_id = {artifact["id"]: artifact for artifact in artifacts}
-    index = Index(artifacts)
 
     if options.explain:
+        # Built here, not before the branch: the whole-corpus index tokenizes every artifact and is only ever
+        # read by --explain. --evaluate and --arc use the temporal index, which builds its own (ARCVELOCITY1).
+        index = Index(artifacts)
         artifact = by_id.get(options.explain)
         if artifact is None:
             print(f"beadstory: no artifact {options.explain}", file=sys.stderr)
@@ -561,7 +590,7 @@ def _main(argv: list[str] | None = None) -> int:
     # is defined as the earlier commit that touched the defect's own files, so handing those files to the
     # ranker hands it the answer. Its production use stays available through --explain and is reported
     # separately as unmeasured.
-    temporal = TemporalIndex(artifacts)
+    temporal = TemporalIndex(artifacts, rarity=options.rarity)
     found.sort(key=lambda row: epoch(row["at"]))
     hits = {1: 0, 5: 0, 10: 0}
     reciprocal = 0.0
