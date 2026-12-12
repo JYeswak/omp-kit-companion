@@ -3,15 +3,21 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFile
 import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { reapVerdictFixtureWorkers } from "./release-verdict-fixture.ts";
 
 // AFFECTED-SCAN: scripts/release-verdict-start.py
 const root = resolve(import.meta.dir, "../..");
 const scratch = ownedTmp("post-push-debounce").path;
-afterAll(cleanupAllOwnedTmp);
+const verdictRepos = new Set<string>();
+afterAll(async () => {
+	await reapVerdictFixtureWorkers(verdictRepos);
+	cleanupAllOwnedTmp();
+});
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 async function fixture(name: string) {
 	const work = join(scratch, name), repo = join(work, "repo"), origin = join(work, "origin.git");
 	mkdirSync(join(repo, "scripts"), { recursive: true });
+	verdictRepos.add(repo);
 	const bin = join(work, "bin");
 	mkdirSync(bin);
 	// This checks the scheduler with a bounded stub verdict, not host resource admission.
