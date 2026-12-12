@@ -6359,7 +6359,7 @@ type OwnedScratchMetadata = Pick<OwnedScratchRow, "dir" | "label" | "state" | "b
 
 /**
  * The caller's own scratch dirs across the scratch roots (ompkit-774u.15 C): those whose owner record names the caller's
- * agent and a session it holds, or the caller's exact pid. Read-only; a dir
+ * agent and a session it holds, or, for a caller not naming a session, the caller's exact pid. Read-only; a dir
  * the owner already released is listed as released, a hold as held until its
  * expiry. Dirs of other owners and ancestor/sibling seats never appear.
  * SCRATCHSIBLING1: a dir that records its creator is the creator's alone. The seat's main session also inherits the
@@ -6369,7 +6369,10 @@ type OwnedScratchMetadata = Pick<OwnedScratchRow, "dir" | "label" | "state" | "b
 function disposalOwnerMatches(owner: ScratchOwner, deps: InspectDeps): boolean {
 	// Disposal accounting is exact-seat ownership, not process ancestry. A child
 	// seat must never be charged for a parent or sibling's scratch.
-	if (owner.pid === process.pid) return true;
+	const caller = deps.callerSeat ? deps.callerSeat() : callerSeat(deps.run);
+	// A spawned census PID can collide with an old PID-only marker. It does
+	// not attest ownership by the OMP session named in the query.
+	if (caller.own === undefined && owner.pid === process.pid) return true;
 	const seat = heldSeat(owner, deps);
 	if (seat === null) return false;
 	const creator = owner.creatorSession;
