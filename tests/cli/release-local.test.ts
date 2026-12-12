@@ -431,6 +431,7 @@ const buildFixtureScript = `${stagePrelude}
 ROOT=$2; SRC="$WORK/src"
 export WORK ROOT
 SHIP=(${packageTargets.join(" ")})
+PREPARED_RUN=''
 PACKAGE_PENDING=0
 CHILD=''
 UNLOCKED=0
@@ -479,6 +480,37 @@ printf '{"filename":"%s","sha256":"%s"}\\n' "$filename" "$sha"
 	const env = { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH ?? ""}`, PACK_MODE: mode };
 	return { tmp, work, native: ["/bin/bash", "-c", buildFixtureScript, "release-pack", work, ROOT], env };
 }
+
+test("RELEASEPREP1 sends the same prepared bytes to the signer’s build paths without packaging again", async () => {
+	const tmp = ownedTmp("release-prepared-build", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") });
+	const work = realpathSync(tmp.path);
+	try {
+		mkdirSync(join(work, "build"));
+		const assets: Record<string, { filename: string; sha256: string }> = {};
+		for (const platform of packageTargets) {
+			const archive = `omp-kit-v0.0.0-${platform}.tar.gz`;
+			const bytes = `prepared archive from ${platform}\n`;
+			const dir = join(work, "prepared", platform);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, archive), bytes);
+			assets[platform] = { filename: archive, sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") };
+		}
+		const index = JSON.stringify({ assets, schema_version: 1, source_tag: "v0.0.0", version: "0.0.0" }) + "\n";
+		writeFileSync(join(work, "prepared", "release-index.json"), index);
+		const result = await runFixtureAsync(["bash", "-c", `${stagePrelude}
+PREPARED_RUN=42
+SHIP=(${packageTargets.join(" ")})
+${unsignedBuild}
+`, "release-prepared-build", work], { cwd: work, env: gitFixtureEnv(work), floor_s: 10 });
+		expect(result.rc, new TextDecoder().decode(result.stderr)).toBe(0);
+		expect(readFileSync(join(work, "unsigned", "release-index.json"), "utf8")).toBe(index);
+		for (const platform of packageTargets) {
+			const actual = readFileSync(join(work, "build", platform, assets[platform]!.filename));
+			expect(new Bun.CryptoHasher("sha256").update(actual).digest("hex")).toBe(assets[platform]!.sha256);
+		}
+		expect(readdirSync(join(work, "prepared"))).toEqual([]);
+	} finally { tmp.cleanup(); }
+}, fixtureDeadlineS(20) * 1_000);
 
 test("RELPACKFANOUT1-overlap starts every platform before the join and writes one ordered index", async () => {
 	const { tmp, work, native, env } = packageFanoutFixture("overlap");

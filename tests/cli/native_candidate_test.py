@@ -15,6 +15,7 @@ import types
 import unittest
 import tarfile
 import unittest.mock
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -115,6 +116,114 @@ class PreparedAssetsTests(unittest.TestCase):
                 output.write(b"plant")
             with self.assertRaisesRegex(ValueError, "archive SHA-256 mismatch"):
                 assets()
+
+
+class AdoptingPreparedAssetsTests(unittest.TestCase):
+    def test_adoption_keeps_exact_bytes_and_refuses_partial_changed_or_stale_attempt(self):
+        repo, run_id, version, source = "JYeswak/omp-kit-companion", "42", "1.2.3", "a" * 40
+        tree, base, base_tag = "b" * 40, "c" * 40, "v1.2.2"
+        workflow = ".github/workflows/release-prep.yml"
+        artifacts, blobs, expected = [], {}, {}
+
+        def json_bytes(data):
+            return json.dumps(data).encode()
+
+        def zip_artifact(name, contents):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                for filename, content in contents.items():
+                    bundle.writestr(filename, content)
+            data = stream.getvalue()
+            artifact = {"name": name, "id": len(artifacts) + 1, "expired": False,
+                        "workflow_run": {"id": 42, "head_sha": source}, "created_at": "2026-12-12T12:01:00Z",
+                        "size_in_bytes": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+            blobs[artifact["id"]] = data
+            return artifact
+
+        assets = {}
+        for platform in RELEASE_PLATFORMS:
+            platform_os, arch, libc = platform.split("-")
+            filename = f"omp-kit-v{version}-{platform}.tar.gz"
+            archive = f"sealed bytes for {platform}\n".encode()
+            asset = {"filename": filename, "os": platform_os, "arch": arch, "libc": libc,
+                     "sha256": hashlib.sha256(archive).hexdigest(), "manifest_sha256": "d" * 64}
+            assets[platform] = asset
+            archive_files = {filename: archive, "asset.json": json_bytes(asset)}
+            artifacts.append(zip_artifact(f"candidate-{platform}-attempt-2", archive_files))
+            expected.update({f"{platform}/{key}": value for key, value in archive_files.items()})
+        proofs = {"release-index.json": json_bytes({"schema_version": 1, "version": version,
+                                                   "source_tag": f"v{version}", "assets": assets}),
+                  "release-notes.md": b"exact approved notes", "rule-gate.json": b'{"status":"PASS"}',
+                  "rule-selftest.stdout": b"exact passing selftest"}
+        descriptor = {"schema_version": 1, "status": "PREPARED_UNSIGNED", "publication": "NOT_AUTHORIZED",
+                      "rule_proof_subject": "SOURCE_TREE", "source_sha": source, "source_tree": tree,
+                      "version": version, "base_tag": base_tag, "base_commit": base,
+                      "producer": {"repository": repo, "workflow_ref": f"{repo}/{workflow}@refs/heads/main",
+                                   "run_id": run_id, "run_attempt": "2"},
+                      "packaging_inputs": {"verified_bun": (ROOT / ".bun-version").read_text().strip(),
+                                           "omp_minimum_pin": MINIMUM},
+                      "sha256": {name: hashlib.sha256(data).hexdigest() for name, data in proofs.items()}}
+        proofs["prepared-release.json"] = json_bytes(descriptor)
+        artifacts.append(zip_artifact("prepared-unsigned-release-attempt-2", proofs))
+        expected.update(proofs)
+        run = {"id": 42, "path": workflow, "event": "workflow_dispatch", "head_branch": "main",
+               "head_sha": source, "status": "completed", "conclusion": "success", "run_attempt": 2,
+               "run_started_at": "2026-12-12T12:00:00Z", "updated_at": "2026-12-12T12:02:00Z",
+               "repository": {"full_name": repo}, "head_repository": {"full_name": repo}}
+        scratch = ROOT / "var" / "agent-tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with owned_tmp("adopting-prepared-assets", root=str(scratch)) as work:
+            wire = Path(work) / "wire"
+            wire.mkdir()
+            # Only emulate the provider CLI. Run the actual bounded subprocess and ZIP/digest judges.
+            helper = wire / "gh"
+            helper.write_text(f"#!/bin/sh\nid=${{2%/zip}}\nexec cat '{wire}'/\"${{id##*/}}\"\n", encoding="utf-8")
+            helper.chmod(0o700)
+            for artifact_id, data in blobs.items():
+                (wire / str(artifact_id)).write_bytes(data)
+
+            def adopt(name, rows, latest=run, **changes):
+                entry = types.SimpleNamespace(repository=repo, run_id=run_id, version=version, source_sha=source,
+                                              source_tree=tree, base_tag=base_tag, base_commit=base,
+                                              checkout=str(ROOT), out=str(Path(work) / name))
+                vars(entry).update(changes)
+                listing = {"total_count": len(rows), "artifacts": rows}
+                with unittest.mock.patch.dict(os.environ, {"PATH": str(wire) + os.pathsep + os.environ["PATH"]}), \
+                        unittest.mock.patch.object(native_candidate, "_api", side_effect=[run, listing]), \
+                        unittest.mock.patch.dict(native_candidate._current_attempt.__globals__,
+                                                 {"_api": lambda *_args: latest}), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(native_candidate.adopt_prepared(entry), 0)
+                return {str(path.relative_to(entry.out)): path.read_bytes()
+                        for path in Path(entry.out).rglob("*") if path.is_file()}
+
+            self.assertEqual(adopt("accepted", artifacts), expected)
+            with self.assertRaisesRegex(ValueError, "missing or ambiguous"):
+                adopt("missing", artifacts[1:])
+            with self.assertRaisesRegex(ValueError, "descriptor"):
+                adopt("different-tree", artifacts, source_tree="e" * 40)
+            with self.assertRaisesRegex(ValueError, "descriptor"):
+                adopt("different-base", artifacts, base_commit="e" * 40)
+            failed_gate = b'{"status":"FAIL"}'
+            failed_descriptor = {**descriptor, "sha256": {
+                **descriptor["sha256"], "rule-gate.json": hashlib.sha256(failed_gate).hexdigest()
+            }}
+            failed = zip_artifact(artifacts[-1]["name"], {
+                **proofs, "rule-gate.json": failed_gate, "prepared-release.json": json_bytes(failed_descriptor)
+            })
+            (wire / str(failed["id"])).write_bytes(blobs[failed["id"]])
+            with self.assertRaisesRegex(ValueError, "source proofs"):
+                adopt("sealed-but-red-rule", [*artifacts[:-1], failed])
+            with self.assertRaisesRegex(ValueError, "different/running/failed"):
+                adopt("rerun-race", artifacts, {**run, "run_attempt": 3, "status": "in_progress"})
+            with self.assertRaisesRegex(ValueError, "provider digest"):
+                adopt("changed-zip", [{**artifacts[0], "digest": "sha256:" + "f" * 64}, *artifacts[1:]])
+            filename = assets[RELEASE_PLATFORMS[0]]["filename"]
+            altered = zip_artifact(artifacts[0]["name"],
+                                   {filename: b"changed package", "asset.json": expected[f"{RELEASE_PLATFORMS[0]}/asset.json"]})
+            (wire / str(altered["id"])).write_bytes(blobs[altered["id"]])
+            with self.assertRaisesRegex(ValueError, "archive differs"):
+                adopt("changed-package", [altered, *artifacts[1:]])
 
 
 class CandidateReceiptTests(unittest.TestCase):
