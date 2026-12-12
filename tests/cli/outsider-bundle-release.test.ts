@@ -15,14 +15,13 @@ const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("he
 const baseNames = ["SHA256SUMS", "release-index.json", ...archives];
 const source = "a".repeat(40);
 
-async function releaseFixture(wrongExisting: boolean, earlier?: "workflow" | "ref", retry?: "exact" | "wrong-ref") {
+async function releaseFixture(wrongExisting: boolean, earlier?: "workflow" | "ref", retry?: "exact" | "wrong-ref", wrongSpdx = false) {
 	const scratch = ownedTmp("outsider-bundle-release");
 	try {
 		const work = scratch.path;
 		const home = join(work, "home");
-		const dist = join(work, "dist");
-		mkdirSync(home);
-		mkdirSync(dist);
+		const dist = join(work, "dist"), sboms = join(work, "sbom"), retainedSboms = join(work, "retained");
+		for (const dir of [home, dist, sboms, retainedSboms]) mkdirSync(dir);
 		symlinkSync(join(root, "scripts"), join(work, "scripts"));
 		if (retry) symlinkSync(join(root, "installer"), join(work, "installer"));
 		const digestByName: Record<string, string> = {};
@@ -37,6 +36,20 @@ async function releaseFixture(wrongExisting: boolean, earlier?: "workflow" | "re
 		}
 		const desired = { ...digestByName };
 		for (let i = 0; i < archives.length; i++) desired[siblings[i]!] = `sha256:${sha(Buffer.from(bundles[digestByName[archives[i]!]!]!))}`;
+		const sbomNames = ship.map(platform => `sbom-${platform}.spdx.json`);
+		const sbomBytes = (name: string, created: string) => Buffer.from(JSON.stringify({
+			spdxVersion: "SPDX-2.3", SPDXID: "SPDXRef-DOCUMENT", name, creationInfo: { created },
+		}));
+		for (const name of sbomNames) {
+			const raw = sbomBytes(name, "2000-01-01T00:00:00Z");
+			writeFileSync(join(sboms, name), raw);
+			desired[name] = `sha256:${sha(raw)}`;
+		}
+		if (wrongSpdx) {
+			const name = sbomNames[0]!, raw = sbomBytes("different-inventory", "2000-01-01T00:00:00Z");
+			writeFileSync(join(retainedSboms, name), raw);
+			digestByName[name] = `sha256:${sha(raw)}`;
+		}
 		// Exact existing bytes are a resumable draft; differing bytes cannot be silently replaced.
 		if (wrongExisting) digestByName[siblings[0]!] = `sha256:${"9".repeat(64)}`;
 		const state = join(work, "draft.json");
@@ -51,8 +64,18 @@ args = sys.argv[1:]
 state = Path(${JSON.stringify(state)})
 if args[:2] == ["release", "view"]:
     assert args[2:5] == ["v${version}", "--repo", "${repo}"]
-    print(json.dumps({"tagName":"v${version}", "isDraft":not state.with_name("published").exists(),
+    is_public = state.with_name("published").exists()
+    print(json.dumps({"tagName":"v${version}", "isDraft":not is_public, "databaseId":32, "isImmutable":is_public,
         "assets":[{"name":n,"digest":d} for n,d in json.loads(state.read_text()).items()]}))
+elif args[:2] == ["release", "download"]:
+    assert args[2:6] == ["v${version}", "--repo", "${repo}", "--pattern"]
+    assert args[7] == "--output"
+    raw = (Path(${JSON.stringify(retainedSboms)}) / args[6]).read_bytes()
+    if args[8] == "-":
+        sys.stdout.buffer.write(raw)
+    else:
+        assert args[8] == "retained.spdx.json" and state.with_name("published").exists()
+        Path(args[8]).write_bytes(raw)
 elif args[:2] == ["release", "upload"]:
     assert args[2:5] == ["v${version}", "--repo", "${repo}"] and "--clobber" not in args
     assets = json.loads(state.read_text())
@@ -61,7 +84,10 @@ elif args[:2] == ["release", "upload"]:
         assert not state.with_name("publish-intent").exists()
         path = Path(name)
         assert path.name not in assets
-        uploads[path.name] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+        raw = path.read_bytes()
+        uploads[path.name] = "sha256:" + hashlib.sha256(raw).hexdigest()
+        if path.name.endswith(".spdx.json"):
+            (Path(${JSON.stringify(retainedSboms)}) / path.name).write_bytes(raw)
     Path(${JSON.stringify(log)}).write_text(json.dumps(uploads))
     state.write_text(json.dumps({**assets, **uploads}))
 elif args[:2] == ["release", "edit"]:
@@ -177,9 +203,11 @@ print("${source}\\trefs/tags/v${version}")
 			const stderr = outcome.stderr.toString();
 			console.log(`producer rc=${outcome.rc}\n${stdout}${stderr}`);
 			expect(outcome.truncated).toBe(false);
-			if (wrongExisting) {
+			if (wrongExisting || wrongSpdx) {
 				expect(outcome.rc).toBe(4);
-				expect(stderr).toContain(`RELEASE_SIBLING_REFUSED: existing draft signature differs (not replaced): ${siblings[0]}`);
+				const conflict = wrongSpdx ? `existing draft SPDX differs (not replaced): ${sbomNames[0]}` :
+					`existing draft signature differs (not replaced): ${siblings[0]}`;
+				expect(stderr).toContain(`RELEASE_SIBLING_REFUSED: ${conflict}`);
 				expect(stdout).not.toContain("RELEASE_SIBLINGS_VERIFIED");
 				expect(stdout).not.toContain("PUBLISH_INTENT");
 				expect(existsSync(join(work, "publish-intent"))).toBe(false);
@@ -190,11 +218,18 @@ print("${source}\\trefs/tags/v${version}")
 				expect(stdout).toContain(`RELEASE_SIBLINGS_VERIFIED ${siblings.join(" ")}`);
 				expect(stdout).toContain(`PUBLISH_INTENT v${version}`);
 				expect(readFileSync(join(work, "publish-intent"), "utf8")).toBe(`PUBLISH_INTENT v${version}`);
-				expect(JSON.parse(readFileSync(log, "utf8"))).toEqual(Object.fromEntries(siblings.map(name => [name, desired[name]])));
+				expect(JSON.parse(readFileSync(log, "utf8"))).toEqual(Object.fromEntries([...siblings, ...sbomNames].map(name => [name, desired[name]])));
 				expect(JSON.parse(readFileSync(state, "utf8"))).toEqual(desired);
 				for (const name of [...baseNames, ...siblings]) expect(`sha256:${sha(readFileSync(join(dist, name)))}`).toBe(desired[name]!);
-				const resumed = await runFixtureAsync(args, { cwd: work, env, floor_s: 20 });
+				const subjectReceipt = JSON.stringify(ship.map((platform, index) => ({
+					platform, archive: archives[index], archive_digest: desired[archives[index]!], sbom_digest: desired[sbomNames[index]!],
+				})));
+				expect(stdout).toContain(`DRAFT_SPDX_RETAINED ${subjectReceipt}`);
+				for (const name of sbomNames) writeFileSync(join(sboms, name), sbomBytes(name, "2000-01-01T00:00:01Z"));
+				const resumed = await runFixtureAsync([...args.slice(0, -3), "--retain-spdx", sboms, ...ship], { cwd: work, env, floor_s: 20 });
 				expect(resumed.rc, resumed.stderr.toString()).toBe(0); // the GH fixture refuses uploads over existing keys
+				expect(resumed.stdout.toString()).toContain(`DRAFT_SPDX_RETAINED ${subjectReceipt}`);
+				for (const name of sbomNames) expect(`sha256:${sha(readFileSync(join(retainedSboms, name)))}`).toBe(desired[name]!);
 				writeFileSync(join(work, "published"), "");
 				const verify = [...args.slice(0, -4), "--verify-siblings", ...ship];
 				const first = join(dist, siblings[0]!);
@@ -213,17 +248,42 @@ print("${source}\\trefs/tags/v${version}")
 				const publicControl = await runFixtureAsync(verify, { cwd: work, env, floor_s: 20 });
 				expect(publicControl.rc, publicControl.stderr.toString()).toBe(0);
 				console.log(`public readback (verified set) rc=${publicControl.rc}\n${publicControl.stdout}${publicControl.stderr}`);
+				const readRetained = workflow.jobs["attest-spdx"]?.steps[0]?.run;
+				if (!readRetained) throw new Error("a separate hosted job must read the retained SPDX by exact release identity");
+				const name = sbomNames[0]!;
+				const jq = Bun.which("jq"), sha256sum = Bun.which("sha256sum");
+				if (!jq || !sha256sum) throw new Error("hosted SPDX fixture requires jq and sha256sum");
+				symlinkSync(jq, join(work, "jq"));
+				symlinkSync(sha256sum, join(work, "sha256sum"));
+				const spdxEnv = { ...env, VERSION: version, GITHUB_REF: `refs/tags/v${version}`, GITHUB_REPOSITORY: repo,
+					ARCHIVE: archives[0]!, ARCHIVE_DIGEST: desired[archives[0]!]!, SBOM: name, SBOM_DIGEST: desired[name]!, RELEASE_ID: "32" };
+				const wrongRelease = await runFixtureAsync(["/bin/bash", "-c", readRetained], {
+					cwd: work, env: { ...spdxEnv, RELEASE_ID: "31" }, floor_s: 20,
+				});
+				expect(wrongRelease.rc).toBe(1);
+				expect(existsSync(join(work, "retained.spdx.json"))).toBe(false);
+				const exactRead = await runFixtureAsync(["/bin/bash", "-c", readRetained], { cwd: work, env: spdxEnv, floor_s: 20 });
+				expect(exactRead.rc, exactRead.stderr.toString()).toBe(0);
+				expect(`sha256:${sha(readFileSync(join(work, "retained.spdx.json")))}`).toBe(desired[name]!);
+				writeFileSync(join(retainedSboms, name), "mismatched download");
+				const corruptRead = await runFixtureAsync(["/bin/bash", "-c", readRetained], { cwd: work, env: spdxEnv, floor_s: 20 });
+				expect(corruptRead.rc).toBe(1);
+				expect(corruptRead.stdout.toString()).toContain("retained.spdx.json: FAILED");
 			}
 		} finally { authority.stop(true); }
 	} finally { scratch.cleanup(); }
 }
 
-test("HB-P1 attaches only verified archive siblings before publish", async () => {
+test("HB-P1 exact-spdx-asset attaches verified siblings and retains original SPDX bytes on retry", async () => {
 	await releaseFixture(false);
 }, fixtureDeadlineS(25) * 1000);
 
 test("HB-N1 wrong existing bundle blocks publish without replacement", async () => {
 	await releaseFixture(true);
+}, fixtureDeadlineS(25) * 1000);
+
+test("exact-spdx-asset refuses same-name different inventory before publication without replacement", async () => {
+	await releaseFixture(false, undefined, undefined, true);
 }, fixtureDeadlineS(25) * 1000);
 
 test("HB-MIXED selects only verified exact-tag release-workflow bundles", async () => {
@@ -237,4 +297,93 @@ test("draft provenance retry reuses an exact signed index and all archive bundle
 
 test("draft provenance retry refuses an otherwise valid index signed from the wrong ref", async () => {
 	await releaseFixture(false, undefined, "wrong-ref");
+}, fixtureDeadlineS(25) * 1000);
+
+test("exact-spdx-asset: a valid signature does not bless different same-name hosted bytes", async () => {
+	const scratch = ownedTmp("exact-spdx-attachment");
+	try {
+		const home = join(scratch.path, "home"), dist = join(scratch.path, "dist"), sboms = join(scratch.path, "sbom");
+		for (const dir of [home, dist, sboms]) mkdirSync(dir);
+		const attest = "https://spdx.dev/Document/v2.3";
+		const assets: Record<string, string> = {};
+		const statements: Record<string, object> = {};
+		for (const [index, platform] of ship.entries()) {
+			const archive = archives[index]!;
+			writeFileSync(join(dist, archive), `archive:${platform}\n`);
+			const archiveSha = sha(readFileSync(join(dist, archive)));
+			const doc = { spdxVersion: "SPDX-2.3", SPDXID: "SPDXRef-DOCUMENT", name: platform };
+			const name = `sbom-${platform}.spdx.json`;
+			writeFileSync(join(sboms, name), `${JSON.stringify(doc, null, 2)}\n`);
+			assets[archive] = `sha256:${archiveSha}`;
+			assets[name] = `sha256:${sha(readFileSync(join(sboms, name)))}`;
+			statements[archive] = { predicateType: attest, predicate: doc, subject: [{ name: archive, digest: { sha256: archiveSha } }] };
+		}
+		const state = join(scratch.path, "fixture.json");
+		writeFileSync(state, JSON.stringify({ assets, statements }));
+		writeFileSync(join(scratch.path, "gh"), `#!/usr/bin/env python3
+import json,os,sys
+from pathlib import Path
+args = sys.argv[1:]
+fixture = json.loads(Path(os.environ["FIXTURE_JSON"]).read_text())
+case = os.environ["BAD_SPDX"]
+assert args[args.index("--repo") + 1] == "${repo}"
+if args[:2] == ["release", "view"]:
+    assert args[2] == "v${version}"
+    is_public = case in ("exact-public", "wrong-release-id", "mutable-public")
+    assert ("databaseId" in args[args.index("--json") + 1]) == is_public
+    if case == "hosted-digest":
+        fixture["assets"]["sbom-darwin-arm64-none.spdx.json"] = "sha256:" + "f" * 64
+    print(json.dumps({"tagName":"v${version}", "isDraft":not is_public,
+        "databaseId":31 if case == "wrong-release-id" else 32, "isImmutable":case != "mutable-public",
+        "assets":[{"name": name, "digest": digest} for name, digest in fixture["assets"].items()]}))
+elif args[:2] == ["attestation", "verify"]:
+    if case == "provider-unavailable":
+        sys.exit(1)
+    for flag, value in {
+        "--source-digest":"${source}", "--source-ref":"refs/tags/v${version}",
+        "--signer-workflow":"${repo}/.github/workflows/release.yml",
+        "--hostname":"github.com",
+        "--cert-oidc-issuer":"https://token.actions.githubusercontent.com",
+        "--predicate-type":"${attest}", "--format":"json",
+        "--jq":"map(.verificationResult.statement)",
+    }.items():
+        assert args[args.index(flag) + 1] == value, flag
+    statement = fixture["statements"][Path(args[2]).name]
+    if case == "predicate-content":
+        statement["predicate"]["name"] = "different-document"
+    if case == "subject-digest":
+        statement["subject"][0]["digest"]["sha256"] = "f" * 64
+    if case == "subject-name":
+        statement["subject"][0]["name"] = "unrelated-archive.tar.gz"
+    print(json.dumps([statement]))
+else:
+    raise AssertionError("verification must not upload or publish")
+`, { mode: 0o700 });
+		const args = [Bun.which("python3")!, join(root, "scripts/release-public-verify.py"), "--public", dist,
+			"--source", root, "--version", version, "--repo", repo, "--source-digest", source];
+		for (const [caseName, publicRelease, rc, text] of [
+			["exact", false, 0, "DRAFT_SPDX_VERIFIED"], ["exact-public", true, 0, "PUBLIC_SPDX_VERIFIED"],
+			["hosted-digest", false, 4, "hosted SPDX digest differs"],
+			["wrong-release-id", true, 4, "public release ID or immutability differs"],
+			["mutable-public", true, 4, "public release ID or immutability differs"],
+			["predicate-content", false, 4, "no exact signed SPDX predicate"],
+			["subject-digest", false, 4, "no exact signed SPDX predicate"],
+			["subject-name", false, 4, "no exact signed SPDX predicate"],
+			["provider-unavailable", false, 3, "DRAFT_SPDX_UNKNOWN"],
+		] as const) {
+			const mode = publicRelease ? ["--verify-public-spdx", sboms, "--release-id", "32"] : ["--verify-draft-spdx", sboms];
+			const result = await runFixtureAsync([...args, ...mode, ...ship], { cwd: scratch.path, env: {
+				HOME: home, TMPDIR: scratch.path, PATH: `${scratch.path}:/usr/bin:/bin`, FIXTURE_JSON: state, BAD_SPDX: caseName,
+			}, floor_s: 20 });
+			expect(result.rc, result.stderr.toString()).toBe(rc);
+			expect(result.stdout.toString() + result.stderr.toString()).toContain(text);
+			if (rc === 0) expect(JSON.parse(result.stdout.toString().slice(text.length + 1)))
+				.toEqual(Object.fromEntries(Object.entries(assets).filter(([name]) => name.endsWith(".spdx.json"))));
+		}
+		const legacy = await runFixtureAsync([...args, ...ship], {
+			cwd: scratch.path, env: { HOME: home, TMPDIR: scratch.path }, floor_s: 20,
+		});
+		expect(legacy.rc).toBe(2);
+		expect(legacy.stderr.toString()).toContain("--source-digest is only accepted with --verify-draft-spdx");
+	} finally { scratch.cleanup(); }
 }, fixtureDeadlineS(25) * 1000);
