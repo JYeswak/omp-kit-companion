@@ -84,6 +84,9 @@ case "$command" in
 			if [ ! -f "$1" ]; then set -- "$host"/work/run-*/git.tar; suffix=; fi
 			[ "$#" -eq 1 ] && [ -f "$1" ] || exit 42
 			dir=$(dirname "$1")
+			if [ "$target" = "$FIXTURE_OCCUPIED_GIT" ]; then
+				mkdir "$dir/git" && printf '%s\n' keeper >"$dir/git/keeper" || exit "$?"
+			fi
 			cp "$dir/files.list" "$host/files.list" 2>/dev/null || true
 			cp "$dir/../plan.json" "$host/plan.json" 2>/dev/null || true
 			# SHARDWIREGIT1: the wire is the Git bundle and the judge closure; the candidate arrives as a digest.
@@ -103,7 +106,7 @@ case "$command" in
 			# The judged file set and pins are what the fixture wrote (the archive is built from them), so
 			# each planted store is a depth-1 fetch of a real commit, not a synthetic one. The retar keeps
 			# the production layout (a top-level .git dir): a flat tar of the git dir's contents would fail
-			# the worker's rename step before any proof runs, and the tests would pass for that wrong reason.
+			# while unpacking on the worker, before any proof runs, and the tests would pass for that wrong reason.
 			if [ "$target" = "$FIXTURE_FOREIGN_COMMIT" ] || [ "$target" = "$FIXTURE_WRONG_TREE" ]; then
 				commit=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' "$host/plan.json") || exit "$?"
 				head=$(cat "$host/parent.commit") || exit "$?"
@@ -807,6 +810,22 @@ test("SHARDSAMERECOVER1: a malformed recovered terminal cannot swallow a sibling
 	expect(await requirePass(f)).toEqual({ rc: 1, out: "MISS" });
 }, CASE_MS);
 
+test("SHARDGITSTAGE1: an occupied Git destination is not changed or started", async () => {
+	const f = await fixture("phase-occupied-git");
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_OCCUPIED_GIT: WORKER_1 }, phaseJudge(f));
+	const host = join(f.dir, "hosts", WORKER_1);
+	const attempts = readdirSync(join(host, "work")).filter(name => name.startsWith("run-"));
+	expect(attempts).toHaveLength(1);
+	const attempt = join(host, "work", attempts[0]!);
+	expect(readdirSync(join(attempt, "git"))).toEqual(["keeper"]);
+	expect(readFileSync(join(attempt, "git", "keeper"), "utf8")).toBe("keeper\n");
+	expect(existsSync(join(attempt, "state"))).toBe(false);
+	expect(existsSync(join(host, "terminal.json"))).toBe(false);
+	expect(existsSync(join(f.dir, "hosts", WORKER_2, "terminal.json"))).toBe(true);
+	expect(run.rc, run.out).toBe(1);
+	expect((await requirePass(f)).out).toBe("MISS");
+}, CASE_MS);
+
 test("SHARDWIREZIP1: a damaged compressed candidate never starts the worker judge", async () => {
 	const f = await fixture("phase-bad-gzip");
 	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_BAD_GZIP: WORKER_1 });
@@ -844,8 +863,7 @@ test("SHARDWIREGIT1: a well-formed bundle that lacks the judged commit never sta
 	// The control that makes this proof meaningful: the transport shipped the judged commit's parent and
 	// its own git archived that store cleanly (it writes this marker), so the store is not corrupt — the
 	// refusal is the foreign request, never a broken bundle. Any of the worker's Git steps would reject
-	// the absent commit; the commit-existence proof fires first, before STARTED. A `.git`-named copy is
-	// not readable here: the worker renames the shipped directory itself.
+	// the absent commit; the commit-existence proof fires first, before STARTED.
 	expect(existsSync(join(f.dir, "hosts", WORKER_1, "store-archivable"))).toBe(true);
 	expect(run.rc, run.out).toBe(1);
 	expect(run.out).toContain(`INCOMPLETE shard ${WORKER_1}`);

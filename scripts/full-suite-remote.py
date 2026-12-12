@@ -302,10 +302,8 @@ WRITE_STATE = "python3 -c " + shlex.quote(TRANSITION) + ' "$d" '
 WORKER_CLOCK = "python3 -c " + shlex.quote("import time; print(time.monotonic_ns())")
 START = ('set -eu; ' + ATTEMPT_CHECK + UNSTARTED + '[ -f "$d/uploaded" ]; '
          'clock=$(' + WORKER_CLOCK + '); [ "$6" -gt "$clock" ] || exit 24; '
-         'mkdir "$d/a" "$d/judge"; tar -xzf "$d/git.tar.gz" -C "$d"; '
-         # Git ignores a directory named .git in a parent that has no .git of its own, so the bundle is
-         # renamed to a plain directory first and every command below names it explicitly.
-         'cp -R "$d/.git" "$d/git.next" || exit 23; mv "$d/git.next" "$d/git" || exit 23; rm -rf "$d/.git" || exit 23; '
+         # Extract the shipped .git member into a new, explicitly named Git directory without a second copy.
+         'mkdir "$d/a" "$d/judge" "$d/git"; tar -xzf "$d/git.tar.gz" -C "$d/git" --strip-components=1 .git; '
          # START holds $1=run id, $3=commit, $9=tree, $10=archive digest; the materialize program is handed
          # exactly those four values as its own $1..$4.
          + MATERIALIZE_CALL + ' "$1" "$3" "$9" "${10}" || exit 23; '
