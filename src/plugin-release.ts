@@ -1,12 +1,13 @@
 // doctor --scope plugin_release (FLEETUPG1, ompkit-v66l.22): the kit plugin
 // each OMP profile LINKS against the latest PUBLISHED release, and the version
-// each running seat LOADED. A seat loads its profile's plugin once, at start, so
-// a seat started before the link last changed still runs the previous release.
+// each running seat LOADED. Profile link timestamps describe installation only;
+// only a Kit activation receipt bound to the current journal and process proves load.
 // Read-only. No reachable release list gives UNKNOWN, never CURRENT.
 import { spawnSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { Finding } from "./diagnostics.ts";
+import { readKitLoad, type KitLoadReceipt } from "./kit-load-receipt.ts";
 
 export type ReleaseVerdict = "CURRENT" | "STALE" | "UNKNOWN";
 export type PluginLink = { profile: string; path: string; target: string | null; version: string | null; linkedAtMs: number | null };
@@ -17,6 +18,7 @@ export interface PluginReleaseIo {
 	links(): PluginLink[];
 	/** Running omp processes; null when the process table cannot be read. */
 	seats(): OmpSeat[] | null;
+	load?(pid: number): KitLoadReceipt | null;
 }
 
 const VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
@@ -47,16 +49,17 @@ export function inspectPluginRelease(io: PluginReleaseIo): Finding {
 		verdict: link.target === null ? "STALE" as ReleaseVerdict : linkVerdict(link.version, latest),
 		...(link.target === null ? { reason: "plugin link is missing or broken" } : {}),
 	}));
-	const byProfile = new Map(links.map((link) => [link.profile, link]));
 	const seatList = io.seats();
 	const seats = (seatList ?? []).map((seat) => {
-		const link = byProfile.get(seat.profile);
 		const base = { pid: seat.pid, profile: seat.profile, started_at: new Date(seat.startedAtMs).toISOString() };
-		if (!link || link.target === null || link.version === null || link.linkedAtMs === null)
-			return { ...base, loaded: null, verdict: "UNKNOWN" as ReleaseVerdict, reason: "profile has no readable plugin link" };
-		if (seat.startedAtMs < link.linkedAtMs)
-			return { ...base, loaded: null, loaded_before: link.version, linked_at: new Date(link.linkedAtMs).toISOString(), verdict: "STALE" as ReleaseVerdict, reason: `started before the link moved to ${link.version}` };
-		return { ...base, loaded: link.version, verdict: linkVerdict(link.version, latest) };
+		const load = io.load?.(seat.pid);
+		if (!load || load.pid !== seat.pid)
+			return { ...base, loaded: null, verdict: "UNKNOWN" as ReleaseVerdict, reason: "no current Kit activation receipt" };
+		const order = latest === null ? null : compareVersions(load.version, latest);
+		const verdict: ReleaseVerdict = order === 0 ? "CURRENT" : order === -1 ? "STALE" : "UNKNOWN";
+		return { ...base, loaded: load.version, verdict,
+			session_file: load.sessionFile, activation_id: load.activationId, activated_at_ms: load.activatedAtMs,
+			bundle_sha256: load.bundleSha256, process_start: load.processStart };
 	});
 	const staleProfiles = profiles.filter((row) => row.verdict === "STALE").map((row) => row.profile);
 	const staleSeats = seats.filter((row) => row.verdict === "STALE").map((row) => row.pid);
@@ -70,9 +73,10 @@ export function inspectPluginRelease(io: PluginReleaseIo): Finding {
 	const action = staleProfiles.length
 		? "Run omp-kit apply plugin --apply --yes --profiles all --include-default, then restart seats at an idle boundary."
 		: staleSeats.length ? "Restart the STALE seats at an idle boundary so they load the linked release."
-			: unknown ? "Rerun with gh authenticated and online; a release that cannot be read is never CURRENT." : "No action required.";
+			: unknown ? "Check the published release and each seat's activation receipt. A link or process timestamp does not prove load." : "No action required.";
 	return { component: "plugin_release", status, reason, recommended_action: action,
-		evidence: { latest_published: latest, profiles, seats, stale_profiles: staleProfiles, stale_seats: staleSeats } };
+		evidence: { latest_published: latest, profiles, seats, stale_profiles: staleProfiles, stale_seats: staleSeats,
+			process_census: "observed-only" } };
 }
 
 function readLink(profile: string, path: string): PluginLink {
@@ -99,6 +103,22 @@ export function seatProfile(args: string): string {
 	return PROFILE_FLAG.exec(args)?.[1] ?? PROFILE_PATH.exec(args)?.[1] ?? "default";
 }
 
+function runningOmpSeats(env: NodeJS.ProcessEnv): OmpSeat[] | null {
+	const result = spawnSync("ps", ["-axo", "pid=,lstart=,args="], { encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: { ...env, LC_ALL: "C" } });
+	if (result.status !== 0) return null;
+	const seats: OmpSeat[] = [];
+	for (const line of (result.stdout ?? "").split("\n")) {
+		const match = /^\s*(\d+)\s+(\w{3} \w{3}\s+\d+ \d\d:\d\d:\d\d \d{4})\s+(\S+)(.*)$/.exec(line);
+		if (!match) continue;
+		const executable = match[3]!;
+		if (basename(executable) !== "omp" && !(VERSION.test(basename(executable)) &&
+			basename(dirname(executable)) === "versions" && basename(dirname(dirname(executable))) === "omp")) continue;
+		const startedAtMs = new Date(match[2]!).getTime();
+		if (Number.isFinite(startedAtMs)) seats.push({ pid: Number(match[1]), startedAtMs, profile: seatProfile(match[4]!) });
+	}
+	return seats;
+}
+
 export function livePluginReleaseIo(home: string, env: NodeJS.ProcessEnv = process.env): PluginReleaseIo {
 	return {
 		latestPublished: () => {
@@ -118,18 +138,8 @@ export function livePluginReleaseIo(home: string, env: NodeJS.ProcessEnv = proce
 			}
 			return rows;
 		},
-		seats: () => {
-			const result = spawnSync("ps", ["-axo", "pid=,lstart=,args="], { encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: { ...env, LC_ALL: "C" } });
-			if (result.status !== 0) return null;
-			const seats: OmpSeat[] = [];
-			for (const line of (result.stdout ?? "").split("\n")) {
-				const match = /^\s*(\d+)\s+(\w{3} \w{3}\s+\d+ \d\d:\d\d:\d\d \d{4})\s+(\S+)(.*)$/.exec(line);
-				if (!match || basename(match[3]!) !== "omp") continue;
-				const startedAtMs = new Date(match[2]!).getTime();
-				if (Number.isFinite(startedAtMs)) seats.push({ pid: Number(match[1]), startedAtMs, profile: seatProfile(match[4]!) });
-			}
-			return seats;
-		},
+		load: pid => readKitLoad(home, pid),
+		seats: () => runningOmpSeats(env),
 	};
 }
 
