@@ -1270,6 +1270,12 @@ fi
 
 # Both push modes wake the reconciler. After the first request is settled,
 # the second must not start the same exact commit again.
+rv_owned_repo=$vrepro
+reap_relfast_workers() {
+	[ -n "$rv_owned_repo" ] || return 0
+	bun "$KITREPO/tests/cli/release-verdict-fixture.ts" "$TMP" "$rv_owned_repo"
+}
+kitlib_tmp_atexit 'reap_relfast_workers' || return 1
 git init --bare -q --template= "$TMP/relfast-origin.git"
 git -C "$vrepro" remote add origin "$TMP/relfast-origin.git"
 git -C "$vrepro" push -q origin HEAD:refs/heads/main
@@ -1348,6 +1354,13 @@ else
 	fail=$((fail + 1)); printf 'FAIL relfast1-explicit-optout-schedules-nothing rc=%s log=%s\n' "$rc" "$(cat "$rv_optout_log")"
 fi
 export PRE_PUSH_FULL_SUITE=push
+
+if reap_relfast_workers; then
+	rv_owned_repo=
+else
+	fail=$((fail + 1))
+	printf 'FAIL relfast1-detached-worker-cleanup\n'
+fi
 
 [ "${1:-}" != --relfast ] || return 0
 

@@ -8,8 +8,13 @@ import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 import { exactParentSetup, expectUnpublished } from "./land-exact-parent.helpers.ts";
 import { cliPath, command, commandEnvironment, git, remoteHead, repoRoot, responseCode, stringEnvironment } from "./private-index-land.helpers.ts";
+import { reapVerdictFixtureWorkers } from "./release-verdict-fixture.ts";
 
-afterAll(cleanupAllOwnedTmp);
+const verdictRepos = new Set<string>();
+afterAll(async () => {
+	await reapVerdictFixtureWorkers(verdictRepos);
+	cleanupAllOwnedTmp();
+});
 const kit = resolve(import.meta.dir, "../..");
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
 type Wake = { rc: number | null; read: () => string };
@@ -22,6 +27,7 @@ function fixture(plant?: { path: string; from: string; to: string }) {
 	const dir = ownedTmp("land-qualification").path;
 	const work = join(dir, "work"), origin = join(dir, "origin.git"), bin = join(dir, "bin"), store = join(dir, "store");
 	mkdirSync(work); mkdirSync(bin); mkdirSync(store);
+	verdictRepos.add(work);
 	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
 		GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CEILING_DIRECTORIES: dir,
 		XDG_CONFIG_HOME: join(dir, "config"), XDG_STATE_HOME: join(dir, "state"), TMPDIR: dir,
@@ -341,6 +347,7 @@ const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
 function qualificationFixture(mode: "pass" | "red" | "missing", inline = false) {
 	const f = exactParentSetup(null, quickAdmission);
+	verdictRepos.add(f.work);
 	const state = join(f.work, ".git", "omp-kit");
 	const journal = join(state, "release-qualification", "requests-v1.sqlite3");
 	const log = join(state, "release-verdict.log");
