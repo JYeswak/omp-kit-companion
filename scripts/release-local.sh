@@ -232,10 +232,13 @@ stage() {
 }
 sha_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
 # Keep local network/verification work separable from GitHub's runner timings.
-SUBSTEP=''; SUBSTEP_T0=0
+SUBSTEP=''; SUBSTEP_T0=0; SUBSTEP_ELAPSED=0
 substep() {
 	local now; now=$(date +%s)
-	if [ -n "$SUBSTEP" ]; then say "substep $SUBSTEP took $((now - SUBSTEP_T0))s start=$SUBSTEP_T0 end=$now"; fi
+	if [ -n "$SUBSTEP" ]; then
+		SUBSTEP_ELAPSED=$((now - SUBSTEP_T0))
+		say "substep $SUBSTEP took ${SUBSTEP_ELAPSED}s start=$SUBSTEP_T0 end=$now"
+	fi
 	SUBSTEP=$1; SUBSTEP_T0=$now
 	[ -z "$SUBSTEP" ] || say "substep $SUBSTEP start=$now"
 }
@@ -744,10 +747,17 @@ bounded 300 python3 "$SRC/scripts/devid_release.py" verify --qualified-archive "
 	--qualified-index "$WORK/unsigned/release-index.json" --signed-archive "$WORK/out/$DARWIN" --version "$VERSION" \
 	--entitlements "$ENTITLEMENTS" --no-notarization >/dev/null || die "the signed archive does not verify"
 ditto -c -k --keepParent "$WORK/signed" "$WORK/notarize.zip"
+substep sign.notary-roundtrip
+notary_rc=0
 bounded 2100 xcrun notarytool submit "$WORK/notarize.zip" --keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN" --wait --timeout 30m \
-	--output-format json >"$WORK/notary.json" || true
+	--output-format json >"$WORK/notary.json" || notary_rc=$?
+substep ''
+NOTARY_ROUNDTRIP_SECONDS=$SUBSTEP_ELAPSED
 NOTARY_ID="$(jq -r '.id // ""' "$WORK/notary.json" 2>/dev/null || true)"
 NOTARY_STATUS="$(jq -r '.status // ""' "$WORK/notary.json" 2>/dev/null || true)"
+say "notary-roundtrip $(jq -cn --arg submission "$NOTARY_ID" --arg status "$NOTARY_STATUS" \
+	--argjson rc "$notary_rc" --argjson elapsed_s "$NOTARY_ROUNDTRIP_SECONDS" \
+	'{submission: (if $submission == "" then null else $submission end), status: (if $status == "" then null else $status end), rc: $rc, elapsed_s: $elapsed_s}')"
 if [ "$NOTARY_STATUS" != Accepted ]; then
 	[ -z "$NOTARY_ID" ] || bounded 300 xcrun notarytool log "$NOTARY_ID" --keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN" >&2 || true
 	die "notarization ended '${NOTARY_STATUS:-no status}' (submission ${NOTARY_ID:-none})"
@@ -805,11 +815,12 @@ receipt() {
 	python3 - "$STAGE_LOG" "$DIST/SHA256SUMS" "$phase" "$VERSION" "$SOURCE" "$BASE_TAG" "$NOTARY_ID" "$url" "$run_id" \
 		"$(( $(date +%s) - STARTED ))" "$RECEIPT_DIR/release-local-v$VERSION-$phase.json" "$TAG_PUSH_SECONDS" \
 		"${PUSH_STARTED:+$(( ${RELEASED_AT:-$(date +%s)} - ${PUSH_STARTED:-0} ))}" \
-		"$INSTALLED" "${PUSH_STARTED:+$(( $(date +%s) - ${PUSH_STARTED:-0} ))}" <<'PY'
+		"$INSTALLED" "${PUSH_STARTED:+$(( $(date +%s) - ${PUSH_STARTED:-0} ))}" "${NOTARY_ROUNDTRIP_SECONDS:-}" <<'PY'
 import json, sys
-stages, sums, phase, version, source, base, notary, url, run_id, total, out, tag_push_seconds, push_to_released, installed, push_to_endpoint = sys.argv[1:]
+stages, sums, phase, version, source, base, notary, url, run_id, total, out, tag_push_seconds, push_to_released, installed, push_to_endpoint, notary_seconds = sys.argv[1:]
 doc = {"schema_version": 1, "phase": phase, "version": version, "source_sha": source, "base_tag": base,
        "notarization_submission": notary, "release_url": url or None, "attest_run_id": run_id or None,
+       "notarization_roundtrip_seconds": int(notary_seconds) if notary_seconds else None,
        "sha256": {name: digest for digest, name in (line.split("  ", 1) for line in open(sums).read().splitlines())},
        "stage_seconds": {name: int(secs) for name, secs in (line.split() for line in open(stages).read().splitlines())},
        "total_seconds": int(total),
