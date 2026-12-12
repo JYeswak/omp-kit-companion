@@ -57,6 +57,8 @@ for index, name in enumerate(names):
     status.append(("RED " if name == red else "GREEN ") + "script-suite " + name)
 json.dump(rows, open(os.path.join(out, "rows.json"), "w"))
 json.dump([{"worker": "omp-suite@stub-1", "files": names}], open(os.path.join(out, "shards.json"), "w"))
+json.dump({"planned_bytes": 10240, "uploaded_bytes": 10240, "upload_attempts": 1},
+          open(os.path.join(out, "wire.json"), "w"))
 open(os.path.join(out, "status"), "w").write("".join(line + "\\n" for line in status))
 open(os.path.join(out, "remote.log"), "w").write("".join(
     ("RED stub-failing-test " + name if name == red else "ok " + name) + "\\n" for name in names))
