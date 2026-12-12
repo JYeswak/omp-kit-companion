@@ -17,9 +17,10 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
+
+import bounded
 
 SCHEMA = "beadstory.artifact.v1"
 TRAILER = re.compile(r"^Bead:\s*(.+)$", re.MULTILINE)
@@ -28,16 +29,10 @@ SPLIT_TRAILER = re.compile(r"[,;\s]+")
 
 
 def _git(repo: Path, *args: str) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        check=False,
-        timeout=300,
-        stdin=subprocess.DEVNULL,
-    )
+    result = bounded.run(["git", "-C", str(repo), *args], timeout=300)
     if result.returncode != 0:
-        raise SystemExit(f"beadstory: git {' '.join(args)} failed: {result.stderr.decode()[:400]}")
-    return result.stdout.decode("utf-8", "replace")
+        raise SystemExit(f"beadstory: git {' '.join(args)} failed: {bounded.stderr_text(result)[:400]}")
+    return bounded.text(result)
 
 
 def _bead_ids_from_message(body: str) -> tuple[list[str], str]:

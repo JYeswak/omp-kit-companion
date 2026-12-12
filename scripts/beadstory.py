@@ -13,17 +13,18 @@ entrypoint exists so a reviewer runs ONE command and gets ONE summary.
 from __future__ import annotations
 
 import argparse
-import subprocess
+import bounded
 import sys
 import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent / "beadstory"
+sys.path.insert(0, str(HERE))
 
 
 def stage(script: str, *args: str) -> int:
     started = time.perf_counter()
-    result = subprocess.run([sys.executable, str(HERE / script), *args], timeout=900, stdin=subprocess.DEVNULL)
+    result = bounded.run([sys.executable, str(HERE / script), *args], timeout=900)
     elapsed = time.perf_counter() - started
     print(f"beadstory: {script} exit={result.returncode} wall={elapsed:.2f}s", file=sys.stderr)
     return result.returncode

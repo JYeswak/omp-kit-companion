@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "beadstory"))
+import bounded  # noqa: E402
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "f@x", "GIT_COMMITTER_NAME": "Fixture",
            "GIT_COMMITTER_EMAIL": "f@x", "PATH": os.environ.get("PATH", "")}
@@ -47,9 +49,10 @@ def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
     merged = dict(GIT_ENV)
     if env:
         merged.update(env)
-    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
-                            env=merged, timeout=120, stdin=subprocess.DEVNULL)
-    return result.stdout.strip()
+    result = bounded.run(["git", "-C", str(repo), *args], timeout=120, env=merged)
+    if result.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {bounded.stderr_text(result)[:400]}")
+    return bounded.text(result).strip()
 
 
 def build(root: Path) -> dict[str, str]:

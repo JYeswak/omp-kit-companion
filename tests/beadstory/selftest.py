@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -22,6 +21,7 @@ SCRIPTS = REPO / "scripts" / "beadstory"
 sys.path.insert(0, str(HERE))
 
 import fixture  # noqa: E402
+import bounded  # noqa: E402
 
 FAILURES: list[str] = []
 
@@ -32,9 +32,8 @@ def check(name: str, condition: bool) -> None:
         FAILURES.append(name)
 
 
-def run(script: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, str(SCRIPTS / script), *args], capture_output=True, text=True,
-                   timeout=900, stdin=subprocess.DEVNULL)
+def run(script: str, *args: str):
+    return bounded.run([sys.executable, str(SCRIPTS / script), *args], timeout=900)
 
 
 def read_jsonl(path: Path) -> list[dict]:

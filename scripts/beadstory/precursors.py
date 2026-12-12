@@ -23,11 +23,12 @@ import hashlib
 import json
 import math
 import re
-import subprocess
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+
+import bounded
 
 SCHEMA = "beadstory.precursor.v1"
 # A supersede mention only counts when it names a bead: `Supersedes: DESCOPE1` is a word, not an edge.
@@ -322,18 +323,15 @@ def introducing_commit(repo: Path, path: str, exclude: set[str], cache: dict[str
     add, so it resolves to None and the artifact is honestly skipped rather than mislabelled.
     """
     if path not in cache:
-        result = subprocess.run(["git", "-C", str(repo), "log", "--diff-filter=A", "--format=%H", "--", path],
-                                capture_output=True, check=False, timeout=300, stdin=subprocess.DEVNULL)
-        lines = [line.strip() for line in result.stdout.decode("utf-8", "replace").splitlines()
-                 if line.strip()]
+        result = bounded.run(["git", "-C", str(repo), "log", "--diff-filter=A", "--format=%H", "--", path], timeout=300)
+        lines = [line.strip() for line in bounded.text(result).splitlines() if line.strip()]
         earliest = lines[-1] if lines else None
         cache[path] = earliest
     earliest = cache[path]
     if earliest is None or earliest not in exclude:
         return earliest
-    result = subprocess.run(["git", "-C", str(repo), "log", "--diff-filter=A", "--format=%H", "--", path],
-                            capture_output=True, check=False, timeout=300, stdin=subprocess.DEVNULL)
-    lines = [line.strip() for line in result.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+    result = bounded.run(["git", "-C", str(repo), "log", "--diff-filter=A", "--format=%H", "--", path], timeout=300)
+    lines = [line.strip() for line in bounded.text(result).splitlines() if line.strip()]
     for sha in reversed(lines):
         if sha not in exclude:
             return sha
@@ -370,9 +368,7 @@ class Repo:
         self._stamps: dict[str, str] | None = None
 
     def _git(self, *args: str) -> str:
-        result = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, check=False,
-                                timeout=300, stdin=subprocess.DEVNULL)
-        return result.stdout.decode("utf-8", "replace")
+        return bounded.text(bounded.run(["git", "-C", str(self.repo), *args], timeout=300))
 
     def additions(self) -> dict[str, list[str]]:
         if self._additions is None:
