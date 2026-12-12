@@ -1,5 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { tryPrivateLock } from "./kitlib/lock.ts";
+import { incarnationSync } from "./kitlib/proc.ts";
 import { runSync } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 
@@ -54,6 +56,17 @@ export function ompSourceCacheRoot(env: Record<string, string | undefined>): str
 	return env.HOME ? join(env.HOME, ".local", "opt", "omp-kit", "omp-src") : null;
 }
 
+export const OMP_SOURCE_STAGE_LABEL = "omp-source-stage";
+
+export function ompSourceStagingRoot(cacheRoot: string): string | null {
+	const stageRoot = join(resolve(cacheRoot), ".staging");
+	try {
+		const stat = lstatSync(stageRoot);
+		return stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o777) === 0o700 &&
+			stat.dev === statSync(cacheRoot).dev && realpathSync(stageRoot) === stageRoot ? stageRoot : null;
+	} catch { return null; }
+}
+
 function packageDir(versionDir: string): string {
 	return join(versionDir, "node_modules", ...PACKAGE_NAME.split("/"));
 }
@@ -96,13 +109,13 @@ export function cachedOmpPackage(version: string, env: Record<string, string | u
 }
 
 function defaultInstall(cwd: string, spec: string, env: Record<string, string | undefined>) {
-	// A killed kit must not retire a directory still used by Bun. The exec trampoline
-	// lends descriptor 3 to the package manager without adding a process or shell interpolation.
+	// A killed kit must not retire a directory still used by Bun. Pin extraction
+	// and the owned staging parent for the package manager's whole lifetime.
 	const extraction = ownedTmp("omp-source-extract", { autoCleanup: false });
 	try {
 		const result = runSync(["/bin/sh", "-c",
-			'exec 3< "$1" || exit 126; exec bun add "$2" --exact --ignore-scripts --cache-dir="$1/cache"',
-			"omp-source-extract", extraction.path, spec,
+			'exec 3< "$1" 4< "$3" || exit 126; exec bun add "$2" --exact --ignore-scripts --cache-dir="$1/cache"',
+			"omp-source-extract", extraction.path, spec, dirname(cwd),
 		], {
 			// product-deadline: keep the existing ten-minute bound for a cold registry install.
 			cwd, deadline_s: 600, env: { PATH: env.PATH ?? "", HOME: env.HOME ?? "", TMPDIR: extraction.path },
@@ -141,6 +154,37 @@ function prune(root: string, keep: string): void {
 	}
 }
 
+/** Serialize only publication, not downloads. A published winner is never removed by a contender. */
+function publishSource(staging: string, stageRoot: string, root: string, version: string, env: Record<string, string | undefined>): void {
+	const final = join(root, version);
+	const resource = { namespace: "omp-source-publish", path: stageRoot };
+	const options = { state_dir: stageRoot };
+	const deadline = performance.now() + 2_000;
+	let lock = tryPrivateLock(resource, options);
+	while (lock === null && performance.now() < deadline) {
+		Bun.sleepSync(10);
+		lock = tryPrivateLock(resource, options);
+	}
+	if (lock === null) throw new Error(`OMP_SOURCE_PUBLISH_BUSY: ${root}`);
+	try {
+		if (cachedOmpPackage(version, env)) return;
+		const invalid = join(dirname(staging), "invalid");
+		let displaced = false;
+		try {
+			renameSync(final, invalid);
+			displaced = true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+		try {
+			renameSync(staging, final);
+		} catch (error) {
+			if (displaced) renameSync(invalid, final);
+			throw error;
+		}
+	} finally { lock.release(); }
+}
+
 /**
  * Return the package root for exactly `version`, installing it into the cache when absent.
  * OMP_KIT_OMP_SRC_FETCH=0 stops installs only; an already verified entry is still served.
@@ -156,10 +200,16 @@ export function ensureOmpSource(version: string, env: Record<string, string | un
 	if (hit) return hit;
 	if (env.OMP_KIT_OMP_SRC_FETCH === "0") throw new Error("OMP source fetch is off (OMP_KIT_OMP_SRC_FETCH=0)");
 	mkdirSync(root, { recursive: true });
-	const staging = join(root, `.${version}.staging-${process.pid}`);
-	rmSync(staging, { recursive: true, force: true });
-	mkdirSync(staging, { recursive: true });
+	const canonicalRoot = realpathSync(root);
+	mkdirSync(join(canonicalRoot, ".staging"), { recursive: true, mode: 0o700 });
+	const stageRoot = ompSourceStagingRoot(canonicalRoot);
+	if (!stageRoot) throw new Error(`OMP_SOURCE_STAGING_UNSAFE: ${canonicalRoot}`);
+	const owner = incarnationSync(process.pid);
+	if (!owner) throw new Error("OMP_SOURCE_STAGING_OWNER_UNKNOWN: cannot identify this process");
+	const owned = ownedTmp(OMP_SOURCE_STAGE_LABEL, { root: stageRoot, autoCleanup: false, processStart: owner.start });
+	const staging = join(owned.path, "payload");
 	try {
+		mkdirSync(staging);
 		writeFileSync(join(staging, "package.json"), `${JSON.stringify({ name: "omp-kit-omp-src", private: true })}\n`);
 		const spec = `${PACKAGE_NAME}@${version}`;
 		const result = (deps.install ?? defaultInstall)(staging, spec, env);
@@ -187,12 +237,9 @@ export function ensureOmpSource(version: string, env: Record<string, string | un
 		if (!integrity) throw new Error(`bun.lock has no sha512 integrity for ${spec}`);
 		const receipt = { package: PACKAGE_NAME, version, integrity, installed_at: (deps.now ?? (() => new Date()))().toISOString(), installer: "bun add --exact --ignore-scripts" };
 		writeFileSync(join(staging, ".verified.json"), `${JSON.stringify(receipt, null, 1)}\n`);
-		const final = join(root, version);
-		rmSync(final, { recursive: true, force: true });
-		renameSync(staging, final);
-	} catch (error) {
-		rmSync(staging, { recursive: true, force: true });
-		throw error;
+		publishSource(staging, stageRoot, canonicalRoot, version, env);
+	} finally {
+		owned.cleanup();
 	}
 	prune(root, version);
 	const pkg = cachedOmpPackage(version, env);

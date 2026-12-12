@@ -18,6 +18,8 @@
  * owner field set: `process_start` would cost a `ps` spawn per dir, and the
  * reaper already treats a dead pid with an identity-free owner as reapable
  * and a live one as live unless the pid was reused after `created`.
+ * Producers that already read their exact incarnation can pass `processStart`
+ * to use the full process record instead of the legacy timestamp.
  *
  * `cleanup()` removes the tree and is a no-op the second time. If removal
  * fails (a 0555 dir inside, as installs make `releases/<v>`), every real dir
@@ -187,7 +189,7 @@ function ownerRepo(): string {
 	}
 }
 
-export function ownedTmp(label: string, opts: { root?: string; bead?: string; autoCleanup?: boolean } = {}): OwnedTmp {
+export function ownedTmp(label: string, opts: { root?: string; bead?: string; autoCleanup?: boolean; processStart?: string } = {}): OwnedTmp {
 	if (typeof label !== "string" || !LABEL_PATTERN.test(label)) throw new Error(`kitlib tmp: label '${String(label)}' is invalid; want ^[a-z0-9][a-z0-9-]{0,47}$`);
 	if (opts.bead !== undefined && !BEAD_PATTERN.test(opts.bead)) throw new Error(`kitlib tmp: bead '${opts.bead}' is invalid; want 1-64 chars of A-Za-z0-9._-`);
 	// Only the default root moves: an explicit root is a promise the dir is created exactly
@@ -208,7 +210,10 @@ export function ownedTmp(label: string, opts: { root?: string; bead?: string; au
 		}
 	}
 	if (autoCleanup) liveDirs.add(path);
-	const lines = [`pid=${process.pid}`, `label=${label}`, `repo=${ownerRepo()}`, `created=${new Date().toISOString()}`];
+	const created = new Date().toISOString();
+	const lines = [`pid=${process.pid}`, `label=${label}`, `repo=${ownerRepo()}`];
+	if (opts.processStart === undefined) lines.push(`created=${created}`);
+	else lines.push(`process_start=${opts.processStart}`, `created_at=${created}`, `argv0=${process.execPath}`);
 	if (opts.bead !== undefined) lines.push(`bead=${opts.bead}`);
 	try {
 		chmodSync(path, 0o700);

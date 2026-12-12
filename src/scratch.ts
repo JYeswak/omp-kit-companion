@@ -11,6 +11,7 @@ import { loadFactor } from "./kitlib/load.ts";
 import { runSync } from "./kitlib/run.ts";
 import { runSyncToFile } from "./kitlib/run-file-sink.ts";
 import { ownedTmpRoot } from "./kitlib/tmp.ts";
+import { OMP_SOURCE_STAGE_LABEL, ompSourceCacheRoot, ompSourceStagingRoot } from "./omp-source-cache.ts";
 import { previewText } from "../extensions/secret-output-guard.ts";
 
 /**
@@ -1530,7 +1531,7 @@ const QUARANTINE_ENTRY_SUFFIX = /\.q-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2
  * private-dir shape, and a `.owner` whose label and pid are the name's. `owner` is the record the caller already
  * read; null reads and parses `.owner` here. `name` defaults to the dir's own name.
  */
-export function kitlibTmpProblem(dir: string, owner: ScratchOwner | null = null, name: string = basename(dir)): string | null {
+export function kitlibTmpProblem(dir: string, owner: ScratchOwner | null = null, name: string = basename(dir), requireIncarnation = false): string | null {
 	const match = KITLIB_TMP_NAME.exec(name);
 	if (match === null) return "kitlib-name-mismatch";
 	const shape = privateWorkDirProblem(dir);
@@ -1544,6 +1545,7 @@ export function kitlibTmpProblem(dir: string, owner: ScratchOwner | null = null,
 	}
 	if (record.label !== match[1]) return "kitlib-owner-label-mismatch";
 	if (String(record.pid) !== match[2]) return "kitlib-owner-pid-mismatch";
+	if (requireIncarnation && !hasProcessIdentity(record)) return "kitlib-owner-identity-incomplete";
 	return null;
 }
 
@@ -1598,9 +1600,62 @@ function gateWorkDirProblem(dir: string): string | null {
 	return null;
 }
 
+/** Resolve cache aliases one component at a time. realpath could open a path on a refused mount before returning it. */
+function readableCachePath(cache: string): string | null {
+	if (!isAbsolute(cache)) return null;
+	let directory: string = sep;
+	let links = 0;
+	const pending = cache.split(sep).reverse();
+	while (pending.length > 0) {
+		const part = pending.pop();
+		if (!part || part === ".") continue;
+		if (part === "..") { directory = dirname(directory); continue; }
+		const next = join(directory, part);
+		if (underBlockedMount(next)) return null;
+		const info = lstatSync(next);
+		if (info.isSymbolicLink()) {
+			if (++links > 40) return null;
+			const target = readlinkSync(next);
+			if (isAbsolute(target)) directory = sep;
+			for (const component of target.split(sep).reverse()) pending.push(component);
+		} else if (info.isDirectory()) {
+			directory = next;
+		} else return null;
+	}
+	return directory;
+}
+
+/** Narrow registration: only a cache's private staging area, never the cache itself or its historical siblings. */
+function sourceStageRoots(home: string | undefined): string[] {
+	const standard = ompSourceCacheRoot({ HOME: home });
+	const configured = process.env.OMP_KIT_OMP_SRC_CACHE;
+	const roots = new Set<string>();
+	for (const cache of [standard, configured]) {
+		if (!cache || underBlockedMount(cache)) continue;
+		try {
+			const physical = readableCachePath(cache);
+			if (physical === null || underBlockedMount(join(physical, ".staging"))) continue;
+			const root = ompSourceStagingRoot(physical);
+			if (root !== null) roots.add(root);
+		} catch { /* no cache has been created yet */ }
+	}
+	return [...roots];
+}
+
+function isSourceStageRoot(root: string, home: string | undefined): boolean {
+	return basename(root) === ".staging" && sourceStageRoots(home).includes(root);
+}
+
+function sourceStageMatches(dir: string, owner: ScratchOwner | null = null): boolean {
+	const name = basename(dir).replace(QUARANTINE_ENTRY_SUFFIX, "");
+	if (!name.startsWith(`${OMP_SOURCE_STAGE_LABEL}.`) || underBlockedMount(dir)) return false;
+	return kitlibTmpProblem(dir, owner, name, true) === null;
+}
+
 /** Bind repository scratch, or private runtime work to the native caller's release identity. */
 function ownerMatchesScratchRoot(owner: ScratchOwner, root: string, dir: string, deps: InspectDeps): boolean {
 	if (!isAbsolute(owner.repo)) return false;
+	if (isSourceStageRoot(root, deps.home)) return sourceStageMatches(dir, owner);
 	// WORKROOTLEAK1: a gate leftover binds to its canonical fallback root and its own structural record, before the
 	// repo realpath: the gate's parent export may already be deleted, so owner.repo need not resolve.
 	if (canonicalGateWorkRoot(deps.home) === root && gateWorkDirProblem(dir) === null) return true;
@@ -2187,6 +2242,14 @@ export function resolveSystemWorkDirs(deps: Pick<InspectDeps, "systemTempBases" 
 			if (gateWorkDirProblem(dir) === null) roots.push(dir);
 		}
 	}
+	for (const root of sourceStageRoots(deps.home)) {
+		let entries: string[];
+		try { entries = readdirSync(root); } catch { continue; }
+		for (const entry of entries) {
+			const dir = join(root, entry);
+			if (sourceStageMatches(dir)) roots.push(dir);
+		}
+	}
 	return [...new Set(roots)];
 }
 
@@ -2199,7 +2262,12 @@ function inspectSystemWorkDir(dir: string, deps: InspectDeps): ScratchVerdict | 
 		if (gateWorkDirProblem(dir) !== null) return null;
 		return inspectOne(dir, gateRoot, deps, false);
 	}
-	const verdict = inspectOne(dir, dirname(dir), deps, false);
+	const root = dirname(dir);
+	if (isSourceStageRoot(root, deps.home)) {
+		if (!sourceStageMatches(dir)) return null;
+		return inspectOne(dir, root, deps, false);
+	}
+	const verdict = inspectOne(dir, root, deps, false);
 	const name = basename(dir);
 	if (verdict === null || verdict.action === "QUARANTINE" || name.startsWith("omp-kit-work.") || !KITLIB_TMP_NAME.test(name)) return verdict;
 	return { ...verdict, reason: `kitlib-${verdict.reason}` };
