@@ -8,8 +8,6 @@ and their parent stages overlap: their durations must never be added as serial w
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
-from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
 import json
@@ -17,9 +15,12 @@ import math
 import os
 import re
 import runpy
+import stat
+import sys
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
-import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -617,6 +618,174 @@ def show_score(report: dict) -> None:
         print(f"\n- {limitation}")
 
 
+SHADOW_IDENTITY_FIELDS = ("judge_sha256", "launcher_sha256", "platform_sha256", "bun_sha256",
+                          "dynamic_lib_manifest_sha256", "bwrap_sha256", "policy_sha256", "declared_mounts_sha256")
+
+
+def pinned_profile_input(path: Path, digest: str) -> dict:
+    store = VERDICT_STORE
+    if not store.valid_hex(digest, (64,)):
+        raise ValueError("shadow input requires a pinned SHA-256")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > store.MAX_RECORD_BYTES:
+            raise ValueError("shadow input is not a bounded regular file")
+        raw = stream.read(info.st_size + 1)
+    if len(raw) != info.st_size or hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("shadow input digest or size mismatch")
+
+    def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            raise ValueError("shadow input contains duplicate keys")
+        return value
+
+    try:
+        value = json.loads(raw, object_pairs_hook=unique_object)
+    except (json.JSONDecodeError, RecursionError) as error:
+        raise ValueError("shadow input is not valid JSON") from error
+    if not isinstance(value, dict):
+        raise ValueError("shadow input is not an object")
+    return value
+
+
+def shadow_git(repo: Path, *args: str) -> bytes:
+    return VERDICT_STORE.checked_run(["git", "--literal-pathspecs", "-C", str(repo), *args])
+
+
+def shadow_tree(repo: Path, commit: str) -> str:
+    store = VERDICT_STORE
+    if not store.valid_hex(commit, (40, 64)):
+        raise ValueError("shadow requires full source commit identifiers")
+    if shadow_git(repo, "rev-parse", f"{commit}^{{commit}}").strip().decode("ascii") != commit:
+        raise ValueError("shadow source must be a commit")
+    return shadow_git(repo, "rev-parse", f"{commit}^{{tree}}").strip().decode("ascii")
+
+
+def shadow_bytes(value: dict) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
+def shadow_action_identity(repo: Path, commit: str, subject: str, action: object) -> tuple[str, str] | None:
+    # Neither a source commit nor a prior run ID is part of the key.
+    if (not isinstance(action, dict) or action.get("cacheable") is not True
+            or set(action) != {"cacheable", "inputs", "argv", "cwd", "env", "stdin", "tty",
+                               "kernel_identity", *SHADOW_IDENTITY_FIELDS}
+            or not all(VERDICT_STORE.valid_hex(action[field], (64,)) for field in SHADOW_IDENTITY_FIELDS)
+            or not isinstance(action["kernel_identity"], str) or not action["kernel_identity"]
+            or not isinstance(action["argv"], list) or not action["argv"]
+            or not all(isinstance(arg, str) and "\0" not in arg for arg in action["argv"])
+            or action["cwd"] != "/source" or action["stdin"] != "/dev/null" or action["tty"] is not False
+            or not isinstance(action["env"], dict)
+            or not all(key and "\0" not in key and "=" not in key and isinstance(val, str) and "\0" not in val
+                       for key, val in action["env"].items())):
+        return None
+    paths = action["inputs"]
+    if (not isinstance(paths, list) or not all(
+            isinstance(path, str) and not any(ord(char) < 32 for char in path)
+            and not ({"", ".", ".."} & set(path.split("/"))) for path in paths)
+            or subject not in paths or len(set(paths)) != len(paths)):
+        return None
+    blobs = {}
+    for entry in shadow_git(repo, "ls-tree", "-rz", "--full-tree", commit, "--", *paths).split(b"\0"):
+        if not entry:
+            continue
+        metadata, name = entry.split(b"\t", 1)
+        mode, kind, blob = metadata.decode("ascii").split(" ")
+        if kind != "blob" or mode not in ("100644", "100755"):
+            return None
+        blobs[name.decode("utf-8")] = [mode, blob]
+    if blobs.keys() != set(paths):
+        return None
+    key = hashlib.sha256(b"OMP-KIT-release-delta-action-v1\0main\0" + shadow_bytes(
+        {**action, "subject": subject, "inputs": blobs})).hexdigest()
+    manifest = hashlib.sha256(b"OMP-KIT-release-delta-git-inputs-v1\0" + shadow_bytes(blobs)).hexdigest()
+    return key, manifest
+
+
+def shadow_action_rows(repo: Path, candidate: str, roster: set[str], proof: dict,
+                       prior: dict | None, prior_source: str) -> list[dict]:
+    store = VERDICT_STORE
+    actions, receipts = proof.get("actions"), proof.get("prior_actions")
+    if not isinstance(actions, dict) or not isinstance(receipts, dict):
+        raise ValueError("shadow proof must contain both action maps")
+    local = set(store.local_required(roster))
+    green = {row["path"] for row in prior["evidence"]["files"] if row["rc"] == 0} if prior else set()
+    rows = []
+    for path in sorted(roster):
+        row = {"path": path, "decision": "RUN_REQUIRED",
+               "reason": "LOCAL_REQUIRED" if path in local else "NO_PROVEN_CLOSURE"}
+        receipt = receipts.get(path)
+        if path not in local and path in actions:
+            action = actions[path]
+            identity = shadow_action_identity(repo, candidate, path, action)
+            if identity is None or not isinstance(action, dict):
+                row["reason"] = "UNCACHEABLE_OR_INVALID_CLOSURE"
+            elif path not in green or prior is None or not isinstance(receipt, dict):
+                row["reason"] = "NO_BOUND_PRIOR_PASS"
+            elif action["judge_sha256"] != prior["checks"]:
+                row["reason"] = "PRIOR_ACTION_IDENTITY_MISMATCH"
+            else:
+                key, _ = identity
+                containment = receipt.get("containment")
+                if (receipt.get("schema") != "omp-kit.release-delta-action.v1"
+                        or receipt.get("source") != prior_source or receipt.get("tree") != prior["tree"]
+                        or not isinstance(receipt.get("run_id"), str) or not receipt["run_id"]
+                        or type(receipt.get("rc")) is not int or receipt["rc"] != 0
+                        or receipt.get("complete") is not True
+                        or not store.valid_hex(receipt.get("output_sha256"), (64,))
+                        or not isinstance(containment, dict)
+                        or type(containment.get("undeclared_read_attempts")) is not int
+                        or containment["undeclared_read_attempts"] != 0):
+                    row["reason"] = "PRIOR_ACTION_NOT_PROVEN"
+                elif (receipt.get("action_key"), containment.get("git_input_manifest_sha256")) != shadow_action_identity(
+                        repo, prior_source, path, action) or any(
+                            containment.get(field) != action[field] for field in (*SHADOW_IDENTITY_FIELDS, "kernel_identity")):
+                    row["reason"] = "PRIOR_ACTION_IDENTITY_MISMATCH"
+                elif receipt["action_key"] != key:
+                    row["reason"] = "ACTION_INPUT_CHANGED"
+                else:
+                    row.update(decision="WOULD_REUSE", reason="BOUND_ACTION_MATCH", action_key=key,
+                               source_run_id=receipt["run_id"], source_tree=receipt["tree"],
+                               output_sha256=receipt["output_sha256"])
+        rows.append(row)
+    return rows
+
+
+def release_delta_shadow(repo: Path, source: str, candidate: str, authority: list[str] | None) -> dict:
+    store = VERDICT_STORE
+    repo = store.repository_root(str(repo))
+    source_tree, candidate_tree = shadow_tree(repo, source), shadow_tree(repo, candidate)
+    roster = store.declared_suite_files_from_git(repo, candidate, "main")
+    if store.tier_aware_git(repo, candidate):
+        roster, _ = store.release_tiers(shadow_git(repo, "show", f"{candidate}:{store.TIER_MANIFEST}"), roster)
+    proof: dict = {"actions": {}, "prior_actions": {}}
+    prior = None
+    if authority:
+        verdict_path, verdict_digest, proof_path, proof_digest = authority
+        path = Path(verdict_path)
+        pinned = pinned_profile_input(path, verdict_digest)
+        prior, status = store.validate_record(path, judge_root=ROOT, tree=source_tree, role="main",
+                                              repo=repo, commit=source, exact_filename=True,
+                                              historical=True, excuse=False)
+        if status != "VALID" or prior is None or prior != pinned or prior["verdict"] != "PASS":
+            raise ValueError("shadow origin is not the pinned exact prior main PASS")
+        proof = pinned_profile_input(Path(proof_path), proof_digest)
+        if (type(proof.get("version")) is not int or proof["version"] != 1
+                or proof.get("prior_verdict_sha256") != verdict_digest
+                or proof.get("candidate") != candidate or proof.get("candidate_tree") != candidate_tree):
+            raise ValueError("shadow proof binding does not match the exact input")
+        judge_paths = (*SUITE_METRICS.JUDGING_FILES, "scripts/gate-ci-only.tsv")
+        if shadow_git(repo, "ls-tree", "-rz", source, "--", *judge_paths) != shadow_git(
+                repo, "ls-tree", "-rz", candidate, "--", *judge_paths):
+            prior = None
+    rows = shadow_action_rows(repo, candidate, roster, proof, prior, source)
+    return {"schema_version": 1, "status": "SHADOW_ONLY", "source": source, "source_tree": source_tree,
+            "candidate": candidate, "candidate_tree": candidate_tree, "actions": rows,
+            "would_reuse": sum(row["decision"] == "WOULD_REUSE" for row in rows),
+            "publication_authority": False}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=ROOT)
@@ -624,7 +793,24 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="emit the complete structured profile")
     parser.add_argument("--since", metavar="Nd", help="score this many days instead of profiling recent runs")
     parser.add_argument("--repair-evidence", type=Path, help="explicit historical failure, repair and pass witnesses for --since")
+    parser.add_argument("--release-delta-shadow", nargs=2, metavar=("PRIOR", "CANDIDATE"),
+                        help="profile potential per-action reuse without changing qualification")
+    parser.add_argument("--shadow-authority", nargs=4, metavar=("VERDICT", "VERDICT_SHA256", "PROOF", "PROOF_SHA256"),
+                        help="explicit independently pinned exact receipt and worker proof; absent means all actions run")
     args = parser.parse_args()
+    if args.release_delta_shadow is not None:
+        if args.since is not None:
+            parser.error("--release-delta-shadow and --since are mutually exclusive")
+        try:
+            report = release_delta_shadow(args.repo, *args.release_delta_shadow, args.shadow_authority)
+        except (OSError, UnicodeError, ValueError) as error:
+            print(json.dumps({"schema_version": 1, "status": "UNAVAILABLE", "publication_authority": False,
+                              "reason": str(error)}))
+            return 3
+        print(json.dumps(report, sort_keys=True, allow_nan=False))
+        return 0
+    if args.shadow_authority is not None:
+        parser.error("--shadow-authority requires --release-delta-shadow")
     if args.since is not None:
         if not re.fullmatch(r"[1-9][0-9]?d", args.since):
             parser.error("--since requires 1d through 99d")
