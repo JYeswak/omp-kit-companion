@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { admitDiskWork, diskStage, runDiskStageTick, WRITER_WINDOW_MS } from "../../src/disk-stage.ts";
 import { admitLargeByteWork, admitTrackedTree, type DiskByteProbe } from "../../src/disk-admission.ts";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
+import { incarnationSync } from "../../src/kitlib/proc.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 
 const root = resolve(import.meta.dir, "../..");
@@ -154,29 +155,164 @@ test("DISKSTAGE-WIRE1 planted STOP/CRITICAL refusal cannot bypass real heavy or 
 });
 
 
-test("DISKSTAGE-WIRE1 critical tick names and interrupts the top writer", () => {
-	const state = fixture("critical-state");
-	const watch = fixture("critical-watch");
-	const writer = Bun.spawn(["sleep", "30"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+function writerFixture(detached = true) {
+	// The deliberately untrusted OVNFS view may have no birthtime; use physical fixture storage.
+	const diskRoot = lstatSync(scratch, { bigint: true }).birthtimeNs > 0n ? scratch : undefined;
+	const owned = ownedTmp("diskstage-writer", diskRoot ? { root: diskRoot } : {});
+	created.push(owned);
+	const repo = realpathSync(owned.path);
+	const state = join(repo, "state");
+	const watch = join(repo, "var", "agent-tmp");
+	const dir = join(watch, "writer.1");
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const writer = Bun.spawn(["sleep", "30"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached });
+	const birth = incarnationSync(writer.pid);
+	if (!birth) { writer.kill(); throw new Error("fixture writer incarnation unavailable"); }
+	const ownerFile = join(dir, ".owner");
+	const owner = { pid: writer.pid, process_start: birth.start, label: "writer", repo,
+		created_at: new Date().toISOString(), argv0: "sleep", agent: "writer-seat", session: "writerSession",
+		bead: "ompkit-774u.9.8.1" };
+	writeFileSync(ownerFile, JSON.stringify(owner), { mode: 0o600 });
+	writeFileSync(join(dir, "bytes"), "x", { mode: 0o600 });
+	let reaps = 0;
+	const tick = (nowMs: number, pct: number, extra: Partial<Parameters<typeof runDiskStageTick>[0]> = {}) =>
+		runDiskStageTick({ stateDir: state, path: repo, watchRoots: [watch], readFreePct: () => pct, nowMs,
+			platform: "linux", reaper: args => { reaps++; return reaperResult(args); }, ...extra });
+	const lastReceipt = () => JSON.parse(readFileSync(join(state, "receipts.jsonl"), "utf8").trim().split("\n").at(-1)!) as Record<string, unknown>;
+	return { state, watch, dir, writer, ownerFile, owner, tick, lastReceipt, reapCount: () => reaps };
+}
+
+test("DISKSTAGE-WIRE1 critical tick sends only to the measured, verified writer group", async () => {
+	const f = writerFixture();
 	try {
-		if (writer.pid === undefined) throw new Error("writer pid unavailable");
-		const writerDir = join(watch, "writer.1");
-		mkdirSync(writerDir, { mode: 0o700 });
-		writeFileSync(join(writerDir, ".owner"), `pid=${writer.pid}\nseat=writer-seat\nbead=ompkit-774u.9.8.1\n`, { mode: 0o600 });
-		writeFileSync(join(writerDir, "bytes"), "x", { mode: 0o600 });
-		runDiskStageTick({ stateDir: state, path: root, watchRoots: [watch], readFreePct: () => 21, nowMs: 1, platform: "linux", reaper: reaperResult });
-		appendFileSync(join(writerDir, "bytes"), "xxxxxxxx", { encoding: "utf8" });
-		const result = runDiskStageTick({ stateDir: state, path: root, watchRoots: [watch], readFreePct: () => 4.7, nowMs: 1 + WRITER_WINDOW_MS + 1, platform: "linux", reaper: reaperResult });
+		f.tick(1, 21);
+		appendFileSync(join(f.dir, "bytes"), "xxxxxxxx");
+		const result = f.tick(WRITER_WINDOW_MS + 2, 4.7);
 		expect(result.stage).toBe("critical");
-		expect(result.writer).toMatchObject({ pid: writer.pid, seat: "writer-seat", bytes: 8, interrupted: true });
-		if (result.writer?.notifyPath) expect(existsSync(result.writer.notifyPath)).toBe(true);
-		const rows = readFileSync(join(state, "receipts.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line) as Record<string, unknown>);
-		const critical = rows.find(row => row.action === "interrupt-top-writer");
-		expect(critical).toBeDefined();
-		expect(critical?.writer).toMatchObject({ pid: writer.pid, seat: "writer-seat", bytes: 8 });
-	} finally {
-		writer.kill();
-	}
+		expect(result.writer).toMatchObject({ pid: f.writer.pid, seat: "writer-seat", bytes: 8, interrupted: true });
+		expect(result.writer?.notifyPath).not.toBeNull();
+		expect(readFileSync(result.writer!.notifyPath!, "utf8")).toContain("SIGINT sent to verified process group");
+		await f.writer.exited;
+		expect(f.writer.signalCode).toBe("SIGINT");
+		expect(f.lastReceipt()).toMatchObject({ action: "interrupt-top-writer", baseline_ts: 1, pgid: f.writer.pid,
+			writer: { pid: f.writer.pid, seat: "writer-seat", bytes: 8 } });
+		expect(f.reapCount()).toBe(1);
+	} finally { f.writer.kill(); }
+});
+
+test.each([
+	["baseline-root", "baseline-incomplete"], ["baseline-subtree", "baseline-incomplete"],
+	["baseline-budget", "baseline-incomplete"], ["current-root", "root-unreadable"],
+	["current-subtree", "subtree-incomplete"], ["current-budget", "scan-budget"],
+	["legacy-newest", "baseline-invalid"], ["torn-newest", "baseline-invalid"],
+	["stale", "baseline-stale"], ["other-roots", "roots-changed"], ["root-recreated", "roots-changed"],
+] as const)("DISKSTAGE1 no effect on %s census evidence", (scenario, reason) => {
+	const f = writerFixture();
+	try {
+		const signals: number[] = [];
+		const unreadable = (path: string) => {
+			const bad = scenario.endsWith("root") ? f.watch : f.dir;
+			if (path === bad) throw new Error("fixture unreadable");
+			return readdirSync(path);
+		};
+		const baseline = scenario === "baseline-budget" ? { entryBudget: 1 }
+			: scenario.startsWith("baseline-") ? { readDirectory: unreadable } : {};
+		f.tick(1, 21, { writerProbes: baseline });
+		if (scenario === "legacy-newest") appendFileSync(join(f.state, "writes.jsonl"), `${JSON.stringify({ ts: 2, dirs: {} })}\n`);
+		if (scenario === "torn-newest") appendFileSync(join(f.state, "writes.jsonl"), '{"version":2,"ts":2');
+		if (scenario === "root-recreated") {
+			renameSync(f.watch, `${f.watch}-old`);
+			mkdirSync(f.watch, { mode: 0o700 });
+			renameSync(join(`${f.watch}-old`, "writer.1"), f.dir);
+		}
+		appendFileSync(join(f.dir, "bytes"), "growth");
+		const extra = join(f.watch, "second-root");
+		if (scenario === "other-roots") mkdirSync(extra, { mode: 0o700 });
+		const result = f.tick(scenario === "stale" ? 2 * WRITER_WINDOW_MS + 2 : WRITER_WINDOW_MS + 2, 4,
+			{ watchRoots: scenario === "other-roots" ? [f.watch, extra] : [f.watch],
+				writerProbes: { signalGroup: group => signals.push(group),
+					...(scenario === "current-budget" ? { entryBudget: 1 } : scenario.startsWith("current-") ? { readDirectory: unreadable } : {}) } });
+		expect(result.writer).toBeNull();
+		expect(f.lastReceipt()).toMatchObject({ action: "writer-no-census", reason });
+		expect(signals).toEqual([]);
+		expect(readdirSync(join(f.state, "outbox"))).toEqual([]);
+		expect(f.reapCount()).toBe(1);
+	} finally { f.writer.kill(); }
+});
+
+test("DISKSTAGE1 critical bootstrap does not credit a recreated path or an unchanged directory", () => {
+	const f = writerFixture();
+	try {
+		const signals: number[] = [];
+		const writerProbes = { signalGroup: (group: number) => { signals.push(group); } };
+		f.tick(1, 4, { writerProbes });
+		expect(f.lastReceipt()).toMatchObject({ action: "writer-no-census", reason: "baseline-missing" });
+		f.tick(WRITER_WINDOW_MS + 2, 4, { writerProbes });
+		expect(f.lastReceipt()).toMatchObject({ action: "writer-no-growth", baseline_ts: 1 });
+		renameSync(f.dir, join(f.watch, "replaced"));
+		mkdirSync(f.dir, { mode: 0o700 });
+		writeFileSync(f.ownerFile, JSON.stringify(f.owner), { mode: 0o600 });
+		writeFileSync(join(f.dir, "bytes"), "new allocation");
+		f.tick(WRITER_WINDOW_MS + 3, 4, { writerProbes });
+		expect(f.lastReceipt()).toMatchObject({ action: "writer-no-growth", baseline_ts: 1 });
+		expect(signals).toEqual([]);
+		expect(readdirSync(join(f.state, "outbox"))).toEqual([]);
+		expect(f.reapCount()).toBe(3);
+	} finally { f.writer.kill(); }
+});
+
+test.each([
+	["not-leader", "not-group-leader", "writer-no-authority"],
+	["reused", "incarnation-changed", "writer-no-authority"],
+	["legacy", "owner-unproven", "writer-no-authority"],
+	["unprotected", "owner-unproven", "writer-no-authority"],
+	["wrong-root", "owner-unproven", "writer-no-authority"],
+	["signal-error", undefined, "writer-interrupt-failed"],
+] as const)("DISKSTAGE1 no notice on %s writer authority", (scenario, reason, action) => {
+	const f = writerFixture(scenario !== "not-leader");
+	try {
+		if (scenario === "reused") writeFileSync(f.ownerFile, JSON.stringify({ ...f.owner, process_start: "Thu Jan  1 00:00:01 1970" }));
+		if (scenario === "legacy") writeFileSync(f.ownerFile, `pid=${f.writer.pid}\nlabel=writer\nrepo=${f.owner.repo}\ncreated=${f.owner.created_at}\n`);
+		if (scenario === "unprotected") chmodSync(f.ownerFile, 0o644);
+		if (scenario === "wrong-root") writeFileSync(f.ownerFile, JSON.stringify({ ...f.owner, repo: f.state }));
+		f.tick(1, 21);
+		appendFileSync(join(f.dir, "bytes"), "growth");
+		const signals: number[] = [];
+		const signalGroup = (group: number) => { signals.push(group); throw new Error("fixture signal failure"); };
+		const result = f.tick(WRITER_WINDOW_MS + 2, 4, { writerProbes: { signalGroup } });
+		expect(result.writer?.interrupted ?? false).toBe(false);
+		expect(f.lastReceipt()).toMatchObject({ action, ...(reason ? { reason } : {}) });
+		expect(signals).toEqual(scenario === "signal-error" ? [f.writer.pid] : []);
+		expect(readdirSync(join(f.state, "outbox"))).toEqual([]);
+		expect(f.reapCount()).toBe(1);
+	} finally { f.writer.kill(); }
+});
+
+test("DISKSTAGE1 refuses a writer replaced after measurement before the signal", () => {
+	const f = writerFixture();
+	try {
+		const extra = `${f.watch}-second`;
+		mkdirSync(extra, { mode: 0o700 });
+		const watchRoots = [f.watch, extra];
+		f.tick(1, 21, { watchRoots });
+		appendFileSync(join(f.dir, "bytes"), "growth");
+		const signals: number[] = [];
+		const readDirectory = (path: string) => {
+			if (path === extra) {
+				renameSync(f.dir, join(f.watch, "moved"));
+				mkdirSync(f.dir, { mode: 0o700 });
+				writeFileSync(f.ownerFile, JSON.stringify(f.owner), { mode: 0o600 });
+			}
+			return readdirSync(path);
+		};
+		const result = f.tick(WRITER_WINDOW_MS + 2, 4, { watchRoots,
+			writerProbes: { readDirectory, signalGroup: group => signals.push(group) } });
+		expect(result.writer).toBeNull();
+		expect(f.lastReceipt()).toMatchObject({ action: "writer-no-authority", reason: "owner-unproven" });
+		expect(signals).toEqual([]);
+		expect(readdirSync(join(f.state, "outbox"))).toEqual([]);
+		expect(f.reapCount()).toBe(1);
+	} finally { f.writer.kill(); }
 });
 
 test("DISKSTAGE-WIRE1 real heavy and wave entrypoints admit on the control filesystem", () => {

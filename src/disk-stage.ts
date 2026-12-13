@@ -1,9 +1,14 @@
-import { appendFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statfsSync, type BigIntStats } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import process from "node:process";
+import { atomicReplaceBytes } from "./kitlib/io.ts";
+import { normalizeStart } from "./kitlib/proc.ts";
+import { runSync } from "./kitlib/run.ts";
+import { parseOwnerFile, type ScratchOwner } from "./scratch.ts";
 import { runScratchPressureTrigger, type ServiceRunner } from "./service.ts";
+import { isRecord } from "./type-guards.ts";
 
 export * from "./disk-admission.ts";
 
@@ -41,7 +46,25 @@ export type DiskTickResult = {
 	receiptPath: string;
 };
 
-type Snapshot = { ts: number; dirs: Record<string, number> };
+const CENSUS_MAX_ENTRIES = 100_000;
+const CENSUS_MAX_MS = 5_000;
+const BASELINE_MAX_MS = 2 * WRITER_WINDOW_MS;
+
+type WriterSample = { root: string; identity: string; bytes: number };
+type Census = { ok: true; roots: Record<string, string>; dirs: Record<string, WriterSample> }
+	| { ok: false; reason: "root-unreadable" | "subtree-incomplete" | "scan-budget" | "snapshot-write-failed" };
+type Baseline = { ok: true; ts: number; census: Extract<Census, { ok: true }> }
+	| { ok: false; reason: "baseline-missing" | "baseline-stale" | "baseline-invalid" | "baseline-incomplete" };
+type WriterCandidate = WriterSample & { dir: string; rootIdentity: string };
+type WriterProbes = {
+	readDirectory?: (path: string) => string[];
+	entryBudget?: number;
+	signalGroup?: (pgid: number) => void;
+};
+
+function directoryIdentity(stat: BigIntStats): string | null {
+	return stat.isDirectory() && stat.birthtimeNs > 0n ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : null;
+}
 
 export function statvfsFreePercent(path = process.cwd()): number | null {
 	try {
@@ -123,101 +146,213 @@ function reaper(root: string, freePct: number, options: DiskStageOptions): Reape
 }
 
 
-function directoryBytes(root: string): number {
-	let total = 0;
-	const pending = [root];
-	for (let scanned = 0; pending.length > 0 && scanned < 100_000; scanned++) {
-		const current = pending.pop()!;
-		let names: string[];
-		try { names = readdirSync(current); } catch { continue; }
-		for (const name of names) {
-			const path = join(current, name);
-			try {
-				const item = lstatSync(path);
-				if (item.isSymbolicLink()) continue;
-				if (item.isDirectory()) pending.push(path);
-				else if (item.isFile()) total += item.size;
-			} catch { /* Concurrent scratch release is not a writer failure. */ }
+function writerStat(path: string): BigIntStats {
+	return lstatSync(path, { bigint: true });
+}
+
+function measureWriter(dir: string, identity: string, readDirectory: (path: string) => string[],
+	admitEntry: () => boolean): number | "scan-budget" | "subtree-incomplete" {
+	let bytes = 0n;
+	const pending = [{ path: dir, identity }];
+	while (pending.length) {
+		if (!admitEntry()) return "scan-budget";
+		const next = pending.pop()!;
+		if (directoryIdentity(writerStat(next.path)) !== next.identity) return "subtree-incomplete";
+		for (const name of readDirectory(next.path)) {
+			if (!admitEntry()) return "scan-budget";
+			const path = join(next.path, name);
+			const item = writerStat(path);
+			if (item.isDirectory()) {
+				const childIdentity = directoryIdentity(item);
+				if (childIdentity === null) return "subtree-incomplete";
+				pending.push({ path, identity: childIdentity });
+			} else if (item.isFile()) bytes += item.size;
 		}
+		if (directoryIdentity(writerStat(next.path)) !== next.identity) return "subtree-incomplete";
 	}
-	return total;
+	const measured = Number(bytes);
+	return Number.isSafeInteger(measured) ? measured : "subtree-incomplete";
 }
 
-function snapshotWrites(root: string, roots: readonly string[], nowMs: number): Snapshot {
-	const dirs: Record<string, number> = {};
-	for (const watchRoot of roots) {
+function censusWrites(watchRoots: readonly string[], probes: WriterProbes | undefined): Census {
+	const readDirectory = probes?.readDirectory ?? readdirSync;
+	const roots: Record<string, string> = {};
+	const dirs: Record<string, WriterSample> = {};
+	const deadline = performance.now() + CENSUS_MAX_MS;
+	let entries = Math.min(CENSUS_MAX_ENTRIES, probes?.entryBudget ?? CENSUS_MAX_ENTRIES);
+	const admitEntry = () => entries-- > 0 && performance.now() < deadline;
+	const budget = { ok: false, reason: "scan-budget" } as const;
+	const partial = { ok: false, reason: "subtree-incomplete" } as const;
+	for (const input of watchRoots) {
+		let root: string;
 		let names: string[];
-		try { names = readdirSync(watchRoot); } catch { continue; }
-		for (const name of names) {
-			const path = join(watchRoot, name);
-			try { if (lstatSync(path).isDirectory()) dirs[path] = directoryBytes(path); } catch { /* vanished entry */ }
-		}
+		let identity: string | null;
+		try {
+			root = resolve(input);
+			if (realpathSync(root) !== root) return { ok: false, reason: "root-unreadable" };
+			if (Object.hasOwn(roots, root)) continue;
+			identity = directoryIdentity(writerStat(root));
+			if (identity === null) return { ok: false, reason: "root-unreadable" };
+			names = readDirectory(root);
+			if (performance.now() >= deadline) return budget;
+		} catch { return { ok: false, reason: "root-unreadable" }; }
+		roots[root] = identity;
+		try {
+			for (const name of names) {
+				if (!admitEntry()) return budget;
+				const dir = join(root, name);
+				const item = writerStat(dir);
+				if (!item.isDirectory()) continue;
+				const original = directoryIdentity(item);
+				if (original === null) return partial;
+				const bytes = measureWriter(dir, original, readDirectory, admitEntry);
+				if (typeof bytes !== "number") return { ok: false, reason: bytes };
+				dirs[dir] = { root, identity: original, bytes };
+			}
+			if (performance.now() >= deadline) return budget;
+			if (directoryIdentity(writerStat(root)) !== identity) return { ok: false, reason: "root-unreadable" };
+		} catch { return partial; }
 	}
-	const current = { ts: nowMs, dirs };
-	ensureState(root);
-	appendFileSync(join(root, "writes.jsonl"), `${JSON.stringify(current)}\n`, { mode: 0o600 });
-	return current;
+	return { ok: true, roots, dirs };
 }
 
-function readSnapshots(root: string): Snapshot[] {
-	try {
-		return readFileSync(join(root, "writes.jsonl"), "utf8").split("\n").flatMap(line => {
-			try {
-				const value: unknown = JSON.parse(line);
-				if (typeof value !== "object" || value === null || Array.isArray(value) || !("ts" in value) || !("dirs" in value) || typeof value.ts !== "number" || typeof value.dirs !== "object" || value.dirs === null || Array.isArray(value.dirs)) return [];
-				const dirs: Record<string, number> = {};
-				for (const [path, bytes] of Object.entries(value.dirs)) if (typeof bytes === "number" && Number.isFinite(bytes)) dirs[path] = bytes;
-				return [{ ts: value.ts, dirs }];
-			} catch { return []; }
-		});
-	} catch { return []; }
-}
-
-function owner(dir: string): { pid: number | null; seat: string; bead: string | null } {
-	try {
-		const text = readFileSync(join(dir, ".owner"), "utf8").slice(0, 4096);
-		const pidMatch = /\bpid\s*[=:]\s*([0-9]{1,7})\b/.exec(text);
-		const seatMatch = /\b(?:seat|agent|owner|actor)\s*[=:]\s*([A-Za-z0-9_.-]+)/.exec(text);
-		const beadMatch = /\b(ompkit-[A-Za-z0-9_.-]+)\b/.exec(text);
-		return { pid: pidMatch ? Number(pidMatch[1]) : null, seat: seatMatch?.[1]?.slice(0, 64) ?? "", bead: beadMatch?.[1] ?? null };
-	} catch { return { pid: null, seat: "", bead: null }; }
-}
-
-function processAlive(pid: number | null): boolean {
-	if (pid === null || pid <= 1 || pid === process.pid) return false;
-	try { process.kill(pid, 0); return true; } catch (error) { return error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "EPERM"; }
-}
-
-function topWriter(root: string, roots: readonly string[], nowMs: number): Omit<WriterObservation, "interrupted" | "notifyPath"> | null {
-	const snapshots = readSnapshots(root);
-	const baseline = snapshots.filter(item => nowMs - item.ts >= WRITER_WINDOW_MS).sort((left, right) => right.ts - left.ts)[0];
-	if (!baseline) return null;
-	const current = snapshotWrites(root, roots, nowMs);
-	let selected: { dir: string; bytes: number } | null = null;
-	for (const [dir, bytes] of Object.entries(current.dirs)) {
-		const growth = bytes - (baseline.dirs[dir] ?? 0);
-		if (growth > (selected?.bytes ?? 0)) selected = { dir, bytes: growth };
-	}
-	if (!selected) return null;
-	const identity = owner(selected.dir);
-	return { ...selected, ...identity, alive: processAlive(identity.pid) };
-}
-
-function interrupt(pid: number | null): boolean {
-	if (pid === null || pid <= 1 || pid === process.pid) return false;
-	try { process.kill(-pid, "SIGINT"); return true; } catch {
-		try { process.kill(pid, "SIGINT"); return true; } catch { return false; }
-	}
-}
-
-function notify(root: string, writer: Omit<WriterObservation, "interrupted" | "notifyPath">, freePct: number): string | null {
-	const seat = writer.seat || "unknown-seat";
-	const path = join(root, "outbox", `seat-notify-${seat}.txt`);
+function snapshotWrites(root: string, roots: readonly string[], nowMs: number, probes: WriterProbes | undefined): Census {
+	const census = censusWrites(roots, probes);
 	try {
 		ensureState(root);
-		writeFileSync(path, `DISKSTAGE1 CRITICAL (${freePct.toFixed(1)}% free): pid=${writer.pid ?? "unknown"} seat=${seat} bytes=${writer.bytes} dir=${writer.dir}; top writer interrupted; reaper requested\n`, { mode: 0o600 });
+		appendFileSync(join(root, "writes.jsonl"), `${JSON.stringify({ version: 2, ts: nowMs, census })}\n`, { mode: 0o600 });
+		return census;
+	} catch { return { ok: false, reason: "snapshot-write-failed" }; }
+}
+
+function isCompleteCensus(value: unknown): value is Extract<Census, { ok: true }> {
+	if (!isRecord(value) || value.ok !== true || !isRecord(value.roots) || !isRecord(value.dirs)) return false;
+	const roots = value.roots;
+	return Object.values(roots).every(identity => typeof identity === "string" && identity !== "")
+		&& Object.values(value.dirs).every(dir => isRecord(dir) && typeof dir.root === "string"
+			&& Object.hasOwn(roots, dir.root) && typeof dir.identity === "string" && dir.identity !== ""
+			&& typeof dir.bytes === "number" && Number.isSafeInteger(dir.bytes) && dir.bytes >= 0);
+}
+
+function previousSnapshot(root: string, nowMs: number): Baseline {
+	const missing = { ok: false, reason: "baseline-missing" } as const;
+	const invalid = { ok: false, reason: "baseline-invalid" } as const;
+	let log: string;
+	try { log = readFileSync(join(root, "writes.jsonl"), "utf8"); }
+	catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? missing : invalid; }
+	for (let end = log.length; end > 0;) {
+		const start = log.lastIndexOf("\n", end - 1);
+		const line = log.slice(start + 1, end);
+		end = start;
+		if (!line.trim()) continue;
+		let row: unknown;
+		try { row = JSON.parse(line); } catch { return invalid; }
+		if (!isRecord(row) || typeof row.ts !== "number" || !Number.isFinite(row.ts) || row.ts > nowMs) return invalid;
+		const age = nowMs - row.ts;
+		if (age < WRITER_WINDOW_MS) continue;
+		if (age > BASELINE_MAX_MS) return { ok: false, reason: "baseline-stale" };
+		// Do not skip a newer invalid or incomplete observation to authorize a signal from an older one.
+		if (row.version !== 2) return invalid;
+		if (isRecord(row.census) && row.census.ok === false) return { ok: false, reason: "baseline-incomplete" };
+		return isCompleteCensus(row.census) ? { ok: true, ts: row.ts, census: row.census } : invalid;
+	}
+	return missing;
+}
+
+function topWriter(current: Extract<Census, { ok: true }>, baseline: Extract<Baseline, { ok: true }>): WriterCandidate | "roots-changed" | null {
+	const roots = Object.entries(current.roots);
+	if (roots.length !== Object.keys(baseline.census.roots).length
+		|| roots.some(([root, identity]) => baseline.census.roots[root] !== identity)) return "roots-changed";
+	let selected: WriterCandidate | null = null;
+	for (const [dir, sample] of Object.entries(current.dirs)) {
+		const prior = baseline.census.dirs[dir];
+		if (!prior || prior.root !== sample.root || prior.identity !== sample.identity) continue;
+		const growth = sample.bytes - prior.bytes;
+		if (growth > (selected?.bytes ?? 0)) selected = { ...sample, dir, bytes: growth, rootIdentity: current.roots[sample.root]! };
+	}
+	return selected;
+}
+
+function markerIdentity(stat: BigIntStats): string {
+	return `${stat.dev}:${stat.ino}:${stat.uid}:${stat.mode}:${stat.nlink}:${stat.size}:${stat.ctimeNs}:${stat.mtimeNs}`;
+}
+
+function protectedOwner(candidate: WriterCandidate): { owner: ScratchOwner; marker: string } | null {
+	const marker = join(candidate.dir, ".owner");
+	const uid = process.getuid?.();
+	if (uid === undefined) return null;
+	try {
+		const dir = writerStat(candidate.dir);
+		if (dir.uid !== BigInt(uid) || (dir.mode & 0o022n) !== 0n || directoryIdentity(dir) !== candidate.identity
+			|| directoryIdentity(writerStat(candidate.root)) !== candidate.rootIdentity || realpathSync(candidate.dir) !== candidate.dir) return null;
+		const fd = openSync(marker, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+		try {
+			const initial = fstatSync(fd, { bigint: true });
+			if (!initial.isFile() || initial.uid !== BigInt(uid) || initial.nlink !== 1n || (initial.mode & 0o077n) !== 0n
+				|| initial.size === 0n || initial.size > 4096n) return null;
+			const bytes = Buffer.allocUnsafe(Number(initial.size));
+			if (readSync(fd, bytes) !== bytes.length) return null;
+			const identity = markerIdentity(initial);
+			if (identity !== markerIdentity(fstatSync(fd, { bigint: true })) || identity !== markerIdentity(writerStat(marker))) return null;
+			const owner = parseOwnerFile(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+			if (owner === null || owner.processStart === null || owner.agent === null || owner.session === null
+				|| owner.pid <= 1 || owner.pid === process.pid) return null;
+			const expected = join(realpathSync(owner.repo), "var", "agent-tmp");
+			return (candidate.root === expected || candidate.root.startsWith(expected + sep)) ? { owner, marker: identity } : null;
+		} finally { closeSync(fd); }
+	} catch { return null; }
+}
+
+function groupRefusal(owner: ScratchOwner): string | null {
+	try {
+		const result = runSync(["ps", "-o", "pid=", "-o", "pgid=", "-o", "uid=", "-o", "stat=", "-o", "lstart=", "-p",
+			`${owner.pid},${process.pid}`], { env: { LC_ALL: "C", PATH: "/usr/bin:/bin" }, deadline_s: 2, max_output_bytes: 4096 });
+		if (result.rc !== 0 || result.timed_out || result.truncated) return "process-unreadable";
+		const rows = new TextDecoder().decode(result.stdout).trim().split("\n").map(line => line.trim().split(/\s+/));
+		if (rows.length !== 2 || rows.some(row => row.length !== 9)) return "process-unreadable";
+		const target = rows.find(row => row[0] === String(owner.pid));
+		const self = rows.find(row => row[0] === String(process.pid));
+		if (!target || !self) return "process-unreadable";
+		if (target[3]!.startsWith("Z") || target.slice(4).join(" ") !== normalizeStart(owner.processStart!)) return "incarnation-changed";
+		if (target[2] !== String(process.getuid?.())) return "foreign-group";
+		if (target[1] !== String(owner.pid)) return "not-group-leader";
+		return target[1] === self[1] ? "observer-group" : null;
+	} catch { return "process-unreadable"; }
+}
+
+function notify(root: string, writer: WriterObservation, freePct: number): string | null {
+	const path = resolve(root, "outbox", `seat-notify-${writer.seat}.txt`);
+	try {
+		const contents = `DISKSTAGE1 CRITICAL (${freePct.toFixed(1)}% free): pid=${writer.pid} seat=${writer.seat} bytes=${writer.bytes} dir=${writer.dir}; SIGINT sent to verified process group; reaper requested\n`;
+		atomicReplaceBytes(path, Buffer.from(contents), { mode: 0o600, durability: "none" });
 		return path;
 	} catch { return null; }
+}
+
+function interruptWriter(root: string, candidate: WriterCandidate, freePct: number, probes: WriterProbes | undefined): {
+	action: string; detail: Record<string, unknown>; writer: WriterObservation | null;
+} {
+	const proof = protectedOwner(candidate);
+	if (!proof) return { action: "writer-no-authority", detail: { reason: "owner-unproven" }, writer: null };
+	const { owner } = proof;
+	const refusal = groupRefusal(owner);
+	if (refusal) return { action: "writer-no-authority", detail: { reason: refusal }, writer: null };
+	try {
+		if (directoryIdentity(writerStat(candidate.dir)) !== candidate.identity
+			|| directoryIdentity(writerStat(candidate.root)) !== candidate.rootIdentity
+			|| markerIdentity(writerStat(join(candidate.dir, ".owner"))) !== proof.marker)
+			return { action: "writer-no-authority", detail: { reason: "owner-changed" }, writer: null };
+	} catch { return { action: "writer-no-authority", detail: { reason: "owner-changed" }, writer: null }; }
+	const writer: WriterObservation = { dir: candidate.dir, bytes: candidate.bytes, pid: owner.pid, seat: owner.agent!,
+		bead: owner.bead, alive: true, interrupted: false, notifyPath: null };
+	const detail = { pgid: owner.pid, start: owner.processStart };
+	try {
+		if (probes?.signalGroup) probes.signalGroup(owner.pid);
+		else process.kill(-owner.pid, "SIGINT");
+	} catch { return { action: "writer-interrupt-failed", detail, writer }; }
+	writer.interrupted = true;
+	writer.notifyPath = notify(root, writer, freePct);
+	return { action: "interrupt-top-writer", detail, writer };
 }
 
 export function runDiskStageTick(options: DiskTickOptions = {}): DiskTickResult {
@@ -231,24 +366,30 @@ export function runDiskStageTick(options: DiskTickOptions = {}): DiskTickResult 
 		const receiptPath = receipt(root, "unknown", freePct, "observer-unavailable");
 		return { stage: "unknown", freePct, reaper: empty, writer: null, receiptPath };
 	}
+	const now = options.nowMs ?? Date.now();
 	if (stage === "ok" || stage === "warn") {
-		snapshotWrites(root, roots, options.nowMs ?? Date.now());
-		const receiptPath = receipt(root, stage, freePct, stage === "warn" ? "warn" : "none");
+		const census = snapshotWrites(root, roots, now, options.writerProbes);
+		const receiptPath = receipt(root, stage, freePct, stage === "warn" ? "warn" : "none",
+			{ census: census.ok ? "complete" : census.reason });
 		return { stage, freePct, reaper: { action: stage === "warn" ? "WARN" : "NOOP", command: null, code: null, stdout: "", stderr: "" }, writer: null, receiptPath };
 	}
 	const action = reaper(root, freePct, options);
-	const candidate = stage === "critical" ? topWriter(root, roots, options.nowMs ?? Date.now()) : null;
-	let writer: WriterObservation | null = null;
-	if (candidate) {
-		const interrupted = interrupt(candidate.pid);
-		const notifyPath = notify(root, candidate, freePct);
-		writer = { ...candidate, interrupted, notifyPath };
-	}
-	const receiptPath = receipt(root, stage, freePct, stage === "critical" ? "interrupt-top-writer" : "stop-plus-reaper", { reaper: action, writer });
-	return { stage, freePct, reaper: action, writer, receiptPath };
+	const finish = (event: string, writer: WriterObservation | null, detail: Record<string, unknown> = {}) => ({
+		stage, freePct, reaper: action, writer, receiptPath: receipt(root, stage, freePct, event, { reaper: action, writer, ...detail }),
+	});
+	if (stage !== "critical") return finish("stop-plus-reaper", null);
+	const baseline = previousSnapshot(root, now);
+	const current = snapshotWrites(root, roots, now, options.writerProbes);
+	if (!current.ok) return finish("writer-no-census", null, { reason: current.reason });
+	if (!baseline.ok) return finish("writer-no-census", null, { reason: baseline.reason });
+	const candidate = topWriter(current, baseline);
+	if (candidate === "roots-changed") return finish("writer-no-census", null, { reason: candidate, baseline_ts: baseline.ts });
+	if (candidate === null) return finish("writer-no-growth", null, { baseline_ts: baseline.ts });
+	const outcome = interruptWriter(root, candidate, freePct, options.writerProbes);
+	return finish(outcome.action, outcome.writer, { baseline_ts: baseline.ts, ...outcome.detail });
 }
 
-export type DiskTickOptions = DiskStageOptions & { path?: string; watchRoots?: readonly string[] };
+export type DiskTickOptions = DiskStageOptions & { path?: string; watchRoots?: readonly string[]; writerProbes?: WriterProbes };
 
 if (import.meta.main) {
 	const args = process.argv.slice(2);
