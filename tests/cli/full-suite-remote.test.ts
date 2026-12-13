@@ -455,7 +455,7 @@ test("SHARDRETRY1: an exit-zero fence receipt for a different attempt cannot ret
 // runs both actual worker commands with Linux flock so the race cannot be masked by that shim.
 test.skipIf(process.platform !== "linux")("SHARDRETRY1: real flock orders the start and the durable fence", async () => {
 	const probe = String.raw`
-import io, json, os, pathlib, runpy, select, subprocess, sys, tarfile
+import io, json, os, pathlib, runpy, select, subprocess, sys, tarfile, time
 
 mod = runpy.run_path(sys.argv[1])
 home = pathlib.Path(sys.argv[2])
@@ -522,7 +522,7 @@ git("init", "-q")
 git("add", "tracked")
 git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "real flock source")
 commit, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
-digest, _, git_bundle, _ = mod["package"](str(repo), commit, staging, ())
+digest, _, git_bundle, _ = mod["package"](str(repo), commit, staging, (), time.monotonic() + budget)
 worker = b'printf "entered\\n"; read x; printf "%s\\n" "$x" > "$HOME/exited"\n'
 judge = archive([("scripts/full-suite-verdict.sh", worker),
                  ("scripts/fixed-env.sh", (root / "scripts" / "fixed-env.sh").read_bytes())])
