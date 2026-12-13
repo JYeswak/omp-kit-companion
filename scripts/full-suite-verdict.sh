@@ -991,8 +991,10 @@ kill_tree() {
 timed_out=0
 timeout_at_ms=0
 suite_rc=0
-# SUITEREMOTE1: the Linux shards run while this host runs its local-required files; the coordinator
-# bounds itself by the same deadline.
+# Both branches consume the same process-host monotonic deadline. The worker derives its
+# own monotonic budget from the remaining transport time; monotonic epochs are not shared
+# across hosts.
+suite_deadline_ns=$(python3 -c 'import sys, time; print(time.monotonic_ns() + int(sys.argv[1]) * 1_000_000_000)' "$TIMEOUT_SECS") || exit 1
 remote_pid=""
 remote_rc=0
 consumed_red_dir=""
@@ -1004,7 +1006,8 @@ clear_red_checkpoint() {
 }
 if [ -n "$REMOTE_DIR" ]; then
 	# Duplicate the live stream before redirecting coordinator logs; the order matters.
-	PYTHONPATH="$SCRIPT_DIR" python3 -B -m full-suite-remote run --out "$REMOTE_DIR" --deadline "$TIMEOUT_SECS" \
+	FULL_SUITE_COORDINATOR_DEADLINE_NS="$suite_deadline_ns" PYTHONPATH="$SCRIPT_DIR" \
+		python3 -B -m full-suite-remote run --out "$REMOTE_DIR" --deadline "$TIMEOUT_SECS" \
 		--live-failures 9>&1 >"$REMOTE_DIR/run.out" 2>&1 &
 	remote_pid=$!
 	echo "FULL-SUITE: REMOTE: shards started; progress in $REMOTE_DIR/run.out"
@@ -1040,8 +1043,12 @@ suite_pid=$!
 # runner subshell and its parent (RUNNER_PID): they end once their children are gone, and the KILL
 # round ends them otherwise.
 (
-	sleep "$TIMEOUT_SECS"
-	python3 -c 'import time; print(time.time_ns() // 1000000)' >"$timeout_mark"
+	python3 -c 'import os, sys, time
+time.sleep(max(0, (int(sys.argv[1]) - time.monotonic_ns()) / 1e9))
+marker = sys.argv[2]
+with open(marker + ".pending", "w", encoding="ascii") as output:
+    print(time.time_ns() // 1000000, file=output)
+os.replace(marker + ".pending", marker)' "$suite_deadline_ns" "$timeout_mark" || exit 1
 	kill_tree "$suite_pid" TERM "$suite_pid $(cat "$RUNNER_PID" 2>/dev/null || :)"
 	sleep 5
 	kill_tree "$suite_pid" KILL

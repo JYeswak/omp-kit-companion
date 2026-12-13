@@ -68,6 +68,8 @@ TRANSFER_DEADLINE_S = 300
 SHARD_RECOVERY_S = 30
 SHARD_MIN_WORKER_S = 10
 SHARD_EXIT_GRACE_S = 2
+# pysafe allows a TERM grace, a post-KILL pipe drain and a final bounded wait.
+RPC_TEARDOWN_S = 2 * DEFAULT_GRACE_S + pysafe._DRAIN_S
 PRIORITY_SECONDS = 3
 PRIORITY_BYTES = 32 << 20
 SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
@@ -788,13 +790,15 @@ def plan(args: argparse.Namespace) -> int:
 
 
 def remaining_seconds(deadline_at: float, cap: int = sys.maxsize, *,
-                      grace_s: float = DEFAULT_GRACE_S) -> int:
-    """A child must stop and reap before the cutoff, not just start cancellation by it."""
-    return max(0, min(cap, int(deadline_at - time.monotonic() - grace_s)))
+                      live_output: bool = False) -> int:
+    """Keep the subprocess drain and reap, including its live output sink, inside the cutoff."""
+    teardown_s = RPC_TEARDOWN_S + (DEFAULT_GRACE_S if live_output else 0)
+    return max(0, min(cap, int(deadline_at - time.monotonic() - teardown_s)))
 
 
-def upload_cutoff(work_ends_at: float, execute_grace_s: float) -> float:
-    return work_ends_at - SHARD_MIN_WORKER_S - SHARD_EXIT_GRACE_S - execute_grace_s
+def upload_cutoff(work_ends_at: float, live_output: bool) -> float:
+    execute_teardown_s = RPC_TEARDOWN_S + (DEFAULT_GRACE_S if live_output else 0)
+    return work_ends_at - SHARD_MIN_WORKER_S - SHARD_EXIT_GRACE_S - execute_teardown_s
 
 
 def package(repo: str, commit: str, scratch: Path,
@@ -985,9 +989,7 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity
     target = shard["worker"]
     started = time.monotonic()
     work_ends_at = deadline_at - SHARD_RECOVERY_S
-    # kitlib may also drain the live output sink for one grace interval.
-    execute_grace_s = DEFAULT_GRACE_S * (2 if live_failures else 1)
-    transfer_deadline = remaining_seconds(upload_cutoff(work_ends_at, execute_grace_s), TRANSFER_DEADLINE_S)
+    transfer_deadline = remaining_seconds(upload_cutoff(work_ends_at, live_failures), TRANSFER_DEADLINE_S)
     if not transfer_deadline:
         raise ValueError("QUALIFICATION_DEADLINE: insufficient time before shard upload")
     with phases.measure("upload", target) as row:
@@ -999,7 +1001,7 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity
         if upload.rc != 0 or upload.timed_out:
             error = FenceRequired if upload.rc == 255 or upload.timed_out else ValueError
             raise error(f"upload failed (rc={upload.rc}): {upload.stderr.decode('utf-8', 'replace')[-300:]}")
-    remaining = remaining_seconds(work_ends_at, grace_s=execute_grace_s)
+    remaining = remaining_seconds(work_ends_at, live_output=live_failures)
     worker_budget = remaining - SHARD_EXIT_GRACE_S
     if worker_budget < SHARD_MIN_WORKER_S:
         raise FenceRequired("QUALIFICATION_DEADLINE: insufficient time for execution after upload")
@@ -1107,9 +1109,18 @@ def failing_rows(log: bytes, limit: int = 80) -> list[str]:
 
 def run_plan(args: argparse.Namespace) -> int:
     started_ns = time.monotonic_ns()
-    deadline_at = started_ns / 1_000_000_000 + args.deadline
+    deadline_ns = started_ns + args.deadline * 1_000_000_000
+    # This value is sampled by the same host's verdict shell, never a worker's clock.
+    # The relative option still bounds direct CLI callers and a caller cannot lengthen it.
+    inherited = os.environ.get("FULL_SUITE_COORDINATOR_DEADLINE_NS")
+    if inherited is not None:
+        if not (1 <= len(inherited) <= 20 and inherited.isascii() and inherited.isdecimal()
+                and inherited[0] != "0"):
+            raise ValueError("QUALIFICATION_DEADLINE: invalid inherited coordinator deadline")
+        deadline_ns = min(deadline_ns, int(inherited))
+    deadline_at = deadline_ns / 1_000_000_000
     work_ends_at = deadline_at - SHARD_RECOVERY_S
-    upload_ends_at = upload_cutoff(work_ends_at, DEFAULT_GRACE_S * (2 if args.live_failures else 1))
+    upload_ends_at = upload_cutoff(work_ends_at, args.live_failures)
     if not remaining_seconds(upload_ends_at):
         raise ValueError("QUALIFICATION_DEADLINE: insufficient time before shard upload")
     out = Path(args.out)
@@ -1208,6 +1219,8 @@ def run_plan(args: argparse.Namespace) -> int:
     (out / "wire.json").write_text(json.dumps({"planned_bytes": wire_bytes, "uploaded_bytes": actual_wire,
                                                "upload_attempts": actual_attempts}, sort_keys=True))
     errors = [outcome["error"] for outcome in outcomes if "error" in outcome]
+    if time.monotonic_ns() >= deadline_ns:
+        errors.append("QUALIFICATION_DEADLINE: shard outcomes arrived past the coordinator deadline")
     # SHARDEVIDENCE1: a shard that finished holds the only copy of its failing test names (the worker run directory is
     # cleaned as soon as its evidence is fetched). They reach the coordinator's output, which the verdict log keeps,
     # before an INCOMPLETE sibling can end the run: the 13100edb20 .46 FAIL was lost exactly that way. A complete run keeps
