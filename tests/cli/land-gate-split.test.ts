@@ -98,6 +98,28 @@ test("bounded-admission refuses a required guard that never completes without op
 	expect(readFileSync(setup.calls, "utf8")).toBe("");
 });
 
+test.each([true, false])("admission timeout retains bounded progress without publication (matching terminal: %s)", matches => {
+	const setup = exactParentSetup(null, admissionParent([
+		"printf '%s\\n' '== notes' '== staged' 'fixture-output-do-not-return'",
+		`printf 'FRESH-GATE: ADMISSION PASS commit=%s base=%s\\n' "$3" ${matches ? '"$5"' : "0".repeat(40)}`,
+		"sleep 60",
+	].join("\n")));
+	const outcome = command(setup.work, ["--exact-parent", setup.reviewed, "--apply", "--yes"], setup.hold, {
+		amDir: setup.fakeBin, gitEnv: { ...setup.env, OMP_KIT_LAND_EXACT_GATE_DEADLINE_S: "2" },
+	});
+	expect(responseCode(outcome.body)).toBe("LAND_PUBLICATION_REFUSED");
+	expect(outcome.body.data).toMatchObject({
+		admission_timeout: {
+			step: "parent_gate", last_observed_stage: "staged", matching_terminal_seen: matches, child_timed_out: true,
+			child_elapsed_ms: expect.any(Number), parent_cleanup_ms: expect.any(Number),
+		},
+	});
+	expect(JSON.stringify(outcome.body)).not.toContain("fixture-output-do-not-return");
+	expect(readFileSync(setup.calls, "utf8")).toBe("");
+	expect(remoteHead(setup.work)).toBe(setup.base);
+	expectUnpublished(setup, setup.reviewed);
+});
+
 test.each(["absent", "expired-required", "failed-required"] as const)("LANDNOSCRIPT1: %s preserves the exact push decision after admission", state => {
 	const marker = join(scratch, `land-required-${globalThis.fixtureNumber++}`);
 	const pushCheck = state === "absent" ? undefined : `#!/bin/sh\nprintf started > ${JSON.stringify(marker)}\nexit 1\n`;
