@@ -1,10 +1,11 @@
 // STATUSREAD1: real status/CLI consumers over isolated native-command and journal inputs.
 import { afterAll, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { projectStatus, type ProjectStatusResult } from "../../src/project-add.ts";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp.ts";
-import { cli, fixture, type Fixture } from "./project-add.helpers.ts";
+import { run } from "../../src/kitlib/run.ts";
+import { cli, decoder, fixture, type Fixture } from "./project-add.helpers.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 afterAll(cleanupAllOwnedTmp);
@@ -12,7 +13,7 @@ afterAll(cleanupAllOwnedTmp);
 type Managed = { session: string; pane: string | null; workers?: string[]; numeric?: boolean };
 type StatusRow = { session: string; ok: boolean; status?: ProjectStatusResult };
 
-function statusInputs(f: Fixture, managed: Managed[], native: Managed[], nativeExit = 0, paneMetadata = true): string {
+async function statusInputs(f: Fixture, managed: Managed[], native: Managed[], nativeExit = 0, paneMetadata = true): Promise<string> {
 	const log = join(f.dir, "status-native-argv.jsonl");
 	f.env.TERN_PANE = f.directorBlock;
 	const sessions = managed.map(row => `{"session":${JSON.stringify(row.session)},"repo":${JSON.stringify(f.repo)},` +
@@ -28,19 +29,45 @@ function statusInputs(f: Fixture, managed: Managed[], native: Managed[], nativeE
 		.filter((id): id is string => id !== null).map(id => `{"id":${id}}`).join(",")}]}`);
 	const panes = ids.map(id => `{"pane":${id},"cwd":${JSON.stringify(f.repo)}${paneMetadata ? `,"exited":null,"omp_session_file":${JSON.stringify(f.sessionFile(id))}` : ""}}`);
 	const inspect = `{"sessions":[{"name":"owned-native-host","tabs":[${tabs.join(",")}]}],"panes":[${panes.join(",")}]}`;
+	const children: AbortController[] = [];
+	const stopDecoys = f.killDecoys;
+	f.killDecoys = () => {
+		for (const child of children) child.abort();
+		stopDecoys();
+	};
+	// CLI runs the real /bin/ps: use owned, bounded children with distinct real argv/env/PIDs.
+	const processes = Object.fromEntries(await Promise.all((paneMetadata ? ids : []).map(async id => {
+		const abort = new AbortController();
+		children.push(abort);
+		const { promise, resolve, reject } = Promise.withResolvers<number>();
+		let line = "";
+		void run(["sh", "-c", "echo $$; exec sleep 300"], { cwd: f.repo, env: { PATH: f.env.PATH!, AGENT_NAME: `OwnedSeat-${id}` },
+			deadline_s: fixtureDeadlineS(300), signal: abort.signal, on_output: (_stream, chunk) => {
+				line += decoder.decode(chunk);
+				const newline = line.indexOf("\n");
+				if (newline > 0) resolve(Number(line.slice(0, newline)));
+			} }).then(result => reject(new Error(`status child exited before reporting a PID: ${result.rc}`)), reject);
+		return [id, { pid: await promise, name: "omp", cwd: f.repo, argv: ["sleep", "300"] }];
+	})));
 	writeFileSync(join(f.bin, "tern"), `#!/usr/bin/env bun
 import { appendFileSync } from "node:fs";
 const argv=process.argv.slice(2);
-appendFileSync(${JSON.stringify(log)},JSON.stringify({argv,exit:${nativeExit}})+"\\n");
+const populations=${JSON.stringify(processes)};
+if(argv[0]==="process"&&argv[2]==="--json"){
+  const foreground=populations[argv[1]];
+  if(!foreground)process.exit(94);
+  console.log(JSON.stringify({pane:argv[1],foreground}));process.exit(0);
+}
+appendFileSync(${JSON.stringify(log)},JSON.stringify({argv,exit:${nativeExit}})+String.fromCharCode(10));
 if(argv.join("|")!=="inspect|--json")process.exit(91);
 console.log(${JSON.stringify(inspect)});
 process.exit(${nativeExit});
 `);
 	f.env.AM_BIN = join(f.bin, "am");
 	writeFileSync(f.env.AM_BIN, `#!/usr/bin/env bun
-const argv=process.argv.slice(2),id=String(argv[argv.indexOf("--pane")+1]??"").replace("tern:","");
-if(!${JSON.stringify(ids)}.includes(id))process.exit(3);
-console.log(JSON.stringify({agent_name:"OwnedSeat-"+id}));
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(log + ".retired")},JSON.stringify(process.argv.slice(2))+"\\n");
+process.exit(69);
 `);
 	return log;
 }
@@ -50,16 +77,20 @@ function dispose(f: Fixture): void {
 	f.mail.server.stop(true);
 }
 
-test("STATUSREAD1 exact numeric identities survive the actual status read", async () => {
+test("NOAMSTATUS1 exact numeric native identities survive the actual status CLI", async () => {
 	const f = await fixture();
 	try {
 		const row = { session: "numeric", pane: "9501489860968451", workers: ["9501489860968453"], numeric: true };
-		statusInputs(f, [row], [row]);
+		const log = await statusInputs(f, [row], [row]);
 		const result = await cli(f, ["project", "status", row.session, "--json"]);
+		expect(existsSync(log + ".retired"), "NOAMSTATUS1 zero retired invocations").toBe(false);
 		expect(result.code, result.err + result.out).toBe(0);
 		const payload = JSON.parse(result.out);
 		expect(payload.data.seats.map((seat: { pane: string }) => seat.pane)).toEqual([
 			"tern:9501489860968451", "tern:9501489860968453",
+		]);
+		expect(payload.data.seats.map((seat: { name: string | null }) => seat.name)).toEqual([
+			"OwnedSeat-9501489860968451", "OwnedSeat-9501489860968453",
 		]);
 		expect(payload.data.seats.every((seat: { goalPaused: boolean | null }) => seat.goalPaused === true)).toBe(true);
 		expect(payload.data.coverage.state).toBe("OBSERVED");
@@ -69,7 +100,7 @@ test("STATUSREAD1 exact numeric identities survive the actual status read", asyn
 test("STATUSREAD1 pane-less and missing caller metadata remain explicit, never empty healthy success", async () => {
 	const f = await fixture();
 	try {
-		statusInputs(f, [{ session: "quiet", pane: null }], []);
+		await statusInputs(f, [{ session: "quiet", pane: null }], []);
 		const result = await projectStatus({ session: "quiet", env: f.env });
 		if (!result.ok) throw new Error(`${result.code}: ${result.detail}`);
 		expect(result.status.session).toBe("quiet");
@@ -86,7 +117,7 @@ test("STATUSREAD1 incomplete native pane metadata is unknown, not a live unpause
 	const f = await fixture();
 	try {
 		const row = { session: "CFS", pane: f.directorBlock };
-		statusInputs(f, [row], [row], 0, false);
+		await statusInputs(f, [row], [row], 0, false);
 		const read = await cli(f, ["project", "status", row.session, "--json"]);
 		const payload = JSON.parse(read.out);
 		expect(read.code).not.toBe(0);
@@ -100,7 +131,7 @@ test("AUDITCFS1 complete native coverage is readable without making a fleet-heal
 	const f = await fixture();
 	try {
 		const expected = [{ session: "CFS", pane: f.directorBlock }, { session: "cfs", pane: f.workerBlock }];
-		statusInputs(f, expected, expected);
+		await statusInputs(f, expected, expected);
 		const read = await cli(f, ["project", "status", "--all", "--json"]);
 		const payload = JSON.parse(read.out);
 		expect(read.code, read.err + read.out).toBe(0);
@@ -119,7 +150,7 @@ test("AUDITCFS1 native CFS/cfs/unknown-tab coverage retains the independently de
 			{ session: "cfs", pane: f.workerBlock },
 			{ session: "unknown-tab", pane: "9501489860968453" },
 		];
-		const log = statusInputs(f, expected, expected.slice(0, 2));
+		const log = await statusInputs(f, expected, expected.slice(0, 2));
 		const read = await cli(f, ["project", "status", "--all", "--json"]);
 		const payload = JSON.parse(read.out);
 		expect(read.code, read.err + read.out).not.toBe(0);
@@ -142,7 +173,7 @@ test("AUDITCFS1 failed native read and absent caller identity cannot become a ze
 	const f = await fixture();
 	try {
 		const expected = [{ session: "CFS", pane: f.directorBlock }, { session: "cfs", pane: f.workerBlock }];
-		statusInputs(f, expected, [], 23);
+		await statusInputs(f, expected, [], 23);
 		delete f.env.AGENT_NAME;
 		delete f.env.TERN_PANE;
 		writeFileSync(join(f.bin, "br"), "#!/usr/bin/env bun\nconsole.error('BR_SHIM_IDENTITY_REQUIRED: owned fixture caller');process.exit(5);\n");
@@ -167,7 +198,7 @@ test("AUDITCFS1 an incomplete tracker envelope is unknown, not a measured empty 
 	const f = await fixture();
 	try {
 		const row = { session: "CFS", pane: f.directorBlock };
-		statusInputs(f, [row], [row]);
+		await statusInputs(f, [row], [row]);
 		writeFileSync(join(f.bin, "br"), "#!/usr/bin/env bun\nconsole.log(JSON.stringify({issues:[],total:null,has_more:true}));\n");
 		const read = await cli(f, ["project", "status", row.session, "--json"]);
 		const payload = JSON.parse(read.out);
