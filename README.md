@@ -310,13 +310,14 @@ Attached `.sigstore.json` bundles use an anonymous `git ls-remote` tag lookup.
 Only a missing attachment permits legacy REST; invalid signatures never do.
 Offline archives still need a sibling bundle and online tag authority.
 Archive, manifest, USTAR and provenance checks precede launcher changes.
+It also links the pane `br` shim to the release
+([details](docs/setup.md#pane-br-shim)); `doctor --scope gates` refuses any other target.
 
 #### First rule check
 
-See one unsafe sample fire and one safe sample stay quiet. This only tests
-the two example inputs; it does not close a bead or change your OMP profile.
-From a writable directory, run this block after installing. It uses the
-active launcher's exact tag, not `main` or a second lookup of `latest`.
+See one unsafe sample fire and one safe sample stay quiet. From a writable
+directory, run this block after installing; it uses the active launcher's
+exact tag.
 
 ```sh
 (

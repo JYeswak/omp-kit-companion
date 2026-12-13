@@ -30,8 +30,8 @@ async function depAdd(args: string[]): Promise<{ rc: number; output: string; add
 		const release = join(scratch.path, "release");
 		const bin = join(scratch.path, "bin");
 		const project = join(scratch.path, "tracker");
-		for (const path of [home, join(release, "scripts"), bin, join(project, ".beads")]) mkdirSync(path, { recursive: true });
-		for (const file of ["br-shim.sh", "br-update-lint.py", "kitlib_run.py", "kitlib_tmp.py", "pysafe.py"]) copyFileSync(join(root, "scripts", file), join(release, "scripts", file));
+		for (const path of [home, join(release, "scripts"), join(release, "bin"), bin, join(project, ".beads")]) mkdirSync(path, { recursive: true });
+		for (const file of ["br-shim.sh", "br-shim-reservations.py", "br-update-lint.py", "kitlib_run.py", "kitlib_tmp.py", "pysafe.py"]) copyFileSync(join(root, "scripts", file), join(release, "scripts", file));
 		for (const utility of ["dirname", "basename", "python3"]) {
 			const executable = Bun.which(utility);
 			if (!executable) throw new Error(`PARENTBLOCK1 fixture requires ${utility}`);
@@ -58,12 +58,10 @@ if (args[0] === "show") {
   process.exit(8);
 }
 `, { mode: 0o755 });
-		writeFileSync(join(bin, "am"), `#!/bin/sh
-case "$1:$2" in
-  agents:show) printf '{"name":"ParentBlockFixture"}\\n' ;;
-  file_reservations:conflicts) printf 'No conflicts detected.\\n' ;;
-  *) exit 9 ;;
-esac
+		// SHIMREL1: the kit's Board read answers here; Agent Mail is not on this PATH.
+		writeFileSync(join(release, "bin/omp-kit"), `#!/bin/sh
+[ "$1" = reservations ] || exit 9
+printf '{"ok":true,"data":{"overall":"OK","verdicts":[{"path":".beads/issues.jsonl","covered":false,"conflicts":[]},{"path":".beads/beads.db","covered":false,"conflicts":[]}]}}\\n'
 `, { mode: 0o755 });
 		const result = await run(["/bin/sh", join(release, "scripts/br-shim.sh"), "--db", join(project, ".beads/beads.db"), ...args], {
 			cwd: project, deadline_s: 30,

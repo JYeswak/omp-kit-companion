@@ -28,11 +28,17 @@ for (const file of RELEASE_DATA_FILES) {
 	const directory = dirname(file);
 	if (directory !== ".") roots.add(directory);
 }
+// Required by the installed pane entrypoints, not by the installer's own
+// literal path references. Keep the retired Agent Mail router out of this set.
+const PANE_SHIM_FILES = [
+	"scripts/br-shim.sh", "scripts/br-shim-reservations.py", "scripts/install-agent-bin.sh",
+	"scripts/close-guard.sh", "scripts/claim_verdict.py", "scripts/br-fixture-scope.py",
+	"scripts/model-mutation.py", "scripts/br-create-guard.py", "scripts/br-update-lint.py",
+	"scripts/agent-spawn-env.sh", "scripts/ovnfs-shim.sh",
+] as const;
 const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", "scripts/apply-policy.sh", "scripts/build-manifest.sh",
 	"scripts/package-release.sh", "scripts/receipt.py", "scripts/pysafe.py", "scripts/kitlib_run.py", "scripts/pysafe_check.py", "scripts/pysafe_inline.py", "scripts/pysafe_inline_literals.py", "scripts/check-staged-pysafe.sh",
-	"scripts/br-shim.sh", "scripts/claim_verdict.py",
-	"scripts/br-fixture-scope.py", "scripts/model-mutation.py",
-	"scripts/br-create-guard.py",
+	...PANE_SHIM_FILES,
 	"scripts/full-suite-verdict.sh", "scripts/full-suite-verdict-store.py", "scripts/fresh-gate.sh",
 	"scripts/release-preflight.sh", "scripts/fixed-env.sh",
 	"scripts/suite-metrics.py", "scripts/suite-hermetic-env.sh", "scripts/suite-lease.sh",
@@ -45,7 +51,7 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/check-commit-kitlib-reversal.sh", "scripts/native-br-preserve.py",
 	"scripts/br_init_check.py", "scripts/check-staged-br-init.sh",
 	"scripts/sources.py", "docs/sources.md",
-	"scripts/bead_lint.py", "scripts/ac_phase.py", "scripts/br_create_guard_core.py", "scripts/br-create-lint.py", "scripts/br-update-lint.py", "scripts/box-lint.ts",
+	"scripts/bead_lint.py", "scripts/ac_phase.py", "scripts/br_create_guard_core.py", "scripts/br-create-lint.py", "scripts/box-lint.ts",
 	"scripts/tern-docs-census.py", "scripts/tern-script-routes.json",
 	"docs/tern-integration.md", "docs/tern-verb-map.md", "docs/tern-coverage.tsv",
 	"scripts/context-inventory.ts", "scripts/doctor.sh", "scripts/regex-budget.ts", "scripts/e2e-live.sh", "scripts/install-extensions.sh", "scripts/install.sh",
