@@ -22,6 +22,59 @@ function fixture(): string {
 }
 
 
+test.each([0, 1, 76])("ADMISSIONCLOCK1 preserves phase outcomes without an orphan timing ledger (rc %i)", (stageRc) => {
+	const scratch = ownedTmp("admission-clock", { root: scratchRoot });
+	try {
+		const source = readFileSync(join(root, "scripts/fresh-gate.sh"), "utf8");
+		const probe = join(scratch.path, "probe.sh");
+		const roster = ["manifest", "file-budget-policy", "cli-compile", "cli-boot", "notes", "readme", "staged"];
+		writeFileSync(probe, `set -eu
+${gateFunctions(source, ["fail", "run_step", "phase_needed", "run_admission"])}
+leaf() { printf 'ran %s\\n' "$1"; }
+gate_manifest() { leaf manifest; }
+gate_file_budget_policy() { leaf file-budget-policy; }
+gate_cli_compile() { leaf cli-compile; }
+gate_cli_boot() { leaf cli-boot; }
+gate_notes() { leaf notes; }
+gate_readme() { leaf readme; }
+gate_staged() { leaf staged; return "$STAGE_RC"; }
+capsule_stage() { printf 'capsule %s: ' "$1" >&2; cat "$2" >&2; }
+if [ "$ADMISSION" = 1 ]; then run_admission; else run_step staged gate_staged; fi
+`);
+		const execute = (admission: boolean) => {
+			const work = join(scratch.path, admission ? "admission" : "ordinary");
+			mkdirSync(work);
+			const result = runSync(["/bin/sh", probe], { env: {
+				...process.env, WORK: work, ADMISSION: admission ? "1" : "0",
+				CHANGED: "src/land.ts", COMMIT: "candidate", BASE: "parent", STAGE_RC: String(stageRc),
+			}, deadline_s: fixtureDeadlineS(10) });
+			const ledger = join(work, "gate-phases.jsonl");
+			return { rc: result.rc, stdout: Buffer.from(result.stdout).toString(),
+				stderr: Buffer.from(result.stderr).toString(),
+				records: existsSync(ledger) ? readFileSync(ledger, "utf8").trim().split("\n").map((row) => JSON.parse(row)) : [] };
+		};
+		const ordinary = execute(false);
+		expect(ordinary.rc).toBe(stageRc);
+		expect(ordinary.records).toEqual([expect.objectContaining({
+			stage: "staged", rc: stageRc, phase_basis: "wall-partition", wall_ms: expect.any(Number),
+		})]);
+		const admission = execute(true);
+		expect(admission.rc).toBe(stageRc === 0 ? 0 : 1);
+		const stageOutput = stageRc === 0 ? "GREEN staged\n" : "";
+		expect(admission.stdout).toBe(
+			roster.slice(0, -1).map((name) => `== ${name}\nran ${name}\nGREEN ${name}\n`).join("") +
+			`== staged\nran staged\n${stageOutput}` +
+			(stageRc === 0 ? "FRESH-GATE: ADMISSION PASS commit=candidate base=parent\n" : ""),
+		);
+		expect(admission.stderr).toBe(stageRc === 0 ? "" :
+			`${stageRc === 76 ? "UNQUALIFIED" : "RED"} staged producer_rc=${stageRc}\ncapsule staged: ran staged\n` +
+			"FRESH-GATE: RED: required admission check staged refused the candidate\n");
+		expect(admission.records).toEqual([]);
+	} finally {
+		scratch.cleanup();
+	}
+}, fixtureDeadlineS(15) * 1_000);
+
 // Manifest tests isolate manifest behavior from compile/harness work.
 // The test-local Bun shim supplies fixture classifications, then stops at the
 // first downstream Bun command; regex-budget.test.ts exercises RX1 by default.
