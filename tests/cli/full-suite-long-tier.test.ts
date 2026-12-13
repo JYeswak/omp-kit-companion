@@ -74,11 +74,11 @@ test("main release set excludes measured slow tests and binds its digest to a co
 		expect(result.rc, result.err).toBe(0);
 		return result.out.trim();
 	};
-	const judge = async (remote: string | null = "0", judgePath = process.env.LONGTIER_RUNNER_UNDER_TEST ?? runner) => {
+	const judge = async (remote: string | null = "0", judgePath = process.env.LONGTIER_RUNNER_UNDER_TEST ?? runner, verdicts = cache) => {
 		const executionEnv: Record<string, string | undefined> = { ...env };
 		if (remote === null) delete executionEnv.FULL_SUITE_REMOTE;
 		else executionEnv.FULL_SUITE_REMOTE = remote;
-		return run(["sh", judgePath, "--repo", repo, "--commit", "HEAD", "--judge-role", "main", "--cache-dir", cache],
+		return run(["sh", judgePath, "--repo", repo, "--commit", "HEAD", "--judge-role", "main", "--cache-dir", verdicts],
 			repo, executionEnv);
 	};
 	const tiers = async (...fast: string[]) => {
@@ -153,11 +153,20 @@ sys.stdout.buffer.write(store.tier_bytes(store.tier_document(
 			expect(readFileSync(witness, "utf8"), planted.out + planted.err).toBe("entered");
 			throw new Error("REMOTE_OFF_PARENT_STARTED_LINUX");
 		}
-		for (const value of ["0", null, "unexpected"]) {
-			const stopped = await judge(value);
+		// The source is sealed and the three environment cases are independent. Distinct stores
+		// also isolate their suite leases; wait for all children before cleaning the fixture.
+		const modes = ["0", null, "unexpected"];
+		const refusals = await Promise.allSettled(modes.map(async (value, index) => {
+			const verdicts = join(cache, `refusal-${index}`);
+			return { verdicts, stopped: await judge(value, runner, verdicts) };
+		}));
+		for (const refusal of refusals) {
+			if (refusal.status === "rejected") throw refusal.reason;
+			const { verdicts, stopped } = refusal.value;
 			expect(stopped.rc, stopped.out + stopped.err).toBe(75);
 			expect(stopped.err).toContain(`RELEASE_WORKER_UNAVAILABLE: remote execution is required for ${linux}; no local fallback`);
 			expect(existsSync(witness)).toBe(false);
+			expect(readdirSync(verdicts).filter(file => file.endsWith(".json") || file.endsWith(".log"))).toEqual([]);
 			expect(readdirSync(cache).filter(file => file.endsWith(".json") || file.endsWith(".log")).sort()).toEqual(before);
 		}
 	} finally {
