@@ -1,10 +1,9 @@
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { admitTrackedTree } from "./disk-admission.ts";
+import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
 import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
-import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
+import { ownedTmp, ownedTmpRoot, type OwnedTmp } from "./kitlib/tmp.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
-import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
-import type { RunResult } from "./kitlib/run.ts";
+import { run as kitlibRun, runSync as kitlibRunSync, type RunResult } from "./kitlib/run.ts";
 import { loadFactor } from "./kitlib/load.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -362,6 +361,12 @@ function persistPushCheckDiagnostic(repo: string, candidateSha: string, exitCode
 	}
 }
 
+/** Stream the Git export without buffering a second copy; pipefail preserves a failed archive. */
+export function streamPushCheckSource(repo: string, commit: string, dest: string, deadlineS: number, env: NodeJS.ProcessEnv = process.env): Promise<RunResult> {
+	return kitlibRun(["bash", "-c", "set -o pipefail; git -C \"$REPO\" archive \"$COMMIT\" | tar -xf - -C \"$DESTDIR\""],
+		{ cwd: repo, deadline_s: deadlineS, max_output_bytes: 8 << 20, env: { ...env, REPO: repo, COMMIT: commit, DESTDIR: dest } });
+}
+
 /** Shared push-check execution (HANDOFFPUSHCHECK1): one runner for land and the push-check verb, bounded by kitlib run(). */
 export async function executePushCheckScript(repo: string, script: Buffer, executable: string, version: string, checkSha256: string, candidateSha: string, cwd: string, deadlineS: number): Promise<PushCheckResult> {
 	const base = pushCheckResult("UNRUN", "not_run", checkSha256);
@@ -600,18 +605,85 @@ function checkReplaceable(plan: PushCheckPlan): boolean {
 	return plan.kind === "ready" || (plan.kind === "unrun" && plan.result.reason === "check_interpreter_unavailable");
 }
 
-async function runPushCheck(repo: string, base: string, candidate: string, deadlineAt?: number): Promise<PushCheckResult> {
+async function runPushCheck(repo: string, base: string, candidate: string, exact: boolean, deadlineAt?: number): Promise<PushCheckResult> {
 	const plan = preparePushCheck(repo, base, candidate, deadlineAt);
-	const left = deadlineAt === undefined ? Infinity : admissionRemaining(deadlineAt);
-	if (left === 0) return { ...plan.result, status: "UNRUN", reason: "admission_budget_exhausted", candidate_sha: candidate };
+	const sourceDeadline = deadlineAt ?? performance.now() + pushCheckDeadlineSeconds() * 1000;
+	const left = () => exact ? admissionRemaining(sourceDeadline) : Infinity;
+	const unavailable = (reason: string): PushCheckResult =>
+		({ ...plan.result, status: "UNRUN", reason, candidate_sha: candidate });
+	if (left() === 0) return unavailable("admission_budget_exhausted");
 	if (plan.kind !== "ready") return { ...plan.result, candidate_sha: candidate };
-	// The existing executor uses a whole-second floor; don't start it with less than one second remaining.
-	if (left < 1) return { ...plan.result, status: "UNRUN", reason: "admission_budget_exhausted", candidate_sha: candidate };
-	const result = await executePushCheckScript(repo, plan.script, plan.executable, plan.version, plan.result.sha256 ?? "", candidate, repo,
-		Math.min(left, pushCheckDeadlineSeconds()));
-	return deadlineAt !== undefined && admissionRemaining(deadlineAt) === 0
-		? { ...result, status: "UNRUN", reason: "admission_budget_exhausted" }
-		: result;
+	if (left() < 1) return unavailable("admission_budget_exhausted");
+	let source: OwnedTmp | undefined;
+	let cwd = repo;
+	try {
+		if (exact) {
+			const env = { ...gitEnvironment(), GIT_NO_REPLACE_OBJECTS: "1" };
+			const listed = await kitlibRun(["git", "ls-tree", "-r", "-l", "-z", candidate],
+				{ cwd: repo, env, deadline_s: left(), max_output_bytes: 8 << 20 });
+			if (left() < 1) return unavailable("admission_budget_exhausted");
+			if (listed.rc !== 0 || listed.timed_out || listed.killed || listed.truncated || listed.total_truncated)
+				return unavailable("candidate_source_incomplete");
+			// Budget the materialized blobs and reject unavailable submodule contents.
+			const entries = new TextDecoder("utf-8", { fatal: true }).decode(listed.stdout).split("\0");
+			if (entries.pop() !== "") return unavailable("candidate_source_incomplete");
+			let bytes = 0;
+			let objectFormat: "sha1" | "sha256" = "sha1";
+			for (const entry of entries) {
+				const tab = entry.indexOf("\t");
+				const fields = entry.slice(0, tab).trim().split(/\s+/);
+				if (fields[2]?.length === 64) objectFormat = "sha256";
+				const size = Number(fields[3]);
+				if (tab < 0 || fields[1] !== "blob" || !Number.isSafeInteger(size) || size < 0 ||
+					!Number.isSafeInteger(bytes + size)) return unavailable("candidate_source_incomplete");
+				bytes += size;
+			}
+			const objects = git(repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], undefined, left() * 1000, env);
+			const objectDir = objects.out.trimEnd();
+			if (objects.code !== 0 || objects.interrupted || !isAbsolute(objectDir))
+				return unavailable("candidate_source_unavailable");
+			// Use the admitted physical root explicitly. The default ownedTmp resolver
+			// can probe or relocate its root before creating the directory.
+			const root = realpathSync(ownedTmpRoot());
+			if (!admitLargeByteWork(root, bytes).allowed) return unavailable("candidate_source_disk_refused");
+			if (left() < 1) return unavailable("admission_budget_exhausted");
+			source = ownedTmp("land-check-source", { root });
+			cwd = join(source.path, "tree");
+			mkdirSync(cwd);
+			// Native archive without candidate or canonical attribute transforms. The private
+			// info/attributes has precedence over every tracked .gitattributes file. Only the
+			// object database is shared; no canonical index, attributes, or refs are modified.
+			const gitDir = join(source.path, "archive.git");
+			const rawEnv = { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+			const init = await kitlibRun(["git", "init", "--bare", "--quiet", "--template=", `--object-format=${objectFormat}`, gitDir],
+				{ cwd: source.path, env: rawEnv, deadline_s: left(), max_output_bytes: 8192 });
+			if (left() < 1) return unavailable("admission_budget_exhausted");
+			if (init.rc !== 0 || init.timed_out || init.killed) return unavailable("candidate_source_unavailable");
+			mkdirSync(join(gitDir, "info"), { recursive: true });
+			writeFileSync(join(gitDir, "info", "attributes"), "* -export-ignore -export-subst\n");
+			const exported = await streamPushCheckSource(cwd, candidate, cwd, left(),
+				{ ...rawEnv, GIT_DIR: gitDir, GIT_OBJECT_DIRECTORY: objectDir });
+			if (left() < 1) return unavailable("admission_budget_exhausted");
+			if (exported.rc !== 0 || exported.timed_out || exported.killed)
+				return unavailable("candidate_source_unavailable");
+			// Compare directory entry names rather than lstat alone: on a case-insensitive
+			// destination two Git paths may otherwise appear to exist as one file.
+			const paths = new Set(readdirSync(cwd, { recursive: true, withFileTypes: true })
+				.filter((entry) => !entry.isDirectory()).map((entry) => relative(cwd, join(entry.parentPath, entry.name))));
+			if (paths.size !== entries.length ||
+				entries.some((entry) => !paths.has(entry.slice(entry.indexOf("\t") + 1))))
+				return unavailable("candidate_source_incomplete");
+		}
+		// The executor uses a whole-second floor; do not start with less than one second left.
+		if (left() < 1) return unavailable("admission_budget_exhausted");
+		const result = await executePushCheckScript(repo, plan.script, plan.executable, plan.version, plan.result.sha256 ?? "", candidate, cwd,
+			Math.min(left(), pushCheckDeadlineSeconds()));
+		return left() === 0 ? { ...result, status: "UNRUN", reason: "admission_budget_exhausted" } : result;
+	} catch {
+		return unavailable("candidate_source_unavailable");
+	} finally {
+		try { source?.cleanup(); } catch { /* the owned-temp exit hook retries */ }
+	}
 }
 
 function pushCheckAdmission(result: PushCheckResult): { allow: boolean; reason?: string } {
@@ -1770,7 +1842,7 @@ async function publishQualifiedCandidate(
 				// the private publisher has confirmed the same exact candidate and parent above.
 				checkResult = input.pushRepo !== undefined && checkPreflight.kind === "skip" && checkPreflight.result.reason === "unregistered"
 					? { ...checkPreflight.result, candidate_sha: candidateSha }
-					: await runPushCheck(repo, baseSha, candidateSha, input.admissionDeadlineAt);
+					: await runPushCheck(repo, baseSha, candidateSha, input.pushRepo !== undefined, input.admissionDeadlineAt);
 				const admission = pushCheckAdmission(checkResult);
 				if (!admission.allow) return admission;
 				// An explicitly requested inline suite cannot silently become a qualified release, or
