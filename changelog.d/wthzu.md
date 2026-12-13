@@ -1,3 +1,0 @@
-### Fixed
-
-- The close guard reads a bead's verdict from the verdict itself, not from a FAIL token anywhere in the comment. A non-author PASS that quotes the bead's own history - `#17041 (OrangeRiver 2026-11-22): real-host FAIL` followed by `#17101: LIVE PASS` and `#17138: owner lesson` - was refused as a FAIL verdict, and the only workaround was to post a second comment with the evidence removed, which taught seats to hide evidence from the guard. A stated verdict line now decides, and a stated negative always wins over a stated positive; a FAIL outside one still refuses unless it sits in a quoted history entry, a bullet that names an earlier comment by id. A malformed or unlabelled quotation, a real failed box line and a bare FAIL head keep their refusals.
