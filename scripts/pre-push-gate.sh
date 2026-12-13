@@ -42,9 +42,17 @@ esac
 # and .owner records it, so a gate killed by SIGKILL (which skips the trap) leaves a dir the scratch
 # reaper takes once this pid is dead, instead of an ownerless tree held for 72 h.
 owned_dir() {
+	# GATEMOUNT1: the gate's selection runs from this archive, so the archive's mount decides whether
+	# owned scratch works there. An ovnfs checkout's mount cannot rename without replacing, so
+	# createScratch refuses it (scratch-root-unsupported-mount) and every suite that creates scratch
+	# fails for a reason the pushed change never caused. Root the archive on the physical source
+	# repository when the caller is an ovnfs checkout; the .owner record still names the caller.
+	scratch_root=$ROOT
+	ovnfs_source=$(git -C "$ROOT" config --local --get ovnfs.source 2>/dev/null || true)
+	if [ -n "$ovnfs_source" ] && [ -d "$ovnfs_source" ]; then scratch_root=$ovnfs_source; fi
 	# A fresh clone has no var/ (it is gitignored); every clone's first gate run must create the scratch root.
-	mkdir -p "$ROOT/var/agent-tmp" || return 1
-	dir=$(mktemp -d "$ROOT/var/agent-tmp/$1.$$.XXXXXX") || return 1
+	mkdir -p "$scratch_root/var/agent-tmp" || return 1
+	dir=$(mktemp -d "$scratch_root/var/agent-tmp/$1.$$.XXXXXX") || return 1
 	start=$(ps -p $$ -o lstart= 2>/dev/null | sed 's/^ *//;s/ *$//')
 	created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	if [ -n "$start" ]; then
