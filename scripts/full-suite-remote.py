@@ -217,21 +217,23 @@ tools = (
     ("shellcheck", "shellcheck", shellcheck),
 )
 def qualification_probes():
-    # Keep the two worker lanes. On the coordinator, also overlap Docker and
-    # the other slow tool launches. Every subprocess uses the same deadline;
-    # the caller still reports failures in the original tool order.
-    with ThreadPoolExecutor(max_workers=1 if check else 3) as executor:
+    # Keep the two worker lanes. On the coordinator, start the regex probe chain
+    # before npm and TypeScript can spend its deadline. All lanes share one
+    # deadline and the caller still reports failures in the original tool order.
+    with ThreadPoolExecutor(max_workers=1 if check else 4) as executor:
         omp = executor.submit(omp_version)
         if check:
             results = {key: read() for _, key, read in tools if key != "omp"}
         else:
-            slow = {"npm", "ts", "tsls", "regexploit"}
+            regex = executor.submit(regexploit)
+            slow = {"npm", "ts", "tsls"}
             image = executor.submit(shellcheck)
             languages = executor.submit(lambda: {key: read() for _, key, read in tools if key in slow})
-            other_lanes = slow | {"omp", "shellcheck"}
+            other_lanes = slow | {"omp", "shellcheck", "regexploit"}
             results = {key: read() for _, key, read in tools if key not in other_lanes}
             results.update(languages.result())
             results["shellcheck"] = image.result()
+            results["regexploit"] = regex.result()
         results["omp"] = omp.result()
     return results
 

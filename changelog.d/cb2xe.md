@@ -1,1 +1,1 @@
-Release qualification checks the Studio’s pinned tooling in parallel so a slow tool startup is less likely to starve later checks. The five-second deadline, required tool versions, and worker checks are unchanged.
+Release qualification starts the Studio’s regex tools independently so a slow npm or TypeScript startup cannot consume their probe time before they launch. The shared five-second deadline, required tool versions, and worker checks are unchanged.
