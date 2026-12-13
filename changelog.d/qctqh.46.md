@@ -1,0 +1,1 @@
+- Reduce fake Board startup latency in land tests while retaining the 20-second fixture timeout floor and reservation checks.

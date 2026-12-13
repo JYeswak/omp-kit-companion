@@ -3,6 +3,7 @@ import { expect } from "bun:test";
 import { copyTreeSync } from "./fixture-copy.ts";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
+import { pollUntil } from "../../src/kitlib/poll.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -79,8 +80,14 @@ const landBoardPortFile = join(landBoardHome, "port");
 const BOARD_LIFETIME_S = 3000;
 void runFixtureAsync(["bun", join(repoRoot, "tests", "cli", "lib", "fake-board-server.ts"), landBoardPortFile, landBoardSeeds, String(BOARD_LIFETIME_S)],
 	{ cwd: repoRoot, floor_s: BOARD_LIFETIME_S + 600 }).catch(() => undefined);
-for (let waited = 0; !(existsSync(landBoardPortFile) && readFileSync(landBoardPortFile, "utf8").startsWith("http")) && waited < 200; waited++) await Bun.sleep(100);
-export const landBoardUrl = readFileSync(landBoardPortFile, "utf8");
+const boardReady = await pollUntil(
+	() => existsSync(landBoardPortFile) ? readFileSync(landBoardPortFile, "utf8") : "",
+	{ deadline_s: fixtureDeadlineS(20), interval_s: 0.01, classify: url => url.startsWith("http") ? "success" : "retry" },
+);
+if (boardReady.outcome !== "success" || boardReady.observation_truncated || !boardReady.observation) {
+	throw new Error("fake Board did not publish its readiness URL before the fixture deadline");
+}
+export const landBoardUrl = boardReady.observation;
 
 /** The env a land run needs to reach the fake Board (BOARD_URL, its credential dir, a snapshot dir). */
 export function landBoardEnv(stateName: string): Record<string, string> {
