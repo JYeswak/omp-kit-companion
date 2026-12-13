@@ -2601,7 +2601,7 @@ type ExactLandAttemptTiming = Partial<Record<
 	"canonical_catch_up" | "post_push_evidence" | "checkout_release", number
 >>;
 
-type ExactLandTiming = { total: number; tip_lock: number; attempts: ExactLandAttemptTiming[] };
+type ExactLandTiming = { total: number; tip_lock: number; tip_lock_held: number; attempts: ExactLandAttemptTiming[] };
 
 function parentAdmission(repo: string, base: string, startedAt: number): {
 	deadlineAt?: number; readable: boolean; timing?: ExactLandAttemptTiming;
@@ -2941,8 +2941,8 @@ export async function releaseExactParentCheckout(input: {
 }
 
 /**
- * Exact-parent callers serialize across the parent read, gate and publication. The kernel owns exclusion
- * and releases it on process death; the separate holder record is diagnostic, never proof of a free lock.
+ * Exact-parent callers serialize publication and ref custody after their first immutable admission.
+ * The kernel owns exclusion; the separate holder record is diagnostic, never proof of a free lock.
  */
 export const LAND_TIP_LOCK_WAIT_MS = 240_000;
 
@@ -3002,31 +3002,41 @@ export async function acquireLandTipLock(
 
 async function landExactParentCommand(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean): Promise<CliResult> {
 	const started = performance.now();
-	const attempts: ExactLandAttemptTiming[] = [];
-	// The tip lock serializes the parent read, gate, push, and exact hosted readback.
-	// Canonical catch-up uses its own converge lock after publication.
+	const firstTiming: ExactLandAttemptTiming = {};
+	const timing: ExactLandTiming = { total: 0, tip_lock: 0, tip_lock_held: 0, attempts: [firstTiming] };
+	const finish = (result: CliResult, total = performance.now() - started): CliResult => {
+		timing.total = total;
+		return { ...result, data: { ...(result.data as object | null), timing_ms: timing } };
+	};
+	// The first attempt reads one exact candidate/parent and runs the parent's
+	// own gate without the publication lease. This result never leaves the
+	// current command. A stale candidate must still reach the normal reparent
+	// decision; all other refusals can return before acquiring the lease.
+	const prepared = await prepareExactParentAttempt(repo, request, firstTiming, holds);
+	if ("code" in prepared && prepared.errors?.[0]?.code !== "LAND_EXACT_PARENT_NOT_TIP") return finish(prepared);
+	const waitStarted = performance.now();
 	const lock = await acquireLandTipLock(repo, process.env.AGENT_NAME ?? "land");
-	const tipLock = performance.now() - started;
-	const timing: ExactLandTiming = { total: tipLock, tip_lock: tipLock, attempts };
+	const acquired = performance.now();
+	timing.tip_lock = acquired - waitStarted;
+	if ("refusal" in lock) return finish(lock.refusal);
 	let published: PublishedLandTip | undefined;
+	let held = true;
+	const releaseTipLock = () => {
+		if (!held) return;
+		held = false;
+		lock.release();
+		timing.tip_lock_held = performance.now() - acquired;
+	};
 	let result: CliResult;
-	if ("refusal" in lock) result = lock.refusal;
-	else {
-		let held = true;
-		const releaseTipLock = () => {
-			if (!held) return;
-			held = false;
-			lock.release();
-		};
-		try {
-			result = await landExactParentBody(repo, request, attempts, (event) => { published = event; }, releaseTipLock, holds, ciScoped);
-		} finally {
-			releaseTipLock();
-			timing.total = performance.now() - started;
-			if (published !== undefined) recordLandTipEvent(repo, { ...published, timing_ms: timing });
-		}
+	try {
+		result = await landExactParentBody(repo, request, prepared, timing.attempts, (event) => { published = event; }, releaseTipLock, holds, ciScoped);
+	} finally {
+		releaseTipLock();
+		timing.total = performance.now() - started;
+		if (published !== undefined) recordLandTipEvent(repo, { ...published, timing_ms: timing });
 	}
-	return { ...result, data: { ...(result.data as object | null), timing_ms: timing } };
+	// The published receipt and command response describe the same completed interval.
+	return finish(result, timing.total);
 }
 
 /**
@@ -3065,17 +3075,13 @@ function landCandidateRefs(repo: string): string[] {
 
 /** One exact-parent land, plus the bounded rebase retry that LANDREBASE1 puts in front of a moving tip. */
 async function landExactParentBody(
-	repo: string, request: ParsedCommand, attempts: ExactLandAttemptTiming[], deferTipEvent: (event: PublishedLandTip) => void,
-	releaseTipLock: () => void, holds: LandHoldScope, ciScoped: boolean,
+	repo: string, request: ParsedCommand, first: PreparedExactParent | CliResult, attempts: ExactLandAttemptTiming[],
+	deferTipEvent: (event: PublishedLandTip) => void, releaseTipLock: () => void, holds: LandHoldScope, ciScoped: boolean,
 ): Promise<CliResult> {
-	const attempt = (): Promise<CliResult> => {
-		const timing: ExactLandAttemptTiming = {};
-		attempts.push(timing);
-		return landExactParentAttempt(repo, { ...request, flags }, timing, deferTipEvent, releaseTipLock, holds);
-	};
 	const pinsBefore = new Set(landCandidateRefs(repo));
 	let flags = new Map(request.flags);
-	let result = await attempt();
+	let result = "code" in first ? first :
+		await publishExactParentAttempt(repo, first, attempts[0]!, deferTipEvent, releaseTipLock);
 	const rebases: RebaseRecord[] = [];
 	let rebaseRefusal: CliResult | null = null;
 	for (let retries = 0; ;) {
@@ -3119,9 +3125,15 @@ async function landExactParentBody(
 			}
 			flags = new Map(flags).set("--exact-parent", rebased.candidate);
 		}
-		result = await attempt();
+		const timing: ExactLandAttemptTiming = {};
+		attempts.push(timing);
+		// Reparenting changes the immutable input. The legacy non-CI retry
+		// runs its own gate; it cannot consume the first pair's admission.
+		const retry = await prepareExactParentAttempt(repo, { ...request, flags }, timing, holds);
+		result = "code" in retry ? retry :
+			await publishExactParentAttempt(repo, retry, timing, deferTipEvent, releaseTipLock);
 	}
-	// The candidate pins this call made are removed here; a pin that already existed when the call started
+	// Candidate pins are observed under the publication lease; a pin that already existed at acquisition
 	// belongs to another land (a kept checkout's `for-each-ref --contains` proof may rest on it) and is left
 	// where it is. `unpin` also records a delete that failed — a stale `.lock` is exactly the residue a killed
 	// land leaves — so the refusal can name it.
@@ -3326,11 +3338,14 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 	};
 }
 
-/** One attempt at publishing one exact-parent candidate; the retry loop above decides whether to run it again. */
-async function landExactParentAttempt(
-	repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming, deferTipEvent: (event: PublishedLandTip) => void,
-	releaseTipLock: () => void, holds: LandHoldScope,
-): Promise<CliResult> {
+type PreparedExactParent = {
+	candidate: string; base: string; paths: string[]; owner: string; message: string; qualifiedBlobs: Record<string, WorktreeBlob>;
+	checkPreflight: PushCheckPlan; gitDir: string; gateStartedAt: number; admissionDeadlineAt: number | undefined;
+};
+
+async function prepareExactParentAttempt(
+	repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming, holds: LandHoldScope,
+): Promise<PreparedExactParent | CliResult> {
 	const attemptStarted = performance.now();
 	const value = request.flags.get("--exact-parent");
 	if (typeof value !== "string" || value.trim().length === 0)
@@ -3392,7 +3407,15 @@ async function landExactParentAttempt(
 		if (checkDiff.code === 1) checkPreflight = { kind: "skip", result: pushCheckResult("SKIP", "hash_changed", checkPreflight.result.sha256) };
 	}
 	const gateRefusal = await exactParentCandidateGate(repo, candidate, base, admission);
-	if (gateRefusal !== null) return gateRefusal;
+	return gateRefusal ?? { candidate, base, paths, owner: owner.owner, message: body.out, qualifiedBlobs,
+		checkPreflight, gitDir: gitDir.out.trim(), gateStartedAt, admissionDeadlineAt: admission.deadlineAt };
+}
+
+async function publishExactParentAttempt(
+	repo: string, prepared: PreparedExactParent, timing: ExactLandAttemptTiming,
+	deferTipEvent: (event: PublishedLandTip) => void, releaseTipLock: () => void,
+): Promise<CliResult> {
+	const { candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight, gitDir, gateStartedAt, admissionDeadlineAt } = prepared;
 	const checkoutStarted = performance.now();
 	const name = `exact-parent-${candidate.slice(0, 12)}`;
 	// LANDLEAK2 (ompkit-x84ie): pin the candidate before the checkout exists. releaseExactParentCheckout
@@ -3437,7 +3460,7 @@ async function landExactParentAttempt(
 	try {
 		// ovnfs may copy Git's in-flight ref lock files along with actual refs.
 		// Check the new checkout before its first Git write, inside normal release custody.
-		const inherited = detachInheritedOvnfsRefLocks({ repo, sourceGit: gitDir.out.trim(), checkout, name, git: runners.git });
+		const inherited = detachInheritedOvnfsRefLocks({ repo, sourceGit: gitDir, checkout, name, git: runners.git });
 		const switched = inherited.ok ? git(checkout, ["switch", "-q", "-C", "main", candidate]) : null;
 		const checkoutMain = switched?.code === 0 && !switched.interrupted ? git(checkout, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) : null;
 		timing.checkout_construct = performance.now() - checkoutStarted;
@@ -3452,14 +3475,14 @@ async function landExactParentAttempt(
 			const publicationStarted = performance.now();
 			try {
 				result = await publishQualifiedCandidate(repo, {
-					candidate, base, paths, owner: owner.owner, message: body.out, qualifiedBlobs, checkPreflight,
+					candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight,
 					pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: true, namedCheckout: null, patchFile: null, pushRepo: checkout,
-					gateStartedAt, admissionDeadlineAt: admission.deadlineAt,
+					gateStartedAt, admissionDeadlineAt,
 				}, deferTipEvent);
 			} catch (error) {
 				early = {
 					head: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}. Inspect origin/main before retrying; no force-push or fallback was attempted.`,
-					result: { code: 77, data: { overall: "UNRUN", commit: candidate, candidate_sha: candidate, pushed_sha: null, owner: owner.owner, paths, base, check: pushCheckResult("UNRUN", "not_run") }, errors: [{ code: "LAND_PUBLICATION_UNVERIFIED", message: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}`, remediation: "Inspect origin/main before retrying; no force-push or fallback was attempted." }], verification: "UNVERIFIED" },
+					result: { code: 77, data: { overall: "UNRUN", commit: candidate, candidate_sha: candidate, pushed_sha: null, owner, paths, base, check: pushCheckResult("UNRUN", "not_run") }, errors: [{ code: "LAND_PUBLICATION_UNVERIFIED", message: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}`, remediation: "Inspect origin/main before retrying; no force-push or fallback was attempted." }], verification: "UNVERIFIED" },
 				};
 			} finally {
 				timing.publication = performance.now() - publicationStarted;
