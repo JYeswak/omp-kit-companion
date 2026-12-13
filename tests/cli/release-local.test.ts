@@ -39,7 +39,12 @@ test("every pipeline job requires the explicit ci-pipeline mode; attest-local re
 	expect(jobs.length).toBeGreaterThan(5);
 	for (const [name, job] of jobs) {
 		if (name === "attest-local") expect(job.if).toStartWith("inputs.mode == 'local-attest' &&");
-		else if (name === "dispatch-long") {
+		else if (name === "attest-spdx") {
+			// Signs the retained SPDX subjects only after attest-local verified the published release.
+			expect(job.if).toStartWith("inputs.mode == 'local-attest' && needs.attest-local.result == 'success'");
+			expect(job.if).toContain("needs.attest-local.outputs.release_id != ''");
+			expect(job.needs).toBe("attest-local");
+		} else if (name === "dispatch-long") {
 			expect(job.if).toStartWith("inputs.mode == 'local-attest' && needs.attest-local.result == 'success'");
 			expect(job.needs).toBe("attest-local");
 			expect(job["continue-on-error"]).toBe(true);
@@ -911,7 +916,7 @@ receipt() { printf 'fixture receipt: %s\\n' "$1"; }
 VERSION=1.2.4; SOURCE=${source}; INSTALL=1; INSTALLED=0; INSTALL_PREFIX=${JSON.stringify(prefix)}
 URL=fixture; RUN_ID=fixture
 PUB="$WORK/public"; mkdir "$PUB"; DARWIN="omp-kit-v$VERSION-darwin-arm64-none.tar.gz"; : >"$PUB/release-index.json"; : >"$PUB/$DARWIN"
-${releaseStage("RELEASED_AT=$(date +%s)\n", '\nelse receipt released "$URL" "$RUN_ID"; fi')}
+${releaseStage("RELEASED_AT=$(date +%s)\n", '\nelse\n\treceipt released "$URL" "$RUN_ID"')}
 else receipt released "$URL" "$RUN_ID"; fi
 `);
 		const result = runFixture(["bash", fixture, repo, work], { cwd: repo, env: { ...f.env, TMPDIR: work,
@@ -1182,7 +1187,10 @@ echo VERIFIED_ALL
 			const result = await runFixtureAsync(["bash", fixture, work, ROOT], { cwd: ROOT,
 				env: { ...process.env, TMPDIR: work, PATH: `${bin}:${process.env.PATH}`, RELEASE_CHAIN_WORK: work, RELEASE_CHAIN_FAILURE: failure, OMP_KIT_GITHUB_API: api.url }, floor_s: 45 });
 			const stdout = new TextDecoder().decode(result.stdout), stderr = new TextDecoder().decode(result.stderr);
-			expect(readdirSync(work).filter(name => name.startsWith("start-")).sort(), stdout + stderr).toEqual([...digests.values()].map(digest => `start-${digest}`).sort());
+			// attest-local verifies the release index before it starts any archive chain (57dac8b3), so a bad index
+			// refuses with no archive fetched; every other case must still start all three chains together.
+			const started = surface === "attest-local" && failure === "index" ? [] : [...digests.values()].map(digest => `start-${digest}`).sort();
+			expect(readdirSync(work).filter(name => name.startsWith("start-")).sort(), stdout + stderr).toEqual(started);
 			expect(result.rc, stdout + stderr).toBe(failure === "none" ? 0 : failure === "index" ? 20 : 4);
 			if (failure === "none") {
 				expect(stdout).toContain("VERIFIED_ALL");
