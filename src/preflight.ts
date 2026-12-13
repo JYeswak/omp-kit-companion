@@ -12,7 +12,7 @@
  * the bead's updated_at.
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { envelope, parseFindingLines, unjudged } from "./kitlib/findings.ts";
 import type { Envelope, Finding, PreflightAct } from "./kitlib/findings.ts";
 import { gitReadArgv, run } from "./kitlib/run.ts";
@@ -164,9 +164,72 @@ export async function preflightCommit(repo: string, options: { message?: string;
 	return envelope("commit", null, snapshot, findings);
 }
 
-interface BeadView { id: string; status: string; assignee: string | null; updated_at: string; acceptance: { index: number; checked: boolean; text: string }[]; labels: string[]; reworkFeedback: string | null;
+interface BeadView { id: string; status: string; assignee: string | null; updated_at: string; createdAt: string; acceptance: { index: number; checked: boolean; text: string }[]; labels: string[]; reworkFeedback: string | null;
 	/** Raw acceptance, description and comment bodies: the Supersedes: lines and the recorded original acceptance live there. */
 	acceptanceText: string; description: string; commentTexts: string[] }
+
+/** PREFLIGHTGAP1: the deadline for the in_review admission child. */
+const AC_PHASE_DEADLINE_S = 20;
+
+/**
+ * PREFLIGHTGAP1 (ompkit-t7cn7.14): `preflight in-review` promises every check the transition will face, so it
+ * runs the act's own predicate - `scripts/ac_phase.py` `in_review_admission`, the one `br-update-lint.py` calls
+ * - rather than a second copy of the rule. A missing script, a missing python or an unreadable answer is
+ * UNJUDGED (blocking), never OK.
+ */
+async function acPhaseAdmission(repo: string, bead: BeadView, env: Record<string, string>, script: string | null): Promise<Finding[]> {
+	if (script === null)
+		return [unjudged("ac-phase", null, "scripts/ac_phase.py is absent, so the in_review admission could not be judged")];
+	let r;
+	try {
+		// The bead travels as argv[2], never on stdin: the payload is then a literal the pysafe ratchet can
+		// read, and the child reads no unbounded stream. It is one bead, so the argument stays far under the
+		// platform's limit.
+		const payload = JSON.stringify({ id: bead.id, created_at: bead.createdAt, acceptance_criteria: bead.acceptanceText });
+		r = await run(["python3", "-I", "-c", `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import ac_phase
+print(json.dumps(ac_phase.in_review_admission(json.loads(sys.argv[2]))))
+`, dirname(script), payload], {
+			cwd: repo, env, deadline_s: AC_PHASE_DEADLINE_S, max_output_bytes: 65536,
+		});
+	} catch (error) {
+		return [unjudged("ac-phase", null, `the admission child could not run: ${error instanceof Error ? error.message : String(error)}`)];
+	}
+	if (r.rc !== 0 || r.timed_out) return [unjudged("ac-phase", r.rc, r.timed_out ? `exceeded ${AC_PHASE_DEADLINE_S}s` : text(r.stderr).trim().split("\n").slice(-1)[0] ?? "")];
+	let parsed: unknown;
+	try { parsed = JSON.parse(text(r.stdout)); } catch {
+		return [unjudged("ac-phase", r.rc, "the admission answer was not JSON")];
+	}
+	const doc = parsed !== null && typeof parsed === "object" ? parsed as Record<string, unknown> : {};
+	const rows = Array.isArray(doc.refusals) ? doc.refusals : [];
+	const out: Finding[] = [];
+	for (const row of rows) {
+		if (!Array.isArray(row) || typeof row[0] !== "string" || typeof row[1] !== "string") {
+			out.push(unjudged("ac-phase", r.rc, "the admission answer held a malformed refusal row"));
+			continue;
+		}
+		out.push({
+			gate: "br-policy", code: row[0], detail: row[1],
+			remedy: row[0] === "AC_UNTICKED_BUILD_LANDED"
+				? "tick each [build]/[landed] box once its command is proven, then retry"
+				: "give every acceptance box exactly one phase tag, then retry",
+			fix: null, blocking: true,
+		});
+	}
+	if (typeof doc.notice === "string" && doc.notice)
+		out.push({ gate: "br-policy", code: "AC_PHASE_LEGACY", detail: doc.notice, remedy: "no action: the phase gates do not apply to this bead", fix: null, blocking: false });
+	return out;
+}
+
+/** The repo's own rule copy first, then the one shipped beside the running kit. */
+function acPhaseScript(repo: string): string | null {
+	for (const candidate of [join(repo, "scripts", "ac_phase.py"), join(import.meta.dir, "..", "scripts", "ac_phase.py")]) {
+		if (existsSync(candidate)) return candidate;
+	}
+	return null;
+}
 
 const CHECKLIST_LINE = /^- \[[ xX]\]/;
 const boxLetter = (line: string) => /^- \[[ xX]\]\s*\[([a-z])\]/.exec(line)?.[1] ?? null;
@@ -268,7 +331,7 @@ async function readBead(repo: string, id: string, env: Record<string, string>, r
 	}
 	const commentTexts = (Array.isArray(b.comments) ? b.comments : []).flatMap(c => c && typeof c === "object" ? [typeof c.text === "string" ? c.text : typeof c.body === "string" ? c.body : ""] : []);
 	return { id: String(b.id), status: String(b.status), assignee: typeof b.assignee === "string" && b.assignee ? b.assignee : null,
-		updated_at: String(b.updated_at ?? ""), acceptance, labels: Array.isArray(b.labels) ? b.labels.map(String) : [], reworkFeedback,
+		updated_at: String(b.updated_at ?? ""), createdAt: String(b.created_at ?? ""), acceptance, labels: Array.isArray(b.labels) ? b.labels.map(String) : [], reworkFeedback,
 		acceptanceText: acText, description: typeof b.description === "string" ? b.description : "", commentTexts };
 }
 
@@ -359,6 +422,7 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 		const descoped = descopedBoxes(bead);
 		if (descoped.length) f.push({ gate: "br-policy", code: "ACCEPTANCE_DESCOPED", detail: `${id} no longer holds its original acceptance as written: ${descoped.join(", ")}`,
 			remedy: "restore each box, or declare the intended change with a `Supersedes: [<letter>]` line in the acceptance, description or a bead comment", fix: null, blocking: false });
+		for (const finding of await acPhaseAdmission(repo, bead, env, acPhaseScript(repo))) f.push(finding);
 		push("TRANSITION_COMMENT", "in_review requires --transition-comment", "pass --transition-comment naming export sha and the exact commands", ["br", "update", id, "--status", "in_review", "--transition-comment", "<DONE line>"]);
 	}
 	if (act === "close") {
