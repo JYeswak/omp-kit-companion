@@ -4,6 +4,7 @@ import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { privateLock } from "../../src/kitlib/lock.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 import { exactParentSetup, expectUnpublished } from "./land-exact-parent.helpers.ts";
@@ -94,7 +95,7 @@ exec "$@"
 			"python3", "-B", "scripts/release-verdict-start.py", work, ...args]);
 		return { rc: result.rc, read: () => read(file) };
 	};
-	return { work, store, suite, git, commit, base, publish, producer, evidence, checked, dbPath, rows, start, read, manifestSha, pass };
+	return { work, store, suite, git, commit, base, publish, producer, evidence, checked, dbPath, rows, start, read, manifestSha, pass, env };
 }
 
 // The reconciler owns a separate OS session; use its output as the
@@ -110,6 +111,64 @@ async function until(predicate: () => boolean, diagnostic: () => string) {
 const done = (sha: string, overdue = 0) => ({ sha, done: 1, overdue });
 const finished = (attempt: Wake) =>
 	until(() => attempt.read().includes("reconciliation finished"), attempt.read);
+
+test("QUALRECONCILE1: CI polling durably requests missed main once while its worker is busy", async () => {
+	const f = fixture();
+	f.checked(f.producer(f.base));
+	writeFileSync(join(f.work, f.suite), "#!/bin/sh\necho missed-main-was-qualified\n");
+	const head = f.commit("missed main");
+	f.publish(head);
+	expect(existsSync(f.dbPath)).toBe(false);
+ 	const remote = "https://github.com/JYeswak/omp-kit-companion.git";
+ 	const rewrite = `url.${f.git("remote", "get-url", "origin")}.insteadOf`;
+ 	f.git("config", rewrite, remote);
+ 	f.git("remote", "set-url", "origin", remote);
+ 	const home = dirname(f.work);
+	const config = join(home, "fleet-watch.json");
+	writeFileSync(config, JSON.stringify({ sessions: [{ repo: f.work }] }));
+ 	const env = { ...f.env, HOME: home, OMP_KIT_FLEET_WATCH_CONFIG: config,
+ 		OMP_KIT_CI_REPOS: "", OMP_KIT_LOAD_OVERRIDE: "0/1",
+ 		OMP_KIT_GITHUB_API: "http://127.0.0.1:1", GITHUB_TOKEN: "fixture-only" };
+ 	const tick = () => runFixtureAsync([process.execPath, cliPath, "service", "run", "ci-poller", "--json"], { cwd: f.work, env });
+ 	const log = ".git/omp-kit/release-verdict.log";
+ 	// The configured slug is enrolled, but Git would fetch a different origin after rewriting it.
+ 	const refused = await tick();
+ 	expect(refused.rc, text(refused.stderr)).toBe(0);
+ 	expect(JSON.parse(text(refused.stdout)).data.release_qualification).toBe("UNAVAILABLE");
+ 	expect(f.read(log)).toBe("");
+ 	expect(existsSync(f.dbPath)).toBe(false);
+ 	f.git("config", "--unset", rewrite);
+ 	// Keep Git's effective SSH identity while sending upload-pack only to the real local fixture.
+ 	const ssh = join(home, "fixture-ssh");
+ 	writeFileSync(ssh, '#!/bin/sh\nexec git upload-pack "$(dirname "$0")/origin.git"\n', { mode: 0o700 });
+ 	f.git("config", "core.sshCommand", JSON.stringify(ssh));
+ 	f.git("config", "ssh.variant", "simple");
+ 	f.git("remote", "set-url", "origin", "git@attested.invalid:github.com/JYeswak/omp-kit-companion.git");
+ 	const wrongHost = await tick();
+ 	expect(wrongHost.rc, text(wrongHost.stderr)).toBe(0);
+ 	expect(JSON.parse(text(wrongHost.stdout)).data.release_qualification).toBe("UNAVAILABLE");
+ 	expect(f.read(log)).toBe("");
+ 	expect(existsSync(f.dbPath)).toBe(false);
+ 	f.git("remote", "set-url", "origin", "git@github.com:JYeswak/omp-kit-companion.git");
+ 	// Hold the real worker lock, independently of the new request. Both service
+	// runs must leave work for its holder without launching another judge.
+	const holder = await privateLock({ namespace: "release-qualification", name: "worker" },
+		{ state_dir: dirname(f.dbPath), deadline_s: 0 });
+ 	try {
+ 		for (let attempt = 0; attempt < 2; attempt++) {
+ 			const before = f.read(log).length;
+ 			const result = await tick();
+			expect(result.rc, text(result.stderr)).toBe(0);
+			expect(JSON.parse(text(result.stdout)).data.release_qualification).toBe("REQUESTED");
+			const read = () => f.read(log).slice(before);
+			await until(() => read().includes("reconciliation deferred: worker held"), read);
+			expect(f.rows()).toEqual([{ sha: head, done: 0, overdue: 0 }]);
+			expect(f.read("heavy-starts")).toBe("");
+		}
+	} finally {
+		holder.release();
+	}
+}, fixtureDeadlineS(90) * 1000);
 
 // A late hint: `first` is no longer the hosted tip when its wake runs, because `second` already landed.
 function twoFastLands(plant?: { path: string; from: string; to: string }) {
