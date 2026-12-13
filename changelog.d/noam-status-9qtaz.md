@@ -1,0 +1,1 @@
+- `omp-kit project status` reads seat names from the matching Tern foreground process. Unknown or conflicting identity stays unknown; Agent Mail is not contacted.
