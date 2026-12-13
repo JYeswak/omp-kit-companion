@@ -7,8 +7,8 @@
  * no embeddings, no daemon, no network. Prior art was measured first: skill-search-mcp needs qdrant, and
  * its qdrant index was last built 2026-06-09 with the service down, so it cannot serve a seat today.
  *
- * Freshness: the on-disk cache stores one stat signature per SKILL.md and per discovered skills root.
- * Every load re-stats all of them (about 1,000 stat calls); any change, or a discovery older than
+ * Freshness: the cache stores file stat signatures and stamps for discovered skills roots.
+ * Every load checks both file metadata and root membership; any change, or a discovery older than
  * DISCOVERY_TTL_S, rebuilds from the live source. Only a cache for the requested discovery scope
  * can be reused. When live discovery fails, a same-scope fallback is marked `stale: true` with a warning.
  */
@@ -379,7 +379,8 @@ export function oneLine(description: string, max = 140): string {
 
 type CacheFile = {
 	schema: number; scope: string; discoveredAt: number; excludedHidden: number;
-	roots: Record<string, number>; entries: SkillEntry[];
+	/** Legacy numeric stamps still allow same-scope stale fallback, but cannot prove freshness. */
+	roots: Record<string, string | number | null>; entries: SkillEntry[];
 };
 
 export type IndexStatus = {
@@ -425,17 +426,28 @@ export function defaultCachePath(env: NodeJS.ProcessEnv = process.env, profile: 
 	return join(base, "omp-kit", "skill-find", `index-v${INDEX_SCHEMA}-${profile ?? "default"}.json`);
 }
 
-function rootsOf(entries: readonly SkillEntry[]): Record<string, number> {
-	const roots: Record<string, number> = {};
+function rootStamp(root: string): string | null {
+	try {
+		const { mtimeMs } = statSync(root);
+		const names: string[] = [];
+		for (const entry of readdirSync(root, { withFileTypes: true })) {
+			if (entry.isDirectory() || entry.isSymbolicLink()) names.push(entry.name);
+		}
+		// A directory timestamp can repeat after a membership change.
+		return createHash("sha256").update(JSON.stringify([mtimeMs, names.sort()])).digest("hex");
+	} catch { return null; }
+}
+
+function rootsOf(entries: readonly SkillEntry[]): CacheFile["roots"] {
+	const roots: CacheFile["roots"] = {};
 	for (const entry of entries) {
 		const root = dirname(dirname(entry.file));
-		if (roots[root] !== undefined) continue;
-		try { roots[root] = statSync(root).mtimeMs; } catch { roots[root] = -1; }
+		if (roots[root] === undefined) roots[root] = rootStamp(root);
 	}
 	return roots;
 }
 
-/** Number of recorded files or roots whose stat signature no longer matches; 0 proves the cache current. */
+/** Number of recorded files or roots with changed or unverified signatures. */
 export function changedCount(cache: Pick<CacheFile, "entries" | "roots">): number {
 	let changed = 0;
 	for (const entry of cache.entries) {
@@ -444,8 +456,8 @@ export function changedCount(cache: Pick<CacheFile, "entries" | "roots">): numbe
 			if (stat.mtimeMs !== entry.mtimeMs || stat.size !== entry.size) changed += 1;
 		} catch { changed += 1; }
 	}
-	for (const [root, mtimeMs] of Object.entries(cache.roots)) {
-		try { if (statSync(root).mtimeMs !== mtimeMs) changed += 1; } catch { if (mtimeMs !== -1) changed += 1; }
+	for (const [root, stamp] of Object.entries(cache.roots)) {
+		if (typeof stamp !== "string" || rootStamp(root) !== stamp) changed += 1;
 	}
 	return changed;
 }
