@@ -199,9 +199,9 @@ def shellcheck_judge(path, staging, env):
                                removed.stderr.decode(errors='replace').strip() + ')')
 
 
-def command(argv, env=None, cwd=None, *, stdin=None):
+def command(argv, env=None, cwd=None):
     result = run(argv, deadline_s=scaled_deadline(15), grace_s=0.2, max_output_bytes=8 * 1024 * 1024,
-                 env=env, cwd=cwd, stdin=stdin)
+                 env=env, cwd=cwd)
     if result.timed_out or result.truncated:
         raise RuntimeError("command was not completely judged: " + str(argv))
     return result
@@ -243,8 +243,8 @@ def advisory_typecheck(root: Path, env: dict) -> None:
         sys.stdout.flush()
 
 
-def required(argv, env=None, *, stdin=None):
-    result = command(argv, env, stdin=stdin)
+def required(argv, env=None):
+    result = command(argv, env)
     if result.rc:
         raise RuntimeError(result.stderr.decode(errors="replace") or str(argv))
     return result.stdout
@@ -524,9 +524,11 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
 
 def expand_tree_archive(archive: Path, git: list, env: dict, tree: str, head: str) -> None:
     """Apply the original commit's native pretty formatting to a judged tree archive."""
-    paths = required([*git, 'ls-tree', '-r', '--name-only', '-z', tree], env)
-    attrs = required([*git, 'check-attr', '--source=' + tree, '-z', '--stdin', 'export-subst'],
-                     env, stdin=paths).split(b'\0')
+    # Git's boolean pathspec distinguishes export-subst from export-subst=set.
+    # This bare archive store owns its index; the source index stays untouched.
+    required([*git, 'read-tree', tree], env)
+    paths = required([*git, 'ls-files', '--cached', '-z', '--', ':(attr:export-subst)'],
+                     dict(env, GIT_ATTR_SOURCE=tree))
     marker = re.compile(rb'\$Format:([^$]*)\$')
     contextual = re.compile(rb'%%|%[ +\-]?\((describe|count(?=\))|total(?=\)))')
     describe_available = True
@@ -550,9 +552,9 @@ def expand_tree_archive(archive: Path, git: list, env: dict, tree: str, head: st
                                      '--format=format:' + os.fsdecode(fmt), head], env)
         return formats[fmt]
 
-    for path, value in zip(attrs[0::3], attrs[2::3]):
-        if value != b'set':
-            continue
+    for path in paths.split(b'\0'):
+        if not path:
+            break
         dest = archive / os.fsdecode(path)
         # Git has already applied export-ignore and never formats a symlink.
         try:

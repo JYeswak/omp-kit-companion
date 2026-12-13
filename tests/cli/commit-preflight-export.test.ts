@@ -123,9 +123,10 @@ test.each([["populated", "native"], ["empty", "native"], ["empty", "planted-cach
 	await git("commit", "-q", "--allow-empty", "-m", "original stamp");
 	const stamp = await git("rev-parse", "HEAD");
 	const headTree = await git("rev-parse", "HEAD^{tree}");
-	writeFileSync(join(checkout, ".gitattributes"), "package.json export-subst\nattributed.txt export-subst\nignored.txt export-ignore\n");
+	writeFileSync(join(checkout, ".gitattributes"), "package.json export-subst\nattributed.txt export-subst\nliteral.txt export-subst=set\nignored.txt export-ignore\n");
 	writeFileSync(join(checkout, "package.json"), pkg("1.2.4"));
 	writeFileSync(join(checkout, "attributed.txt"), "$Format:%H$ $Format:%T$ $Format:%s$\nbefore\n$Format:%-(describe)$after\n$Format:%(describe)$\n");
+	writeFileSync(join(checkout, "literal.txt"), "$Format:%s$\n");
 	writeFileSync(join(checkout, "plain.txt"), "$Format:%H$\n");
 	writeFileSync(join(checkout, "ignored.txt"), "unexported staged bytes\n");
 	writeFileSync(join(checkout, suite), [
@@ -138,13 +139,14 @@ test.each([["populated", "native"], ["empty", "native"], ["empty", "planted-cach
 		"actual = Path('attributed.txt').read_text()",
 		"assert actual == expected, (actual, expected, 'staged attribute or original tree provenance lost')",
 		"assert Path('plain.txt').read_text() == '$Format:%H$\\n', 'unattributed file expanded'",
+		"assert Path('literal.txt').read_text() == '$Format:%s$\\n', 'literal export-subst=set expanded'",
 		"assert not Path('ignored.txt').exists(), 'staged export-ignore was not applied'",
 		"print('PREFLIGHTSUBST1 staged archive verified')",
 		"",
 	].join("\n"));
-	await git("add", "--", ".gitattributes", "package.json", "attributed.txt", "plain.txt", "ignored.txt", suite);
+	await git("add", "--", ".gitattributes", "package.json", "attributed.txt", "literal.txt", "plain.txt", "ignored.txt", suite);
 	writeFileSync(join(checkout, "package.json"), pkg("9.9.9"));
-	writeFileSync(join(checkout, ".gitattributes"), "");
+	writeFileSync(join(checkout, ".gitattributes"), "attributed.txt export-subst=set\nliteral.txt export-subst\n");
 
 	const testEnv = { ...isolatedExport(label), OMP_KIT_TEST_CASE_CWD: checkout, PATH: env.PATH ?? "" };
 	if (route === "planted-cache-fault") {
