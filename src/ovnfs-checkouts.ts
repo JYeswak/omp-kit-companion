@@ -1,8 +1,10 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, renameSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, renameSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { releaseRoot } from "./paths.ts";
 import { runSync } from "./kitlib/run.ts";
 import type { RunResult } from "./kitlib/run.ts";
 
@@ -234,10 +236,39 @@ function isAbsentError(message: string): boolean {
   return message.includes("ENOENT") || message.includes("not found") || message.includes("No such file");
 }
 
+/**
+ * FIXTUREOVNFS1 (ompkit-774u.9.31): every ovnfs call this module makes goes through the kit's shim, never bare
+ * `ovnfs`. The shim (`scripts/ovnfs-shim.sh`, OVNFSHIJACK1 ompkit-o4x0w) owns the one rule for the hazard this bead
+ * names: any ovnfs command autostarts a daemon on the state it resolves, while the mount default stays
+ * `$HOME/checkouts`, so a fixture that moves only the state gets a SECOND daemon on the live mount, which
+ * force-unmounts every live checkout. Routing through the shim keeps one implementation of that rule; the shim is
+ * resolved from the kit itself (this module's own tree, else the compiled binary's release root) and never from
+ * PATH, so a fixture's PATH cannot bypass it. A missing shim fails closed: the caller sees "unavailable" and no
+ * `ovnfs` runs at all.
+ */
+function ovnfsShim(): string | null {
+  for (const root of [() => resolve(dirname(fileURLToPath(import.meta.url)), ".."), () => releaseRoot(process.execPath)]) {
+    try {
+      const candidate = join(root(), "scripts", "ovnfs-shim.sh");
+      if (statSync(candidate).isFile()) return candidate;
+    } catch { /* not this root */ }
+  }
+  return null;
+}
+
+/** Run one ovnfs command through the shim: the shim's argv is exactly the command's argv. */
+function runOvnfs(args: readonly string[], cwd: string, deadlineS: number, maxOutputBytes: number): RunResult | null {
+  const shim = ovnfsShim();
+  if (shim === null) return null;
+  return runSync(["/bin/sh", shim, ...args], { cwd, deadline_s: deadlineS, max_output_bytes: maxOutputBytes });
+}
+
 export function listOvnfsCheckouts(cwd: string, extraArgs: readonly string[] = []): OvnfsListOk | OvnfsListUnavailable {
   let run: RunResult;
   try {
-    run = runSync(["ovnfs", "ls", ...extraArgs, "--json"], { cwd, deadline_s: LS_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
+    const routed = runOvnfs(["ls", ...extraArgs, "--json"], cwd, LS_DEADLINE_S, MAX_OUTPUT_BYTES);
+    if (routed === null) return { unavailable: "unavailable" };
+    run = routed;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { unavailable: isAbsentError(message) ? "absent" : "unavailable" };
@@ -321,7 +352,9 @@ function listOnExistingSocket(socketPath: string, state: string, mount: string):
 export async function listExistingOvnfsCheckouts(cwd: string): Promise<OvnfsListOk | OvnfsListUnavailable> {
   let status: RunResult;
   try {
-    status = runSync(["ovnfs", "status", "--json"], { cwd, deadline_s: LS_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
+    const routed = runOvnfs(["status", "--json"], cwd, LS_DEADLINE_S, MAX_OUTPUT_BYTES);
+    if (routed === null) return { unavailable: "unavailable" };
+    status = routed;
   } catch (error) {
     return { unavailable: isAbsentError(error instanceof Error ? error.message : String(error)) ? "absent" : "unavailable" };
   }
@@ -398,7 +431,9 @@ export function diffOvnfsCheckout(cwd: string, name: string): DiffParse {
   if (!isValidCheckoutName(name)) return { unavailable: true };
   let run: RunResult;
   try {
-    run = runSync(["ovnfs", "diff", name, "--json"], { cwd, deadline_s: DIFF_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
+    const routed = runOvnfs(["diff", name, "--json"], cwd, DIFF_DEADLINE_S, MAX_OUTPUT_BYTES);
+    if (routed === null) return { unavailable: true };
+    run = routed;
   } catch {
     return { unavailable: true };
   }
@@ -480,7 +515,8 @@ function gitCheckIgnored(repo: string, path: string): boolean | null {
 function removeCheckout(cwd: string, name: string): boolean {
   if (!isValidCheckoutName(name)) return false;
   try {
-    const run = runSync(["ovnfs", "rm", name], { cwd, deadline_s: RM_DEADLINE_S, max_output_bytes: 256 * 1024 });
+    const run = runOvnfs(["rm", name], cwd, RM_DEADLINE_S, 256 * 1024);
+    if (run === null) return false;
     return !run.timed_out && !run.killed && !run.truncated && run.rc === 0;
   } catch {
     return false;

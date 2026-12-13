@@ -617,6 +617,11 @@ printf '%s\\n' "$FIXTURE_OVNFS_LIST"
 		chmodSync(executable, 0o700);
 	}
 	const env = {
+		// FIXTUREOVNFS1: the shim now stands in front of this stub, and its one rule refuses a state that is not the
+		// live daemon's while the mount is the live default. Declaring an isolated OVNFS_MOUNT is the fixture's own
+		// daemon identity, so the shim passes the call through to the stub below; the poisoned XDG stays poisoned
+		// and is now provably irrelevant, because the shim (not this fixture) decides.
+		OVNFS_MOUNT: mount,
 		XDG_STATE_HOME: xdg, FIXTURE_OVNFS_TRACE: trace, FIXTURE_OVNFS_MODE: mode,
 		FIXTURE_OVNFS_STATUS: JSON.stringify({ state, mount, socket, version: version ?? undefined, build_version: "v0.7.0" }),
 		FIXTURE_OVNFS_LIST: JSON.stringify({ checkouts: [{ name: "owned-sibling", path: join(mount, "owned-sibling"), source: repo, dirty: false }] }),
@@ -723,7 +728,6 @@ test.skipIf(!HAVE_LSOF)("SCRATCHSIBLING1 CLI: scratch mine and gate --session at
 	const ovnfs = fixtureOvnfs("stopped", state);
 	Object.assign(env, ovnfs.env, { PATH: `${ovnfs.bin}:${env.PATH ?? ""}` });
 	delete env.OVNFS_STATE;
-	delete env.OVNFS_MOUNT;
 	const cli = (...args: string[]) => {
 		const child = runSync([process.execPath, "--no-env-file", join(repo, "src", "cli.ts"), "scratch", ...args, "--json"],
 			{ deadline_s: fixtureDeadlineS(30), env, max_output_bytes: 1 << 20 });
