@@ -4,6 +4,18 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.196] - 2026-12-13
+
+### Changed
+
+- Exact-parent lands run first-attempt admission before taking the publication lock, so another ready land need not wait for that gate. Publication still checks the current tip and custody.
+- Remote qualification now checks for enough time before uploading a shard and reserves time to recover its evidence or confirm it never started.
+- `omp-kit ci wait --scope pr` now reports immediately that the shared CI cache tracks main only. Exact main checks and landing's required pull request checks are unchanged.
+
+### Fixed
+
+- Installed `omp-kit preflight in-review` now finds its packaged phase checker in downstream repositories that do not provide one. Missing or invalid checkers still block the preflight.
+
 ## [0.2.195] - 2026-12-13
 
 ### Changed
