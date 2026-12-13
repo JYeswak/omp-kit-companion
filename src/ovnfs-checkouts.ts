@@ -233,7 +233,10 @@ function parseLsReply(parsed: unknown): LsParse {
 }
 
 function isAbsentError(message: string): boolean {
-  return message.includes("ENOENT") || message.includes("not found") || message.includes("No such file");
+  // The shim is the only ovnfs entry point now, so "no ovnfs is installed" arrives as the
+  // shim's own refusal rather than a spawn ENOENT: same meaning, same answer ("absent").
+  return message.includes("ENOENT") || message.includes("not found") || message.includes("No such file") ||
+    message.includes("no real ovnfs beyond the shim") || message.includes("OVNFS_SHIM_LOOP");
 }
 
 /**
@@ -358,7 +361,11 @@ export async function listExistingOvnfsCheckouts(cwd: string): Promise<OvnfsList
   } catch (error) {
     return { unavailable: isAbsentError(error instanceof Error ? error.message : String(error)) ? "absent" : "unavailable" };
   }
-  if (status.timed_out || status.killed || status.truncated || status.rc !== 0) return { unavailable: "unavailable" };
+  if (status.timed_out || status.killed || status.truncated || status.rc !== 0) {
+    // "No ovnfs is installed" arrives as the shim's own refusal now, not a spawn ENOENT.
+    const stderr = new TextDecoder().decode(status.stderr);
+    return { unavailable: isAbsentError(stderr) ? "absent" : "unavailable" };
+  }
   try {
     const info: unknown = JSON.parse(new TextDecoder().decode(status.stdout));
     if (info === null || typeof info !== "object" || !("version" in info) ||

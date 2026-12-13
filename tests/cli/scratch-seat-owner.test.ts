@@ -617,6 +617,10 @@ printf '%s\\n' "$FIXTURE_OVNFS_LIST"
 		chmodSync(executable, 0o700);
 	}
 	const env = {
+		// run() REPLACES the child env, so HOME must be present or the shim refuses to judge
+		// ("HOME is unset or root") and never execs the stub. Point it inside the fixture so
+		// the shim's live state/mount can never resolve to the real ones.
+		HOME: join(root, "home"),
 		// FIXTUREOVNFS1: the shim now stands in front of this stub, and its one rule refuses a state that is not the
 		// live daemon's while the mount is the live default. Declaring an isolated OVNFS_MOUNT is the fixture's own
 		// daemon identity, so the shim passes the call through to the stub below; the poisoned XDG stays poisoned
@@ -674,7 +678,18 @@ test("SCRATCHSIBLING1 ovnfs inventory never autostarts after status and keeps co
 		try {
 			child = await run([process.execPath, "--no-env-file", "-e",
 				'import { listRepoCheckouts } from "./src/ovnfs-checkouts.ts"; console.log(JSON.stringify(await listRepoCheckouts(process.cwd())));'],
-			{ cwd: repo, deadline_s: fixtureDeadlineS(30), env: { ...fx.env, PATH: fx.bin } });
+				// The kit now reaches the stub through scripts/ovnfs-shim.sh, so PATH must
+				// keep the stub first AND keep the shell tools the shim itself uses
+				// (awk, paste, command); a stub-only PATH made the shim fail before exec
+				// and the probe recorded no call at all.
+				{
+					cwd: repo,
+					deadline_s: fixtureDeadlineS(30),
+					// Stub first, then only the system dirs the shim itself needs (awk, paste).
+					// The inherited PATH is deliberately NOT used: it carries the real ovnfs,
+					// which would turn the "absent" case into "unavailable".
+					env: { ...fx.env, PATH: `${fx.bin}:/usr/bin:/bin` },
+				});
 		} finally {
 			if (server !== null) {
 				const closed = Promise.withResolvers<void>();
