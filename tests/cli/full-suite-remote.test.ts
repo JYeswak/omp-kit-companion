@@ -772,6 +772,22 @@ test("QUALIFICATIONDEADLINE: insufficient execution window refuses without uploa
 	}
 }, CASE_MS);
 
+test("QUALIFICATIONDEADLINE: an expired caller clock cannot be reset by the coordinator", async () => {
+	const f = await fixture("qualification-expired-caller");
+	const coordinator = process.env.SHARDPHASE_MODULE || remote;
+	const plan = await planWorker(f, "expired-plan");
+	expect(plan.rc, plan.out).toBe(0);
+	const env = { ...f.env, FIXTURE_CAPTURE: f.cache, FULL_SUITE_COORDINATOR_DEADLINE_NS: "1",
+		PYTHONPATH: join(repoRoot, "scripts") };
+	const run = await sh(["python3", "-B", coordinator, "run", "--out", dirname(plan.plan), "--deadline", "60"], f.repo, env);
+	expect(run.rc).toBe(1);
+	expect(text(run.stderr)).toContain("QUALIFICATION_DEADLINE: insufficient time before shard upload");
+	const host = join(f.dir, "hosts", WORKER_1);
+	expect(existsSync(join(host, "upload.tar"))).toBe(false);
+	expect(existsSync(join(host, "entered-flock"))).toBe(false);
+	expect(existsSync(join(dirname(plan.plan), "rows.json"))).toBe(false);
+}, CASE_MS);
+
 test("SHARDPHASE1: reset before terminal keeps evidence incomplete and preserves a sibling RED", async () => {
 	const f = await fixture("phase-no-terminal", true);
 	const run = await judge(f, { FIXTURE_CAPTURE: f.cache, FIXTURE_LOCK_WAIT: "0.124688", FIXTURE_DROP: WORKER_1 }, phaseJudge(f));
