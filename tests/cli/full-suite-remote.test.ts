@@ -1239,6 +1239,71 @@ test("ROLESTUDIO1: Studio refuses wrong Node, missing image and hung Docker with
 	await refused("shellcheck", "TIMEOUT");
 }, CASE_MS);
 
+test("ROLEREGEX1: Studio starts JS help before the npm lane finishes", async () => {
+	const { home, bin, env, check } = await studioRole("studio-regex-overlap");
+	const fifo = await sh(["mkfifo", join(home, "regex-js-ready")], home, env);
+	expect(fifo.rc, text(fifo.stderr)).toBe(0);
+	// On the old coordinator npm exits through this bounded fallback before JS
+	// starts, so the named JS child hangs and the actual regex probe times out.
+	executable(join(bin, "npm"), `#!/bin/sh
+exec python3 -I -B -c '
+import os, select, sys
+from pathlib import Path
+home = Path.home()
+fd = os.open(home / "regex-js-ready", os.O_RDONLY | os.O_NONBLOCK)
+if select.select([fd], [], [], 3)[0] and os.read(fd, 8) == b"ready":
+    (home / "regex-js-joined").touch()
+os.close(fd)
+(home / "npm-settled").touch()
+sys.stdout.write((home / "versions" / "npm").read_text())
+'
+`);
+	executable(join(home, "regex", "regexploit"), `#!/bin/sh
+[ "$1" = --help ] || exit 1
+printf 'help\\n' >"$HOME/regex-scanner-seen"
+`);
+	executable(join(bin, "regexploit-js"), `#!/bin/sh
+[ "$1" = --help ] && [ -s "$HOME/regex-scanner-seen" ] || exit 1
+printf '%s\\n' "$$" >"$HOME/regex-js-pid"
+[ ! -e "$HOME/npm-settled" ] || exec sleep 30
+printf ready >"$HOME/regex-js-ready"
+`);
+	executable(join(home, "regex", "python"), `#!/bin/sh
+[ "$1" = -I ] && [ "$2" = -c ] && [ -s "$HOME/regex-js-pid" ] || exit 1
+exec cat "$HOME/versions/python"
+`);
+	const result = await check();
+	expect(result.rc, text(result.stderr)).toBe(0);
+	expect(existsSync(join(home, "regex-js-joined"))).toBe(true);
+	expect(existsSync(join(home, "work"))).toBe(false);
+}, CASE_MS);
+
+test("ROLEREGEX1: Studio refuses a hung JS child and invalid venv pins before worker work", async () => {
+	await Promise.all((["TIMEOUT", "MALFORMED_OUTPUT", "WRONG_VERSION"] as const).map(async reason => {
+		const { home, bin, env, check } = await studioRole(`studio-regex-${reason}`);
+		const pidFile = join(home, "hung-js-pid");
+		if (reason === "TIMEOUT") {
+			executable(join(bin, "regexploit-js"), `#!/bin/sh
+[ "$1" = --help ] || exit 1
+printf '%s\\n' "$$" >"$HOME/hung-js-pid"
+exec sleep 30
+`);
+		} else {
+			writeFileSync(join(home, "versions", "python"), reason === "WRONG_VERSION" ? "99.0.0\n" : "garbage\n");
+		}
+		const result = await check();
+		expect(result.rc, text(result.stderr)).toBe(25);
+		expect(text(result.stderr).trim()).toMatch(new RegExp(`^regexploit:.*\\(${reason}\\)$`));
+		expect(existsSync(join(home, "work"))).toBe(false);
+		if (reason === "TIMEOUT") {
+			const pid = readFileSync(pidFile, "utf8").trim();
+			expect(pid).toMatch(/^[1-9]\d+$/);
+			const process = await sh(["ps", "-o", "stat=", "-p", pid], home, env);
+			expect(text(process.stdout).trim()).toMatch(/^(?:Z\S*)?$/);
+		}
+	}));
+}, CASE_MS);
+
 test("OMPROLE1: the same child OMP pin is checked before Studio and worker admission", async () => {
 	const f = await fixture("omp-admission");
 	const home = join(f.env.FIXTURE_HOSTS, "omp-suite@worker-1");
