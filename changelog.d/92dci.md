@@ -1,2 +1,1 @@
-- Land checks archived rules in one checksum batch, keeping the same rule bytes, classes, and manifest comparison.
 - Exact-parent lands run first-attempt admission before taking the publication lock, so another ready land need not wait for that gate. Publication still checks the current tip and custody.

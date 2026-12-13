@@ -4,6 +4,17 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.195] - 2026-12-13
+
+### Changed
+
+- Land checks archived rules in one checksum batch, keeping the same rule bytes, classes, and manifest comparison.
+- Pull requests and main pushes run the required lint checks once, without waiting for OMP version resolution. Release and certification runs keep the full compatibility ladder.
+
+### Fixed
+
+- The packaged SDK source seeder starts without missing-module errors.
+
 ## [0.2.194] - 2026-12-13
 
 ### Changed
