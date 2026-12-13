@@ -424,15 +424,20 @@ export function releaseRoot(executablePath: string): string {
 	return dirname(binaryDirectory);
 }
 
-/** Resolve a packaged script by its named allowlist entry and real path. */
-export function resolveBundledScript(script: string, root: string): string {
-	if (!Object.prototype.hasOwnProperty.call(BUNDLED_SCRIPTS, script)) throw new Error(`script is not an allowlisted packaged path: ${script}`);
+/** Resolve an internal release file to a regular file within the physical package. */
+export function resolveReleaseFile(script: string, root: string): string {
 	const realRoot = realpath(resolve(root), "omp-kit release root");
 	const candidate = join(realRoot, script);
 	const realScript = realpath(candidate, "packaged script");
 	if (!isWithin(realRoot, realScript)) throw new Error(`packaged script escapes release root: ${script}`);
 	if (!statSync(realScript).isFile()) throw new Error(`packaged script is not a file: ${script}`);
 	return realScript;
+}
+
+/** Resolve an externally selected script only through the named allowlist. */
+export function resolveBundledScript(script: string, root: string): string {
+	if (!Object.prototype.hasOwnProperty.call(BUNDLED_SCRIPTS, script)) throw new Error(`script is not an allowlisted packaged path: ${script}`);
+	return resolveReleaseFile(script, root);
 }
 
 /** A Tern app-support directory from the existing daemon-socket detection, never a hardcoded home. */

@@ -12,11 +12,12 @@
  * the bead's updated_at.
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { envelope, parseFindingLines, unjudged } from "./kitlib/findings.ts";
 import type { Envelope, Finding, PreflightAct } from "./kitlib/findings.ts";
 import { gitReadArgv, run } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
+import { releaseRoot, resolveReleaseFile } from "./paths.ts";
 import { validatePriorArtComment } from "./grader-next.ts";
 import { checkPublishedCommits as checkPublishedCommitShas } from "../extensions/kit-published-commit.ts";
 import type { PublicationGit, PublishedCommitCheck } from "../extensions/kit-published-commit.ts";
@@ -186,12 +187,11 @@ async function acPhaseAdmission(repo: string, bead: BeadView, env: Record<string
 		// read, and the child reads no unbounded stream. It is one bead, so the argument stays far under the
 		// platform's limit.
 		const payload = JSON.stringify({ id: bead.id, created_at: bead.createdAt, acceptance_criteria: bead.acceptanceText });
-		r = await run(["python3", "-I", "-c", `
-import json, sys
-sys.path.insert(0, sys.argv[1])
-import ac_phase
-print(json.dumps(ac_phase.in_review_admission(json.loads(sys.argv[2]))))
-`, dirname(script), payload], {
+		r = await run(["python3", "-I", "-B", "-c", `
+import json, runpy, sys
+check = runpy.run_path(sys.argv[1])["in_review_admission"]
+print(json.dumps(check(json.loads(sys.argv[2]))))
+`, script, payload], {
 			cwd: repo, env, deadline_s: AC_PHASE_DEADLINE_S, max_output_bytes: 65536,
 		});
 	} catch (error) {
@@ -223,12 +223,17 @@ print(json.dumps(ac_phase.in_review_admission(json.loads(sys.argv[2]))))
 	return out;
 }
 
-/** The repo's own rule copy first, then the one shipped beside the running kit. */
+/** Use the target rule first; Bun's compiled module path is not the installed package. */
 function acPhaseScript(repo: string): string | null {
-	for (const candidate of [join(repo, "scripts", "ac_phase.py"), join(import.meta.dir, "..", "scripts", "ac_phase.py")]) {
-		if (existsSync(candidate)) return candidate;
+	const helper = "scripts/ac_phase.py";
+	try {
+		for (const candidate of [join(repo, helper), join(import.meta.dir, "..", helper)]) {
+			if (existsSync(candidate)) return statSync(candidate).isFile() ? candidate : null;
+		}
+		return resolveReleaseFile(helper, releaseRoot(process.execPath));
+	} catch {
+		return null;
 	}
-	return null;
 }
 
 const CHECKLIST_LINE = /^- \[[ xX]\]/;

@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import { copyFileSync, mkdirSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
 // PREFLIGHTGAP1 (ompkit-t7cn7.14): `preflight in-review` promises every check the transition will face, so the
 // unticked [build]/[landed] refusal must appear here before the act refuses it. The seam lets the planted run
@@ -59,3 +63,62 @@ test("every unticked build box is named, not just the first", async () => {
 	expect(found.unticked[0].detail).toContain("item 1");
 	expect(found.unticked[0].detail).toContain("item 2");
 });
+
+test("ACPHASEPATH1 compiled downstream preflight executes only the exact packaged phase judge without writing", () => {
+	const fixture = ownedTmp("compiled-ac-phase");
+	try {
+		const root = fixture.path;
+		const downstream = join(root, "project");
+		const stable = join(root, "bin", "omp-kit");
+		const release = join(root, "releases", "test");
+		const binary = join(release, "bin", "omp-kit");
+		const scripts = join(release, "scripts");
+		const helper = join(scripts, "ac_phase.py");
+		const bundled = resolve(import.meta.dir, "../../scripts/ac_phase.py");
+		for (const dir of [downstream, join(root, "bin"), join(release, "bin"), scripts]) mkdirSync(dir, { recursive: true });
+		copyFileSync(bundled, helper);
+		symlinkSync("../releases/test/bin/omp-kit", stable);
+		const entry = join(root, "entry.ts");
+		const module = resolve(import.meta.dir, process.env.PREFLIGHT_MODULE ?? "../../src/preflight.ts");
+		writeFileSync(entry, `import { preflightBead } from ${JSON.stringify(module)};
+const bead = {
+	id: "kit-1", status: "in_progress", assignee: "Author", labels: [], comments: [],
+	created_at: "2026-12-05T00:00:00Z", updated_at: "2026-12-05T00:00:00Z",
+	acceptance_criteria: process.argv[2],
+};
+const result = await preflightBead("in-review", process.cwd(), bead.id, { read: async () => [bead] });
+console.log(JSON.stringify({ ok: result.ok, codes: result.findings.filter(f => f.blocking).map(f => f.code) }));
+`);
+		const compile = runFixture([process.execPath, "build", "--compile", "--no-compile-autoload-dotenv",
+			"--no-compile-autoload-bunfig", "--no-compile-autoload-tsconfig", entry, "--outfile", binary], { cwd: root, floor_s: 30 });
+		expect(compile.rc, new TextDecoder().decode(compile.stderr)).toBe(0);
+		const invoke = (acceptance = TICKED) => {
+			const result = runFixture([stable, acceptance], { cwd: downstream, floor_s: 10 });
+			expect(result.rc, new TextDecoder().decode(result.stderr)).toBe(0);
+			return JSON.parse(new TextDecoder().decode(result.stdout));
+		};
+		const allowed = { ok: true, codes: [] };
+		const refused = { ok: false, codes: ["UNJUDGED"] };
+		expect(invoke()).toEqual(allowed);
+		expect(invoke(TICKED.replace("- [x] [a]", "- [ ] [a]"))).toEqual({
+			ok: false, codes: ["AC_UNTICKED_BUILD_LANDED"],
+		});
+		expect(readdirSync(scripts)).toEqual(["ac_phase.py"]);
+		const relocated = join(scripts, "phase-judge.py");
+		renameSync(helper, relocated);
+		expect(invoke()).toEqual(refused);
+		symlinkSync("phase-judge.py", helper);
+		expect(invoke()).toEqual(allowed);
+		const outside = join(root, "ac_phase.py");
+		renameSync(relocated, outside);
+		expect(invoke()).toEqual(refused);
+		symlinkSync("../../../ac_phase.py", relocated);
+		expect(invoke()).toEqual(refused);
+		mkdirSync(join(downstream, "scripts"));
+		copyFileSync(bundled, join(downstream, "scripts", "ac_phase.py"));
+		expect(invoke()).toEqual(allowed);
+		expect(readdirSync(join(downstream, "scripts"))).toEqual(["ac_phase.py"]);
+	} finally {
+		fixture.cleanup();
+	}
+}, fixtureDeadlineS(110) * 1_000);
