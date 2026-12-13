@@ -10,12 +10,26 @@
 # together; any other repository uses the installed omp-kit. Exit 1 refuses.
 set -u
 root=$(git rev-parse --show-toplevel) || { printf 'staged-board-reservations: not inside a work tree\n' >&2; exit 1; }
+project=$root
+if [ "$#" -ne 0 ]; then
+	# Fresh-gate stages an exact parent/candidate in a private repository, but the
+	# reservations still belong to the source project. Keep Git on the probe's
+	# HEAD and per-member index when the CLI resolves the project's Board channel.
+	case "$#:$1" in
+		1:/*) [ -d "$1" ] || exit 1 ;;
+		*) printf 'staged-board-reservations: expected one absolute source project path\n' >&2; exit 1 ;;
+	esac
+	project=$1
+	GIT_DIR=$(git rev-parse --absolute-git-dir) || exit 1
+	GIT_WORK_TREE=$root
+	export GIT_DIR GIT_WORK_TREE
+fi
 kit=${OMP_KIT_BIN:-}
 if [ -z "$kit" ]; then
 	if [ -f "$root/src/cli.ts" ] && command -v bun > /dev/null 2>&1; then kit="bun $root/src/cli.ts"; else kit=omp-kit; fi
 fi
 # shellcheck disable=SC2086
-out=$($kit reservations --check-staged --project "$root" --json < /dev/null 2>&1)
+out=$($kit reservations --check-staged --project "$project" --json < /dev/null 2>&1)
 rc=$?
 if [ "$rc" -ne 0 ]; then
 	printf 'staged-board-reservations: REFUSED: staged paths are reserved by another holder or the Board is unjudgeable\n%s\n' "$out" >&2
