@@ -3,7 +3,7 @@ import type { KeyObject } from "node:crypto";
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { run } from "./kitlib/run.ts";
+import { run, runSync } from "./kitlib/run.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { assertFreshKitPlan, parseReleaseIndexJson, previewKitRelease, stageKitRelease, type BinaryReleaseInfo, type KitReleasePlan, type ReleaseManifest, type ReleasePlatform } from "./kit-release.ts";
 import { redactFullTestCause, redactFullTestText, type FullTestCause, type FullTestReport } from "./full-test-runner.ts";
@@ -61,7 +61,8 @@ export function updateFailureCause(error: unknown, roots: readonly string[] = []
  }, roots);
 }
 
-type ActivationReceipt = { schema_version: 1; id: string; before: KitInstallation; after: KitInstallation; state: "READY" | "UNDO_PENDING" | "RESTORED" };
+type ShimActivation = { path: string; before: string; after: string; helperSha256: string };
+type ActivationReceipt = { schema_version: 1; id: string; before: KitInstallation; after: KitInstallation; shim?: ShimActivation; state: "READY" | "UNDO_PENDING" | "RESTORED" };
 
 function directory(path: string): void {
  if (!isAbsolute(path) || resolve(path) !== path) throw new Error("UNSAFE_KIT_PREFIX");
@@ -213,6 +214,12 @@ function readReceipt(stateRoot: string, id: string): ActivationReceipt {
  if (receipt.schema_version !== 1 || receipt.id !== id || !["READY", "UNDO_PENDING", "RESTORED"].includes(receipt.state) ||
   !receipt.before || !receipt.after || !VERSION.test(receipt.before.version) || !VERSION.test(receipt.after.version) ||
   ![receipt.before.sha256, receipt.after.sha256].every(hash => isSha256Hex(hash))) throw new Error("KIT_RECEIPT_INVALID");
+ const shim = receipt.shim;
+ if (shim !== undefined && (!shim || typeof shim.path !== "string" || !isAbsolute(shim.path) ||
+  resolve(shim.path) !== shim.path || !shim.path.endsWith("/omp-kit/agent-bin/br") ||
+  typeof shim.before !== "string" || shim.before.includes("\0") ||
+  shim.after !== join(dirname(dirname(receipt.after.binary)), "scripts", "br-shim.sh") ||
+  !isSha256Hex(shim.helperSha256))) throw new Error("KIT_RECEIPT_INVALID");
  return receipt;
 }
 /**
@@ -255,6 +262,42 @@ function matches(prefix: string, image: KitInstallation): boolean {
   const current = readInstallation(prefix);
   return current.target === image.target && current.binary === image.binary && current.sha256 === image.sha256;
  } catch { return false; }
+}
+
+function shimTarget(path: string): string {
+ const stat = lstatSync(path, { throwIfNoEntry: false });
+ if (!stat) return "";
+ if (!stat.isSymbolicLink()) throw new Error("KIT_SHIM_NOT_LINK");
+ return readlinkSync(path);
+}
+
+function planShim(home: string, targetRoot: string, manifest: ReleaseManifest): ShimActivation | undefined {
+ const helper = manifest.files.find(file => file.path === "scripts/install-agent-bin.sh");
+ const adapter = manifest.files.some(file => file.path === "scripts/br-shim-reservations.py");
+ if (!helper && !adapter) return undefined; // Released versions before SHIMREL1 remain recoverable.
+ if (!helper || !adapter || !manifest.files.some(file => file.path === "scripts/br-shim.sh"))
+  throw new Error("KIT_SHIM_INCOMPLETE");
+ const data = (home === process.env.HOME ? process.env.XDG_DATA_HOME : undefined) || join(home, ".local", "share");
+ if (!isAbsolute(home) || !isAbsolute(data) || resolve(data) !== data) throw new Error("KIT_SHIM_PATH_UNSAFE");
+ const path = join(data, "omp-kit", "agent-bin", "br");
+ return { path, before: shimTarget(path), after: join(targetRoot, "scripts", "br-shim.sh"), helperSha256: helper.sha256 };
+}
+
+function matchesShim(shim: ShimActivation | undefined, image: "before" | "after"): boolean {
+ try { return shim === undefined || shimTarget(shim.path) === shim[image]; }
+ catch { return false; }
+}
+
+function switchShim(shim: ShimActivation, undo = false): void {
+ const target = dirname(dirname(shim.after));
+ const data = dirname(dirname(dirname(shim.path)));
+ const script = join(target, "scripts", "install-agent-bin.sh");
+ if (shaFile(script) !== shim.helperSha256) throw new Error("KIT_SHIM_HELPER_CHANGED");
+ const args = ["sh", script, "--kit-root", target, "--home", data, "--expect-target", undo ? shim.after : shim.before];
+ if (undo) args.push("--restore-target", shim.before);
+ const result = runSync(args, { cwd: target, env: { PATH: "/usr/bin:/bin", HOME: data, XDG_DATA_HOME: data }, deadline_s: 30 });
+ if (result.rc !== 0 || result.timed_out || result.truncated || !matchesShim(shim, undo ? "before" : "after"))
+  throw new Error("KIT_SHIM_SWITCH_REFUSED");
 }
 /**
  * The omp the update postcheck judges: the omp seats run (Tern's bundled omp
@@ -566,18 +609,23 @@ export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResu
   const next: KitInstallation = { version: staged.version, target: relativeTarget(staged.version), binary: installedBinary(plan.prefix, staged.version),
    sha256: staged.manifest.files.find(file => file.path === "bin/omp-kit")!.sha256 };
   let postcheck = notRun();
+  let movedStage = false;
   try {
+   const shim = planShim(plan.home, targetRoot, staged.manifest);
    receiptId = beginKitUpdateReceipt(plan.stateRoot, heldLock, {
     scope: "kit", identitySha256: current.sha256, kitVersion: current.version, ompVersion: null, channel: null,
    }).id;
-   writeReceipt(plan.stateRoot, { schema_version: 1, id: receiptId, before: current, after: next, state: "READY" });
-   if (!matches(plan.prefix, current)) throw new Error("STALE_KIT_PLAN");
+   writeReceipt(plan.stateRoot, { schema_version: 1, id: receiptId, before: current, after: next, ...(shim && { shim }), state: "READY" });
+   if (!matches(plan.prefix, current) || !matchesShim(shim, "before")) throw new Error("STALE_KIT_PLAN");
    renameSync(staged.root, targetRoot);
+   movedStage = true;
    syncDirectory(join(plan.prefix, "releases"));
    if (!verifiedRelease(targetRoot, staged.manifest, plan.release.asset.manifest_sha256)) throw new Error("KIT_STAGE_CHANGED");
    recordVerifiedRelease(plan.prefix, plan.release);
+   if (shim) switchShim(shim);
+   if (!matches(plan.prefix, current)) throw new Error("STALE_KIT_PLAN");
    switchLink(plan.prefix, staged.version);
-   if (!matches(plan.prefix, next)) throw new Error("KIT_POSTIMAGE_CHANGED");
+   if (!matches(plan.prefix, next) || !matchesShim(shim, "after")) throw new Error("KIT_POSTIMAGE_CHANGED");
    const report = await runKitPostcheck({ executablePath: next.binary, home: plan.home, stateRoot: plan.stateRoot, project: plan.project });
    const observedOmp = selectedOmpSnapshot(plan.home);
    const ompIdentityKnown = selectedOmp !== null && observedOmp !== null && report.omp_version !== null && report.omp_version === selectedOmp.version;
@@ -585,9 +633,9 @@ export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResu
     (!sameOmpSnapshot(selectedOmp, observedOmp) || (report.omp_version !== null && report.omp_version !== selectedOmp.version));
    postcheck = judgeKitPostcheck(report, { identityKnown: ompIdentityKnown, changed: ompChanged });
    if (ompChanged) throw new Error("OMP_CHANGED_DURING_KIT_UPDATE");
-   if (postcheck.status !== "PASS" || !matches(plan.prefix, next) ||
+   if (postcheck.status !== "PASS" || !matches(plan.prefix, next) || !matchesShim(shim, "after") ||
     !verifiedRelease(targetRoot, staged.manifest, plan.release.asset.manifest_sha256)) throw new Error(postcheck.reason ?? "KIT_POSTCHECK_FAILED");
-   reconcileKitUpdateReceipt(plan.stateRoot, heldLock, receiptId, () => matches(plan.prefix, next) &&
+   reconcileKitUpdateReceipt(plan.stateRoot, heldLock, receiptId, () => matches(plan.prefix, next) && matchesShim(shim, "after") &&
     verifiedRelease(targetRoot, staged.manifest, plan.release.asset.manifest_sha256) &&
     sameOmpSnapshot(selectedOmp, selectedOmpSnapshot(plan.home)) && postcheck.status === "PASS");
    const omp: UpdateOmpSelection | null = selectedOmp ? { launcher: selectedOmp.launcher, version: selectedOmp.version, resolvedFrom: selectedOmp.resolvedFrom } : null;
@@ -600,6 +648,8 @@ export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResu
    const omp: UpdateOmpSelection | null = selectedOmp ? { launcher: selectedOmp.launcher, version: selectedOmp.version, resolvedFrom: selectedOmp.resolvedFrom } : null;
    return { status: "PARTIAL", exitCode: 1, receiptId, activeVersion: matches(plan.prefix, next) ? next.version : matches(plan.prefix, current) ? current.version : null,
     postcheck: { ...postcheck, reason: /^[A-Z][A-Z_]+$/.test(message) ? message : "KIT_UPDATE_INTERRUPTED", cause }, provenance: "SIGSTORE_VERIFIED", signature, omp };
+  } finally {
+   if (!movedStage) rmSync(staged.root, { recursive: true, force: true });
   }
  } catch (error) {
   const message = error instanceof Error ? error.message : "KIT_UPDATE_REFUSED";
@@ -692,12 +742,22 @@ export function kitUpdateEnvelope(plan: KitUpdatePlan, outcome: KitUpdateResult)
   verification: "UNVERIFIED" };
 }
 
+function undoLauncherImage(prefix: string, receipt: ActivationReceipt, pending: boolean): boolean {
+ const onAfter = matches(prefix, receipt.after);
+ const onBefore = receipt.shim !== undefined && pending && matches(prefix, receipt.before);
+ const knownShim = matchesShim(receipt.shim, "after") ||
+  ((onBefore || receipt.state === "UNDO_PENDING") && matchesShim(receipt.shim, "before"));
+ if ((!onAfter && !onBefore) || !knownShim) throw new Error("POSTIMAGE_CHANGED");
+ return onAfter;
+}
+
 /** Only the recorded, unchanged postimage may switch back; the new release remains intact. */
 export function undoKitUpdate(input: KitUndoInput): KitUndoResult {
  const heldLock = acquireKitUpdateLock(input.stateRoot);
  try {
   const receipt = readReceipt(input.stateRoot, input.receiptId);
-  if (receipt.state !== "READY" || receipt.before.binary !== installedBinary(input.prefix, receipt.before.version) ||
+  if ((receipt.state !== "READY" && !(receipt.shim && receipt.state === "UNDO_PENDING")) ||
+   receipt.before.binary !== installedBinary(input.prefix, receipt.before.version) ||
    receipt.after.binary !== installedBinary(input.prefix, receipt.after.version) || receipt.before.target !== relativeTarget(receipt.before.version) ||
    receipt.after.target !== relativeTarget(receipt.after.version)) throw new Error("KIT_RECEIPT_INVALID");
   const known = auditMutations(input.stateRoot).find(row => row.id === receipt.id && row.kind === "update");
@@ -711,13 +771,14 @@ export function undoKitUpdate(input: KitUndoInput): KitUndoResult {
    const pending = inspectPendingKitUpdate(input.stateRoot);
    if (known.status !== "PENDING" || pending?.id !== receipt.id) throw new Error("KIT_RECEIPT_INVALID");
   }
-  if (!matches(input.prefix, receipt.after)) throw new Error("POSTIMAGE_CHANGED");
+  const onAfter = undoLauncherImage(input.prefix, receipt, known.status === "PENDING");
   const priorBinary = installedBinary(input.prefix, receipt.before.version);
   if (!lstatSync(priorBinary).isFile() || realpathSync(priorBinary) !== priorBinary || shaFile(priorBinary) !== receipt.before.sha256)
    throw new Error("PRIOR_RELEASE_CHANGED");
   writeReceipt(input.stateRoot, { ...receipt, state: "UNDO_PENDING" });
-  switchLink(input.prefix, receipt.before.version);
-  if (!matches(input.prefix, receipt.before)) throw new Error("KIT_UNDO_PARTIAL");
+  if (receipt.shim && !matchesShim(receipt.shim, "before")) switchShim(receipt.shim, true);
+  if (onAfter) switchLink(input.prefix, receipt.before.version);
+  if (!matches(input.prefix, receipt.before) || !matchesShim(receipt.shim, "before")) throw new Error("KIT_UNDO_PARTIAL");
   writeReceipt(input.stateRoot, { ...receipt, state: "RESTORED" });
   // A failed kit-only update is finished as compensated, never as a successful post-check.
   // An all-scope receipt may also cover an OMP change: keep it pending for separate recovery.
@@ -726,7 +787,7 @@ export function undoKitUpdate(input: KitUndoInput): KitUndoResult {
    try {
     abortCompensatedKitUpdateReceipt(input.stateRoot, heldLock, receipt.id, () => {
      const recorded = readReceipt(input.stateRoot, receipt.id);
-     return recorded.state === "RESTORED" && matches(input.prefix, receipt.before) &&
+     return recorded.state === "RESTORED" && matches(input.prefix, receipt.before) && matchesShim(receipt.shim, "before") &&
       shaFile(installedBinary(input.prefix, receipt.after.version)) === receipt.after.sha256;
     });
    } catch { /* The symlink was restored; leave uncertain finalization visibly pending. */ }
@@ -786,7 +847,7 @@ export function reconcilePendingUpdate(input: { stateRoot: string; prefix?: stri
   const rescan = (): boolean => {
    try {
     const live = readInstallation(effectivePrefix);
-    if (live.target !== receipt.after.target || live.sha256 !== receipt.after.sha256) return false;
+    if (live.target !== receipt.after.target || live.sha256 !== receipt.after.sha256 || !matchesShim(receipt.shim, "after")) return false;
     verified = { target: live.target, binary: live.binary, sha256: live.sha256, version: receipt.after.version };
     return true;
    } catch { return false; }
