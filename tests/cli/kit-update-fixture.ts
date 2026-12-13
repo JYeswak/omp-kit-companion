@@ -36,7 +36,7 @@ type FixtureContext = { root: string; prefix: string; stateRoot: string; home: s
 	platform: ReleasePlatform; currentVersion: string; nextVersion: string;
 	/** The loopback api.github.com the update path reads (tag lookup and attestation store). */
 	api: GithubApiFixture };
-type FixtureOptions = { platform?: ReleasePlatform; currentVersion?: string; nextVersion?: string; postcheck?: "stub" | "real" };
+type FixtureOptions = { platform?: ReleasePlatform; currentVersion?: string; nextVersion?: string; postcheck?: "stub" | "real"; standardPrefix?: boolean };
 
 function tar(entries: { name: string; bytes: Buffer }[]): Buffer {
 	const blocks: Buffer[] = [];
@@ -101,12 +101,13 @@ function fixtureContractFiles(): FixtureFile[] {
 async function fixture<T>(run: (ctx: FixtureContext) => Promise<T>, options: FixtureOptions = {}): Promise<T> {
 	const directory = ownedTmp("kit-update", { root: scratch });
 	const root = realpathSync(directory.path);
-	const prefix = join(root, "prefix"), stateRoot = join(root, "state"), home = join(root, "home"), source = join(root, "source");
+	const stateRoot = join(root, "state"), home = join(root, "home"), source = join(root, "source");
+	const prefix = options.standardPrefix ? join(home, ".local", "opt", "omp-kit") : join(root, "prefix");
 	const selectedPlatform = options.platform ?? platform;
 	const currentVersion = options.currentVersion ?? "1.2.2", nextVersion = options.nextVersion ?? "1.2.3";
 	mkdirSync(join(prefix, "bin"), { recursive: true });
 	mkdirSync(join(prefix, "releases", currentVersion, "bin"), { recursive: true });
-	mkdirSync(home);
+	mkdirSync(home, { recursive: true });
 	mkdirSync(source);
 	const oldBinary = binary(currentVersion, selectedPlatform);
 	writeFileSync(join(prefix, "releases", currentVersion, "bin", "omp-kit"), oldBinary, { mode: 0o755 });

@@ -1097,6 +1097,48 @@ def record_verified_release(prefix, version, asset):
         Path(temporary).unlink(missing_ok=True)
 
 
+def link_target(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return ""
+    if not stat.S_ISLNK(mode):
+        refuse(f"activation target is not a symlink: {path}")
+    return os.readlink(path)
+
+
+def prepare_agent_shim(prefix, target):
+    """Only the default HOME install owns the pane's shared tracker shim."""
+    home = os.environ.get("HOME", "")
+    if not os.path.isabs(home) or prefix != Path(home).resolve() / ".local" / "opt" / "omp-kit":
+        return None
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+    if not os.path.isabs(data) or os.path.normpath(data) != data:
+        refuse("agent shim requires an absolute physical data home")
+    link = Path(data) / "omp-kit" / "agent-bin" / "br"
+    script = target / "scripts" / "install-agent-bin.sh"
+    adapter = target / "scripts" / "br-shim-reservations.py"
+    if not script.is_file() and not adapter.is_file():
+        current = (prefix / "bin" / "omp-kit").resolve().parent.parent / "scripts"
+        if link.is_symlink() and os.readlink(link) == str(current / "br-shim.sh") and (current / adapter.name).is_file():
+            refuse("legacy release cannot replace the active shim pair; use the recorded update undo")
+        return None
+    if not script.is_file() or not adapter.is_file():
+        refuse("release is missing part of the agent shim")
+    before = link_target(link)
+    after = str(target / "scripts" / "br-shim.sh")
+    command = ["sh", str(script), "--kit-root", str(target), "--home", home]
+    env = {"PATH": os.defpath, "HOME": home, "XDG_DATA_HOME": data}
+    return link, before, after, command, env
+
+
+def run_agent_shim(target, command, env, *args):
+    result = _run([*command, *args], cwd=str(target), env=env, deadline_s=30, max_output_bytes=1024 * 1024)
+    if result.rc != 0 or result.truncated:
+        detail = result.stderr.decode("utf-8", "replace").strip()
+        refuse("agent shim install failed: " + (detail or "rc=" + str(result.rc)))
+
+
 def install(index_path, version, platform, archive, prefix, dry_run, *, release_sibling=False):
     asset = index_asset(index_path, version, platform)
     if Path(archive).name != asset["filename"]:
@@ -1139,6 +1181,7 @@ def install(index_path, version, platform, archive, prefix, dry_run, *, release_
             refuse("unrecognized stable launcher symlink")
     elif launcher.exists() and not launcher.is_symlink():
         refuse("stable launcher already exists as a non-symlink")
+    launcher_before = link_target(launcher)
     existing = target.exists()
     if existing:
         observed = list(target.rglob("*"))
@@ -1188,14 +1231,33 @@ def install(index_path, version, platform, archive, prefix, dry_run, *, release_
             if staging.exists():
                 shutil.rmtree(staging)
     record_verified_release(prefix, version, asset)
-    if not launcher.is_symlink() or os.readlink(launcher) != active:
-        candidate = bin_dir / (".omp-kit-next-" + str(os.getpid()))
-        os.symlink(active, candidate)
-        try:
+    shim = prepare_agent_shim(prefix, target)
+    candidate = None
+    try:
+        if launcher_before != active:
+            next_link = bin_dir / (".omp-kit-next-" + str(os.getpid()))
+            os.symlink(active, next_link)
+            candidate = next_link
+        if shim is not None:
+            shim_link, shim_before, shim_after, command, env = shim
+            run_agent_shim(target, command, env, "--expect-target", shim_before)
+            if link_target(shim_link) != shim_after:
+                refuse("agent shim postimage changed")
+        if link_target(launcher) != launcher_before:
+            refuse("stable launcher changed before activation")
+        if candidate is not None:
             os.replace(candidate, launcher)
-        finally:
-            if candidate.is_symlink():
-                candidate.unlink()
+        if link_target(launcher) != active:
+            refuse("stable launcher postimage changed")
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        if shim is not None:
+            shim_link, shim_before, shim_after, command, env = shim
+            if shim_before != shim_after and link_target(shim_link) == shim_after and link_target(launcher) == launcher_before:
+                run_agent_shim(target, command, env, "--expect-target", shim_after, "--restore-target", shim_before)
+        raise
+    finally:
+        if candidate is not None:
+            candidate.unlink(missing_ok=True)
     if release_sibling:
         print("verified release: archive_sha256=" + asset["sha256"] + " bundle_sha256=" + sha(bundle_data)
               + " source_sha=" + source_digest)

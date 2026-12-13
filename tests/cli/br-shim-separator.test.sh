@@ -18,7 +18,7 @@ printenv TMPDIR >/dev/null || KITLIB_TMP_ROOT=$REPO_TMP
 kitlib_tmp TMP br-shim-separator || exit 1
 export XDG_STATE_HOME="$TMP/state"
 
-mkdir -p "$TMP/realbin" "$TMP/shimbindir"
+mkdir -p "$TMP/realbin" "$TMP/shimbindir" "$TMP/kitbin"
 cat > "$TMP/realbin/br" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$@" > "$BR_SHIM_TEST_ARGV"
@@ -37,24 +37,20 @@ if [ "$1" = "show" ]; then
 fi
 exit 0
 EOF
-cat > "$TMP/realbin/am" <<'EOF'
+# SHIMREL1: the shim reads custody from the Board through this kit answer; the toolkit
+# (dirname, readlink, paste, head's build) is the system one, and there is no `am`.
+cat > "$TMP/kitbin/omp-kit" <<'EOF'
 #!/bin/sh
-printf '<%s>' "${AM_FAKE_MODE:-clear}" >> "$AM_LOG"
-for arg do printf ' <%s>' "$arg" >> "$AM_LOG"; done
-printf '\n' >> "$AM_LOG"
-printf 'No conflicts detected.\n'
-exit 0
+[ "$1" = reservations ] || exit 9
+printf '{"ok":true,"data":{"overall":"OK","verdicts":[{"path":".beads/issues.jsonl","covered":false,"conflicts":[]},{"path":".beads/beads.db","covered":false,"conflicts":[]}]}}\n'
 EOF
-chmod +x "$TMP/realbin/br" "$TMP/realbin/am"
+chmod +x "$TMP/realbin/br" "$TMP/kitbin/omp-kit"
 ln -s "$SHIM" "$TMP/shimbindir/br"
 
 pass=0
 fail=0
 export BR_SHIM_TEST_ARGV="$TMP/argv"
-export AM_LOG="$TMP/am.log"
-export AM_FAKE_MODE=clear
-: > "$AM_LOG"
-export PATH="$TMP/shimbindir:$TMP/realbin:/usr/bin:/bin"
+export PATH="$TMP/shimbindir:$TMP/kitbin:$TMP/realbin:/usr/bin:/bin"
 export AGENT_NAME="TestShim"
 # AMPROBE1: the gate export puts $TMP in owned scratch, where the shim runs native br without policy.
 export OMP_KIT_CASE_CWD="$TMP"

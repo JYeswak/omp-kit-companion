@@ -891,6 +891,16 @@ export class BoardReservations {
 		return (await this.checkMany(project, holder, [path]))[0]!;
 	}
 
+	/** Named writes judge only this request's complete live inventory. */
+	async checkLive(project: ReservationProject, holder: string, paths: readonly string[]): Promise<{ covered: boolean; conflicts: Hold[] }[]> {
+		const scope = await resolveBoardScope(project);
+		const snapshot = await this.scanClaimed(scope.channel, inventoryBudget());
+		this.publishSnapshot(scope.channel, snapshot);
+		// A parent-wide pattern can conflict with a scoped write. Do not
+		// use the project-display list, which filters holds by the scope key.
+		return paths.map(path => this.verdict(snapshot.holds, holder, qualify(scope, path)));
+	}
+
 	/** Judge all paths in one staged transaction against the same complete inventory. */
 	async checkMany(project: ReservationProject, holder: string, paths: readonly string[]): Promise<{ covered: boolean; conflicts: Hold[] }[]> {
 		if (paths.length === 0) return [];

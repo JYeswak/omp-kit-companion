@@ -89,6 +89,25 @@ For the first proof, use the [README's release-pinned example](../README.md#firs
 with Bun and OMP on PATH. No pre-warmed [OMP source cache](omp-source-cache.md)
 or GitHub login is required.
 
+## Pane `br` shim
+
+Agent panes resolve `br` through `$XDG_DATA_HOME/omp-kit/agent-bin/br`
+(default: `$HOME/.local/share/omp-kit/agent-bin/br`). The default install and its updates
+bind the shim to the active release. An alternate `--prefix` leaves the shared shim alone.
+Undo restores the recorded prior link; if it changed
+after activation, undo refuses rather than overwriting it. Seat startup only checks the link;
+it cannot repoint it to a development checkout. `omp-kit doctor --scope gates` rejects a target
+outside the active release, even when the bytes match.
+
+When moving from a Kit that predates this shim, use the newer release’s verified archive
+installer for the first default-prefix upgrade. The older updater cannot install the new link.
+To roll back a recorded paired update, use `omp-kit undo` rather than selecting a legacy release
+as a fresh update.
+
+The shim uses the pane's `AGENT_NAME` and reads live Board custody with
+`omp-kit reservations --path`. It never calls Agent Mail or authorizes a tracker write from
+a cached reservation. An unverified read refuses the write.
+
 ## When the installer refuses
 
 Nothing is written to the prefix until every check passes. A refusal names its cause:
