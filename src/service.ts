@@ -24,7 +24,7 @@ export type ServiceCheckStatus = "PASS" | "WARN" | "FAIL";
 export interface ServiceCheck { id: string; status: ServiceCheckStatus; message: string; remediation: string }
 export interface ServiceRunResult { code: number; stdout: string; stderr: string }
 export type ServiceRunner = (args: readonly string[]) => ServiceRunResult;
-export interface ScratchJobRun { status: "COMPLETE" | "TIMEOUT" | "FAILED" | "CANCELLED"; exit: number; stdout: string; stderr: string; elapsedMs: number; lastAction: { action: string; path: string } | null }
+export interface ScratchJobRun { status: "COMPLETE" | "TIMEOUT" | "FAILED" | "CANCELLED"; exit: number | null; stdout: string; stderr: string; elapsedMs: number; lastAction: { action: string; path: string } | null }
 /** External supervisor: synchronous walks/probes run in an owned process group, never on this event loop. */
 export async function superviseScratchJob(argv: readonly string[], env: NodeJS.ProcessEnv, capMs: number): Promise<ScratchJobRun> {
 	const { promise, resolve: resolveResult } = Promise.withResolvers<ScratchJobRun>();
@@ -64,11 +64,13 @@ export async function superviseScratchJob(argv: readonly string[], env: NodeJS.P
 		} else { outputChars += chunk.length; stderr.push(chunk); }
 	});
 	child.once("error", error => { terminal ??= "FAILED"; stderr.push(error.message); });
-	child.once("close", code => {
+	child.once("close", (code, signal) => {
 		clearTimeout(timer);
 		process.off("SIGTERM", onSignal);
 		process.off("SIGINT", onSignal);
-		resolveResult({ status: terminal ?? (code === 0 ? "COMPLETE" : "FAILED"), exit: code ?? 1, stdout: stdout.join(""), stderr: stderr.join(""), elapsedMs: Date.now() - started, lastAction });
+		// A cut can leave a valid JSON prefix; only an unforced exit can return a result.
+		const exit = terminal === null && signal === null ? code : null;
+		resolveResult({ status: terminal ?? (exit === 0 ? "COMPLETE" : "FAILED"), exit, stdout: stdout.join(""), stderr: stderr.join(""), elapsedMs: Date.now() - started, lastAction });
 	});
 	return promise;
 }
