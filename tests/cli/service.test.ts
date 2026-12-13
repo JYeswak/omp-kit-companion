@@ -210,6 +210,17 @@ test("ci-poller persists explicit repo scope in native launchd and systemd defin
   }
 });
 
+test("QUALRECONCILE1: GitHub-only CI scope does not enroll a release checkout", () => {
+  const { home } = fixture();
+  const result = cli(["service", "run", "ci-poller"], home, {
+    OMP_KIT_CI_REPOS: "JYeswak/omp-kit-companion",
+    OMP_KIT_GITHUB_API: "http://127.0.0.1:1",
+    GITHUB_TOKEN: "fixture-only",
+  });
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.envelope.data.release_qualification).toBe("NOT_ENROLLED");
+}, fixtureDeadlineS(30) * 1000);
+
 test("planted: ci-poller rejects empty, malformed, and oversized explicit scope", () => {
   const ciJob = KNOWN_JOBS["ci-poller"]!;
   const saved = process.env.OMP_KIT_CI_REPOS;
