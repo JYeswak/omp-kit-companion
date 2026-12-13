@@ -213,11 +213,9 @@ capture_diff() {
 }
 
 removed_lines() {
-	# $1 = path; prints removed HEAD line numbers, one per line, by
-	# walking each zero-context hunk body (- lines consume old numbers).
+	# Print removed HEAD line numbers from the checked current-path diff.
 	# Only hunks count: a removed "-- x" line renders as "--- x" and must
 	# not be eaten as the file header, or every later number shifts.
-	capture_diff "$1" || return 1
 	awk '
 		/^diff --git / { inat = 0; next }
 		/^@@ / {
@@ -239,7 +237,8 @@ blame_lines() {
 	# to just those lines (consecutive numbers coalesced into ranges). Blame
 	# attributes every line independently, so -L changes no line's commit;
 	# a full blame per removed line cost O(removed x history): 7 rows of a
-	# 27 MB tracker took 230 s (ompkit-xa5s.30).
+	# 27 MB tracker took 230 s (ompkit-xa5s.30). Retain porcelain so
+	# the deeper walk can reuse its original line numbers at HEAD.
 	# Intended split: the words are only "-L" and "<n>,<m>" (digits, comma).
 	# shellcheck disable=SC2046
 	set -- "$1" $(awk 'NR == 1 { s = e = $1; next } $1 == e + 1 { e = $1; next } { printf "-L %d,%d ", s, e; s = e = $1 } END { if (NR) printf "-L %d,%d\n", s, e }')
@@ -383,13 +382,10 @@ commit_facts() {
 }
 
 moved_lines() {
-	# $1 = path; prints removed HEAD line numbers cancelled by same-commit
-	# re-adds, consuming from the GLOBAL $mvavail multiset (built from
-	# $mvadd_sorted minus already-consumed $mvused). Consumption persists
-	# across paths: one add excuses exactly one removal, wherever they sit.
-	# Appends each consumed text to $mvused and re-sorts it.
+	# Print removed HEAD line numbers cancelled by same-commit re-adds.
+	# Consume the GLOBAL $mvavail multiset across paths: one add excuses
+	# exactly one removal. Read the checked current-path diff.
 	[ -s "$mvavail" ] || return 0
-	capture_diff "$1" || return 1
 	awk '
 		/^diff --git / { inat = 0; next }
 		/^@@ / { old = substr($2, 2); split(old, r, ","); old = r[1] + 0; inat = 1; next }
@@ -460,10 +456,8 @@ reindented_lines() {
 }
 
 split_hunks() {
-	# $1 = hunk dir. Parses the staged diff for the current path from the
-	# current $metadata_dir/diff.raw — callers capture it for this same path
-	# first (removed_lines, moved_lines just above), so no extra git call is
-	# spent here — into $1/hunkmap ("HEAD-line hunk-seq" per removed line)
+	# $1 = hunk dir. Parse the checked current-path diff into $1/hunkmap
+	# ("HEAD-line hunk-seq" per removed line)
 	# and $1/added ("hunk-seq<TAB>added-line" per added line). Both files and
 	# $1/fsites always exist afterwards. Redirection targets are function
 	# arguments (POSIX awk `print > expr`, no parens).
@@ -582,7 +576,7 @@ while IFS= read -r path; do
 	capture_diff "$path" || { printf 'stale-worktree: cannot read staged diff: %s\n' "$path" >&2; exit 1; }
 	diffout=$(cat "$metadata_dir/diff.raw") || exit 1
 	case "$diffout" in *Binary\ files\ *differ*) continue ;; esac
-	removed=$(removed_lines "$path") || { printf 'stale-worktree: cannot read removed sites: %s\n' "$path" >&2; exit 1; }
+	removed=$(removed_lines) || { printf 'stale-worktree: cannot read removed sites: %s\n' "$path" >&2; exit 1; }
 	[ -n "$removed" ] || continue
 	# Tracker export records belong to beads, not to the serializing commit.
 	# A regeneration that loses no issue row is not a revert: when every
@@ -608,7 +602,7 @@ while IFS= read -r path; do
 	# re-added elsewhere still refuses, so no text-bag launders a real
 	# stale revert.
 	comm -23 "$mvadd_sorted" "$mvused" > "$mvavail" || exit 1
-	moved_numbers=$(moved_lines "$path") || { printf 'stale-worktree: cannot read moved sites: %s\n' "$path" >&2; exit 1; }
+	moved_numbers=$(moved_lines) || { printf 'stale-worktree: cannot read moved sites: %s\n' "$path" >&2; exit 1; }
 	moved=" $(printf '%s\n' "$moved_numbers" | tr '\n' ' ')"
 	reindent_numbers=$(reindented_lines) || { printf 'stale-worktree: cannot read re-indented sites: %s\n' "$path" >&2; exit 1; }
 	reindented=" $(printf '%s\n' "$reindent_numbers" | tr '\n' ' ')"
@@ -762,7 +756,6 @@ while IFS= read -r path; do
 				done
 				if [ "$exempt_found" -eq 1 ] && [ "$twohop_max" -ge 2 ]; then
 					printf '%s\n' "$hunk_shas" | sort -u > "$hdir/chain.$hseq" || exit 1
-					awk -v s="$hseq" '$2 == s { print $1 }' "$hdir/hunkmap" | sort -n > "$hdir/rlines.$hseq" || exit 1
 					# Level 1 in HEAD numbering: map the hunk's removed lines to
 					# the numbering of the commit that wrote each one. Line
 					# numbers drift between commits (insertions/deletions
@@ -778,7 +771,10 @@ while IFS= read -r path; do
 					# resolved (binary, root commit, a rename the hook does
 					# not follow) ends the walk there without refusing and is
 					# named in review output.
-					blame_map "$path" "$HEAD" < "$hdir/rlines.$hseq" > "$hdir/map.1.$hseq" || { printf 'stale-worktree: unreadable attribution: %s\n' "$path" >&2; exit 1; }
+					awk -v seq="$hseq" '
+						FILENAME == ARGV[1] { if ($2 == seq) wanted[$1] = 1; next }
+						/^[0-9a-f]{40} [0-9]+ [0-9]+/ && ($3 in wanted) { print $3, $2, $1 }
+					' "$hdir/hunkmap" "$metadata_dir/blame.raw" > "$hdir/map.1.$hseq" || { printf 'stale-worktree: unreadable attribution: %s\n' "$path" >&2; exit 1; }
 					for hsha in $hunk_shas; do
 						awk -v s="$hsha" '$3 == s { print $2 }' "$hdir/map.1.$hseq" | sort -n > "$hdir/wlines.$hseq.$hsha" || exit 1
 					done
