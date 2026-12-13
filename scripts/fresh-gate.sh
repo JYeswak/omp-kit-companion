@@ -169,13 +169,21 @@ run_step() {
 	label=$1
 	shift
 	log="$WORK/$label.log"
-	phase_started_ms=$(python3 -c 'import time; print(time.time_ns() // 1000000)')
+	# Only the full gate calls record_run; admission's private phase journal had no reader.
+	if [ "${ADMISSION:-0}" != 1 ]; then
+		phase_started_ms=$(python3 -c 'import time; print(time.time_ns() // 1000000)')
+	fi
 	echo "== $label"
-	phase_exec_ms=$(python3 -c 'import time; print(time.time_ns() // 1000000)')
+	if [ "${ADMISSION:-0}" != 1 ]; then
+		phase_exec_ms=$(python3 -c 'import time; print(time.time_ns() // 1000000)')
+	fi
 	if "$@" >"$log" 2>&1; then step_rc=0; else step_rc=$?; fi
-	phase_finished_ms=$(python3 -c 'import time; print(time.time_ns() // 1000000)')
+	if [ "${ADMISSION:-0}" != 1 ]; then
+		phase_finished_ms=$(python3 -c 'import time; print(time.time_ns() // 1000000)')
+	fi
 	cat "$log"
-	PHASE="$label" START="$phase_started_ms" EXEC="$phase_exec_ms" FINISH="$phase_finished_ms" RC="$step_rc" OUT="$WORK/gate-phases.jsonl" WORKDIR="$WORK" python3 - <<'PYEOF'
+	if [ "${ADMISSION:-0}" != 1 ]; then
+		PHASE="$label" START="$phase_started_ms" EXEC="$phase_exec_ms" FINISH="$phase_finished_ms" RC="$step_rc" OUT="$WORK/gate-phases.jsonl" WORKDIR="$WORK" python3 - <<'PYEOF'
 import json, os
 from pathlib import Path
 start = int(os.environ["START"])
@@ -203,6 +211,7 @@ row = {"stage": os.environ["PHASE"], "wall_ms": finish - start,
 with open(os.environ["OUT"], "a") as handle:
     handle.write(json.dumps(row) + "\n")
 PYEOF
+	fi
 	if [ "$step_rc" -eq 0 ]; then echo "GREEN $label"; elif [ "$step_rc" -eq 76 ]; then echo "UNQUALIFIED $label producer_rc=$step_rc" >&2; capsule_stage "$label" "$log"; else echo "RED $label producer_rc=$step_rc" >&2; capsule_stage "$label" "$log"; fi
 	return "$step_rc"
 }

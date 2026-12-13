@@ -1,0 +1,1 @@
+- Land admission no longer spends time writing a private timing record that it never reads. It runs the same checks, reports failures the same way, and keeps full-gate timing records unchanged.
