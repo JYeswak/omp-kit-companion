@@ -42,7 +42,7 @@ from threading import Lock
 from typing import Callable, Iterator, Literal, TypedDict
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kitlib_run import RunResult, run  # noqa: E402
+from kitlib_run import DEFAULT_GRACE_S, RunResult, run  # noqa: E402
 from kitlib_tmp import owned_tmp  # noqa: E402
 import pysafe  # noqa: E402
 from disk_admission import admit_expected_bytes, admission_target, tracked_tree_bytes  # noqa: E402
@@ -65,6 +65,9 @@ MIN_AVAILABLE_KIB = 1536 << 10
 NO_WORKER = 3
 PROBE_DEADLINE_S = 10
 TRANSFER_DEADLINE_S = 300
+SHARD_RECOVERY_S = 30
+SHARD_MIN_WORKER_S = 10
+SHARD_EXIT_GRACE_S = 2
 PRIORITY_SECONDS = 3
 PRIORITY_BYTES = 32 << 20
 SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
@@ -784,8 +787,18 @@ def plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def remaining_seconds(deadline_at: float, cap: int = sys.maxsize, *,
+                      grace_s: float = DEFAULT_GRACE_S) -> int:
+    """A child must stop and reap before the cutoff, not just start cancellation by it."""
+    return max(0, min(cap, int(deadline_at - time.monotonic() - grace_s)))
+
+
+def upload_cutoff(work_ends_at: float, execute_grace_s: float) -> float:
+    return work_ends_at - SHARD_MIN_WORKER_S - SHARD_EXIT_GRACE_S - execute_grace_s
+
+
 def package(repo: str, commit: str, scratch: Path,
-            judging_files: tuple[str, ...]) -> tuple[str, int, bytes, bytes]:
+            judging_files: tuple[str, ...], deadline_at: float) -> tuple[str, int, bytes, bytes]:
     """Encode the depth-1 Git bundle and judging closure once for the whole plan, plus the digest of the
     candidate archive the worker must reproduce.
 
@@ -803,9 +816,16 @@ def package(repo: str, commit: str, scratch: Path,
         ["git", "-C", str(scratch / "shallow"), "fetch", "-q", "--depth", "1", repo,
          f"{commit}:{local_ref}"],
     ]
+
+    def pack_step(argv: list[str]) -> RunResult:
+        remaining = remaining_seconds(deadline_at, TRANSFER_DEADLINE_S)
+        if not remaining:
+            raise ValueError("QUALIFICATION_DEADLINE: archive packaging exhausted its upload window")
+        return run(argv, deadline_s=remaining, env=environment)
+
     (scratch / "shallow").mkdir()
     for step in steps:
-        result = run(step, deadline_s=TRANSFER_DEADLINE_S, env=environment)
+        result = pack_step(step)
         if result.rc != 0 or result.timed_out:
             raise ValueError(f"{' '.join(step[3:5])} failed: {result.stderr.decode('utf-8', 'replace')[-300:]}")
     # SHARDWIREGIT1: the digest is computed from the same depth-1 object database the worker receives,
@@ -814,8 +834,8 @@ def package(repo: str, commit: str, scratch: Path,
     # repository (a ceiling here, a work-tree walk there) changes neither the closure nor the digest.
     archive = scratch / "cand.tar"
     archive_len = 0
-    result = run(["git", "--git-dir", str(scratch / "shallow" / ".git"), "archive", "--format=tar",
-                  "-o", str(archive), local_ref], deadline_s=TRANSFER_DEADLINE_S, env=environment)
+    result = pack_step(["git", "--git-dir", str(scratch / "shallow" / ".git"), "archive", "--format=tar",
+                        "-o", str(archive), local_ref])
     if result.rc != 0 or result.timed_out:
         raise ValueError(f"git archive failed: {result.stderr.decode('utf-8', 'replace')[-300:]}")
     gitdir = io.BytesIO()
@@ -951,7 +971,7 @@ def attempt_identity(phases: PhaseLog, target: str, run_id: str, payload_sha256:
 
 
 def fence_attempt(target: str, run_id: str, identity: str, deadline_at: float) -> bool:
-    remaining = min(6.0, deadline_at - time.monotonic())
+    remaining = remaining_seconds(deadline_at, 6)
     if remaining <= 0:
         return False
     reply = remote(target, FENCE, run_id, identity, deadline_s=remaining, max_output_bytes=256)
@@ -960,29 +980,35 @@ def fence_attempt(target: str, run_id: str, identity: str, deadline_at: float) -
 
 
 def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity: str, deadline_at: float,
-              candidate_archive_sha256: str, metrics, phases: PhaseLog, red_log: Path, live_failures: bool) -> dict:
+              candidate_archive_sha256: str, metrics, phases: PhaseLog, red_log: Path, live_failures: bool,
+              offer: Callable[[], None]) -> dict:
     target = shard["worker"]
     started = time.monotonic()
-    transfer_deadline = min(TRANSFER_DEADLINE_S, int(deadline_at - started))
-    if transfer_deadline <= 0:
-        raise ValueError("no time left for the shard upload")
+    work_ends_at = deadline_at - SHARD_RECOVERY_S
+    # kitlib may also drain the live output sink for one grace interval.
+    execute_grace_s = DEFAULT_GRACE_S * (2 if live_failures else 1)
+    transfer_deadline = remaining_seconds(upload_cutoff(work_ends_at, execute_grace_s), TRANSFER_DEADLINE_S)
+    if not transfer_deadline:
+        raise ValueError("QUALIFICATION_DEADLINE: insufficient time before shard upload")
     with phases.measure("upload", target) as row:
         # Exact stdin bytes offered to SSH, not a claim that a failed upload delivered them.
         row.update(deadline_s=transfer_deadline, payload_bytes=len(payload))
+        offer()
         upload = remote(target, UPLOAD, run_id, identity, deadline_s=transfer_deadline, stdin=payload)
         record_rpc(row, upload)
         if upload.rc != 0 or upload.timed_out:
             error = FenceRequired if upload.rc == 255 or upload.timed_out else ValueError
             raise error(f"upload failed (rc={upload.rc}): {upload.stderr.decode('utf-8', 'replace')[-300:]}")
-    remaining = int(deadline_at - time.monotonic())
-    if remaining < 60:
-        raise ValueError("no time left for the shard")
+    remaining = remaining_seconds(work_ends_at, grace_s=execute_grace_s)
+    worker_budget = remaining - SHARD_EXIT_GRACE_S
+    if worker_budget < SHARD_MIN_WORKER_S:
+        raise FenceRequired("QUALIFICATION_DEADLINE: insufficient time for execution after upload")
     seen: set[str] = set()
     on_output = shard_failure_reader(shard, plan_doc, run_id, metrics, seen) if live_failures else None
     with phases.measure("execute", target) as row:
-        row.update(deadline_s=remaining, worker_deadline_s=remaining - 30)
+        row.update(deadline_s=remaining, worker_deadline_s=worker_budget)
         result = remote(target, SHARD, run_id, identity, plan_doc["commit"], plan_doc["role"], str(shard["jobs"]),
-                        str(remaining - 30), json.dumps(plan_doc["tool_pins"], separators=(",", ":")), READY_PATH,
+                        str(worker_budget), json.dumps(plan_doc["tool_pins"], separators=(",", ":")), READY_PATH,
                         # SHARDWIREGIT1: the tree the worker proves and the digest of the archive it must
                         # reproduce from the shipped Git bundle, both under the one START boundary.
                         plan_doc["tree"], candidate_archive_sha256,
@@ -1000,7 +1026,7 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity
     # SSH can lose the reply after the judge atomically wrote its result. Fetch only the original
     # attempt, once. Missing/partial evidence neither authorizes a retry nor grants cleanup custody.
     recover = result.rc == 255 or result.timed_out
-    fetch_deadline = min(TRANSFER_DEADLINE_S, int(deadline_at - time.monotonic()))
+    fetch_deadline = remaining_seconds(deadline_at, TRANSFER_DEADLINE_S)
     transport_error = FenceRequired if recover and not seen else ValueError
     if fetch_deadline <= 0 or (result.rc != 0 and not recover):
         progress = result.stdout.decode("utf-8", "replace") + result.stderr.decode("utf-8", "replace")
@@ -1058,7 +1084,7 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity
         raise ValueError("shard validation exceeded the original deadline")
     if recover:
         say(f"shard {target}: recovered validated evidence from the original attempt after SSH rc={result.rc}")
-    cleanup_deadline = min(PROBE_DEADLINE_S, int(deadline_at - time.monotonic()))
+    cleanup_deadline = remaining_seconds(deadline_at, PROBE_DEADLINE_S)
     if checkpointed and cleanup_deadline > 0:
         # Cleanup is not evidence. A spawn failure cannot replace a validated outcome.
         try:
@@ -1080,12 +1106,16 @@ def failing_rows(log: bytes, limit: int = 80) -> list[str]:
 
 
 def run_plan(args: argparse.Namespace) -> int:
+    started_ns = time.monotonic_ns()
+    deadline_at = started_ns / 1_000_000_000 + args.deadline
+    work_ends_at = deadline_at - SHARD_RECOVERY_S
+    upload_ends_at = upload_cutoff(work_ends_at, DEFAULT_GRACE_S * (2 if args.live_failures else 1))
+    if not remaining_seconds(upload_ends_at):
+        raise ValueError("QUALIFICATION_DEADLINE: insufficient time before shard upload")
     out = Path(args.out)
     red_dir = out.with_name(out.name + ".red")
     plan_text = read_text(out / "plan.json")
     plan_doc = json.loads(plan_text)
-    started_ns = time.monotonic_ns()
-    deadline_at = time.monotonic() + args.deadline
     metrics = load_module("omp_kit_suite_metrics", "suite-metrics.py")
     run_id = "run-" + hashlib.sha256(f"{plan_doc['tree']}:{os.getpid()}:{time.time_ns()}".encode()).hexdigest()[:16]
     phases = PhaseLog(plan_doc, hashlib.sha256(plan_text.encode("utf-8")).hexdigest(), run_id, started_ns)
@@ -1098,7 +1128,7 @@ def run_plan(args: argparse.Namespace) -> int:
         admit_expected_bytes(admission_target(out), expected)
         with owned_tmp("full-suite-remote", root=str(out)) as scratch:
             candidate_digest, archive_len, gitdir, judge = package(
-                plan_doc["repo"], plan_doc["commit"], Path(scratch), metrics.JUDGING_FILES)
+                plan_doc["repo"], plan_doc["commit"], Path(scratch), metrics.JUDGING_FILES, upload_ends_at)
         # The candidate archive is no longer encoded: the worker reproduces it from the Git bundle and
         # proves the bytes against this digest, so the shipped wire is the bundle plus the judge closure.
         # Honest byte report: the archive is not shipped, so record the size its digest covers, the digest
@@ -1130,38 +1160,40 @@ def run_plan(args: argparse.Namespace) -> int:
 
             def offer() -> None:
                 nonlocal uploaded_bytes, upload_attempts
-                if int(deadline_at - time.monotonic()) > 0:
-                    upload_attempts += 1
-                    uploaded_bytes += len(payload)
+                upload_attempts += 1
+                uploaded_bytes += len(payload)
 
             target = shard["worker"]
             payload_sha256 = hashlib.sha256(payload).hexdigest()
             identity = attempt_identity(phases, target, run_id, payload_sha256)
             red_log = red_dir / ("partial-red-" + hashlib.sha256(target.encode()).hexdigest() + ".log")
             try:
-                offer()
                 outcome = run_shard(shard, plan_doc, payload, run_id, identity, deadline_at, candidate_digest,
-                                    metrics, phases, red_log, args.live_failures)
+                                    metrics, phases, red_log, args.live_failures, offer)
                 outcome["uploaded_bytes"] = uploaded_bytes
                 outcome["upload_attempts"] = upload_attempts
                 return outcome
             except FenceRequired as error:
                 alternatives = [worker for worker in admitted if worker != target]
-                if (not alternatives or deadline_at - time.monotonic() < 60
-                        or not fence_attempt(target, run_id, identity, deadline_at)):
+                if not fence_attempt(target, run_id, identity, deadline_at):
                     raise ValueError(f"{error}; no verified prestart fence for a retry") from error
+                if not alternatives or not remaining_seconds(upload_ends_at):
+                    raise ValueError(f"{error}; prestart fenced but no admitted retry") from error
                 worker = min(alternatives, key=lambda name: (by_target.get(name, 0) / admitted[name], name))
                 replacement_id = f"{run_id}-retry-{hashlib.sha256(target.encode()).hexdigest()[:12]}"
                 replacement = {**shard, "worker": worker, "jobs": min(shard["jobs"], admitted[worker])}
                 replacement_identity = attempt_identity(phases, worker, replacement_id, payload_sha256)
                 say(f"shard {target}: prestart fenced; retrying the same files once on {worker} ({replacement_id})")
                 try:
-                    offer()
                     outcome = run_shard(replacement, plan_doc, payload, replacement_id, replacement_identity,
-                                        deadline_at, candidate_digest, metrics, phases, red_log, args.live_failures)
+                                        deadline_at, candidate_digest, metrics, phases, red_log, args.live_failures, offer)
                     outcome["uploaded_bytes"] = uploaded_bytes
                     outcome["upload_attempts"] = upload_attempts
                     return outcome
+                except FenceRequired as retry_error:
+                    fenced = fence_attempt(worker, replacement_id, replacement_identity, deadline_at)
+                    disposition = "prestart fenced" if fenced else "start unresolved"
+                    raise ValueError(f"retry exhausted on {worker}: {retry_error}; {disposition}") from retry_error
                 except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as retry_error:
                     raise ValueError(f"retry exhausted on {worker}: {retry_error}") from retry_error
         except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:

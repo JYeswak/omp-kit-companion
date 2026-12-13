@@ -656,6 +656,8 @@ interface PhaseReceipt {
 	started_ms: number;
 	finished_ms: number;
 	elapsed_ms: number;
+	deadline_s?: number;
+	worker_deadline_s?: number;
 	rc?: number;
 }
 const PHASE_PREFIX = "FULL-SUITE: REMOTE: SHARDPHASE1 ";
@@ -730,6 +732,43 @@ test("SHARDPHASE1 exact transport evidence receipt preserves the composed PASS",
 			{ phase: "validate", status: "OK", worker_wall_ms: terminal.wall_ms, log_sha256: terminal.log_sha256 },
 		]);
 		expect(rows.every((row, i) => i === 0 || row.started_ms >= rows[i - 1]!.finished_ms)).toBe(true);
+	}
+}, CASE_MS);
+
+test("QUALIFICATIONDEADLINE: a 60s run leaves time to recover evidence", async () => {
+	const f = await fixture("qualification-deadline-control");
+	// The timeout is part of the runtime fingerprint; the producer and reader must agree.
+	f.env.FULL_SUITE_TIMEOUT_SECS = "60";
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache }, phaseJudge(f));
+	expect(run.rc, run.out).toBe(0);
+	expect(run.out).toContain(`FULL-SUITE: VERDICT PASS tree=${f.tree} role=main`);
+	expect(await requirePass(f)).toEqual({ rc: 0, out: "PASS" });
+	const path = await recordPath(f);
+	expect(JSON.parse(readFileSync(path, "utf8")).verdict).toBe("PASS");
+	const receipts = phaseReceipts(f, readFileSync(path.replace(/\.json$/, ".log"), "utf8"));
+	for (const worker of [WORKER_1, WORKER_2]) {
+		const execute = receipts.find(row => row.worker === worker && row.phase === "execute")!;
+		const upload = receipts.find(row => row.worker === worker && row.phase === "upload")!;
+		const fetch = receipts.find(row => row.worker === worker && row.phase === "fetch")!;
+		expect(upload.started_ms + upload.deadline_s! * 1_000).toBeLessThan(30_000);
+		expect(execute.started_ms + execute.deadline_s! * 1_000).toBeLessThan(30_000);
+		expect(execute.worker_deadline_s).toBeGreaterThanOrEqual(10);
+		expect(fetch.started_ms + fetch.deadline_s! * 1_000).toBeLessThan(60_000);
+		expect(existsSync(join(f.dir, "hosts", worker, "fetch.tar"))).toBe(true);
+	}
+}, CASE_MS);
+
+test("QUALIFICATIONDEADLINE: insufficient execution window refuses without uploading", async () => {
+	const f = await fixture("qualification-deadline-refused");
+	f.env.FULL_SUITE_TIMEOUT_SECS = "40";
+	const run = await judge(f, { FIXTURE_CAPTURE: f.cache }, phaseJudge(f));
+	expect(run.rc, run.out).toBe(1);
+	expect(run.out).toContain("QUALIFICATION_DEADLINE: insufficient time before shard upload");
+	expect(await requirePass(f)).toEqual({ rc: 1, out: "MISS" });
+	for (const worker of [WORKER_1, WORKER_2]) {
+		const host = join(f.dir, "hosts", worker);
+		expect(existsSync(join(host, "upload.tar"))).toBe(false);
+		expect(existsSync(join(host, "entered-flock"))).toBe(false);
 	}
 }, CASE_MS);
 
