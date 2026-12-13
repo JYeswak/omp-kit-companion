@@ -4,6 +4,19 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.197] - 2026-12-13
+
+### Changed
+
+- When scratch reaping fails while inspecting expired quarantine, the error now names the first affected path and reason instead of showing only a count.
+
+### Fixed
+
+- `omp-kit skills find` notices added or removed skill directories even when the root timestamp is unchanged. If discovery fails, it marks same-scope cached results as stale.
+- When watch service registration is refused, restore the previous plist without trying to load a service that was already unloaded.
+- Preflight test exports preserve staged version changes and original Git provenance, including when the initial commit is empty. Only the boolean `export-subst` attribute expands markers; `export-subst=set` stays literal, as in `git archive`.
+- Run exact-parent registered checks against the candidate’s source instead of the shared working tree; refuse publication if that source view cannot be prepared.
+
 ## [0.2.196] - 2026-12-13
 
 ### Changed
