@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, opendirSync, rmSync, type BigIntStats } from "node:fs";
+import { existsSync, lstatSync, opendirSync, realpathSync, rmSync, type BigIntStats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { appendJsonl } from "./kitlib/jsonl.ts";
-import { runSync } from "./kitlib/run.ts";
-import { snapshotClear, takeLsofSnapshot, type ScratchRunner } from "./scratch.ts";
+import { defaultRunner, snapshotClear, takeLsofSnapshot, type ScratchRunner } from "./scratch.ts";
 import { redactFullTestCause } from "./full-test-runner.ts";
 
 const DAY = 86_400_000;
@@ -39,6 +38,13 @@ export interface CacheRetentionOptions {
 	stateRoot?: string;
 	/** A caller may share an already collected system-wide observation. Null never grants deletion. */
 	openFiles?: Set<string> | null;
+	/**
+	 * The bounded runner that reads the system-wide census. The default is the shared scratch runner,
+	 * which sets `timedOut`/`truncated` and can hand the full-name walk a spooled file. The previous
+	 * local runner nulled the exit code on either flag, which is fail-closed but unrecoverable: a large
+	 * census returned UNVERIFIED instead of falling back to the spooled full-name walk.
+	 */
+	lsofRunner?: ScratchRunner;
 }
 
 const BROWSER_CACHE_NAMES = ["Cache", "Code Cache", "GPUCache", "DawnCache", "GraphiteDawnCache", "ShaderCache", "GrShaderCache"] as const;
@@ -195,13 +201,9 @@ function expiredBytes(path: string, cutoff: bigint): bigint | null {
 	}
 	return bytes;
 }
-function sdkSnapshot(): Set<string> | null {
-	const runner: ScratchRunner = (args, options) => {
-		const result = runSync(args, { deadline_s: (options?.timeoutMs ?? 15000) / 1000, max_output_bytes: 16 << 20 });
-		return { code: result.timed_out || result.truncated ? null : result.rc,
-			stdout: new TextDecoder().decode(result.stdout), stderr: new TextDecoder().decode(result.stderr) };
-	};
-	return takeLsofSnapshot(runner, 15000);
+/** The physical form of a path, or the path itself when it cannot be resolved. */
+function physicalPath(path: string): string {
+	try { return realpathSync(path); } catch { return path; }
 }
 function heldEntries(snapshot: Set<string>, root: string): Set<string> {
 	const names = new Set<string>(), prefix = `${root}/`;
@@ -224,7 +226,8 @@ export async function retainFleetCaches(home: string, recordPath: string, option
 	const journalState = join(dirname(recordPath), "cache-retain.locks");
 	const journalOptions = { deadline_s: 5, durable: true, mode: 0o600, state_dir: journalState };
 	const report: CacheRetentionReport = { overall: "OK", removed: 0, kept: 0, held: 0, bytesRemoved: 0, directories: [], errors: [] };
-	const snapshot = options.openFiles === undefined ? sdkSnapshot() : options.openFiles;
+	const snapshot = options.openFiles === undefined
+		? takeLsofSnapshot(options.lsofRunner ?? defaultRunner, 15000) : options.openFiles;
 	if (snapshot === null) {
 		report.overall = "UNVERIFIED";
 		report.errors.push("CACHE_RETAIN_LIVENESS_UNAVAILABLE");
@@ -236,10 +239,19 @@ export async function retainFleetCaches(home: string, recordPath: string, option
 		try {
 			const rootInfo = safeRoot(target.anchorRoot, target.root);
 			if (rootInfo === null) { row.status = "ABSENT"; continue; }
-			if (snapshot.has(target.root) || (target.guardRoot !== null && snapshotClear(snapshot, target.guardRoot) !== true)) {
+			// lsof reports physical paths. A home under a symlinked prefix (macOS /var -> /private/var) never
+			// matched the textual root, so a held entry looked clear and was removed. Compare physical forms.
+			const physicalRoot = physicalPath(target.root);
+			const physicalGuard = target.guardRoot === null ? null : physicalPath(target.guardRoot);
+			// A shared census may carry either form, so accept both: the real census is physical, an injected
+			// one may name the caller's own unresolved path.
+			if (snapshot.has(target.root) || snapshot.has(physicalRoot) ||
+				(physicalGuard !== null && (snapshotClear(snapshot, target.guardRoot!) !== true ||
+					snapshotClear(snapshot, physicalGuard) !== true))) {
 				row.status = "HELD"; row.held++; report.held++; continue;
 			}
-			const held = target.guardRoot === null ? heldEntries(snapshot, target.root) : null;
+			const held = physicalGuard === null ? heldEntries(snapshot, target.root) : null;
+			if (held !== null && physicalRoot !== target.root) for (const name of heldEntries(snapshot, physicalRoot)) held.add(name);
 			const cutoff = BigInt(now - target.maxAgeMs) * 1_000_000n;
 			const directory = opendirSync(target.root);
 			try {

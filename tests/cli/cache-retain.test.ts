@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { retainFleetCaches } from "../../src/cache-retain.ts";
+import type { ScratchRunner } from "../../src/scratch.ts";
 import { observeServiceLaunchers } from "../../src/service-run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
@@ -51,6 +52,22 @@ test("CACHERETAIN1 unknown open-file evidence preserves the old data instead of 
 	expect(result.overall).toBe("UNVERIFIED");
 	expect(result.removed).toBe(0);
 	expect(readFileSync(old, "utf8")).toBe("keep without evidence");
+	expect(existsSync(f.journal)).toBe(false);
+});
+
+test("CACHERETAIN1 a truncated census is never complete evidence, even when its text parses", async () => {
+	const f = fixture();
+	const old = f.file(".omp/cache/old.bin", 120, "kept because the census was cut off");
+	// A truncated stream whose text happens to parse: one pid line and one path line. A runner that
+	// dropped the `truncated` flag handed this to the parser as a complete census, so the directory
+	// looked clear and was removed. The shared runner keeps the flag, takeLsofSnapshot then needs the
+	// spooled full-name walk, and a runner that cannot supply it yields null.
+	const truncatedRunner: ScratchRunner = () => ({ code: null, truncated: true,
+		stdout: "p1\nn/usr/bin/omp-kit\n", stderr: "" });
+	const result = await retainFleetCaches(f.home, f.journal, { nowMs: f.now, lsofRunner: truncatedRunner });
+	expect(result.overall).toBe("UNVERIFIED");
+	expect(result.removed).toBe(0);
+	expect(readFileSync(old, "utf8")).toBe("kept because the census was cut off");
 	expect(existsSync(f.journal)).toBe(false);
 });
 
