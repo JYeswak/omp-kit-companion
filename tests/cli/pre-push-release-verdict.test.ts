@@ -94,7 +94,7 @@ exec "$@"
 			"python3", "-B", "scripts/release-verdict-start.py", work, ...args]);
 		return { rc: result.rc, read: () => read(file) };
 	};
-	return { work, store, suite, git, commit, base, publish, producer, evidence, checked, dbPath, rows, start, read, manifestSha, pass };
+	return { work, store, suite, git, commit, base, publish, producer, evidence, checked, dbPath, rows, start, read, manifestSha, pass, env };
 }
 
 // The reconciler owns a separate OS session; use its output as the
@@ -110,6 +110,55 @@ async function until(predicate: () => boolean, diagnostic: () => string) {
 const done = (sha: string, overdue = 0) => ({ sha, done: 1, overdue });
 const finished = (attempt: Wake) =>
 	until(() => attempt.read().includes("reconciliation finished"), attempt.read);
+
+test("QUALRECONCILE1: CI polling durably requests missed main once while its worker is busy", async () => {
+	const f = fixture();
+	f.checked(f.producer(f.base));
+	writeFileSync(join(f.work, f.suite), "#!/bin/sh\necho missed-main-was-qualified\n");
+	const head = f.commit("missed main");
+	f.publish(head);
+	expect(existsSync(f.dbPath)).toBe(false);
+	const remote = "https://github.com/JYeswak/omp-kit-companion.git";
+	f.git("config", `url.${f.git("remote", "get-url", "origin")}.insteadOf`, remote);
+	f.git("remote", "set-url", "origin", remote);
+	const home = dirname(f.work);
+	const config = join(home, "fleet-watch.json");
+	writeFileSync(config, JSON.stringify({ sessions: [{ repo: f.work }] }));
+	const env = { ...f.env, HOME: home, OMP_KIT_FLEET_WATCH_CONFIG: config,
+		OMP_KIT_CI_REPOS: "", OMP_KIT_LOAD_OVERRIDE: "0/1",
+		OMP_KIT_GITHUB_API: "http://127.0.0.1:1", GITHUB_TOKEN: "fixture-only" };
+	// Hold the real worker lock, independently of the new request. Both service
+	// runs must leave work for its holder without launching another judge.
+	const holder = Bun.spawn(["python3", "-B", "-c", [
+		"import sys",
+		"from kitlib_lock import private_lock",
+		'with private_lock({"namespace": "release-qualification", "name": "worker"}, state_dir=sys.argv[1], deadline_s=0):',
+		'    print("held", flush=True)',
+		"    sys.stdin.read()",
+	].join("\n"), dirname(f.dbPath)], {
+		cwd: join(f.work, "scripts"), env, stdin: "pipe", stdout: "pipe", stderr: "inherit",
+	});
+	try {
+		const readiness = holder.stdout.getReader();
+		const ready = await readiness.read();
+		readiness.releaseLock();
+		expect(ready.value && text(ready.value)).toBe("held");
+		const log = ".git/omp-kit/release-verdict.log";
+		for (let tick = 0; tick < 2; tick++) {
+			const before = f.read(log).length;
+			const result = await runFixtureAsync([process.execPath, cliPath, "service", "run", "ci-poller", "--json"], { cwd: f.work, env });
+			expect(result.rc, text(result.stderr)).toBe(0);
+			expect(JSON.parse(text(result.stdout)).data.release_qualification).toBe("REQUESTED");
+			const read = () => f.read(log).slice(before);
+			await until(() => read().includes("reconciliation deferred: worker held"), read);
+			expect(f.rows()).toEqual([{ sha: head, done: 0, overdue: 0 }]);
+			expect(f.read("heavy-starts")).toBe("");
+		}
+	} finally {
+		holder.stdin.end();
+		expect(await holder.exited).toBe(0);
+	}
+}, fixtureDeadlineS(90) * 1000);
 
 // A late hint: `first` is no longer the hosted tip when its wake runs, because `second` already landed.
 function twoFastLands(plant?: { path: string; from: string; to: string }) {
