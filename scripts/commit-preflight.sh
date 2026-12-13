@@ -23,5 +23,9 @@
 set -eu
 caller=$(pwd -P)
 CDPATH='' cd -- "$(dirname -- "$0")"
+# HOOKCHECKOUT1 (ompkit-6mv1e): an ovnfs checkout runs no Git hook until its core.hooksPath names the source
+# repo's hooks. Provision it here, before the cheap checks, so the commit that follows this preflight is
+# judged by the same gate as a canonical commit; a checkout whose source hooks cannot be found refuses.
+sh ./hookchain-provision.sh "$caller" || exit $?
 # One process owns the export and catches a signal sent to the command the caller started.
 exec python3 -B commit-preflight.py --prepare-fresh-gate "$caller" "$@"
