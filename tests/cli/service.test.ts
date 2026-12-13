@@ -533,8 +533,53 @@ test("SVCDISABLED1: generic bootstrap exit 5 cannot prove rollback registration"
     { loaded: false, path: null, state: null, pid: null, runs: null, lastExit: null }, run);
   expect(result.ok).toBe(false);
   expect(readFileSync(dest, "utf8")).toBe(old);
-  expect(result.detail).toContain("reload not verified: Could not find service");
+  expect(result.detail).toContain("previous unloaded state confirmed; no reload attempted");
   expect(result.detail).not.toContain("reloaded it");
+});
+
+test("WATCHREGISTRY1 leaves previously unloaded watch unloaded after the exact registration is refused", () => {
+  const { home, launcher, watch } = fixture();
+  const dest = join(home, "Library", "LaunchAgents", `${job.label}.plist`);
+  const old = renderLaunchdPlist(home, job, launcher, watch).text.replace("ThrottleInterval", "Other");
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, old);
+  const bootstrapped: string[] = [];
+  const run = runner([], args => {
+    if (args[1] === "bootstrap") {
+      bootstrapped.push(args.at(-1)!);
+      // A later bootstrap of the old file could succeed; rollback must not attempt it.
+      if (bootstrapped.length === 1) {
+        return { code: 4, stdout: "", stderr: `REFUSED: launchctl bootstrap of unregistered plist, label ${job.label}` };
+      }
+    }
+    if (args[1] === "print") return bootstrapped.length > 1
+      ? { code: 0, stdout: healthyPrint(dest), stderr: "" }
+      : { code: 113, stdout: "", stderr: "Could not find service" };
+    return { code: 0, stdout: "", stderr: "" };
+  });
+  const result = installService(home, job, launcher, watch, { path: dest, text: old }, queryPrint(job.label, run), run);
+  expect(result.ok).toBe(false);
+  expect(result.detail).toContain("bootstrap of unregistered plist");
+  expect(bootstrapped).toEqual([dest]);
+  expect(launchdLoaded(queryPrint(job.label, run))).toBe(false);
+  expect(readFileSync(dest, "utf8")).toBe(old);
+});
+
+test("WATCHREGISTRY1 leaves a healthy generation untouched when the label belongs to a foreign plist", () => {
+  const { home, launcher, watch } = fixture();
+  const dest = join(home, "Library", "LaunchAgents", `${job.label}.plist`);
+  const foreignPath = join(home, "other", `${job.label}.plist`);
+  const old = renderLaunchdPlist(home, job, launcher, watch).text;
+  mkdirSync(dirname(dest), { recursive: true });
+  mkdirSync(dirname(foreignPath), { recursive: true });
+  writeFileSync(dest, old);
+  writeFileSync(foreignPath, old);
+  const print = queryPrint(job.label, () => ({ code: 0, stdout: healthyPrint(foreignPath), stderr: "" }));
+  const result = installService(home, job, launcher, watch, { path: dest, text: old }, print,
+    () => { throw new Error("foreign label must not be operated on"); });
+  expect(result).toMatchObject({ ok: false, changed: false, backup: null, error: "LABEL_LOADED_ELSEWHERE" });
+  expect(readFileSync(dest, "utf8")).toBe(old);
+  expect(readFileSync(foreignPath, "utf8")).toBe(old);
 });
 
 test("INSTALLROLLBACK1: the retry bootstrap waits until the old label reads absent", () => {
