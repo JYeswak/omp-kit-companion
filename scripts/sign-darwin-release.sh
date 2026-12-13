@@ -61,24 +61,41 @@ for tool in codesign xcrun security spctl ditto plutil openssl unzip shasum gh g
 done
 [ -f "$KEYCHAIN" ] || die "signing keychain $KEYCHAIN not found (set OMP_KIT_SIGNING_KEYCHAIN)"
 # The password is read in-process and never reaches argv, stdout or a log; the keychain re-locks on every exit.
-relock() { security lock-keychain "$KEYCHAIN" || echo "sign-darwin-release: WARNING: could not re-lock $KEYCHAIN" >&2; }
+# On a stale securityd path (-25293) the unlock returns a fresh owner-only copy; every later
+# security/codesign/notarytool call below uses that returned path in the same run.
+EFFECTIVE_KEYCHAIN="$KEYCHAIN"
+KEYCHAIN_COPY_DIR=""
+UNLOCKED=0
+DEVID_KEYCHAIN_UNLOCK_OUT="$WORK/keychain-unlock.json"
+export DEVID_KEYCHAIN_UNLOCK_OUT
+relock() {
+	# Lock only a keychain this run unlocked; an untouched configured keychain stays as it was found.
+	if [ "$UNLOCKED" = 1 ]; then security lock-keychain "$EFFECTIVE_KEYCHAIN" || echo "sign-darwin-release: WARNING: could not re-lock $EFFECTIVE_KEYCHAIN" >&2; fi
+	if [ -n "${KEYCHAIN_COPY_DIR:-}" ]; then
+		(cd "$ROOT" && python3 scripts/devid_release.py remove-copy --copy-dir "$KEYCHAIN_COPY_DIR" >/dev/null </dev/null) ||
+			die "signing copy survivor $KEYCHAIN_COPY_DIR"
+	fi
+}
 trap relock EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 python3 "$ROOT/scripts/devid_release.py" keychain-unlock --keychain "$KEYCHAIN" --password-file "$KEYCHAIN_PASSWORD" >/dev/null ||
 	die "could not unlock $KEYCHAIN"
-identities="$(security find-identity -v -p codesigning "$KEYCHAIN")"
+EFFECTIVE_KEYCHAIN="$(jq -er '.unlocked' "$WORK/keychain-unlock.json")"
+KEYCHAIN_COPY_DIR="$(jq -r '.copy_dir // empty' "$WORK/keychain-unlock.json")"
+UNLOCKED=1
+identities="$(security find-identity -v -p codesigning "$EFFECTIVE_KEYCHAIN")"
 if [ -n "${OMP_KIT_DEVID_SHA1:-}" ]; then
 	SHA1="$OMP_KIT_DEVID_SHA1"
 	[[ "$SHA1" =~ ^[0-9A-F]{40}$ ]] || die "OMP_KIT_DEVID_SHA1 must be 40 upper-case hex digits"
 	grep -Fq "$SHA1 \"$AUTHORITY\"" <<<"$identities" || die "identity $SHA1 is not a valid '$AUTHORITY'"
 else
 	matches="$(grep -F "\"$AUTHORITY\"" <<<"$identities" | awk '{print $2}' | sort -u)"
-	[ -n "$matches" ] || die "no valid '$AUTHORITY' codesigning identity in $KEYCHAIN"
+	[ -n "$matches" ] || die "no valid '$AUTHORITY' codesigning identity in $EFFECTIVE_KEYCHAIN"
 	[ "$(wc -l <<<"$matches" | tr -d ' ')" = 1 ] || die "several '$AUTHORITY' identities; select one with OMP_KIT_DEVID_SHA1"
 	SHA1="$matches"
 fi
-security find-certificate -a -Z -p -c "$AUTHORITY" "$KEYCHAIN" | awk -v want="$SHA1" '
+security find-certificate -a -Z -p -c "$AUTHORITY" "$EFFECTIVE_KEYCHAIN" | awk -v want="$SHA1" '
 	/^SHA-1 hash:/ { keep = ($3 == want); next }
 	keep && /-----BEGIN CERTIFICATE-----/ { pem = 1 }
 	pem { print }
@@ -89,7 +106,7 @@ if ! openssl x509 -noout -checkend $((30 * 24 * 60 * 60)) -in "$WORK/identity.pe
 	echo "sign-darwin-release: WARNING: the signing certificate expires within 30 days: $(openssl x509 -noout -enddate -in "$WORK/identity.pem")" >&2
 fi
 # Notary credentials are proven before anything is built or signed.
-xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN" --output-format json >"$WORK/notary-history.json" ||
+xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" --keychain "$EFFECTIVE_KEYCHAIN" --output-format json >"$WORK/notary-history.json" ||
 	die "notarytool history failed for keychain profile '$NOTARY_PROFILE'"
 gh auth status --hostname github.com >/dev/null 2>&1 || die "gh is not authenticated to github.com"
 say "identity $SHA1 ($AUTHORITY); notary profile $NOTARY_PROFILE proven"
@@ -166,7 +183,7 @@ plutil -lint "$WORK/entitlements.plist" >/dev/null || die "the source's entitlem
 python3 "$ROOT/scripts/devid_release.py" prepare --archive "$CANDIDATE_DIR/$FILENAME" \
 	--index "$INDEX_DIR/release-index.json" --version "$VERSION" --out "$WORK/signed" >"$WORK/prepare.json"
 while read -r path identifier; do
-	codesign --force --keychain "$KEYCHAIN" --sign "$SHA1" --options runtime --timestamp --identifier "$identifier" \
+	codesign --force --keychain "$EFFECTIVE_KEYCHAIN" --sign "$SHA1" --options runtime --timestamp --identifier "$identifier" \
 		--entitlements "$WORK/entitlements.plist" "$WORK/signed/$path"
 	codesign --verify --strict "$WORK/signed/$path"
 	say "signed $path as $identifier"
@@ -181,12 +198,12 @@ python3 "$ROOT/scripts/devid_release.py" verify --qualified-archive "$CANDIDATE_
 
 # 6. Notarize the signed Mach-O set; a bare Mach-O cannot be stapled, Gatekeeper looks the ticket up online.
 ditto -c -k --keepParent "$WORK/signed" "$WORK/notarize.zip"
-xcrun notarytool submit "$WORK/notarize.zip" --keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN" --wait --timeout 30m \
+xcrun notarytool submit "$WORK/notarize.zip" --keychain-profile "$NOTARY_PROFILE" --keychain "$EFFECTIVE_KEYCHAIN" --wait --timeout 30m \
 	--output-format json >"$WORK/notary.json" || true
 status="$(jq -r '.status // ""' "$WORK/notary.json" 2>/dev/null || true)"
 if [ "$status" != Accepted ]; then
 	submission="$(jq -r '.id // ""' "$WORK/notary.json" 2>/dev/null || true)"
-	[ -z "$submission" ] || xcrun notarytool log "$submission" --keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN" "$WORK/notary-log.json" || true
+	[ -z "$submission" ] || xcrun notarytool log "$submission" --keychain-profile "$NOTARY_PROFILE" --keychain "$EFFECTIVE_KEYCHAIN" "$WORK/notary-log.json" || true
 	die "notarization ended '${status:-no status}' (see $WORK/notary.json and notary-log.json)"
 fi
 say "notarized: submission $(jq -r .id "$WORK/notary.json")"

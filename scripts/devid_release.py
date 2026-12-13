@@ -359,32 +359,179 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
             "signed": checks or sorted(digests)}
 
 
-def keychain_unlock(args: argparse.Namespace) -> dict[str, Any]:
-    """Unlock the dedicated signing keychain in-process (Security.framework), so its password never reaches argv,
-    stdout or a log. The password source is the operator's existing file (mode 0600), read like `$(cat file)`."""
+_STALE_AUTH_OSSTATUS = -25293
+
+# Seam for tests: when set, _attempt_unlock calls it instead of Security.framework,
+# so fixtures prove the fallback without touching the real keychain.
+_UNLOCK_FN = None  # type: ignore[assignment]
+
+
+def _ctypes_unlock(keychain_path: str, password: bytes) -> int:
+    """Open and unlock one keychain path in-process; returns the OSStatus, never prompts."""
     import ctypes
-    secret = Path(args.password_file)
-    if secret.is_symlink() or not secret.is_file() or secret.stat().st_mode & 0o077:
-        raise Refused(f"{secret} must be a regular file readable only by its owner")
-    password = secret.read_bytes().rstrip(b"\n")
-    if not password:
-        raise Refused(f"{secret} is empty")
     security = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/Security.framework/Security")
     corefoundation = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
     security.SecKeychainOpen.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
     security.SecKeychainUnlock.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_bool]
     corefoundation.CFRelease.argtypes = [ctypes.c_void_p]
     keychain = ctypes.c_void_p()
-    status = security.SecKeychainOpen(str(args.keychain).encode(), ctypes.byref(keychain))
+    status = security.SecKeychainOpen(keychain_path.encode(), ctypes.byref(keychain))
     if status or not keychain.value:
-        raise Refused(f"cannot open keychain {args.keychain} (OSStatus {status})")
+        return int(status)
     try:
         status = security.SecKeychainUnlock(keychain, len(password), password, True)
     finally:
         corefoundation.CFRelease(keychain)
-    if status:
-        raise Refused(f"keychain unlock failed for {args.keychain} (OSStatus {status})")
-    return {"unlocked": str(args.keychain)}
+    return int(status)
+
+
+def _attempt_unlock(keychain_path: str, password: bytes) -> int:
+    if _UNLOCK_FN is not None:
+        return int(_UNLOCK_FN(keychain_path, password))
+    return _ctypes_unlock(keychain_path, password)
+
+
+_REMOTE_FSTYPES = {"nfs", "nfs4", "smbfs", "cifs", "afpfs", "webdav", "sshfs", "fuse.sshfs"}
+
+
+def _fstype_of(path: str) -> str:
+    """Filesystem type holding ``path``: darwin statfs f_fstypename, linux /proc/self/mounts."""
+    resolved = os.path.realpath(path)
+    if sys.platform == "darwin":
+        import ctypes
+        import ctypes.util
+
+        class _Fsid(ctypes.Structure):
+            _fields_ = [("val", ctypes.c_int32 * 2)]
+
+        class _Statfs(ctypes.Structure):
+            _fields_ = [
+                ("f_bsize", ctypes.c_uint32), ("f_iosize", ctypes.c_int32),
+                ("f_blocks", ctypes.c_uint64), ("f_bfree", ctypes.c_uint64),
+                ("f_bavail", ctypes.c_uint64), ("f_files", ctypes.c_uint64),
+                ("f_ffree", ctypes.c_uint64), ("f_fsid", _Fsid),
+                ("f_owner", ctypes.c_uint32), ("f_type", ctypes.c_uint32),
+                ("f_flags", ctypes.c_uint32), ("f_fssubtype", ctypes.c_uint32),
+                ("f_fstypename", ctypes.c_char * 16),
+                ("f_mntonname", ctypes.c_char * 1024),
+                ("f_mntfromname", ctypes.c_char * 1024),
+                ("f_flags_ext", ctypes.c_uint32),
+                ("f_reserved", ctypes.c_uint32 * 7),
+            ]
+
+        libc_name = ctypes.util.find_library("c")
+        if not libc_name:
+            raise Refused(f"cannot identify the filesystem holding {path}: no libc")
+        libc = ctypes.CDLL(libc_name, use_errno=True)
+        buf = _Statfs()
+        if libc.statfs(resolved.encode(), ctypes.byref(buf)) != 0:
+            err = ctypes.get_errno()
+            raise Refused(f"cannot identify the filesystem holding {path}: statfs errno {err}")
+        return bytes(buf.f_fstypename).split(b"\0", 1)[0].decode("ascii", "replace")
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/self/mounts", encoding="utf-8") as handle:
+                mounts = handle.read().splitlines()
+        except OSError as error:
+            raise Refused(f"cannot identify the filesystem holding {path}: {error}")
+        best: tuple[int, str] = (-1, "")
+        for line in mounts:
+            fields = line.split(" ")
+            if len(fields) < 3:
+                continue
+            mountpoint = fields[1].replace("\\040", " ")
+            if resolved == mountpoint or resolved.startswith(mountpoint.rstrip("/") + "/"):
+                if len(mountpoint) > best[0]:
+                    best = (len(mountpoint), fields[2])
+        if best[0] < 0:
+            raise Refused(f"cannot identify the filesystem holding {path}: no mount entry")
+        return best[1]
+    raise Refused(f"cannot identify the filesystem holding {path}: unsupported platform {sys.platform}")
+
+
+def _require_local_fs(path: str) -> None:
+    """Fail closed when ``path`` sits on a network filesystem: an unlinked-but-open keychain copy
+    would survive as an NFS silly-rename file still holding key bytes (rm fails errno 66)."""
+    fstype = _fstype_of(path).lower()
+    if fstype in _REMOTE_FSTYPES or "nfs" in fstype or "ovnfs" in fstype or "sshfs" in fstype:
+        raise Refused(f"signing copy root {path} is on a remote filesystem ({fstype}); refusing")
+
+
+def _native_signing_root() -> Path:
+    """Per-user state dir outside every repo checkout: the fallback copy must never land on
+    an ovnfs/NFS mount (the release TMPDIR under var/agent-tmp is one)."""
+    base = Path.home() / ".local" / "state" / "omp-kit" / "signing"
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        os.chmod(base, 0o700)
+    except OSError as error:
+        raise Refused(f"cannot prepare signing copy root {base}: {error}")
+    _require_local_fs(str(base))
+    return base
+
+
+def remove_fallback_copy(copy_dir: str) -> None:
+    """Remove the fallback copy dir and verify it is gone. A survivor still holds key bytes,
+    so it is a hard failure naming the path, never a swallowed error."""
+    target = Path(copy_dir)
+    if not target.exists() and not target.is_symlink():
+        return
+    shutil.rmtree(target)
+    if target.exists():
+        raise Refused(f"signing copy survivor {copy_dir}")
+
+
+def remove_copy(args: argparse.Namespace) -> dict[str, Any]:
+    """Remove one fallback signing keychain copy through the verified remover. A survivor still
+    holds key bytes, so it exits nonzero naming the path instead of reporting success."""
+    remove_fallback_copy(args.copy_dir)
+    return {"removed": args.copy_dir}
+
+
+def keychain_unlock(args: argparse.Namespace) -> dict[str, Any]:
+    """Unlock the dedicated signing keychain in-process (Security.framework), so its password never reaches argv,
+    stdout or a log. The password source is the operator's existing file (mode 0600), read like `$(cat file)`.
+    On errSecAuthFailed (-25293) for the configured path, verify the same password file against a fresh
+    owner-only copy of that keychain (a dedicated 0700 dir on a native volume outside every repo checkout,
+    never added to the search list) and return the copy's path for every later codesign/notarytool call
+    in the same run. Removal is verified: a surviving copy still holds key bytes and is a hard failure."""
+    secret = Path(args.password_file)
+    if secret.is_symlink() or not secret.is_file() or secret.stat().st_mode & 0o077:
+        raise Refused(f"{secret} must be a regular file readable only by its owner")
+    password = secret.read_bytes().rstrip(b"\n")
+    if not password:
+        raise Refused(f"{secret} is empty")
+    original = str(args.keychain)
+    status = _attempt_unlock(original, password)
+    if status == 0:
+        return {"unlocked": original, "fallback": False}
+    if status != _STALE_AUTH_OSSTATUS:
+        raise Refused(f"keychain unlock failed for {original} (OSStatus {status})")
+    owned = owned_tmp("devid-keychain-copy", root=str(_native_signing_root()), auto_cleanup=False)
+    try:
+        copy_path = Path(owned.path) / Path(original).name
+        copy_path.write_bytes(Path(original).read_bytes())
+        os.chmod(copy_path, 0o600)
+        copy_status = _attempt_unlock(str(copy_path), password)
+    except (OSError, ValueError) as error:
+        try:
+            owned.cleanup()
+        except OSError:
+            raise Refused(f"signing copy survivor {owned.path}")
+        if Path(owned.path).exists():
+            raise Refused(f"signing copy survivor {owned.path}")
+        raise Refused(f"keychain fallback copy failed for {original}: {error}")
+    if copy_status:
+        # Never reopen a keychain on a failure path: SecKeychainOpen on a refused copy can raise a
+        # SecurityAgent prompt. This copy was never unlocked, so removal needs no lock first.
+        try:
+            owned.cleanup()
+        except OSError:
+            raise Refused(f"signing copy survivor {owned.path}")
+        if Path(owned.path).exists():
+            raise Refused(f"signing copy survivor {owned.path}")
+        raise Refused(f"keychain unlock failed for {original} (OSStatus {status}) and copy (OSStatus {copy_status})")
+    return {"unlocked": str(copy_path), "fallback": True, "original": original, "copy_dir": owned.path}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -413,13 +560,21 @@ def main(argv: list[str] | None = None) -> int:
     unlock = commands.add_parser("keychain-unlock")
     unlock.add_argument("--keychain", required=True)
     unlock.add_argument("--password-file", required=True)
+    remove = commands.add_parser("remove-copy")
+    remove.add_argument("--copy-dir", required=True)
     args = parser.parse_args(argv)
     try:
-        result = {"prepare": prepare, "repack": repack, "verify": verify, "keychain-unlock": keychain_unlock}[args.command](args)
+        result = {"prepare": prepare, "repack": repack, "verify": verify, "keychain-unlock": keychain_unlock,
+                  "remove-copy": remove_copy}[args.command](args)
     except (Refused, FileExistsError, FileNotFoundError, KeyError, ValueError, UnicodeDecodeError, struct.error) as error:
         print(f"devid-release: refused: {error}", file=sys.stderr)
         return 4
-    print(json.dumps(result, sort_keys=True))
+    payload = json.dumps(result, sort_keys=True)
+    print(payload)
+    if args.command == "keychain-unlock":
+        out_path = os.environ.get("DEVID_KEYCHAIN_UNLOCK_OUT")
+        if out_path:
+            Path(out_path).write_text(payload + "\n")
     return 0
 
 
