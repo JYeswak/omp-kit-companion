@@ -1,6 +1,6 @@
 // EXPORTPARITY1 (ompkit-fp72.120.16.195): commit-preflight --tests runs in the verdict's layout.
-// The export is a stamped archive of the HEAD commit (export-subst fills source_revision), the
-// judged bytes are overlaid, and `git init -q` makes it a history-free repository root, as in
+// The export carries the judged bytes and HEAD stamp (export-subst fills source_revision).
+// `git init -q` makes it a history-free repository root, as in
 // full-suite-verdict.sh. Planted: a suite that needs all three passes. Control: the same suite
 // asserting a wrong stamp is still refused EXPORT_TEST_FAILED.
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -10,10 +10,9 @@ import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { applyReap, defaultLiveness, defaultRunner, inspectSession } from "../../src/scratch.ts";
-import { isDead, probeIncarnation } from "../../src/kitlib/proc.ts";
+import { incarnation, isDead, probeIncarnation, safePid } from "../../src/kitlib/proc.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { pollUntil } from "../../src/kitlib/poll.ts";
-import { incarnation, probeIncarnation, safePid } from "../../src/kitlib/proc.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
 const source = resolve(import.meta.dir, "../..");
@@ -104,6 +103,51 @@ test("PREFLIGHTLEAK1: export carries the stamp, the overlay record and a reposit
 	expect(refused.out).toContain(`REFUSED EXPORT_TEST_FAILED ${suite} (exit 1)`);
 	expect(exportsLeft()).toEqual([]);
 }, fixtureDeadlineS(300) * 1000);
+
+test("PREFLIGHTSUBST1: staged attributes format the judged tree with original HEAD provenance", async () => {
+	const checkout = join(scratch.path, "subst-repo");
+	mkdirSync(join(checkout, "tests/cli"), { recursive: true });
+	const git = async (...args: string[]) => {
+		const result = await sh(["git", ...args], 20, checkout);
+		expect(result.rc, result.out).toBe(0);
+		return result.out.trim();
+	};
+	const pkg = (version: string) => JSON.stringify({ version, omp: { version }, source_revision: "$Format:%H$" }) + "\n";
+	await git("init", "-q", "--template=");
+	writeFileSync(join(checkout, ".gitattributes"), "package.json export-subst\n");
+	writeFileSync(join(checkout, "package.json"), pkg("1.2.3"));
+	await git("add", "--", ".gitattributes", "package.json");
+	await git("commit", "-qm", "original stamp");
+	const stamp = await git("rev-parse", "HEAD");
+	writeFileSync(join(checkout, ".gitattributes"), "package.json export-subst\nattributed.txt export-subst\n");
+	writeFileSync(join(checkout, "package.json"), pkg("1.2.4"));
+	writeFileSync(join(checkout, "attributed.txt"), "$Format:%H$ $Format:%s$\n");
+	writeFileSync(join(checkout, "plain.txt"), "$Format:%H$\n");
+	writeFileSync(join(checkout, suite), [
+		"import json",
+		"from pathlib import Path",
+		"package = json.loads(Path('package.json').read_text())",
+		"assert package['version'] == package['omp']['version'] == '1.2.4', 'staged versions not exported'",
+		`assert package['source_revision'] == ${JSON.stringify(stamp)}, 'PREFLIGHTSUBST1 unexpanded staged source_revision'`,
+		`assert Path('attributed.txt').read_text() == ${JSON.stringify(`${stamp} original stamp\n`)}, 'staged attribute not used'`,
+		"assert Path('plain.txt').read_text() == '$Format:%H$\\n', 'unattributed file expanded'",
+		"print('PREFLIGHTSUBST1 staged archive verified')",
+		"",
+	].join("\n"));
+	await git("add", "--", ".gitattributes", "package.json", "attributed.txt", "plain.txt", suite);
+	writeFileSync(join(checkout, "package.json"), pkg("9.9.9"));
+
+	const script = process.env.COMMIT_PREFLIGHT_SCRIPT ?? join(source, "scripts/commit-preflight.py");
+	const result = await sh(["python3", "-B", script, "--tests", suite], 120, checkout,
+		{ ...isolatedExport("staged-attributes"), OMP_KIT_TEST_CASE_CWD: checkout });
+	expect(result.rc, result.out).toBe(0);
+	expect(result.out).toContain("PREFLIGHTSUBST1 staged archive verified");
+	expect(result.out).toContain(`PASS export-test:${suite}`);
+	expect(await git("rev-parse", "HEAD")).toBe(stamp);
+	expect(await git("replace", "-l")).toBe("");
+	expect(await git("show", ":package.json")).toBe(pkg("1.2.4").trim());
+	expect(readFileSync(join(checkout, "package.json"), "utf8")).toBe(pkg("9.9.9"));
+}, fixtureDeadlineS(180) * 1000);
 
 test("PREFLIGHTLEAK1: a nested test runtime deadline still retires the export", async () => {
 	const config = join(scratch.path, "timeout-config");
