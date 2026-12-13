@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import time
 import sys
@@ -357,6 +358,27 @@ def archive_matches_index(index: Any, platform: str, archive_dir: Path) -> bool:
 
 def _read_json(path: str) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _sha256sums(text: str) -> dict[str, str]:
+    """Parse GNU/coreutils `sha256sum` output: exactly two spaces, a digest, then the plain file name."""
+    listed: dict[str, str] = {}
+    for line in text.splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
+        if match is None:
+            raise ValueError("SHA256SUMS line is not a digest and a plain name")
+        if match.group(2) in listed:
+            raise ValueError("SHA256SUMS names one file twice")
+        listed[match.group(2)] = match.group(1)
+    return listed
 
 
 def _write_outputs(values: dict[str, str]) -> None:
@@ -1715,6 +1737,143 @@ def _probe_source(args: argparse.Namespace) -> int:
     return 0
 
 
+def _release_checkpoint(args: argparse.Namespace) -> int:
+    """Freeze the exact signed bytes, notes and permit after the final notes write and before the tag (R1RECOVER1)."""
+    if (not stable_version(args.version) or not _git_sha(args.source_sha) or not args.repository
+            or args.repository != args.repository.strip() or any(char in args.repository for char in "\r\n\t")):
+        raise ValueError("checkpoint needs an exact repository, stable version and source commit")
+    if not args.tag or args.tag != f"v{args.version}":
+        raise ValueError("checkpoint tag must be exactly v<version>")
+    if not args.base_tag or not re.fullmatch(r"v\d+\.\d+\.\d+", args.base_tag):
+        raise ValueError("checkpoint base tag is not a published stable tag")
+    if not Path(args.verify_key_v1).is_file():
+        raise ValueError("checkpoint needs the committed key file that hashes its content")
+    index = _read_json(args.index)
+    if (index.get("schema_version") != 1 or index.get("version") != args.version
+            or index.get("source_tag") != args.tag or set(index.get("assets", {})) != set(SHIPPING_PLATFORMS)):
+        raise ValueError("checkpoint index does not bind the exact certified release identity")
+    for platform in SHIPPING_PLATFORMS:
+        name = index["assets"][platform]["filename"]
+        archive = Path(args.dist) / name
+        if not archive.is_file() or _file_sha256(archive) != index["assets"][platform]["sha256"]:
+            raise ValueError(f"checkpoint archive for {platform} differs from the index")
+    notes = Path(args.notes).read_bytes()
+    if not notes.strip():
+        raise ValueError("checkpoint notes are empty")
+    permit = Path(args.permit).read_bytes()
+    if not permit.strip():
+        raise ValueError("checkpoint has no cadence or floor permit")
+    # Key first, then every asset, then notes and permit: the index and SHA256SUMS that name these bytes are frozen too.
+    names = ["SHA256SUMS", "release-index.json"] + [index["assets"][platform]["filename"] for platform in SHIPPING_PLATFORMS]
+    assets: list[dict[str, Any]] = []
+    for name in names:
+        path = Path(args.dist) / name
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f"checkpoint asset is missing or empty: {name}")
+        assets.append({"name": name, "size": path.stat().st_size, "sha256": _file_sha256(path)})
+    checkpoint = {
+        "schema_version": 1,
+        "operation": {"repository": args.repository, "version": args.version, "tag": args.tag,
+                      "source_sha": args.source_sha, "base_tag": args.base_tag},
+        "assets": assets,
+        "notes": {"sha256": hashlib.sha256(notes).hexdigest()},
+        "permit": {"sha256": hashlib.sha256(permit).hexdigest()},
+    }
+    checkpoint["verify_key"] = {"name": Path(args.verify_key_v1).name, "sha256": _file_sha256(Path(args.verify_key_v1))}
+    target = Path(args.output)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(checkpoint, sort_keys=True) + "\n", encoding="utf-8")
+    return 0
+
+
+def _dispatch_run_id(args: argparse.Namespace) -> int:
+    """Bind the native attest run id and the immutable draft id once, in append-only creation state."""
+    run_id = _native_dispatch(args.repository, "release.yml", args.ref,
+                              {"version": args.version, "mode": "local-attest", "base_tag": args.base_tag})
+    _append_binding(Path(args.state), {"kind": "dispatch", "ref": args.ref, "version": args.version,
+                                       "base_tag": args.base_tag, "run_id": run_id})
+    _write_outputs({"run_id": run_id})
+    return 0
+
+
+def _bind_draft(args: argparse.Namespace) -> int:
+    """Record the exact draft the create call answered with, after its readback, without rewriting any earlier row."""
+    if not re.fullmatch(r"[0-9]+", args.draft_id):
+        raise ValueError("draft id is not a decimal GitHub release id")
+    _append_binding(Path(args.state), {"kind": "draft", "tag": args.tag, "draft_id": args.draft_id})
+    return 0
+
+
+def _append_binding(state: Path, row: dict[str, str]) -> None:
+    """Append one frozen operation identity. An existing row is never rewritten, so a retry cannot overwrite it."""
+    known = {"dispatch": 5, "draft": 2}
+    if row.get("kind") not in known or len(row) != known[row["kind"]] + 1:
+        raise ValueError("creation binding has an unexpected shape")
+    for key, value in row.items():
+        if not isinstance(value, str) or not value or "\n" in value or "\r" in value:
+            raise ValueError(f"creation binding field is unsafe: {key}")
+    state.parent.mkdir(parents=True, exist_ok=True)
+    with state.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def _verify_checkpoint(args: argparse.Namespace) -> int:
+    """A resumed operation may only reuse bytes that are the frozen ones its checksum manifest names."""
+    checkpoint = _read_json(args.checkpoint)
+    if checkpoint.get("schema_version") != 1 or checkpoint.get("operation", {}).get("tag") != args.tag:
+        raise ValueError("checkpoint does not bind this exact tag")
+    if (checkpoint.get("notes", {}).get("sha256")
+            != hashlib.sha256(Path(args.notes).read_bytes()).hexdigest()):
+        raise ValueError("resume notes differ from the checkpointed notes")
+    assets = checkpoint["assets"]
+    for row in assets:
+        path = Path(args.dist) / row["name"]
+        if not path.is_file() or path.stat().st_size != row["size"] or _file_sha256(path) != row["sha256"]:
+            raise ValueError(f"resume asset differs from the checkpointed bytes: {row['name']}")
+    # SHA256SUMS is one of the frozen assets, so checking it only proves those bytes are intact; check that it
+    # names exactly the archives the index names, so a coherent replacement cannot pass as the original.
+    sums = Path(args.dist) / "SHA256SUMS"
+    listed = _sha256sums(sums.read_text(encoding="utf-8"))
+    index = _read_json(str(Path(args.dist) / "release-index.json"))
+    if index.get("version") != checkpoint["operation"]["version"]:
+        raise ValueError("resume index version differs from the checkpoint")
+    for platform in SHIPPING_PLATFORMS:
+        name = index["assets"][platform]["filename"]
+        frozen = next((row for row in assets if row["name"] == name), None)
+        if frozen is None or listed.get(name) != frozen["sha256"] or _file_sha256(Path(args.dist) / name) != frozen["sha256"]:
+            raise ValueError(f"resume archive {name} is not the checkpointed signed byte")
+    return 0
+
+
+def _verify_creation_state(args: argparse.Namespace) -> int:
+    """Refuse unless the frozen checkpoint, the recorded run id and the draft id all name one exact operation."""
+    checkpoint = _read_json(args.checkpoint)
+    rows = [json.loads(line) for line in Path(args.state).read_text(encoding="utf-8").splitlines() if line.strip()]
+    dispatches = [row for row in rows if row.get("kind") == "dispatch"]
+    drafts = [row for row in rows if row.get("kind") == "draft"]
+    operation = checkpoint.get("operation", {})
+    if len(dispatches) != 1 or len(drafts) != 1:
+        raise ValueError("creation state must record exactly one dispatch and one draft")
+    dispatch, draft = dispatches[0], drafts[0]
+    index = _read_json(args.index)
+    if (dispatch["run_id"] != args.run_id or dispatch["ref"] != operation.get("tag")
+            or dispatch["version"] != operation.get("version") or dispatch["base_tag"] != operation.get("base_tag")
+            or draft["tag"] != operation.get("tag") or draft["draft_id"] != args.draft_id or args.draft_id == "0"):
+        raise ValueError("creation state does not bind this exact run, tag and draft")
+    # Release-index.json is a frozen asset: a replacement shipped into the draft differs from it.
+    frozen = {row["name"]: row for row in checkpoint.get("assets", [])}
+    index_bytes = Path(args.index).read_bytes()
+    # The index states its own version/tag and names its archives: a replacement index differs in this file even
+    # when it stays internally coherent, and SHA256SUMS (also frozen) names it, so this is the original byte.
+    if "release-index.json" not in frozen or hashlib.sha256(index_bytes).hexdigest() != frozen["release-index.json"]["sha256"]:
+        raise ValueError("draft release-index.json is not the checkpointed index")
+    if _file_sha256(Path(args.checkpoint)) != args.digest:
+        raise ValueError("checkpoint file differs from the recorded digest")
+    if index.get("version") != operation.get("version") or index.get("source_tag") != operation.get("tag"):
+        raise ValueError("draft index does not state the checkpointed version and tag")
+    return 0
+
+
 def _tag_creation_receipt(args: argparse.Namespace) -> int:
     """Persist the creator's exact acknowledgment before the signing effect."""
     _require_created_ref(args)
@@ -1997,6 +2156,32 @@ def main(argv: list[str] | None = None) -> int:
         created.add_argument(f"--{flag}", required=True)
     created.add_argument("--push-status", type=int, required=True)
     created.set_defaults(func=_require_created_ref)
+
+    checkpoint = commands.add_parser("release-checkpoint")
+    for flag in ("repository", "version", "tag", "base-tag", "source-sha", "dist", "index", "notes",
+                 "permit", "verify-key-v1", "output"):
+        checkpoint.add_argument(f"--{flag}", required=True)
+    checkpoint.set_defaults(func=_release_checkpoint)
+
+    dispatch = commands.add_parser("dispatch-run-id")
+    for flag in ("repository", "ref", "version", "base-tag", "state"):
+        dispatch.add_argument(f"--{flag}", required=True)
+    dispatch.set_defaults(func=_dispatch_run_id)
+
+    draft = commands.add_parser("bind-draft")
+    for flag in ("tag", "draft-id", "state"):
+        draft.add_argument(f"--{flag}", required=True)
+    draft.set_defaults(func=_bind_draft)
+
+    resume = commands.add_parser("verify-checkpoint")
+    for flag in ("checkpoint", "dist", "notes", "tag"):
+        resume.add_argument(f"--{flag}", required=True)
+    resume.set_defaults(func=_verify_checkpoint)
+
+    creation = commands.add_parser("verify-creation-state")
+    for flag in ("checkpoint", "digest", "state", "run-id", "draft-id", "index"):
+        creation.add_argument(f"--{flag}", required=True)
+    creation.set_defaults(func=_verify_creation_state)
 
     receipt = commands.add_parser("tag-creation-receipt")
     for flag in ("ack", "source-sha", "version", "destination", "selection", "repository",
