@@ -200,6 +200,46 @@ function cleanEnv(): Record<string, string> {
 
 interface Fixture { dir: string; repo: string; cache: string; commit: string; tree: string; env: Record<string, string> }
 
+function installFixtureRole(home: string, pins: Record<string, string>, ready: string) {
+	const selected = join(home, ".local/share/omp-kit/test-role", "active");
+	const role = join(home, "roles", pins.role_digest!);
+	const active = join(role, "bin");
+	const versions = join(home, "versions");
+	const regex = join(home, "regex");
+	for (const dir of [active, versions, regex]) mkdirSync(dir, { recursive: true });
+	mkdirSync(dirname(selected), { recursive: true });
+	symlinkSync(role, selected);
+	writeFileSync(join(dirname(active), "READY.json"), JSON.stringify({ pins: ready }));
+	writeFileSync(join(home, "real-bun"), process.execPath);
+	const outputs = {
+		node: `v${pins.node}`, npm: pins.npm, bun: pins.bun, omp: `omp/${pins.omp}`,
+		tsc: `Version ${pins.ts}`, "typescript-language-server": pins.tsls, br: `br ${pins.br}`,
+		"python3.11": `Python ${pins.python311}`, uv: `uv ${pins.uv} (fixture)`, rch: `rch ${pins.rch} (fixture)`,
+		python: pins.regexploit, regexploit: "usage: regexploit", "regexploit-js": "usage: regexploit-js",
+		docker: pins.shellcheck, bwrap: "bubblewrap fixture", gh: "gh fixture", tsserver: "",
+	};
+	for (const [name, output] of Object.entries(outputs)) {
+		writeFileSync(join(versions, name), `${output}\n`);
+		executable(join(name === "python" || name === "regexploit" ? regex : active, name), ROLE_TOOL);
+	}
+	symlinkSync(join(regex, "regexploit"), join(active, "regexploit"));
+	return active;
+}
+
+async function studioRole(name: string) {
+	const home = join(scratch.path, name);
+	mkdirSync(home);
+	const env = { ...cleanEnv(), HOME: home, PYTHONPATH: join(repoRoot, "scripts") };
+	const module = process.env.SHARDPHASE_MODULE ?? remote;
+	const marker = await sh(["python3", module, "pins", "--root", repoRoot, "--marker"], home, env);
+	if (marker.rc !== 0) throw new Error(text(marker.stderr));
+	const ready = text(marker.stdout).trim();
+	const pins = Object.fromEntries(ready.split(",").map(field => field.split("=")));
+	const bin = installFixtureRole(home, pins, `${ready},worker_tools=3`);
+	return { home, bin, env,
+		check: () => sh(["python3", module, "runtime", "--root", repoRoot, "--check-role"], home, env) };
+}
+
 // A candidate with Bun, shell and Python suites, and tests/cli/service.test.ts, the local-required file.
 async function fixture(name: string, failing: boolean | number = false): Promise<Fixture> {
 	const dir = join(scratch.path, name);
@@ -258,28 +298,7 @@ async function fixture(name: string, failing: boolean | number = false): Promise
 		mkdirSync(home, { recursive: true });
 		writeFileSync(join(home, "parent.commit"), `${parent}\n`);
 		writeFileSync(join(home, "fixture.repo"), `${repo}\n`);
-		const selected = join(home, ".local/share/omp-kit/test-role", "active");
-		const role = join(home, "roles", pins.role_digest!);
-		const active = join(role, "bin");
-		const versions = join(home, "versions");
-		const regex = join(home, "regex");
-		for (const dir of [active, versions, regex]) mkdirSync(dir, { recursive: true });
-		mkdirSync(dirname(selected), { recursive: true });
-		symlinkSync(role, selected);
-		writeFileSync(join(dirname(active), "READY.json"), JSON.stringify({ pins: ready }));
-		writeFileSync(join(home, "real-bun"), process.execPath);
-		const outputs = {
-			node: `v${pins.node}`, npm: pins.npm, bun: pins.bun, omp: `omp/${pins.omp}`,
-			tsc: `Version ${pins.ts}`, "typescript-language-server": pins.tsls, br: `br ${pins.br}`,
-			"python3.11": `Python ${pins.python311}`, uv: `uv ${pins.uv} (fixture)`, rch: `rch ${pins.rch} (fixture)`,
-			python: pins.regexploit, regexploit: "usage: regexploit", "regexploit-js": "usage: regexploit-js",
-			docker: pins.shellcheck, bwrap: "bubblewrap fixture", gh: "gh fixture", tsserver: "",
-		};
-		for (const [name, output] of Object.entries(outputs)) {
-			writeFileSync(join(versions, name), `${output}\n`);
-			executable(join(name === "python" || name === "regexploit" ? regex : active, name), ROLE_TOOL);
-		}
-		symlinkSync(join(regex, "regexploit"), join(active, "regexploit"));
+		installFixtureRole(home, pins, ready);
 	}
 	const env = cleanEnv();
 	Object.assign(env, {
@@ -1170,6 +1189,54 @@ exec cat "$HOME/versions/omp"
 	expect(existsSync(result.plan)).toBe(true);
 	expect(readFileSync(join(home, "role-probe-joined"), "utf8")).toBe("omp\n");
 	expect(readdirSync(join(home, "work"))).toEqual([]);
+}, CASE_MS);
+
+test("ROLESTUDIO1: Studio checks Docker and language tools while Node is still starting", async () => {
+	const { home, bin, env, check } = await studioRole("studio-role-overlap");
+	const fifo = await sh(["mkfifo", join(home, "role-docker"), join(home, "role-node")], home, env);
+	expect(fifo.rc, text(fifo.stderr)).toBe(0);
+	// Node waits for npm, which waits for Docker. This completes only if the
+	// coordinator starts the three lanes before joining their results.
+	executable(join(bin, "node"), `#!/bin/sh
+IFS= read -r token <"$HOME/role-node" && [ "$token" = npm ] || exit 1
+exec cat "$HOME/versions/node"
+`);
+	executable(join(bin, "npm"), `#!/bin/sh
+IFS= read -r token <"$HOME/role-docker" && [ "$token" = docker ] || exit 1
+printf 'npm\\n' >"$HOME/role-node" || exit 1
+exec cat "$HOME/versions/npm"
+`);
+	executable(join(bin, "docker"), `#!/bin/sh
+[ "$1" = image ] && [ "$2" = inspect ] && [ "$3" = "$(cat "$HOME/versions/docker")" ] || exit 1
+printf 'docker\\n' >"$HOME/role-docker"
+`);
+	const result = await check();
+	expect(result.rc, text(result.stderr)).toBe(0);
+	expect(existsSync(join(home, "work"))).toBe(false);
+}, CASE_MS);
+
+test("ROLESTUDIO1: Studio refuses wrong Node, missing image and hung Docker with the original typed order", async () => {
+	const { home, check } = await studioRole("studio-role-refusals");
+	const versions = join(home, "versions");
+	const node = join(versions, "node");
+	const pinnedNode = readFileSync(node);
+	const docker = join(versions, "docker");
+	const pinnedImage = readFileSync(docker);
+	const refused = async (tool: string, reason: string) => {
+		const result = await check();
+		expect(result.rc, text(result.stderr)).toBe(25);
+		expect(text(result.stderr).trim()).toMatch(new RegExp(`^${tool}:.*\\(${reason}\\)$`));
+		expect(existsSync(join(home, "work"))).toBe(false);
+	};
+	writeFileSync(docker, "not-the-pinned-image\n");
+	writeFileSync(node, "v0.0.0\n");
+	await refused("node", "WRONG_VERSION");
+	writeFileSync(node, pinnedNode);
+	await refused("shellcheck", "PROBE_FAILED");
+	writeFileSync(docker, pinnedImage);
+	mkdirSync(join(home, "hang"));
+	writeFileSync(join(home, "hang", "docker"), "");
+	await refused("shellcheck", "TIMEOUT");
 }, CASE_MS);
 
 test("OMPROLE1: the same child OMP pin is checked before Studio and worker admission", async () => {
