@@ -12,6 +12,16 @@ import process from "node:process";
 import { runSync } from "./kitlib/run.ts";
 
 export const DISK_FLOOR_PCT_DEFAULT = 14;
+
+/**
+ * DISKREMEDY1 (ompkit-h3pto): the one remediation every disk-admission refusal carries. FoggyValley twice
+ * released sbh ballast after `omp-kit land` refused with "Free disk (sbh) or land after freeing space",
+ * so this text is written once here and reused by land, `scratch new` and `scratch new --export`.
+ * `FULL_SUITE_REMOTE=1` is this kit's own switch (scripts/full-suite-verdict.sh, set by
+ * scripts/release-verdict.sh); `rch lease` is commands.ts's remote-build lane. `disk-stage.ts`'s
+ * `--admit` prints no remediation (its caller, `heavy`, captures the verdict line).
+ */
+export const DISK_RECOVERY_REMEDIATION = "This host is at its disk floor; nothing was created. Do not free space by hand or release sbh ballast. Run the work on a remote worker (FULL_SUITE_REMOTE=1 or rch) or report the refusal with `sbh blame`; the kit's reaper reclaims owned scratch.";
 export const DISK_BURST_DEFAULT_BYTES = 5 * 1024 ** 3;
 export type DiskByteProbe = (path: string) => { free: number; size: number } | null;
 export type DiskBurstReader = () => number | null;

@@ -170,7 +170,7 @@ test("a fresh gate that stays RED after every rebuild spends the rework budget a
 test("a land refusal that is not a fresh-gate RED stays terminal and keeps its whole errors[] in the result and the ledger", async () => {
 	const h = await makeHarness();
 	const message = `The exact candidate could not be gated on this machine: ${"disk and load details ".repeat(30)}END-OF-THE-LONG-MESSAGE`;
-	const remediation = "Free disk, then run the land again; REMEDIATION-TAIL-MARKER";
+	const remediation = "The reviewer asked for a different base; REMEDIATION-TAIL-MARKER";
 	const candidates = refuseLands(h, JSON.stringify({ ok: false, data: {}, errors: [{ code: "LAND_ORIGIN_UNAVAILABLE", message, remediation }] }), 99);
 	const gate = installFreshGate(h);
 	h.mkBead("kit-lr3");

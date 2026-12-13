@@ -3,6 +3,7 @@ import { existsSync, readFileSync, rmSync, statfsSync, writeFileSync } from "nod
 import { join } from "node:path";
 import process from "node:process";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
+import { DISK_RECOVERY_REMEDIATION } from "../../src/disk-admission.ts";
 import { type DiskCapacity, decideDiskPressure, type DiskVerdict, diskVerdict, HEAVY_DISK_NEED_BYTES, HEAVY_PREREQ_MISSING } from "../../src/heavy.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { fixture, configure, invoke, QUIET_LOAD, waitForLedgerState, fakeSbh, observerRefusals, forgeHealthyStatfs } from "./heavy-fixtures.ts";
@@ -166,7 +167,7 @@ test.skipIf(LOW_BASE === null).concurrent("SAVEFIRST1: explicit statfs returns t
 		const result = await invoke(root, ["heavy", "--disk-observer", "statfs", "--", "touch", marker], QUIET_LOAD, { cwd, preload: null });
 		expect(result.code).toBe(1);
 		expect(result.stderr).toContain("heavy: REFUSED reason=DISK_BELOW_FLOOR need=10G");
-		expect(result.stderr).toContain("free at least 10 GiB");
+		expect(result.stderr).toContain(`DISKREMEDY1: ${DISK_RECOVERY_REMEDIATION}`);
 		expect(existsSync(marker)).toBe(false);
 	});
 });
@@ -317,7 +318,7 @@ test.skipIf(LOW_BASE === null).concurrent("SAVEFIRST1 planted: --disk-observer s
 			{ PATH: `${fakeSbh(root, 0, "native-bin")}:${NO_SBH_PATH}` }, { cwd, preload: null });
 		expect(result.code).toBe(1);
 		expect(result.stderr).toContain("heavy: REFUSED reason=DISK_BELOW_FLOOR need=10G");
-		expect(result.stderr).toContain("free at least 10 GiB");
+		expect(result.stderr).toContain(`DISKREMEDY1: ${DISK_RECOVERY_REMEDIATION}`);
 		expect(existsSync(marker)).toBe(false);
 	});
 });

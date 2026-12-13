@@ -265,7 +265,7 @@ if [ -n "$low_root" ] && [ -d "$low_root" ]; then
 		if [ "$sf_base_push_rc" = 0 ] && [ "$sf_before" = "$sf_base" ] && [ "$sf_rc" -ne 0 ] && [ "$sf_after" = "$sf_base" ] \
 			&& grep -Fq 'heavy: REFUSED reason=DISK_BELOW_FLOOR need=10G' "$low_out" \
 			&& grep -Fq 'FRESH-GATE: RED: heavy refused admission for cli-compile' "$low_out" \
-			&& grep -Fq 'free at least 10 GiB' "$low_out" && ! grep -Fq 'SAVEFIRST-BOUNDARY-TEST PASS' "$low_out"; then
+			&& grep -Fq 'Do not free space by hand or release sbh ballast' "$low_out" && ! grep -Fq 'SAVEFIRST-BOUNDARY-TEST PASS' "$low_out"; then
 			printf 'PASS SAVEFIRST1 actual pre-push low-space negative: typed refusal, no child, origin unchanged\n'
 		else
 			printf 'FAIL SAVEFIRST1 actual pre-push low-space negative: base_rc=%s push_rc=%s before=%s base=%s after=%s\n' \
