@@ -1,0 +1,1 @@
+- `omp-kit ci wait --scope pr` now reports immediately that the shared CI cache tracks main only. Exact main checks and landing's required pull request checks are unchanged.
