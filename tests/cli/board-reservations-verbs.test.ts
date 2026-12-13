@@ -145,6 +145,39 @@ async function gitAt(cwd: string, ...args: string[]) {
 const kitIn = (cwd: string, seat: string, project: string, args: string[], extra?: Record<string, string>) =>
 	runFixtureAsync(["bun", CLI, ...args, "--project", project, "--json"], { cwd, env: env(seat, extra), floor_s: 30 });
 
+test("STAGEDBOARDSCOPE1 judges the probe's staged paths against the source project's holds", async () => {
+	const source = join(root, "Developer", "staged-scope-source");
+	const probe = join(root, "isolated-staged-scope-probe");
+	for (const dir of [source, probe]) {
+		mkdirSync(dir, { recursive: true });
+		await gitAt(dir, "init", "-q");
+	}
+	writeFileSync(join(source, "source-only.ts"), "export const source = 1;\n");
+	writeFileSync(join(probe, "staged-only.ts"), "export const probe = 1;\n");
+	await gitAt(source, "add", "source-only.ts");
+	await gitAt(probe, "add", "staged-only.ts");
+	const reserve = (seat: string, path: string) => kitIn(source, seat, source, ["reserve", path, "--reason", "ompkit-staged-board-scope-qn0o5"]);
+	expect((await reserve("ScopeHolder", "staged-only.ts")).rc).toBe(0);
+	expect((await reserve("UnrelatedHolder", "source-only.ts")).rc).toBe(0);
+	const runProbe = (seat: string) => runFixtureAsync(["sh", HOOK, source], {
+		cwd: probe, env: env(seat, { OMP_KIT_BIN: `bun ${CLI}`, GIT_INDEX_FILE: join(probe, ".git", "index") }), floor_s: 30,
+	});
+	const foreign = await runProbe("ScopePeer");
+	expect(foreign.rc).toBe(1);
+	expect(text(foreign.stderr)).toContain("staged-only.ts held by ScopeHolder");
+	expect(text(foreign.stderr)).not.toContain("source-only.ts");
+	expect((await runProbe("ScopeHolder")).rc).toBe(0);
+
+	board.setDown(true);
+	try {
+		const unknown = await runProbe("ScopeWithoutSnapshot");
+		expect(unknown.rc).toBe(1);
+		expect(text(unknown.stderr)).toContain("BOARD_UNAVAILABLE");
+	} finally {
+		board.setDown(false);
+	}
+});
+
 test("BOARDRESCHAN1 ovnfs paths share the source channel and commit hook verdict", async () => {
 	const source = join(root, "Developer", "omp-kit-companion");
 	const mount = join(root, "mount");

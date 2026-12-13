@@ -1528,7 +1528,12 @@ gate_staged() {
 				GIT_OBJECT_DIRECTORY="$out/objects.$stamp"
 				GIT_ALTERNATE_OBJECT_DIRECTORIES="$probe/.git/objects${GIT_ALTERNATE_OBJECT_DIRECTORIES:+:$GIT_ALTERNATE_OBJECT_DIRECTORIES}"
 				export GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-				sh "$member"
+				case "$name" in
+					check-staged-board-reservations.sh)
+						source_project=$(git -C "$repo" rev-parse --show-toplevel) || exit 1
+						sh "$member" "$source_project" ;;
+					*) sh "$member" ;;
+				esac
 			) >"$out/out.$stamp" 2>&1 &
 			if [ -n "$pids" ]; then pids="$pids $!"; stamps="$stamps $stamp"; else pids=$!; stamps=$stamp; fi
 			running=$((running + 1))
