@@ -2,7 +2,7 @@
 // (same agent and session, new pid) and a tool shell whose $$ exited both keep their scratch LIVE while the seat
 // lives; the pid rule is unchanged for pid-only owners.
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, relative, resolve } from "node:path";
 import { applyReap, callerSeat, createScratch, defaultLiveness, defaultRunner, disposalGate, inspectSession, ownedScratch, parseOwnerFile, parseOwnerFileEx, planScratch, releaseScratch,
@@ -715,6 +715,31 @@ test("SCRATCHSIBLING1 ovnfs inventory never autostarts after status and keeps co
 			: mode === "configured" && statusVersion === undefined ? [hello] : []);
 	}
 }, fixtureDeadlineS(45) * 1000);
+
+test("SCRATCHSIBLING1 a shim projected on PATH as ovnfs does not make a live ovnfs look absent", async () => {
+	// Agent panes link the shim into agent-bin as `ovnfs`, and the test preload does the same. Invoked by
+	// absolute path the shim filters only its own directory, so it found that projection, resolved it back to
+	// itself and refused with OVNFS_SHIM_LOOP - which the kit then reported as "absent" even though the real
+	// stub sat further along PATH. The kit now names the backend with OVNFS_REAL.
+	const fx = fixtureOvnfs("unavailable", join(tempDir("sib-ovnfs-projection-xdg"), "xdg"));
+	const projection = tempDir("sib-ovnfs-projection-bin");
+	symlinkSync(join(repo, "scripts", "ovnfs-shim.sh"), join(projection, "ovnfs"));
+	const child = await run([process.execPath, "--no-env-file", "-e",
+		'import { listRepoCheckouts } from "./src/ovnfs-checkouts.ts"; console.log(JSON.stringify(await listRepoCheckouts(process.cwd())));'],
+		{
+			cwd: repo,
+			deadline_s: fixtureDeadlineS(30),
+			// Projection first, exactly as agent-bin does; the real stub after it, then the shim's own tools.
+			env: { ...fx.env, PATH: `${projection}:${fx.bin}:/usr/bin:/bin` },
+		});
+	const stderr = new TextDecoder().decode(child.stderr);
+	expect(child.rc, stderr).toBe(0);
+	const body = JSON.parse(new TextDecoder().decode(child.stdout));
+	const argv = existsSync(fx.trace) ? readFileSync(fx.trace, "utf8").trim().split("\n") : [];
+	// The stub is only reachable through OVNFS_REAL: a loop, a bare call or an absent answer all leave it silent.
+	expect(argv).toEqual(["status --json"]);
+	expect(body.ovnfs).toBe("unavailable");
+});
 
 // The guard extensions run in the seat's omp process, whose environment names no session (or the main session), so they
 // name the calling agent with `scratch mine|gate --session ID` and keep the command `omp-kit`: every exec stub that

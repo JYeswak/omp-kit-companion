@@ -236,7 +236,7 @@ function isAbsentError(message: string): boolean {
   // The shim is the only ovnfs entry point now, so "no ovnfs is installed" arrives as the
   // shim's own refusal rather than a spawn ENOENT: same meaning, same answer ("absent").
   return message.includes("ENOENT") || message.includes("not found") || message.includes("No such file") ||
-    message.includes("no real ovnfs beyond the shim") || message.includes("OVNFS_SHIM_LOOP");
+    message.includes("no real ovnfs beyond the shim");
 }
 
 /**
@@ -259,11 +259,39 @@ function ovnfsShim(): string | null {
   return null;
 }
 
+/**
+ * The real `ovnfs` the shim should exec, or null when PATH holds none.
+ *
+ * Agent panes project the shim itself onto PATH as `ovnfs` (`scripts/agent-spawn-env.sh` links it into
+ * agent-bin, and the test preload does the same). Invoked by absolute path, the shim filters only its own
+ * directory, so `command -v ovnfs` finds that projection, resolves it back to the shim, and refuses with
+ * OVNFS_SHIM_LOOP even though a real binary sits further along PATH. Naming the backend explicitly keeps the
+ * shim's one decision (state/mount refusal) and removes the loop.
+ */
+function ovnfsReal(shim: string): string | null {
+  let shimReal: string;
+  try { shimReal = realpathSync(shim); } catch { return null; }
+  for (const dir of (process.env.PATH ?? "").split(":")) {
+    if (dir === "") continue;
+    const candidate = join(dir, "ovnfs");
+    try { if (!statSync(candidate).isFile()) continue; } catch { continue; }
+    try { if (realpathSync(candidate) === shimReal) continue; } catch { continue; }
+    return candidate;
+  }
+  return null;
+}
+
 /** Run one ovnfs command through the shim: the shim's argv is exactly the command's argv. */
 function runOvnfs(args: readonly string[], cwd: string, deadlineS: number, maxOutputBytes: number): RunResult | null {
   const shim = ovnfsShim();
   if (shim === null) return null;
-  return runSync(["/bin/sh", shim, ...args], { cwd, deadline_s: deadlineS, max_output_bytes: maxOutputBytes });
+  const real = ovnfsReal(shim);
+  return runSync(["/bin/sh", shim, ...args], {
+    cwd,
+    deadline_s: deadlineS,
+    max_output_bytes: maxOutputBytes,
+    ...(real === null ? {} : { env: { ...process.env, OVNFS_REAL: real } }),
+  });
 }
 
 export function listOvnfsCheckouts(cwd: string, extraArgs: readonly string[] = []): OvnfsListOk | OvnfsListUnavailable {
