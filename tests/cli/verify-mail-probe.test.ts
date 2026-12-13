@@ -33,7 +33,7 @@ function scratchDir(label: string): string {
 }
 
 /** An `am` that records every invocation and answers `agents show` the way the mailbox answers a seat it never
- * registered, so a caller that still asks is both recorded and refused. The reservation read stays clear. */
+ * registered, so a caller that still asks is both recorded and refused. */
 function recordingAm(home: string): { bin: string; env: Record<string, string>; calls: () => string[] } {
 	const bin = join(home, "am-bin"), log = join(home, "am-calls.log");
 	mkdirSync(bin);
@@ -42,7 +42,6 @@ function recordingAm(home: string): { bin: string; env: Record<string, string>; 
 		"printf '%s\\n' \"$*\" >> \"$AMPROBE_AM_LOG\"",
 		"case \"$1:$2\" in",
 		"\tagents:show) printf '%s\\n' '{\"error\":{\"type\":\"AGENT_NOT_FOUND\",\"message\":\"Agent not found in project\"}}' >&2; exit 1 ;;",
-		"\tfile_reservations:conflicts) printf 'No conflicts detected.\\n'; exit 0 ;;",
 		"esac",
 		"exit 2",
 		"",
@@ -68,6 +67,13 @@ test("AMPROBE1 verify: a dry run through a shim-mediated br replays for a seat t
 function shimFixture(label: string, owned: boolean, implicit = false) {
 	const home = scratchDir(label);
 	const am = recordingAm(home);
+	const boardLog = join(home, "board-calls.log");
+	const verdicts = [".beads/issues.jsonl", ".beads/beads.db"].map(path => ({ path, covered: false, conflicts: [] }));
+	writeFileSync(join(am.bin, "omp-kit"), `#!/bin/sh
+[ "$1" = reservations ] || exit 2
+printf '%s\\n' "$*" >> "$AMPROBE_BOARD_LOG"
+printf '%s\\n' '${JSON.stringify({ ok: true, data: { overall: "OK", verdicts } })}'
+`, { mode: 0o755 });
 	mkdirSync(join(home, ".beads"));
 	const backend = join(home, "backend-br"), backendLog = join(home, "backend-calls.log");
 	writeFileSync(backend, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$AMPROBE_BR_LOG\"\n", { mode: 0o755 });
@@ -76,10 +82,11 @@ function shimFixture(label: string, owned: boolean, implicit = false) {
 	if (implicit) writeFileSync(join(home, ".owner"), readFileSync(join(home, ".owner"), "utf8").replace(/^repo=.*$/m, `repo=${realpathSync(root)}`));
 	const env: Record<string, string> = { ...am.env, PATH: `${am.bin}${delimiter}${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: home, TMPDIR: home,
 		XDG_STATE_HOME: join(home, "state"), BR_REAL: backend, PYTHONPYCACHEPREFIX: fixturePycachePrefix(),
-		AGENT_NAME: SEAT, AMPROBE_BR_LOG: backendLog };
+		AGENT_NAME: SEAT, AMPROBE_BR_LOG: backendLog, AMPROBE_BOARD_LOG: boardLog };
 	if (!implicit) env.OMP_KIT_CASE_CWD = owned ? root : home;
 	return {
 		home, am, db: join(home, ".beads/beads.db"),
+		board: () => existsSync(boardLog) ? readFileSync(boardLog, "utf8").trimEnd().split("\n") : [],
 		backend: () => existsSync(backendLog) ? readFileSync(backendLog, "utf8").split("\n").filter(Boolean) : [],
 		async write(args: string[]) {
 			const result = await run(["/bin/sh", join(root, "scripts/br-shim.sh"), ...args], { cwd: home, env, deadline_s: fixtureDeadlineS(30), max_output_bytes: 1024 * 1024 });
@@ -93,14 +100,16 @@ test("AMPROBE1 shim: a pane's write to an owned native fixture reaches br and ru
 	const written = await f.write(["--db", f.db, "update", "fx-1", "--add-label", "probe"]);
 	expect(written.rc, written.output).toBe(0);
 	expect(f.am.calls()).toEqual([]);
+	expect(f.board()).toEqual([]);
 	expect(f.backend()).toEqual([`--db ${f.db} update fx-1 --add-label probe`]);
 }, fixtureDeadlineS(60) * 1_000);
 
-test("AMPROBE1 shim: a fleet tracker write asks am for reservations only; a pane the mailbox never registered still writes under its own name", async () => {
+test("AMPROBE1 shim: a fleet tracker write takes Board custody and uses the native actor without am", async () => {
 	const f = shimFixture("amprobe-fleet", false);
 	const written = await f.write(["--db", f.db, "label", "add", "fx-1", "probe"]);
 	expect(written.rc, written.output).toBe(0);
-	expect(f.am.calls()).toEqual([`file_reservations conflicts ${f.home} .beads/issues.jsonl .beads/beads.db`]);
+	expect(f.am.calls()).toEqual([]);
+	expect(f.board()).toEqual([`reservations --project ${f.home} --path .beads/issues.jsonl --path .beads/beads.db --json`]);
 	expect(f.backend()).toEqual([`--db ${f.db} label add fx-1 probe --actor ${SEAT}`]);
 }, fixtureDeadlineS(60) * 1_000);
 
@@ -108,7 +117,7 @@ test("AMPROBE1 shim: an implicit owned fixture keeps fleet policy and never asks
 	const f = shimFixture("amprobe-implicit", true, true);
 	const written = await f.write(["--db", f.db, "label", "add", "fx-1", "probe"]);
 	expect(written.rc, written.output).toBe(0);
-	expect(f.am.calls().some(call => call.startsWith("agents show"))).toBe(false);
-	expect(f.am.calls()).toEqual([`file_reservations conflicts ${f.home} .beads/issues.jsonl .beads/beads.db`]);
+	expect(f.am.calls()).toEqual([]);
+	expect(f.board()).toEqual([`reservations --project ${f.home} --path .beads/issues.jsonl --path .beads/beads.db --json`]);
 	expect(f.backend()).toEqual([`--db ${f.db} label add fx-1 probe --actor ${SEAT}`]);
 }, fixtureDeadlineS(60) * 1_000);

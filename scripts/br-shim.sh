@@ -3,11 +3,14 @@
 # Installed as `br` ahead of the real binary on an agent pane's PATH. Fleet
 # invocations carry --actor "$AGENT_NAME": appended when absent, enforced when
 # present. Fleet mutations require the pane identity (AGENT_NAME); no Agent
-# Mail registration is read (AMPROBE1). Foreign DB custody refuses writes;
-# foreign export-only custody permits restricted DB-only writes.
+# Mail registration or reservation is read (SHIMREL1, retired J-2026-11-24-09).
+# Tracker-path custody is the Board's, read through the kit's own reservations
+# verb. Foreign DB custody refuses writes; foreign export-only custody permits
+# restricted DB-only writes.
 # Physically owned native fixtures need no pane identity.
 # Real binary resolution: $BR_REAL, else the first `br` on PATH with this
-# shim's own directory removed. Runtime dependencies: POSIX sh, awk, git, am; create guard uses python3 and omp-kit.
+# shim's own directory removed. Runtime dependencies: POSIX sh, awk, git,
+# python3 and the kit's own CLI (the installed release's, else omp-kit on PATH).
 set -u
 
 fail() {
@@ -289,49 +292,32 @@ if [ "$tracker_write" = 1 ]; then
 		tracker_project=$(git rev-parse --show-toplevel 2>/dev/null) || fail "BR_SHIM_RESERVATION_UNKNOWN cannot resolve tracker project root"
 	fi
 	tracker_db_path=${tracker_db_path:-"$tracker_project/.beads/beads.db"}
-	# AMPROBE1 (ompkit-yc1am): the pane identity is not looked up in Agent Mail. The mailbox is retired, and each
-	# `am agents show` copied it (~125 MB) and leaked the copy when its caller's deadline killed am first.
-	conflict_out=$(am file_reservations conflicts "$tracker_project" .beads/issues.jsonl .beads/beads.db 2>&1)
-	conflict_rc=$?
-	[ "$conflict_rc" -eq 0 ] || fail "BR_SHIM_RESERVATION_UNKNOWN Agent Mail reservation read failed for $tracker_project (rc=$conflict_rc): $conflict_out"
-	case "$conflict_out" in
-		*" conflict(s) found:"*)
-			# BRSHIMNOTICE1: drop notice lines above the table; the count line
-			# starts the authoritative answer.
-			conflict_out=$(printf '%s\n' "$conflict_out" | awk '/^[0-9][0-9]* conflict\(s\) found:/ { take=1 } take')
-			conflict_count=${conflict_out%% *}
-			case "$conflict_count" in ''|*[!0-9]*) fail "BR_SHIM_RESERVATION_UNKNOWN malformed Agent Mail conflict count: $conflict_out" ;; esac
-			tracker_tab=$(printf '\t')
-			conflict_rows=$(printf '%s\n' "$conflict_out" | awk 'NF >= 4 && $1 != "PATH" && $1 != "reservation_read_attestation:" { printf "%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }')
-			row_count=$(printf '%s\n' "$conflict_rows" | awk 'NF { n++ } END { print n+0 }')
-			[ "$row_count" = "$conflict_count" ] || fail "BR_SHIM_RESERVATION_UNKNOWN incomplete Agent Mail conflict rows: $conflict_out"
-			foreign_rows=$(printf '%s\n' "$conflict_rows" | awk -F "$tracker_tab" -v agent="$AGENT_NAME" '$2 != agent { print }')
-			if [ -n "$foreign_rows" ]; then
-				reservation_list=$(am file_reservations list "$tracker_project" 2>&1)
-				list_rc=$?
-				[ "$list_rc" -eq 0 ] || fail "BR_SHIM_RESERVATION_UNKNOWN Agent Mail reservation details failed for $tracker_project (rc=$list_rc): $reservation_list"
-				printf '%s\n' "$foreign_rows" | while IFS="$tracker_tab" read -r conflict_path holder pattern expires; do
-					[ -n "$conflict_path" ] || continue
-					reservation_ids=$(printf '%s\n' "$reservation_list" | awk -v pattern="$pattern" -v holder="$holder" -v expires="$expires" '$2 == pattern && $3 == holder && $4 == expires { if (ids != "") ids = ids ","; ids = ids $1 } END { print ids }')
-					[ -n "$reservation_ids" ] || fail "BR_SHIM_RESERVATION_UNKNOWN cannot resolve reservation id for $holder/$pattern (expires=$expires)"
-					case "$conflict_path" in
-						.beads/issues.jsonl) ;;
-						.beads/beads.db)
-							fail "BR_SHIM_TRACKER_RESERVED path=$conflict_path holder=$holder reservation=$reservation_ids expires=$expires" ;;
-						*) fail "BR_SHIM_RESERVATION_UNKNOWN unexpected tracker conflict path: $conflict_path" ;;
-					esac
-				done
-				reservation_check_rc=$?
-				[ "$reservation_check_rc" -eq 0 ] || exit "$reservation_check_rc"
-				tracker_db_only=1
-			fi
-			;;
-		# BRSHIMNOTICE1: Agent Mail may print notice lines (e.g. project-not-registered)
-		# before the answer. Admit when a line starts with the documented no-conflict
-		# answer; a real conflict table still matches the arm above first.
-		"No conflicts detected."*|*"$shim_nl""No conflicts detected."*) ;;
-		*) fail "BR_SHIM_RESERVATION_UNKNOWN unrecognized Agent Mail conflict response: $conflict_out" ;;
-	esac
+	# SHIMREL1 (ompkit-ch2dv.1): Agent Mail is retired (J-2026-11-24-09). The pane identity is the AGENT_NAME
+	# binding checked above; tracker-path custody is the Board's, read through the kit's own reservations verb.
+	# The reader runs that verb through kitlib_run (bounded, group-cancelled) and prints one tab-separated row
+	# per foreign hold: path, holder, reservation id, expiry. No rows means no other seat holds either path.
+	reservation_reader="$(dirname -- "$self_path")/br-shim-reservations.py"
+	[ -f "$reservation_reader" ] || fail "BR_SHIM_RESERVATION_UNKNOWN reservation reader is missing: $reservation_reader"
+	command -v python3 >/dev/null 2>&1 || fail "BR_SHIM_RESERVATION_UNKNOWN python3 is required to read Board reservations"
+	reservation_out=$(python3 -I -c 'import runpy, sys; helper = sys.argv.pop(1); runpy.run_path(helper, run_name="__main__")' "$reservation_reader" "$tracker_project" .beads/issues.jsonl .beads/beads.db 2>&1)
+	reservation_rc=$?
+	[ "$reservation_rc" -eq 0 ] || fail "BR_SHIM_RESERVATION_UNKNOWN Board reservation read failed for $tracker_project (rc=$reservation_rc): $reservation_out"
+	if [ -n "$reservation_out" ]; then
+		tracker_tab=$(printf '\t')
+		issues_held=$(printf '%s\n' "$reservation_out" | awk -F "$tracker_tab" '$1 == ".beads/issues.jsonl" { n++ } END { print n+0 }')
+		[ "$issues_held" = 0 ] || tracker_db_only=1
+		printf '%s\n' "$reservation_out" | while IFS="$tracker_tab" read -r conflict_path holder reservation_id expires; do
+			[ -n "$conflict_path" ] || continue
+			case "$conflict_path" in
+				.beads/issues.jsonl) ;;
+				.beads/beads.db)
+					fail "BR_SHIM_TRACKER_RESERVED path=$conflict_path holder=$holder reservation=$reservation_id expires=$expires" ;;
+				*) fail "BR_SHIM_RESERVATION_UNKNOWN unexpected tracker conflict path: $conflict_path" ;;
+			esac
+		done
+		reservation_check_rc=$?
+		[ "$reservation_check_rc" -eq 0 ] || exit "$reservation_check_rc"
+	fi
 fi
 # TRACKERLEASE1: JSONL custody is not database custody. Restrict execution before
 # create admission/delegation as well as the final exec. Prefixing keeps native
@@ -449,6 +435,8 @@ if [ "$gate_sub" = "update" ] && [ -n "$gate_id" ] && [ "$gate_status" = "closed
  		else
  			sh "$gate_guard" "$gate_id" --sub "$gate_guard_sub" ${gate_comment:+--reason} ${gate_comment:+"$gate_comment"} || exit "$?"
  		fi
+ 	elif [ -f "$(dirname -- "$self_path")/../release-manifest.json" ]; then
+ 		fail "BR_SHIM_CLOSE_GUARD_UNKNOWN installed release has no executable close guard"
  	else
  		echo "br-shim: close-guard absent, skipping review gate" >&2
  	fi
@@ -490,25 +478,8 @@ if { [ "$gate_sub" = update ] || { [ "$gate_sub" = comments ] && [ "$gate_id" = 
 		*) fail "HANDOFF_UNGATED source admission could not be verified; run in the source checkout: sh scripts/fresh-gate.sh --commit <sha>" ;;
 	esac
 fi
-# REVIEWROUTE1 (ompkit-uikz9): after a bead successfully enters in_review,
-# route a named non-author reviewer of the same project and wake it with the
-# exact verify command. The transition runs first and routing only warns: a
-# router trouble never blocks the handoff, so this adds no new refusal.
-if [ "$gate_sub" = "update" ] && [ "$gate_claim" = 0 ] && [ "$gate_extra_ids" = 0 ] && [ -n "$gate_id" ] && [ "$gate_status" = "in_review" ]; then
-	route_dir="$(dirname -- "$self_path")"
-	if [ -f "$route_dir/review-route.py" ] && command -v python3 >/dev/null 2>&1; then
-		if [ -n "$found" ]; then
-			"$real" "$@"
-		else
-			"$real" "$@" --actor "$AGENT_NAME"
-		fi
-		route_rc=$?
-		if [ "$route_rc" = 0 ]; then
-			(cd -- "$route_dir" && python3 ./review-route.py route --bead "$gate_id" --db "$tracker_db_path" --project "$tracker_project" --actor "$AGENT_NAME" --real-br "$real" --tcomment "$gate_tcomment" --treason "$gate_reason") || echo "br-shim: review-route warn (handoff kept)" >&2
-		fi
-		exit "$route_rc"
-	fi
-fi
+# Review dispatch belongs to the Board and verifier lanes; the tracker
+# transition must never call the retired Agent Mail review router.
 # PARENTBLOCK1 (rz5.134): a blocks edge from a bead onto its own parent-child descendant hides every child of it from
 # br ready. The helper walks the target's parent chain with the real br and refuses only that edge. It runs by a
 # literal script path from the shim's own directory, so the Python it executes is the judged file beside this shim;

@@ -513,12 +513,17 @@ async function shimClaimEnv(actor: string, root: string): Promise<Record<string,
 	const shimBin = join(root, "shimbin");
 	mkdirSync(shimBin, { recursive: true });
 	try { symlinkSync(join(import.meta.dir, "../../scripts/br-shim.sh"), join(shimBin, "br")); } catch { /* already linked */ }
-	writeFileSync(join(shimBin, "am"), '#!/bin/sh\ncase "$1:$2" in file_reservations:conflicts) printf \'No conflicts detected.\\n\'; exit 0 ;; *) printf \'unexpected am call: %s\\n\' "$*" >&2; exit 99 ;; esac\n');
-	chmodSync(join(shimBin, "am"), 0o755);
 	// The actual shim must consult this candidate, not an older installed native policy.
+	// SHIMREL1: its Board read is answered here; no Agent Mail binary is on this PATH.
 	writeFileSync(join(shimBin, "omp-kit"), `#!${process.execPath}
 import { runCli } from ${JSON.stringify(new URL("../../src/cli.ts", import.meta.url).pathname)};
-process.exitCode = await runCli(process.argv.slice(2));
+const args = process.argv.slice(2);
+if (args[0] === "reservations") {
+	const paths = args.flatMap((arg, i) => arg === "--path" ? [args[i + 1] ?? ""] : []);
+	console.log(JSON.stringify({ ok: true, data: { overall: "OK", verdicts: paths.map(path => ({ path, covered: false, conflicts: [] })) } }));
+} else {
+	process.exitCode = await runCli(args);
+}
 `);
 	chmodSync(join(shimBin, "omp-kit"), 0o755);
 	// Local claims bind the same native backend used to seed the owned DB;
