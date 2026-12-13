@@ -37,7 +37,7 @@ test("planted: a live holder refuses, naming its owner, pid and start", async ()
 	const dir = await repo();
 	const held = await acquireLandTipLock(dir, "node-a", 1000);
 	expect("release" in held).toBe(true);
-	const second = await acquireLandTipLock(dir, "node-b", 300);
+	const second = await acquireLandTipLock(dir, "node-b", 75);
 	expect("refusal" in second).toBe(true);
 	if ("refusal" in second) {
 		const error = second.refusal.errors?.[0];
