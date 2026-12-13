@@ -17,6 +17,7 @@ import zipfile
 import subprocess
 import sys
 from collections.abc import Iterator
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2541,6 +2542,75 @@ class PostPublicationLong(unittest.TestCase):
                 rc, out, dispatch = self.call(kind, flaw=flaw, verify=True)
                 self.assertEqual((rc, out), (4, ""))
                 dispatch.assert_not_called()
+
+class FrozenInputStreamTest(unittest.TestCase):
+    """The streamed digest must be exactly the full read's size and hash, and keep every refusal.
+
+    An archive is only ever hashed and measured, so holding 55 MB of it in memory (twice, when two
+    platforms are checked in sequence) buys nothing. These cases pin the scalar parity that makes the
+    streamed path safe to substitute, and the refusals that must survive the substitution.
+    """
+
+    @staticmethod
+    def _write(directory: str, name: str, payload: bytes) -> Path:
+        path = Path(directory) / name
+        path.write_bytes(payload)
+        return path
+
+    def test_digest_matches_the_full_read_byte_for_byte(self):
+        payload = bytes(range(256)) * 4097 + b"tail"  # larger than one chunk, so the loop reads several
+        with owned_tmp("release-reuse-frozen") as directory:
+            path = self._write(directory, "archive.tar.gz", payload)
+            data, full = release_reuse._frozen_file(path)
+            streamed = release_reuse._frozen_digest(path)
+        self.assertEqual(data, payload)
+        self.assertEqual(streamed, full)
+        self.assertEqual(full["size"], len(payload))
+        self.assertEqual(full["sha256"], hashlib.sha256(payload).hexdigest())
+        self.assertGreater(len(payload), release_reuse._FROZEN_CHUNK)
+
+    def test_digest_refuses_a_truncated_read(self):
+        with owned_tmp("release-reuse-frozen") as directory:
+            path = self._write(directory, "truncated.tar.gz", b"x" * 64)
+            with patch.object(release_reuse.os, "read", side_effect=[b"x" * 32, b""]):
+                with self.assertRaises(ValueError) as caught:
+                    release_reuse._frozen_digest(path)
+        self.assertIn("changed while it was read", str(caught.exception))
+
+    def test_digest_refuses_a_size_that_changes_after_the_stat(self):
+        with owned_tmp("release-reuse-frozen") as directory:
+            path = self._write(directory, "changed.tar.gz", b"x" * 64)
+            real_fstat = release_reuse.os.fstat
+
+            def grown(fd: int) -> SimpleNamespace:
+                info = real_fstat(fd)
+                return SimpleNamespace(st_mode=info.st_mode, st_nlink=info.st_nlink, st_size=info.st_size + 1)
+
+            with patch.object(release_reuse.os, "fstat", side_effect=grown):
+                with self.assertRaises(ValueError) as caught:
+                    release_reuse._frozen_digest(path)
+        self.assertIn("changed while it was read", str(caught.exception))
+
+    def test_digest_refuses_an_empty_input(self):
+        with owned_tmp("release-reuse-frozen") as directory:
+            path = self._write(directory, "empty.tar.gz", b"")
+            with self.assertRaises(ValueError) as caught:
+                release_reuse._frozen_digest(path)
+        self.assertIn("empty or changed", str(caught.exception))
+
+    def test_digest_keeps_the_alias_refusals(self):
+        with owned_tmp("release-reuse-frozen") as directory:
+            target = self._write(directory, "real.tar.gz", b"payload")
+            symlink = Path(directory) / "link.tar.gz"
+            symlink.symlink_to(target)
+            with self.assertRaises(OSError):
+                release_reuse._frozen_digest(symlink)
+            hardlink = Path(directory) / "hard.tar.gz"
+            os.link(target, hardlink)
+            with self.assertRaises(ValueError) as caught:
+                release_reuse._frozen_digest(hardlink)
+        self.assertIn("links", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

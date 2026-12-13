@@ -1735,12 +1735,18 @@ def _canonical_shipping_name(platform: str, version: str) -> str:
     return f"omp-kit-v{version}-{platform}.tar.gz"
 
 
-def _frozen_file(path: Path) -> tuple[bytes, dict[str, Any]]:
-    """Read one frozen input through one open descriptor: regular file, one link, bytes and stat from the same fd.
+_FROZEN_CHUNK = 1 << 20
+
+
+def _frozen_input(path: Path, *, keep_bytes: bool) -> tuple[bytes | None, dict[str, Any]]:
+    """Validate one frozen input through one descriptor, and hash it as it streams.
 
     O_NOFOLLOW refuses a symlink at the name (including one that points out of the directory), a directory or device
     is refused by the fstat that follows, and a link count above one is refused, so the bytes hashed are exactly the
     bytes the validated inode holds: a swap between the check and the read cannot substitute a different file.
+
+    The bytes are hashed while they stream, so a caller that only needs the size and digest never holds the file in
+    memory. Only a caller that must parse the content asks for the bytes with keep_bytes.
     """
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
     try:
@@ -1751,20 +1757,39 @@ def _frozen_file(path: Path) -> tuple[bytes, dict[str, Any]]:
         # so the identity is the inode behind the fd, not a re-resolved path string.
         if info.st_nlink != 1:
             raise ValueError(f"frozen input has {info.st_nlink} links: {path.name}")
-        chunks: list[bytes] = []
+        digest = hashlib.sha256()
+        chunks: list[bytes] | None = [] if keep_bytes else None
+        seen = 0
         remaining = info.st_size
         while remaining > 0:
-            chunk = os.read(fd, remaining)
+            chunk = os.read(fd, min(remaining, _FROZEN_CHUNK))
             if not chunk:
                 break
-            chunks.append(chunk)
+            digest.update(chunk)
+            seen += len(chunk)
             remaining -= len(chunk)
-        data = b"".join(chunks)
-        if len(data) != info.st_size or info.st_size == 0:
+            if chunks is not None:
+                chunks.append(chunk)
+        if seen != info.st_size or info.st_size == 0:
             raise ValueError(f"frozen input is empty or changed while it was read: {path.name}")
-        return data, {"name": path.name, "size": info.st_size, "sha256": hashlib.sha256(data).hexdigest()}
+        data = b"".join(chunks) if chunks is not None else None
+        return data, {"name": path.name, "size": info.st_size, "sha256": digest.hexdigest()}
     finally:
         os.close(fd)
+
+
+def _frozen_file(path: Path) -> tuple[bytes, dict[str, Any]]:
+    """The full frozen input: bytes and stat row from one descriptor, for a caller that must parse the content."""
+    data, row = _frozen_input(path, keep_bytes=True)
+    if data is None:  # unreachable: keep_bytes=True always accumulates
+        raise ValueError(f"frozen input bytes were not retained: {path.name}")
+    return data, row
+
+
+def _frozen_digest(path: Path) -> dict[str, Any]:
+    """Only the size and digest of one frozen input, streamed: the archive itself is never held in memory."""
+    _, row = _frozen_input(path, keep_bytes=False)
+    return row
 
 
 def _checkpoint_operation(repository: str, version: str, tag: str, source_sha: str, base_tag: str) -> dict[str, str]:
@@ -1796,7 +1821,7 @@ def _checkpoint_bytes(repository: str, version: str, tag: str, source_sha: str, 
         row = index["assets"][platform]
         if not isinstance(row, dict) or row.get("filename") != name:
             raise ValueError(f"index must ship the canonical archive name {name}")
-        data, frozen = _frozen_file(root / name)
+        frozen = _frozen_digest(root / name)
         if frozen["sha256"] != row.get("sha256") or frozen["size"] != row.get("bytes"):
             raise ValueError(f"archive {name} differs from the index's own digest")
         assets.append(frozen)
@@ -1808,8 +1833,8 @@ def _checkpoint_bytes(repository: str, version: str, tag: str, source_sha: str, 
     if set(listed) - {row["name"] for row in assets}:
         raise ValueError("SHA256SUMS names a file the signed set does not ship")
     assets.append(sums_row)
-    _, notes_row = _frozen_file(Path(notes_name))
-    _, permit_row = _frozen_file(Path(permit_name))
+    notes_row = _frozen_digest(Path(notes_name))
+    permit_row = _frozen_digest(Path(permit_name))
     assets.sort(key=lambda row: row["name"])
     checkpoint = {
         "schema_version": 1,
