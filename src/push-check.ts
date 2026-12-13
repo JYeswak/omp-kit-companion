@@ -5,7 +5,7 @@
  */
 import { rmSync } from "node:fs";
 import { resolve } from "node:path";
-import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
+import { runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import {
@@ -14,6 +14,7 @@ import {
 	pushCheckDeadlineSeconds,
 	pushCheckHeadBytes,
 	resolvePushCheckExecutable,
+	streamPushCheckSource,
 } from "./land.ts";
 
 function refusal(code: number, check: Record<string, unknown>, error: { code: string; message: string; remediation: string }): CliResult {
@@ -98,8 +99,7 @@ export async function pushCheckCommand(request: ParsedCommand): Promise<CliResul
 		// for any repo size. The script text is static so the safety gate can judge it; the commit
 		// sha (hex-validated) and both paths travel in the environment, never interpolated.
 		// pipefail makes a git failure refuse even if tar exits first.
-		const stream = await kitlibRun(["bash", "-c", "set -o pipefail; git -C \"$REPO\" archive \"$COMMIT\" | tar -xf - -C \"$DESTDIR\""],
-			{ cwd: repo, deadline_s: 120, max_output_bytes: 8 * 1024 * 1024, env: { ...process.env, REPO: repo, COMMIT: commit, DESTDIR: exportRoot } });
+		const stream = await streamPushCheckSource(repo, commit, exportRoot, 120);
 		if (stream.rc !== 0 || stream.timed_out || stream.killed) {
 			return refusal(77, { status: "UNRUN", path: ".omp/push-check", sha256: head.sha256, reason: "export_unavailable" },
 				{ code: "PUSH_CHECK_EXPORT_UNAVAILABLE", message: "The commit's tree could not be exported", remediation: "Repair the repository and retry; nothing was recorded." });
