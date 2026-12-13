@@ -550,6 +550,11 @@ const landData: DataSchema = { type: "object", required: ["overall", "check"], p
 	paths: { type: "array", items: { type: "string" } }, base: { type: "string" },
 	localMain: { type: "string" }, convergence: convergeData, check: landCheckData, phases: { type: "object" },
 	release_qualification: { enum: ["DEFERRED_TO_RELEASE", "SCHEDULED", "OPTED_OUT", "UNAVAILABLE"] },
+	admission_timeout: { type: "object", required: ["step"], properties: {
+		step: { enum: ["parent_policy", "parent_export", "parent_gate"] },
+		last_observed_stage: { type: ["string", "null"] }, matching_terminal_seen: { type: "boolean" },
+		child_timed_out: { type: "boolean" }, child_elapsed_ms: { type: "number" }, parent_cleanup_ms: { type: "number" },
+	} },
 	timing_ms: { type: "object", required: ["total", "tip_lock", "attempts"], properties: {
 		total: { type: "number" }, tip_lock: { type: "number" }, attempts: { type: "array", items: { type: "object", properties: {
 			preflight: { type: "number" }, parent_export: { type: "number" }, admission: { type: "number" },
