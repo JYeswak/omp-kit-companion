@@ -90,6 +90,7 @@ import { ExternalLiveInputError, runExternalLive, type ExternalLiveInput } from 
 import { KNOWN_JOBS, CC_SERVICE_ADAPTER, checkService, checkServiceLinux, defaultRunner, executableFile, installService, installServiceDisabled, installSystemd, installSystemdDisabled, jobReceiptPath, lockedJobCapMs, notifyJobFailure, oversizedOwnLogs, planInstall, plistPath, queryPrint, readInstalledPlist, renderLaunchdPlist, renderSystemdUnits, resolveFleetAdapter, resolveWatchTarget, runLoadWatch, serviceLabel, stableLauncher, serviceHome, superviseScratchJob, systemctlState, systemdTimer, uninstallService, uninstallSystemd, type ServiceCheck, type ServiceJobDef } from "./service.ts";
 import { ccServiceCommand, daemonLiveness, fleetFlushLogPath, fleetWatchConfigPath, jobCodePrefix, launchdLoaded, resolveOperatorCommand, type OperatorCommand, type ServiceProgram } from "./service.ts";
 import { ccStateDir, scratchRetentionRoot, scratchRetentionWrites } from "./service.ts";
+import type { ScratchJobRun } from "./service.ts";
 import { retainOmpSessions } from "./session-retain.ts";
 import { retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
 import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
@@ -3079,6 +3080,12 @@ async function runScratchReaperBody(home: string): Promise<CliResult> {
 		verification: "UNVERIFIED" };
 }
 
+/** A completed worker's last progress message is not an interruption, even on a structured failure. */
+export function interruptedActionFor(status: ScratchJobRun["status"],
+	lastAction: ScratchJobRun["lastAction"], workerResultParsed: boolean): ScratchJobRun["lastAction"] {
+	return status === "TIMEOUT" || status === "CANCELLED" || !workerResultParsed ? lastAction : null;
+}
+
 /** Decode only the expected worker's structured result; malformed output never becomes success. */
 function parseServiceWorkerResult(stdout: string, exit: number, expectedJob: string): CliResult {
 	const decoded: unknown = JSON.parse(stdout);
@@ -4069,17 +4076,19 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 				const run = await superviseScratchJob(argv, childEnv, capMs);
 				let status = run.status;
 				let result: CliResult;
+				let workerResultParsed = false;
 				if (status === "TIMEOUT" || status === "CANCELLED") {
-					result = { code: 1, data: { overall: "FINDINGS", job: job.name, status, interruptedAction: run.lastAction },
+					result = { code: 1, data: { overall: "FINDINGS", job: job.name, status },
 						errors: [{ code: status, message: `The owned scratch worker ${status === "TIMEOUT" ? "exceeded its deadline" : "was cancelled"}`,
 							remediation: "Inspect the interrupted action; the worker process group was stopped and may have completed earlier actions." }],
 						verification: "UNVERIFIED" };
 				} else {
 					try {
 						result = parseServiceWorkerResult(run.stdout, run.exit, job.name);
+						workerResultParsed = true;
 					} catch {
 						status = "FAILED";
-						result = { code: 1, data: { overall: "FINDINGS", job: job.name, status, interruptedAction: run.lastAction },
+						result = { code: 1, data: { overall: "FINDINGS", job: job.name, status },
 							errors: [{ code: "SCRATCH_WORKER_FAILED", message: "The owned scratch worker did not return a valid job result",
 								remediation: "Inspect local worker diagnostics; no successful completion is implied." }], verification: "UNVERIFIED" };
 					}
@@ -4091,14 +4100,15 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 				const retention = status === "COMPLETE" && result.code === 0 && retentionRoot
 					? scratchRetentionWrites(job, retentionRoot, createHash("sha256").update(bodyVersion).digest("hex"), result.data.ledgerRetention)
 					: null;
-				// REAPTIMEOUT1: the in-flight action survives in the receipt, so the next TIMEOUT names its cause.
+				const interruptedAction = interruptedActionFor(status, run.lastAction, workerResultParsed);
 				const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: result.code,
-					omp_version: null, status, cap_ms: capMs, interruptedAction: run.lastAction, retention };
+					omp_version: null, status, cap_ms: capMs, interruptedAction, retention };
 				if (!recordJobReceipt(home, job.name, receipt)) {
 					return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
 						errors: [{ code: "RECEIPT_UNAVAILABLE", message: "Job receipt could not be written to the private state root",
 							remediation: "Repair the state root; the scratch worker may already have run." }], verification: "UNVERIFIED" };
 				}
+				result.data.interruptedAction = interruptedAction;
 				result.data.receipt = receipt;
 				return result;
 			} finally { lock.release(); }
