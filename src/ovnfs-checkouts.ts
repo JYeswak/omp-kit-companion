@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, renameSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, renameSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
@@ -275,6 +275,8 @@ function ovnfsReal(shim: string): string | null {
     if (dir === "") continue;
     const candidate = join(dir, "ovnfs");
     try { if (!statSync(candidate).isFile()) continue; } catch { continue; }
+    // The shell's `command -v` skips a non-executable entry; a stale one must not shadow the real binary.
+    try { accessSync(candidate, constants.X_OK); } catch { continue; }
     try { if (realpathSync(candidate) === shimReal) continue; } catch { continue; }
     return candidate;
   }

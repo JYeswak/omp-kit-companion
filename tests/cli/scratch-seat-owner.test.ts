@@ -736,9 +736,27 @@ test("SCRATCHSIBLING1 a shim projected on PATH as ovnfs does not make a live ovn
 	expect(child.rc, stderr).toBe(0);
 	const body = JSON.parse(new TextDecoder().decode(child.stdout));
 	const argv = existsSync(fx.trace) ? readFileSync(fx.trace, "utf8").trim().split("\n") : [];
-	// The stub is only reachable through OVNFS_REAL: a loop, a bare call or an absent answer all leave it silent.
+	// The stub is reachable only through OVNFS_REAL, so a loop or an absent answer leaves it silent.
 	expect(argv).toEqual(["status --json"]);
 	expect(body.ovnfs).toBe("unavailable");
+});
+
+test("SCRATCHSIBLING1 a refused ovnfs command never reaches the real binary", async () => {
+	// Pins shim routing: with an isolated state on the default mount the shim must refuse before exec. A bare
+	// `ovnfs` would reach the stub and record argv, so an empty trace is what proves the call went through the
+	// shim - the projection test above cannot show this, because a bare call there hits the shim anyway.
+	const fx = fixtureOvnfs("unavailable", join(tempDir("sib-ovnfs-refuse-xdg"), "xdg"));
+	const env: Record<string, string> = { ...fx.env, PATH: `${fx.bin}:/usr/bin:/bin` };
+	delete env.OVNFS_MOUNT;
+	const child = await run([process.execPath, "--no-env-file", "-e",
+		'import { listRepoCheckouts } from "./src/ovnfs-checkouts.ts"; console.log(JSON.stringify(await listRepoCheckouts(process.cwd())));'],
+		{ cwd: repo, deadline_s: fixtureDeadlineS(30), env });
+	const stderr = new TextDecoder().decode(child.stderr);
+	expect(child.rc, stderr).toBe(0);
+	const body = JSON.parse(new TextDecoder().decode(child.stdout));
+	expect(body.ovnfs).toBe("unavailable");
+	expect(existsSync(fx.trace)).toBe(false);
+	expect(existsSync(fx.state)).toBe(false);
 });
 
 // The guard extensions run in the seat's omp process, whose environment names no session (or the main session), so they
