@@ -311,6 +311,35 @@ test("native release loads the packaged Python replay policy", async () => {
 	expect(replayPolicy.rc, Buffer.from(replayPolicy.stderr).toString()).toBe(0);
 });
 
+const sdkSeedEntry = "scripts/seed-sdk-source.ts";
+const runStagedSdkSeed = (root: string) => runBounded(
+	[process.execPath, "--no-env-file", join(root, sdkSeedEntry)], {
+		cwd: root, env: { HOME: output, TMPDIR: output, PATH: process.env.PATH ?? "" }, deadline_s: fixtureDeadlineS(10),
+	},
+);
+
+test("native release SDK judging closure refuses either missing kitlib dependency", async () => {
+	const { staged } = await (stagedArchive ??= stagePackageArchive());
+	const files = staged.files.filter(file => file === sdkSeedEntry ||
+		file === "tests/cli/kit-sdk-source.ts" || file.startsWith("src/"));
+	for (const module of ["lock.ts", "proc.ts"]) {
+		const root = join(output, `sdk-seed-without-${module}`);
+		// Copy only the runtime source from the verified archive. Each plant
+		// omits one dependency without changing the shared staged package.
+		for (const file of files) {
+			if (file === `src/kitlib/${module}`) continue;
+			const target = join(root, file);
+			mkdirSync(dirname(target), { recursive: true });
+			cpSync(join(staged.root, file), target);
+		}
+		const seed = await runStagedSdkSeed(root);
+		const error = new TextDecoder().decode(seed.stderr);
+		expect(seed.timed_out || seed.killed).toBe(false);
+		expect(seed.rc, error).toBe(1);
+		expect(error).toContain(`Cannot find module './kitlib/${module}'`);
+	}
+}, fixtureDeadlineS(25) * 1_000); // Two bounded 10s seed runs plus fixture overhead.
+
 test("native release ships and runs the declared SDK judging files", async () => {
 	const { staged } = await (stagedArchive ??= stagePackageArchive());
 	const judging = await runBounded(["python3", "-m", "suite-metrics", "judging-files"], { env: { ...process.env, PYTHONPATH: join(repo, "scripts") }, deadline_s: 10 });
@@ -321,14 +350,15 @@ test("native release ships and runs the declared SDK judging files", async () =>
 	// Only the declared SDK judging implementation may cross the source-tree exclusion.
 	for (const file of staged.files)
 		if (file.startsWith("src/")) expect(judgingFiles, `unrelated packaged source: ${file}`).toContain(file);
-	const sdkSeed = await runBounded([process.execPath, "--no-env-file", join(staged.root, "scripts/seed-sdk-source.ts")], {
-		cwd: output, env: { HOME: output, TMPDIR: output, PATH: process.env.PATH ?? "" }, deadline_s: fixtureDeadlineS(10),
-	});
+	const sdkSeed = await runStagedSdkSeed(staged.root);
 	const sdkSeedError = new TextDecoder().decode(sdkSeed.stderr);
 	expect(sdkSeed.rc, sdkSeedError).toBe(2);
 	expect(sdkSeed.timed_out || sdkSeed.killed).toBe(false);
 	expect(sdkSeedError).toContain("usage: seed-sdk-source.ts");
+});
 
+test("native release runs packaged role pins and disk admission", async () => {
+	const { staged } = await (stagedArchive ??= stagePackageArchive());
 	const packageEnv = { HOME: output, PATH: process.env.PATH ?? "", TMPDIR: output };
 	const pins = await runBounded(["python3", "-I", "-B", "scripts/full-suite-remote.py", "pins", "--marker"], {
 		cwd: staged.root, env: packageEnv, deadline_s: fixtureDeadlineS(10),
@@ -359,7 +389,8 @@ except DiskAdmissionRefused as error:
 	const refused = await admission(129);
 	expect(refused.rc).toBe(10);
 	expect(new TextDecoder().decode(refused.stderr)).toBe("DISK_ADMISSION_REFUSED\n");
-});
+	// The outer fixture covers staging and three separately bounded subprocesses.
+}, fixtureDeadlineS(45) * 1_000);
 
 test("native release rejects a packaged guard with missing policy", async () => {
 	const { staged } = await (stagedArchive ??= stagePackageArchive());
