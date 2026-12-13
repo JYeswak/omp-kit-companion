@@ -6,8 +6,8 @@ effective staged index, including GIT_INDEX_FILE. Both use a private index and
 object directory, never writing the caller's index or object store. --message
 FILE supplies planned trailers; absent it Deploy-Step uses an empty message.
 --tests FILE... (EXPORTTEST1, EXPORTPARITY1) runs those test files in the
-verdict's shape: a stamped `git archive` of the HEAD commit with the judged index's changes
-overlaid, a fresh `git init -q` (no history), the generated MANIFEST.tsv, and a
+verdict's shape: native `git archive` of the judged index stamped with the HEAD
+commit, a fresh `git init -q` (no history), the generated MANIFEST.tsv, and a
 long TMPDIR under the export's var/agent-tmp, each file through `heavy`. A
 failing file is REFUSED EXPORT_TEST_FAILED naming it. Absent --tests no test runs.
 --tests affected (PREFLIGHTAFFECTED1) selects the files the push gate's affected-test stage
@@ -499,7 +499,7 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
     many workers, as fresh-gate's run_affected_tests does; workers == 1 keeps one stage per file.
 
     EXPORTPARITY1: use the same long repository var/agent-tmp layout, stamp
-    HEAD, overlay the judged index, and initialize a history-free Git root.
+    the judged index with HEAD, and initialize a history-free Git root.
     PREFLIGHTNFS1: scratch lives under the registered source of an ovnfs
     checkout, so the owner record names that source; judged bytes still come
     from this checkout.
@@ -521,11 +521,29 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
 
 
 def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers: int = 1) -> int:
-    head = required(['git', 'rev-parse', '--verify', 'HEAD^{commit}'], env).decode().strip()
+    head, head_tree, object_format = required(
+        ['git', '--no-replace-objects', 'rev-parse', 'HEAD^{commit}', 'HEAD^{tree}', '--show-object-format=storage'],
+        env).decode('ascii').splitlines()
+    tree = required(['git', 'write-tree'], env).decode('ascii').strip()
+    clean_env = {key: value for key, value in env.items() if not key.startswith('GIT_')}
+    archive_git = ['git']
+    archive_env = env
+    if tree != head_tree:
+        # Replace only the tree in an owned ref store. Git reads the judged
+        # .gitattributes and bytes, but formats export-subst with the original
+        # HEAD commit rather than a new synthetic commit or a raw tree name.
+        store = scratch / 'archive.git'
+        archive_git.append('--git-dir=' + str(store))
+        archive_env = dict(clean_env, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+        required([*archive_git, 'init', '--bare', '--quiet', '--template=',
+                  '--object-format=' + object_format], archive_env)
+        archive_env.update(GIT_OBJECT_DIRECTORY=env['GIT_OBJECT_DIRECTORY'],
+                           GIT_ALTERNATE_OBJECT_DIRECTORIES=env['GIT_ALTERNATE_OBJECT_DIRECTORIES'])
+        required([*archive_git, 'replace', head_tree, tree], archive_env)
     archive = scratch / EXPORT_DIR
     archive.mkdir(parents=True)
     tarball = scratch / 'export.tar'
-    required(['git', 'archive', '--format=tar', '--output=' + str(tarball), head], env)
+    required([*archive_git, 'archive', '--format=tar', '--output=' + str(tarball), head], archive_env)
     if command(['tar', '-xf', str(tarball), '-C', str(archive)], env).rc:
         raise RuntimeError('export extract failed')
     tarball.unlink()
@@ -533,12 +551,6 @@ def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers:
     overlay, deleted = [], []
     for status, raw in zip(changes[0::2], changes[1::2]):
         (deleted if status == b'D' else overlay).append(os.fsdecode(raw))
-    for path in deleted:
-        (archive / path).unlink(missing_ok=True)
-    if overlay:
-        # Exact judged index bytes over the stamped HEAD tree.
-        required(['git', 'checkout-index', '-f', '--prefix=' + str(archive) + os.sep, '--', *overlay], env)
-    clean_env = {key: value for key, value in env.items() if not key.startswith('GIT_')}
     clean_env['GIT_CEILING_DIRECTORIES'] = str(archive.parent)
     if command(['git', '-C', str(archive), 'init', '-q'], clean_env).rc:
         raise RuntimeError('export git init failed')
@@ -576,7 +588,6 @@ def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers:
     test_env = {key: value for key, value in env.items() if not key.startswith('GIT_')}
     test_env.update(TMPDIR=str(tmp), BUN_CONFIG_FILE=str(archive / 'bunfig.toml'))
     cli = HERE.parent / 'src' / 'cli.ts'
-    tree = required(['git', 'write-tree'], env).decode().strip()
     bun_config = archive / 'bunfig.toml'
     failures = 0
     present = []

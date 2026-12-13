@@ -4,7 +4,7 @@
 # checks pass. commit-msg then verifies the unchanged candidate; without a
 # message this remains cheap author feedback, not commit admission.
 # Opt-in exception: [--tests FILE...] runs those files in the verdict's export
-# layout (stamped HEAD archive plus the overlay, fresh `git init -q`, long
+# layout (judged index archive stamped with HEAD, fresh `git init -q`, long
 # TMPDIR, the gate's suite-metrics runner under heavy); a failure is
 # REFUSED EXPORT_TEST_FAILED FILE.
 # Without --message, Deploy-Step previews the obligation; stale-worktree,
