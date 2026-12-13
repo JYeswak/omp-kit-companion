@@ -2,7 +2,7 @@
 // (same agent and session, new pid) and a tool shell whose $$ exited both keep their scratch LIVE while the seat
 // lives; the pid rule is unchanged for pid-only owners.
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, relative, resolve } from "node:path";
 import { applyReap, callerSeat, createScratch, defaultLiveness, defaultRunner, disposalGate, inspectSession, ownedScratch, parseOwnerFile, parseOwnerFileEx, planScratch, releaseScratch,
@@ -617,6 +617,15 @@ printf '%s\\n' "$FIXTURE_OVNFS_LIST"
 		chmodSync(executable, 0o700);
 	}
 	const env = {
+		// run() REPLACES the child env, so HOME must be present or the shim refuses to judge
+		// ("HOME is unset or root") and never execs the stub. Point it inside the fixture so
+		// the shim's live state/mount can never resolve to the real ones.
+		HOME: join(root, "home"),
+		// FIXTUREOVNFS1: the shim now stands in front of this stub, and its one rule refuses a state that is not the
+		// live daemon's while the mount is the live default. Declaring an isolated OVNFS_MOUNT is the fixture's own
+		// daemon identity, so the shim passes the call through to the stub below; the poisoned XDG stays poisoned
+		// and is now provably irrelevant, because the shim (not this fixture) decides.
+		OVNFS_MOUNT: mount,
 		XDG_STATE_HOME: xdg, FIXTURE_OVNFS_TRACE: trace, FIXTURE_OVNFS_MODE: mode,
 		FIXTURE_OVNFS_STATUS: JSON.stringify({ state, mount, socket, version: version ?? undefined, build_version: "v0.7.0" }),
 		FIXTURE_OVNFS_LIST: JSON.stringify({ checkouts: [{ name: "owned-sibling", path: join(mount, "owned-sibling"), source: repo, dirty: false }] }),
@@ -669,7 +678,18 @@ test("SCRATCHSIBLING1 ovnfs inventory never autostarts after status and keeps co
 		try {
 			child = await run([process.execPath, "--no-env-file", "-e",
 				'import { listRepoCheckouts } from "./src/ovnfs-checkouts.ts"; console.log(JSON.stringify(await listRepoCheckouts(process.cwd())));'],
-			{ cwd: repo, deadline_s: fixtureDeadlineS(30), env: { ...fx.env, PATH: fx.bin } });
+				// The kit now reaches the stub through scripts/ovnfs-shim.sh, so PATH must
+				// keep the stub first AND keep the shell tools the shim itself uses
+				// (awk, paste, command); a stub-only PATH made the shim fail before exec
+				// and the probe recorded no call at all.
+				{
+					cwd: repo,
+					deadline_s: fixtureDeadlineS(30),
+					// Stub first, then only the system dirs the shim itself needs (awk, paste).
+					// The inherited PATH is deliberately NOT used: it carries the real ovnfs,
+					// which would turn the "absent" case into "unavailable".
+					env: { ...fx.env, PATH: `${fx.bin}:/usr/bin:/bin` },
+				});
 		} finally {
 			if (server !== null) {
 				const closed = Promise.withResolvers<void>();
@@ -695,6 +715,49 @@ test("SCRATCHSIBLING1 ovnfs inventory never autostarts after status and keeps co
 			: mode === "configured" && statusVersion === undefined ? [hello] : []);
 	}
 }, fixtureDeadlineS(45) * 1000);
+
+test("SCRATCHSIBLING1 a shim projected on PATH as ovnfs does not make a live ovnfs look absent", async () => {
+	// Agent panes link the shim into agent-bin as `ovnfs`, and the test preload does the same. Invoked by
+	// absolute path the shim filters only its own directory, so it found that projection, resolved it back to
+	// itself and refused with OVNFS_SHIM_LOOP - which the kit then reported as "absent" even though the real
+	// stub sat further along PATH. The kit now names the backend with OVNFS_REAL.
+	const fx = fixtureOvnfs("unavailable", join(tempDir("sib-ovnfs-projection-xdg"), "xdg"));
+	const projection = tempDir("sib-ovnfs-projection-bin");
+	symlinkSync(join(repo, "scripts", "ovnfs-shim.sh"), join(projection, "ovnfs"));
+	const child = await run([process.execPath, "--no-env-file", "-e",
+		'import { listRepoCheckouts } from "./src/ovnfs-checkouts.ts"; console.log(JSON.stringify(await listRepoCheckouts(process.cwd())));'],
+		{
+			cwd: repo,
+			deadline_s: fixtureDeadlineS(30),
+			// Projection first, exactly as agent-bin does; the real stub after it, then the shim's own tools.
+			env: { ...fx.env, PATH: `${projection}:${fx.bin}:/usr/bin:/bin` },
+		});
+	const stderr = new TextDecoder().decode(child.stderr);
+	expect(child.rc, stderr).toBe(0);
+	const body = JSON.parse(new TextDecoder().decode(child.stdout));
+	const argv = existsSync(fx.trace) ? readFileSync(fx.trace, "utf8").trim().split("\n") : [];
+	// The stub is reachable only through OVNFS_REAL, so a loop or an absent answer leaves it silent.
+	expect(argv).toEqual(["status --json"]);
+	expect(body.ovnfs).toBe("unavailable");
+});
+
+test("SCRATCHSIBLING1 a refused ovnfs command never reaches the real binary", async () => {
+	// Pins shim routing: with an isolated state on the default mount the shim must refuse before exec. A bare
+	// `ovnfs` would reach the stub and record argv, so an empty trace is what proves the call went through the
+	// shim - the projection test above cannot show this, because a bare call there hits the shim anyway.
+	const fx = fixtureOvnfs("unavailable", join(tempDir("sib-ovnfs-refuse-xdg"), "xdg"));
+	const env: Record<string, string> = { ...fx.env, PATH: `${fx.bin}:/usr/bin:/bin` };
+	delete env.OVNFS_MOUNT;
+	const child = await run([process.execPath, "--no-env-file", "-e",
+		'import { listRepoCheckouts } from "./src/ovnfs-checkouts.ts"; console.log(JSON.stringify(await listRepoCheckouts(process.cwd())));'],
+		{ cwd: repo, deadline_s: fixtureDeadlineS(30), env });
+	const stderr = new TextDecoder().decode(child.stderr);
+	expect(child.rc, stderr).toBe(0);
+	const body = JSON.parse(new TextDecoder().decode(child.stdout));
+	expect(body.ovnfs).toBe("unavailable");
+	expect(existsSync(fx.trace)).toBe(false);
+	expect(existsSync(fx.state)).toBe(false);
+});
 
 // The guard extensions run in the seat's omp process, whose environment names no session (or the main session), so they
 // name the calling agent with `scratch mine|gate --session ID` and keep the command `omp-kit`: every exec stub that
@@ -723,7 +786,6 @@ test.skipIf(!HAVE_LSOF)("SCRATCHSIBLING1 CLI: scratch mine and gate --session at
 	const ovnfs = fixtureOvnfs("stopped", state);
 	Object.assign(env, ovnfs.env, { PATH: `${ovnfs.bin}:${env.PATH ?? ""}` });
 	delete env.OVNFS_STATE;
-	delete env.OVNFS_MOUNT;
 	const cli = (...args: string[]) => {
 		const child = runSync([process.execPath, "--no-env-file", join(repo, "src", "cli.ts"), "scratch", ...args, "--json"],
 			{ deadline_s: fixtureDeadlineS(30), env, max_output_bytes: 1 << 20 });
