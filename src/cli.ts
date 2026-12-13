@@ -23,7 +23,7 @@ import { run as runBounded, runSync as runBoundedSync } from "./kitlib/run.ts";
 import { runIsolatedShell, runtimeTempRoot } from "./runtime.ts";
 import { listRepoCheckouts } from "./ovnfs-checkouts.ts";
 import { audit, undo, why } from "./audit.ts";
-import { LAND_GUARD_PUBLIC_IDENTITY, inspectLandGuard, landCommand } from "./land.ts";
+import { LAND_GUARD_PUBLIC_IDENTITY, inspectLandGuard, landCommand, scheduleReleaseQualification } from "./land.ts";
 import { pushCheckCommand } from "./push-check.ts";
 import { prOpenCommand } from "./pr.ts";
 import { ovnfsLandCommand } from "./ovnfs-land.ts";
@@ -120,7 +120,7 @@ import { auditReservationAge } from "./reservation-age.ts";
 import { flushPending, inspectFleetScope, liveFleetIo, logFlushReport } from "./fleet-flywheel-doctor.ts";
 import { gateFleetWake, inspectFleetLiveset, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts";
 import { readKitLoad } from "./kit-load-receipt.ts";
-import { compareVersions } from "./plugin-release.ts";
+import { compareVersions, DEFAULT_RELEASE_REPO } from "./plugin-release.ts";
 import { applyActivationManifest, inspectActivation, liveActivationDeps, recordOptOut, updatePostApplyEnvelope } from "./activation.ts";
 import { inspectOwnership, liveOwnershipIo } from "./ownership-doctor.ts";
 import { inspectMissionRch, liveMissionRchIo } from "./mission-rch.ts";
@@ -3887,12 +3887,13 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
  			const stateDir = process.env.XDG_STATE_HOME ?? join(home, ".local", "state");
  			const cachePath = join(stateDir, "omp-kit", CACHE_NAME);
  			const cache: CiCacheFile = readCacheFile(cachePath) ?? { version: 1, repos: {} };
+ 			const targets = defaultTrackedRepos();
  			const pollResult = await pollRepos({ fetch: async (url, headers) => {
  				const response = await fetch(url, { headers });
  				const out: Record<string, string> = {};
  				response.headers.forEach((value, key) => { out[key] = value; });
  				return { status: response.status, headers: out, json: () => response.json() as Promise<unknown> };
- 			} }, cache, defaultTrackedRepos());
+ 			} }, cache, targets);
  			try {
  				mkdirSync(join(stateDir, "omp-kit"), { recursive: true, mode: 0o700 });
  				writeFileSync(cachePath, `${JSON.stringify(cache)}\n`, { mode: 0o600 });
@@ -3902,8 +3903,51 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
  					errors: [{ code: "RECEIPT_UNAVAILABLE", message: "CI cache could not be written to the private state root",
  						remediation: "Repair the state root; no runs were recorded." }], verification: "UNVERIFIED" };
  			}
+ 			// A GitHub-only poll target is not authorized to select a local checkout.
+ 			const releaseRepos = new Set<string>();
+ 			let reconciliation: "NOT_ENROLLED" | "AMBIGUOUS" | "OPTED_OUT" | "REQUESTED" | "UNAVAILABLE" = "NOT_ENROLLED";
+ 			try {
+ 				for (const target of targets) {
+ 					if (typeof target !== "string" && target.path !== null && target.tracking_status === "TRACKED" &&
+ 						target.name.toLowerCase() === DEFAULT_RELEASE_REPO.toLowerCase())
+ 						releaseRepos.add(realpathSync(target.path));
+ 				}
+ 				if (releaseRepos.size > 1) reconciliation = "AMBIGUOUS";
+ 				else if (releaseRepos.size === 1) {
+ 					const [repo] = releaseRepos;
+ 					// An installed service must not fall back to executable files in the tracked checkout.
+ 					const scripts = Bun.main.endsWith(".ts") ? null : join(releaseRoot(process.execPath), "scripts");
+ 					if (scripts !== null && (!existsSync(join(scripts, "release-verdict-start.py")) ||
+ 						!existsSync(join(scripts, "release-verdict.sh")))) {
+ 						reconciliation = "UNAVAILABLE";
+ 					} else {
+ 						// Poll enrollment classifies the configured slug for reporting, not execution.
+ 						// Resolve the effective fetch URL with the same Git override isolation as the worker.
+ 						const origin = runBoundedSync(["git", "remote", "get-url", "origin"], {
+ 							cwd: repo,
+ 							env: Object.fromEntries(Object.entries(process.env).filter(
+ 								(entry): entry is [string, string] => !entry[0].startsWith("GIT_") && entry[1] !== undefined,
+ 							)),
+ 							deadline_s: 5,
+ 							max_output_bytes: 4096,
+ 						});
+ 						const github = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/i;
+ 						const slug = github.exec(new TextDecoder().decode(origin.stdout).trim())?.[1];
+ 						if (origin.rc !== 0 || origin.timed_out || origin.killed || origin.truncated ||
+ 							slug?.toLowerCase() !== DEFAULT_RELEASE_REPO.toLowerCase()) {
+ 							reconciliation = "UNAVAILABLE";
+ 						} else {
+ 							// The landing worker owns discovery and deduplication. Launcher exit is only a wake.
+ 							const started = scheduleReleaseQualification(repo!, "--reconcile");
+ 							reconciliation = started === "SCHEDULED" ? "REQUESTED" : started;
+ 						}
+ 					}
+ 				}
+ 			} catch {
+ 				reconciliation = "UNAVAILABLE";
+ 			}
  			lock.release();
- 			return { code: 0, data: { overall: "OK", job: job.name, ...pollResult }, verification: "UNVERIFIED" };
+ 			return { code: 0, data: { overall: "OK", job: job.name, ...pollResult, release_qualification: reconciliation }, verification: "UNVERIFIED" };
 		}
 		if (job.name === "claude-save") {
 			let config;
