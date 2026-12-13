@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readKitLoad } from "../src/kit-load-receipt.ts";
@@ -43,26 +43,27 @@ function fakePi(ctx: UpgradeNoticeContext): { api: UpgradeNoticeApi; sent: Sent[
 	};
 }
 
-function files(initial: Record<string, string> = {}): {
-	deps: Pick<UpgradeNoticeDeps, "readFile" | "writeFile" | "readlink" | "isTTY">;
-	store: Record<string, string>;
-	writes: string[];
-} {
+function files(initial: Record<string, string> = {}) {
 	const store: Record<string, string> = { ...initial };
 	const writes: string[] = [];
-	return {
-		store,
-		writes,
-		deps: {
-			isTTY: true,
-			readlink: () => INSTALLED_58,
-			readFile: (path) => store[path],
-			writeFile: (path, content) => {
-				writes.push(path);
-				store[path] = content;
-			},
+	const deps: Required<Pick<UpgradeNoticeDeps, "readFile" | "writeFile" | "readlink" | "isTTY" | "profileEnv" | "realpath" | "verifyBundle">> = {
+		isTTY: true,
+		profileEnv: {},
+		realpath: (path) => path === "/h/.omp/plugins/node_modules/omp-kit-companion"
+			? join("/h/.local/opt/omp-kit/releases", installedRelease(deps.readlink("/h/.local/opt/omp-kit/bin/omp-kit")) ?? "unknown")
+			: path,
+		verifyBundle: (_home, path) => {
+			const version = loadedRelease(path);
+			return version === null ? null : { version, bundleSha256: "a".repeat(64), manifestSha256: "b".repeat(64) };
+		},
+		readlink: () => INSTALLED_58,
+		readFile: (path) => store[path],
+		writeFile: (path, content) => {
+			writes.push(path);
+			store[path] = content;
 		},
 	};
+	return { deps, store, writes };
 }
 
 const IDLE: UpgradeNoticeContext = { sessionManager: { getSessionId: () => "seat-1" }, isIdle: () => true };
@@ -297,23 +298,12 @@ test("live: a behind first session gets one notice; a later session gets none ev
 
 for (const outcome of ["reconciled", "compensated", "compensated during observation"] as const) {
 	test(`NOTICEPOSTCHECK1: a pending candidate never consumes a notice (${outcome})`, async () => {
-		const temp = ownedTmp("notice-postcheck");
+		const fixture = heldHome(null);
 		try {
-			const home = temp.path;
-			const prefix = join(home, ".local", "opt", "omp-kit");
-			const state = join(home, ".local", "state", "omp-kit");
-			const stable = join(prefix, "bin", "omp-kit");
-			const pending = join(state, "kit-update.pending.json");
-			const marker = join(state, `upgrade-notice-${sessionKey("seat-1")}.json`);
-			mkdirSync(join(prefix, "bin"), { recursive: true });
-			mkdirSync(state, { recursive: true });
-			for (const version of ["0.2.57", "0.2.58"]) {
-				const bin = join(prefix, "releases", version, "bin");
-				mkdirSync(bin, { recursive: true });
-				writeFileSync(join(bin, "omp-kit"), "fixture");
-			}
+			const { home, marker } = fixture;
+			const stable = join(home, ".local", "opt", "omp-kit", "bin", "omp-kit");
+			const pending = join(home, ".local", "state", "omp-kit", "kit-update.pending.json");
 			writeFileSync(pending, JSON.stringify({ state: "PENDING", scope: "kit", kitVersion: "0.2.57" }));
-			symlinkSync(INSTALLED_58, stable);
 			const complete = () => {
 				if (outcome !== "reconciled") {
 					symlinkSync(INSTALLED_57, `${stable}.next`);
@@ -323,7 +313,7 @@ for (const outcome of ["reconciled", "compensated", "compensated during observat
 			};
 			const { api, sent, handlers } = fakePi(IDLE);
 			await kitUpgradeNotice(api, {
-				selfPath: LOADED, home, isTTY: true,
+				selfPath: LOADED, home, isTTY: true, profileEnv: {},
 				...(outcome === "compensated during observation" ? { readlink: (path: string) => {
 					const target = readlinkSync(path);
 					if (existsSync(pending)) complete();
@@ -340,13 +330,13 @@ for (const outcome of ["reconciled", "compensated", "compensated during observat
 			expect(sent).toHaveLength(outcome === "reconciled" ? 1 : 0);
 			expect(existsSync(marker)).toBe(outcome === "reconciled");
 		} finally {
-			temp.cleanup();
+			fixture.cleanup();
 		}
 	});
 }
 
-/** A temp home with kit releases 0.2.57 and 0.2.58, the stable link on 0.2.58 and an optional hold file in the state dir. */
-function heldHome(hold: Record<string, unknown> | null): { home: string; holdFile: string; marker: string; cleanup: () => void } {
+/** A temp home with a verified and linked 0.2.58 installed over 0.2.57. */
+function heldHome(hold: Record<string, unknown> | null) {
 	const temp = ownedTmp("notice-hold");
 	const home = temp.path;
 	const prefix = join(home, ".local", "opt", "omp-kit");
@@ -359,16 +349,79 @@ function heldHome(hold: Record<string, unknown> | null): { home: string; holdFil
 		writeFileSync(join(bin, "omp-kit"), "fixture");
 	}
 	symlinkSync(INSTALLED_58, join(prefix, "bin", "omp-kit"));
+	const target = join(prefix, "releases", "0.2.58");
+	const entry = "extensions/kit-upgrade-notice.ts";
+	const source = "export default function fixture() {}\n";
+	mkdirSync(join(target, "extensions"));
+	writeFileSync(join(target, entry), source);
+	const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+	const manifest = JSON.stringify({ schema_version: 1, version: "0.2.58", source_tag: "v0.2.58",
+		files: [{ path: "bin/omp-kit", sha256: digest("fixture") }, { path: entry, sha256: digest(source) }] });
+	writeFileSync(join(target, "release-manifest.json"), manifest);
+	const proofs = join(prefix, "verified-releases");
+	mkdirSync(proofs, { mode: 0o700 });
+	const receipt = join(proofs, "0.2.58.json");
+	const verified = JSON.stringify({ schema_version: 1, version: "0.2.58",
+		archive_sha256: "a".repeat(64), manifest_sha256: digest(manifest) });
+	writeFileSync(receipt, verified, { mode: 0o600 });
+	const plugins = join(home, ".omp", "plugins", "node_modules");
+	mkdirSync(plugins, { recursive: true });
+	symlinkSync(target, join(plugins, "omp-kit-companion"), "dir");
 	const holdFile = join(state, "upgrade-hold.json");
 	if (hold !== null) writeFileSync(holdFile, JSON.stringify(hold));
-	return { home, holdFile, marker: join(state, `upgrade-notice-${sessionKey("seat-1")}.json`), cleanup: temp.cleanup };
+	return { home, target, receipt, verified, holdFile, marker: join(state, `upgrade-notice-${sessionKey("seat-1")}.json`), cleanup: temp.cleanup };
 }
+
+test("NOTICEGATE1: a verified target waits for this seat's profile to relink, then notifies once", async () => {
+	const fixture = heldHome(null);
+	const { home, marker, receipt, target, verified } = fixture;
+	try {
+		const prefix = join(home, ".local", "opt", "omp-kit");
+		const ownProfile = join(home, ".omp", "profiles", "codex");
+		const ownAgentDir = join(ownProfile, "agent");
+		const ownLink = join(ownProfile, "plugins", "node_modules", "omp-kit-companion");
+		const otherLink = join(home, ".omp", "profiles", "muse", "plugins", "node_modules", "omp-kit-companion");
+		mkdirSync(ownAgentDir, { recursive: true });
+		for (const link of [ownLink, otherLink]) mkdirSync(join(link, ".."), { recursive: true });
+		symlinkSync(join(prefix, "releases", "0.2.57"), ownLink, "dir");
+		symlinkSync(target, otherLink, "dir");
+
+		const profileEnv = { OMP_PROFILE: "codex", PI_PROFILE: "codex", PI_CODING_AGENT_DIR: ownAgentDir };
+		const seat = fakePi(IDLE);
+		await kitUpgradeNotice(seat.api, { selfPath: LOADED, home, isTTY: true, profileEnv });
+		seat.handlers.session_start!(null, IDLE);
+		expect(seat.sent, "another profile's current link cannot authorize this seat").toEqual([]);
+		expect(existsSync(marker)).toBe(false);
+
+		unlinkSync(ownLink);
+		symlinkSync(target, ownLink, "dir");
+		unlinkSync(receipt);
+		seat.handlers.tool_execution_end!(null, IDLE);
+		expect(seat.sent, "a matching link is not proof of a verified target").toEqual([]);
+		expect(existsSync(marker)).toBe(false);
+
+		writeFileSync(receipt, verified, { mode: 0o600 });
+		profileEnv.PI_CODING_AGENT_DIR = join(home, "outside");
+		seat.handlers.tool_execution_end!(null, IDLE);
+		expect(seat.sent, "an unknown profile cannot borrow link readiness").toEqual([]);
+		expect(existsSync(marker)).toBe(false);
+
+		profileEnv.PI_CODING_AGENT_DIR = ownAgentDir;
+		seat.handlers.tool_execution_end!(null, IDLE);
+		seat.handlers.tool_execution_end!(null, IDLE);
+		expect(seat.sent.map(message => message.deliverAs)).toEqual(["nextTurn"]);
+		expect(seat.sent[0]!.content).toContain("0.2.58 is installed");
+		expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual(["0.2.58"]);
+	} finally {
+		fixture.cleanup();
+	}
+});
 
 test("UPGRADEHOLD1: a fleet hold sends no notice and consumes no marker; deleting the file lets the notice through once", async () => {
 	const held = heldHome({ reason: "consent prompt pending", by: "PeachLeopard", until: new Date(Date.now() + 3_600_000).toISOString() });
 	try {
 		const { api, sent, handlers } = fakePi(IDLE);
-		await kitUpgradeNotice(api, { selfPath: LOADED, home: held.home, isTTY: true });
+		await kitUpgradeNotice(api, { selfPath: LOADED, home: held.home, isTTY: true, profileEnv: {} });
 		handlers["session_start"]!(null, IDLE);
 		handlers["tool_execution_end"]!(null, IDLE);
 		expect(sent).toEqual([]);
@@ -387,7 +440,7 @@ test("UPGRADEHOLD1: an expired hold, and a hold file that cannot be read as one 
 	const expired = heldHome({ reason: "consent prompt pending", by: "PeachLeopard", until: new Date(Date.now() - 3_600_000).toISOString() });
 	try {
 		const { api, sent, handlers } = fakePi(IDLE);
-		await kitUpgradeNotice(api, { selfPath: LOADED, home: expired.home, isTTY: true });
+		await kitUpgradeNotice(api, { selfPath: LOADED, home: expired.home, isTTY: true, profileEnv: {} });
 		handlers["session_start"]!(null, IDLE);
 		expect(sent).toHaveLength(1);
 	} finally {
@@ -397,7 +450,7 @@ test("UPGRADEHOLD1: an expired hold, and a hold file that cannot be read as one 
 	try {
 		writeFileSync(junk.holdFile, "not json");
 		const fresh = fakePi(IDLE);
-		await kitUpgradeNotice(fresh.api, { selfPath: LOADED, home: junk.home, isTTY: true });
+		await kitUpgradeNotice(fresh.api, { selfPath: LOADED, home: junk.home, isTTY: true, profileEnv: {} });
 		fresh.handlers["session_start"]!(null, IDLE);
 		expect(fresh.sent).toEqual([]);
 		utimesSync(junk.holdFile, new Date(Date.now() - 2 * 24 * 3_600_000), new Date(Date.now() - 2 * 24 * 3_600_000));

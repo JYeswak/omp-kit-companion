@@ -18,16 +18,16 @@
  * Loaded release: this file ships inside releases/<v>/extensions/, so the module's own path names the
  * loaded release. A checkout path (no /releases/<X.Y.Z>/) reads null and never notices. Installed release:
  * the ~/.local/opt/omp-kit/bin/omp-kit symlink target (../releases/<v>/bin/omp-kit) once no update receipt
- * is pending. A staged activation uses the same link before postcheck and may be rolled back.
+ * is pending. A restart notice also requires the active OMP profile's plugin link and the verified
+ * release receipt to agree on that target; reconciliation can finish before profiles are relinked.
  * Sent markers persist per seat under ~/.local/state/omp-kit/ so a restarted seat never repeats a
- * release; memory dedupes within the session. Any failure is fail-open
- * (a notice that cannot be proven is skipped, warned once): blocking the seat on version I/O would be worse
- * than a missed notice, and the sentinel's own start-time comparison still queues the seat.
+ * release; memory dedupes within the session. Unproven readiness suppresses only the notice, never the seat.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { readUpgradeHold } from "../src/upgrade-hold.ts";
 import { kitActivation, loadedKitBundle, publishKitLoad, retireKitLoad } from "../src/kit-load-receipt.ts";
 
@@ -202,7 +202,11 @@ export interface UpgradeNoticeDeps {
 	print-mode run has piped stdio and must never receive the notice (v66l.22.2 rework:
 	it has no idle semantics, so the save-and-end-idle instruction only kills work). */
 	isTTY?: boolean;
-	/** Seams for the two filesystem reads and the marker write (tests inject fakes). */
+	/** Runtime profile identity, set by OMP when it activates a profile. */
+	profileEnv?: NodeJS.ProcessEnv;
+	/** Filesystem and release verification inputs. */
+	realpath?: (path: string) => string;
+	verifyBundle?: typeof loadedKitBundle;
 	readlink?: (path: string) => string;
 	readFile?: (path: string) => string | undefined;
 	writeFile?: (path: string, content: string) => void;
@@ -245,6 +249,28 @@ function readSentReleases(path: string, deps: UpgradeNoticeDeps): string[] {
 }
 
 
+function profileHasVerifiedTarget(home: string, version: string, deps: UpgradeNoticeDeps): boolean {
+	// OMP's setProfile updates both profile names and its effective agent directory.
+	// A resumed journal can live in someone else's profile; it is not profile authority.
+	const env = deps.profileEnv ?? process.env;
+	const profile = env.OMP_PROFILE ?? env.PI_PROFILE;
+	if (env.OMP_PROFILE !== undefined && env.PI_PROFILE !== undefined && env.OMP_PROFILE !== env.PI_PROFILE) return false;
+	const named = profile !== undefined && profile !== "" && profile !== "default";
+	if (named && (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) || profile.endsWith("."))) return false;
+	const root = named ? join(home, ".omp", "profiles", profile) : join(home, ".omp");
+	const agentDir = join(root, "agent");
+	if ((named || env.PI_CODING_AGENT_DIR !== undefined) && env.PI_CODING_AGENT_DIR !== agentDir) return false;
+
+	const canonical = deps.realpath ?? realpathSync;
+	try {
+		if (canonical(root) !== join(canonical(home), relative(home, root))) return false;
+		const store = join(canonical(join(home, ".local", "opt", "omp-kit")), "releases", version);
+		if (canonical(join(root, "plugins", "node_modules", "omp-kit-companion")) !== store) return false;
+		const target = pathToFileURL(join(store, "extensions", "kit-upgrade-notice.ts")).href;
+		return (deps.verifyBundle ?? loadedKitBundle)(home, target)?.version === version;
+	} catch { return false; }
+}
+
 function createNoticeCheck(pi: UpgradeNoticeApi, deps: UpgradeNoticeDeps, home: string) {
 	const sentMemory = deps.sentMemory ?? new Set<string>();
 	let warned = false;
@@ -275,11 +301,6 @@ function createNoticeCheck(pi: UpgradeNoticeApi, deps: UpgradeNoticeDeps, home: 
 				sentMemory.add(gap.installed);
 				return; // an earlier session already noticed this release: never repeated
 			}
-			// UPGRADENOTES1 (ompkit-1ra0d.209): the installed release's changelog, read through the
-			// injectable readFile dep. A missing or unreadable file reads undefined and keeps
-			// today's exact notice.
-			const changelogPath = join(home, ".local", "opt", "omp-kit", "releases", gap.installed, "CHANGELOG.md");
-			const notes: ChangelogNotes = { path: changelogPath, text: (deps.readFile ?? defaultReadFile)(changelogPath) };
 			const stateHome = join(home, ".local", "state");
 			const xdg = deps.home === undefined ? process.env.XDG_STATE_HOME ?? stateHome : stateHome;
 			if (!isAbsolute(xdg) || resolve(xdg) !== xdg) return;
@@ -291,7 +312,10 @@ function createNoticeCheck(pi: UpgradeNoticeApi, deps: UpgradeNoticeDeps, home: 
 			const pending = "kit-update.pending.json";
 			if (lstatSync(join(stateHome, "omp-kit", pending), { throwIfNoEntry: false }) !== undefined ||
 				(xdg !== stateHome && lstatSync(join(xdg, "omp-kit", pending), { throwIfNoEntry: false }) !== undefined) ||
-				readlink(link) !== target) return;
+				!profileHasVerifiedTarget(home, gap.installed, deps)) return;
+			const changelogPath = join(home, ".local", "opt", "omp-kit", "releases", gap.installed, "CHANGELOG.md");
+			const notes: ChangelogNotes = { path: changelogPath, text: (deps.readFile ?? defaultReadFile)(changelogPath) };
+			if (readlink(link) !== target) return;
 			pi.sendMessage(
 				{
 					customType: "kit-upgrade-notice",
