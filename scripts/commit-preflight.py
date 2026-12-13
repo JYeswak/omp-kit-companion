@@ -16,6 +16,7 @@ would run for the staged paths (scripts/affected-tests.ts) and runs those the sa
 import argparse
 import atexit
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import math
 import os
@@ -25,6 +26,7 @@ import re
 import signal
 import sys
 import shutil
+import stat
 import threading
 import time
 from typing import Callable, Optional
@@ -197,9 +199,9 @@ def shellcheck_judge(path, staging, env):
                                removed.stderr.decode(errors='replace').strip() + ')')
 
 
-def command(argv, env=None, cwd=None):
+def command(argv, env=None, cwd=None, *, stdin=None):
     result = run(argv, deadline_s=scaled_deadline(15), grace_s=0.2, max_output_bytes=8 * 1024 * 1024,
-                 env=env, cwd=cwd)
+                 env=env, cwd=cwd, stdin=stdin)
     if result.timed_out or result.truncated:
         raise RuntimeError("command was not completely judged: " + str(argv))
     return result
@@ -241,8 +243,8 @@ def advisory_typecheck(root: Path, env: dict) -> None:
         sys.stdout.flush()
 
 
-def required(argv, env=None):
-    result = command(argv, env)
+def required(argv, env=None, *, stdin=None):
+    result = command(argv, env, stdin=stdin)
     if result.rc:
         raise RuntimeError(result.stderr.decode(errors="replace") or str(argv))
     return result.stdout
@@ -520,6 +522,73 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
         lambda: owned_tmp('commit-preflight-export', root=str(parent), owner_repo=str(export_source)))), root, workers)
 
 
+def expand_tree_archive(archive: Path, git: list, env: dict, tree: str, head: str) -> None:
+    """Apply the original commit's native pretty formatting to a judged tree archive."""
+    paths = required([*git, 'ls-tree', '-r', '--name-only', '-z', tree], env)
+    attrs = required([*git, 'check-attr', '--source=' + tree, '-z', '--stdin', 'export-subst'],
+                     env, stdin=paths).split(b'\0')
+    marker = re.compile(rb'\$Format:([^$]*)\$')
+    contextual = re.compile(rb'%%|%[ +\-]?\((describe|count(?=\))|total(?=\)))')
+    describe_available = True
+    formats: dict[bytes, bytes] = {}
+
+    def context(match: re.Match) -> bytes:
+        nonlocal describe_available
+        kind = match[1]
+        if kind in (b'count', b'total'):
+            raise RuntimeError('revision walking is not supported in archive export-subst')
+        if kind == b'describe':
+            if not describe_available:
+                return b'%' + match[0]
+            # Native git archive allows one describe invocation across the archive.
+            describe_available = False
+        return match[0]
+
+    def render(fmt: bytes) -> bytes:
+        if fmt not in formats:
+            formats[fmt] = required([*git, 'show', '-s', '--no-notes', '--no-decorate', '--no-color',
+                                     '--format=format:' + os.fsdecode(fmt), head], env)
+        return formats[fmt]
+
+    for path, value in zip(attrs[0::3], attrs[2::3]):
+        if value != b'set':
+            continue
+        dest = archive / os.fsdecode(path)
+        # Git has already applied export-ignore and never formats a symlink.
+        try:
+            info = dest.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        original = dest.read_bytes()
+        pos = 0
+        expanded = bytearray()
+        for match in marker.finditer(original):
+            expanded.extend(original[pos:match.start()])
+            fmt = contextual.sub(context, match[1].split(b'\0', 1)[0])
+            if expanded.endswith(b'\n') and b'%-' in fmt:
+                # Git's %- modifier can consume newlines from before the marker.
+                # One vs. two seeded newlines identify a trim even when the
+                # formatted output itself starts with a newline.
+                one = render(b'%n' + fmt)
+                two = render(b'%n%n' + fmt)
+                if one == two:
+                    while expanded.endswith(b'\n'):
+                        expanded.pop()
+                    expanded.extend(one)
+                else:
+                    expanded.extend(one[1:])
+            else:
+                expanded.extend(render(fmt))
+            pos = match.end()
+        if pos:
+            expanded.extend(original[pos:])
+            if expanded != original:
+                dest.write_bytes(expanded)
+                os.utime(dest, ns=(info.st_atime_ns, info.st_mtime_ns), follow_symlinks=False)
+
+
 def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers: int = 1) -> int:
     head, head_tree, object_format = required(
         ['git', '--no-replace-objects', 'rev-parse', 'HEAD^{commit}', 'HEAD^{tree}', '--show-object-format=storage'],
@@ -528,6 +597,7 @@ def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers:
     clean_env = {key: value for key, value in env.items() if not key.startswith('GIT_')}
     archive_git = ['git']
     archive_env = env
+    archive_ref, archive_options = head, []
     if tree != head_tree:
         # Replace only the tree in an owned ref store. Git reads the judged
         # .gitattributes and bytes, but formats export-subst with the original
@@ -540,13 +610,27 @@ def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers:
         archive_env.update(GIT_OBJECT_DIRECTORY=env['GIT_OBJECT_DIRECTORY'],
                            GIT_ALTERNATE_OBJECT_DIRECTORIES=env['GIT_ALTERNATE_OBJECT_DIRECTORIES'])
         required([*archive_git, 'replace', head_tree, tree], archive_env)
+        empty_tree = hashlib.new(object_format, b'tree 0\0').hexdigest()
+        if head_tree == empty_tree and required([*archive_git, 'cat-file', '-s', head_tree],
+                                                archive_env).strip() == b'0':
+            # Git 2.56.1 probes the original oid in its in-memory ODB even
+            # after resolving a replacement. Never replace the commit: native
+            # formatting of %T would then prove the wrong tree.
+            archive_ref = tree
+            archive_git.append('--no-replace-objects')
+            modified = required([*archive_git, 'show', '-s', '--format=format:%ct', head],
+                                archive_env).decode('ascii')
+            archive_options.append('--mtime=@' + modified)
     archive = scratch / EXPORT_DIR
     archive.mkdir(parents=True)
     tarball = scratch / 'export.tar'
-    required([*archive_git, 'archive', '--format=tar', '--output=' + str(tarball), head], archive_env)
+    required([*archive_git, 'archive', '--format=tar', '--output=' + str(tarball), *archive_options,
+              archive_ref], archive_env)
     if command(['tar', '-xf', str(tarball), '-C', str(archive)], env).rc:
         raise RuntimeError('export extract failed')
     tarball.unlink()
+    if archive_ref != head:
+        expand_tree_archive(archive, archive_git, archive_env, tree, head)
     changes = required(git_read_argv('diff', '--cached', '--name-status', '-z', '--no-renames', head), env).split(b'\0')
     overlay, deleted = [], []
     for status, raw in zip(changes[0::2], changes[1::2]):

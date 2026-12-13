@@ -5,7 +5,7 @@
 // asserting a wrong stamp is still refused EXPORT_TEST_FAILED.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveOmpIdentity } from "../../src/paths.ts";
@@ -104,8 +104,9 @@ test("PREFLIGHTLEAK1: export carries the stamp, the overlay record and a reposit
 	expect(exportsLeft()).toEqual([]);
 }, fixtureDeadlineS(300) * 1000);
 
-test("PREFLIGHTSUBST1: staged attributes format the judged tree with original HEAD provenance", async () => {
-	const checkout = join(scratch.path, "subst-repo");
+test.each([["populated", "native"], ["empty", "native"], ["empty", "planted-cache-fault"]] as const)("PREFLIGHTSUBST1: %s HEAD %s archive retains original provenance", async (headShape, route) => {
+	const label = `staged-attributes-${headShape}-${route}`;
+	const checkout = join(scratch.path, label);
 	mkdirSync(join(checkout, "tests/cli"), { recursive: true });
 	const git = async (...args: string[]) => {
 		const result = await sh(["git", ...args], 20, checkout);
@@ -113,33 +114,68 @@ test("PREFLIGHTSUBST1: staged attributes format the judged tree with original HE
 		return result.out.trim();
 	};
 	const pkg = (version: string) => JSON.stringify({ version, omp: { version }, source_revision: "$Format:%H$" }) + "\n";
-	await git("init", "-q", "--template=");
-	writeFileSync(join(checkout, ".gitattributes"), "package.json export-subst\n");
-	writeFileSync(join(checkout, "package.json"), pkg("1.2.3"));
-	await git("add", "--", ".gitattributes", "package.json");
-	await git("commit", "-qm", "original stamp");
+	await git("init", "-q", "--template=", "--object-format=sha1");
+	if (headShape === "populated") {
+		writeFileSync(join(checkout, ".gitattributes"), "package.json export-subst\n");
+		writeFileSync(join(checkout, "package.json"), pkg("1.2.3"));
+		await git("add", "--", ".gitattributes", "package.json");
+	}
+	await git("commit", "-q", "--allow-empty", "-m", "original stamp");
 	const stamp = await git("rev-parse", "HEAD");
-	writeFileSync(join(checkout, ".gitattributes"), "package.json export-subst\nattributed.txt export-subst\n");
+	const headTree = await git("rev-parse", "HEAD^{tree}");
+	writeFileSync(join(checkout, ".gitattributes"), "package.json export-subst\nattributed.txt export-subst\nignored.txt export-ignore\n");
 	writeFileSync(join(checkout, "package.json"), pkg("1.2.4"));
-	writeFileSync(join(checkout, "attributed.txt"), "$Format:%H$ $Format:%s$\n");
+	writeFileSync(join(checkout, "attributed.txt"), "$Format:%H$ $Format:%T$ $Format:%s$\nbefore\n$Format:%-(describe)$after\n$Format:%(describe)$\n");
 	writeFileSync(join(checkout, "plain.txt"), "$Format:%H$\n");
+	writeFileSync(join(checkout, "ignored.txt"), "unexported staged bytes\n");
 	writeFileSync(join(checkout, suite), [
 		"import json",
 		"from pathlib import Path",
 		"package = json.loads(Path('package.json').read_text())",
 		"assert package['version'] == package['omp']['version'] == '1.2.4', 'staged versions not exported'",
 		`assert package['source_revision'] == ${JSON.stringify(stamp)}, 'PREFLIGHTSUBST1 unexpanded staged source_revision'`,
-		`assert Path('attributed.txt').read_text() == ${JSON.stringify(`${stamp} original stamp\n`)}, 'staged attribute not used'`,
+		`expected = ${JSON.stringify(`${stamp} ${headTree} original stamp\nbeforeafter\n%(describe)\n`)}`,
+		"actual = Path('attributed.txt').read_text()",
+		"assert actual == expected, (actual, expected, 'staged attribute or original tree provenance lost')",
 		"assert Path('plain.txt').read_text() == '$Format:%H$\\n', 'unattributed file expanded'",
+		"assert not Path('ignored.txt').exists(), 'staged export-ignore was not applied'",
 		"print('PREFLIGHTSUBST1 staged archive verified')",
 		"",
 	].join("\n"));
-	await git("add", "--", ".gitattributes", "package.json", "attributed.txt", "plain.txt", suite);
+	await git("add", "--", ".gitattributes", "package.json", "attributed.txt", "plain.txt", "ignored.txt", suite);
 	writeFileSync(join(checkout, "package.json"), pkg("9.9.9"));
+	writeFileSync(join(checkout, ".gitattributes"), "");
 
+	const testEnv = { ...isolatedExport(label), OMP_KIT_TEST_CASE_CWD: checkout, PATH: env.PATH ?? "" };
+	if (route === "planted-cache-fault") {
+		// Plant the 2.56.1 storage fault on older Git; delegate every other command to real Git.
+		const nativeGit = Bun.which("git");
+		if (!nativeGit) throw new Error("git is required");
+		const tools = join(scratch.path, `${label}-tools`);
+		mkdirSync(tools);
+		const wrapper = join(tools, "git");
+		writeFileSync(wrapper, `#!/bin/sh
+case "\${1:-}" in
+--git-dir=*)
+	if [ -f "\${1#--git-dir=}/refs/replace/${headTree}" ]; then
+		if [ "\${2:-} \${3:-} \${4:-}" = "cat-file -s ${headTree}" ]; then
+			echo 0
+			exit 0
+		fi
+		for arg; do last=$arg; done
+		if [ "\${2:-}" = archive ] && [ "$last" = "${stamp}" ]; then
+			echo "fatal: empty tree returned instead of its replacement" >&2
+			exit 128
+		fi
+	fi ;;
+esac
+exec ${JSON.stringify(nativeGit)} "$@"
+`);
+		chmodSync(wrapper, 0o755);
+		testEnv.PATH = `${tools}:${testEnv.PATH}`;
+	}
 	const script = process.env.COMMIT_PREFLIGHT_SCRIPT ?? join(source, "scripts/commit-preflight.py");
-	const result = await sh(["python3", "-B", script, "--tests", suite], 120, checkout,
-		{ ...isolatedExport("staged-attributes"), OMP_KIT_TEST_CASE_CWD: checkout });
+	const result = await sh(["python3", "-B", script, "--tests", suite], 120, checkout, testEnv);
 	expect(result.rc, result.out).toBe(0);
 	expect(result.out).toContain("PREFLIGHTSUBST1 staged archive verified");
 	expect(result.out).toContain(`PASS export-test:${suite}`);
