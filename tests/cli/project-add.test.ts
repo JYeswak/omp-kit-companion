@@ -5,6 +5,9 @@ import { join, resolve } from "node:path";
 import { deliverFirstSeatGoal } from "../../src/send.ts";
 import { applyProjectAdd } from "../../src/project-add.ts";
 import { projectStatus, resolveTurnOnPath, resolveRosterPath } from "../../src/project-add.ts";
+import type * as ProjectAddModule from "../../src/project-add.ts";
+import { defaultTernIo } from "../../src/plane-tern.ts";
+import type { TernObserverIo } from "../../src/plane-tern.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
@@ -13,28 +16,17 @@ import { ROOT, assistantEntry, cli, decoder, fixture, type Fixture } from "./pro
 afterAll(cleanupAllOwnedTmp);
 
 test("wake health uses the configured state root and handles absent seat records", async () => {
-	const task = ownedTmp("project-wake-health");
-	const home = join(task.path, "home"), stateHome = join(task.path, "state");
-	mkdirSync(join(home, ".config", "omp-kit"), { recursive: true });
-	mkdirSync(join(stateHome, "omp-kit"), { recursive: true });
-	writeFileSync(join(home, ".config", "omp-kit", "fleet-watch.json"), JSON.stringify({ sessions: [{
-		session: "test", repo: task.path, coordinatorSession: "test", coordinatorPane: "tern:1", workerPanes: ["tern:2"],
-	}] }));
-	const env = { HOME: home, XDG_STATE_HOME: stateHome };
-	const input = { session: "test", env, deps: {
-		exec: { run: async (argv: readonly string[]) => argv[0] === "am"
-			? { code: 0, out: JSON.stringify({ agent_name: argv.includes("tern:1") ? "Director" : "Worker" }), err: "" }
-			: { code: 0, out: "{}", err: "" } },
-	} };
-	const previous = process.env.OMP_KIT_FLEET_WATCH_CONFIG;
-	delete process.env.OMP_KIT_FLEET_WATCH_CONFIG;
+	const h = statusHarness({ blocks: [5, 6], panes: [{ pane: 5, exited: null }, { pane: 6, exited: null }], br: statusCounts });
+	const stateRoot = join(h.env.XDG_STATE_HOME!, "omp-kit");
+	mkdirSync(stateRoot, { recursive: true });
+	const input = { session: "skillgrowth", env: h.env, deps: { exec: h.exec, io: h.io } };
 	try {
 		const absent = await projectStatus(input);
 		if (!absent.ok) throw new Error(absent.detail);
 		expect(absent.status.seats.map(seat => seat.wake)).toEqual([
 			{ outcome: "no wake recorded", at: null }, { outcome: "no wake recorded", at: null },
 		]);
-		writeFileSync(join(stateHome, "omp-kit", "mail-wake.jsonl"), [
+		writeFileSync(join(stateRoot, "mail-wake.jsonl"), [
 			{ recipient: "Worker", status: "WAKE_QUEUED", ts: "2026-11-10T12:00:00Z" },
 			{ recipient: "Worker", status: "UNSIGNALED", ts: "2026-11-10T12:02:00Z" },
 			{ recipient: "Worker", status: "WAKE_DELIVERED", ts: "invalid" },
@@ -44,9 +36,7 @@ test("wake health uses the configured state root and handles absent seat records
 		expect(recorded.status.seats[0]!.wake).toEqual({ outcome: "no wake recorded", at: null });
 		expect(recorded.status.seats[1]!.wake).toEqual({ outcome: "UNSIGNALED", at: "2026-11-10T12:02:00Z" });
 	} finally {
-		if (previous === undefined) delete process.env.OMP_KIT_FLEET_WATCH_CONFIG;
-		else process.env.OMP_KIT_FLEET_WATCH_CONFIG = previous;
-		task.cleanup();
+		h.cleanup();
 	}
 });
 test("liveset-enforce: project add cannot mint unknown seats or turn on a sleeping roster", async () => {
@@ -394,11 +384,15 @@ function statusHarness(plant: {
 	blocks: unknown;
 	panes: unknown[];
 	inspectOut?: (repo: string) => string;
-	am: (pane: string) => StatusRun;
+	identity?: (pane: string) => string;
+	foregroundCwd?: (pane: string, repo: string) => string;
 	br: (sub: string[]) => StatusRun;
 }): {
 	env: Record<string, string>;
 	exec: { run: (argv: readonly string[]) => Promise<StatusRun> };
+	io: TernObserverIo;
+	retiredCalls: string[][];
+	processCalls: string[];
 	cleanup: () => void;
 } {
 	const director = plant.director ?? "5";
@@ -412,6 +406,8 @@ function statusHarness(plant: {
 	writeFileSync(fleetWatchPath, JSON.stringify({ sessions: [{
 		session: "skillgrowth", repo, coordinatorSession: "skillgrowth", coordinatorPane: `tern:${director}`, workerPanes: [`tern:${worker}`],
 	}] }));
+	const retiredCalls: string[][] = [];
+	const processCalls: string[] = [];
 	const exec = { run: async (argv: readonly string[]): Promise<StatusRun> => {
 		if (argv[0] === "tern") {
 			if (argv[1] !== "inspect") return { code: 2, out: "", err: "not a native inspect command" };
@@ -425,17 +421,36 @@ function statusHarness(plant: {
 				panes: plant.panes.map(row => row !== null && typeof row === "object" ? { cwd: repo, ...row } : row),
 			}), err: "" };
 		}
-		if (argv[0] === "am") {
-			const at = argv.indexOf("--pane");
-			return plant.am(at < 0 ? "" : String(argv[at + 1] ?? ""));
+		if (argv[0] === "noam-retired-sentinel") {
+			retiredCalls.push(argv.slice(1));
+			return { code: 69, out: "", err: "AGENT_MAIL_RETIRED fixture" };
 		}
 		if (argv[0] === "br") return plant.br(argv.slice(1, argv.indexOf("--json")));
 		if (argv[0] === "git") return { code: 1, out: "", err: "no repo" };
 		return { code: 1, out: "", err: "unexpected " + String(argv[0]) };
 	} };
+	const io: TernObserverIo = {
+		...defaultTernIo(),
+		run: argv => {
+			const foregroundArgv = ["/fixture/bin/omp"];
+			if (argv[0] === "tern" && argv[1] === "process" && argv[2] === "--window" && argv[3] === "2") {
+				const pane = argv[4]!;
+				processCalls.push(pane);
+				if (pane === director || pane === worker) return { code: 0, out: JSON.stringify({
+					pane, foreground: { pid: pane === director ? 25 : 26, name: "omp", argv: foregroundArgv, cwd: plant.foregroundCwd?.(pane, repo) ?? repo },
+				}) };
+			}
+			if (argv[0] === "/bin/ps" && (argv[3] === "25" || argv[3] === "26")) {
+				const pane = argv[3] === "25" ? director : worker;
+				const identity = plant.identity?.(pane) ?? (pane === director ? " AGENT_NAME=Director" : " AGENT_NAME=Worker");
+				return { code: 0, out: `Fri Dec 12 23:00:00 2026 ${foregroundArgv[0]}${identity}` };
+			}
+			return { code: 1, out: "" };
+		},
+	};
 	const env: Record<string, string> = {
 		HOME: home, XDG_STATE_HOME: join(home, "state"),
-		TERN_CTL_BIN: "tern", BR_BIN: "br", AM_BIN: "am",
+		TERN_CTL_BIN: "tern", BR_BIN: "br", AM_BIN: "noam-retired-sentinel",
 	};
 	const previousWatch = process.env.OMP_KIT_FLEET_WATCH_CONFIG;
 	process.env.OMP_KIT_FLEET_WATCH_CONFIG = fleetWatchPath;
@@ -447,11 +462,8 @@ function statusHarness(plant: {
 		else process.env.OMP_KIT_FLEET_WATCH_CONFIG = previousWatch;
 		task.cleanup();
 	};
-	return { env, exec, cleanup };
+	return { env, exec, io, retiredCalls, processCalls, cleanup };
 }
-
-const statusNames = (pane: string): StatusRun => ({ code: 0,
-	out: JSON.stringify({ agent_name: pane === "tern:5" ? "Director" : "Worker" }), err: "" });
 
 const statusCounts = (sub: string[]): StatusRun => sub[0] === "ready"
 	? { code: 0, out: JSON.stringify([{ id: "a" }]), err: "" }
@@ -459,7 +471,7 @@ const statusCounts = (sub: string[]): StatusRun => sub[0] === "ready"
 
 test("PROJECTGOALTRUTH1 latest pause or drop clears historical active goals", async () => {
 	const panes = [{ pane: 5, exited: null, omp_session_file: "" }, { pane: 6, exited: null }];
-	const h = statusHarness({ blocks: [5, 6], panes, am: statusNames, br: statusCounts });
+	const h = statusHarness({ blocks: [5, 6], panes, br: statusCounts });
 	const journal = join(h.env.HOME!, "director.jsonl");
 	panes[0]!.omp_session_file = journal;
 	const active = { type: "mode_change", id: "active", mode: "goal",
@@ -476,7 +488,7 @@ test("PROJECTGOALTRUTH1 latest pause or drop clears historical active goals", as
 		] as const) {
 			writeFileSync(journal, [active, ...tail].map(row => JSON.stringify(row)).join("\n")
 				+ '\n{"unfinished":');
-			const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec } });
+			const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec, io: h.io } });
 			if (!reported.ok) throw new Error(reported.detail);
 			expect(reported.status.seats[0]!.activeGoal).toBe(expected);
 		}
@@ -488,9 +500,9 @@ test("PROJECTGOALTRUTH1 latest pause or drop clears historical active goals", as
 test("PROJECTSTATUS108 bare-number blocks with present panes read alive", async () => {
 	const h = statusHarness({ blocks: [5, 6],
 		panes: [{ pane: 5, exited: null }, { pane: 6, exited: null }],
-		am: statusNames, br: statusCounts });
+		br: statusCounts });
 	try {
-		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec } });
+		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec, io: h.io } });
 		if (!reported.ok) throw new Error(reported.detail);
 		expect(reported.status.seats.map((seat) => seat.alive)).toEqual([true, true]);
 		expect(reported.status.seats.map((seat) => seat.named)).toEqual([true, true]);
@@ -505,12 +517,12 @@ test("PROJECTSTATUS108 bare-number blocks with present panes read alive", async 
 test("PROJECTSTATUS108 planted dead panes read not alive", async () => {
 	const h = statusHarness({ blocks: [5, 6],
 		panes: [{ pane: 5, live: false, exited: null }, { pane: 6, exited: "boom" }],
-		am: statusNames, br: statusCounts });
+		br: statusCounts });
 	try {
-		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec } });
+		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec, io: h.io } });
 		if (!reported.ok) throw new Error(reported.detail);
 		expect(reported.status.seats.map((seat) => seat.alive)).toEqual([false, false]);
-		expect(reported.status.seats.map((seat) => seat.named)).toEqual([true, true]);
+		expect(reported.status.seats.map((seat) => seat.name)).toEqual([null, null]);
 	} finally {
 		h.cleanup();
 	}
@@ -519,46 +531,78 @@ test("PROJECTSTATUS108 planted dead panes read not alive", async () => {
 test("PROJECTSTATUS108 out-of-project panes remain unknown despite matching ids", async () => {
 	const h = statusHarness({ blocks: [5, 6],
 		panes: [{ pane: 5, cwd: "/unrelated-project", exited: null }, { pane: 6, cwd: "/unrelated-project", exited: null }],
-		am: statusNames, br: statusCounts });
+		br: statusCounts });
 	try {
-		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec } });
+		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec, io: h.io } });
 		if (!reported.ok) throw new Error(reported.detail);
 		expect(reported.status.seats.map(seat => seat.alive)).toEqual([null, null]);
+		expect(reported.status.seats.map(seat => seat.name)).toEqual([null, null]);
 		expect(reported.status.coverage.state).toBe("UNKNOWN");
 	} finally {
 		h.cleanup();
 	}
 }, fixtureDeadlineS(60) * 1000);
 
-test("PROJECTSTATUS108 resolve-pane failure reports nameError instead of bare false", async () => {
-	const h = statusHarness({ blocks: [5, 6],
-		panes: [{ pane: 5, exited: null }, { pane: 6, exited: null }],
-		am: (pane) => pane === "tern:5"
-			? { code: 0, out: JSON.stringify({ agent_name: "Director" }), err: "" }
-			: { code: 1, out: "", err: "unknown pane tern:6" },
-		br: statusCounts });
-	try {
-		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec } });
-		if (!reported.ok) throw new Error(reported.detail);
-		expect(reported.status.seats[0]).toMatchObject({ named: true, name: "Director", nameError: null });
-		expect(reported.status.seats[1]!.named).toBe(false);
-		expect(reported.status.seats[1]!.name).toBe(null);
-		expect(reported.status.seats[1]!.nameError ?? "").toContain("am agents resolve-pane exited 1");
-		expect(reported.status.seats[1]!.nameError ?? "").toContain("unknown pane tern:6");
-	} finally {
-		h.cleanup();
+test("NOAMSTATUS1 native status refuses missing, foreign and ambiguous identity with zero retired invocations", async () => {
+	// The parent plant supplies the historical production module, not a different fixture.
+	const { projectStatusAll }: typeof ProjectAddModule = await import(process.env.PROJECT_STATUS_MODULE ?? "../../src/project-add.ts");
+	const live = [{ pane: 5, exited: null }, { pane: 6, exited: null }];
+	for (const [plant, expected] of [
+		[{ panes: live, identity: (pane: string) => pane === "5" ? " AGENT_NAME=Director" : "" }, "NATIVE_AGENT_NAME_UNAVAILABLE"],
+		[{ panes: live, foregroundCwd: (pane: string, repo: string) => pane === "5" ? repo : `${repo}-other` }, "FOREGROUND_OMP_CWD_MISMATCH"],
+		[{ panes: live, identity: (pane: string) => pane === "5" ? " AGENT_NAME=Director" : " AGENT_NAME=A AGENT_NAME=B" }, "NATIVE_AGENT_NAME_UNAVAILABLE"],
+		[{ panes: [...live, { pane: 6, exited: null }] }, "NATIVE_TERN_PANE_UNBOUND"],
+	] as const) {
+		const h = statusHarness({ blocks: [5, 6], br: statusCounts, ...plant, panes: [...plant.panes] });
+		try {
+			const result = await projectStatusAll({ env: h.env, deps: { exec: h.exec, io: h.io } });
+			expect(h.retiredCalls, "NOAMSTATUS1 zero retired invocations").toEqual([]);
+			if (!result.ok) throw new Error(result.detail);
+			const report = result.sessions[0]!.status;
+			expect(report.seats[0]).toMatchObject({ pane: "tern:5", name: "Director", named: true, nameError: null });
+			expect(report.seats[1]).toMatchObject({ pane: "tern:6", name: null, named: false, nameError: expected });
+			expect(report.coverage.state).toBe("UNKNOWN");
+			expect(result.complete).toBe(false);
+		} finally { h.cleanup(); }
+	}
+}, fixtureDeadlineS(60) * 1000);
+
+test("NOAMSTATUS1 duplicate exact block is UNKNOWN before a foreground read", async () => {
+	// Load the exact rejected candidate in the parent plant to witness the old Set union.
+	const { projectStatusAll }: typeof ProjectAddModule = await import(process.env.PROJECT_STATUS_MODULE ?? "../../src/project-add.ts");
+	const director = "9501489860968451", worker = "9501489860968453";
+	for (const duplicate of [false, true]) {
+		const h = statusHarness({ director, worker, blocks: [], panes: [], br: statusCounts,
+			inspectOut: repo => JSON.stringify({
+				sessions: [{ id: "2", name: "local-desktop", tabs: [
+					{ id: "3", name: "skillgrowth", blocks: [{ id: director }, { id: worker }] },
+					{ id: "4", name: "skillgrowth", blocks: duplicate ? [{ id: worker }] : [] },
+				] }],
+				panes: [director, worker].map(pane => ({ pane, cwd: repo, exited: null })),
+			}),
+		});
+		try {
+			const result = await projectStatusAll({ env: h.env, deps: { exec: h.exec, io: h.io } });
+			if (!result.ok) throw new Error(result.detail);
+			const [first, second] = result.sessions[0]!.status.seats;
+			expect(first).toMatchObject({ name: "Director", pane: `tern:${director}` });
+			expect(second, "NOAMSTATUS1 exact duplicate block is UNKNOWN").toMatchObject(duplicate
+				? { pane: `tern:${worker}`, alive: null, name: null, named: false, nameError: "INSPECT_BLOCK_AMBIGUOUS" }
+				: { pane: `tern:${worker}`, alive: true, name: "Worker", named: true, nameError: null });
+			expect(h.processCalls).toEqual(duplicate ? [director] : [director, worker]);
+			expect(h.retiredCalls).toEqual([]);
+		} finally { h.cleanup(); }
 	}
 }, fixtureDeadlineS(60) * 1000);
 
 test("PROJECTSTATUS108 br shim refusal reports the beads reason", async () => {
 	const h = statusHarness({ blocks: [5, 6],
 		panes: [{ pane: 5, exited: null }, { pane: 6, exited: null }],
-		am: statusNames,
 		br: (sub) => sub[0] === "ready"
 			? { code: 4, out: "", err: "BR_SHIM_IDENTITY_REQUIRED refusing to run br without AGENT_NAME (pane identity not resolved at spawn)" }
 			: { code: 0, out: JSON.stringify([{ id: "b" }, { id: "c" }]), err: "" } });
 	try {
-		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec } });
+		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec, io: h.io } });
 		if (!reported.ok) throw new Error(reported.detail);
 		expect(reported.status.beads.ready).toBe(null);
 		expect(reported.status.beads.inProgress).toBe(2);
@@ -574,11 +618,9 @@ test("PROJECTSTATUS108 odd id beyond 2^53 resolves and reads alive", async () =>
 	const inspectOut = (repo: string) => `{"sessions": [{"id": "2", "name": "skillgrowth", "tabs": [{"name": "skillgrowth", "blocks": [{"id": ${director}}, {"id": ${worker}}]}]}], `
 		+ `"panes": [{"pane": ${director}, "cwd": ${JSON.stringify(repo)}, "program": "/bin/zsh", "working": true, "exited": null, "omp_session_file": null}, `
 		+ `{"pane": ${worker}, "cwd": ${JSON.stringify(repo)}, "program": "/bin/zsh", "working": true, "exited": null, "omp_session_file": null}]}`;
-	const h = statusHarness({ director, worker, blocks: [], panes: [], inspectOut,
-		am: (pane) => ({ code: 0, out: JSON.stringify({ agent_name: pane === `tern:${director}` ? "Director" : "Worker" }), err: "" }),
-		br: statusCounts });
+	const h = statusHarness({ director, worker, blocks: [], panes: [], inspectOut, br: statusCounts });
 	try {
-		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec } });
+		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec, io: h.io } });
 		if (!reported.ok) throw new Error(reported.detail);
 		expect(reported.status.seats.map((seat) => seat.name)).toEqual(["Director", "Worker"]);
 		expect(reported.status.seats.map((seat) => seat.named)).toEqual([true, true]);
