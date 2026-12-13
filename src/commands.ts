@@ -741,8 +741,8 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--base", value: "BRANCH", description: "Pull request base branch (default: main)" },
 			{ name: "--slug", value: "SUFFIX", description: "Branch suffix under the caller's own wip/<agent>/ prefix (default: the bead id); a rework that cannot fast-forward the reviewed branch uses this" },
 			{ name: "--repo", value: "PATH", description: "Git repository to publish from (default: current directory)" },
-		], example: "omp-kit pr open --bead ompkit-y6j5k.2 --reviewer Review265xy --json", runnable: false, mutation: true },
-	], example: "omp-kit pr open --bead ompkit-y6j5k.2 --json", runnable: false },
+		], example: "omp-kit pr open --bead br-123 --reviewer Reviewer --json", runnable: false, mutation: true },
+	], example: "omp-kit pr open --bead br-123 --json", runnable: false },
 	{ name: "push-check", description: "Run the repo's committed .omp/push-check against a commit and record the verdict the author handoff reads", usage: "push-check --commit SHA [--repo PATH]", flags: [
 		{ name: "--commit", value: "SHA", description: "Commit whose tree the HEAD push-check runs against" },
 		{ name: "--repo", value: "PATH", description: "Git repository holding the check and commit (default: current directory)" },
