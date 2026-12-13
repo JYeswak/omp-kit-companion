@@ -1,0 +1,1 @@
+- Reduce fake Board startup latency in land tests without changing the 20-second readiness budget or reservation checks.
