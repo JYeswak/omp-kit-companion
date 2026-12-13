@@ -187,6 +187,45 @@ test("fresh gate validates the package-time manifest for rule-only edits", () =>
 	}
 });
 
+test("archive manifest preserves glob order, exact rule hashes, pack tolerance and the first invalid class", () => {
+	const tmp = ownedTmp("archive-manifest", { root: scratchRoot, bead: "ompkit-92dci" });
+	try {
+		const dir = tmp.path;
+		mkdirSync(join(dir, "rules"));
+		mkdirSync(join(dir, "bin"));
+		const ruleBytes = ["alpha\r\n", "zulu\n"];
+		const names = ["alpha rule", "zulu"];
+		for (const [i, name] of names.entries()) writeFileSync(join(dir, "rules", `${name}.md`), ruleBytes[i]!);
+		const bun = join(dir, "bin", "bun");
+		writeFileSync(bun, "#!/bin/sh\nprintf '%s\\n' \"$CLASSES\"\n", { mode: 0o755 });
+		const probe = join(dir, "probe.sh");
+		writeFileSync(probe, `set -eu\n${gateFunctions(readFileSync(gate, "utf8"), ["gate_manifest"])}\ngate_manifest\n`);
+		const valid = "zulu\talways\nalpha rule\ttripwire";
+		const runManifest = (CLASSES: string) => run(probe, [], {
+			ARCHIVE_DIR: dir, WORK: dir, PATH: `${join(dir, "bin")}:${process.env.PATH ?? ""}`, CLASSES, LC_ALL: "C",
+		});
+		const manifest = join(dir, "MANIFEST.tsv");
+		const expected = names.map((name, i) => `${name}\t${createHash("sha256").update(ruleBytes[i]!).digest("hex")}\t${i ? "always" : "tripwire"}`);
+		const generated = runManifest(valid);
+		expect(generated.exitCode).toBe(0);
+		const rows = readFileSync(manifest, "utf8").trimEnd().split("\n");
+		expect(rows).toEqual(["name\tsha256\tclass\tpack", ...expected.map(row => `${row}\t${rows[1]?.split("\t")[3]}`)]);
+		expect(rows[1]?.split("\t")[3]).toMatch(/^uncommitted-\d{4}-\d{2}-\d{2}$/);
+		const packed = `${rows[0]}\n${expected.map(row => `${row}\texisting-pack`).join("\n")}\n`;
+		writeFileSync(manifest, packed);
+		expect(runManifest(valid).exitCode).toBe(0);
+		expect(readFileSync(manifest, "utf8")).toBe(packed);
+		const bad = runManifest("zulu\tbad\nalpha rule\tbad");
+		expect(bad.exitCode).toBe(1);
+		expect(bad.stderr.toString()).toBe("manifest generation: FAIL: no valid class for alpha rule (got 'bad')\n");
+		const missing = runManifest("zulu\talways");
+		expect(missing.exitCode).toBe(1);
+		expect(missing.stderr.toString()).toBe("manifest generation: FAIL: no valid class for alpha rule (got '')\n");
+	} finally {
+		tmp.cleanup();
+	}
+}, fixtureDeadlineS(20) * 1_000);
+
 test("scratch skip prints NOT JUDGED while other skips keep SKIPPED", () => {
 	const script = readFileSync(gate, "utf8");
 	const start = script.indexOf("print_budget_skip() {");

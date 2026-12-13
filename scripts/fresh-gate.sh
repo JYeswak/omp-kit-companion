@@ -239,16 +239,30 @@ gate_manifest() {
 		pack="uncommitted-$(date -u +%Y-%m-%d)"
 		printf 'name\tsha256\tclass\tpack\n' >"$want"
 		classes="$WORK/manifest.classes"
-		bun run --no-env-file --config=/dev/null scripts/rule-class.ts rules/*.md >"$classes"
-		for file in rules/*.md; do
-			name=$(basename "$file" .md)
-			class=$(awk -F '\t' -v n="$name" '$1 == n { print $2 }' "$classes")
-			case "$class" in
-				always|tripwire|reminder|canary|router) ;;
-				*) echo "manifest generation: FAIL: no valid class for $name (got '$class')" >&2; return 1 ;;
-			esac
-			printf '%s\t%s\t%s\t%s\n' "$name" "$(shasum -a 256 "$file" | cut -d' ' -f1)" "$class" "$pack" >>"$want"
-		done
+		hashes="$WORK/manifest.hashes"
+		set -- rules/*.md
+		bun run --no-env-file --config=/dev/null scripts/rule-class.ts "$@" >"$classes"
+		shasum -a 256 "$@" >"$hashes" || return $?
+		# Match classes by name, hashes by the order of the same shell glob.
+		# The argument list carries filenames without parsing shasum's filename column.
+		awk -v pack="$pack" '
+			BEGIN { for (i = 3; i < ARGC; i++) { names[i - 2] = ARGV[i]; delete ARGV[i] } }
+			FILENAME == ARGV[1] {
+				split($0, fields, "\t"); name = fields[1]
+				class[name] = (name in class ? class[name] "\n" : "") fields[2]
+				next
+			}
+			{
+				name = names[FNR]; sub(/^rules\//, "", name); sub(/\.md$/, "", name)
+				value = class[name]; sub(/\n+$/, "", value)
+				if (value !~ /^(always|tripwire|reminder|canary|router)$/) {
+					printf "manifest generation: FAIL: no valid class for %s (got '\''%s'\'')\n", name, value > "/dev/stderr"
+					exit 1
+				}
+				hash = $0; sub(/ .*/, "", hash)
+				printf "%s\t%s\t%s\t%s\n", name, hash, value, pack
+			}
+		' "$classes" "$hashes" "$@" >>"$want" || return $?
 		if [ ! -f MANIFEST.tsv ]; then
 			cp "$want" MANIFEST.tsv
 			echo "manifest generation: OK ($(($(wc -l < "$want") - 1)) rules; generated MANIFEST.tsv)"
