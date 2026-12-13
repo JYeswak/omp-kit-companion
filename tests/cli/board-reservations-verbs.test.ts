@@ -45,6 +45,35 @@ test("BOARDLIVE-S4 verbs round-trip: reserve -> listed -> release -> gone", asyn
 	expect(JSON.parse(text((await cli("SeatB", ["reservations"])).stdout)).data.holds).toEqual([]);
 });
 
+test("SHIMREL1 reservations --path names each path's holder, and the seat's own hold covers it", async () => {
+	mkdirSync(repo, { recursive: true });
+	await git("init", "-q");
+	expect((await cli("SeatA", ["reserve", ".beads/beads.db", "--reason", "ompkit-ch2dv.1"])).rc).toBe(0);
+	const foreign = await cli("SeatB", ["reservations", "--path", ".beads/beads.db", "--path", ".beads/issues.jsonl"]);
+	expect(foreign.rc, text(foreign.stderr)).toBe(0);
+	const verdicts = JSON.parse(text(foreign.stdout)).data.verdicts;
+	expect(verdicts.map((row: { path: string; covered: boolean }) => [row.path, row.covered])).toEqual([
+		[".beads/beads.db", false], [".beads/issues.jsonl", false]]);
+	expect(verdicts[0].conflicts.map((hold: { holder: string }) => hold.holder)).toEqual(["SeatA"]);
+	expect(verdicts[0].conflicts[0]).toMatchObject({ exclusive: true });
+	expect(typeof verdicts[0].conflicts[0].id).toBe("string");
+	expect(verdicts[0].conflicts[0].until).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+	expect(verdicts[1].conflicts).toEqual([]);
+	const own = await cli("SeatA", ["reservations", "--path", ".beads/beads.db"]);
+	expect(JSON.parse(text(own.stdout)).data.verdicts[0]).toMatchObject({ covered: true, conflicts: [] });
+	// The cached own hold is enough for the staged hook, but never for a write
+	// choosing named paths. A different path would not exercise that distinction.
+	board.setDown(true);
+	try {
+		const unknown = await cli("SeatA", ["reservations", "--path", ".beads/beads.db"]);
+		expect(unknown.rc).toBe(1);
+		expect(text(unknown.stdout) + text(unknown.stderr)).toContain("BOARD_UNAVAILABLE");
+	} finally {
+		board.setDown(false);
+	}
+	expect((await cli("SeatA", ["release", "--all"])).rc).toBe(0);
+});
+
 test("BOARDLIVE-S4 hook refuses a staged path another holder reserved and passes your own", async () => {
 	mkdirSync(join(repo, "src/mod"), { recursive: true });
 	writeFileSync(join(repo, "src/mod/a.ts"), "x\n");
