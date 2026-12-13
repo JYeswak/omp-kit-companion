@@ -217,11 +217,21 @@ tools = (
     ("shellcheck", "shellcheck", shellcheck),
 )
 def qualification_probes():
-    # OMP startup dominated the measured worker probe. Overlap just that
-    # child with the other tools; both lanes keep the same absolute deadline.
-    with ThreadPoolExecutor(max_workers=1) as executor:
+    # Keep the two worker lanes. On the coordinator, also overlap Docker and
+    # the other slow tool launches. Every subprocess uses the same deadline;
+    # the caller still reports failures in the original tool order.
+    with ThreadPoolExecutor(max_workers=1 if check else 3) as executor:
         omp = executor.submit(omp_version)
-        results = {key: read() for _, key, read in tools if key != "omp"}
+        if check:
+            results = {key: read() for _, key, read in tools if key != "omp"}
+        else:
+            slow = {"npm", "ts", "tsls", "regexploit"}
+            image = executor.submit(shellcheck)
+            languages = executor.submit(lambda: {key: read() for _, key, read in tools if key in slow})
+            other_lanes = slow | {"omp", "shellcheck"}
+            results = {key: read() for _, key, read in tools if key not in other_lanes}
+            results.update(languages.result())
+            results["shellcheck"] = image.result()
         results["omp"] = omp.result()
     return results
 

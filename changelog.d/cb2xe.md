@@ -1,0 +1,1 @@
+Release qualification checks the Studio’s pinned tooling in parallel so a slow tool startup is less likely to starve later checks. The five-second deadline, required tool versions, and worker checks are unchanged.
