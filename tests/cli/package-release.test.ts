@@ -632,7 +632,33 @@ function candidate(name: (typeof PREINSTALLED)[number]): Candidate {
 	return found!;
 }
 
-function installerBoundary(name: string, substitute: boolean): { root: string; environment: Record<string, string>; binary: string } {
+test("SHIMREL1 the packaged installer activates its own shim on a fresh HOME", () => {
+	const { home, installedRoot } = candidate("operator-home");
+	const link = join(home, ".local", "share", "omp-kit", "agent-bin", "br");
+	expect(lstatSync(link).isSymbolicLink()).toBe(true);
+	expect(realpathSync(link)).toBe(join(realpathSync(installedRoot), "scripts", "br-shim.sh"));
+	for (const name of ["br-shim-reservations.py", "close-guard.sh", "agent-spawn-env.sh", "ovnfs-shim.sh"])
+		expect(lstatSync(join(installedRoot, "scripts", name)).isFile()).toBe(true);
+	expect(existsSync(join(installedRoot, "scripts", "review-route.py"))).toBe(false);
+});
+
+function expectInstallerShim(prefix: string, shim: string, exit: number | null, diagnostics: string,
+	mode: "standard" | "blocked" | "isolated"): void {
+	expect(exit, diagnostics).toBe(mode === "blocked" ? 2 : 0);
+	if (mode === "standard") {
+		expect(realpathSync(shim)).toBe(join(realpathSync(prefix), "releases", "1.2.3", "scripts", "br-shim.sh"));
+		return;
+	}
+	if (mode === "blocked") {
+		expect(diagnostics).toContain("activation target is not a symlink");
+		expect(existsSync(join(prefix, "bin", "omp-kit"))).toBe(false);
+	} else {
+		expect(lstatSync(join(prefix, "bin", "omp-kit")).isSymbolicLink()).toBe(true);
+	}
+	expect(readFileSync(shim, "utf8")).toBe("operator-owned");
+}
+
+function installerBoundary(name: string, substitute: boolean, mode: "standard" | "blocked" | "isolated" = "standard"): { root: string; prefix: string; environment: Record<string, string>; binary: string } {
 	const root = join(output, name);
 	mkdirSync(root);
 	const capture = join(root, "candidate-env");
@@ -642,45 +668,63 @@ function installerBoundary(name: string, substitute: boolean): { root: string; e
 	// Real USTAR bytes and manifest consumed by the standalone installer.
 	const generated = Bun.spawnSync(["python3", "-c", `
 import hashlib, io, json, pathlib, sys, tarfile
-root, binary, platform, key = sys.argv[1:]
+root, binary, platform, key, repo = sys.argv[1:]
 root = pathlib.Path(root)
 digest = lambda data: hashlib.sha256(data).hexdigest()
-payload = binary.encode()
-manifest = json.dumps({"schema_version":1,"version":"1.2.3","source_tag":"v1.2.3","files":[{"path":"bin/omp-kit","sha256":digest(payload)}]}).encode()
+payloads = {"bin/omp-kit": binary.encode()}
+for name in ("scripts/br-shim.sh", "scripts/br-shim-reservations.py", "scripts/install-agent-bin.sh"):
+    payloads[name] = (pathlib.Path(repo) / name).read_bytes()
+files = [{"path":name,"sha256":digest(data)} for name,data in sorted(payloads.items())]
+manifest = json.dumps({"schema_version":1,"version":"1.2.3","source_tag":"v1.2.3","files":files}).encode()
 archive = root / "boundary.tar"
 with tarfile.open(archive, "w", format=tarfile.USTAR_FORMAT) as tar:
-    for name, data in [("bin/omp-kit",payload),("release-manifest.json",manifest)]:
+    for name, data in [*payloads.items(), ("release-manifest.json",manifest)]:
         entry = tarfile.TarInfo(name)
         entry.size = len(data)
         tar.addfile(entry,io.BytesIO(data))
 asset = dict(json.loads(platform), filename=archive.name, sha256=digest(archive.read_bytes()), manifest_sha256=digest(manifest))
 (root / "release-index.json").write_text(json.dumps({"schema_version":1,"version":"1.2.3","source_tag":"v1.2.3","assets":{key:asset}}))
-`, root, binary, JSON.stringify(platform), key], { cwd: output, env: { ...process.env, TMPDIR: output }, stdout: "pipe", stderr: "pipe" });
+`, root, binary, JSON.stringify(platform), key, repo], { cwd: output, env: { ...process.env, TMPDIR: output }, stdout: "pipe", stderr: "pipe" });
 	expect(generated.exitCode, generated.stderr.toString()).toBe(0);
 	writeFileSync(`${archive}.sigstore.json`, '{"fixture":true}\n');
 	const expected = createHash("sha256").update(readFileSync(archive)).digest("hex");
 	// Bun.spawnSync blocks this event loop, so the loopback API double runs as its own process.
 	const api = startGithubApiProcess({ dir: root, version: "1.2.3", ...(substitute ? { replaceArchive: archive } : {}) });
+	const data = join(root, "xdg-data");
+	const prefix = join(root, mode === "isolated" ? "prefix" : ".local/opt/omp-kit");
+	const shim = join(data, "omp-kit", "agent-bin", "br");
+	if (mode !== "standard") {
+		mkdirSync(dirname(shim), { recursive: true });
+		writeFileSync(shim, "operator-owned");
+	}
 	const installed = Bun.spawnSync(["python3", join(repo, "installer/install.py"), "install", fixtureIndex,
-		"1.2.3", key, archive, join(root, "prefix"), "0"], {
-		cwd: output, env: { ...process.env, PATH: authorityPath, TMPDIR: output, HOME: root,
+		"1.2.3", key, archive, prefix, "0"], {
+		cwd: output, env: { ...process.env, PATH: authorityPath, TMPDIR: output, HOME: mode === "isolated" ? "" : root, XDG_DATA_HOME: data,
 			GH_TOKEN: "private-credential-sentinel", OMP_KIT_PRIVATE_SENTINEL: "private-env-sentinel",
 			XDG_CONFIG_HOME: root, BUN_OPTIONS: "private-tool-config-sentinel",
 			OMP_KIT_GITHUB_API: api.url, SYNTHETIC_GH_EXPECT_SHA256: expected },
 		stdout: "pipe", stderr: "pipe",
 	});
 	api.stop();
-	expect(installed.exitCode, installed.stdout.toString() + installed.stderr.toString()).toBe(0);
+	expectInstallerShim(prefix, shim, installed.exitCode, installed.stdout.toString() + installed.stderr.toString(), mode);
 	if (substitute) expect(readFileSync(archive, "utf8")).toBe("substituted original archive");
-	return { root, binary, environment: Object.fromEntries(readFileSync(capture, "utf8").trim().split("\n").map(line => {
+	return { root, prefix, binary, environment: Object.fromEntries(readFileSync(capture, "utf8").trim().split("\n").map(line => {
 		const at = line.indexOf("=");
 		return [line.slice(0, at), line.slice(at + 1)];
 	})) };
 }
 
+test("SHIMREL1 standalone installer preserves an occupied shim path and leaves the launcher absent", () => {
+	installerBoundary("occupied-agent-bin", false, "blocked");
+});
+
+test("SHIMREL1 standalone side-by-side install with no HOME preserves the shared shim", () => {
+	installerBoundary("side-by-side-agent-bin", false, "isolated");
+});
+
 test("installer boundary authenticates and installs one private archive snapshot despite original-path substitution", () => {
-	const { root, binary } = installerBoundary("snapshot-boundary", true);
-	expect(readFileSync(join(root, "prefix/releases/1.2.3/bin/omp-kit"), "utf8")).toBe(binary);
+	const { prefix, binary } = installerBoundary("snapshot-boundary", true);
+	expect(readFileSync(join(prefix, "releases/1.2.3/bin/omp-kit"), "utf8")).toBe(binary);
 });
 
 test("installer boundary excludes operator credentials and tool configuration from candidate environment", () => {
