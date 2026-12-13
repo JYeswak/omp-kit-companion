@@ -2989,13 +2989,14 @@ function recordJobReceipt(home: string, jobName: string, receipt: Record<string,
 	}
 }
 
-/** First failed reaper action for the job summary: dir and verdict reason, same predicate as the failure count. */
-export function firstFailure(result: Pick<ScratchApplyResult, "applied" | "killed">): string {
+/** First failed reaper action for the job summary, in failure-count order. */
+export function firstFailure(result: Pick<ScratchApplyResult, "applied" | "killed" | "expired">): string {
 	const failed = result.applied.find(isApplyFailure);
 	if (failed) return `; first: ${failed.dir} ${failed.reason}`;
 	const unkilled = result.killed.find(kill => !kill.ok);
 	if (unkilled) return `; first: pid ${unkilled.pid} ${unkilled.command} not reaped`;
-	return "";
+	const expiry = result.expired.find(isApplyFailure);
+	return expiry ? `; first: ${expiry.dir} ${expiry.reason}` : "";
 }
 
 /** Only the current service keeper may enter this body in its owned child. */
