@@ -21,18 +21,37 @@ function verdict(dir: string, reason: string) {
 	return { dir, action: "SKIP" as const, reason, owner: null, sizeBytes: 0 };
 }
 
+const unreadableQuarantine = verdict("/w/quarantine", "quarantine-read-failed");
+
 test("summary names the first failed action with dir and reason", () => {
-	const out = firstFailure({ applied: [verdict("/w/ok", "not-directory"), verdict("/w/no", "quarantine-create-failed")], killed: [] });
+	const out = firstFailure({
+		applied: [verdict("/w/ok", "not-directory"), verdict("/w/no", "quarantine-create-failed")],
+		killed: [],
+		expired: [unreadableQuarantine],
+	});
 	expect(out).toBe("; first: /w/no quarantine-create-failed");
 });
 
-test("summary names an unreaped orphan when no action failed", () => {
-	const out = firstFailure({ applied: [], killed: [{ pid: 7, command: "mock-model", ok: false }] });
+test("summary names an unreaped orphan before an expiration failure", () => {
+	const out = firstFailure({
+		applied: [],
+		killed: [{ pid: 7, command: "mock-model", ok: false }],
+		expired: [unreadableQuarantine],
+	});
 	expect(out).toBe("; first: pid 7 mock-model not reaped");
 });
 
+test("summary names an expiration failure when it is the only failure", () => {
+	const out = firstFailure({
+		applied: [],
+		killed: [],
+		expired: [verdict("/w/held", "not-directory"), unreadableQuarantine],
+	});
+	expect(out).toBe("; first: /w/quarantine quarantine-read-failed");
+});
+
 test("summary names nothing when everything held", () => {
-	expect(firstFailure({ applied: [], killed: [] })).toBe("");
+	expect(firstFailure({ applied: [], killed: [], expired: [verdict("/w/held", "not-directory")] })).toBe("");
 });
 
 test("unremovable quarantine target fails with dir, errno and summary naming it", () => {
@@ -63,7 +82,7 @@ test("unremovable quarantine target fails with dir, errno and summary naming it"
 	const row = rows.find(entry => entry.event === "failure" && entry.dir === stuck);
 	expect(row?.reason).toBe("atomic-quarantine-failed");
 	expect(row?.error ?? "").toMatch(/EACCES/);
-	const summary = `scratch-reaper had 1 failed action(s)${firstFailure({ applied: result.applied, killed: result.killed })}`;
+	const summary = `scratch-reaper had 1 failed action(s)${firstFailure(result)}`;
 	expect(summary).toContain(stuck);
 	expect(summary).toContain("atomic-quarantine-failed");
 });
