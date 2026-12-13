@@ -1,0 +1,3 @@
+### Changed
+
+- The surfaces that refuse work before it starts now carry one shared remediation (DISKREMEDY1, ompkit-h3pto): "This host is at its disk floor; nothing was created. Do not free space by hand or release sbh ballast. Run the work on a remote worker (FULL_SUITE_REMOTE=1 or rch) or report the refusal with `sbh blame`; the kit's reaper reclaims owned scratch." `omp-kit land`, `scratch new --export`, `heavy`, and the pre-push disk gate used to say "Free disk (sbh)", "free N GiB", or "release scratch dirs", which read as an invitation to reclaim by hand; FoggyValley twice released sbh ballast after a land refusal. `omp-kit disk-admit` is unchanged and prints no remediation. Codes, exit statuses and JSON shapes are unchanged.

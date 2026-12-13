@@ -2,6 +2,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { DISK_RECOVERY_REMEDIATION } from "../../src/disk-admission.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { LAND_DEFAULT_TIMEOUT_MS, command, remoteHead, responseCode, scratch } from "./private-index-land.helpers.ts";
 import { exactParentRun, exactParentSetup, expectUnpublished, writeExactParentGate } from "./land-exact-parent.helpers.ts";
@@ -76,8 +77,19 @@ test("DISKADMIT1 exact-parent land refuses at forced low free before any ovnfs c
 			OMP_KIT_TEST_DISK_FREE_BYTES: "0", OMP_KIT_TEST_CASE_CWD: setup.work } });
 	expect(run.status, JSON.stringify(run.body)).not.toBe(0);
 	expect(responseCode(run.body)).toBe("DISK_ADMISSION_REFUSED");
+	// DISKREMEDY1 (ompkit-h3pto): the refusal must not read as an invitation to reclaim by hand.
+	expect(JSON.stringify(run.body)).toContain(DISK_RECOVERY_REMEDIATION);
 	// No checkout was ever asked for, and nothing was published.
 	expect(readFileSync(setup.calls, "utf8")).toBe("");
 	expect(remoteHead(setup.work)).toBe(setup.base);
 	expectUnpublished(setup, setup.reviewed);
+	// The other creator of large bytes carries the same shared text: `scratch new --export` in this same
+	// low-free environment refuses before creating a directory and repeats the one remediation verbatim.
+	const scratchRefused = command(setup.work, ["new", "--label", "diskremedy", "--export", setup.base], setup.hold,
+		{ amDir: setup.fakeBin, subcommand: "scratch", gitEnv: { ...setup.env, OMP_KIT_DISK_BURST_BYTES: String(5 * 1024 ** 3),
+			OMP_KIT_TEST_DISK_FREE_BYTES: "0", OMP_KIT_TEST_CASE_CWD: setup.work } });
+	expect(scratchRefused.status, JSON.stringify(scratchRefused.body)).not.toBe(0);
+	expect(responseCode(scratchRefused.body)).toBe("DISK_ADMISSION_REFUSED");
+	expect(JSON.stringify(scratchRefused.body)).toContain(DISK_RECOVERY_REMEDIATION);
+	expect(readdirSync(join(setup.work, "var", "agent-tmp")).filter(name => name.startsWith("diskremedy"))).toEqual([]);
 }, fixtureDeadlineS(300) * 1000);

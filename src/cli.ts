@@ -93,7 +93,7 @@ import { ccStateDir, scratchRetentionRoot, scratchRetentionWrites } from "./serv
 import { retainOmpSessions } from "./session-retain.ts";
 import { retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
 import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
-import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
+import { admitLargeByteWork, admitTrackedTree, DISK_RECOVERY_REMEDIATION } from "./disk-admission.ts";
 import { defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
 import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts";
 import type { ScratchReleaseOptions } from "./scratch.ts";
@@ -5063,9 +5063,7 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 			if (!admission.allowed)
 				return refusal(admission.code,
 					`scratch new --export refused before creating ${labelFlag}: ${admission.detail}; no scratch directory was created.`,
-					admission.code === "DISK_OBSERVER_UNAVAILABLE"
-						? "Free the volume (sbh) or retry when it can be inspected; nothing was created."
-						: "Free disk (sbh), release scratch dirs (omp-kit scratch release), or export into an existing scratch on a volume with room; nothing was created.");
+					`DISKREMEDY1: ${DISK_RECOVERY_REMEDIATION}`);
 		}
 		const created = createScratch(labelFlag, repo, { ...deps, callerSeat: () => callerSeat(deps.run) },
 			{ ...(typeof beadFlag === "string" ? { bead: beadFlag } : {}) }, true, undefined, printDir);

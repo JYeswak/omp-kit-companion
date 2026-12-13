@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, write
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { admitDiskWork, diskStage, runDiskStageTick, WRITER_WINDOW_MS } from "../../src/disk-stage.ts";
-import { admitLargeByteWork, admitTrackedTree, type DiskByteProbe } from "../../src/disk-admission.ts";
+import { admitLargeByteWork, admitTrackedTree, DISK_RECOVERY_REMEDIATION, type DiskByteProbe } from "../../src/disk-admission.ts";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 
@@ -344,6 +344,7 @@ test("DISKADMIT1 scratch new --export refuses with DISK_ADMISSION_REFUSED and cr
 	expect(refused.rc, new TextDecoder().decode(refused.stderr)).not.toBe(0);
 	expect(new TextDecoder().decode(refused.stdout)).toContain("DISK_ADMISSION_REFUSED");
 	expect(new TextDecoder().decode(refused.stdout)).toContain("no scratch directory was created");
+	expect(new TextDecoder().decode(refused.stdout)).toContain(DISK_RECOVERY_REMEDIATION);
 	expect(readdirSync(join(low.repo, "var", "agent-tmp"))).toEqual([]);
 	const control = scratchRepo("diskadmit-control", { OMP_KIT_TEST_DISK_FREE_BYTES: String(1024 ** 4) });
 	const admitted = scratchCli(control);

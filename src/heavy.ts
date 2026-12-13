@@ -12,6 +12,7 @@ import { run } from "./kitlib/run.ts";
 import type { RunTimings } from "./kitlib/run.ts";
 import { appendJsonl } from "./kitlib/jsonl.ts";
 import { admitDiskWork } from "./disk-stage.ts";
+import { DISK_RECOVERY_REMEDIATION } from "./disk-admission.ts";
 import { censusLoad, writeCensus } from "./load-doctor.ts";
 import type { LoadCensus, LoadJob } from "./load-doctor.ts";
 import labelBudgets from "../config/heavy-labels.json";
@@ -853,6 +854,7 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 			observer: "statfs", text: staged.code, timing: observerTiming(stageStarted, "statfs"),
 		});
 		process.stdout.write(`${staged.code}\n`);
+		process.stderr.write(`DISKREMEDY1: ${DISK_RECOVERY_REMEDIATION}\n`);
 		return staged.code === "DISK_OBSERVER_UNAVAILABLE" ? HEAVY_PREREQ_MISSING : 10;
 	}
 	const observerOverride = override as DiskObserver | undefined;
@@ -905,7 +907,7 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 	if (precheck.kind === "unavailable" || precheck.kind === "timeout") return refuseObserver(precheck);
 	// SAVEFIRST1: explicit statfs pressure is the physical floor, not retryable queue contention.
 	if (precheck.kind === "pressure" && observerOverride === "statfs") {
-		process.stderr.write(`heavy: REFUSED reason=DISK_BELOW_FLOOR need=${HEAVY_DISK_NEED} need_bytes=${HEAVY_DISK_NEED_BYTES} observer=statfs path=${cwd}: ${precheck.text}; free at least 10 GiB and retry; no command was run\n`);
+		process.stderr.write(`heavy: REFUSED reason=DISK_BELOW_FLOOR need=${HEAVY_DISK_NEED} need_bytes=${HEAVY_DISK_NEED_BYTES} observer=statfs path=${cwd}: ${precheck.text}; no command was run\nDISKREMEDY1: ${DISK_RECOVERY_REMEDIATION}\n`);
 		return 1;
 	}
 

@@ -13,6 +13,7 @@
 //   exit 2  usage.
 import { statfsSync } from "node:fs";
 import process from "node:process";
+import { DISK_RECOVERY_REMEDIATION } from "../src/disk-admission.ts";
 import { decideDiskPressure, HEAVY_DISK_NEED, HEAVY_DISK_NEED_BYTES, HEAVY_PREREQ_MISSING } from "../src/heavy.ts";
 import type { DiskCapacity } from "../src/heavy.ts";
 
@@ -31,12 +32,12 @@ try {
 } catch { /* unreadable: judged unavailable below */ }
 const verdict = decideDiskPressure(capacity, null);
 if (verdict.kind === "unavailable" || capacity === null) {
-	process.stderr.write(`FRESH-GATE: REFUSED reason=DISK_OBSERVER_UNAVAILABLE observer=statfs path=${dir}: cannot read free space, so the affected tests cannot be admitted; no test was skipped silently\n`);
+	process.stderr.write(`FRESH-GATE: REFUSED reason=DISK_OBSERVER_UNAVAILABLE observer=statfs path=${dir}: cannot read free space, so the affected tests cannot be admitted; no test was skipped silently\nDISKREMEDY1 ${DISK_RECOVERY_REMEDIATION}\n`);
 	process.exit(HEAVY_PREREQ_MISSING);
 }
 const gib = (bytes: number) => (bytes / 1024 ** 3).toFixed(1);
 if (verdict.kind === "pressure") {
-	process.stderr.write(`FRESH-GATE: REFUSED reason=DISK_BELOW_FLOOR need=${HEAVY_DISK_NEED} need_bytes=${HEAVY_DISK_NEED_BYTES} free_bytes=${capacity.freeBytes} observer=statfs path=${dir}: the affected tests need ${HEAVY_DISK_NEED} free and ${gib(capacity.freeBytes)} GiB is free; free ${gib(HEAVY_DISK_NEED_BYTES - capacity.freeBytes)} GiB (sbh waste management, ompkit-774u.15) and push again\n`);
+	process.stderr.write(`FRESH-GATE: REFUSED reason=DISK_BELOW_FLOOR need=${HEAVY_DISK_NEED} need_bytes=${HEAVY_DISK_NEED_BYTES} free_bytes=${capacity.freeBytes} observer=statfs path=${dir}: the affected tests need ${HEAVY_DISK_NEED} free and ${gib(capacity.freeBytes)} GiB is free\nDISKREMEDY1 ${DISK_RECOVERY_REMEDIATION}\n`);
 	process.exit(1);
 }
 process.stdout.write(`disk-floor: OK free_bytes=${capacity.freeBytes} need_bytes=${HEAVY_DISK_NEED_BYTES} observer=statfs path=${dir}\n`);

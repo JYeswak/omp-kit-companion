@@ -1,5 +1,5 @@
 import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { admitTrackedTree } from "./disk-admission.ts";
+import { admitTrackedTree, DISK_RECOVERY_REMEDIATION } from "./disk-admission.ts";
 import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
 import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
@@ -3428,7 +3428,7 @@ async function publishExactParentAttempt(
 	// through the one rule before `ovnfs new` writes the first byte.
 	const checkoutAdmission = admitTrackedTree(repo, candidate);
 	if (!checkoutAdmission.allowed)
-		return refused(checkoutAdmission.code, `The private checkout ${name} was not created: ${checkoutAdmission.detail}`, "Free disk (sbh) or land after freeing space; nothing was published.");
+		return refused(checkoutAdmission.code, `The private checkout ${name} was not created: ${checkoutAdmission.detail}`, `DISKREMEDY1: ${DISK_RECOVERY_REMEDIATION} Nothing was published.`);
 	const ovnfs = (args: string[]) => kitlibRun(["ovnfs", ...args], { cwd: repo, env: gitEnvironment(), deadline_s: 120, max_output_bytes: 64 * 1024 });
 	let checkout: string;
 	try {
