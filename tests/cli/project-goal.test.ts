@@ -115,33 +115,60 @@ goalTest("PROJECTGOAL1 a paused seat resumes, then sets the new goal", async (f)
 });
 
 goalTest("PROJECTGOAL1 goal text refusals: empty, over cap, and a line starting with /", async (f) => {
-	const before = readFileSync(f.sessionFile(f.directorBlock), "utf8");
-	const empty = await cli(f, ["project", "goal", "skillgrowth", "--set", "   ", "--apply", "--yes", "--json"]);
-	expect(empty.code).toBe(2);
-	expect(JSON.parse(empty.out).errors[0].code).toBe("PROJECT_GOAL_INVALID");
-	const slashed = await cli(f, ["project", "goal", "skillgrowth", "--set", "Legit line\n/goal drop", "--apply", "--yes", "--json"]);
-	expect(slashed.code).toBe(2);
-	expect(JSON.parse(slashed.out).errors[0].code).toBe("PROJECT_GOAL_INVALID");
-	const crSlashed = await cli(f, ["project", "goal", "skillgrowth", "--set", "Legit line\r/goal drop", "--apply", "--yes", "--json"]);
-	expect(crSlashed.code).toBe(2);
-	expect(JSON.parse(crSlashed.out).errors[0].code).toBe("PROJECT_GOAL_INVALID");
-	const indented = await cli(f, ["project", "goal", "skillgrowth", "--set", "Legit line\n   /goal drop", "--apply", "--yes", "--json"]);
-	expect(indented.code).toBe(2);
-	expect(JSON.parse(indented.out).errors[0].code).toBe("PROJECT_GOAL_INVALID");
+	const journal = f.sessionFile(f.directorBlock);
+	const before = readFileSync(journal, "utf8");
 	const nul = join(f.dir, "nul-goal.txt");
 	writeFileSync(nul, "Own skillgrowth: " + String.fromCharCode(0) + "land the queue");
-	const nulled = await cli(f, ["project", "goal", "skillgrowth", "--from-file", nul, "--apply", "--yes", "--json"]);
-	expect(nulled.code).toBe(2);
-	expect(JSON.parse(nulled.out).errors[0].code).toBe("PROJECT_GOAL_INVALID");
 	const big = join(f.dir, "big-goal.txt");
 	writeFileSync(big, "x".repeat(16 * 1024 + 1));
-	const capped = await cli(f, ["project", "goal", "skillgrowth", "--from-file", big, "--apply", "--yes", "--json"]);
-	expect(capped.code).toBe(2);
-	expect(JSON.parse(capped.out).errors[0].code).toBe("PROJECT_GOAL_INVALID");
-	const missing = await cli(f, ["project", "goal", "nosuch", "--set", "Something", "--apply", "--yes", "--json"]);
-	expect(missing.code).toBe(2);
-	expect(JSON.parse(missing.out).errors[0].code).toBe("PROJECT_SESSION_UNKNOWN");
-	expect(readFileSync(f.sessionFile(f.directorBlock), "utf8")).toBe(before);
+
+	const vectors = [
+		["blank", "skillgrowth", "--set", "   "],
+		["LF slash", "skillgrowth", "--set", "Legit line\n/goal drop"],
+		["CR slash", "skillgrowth", "--set", "Legit line\r/goal drop"],
+		["indented slash", "skillgrowth", "--set", "Legit line\n   /goal drop"],
+		["NUL file", "skillgrowth", "--from-file", nul],
+		["oversize file", "skillgrowth", "--from-file", big],
+		["unknown session", "nosuch", "--set", "Something"],
+	] as const;
+	const argv = vectors.map(([, session, flag, value]) =>
+		["project", "goal", session, flag, value, "--apply", "--yes", "--json"]);
+	// Keep the fixture HOME and output capture in one isolated child; each vector
+	// still goes through the public CLI parser and handler.
+	const entry = `
+import { readFileSync } from "node:fs";
+import { captureCli } from ${JSON.stringify(join(ROOT, "tests/cli/cli-bundle-fixture.ts"))};
+import { dispatchedPayloads } from ${JSON.stringify(join(ROOT, "tests/cli/project-add.helpers.ts"))};
+const journal = ${JSON.stringify(journal)};
+const before = readFileSync(journal, "utf8");
+const results = [];
+for (const args of ${JSON.stringify(argv)}) {
+	const result = await captureCli(args);
+	results.push({
+		...result,
+		journalUnchanged: readFileSync(journal, "utf8") === before,
+		dispatchCount: dispatchedPayloads({ dir: ${JSON.stringify(f.dir)} }).length,
+	});
+}
+console.log(JSON.stringify(results));
+`;
+	const batch = await run([process.execPath, "-e", entry], {
+		cwd: ROOT, env: f.env, deadline_s: fixtureDeadlineS(150), max_output_bytes: 1 << 20,
+	});
+	expect(batch.rc, decoder.decode(batch.stderr)).toBe(0);
+	const results = JSON.parse(decoder.decode(batch.stdout)) as {
+		code: number; stdout: string; stderr: string; journalUnchanged: boolean; dispatchCount: number;
+	}[];
+	expect(results).toHaveLength(vectors.length);
+	for (const [index, [name, session]] of vectors.entries()) {
+		const { code, stdout, stderr, journalUnchanged, dispatchCount } = results[index]!;
+		expect(code, `${name}: ${stdout}${stderr}`).toBe(2);
+		expect(JSON.parse(stdout).errors[0].code, name)
+			.toBe(session === "nosuch" ? "PROJECT_SESSION_UNKNOWN" : "PROJECT_GOAL_INVALID");
+		expect(dispatchCount, name).toBe(0);
+		expect(journalUnchanged, name).toBe(true);
+	}
+	expect(readFileSync(journal, "utf8")).toBe(before);
 });
 
 goalTest("PROJECTGOAL1 set unproven reports the partial state", async (f) => {
