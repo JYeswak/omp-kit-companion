@@ -466,9 +466,11 @@ function lockIdentity(path: string): { dev: number; ino: number } | null {
 	catch { return null; }
 }
 
-/** HEAVYLOCK1: the interleave point a test uses to force an order between a reclaim's re-read and its
- * removal. Production passes nothing, so the seam costs one undefined check. */
-export interface ReclaimSeam { beforeRemove?(): void | Promise<void> }
+/** Force the inspection and removal interleavings in tests without timing guesses. */
+export interface ReclaimSeam {
+	afterInspect?(): void;
+	beforeRemove?(): void | Promise<void>;
+}
 
 /** Serializes reclaimers with a kernel flock (kitlib `privateLock`: released by the kernel when the
  * holder dies, so it can never strand, unlike the lock it guards) and proves, immediately before
@@ -539,22 +541,33 @@ async function removeLockedPath(path: string, before: LockOwner, seam: ReclaimSe
 	});
 }
 
+/** The holder may remove or replace the mutex between stat and an unsuccessful owner read. Only
+ * ENOENT permits an immediate retry; a replacement is left for the next admission attempt. */
+function recheckUnownedLock(path: string, observed: { dev: number; ino: number }): LockVerdict {
+	try {
+		const current = lstatSync(path);
+		return current.dev === observed.dev && current.ino === observed.ino ? "unowned" : "owned";
+	} catch (error) { return errorCode(error) === "ENOENT" ? "absent" : "unowned"; }
+}
+
 /** Classifies a held lock, reclaiming only what incarnation proves dead. An empty or unreadable lock
  * has no provable holder: it is `unowned`, never reclaimed on age (age is not proof a writer is gone). */
 export async function reclaimStaleLock(path: string, seam: ReclaimSeam = {}): Promise<LockVerdict> {
 	let info;
-	try { info = lstatSync(path); } catch { return "absent"; }
+	try { info = lstatSync(path); }
+	catch (error) { return errorCode(error) === "ENOENT" ? "absent" : "unowned"; }
 	if (info.isSymbolicLink()) return "unowned";
+	seam.afterInspect?.();
 	const owner = readLockOwner(path);
 	if (owner) {
 		if (!isDead(await probeIncarnation({ pid: owner.pid, start: owner.process_start }))) return "owned";
 		return removeLockedPath(path, owner, seam);
 	}
-	if (!info.isDirectory()) return "unowned";
+	if (!info.isDirectory()) return recheckUnownedLock(path, info);
 	let entries: string[];
-	try { entries = readdirSync(path); } catch { return "unowned"; }
+	try { entries = readdirSync(path); } catch { return recheckUnownedLock(path, info); }
 	const names = stagedOwnerNames(entries);
-	if (names === null) return "unowned";
+	if (names === null) return recheckUnownedLock(path, info);
 	return reclaimStagedOwners(path, names, seam);
 }
 

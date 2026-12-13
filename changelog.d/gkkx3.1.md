@@ -1,0 +1,1 @@
+- Heavy-work admission retries when another process releases the queue lock during the owner check. A lock that still exists without a readable owner continues to block admission.

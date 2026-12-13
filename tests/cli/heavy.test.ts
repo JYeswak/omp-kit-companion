@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import process from "node:process";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp";
@@ -96,6 +96,25 @@ test("HEAVYLOCK1: a reclaim cannot remove a holder that linked in behind it", as
 	expect(observed).toEqual(["owned"]);
 	expect(verdict).toBe("owned");
 	expect(readFileSync(mutex, "utf8")).toBe(liveOwner);
+}, fixtureDeadlineS() * 1000);
+
+test("HEAVYRELEASEEDGE1: a released mutex permits retry; malformed and replaced mutexes still fence", async () => {
+	const root = fixture();
+	const live = await incarnation(process.pid);
+	if (live === null) throw new Error("the test process is not listed by ps");
+	const owner = JSON.stringify({ pid: live.pid, process_start: live.start });
+	const mutex = strandedMutex(root, { "owner.json": owner });
+	expect(await reclaimStaleLock(mutex, { afterInspect: () => rmSync(mutex, { recursive: true }) })).toBe("absent");
+	writeFileSync(mutex, owner);
+	expect(await reclaimStaleLock(mutex, { afterInspect: () => rmSync(mutex) })).toBe("absent");
+
+	writeFileSync(mutex, owner);
+	expect(await reclaimStaleLock(mutex, { afterInspect: () => {
+		renameSync(mutex, `${mutex}.released`);
+		writeFileSync(mutex, "unreadable replacement");
+	} })).toBe("owned");
+	expect(readFileSync(mutex, "utf8")).toBe("unreadable replacement");
+	expect(await reclaimStaleLock(mutex)).toBe("unowned");
 }, fixtureDeadlineS() * 1000);
 
 test("HEAVYLOCK1: a dead owner is reclaimed in either shape, a live one in neither", async () => {
