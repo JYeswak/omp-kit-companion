@@ -2623,8 +2623,18 @@ function parentAdmission(repo: string, base: string, startedAt: number): {
 	return { readable: true, deadlineAt: Number.isSafeInteger(requested) && requested > 0 ? Math.min(limit, startedAt + requested * 1000) : limit };
 }
 
-function admissionDeadlineRefused(candidate: string): CliResult {
-	return refused("LAND_PUBLICATION_REFUSED", `Bounded admission did not finish for ${candidate} within the admission budget`, "Inspect the timed-out admission check before retrying. No candidate was published.");
+type AdmissionTimeout = { step: "parent_policy" | "parent_export" } | {
+	step: "parent_gate";
+	last_observed_stage: string | null;
+	matching_terminal_seen: boolean;
+	child_timed_out: boolean;
+	child_elapsed_ms: number;
+	parent_cleanup_ms: number;
+};
+
+function admissionDeadlineRefused(candidate: string, progress: AdmissionTimeout): CliResult {
+	const outcome = refused("LAND_PUBLICATION_REFUSED", `Bounded admission did not finish for ${candidate} within the admission budget`, "Inspect the timed-out admission check before retrying. No candidate was published.");
+	return { ...outcome, data: { ...outcome.data, admission_timeout: progress } };
 }
 
 function admissionRemaining(deadlineAt: number): number {
@@ -2756,7 +2766,7 @@ function landGateVerdictStore(repo: string): string | null {
 export async function exactParentCandidateGate(
 	repo: string, candidate: string, base: string, policy = parentAdmission(repo, base, performance.now()),
 ): Promise<CliResult | null> {
-	if (!policy.readable) return admissionDeadlineRefused(candidate);
+	if (!policy.readable) return admissionDeadlineRefused(candidate, { step: "parent_policy" });
 	const deadlineAt = policy.deadlineAt;
 	// GATEVERDICT1: opt-in until the reuse share is measured (OMP_KIT_LAND_GATE_VERDICT=on). A hit means the
 	// same gate, on the same judging closure, already judged this exact candidate against this exact base.
@@ -2775,12 +2785,12 @@ export async function exactParentCandidateGate(
 	if (policy.timing !== undefined) policy.timing.parent_export = performance.now() - exportStarted;
 	if (deadlineAt !== undefined && admissionRemaining(deadlineAt) === 0) {
 		if (parent !== null && parent !== "absent") parent.cleanup();
-		return admissionDeadlineRefused(candidate);
+		return admissionDeadlineRefused(candidate, { step: "parent_export" });
 	}
 	if (parent === null)
 		return refused("LAND_PUBLICATION_REFUSED", `The parent's scripts/fresh-gate.sh could not be exported from ${base}, so the exact candidate ${candidate} was not gated`, "Restore the repository or the disk and retry; the canonical working tree's gate is never a substitute, and nothing was created or published.");
 	if (parent === "absent") {
-		if (deadlineAt !== undefined) return admissionDeadlineRefused(candidate);
+		if (deadlineAt !== undefined) return admissionDeadlineRefused(candidate, { step: "parent_export" });
 		if (!existsSync(join(repo, "scripts", "fresh-gate.sh"))) return null;
 	}
 	const raw = process.env[LAND_EXACT_GATE_DEADLINE_ENV];
@@ -2788,6 +2798,7 @@ export async function exactParentCandidateGate(
 	const legacyDeadline = Number.isSafeInteger(parsed) ? Math.min(7200, Math.max(1, parsed)) : 2400;
 	const deadlineS = deadlineAt === undefined ? legacyDeadline : admissionRemaining(deadlineAt);
 	let run: RunResult;
+	let cleanupMs = 0;
 	const gateStarted = performance.now();
 	try {
 		// UNQUALIFIED (load put a file-budget measurement outside its envelope) is the one verdict a quieter machine decides:
@@ -2797,18 +2808,35 @@ export async function exactParentCandidateGate(
 		// land-gate runs from every other caller of fresh-gate.sh without guessing from timing.
 		const env = { ...gitEnvironment(), OMP_KIT_LAND_GATE_ORIGIN: "land", FRESH_GATE_QUIET_WAIT_S: deadlineAt === undefined ? String(Math.max(0, deadlineS - 600)) : "0", ...(parent === "absent" ? {} : { FRESH_GATE_REPO: repo }) };
 		const mode = deadlineAt === undefined ? [] : ["--admission"];
-		if (deadlineS === 0) return admissionDeadlineRefused(candidate);
+		if (deadlineS === 0) return admissionDeadlineRefused(candidate, { step: "parent_export" });
 		run = await kitlibRun(["sh", "scripts/fresh-gate.sh", ...mode, "--commit", candidate, "--base", base], { cwd: parent === "absent" ? repo : parent.cwd, env, deadline_s: deadlineS, max_output_bytes: 8 * 1024 * 1024 });
 	} catch (error) {
 		return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} could not be gated: ${error instanceof Error ? error.message : String(error)}`, "Repair scripts/fresh-gate.sh or the host and retry; nothing was created or published.");
 	} finally {
-		if (policy.timing !== undefined) policy.timing.admission = performance.now() - gateStarted;
+		const cleanupStarted = performance.now();
+		if (policy.timing !== undefined) policy.timing.admission = cleanupStarted - gateStarted;
 		if (parent !== "absent") parent.cleanup();
+		cleanupMs = performance.now() - cleanupStarted;
 	}
 	const decoder = new TextDecoder();
-	const lines = `${decoder.decode(run.stdout)}\n${decoder.decode(run.stderr)}`.split("\n");
+	const stdout = decoder.decode(run.stdout);
+	if (deadlineAt !== undefined && (run.timed_out || admissionRemaining(deadlineAt) === 0)) {
+		// Bounded producer output is progress only, not an admission verdict.
+		const complete = run.truncated || run.total_truncated ? [] : stdout.split("\n");
+		complete.pop(); // Ignore a partial last line, or a final newline.
+		const stage = /^== (manifest|file-budget-policy|cli-compile|cli-boot|notes|readme|staged)$/;
+		const terminal = `FRESH-GATE: ADMISSION PASS commit=${candidate} base=${base}`;
+		return admissionDeadlineRefused(candidate, {
+			step: "parent_gate",
+			last_observed_stage: complete.findLast(line => stage.test(line))?.slice(3) ?? null,
+			matching_terminal_seen: complete.includes(terminal),
+			child_timed_out: run.timed_out,
+			child_elapsed_ms: run.elapsed_s * 1000,
+			parent_cleanup_ms: cleanupMs,
+		});
+	}
+	const lines = `${stdout}\n${decoder.decode(run.stderr)}`.split("\n");
 	if (deadlineAt !== undefined) {
-		if (run.timed_out || admissionRemaining(deadlineAt) === 0) return admissionDeadlineRefused(candidate);
 		const terminal = lines.filter((line) => /^FRESH-GATE: (?:ADMISSION|GREEN|RED|REFUSED|UNQUALIFIED|UNJUDGED)\b/.test(line));
 		if (run.rc === 0 && !run.killed && !run.truncated && !run.total_truncated &&
 			terminal.length === 1 && terminal[0] === `FRESH-GATE: ADMISSION PASS commit=${candidate} base=${base}`) return null;
