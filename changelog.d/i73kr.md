@@ -1,0 +1,1 @@
+- Fast CI shards start alongside OMP version validation and install the certified version pinned in their own checkout. CI still fails if version validation does not pass.

@@ -9,7 +9,7 @@ ROOT=$(CDPATH='' cd -- "$HERE/../.." && pwd)
 . "$ROOT/scripts/kitlib-tmp.sh"
 kitlib_tmp TMP ci-concurrency-test || exit 1
 bun --no-env-file --config=/dev/null run - "$ROOT" "$TMP" <<'JS'
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 const { runFixture } = await import(join(process.argv[2], "tests/cli/fixture-process.ts"));
@@ -290,6 +290,49 @@ function runLintJoin(event_name, outcomes = {}) {
     [name, String(evaluate(expression, { github, needs }))]));
   return runFixture(["bash", "-c", joinStep.run], { cwd: root, env: { ...process.env, ...env } });
 }
+function assertFastPin(fast) {
+  const resolver = ci.jobs["resolve-omp-versions"];
+  assert.ok(!parents(fast).includes("resolve-omp-versions"), "fast shards are still waiting for resolution");
+  assert.equal(fast.steps[0].with.ref, resolver.steps[0].with.ref, "different pin source on a workflow call");
+  const provision = fast.steps.find(step => step.name === "Provision the pinned tools and containment together");
+  const script = provision.run.replaceAll("${{ matrix.shard == 1 }}", "false");
+  const cwd = join(tmp, "fast-pin");
+  const scripts = join(cwd, "scripts");
+  mkdirSync(scripts, { recursive: true });
+  // Replace only the effectful boundary: no installers, network or other jobs run in this fixture.
+  writeFileSync(join(scripts, "ci-prep-parallel.sh"), 'printf "install:%s\\n" "$OMP_VERSION"\n');
+  const run = () => runFixture(["bash", "-c", script], { cwd, env: { ...process.env, OMP_VERSION: "0.0.1" } });
+  const compatibility = join(scripts, "omp-compat.json");
+  writeFileSync(compatibility, JSON.stringify({ minimum: "8.0.0", certified: "9.8.7" }));
+  const success = run();
+  assert.equal(success.rc, 0, new TextDecoder().decode(success.stderr));
+  assert.equal(new TextDecoder().decode(success.stdout), "install:9.8.7\n");
+  for (const json of ['{"minimum":"8.0.0"}', '{"certified":"latest"}', '{"certified":9}', "{"]) {
+    writeFileSync(compatibility, json);
+    const refused = run();
+    assert.ok(refused.rc !== null && refused.rc !== 0, `bad pin reached provisioning: ${json}`);
+    assert.equal(refused.stdout.length, 0, `bad pin invoked provisioning: ${json}`);
+  }
+}
+check("CIRESOLVEREDGE1 shards take their exact checkout's pin before invoking provisioning", () => {
+  assertFastPin(ci.jobs["fast-tests"]);
+});
+check("CIRESOLVEREDGE1 planted resolver edge and wrong pin both fail the consumer contract", () => {
+  const fast = structuredClone(ci.jobs["fast-tests"]);
+  assert.throws(() => assertFastPin({ ...fast, needs: "resolve-omp-versions" }), /waiting for resolution/);
+  const provision = fast.steps.find(step => step.name === "Provision the pinned tools and containment together");
+  provision.run = provision.run.replace(".certified | strings", ".minimum | strings");
+  assert.throws(() => assertFastPin(fast), /install:9\.8\.7/);
+});
+check("CIRESOLVEREDGE1 required join reports RED even when a fast shard passed without the resolver", () => {
+  for (const event of ["pull_request", "push", "workflow_dispatch"]) {
+    for (const state of ["", "failure", "cancelled", "skipped"]) {
+      const result = runLintJoin(event, { "resolve-omp-versions": state });
+      assert.equal(result.rc, 1, `${event}: resolver ${state || "missing"} must refuse`);
+      assert.match(new TextDecoder().decode(result.stderr), /OMP resolver result:/);
+    }
+  }
+});
 check("FASTLINT1 runs one independent public job only on PR and push", () => {
   const fastLint = ci.jobs["fast-lint"];
   assert.ok(fastLint, "fast lint lane is missing");

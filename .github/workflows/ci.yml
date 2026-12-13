@@ -175,8 +175,9 @@ jobs:
     # The push/PR fast lane: every short test (not in .long), sharded 5 ways and
     # balanced by measured ms so each leg lands near 175 s of tests. mac-service
     # contracts moved to ci-long.yml; the macOS service leg no longer runs here.
+    # The shard installs its checkout's certified pin while the resolver validates
+    # published pins and plans the full matrix. The required join still needs both.
     if: github.event.repository.private == false
-    needs: resolve-omp-versions
     strategy:
       fail-fast: false
       matrix:
@@ -201,9 +202,14 @@ jobs:
       # they run together and the join holds the lane until both pass. Either branch failing stops the job
       # with that side named, before test selection, the manifest and the quarantine run.
       - name: Provision the pinned tools and containment together
-        env:
-          OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
         run: |
+          set -euo pipefail
+          OMP_VERSION="$(jq -er '.certified | strings' scripts/omp-compat.json)"
+          if [[ ! "$OMP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid certified OMP pin in scripts/omp-compat.json" >&2
+            exit 1
+          fi
+          export OMP_VERSION
           # decision: keep the TypeScript ratchet advisory on shard 1 and overlap provisioning; reason: it uses the locally installed locked compiler and is outside the required test gate; who: PeachLeopard; when: 2026-12-12
           set --
           if [[ "${{ matrix.shard == 1 }}" == true ]]; then
@@ -507,7 +513,7 @@ jobs:
         run: sh checkers/check-shipped-config.sh .
   cli-contracts:
     name: cli-contracts (${{ matrix.os }})
-    if: ${{ always() && github.event.repository.private == false && needs.resolve-omp-versions.result == 'success' }}
+    if: ${{ always() && github.event.repository.private == false }}
     needs: [resolve-omp-versions, stock-extensions, fresh-gate-contract, fast-tests, fast-lint, ladder, cli-contracts-suites]
     strategy:
       fail-fast: false
@@ -519,6 +525,7 @@ jobs:
     steps:
       - name: Require the fast lane (push/PR) or the full matrix to pass
         env:
+          RESOLVER_RESULT: ${{ needs.resolve-omp-versions.result }}
           FAST_EVENT: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
           SUITES_RESULT: ${{ needs.cli-contracts-suites.result }}
           STOCK_EXTENSIONS_RESULT: ${{ needs.stock-extensions.result }}
@@ -534,7 +541,8 @@ jobs:
             expected_lint=success
             expected_full=skipped
           fi
-          for row in "stock extensions:$STOCK_EXTENSIONS_RESULT:success" \
+          for row in "OMP resolver:$RESOLVER_RESULT:success" \
+                     "stock extensions:$STOCK_EXTENSIONS_RESULT:success" \
                      "fresh gate:$FRESH_GATE_RESULT:success" "fast tests:$FAST_TESTS_RESULT:success" \
                      "fast lint:$FAST_LINT_RESULT:$expected_lint" "ladder:$LADDER_RESULT:$expected_full" \
                      "CLI contract suites:$SUITES_RESULT:$expected_full"; do
