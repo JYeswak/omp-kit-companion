@@ -106,14 +106,15 @@ BOARD_EXPORTS=$(board_projection) || exit 4
 if [ -z "$KIT_ROOT" ]; then
 	KIT_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P) || fail "cannot resolve kit root"
 fi
-SHIM="$KIT_ROOT/scripts/br-shim.sh"
-if [ ! -f "$SHIM" ]; then
-	fail "br shim missing at $SHIM"
-fi
-BINDIR="${HOME:-}/.local/share/omp-kit/agent-bin"
 if [ -z "${HOME:-}" ] || [ "$HOME" = "/" ]; then
-	fail "HOME is unset or root; refusing to install the pane shim"
+	fail "HOME is unset or root; refusing to use the pane shim"
 fi
+DATA_HOME="${XDG_DATA_HOME:-"$HOME/.local/share"}"
+case "$DATA_HOME" in
+	/*) ;;
+	*) fail "XDG_DATA_HOME must be absolute" ;;
+esac
+BINDIR="$DATA_HOME/omp-kit/agent-bin"
 command -v python3 >/dev/null 2>&1 || fail "ACTOR_SOURCE_UNAVAILABLE python3 is required"
 projection=$(python3 - "$AGENT" "$PROJECT" "$BINDIR" <<'PY'
 from __future__ import annotations
@@ -250,11 +251,24 @@ print(f'export PATH={shlex.quote(bindir)}:"$PATH"')
 print("# native actor source: " + json.dumps(provenance, ensure_ascii=True, sort_keys=True))
 PY
 ) || exit 4
-mkdir -p "$BINDIR" || fail "cannot create $BINDIR"
-ln -sf "$SHIM" "$BINDIR/br" || fail "cannot link the br shim"
-if [ ! -x "$BINDIR/br" ]; then
-	fail "pane shim is not executable at $BINDIR/br"
-fi
+# Launch never replaces the global tracker shim, even with an explicit KIT_ROOT.
+# pysafe: the candidate path is passed as argv; this code does not read stdin.
+python3 -I -c '
+import os, pathlib, sys
+link = pathlib.Path(sys.argv[1])
+try:
+    shim = link.resolve(strict=True)
+    release = shim.parent.parent
+    launcher = release / "bin" / "omp-kit"
+    stable = release.parent.parent / "bin" / "omp-kit"
+    verified = (link.is_symlink() and shim == release / "scripts" / "br-shim.sh"
+                and release.parent.name == "releases" and os.access(shim, os.X_OK)
+                and (release / "release-manifest.json").is_file()
+                and stable.resolve(strict=True) == launcher)
+except OSError:
+    verified = False
+sys.exit(0 if verified else 1)
+' "$BINDIR/br" || fail "pane shim does not match the active Kit release; use the release installer"
 if ! PATH="$BINDIR:$PATH" command -v br >/dev/null 2>&1; then
 	fail "shim not first on PATH after install"
 fi

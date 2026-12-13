@@ -194,7 +194,7 @@ function installArgs(name: string): { home: string; prefix: string; command: str
 	const prefix = join(home, ".local", "opt", "omp-kit");
 	return { home, prefix, command: ["sh", join(repo, "installer", "install.sh"), "--version", "1.2.3",
 		"--index", indexPath, "--offline", join(output, asset.filename), "--prefix", prefix],
-	options: { cwd: output, env: { ...process.env, PATH: authorityPath, HOME: home, TMPDIR: output, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "" } } };
+	options: { cwd: output, env: { ...process.env, PATH: authorityPath, HOME: home, XDG_DATA_HOME: join(home, ".local", "share"), TMPDIR: output, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "" } } };
 }
 async function installCandidate(name: string): Promise<Candidate> {
 	const { home, prefix, command, options } = installArgs(name);
@@ -208,7 +208,7 @@ async function run(command: string[], options: { cwd: string; env: Record<string
 	return { exitCode: child.exitCode, stdout: child.stdout.toString(), stderr: child.stderr.toString() };
 }
 function candidateEnv(home: string, extra: Record<string, string> = {}): Record<string, string | undefined> {
-	return { ...process.env, ...nativeCacheEnv, HOME: home, XDG_STATE_HOME: join(home, "xdg-state"),
+	return { ...process.env, ...nativeCacheEnv, HOME: home, XDG_DATA_HOME: join(home, ".local", "share"), XDG_STATE_HOME: join(home, "xdg-state"),
 		XDG_CACHE_HOME: join(home, "xdg-cache"), TMPDIR: output,
 		OMP_KIT_CASE_CWD: caseCwd, OMP_KIT_TEST_WORK_ROOT: output,
 		OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "", ...extra };

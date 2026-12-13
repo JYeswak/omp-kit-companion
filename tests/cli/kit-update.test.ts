@@ -351,6 +351,78 @@ test("OUTSIDERDOCS1: a missing --archive path is refused naming the path", async
  expect(await planKitUpdate(input(ctx))).toMatchObject({ exitCode: 0, status: "UPDATE_AVAILABLE", provenance: "INTEGRITY_ONLY" });
 }));
 
+function includeReleasedShim(ctx: Parameters<typeof input>[0]): void {
+ const scripts = ["br-shim.sh", "br-shim-reservations.py", "install-agent-bin.sh"].map(file => ({
+  name: `scripts/${file}`, bytes: readFileSync(join(repoRoot, "scripts", file)),
+ }));
+ const executable = binary(ctx.nextVersion, ctx.platform);
+ const extra = [...ctx.contractFiles, ...scripts];
+ const included = manifest(ctx.nextVersion, executable, extra);
+ const archive = tar([{ name: "bin/omp-kit", bytes: executable }, ...extra, { name: "release-manifest.json", bytes: included }]);
+ const index = JSON.parse(readFileSync(ctx.indexPath, "utf8"));
+ const asset = Object.values(index.assets)[0] as { sha256: string; manifest_sha256: string };
+ asset.sha256 = sha(archive);
+ asset.manifest_sha256 = sha(included);
+ writeFileSync(ctx.archivePath, archive);
+ writeFileSync(ctx.indexPath, JSON.stringify(index));
+}
+
+test("SHIMREL1 update and undo bind the release shim and reject a changed link", async () => fixture(async ctx => {
+ includeReleasedShim(ctx);
+ const link = join(ctx.home, ".local", "share", "omp-kit", "agent-bin", "br");
+ mkdirSync(dirname(link), { recursive: true });
+ const before = join(ctx.prefix, "releases", ctx.currentVersion, "scripts", "br-shim.sh");
+ mkdirSync(dirname(before), { recursive: true });
+ writeFileSync(before, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+ symlinkSync(before, link);
+ const planned = await planKitUpdate(input(ctx));
+ if (planned.status !== "UPDATE_AVAILABLE") throw new Error("fixture plan rejected");
+ const result = await applyKitUpdate(planned);
+ expect(result.status).toBe("PARTIAL"); // This signed fixture keeps the existing RED postcheck.
+ const after = join(ctx.prefix, "releases", ctx.nextVersion, "scripts", "br-shim.sh");
+ const launcher = join(ctx.prefix, "bin", "omp-kit");
+ expect(readlinkSync(link)).toBe(after);
+ expect(readlinkSync(launcher)).toBe(`../releases/${ctx.nextVersion}/bin/omp-kit`);
+ if (result.receiptId === null) throw new Error("fixture update did not record a receipt");
+ const request = { prefix: ctx.prefix, stateRoot: ctx.stateRoot, receiptId: result.receiptId };
+ rmSync(link);
+ symlinkSync(before, link);
+ expect(() => undoKitUpdate(request)).toThrow("POSTIMAGE_CHANGED");
+ expect(readlinkSync(launcher)).toBe(`../releases/${ctx.nextVersion}/bin/omp-kit`);
+ expect(inspectPendingKitUpdate(ctx.stateRoot)?.id).toBe(request.receiptId);
+ rmSync(link);
+ symlinkSync(after, link);
+ expect(undoKitUpdate(request)).toMatchObject({ status: "RESTORED", updatePending: false });
+ expect(readlinkSync(link)).toBe(before);
+ expect(readlinkSync(launcher)).toBe(`../releases/${ctx.currentVersion}/bin/omp-kit`);
+}, { standardPrefix: true }));
+
+test("SHIMREL1 a non-link shim path refuses before moving the launcher", async () => fixture(async ctx => {
+ includeReleasedShim(ctx);
+ const path = join(ctx.home, ".local", "share", "omp-kit", "agent-bin", "br");
+ mkdirSync(dirname(path), { recursive: true });
+ writeFileSync(path, "operator-owned");
+ const planned = await planKitUpdate(input(ctx));
+ if (planned.status !== "UPDATE_AVAILABLE") throw new Error("fixture plan rejected");
+ await expect(applyKitUpdate(planned)).rejects.toThrow("KIT_SHIM_NOT_LINK");
+ expect(readFileSync(path, "utf8")).toBe("operator-owned");
+ expect(readlinkSync(join(ctx.prefix, "bin", "omp-kit"))).toBe(`../releases/${ctx.currentVersion}/bin/omp-kit`);
+ expect(inspectPendingKitUpdate(ctx.stateRoot)).toBeNull();
+ expect(existsSync(join(ctx.prefix, "releases", ctx.nextVersion))).toBe(false);
+}, { standardPrefix: true }));
+
+test("SHIMREL1 side-by-side update leaves the pane shim alone", async () => fixture(async ctx => {
+ includeReleasedShim(ctx);
+ const path = join(ctx.home, ".local", "share", "omp-kit", "agent-bin", "br");
+ mkdirSync(dirname(path), { recursive: true });
+ writeFileSync(path, "operator-owned");
+ const planned = await planKitUpdate(input(ctx));
+ if (planned.status !== "UPDATE_AVAILABLE") throw new Error("fixture plan rejected");
+ const result = await applyKitUpdate(planned);
+ expect(result.activeVersion).toBe(ctx.nextVersion);
+ expect(readFileSync(path, "utf8")).toBe("operator-owned");
+}));
+
 // A failed matcher/live post-check stays RED even when guarded compensation restores the prior link.
 test("verified archive activates one symlink, retains old release and leaves failed live check pending", async () => fixture(async ctx => {
  const planned = await planKitUpdate(input(ctx));
