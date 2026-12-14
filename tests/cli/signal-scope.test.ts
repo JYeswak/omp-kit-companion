@@ -69,3 +69,20 @@ test("SIGNALWIRE1: a seat behind the journal is DEGRADED and named", () => {
 	expect(finding.evidence!.behind).toEqual(["TealPuma"]);
 	expect(finding.reason).toContain("0.2.198");
 });
+
+test("SIGNALWIRE1 planted: a receipt naming a seat that is not in the liveset never appears as a live row", () => {
+	const finding = inspectSignalScope(io({
+		receipts: () => [
+			{ seat: "FoggyTower", runningVersion: JOURNAL, activeVersion: JOURNAL, status: "UPDATED", relink: "APPLIED" },
+			// A receipt for a seat the liveset does not list: it must not create a row, and must not count current.
+			{ seat: "Ghost", runningVersion: JOURNAL, activeVersion: JOURNAL, status: "UPDATED", relink: "APPLIED" },
+		],
+	}));
+	const seats = finding.evidence!.seats as { seat: string }[];
+	expect(seats.map((row) => row.seat)).toEqual(["FoggyTower", "TealPuma"]);
+	expect(finding.evidence!.current).toEqual(["FoggyTower"]);
+	// The control: with the Ghost receipt removed the same row set and the same currency hold.
+	const control = inspectSignalScope(io({}));
+	expect((control.evidence!.seats as { seat: string }[]).map((row) => row.seat)).toEqual(["FoggyTower", "TealPuma"]);
+	expect(control.evidence!.current).toEqual(["FoggyTower"]);
+});
