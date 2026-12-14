@@ -20,12 +20,12 @@ export type SeatActivity = "idle" | "busy" | "paused";
 
 export interface SeatInput {
 	seat: string;
-	/** The release commit the seat's running binary reports, or null when unreadable. */
-	runningSha: string | null;
-	/** The release commit the seat's installed hook chain belongs to, or null when unreadable. */
-	hookSha: string | null;
-	/** The release commit the journal says is current, or null when the journal has no binding. */
-	journalSha: string | null;
+	/** The kit bytes the seat is running (release version or commit), or null when unreadable. */
+	runningBytes: string | null;
+	/** The kit bytes the seat's installed hook chain belongs to, or null when unreadable. */
+	hookBytes: string | null;
+	/** The kit bytes the release journal says are current, or null when it has no binding. */
+	journalBytes: string | null;
 	activity: SeatActivity;
 }
 
@@ -33,7 +33,7 @@ export interface SeatRow {
 	seat: string;
 	state: SeatState;
 	activity: SeatActivity;
-	/** The journal-bound release commit, or the literal UNKNOWN. */
+	/** The journal-bound kit bytes, or the literal UNKNOWN. */
 	bytes: string;
 	current: boolean;
 }
@@ -76,11 +76,11 @@ const HOUR_MS = 60 * 60 * 1000;
 
 /** A seat is current only when running and hook bytes are both the journal's release. */
 export function classifySeat(seat: SeatInput): SeatRow {
-	const bytes = seat.journalSha ?? "UNKNOWN";
+	const bytes = seat.journalBytes ?? "UNKNOWN";
 	const base = { seat: seat.seat, activity: seat.activity, bytes };
-	if (seat.journalSha === null || seat.runningSha === null) return { ...base, state: "UNKNOWN", current: false };
-	if (seat.runningSha !== seat.journalSha) return { ...base, state: "STALE", current: false };
-	if (seat.hookSha === null || seat.hookSha !== seat.journalSha) return { ...base, state: "HOOKS_FAILED", current: false };
+	if (seat.journalBytes === null || seat.runningBytes === null) return { ...base, state: "UNKNOWN", current: false };
+	if (seat.runningBytes !== seat.journalBytes) return { ...base, state: "STALE", current: false };
+	if (seat.hookBytes === null || seat.hookBytes !== seat.journalBytes) return { ...base, state: "HOOKS_FAILED", current: false };
 	return { ...base, state: "CORE_INSTALLED", current: true };
 }
 
@@ -138,4 +138,53 @@ export function renderSignal(view: SignalView): string {
 	for (const row of view.seats) lines.push(`${row.seat}\t${row.state}\t${row.activity}\t${row.bytes}`);
 	lines.push(`current=${view.current.length} of ${view.seats.length}`);
 	return lines.join("\n") + "\n";
+}
+
+/**
+ * The native update receipt shape (`~/.local/state/omp-kit/kit-update-job-*.json`): what a seat's launcher
+ * recorded about the kit it installed, and whether the hook chain was relinked to it. `relink` is how the
+ * view distinguishes a seat whose core bytes are current but whose hooks are not.
+ */
+export interface UpdateReceipt {
+	activeVersion: string | null;
+	status: string;
+	relink?: string | null;
+	targetVersion?: string | null;
+}
+
+export interface SeatReceipt {
+	seat: string;
+	activity: SeatActivity;
+	receipt: UpdateReceipt;
+}
+
+/**
+ * Bind each seat's receipt to the journal's release bytes. A receipt with no `activeVersion`, or a journal
+ * with no binding, is UNKNOWN rather than a green: the view never invents currency it cannot read.
+ * `relink` is the only evidence that the hook chain belongs to the installed bytes; anything but APPLIED
+ * is HOOKS_FAILED, which is exactly the state that let a stale chain run beside a new binary.
+ */
+export function seatsFromReceipts(rows: readonly SeatReceipt[], journalBytes: string | null): SeatInput[] {
+	return rows.map((row) => ({
+		seat: row.seat,
+		activity: row.activity,
+		runningBytes: row.receipt.activeVersion ?? null,
+		hookBytes: row.receipt.relink === "APPLIED" ? (row.receipt.activeVersion ?? null) : null,
+		journalBytes,
+	}));
+}
+
+/** The liveset's live rows (`~/.config/omp-kit/fleet-liveset.v1.json`): the seats that must be current. */
+export interface LivesetRow {
+	agent?: string;
+	seat?: string;
+	project?: string;
+	live?: boolean;
+}
+
+export function livesetSeats(rows: readonly LivesetRow[]): string[] {
+	return rows
+		.filter((row) => row.live !== false)
+		.map((row) => row.agent ?? row.seat ?? "")
+		.filter((name) => name.length > 0);
 }
