@@ -94,4 +94,18 @@ describe("canary receipt", () => {
 			expect(() => canaryReceiptPath(s.root, "1.2")).toThrow("KIT_CANARY_IDENTITY_INVALID");
 		} finally { s.cleanup(); }
 	});
+
+	test("planted: an older observation never replaces a newer pass, and a newer one does", () => {
+		const s = scratch();
+		try {
+			const newer = writeCanaryPass(s.root, VERSION, observation({ activationId: "act-new" }), 9_000);
+			const older = writeCanaryPass(s.root, VERSION, observation({ activationId: "act-old" }), 1_000);
+			expect(older.activationId).toBe("act-new");
+			expect(readCanaryPass(s.root, VERSION, MANIFEST, BUNDLE)).toMatchObject({ activationId: "act-new", passedAtMs: 9_000 });
+			const newest = writeCanaryPass(s.root, VERSION, observation({ activationId: "act-newest" }), 10_000);
+			expect(newest.activationId).toBe("act-newest");
+			expect(readCanaryPass(s.root, VERSION, MANIFEST, BUNDLE)).toMatchObject({ activationId: "act-newest", passedAtMs: 10_000 });
+			expect(newer.passedAtMs).toBe(9_000);
+		} finally { s.cleanup(); }
+	});
 });

@@ -28,14 +28,17 @@ export function canaryReceiptPath(stateRoot: string, version: string): string {
 	return join(stateRoot, "omp-kit", "canary", `${version}.json`);
 }
 
-/** Record one observed activation as the canary pass for `version`. Atomic, 0600, and never
- * overwrites a pass for the same release with an older observation. */
+/** Record one observed activation as the canary pass for `version`. Atomic, 0600. A pass already
+ * recorded for the same release and bytes is kept when it is newer: an older observation never
+ * replaces it, so readiness evidence cannot be downgraded. */
 export function writeCanaryPass(stateRoot: string, version: string, observation: KitCanaryObservation, passedAtMs = Date.now()): KitCanaryPass {
 	if (observation.version !== version) throw new Error("KIT_CANARY_IDENTITY_INVALID");
 	const record: KitCanaryPass = { schema: CANARY_SCHEMA, verdict: "pass", version, manifestSha256: observation.manifestSha256,
 		bundleSha256: observation.bundleSha256, activationId: observation.activationId,
 		activatedAtMs: observation.activatedAtMs, passedAtMs };
 	const path = canaryReceiptPath(stateRoot, version);
+	const existing = readCanaryPass(stateRoot, version, record.manifestSha256, record.bundleSha256);
+	if (existing !== null && existing.passedAtMs > record.passedAtMs) return existing;
 	// atomicReplaceBytes refuses a missing parent; the kit state root may not exist on a fresh host.
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 	atomicReplaceBytes(path, Buffer.from(`${JSON.stringify(record)}\n`), { mode: 0o600, durability: "none" });
