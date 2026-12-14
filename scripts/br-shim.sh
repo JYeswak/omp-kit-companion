@@ -283,11 +283,18 @@ if [ "$tracker_write" = 1 ]; then
 			*) tracker_db_path="$PWD/$tracker_db" ;;
 		esac
 		tracker_db_dir=$(dirname -- "$tracker_db_path") || fail "BR_SHIM_RESERVATION_UNKNOWN cannot resolve tracker database directory"
-		if [ "$(basename -- "$tracker_db_dir")" = ".beads" ]; then
-			tracker_project=$(CDPATH='' cd -- "$tracker_db_dir/.." && pwd) || fail "BR_SHIM_RESERVATION_UNKNOWN cannot resolve tracker project root"
-		else
-			tracker_project=$(git -C "$tracker_db_dir" rev-parse --show-toplevel 2>/dev/null) || fail "BR_SHIM_RESERVATION_UNKNOWN cannot resolve project root from tracker database"
-		fi
+		# SHIMREL1: match the trailing component in pure shell. This ran `basename`, which a restricted
+		# PATH (the shim's own tests, and any caller with a minimal PATH) does not provide: measured
+		# 2026-12-14 on a Linux worker, `286: basename: not found` turned every tracker write into
+		# BR_SHIM_RESERVATION_UNKNOWN before any reservation was read.
+		case "$tracker_db_dir" in
+			*/.beads | .beads)
+				tracker_project=$(CDPATH='' cd -- "$tracker_db_dir/.." && pwd) || fail "BR_SHIM_RESERVATION_UNKNOWN cannot resolve tracker project root"
+				;;
+			*)
+				tracker_project=$(git -C "$tracker_db_dir" rev-parse --show-toplevel 2>/dev/null) || fail "BR_SHIM_RESERVATION_UNKNOWN cannot resolve project root from tracker database"
+				;;
+		esac
 	else
 		tracker_project=$(git rev-parse --show-toplevel 2>/dev/null) || fail "BR_SHIM_RESERVATION_UNKNOWN cannot resolve tracker project root"
 	fi
