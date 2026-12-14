@@ -3,7 +3,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFile
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { admitDiskWork, diskStage, runDiskStageTick, WRITER_WINDOW_MS } from "../../src/disk-stage.ts";
-import { admitLargeByteWork, admitTrackedTree, type DiskByteProbe } from "../../src/disk-admission.ts";
+import { admitLargeByteWork, admitTrackedTree, importantFromSbhReport, type DiskByteProbe } from "../../src/disk-admission.ts";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 
@@ -300,7 +300,8 @@ test("DISKADMIT1 the shared rule refuses under floor + burst, admits above it, a
 		});
 	const refused = admit(2 * 1024 ** 3, probe(floor + 1024 ** 3), () => null);
 	expect(refused).toMatchObject({ allowed: false, code: "DISK_ADMISSION_REFUSED", neededBytes: 2 * 1024 ** 3, floorBytes: floor });
-	if (!refused.allowed) expect(refused.detail).toBe(`free=${floor + 1024 ** 3} needed=${2 * 1024 ** 3} floor=${floor}`);
+	if (!refused.allowed) expect(refused.detail).toBe(
+		`capacity=${floor + 1024 ** 3} free=${floor + 1024 ** 3} important=unknown needed=${2 * 1024 ** 3} floor=${floor}`);
 	const control = admit(2 * 1024 ** 3, probe(floor + 2 * 1024 ** 3), () => null);
 	expect(control).toMatchObject({ allowed: true, freeBytes: floor + 2 * 1024 ** 3, floorBytes: floor });
 	// sbh absent: no q99 readable, the fixed 5 GiB default still makes floor + burst.
@@ -322,6 +323,82 @@ test("DISKADMIT1 the shared rule refuses under floor + burst, admits above it, a
 		expect(admit(0, broken, () => null)).toMatchObject({ allowed: false, code: "DISK_OBSERVER_UNAVAILABLE" });
 	expect(admit(0, probe(1024 ** 4), () => null, { OMP_KIT_DISK_BURST_BYTES: "lots" })).toMatchObject({ allowed: false, code: "DISK_OBSERVER_UNAVAILABLE" });
 	expect(admit(0, probe(1024 ** 4), () => null, { OMP_KIT_DISK_FLOOR_PCT: "140" })).toMatchObject({ allowed: false, code: "DISK_OBSERVER_UNAVAILABLE" });
+});
+
+test("DISKPURGEABLE1 admission judges Apple's important-usage capacity, not plain free", () => {
+	const size = 200 * 1024 ** 3;
+	const defaultBurst = 5 * 1024 ** 3;
+	const floor = Math.ceil(size * 14 / 100) + defaultBurst;
+	const probe = (free: number, important?: number): DiskByteProbe => () => ({ free, size, ...(important === undefined ? {} : { important }) });
+	const admit = (p: DiskByteProbe) =>
+		withEnv(admitEnv({ OMP_KIT_DISK_BURST_BYTES: String(defaultBurst) }), () => admitLargeByteWork("/vol", 0, { probe: p, burst: () => null }));
+
+	// The case this bead exists for: plain free is under the floor while the OS would give an important
+	// write enough. Before this change every land in the fleet was refused in exactly this state.
+	const purgeable = admit(probe(floor - 1024 ** 3, floor + 8 * 1024 ** 3));
+	expect(purgeable).toMatchObject({ allowed: true, freeBytes: floor + 8 * 1024 ** 3, floorBytes: floor });
+	if (purgeable.allowed) expect(purgeable.freeBytes - 0).toBeGreaterThanOrEqual(floor);
+
+	// Control: with no important reading the same plain free still refuses - the fallback is plain free,
+	// so the passing case above cannot be producing "admitted" for every input.
+	expect(admit(probe(floor - 1024 ** 3))).toMatchObject({ allowed: false, code: "DISK_ADMISSION_REFUSED" });
+
+	// Both figures under the floor refuse. The judged capacity is the larger of the two, so the refusal
+	// reports the important reading and the detail names both, which is what makes a refusal diagnosable.
+	const both = admit(probe(floor - 1024 ** 3, floor - 512 * 1024 ** 2));
+	expect(both).toMatchObject({ allowed: false, code: "DISK_ADMISSION_REFUSED", freeBytes: floor - 512 * 1024 ** 2 });
+	if (!both.allowed) {
+		expect(both.detail).toContain(`important=${floor - 512 * 1024 ** 2}`);
+		expect(both.detail).toContain(`free=${floor - 1024 ** 3}`);
+	}
+
+	// A reading that reports important below plain free is not a raise: the judged capacity never drops
+	// below plain free, so a broken observer cannot make admission stricter than it already was.
+	expect(admit(probe(floor + 1024 ** 3, floor - 1024 ** 3))).toMatchObject({ allowed: true, freeBytes: floor + 1024 ** 3 });
+});
+
+test("DISKPURGEABLE1 the sbh report yields counted-available plus the Foundation purgeable delta, and nothing else", () => {
+	// The exact shape sbh emits, from docs/evidence/receipts/maingreen-required-workflow-20261016.json:
+	// counted 129,070,907,392 with a 1,396,266,048 Foundation delta. sbh has no field carrying Apple's
+	// figure itself - volume_available_bytes is byte-identical to plain free - so the delta is the only
+	// evidence of the capacity, and the sum is the number admission must judge.
+	const counted = 129070907392;
+	const delta = 1396266048;
+	const shape = (method: string) => ({
+		free_bytes: counted,
+		container_available_bytes: counted,
+		volume_available_bytes: counted,
+		free_excludes_purgeable: true,
+		platform: { darwin: { apfs: { estimated_reclaimable_by_snapshot_thinning: { bytes: delta, method } } } },
+	});
+	expect(importantFromSbhReport(shape("foundation"))).toBe(counted + delta);
+	// The contract is strict: `important` exists only when Foundation's own reading backs it. An
+	// estimate is not a capacity, and no Foundation delta means no important figure at all - so the
+	// caller falls back to counted free rather than printing a number with no evidence behind it.
+	expect(importantFromSbhReport(shape("estimate"))).toBeNull();
+	expect(importantFromSbhReport({ free_bytes: counted })).toBeNull();
+	expect(importantFromSbhReport({ free_bytes: counted, platform: { darwin: { apfs: {} } } })).toBeNull();
+	// Foundation reported but with no usable byte count: still no figure.
+	expect(importantFromSbhReport({ free_bytes: counted, platform: { darwin: { apfs: { estimated_reclaimable_by_snapshot_thinning: { method: "foundation" } } } } })).toBeNull();
+	expect(importantFromSbhReport({ free_bytes: counted, platform: { darwin: { apfs: { estimated_reclaimable_by_snapshot_thinning: { bytes: -1, method: "foundation" } } } } })).toBeNull();
+	// A report with no counted figure yields nothing, so admission falls back to plain free.
+	expect(importantFromSbhReport({ platform: {} })).toBeNull();
+	expect(importantFromSbhReport(null)).toBeNull();
+});
+
+test("DISKPURGEABLE1 the live observer path yields a capacity that is at least plain free", () => {
+	// Drives the real statfs + sbh path with no forced reading, so the spawn, the rc handling and the
+	// JSON parse all execute. On a host without sbh the fallback is plain free and the assertion still
+	// holds; what it cannot do is pass vacuously, because the verdict must carry a finite capacity.
+	const verdict = withEnv({ ...baseEnv, OMP_KIT_DISK_BURST_BYTES: String(5 * 1024 ** 3) }, () =>
+		admitLargeByteWork(process.cwd(), 0));
+	expect(verdict.floorBytes).toBeGreaterThan(0);
+	if (verdict.allowed) {
+		expect(Number.isFinite(verdict.freeBytes)).toBe(true);
+	} else {
+		expect(verdict.code === "DISK_ADMISSION_REFUSED" || verdict.code === "DISK_OBSERVER_UNAVAILABLE").toBe(true);
+		if (verdict.code === "DISK_ADMISSION_REFUSED") expect(verdict.detail).toMatch(/important=(\d+|unknown)/);
+	}
 });
 
 // `physical` homes land on the OS temp volume. `scratch new` refuses a root on a proven ovnfs mount

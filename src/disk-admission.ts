@@ -13,20 +13,32 @@ import { runSync } from "./kitlib/run.ts";
 
 export const DISK_FLOOR_PCT_DEFAULT = 14;
 export const DISK_BURST_DEFAULT_BYTES = 5 * 1024 ** 3;
-export type DiskByteProbe = (path: string) => { free: number; size: number } | null;
+/**
+ * `free` is the plain free space (statfs bavail); `important`, when present, is the capacity Apple
+ * documents as available to important user writes - counted free plus the purgeable space the OS
+ * reclaims on demand. DISKPURGEABLE1 ompkit-qxu1h: admission judges `important` because a land is an
+ * important write, and counted free under-reports it by the purgeable amount. `important` is present
+ * only with Foundation's own reading behind it: when that reading is missing, `important` is absent
+ * and the judged capacity is `free`. It is never a relabelled copy of `free`.
+ */
+export type DiskByteProbe = (path: string) => { free: number; size: number; important?: number } | null;
 export type DiskBurstReader = () => number | null;
 export type DiskByteAdmission =
 	| { allowed: true; freeBytes: number; neededBytes: number; floorBytes: number }
 	| { allowed: false; code: "DISK_ADMISSION_REFUSED" | "DISK_OBSERVER_UNAVAILABLE"; freeBytes: number | null; neededBytes: number; floorBytes: number; detail: string };
 
 /**
- * Refuses when free bytes on the target volume, less the expected bytes, would fall under
- * floor + burst. floor is a percentage of the volume size (14% by default), burst is sbh's
- * reserve q99 or a 5 GiB default when sbh is absent or its status cannot be read. A probe
- * error refuses; it never silently admits. Overrides: OMP_KIT_DISK_FLOOR_PCT and
- * OMP_KIT_DISK_BURST_BYTES. The test hook OMP_KIT_TEST_DISK_FREE_BYTES forces the free reading, but
- * only beside a case root (OMP_KIT_TEST_CASE_CWD, an absolute directory): production sets neither, so
- * the hook is inert there and the volume's real free bytes decide.
+ * Refuses when the capacity available to an important write, less the expected bytes, would fall under
+ * floor + burst. The capacity is Apple's `volumeAvailableCapacityForImportantUsage` when the observer
+ * can read it (`important`), else counted free: a land is an important write, and judging counted free
+ * refuses work the OS would supply - measured 2026-12-14 as a ~13.6 GB gap (132.48 GB counted free
+ * against ~146 GB available to an important write) while every land in the fleet was refused
+ * (DISKPURGEABLE1 ompkit-qxu1h). floor is a percentage of the volume size (14% by default), burst is sbh's reserve q99
+ * or a 5 GiB default when sbh is absent or its status cannot be read. A probe error refuses; it never
+ * silently admits. Overrides: OMP_KIT_DISK_FLOOR_PCT and OMP_KIT_DISK_BURST_BYTES. The test hooks
+ * OMP_KIT_TEST_DISK_FREE_BYTES and OMP_KIT_TEST_DISK_IMPORTANT_BYTES force their readings, but only
+ * beside a case root (OMP_KIT_TEST_CASE_CWD, an absolute directory): production sets neither, so the
+ * hooks are inert there and the volume's real capacities decide.
  */
 export function admitLargeByteWork(path: string, expectedBytes: number,
 	options: { probe?: DiskByteProbe; burst?: DiskBurstReader } = {}): DiskByteAdmission {
@@ -56,10 +68,14 @@ export function admitLargeByteWork(path: string, expectedBytes: number,
 			detail: "OMP_KIT_DISK_BURST_BYTES must be a non-negative byte count; refusing rather than admitting blind" };
 	}
 	const floorBytes = Math.ceil(observation.size * floorPct / 100) + Math.ceil(burstBytes);
-	const detail = `free=${observation.free} needed=${neededBytes} floor=${floorBytes}`;
-	if (observation.free - neededBytes < floorBytes)
-		return { allowed: false, code: "DISK_ADMISSION_REFUSED", freeBytes: observation.free, neededBytes, floorBytes, detail };
-	return { allowed: true, freeBytes: observation.free, neededBytes, floorBytes };
+	// The judged capacity: Apple's important-usage figure when the observer read it, else plain free.
+	const capacity = Number.isFinite(observation.important) && (observation.important as number) >= observation.free
+		? observation.important as number
+		: observation.free;
+	const detail = `capacity=${capacity} free=${observation.free} important=${observation.important ?? "unknown"} needed=${neededBytes} floor=${floorBytes}`;
+	if (capacity - neededBytes < floorBytes)
+		return { allowed: false, code: "DISK_ADMISSION_REFUSED", freeBytes: capacity, neededBytes, floorBytes, detail };
+	return { allowed: true, freeBytes: capacity, neededBytes, floorBytes };
 }
 
 /**
@@ -74,7 +90,16 @@ function forcedFreeBytes(): number | null {
 	return Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-function statfsBytes(path: string): { free: number; size: number } | null {
+/** The second half of the same convention: the important-usage reading, forced only beside a case root. */
+function forcedImportantBytes(): number | null {
+	const forced = process.env.OMP_KIT_TEST_DISK_IMPORTANT_BYTES;
+	const caseRoot = process.env.OMP_KIT_TEST_CASE_CWD;
+	if (forced === undefined || forced === "" || caseRoot === undefined || caseRoot === "" || !isAbsolute(caseRoot)) return null;
+	const value = Number(forced);
+	return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function statfsBytes(path: string): { free: number; size: number; important?: number } | null {
 	try {
 		const fs = statfsSync(path);
 		const blockSize = Number(fs.bsize);
@@ -83,8 +108,75 @@ function statfsBytes(path: string): { free: number; size: number } | null {
 		if (![blockSize, blocks, available].every(Number.isFinite) || blockSize <= 0 || blocks <= 0 || available < 0) return null;
 		const forced = forcedFreeBytes();
 		const free = forced ?? available * blockSize;
-		return Number.isFinite(free) && free >= 0 ? { free, size: blocks * blockSize } : null;
+		if (!Number.isFinite(free) || free < 0) return null;
+		// A forced free reading makes the fixture hermetic: the host's own sbh must not inject an important
+		// figure into a test that asked for a specific plain free. Only an explicitly forced important
+		// reading is honored beside it, so a low-free fixture still refuses unless it says otherwise.
+		const size = blocks * blockSize;
+		const important = forced === null
+			? (forcedImportantBytes() ?? sbhImportantBytes(path))
+			: forcedImportantBytes();
+		// Clamp to the volume: a reading larger than the volume is a wrong-volume or stale figure and
+		// must not admit a write the target volume cannot hold.
+		const clamped = important === null || important === undefined ? important : Math.min(important, size);
+		return clamped === null || clamped === undefined
+			? { free, size }
+			: { free, size, important: clamped };
 	} catch { return null; }
+}
+
+/**
+ * Apple's `volumeAvailableCapacityForImportantUsage` for the target volume, derived from sbh's report.
+ * The target path is passed through: sbh defaults to cwd, and a repo on another volume must be judged
+ * on its own capacity, never the process's. Null when sbh is absent or does not report it, so
+ * admission falls back to plain free rather than inventing a number.
+ */
+function sbhImportantBytes(path: string): number | null {
+	try {
+		const result = runSync(["sbh", "check", "--json", "--need", "1G", path], { deadline_s: SBH_STATUS_DEADLINE_S, max_output_bytes: SBH_STATUS_MAX_BYTES });
+		if (result.rc !== 0 && result.rc !== 1) return null;
+		if (result.truncated || result.stdout.length === 0) return null;
+		const first = new TextDecoder().decode(result.stdout).split("\n")[0];
+		if (first.trim() === "") return null;
+		const parsed: unknown = JSON.parse(first);
+		return importantFromSbhReport(parsed);
+	} catch { return null; }
+}
+
+/**
+ * The important-usage capacity, from sbh's own report (pure, exported for tests). Null unless
+ * Foundation's own reading is behind the number.
+ *
+ * sbh does NOT emit Apple's figure as a field: `volume_available_bytes` is `blocks_available *
+ * block_size`, byte-identical to plain free, and the report says so (`free_excludes_purgeable: true`).
+ * Foundation's reading reaches the report only as a delta - `platform.darwin.apfs
+ * .estimated_reclaimable_by_snapshot_thinning` with `method: "foundation"` - which is the purgeable
+ * space the OS would hand an important write. So the capacity is counted-available plus that delta,
+ * and ONLY when the delta is present and labelled `foundation`: an estimate is not a capacity, and a
+ * report without the Foundation reading yields null so the caller falls back to counted free rather
+ * than printing a figure with no Foundation evidence behind it.
+ */
+export function importantFromSbhReport(report: unknown): number | null {
+	const root = report as Record<string, unknown> | null;
+	if (root === null || typeof root !== "object") return null;
+	const counted = firstFinite(root.free_bytes, root.container_available_bytes);
+	if (counted === null) return null;
+	const apfs = (root.platform as Record<string, unknown> | undefined)?.darwin as Record<string, unknown> | undefined;
+	const apfsBlock = apfs?.apfs as Record<string, unknown> | undefined;
+	const estimate = apfsBlock?.estimated_reclaimable_by_snapshot_thinning as Record<string, unknown> | undefined;
+	if (estimate === undefined || estimate === null) return null;
+	const bytes = estimate.bytes;
+	const method = estimate.method;
+	if (method !== "foundation") return null;
+	if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return null;
+	return counted + bytes;
+}
+
+function firstFinite(...values: unknown[]): number | null {
+	for (const value of values) {
+		if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+	}
+	return null;
 }
 
 const SBH_STATUS_DEADLINE_S = 2;

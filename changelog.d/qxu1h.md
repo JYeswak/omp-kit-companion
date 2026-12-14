@@ -1,0 +1,5 @@
+- Disk admission now judges the capacity an important write can actually use: the volume's counted free space plus the purgeable space Foundation reports as reclaimable, instead of counted free alone. On 2026-12-14 those differed by about 13.6 GB while every land in the fleet was refused with "disk below threshold" (DISKPURGEABLE1 ompkit-qxu1h). sbh carries no field for Apple's figure - its `volume_available_bytes` is byte-identical to plain free - so the Foundation reading is taken from the report's own `estimated_reclaimable_by_snapshot_thinning` delta and only when its method is `foundation`; an estimate is not a capacity. Counted free remains the fallback, the capacity is clamped to the volume's size, and the refusal detail names the capacity, the counted free and the important figure separately.
+
+The heavy-lane fallback (`src/heavy.ts` `statfsCapacity`) is deliberately unchanged: its statfs path is
+reached only when sbh is unavailable, and sbh is the only source of the Foundation reading, so that
+fallback could never obtain the figure. The class is swept where the reading exists.

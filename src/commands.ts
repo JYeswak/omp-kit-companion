@@ -677,7 +677,7 @@ export const COMMANDS: readonly Command[] = [
 	] },
 	// DISKADMIT1 (ompkit-774u.9.8): the one admission rule for creators of large bytes, exposed to the
 	// Python creators so they cannot drift from src/disk-stage.ts. Exit 0 admitted, 10 refused, 1 unjudged.
-	{ name: "disk-admit", description: "Admit an expected byte count against the target volume's floor (14% of its size, OMP_KIT_DISK_FLOOR_PCT) plus sbh's reserve burst q99 (OMP_KIT_DISK_BURST_BYTES, a fixed 5 GiB when sbh is absent). Refuses (exit 10) when free minus the expected bytes would fall under floor + burst, and (exit 1) when the volume cannot be inspected", usage: "disk-admit --bytes N [--path DIR]", flags: [
+	{ name: "disk-admit", description: "Admit an expected byte count against the target volume's floor (14% of its size, OMP_KIT_DISK_FLOOR_PCT) plus sbh's reserve burst q99 (OMP_KIT_DISK_BURST_BYTES, a fixed 5 GiB when sbh is absent). The judged capacity is the volume's counted free space plus the purgeable space Foundation reports as reclaimable for an important write (DISKPURGEABLE1); it falls back to counted free when that reading is unavailable. Refuses (exit 10) when capacity minus the expected bytes would fall under floor + burst, and (exit 1) when the volume cannot be inspected", usage: "disk-admit --bytes N [--path DIR]", flags: [
 		{ name: "--bytes", value: "N", description: "Expected bytes the caller will write before it creates anything" },
 		{ name: "--path", value: "DIR", description: "Target volume path; default the working directory" },
 	], example: "omp-kit disk-admit --bytes 3221225472 --path . --json", runnable: false },
