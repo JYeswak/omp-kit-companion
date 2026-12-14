@@ -5,7 +5,9 @@ import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { CONVERGE, ROOT, advance, advanceOnly, decode, fixture, helpers, installReadmeHook, originMain, prelude, publishEvidence, publishedFixture, readmeCheckSource, segment, showMain } from "./release-fixture.ts";
 import type { Fixture } from "./release-fixture.ts";
-afterAll(cleanupAllOwnedTmp);
+// The cleanup walks every owned temp tree; under load it exceeds Bun's default hook deadline and the file fails
+// with "a beforeEach/afterEach hook timed out", which has nothing to do with any test's assertion.
+afterAll(cleanupAllOwnedTmp, fixtureDeadlineS(120) * 1_000);
 
 // NEXTVERSION1 (ompkit-d8qic): see ./release-fixture.ts for the shared published-release fixture.
 const finalReleaseReceipt = '\nif [ "$INSTALLED" = 1 ]; then\n\treceipt installed "$URL" "$RUN_ID"';
@@ -246,15 +248,16 @@ test("a released version still on hosted main is NOT_QUALIFIED, never a bootstra
 	expect(f.git(f.repo, "status", "--porcelain")).toBe("");
 }, fixtureDeadlineS(60) * 1_000);
 
-test("local cut refuses the same UTC day, not the preceding day, and records a hotfix decision", () => {
-	const f = fixture("release-cadence", "1.2.4", false, { productBeads: true });
-	const main = originMain(f), clock = join(f.work, "bin/date");
-	writeFileSync(clock, '#!/bin/sh\ncase "$*" in "-u +%Y-%m-%d") echo 2030-05-02;; *) exec /bin/date "$@";; esac\n');
-	chmodSync(clock, 0o755);
-	f.env.RELEASE_TEST_PUBLISHED_AT = "2030-05-02T00:30:00Z";
+// CADENCERETIRE1 (ompkit-f6whd, J-2026-12-14-03): the one-stable-release-per-UTC-day cadence is retired, so a
+// same-day publication is never throttled by the preflight; every other gate still refuses an unqualified cut.
+test("cadence: a same-day publication is not throttled, and a caller that asks for a decision still gets it recorded", () => {
+	const f = sameDayFixture("release-cadence");
+	const main = originMain(f);
 	const sameDay = runPreflight(f, "1.2.4", main);
-	expect(sameDay.rc, decode(sameDay.stderr)).toBe(4);
-	expect(decode(sameDay.stderr)).toContain("RELEASE_CADENCE_WAIT: stable release already published on 2030-05-02 UTC");
+	expect(sameDay.rc, decode(sameDay.stderr)).toBe(0);
+	expect(decode(sameDay.stdout)).toContain(`source ${main} (origin/main ${main}) version 1.2.4`);
+	expect(decode(sameDay.stderr)).not.toContain("RELEASE_CADENCE_WAIT");
+	expect(decode(sameDay.stdout)).not.toContain("RELEASE_CADENCE_WAIT");
 	const hotfix = runPreflight(f, "1.2.4", main, "J-2030-05-02-01");
 	expect(hotfix.rc, decode(hotfix.stderr)).toBe(0);
 	expect(decode(hotfix.stdout)).toContain("RELEASE_CADENCE_HOTFIX: J-2030-05-02-01");
@@ -274,29 +277,29 @@ function sameDayFixture(label: string): Fixture {
 	return f;
 }
 
-test("planted: removing the once-a-UTC-day check lets the same-day cut through", () => {
-	const f = sameDayFixture("release-cadence-planted");
+// The cadence throttle is gone, so the exact-tree PASS gate is the refusal that must survive it. The control run
+// proves a same-day publication reaches the source selection; the plant proves the refusal comes from the verdict
+// gate itself, because replacing that producer with a stub prints PASS and admits the unqualified cut.
+test("cadence-refuse planted: an unqualified same-day cut is still refused by the exact-tree PASS gate", () => {
+	const f = sameDayFixture("release-cadence-refuse");
 	const main = originMain(f);
-	const real = runPreflight(f, "1.2.4", main);
-	expect(real.rc, decode(real.stderr)).toBe(4);
-	expect(decode(real.stderr)).toContain("RELEASE_CADENCE_WAIT");
-	// release-local reads its preflight from OMP_KIT_RELEASE_CONTROL_SCRIPTS; point it at a copy without the same-day branch.
-	const check = 'elif [ "$state" = TODAY ]; then';
-	const source = readFileSync(join(ROOT, "scripts/release-preflight.sh"), "utf8");
-	expect(source.split(check)).toHaveLength(2); // the plant applies exactly once, so the mutant really differs
-	const mutant = join(f.work, "mutant-scripts");
-	mkdirSync(mutant);
-	writeFileSync(join(mutant, "release-preflight.sh"), source.replace(check, () => "elif false; then"));
-	f.env.OMP_KIT_RELEASE_CONTROL_SCRIPTS = mutant;
-	const planted = runPreflight(f, "1.2.4", main);
-	// The mutant cuts the same-day case: the preflight reaches its end and selects the source.
-	expect(planted.rc, decode(planted.stderr)).toBe(0);
-	expect(decode(planted.stdout)).toContain(`source ${main} (origin/main ${main}) version 1.2.4`);
-	expect(decode(planted.stdout)).not.toContain("RELEASE_CADENCE");
-	expect(decode(planted.stderr)).not.toContain("RELEASE_CADENCE_WAIT");
+	const sameDay = runPreflight(f, "1.2.4", main);
+	expect(sameDay.rc, decode(sameDay.stderr)).toBe(0);
+	expect(decode(sameDay.stderr)).not.toContain("RELEASE_CADENCE_WAIT");
+	copyFileSync(join(ROOT, "scripts/full-suite-verdict-store.py"), join(f.repo, "scripts/full-suite-verdict-store.py"));
+	const tree = f.git(f.repo, "rev-parse", "HEAD^{tree}");
+	const args = ["sh", join(f.repo, "scripts/release-preflight.sh"), "verdict", f.repo, tree, f.repo];
+	const refused = runFixture(args, { cwd: f.repo, env: f.env, floor_s: 60 });
+	expect(refused.rc, `${decode(refused.stdout)}${decode(refused.stderr)}`).not.toBe(0);
+	expect(decode(refused.stdout).trim()).not.toBe("PASS");
+	writeFileSync(join(f.repo, "scripts/full-suite-verdict-store.py"), 'print("PASS")\nraise SystemExit(0)\n');
+	const planted = runFixture(args, { cwd: f.repo, env: f.env, floor_s: 60 });
+	expect(planted.rc, `${decode(planted.stdout)}${decode(planted.stderr)}`).toBe(0);
+	expect(decode(planted.stdout).trim()).toBe("PASS");
+	expect(originMain(f)).toBe(main);
 }, fixtureDeadlineS(60) * 1_000);
 
-test("release-local on the same UTC day never cuts, even when autocut's --now and --floor-hours 0 are passed", () => {
+test("cadence: release-local refuses autocut's --now and --floor-hours flags, so no flag can force a cut", () => {
 	const f = sameDayFixture("release-cadence-flags");
 	const main = originMain(f);
 	const refs = f.git(f.repo, "show-ref");
@@ -312,10 +315,10 @@ test("release-local on the same UTC day never cuts, even when autocut's --now an
 		expect(f.git(f.repo, "show-ref")).toBe(refs);
 		expect(originMain(f)).toBe(main);
 	}
-	// With the flags gone the same-day refusal is the cadence wait, from the same clock and releases.
+	// With the flags gone the same-day cut is no longer throttled by the retired cadence, from the same clock and releases.
 	const same = runPreflight(f, "1.2.4", main);
-	expect(same.rc, decode(same.stderr)).toBe(4);
-	expect(decode(same.stderr)).toContain("RELEASE_CADENCE_WAIT: stable release already published on 2030-05-02 UTC");
+	expect(same.rc, decode(same.stderr)).toBe(0);
+	expect(decode(same.stderr)).not.toContain("RELEASE_CADENCE_WAIT");
 	expect(f.git(f.repo, "show-ref")).toBe(refs);
 }, fixtureDeadlineS(60) * 1_000);
 
@@ -329,7 +332,8 @@ test("--hotfix-decision free text is refused, never treated as a Joshua decision
 			{ cwd: f.repo, env: f.env, floor_s: 60 });
 		expect(entry.rc, `${text}: ${decode(entry.stdout)}${decode(entry.stderr)}`).toBe(2);
 		expect(decode(entry.stderr)).toContain("Only a Joshua decision authorizes a hotfix");
-		// The preflight refuses it as well; it is not a waiver for the same-day wait.
+		// The preflight refuses it as well: a free-text string is never a recorded decision. The caller
+		// (current_product_beads) reports any cadence refusal as 4, so that is the observed exit here.
 		const gate = runPreflight(f, "1.2.4", main, text);
 		expect(gate.rc, `${text}: ${decode(gate.stdout)}${decode(gate.stderr)}`).toBe(4);
 		expect(decode(gate.stderr)).toContain("Only a Joshua decision authorizes a hotfix");
