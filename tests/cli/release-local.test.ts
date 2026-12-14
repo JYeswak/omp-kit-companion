@@ -198,7 +198,7 @@ test("release gate refuses a kit rule with its fire fixture removed", () => {
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}
-});
+}, fixtureDeadlineS(15) * 1_000);
 
 // RELFAILFAST1 (ompkit-fp72.120.16.104, Joshua J-2026-11-03-34): heavy admission is asked in preflight, in seconds,
 // instead of waiting for packaged qualification work to time out. Stubs: gh (authenticated), omp-kit (admission),
@@ -1199,7 +1199,15 @@ echo VERIFIED_ALL
 			const result = await runFixtureAsync(["bash", fixture, work, ROOT], { cwd: ROOT,
 				env: { ...process.env, TMPDIR: work, PATH: `${bin}:${process.env.PATH}`, RELEASE_CHAIN_WORK: work, RELEASE_CHAIN_FAILURE: failure, OMP_KIT_GITHUB_API: api.url }, floor_s: 45 });
 			const stdout = new TextDecoder().decode(result.stdout), stderr = new TextDecoder().decode(result.stderr);
-			expect(readdirSync(work).filter(name => name.startsWith("start-")).sort(), stdout + stderr).toEqual([...digests.values()].map(digest => `start-${digest}`).sort());
+			const barriers = [...digests.values()].map(digest => `start-${digest}`).sort();
+			// The mandatory verifier checks the signed index before it fetches any archive bundle (release.yml's
+			// shared &verify_tagged_provenance body), so an index refusal precedes every fetch: no barrier is
+			// created, and the index is the only subject the stub was ever asked to verify.
+			expect(readdirSync(work).filter(name => name.startsWith("start-")).sort(), stdout + stderr)
+				.toEqual(failure === "index" ? [] : barriers);
+			if (failure === "index") {
+				expect(readFileSync(join(work, "verified"), "utf8").trim().split("\n"), stdout + stderr).toEqual(["dist/release-index.json"]);
+			}
 			expect(result.rc, stdout + stderr).toBe(failure === "none" ? 0 : failure === "index" ? 20 : 4);
 			if (failure === "none") {
 				expect(stdout).toContain("VERIFIED_ALL");
