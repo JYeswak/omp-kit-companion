@@ -5,7 +5,7 @@
 // directory cannot be resolved the dispatcher refuses with HOOKCHECKOUT_SOURCE_HOOKS_UNRESOLVED
 // instead of exiting 0, so a checkout can never commit with the gate silently off.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
@@ -124,7 +124,13 @@ it("HOOKCHECKOUT1 the dispatcher runs the source member and returns its refusal"
 		const tmp = held.path;
 		const env = cleanEnv(tmp);
 		const source = sourceWithMember(tmp, env, "#!/bin/sh\necho 'member refused this commit' >&2\nexit 7\n");
-		const work = checkoutOf(tmp, env, source, "seat-c", true);
+		// A checkout may record its source through a symlinked path: macOS /tmp and /var, a symlinked
+		// home, a mount alias. Trust must be decided by canonical identity - comparing git's resolved
+		// toplevel against the raw configured path silently turned this gate off, which is fail-open on
+		// exactly the checkouts it protects (measured 2026-12-14, TMPDIR=/var/folders/... -> 4 pass 3 fail).
+		const sourceAlias = join(tmp, "source-alias");
+		symlinkSync(source, sourceAlias);
+		const work = checkoutOf(tmp, env, sourceAlias, "seat-c", true);
 		expect(provision(work, tmp, env).rc).toBe(0);
 		const ran = run(["sh", dispatcherOf(work), "COMMIT_EDITMSG"], work, env, { GIT_DIR: join(work, ".git") });
 		expect(ran.rc).toBe(7);
