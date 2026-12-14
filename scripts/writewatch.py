@@ -144,7 +144,10 @@ class Session:
 
     def argv(self) -> list[str]:
         # Flags first: the Linux event root is "-", which would read as a flag anywhere later.
-        return [self.fswatch, "--allow-overflow", "--print-flags", "--event-flag-separator=,",
+        # -0 is not cosmetic: frames_of splits the stream on NUL, so a newline-delimited stream would
+        # never complete a record (FRAMING1). -x prints the event flags; fswatch 1.22 has no
+        # --print-flags and rejects the whole invocation with it.
+        return [self.fswatch, "-0", "--allow-overflow", "-x", "--event-flag-separator=,",
                 *self.roots, "-"]
 
     def run(self) -> int:
@@ -194,6 +197,11 @@ class Session:
                 raise
             else:
                 account_drops(recorder, result)
+                if pending:
+                    # TAILGAP1: the session ended inside a record. Those bytes are an observation we
+                    # saw and could not delimit, so they are an omitted observation with a named gap,
+                    # never a quiet loss (the writer was killed mid-write: the case that matters).
+                    recorder.unterminated(len(pending))
             finally:
                 recorder.publish(_utc(), alive=False)
         # A planned budget end is a clean session, not a failure; an early exit is not.
@@ -288,6 +296,13 @@ class Recorder:
     def oversize(self) -> None:
         self.seen += 1
         self._omit("OVERSIZE")
+
+    def unterminated(self, size: int) -> None:
+        """A trailing frame the session ended inside: seen, undelimitable, and named as a gap (TAILGAP1)."""
+        if size <= 0:
+            return
+        self.seen += 1
+        self._omit("TAIL_UNTERMINATED")
 
     def fits(self, size: int) -> bool:
         return self.size + size <= self.slot_limit

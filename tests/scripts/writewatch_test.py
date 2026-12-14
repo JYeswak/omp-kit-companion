@@ -8,8 +8,10 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -189,7 +191,7 @@ def check_sink_gap(root: Path) -> None:
     sink_fake.write_text(
         "#!" + sys.executable + "\n"
         "import os, sys, time\n"
-        "roots = [a for a in sys.argv[1:] if not a.startswith('--') and a != '-']\n"
+        "roots = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
         "for i in range(60):\n"
         "    target = os.path.join(roots[0], 'sink-%02d.txt' % i)\n"
         "    open(target, 'w').write('x')\n"
@@ -222,7 +224,7 @@ def check_producer_and_readers(root: Path) -> None:
     fake.write_text(
         "#!" + sys.executable + "\n"
         "import os, sys, time\n"
-        "roots = [a for a in sys.argv[1:] if not a.startswith('--') and a != '-']\n"
+        "roots = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
         "target = os.path.join(roots[0], 'witness.txt')\n"
         "open(target, 'w').write('x')\n"
         "sys.stdout.write(target + ' Created' + chr(0))\n"
@@ -252,7 +254,7 @@ def check_producer_and_readers(root: Path) -> None:
     burst_fake.write_text(
         "#!" + sys.executable + "\n"
         "import os, sys, time\n"
-        "roots = [a for a in sys.argv[1:] if not a.startswith('--') and a != '-']\n"
+        "roots = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
         "paths = []\n"
         "for i in range(3):\n"
         "    target = os.path.join(roots[0], 'burst-%d.txt' % i)\n"
@@ -283,7 +285,7 @@ def check_producer_and_readers(root: Path) -> None:
     over_fake.write_text(
         "#!" + sys.executable + "\n"
         "import os, sys, time\n"
-        "roots = [a for a in sys.argv[1:] if not a.startswith('--') and a != '-']\n"
+        "roots = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
         "paths = []\n"
         "for i in range(2):\n"
         "    target = os.path.join(roots[0], 'over-%d.txt' % i)\n"
@@ -394,8 +396,80 @@ def check_startup_retention(root: Path) -> None:
             assert witnessed and prior.stat().st_size == 0
 
 
+def check_tail_gap(root: Path) -> None:
+    # TAILGAP1: a session that ends inside a record accounts that tail as an omitted observation with a
+    # named gap. The accounting is planted in-process so --plant-drop-tail disables exactly it.
+    class EndedSession:
+        rc = 0
+        timed_out = False
+        stream_dropped_bytes = 0
+        total_truncated = False
+        sink_error = None
+
+    state = root / "tail"
+    events = root / "tail-events"
+    events.mkdir()
+    complete = str(events / "complete.txt").encode() + b" Created"
+    trailing = str(events / "trailing.txt").encode() + b" Created"
+
+    def fake_bounded_run(argv, *, deadline_s, grace_s, on_output, max_output_bytes, env, **_rest):
+        on_output("stdout", complete + b"\0")
+        on_output("stdout", trailing)  # no terminating NUL: the session ended inside this record
+        return EndedSession()
+
+    runner = watch.bounded_run
+    accounting = watch.Recorder.unterminated
+    watch.bounded_run = fake_bounded_run
+    if PLANT_DROP_TAIL:
+        watch.Recorder.unterminated = lambda *_a: None
+    try:
+        rc = watch.Session(state, fswatch="fswatch", roots=[str(events)], budget=1.0, grace=1.0).run()
+    finally:
+        watch.bounded_run = runner
+        watch.Recorder.unterminated = accounting
+    coverage = watch.coverage(state, dt.datetime.now(dt.timezone.utc))
+    assert rc == 0, rc
+    assert coverage["recorded"] == 1, coverage
+    assert "TAIL_UNTERMINATED" in coverage["gaps"], coverage
+    assert coverage["omitted"] == 1, coverage
+    assert coverage["seen"] == 2, coverage  # the complete record and the unterminated tail
+
+
+def check_argv_real(root: Path) -> None:
+    # FRAMING1: the argv must be one the installed fswatch accepts and must ask for NUL framing,
+    # because frames_of splits on NUL. Proved against the real binary, not a fake producer.
+    real = shutil.which("fswatch")
+    assert real, "fswatch is not installed: this box needs the real binary"
+    state = root / "argv-state"
+    watched = root / "argv-watch"
+    watched.mkdir()
+    session = watch.Session(state, fswatch=real, roots=[str(watched)], budget=6.0)
+    argv = session.argv()
+    assert "-0" in argv, argv
+    assert "-x" in argv, argv
+    assert "--print-flags" not in argv, argv
+    original_argv = watch.Session.argv
+    if PLANT_NO_NUL:
+        watch.Session.argv = lambda self: [a for a in argv if a != "-0"]
+    try:
+        worker = threading.Thread(target=session.run, daemon=True)
+        worker.start()
+        for index in range(2):
+            (watched / ("argv-%d.txt" % index)).write_text("x")
+            time.sleep(1.0)
+        worker.join(timeout=40)
+    finally:
+        watch.Session.argv = original_argv
+    coverage = watch.coverage(state, dt.datetime.now(dt.timezone.utc))
+    assert coverage["recorded"] >= 1, coverage
+    assert "TAIL_UNTERMINATED" not in coverage["gaps"], coverage
+
+
 PLANT_IGNORE_SINK = False
-KNOWN_FLAGS = ("--sink-drop", "--plant-ignore-sink", "--plant-no-cap")
+PLANT_DROP_TAIL = False
+PLANT_NO_NUL = False
+KNOWN_FLAGS = ("--argv-real", "--plant-no-nul", "--tail-gap", "--plant-drop-tail",
+               "--sink-drop", "--plant-ignore-sink", "--plant-no-cap")
 
 if __name__ == "__main__":
     unknown = [a for a in sys.argv[1:] if a not in KNOWN_FLAGS]
@@ -407,9 +481,18 @@ if __name__ == "__main__":
         # The cap plant lives in the full run; asking for both would silently skip it.
         print("writewatch_test: --sink-drop cannot be combined with --plant-no-cap", file=sys.stderr)
         raise SystemExit(2)
+    if "--tail-gap" in sys.argv[1:] and "--plant-drop-tail" in sys.argv[1:]:
+        print("writewatch_test: --tail-gap cannot be combined with --plant-drop-tail", file=sys.stderr)
+        raise SystemExit(2)
     PLANT_IGNORE_SINK = "--plant-ignore-sink" in sys.argv[1:]
+    PLANT_DROP_TAIL = "--plant-drop-tail" in sys.argv[1:]
+    PLANT_NO_NUL = "--plant-no-nul" in sys.argv[1:]
     with owned_tmp("writewatch-test") as directory:
-        if "--sink-drop" in sys.argv[1:]:
+        if "--argv-real" in sys.argv[1:] or "--plant-no-nul" in sys.argv[1:]:
+            check_argv_real(Path(directory))
+        elif "--tail-gap" in sys.argv[1:] or "--plant-drop-tail" in sys.argv[1:]:
+            check_tail_gap(Path(directory))
+        elif "--sink-drop" in sys.argv[1:]:
             check_sink_gap(Path(directory))
         else:
             fixture(Path(directory), "--plant-no-cap" in sys.argv[1:])

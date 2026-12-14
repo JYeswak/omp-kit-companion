@@ -1,0 +1,1 @@
+- The file-watch collector now starts on the installed fswatch: its arguments use the flags fswatch 1.22 accepts and ask for NUL-delimited records, so events are parsed instead of piling up unread.
