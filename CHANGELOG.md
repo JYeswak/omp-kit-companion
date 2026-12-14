@@ -4,6 +4,12 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.198] - 2026-12-14
+
+### Fixed
+
+- `omp-kit preflight in-review` now follows the tracker’s phase decision for legacy and newer beads. Untagged legacy boxes no longer block review when the tracker exempts them. Missing or malformed phase decisions still block preflight as unjudged.
+
 ## [0.2.197] - 2026-12-13
 
 ### Changed
