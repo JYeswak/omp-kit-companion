@@ -106,7 +106,7 @@ async function session(deps: SaveGuardDeps): Promise<Session> {
 		for (const handler of handlers.get(eventName) ?? []) results.push(await handler(event, ctx));
 		return results;
 	};
-	await kitSaveGuard(pi, deps);
+	await kitSaveGuard(pi, { ledgerRoot: join(base, "ledger-state"), ...deps });
 	await emit("session_start", { type: "session_start" });
 	await emit("tool_call", { toolCallId: "claim", toolName: "bash", input: {
 		command: `br --db '${join(root, ".beads", "beads.db")}' --actor FixtureOwner update fixture-open --claim`,

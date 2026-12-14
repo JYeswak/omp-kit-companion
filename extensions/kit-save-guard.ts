@@ -654,8 +654,9 @@ export function omitPeerLedgerPaths(
  * OWN1-LEDGER: one ledger read for a stop/shutdown finding; a missing state
  * root leaves the finding untouched (existing behavior).
  */
-export function applyLedgerPeerOmission(finding: SaveGuardFinding, repoRoot: string, sessionId: string): void {
-	const stateRoot = ledgerStateRoot(process.env.HOME, process.env.XDG_STATE_HOME);
+export function applyLedgerPeerOmission(
+	finding: SaveGuardFinding, repoRoot: string, sessionId: string, stateRoot = configuredLedgerRoot(),
+): void {
 	if (!stateRoot) return;
 	omitPeerLedgerPaths(finding, lastWriters(stateRoot, repoRoot), sessionId);
 }
@@ -786,12 +787,12 @@ export async function attemptTurnSave(
 	exec: SaveGuardApi["exec"],
 	finding: SaveGuardFinding,
 	sessionId: string,
+	stateRoot = configuredLedgerRoot(),
 ): Promise<TurnSaveOutcome> {
 	const outcome: TurnSaveOutcome = { saved: [], skipped: [] };
 	// UNSAVEDAGE1 seam: the planted mutant sets KIT_SAVE_GUARD_CHECKPOINT=0 to
 	// disable the checkpoint while keeping today's block-and-ask report.
 	if (process.env.KIT_SAVE_GUARD_CHECKPOINT === "0") return outcome;
-	const stateRoot = ledgerStateRoot(process.env.HOME, process.env.XDG_STATE_HOME);
 	const agent = turnSaveAgent();
 	if (!stateRoot || !agent) return outcome;
 	const ref = `${TURN_SAVE_REF_PREFIX}${agent}`;
@@ -1106,6 +1107,12 @@ export type SaveGuardHoldReader = (root: string, actor?: string) => Promise<Map<
 export interface SaveGuardDeps {
 	readHolds?: SaveGuardHoldReader;
 	listCheckouts?: typeof listExistingOvnfsCheckouts;
+	/** Bind both the writer and readers to an owned state root when running in isolation. */
+	ledgerRoot?: string;
+}
+
+function configuredLedgerRoot(): string | null {
+	return ledgerStateRoot(process.env.HOME, process.env.XDG_STATE_HOME);
 }
 
 const BOARD_HOLDS_TIMEOUT_MS = 3000;
@@ -1608,7 +1615,7 @@ export default async function kitSaveGuard(pi: SaveGuardApi, deps: SaveGuardDeps
 					// when known. Infallible and awaited in the attribution queue,
 					// so stop never overtakes it and failure never blocks (AC4).
 					const ledgerAgent = resolveLedgerAgent(process.env);
-					const ledgerRoot = ledgerStateRoot(process.env.HOME, process.env.XDG_STATE_HOME);
+					const ledgerRoot = deps.ledgerRoot ?? configuredLedgerRoot();
 					if (ledgerAgent && ledgerRoot) {
 						await appendLedgerWrites(pi.exec.bind(pi),
 							{ stateRoot: ledgerRoot, agent: ledgerAgent, session: sessionId },
@@ -1653,9 +1660,10 @@ export default async function kitSaveGuard(pi: SaveGuardApi, deps: SaveGuardDeps
 				}
 				const finding = await checkSaveState(checked, repository, readHolds, listCheckouts);
 				if (!finding) return;
-				applyLedgerPeerOmission(finding, root, sessionId);
+				const ledgerRoot = deps.ledgerRoot ?? configuredLedgerRoot();
+				applyLedgerPeerOmission(finding, root, sessionId, ledgerRoot);
 				const key = await demandKeyFor(checked, finding);
-				const saves = finding.paths.length ? (await attemptTurnSave(checked, finding, sessionId)).saved : [];
+				const saves = finding.paths.length ? (await attemptTurnSave(checked, finding, sessionId, ledgerRoot)).saved : [];
 				return { finding, key, saves };
 			});
 			if ("fault" in inspected) {
@@ -1743,7 +1751,7 @@ export default async function kitSaveGuard(pi: SaveGuardApi, deps: SaveGuardDeps
 					const inspected = await withLiveRepository(exec, root, async checked => {
 						if (cwdGone && (await fleetPolicyState(root)).kind !== "on") return;
 						const finding = await checkSaveState(checked, repository, readHolds, listCheckouts);
-						if (finding) applyLedgerPeerOmission(finding, root, sessionId);
+						if (finding) applyLedgerPeerOmission(finding, root, sessionId, deps.ledgerRoot ?? configuredLedgerRoot());
 						return finding;
 					});
 					if ("fault" in inspected) {

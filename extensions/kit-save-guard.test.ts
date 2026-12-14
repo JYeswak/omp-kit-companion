@@ -9,10 +9,10 @@ import { isMutatingCall } from "./kit-flywheel-guard";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
 import { defaultLiveness, defaultRunner, ownedScratch, owesRelease, releaseScratch, type InspectDeps } from "../src/scratch.ts";
 import { fixtureGit } from "../tests/cli/lib/fixture-git.ts";
+import { lastWriters, ledgerFileFor } from "../src/kit-write-ledger.ts";
 
 /** No test here reads the Board: the guard gets an injected hold reader, empty unless a test supplies its own. */
 const NO_HOLDS: SaveGuardDeps = { readHolds: async () => new Map<string, string>() };
-const guard = (pi: SaveGuardApi, deps: SaveGuardDeps = NO_HOLDS) => kitSaveGuard(pi, deps);
 
 let freshSeq = 0;
 /** A unique empty child dir under an owned parent; the parent's cleanup removes it. */
@@ -23,6 +23,9 @@ function freshDir(parent: string, prefix: string): string {
 }
 
 const base = ownedTmp("kit-save-guard").path;
+const fixtureLedgerRoot = join(base, "ledger-state");
+const guard = (pi: SaveGuardApi, deps: SaveGuardDeps = NO_HOLDS) =>
+	kitSaveGuard(pi, { ledgerRoot: fixtureLedgerRoot, ...deps });
 
 afterAll(() => {
 	rmSync(base, { recursive: true, force: true });
@@ -901,6 +904,40 @@ async function ownWrite(fake: FakeSaveGuard, file: string, contents: string | Ui
 	writeFileSync(file, contents);
 	await fake.emit("tool_execution_end", writeEvent("write", { resolvedPath: file }, false, id));
 }
+
+async function exerciseFixtureLedger(isolated: boolean): Promise<void> {
+	const root = repo({ remote: true });
+	const fake = fakePi(root);
+	const ambient = freshDir(base, "ambient-state-");
+	const prior = { actor: process.env.BR_ACTOR, state: process.env.XDG_STATE_HOME };
+	process.env.BR_ACTOR = "FixtureLedgerOwner";
+	process.env.XDG_STATE_HOME = ambient;
+	try {
+		await (isolated ? guard(fake.pi) : kitSaveGuard(fake.pi, NO_HOLDS));
+		await startSession(fake);
+		await ownWrite(fake, join(root, "write.txt"), "fixture write\n");
+		const defaultLedgerRoot = join(ambient, "omp-kit");
+		const intended = isolated ? fixtureLedgerRoot : defaultLedgerRoot;
+		const other = isolated ? defaultLedgerRoot : fixtureLedgerRoot;
+		expect(lastWriters(intended, root).get("write.txt")).toMatchObject({
+			agent: "FixtureLedgerOwner", session: "session-1", repo: root,
+		});
+		expect(existsSync(ledgerFileFor(other, root))).toBe(false);
+	} finally {
+		if (prior.actor === undefined) delete process.env.BR_ACTOR;
+		else process.env.BR_ACTOR = prior.actor;
+		if (prior.state === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = prior.state;
+	}
+}
+
+test("FixtureLedgerIsolation: fixture writes do not enter inherited state", async () => {
+	await exerciseFixtureLedger(true);
+});
+
+test("FixtureLedgerIsolationPlant: the omitted isolation root reproduces the ambient ledger write", async () => {
+	await exerciseFixtureLedger(false);
+});
 
 test("OWNER1 a: twenty read paths and one actual edit offer exactly one path", async () => {
 	const root = repo({ remote: true });
