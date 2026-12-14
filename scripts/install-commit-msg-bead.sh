@@ -840,10 +840,20 @@ if [ ! -d "$mirror" ]; then
 		# A hook inherits GIT_* repository variables; clear them so git -C reads the source repo.
 		source_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES git -C "$source_repo" "$@"; }
 		source_top=$(source_git rev-parse --show-toplevel 2>/dev/null) || source_top=''
-		if [ "$source_top" = "$source_repo" ]; then
-			# Only a source that IS its own work-tree root is trusted to be the checkout's origin;
-			# an untrusted or relative ovnfs.source stays silent, as it did before. Trusted but
-			# unresolvable is the one case that refuses, so a checkout cannot silently stop judging.
+		# Only a source that IS its own work-tree root is trusted to be the checkout's origin; an
+		# untrusted or relative ovnfs.source stays silent, as it did before. Trusted but unresolvable
+		# is the one case that refuses, so a checkout cannot silently stop judging.
+		#
+		# Compare CANONICAL identities, never the raw strings: git reports the resolved toplevel while
+		# ovnfs.source records the path it was given, so a checkout made through a symlinked root
+		# (/tmp or /var on macOS, a symlinked home, a mount alias) differs textually while naming the
+		# same directory. Raw equality there silently turned this gate off - fail-open on exactly the
+		# checkouts it exists for (measured 2026-12-14: TMPDIR=/var/folders/... gave 4 pass 3 fail).
+		source_repo_phys=''
+		if [ -n "$source_top" ]; then
+			source_repo_phys=$(CDPATH='' cd -- "$source_repo" 2>/dev/null && pwd -P) || source_repo_phys=''
+		fi
+		if [ -n "$source_repo_phys" ] && [ "$source_repo_phys" = "$source_top" ]; then
 			checkout_source=$source_repo
 			source_gitdir=$(source_git rev-parse --absolute-git-dir 2>/dev/null) || source_gitdir=''
 		fi
