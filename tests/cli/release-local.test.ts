@@ -1038,3 +1038,44 @@ echo "AFTER_GATE CI_STATE=$CI_STATE"`);
 		expect(decoded(normalVerdict)).toContain("NOT_QUALIFIED");
 	} finally { rmSync(work, { recursive: true, force: true }); }
 }, fixtureDeadlineS(60) * 1_000);
+
+test("RELEASEPREP1 prepare-only completes beside a pending CI and exits before sign with a complete handoff", async () => {
+	const work = realpathSync(ownedTmp("releaseprep-stage", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+	const env = gitFixtureEnv(work);
+	try {
+		// A stand-in source export carrying only the two scripts the prepare stage calls.
+		const src = join(work, "src");
+		mkdirSync(join(src, "scripts"), { recursive: true });
+		writeFileSync(join(src, "scripts/release-notes.sh"), `#!/bin/sh
+out=''
+while [ "$#" -gt 0 ]; do [ "$1" = --output ] && out=$2; shift; done
+printf 'notes for fixture\\n' >"$out"
+`);
+		writeFileSync(join(src, "scripts/ttsr-harness.ts"), `const args = process.argv.slice(2);
+console.log(args.includes("--selftest") ? "selftest ok" : JSON.stringify({ status: "PASS", counts: {} }));
+`);
+		const script = `${stagePrelude}
+${handoffHelpers}
+ROOT="$WORK/root"; SRC="$WORK/src"; mkdir -p "$ROOT"
+VERSION=0.2.99; BASE_TAG=v0.2.98; SOURCE=${"e".repeat(40)}; source_tree=${"f".repeat(40)}
+SHIP=(${packageTargets.join(" ")}); CI_STATE=pending; VERDICT_STATE=pending; PREPARE_ONLY=1
+HANDOFF_DIR="$WORK/handoff"
+mkdir -p "$WORK/unsigned"
+for p in "\${SHIP[@]}"; do mkdir -p "$WORK/build/$p"; printf 'unsigned %s\\n' "$p" > "$WORK/build/$p/omp-kit-v$VERSION-$p.tar.gz"; done
+printf '{"schema_version":1}\\n' > "$WORK/unsigned/release-index.json"
+${releaseStage('if [ "$PREPARE_ONLY" = 1 ]; then\n\tstage prepare-handoff', "# --------------------------------------------------------------------------------------------------- 3. sign")}
+echo "REACHED_SIGN"`;
+		const result = await runFixtureAsync(["bash", "-c", script, "releaseprep-stage", work], { cwd: ROOT, env, floor_s: 60 });
+		const stdout = new TextDecoder().decode(result.stdout), stderr = new TextDecoder().decode(result.stderr);
+		expect(result.rc, stderr).toBe(0);
+		expect(stdout).toContain("prepared unsigned handoff at ");
+		expect(stdout).toContain("(CI pending, verdict pending); stopping before sign, tag, draft and install");
+		// The preparation stops before sign: the stage after it never runs.
+		expect(stdout).not.toContain("REACHED_SIGN");
+		expect(stdout).not.toContain("stage sign");
+		const identity = JSON.parse(readFileSync(join(work, "handoff/identity.json"), "utf8"));
+		expect(identity).toMatchObject({ ci_state: "pending", verdict_state: "pending", rule_gate_status: "PASS", base_tag: "v0.2.98" });
+		for (const platform of packageTargets) expect(existsSync(join(work, "handoff", `omp-kit-v0.2.99-${platform}.tar.gz`))).toBe(true);
+		expect(readFileSync(join(work, "handoff/release-notes.md"), "utf8")).toBe("notes for fixture\n");
+	} finally { rmSync(work, { recursive: true, force: true }); }
+}, fixtureDeadlineS(60) * 1_000);
