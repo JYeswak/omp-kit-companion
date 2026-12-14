@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { run } from "../../src/kitlib/run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -152,7 +153,8 @@ test("release-local runs the bundled TTSR selftest after coverage, and its remov
 
 	// Planted negative: removing the selftest invocation must fail this contract.
 	const mutant = script.replace(/\nbounded 600 bun "\$SRC\/scripts\/ttsr-harness\.ts" --selftest[^]*?say "rule selftest PASS"\n/, "\n");
-	expect(mutant).not.toContain('ttsr-harness.ts" --selftest');
+	// RELEASEPREP1: the prepare-only stage runs the same selftest before sign, so this contract is the rule-gate one.
+	expect(mutant.slice(gate)).not.toContain('ttsr-harness.ts" --selftest');
 	expect(mutant.slice(gate)).not.toContain('die "ttsr-harness --selftest failed');
 });
 
@@ -258,7 +260,7 @@ function initFixtureRepo(work: string, env: Record<string, string>): string {
 	if (result.rc !== 0) throw new Error(new TextDecoder().decode(result.stderr));
 	return repo;
 }
-const qualification = releaseStage('require_main_verdict "$source_tree"\n', "substep source.spawn-smoke");
+const qualification = releaseStage('if [ "$PREPARE_ONLY" = 1 ]; then\n\t# A preparation never locks', "substep source.spawn-smoke");
 
 function expectSubstepTiming(output: string, name: string): void {
 	const prefix = `== substep ${name}`;
@@ -474,7 +476,7 @@ esac
 		try {
 			const source = "0123456789012345678901234567890123456789";
 			const result = await runFixtureAsync(["bash", "-c", `${stagePrelude}
-ROOT="$WORK/repo"; SRC="$WORK/export"; SOURCE=${source}; source_tree=exact-tree
+ROOT="$WORK/repo"; SRC="$WORK/export"; SOURCE=${source}; source_tree=exact-tree; PREPARE_ONLY=0
 ${qualification}
 substep ''`, "release-verdict-test", work], {
 				cwd: ROOT, env: { ...env, PATH: `${bin}:${env.PATH ?? ""}`, RELEASE_TEST_WORK: work, RELEASE_TEST_VERDICT: verdict }, floor_s: 10,
@@ -913,3 +915,167 @@ advance_next_version
 		expect(git(repo, ["rev-parse", "HEAD"])).toBe(git(origin, ["rev-parse", "refs/heads/main"]));
 	} finally { rmSync(work, { recursive: true, force: true }); }
 }, fixtureDeadlineS(180) * 1_000);
+
+const handoffHelpers = releaseStage("HANDOFF_REFUSAL=''", "# Shared with the normal post-push readback.");
+const handoffCiGate = releaseStage('if [ "$PREPARE_ONLY" = 1 ]; then\n\tci_out=', 'sh "$ROOT/scripts/release-preflight.sh" version');
+const handoffVerdict = releaseStage('if [ "$PREPARE_ONLY" = 1 ]; then\n\t# A preparation never locks', "substep source.spawn-smoke");
+const handoffEnv = `SHIP=(${packageTargets.join(" ")})
+SOURCE=${"a".repeat(40)}; source_tree=${"b".repeat(40)}; VERSION=0.2.99; BASE_TAG=v0.2.98; CI_STATE=pending; VERDICT_STATE=pending
+HANDOFF_DIR="$WORK/handoff"`;
+
+test("RELEASEPREP1 a staged handoff is consumed byte-identically once and every changed package, rule or tag refuses reuse", async () => {
+	const work = realpathSync(ownedTmp("releaseprep-handoff", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+	const env = gitFixtureEnv(work);
+	const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+	try {
+		const script = `${stagePrelude}
+${handoffHelpers}
+${handoffEnv}
+mkdir -p "$WORK/build/darwin-arm64-none" "$WORK/build/linux-arm64-gnu" "$WORK/build/linux-x64-gnu" "$WORK/unsigned"
+for p in "\${SHIP[@]}"; do printf 'unsigned %s\\n' "$p" > "$WORK/build/$p/omp-kit-v$VERSION-$p.tar.gz"; done
+printf '{"schema_version":1}\\n' > "$WORK/unsigned/release-index.json"
+printf 'notes\\n' > "$WORK/release-notes.md"
+printf '{"status":"PASS","counts":{}}\\n' > "$WORK/rule-gate.json"
+printf 'selftest\\n' > "$WORK/rule-selftest.stdout"
+handoff_write
+handoff_check "$HANDOFF_DIR" || { echo "WRITE_REFUSED:$HANDOFF_REFUSAL"; exit 9; }
+handoff_materialize
+for p in "\${SHIP[@]}"; do cmp "$HANDOFF_DIR/omp-kit-v$VERSION-$p.tar.gz" "$WORK/build/$p/omp-kit-v$VERSION-$p.tar.gz" || exit 8; done
+cmp "$HANDOFF_DIR/release-notes.md" "$WORK/release-notes.md" || exit 8
+printf 'CONSUMED\\n'`;
+		const result = await runFixtureAsync(["bash", "-c", script, "releaseprep-handoff", work], { cwd: ROOT, env, floor_s: 30 });
+		expect(result.rc, decode(result.stderr)).toBe(0);
+		expect(decode(result.stdout)).toContain("CONSUMED");
+		const identityPath = join(work, "handoff/identity.json");
+		const identity = JSON.parse(readFileSync(identityPath, "utf8"));
+		expect(identity.source_sha).toBe("a".repeat(40));
+		expect(identity.rule_gate_status).toBe("PASS");
+		for (const platform of packageTargets) expect(identity.packages[platform].sha256).toMatch(/^[0-9a-f]{64}$/);
+
+		const check = () => decode(runFixture(["bash", "-c", `${stagePrelude}
+${handoffHelpers}
+${handoffEnv}
+if handoff_check "$HANDOFF_DIR"; then echo "ACCEPTED"; else echo "REFUSED:$HANDOFF_REFUSAL"; fi`, "releaseprep-check", work], { cwd: ROOT, env, floor_s: 30 }).stdout);
+		expect(check()).toContain("ACCEPTED");
+		// Planted: a changed package byte.
+		const pkg = join(work, "handoff/omp-kit-v0.2.99-linux-arm64-gnu.tar.gz");
+		const original = readFileSync(pkg);
+		writeFileSync(pkg, Buffer.concat([original, Buffer.from("tampered\n")]));
+		expect(check()).toContain("REFUSED:linux-arm64-gnu package digest differs");
+		writeFileSync(pkg, original);
+		expect(check()).toContain("ACCEPTED");
+		// Planted: a changed rule file.
+		const rulePath = join(work, "handoff/rule-gate.json");
+		const rule = readFileSync(rulePath);
+		writeFileSync(rulePath, '{"status":"PASS","counts":{"changed":true}}\n');
+		expect(check()).toContain("REFUSED:rule-gate.json digest differs");
+		writeFileSync(rulePath, rule);
+		// Planted: a rule gate that is not PASS, with every digest kept consistent.
+		const failGate = '{"status":"FAIL","failures":["planted"]}\n';
+		writeFileSync(rulePath, failGate);
+		const digest = createHash("sha256").update(failGate).digest("hex");
+		const withFail = { ...identity, rule_gate_status: "FAIL", files: { ...identity.files, "rule-gate.json": digest } };
+		writeFileSync(identityPath, JSON.stringify(withFail));
+		expect(check()).toContain("REFUSED:rule gate is not PASS");
+		writeFileSync(rulePath, rule);
+		writeFileSync(identityPath, JSON.stringify(identity));
+		// Planted: a changed base tag.
+		writeFileSync(identityPath, JSON.stringify({ ...identity, base_tag: "v0.2.101" }));
+		expect(check()).toContain("REFUSED:base tag changed");
+		writeFileSync(identityPath, JSON.stringify(identity));
+		expect(check()).toContain("ACCEPTED");
+	} finally { rmSync(work, { recursive: true, force: true }); }
+}, fixtureDeadlineS(60) * 1_000);
+
+test("RELEASEPREP1 prepare-only admits a pending CI and a denied CI refuses before any sign, tag or publish", async () => {
+	const work = realpathSync(ownedTmp("releaseprep-gate", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+	const env = gitFixtureEnv(work);
+	const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+	const source = "c".repeat(40);
+	try {
+		mkdirSync(join(work, "root/scripts"), { recursive: true });
+		const stub = (ciBody: string, verdictOut: string) => writeFileSync(join(work, "root/scripts/release-preflight.sh"), `#!/bin/sh
+case "$1" in
+ci) ${ciBody} ;;
+verdict) printf '%s\\n' "${verdictOut}" ;;
+*) printf 'unexpected check %s\\n' "$1" >&2; exit 2 ;;
+esac
+`);
+		const run = (prepareOnly: number, body: string) => runFixture(["bash", "-c", `${stagePrelude}
+${handoffHelpers}
+ROOT="$WORK/root"; REPO=fixture/release; PREPARE_ONLY=${prepareOnly}; SOURCE=${source}; source_tree=${"d".repeat(40)}; CI_STATE=green; VERDICT_STATE=pass; SRC="$WORK/src"
+${body}`, "releaseprep-gate", work], { cwd: ROOT, env, floor_s: 30 });
+		const decoded = (result: { stdout: Uint8Array; stderr: Uint8Array }) => decode(result.stdout) + decode(result.stderr);
+
+		// Pending hosted CI: a preparation starts, and records the pending state instead of dying.
+		stub('printf "CI_NOT_GREEN sha=%s run=1 status=in_progress conclusion=none\\n" "$3"; exit 1', "MISS");
+		const pending = run(1, `${handoffCiGate}
+echo "AFTER_GATE CI_STATE=$CI_STATE"`);
+		expect(pending.rc, decoded(pending)).toBe(0);
+		expect(decoded(pending)).toContain("prepare-only: hosted CI");
+		expect(decoded(pending)).toContain("AFTER_GATE CI_STATE=pending");
+
+		// A denied CI is never admitted, not even for a preparation.
+		stub('printf "CI_NOT_GREEN sha=%s run=1 status=completed conclusion=failure\\n" "$3"; exit 1', "MISS");
+		const denied = run(1, handoffCiGate);
+		expect(denied.rc).toBe(4);
+		expect(decoded(denied)).toContain("CI_NOT_GREEN");
+
+		// The publishing path is unchanged: a pending CI cannot be the basis of a real cut.
+		stub('printf "CI_NOT_GREEN sha=%s run=1 status=in_progress conclusion=none\\n" "$3"; exit 1', "MISS");
+		const normalPending = run(0, handoffCiGate);
+		expect(normalPending.rc).toBe(4);
+		expect(decoded(normalPending)).toContain("CI_NOT_GREEN");
+
+		// A pending main-role verdict is tolerated only for a preparation; the publishing path still refuses it,
+		// so a handoff that claims a PASS the live gate does not prove can never be consumed.
+		stub('printf "CI_GREEN sha=%s run=1 conclusion=success\\n" "$3"; exit 0', "MISS");
+		const prepareVerdict = run(1, handoffVerdict);
+		expect(prepareVerdict.rc, decoded(prepareVerdict)).toBe(0);
+		expect(decoded(prepareVerdict)).toContain("is pending");
+		const normalVerdict = run(0, handoffVerdict);
+		expect(normalVerdict.rc).toBe(4);
+		expect(decoded(normalVerdict)).toContain("NOT_QUALIFIED");
+	} finally { rmSync(work, { recursive: true, force: true }); }
+}, fixtureDeadlineS(60) * 1_000);
+
+test("RELEASEPREP1 prepare-only completes beside a pending CI and exits before sign with a complete handoff", async () => {
+	const work = realpathSync(ownedTmp("releaseprep-stage", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+	const env = gitFixtureEnv(work);
+	try {
+		// A stand-in source export carrying only the two scripts the prepare stage calls.
+		const src = join(work, "src");
+		mkdirSync(join(src, "scripts"), { recursive: true });
+		writeFileSync(join(src, "scripts/release-notes.sh"), `#!/bin/sh
+out=''
+while [ "$#" -gt 0 ]; do [ "$1" = --output ] && out=$2; shift; done
+printf 'notes for fixture\\n' >"$out"
+`);
+		writeFileSync(join(src, "scripts/ttsr-harness.ts"), `const args = process.argv.slice(2);
+console.log(args.includes("--selftest") ? "selftest ok" : JSON.stringify({ status: "PASS", counts: {} }));
+`);
+		const script = `${stagePrelude}
+${handoffHelpers}
+ROOT="$WORK/root"; SRC="$WORK/src"; mkdir -p "$ROOT"
+VERSION=0.2.99; BASE_TAG=v0.2.98; SOURCE=${"e".repeat(40)}; source_tree=${"f".repeat(40)}
+SHIP=(${packageTargets.join(" ")}); CI_STATE=pending; VERDICT_STATE=pending; PREPARE_ONLY=1
+HANDOFF_DIR="$WORK/handoff"
+mkdir -p "$WORK/unsigned"
+for p in "\${SHIP[@]}"; do mkdir -p "$WORK/build/$p"; printf 'unsigned %s\\n' "$p" > "$WORK/build/$p/omp-kit-v$VERSION-$p.tar.gz"; done
+printf '{"schema_version":1}\\n' > "$WORK/unsigned/release-index.json"
+${releaseStage('if [ "$PREPARE_ONLY" = 1 ]; then\n\tstage prepare-handoff', "# --------------------------------------------------------------------------------------------------- 3. sign")}
+echo "REACHED_SIGN"`;
+		const result = await runFixtureAsync(["bash", "-c", script, "releaseprep-stage", work], { cwd: ROOT, env, floor_s: 60 });
+		const stdout = new TextDecoder().decode(result.stdout), stderr = new TextDecoder().decode(result.stderr);
+		expect(result.rc, stderr).toBe(0);
+		expect(stdout).toContain("prepared unsigned handoff at ");
+		expect(stdout).toContain("(CI pending, verdict pending); stopping before sign, tag, draft and install");
+		// The preparation stops before sign: the stage after it never runs.
+		expect(stdout).not.toContain("REACHED_SIGN");
+		expect(stdout).not.toContain("stage sign");
+		const identity = JSON.parse(readFileSync(join(work, "handoff/identity.json"), "utf8"));
+		expect(identity).toMatchObject({ ci_state: "pending", verdict_state: "pending", rule_gate_status: "PASS", base_tag: "v0.2.98" });
+		for (const platform of packageTargets) expect(existsSync(join(work, "handoff", `omp-kit-v0.2.99-${platform}.tar.gz`))).toBe(true);
+		expect(readFileSync(join(work, "handoff/release-notes.md"), "utf8")).toBe("notes for fixture\n");
+	} finally { rmSync(work, { recursive: true, force: true }); }
+}, fixtureDeadlineS(60) * 1_000);
