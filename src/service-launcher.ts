@@ -100,6 +100,44 @@ export function ensureServiceLauncher(prefix: string): EnsuredLauncher {
 	return { path: target, changed: true, source };
 }
 
+/**
+ * SERVICEUPTAKE1 (ompkit-4kzgr): what the scheduled launcher would actually execute, measured from bytes rather than from
+ * `--version` (the launcher resolves its version from disk, so its own string cannot prove which build ran). ABSENT means
+ * no launcher exists, so no scheduled job can be stale; UNKNOWN means the bytes or the active release could not be read,
+ * which is a refusal to claim currency, never a pass.
+ */
+export type LauncherUptake = "OK" | "STALE" | "UNKNOWN" | "ABSENT";
+export interface LauncherState {
+	path: string;
+	/** Bytes of the scheduled launcher; null when absent or unreadable. */
+	sha256: string | null;
+	/** The release binary the launcher records as its source; null when the record is missing. */
+	source: string | null;
+	/** Bytes of the release binary that is active right now (`<prefix>/bin/omp-kit`); null when unreadable. */
+	activeSha256: string | null;
+	uptake: LauncherUptake;
+}
+
+function sha256OrNull(path: string): string | null {
+	try { return sha256File(path); } catch { return null; }
+}
+
+/**
+ * Measure the scheduled launcher against the active release. Refreshing is `ensureServiceLauncher`'s job; this only reads,
+ * so a caller that skips the refresh (an update job that was SKIPPED or interrupted) still records what is really running.
+ */
+export function observeServiceLauncher(prefix: string): LauncherState {
+	const path = serviceLauncherPath(prefix);
+	let absent = false;
+	try { absent = !lstatSync(path).isFile(); } catch { absent = true; }
+	const source = (() => { try { return readFileSync(`${path}.source`, "utf8").trim() || null; } catch { return null; } })();
+	const activeSha256 = sha256OrNull(join(prefix, "bin", "omp-kit"));
+	if (absent) return { path, sha256: null, source, activeSha256, uptake: "ABSENT" };
+	const sha256 = sha256OrNull(path);
+	if (sha256 === null || activeSha256 === null) return { path, sha256, source, activeSha256, uptake: "UNKNOWN" };
+	return { path, sha256, source, activeSha256, uptake: sha256 === activeSha256 ? "OK" : "STALE" };
+}
+
 /** The release the launcher starts: the active release binary, `<prefix>/bin/omp-kit`, beside the launcher's own directory. */
 export function launcherChildPath(executablePath: string): string {
 	return join(dirname(dirname(resolve(executablePath))), "bin", "omp-kit");
