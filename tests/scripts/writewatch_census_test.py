@@ -216,6 +216,24 @@ class CensusTest(unittest.TestCase):
         self.assertEqual(done.returncode, 4, done.stderr.decode())
         self.assertEqual(json.loads(done.stdout.decode())["state"], "OVER_VOLUME")
 
+    def test_top_reports_the_newest_row_not_the_last_file_read(self) -> None:
+        # `top` reads today then yesterday, so an unconditional overwrite lets yesterday win.
+        import contextlib
+        import io
+        today = dt.datetime.now(dt.timezone.utc)
+        yesterday = today - dt.timedelta(days=1)
+        (self.legacy / f"{today.date().isoformat()}.tsv").write_text(
+            f"{today.isoformat()}\t5000000000\tUpdated\t/work/big.tsv\n", "utf-8")
+        (self.legacy / f"{yesterday.date().isoformat()}.tsv").write_text(
+            f"{yesterday.isoformat()}\t1000\tUpdated\t/work/big.tsv\n", "utf-8")
+        printed = io.StringIO()
+        # A 48 h window keeps both rows: at 24 h the yesterday row is filtered out by the window
+        # itself and the ordering defect cannot show (the first version of this test proved that).
+        with contextlib.redirect_stdout(printed):
+            writewatch.legacy_top(48.0, 3, self.legacy)
+        self.assertIn("5.000 GB", printed.getvalue())
+        self.assertNotIn("0.000 GB", printed.getvalue())
+
     def test_unsupported_registry_schema_is_refused(self) -> None:
         self.registry.write_text(json.dumps({"schema_version": "nope", "classes": []}), "utf-8")
         with self.assertRaises(ValueError):
