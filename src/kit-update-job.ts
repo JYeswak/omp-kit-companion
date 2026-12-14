@@ -12,6 +12,7 @@ import { acquireKitUpdateLock, inspectPendingKitUpdate, type PendingKitUpdate, t
 import { readUpgradeHold } from "./upgrade-hold.ts";
 import { runStartProbe, type StartProbeResult } from "./start-probe.ts";
 import { makeDirsWritable } from "./kitlib/tmp.ts";
+import { observeServiceLauncher, type LauncherUptake } from "./service-launcher.ts";
 
 /** The job installs the kit for the whole machine: it has no project, and its service cwd (HOME) is never watched as one. */
 export type KitUpdateJobConfig = Omit<KitUpdateInput, "indexPath" | "archivePath" | "version" | "sourceTag" | "project"> & {
@@ -74,13 +75,22 @@ export type KitUpdateJobResult = {
 	targetVersion?: string;
 	/** Which omp pool the postcheck judged (the seat's omp), and its exact version and launcher. */
 	ompResolvedFrom?: "tern-bundle" | "path"; ompVersion?: string | null; ompLauncher?: string | null;
+	/**
+	 * SERVICEUPTAKE1 (ompkit-4kzgr): the scheduled launcher's own bytes and the active release's bytes, measured at the
+	 * moment the receipt is written. Recorded on every path, including SKIPPED, because the launcher is refreshed only by
+	 * `service install` and a skipped job otherwise leaves no trace of the build that the scheduled work really ran.
+	 */
+	launcher?: { path: string; sha256: string | null; source: string | null; activeSha256: string | null; uptake: LauncherUptake };
 };
 
 /** OK only for a clean cycle, including postchecks, relink, service reconcile, hook refresh and release retention. */
 export function kitUpdateJobOverall(result: KitUpdateJobResult): "OK" | "FINDINGS" {
+	// A launcher running other bytes than the active release is a findings, not a pass: the scheduled jobs act on the stale
+	// build while every version string reports the active one. ABSENT is not a defect (nothing is scheduled to be stale).
 	return result.status === "FAILED" || result.status === "PENDING" || (result.postcheck !== undefined && result.postcheck !== "PASS") ||
 		result.relink === "FAILED" || result.service === "FAILED" || (result.hooks !== undefined && result.hooks.failed > 0) ||
-		result.retention?.status === "FAILED" ? "FINDINGS" : "OK";
+		result.retention?.status === "FAILED" || (result.launcher !== undefined && (result.launcher.uptake === "STALE" || result.launcher.uptake === "UNKNOWN"))
+		? "FINDINGS" : "OK";
 }
 
 /** owner/repo slug for OMP_KIT_UPDATE_REPO; shared by the service renderer and the CLI gate. */
@@ -511,12 +521,12 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		} catch (error) { refusal = error instanceof Error ? error.message : String(error); }
 		if (!restored) {
 			await dependencies.notify?.(`omp-kit update PENDING: recovery refused (${refusal}); kit receipt ${args.receiptId}. Inspect OMP and \`omp-kit audit --json\` before choosing manual recovery.`);
-			return record(config.stateRoot, runId, { status: "PENDING", receiptId: args.receiptId, activeVersion: args.activeVersion,
+			return record(config, runId, { status: "PENDING", receiptId: args.receiptId, activeVersion: args.activeVersion,
 				notification: true, reason: refusal, receipt: "PENDING", ...args.postcheck, relink: "NOT_RUN", service: "NOT_RUN" });
 		}
 		if (restored.updatePending) {
 			await dependencies.notify?.(`omp-kit update PENDING: prior release ${restored.activeVersion} restored but kit receipt ${args.receiptId} still needs recovery finalization; inspect \`omp-kit audit --json\`.`);
-			return record(config.stateRoot, runId, { status: "PENDING", receiptId: args.receiptId, activeVersion: restored.activeVersion,
+			return record(config, runId, { status: "PENDING", receiptId: args.receiptId, activeVersion: restored.activeVersion,
 				notification: true, reason: "KIT_UNDO_FINALIZATION_PENDING", receipt: "PENDING", ...args.postcheck, relink: "NOT_RUN", service: "NOT_RUN" });
 		}
 		await dependencies.notify?.(`omp-kit update UNDONE: restored ${restored.activeVersion}; kit receipt ${args.receiptId} compensated after ${args.postcheck.postcheckReason}; postcheck failure retained in the job record.`);
@@ -527,7 +537,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		const undoneRetention = restored.activeVersion !== null
 			? retainReleases(config.prefix, config.stateRoot, restored.activeVersion, [args.runningVersion])
 			: undefined;
-		return record(config.stateRoot, runId, { status: "UNDONE", receiptId: args.receiptId, activeVersion: restored.activeVersion,
+		return record(config, runId, { status: "UNDONE", receiptId: args.receiptId, activeVersion: restored.activeVersion,
 			notification: true, receipt: "ABORTED_AFTER_COMPENSATION", ...args.postcheck, relink: "NOT_RUN", service: "NOT_RUN",
 			targetVersion: args.targetVersion,
 			...(args.omp ? { ompResolvedFrom: args.omp.resolvedFrom, ompVersion: args.omp.version, ompLauncher: args.omp.launcher } : {}),
@@ -557,14 +567,14 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 				? `; plugin receipt ${link.receiptId}; undo with \`${link.undoCommand}\``
 				: "";
 			await dependencies.notify?.(`omp-kit update BLOCKED: plugin relink failed for ${args.activeVersion ?? "unknown version"} (kit receipt ${args.receiptId})${recovery}; run \`omp-kit apply plugin --plan --store <release-root> --profiles all --include-default\` before retrying: ${link.detail}`);
-			return record(config.stateRoot, runId, { ...activated, reason: "PLUGIN_RELINK_FAILED", relink: "FAILED", ...pluginReceipt });
+			return record(config, runId, { ...activated, reason: "PLUGIN_RELINK_FAILED", relink: "FAILED", ...pluginReceipt });
 		}
 		// The new release may carry a new tick interval: re-render the installed
 		// plist with the new binary itself so StartInterval tracks the code.
 		const reconciled = await reconcile(binary);
 		if (!reconciled.ok) {
 			await dependencies.notify?.(`omp-kit update BLOCKED: service reconcile failed for ${args.activeVersion} (kit receipt ${args.receiptId}); plugin receipt ${link.receiptId}; undo with \`${link.undoCommand}\`; kit is on ${args.activeVersion}, rerun \`omp-kit service install kit-update --apply --yes\`: ${reconciled.detail}`);
-			return record(config.stateRoot, runId, { ...activated, reason: "SERVICE_RECONCILE_FAILED", relink: "APPLIED", service: "FAILED", ...pluginReceipt });
+			return record(config, runId, { ...activated, reason: "SERVICE_RECONCILE_FAILED", relink: "APPLIED", service: "FAILED", ...pluginReceipt });
 		}
 		// HOOKREFRESH1: the kit symlink points at the new release, so re-run the
 		// hook installer for every pull-enabled fleet repo. Tracked-hooks repos
@@ -597,7 +607,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 			: `; hooks ${hooks.status}: ${hooks.refreshed} refreshed, ${hooks.fresh} fresh, ${hooks.pending_commit} pending director commit, ${hooks.failed} failed over ${hooks.repos} repo(s)`;
 		const retentionNote = retention?.status === "FAILED" ? "; release retention FAILED (see job record)" : "";
 		await dependencies.notify?.(`omp-kit updated to ${args.activeVersion} (kit receipt ${args.receiptId}); plugin receipt ${link.receiptId}; undo with \`${link.undoCommand}\`; plugin relink applied${hookNote}${retentionNote}`);
-		return record(config.stateRoot, runId, { ...activated, relink: "APPLIED", service: "APPLIED", ...pluginReceipt, hooks, ...(retention ? { retention } : {}) });
+		return record(config, runId, { ...activated, relink: "APPLIED", service: "APPLIED", ...pluginReceipt, hooks, ...(retention ? { retention } : {}) });
 	};
 	/**
 	 * KITLIVEDEFER1: finish a deferred-live PENDING receipt. When heavy admission
@@ -622,7 +632,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		const stages = deferred.deferred_stages.join(",");
 		if (report === null || judgedOmp === null) {
 			if (!recorded) await dependencies.notify?.(`omp-kit update PENDING: live postcheck deferred (${stages}); kit ${receipt.id} stays on ${liveVersion}; run \`omp-kit update --reconcile ${receipt.id} --yes\` when load allows.`);
-			return record(config.stateRoot, runId, { status: "PENDING", receiptId: receipt.id, activeVersion: liveVersion,
+			return record(config, runId, { status: "PENDING", receiptId: receipt.id, activeVersion: liveVersion,
 				notification: !recorded, reason: "KIT_POSTCHECK_DEFERRED", receipt: "PENDING",
 				postcheck: "FAIL", postcheckReason: "KIT_LIVE_TEST_FAILED",
 				postcheckDetail: {
@@ -647,13 +657,13 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 					postcheck: { postcheck: "PASS" }, targetVersion: receipt.kitVersion, runningVersion });
 			} catch (error) {
 				const refusal = error instanceof Error ? error.message : String(error);
-				return record(config.stateRoot, runId, { status: "PENDING", receiptId: receipt.id, activeVersion: liveVersion,
+				return record(config, runId, { status: "PENDING", receiptId: receipt.id, activeVersion: liveVersion,
 					notification: true, reason: refusal, receipt: "PENDING", ...check, relink: "NOT_RUN", service: "NOT_RUN" });
 			}
 		}
 		if (judged.matcher === "PASS" && detail !== null && isLiveDeferredOnly(detail)) {
 			if (!recorded) await dependencies.notify?.(`omp-kit update PENDING: live postcheck deferred (${detail.deferred_stages.join(",")}); kit ${receipt.id} stays on ${liveVersion}; run \`omp-kit update --reconcile ${receipt.id} --yes\` when load allows.`);
-			return record(config.stateRoot, runId, { status: "PENDING", receiptId: receipt.id, activeVersion: liveVersion,
+			return record(config, runId, { status: "PENDING", receiptId: receipt.id, activeVersion: liveVersion,
 				notification: !recorded, reason: "KIT_POSTCHECK_DEFERRED", receipt: "PENDING", ...check, relink: "NOT_RUN", service: "NOT_RUN" });
 		}
 		return await compensateFailure({ receiptId: receipt.id, automatic: judged, postcheck: check,
@@ -721,7 +731,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 				? "Use a known-good release binary to inspect the activation receipt and repair the stable link; keep the pending receipt until its postimage is verified."
 				: `Inspect OMP and \`omp-kit audit --json\`; after verifying the recorded postimage, run \`omp-kit update --reconcile ${pending.id} --yes\`.`;
 			if (!recorded) await dependencies.notify?.(`omp-kit update PENDING: ${reason}; kit receipt ${pending.id}. ${guidance}`);
-			return record(config.stateRoot, runId, { status: "PENDING", receiptId: pending.id, activeVersion,
+			return record(config, runId, { status: "PENDING", receiptId: pending.id, activeVersion,
 				notification: !recorded, reason, receipt: "PENDING", relink: "NOT_RUN", service: "NOT_RUN" });
 		}
 		// UPGRADEHOLD1: a fleet hold keeps the installed release; a half-finished update above is still reconciled. Nothing is
@@ -740,7 +750,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		const preview = await plan({ prefix: config.prefix, stateRoot: config.stateRoot, home: config.home, platform: config.platform, ...source });
 		if (preview.status === "CURRENT") { pruneKitUpdateRunRecords(config.stateRoot); return { status: "CURRENT", receiptId: null, activeVersion: preview.current.version, notification: false, relink: "NOT_RUN" }; }
 		// Never a project: launchd runs the job from HOME, and watching HOME's .omp/.agents/.claude as one made every live postcheck fail.
-		if (preview.status !== "UPDATE_AVAILABLE") { const refusal = preview as KitUpdateRefusal; return record(config.stateRoot, runId, { status: "REFUSED", receiptId: null, activeVersion: null, notification: false, reason: refusal.reason, relink: "NOT_RUN" }); }
+		if (preview.status !== "UPDATE_AVAILABLE") { const refusal = preview as KitUpdateRefusal; return record(config, runId, { status: "REFUSED", receiptId: null, activeVersion: null, notification: false, reason: refusal.reason, relink: "NOT_RUN" }); }
 		// KITUPDATEOMP1: after one UNDONE for this target and this cause, a
 		// scheduled tick skips without unpacking or postchecking. Deterministic
 		// omp-attributed causes suppress without limit; any other cause allows
@@ -766,7 +776,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		if (gated.timedOut) {
 			await dependencies.notify?.(`omp-kit update HELD (UPGRADE_HELD): omp did not start inside the deadline; `
 				+ `plugin link and active release untouched; probe tail: ${gated.tail}`);
-			return record(config.stateRoot, runId, { status: "SKIPPED", receiptId: null, activeVersion: installedVersion(config.prefix),
+			return record(config, runId, { status: "SKIPPED", receiptId: null, activeVersion: installedVersion(config.prefix),
 				notification: true, reason: "UPGRADE_HELD", targetVersion: source.version,
 				ompResolvedFrom: judgedOmp?.resolvedFrom, ompVersion: judgedOmp?.version ?? null, ompLauncher: judgedOmp?.launcher ?? null,
 				relink: "NOT_RUN", service: "NOT_RUN" });
@@ -776,7 +786,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		// RELMLDSA2 Phase 1: an unattended update that could not verify a post-quantum signature
 		// proceeds, but says so once in the same notification channel a failure would use.
 		if (result.signature === "UNSIGNED_PQ") await dependencies.notify?.(`omp-kit update WARNING: ${UNSIGNED_PQ_WARNING} (v${source.version})`);
-		if (result.status !== "UPDATED" && result.status !== "PARTIAL") return record(config.stateRoot, runId, { status: result.status, receiptId: result.receiptId, activeVersion: result.activeVersion, notification: false, relink: "NOT_RUN" });
+		if (result.status !== "UPDATED" && result.status !== "PARTIAL") return record(config, runId, { status: result.status, receiptId: result.receiptId, activeVersion: result.activeVersion, notification: false, relink: "NOT_RUN" });
 		const postcheck: Pick<KitUpdateJobResult, "postcheck" | "postcheckReason" | "postcheckDetail"> = result.status === "UPDATED"
 			? { postcheck: result.postcheck.status }
 			: { postcheck: result.postcheck.status, postcheckReason: result.postcheck.reason ?? "KIT_POSTCHECK_FAILED",
@@ -792,7 +802,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 			if (result.postcheck.matcher === "PASS" && detail !== undefined && detail !== null && isLiveDeferredOnly(detail)) {
 				const stages = detail.deferred_stages.join(",");
 				await dependencies.notify?.(`omp-kit update PENDING: live postcheck deferred (${stages}); kit ${result.receiptId} stays on ${activeVersion}; run \`omp-kit update --reconcile ${result.receiptId} --yes\` when load allows.`);
-				return record(config.stateRoot, runId, { status: "PENDING", receiptId: result.receiptId, activeVersion,
+				return record(config, runId, { status: "PENDING", receiptId: result.receiptId, activeVersion,
 					notification: true, reason: "KIT_POSTCHECK_DEFERRED", receipt: "PENDING", ...postcheck, relink: "NOT_RUN", service: "NOT_RUN" });
 			}
 			// Neither a missing activation nor an OMP mutation is a kit-only, revert-safe failure.
@@ -802,7 +812,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 					? "Use a known-good release binary to inspect the activation receipt and repair the stable link before reconciling."
 					: "Inspect OMP and both component postimages before choosing manual recovery.";
 				await dependencies.notify?.(`omp-kit update PENDING: ${reason}; kit receipt ${result.receiptId}. ${guidance}`);
-				return record(config.stateRoot, runId, { status: "PENDING", receiptId: result.receiptId, activeVersion,
+				return record(config, runId, { status: "PENDING", receiptId: result.receiptId, activeVersion,
 					notification: true, reason, receipt: "PENDING", ...postcheck, relink: "NOT_RUN", service: "NOT_RUN" });
 			}
 			return await compensateFailure({ receiptId: result.receiptId, automatic: result.postcheck, postcheck,
@@ -815,7 +825,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		if (reason === "KIT_UPDATE_POLL_DEFERRED") return { status: "SKIPPED", receiptId: null,
 			activeVersion: installedVersion(config.prefix), notification: false, reason, relink: "NOT_RUN", service: "NOT_RUN" };
 		await dependencies.notify?.("omp-kit update job failed: " + reason);
-		return record(config.stateRoot, runId, { status: "FAILED", receiptId: null, activeVersion: null, notification: true, reason });
+		return record(config, runId, { status: "FAILED", receiptId: null, activeVersion: null, notification: true, reason });
 	}
 }
 
@@ -856,9 +866,12 @@ export function pruneKitUpdateRunRecords(stateRoot: string): void {
 		}
 	} catch { /* pruning never fails the run */ }
 }
-function record(stateRoot: string, runId: string, result: KitUpdateJobResult): KitUpdateJobResult {
-	mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
-	writeFileSync(join(stateRoot, `kit-update-job-${runId}.json`), JSON.stringify({ schema_version: 1, run_id: runId, ...result }) + "\n", { mode: 0o600 });
-	pruneKitUpdateRunRecords(stateRoot);
-	return result;
+function record(config: { stateRoot: string; prefix: string }, runId: string, result: KitUpdateJobResult): KitUpdateJobResult {
+	// Measured here so every receipt carries it, whatever the status: a caller may inject a value in tests, but a receipt
+	// written by the job never claims currency it did not measure.
+	const measured = result.launcher ?? observeServiceLauncher(config.prefix);
+	mkdirSync(config.stateRoot, { recursive: true, mode: 0o700 });
+	writeFileSync(join(config.stateRoot, `kit-update-job-${runId}.json`), JSON.stringify({ schema_version: 1, run_id: runId, ...result, launcher: measured }) + "\n", { mode: 0o600 });
+	pruneKitUpdateRunRecords(config.stateRoot);
+	return { ...result, launcher: measured };
 }

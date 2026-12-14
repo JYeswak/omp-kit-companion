@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import type { Stats } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -98,6 +99,51 @@ export function ensureServiceLauncher(prefix: string): EnsuredLauncher {
 		throw error;
 	}
 	return { path: target, changed: true, source };
+}
+
+/**
+ * SERVICEUPTAKE1 (ompkit-4kzgr): what the scheduled launcher would actually execute, measured from bytes rather than from
+ * `--version` (the launcher resolves its version from disk, so its own string cannot prove which build ran). ABSENT means
+ * no launcher exists, so no scheduled job can be stale; UNKNOWN means the bytes or the active release could not be read,
+ * which is a refusal to claim currency, never a pass.
+ */
+export type LauncherUptake = "OK" | "STALE" | "UNKNOWN" | "ABSENT";
+export interface LauncherState {
+	path: string;
+	/** Bytes of the scheduled launcher; null when absent or unreadable. */
+	sha256: string | null;
+	/** The release binary the launcher records as its source; null when the record is missing. */
+	source: string | null;
+	/** Bytes of the release binary that is active right now (`<prefix>/bin/omp-kit`); null when unreadable. */
+	activeSha256: string | null;
+	uptake: LauncherUptake;
+}
+
+function sha256OrNull(path: string): string | null {
+	try { return sha256File(path); } catch { return null; }
+}
+
+/**
+ * Measure the scheduled launcher against the active release. Refreshing is `ensureServiceLauncher`'s job; this only reads,
+ * so a caller that skips the refresh (an update job that was SKIPPED or interrupted) still records what is really running.
+ */
+export function observeServiceLauncher(prefix: string): LauncherState {
+	const path = serviceLauncherPath(prefix);
+	const source = (() => { try { return readFileSync(`${path}.source`, "utf8").trim() || null; } catch { return null; } })();
+	const activeSha256 = sha256OrNull(join(prefix, "bin", "omp-kit"));
+	let info: Stats | null = null;
+	try { info = lstatSync(path); } catch (error) {
+		// Only a genuinely missing path is ABSENT. A permission or I/O refusal is UNKNOWN: it cannot be read, so it cannot
+		// be vouched for, and calling it absent would report a launcher that may exist as nothing to worry about.
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { path, sha256: null, source, activeSha256, uptake: "UNKNOWN" };
+	}
+	if (info === null) return { path, sha256: null, source, activeSha256, uptake: "ABSENT" };
+	// A symlink or a directory at the launcher path is not "nothing is scheduled": the scheduled job would follow it or
+	// fail on it, so the bytes it would execute are unknown to this measurement. `ensureServiceLauncher` already treats a
+	// symlink as not current; reporting one as ABSENT here read as a pass and hid it (review of ompkit-4kzgr, P3).
+	const sha256 = info.isFile() ? sha256OrNull(path) : null;
+	if (sha256 === null || activeSha256 === null) return { path, sha256, source, activeSha256, uptake: "UNKNOWN" };
+	return { path, sha256, source, activeSha256, uptake: sha256 === activeSha256 ? "OK" : "STALE" };
 }
 
 /** The release the launcher starts: the active release binary, `<prefix>/bin/omp-kit`, beside the launcher's own directory. */
