@@ -203,3 +203,78 @@ test("SHIPSIGNAL1 [a] the tracker and journal readers use the native shapes, and
 	expect(journalBytesFromTags(["v0.2.198", "v0.2.200", "v0.2.199", "nightly"])).toBe("0.2.200");
 	expect(journalBytesFromTags(["nightly", "v1", "v0.2"])).toBeNull();
 });
+
+test("SHIPSIGNAL1 [a] collectSignal reports every live seat — a liveset seat with no receipt is UNKNOWN, never absent", async () => {
+	const { collectSignal } = await import("../../src/shipsignal.ts");
+	const view = collectSignal({
+		tags: () => ["v0.2.198", "v0.2.199", "nightly"],
+		reviewed: (pod) => pod === "ompkit"
+			? [{ id: "ompkit-held", assignee: "FoggyTower", updated_at: "2026-12-13T12:00:00Z", acceptance_items: [{ phase: "build", checked: true }, { phase: "land", checked: false }] }]
+			: [],
+		receipts: () => [
+			{ seat: "AmberHeron", receipt: { activeVersion: "0.2.199", status: "UPDATED", relink: "APPLIED" } },
+			{ seat: "TealPuma", receipt: { activeVersion: "0.2.198", status: "UPDATED", relink: "APPLIED" } },
+		],
+		liveset: () => [
+			{ agent: "AmberHeron", project: "/x", live: true },
+			{ agent: "TealPuma", project: "/x", live: true },
+			{ agent: "Ghost", project: "/x", live: true },
+			{ agent: "Retired", project: "/x", live: false },
+		],
+		pods: ["ompkit"],
+	}, NOW);
+
+	expect(view.seats.map((row) => [row.seat, row.state])).toEqual([
+		["AmberHeron", "CORE_INSTALLED"],
+		["TealPuma", "STALE"],
+		["Ghost", "UNKNOWN"],
+	]);
+	// A seat that is not live is not one the view must prove current.
+	expect(view.seats.some((row) => row.seat === "Retired")).toBe(false);
+	expect(view.current.map((row) => row.seat)).toEqual(["AmberHeron"]);
+	// The journal bound the newest published tag, and the pod row carries the stuck stage.
+	expect(view.seats[0]!.bytes).toBe("0.2.199");
+	expect(view.pods).toEqual([{ pod: "ompkit", bead: "ompkit-held", owner: "FoggyTower", ageHours: 24, stage: "land" }]);
+	expect(renderSignal(view)).toContain("current=1 of 3");
+});
+
+test("SHIPSIGNAL1 [a] the real sources read the native files, and an unattributed seat is UNKNOWN rather than green", async () => {
+	const { machineReceipt, parseReviewed, readLiveset, readPods, seatsFromLiveset } = await import("../../src/shipsignal-sources.ts");
+	const { collectSignal } = await import("../../src/shipsignal.ts");
+	const { mkdtempSync, writeFileSync, rmSync, mkdirSync } = await import("node:fs");
+	const tree = mkdtempSync(join(tmpdir(), "shipsignal-src-"));
+	try {
+		// The receipt shape read from this host: no seat field, so it is machine-level by construction.
+		mkdirSync(join(tree, "state"), { recursive: true });
+		writeFileSync(join(tree, "state", "kit-update-job-aa.json"),
+			JSON.stringify({ activeVersion: "0.2.198", status: "UPDATED", relink: "APPLIED", targetVersion: "0.2.199" }));
+		writeFileSync(join(tree, "liveset.json"), JSON.stringify({ schema_version: 1, enforcement: "report-only", rows: [
+			{ agent: "AmberHeron", project: "/x", live: true },
+			{ agent: "Retired", project: "/x", live: false },
+		] }));
+		writeFileSync(join(tree, "watch.json"), JSON.stringify({ sessions: [{ session: "ompkit", repo: "/Users/josh/Developer/omp-kit" }] }));
+
+		const machine = machineReceipt(join(tree, "state"));
+		expect(machine?.activeVersion).toBe("0.2.198");
+		expect(machine?.relink).toBe("APPLIED");
+		expect(readLiveset(join(tree, "liveset.json")).length).toBe(2);
+		expect(readPods(join(tree, "watch.json"))).toEqual([{ name: "ompkit", repo: "/Users/josh/Developer/omp-kit" }]);
+		expect(parseReviewed(JSON.stringify({ issues: [{ id: "b1", acceptance_items: [{ phase: "land", checked: false }] }] })))
+			.toEqual([{ id: "b1", acceptance_items: [{ phase: "land", checked: false }] }]);
+		expect(parseReviewed("not json")).toEqual([]);
+
+		// The machine installed 0.2.198, but no seat is attributed it: every live seat is UNKNOWN, and the
+		// view never reports a current seat it cannot prove.
+		const view = collectSignal({
+			tags: () => ["v0.2.199"],
+			reviewed: () => [{ id: "held", assignee: "FoggyTower", updated_at: NOW.toISOString(), acceptance_items: [{ phase: "live", checked: false }] }],
+			receipts: () => seatsFromLiveset(readLiveset(join(tree, "liveset.json")), machine),
+			liveset: () => readLiveset(join(tree, "liveset.json")),
+			pods: ["ompkit"],
+		}, NOW);
+		expect(view.seats.map((row) => [row.seat, row.state])).toEqual([["AmberHeron", "UNKNOWN"]]);
+		expect(view.current).toEqual([]);
+	} finally {
+		rmSync(tree, { recursive: true, force: true });
+	}
+});
