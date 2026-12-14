@@ -1,19 +1,18 @@
 // EXPORTPARITY1 (ompkit-fp72.120.16.195): commit-preflight --tests runs in the verdict's layout.
-// The export is a stamped archive of the HEAD commit (export-subst fills source_revision), the
-// judged bytes are overlaid, and `git init -q` makes it a history-free repository root, as in
+// The export carries the judged bytes and HEAD stamp (export-subst fills source_revision).
+// `git init -q` makes it a history-free repository root, as in
 // full-suite-verdict.sh. Planted: a suite that needs all three passes. Control: the same suite
 // asserting a wrong stamp is still refused EXPORT_TEST_FAILED.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { applyReap, defaultLiveness, defaultRunner, inspectSession } from "../../src/scratch.ts";
-import { isDead, probeIncarnation } from "../../src/kitlib/proc.ts";
+import { incarnation, isDead, probeIncarnation, safePid } from "../../src/kitlib/proc.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { pollUntil } from "../../src/kitlib/poll.ts";
-import { incarnation, probeIncarnation, safePid } from "../../src/kitlib/proc.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
 const source = resolve(import.meta.dir, "../..");
@@ -104,6 +103,89 @@ test("PREFLIGHTLEAK1: export carries the stamp, the overlay record and a reposit
 	expect(refused.out).toContain(`REFUSED EXPORT_TEST_FAILED ${suite} (exit 1)`);
 	expect(exportsLeft()).toEqual([]);
 }, fixtureDeadlineS(300) * 1000);
+
+test.each([["populated", "native"], ["empty", "native"], ["empty", "planted-cache-fault"]] as const)("PREFLIGHTSUBST1: %s HEAD %s archive retains original provenance", async (headShape, route) => {
+	const label = `staged-attributes-${headShape}-${route}`;
+	const checkout = join(scratch.path, label);
+	mkdirSync(join(checkout, "tests/cli"), { recursive: true });
+	const git = async (...args: string[]) => {
+		const result = await sh(["git", ...args], 20, checkout);
+		expect(result.rc, result.out).toBe(0);
+		return result.out.trim();
+	};
+	const pkg = (version: string) => JSON.stringify({ version, omp: { version }, source_revision: "$Format:%H$" }) + "\n";
+	await git("init", "-q", "--template=", "--object-format=sha1");
+	if (headShape === "populated") {
+		writeFileSync(join(checkout, ".gitattributes"), "package.json export-subst\n");
+		writeFileSync(join(checkout, "package.json"), pkg("1.2.3"));
+		await git("add", "--", ".gitattributes", "package.json");
+	}
+	await git("commit", "-q", "--allow-empty", "-m", "original stamp");
+	const stamp = await git("rev-parse", "HEAD");
+	const headTree = await git("rev-parse", "HEAD^{tree}");
+	writeFileSync(join(checkout, ".gitattributes"), "package.json export-subst\nattributed.txt export-subst\nliteral.txt export-subst=set\nignored.txt export-ignore\n");
+	writeFileSync(join(checkout, "package.json"), pkg("1.2.4"));
+	writeFileSync(join(checkout, "attributed.txt"), "$Format:%H$ $Format:%T$ $Format:%s$\nbefore\n$Format:%-(describe)$after\n$Format:%(describe)$\n");
+	writeFileSync(join(checkout, "literal.txt"), "$Format:%s$\n");
+	writeFileSync(join(checkout, "plain.txt"), "$Format:%H$\n");
+	writeFileSync(join(checkout, "ignored.txt"), "unexported staged bytes\n");
+	writeFileSync(join(checkout, suite), [
+		"import json",
+		"from pathlib import Path",
+		"package = json.loads(Path('package.json').read_text())",
+		"assert package['version'] == package['omp']['version'] == '1.2.4', 'staged versions not exported'",
+		`assert package['source_revision'] == ${JSON.stringify(stamp)}, 'PREFLIGHTSUBST1 unexpanded staged source_revision'`,
+		`expected = ${JSON.stringify(`${stamp} ${headTree} original stamp\nbeforeafter\n%(describe)\n`)}`,
+		"actual = Path('attributed.txt').read_text()",
+		"assert actual == expected, (actual, expected, 'staged attribute or original tree provenance lost')",
+		"assert Path('plain.txt').read_text() == '$Format:%H$\\n', 'unattributed file expanded'",
+		"assert Path('literal.txt').read_text() == '$Format:%s$\\n', 'literal export-subst=set expanded'",
+		"assert not Path('ignored.txt').exists(), 'staged export-ignore was not applied'",
+		"print('PREFLIGHTSUBST1 staged archive verified')",
+		"",
+	].join("\n"));
+	await git("add", "--", ".gitattributes", "package.json", "attributed.txt", "literal.txt", "plain.txt", "ignored.txt", suite);
+	writeFileSync(join(checkout, "package.json"), pkg("9.9.9"));
+	writeFileSync(join(checkout, ".gitattributes"), "attributed.txt export-subst=set\nliteral.txt export-subst\n");
+
+	const testEnv = { ...isolatedExport(label), OMP_KIT_TEST_CASE_CWD: checkout, PATH: env.PATH ?? "" };
+	if (route === "planted-cache-fault") {
+		// Plant the 2.56.1 storage fault on older Git; delegate every other command to real Git.
+		const nativeGit = Bun.which("git");
+		if (!nativeGit) throw new Error("git is required");
+		const tools = join(scratch.path, `${label}-tools`);
+		mkdirSync(tools);
+		const wrapper = join(tools, "git");
+		writeFileSync(wrapper, `#!/bin/sh
+case "\${1:-}" in
+--git-dir=*)
+	if [ -f "\${1#--git-dir=}/refs/replace/${headTree}" ]; then
+		if [ "\${2:-} \${3:-} \${4:-}" = "cat-file -s ${headTree}" ]; then
+			echo 0
+			exit 0
+		fi
+		for arg; do last=$arg; done
+		if [ "\${2:-}" = archive ] && [ "$last" = "${stamp}" ]; then
+			echo "fatal: empty tree returned instead of its replacement" >&2
+			exit 128
+		fi
+	fi ;;
+esac
+exec ${JSON.stringify(nativeGit)} "$@"
+`);
+		chmodSync(wrapper, 0o755);
+		testEnv.PATH = `${tools}:${testEnv.PATH}`;
+	}
+	const script = process.env.COMMIT_PREFLIGHT_SCRIPT ?? join(source, "scripts/commit-preflight.py");
+	const result = await sh(["python3", "-B", script, "--tests", suite], 120, checkout, testEnv);
+	expect(result.rc, result.out).toBe(0);
+	expect(result.out).toContain("PREFLIGHTSUBST1 staged archive verified");
+	expect(result.out).toContain(`PASS export-test:${suite}`);
+	expect(await git("rev-parse", "HEAD")).toBe(stamp);
+	expect(await git("replace", "-l")).toBe("");
+	expect(await git("show", ":package.json")).toBe(pkg("1.2.4").trim());
+	expect(readFileSync(join(checkout, "package.json"), "utf8")).toBe(pkg("9.9.9"));
+}, fixtureDeadlineS(180) * 1000);
 
 test("PREFLIGHTLEAK1: a nested test runtime deadline still retires the export", async () => {
 	const config = join(scratch.path, "timeout-config");

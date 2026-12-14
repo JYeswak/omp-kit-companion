@@ -12,12 +12,14 @@
  * the bead's updated_at.
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { envelope, parseFindingLines, unjudged } from "./kitlib/findings.ts";
 import type { Envelope, Finding, PreflightAct } from "./kitlib/findings.ts";
 import { gitReadArgv, run } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
+import { releaseRoot, resolveReleaseFile } from "./paths.ts";
 import { validatePriorArtComment } from "./grader-next.ts";
+import { isRecord } from "./type-guards.ts";
 import { checkPublishedCommits as checkPublishedCommitShas } from "../extensions/kit-published-commit.ts";
 import type { PublicationGit, PublishedCommitCheck } from "../extensions/kit-published-commit.ts";
 export { extractCitedCommitReferences } from "../extensions/kit-published-commit.ts";
@@ -186,30 +188,38 @@ async function acPhaseAdmission(repo: string, bead: BeadView, env: Record<string
 		// read, and the child reads no unbounded stream. It is one bead, so the argument stays far under the
 		// platform's limit.
 		const payload = JSON.stringify({ id: bead.id, created_at: bead.createdAt, acceptance_criteria: bead.acceptanceText });
-		r = await run(["python3", "-I", "-c", `
-import json, sys
-sys.path.insert(0, sys.argv[1])
-import ac_phase
-print(json.dumps(ac_phase.in_review_admission(json.loads(sys.argv[2]))))
-`, dirname(script), payload], {
+		r = await run(["python3", "-I", "-B", "-c", `
+import json, runpy, sys
+check = runpy.run_path(sys.argv[1])["in_review_admission"]
+print(json.dumps(check(json.loads(sys.argv[2]))))
+`, script, payload], {
 			cwd: repo, env, deadline_s: AC_PHASE_DEADLINE_S, max_output_bytes: 65536,
 		});
 	} catch (error) {
 		return [unjudged("ac-phase", null, `the admission child could not run: ${error instanceof Error ? error.message : String(error)}`)];
 	}
-	if (r.rc !== 0 || r.timed_out) return [unjudged("ac-phase", r.rc, r.timed_out ? `exceeded ${AC_PHASE_DEADLINE_S}s` : text(r.stderr).trim().split("\n").slice(-1)[0] ?? "")];
-	let parsed: unknown;
-	try { parsed = JSON.parse(text(r.stdout)); } catch {
+	if (r.timed_out) return [unjudged("ac-phase", r.rc, `exceeded ${AC_PHASE_DEADLINE_S}s`)];
+	if (r.truncated || r.total_truncated) return [unjudged("ac-phase", r.rc, "the admission answer was truncated")];
+	if (r.rc !== 0 || r.killed) return [unjudged("ac-phase", r.rc, text(r.stderr).trim().split("\n").at(-1) ?? "")];
+	let doc: unknown;
+	try { doc = JSON.parse(text(r.stdout)); } catch {
 		return [unjudged("ac-phase", r.rc, "the admission answer was not JSON")];
 	}
-	const doc = parsed !== null && typeof parsed === "object" ? parsed as Record<string, unknown> : {};
-	const rows = Array.isArray(doc.refusals) ? doc.refusals : [];
+	if (!isRecord(doc) || typeof doc.enforced !== "boolean" || !Array.isArray(doc.refusals))
+		return [unjudged("ac-phase", r.rc, "the admission answer lacks an enforcement decision or refusal list")];
+	if (!doc.enforced) {
+		if (doc.refusals.length !== 0 || typeof doc.notice !== "string" || !doc.notice.startsWith("AC_PHASE_LEGACY "))
+			return [unjudged("ac-phase", r.rc, "the admission answer has a contradictory legacy decision")];
+		return [{ gate: "br-policy", code: "AC_PHASE_LEGACY", detail: doc.notice,
+			remedy: "no action: the phase gates do not apply to this bead", fix: null, blocking: false }];
+	}
+	if (doc.notice !== null)
+		return [unjudged("ac-phase", r.rc, "enforced phase admission cannot carry a legacy notice")];
 	const out: Finding[] = [];
-	for (const row of rows) {
-		if (!Array.isArray(row) || typeof row[0] !== "string" || typeof row[1] !== "string") {
-			out.push(unjudged("ac-phase", r.rc, "the admission answer held a malformed refusal row"));
-			continue;
-		}
+	for (const row of doc.refusals) {
+		if (!Array.isArray(row) || row.length !== 2 || typeof row[0] !== "string" || !row[0]
+			|| typeof row[1] !== "string" || !row[1])
+			return [unjudged("ac-phase", r.rc, "the admission answer held a malformed refusal row")];
 		out.push({
 			gate: "br-policy", code: row[0], detail: row[1],
 			remedy: row[0] === "AC_UNTICKED_BUILD_LANDED"
@@ -218,17 +228,20 @@ print(json.dumps(ac_phase.in_review_admission(json.loads(sys.argv[2]))))
 			fix: null, blocking: true,
 		});
 	}
-	if (typeof doc.notice === "string" && doc.notice)
-		out.push({ gate: "br-policy", code: "AC_PHASE_LEGACY", detail: doc.notice, remedy: "no action: the phase gates do not apply to this bead", fix: null, blocking: false });
 	return out;
 }
 
-/** The repo's own rule copy first, then the one shipped beside the running kit. */
+/** Use the target rule first; Bun's compiled module path is not the installed package. */
 function acPhaseScript(repo: string): string | null {
-	for (const candidate of [join(repo, "scripts", "ac_phase.py"), join(import.meta.dir, "..", "scripts", "ac_phase.py")]) {
-		if (existsSync(candidate)) return candidate;
+	const helper = "scripts/ac_phase.py";
+	try {
+		for (const candidate of [join(repo, helper), join(import.meta.dir, "..", helper)]) {
+			if (existsSync(candidate)) return statSync(candidate).isFile() ? candidate : null;
+		}
+		return resolveReleaseFile(helper, releaseRoot(process.execPath));
+	} catch {
+		return null;
 	}
-	return null;
 }
 
 const CHECKLIST_LINE = /^- \[[ xX]\]/;
@@ -357,8 +370,6 @@ async function reviewerGateForClose(read: TrackerRead, id: string): Promise<"nee
 	}
 }
 
-const PHASE_TAG = /\[(build|landed|live)\]/;
-
 /** The tracker transition predicates, every one judged, none applied. */
 export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publish" | "scratch-release">, repo: string, id: string, options: { actor?: string; env?: Record<string, string>; read?: TrackerRead } = {}): Promise<Envelope> {
 	const env = { ...process.env, ...(options.env ?? {}) } as Record<string, string>;
@@ -417,8 +428,6 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 	if (act === "in-review") {
 		if (bead.status !== "in_progress") push("NOT_IN_PROGRESS", `${id} is ${bead.status}`, "only an in_progress bead moves to in_review");
 		if (bead.acceptance.length === 0) push("NO_ACCEPTANCE", `${id} has no acceptance checklist`, "write `- [ ] [a] [landed] ...` boxes citing replayable commands");
-		const untagged = bead.acceptance.filter(a => !PHASE_TAG.test(a.text));
-		if (untagged.length) push("AC_PHASE_MISSING", `${untagged.length} box(es) lack a [build]|[landed]|[live] tag: ${untagged.map(a => a.index).join(",")}`, "add the phase tag to each box");
 		const descoped = descopedBoxes(bead);
 		if (descoped.length) f.push({ gate: "br-policy", code: "ACCEPTANCE_DESCOPED", detail: `${id} no longer holds its original acceptance as written: ${descoped.join(", ")}`,
 			remedy: "restore each box, or declare the intended change with a `Supersedes: [<letter>]` line in the acceptance, description or a bead comment", fix: null, blocking: false });

@@ -1,0 +1,1 @@
+- Add the bounded write-observer recorder and coverage check. The managed journal keeps at most 64 MiB of logical state and reports stale input, overflow, and retention gaps separately from observed paths. It does not attribute writes to processes or alter legacy logs.

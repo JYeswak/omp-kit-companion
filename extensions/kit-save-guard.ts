@@ -23,6 +23,7 @@ import { trackerRequests, type TrackerRequest } from "./kit-flywheel-guard";
 import { fleetPolicyState } from "./fleet-policy";
 import { appendLedgerEntry, isCurrentSessionWriter, lastWriters, ledgerRowsFor, ledgerStateRoot, resolveLedgerAgent } from "../src/kit-write-ledger";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
+import { isValidCheckoutName, listExistingOvnfsCheckouts } from "../src/ovnfs-checkouts.ts";
 
 export interface SaveGuardExecResult {
 	stdout: string;
@@ -653,8 +654,9 @@ export function omitPeerLedgerPaths(
  * OWN1-LEDGER: one ledger read for a stop/shutdown finding; a missing state
  * root leaves the finding untouched (existing behavior).
  */
-export function applyLedgerPeerOmission(finding: SaveGuardFinding, repoRoot: string, sessionId: string): void {
-	const stateRoot = ledgerStateRoot(process.env.HOME, process.env.XDG_STATE_HOME);
+export function applyLedgerPeerOmission(
+	finding: SaveGuardFinding, repoRoot: string, sessionId: string, stateRoot = configuredLedgerRoot(),
+): void {
 	if (!stateRoot) return;
 	omitPeerLedgerPaths(finding, lastWriters(stateRoot, repoRoot), sessionId);
 }
@@ -785,12 +787,12 @@ export async function attemptTurnSave(
 	exec: SaveGuardApi["exec"],
 	finding: SaveGuardFinding,
 	sessionId: string,
+	stateRoot = configuredLedgerRoot(),
 ): Promise<TurnSaveOutcome> {
 	const outcome: TurnSaveOutcome = { saved: [], skipped: [] };
 	// UNSAVEDAGE1 seam: the planted mutant sets KIT_SAVE_GUARD_CHECKPOINT=0 to
 	// disable the checkpoint while keeping today's block-and-ask report.
 	if (process.env.KIT_SAVE_GUARD_CHECKPOINT === "0") return outcome;
-	const stateRoot = ledgerStateRoot(process.env.HOME, process.env.XDG_STATE_HOME);
 	const agent = turnSaveAgent();
 	if (!stateRoot || !agent) return outcome;
 	const ref = `${TURN_SAVE_REF_PREFIX}${agent}`;
@@ -1102,7 +1104,16 @@ async function restoreNativeBead(exec: SaveGuardApi["exec"], cwd: string): Promi
 export interface SaveGuardHold { path: string; holder: string; exclusive: boolean; until: number }
 /** Other holders' current exclusive holds in a repository: repo-relative path or glob -> holder. */
 export type SaveGuardHoldReader = (root: string, actor?: string) => Promise<Map<string, string>>;
-export interface SaveGuardDeps { readHolds?: SaveGuardHoldReader }
+export interface SaveGuardDeps {
+	readHolds?: SaveGuardHoldReader;
+	listCheckouts?: typeof listExistingOvnfsCheckouts;
+	/** Bind both the writer and readers to an owned state root when running in isolation. */
+	ledgerRoot?: string;
+}
+
+function configuredLedgerRoot(): string | null {
+	return ledgerStateRoot(process.env.HOME, process.env.XDG_STATE_HOME);
+}
 
 const BOARD_HOLDS_TIMEOUT_MS = 3000;
 const BOARD_HOLDS_CACHE_MS = 30_000;
@@ -1195,10 +1206,81 @@ async function publicationStatus(exec: SaveGuardApi["exec"], root: string): Prom
 	} catch { return unknown; }
 }
 
+interface SavedReviewTree {
+	head: string;
+	entries: Map<string, string>;
+	statuses: Map<string, string>;
+}
+
+/** A canonical review ref proves byte custody only, never review, CI, or permission to publish. */
+async function savedReviewTree(
+	exec: SaveGuardApi["exec"],
+	root: string,
+	paths: string[],
+	listCheckouts: typeof listExistingOvnfsCheckouts,
+): Promise<SavedReviewTree | null> {
+	const hint = await runGit(exec, root, ["config", "--local", "--get", "ovnfs.checkout"]);
+	const name = gitLine(hint.stdout);
+	if (hint.code !== 0 || !isValidCheckoutName(name)) return null;
+
+	const listed = await listCheckouts(root);
+	if (!("rows" in listed)) return null;
+	const [checkout, duplicate] = listed.rows.filter(row => row.path === root);
+	if (checkout?.name !== name || duplicate) return null;
+	const { source } = checkout;
+	if (!path.isAbsolute(source) || source === root || listed.rows.some(row => row.path === source)) return null;
+
+	const [checkoutHead, canonicalRoot] = await Promise.all([
+		runGit(exec, root, ["rev-parse", "--verify", "HEAD"]),
+		runGit(exec, source, ["rev-parse", "--show-toplevel"]),
+	]);
+	if (checkoutHead.code !== 0 || canonicalRoot.code !== 0 || gitLine(canonicalRoot.stdout) !== source) return null;
+	const head = gitLine(checkoutHead.stdout);
+	if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) return null;
+
+	const proof = await runGit(exec, source, [
+		"--no-replace-objects", "for-each-ref", "--count=2", "--format=%(objectname) %(objecttype) %(symref) %(refname)",
+		`refs/review/*/${head}`,
+	]);
+	const [oid, type, symbolic, ref, ...rest] = gitLine(proof.stdout).split(" ");
+	if (proof.code !== 0 || oid !== head || type !== "commit" || symbolic !== "" || rest.length ||
+		!ref || !/^refs\/review\/[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-f0-9]+$/.test(ref) || !ref.endsWith(`/${head}`)) return null;
+
+	const [tree, status, headNow] = await Promise.all([
+		runGit(exec, source, ["--no-replace-objects", "--literal-pathspecs", "ls-tree", "-z", head, "--", ...paths]),
+		runGit(exec, root, ["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ...paths]),
+		runGit(exec, root, ["rev-parse", "--verify", "HEAD"]),
+	]);
+	if (tree.code !== 0 || status.code !== 0 || headNow.code !== 0 || gitLine(headNow.stdout) !== head) return null;
+	const entries = new Map<string, string>();
+	for (const entry of tree.stdout.split("\0")) {
+		const tab = entry.indexOf("\t");
+		if (tab >= 0) entries.set(entry.slice(tab + 1), entry.slice(0, tab));
+	}
+	return { head, entries, statuses: statusEntries(status.stdout) };
+}
+
+function reviewTreeHoldsPath(root: string, repoPath: string, tree: SavedReviewTree): boolean {
+	if (tree.statuses.has(repoPath)) return false;
+	const entry = tree.entries.get(repoPath);
+	const file = path.join(root, repoPath);
+	try {
+		const stat = lstatSync(file);
+		const mode = stat.isSymbolicLink() ? "120000" : stat.isFile() ? (stat.mode & 0o100 ? "100755" : "100644") : null;
+		if (!mode || !entry?.startsWith(`${mode} blob `)) return false;
+		const bytes = stat.isSymbolicLink() ? readlinkSync(file, { encoding: "buffer" }) : readFileSync(file);
+		const oid = createHash(tree.head.length === 40 ? "sha1" : "sha256").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+		return entry === `${mode} blob ${oid}`;
+	} catch (error) {
+		return entry === undefined && isEnoent(error);
+	}
+}
+
 export async function checkSaveState(
 	exec: SaveGuardApi["exec"],
 	repository: OwnedRepository,
 	readHolds: SaveGuardHoldReader = boardForeignHolds,
+	listCheckouts = listExistingOvnfsCheckouts,
 ): Promise<SaveGuardFinding | null> {
 	const actors = new Set(Array.from(repository.sessionFileContents.values()).flatMap(contents => contents.bead ? [contents.bead.actor] : []));
 	const actor = actors.size === 1 ? actors.values().next().value : process.env.BR_ACTOR?.trim();
@@ -1239,6 +1321,7 @@ export async function checkSaveState(
 		aheadCount = count;
 	}
 
+	let reviewed: SavedReviewTree | null | undefined;
 	const pendingPaths = new Set<string>();
 	const sharedPaths = new Set<string>();
 	const retiredPaths: string[] = [];
@@ -1252,13 +1335,19 @@ export async function checkSaveState(
 	}
 	for (const repoPath of ownedPaths) {
 		if (foreign.has(repoPath)) continue;
-		const contents = repository.sessionFileContents.get(repoPath);
-		const now = snapshotFile(path.join(repository.root, repoPath));
 		if (await retiredUpstream(exec, repository, upstreamHead, repoPath)) {
 			retiredPaths.push(repoPath);
 			continue;
 		}
-		if (!dirtyPaths.includes(repoPath) && aheadCount === 0) continue;
+		if (!statuses.has(repoPath)) {
+			if (aheadCount === 0) continue;
+			if (aheadCount !== null && reviewed === undefined) {
+				reviewed = await savedReviewTree(exec, repository.root, ownedPaths, listCheckouts);
+			}
+			if (reviewed && reviewTreeHoldsPath(repository.root, repoPath, reviewed)) continue;
+		}
+		const contents = repository.sessionFileContents.get(repoPath);
+		const now = snapshotFile(path.join(repository.root, repoPath));
 		if (!contents?.known || !now.known) {
 			omittedPaths.push({ path: repoPath, reason: "write attribution unavailable: missing or unreadable before/after bytes" });
 			continue;
@@ -1327,7 +1416,7 @@ function formatFinding(finding: SaveGuardFinding): string {
 	const ahead = finding.aheadCount === null ? "unknown" : String(finding.aheadCount);
 	const sharedPaths = finding.sharedPaths ?? [];
 	const saveMode = sharedPaths.length > 0
-		? ` shared-with-peers=[${sharedPaths.map(path => JSON.stringify(path)).join(", ")}]`
+		? ` whole-file-custody-unresolved=[${sharedPaths.map(path => JSON.stringify(path)).join(", ")}]`
 		: "";
 	const retired = (finding.retiredPaths ?? []).map(path => `${JSON.stringify(path)}: retired upstream: archive (refs/preserve) or drop; never commit`).join(", ");
 	const omitted = (finding.omittedPaths ?? []).map(item => `${JSON.stringify(item.path)}: ${item.reason}`).join(", ");
@@ -1348,7 +1437,7 @@ function formatSavePrompt(findings: SaveGuardFinding[]): string {
 		}
 		if (sharedPaths.size > 0) {
 			const paths = Array.from(sharedPaths).map(path => JSON.stringify(path)).join(", ");
-			steps.push(`repo ${JSON.stringify(finding.root)}: ${paths} also hold another session's uncommitted hunks: message each path's holder (Agent Mail) to commit the whole file on main or hand it back; never build or push a private-index candidate (one history per repo)`);
+			steps.push(`repo ${JSON.stringify(finding.root)}: whole-file custody for ${paths} is unresolved; use the Board to coordinate with the current owner. Do not split hunks or publish from this guard`);
 		}
 	}
 	return `Unsaved byte-attributed work remains (${details}). Save before ending: ${steps.join("; ")}. Attribution is not lease, open-bead, or publication authorization. Do not combine beads. Publication qualification is UNKNOWN here: no push is authorized; source/test completeness and qualifying evidence must be checked by the native publication owner.`;
@@ -1442,7 +1531,7 @@ export async function checkScratchOwed(
 
 
 export default async function kitSaveGuard(pi: SaveGuardApi, deps: SaveGuardDeps = {}): Promise<void> {
-	const readHolds = deps.readHolds ?? boardForeignHolds;
+	const { readHolds = boardForeignHolds, listCheckouts = listExistingOvnfsCheckouts } = deps;
 	const sessions = new Map<string, SessionState>();
 	async function activePolicy(sessionId: string, cwd: string) {
 		const directory = path.resolve(cwd);
@@ -1526,7 +1615,7 @@ export default async function kitSaveGuard(pi: SaveGuardApi, deps: SaveGuardDeps
 					// when known. Infallible and awaited in the attribution queue,
 					// so stop never overtakes it and failure never blocks (AC4).
 					const ledgerAgent = resolveLedgerAgent(process.env);
-					const ledgerRoot = ledgerStateRoot(process.env.HOME, process.env.XDG_STATE_HOME);
+					const ledgerRoot = deps.ledgerRoot ?? configuredLedgerRoot();
 					if (ledgerAgent && ledgerRoot) {
 						await appendLedgerWrites(pi.exec.bind(pi),
 							{ stateRoot: ledgerRoot, agent: ledgerAgent, session: sessionId },
@@ -1569,11 +1658,12 @@ export default async function kitSaveGuard(pi: SaveGuardApi, deps: SaveGuardDeps
 						return;
 					}
 				}
-				const finding = await checkSaveState(checked, repository, readHolds);
+				const finding = await checkSaveState(checked, repository, readHolds, listCheckouts);
 				if (!finding) return;
-				applyLedgerPeerOmission(finding, root, sessionId);
+				const ledgerRoot = deps.ledgerRoot ?? configuredLedgerRoot();
+				applyLedgerPeerOmission(finding, root, sessionId, ledgerRoot);
 				const key = await demandKeyFor(checked, finding);
-				const saves = finding.paths.length ? (await attemptTurnSave(checked, finding, sessionId)).saved : [];
+				const saves = finding.paths.length ? (await attemptTurnSave(checked, finding, sessionId, ledgerRoot)).saved : [];
 				return { finding, key, saves };
 			});
 			if ("fault" in inspected) {
@@ -1660,8 +1750,8 @@ export default async function kitSaveGuard(pi: SaveGuardApi, deps: SaveGuardDeps
 					const root = repository.root;
 					const inspected = await withLiveRepository(exec, root, async checked => {
 						if (cwdGone && (await fleetPolicyState(root)).kind !== "on") return;
-						const finding = await checkSaveState(checked, repository, readHolds);
-						if (finding) applyLedgerPeerOmission(finding, root, sessionId);
+						const finding = await checkSaveState(checked, repository, readHolds, listCheckouts);
+						if (finding) applyLedgerPeerOmission(finding, root, sessionId, deps.ledgerRoot ?? configuredLedgerRoot());
 						return finding;
 					});
 					if ("fault" in inspected) {

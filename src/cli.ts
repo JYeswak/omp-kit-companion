@@ -2989,13 +2989,14 @@ function recordJobReceipt(home: string, jobName: string, receipt: Record<string,
 	}
 }
 
-/** First failed reaper action for the job summary: dir and verdict reason, same predicate as the failure count. */
-export function firstFailure(result: Pick<ScratchApplyResult, "applied" | "killed">): string {
+/** First failed reaper action for the job summary, in failure-count order. */
+export function firstFailure(result: Pick<ScratchApplyResult, "applied" | "killed" | "expired">): string {
 	const failed = result.applied.find(isApplyFailure);
 	if (failed) return `; first: ${failed.dir} ${failed.reason}`;
 	const unkilled = result.killed.find(kill => !kill.ok);
 	if (unkilled) return `; first: pid ${unkilled.pid} ${unkilled.command} not reaped`;
-	return "";
+	const expiry = result.expired.find(isApplyFailure);
+	return expiry ? `; first: ${expiry.dir} ${expiry.reason}` : "";
 }
 
 /** Only the current service keeper may enter this body in its owned child. */
@@ -5273,14 +5274,26 @@ registerCommandHandler("ci wait", async (request) => {
 	const repo = request.flags.get("--repo");
 	const sha = request.flags.get("--sha");
 	const workflow = request.flags.get("--workflow") ?? "CI";
+	const scope = request.flags.get("--scope") ?? "main";
 	const since = request.flags.get("--since");
 	const timeout = request.flags.get("--timeout-s") ?? "3600";
 	if (typeof repo !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ||
 		typeof sha !== "string" || !/^[a-fA-F0-9]{7,40}$/.test(sha) ||
 		typeof workflow !== "string" || workflow.trim() === "" ||
+		(scope !== "main" && scope !== "pr") ||
 		typeof timeout !== "string" || !/^[0-9]+$/.test(timeout) || Number(timeout) <= 0 || Number(timeout) > 2147483 ||
 		(since !== undefined && (typeof since !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(since) || !Number.isFinite(Date.parse(since)))))
-		return refusal("INVALID_CI_WAIT", "ci wait requires --repo OWNER/REPO, --sha HEX (7–40), valid --since ISO8601 and positive --timeout-s (at most 2147483)", "Run omp-kit help ci.");
+		return refusal("INVALID_CI_WAIT", "ci wait requires --repo OWNER/REPO, --sha HEX (7–40), --scope main|pr, valid --since ISO8601 and positive --timeout-s (at most 2147483)", "Run omp-kit help ci.");
+	if (scope === "pr") return {
+		code: 3,
+		data: { overall: "UNAVAILABLE", repo, sha, workflow, cache_age_ms: null, last_row: null },
+		errors: [{
+			code: "CI_PR_SCOPE_UNAVAILABLE",
+			message: "ci wait subscribes to main-branch CI only; it cannot judge a pull request head.",
+			remediation: "Open the exact pull request's checks to diagnose it. Land reads the required checks for the exact candidate once; do not poll or treat this refusal as a verdict.",
+		}],
+		verification: "UNVERIFIED",
+	};
 	const stateRoot = receiptStateRoot();
 	if (stateRoot === null) return refusal("CI_STATE_UNAVAILABLE", "ci wait needs a canonical absolute HOME/state root", "Set canonical HOME and XDG_STATE_HOME.");
 	const data = await waitForCi(join(stateRoot, CACHE_NAME), { repo, sha, workflow,

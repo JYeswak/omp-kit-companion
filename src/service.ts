@@ -1626,6 +1626,20 @@ export function installService(home: string, job: ServiceJobDef, launcher: strin
 	// and label arguments fail with exit 5.
 	const target = `${domain()}/${job.label}`;
 	let enableAttempted = false;
+	const restoreRegistration = (): string => {
+		// A saved plist is not a previously loaded service. Restoring bytes
+		// after a failed install must not bootstrap a previously unloaded job.
+		if (!loaded) {
+			const unloaded = launchdLoaded(queryPrint(job.label, run)) === false;
+			return `; previous unloaded state ${unloaded ? "confirmed" : "not verified"}; no reload attempted.`;
+		}
+		waitUnloaded();
+		const restored = run(["launchctl", "bootstrap", domain(), dest]);
+		const verified = run(["launchctl", "print", target]);
+		if (verified.code === 0 && parseLaunchctlPrint(verified.stdout).path === dest) return " and reloaded it";
+		const detail = verified.stderr.trim() || verified.stdout.trim() || restored.stderr.trim() || restored.stdout.trim();
+		return ` and reload not verified${detail ? `: ${detail.slice(0, 200)}` : ""}`;
+	};
 	// INSTALLROLLBACK1 (ompkit-fp72.120.16.84): restore the prior plist and
 	// verify actual registration before saying it was reloaded.
 	const rollBack = (why: string): LifecycleResult => {
@@ -1642,14 +1656,8 @@ export function installService(home: string, job: ServiceJobDef, launcher: strin
 		}
 		if (!installed) return { ok: false, changed: true, backup: plan.backup, detail: why };
 		writeFileSync(dest, installed.text, { mode: 0o644 });
-		waitUnloaded();
-		const restored = run(["launchctl", "bootstrap", domain(), dest]);
-		const verified = run(["launchctl", "print", target]);
-		const back = verified.code === 0 && parseLaunchctlPrint(verified.stdout).path === dest;
-		const detail = verified.stderr.trim() || verified.stdout.trim() || restored.stderr.trim() || restored.stdout.trim();
 		return { ok: false, changed: true, backup: plan.backup,
-			detail: `INSTALL_ROLLED_BACK: ${why}; restored the previous plist${plan.backup ? ` (backup ${plan.backup})` : ""} and ` +
-				(back ? "reloaded it" : `reload not verified${detail ? `: ${detail.slice(0, 200)}` : ""}`) };
+			detail: `INSTALL_ROLLED_BACK: ${why}; restored the previous plist${plan.backup ? ` (backup ${plan.backup})` : ""}${restoreRegistration()}` };
 	};
 	// A bootout returns before launchd has removed the label; bootstrapping in that window fails with exit 5.
 	// Bounded at 2 s (8 polls of 250 ms); the wait ends as soon as the label reads absent.

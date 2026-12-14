@@ -9,10 +9,10 @@ import { isMutatingCall } from "./kit-flywheel-guard";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
 import { defaultLiveness, defaultRunner, ownedScratch, owesRelease, releaseScratch, type InspectDeps } from "../src/scratch.ts";
 import { fixtureGit } from "../tests/cli/lib/fixture-git.ts";
+import { lastWriters, ledgerFileFor } from "../src/kit-write-ledger.ts";
 
 /** No test here reads the Board: the guard gets an injected hold reader, empty unless a test supplies its own. */
 const NO_HOLDS: SaveGuardDeps = { readHolds: async () => new Map<string, string>() };
-const guard = (pi: SaveGuardApi, deps: SaveGuardDeps = NO_HOLDS) => kitSaveGuard(pi, deps);
 
 let freshSeq = 0;
 /** A unique empty child dir under an owned parent; the parent's cleanup removes it. */
@@ -23,6 +23,9 @@ function freshDir(parent: string, prefix: string): string {
 }
 
 const base = ownedTmp("kit-save-guard").path;
+const fixtureLedgerRoot = join(base, "ledger-state");
+const guard = (pi: SaveGuardApi, deps: SaveGuardDeps = NO_HOLDS) =>
+	kitSaveGuard(pi, { ledgerRoot: fixtureLedgerRoot, ...deps });
 
 afterAll(() => {
 	rmSync(base, { recursive: true, force: true });
@@ -737,6 +740,75 @@ test("owned work already published on upstream stays silent while local main lag
 	expect(fake.notices).toEqual([]);
 });
 
+async function saveForReviewFixture(kind: "exact" | "wrong" | "checkout-only" | "lookalike" | "symbolic" | "unavailable") {
+	const root = repo({ remote: true });
+	const source = repo();
+	const fake = fakePi(root);
+	const name = "save-for-review";
+	const row = { name, path: root, source, dirty: false, created: null, touched: null, session: null };
+	sh(root, "config", "ovnfs.checkout", name);
+	const lookalike = kind === "lookalike" ? repo() : undefined;
+	sh(root, "config", "ovnfs.source", lookalike ?? source);
+	await guard(fake.pi, { ...NO_HOLDS, listCheckouts: async () => kind === "unavailable"
+		? { unavailable: "unavailable" } : { rows: [row] } });
+	await startSession(fake);
+	const file = join(root, "ops plan.txt");
+	await ownWrite(fake, file, "complete own work\n");
+	sh(root, "add", "--", "ops plan.txt");
+	sh(root, "commit", "-m", "save authored work [test]");
+	const head = sh(root, "rev-parse", "HEAD").stdout.trim();
+	const ref = `refs/review/fixture-open/${head}`;
+	if (lookalike) {
+		sh(lookalike, "fetch", root, "HEAD");
+		sh(lookalike, "update-ref", ref, head);
+	} else if (kind === "checkout-only") sh(root, "update-ref", ref, head);
+	else if (kind === "wrong") sh(source, "update-ref", ref, "HEAD");
+	else {
+		sh(source, "fetch", root, "HEAD");
+		if (kind === "symbolic") {
+			sh(source, "update-ref", "refs/review-other/fixture", head);
+			sh(source, "symbolic-ref", ref, "refs/review-other/fixture");
+		} else sh(source, "update-ref", ref, head);
+	}
+	return { fake, file, root };
+}
+
+test("SaveForReview: exact clean canonical custody ends stop and shutdown without a save prompt", async () => {
+	const { fake, root } = await saveForReviewFixture("exact");
+	expect(sh(root, "rev-list", "--count", "@{u}..HEAD").stdout.trim()).toBe("1");
+	expect(await stop(fake)).toBeUndefined();
+	await shutdown(fake);
+	expect(fake.notices).toEqual([]);
+});
+
+for (const kind of ["wrong", "checkout-only", "lookalike", "symbolic", "unavailable"] as const) {
+	test(`SaveForReviewRefusal: ${kind} is not usable byte custody`, async () => {
+		const { fake } = await saveForReviewFixture(kind);
+		const result = await stop(fake);
+		expect(result).toMatchObject({ decision: "block" });
+		expect(offeredPaths(result)).toEqual(["ops plan.txt"]);
+		expect(reasonOf(result)).toContain("no push is authorized");
+	});
+}
+
+test("SaveForReviewRefusal: a new edit after the exact save still blocks", async () => {
+	const { fake, file } = await saveForReviewFixture("exact");
+	await ownWrite(fake, file, "complete own work\nnew unsaved line\n", "new-edit");
+	const result = await stop(fake);
+	expect(result).toMatchObject({ decision: "block" });
+	expect(offeredPaths(result)).toEqual(["ops plan.txt"]);
+	expect(reasonOf(result)).toContain("no push is authorized");
+});
+
+test("SaveForReviewRefusal: raw bytes changed even though Git hides the edit", async () => {
+	const { fake, file, root } = await saveForReviewFixture("exact");
+	sh(root, "update-index", "--assume-unchanged", "--", "ops plan.txt");
+	writeFileSync(file, "later writer bytes\n");
+	expect(sh(root, "status", "--porcelain").stdout).toBe("");
+	expect(await stop(fake)).toBeUndefined();
+	expect(fake.notices[0]?.message).toContain("current bytes differ");
+});
+
 test("a further edit after publishing upstream still blocks", async () => {
 	const { root, file, fake, landed } = await sessionEditsTrackedFile();
 	publishFromClone(root, { "AGENTS.md": landed }, "landed-then-edited");
@@ -832,6 +904,40 @@ async function ownWrite(fake: FakeSaveGuard, file: string, contents: string | Ui
 	writeFileSync(file, contents);
 	await fake.emit("tool_execution_end", writeEvent("write", { resolvedPath: file }, false, id));
 }
+
+async function exerciseFixtureLedger(isolated: boolean): Promise<void> {
+	const root = repo({ remote: true });
+	const fake = fakePi(root);
+	const ambient = freshDir(base, "ambient-state-");
+	const prior = { actor: process.env.BR_ACTOR, state: process.env.XDG_STATE_HOME };
+	process.env.BR_ACTOR = "FixtureLedgerOwner";
+	process.env.XDG_STATE_HOME = ambient;
+	try {
+		await (isolated ? guard(fake.pi) : kitSaveGuard(fake.pi, NO_HOLDS));
+		await startSession(fake);
+		await ownWrite(fake, join(root, "write.txt"), "fixture write\n");
+		const defaultLedgerRoot = join(ambient, "omp-kit");
+		const intended = isolated ? fixtureLedgerRoot : defaultLedgerRoot;
+		const other = isolated ? defaultLedgerRoot : fixtureLedgerRoot;
+		expect(lastWriters(intended, root).get("write.txt")).toMatchObject({
+			agent: "FixtureLedgerOwner", session: "session-1", repo: root,
+		});
+		expect(existsSync(ledgerFileFor(other, root))).toBe(false);
+	} finally {
+		if (prior.actor === undefined) delete process.env.BR_ACTOR;
+		else process.env.BR_ACTOR = prior.actor;
+		if (prior.state === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = prior.state;
+	}
+}
+
+test("FixtureLedgerIsolation: fixture writes do not enter inherited state", async () => {
+	await exerciseFixtureLedger(true);
+});
+
+test("FixtureLedgerIsolationPlant: the omitted isolation root reproduces the ambient ledger write", async () => {
+	await exerciseFixtureLedger(false);
+});
 
 test("OWNER1 a: twenty read paths and one actual edit offer exactly one path", async () => {
 	const root = repo({ remote: true });

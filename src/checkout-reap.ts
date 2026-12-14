@@ -5,14 +5,14 @@ import { runSync } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { checkoutFileInsideRoot, diffOvnfsCheckout, isValidCheckoutName, listOvnfsCheckouts } from "./ovnfs-checkouts.ts";
 import type { OvnfsCheckoutRow } from "./ovnfs-checkouts.ts";
-import { defaultLiveness, stateRoot } from "./scratch.ts";
+import { defaultLiveness, defaultRunner, LSOF_TIMEOUT_MS, snapshotClear, stateRoot, takeLsofSnapshot } from "./scratch.ts";
 
 /**
  * Checkout lifecycle (CHECKOUTREAP1, CHECKOUTREAP2): inventory ovnfs checkouts fleet-wide and reap them by rule.
  * A checkout is eligible only when it is idle past the bar and its bytes were archived first with a verified
  * round-trip. Idle time is the last real write (the newest mtime of a changed path), never `touched`, which an
- * ovnfs daemon restart rewrites for every checkout. A checkout holding unlanded changes is eligible only with no
- * live owner: no creator session, or a creator session no process holds, and no process working inside it.
+ * ovnfs daemon restart rewrites for every checkout. Every removal requires both a clear creator session and no
+ * process holding an open file or working directory inside the checkout, even for a clean sessionless row.
  * A live or unprovable owner is kept and named. `ovnfs rm` is the only deleter. Archive layout matches the
  * CheckoutJanitor two-file shape (`checkout.patch` + `manifest.json`) so tooling converts trivially.
  */
@@ -93,7 +93,7 @@ export function judgeCheckoutRow(row: CheckoutListRow, diff: CheckoutDiffInput, 
 	const changed = diff.empty !== true;
 	if (evidence === undefined) {
 		if (changed) return { eligible: false, reason: "has-unlanded-changes", idleHours };
-	} else if (changed || (row.session ?? "") !== "") {
+	} else {
 		let owner: OwnerState;
 		try {
 			owner = evidence.owner();
@@ -142,24 +142,12 @@ export function defaultLastWriteMs(row: CheckoutListRow, getDiff: () => Checkout
 	return Number.isFinite(newest) ? newest : null;
 }
 
-/** Every process's working directory, or null when `lsof` did not finish cleanly (partial output is no evidence of absence). */
-function cwdCensus(): string[] | null {
-	try {
-		const run = runSync(["lsof", "-n", "-P", "-d", "cwd", "-Fn"], { deadline_s: 60, max_output_bytes: 16 << 20 });
-		if (run.rc !== 0 || run.timed_out || run.truncated) return null;
-		return new TextDecoder().decode(run.stdout).split("\n").filter((line) => line.startsWith("n/")).map((line) => line.slice(1));
-	} catch {
-		return null;
-	}
-}
-
 /**
- * Production owner probe. A recorded creator session is live when its omp session lease is held, dead when nothing
- * holds it, unknown when that cannot be told; independently, a process whose working directory is inside the checkout
- * makes it live. The census runs once per probe instance, so a fresh instance is a fresh act-time look.
+ * A held creator session or any open file or working directory makes the checkout live. A missing or
+ * incomplete census is unknown. Inventory shares one census; removal creates a new probe just in time.
  */
 export function makeDefaultOwnerState(): (row: CheckoutListRow) => OwnerState {
-	let census: string[] | null | undefined;
+	let census: Set<string> | null | undefined;
 	return (row) => {
 		const session = row.session ?? "";
 		let state: OwnerState = "none";
@@ -174,10 +162,9 @@ export function makeDefaultOwnerState(): (row: CheckoutListRow) => OwnerState {
 			if (held === null) return "unknown";
 			state = "dead";
 		}
-		if (census === undefined) census = cwdCensus();
-		if (census === null) return "unknown";
-		const root = row.path.endsWith("/") ? row.path : `${row.path}/`;
-		return census.some((cwd) => cwd === row.path || `${cwd}/`.startsWith(root)) ? "live" : state;
+		if (census === undefined) census = takeLsofSnapshot(defaultRunner, LSOF_TIMEOUT_MS);
+		const clear = snapshotClear(census, row.path);
+		return clear === null ? "unknown" : clear ? state : "live";
 	};
 }
 
@@ -188,7 +175,7 @@ export interface CheckoutPlanDeps {
 	diff?: (name: string) => CheckoutDiffInput;
 	/** The last real write of one checkout (epoch ms), null when unknown. The diff is lazy: a young checkout never needs it. Default: `defaultLastWriteMs`. */
 	lastWriteMs?: (row: CheckoutListRow, diff: () => CheckoutDiffInput) => number | null;
-	/** Whether a checkout's owner is live. Default: `makeDefaultOwnerState()` (session lease plus process working-directory census). */
+	/** Whether a checkout's owner is live. Default: `makeDefaultOwnerState()` (session lease plus open-file and working-directory census). */
 	ownerState?: (row: CheckoutListRow) => OwnerState;
 	sizeBytes?: (path: string) => number | null;
 	/** Size at most this many eligible rows (the idlest first); the rest stay unmeasured. Default: all. */
@@ -446,17 +433,15 @@ export function applyCheckoutReap(deps: CheckoutApplyDeps): CheckoutApplyResult 
 			continue;
 		}
 		// Act-time owner look: a fresh census (a new default probe), not the plan's.
-		if (row.reason === "idle-dirty-orphan-eligible" || (row.session ?? "") !== "") {
-			let owner: OwnerState;
-			try {
-				owner = (ownerProbe ?? makeDefaultOwnerState())(row);
-			} catch {
-				owner = "unknown";
-			}
-			if (owner === "live" || owner === "unknown") {
-				kept.push({ name: row.name, reason: owner === "live" ? "owner-live" : "owner-unknown" });
-				continue;
-			}
+		let owner: OwnerState;
+		try {
+			owner = (ownerProbe ?? makeDefaultOwnerState())(row);
+		} catch {
+			owner = "unknown";
+		}
+		if (owner === "live" || owner === "unknown") {
+			kept.push({ name: row.name, reason: owner === "live" ? "owner-live" : "owner-unknown" });
+			continue;
 		}
 		const remove = deps.rm ?? removeCheckout;
 		let ok = false;

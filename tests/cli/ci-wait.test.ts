@@ -44,11 +44,29 @@ test("deadline reports stale last row and ignores wrong workflow, sha, incomplet
  f.put([{ ...f.row, status: "in_progress" }]);
  expect((await waitForCi(f.path, { ...f.options, timeoutMs: fixtureDeadlineS(0.01) * 1000 })).overall).toBe("UNAVAILABLE");
 });
-test("CLI uses cache only, JSON envelope and exit codes", () => {
+test("CIWAITPR1: CLI uses the main cache only and preserves its exit codes", () => {
  const f = fixture(); f.put([f.row]);
  const invoke = (args: string[]) => runFixture([process.execPath, resolve(import.meta.dir, "../../src/cli.ts"), "ci", "wait", "--repo", "o/r", "--sha", "abcdef0", "--json", ...args], { cwd: f.root, env: { ...process.env, HOME: f.root, XDG_STATE_HOME: join(f.root, "state"), OMP_KIT_GITHUB_API: "http://127.0.0.1:1" } });
  const pass = invoke(["--since", "2026-11-08T00:00:00Z"]);
  expect(pass.rc).toBe(0); expect(JSON.parse(new TextDecoder().decode(pass.stdout)).data.last_row.id).toBe(7);
- f.put([{ ...f.row, conclusion: "cancelled" }]); expect(invoke(["--since", "2026-11-08T00:00:00Z"]).rc).toBe(1);
+ f.put([{ ...f.row, conclusion: "cancelled" }]); expect(invoke(["--scope", "main", "--since", "2026-11-08T00:00:00Z"]).rc).toBe(1);
  expect(invoke(["--timeout-s", "1"]).rc).toBe(3);
+});
+
+test("CIWAITPR1: refuses PR scope without waiting or treating cached main green as PR proof", () => {
+ const f = fixture();
+ const sha = "2313ac84e6464c7e09f3012cfae315d10c093378";
+ const workflow = "Required";
+ f.put([{ ...f.row, sha, name: workflow }]);
+ const result = runFixture([process.execPath, resolve(import.meta.dir, "../../src/cli.ts"), "ci", "wait",
+  "--repo", "o/r", "--sha", sha, "--workflow", workflow, "--scope", "pr",
+  "--since", "2026-11-08T00:00:00Z", "--timeout-s", "3600", "--json"],
+ { cwd: f.root, env: { ...process.env, HOME: f.root, XDG_STATE_HOME: join(f.root, "state"), OMP_KIT_GITHUB_API: "http://127.0.0.1:1" } });
+ expect(result.rc).toBe(3);
+ expect(JSON.parse(new TextDecoder().decode(result.stdout))).toMatchObject({
+  ok: false,
+  data: { overall: "UNAVAILABLE", repo: "o/r", sha, workflow, cache_age_ms: null, last_row: null },
+  errors: [{ code: "CI_PR_SCOPE_UNAVAILABLE" }],
+  meta: { verification: "UNVERIFIED" },
+ });
 });

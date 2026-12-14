@@ -1,10 +1,9 @@
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { admitTrackedTree } from "./disk-admission.ts";
+import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
 import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
-import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
+import { ownedTmp, ownedTmpRoot, type OwnedTmp } from "./kitlib/tmp.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
-import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
-import type { RunResult } from "./kitlib/run.ts";
+import { run as kitlibRun, runSync as kitlibRunSync, type RunResult } from "./kitlib/run.ts";
 import { loadFactor } from "./kitlib/load.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -362,6 +361,12 @@ function persistPushCheckDiagnostic(repo: string, candidateSha: string, exitCode
 	}
 }
 
+/** Stream the Git export without buffering a second copy; pipefail preserves a failed archive. */
+export function streamPushCheckSource(repo: string, commit: string, dest: string, deadlineS: number, env: NodeJS.ProcessEnv = process.env): Promise<RunResult> {
+	return kitlibRun(["bash", "-c", "set -o pipefail; git -C \"$REPO\" archive \"$COMMIT\" | tar -xf - -C \"$DESTDIR\""],
+		{ cwd: repo, deadline_s: deadlineS, max_output_bytes: 8 << 20, env: { ...env, REPO: repo, COMMIT: commit, DESTDIR: dest } });
+}
+
 /** Shared push-check execution (HANDOFFPUSHCHECK1): one runner for land and the push-check verb, bounded by kitlib run(). */
 export async function executePushCheckScript(repo: string, script: Buffer, executable: string, version: string, checkSha256: string, candidateSha: string, cwd: string, deadlineS: number): Promise<PushCheckResult> {
 	const base = pushCheckResult("UNRUN", "not_run", checkSha256);
@@ -600,18 +605,85 @@ function checkReplaceable(plan: PushCheckPlan): boolean {
 	return plan.kind === "ready" || (plan.kind === "unrun" && plan.result.reason === "check_interpreter_unavailable");
 }
 
-async function runPushCheck(repo: string, base: string, candidate: string, deadlineAt?: number): Promise<PushCheckResult> {
+async function runPushCheck(repo: string, base: string, candidate: string, exact: boolean, deadlineAt?: number): Promise<PushCheckResult> {
 	const plan = preparePushCheck(repo, base, candidate, deadlineAt);
-	const left = deadlineAt === undefined ? Infinity : admissionRemaining(deadlineAt);
-	if (left === 0) return { ...plan.result, status: "UNRUN", reason: "admission_budget_exhausted", candidate_sha: candidate };
+	const sourceDeadline = deadlineAt ?? performance.now() + pushCheckDeadlineSeconds() * 1000;
+	const left = () => exact ? admissionRemaining(sourceDeadline) : Infinity;
+	const unavailable = (reason: string): PushCheckResult =>
+		({ ...plan.result, status: "UNRUN", reason, candidate_sha: candidate });
+	if (left() === 0) return unavailable("admission_budget_exhausted");
 	if (plan.kind !== "ready") return { ...plan.result, candidate_sha: candidate };
-	// The existing executor uses a whole-second floor; don't start it with less than one second remaining.
-	if (left < 1) return { ...plan.result, status: "UNRUN", reason: "admission_budget_exhausted", candidate_sha: candidate };
-	const result = await executePushCheckScript(repo, plan.script, plan.executable, plan.version, plan.result.sha256 ?? "", candidate, repo,
-		Math.min(left, pushCheckDeadlineSeconds()));
-	return deadlineAt !== undefined && admissionRemaining(deadlineAt) === 0
-		? { ...result, status: "UNRUN", reason: "admission_budget_exhausted" }
-		: result;
+	if (left() < 1) return unavailable("admission_budget_exhausted");
+	let source: OwnedTmp | undefined;
+	let cwd = repo;
+	try {
+		if (exact) {
+			const env = { ...gitEnvironment(), GIT_NO_REPLACE_OBJECTS: "1" };
+			const listed = await kitlibRun(["git", "ls-tree", "-r", "-l", "-z", candidate],
+				{ cwd: repo, env, deadline_s: left(), max_output_bytes: 8 << 20 });
+			if (left() < 1) return unavailable("admission_budget_exhausted");
+			if (listed.rc !== 0 || listed.timed_out || listed.killed || listed.truncated || listed.total_truncated)
+				return unavailable("candidate_source_incomplete");
+			// Budget the materialized blobs and reject unavailable submodule contents.
+			const entries = new TextDecoder("utf-8", { fatal: true }).decode(listed.stdout).split("\0");
+			if (entries.pop() !== "") return unavailable("candidate_source_incomplete");
+			let bytes = 0;
+			let objectFormat: "sha1" | "sha256" = "sha1";
+			for (const entry of entries) {
+				const tab = entry.indexOf("\t");
+				const fields = entry.slice(0, tab).trim().split(/\s+/);
+				if (fields[2]?.length === 64) objectFormat = "sha256";
+				const size = Number(fields[3]);
+				if (tab < 0 || fields[1] !== "blob" || !Number.isSafeInteger(size) || size < 0 ||
+					!Number.isSafeInteger(bytes + size)) return unavailable("candidate_source_incomplete");
+				bytes += size;
+			}
+			const objects = git(repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], undefined, left() * 1000, env);
+			const objectDir = objects.out.trimEnd();
+			if (objects.code !== 0 || objects.interrupted || !isAbsolute(objectDir))
+				return unavailable("candidate_source_unavailable");
+			// Use the admitted physical root explicitly. The default ownedTmp resolver
+			// can probe or relocate its root before creating the directory.
+			const root = realpathSync(ownedTmpRoot());
+			if (!admitLargeByteWork(root, bytes).allowed) return unavailable("candidate_source_disk_refused");
+			if (left() < 1) return unavailable("admission_budget_exhausted");
+			source = ownedTmp("land-check-source", { root });
+			cwd = join(source.path, "tree");
+			mkdirSync(cwd);
+			// Native archive without candidate or canonical attribute transforms. The private
+			// info/attributes has precedence over every tracked .gitattributes file. Only the
+			// object database is shared; no canonical index, attributes, or refs are modified.
+			const gitDir = join(source.path, "archive.git");
+			const rawEnv = { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+			const init = await kitlibRun(["git", "init", "--bare", "--quiet", "--template=", `--object-format=${objectFormat}`, gitDir],
+				{ cwd: source.path, env: rawEnv, deadline_s: left(), max_output_bytes: 8192 });
+			if (left() < 1) return unavailable("admission_budget_exhausted");
+			if (init.rc !== 0 || init.timed_out || init.killed) return unavailable("candidate_source_unavailable");
+			mkdirSync(join(gitDir, "info"), { recursive: true });
+			writeFileSync(join(gitDir, "info", "attributes"), "* -export-ignore -export-subst\n");
+			const exported = await streamPushCheckSource(cwd, candidate, cwd, left(),
+				{ ...rawEnv, GIT_DIR: gitDir, GIT_OBJECT_DIRECTORY: objectDir });
+			if (left() < 1) return unavailable("admission_budget_exhausted");
+			if (exported.rc !== 0 || exported.timed_out || exported.killed)
+				return unavailable("candidate_source_unavailable");
+			// Compare directory entry names rather than lstat alone: on a case-insensitive
+			// destination two Git paths may otherwise appear to exist as one file.
+			const paths = new Set(readdirSync(cwd, { recursive: true, withFileTypes: true })
+				.filter((entry) => !entry.isDirectory()).map((entry) => relative(cwd, join(entry.parentPath, entry.name))));
+			if (paths.size !== entries.length ||
+				entries.some((entry) => !paths.has(entry.slice(entry.indexOf("\t") + 1))))
+				return unavailable("candidate_source_incomplete");
+		}
+		// The executor uses a whole-second floor; do not start with less than one second left.
+		if (left() < 1) return unavailable("admission_budget_exhausted");
+		const result = await executePushCheckScript(repo, plan.script, plan.executable, plan.version, plan.result.sha256 ?? "", candidate, cwd,
+			Math.min(left(), pushCheckDeadlineSeconds()));
+		return left() === 0 ? { ...result, status: "UNRUN", reason: "admission_budget_exhausted" } : result;
+	} catch {
+		return unavailable("candidate_source_unavailable");
+	} finally {
+		try { source?.cleanup(); } catch { /* the owned-temp exit hook retries */ }
+	}
 }
 
 function pushCheckAdmission(result: PushCheckResult): { allow: boolean; reason?: string } {
@@ -1770,7 +1842,7 @@ async function publishQualifiedCandidate(
 				// the private publisher has confirmed the same exact candidate and parent above.
 				checkResult = input.pushRepo !== undefined && checkPreflight.kind === "skip" && checkPreflight.result.reason === "unregistered"
 					? { ...checkPreflight.result, candidate_sha: candidateSha }
-					: await runPushCheck(repo, baseSha, candidateSha, input.admissionDeadlineAt);
+					: await runPushCheck(repo, baseSha, candidateSha, input.pushRepo !== undefined, input.admissionDeadlineAt);
 				const admission = pushCheckAdmission(checkResult);
 				if (!admission.allow) return admission;
 				// An explicitly requested inline suite cannot silently become a qualified release, or
@@ -2601,7 +2673,7 @@ type ExactLandAttemptTiming = Partial<Record<
 	"canonical_catch_up" | "post_push_evidence" | "checkout_release", number
 >>;
 
-type ExactLandTiming = { total: number; tip_lock: number; attempts: ExactLandAttemptTiming[] };
+type ExactLandTiming = { total: number; tip_lock: number; tip_lock_held: number; attempts: ExactLandAttemptTiming[] };
 
 function parentAdmission(repo: string, base: string, startedAt: number): {
 	deadlineAt?: number; readable: boolean; timing?: ExactLandAttemptTiming;
@@ -2941,8 +3013,8 @@ export async function releaseExactParentCheckout(input: {
 }
 
 /**
- * Exact-parent callers serialize across the parent read, gate and publication. The kernel owns exclusion
- * and releases it on process death; the separate holder record is diagnostic, never proof of a free lock.
+ * Exact-parent callers serialize publication and ref custody after their first immutable admission.
+ * The kernel owns exclusion; the separate holder record is diagnostic, never proof of a free lock.
  */
 export const LAND_TIP_LOCK_WAIT_MS = 240_000;
 
@@ -3002,31 +3074,41 @@ export async function acquireLandTipLock(
 
 async function landExactParentCommand(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean): Promise<CliResult> {
 	const started = performance.now();
-	const attempts: ExactLandAttemptTiming[] = [];
-	// The tip lock serializes the parent read, gate, push, and exact hosted readback.
-	// Canonical catch-up uses its own converge lock after publication.
+	const firstTiming: ExactLandAttemptTiming = {};
+	const timing: ExactLandTiming = { total: 0, tip_lock: 0, tip_lock_held: 0, attempts: [firstTiming] };
+	const finish = (result: CliResult, total = performance.now() - started): CliResult => {
+		timing.total = total;
+		return { ...result, data: { ...(result.data as object | null), timing_ms: timing } };
+	};
+	// The first attempt reads one exact candidate/parent and runs the parent's
+	// own gate without the publication lease. This result never leaves the
+	// current command. A stale candidate must still reach the normal reparent
+	// decision; all other refusals can return before acquiring the lease.
+	const prepared = await prepareExactParentAttempt(repo, request, firstTiming, holds);
+	if ("code" in prepared && prepared.errors?.[0]?.code !== "LAND_EXACT_PARENT_NOT_TIP") return finish(prepared);
+	const waitStarted = performance.now();
 	const lock = await acquireLandTipLock(repo, process.env.AGENT_NAME ?? "land");
-	const tipLock = performance.now() - started;
-	const timing: ExactLandTiming = { total: tipLock, tip_lock: tipLock, attempts };
+	const acquired = performance.now();
+	timing.tip_lock = acquired - waitStarted;
+	if ("refusal" in lock) return finish(lock.refusal);
 	let published: PublishedLandTip | undefined;
+	let held = true;
+	const releaseTipLock = () => {
+		if (!held) return;
+		held = false;
+		lock.release();
+		timing.tip_lock_held = performance.now() - acquired;
+	};
 	let result: CliResult;
-	if ("refusal" in lock) result = lock.refusal;
-	else {
-		let held = true;
-		const releaseTipLock = () => {
-			if (!held) return;
-			held = false;
-			lock.release();
-		};
-		try {
-			result = await landExactParentBody(repo, request, attempts, (event) => { published = event; }, releaseTipLock, holds, ciScoped);
-		} finally {
-			releaseTipLock();
-			timing.total = performance.now() - started;
-			if (published !== undefined) recordLandTipEvent(repo, { ...published, timing_ms: timing });
-		}
+	try {
+		result = await landExactParentBody(repo, request, prepared, timing.attempts, (event) => { published = event; }, releaseTipLock, holds, ciScoped);
+	} finally {
+		releaseTipLock();
+		timing.total = performance.now() - started;
+		if (published !== undefined) recordLandTipEvent(repo, { ...published, timing_ms: timing });
 	}
-	return { ...result, data: { ...(result.data as object | null), timing_ms: timing } };
+	// The published receipt and command response describe the same completed interval.
+	return finish(result, timing.total);
 }
 
 /**
@@ -3065,17 +3147,13 @@ function landCandidateRefs(repo: string): string[] {
 
 /** One exact-parent land, plus the bounded rebase retry that LANDREBASE1 puts in front of a moving tip. */
 async function landExactParentBody(
-	repo: string, request: ParsedCommand, attempts: ExactLandAttemptTiming[], deferTipEvent: (event: PublishedLandTip) => void,
-	releaseTipLock: () => void, holds: LandHoldScope, ciScoped: boolean,
+	repo: string, request: ParsedCommand, first: PreparedExactParent | CliResult, attempts: ExactLandAttemptTiming[],
+	deferTipEvent: (event: PublishedLandTip) => void, releaseTipLock: () => void, holds: LandHoldScope, ciScoped: boolean,
 ): Promise<CliResult> {
-	const attempt = (): Promise<CliResult> => {
-		const timing: ExactLandAttemptTiming = {};
-		attempts.push(timing);
-		return landExactParentAttempt(repo, { ...request, flags }, timing, deferTipEvent, releaseTipLock, holds);
-	};
 	const pinsBefore = new Set(landCandidateRefs(repo));
 	let flags = new Map(request.flags);
-	let result = await attempt();
+	let result = "code" in first ? first :
+		await publishExactParentAttempt(repo, first, attempts[0]!, deferTipEvent, releaseTipLock);
 	const rebases: RebaseRecord[] = [];
 	let rebaseRefusal: CliResult | null = null;
 	for (let retries = 0; ;) {
@@ -3119,9 +3197,15 @@ async function landExactParentBody(
 			}
 			flags = new Map(flags).set("--exact-parent", rebased.candidate);
 		}
-		result = await attempt();
+		const timing: ExactLandAttemptTiming = {};
+		attempts.push(timing);
+		// Reparenting changes the immutable input. The legacy non-CI retry
+		// runs its own gate; it cannot consume the first pair's admission.
+		const retry = await prepareExactParentAttempt(repo, { ...request, flags }, timing, holds);
+		result = "code" in retry ? retry :
+			await publishExactParentAttempt(repo, retry, timing, deferTipEvent, releaseTipLock);
 	}
-	// The candidate pins this call made are removed here; a pin that already existed when the call started
+	// Candidate pins are observed under the publication lease; a pin that already existed at acquisition
 	// belongs to another land (a kept checkout's `for-each-ref --contains` proof may rest on it) and is left
 	// where it is. `unpin` also records a delete that failed — a stale `.lock` is exactly the residue a killed
 	// land leaves — so the refusal can name it.
@@ -3326,11 +3410,14 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 	};
 }
 
-/** One attempt at publishing one exact-parent candidate; the retry loop above decides whether to run it again. */
-async function landExactParentAttempt(
-	repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming, deferTipEvent: (event: PublishedLandTip) => void,
-	releaseTipLock: () => void, holds: LandHoldScope,
-): Promise<CliResult> {
+type PreparedExactParent = {
+	candidate: string; base: string; paths: string[]; owner: string; message: string; qualifiedBlobs: Record<string, WorktreeBlob>;
+	checkPreflight: PushCheckPlan; gitDir: string; gateStartedAt: number; admissionDeadlineAt: number | undefined;
+};
+
+async function prepareExactParentAttempt(
+	repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming, holds: LandHoldScope,
+): Promise<PreparedExactParent | CliResult> {
 	const attemptStarted = performance.now();
 	const value = request.flags.get("--exact-parent");
 	if (typeof value !== "string" || value.trim().length === 0)
@@ -3392,7 +3479,15 @@ async function landExactParentAttempt(
 		if (checkDiff.code === 1) checkPreflight = { kind: "skip", result: pushCheckResult("SKIP", "hash_changed", checkPreflight.result.sha256) };
 	}
 	const gateRefusal = await exactParentCandidateGate(repo, candidate, base, admission);
-	if (gateRefusal !== null) return gateRefusal;
+	return gateRefusal ?? { candidate, base, paths, owner: owner.owner, message: body.out, qualifiedBlobs,
+		checkPreflight, gitDir: gitDir.out.trim(), gateStartedAt, admissionDeadlineAt: admission.deadlineAt };
+}
+
+async function publishExactParentAttempt(
+	repo: string, prepared: PreparedExactParent, timing: ExactLandAttemptTiming,
+	deferTipEvent: (event: PublishedLandTip) => void, releaseTipLock: () => void,
+): Promise<CliResult> {
+	const { candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight, gitDir, gateStartedAt, admissionDeadlineAt } = prepared;
 	const checkoutStarted = performance.now();
 	const name = `exact-parent-${candidate.slice(0, 12)}`;
 	// LANDLEAK2 (ompkit-x84ie): pin the candidate before the checkout exists. releaseExactParentCheckout
@@ -3437,7 +3532,7 @@ async function landExactParentAttempt(
 	try {
 		// ovnfs may copy Git's in-flight ref lock files along with actual refs.
 		// Check the new checkout before its first Git write, inside normal release custody.
-		const inherited = detachInheritedOvnfsRefLocks({ repo, sourceGit: gitDir.out.trim(), checkout, name, git: runners.git });
+		const inherited = detachInheritedOvnfsRefLocks({ repo, sourceGit: gitDir, checkout, name, git: runners.git });
 		const switched = inherited.ok ? git(checkout, ["switch", "-q", "-C", "main", candidate]) : null;
 		const checkoutMain = switched?.code === 0 && !switched.interrupted ? git(checkout, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) : null;
 		timing.checkout_construct = performance.now() - checkoutStarted;
@@ -3452,14 +3547,14 @@ async function landExactParentAttempt(
 			const publicationStarted = performance.now();
 			try {
 				result = await publishQualifiedCandidate(repo, {
-					candidate, base, paths, owner: owner.owner, message: body.out, qualifiedBlobs, checkPreflight,
+					candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight,
 					pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: true, namedCheckout: null, patchFile: null, pushRepo: checkout,
-					gateStartedAt, admissionDeadlineAt: admission.deadlineAt,
+					gateStartedAt, admissionDeadlineAt,
 				}, deferTipEvent);
 			} catch (error) {
 				early = {
 					head: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}. Inspect origin/main before retrying; no force-push or fallback was attempted.`,
-					result: { code: 77, data: { overall: "UNRUN", commit: candidate, candidate_sha: candidate, pushed_sha: null, owner: owner.owner, paths, base, check: pushCheckResult("UNRUN", "not_run") }, errors: [{ code: "LAND_PUBLICATION_UNVERIFIED", message: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}`, remediation: "Inspect origin/main before retrying; no force-push or fallback was attempted." }], verification: "UNVERIFIED" },
+					result: { code: 77, data: { overall: "UNRUN", commit: candidate, candidate_sha: candidate, pushed_sha: null, owner, paths, base, check: pushCheckResult("UNRUN", "not_run") }, errors: [{ code: "LAND_PUBLICATION_UNVERIFIED", message: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}`, remediation: "Inspect origin/main before retrying; no force-push or fallback was attempted." }], verification: "UNVERIFIED" },
 				};
 			} finally {
 				timing.publication = performance.now() - publicationStarted;

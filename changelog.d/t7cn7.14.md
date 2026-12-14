@@ -1,3 +1,0 @@
-### Fixed
-
-- `omp-kit preflight in-review` now reports the refusal the transition itself will make when a `[build]` or `[landed]` acceptance box is unticked. It runs the act's own predicate (`scripts/ac_phase.py` `in_review_admission`, the one `br-update-lint.py` calls) instead of a second copy of the rule, and reports `AC_UNTICKED_BUILD_LANDED` naming each unticked box. Before, the preflight read OK with only the non-blocking `TRANSITION_COMMENT` finding while `br update --status in_review` refused, so builders and reviewers trusted a false OK on their first submission. A bead older than the phase cutover keeps its legacy notice and is not refused, live-only boxes left unticked stay OK, and a missing script or python is `UNJUDGED` (blocking), never OK.

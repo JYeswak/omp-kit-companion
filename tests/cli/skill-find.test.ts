@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import {
+import type * as skillFind from "../../src/skill-find.ts";
+import { runFixtureAsync } from "./fixture-process.ts";
+
+// The native parent-plant runner selects the evaluator at runtime.
+const {
 	DISCOVERY_TTL_S, SkillFindError, SkillIndex, catalogCost, defaultCachePath, discoverViaOmp, entriesFrom, launchProfile, loadIndex, parseFrontmatter,
 	parseSkillList, previewDescription, quotedPhrases, renderPlain, resetSkillFindMemory, scanRoots, tokenize,
-} from "../../src/skill-find.ts";
-import { runFixtureAsync } from "./fixture-process.ts";
+} = await import(process.env.SKILL_FIND_MODULE ?? "../../src/skill-find.ts") as typeof skillFind;
 
 const entry = realpathSync(resolve(import.meta.dir, "../../src/cli.ts"));
 let base = "";
@@ -209,8 +212,11 @@ test("a size change alone, with an identical mtime, is still detected", async ()
 });
 
 test("adding or removing a skill directory is detected through the root signature", async () => {
+	const stamp = new Date(1_000_000);
+	utimesSync(skills, stamp, stamp);
 	await loadIndex({ roots: [skills], cachePath: cache });
 	skill("new-skill", "Brand new capability for gardening schedules");
+	utimesSync(skills, stamp, stamp);
 	const added = await loadIndex({ roots: [skills], cachePath: cache });
 	expect(added.status).toMatchObject({ source: "rebuilt", reason: "changed", skills: 6 });
 	expect(added.index.search("gardening schedules").hits[0]?.name).toBe("new-skill");
@@ -236,15 +242,39 @@ test("--refresh forces a rebuild; a corrupt cache is rebuilt, not trusted", asyn
 	expect((await loadIndex({ roots: [skills], cachePath: cache })).status).toMatchObject({ source: "rebuilt", reason: "no-cache" });
 });
 
-test("live discovery failing serves the cache but says so; with no cache it refuses", async () => {
+test("SKILLFINDROOTSTAMP1: live discovery failing serves the cache but says so; with no cache it refuses", async () => {
 	const failing = () => { throw new SkillFindError("DISCOVERY_FAILED", "omp is on fire"); };
 	await expect(loadIndex({ discover: failing, cachePath: cache })).rejects.toMatchObject({ code: "DISCOVERY_FAILED" });
+	const stamp = new Date(1_000_000);
+	utimesSync(skills, stamp, stamp);
 	await loadIndex({ discover: () => scanRoots([skills]), cachePath: cache });
+	expect((await loadIndex({ discover: failing, cachePath: cache })).status)
+		.toMatchObject({ source: "memory", reason: "fresh", stale: false });
 	skill("late", "Added after the cache", "");
-	const stale = await loadIndex({ discover: failing, cachePath: cache });
-	expect(stale.status).toMatchObject({ stale: true, reason: "discovery-failed" });
-	expect(stale.status.warning).toContain("omp is on fire");
-	expect(renderPlain(stale.index.search("sample size"), stale.status)).toContain("index STALE");
+	utimesSync(skills, stamp, stamp);
+	expect(statSync(skills).mtimeMs).toBe(stamp.getTime());
+	expect(scanRoots([skills]).map(item => item.name)).toContain("late");
+	for (const source of ["memory", "cache"]) {
+		if (source === "cache") resetSkillFindMemory();
+		const stale = await loadIndex({ discover: failing, cachePath: cache });
+		expect(stale.status).toMatchObject({ source, stale: true, reason: "discovery-failed" });
+		expect(stale.status.warning).toContain("omp is on fire");
+		expect(renderPlain(stale.index.search("sample size"), stale.status)).toContain("index STALE");
+	}
+});
+
+test("a timestamp-only cache is available as stale fallback, then replaced by live discovery", async () => {
+	const options = { roots: [skills], cachePath: cache };
+	await loadIndex(options);
+	const legacy = JSON.parse(readFileSync(cache, "utf8"));
+	legacy.roots[skills] = statSync(skills).mtimeMs;
+	writeFileSync(cache, JSON.stringify(legacy));
+	resetSkillFindMemory();
+	const failing = () => { throw new SkillFindError("DISCOVERY_FAILED", "unavailable"); };
+	const fallback = await loadIndex({ ...options, discover: failing });
+	expect(fallback.status).toMatchObject({ source: "cache", reason: "discovery-failed", stale: true, skills: 5 });
+	expect(fallback.index.search("copy-on-write").hits[0]?.name).toBe("ovnfs");
+	expect((await loadIndex(options)).status).toMatchObject({ source: "rebuilt", reason: "changed", stale: false });
 });
 
 test("omp skill list JSON is parsed strictly and run through a bounded child", async () => {

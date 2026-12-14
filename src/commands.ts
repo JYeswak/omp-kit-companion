@@ -741,8 +741,8 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--base", value: "BRANCH", description: "Pull request base branch (default: main)" },
 			{ name: "--slug", value: "SUFFIX", description: "Branch suffix under the caller's own wip/<agent>/ prefix (default: the bead id); a rework that cannot fast-forward the reviewed branch uses this" },
 			{ name: "--repo", value: "PATH", description: "Git repository to publish from (default: current directory)" },
-		], example: "omp-kit pr open --bead ompkit-y6j5k.2 --reviewer Review265xy --json", runnable: false, mutation: true },
-	], example: "omp-kit pr open --bead ompkit-y6j5k.2 --json", runnable: false },
+		], example: "omp-kit pr open --bead br-123 --reviewer Reviewer --json", runnable: false, mutation: true },
+	], example: "omp-kit pr open --bead br-123 --json", runnable: false },
 	{ name: "push-check", description: "Run the repo's committed .omp/push-check against a commit and record the verdict the author handoff reads", usage: "push-check --commit SHA [--repo PATH]", flags: [
 		{ name: "--commit", value: "SHA", description: "Commit whose tree the HEAD push-check runs against" },
 		{ name: "--repo", value: "PATH", description: "Git repository holding the check and commit (default: current directory)" },
@@ -1469,9 +1469,10 @@ export const COMMANDS: readonly Command[] = [
 	], example: "omp-kit fleet flush-pending --json", runnable: false, dataSchema: flushPendingData },
 	{ name: "ci", description: "Read-only CI status over tracked repos; never dispatches or reruns", usage: "ci status", flags: [], subcommands: [
 		{ name: "status", description: "Show cached CI status per repo; UNAVAILABLE when the cache is missing or stale", usage: "ci status", flags: [], example: "omp-kit ci status --json", runnable: false, dataSchema: ciStatusData },
-		{ name: "wait", description: "Wait for completed CI from shared cache filesystem events, never GitHub; exits 0 success, 1 non-success, 3 deadline with cache age and last row", usage: "ci wait --repo OWNER/REPO --sha SHA [--workflow NAME] [--since ISO8601] [--timeout-s N]", flags: [
+		{ name: "wait", description: "Wait for main CI from shared cache filesystem events, never GitHub; exits 0 success, 1 non-success, or 3 for unavailable evidence (including unsupported PR scope)", usage: "ci wait --repo OWNER/REPO --sha SHA [--scope main|pr] [--workflow NAME] [--since ISO8601] [--timeout-s N]", flags: [
 			{ name: "--repo", value: "OWNER/REPO", description: "Exact cached GitHub repository" },
 			{ name: "--sha", value: "SHA", description: "Commit SHA or hexadecimal prefix of at least 7 characters" },
+			{ name: "--scope", value: "main|pr", description: "Main (default) consumes the cache; PR heads are unsupported and return immediately" },
 			{ name: "--workflow", value: "NAME", description: "Workflow name (default CI)" },
 			{ name: "--since", value: "ISO8601", description: "Minimum run updated_at (default command start)" },
 			{ name: "--timeout-s", value: "N", description: "Positive deadline in seconds (default 3600)" },
