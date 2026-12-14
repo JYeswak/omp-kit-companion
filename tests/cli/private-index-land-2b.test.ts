@@ -148,7 +148,10 @@ test("refuses an absent or malformed Tern pane key without mutation", () => {
 		const head = git(work, ["rev-parse", "HEAD"]).trim();
 		const remote = git(work, ["ls-remote", "--refs", "origin", "refs/heads/main"]).trim();
 		const index = readFileSync(join(work, ".git", "index"));
-		const run = command(work, landArgs("owned.txt"), hold, { amDir: fakeBin, tmuxPane: null, ternPane, ternAgent: "TernAgent", claimed: "TernAgent" });
+		// Without a pane marker, native land can still resolve our live seat by its session file
+		// (EVALIDENTITY1), which is correct product behaviour but would answer this case from the
+		// ambient machine instead of from the key under test. Scrub it, as the sibling -2 file does.
+		const run = command(work, landArgs("owned.txt"), hold, { amDir: fakeBin, tmuxPane: null, ternPane, ternAgent: "TernAgent", claimed: "TernAgent", gitEnv: { PI_SESSION_FILE: undefined } });
 		expect(run.status).not.toBe(0);
 		expect(responseCode(run.body)).toBe("OWNER_UNKNOWN");
 		expect(git(work, ["rev-parse", "HEAD"]).trim()).toBe(head);
