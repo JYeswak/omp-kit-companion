@@ -21,8 +21,9 @@ function probeFrom(statuses: (number | null)[], stdout = ""): { probe: GitProbe;
 	return { probe, calls: () => calls };
 }
 
-function trackedRow(runs: number): CiRepoCache {
+function trackedRow(runs: number, path?: string): CiRepoCache {
 	return {
+		...(path === undefined ? {} : { path }),
 		etag: "etag-1",
 		fetched_at: "2026-01-01T00:00:00.000Z",
 		last_checked_at: "2026-01-01T00:05:00.000Z",
@@ -76,7 +77,11 @@ test("PROBEUNKNOWN1: a retry that succeeds is not reported as a failure", () => 
 });
 
 test("PROBEUNKNOWN1: a failed probe keeps the last tracked rows and reports UNAVAILABLE, not UNTRACKED", async () => {
-	const cache: CiCacheFile = { version: 1, repos: { "o/r": trackedRow(4) } };
+	// The real shapes: a tracked row is keyed owner/name, and a target whose probe failed is named
+	// by its path. An earlier version of this test keyed the tracked row by the path, which the
+	// poller never writes, so it proved a guard that could not fire - the counterexample a
+	// non-author verifier measured on 2fbea3a0a1.
+	const cache: CiCacheFile = { version: 1, repos: { "o/r": trackedRow(4, "/some/repo") } };
 	let fetched = 0;
 	const result = await pollRepos(
 		{ nowMs: 2_000_000, fetch: async () => { fetched += 1; throw new Error("the poller must not call GitHub for this target"); } },
@@ -84,25 +89,52 @@ test("PROBEUNKNOWN1: a failed probe keeps the last tracked rows and reports UNAV
 		[{ name: "/some/repo", path: "/some/repo", tracking_status: "UNTRACKED", probe_failed: true,
 			tracking_reason: "origin remote probe failed (git exit 128)" }],
 	);
-	const row = cache.repos["/some/repo"];
-	// The target is named by path, so the tracked row above is a different key; the guard under
-	// test is the one for a target that already had a tracked row.
-	expect(result.repos["/some/repo"]?.status).toBe("UNTRACKED");
-	expect(row?.tracking_status).toBe("UNTRACKED");
+	// The tracked row keeps its own key, its runs, and its tracked status; only the source records
+	// the failed observation, and the cycle reports UNAVAILABLE.
+	expect(result.repos["o/r"]).toEqual({ status: "UNAVAILABLE", runs: 4 });
+	expect(cache.repos["o/r"]?.tracking_status).toBe("TRACKED");
+	expect(cache.repos["o/r"]?.runs.length).toBe(4);
+	expect(cache.repos["o/r"]?.source).toContain("probe failed");
+	// And no path-keyed duplicate is created, which is what let the old guard look like it worked.
+	expect(cache.repos["/some/repo"]).toBeUndefined();
 	expect(fetched).toBe(0);
 
-	const same: CiCacheFile = { version: 1, repos: { "/some/repo": { ...trackedRow(4), tracking_status: "TRACKED" } } };
-	const kept = await pollRepos(
+	// Control: a genuine absence (no probe failure) still writes the UNTRACKED verdict, so the
+	// change did not turn every untracked repo into a kept one.
+	const absent: CiCacheFile = { version: 1, repos: { "o/r": trackedRow(4, "/some/repo") } };
+	const plain = await pollRepos(
 		{ nowMs: 2_000_000, fetch: async () => { fetched += 1; throw new Error("must not fetch"); } },
-		same,
-		[{ name: "/some/repo", path: "/some/repo", tracking_status: "UNTRACKED", probe_failed: true,
-			tracking_reason: "origin remote probe failed (git exit 128)" }],
+		absent,
+		[{ name: "/some/repo", path: "/some/repo", tracking_status: "UNTRACKED",
+			tracking_reason: "origin remote unavailable" }],
 	);
-	expect(kept.repos["/some/repo"]?.status).toBe("UNAVAILABLE");
-	expect(same.repos["/some/repo"]?.tracking_status).toBe("TRACKED");
-	expect(same.repos["/some/repo"]?.runs.length).toBe(4);
-	expect(same.repos["/some/repo"]?.source).toContain("probe failed");
+	expect(plain.repos["/some/repo"]).toEqual({ status: "UNTRACKED", runs: 0 });
+	expect(absent.repos["/some/repo"]?.tracking_reason).toBe("origin remote unavailable");
 	expect(fetched).toBe(0);
+}, fixtureDeadlineS(120) * 1_000);
+
+test("PROBEUNKNOWN1: a row written before this change learns its path on the next pass, and is then protected", async () => {
+	// A cache row from before this change has no path, so the first pass that resolves the repo
+	// records one; from the following pass a failed probe finds it. Two passes, no network and no
+	// credential, so the sequence is the same on every host.
+	const cache: CiCacheFile = { version: 1, repos: { "o/r": trackedRow(4) } };
+	let fetched = 0;
+	// Pass 1 resolves the repo, so it may legitimately reach for GitHub once (a credential may or
+	// may not be present on this host); the throw is only there so the pass cannot hang.
+	const never = async () => { fetched += 1; throw new Error("the network is not what this test is about"); };
+	await pollRepos({ nowMs: 1_000_000, fetch: never }, cache,
+		[{ name: "o/r", path: "/some/repo", tracking_status: "TRACKED" }]);
+	expect(cache.repos["o/r"]?.path).toBe("/some/repo");
+
+	// Pass 2 is the failed probe: it must not consult GitHub at all, so the count cannot grow.
+	const beforeSecond = fetched;
+	const second = await pollRepos({ nowMs: 2_000_000, fetch: never }, cache,
+		[{ name: "/some/repo", path: "/some/repo", tracking_status: "UNTRACKED", probe_failed: true,
+			tracking_reason: "origin remote probe failed (git exit 128)" }]);
+	expect(second.repos["o/r"]).toEqual({ status: "UNAVAILABLE", runs: 4 });
+	expect(cache.repos["o/r"]?.runs.length).toBe(4);
+	expect(cache.repos["/some/repo"]).toBeUndefined();
+	expect(fetched).toBe(beforeSecond);
 }, fixtureDeadlineS(120) * 1_000);
 
 test("PROBEPLANT1: collapsing a failed probe into an absent remote makes the classification claim fail", async () => {

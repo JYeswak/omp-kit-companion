@@ -46,6 +46,9 @@ export interface CiRepoCache {
 	fetched_at: string;
 	/** Last successful cache validation; 304 updates this without refetching run content. */
 	last_checked_at?: string | null;
+	/** The checkout this row came from. A tracked row is keyed owner/name, but a target whose
+	 * origin probe failed is named by its path, so the path is the only link back to it. */
+	path?: string;
 	source: string;
 	backoff_until_ms: number | null;
 	backoff_reason?: string | null;
@@ -228,23 +231,43 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 	const token = await ciToken();
 	const base = ciApiBase();
 	const result: CiPollResult = { requestsMade: 0, backoffUntilMs: null, repos: {} };
+	// Every row written for a target that has a checkout gets that path before this returns, so a
+	// later pass whose probe fails can find the row by path: a failed-probe target is named by its
+	// path while a tracked row is keyed owner/name. Each branch below builds its own row object, so
+	// stamping here rather than in the loop is what makes it impossible for a branch to forget.
+	const stampPaths = (): CiPollResult => {
+		for (const input of repos) {
+			if (typeof input === "string" || input.path === null) continue;
+			const row = cache.repos[input.name];
+			if (row !== undefined) row.path = input.path;
+		}
+		return result;
+	};
 	for (const input of repos) {
 		const target: CiRepoTarget = typeof input === "string" ? { name: input, path: null, tracking_status: "TRACKED" } : input;
 		const repo = target.name;
 		if (target.tracking_status === "UNTRACKED") {
-			const tracked = cache.repos[repo];
 			// A probe that failed is a failed observation, not a fact about the repository. Keep the
-			// last known rows and report UNAVAILABLE for this cycle, rather than overwriting a tracked
-			// entry with an untracked verdict that readStatus would then serve as current truth.
-			if (target.probe_failed === true && tracked !== undefined && tracked.tracking_status !== "UNTRACKED") {
-				cache.repos[repo] = { ...tracked, last_checked_at: preservedLastCheckedAt(tracked),
+			// last known rows under the key they already have and report UNAVAILABLE for this cycle,
+			// rather than writing an untracked verdict that readStatus would serve as current truth.
+			// A probe that failed is named by its path, but a tracked row is keyed owner/name, so the
+			// previous row is found by path - without that this guard never fires on the real path,
+			// which a non-author verifier measured on 2fbea3a0a1.
+			const priorKey = target.probe_failed === true && target.path !== null
+				? Object.entries(cache.repos).find(([, row]) => row.path === target.path && row.tracking_status !== "UNTRACKED")?.[0]
+				: undefined;
+			const tracked = priorKey === undefined ? undefined : cache.repos[priorKey];
+			if (tracked !== undefined) {
+				cache.repos[priorKey as string] = { ...tracked, path: target.path ?? tracked.path,
+					last_checked_at: preservedLastCheckedAt(tracked),
 					source: `error:${target.tracking_reason ?? "origin remote probe failed"}` };
-				result.repos[repo] = { status: "UNAVAILABLE", runs: tracked.runs.length };
+				result.repos[priorKey as string] = { status: "UNAVAILABLE", runs: tracked.runs.length };
 				continue;
 			}
 			cache.repos[repo] = { etag: null, fetched_at: nowIso, last_checked_at: nowIso,
 				source: "untracked", backoff_until_ms: null, backoff_reason: null,
-				tracking_status: "UNTRACKED", tracking_reason: target.tracking_reason, runs: [] };
+				tracking_status: "UNTRACKED", tracking_reason: target.tracking_reason, runs: [],
+				...(target.path === null ? {} : { path: target.path }) };
 			result.repos[repo] = { status: "UNTRACKED", runs: 0 };
 			continue;
 		}
@@ -296,12 +319,13 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 				source: `backoff:${response.status}`, backoff_until_ms: until, backoff_reason: backoffReason, runs: previous?.runs ?? [] };
 			result.repos[repo] = { status: "BACKOFF", runs: cache.repos[repo].runs.length };
 			result.backoffUntilMs = Math.max(result.backoffUntilMs ?? 0, until);
-			return result;
+			return stampPaths();
 		}
 		if (response.status !== 200) {
 			cache.repos[repo] = { etag: previous?.etag ?? null, fetched_at: previous?.fetched_at ?? nowIso,
 				last_checked_at: preservedLastCheckedAt(previous),
-				source: `error:http-${response.status}`, backoff_until_ms: null, backoff_reason: null, runs: previous?.runs ?? [] };
+				source: `error:http-${response.status}`, backoff_until_ms: null, backoff_reason: null, runs: previous?.runs ?? [],
+				...(target.path === null ? {} : { path: target.path }) };
 			result.repos[repo] = { status: "ERROR", runs: cache.repos[repo].runs.length };
 			continue;
 		}
@@ -314,7 +338,7 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 				updated_at: run.updated_at, fetched_at: nowIso, source: "poll" })) };
 		result.repos[repo] = { status: "OK", runs: cache.repos[repo].runs.length };
 	}
-	return result;
+	return stampPaths();
 }
 export interface CiStatusData {
 	overall: string;
