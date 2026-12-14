@@ -3,7 +3,12 @@ import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { expectedOf, judge, judgeReplay, LIVE_READBACK_LABEL, liveReadback, parseBoxes, verifyBead } from "../../src/verify.ts";
+import type * as VerifyModule from "../../src/verify.ts";
+// The module path is runtime-selected so an F04 acceptance box can point this file at the PARENT's
+// verify.ts through scripts/plant-parent.sh and show the strict-judge cases fail without the change:
+// without that, a green `bun test tests/cli/verify.test.ts` proves nothing about this bead.
+const { expectedOf, judge, judgeReplay, LIVE_READBACK_LABEL, liveReadback, parseBoxes, verifyBead } =
+	(await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts")) as typeof VerifyModule;
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
