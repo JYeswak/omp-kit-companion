@@ -544,6 +544,44 @@ EOF
 		fi
 	fi
 
+	# (j) VLEVELURLFLOOR1: a new-ref push to a remote that is NOT configured must judge the
+	# whole history, so a level-less commit that only origin covers is still refused. Substituting
+	# origin's floor for it admitted the push (first review), and so did taking a remote name
+	# through another remote's URL (third review).
+	ZERO=0000000000000000000000000000000000000000
+	w=$(mkfixture j) || { bad "fixture j setup"; w=""; }
+	if [ -n "$w" ]; then
+		ll=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p HEAD -m "landed without a level") || ll=""
+		(cd "$w" && git update-ref refs/remotes/origin/main "$ll")
+		tip=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p "$ll" -m "clean tip [test]") || tip=""
+		rc=0
+		printf 'refs/heads/new %s refs/heads/new %s\n' "$tip" "$ZERO" \
+			| (cd "$w" && sh "$SELF" --pre-push ../elsewhere.git 2>"$root/j.err" >/dev/null) || rc=$?
+		if [ "$rc" -eq 4 ] && grep -qF "REFUSED $ll" "$root/j.err"; then
+			ok "(j) a push to an unconfigured remote does not borrow origin's floor"
+		else
+			bad "(j) unconfigured remote rc=$rc want 4: $(cat "$root/j.err")"
+		fi
+	fi
+
+	# (k) VLEVELURLFLOOR1: a remote whose configured URL is the literal string `origin` must not
+	# become the floor of a push to `origin`. A name is used as a name; only a value that is not a
+	# configured remote is resolved through URLs.
+	w=$(mkfixture k) || { bad "fixture k setup"; w=""; }
+	if [ -n "$w" ]; then
+		ll=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p HEAD -m "landed without a level") || ll=""
+		(cd "$w" && git update-ref refs/remotes/shadow/main "$ll" && git config remote.shadow.url origin)
+		tip=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p "$ll" -m "clean tip [test]") || tip=""
+		rc=0
+		printf 'refs/heads/new %s refs/heads/new %s\n' "$tip" "$ZERO" \
+			| (cd "$w" && sh "$SELF" --pre-push origin 2>"$root/k.err" >/dev/null) || rc=$?
+		if [ "$rc" -eq 4 ] && grep -qF "REFUSED $ll" "$root/k.err"; then
+			ok "(k) a remote name is never resolved through another remote's URL"
+		else
+			bad "(k) stolen floor rc=$rc want 4: $(cat "$root/k.err")"
+		fi
+	fi
+
 	printf 'selftest: %d passed, %d failed\n' "$pass" "$fail"
 	[ "$fail" -eq 0 ]
 }
