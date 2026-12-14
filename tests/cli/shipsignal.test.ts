@@ -171,3 +171,35 @@ test("SHIPSIGNAL1 [a] native update receipts bind to the journal's bytes, and a 
 		{ project: "/no/name" },
 	])).toEqual(["PeachLeopard", "conveyor:HOT"]);
 });
+
+test("SHIPSIGNAL1 [a] the tracker and journal readers use the native shapes, and a shipped bead never competes", async () => {
+	const { beadStage, journalBytesFromTags, podsFromReviewed, oldestUnshipped } = await import("../../src/shipsignal.ts");
+	// The real `br show --json` shape: acceptance_items carry phase and checked.
+	expect(beadStage({ id: "b", acceptance_items: [{ phase: "build", checked: true }, { phase: "live", checked: false }] })).toBe("live");
+	expect(beadStage({ id: "b", acceptance_items: [{ phase: "build", checked: true }] })).toBeNull();
+	expect(beadStage({ id: "b", acceptance_items: [{ checked: false }] })).toBe("review");
+	expect(beadStage({ id: "b" })).toBeNull();
+
+	const pod = podsFromReviewed("ompkit", [
+		{ id: "ompkit-shipped", assignee: "A", updated_at: "2026-12-01T00:00:00Z", acceptance_items: [{ phase: "build", checked: true }] },
+		{ id: "ompkit-old", assignee: "B", updated_at: "2026-12-02T00:00:00Z", acceptance_items: [{ phase: "build", checked: true }, { phase: "land", checked: false }] },
+		{ id: "ompkit-new", assignee: "C", updated_at: "2026-12-13T00:00:00Z", acceptance_items: [{ phase: "build", checked: false }] },
+		{ id: "ompkit-orphan", updated_at: "2026-12-13T00:00:00Z", acceptance_items: [{ phase: "live", checked: false }] },
+	]);
+	const rows = oldestUnshipped([pod], NOW);
+	// The shipped bead is absent; the oldest reviewed bead wins on its update instant, and its first
+	// unchecked phase is the stage it is stuck at — not the later phase of a newer bead.
+	expect(rows[0]!.pod).toBe("ompkit");
+	expect(rows.some((row) => row.bead === "ompkit-shipped")).toBe(false);
+	expect(rows[0]!.bead).toBe("ompkit-old");
+	expect(rows[0]!.stage).toBe("land");
+	expect(rows[0]!.owner).toBe("B");
+	// A bead with no assignee still reports a row, and names the absence rather than dropping it.
+	const orphanOnly = oldestUnshipped([podsFromReviewed("p", [{ id: "orphan", updated_at: NOW.toISOString(), acceptance_items: [{ phase: "live", checked: false }] }])], NOW);
+	expect(orphanOnly[0]!.owner).toBe("UNASSIGNED");
+	expect(orphanOnly[0]!.stage).toBe("live");
+
+	// The journal binds the newest published vX.Y.Z tag; unreadable tags are not a binding.
+	expect(journalBytesFromTags(["v0.2.198", "v0.2.200", "v0.2.199", "nightly"])).toBe("0.2.200");
+	expect(journalBytesFromTags(["nightly", "v1", "v0.2"])).toBeNull();
+});

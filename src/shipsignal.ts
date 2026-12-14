@@ -188,3 +188,57 @@ export function livesetSeats(rows: readonly LivesetRow[]): string[] {
 		.map((row) => row.agent ?? row.seat ?? "")
 		.filter((name) => name.length > 0);
 }
+
+/**
+ * A reviewed bead as the tracker reports it (`br show <id> --json`): the acceptance boxes carry the phases,
+ * so "the first stage this bead has not passed" is the phase of its first unchecked box. A bead whose boxes
+ * are all checked is shipped and does not compete for a pod's oldest-unshipped slot.
+ */
+export interface TrackerBox {
+	phase?: string | null;
+	checked?: boolean;
+}
+
+export interface TrackerBead {
+	id: string;
+	assignee?: string | null;
+	updated_at?: string | null;
+	created_at?: string | null;
+	acceptance_items?: TrackerBox[];
+}
+
+/** The first phase a bead has not passed, or `review` when it carries no phase at all. */
+export function beadStage(bead: TrackerBead): string | null {
+	const boxes = bead.acceptance_items ?? [];
+	if (boxes.length === 0) return null;
+	const unchecked = boxes.find((box) => box.checked !== true);
+	return unchecked === undefined ? null : unchecked.phase ?? "review";
+}
+
+/** Reviewed beads only: those with at least one unchecked box. The age is measured from their update. */
+export function podsFromReviewed(pod: string, beads: readonly TrackerBead[]): PodInput {
+	return {
+		pod,
+		beads: beads
+			.map((bead) => ({ bead, stage: beadStage(bead) }))
+			.filter((entry): entry is { bead: TrackerBead; stage: string } => entry.stage !== null)
+			.map(({ bead, stage }) => ({
+				bead: bead.id,
+				owner: bead.assignee ?? "UNASSIGNED",
+				reviewedAt: bead.updated_at ?? bead.created_at ?? "",
+				stages: [{ name: stage, passed: false }],
+			})),
+	};
+}
+
+/** The journal's current release bytes: the newest published `vX.Y.Z` tag, or null when there is none. */
+export function journalBytesFromTags(tags: readonly string[]): string | null {
+	const semver = /^v(\d+)\.(\d+)\.(\d+)$/;
+	const released = tags
+		.map((tag) => semver.exec(tag))
+		.filter((match): match is RegExpExecArray => match !== null)
+		.map((match) => ({ tag: match[0], parts: [Number(match[1]), Number(match[2]), Number(match[3])] }));
+	if (released.length === 0) return null;
+	released.sort((a, b) => (a.parts[0] - b.parts[0]) || (a.parts[1] - b.parts[1]) || (a.parts[2] - b.parts[2]));
+	return released[released.length - 1]!.tag.slice(1);
+}
