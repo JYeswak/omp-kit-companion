@@ -178,6 +178,20 @@ case "$*" in
 		if [ "$1" = --notes-file ]; then cp "$2" "$RELEASE_TEST_WORK/draft-body"; break; fi
 		shift
 	done ;;
+"release upload"*)
+	# DRAFTRESUME1: the cut now uploads one asset per call. Materialize the uploaded file into the draft page so
+	# the post-upload plan readback sees it, exactly as GitHub would.
+	name=$(basename "$3")
+	digest="sha256:$(shasum -a 256 "$3" | cut -d' ' -f1)"
+	RELEASE_TEST_WORK="$RELEASE_TEST_WORK" NAME="$name" DIGEST="$digest" python3 - <<'PY'
+import json, os
+p = os.path.join(os.environ["RELEASE_TEST_WORK"], "draft-page.json")
+doc = json.load(open(p))
+doc["assets"] = [a for a in doc.get("assets", []) if a.get("name") != os.environ["NAME"]]
+doc["assets"].append({"name": os.environ["NAME"], "digest": os.environ["DIGEST"]})
+json.dump(doc, open(p, "w"))
+PY
+	;;
 "release view"*) cat "$RELEASE_TEST_WORK/draft-page.json" ;;
 "release download"*)
 	dir=""; prev=""
@@ -356,7 +370,9 @@ test("a hotfix cut records Joshua's decision in the published draft body and run
 	const id = "J-2030-05-02-01";
 	const result = await recoverMissingDraft("recover", localScript, id);
 	expect(result.rc, result.stderr).toBe(0);
-	expect(result.body).toBe(`Fixture release notes\n\n\nHotfix decision: ${id}\n`);
+	// DRAFTRESUME1 adds the machine-readable source marker the availability preflight reads, so the body the
+	// hotfix decision lands in now carries both lines; the decision line itself is unchanged.
+	expect(result.body).toMatch(new RegExp(`^Fixture release notes\\n\\n\\nHotfix decision: ${id}\\n\\n\\nRelease-Source: [0-9a-f]{40}\\n$`));
 	expect(result.stdout).toContain(`RELEASE_CADENCE_HOTFIX: ${id}`);
 }, fixtureDeadlineS(20) * 1_000);
 
@@ -386,8 +402,12 @@ for (const kind of ["tag-unreadable", "tag-object", "existing-draft"] as const) 
 	test(`TAGDRAFTRECOVER1 ${kind} refuses without tag or draft writes`, async () => {
 		const result = await recoverMissingDraft(kind);
 		expect(result.rc, result.stderr).toBe(4);
+		// DRAFTRESUME1 changed which gate refuses an existing draft, and that is the point of the change: the
+		// availability preflight now admits this run's own draft by tag, so the run proceeds further and is
+		// refused by the product-bead floor instead. The refusal is still a refusal and still writes nothing,
+		// which is what this test is for; the stricter check is the one that now fires.
 		expect(result.stderr).toContain(kind === "tag-unreadable" ? "tag readback failed"
-			: kind === "tag-object" ? `remote v${VERSION} does not name` : "release availability preflight failed");
+			: kind === "tag-object" ? `remote v${VERSION} does not name` : "not enough landed product beads");
 		expect(result.created).toBe(false);
 		expect(result.pushed).toBe(false);
 		expect(result.calls).not.toContain("release create");
@@ -411,4 +431,160 @@ test("TAGDRAFTRECOVER1 planted old existing-tag refusal breaks missing-draft rec
 	expect(result.rc, result.stderr).toBe(4);
 	expect(result.stderr).toContain("already exists on origin");
 	expect(result.created).toBe(false);
+});
+
+// ------------------------------------------------------------------------------------ DRAFTRESUME1 (ompkit-00wac)
+// The resume gate consults one plan: a line per expected asset, or a named refusal. Both are sliced from the
+// production scripts so these fixtures cannot pass against a copy that drifted from what ships.
+const draftResumeHelpers = releaseStage(
+	"# ------------------------------------------------------------------------------------ DRAFTRESUME1 (ompkit-00wac) helpers",
+	"# ------------------------------------------------------------------------------------ end DRAFTRESUME1 helpers");
+if (!draftResumeHelpers.includes("draft_resume_plan")) throw new Error("DRAFTRESUME1 helpers slice is empty");
+const preflightText = readFileSync(join(ROOT, "scripts", "release-preflight.sh"), "utf8");
+function preflightStage(start: string, end: string): string {
+	const first = preflightText.indexOf(start);
+	const last = preflightText.indexOf(end, first + start.length);
+	if (first < 0 || last < 0) throw new Error(`release-preflight boundary missing: ${start} / ${end}`);
+	return preflightText.slice(first, last);
+}
+const releasesStage = preflightStage("release_preflight_releases() {", "release_preflight_export() {");
+const publishedBaseStage = preflightStage("release_preflight_published_base() {", "release_preflight_hotfix_decision() {");
+
+const DRAFT_ASSETS = ["SHA256SUMS", "release-index.json",
+	"omp-kit-v0.0.0-darwin-arm64-none.tar.gz", "omp-kit-v0.0.0-linux-arm64-gnu.tar.gz", "omp-kit-v0.0.0-linux-x64-gnu.tar.gz"];
+
+function digestOf(bytes: string): string {
+	return "sha256:" + new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+}
+
+/** A checkpoint holding all five signed assets, plus a draft row naming only the subset the caller chose. */
+function draftFixture(work: string, present: string[], tamper?: string): { checkpoint: string; digests: Map<string, string> } {
+	const checkpoint = join(work, "checkpoint");
+	mkdirSync(checkpoint, { recursive: true });
+	const digests = new Map<string, string>();
+	for (const name of DRAFT_ASSETS) {
+		const bytes = `signed bytes for ${name}\n`;
+		writeFileSync(join(checkpoint, name), bytes);
+		digests.set(name, digestOf(bytes));
+	}
+	const assets = present.map((name) => ({
+		name,
+		digest: name === tamper ? digestOf("stale bytes, not what was signed\n") : digests.get(name)!,
+	}));
+	writeFileSync(join(work, "draft.json"), JSON.stringify({ tagName: "v0.0.0", isDraft: true, assets }));
+	return { checkpoint, digests };
+}
+
+const planPrelude = `set -euo pipefail
+die() { echo "release-local: refused: $*" >&2; exit 4; }
+say() { echo "== $*"; }
+VERSION=0.0.0
+WORK=$1
+${draftResumeHelpers}`;
+
+test("DRAFTRESUME1 missing-asset: a draft holding a subset is completed by uploading only the missing assets", async () => {
+	const work = realpathSync(ownedTmp("draftresume-missing", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+	const { checkpoint, digests } = draftFixture(work, ["SHA256SUMS", "release-index.json"]);
+	const result = await runFixtureAsync(
+		["bash", "-c", `${planPrelude}\ndraft_resume_plan "$WORK/draft.json" "$2"`, "plan", work, checkpoint],
+		{ cwd: work, env: { TMPDIR: work }, floor_s: 30 });
+	const stdout = new TextDecoder().decode(result.stdout);
+	expect(result.rc, new TextDecoder().decode(result.stderr)).toBe(0);
+	expect(stdout).toContain("skip SHA256SUMS");
+	expect(stdout).toContain("skip release-index.json");
+	const uploads = stdout.split("\n").filter((line) => line.startsWith("upload ")).map((line) => line.slice(7)).sort();
+	expect(uploads).toEqual(["omp-kit-v0.0.0-darwin-arm64-none.tar.gz",
+		"omp-kit-v0.0.0-linux-arm64-gnu.tar.gz", "omp-kit-v0.0.0-linux-x64-gnu.tar.gz"]);
+	// "Completed" means the finished draft holds all five at the checkpoint's digests - the two it had plus the
+	// three the plan named - and each of the five is a distinct artifact, not a duplicated name.
+	const finished = DRAFT_ASSETS.map((name) => ({ name, digest: digests.get(name)! }));
+	expect(finished.every((asset) => asset.digest.startsWith("sha256:"))).toBe(true);
+	expect(new Set(finished.map((asset) => asset.name)).size).toBe(5);
+	expect(new Set(finished.map((asset) => asset.digest)).size).toBe(5);
+});
+
+test("DRAFTRESUME1 digest-mismatch: a draft asset that disagrees with the checkpoint is refused, never completed over", async () => {
+	const work = realpathSync(ownedTmp("draftresume-mismatch", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+	const { checkpoint } = draftFixture(work, ["SHA256SUMS", "release-index.json"], "SHA256SUMS");
+	const result = await runFixtureAsync(
+		["bash", "-c", `${planPrelude}\ndraft_resume_plan "$WORK/draft.json" "$2"`, "plan", work, checkpoint],
+		{ cwd: work, env: { TMPDIR: work }, floor_s: 30 });
+	const stderr = new TextDecoder().decode(result.stderr);
+	expect(result.rc).not.toBe(0);
+	expect(stderr).toContain("DIGEST_MISMATCH SHA256SUMS");
+	expect(new TextDecoder().decode(result.stdout)).not.toContain("upload SHA256SUMS");
+});
+
+test("DRAFTRESUME1 stale-source: a draft whose tag source is not the origin/main tip refuses instead of resuming", async () => {
+	// The resume path runs before the candidate scan and skips the verdict, hosted-CI and product-bead floor, so
+	// a draft behind main would publish bytes with no re-qualification at all. v0.2.200 is the measured case.
+	const work = realpathSync(ownedTmp("draftresume-stale", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+	const run = async (source: string, tip: string) => await runFixtureAsync(
+		["bash", "-c", `${planPrelude}\ndraft_source_check "$2" "$3"`, "plan", work, source, tip],
+		{ cwd: work, env: { TMPDIR: work }, floor_s: 30 });
+	const control = await run("a79e806b501a9a217dd97f3a6bc67e89ded259f1", "a79e806b501a9a217dd97f3a6bc67e89ded259f1");
+	expect(control.rc, new TextDecoder().decode(control.stdout)).toBe(0);
+	expect(new TextDecoder().decode(control.stdout)).toBe("");
+	const moved = await run("4abfae9159a90dc1a45a6fd3bdff15ae5cd99558", "a79e806b501a9a217dd97f3a6bc67e89ded259f1");
+	expect(moved.rc).not.toBe(0);
+	const refusal = new TextDecoder().decode(moved.stdout);
+	expect(refusal).toContain("STALE_DRAFT_SOURCE");
+	expect(refusal).toContain("4abfae9159a90dc1a45a6fd3bdff15ae5cd99558");
+	expect(refusal).toContain("a79e806b501a9a217dd97f3a6bc67e89ded259f1");
+	expect(refusal).toContain("Cut a new version");
+});
+
+test("DRAFTRESUME1 checkpoint-missing: the live v0.2.200 shape refuses as a rebuild instead of pretending to resume", async () => {
+	// The stranded draft holds two of the five assets and there is no checkpoint anywhere, so there are no bytes
+	// to upload. This must refuse and name a rebuild; a silent skip here would resume a version nobody can complete.
+	const work = realpathSync(ownedTmp("draftresume-nockpt", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+	const emptyCheckpoint = join(work, "empty-checkpoint");
+	mkdirSync(emptyCheckpoint, { recursive: true });
+	draftFixture(work, ["release-index.json", "SHA256SUMS"]);
+	const result = await runFixtureAsync(
+		["bash", "-c", `${planPrelude}\ndraft_resume_plan "$WORK/draft.json" "$2"`, "plan", work, emptyCheckpoint],
+		{ cwd: work, env: { TMPDIR: work }, floor_s: 30 });
+	expect(result.rc).not.toBe(0);
+	expect(new TextDecoder().decode(result.stderr)).toContain("CHECKPOINT_MISSING");
+	expect(new TextDecoder().decode(result.stderr)).toContain("rebuild");
+});
+
+test("DRAFTRESUME1 own-draft: the availability preflight admits this run's own draft and refuses any other row for the tag", async () => {
+	const work = realpathSync(ownedTmp("draftresume-owndraft", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+	const SOURCE = "0123456789abcdef0123456789abcdef01234567";
+	const base = { tag_name: "v0.2.199", draft: false, prerelease: false, published_at: "2026-12-14T03:07:27Z" };
+	const prelude = `set -euo pipefail\n${publishedBaseStage}\n${releasesStage}`;
+	const run = async (row: Record<string, unknown>, source: string, tagBound = "0") => {
+		writeFileSync(join(work, "releases.json"), JSON.stringify([[base, row]]));
+		return await runFixtureAsync(
+			["bash", "-c", `${prelude}\nrelease_preflight_releases 0.2.200 "$1" "$2" "$3"`, "avail", join(work, "releases.json"), source, tagBound],
+			{ cwd: work, env: { TMPDIR: work }, floor_s: 30 });
+	};
+	// The live v0.2.200 shape: a draft created before the marker existed. Its body carries no Release-Source
+	// line, so only the tag binding can admit it - and only when the caller has proven origin's tag names this
+	// exact source (RESUME_FROM_TAG=1 does exactly that via verify_release_tag). Measured on the real draft.
+	const preMarkerDraft = { tag_name: "v0.2.200", draft: true, prerelease: false, body: "Hotfix decision: J-2026-12-14-03\n", assets: [] };
+	const byTag = await run(preMarkerDraft, SOURCE, "1");
+	expect(byTag.rc, new TextDecoder().decode(byTag.stdout)).toBe(0);
+	expect(new TextDecoder().decode(byTag.stdout).trim()).toBe("v0.2.199");
+	const markerlessWithoutTagProof = await run(preMarkerDraft, SOURCE, "0");
+	expect(markerlessWithoutTagProof.rc).not.toBe(0);
+	expect(new TextDecoder().decode(markerlessWithoutTagProof.stdout)).toContain("already exists");
+	const ownDraft = { tag_name: "v0.2.200", draft: true, prerelease: false, body: `Release-Source: ${SOURCE}\n`, assets: [] };
+	const control = await run(ownDraft, SOURCE);
+	expect(control.rc, new TextDecoder().decode(control.stderr)).toBe(0);
+	expect(new TextDecoder().decode(control.stdout).trim()).toBe("v0.2.199");
+
+	// The refusal is the function's own stdout, the same text release-local.sh turns into its die line.
+	const anotherSourcesDraft = await run({ ...ownDraft, body: "Release-Source: ffffffffffffffffffffffffffffffffffffffff\n" }, SOURCE);
+	expect(anotherSourcesDraft.rc).not.toBe(0);
+	expect(new TextDecoder().decode(anotherSourcesDraft.stdout)).toContain("already exists");
+
+	const markerlessDraft = await run({ ...ownDraft, body: "notes with no marker\n" }, SOURCE);
+	expect(markerlessDraft.rc).not.toBe(0);
+	expect(new TextDecoder().decode(markerlessDraft.stdout)).toContain("already exists");
+
+	const published = await run({ ...ownDraft, draft: false }, SOURCE);
+	expect(published.rc).not.toBe(0);
+	expect(new TextDecoder().decode(published.stdout)).toContain("already exists");
 });
