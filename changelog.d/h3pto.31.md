@@ -1,0 +1,1 @@
+The write observer can now run itself as a supervised foreground service over the existing roots, and `top`, `tail` and `grep` read the bounded journal without claiming earlier history; `top` says plainly that it shows bytes at each path's last observed event, not current disk use.
