@@ -263,7 +263,11 @@ test("ci status reads only a fresh cache file", () => {
 	expect(humanText).toContain("OK");
 	expect(humanText).toContain("o/r");
 	expect(humanText).not.toContain("UNAVAILABLE");
-});
+	// These tests spawn the real CLI, so they need the fixture deadline rather than bun's five-second
+	// default: on a machine at load 60-100 the spawn alone exceeds 5 s and the shard reds for a
+	// reason that has nothing to do with the code under test. Measured on both this candidate and
+	// its parent, so the timeouts were one-sided evidence of nothing.
+}, fixtureDeadlineS() * 1000);
 
 test("all-stale ci status is unavailable and exits nonzero", () => {
 	const nowMs = Date.now();
@@ -278,7 +282,7 @@ test("all-stale ci status is unavailable and exits nonzero", () => {
 	expect(envelope.data.repos["o/stale"]).toMatchObject({ status: "UNAVAILABLE", stale: true,
 		poller_state: "BACKOFF", backoff_reason: "RATE_LIMIT", backoff_until_ms: nowMs + 60_000 });
 	expect(envelope.data.repos["o/stale"]?.age_ms).toBeGreaterThan(STALE_AFTER_MS);
-});
+}, fixtureDeadlineS() * 1000);
 
 // Both replay modes build the same real CLI. Only the selected test sees the
 // one-predicate mutant; the production module on disk always stays unchanged.
@@ -332,7 +336,7 @@ test("all-stale ci status refuses an old successful poll without backoff in JSON
 	expect(human.exitCode).toBe(json.exitCode);
 	expect(human.stdout.toString()).toContain("UNAVAILABLE");
 	expect(human.stdout.toString()).toContain("o/stale-success");
-});
+}, fixtureDeadlineS() * 1000);
 
 test("mixed fresh and stale ci status names the stale repo in JSON and human output", () => {
 	const nowMs = Date.now();
@@ -356,7 +360,7 @@ test("mixed fresh and stale ci status names the stale repo in JSON and human out
 	expect(humanText).toContain("UNAVAILABLE");
 	expect(humanText).toContain("o/fresh");
 	expect(humanText).toContain("o/stale");
-});
+}, fixtureDeadlineS() * 1000);
 
 test("planted: two seats share one poller cache with zero network (two watchers collapse to one)", () => {
 	const shared = ownedTmp("ci-shared", { root: join(import.meta.dir, "../../var/agent-tmp") }).path;
@@ -393,4 +397,4 @@ test("planted: two seats share one poller cache with zero network (two watchers 
 	expect(b.repos["o/r"]?.runs[0]).toMatchObject({ id: 7, stale: false });
 	expect(a.repos["o/r"]?.runs[0]).toMatchObject({ id: 7, stale: false });
 	expect(readFileSync(join(state, CACHE_NAME), "utf8")).toBe(before);
-});
+}, fixtureDeadlineS() * 1000);
