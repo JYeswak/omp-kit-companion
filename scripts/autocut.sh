@@ -103,7 +103,18 @@ if [ "$dry_run" = 0 ]; then
 		git -C "$ROOT" rev-parse -q --verify "refs/tags/$draft_tag" >/dev/null 2>&1 || [ "${AUTOCUT_NO_FETCH:-0}" = 1 ] ||
 			git -C "$ROOT" fetch -q origin "refs/tags/$draft_tag:refs/tags/$draft_tag" 2>/dev/null || :
 		draft_sha=$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$draft_tag^{commit}" 2>/dev/null) || continue
-		git -C "$ROOT" merge-base --is-ancestor "$draft_sha" "$main" 2>/dev/null || continue
+		# AUTOCUTDRAFT1 (ompkit-w3mzs): the two layers must ask the same question. release-local's resume refuses a
+		# draft whose source is not the TIP of origin/main (STALE_DRAFT_SOURCE: resuming it would publish bytes that
+		# predate every commit landed since, skipping the verdict, hosted-CI and product-bead-floor checks), while
+		# this selection used to accept any draft whose tag was an ANCESTOR of main. An ancestor-but-stale draft was
+		# therefore selected every hour and refused every hour, and the cut never fell through to a fresh version -
+		# measured 2026-12-14 on v0.2.200, which wedged the hourly cut from 11:48Z and left 0.2.201 uncut while its
+		# doctor said READY. A draft whose source is not main is abandoned HERE, so selection below plans the next
+		# version instead of retrying a resume that cannot succeed.
+		[ "$draft_sha" = "$main" ] || {
+			printf '%s\n' "autocut: draft $draft_tag names $draft_sha, not current origin/main $main; abandoning it and planning the next version" >&2
+			continue
+		}
 		source_sha=$draft_sha version=${draft_tag#v} resume=1
 		break
 	done
