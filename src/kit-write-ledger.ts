@@ -15,7 +15,7 @@
  * never blocks the tool call (AC4).
  */
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, lstatSync, mkdirSync, openSync, closeSync, opendirSync, readFileSync, readSync, unlinkSync } from "node:fs";
 import * as path from "node:path";
 export const WRITE_LEDGER_VERSION = 1;
 export const WRITE_LEDGER_DIR = "write-ledger";
@@ -73,6 +73,92 @@ export function appendLedgerEntry(stateRoot: string, entry: WriteLedgerEntry): L
 	} catch {
 		return { ok: false, durationMs: Date.now() - started };
 	}
+}
+
+/** WLEDGERPRUNE1: a ledger file untouched this long may go once its repo is gone. */
+export const LEDGER_PRUNE_GRACE_MS = 7 * 86_400_000;
+const LEDGER_PRUNE_MAX_FILES = 2_000;
+const LEDGER_PRUNE_MAX_REMOVALS = 250;
+const LEDGER_PRUNE_HEAD_BYTES = 64 * 1024;
+
+export interface LedgerPruneOptions {
+	nowMs?: number;
+	graceMs?: number;
+	maxFiles?: number;
+	maxRemovals?: number;
+	/** Repository liveness; a test injects it, production asks the filesystem. */
+	exists?: (repoRoot: string) => boolean;
+}
+
+export interface LedgerPruneResult {
+	scanned: number; removed: number; kept: number; skipped: number; errors: string[];
+}
+
+function repoOfFirstRow(file: string): string | null {
+	const fd = openSync(file, "r");
+	try {
+		const buffer = Buffer.alloc(LEDGER_PRUNE_HEAD_BYTES);
+		const read = readSync(fd, buffer, 0, buffer.length, 0);
+		const first = buffer.subarray(0, read).toString("utf8").split("\n")[0] ?? "";
+		const parsed: unknown = JSON.parse(first);
+		if (typeof parsed !== "object" || parsed === null) return null;
+		const repo = (parsed as Record<string, unknown>).repo;
+		return typeof repo === "string" && path.isAbsolute(repo) ? repo : null;
+	} catch {
+		return null;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/**
+ * Remove a ledger file only when the repo its first row names no longer exists and the file has not
+ * changed for longer than the grace, so an unmounted volume keeps its attribution. Bounded per run and
+ * never throws: the hourly retention body calls this and reports the counts.
+ */
+export function pruneDeadRepoLedgerFiles(stateRoot: string, options: LedgerPruneOptions = {}): LedgerPruneResult {
+	const result: LedgerPruneResult = { scanned: 0, removed: 0, kept: 0, skipped: 0, errors: [] };
+	const now = options.nowMs ?? Date.now();
+	const grace = options.graceMs ?? LEDGER_PRUNE_GRACE_MS;
+	const maxFiles = options.maxFiles ?? LEDGER_PRUNE_MAX_FILES;
+	const maxRemovals = options.maxRemovals ?? LEDGER_PRUNE_MAX_REMOVALS;
+	const exists = options.exists ?? ((repoRoot: string) => {
+		try { return lstatSync(repoRoot).isDirectory(); } catch (error) {
+			// Only a definite absence counts as gone: an unreadable or unstable path keeps its ledger.
+			const code = error !== null && typeof error === "object" && "code" in error ? String(error.code) : "";
+			return code !== "ENOENT" && code !== "ENOTDIR";
+		}
+	});
+	const directory = path.join(stateRoot, WRITE_LEDGER_DIR);
+	let handle;
+	try { handle = opendirSync(directory); } catch { return result; }
+	try {
+		for (let entry = handle.readSync(); entry !== null && result.scanned < maxFiles; entry = handle.readSync()) {
+			if (!entry.name.endsWith(".jsonl")) continue;
+			result.scanned += 1;
+			const file = path.join(directory, entry.name);
+			try {
+				const before = lstatSync(file, { bigint: true });
+				if (!before.isFile() || before.isSymbolicLink()) { result.skipped += 1; continue; }
+				if (Number(before.mtimeMs) > now - grace) { result.kept += 1; continue; }
+				const repo = repoOfFirstRow(file);
+				if (repo === null) { result.skipped += 1; continue; }
+				if (exists(repo)) { result.kept += 1; continue; }
+				if (result.removed >= maxRemovals) { result.kept += 1; continue; }
+				const after = lstatSync(file, { bigint: true });
+				if (after.dev !== before.dev || after.ino !== before.ino ||
+					after.mtimeMs !== before.mtimeMs || after.size !== before.size) { result.kept += 1; continue; }
+				unlinkSync(file);
+				result.removed += 1;
+			} catch (error) {
+				result.skipped += 1;
+				result.errors.push(error instanceof Error ? error.message : "LEDGER_PRUNE_IO_FAILED");
+			}
+		}
+	} finally {
+		handle.closeSync();
+	}
+	return result;
 }
 
 /** Every ledger row for one repo, oldest first. Malformed lines are skipped, never fatal. */

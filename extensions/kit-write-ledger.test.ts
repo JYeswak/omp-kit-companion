@@ -10,6 +10,7 @@ import kitSaveGuard, { omitPeerLedgerPaths, type SaveGuardApi, type SaveGuardCon
 import {
 	appendLedgerEntry,
 	censusDirtyPaths,
+	pruneDeadRepoLedgerFiles,
 	isCurrentSessionWriter,
 	lastWriters,
 	ledgerFileFor,
@@ -37,6 +38,71 @@ afterAll(() => {
 	process.env.HOME = savedEnv.HOME;
 	process.env.XDG_STATE_HOME = savedEnv.XDG_STATE_HOME;
 	process.env.BR_ACTOR = savedEnv.BR_ACTOR;
+});
+
+test("WLEDGERPRUNE1: a dead repo's ledger file is removed and a live repo's is untouched", () => {
+	const stateRoot = join(base, "prune-control");
+	const live = freshDir(base, "live-repo-");
+	const entry = (repo: string): WriteLedgerEntry => ({
+		v: 1, repo, relpath: "notes.txt", agent: "LedgerAgent", session: "s1",
+		ts: "2026-12-13T00:00:00Z", blob: null,
+	});
+	appendLedgerEntry(stateRoot, entry(live));
+	appendLedgerEntry(stateRoot, entry(join(base, "gone-repo-never-created")));
+	const liveFile = ledgerFileFor(stateRoot, live);
+	const deadFile = ledgerFileFor(stateRoot, join(base, "gone-repo-never-created"));
+	const liveBytes = readFileSync(liveFile);
+	const ancient = Date.now() - 30 * 86_400_000;
+	for (const file of [liveFile, deadFile]) {
+		const stat = require("node:fs").statSync(file);
+		require("node:fs").utimesSync(file, new Date(ancient), new Date(ancient));
+	}
+	const pruned = pruneDeadRepoLedgerFiles(stateRoot);
+	expect(pruned).toMatchObject({ scanned: 2, removed: 1, kept: 1, skipped: 0, errors: [] });
+	expect(readFileSync(liveFile).equals(liveBytes)).toBe(true);
+	expect(require("node:fs").existsSync(deadFile)).toBe(false);
+});
+
+test("WLEDGERPRUNE1: an unreadable repo path keeps its ledger file", () => {
+	const stateRoot = join(base, "prune-unreadable");
+	const blocked = freshDir(base, "blocked-");
+	const repo = join(blocked, "repo");
+	const entry: WriteLedgerEntry = {
+		v: 1, repo, relpath: "notes.txt", agent: "LedgerAgent", session: "s1",
+		ts: "2026-12-13T00:00:00Z", blob: null,
+	};
+	appendLedgerEntry(stateRoot, entry);
+	const file = ledgerFileFor(stateRoot, repo);
+	const ancient = Date.now() - 30 * 86_400_000;
+	require("node:fs").utimesSync(file, new Date(ancient), new Date(ancient));
+	require("node:fs").chmodSync(blocked, 0o000);
+	try {
+		const pruned = pruneDeadRepoLedgerFiles(stateRoot);
+		expect(pruned).toMatchObject({ scanned: 1, removed: 0, kept: 1 });
+		expect(require("node:fs").existsSync(file)).toBe(true);
+	} finally {
+		require("node:fs").chmodSync(blocked, 0o700);
+	}
+});
+
+test("WLEDGERPRUNE1Plant: treating the dead repo as live removes nothing", () => {
+	const stateRoot = join(base, "prune-plant");
+	const dead = join(base, "gone-repo-plant");
+	const entry: WriteLedgerEntry = {
+		v: 1, repo: dead, relpath: "notes.txt", agent: "LedgerAgent", session: "s1",
+		ts: "2026-12-13T00:00:00Z", blob: null,
+	};
+	appendLedgerEntry(stateRoot, entry);
+	const deadFile = ledgerFileFor(stateRoot, dead);
+	const ancient = Date.now() - 30 * 86_400_000;
+	require("node:fs").utimesSync(deadFile, new Date(ancient), new Date(ancient));
+	const planted = pruneDeadRepoLedgerFiles(stateRoot, { exists: () => true });
+	expect(planted).toMatchObject({ scanned: 1, removed: 0, kept: 1 });
+	expect(require("node:fs").existsSync(deadFile)).toBe(true);
+	// A recent file is kept even when its repo is gone: an unmounted volume must not lose attribution.
+	require("node:fs").utimesSync(deadFile, new Date(), new Date());
+	expect(pruneDeadRepoLedgerFiles(stateRoot).removed).toBe(0);
+	expect(require("node:fs").existsSync(deadFile)).toBe(true);
 });
 
 beforeEach(() => {

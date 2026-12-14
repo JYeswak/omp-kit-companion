@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { retainFleetCaches } from "../../src/cache-retain.ts";
+import { appendLedgerEntry, ledgerFileFor } from "../../src/kit-write-ledger.ts";
 import { observeServiceLaunchers } from "../../src/service-run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
@@ -316,3 +317,24 @@ test("CACHERETAIN1 the real service deadline stops its worker before an expired 
 	expect(JSON.parse(new TextDecoder().decode(result.stdout)).data.receipt.status).toBe("TIMEOUT");
 	expect(readFileSync(old, "utf8")).toBe("not removed after timeout");
 }, 30_000);
+
+test("WLEDGERPRUNE1 the hourly body prunes a dead repo's ledger file and reports it", async () => {
+	const f = fixture();
+	const stateRoot = join(f.home, ".local", "state", "omp-kit");
+	const live = join(f.root, "live-repo");
+	mkdirSync(live);
+	const dead = join(f.root, "dead-repo");
+	const row = (repo: string) => ({ v: 1, repo, relpath: "a.txt", agent: "A", session: "s", ts: "2026-12-13T00:00:00Z", blob: null });
+	appendLedgerEntry(stateRoot, row(live));
+	appendLedgerEntry(stateRoot, row(dead));
+	const deadFile = ledgerFileFor(stateRoot, dead);
+	const liveFile = ledgerFileFor(stateRoot, live);
+	const old = new Date(f.now - 30 * DAY);
+	utimesSync(deadFile, old, old);
+	utimesSync(liveFile, old, old);
+	const result = await retainFleetCaches(f.home, f.journal, { nowMs: f.now, openFiles: new Set() });
+	const ledgerRow = result.directories.find(entry => entry.id === "kit-write-ledger");
+	expect(ledgerRow).toMatchObject({ status: "COMPLETE", removed: 1, kept: 1 });
+	expect(existsSync(deadFile)).toBe(false);
+	expect(existsSync(liveFile)).toBe(true);
+});
