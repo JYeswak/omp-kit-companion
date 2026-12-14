@@ -582,6 +582,25 @@ EOF
 		fi
 	fi
 
+	# (l) VLEVELREMOTE1: the incident this branch exists to fix, named by RoseSquirrel's non-author
+	# review. The live chain calls the member as `pre-push <name> <repo path>`; the second positional
+	# used to overwrite the remote, so the floor became the repo path, matched no ref, and a NEW ref
+	# whose tip is already landed on the remote was refused on a level-less commit from long before.
+	# Refusing a push whose own range is empty is the outage; the range here is empty by construction.
+	w=$(mkfixture l) || { bad "fixture l setup"; w=""; }
+	if [ -n "$w" ]; then
+		ll=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p HEAD -m "landed without a level") || ll=""
+		(cd "$w" && git update-ref refs/remotes/origin/main "$ll")
+		rc=0
+		printf 'refs/heads/landed %s refs/heads/landed %s\n' "$ll" "$ZERO" \
+			| (cd "$w" && sh "$SELF" --pre-push origin "$w" 2>"$root/l.err" >/dev/null) || rc=$?
+		if [ "$rc" -eq 0 ]; then
+			ok "(l) an already-landed tip is admitted with the chain's name+path form"
+		else
+			bad "(l) chain form refused an already-landed tip rc=$rc: $(cat "$root/l.err")"
+		fi
+	fi
+
 	printf 'selftest: %d passed, %d failed\n' "$pass" "$fail"
 	[ "$fail" -eq 0 ]
 }
