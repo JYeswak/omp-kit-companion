@@ -70,6 +70,10 @@ const FIELD_INTEGER = new RegExp(String.raw`^[ \t]*(\d+)(?:$|[\r\n]|[ \t]+(?:$|[
 const JSON_PATH_PREDICATE = /^([A-Za-z_][\w-]*(?:\.[\w-]+)+)(?:\s*(?:==|=|:)\s*|\s+)(\S.*)$/;
 const TAG = /^\[([^\][\[]+)\]/;
 const LETTER = /^[a-z]$/;
+// PHASEAFTER1 (ompkit-fp72.135.3.71.2): `[after]` carries a window, and scripts/ac_phase.py is the
+// definition of its shape (PHASE_TAG_RE): `<n><m|h|d>` or `>=<ISO minute Z>`. A bare `after` and a
+// malformed window are refused here exactly as ac_phase refuses them, so one definition serves both.
+const AFTER_WINDOW = /^after (\d+[mhd]|>=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)$/;
 /** One `- [ ]` checklist line (trimmed); br numbers these for --check-acceptance, tagged or not. */
 const CHECKLIST_ITEM = /^- \[([ xX])\] +(.+)$/;
 /** CLOSEPASS1: the label on a LIVEREADBACK child, and the placeholder for its id in acts before br creates it. */
@@ -290,6 +294,9 @@ export function parseBoxes(acceptance: string): Box[] {
 		} else {
 			phase = [first, second, ...extra].filter((tag): tag is string => tag !== undefined).join(" ");
 		}
+		// PHASEAFTER1: a valid `after <window>` is the after phase; a bare `after` or a malformed window
+		// stays as written, so KNOWN_PHASES refuses it below exactly as ac_phase's PHASE_TAG_RE does.
+		if (phase !== null && AFTER_WINDOW.test(phase)) phase = "after";
 		out.push({ index: out.length + 1, item, letter, checked: head[1] !== " ", phase, body: rest, line });
 	}
 	return out;
