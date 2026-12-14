@@ -555,12 +555,17 @@ for _ in range(8):
     p = 0
 else:
     raise SystemExit("cannot choose a suite test loopback port")') || exit 1
-printf 'protected sentinel\n' >"$protected"
-cp "$protected" "$protected.before"
-if (
-	cd "$helper_archive/work"
-	env AGENT_NAME=synthetic-agent AGENT_MAIL_TOKEN=synthetic-token-never-real \
-		FLEET_GUARD_LIVE=1 OMP_KIT_UNDECLARED=synthetic-value TMUX=synthetic \
+	printf 'protected sentinel\n' >"$protected"
+	cp "$protected" "$protected.before"
+	# RUNTIMEWORKDIR1 (ompkit-x0tjq): runtime-adapter.sh --workdir re-proves its owner pid through ps, and the
+	# Darwin fence denies exec of setuid /bin/ps, so the adapter cannot start at all under the fence. The fence
+	# decides nothing about where the helper puts its work directory, and its write/network denials stay proven
+	# by the fence assertions later in this group, so only this environment control runs without the fence.
+	if (
+		cd "$helper_archive/work"
+		env OMP_KIT_SUITE_FENCE_ENABLE=0 \
+			AGENT_NAME=synthetic-agent AGENT_MAIL_TOKEN=synthetic-token-never-real \
+			FLEET_GUARD_LIVE=1 OMP_KIT_UNDECLARED=synthetic-value TMUX=synthetic \
 		HERMETIC_CONTROL=declared BEADS_DB="$protected" \
 		GIT_DIR="$TMP/not-a-git-directory" GIT_WORK_TREE="$TMP/not-a-work-tree" \
 		sh "$helper" --archive "$helper_archive" --scratch "$helper_scratch" \
@@ -674,8 +679,16 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 
 helper, archive, scratch = sys.argv[1:]
+# WALLCLOCK1: the accept window used to be a fixed 2 s guess while the helper it observes is a full suite
+# wrapper, so on a loaded host the thread timed out before the child ever dialled and the control failed with
+# zero connections. The window now ends when the child exits (a stop event), and the fallback deadline only
+# bounds a helper that never returns. Measured 2026-12-14: this control failed at host load ~85 on an
+# otherwise identical tree, twice in one evening, while the same file passed at load ~50.
+probe_wait_s = float(os.environ.get("HERMETIC_PROBE_WAIT_S", "120"))
+stop = threading.Event()
 python = os.path.join(scratch, "bin", "python3")
 if not os.path.isfile(python):
     python = sys.executable
@@ -702,17 +715,27 @@ for mode, allow in (("scrubbed", False), ("control", True)):
     port = int(os.environ.get("KIT_TEST_LOOPBACK_PORT", "0"))
     server.bind(("127.0.0.1", port))
     server.listen(1)
-    server.settimeout(2)
+    # A short poll keeps the thread responsive to `stop`; the deadline, not this value, bounds the wait.
+    server.settimeout(0.2)
     port = server.getsockname()[1]
     seen = []
+    stop.clear()
+    deadline = time.monotonic() + probe_wait_s
 
     def accept_one():
-        try:
-            connection, _address = server.accept()
-        except socket.timeout:
+        while time.monotonic() < deadline:
+            try:
+                connection, _address = server.accept()
+            except socket.timeout:
+                if stop.is_set():
+                    return
+                continue
+            except OSError:
+                return
+            with connection:
+                seen.append(connection.recv(1))
             return
-        with connection:
-            seen.append(connection.recv(1))
+        return
 
     thread = threading.Thread(target=accept_one)
     thread.start()
@@ -736,7 +759,10 @@ for mode, allow in (("scrubbed", False), ("control", True)):
     command.extend(("--", python, "-c", fixture, mode, str(port), token))
     result = subprocess.run(command, cwd=os.path.join(archive, "work"), env=env,
                             text=True, capture_output=True)
-    thread.join(3)
+    # The child has exited: there is nothing left to observe, so the accept thread may stop at once. This is
+    # what keeps the negative case fast now that the deadline is generous.
+    stop.set()
+    thread.join(5)
     server.close()
     expected = 1 if allow else 0
     if (result.returncode != 0 or len(seen) != expected
