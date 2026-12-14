@@ -16,7 +16,8 @@ test("wake health uses the configured state root and handles absent seat records
 	const task = ownedTmp("project-wake-health");
 	const home = join(task.path, "home"), stateHome = join(task.path, "state");
 	mkdirSync(join(home, ".config", "omp-kit"), { recursive: true });
-	mkdirSync(join(stateHome, "omp-kit"), { recursive: true });
+	// 0700 as production: the scratch-users lock refuses a group/other bit on the state root.
+	mkdirSync(join(stateHome, "omp-kit"), { recursive: true, mode: 0o700 });
 	writeFileSync(join(home, ".config", "omp-kit", "fleet-watch.json"), JSON.stringify({ sessions: [{
 		session: "test", repo: task.path, coordinatorSession: "test", coordinatorPane: "tern:1", workerPanes: ["tern:2"],
 	}] }));

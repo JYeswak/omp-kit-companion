@@ -560,7 +560,9 @@ test("matching installed bytes establish equality but an old record never confer
 	const f = fixture(); installOmp(f);
 	mkdirSync(join(f.home, ".agents", "rules"), { recursive: true });
 	writeFileSync(join(f.home, ".agents", "rules", "rule-a.md"), f.bytes);
-	mkdirSync(join(f.home, ".local", "state", "omp-kit"), { recursive: true });
+	// Production creates the state root 0700 and the scratch-users lock refuses any group/other bit (PERMISSIVE_MODE),
+	// so a fixture that makes it with the default umask poisons every later lock in the same test process.
+	mkdirSync(join(f.home, ".local", "state", "omp-kit"), { recursive: true, mode: 0o700 });
 	writeFileSync(join(f.home, ".local", "state", "omp-kit", "installed.tsv"), `name\tsha256\tpack\tinstalled_utc\nrule-a\t${hash(f.bytes)}\tabc1234\t2026-09-28T00:00:00Z\n`);
 	const rows = await diagnose({ root: f.root, home: f.home, ompPath: f.ompPath });
 	expect(finding(rows, "installed_rules").status).toBe("UNVERIFIED");
