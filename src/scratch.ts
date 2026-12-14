@@ -3901,9 +3901,19 @@ function needsTransfer(dir: string, owner: ScratchOwner | null): boolean {
 function deleteReleasedNow(dir: string, root: string, home: string, deps: InspectDeps, owner: ScratchOwner,
 ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin, task?: TaskScratchIdentity): ScratchReleaseResult {
 	// True contention keeps this caller's own wording; a real lock failure keeps the lock's code.
-	return withScratchUsersLock(dir, (reason) => ({ ok: false, changed: true, dir,
-		reason: reason === undefined || reason === "users-lock-busy" ? "now-held-users-lock-busy" : reason, ownerPid: owner.pid,
-		detail: "released (marker kept) but not retired: a `scratch use` holds the dir's users lock; retire it with --now once it finishes" }),
+	// LOCKREASON1 (ompkit-4vn15): the wording has to follow the reason too. A typed refusal such as
+	// users-lock-refused:PERMISSIVE_MODE means the lock could not be TAKEN - a state dir with a group
+	// or other bit - not that somebody holds it. Reporting it as contention told the operator a
+	// `scratch use` held the dir and named `--now`, the command that had just failed, as the remedy,
+	// leaving no way out while the state root stayed permissive.
+	return withScratchUsersLock(dir, (reason) => {
+		const contended = reason === undefined || reason === "users-lock-busy";
+		return { ok: false, changed: true, dir,
+			reason: contended ? "now-held-users-lock-busy" : reason, ownerPid: owner.pid,
+			detail: contended
+				? "released (marker kept) but not retired: a `scratch use` holds the dir's users lock; retire it with --now once it finishes"
+				: `released (marker kept) but not retired: the lock was refused with ${reason}, which is not contention, so retrying --now fails the same way. Fix that cause and retry; for a refused state directory, chmod 700 the state root named by the code` };
+	},
 	() => deleteReleasedNowLocked(dir, root, home, deps, owner, ownerText, dev, ino, releasedAt, bin, task));
 }
 
