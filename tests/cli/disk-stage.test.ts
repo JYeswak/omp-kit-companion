@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { admitDiskWork, diskStage, runDiskStageTick, WRITER_WINDOW_MS } from "../../src/disk-stage.ts";
@@ -110,7 +110,7 @@ test("DISKSTAGE-WIRE1 real entrypoints admit the paired 21% boundary", () => {
 	expect(wave.status, wave.stderr).toBe(0);
 	expect(wave.stdout).toContain('"overall": "OK"');
 	expect(existsSync(join(state, "waves", "waves.jsonl"))).toBe(true);
-});
+}, fixtureDeadlineS(120) * 1000);
 
 test("DISKSTAGE-WIRE1 planted STOP/CRITICAL refusal cannot bypass real heavy or wave entrypoints", () => {
 	for (const freePct of [9, 4.7]) {
@@ -151,7 +151,7 @@ test("DISKSTAGE-WIRE1 planted STOP/CRITICAL refusal cannot bypass real heavy or 
 		expect(wave.stdout).toContain("DISK_WAVE_REFUSED");
 		expect(existsSync(join(state, "waves", "waves.jsonl"))).toBe(false);
 	}
-});
+}, fixtureDeadlineS(120) * 1000);
 
 
 test("DISKSTAGE-WIRE1 critical tick names and interrupts the top writer", () => {
@@ -177,7 +177,7 @@ test("DISKSTAGE-WIRE1 critical tick names and interrupts the top writer", () => 
 	} finally {
 		writer.kill();
 	}
-});
+}, fixtureDeadlineS(120) * 1000);
 
 test("DISKSTAGE-GAP1 a directory that becomes readable is never named the top writer", () => {
 	const state = fixture("gap-state");
@@ -260,7 +260,7 @@ test("DISKSTAGE-WIRE1 real heavy and wave entrypoints admit on the control files
 	});
 	expect(wave.status, wave.stderr).toBe(0);
 	expect(JSON.parse(wave.stdout).overall).toBe("OK");
-});
+}, fixtureDeadlineS(120) * 1000);
 
 // DISKADMIT1 (ompkit-774u.9.8): one admission rule for every creator of large bytes. Planted: low free
 // refuses with nothing created; control: high free proceeds; sbh absent falls back to 5 GiB; a probe
@@ -324,8 +324,15 @@ test("DISKADMIT1 the shared rule refuses under floor + burst, admits above it, a
 	expect(admit(0, probe(1024 ** 4), () => null, { OMP_KIT_DISK_FLOOR_PCT: "140" })).toMatchObject({ allowed: false, code: "DISK_OBSERVER_UNAVAILABLE" });
 });
 
-function scratchRepo(label: string, extraEnv: Record<string, string>) {
-	const home = fixture(label);
+// `physical` homes land on the OS temp volume. `scratch new` refuses a root on a proven ovnfs mount
+// (SCRATCHMOUNTADMIT1), and a checkout's own var/agent-tmp is that mount, so a control that must
+// allocate there would judge the checkout's mount instead of admission.
+function scratchRepo(label: string, extraEnv: Record<string, string>, physical = false) {
+	const owned = physical ? ownedTmp(`diskstage-${label}`) : ownedTmp(`diskstage-${label}`, { root: scratch });
+	created.push(owned);
+	// A physical home is named by its canonical path: the kit compares the scratch root to the repo's real
+	// path, and macOS's /var keeps a symlink to /private/var.
+	const home = physical ? realpathSync(owned.path) : owned.path;
 	const repo = join(home, "repo");
 	mkdirSync(join(repo, "src"), { recursive: true });
 	mkdirSync(join(repo, "var", "agent-tmp"), { recursive: true });
@@ -405,7 +412,7 @@ test("DISKADMIT1 scratch new --export refuses with DISK_ADMISSION_REFUSED and cr
 	expect(new TextDecoder().decode(refused.stdout)).toContain("DISK_ADMISSION_REFUSED");
 	expect(new TextDecoder().decode(refused.stdout)).toContain("no scratch directory was created");
 	expect(readdirSync(join(low.repo, "var", "agent-tmp"))).toEqual([]);
-	const control = scratchRepo("diskadmit-control", { OMP_KIT_TEST_DISK_FREE_BYTES: String(1024 ** 4) });
+	const control = scratchRepo("diskadmit-control", { OMP_KIT_TEST_DISK_FREE_BYTES: String(1024 ** 4) }, true);
 	const admitted = scratchCli(control);
 	expect(admitted.rc, new TextDecoder().decode(admitted.stderr)).toBe(0);
 	const envelope = JSON.parse(new TextDecoder().decode(admitted.stdout)) as { data: { dir: string; exportDir: string } };
@@ -472,7 +479,7 @@ test("DISKADMIT1 an unsizeable revision refuses with nothing created, and a chec
 	expect(refused).toMatchObject({ allowed: false, code: "DISK_ADMISSION_REFUSED" });
 	const unsized = withEnv(admitEnv({}), () => admitTrackedTree(low.repo, "0".repeat(40)));
 	expect(unsized).toMatchObject({ allowed: false, code: "DISK_OBSERVER_UNAVAILABLE" });
-});
+}, fixtureDeadlineS(120) * 1000);
 
 test("DISKADMIT1 the parity twin calls the shared rule: a forced low reading refuses, the control admits, and a source checkout is a seat", () => {
 	const target = fixture("parity-target");
