@@ -11,15 +11,18 @@ A path observation is not a syscall, byte delta, or writer identity.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 import datetime as dt
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import select
+import signal
 import stat
 import sys
+import time
 from typing import BinaryIO
 
 SCHEMA = "omp-kit.writewatch.v1"
@@ -33,6 +36,12 @@ HEARTBEAT_S = 5
 STALE_S = 30
 WATCHED = {b"Created", b"Updated", b"Removed", b"Renamed"}
 GAP_FLAGS = {b"Overflow", b"UserDropped", b"KernelDropped", b"MustScanSubDirs", b"RootChanged", b"EventIdsWrapped"}
+# The legacy logger's roots and exclusions, kept verbatim so a cutover changes no observed path.
+ROOTS = ["/Users/josh", "/opt/homebrew/var", "/private/var/folders", "/Users/Shared", "/Library/Caches"]
+FSWATCH = "/opt/homebrew/bin/fswatch"
+CHILD_GRACE_S = 5.0
+READ_LINES = 50
+READ_BYTES = 8 * 1024**2
 
 
 def _utc() -> dt.datetime:
@@ -76,6 +85,18 @@ def _slot(i: int) -> str:
     return f"slot-{i}.tsv"
 
 
+def _own_root(root: Path) -> Path:
+    """Create an absent state directory owner-only; refuse a symlink or a foreign existing path."""
+    try:
+        os.mkdir(root, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(root)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise OSError("UNSAFE_WRITEWATCH_DIRECTORY")
+    return root
+
+
 def _replace(root: int, payload: bytes) -> None:
     if len(payload) > STATUS_BYTES:
         raise OSError("WRITEWATCH_STATUS_TOO_LARGE")
@@ -90,8 +111,138 @@ def _replace(root: int, payload: bytes) -> None:
     os.replace("coverage.next", "coverage.json", src_dir_fd=root, dst_dir_fd=root)
 
 
+class Watcher:
+    """Supervise one fswatch producer and feed its stream to one Recorder.
+
+    The producer is a direct child of this process, so a signal to this process is bounded:
+    the child gets TERM, then KILL after the grace, and is always waited for before the receipt
+    says the collector stopped. No process group is killed and no process is matched by name.
+    """
+
+    def __init__(self, root: Path, *, fswatch: str = FSWATCH, roots: Sequence[str] = ROOTS,
+                 interval: float = 1.0, grace: float = CHILD_GRACE_S) -> None:
+        self.root = root
+        self.fswatch = fswatch
+        self.roots = list(roots)
+        self.interval = interval
+        self.grace = grace
+        self.child: int | None = None
+        self.signalled = False
+        self.pending = b""
+        self.discarded = False
+        self.window = time.monotonic()
+        self.handlers: dict[int, object] = {}
+
+    def argv(self) -> list[str]:
+        # Flags first: the Linux event root is "-", which would read as a flag anywhere later.
+        return [self.fswatch, "--allow-overflow", "--print-flags", "--event-flag-separator=,",
+                *self.roots, "-"]
+
+    def _excluded(self, record: bytes) -> bool:
+        """The legacy logger's exclusions, case-insensitive, over one bounded decoded path."""
+        path = record.rpartition(b" ")[0]
+        if len(path) > MAX_RECORD:
+            return False
+        lowered = path.lower()
+        return (b"/.git/objects/" in lowered or b"/writewatch/" in lowered
+                or lowered.endswith((b".sqlite-wal", b".sqlite-shm", b".sqlite-journal",
+                                     b".sqlite3-wal", b".sqlite3-shm", b".sqlite3-journal"))
+                or b"/library/caches/com.apple." in lowered or lowered.endswith(b".ds_store"))
+
+    def _frame(self, pipe: int) -> bytes | None:
+        """One event frame from the live pipe: b"" idle, None a discarded record, else its bytes."""
+        wait = max(0.01, self.interval - (time.monotonic() - self.window))
+        if not select.select([pipe], [], [], wait)[0]:
+            return b""
+        chunk = os.read(pipe, CHUNK)
+        if not chunk:
+            return None
+        parts = chunk.split(b"\0")
+        tail = parts.pop()
+        for index, part in enumerate(parts):
+            if index == 0:
+                part = self.pending + part
+                self.pending = b""
+            if len(part) > MAX_RECORD:
+                self.pending = b""
+                return None
+            return part
+        if len(self.pending) + len(tail) > MAX_RECORD:
+            self.pending = b""
+            return None
+        self.pending += tail
+        return b""
+
+    def run(self) -> int:
+        self.root = _own_root(self.root)
+        self.gaps_hint = ""
+        self.root.joinpath("watch").mkdir(mode=0o700, exist_ok=True)
+        read_fd, write_fd = os.pipe()
+        try:
+            self.child = os.posix_spawn(self.fswatch, self.argv(), os.environ,
+                                        file_actions=[(os.POSIX_SPAWN_DUP2, write_fd, 1)])
+        except OSError:
+            os.close(read_fd)
+            raise
+        finally:
+            os.close(write_fd)
+        try:
+            for number in (signal.SIGINT, signal.SIGTERM):
+                self.handlers[number] = signal.signal(number, self._signalled)
+        except ValueError:
+            # Not the main thread: the runner keeps its default TERM and still stops this child.
+            self.gaps_hint = "SIGNAL_DEFAULT_TERM"
+        try:
+            with Recorder(self.root) as recorder:
+                recorder.publish(_utc())
+                last = _utc()
+                while not self.signalled:
+                    frame = self._frame(read_fd)
+                    if self.signalled:
+                        break
+                    now = _utc()
+                    if frame is None:
+                        recorder.oversize()
+                    elif frame and not self._excluded(frame):
+                        recorder.record(frame, now)
+                    if not frame or (now - last).total_seconds() >= HEARTBEAT_S:
+                        recorder.publish(now)
+                        last = now
+                        self.window = time.monotonic()
+                recorder.publish(_utc(), alive=False)
+        finally:
+            for number, handler in self.handlers.items():
+                signal.signal(number, handler)  # type: ignore[arg-type]
+            os.close(read_fd)
+            self.stop()
+        return 135 if self.signalled else 0
+
+    def _signalled(self, _number: int, _frame: object) -> None:
+        self.signalled = True
+
+    def stop(self, *, not_ready: bool = False) -> None:
+        child = self.child
+        if child is None:
+            return
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.kill(child, number)
+            except ProcessLookupError:
+                self.child = None
+                return
+            deadline = time.monotonic() + self.grace
+            while time.monotonic() < deadline:
+                done, _ = os.waitpid(child, os.WNOHANG)
+                if done == child:
+                    self.child = None
+                    return
+                time.sleep(0.01)
+        self.child = None
+
+
 class Recorder:
     def __init__(self, root: Path, limit: int = CAP_BYTES, slots: int = SLOTS) -> None:
+        self.capability = os.environ.get("WRITEWATCH_CAPABILITY", "")
         self.root = root
         self.limit = limit
         self.slots = slots
@@ -106,7 +257,7 @@ class Recorder:
         self.extents: list[tuple[int, int] | None] = [None] * slots
 
     def __enter__(self) -> Recorder:
-        self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        self.root = _own_root(self.root)
         self.directory = _directory(self.root)
         try:
             self.lock = _file(self.directory, "writer.lock", os.O_CREAT | os.O_RDWR)
@@ -332,6 +483,93 @@ def coverage(root: Path, now: dt.datetime) -> dict[str, object]:
         return {"schema_version": SCHEMA, "state": "UNKNOWN", "reason": type(error).__name__}
 
 
+def read_lines(root: Path, matcher: "re.Pattern[str] | None", limit: int, days: int) -> tuple[int, int]:
+    """Bounded raw rows across current slots and today's legacy TSVs, newest first."""
+    day = _utc().date()
+    names: list[tuple[float, Path]] = []
+    try:
+        directory = _directory(root)
+        try:
+            for i in range(SLOTS):
+                info = _stat(directory, _slot(i))
+                if info is not None:
+                    names.append((info.st_mtime, root / _slot(i)))
+        finally:
+            os.close(directory)
+    except OSError:
+        pass
+    legacy = Path(os.path.expanduser("~/.local/state/writewatch"))
+    for offset in range(max(1, days)):
+        candidate = legacy / f"{(day - dt.timedelta(days=offset)).isoformat()}.tsv"
+        try:
+            if candidate.is_file():
+                names.append((candidate.stat().st_mtime, candidate))
+        except OSError:
+            continue
+    shown = skipped = 0
+    for _seen, name in sorted(names, reverse=True):
+        try:
+            total = name.stat().st_size
+            start = max(0, total - READ_BYTES)
+            with name.open("rb") as stream:
+                stream.seek(start)
+                data = stream.read(READ_BYTES)
+        except OSError:
+            skipped += 1
+            continue
+        if start:
+            data = data.partition(b"\n")[2]
+            skipped += 1
+        for row in reversed(data.splitlines()):
+            text = row.decode("utf-8", "backslashreplace")
+            if matcher is not None and not matcher.search(text):
+                continue
+            print(text)
+            shown += 1
+            if shown >= limit:
+                return shown, skipped
+    return shown, skipped
+
+
+def legacy_top(hours: float, depth: int) -> int:
+    """Bytes every observed path held at its last event, newest event per path, last `hours`."""
+    day = _utc().date()
+    held: dict[str, tuple[float, int]] = {}
+    base = Path(os.path.expanduser("~/.local/state/writewatch"))
+    for offset in range(2):
+        name = base / f"{(day - dt.timedelta(days=offset)).isoformat()}.tsv"
+        try:
+            with name.open("rb") as stream:
+                stream.seek(max(0, name.stat().st_size - READ_BYTES))
+                rows = stream.read().splitlines()
+        except OSError:
+            continue
+        for row in rows:
+            fields = row.split(b"\t", 3)
+            if len(fields) != 4:
+                continue
+            try:
+                when = dt.datetime.fromisoformat(fields[0].decode()).timestamp()
+                size = int(fields[1])
+                path = fields[3].decode("utf-8", "backslashreplace")
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if time.time() - when > hours * 3600:
+                continue
+            held[path] = (when, size)
+    grouped: dict[str, int] = {}
+    for path, (_when, size) in held.items():
+        key = "/".join(path.split("/")[:depth])
+        grouped[key] = grouped.get(key, 0) + size
+    print(f"observed writes in the last {hours:g} h: bytes each path held at its last event, grouped to depth {depth}")
+    gone = sum(1 for _w, size in held.values() if size == -1)
+    for key, size in sorted(grouped.items(), key=lambda item: -item[1])[:30]:
+        print(f"{size / 1e9:9.3f} GB {key}")
+    print(f"{sum(grouped.values()) / 1e9:.3f} GB total held by {len(held)} distinct paths; {gone} gone at their last event")
+    print("A lost path's earlier bytes are not subtracted; use `coverage` for collector gaps.")
+    return 0
+
+
 def run(root: Path, stream: BinaryIO) -> None:
     with Recorder(root) as recorder:
         recorder.publish(_utc())
@@ -356,6 +594,21 @@ def main() -> int:
     parser.add_argument("--state", type=Path, default=state / "writewatch" / "bounded-v1")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("record", help="Read NUL-delimited flagged fswatch events from stdin")
+    serve = commands.add_parser("run", help="Supervise fswatch over the legacy roots and record its events")
+    serve.add_argument("--fswatch", default=FSWATCH, help="fswatch executable to supervise")
+    serve.add_argument("--root", action="append", dest="roots", default=[], help="A watched root (repeatable)")
+    serve.add_argument("--interval", type=float, default=1.0, help="Seconds between idle heartbeats")
+    serve.add_argument("--grace", type=float, default=CHILD_GRACE_S, help="Seconds to wait after TERM or KILL")
+    top = commands.add_parser("top", help="Bytes every observed path held at its last event")
+    top.add_argument("hours", nargs="?", type=float, default=1.0)
+    top.add_argument("depth", nargs="?", type=int, default=5)
+    tail = commands.add_parser("tail", help="Newest raw rows across bounded slots and legacy TSVs")
+    tail.add_argument("lines", nargs="?", type=int, default=READ_LINES)
+    tail.add_argument("--days", type=int, default=2)
+    grep = commands.add_parser("grep", help="Bounded raw rows whose text matches REGEX")
+    grep.add_argument("pattern")
+    grep.add_argument("--limit", type=int, default=READ_LINES)
+    grep.add_argument("--days", type=int, default=2)
     status = commands.add_parser("coverage", help="Read journal bound, heartbeat and gap state")
     gates = status.add_mutually_exclusive_group()
     gates.add_argument("--require-bounded", action="store_true", help="Require fresh, in-budget state; reported gaps are allowed")
@@ -368,7 +621,25 @@ def main() -> int:
         if args.require_gap_free:
             return int(result["state"] != "ADVISORY")
         return int(args.require_bounded and result["state"] not in ("ADVISORY", "DEGRADED"))
+    if args.command in ("top", "tail", "grep"):
+        if args.command == "top":
+            return legacy_top(args.hours, max(1, args.depth))
+        if args.command == "tail":
+            shown, skipped = read_lines(args.state, None, max(0, args.lines), max(1, args.days))
+        else:
+            try:
+                matcher = re.compile(args.pattern)
+            except re.error as error:
+                print(f"writewatch: invalid pattern: {error}", file=sys.stderr)
+                return 2
+            shown, skipped = read_lines(args.state, matcher, max(0, args.limit), max(1, args.days))
+        if skipped:
+            print(f"writewatch: {skipped} file(s) skipped or cut at the read bound", file=sys.stderr)
+        return 0 if shown else 1
     try:
+        if args.command == "run":
+            return Watcher(args.state, fswatch=args.fswatch, roots=args.roots or ROOTS,
+                           interval=max(0.05, args.interval), grace=max(0.05, args.grace)).run()
         run(args.state, sys.stdin.buffer)
     except (OSError, ValueError) as error:
         print(f"writewatch: {error}", file=sys.stderr)
