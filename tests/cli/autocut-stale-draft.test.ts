@@ -80,6 +80,22 @@ test("AUTOCUTDRAFT1 replaces: a draft whose source is not current origin/main is
 	} finally { f.scratch.cleanup(); }
 }, fixtureDeadlineS(40) * 1000);
 
+test("AUTOCUTDRAFT1 no-second-wait: two consecutive ticks never repeat the stranded-draft WAIT", () => {
+	const f = fixture("autocut-no-second-wait", "stale");
+	try {
+		const first = plan(f);
+		const second = plan(f);
+		// The wedge was a WAIT that repeated every hour forever. The property is that the SECOND tick is not the same
+		// wait as the first: each tick records the abandonment and its reason, so neither carries the resume-WAIT.
+		for (const [label, r] of [["first", first], ["second", second]] as const) {
+			expect(r.out, `${label} tick: ${r.out}`).not.toContain("kept draft v0.2.2 was last resumed");
+			expect(r.out, `${label} tick: ${r.out}`).toContain("abandoning it and planning the next version");
+		}
+		// Both ticks must reach the same conclusion, not drift into a resume on the second pass.
+		expect(second.action, second.out).toBe(first.action);
+	} finally { f.scratch.cleanup(); }
+}, fixtureDeadlineS(60) * 1000);
+
 test("AUTOCUTDRAFT1 resumes: a draft whose source IS current origin/main still resumes and is never replaced", () => {
 	const f = fixture("autocut-current-draft", "current");
 	try {
