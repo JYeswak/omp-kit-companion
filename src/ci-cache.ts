@@ -37,6 +37,8 @@ export interface CiRepoTarget {
 	path: string | null;
 	tracking_status: "TRACKED" | "UNTRACKED";
 	tracking_reason?: string;
+	/** The origin probe itself failed: this is a failed observation, not a fact about the repo. */
+	probe_failed?: boolean;
 }
 
 export interface CiRepoCache {
@@ -81,6 +83,38 @@ function fleetConfigPath(env: NodeJS.ProcessEnv): string {
 	return env.OMP_KIT_FLEET_WATCH_CONFIG ?? join(home, ".config", "omp-kit", "fleet-watch.json");
 }
 
+export type GitProbe = (args: string[], options: { encoding: "utf8"; timeout: number }) => { status: number | null; stdout: string };
+
+const defaultGitProbe: GitProbe = (args, options) => {
+	const run = spawnSync("git", args, options);
+	return { status: run.status, stdout: typeof run.stdout === "string" ? run.stdout : "" };
+};
+
+export interface OriginProbe {
+	url: string;
+	/** True when no attempt produced an answer, so `url` is not evidence of absence. */
+	failed: boolean;
+	status: number | null;
+}
+
+/**
+ * Read origin's URL without conflating "this repository has no origin remote" with "the probe
+ * did not answer". `git config --get` exits 1 for a missing key - a clean negative - and 0 when it
+ * finds one. Any other status, or a null status from a timeout or a signal, means the observation
+ * failed; treating that as an absent remote silently drops a tracked repository out of CI.
+ */
+export function probeOriginRemote(path: string, probe: GitProbe = defaultGitProbe, attempts = 3): OriginProbe {
+	let status: number | null = null;
+	let stdout = "";
+	for (let attempt = 0; attempt < Math.max(1, attempts); attempt += 1) {
+		const run = probe(["-C", path, "config", "--get", "remote.origin.url"], { encoding: "utf8", timeout: 5000 });
+		status = run.status;
+		stdout = run.stdout;
+		if (status === 0 || status === 1) return { url: status === 0 ? stdout.trim() : "", failed: false, status };
+	}
+	return { url: "", failed: true, status };
+}
+
 /** Discover fleet repos without invoking gh; the GitHub API is polled only by the shared poller. */
 export function defaultTrackedRepos(env: NodeJS.ProcessEnv = process.env): (string | CiRepoTarget)[] {
 	const override = env.OMP_KIT_CI_REPOS;
@@ -101,12 +135,13 @@ export function defaultTrackedRepos(env: NodeJS.ProcessEnv = process.env): (stri
 			const path = (row as Record<string, unknown>).repo;
 			if (typeof path !== "string" || !isAbsolute(path) || seen.has(path)) continue;
 			seen.add(path);
-			const remote = spawnSync("git", ["-C", path, "config", "--get", "remote.origin.url"], { encoding: "utf8", timeout: 5000 });
-			const remoteUrl = remote.status === 0 ? remote.stdout.trim() : "";
-			const name = githubRepo(remoteUrl);
+			const remote = probeOriginRemote(path);
+			const name = githubRepo(remote.url);
 			if (name !== null) targets.push({ name, path, tracking_status: "TRACKED" });
+			else if (remote.failed) targets.push({ name: path, path, tracking_status: "UNTRACKED", probe_failed: true,
+				tracking_reason: `origin remote probe failed (git exit ${remote.status === null ? "signal or timeout" : remote.status})` });
 			else targets.push({ name: path, path, tracking_status: "UNTRACKED",
-				tracking_reason: remoteUrl === "" ? "origin remote unavailable" : "origin is not a GitHub repository" });
+				tracking_reason: remote.url === "" ? "origin remote unavailable" : "origin is not a GitHub repository" });
 		}
 	}
 	return targets;
@@ -197,6 +232,16 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 		const target: CiRepoTarget = typeof input === "string" ? { name: input, path: null, tracking_status: "TRACKED" } : input;
 		const repo = target.name;
 		if (target.tracking_status === "UNTRACKED") {
+			const tracked = cache.repos[repo];
+			// A probe that failed is a failed observation, not a fact about the repository. Keep the
+			// last known rows and report UNAVAILABLE for this cycle, rather than overwriting a tracked
+			// entry with an untracked verdict that readStatus would then serve as current truth.
+			if (target.probe_failed === true && tracked !== undefined && tracked.tracking_status !== "UNTRACKED") {
+				cache.repos[repo] = { ...tracked, last_checked_at: preservedLastCheckedAt(tracked),
+					source: `error:${target.tracking_reason ?? "origin remote probe failed"}` };
+				result.repos[repo] = { status: "UNAVAILABLE", runs: tracked.runs.length };
+				continue;
+			}
 			cache.repos[repo] = { etag: null, fetched_at: nowIso, last_checked_at: nowIso,
 				source: "untracked", backoff_until_ms: null, backoff_reason: null,
 				tracking_status: "UNTRACKED", tracking_reason: target.tracking_reason, runs: [] };
