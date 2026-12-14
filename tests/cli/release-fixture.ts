@@ -1,6 +1,6 @@
-import { chmodSync, copyFileSync, cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runFixture } from "./fixture-process.ts";
 import { releaseBlock } from "../../scripts/readme-check.ts";
@@ -9,6 +9,25 @@ import { releaseBlock } from "../../scripts/readme-check.ts";
 // one main commit to the next patch plus the vX CHANGELOG promote; a cut tags an already-green origin commit with
 // no bump commit; VERSIONSRC1 version-match still refuses a commit that states the published version.
 export const ROOT = join(import.meta.dir, "..", "..");
+/** OVNFSFIXTURE1 (ompkit-i26dt): copy these paths' tracked files by name rather than cpSync a whole tree. An ovnfs
+ *  checkout answers ENOTSUP on the mount while copying src/ and every seat's run failed at setup; a tree without git
+ *  (the fresh-gate export) has nothing to list and keeps the recursive copy, which is what runs there. */
+function copyTrackedInto(paths: readonly string[], repo: string): void {
+	const listed = runFixture(["git", "-C", ROOT, "ls-files", "-z", "--", ...paths], { cwd: ROOT, floor_s: 30 });
+	if (listed.rc !== 0 || listed.stdout.length === 0) {
+		for (const path of paths) cpSync(join(ROOT, path), join(repo, path), { recursive: true });
+		return;
+	}
+	for (const name of decode(listed.stdout).split("\0")) {
+		if (name === "") continue;
+		const source = join(ROOT, name);
+		const destination = join(repo, name);
+		mkdirSync(dirname(destination), { recursive: true });
+		const info = lstatSync(source);
+		if (info.isSymbolicLink()) symlinkSync(readlinkSync(source), destination);
+		else if (info.isFile()) copyFileSync(source, destination);
+	}
+}
 export const script = readFileSync(join(ROOT, "scripts/release-local.sh"), "utf8");
 export function segment(start: string, end: string): string {
 	const first = script.indexOf(start);
@@ -85,7 +104,7 @@ export function fixture(label: string, mainVersion: string, fullTree = false, { 
 		? readFileSync(join(ROOT, "package.json"), "utf8").replace(/^([ \t]*"version": )"[^"\n]*"/gm, `$1"${mainVersion}"`)
 		: pkg(mainVersion));
 	if (fullTree) {
-		for (const path of ["src", "rules", "skills"]) cpSync(join(ROOT, path), join(repo, path), { recursive: true });
+		copyTrackedInto(["src", "rules", "skills"], repo);
 		mkdirSync(join(repo, "extensions"));
 		copyFileSync(join(ROOT, "extensions/secret-output-guard.ts"), join(repo, "extensions/secret-output-guard.ts"));
 	}
