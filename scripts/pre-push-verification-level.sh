@@ -206,16 +206,17 @@ pre_push() {
 				# `--remotes` means every remote, so a level-less commit that only a second
 				# remote covers would be excluded and the push admitted - a silent widening
 				# measured at review (rev-list TIP --not --remotes=origin -> 2, --not
-				# --remotes -> 1). So: use the given name when it really is a remote, else
-				# the conventional `origin`, else keep the raw value so the refusal stays
-				# loud instead of quietly excluding something.
-				if git -C "$repo" remote get-url --all "$remote" >/dev/null 2>&1; then
-					base="--remotes=$remote"
-				elif git -C "$repo" remote get-url --all origin >/dev/null 2>&1; then
-					base="--remotes=origin"
-				else
-					base="--remotes=$remote"
-				fi
+				# --remotes -> 1).
+				#
+				# Review finding on this change, 2026-12-14: substituting
+				# `origin` when the pushed remote is NOT origin is the same widening by
+				# another name. `git push <url> <branch>` hands the hook the URL as argv 1,
+				# and a level-less commit that exists only on origin was then excluded from
+				# a push to a repository that lacks it - measured at review, base refused
+				# rc=4 and this file admitted rc=0. So the raw value is kept: an
+				# unrecognised remote matches no ref, nothing is excluded, and the refusal
+				# stays loud rather than quietly excluding something.
+				base="--remotes=$remote"
 				rref=""
 				;;
 			*) base="$rsha" ;;
