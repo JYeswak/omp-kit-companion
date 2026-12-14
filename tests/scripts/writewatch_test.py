@@ -2,11 +2,15 @@
 """WATCHCAP1 control and isolated budget-enforcement plant."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import io
 import json
 import os
+import re
+import signal
 import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -155,6 +159,148 @@ def check_cli_gate(root: Path) -> None:
         expect("--require-bounded", "STALE", 1)
 
 
+def check_producer_and_readers(root: Path) -> None:
+    state = root / "producer"
+    # A watched tree named "watch" would be excluded by the legacy /writewatch/ rule.
+    events = root / "fswatch-events"
+    events.mkdir()
+    sentinel = root / "sentinel"
+    sentinel.write_bytes(b"never touched")
+    fake = root / "fake-fswatch"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import os, sys, time\n"
+        "roots = [a for a in sys.argv[1:] if not a.startswith('--') and a != '-']\n"
+        "target = os.path.join(roots[0], 'witness.txt')\n"
+        "open(target, 'w').write('x')\n"
+        "sys.stdout.write(target + ' Created' + chr(0))\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(60)\n",
+    )
+    fake.chmod(0o755)
+    started = time.monotonic()
+    ended = __import__("subprocess").run(
+        [sys.executable, "-B", str(SCRIPTS / "writewatch.py"), "--state", str(state), "run",
+         "--fswatch", str(fake), "--root", str(events), "--budget", "2", "--grace", "1"],
+        stdin=__import__("subprocess").DEVNULL, capture_output=True, timeout=60)
+    elapsed = time.monotonic() - started
+    status = watch.coverage(state, dt.datetime.now(dt.timezone.utc))
+    assert ended.returncode == 0 and 2 <= elapsed < 20, (ended.returncode, elapsed, ended.stderr[-400:])
+    assert status["recorded"] == 1 and status["omitted"] == 0, status
+    assert status["alive"] is False and "COLLECTOR_EXIT" in status["gaps"], status
+    assert sentinel.read_bytes() == b"never touched"
+    orphan = __import__("subprocess").run(["pgrep", "-f", str(fake)], capture_output=True, text=True)
+    assert orphan.returncode != 0, f"the session left {fake} running"
+
+    # A burst in one write is recorded in full.
+    burst = root / "burst"
+    burst_events = root / "burst-events"
+    burst_events.mkdir()
+    burst_fake = root / "burst-fswatch"
+    burst_fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import os, sys, time\n"
+        "roots = [a for a in sys.argv[1:] if not a.startswith('--') and a != '-']\n"
+        "paths = []\n"
+        "for i in range(3):\n"
+        "    target = os.path.join(roots[0], 'burst-%d.txt' % i)\n"
+        "    open(target, 'w').write('x')\n"
+        "    paths.append(target)\n"
+        "sys.stdout.write(''.join(p + ' Created' + chr(0) for p in paths))\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(60)\n",
+    )
+    burst_fake.chmod(0o755)
+    burst_run = __import__("subprocess").run(
+        [sys.executable, "-B", str(SCRIPTS / "writewatch.py"), "--state", str(burst), "run",
+         "--fswatch", str(burst_fake), "--root", str(burst_events), "--budget", "2", "--grace", "1"],
+        stdin=__import__("subprocess").DEVNULL, capture_output=True, timeout=60)
+    burst_status = watch.coverage(burst, dt.datetime.now(dt.timezone.utc))
+    assert burst_run.returncode == 0, burst_run.stderr[-300:]
+    assert burst_status["recorded"] == 3 and burst_status["omitted"] == 0, burst_status
+
+    # Complete records before an oversized unterminated tail are still recorded, with one discard.
+    over = root / "oversize"
+    over_events = root / "oversize-events"
+    over_events.mkdir()
+    over_fake = root / "oversize-fswatch"
+    over_fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import os, sys, time\n"
+        "roots = [a for a in sys.argv[1:] if not a.startswith('--') and a != '-']\n"
+        "paths = []\n"
+        "for i in range(2):\n"
+        "    target = os.path.join(roots[0], 'over-%d.txt' % i)\n"
+        "    open(target, 'w').write('x')\n"
+        "    paths.append(target)\n"
+        "sys.stdout.write(''.join(p + ' Created' + chr(0) for p in paths) + 'X' * 20000)\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(60)\n",
+    )
+    over_fake.chmod(0o755)
+    over_run = __import__("subprocess").run(
+        [sys.executable, "-B", str(SCRIPTS / "writewatch.py"), "--state", str(over), "run",
+         "--fswatch", str(over_fake), "--root", str(over_events), "--budget", "2", "--grace", "1"],
+        stdin=__import__("subprocess").DEVNULL, capture_output=True, timeout=60)
+    over_status = watch.coverage(over, dt.datetime.now(dt.timezone.utc))
+    assert over_run.returncode == 0, over_run.stderr[-300:]
+    assert over_status["recorded"] == 2 and "OVERSIZE" in over_status["gaps"], over_status
+
+    # A producer that exits at once ends the session early instead of hanging or spinning.
+    ends = root / "ends"
+    ends_events = root / "ends-events"
+    ends_events.mkdir()
+    ends_fake = root / "ends-fswatch"
+    ends_fake.write_text("#!" + sys.executable + "\nimport sys\nsys.exit(0)\n")
+    ends_fake.chmod(0o755)
+    quick = time.monotonic()
+    ended_early = __import__("subprocess").run(
+        [sys.executable, "-B", str(SCRIPTS / "writewatch.py"), "--state", str(ends), "run",
+         "--fswatch", str(ends_fake), "--root", str(ends_events), "--budget", "30", "--grace", "1"],
+        stdin=__import__("subprocess").DEVNULL, capture_output=True, timeout=60)
+    early_elapsed = time.monotonic() - quick
+    ends_status = watch.coverage(ends, dt.datetime.now(dt.timezone.utc))
+    assert ended_early.returncode in (0, 1) and early_elapsed < 15, (ended_early.returncode, early_elapsed)
+    assert ends_status["alive"] is False and "COLLECTOR_EXIT" in ends_status["gaps"], ends_status
+
+    legacy = root / "legacy-read"
+    legacy.mkdir(mode=0o700)
+    rows = {"slot-0.tsv": b"2026-12-14T00:00:00\t1\tCreated\t/kept/one\n"
+                          b"2026-12-14T00:00:01\t2\tUpdated\t/dropped/two\n",
+            "slot-1.tsv": b"2026-12-14T00:00:02\t3\tCreated\t/kept/three\n"}
+    for name, data in rows.items():
+        # The reader only accepts private owner-only files, exactly as the Recorder writes them.
+        (legacy / name).write_bytes(data)
+        (legacy / name).chmod(0o600)
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        shown, skipped = watch.read_lines(legacy, re.compile(r"/kept/"), 10, 1)
+        limited = watch.read_lines(legacy, re.compile(r"/kept/"), 1, 1)
+    assert (shown, skipped) == (2, 0), (shown, skipped)
+    assert limited == (1, 0)
+    assert printed.getvalue().count("/kept/") == 3 and "/dropped/" not in printed.getvalue()
+    try:
+        watch.read_lines(legacy, re.compile("(unclosed"), 1, 1)
+    except re.error:
+        pass
+    else:
+        raise AssertionError("an invalid pattern was accepted")
+    client = run([sys.executable, "-B", str(SCRIPTS / "writewatch.py"), "--state", str(legacy), "top", "1", "3"],
+                 deadline_s=10, stdin=b"")
+    assert client.rc == 0 and b"distinct paths" in client.stdout, client
+    foreign = root / "foreign"
+    foreign.mkdir()
+    foreign.chmod(0o755)
+    linked = root / "linked"
+    linked.symlink_to(foreign)
+    for candidate in (foreign, linked):
+        try:
+            with watch.Recorder(candidate):
+                raise AssertionError(f"an unsafe state root was accepted: {candidate}")
+        except OSError as error:
+            assert "UNSAFE_WRITEWATCH_DIRECTORY" in str(error), error
+
+
 def check_startup_retention(root: Path) -> None:
     state = root / "startup"
     source = root / "startup input"
@@ -196,5 +342,7 @@ if __name__ == "__main__":
     with owned_tmp("writewatch-test") as directory:
         fixture(Path(directory), "--plant-no-cap" in sys.argv[1:])
         check_cli_gate(Path(directory))
+        check_producer_and_readers(Path(directory))
         check_startup_retention(Path(directory))
-    print("WATCHCAP1: bounded wire state, framing, rollover, overflow, lease and stale coverage")
+    print("WATCHCAP1: bounded wire state, framing, rollover, overflow, lease and stale coverage; "
+          "WATCHWIRE1: supervised producer, owned-child cleanup and bounded readers")
