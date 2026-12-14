@@ -294,6 +294,12 @@ do_selftest() {
 	root='' # assigned by kitlib_tmp via eval
 	kitlib_tmp root vlevel-selftest || exit 2
 	pass=0 fail=0
+	# VLEVELCOUNT1: a deleted case must FAIL the run, not just lower a number. A fourth review of
+	# this file measured the hole: deleting the fixture line that parks the level-less commit made
+	# case (j) pass on the very build it exists to catch, deleting one case block printed the same
+	# clean line as the control, and nothing in the repository compares this total to anything. So
+	# the count is pinned here; adding a case means raising this number in the same edit.
+	EXPECTED_CASES=25
 	ok() { printf 'selftest: PASS %s\n' "$1"; pass=$((pass + 1)); }
 	bad() { printf 'selftest: FAIL %s\n' "$1"; fail=$((fail + 1)); }
 
@@ -553,6 +559,11 @@ EOF
 	if [ -n "$w" ]; then
 		ll=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p HEAD -m "landed without a level") || ll=""
 		(cd "$w" && git update-ref refs/remotes/origin/main "$ll")
+		# VLEVELCOUNT1: the fixture is part of the case. Deleting the line above made (j) pass on the
+		# very build it exists to catch, silently, so the precondition is asserted independently.
+		if [ "$(cd "$w" && git rev-parse --verify -q refs/remotes/origin/main)" != "$ll" ]; then
+			bad "fixture j precondition: the level-less commit is not at refs/remotes/origin/main"
+		fi
 		tip=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p "$ll" -m "clean tip [test]") || tip=""
 		rc=0
 		printf 'refs/heads/new %s refs/heads/new %s\n' "$tip" "$ZERO" \
@@ -571,6 +582,11 @@ EOF
 	if [ -n "$w" ]; then
 		ll=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p HEAD -m "landed without a level") || ll=""
 		(cd "$w" && git update-ref refs/remotes/shadow/main "$ll" && git config remote.shadow.url origin)
+		# VLEVELCOUNT1: same reason as (j) - losing the shadow mapping made (k) pass on the build that
+		# resolves a name through another remote's URL.
+		if [ "$(cd "$w" && git config --get remote.shadow.url 2>/dev/null)" != "origin" ]; then
+			bad "fixture k precondition: remote.shadow.url is not the literal string origin"
+		fi
 		tip=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p "$ll" -m "clean tip [test]") || tip=""
 		rc=0
 		printf 'refs/heads/new %s refs/heads/new %s\n' "$tip" "$ZERO" \
@@ -602,6 +618,10 @@ EOF
 	fi
 
 	printf 'selftest: %d passed, %d failed\n' "$pass" "$fail"
+	if [ "$pass" -ne "$EXPECTED_CASES" ]; then
+		printf 'selftest: FAIL expected %d cases, counted %d (a case was added or removed without updating EXPECTED_CASES)\n' "$EXPECTED_CASES" "$pass"
+		fail=$((fail + 1))
+	fi
 	[ "$fail" -eq 0 ]
 }
 
