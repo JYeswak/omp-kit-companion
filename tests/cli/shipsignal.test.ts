@@ -239,7 +239,7 @@ test("SHIPSIGNAL1 [a] collectSignal reports every live seat — a liveset seat w
 });
 
 test("SHIPSIGNAL1 [a] the real sources read the native files, and an unattributed seat is UNKNOWN rather than green", async () => {
-	const { machineReceipt, parseReviewed, readLiveset, readPods, seatsFromLiveset } = await import("../../src/shipsignal-sources.ts");
+	const { machineReceipt, parseReviewed, readLiveset, readPods, receiptsBySeat, seatsFromLiveset } = await import("../../src/shipsignal-sources.ts");
 	const { collectSignal } = await import("../../src/shipsignal.ts");
 	const { mkdtempSync, writeFileSync, rmSync, mkdirSync } = await import("node:fs");
 	const tree = mkdtempSync(join(tmpdir(), "shipsignal-src-"));
@@ -250,6 +250,7 @@ test("SHIPSIGNAL1 [a] the real sources read the native files, and an unattribute
 			JSON.stringify({ activeVersion: "0.2.198", status: "UPDATED", relink: "APPLIED", targetVersion: "0.2.199" }));
 		writeFileSync(join(tree, "liveset.json"), JSON.stringify({ schema_version: 1, enforcement: "report-only", rows: [
 			{ agent: "AmberHeron", project: "/x", live: true },
+			{ agent: "NoReceipt", project: "/x", live: true },
 			{ agent: "Retired", project: "/x", live: false },
 		] }));
 		writeFileSync(join(tree, "watch.json"), JSON.stringify({ sessions: [{ session: "ompkit", repo: "/Users/josh/Developer/omp-kit" }] }));
@@ -257,23 +258,44 @@ test("SHIPSIGNAL1 [a] the real sources read the native files, and an unattribute
 		const machine = machineReceipt(join(tree, "state"));
 		expect(machine?.activeVersion).toBe("0.2.198");
 		expect(machine?.relink).toBe("APPLIED");
-		expect(readLiveset(join(tree, "liveset.json")).length).toBe(2);
+		expect(readLiveset(join(tree, "liveset.json")).length).toBe(3);
 		expect(readPods(join(tree, "watch.json"))).toEqual([{ name: "ompkit", repo: "/Users/josh/Developer/omp-kit" }]);
 		expect(parseReviewed(JSON.stringify({ issues: [{ id: "b1", acceptance_items: [{ phase: "land", checked: false }] }] })))
 			.toEqual([{ id: "b1", acceptance_items: [{ phase: "land", checked: false }] }]);
 		expect(parseReviewed("not json")).toEqual([]);
 
-		// The machine installed 0.2.198, but no seat is attributed it: every live seat is UNKNOWN, and the
-		// view never reports a current seat it cannot prove.
-		const view = collectSignal({
+		// A receipt with no seat is machine-level and attributes to nobody, so on its own every live seat
+		// stays UNKNOWN and the view never reports a current seat it cannot prove.
+		const unattributed = collectSignal({
 			tags: () => ["v0.2.199"],
 			reviewed: () => [{ id: "held", assignee: "FoggyTower", updated_at: NOW.toISOString(), acceptance_items: [{ phase: "live", checked: false }] }],
-			receipts: () => seatsFromLiveset(readLiveset(join(tree, "liveset.json")), machine),
+			receipts: () => seatsFromLiveset(readLiveset(join(tree, "liveset.json")), receiptsBySeat([{ seat: null, activeVersion: "0.2.198", status: "UPDATED", relink: "APPLIED" }])),
 			liveset: () => readLiveset(join(tree, "liveset.json")),
 			pods: ["ompkit"],
 		}, NOW);
-		expect(view.seats.map((row) => [row.seat, row.state])).toEqual([["AmberHeron", "UNKNOWN"]]);
-		expect(view.current).toEqual([]);
+		expect(unattributed.seats.map((row) => [row.seat, row.state])).toEqual([["AmberHeron", "UNKNOWN"], ["NoReceipt", "UNKNOWN"]]);
+		expect(unattributed.current).toEqual([]);
+
+		// SEATVERSION1 (ompkit-xspe2) now writes the seat on the receipt, so a seat that has one is attributed
+		// exactly that version while a seat with none stays UNKNOWN.
+		const attributed = collectSignal({
+			tags: () => ["v0.2.199"],
+			reviewed: () => [{ id: "held", assignee: "FoggyTower", updated_at: NOW.toISOString(), acceptance_items: [{ phase: "live", checked: false }] }],
+			receipts: () => seatsFromLiveset(readLiveset(join(tree, "liveset.json")), receiptsBySeat([
+				{ seat: "AmberHeron", activeVersion: "0.2.199", status: "UPDATED", relink: "APPLIED" },
+				{ seat: "  ", activeVersion: "0.2.198", status: "UPDATED", relink: "APPLIED" },
+			])),
+			liveset: () => readLiveset(join(tree, "liveset.json")),
+			pods: ["ompkit"],
+		}, NOW);
+		expect(attributed.seats.map((row) => [row.seat, row.state])).toEqual([
+			["AmberHeron", "CORE_INSTALLED"],
+			["NoReceipt", "UNKNOWN"],
+		]);
+		// The seat's own bytes are the receipt's version, so the journal's 0.2.199 is what it runs; the
+		// unattributed seat shows the journal's release but is never counted current.
+		expect(attributed.seats[0]!.bytes).toBe("0.2.199");
+		expect(attributed.current.map((row) => row.seat)).toEqual(["AmberHeron"]);
 	} finally {
 		rmSync(tree, { recursive: true, force: true });
 	}

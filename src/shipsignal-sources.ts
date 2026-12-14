@@ -93,18 +93,51 @@ export function parseReviewed(output: string): TrackerBead[] {
 }
 
 /**
- * The seat rows for a liveset, given the machine receipt. Until a per-seat kit-version producer exists, the
- * machine's version is NOT attributed to any seat: each seat is UNKNOWN, and the receipt is reported
- * separately so an operator can see what the machine installed.
+ * A kit update receipt as SEATVERSION1 now writes it: the seat the tick ran for and the release version it
+ * measured. Older receipts carry no `seat`, which is exactly why a seat with no matching receipt stays
+ * UNKNOWN instead of inheriting the machine's version.
+ */
+export interface ReceiptDocument {
+	seat?: string | null;
+	activeVersion?: string | null;
+	status?: string;
+	relink?: string | null;
+}
+
+/** Index receipts by the seat they name. Receipts with no seat are machine-level and attribute to nobody. */
+export function receiptsBySeat(docs: readonly ReceiptDocument[]): Map<string, UpdateReceipt> {
+	const bySeat = new Map<string, UpdateReceipt>();
+	for (const doc of docs) {
+		const seat = typeof doc.seat === "string" ? doc.seat.trim() : "";
+		if (seat === "") continue;
+		const receipt: UpdateReceipt = {
+			activeVersion: typeof doc.activeVersion === "string" ? doc.activeVersion : null,
+			status: typeof doc.status === "string" ? doc.status : "UNKNOWN",
+			relink: typeof doc.relink === "string" ? doc.relink : null,
+		};
+		// A later receipt for the same seat supersedes an earlier one only when it names a version.
+		const prior = bySeat.get(seat);
+		if (prior === undefined || receipt.activeVersion !== null) bySeat.set(seat, receipt);
+	}
+	return bySeat;
+}
+
+/**
+ * The seat rows for a liveset, given the receipts that name their seats. A live seat with a matching receipt
+ * is attributed that version; a seat with none is UNKNOWN — never handed the machine's version, because the
+ * machine's version proves nothing about which seat runs it.
  */
 export function seatsFromLiveset(
 	liveset: readonly LivesetRow[],
-	machine: MachineReceipt | null,
+	bySeat: ReadonlyMap<string, UpdateReceipt>,
 ): { seat: string; activity: SeatActivity; receipt: UpdateReceipt }[] {
-	void machine;
 	return liveset
 		.filter((row) => row.live !== false)
 		.map((row) => row.agent ?? row.seat ?? "")
 		.filter((name) => name.length > 0)
-		.map((seat) => ({ seat, activity: "idle" as const, receipt: { activeVersion: null, status: "UNRECORDED", relink: null } }));
+		.map((seat) => ({
+			seat,
+			activity: "idle" as const,
+			receipt: bySeat.get(seat) ?? { activeVersion: null, status: "UNRECORDED", relink: null },
+		}));
 }
