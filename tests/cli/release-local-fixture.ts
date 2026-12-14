@@ -1,8 +1,11 @@
-// Shared production-stage slices for the release-local suites.
-// Both release-local.test.ts and release-local-install.test.ts execute these
-// exact shell stages; they live here so the two files stay under budget.
-import { readFileSync } from "node:fs";
+// Shared production-stage slices, host preflight and fixture repositories for the
+// release-local suites (test, install and chain). Those suites execute these exact
+// shell stages and fixtures; they live here so each suite file stays under budget.
+import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { runFixture } from "./fixture-process.ts";
+import { gitFixtureEnv } from "./release-fixture.ts";
 
 const ROOT = join(import.meta.dir, "..", "..");
 
@@ -28,4 +31,35 @@ DARWIN="omp-kit-v$VERSION-darwin-arm64-none.tar.gz"
 STAGE_LOG="$WORK/stages"; : >"$STAGE_LOG"
 ${helperScript}`;
 
-export { attestStage, downloadStage, helperScript, releaseStage, stagePrelude };
+// Host preflights own their deployment policy; caller PATH cannot override the
+// real release policy. Only transport/admission are fixtures in these tests.
+function hostPreflight(work: string): string {
+	const root = join(work, "release-root"), scripts = join(root, "scripts");
+	mkdirSync(scripts, { recursive: true });
+	for (const file of ["release-local.sh", "release-preflight.sh", "kitlib-tmp.sh"])
+		cpSync(join(ROOT, "scripts", file), join(scripts, file));
+	writeFileSync(join(scripts, "fixed-env.sh"), 'PATH="$RELEASE_TEST_BIN:$PATH"\nLANG=C\nLC_ALL=C\nexport PATH LANG LC_ALL\n# Host preflight fixture owns its tool policy; environment isolation is tested in fixed-env.test.ts.\nfixed_env_exec() { shift; exec "$@"; }\n');
+	symlinkSync(join(ROOT, "skills"), join(root, "skills"), "dir");
+	return join(scripts, "release-local.sh");
+}
+
+type Job = { if?: string; needs?: string | string[]; "continue-on-error"?: boolean; permissions?: Record<string, string>; steps?: { name?: string; run?: string; uses?: string; with?: Record<string, unknown> }[] };
+type Workflow = { on: Record<string, { inputs?: Record<string, { default?: unknown; options?: string[] }> } | null>; jobs: Record<string, Job> };
+const release = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8")) as Workflow;
+
+// A fixture repository with an isolated git identity, for the cut and advance suites.
+function catchUpRepo(label: string) {
+	const work = realpathSync(ownedTmp(label, { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+	const env = { ...gitFixtureEnv(work), GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+		GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid", AGENT_NAME: "ReleaseFixture" };
+	const repo = join(work, "repo");
+	const git = (cwd: string, args: string[], extra: Record<string, string> = {}) => {
+		const result = runFixture(["git", "-C", cwd, ...args], { cwd, env: { ...env, ...extra }, floor_s: 30 });
+		if (result.rc !== 0) throw new Error(`git ${args.join(" ")}: ${new TextDecoder().decode(result.stderr)}`);
+		return new TextDecoder().decode(result.stdout).trim();
+	};
+	return { work, env, repo, git };
+}
+const catchUpPackage = (version: string) => `{\n  "name": "fixture",\n  "version": "${version}",\n  "omp": {\n    "version": "${version}"\n  }\n}\n`;
+
+export { attestStage, catchUpPackage, catchUpRepo, downloadStage, helperScript, hostPreflight, release, releaseStage, stagePrelude };
