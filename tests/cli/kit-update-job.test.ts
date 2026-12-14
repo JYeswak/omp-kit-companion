@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { KIT_UPDATE_REPEAT_WINDOW_MS, kitUpdateJobOverall, pollPublishedRelease, runKitUpdateJob, type KitUpdateJobConfig, type KitUpdateJobDependencies, type KitUpdateJobResult } from "../../src/kit-update-job.ts";
+import { KIT_UPDATE_REPEAT_WINDOW_MS, isCanaryPass, kitUpdateJobOverall, pollPublishedRelease, receiptCanaryVerdict, runKitUpdateJob, type KitUpdateJobConfig, type KitUpdateJobDependencies, type KitUpdateJobResult } from "../../src/kit-update-job.ts";
 import { acquireKitUpdateLock, auditMutations, inspectPendingKitUpdate } from "../../src/mutations.ts";
 import type { PluginReceipt } from "../../src/apply-plugin.ts";
 import { resolveOmpLauncher } from "../../src/paths.ts";
@@ -960,8 +960,9 @@ const canaryObservation = (version: string) => ({ pid: 4242, processStart: "star
 const activatedValue = (value: KitUpdateJobConfig) => ({
 	plan: async () => ({ ...value, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY",
 		current: { version: "1.2.3", sha256: "a".repeat(64), target: "../releases/1.2.3/bin/omp-kit", binary: "/x" }, release: {} } as never),
+	// `as never` keeps the literal from widening to `status: string` at every call site; the value is unchanged.
 	apply: async () => ({ status: "UPDATED", exitCode: 0, receiptId: "r1", activeVersion: "1.2.4",
-		postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "INTEGRITY_ONLY" }),
+		postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "INTEGRITY_ONLY" } as never),
 	relink: async () => ({ ok: true, detail: "linked", receiptId: "plugin-r1", undoCommand: "omp-kit undo plugin-r1 --yes" }),
 	reconcile: async () => ({ ok: true, detail: "reconciled" }),
 });
@@ -990,7 +991,7 @@ test("CANARYPASS1 planted: a canary that fails is recorded as FAILED with its re
 	expect(readCanaryPass(value.stateRoot, "1.2.4", "a".repeat(64), "b".repeat(64))).toBeNull();
 }));
 
-test("CANARYPASS1 planted: with no omp launcher nothing is measured, so the receipt omits the canary rather than calling it failed", () => withPollEnv(null, async () => {
+test("CANARYPASS1 planted: with no omp launcher nothing is measured, so the receipt names that reason instead of calling it failed", () => withPollEnv(null, async () => {
 	const value = config();
 	let called = false;
 	const result = await runKitUpdateJob(value, {
@@ -998,6 +999,89 @@ test("CANARYPASS1 planted: with no omp launcher nothing is measured, so the rece
 		observeCanary: async () => { called = true; return canaryObservation("1.2.4"); },
 	});
 	expect(called).toBe(false);
-	expect(result.canary).toBeUndefined();
+	// CANARYUNMEASURED1 (ompkit-o6nsk): "nothing was measured" is now a recorded verdict carrying its reason, not an
+	// absent key. The old shape — no launcher, no `canary` key — is asserted against its own reader in [b] below.
+	expect(result.canary).toEqual({ status: "NOT_MEASURED", reason: "no omp launcher" });
 	expect(result).toMatchObject({ status: "UPDATED" });
+}));
+
+/**
+ * CANARYUNMEASURED1 (ompkit-o6nsk): the second timestamp the release loop records — first running canary — is either
+ * measured or explicitly unmeasured with a named reason. The pre-fix shape dropped the `canary` key whenever no
+ * launcher resolved, so the receipts measured on this Studio on 2026-12-14 (status UPDATED, launcher null, no canary
+ * key) could not tell "not due" from "silently skipped". Every activation now writes a verdict.
+ */
+test("CANARYUNMEASURED1 [a]: an activation that resolved no launcher records NOT_MEASURED and names the reason", () => withPollEnv(null, async () => {
+	const value = config();
+	let called = false;
+	const result = await runKitUpdateJob(value, {
+		...fixtureActivation, ...activatedValue(value),
+		observeCanary: async () => { called = true; return canaryObservation("1.2.4"); },
+	});
+	// Nothing was measured, and the receipt now says so instead of implying it with a missing key.
+	expect(called).toBe(false);
+	expect(result.canary).toEqual({ status: "NOT_MEASURED", reason: "no omp launcher" });
+	const receipts = readdirSync(value.stateRoot).filter((name) => name.startsWith("kit-update-job-"));
+	expect(receipts).toHaveLength(1);
+	const doc = JSON.parse(readFileSync(join(value.stateRoot, receipts[0]!), "utf8")) as Record<string, unknown>;
+	expect(doc).toHaveProperty("canary");
+	expect(doc.canary).toEqual({ status: "NOT_MEASURED", reason: "no omp launcher" });
+	expect(receiptCanaryVerdict(doc)).toBe("NOT_MEASURED");
+}));
+
+test("CANARYUNMEASURED1 [a]: a run that never named the version it activated carries no canary at all, because nothing was activated", () => withPollEnv(null, async () => {
+	// A run whose apply returns `activeVersion: null` cannot resolve a release store, so it takes the relink-failure
+	// path and leaves before the canary is considered. "Unmeasured" would be the wrong fact here — there is no
+	// activation to observe — so the key must be absent rather than NOT_MEASURED.
+	const value = config();
+	const result = await runKitUpdateJob(value, {
+		...fixtureActivation, ...activatedValue(value),
+		omp: () => ({ launcher: "/fake/omp", version: "19.5.1", resolvedFrom: "path" }),
+		observeCanary: async () => canaryObservation("1.2.4"),
+		apply: async () => ({ status: "UPDATED", exitCode: 0, receiptId: "r-versionless", activeVersion: null,
+			postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "INTEGRITY_ONLY" } as never),
+	});
+	expect("canary" in result).toBe(false);
+	expect(result.canary).toBeUndefined();
+	expect(result).toMatchObject({ reason: "PLUGIN_RELINK_FAILED" });
+}));
+
+test("CANARYUNMEASURED1 [b] planted: a receipt with no canary key is rejected, and NOT_MEASURED is never read as PASS", () => {
+	// The exact production shape measured on this Studio on 2026-12-14.
+	const legacy = { schema_version: 1, run_id: "kit-update-job-8c8c1304", status: "UPDATED", activeVersion: "0.2.198", launcher: null };
+	expect(receiptCanaryVerdict(legacy)).toBeNull();
+	expect(receiptCanaryVerdict({ ...legacy, canary: { status: "NOT_MEASURED", reason: "no omp launcher" } })).toBe("NOT_MEASURED");
+	expect(receiptCanaryVerdict({ ...legacy, canary: { status: "PASS" } })).toBe("PASS");
+	// An unreadable verdict is unknown, never assumed to be a pass.
+	expect(receiptCanaryVerdict({ ...legacy, canary: { status: "MAYBE" } })).toBeNull();
+	expect(receiptCanaryVerdict({ ...legacy, canary: "PASS" })).toBeNull();
+	expect(isCanaryPass("NOT_MEASURED")).toBe(false);
+	expect(isCanaryPass("FAILED")).toBe(false);
+	expect(isCanaryPass(null)).toBe(false);
+	expect(isCanaryPass("PASS")).toBe(true);
+});
+
+test("CANARYUNMEASURED1 [c] control: a resolvable launcher still measures and still writes the pass file", () => withPollEnv(null, async () => {
+	const value = config();
+	let asked: unknown = null;
+	const result = await runKitUpdateJob(value, {
+		...fixtureActivation, ...activatedValue(value),
+		omp: () => ({ launcher: "/fake/omp", version: "19.5.1", resolvedFrom: "path" }),
+		observeCanary: async input => { asked = input; return canaryObservation("1.2.4"); },
+	});
+	expect(asked).toMatchObject({ launcher: "/fake/omp", version: "1.2.4" });
+	expect(result.canary).toEqual({ status: "PASS" });
+	expect(readCanaryPass(value.stateRoot, "1.2.4", "a".repeat(64), "b".repeat(64))).toMatchObject({ verdict: "pass", version: "1.2.4" });
+}));
+
+test("CANARYUNMEASURED1 [c] control: a measured FAILED keeps its reason and stays distinct from NOT_MEASURED", () => withPollEnv(null, async () => {
+	const value = config();
+	const result = await runKitUpdateJob(value, {
+		...fixtureActivation, ...activatedValue(value),
+		omp: () => ({ launcher: "/fake/omp", version: "19.5.1", resolvedFrom: "path" }),
+		observeCanary: async () => { throw new Error("KIT_CANARY_TIMEOUT"); },
+	});
+	expect(result.canary).toEqual({ status: "FAILED", reason: "KIT_CANARY_TIMEOUT" });
+	expect(result.canary?.status).not.toBe("NOT_MEASURED");
+	expect(readCanaryPass(value.stateRoot, "1.2.4", "a".repeat(64), "b".repeat(64))).toBeNull();
 }));

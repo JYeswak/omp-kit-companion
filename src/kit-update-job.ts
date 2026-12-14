@@ -84,11 +84,14 @@ export type KitUpdateJobResult = {
 	ompResolvedFrom?: "tern-bundle" | "path"; ompVersion?: string | null; ompLauncher?: string | null;
 	/**
 	 * CANARYPASS1 (ompkit-v66l.22.4): this host's own live-canary verdict for the release it just activated. PASS means a
-	 * byte-bound pass was written beside the receipt; FAILED carries the reason; absent means no canary was attempted
-	 * (no omp launcher, or no version). Never a reason to fail the update: activation already happened, and a missing
-	 * pass must stay distinguishable from a measured failure so the notice can tell "not measured" from "measured wrong".
+	 * byte-bound pass was written beside the receipt; FAILED carries the reason. Never a reason to fail the update:
+	 * activation already happened, and an unmeasured pass must stay distinguishable from a measured failure.
+	 * CANARYUNMEASURED1 (ompkit-o6nsk): every activation writes this key. When nothing could be measured the status is
+	 * NOT_MEASURED with the reason (no omp launcher), so absence is a recorded fact rather than a missing key. A receipt
+	 * written before this change carries no readable verdict, which `receiptCanaryVerdict` reports as null — unknown,
+	 * never a pass.
 	 */
-	canary?: { status: "PASS" | "FAILED"; reason?: string };
+	canary?: KitCanaryVerdict;
 	/**
 	 * SERVICEUPTAKE1 (ompkit-4kzgr): the scheduled launcher's own bytes and the active release's bytes, measured at the
 	 * moment the receipt is written. Recorded on every path, including SKIPPED, because the launcher is refreshed only by
@@ -96,6 +99,30 @@ export type KitUpdateJobResult = {
 	 */
 	launcher?: { path: string; sha256: string | null; source: string | null; activeSha256: string | null; uptake: LauncherUptake };
 };
+
+/**
+ * CANARYUNMEASURED1 (ompkit-o6nsk): the canary verdict a receipt carries. NOT_MEASURED names why nothing was measured,
+ * so a host can always say why its "first running canary" timestamp is missing instead of leaving the key out.
+ */
+export type KitCanaryVerdict = { status: "PASS" | "FAILED" | "NOT_MEASURED"; reason?: string };
+
+/**
+ * CANARYUNMEASURED1 (ompkit-o6nsk): the verdict a written receipt carries, or null when it has none — a record from
+ * before every activation named one. Null means "this receipt cannot say", which is never a pass: for that run the
+ * second timestamp the release loop records is unknown, not satisfied.
+ */
+export function receiptCanaryVerdict(receipt: Record<string, unknown>): KitCanaryVerdict["status"] | null {
+	const canary = receipt.canary;
+	if (typeof canary !== "object" || canary === null || Array.isArray(canary)) return null;
+	if (!("status" in canary)) return null;
+	const status = canary.status;
+	return status === "PASS" || status === "FAILED" || status === "NOT_MEASURED" ? status : null;
+}
+
+/** True only for a measured pass: NOT_MEASURED, FAILED and an unreadable verdict are never a pass. */
+export function isCanaryPass(verdict: KitCanaryVerdict["status"] | null): boolean {
+	return verdict === "PASS";
+}
 
 /** OK only for a clean cycle, including postchecks, relink, service reconcile, hook refresh and release retention. */
 export function kitUpdateJobOverall(result: KitUpdateJobResult): "OK" | "FINDINGS" {
@@ -629,10 +656,13 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		// cheapest honest launcher for starting the canary.
 		const canaryLauncher = args.omp?.launcher ?? dependencies.omp?.()?.launcher ?? null;
 		const canary = await recordActivationCanary(config, args.activeVersion, canaryLauncher, dependencies);
-		const canaryNote = canary === undefined ? "" : canary.status === "PASS" ? "; canary PASS"
+		const canaryNote = canary.status === "PASS" ? "; canary PASS"
+			: canary.status === "NOT_MEASURED" ? `; canary NOT_MEASURED (${canary.reason ?? "unknown"}) - this host measured no canary for the release it activated`
 			: `; canary FAILED (${canary.reason ?? "unknown"}) - the upgrade notice must treat this host as unmeasured, not as passing`;
 		await dependencies.notify?.(`omp-kit updated to ${args.activeVersion} (kit receipt ${args.receiptId}); plugin receipt ${link.receiptId}; undo with \`${link.undoCommand}\`; plugin relink applied${hookNote}${retentionNote}${canaryNote}`);
-		return record(config, runId, { ...activated, relink: "APPLIED", service: "APPLIED", ...pluginReceipt, hooks, ...(retention ? { retention } : {}), ...(canary ? { canary } : {}) });
+		// CANARYUNMEASURED1 (ompkit-o6nsk): written on every activation, including when nothing could be measured, so a
+		// receipt can always answer "why is there no first-running-canary timestamp for this host?".
+		return record(config, runId, { ...activated, relink: "APPLIED", service: "APPLIED", ...pluginReceipt, hooks, ...(retention ? { retention } : {}), canary });
 	};
 	/**
 	 * KITLIVEDEFER1: finish a deferred-live PENDING receipt. When heavy admission
@@ -893,17 +923,22 @@ export function pruneKitUpdateRunRecords(stateRoot: string): void {
 }
 /**
  * CANARYPASS1 (ompkit-v66l.22.4): record this host's live-canary verdict for the release just activated.
- * Returns undefined when there is nothing to measure (no version, or no omp launcher to start one with), which is a
- * different fact from a measured failure and must stay that way in the receipt. A failure is caught and reported, never
- * propagated: the release is already active and an update that succeeded must not be relabelled by a canary.
+ * CANARYUNMEASURED1 (ompkit-o6nsk): always returns a verdict. "Nothing to measure" is NOT_MEASURED carrying its
+ * reason, a different fact from a measured failure, and the difference stays visible in the receipt. A failure is
+ * caught and reported, never propagated: the release is already active and an update that succeeded must not be
+ * relabelled by a canary.
+ * A run that cannot name the version it activated takes the relink-failure path before the canary is considered, so
+ * in practice only the launcher reason appears; the version reason is kept because the receipt type allows a null
+ * version and an unmeasured canary must never be silently dropped when it does.
  */
 async function recordActivationCanary(
 	config: { stateRoot: string; prefix: string },
 	version: string | null,
 	launcher: string | null,
 	dependencies: KitUpdateJobDependencies,
-): Promise<{ status: "PASS" | "FAILED"; reason?: string } | undefined> {
-	if (version === null || launcher === null || launcher === "") return undefined;
+): Promise<KitCanaryVerdict> {
+	if (version === null) return { status: "NOT_MEASURED", reason: "no active version" };
+	if (launcher === null || launcher === "") return { status: "NOT_MEASURED", reason: "no omp launcher" };
 	try {
 		const input: KitCanaryInput = { prefix: config.prefix, stateRoot: config.stateRoot, version, launcher };
 		const observation = await (dependencies.observeCanary ?? observeKitCanary)(input);
