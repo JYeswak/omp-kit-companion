@@ -41,7 +41,9 @@ export type DiskTickResult = {
 	receiptPath: string;
 };
 
-type Snapshot = { ts: number; dirs: Record<string, number> };
+// `unreadable` lists dirs that were PRESENT but could not be measured completely. A snapshot without
+// the key predates this record, so its completeness is unknown; both are inadmissible as a baseline.
+type Snapshot = { ts: number; dirs: Record<string, number>; unreadable?: string[]; rootsUnread?: string[]; legacy?: boolean };
 
 export function statvfsFreePercent(path = process.cwd()): number | null {
 	try {
@@ -123,13 +125,22 @@ function reaper(root: string, freePct: number, options: DiskStageOptions): Reape
 }
 
 
-function directoryBytes(root: string): number {
+// A dir that cannot be read is NOT an empty dir. Returning a bare number made a failed or
+// root-limited read indistinguishable from zero bytes, so a pre-existing directory that merely
+// became readable scored its whole size as growth and was named the top writer (measured
+// 2026-12-14: chmod 000 -> 755 on one 8 KiB subdir gave bytes 8192, interrupted false).
+function directoryBytes(root: string): { bytes: number; partial: string[] } {
 	let total = 0;
+	const partial: string[] = [];
 	const pending = [root];
 	for (let scanned = 0; pending.length > 0 && scanned < 100_000; scanned++) {
 		const current = pending.pop()!;
 		let names: string[];
-		try { names = readdirSync(current); } catch { continue; }
+		try { names = readdirSync(current); } catch (error) {
+			// A vanished dir (concurrent scratch release) is genuinely gone; anything else is a gap.
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") partial.push(current);
+			continue;
+		}
 		for (const name of names) {
 			const path = join(current, name);
 			try {
@@ -137,23 +148,38 @@ function directoryBytes(root: string): number {
 				if (item.isSymbolicLink()) continue;
 				if (item.isDirectory()) pending.push(path);
 				else if (item.isFile()) total += item.size;
-			} catch { /* Concurrent scratch release is not a writer failure. */ }
+			} catch (error) {
+				// Vanished entries are fine; an unreadable one makes this dir a lower bound, not a total.
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") partial.push(current);
+			}
 		}
 	}
-	return total;
+	return { bytes: total, partial };
 }
 
 function snapshotWrites(root: string, roots: readonly string[], nowMs: number): Snapshot {
 	const dirs: Record<string, number> = {};
+	const unreadable: string[] = [];
+	const rootsUnread: string[] = [];
 	for (const watchRoot of roots) {
 		let names: string[];
-		try { names = readdirSync(watchRoot); } catch { continue; }
+		try { names = readdirSync(watchRoot); } catch (error) {
+			// An unread whole root tells us nothing about which entries existed, so no dir from this
+			// pass can be compared at all; a per-dir gap is narrower and only skips that dir.
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") rootsUnread.push(watchRoot);
+			continue;
+		}
 		for (const name of names) {
 			const path = join(watchRoot, name);
-			try { if (lstatSync(path).isDirectory()) dirs[path] = directoryBytes(path); } catch { /* vanished entry */ }
+			try {
+				if (!lstatSync(path).isDirectory()) continue;
+			} catch { /* vanished entry */ continue; }
+			const measured = directoryBytes(path);
+			dirs[path] = measured.bytes;
+			for (const gap of measured.partial) unreadable.push(gap);
 		}
 	}
-	const current = { ts: nowMs, dirs };
+	const current = { ts: nowMs, dirs, unreadable, rootsUnread };
 	ensureState(root);
 	appendFileSync(join(root, "writes.jsonl"), `${JSON.stringify(current)}\n`, { mode: 0o600 });
 	return current;
@@ -161,13 +187,18 @@ function snapshotWrites(root: string, roots: readonly string[], nowMs: number): 
 
 function readSnapshots(root: string): Snapshot[] {
 	try {
-		return readFileSync(join(root, "writes.jsonl"), "utf8").split("\n").flatMap(line => {
+		return readFileSync(join(root, "writes.jsonl"), "utf8").split("\n").flatMap((line): Snapshot[] => {
 			try {
 				const value: unknown = JSON.parse(line);
 				if (typeof value !== "object" || value === null || Array.isArray(value) || !("ts" in value) || !("dirs" in value) || typeof value.ts !== "number" || typeof value.dirs !== "object" || value.dirs === null || Array.isArray(value.dirs)) return [];
 				const dirs: Record<string, number> = {};
 				for (const [path, bytes] of Object.entries(value.dirs)) if (typeof bytes === "number" && Number.isFinite(bytes)) dirs[path] = bytes;
-				return [{ ts: value.ts, dirs }];
+				const snapshot: Snapshot = { ts: value.ts, dirs };
+				// A row written before `unreadable` existed records no completeness at all: keep it for
+				// history but mark it legacy so it can never authorize an attribution.
+				if (!("unreadable" in value) || !Array.isArray(value.unreadable)) return [{ ...snapshot, legacy: true }];
+				snapshot.unreadable = value.unreadable.filter((item): item is string => typeof item === "string");
+				return [snapshot];
 			} catch { return []; }
 		});
 	} catch { return []; }
@@ -190,11 +221,22 @@ function processAlive(pid: number | null): boolean {
 
 function topWriter(root: string, roots: readonly string[], nowMs: number): Omit<WriterObservation, "interrupted" | "notifyPath"> | null {
 	const snapshots = readSnapshots(root);
-	const baseline = snapshots.filter(item => nowMs - item.ts >= WRITER_WINDOW_MS).sort((left, right) => right.ts - left.ts)[0];
+	// Legacy rows carry no completeness record and partial rows under-count by an unknown amount:
+	// neither may be the subtraction base, because `bytes - 0` there is a measurement gap scored as
+	// growth. Only a complete baseline can authorize naming a writer.
+	// A baseline pass that could not read a whole watch root knows nothing about that root's entries,
+	// so it cannot be the subtraction base at all. A per-dir gap is handled below, entry by entry.
+	const baseline = snapshots
+		.filter(item => nowMs - item.ts >= WRITER_WINDOW_MS && item.legacy !== true && (item.rootsUnread ?? []).length === 0)
+		.sort((left, right) => right.ts - left.ts)[0];
 	if (!baseline) return null;
 	const current = snapshotWrites(root, roots, nowMs);
+	const gaps = new Set(current.unreadable ?? []);
 	let selected: { dir: string; bytes: number } | null = null;
 	for (const [dir, bytes] of Object.entries(current.dirs)) {
+		// A dir this pass could not read, or could not read at the baseline, has no measured delta.
+		if (gaps.has(dir)) continue;
+		if ((baseline.unreadable ?? []).includes(dir)) continue;
 		const growth = bytes - (baseline.dirs[dir] ?? 0);
 		if (growth > (selected?.bytes ?? 0)) selected = { dir, bytes: growth };
 	}
