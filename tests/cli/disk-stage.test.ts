@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { admitDiskWork, diskStage, runDiskStageTick, WRITER_WINDOW_MS } from "../../src/disk-stage.ts";
@@ -178,6 +178,66 @@ test("DISKSTAGE-WIRE1 critical tick names and interrupts the top writer", () => 
 		writer.kill();
 	}
 });
+
+test("DISKSTAGE-GAP1 a directory that becomes readable is never named the top writer", () => {
+	const state = fixture("gap-state");
+	const watch = fixture("gap-watch");
+	const grown = join(watch, "grown.1");
+	const locked = join(watch, "locked.1");
+	mkdirSync(grown, { mode: 0o700 });
+	mkdirSync(locked, { mode: 0o700 });
+	writeFileSync(join(grown, "bytes"), "x", { mode: 0o600 });
+	writeFileSync(join(locked, "bytes"), "x".repeat(8192), { mode: 0o600 });
+	// The baseline pass cannot read `locked`, so it is a measurement gap, not an empty directory.
+	chmodSync(locked, 0o000);
+	try {
+		runDiskStageTick({ stateDir: state, path: root, watchRoots: [watch], readFreePct: () => 21, nowMs: 1, platform: "linux", reaper: reaperResult });
+		// 8 real bytes in `grown`; `locked` merely becomes readable again with its pre-existing 8192.
+		appendFileSync(join(grown, "bytes"), "xxxxxxxx", { encoding: "utf8" });
+		chmodSync(locked, 0o700);
+		const result = runDiskStageTick({ stateDir: state, path: root, watchRoots: [watch], readFreePct: () => 4.7, nowMs: 1 + WRITER_WINDOW_MS + 1, platform: "linux", reaper: reaperResult });
+		expect(result.stage).toBe("critical");
+		// The measured writer is the one that truly grew; the unreadable baseline cannot be scored.
+		expect(result.writer?.bytes).toBe(8);
+		expect(result.writer?.dir).toContain("grown.1");
+	} finally {
+		chmodSync(locked, 0o700);
+	}
+}, fixtureDeadlineS(120) * 1000);
+
+test("DISKSTAGE-GAP1 a NESTED directory that becomes readable is not scored as its parent's growth", () => {
+	const state = fixture("gap-nested-state");
+	const watch = fixture("gap-nested-watch");
+	const top = join(watch, "top.1");
+	const sub = join(top, "sub");
+	mkdirSync(sub, { recursive: true, mode: 0o700 });
+	writeFileSync(join(top, "bytes"), "x", { mode: 0o600 });
+	writeFileSync(join(sub, "bytes"), "x".repeat(8192), { mode: 0o600 });
+	chmodSync(sub, 0o000);
+	try {
+		runDiskStageTick({ stateDir: state, path: root, watchRoots: [watch], readFreePct: () => 21, nowMs: 1, platform: "linux", reaper: reaperResult });
+		chmodSync(sub, 0o700);
+		const result = runDiskStageTick({ stateDir: state, path: root, watchRoots: [watch], readFreePct: () => 4.7, nowMs: 1 + WRITER_WINDOW_MS + 1, platform: "linux", reaper: reaperResult });
+		expect(result.stage).toBe("critical");
+		// The gap is one level down, but the compared entry is `top.1`, so it cannot be scored at all.
+		expect(result.writer ?? null).toBeNull();
+	} finally {
+		chmodSync(sub, 0o700);
+	}
+}, fixtureDeadlineS(120) * 1000);
+
+test("DISKSTAGE-GAP1 planted negative: a legacy snapshot with no completeness record never authorizes a writer", () => {
+	const state = fixture("gap-legacy");
+	const watch = fixture("gap-legacy-watch");
+	const dir = join(watch, "writer.1");
+	mkdirSync(dir, { mode: 0o700 });
+	writeFileSync(join(dir, "bytes"), "x".repeat(8192), { mode: 0o600 });
+	// A row written before the completeness record existed: `bytes - 0` here would name this dir.
+	writeFileSync(join(state, "writes.jsonl"), `${JSON.stringify({ ts: 1, dirs: { [dir]: 0 } })}\n`, { mode: 0o600 });
+	const result = runDiskStageTick({ stateDir: state, path: root, watchRoots: [watch], readFreePct: () => 4.7, nowMs: 1 + WRITER_WINDOW_MS + 1, platform: "linux", reaper: reaperResult });
+	expect(result.stage).toBe("critical");
+	expect(result.writer ?? null).toBeNull();
+}, fixtureDeadlineS(120) * 1000);
 
 test("DISKSTAGE-WIRE1 real heavy and wave entrypoints admit on the control filesystem", () => {
 	const state = fixture("entrypoints");
