@@ -457,7 +457,8 @@ def coverage(root: Path, now: dt.datetime) -> dict[str, object]:
         return {"schema_version": SCHEMA, "state": "UNKNOWN", "reason": type(error).__name__}
 
 
-def read_lines(root: Path, matcher: "re.Pattern[str] | None", limit: int, days: int) -> tuple[int, int]:
+def read_lines(root: Path, matcher: "re.Pattern[str] | None", limit: int, days: int,
+               legacy: Path | None = None) -> tuple[int, int]:
     """Bounded raw rows across current slots and today's legacy TSVs, newest first."""
     day = _utc().date()
     names: list[tuple[float, Path]] = []
@@ -472,7 +473,9 @@ def read_lines(root: Path, matcher: "re.Pattern[str] | None", limit: int, days: 
             os.close(directory)
     except OSError:
         pass
-    legacy = Path(os.path.expanduser("~/.local/state/writewatch"))
+    # The bounded slots live in <state>/bounded-v1 and the legacy daily TSVs in <state>, so the
+    # sibling is the honest default and an explicit path is still honoured (census --legacy).
+    legacy = legacy if legacy is not None else root.parent
     for offset in range(max(1, days)):
         candidate = legacy / f"{(day - dt.timedelta(days=offset)).isoformat()}.tsv"
         try:
@@ -505,11 +508,11 @@ def read_lines(root: Path, matcher: "re.Pattern[str] | None", limit: int, days: 
     return shown, skipped
 
 
-def legacy_top(hours: float, depth: int) -> int:
+def legacy_top(hours: float, depth: int, base: Path | None = None) -> int:
     """Bytes every observed path held at its last event, newest event per path, last `hours`."""
     day = _utc().date()
     held: dict[str, tuple[float, int]] = {}
-    base = Path(os.path.expanduser("~/.local/state/writewatch"))
+    base = base if base is not None else Path(os.path.expanduser("~/.local/state/writewatch"))
     for offset in range(2):
         name = base / f"{(day - dt.timedelta(days=offset)).isoformat()}.tsv"
         try:
@@ -530,7 +533,8 @@ def legacy_top(hours: float, depth: int) -> int:
                 continue
             if time.time() - when > hours * 3600:
                 continue
-            held[path] = (when, size)
+            if path not in held or when > held[path][0]:
+                held[path] = (when, size)
     grouped: dict[str, int] = {}
     for path, (_when, size) in held.items():
         key = "/".join(path.split("/")[:depth])
@@ -542,6 +546,186 @@ def legacy_top(hours: float, depth: int) -> int:
     print(f"{sum(grouped.values()) / 1e9:.3f} GB total held by {len(held)} distinct paths; {gone} gone at their last event")
     print("A lost path's earlier bytes are not subtracted; use `coverage` for collector gaps.")
     return 0
+
+
+REGISTRY_SCHEMA = "omp-kit.writewatch-producers.v1"
+DEFAULT_REGISTRY = Path(__file__).resolve().parent / "writewatch-producers.json"
+
+
+def observed_rows(root: Path, days: int, legacy: Path | None = None) -> Iterator[tuple[float, int, str]]:
+    """Parsed (epoch, size, path) rows across the bounded slots and the legacy daily TSVs.
+
+    Rows carry no ordering guarantee - the observer's slots are read by index while it rotates
+    through them by mtime - so no caller may assume the last row for a path is the newest one;
+    the census keeps the greatest timestamp instead. A size of -1 means the path was gone at
+    its last event.
+    """
+    day = _utc().date()
+    names: list[Path] = []
+    try:
+        directory = _directory(root)
+        try:
+            for i in range(SLOTS):
+                if _stat(directory, _slot(i)) is not None:
+                    names.append(root / _slot(i))
+        finally:
+            os.close(directory)
+    except OSError:
+        pass
+    legacy = legacy if legacy is not None else root.parent
+    # Offsets 0..days cover today and `days` earlier day-files, so a window that starts inside
+    # yesterday still reads yesterday's file (WRITECENSUS1 review F2).
+    for offset in range(max(1, int(days)) + 1):
+        candidate = legacy / f"{(day - dt.timedelta(days=offset)).isoformat()}.tsv"
+        try:
+            if candidate.is_file():
+                names.append(candidate)
+        except OSError:
+            continue
+    for name in names:
+        try:
+            total = name.stat().st_size
+            with name.open("rb") as stream:
+                stream.seek(max(0, total - READ_BYTES))
+                data = stream.read(READ_BYTES)
+        except OSError:
+            continue
+        for row in data.splitlines():
+            fields = row.split(b"\t", 3)
+            if len(fields) != 4:
+                continue
+            try:
+                when = dt.datetime.fromisoformat(fields[0].decode()).timestamp()
+                size = int(fields[1])
+                path = fields[3].decode("utf-8", "backslashreplace")
+            except (ValueError, UnicodeDecodeError):
+                continue
+            yield when, size, path
+
+
+def load_registry(path: Path) -> dict:
+    """A declared-producer registry, refused rather than guessed when it is not v1-shaped."""
+    value = json.loads(path.read_text("utf-8"))
+    if value.get("schema_version") != REGISTRY_SCHEMA:
+        raise ValueError("REGISTRY_SCHEMA_UNSUPPORTED")
+    if not isinstance(value.get("classes"), list):
+        raise ValueError("REGISTRY_CLASSES_MISSING")
+    return value
+
+
+def _resolved(rule: str) -> str:
+    """A registry rule may name the user home as ${HOME}; a machine path is never assumed."""
+    return rule.replace("${HOME}", os.path.expanduser("~"))
+
+
+def classify(path: str, classes: list) -> dict | None:
+    """First declared rule that prefixes the path wins; None means undeclared."""
+    for entry in classes:
+        for rule in entry.get("rules") or []:
+            if path.startswith(_resolved(rule)):
+                return entry
+    return None
+
+
+def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Path | None = None) -> int:
+    registry = load_registry(registry_path)
+    classes = registry["classes"]
+    window = hours * 3600
+    now = time.time()
+    held: dict[str, tuple[float, int]] = {}
+    volume: dict[str, int] = {}
+    events = 0
+    first = last = None
+    for when, size, path in observed_rows(root, int(hours // 24) + 2, legacy):
+        if now - when > window:
+            continue
+        events += 1
+        # Greatest timestamp wins: the reader iterates slots by index and day-files ascending,
+        # so "last row seen" is not "last written" (WRITECENSUS1 review F1).
+        if path not in held or when > held[path][0]:
+            held[path] = (when, size)
+        volume[path] = volume.get(path, 0) + max(0, size)
+        first = when if first is None or when < first else first
+        last = when if last is None or when > last else last
+    by_class: dict[str, dict] = {}
+    undeclared_bytes, undeclared_paths = 0, 0
+    for path, (_when, size) in held.items():
+        entry = classify(path, classes)
+        # A residual class labels a path without claiming an owner (`declared: false`), so its
+        # bytes still count as undeclared; otherwise a `${HOME}/` catch-all would silence the
+        # verdict on every live run (WRITECENSUS1 review F4).
+        silences = bool(entry) and entry.get("declared", True)
+        key = entry["id"] if entry else "(undeclared)"
+        row = by_class.setdefault(key, {"id": key, "owner": entry.get("owner") if entry else None,
+                                        "lifecycle": entry.get("lifecycle") if entry else None,
+                                        # A residual class still carries the budget its producer table
+                                        # declares; `declared: false` only decides whether its bytes
+                                        # count as undeclared (WRITECENSUS1 review, residual budgets).
+                                        "budget_bytes": entry.get("budget_bytes") if entry else None,
+                                        "volume_budget_bytes": entry.get("volume_budget_bytes") if entry else None,
+                                        "counts_as_undeclared": not silences,
+                                        "bytes": 0, "volume": 0, "paths": 0})
+        row["bytes"] += max(0, size)
+        row["volume"] += volume.get(path, 0)
+        row["paths"] += 1
+        if not silences:
+            undeclared_bytes += max(0, size)
+            undeclared_paths += 1
+    budget = int(registry.get("undeclared_budget_bytes") or 0)
+    over = [row["id"] for row in by_class.values()
+            if row["budget_bytes"] and row["bytes"] > row["budget_bytes"]]
+    over_volume = [row["id"] for row in by_class.values()
+                   if row["volume_budget_bytes"] and row["volume"] > row["volume_budget_bytes"]]
+    state = ("UNDECLARED" if undeclared_bytes > budget else
+             "OVER_BUDGET" if over else
+             "OVER_VOLUME" if over_volume else "OK")
+    rows = sorted(by_class.values(), key=lambda item: -item["bytes"])
+    result = {
+        "schema_version": "omp-kit.write-census.v1",
+        "window_hours": hours, "events": events, "distinct_paths": len(held),
+        # The read is bounded to each file's tail, so the covered span is what the verdict
+        # actually rests on and is reported rather than assumed (WRITECENSUS1 review F3).
+        "covered_from": first, "covered_to": last,
+        "covered_hours": None if first is None else round((last - first) / 3600, 3),
+        "undeclared_bytes": undeclared_bytes, "undeclared_paths": undeclared_paths,
+        "undeclared_budget_bytes": budget, "over_budget": over,
+        "over_volume": over_volume, "state": state,
+        "classes": rows,
+        "top": [{"path": path, "bytes": max(0, size)} for path, (_when, size) in
+                sorted(held.items(), key=lambda item: -item[1][1])[:max(1, top_n)]],
+        "top_volume": [{"path": path, "bytes": total} for path, total in
+                       sorted(volume.items(), key=lambda item: -item[1])[:max(1, top_n)]],
+    }
+    return result
+
+
+def print_census(result: dict) -> None:
+    print(f"write census: last {result['window_hours']:g} h asked, {result['events']} events over "
+          f"{result['distinct_paths']} distinct paths")
+    if result.get("covered_from") is not None:
+        start = dt.datetime.fromtimestamp(result["covered_from"], dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+        end = dt.datetime.fromtimestamp(result["covered_to"], dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+        print(f"covered {start}..{end} ({result['covered_hours']:g} h of the window actually read; "
+              f"each file's last {READ_BYTES // 1024**2} MiB only)")
+    print(f"{'class':<20}{'owner':<24}{'held':>10}{'written':>12}{'paths':>8}  budget  status")
+    for row in result["classes"]:
+        budget = "--" if not row["budget_bytes"] else f"{row['budget_bytes'] / 1e9:.1f}G"
+        status = ("OVER" if row["id"] in result["over_budget"] else
+                  "CHURN" if row["id"] in result.get("over_volume", []) else
+                  "UNDECL" if row.get("counts_as_undeclared") else "ok")
+        print(f"{row['id']:<20}{(row['owner'] or 'undeclared'):<24}"
+              f"{row['bytes'] / 1e9:>8.3f}GB{row['volume'] / 1e9:>10.3f}GB{row['paths']:>8}  {budget:>6}  {status}")
+    if result["undeclared_paths"]:
+        print(f"UNDECLARED: {result['undeclared_paths']} path(s), {result['undeclared_bytes'] / 1e9:.3f} GB "
+              f"held by paths no class claims (budget {result['undeclared_budget_bytes'] / 1e9:.1f} GB); "
+              f"residual classes are labelled above and still counted here")
+    print("top paths held at their last event:")
+    for item in result["top"][:10]:
+        print(f"{item['bytes'] / 1e9:>10.3f} GB held   {item['path']}")
+    print("top paths by write volume (every observed write; a rewritten file counts each time):")
+    for item in result.get("top_volume", [])[:10]:
+        print(f"{item['bytes'] / 1e9:>10.3f} GB written {item['path']}")
+    print(f"state: {result['state']}")
 
 
 def run(root: Path, stream: BinaryIO) -> None:
@@ -585,6 +769,13 @@ def main() -> int:
     grep.add_argument("pattern")
     grep.add_argument("--limit", type=int, default=READ_LINES)
     grep.add_argument("--days", type=int, default=2)
+    census_cmd = commands.add_parser("census", help="Bytes per declared producer class, undeclared paths named")
+    census_cmd.add_argument("hours", nargs="?", type=float, default=24.0)
+    census_cmd.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
+    census_cmd.add_argument("--legacy", type=Path, default=None,
+                            help="Directory of legacy daily TSVs; default is the state root's parent")
+    census_cmd.add_argument("--top", type=int, default=15)
+    census_cmd.add_argument("--json", action="store_true", help="Emit the census JSON instead of the table")
     status = commands.add_parser("coverage", help="Read journal bound, heartbeat and gap state")
     gates = status.add_mutually_exclusive_group()
     gates.add_argument("--require-bounded", action="store_true", help="Require fresh, in-budget state; reported gaps are allowed")
@@ -597,9 +788,20 @@ def main() -> int:
         if args.require_gap_free:
             return int(result["state"] != "ADVISORY")
         return int(args.require_bounded and result["state"] not in ("ADVISORY", "DEGRADED"))
+    if args.command == "census":
+        try:
+            result = census(args.state, args.registry, max(0.1, args.hours), max(1, args.top), args.legacy)
+        except (OSError, ValueError, KeyError) as error:
+            print(f"writewatch: {error}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(result, separators=(",", ":")))
+        else:
+            print_census(result)
+        return {"OK": 0, "UNDECLARED": 3, "OVER_BUDGET": 4, "OVER_VOLUME": 4}[result["state"]]
     if args.command in ("top", "tail", "grep"):
         if args.command == "top":
-            return legacy_top(args.hours, max(1, args.depth))
+            return legacy_top(args.hours, max(1, args.depth), args.state.parent)
         if args.command == "tail":
             shown, skipped = read_lines(args.state, None, max(0, args.lines), max(1, args.days))
         else:
