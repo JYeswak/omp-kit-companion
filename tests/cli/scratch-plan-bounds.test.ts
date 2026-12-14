@@ -1,10 +1,21 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
-import { applyUnowned, inspectOne, planScratch, releaseScratch, type InspectDeps } from "../../src/scratch.ts";
+import type { InspectDeps } from "../../src/scratch.ts";
+import type * as ScratchModule from "../../src/scratch.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
+
+// The module under test is selected at runtime, the way tests/cli/scratch-starve.test.ts already
+// does it, so scripts/plant-parent.sh can aim a planted negative at this file's own assertions.
+// With SCRATCH_MODULE unset this is the same instance a static import would have produced, so the
+// control is unchanged; the type import above stays erased and does not pull the real module in.
+// The cast is what keeps the assertions typed: a dynamic import with a non-literal specifier
+// infers any, which would silently untype every callback in this file.
+const { applyUnowned, inspectOne, planScratch } = await import(
+	process.env.SCRATCH_MODULE ?? "../../src/scratch.ts"
+) as typeof ScratchModule;
 
 const repo = resolve(import.meta.dir, "../..");
 const scratch = join(repo, "var", "agent-tmp");
