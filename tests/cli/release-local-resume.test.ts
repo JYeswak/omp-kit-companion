@@ -73,7 +73,7 @@ const VERSION = "0.0.1";
 const PLATFORMS = ["darwin-arm64-none", "linux-arm64-gnu", "linux-x64-gnu"] as const;
 const assetName = (platform: string): string => `omp-kit-v${VERSION}-${platform}.tar.gz`;
 
-type DraftCase = "match" | "tampered" | "published" | "missing";
+type DraftCase = "match" | "tampered" | "published" | "missing" | "nobytes";
 function buildFixture(label: string, draft: DraftCase, needsProductFloor = false): {
 	work: string; env: Record<string, string>; root: string; bin: string;
 } {
@@ -143,6 +143,9 @@ if sys.argv[1] == "require-pass":
 		})) };
 	writeFileSync(join(assets, "release-index.json"), JSON.stringify(index, null, 2) + "\n");
 	const names = ["SHA256SUMS", "release-index.json", ...PLATFORMS.map(assetName)];
+	// "nobytes" keeps the draft PAGE naming all five while the draft serves only the two small ones, so the three
+	// archives are named by the row yet exist nowhere - the shape box [d] plants.
+	const served = draft === "nobytes" ? names.filter((name) => !name.endsWith(".tar.gz")) : names;
 	for (const [name, bytes] of archives) writeFileSync(join(assets, name), bytes);
 	const sums = names.filter((name) => name !== "SHA256SUMS").map((name) => `${sha256(readFileSync(join(assets, name)))}  ${name}\n`).join("");
 	writeFileSync(join(assets, "SHA256SUMS"), sums);
@@ -199,7 +202,7 @@ PY
 		if [ "$prev" = "--dir" ]; then dir="$arg"; fi
 		prev="$arg"
 	done
-	for name in ${names.join(" ")}; do cp "$RELEASE_TEST_ASSETS/$name" "$dir/$name"; done
+	for name in ${served.join(" ")}; do cp "$RELEASE_TEST_ASSETS/$name" "$dir/$name"; done
 	if [ -n "$RELEASE_TEST_TAMPER" ]; then printf '%s' "$RELEASE_TEST_TAMPER" > "$dir/$RELEASE_TEST_TAMPER_NAME"; fi ;;
 *) exit 99 ;;
 esac
@@ -548,6 +551,35 @@ test("DRAFTRESUME1 checkpoint-missing: the live v0.2.200 shape refuses as a rebu
 	expect(new TextDecoder().decode(result.stderr)).toContain("CHECKPOINT_MISSING");
 	expect(new TextDecoder().decode(result.stderr)).toContain("rebuild");
 });
+
+test.skipIf(process.platform !== "darwin")("DRAFTRESUME1 rebuild-or-abort: a draft naming assets whose bytes exist nowhere refuses before any remote write and leaves the tag re-cuttable", async () => {
+	// Box [d] planted: the draft page names all five assets, but the draft serves only the two small ones and no
+	// checkpoint exists anywhere, so the three archives exist nowhere at all. A resume must refuse with a named
+	// REBUILD_OR_ABORT before any remote write and leave the tag alone, because the only honest answer is a re-cut.
+	const { work, env, root, bin } = buildFixture("draftresume-nobytes", "nobytes");
+	try {
+		const result = await runFixtureAsync(["bash", "-c", `${resumePrelude(root)}\n${resumeStage}`, "draftresume-nobytes", work], {
+			cwd: ROOT, env: { ...env, TMPDIR: work, XDG_STATE_HOME: join(work, "state"), PATH: `${bin}:${process.env.PATH ?? ""}`,
+				RELEASE_TEST_WORK: work, RELEASE_TEST_ASSETS: join(work, "assets") }, floor_s: 30,
+		});
+		const stderr = new TextDecoder().decode(result.stderr);
+		expect(result.rc, stderr).toBe(4);
+		expect(stderr).toContain("REBUILD_OR_ABORT");
+		expect(stderr).toContain(assetName("darwin-arm64-none"));
+		expect(stderr).toContain("re-cuttable");
+		// Before any remote write: no asset upload, no draft create or edit, and no tag write of any kind.
+		const calls = readFileSync(join(work, "gh-calls"), "utf8");
+		expect(calls).not.toContain("release upload");
+		expect(calls).not.toContain("release create");
+		expect(calls).not.toContain("release edit");
+		expect(calls).not.toContain("git/refs");
+		// The tag is untouched, so the version is still re-cuttable from it.
+		const tag = runFixture(["git", "-C", join(work, "origin"), "rev-parse", `v${VERSION}^{commit}`], { cwd: work, env, floor_s: 30 });
+		expect(tag.rc, new TextDecoder().decode(tag.stderr)).toBe(0);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+}, fixtureDeadlineS(30) * 1_000);
 
 test("DRAFTRESUME1 own-draft: the availability preflight admits this run's own draft and refuses any other row for the tag", async () => {
 	const work = realpathSync(ownedTmp("draftresume-owndraft", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);

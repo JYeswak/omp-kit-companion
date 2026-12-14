@@ -1482,11 +1482,19 @@ plan="$(draft_resume_plan "$WORK/draft.after.json" "$checkpoint" 2>&1)" ||
 	die "draft still reports a non-skip action after upload; retry: $resume"
 DIST="$WORK/dist"
 mkdir -p "$DIST"
+# DRAFTRESUME1 box [d]: a draft that NAMES an asset whose bytes exist nowhere - not served by the draft, not held
+# by the checkpoint - is the v0.2.200 shape one step later: the row claims bytes nobody holds, so no resume can
+# ever complete it. That is a REBUILD_OR_ABORT naming the exact asset, refused before the later upload stage and
+# with the tag left exactly as it is, so the version stays re-cuttable. A read-back failure for an asset the
+# checkpoint DOES hold is a transport error and says so separately, so a flaky download is never called a rebuild.
 bounded 600 gh release download "v$VERSION" --repo "$REPO" --dir "$DIST" \
-	--pattern SHA256SUMS --pattern release-index.json --pattern "omp-kit-v$VERSION-*.tar.gz" ||
-	die "draft download failed; retry: $resume"
+	--pattern SHA256SUMS --pattern release-index.json --pattern "omp-kit-v$VERSION-*.tar.gz" || true
 for name in SHA256SUMS release-index.json "omp-kit-v$VERSION-darwin-arm64-none.tar.gz" "omp-kit-v$VERSION-linux-arm64-gnu.tar.gz" "omp-kit-v$VERSION-linux-x64-gnu.tar.gz"; do
-	[ -f "$DIST/$name" ] || die "draft download is missing $name; retry: $resume"
+	[ -f "$DIST/$name" ] && continue
+	if [ -f "$checkpoint/$name" ]; then
+		die "draft asset $name could not be read back from the draft although the checkpoint at $checkpoint holds it; that is a transport failure, not a rebuild; retry: $resume"
+	fi
+	die "REBUILD_OR_ABORT $name: the draft names it but its bytes exist nowhere - neither served by the draft nor held by the checkpoint at $checkpoint - so no resume can complete v$VERSION. Nothing was written remotely and the tag is untouched, so the version is still re-cuttable: cut a new version instead of resuming. retry: $resume"
 done
 (cd "$DIST" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "draft SHA256SUMS check failed: the draft is not the signed bytes; retry: $resume"
 [ "$(jq -er --arg v "$VERSION" 'select(.schema_version == 1 and .version == $v and .source_tag == ("v" + $v)) | .version' "$DIST/release-index.json")" = "$VERSION" ] ||
