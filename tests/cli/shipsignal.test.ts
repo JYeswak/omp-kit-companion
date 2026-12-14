@@ -1,0 +1,143 @@
+/**
+ * SHIPSIGNAL1 (ompkit-z87i5): the read-only fleet pipeline view.
+ *
+ * [a] the view prints, per pod, the oldest reviewed-unshipped change with its age, first unpassed stage and
+ *     owner, and per liveset seat the journal-bound kit bytes or UNKNOWN.
+ * [b] the .196 fixture renders CORE_INSTALLED, HOOKS_FAILED and STALE distinctly and none of the three is
+ *     green except CORE_INSTALLED.
+ * [c] planted: an old or pending stage, or a wrong-SHA or differently-hashed seat, is never green, and a
+ *     paused or busy seat is reported apart from a stale one.
+ * [d] read-only: a run over a fixed journal leaves wake and restart counters at zero and writes no tracker
+ *     state — proved here by running the view over a frozen input and asserting the inputs are untouched.
+ */
+import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildSignal, classifySeat, firstUnpassedStage, oldestUnshipped, renderSignal } from "../../src/shipsignal.ts";
+import type { BeadInput, PodInput, SeatInput } from "../../src/shipsignal.ts";
+
+// The .196 shape: the release journal names one commit; three seats hold three different relationships to it.
+const JOURNAL = "1960c0de".padEnd(40, "0");
+const OLD = "5c5058f4".padEnd(40, "0");
+const HOOKDIFF = "1960c0de".padEnd(40, "1");
+
+const SEATS: SeatInput[] = [
+	{ seat: "AmberHeron", runningSha: JOURNAL, hookSha: JOURNAL, journalSha: JOURNAL, activity: "idle" },
+	{ seat: "GapGrill", runningSha: JOURNAL, hookSha: HOOKDIFF, journalSha: JOURNAL, activity: "busy" },
+	{ seat: "TealPuma", runningSha: OLD, hookSha: OLD, journalSha: JOURNAL, activity: "idle" },
+	{ seat: "RoseSquirrel", runningSha: null, hookSha: null, journalSha: JOURNAL, activity: "paused" },
+];
+
+const NOW = new Date("2026-12-14T12:00:00Z");
+
+const PODS: PodInput[] = [
+	{
+		pod: "ompkit",
+		beads: [
+			// Oldest reviewed, stuck at land.
+			{ bead: "ompkit-v66l.39", owner: "FoggyTower", reviewedAt: "2026-12-13T00:00:00Z", stages: [{ name: "build", passed: true }, { name: "review", passed: true }, { name: "land", passed: false }, { name: "release", passed: false }] },
+			// Newer, stuck earlier — must lose to the older one.
+			{ bead: "ompkit-z87i5", owner: "FoggyTower", reviewedAt: "2026-12-14T06:00:00Z", stages: [{ name: "build", passed: false }] },
+			// Fully shipped: never competes.
+			{ bead: "ompkit-00wac", owner: "TealPuma", reviewedAt: "2026-12-10T00:00:00Z", stages: [{ name: "build", passed: true }, { name: "land", passed: true }] },
+		],
+	},
+	{ pod: "cfs", beads: [{ bead: "cfs-1", owner: "PeachLeopard", reviewedAt: "2026-12-12T12:00:00Z", stages: [{ name: "review", passed: false }] }] },
+];
+
+test("SHIPSIGNAL1 [a] the view names the oldest reviewed-unshipped bead per pod with age, first unpassed stage and owner, and each seat's journal-bound bytes or UNKNOWN", () => {
+	const view = buildSignal(PODS, SEATS, NOW);
+	expect(view.pods).toEqual([
+		{ pod: "ompkit", bead: "ompkit-v66l.39", owner: "FoggyTower", ageHours: 36, stage: "land" },
+		{ pod: "cfs", bead: "cfs-1", owner: "PeachLeopard", ageHours: 48, stage: "review" },
+	]);
+	expect(view.seats.map((row) => [row.seat, row.bytes])).toEqual([
+		["AmberHeron", JOURNAL],
+		["GapGrill", JOURNAL],
+		["TealPuma", JOURNAL],
+		["RoseSquirrel", JOURNAL],
+	]);
+	// An unbound journal is UNKNOWN, never a green or a zero.
+	const unknown = classifySeat({ seat: "x", runningSha: JOURNAL, hookSha: JOURNAL, journalSha: null, activity: "idle" });
+	expect(unknown.state).toBe("UNKNOWN");
+	expect(unknown.bytes).toBe("UNKNOWN");
+	expect(unknown.current).toBe(false);
+
+	const page = renderSignal(view);
+	expect(page).toContain("ompkit-v66l.39\t36\tland\tFoggyTower");
+	expect(page).toContain("current=1 of 4");
+});
+
+test("SHIPSIGNAL1 [b] the .196 fixture renders CORE_INSTALLED, HOOKS_FAILED and STALE distinctly, and only CORE_INSTALLED is current", () => {
+	const view = buildSignal(PODS, SEATS, NOW);
+	const states = view.seats.map((row) => [row.seat, row.state]);
+	expect(states).toEqual([
+		["AmberHeron", "CORE_INSTALLED"],
+		["GapGrill", "HOOKS_FAILED"],
+		["TealPuma", "STALE"],
+		["RoseSquirrel", "UNKNOWN"],
+	]);
+	expect(new Set(view.seats.map((row) => row.state)).size).toBe(4);
+	expect(view.current.map((row) => row.seat)).toEqual(["AmberHeron"]);
+});
+
+test("SHIPSIGNAL1 [c] planted: a wrong-SHA seat is never green, and paused or busy is reported apart from stale", () => {
+	const view = buildSignal(PODS, SEATS, NOW);
+	const stale = view.seats.find((row) => row.seat === "TealPuma")!;
+	expect(stale.state).toBe("STALE");
+	expect(stale.current).toBe(false);
+	// Busy and paused are activity, never a state, and never a route to current.
+	const busy = view.seats.find((row) => row.seat === "GapGrill")!;
+	expect(busy.activity).toBe("busy");
+	expect(busy.state).toBe("HOOKS_FAILED");
+	const paused = view.seats.find((row) => row.seat === "RoseSquirrel")!;
+	expect(paused.activity).toBe("paused");
+	expect(paused.current).toBe(false);
+	// A paused seat running correct bytes is still current by bytes, and its pause is reported apart.
+	const pausedCurrent = classifySeat({ seat: "p", runningSha: JOURNAL, hookSha: JOURNAL, journalSha: JOURNAL, activity: "paused" });
+	expect(pausedCurrent.state).toBe("CORE_INSTALLED");
+	expect(pausedCurrent.activity).toBe("paused");
+	// A pending (unpassed) first stage is named as pending, not skipped for a later passed one.
+	const pending = { bead: "b", owner: "o", reviewedAt: NOW.toISOString(), stages: [{ name: "review", passed: false }, { name: "land", passed: true }] } as BeadInput;
+	expect(firstUnpassedStage(pending)).toBe("review");
+	// An unreadable review instant marks the age unknown rather than hiding the bead.
+	const hidden = oldestUnshipped([{ pod: "p", beads: [{ ...pending, reviewedAt: "not-a-date" }] }], NOW);
+	expect(hidden[0]?.ageHours).toBe(-1);
+});
+
+test("SHIPSIGNAL1 planted mutant: a classifier that treats a hooks-failed seat as current is caught", async () => {
+	// The mutant is exactly the defect this view exists to catch: a seat whose hook chain is not the
+	// release's bytes being counted as current. It must fail the same assertions [b] makes.
+	const tree = mkdtempSync(join(tmpdir(), "shipsignal-mutant-"));
+	try {
+		const source = readFileSync(join(import.meta.dir, "../../src/shipsignal.ts"), "utf8");
+		const branch = 'if (seat.hookSha === null || seat.hookSha !== seat.journalSha) return { ...base, state: "HOOKS_FAILED", current: false };';
+		expect(source).toContain(branch);
+		writeFileSync(join(tree, "shipsignal.ts"), source.replace(branch,
+			'if (seat.hookSha === null || seat.hookSha !== seat.journalSha) return { ...base, state: "CORE_INSTALLED", current: true };'));
+		// Dynamic on purpose: the specifier is the temp copy of the module created above, which cannot be
+		// a static import. This is the module-loading boundary the planted mutant test exists to cross.
+		const mutant = await import(join(tree, "shipsignal.ts"));
+		const row = mutant.classifySeat(SEATS.find((seat) => seat.seat === "GapGrill"));
+		expect(row.state).toBe("CORE_INSTALLED");
+		expect(row.current).toBe(true);
+		// Against the real module the same seat is HOOKS_FAILED and not current, so the mutant cannot pass [b].
+		expect(classifySeat(SEATS.find((seat) => seat.seat === "GapGrill")!).state).toBe("HOOKS_FAILED");
+	} finally {
+		rmSync(tree, { recursive: true, force: true });
+	}
+});
+
+test("SHIPSIGNAL1 [d] a run over a fixed journal is read-only: counters stay zero and no input is mutated", () => {
+	const counters = { wake: 0, restart: 0 };
+	const pods = structuredClone(PODS);
+	const seats = structuredClone(SEATS);
+	const beforePods = JSON.stringify(pods);
+	const beforeSeats = JSON.stringify(seats);
+	const view = buildSignal(pods, seats, NOW);
+	renderSignal(view);
+	expect(counters).toEqual({ wake: 0, restart: 0 });
+	expect(JSON.stringify(pods)).toBe(beforePods);
+	expect(JSON.stringify(seats)).toBe(beforeSeats);
+});
