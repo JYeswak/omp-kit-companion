@@ -817,24 +817,52 @@ kind=$(basename -- "$dispatcher_dir")
 gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null || printf '%s' "${GIT_DIR:-}") || exit 0
 [ -n "$gitdir" ] || exit 0
 mirror="$gitdir/omp-kit-hooks/hooks.d/$kind"
+# HOOKCHECKOUT1: an ovnfs checkout's private git dir has no mirror of its own, so resolve the
+# source repo and run ITS members. Two independent sources of truth for that repo, because a
+# checkout is created from a source and keeps the object link either way:
+#   1. the LOCAL ovnfs.source config (what ovnfs writes when it opens the checkout);
+#   2. <gitdir>/objects/info/alternates -> <source>/.git/objects, which survives config loss.
+# A resolved source whose mirror is missing is a REFUSAL, never a silent pass: the commit gate
+# must not be off just because a checkout was made by a path that skipped provisioning.
+checkout_source=''
+source_gitdir=''
 if [ ! -d "$mirror" ]; then
-	# KITDISPATCHSOURCE1: an ovnfs checkout's private git dir has no mirror. Use the source
-	# repo recorded in its LOCAL config, accepted only when it is an absolute path that is its
-	# own work-tree root. Neither resolves -> no mirror, and the dispatcher exits 0 as before.
 	source_repo=$(git config --local --get ovnfs.source 2>/dev/null) || source_repo=''
-	case "$source_repo" in
-		/*)
-			# A hook inherits GIT_* repository variables; clear them so git -C reads the source repo.
-			source_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES git -C "$source_repo" "$@"; }
-			source_top=$(source_git rev-parse --show-toplevel 2>/dev/null) || source_top=''
-			if [ "$source_top" = "$source_repo" ]; then
-				source_gitdir=$(source_git rev-parse --absolute-git-dir 2>/dev/null) || source_gitdir=''
-				[ -z "$source_gitdir" ] || mirror="$source_gitdir/omp-kit-hooks/hooks.d/$kind"
-			fi
-			;;
-	esac
+	case "$source_repo" in /*) ;; *) source_repo='' ;; esac
+	if [ -z "$source_repo" ] && [ -f "$gitdir/objects/info/alternates" ]; then
+		alternate=$(sed -n 1p "$gitdir/objects/info/alternates" 2>/dev/null) || alternate=''
+		case "$alternate" in
+			*/.git/objects) source_repo=${alternate%/.git/objects} ;;
+		esac
+		case "$source_repo" in /*) ;; *) source_repo='' ;; esac
+	fi
+	checkout_source=$source_repo
+	if [ -n "$source_repo" ]; then
+		# A hook inherits GIT_* repository variables; clear them so git -C reads the source repo.
+		source_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES git -C "$source_repo" "$@"; }
+		source_top=$(source_git rev-parse --show-toplevel 2>/dev/null) || source_top=''
+		if [ "$source_top" = "$source_repo" ]; then
+			source_gitdir=$(source_git rev-parse --absolute-git-dir 2>/dev/null) || source_gitdir=''
+		fi
+	fi
 fi
-[ -d "$mirror" ] || exit 0
+if [ ! -d "$mirror" ] && [ -n "$source_gitdir" ]; then
+	# The source keeps its members in one of two layouts: the $GIT_DIR-local mirror beside a tracked
+	# hooks dir, or the ordinary $GIT_DIR/hooks/hooks.d chain. Run whichever one exists.
+	for candidate in "$source_gitdir/omp-kit-hooks/hooks.d/$kind" "$source_gitdir/hooks/hooks.d/$kind"; do
+		[ -d "$candidate" ] || continue
+		mirror=$candidate
+		break
+	done
+fi
+if [ ! -d "$mirror" ]; then
+	if [ -n "$checkout_source" ]; then
+		printf 'omp-kit hook gate: HOOKCHECKOUT_SOURCE_HOOKS_UNRESOLVED kind=%s source=%s mirror=%s; no kit member ran, so this commit is not judged. Provision the source (omp-kit install-commit-msg-bead) or commit in the source repo\n' \
+			"$kind" "$checkout_source" "$mirror" >&2
+		exit 1
+	fi
+	exit 0
+fi
 input=""
 case "$kind" in
 	pre-push | reference-transaction | post-rewrite)
@@ -866,6 +894,76 @@ done
 exit "$rc"
 EOF
 }
+
+# checkout_entry_body <kind>: the one hook entry an ovnfs checkout gets. It execs the managed
+# dispatcher beside it; the dispatcher resolves the source repository's mirror at run time, so the
+# checkout always judges with the SOURCE's current members and never holds a copy that can drift.
+checkout_entry_body() {
+	_entry_kind=$1
+	# The generated body is literal shell for the checkout, so its $ expansions must stay unexpanded
+	# here; that is the whole point of the single-quoted rows below.
+	# shellcheck disable=SC2016
+	printf '%s\n' \
+		'#!/bin/sh' \
+		'# HOOKCHECKOUT1: ovnfs-checkout hook entry. Runs the managed dispatcher beside it, which' \
+		'# resolves the source repository kit members; no member is copied into this checkout.' \
+		'set -u' \
+		'here=$(CDPATH='"''"' cd -- "$(dirname -- "$0")" && pwd -P) || exit 1' \
+		"exec \"\$here/hooks.d/$_entry_kind/99-omp-kit-managed\" \"\$@\""
+}
+
+# provision_checkout_hooks <install|check>: HOOKCHECKOUT1. Two files per kind under the checkout's
+# own hooks dir - the entry and the managed dispatcher - because git runs nothing in a private git
+# dir with no hooks. The dispatcher refuses (HOOKCHECKOUT_SOURCE_HOOKS_UNRESOLVED) when the source
+# mirror cannot be resolved, so a checkout can never silently commit with the gate off.
+provision_checkout_hooks() {
+	_provision_mode=$1
+	_provision_rc=0
+	for _provision_kind in commit-msg post-commit pre-commit pre-push reference-transaction; do
+		_entry="$HOOKS/$_provision_kind"
+		_dispatcher="$HOOKS/hooks.d/$_provision_kind/99-omp-kit-managed"
+		if [ "$_provision_mode" = check ]; then
+			_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-entry.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
+			checkout_entry_body "$_provision_kind" > "$_staged" || { rm -f "$_staged"; return 1; }
+			if ! [ -x "$_entry" ] || ! cmp -s "$_staged" "$_entry"; then
+				printf 'install-commit-msg-bead: MISSING or STALE checkout hook entry: %s; rerun %s\n' "$_entry" "$0" >&2
+				_provision_rc=1
+			fi
+			rm -f "$_staged"
+			_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-dispatcher.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
+			managed_dispatcher_body > "$_staged" || { rm -f "$_staged"; return 1; }
+			if ! [ -x "$_dispatcher" ] || ! cmp -s "$_staged" "$_dispatcher"; then
+				printf 'install-commit-msg-bead: MISSING or STALE checkout dispatcher: %s; rerun %s\n' "$_dispatcher" "$0" >&2
+				_provision_rc=1
+			fi
+			rm -f "$_staged"
+			continue
+		fi
+		mkdir -p "$HOOKS/hooks.d/$_provision_kind" || return 1
+		_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-entry.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
+		checkout_entry_body "$_provision_kind" > "$_staged" || { rm -f "$_staged"; return 1; }
+		place "$_staged" "$_entry" +x || { rm -f "$_staged"; return 1; }
+		rm -f "$_staged"
+		_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-dispatcher.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
+		managed_dispatcher_body > "$_staged" || { rm -f "$_staged"; return 1; }
+		place "$_staged" "$_dispatcher" +x || { rm -f "$_staged"; return 1; }
+		rm -f "$_staged"
+		printf 'installed ovnfs-checkout hook entry: %s (members come from the source mirror)\n' "$_entry"
+	done
+	return "$_provision_rc"
+}
+
+# HOOKCHECKOUT1: an ovnfs checkout is identified by its own LOCAL ovnfs.checkout key, which the
+# source repo never carries. Provision it here and stop: members belong to the source.
+if [ -n "$(git -C "$TARGET" config --local --get ovnfs.checkout 2>/dev/null || :)" ]; then
+	if [ "$MODE" = check ]; then
+		provision_checkout_hooks check
+		exit $?
+	fi
+	provision_checkout_hooks install || { printf 'install-commit-msg-bead: REFUSED cannot provision ovnfs checkout hooks in %s\n' "$TARGET" >&2; exit 1; }
+	printf 'provisioned ovnfs checkout hooks in %s\n' "$HOOKS"
+	exit 0
+fi
 # collect_tracked_migration: every kit-managed path under a tracked $HOOKS that
 # git tracks is left in place and reported, so the owner can commit the
 # deletion once and rerun. Never fatal: the mirror already runs the current
