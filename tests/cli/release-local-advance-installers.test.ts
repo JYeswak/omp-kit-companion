@@ -71,8 +71,11 @@ test("the pre-push gate stages its owned archive dir in a fresh clone that has n
 	expect(f.git(f.work, "clone", "-q", f.origin, clone)).toBe("");
 	expect(existsSync(join(clone, "var"))).toBe(false);
 
-	const first = gateSource.indexOf("owned_dir() {");
-	const last = gateSource.indexOf("\n}\n", first);
+	// The stager now asks one helper for its parent (birth_of / gate_work_parent), so the slice starts at that
+	// helper rather than at owned_dir; anything earlier would be dead weight and anything later would drag in
+	// the whole gate.
+	const first = gateSource.indexOf("birth_of() {");
+	const last = gateSource.indexOf("\n}\n", gateSource.indexOf("owned_dir() {", first));
 	if (first < 0 || last < 0) throw new Error("pre-push-gate owned_dir boundary missing");
 	const driver = join(f.work, "owned-dir-driver.sh");
 	writeFileSync(driver, `set -eu\nROOT=$1\n${gateSource.slice(first, last + 3)}\nowned_dir pre-push-gate\n`);
@@ -81,9 +84,61 @@ test("the pre-push gate stages its owned archive dir in a fresh clone that has n
 	const output = decode(result.stdout) + decode(result.stderr);
 	expect(result.rc, output).toBe(0);
 
-	const made = readdirSync(join(clone, "var/agent-tmp"));
+	// BIRTHTIME1 (ompkit-2blle): the stager relocates off a filesystem that reports no directory birthtime, so
+	// this fresh clone stages in its own var/agent-tmp on local disk and in the canonical gate root otherwise.
+	// The test only needs to see where the one directory landed, not to assume the location.
+	const staged_root = readdirSync(join(clone, "var/agent-tmp")).length > 0
+		? join(clone, "var/agent-tmp")
+		: process.env.OMP_KIT_GATE_WORK_ROOT
+			?? join(process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? ".", ".local", "state"), "omp-kit", "gate-work");
+	const made = readdirSync(staged_root).filter(name => name.startsWith("pre-push-gate."));
 	expect(made).toHaveLength(1);
 	expect(made[0]).toStartWith("pre-push-gate.");
-	expect(existsSync(join(clone, "var/agent-tmp", made[0]!, ".owner"))).toBe(true);
-	expect(existsSync(join(clone, "var/agent-tmp", made[0]!, "tree"))).toBe(true);
+	expect(existsSync(join(staged_root, made[0]!, ".owner"))).toBe(true);
+	expect(existsSync(join(staged_root, made[0]!, "tree"))).toBe(true);
 }, fixtureDeadlineS(60) * 1_000);
+
+// BIRTHTIME1 (ompkit-2blle): the stager must move off a filesystem that reports no directory birthtime, and must
+// refuse - naming both paths - when the fallback cannot report one either. Both are tested here without needing an
+// NFS mount: the driver appends its own birth_of after the extracted slice, so the probe answers for the fixture
+// root and for the fallback independently. A real mount cannot be conjured in a unit test; the probe's real
+// behaviour was measured on the ovnfs mount (stat -f %B -> 0) and on APFS (an epoch).
+const stagerSlice = (() => {
+	const first = gateSource.indexOf("birth_of() {");
+	const last = gateSource.indexOf("\n}\n", gateSource.indexOf("owned_dir() {", first));
+	if (first < 0 || last < 0) throw new Error("pre-push-gate owned_dir boundary missing");
+	return gateSource.slice(first, last + 3);
+})();
+
+function stagerDriver(f: { work: string }, birthBody: string): string {
+	const driver = join(f.work, "owned-dir-relocate-driver.sh");
+	writeFileSync(driver, `set -eu\nROOT=$1\n${stagerSlice}\n${birthBody}\nowned_dir pre-push-gate\n`);
+	return driver;
+}
+
+test("the stager relocates when the checkout reports no birthtime, and refuses when the fallback cannot either", () => {
+	const f = fixture("gate-relocate", "1.2.4");
+	const clone = join(f.work, "relocate-clone");
+	expect(f.git(f.work, "clone", "-q", f.origin, clone)).toBe("");
+	const fallback = join(f.work, "relocated-gate-root");
+	mkdirSync(fallback, { recursive: true });
+	// The fixture root reports no birthtime; the fallback reports a real one.
+	const relocated = runFixture(["sh", stagerDriver(f, `birth_of() { case "$1" in *"/relocated-gate-root"*) printf '1769877118\\n' ;; *) printf '0\\n' ;; esac; }`), clone],
+		{ cwd: clone, env: { ...f.env, GIT_CEILING_DIRECTORIES: f.work, OMP_KIT_GATE_WORK_ROOT: fallback }, floor_s: 60 });
+	const relocatedOut = decode(relocated.stdout).trim();
+	expect(relocated.rc, decode(relocated.stderr)).toBe(0);
+	expect(relocatedOut.startsWith(fallback + "/")).toBe(true);
+	expect(existsSync(join(relocatedOut, ".owner"))).toBe(true);
+	expect(existsSync(join(relocatedOut, "tree"))).toBe(true);
+	// Nothing was staged in the checkout that cannot host it.
+	expect(existsSync(join(clone, "var/agent-tmp")) ? readdirSync(join(clone, "var/agent-tmp")) : []).toHaveLength(0);
+
+	// Planted: when the fallback reports no birthtime either, the stager refuses and names both paths.
+	const refused = runFixture(["sh", stagerDriver(f, `birth_of() { printf '0\\n'; }`), clone],
+		{ cwd: clone, env: { ...f.env, GIT_CEILING_DIRECTORIES: f.work, OMP_KIT_GATE_WORK_ROOT: fallback }, floor_s: 60 });
+	const refusedErr = decode(refused.stderr);
+	expect(refused.rc).not.toBe(0);
+	expect(refusedErr).toContain("MOUNT_NOT_LOCAL");
+	expect(refusedErr).toContain(clone);
+	expect(refusedErr).toContain(fallback);
+}, fixtureDeadlineS(120) * 1_000);

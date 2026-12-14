@@ -3,6 +3,11 @@
 # The gate is always executed from the exact commit archive, never the working tree.
 set -eu
 ROOT=$(git rev-parse --show-toplevel)
+# ARCHIVECTX1 (ompkit-izc9m): every member below runs from an archive that may be staged outside the
+# repository (BIRTHTIME1 relocates it off an ovnfs checkout, whose mount reports no directory birthtime).
+# A helper that discovers the repository by walking up from its own script path then reaches nothing and
+# every `git diff` fails with "Could not access <base>". Export the root once so those helpers have it.
+export FRESH_GATE_REPO="$ROOT"
 # Git supplies repository selectors to hooks. ROOT is resolved first; fixture
 # processes below must not inherit those selectors or config overrides.
 for name in $(env | cut -d= -f1); do
@@ -41,10 +46,38 @@ esac
 # Each extract lives inside a reaper-owned dir (ompkit-fp72.40): the name carries this shell's pid
 # and .owner records it, so a gate killed by SIGKILL (which skips the trap) leaves a dir the scratch
 # reaper takes once this pid is dead, instead of an ownerless tree held for 72 h.
-owned_dir() {
+# BIRTHTIME1 (ompkit-2blle): the archive is where the tests run and where their TMPDIR points, and the
+# mutation engine refuses a directory whose birthtime is 0n as UNSAFE_PATH (src/mutations.ts:57,155).
+# An ovnfs checkout is an NFS4 mount that reports 0n for every path, so an archive inside it makes every
+# push from a seat's own checkout RED on tests that pass on APFS - measured 2026-12-14: the verdict
+# self-test reads pass=62 fail=10 inside the mount and pass=71 fail=1 on APFS at the same commit.
+# The capability is probed, not assumed from a filesystem name; unknown stat support keeps the old
+# behaviour. FRESH_GATE_REPO above keeps every member's git access working from the new location.
+birth_of() { stat -f %B "$1" 2>/dev/null || stat -c %W "$1" 2>/dev/null || printf '\n'; }
+# The parent this run stages under: the repo's own var/agent-tmp, or the canonical fallback when the repo's
+# filesystem cannot report a birthtime. Both the stager and the start-up sweep ask this one question.
+gate_work_parent() {
+	parent="$ROOT/var/agent-tmp"
+	birth=$(birth_of "$ROOT")
+	if [ -n "$birth" ] && [ "$birth" = 0 ]; then
+		# WORKROOTLEAK1: the same canonical fallback the fresh gate uses, so the reaper sees one root.
+		parent=${OMP_KIT_GATE_WORK_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/omp-kit/gate-work}
+		(umask 077; mkdir -p "$parent") 2>/dev/null || return 1
+		# A fallback that cannot report a birthtime either would stage the archive somewhere the tests still
+		# refuse to run; say so instead of repeating the original RED with no diagnostic.
+		fbirth=$(birth_of "$parent")
+		if [ -n "$fbirth" ] && [ "$fbirth" = 0 ]; then
+			printf 'pre-push-gate: MOUNT_NOT_LOCAL neither %s nor %s can host the archive (both report no directory birthtime); move the checkout to local disk or set OMP_KIT_GATE_WORK_ROOT\n' "$ROOT" "$parent" >&2
+			return 1
+		fi
+	fi
 	# A fresh clone has no var/ (it is gitignored); every clone's first gate run must create the scratch root.
-	mkdir -p "$ROOT/var/agent-tmp" || return 1
-	dir=$(mktemp -d "$ROOT/var/agent-tmp/$1.$$.XXXXXX") || return 1
+	mkdir -p "$parent" || return 1
+	printf '%s\n' "$parent"
+}
+owned_dir() {
+	parent=$(gate_work_parent) || return 1
+	dir=$(mktemp -d "$parent/$1.$$.XXXXXX") || return 1 # tempsafe: the archive must be created on the filesystem the gate will run in, and kitlib scratch has a fixed root; the name carries this shell's pid so .owner is attributable
 	start=$(ps -p $$ -o lstart= 2>/dev/null | sed 's/^ *//;s/ *$//')
 	created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	if [ -n "$start" ]; then
@@ -296,12 +329,13 @@ held() {
 	)
 	[ "$res" != "rc=1" ]
 }
+# The archive may sit in the repo's var/agent-tmp or in the relocated gate root (BIRTHTIME1); a run killed with
+# SIGKILL leaves its extract in whichever one it used, so both are swept. The same naming class and the same
+# owner proof apply, so the reaper's contract does not change with the location. One parent per call keeps the
+# globbing shellcheck-clean instead of building a path list through a pipeline.
 # shellcheck disable=SC2329,SC2317
-sweep_dead_extracts() {
-	boot=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9]*\),.*/\1/p')
-	[ -n "$boot" ] || boot=$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)
-	[ -n "$boot" ] || boot=0
-	for dir in "$ROOT"/var/agent-tmp/pre-push-gate.* "$ROOT"/var/agent-tmp/pre-push-gate-base.* "$ROOT"/var/agent-tmp/fresh-gate.*; do
+sweep_parent() {
+	for dir in "$1"/pre-push-gate.* "$1"/pre-push-gate-base.* "$1"/pre-push-gate-tag.* "$1"/fresh-gate.*; do
 		if [ ! -d "$dir" ] || [ -L "$dir" ]; then continue; fi
 		name=${dir##*/}
 		label=${name%%.*}
@@ -337,6 +371,17 @@ sweep_dead_extracts() {
 		find "$dir" -depth -type d -empty -delete 2>/dev/null || :
 		printf 'gate-sweep: removed extract %s (%s KiB): owner pid %s is gone and no process holds it\n' "$dir" "${kib:-?}" "$pid" >&2
 	done
+}
+# shellcheck disable=SC2329,SC2317
+sweep_dead_extracts() {
+	boot=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9]*\),.*/\1/p')
+	[ -n "$boot" ] || boot=$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)
+	[ -n "$boot" ] || boot=0
+	sweep_parent "$ROOT/var/agent-tmp"
+	extra_parent=$(gate_work_parent 2>/dev/null) || extra_parent=
+	if [ -n "$extra_parent" ] && [ "$extra_parent" != "$ROOT/var/agent-tmp" ]; then
+		sweep_parent "$extra_parent"
+	fi
 }
 trap cleanup EXIT
 trap 'on_signal 129' HUP
@@ -506,10 +551,15 @@ else
 		exit "$rc"
 	fi
 fi
+# ARCHIVECTX1 (ompkit-izc9m): this member may run the BASE archive's copy of the helper, which predates any
+# argument the candidate adds - so the repository is given by environment instead, which git honours whatever
+# the script's own cwd or default is. Scoped to this call; the rest of the chain keeps its clean GIT_*.
 if [ -n "${base_ref:-}" ]; then
-	PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --base "$base_ref" --head "$local_sha"
+	GIT_DIR="$ROOT/.git" GIT_WORK_TREE="$ROOT" \
+		PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --base "$base_ref" --head "$local_sha"
 else
-	PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --head "$local_sha"
+	GIT_DIR="$ROOT/.git" GIT_WORK_TREE="$ROOT" \
+		PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --head "$local_sha"
 fi
 # Base owns policy and the bounded bootstrap; its required contracts must remain present.
 # Candidate PASS is mandatory, so GATE2's extra base execution cannot change admission.
