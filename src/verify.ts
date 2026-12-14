@@ -433,7 +433,7 @@ export function judge(expected: string, rc: number | null, out: string): { pass:
 	const vacuous = vacuousSummary(out);
 	return vacuous === null ? verdict : { pass: false, detail: `VACUOUS_PASS: ${vacuous}` };
 }
-function judgeExpectation(expected: string, rc: number | null, out: string): { pass: boolean; detail: string } {
+export function judgeExpectation(expected: string, rc: number | null, out: string): { pass: boolean; detail: string } {
 	const e = expected.trim();
 	if (rc === null || !Number.isInteger(rc) || rc < 0) return { pass: false, detail: `process did not complete with an exit status: ${rc}` };
 	let m: RegExpExecArray | null;
@@ -455,7 +455,12 @@ function judgeExpectation(expected: string, rc: number | null, out: string): { p
 		return false;
 	});
 	// Expected failures name their status as well as their output.
-	if ((m = /^(?:rc|exit)\s+(\d+)\s+and\s+((?:prints|contains)\s+.+)$/i.exec(e))) {
+	// VERIFYEXPECTCOMMA1: `rc 0, prints X` is the spelling bead authors actually write (41 boxes in
+	// one tracker's export use it, against 5 for the `and` form), and bead-lint admits it. Without
+	// this separator it matched no branch and fell through to the literal-needle judge, so the box
+	// reported `output lacks "rc 0, prints X"` while the same detail recorded the child's rc 0 and
+	// that exact text. The comma and `and` are the same separator; the predicate is unchanged.
+	if ((m = /^(?:rc|exit)\s+(\d+)\s*(?:,|\band\b)\s*((?:prints|contains)\s+.+)$/i.exec(e))) {
 		if (rc !== Number(m[1])) return { pass: false, detail: `rc ${rc}, expected ${m[1]}` };
 		const output = judgeExpectation(m[2]!, 0, out);
 		return { pass: output.pass, detail: `rc ${rc}; ${output.detail}` };
