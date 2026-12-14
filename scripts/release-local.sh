@@ -565,6 +565,79 @@ verify_release_tag() {
 		die "remote v$VERSION does not name $SOURCE"
 }
 
+# ------------------------------------------------------------------------------------ DRAFTRESUME1 (ompkit-00wac) helpers
+# DRAFTRESUME1: the signed bytes a draft is built from must outlive the run that made them, so an interrupted
+# upload is completed by uploading only the missing assets instead of rebuilding. v0.2.200 stranded as a
+# two-asset draft (release-index.json + SHA256SUMS only) with no local bytes anywhere, precisely because the
+# single create call carrying every asset either fully succeeded or left a partial draft nobody could finish.
+# The checkpoint below is written BEFORE the draft exists, and the resume plan uploads per asset.
+release_checkpoint_dir() {
+	printf '%s/omp-kit-release-checkpoint/v%s-%s\n' "${XDG_STATE_HOME:-${HOME:-}/.local/state}/omp-kit" "$VERSION" "$SOURCE"
+}
+release_checkpoint_write() {
+	local dir; dir="$(release_checkpoint_dir)" || return 1
+	mkdir -p "$dir" || return 1
+	cp "$DIST"/* "$dir/" || return 1
+	printf '%s\n' "$SOURCE" >"$dir/.source" || return 1
+	printf '%s\n' "$dir"
+}
+# DRAFTRESUME1 stale-source refusal: printed and refused when a resumed draft's source is no longer the tip of
+# origin/main. The resume path runs before the candidate scan and skips the verdict, hosted-CI and
+# product-bead-floor checks, so a draft whose source has moved would publish bytes that predate every commit
+# landed since, with no re-qualification at all. Measured 2026-12-14 on v0.2.200: its tag named 4abfae9159
+# while origin/main was ff5cfe2e, and `autocut.sh plan` returned "planned: resume draft v0.2.200, kept by an
+# earlier run with its tag on origin/main". Only that draft being incomplete stopped the publish. Returns 0 when
+# the source is still the tip; otherwise prints the refusal and returns 1.
+draft_source_check() {
+	[ "$1" = "$2" ] && return 0
+	printf 'STALE_DRAFT_SOURCE: draft v%s was cut from %s, but origin/main is now %s; resuming it would publish bytes that predate every commit landed since, and the resume path skips the verdict, hosted-CI and product-bead-floor checks. Cut a new version instead of resuming this draft.\n' \
+		"$VERSION" "$1" "$2"
+	return 1
+}
+
+# PLAN <draft.json> <checkpoint-dir>: one line per expected asset naming the action, or a named refusal.
+#   skip <name>    the draft already holds these exact bytes (digest matches the checkpoint)
+#   upload <name>  the draft does not hold it and the checkpoint does
+# Refuses when a draft asset disagrees with the checkpoint (stale bytes must never be completed over), when a
+# name is ambiguous, and when an asset is in neither - that last one is the v0.2.200 shape: nothing to upload
+# from, which is a rebuild and never a resume.
+draft_resume_plan() {
+	python3 - "$1" "$2" "$VERSION" <<'PY'
+import hashlib, json, os, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+checkpoint, version = sys.argv[2], sys.argv[3]
+if doc.get("tagName") != "v" + version or doc.get("isDraft") is not True:
+    raise SystemExit("draft tag or state differs")
+names = ["SHA256SUMS", "release-index.json"] + [
+    f"omp-kit-v{version}-{p}.tar.gz" for p in ("darwin-arm64-none", "linux-arm64-gnu", "linux-x64-gnu")]
+by_name = {}
+for asset in doc.get("assets", []):
+    by_name.setdefault(asset.get("name"), []).append(asset.get("digest", ""))
+for name in names:
+    present = by_name.get(name, [])
+    if len(present) > 1:
+        raise SystemExit(f"AMBIGUOUS {name}: {len(present)} draft assets share this name")
+    local = os.path.join(checkpoint, name)
+    have_local = os.path.isfile(local)
+    if not present:
+        # Nothing in the draft and nothing to upload from: this is the v0.2.200 shape, and a rebuild is the only
+        # honest answer. Never silently reported as a skip.
+        if not have_local:
+            raise SystemExit(f"CHECKPOINT_MISSING {name}: no local bytes to upload; this draft needs a rebuild, not a resume")
+        print(f"upload {name}")
+        continue
+    # Present in the draft. When the checkpoint holds the bytes we compare, so stale bytes can never be completed
+    # over; when it does not, the download-and-verify stage that follows still proves the draft self-consistent,
+    # so a complete draft stays resumable without a checkpoint (the pre-DRAFTRESUME1 behaviour).
+    if have_local:
+        want = "sha256:" + hashlib.sha256(open(local, "rb").read()).hexdigest()
+        if present[0] != want:
+            raise SystemExit(f"DIGEST_MISMATCH {name}: draft has {present[0] or 'no digest'}, checkpoint has {want}")
+    print(f"skip {name}")
+PY
+}
+# ------------------------------------------------------------------------------------ end DRAFTRESUME1 helpers
+
 # ---------------------------------------------------------------------------------------------- 1. preflight
 # Advance-only bypasses all prepare/build/sign/publish/verify/install stages.
 if [ "$ADVANCE_ONLY" = 0 ]; then
@@ -645,13 +718,25 @@ else
 fi
 if [ "${RESUME_FROM_TAG:-0}" = 1 ]; then
 	verify_release_tag
+	# DRAFTRESUME1: adopting an existing tag means publishing that tag's source. If origin/main has moved past
+	# it, this flow publishes artifacts that predate every commit landed since, while running the availability,
+	# CI and product-bead checks against a tree that is no longer the tip - and it is the flow a
+	# `--resume-from-draft --source <sha>` run actually takes (release-local.sh:176-181 converts it to
+	# RESUME_FROM_TAG=1), so a check placed only in the resume block never runs here. Measured on v0.2.200: its
+	# tag names 4abfae9159 while origin/main was ff5cfe2e. Refuse before any remote write.
+	bounded 120 git -C "$ROOT" fetch --quiet origin main ||
+		die "cannot fetch origin/main to check the adopted tag's source; retry: release-local --resume-from-tag --version $VERSION --source $SOURCE"
+	main_tip="$(bounded 60 git -C "$ROOT" rev-parse origin/main)" ||
+		die "cannot resolve origin/main to check the adopted tag's source; retry: release-local --resume-from-tag --version $VERSION --source $SOURCE"
+	adopted_refusal="$(draft_source_check "$SOURCE" "$main_tip")" ||
+		die "$adopted_refusal"
 else
 	if grep -q "refs/tags/v$VERSION\$" <<<"$remote_tags"; then die "tag v$VERSION already exists on origin; never re-tag a version"; fi
 fi
 bounded 120 gh api --paginate --slurp "repos/$REPO/releases?per_page=100" >"$WORK/releases.json" || die "listing releases failed"
 cadence="$(bounded 30 sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" cadence "${HOTFIX_DECISION:-}" "$WORK/releases.json")" || die "$cadence"
 [ -z "$cadence" ] || say "$cadence"
-BASE_TAG="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" releases "$VERSION" "$WORK/releases.json")" ||
+BASE_TAG="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" releases "$VERSION" "$WORK/releases.json" "$SOURCE" "${RESUME_FROM_TAG:-0}")" ||
 	die "release availability preflight failed"
 EMERGENCY_REPO=''
 [ "${EMERGENCY:-0}" = 0 ] || EMERGENCY_REPO=$REPO
@@ -1352,33 +1437,83 @@ fi
 # The gate below is a local python check through a heredoc, exactly like receipt(). The refusal stays off
 # the heredoc's own command line: pysafe requires single-segment heredoc command ownership, and bounded
 # would reattach the step's stdin to /dev/null and starve the heredoc into a vacuous pass.
-if python3 - "$WORK/draft.json" "$VERSION" <<'PY'
-import json, re, sys
-doc = json.load(open(sys.argv[1], encoding="utf-8"))
-version = sys.argv[2]
-required = ["SHA256SUMS", "release-index.json"] + [
-    f"omp-kit-v{version}-{platform}.tar.gz"
-    for platform in ("darwin-arm64-none", "linux-arm64-gnu", "linux-x64-gnu")]
-if doc.get("tagName") != "v" + version or doc.get("isDraft") is not True:
-    raise SystemExit("draft tag or state differs")
-assets = doc.get("assets", [])
-for name in required:
-    matches = [asset for asset in assets if asset.get("name") == name]
-    if len(matches) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", matches[0].get("digest", "")):
-        raise SystemExit(f"missing or ambiguous draft asset digest: {name}")
-PY
-then
-	:
-else
-	die "v$VERSION is not a resumable draft (it must stay a draft whose tag and five assets match); retry: $resume"
+# DRAFTRESUME1: a resume completes a partial draft instead of demanding it already be complete. The plan names
+# each asset's action from the checkpointed signed bytes; a present asset that disagrees with the checkpoint
+# refuses (stale bytes are never completed over), and an asset held by neither is the v0.2.200 shape and names
+# a rebuild rather than pretending to resume.
+# DRAFTRESUME1: refuse before any remote write when the draft's source has moved. This is the check the resume
+# path skipped entirely: it runs before the candidate scan, so nothing here has compared the draft to main.
+bounded 120 git -C "$ROOT" fetch --quiet origin main ||
+	die "cannot fetch origin/main to check the draft source; retry: $resume"
+main_tip="$(bounded 60 git -C "$ROOT" rev-parse origin/main)" ||
+	die "cannot resolve origin/main to check the draft source; retry: $resume"
+source_refusal="$(draft_source_check "$SOURCE" "$main_tip")" ||
+	die "$source_refusal"
+checkpoint="$(release_checkpoint_dir)"
+# DRAFTRESUME1: a resume is the seat's own recovery, so the checkpoint's recorded source is the authority.
+# OMP_KIT_RELEASE_EXPECTED_SOURCE is exported by autocut (scripts/autocut.sh:190, :235) for the cut it launched;
+# letting it outrank the checkpoint would let another process change this seat's verdict, so a disagreement
+# refuses naming both rather than silently preferring either.
+if [ -n "${OMP_KIT_RELEASE_EXPECTED_SOURCE:-}" ]; then
+	checkpoint_source="$(cat "$checkpoint/.source" 2>/dev/null || true)"
+	[ "$checkpoint_source" = "$OMP_KIT_RELEASE_EXPECTED_SOURCE" ] ||
+		die "OMP_KIT_RELEASE_EXPECTED_SOURCE names $OMP_KIT_RELEASE_EXPECTED_SOURCE but this checkpoint was written for ${checkpoint_source:-<no recorded source>}; a resume follows the checkpoint, never another process's variable; retry: $resume"
 fi
+plan="$(draft_resume_plan "$WORK/draft.json" "$checkpoint" 2>&1)" ||
+	die "v$VERSION is not a resumable draft: $(printf '%s\n' "$plan" | tail -n 1); retry: $resume"
+# DRAFTRESUME1 box [d] ORDERING: prove every asset the draft NAMES but this run cannot supply from its checkpoint
+# is actually obtainable BEFORE the upload loop writes anything. Without this, a mixed plan - one asset uploadable
+# from the checkpoint, another named by the draft but served nowhere - uploads first and refuses second, and the
+# refusal's claim that nothing was written remotely would be false. Reading a served asset is not a write, so the
+# refusal below is genuinely before the first remote write on this path.
+named_unheld=()
+while read -r action name; do
+	[ "$action" = skip ] || continue
+	[ -f "$checkpoint/$name" ] && continue
+	named_unheld+=("$name")
+done <<<"$plan"
+if [ "${#named_unheld[@]}" -gt 0 ]; then
+	pre="$WORK/preflight"
+	mkdir -p "$pre"
+	for name in "${named_unheld[@]}"; do
+		bounded 300 gh release download "v$VERSION" --repo "$REPO" --dir "$pre" --pattern "$name" >/dev/null 2>&1 || true
+		[ -f "$pre/$name" ] || die "REBUILD_OR_ABORT $name: the draft names it but its bytes exist nowhere - not served by the draft and not held by the checkpoint at $checkpoint - so no resume can complete v$VERSION. Nothing was written remotely by this run and the tag is untouched, so the version is still re-cuttable: cut a new version instead of resuming. retry: $resume"
+	done
+fi
+# Collect the upload list before any bounded call: bounded reattaches stdin to /dev/null, so a read loop must
+# finish first or the second asset would be silently skipped.
+uploads=()
+while read -r action name; do
+	[ "$action" = upload ] && uploads+=("$name")
+done <<<"$plan"
+for name in ${uploads[@]+"${uploads[@]}"}; do
+	bounded 1800 gh release upload "v$VERSION" "$checkpoint/$name" --repo "$REPO" ||
+		die "draft asset upload failed for $name; the checkpoint at $checkpoint holds it; retry: $resume"
+done
+say "resume uploaded ${#uploads[@]} missing asset(s) from $checkpoint"
+# Read the draft back after uploading: another process could publish or replace the row between the plan and
+# the upload, and a resume must never continue from a row it did not just re-verify.
+bounded 120 gh release view "v$VERSION" --repo "$REPO" --json tagName,isDraft,assets >"$WORK/draft.after.json" ||
+	die "draft readback after upload failed; retry: $resume"
+plan="$(draft_resume_plan "$WORK/draft.after.json" "$checkpoint" 2>&1)" ||
+	die "v$VERSION is not a resumable draft after upload: $(printf '%s\n' "$plan" | tail -n 1); retry: $resume"
+! printf '%s\n' "$plan" | grep -q -v '^skip ' ||
+	die "draft still reports a non-skip action after upload; retry: $resume"
 DIST="$WORK/dist"
 mkdir -p "$DIST"
+# DRAFTRESUME1 box [d]: a draft that NAMES an asset whose bytes exist nowhere - not served by the draft, not held
+# by the checkpoint - is the v0.2.200 shape one step later: the row claims bytes nobody holds, so no resume can
+# ever complete it. That is a REBUILD_OR_ABORT naming the exact asset, refused before the later upload stage and
+# with the tag left exactly as it is, so the version stays re-cuttable. A read-back failure for an asset the
+# checkpoint DOES hold is a transport error and says so separately, so a flaky download is never called a rebuild.
 bounded 600 gh release download "v$VERSION" --repo "$REPO" --dir "$DIST" \
-	--pattern SHA256SUMS --pattern release-index.json --pattern "omp-kit-v$VERSION-*.tar.gz" ||
-	die "draft download failed; retry: $resume"
+	--pattern SHA256SUMS --pattern release-index.json --pattern "omp-kit-v$VERSION-*.tar.gz" || true
 for name in SHA256SUMS release-index.json "omp-kit-v$VERSION-darwin-arm64-none.tar.gz" "omp-kit-v$VERSION-linux-arm64-gnu.tar.gz" "omp-kit-v$VERSION-linux-x64-gnu.tar.gz"; do
-	[ -f "$DIST/$name" ] || die "draft download is missing $name; retry: $resume"
+	[ -f "$DIST/$name" ] && continue
+	if [ -f "$checkpoint/$name" ]; then
+		die "draft asset $name could not be read back from the draft although the checkpoint at $checkpoint holds it; that is a transport failure, not a rebuild; retry: $resume"
+	fi
+	die "REBUILD_OR_ABORT $name: the draft names it but its bytes exist nowhere - neither served by the draft nor held by the checkpoint at $checkpoint - so no resume can complete v$VERSION. Nothing was written remotely and the tag is untouched, so the version is still re-cuttable: cut a new version instead of resuming. retry: $resume"
 done
 (cd "$DIST" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "draft SHA256SUMS check failed: the draft is not the signed bytes; retry: $resume"
 [ "$(jq -er --arg v "$VERSION" 'select(.schema_version == 1 and .version == $v and .source_tag == ("v" + $v)) | .version' "$DIST/release-index.json")" = "$VERSION" ] ||
@@ -1434,9 +1569,43 @@ fi
 if [ -n "$EMERGENCY_MARKER" ]; then
 	printf '\n\n%s\n' "$EMERGENCY_MARKER" >>"$WORK/release-notes.md"
 fi
-bounded 1800 gh release create "v$VERSION" --repo "$REPO" --verify-tag --draft --title "v$VERSION" \
-	--notes-file "$WORK/release-notes.md" "$DIST"/* ||
+# DRAFTRESUME1: the draft body records the exact source it was built from, so the availability preflight can
+# tell this run's own draft from another process's draft for the same tag. It is the one machine-readable line
+# the resume path and release-preflight agree on.
+printf '\n\nRelease-Source: %s\n' "$SOURCE" >>"$WORK/release-notes.md"
+# DRAFTRESUME1: checkpoint the signed bytes before the draft exists, so an upload that dies on the first large
+# asset leaves a version that can be finished rather than rebuilt. A checkpoint failure refuses the draft: a
+# draft with no recoverable bytes is exactly the state this bead exists to remove.
+# DRAFTRESUME1 (review finding 3, both halves): a tag that already carries a draft must never get a SECOND draft
+# row, and the refusal must precede the checkpoint write. The availability preflight now admits this run's own
+# draft by tag binding, so a --source run that adopted the tag reaches this stage with a draft already present;
+# before the guard it went on to release create and produced two drafts for one tag. The ordering matters for a
+# second reason the first version of this guard got wrong: release_checkpoint_write copies DIST into the
+# checkpoint directory keyed by version-and-source, so refusing after it would overwrite the bytes the EXISTING
+# draft was built from and leave that draft unresumable with DIGEST_MISMATCH - the stranded version this bead
+# exists to remove. Reading rows is not a write and neither is refusing, so both stay above the copy.
+# The rows the availability preflight already fetched are the authority, not a second remote read: WORK/releases.json
+# holds every row the preflight just judged, so counting a draft row there costs nothing and cannot disagree with it.
+draft_rows=0
+if [ -s "$WORK/releases.json" ]; then
+	draft_rows="$(jq -r --arg t "v$VERSION" '[.[][] | select(.tag_name == $t and .draft == true)] | length' "$WORK/releases.json" 2>/dev/null)" || draft_rows=0
+fi
+[ "${draft_rows:-0}" -gt 0 ] &&
+	die "DRAFT_EXISTS: v$VERSION already has a draft; resume it with release-local --resume-from-draft --version $VERSION (no --source) instead of creating a second one"
+checkpoint="$(release_checkpoint_write)" ||
+	die "cannot checkpoint the signed bytes at $(release_checkpoint_dir); refusing to create a draft that could not be resumed"
+say "checkpointed the signed bytes at $checkpoint"
+bounded 600 gh release create "v$VERSION" --repo "$REPO" --verify-tag --draft --title "v$VERSION" \
+	--notes-file "$WORK/release-notes.md" ||
 	die "draft creation failed (tag v$VERSION exists); if no draft exists, retry: release-local --resume-from-draft --version $VERSION --source $SOURCE; otherwise resume without --source"
+# DRAFTRESUME1: upload one asset per call. A single call carrying all five either lands them all or leaves a
+# partial draft whose failure names no asset; per-asset upload names the exact asset that failed and leaves the
+# rest in place, which the resume path then completes from the checkpoint.
+for file in "$DIST"/*; do
+	name="$(basename "$file")"
+	bounded 1800 gh release upload "v$VERSION" "$file" --repo "$REPO" ||
+		die "draft asset upload failed for $name; the checkpoint at $checkpoint holds the signed bytes; retry: release-local --resume-from-draft --version $VERSION --source $SOURCE"
+done
 substep draft.digest-readback
 bounded 120 gh release view "v$VERSION" --repo "$REPO" --json isDraft,assets >"$WORK/draft.json" || die "draft readback failed"
 [ "$(jq -r .isDraft "$WORK/draft.json")" = true ] || die "v$VERSION is not a draft"
