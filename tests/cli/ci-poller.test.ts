@@ -279,7 +279,11 @@ test("all-stale ci status is unavailable and exits nonzero", () => {
 });
 
 test("all-stale ci status refuses an old successful poll without backoff in JSON and human output", () => {
-	const staleAt = new Date(Date.now() - STALE_AFTER_MS - 1).toISOString();
+	// CIOK1 (ompkit-o3da.1) box [b] plant: the same run with the stale predicate removed. Only the freshness of the same
+	// entry changes, so if the UNAVAILABLE exit came from anything but staleness the assertion below would still pass and
+	// would be measuring nothing. Test-only: the CLI reads no environment switch and production behavior is unchanged.
+	const planted = process.env.OMP_KIT_CIOK1_REPLAY === "plant";
+	const staleAt = new Date(Date.now() - (planted ? 0 : STALE_AFTER_MS + 1)).toISOString();
 	const cache: CiCacheFile = { version: 1, repos: { "o/stale-success": { etag: null,
 		fetched_at: staleAt, last_checked_at: staleAt, source: "poll:200", backoff_until_ms: null,
 		runs: [{ id: 8, name: "CI", branch: "main", sha: "abc", status: "completed", conclusion: "success",
