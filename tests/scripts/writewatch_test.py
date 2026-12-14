@@ -219,6 +219,39 @@ def check_producer_and_readers(root: Path) -> None:
     assert burst_run.returncode == 0, burst_run.stderr[-300:]
     assert burst_status["recorded"] == 3 and burst_status["omitted"] == 0, burst_status
 
+    # SINKGAP1: a burst past the queued-output cap is a receipt gap, never a silent loss.
+    sink = root / "sink"
+    sink_events = root / "sink-events"
+    sink_events.mkdir()
+    sink_fake = root / "sink-fswatch"
+    sink_fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import os, sys, time\n"
+        "roots = [a for a in sys.argv[1:] if not a.startswith('--') and a != '-']\n"
+        "for i in range(60):\n"
+        "    target = os.path.join(roots[0], 'sink-%02d.txt' % i)\n"
+        "    open(target, 'w').write('x')\n"
+        "    sys.stdout.write(target + ' Created' + chr(0))\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(60)\n",
+    )
+    sink_fake.chmod(0o755)
+    sink_run = __import__("subprocess").run(
+        [sys.executable, "-B", str(SCRIPTS / "writewatch.py"), "--state", str(sink), "run",
+         "--fswatch", str(sink_fake), "--root", str(sink_events), "--budget", "2", "--grace", "1",
+         "--sink-queue-bytes", "64"],
+        stdin=__import__("subprocess").DEVNULL, capture_output=True, timeout=60)
+    sink_status = watch.coverage(sink, dt.datetime.now(dt.timezone.utc))
+    assert sink_run.returncode == 0, sink_run.stderr[-300:]
+    assert "SINK_DROPPED" in sink_status["gaps"], sink_status
+    # The session has ended by the time it is read, so the ladder reports STALE; the point is the
+    # gap is visible at all, and the 60 frames that never arrived are not counted as zero loss.
+    assert sink_status["state"] in ("STALE", "DEGRADED"), sink_status
+    assert sink_status["recorded"] < 60, sink_status
+
+    # The control: an unforced queue reports no sink gap.
+    assert not [g for g in burst_status["gaps"] if g.startswith("SINK_")], burst_status
+
     # Complete records before an oversized unterminated tail are still recorded, with one discard.
     over = root / "oversize"
     over_events = root / "oversize-events"
