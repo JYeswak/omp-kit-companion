@@ -29,7 +29,11 @@
 #                 is derived from a fresh clone of hosted main, reproduced independently at the published
 #                 source, and landed with `omp-kit land --exact-parent` (NEXTVERAUTO1); it is reported separately.
 #
-# Usage: scripts/release-local.sh [--version X.Y.Z | --next] [--source SHA] [--dry-run] [--install | --no-install [--wake-installer]] [--hotfix-decision J-YYYY-MM-DD-NN] [--emergency-cut] [--caller-commit-next-version]
+# Usage: scripts/release-local.sh [--version X.Y.Z | --next] [--source SHA] [--dry-run] [--install | --no-install [--wake-installer]] [--hotfix-decision J-YYYY-MM-DD-NN] [--emergency-cut] [--caller-commit-next-version] [--prepare-only --handoff DIR] [--handoff DIR]
+# RELEASEPREP1: --prepare-only stages the unsigned packages, release notes and both rule proofs into an owned private
+# handoff directory while hosted CI and the main-role suite are still running, then exits BEFORE sign/tag/draft/install
+# and never unlocks the keychain. A normal run given --handoff rechecks CI and the main-role PASS, then consumes those
+# exact bytes only when every identity and digest still matches; anything changed or unreadable falls back to the cold build.
 # --wake-installer requests an existing configured kit-update wake after verified publication. The updater still owns install and its timer is the fallback.
 # Resume only the next-version advance of a published release: --advance-only --fresh-main --version X.Y.Z
 # Resume a release stranded after its draft (tag and draft exist, attest failed):
@@ -117,6 +121,11 @@ say() { echo "== $*"; }
 
 DRY_RUN=0
 ADVANCE_ONLY=0
+PREPARE_ONLY=0
+HANDOFF_DIR=''
+CI_STATE=green
+VERDICT_STATE=pass
+USED_HANDOFF=0
 FRESH_MAIN=0
 RESUME_FROM_DRAFT=0
 RESUME_FROM_TAG=0
@@ -141,6 +150,8 @@ while [ "$#" -gt 0 ]; do
 		--resume-from-draft) RESUME_FROM_DRAFT=1; shift ;;
 		--caller-commit-next-version) CALLER_COMMIT_NEXT_VERSION=1; shift ;;
 		--emergency-cut) EMERGENCY=1; shift ;;
+		--prepare-only) PREPARE_ONLY=1; shift ;;
+		--handoff) HANDOFF_DIR="${2:-}"; shift 2 ;;
 		--version) VERSION="${2:-}"; shift 2 ;;
 		--hotfix-decision)
 			sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" hotfix_decision "${2:-}" || exit 2
@@ -167,6 +178,12 @@ if [ "$ADVANCE_ONLY" = 1 ]; then
 		{ echo "release-local: use release-local --advance-only --version X.Y.Z without --next, --source or --dry-run" >&2; exit 2; }
 	[ -z "$HOTFIX_DECISION" ] || { echo "release-local: --hotfix-decision applies to publishing, not --advance-only" >&2; exit 2; }
 	[ "$EMERGENCY" = 0 ] || { echo "release-local: --emergency-cut applies to publishing, not --advance-only" >&2; exit 2; }
+fi
+if [ "$PREPARE_ONLY" = 1 ]; then
+	{ [ "$ADVANCE_ONLY" = 0 ] && [ "$RESUME_FROM_DRAFT" = 0 ] && [ "$CALLER_COMMIT_NEXT_VERSION" = 0 ] && [ "$DRY_RUN" = 0 ] && [ -n "$HANDOFF_DIR" ]; } ||
+		{ echo "release-local: --prepare-only needs --handoff DIR and cannot combine with --advance-only, --resume-from-draft, --caller-commit-next-version or --dry-run" >&2; exit 2; }
+elif [ -n "$HANDOFF_DIR" ] && [ "$ADVANCE_ONLY" = 1 ]; then
+	echo "release-local: --handoff applies to a publishing or --prepare-only run, not --advance-only" >&2; exit 2
 fi
 [ "$EMERGENCY" = 0 ] || { [ -n "$VERSION" ] && [ "$NEXT" = 0 ] && [ "$DRY_RUN" = 0 ]; } ||
 	{ echo "release-local: --emergency-cut needs the exact --version its permit names, never --next or --dry-run" >&2; exit 2; }
@@ -557,6 +574,75 @@ require_main_verdict() {
 	substep ''
 }
 
+# RELEASEPREP1: one owned private exact-stage handoff. Prepare writes unsigned packages, release notes and both rule
+# proofs beside their identity digests while CI and the main-role suite are still pending; the normal cutter consumes
+# those bytes only after its own CI and verdict gates pass again, and only when every identity and digest still matches.
+HANDOFF_REFUSAL=''
+handoff_sha() { shasum -a 256 "$1" | awk '{print $1}'; }
+handoff_check() {
+	local dir=$1 ident="$1/identity.json" name want got filename
+	for name in release-notes.md rule-gate.json rule-selftest.stdout release-index.json; do
+		want="$(jq -er --arg n "$name" '.files[$n]' "$ident" 2>/dev/null)" || { HANDOFF_REFUSAL="identity lacks a digest for $name"; return 1; }
+		[ -f "$dir/$name" ] || { HANDOFF_REFUSAL="$name is absent"; return 1; }
+		got="$(handoff_sha "$dir/$name")"
+		[ "$got" = "$want" ] || { HANDOFF_REFUSAL="$name digest differs"; return 1; }
+	done
+	[ "$(jq -er '.schema_version' "$ident" 2>/dev/null)" = 1 ] || { HANDOFF_REFUSAL="unknown identity schema"; return 1; }
+	[ "$(jq -er '.source_sha' "$ident")" = "$SOURCE" ] || { HANDOFF_REFUSAL="source sha changed"; return 1; }
+	[ "$(jq -er '.source_tree' "$ident")" = "$source_tree" ] || { HANDOFF_REFUSAL="source tree changed"; return 1; }
+	[ "$(jq -er '.version' "$ident")" = "$VERSION" ] || { HANDOFF_REFUSAL="version changed"; return 1; }
+	[ "$(jq -er '.base_tag' "$ident")" = "$BASE_TAG" ] || { HANDOFF_REFUSAL="base tag changed"; return 1; }
+	[ "$(jq -er '.rule_gate_status' "$ident")" = PASS ] || { HANDOFF_REFUSAL="rule gate is not PASS"; return 1; }
+	[ "$(jq -er '.status' "$dir/rule-gate.json" 2>/dev/null)" = PASS ] || { HANDOFF_REFUSAL="staged rule gate is not PASS"; return 1; }
+	for platform in "${SHIP[@]}"; do
+		filename="$(jq -er --arg p "$platform" '.packages[$p].filename' "$ident" 2>/dev/null)" || { HANDOFF_REFUSAL="$platform package is not named"; return 1; }
+		[ "$filename" = "omp-kit-v$VERSION-$platform.tar.gz" ] || { HANDOFF_REFUSAL="$platform package name differs"; return 1; }
+		[ -f "$dir/$filename" ] || { HANDOFF_REFUSAL="$platform package is absent"; return 1; }
+		want="$(jq -er --arg p "$platform" '.packages[$p].sha256' "$ident")"
+		got="$(handoff_sha "$dir/$filename")"
+		[ "$got" = "$want" ] || { HANDOFF_REFUSAL="$platform package digest differs"; return 1; }
+	done
+	return 0
+}
+handoff_materialize() {
+	mkdir -p "$WORK/unsigned"
+	cp "$HANDOFF_DIR/release-index.json" "$WORK/unsigned/release-index.json"
+	cp "$HANDOFF_DIR/release-notes.md" "$WORK/release-notes.md"
+	cp "$HANDOFF_DIR/rule-gate.json" "$WORK/rule-gate.json"
+	cp "$HANDOFF_DIR/rule-selftest.stdout" "$WORK/rule-selftest.stdout"
+	for platform in "${SHIP[@]}"; do
+		mkdir -p "$WORK/build/$platform"
+		filename="omp-kit-v$VERSION-$platform.tar.gz"
+		cp "$HANDOFF_DIR/$filename" "$WORK/build/$platform/$filename"
+	done
+}
+handoff_write() {
+	mkdir -p "$HANDOFF_DIR" || die "cannot create the handoff directory $HANDOFF_DIR"
+	cp "$WORK/release-notes.md" "$HANDOFF_DIR/release-notes.md" || die "cannot copy release-notes.md into the handoff"
+	cp "$WORK/rule-gate.json" "$HANDOFF_DIR/rule-gate.json" || die "cannot copy rule-gate.json into the handoff"
+	cp "$WORK/rule-selftest.stdout" "$HANDOFF_DIR/rule-selftest.stdout" || die "cannot copy rule-selftest.stdout into the handoff"
+	cp "$WORK/unsigned/release-index.json" "$HANDOFF_DIR/release-index.json" || die "cannot copy release-index.json into the handoff"
+	for platform in "${SHIP[@]}"; do
+		cp "$WORK/build/$platform/omp-kit-v$VERSION-$platform.tar.gz" "$HANDOFF_DIR/" || die "cannot stage the $platform package"
+	done
+	python3 - "$HANDOFF_DIR" "$SOURCE" "$source_tree" "$VERSION" "$BASE_TAG" "$CI_STATE" "$VERDICT_STATE" "${SHIP[@]}" <<'PY'
+import hashlib, json, os, sys
+from pathlib import Path
+handoff = Path(sys.argv[1])
+source, tree, version, base, ci_state, verdict_state = sys.argv[2:8]
+platforms = sys.argv[8:]
+def digest(name):
+    return hashlib.sha256((handoff / name).read_bytes()).hexdigest()
+doc = {"schema_version": 1, "source_sha": source, "source_tree": tree, "version": version,
+       "base_tag": base, "ci_state": ci_state, "verdict_state": verdict_state,
+       "rule_gate_status": json.loads((handoff / "rule-gate.json").read_text())["status"],
+       "files": {n: digest(n) for n in ("release-notes.md", "rule-gate.json", "rule-selftest.stdout", "release-index.json")},
+       "packages": {p: {"filename": "omp-kit-v%s-%s.tar.gz" % (version, p),
+                        "sha256": digest("omp-kit-v%s-%s.tar.gz" % (version, p))} for p in platforms}}
+(handoff / "identity.json").write_text(json.dumps(doc, sort_keys=True, indent=2) + "\n")
+PY
+}
+
 # Shared with the normal post-push readback. Recovery checks before rebuilding
 # and again immediately before creating a draft, so a moved tag never gets assets.
 verify_release_tag() {
@@ -743,8 +829,21 @@ EMERGENCY_REPO=''
 bounded 120 sh "$ROOT/scripts/release-preflight.sh" product_beads "$ROOT" "$BASE_TAG" "$SOURCE" "$EMERGENCY_REPO" ||
 	die "not enough landed product beads for a new release"
 SOURCE="$(git -C "$ROOT" rev-parse "$SOURCE^{commit}")" || die "cannot resolve release source"
-bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" ||
-	die "CI_NOT_GREEN: the release requires successful CI on $SOURCE"
+if [ "$PREPARE_ONLY" = 1 ]; then
+	ci_out=''
+	if ci_out="$(bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" 2>&1)"; then
+		CI_STATE=green
+	else
+		case "$ci_out" in
+			*status=queued*|*status=in_progress*|*status=waiting*|*status=pending*|*status=requested*)
+				CI_STATE=pending; say "prepare-only: hosted CI on $SOURCE is pending ($ci_out)" ;;
+			*) die "CI_NOT_GREEN: the release requires successful CI on $SOURCE ($ci_out)" ;;
+		esac
+	fi
+else
+	bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" ||
+		die "CI_NOT_GREEN: the release requires successful CI on $SOURCE"
+fi
 sh "$ROOT/scripts/release-preflight.sh" version "$ROOT" "$SOURCE" "$VERSION" "$ROOT" ||
 	die "package.json version does not match v$VERSION at $SOURCE"
 MODE="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" signing "$ROOT" "$SOURCE" "$VERSION" "$ROOT" "$DRY_RUN")" ||
@@ -763,7 +862,13 @@ substep ''
 bounded 30 sh "$ROOT/scripts/release-preflight.sh" export "$SRC" "$SOURCE" ||
 	die "source export preflight failed"
 source_tree="$(git -C "$ROOT" rev-parse "$SOURCE^{tree}")" || die "cannot resolve exact source tree"
-require_main_verdict "$source_tree"
+if [ "$PREPARE_ONLY" = 1 ]; then
+	# A preparation never locks the keychain or signs, so it may start while the main-role suite is still running.
+	verdict_probe="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" verdict "$ROOT" "$source_tree" "$SRC" 2>/dev/null || true)"
+	if [ "$verdict_probe" = PASS ]; then VERDICT_STATE=pass; say "prepare-only: main-role verdict $source_tree is PASS"; else VERDICT_STATE=pending; say "prepare-only: main-role verdict $source_tree is pending ($verdict_probe); the cutter rechecks it before sign"; fi
+else
+	require_main_verdict "$source_tree"
+fi
 substep source.spawn-smoke
 bounded 180 bun "$SRC/scripts/spawn-smoke.ts" || die "fresh non-kit native build spawn smoke failed"
 substep ''
@@ -774,6 +879,9 @@ bounded 30 bun run --no-env-file --config=/dev/null "$ROOT/src/cli.ts" \
 	disk-admit --bytes "$((1073741824 * ${#SHIP[@]}))" --path "$WORK" || die "disk admission refused for unsigned packages"
 substep ''
 substep verdict.signing-preflight
+if [ "${PREPARE_ONLY:-0}" = 1 ]; then
+	say "prepare-only: skipping the signing preflight and the keychain; a stage never unlocks the signing keychain"
+else
 
 [ -f "$KEYCHAIN" ] || die "signing keychain $KEYCHAIN not found"
 # The password is read in-process by devid_release.py and never reaches argv, stdout or a log.
@@ -804,9 +912,20 @@ bounded 120 xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" --keyc
 	die "notarytool history failed for keychain profile '$NOTARY_PROFILE'"
 say "identity $SHA1 ($AUTHORITY); notary profile $NOTARY_PROFILE proven"
 substep ''
+fi
 
 # -------------------------------------------------------------------------------------------------- 2. build
 stage build
+if [ -n "${HANDOFF_DIR:-}" ] && [ "${PREPARE_ONLY:-0}" = 0 ]; then
+	if handoff_check "$HANDOFF_DIR"; then
+		handoff_materialize
+		USED_HANDOFF=1
+		say "handoff consumed: $HANDOFF_DIR (byte-identical packages, notes and rule proofs)"
+	else
+		say "handoff refused: $HANDOFF_REFUSAL; using the cold build"
+	fi
+fi
+if [ "${USED_HANDOFF:-0}" != 1 ]; then
 # shellcheck source=scripts/kitlib-proc.sh
 . "$ROOT/scripts/kitlib-proc.sh"
 for platform in "${SHIP[@]}"; do
@@ -840,12 +959,29 @@ with open(work / "unsigned" / "release-index.json", "x", encoding="utf-8") as ou
     out.write(json.dumps({"schema_version": 1, "version": version, "source_tag": "v" + version, "assets": assets},
                          sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n")
 PY
+fi
 for platform in "${SHIP[@]}"; do
 	python3 -I "$SRC/installer/install.py" inspect "$WORK/unsigned/release-index.json" "$VERSION" "$platform" >/dev/null ||
 		die "installer parser refuses the unsigned $platform index entry"
 	python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$WORK/unsigned/release-index.json" \
 		--platform "$platform" --archive-dir "$WORK/build/$platform" >/dev/null || die "$platform archive differs from its index entry"
 done
+
+if [ "$PREPARE_ONLY" = 1 ]; then
+	stage prepare-handoff
+	(cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" \
+		--output "$WORK/release-notes.md") || die "release-notes.sh source failed"
+	bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --gate-json --rules "$SRC/rules" \
+		--cases "$SRC/cases/cases.tsv" >"$WORK/rule-gate.json" 2>"$WORK/rule-gate.stderr" ||
+		die "ttsr-harness --gate-json failed on the release source; refusing release (see $WORK/rule-gate.stderr)"
+	[ "$(jq -er '.status' "$WORK/rule-gate.json")" = PASS ] ||
+		die "ttsr coverage gate FAIL on the release source: $(jq -c '.failures' "$WORK/rule-gate.json")"
+	bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --selftest >"$WORK/rule-selftest.stdout" 2>"$WORK/rule-selftest.stderr" ||
+		die "ttsr-harness --selftest failed on the release source; refusing release (see $WORK/rule-selftest.stderr)"
+	handoff_write
+	say "prepared unsigned handoff at $HANDOFF_DIR (CI $CI_STATE, verdict $VERDICT_STATE); stopping before sign, tag, draft and install"
+	exit 0
+fi
 
 # --------------------------------------------------------------------------------------------------- 3. sign
 stage sign
@@ -908,23 +1044,29 @@ for platform in "${SHIP[@]}"; do
 done
 (cd "$DIST" && shasum -a 256 release-index.json omp-kit-v"$VERSION"-*.tar.gz >SHA256SUMS && shasum -a 256 -c SHA256SUMS >/dev/null) || die "SHA256SUMS failed"
 cat "$DIST/SHA256SUMS"
+if [ "${USED_HANDOFF:-0}" != 1 ]; then
 (cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" \
 	--output "$WORK/release-notes.md") || die "release-notes.sh source failed"
+fi
 
 # ----------------------------------------------------------------- 4b. rule gate
 # The kit-update postcheck runs this same ttsr coverage gate and bundled selftest
 # against the installed pack. Refuse here, before the tag, in both dry-run and
 # real runs, so a release cannot pass while its postcheck would fail.
 stage rule-gate
+if [ "${USED_HANDOFF:-0}" != 1 ]; then
 bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --gate-json --rules "$SRC/rules" \
 	--cases "$SRC/cases/cases.tsv" >"$WORK/rule-gate.json" 2>"$WORK/rule-gate.stderr" ||
 	die "ttsr-harness --gate-json failed on the release source; refusing release (see $WORK/rule-gate.stderr)"
+fi
 [ "$(jq -er '.status' "$WORK/rule-gate.json")" = PASS ] ||
 	die "ttsr coverage gate FAIL on the release source: $(jq -c '.failures' "$WORK/rule-gate.json")"
 say "rule gate PASS: $(jq -c '.counts' "$WORK/rule-gate.json")"
 
+if [ "${USED_HANDOFF:-0}" != 1 ]; then
 bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --selftest >"$WORK/rule-selftest.stdout" 2>"$WORK/rule-selftest.stderr" ||
 	die "ttsr-harness --selftest failed on the release source; refusing release (see $WORK/rule-selftest.stderr)"
+fi
 say "rule selftest PASS"
 # End the resume skip: receipt() and the dry run below run on every path.
 fi
