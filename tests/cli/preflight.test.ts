@@ -105,7 +105,7 @@ test("preflight close|in-review|claim: every tracker predicate in one envelope, 
 	const peer = await preflightBead("close", base, "kit-1", { actor: "Peer", env });
 	expect(peer.findings.map(f => f.code)).not.toContain("SELF_CLOSE");
 	const review = await preflightBead("in-review", base, "kit-1", { env });
-	expect(review.findings.map(f => f.code)).toEqual(expect.arrayContaining(["NOT_IN_PROGRESS", "AC_PHASE_MISSING"]));
+	expect(review.findings.map(f => f.code)).toEqual(expect.arrayContaining(["NOT_IN_PROGRESS", "AC_PHASE_UNTAGGED"]));
 	const claim = await preflightBead("claim", base, "kit-1", { actor: "Peer", env });
 	expect(claim.findings.filter(f => f.blocking).map(f => f.code).sort()).toEqual(["ASSIGNED", "GATED_LABEL", "NOT_OPEN", "SEAT_BUSY"]);
 	// planted: a br that cannot answer is UNJUDGED, never ok

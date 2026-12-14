@@ -2,12 +2,13 @@ import { expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import type { preflightBead as PreflightBead } from "../../src/preflight.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
 // PREFLIGHTGAP1 (ompkit-t7cn7.14): `preflight in-review` promises every check the transition will face, so the
 // unticked [build]/[landed] refusal must appear here before the act refuses it. The seam lets the planted run
 // point PREFLIGHT_MODULE at the parent's src/preflight.ts.
-const { preflightBead } = await import(process.env.PREFLIGHT_MODULE ?? "../../src/preflight.ts");
+const { preflightBead }: { preflightBead: typeof PreflightBead } = await import(process.env.PREFLIGHT_MODULE ?? "../../src/preflight.ts");
 
 const TICKED = [
 	"- [x] [a] [build] control `bun test a` -> rc 0",
@@ -15,16 +16,16 @@ const TICKED = [
 ].join("\n");
 
 /** One in_progress bead, read from a fixture, judged by the real preflight. */
-async function inReview(acceptance: string, over: { createdAt?: string } = {}) {
+async function inReview(acceptance: string, over: { createdAt?: string; repo?: string } = {}) {
 	const bead = {
 		id: "kit-1", status: "in_progress", assignee: "Author", labels: [], description: "GOAL: x",
 		created_at: over.createdAt ?? "2026-12-05T00:00:00Z",
 		updated_at: "2026-12-05T00:00:00Z", acceptance_criteria: acceptance, comments: [],
 	};
-	const env = await preflightBead("in-review", process.cwd(), "kit-1", { read: async () => [bead] });
+	const env = await preflightBead("in-review", over.repo ?? process.cwd(), "kit-1", { read: async () => [bead] });
 	return {
 		all: env.findings,
-		unticked: env.findings.filter((f: { code: string }) => f.code === "AC_UNTICKED_BUILD_LANDED"),
+		unticked: env.findings.filter(f => f.code === "AC_UNTICKED_BUILD_LANDED"),
 		ok: env.ok,
 	};
 }
@@ -54,6 +55,38 @@ test("a bead older than the phase cutover keeps its legacy notice and is not ref
 	expect(found.unticked).toEqual([]);
 	expect(found.all.some((f: { code: string }) => f.code === "AC_PHASE_LEGACY")).toBe(true);
 	expect(found.ok).toBe(true);
+});
+
+test("LEGACYPHASEPARITY1 legacy untagged and modern untagged follow the same phase producer", async () => {
+	const acceptance = "- [ ] historical disk image witness";
+	const legacy = await inReview(acceptance, { createdAt: "2026-10-20T04:12:27Z" });
+	expect(legacy.all.filter(f => f.blocking)).toEqual([]);
+	expect(legacy.all.map(f => f.code)).toContain("AC_PHASE_LEGACY");
+	expect(legacy.ok).toBe(true);
+	const modern = await inReview(acceptance);
+	expect(modern.all.filter(f => f.blocking).map(f => f.code)).toEqual(["AC_PHASE_UNTAGGED"]);
+	expect(modern.ok).toBe(false);
+	const after = await inReview(`${TICKED}\n- [ ] [v] [after 24h] installed quiet-window observation`);
+	expect(after.ok).toBe(true);
+});
+
+test.each([
+	["missing enforcement", {}],
+	["legacy with refusals", { enforced: false, refusals: [["AC_PHASE_UNTAGGED", "item 1"]], notice: "AC_PHASE_LEGACY fixture" }],
+	["modern with a legacy notice", { enforced: true, refusals: [], notice: "AC_PHASE_LEGACY fixture" }],
+	["malformed refusal tuple", { enforced: true, refusals: [["AC_PHASE_UNTAGGED"]], notice: null }],
+])("LEGACYPHASEPARITY1 %s is unjudged, never an admission", async (_case, reply) => {
+	const fixture = ownedTmp("invalid-phase-answer");
+	try {
+		const scripts = join(fixture.path, "scripts");
+		mkdirSync(scripts);
+		writeFileSync(join(scripts, "ac_phase.py"), `import json\ndef in_review_admission(_bead):\n    return json.loads(${JSON.stringify(JSON.stringify(reply))})\n`);
+		const result = await inReview(TICKED, { repo: fixture.path });
+		expect(result.all.filter(f => f.blocking).map(f => f.code)).toEqual(["UNJUDGED"]);
+		expect(result.ok).toBe(false);
+	} finally {
+		fixture.cleanup();
+	}
 });
 
 test("every unticked build box is named, not just the first", async () => {
