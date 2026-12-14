@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""WATCHCAP1 control and isolated budget-enforcement plant."""
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+from kitlib_run import run  # type: ignore[reportMissingImports]  # noqa: E402
+from kitlib_tmp import owned_tmp  # type: ignore[reportMissingImports]  # noqa: E402
+import writewatch as watch  # type: ignore[reportMissingImports]  # noqa: E402
+
+NOW = dt.datetime(2026, 12, 13, 23, 59, 59, tzinfo=dt.timezone.utc)
+LATER = NOW + dt.timedelta(seconds=2)
+CAP = 4096
+SLOTS = 2
+STATUS_BYTES = 512
+
+
+def fixture(root: Path, plant: bool = False) -> None:
+    source = root / "writer 🍊"
+    source.write_bytes(b"observed")
+    state = root / "bounded"
+    historical = root / "2026-12-13.tsv"
+    historical.write_bytes(b"existing retention, outside managed root\n")
+    before = historical.read_bytes()
+    stock_status_bytes = watch.STATUS_BYTES
+    watch.STATUS_BYTES = STATUS_BYTES
+    path = os.fsencode(source)
+    event = path + b" Created,Updated"
+    with watch.Recorder(state, CAP, SLOTS) as recorder:
+        recorder.record(event, NOW)
+        row = next(state.glob("slot-*.tsv")).read_bytes().splitlines()[0]
+        assert row.split(b"\t", 3)[2:] == [b"Created,Updated", path]
+        recorder.record(path + b"\non-the-next-line Updated", NOW)
+        recorder.record(path + b" KernelDropped,MustScanSubDirs", NOW)
+        recorder.oversize()
+        recorder.publish(NOW)
+        status = watch.coverage(state, NOW)
+        assert status["state"] == "DEGRADED" and status["seen"] == 4
+        assert set(status["gaps"]) == {"AMBIGUOUS_PATH", "OVERFLOW", "OVERSIZE"}
+        assert status["omitted"] == 3 and status["recorded"] == 1
+        try:
+            with watch.Recorder(state, CAP, SLOTS):
+                raise AssertionError("two writers entered the same directory")
+        except BlockingIOError:
+            pass
+        if plant:
+            watch.Recorder.fits = lambda _self, _size: True
+        truncate = os.ftruncate
+        evictions = 0
+
+        def observed_truncate(fd: int, size: int) -> None:
+            nonlocal evictions
+            if fd == recorder.wire:
+                if evictions == 0:
+                    assert "RETENTION" in watch.coverage(state, LATER)["gaps"]
+                evictions += 1
+            truncate(fd, size)
+
+        with patch.object(os, "ftruncate", observed_truncate):
+            for _ in range(180):
+                recorder.record(event, LATER)
+        recorder.publish(LATER)
+        size = sum(item.stat().st_size for item in state.iterdir())
+        assert size <= CAP, f"WRITEWATCH_CAP_BREACH: {size} > {CAP}"
+        assert evictions, "rollover did not exercise an overwrite"
+        assert sum(p.stat().st_size for p in state.glob("slot-*.tsv")) <= CAP - 2 * STATUS_BYTES
+        assert "RETENTION" in watch.coverage(state, LATER)["gaps"]
+    assert historical.read_bytes() == before
+    with watch.Recorder(state, CAP, SLOTS) as recorder:
+        recorder.record(event, LATER)
+        recorder.publish(LATER)
+        assert "RESTART" in watch.coverage(state, LATER)["gaps"]
+    assert watch.coverage(state, LATER + dt.timedelta(minutes=2))["state"] == "STALE"
+    assert watch.coverage(root / "absent", NOW)["state"] == "UNKNOWN"
+    for name in state.glob("slot-*.tsv"):
+        assert name.read_bytes().endswith(b"\n")
+        assert all(len(row.split(b"\t", 3)) == 4 for row in name.read_bytes().splitlines())
+    frames = list(watch.frames(io.BytesIO(b"x" * 12 + b"\0ok\0torn"), 8))
+    assert frames == [None, b"ok", None], frames
+    assert json.loads((state / "coverage.json").read_bytes())["schema_version"] == "omp-kit.writewatch.v1"
+    watch.STATUS_BYTES = stock_status_bytes
+
+
+def check_cli_gate(root: Path) -> None:
+    state = root / "cli"
+    cli = [sys.executable, "-B", str(SCRIPTS / "writewatch.py"), "--state", str(state), "coverage", "--json"]
+
+    def expect(flag: str, expected: str, rc: int) -> None:
+        result = run([*cli, flag], deadline_s=10, stdin=b"")
+        assert not result.timed_out and result.rc == rc and json.loads(result.stdout)["state"] == expected, result
+
+    expect("--require-gap-free", "UNKNOWN", 1)
+    now = dt.datetime.now(dt.timezone.utc)
+    source = root / "cli input"
+    source.write_bytes(b"record me")
+    with watch.Recorder(state) as recorder:
+        recorder.publish(now)
+        expect("--require-gap-free", "ADVISORY", 0)  # quiet, but present
+        recorder.record(os.fsencode(source) + b" Created", now)
+        recorder.publish(now)
+        expect("--require-gap-free", "ADVISORY", 0)
+        slot = next(state.glob("slot-*.tsv"))
+        saved = root / "saved-slot"
+        slot.rename(saved)
+        expect("--require-gap-free", "UNKNOWN", 1)
+        slot.write_bytes(saved.read_bytes())
+        expect("--require-bounded", "UNKNOWN", 1)  # equal bytes, wrong file
+        saved.rename(slot)
+        data = slot.read_bytes()
+        slot.write_bytes(data[:-1])
+        expect("--require-gap-free", "UNKNOWN", 1)
+        slot.write_bytes(data)
+        status = state / "coverage.json"
+        published = watch.coverage(state, now)
+        for bad in (
+            {"alive": "not a bool", "gaps": 0},
+            {"source": "other-observer"},
+            {"started": None},
+            {"started": (now + dt.timedelta(seconds=1)).isoformat()},
+            {"started": now.replace(tzinfo=None).isoformat()},
+            {"writer_identity": "invented-writer"},
+        ):
+            status.write_text(json.dumps({**published, **bad}))
+            expect("--require-bounded", "UNKNOWN", 1)
+        status.write_text(json.dumps({k: v for k, v in published.items() if k != "source"}))
+        expect("--require-bounded", "UNKNOWN", 1)
+        future = (now + dt.timedelta(minutes=2)).isoformat()
+        status.write_text(json.dumps({**published, "at": future}))
+        expect("--require-bounded", "STALE", 1)
+        recorder.publish(now)
+        expect("--require-gap-free", "ADVISORY", 0)
+        recorder.record(b"/irrelevant PlatformSpecific", now)
+        recorder.publish(now)
+        expect("--require-bounded", "DEGRADED", 0)
+        expect("--require-gap-free", "DEGRADED", 1)
+        observed = watch.coverage(state, now)
+        assert observed["gaps"] == ["SOURCE_PLATFORM_EVENT"] and observed["recorded"] == 1
+        recorder.record(os.fsencode(source) + b" PlatformSpecific,Updated", now)
+        recorder.record(b"/irrelevant Overflow", now)
+        recorder.publish(now)
+        observed = watch.coverage(state, now)
+        assert set(observed["gaps"]) == {"SOURCE_PLATFORM_EVENT", "OVERFLOW"}
+        assert observed["recorded"] == 2  # known Updated event is not discarded
+        expect("--require-bounded", "DEGRADED", 0)
+        expect("--require-gap-free", "DEGRADED", 1)
+        recorder.publish(now, alive=False)
+        expect("--require-bounded", "STALE", 1)
+
+
+def check_startup_retention(root: Path) -> None:
+    state = root / "startup"
+    source = root / "startup input"
+    source.write_bytes(b"restart witness")
+    event = os.fsencode(source) + b" Updated"
+    with watch.Recorder(state, slots=2) as recorder:
+        recorder.record(event, NOW)
+        recorder._rotate(NOW)
+        recorder.record(event, NOW)
+        recorder.publish(NOW)
+    prior = state / "slot-0.tsv"
+    torn = state / "slot-1.tsv"
+    before = prior.read_bytes()
+    identity = prior.stat().st_ino
+    with torn.open("ab") as out:
+        out.write(b"torn tail")
+    newer = prior.stat().st_mtime_ns + 1_000_000
+    os.utime(torn, ns=(newer, newer))
+    assert watch.coverage(state, NOW)["state"] == "ADVISORY"
+    truncate = os.ftruncate
+    witnessed = False
+
+    def observed_truncate(fd: int, size: int) -> None:
+        nonlocal witnessed
+        if os.fstat(fd).st_ino == identity:
+            receipt = watch.coverage(state, LATER)
+            assert receipt["state"] == "DEGRADED"
+            assert {"RESTART", "TORN_TAIL", "RETENTION"} <= set(receipt["gaps"])
+            assert prior.read_bytes() == before
+            witnessed = True
+        truncate(fd, size)
+
+    with patch.object(watch, "_utc", return_value=LATER), patch.object(os, "ftruncate", observed_truncate):
+        with watch.Recorder(state, slots=2):
+            assert witnessed and prior.stat().st_size == 0
+
+
+if __name__ == "__main__":
+    with owned_tmp("writewatch-test") as directory:
+        fixture(Path(directory), "--plant-no-cap" in sys.argv[1:])
+        check_cli_gate(Path(directory))
+        check_startup_retention(Path(directory))
+    print("WATCHCAP1: bounded wire state, framing, rollover, overflow, lease and stale coverage")
