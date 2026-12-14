@@ -137,6 +137,28 @@ test("PROBEUNKNOWN1: a row written before this change learns its path on the nex
 	expect(fetched).toBe(beforeSecond);
 }, fixtureDeadlineS(120) * 1_000);
 
+test("PROBEUNKNOWN1: a repo that resolves drops the path-keyed verdict an earlier failure wrote", async () => {
+	// The reported symptom: a failed probe wrote an UNTRACKED row under the repo's path, and when
+	// the repo resolved again that row was left behind, so ci status kept showing the path as
+	// untracked next to the tracked row. A resolving pass must remove it.
+	const stale = { etag: null, fetched_at: "2026-01-01T00:00:00.000Z", last_checked_at: "2026-01-01T00:00:00.000Z",
+		source: "untracked", backoff_until_ms: null, backoff_reason: null,
+		tracking_status: "UNTRACKED" as const, tracking_reason: "origin remote probe failed (git exit 128)", runs: [] };
+	const cache: CiCacheFile = { version: 1, repos: { "/some/repo": { ...stale }, "o/r": trackedRow(2, "/some/repo") } };
+	let fetched = 0;
+	await pollRepos({ nowMs: 2_000_000, fetch: async () => { fetched += 1; throw new Error("no fetch is asserted here"); } }, cache,
+		[{ name: "o/r", path: "/some/repo", tracking_status: "TRACKED" }]);
+	expect(cache.repos["/some/repo"]).toBeUndefined();
+	expect(cache.repos["o/r"]?.path).toBe("/some/repo");
+
+	// Control: a target that is still untracked leaves the row alone, so the removal is not a
+	// blanket delete of anything keyed by a path.
+	const keep: CiCacheFile = { version: 1, repos: { "/other/repo": { ...stale } } };
+	await pollRepos({ nowMs: 2_000_000, fetch: async () => { fetched += 1; throw new Error("no fetch"); } }, keep,
+		[{ name: "/other/repo", path: "/other/repo", tracking_status: "UNTRACKED", tracking_reason: "origin remote unavailable" }]);
+	expect(keep.repos["/other/repo"]?.tracking_status).toBe("UNTRACKED");
+}, fixtureDeadlineS(120) * 1_000);
+
 test("PROBEPLANT1: collapsing a failed probe into an absent remote makes the classification claim fail", async () => {
 	const marker = join(import.meta.dir, "..", "..", "var", "agent-tmp", `ciprobe-plant-${process.pid}.marker`);
 	const preload = join(import.meta.dir, "..", "..", "var", "agent-tmp", `ciprobe-plant-${process.pid}.ts`);

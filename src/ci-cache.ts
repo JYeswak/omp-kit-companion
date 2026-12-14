@@ -235,11 +235,17 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 	// later pass whose probe fails can find the row by path: a failed-probe target is named by its
 	// path while a tracked row is keyed owner/name. Each branch below builds its own row object, so
 	// stamping here rather than in the loop is what makes it impossible for a branch to forget.
-	const stampPaths = (): CiPollResult => {
+	const finishPass = (): CiPollResult => {
 		for (const input of repos) {
 			if (typeof input === "string" || input.path === null) continue;
 			const row = cache.repos[input.name];
 			if (row !== undefined) row.path = input.path;
+			// A repo that resolves is not untracked. Drop the path-keyed verdict an earlier failed
+			// probe wrote, or ci status keeps showing the path as UNTRACKED next to the tracked row -
+			// which is the reported symptom (8 of 16 repos shown as untracked while they resolve).
+			if (input.tracking_status === "TRACKED" && cache.repos[input.path]?.tracking_status === "UNTRACKED") {
+				delete cache.repos[input.path];
+			}
 		}
 		return result;
 	};
@@ -319,7 +325,7 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 				source: `backoff:${response.status}`, backoff_until_ms: until, backoff_reason: backoffReason, runs: previous?.runs ?? [] };
 			result.repos[repo] = { status: "BACKOFF", runs: cache.repos[repo].runs.length };
 			result.backoffUntilMs = Math.max(result.backoffUntilMs ?? 0, until);
-			return stampPaths();
+			return finishPass();
 		}
 		if (response.status !== 200) {
 			cache.repos[repo] = { etag: previous?.etag ?? null, fetched_at: previous?.fetched_at ?? nowIso,
@@ -338,7 +344,7 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 				updated_at: run.updated_at, fetched_at: nowIso, source: "poll" })) };
 		result.repos[repo] = { status: "OK", runs: cache.repos[repo].runs.length };
 	}
-	return stampPaths();
+	return finishPass();
 }
 export interface CiStatusData {
 	overall: string;
