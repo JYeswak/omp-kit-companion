@@ -225,15 +225,30 @@ pre_push() {
 				#
 				# Resolve the argument to the configured remote that carries it, so the
 				# floor is that remote's own refs - neither wider nor narrower. A value that
-				# matches no configured URL keeps the raw form and fails closed. The match is
-				# exact: a path written differently from the configured URL resolves to
-				# nothing, which is the safe direction.
-				resolved=$(git -C "$repo" config --get-regexp '^remote\..*\.url$' 2>/dev/null | while IFS=' ' read -r key url; do
-					[ "$url" = "$remote" ] || continue
-					name=${key#remote.}
-					printf '%s' "${name%.url}"
-					break
-				done)
+				# matches no configured URL keeps the raw form and fails closed.
+				#
+				# The match is exact, which leaves hazard 3 in place for a shape that names
+				# the same repository differently: a trailing slash, file:// against a plain
+				# path, a case difference, a missing .git, a pushurl-only remote, or a
+				# url.<base>.insteadOf rewrite. All of those keep the raw form and fail
+				# closed - a refusal, never an admission - and they are listed here so the
+				# next reader does not assume the resolution is complete.
+				#
+				# Review finding, third round: resolving a VALUE that is already a remote
+				# NAME is the widening this branch exists to prevent. If some other remote's
+				# configured URL happens to be the string `origin`, a push to `origin` would
+				# have taken that remote's refs as its floor. So a name that is itself a
+				# configured remote is never resolved through URLs.
+				resolved=""
+				if ! git -C "$repo" config --get "remote.$remote.url" >/dev/null 2>&1 &&
+					! git -C "$repo" config --get "remote.$remote.pushurl" >/dev/null 2>&1; then
+					resolved=$(git -C "$repo" config --get-regexp '^remote\..*\.url$' 2>/dev/null | while IFS=' ' read -r key url; do
+						[ "$url" = "$remote" ] || continue
+						name=${key#remote.}
+						printf '%s' "${name%.url}"
+						break
+					done)
+				fi
 				if [ -n "$resolved" ]; then base="--remotes=$resolved"; else base="--remotes=$remote"; fi
 				rref=""
 				;;
