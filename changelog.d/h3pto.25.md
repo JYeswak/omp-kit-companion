@@ -1,0 +1,1 @@
+- The checkout reaper now keeps idle checkouts with open files or live working directories, even if no creator session was recorded. It checks again before removal.

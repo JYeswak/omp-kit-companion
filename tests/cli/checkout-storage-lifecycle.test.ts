@@ -351,7 +351,7 @@ function idleRows(count: number, now: number): CheckoutListRow[] {
 test("CHECKOUTBUDGET1: only the checkouts that can be reaped are sized, idlest first", () => {
 	const now = Date.parse("2026-11-20T04:00:00Z");
 	const sized: string[] = [];
-	const result = applyCheckoutReap({ now, idleDays: 7, archiveRoot: fixtureBase(), freeBytes: () => null, rm: () => true,
+	const result = applyCheckoutReap({ now, idleDays: 7, archiveRoot: fixtureBase(), freeBytes: () => null, rm: () => true, ownerState: () => "none",
 		list: () => ({ rows: idleRows(5, now) }), maxReaps: 2, sizeBytes: (path) => { sized.push(path); return 1024; } });
 	expect(result.eligible).toBe(5);
 	expect(sized).toEqual([join("/checkouts", "idle-4"), join("/checkouts", "idle-3")]);
@@ -360,7 +360,7 @@ test("CHECKOUTBUDGET1: only the checkouts that can be reaped are sized, idlest f
 test("CHECKOUTBUDGET1: a reap that cannot finish before the run deadline is not started", () => {
 	const now = Date.parse("2026-11-20T04:00:00Z");
 	const started: string[] = [];
-	const result = applyCheckoutReap({ now, idleDays: 7, archiveRoot: fixtureBase(), freeBytes: () => null, rm: () => true,
+	const result = applyCheckoutReap({ now, idleDays: 7, archiveRoot: fixtureBase(), freeBytes: () => null, rm: () => true, ownerState: () => "none",
 		list: () => ({ rows: idleRows(3, now) }), maxReaps: 10, deadlineMs: Date.now() + 60_000, reserveMs: 180_000,
 		onReap: (name) => { started.push(name); } });
 	expect(started).toEqual([]);
@@ -371,7 +371,7 @@ test("CHECKOUTBUDGET1: a reap that cannot finish before the run deadline is not 
 test("CHECKOUTBUDGET1: while time remains each reap is reported before it starts, idlest first", () => {
 	const now = Date.parse("2026-11-20T04:00:00Z");
 	const started: string[] = [];
-	const result = applyCheckoutReap({ now, idleDays: 7, archiveRoot: fixtureBase(), freeBytes: () => null, rm: () => true,
+	const result = applyCheckoutReap({ now, idleDays: 7, archiveRoot: fixtureBase(), freeBytes: () => null, rm: () => true, ownerState: () => "none",
 		list: () => ({ rows: idleRows(3, now) }), maxReaps: 10, deadlineMs: Date.now() + 3_600_000, reserveMs: 1_000,
 		onReap: (name) => { started.push(name); } });
 	expect(started).toEqual(["idle-2", "idle-1", "idle-0"]);
