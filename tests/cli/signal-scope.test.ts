@@ -7,7 +7,10 @@
  * empty table that reads like "no seats", and never hand a seat the machine's version.
  */
 import { expect, test } from "bun:test";
-import { inspectSignalScope, type SignalScopeIo } from "../../src/signal-scope.ts";
+import { lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ownedTmp } from "../../src/kitlib/tmp";
+import { inspectSignalScope, liveSignalScopeIo, type SignalScopeIo } from "../../src/signal-scope.ts";
 
 const JOURNAL = "0.2.199";
 
@@ -85,4 +88,36 @@ test("SIGNALWIRE1 planted: a receipt naming a seat that is not in the liveset ne
 	const control = inspectSignalScope(io({}));
 	expect((control.evidence!.seats as { seat: string }[]).map((row) => row.seat)).toEqual(["FoggyTower", "TealPuma"]);
 	expect(control.evidence!.current).toEqual(["FoggyTower"]);
+});
+
+test("SIGNALWIRE1 read-only: a run over a fixed liveset and state root changes no byte and creates nothing", () => {
+	const held = ownedTmp("signal-scope-readonly", { root: process.env.TMPDIR });
+	try {
+		const home = held.path;
+		const config = join(home, ".config", "omp-kit");
+		const state = join(home, ".local", "state", "omp-kit");
+		mkdirSync(config, { recursive: true });
+		mkdirSync(state, { recursive: true });
+		writeFileSync(join(config, "fleet-liveset.v1.json"), JSON.stringify({ schema_version: 1, rows: [{ agent: "FoggyTower", project: "/r", live: true }] }));
+		writeFileSync(join(state, "kit-update-job-aa.json"), JSON.stringify({ seat: "FoggyTower", runningVersion: "0.2.199", activeVersion: "0.2.199", status: "UPDATED", relink: "APPLIED" }));
+		const census = (root: string): string[] => {
+			const out: string[] = [];
+			const walk = (dir: string, prefix: string): void => {
+				for (const name of readdirSync(dir).sort()) {
+					const path = join(dir, name);
+					const stat = lstatSync(path);
+					out.push(`${prefix}${name}:${stat.isDirectory() ? "dir" : `${stat.size}:${stat.mtimeMs}`}`);
+					if (stat.isDirectory()) walk(path, `${prefix}${name}/`);
+				}
+			};
+			walk(root, "");
+			return out;
+		};
+		const before = census(home);
+		// A repo that cannot resolve keeps the journal UNKNOWN without touching the network for long.
+		inspectSignalScope(liveSignalScopeIo(home, { OMP_KIT_UPDATE_REPO: "invalid/none" } as NodeJS.ProcessEnv));
+		expect(census(home)).toEqual(before);
+	} finally {
+		held.cleanup();
+	}
 });
