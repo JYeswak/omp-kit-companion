@@ -83,14 +83,23 @@ test("AUTOCUTDRAFT1 replaces: a draft whose source is not current origin/main is
 test("AUTOCUTDRAFT1 no-second-wait: two consecutive ticks never repeat the stranded-draft WAIT", () => {
 	const f = fixture("autocut-no-second-wait", "stale");
 	try {
+		// Plant the row the OLD selection reads BEFORE any tick. Without it the old code plans a resume, never the
+		// WAIT, and the negative assertion below would pass on the broken code too. With it, the old code emits
+		// "kept draft v0.2.2 was last resumed at ..." on EVERY tick - the exact hourly wedge this fixes.
+		const logDir = join(f.repo, ".git", "omp-kit");
+		mkdirSync(logDir, { recursive: true });
+		const stamp = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+		writeFileSync(join(logDir, "autocut.log"), JSON.stringify({ at: stamp, action: "RESUMING", version: "0.2.2" }) + "\n");
 		const first = plan(f);
 		const second = plan(f);
-		// The wedge was a WAIT that repeated every hour forever. The property is that the SECOND tick is not the same
-		// wait as the first: each tick records the abandonment and its reason, so neither carries the resume-WAIT.
-		for (const [label, r] of [["first", first], ["second", second]] as const) {
+		const third = plan(f);
+		for (const [label, r] of [["first", first], ["second", second], ["third", third]] as const) {
 			expect(r.out, `${label} tick: ${r.out}`).not.toContain("kept draft v0.2.2 was last resumed");
-			expect(r.out, `${label} tick: ${r.out}`).toContain("abandoning it and planning the next version");
+			expect(r.out, `${label} tick: ${r.out}`).toContain("abandoning the draft and planning the next version");
 		}
+		// [c]: the branch taken is RECORDED with a reason, not only printed.
+		expect(third.out, third.out).toContain('"action":"ABANDON"');
+		expect(third.out, third.out).toContain("not current origin/main");
 		// Both ticks must reach the same conclusion, not drift into a resume on the second pass.
 		expect(second.action, second.out).toBe(first.action);
 	} finally { f.scratch.cleanup(); }

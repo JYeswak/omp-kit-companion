@@ -112,6 +112,9 @@ if [ "$dry_run" = 0 ]; then
 		# doctor said READY. A draft whose source is not main is abandoned HERE, so selection below plans the next
 		# version instead of retrying a resume that cannot succeed.
 		[ "$draft_sha" = "$main" ] || {
+			# ompkit-w3mzs [c]: the branch taken is RECORDED, not merely printed, so a later reader can see which
+			# draft was abandoned, from which source, and why - the same decision-log shape the resume path writes.
+			decide ABANDON "kept draft $draft_tag names $draft_sha, not current origin/main $main; abandoning the draft and planning the next version" "$draft_sha" "${draft_tag#v}"
 			printf '%s\n' "autocut: draft $draft_tag names $draft_sha, not current origin/main $main; abandoning it and planning the next version" >&2
 			continue
 		}
