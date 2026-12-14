@@ -280,7 +280,29 @@ owner_running() {
 	fi
 	[ "$3" -ge "$boot" ]
 }
-# held DIR: status 0 when a process has a file or cwd under DIR, or lsof did not finish in time.
+# held DIR: status 0 when a process has a file under DIR.
+# The bounded `lsof +D` below is the accurate probe, but under load it can exceed its budget, and a
+# timeout must NOT be read as "held". Measured 2026-12-14 (PUSHSWEEP1 ompkit-b279p): a 56 KB
+# dead-owner extract with two files made `lsof +D` time out at 30 s while `lsof -- <file>` answered
+# in under a second, and reading the timeout as held kept the extract and refused every push in the
+# repo, for every seat. On a timeout we now re-probe each regular file directly and report held only
+# if a process really holds one.
+# shellcheck disable=SC2329,SC2317
+held_by_files() {
+	[ -d "$1" ] || return 1
+	# A here-doc, not a pipe: the loop runs in this shell so `found` survives it.
+	found=1
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		if [ -n "$(lsof -t -- "$f" 2>/dev/null)" ]; then
+			found=0
+			break
+		fi
+	done <<EOF
+$(find "$1" -type f 2>/dev/null | head -n 200)
+EOF
+	return "$found"
+}
 # shellcheck disable=SC2329,SC2317
 held() {
 	command -v lsof >/dev/null 2>&1 || return 0
@@ -294,7 +316,11 @@ held() {
 		wait
 		printf 'rc=%s\n' "$lrc"
 	)
-	[ "$res" != "rc=1" ]
+	case "$res" in
+	rc=1) return 1 ;;
+	rc=0) return 0 ;;
+	*) held_by_files "$1" ;;
+	esac
 }
 # shellcheck disable=SC2329,SC2317
 sweep_dead_extracts() {
