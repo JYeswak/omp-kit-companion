@@ -1,0 +1,1 @@
+- A gate verdict is recorded only for a completion line the producer can actually emit: the bare token `complete` followed by ` ci=<state>`. A line that merely starts with the word - `complete-invalid`, or a malformed suffix - is refused, so it can never be reused as a full PASS.
