@@ -242,3 +242,36 @@ export function journalBytesFromTags(tags: readonly string[]): string | null {
 	released.sort((a, b) => (a.parts[0] - b.parts[0]) || (a.parts[1] - b.parts[1]) || (a.parts[2] - b.parts[2]));
 	return released[released.length - 1]!.tag.slice(1);
 }
+
+/**
+ * The four native reads, injected. `collectSignal` performs the composition only; every source is a
+ * function so the caller owns the I/O and a test can hand in frozen rows.
+ */
+export interface SignalSources {
+	/** Published release tags (`git tag -l 'v*'` or the hosted list). */
+	tags: () => readonly string[];
+	/** Reviewed beads for one pod (`br list --status in_review --json`). */
+	reviewed: (pod: string) => readonly TrackerBead[];
+	/** The seats' kit installs (`kit-update-job-*.json`). */
+	receipts: () => readonly { seat: string; activity?: SeatActivity; receipt: UpdateReceipt }[];
+	/** The liveset rows (`fleet-liveset.v1.json`). */
+	liveset: () => readonly LivesetRow[];
+	/** The pods to report, in the order the caller wants them printed. */
+	pods: readonly string[];
+}
+
+/**
+ * Every LIVE seat appears, whether or not it has a receipt: a seat in the liveset with nothing recorded is
+ * UNKNOWN, not absent. That is the difference between "we cannot prove this seat is current" and "this seat
+ * is not one we track".
+ */
+export function collectSignal(sources: SignalSources, now: Date): SignalView {
+	const journalBytes = journalBytesFromTags(sources.tags());
+	const recorded = new Map(sources.receipts().map((row) => [row.seat, row]));
+	const seatInputs: SeatInput[] = livesetSeats(sources.liveset()).map((seat) => {
+		const row = recorded.get(seat);
+		if (row === undefined) return { seat, runningBytes: null, hookBytes: null, journalBytes, activity: "idle" as const };
+		return seatsFromReceipts([{ seat, activity: row.activity ?? "idle", receipt: row.receipt }], journalBytes)[0]!;
+	});
+	return buildSignal(sources.pods.map((pod) => podsFromReviewed(pod, sources.reviewed(pod))), seatInputs, now);
+}
