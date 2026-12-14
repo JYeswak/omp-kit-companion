@@ -3,6 +3,11 @@
 # The gate is always executed from the exact commit archive, never the working tree.
 set -eu
 ROOT=$(git rev-parse --show-toplevel)
+# ARCHIVECTX1 (ompkit-izc9m): every member below runs from an archive that may be staged outside the
+# repository (BIRTHTIME1 relocates it off an ovnfs checkout, whose mount reports no directory birthtime).
+# A helper that discovers the repository by walking up from its own script path then reaches nothing and
+# every `git diff` fails with "Could not access <base>". Export the root once so those helpers have it.
+export FRESH_GATE_REPO="$ROOT"
 # Git supplies repository selectors to hooks. ROOT is resolved first; fixture
 # processes below must not inherit those selectors or config overrides.
 for name in $(env | cut -d= -f1); do
@@ -42,9 +47,23 @@ esac
 # and .owner records it, so a gate killed by SIGKILL (which skips the trap) leaves a dir the scratch
 # reaper takes once this pid is dead, instead of an ownerless tree held for 72 h.
 owned_dir() {
+	# BIRTHTIME1 (ompkit-2blle): the archive is where the tests run and where their TMPDIR points, and the
+	# mutation engine refuses a directory whose birthtime is 0n as UNSAFE_PATH (src/mutations.ts:57,155).
+	# An ovnfs checkout is an NFS4 mount that reports 0n for every path, so an archive inside it makes every
+	# push from a seat's own checkout RED on tests that pass on APFS - measured 2026-12-14: the verdict
+	# self-test reads pass=62 fail=10 inside the mount and pass=71 fail=1 on APFS at the same commit.
+	# The capability is probed, not assumed from a filesystem name; unknown stat support keeps the old
+	# behaviour. FRESH_GATE_REPO above keeps every member's git access working from the new location.
+	parent="$ROOT/var/agent-tmp"
+	birth=$(stat -f %B "$ROOT" 2>/dev/null) || birth=$(stat -c %W "$ROOT" 2>/dev/null) || birth=
+	if [ -n "$birth" ] && [ "$birth" = 0 ]; then
+		# WORKROOTLEAK1: the same canonical fallback the fresh gate uses, so the reaper sees one root.
+		parent=${OMP_KIT_GATE_WORK_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/omp-kit/gate-work}
+		(umask 077; mkdir -p "$parent") 2>/dev/null || return 1
+	fi
 	# A fresh clone has no var/ (it is gitignored); every clone's first gate run must create the scratch root.
-	mkdir -p "$ROOT/var/agent-tmp" || return 1
-	dir=$(mktemp -d "$ROOT/var/agent-tmp/$1.$$.XXXXXX") || return 1
+	mkdir -p "$parent" || return 1
+	dir=$(mktemp -d "$parent/$1.$$.XXXXXX") || return 1 # tempsafe: the archive must be created on the filesystem the gate will run in, and kitlib scratch has a fixed root; the name carries this shell's pid so .owner is attributable
 	start=$(ps -p $$ -o lstart= 2>/dev/null | sed 's/^ *//;s/ *$//')
 	created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	if [ -n "$start" ]; then
@@ -506,10 +525,15 @@ else
 		exit "$rc"
 	fi
 fi
+# ARCHIVECTX1 (ompkit-izc9m): this member may run the BASE archive's copy of the helper, which predates any
+# argument the candidate adds - so the repository is given by environment instead, which git honours whatever
+# the script's own cwd or default is. Scoped to this call; the rest of the chain keeps its clean GIT_*.
 if [ -n "${base_ref:-}" ]; then
-	PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --base "$base_ref" --head "$local_sha"
+	GIT_DIR="$ROOT/.git" GIT_WORK_TREE="$ROOT" \
+		PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --base "$base_ref" --head "$local_sha"
 else
-	PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --head "$local_sha"
+	GIT_DIR="$ROOT/.git" GIT_WORK_TREE="$ROOT" \
+		PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --head "$local_sha"
 fi
 # Base owns policy and the bounded bootstrap; its required contracts must remain present.
 # Candidate PASS is mandatory, so GATE2's extra base execution cannot change admission.
