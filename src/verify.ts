@@ -730,6 +730,22 @@ function lockKind(dir: string): LockKind | null {
 }
 /** A box that invokes the deno toolchain (as opposed to a node box that merely runs near deno files). */
 const DENO = /\bdeno\b/;
+/**
+ * VERIFYENV1 (ompkit-fp72.120.16.143): a load failure that names a package the export does not carry is
+ * an ENVIRONMENT problem, never evidence about the change. Measured in CFS on 2026-12-14: the export is
+ * built under the canonical repository's scratch, so a bare import walks UP out of it, past the repo's
+ * own node_modules, into the caller's ancestors; there a stray zod 3.25.76 shadowed the ^4.4.3 pin and
+ * fourteen boxes died at load, which verify scored as a rework of the candidate. A missing package is
+ * also exactly what a build tree with no provisioned dependencies produces, and an empty node_modules
+ * does NOT stop the walk (Node and Bun continue upward), so the honest classification is the fix: the
+ * box was not judged, the environment is named, and the candidate is not punished.
+ */
+export function moduleResolutionFailure(out: string): string | null {
+	const named = /Cannot find (?:module|package)(?: '([^']+)')?|ERR_MODULE_NOT_FOUND[^\n]*?'([^']+)'|Module not found[^\n]*?"([^"]+)"/.exec(out);
+	if (named === null) return null;
+	const pkg = named[1] ?? named[2] ?? named[3] ?? "a package";
+	return `ENVIRONMENT: the replay could not resolve ${JSON.stringify(pkg)} inside the export; a dependency the export does not carry cannot judge the change (commit the lockfile the box needs, or provision it before replaying). The export is built under the canonical repo scratch, so an unprovisioned import resolves upward from the caller's own node_modules and may be the wrong version`;
+}
 /** Resolve leading shell cwd changes and npm's literal package-directory option. */
 function boxCwd(command: string, exportDir: string): string | null {
 	let cwd = exportDir;
@@ -1329,6 +1345,12 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	// VERIFYSCRATCH1 export root: var/agent-tmp is gitignored, so the export has none; kitlib scratch under the
 	// repo root needs it, as the gates provide it (fresh-gate.sh, full-suite-verdict.sh).
 	const exportTmp = join(exportDir, "var", "agent-tmp");
+	if (!existsSync(join(exportDir, "node_modules"))) {
+		// VERIFYENV1 (ompkit-fp72.120.16.143): no provisioned dependencies anywhere in the export means a
+		// bare import can only resolve by walking up into the caller's tree, where a stray package can be
+		// the wrong version and can also make a box PASS. Named in the log so the verdict carries it.
+		log.push(`WARNING: the export carries no node_modules, so a bare import resolves outside it; a load failure is classified ENVIRONMENT, and a PASS that imported a package rests on the caller's tree, not the export`);
+	}
 	const replayEnv = { ...replayBase, AGENT_NAME: prover, TMPDIR: scratch.path, GRADE_WAVE_SCRATCH: scratch.path, KITLIB_TMP_ROOT: exportTmp, ...(wantsOwned ? { OWNED_TRACKER_DB: ownedDb } : {}), PATH: `${replayBin}${delimiter}${replayBase.PATH}` };
 	if (wantsOwned) log.push(`owned fixture ${ownedDb} (per-run read-only replay)`);
 	// VERIFYGITLESS1 (ompkit-uxtod) / VERIFYSHALLOW1 (ompkit-t4l8s): the export is a history-bearing checkout detached at the exact sha, so a
@@ -1460,6 +1482,15 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			totalTruncated: replay.total_truncated,
 		};
 		const v = judgeReplay(expected, replay, out);
+		// VERIFYENV1: a box that could not load a package did not judge the change. Score it as an
+		// environment problem so the candidate is never set to rework for it (CFS, 2026-12-14).
+		const loadFailure = v.pass ? null : moduleResolutionFailure(out);
+		if (loadFailure !== null) {
+			environmentFailures.push(`${tag(box)} ${loadFailure}`);
+			replays.push({ index: box.index, letter: box.letter, command: named, expected, rc: replay.rc, pass: null, detail: `${loadFailure}; not judged`, execution });
+			log.push(`${tag(box)} ${loadFailure}; not judged`);
+			continue;
+		}
 		let output: BoxReplay["output"];
 		let evidence = "";
 		const outputSha256 = createHash("sha256").update(replay.stdout).update(replay.stderr).digest("hex");
