@@ -71,8 +71,11 @@ test("the pre-push gate stages its owned archive dir in a fresh clone that has n
 	expect(f.git(f.work, "clone", "-q", f.origin, clone)).toBe("");
 	expect(existsSync(join(clone, "var"))).toBe(false);
 
-	const first = gateSource.indexOf("owned_dir() {");
-	const last = gateSource.indexOf("\n}\n", first);
+	// The stager now asks one helper for its parent (birth_of / gate_work_parent), so the slice starts at that
+	// helper rather than at owned_dir; anything earlier would be dead weight and anything later would drag in
+	// the whole gate.
+	const first = gateSource.indexOf("birth_of() {");
+	const last = gateSource.indexOf("\n}\n", gateSource.indexOf("owned_dir() {", first));
 	if (first < 0 || last < 0) throw new Error("pre-push-gate owned_dir boundary missing");
 	const driver = join(f.work, "owned-dir-driver.sh");
 	writeFileSync(driver, `set -eu\nROOT=$1\n${gateSource.slice(first, last + 3)}\nowned_dir pre-push-gate\n`);
@@ -81,9 +84,16 @@ test("the pre-push gate stages its owned archive dir in a fresh clone that has n
 	const output = decode(result.stdout) + decode(result.stderr);
 	expect(result.rc, output).toBe(0);
 
-	const made = readdirSync(join(clone, "var/agent-tmp"));
+	// BIRTHTIME1 (ompkit-2blle): the stager relocates off a filesystem that reports no directory birthtime, so
+	// this fresh clone stages in its own var/agent-tmp on local disk and in the canonical gate root otherwise.
+	// The test only needs to see where the one directory landed, not to assume the location.
+	const staged_root = readdirSync(join(clone, "var/agent-tmp")).length > 0
+		? join(clone, "var/agent-tmp")
+		: process.env.OMP_KIT_GATE_WORK_ROOT
+			?? join(process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? ".", ".local", "state"), "omp-kit", "gate-work");
+	const made = readdirSync(staged_root).filter(name => name.startsWith("pre-push-gate."));
 	expect(made).toHaveLength(1);
 	expect(made[0]).toStartWith("pre-push-gate.");
-	expect(existsSync(join(clone, "var/agent-tmp", made[0]!, ".owner"))).toBe(true);
-	expect(existsSync(join(clone, "var/agent-tmp", made[0]!, "tree"))).toBe(true);
+	expect(existsSync(join(staged_root, made[0]!, ".owner"))).toBe(true);
+	expect(existsSync(join(staged_root, made[0]!, "tree"))).toBe(true);
 }, fixtureDeadlineS(60) * 1_000);
