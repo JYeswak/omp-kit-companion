@@ -10,9 +10,11 @@ const ROOT = join(import.meta.dir, "..", "..");
 // GitHub transport redirected to a loopback server. No signing or remote writes.
 const localScript = readFileSync(process.env.RELEASE_LOCAL_SCRIPT ?? join(ROOT, "scripts/release-local.sh"), "utf8");
 function releaseStage(start: string, end: string): string {
+	// An empty marker is indexOf("") === 0 twice, which would return an empty slice as if it were a stage.
+	if (start === "" || end === "") throw new Error(`release stage boundary missing: ${start} / ${end}`);
 	const first = localScript.indexOf(start);
 	const last = localScript.indexOf(end, first + start.length);
-	if (first < 0 || last < 0) throw new Error(`release stage boundary missing: ${start} / ${end}`);
+	if (first < 0 || last < 0 || last <= first) throw new Error(`release stage boundary missing: ${start} / ${end}`);
 	return localScript.slice(first, last);
 }
 const helperScript = releaseStage("bounded() {", "# ---------------------------------------------------------------------------------------------- 1. preflight");

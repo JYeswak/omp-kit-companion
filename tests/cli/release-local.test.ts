@@ -44,6 +44,10 @@ test("every pipeline job requires the explicit ci-pipeline mode; attest-local re
 			expect(job.needs).toBe("attest-local");
 			expect(job["continue-on-error"]).toBe(true);
 			expect(job.permissions).toEqual({ contents: "read", actions: "write" });
+		} else if (name === "attest-spdx") {
+			// SPDX attestation signs what attest-local verified, so it is local-attest gated and cannot run ungated.
+			expect(job.if ?? "").toContain("inputs.mode == 'local-attest' && needs.attest-local.result == 'success'");
+			expect(job.needs).toBe("attest-local");
 		} else expect(job.if ?? "").toContain("inputs.mode == 'ci-pipeline' &&");
 	}
 	// The negative control: a job without the gate fails the same check.
@@ -854,29 +858,34 @@ for (const scenario of ["advance-ok", "advance-failed", "install-partial"] as co
 			cpSync(join(ROOT, "scripts", name), join(repo, "scripts", name));
 		cpSync(process.env.RELEASE_LOCAL_MODULE ?? join(ROOT, "scripts", "release-local.sh"), join(repo, "scripts", "release-local.sh"));
 		// Bootstrap a fixture pre-commit hook in every fresh clone, then let real Git run it for the real stock
-		// metadata commit. The advance is published by land (NEXTVERAUTO1), so no clone pushes and the pre-push
-		// installer has nothing to install. No hooks are copied from the caller.
+		// metadata commit. The advance is published as its own pull request (ADVANCEPR1), so no clone pushes and
+		// the pre-push installer has nothing to install. No hooks are copied from the caller.
 		const hookFile = join(work, "pre-commit");
 		writeFileSync(hookFile, `#!/bin/sh\ngit rev-parse HEAD >>${JSON.stringify(trace)}\n`);
 		chmodSync(hookFile, 0o755);
 		writeFileSync(join(repo, "scripts/install-commit-msg-bead.sh"), `#!/bin/sh\ncp -p ${JSON.stringify(hookFile)} "$1/.git/hooks/pre-commit"\n`);
 		writeFileSync(join(repo, "scripts/install-pre-push-gate.sh"), "#!/bin/sh\nexit 0\n");
-		// The land stub publishes like land does, but only once the install has started: the advance must neither
-		// wait for the install to finish nor block it. advance-failed refuses once; the release must still install.
-		const landStub = join(work, "land-stub");
-		writeFileSync(landStub, `#!/bin/sh
-[ "$1" = --exact-parent ] && [ "$3" = --apply ] && [ "$4" = --yes ] || exit 97
+		// ADVANCEPR1: the advance opens its own pull request through RELEASE_PR_CMD, but only once the install has
+		// started: the advance must neither wait for the install to finish nor block it, and it never pushes main.
+		// advance-failed refuses the PR once; the published release must still install. The stub logs the checkout
+		// it ran in and that checkout's HEAD, which is the exact commit the PR carries.
+		const prLog = join(work, "pr.log");
+		const prStub = join(work, "pr-stub");
+		writeFileSync(prStub, `#!/bin/sh
+[ "$1" = --bead ] && [ "$2" = ompkit-d8qic ] && [ "$3" = --slug ] && [ "$5" = --json ] || exit 97
 for _ in $(seq ${Math.ceil(fixtureDeadlineS(5) * 10)}); do
   if [ -f ${JSON.stringify(installMark)} ]; then
-    echo push >>${JSON.stringify(trace)}
-${scenario === "advance-failed" ? "    echo 'LAND_PUBLICATION_REFUSED: fixture refusal' >&2\n    exit 1" : '    git push -q origin "$2:refs/heads/main"\n    exit $?'}
+    printf '%s\\t%s\\t%s\\n' "$PWD" "$(git rev-parse HEAD)" "$*" >>${JSON.stringify(prLog)}
+    ${scenario === "advance-failed"
+		? `echo '{"ok":false,"errors":[{"code":"PR_PUSH_REFUSED","message":"fixture refusal"}]}'; exit 2`
+		: `echo '{"ok":true,"data":{"pr":{"number":1,"url":"https://example.invalid/pr/1"}}}'; exit 0`}
   fi
   sleep 0.1
 done
 echo "advance deadlocked with install" >&2
 exit 9
 `);
-		chmodSync(landStub, 0o755);
+		chmodSync(prStub, 0o755);
 		f.git(repo, "add", "changelog.d/later.md", "scripts/install-commit-msg-bead.sh", "scripts/install-pre-push-gate.sh");
 		f.git(repo, "commit", "-qm", "land fixture hook providers after the tagged source");
 		f.git(repo, "push", "-q", "origin", "main");
@@ -911,11 +920,11 @@ receipt() { printf 'fixture receipt: %s\\n' "$1"; }
 VERSION=1.2.4; SOURCE=${source}; INSTALL=1; INSTALLED=0; INSTALL_PREFIX=${JSON.stringify(prefix)}
 URL=fixture; RUN_ID=fixture
 PUB="$WORK/public"; mkdir "$PUB"; DARWIN="omp-kit-v$VERSION-darwin-arm64-none.tar.gz"; : >"$PUB/release-index.json"; : >"$PUB/$DARWIN"
-${releaseStage("RELEASED_AT=$(date +%s)\n", '\nelse receipt released "$URL" "$RUN_ID"; fi')}
-else receipt released "$URL" "$RUN_ID"; fi
+${releaseStage("RELEASED_AT=$(date +%s)\n", '\nif [ "$INSTALLED" = 1 ]; then\n')}
+if [ "$INSTALLED" = 1 ]; then receipt installed "$URL" "$RUN_ID"; else receipt released "$URL" "$RUN_ID"; fi
 `);
 		const result = runFixture(["bash", fixture, repo, work], { cwd: repo, env: { ...f.env, TMPDIR: work,
-			AGENT_NAME: "ReleaseFixture", RELEASE_LAND_CMD: landStub, RELEASE_RESERVE_CMD: "true", RELEASE_RELEASE_CMD: "true", FIXTURE_CUTTER: join(repo, "scripts/release-local.sh") }, floor_s: 60 });
+			AGENT_NAME: "ReleaseFixture", RELEASE_PR_CMD: prStub, FIXTURE_CUTTER: join(repo, "scripts/release-local.sh") }, floor_s: 60 });
 		const stdout = new TextDecoder().decode(result.stdout), stderr = new TextDecoder().decode(result.stderr);
 		expect(result.rc, stdout + stderr).toBe(scenario === "install-partial" ? 4 : 0);
 		expect(existsSync(installMark)).toBe(true);
@@ -935,24 +944,32 @@ else receipt released "$URL" "$RUN_ID"; fi
 		expect(receiptPath, stderr).toBeDefined();
 		const receipt = JSON.parse(readFileSync(receiptPath!, "utf8"));
 		if (scenario === "advance-failed") {
-			// Land refuses once: the advance is reported as its own failure (exit 5, never retried), install is untouched.
+			// The PR open refuses once: the advance is reported as its own failure (exit 5, never retried), the
+			// next-version commit never reaches main and the published release still installs.
 			expect(stderr).toContain("ADVANCE_FAILED: v1.2.4 (rc 5)");
-			expect(stderr).toContain("NEXT_VERSION_LAND_REFUSED");
+			expect(stderr).toContain("NEXT_VERSION_PR_REFUSED");
 			expect(stderr).not.toContain("advance deadlocked with install");
 			expect(originMain(f)).toBe(before);
 			expect([pkg.version, pkg.omp.version]).toEqual(["1.2.4", "1.2.4"]);
-			expect(readFileSync(trace, "utf8")).toBe(`${before}\npush\n`);
-			expect(receipt).toMatchObject({ phase: "advance", version: "1.2.4", advanced: false, advance_rc: 5, next_version: null, advance_sha: null, failure_code: "NEXT_VERSION_LAND_REFUSED", installed: true });
+			expect(showMain(f, "CHANGELOG.md")).not.toContain("## [1.2.4]");
+			expect(receipt).toMatchObject({ phase: "advance", version: "1.2.4", source_sha: source, advanced: false, advance_rc: 5, next_version: null, advance_sha: null, failure_code: "NEXT_VERSION_PR_REFUSED", installed: true });
 		} else {
-			expect(stderr).toContain("ADVANCE_OK: v1.2.4");
-			expect(readFileSync(trace, "utf8")).toBe(`${before}\npush\n`);
-			expect(f.git(f.origin, "rev-parse", "main^")).toBe(before);
-			expect([pkg.version, pkg.omp.version]).toEqual(["1.2.5", "1.2.5"]);
-			expect(showMain(f, "CHANGELOG.md")).toContain("## [1.2.4] - ");
-			expect(showMain(f, "CHANGELOG.md")).toContain("- Shipped in the tagged source.");
-			expect(f.git(f.origin, "ls-tree", "-r", "--name-only", "main", "--", "changelog.d")).toBe("changelog.d/later.md");
-			// NEXTVER1: the publish receipt carries the advance as read back from hosted main, so it never rests on exit status alone.
-			expect(receipt).toMatchObject({ phase: "advance", version: "1.2.4", source_sha: source, advanced: true, advance_rc: 0, next_version: "1.2.5", advance_sha: originMain(f), failure_code: null, installed: scenario !== "install-partial" });
+			// ADVANCEPR1: the advance ends pending on its own PR (exit 3) and never pushes main, so the release
+			// installs against the unmoved main and the receipt records the pending step, not a landed advance.
+			expect(stderr).toContain("NEXT_VERSION_PR_PENDING https://example.invalid/pr/1");
+			expect(stderr).toContain("ADVANCE_FAILED: v1.2.4 (rc 3)");
+			expect(stderr).not.toContain("advance deadlocked with install");
+			expect(originMain(f)).toBe(before);
+			expect([pkg.version, pkg.omp.version]).toEqual(["1.2.4", "1.2.4"]);
+			expect(showMain(f, "CHANGELOG.md")).not.toContain("## [1.2.4]");
+			// Exactly one PR for the advance commit, opened from a throwaway worktree, never the fixture repository.
+			const calls = readFileSync(prLog, "utf8").split("\n").filter(Boolean);
+			expect(calls).toHaveLength(1);
+			const [where, head, args] = calls[0]!.split("\t") as [string, string, string];
+			expect(where).not.toBe(repo);
+			expect(head).toMatch(/^[0-9a-f]{40}$/);
+			expect(args).toContain("--bead ompkit-d8qic");
+			expect(receipt).toMatchObject({ phase: "advance", version: "1.2.4", source_sha: source, advanced: false, advance_rc: 3, next_version: null, advance_sha: null, failure_code: "ADVANCE_FAILED", installed: scenario !== "install-partial" });
 		}
 	}, fixtureDeadlineS(90) * 1_000);
 }
