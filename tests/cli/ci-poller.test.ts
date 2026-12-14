@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { chmodSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -6,6 +6,12 @@ import { COMMANDS } from "../../src/commands.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { CACHE_NAME, STALE_AFTER_MS, pollRepos, readStatus, type CiCacheFile, type CiFetchResponse } from "../../src/ci-cache.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+
+// The hooks below spawn and clean up the real CLI too, and bun's five-second default applies to
+// them as well as to the tests: measured at load 66-70 on 32 cores, the afterEach rmSync timed
+// out and red the shard for a reason unrelated to the code under test. One file default covers
+// the hooks; the per-test arguments stay where a single test needs more than that default.
+setDefaultTimeout(fixtureDeadlineS() * 1000);
 
 const roots: string[] = [];
 const savedApi = process.env.OMP_KIT_GITHUB_API;
