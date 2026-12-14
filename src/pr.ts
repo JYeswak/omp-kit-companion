@@ -80,6 +80,27 @@ function inheritedEnv(): Record<string, string> {
  * every gh call gets 20 s and the worst case (view + checks) stays under it. */
 const GH_CALL_DEADLINE_S = 20;
 
+/**
+ * PUSHGATESWEEP1 (ompkit-jf3gt): the publication push runs the same pre-push hook chain (fresh gate,
+ * affected tests) that LANDPUSH1 measured for land's push, so it cannot share the short bound of the gh
+ * reads. Measured 2026-12-14: three candidates died at a bare 300 s bound - ompkit-fs8vo twice (300.23 s
+ * and 300.27 s) and ompkit-h3pto.39 once (300.43 s) - while a docs-only candidate pushed in 7.35 s.
+ * src/land.ts already solved this for its own push and recorded the distribution in the companion's
+ * .git/omp-kit/fresh-gate-runs.jsonl (n=510, p50 38.2 s, p95 257.3 s, max 1543.6 s, 289/510 over 30 s),
+ * choosing 2400 s = observed max + ~55% margin. A bare 300 s sat only ~15% above p95 and far below the
+ * observed max, so the heavy half of all pushes could never be published.
+ * The publication push deadline in seconds: OMP_KIT_LAND_PUSH_DEADLINE_S (integer, clamped 1..7200) or
+ * 2400. The same env and default as land: both are the one publication push, and a seat that raises it
+ * for a slow hook chain should not have to raise it twice.
+ */
+export const PR_PUSH_DEADLINE_ENV = "OMP_KIT_LAND_PUSH_DEADLINE_S";
+
+export function prPushDeadlineSeconds(): number {
+	const raw = process.env[PR_PUSH_DEADLINE_ENV];
+	const value = raw === undefined || raw.trim() === "" ? Number.NaN : Number(raw);
+	return Number.isSafeInteger(value) ? Math.min(7200, Math.max(1, value)) : 2400;
+}
+
 function gh(repo: string, args: readonly string[], deadlineS = GH_CALL_DEADLINE_S): GhRun | null {
 	// OMP_KIT_GH names the GitHub CLI binary; tests point it at a stub so no run reaches GitHub.
 	// The env is passed explicitly: kitlib hands `env: undefined` to Bun, which starts the child with
@@ -550,7 +571,7 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	const head = gitOut(repo, ["rev-parse", "HEAD"]);
 	const sha = head.out.trim();
 	if (head.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) return refusal(2, { code: "PR_CANDIDATE_UNREADABLE", message: "HEAD is not a readable commit", remediation: "Commit your change first; nothing was pushed." });
-	const pushed = await kitlibRun(["git", "push", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: 300, max_output_bytes: 1 << 20 });
+	const pushed = await kitlibRun(["git", "push", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: prPushDeadlineSeconds(), max_output_bytes: 1 << 20 });
 	if (pushed.rc !== 0) return refusal(2, { code: "PR_PUSH_REFUSED", message: `The candidate was not pushed to ${branch}: ${decoder.decode(pushed.stderr).trim().slice(0, 400) || `git exited ${String(pushed.rc)}`}`, remediation: "Resolve the push refusal (the branch is fast-forward-only; no force is performed here) and retry." }, { branch, sha });
 	const digest = candidateDigest(repo, sha, base);
 	const reviewer = flag("--reviewer") ?? "none recorded";
