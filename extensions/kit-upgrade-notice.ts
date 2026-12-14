@@ -27,9 +27,11 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { readUpgradeHold } from "../src/upgrade-hold.ts";
+import { isRecord } from "../src/type-guards.ts";
 import { kitActivation, loadedKitBundle, publishKitLoad, retireKitLoad } from "../src/kit-load-receipt.ts";
+import { seatProfile } from "../src/plugin-release.ts";
 
 export const UPGRADE_NOTICE = "UPGRADE_NOTICE";
 
@@ -168,6 +170,39 @@ export function upgradeNoticeMessage(installed: string, loaded: string, fleet = 
 	return body + tail;
 }
 
+/**
+ * NOTICEGATESLICE1: the kit-plugin link a seat loads from. The default profile lives at `<home>/.omp/plugins`, every named
+ * profile at `<home>/.omp/profiles/<name>/plugins` - the same two paths `src/plugin-release.ts` reads, so the notice and
+ * doctor cannot disagree about which link belongs to which seat.
+ */
+export function profilePath(home: string, profile: string): string {
+	return join(home, ...(profile === "default" ? [".omp"] : [".omp", "profiles", profile]), "plugins", "node_modules", "omp-kit-companion");
+}
+
+/**
+ * NOTICEGATESLICE1: the release a kit plugin link points at. The link is `<...>/releases/<version>`, so the version is
+ * normally the target's basename; an absolute link that resolves elsewhere is read from the target's package.json, the
+ * same rules `src/plugin-release.ts` applies, so the notice needs no GitHub read to answer a local question. Both reads
+ * are injectable: `readlink` is the seam the kit symlink already uses and `read` is the same file seam as the changelog.
+ * A link whose version cannot be established returns null, and the caller withholds the notice rather than guessing.
+ */
+export function pluginLinkVersion(target: string, read: (path: string) => string | undefined): string | null {
+	const name = basename(target);
+	if (/^\d+\.\d+\.\d+$/.test(name)) return name;
+	// A relative target whose basename is not a version must not resolve against this process's cwd: that would read an
+	// unrelated package.json, or none, and suppress the notice for good. A bare release name is all the version signal the
+	// notice needs, and anything else it cannot vouch for is answered by the caller withholding the notice.
+	if (!isAbsolute(target)) return null;
+	const text = read(join(target, "package.json"));
+	if (text === undefined) return null;
+	try {
+		const parsed: unknown = JSON.parse(text);
+		if (!isRecord(parsed)) return null;
+		const version = parsed.version;
+		return typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version) ? version : null;
+	} catch { return null; }
+}
+
 /** Filesystem-safe per-seat marker key: session ids carry slashes, so they hash. */
 export function sessionKey(session: string): string {
 	return createHash("sha256").update(session, "utf8").digest("hex").slice(0, 16);
@@ -208,6 +243,8 @@ export interface UpgradeNoticeDeps {
 	writeFile?: (path: string, content: string) => void;
 	/** Seam for fleet-mode detection: true when the path is a regular file (tests inject fakes). */
 	isFile?: (path: string) => boolean;
+	/** Override the seat's own command line for profile resolution (tests); production reads process.argv. */
+	seatArgs?: string;
 	/** Process-local duplicate suppression (tests can reset this between session events). */
 	sentMemory?: Set<string>;
 }
@@ -292,6 +329,29 @@ function createNoticeCheck(pi: UpgradeNoticeApi, deps: UpgradeNoticeDeps, home: 
 			if (lstatSync(join(stateHome, "omp-kit", pending), { throwIfNoEntry: false }) !== undefined ||
 				(xdg !== stateHome && lstatSync(join(xdg, "omp-kit", pending), { throwIfNoEntry: false }) !== undefined) ||
 				readlink(link) !== target) return;
+			// NOTICEGATESLICE1 (ompkit-v66l.22.4.2): a seat whose OWN profile still links an older kit would be told to restart
+			// onto a release it does not load, so it restarts, loads nothing new, and repeats. Read-only: the gate never
+			// relinks and never restarts; the relink is what has to happen first, and until it does this sends no notice and
+			// consumes no marker. Only the shared default is required: that is the link every seat loads from, and a profile
+			// row that links a different release is that profile's own drift, reported by doctor plugin_release, not a reason
+			// to withhold the one notice this seat gets.
+			// The rule is deliberately narrower than "a link must exist": a seat with no kit-plugin link has nothing to wait
+			// for, and suppressing there would silence the notice on installs that never used one - which the suite's real-home
+			// fixture demonstrates. Only a link that EXISTS and resolves to a different release is the class this gates, and a
+			// link whose version cannot be established suppresses too, because then the seat's next load cannot be vouched for.
+			// WHICH link is the seat's own: a seat running under `--profile X` (or from .../.omp/profiles/X/...) loads THAT
+			// profile's link, not the shared default's, so gating on the default alone would both silence a correctly relinked
+			// profile seat and let a stale profile seat restart onto nothing - the original bug, still live. The profile and
+			// the link path are both derived the way src/plugin-release.ts derives them, so the two surfaces agree on which
+			// seat is which.
+			const readFileDep = deps.readFile ?? defaultReadFile;
+			// The profile is read from the running process's own arguments, the way src/plugin-release.ts reads each seat's
+			// command line, with the module path as the second form so a seat started without --profile is still identified.
+			const profile = seatProfile(deps.seatArgs ?? `${process.argv.join(" ")} ${deps.selfPath ?? import.meta.url}`);
+			const seatLink = profilePath(home, profile);
+			let seatTarget: string | null = null;
+			try { seatTarget = readlink(seatLink); } catch { seatTarget = null; }
+			if (seatTarget !== null && pluginLinkVersion(seatTarget, readFileDep) !== gap.installed) return;
 			pi.sendMessage(
 				{
 					customType: "kit-upgrade-notice",

@@ -7,6 +7,7 @@ import { readKitLoad } from "../src/kit-load-receipt.ts";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
 import kitUpgradeNotice, {
 	compareSemver,
+	pluginLinkVersion,
 	installedRelease,
 	loadedRelease,
 	sessionKey,
@@ -43,7 +44,7 @@ function fakePi(ctx: UpgradeNoticeContext): { api: UpgradeNoticeApi; sent: Sent[
 	};
 }
 
-function files(initial: Record<string, string> = {}): {
+function files(initial: Record<string, string> = {}, profileLinks: Record<string, string> = {}): {
 	deps: Pick<UpgradeNoticeDeps, "readFile" | "writeFile" | "readlink" | "isTTY">;
 	store: Record<string, string>;
 	writes: string[];
@@ -55,7 +56,12 @@ function files(initial: Record<string, string> = {}): {
 		writes,
 		deps: {
 			isTTY: true,
-			readlink: () => INSTALLED_58,
+			// NOTICEGATESLICE1: the gate reads the seat's kit-plugin link as well as the installed symlink, so this stub is
+			// path-aware. A profile link resolves to a release DIRECTORY whose basename is the version; the default answers
+			// the installed release, which is the state every pre-existing test assumes, and a test can override one path.
+			readlink: (path: string) => path.includes("node_modules/omp-kit-companion")
+				? profileLinks[path] ?? "../releases/0.2.58"
+				: INSTALLED_58,
 			readFile: (path) => store[path],
 			writeFile: (path, content) => {
 				writes.push(path);
@@ -439,7 +445,10 @@ test("planted (f): a newer release re-notices once; the old release never repeat
 	await kitUpgradeNotice(second.api, { selfPath: LOADED, session: "seat-1", home: "/h", ...f.deps });
 	second.handlers["session_start"]!(null, IDLE);
 	expect(second.sent).toEqual([]);
-	f.deps.readlink = () => "../releases/0.2.59/bin/omp-kit";
+	// The seat's own kit-plugin link moves with the installed release, so this override stays path-aware: a stub that
+	// answers the kit-symlink shape for the profile path would read as an uninterpretable link and withhold the notice.
+	f.deps.readlink = (path: string) => path.includes("node_modules/omp-kit-companion")
+		? "../releases/0.2.59" : "../releases/0.2.59/bin/omp-kit";
 	const third = fakePi(IDLE);
 	await kitUpgradeNotice(third.api, { selfPath: LOADED, session: "seat-1", home: "/h", ...f.deps });
 	third.handlers["session_start"]!(null, IDLE);
@@ -576,4 +585,81 @@ test("UPGRADENOTES1: the handler reads the installed release's changelog through
 	expect(sent.length).toBe(1);
 	expect(sent[0]!.content).toContain("What changed since 0.2.57:");
 	expect(sent[0]!.content).toContain("- installed news.");
+});
+
+// NOTICEGATESLICE1 (ompkit-v66l.22.4.2): a seat whose own kit-plugin link still points at the release it already runs would
+// be told to restart onto a release it does not load, so it restarts, loads nothing new, and repeats. The gate suppresses
+// only that case: an absent link is not a stale one, and the control below proves a current link still notifies.
+
+test("NOTICEGATESLICE1 control: a seat whose own kit-plugin link is CURRENT for the installed release is notified as today", async () => {
+	const f = files();
+	const { api, sent, handlers } = fakePi(IDLE);
+	await kitUpgradeNotice(api, { selfPath: LOADED, session: "seat-1", home: "/h", ...f.deps });
+	handlers["session_start"]!(null, IDLE);
+	expect(sent).toHaveLength(1);
+	expect(sent[0]!.content).toContain("0.2.58 is installed");
+	expect(f.writes).toHaveLength(1);
+});
+
+test("NOTICEGATESLICE1-stale planted: a seat whose own kit-plugin link still points at the previous release gets no notice and consumes no marker", async () => {
+	const f = files({}, { "/h/.omp/plugins/node_modules/omp-kit-companion": "../releases/0.2.57" });
+	const { api, sent, handlers } = fakePi(IDLE);
+	await kitUpgradeNotice(api, { selfPath: LOADED, session: "seat-1", home: "/h", ...f.deps });
+	handlers["session_start"]!(null, IDLE);
+	expect(sent).toEqual([]);
+	// Not merely deferred: the one-notice marker must stay unconsumed so the notice still arrives after the relink.
+	expect(f.writes).toEqual([]);
+});
+
+test("NOTICEGATESLICE1 control: a seat with no kit-plugin link at all is still notified, because an absent link is not a stale one", async () => {
+	const f = files();
+	f.deps.readlink = (path: string) => {
+		if (path.includes("node_modules/omp-kit-companion")) throw new Error("ENOENT");
+		return INSTALLED_58;
+	};
+	const { api, sent, handlers } = fakePi(IDLE);
+	await kitUpgradeNotice(api, { selfPath: LOADED, session: "seat-1", home: "/h", ...f.deps });
+	handlers["session_start"]!(null, IDLE);
+	expect(sent).toHaveLength(1);
+	expect(f.writes).toHaveLength(1);
+});
+
+// A seat running under `--profile X` loads THAT profile's link, not the shared default's. Gating on the default alone would
+// silence a correctly relinked profile seat and let a stale profile seat restart onto nothing - the original bug, live.
+// The profile comes from the seat's own command line, not from the module path, so the fixture names it the way a pane does.
+const PROFILE_ARGS = "omp --profile codex --resume abc";
+
+test("NOTICEGATESLICE1 profile planted: a profile seat whose OWN link is stale gets no notice, even when the default link is current", async () => {
+	const f = files();
+	const { api, sent, handlers } = fakePi(IDLE);
+	await kitUpgradeNotice(api, {
+		selfPath: LOADED, seatArgs: PROFILE_ARGS, session: "seat-1", home: "/h", ...f.deps,
+		readlink: (path: string) => path.includes("node_modules/omp-kit-companion")
+			? (path.includes("/profiles/") ? "../releases/0.2.57" : "../releases/0.2.58")
+			: INSTALLED_58,
+	});
+	handlers["session_start"]!(null, IDLE);
+	expect(sent).toEqual([]);
+	expect(f.writes).toEqual([]);
+});
+
+test("NOTICEGATESLICE1 profile control: a profile seat whose OWN link is current is notified, even when the default link is stale", async () => {
+	const f = files();
+	const { api, sent, handlers } = fakePi(IDLE);
+	await kitUpgradeNotice(api, {
+		selfPath: LOADED, seatArgs: PROFILE_ARGS, session: "seat-1", home: "/h", ...f.deps,
+		readlink: (path: string) => path.includes("node_modules/omp-kit-companion")
+			? (path.includes("/profiles/") ? "../releases/0.2.58" : "../releases/0.2.57")
+			: INSTALLED_58,
+	});
+	handlers["session_start"]!(null, IDLE);
+	expect(sent).toHaveLength(1);
+	expect(f.writes).toHaveLength(1);
+});
+
+test("NOTICEGATESLICE1 planted: a relative link target whose basename is not a version suppresses instead of resolving against cwd", () => {
+	// The reader deliberately ANSWERS with a version: if the relative guard were removed, this would resolve against the
+	// process cwd and return 9.9.9. A reader returning nothing could not tell the guard from a missing file.
+	expect(pluginLinkVersion("../releases/current", () => JSON.stringify({ version: "9.9.9" }))).toBeNull();
+	expect(pluginLinkVersion("0.2.58", () => undefined)).toBe("0.2.58");
 });
