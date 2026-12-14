@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "pool_version": 1,
+  "source": "omp-kit-chief/scripts/stepback_pilot.py (J-2026-12-14-07), copied into the kit by STEPBACK1.1 ompkit-qwcho.1",
+  "kinds": {
+    "rival": [
+      "Name a different cause for the result you are relying on, and the cheapest command that would rule it out. Run it.",
+      "If your current explanation were wrong, what observation would you expect to see? Look for it and cite what you found.",
+      "Which of your measurements could be the thing that is wrong? Show how you checked the instrument.",
+      "What would a skeptical reviewer say explains this better? Give their best argument, then the evidence against it.",
+      "List three explanations for the problem you are fixing; cite the evidence that eliminated each one you dropped."
+    ],
+    "premortem": [
+      "It is a week from now and this work was reverted. Write the most likely reason, then check whether it is already true.",
+      "Your fix shipped and the defect came back. What did the fix not cover? Point to the code path.",
+      "A user tries the outcome and it does not work. What step did your verification skip? Run that step.",
+      "Which assumption, if false, breaks this work completely? Cite where you verified it, or verify it now.",
+      "What is the first thing that will page someone if this lands as is?"
+    ],
+    "outside": [
+      "Find a past bead or session that tried something similar (cass search, br search). How did it go, and what did it miss?",
+      "How long did comparable work take before, and how often was it reworked? Cite the beads.",
+      "Has upstream or another repo already solved this? Cite what you searched and what you found.",
+      "What does the owning skill say about this kind of work, and are you following it? Quote the line.",
+      "Which earlier failure class in NEGATIVE_EVIDENCE.md or the retrospective is closest to this? Are you repeating it?"
+    ],
+    "goal": [
+      "Is this still the right problem? State the user-visible outcome and show the work moves it.",
+      "What would make you stop this work now and do something else? Is any of that already true?",
+      "If you could only ship half of this, which half matters, and why are you doing the other half?",
+      "Whose question is this work answering, and have you checked they still want it?",
+      "Would the person who asked recognize your current plan as what they asked for? Quote their words."
+    ],
+    "simpler": [
+      "What could you delete instead of adding? Name the code or step.",
+      "What is the smallest change that would deliver the outcome? Why is your plan bigger?",
+      "Is there an existing command, skill or tool that already does most of this? Cite it.",
+      "Which part of your plan is process rather than product? Who consumes it?",
+      "If a new teammate had to maintain this tomorrow, what would confuse them? Remove it."
+    ],
+    "unchecked": [
+      "What have you claimed that you have not run? Run it now and paste the exit code.",
+      "Which edge case did the request name that you have not exercised? Exercise it.",
+      "Which number in your last report did you not measure directly? Measure it.",
+      "What did you verify only on your own machine or checkout that must also hold elsewhere?",
+      "Which test would fail if your change were reverted? Show it failing on the old code."
+    ]
+  }
+}
