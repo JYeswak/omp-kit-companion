@@ -180,6 +180,33 @@ test("PUBANYREF1: a candidate published only on a wip branch is admitted, becaus
 		.toEqual({ rc: 2, overall: "NOT_PUBLISHED", replayed: false });
 }, 120_000);
 
+test("PUBANYREF1 prune: a branch deleted on the remote stops publishing its commits", async () => {
+	const root = join(base, "any-ref-prune");
+	const { dir, sha, marker, env } = await makeRepo(root);
+	const verify = async () => {
+		const result = await run([
+			"bun", "run", "--silent", cliPath, "verify", "kit-1", "--export", sha, "--project", dir,
+			"--actor", "Peer", "--lesson", "prune fixture", "--dry-run", "--json",
+		], { cwd: base, deadline_s: 60, env });
+		const json = JSON.parse(new TextDecoder().decode(result.stdout)) as { data: { overall: string } };
+		return { rc: result.rc, overall: json.data.overall };
+	};
+
+	await runOk(["git", "push", "-q", "origin", "HEAD:refs/heads/wip/peer/gone"], dir);
+	expect(await verify()).toEqual({ rc: 0, overall: "DRY_RUN" });
+	expect(readFileSync(marker, "utf8")).toBe("replayed");
+	unlinkSync(marker);
+
+	// Delete it on the SERVER, without the clone observing it: a push --delete would also drop the
+	// local tracking ref, so only a server-side delete leaves the state that --prune exists to fix.
+	await runOk(["git", "--git-dir", join(root, "origin.git"), "update-ref", "-d", "refs/heads/wip/peer/gone"], root);
+	expect(await runOk(["git", "--git-dir", join(root, "origin.git"), "for-each-ref", "refs/heads/"], root)).not.toContain("wip/peer/gone");
+	// The clone's own tracking ref must still exist here, or the fixture would not exercise the case.
+	expect(await runOk(["git", "for-each-ref", "--format=%(refname)", "refs/remotes/origin/wip/"], dir)).toContain("refs/remotes/origin/wip/peer/gone");
+	expect(await verify()).toEqual({ rc: 2, overall: "NOT_PUBLISHED" });
+	expect(existsSync(marker)).toBe(false);
+}, 120_000);
+
 test("planted negative: removing the ancestry check makes the unpublished regression fail", async () => {
 	const helperPath = join(import.meta.dir, "..", "..", "extensions", "kit-published-commit.ts");
 	const helperSource = readFileSync(helperPath, "utf8");

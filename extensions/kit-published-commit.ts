@@ -75,7 +75,9 @@ export async function checkPublishedCommits(
 	let otherRefs: { status: "PUBLISHED"; detail: string } | { status: "UNKNOWN"; detail: string } | null = null;
 	const fetchOtherRefs = async () => {
 		if (otherRefs !== null) return otherRefs;
-		const fetched = await runPublicationGit(["fetch", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
+		// --prune: without it a branch deleted on the remote leaves its tracking ref behind, and a
+		// commit that is no longer reachable anywhere would still read as PUBLISHED from local state.
+		const fetched = await runPublicationGit(["fetch", "--no-tags", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
 		if (fetched.failed || fetched.rc !== 0) {
 			const cause = fetched.failure ?? (fetched.failed || fetched.rc === null ? "process result unavailable" : `Git exited ${fetched.rc}`);
 			otherRefs = { status: "UNKNOWN", detail: `fresh remote branch fetch failed: ${cause}` };
