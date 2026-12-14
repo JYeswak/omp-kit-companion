@@ -195,7 +195,62 @@ pre_push() {
 		esac
 		case "$rsha" in
 			0000000000000000000000000000000000000000)
-				base="--remotes=$remote" rref=""
+				# VLEVELREMOTE1: the live chain can hand the member the remote URL or the
+				# repository path instead of a remote name. `--remotes=<URL|path>` matches
+				# no ref, so the exclusion floor vanished and the whole history was judged:
+				# a new branch above current main was refused on an already-landed commit
+				# (2a1a5589, an ancestor of origin/main) and no seat could push a wip/
+				# branch at all.
+				#
+				# The floor must never be WIDER than the remote being pushed to. Bare
+				# `--remotes` means every remote, so a level-less commit that only a second
+				# remote covers would be excluded and the push admitted - a silent widening
+				# measured at review (rev-list TIP --not --remotes=origin -> 2, --not
+				# --remotes -> 1).
+				#
+				# Review finding on this change, 2026-12-14: substituting
+				# `origin` when the pushed remote is NOT origin is the same widening by
+				# another name. `git push <url> <branch>` hands the hook the URL as argv 1,
+				# and a level-less commit that exists only on origin was then excluded from
+				# a push to a repository that lacks it - measured at review, base refused
+				# rc=4 and this file admitted rc=0. So the raw value is kept: an
+				# unrecognised remote matches no ref, nothing is excluded, and the refusal
+				# stays loud rather than quietly excluding something.
+				#
+				# VLEVELURLFLOOR1 (ompkit-vlevelurlfloor1-ya6oc): the raw form is still
+				# wrong for `git push <url> <branch>`, which hands the hook the URL as both
+				# arguments. The URL matches no remote name, the floor is EMPTY, and all
+				# history is judged: measured at review on real history, a clean URL push
+				# above a level-less landed ancestor is refused (base admitted rc=0).
+				#
+				# Resolve the argument to the configured remote that carries it, so the
+				# floor is that remote's own refs - neither wider nor narrower. A value that
+				# matches no configured URL keeps the raw form and fails closed.
+				#
+				# The match is exact, which leaves hazard 3 in place for a shape that names
+				# the same repository differently: a trailing slash, file:// against a plain
+				# path, a case difference, a missing .git, a pushurl-only remote, or a
+				# url.<base>.insteadOf rewrite. All of those keep the raw form and fail
+				# closed - a refusal, never an admission - and they are listed here so the
+				# next reader does not assume the resolution is complete.
+				#
+				# Review finding, third round: resolving a VALUE that is already a remote
+				# NAME is the widening this branch exists to prevent. If some other remote's
+				# configured URL happens to be the string `origin`, a push to `origin` would
+				# have taken that remote's refs as its floor. So a name that is itself a
+				# configured remote is never resolved through URLs.
+				resolved=""
+				if ! git -C "$repo" config --get "remote.$remote.url" >/dev/null 2>&1 &&
+					! git -C "$repo" config --get "remote.$remote.pushurl" >/dev/null 2>&1; then
+					resolved=$(git -C "$repo" config --get-regexp '^remote\..*\.url$' 2>/dev/null | while IFS=' ' read -r key url; do
+						[ "$url" = "$remote" ] || continue
+						name=${key#remote.}
+						printf '%s' "${name%.url}"
+						break
+					done)
+				fi
+				if [ -n "$resolved" ]; then base="--remotes=$resolved"; else base="--remotes=$remote"; fi
+				rref=""
 				;;
 			*) base="$rsha" ;;
 		esac
@@ -239,6 +294,12 @@ do_selftest() {
 	root='' # assigned by kitlib_tmp via eval
 	kitlib_tmp root vlevel-selftest || exit 2
 	pass=0 fail=0
+	# VLEVELCOUNT1: a deleted case must FAIL the run, not just lower a number. A fourth review of
+	# this file measured the hole: deleting the fixture line that parks the level-less commit made
+	# case (j) pass on the very build it exists to catch, deleting one case block printed the same
+	# clean line as the control, and nothing in the repository compares this total to anything. So
+	# the count is pinned here; adding a case means raising this number in the same edit.
+	EXPECTED_CASES=25
 	ok() { printf 'selftest: PASS %s\n' "$1"; pass=$((pass + 1)); }
 	bad() { printf 'selftest: FAIL %s\n' "$1"; fail=$((fail + 1)); }
 
@@ -489,11 +550,82 @@ EOF
 		fi
 	fi
 
+	# (j) VLEVELURLFLOOR1: a new-ref push to a remote that is NOT configured must judge the
+	# whole history, so a level-less commit that only origin covers is still refused. Substituting
+	# origin's floor for it admitted the push (first review), and so did taking a remote name
+	# through another remote's URL (third review).
+	ZERO=0000000000000000000000000000000000000000
+	w=$(mkfixture j) || { bad "fixture j setup"; w=""; }
+	if [ -n "$w" ]; then
+		ll=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p HEAD -m "landed without a level") || ll=""
+		(cd "$w" && git update-ref refs/remotes/origin/main "$ll")
+		# VLEVELCOUNT1: the fixture is part of the case. Deleting the line above made (j) pass on the
+		# very build it exists to catch, silently, so the precondition is asserted independently.
+		if [ "$(cd "$w" && git rev-parse --verify -q refs/remotes/origin/main)" != "$ll" ]; then
+			bad "fixture j precondition: the level-less commit is not at refs/remotes/origin/main"
+		fi
+		tip=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p "$ll" -m "clean tip [test]") || tip=""
+		rc=0
+		printf 'refs/heads/new %s refs/heads/new %s\n' "$tip" "$ZERO" \
+			| (cd "$w" && sh "$SELF" --pre-push ../elsewhere.git 2>"$root/j.err" >/dev/null) || rc=$?
+		if [ "$rc" -eq 4 ] && grep -qF "REFUSED $ll" "$root/j.err"; then
+			ok "(j) a push to an unconfigured remote does not borrow origin's floor"
+		else
+			bad "(j) unconfigured remote rc=$rc want 4: $(cat "$root/j.err")"
+		fi
+	fi
+
+	# (k) VLEVELURLFLOOR1: a remote whose configured URL is the literal string `origin` must not
+	# become the floor of a push to `origin`. A name is used as a name; only a value that is not a
+	# configured remote is resolved through URLs.
+	w=$(mkfixture k) || { bad "fixture k setup"; w=""; }
+	if [ -n "$w" ]; then
+		ll=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p HEAD -m "landed without a level") || ll=""
+		(cd "$w" && git update-ref refs/remotes/shadow/main "$ll" && git config remote.shadow.url origin)
+		# VLEVELCOUNT1: same reason as (j) - losing the shadow mapping made (k) pass on the build that
+		# resolves a name through another remote's URL.
+		if [ "$(cd "$w" && git config --get remote.shadow.url 2>/dev/null)" != "origin" ]; then
+			bad "fixture k precondition: remote.shadow.url is not the literal string origin"
+		fi
+		tip=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p "$ll" -m "clean tip [test]") || tip=""
+		rc=0
+		printf 'refs/heads/new %s refs/heads/new %s\n' "$tip" "$ZERO" \
+			| (cd "$w" && sh "$SELF" --pre-push origin 2>"$root/k.err" >/dev/null) || rc=$?
+		if [ "$rc" -eq 4 ] && grep -qF "REFUSED $ll" "$root/k.err"; then
+			ok "(k) a remote name is never resolved through another remote's URL"
+		else
+			bad "(k) stolen floor rc=$rc want 4: $(cat "$root/k.err")"
+		fi
+	fi
+
+	# (l) VLEVELREMOTE1: the incident this branch exists to fix, named by RoseSquirrel's non-author
+	# review. The live chain calls the member as `pre-push <name> <repo path>`; the second positional
+	# used to overwrite the remote, so the floor became the repo path, matched no ref, and a NEW ref
+	# whose tip is already landed on the remote was refused on a level-less commit from long before.
+	# Refusing a push whose own range is empty is the outage; the range here is empty by construction.
+	w=$(mkfixture l) || { bad "fixture l setup"; w=""; }
+	if [ -n "$w" ]; then
+		ll=$(cd "$w" && tree=$(git rev-parse "HEAD^{tree}") && git commit-tree "$tree" -p HEAD -m "landed without a level") || ll=""
+		(cd "$w" && git update-ref refs/remotes/origin/main "$ll")
+		rc=0
+		printf 'refs/heads/landed %s refs/heads/landed %s\n' "$ll" "$ZERO" \
+			| (cd "$w" && sh "$SELF" --pre-push origin "$w" 2>"$root/l.err" >/dev/null) || rc=$?
+		if [ "$rc" -eq 0 ]; then
+			ok "(l) an already-landed tip is admitted with the chain's name+path form"
+		else
+			bad "(l) chain form refused an already-landed tip rc=$rc: $(cat "$root/l.err")"
+		fi
+	fi
+
 	printf 'selftest: %d passed, %d failed\n' "$pass" "$fail"
+	if [ "$pass" -ne "$EXPECTED_CASES" ]; then
+		printf 'selftest: FAIL expected %d cases, counted %d (a case was added or removed without updating EXPECTED_CASES)\n' "$EXPECTED_CASES" "$pass"
+		fail=$((fail + 1))
+	fi
 	[ "$fail" -eq 0 ]
 }
 
-MODE="" REPO="" BASE="" TIP="" REMOTE="origin"
+MODE="" REPO="" BASE="" TIP="" REMOTE="origin" REMOTE_SEEN=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--repo) REPO=${2:-}; shift 2 ;;
@@ -509,7 +641,14 @@ while [ $# -gt 0 ]; do
 		-*) printf 'pre-push-verification-level: unknown argument %s\n' "$1" >&2; exit 2 ;;
 		# A bare positional after --check is the repo (usage: --check [REPO]);
 		# elsewhere it is the remote name for --pre-push passthrough.
-		*) if [ "$MODE" = "check" ] && [ -z "$REPO" ]; then REPO="$1"; else REMOTE="$1"; fi; shift ;;
+		# VLEVELREMOTE1: git calls the member as "pre-push <name> <url>" and the live chain
+		# can hand it "<name> <repo path>". Only the FIRST bare positional names the remote;
+		# a second one used to overwrite it, so a new-ref push built --remotes=<url|path>,
+		# matched no ref, lost its exclusion floor and refused an already-landed commit.
+		*) if [ "$MODE" = "check" ] && [ -z "$REPO" ]; then REPO="$1"
+		   elif [ "$REMOTE_SEEN" = 1 ]; then :
+		   else REMOTE="$1" REMOTE_SEEN=1
+		   fi; shift ;;
 	esac
 done
 case "$MODE" in
