@@ -1,1 +1,0 @@
-The save guard no longer asks you to re-save an ovnfs checkout when the canonical repository holds its exact commit for review and the files still match. Changed files still need attention; a saved review ref does not authorize publication.

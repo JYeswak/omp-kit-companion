@@ -4,6 +4,14 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.199] - 2026-12-14
+
+### Changed
+
+- Add the bounded write-observer recorder and coverage check. The managed journal keeps at most 64 MiB of logical state and reports stale input, overflow, and retention gaps separately from observed paths. It does not attribute writes to processes or alter legacy logs.
+- Save-guard tests keep their write-attribution records in disposable fixture storage instead of adding files to the seat’s real write ledger.
+- The save guard no longer asks you to re-save an ovnfs checkout when the canonical repository holds its exact commit for review and the files still match. Changed files still need attention; a saved review ref does not authorize publication.
+
 ## [0.2.198] - 2026-12-14
 
 ### Fixed
