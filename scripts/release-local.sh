@@ -913,20 +913,19 @@ report_next_version_on_main() {
 # NEXTVERAUTO1 (ompkit-e9b76): a hosted-main advance run is never published by a plain push. Its commit is produced a
 # second time by an independent --advance-only --caller-commit-next-version run in a disposable clone of hosted main
 # at the published source, and the two diffs must hash equal (the reproduction is the review of this mechanical
-# commit). Only then is the commit fetched into the canonical repository (OMP_KIT_RELEASE_LAND_REPO, default: the
-# checkout that started the release) and landed there by RELEASE_LAND_CMD (default `omp-kit land`) with
-# --exact-parent, after holding exactly the commit's own paths exclusively (RELEASE_RESERVE_CMD, default `omp-kit reserve`;
-# released by RELEASE_RELEASE_CMD, default `omp-kit release`, whatever land answered); land runs with cwd = that
-# canonical repository, never the throwaway clone. A mismatch or a land
-# refusal exits 5 with the commit named, calls land at most once and is never retried; the release stays published.
+# commit). ADVANCEPR1 (ompkit-advancepr1-oy70c): the commit is then fetched into the canonical repository
+# (OMP_KIT_RELEASE_LAND_REPO, default: the checkout that started the release) and published as its own pull request
+# by RELEASE_PR_CMD (default `omp-kit pr open`), run in a throwaway checkout whose HEAD is the advance commit, never
+# the canonical repository's own work tree. The step ends pending with `NEXT_VERSION_PR_PENDING <url>`, so the
+# reviewed, CI-green train lands the advance exactly as it lands any other change: main is never pushed here and
+# land is never called for a commit no PR carries. A mismatch or a refused PR open exits 5 with the commit named; the
+# script never retries it and the release stays published, and the retry text it prints is a manual next step for the
+# operator, never an automatic second attempt.
 # The compared diff is the advance commit's own (parent..advance) against the reproduction's tree change from the
 # source: they are the same bytes unless the tools or inputs of the advance changed after the cut.
 land_next_version_advance() {
-	local land_repo="${OMP_KIT_RELEASE_LAND_REPO:-}" origin repro="$WORK/advance-repro" rc=0 produced reproduced land_rc=0
+	local land_repo="${OMP_KIT_RELEASE_LAND_REPO:-}" origin repro="$WORK/advance-repro" rc=0 produced reproduced
 	local resume="release-local --advance-only --version $VERSION"
-	local -a land_cmd
-	read -r -a land_cmd <<<"${RELEASE_LAND_CMD:-omp-kit land}"
-	[ "${#land_cmd[@]}" -gt 0 ] || die "NEXT_VERSION_LAND_CMD_EMPTY: RELEASE_LAND_CMD names no command; retry: $resume"
 	if [ -z "$land_repo" ] || ! git -C "$land_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 		die "NEXT_VERSION_LAND_REPO_MISSING: OMP_KIT_RELEASE_LAND_REPO is not a repository (${land_repo:-unset}); retry: $resume"
 	fi
@@ -959,39 +958,47 @@ land_next_version_advance() {
 		die "cannot bring $NEXT_SHA into the canonical repository $land_repo; retry: $resume"
 	[ "$(git -C "$land_repo" rev-parse --verify 'FETCH_HEAD^{commit}')" = "$NEXT_SHA" ] ||
 		die "canonical repository $land_repo did not receive exactly $NEXT_SHA; retry: $resume"
-	# NEXTVERRESERVE1 (ompkit-jx8bw): land refuses RESERVATION_REQUIRED for paths its caller does not hold exclusively.
-	# Hold exactly the advance commit's own paths in the land repository for the land, and release exactly those paths
-	# afterwards whatever land answered (never --all: the seat's other holds are not this step's).
-	local -a reserve_cmd release_cmd paths
-	local reserve_rc=0 release_rc=0 path
-	read -r -a reserve_cmd <<<"${RELEASE_RESERVE_CMD:-omp-kit reserve}"
-	read -r -a release_cmd <<<"${RELEASE_RELEASE_CMD:-omp-kit release}"
-	{ [ "${#reserve_cmd[@]}" -gt 0 ] && [ "${#release_cmd[@]}" -gt 0 ]; } ||
-		die "NEXT_VERSION_RESERVE_CMD_EMPTY: RELEASE_RESERVE_CMD or RELEASE_RELEASE_CMD names no command; retry: $resume"
-	# bash 3.2 (the macOS /bin/bash this runs under) has no mapfile.
-	paths=()
-	while IFS= read -r path; do paths+=("$path"); done < <(git -C "$ROOT" diff --name-only "$NEXT_SHA^" "$NEXT_SHA")
-	[ "${#paths[@]}" -gt 0 ] || die "NEXT_VERSION_NO_PATHS: $NEXT_SHA changes no path; retry: $resume"
-	pushd "$land_repo" >/dev/null || die "cannot enter the canonical repository $land_repo"
-	bounded 300 "${reserve_cmd[@]}" "${paths[@]}" --reason ompkit-d8qic --ttl 3600 >"$WORK/advance-reserve.log" 2>&1 || reserve_rc=$?
-	if [ "$reserve_rc" = 0 ]; then
-		bounded 3000 "${land_cmd[@]}" --exact-parent "$NEXT_SHA" --apply --yes >"$WORK/advance-land.log" 2>&1 || land_rc=$?
+	# ADVANCEPR1: publish the advance as its own pull request. `omp-kit pr open` pushes the exact HEAD, so it runs in
+	# a throwaway checkout whose HEAD is the advance commit; the canonical repository's work tree is never moved, main
+	# is never pushed and land is never called for a commit no PR carries.
+	local -a pr_cmd
+	local pr_rc=0 pr_url='' pr_clone="$WORK/advance-pr" next
+	next="$(python3 -c 'import sys; a, b, c = map(int, sys.argv[1].split(".")); print(f"{a}.{b}.{c + 1}")' "$VERSION")" ||
+		die "cannot compute the next patch after $VERSION; retry: $resume"
+	read -r -a pr_cmd <<<"${RELEASE_PR_CMD:-omp-kit pr open}"
+	[ "${#pr_cmd[@]}" -gt 0 ] || die "NEXT_VERSION_PR_CMD_EMPTY: RELEASE_PR_CMD names no command; retry: $resume"
+	# A linked worktree of $land_repo carries the commit's objects and the shared remote config, so `omp-kit pr open`
+	# can push from it without fetching a raw object the transport may refuse; the canonical work tree is not touched.
+	rm -rf "$pr_clone"
+	if ! bounded 300 git -C "$land_repo" worktree add --quiet --detach "$pr_clone" "$NEXT_SHA"; then
+		die "cannot prepare the advance PR checkout at $NEXT_SHA; retry: $resume"
 	fi
-	# A refused reserve may have granted some paths: release is safe for any path this seat does not hold.
-	bounded 300 "${release_cmd[@]}" "${paths[@]}" >"$WORK/advance-release.log" 2>&1 || release_rc=$?
-	popd >/dev/null || true
-	if [ "$reserve_rc" != 0 ]; then
-		cat "$WORK/advance-reserve.log" >&2
-		echo "release-local: refused: v$VERSION is published; NEXT_VERSION_RESERVE_REFUSED: advance $NEXT_SHA (reserve rc $reserve_rc, output above); land was not called and is not retried; once resolved: cd $land_repo && ${reserve_cmd[*]} <the ${#paths[@]} paths of $NEXT_SHA> --reason ompkit-d8qic && ${land_cmd[*]} --exact-parent $NEXT_SHA --apply --yes" >&2
+	( cd "$pr_clone" && bounded 900 "${pr_cmd[@]}" --bead ompkit-d8qic --slug "next-version-$next" --json ) >"$WORK/advance-pr.log" 2>&1 || pr_rc=$?
+	bounded 120 git -C "$land_repo" worktree remove --force "$pr_clone" >/dev/null 2>&1 || true
+	# WORKTREECLEAN1: a failed remove leaves a stale registration in the canonical repository, and the next run
+	# only re-creates the directory, so the leak is invisible. Prune once, then refuse rather than leave it.
+	if git -C "$land_repo" worktree list --porcelain | grep -Fxq "worktree $pr_clone"; then
+		bounded 120 git -C "$land_repo" worktree prune >/dev/null 2>&1 || true
+		if git -C "$land_repo" worktree list --porcelain | grep -Fxq "worktree $pr_clone"; then
+			die "NEXT_VERSION_PR_WORKTREE_STALE: $land_repo still registers the advance worktree $pr_clone; run git -C $land_repo worktree prune before the next advance; the release stays published"
+		fi
+	fi
+	cat "$WORK/advance-pr.log" >&2
+	# A reported URL is the receipt; anything else keeps the refusal typed and names the exact command to retry.
+	pr_url="$(python3 -c '
+import json, sys
+try:
+    doc = json.load(open(sys.argv[1]))
+except Exception:
+    raise SystemExit(0)
+print((((doc.get("data") or {}).get("pr") or {}).get("url") or ""))' "$WORK/advance-pr.log")"
+	if [ "$pr_rc" != 0 ] || [ -z "$pr_url" ]; then
+		echo "release-local: refused: v$VERSION is published; NEXT_VERSION_PR_REFUSED: advance $NEXT_SHA (pr open rc $pr_rc, output above); main was not pushed and land was not called and this run is not retried; manual retry: ${pr_cmd[*]} --bead ompkit-d8qic --slug next-version-$next in a checkout whose HEAD is $NEXT_SHA" >&2
 		exit 5
 	fi
-	cat "$WORK/advance-land.log" >&2
-	[ "$release_rc" = 0 ] || { cat "$WORK/advance-release.log" >&2; echo "release-local: WARNING: could not release the ${#paths[@]} next-version reservations in $land_repo (rc $release_rc); they expire with their lease" >&2; }
-	if [ "$land_rc" != 0 ]; then
-		echo "release-local: refused: v$VERSION is published; NEXT_VERSION_LAND_REFUSED: advance $NEXT_SHA (land rc $land_rc, output above); not retried; once resolved: cd $land_repo && ${land_cmd[*]} --exact-parent $NEXT_SHA --apply --yes" >&2
-		exit 5
-	fi
-	report_next_version_on_main
+	say "next-version advance PR: $pr_url"
+	printf 'NEXT_VERSION_PR_PENDING %s\n' "$pr_url"
+	exit 3
 }
 
 # NEXTVERSION1 (ompkit-d8qic; Maven release:prepare "prepare for next development iteration"): after vVERSION is
@@ -1043,8 +1050,10 @@ advance_next_version() {
 	if [ -n "$detached_head" ]; then
 		hosted_head="$(git -C "$ROOT" rev-parse --verify 'refs/remotes/origin/main^{commit}')" ||
 			die "NEXT_VERSION_BASE_CHANGED: cannot read freshly fetched origin/main; nothing was written"
-		[ "$detached_head" = "$hosted_head" ] && [ "$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')" = "$detached_head" ] ||
+		if [ "$detached_head" != "$hosted_head" ] ||
+			[ "$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')" != "$detached_head" ]; then
 			die "NEXT_VERSION_BASE_CHANGED: detached HEAD is not exact fetched origin/main; nothing was written"
+		fi
 		git -C "$ROOT" merge-base --is-ancestor "$SOURCE" "$hosted_head" ||
 			die "ADVANCE_ONLY_NOT_PUBLISHED: tag $SOURCE is not on hosted main"
 		git -C "$ROOT" show "$hosted_head:package.json" | jq -e --arg v "$VERSION" '.version == $v and .omp.version == $v' >/dev/null ||
@@ -1193,8 +1202,12 @@ advance_from_hosted_main() {
 			OMP_KIT_RELEASE_LAND_REPO="${OMP_KIT_RELEASE_LAND_REPO:-$ROOT}" OMP_KIT_RELEASE_ADVANCE_CLONE=1 OMP_KIT_RELEASE_LOCAL_COPIED=1 OMP_KIT_RELEASE_LOCAL_ROOT="$clone" \
 				TMPDIR="$WORK" bounded 3000 /bin/bash "$runner" --advance-only --version "$VERSION" || rc=$?
 			[ "$rc" != 0 ] || return 0
-			# 5 is a reproduction mismatch or a land refusal: never retry it (land is called at most once).
+			# 5 is a reproduction mismatch or a refused PR open: never retry it.
 			[ "$rc" != 5 ] || exit 5
+			# 3 is the prepared/pending state: a --caller-commit-next-version commit waiting for its caller, or the
+			# advance's own PR waiting for the reviewed, CI-green train (ADVANCEPR1). Retrying it would open the
+			# same PR again and mask the pending state as a failure.
+			[ "$rc" != 3 ] || exit 3
 		fi
 	done
 	die "could not advance v$VERSION after three fresh-main attempts"

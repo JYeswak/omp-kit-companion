@@ -7,14 +7,20 @@ import { ROOT, decode, fixture, originMain, publishEvidence } from "./release-fi
 import type { Fixture } from "./release-fixture.ts";
 afterAll(cleanupAllOwnedTmp);
 
-// NEXTVERRESERVE1 (ompkit-jx8bw): after the gate and the reproduction passed, the live advance of v0.2.168 was refused by
-// land with RESERVATION_REQUIRED for every path of the advance commit, because land needs the caller to hold the paths
-// exclusively. The advance must reserve exactly the commit's paths in the land repository, land, and release exactly
-// those paths whatever land answered. The land stub here fails the way land does unless a reserve happened first; the
-// planted run selects the parent commit's release-local.sh through RELEASE_LOCAL_SCRIPT.
+// NEXTVERRESERVE1 (ompkit-jx8bw) pinned the reserve -> land -> release handoff because the live advance of v0.2.168
+// called land, which refused with RESERVATION_REQUIRED for every path of the advance commit. ADVANCEPR1
+// (ompkit-advancepr1-oy70c) removed the land call: land refuses a commit no pull request carries (LAND_PR_CI_UNAVAILABLE),
+// so the advance now publishes its own pull request and ends pending with `NEXT_VERSION_PR_PENDING <url>` for the
+// reviewed, CI-green train to land. land - and therefore the exclusive reservation it needed - has no caller left, so
+// these tests keep this harness's property (the advance never moves main, under any answer) against the new step: the
+// stubbed reserve and land commands must never be called at all. The planted run mutates the shipped script into the
+// retired behaviour (push main instead of ending pending) and must break the control assertion.
 const script = resolve(process.env.RELEASE_LOCAL_SCRIPT ?? join(ROOT, "scripts/release-local.sh"));
 
-function setup(label: string, { landRefuses = false, reserveRefuses = false } = {}) {
+const PENDING = "\tprintf 'NEXT_VERSION_PR_PENDING %s\\n' \"$pr_url\"\n\texit 3";
+const RETIRED = "\tgit -C \"$land_repo\" push -q origin \"$NEXT_SHA:refs/heads/main\"\n\texit 0";
+
+function setup(label: string, { prRefuses = false } = {}) {
 	const f = fixture(label, "1.2.4");
 	const source = f.git(f.repo, "rev-parse", "HEAD");
 	f.git(f.repo, "tag", "v1.2.4", source); f.git(f.repo, "push", "-q", "origin", "v1.2.4");
@@ -28,67 +34,65 @@ function setup(label: string, { landRefuses = false, reserveRefuses = false } = 
 	f.git(f.repo, "push", "-q", "origin", "main");
 
 	const log = join(f.work, "calls.log");
-	const held = join(f.work, "held");
 	const stub = (name: string, body: string) => {
 		const path = join(f.work, "bin", name);
 		writeFileSync(path, `#!/bin/sh\nprintf '%s\\t${name}\\t%s\\n' "$PWD" "$*" >>"${log}"\n${body}\n`);
 		chmodSync(path, 0o755);
 		return path;
 	};
-	f.env.RELEASE_RESERVE_CMD = stub("reserve-stub", reserveRefuses
-		? `echo "RESERVATION_CONFLICT: held by a peer" >&2\nexit 1`
-		: `: >"${held}"`);
-	f.env.RELEASE_RELEASE_CMD = stub("release-stub", `rm "${held}"`);
-	f.env.RELEASE_LAND_CMD = stub("land-stub", `[ -f "${held}" ] || { echo "RESERVATION_REQUIRED: the caller holds no exclusive reservation" >&2; exit 93; }
-[ -z "${landRefuses ? "1" : ""}" ] || { echo "LAND_PUBLICATION_REFUSED: stub refusal" >&2; exit 1; }
-git push -q origin "$2:refs/heads/main"`);
-	return { f, log, held, before: originMain(f) };
+	// Retired commands stay stubbed and loud: any call is evidence the advance went back to land.
+	f.env.RELEASE_RESERVE_CMD = stub("reserve-stub", `echo "RESERVATION_REQUIRED: the caller holds no exclusive reservation" >&2\nexit 93`);
+	f.env.RELEASE_RELEASE_CMD = stub("release-stub", `:`);
+	f.env.RELEASE_LAND_CMD = stub("land-stub", `git push -q origin "$2:refs/heads/main"`);
+	// The advance publishes its own PR from a throwaway checkout whose HEAD is the advance commit.
+	f.env.RELEASE_PR_CMD = stub("pr-stub", prRefuses
+		? `printf '{"ok":false,"errors":[{"code":"PR_PUSH_REFUSED","message":"stub refusal"}]}\\n'\nexit 2`
+		: `printf '{"ok":true,"data":{"overall":"PUSHED","pr":{"number":1,"url":"https://example.invalid/pr/1"}}}\\n'`);
+	return { f, log, before: originMain(f) };
 }
 
 const calls = (log: string) => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => line.split("\t")) : []);
 
-function advanceFresh(f: Fixture) {
-	copyFileSync(script, join(f.repo, "scripts/release-local.sh"));
-	return runFixture(["bash", join(f.repo, "scripts/release-local.sh"), "--advance-only", "--fresh-main", "--version", "1.2.4"],
+function advanceFresh(f: Fixture, { retired = false } = {}) {
+	const path = join(f.repo, "scripts/release-local.sh");
+	copyFileSync(script, path);
+	if (retired) {
+		const bytes = readFileSync(path, "utf8");
+		if (!bytes.includes(PENDING)) throw new Error("the shipped advance no longer ends pending; update this planted mutant");
+		writeFileSync(path, bytes.replace(PENDING, RETIRED));
+	}
+	return runFixture(["bash", path, "--advance-only", "--fresh-main", "--version", "1.2.4"],
 		{ cwd: f.repo, env: f.env, floor_s: 240 });
 }
 
-test("the advance reserves exactly the commit's paths, lands, then releases exactly those paths", () => {
-	const { f, log, held, before } = setup("advance-reserve-order");
+test("the advance opens exactly one PR for the exact commit, never reserves or lands, and never moves main", () => {
+	const { f, log, before } = setup("advance-pr-order");
 	const result = advanceFresh(f);
 	const output = decode(result.stdout) + decode(result.stderr);
-	expect(result.rc, output).toBe(0);
-	const sha = originMain(f);
-	expect(sha).not.toBe(before);
-	const paths = f.git(f.origin, "diff", "--name-only", `${sha}^`, sha).split("\n");
-	expect(paths.length).toBeGreaterThan(1);
-	expect(calls(log)).toEqual([
-		[f.repo, "reserve-stub", `${paths.join(" ")} --reason ompkit-d8qic --ttl 3600`],
-		[f.repo, "land-stub", `--exact-parent ${sha} --apply --yes`],
-		[f.repo, "release-stub", paths.join(" ")],
-	]);
-	expect(existsSync(held)).toBe(false);
-}, fixtureDeadlineS(240) * 1_000);
-
-test("a land refusal still releases the reservation and is reported as the land refusal", () => {
-	const { f, log, held, before } = setup("advance-reserve-land-refused", { landRefuses: true });
-	const result = advanceFresh(f);
-	const stderr = decode(result.stderr);
-	expect(result.rc, stderr).toBe(5);
-	expect(stderr).toContain("NEXT_VERSION_LAND_REFUSED");
-	expect(calls(log).map((call) => call[1])).toEqual(["reserve-stub", "land-stub", "release-stub"]);
-	expect(existsSync(held)).toBe(false);
+	expect(result.rc, output).toBe(3);
+	expect(output).toContain("NEXT_VERSION_PR_PENDING https://example.invalid/pr/1");
+	const all = calls(log);
+	expect(all.map((call) => call[1])).toEqual(["pr-stub"]);
+	expect(all[0]![0]).not.toBe(f.repo);
+	expect(all[0]![2]).toBe("--bead ompkit-d8qic --slug next-version-1.2.5 --json");
 	expect(originMain(f)).toBe(before);
 }, fixtureDeadlineS(240) * 1_000);
 
-test("a reserve refusal exits 5 with its own code, never calls land and prints the resume line", () => {
-	const { f, log, before } = setup("advance-reserve-refused", { reserveRefuses: true });
+test("a refused PR open exits 5 as the PR refusal, never reserves or lands, and is not retried", () => {
+	const { f, log, before } = setup("advance-pr-refused", { prRefuses: true });
 	const result = advanceFresh(f);
 	const stderr = decode(result.stderr);
 	expect(result.rc, stderr).toBe(5);
-	expect(stderr).toContain("RESERVATION_CONFLICT: held by a peer");
-	expect(stderr).toContain("NEXT_VERSION_RESERVE_REFUSED");
-	expect(stderr).toContain("--exact-parent");
-	expect(calls(log).map((call) => call[1])).toEqual(["reserve-stub", "release-stub"]);
+	expect(stderr).toContain("NEXT_VERSION_PR_REFUSED");
+	expect(stderr).toContain("PR_PUSH_REFUSED");
+	expect(calls(log).map((call) => call[1])).toEqual(["pr-stub"]);
 	expect(originMain(f)).toBe(before);
+}, fixtureDeadlineS(240) * 1_000);
+
+test("planted: the retired push-main advance breaks the pending control", () => {
+	const { f, before } = setup("advance-pr-retired");
+	const result = advanceFresh(f, { retired: true });
+	const output = decode(result.stdout) + decode(result.stderr);
+	expect(output, output).not.toContain("NEXT_VERSION_PR_PENDING");
+	expect(originMain(f)).not.toBe(before);
 }, fixtureDeadlineS(240) * 1_000);
