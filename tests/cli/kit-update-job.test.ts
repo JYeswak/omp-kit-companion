@@ -1031,4 +1031,27 @@ test("SEATVERSION1: every receipt records the seat and the running version, and 
 	expect(seatFromEnvironment({})).toBeNull();
 	expect(seatFromEnvironment({ AGENT_NAME: "   " })).toBeNull();
 	expect(seatFromEnvironment({ AGENT_NAME: " FoggyTower " })).toBe("FoggyTower");
+
+	// Control: with no AGENT_NAME the SAME run records seat null, so the field is measured per run rather
+	// than defaulted — the unfixed tree's receipt had no seat field at all.
+	const unnamed = config();
+	const keep = process.env.AGENT_NAME;
+	delete process.env.AGENT_NAME;
+	try {
+		await runKitUpdateJob(unnamed, {
+			...fixtureActivation,
+			plan: async () => ({ ...unnamed, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY", current: { version: "1.2.3", sha256: "a".repeat(64), target: "../releases/1.2.3/bin/omp-kit", binary: "/x" }, release: {} } as never),
+			apply: async () => ({ status: "UPDATED", exitCode: 0, receiptId: "r-unnamed", activeVersion: "1.2.4", postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "INTEGRITY_ONLY" }),
+			relink: async () => ({ ok: true, detail: "linked", receiptId: "plugin-unnamed", undoCommand: "omp-kit undo plugin-unnamed --yes" }),
+			reconcile: async () => ({ ok: true, detail: "reconciled" }),
+			notify: () => {},
+		});
+	} finally {
+		if (keep !== undefined) process.env.AGENT_NAME = keep;
+	}
+	const unnamedReceipts = readdirSync(unnamed.stateRoot).filter((name) => name.startsWith("kit-update-job-"));
+	expect(unnamedReceipts).toHaveLength(1);
+	const unnamedDoc = JSON.parse(readFileSync(join(unnamed.stateRoot, unnamedReceipts[0]!), "utf8")) as Record<string, unknown>;
+	expect(unnamedDoc.seat).toBeNull();
+	expect(unnamedDoc).toHaveProperty("runningVersion");
 }));
