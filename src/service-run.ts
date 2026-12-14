@@ -379,7 +379,13 @@ export type RunLoadGate =
  * load-watch 452 times while load reached 385 on 32 cores, so the one job meant to see the overload went silent.
  * A load-watch sample costs ~50 ms of CPU.
  */
-export const LOAD_GATE_EXEMPT_JOBS: Readonly<Record<string, true>> = { "load-watch": true };
+export const LOAD_GATE_EXEMPT_JOBS: Readonly<Record<string, true>> = {
+	"load-watch": true,
+	// AUTORELEASE1: the release service must issue on an ordinarily active fleet. [d] forbids waiting for a
+	// quiet window, so the load gate never defers it; the single-issuer lease, not the machine load, is what
+	// keeps two issuers from cutting twice.
+	"release": true,
+};
 
 /**
  * SVC1 load gate: a service run starts only when the 1-minute load is at or
@@ -412,6 +418,11 @@ export const RUN_TIME_CAPS_MS: Record<string, number> = {
 	"cc-retain": 9_000_000,
 	"skill-mine": 1_800_000,
 	"autocut": 3_300_000,
+	// AUTORELEASE1: one release attempt runs exactly one main-role qualification (four remote shards of
+	// ~150 files at ~250-265 s each, so ~1,060 s worst case -- RELEASE_QUALIFICATION_COST_MS) plus
+	// selection, signing, notarization and publication. 55 min ends before the next hourly tick and sits
+	// far above that measured cost, so a slow shard is not mistaken for a hung release.
+	"release": 3_300_000,
 	"tool-update": 600_000,
 	// LOOPCLOSE1: daily, like skill-mine; 30 min for live readback and tracker work
 	// on service incidents or lifecycle gaps, far below the 24 h cadence.

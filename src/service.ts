@@ -159,6 +159,14 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	// the 12 h floor has passed, then install and read it back (scripts/autocut.sh run). Its command is operator
 	// data (fleet-watch.json `autocut`: sh <companion>/scripts/autocut.sh run --repo <companion>); UNCONFIGURED until set.
 	"autocut": { name: "autocut", label: "com.omp-kit.autocut", kind: "interval", intervalSeconds: 3600, runAtLoad: false, commandConfigKey: "autocut" },
+	// AUTORELEASE1 slice 2 (ompkit-upgradeloop-qum98.19): hourly, the supervised release service runs the
+	// controller (src/release-controller.ts) under the single-issuer lease (src/release-lease.ts), so a second
+	// issuer refuses RELEASE_LEASE_HELD instead of cutting twice. Its command is operator data
+	// (fleet-watch.json `release`: the kit's own `service run release` argv, `{argv, cwd}`) and the same key
+	// carries the target (`repo`, optional `prefix`/`maxCandidates`, the six-template `plan`); UNCONFIGURED
+	// until set. Load-gate exempt: a release runs on an ordinary active fleet, never a quiet window.
+	"release": { name: "release", label: "com.omp-kit.release", kind: "interval", intervalSeconds: 3600, runAtLoad: false,
+		commandConfigKey: "release", lockedRunCapMs: RUN_TIME_CAPS_MS["release"] },
 	// CLOSEPASS1b (ompkit-774u.52.1): every 5 min, the unattended close pass closes pending beads whose accepted
 	// commit is installed and loaded. Its command is operator data (fleet-watch.json `closePass`: the grade_wave.py
 	// close pass), never a kit path; UNCONFIGURED until set. lockedRun: a tick never starts a second pass while one runs.

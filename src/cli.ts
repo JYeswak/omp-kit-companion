@@ -90,6 +90,7 @@ import { ExternalLiveInputError, runExternalLive, type ExternalLiveInput } from 
 import { KNOWN_JOBS, CC_SERVICE_ADAPTER, checkService, checkServiceLinux, defaultRunner, executableFile, installService, installServiceDisabled, installSystemd, installSystemdDisabled, jobReceiptPath, lockedJobCapMs, notifyJobFailure, oversizedOwnLogs, planInstall, plistPath, queryPrint, readInstalledPlist, renderLaunchdPlist, renderSystemdUnits, resolveFleetAdapter, resolveWatchTarget, runLoadWatch, serviceLabel, stableLauncher, serviceHome, superviseScratchJob, systemctlState, systemdTimer, uninstallService, uninstallSystemd, type ServiceCheck, type ServiceJobDef } from "./service.ts";
 import { ccServiceCommand, daemonLiveness, fleetFlushLogPath, fleetWatchConfigPath, jobCodePrefix, launchdLoaded, resolveOperatorCommand, type OperatorCommand, type ServiceProgram } from "./service.ts";
 import { ccStateDir, scratchRetentionRoot, scratchRetentionWrites } from "./service.ts";
+import { RELEASE_CONFIG_KEY, readReleaseTarget, runReleaseService } from "./release-service.ts";
 import { retainOmpSessions } from "./session-retain.ts";
 import { retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
 import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
@@ -3657,7 +3658,10 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			if (operator[job.name] !== undefined) return unconfiguredRefusal(job.name);
 			return runLockedConfiguredJob(home, jobsDir, { ...job, program: job.program! });
 		}
-		if (job.commandConfigKey !== undefined) {
+		// AUTORELEASE1 slice 2: the release job's configured command IS the kit's supervised entry
+		// (`<launcher> service run release`), so a run from that command reaches its body instead of being
+		// refused as a second, unsupervised copy; the release lease still keeps it single-issuer.
+		if (job.commandConfigKey !== undefined && job.name !== "release") {
 			return refusal(`${jobCodePrefix(job.name)}_SUPERVISED`, `${job.name} runs only under its service supervisor, from the configured ${job.commandConfigKey} argv`,
 				`Install it with omp-kit service install ${job.name} --apply --yes and read omp-kit service status ${job.name}; no process was started.`);
 		}
@@ -3817,6 +3821,30 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 				platform: process.platform, run: defaultRunner, notifySendPresent: Bun.which("notify-send") !== null });
 			return { code: 0, data: { overall: report.verdict, job: job.name, ...report, alert, alerted }, verification: "UNVERIFIED" };
  		}
+		if (job.name === "release") {
+			const configPath = fleetWatchConfigPath(home);
+			const read = readReleaseTarget(configPath);
+			if (!read.ok) {
+				lock.release();
+				return refusal(read.code, `release has no usable target: ${read.reason}`,
+					`Add "${RELEASE_CONFIG_KEY}": {"argv": ["<abs>/omp-kit", "service", "run", "release"], "cwd": "<repo>", "repo": "<absolute repo>", "plan": {"green": [...], "released": [...], "version": [...], "qualify": [...], "sign": [...], "publish": [...]}} to ${configPath}; nothing was released.`);
+			}
+			try {
+				const outcome = await runReleaseService({ ...read.target, issuer: job.label });
+				if (outcome.kind === "cut") {
+					return { code: 0, data: { overall: "OK", job: job.name, sha: outcome.sha, version: outcome.version, qualification: outcome.qualified }, verification: "UNVERIFIED" };
+				}
+				return { code: 1, data: { overall: "FINDINGS", job: job.name, refusal: outcome.code, detail: outcome.detail },
+					errors: [{ code: outcome.code, message: outcome.detail,
+						remediation: "Nothing was signed or published; read the refusal and the lease state, then retry when the base is green and unreleased." }], verification: "UNVERIFIED" };
+			} catch (error) {
+				return { code: 1, data: { overall: "FINDINGS", job: job.name },
+					errors: [{ code: "RELEASE_SERVICE_FAILED", message: error instanceof Error ? error.message : String(error),
+						remediation: "Inspect the release target and its plan templates; the release did not complete." }], verification: "UNVERIFIED" };
+			} finally {
+				lock.release();
+			}
+		}
 		if (job.name === "imessage-bridge") {
 			const started = new Date().toISOString();
 			const fail = (code: number, overall: "OK" | "FINDINGS" | "UNAVAILABLE", receipt: Record<string, unknown>, errors?: { code: string; message: string; remediation: string }[]): CliResult => {
