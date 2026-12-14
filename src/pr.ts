@@ -138,34 +138,64 @@ const DEFAULT_PR_CI_WORKFLOWS: readonly string[] = ["ci"];
 // project's existing trunk workflows. Refuse kit-default use when import.meta.dir is not an installed release.
 const PR_CI_KIT_DEFAULTS = join(import.meta.dir, "..", "config", "pr-ci-defaults.json");
 
-/** The `owner/repo` (or directory name) a repository is known by in the kit defaults. */
+/**
+ * The `owner/repo` and the bare repository name a repository is known by in the kit defaults, lowercased.
+ * PRWORKFLOWID1 (ompkit-hiy4r): the identity comes from the ORIGIN URL, never from the checkout folder.
+ * `clutterfreespaces.ios` clones into a folder of that name while its origin is
+ * `JYeswak/clutterfreespaces-ios`, so a folder-name key matched nothing and every CFS land fell back to the
+ * fleet default `ci`, which that repository does not carry - pending forever.
+ */
 function repoIdentity(repo: string): string[] {
 	const url = gitOut(repo, ["remote", "get-url", "origin"]).out.trim();
 	const slug = url.replace(/\.git$/, "").split(/[/:]/).filter((part) => part !== "").slice(-2).join("/");
 	const parts = slug.split("/");
 	const name = parts.length === 2 ? parts[1] : "";
-	return [slug, name].filter((entry) => entry !== "");
+	return [slug, name].filter((entry) => entry !== "").map((entry) => entry.toLowerCase());
 }
 
-function kitDefaultWorkflows(repo: string): string[] {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(readFileSync(PR_CI_KIT_DEFAULTS, "utf8"));
-	} catch {
-		return [];
+/** A kit default's workflows, or the reason the default cannot be read unambiguously. */
+export type KitDefaults = { names: string[] } | { why: string };
+
+/**
+ * The defaults decision for one repository, over an already-parsed `repos` record. Exported so the
+ * case-collision refusal is testable without a filesystem seam: the file it reads ships with the kit and a
+ * test cannot edit it.
+ */
+export function kitDefaultsFor(repos: Record<string, unknown> | null | undefined, identities: string[]): KitDefaults {
+	if (repos === null || repos === undefined) return { names: [] };
+	// Matching is case-insensitive because an origin URL is written by a person, but two keys that differ only
+	// in case would make the gate depend on which one won: that is a visible refusal, never a silent pick.
+	const canonical = new Map<string, string>();
+	for (const key of Object.keys(repos)) {
+		const lower = key.toLowerCase();
+		const clash = canonical.get(lower);
+		if (clash !== undefined)
+			return { why: `config/pr-ci-defaults.json declares two keys that differ only in case (${JSON.stringify(clash)} and ${JSON.stringify(key)}), so the required PR CI workflow for this repository is ambiguous` };
+		canonical.set(lower, key);
 	}
-	const record = rowObject(parsed);
-	const repos = record === null ? undefined : rowObject(record.repos);
-	if (repos === null || repos === undefined) return [];
-	for (const identity of repoIdentity(repo)) {
-		const entry = rowObject(repos[identity]);
+	for (const identity of identities) {
+		const key = canonical.get(identity);
+		if (key === undefined) continue;
+		const entry = rowObject(repos[key]);
 		const list = entry === null ? undefined : entry.workflows;
 		if (!Array.isArray(list)) continue;
 		const names = list.filter((name): name is string => typeof name === "string" && /^[A-Za-z0-9._/-]+$/.test(name.trim()))
 			.map((name) => name.trim().toLowerCase());
-		if (names.length > 0) return names;
+		if (names.length > 0) return { names };
 	}
-	return [];
+	return { names: [] };
+}
+
+function kitDefaultWorkflows(repo: string): KitDefaults {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(readFileSync(PR_CI_KIT_DEFAULTS, "utf8"));
+	} catch {
+		return { names: [] };
+	}
+	const record = rowObject(parsed);
+	const repos = record === null ? undefined : rowObject(record.repos);
+	return kitDefaultsFor(repos, repoIdentity(repo));
 }
 
 export type PrCiWorkflows =
@@ -205,9 +235,10 @@ export function prCiWorkflows(repo: string): PrCiWorkflows {
 		// it is read from the installed kit, so the candidate cannot choose it, and it only counts when the
 		// trunk really carries that workflow. Otherwise the historical fleet default applies unchanged.
 		const kit = kitDefaultWorkflows(repo);
-		const names = kit.length > 0 ? kit : [...DEFAULT_PR_CI_WORKFLOWS];
-		return { kind: "declared", names, source: kit.length > 0 ? "kit-default" : "default",
-			missing: kit.length > 0 ? missing(names) : [] };
+		if ("why" in kit) return { kind: "unavailable", why: kit.why };
+		const names = kit.names.length > 0 ? kit.names : [...DEFAULT_PR_CI_WORKFLOWS];
+		return { kind: "declared", names, source: kit.names.length > 0 ? "kit-default" : "default",
+			missing: kit.names.length > 0 ? missing(names) : [] };
 	}
 	const parsed = parseJson(encoder.encode(shown.out));
 	const record = rowObject(parsed);

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { realpathSync } from "node:fs";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { fixture, git } from "./private-index-land.helpers.ts";
-import { prCiForCommit, prOpenCommand, repositoryAt } from "../../src/pr.ts";
+import { kitDefaultsFor, prCiForCommit, prOpenCommand, repositoryAt } from "../../src/pr.ts";
 import { wipBranchFor } from "../../src/wip-branch.ts";
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
@@ -460,7 +460,9 @@ test("PRWORKFLOWID1 bootstrap: a kit-owned default gates a repository that canno
 	git(work, ["push", "-q", "origin", "HEAD:main"]);
 	git(work, ["fetch", "-q", "origin"]);
 	git(work, ["checkout", "-q", "main"]);
-	git(work, ["remote", "set-url", "origin", "https://github.com/clutterfreespaces/clutterfreespaces.ios.git"]);
+	// PRWORKFLOWID1 (ompkit-hiy4r): the real CFS origin. The checkout folder is `clutterfreespaces.ios`, but a
+	// key is never a folder name, so this URL is the identity the kit default has to carry.
+	git(work, ["remote", "set-url", "origin", "https://github.com/JYeswak/clutterfreespaces-ios.git"]);
 	// The kit default names cfs-worker-deploy-checks, so its real row gates the land with no declaration at all.
 	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml", "cfs-photo-shortcut-contract.yml"]) });
 	expect(prCiForCommit(work, sha).state, "the kit-owned default gates the bootstrap land").toBe("green");
@@ -754,4 +756,82 @@ test("the guard's own wip branch name is the one pr open publishes", () => {
 	expect(wipBranchFor("FoggyValley", "x.lock")).toBeUndefined();
 	expect(wipBranchFor("FoggyValley", "a".repeat(65))).toBeUndefined();
 	expect(wipBranchFor("FoggyValley", "a".repeat(64))).toBe("refs/heads/wip/foggyvalley/" + "a".repeat(64));
+});
+
+// Acceptance box [a] of ompkit-hiy4r (PRWORKFLOWID1): the trusted base's declared workflow is the gate, and the
+// kit default reaches the repository by the identity its ORIGIN carries, never by the checkout folder name.
+test("PRWORKFLOWID1 declared workflow: the kit default's cfs-worker-deploy-checks matches the real remote identity, reads green from its passing rows and pending with none", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const withHead = () => JSON.stringify([{ number: 71, url: "https://example.invalid/pr/71", headRefOid: sha }]);
+	const view = () => JSON.stringify({ headRefOid: sha, baseRefName: "main", url: "https://example.invalid/pr/71" });
+	const rows = (workflows: string[]) => JSON.stringify(workflows.map((workflow) => ({ name: "contract", workflow, bucket: "pass", state: "SUCCESS" })));
+	// CFS' shape: nothing declared on main, the deploy-checks workflow tracked there, and an origin carrying the
+	// repository's real identity while the checkout folder is still the old dotted name.
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "-B", "identity-main", "origin/main"]);
+	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+	writeFileSync(join(work, ".github", "workflows", "cfs-worker-deploy-checks.yml"), "name: cfs-worker-deploy-checks\non: pull_request\n");
+	git(work, ["add", ".github/workflows/cfs-worker-deploy-checks.yml"]);
+	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "add the cfs deploy checks workflow [test]"]);
+	git(work, ["push", "-q", "origin", "HEAD:main"]);
+	git(work, ["fetch", "-q", "origin"]);
+	git(work, ["checkout", "-q", "main"]);
+	git(work, ["remote", "set-url", "origin", "https://github.com/JYeswak/clutterfreespaces-ios.git"]);
+	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
+	expect(prCiForCommit(work, sha).state, "the kit default matches the origin identity, so its row gates the land").toBe("green");
+	// Case in an origin URL is a person's typing, not a different repository.
+	git(work, ["remote", "set-url", "origin", "https://github.com/jyeswak/ClutterFreeSpaces-IOS.git"]);
+	expect(prCiForCommit(work, sha).state, "a differently-cased origin still matches").toBe("green");
+	// Pending with none: no row of the defaulted workflow has reported.
+	gh.set({ search: withHead(), view: view(), checks: rows([]) });
+	const none = prCiForCommit(work, sha);
+	expect(none.state, "no row of the defaulted workflow reads pending, never green").toBe("pending");
+	expect(none.detail, "and the reading names the defaulted workflow").toContain("cfs-worker-deploy-checks");
+	// Rows of the fleet default are not the gate.
+	gh.set({ search: withHead(), view: view(), checks: rows(["ci.yml"]) });
+	const wrong = prCiForCommit(work, sha);
+	expect(wrong.state, "undeclared workflows are not the gate").toBe("pending");
+	expect(wrong.detail).toContain("cfs-worker-deploy-checks");
+	// A folder-name key is never the identity: with an origin the defaults do not carry, the fleet default applies.
+	git(work, ["remote", "set-url", "origin", "https://github.com/someorg/clutterfreespaces.ios.git"]);
+	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
+	expect(prCiForCommit(work, sha).state, "an unknown origin falls back to the fleet default, never to a folder-name match").toBe("pending");
+});
+
+// Acceptance box [a], second half: two default keys that differ only in case make the gate ambiguous, which is a
+// visible refusal naming both - never a silent pick of whichever key happened to win the loop.
+test("PRWORKFLOWID1 declared workflow: two kit-default keys differing only in case are a visible refusal naming both", () => {
+	const clash = kitDefaultsFor({ "JYeswak/CFS": { workflows: ["cfs-worker-deploy-checks"] }, "jyeswak/cfs": { workflows: ["anything-goes"] } }, ["jyeswak/cfs"]);
+	expect("why" in clash, "an ambiguous pair is a refusal, not a pick").toBe(true);
+	if ("why" in clash) {
+		expect(clash.why).toContain("JYeswak/CFS");
+		expect(clash.why).toContain("jyeswak/cfs");
+	}
+	// Control: one key alone resolves, and the identity is matched case-insensitively.
+	expect(kitDefaultsFor({ "JYeswak/CFS": { workflows: ["cfs-worker-deploy-checks"] } }, ["jyeswak/cfs"]))
+		.toEqual({ names: ["cfs-worker-deploy-checks"] });
+	// A repository whose identities match no key keeps the caller's fallback: no default, not a refusal.
+	expect(kitDefaultsFor({ "JYeswak/CFS": { workflows: ["cfs-worker-deploy-checks"] } }, ["someone/else"]))
+		.toEqual({ names: [] });
+});
+
+// Acceptance box [b] of ompkit-hiy4r: a candidate cannot choose the gate that judges it.
+test("PRWORKFLOWID1 candidate cannot choose: a candidate that adds its own declaration in its tree cannot change which workflow gates it", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	const rows = (workflows: string[]) => JSON.stringify(workflows.map((workflow) => ({ name: "contract", workflow, bucket: "pass", state: "SUCCESS" })));
+	declareOnMain(work, JSON.stringify({ workflows: ["cfs-worker-deploy-checks"] }), ["cfs-worker-deploy-checks.yml"]);
+	const carrying = candidateCarrying(work, "carrying");
+	gh.set({ search: JSON.stringify([{ number: 72, url: "https://example.invalid/pr/72", headRefOid: carrying }]),
+		view: JSON.stringify({ headRefOid: carrying, baseRefName: "main", url: "https://example.invalid/pr/72" }),
+		checks: rows(["cfs-worker-deploy-checks.yml"]) });
+	expect(prCiForCommit(work, carrying).state, "the trusted base's declaration gates the candidate").toBe("green");
+	// The plant: the candidate's own tree declares a different gate. The trusted base still decides.
+	mkdirSync(join(work, ".omp"), { recursive: true });
+	writeFileSync(join(work, ".omp", "pr-ci.json"), JSON.stringify({ workflows: ["anything-goes"] }));
+	const ignored = prCiForCommit(work, carrying);
+	expect(ignored.state, "a candidate's own declaration is ignored, so the trusted gate still reads green").toBe("green");
+	expect(ignored.detail, "the reading names the declared workflow, not the candidate's").toContain("cfs-worker-deploy-checks");
 });
