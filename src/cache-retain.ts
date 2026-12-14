@@ -5,6 +5,7 @@ import { appendJsonl } from "./kitlib/jsonl.ts";
 import { runSync } from "./kitlib/run.ts";
 import { snapshotClear, takeLsofSnapshot, type ScratchRunner } from "./scratch.ts";
 import { redactFullTestCause } from "./full-test-runner.ts";
+import { LEDGER_PRUNE_GRACE_MS, pruneDeadRepoLedgerFiles } from "./kit-write-ledger.ts";
 
 const DAY = 86_400_000;
 const JOURNAL_ADMISSION_BYTES = 8 << 20;
@@ -35,6 +36,8 @@ export interface CacheRetentionReport {
 }
 export interface CacheRetentionOptions {
 	nowMs?: number;
+	/** WLEDGERPRUNE1: injectable liveness for the write-ledger prune; production asks the filesystem. */
+	ledgerPrune?: { nowMs?: number; graceMs?: number; exists?: (repoRoot: string) => boolean };
 	/** Bind the job's existing XDG/private-state selection rather than cleaning an unrelated default. */
 	stateRoot?: string;
 	/** A caller may share an already collected system-wide observation. Null never grants deletion. */
@@ -278,6 +281,26 @@ export async function retainFleetCaches(home: string, recordPath: string, option
 			report.overall = "FINDINGS";
 			report.errors.push(`${safeText(target.id, home)}: ${safeText(reason, home)}`);
 		}
+	}
+	try {
+		const kit = options.stateRoot ?? join(home, ".local", "state", "omp-kit");
+		const grace = options.ledgerPrune?.graceMs ?? LEDGER_PRUNE_GRACE_MS;
+		const pruned = pruneDeadRepoLedgerFiles(kit, {
+			nowMs: options.ledgerPrune?.nowMs ?? now,
+			graceMs: grace,
+			exists: options.ledgerPrune?.exists,
+		});
+		report.directories.push({ id: "kit-write-ledger", max_age_ms: grace, status: "COMPLETE",
+			removed: pruned.removed, kept: pruned.kept, held: 0 });
+		report.removed += pruned.removed;
+		report.kept += pruned.kept;
+		if (pruned.errors.length > 0) {
+			report.overall = "FINDINGS";
+			for (const error of pruned.errors.slice(0, 5)) report.errors.push(`kit-write-ledger: ${safeText(error, home)}`);
+		}
+	} catch (error) {
+		report.overall = "FINDINGS";
+		report.errors.push(`kit-write-ledger: ${safeText(error instanceof Error ? error.message : "LEDGER_PRUNE_FAILED", home)}`);
 	}
 	return report;
 }
