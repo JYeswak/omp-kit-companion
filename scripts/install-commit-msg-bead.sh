@@ -836,12 +836,15 @@ if [ ! -d "$mirror" ]; then
 		esac
 		case "$source_repo" in /*) ;; *) source_repo='' ;; esac
 	fi
-	checkout_source=$source_repo
 	if [ -n "$source_repo" ]; then
 		# A hook inherits GIT_* repository variables; clear them so git -C reads the source repo.
 		source_git() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES git -C "$source_repo" "$@"; }
 		source_top=$(source_git rev-parse --show-toplevel 2>/dev/null) || source_top=''
 		if [ "$source_top" = "$source_repo" ]; then
+			# Only a source that IS its own work-tree root is trusted to be the checkout's origin;
+			# an untrusted or relative ovnfs.source stays silent, as it did before. Trusted but
+			# unresolvable is the one case that refuses, so a checkout cannot silently stop judging.
+			checkout_source=$source_repo
 			source_gitdir=$(source_git rev-parse --absolute-git-dir 2>/dev/null) || source_gitdir=''
 		fi
 	fi
