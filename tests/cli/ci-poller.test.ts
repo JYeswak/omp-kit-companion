@@ -225,14 +225,16 @@ test("planted: ci status is wired through the documented grammar", () => {
 	expect(ci?.example).toContain("ci status");
 });
 
-function runCiStatus(cache: CiCacheFile, json: boolean) {
+const cliPath = resolve(import.meta.dir, "../../src/cli.ts");
+
+function runCiStatus(cache: CiCacheFile, json: boolean, entry = cliPath) {
 	const home = ownedTmp("ci-status", { root: join(import.meta.dir, "../../var/agent-tmp") }).path;
 	roots.push(home);
 	const state = join(home, "state", "omp-kit");
 	mkdirSync(state, { recursive: true });
 	const before = JSON.stringify(cache);
 	writeFileSync(join(state, CACHE_NAME), before);
-	const args = [process.execPath, resolve(import.meta.dir, "../../src/cli.ts"), "ci", "status"];
+	const args = [process.execPath, entry, "ci", "status"];
 	if (json) args.push("--json");
 	const child = Bun.spawnSync(args, {
 		cwd: home, env: { ...process.env, HOME: home, XDG_STATE_HOME: join(home, "state"), OMP_KIT_GITHUB_API: "http://127.0.0.1:1" },
@@ -278,17 +280,46 @@ test("all-stale ci status is unavailable and exits nonzero", () => {
 	expect(envelope.data.repos["o/stale"]?.age_ms).toBeGreaterThan(STALE_AFTER_MS);
 });
 
-test("all-stale ci status refuses an old successful poll without backoff in JSON and human output", () => {
-	// CIOK1 (ompkit-o3da.1) box [b] plant: the same run with the stale predicate removed. Only the freshness of the same
-	// entry changes, so if the UNAVAILABLE exit came from anything but staleness the assertion below would still pass and
-	// would be measuring nothing. Test-only: the CLI reads no environment switch and production behavior is unchanged.
-	const planted = process.env.OMP_KIT_CIOK1_REPLAY === "plant";
-	const staleAt = new Date(Date.now() - (planted ? 0 : STALE_AFTER_MS + 1)).toISOString();
+// Both replay modes build the same real CLI. Only the selected test sees the
+// one-predicate mutant; the production module on disk always stays unchanged.
+async function buildCiStatusReplay(mode: string) {
+	if (mode !== "control" && mode !== "plant") throw new Error(`Unknown CIOK1 replay mode: ${mode}`);
+	const source = resolve(import.meta.dir, "../../src/ci-cache.ts");
+	const outdir = ownedTmp("ciok1-replay", { root: join(import.meta.dir, "../../var/agent-tmp") }).path;
+	roots.push(outdir);
+	let sourceLoads = 0;
+	const build = await Bun.build({
+		entrypoints: [cliPath], outdir, target: "bun",
+		plugins: [{
+			name: "ciok1-stale-replay",
+			setup(builder) {
+				builder.onLoad({ filter: /ci-cache\.ts$/ }, ({ path }) => {
+					if (path !== source) return;
+					const original = readFileSync(path, "utf8");
+					const parts = original.split("const unavailable = stale || ");
+					if (parts.length !== 2) throw new Error("CIOK1 stale predicate is not unique");
+					sourceLoads++;
+					return { contents: mode === "plant" ? parts.join("const unavailable = ") : original, loader: "ts" };
+				});
+			},
+		}],
+	});
+	const entries = build.outputs.filter(output => output.kind === "entry-point");
+	if (!build.success || sourceLoads !== 1 || entries.length !== 1 || !entries[0]) {
+		throw new Error("CIOK1 did not build the single real CLI replay entry");
+	}
+	return entries[0].path;
+}
+
+test("all-stale ci status refuses an old successful poll without backoff in JSON and human output", async () => {
+	const replay = process.env.OMP_KIT_CIOK1_REPLAY;
+	const entry = replay === undefined ? cliPath : await buildCiStatusReplay(replay);
+	const staleAt = new Date(Date.now() - STALE_AFTER_MS - 1).toISOString();
 	const cache: CiCacheFile = { version: 1, repos: { "o/stale-success": { etag: null,
 		fetched_at: staleAt, last_checked_at: staleAt, source: "poll:200", backoff_until_ms: null,
 		runs: [{ id: 8, name: "CI", branch: "main", sha: "abc", status: "completed", conclusion: "success",
 			created_at: staleAt, updated_at: staleAt, fetched_at: staleAt, source: "poll" }] } } };
-	const json = runCiStatus(cache, true).child;
+	const json = runCiStatus(cache, true, entry).child;
 	expect(json.exitCode, "an old successful poll without backoff must be unavailable").toBe(3);
 	const data = JSON.parse(json.stdout.toString()).data;
 	expect(data.overall).toBe("UNAVAILABLE");
@@ -297,7 +328,7 @@ test("all-stale ci status refuses an old successful poll without backoff in JSON
 		runs: [{ id: 8, status: "completed", conclusion: "success", stale: true }],
 	});
 
-	const human = runCiStatus(cache, false).child;
+	const human = runCiStatus(cache, false, entry).child;
 	expect(human.exitCode).toBe(json.exitCode);
 	expect(human.stdout.toString()).toContain("UNAVAILABLE");
 	expect(human.stdout.toString()).toContain("o/stale-success");
