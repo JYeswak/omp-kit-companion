@@ -15,8 +15,12 @@
 /** What a seat's kit bytes prove. `CORE_INSTALLED` is the only current state. */
 export type SeatState = "CORE_INSTALLED" | "HOOKS_FAILED" | "STALE" | "UNKNOWN";
 
-/** Activity is not state: a busy stale seat is still stale, and is never counted as current. */
-export type SeatActivity = "idle" | "busy" | "paused";
+/**
+ * Activity is not state: a busy stale seat is still stale, and is never counted as current.
+ * `unknown` is the honest value when the source carries no activity field: an unobserved seat is never
+ * assumed idle, because "idle" is what makes a seat eligible to be counted current.
+ */
+export type SeatActivity = "idle" | "busy" | "paused" | "unknown";
 
 export interface SeatInput {
 	seat: string;
@@ -183,6 +187,8 @@ export interface LivesetRow {
 	seat?: string;
 	project?: string;
 	live?: boolean;
+	/** Observed activity when the liveset carries it; absent means unobserved, never idle. */
+	activity?: SeatActivity;
 }
 
 export function livesetSeats(rows: readonly LivesetRow[]): string[] {
@@ -271,10 +277,15 @@ export interface SignalSources {
 export function collectSignal(sources: SignalSources, now: Date): SignalView {
 	const journalBytes = journalBytesFromTags(sources.tags());
 	const recorded = new Map(sources.receipts().map((row) => [row.seat, row]));
-	const seatInputs: SeatInput[] = livesetSeats(sources.liveset()).map((seat) => {
+	const liveset = sources.liveset();
+	// Activity is OBSERVED, never assumed: the liveset is the authoritative source, a receipt row may carry it
+	// too, and anything else is unknown. An unobserved seat is never idle, so it can never be counted current.
+	const observed = new Map(liveset.filter((row) => row.live !== false).map((row) => [row.agent ?? row.seat ?? "", row.activity ?? "unknown" as const]));
+	const seatInputs: SeatInput[] = livesetSeats(liveset).map((seat) => {
 		const row = recorded.get(seat);
-		if (row === undefined) return { seat, runningBytes: null, hookBytes: null, journalBytes, activity: "idle" as const };
-		return seatsFromReceipts([{ seat, activity: row.activity ?? "idle", receipt: row.receipt }], journalBytes)[0]!;
+		const activity = observed.get(seat) ?? row?.activity ?? "unknown" as const;
+		if (row === undefined) return { seat, runningBytes: null, hookBytes: null, journalBytes, activity };
+		return seatsFromReceipts([{ seat, activity, receipt: row.receipt }], journalBytes)[0]!;
 	});
 	return buildSignal(sources.pods.map((pod) => podsFromReviewed(pod, sources.reviewed(pod))), seatInputs, now);
 }

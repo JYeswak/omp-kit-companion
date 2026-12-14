@@ -224,9 +224,10 @@ test("SHIPSIGNAL1 [a] collectSignal reports every live seat — a liveset seat w
 			{ seat: "TealPuma", receipt: { activeVersion: "0.2.198", status: "UPDATED", relink: "APPLIED" } },
 		],
 		liveset: () => [
-			{ agent: "AmberHeron", project: "/x", live: true },
-			{ agent: "TealPuma", project: "/x", live: true },
-			{ agent: "Ghost", project: "/x", live: true },
+			// Activity must be OBSERVED for a seat to be counted current: an unobserved seat is unknown, not idle.
+			{ agent: "AmberHeron", project: "/x", live: true, activity: "idle" },
+			{ agent: "TealPuma", project: "/x", live: true, activity: "idle" },
+			{ agent: "Ghost", project: "/x", live: true, activity: "idle" },
 			{ agent: "Retired", project: "/x", live: false },
 		],
 		pods: ["ompkit"],
@@ -257,8 +258,8 @@ test("SHIPSIGNAL1 [a] the real sources read the native files, and an unattribute
 		writeFileSync(join(tree, "state", "kit-update-job-aa.json"),
 			JSON.stringify({ activeVersion: "0.2.198", status: "UPDATED", relink: "APPLIED", targetVersion: "0.2.199" }));
 		writeFileSync(join(tree, "liveset.json"), JSON.stringify({ schema_version: 1, enforcement: "report-only", rows: [
-			{ agent: "AmberHeron", project: "/x", live: true },
-			{ agent: "NoReceipt", project: "/x", live: true },
+			{ agent: "AmberHeron", project: "/x", live: true, activity: "idle" },
+			{ agent: "NoReceipt", project: "/x", live: true, activity: "idle" },
 			{ agent: "Retired", project: "/x", live: false },
 		] }));
 		writeFileSync(join(tree, "watch.json"), JSON.stringify({ sessions: [{ session: "ompkit", repo: "/Users/josh/Developer/omp-kit" }] }));
@@ -290,8 +291,8 @@ test("SHIPSIGNAL1 [a] the real sources read the native files, and an unattribute
 			tags: () => ["v0.2.199"],
 			reviewed: () => [{ id: "held", assignee: "FoggyTower", updated_at: NOW.toISOString(), acceptance_items: [{ phase: "live", checked: false }] }],
 			receipts: () => seatsFromLiveset(readLiveset(join(tree, "liveset.json")), receiptsBySeat([
-				{ seat: "AmberHeron", activeVersion: "0.2.199", status: "UPDATED", relink: "APPLIED" },
-				{ seat: "  ", activeVersion: "0.2.198", status: "UPDATED", relink: "APPLIED" },
+				{ seat: "AmberHeron", runningVersion: "0.2.199", activeVersion: "0.2.199", status: "UPDATED", relink: "APPLIED" },
+				{ seat: "  ", runningVersion: "0.2.198", activeVersion: "0.2.198", status: "UPDATED", relink: "APPLIED" },
 			])),
 			liveset: () => readLiveset(join(tree, "liveset.json")),
 			pods: ["ompkit"],

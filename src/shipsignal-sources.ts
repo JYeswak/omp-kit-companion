@@ -93,40 +93,56 @@ export function parseReviewed(output: string): TrackerBead[] {
 }
 
 /**
- * A kit update receipt as SEATVERSION1 now writes it: the seat the tick ran for and the release version it
+ * A kit update receipt as SEATVERSION1 writes it: the seat the tick ran for and the release version it
  * measured. Older receipts carry no `seat`, which is exactly why a seat with no matching receipt stays
  * UNKNOWN instead of inheriting the machine's version.
  */
 export interface ReceiptDocument {
 	seat?: string | null;
-	/** The version the seat MEASURED while running (SEATVERSION1). Preferred over activeVersion when present. */
+	/** The version the seat MEASURED while running (SEATVERSION1). The only basis for a currency claim. */
 	runningVersion?: string | null;
-	/** The version the machine installed for the tick. Falls back when runningVersion is absent. */
+	/** The version the machine installed for the tick. Reported, never used to claim what a seat runs. */
 	activeVersion?: string | null;
 	status?: string;
 	relink?: string | null;
 }
 
-/** Index receipts by the seat they name. Receipts with no seat are machine-level and attribute to nobody. */
-export function receiptsBySeat(docs: readonly ReceiptDocument[]): Map<string, UpdateReceipt> {
-	const bySeat = new Map<string, UpdateReceipt>();
-	for (const doc of docs) {
+/** A seat's own receipt: what it measured, what the machine installed, and when it was written. */
+export interface SeatReceipt extends UpdateReceipt {
+	/** The version the SEAT measured; null when this receipt predates SEATVERSION1. */
+	measured: string | null;
+	/** The version the machine installed for that tick. Never promotes a seat to current. */
+	installed: string | null;
+}
+
+/**
+ * Index receipts by the seat they name, NEWEST FIRST by the caller's sort key (a file's mtime, or an explicit
+ * `at`). Receipts with no seat are machine-level and attribute to nobody. A receipt that names a seat but
+ * carries no `runningVersion` yields `measured: null`, so it can never make that seat current - the machine's
+ * installed version proves nothing about which release a seat is running.
+ */
+export function receiptsBySeat(
+	docs: readonly ReceiptDocument[],
+	at: (doc: ReceiptDocument, index: number) => number = (_doc, index) => index,
+): Map<string, SeatReceipt> {
+	const newest = new Map<string, { key: number; receipt: SeatReceipt }>();
+	for (const [index, doc] of docs.entries()) {
 		const seat = typeof doc.seat === "string" ? doc.seat.trim() : "";
 		if (seat === "") continue;
-		// A seat is attributed the version IT measured, not the version the machine installed: a receipt
-		// that names a seat and a runningVersion is the only one that proves what that seat runs.
-		const running = typeof doc.runningVersion === "string" ? doc.runningVersion : null;
-		const installed = typeof doc.activeVersion === "string" ? doc.activeVersion : null;
-		const receipt: UpdateReceipt = {
-			activeVersion: running ?? installed,
+		const measured = typeof doc.runningVersion === "string" ? doc.runningVersion : null;
+		const receipt: SeatReceipt = {
+			activeVersion: measured,
+			measured,
+			installed: typeof doc.activeVersion === "string" ? doc.activeVersion : null,
 			status: typeof doc.status === "string" ? doc.status : "UNKNOWN",
 			relink: typeof doc.relink === "string" ? doc.relink : null,
 		};
-		// A later receipt for the same seat supersedes an earlier one only when it names a version.
-		const prior = bySeat.get(seat);
-		if (prior === undefined || receipt.activeVersion !== null) bySeat.set(seat, receipt);
+		const key = at(doc, index);
+		const prior = newest.get(seat);
+		// Strictly newer wins; a tie goes to the first seen so the result is order-stable.
+		if (prior === undefined || key > prior.key) newest.set(seat, { key, receipt });
 	}
-	return bySeat;
+	return new Map([...newest].map(([seat, entry]) => [seat, entry.receipt]));
 }
 
 /**
@@ -140,11 +156,12 @@ export function seatsFromLiveset(
 ): { seat: string; activity: SeatActivity; receipt: UpdateReceipt }[] {
 	return liveset
 		.filter((row) => row.live !== false)
-		.map((row) => row.agent ?? row.seat ?? "")
-		.filter((name) => name.length > 0)
-		.map((seat) => ({
-			seat,
-			activity: "idle" as const,
-			receipt: bySeat.get(seat) ?? { activeVersion: null, status: "UNRECORDED", relink: null },
+		.map((row) => ({ row, name: row.agent ?? row.seat ?? "" }))
+		.filter(({ name }) => name.length > 0)
+		.map(({ row, name }) => ({
+			seat: name,
+			// Never assume idle: an unobserved activity is UNKNOWN, and only an observed idle seat can be current.
+			activity: row.activity ?? "unknown" as const,
+			receipt: bySeat.get(name) ?? { activeVersion: null, status: "UNRECORDED", relink: null },
 		}));
 }
