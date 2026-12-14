@@ -329,20 +329,13 @@ held() {
 	)
 	[ "$res" != "rc=1" ]
 }
+# The archive may sit in the repo's var/agent-tmp or in the relocated gate root (BIRTHTIME1); a run killed with
+# SIGKILL leaves its extract in whichever one it used, so both are swept. The same naming class and the same
+# owner proof apply, so the reaper's contract does not change with the location. One parent per call keeps the
+# globbing shellcheck-clean instead of building a path list through a pipeline.
 # shellcheck disable=SC2329,SC2317
-sweep_dead_extracts() {
-	boot=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9]*\),.*/\1/p')
-	[ -n "$boot" ] || boot=$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)
-	[ -n "$boot" ] || boot=0
-	# The archive may sit in the repo's var/agent-tmp or in the relocated gate root (BIRTHTIME1); a run killed
-	# with SIGKILL leaves its extract in whichever one it used, so both are swept. The same naming class and
-	# the same owner proof apply, so the reaper's contract does not change with the location.
-	sweep_parents="$ROOT/var/agent-tmp"
-	extra_parent=$(gate_work_parent 2>/dev/null) || extra_parent=
-	if [ -n "$extra_parent" ] && [ "$extra_parent" != "$sweep_parents" ]; then
-		sweep_parents="$sweep_parents $extra_parent"
-	fi
-	for dir in $(printf '%s\n' $sweep_parents | while IFS= read -r p; do printf '%s\n' "$p/pre-push-gate.*" "$p/pre-push-gate-base.*" "$p/pre-push-gate-tag.*" "$p/fresh-gate.*"; done); do
+sweep_parent() {
+	for dir in "$1"/pre-push-gate.* "$1"/pre-push-gate-base.* "$1"/pre-push-gate-tag.* "$1"/fresh-gate.*; do
 		if [ ! -d "$dir" ] || [ -L "$dir" ]; then continue; fi
 		name=${dir##*/}
 		label=${name%%.*}
@@ -378,6 +371,17 @@ sweep_dead_extracts() {
 		find "$dir" -depth -type d -empty -delete 2>/dev/null || :
 		printf 'gate-sweep: removed extract %s (%s KiB): owner pid %s is gone and no process holds it\n' "$dir" "${kib:-?}" "$pid" >&2
 	done
+}
+# shellcheck disable=SC2329,SC2317
+sweep_dead_extracts() {
+	boot=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9]*\),.*/\1/p')
+	[ -n "$boot" ] || boot=$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)
+	[ -n "$boot" ] || boot=0
+	sweep_parent "$ROOT/var/agent-tmp"
+	extra_parent=$(gate_work_parent 2>/dev/null) || extra_parent=
+	if [ -n "$extra_parent" ] && [ "$extra_parent" != "$ROOT/var/agent-tmp" ]; then
+		sweep_parent "$extra_parent"
+	fi
 }
 trap cleanup EXIT
 trap 'on_signal 129' HUP
