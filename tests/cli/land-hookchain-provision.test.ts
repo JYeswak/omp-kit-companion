@@ -159,8 +159,15 @@ it("HOOKCHECKOUT1 a real commit in a checkout-shaped repo is refused by the sour
 		// repo's member. Box [b] names this outcome, so it must not depend on a machine where a gate
 		// happens to be installed already - the fixture provisions its own.
 		const planted = run(["git", "-C", work, "commit", "--allow-empty", "-m", "no bead here"], work, env);
-		expect(planted.rc, planted.err).not.toBe(0);
+		// The member's OWN exit status must be what refuses this commit. A verifier measured that
+		// `not.toBe(0)` alone stayed green with the member changed to exit 0: git then aborted in the
+		// reference-transaction phase with HOOKCHECKOUT_SOURCE_HOOKS_UNRESOLVED (rc 128), which satisfied
+		// the loose assertion while proving nothing about the member. Pin the member's status and forbid
+		// the unrelated refusal.
+		// git normalises a refused commit to 1; the member's own 7 is what the dispatcher-level case asserts.
+		expect(planted.rc, planted.err).toBe(1);
 		expect(planted.err).toContain("member refused this commit");
+		expect(planted.err).not.toContain("HOOKCHECKOUT_SOURCE_HOOKS_UNRESOLVED");
 		expect(planted.out).not.toContain("no bead here\n[");
 	} finally {
 		rmSync(held.path, { recursive: true, force: true });
