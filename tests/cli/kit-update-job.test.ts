@@ -8,6 +8,7 @@ import { resolveOmpLauncher } from "../../src/paths.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { domain, KNOWN_JOBS, plistPath, renderLaunchdPlist, wakePublishedKitUpdate, type ServiceRunner } from "../../src/service.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { readCanaryPass } from "../../src/kit-release-canary.ts";
 import { runStartProbe, startProbeLoadFactor, START_PROBE_MAX_LOAD_FACTOR, type StartProbeOptions, type StartProbeResult } from "../../src/start-probe.ts";
 import { activate, contaminatedPostcheck, createJobFixture, fixtureActivation, installSymlink, pluginLink, preparePluginStores, sha, withPollEnv } from "./kit-update-job-fixture.ts";
 const fixture = createJobFixture();
@@ -948,3 +949,55 @@ test("PENDINGSTUCK1-probe planted: a probe that never finishes still holds, howe
 	const hung = await probeWithFakeOmp("sleep 30", { load1: 48, cpus: 12, baseDeadlineS: 1 });
 	expect(hung).toMatchObject({ started: true, timedOut: true });
 }, fixtureDeadlineS() * 1000);
+
+// CANARYPASS1 (ompkit-v66l.22.4): the upgrade notice asks a seat on its own host to restart, so the pass that matters is
+// this host's observation of the release it just activated. These pin the three outcomes apart: measured and written,
+// measured and failed, and never measured at all.
+
+const canaryObservation = (version: string) => ({ pid: 4242, processStart: "start", activationId: "canary-act",
+	activatedAtMs: 1_000, version, manifestSha256: "a".repeat(64), bundleSha256: "b".repeat(64), journalSha256: "c".repeat(64) });
+
+const activatedValue = (value: KitUpdateJobConfig) => ({
+	plan: async () => ({ ...value, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY",
+		current: { version: "1.2.3", sha256: "a".repeat(64), target: "../releases/1.2.3/bin/omp-kit", binary: "/x" }, release: {} } as never),
+	apply: async () => ({ status: "UPDATED", exitCode: 0, receiptId: "r1", activeVersion: "1.2.4",
+		postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "INTEGRITY_ONLY" }),
+	relink: async () => ({ ok: true, detail: "linked", receiptId: "plugin-r1", undoCommand: "omp-kit undo plugin-r1 --yes" }),
+	reconcile: async () => ({ ok: true, detail: "reconciled" }),
+});
+
+test("CANARYPASS1 control: an activated release leaves a readable byte-bound canary pass for this host and says so in the receipt", () => withPollEnv(null, async () => {
+	const value = config();
+	let asked: unknown = null;
+	const result = await runKitUpdateJob(value, {
+		...fixtureActivation, ...activatedValue(value),
+		omp: () => ({ launcher: "/fake/omp", version: "19.5.1", resolvedFrom: "path" }),
+		observeCanary: async input => { asked = input; return canaryObservation("1.2.4"); },
+	});
+	expect(asked).toMatchObject({ prefix: value.prefix, stateRoot: value.stateRoot, version: "1.2.4", launcher: "/fake/omp" });
+	expect(result).toMatchObject({ status: "UPDATED", canary: { status: "PASS" } });
+	expect(readCanaryPass(value.stateRoot, "1.2.4", "a".repeat(64), "b".repeat(64))).toMatchObject({ verdict: "pass", version: "1.2.4" });
+}));
+
+test("CANARYPASS1 planted: a canary that fails is recorded as FAILED with its reason and never relabels the update", () => withPollEnv(null, async () => {
+	const value = config();
+	const result = await runKitUpdateJob(value, {
+		...fixtureActivation, ...activatedValue(value),
+		omp: () => ({ launcher: "/fake/omp", version: "19.5.1", resolvedFrom: "path" }),
+		observeCanary: async () => { throw new Error("KIT_CANARY_TIMEOUT"); },
+	});
+	expect(result).toMatchObject({ status: "UPDATED", canary: { status: "FAILED", reason: "KIT_CANARY_TIMEOUT" } });
+	expect(readCanaryPass(value.stateRoot, "1.2.4", "a".repeat(64), "b".repeat(64))).toBeNull();
+}));
+
+test("CANARYPASS1 planted: with no omp launcher nothing is measured, so the receipt omits the canary rather than calling it failed", () => withPollEnv(null, async () => {
+	const value = config();
+	let called = false;
+	const result = await runKitUpdateJob(value, {
+		...fixtureActivation, ...activatedValue(value),
+		observeCanary: async () => { called = true; return canaryObservation("1.2.4"); },
+	});
+	expect(called).toBe(false);
+	expect(result.canary).toBeUndefined();
+	expect(result).toMatchObject({ status: "UPDATED" });
+}));
