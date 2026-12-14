@@ -342,6 +342,16 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		terminal: { outcome: "released", producer: "src/bead-pipeline.ts releaseLandLease at the end of the land station" },
 		census: null, noCensus: "one lock file per repository git common dir, removed when the land window ends; a leftover is a dead holder's file and the next acquire reclaims it", ownerBead: "ompkit-odae1",
 	},
+	{
+		id: "release-lease", title: "Release lease <git dir>/omp-kit/release-lease-<prefix>.json (pid, process start, issuer, expiry)",
+		rows: [], class: "RELEASE", ownerKey: "pid+start", scope: "service", survivesRespawn: false,
+		writers: ["src/release-lease.ts"],
+		cancel: "the holder's release() renames the record aside and restores any foreign record, reporting RELEASED or RELEASE_LEASE_LOST and never deleting a foreign record",
+		crash: "an expired record whose owner is provably dead is claimed once by an atomic rename, so exactly one winner proceeds; an unreadable expiry, an unanswerable probe or a digest mismatch is RELEASE_LEASE_INVALID and the lease stays held",
+		respawn: "the record names a pid and its start time, so a respawned issuer is a different owner and must wait, or claim only when the old owner is provably dead",
+		terminal: { outcome: "released", producer: "src/release-lease.ts release() on the controller exit path in src/release-controller.ts" },
+		census: null, noCensus: "one lease per release prefix, not a population to count; a leftover is a dead holder's file and the next acquire reclaims it", ownerBead: null,
+	},
 ];
 
 /** Entries that account for an inventory row, for the coverage test and the doctor's row lookup. */
