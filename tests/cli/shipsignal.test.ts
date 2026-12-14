@@ -23,10 +23,10 @@ const OLD = "5c5058f4".padEnd(40, "0");
 const HOOKDIFF = "1960c0de".padEnd(40, "1");
 
 const SEATS: SeatInput[] = [
-	{ seat: "AmberHeron", runningSha: JOURNAL, hookSha: JOURNAL, journalSha: JOURNAL, activity: "idle" },
-	{ seat: "GapGrill", runningSha: JOURNAL, hookSha: HOOKDIFF, journalSha: JOURNAL, activity: "busy" },
-	{ seat: "TealPuma", runningSha: OLD, hookSha: OLD, journalSha: JOURNAL, activity: "idle" },
-	{ seat: "RoseSquirrel", runningSha: null, hookSha: null, journalSha: JOURNAL, activity: "paused" },
+	{ seat: "AmberHeron", runningBytes: JOURNAL, hookBytes: JOURNAL, journalBytes: JOURNAL, activity: "idle" },
+	{ seat: "GapGrill", runningBytes: JOURNAL, hookBytes: HOOKDIFF, journalBytes: JOURNAL, activity: "busy" },
+	{ seat: "TealPuma", runningBytes: OLD, hookBytes: OLD, journalBytes: JOURNAL, activity: "idle" },
+	{ seat: "RoseSquirrel", runningBytes: null, hookBytes: null, journalBytes: JOURNAL, activity: "paused" },
 ];
 
 const NOW = new Date("2026-12-14T12:00:00Z");
@@ -59,7 +59,7 @@ test("SHIPSIGNAL1 [a] the view names the oldest reviewed-unshipped bead per pod 
 		["RoseSquirrel", JOURNAL],
 	]);
 	// An unbound journal is UNKNOWN, never a green or a zero.
-	const unknown = classifySeat({ seat: "x", runningSha: JOURNAL, hookSha: JOURNAL, journalSha: null, activity: "idle" });
+	const unknown = classifySeat({ seat: "x", runningBytes: JOURNAL, hookBytes: JOURNAL, journalBytes: null, activity: "idle" });
 	expect(unknown.state).toBe("UNKNOWN");
 	expect(unknown.bytes).toBe("UNKNOWN");
 	expect(unknown.current).toBe(false);
@@ -95,7 +95,7 @@ test("SHIPSIGNAL1 [c] planted: a wrong-SHA seat is never green, and paused or bu
 	expect(paused.activity).toBe("paused");
 	expect(paused.current).toBe(false);
 	// A paused seat running correct bytes is still current by bytes, and its pause is reported apart.
-	const pausedCurrent = classifySeat({ seat: "p", runningSha: JOURNAL, hookSha: JOURNAL, journalSha: JOURNAL, activity: "paused" });
+	const pausedCurrent = classifySeat({ seat: "p", runningBytes: JOURNAL, hookBytes: JOURNAL, journalBytes: JOURNAL, activity: "paused" });
 	expect(pausedCurrent.state).toBe("CORE_INSTALLED");
 	expect(pausedCurrent.activity).toBe("paused");
 	// A pending (unpassed) first stage is named as pending, not skipped for a later passed one.
@@ -112,10 +112,10 @@ test("SHIPSIGNAL1 planted mutant: a classifier that treats a hooks-failed seat a
 	const tree = mkdtempSync(join(tmpdir(), "shipsignal-mutant-"));
 	try {
 		const source = readFileSync(join(import.meta.dir, "../../src/shipsignal.ts"), "utf8");
-		const branch = 'if (seat.hookSha === null || seat.hookSha !== seat.journalSha) return { ...base, state: "HOOKS_FAILED", current: false };';
+		const branch = 'if (seat.hookBytes === null || seat.hookBytes !== seat.journalBytes) return { ...base, state: "HOOKS_FAILED", current: false };';
 		expect(source).toContain(branch);
 		writeFileSync(join(tree, "shipsignal.ts"), source.replace(branch,
-			'if (seat.hookSha === null || seat.hookSha !== seat.journalSha) return { ...base, state: "CORE_INSTALLED", current: true };'));
+			'if (seat.hookBytes === null || seat.hookBytes !== seat.journalBytes) return { ...base, state: "CORE_INSTALLED", current: true };'));
 		// Dynamic on purpose: the specifier is the temp copy of the module created above, which cannot be
 		// a static import. This is the module-loading boundary the planted mutant test exists to cross.
 		const mutant = await import(join(tree, "shipsignal.ts"));
@@ -140,4 +140,34 @@ test("SHIPSIGNAL1 [d] a run over a fixed journal is read-only: counters stay zer
 	expect(counters).toEqual({ wake: 0, restart: 0 });
 	expect(JSON.stringify(pods)).toBe(beforePods);
 	expect(JSON.stringify(seats)).toBe(beforeSeats);
+});
+
+test("SHIPSIGNAL1 [a] native update receipts bind to the journal's bytes, and a non-relinked hook chain is HOOKS_FAILED", async () => {
+	const { seatsFromReceipts, livesetSeats } = await import("../../src/shipsignal.ts");
+	// The real receipt shape read from ~/.local/state/omp-kit/kit-update-job-*.json on 2026-12-14:
+	// {activeVersion, status, relink, targetVersion} — no commit sha is recorded, so the journal binding
+	// is by version and the tag-to-commit mapping stays git's business.
+	const rows = [
+		{ seat: "AmberHeron", activity: "idle" as const, receipt: { activeVersion: "0.2.199", status: "UPDATED", relink: "APPLIED" } },
+		{ seat: "GapGrill", activity: "busy" as const, receipt: { activeVersion: "0.2.199", status: "UPDATED", relink: "NOT_RUN" } },
+		{ seat: "TealPuma", activity: "idle" as const, receipt: { activeVersion: "0.2.198", status: "UPDATED", relink: "APPLIED" } },
+		{ seat: "RoseSquirrel", activity: "idle" as const, receipt: { activeVersion: "0.2.198", status: "SKIPPED", relink: "NOT_RUN" } },
+	];
+	const view = buildSignal([], seatsFromReceipts(rows, "0.2.199"), NOW);
+	expect(view.seats.map((row) => [row.seat, row.state, row.bytes])).toEqual([
+		["AmberHeron", "CORE_INSTALLED", "0.2.199"],
+		["GapGrill", "HOOKS_FAILED", "0.2.199"],
+		["TealPuma", "STALE", "0.2.199"],
+		["RoseSquirrel", "STALE", "0.2.199"],
+	]);
+	expect(view.current.map((row) => row.seat)).toEqual(["AmberHeron"]);
+	// No journal binding: UNKNOWN, never green, and never a zero.
+	expect(buildSignal([], seatsFromReceipts(rows, null), NOW).current).toEqual([]);
+	// The liveset is the list of seats that must be current; a not-live row is not one of them.
+	expect(livesetSeats([
+		{ agent: "PeachLeopard", project: "/Users/josh/Developer", live: true },
+		{ seat: "conveyor:HOT", project: "/Users/josh/Developer/omp-kit-companion", live: true },
+		{ agent: "Retired", live: false },
+		{ project: "/no/name" },
+	])).toEqual(["PeachLeopard", "conveyor:HOT"]);
 });
