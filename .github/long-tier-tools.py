@@ -25,6 +25,7 @@ owns that file; this tool only reads it). Three read-only modes:
 
 from __future__ import annotations
 import argparse
+import fnmatch
 import json
 import math
 import os
@@ -63,8 +64,18 @@ DEFAULT_TIERS = REPO / ".github" / "release-test-tiers.json"
 TEST_SUFFIXES = tuple(f"{sep}{kind}.{ext}" for sep in (".", "_") for kind in ("test", "spec")
                       for ext in ("ts", "tsx", "js", "jsx"))
 
-# Lanes whose tests report JUnit the check can see.
-JUNIT_ROOTS = ("tests/cli/", "tests/fleet-guard/")
+# decision: the accounting reports every tracked test file that no hosted lane runs, and stays advisory until the long
+# lane derives its argv from `lane-roots` below; reason: 116 tracked suites (33 under extensions/, 19 under src/, the
+# conveyor's own 46 under tests/pipeline/) run in no lane today, and a gate that fails on arrival would be bypassed
+# rather than fixed; who: GapGrill; when: 2026-12-14
+FAST_ROOTS = ("tests/cli", "tests/fleet-guard")
+# The roots the long lane must run before the accounting can be strict. `lane-roots` prints them, so a workflow that
+# asks for them cannot go stale; until it does, they are the size of the gap, not a claim of coverage.
+LANE_ROOTS_EXTRA = ("extensions", "src", "tests/pipeline", "tests/rules", "tests/kitlib",
+                    "tests/extensions", "tests/regex-engineering.test.ts")
+LANE_ROOTS = tuple(f"{root}/" for root in FAST_ROOTS + LANE_ROOTS_EXTRA)
+# What the hosted long lane runs today: its argv is still the two fast roots, so nothing else can be called covered.
+LANE_ROOTS_RUN = tuple(f"{root}/" for root in FAST_ROOTS)
 
 
 def load_tiers(path: Path) -> dict:
@@ -109,8 +120,8 @@ def cmd_shard(tiers_path: Path, shard: int, shards: int, roots: list[str]) -> in
     return 0
 
 
-def cmd_fast_cover(tiers_path: Path, shards: int, roots: list[str]) -> int:
-    """Prove the fast matrix runs every short file exactly once on this tree."""
+def cmd_fast_cover(tiers_path: Path, shards: int, roots: list[str], strict_coverage: bool = False) -> int:
+    """Prove the fast matrix runs every short file exactly once on this tree, and report every file no lane runs."""
     matrix = fast_tests_matrix_shards(REPO / ".github" / "workflows" / "ci.yml")
     if matrix != list(range(1, shards + 1)):
         print(f"shard mismatch: ci.yml fast-tests matrix is {matrix}, fast-cover --shards is {shards}")
@@ -130,7 +141,17 @@ def cmd_fast_cover(tiers_path: Path, shards: int, roots: list[str]) -> int:
         for path in missing:
             print(f"  missing: {path}")
         return 1
+    # Every tracked test file must be in a lane, not only the ones these roots name. A file under no root used to be
+    # invisible to every check: it ran in no hosted lane and nothing failed.
+    problems, short, declared_long, left_out = coverage_problems(load_tiers(tiers_path), roots)
+    for problem in problems:
+        print(f"  {problem}")
     print(f"fast cover ok: {len(seen)} short files in {shards} shards, no miss, no duplicate")
+    print(f"declared coverage: {short} short, {declared_long} long, {left_out} excluded, "
+          f"{len(problems)} in no lane (advisory; strict with --strict-coverage)")
+    if problems and strict_coverage:
+        print(f"declared coverage failed ({len(problems)}): a declared suite no hosted lane runs")
+        return 1
     return 0
 
 
@@ -211,30 +232,94 @@ def cmd_timings(tiers_path: Path, junit_dir: Path, out: Path) -> int:
     return 0
 
 
+def excluded(tiers: dict) -> dict[str, str]:
+    """Tracked test files deliberately outside every hosted lane: glob -> reason.
+
+    This is a decision, not a derived fact, so it lives here rather than in the generated tier manifest: that file is a
+    timing projection with a checked digest, and a hand edit to it fails RELEASE_TIER_INVALID.
+    # decision: tests/live/** has no hosted lane; reason: it is a live concatenation harness that targets a running
+    # service, so CI cannot run it; who: GapGrill; when: 2026-12-14
+    """
+    del tiers  # the manifest is generated; the exclusion is not derived from it
+    return {"tests/live/**": "live concatenation harness: it targets a running service, so no lane runs it"}
+
+
+def is_excluded(path: str, globs: dict[str, str]) -> bool:
+    return any(fnmatch.fnmatchcase(path, glob) for glob in globs)
+
+
 def in_scope(path: str) -> bool:
-    return (path.startswith(JUNIT_ROOTS)
+    return (path.startswith(LANE_ROOTS)
             and path.endswith((".test.ts", ".test.tsx", ".test.js", ".spec.ts"))
             and (REPO / path).is_file())
 
 
 def cmd_check(tiers_path: Path, junit_dir: Path) -> int:
     tiers = load_tiers(tiers_path)
+    globs = excluded(tiers)
     seen = set(parse_junit_files(junit_dir))
-    missing = sorted(path for path in tiers["long"] if in_scope(path) and path not in seen)
-    skipped = sorted(path for path in tiers["long"] if not (REPO / path).is_file())
-    outside = sorted(path for path in tiers["long"]
-                     if (REPO / path).is_file() and not in_scope(path))
+    # The evidence requirement is what the lane runs, not a hand-kept list: every declared test file the fast gate does
+    # not run must appear in a JUnit report the long lane produced, and a file the lane runs but never reports fails here.
+    declared = sorted(set(discover(REPO, [root.rstrip("/") for root in LANE_ROOTS_RUN]))
+                      - {path for path in discover(REPO, []) if is_excluded(path, globs)})
+    missing = sorted(path for path in declared if in_scope(path) and path not in seen)
+    skipped = sorted(path for path in declared if not (REPO / path).is_file())
+    outside = sorted(path for path in declared if (REPO / path).is_file() and not in_scope(path))
+    left_out = sorted(path for path in declared if is_excluded(path, globs))
     for path in skipped:
         print(f"  skip (not on disk): {path}")
     for path in outside:
         print(f"  out of scope (no JUnit lane): {path}")
+    for path in left_out:
+        print(f"  excluded (declared): {path}")
     if missing:
         print("long entries with no JUnit evidence:")
         for path in missing:
             print(f"  missing: {path}")
         return 1
-    print(f"long-tier coverage ok: {len(tiers['long']) - len(skipped) - len(outside)} ran, "
-          f"{len(skipped)} skipped, {len(outside)} out of scope")
+    print(f"long-tier coverage ok: {len(declared) - len(skipped) - len(outside) - len(left_out)} ran, "
+          f"{len(skipped)} skipped, {len(outside)} out of scope, {len(left_out)} excluded")
+    return 0
+
+
+def coverage_problems(tiers: dict, fast_roots: list[str] | tuple[str, ...]) -> tuple[list[str], int, int, int]:
+    """Every tracked test file must be run by a lane: the fast shards, what the long lane runs, or a declared exclusion.
+
+    The lanes are root sets, not file lists: `git ls-files` is the probe, so a new test file is accounted for the day it
+    is tracked and no list can go stale. Coverage is claimed only for roots the lane actually passes to its runner.
+    """
+    globs = excluded(tiers)
+    long = set(tiers["long"])
+    fast = set(discover(REPO, list(fast_roots)))
+    problems: list[str] = []
+    short = 0
+    declared_long = 0
+    left_out = 0
+    for path in sorted(discover(REPO, [])):
+        if path in fast:
+            # The fast roots are what both hosted lanes actually pass to their runner; the tier list only splits them.
+            if path in long:
+                declared_long += 1
+            else:
+                short += 1
+        elif is_excluded(path, globs):
+            left_out += 1
+        else:
+            problems.append(f"UNCOVERED {path}")
+    # A long-tier entry outside every lane root is a classification, not a run: name it, because it reads as covered.
+    # Shell and Python suites are a different runner's population, so this accounting is about bun test files only.
+    in_long_only = sorted(path for path in long
+                          if path.endswith(TEST_SUFFIXES) and path not in fast and not is_excluded(path, globs))
+    for path in in_long_only:
+        if f"UNCOVERED {path}" not in problems:
+            problems.append(f"UNCOVERED {path} (listed in long, but no lane runs its root)")
+    return problems, short, declared_long, left_out
+
+
+def cmd_lane_roots() -> int:
+    """Print the roots the long lane runs, so the workflow asks for them instead of copying a list that can go stale."""
+    for root in LANE_ROOTS:
+        print(root.rstrip("/"))
     return 0
 
 
@@ -250,16 +335,21 @@ def main(argv: list[str] | None = None) -> int:
     cover_cmd = sub.add_parser("fast-cover", parents=[tier_parent])
     cover_cmd.add_argument("--shards", type=int, required=True)
     cover_cmd.add_argument("--roots", nargs="+", default=["tests/cli", "tests/fleet-guard"])
+    cover_cmd.add_argument("--strict-coverage", action="store_true",
+                           help="fail when a tracked test file is in no lane (flip once the long lane asks lane-roots)")
     timings_cmd = sub.add_parser("timings", parents=[tier_parent])
     timings_cmd.add_argument("--junit-dir", type=Path, required=True)
     timings_cmd.add_argument("--out", type=Path, required=True)
     check_cmd = sub.add_parser("check", parents=[tier_parent])
     check_cmd.add_argument("--junit-dir", type=Path, required=True)
+    sub.add_parser("lane-roots", help="print the roots the long lane runs")
     args = parser.parse_args(argv)
+    if args.mode == "lane-roots":
+        return cmd_lane_roots()
     if args.mode == "shard":
         return cmd_shard(args.tiers, args.shard, args.shards, args.roots)
     if args.mode == "fast-cover":
-        return cmd_fast_cover(args.tiers, args.shards, args.roots)
+        return cmd_fast_cover(args.tiers, args.shards, args.roots, args.strict_coverage)
     if args.mode == "timings":
         return cmd_timings(args.tiers, args.junit_dir, args.out)
     return cmd_check(args.tiers, args.junit_dir)
