@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { runServiceLauncher } from "../../src/cli.ts";
 import { renderLaunchdPlist, KNOWN_JOBS } from "../../src/service.ts";
 import { observeServiceLaunchers } from "../../src/service-run.ts";
-import { ensureServiceLauncher, installPrefix, isServiceLauncher, launcherChildPath, launcherExitStatus, serviceLauncherPath } from "../../src/service-launcher.ts";
+import { ensureServiceLauncher, installPrefix, isServiceLauncher, launcherChildPath, launcherExitStatus, observeServiceLauncher, serviceLauncherPath } from "../../src/service-launcher.ts";
+import { kitUpdateJobOverall } from "../../src/kit-update-job.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
@@ -184,4 +185,62 @@ test("STABLETCC1: on macOS the planned job program is the launcher when a releas
 		expect(withRelease.text).toContain(join(withRelease.home, ".local", "bin", "omp-kit"));
 		expect(withRelease.text).not.toContain("omp-kit-svc");
 	}
+}, fixtureDeadlineS() * 1000);
+
+// SERVICEUPTAKE1 (ompkit-4kzgr). The launcher is refreshed only by `service install`, so an update job that is SKIPPED or
+// interrupted moves the active release without moving the bytes the scheduled jobs run. These pin the refresh, the stale
+// observation and the receipt field that makes a skipped job stop reading OK.
+
+test("SERVICEUPTAKE1 refresh: a launcher recording a previous release is refreshed to a byte-identical copy of the active release, then a second run is a no-op", () => {
+	const prefix = fixturePrefix("0.2.199", "#!/bin/sh\necho new\n");
+	// The launcher still holds the previous release's bytes and says so in its record.
+	installRelease(prefix, "0.2.198", "#!/bin/sh\necho old\n");
+	mkdirSync(join(prefix, "service"), { recursive: true, mode: 0o700 });
+	writeFileSync(serviceLauncherPath(prefix), "#!/bin/sh\necho old\n", { mode: 0o755 });
+	writeFileSync(`${serviceLauncherPath(prefix)}.source`, join(prefix, "releases", "0.2.198", "bin", "omp-kit") + "\n", { mode: 0o600 });
+	installRelease(prefix, "0.2.199", "#!/bin/sh\necho new\n");
+	expect(observeServiceLauncher(prefix)).toMatchObject({ uptake: "STALE", source: join(prefix, "releases", "0.2.198", "bin", "omp-kit") });
+
+	const refreshed = ensureServiceLauncher(prefix);
+	expect(refreshed.changed).toBe(true);
+	expect(readFileSync(refreshed.path, "utf8")).toBe("#!/bin/sh\necho new\n");
+	expect(observeServiceLauncher(prefix)).toMatchObject({ uptake: "OK", source: join(prefix, "releases", "0.2.199", "bin", "omp-kit") });
+
+	const inode = statSync(refreshed.path).ino;
+	expect(ensureServiceLauncher(prefix).changed).toBe(false);
+	expect(statSync(refreshed.path).ino).toBe(inode);
+}, fixtureDeadlineS() * 1000);
+
+test("SERVICEUPTAKE1 stale: with the refresh skipped the observation still names the previous source and reads STALE, never OK", () => {
+	const prefix = fixturePrefix("0.2.198", "#!/bin/sh\necho old\n");
+	ensureServiceLauncher(prefix);
+	// The active release moves; nothing refreshes the launcher, exactly as a SKIPPED update job leaves it.
+	installRelease(prefix, "0.2.199", "#!/bin/sh\necho new\n");
+	const state = observeServiceLauncher(prefix);
+	expect(state.uptake).toBe("STALE");
+	expect(state.source).toBe(join(prefix, "releases", "0.2.198", "bin", "omp-kit"));
+	expect(state.source).not.toBe(join(prefix, "releases", "0.2.199", "bin", "omp-kit"));
+	// The bytes are genuinely different, so this is not a version-string disagreement.
+	expect(state.sha256).not.toBe(state.activeSha256);
+	expect(state.sha256).toMatch(/^[0-9a-f]{64}$/);
+}, fixtureDeadlineS() * 1000);
+
+test("SERVICEUPTAKE1 sha: a receipt carries both digests, and a SKIPPED job whose launcher is stale cannot read OK", () => {
+	const prefix = fixturePrefix("0.2.198", "#!/bin/sh\necho old\n");
+	ensureServiceLauncher(prefix);
+	installRelease(prefix, "0.2.199", "#!/bin/sh\necho new\n");
+	const launcher = observeServiceLauncher(prefix);
+	// The receipt is the job result serialized, so these are the exact fields a reader sees.
+	expect(launcher.sha256).not.toBeNull();
+	expect(launcher.activeSha256).not.toBeNull();
+	const stale = kitUpdateJobOverall({ status: "SKIPPED", receiptId: null, activeVersion: "0.2.198", notification: true,
+		reason: "UPGRADE_HELD", targetVersion: "0.2.199", relink: "NOT_RUN", service: "NOT_RUN", launcher });
+	expect(stale).toBe("FINDINGS");
+	// Control: the same skipped job with a launcher on the active bytes is not a launcher finding, and an absent launcher
+	// (nothing scheduled) is never a defect, so the finding above is load-bearing and not a blanket refusal.
+	expect(kitUpdateJobOverall({ status: "CURRENT", receiptId: null, activeVersion: "0.2.199", notification: false, launcher: { ...launcher, uptake: "OK" } })).toBe("OK");
+	expect(kitUpdateJobOverall({ status: "CURRENT", receiptId: null, activeVersion: "0.2.199", notification: false,
+		launcher: { ...launcher, sha256: null, uptake: "ABSENT" } })).toBe("OK");
+	expect(kitUpdateJobOverall({ status: "CURRENT", receiptId: null, activeVersion: "0.2.199", notification: false,
+		launcher: { ...launcher, sha256: null, uptake: "UNKNOWN" } })).toBe("FINDINGS");
 }, fixtureDeadlineS() * 1000);
