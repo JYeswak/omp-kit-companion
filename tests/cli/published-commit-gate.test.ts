@@ -169,7 +169,11 @@ test("PUBANYREF1: a candidate published only on a wip branch is admitted, becaus
 
 	// The refusal case still holds for a commit on no ref at all, even after another branch exists.
 	unlinkSync(marker);
-	await runOk(["git", "commit", "-q", "--allow-empty", "-m", "unpushed sibling [test]"], dir);
+	// The identity is supplied per invocation, as makeRepo already does for its own commits: git
+	// auto-detects an author from the host when none is configured (macOS does, a bare Ubuntu
+	// runner does not), so relying on it makes this case pass here and fail there with
+	// "Author identity unknown". Same fixture, same bytes, both hosts.
+	await runOk(["git", "-c", "user.name=test", "-c", "user.email=test@example.test", "commit", "-q", "--allow-empty", "-m", "unpushed sibling [test]"], dir);
 	const sibling = await runOk(["git", "rev-parse", "HEAD"], dir);
 	const result = await run([
 		"bun", "run", "--silent", cliPath, "verify", "kit-1", "--export", sibling, "--project", dir,
