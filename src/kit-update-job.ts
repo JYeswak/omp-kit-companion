@@ -13,6 +13,7 @@ import { readUpgradeHold } from "./upgrade-hold.ts";
 import { runStartProbe, type StartProbeResult } from "./start-probe.ts";
 import { makeDirsWritable } from "./kitlib/tmp.ts";
 import { observeServiceLauncher, type LauncherUptake } from "./service-launcher.ts";
+import { observeKitCanary, writeCanaryPass, type KitCanaryInput, type KitCanaryObservation } from "./kit-release-canary.ts";
 
 /** The job installs the kit for the whole machine: it has no project, and its service cwd (HOME) is never watched as one. */
 export type KitUpdateJobConfig = Omit<KitUpdateInput, "indexPath" | "archivePath" | "version" | "sourceTag" | "project"> & {
@@ -54,6 +55,12 @@ export type KitUpdateJobDependencies = {
 	 * binary's own `test --full --json`.
 	 */
 	recheckLive?: (input: { executablePath: string; home: string; stateRoot: string }) => Promise<FullTestReport>;
+	/**
+	 * CANARYPASS1 (ompkit-v66l.22.4) test seam for the per-host release canary. Production runs `observeKitCanary`,
+	 * which starts one isolated live OMP against the release just activated; tests inject a synthetic observation so
+	 * no OMP is spawned. A thrown error is recorded as a failed canary, never as an update failure.
+	 */
+	observeCanary?: (input: KitCanaryInput) => Promise<KitCanaryObservation>;
 };
 export type KitUpdateJobResult = {
 	status: "DISABLED" | "CURRENT" | "UPDATED" | "UNDONE" | "REFUSED" | "PENDING" | "FAILED" | "SKIPPED"; receiptId: string | null; activeVersion: string | null; notification: boolean; reason?: string;
@@ -75,6 +82,13 @@ export type KitUpdateJobResult = {
 	targetVersion?: string;
 	/** Which omp pool the postcheck judged (the seat's omp), and its exact version and launcher. */
 	ompResolvedFrom?: "tern-bundle" | "path"; ompVersion?: string | null; ompLauncher?: string | null;
+	/**
+	 * CANARYPASS1 (ompkit-v66l.22.4): this host's own live-canary verdict for the release it just activated. PASS means a
+	 * byte-bound pass was written beside the receipt; FAILED carries the reason; absent means no canary was attempted
+	 * (no omp launcher, or no version). Never a reason to fail the update: activation already happened, and a missing
+	 * pass must stay distinguishable from a measured failure so the notice can tell "not measured" from "measured wrong".
+	 */
+	canary?: { status: "PASS" | "FAILED"; reason?: string };
 	/**
 	 * SERVICEUPTAKE1 (ompkit-4kzgr): the scheduled launcher's own bytes and the active release's bytes, measured at the
 	 * moment the receipt is written. Recorded on every path, including SKIPPED, because the launcher is refreshed only by
@@ -606,8 +620,19 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		const hookNote = hooks.repos === 0 ? "; no fleet repos to refresh hooks in"
 			: `; hooks ${hooks.status}: ${hooks.refreshed} refreshed, ${hooks.fresh} fresh, ${hooks.pending_commit} pending director commit, ${hooks.failed} failed over ${hooks.repos} repo(s)`;
 		const retentionNote = retention?.status === "FAILED" ? "; release retention FAILED (see job record)" : "";
-		await dependencies.notify?.(`omp-kit updated to ${args.activeVersion} (kit receipt ${args.receiptId}); plugin receipt ${link.receiptId}; undo with \`${link.undoCommand}\`; plugin relink applied${hookNote}${retentionNote}`);
-		return record(config, runId, { ...activated, relink: "APPLIED", service: "APPLIED", ...pluginReceipt, hooks, ...(retention ? { retention } : {}) });
+		// CANARYPASS1 (ompkit-v66l.22.4): the notice asks a seat on ITS OWN host to restart, so the pass that matters is
+		// this host's observation of the release it just activated. Recorded after every successful activation, the same
+		// way retention is, and never allowed to fail the update: activation already happened, and the two outcomes the
+		// notice must distinguish are "no pass measured here" and "a pass measured and not matching".
+		// The launcher is the activation's own omp selection, falling back to the one the postcheck already resolved: a
+		// production run whose activation carried no selection still measured a real omp, and that measurement is the
+		// cheapest honest launcher for starting the canary.
+		const canaryLauncher = args.omp?.launcher ?? dependencies.omp?.()?.launcher ?? null;
+		const canary = await recordActivationCanary(config, args.activeVersion, canaryLauncher, dependencies);
+		const canaryNote = canary === undefined ? "" : canary.status === "PASS" ? "; canary PASS"
+			: `; canary FAILED (${canary.reason ?? "unknown"}) - the upgrade notice must treat this host as unmeasured, not as passing`;
+		await dependencies.notify?.(`omp-kit updated to ${args.activeVersion} (kit receipt ${args.receiptId}); plugin receipt ${link.receiptId}; undo with \`${link.undoCommand}\`; plugin relink applied${hookNote}${retentionNote}${canaryNote}`);
+		return record(config, runId, { ...activated, relink: "APPLIED", service: "APPLIED", ...pluginReceipt, hooks, ...(retention ? { retention } : {}), ...(canary ? { canary } : {}) });
 	};
 	/**
 	 * KITLIVEDEFER1: finish a deferred-live PENDING receipt. When heavy admission
@@ -866,6 +891,29 @@ export function pruneKitUpdateRunRecords(stateRoot: string): void {
 		}
 	} catch { /* pruning never fails the run */ }
 }
+/**
+ * CANARYPASS1 (ompkit-v66l.22.4): record this host's live-canary verdict for the release just activated.
+ * Returns undefined when there is nothing to measure (no version, or no omp launcher to start one with), which is a
+ * different fact from a measured failure and must stay that way in the receipt. A failure is caught and reported, never
+ * propagated: the release is already active and an update that succeeded must not be relabelled by a canary.
+ */
+async function recordActivationCanary(
+	config: { stateRoot: string; prefix: string },
+	version: string | null,
+	launcher: string | null,
+	dependencies: KitUpdateJobDependencies,
+): Promise<{ status: "PASS" | "FAILED"; reason?: string } | undefined> {
+	if (version === null || launcher === null || launcher === "") return undefined;
+	try {
+		const input: KitCanaryInput = { prefix: config.prefix, stateRoot: config.stateRoot, version, launcher };
+		const observation = await (dependencies.observeCanary ?? observeKitCanary)(input);
+		writeCanaryPass(config.stateRoot, version, observation);
+		return { status: "PASS" };
+	} catch (error) {
+		return { status: "FAILED", reason: error instanceof Error ? error.message : String(error) };
+	}
+}
+
 function record(config: { stateRoot: string; prefix: string }, runId: string, result: KitUpdateJobResult): KitUpdateJobResult {
 	// Measured here so every receipt carries it, whatever the status: a caller may inject a value in tests, but a receipt
 	// written by the job never claims currency it did not measure.
