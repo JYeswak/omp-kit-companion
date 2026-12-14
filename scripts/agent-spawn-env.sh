@@ -106,10 +106,35 @@ BOARD_EXPORTS=$(board_projection) || exit 4
 if [ -z "$KIT_ROOT" ]; then
 	KIT_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P) || fail "cannot resolve kit root"
 fi
-SHIM="$KIT_ROOT/scripts/br-shim.sh"
-if [ ! -f "$SHIM" ]; then
-	fail "br shim missing at $SHIM"
+# SHIMREL1 (ompkit-ch2dv.1): a pane links the INSTALLED release's shim, never the dev checkout this
+# script lives in. Linking $KIT_ROOT/scripts/br-shim.sh made a checkout's panes run checkout bytes that
+# no release qualified, and it made "which code does this pane run" unanswerable from `--version`.
+# Resolution order: the release the running kit binary reports, then the newest installed release that
+# carries a shim, and nothing else. A dev checkout with no installed release refuses rather than link
+# itself, so a pane is never silently bound to unqualified bytes.
+release_shim=
+# 1) The running kit binary names its own release: <root>/releases/<version>/bin/omp-kit.
+kit_bin=$(command -v omp-kit 2>/dev/null || true)
+if [ -n "$kit_bin" ]; then
+	kit_bin=$(CDPATH='' cd -- "$(dirname -- "$kit_bin")" 2>/dev/null && pwd -P)/$(basename -- "$kit_bin") || kit_bin=
 fi
+if [ -n "$kit_bin" ] && [ -f "$kit_bin" ]; then
+	candidate=$(CDPATH='' cd -- "$(dirname -- "$(dirname -- "$kit_bin")")" 2>/dev/null && pwd -P)/scripts/br-shim.sh || candidate=
+	[ -f "$candidate" ] && release_shim=$candidate
+fi
+# 2) No binary on PATH: the newest installed release that carries a shim.
+if [ -z "$release_shim" ]; then
+	for candidate in "${OMP_KIT_RELEASE_ROOT:-$HOME/.local/opt/omp-kit}/releases"/*/scripts/br-shim.sh; do
+		[ -f "$candidate" ] || continue
+		release_shim=$candidate
+	done
+fi
+# 3) Only an installed release may be linked; a dev checkout refuses rather than link itself.
+case "$release_shim" in
+	*/releases/*/scripts/br-shim.sh) ;;
+	*) fail "br shim not found in an installed kit release; run the kit installer first (refusing to link a dev checkout's shim)" ;;
+esac
+SHIM="$release_shim"
 BINDIR="${HOME:-}/.local/share/omp-kit/agent-bin"
 if [ -z "${HOME:-}" ] || [ "$HOME" = "/" ]; then
 	fail "HOME is unset or root; refusing to install the pane shim"
