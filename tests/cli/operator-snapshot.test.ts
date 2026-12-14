@@ -149,7 +149,8 @@ test("absent watched paths are a recorded state; creating one is a change", () =
 	const before = snapshotWatched(paths);
 	const absent = compareWatched(before, before, home);
 	expect(absent).toMatchObject({ unchanged: true, complete: true });
-	mkdirSync(join(home, ".local", "state", "omp-kit"), { recursive: true });
+	// 0700 as production: the scratch-users lock refuses a group/other bit on the state root.
+	mkdirSync(join(home, ".local", "state", "omp-kit"), { recursive: true, mode: 0o700 });
 	expect(compareWatched(before, snapshotWatched(paths), home).changed_paths).toEqual(["~/.local/state/omp-kit"]);
 });
 

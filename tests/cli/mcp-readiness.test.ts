@@ -223,7 +223,8 @@ test("doctor reports DRIFT with the fix at 30 s against a recorded 54 s call, AL
 	if (!DOCTOR_OMP) throw new Error("doctor acceptance needs an installed OMP on PATH");
 	const f = fixture(); const dir = f.profile("alpha"); const exe = f.binary();
 	const state = join(f.root, "state"); const cwd = join(f.root, "cwd");
-	mkdirSync(join(state, "omp-kit", "mcp-tests"), { recursive: true }); mkdirSync(cwd, { recursive: true }); mkdirSync(join(f.home, "tmp"), { recursive: true });
+	// 0700 as production, applied to every level recursive creates: the scratch-users lock refuses a group/other bit.
+	mkdirSync(join(state, "omp-kit", "mcp-tests"), { recursive: true, mode: 0o700 }); mkdirSync(cwd, { recursive: true }); mkdirSync(join(f.home, "tmp"), { recursive: true });
 	writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { rea: { command: exe, timeout: 30000 } } }));
 	writeFileSync(join(state, "omp-kit", "mcp-tests", "mcp-test-1.json"), JSON.stringify({ recorded_at: "2026-10-15T00:00:00Z",
 		profiles: [{ profile: "alpha", status: "PASS", servers: [{ server: "rea", status: "CALLABLE", connect_ms: 100,
@@ -243,7 +244,8 @@ test("doctor reports START_FAILED for a server failing at session start, OK for 
 	if (!DOCTOR_OMP) throw new Error("doctor acceptance needs an installed OMP on PATH");
 	const f = fixture(); const dir = f.profile("alpha"); const exe = f.binary();
 	const state = join(f.root, "state"); const cwd = join(f.root, "cwd");
-	mkdirSync(join(state, "omp-kit", "mcp-tests"), { recursive: true }); mkdirSync(cwd, { recursive: true }); mkdirSync(join(f.home, "tmp"), { recursive: true });
+	// 0700 as production, applied to every level recursive creates: the scratch-users lock refuses a group/other bit.
+	mkdirSync(join(state, "omp-kit", "mcp-tests"), { recursive: true, mode: 0o700 }); mkdirSync(cwd, { recursive: true }); mkdirSync(join(f.home, "tmp"), { recursive: true });
 	writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { chatty: { command: exe }, healthy: { command: exe }, fresh: { command: exe } } }));
 	writeFileSync(join(state, "omp-kit", "mcp-tests", "mcp-test-1.json"), JSON.stringify({ recorded_at: "2026-10-15T00:00:00Z",
 		profiles: [{ profile: "alpha", status: "PASS", servers: [{ server: "healthy", status: "CALLABLE", connect_ms: 50,
