@@ -159,6 +159,58 @@ def check_cli_gate(root: Path) -> None:
         expect("--require-bounded", "STALE", 1)
 
 
+def check_sink_gap(root: Path) -> None:
+    # SINKGAP1: dropped output is a receipt gap, never a silent loss. The accounting is planted
+    # in-process so --plant-ignore-sink disables exactly the accounting and nothing else.
+    class DropResult:
+        stream_dropped_bytes = 4096
+        total_truncated = False
+        sink_error = None
+
+    sink_state = root / "sink-accounting"
+    accounting = watch.account_drops
+    if PLANT_IGNORE_SINK:
+        watch.account_drops = lambda *_a: None
+    try:
+        with watch.Recorder(sink_state) as recorder:
+            recorder.publish(watch._utc())
+            watch.account_drops(recorder, DropResult())
+            recorder.publish(watch._utc(), alive=False)
+    finally:
+        watch.account_drops = accounting
+    accounted = watch.coverage(sink_state, dt.datetime.now(dt.timezone.utc))
+    assert "SINK_DROPPED" in accounted["gaps"], accounted
+
+    # End to end: a real burst past a forced 64-byte queue loses frames and says so.
+    sink = root / "sink"
+    sink_events = root / "sink-events"
+    sink_events.mkdir()
+    sink_fake = root / "sink-fswatch"
+    sink_fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import os, sys, time\n"
+        "roots = [a for a in sys.argv[1:] if not a.startswith('--') and a != '-']\n"
+        "for i in range(60):\n"
+        "    target = os.path.join(roots[0], 'sink-%02d.txt' % i)\n"
+        "    open(target, 'w').write('x')\n"
+        "    sys.stdout.write(target + ' Created' + chr(0))\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(60)\n",
+    )
+    sink_fake.chmod(0o755)
+    sink_run = __import__("subprocess").run(
+        [sys.executable, "-B", str(SCRIPTS / "writewatch.py"), "--state", str(sink), "run",
+         "--fswatch", str(sink_fake), "--root", str(sink_events), "--budget", "2", "--grace", "1",
+         "--sink-queue-bytes", "64"],
+        stdin=__import__("subprocess").DEVNULL, capture_output=True, timeout=60)
+    sink_status = watch.coverage(sink, dt.datetime.now(dt.timezone.utc))
+    assert sink_run.returncode == 0, sink_run.stderr[-300:]
+    assert "SINK_DROPPED" in sink_status["gaps"], sink_status
+    assert sink_status["state"] in ("STALE", "DEGRADED"), sink_status
+    assert sink_status["recorded"] < 60, sink_status
+
+
+
 def check_producer_and_readers(root: Path) -> None:
     state = root / "producer"
     # A watched tree named "watch" would be excluded by the legacy /writewatch/ rule.
@@ -219,36 +271,7 @@ def check_producer_and_readers(root: Path) -> None:
     assert burst_run.returncode == 0, burst_run.stderr[-300:]
     assert burst_status["recorded"] == 3 and burst_status["omitted"] == 0, burst_status
 
-    # SINKGAP1: a burst past the queued-output cap is a receipt gap, never a silent loss.
-    sink = root / "sink"
-    sink_events = root / "sink-events"
-    sink_events.mkdir()
-    sink_fake = root / "sink-fswatch"
-    sink_fake.write_text(
-        "#!" + sys.executable + "\n"
-        "import os, sys, time\n"
-        "roots = [a for a in sys.argv[1:] if not a.startswith('--') and a != '-']\n"
-        "for i in range(60):\n"
-        "    target = os.path.join(roots[0], 'sink-%02d.txt' % i)\n"
-        "    open(target, 'w').write('x')\n"
-        "    sys.stdout.write(target + ' Created' + chr(0))\n"
-        "sys.stdout.flush()\n"
-        "time.sleep(60)\n",
-    )
-    sink_fake.chmod(0o755)
-    sink_run = __import__("subprocess").run(
-        [sys.executable, "-B", str(SCRIPTS / "writewatch.py"), "--state", str(sink), "run",
-         "--fswatch", str(sink_fake), "--root", str(sink_events), "--budget", "2", "--grace", "1",
-         "--sink-queue-bytes", "64"],
-        stdin=__import__("subprocess").DEVNULL, capture_output=True, timeout=60)
-    sink_status = watch.coverage(sink, dt.datetime.now(dt.timezone.utc))
-    assert sink_run.returncode == 0, sink_run.stderr[-300:]
-    assert "SINK_DROPPED" in sink_status["gaps"], sink_status
-    # The session has ended by the time it is read, so the ladder reports STALE; the point is the
-    # gap is visible at all, and the 60 frames that never arrived are not counted as zero loss.
-    assert sink_status["state"] in ("STALE", "DEGRADED"), sink_status
-    assert sink_status["recorded"] < 60, sink_status
-
+    check_sink_gap(root)
     # The control: an unforced queue reports no sink gap.
     assert not [g for g in burst_status["gaps"] if g.startswith("SINK_")], burst_status
 
@@ -371,11 +394,27 @@ def check_startup_retention(root: Path) -> None:
             assert witnessed and prior.stat().st_size == 0
 
 
+PLANT_IGNORE_SINK = False
+KNOWN_FLAGS = ("--sink-drop", "--plant-ignore-sink", "--plant-no-cap")
+
 if __name__ == "__main__":
+    unknown = [a for a in sys.argv[1:] if a not in KNOWN_FLAGS]
+    if unknown:
+        printf_stderr = "writewatch_test: unknown argument(s) %s; known: %s\n"
+        print(printf_stderr % (", ".join(unknown), ", ".join(KNOWN_FLAGS)), file=sys.stderr)
+        raise SystemExit(2)
+    if "--sink-drop" in sys.argv[1:] and "--plant-no-cap" in sys.argv[1:]:
+        # The cap plant lives in the full run; asking for both would silently skip it.
+        print("writewatch_test: --sink-drop cannot be combined with --plant-no-cap", file=sys.stderr)
+        raise SystemExit(2)
+    PLANT_IGNORE_SINK = "--plant-ignore-sink" in sys.argv[1:]
     with owned_tmp("writewatch-test") as directory:
-        fixture(Path(directory), "--plant-no-cap" in sys.argv[1:])
-        check_cli_gate(Path(directory))
-        check_producer_and_readers(Path(directory))
-        check_startup_retention(Path(directory))
+        if "--sink-drop" in sys.argv[1:]:
+            check_sink_gap(Path(directory))
+        else:
+            fixture(Path(directory), "--plant-no-cap" in sys.argv[1:])
+            check_cli_gate(Path(directory))
+            check_producer_and_readers(Path(directory))
+            check_startup_retention(Path(directory))
     print("WATCHCAP1: bounded wire state, framing, rollover, overflow, lease and stale coverage; "
           "WATCHWIRE1: supervised producer, owned-child cleanup and bounded readers")
