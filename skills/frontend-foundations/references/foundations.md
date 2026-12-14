@@ -187,6 +187,14 @@ Never invent data. Light, calm, one accent
 - **Questions:** LCP/INP/CLS budgets? Payload budget? Animation frame budget? Caching/offline?
 - **Default:** LCP <2.5 s, INP <200 ms, CLS <0.1; JS <150 KB gz on marketing/static, <300 KB on dashboards; no chart lib / no WebGL hero by default (the budget's friend); static shells cache-first on the host, data revalidates per F11; offline = last snapshot with stale labels, never an error wall.
 - **Verifies:** Lighthouse budget in CI (blocks on red).
+- **Measure the served artifact, not the file** (2026-12-14). A static bundle served by `python -m http.server`
+  scored 84 performance with 3.5 s LCP; the same bytes served with the compression the edge applies scored 100 with
+  1.3 s (415 KB of HTML arrived as 42.8 KB gzip). A bare file server measures the server, not the page. Serve the
+  built directory with gzip/brotli before believing a red budget, and audit the unpacked artifact rather than the
+  working tree — a gate that passes in the source checkout says nothing about the tarball you ship.
+- **A skipped check never prints PASS.** A runner that reports after every callback reports a skipped one as a
+  pass, so a missing fixture or an absent browser turns the gate green. Skip must be its own verdict, counted and
+  printed; prove the gate with a planted negative in the same run that the passing control runs.
 - **Reference:** web.dev Core Web Vitals: https://web.dev/articles/vital-thresholds ; web.dev INP: https://web.dev/articles/inp
 - **Layer:** gate.
 
@@ -267,6 +275,10 @@ Never invent data. Light, calm, one accent
 - **Questions:** Deploy path? Versions? Rollback? Monitoring? Error reporting? On-call?
 - **Default:** static host + serverless functions via CLI (the project's approved path — e.g. Cloudflare Pages/Workers via wrangler); every deploy versioned with its screenshot pair; rollback = re-promote prior deploy (<5 min); health + errors in host logs/observability; P1 follows the F12 ladder with a named owner per surface.
 - **Verifies:** deploy + rollback drill per surface (promote, verify, roll back, verify).
+- **Assemble deploy-only files in a staging copy** (2026-12-14). `robots.txt`, `sitemap.xml`, the data the page
+  embeds and any crawler rule belong to the artifact, not to the tracked build directory: writing them there makes
+  the next build turn them into deletions and leaves the repo a mix of build output and deploy output. Copy the
+  build to a staging directory, add them there, archive from the stage, remove it.
 - **Reference:** Cloudflare Pages docs: https://developers.cloudflare.com/pages/ ; Vercel Observability (the bar for "watched"): https://vercel.com/products/observability
 - **Layer:** gate (deploy blocks) + operations.
 
