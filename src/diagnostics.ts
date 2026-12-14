@@ -722,13 +722,11 @@ function inspectAgentMailGuard(): Finding {
 /** Dicklesworthstone stack currency: binary to release repo (null: no release feed, so never reported behind), install tier (`core` installs first and a core tool behind makes the doctor DEGRADED; `optional` behind is informational) and the one chosen install source (tap formula preferred). Exported so the setup-guide pin test reads the same probe list as the doctor. Formula names follow the JS1 bead inventory; anything without a tap formula is undecided until Josh approves a source. Declaration order is the release-lookup alias order: append new rows at the end, never reorder. */
 export const STACK_SOURCE: Record<string, { repo: string | null; formula: string | null; tier: StackTier }> = {
 	acfs: { repo: "agentic_coding_flywheel_setup", formula: null, tier: "optional" },
-	am: { repo: "mcp_agent_mail_rust", formula: "mcp-agent-mail", tier: "optional" },
 	apr: { repo: "automated_plan_reviser_pro", formula: null, tier: "optional" },
 	br: { repo: "beads_rust", formula: "br", tier: "core" },
 	bv: { repo: "beads_viewer", formula: "bv", tier: "core" },
 	caam: { repo: "coding_agent_account_manager", formula: "caam", tier: "optional" },
 	cass: { repo: "coding_agent_session_search", formula: "cass", tier: "optional" },
-	caut: { repo: "coding_agent_usage_tracker", formula: null, tier: "optional" },
 	cm: { repo: "cass_memory_system", formula: "cm", tier: "optional" },
 	csctf: { repo: "chat_shared_conversation_to_file", formula: "csctf", tier: "optional" },
 	dcg: { repo: "destructive_command_guard", formula: "dcg", tier: "core" },

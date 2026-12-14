@@ -9,7 +9,7 @@
  */
 import { expect, test } from "bun:test";
 import { afterAll } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type * as Diagnostics from "../../src/diagnostics.ts";
 import { proveTernCliSend } from "../../src/send.ts";
@@ -166,6 +166,47 @@ test("casr and ovnfs are probed stack tools with a setup row", () => {
 	expect(tableTools(SETUP_MD)).toContain("casr");
 	expect(tableTools(SETUP_MD)).toContain("ovnfs");
 });
+
+/** STACKPROBECUT1: Agent Mail is retired (J-2026-11-24-09) and caut is superseded by `omp usage`.
+ *  The doctor must not spawn either even when present on PATH; br is the positive control.
+ *  Planted: run this file with DIAG_MODULE pointed at the parent commit's diagnostics module and
+ *  the am/caut assertions fail, because that module still declares and launches both. */
+test("STACKPROBECUT1: retired am and caut are neither launched nor reported, while br is launched", async () => {
+	const dir = freshDir("retired-bin");
+	mkdirSync(dir, { recursive: true });
+	const marker = (bin: string): string => join(dir, `launched-${bin}`);
+	for (const [bin, line] of [["am", "am 0.1.0"], ["caut", "caut 0.2.0"], ["br", "br 0.6.0"]] as const) {
+		const path = join(dir, bin);
+		// `: > file` is a shell builtin: the shim must not depend on any utility being on the shimmed PATH.
+		writeFileSync(path, `#!/bin/sh\n: > '${marker(bin)}'\necho '${line}'\n`);
+		chmodSync(path, 0o755);
+	}
+	// The release lookup must not reach the network: an empty data object leaves every latest unknown.
+	writeFileSync(join(dir, "gh"), "#!/bin/sh\necho '{\"data\":{}}'\n");
+	chmodSync(join(dir, "gh"), 0o755);
+	const savedPath = process.env.PATH;
+	process.env.PATH = dir;
+	try {
+		const finding = await inspectDicklesworthstone();
+		const tools = (finding.evidence as { tools?: { bin: string; installed: boolean; installed_version: string | null }[] } | undefined)?.tools ?? [];
+		const bins = tools.map(tool => tool.bin);
+		// Positive control: br is launched and its version is read.
+		expect(existsSync(marker("br"))).toBe(true);
+		const br = tools.find(tool => tool.bin === "br");
+		expect(br?.installed).toBe(true);
+		expect(br?.installed_version).toBe("br 0.6.0");
+		// The retired tools are neither launched nor reported, even though they are on PATH.
+		expect(existsSync(marker("am"))).toBe(false);
+		expect(existsSync(marker("caut"))).toBe(false);
+		expect(bins).not.toContain("am");
+		expect(bins).not.toContain("caut");
+		// And the registry no longer declares them, so no later probe can reintroduce them silently.
+		expect(Object.keys(STACK_SOURCE)).not.toContain("am");
+		expect(Object.keys(STACK_SOURCE)).not.toContain("caut");
+	} finally {
+		if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
+	}
+}, fixtureDeadlineS(120) * 1000);
 
 interface StackToolView { bin: string; tier: string; state: string; installed_version: string | null; latest_release: string | null }
 

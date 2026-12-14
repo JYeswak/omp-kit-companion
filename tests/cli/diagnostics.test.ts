@@ -1114,7 +1114,15 @@ test("dicklesworthstone scope reports installed vs latest with one source per to
 	bin("ntm", "ntm 1.36.1");
 	bin("dsr", "dsr 0.2.1");
 	bin("ms", "ms 0.1.0");
-	writeFileSync(join(bindir, "gh"), "#!/bin/sh\necho '{\"data\":{\"r3\":{\"latestRelease\":{\"tagName\":\"v0.7.4\"}},\"r18\":{\"latestRelease\":{\"tagName\":\"v1.36.1\"}},\"r11\":{\"latestRelease\":{\"tagName\":\"v0.2.1\"}}}}'\n");
+	// Aliases are declaration indices in STACK_SOURCE, so derive them: a hardcoded r3/r18/r11 silently
+	// stops naming br/ntm/dsr the moment any earlier registry row is added or removed.
+	const alias = (name: string): string => `r${Object.keys(STACK_SOURCE).indexOf(name)}`;
+	const latest = {
+		[alias("br")]: { latestRelease: { tagName: "v0.7.4" } },
+		[alias("ntm")]: { latestRelease: { tagName: "v1.36.1" } },
+		[alias("dsr")]: { latestRelease: { tagName: "v0.2.1" } },
+	};
+	writeFileSync(join(bindir, "gh"), `#!/bin/sh\necho '${JSON.stringify({ data: latest })}'\n`);
 	chmodSync(join(bindir, "gh"), 0o755);
 	const savedPath = process.env.PATH;
 	process.env.PATH = bindir;
