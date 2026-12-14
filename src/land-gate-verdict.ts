@@ -156,6 +156,14 @@ export function readGateVerdict(dir: string | null, key: GateVerdictKey, candida
  */
 export const VERDICT_COMPLETION_PREFIX = "FRESH-GATE: COMPLETION ";
 
+/**
+ * VERDICTCOMPLETE1 box [c]: the producer emits `FRESH-GATE: COMPLETION <token> ci=<state>` and can only emit three
+ * tokens - `complete`, `deferred-to-ci n=N`, `deferred-to-paused-ci n=N` (scripts/fresh-gate.sh judge_budget). Matching
+ * the token as a prefix also admitted `complete-invalid`, so the grammar is matched whole: the bare word `complete`,
+ * then ` ci=` and a non-empty state. Anything else is not a completion this store may record.
+ */
+export const VERDICT_COMPLETION_LINE = /^FRESH-GATE: COMPLETION complete ci=\S+$/;
+
 /** Build a record from an observed GREEN run; null when the run is not recordable. */
 export function gateVerdictFromRun(input: {
 	key: GateVerdictKey; greenLine: string | undefined; completionLine: string | undefined;
@@ -164,7 +172,7 @@ export function gateVerdictFromRun(input: {
 	const green = input.greenLine;
 	if (green === undefined || !green.startsWith(`FRESH-GATE: GREEN commit=${input.candidate}`)) return null;
 	const completion = input.completionLine?.trim();
-	if (completion === undefined || !completion.startsWith(`${VERDICT_COMPLETION_PREFIX}complete`)) return null;
+	if (completion === undefined || !VERDICT_COMPLETION_LINE.test(completion)) return null;
 	return {
 		version: 1,
 		key: input.key,

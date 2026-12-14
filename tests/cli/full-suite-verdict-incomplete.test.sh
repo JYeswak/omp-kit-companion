@@ -555,12 +555,17 @@ for _ in range(8):
     p = 0
 else:
     raise SystemExit("cannot choose a suite test loopback port")') || exit 1
-printf 'protected sentinel\n' >"$protected"
-cp "$protected" "$protected.before"
-if (
-	cd "$helper_archive/work"
-	env AGENT_NAME=synthetic-agent AGENT_MAIL_TOKEN=synthetic-token-never-real \
-		FLEET_GUARD_LIVE=1 OMP_KIT_UNDECLARED=synthetic-value TMUX=synthetic \
+	printf 'protected sentinel\n' >"$protected"
+	cp "$protected" "$protected.before"
+	# RUNTIMEWORKDIR1 (ompkit-x0tjq): runtime-adapter.sh --workdir re-proves its owner pid through ps, and the
+	# Darwin fence denies exec of setuid /bin/ps, so the adapter cannot start at all under the fence. The fence
+	# decides nothing about where the helper puts its work directory, and its write/network denials stay proven
+	# by the fence assertions later in this group, so only this environment control runs without the fence.
+	if (
+		cd "$helper_archive/work"
+		env OMP_KIT_SUITE_FENCE_ENABLE=0 \
+			AGENT_NAME=synthetic-agent AGENT_MAIL_TOKEN=synthetic-token-never-real \
+			FLEET_GUARD_LIVE=1 OMP_KIT_UNDECLARED=synthetic-value TMUX=synthetic \
 		HERMETIC_CONTROL=declared BEADS_DB="$protected" \
 		GIT_DIR="$TMP/not-a-git-directory" GIT_WORK_TREE="$TMP/not-a-work-tree" \
 		sh "$helper" --archive "$helper_archive" --scratch "$helper_scratch" \

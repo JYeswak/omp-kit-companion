@@ -17,7 +17,8 @@ const baseKey = (): GateVerdictKey => ({
 });
 const green = (key: GateVerdictKey) =>
 	`FRESH-GATE: GREEN commit=${key.candidate} elapsed=12s tests=3s queued=0s judged=9s`;
-const complete = "FRESH-GATE: COMPLETION complete";
+// The producer's real line (scripts/fresh-gate.sh judge_budget): the bare token `complete`, then ` ci=` and its state.
+const complete = "FRESH-GATE: COMPLETION complete ci=active";
 
 function scratch(): string {
 	return ownedTmp("gate-verdict").path;
@@ -159,7 +160,6 @@ test("a MISS returns before any unlink, so a concurrent writer's record survives
 
 test("a deferred or tokenless GREEN is never recorded", () => {
 	const key = baseKey();
-	const complete = "FRESH-GATE: COMPLETION complete ci=active";
 	expect(gateVerdictFromRun({ key, greenLine: green(key), completionLine: complete, candidate: key.candidate, elapsedMs: null })).not.toBeNull();
 	// Planted: the two deferral shapes the producer can emit today, plus a producer that emits no token.
 	for (const line of [
@@ -169,5 +169,25 @@ test("a deferred or tokenless GREEN is never recorded", () => {
 		"FRESH-GATE: COMPLETION whatever",
 	]) {
 		expect(gateVerdictFromRun({ key, greenLine: green(key), completionLine: line, candidate: key.candidate, elapsedMs: null })).toBeNull();
+	}
+});
+
+test("only the producer's exact completion grammar records", () => {
+	const key = baseKey();
+	// Planted (box [c]): a token that only STARTS with the word complete, and three malformed variants of the real
+	// line. Each would have been recorded by a prefix match and reused as a full PASS.
+	for (const line of [
+		"FRESH-GATE: COMPLETION complete-invalid ci=active",
+		"FRESH-GATE: COMPLETION complete",
+		"FRESH-GATE: COMPLETION complete ci=",
+		"FRESH-GATE: COMPLETION complete ci=active extra",
+	]) {
+		expect(gateVerdictFromRun({ key, greenLine: green(key), completionLine: line, candidate: key.candidate, elapsedMs: null }), line).toBeNull();
+	}
+	// Control: the real line still records, including a paused-CI state the producer can name; surrounding whitespace is
+	// trimmed before the grammar is matched, which is tolerance the parser has always had.
+	for (const line of ["FRESH-GATE: COMPLETION complete ci=active", "FRESH-GATE: COMPLETION complete ci=UNKNOWN",
+		" FRESH-GATE: COMPLETION complete ci=active\t"]) {
+		expect(gateVerdictFromRun({ key, greenLine: green(key), completionLine: line, candidate: key.candidate, elapsedMs: null }), line).not.toBeNull();
 	}
 });
