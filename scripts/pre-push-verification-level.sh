@@ -216,7 +216,25 @@ pre_push() {
 				# rc=4 and this file admitted rc=0. So the raw value is kept: an
 				# unrecognised remote matches no ref, nothing is excluded, and the refusal
 				# stays loud rather than quietly excluding something.
-				base="--remotes=$remote"
+				#
+				# VLEVELURLFLOOR1 (ompkit-vlevelurlfloor1-ya6oc): the raw form is still
+				# wrong for `git push <url> <branch>`, which hands the hook the URL as both
+				# arguments. The URL matches no remote name, the floor is EMPTY, and all
+				# history is judged: measured at review on real history, a clean URL push
+				# above a level-less landed ancestor is refused (base admitted rc=0).
+				#
+				# Resolve the argument to the configured remote that carries it, so the
+				# floor is that remote's own refs - neither wider nor narrower. A value that
+				# matches no configured URL keeps the raw form and fails closed. The match is
+				# exact: a path written differently from the configured URL resolves to
+				# nothing, which is the safe direction.
+				resolved=$(git -C "$repo" config --get-regexp '^remote\..*\.url$' 2>/dev/null | while IFS=' ' read -r key url; do
+					[ "$url" = "$remote" ] || continue
+					name=${key#remote.}
+					printf '%s' "${name%.url}"
+					break
+				done)
+				if [ -n "$resolved" ]; then base="--remotes=$resolved"; else base="--remotes=$remote"; fi
 				rref=""
 				;;
 			*) base="$rsha" ;;
