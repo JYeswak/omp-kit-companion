@@ -94,10 +94,18 @@ test("SHIPSIGNAL1 [c] planted: a wrong-SHA seat is never green, and paused or bu
 	const paused = view.seats.find((row) => row.seat === "RoseSquirrel")!;
 	expect(paused.activity).toBe("paused");
 	expect(paused.current).toBe(false);
-	// A paused seat running correct bytes is still current by bytes, and its pause is reported apart.
+	// A paused seat running correct bytes holds the right state but is NOT current: the release objective
+	// counts seats actually running the cut, and this module's contract says a busy or paused seat is never
+	// counted as current. A verifier measured that the comment said this and the code did not do it.
 	const pausedCurrent = classifySeat({ seat: "p", runningBytes: JOURNAL, hookBytes: JOURNAL, journalBytes: JOURNAL, activity: "paused" });
 	expect(pausedCurrent.state).toBe("CORE_INSTALLED");
 	expect(pausedCurrent.activity).toBe("paused");
+	expect(pausedCurrent.current).toBe(false);
+	const busyCurrent = classifySeat({ seat: "b", runningBytes: JOURNAL, hookBytes: JOURNAL, journalBytes: JOURNAL, activity: "busy" });
+	expect(busyCurrent.state).toBe("CORE_INSTALLED");
+	expect(busyCurrent.current).toBe(false);
+	const idleCurrent = classifySeat({ seat: "i", runningBytes: JOURNAL, hookBytes: JOURNAL, journalBytes: JOURNAL, activity: "idle" });
+	expect(idleCurrent.current).toBe(true);
 	// A pending (unpassed) first stage is named as pending, not skipped for a later passed one.
 	const pending = { bead: "b", owner: "o", reviewedAt: NOW.toISOString(), stages: [{ name: "review", passed: false }, { name: "land", passed: true }] } as BeadInput;
 	expect(firstUnpassedStage(pending)).toBe("review");

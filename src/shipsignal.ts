@@ -81,7 +81,10 @@ export function classifySeat(seat: SeatInput): SeatRow {
 	if (seat.journalBytes === null || seat.runningBytes === null) return { ...base, state: "UNKNOWN", current: false };
 	if (seat.runningBytes !== seat.journalBytes) return { ...base, state: "STALE", current: false };
 	if (seat.hookBytes === null || seat.hookBytes !== seat.journalBytes) return { ...base, state: "HOOKS_FAILED", current: false };
-	return { ...base, state: "CORE_INSTALLED", current: true };
+	// A seat with the right bytes is still not "current" while it is busy or paused: the release objective
+	// counts seats that are actually running the cut, and this module's own contract says so. A verifier
+	// measured that the comment said this and the code did not do it.
+	return { ...base, state: "CORE_INSTALLED", current: seat.activity === "idle" };
 }
 
 /** The first stage a bead has not passed, or null when every stage passed (it is shipped). */
