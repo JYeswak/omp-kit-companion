@@ -2010,6 +2010,17 @@ work_capable() {
 	# The probe must allocate inside the filesystem it is testing; kitlib scratch is fixed-root by design and
 	# would prove the capability of the wrong directory.
 	probe=$(mktemp -d "$1/cap.XXXXXX" 2>/dev/null) || return 1 # tempsafe: the probe must allocate inside the filesystem under test, and kitlib scratch has a fixed root
+	# BIRTHTIME1: the mutation engine keys a directory's identity on (dev, ino, birthtimeNs) and refuses a component
+	# whose birthtime is 0n as UNSAFE_PATH (src/mutations.ts:57,155). ovnfs is an NFS4 mount and reports 0n for every
+	# component, so an export inside a checkout fails every test that plans a mutation while the same bytes pass on
+	# APFS - measured 2026-12-14: `apply-extensions` 18 fail in the checkout, 21 pass in an APFS export; the pre-push
+	# gate from an ovnfs checkout went RED on 18 `UNSAFE_PATH` failures that no fixture change could cure.
+	# Unknown stat support keeps the old behaviour; only a reported zero is a measured limitation.
+	birth=$(stat -f %B "$probe" 2>/dev/null) || birth=$(stat -c %W "$probe" 2>/dev/null) || birth=
+	if [ -n "$birth" ] && [ "$birth" = 0 ]; then
+		rm -rf "$probe"
+		return 1
+	fi
 	mkdir -p "$probe/.beads" 2>/dev/null
 	source_jsonl="$ROOT/.beads/issues.jsonl"
 	if [ -f "$source_jsonl" ]; then
@@ -2036,11 +2047,11 @@ work_parent() {
 	fallback=${OMP_KIT_GATE_WORK_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/omp-kit/gate-work}
 	# A new fallback is created private; an existing dir is never chmodded.
 	if (umask 077; mkdir -p "$fallback") 2>/dev/null && work_capable "$fallback"; then
-		printf 'FRESH-GATE: WORK relocated to %s: the checkout is on a filesystem without atomic no-replace (os error 45 would fail any fixture that installs a tracker)\n' "$fallback" >&2
+		printf 'FRESH-GATE: WORK relocated to %s: the checkout cannot host the export itself (it lacks atomic no-replace for a tracker install, or reports no directory birthtime so the mutation identity guard would refuse every plan)\n' "$fallback" >&2
 		printf '%s\n' "$fallback"
 		return 0
 	fi
-	printf 'FRESH-GATE: MOUNT_NOT_LOCAL neither %s nor %s supports the atomic no-replace install a tracker database needs (os error 45); move the checkout to local disk or set OMP_KIT_GATE_WORK_ROOT\n' "$ROOT/var/agent-tmp" "$fallback" >&2
+	printf 'FRESH-GATE: MOUNT_NOT_LOCAL neither %s nor %s can host the export (atomic no-replace for a tracker install, and a reportable directory birthtime); move the checkout to local disk or set OMP_KIT_GATE_WORK_ROOT\n' "$ROOT/var/agent-tmp" "$fallback" >&2
 	return 1
 }
 make_work() {
