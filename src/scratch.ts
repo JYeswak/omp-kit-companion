@@ -5439,30 +5439,35 @@ export function inspectBunBuildFiles(entries: readonly ScratchRootEntry[], deps:
 			let stat;
 			try { stat = lstatSync(path); } catch { continue; }
 			if (!stat.isFile() || stat.isSymbolicLink()) continue;
+			// BUNBUILD1 (ompkit-774u.9.9): a root-level `.bun-build` belongs to no owner this reaper can
+			// prove, so it is REPORTED and never unlinked - whatever its age, open handles or mode. The
+			// age and open-fd observations stay, because they tell an operator whether a live compile is
+			// still writing, but neither of them is authority to delete bytes with no owner record.
+			// Owned compile intermediates are removed through their registered scratch lifetime instead.
 			if (stat.mtimeMs >= now - BUN_BUILD_MIN_AGE_MS)
 				rows.push({ path, action: "KEEP", reason: "bun-build-young", sizeBytes: stat.size });
 			else if (snapshot === null)
 				rows.push({ path, action: "KEEP", reason: "bun-build-lsof-unavailable", sizeBytes: stat.size });
 			else if (!snapshotClear(snapshot, path))
 				rows.push({ path, action: "KEEP", reason: "bun-build-open-fd", sizeBytes: stat.size });
-			else rows.push({ path, action: "REAP", reason: "bun-build-stale-no-open-fd", sizeBytes: stat.size });
+			else rows.push({ path, action: "KEEP", reason: "bun-build-unowned-survives", sizeBytes: stat.size });
 		}
 	}
 	return rows;
 }
 
+/**
+ * BUNBUILD1: a root-level `.bun-build` is never removed here. The apply pass re-observes the file so the
+ * receipt states what was true at apply time, and returns a KEEP either way - an unowned file that vanished
+ * on its own is reported as gone, never as reaped by us. Kept as a function so the receipt path and its
+ * re-observation stay identical for every caller.
+ */
 function applyBunBuildFile(row: BunBuildVerdict, entries: readonly ScratchRootEntry[], deps: ApplyDeps): BunBuildVerdict {
-	if (row.action !== "REAP") return row;
 	const checked = inspectBunBuildFiles(entries, {
 		...deps, now: deps.now, lsofSnapshot: takeLsofSnapshot(deps.run, deps.lsofTimeoutMs),
 	}).find(candidate => candidate.path === row.path);
-	if (checked === undefined || checked.action !== "REAP") return checked ?? { ...row, action: "KEEP", reason: "bun-build-disappeared" };
-	try {
-		(deps.remove ?? unlinkSync)(row.path);
-		return { ...row, action: "REAP", reason: "bun-build-reaped" };
-	} catch {
-		return { ...row, action: "KEEP", reason: "bun-build-delete-failed" };
-	}
+	if (checked === undefined) return { ...row, action: "KEEP", reason: "bun-build-disappeared" };
+	return checked.action === "KEEP" ? checked : { ...checked, action: "KEEP", reason: "bun-build-unowned-survives" };
 }
 
 export interface ScratchPlanVerdict extends ScratchVerdict {

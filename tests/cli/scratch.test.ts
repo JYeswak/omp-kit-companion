@@ -1816,7 +1816,7 @@ test("scratch apply progress reports the exact row total", () => {
   expect(progress).toEqual([{ done: 1, total: 2 }, { done: 2, total: 2 }]);
 });
 
-test("scratch reaper removes stale bun-build files and keeps the open control", () => {
+test("scratch reaper reports root-level bun-build files and removes neither", () => {
   const home = useState();
   const repo = agentTmp("bun-build-repo");
   roots.push(repo);
@@ -1836,19 +1836,24 @@ test("scratch reaper removes stale bun-build files and keeps the open control", 
     const run = (args: readonly string[]) => args[0] === "lsof"
       ? { code: 0, stdout: `n${held}\n`, stderr: "" } : clearRun();
     const plan = planScratch(home, { ...depsFor({ run, now }), now });
+    // BUNBUILD1 (ompkit-774u.9.9) supersedes the old expectation that a stale, closed root-level
+    // `.bun-build` is REAPed. The defect the replacement must catch: an unowned file with no owner record
+    // being unlinked because it merely looked old and unheld. Both now survive with a typed reason.
     expect(plan.bunBuilds).toEqual(expect.arrayContaining([
-      expect.objectContaining({ path: stale, action: "REAP", reason: "bun-build-stale-no-open-fd" }),
+      expect.objectContaining({ path: stale, action: "KEEP", reason: "bun-build-unowned-survives" }),
       expect.objectContaining({ path: held, action: "KEEP", reason: "bun-build-open-fd" }),
     ]));
     const result = applyScratch(home, { ...depsFor({ run, now }), home, now });
-    expect(existsSync(stale)).toBe(false);
+    // The old expectation here was `existsSync(stale) === false`. BUNBUILD1 reverses it: an unowned
+    // root-level file is reported and left in place, so an apply pass must not remove either specimen.
+    expect(existsSync(stale)).toBe(true);
     expect(existsSync(held)).toBe(true);
     expect(result.bunBuilds).toEqual(expect.arrayContaining([
-      expect.objectContaining({ path: stale, action: "REAP", reason: "bun-build-reaped" }),
+      expect.objectContaining({ path: stale, action: "KEEP", reason: "bun-build-unowned-survives" }),
       expect.objectContaining({ path: held, action: "KEEP", reason: "bun-build-open-fd" }),
     ]));
     const lines = readFileSync(reapLogPath(home), "utf8").trim().split("\n").map(line => JSON.parse(line));
-    expect(lines).toContainEqual(expect.objectContaining({ event: "bun-build", dir: stale, action: "REAP" }));
+    expect(lines).toContainEqual(expect.objectContaining({ event: "bun-build", dir: stale, action: "KEEP" }));
     expect(lines).toContainEqual(expect.objectContaining({ event: "bun-build", dir: held, action: "KEEP" }));
   } finally {
     closeSync(fd);
