@@ -143,6 +143,43 @@ exec "$FETCH_FIXTURE_GIT" "$@"
 	expect(existsSync(marker)).toBe(false);
 }, fixtureDeadlineS(60) * 1_000);
 
+test("PUBANYREF1: a candidate published only on a wip branch is admitted, because that is the only ref the push guard allows", async () => {
+	const root = join(base, "any-ref");
+	const { dir, sha, marker, env } = await makeRepo(root);
+	const verify = async () => {
+		const result = await run([
+			"bun", "run", "--silent", cliPath, "verify", "kit-1", "--export", sha, "--project", dir,
+			"--actor", "Peer", "--lesson", "wip publication fixture", "--dry-run", "--json",
+		], { cwd: base, deadline_s: 60, env });
+		const json = JSON.parse(new TextDecoder().decode(result.stdout)) as { data: { overall: string; log: string } };
+		return { rc: result.rc, overall: json.data.overall, log: json.data.log };
+	};
+
+	// Unpushed: still refused, so the widening cannot admit local-only bytes.
+	const local = await verify();
+	expect({ rc: local.rc, overall: local.overall, replayed: existsSync(marker) })
+		.toEqual({ rc: 2, overall: "NOT_PUBLISHED", replayed: false });
+	expect(local.log).toContain("not reachable from any freshly fetched remote branch");
+
+	// Pushed to a wip branch only - the single ref BRANCHGUARD1 permits - and admitted.
+	await runOk(["git", "push", "-q", "origin", "HEAD:refs/heads/wip/peer/any-ref"], dir);
+	const published = await verify();
+	expect({ rc: published.rc, overall: published.overall }).toEqual({ rc: 0, overall: "DRY_RUN" });
+	expect(readFileSync(marker, "utf8")).toBe("replayed");
+
+	// The refusal case still holds for a commit on no ref at all, even after another branch exists.
+	unlinkSync(marker);
+	await runOk(["git", "commit", "-q", "--allow-empty", "-m", "unpushed sibling [test]"], dir);
+	const sibling = await runOk(["git", "rev-parse", "HEAD"], dir);
+	const result = await run([
+		"bun", "run", "--silent", cliPath, "verify", "kit-1", "--export", sibling, "--project", dir,
+		"--actor", "Peer", "--lesson", "wip publication fixture", "--dry-run", "--json",
+	], { cwd: base, deadline_s: 60, env });
+	const json = JSON.parse(new TextDecoder().decode(result.stdout)) as { data: { overall: string } };
+	expect({ rc: result.rc, overall: json.data.overall, replayed: existsSync(marker) })
+		.toEqual({ rc: 2, overall: "NOT_PUBLISHED", replayed: false });
+}, 120_000);
+
 test("planted negative: removing the ancestry check makes the unpublished regression fail", async () => {
 	const helperPath = join(import.meta.dir, "..", "..", "extensions", "kit-published-commit.ts");
 	const helperSource = readFileSync(helperPath, "utf8");

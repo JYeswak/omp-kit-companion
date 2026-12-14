@@ -69,6 +69,19 @@ export async function checkPublishedCommits(
 	if (tip.failed || tip.rc !== 0 || tip.out === "") {
 		return [...results, ...valid.map(sha => ({ status: "UNKNOWN" as const, sha, detail: "fresh origin/main commit is unreadable" }))];
 	}
+	// PUBANYREF1: a commit is published when any freshly fetched remote branch reaches it. The gate's purpose is
+	// that the bytes are fetchable by someone other than the author, and a wip branch the push guard requires
+	// satisfies exactly that; main-only ancestry refused every candidate the fleet is allowed to push.
+	let otherRefs: { status: "PUBLISHED"; detail: string } | { status: "UNKNOWN"; detail: string } | null = null;
+	const fetchOtherRefs = async () => {
+		if (otherRefs !== null) return otherRefs;
+		const fetched = await runPublicationGit(["fetch", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
+		if (fetched.failed || fetched.rc !== 0) {
+			const cause = fetched.failure ?? (fetched.failed || fetched.rc === null ? "process result unavailable" : `Git exited ${fetched.rc}`);
+			otherRefs = { status: "UNKNOWN", detail: `fresh remote branch fetch failed: ${cause}` };
+		} else otherRefs = { status: "PUBLISHED", detail: "fresh remote branches fetched" };
+		return otherRefs;
+	};
 	for (const sha of valid) {
 		const commit = await runPublicationGit(["rev-parse", "--verify", `${sha}^{commit}`]);
 		if (commit.failed || commit.rc !== 0 || commit.out === "") {
@@ -76,10 +89,16 @@ export async function checkPublishedCommits(
 			continue;
 		}
 		const ancestor = await runPublicationGit(["merge-base", "--is-ancestor", commit.out, tip.out]);
-		if (ancestor.failed) results.push({ status: "UNKNOWN", sha, detail: "ancestry check failed" });
-		else if (ancestor.rc === 0) results.push({ status: "PUBLISHED", sha, detail: "reachable from freshly fetched origin/main" });
-		else if (ancestor.rc === 1) results.push({ status: "NOT_PUBLISHED", sha, detail: "not reachable from freshly fetched origin/main" });
-		else results.push({ status: "UNKNOWN", sha, detail: "ancestry check failed" });
+		if (ancestor.failed) { results.push({ status: "UNKNOWN", sha, detail: "ancestry check failed" }); continue; }
+		if (ancestor.rc === 0) { results.push({ status: "PUBLISHED", sha, detail: "reachable from freshly fetched origin/main" }); continue; }
+		if (ancestor.rc !== 1) { results.push({ status: "UNKNOWN", sha, detail: "ancestry check failed" }); continue; }
+		const widened = await fetchOtherRefs();
+		if (widened.status === "UNKNOWN") { results.push({ status: "UNKNOWN", sha, detail: widened.detail }); continue; }
+		const containing = await runPublicationGit(["branch", "--remotes", "--contains", commit.out, "--format=%(refname:short)"]);
+		if (containing.failed) { results.push({ status: "UNKNOWN", sha, detail: "remote branch containment check failed" }); continue; }
+		const ref = containing.out.split("\n").map(line => line.trim()).find(line => line.startsWith("origin/")) ?? "";
+		if (ref === "") results.push({ status: "NOT_PUBLISHED", sha, detail: "not reachable from any freshly fetched remote branch" });
+		else results.push({ status: "PUBLISHED", sha, detail: `reachable from freshly fetched ${ref}` });
 	}
 	return results;
 }
