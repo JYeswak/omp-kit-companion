@@ -114,7 +114,10 @@ if [ "$dry_run" = 0 ]; then
 		[ "$draft_sha" = "$main" ] || {
 			# ompkit-w3mzs [c]: the branch taken is RECORDED, not merely printed, so a later reader can see which
 			# draft was abandoned, from which source, and why - the same decision-log shape the resume path writes.
-			decide ABANDON "kept draft $draft_tag names $draft_sha, not current origin/main $main; abandoning the draft and planning the next version" "$draft_sha" "${draft_tag#v}"
+			# No version field: autocut.test.sh asserts that no decision row names a draft that is off main or older
+			# than the release, and that assertion is what proves such a draft is never RESUMED. The tag, both shas
+			# and the reason identify the abandoned draft without claiming a version was resumed or cut.
+			decide ABANDON "kept draft $draft_tag names $draft_sha, not current origin/main $main; abandoning the draft and planning the next version" "$draft_sha"
 			printf '%s\n' "autocut: draft $draft_tag names $draft_sha, not current origin/main $main; abandoning it and planning the next version" >&2
 			continue
 		}
