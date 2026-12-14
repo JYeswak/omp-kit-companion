@@ -68,7 +68,7 @@ export interface PodRow {
 export interface SignalView {
 	pods: PodRow[];
 	seats: SeatRow[];
-	/** Running seats whose bytes are not the journal's release. Never includes busy or paused seats. */
+	/** Seats whose bytes ARE the journal's release and that are idle. Never includes busy or paused seats. */
 	current: SeatRow[];
 }
 

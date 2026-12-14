@@ -20,6 +20,7 @@ import type { Image } from "./mutations.ts";
 import { checkExtensionImports } from "./extensions.ts";
 import { pluginPackageHash } from "./apply-plugin.ts";
 import { inspectPluginRelease, livePluginReleaseIo } from "./plugin-release.ts";
+import { inspectSignalScope, liveSignalScopeIo } from "./signal-scope.ts";
 import { inspectHookInstallers, inspectHooks, liveHookFreshnessIo } from "./hook-refresh.ts";
 import { analyzeBeadBreadth, loadPlanningScoreConfig } from "./planning-score.ts";
 import type { LoadedPlanningScoreConfig, PlanningBead } from "./planning-score.ts";
@@ -2570,6 +2571,9 @@ export async function diagnose(input: DiagnoseInput): Promise<Finding[]> {
 	if (wants("plugin_links")) rows.push(inspectPluginLinks(root, home));
 	// FLEETUPG1: only on an explicit scope, since it asks GitHub for the latest release.
 	if (input.scope === "plugin_release") rows.push(inspectPluginRelease(livePluginReleaseIo(home)));
+	// SIGNALWIRE1 (ompkit-ef8h9): the fleet pipeline view, reachable from a command at last. Explicit scope for
+	// the same reason as plugin_release - it reads the newest published release to judge seat currency.
+	if (input.scope === "signal") rows.push(inspectSignalScope(liveSignalScopeIo(home)));
 	// Keep the fleet census and add authoritative installer manifests for the
 	// selected project (the CLI defaults it to cwd), not a mirrored subset.
 	if (input.scope === "hooks") {
