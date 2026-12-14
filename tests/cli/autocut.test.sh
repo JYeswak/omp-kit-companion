@@ -161,7 +161,8 @@ CLOCK_SH=/bin/sh
 if [ "$(PATH="$TMP/clock:$PATH" "$CLOCK_SH" -c 'date -u +%Y-%m-%d')" = 2030-05-02 ]; then ok; else bad "fixture clock must win over the real date under $CLOCK_SH"; fi
 releases "2030-05-02T00:30:00Z"
 out=$(PATH="$TMP/clock:$PATH" "$CLOCK_SH" "$AUTOCUT" plan --repo "$repo" --now --floor-hours 0 2>&1)
-if [ "$(field "$out" action)" = WAIT ] && printf '%s' "$out" | grep -q 'RELEASE_CADENCE_WAIT'; then ok; else bad "21h old same-day stable release must wait: $out"; fi
+if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c3" ] \
+	&& ! printf '%s' "$out" | grep -q 'RELEASE_CADENCE_WAIT'; then ok; else bad "same-day stable release is not throttled by the retired cadence: $out"; fi
 out=$(PATH="$TMP/clock:$PATH" "$CLOCK_SH" "$AUTOCUT" plan --repo "$repo" --hotfix-decision 'J-2030-05-02-01' 2>&1)
 if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c3" ] \
 	&& grep -q 'RELEASE_CADENCE_HOTFIX: J-2030-05-02-01' "$repo/.git/omp-kit/autocut.log"; then ok; else bad "hotfix should cut and log its decision: $out"; fi
