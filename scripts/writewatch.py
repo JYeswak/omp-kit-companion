@@ -129,7 +129,7 @@ class Watcher:
         self.child: int | None = None
         self.signalled = False
         self.pending = b""
-        self.discarded = False
+        self.queue: list[bytes | None] = []
         self.window = time.monotonic()
         self.handlers: dict[int, object] = {}
 
@@ -149,34 +149,24 @@ class Watcher:
                                      b".sqlite3-wal", b".sqlite3-shm", b".sqlite3-journal"))
                 or b"/library/caches/com.apple." in lowered or lowered.endswith(b".ds_store"))
 
-    def _frame(self, pipe: int) -> bytes | None:
-        """One event frame from the live pipe: b"" idle, None a discarded record, else its bytes."""
-        wait = max(0.01, self.interval - (time.monotonic() - self.window))
-        if not select.select([pipe], [], [], wait)[0]:
-            return b""
+    def _pump(self, pipe: int) -> bool:
+        """Read one chunk and queue every complete frame in order. False at end of stream."""
         chunk = os.read(pipe, CHUNK)
         if not chunk:
-            return None
-        parts = chunk.split(b"\0")
-        tail = parts.pop()
-        for index, part in enumerate(parts):
-            if index == 0:
-                part = self.pending + part
-                self.pending = b""
-            if len(part) > MAX_RECORD:
-                self.pending = b""
-                return None
-            return part
-        if len(self.pending) + len(tail) > MAX_RECORD:
+            return False
+        parts = (self.pending + chunk).split(b"\0")
+        self.pending = parts.pop()
+        if len(self.pending) > MAX_RECORD:
             self.pending = b""
-            return None
-        self.pending += tail
-        return b""
+            self.queue.append(None)
+        for part in parts:
+            self.queue.append(None if len(part) > MAX_RECORD else part)
+        return True
 
     def run(self) -> int:
         self.root = _own_root(self.root)
-        self.gaps_hint = ""
-        self.root.joinpath("watch").mkdir(mode=0o700, exist_ok=True)
+        self.watch = self.root / "watch"
+        self.watch.mkdir(mode=0o700, exist_ok=True)
         read_fd, write_fd = os.pipe()
         try:
             self.child = os.posix_spawn(self.fswatch, self.argv(), os.environ,
@@ -186,29 +176,26 @@ class Watcher:
             raise
         finally:
             os.close(write_fd)
-        try:
-            for number in (signal.SIGINT, signal.SIGTERM):
-                self.handlers[number] = signal.signal(number, self._signalled)
-        except ValueError:
-            # Not the main thread: the runner keeps its default TERM and still stops this child.
-            self.gaps_hint = "SIGNAL_DEFAULT_TERM"
+        for number in (signal.SIGINT, signal.SIGTERM):
+            self.handlers[number] = signal.signal(number, self._signalled)
         try:
             with Recorder(self.root) as recorder:
                 recorder.publish(_utc())
                 last = _utc()
+                self.window = time.monotonic()
                 while not self.signalled:
-                    frame = self._frame(read_fd)
-                    if self.signalled:
-                        break
-                    now = _utc()
-                    if frame is None:
-                        recorder.oversize()
-                    elif frame and not self._excluded(frame):
-                        recorder.record(frame, now)
-                    if not frame or (now - last).total_seconds() >= HEARTBEAT_S:
-                        recorder.publish(now)
-                        last = now
-                        self.window = time.monotonic()
+                    if self.queue:
+                        self._consume(recorder, self.queue.pop(0))
+                        last = self._heartbeat(recorder, last)
+                        continue
+                    wait = max(0.01, self.interval - (time.monotonic() - self.window))
+                    if not select.select([read_fd], [], [], wait)[0]:
+                        last = self._heartbeat(recorder, last, force=True)
+                        continue
+                    if not self._pump(read_fd):
+                        # The observed stream ended: one terminal receipt, never a re-publish loop.
+                        recorder.publish(_utc(), alive=False)
+                        return 135 if self.signalled else 0
                 recorder.publish(_utc(), alive=False)
         finally:
             for number, handler in self.handlers.items():
@@ -217,10 +204,24 @@ class Watcher:
             self.stop()
         return 135 if self.signalled else 0
 
+    def _consume(self, recorder: Recorder, frame: bytes | None) -> None:
+        if frame is None:
+            recorder.oversize()
+        elif frame:
+            recorder.record(frame, _utc())
+
+    def _heartbeat(self, recorder: Recorder, last: dt.datetime, *, force: bool = False) -> dt.datetime:
+        now = _utc()
+        if force or (now - last).total_seconds() >= HEARTBEAT_S:
+            recorder.publish(now)
+            self.window = time.monotonic()
+            return now
+        return last
+
     def _signalled(self, _number: int, _frame: object) -> None:
         self.signalled = True
 
-    def stop(self, *, not_ready: bool = False) -> None:
+    def stop(self) -> None:
         child = self.child
         if child is None:
             return

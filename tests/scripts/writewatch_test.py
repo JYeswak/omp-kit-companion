@@ -209,6 +209,59 @@ def check_producer_and_readers(root: Path) -> None:
             continue
         raise AssertionError(f"owned child {pid} survived its parent")
     assert sentinel.read_bytes() == b"never touched"
+    # Counterexample 1: one read can carry several NUL-terminated frames; every one is recorded.
+    burst = root / "burst"
+    burst_events = root / "burst-events"
+    burst_events.mkdir()
+    burst_fake = root / "burst-fswatch"
+    burst_fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import os, sys, time\n"
+        "roots = [a for a in sys.argv[1:] if not a.startswith('--') and a != '-']\n"
+        "paths = []\n"
+        "for i in range(3):\n"
+        "    target = os.path.join(roots[0], 'burst-%d.txt' % i)\n"
+        "    open(target, 'w').write('x')\n"
+        "    paths.append(target)\n"
+        "sys.stdout.write(''.join(p + ' Created' + chr(0) for p in paths))\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(60)\n",
+    )
+    burst_fake.chmod(0o755)
+    burst_process = __import__("subprocess").Popen(
+        [sys.executable, "-B", str(SCRIPTS / "writewatch.py"), "--state", str(burst), "run",
+         "--fswatch", str(burst_fake), "--root", str(burst_events), "--interval", "0.05", "--grace", "2"],
+        stdin=__import__("subprocess").DEVNULL, stdout=__import__("subprocess").PIPE,
+        stderr=__import__("subprocess").PIPE)
+    deadline = time.monotonic() + 20
+    burst_status: dict[str, object] = {}
+    while time.monotonic() < deadline:
+        burst_status = watch.coverage(burst, dt.datetime.now(dt.timezone.utc))
+        if burst_status.get("recorded") == 3:
+            break
+        time.sleep(0.05)
+    burst_process.send_signal(signal.SIGTERM)
+    burst_process.communicate(timeout=30)
+    assert burst_status.get("recorded") == 3 and burst_status.get("omitted") == 0, burst_status
+
+    # Counterexample 2: when the observed stream closes, the loop ends with one terminal receipt.
+    ends = root / "ends"
+    ends_events = root / "ends-events"
+    ends_events.mkdir()
+    ends_fake = root / "ends-fswatch"
+    ends_fake.write_text("#!" + sys.executable + "\nimport sys\nsys.exit(0)\n")
+    ends_fake.chmod(0o755)
+    started = time.monotonic()
+    ended = __import__("subprocess").run(
+        [sys.executable, "-B", str(SCRIPTS / "writewatch.py"), "--state", str(ends), "run",
+         "--fswatch", str(ends_fake), "--root", str(ends_events), "--interval", "0.05", "--grace", "1"],
+        stdin=__import__("subprocess").DEVNULL, capture_output=True, timeout=30)
+    elapsed = time.monotonic() - started
+    ended_status = watch.coverage(ends, dt.datetime.now(dt.timezone.utc))
+    assert ended.returncode == 0 and elapsed < 10, (ended.returncode, elapsed, ended.stderr[-300:])
+    assert ended_status["state"] == "STALE" and ended_status["gaps"].count("COLLECTOR_EXIT") == 1, ended_status
+    assert ended_status["seen"] == 0 and ended_status["omitted"] == 0, ended_status
+
     legacy = root / "legacy-read"
     legacy.mkdir(mode=0o700)
     rows = {"slot-0.tsv": b"2026-12-14T00:00:00\t1\tCreated\t/kept/one\n"
