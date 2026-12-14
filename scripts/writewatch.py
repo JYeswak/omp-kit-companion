@@ -113,6 +113,17 @@ def _replace(root: int, payload: bytes) -> None:
     os.replace("coverage.next", "coverage.json", src_dir_fd=root, dst_dir_fd=root)
 
 
+def account_drops(recorder: Recorder, result: object) -> None:
+    """A dropped or truncated observation is a gap in the receipt, never a silent loss (SINKGAP1)."""
+    dropped = getattr(result, "stream_dropped_bytes", 0)
+    if isinstance(dropped, int) and dropped > 0:
+        recorder.gaps.add("SINK_DROPPED")
+    if getattr(result, "total_truncated", False):
+        recorder.gaps.add("SINK_TRUNCATED")
+    if getattr(result, "sink_error", None):
+        recorder.gaps.add("SINK_ERROR")
+
+
 class Session:
     """One bounded collection session over fswatch, run through kitlib_run.run.
 
@@ -122,12 +133,14 @@ class Session:
     """
 
     def __init__(self, root: Path, *, fswatch: str = FSWATCH, roots: Sequence[str] = ROOTS,
-                 budget: float = SESSION_S, grace: float = CHILD_GRACE_S) -> None:
+                 budget: float = SESSION_S, grace: float = CHILD_GRACE_S,
+                 sink_queue_bytes: int | None = None) -> None:
         self.root = root
         self.fswatch = fswatch
         self.roots = list(roots)
         self.budget = budget
         self.grace = grace
+        self.sink_queue_bytes = sink_queue_bytes
 
     def argv(self) -> list[str]:
         # Flags first: the Linux event root is "-", which would read as a flag anywhere later.
@@ -168,12 +181,19 @@ class Session:
                     last = now
 
             try:
-                result = bounded_run(self.argv(), deadline_s=self.budget, grace_s=self.grace,
-                             on_output=on_output, max_output_bytes=HEARTBEAT_S * MAX_RECORD,
-                             env=dict(os.environ))
+                if self.sink_queue_bytes is None:
+                    result = bounded_run(self.argv(), deadline_s=self.budget, grace_s=self.grace,
+                                         on_output=on_output, max_output_bytes=HEARTBEAT_S * MAX_RECORD,
+                                         env=dict(os.environ))
+                else:
+                    result = bounded_run(self.argv(), deadline_s=self.budget, grace_s=self.grace,
+                                         on_output=on_output, max_output_bytes=HEARTBEAT_S * MAX_RECORD,
+                                         env=dict(os.environ), max_sink_queue_bytes=self.sink_queue_bytes)
             except OSError:
                 recorder.publish(_utc(), alive=False)
                 raise
+            else:
+                account_drops(recorder, result)
             finally:
                 recorder.publish(_utc(), alive=False)
         # A planned budget end is a clean session, not a failure; an early exit is not.
@@ -538,6 +558,8 @@ def main() -> int:
     serve.add_argument("--root", action="append", dest="roots", default=[], help="A watched root (repeatable)")
     serve.add_argument("--budget", type=float, default=SESSION_S, help="Seconds before this session ends")
     serve.add_argument("--grace", type=float, default=CHILD_GRACE_S, help="Seconds between TERM and KILL at the budget")
+    serve.add_argument("--sink-queue-bytes", type=int, default=None,
+                       help="Cap on queued unread output; a burst past it is reported as SINK_DROPPED")
     top = commands.add_parser("top", help="Bytes every observed path held at its last event")
     top.add_argument("hours", nargs="?", type=float, default=1.0)
     top.add_argument("depth", nargs="?", type=int, default=5)
@@ -578,7 +600,8 @@ def main() -> int:
     try:
         if args.command == "run":
             return Session(args.state, fswatch=args.fswatch, roots=args.roots or ROOTS,
-                           budget=max(0.5, args.budget), grace=max(0.05, args.grace)).run()
+                           budget=max(0.5, args.budget), grace=max(0.05, args.grace),
+                           sink_queue_bytes=args.sink_queue_bytes).run()
         run(args.state, sys.stdin.buffer)
     except (OSError, ValueError) as error:
         print(f"writewatch: {error}", file=sys.stderr)
