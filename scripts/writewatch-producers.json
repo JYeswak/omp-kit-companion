@@ -1,0 +1,74 @@
+{
+  "schema_version": "omp-kit.writewatch-producers.v1",
+  "note": "Declared producer classes for the write census. Rules are ordered; the first match wins and ${HOME} is resolved at read time, so no rule names a machine. `declared: false` marks a residual class: it labels a path without claiming an owner, so the path's bytes still count against `undeclared_budget_bytes`. Without that, a `${HOME}/` catch-all would silence the undeclared verdict on every live run and the safety net would never fire. `budget_bytes` bounds bytes HELD at the last event and `volume_budget_bytes` bounds write VOLUME (every observed write, so a rewritten file counts each time); a class that rewrites one small file thousands of times trips the second and not the first. A path matching no rule is UNDECLARED and reported with its bytes. A breached budget is FLAGGED, never deleted: reclaim is the storage controller's job.",
+  "window_hours": 24,
+  "undeclared_budget_bytes": 21474836480,
+  "classes": [
+    {
+      "id": "kit-state",
+      "owner": "omp-kit",
+      "lifecycle": "pruned by the owning bead; ledger files retire when their repo is gone",
+      "budget_bytes": 8589934592,
+      "volume_budget_bytes": 107374182400,
+      "rules": ["${HOME}/.local/state/omp-kit/"]
+    },
+    {
+      "id": "writewatch-self",
+      "owner": "omp-kit (write observer)",
+      "lifecycle": "bounded slots rewritten every session; legacy daily TSVs kept 7 days",
+      "budget_bytes": 536870912,
+      "volume_budget_bytes": 5368709120,
+      "rules": ["${HOME}/.local/state/writewatch/"]
+    },
+    {
+      "id": "repo-worktree",
+      "owner": "authoring seat",
+      "lifecycle": "land-or-discard at the end of the bead; a checkout is temporary",
+      "budget_bytes": null,
+      "rules": ["${HOME}/Developer/", "${HOME}/checkouts/"]
+    },
+    {
+      "id": "agent-home-state",
+      "owner": "owning agent",
+      "lifecycle": "declared per agent; scratch releases in the turn the work ends",
+      "budget_bytes": 21474836480,
+      "volume_budget_bytes": 53687091200,
+      "rules": ["${HOME}/.local/state/", "${HOME}/.claude/", "${HOME}/.omp/", "${HOME}/.config/"]
+    },
+    {
+      "id": "package-caches",
+      "owner": "toolchain",
+      "lifecycle": "cache; evictable by the owning tool's own prune",
+      "budget_bytes": 32212254720,
+      "volume_budget_bytes": 53687091200,
+      "rules": ["/opt/homebrew/var/", "${HOME}/.bun/", "${HOME}/.cargo/", "${HOME}/.cache/",
+                "${HOME}/Library/Caches/", "/Library/Caches/"]
+    },
+    {
+      "id": "shared-space",
+      "owner": "unowned (system)",
+      "lifecycle": "system-managed; the census reports it, nothing in the kit writes here on purpose",
+      "budget_bytes": 5368709120,
+      "declared": false,
+      "rules": ["/Users/Shared/"]
+    },
+    {
+      "id": "system-temp",
+      "owner": "unowned (per-process TMPDIR)",
+      "lifecycle": "per-process; a file here that outlives its process is a leak and a named finding",
+      "budget_bytes": 5368709120,
+      "volume_budget_bytes": 53687091200,
+      "declared": false,
+      "rules": ["/private/var/folders/", "/var/folders/", "/tmp/"]
+    },
+    {
+      "id": "home-other",
+      "owner": "unowned (home)",
+      "lifecycle": "reported; a growing path here with no declaration is a finding",
+      "budget_bytes": 5368709120,
+      "volume_budget_bytes": 53687091200,
+      "declared": false,
+      "rules": ["${HOME}/"]
+    }
+  ]
+}
