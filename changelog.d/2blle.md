@@ -1,0 +1,1 @@
+- A gate or a test run started from an ovnfs checkout no longer exports onto the NFS mount that reports no directory birth time: the gate relocates its work root to the canonical local-disk `gate-work` directory, and test fixtures that need a pinned directory fall back to that same root instead of failing with a misleading `UNSAFE_PATH`.

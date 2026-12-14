@@ -1,0 +1,1 @@
+- A push from a checkout on a filesystem without directory birth times (an ovnfs checkout) no longer extracts its gate archive inside that checkout, and every gate member keeps working from the new location: the adapter exports the repository root for its helpers, and the regexploit helper prefers it over its own script path.
