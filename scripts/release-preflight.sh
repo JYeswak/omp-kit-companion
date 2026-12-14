@@ -34,21 +34,20 @@ release_preflight_hotfix_decision() {
 	esac
 }
 release_preflight_cadence() (
-	# HOTFIX_DECISION [RELEASES_JSON]. A missing/unreadable hosted clock is not a waiver.
+	# HOTFIX_DECISION [RELEASES_JSON]. CADENCERETIRE1 (J-2026-12-14-03): the one-stable-release-per-UTC-day
+	# cadence is retired, so a same-day publication is never throttled here. Every other gate still refuses an
+	# unqualified cut (exact-tree PASS, hosted CI, signing, provenance, verify, install smoke). The hosted clock
+	# is still read so an unreadable or future published_at is an error rather than a silent waiver, and a
+	# caller that asks for a decision still gets it recorded.
 	decision=$1
 	[ -z "$decision" ] || release_preflight_hotfix_decision "$decision" || exit $?
 	today=$(date -u +%Y-%m-%d) || exit 1
-	state=$(jq -er --arg today "$today" '
+	jq -er --arg today "$today" '
 		[.[][] | select(.draft == false and .prerelease == false) | .published_at | fromdateiso8601]
 		| max | todateiso8601 | split("T")[0]
-		| if . > $today then error("published_at is in the future") elif . == $today then "TODAY" else "PRIOR_DAY" end
-	' ${2:+"$2"}) || { printf 'RELEASE_CADENCE_UNKNOWN: cannot read newest stable hosted published_at\n'; exit 1; }
-	if [ -n "$decision" ]; then
-		printf 'RELEASE_CADENCE_HOTFIX: %s\n' "$decision"
-	elif [ "$state" = TODAY ]; then
-		printf 'RELEASE_CADENCE_WAIT: stable release already published on %s UTC; only a Joshua decision authorizes a hotfix (--hotfix-decision J-YYYY-MM-DD-NN)\n' "$today"
-		exit 4
-	fi
+		| if . > $today then error("published_at is in the future") else "OK" end
+	' ${2:+"$2"} >/dev/null || { printf 'RELEASE_CADENCE_UNKNOWN: cannot read newest stable hosted published_at\n'; exit 1; }
+	[ -z "$decision" ] || printf 'RELEASE_CADENCE_HOTFIX: %s\n' "$decision"
 )
 release_preflight_product_beads() (
 	# REPO BASE_TAG SOURCE_COMMIT [REPOSITORY]. Resolve both from Git, not a prior readiness report.
