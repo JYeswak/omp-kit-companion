@@ -39,6 +39,7 @@ origin="$TMP/origin.git"
 repo="$TMP/repo"
 gate_log="$TMP/gate.log"
 land_log="$TMP/land.log"
+pr_log="$TMP/pr.log"
 git init -q --bare -b main "$origin" || exit 1
 git init -q -b main "$repo" || exit 1
 git -C "$repo" config user.name fixture
@@ -112,6 +113,16 @@ git cat-file -e "\$2^{commit}" || exit 96
 git push -q origin "\$2:refs/heads/main"
 EOF
 chmod +x "$TMP/bin/land-stub"
+# ADVANCEPR1: the shipped advance publishes its own pull request through $RELEASE_PR_CMD (default `omp-kit pr open`),
+# so the fixture must name that command too - an ambient omp-kit made this file depend on the host's PATH (rc 127 here,
+# and a real network push on a worker, which ran past the file's bound there). The stub records the call and the HEAD of
+# the checkout it ran in, and answers with the only thing the advance reads: .data.pr.url.
+cat >"$TMP/bin/pr-stub" <<EOF
+#!/bin/sh
+printf '%s\t%s\t%s\n' "\$PWD" "\$(git rev-parse HEAD)" "\$*" >>"$pr_log"
+printf '{"data":{"pr":{"url":"https://example.invalid/pull/1"}}}\n'
+EOF
+chmod +x "$TMP/bin/pr-stub"
 # Published release evidence the advance-only admission reads (release view and attestations).
 digest="sha256:$(printf 'a%.0s' $(seq 64))"
 printf '{"tagName":"v1.2.4","isDraft":false,"isPrerelease":false,"assets":[' >"$TMP/release.json"
@@ -140,42 +151,64 @@ out="$TMP/release.out"
 	cd "$repo" || exit 1
 	HOME="$TMP" TMPDIR="$TMP" AGENT_NAME=fixture README_GATE="$TMP/no-readme-update-gate" \
 		RELEASE_LAND_CMD="$TMP/bin/land-stub" RELEASE_RESERVE_CMD=true RELEASE_RELEASE_CMD=true \
+		RELEASE_PR_CMD="$TMP/bin/pr-stub" \
 		bash scripts/release-local.sh --advance-only --fresh-main --version 1.2.4
 ) >"$out" 2>&1
 rc=$?
 after=$(git -C "$origin" rev-parse refs/heads/main)
 land_calls=0
 [ ! -f "$land_log" ] || land_calls=$(wc -l <"$land_log" | tr -d ' ')
+pr_calls=0
+[ ! -f "$pr_log" ] || pr_calls=$(wc -l <"$pr_log" | tr -d ' ')
 gate_runs=0
 [ ! -f "$gate_log" ] || gate_runs=$(wc -l <"$gate_log" | tr -d ' ')
 
 if [ "$CASE" = disjoint ]; then
-	[ "$rc" = 0 ] || bad "disjoint: advance ended rc $rc, not 0"
+	# ADVANCEPR1: the advance is published as its own pull request. The shipped path re-parents, reproduces, opens the PR
+	# through RELEASE_PR_CMD and stops at the prepared state (rc 3, NEXT_VERSION_PR_PENDING); it does not push hosted main
+	# and does not call land, because no PR carries the commit yet.
+	[ "$rc" = 3 ] || bad "disjoint: advance ended rc $rc, not 3 (prepared: PR pending)"
 	grep -q 'NEXT_VERSION_REPARENTED' "$out" || bad "disjoint: the advance did not report NEXT_VERSION_REPARENTED"
+	grep -q 'NEXT_VERSION_PR_PENDING' "$out" || bad "disjoint: the advance did not report NEXT_VERSION_PR_PENDING"
 	grep -q 'NEXT_VERSION_MAIN_MOVED' "$out" && bad "disjoint: the advance refused NEXT_VERSION_MAIN_MOVED"
 	[ "$gate_runs" = 1 ] || bad "disjoint: the commit gate ran $gate_runs times, not once"
-	[ "$land_calls" = 1 ] || bad "disjoint: land was called $land_calls times, not once"
-	[ "$after" != "$before" ] || bad "disjoint: hosted main did not move"
-	if [ "$after" != "$before" ]; then
+	[ "$land_calls" = 0 ] || bad "disjoint: land was called $land_calls times; the PR path never lands"
+	[ "$pr_calls" = 1 ] || bad "disjoint: the PR command ran $pr_calls times, not once"
+	if [ "$pr_calls" = 1 ]; then
+		# The advance names its own commit (NEXT_VERSION_REPARENTED: <prepared> -> <reparented>), and the PR command must
+		# run at exactly that commit - in a throwaway checkout, not the canonical work tree, and not on hosted main.
+		advance_sha=$(sed -n 's/.*NEXT_VERSION_REPARENTED: [0-9a-f]* -> \([0-9a-f]*\).*/\1/p' "$out" | tail -1)
+		pr_head=$(cut -f2 "$pr_log")
+		pr_cwd=$(cut -f1 "$pr_log")
+		pr_args=$(cut -f3- "$pr_log")
+		[ -n "$advance_sha" ] || bad "disjoint: the output does not name the re-parented advance commit"
+		[ "$pr_head" = "$advance_sha" ] || bad "disjoint: the PR ran at $pr_head, not the advance commit $advance_sha"
+		[ "$pr_cwd" != "$repo" ] || bad "disjoint: the PR command ran in the canonical work tree"
+		git -C "$repo" show -s --format=%s "$pr_head" | grep -q '^chore(release): next version ' || bad "disjoint: the PR ran at a commit that is not the next-version advance"
+		git -C "$repo" cat-file -e "$pr_head^{commit}" 2>/dev/null || bad "disjoint: the PR's commit is not in the fixture repository"
+		git -C "$origin" cat-file -e "$pr_head^{commit}" 2>/dev/null && bad "disjoint: the advance commit is already on hosted main before its PR"
+		case "$pr_args" in *--bead\ ompkit-d8qic*) ;; *) bad "disjoint: the PR command did not receive --bead ompkit-d8qic ($pr_args)" ;; esac
+		case "$pr_args" in *--slug\ next-version-1.2.5*) ;; *) bad "disjoint: the PR command did not receive --slug next-version-1.2.5 ($pr_args)" ;; esac
 		conveyor=$(git -C "$origin" log -1 --format=%H --grep='^conveyor landed' refs/heads/main)
 		[ -n "$conveyor" ] || bad "disjoint: the conveyor commit is not on hosted main"
-		[ "$(git -C "$origin" show -s --format=%P "$after")" = "$conveyor" ] || bad "disjoint: the advance is not on top of the conveyor commit"
-		git -C "$origin" show -s --format=%s "$after" | grep -q '^chore(release): next version ' || bad "disjoint: hosted main's tip is not the advance commit"
-		git -C "$origin" show "refs/heads/main:package.json" | grep -q '"version": "1.2.5"' || bad "disjoint: package.json does not state 1.2.5"
-		git -C "$origin" cat-file -e refs/heads/main:conveyor-1.txt 2>/dev/null || bad "disjoint: the conveyor's file was lost"
-		git -C "$origin" show refs/heads/main:CHANGELOG.md | grep -q 'Shipped in the tagged source' || bad "disjoint: CHANGELOG [1.2.4] lacks the shipped note"
+		[ "$after" = "$conveyor" ] || bad "disjoint: hosted main's tip is not the conveyor commit"
+		[ "$after" != "$before" ] || bad "disjoint: the conveyor did not move hosted main while the gate ran"
+		git -C "$origin" cat-file -e "refs/heads/main:conveyor-1.txt" 2>/dev/null || bad "disjoint: the conveyor's file was lost"
+		# Nothing is promoted onto hosted main on the PR path: the tagged source keeps its fragment for whoever lands the PR.
+		git -C "$origin" cat-file -e "refs/heads/main:changelog.d/shipped.md" 2>/dev/null || bad "disjoint: the tagged source's fragment was lost from hosted main"
 	fi
 else
 	[ "$rc" = 4 ] || bad "overlap: advance ended rc $rc, not 4 (refused)"
 	grep -q 'NEXT_VERSION_MAIN_MOVED' "$out" || bad "overlap: the refusal is not NEXT_VERSION_MAIN_MOVED"
 	grep -q 'NEXT_VERSION_REPARENTED' "$out" && bad "overlap: the advance re-parented over a package.json change"
 	[ "$land_calls" = 0 ] || bad "overlap: land was called $land_calls times"
+	[ "$pr_calls" = 0 ] || bad "overlap: the PR command ran $pr_calls times; a refused advance opens no PR"
 	git -C "$origin" show refs/heads/main:package.json | grep -q '"version": "1.2.5"' && bad "overlap: hosted main states 1.2.5"
 	git -C "$origin" log -1 --format=%s refs/heads/main | grep -q '^conveyor landed ' || bad "overlap: hosted main's tip is not the conveyor's"
 fi
 
 if [ "$fail" != 0 ]; then
-	printf -- '--- release-local output (rc %s, gate runs %s, land calls %s) ---\n' "$rc" "$gate_runs" "$land_calls"
+	printf -- '--- release-local output (rc %s, gate runs %s, land calls %s, pr calls %s) ---\n' "$rc" "$gate_runs" "$land_calls" "$pr_calls"
 	cat "$out"
 	exit 1
 fi

@@ -14,6 +14,7 @@ tests/cli/full-suite-complement.test.sh	512	runs the complement suite over a fix
 tests/cli/package-release.test.ts	371	builds the release archive and runs it
 tests/cli/release-suite-lease.test.ts	365	exercises suite leases and their expiry
 tests/cli/release-local.test.ts	262	runs the release-local pipeline
+tests/cli/release-advance-reparent.test.sh	48	runs the release-local advance twice end to end (re-parent, reproduce, open the PR) with git clone/push setup per case
 tests/cli/release-next-version.test.ts	214	computes the next version from history
 tests/cli/kit-update-nplus-two.test.ts	159	updates across two releases
 tests/cli/check-pushed-beads.test.sh	151	walks pushed bead ids over a fixture history
