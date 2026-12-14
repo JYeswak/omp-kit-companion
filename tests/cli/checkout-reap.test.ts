@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type * as CheckoutReap from "../../src/checkout-reap.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -94,6 +94,47 @@ test("CHECKOUTREAP2 dirty orphan: an owner that cannot be told is kept, and one 
 	expect([...result.kept].sort((a, b) => a.name.localeCompare(b.name))).toEqual([
 		{ name: "turns-live", reason: "owner-live" }, { name: "unknown-owner", reason: "owner-unknown" }]);
 	expect(calls["turns-live"]).toBe(2);
+});
+
+test("CHECKOUTREAD1 clean sessionless rows obey both the inventory and removal-time owner checks", () => {
+	const root = base();
+	const source = sourceRepo(root);
+	const rows = ["initial-reader", "unavailable", "arriving-reader", "clear"].map(name =>
+		dirtyRow(name, source, null, { dirty: false }));
+	const seen = new Set<string>();
+	const removed: string[] = [];
+	const result = reap.applyCheckoutReap({ now: NOW, idleDays: 7, archiveRoot: join(root, "archive"), tmpRoot: root,
+		list: () => ({ rows }), patchText: () => VALID_PATCH, freeBytes: () => null,
+		ownerState(row) {
+			if (row.name === "initial-reader") return "live";
+			if (row.name === "unavailable") return "unknown";
+			const again = seen.has(row.name);
+			seen.add(row.name);
+			return row.name === "arriving-reader" && again ? "live" : "none";
+		},
+		rm(name) { removed.push(name); return true; },
+	});
+	expect(removed).toEqual(["clear"]);
+	expect(result.kept).toEqual(expect.arrayContaining([
+		{ name: "initial-reader", reason: "owner-live" },
+		{ name: "unavailable", reason: "owner-unknown" },
+		{ name: "arriving-reader", reason: "owner-live" },
+	]));
+});
+
+test.skipIf(process.platform !== "darwin")("CHECKOUTREAD1 the live native census protects a descriptor held outside the checkout cwd", () => {
+	const path = join(base(), "checkout");
+	mkdirSync(path);
+	const file = join(path, "tracked.txt");
+	writeFileSync(file, "still reading\n");
+	const row = dirtyRow("fd-holder", path, null, { dirty: false, path });
+	const fd = openSync(file, "r");
+	try {
+		expect(reap.makeDefaultOwnerState()(row)).toBe("live");
+	} finally {
+		closeSync(fd);
+	}
+	expect(reap.makeDefaultOwnerState()(row)).toBe("none");
 });
 
 test("CHECKOUTREAP2 idle clock: a restart-rewritten touched does not reset idleness, a recent real write refuses", () => {
