@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
@@ -15,7 +15,9 @@ function fixture(exactCutoff = false) {
 	const now = Date.now();
 	const oldMs = now - 15 * 24 * 60 * 60 * 1000;
 	const boundaryMs = now - RETENTION_MS + (exactCutoff ? 0 : 5 * 60 * 1000);
-	const root = ownedTmp("session-retain-test").path;
+	// The producer names transcripts by their canonical path and retention matches on it. /var is a symlink
+	// to /private/var on macOS, so the fixture must allocate where the canonical name points, not under /var.
+	const root = realpathSync(ownedTmp("session-retain-test").path);
 	const home = join(root, "home");
 	const sessions = join(home, ".omp", "profiles", "fixture", "agent", "sessions");
 	const nestedSessions = join(sessions, "repo");
