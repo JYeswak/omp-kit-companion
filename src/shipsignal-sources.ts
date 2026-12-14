@@ -99,6 +99,9 @@ export function parseReviewed(output: string): TrackerBead[] {
  */
 export interface ReceiptDocument {
 	seat?: string | null;
+	/** The version the seat MEASURED while running (SEATVERSION1). Preferred over activeVersion when present. */
+	runningVersion?: string | null;
+	/** The version the machine installed for the tick. Falls back when runningVersion is absent. */
 	activeVersion?: string | null;
 	status?: string;
 	relink?: string | null;
@@ -110,8 +113,12 @@ export function receiptsBySeat(docs: readonly ReceiptDocument[]): Map<string, Up
 	for (const doc of docs) {
 		const seat = typeof doc.seat === "string" ? doc.seat.trim() : "";
 		if (seat === "") continue;
+		// A seat is attributed the version IT measured, not the version the machine installed: a receipt
+		// that names a seat and a runningVersion is the only one that proves what that seat runs.
+		const running = typeof doc.runningVersion === "string" ? doc.runningVersion : null;
+		const installed = typeof doc.activeVersion === "string" ? doc.activeVersion : null;
 		const receipt: UpdateReceipt = {
-			activeVersion: typeof doc.activeVersion === "string" ? doc.activeVersion : null,
+			activeVersion: running ?? installed,
 			status: typeof doc.status === "string" ? doc.status : "UNKNOWN",
 			relink: typeof doc.relink === "string" ? doc.relink : null,
 		};

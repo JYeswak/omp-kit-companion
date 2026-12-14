@@ -296,6 +296,25 @@ test("SHIPSIGNAL1 [a] the real sources read the native files, and an unattribute
 		// unattributed seat shows the journal's release but is never counted current.
 		expect(attributed.seats[0]!.bytes).toBe("0.2.199");
 		expect(attributed.current.map((row) => row.seat)).toEqual(["AmberHeron"]);
+
+		// Joint with the producer: a receipt exactly as SEATVERSION1 writes it - the seat, the version the seat
+		// MEASURED, and the version the machine installed for the tick, which differ here on purpose. The view
+		// must attribute the seat's own running version (CORE_INSTALLED), never the machine's (which would
+		// read as STALE). This is the case that distinguishes the two fields.
+		const joint = collectSignal({
+			tags: () => ["v0.2.199"],
+			reviewed: () => [{ id: "held", assignee: "FoggyTower", updated_at: NOW.toISOString(), acceptance_items: [{ phase: "live", checked: false }] }],
+			receipts: () => seatsFromLiveset(readLiveset(join(tree, "liveset.json")), receiptsBySeat([
+				{ seat: "AmberHeron", runningVersion: "0.2.199", activeVersion: "0.2.198", status: "UPDATED", relink: "APPLIED" },
+			])),
+			liveset: () => readLiveset(join(tree, "liveset.json")),
+			pods: ["ompkit"],
+		}, NOW);
+		expect(joint.seats.map((row) => [row.seat, row.state])).toEqual([
+			["AmberHeron", "CORE_INSTALLED"],
+			["NoReceipt", "UNKNOWN"],
+		]);
+		expect(joint.current.map((row) => row.seat)).toEqual(["AmberHeron"]);
 	} finally {
 		rmSync(tree, { recursive: true, force: true });
 	}
