@@ -922,6 +922,28 @@ provision_checkout_hooks() {
 	for _provision_kind in commit-msg post-commit pre-commit pre-push reference-transaction; do
 		_entry="$HOOKS/$_provision_kind"
 		_dispatcher="$HOOKS/hooks.d/$_provision_kind/99-omp-kit-managed"
+		# A checkout whose hooks dir is git-tracked (core.hooksPath=.githooks, as CFS uses) already
+		# ships its chain runners; writing our entry there would rewrite tracked product bytes. In that
+		# layout only the dispatcher is ours, and the tracked runner already execs it.
+		if is_tracked "$_entry"; then
+			if [ "$_provision_mode" = check ]; then
+				_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-dispatcher.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
+				managed_dispatcher_body > "$_staged" || { rm -f "$_staged"; return 1; }
+				if ! [ -x "$_dispatcher" ] || ! cmp -s "$_staged" "$_dispatcher"; then
+					printf 'install-commit-msg-bead: MISSING or STALE checkout dispatcher: %s; rerun %s\n' "$_dispatcher" "$0" >&2
+					_provision_rc=1
+				fi
+				rm -f "$_staged"
+				continue
+			fi
+			mkdir -p "$HOOKS/hooks.d/$_provision_kind" || return 1
+			_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-dispatcher.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
+			managed_dispatcher_body > "$_staged" || { rm -f "$_staged"; return 1; }
+			place "$_staged" "$_dispatcher" +x || { rm -f "$_staged"; return 1; }
+			rm -f "$_staged"
+			printf 'installed ovnfs-checkout dispatcher beside the tracked runner: %s\n' "$_dispatcher"
+			continue
+		fi
 		if [ "$_provision_mode" = check ]; then
 			_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-entry.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
 			checkout_entry_body "$_provision_kind" > "$_staged" || { rm -f "$_staged"; return 1; }
