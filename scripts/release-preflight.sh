@@ -180,10 +180,29 @@ release_preflight_current_product_beads() {
 	release_preflight_product_beads "$2" "$base" "$3" "$1"
 }
 release_preflight_releases() {
-	# VERSION RELEASES_JSON (gh api --paginate --slurp output).
-	[ "$(jq --arg t "v$1" '[.[][] | select(.tag_name == $t)] | length' "$2")" = 0 ] || {
-		printf 'a release or draft for v%s already exists\n' "$1"; return 1;
-	}
+	# VERSION RELEASES_JSON [SOURCE_COMMIT].
+	# DRAFTRESUME1 (ompkit-00wac): the third argument admits THIS run's own draft for the same tag, so an
+	# interrupted upload is finishable instead of stranded by the row the same run just created. It is not a
+	# general amnesty: more than one row, a published release, a prerelease, or a draft built from a different
+	# source is still refused, and the draft must carry the exact `Release-Source: <sha>` line the cut wrote.
+	rows="$(jq --arg t "v$1" '[.[][] | select(.tag_name == $t)]' "$2")" || return 1
+	if [ "$(printf '%s\n' "$rows" | jq 'length')" != 0 ]; then
+		admit=0
+		if [ "$(printf '%s\n' "$rows" | jq 'length')" = 1 ] &&
+			printf '%s\n' "$rows" | jq -e '.[0].draft == true and (.[0].prerelease != true)' >/dev/null; then
+			# A draft this run wrote carries the marker line.
+			if [ -n "${3:-}" ] &&
+				printf '%s\n' "$rows" | jq -e --arg s "$3" '(.[0].body // "") | split("\n") | index("Release-Source: " + $s) != null' >/dev/null; then
+				admit=1
+			fi
+			# A draft that predates the marker binds by TAG instead: the fourth argument says the caller has
+			# already proved origin's tag names exactly this source (verify_release_tag), so a single draft row
+			# for that tag cannot belong to a different source's run. Without one of these two bindings the row
+			# is refused, so this is not a general amnesty for any draft of the version.
+			[ "${4:-0}" = 1 ] && admit=1
+		fi
+		[ "$admit" = 1 ] || { printf 'a release or draft for v%s already exists\n' "$1"; return 1; }
+	fi
 	base=$(release_preflight_published_base < "$2") || {
 		printf 'no published base release\n'; return 1;
 	}
