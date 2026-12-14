@@ -99,6 +99,9 @@ function buildFixture(label: string, draft: DraftCase, needsProductFloor = false
 	cpSync(join(ROOT, "scripts", "release-train.sh"), join(origin, "scripts", "release-train.sh"));
 	cpSync(join(ROOT, "scripts", "release_reuse.py"), join(origin, "scripts", "release_reuse.py"));
 	cpSync(join(ROOT, "scripts", "kitlib_io.py"), join(origin, "scripts", "kitlib_io.py"));
+	// release_reuse.py's checkpoint writer serializes through the kit's KL08 private lock, so the export must
+	// carry that sibling too; without it the copied module fails at import.
+	cpSync(join(ROOT, "scripts", "kitlib_lock.py"), join(origin, "scripts", "kitlib_lock.py"));
 	cpSync(join(ROOT, "installer", "install.py"), join(origin, "installer", "install.py"));
 	writeFileSync(join(origin, "scripts", "fixed-env.sh"), ":\n");
 	writeFileSync(join(origin, "scripts", "full-suite-verdict-store.py"), `import sys

@@ -23,6 +23,7 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kitlib_io  # noqa: E402  (atomic replacement; one implementation)
+import kitlib_lock  # noqa: E402  (KL08 private lock; one implementation)
 
 SHIPPING_PLATFORMS = (
     "darwin-arm64-none",
@@ -1822,13 +1823,54 @@ def _checkpoint_bytes(repository: str, version: str, tag: str, source_sha: str, 
     return data, {"operation": operation, "assets": assets, "index": index}
 
 
-def _release_checkpoint(args: argparse.Namespace) -> int:
-    """Freeze the exact signed bytes, notes and permit after the final notes write and before the tag (R1RECOVER1).
+def _published_bytes(target: Path) -> bytes:
+    """The target's bytes as the winner published them: one O_NOFOLLOW open, regular file, no link substitution."""
+    fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise ValueError("CHECKPOINT_NOT_WRITE_ONCE: the checkpoint path is not a regular file of this user")
+        chunks: list[bytes] = []
+        remaining = info.st_size
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
 
-    Write-once: the file is published by kitlib_io's atomic replace (fresh temp, then os.replace in one directory).
-    An existing file with these exact bytes is an idempotent success that rewrites nothing; an existing file with
-    any other bytes is a typed refusal, so a changed input can never replace a frozen one.
+
+def _write_once(target: Path, data: bytes) -> str:
+    """Create the target once: observe, validate and commit all inside one KL08 private lock on the target path.
+
+    ``kitlib_io.atomic_replace_bytes`` renames over the target, so on its own it cannot be write-once: two writers
+    can both observe an absent target and the second rename replaces the first. The exclusivity therefore comes from
+    the KL08 lock (the kit's one persistent private lock, the same inode for Python and TypeScript, refusing a
+    symlinked or replaced lock file), which is held across the observe, the comparison and the commit, so a
+    concurrent caller waits and then takes the branch its predecessor left behind: identical bytes, or a typed
+    refusal. The bytes are staged and committed by the kit's own writer - fresh O_EXCL|O_NOFOLLOW temp in the
+    target's directory, fstat, exact size, fsync - so this forks no generic writer, and nothing is written to the
+    target before its identity has been validated under the lock.
     """
+    with kitlib_lock.private_lock({"namespace": "omp-kit-release-checkpoint", "path": str(target)},
+                                  deadline_s=60):
+        if target.exists() or target.is_symlink():
+            if _published_bytes(target) == data:
+                return "identical"
+            raise ValueError("CHECKPOINT_NOT_WRITE_ONCE: a checkpoint already exists with different bytes; "
+                             "it is never replaced")
+        result = kitlib_io.atomic_replace_bytes(os.path.abspath(target), data, mode=0o600, durability="full",
+                                                stage_dir=str(target.parent))
+        if not result.durable:
+            raise ValueError("CHECKPOINT_NOT_WRITE_ONCE: the checkpoint was not durably published")
+    return "created"
+
+
+def _release_checkpoint(args: argparse.Namespace) -> int:
+    """Freeze the exact signed bytes, notes and permit after the final notes write and before the tag (R1RECOVER1)."""
     data, _ = _checkpoint_bytes(args.repository, args.version, args.tag, args.source_sha, args.base_tag,
                                 args.dist, Path(args.index).name, args.notes, args.permit)
     target = Path(args.output)
@@ -1837,21 +1879,8 @@ def _release_checkpoint(args: argparse.Namespace) -> int:
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.parent.is_symlink() or not target.parent.is_dir():
         raise ValueError("checkpoint output directory is missing or a symlink")
-    if target.exists() or target.is_symlink():
-        if target.is_symlink() or not target.is_file():
-            raise ValueError("CHECKPOINT_NOT_WRITE_ONCE: the checkpoint path is a symlink or not a regular file")
-        if target.read_bytes() == data:
-            print(f"CHECKPOINT={hashlib.sha256(data).hexdigest()} existing=identical")
-            return 0
-        raise ValueError("CHECKPOINT_NOT_WRITE_ONCE: a checkpoint already exists with different bytes; it is never replaced")
-    try:
-        kitlib_io.atomic_replace_bytes(os.path.abspath(target), data, mode=0o600, durability="full")
-    except kitlib_io.AtomicReplaceError as error:
-        if getattr(error, "published", False) or error.code == "DIR_SYNC_FAILED":
-            print(f"CHECKPOINT={hashlib.sha256(data).hexdigest()} existing=identical", file=sys.stderr)
-            return 0
-        raise
-    print(f"CHECKPOINT={hashlib.sha256(data).hexdigest()}")
+    outcome = _write_once(target, data)
+    print(f"CHECKPOINT={hashlib.sha256(data).hexdigest()} existing={outcome}")
     return 0
 
 

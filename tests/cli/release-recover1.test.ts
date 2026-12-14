@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
-import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 afterAll(cleanupAllOwnedTmp);
 
 const ROOT = join(import.meta.dir, "..", "..");
@@ -102,7 +102,7 @@ test("R1RECOVER1 control: the checkpoint freezes every canonical asset, the note
 	const f = fixture();
 	try {
 		const made = reuse(f, checkpointArgs(f));
-		expect({ rc: made.rc, output: made.output }).toEqual({ rc: 0, output: `CHECKPOINT=${sha(readFileSync(f.checkpoint))}\n` });
+		expect({ rc: made.rc, output: made.output }).toEqual({ rc: 0, output: `CHECKPOINT=${sha(readFileSync(f.checkpoint))} existing=created\n` });
 		const frozen = JSON.parse(readFileSync(f.checkpoint, "utf8"));
 		expect(frozen.operation).toEqual({ repository: REPO, version: VERSION, tag: TAG, source_sha: SOURCE, base_tag: BASE });
 		expect(frozen.assets.map((row: { name: string }) => row.name))
@@ -157,6 +157,65 @@ test("R1RECOVER1 planted: an archive that is a symlink, or a name outside the ca
 		expect(existsSync(f.checkpoint)).toBe(false);
 	} finally { f.cleanup(); }
 }, fixtureDeadlineS(120) * 1_000);
+
+test("R1RECOVER1 planted: two processes racing the same target can never replace each other's bytes", async () => {
+	const f = fixture();
+	try {
+		const args = checkpointArgs(f);
+		// Barrier: both children wait for one file so they observe and commit at the same moment.
+		const gate = join(f.work, "go");
+		const child = join(f.work, "child.py");
+		writeFileSync(child, [
+			"import os, subprocess, sys, time",
+			"gate, reuse, *rest = sys.argv[1:]",
+			"while not os.path.exists(gate): time.sleep(0.001)",
+			"done = subprocess.run([sys.executable, reuse, *rest], capture_output=True, text=True)",
+			"sys.stdout.write(done.stdout); sys.stderr.write(done.stderr)",
+			"sys.exit(done.returncode)",
+			"",
+		].join("\n"));
+		const spawn = () => runFixtureAsync(["python3", child, gate, REUSE, ...args],
+			{ cwd: ROOT, env: { ...process.env, TMPDIR: f.work }, floor_s: 60 });
+		const a = spawn(), b = spawn();
+		await Bun.write(gate, "go");
+		const settled = await Promise.all([a, b]);
+		const codes = settled.map(result => result.rc);
+		const outputs = settled.map(result => new TextDecoder().decode(result.stdout));
+		// Identical inputs, simultaneous: both succeed, exactly one creates and the other reports the winner's
+		// identical bytes. Measured with the lock; without it the kit's own writer refuses the concurrent staging
+		// and neither racer succeeds, so this pair is the predicate that makes the lock load-bearing.
+		expect({ codes, statuses: outputs.map(text => (/existing=created/.test(text) ? "created" : /existing=identical/.test(text) ? "identical" : text.trim())).sort() })
+			.toEqual({ codes: [0, 0], statuses: ["created", "identical"] });
+		const frozen = readFileSync(f.checkpoint);
+		expect(JSON.parse(frozen.toString()).operation.version).toBe(VERSION);
+		// Different bytes for the same path: the loser refuses and the winner's bytes stay untouched.
+		const other = join(f.work, "other-notes.md");
+		writeFileSync(other, "different notes\n");
+		const conflict = reuse(f, checkpointArgs(f).map(value => value === f.notes ? other : value));
+		expect(conflict.rc).toBe(4);
+		expect(conflict.output).toContain("CHECKPOINT_NOT_WRITE_ONCE");
+		expect(conflict.output).toContain("it is never replaced");
+		expect(readFileSync(f.checkpoint)).toEqual(frozen);
+		// Simultaneous different writers on ONE absent target: exactly one wins, the other refuses, and the bytes
+		// at the path belong to exactly one input, never to a blend or to the loser.
+		const notesB = join(f.work, "notes-b.md");
+		writeFileSync(notesB, "## v9.8.76\n\n- other exact notes\n");
+		const shared = join(f.work, "race.json");
+		const gate2 = join(f.work, "go2");
+		const runA = () => runFixtureAsync(["python3", child, gate2, REUSE, ...checkpointArgs(f, shared)],
+			{ cwd: ROOT, env: { ...process.env, TMPDIR: f.work }, floor_s: 60 });
+		const runB = () => runFixtureAsync(["python3", child, gate2, REUSE,
+			...checkpointArgs(f, shared).map(value => value === f.notes ? notesB : value)],
+		{ cwd: ROOT, env: { ...process.env, TMPDIR: f.work }, floor_s: 60 });
+		const c = runA(), d = runB();
+		await Bun.write(gate2, "go");
+		const pair = (await Promise.all([c, d])).map(result => result.rc);
+		expect(pair.sort()).toEqual([0, 4]);
+		const winner = JSON.parse(readFileSync(shared).toString());
+		expect([sha(readFileSync(f.notes)), sha(readFileSync(notesB))]).toContain(winner.notes.sha256);
+		expect(readFileSync(f.checkpoint)).toEqual(frozen);
+	} finally { f.cleanup(); }
+}, fixtureDeadlineS(180) * 1_000);
 
 test("R1RECOVER1 control: one run and one draft bind the operation id; two operations over one tag cannot join", () => {
 	const f = fixture();
