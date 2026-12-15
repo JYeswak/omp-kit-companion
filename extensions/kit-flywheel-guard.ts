@@ -1699,7 +1699,10 @@ async function checkNativeClaim(request: TrackerRequest, deps: TrackerMutationDe
 			class: "tool_read_failure", bead: id, actor: "UNKNOWN native controller",
 			next: `restore the native lookup for ${id} before claiming: ${found.why}`,
 		});
-		if (found.assignee !== null && found.assignee !== actor) return refuseClaim({
+		// CLAIMCASE1 (ompkit-nx77d): a seat whose registered spelling differs only in case from the
+		// stored assignee owns the bead; readOwnedBeads and the release checks already compare
+		// assignees case-insensitively, and only this claim comparison was raw string equality.
+		if (found.assignee !== null && found.assignee.toLowerCase() !== actor.toLowerCase()) return refuseClaim({
 			class: "unsafe_custody", bead: found.id, actor: found.assignee,
 			next: `${found.assignee} retains ${found.id}; read fresh native ready work instead of taking another holder's claim`,
 		});
