@@ -1,0 +1,1 @@
+- An ownerless quarantine entry past its TTL now drains even when a file inside it was touched within the pre-quarantine 72 h window. The recursive open-fd proof and users lock still veto a real user, and the held-inode control survives; this releases the 107 `quarantine-keep` rows (7.0 GB) the 2026-12-15T08:48Z reaper refused on `quarantine-active-mtime`.
