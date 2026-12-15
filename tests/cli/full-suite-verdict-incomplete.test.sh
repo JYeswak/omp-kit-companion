@@ -559,7 +559,13 @@ printf 'protected sentinel\n' >"$protected"
 cp "$protected" "$protected.before"
 if (
 	cd "$helper_archive/work"
-	env AGENT_NAME=synthetic-agent AGENT_MAIL_TOKEN=synthetic-token-never-real \
+	# HELPERWORKDIR1 ompkit-x0tjq: this control asserts that `runtime-adapter --workdir` allocates INSIDE the
+	# suite scratch, which is only reachable without the macOS write fence: a fenced suite cannot exec setuid
+	# /bin/ps (measured: `Operation not permitted`; a non-setuid copy is SIGKILLed), so no owner can be proven
+	# and refusing is correct there. The fence stays enabled for every other case in this file, and the fenced
+	# refusal has its own assertion below.
+	env OMP_KIT_SUITE_FENCE_ENABLE=0 \
+		AGENT_NAME=synthetic-agent AGENT_MAIL_TOKEN=synthetic-token-never-real \
 		FLEET_GUARD_LIVE=1 OMP_KIT_UNDECLARED=synthetic-value TMUX=synthetic \
 		HERMETIC_CONTROL=declared BEADS_DB="$protected" \
 		GIT_DIR="$TMP/not-a-git-directory" GIT_WORK_TREE="$TMP/not-a-work-tree" \
@@ -601,6 +607,78 @@ if [ "$helper_rc" -eq 0 ] && grep -F 'HERMETIC_HELPER_CONTROL' "$helper_out" >/d
 else
 	not_ok "shared helper environment control failed (rc=$helper_rc)"; cat "$helper_out"
 fi
+# HELPERWORKDIR1 ompkit-x0tjq: the portable half. An owner pid that is neither this adapter's shell nor an
+# ancestor is refused on every OS, and the refusal creates no work directory in the declared work root. The
+# probe runs through the same unfenced helper wrapper as the positive control, so OMP_KIT_TEST_WORK_ROOT is
+# the suite scratch: an out-of-root allocation cannot hide behind an unset root and pass the no-effect check.
+helper_wrong_out="$TMP/hermetic-helper-wrong-owner.out"
+wrong_before=$(find "$helper_scratch" -maxdepth 2 -name 'omp-kit-work.*' 2>/dev/null | sort)
+if (
+	cd "$helper_archive/work"
+	# shellcheck disable=SC2016 # the inner sh expands $0 and $?, which is the point of the probe
+	env OMP_KIT_SUITE_FENCE_ENABLE=0 \
+		sh "$helper" --archive "$helper_archive" --scratch "$helper_scratch" \
+		--suite tests/cli/fixture_test.py --loopback-port "$helper_loopback_port" -- \
+		sh -c 'sh "$0/scripts/runtime-adapter.sh" --workdir 999999; echo "WRONG_OWNER_RC=$?"' "$KITROOT_DIR"
+) >"$helper_wrong_out" 2>&1; then helper_wrong_rc=0; else helper_wrong_rc=$?; fi
+wrong_after=$(find "$helper_scratch" -maxdepth 2 -name 'omp-kit-work.*' 2>/dev/null | sort)
+if [ "$helper_wrong_rc" -eq 0 ] \
+	&& grep -F 'WRONG_OWNER_RC=2' "$helper_wrong_out" >/dev/null \
+	&& grep -F 'not this adapter' "$helper_wrong_out" >/dev/null \
+	&& [ "$wrong_before" = "$wrong_after" ]; then
+	ok "an owner pid that is neither this adapter's shell nor an ancestor is refused on every OS, creating nothing"
+else
+	not_ok "the wrong-owner refusal did not fire or left a work dir (rc=$helper_wrong_rc)"; cat "$helper_wrong_out"
+fi
+# A .owner repo that is not absolute is refused on its grammar, before any canonical resolve: a traversal
+# such as ../.. can never canonicalise onto the caller and pass as the same workspace.
+relative_root="$REPO_TMP/relative-owner.$$"
+mkdir -p "$relative_root"
+printf 'repo=relative/workspace\n' >"$relative_root/.owner"
+chmod 700 "$relative_root"
+if relative_out=$(OMP_KIT_TEST_WORK_ROOT="$relative_root" OMP_KIT_CASE_CWD="$KITROOT_DIR" sh "$KITROOT_DIR/scripts/runtime-adapter.sh" --validate-work-root 2>&1); then
+	relative_rc=0
+else
+	relative_rc=$?
+fi
+rm -f "$relative_root/.owner"
+rmdir "$relative_root" 2>/dev/null || :
+if [ "$relative_rc" -ne 0 ] && printf '%s' "$relative_out" | grep -F 'must be an absolute path' >/dev/null; then
+	ok "a relative .owner repo is refused on its grammar before any canonical resolve"
+else
+	not_ok "a relative .owner repo was not refused as absolute-path (rc=$relative_rc)"; printf '%s\n' "$relative_out"
+fi
+# The write fence itself is macOS-only (suite-hermetic-env activates it for sys.platform == darwin). On any
+# other OS the fenced lane cannot be exercised: it is counted as a typed unsupported lane, never a pass.
+case "$(/usr/bin/uname -s)" in
+Darwin)
+	# HELPERWORKDIR1 ompkit-x0tjq: under the write fence the same call must REFUSE and say why, rather than
+	# silently allocating somewhere it cannot prove an owner for. This is the honest half of the platform limit.
+	helper_fenced_out="$TMP/hermetic-helper-fenced-workdir.out"
+	fenced_before=$(find "$helper_scratch" -maxdepth 2 -name 'omp-kit-work.*' 2>/dev/null | sort)
+	if (
+		cd "$helper_archive/work"
+		# shellcheck disable=SC2016 # the inner sh expands $0 and $?, which is the point of the probe
+		env OMP_KIT_SUITE_FENCE_ENABLE=1 \
+			sh "$helper" --archive "$helper_archive" --scratch "$helper_scratch" \
+			--suite tests/cli/fixture_test.py --loopback-port "$helper_loopback_port" -- \
+			sh -c 'sh "$0/scripts/runtime-adapter.sh" --workdir; echo "FENCED_WORKDIR_RC=$?"' "$KITROOT_DIR"
+	) >"$helper_fenced_out" 2>&1; then helper_fenced_rc=0; else helper_fenced_rc=$?; fi
+	fenced_after=$(find "$helper_scratch" -maxdepth 2 -name 'omp-kit-work.*' 2>/dev/null | sort)
+	if [ "$helper_fenced_rc" -eq 0 ] \
+		&& grep -F 'FENCED_WORKDIR_RC=2' "$helper_fenced_out" >/dev/null \
+		&& grep -F 'owner pid' "$helper_fenced_out" >/dev/null \
+		&& [ "$fenced_before" = "$fenced_after" ]; then
+		ok "the fenced helper refuses --workdir and creates no work root it cannot prove an owner for"
+	else
+		not_ok "the fenced helper allocated or mis-explained --workdir (rc=$helper_fenced_rc)"; cat "$helper_fenced_out"
+	fi
+	;;
+*)
+	# A typed unsupported lane, not a fake pass: the assertion above is not exercised here.
+	printf 'unsupported - the write fence is macOS-only (%s); the fenced --workdir refusal was not asserted\n' "$(/usr/bin/uname -s)"
+	;;
+esac
 helper_inherited_out="$TMP/hermetic-helper-inherited-authority.out"
 if env OMP_KIT_SUITE_HERMETIC_ENABLE=0 HERMETIC_CONTROL=retained \
 	BEADS_DB="$protected" GIT_DIR="$TMP/not-a-git-directory" GIT_WORK_TREE="$TMP/not-a-work-tree" \
