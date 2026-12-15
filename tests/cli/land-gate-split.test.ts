@@ -98,6 +98,32 @@ test("bounded-admission refuses a required guard that never completes without op
 	expect(readFileSync(setup.calls, "utf8")).toBe("");
 });
 
+test("LANDADMITCAP1: a v1 parent gate gets the caller's declared deadline, not the 30 s policy-read cap", () => {
+	const slow = admissionParent([
+		"sleep 32",
+		"printf 'FRESH-GATE: ADMISSION PASS commit=%s base=%s\\n' \"$3\" \"$5\"",
+	].join("\n"));
+	const published = exactParentSetup(null, slow);
+	const outcome = command(published.work, ["--exact-parent", published.reviewed, "--apply", "--yes"], published.hold, {
+		amDir: published.fakeBin,
+		gitEnv: { ...published.env, OMP_KIT_RELEASE_VERDICT: "", OMP_KIT_LAND_EXACT_GATE_DEADLINE_S: "60" },
+	});
+	expect(outcome.status, JSON.stringify(outcome.body)).toBe(0);
+	expect(remoteHead(published.work)).toBe(published.reviewed);
+
+	// The plant: the same 32 s gate under a 20 s declared deadline must still refuse on the budget, so a
+	// "never time out" regression cannot pass this test.
+	const refusedSetup = exactParentSetup(null, slow);
+	const refused = command(refusedSetup.work, ["--exact-parent", refusedSetup.reviewed, "--apply", "--yes"], refusedSetup.hold, {
+		amDir: refusedSetup.fakeBin,
+		gitEnv: { ...refusedSetup.env, OMP_KIT_RELEASE_VERDICT: "", OMP_KIT_LAND_EXACT_GATE_DEADLINE_S: "20" },
+	});
+	expect(responseCode(refused.body)).toBe("LAND_PUBLICATION_REFUSED");
+	expect(JSON.stringify(refused.body.errors)).toContain("within the admission budget");
+	expect(remoteHead(refusedSetup.work)).toBe(refusedSetup.base);
+	expectUnpublished(refusedSetup, refusedSetup.reviewed);
+});
+
 test.each([true, false])("admission timeout retains bounded progress without publication (matching terminal: %s)", matches => {
 	const setup = exactParentSetup(null, admissionParent([
 		"printf '%s\\n' '== notes' '== staged' 'fixture-output-do-not-return'",

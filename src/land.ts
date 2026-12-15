@@ -2692,7 +2692,12 @@ function parentAdmission(repo: string, base: string, startedAt: number): {
 	}
 	if (!new TextDecoder().decode(result.stdout).split("\n").includes(LAND_ADMISSION_V1)) return { readable: true };
 	const requested = Number(process.env[LAND_EXACT_GATE_DEADLINE_ENV]);
-	return { readable: true, deadlineAt: Number.isSafeInteger(requested) && requested > 0 ? Math.min(limit, startedAt + requested * 1000) : limit };
+	// LANDADMITCAP1 (ompkit-wib7m): a parent gate that advertises land-admission v1 declares the bounded
+	// admission contract, so the caller's deadline is the gate's budget. LAND_ADMISSION_LIMIT_MS above is
+	// only the read budget for the policy line; capping the gate itself at it made an approved commit
+	// unlandable whenever the host was busy enough for the parent gate to need more than 30 s.
+	const requestedS = Number.isSafeInteger(requested) && requested > 0 ? Math.min(7200, requested) : 2400;
+	return { readable: true, deadlineAt: startedAt + requestedS * 1000 };
 }
 
 type AdmissionTimeout = { step: "parent_policy" | "parent_export" } | {
