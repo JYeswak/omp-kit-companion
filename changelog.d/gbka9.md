@@ -1,9 +1,0 @@
-### Fixed
-
-- `converge --ours PATH` / `--theirs PATH` now resolve a `DIRTY_OVERLAP`, not only a content conflict. The documented owner route previously could not clear the one class that makes a shared canonical checkout unlandable: `converge` named the path as a dirty overlap and then refused the decision about that same path with `RESOLUTION_UNUSED`.
-
-Three sites were fixed together. `planBetween` rejected any resolution when the state was `AHEAD` or `FAST_FORWARD`, and a fast-forward still carries a dirty overlap whenever origin changed a path the worktree holds dirty; only `AHEAD` has nothing to resolve, so the blanket guard now names `AHEAD`. `resolveConflicts` rejected a path outside the content-conflict set while the worktree pass that classifies `DIRTY_OVERLAP` never read resolutions; the unused decision now runs once at the end of that pass, over what both stages consumed. `applyConverge`'s pre-write race recheck compares the worktree against `c.old`, which a dirty overlap by definition does not match, so an authorised write would have been skipped; only a path the owner resolved by name skips that recheck.
-
-The merge commit still carries origin's side, because that is the change being merged: `theirs` also overwrites the uncommitted worktree bytes, `ours` keeps them as an edit on top, and the commit body records `path=ours|theirs` as the audit trail. `tests/cli/converge.test.ts` gains four cases — fast-forward `theirs`, fast-forward `ours`, diverged `theirs`, and the unchanged `RESOLUTION_UNUSED` refusal for a path no stage consumed — measured at 73 pass 0 fail for the whole file.
-
-This does not make `converge --push` safe on the canonical repo (`ompkit-fcyqp`) and does not reconcile a divergent main; both remain owner decisions.
