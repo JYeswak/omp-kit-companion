@@ -143,7 +143,11 @@ validate_work_root() {
       done < "$marker"
       ;;
   esac
-  if [ "$repo_count" != 1 ] || [ -z "$marker_repo" ] || [ "$marker_repo" != "$caller_repo" ]; then
+  # HELPERWORKDIR1 ompkit-x0tjq: compare canonical paths, not textual ones. kitlib_tmp records repo= with the
+  # shell's logical pwd, while caller_repo is resolved with `pwd -P`, so on macOS a scratch under /var/folders
+  # wrote repo=/var/... and this comparison saw /private/var/... and refused a work root it had just written.
+  marker_repo_resolved=$(CDPATH='' cd -- "$marker_repo" 2>/dev/null && pwd -P) || marker_repo_resolved=
+  if [ "$repo_count" != 1 ] || [ -z "$marker_repo" ] || [ "$marker_repo_resolved" != "$caller_repo" ]; then
     die "OMP_KIT_TEST_WORK_ROOT .owner repo must match the caller workspace"
   fi
 }
@@ -170,8 +174,15 @@ new_workdir() {
 	[ "${#owner_pid}" -le 7 ] || die "--workdir owner pid must be at most 7 digits"
 	# The owner names a real caller: it must be this adapter's shell or one of its ancestors, so a stale
 	# or unrelated pid cannot be handed in. At most eight hops, then refuse.
+	# HELPERWORKDIR1 ompkit-x0tjq: the immediate parent IS the process that invoked this adapter, so it is an
+	# owner by construction and needs no ps proof. The walk below exists for DEEPER callers, and it cannot run
+	# under the macOS write fence, where a fenced suite cannot exec setuid /bin/ps - measured on a fenced
+	# helper: `runtime-adapter: owner pid N is not this adapter's shell or an ancestor` for its own direct
+	# parent. Accepting $PPID grants nothing a ps-proven ancestor walk would not, because the caller cannot
+	# choose its own parent.
 	ancestor=$$; hops=0; owner_found=0
-	while [ "$hops" -lt 8 ]; do
+	[ "$owner_pid" = "$PPID" ] && owner_found=1
+	while [ "$hops" -lt 8 ] && [ "$owner_found" -eq 0 ]; do
 		if [ "$ancestor" = "$owner_pid" ]; then owner_found=1; break; fi
 		ancestor=$(LC_ALL=C "$PS_BIN" -p "$ancestor" -o ppid= 2>/dev/null) || break
 		ancestor=$(printf '%s' "$ancestor" | tr -d '[:space:]')
@@ -221,7 +232,9 @@ adapter_selftest() {
 	# Best effort on any error: remove only this allocation's marker and its now-empty dir; tolerate an already-gone path.
 	trap 'rm -f "$selftest_work/.owner" 2>/dev/null || :; rmdir "$selftest_work" 2>/dev/null || :' 0 HUP INT TERM
 	selftest_marker="$selftest_work/.owner"
-	[ -f "$selftest_marker" ] && [ ! -L "$selftest_marker" ] || die "--selftest .owner is not a regular file"
+	if [ ! -f "$selftest_marker" ] || [ -L "$selftest_marker" ]; then
+		die "--selftest .owner is not a regular file"
+	fi
 	selftest_pid=$(sed -n 's/^pid=//p' "$selftest_marker" | head -n 1)
 	selftest_start=$(sed -n 's/^process_start=//p' "$selftest_marker" | head -n 1)
 	selftest_label=$(sed -n 's/^label=//p' "$selftest_marker" | head -n 1)
@@ -232,10 +245,15 @@ adapter_selftest() {
 	case "$selftest_repo" in /*) ;; *) die "--selftest .owner repo is not absolute" ;; esac
 	selftest_live_start=$(LC_ALL=C "$PS_BIN" -p "$$" -o lstart= 2>/dev/null) || die "--selftest cannot read its own start time"
 	selftest_live_start=$(printf '%s' "$selftest_live_start" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-	[ -n "$selftest_start" ] && [ "$selftest_start" = "$selftest_live_start" ] || die "--selftest .owner start does not match ps"
+	if [ -z "$selftest_start" ] || [ "$selftest_start" != "$selftest_live_start" ]; then
+		die "--selftest .owner start does not match ps"
+	fi
 	selftest_live_argv0=$(LC_ALL=C "$PS_BIN" -p "$$" -o comm= 2>/dev/null) || die "--selftest cannot read its own command"
 	selftest_live_argv0=$(printf '%s' "$selftest_live_argv0" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-	[ -n "$selftest_argv0" ] && [ "$selftest_argv0" = "$selftest_live_argv0" ] || die "--selftest .owner argv0 does not match ps"
+	# The gate pins shellcheck v0.9.0, which flags the A && B || C shape as SC2015; this is the same test.
+	if [ -z "$selftest_argv0" ] || [ "$selftest_argv0" != "$selftest_live_argv0" ]; then
+		die "--selftest .owner argv0 does not match ps"
+	fi
 	private_owner_mode "$selftest_work" || die "--selftest work dir is not owned mode 0700"
 	if [ "$(/usr/bin/uname -s)" = Darwin ]; then
 		selftest_marker_mode=$(/usr/bin/stat -f '%Lp' "$selftest_marker" 2>/dev/null) || die "--selftest cannot stat .owner"

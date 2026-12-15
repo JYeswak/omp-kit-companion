@@ -199,6 +199,11 @@ if os.environ.get("OMP_KIT_SUITE_HERMETIC_ENABLE") != "1":
     # Generated harness paths, not caller authority.
     inherited["KITLIB_TMP_ROOT"] = str(archive / "var" / "agent-tmp")
     inherited["OMP_KIT_CASE_CWD"] = str(archive)
+    # HELPERWORKDIR1 ompkit-x0tjq: declare the scratch as the permitted work root in BOTH modes, not only the
+    # fenced one, so `runtime-adapter --workdir` allocates inside it instead of refusing a TMPDIR below the
+    # release tree and silently falling back to /tmp. The path must be canonical: validate_work_root refuses a
+    # work root reached through a symlink, and /var/folders is one on macOS (/var -> private/var).
+    inherited["OMP_KIT_TEST_WORK_ROOT"] = os.path.realpath(scratch)
     inherited["KITROOT"] = str(archive)  # as in the fenced mode: suites address the archive under test
     if (archive / "bunfig.toml").is_file():
         inherited["BUN_CONFIG_FILE"] = str(archive / "bunfig.toml")
