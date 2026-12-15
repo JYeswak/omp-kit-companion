@@ -109,7 +109,8 @@ test("LANDADMITCAP1: a v1 parent gate gets the caller's declared deadline, not t
 	const published = exactParentSetup(null, slowAdmissionParent());
 	const outcome = command(published.work, ["--exact-parent", published.reviewed, "--apply", "--yes"], published.hold, {
 		amDir: published.fakeBin,
-		gitEnv: { ...published.env, OMP_KIT_RELEASE_VERDICT: "", OMP_KIT_LAND_EXACT_GATE_DEADLINE_S: "60" },
+		// The fixture's land runs must not depend on the host's ambient free space; the floor stays on for real lands.
+		gitEnv: { ...published.env, OMP_KIT_RELEASE_VERDICT: "", OMP_KIT_DISK_FLOOR_PCT: "0", OMP_KIT_LAND_EXACT_GATE_DEADLINE_S: "60" },
 	});
 	expect(outcome.status, JSON.stringify(outcome.body)).toBe(0);
 	expect(remoteHead(published.work)).toBe(published.reviewed);
@@ -119,7 +120,7 @@ test("LANDADMITCAP1 plant: the same slow gate under a 15 s declared deadline sti
 	const refusedSetup = exactParentSetup(null, slowAdmissionParent());
 	const refused = command(refusedSetup.work, ["--exact-parent", refusedSetup.reviewed, "--apply", "--yes"], refusedSetup.hold, {
 		amDir: refusedSetup.fakeBin,
-		gitEnv: { ...refusedSetup.env, OMP_KIT_RELEASE_VERDICT: "", OMP_KIT_LAND_EXACT_GATE_DEADLINE_S: "15" },
+		gitEnv: { ...refusedSetup.env, OMP_KIT_RELEASE_VERDICT: "", OMP_KIT_DISK_FLOOR_PCT: "0", OMP_KIT_LAND_EXACT_GATE_DEADLINE_S: "15" },
 	});
 	expect(responseCode(refused.body)).toBe("LAND_PUBLICATION_REFUSED");
 	expect(JSON.stringify(refused.body.errors)).toContain("within the admission budget");
