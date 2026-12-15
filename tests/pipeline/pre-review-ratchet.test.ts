@@ -336,19 +336,24 @@ test("docs-only-planted: a candidate changing only tests, docs, rules-fleet, ski
 	// The planted box is the proof, so a box set without one is refused.
 	const unplanted = scenario(h, "do3", { "README.md": "base\n" }, { "docs/a.md": "a\n" });
 	expect(await mod.controlRedProblem(unplanted.ledger, h.env, acceptanceOf("true", false), 30)).toMatch(/^NO_PLANTED_BOX: /);
-	// EXACTREADME1: the root README exception is exact equality on a byte-safe path, and a deleted
-	// path is classified rather than filtered out. A spaced lookalike is product code.
-	const spaced = scenario(h, "do5", { "README.md": "base\n" }, { " README.md": "lookalike\n" });
-	expect(await mod.controlRedProblem(spaced.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
-	// README plus a deleted root product file is not documentation-only: the deletion keeps it product.
-	const deletedProduct = scenario(h, "do6", { "README.md": "base\n", "module.ts": "export {};\n" }, { "README.md": "updated\n", "module.ts": null });
-	expect(await mod.controlRedProblem(deletedProduct.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
-	// A deleted test is classified as test material but cannot be overlaid on the parent, so a
-	// product change whose only test change is that deletion still has no test path.
-	const deletedTest = scenario(h, "do7", { "README.md": "base\n", "src/p.ts": "p\n", "tests/p.test.ts": "export {};\n" }, { "src/p.ts": "p2\n", "tests/p.test.ts": null });
-	expect(await mod.controlRedProblem(deletedTest.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
-	expect(existsSync(join(deletedTest.parentDir, "tests/p.test.ts"))).toBe(true);
 	// One product path puts the candidate back on the parent proof: here no test path at all.
 	const mixed = scenario(h, "do4", { "README.md": "base\n" }, { "docs/a.md": "a\n", "Sources/X.swift": "x\n" });
 	expect(await mod.controlRedProblem(mixed.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
+}, fixtureDeadlineS(120) * 1000);
+
+test("readme-exact: a spaced lookalike and a deleted product path are not documentation-only, and a deleted test is not archived", async () => {
+	const h = await makeHarness();
+	// EXACTREADME1: the root README exception is exact equality on a byte-safe path. A file named
+	// " README.md" is product code; the old newline-split plus trim normalized it into README.md.
+	const spaced = scenario(h, "do5", { "README.md": "base\n" }, { " README.md": "lookalike\n" });
+	expect(await mod.controlRedProblem(spaced.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
+	// A deleted path is classified, not filtered out: README plus a deleted root product file is
+	// product, so the candidate cannot take the documentation-only route.
+	const deletedProduct = scenario(h, "do6", { "README.md": "base\n", "module.ts": "export {};\n" }, { "README.md": "updated\n", "module.ts": null });
+	expect(await mod.controlRedProblem(deletedProduct.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
+	// A deleted test is test material but cannot be overlaid on the parent, so a product change
+	// whose only test change is that deletion still has no test path.
+	const deletedTest = scenario(h, "do7", { "README.md": "base\n", "src/p.ts": "p\n", "tests/p.test.ts": "export {};\n" }, { "src/p.ts": "p2\n", "tests/p.test.ts": null });
+	expect(await mod.controlRedProblem(deletedTest.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
+	expect(existsSync(join(deletedTest.parentDir, "tests/p.test.ts"))).toBe(true);
 }, fixtureDeadlineS(120) * 1000);
