@@ -31,7 +31,8 @@ import threading
 import time
 from typing import Callable, Optional
 
-from disk_admission import admit_expected_bytes, admission_target, DiskAdmissionRefused, tracked_tree_bytes
+from disk_admission import (admit_expected_bytes, admission_target, DiskAdmissionRefused, reclaim_decision,
+                            tracked_tree_bytes)
 from kitlib_proc import safe_pid
 from kitlib_run import exec_current, run
 import kitlib_tmp
@@ -494,7 +495,42 @@ def installed_checks(root: Path, env: dict, source: Optional[tuple[Path, str]] =
 EXPORT_DIR = 'fresh-gate.export-test.' + '0' * 24 + '/archive'
 
 
-def export_tests(tests: list, env: dict, root: Path, export_source: Path, workers: int = 1) -> int:
+def bead_labels(message: Path, env: dict, db: Optional[Path] = None) -> list:
+    """The owning bead's labels, read from the `Bead: <id>` trailer; empty when there is none or it cannot read.
+
+    ADMITDEADLOCK1: only a storage-labelled bead may take the reclaim route below the floor, so this never
+    guesses - a missing bead, an unreadable tracker or a bead without labels yields no storage claim and the
+    ordinary refusal stands.
+    """
+    try:
+        text = message.read_text(errors='replace')
+    except OSError:
+        return []
+    match = re.search(r'^Bead: (\S+)$', text, re.MULTILINE)
+    if match is None:
+        return []
+    try:
+        command = ['br', 'show', match.group(1), '--json']
+        if db is not None:
+            command += ['--db', str(db)]
+        result = run(command, deadline_s=10, max_output_bytes=1 << 20, env=env)
+    except (OSError, ValueError):
+        return []
+    if result.rc != 0 or result.truncated:
+        return []
+    try:
+        document = json.loads(result.stdout)
+    except ValueError:
+        return []
+    row = document[0] if isinstance(document, list) and document else document
+    labels = row.get('labels') if isinstance(row, dict) else None
+    if isinstance(labels, str):
+        return [part for part in labels.split(',') if part]
+    return [str(label) for label in labels] if isinstance(labels, list) else []
+
+
+def export_tests(tests: list, env: dict, root: Path, export_source: Path, workers: int = 1,
+                 admission_labels: Optional[list] = None, admission_changed: Optional[list] = None) -> int:
     """Run each test file in an exact export of the judged index; return failures.
 
     workers > 1 (the `--tests affected` selection) runs each runner's files as one stage with that
@@ -516,7 +552,16 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
     if expected is None:
         raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
                                    'DISK_ADMISSION_REFUSED: the tracked tree of HEAD could not be measured; nothing was created')
-    admit_expected_bytes(admission_target(export_source), expected, env)
+    try:
+        admit_expected_bytes(admission_target(export_source), expected, env)
+    except DiskAdmissionRefused:
+        # ADMITDEADLOCK1 (ompkit-dtykh): below the floor, a storage-labelled reclaim change is admitted for its
+        # own export bytes instead of being refused by the gate it exists to relieve. Everything else keeps the
+        # refusal, whose line now names the two routes that would be accepted.
+        decision = reclaim_decision(admission_labels or [], admission_changed or [], expected)
+        print(decision['line'], flush=True)
+        if not decision['admitted']:
+            raise
     parent.mkdir(parents=True, exist_ok=True)
     return run_export_tests(tests, env, Path(_settle_owned(
         lambda: owned_tmp('commit-preflight-export', root=str(parent), owner_repo=str(export_source)))), root, workers)
@@ -957,13 +1002,17 @@ def main():
                 failures += 1
                 args.tests = []
                 print('UNJUDGED affected-tests: ' + str(error))
+        # ADMITDEADLOCK1: the bead's labels and the changed paths decide the reclaim route below the floor.
+        admission_changed = [str(path) for path in (args.files or [])]
+        admission_labels = bead_labels(message, env, root / '.beads' / 'beads.db') if message is not None else []
         if args.tests:
             run_count = 0
             try:
                 if checkout_name is not None and checkout_source is None:
                     raise RuntimeError('cannot prove the registered ovnfs source for export test scratch')
                 export_source = checkout_source[0] if checkout_source is not None else root
-                failures += export_tests(args.tests, env, root, export_source, workers)
+                failures += export_tests(args.tests, env, root, export_source, workers,
+                                         admission_labels=admission_labels, admission_changed=admission_changed)
                 run_count = len(args.tests)
             except DiskAdmissionRefused as error:
                 failures += 1

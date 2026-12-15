@@ -721,6 +721,22 @@ gate_elapsed=$(($(date +%s) - gate_t0))
 focus_budget=$((${PRE_PUSH_BUDGET_SECS:-55} - gate_elapsed - 15))
 [ "$focus_budget" -ge 15 ] || focus_budget=15
 printf 'push budget: %ss used before the focused stage; focused budget %ss\n' "$gate_elapsed" "${FRESH_GATE_TEST_BUDGET_SECS:-$focus_budget}"
+# PUSHVERDICTREUSE1 (ompkit-ey4i2.6, SDLC B13): an exact fresh-gate PASS already on the ledger is the same
+# decision this push would re-derive. The row binds commit, base, the changed-file set, the judge identity,
+# rc 0 and complete evidence, and PRE_PUSH_VERDICT_MAX_AGE_S bounds its age. Every other outcome falls
+# through to the gate below: this path can only skip work, never refuse a push. It is skipped when the caller
+# asked for the full suite inside the push, because that stage is not part of the reused decision.
+if [ "${PRE_PUSH_FULL_SUITE:-release}" != push ] && [ -n "${local_sha:-}" ] && [ -n "${base_ref:-}" ] &&
+	[ -f "$ledger_git/omp-kit/fresh-gate-runs.jsonl" ]; then
+	printf '%s\n' "$changed" >"$archive_root/changed-files"
+	reuse_judge=$(cd "$archive/scripts" && python3 -B suite-metrics.py identity --root "$archive" --scope focused </dev/null 2>/dev/null) || reuse_judge=
+	reuse_row=$(cd "$archive" && python3 scripts/fresh-gate-ledger.py reuse --ledger "$ledger_git/omp-kit/fresh-gate-runs.jsonl" --commit "$local_sha" --base "$base_ref" --judge "$reuse_judge" --files "$archive_root/changed-files" --max-age-s "${PRE_PUSH_VERDICT_MAX_AGE_S:-43200}" 2>/dev/null)
+	if [ -n "$reuse_judge" ] && [ -n "$reuse_row" ]; then
+		printf 'pre-push-gate: ADMIT %s: exact fresh-gate verdict reused (max age %ss) %s\n' \
+			"$local_sha" "${PRE_PUSH_VERDICT_MAX_AGE_S:-43200}" "$reuse_row"
+		exit 0
+	fi
+fi
 if [ -n "${base_ref:-}" ] && [ "$base_gate_changed" = 1 ]; then
 	printf '== fresh-gate role=base\n'
 	FRESH_GATE_TEST_BUDGET_SECS="${FRESH_GATE_TEST_BUDGET_SECS:-$focus_budget}" \

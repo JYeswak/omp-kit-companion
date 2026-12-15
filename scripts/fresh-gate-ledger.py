@@ -3,6 +3,77 @@
 import hashlib, json, math, os, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+def _reuse(argv):
+    """PUSHVERDICTREUSE1 (ompkit-ey4i2.6): the exact decision already recorded for this push.
+
+    A fresh-gate row is the receipt for one decision: this commit, against this base, over this changed-file
+    set, under this judge, with rc 0 and complete evidence. When every one of those matches and the row is
+    inside the age bound, re-running the heavy focused stage would re-derive a decision we already hold.
+    Anything else - a different field, an old row, an unreadable ledger - exits 1 so the caller runs the gate
+    as it does today. This reader never refuses a push; it can only skip work.
+    """
+    import argparse
+    parser = argparse.ArgumentParser(prog="fresh-gate-ledger.py reuse")
+    parser.add_argument("--ledger", required=True)
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--base", required=True)
+    parser.add_argument("--judge", required=True)
+    parser.add_argument("--files", required=True)
+    parser.add_argument("--max-age-s", type=float, required=True)
+    args = parser.parse_args(argv)
+    ledger = Path(args.ledger)
+    files = Path(args.files)
+    if not ledger.is_file() or not files.is_file() or args.max_age_s < 0:
+        return 1
+    want = sorted(path for path in files.read_text(errors="replace").splitlines() if path.strip())
+    now = time.time()
+    newest = None
+    for line in ledger.read_text(errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("version") != 2:
+            continue
+        if row.get("commit") != args.commit or row.get("base") != args.base:
+            continue
+        judge = row.get("judge")
+        if not isinstance(judge, dict) or judge.get("sha256") != args.judge:
+            continue
+        if sorted(row.get("selected_files") or []) != want:
+            continue
+        if row.get("rc") != 0:
+            continue
+        evidence = row.get("evidence")
+        if not isinstance(evidence, dict) or evidence.get("complete") is not True:
+            continue
+        try:
+            # The producer writes +00:00 (datetime.now(timezone.utc).isoformat()); a Z suffix is equally
+            # valid ISO-8601 and Python 3.9's fromisoformat rejects it, which would silently skip a good row.
+            ts = datetime.fromisoformat(str(row.get("ts")).replace("Z", "+00:00")).timestamp()
+        except (TypeError, ValueError):
+            continue
+        if now - ts > args.max_age_s:
+            continue
+        if newest is None or ts > newest[0]:
+            newest = (ts, row)
+    if newest is None:
+        return 1
+    ts, row = newest
+    print(json.dumps({"age_s": int(now - ts), "base": row.get("base"), "commit": row.get("commit"),
+                      "judge": args.judge, "tests_ran": row.get("tests_ran"), "ts": row.get("ts")},
+                     sort_keys=True))
+    return 0
+
+
+if len(sys.argv) > 1 and sys.argv[1] == "reuse":
+    sys.exit(_reuse(sys.argv[2:]))
+
 rows_path = Path(os.environ["METRICS"]) if os.environ["METRICS"] else None
 rows = json.loads(rows_path.read_text()) if rows_path and rows_path.is_file() else []
 declared_path = Path(os.environ["DECLARED"]) if os.environ["DECLARED"] else None
