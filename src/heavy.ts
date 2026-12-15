@@ -539,22 +539,33 @@ async function removeLockedPath(path: string, before: LockOwner, seam: ReclaimSe
 	});
 }
 
+function inspectUnreadableLock(path: string, before: { dev: number; ino: number }): LockVerdict {
+	try {
+		const current = lstatSync(path);
+		// A different inode is a new lock, not evidence about the one whose owner read failed.
+		return current.dev === before.dev && current.ino === before.ino ? "unowned" : "owned";
+	} catch (error) {
+		return errorCode(error) === "ENOENT" ? "absent" : "unowned";
+	}
+}
+
 /** Classifies a held lock, reclaiming only what incarnation proves dead. An empty or unreadable lock
- * has no provable holder: it is `unowned`, never reclaimed on age (age is not proof a writer is gone). */
+ * that still exists has no provable holder: it is `unowned`, never reclaimed on age. A holder that
+ * releases during inspection is normal contention; the acquisition loop must try again. */
 export async function reclaimStaleLock(path: string, seam: ReclaimSeam = {}): Promise<LockVerdict> {
 	let info;
-	try { info = lstatSync(path); } catch { return "absent"; }
+	try { info = lstatSync(path); } catch (error) { return errorCode(error) === "ENOENT" ? "absent" : "unowned"; }
 	if (info.isSymbolicLink()) return "unowned";
 	const owner = readLockOwner(path);
 	if (owner) {
 		if (!isDead(await probeIncarnation({ pid: owner.pid, start: owner.process_start }))) return "owned";
 		return removeLockedPath(path, owner, seam);
 	}
-	if (!info.isDirectory()) return "unowned";
+	if (!info.isDirectory()) return inspectUnreadableLock(path, info);
 	let entries: string[];
-	try { entries = readdirSync(path); } catch { return "unowned"; }
+	try { entries = readdirSync(path); } catch { return inspectUnreadableLock(path, info); }
 	const names = stagedOwnerNames(entries);
-	if (names === null) return "unowned";
+	if (names === null) return inspectUnreadableLock(path, info);
 	return reclaimStagedOwners(path, names, seam);
 }
 

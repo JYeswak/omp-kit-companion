@@ -69,6 +69,45 @@ test.concurrent("HEAVYLOCK1: an empty mutex is kept and reported, never reclaime
 	expect(existsSync(mutex)).toBe(true);
 }, fixtureDeadlineS() * 1000);
 
+test("SLOTLEASE1: an owner releasing during lock inspection is not an unowned mutex", async () => {
+	const root = fixture();
+	// Isolate the filesystem interleave to this subprocess. Only the first lstat of the test lock
+	// releases it; the classifier observes the actual file or directory on every subsequent lookup.
+	const program = `
+		import { mock } from "bun:test";
+		import * as fs from "node:fs";
+		const root = process.argv[1];
+		const file = root + "/file", dir = root + "/dir", replaced = root + "/replaced";
+		const owner = JSON.stringify({ pid: process.pid, process_start: "fixture" });
+		fs.writeFileSync(file, owner);
+		fs.mkdirSync(dir);
+		fs.writeFileSync(dir + "/owner.json", owner);
+		fs.writeFileSync(replaced, owner);
+		fs.writeFileSync(replaced + ".next", "unreadable owner");
+		const original = fs.lstatSync;
+		const pending = new Set([file, dir, replaced]);
+		mock.module("node:fs", () => ({ ...fs, lstatSync(path, ...args) {
+			const stat = original(path, ...args);
+			if (pending.delete(path)) {
+				if (path === dir) { fs.unlinkSync(path + "/owner.json"); fs.rmdirSync(path); }
+				else if (path === replaced) fs.renameSync(replaced + ".next", replaced);
+				else fs.unlinkSync(path);
+			}
+			return stat;
+		} }));
+		// Import after installing this process's deterministic filesystem interleave.
+		const { reclaimStaleLock } = await import("./src/heavy.ts");
+		console.log(JSON.stringify({ file: await reclaimStaleLock(file), dir: await reclaimStaleLock(dir),
+			replacement: await reclaimStaleLock(replaced), stable: await reclaimStaleLock(replaced),
+			remaining: fs.readFileSync(replaced, "utf8") }));
+	`;
+	const result = await run([process.execPath, "-e", program, root], { cwd: process.cwd(), deadline_s: fixtureDeadlineS(5) });
+	expect(result.rc, new TextDecoder().decode(result.stderr)).toBe(0);
+	expect(JSON.parse(new TextDecoder().decode(result.stdout))).toEqual({
+		file: "absent", dir: "absent", replacement: "owned", stable: "unowned", remaining: "unreadable owner",
+	});
+}, fixtureDeadlineS() * 1000);
+
 test("HEAVYLOCK1: a reclaim cannot remove a holder that linked in behind it", async () => {
 	const root = fixture();
 	const load = join(root, "state", "omp-kit", "load");
