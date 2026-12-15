@@ -2,7 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exactParentRun, exactParentSetup, expectUnpublished } from "./land-exact-parent.helpers.ts";
-import { exactParentCandidateGate as currentGate } from "../../src/land.ts";
+import { exactParentCandidateGate as currentGate, parentGateDeadlineMs } from "../../src/land.ts";
 import { command, LAND_DEFAULT_TIMEOUT_MS, remoteHead, responseCode, scratch } from "./private-index-land.helpers.ts";
 
 setDefaultTimeout(LAND_DEFAULT_TIMEOUT_MS);
@@ -98,29 +98,37 @@ test("bounded-admission refuses a required guard that never completes without op
 	expect(readFileSync(setup.calls, "utf8")).toBe("");
 });
 
-// A gate just over the 30 s policy-read cap. Each case stays under the per-test budget; together they prove
-// both directions (the declared deadline is honoured, and a shorter one still refuses).
-const slowAdmissionParent = () => admissionParent([
-	"sleep 31",
+// A gate that outlives the old 30 s cap is covered by parentGateDeadlineMs below without sleeping past
+// the hosted per-test budget; the end-to-end cases use short gates to prove the deadline reaches the child.
+const shortGateParent = (sleepSeconds: number) => admissionParent([
+	`sleep ${sleepSeconds}`,
 	"printf 'FRESH-GATE: ADMISSION PASS commit=%s base=%s\\n' \"$3\" \"$5\"",
 ].join("\n"));
 
 test("LANDADMITCAP1: a v1 parent gate gets the caller's declared deadline, not the 30 s policy-read cap", () => {
-	const published = exactParentSetup(null, slowAdmissionParent());
+	// The regression: the old code used min(30 s, requested). A 60 s call is 60 s, not 30 s.
+	expect(parentGateDeadlineMs(60)).toBe(60_000);
+	expect(parentGateDeadlineMs(60)).toBeGreaterThan(30_000);
+	expect(parentGateDeadlineMs(undefined)).toBe(2_400_000);
+	expect(parentGateDeadlineMs(0)).toBe(2_400_000);
+	expect(parentGateDeadlineMs(99999)).toBe(7_200_000);
+
+	// End to end: a 3 s gate under a 10 s declared deadline publishes.
+	const published = exactParentSetup(null, shortGateParent(3));
 	const outcome = command(published.work, ["--exact-parent", published.reviewed, "--apply", "--yes"], published.hold, {
 		amDir: published.fakeBin,
 		// The fixture's land runs must not depend on the host's ambient free space; the floor stays on for real lands.
-		gitEnv: { ...published.env, OMP_KIT_RELEASE_VERDICT: "", OMP_KIT_DISK_FLOOR_PCT: "0", OMP_KIT_LAND_EXACT_GATE_DEADLINE_S: "60" },
+		gitEnv: { ...published.env, OMP_KIT_RELEASE_VERDICT: "", OMP_KIT_DISK_FLOOR_PCT: "0", OMP_KIT_LAND_EXACT_GATE_DEADLINE_S: "10" },
 	});
 	expect(outcome.status, JSON.stringify(outcome.body)).toBe(0);
 	expect(remoteHead(published.work)).toBe(published.reviewed);
 });
 
-test("LANDADMITCAP1 plant: the same slow gate under a 15 s declared deadline still refuses on the budget", () => {
-	const refusedSetup = exactParentSetup(null, slowAdmissionParent());
+test("LANDADMITCAP1 plant: the same gate under a 2 s declared deadline still refuses on the budget", () => {
+	const refusedSetup = exactParentSetup(null, shortGateParent(8));
 	const refused = command(refusedSetup.work, ["--exact-parent", refusedSetup.reviewed, "--apply", "--yes"], refusedSetup.hold, {
 		amDir: refusedSetup.fakeBin,
-		gitEnv: { ...refusedSetup.env, OMP_KIT_RELEASE_VERDICT: "", OMP_KIT_DISK_FLOOR_PCT: "0", OMP_KIT_LAND_EXACT_GATE_DEADLINE_S: "15" },
+		gitEnv: { ...refusedSetup.env, OMP_KIT_RELEASE_VERDICT: "", OMP_KIT_DISK_FLOOR_PCT: "0", OMP_KIT_LAND_EXACT_GATE_DEADLINE_S: "2" },
 	});
 	expect(responseCode(refused.body)).toBe("LAND_PUBLICATION_REFUSED");
 	expect(JSON.stringify(refused.body.errors)).toContain("within the admission budget");
