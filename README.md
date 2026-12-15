@@ -233,13 +233,21 @@ exemption. See [commit import hooks](docs/commit-imports.md) for activation and 
 Launchd/systemd: `omp-watch`; every 60 s: `scratch-pressure`,
 `load-watch`, `ci-poller`, `fleet-flush`, `imessage-bridge`; 300 s:
 `kit-update`, `close-pass`; hourly: `claude-save`, [`am-retain`](docs/service-contract.md#agent-mail-retention),
-`session-retain`, `cache-retain`, `autocut`; 6 h: `scratch-reaper`,
+`session-retain`, `cache-retain`, `autocut`, `release`; 6 h: `scratch-reaper`,
 `fleet-lessons`, `tool-update`; daily: `cc-compress`, `cc-retain`, `skill-mine`, `imessage-brief`, `loop-close`; weekly: `gate-rationalize`; daemon: `cc`.
 Install previews a diff first, keeps a backup, and retires installed definitions.
 
 Configure `loop-close` with `loopClose.repo` in `fleet-watch.json` (or `LOOP_CLOSE_REPO`).
 The job appends tracker notes without changing existing descriptions. New refusal
 codes appear in its run receipt; it sends no notifications.
+
+Configure `release` with a `release` key in `fleet-watch.json`: the kit's own
+`service run release` command (`argv`, `cwd`) plus the target `repo`, optional
+`prefix`/`maxCandidates` and the six command templates (`plan.green`, `plan.released`,
+`plan.version`, `plan.qualify`, `plan.sign`, `plan.publish`). The job runs the release
+controller under the single-issuer release lease, so a second issuer (a later tick or a
+hand run) refuses `RELEASE_LEASE_HELD` instead of cutting twice. It is load-gate exempt:
+a release issues on an active fleet, not a quiet window.
 
 `loop-close` reports quiet refusal codes in `quietCodes`, with a finding if the
 ledger was unavailable or truncated. Inactivity is diagnostic only: the job
