@@ -2675,7 +2675,7 @@ type ExactLandAttemptTiming = Partial<Record<
 
 type ExactLandTiming = { total: number; tip_lock: number; tip_lock_held: number; attempts: ExactLandAttemptTiming[] };
 
-function parentAdmission(repo: string, base: string, startedAt: number): {
+export function parentAdmission(repo: string, base: string, startedAt: number): {
 	deadlineAt?: number; readable: boolean; timing?: ExactLandAttemptTiming;
 } {
 	const limit = startedAt + LAND_ADMISSION_LIMIT_MS;
@@ -2691,13 +2691,22 @@ function parentAdmission(repo: string, base: string, startedAt: number): {
 		return { readable: !entry.interrupted && entry.code === 0 && entry.out.trim() === "" && performance.now() < limit };
 	}
 	if (!new TextDecoder().decode(result.stdout).split("\n").includes(LAND_ADMISSION_V1)) return { readable: true };
-	const requested = Number(process.env[LAND_EXACT_GATE_DEADLINE_ENV]);
-	// LANDADMITCAP1 (ompkit-wib7m): a parent gate that advertises land-admission v1 declares the bounded
-	// admission contract, so the caller's deadline is the gate's budget. LAND_ADMISSION_LIMIT_MS above is
-	// only the read budget for the policy line; capping the gate itself at it made an approved commit
-	// unlandable whenever the host was busy enough for the parent gate to need more than 30 s.
-	const requestedS = Number.isSafeInteger(requested) && requested > 0 ? Math.min(7200, requested) : 2400;
-	return { readable: true, deadlineAt: startedAt + requestedS * 1000 };
+	const requestedRaw = process.env[LAND_EXACT_GATE_DEADLINE_ENV];
+	const requested = requestedRaw === undefined || requestedRaw.trim() === "" ? undefined : Number(requestedRaw);
+	return { readable: true, deadlineAt: startedAt + parentGateDeadlineMs(requested) };
+}
+
+/**
+ * LANDADMITCAP1 (ompkit-wib7m): the budget in milliseconds for a parent gate that advertises
+ * `# omp-kit land-admission v1`, from the caller's declared `OMP_KIT_LAND_EXACT_GATE_DEADLINE_S`.
+ * Default 2400 s, capped at 7200 s. The 30 s LAND_ADMISSION_LIMIT_MS in parentAdmission() only bounds
+ * reading the policy line; capping the gate itself at it made an approved commit unlandable on a host
+ * busy enough to need more than 30 s.
+ */
+export function parentGateDeadlineMs(requestedSeconds: number | undefined): number {
+	const seconds = requestedSeconds !== undefined && Number.isSafeInteger(requestedSeconds) && requestedSeconds > 0
+		? Math.min(7200, requestedSeconds) : 2400;
+	return seconds * 1000;
 }
 
 type AdmissionTimeout = { step: "parent_policy" | "parent_export" } | {
