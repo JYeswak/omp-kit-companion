@@ -4,6 +4,35 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.203] - 2026-12-15
+
+### Changed
+
+- A scratch release that cannot take the users lock no longer claims a `scratch use` holds the
+  directory. A typed refusal such as `users-lock-refused:PERMISSIVE_MODE` now says it is not
+  contention, that retrying `--now` fails the same way, and that a refused state directory needs
+  `chmod 700`; the lock's own security check is unchanged.
+- `tests/cli/scratch-mount-admit.test.ts` pins its own private lock state root, so a host whose
+  `~/.local/state` is group-readable no longer turns that file red. That image-dependent mode is
+  what made it fail on the Ubuntu runner and pass on a Mac.
+- The Linux suite worker now reserves storage before a second copy is written: the receiver holds its nonce lease through publication, measures physical free on the pinned destination under the device lock, and returns typed `HEADROOM_LOST` without writing on pressure, while the coordinator offers zero payload bytes on an ambiguous refusal and routes a typed one at most once. `suite-worker-setup.sh --stage-storage` stages and verifies the opt-in receiver closure on one explicit root worker.
+- A failing selftest in the push gate's affected-test check is reported as RED with its assertion, instead of crashing the gate.
+- fix(writewatch): top reads the bounded journal, and an empty window from a degraded collector is not green (WATCHTOPLIVE1 ompkit-o721n)
+- writewatch top read only the legacy daily TSVs, so during the storage incident it printed 0.000 GB / 0 paths and exited 0 while the census counted 326,306 observations. top now reads the same bounded reader as census, names its source and row count, and returns 2 with TOP_COVERAGE_UNKNOWN when the window is empty but collector coverage is not ADVISORY. Live: 363,758 rows read, 21.8 GB named under ~/.local/state.
+- Second slice (AmberHeron #149768): `top` excludes rows dated more than 300 s ahead - the emitter strips the zone, so another offset reads them as future - counts and prints the exclusion, and surfaces the collector's `omitted` / `evicted_bytes` counters and gaps on the same screen as the held bytes. Live: 360,894 rows, coverage DEGRADED, 407 omitted, 25.16 MB evicted.
+- Third slice (AmberHeron #149795): a quiet window now requires the observed span to reach the requested window. ADVISORY with the collector started 2 s ago and 24 h asked returns rc 2 TOP_INTERVAL_UNPROVEN instead of "known empty"; rows are still printed as real partial evidence; an unreadable start time is an unreadable span, never a quiet window.
+- Fourth slice: `tests/cli/watchtop.test.ts` runs `bounded_top` against a stubbed reader so all three defects have a case - the bounded row is named, the legacy-only reader dispatches nowhere, a fresh heartbeat over a long window is rc 2 `TOP_INTERVAL_UNPROVEN`, a degraded empty window is rc 2 `TOP_COVERAGE_UNKNOWN`, and a covered ADVISORY window is rc 0.
+
+### Fixed
+
+- `converge --ours PATH` / `--theirs PATH` now resolve a `DIRTY_OVERLAP`, not only a content conflict. The documented owner route previously could not clear the one class that makes a shared canonical checkout unlandable: `converge` named the path as a dirty overlap and then refused the decision about that same path with `RESOLUTION_UNUSED`.
+- Three sites were fixed together. `planBetween` rejected any resolution when the state was `AHEAD` or `FAST_FORWARD`, and a fast-forward still carries a dirty overlap whenever origin changed a path the worktree holds dirty; only `AHEAD` has nothing to resolve, so the blanket guard now names `AHEAD`. `resolveConflicts` rejected a path outside the content-conflict set while the worktree pass that classifies `DIRTY_OVERLAP` never read resolutions; the unused decision now runs once at the end of that pass, over what both stages consumed. `applyConverge`'s pre-write race recheck compares the worktree against `c.old`, which a dirty overlap by definition does not match, so an authorised write would have been skipped; only a path the owner resolved by name skips that recheck.
+- The merge commit still carries origin's side, because that is the change being merged: `theirs` also overwrites the uncommitted worktree bytes, `ours` keeps them as an edit on top, and the commit body records `path=ours|theirs` as the audit trail. `tests/cli/converge.test.ts` gains four cases — fast-forward `theirs`, fast-forward `ours`, diverged `theirs`, and the unchanged `RESOLUTION_UNUSED` refusal for a path no stage consumed — measured at 73 pass 0 fail for the whole file.
+- This does not make `converge --push` safe on the canonical repo (`ompkit-fcyqp`) and does not reconcile a divergent main; both remain owner decisions.
+- `writewatch census` now runs from an installed release. The subcommand shipped in every release while the producer-class registry it reads did not: `scripts/writewatch.py:552` resolves the registry beside itself and `:774` makes it the default for every `census`, but `scripts/package-release.ts` listed the script and not the registry. On the installed 0.2.202 that was `writewatch census 24 --json` -> rc 1, `[Errno 2] No such file or directory: .../scripts/writewatch-producers.json`. The checkout was unaffected (rc 4, `OVER_BUDGET`), so the code worked and only the artifact was incomplete.
+- That mattered past one verb: every operational step is supposed to run through the project's own installed CLI, and no schedule could consume the storage budget verdict from the CLI a seat actually runs while the artifact could not start the subcommand.
+- `tests/cli/package-release.test.ts` now asserts the artifact works rather than that a filename is listed. The registry must be present and byte-identical to the archived tree, and the staged `census` must classify a recorded event into its named class - not merely exit 0, since a registry with an empty class list loads cleanly and reports OK over an empty window.
+
 ## [0.2.202] - 2026-12-15
 
 ### Added
