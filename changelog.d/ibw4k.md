@@ -1,0 +1,1 @@
+- The affected-tests gate again reports a failed selftest as RED instead of crashing with `AttributeError: 'Namespace' object has no attribute 'failure_context'`; pristine main's `tests/kit-gate/affected_gate_test.py` passes (14 pass, 0 fail) and commit preflight no longer refuses every commit.
