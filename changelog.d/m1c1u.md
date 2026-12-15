@@ -1,0 +1,1 @@
+- `omp-kit heavy` retries admission if another job releases the queue lock while it is being checked. An unreadable lock that remains in place still refuses admission.
