@@ -454,7 +454,9 @@ test("VERIFYDEPS1 pnpm store: provisioning pins --store-dir to the user store, n
 	mkdirSync(fakeBin, { recursive: true });
 	const argvLog = join(base, "verifydeps-pnpm-argv.log");
 	const fakeStore = join(base, "verifydeps-user-store");
-	writeFileSync(join(fakeBin, "pnpm"), '#!/bin/sh\nif [ "$1" = "store" ] && [ "$2" = "path" ]; then printf "%s" "$VD_FAKE_STORE"; exit 0; fi\ncase " $* " in *" --store-dir "*) ;; *) mkdir -p .pnpm-store ;; esac\nprintf "%s" "$*" >> "$VD_ARGV_LOG"\nprintf "\\n" >> "$VD_ARGV_LOG"\nexit 0\n');
+	// It also materializes the one package the lock pins, as a real install would: since EXPORTCFSENV1 an exit-0
+	// install whose closure is absent leaves the box UNVERIFIED (tests/cli/export-closure.test.ts).
+	writeFileSync(join(fakeBin, "pnpm"), '#!/bin/sh\nif [ "$1" = "store" ] && [ "$2" = "path" ]; then printf "%s" "$VD_FAKE_STORE"; exit 0; fi\ncase " $* " in *" --store-dir "*) ;; *) mkdir -p .pnpm-store ;; esac\nprintf "%s" "$*" >> "$VD_ARGV_LOG"\nprintf "\\n" >> "$VD_ARGV_LOG"\nmkdir -p node_modules && cp -R vendor/greet node_modules/greet-local\nexit 0\n');
 	chmodSync(join(fakeBin, "pnpm"), 0o755);
 	const br = fakeBr(inReview("- [ ] [a] [build] `node -e \"process.exit(0)\"` -> rc 0"));
 	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, PATH: `${fakeBin}${delimiter}${br.env.PATH}`, VD_FAKE_STORE: fakeStore, VD_ARGV_LOG: argvLog }, dryRun: true });
