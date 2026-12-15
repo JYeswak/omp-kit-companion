@@ -240,9 +240,13 @@ def box_grammar_argv() -> tuple[list[str], dict[str, str]]:
     return [bun, str(BOX_LINT)], {}
 
 
-def box_verdicts(items: list[dict]) -> list[dict]:
-    """One box-lint.ts run over items ({id, acceptance, baseline}); rows in order."""
+def box_verdicts(items: list[dict], *, admission: bool = False) -> list[dict]:
+    """One box-lint.ts run over items ({id, acceptance, baseline}); rows in order.
+    admission=True moves conveyor admission refusals (control/planted roles, live
+    boxes) from advisory into refused (new) or legacy (unchanged), per BOXLINTADMIT1."""
     argv, extra = box_grammar_argv()
+    if admission:
+        argv = [*argv, "--admission"]
     try:
         result = kitlib_run.run(
             argv, deadline_s=BOX_LINT_TIMEOUT_S,
@@ -300,6 +304,31 @@ def replayable_findings(
             f"verify cannot replay (reported, not refused): "
             + " ; ".join(f["detail"] for f in legacy))
     return failures, notices
+
+
+ADMISSION_CHECK = "r-verify-admissible"
+
+
+def admission_findings(bead: dict, baseline: str | None) -> list[str]:
+    """BEADLINTONE1 (ompkit-ey4i2.1): the conveyor's admission grammar at the write.
+
+    Creates, acceptance edits and review entry judge the proposed acceptance with the same
+    box-lint --admission call the conveyor's needs-spec gate uses: every non-[v] box needs a
+    replayable command and outcome, one control: box and one planted: box (live boxes runnable).
+    `baseline` is the stored acceptance an update replaces (None on create and on review entry,
+    so a malformed stored acceptance cannot enter review). Each refused finding names its box
+    and carries a corrected shape derived from the author's own box (box-lint correctedShape).
+    """
+    row = box_verdicts([{"id": bead.get("id") or "<new>",
+                         "acceptance": bead.get("acceptance_criteria") or "",
+                         "baseline": baseline}], admission=True)[0]
+    refused = [finding for finding in (row.get("refused") or []) if finding.get("reason") != "assertion-like-suffix"]
+    if not refused:
+        return []
+    return [
+        f"{ADMISSION_CHECK}:ACCEPTANCE_NOT_ADMISSIBLE "
+        + " ; ".join(finding["detail"] for finding in refused)
+    ]
 
 
 def replayable_claim_refusal(bead: dict) -> list[str]:

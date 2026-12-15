@@ -27,7 +27,7 @@ import type { StopOutcome } from "./pipeline-andon.ts";
 import { machineBounds } from "./kitlib/machine.ts";
 import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { commandOf, expectedOf, judge, parseBoxes, unreplayableReason } from "./verify.ts";
+import { commandOf, expectedOf, judge, parseBoxes, replayExpectation, unreplayableReason } from "./verify.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, PacketError } from "./bead-packet.ts";
 import type { BeadPacketInput, PacketRole } from "./bead-packet.ts";
 import type { ParsedCommand } from "./cli.ts";
@@ -2387,6 +2387,8 @@ export interface AcceptanceBox {
 	expected: string;
 	/** `control` or `planted`, from the box text's leading word; absent for other boxes. A planted box may be a failing parent run (rc 1) or a passing mutation test (rc 0). */
 	role?: "control" | "planted";
+	/** The box's own body text (BEADLINTONE1), kept so a refusal can print a corrected box in the author's words. */
+	body?: string;
 }
 
 export interface BeadAcceptance {
@@ -2467,7 +2469,7 @@ export function parseAcceptanceBoxes(text: string): { boxes: AcceptanceBox[]; li
 			continue;
 		}
 		const word = HOUSE_ROLE_WORD.exec(box.body)?.[1]?.toLowerCase();
-		const parsed: AcceptanceBox = { label, cmd, expected };
+		const parsed: AcceptanceBox = { label, cmd, expected, body: box.body };
 		if (word === "control" || word === "planted") parsed.role = word;
 		boxes.push(parsed);
 	}
@@ -2749,7 +2751,9 @@ export function admissibility(fields: BeadFields): { ok: true } | { ok: false; r
 		if ((fields.liveBoxes ?? []).length === 0) return { ok: false, reason: "live acceptance box: the driver cannot furnish live proof" };
 	}
 	if (!fields.acceptance.boxes.some((box) => box.role === "control")) {
-		return { ok: false, reason: "no control box: write `control:` as the leading word of one acceptance box (it is judged by its stated rc)" };
+		const corrected = admissionCorrection(fields.acceptance.boxes, "no control box");
+		return { ok: false, reason: "no control box: write `control:` as the leading word of one acceptance box (it is judged by its stated rc)"
+			+ (corrected === null ? "" : `; corrected shape: ${corrected}`) };
 	}
 	if (!fields.acceptance.boxes.some((box) => box.role === "planted")) {
 		return { ok: false, reason: "no planted box: write `planted:` as the leading word of one acceptance box (it is judged by its stated rc)" };
@@ -2764,6 +2768,27 @@ export function admissibility(fields: BeadFields): { ok: true } | { ok: false; r
 	return { ok: true };
 }
 
+
+const ADMISSION_LETTERS = "abcdefghijklmnopqrstuvwxyz".split("");
+
+/**
+ * BEADLINTONE1 (ompkit-ey4i2.1): the corrected box a `no control box` refusal prints, relabelled from the
+ * author's own replayable box, never a synthesised command. A missing planted negative is never invented here:
+ * only the author can state the failing case the change catches.
+ */
+export function admissionCorrection(boxes: readonly AcceptanceBox[], reason: string): string | null {
+	if (!/no control box/i.test(reason)) return null;
+	const used = new Set(boxes.map((box) => box.label));
+	const free = ADMISSION_LETTERS.find((letter) => !used.has(letter));
+	if (free === undefined) return null;
+	const source = boxes.find((box) => box.role !== "planted" && typeof box.body === "string");
+	if (source === undefined || source.body === undefined) return null;
+	const body = source.body.replace(HOUSE_ROLE_WORD, "").trim();
+	if (body === "") return null;
+	const line = `- [ ] [${free}] [build] control: ${body}`;
+	const candidate = parseBoxes(line)[0];
+	return candidate !== undefined && replayExpectation(candidate).reason === null ? line : null;
+}
 
 /** Parent defaults to the repo's current origin/main; the driver never invents one. */
 export async function resolveParent(env: Env, repo: string, timeoutS: number): Promise<string> {
