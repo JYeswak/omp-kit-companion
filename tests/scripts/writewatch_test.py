@@ -345,7 +345,10 @@ def check_producer_and_readers(root: Path) -> None:
         raise AssertionError("an invalid pattern was accepted")
     client = run([sys.executable, "-B", str(SCRIPTS / "writewatch.py"), "--state", str(legacy), "top", "1", "3"],
                  deadline_s=10, stdin=b"")
-    assert client.rc == 0 and b"distinct paths" in client.stdout, client
+    # A legacy-only state has no coverage receipt, so an empty window is not a
+    # quiet window: the reader must name the unknown coverage and exit nonzero
+    # while still proving it read the legacy rows.
+    assert client.rc == 2 and b"TOP_COVERAGE_UNKNOWN" in client.stdout and b"3 rows read" in client.stdout, client
     foreign = root / "foreign"
     foreign.mkdir()
     foreign.chmod(0o755)

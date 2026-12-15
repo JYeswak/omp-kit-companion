@@ -34,6 +34,7 @@ SLOTS = 8
 CHUNK = 65536
 MAX_RECORD = 16384
 HEARTBEAT_S = 5
+FUTURE_SKEW_S = 300.0  # rows dated further ahead than this are clock skew, not activity
 STALE_S = 30
 WATCHED = {b"Created", b"Updated", b"Removed", b"Renamed"}
 GAP_FLAGS = {b"Overflow", b"UserDropped", b"KernelDropped", b"MustScanSubDirs", b"RootChanged", b"EventIdsWrapped"}
@@ -508,8 +509,99 @@ def read_lines(root: Path, matcher: "re.Pattern[str] | None", limit: int, days: 
     return shown, skipped
 
 
+def bounded_top(hours: float, depth: int, root: Path | None = None, legacy: Path | None = None) -> int:
+    """Bytes every observed path held at its last event, from the SAME bounded reader as census.
+
+    WATCHTOPLIVE1 (ompkit-o721n): this used to read only the two legacy daily TSVs, so on a live bounded
+    journal it printed `0.000 GB ... 0 distinct paths` and exited 0 while the census counted 326,306
+    observations - a pressure owner saw a green zero. Now the held-at-last-observation rows come from
+    observed_rows, which spans the bounded slots and the legacy TSVs, and the source is named. A journal whose
+    history has rolled over or cannot be read is reported as UNKNOWN with a nonzero exit, never as a zero that
+    reads healthy; a genuinely quiet window stays rc 0 and says it is known empty.
+    """
+    root = root if root is not None else Path(os.path.expanduser("~/.local/state/writewatch")) / "bounded-v1"
+    legacy = legacy if legacy is not None else root.parent
+    now = time.time()
+    window = hours * 3600
+    held: dict[str, tuple[float, int]] = {}
+    rows = 0
+    future = 0
+    for when, size, path in observed_rows(root, max(1, int(hours // 24) + 1), legacy):
+        rows += 1
+        # The emitter strips the zone, so a consumer in another offset reads the same row as hours in the
+        # future and `now - when` is negative - which a window check happily includes (AmberHeron #149768
+        # measured 0 s old in Denver, 7 h in UTC, 3 h future in Honolulu). Exclude anything beyond a small
+        # skew and count it, so a window cannot be inflated by a clock the producer never sent.
+        if when - now > FUTURE_SKEW_S:
+            future += 1
+            continue
+        if now - when > window:
+            continue
+        if path not in held or when > held[path][0]:
+            held[path] = (when, size)
+    status = coverage(root, _utc())
+    state = str(status.get("state") or "UNKNOWN")
+    # A fresh heartbeat is not a covered window. ADVISORY only says "no gap since this collector started", so a
+    # collector two seconds old asked for 24 h answers "nothing happened" about 23:59:58 it never saw
+    # (AmberHeron #149795). A quiet claim needs the observed interval to span the requested window.
+    started_raw = status.get("started")
+    started = None
+    if isinstance(started_raw, str):
+        try:
+            started = dt.datetime.fromisoformat(started_raw.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            started = None
+    covered = None if started is None else max(0.0, now - started)
+    unproven = covered is None or covered < window
+    grouped: dict[str, int] = {}
+    for path, (_when, size) in held.items():
+        key = "/".join(path.split("/")[:depth])
+        grouped[key] = grouped.get(key, 0) + size
+    print(f"observed writes in the last {hours:g} h: bytes each path held at its last event, grouped to depth {depth}")
+    print(f"source: bounded journal slots + legacy daily TSVs ({rows} rows read); collector coverage {state}")
+    if future:
+        print(f"excluded {future} future-dated row(s) beyond {FUTURE_SKEW_S:g} s: the emitter strips the zone, so "
+              f"a consumer in another offset sees them as future")
+    for field in ("omitted", "evicted_bytes"):
+        value = status.get(field)
+        if isinstance(value, int) and value > 0:
+            print(f"collector {field}: {value}")
+    for gap in (status.get("gaps") or []):
+        print(f"collector gap: {gap}")
+    gone = sum(1 for _w, size in held.values() if size == -1)
+    for key, size in sorted(grouped.items(), key=lambda item: -item[1])[:30]:
+        print(f"{size / 1e9:9.3f} GB {key}")
+    total = sum(grouped.values()) / 1e9
+    if not held:
+        print(f"0.000 GB total held by 0 distinct paths; {gone} gone at their last event")
+        if state != "ADVISORY":
+            print(f"TOP_COVERAGE_UNKNOWN: collector coverage is {state}, so an empty window is not a quiet window")
+            return 2
+        if unproven:
+            span = "an unreadable span" if covered is None else f"{covered:g} s"
+            print(f"TOP_INTERVAL_UNPROVEN: collector coverage is ADVISORY but its observed span is {span} of the "
+                  f"{hours:g} h asked, so an empty window is not a quiet window")
+            return 2
+        print(f"known empty: collector coverage is ADVISORY over the whole {hours:g} h window, so it genuinely "
+              f"observed no writes")
+        return 0
+    print(f"{total:.3f} GB total held by {len(held)} distinct paths; {gone} gone at their last event")
+    if unproven:
+        span = "an unreadable span" if covered is None else f"{covered:g} s"
+        print(f"TOP_INTERVAL_UNPROVEN: collector has observed {span} of the {hours:g} h asked; the bytes above "
+              f"are real partial evidence, not a complete window")
+        return 2
+    print("A lost path's earlier bytes are not subtracted; use `coverage` for collector gaps.")
+    return 0
+
+
 def legacy_top(hours: float, depth: int, base: Path | None = None) -> int:
-    """Bytes every observed path held at its last event, newest event per path, last `hours`."""
+    """DEPRECATED, dated evidence only: the two legacy daily TSVs, ignoring the bounded journal.
+
+    WATCHTOPLIVE1 keeps this reachable so an old receipt can be reproduced, but nothing dispatches to it: the
+    `top` command runs bounded_top() above, and this output is labelled with its source so it cannot be mistaken for
+    the live census.
+    """
     day = _utc().date()
     held: dict[str, tuple[float, int]] = {}
     base = base if base is not None else Path(os.path.expanduser("~/.local/state/writewatch"))
@@ -801,7 +893,7 @@ def main() -> int:
         return {"OK": 0, "UNDECLARED": 3, "OVER_BUDGET": 4, "OVER_VOLUME": 4}[result["state"]]
     if args.command in ("top", "tail", "grep"):
         if args.command == "top":
-            return legacy_top(args.hours, max(1, args.depth), args.state.parent)
+            return bounded_top(args.hours, max(1, args.depth), args.state, args.state.parent)
         if args.command == "tail":
             shown, skipped = read_lines(args.state, None, max(0, args.lines), max(1, args.days))
         else:
