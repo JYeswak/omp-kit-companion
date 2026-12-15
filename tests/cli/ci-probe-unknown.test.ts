@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
 	probeOriginRemote,
 	pollRepos,
+	readStatus,
 	type CiCacheFile,
 	type CiRepoCache,
 	type GitProbe,
@@ -157,6 +158,61 @@ test("PROBEUNKNOWN1: a repo that resolves drops the path-keyed verdict an earlie
 	await pollRepos({ nowMs: 2_000_000, fetch: async () => { fetched += 1; throw new Error("no fetch"); } }, keep,
 		[{ name: "/other/repo", path: "/other/repo", tracking_status: "UNTRACKED", tracking_reason: "origin remote unavailable" }]);
 	expect(keep.repos["/other/repo"]?.tracking_status).toBe("UNTRACKED");
+}, fixtureDeadlineS(120) * 1_000);
+
+test("PROBEUNKNOWN1: a failed probe on a cold cache writes no UNTRACKED verdict and reads UNAVAILABLE", async () => {
+	// Verifier finding: with no prior row at all, a failed probe fell through to the UNTRACKED
+	// branch and recorded a verdict the observation never established.
+	const cache: CiCacheFile = { version: 1, repos: {} };
+	let fetched = 0;
+	const result = await pollRepos(
+		{ nowMs: 2_000_000, fetch: async () => { fetched += 1; throw new Error("must not fetch"); } },
+		cache,
+		[{ name: "/cold/repo", path: "/cold/repo", tracking_status: "UNTRACKED", probe_failed: true,
+			tracking_reason: "origin remote probe failed (git exit 128)" }],
+	);
+	expect(result.repos["/cold/repo"]).toEqual({ status: "UNAVAILABLE", runs: 0 });
+	expect(cache.repos["/cold/repo"]?.tracking_status).toBeUndefined();
+	expect(readStatus(cache, 2_000_000).repos["/cold/repo"]?.status).toBe("UNAVAILABLE");
+	expect(fetched).toBe(0);
+}, fixtureDeadlineS(120) * 1_000);
+
+test("PROBEUNKNOWN1: a failed probe does not overwrite a legacy tracked row that has no path", async () => {
+	// Verifier finding: a tracked row written before the path field existed could not be found by
+	// path, so the failed probe wrote an UNTRACKED verdict for the path next to it.
+	const cache: CiCacheFile = { version: 1, repos: { "o/legacy": trackedRow(3) } };
+	let fetched = 0;
+	const result = await pollRepos(
+		{ nowMs: 2_000_000, fetch: async () => { fetched += 1; throw new Error("must not fetch"); } },
+		cache,
+		[{ name: "/legacy/repo", path: "/legacy/repo", tracking_status: "UNTRACKED", probe_failed: true,
+			tracking_reason: "origin remote probe failed (git exit 128)" }],
+	);
+	expect(cache.repos["/legacy/repo"]?.tracking_status).toBeUndefined();
+	expect(result.repos["/legacy/repo"]).toEqual({ status: "UNAVAILABLE", runs: 0 });
+	expect(cache.repos["o/legacy"]?.tracking_status).toBe("TRACKED");
+	expect(readStatus(cache, 2_000_000).repos["/legacy/repo"]?.status).toBe("UNAVAILABLE");
+	expect(fetched).toBe(0);
+}, fixtureDeadlineS(120) * 1_000);
+
+test("PROBEUNKNOWN1: two checkouts of one repo both stay findable when one probe fails", async () => {
+	// Verifier finding: finishPass stamped the last checkout's path onto the row, so a failed probe
+	// for the other checkout found no tracked row and wrote an UNTRACKED verdict.
+	const cache: CiCacheFile = { version: 1, repos: { "o/two": trackedRow(2) } };
+	const never = async () => { throw new Error("no fetch is asserted here"); };
+	await pollRepos({ nowMs: 1_000_000, fetch: never }, cache, [
+		{ name: "o/two", path: "/checkout-a", tracking_status: "TRACKED" },
+		{ name: "o/two", path: "/checkout-b", tracking_status: "TRACKED" },
+	]);
+	expect(cache.repos["o/two"]?.path).toBe("/checkout-a");
+	expect(cache.repos["o/two"]?.paths).toEqual(["/checkout-a", "/checkout-b"]);
+	const second = await pollRepos({ nowMs: 2_000_000, fetch: never }, cache,
+		[{ name: "/checkout-b", path: "/checkout-b", tracking_status: "UNTRACKED", probe_failed: true,
+			tracking_reason: "origin remote probe failed (git exit 128)" }]);
+	expect(second.repos["o/two"]).toEqual({ status: "UNAVAILABLE", runs: 2 });
+	expect(cache.repos["/checkout-b"]).toBeUndefined();
+	expect(cache.repos["o/two"]?.runs.length).toBe(2);
+	expect(cache.repos["o/two"]?.source).toContain("probe failed");
 }, fixtureDeadlineS(120) * 1_000);
 
 test("PROBEPLANT1: collapsing a failed probe into an absent remote makes the classification claim fail", async () => {

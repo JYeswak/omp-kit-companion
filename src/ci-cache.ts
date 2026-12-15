@@ -49,6 +49,10 @@ export interface CiRepoCache {
 	/** The checkout this row came from. A tracked row is keyed owner/name, but a target whose
 	 * origin probe failed is named by its path, so the path is the only link back to it. */
 	path?: string;
+	/** Every checkout seen for this repo: two checkouts must both stay findable by path. */
+	paths?: string[];
+	/** This row is a failed origin observation, never an UNTRACKED verdict. */
+	probe_failed?: boolean;
 	source: string;
 	backoff_until_ms: number | null;
 	backoff_reason?: string | null;
@@ -239,11 +243,18 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 		for (const input of repos) {
 			if (typeof input === "string" || input.path === null) continue;
 			const row = cache.repos[input.name];
-			if (row !== undefined) row.path = input.path;
+			if (row !== undefined) {
+				// Record every checkout of the repo without flipping the stored path: two checkouts
+				// must both stay findable by path when a later probe fails (FoggyValley verifier).
+				const paths = Array.from(new Set([...(row.paths ?? []), ...(row.path === undefined ? [] : [row.path]), input.path]));
+				row.paths = paths;
+				if (row.path === undefined) row.path = paths[0];
+			}
 			// A repo that resolves is not untracked. Drop the path-keyed verdict an earlier failed
 			// probe wrote, or ci status keeps showing the path as UNTRACKED next to the tracked row -
 			// which is the reported symptom (8 of 16 repos shown as untracked while they resolve).
-			if (input.tracking_status === "TRACKED" && cache.repos[input.path]?.tracking_status === "UNTRACKED") {
+			if (input.tracking_status === "TRACKED" && cache.repos[input.path] !== undefined
+				&& (cache.repos[input.path].tracking_status === "UNTRACKED" || cache.repos[input.path].probe_failed === true)) {
 				delete cache.repos[input.path];
 			}
 		}
@@ -260,7 +271,8 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 			// previous row is found by path - without that this guard never fires on the real path,
 			// which a non-author verifier measured on 2fbea3a0a1.
 			const priorKey = target.probe_failed === true && target.path !== null
-				? Object.entries(cache.repos).find(([, row]) => row.path === target.path && row.tracking_status !== "UNTRACKED")?.[0]
+				? Object.entries(cache.repos).find(([, row]) => (row.path === target.path
+					|| (row.paths ?? []).includes(target.path as string)) && row.tracking_status !== "UNTRACKED")?.[0]
 				: undefined;
 			const tracked = priorKey === undefined ? undefined : cache.repos[priorKey];
 			if (tracked !== undefined) {
@@ -268,6 +280,18 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 					last_checked_at: preservedLastCheckedAt(tracked),
 					source: `error:${target.tracking_reason ?? "origin remote probe failed"}` };
 				result.repos[priorKey as string] = { status: "UNAVAILABLE", runs: tracked.runs.length };
+				continue;
+			}
+			if (target.probe_failed === true) {
+				// A failed probe with no tracked row to hold (cold cache, or a legacy row that has no
+				// path) is an UNKNOWN observation: never write an UNTRACKED verdict for it. A
+				// probe_failed row reads as UNAVAILABLE in readStatus.
+				cache.repos[repo] = { etag: null, fetched_at: nowIso, last_checked_at: nowIso,
+					source: `error:${target.tracking_reason ?? "origin remote probe failed"}`,
+					backoff_until_ms: null, backoff_reason: null, runs: [], probe_failed: true,
+					tracking_reason: target.tracking_reason,
+					...(target.path === null ? {} : { path: target.path }) };
+				result.repos[repo] = { status: "UNAVAILABLE", runs: 0 };
 				continue;
 			}
 			cache.repos[repo] = { etag: null, fetched_at: nowIso, last_checked_at: nowIso,
@@ -375,7 +399,7 @@ export function readStatus(cache: CiCacheFile | null, nowMs: number): CiStatusDa
 		const activeBackoff = entry.backoff_until_ms !== null && entry.backoff_until_ms > nowMs;
 		const pollerState = activeBackoff ? "BACKOFF" : entry.source.startsWith("error:") ? "ERROR" : "UNKNOWN";
 		const unavailable = stale || entry.source.startsWith("error:") || entry.source.startsWith("backoff:");
-		const untracked = entry.tracking_status === "UNTRACKED";
+		const untracked = entry.tracking_status === "UNTRACKED" && entry.probe_failed !== true;
 		repos[name] = {
 			fetched_at: entry.fetched_at, last_checked_at: lastCheckedAt, source: entry.source,
 			status: untracked ? "UNTRACKED" : unavailable ? "UNAVAILABLE" : "OK", stale, age_ms: ageMs, poller_state: pollerState,
