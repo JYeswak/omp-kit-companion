@@ -239,6 +239,28 @@ class CensusTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._census()
 
+    def test_registry_ships_beside_the_recorder_and_a_missing_one_is_named(self) -> None:
+        # WATCHREG1 (ompkit-js5ps): 0.2.202 shipped writewatch.py without writewatch-producers.json, so the census
+        # from the installed release raised a raw [Errno 2]. The registry must ship beside the recorder, and a census
+        # that cannot find it must refuse by name.
+        self.assertEqual(writewatch.DEFAULT_REGISTRY,
+                         Path(writewatch.__file__).resolve().parent / "writewatch-producers.json")
+        self.assertTrue(writewatch.DEFAULT_REGISTRY.is_file(), writewatch.DEFAULT_REGISTRY)
+        with self.assertRaises(ValueError) as caught:
+            writewatch.load_registry(self.legacy / "absent-registry.json")
+        self.assertIn("REGISTRY_MISSING", str(caught.exception))
+        # The plant, from the CLI itself: a release tree holding the recorder and no registry.
+        release = Path(owned_tmp("writewatch-release", root=self.legacy).path)
+        (release / "scripts").mkdir()
+        (release / "scripts" / "writewatch.py").write_bytes((ROOT / "scripts" / "writewatch.py").read_bytes())
+        (release / "scripts" / "kitlib_run.py").write_bytes((ROOT / "scripts" / "kitlib_run.py").read_bytes())
+        (release / "scripts" / "pysafe.py").write_bytes((ROOT / "scripts" / "pysafe.py").read_bytes())
+        done = run_bounded([sys.executable, "-B", str(release / "scripts" / "writewatch.py"),
+                            "--state", str(self.slots), "census", "1", "--legacy", str(self.legacy)], 60)
+        self.assertEqual(done.returncode, 1, done.stderr.decode())
+        self.assertIn("REGISTRY_MISSING", done.stderr.decode())
+        self.assertNotIn("Errno 2", done.stderr.decode())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

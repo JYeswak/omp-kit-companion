@@ -30,7 +30,9 @@ for (const file of RELEASE_DATA_FILES) {
 }
 const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", "scripts/apply-policy.sh", "scripts/build-manifest.sh",
 	"scripts/package-release.sh", "scripts/receipt.py", "scripts/pysafe.py", "scripts/kitlib_run.py", "scripts/pysafe_check.py", "scripts/pysafe_inline.py", "scripts/pysafe_inline_literals.py", "scripts/check-staged-pysafe.sh",
-	"scripts/br-shim.sh", "scripts/claim_verdict.py", "scripts/writewatch.py",
+	// WATCHREG1 (ompkit-js5ps): the census reads its producer registry from where the recorder sits, so the two ship
+	// together; checkPackagedScriptDependencies refuses a release that separates them.
+	"scripts/br-shim.sh", "scripts/claim_verdict.py", "scripts/writewatch.py", "scripts/writewatch-producers.json",
 	"scripts/br-fixture-scope.py", "scripts/model-mutation.py",
 	"scripts/br-create-guard.py",
 	"scripts/full-suite-verdict.sh", "scripts/full-suite-verdict-store.py", "scripts/fresh-gate.sh",
@@ -439,9 +441,17 @@ export async function checkPackagedScriptDependencies(stagedRoot: string): Promi
 			}
 		}
 	}
+	// WATCHREG1 (ompkit-js5ps): scripts/writewatch.py resolves its registry beside itself, so a release that ships the
+	// recorder without the registry installs a census that raises a raw [Errno 2] on every fresh machine.
+	const recorder = join(stagedRoot, "scripts", "writewatch.py");
+	if (existsSync(recorder)) {
+		const registry = join(stagedRoot, "scripts", "writewatch-producers.json");
+		if (!existsSync(registry) || !lstatSync(registry).isFile() || lstatSync(registry).isSymbolicLink()) {
+			failures.push({ file: "scripts/writewatch.py", error: "MISSING_PRODUCER_REGISTRY scripts/writewatch-producers.json" });
+		}
+	}
 	return failures;
 }
-
 
 /** Never publish a standalone installer whose generated runner predates canonical source. */
 export async function checkInstallerBootstrap(sourceRoot: string): Promise<void> {
