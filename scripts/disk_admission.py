@@ -122,6 +122,50 @@ def seat_command(needed_bytes: int, environment: dict) -> list[str]:
                                f'DISK_ADMISSION_REFUSED: no kit seat to judge with (no src/cli.ts in this tree, no OMP_KIT_BIN, no omp-kit on PATH); needed={needed_bytes}; nothing was created')
 
 
+# ADMITDEADLOCK1 (ompkit-dtykh): the paths whose change can only reduce storage. A bead labelled `storage`
+# that touches nothing outside this list is admitted for its own export bytes, because refusing it deadlocks
+# the system it protects - the fix that frees space cannot land while the floor refuses every write.
+RECLAIM_PATHS = (
+    'scripts/writewatch.py',
+    'scripts/writewatch-producers.json',
+    'scripts/scratch.ts',
+    'scripts/cc/ccretain.py',
+    'scripts/cc/cc_retain_job_selftest.py',
+    'scripts/cc/cclib.py',
+    'scripts/suite-lease.sh',
+    'src/scratch.ts',
+    'src/disk-admission.ts',
+    'src/heavy.ts',
+    'scripts/full-suite-verdict-store.py',
+    'scripts/disk_admission.py',
+    'scripts/commit-preflight.py',
+)
+STORAGE_LABELS = ('storage', 'reclaim', 'disk')
+
+
+def reclaim_decision(labels: list, changed: list, export_bytes: int) -> dict:
+    """Whether a refused admission may proceed for a reclaim change, and what to say either way.
+
+    ADMITDEADLOCK1: `admitted` is true only when the bead carries a storage label AND every changed path is
+    in RECLAIM_PATHS AND the export needs no more than its own bytes. Everything else keeps the refusal and
+    gets the two routes that would be accepted, named.
+    """
+    storage = any(str(label).strip().lower() in STORAGE_LABELS for label in labels)
+    outside = sorted({str(path) for path in changed if str(path) not in RECLAIM_PATHS})
+    if storage and not outside:
+        return {'admitted': True, 'route': 'reclaim', 'bytes': max(0, int(export_bytes)),
+                'line': (f'ADMITDEADLOCK1: reclaim admission - storage-labelled bead touching only reclaim paths; '
+                         f'admitted for its own export bytes ({max(0, int(export_bytes))})')}
+    if storage and outside:
+        return {'admitted': False, 'route': None, 'outside': outside,
+                'line': ('ADMITDEADLOCK1: storage label but the change touches paths outside the reclaim list '
+                         f'({", ".join(outside[:5])}); the floor still refuses')}
+    return {'admitted': False, 'route': None,
+            'line': ('DISK_ADMISSION_REFUSED: two routes are accepted below the floor - a bead labelled storage '
+                     'touching only reclaim paths is admitted for its own export bytes, or run the export tests on '
+                     'the Contabo workers (FULL_SUITE_REMOTE=1 / rch) so no local bytes are needed')}
+
+
 def admit_expected_bytes(target: Path, needed_bytes: int, env: dict | None = None) -> None:
     """Raise DiskAdmissionRefused unless the shared rule admits `needed_bytes` on target's volume."""
     environment = dict(os.environ if env is None else env)

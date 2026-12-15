@@ -1,0 +1,3 @@
+- feat(gate): below the disk floor a storage-labelled reclaim change is admitted for its own bytes, and the refusal names both accepted routes (ADMITDEADLOCK1 ompkit-dtykh)
+
+The floor refused every write, including the fixes that free space: disk-admit returned DISK_ADMISSION_REFUSED at 125.3 GB free against a 144.5 GB floor, so commit preflight and land could not run at all. reclaim_decision() now admits a bead labelled storage that touches only reclaim paths, for its own export bytes; a change outside that list keeps the refusal, whose line names the Contabo remote route (FULL_SUITE_REMOTE=1 / rch). Above the floor the decision is never consulted.
