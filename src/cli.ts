@@ -12,13 +12,13 @@ import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync, readdirSyn
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
-import { cpus, loadavg } from "node:os";
+import { cpus, loadavg, tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import { isatty } from "node:tty";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { COMMANDS as BASE_COMMANDS, GLOBAL_FLAGS, REFUSAL_DATA_SCHEMA, commandFlags, findCommand as findRegisteredCommand, type Command, type Flag } from "./commands.ts";
 import { RELEASE_DATA } from "./release-assets.ts";
-import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
+import { integrationsWorkRoot, ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
 import { run as runBounded, runSync as runBoundedSync, type RunResult } from "./kitlib/run.ts";
 import { runIsolatedShell, runtimeTempRoot } from "./runtime.ts";
 import { listRepoCheckouts } from "./ovnfs-checkouts.ts";
@@ -2756,8 +2756,25 @@ async function integrationsCommand(request: ParsedCommand): Promise<CliResult> {
 		}
 	}
 	// kitlib owned dir (ompkit-b3zgu): its .owner keys the reaper on dead runs; auto-cleanup is off because --keep
-	// keeps it past exit, so removal stays the finally below.
-	const workDir = ownedTmp("omp-kit-integrations", { autoCleanup: false, ...(workRoot === undefined ? {} : { root: workRoot }) }).path;
+	// keeps it past exit, so removal stays the finally below. INTEGNFS1: an unspecified work root must not land
+	// under /tmp (runIntegrations refuses it), which localScratchRoot does when the preferred root is copy-hostile.
+	let workDir: string;
+	let workDirBasis: string;
+	if (workRoot !== undefined) {
+		workDir = ownedTmp("omp-kit-integrations", { autoCleanup: false, root: workRoot }).path;
+		workDirBasis = "explicit";
+	} else {
+		const chosen = integrationsWorkRoot(tmpdir());
+		if ("refusal" in chosen) {
+			return { code: 3, data: { overall: "UNVERIFIED" }, errors: [{
+				code: "INTEGRATIONS_UNAVAILABLE",
+				message: chosen.refusal,
+				remediation: "Set TMPDIR to a copy-friendly local directory, or set OMP_KIT_TEST_WORK_ROOT to an owned dir under OMP_KIT_CASE_CWD/var/agent-tmp; no profile was read.",
+			}], verification: "UNVERIFIED" };
+		}
+		workDir = ownedTmp("omp-kit-integrations", { autoCleanup: false, root: chosen.root }).path;
+		workDirBasis = chosen.basis;
+	}
 	// Per-case fake HOMEs inherit XDG_CACHE_HOME inside the work dir; uv would
 	// otherwise grow a gigabyte cache per case home. Share one per-run cache.
 	const uvCache = join(workDir, "uv-cache");
@@ -2767,7 +2784,7 @@ async function integrationsCommand(request: ParsedCommand): Promise<CliResult> {
 	const keepWorkDir = request.flags.has("--keep");
 	try {
 		const report = await runIntegrations({ root: identity.release.root, home,
-			profiles, workDir, ...(typeof outRaw === "string" ? { out: outRaw } : {}) });
+			profiles, workDir, workDirBasis, ...(typeof outRaw === "string" ? { out: outRaw } : {}) });
 		return { code: 0, data: { overall: "OK", integrations: report }, verification: "UNVERIFIED" };
 	} catch (error) {
 		if (error instanceof IntegrationsInputError) {

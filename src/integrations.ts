@@ -19,6 +19,8 @@ export interface IntegrationsInput {
 	integrations?: string[];
 	/** Scratch root for isolated HOMEs, repos and mock files. */
 	workDir: string;
+	/** INTEGNFS1: the scratch basis that selected workDir, when known (e.g. moved-off-copy-hostile=/tmp). */
+	workDirBasis?: string;
 	/** Absolute omp launcher; defaults to PATH resolution. */
 	ompPath?: string;
 	/** Per-scenario OMP timeout in seconds. */
@@ -794,7 +796,10 @@ export async function runIntegrations(input: IntegrationsInput): Promise<Integra
 		pathIsWithin("/tmp", canonicalWorkDir) || pathIsWithin("/private/tmp", canonicalWorkDir)
 	)) {
 		throw new IntegrationsInputError("INVALID_INTEGRATIONS_SELECTION",
-			"Integration work dir must be outside /tmp and /private/tmp on macOS");
+			`Integration work dir ${input.workDir} is under /tmp or /private/tmp on macOS`
+			+ (input.workDirBasis === undefined ? "" : ` (scratch basis: ${input.workDirBasis})`)
+			+ "; set TMPDIR to a copy-friendly local directory, or pass a work dir outside /tmp; "
+			+ "a copy-hostile preferred root (the ovnfs mount) is what moved it there");
 	}
 	if (input.out !== undefined) {
 		if (!isAbsolute(input.out)) {
