@@ -20,6 +20,7 @@ from br_create_guard_core import (
     project_policy,
     recent_creations,
     send_sweep_page,
+    stored_forwarded_args,
     tracker_rows,
 )
 
@@ -126,7 +127,7 @@ def execute_displacement(parsed: dict, issues: list[dict], real: str, shim: str,
     if old_row is None or old_row["status"] != "open" or old_row["priority"] != 0:
         return fail("--displaces must name an existing open P0 in this tracker")
 
-    create_args = replace_priority(parsed["forwarded"], 1)
+    create_args = replace_priority(stored_forwarded_args(parsed, project), 1)
     create_args = [argument for argument in create_args if argument not in ("--json", "--silent")]
     create_args.append("--json")
     create_command = [real, *parsed["prefix"], "create", *create_args]
@@ -194,7 +195,7 @@ def main(argv: list[str]) -> int:
     try:
         parsed = parse_create_args(argv)
         if parsed["dry_run"]:
-            return passthrough([real, *parsed["prefix"], "create", *parsed["forwarded"]], project, [])
+            return passthrough([real, *parsed["prefix"], "create", *stored_forwarded_args(parsed, project)], project, [])
         lock = acquire_tracker_lock(database)
         lock_fd = lock.fd
         try:
@@ -265,7 +266,7 @@ def main(argv: list[str]) -> int:
 
             now = dt.datetime.now(dt.timezone.utc)
             sweep_crossing = len(recent_creations(issues, actor, now)) == SWEEP_THRESHOLD
-            command = [real, *parsed["prefix"], "create", *parsed["forwarded"]]
+            command = [real, *parsed["prefix"], "create", *stored_forwarded_args(parsed, project)]
             create_rc = passthrough(command, project, [lock_fd])
             if create_rc:
                 return create_rc

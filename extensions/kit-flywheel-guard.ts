@@ -195,7 +195,7 @@ const BR_VALUE_FLAGS: Record<string, true> = {
 	"--transition-comment": true, "--session": true, "--agent-name": true, "--harness": true,
 	"--model": true, "--bypass-reason": true, "--title": true, "-d": true, "--description": true,
 	"--body": true, "--description-file": true, "--design": true, "--acceptance-criteria": true,
-	"--acceptance": true, "--prerequisites": true, "--check-acceptance": true, "--uncheck-acceptance": true,
+	"--acceptance": true, "--acceptance-file": true, "--prerequisites": true, "--check-acceptance": true, "--uncheck-acceptance": true,
 	"--add-acceptance": true, "--notes": true, "--append-notes": true, "-s": true, "--status": true,
 	"-p": true, "--priority": true, "-t": true, "--type": true, "--assignee": true, "--owner": true,
 	"--if-unchanged": true, "--due": true, "--defer": true, "--estimate": true, "--add-label": true,
@@ -2218,7 +2218,7 @@ const BEAD_LINT_UPDATE_FLAGS: Record<string, true> = {
 const BEAD_LINT_UPDATE_INPUTS: Record<string, true> = { ...BEAD_LINT_UPDATE_FLAGS, "--status": true, "-s": true, "--actor": true };
 
 /** Flags whose values `br create` lint reads: the update content flags plus labels and dependency edges. */
-const BEAD_LINT_CREATE_FLAGS: Record<string, true> = { ...BEAD_LINT_UPDATE_FLAGS, "-l": true, "--labels": true, "--deps": true, "--parent": true };
+const BEAD_LINT_CREATE_FLAGS: Record<string, true> = { ...BEAD_LINT_UPDATE_FLAGS, "-l": true, "--labels": true, "--deps": true, "--parent": true, "--acceptance-file": true };
 
 /** True when bash would rewrite `text` at run time: a backtick, or `$` opening a parameter, `${`, `$(`, `$'` or `$"`. */
 function shellExpands(text: string): boolean {

@@ -103,7 +103,7 @@ fi
 # SYNC1 box 4: run the close gate at review entry and every close route.
 # Author handoff is not grading; closed status updates use the close stage
 # so they retain ownership, publication and Lesson requirements.
- gate_sub=""; gate_id=""; gate_status=""; gate_db=""; gate_claim=0; gate_skip=0; gate_reason=""; gate_want_reason=0; gate_tcomment=""; gate_want_tcomment=0
+ gate_sub=""; gate_id=""; gate_status=""; gate_db=""; gate_claim=0; gate_skip=0; gate_content=0; gate_reason=""; gate_want_reason=0; gate_tcomment=""; gate_want_tcomment=0
 gate_comment_id=""; gate_pos_comment=""; gate_literal=0
 gate_extra_ids=0; gate_model_ids=""
 gate_index=0; gate_file=0; gate_want_file=0; gate_file_index=0; gate_file_form=""; gate_file_path=""
@@ -128,10 +128,15 @@ gate_no_auto_flush=0; gate_no_auto_import=0; gate_unsafe_export_mode=0
  			esac ;;
 		-s) gate_status="next" ;;
 		-s?*) gate_status=${gate_arg#-s}; gate_status=${gate_status#=} ;;
-		-d|--description|--body|--description-file|--design|--acceptance-criteria|--acceptance|--prerequisites|--check-acceptance|--uncheck-acceptance|--add-acceptance|-p|--priority|-t|--type|--assignee|--owner|--if-unchanged|--due|--defer|--estimate|--add-label|--remove-label|--set-labels|--labels|--parent|--external-ref|--source-repo|--source-repo-path|--agent-context|--session|--agent-name|--harness|--model)
-			gate_skip=1 ;;
+		-d|--description|--body|--description-file|--design|--acceptance-criteria|--acceptance|--acceptance-file|--prerequisites|--check-acceptance|--uncheck-acceptance|--add-acceptance|-p|--priority|-t|--type|--assignee|--owner|--if-unchanged|--due|--defer|--estimate|--add-label|--remove-label|--set-labels|--labels|--parent|--external-ref|--source-repo|--source-repo-path|--agent-context|--session|--agent-name|--harness|--model)
+			gate_skip=1
+			case "$gate_arg" in
+				-d|--description|--body|--description-file|--acceptance-criteria|--acceptance|--add-acceptance|--set-labels|--add-label|--remove-label|-t|--type)
+					gate_content=1 ;;
+			esac ;;
 		--actor|--author|--lock-timeout|-m|--message|--content|--comment|--reason|-r|--transition-comment|--notes|--append-notes|--title|-f|--file)
- 			gate_skip=1
+			gate_skip=1
+			case "$gate_arg" in --title) gate_content=1 ;; esac
  			case "$gate_arg" in
 				-m|--message|--content|--comment|--reason|-r|--notes|--append-notes) gate_want_reason=1 ;;
 				-f|--file) gate_want_file=1 ;;
@@ -150,7 +155,9 @@ gate_no_auto_flush=0; gate_no_auto_import=0; gate_unsafe_export_mode=0
  				--transition-comment=*) gate_tcomment="${gate_arg#--transition-comment=}" ;;
 				-m*|--message=*|--content=*|--comment=*|--reason=*|--notes=*|--append-notes=*) gate_reason="${gate_arg#*=}"; gate_reason="${gate_reason#-m}" ;;
  			esac ;;
- 		--claim) gate_claim=1 ;;
+ 		--title=*|--description=*|--body=*|--description-file=*|--acceptance-criteria=*|--acceptance=*|--add-acceptance=*|--set-labels=*|--add-label=*|--remove-label=*|--type=*)
+			gate_content=1 ;;
+		--claim) gate_claim=1 ;;
 		--no-auto-flush) gate_no_auto_flush=1 ;;
 		--no-auto-import) gate_no_auto_import=1 ;;
 		--no-db|--no-db=*|--no-auto-flush=*|--no-auto-import=*) gate_unsafe_export_mode=1 ;;
@@ -404,13 +411,13 @@ fi
 # Review entry runs full admission including AC phase and pregrade; claim and activation
 # run the replayability predicate before native mutation.
 # An unverified explicit activation must not reach the native tracker.
-if [ "$gate_sub" = "update" ] && [ -n "$gate_id" ] && { [ "$gate_claim" = 1 ] || [ "$gate_status" = "in_review" ] || [ "$gate_status" = "in_progress" ]; }; then
+if [ "$gate_sub" = "update" ] && [ -n "$gate_id" ] && { [ "$gate_claim" = 1 ] || [ "$gate_status" = "in_review" ] || [ "$gate_status" = "in_progress" ] || [ "$gate_content" = 1 ]; }; then
 	if [ "$gate_status" = "in_progress" ] && [ "$gate_extra_ids" != 0 ]; then
 		fail "REFUSED_NOT_REPLAYABLE explicit in_progress checks one bead per invocation"
 	fi
 	replay_lint="$(dirname -- "$self_path")/br-update-lint.py"
 	if [ -f "$replay_lint" ] && command -v python3 >/dev/null 2>&1; then
-		if [ "$gate_status" = "in_review" ]; then
+		if [ "$gate_status" = "in_review" ] || [ "$gate_content" = 1 ]; then
 			BR_UPDATE_REAL="$real" BR_UPDATE_PROJECT="$tracker_project" BR_UPDATE_DB="$tracker_db_path" BR_UPDATE_REPLAYABLE_ONLY=0 \
 				python3 "$replay_lint" update "$gate_id" "$@"
 		else
