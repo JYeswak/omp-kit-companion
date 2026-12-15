@@ -17,10 +17,13 @@ const scratchModule = (await import(process.env.SCRATCH_MODULE ?? "../../src/scr
 
 const cleanup: string[] = [];
 const savedRoots = process.env.OMP_KIT_SCRATCH_ROOTS;
+const savedStateHome = process.env.XDG_STATE_HOME;
 afterEach(() => {
 	for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true });
 	if (savedRoots === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
 	else process.env.OMP_KIT_SCRATCH_ROOTS = savedRoots;
+	if (savedStateHome === undefined) delete process.env.XDG_STATE_HOME;
+	else process.env.XDG_STATE_HOME = savedStateHome;
 });
 
 const clearRun: ScratchRunner = () => ({ code: 1, stdout: "", stderr: "" });
@@ -39,6 +42,14 @@ function fixture(): { repo: string; root: string; home: string; ledger: string }
 	const root = join(repo, "var", "agent-tmp");
 	mkdirSync(root, { recursive: true });
 	process.env.OMP_KIT_SCRATCH_ROOTS = root;
+	// STATEROOTMODE1 (ompkit-4vn15): pin the lock's state root to a private directory this fixture
+	// owns. Left to the environment, a runner image whose ~/.local/state is group-readable made the
+	// release refuse with users-lock-refused:PERMISSIVE_MODE and this file red on Ubuntu while green
+	// on a Mac whose state dir the kit had created 0700. The production refusal is deliberate and
+	// stays; what must not be deliberate is the result of this test depending on the host's modes.
+	const state = join(home, "state");
+	mkdirSync(state, { recursive: true, mode: 0o700 });
+	process.env.XDG_STATE_HOME = state;
 	return { repo, root, home, ledger: join(home, "scratch-budgets.json") };
 }
 
