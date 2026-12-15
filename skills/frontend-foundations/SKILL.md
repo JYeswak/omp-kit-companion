@@ -13,33 +13,80 @@ All script paths below are relative to this skill directory
 client file the skill ever needs is an optional overlay; everything else
 resolves inside the skill.
 
+## Quality is measured, not judged
+
+A pinned build passed 12 of 12 verifiers while its pages stayed unreadable.
+Measured by `scripts/copy-check.mjs`, its general page held 5,173 open
+words. Its sentences ran to 50 words. Its technical page held 9,371. A
+rewrite cut them to 2,483 and 5,534, with no general sentence over 20
+words. A blind cold-reader panel read the old build beside each round of
+the rewrite. In the first two rounds, three of four readers stopped early
+on the old build. Both general readers finished the rewrite (2026-12-15,
+blind files and reports in the site repository's
+`reviews/cold-reader-panel-2026-12-15/`).
+
+Words are a ceiling, not the goal. Define each term a general reader meets
+at first use, in plain words. On 2026-12-15 a rewrite that cut the
+definitions lost two of three new general readers to the longer old page.
+With the definitions back, three more new readers all preferred it.
+
+Measure what can be measured. Word counts, sentence length, punctuation,
+contrast and timing each get a verifier. `init.mjs` writes a judge note
+wherever a row's check names a review, critic, walkthrough, owner acceptance
+or an UNVERIFIED pipeline. Where a program can decide such a row, give it a
+verifier instead. For F18, declare
+`node <skill>/scripts/copy-check.mjs --budget copy.budget.json` as the
+verifier in `frontend.foundations.json`. It replaces the placeholder
+`verifiers/F18.mjs` that init writes. The gate then fails the build when
+it exits nonzero. Start the budget from
+`references/copy.budget.example.json`. Open words may not grow between
+publishes without the owner's yes. Pass the last published report with
+`--baseline <report.json>`. Copy-check then fails on growth, and on a
+budget page the report lacks.
+
 ## The workflow, in order
 
-1. **Decide all foundations first.** Run
+1. **Pick the story method and the design method for the page type.** Use
+   this table. Before anything is built, write the spine, one line per
+   screen. Get the owner's yes, as with the reference picture.
+
+   | Page type | Method |
+   |---|---|
+   | Story, editorial, or annual page | And-But-Therefore spine (Randy Olson), one screen at a time, in the scrollytelling form of NYT Graphics and The Pudding |
+   | Landing or product page | Problem, promise, and proof, one claim per screen |
+   | Dashboard | F0 glance verdict |
+   | Documentation | Diataxis |
+
+   Keep the spine in the project, for example `story.spine.md`, with the
+   owner's yes beside it. No check enforces the spine yet (see the gaps in
+   `references/foundations.md`).
+2. **Decide all foundations first.** Run
    `node <skill>/scripts/init.mjs [--out frontend.foundations.json] [--build-dir dist]`
    in the project. It writes `frontend.foundations.json`: every foundation
    listed as `"default"` or `"override: <value>"`, each with either a
    `verifier` command (`verifiers/<ID>.mjs`, which you implement) or a
-   `judge` note where only human judgment counts (owner accept, UNVERIFIED
-   pipeline). Fill in every override before building. The file also names
-   `buildDir`: the served build directory the results bind to.
-2. **Pick a reference picture the owner chose.** One rendered exemplar,
+   `judge` note where the row's check names a review, critic, walkthrough,
+   owner acceptance or an UNVERIFIED pipeline. Give such a row a verifier
+   wherever a program can decide it. Fill in every override before
+   building. The file also names `buildDir`: the served build directory the
+   results bind to.
+3. **Pick a reference picture the owner chose.** One rendered exemplar,
    not a description. If there is no owner-picked picture, stop and ask.
-3. **Bake off directions for a new design** (J-2026-12-05-13). Render 2–4
+4. **Bake off directions for a new design** (J-2026-12-05-13). Render 2–4
    genuinely different directions (composition, type and palette, not
    shades of one idea), each shown full-page beside the reference picture
    with one line on how it differs. The owner picks one; record the pick
    and the reason in `frontend.foundations.json`. A screen that extends an
    already-picked direction needs no bake-off and never revives a rejected
    one without the owner's say-so.
-4. **Write the picked direction's system down before building.** Fonts and
+5. **Write the picked direction's system down before building.** Fonts and
    weights, type steps, each colour and the job it does, spacing rhythm,
    radii, borders, shadows, image crop and treatment, copy tone, and the
    one composition idea the layout hangs on. Later screens take only these
    values; a new font, colour, radius, shadow or decoration needs an ADR
    and the owner's yes. A new element takes its system from the nearest
    element of the same kind in the direction.
-5. **Build from the defaults, with the direction frozen.** Tokens →
+6. **Build from the defaults, with the direction frozen.** Tokens →
    primitives (copy-in) → components → pattern. Light canvas, one accent.
    A client overlay changes hues, logo and type accent only. Port the
    picked direction faithfully: wire links, forms and data and fix broken
@@ -47,7 +94,7 @@ resolves inside the skill.
    side by side with the direction, full page, top to bottom, and fix what
    does not look same-designer. Change the look only on the owner's
    instruction, and only what was asked.
-6. **Run every verifier through the gate — never by hand.** Implement each
+7. **Run every verifier through the gate — never by hand.** Implement each
    `verifiers/<ID>.mjs` as an executable that exits 0/1 with deterministic
    stdout, then run `omp-kit frontend check` in the project. This executes
    trusted commands from `frontend.foundations.json`: review those commands
@@ -64,7 +111,7 @@ resolves inside the skill.
    digest no longer matches and re-runs all verifiers against its claims.
    Keep evidence and approval outside `buildDir`; the gate refuses inputs
    that change during verification. Ship only when the gate passes.
-7. **Owner approval for the shipping gate.** Judge items (`F0` owner
+8. **Owner approval for the shipping gate.** Judge items (`F0` owner
    accept, `F22` event pipeline, anything you mark `judge`) report
    `NEEDS_JUDGE`, never PASS. For deploy, the owner records the exact
    digests: `frontend.approval.json` names `decision: "approve"`,
@@ -75,7 +122,7 @@ resolves inside the skill.
    The record is an explicit owner attestation, not authentication or a
    cryptographic signature; a trusted owner must author it after reviewing
    the rendered build. The gate never creates approval records.
-8. **Show the owner the rendered page, never words.** Screenshots or the
+9. **Show the owner the rendered page, never words.** Screenshots or the
    live page beside the picked direction and the reference picture.
    Reviews judge pixels.
 
