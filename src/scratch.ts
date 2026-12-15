@@ -3450,7 +3450,8 @@ function quarantineExpiryDecision(path: string, home: string, owner: ScratchOwne
 	} else if (!released && owner !== null && owner.bin !== "hold" && owner.agent !== null && owner.session !== null) {
 		const seat = deps.liveness.seatLive?.(owner.agent, owner.session) ?? null;
 		if (seat === true) return { action: "LIVE", reason: "owner-seat-alive" };
-		if (seat === null) return { action: "SKIP", reason: "owner-seat-liveness-unproven" };
+		// SCRATCHLIVE1 (ompkit-nsn58): an unproven seat is not evidence the released dir is in use. Fall through to
+		// the incarnation and open-fd/user checks below so expired quarantine can drain; a live seat still wins above.
 	}
 	if (released) return { action: "DELETE", reason: "quarantine-expired-owner-released" };
 	// A hold is owed until its bead is proven closed; expiry alone never discharges it.
