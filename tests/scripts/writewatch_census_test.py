@@ -158,6 +158,22 @@ class CensusTest(unittest.TestCase):
         self.assertEqual(result["undeclared_paths"], 1)
         self.assertEqual(result["top"][0]["path"], "/private/var/folders/T/xcrun_db")
 
+    def test_undeclared_paths_are_named_with_their_bytes(self) -> None:
+        # WATCHNAME1: the command's help says "undeclared paths named". The count alone told an operator that
+        # 38,146 paths sat outside every class and let them act on none of them; the heaviest must be listed,
+        # ordered by held bytes, and a declared path must never appear among them.
+        self._rows([(500, "/work/checkout/src/a.ts"),
+                    (5000, "/private/var/folders/T/heaviest.log"),
+                    (100, "/Users/x/.ee/ee.db")])
+        result = self._census()
+        named = result["undeclared_top"]
+        self.assertEqual([item["path"] for item in named],
+                         ["/private/var/folders/T/heaviest.log", "/Users/x/.ee/ee.db"])
+        self.assertEqual([item["bytes"] for item in named], [5000, 100])
+        self.assertNotIn("/work/checkout/src/a.ts", [item["path"] for item in named])
+        # The count stays the true total even when the list is capped by --top.
+        self.assertEqual(result["undeclared_paths"], 2)
+
     def test_declaring_the_path_restores_ok(self) -> None:
         self._rows([(5000, "/private/var/folders/T/xcrun_db")])
         before = self._census()

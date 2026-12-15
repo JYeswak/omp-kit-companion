@@ -35,6 +35,9 @@ CHUNK = 65536
 MAX_RECORD = 16384
 HEARTBEAT_S = 5
 STALE_S = 30
+# WATCHNAME1: how many undeclared paths the census keeps to name, bounded so a wide window cannot grow the
+# report without limit. The count in undeclared_paths is always the true total.
+UNDECLARED_KEEP = 200
 WATCHED = {b"Created", b"Updated", b"Removed", b"Renamed"}
 GAP_FLAGS = {b"Overflow", b"UserDropped", b"KernelDropped", b"MustScanSubDirs", b"RootChanged", b"EventIdsWrapped"}
 # The legacy logger's roots and exclusions, kept verbatim so a cutover changes no observed path.
@@ -649,6 +652,11 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
         last = when if last is None or when > last else last
     by_class: dict[str, dict] = {}
     undeclared_bytes, undeclared_paths = 0, 0
+    # WATCHNAME1: the command's own help says "undeclared paths named", and until now the loop counted them
+    # and discarded the names, so a caller learned that 36,372 paths sat outside every class and could not
+    # see one of them. Keep the largest by held bytes up to UNDECLARED_KEEP, so the finding is actionable
+    # without holding a second copy of every path in the window.
+    undeclared_named: dict[str, int] = {}
     for path, (_when, size) in held.items():
         entry = classify(path, classes)
         # A residual class labels a path without claiming an owner (`declared: false`), so its
@@ -671,6 +679,11 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
         if not silences:
             undeclared_bytes += max(0, size)
             undeclared_paths += 1
+            undeclared_named[path] = max(0, size)
+            if len(undeclared_named) > UNDECLARED_KEEP * 4:
+                # Bound the working set: keep the heaviest, which is what an operator acts on first.
+                keep = sorted(undeclared_named.items(), key=lambda item: -item[1])[:UNDECLARED_KEEP]
+                undeclared_named = dict(keep)
     budget = int(registry.get("undeclared_budget_bytes") or 0)
     over = [row["id"] for row in by_class.values()
             if row["budget_bytes"] and row["bytes"] > row["budget_bytes"]]
@@ -689,6 +702,9 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
         "covered_hours": None if first is None else round((last - first) / 3600, 3),
         "undeclared_bytes": undeclared_bytes, "undeclared_paths": undeclared_paths,
         "undeclared_budget_bytes": budget, "over_budget": over,
+        # WATCHNAME1: the heaviest undeclared paths, so "no class claims these bytes" names its evidence.
+        "undeclared_top": [{"path": path, "bytes": size} for path, size in
+                           sorted(undeclared_named.items(), key=lambda item: -item[1])[:max(1, top_n)]],
         "over_volume": over_volume, "state": state,
         "classes": rows,
         "top": [{"path": path, "bytes": max(0, size)} for path, (_when, size) in
@@ -719,6 +735,8 @@ def print_census(result: dict) -> None:
         print(f"UNDECLARED: {result['undeclared_paths']} path(s), {result['undeclared_bytes'] / 1e9:.3f} GB "
               f"held by paths no class claims (budget {result['undeclared_budget_bytes'] / 1e9:.1f} GB); "
               f"residual classes are labelled above and still counted here")
+        for item in result.get("undeclared_top", [])[:10]:
+            print(f"{item['bytes'] / 1e9:>10.3f} GB undeclared {item['path']}")
     print("top paths held at their last event:")
     for item in result["top"][:10]:
         print(f"{item['bytes'] / 1e9:>10.3f} GB held   {item['path']}")
