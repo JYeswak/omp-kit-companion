@@ -285,10 +285,25 @@ test("native release derives the rule manifest from rules, covers it in archive 
 	expect(staged.files).toContain(censusRegistry);
 	expect(readFileSync(join(staged.root, censusRegistry)))
 		.toEqual(readFileSync(join(output, "archived-source", censusRegistry)));
-	const censusState = ownedTmp("census-ship", { root: output }).path;
-	const census = Bun.spawnSync([process.env.PYTHON ?? "python3", "-B", join(staged.root, "scripts", "writewatch.py"), "--state", censusState, "census", "1", "--json"], { stdout: "pipe", stderr: "pipe" });
+	// Present is not the same as usable: a gutted registry (valid JSON, right schema, empty class
+	// list) loads cleanly and reports state OK over an empty window, so an isolated empty state dir
+	// cannot tell it from the real one. One event for a path the registry classifies does: the real
+	// registry names kit-state, a gutted one reports only (undeclared).
+	const censusHome = ownedTmp("census-home", { root: output }).path;
+	const censusLegacy = join(censusHome, "legacy");
+	mkdirSync(censusLegacy, { recursive: true });
+	const censusClock = new Date();
+	writeFileSync(join(censusLegacy, `${censusClock.toISOString().slice(0, 10)}.tsv`), [
+		censusClock.toISOString().slice(0, 19),
+		4096,
+		"Created,Modified",
+		join(censusHome, ".local", "state", "omp-kit", "kit-state.db"),
+	].join("\t") + "\n");
+	const census = Bun.spawnSync([process.env.PYTHON ?? "python3", "-B", join(staged.root, "scripts", "writewatch.py"), "--state", join(censusHome, "state"), "census", "1", "--legacy", censusLegacy, "--json"], { env: { ...process.env, HOME: censusHome }, stdout: "pipe", stderr: "pipe" });
 	expect(census.exitCode, census.stderr.toString()).toBe(0);
-	expect(JSON.parse(census.stdout.toString()).state).toBe("OK");
+	const censusReport = JSON.parse(census.stdout.toString()) as { state?: unknown; classes?: { id?: unknown }[] };
+	expect(censusReport.state).toBe("OK");
+	expect((censusReport.classes ?? []).map(entry => entry.id)).toContain("kit-state");
 	for (const essential of ["bin/omp-kit", "scripts/runtime-adapter.sh", "scripts/e2e-live.sh", "scripts/ladder.sh",
 		"scripts/limit-process-tree.sh", "scripts/external-live.mjs", "checkers/check-readiness.sh", "checkers/check-claim-discipline.sh",
 		"tests/live/mock-model.mjs", "MANIFEST.tsv", "cases/cases.tsv", "LICENSE"])
