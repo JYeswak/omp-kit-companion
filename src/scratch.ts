@@ -3438,20 +3438,9 @@ function quarantineExpiryDecision(path: string, home: string, owner: ScratchOwne
 	released: boolean, deps: ApplyDeps, measurement?: { sizeBytes: number; newestMtimeMs: number | null }): { action: "DELETE" | "LIVE" | "SKIP"; reason: string } {
 	const now = deps.now ?? Date.now();
 	if (owner === null) {
-		// SCRATCHLIVE1 (ompkit-nsn58): once an entry is in quarantine and past its TTL, the TTL is its age. The
-		// pre-quarantine 72 h idle rule otherwise pins an ownerless entry forever whenever a file inside it was
-		// touched recently; the recursive open-fd proof and users lock in expireEntryUnlessUsed still veto a real
-		// user (see the SCRATCHLSOF1 held-inode control).
-		let pastTtl = false;
-		const quarantinedAt = quarantineTimeOf(basename(path));
-		if (quarantinedAt !== null) {
-			try { pastTtl = now - quarantinedAt >= quarantineTtlMs(); } catch { pastTtl = false; }
-		}
-		if (!pastTtl) {
-			const fresh = measurement === undefined ? idleSince(path, now) : measurement.newestMtimeMs;
-			if (fresh === null) return { action: "SKIP", reason: "idle-proof-unavailable" };
-			if (fresh >= now - QUARANTINE_IDLE_MS) return { action: "SKIP", reason: "quarantine-active-mtime" };
-		}
+		const fresh = measurement === undefined ? idleSince(path, now) : measurement.newestMtimeMs;
+		if (fresh === null) return { action: "SKIP", reason: "idle-proof-unavailable" };
+		if (fresh >= now - QUARANTINE_IDLE_MS) return { action: "SKIP", reason: "quarantine-active-mtime" };
 	}
 	// A verified release discharges the parent lease, not a live child's use of the entry.
 	const creator = owner === null ? undefined : childCreatorSession(owner);
