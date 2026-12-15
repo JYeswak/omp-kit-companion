@@ -63,9 +63,11 @@ export type PipelineState =
 
 /**
  * The station a deferred ledger resumes at. `ADMITTED`: the admission (gates, claim, declared-path reserve);
- * `RESERVING`: the custody move after APPROVE and the green replay; `LANDING`: the land; `VERIFYING`: the close (a pending hosted CI).
+ * `REVIEWING`: a pre-review wait (the exact candidate's qualification produced no verdict) that re-enters the
+ * pre-review checks and the review; `RESERVING`: the custody move after APPROVE and the green replay; `LANDING`:
+ * the land; `VERIFYING`: the close (a pending hosted CI).
  */
-export type DeferFrom = "ADMITTED" | "RESERVING" | "LANDING" | "VERIFYING" | "REPLAYING";
+export type DeferFrom = "ADMITTED" | "RESERVING" | "LANDING" | "VERIFYING" | "REPLAYING" | "REVIEWING";
 
 /** `omp-kit reserve` refused because another holder has a path (RESERVATION_CONFLICT); RESERVED_BY_OTHER is the staged-path check's code for the same hold. Either clears when the holder releases or the hold expires. */
 const RESERVATION_HELD = /RESERVATION_CONFLICT|RESERVED_BY_OTHER/;
@@ -885,7 +887,7 @@ function deferMaxTicks(env: Env): number {
 	return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_DEFER_MAX_TICKS;
 }
 
-const DEFER_RESUME_STATE: Record<DeferFrom, PipelineState> = { ADMITTED: "ADMITTED", RESERVING: "REVIEWING", LANDING: "LANDING", VERIFYING: "VERIFYING", REPLAYING: "REVIEWING" };
+const DEFER_RESUME_STATE: Record<DeferFrom, PipelineState> = { ADMITTED: "ADMITTED", RESERVING: "REVIEWING", LANDING: "LANDING", VERIFYING: "VERIFYING", REPLAYING: "REVIEWING", REVIEWING: "REVIEWING" };
 
 /** A deferred ledger the tick found: what it carries into the next attempt. */
 interface ResumedDeferral {
@@ -2083,6 +2085,110 @@ export async function commitFormatProblem(ledger: PipelineLedger, env: Env, time
 		}
 	}
 	return problems.length === 0 ? null : problems.join("; ");
+}
+
+/**
+ * QUALIFYEARLY1 (ompkit-92dci): the typed outcome of the native `qualify --exact-parent SHA` route. The
+ * pipeline reads this and never rc alone: `qualified` is the only outcome that qualifies; `not-early` is a miss
+ * (an older kit or a parent without the admission contract) that leaves the publication gate unchanged; `red` is
+ * the parent's named check/assertion refusing the candidate; the other three produced no verdict.
+ */
+type PreReviewQualification =
+	| { outcome: "qualified" }
+	| { outcome: "not-early"; detail: string }
+	| { outcome: "red"; failing: string[]; detail: string; log: string | null }
+	| { outcome: "unjudged" | "unqualified" | "unavailable"; detail: string };
+
+function parsePreReviewQualification(stdout: string): PreReviewQualification | null {
+	let doc: unknown;
+	try {
+		doc = JSON.parse(stdout);
+	} catch {
+		return null;
+	}
+	if (typeof doc !== "object" || doc === null || !("data" in doc)) return null;
+	const data = doc.data;
+	if (typeof data !== "object" || data === null || !("qualification" in data)) return null;
+	const raw = data.qualification;
+	if (typeof raw !== "object" || raw === null || !("outcome" in raw)) return null;
+	const outcome = raw.outcome;
+	const detail = "detail" in raw && typeof raw.detail === "string" ? raw.detail : "";
+	const log = "log" in raw && typeof raw.log === "string" ? raw.log : null;
+	const failing = "failing" in raw && Array.isArray(raw.failing) ? raw.failing.filter((name): name is string => typeof name === "string") : [];
+	if (outcome === "qualified") return { outcome };
+	if (outcome === "not-early") return { outcome, detail };
+	if (outcome === "red") return { outcome, failing, detail, log };
+	if (outcome === "unjudged" || outcome === "unqualified" || outcome === "unavailable") return { outcome, detail };
+	return null;
+}
+
+/**
+ * Run the parent's own bounded admission gate on the exact candidate BEFORE a reviewer is spawned and before the
+ * short publication lease. A named RED returns to the builder as a rework round; incomplete or load evidence
+ * (timeout, missing/partial/inconsistent terminal, unreadable policy) throws a non-rework deferral so no rework
+ * round is charged and no PASS is invented. Nothing here is passed to land: publication gates the exact pair again
+ * on every attempt. The qualification may only overlap the driver's own acceptance in separate owned work
+ * directories, and both join before the review; this driver runs it alone. An older kit (no qualify verb) or a
+ * parent without the admission contract leaves the publication gate exactly as it was.
+ */
+async function preReviewGateProblem(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<string | null> {
+	const candidate = ledger.shas.candidate;
+	if (candidate === null) return null;
+	// The gate runs in the canonical repository, where the native route reads the candidate and its hosted parent.
+	await bringCandidateIntoRepo(ledger, env, candidate, timeoutS);
+	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
+	const unavailable = (detail: string): PipelineDeferral => new PipelineDeferral({
+		code: "pre-review-gate-unavailable", blocked: "BLOCKED:pre-review-gate-unavailable",
+		detail: `the exact candidate ${candidate.slice(0, 12)} was not qualified before review: ${capText(detail, 300)}; no rework is charged and no PASS is inferred`,
+		from: "REVIEWING", maxTicks: UNJUDGED_MAX_TICKS,
+	});
+	let run: ChildRun;
+	try {
+		run = await sh([kit, "qualify", "--exact-parent", candidate, "--json"], { cwd: ledger.repo, env, timeoutS });
+	} catch (error) {
+		throw unavailable(`the native qualification could not run: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	if (run.timedOut) throw unavailable(`the native qualification did not finish within ${String(timeoutS)}s`);
+	const parsed = parsePreReviewQualification(run.stdout);
+	if (parsed === null) {
+		let nativeCode = "no JSON envelope";
+		try {
+			const envelope: unknown = JSON.parse(run.stdout);
+			if (typeof envelope === "object" && envelope !== null && "errors" in envelope && Array.isArray(envelope.errors)) {
+				const first: unknown = envelope.errors[0];
+				if (typeof first === "object" && first !== null && "code" in first && typeof first.code === "string") nativeCode = first.code;
+			}
+		} catch {
+			nativeCode = "no JSON envelope";
+		}
+		// Only a typed qualification changes what this driver does. A kit with no qualify verb (UNKNOWN_COMMAND,
+		// UNKNOWN_FLAG) or a stand-in that answers without one leaves the publication gate exactly as it was: no
+		// rework is charged and no PASS is inferred.
+		event(ledger, `exact candidate ${candidate.slice(0, 12)} not qualified early: no typed qualification from the kit (rc ${String(run.rc)}, ${nativeCode}): ${capText(`${run.stdout}\n${run.stderr}`.replace(/\s+/g, " ").trim(), 160)}`);
+		return null;
+	}
+	if (parsed.outcome === "qualified") {
+		if (run.rc !== 0) throw unavailable(`the native qualification reported qualified but exited rc ${String(run.rc)}`);
+		event(ledger, `exact candidate ${candidate.slice(0, 12)} qualified by the parent's admission gate before review`);
+		return null;
+	}
+	if (parsed.outcome === "not-early") {
+		event(ledger, `exact candidate ${candidate.slice(0, 12)} not qualified early (${capText(parsed.detail, 160)}); the publication gate is unchanged`);
+		return null;
+	}
+	if (parsed.outcome === "red") {
+		const names = parsed.failing.length > 0 ? parsed.failing.join("; ") : "none named";
+		const log = parsed.log === null ? "" : ` The gate's own log is at ${parsed.log}.`;
+		const reason = `the parent's admission gate refused your commit ${candidate.slice(0, 12)} before review. Failing: ${capText(names, 200)}.${log} Gate said: ${capText(parsed.detail, 120)}. Fix it in one amended commit on the same parent (${ledger.parent.slice(0, 12)}) and report the new commit.`.slice(0, REWORK_REASON_MAX);
+		event(ledger, `exact candidate qualification refused before review: ${capText(reason, 240)}`);
+		return reason;
+	}
+	const code = `pre-review-gate-${parsed.outcome}`;
+	throw new PipelineDeferral({
+		code, blocked: `BLOCKED:${code}`,
+		detail: `the exact candidate ${candidate.slice(0, 12)} did not get an admission verdict before review (${parsed.outcome}): ${capText(parsed.detail, 300)}; no rework is charged and no PASS is inferred`,
+		from: "REVIEWING", maxTicks: UNJUDGED_MAX_TICKS,
+	});
 }
 
 /** Longest rework reason the builder packet carries; the pre-admit budget check sizes the builder packet with a reason of exactly this length. */
@@ -5202,8 +5308,11 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 					const formatProblem = await commitFormatProblem(ledger, env, timeoutS);
 					const ratchetProblem = formatProblem === null ? await kitlibRatchetProblem(ledger, env, timeoutS) : null;
 					const redProblem = formatProblem === null && ratchetProblem === null ? await controlRedProblem(ledger, env, acceptance, timeoutS) : null;
-					const problem = formatProblem ?? ratchetProblem ?? redProblem;
-					const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : "control red-green proof";
+					// QUALIFYEARLY1: the parent's own bounded admission gate judges the exact candidate before any
+					// reviewer is spawned, so a named RED returns to the builder without burning a review.
+					const gateProblem = formatProblem === null && ratchetProblem === null && redProblem === null ? await preReviewGateProblem(ledger, env, timeoutS) : null;
+					const problem = formatProblem ?? ratchetProblem ?? redProblem ?? gateProblem;
+					const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : redProblem !== null ? "control red-green proof" : "exact candidate qualification";
 					try {
 						if (problem === null) {
 							const judged = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });

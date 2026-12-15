@@ -23,7 +23,7 @@ import { run as runBounded, runSync as runBoundedSync } from "./kitlib/run.ts";
 import { runIsolatedShell, runtimeTempRoot } from "./runtime.ts";
 import { listRepoCheckouts } from "./ovnfs-checkouts.ts";
 import { audit, undo, why } from "./audit.ts";
-import { LAND_GUARD_PUBLIC_IDENTITY, inspectLandGuard, landCommand } from "./land.ts";
+import { LAND_GUARD_PUBLIC_IDENTITY, inspectLandGuard, landCommand, qualifyCommand } from "./land.ts";
 import { pushCheckCommand } from "./push-check.ts";
 import { prOpenCommand } from "./pr.ts";
 import { ovnfsLandCommand } from "./ovnfs-land.ts";
@@ -1580,6 +1580,7 @@ async function explainCommand(request: ParsedCommand): Promise<CliResult> {
 registerCommandHandler("explain", explainCommand);
 registerCommandHandler("undo", receiptCommand);
 registerCommandHandler("land", landCommand);
+registerCommandHandler("qualify", qualifyCommand);
 registerCommandHandler("push-check", pushCheckCommand);
 registerCommandHandler("pr open", prOpenCommand);
 registerCommandHandler("ovnfs-land", ovnfsLandCommand);

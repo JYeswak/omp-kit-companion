@@ -2835,6 +2835,20 @@ function landGateVerdictStore(repo: string): string | null {
 	return dir.code === 0 ? gateVerdictDir(dir.out.trim()) : null;
 }
 
+/** The names a gate run left in its own output: its `(fail)` rows, a load wave, and the staged-members refusal line. */
+function gateFailingNames(lines: string[], candidate: string, rc: number, timedOut: boolean | undefined, killed: boolean | undefined, truncated: boolean | undefined, deadlineS: number): string[] {
+	const read = readGateVerdict({ lines, candidate, rc, timedOut, killed, truncated, deadlineS });
+	const ansi = /\x1b\[[0-9;]*m/g;
+	const rows = lines.map((line) => line.replace(ansi, "").trim())
+		.filter((line) => line.startsWith("staged-members: REFUSED:") || line === "focused shellcheck: findings refuse the push");
+	return [...new Set([...read.failing, ...rows])];
+}
+
+/** QUALIFYEARLY1: attach the raw gate evidence to a refusal so a caller names the failing check without re-parsing text. */
+function withGateEvidence(result: CliResult, evidence: { gate_verdict: string | null; gate_failing: string[]; gate_log: string | null }): CliResult {
+	return { ...result, data: { ...result.data, ...evidence } };
+}
+
 export async function exactParentCandidateGate(
 	repo: string, candidate: string, base: string, policy = parentAdmission(repo, base, performance.now()),
 ): Promise<CliResult | null> {
@@ -2916,9 +2930,10 @@ export async function exactParentCandidateGate(
 		const log = !run.killed && !run.truncated && !run.total_truncated
 			? admissionCapsuleLog(repo, candidate, base, detail, lines, deadlineAt)
 			: null;
-		return refused("LAND_PUBLICATION_REFUSED",
+		return withGateEvidence(refused("LAND_PUBLICATION_REFUSED",
 			`The parent did not admit ${candidate}: ${detail === undefined ? "no authentic admission terminal" : previewText(detail, 300)}`,
-			`${log === null ? "Fix the named required check or restore the parent gate producer." : `Inspect the retained admission log at ${log}. Repair the named required check.`} Nothing was created or published.`);
+			`${log === null ? "Fix the named required check or restore the parent gate producer." : `Inspect the retained admission log at ${log}. Repair the named required check.`} Nothing was created or published.`),
+			{ gate_verdict: detail ?? null, gate_failing: gateFailingNames(lines, candidate, run.rc ?? 1, run.timed_out, run.killed, run.truncated, deadlineS), gate_log: log });
 	}
 	const read = readGateVerdict({
 		lines, candidate, rc: run.rc ?? 1, timedOut: run.timed_out, killed: run.killed, truncated: run.truncated, deadlineS,
@@ -2940,14 +2955,125 @@ export async function exactParentCandidateGate(
 	// refusal is typed apart from a RED on the change: a caller retries the same candidate and never charges the
 	// bead's rework for it (three such refusals on 2026-12-09 charged rework to candidates that reran GREEN).
 	if (verdict.startsWith("FRESH-GATE: UNJUDGED"))
-		return refused("LAND_FRESH_GATE_UNJUDGED", `The exact candidate ${candidate} did not get a judged verdict from scripts/fresh-gate.sh: ${previewText(verdict, 300)}`, "Rerun the gate (scripts/fresh-gate.sh --commit SHA) and retry the same candidate; no failing test was named, so the change was not judged and the bead's rework is not charged.");
+		return withGateEvidence(refused("LAND_FRESH_GATE_UNJUDGED", `The exact candidate ${candidate} did not get a judged verdict from scripts/fresh-gate.sh: ${previewText(verdict, 300)}`, "Rerun the gate (scripts/fresh-gate.sh --commit SHA) and retry the same candidate; no failing test was named, so the change was not judged and the bead's rework is not charged."),
+			{ gate_verdict: verdict, gate_failing: read.failing, gate_log: null });
 	// LOADGATE1 (ompkit-pux2z): the gate's load wave runs at the tail of its own focused run, on a machine the
 	// gate just saturated, so a timing failure above the qualification ceiling is UNQUALIFIED - judged nothing.
 	// A two-copy wave that fails on a quiet host is still RED above, so this typing never excuses a real break.
 	if (verdict.startsWith("FRESH-GATE: UNQUALIFIED"))
-		return refused("LAND_FRESH_GATE_UNQUALIFIED", `The exact candidate ${candidate} was not qualified by scripts/fresh-gate.sh: ${previewText(verdict, 300)}`, "Rerun the gate when the host is quieter (scripts/fresh-gate.sh --commit SHA) and retry the same candidate; the gate judged no assertion, so the change was not judged and the bead's rework is not charged.");
+		return withGateEvidence(refused("LAND_FRESH_GATE_UNQUALIFIED", `The exact candidate ${candidate} was not qualified by scripts/fresh-gate.sh: ${previewText(verdict, 300)}`, "Rerun the gate when the host is quieter (scripts/fresh-gate.sh --commit SHA) and retry the same candidate; the gate judged no assertion, so the change was not judged and the bead's rework is not charged."),
+			{ gate_verdict: verdict, gate_failing: read.failing, gate_log: null });
 	const named = read.failing.length === 0 ? "" : `; failing: ${read.failing.slice(0, 8).join(", ")}${read.failing.length > 8 ? ` (+${String(read.failing.length - 8)} more)` : ""}`;
-	return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} did not pass scripts/fresh-gate.sh: ${previewText(verdict, 300)}${named}`, "Fix the failing check in the commit (scripts/fresh-gate.sh --commit SHA shows it) and rebuild the reviewed commit; nothing was created or published.");
+	return withGateEvidence(refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} did not pass scripts/fresh-gate.sh: ${previewText(verdict, 300)}${named}`, "Fix the failing check in the commit (scripts/fresh-gate.sh --commit SHA shows it) and rebuild the reviewed commit; nothing was created or published."),
+		{ gate_verdict: verdict, gate_failing: read.failing, gate_log: null });
+}
+
+/**
+ * QUALIFYEARLY1 (ompkit-92dci): `omp-kit qualify --exact-parent SHA` runs the parent's own bounded admission gate
+ * on one exact pair and stops. It is the same immutable parent-owned producer and the same complete-terminal check
+ * publication uses (parentAdmission + exactParentCandidateGate), with no lease, no holds, no checkout, and no proof
+ * minted or passed on: publication still runs its own gate on every attempt. The candidate's sole parent is read
+ * from the commit and must be hosted on fresh origin/main. The parent must advertise the bounded admission contract
+ * (`# omp-kit land-admission v1`); without it this route never starts the full gate and reports `not-early`, leaving
+ * the publication gate unchanged. Outcomes: qualified (rc 0), not-early (rc 0; a miss, never a PASS), red (a named
+ * required check or assertion refused the candidate), unjudged/unqualified/unavailable (no verdict: load, timeout,
+ * incomplete or inconsistent terminal, unreadable policy).
+ */
+type LandQualificationOutcome = "qualified" | "red" | "unjudged" | "unqualified" | "unavailable" | "not-early";
+const LAND_QUALIFICATION_OVERALL: Record<LandQualificationOutcome, string> = {
+	qualified: "QUALIFIED", "not-early": "NOT_EARLY", red: "RED", unjudged: "UNJUDGED", unqualified: "UNQUALIFIED", unavailable: "UNAVAILABLE",
+};
+
+/** Read-only qualification of one exact pair. Nothing here takes custody, a lease, a checkout or a push. */
+export async function qualifyCommand(invoked: ParsedCommand): Promise<CliResult> {
+	const root = git(process.cwd(), ["rev-parse", "--show-toplevel"]);
+	if (root.code !== 0) return refused("LAND_REPOSITORY_REQUIRED", "The current directory is not inside a Git repository", "Run qualify from the repository whose gate judges the commit.");
+	const repo = resolve(root.out.trim());
+	// The parent's gate and the hosted tip are read in the canonical repository; a checkout's private git dir is not
+	// where either lives, and nothing here needs the checkout lift the publishing routes use.
+	const located = resolveCheckoutRoot(repo);
+	if (located.kind === "unresolved")
+		return refused("LAND_CANONICAL_REQUIRED", `Qualify was started inside the ovnfs checkout ${located.name ?? located.top}, and ${located.reason}`, "Run qualify from the canonical shared checkout; nothing was created or published.");
+	if (located.kind === "checkout")
+		return refused("LAND_CANONICAL_REQUIRED", `Qualify was started inside the ovnfs checkout ${located.name ?? located.top}; the canonical repository ${located.source} is where the parent's gate judges commits`, "Run qualify from the canonical shared checkout; nothing was created or published.");
+	try {
+		authorizeSourceAct({ canonicalRoot: repo, privateRoots: [join(repo, "var", "agent-tmp")] }, { path: repo, act: "publish" });
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		return refused("SOURCE_ACT_REFUSED", detail, `Qualify refused the source act for ${repo}: ${detail}; no gate was run and nothing was published.`);
+	}
+	return qualifyExactPair(repo, invoked);
+}
+
+async function qualifyExactPair(repo: string, request: ParsedCommand): Promise<CliResult> {
+	const started = performance.now();
+	const named = request.flags.get("--exact-parent");
+	if (typeof named !== "string" || named.trim().length === 0)
+		return refused("LAND_EXACT_PARENT_REQUIRED", "--qualify needs --exact-parent SHA", "Pass the reviewed commit whose sole parent is hosted on origin/main; nothing was created or published.");
+	for (const flag of EXACT_PARENT_EXCLUSIVE)
+		if (request.flags.has(flag)) return refused("LAND_EXACT_PARENT_EXCLUSIVE", `--qualify takes no ${flag}`, "Pass only --exact-parent SHA; nothing was created or published.");
+	const resolved = git(repo, ["rev-parse", "--verify", `${named.trim()}^{commit}`]);
+	if (resolved.code !== 0 || resolved.interrupted || resolved.out.trim().length === 0)
+		return refused("LAND_EXACT_PARENT_UNKNOWN", `The commit is unknown in this repository: ${named.trim()}`, "Fetch its objects into this repository or name a commit that exists here; nothing was created or published.");
+	const candidate = resolved.out.trim();
+	const done = (outcome: LandQualificationOutcome, base: string | null, extra: { detail?: string | null; log?: string | null; failing?: string[] } = {}): CliResult => {
+		const qualification = {
+			outcome, candidate, base, elapsed_ms: Math.round(performance.now() - started),
+			detail: extra.detail ?? null, log: extra.log ?? null, failing: extra.failing ?? [],
+		};
+		if (outcome === "qualified" || outcome === "not-early")
+			return { code: 0, data: { overall: LAND_QUALIFICATION_OVERALL[outcome], qualification }, verification: "NOT_RUN" };
+		const code = outcome === "red" ? "LAND_PUBLICATION_REFUSED" : outcome === "unjudged" ? "LAND_FRESH_GATE_UNJUDGED" : outcome === "unqualified" ? "LAND_FRESH_GATE_UNQUALIFIED" : "LAND_QUALIFICATION_UNAVAILABLE";
+		const message = outcome === "red"
+			? `The parent's admission gate refused ${candidate}: ${previewText(qualification.detail ?? "no detail", 300)}`
+			: `The parent's admission gate did not qualify ${candidate} (${outcome}): ${previewText(qualification.detail ?? "no detail", 300)}`;
+		const refusal = refused(code, message, `${qualification.log === null ? "Fix the named required check in the commit." : `Inspect the retained admission log at ${qualification.log}.`} Nothing was created or published; the publication gate is unchanged.`);
+		return { ...refusal, data: { ...refusal.data, overall: LAND_QUALIFICATION_OVERALL[outcome], qualification } };
+	};
+	const branch = git(repo, ["symbolic-ref", "--quiet", "HEAD"]);
+	if (branch.code !== 0 || branch.out.trim() !== "refs/heads/main")
+		return refused("LAND_MAIN_REQUIRED", "Land requires the canonical shared main checkout", "Return to shared main without discarding work; nothing was created or published.");
+	const gitDir = git(repo, ["rev-parse", "--absolute-git-dir"]);
+	const commonDir = git(repo, ["rev-parse", "--git-common-dir"]);
+	if (gitDir.code !== 0 || commonDir.code !== 0 || resolve(repo, commonDir.out.trim()) !== resolve(gitDir.out.trim()))
+		return refused("LAND_CANONICAL_REQUIRED", "Land requires the primary shared checkout, not a linked worktree", "Use the canonical shared main checkout; nothing was created or published.");
+	const parentRead = git(repo, ["show", "-s", "--format=%P", candidate]);
+	if (parentRead.code !== 0 || parentRead.interrupted)
+		return done("not-early", null, { detail: "the commit's parents could not be read" });
+	const parents = parentRead.out.trim().split(/\s+/).filter((parent) => parent.length > 0);
+	if (parents.length !== 1 || parents[0] === undefined)
+		return done("not-early", null, { detail: `the commit has ${String(parents.length)} parents, so no sole parent can be qualified` });
+	const base = parents[0];
+	const fetch = git(repo, ["fetch", "origin", "refs/heads/main"]);
+	const tip = fetch.code === 0 && !fetch.interrupted ? git(repo, ["rev-parse", "--verify", "refs/remotes/origin/main"]) : null;
+	if (tip === null || tip.code !== 0 || tip.out.trim().length === 0)
+		return done("unavailable", base, { detail: "fresh origin/main could not be fetched, so the parent could not be verified as hosted" });
+	const hosted = git(repo, ["merge-base", "--is-ancestor", base, tip.out.trim()]);
+	if (hosted.interrupted || (hosted.code !== 0 && hosted.code !== 1))
+		return done("unavailable", base, { detail: "whether the parent is hosted on origin/main could not be read" });
+	if (hosted.code !== 0)
+		return done("not-early", base, { detail: `the parent ${base.slice(0, 12)} is not hosted on origin/main ${tip.out.trim().slice(0, 12)}` });
+	const policy = parentAdmission(repo, base, performance.now());
+	if (!policy.readable)
+		return done("unavailable", base, { detail: "the parent's admission policy could not be read" });
+	if (policy.deadlineAt === undefined)
+		return done("not-early", base, { detail: "the parent does not advertise the bounded admission contract (# omp-kit land-admission v1)" });
+	const gateRefusal = await exactParentCandidateGate(repo, candidate, base, policy);
+	if (gateRefusal === null) return done("qualified", base);
+	const code = gateRefusal.errors?.[0]?.code ?? "";
+	const data = gateRefusal.data;
+	const failing = Array.isArray(data.gate_failing) ? data.gate_failing.filter((name): name is string => typeof name === "string") : [];
+	const verdict = typeof data.gate_verdict === "string" ? data.gate_verdict : null;
+	const log = typeof data.gate_log === "string" ? data.gate_log : null;
+	const detail = verdict ?? gateRefusal.errors?.[0]?.message ?? "no gate verdict";
+	if (code === "LAND_FRESH_GATE_UNJUDGED") return done("unjudged", base, { detail, failing });
+	if (code === "LAND_FRESH_GATE_UNQUALIFIED") return done("unqualified", base, { detail, failing });
+	if (data.admission_timeout !== undefined)
+		return done("unavailable", base, { detail: "bounded admission did not finish within its budget", failing });
+	const namedCheck = verdict !== null && /^FRESH-GATE: RED: required admission check [a-z][a-z-]{0,31} refused the candidate$/.test(verdict);
+	if (verdict !== null && verdict.startsWith("FRESH-GATE: RED:") && (namedCheck || failing.length > 0))
+		return done("red", base, { detail: verdict, failing, log });
+	return done("unavailable", base, { detail, failing, log });
 }
 
 export type ExactParentCheckoutRelease = { removed: boolean; reason: string | null; snapshot: string | null };

@@ -164,6 +164,19 @@ lands in the canonical
 ledger, which is what the `br` handoff check reads. A repository without the
 script is unchanged.
 
+`omp-kit qualify --exact-parent SHA` runs that same parent-owned gate and stops
+before any custody, checkout or publication: it reports
+`data.qualification.outcome` (`qualified`, `red`, `unjudged`, `unqualified`,
+`unavailable` or `not-early`), the failing check names and the retained
+admission log. It reads the candidate's sole parent from the commit and requires
+that parent to be hosted on fresh `origin/main`; a parent that does not
+advertise `# omp-kit land-admission v1`, or a candidate not hosted under one,
+reports `not-early` instead of starting the full gate. It mints no proof and
+passes none on: publication still runs its own gate on every attempt. The bead
+pipeline runs it before a reviewer is spawned, so a named RED returns the
+candidate to its builder without a review, and a gate that produced no verdict
+defers as `DEFERRED:pre-review-gate-*` without charging a rework round.
+
 Gates kept: the commit must name a sole parent equal to the freshly fetched
 origin tip. When it does not, land no longer hands the work back for a hand
 rebase and a second full gate: it fetches, re-parents the same patch onto the

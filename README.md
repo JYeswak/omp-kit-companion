@@ -60,8 +60,7 @@ ls rules/*.md | wc -l
 bun scripts/rule-class.ts rules/*.md
 ```
 
-The pack includes reminders and tripwires. `rs-unsafe-added-router` was retired in ompkit-gpx61.5; the pack no longer ships a router class.
-Use `omp-kit doctor --scope rules` to check discovery.
+No router class ships.
 Tripwires cover unverified completion, unevidenced closes, `--no-verify`,
 secrets, config mutation, copied runtime facts, skips, and Actions polling.
 Reminders cover pipe exits, silenced filter stderr, force pushes, pattern kills,
@@ -458,7 +457,7 @@ for explicit reports.
 
 Source work uses an isolated checkout: `ovnfs new --name <name> --rev origin/main`
 from the canonical repo, then edit and commit inside it. Hand the candidate to
-the lead, who runs `omp-kit land --checkout <name> --bead <id> --review auto --message "<msg> [test]" --apply --yes`.
+the lead, who runs `omp-kit land --checkout <name> --bead <id> --review auto --apply --yes`.
 Land takes reservations at integration, not as worker isolation. The lead's
 publication and recovery adapters below do not replace the worker checkout route.
 
@@ -527,6 +526,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit grader next` | `grader next [--repo PATH] [--agent NAME]` | Select one prioritized grader action (`OMP_KIT_GRADE_WAVE` = `grade_wave.py` path); unavailable sources read UNKNOWN, never empty | `OMP_KIT_GRADE_WAVE=/path/to/grade_wave.py omp-kit grader next --repo . --json` |
 | `omp-kit rch` | `rch lease --slots N --plan -- COMMAND` | Native remote-build plan; needs native `rch` on PATH with a parseable `status --json` (else `rch_status_unavailable`; no binary at all is `RCH_UNAVAILABLE`) | `omp-kit rch lease --slots 2 --plan -- cargo test --locked -j 2` |
 | `omp-kit converge` | `converge --repo PATH [--apply] [--push] [--no-fetch] [--ours PATH]... [--theirs PATH]...` | Report shared-main convergence; only the lead uses `--apply` or `--push` for publication recovery. Preserves peer work, refuses owner conflicts, never force-pushes | `omp-kit converge --repo . --json` |
+| `omp-kit qualify` | `qualify --exact-parent SHA` | Read-only parent admission gate on one exact pair; no custody, lease or push | `omp-kit help qualify` |
 | `omp-kit land` | `land --paths PATH...\|land --patch FILE\|land --exact-parent SHA\|land --checkout NAME --bead ID --review auto -m MSG --apply --yes` | Lead integrates a committed checkout via [push check](docs/land.md); review auto: acceptance replay, independent-session review, integration reservations, land | `omp-kit help land` |
 | `omp-kit pipeline` | `pipeline run --bead ID --repo PATH --parent SHA --result-dir DIR\|serve --once --repo PATH --result-dir DIR\|cancel --bead ID --result-dir DIR --reason TEXT` | Drive beads as code (admit, builder, reviewer, land, verifier, close) with zero lead turns; serve dispatches by bv/br order with per-tick spend pacing; cancel stops one run for good (`CANCELLED:operator`, hold, checkouts and claim released, never resumed) | `omp-kit pipeline serve --repo . --result-dir var/pipeline --once --json` |
 | `omp-kit push-check` | `push-check --commit SHA [--repo PATH]` | Record a commit's `.omp/push-check` verdict | `omp-kit help push-check` |

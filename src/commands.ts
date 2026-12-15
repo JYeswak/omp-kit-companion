@@ -543,6 +543,17 @@ const landCheckData = { type: "object", required: ["status", "path", "sha256", "
 	reason: { type: "string" }, selected_executable: { type: ["string", "null"] }, selected_version: { type: ["string", "null"] },
 	candidate_sha: { type: ["string", "null"] }, checked_sha: { type: ["string", "null"] }, pushed_sha: { type: ["string", "null"] }, exit_code: { type: ["number", "null"] },
 } } as const;
+const qualificationData = { type: "object", required: ["outcome", "candidate", "elapsed_ms"], properties: {
+	outcome: { enum: ["qualified", "red", "unjudged", "unqualified", "unavailable", "not-early"] },
+	candidate: { type: "string" }, base: { type: ["string", "null"] }, elapsed_ms: { type: "number" },
+	detail: { type: ["string", "null"] }, log: { type: ["string", "null"] },
+	failing: { type: "array", items: { type: "string" } },
+} } as const;
+// QUALIFYEARLY1: a read-only qualification of one exact pair; an early refusal carries no qualification record.
+const qualifyData: DataSchema = { type: "object", required: ["overall"], properties: {
+	overall: { enum: ["QUALIFIED", "NOT_EARLY", "RED", "UNJUDGED", "UNQUALIFIED", "UNAVAILABLE", "REFUSED"] },
+	qualification: qualificationData,
+} };
 // A refusal before anything was committed carries only overall and check; the rest appears once the land got that far.
 const landData: DataSchema = { type: "object", required: ["overall", "check"], properties: {
 	overall: { enum: ["PUSHED", "REFUSED", "UNRUN"] },
@@ -555,6 +566,8 @@ const landData: DataSchema = { type: "object", required: ["overall", "check"], p
 		last_observed_stage: { type: ["string", "null"] }, matching_terminal_seen: { type: "boolean" },
 		child_timed_out: { type: "boolean" }, child_elapsed_ms: { type: "number" }, parent_cleanup_ms: { type: "number" },
 	} },
+	gate_verdict: { type: ["string", "null"] }, gate_log: { type: ["string", "null"] },
+	gate_failing: { type: "array", items: { type: "string" } },
 	timing_ms: { type: "object", required: ["total", "tip_lock", "attempts"], properties: {
 		total: { type: "number" }, tip_lock: { type: "number" }, attempts: { type: "array", items: { type: "object", properties: {
 			preflight: { type: "number" }, parent_export: { type: "number" }, admission: { type: "number" },
@@ -719,6 +732,9 @@ export const COMMANDS: readonly Command[] = [
 	{ name: "state", description: "Answer a state question by running the probe and printing it: hold PATH, landed SHA, tip", usage: "state hold PATH | state landed SHA | state tip [--repo PATH]", argument: "QUERY", maxArguments: 2, flags: [
 		{ name: "--repo", value: "PATH", description: "Repository to probe; defaults to OMP_KIT_REPO or the current directory" },
 	], example: "omp-kit state landed 811ada2f --json", runnable: false, mutation: false },
+	{ name: "qualify", description: "Run the parent's own bounded admission gate on one exact-parent candidate and stop, without custody, a checkout or a publication", usage: "qualify --exact-parent SHA [--json]", flags: [
+		{ name: "--exact-parent", value: "SHA", description: "Reviewed commit whose sole parent is hosted on fresh origin/main; its parent's gate judges it" },
+	], example: "omp-kit qualify --exact-parent SHA --json", runnable: false, mutation: false, dataSchema: qualifyData },
 	{ name: "land", description: "Commit exactly reserved paths to shared main and publish through owner-resolved convergence", usage: "land --paths PATH... (--message MSG | --message-file FILE) --apply --yes [--checkout NAME] [--keep-checkout] | land --patch FILE [--base SHA] (--message MSG | --message-file FILE) --apply --yes [--checkout NAME] [--keep-checkout] | land --checkout NAME --bead ID --review auto (--message MSG | --message-file FILE) --apply --yes | land --exact-parent SHA --apply --yes", flags: [
 		{ name: "--paths", value: "PATH", repeatable: true, description: "Exact repository-relative file path; repeat for each reserved file (path mode; refused with --patch)" },
 		{ name: "--patch", value: "FILE", description: "Caller-produced unified diff whose selected hunks are reconstructed onto fresh origin/main (patch mode; refused with --paths)" },
