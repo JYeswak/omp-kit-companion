@@ -1,0 +1,1 @@
+- `omp-kit land --exact-parent` now says in its help that the SHA is the commit to publish, not its parent. Two seats read the old wording as naming the parent on 2026-12-14 and were refused twice each with `LAND_EXACT_PARENT_NOT_TIP` or a range-diff line naming the tip (LANDEXACTPARENT1 ompkit-jgtjn).
