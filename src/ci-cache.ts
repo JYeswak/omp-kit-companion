@@ -37,6 +37,8 @@ export interface CiRepoTarget {
 	path: string | null;
 	tracking_status: "TRACKED" | "UNTRACKED";
 	tracking_reason?: string;
+	/** The origin probe itself failed: this is a failed observation, not a fact about the repo. */
+	probe_failed?: boolean;
 }
 
 export interface CiRepoCache {
@@ -44,6 +46,9 @@ export interface CiRepoCache {
 	fetched_at: string;
 	/** Last successful cache validation; 304 updates this without refetching run content. */
 	last_checked_at?: string | null;
+	/** The checkout this row came from. A tracked row is keyed owner/name, but a target whose
+	 * origin probe failed is named by its path, so the path is the only link back to it. */
+	path?: string;
 	source: string;
 	backoff_until_ms: number | null;
 	backoff_reason?: string | null;
@@ -81,6 +86,38 @@ function fleetConfigPath(env: NodeJS.ProcessEnv): string {
 	return env.OMP_KIT_FLEET_WATCH_CONFIG ?? join(home, ".config", "omp-kit", "fleet-watch.json");
 }
 
+export type GitProbe = (args: string[], options: { encoding: "utf8"; timeout: number }) => { status: number | null; stdout: string };
+
+const defaultGitProbe: GitProbe = (args, options) => {
+	const run = spawnSync("git", args, options);
+	return { status: run.status, stdout: typeof run.stdout === "string" ? run.stdout : "" };
+};
+
+export interface OriginProbe {
+	url: string;
+	/** True when no attempt produced an answer, so `url` is not evidence of absence. */
+	failed: boolean;
+	status: number | null;
+}
+
+/**
+ * Read origin's URL without conflating "this repository has no origin remote" with "the probe
+ * did not answer". `git config --get` exits 1 for a missing key - a clean negative - and 0 when it
+ * finds one. Any other status, or a null status from a timeout or a signal, means the observation
+ * failed; treating that as an absent remote silently drops a tracked repository out of CI.
+ */
+export function probeOriginRemote(path: string, probe: GitProbe = defaultGitProbe, attempts = 3): OriginProbe {
+	let status: number | null = null;
+	let stdout = "";
+	for (let attempt = 0; attempt < Math.max(1, attempts); attempt += 1) {
+		const run = probe(["-C", path, "config", "--get", "remote.origin.url"], { encoding: "utf8", timeout: 5000 });
+		status = run.status;
+		stdout = run.stdout;
+		if (status === 0 || status === 1) return { url: status === 0 ? stdout.trim() : "", failed: false, status };
+	}
+	return { url: "", failed: true, status };
+}
+
 /** Discover fleet repos without invoking gh; the GitHub API is polled only by the shared poller. */
 export function defaultTrackedRepos(env: NodeJS.ProcessEnv = process.env): (string | CiRepoTarget)[] {
 	const override = env.OMP_KIT_CI_REPOS;
@@ -101,12 +138,13 @@ export function defaultTrackedRepos(env: NodeJS.ProcessEnv = process.env): (stri
 			const path = (row as Record<string, unknown>).repo;
 			if (typeof path !== "string" || !isAbsolute(path) || seen.has(path)) continue;
 			seen.add(path);
-			const remote = spawnSync("git", ["-C", path, "config", "--get", "remote.origin.url"], { encoding: "utf8", timeout: 5000 });
-			const remoteUrl = remote.status === 0 ? remote.stdout.trim() : "";
-			const name = githubRepo(remoteUrl);
+			const remote = probeOriginRemote(path);
+			const name = githubRepo(remote.url);
 			if (name !== null) targets.push({ name, path, tracking_status: "TRACKED" });
+			else if (remote.failed) targets.push({ name: path, path, tracking_status: "UNTRACKED", probe_failed: true,
+				tracking_reason: `origin remote probe failed (git exit ${remote.status === null ? "signal or timeout" : remote.status})` });
 			else targets.push({ name: path, path, tracking_status: "UNTRACKED",
-				tracking_reason: remoteUrl === "" ? "origin remote unavailable" : "origin is not a GitHub repository" });
+				tracking_reason: remote.url === "" ? "origin remote unavailable" : "origin is not a GitHub repository" });
 		}
 	}
 	return targets;
@@ -193,13 +231,49 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 	const token = await ciToken();
 	const base = ciApiBase();
 	const result: CiPollResult = { requestsMade: 0, backoffUntilMs: null, repos: {} };
+	// Every row written for a target that has a checkout gets that path before this returns, so a
+	// later pass whose probe fails can find the row by path: a failed-probe target is named by its
+	// path while a tracked row is keyed owner/name. Each branch below builds its own row object, so
+	// stamping here rather than in the loop is what makes it impossible for a branch to forget.
+	const finishPass = (): CiPollResult => {
+		for (const input of repos) {
+			if (typeof input === "string" || input.path === null) continue;
+			const row = cache.repos[input.name];
+			if (row !== undefined) row.path = input.path;
+			// A repo that resolves is not untracked. Drop the path-keyed verdict an earlier failed
+			// probe wrote, or ci status keeps showing the path as UNTRACKED next to the tracked row -
+			// which is the reported symptom (8 of 16 repos shown as untracked while they resolve).
+			if (input.tracking_status === "TRACKED" && cache.repos[input.path]?.tracking_status === "UNTRACKED") {
+				delete cache.repos[input.path];
+			}
+		}
+		return result;
+	};
 	for (const input of repos) {
 		const target: CiRepoTarget = typeof input === "string" ? { name: input, path: null, tracking_status: "TRACKED" } : input;
 		const repo = target.name;
 		if (target.tracking_status === "UNTRACKED") {
+			// A probe that failed is a failed observation, not a fact about the repository. Keep the
+			// last known rows under the key they already have and report UNAVAILABLE for this cycle,
+			// rather than writing an untracked verdict that readStatus would serve as current truth.
+			// A probe that failed is named by its path, but a tracked row is keyed owner/name, so the
+			// previous row is found by path - without that this guard never fires on the real path,
+			// which a non-author verifier measured on 2fbea3a0a1.
+			const priorKey = target.probe_failed === true && target.path !== null
+				? Object.entries(cache.repos).find(([, row]) => row.path === target.path && row.tracking_status !== "UNTRACKED")?.[0]
+				: undefined;
+			const tracked = priorKey === undefined ? undefined : cache.repos[priorKey];
+			if (tracked !== undefined) {
+				cache.repos[priorKey as string] = { ...tracked, path: target.path ?? tracked.path,
+					last_checked_at: preservedLastCheckedAt(tracked),
+					source: `error:${target.tracking_reason ?? "origin remote probe failed"}` };
+				result.repos[priorKey as string] = { status: "UNAVAILABLE", runs: tracked.runs.length };
+				continue;
+			}
 			cache.repos[repo] = { etag: null, fetched_at: nowIso, last_checked_at: nowIso,
 				source: "untracked", backoff_until_ms: null, backoff_reason: null,
-				tracking_status: "UNTRACKED", tracking_reason: target.tracking_reason, runs: [] };
+				tracking_status: "UNTRACKED", tracking_reason: target.tracking_reason, runs: [],
+				...(target.path === null ? {} : { path: target.path }) };
 			result.repos[repo] = { status: "UNTRACKED", runs: 0 };
 			continue;
 		}
@@ -251,12 +325,13 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 				source: `backoff:${response.status}`, backoff_until_ms: until, backoff_reason: backoffReason, runs: previous?.runs ?? [] };
 			result.repos[repo] = { status: "BACKOFF", runs: cache.repos[repo].runs.length };
 			result.backoffUntilMs = Math.max(result.backoffUntilMs ?? 0, until);
-			return result;
+			return finishPass();
 		}
 		if (response.status !== 200) {
 			cache.repos[repo] = { etag: previous?.etag ?? null, fetched_at: previous?.fetched_at ?? nowIso,
 				last_checked_at: preservedLastCheckedAt(previous),
-				source: `error:http-${response.status}`, backoff_until_ms: null, backoff_reason: null, runs: previous?.runs ?? [] };
+				source: `error:http-${response.status}`, backoff_until_ms: null, backoff_reason: null, runs: previous?.runs ?? [],
+				...(target.path === null ? {} : { path: target.path }) };
 			result.repos[repo] = { status: "ERROR", runs: cache.repos[repo].runs.length };
 			continue;
 		}
@@ -269,7 +344,7 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 				updated_at: run.updated_at, fetched_at: nowIso, source: "poll" })) };
 		result.repos[repo] = { status: "OK", runs: cache.repos[repo].runs.length };
 	}
-	return result;
+	return finishPass();
 }
 export interface CiStatusData {
 	overall: string;
