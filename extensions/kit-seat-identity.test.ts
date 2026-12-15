@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
-import kitSeatIdentity, { paneSeatName } from "./kit-seat-identity";
+import kitSeatIdentity, { paneSeatName, validName } from "./kit-seat-identity";
 
 const dirs: Array<{ path: string; cleanup(): void }> = [];
 afterEach(() => { for (const d of dirs.splice(0)) d.cleanup(); });
@@ -63,6 +63,31 @@ test("SEATNAME1 planted: ambiguity, malformed names, a missing or foreign pane l
 });
 // BRAUTHOR1 (ompkit-poiha): br names the author of a comment from --author, --actor, BD_ACTOR, BEADS_ACTOR and then the OS user, and
 // never from AGENT_NAME, so a seat's unflagged `br comments add` read as the OS user. The seat names itself for br at plugin load.
+test("PUSHIDENTITY1: a hyphenated fleet seat (Name-wN) restores from its pane file and exports as br author", async () => {
+	const h = home({ "aaa/tern-929": '{"name":"RoseSquirrel-w1"}' });
+	expect((await load({ TERN_PANE: "929" }, h)).AGENT_NAME).toBe("RoseSquirrel-w1");
+	const kept = await load({ AGENT_NAME: "RoseSquirrel-w1" }, h);
+	expect([kept.BD_ACTOR, kept.BEADS_ACTOR]).toEqual(["RoseSquirrel-w1", "RoseSquirrel-w1"]);
+});
+
+test("PUSHIDENTITY1 planted: separator-only and edge separators stay malformed at every gate", async () => {
+	for (const bad of ["-", "---", "-lead", "lead-", "a--b", ""]) expect(validName(bad), bad).toBe(false);
+	for (const good of ["a", "OrangeRiver", "RoseSquirrel-w1", "a-b-c-9"]) expect(validName(good), good).toBe(true);
+	for (const bad of ["-lead", "lead-", "---"]) {
+		const h = home({ "aaa/tern-929": JSON.stringify({ name: bad }) });
+		expect(paneSeatName({ TERN_PANE: "929" }, h).kind, bad).toBe("none");
+	}
+	const loaded = await load({ AGENT_NAME: "-lead" }, home({}));
+	expect([loaded.BD_ACTOR, loaded.BEADS_ACTOR]).toEqual([undefined, undefined]);
+});
+
+test("PUSHIDENTITY1 planted: a hyphen does not admit spaces or path traversal in seat names", async () => {
+	const h = home({ "aaa/tern-929": '{"name":"RoseSquirrel w1"}' });
+	expect(paneSeatName({ TERN_PANE: "929" }, h).kind).toBe("none");
+	const loaded = await load({ AGENT_NAME: "Rose Squirrel-w1" }, h);
+	expect([loaded.BD_ACTOR, loaded.BEADS_ACTOR]).toEqual([undefined, undefined]);
+});
+
 test("BRAUTHOR1: a seat with a name exports it as BD_ACTOR and BEADS_ACTOR, whether AGENT_NAME was set or recovered from its pane", async () => {
 	const h = home({ "aaa/tern-929": '{"name":"OrangeRiver"}' });
 	const kept = await load({ AGENT_NAME: "FuchsiaGoose" }, h);

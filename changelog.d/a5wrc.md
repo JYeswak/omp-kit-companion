@@ -1,0 +1,1 @@
+- The push gate admits pushes from hyphenated fleet seats (Name-wN) and still refuses separator-only (`---`) and edge (`-x`, `x-`) names.
