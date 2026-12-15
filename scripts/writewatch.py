@@ -508,8 +508,59 @@ def read_lines(root: Path, matcher: "re.Pattern[str] | None", limit: int, days: 
     return shown, skipped
 
 
+def bounded_top(hours: float, depth: int, root: Path | None = None, legacy: Path | None = None) -> int:
+    """Bytes every observed path held at its last event, from the SAME bounded reader as census.
+
+    WATCHTOPLIVE1 (ompkit-o721n): this used to read only the two legacy daily TSVs, so on a live bounded
+    journal it printed `0.000 GB ... 0 distinct paths` and exited 0 while the census counted 326,306
+    observations - a pressure owner saw a green zero. Now the held-at-last-observation rows come from
+    observed_rows, which spans the bounded slots and the legacy TSVs, and the source is named. A journal whose
+    history has rolled over or cannot be read is reported as UNKNOWN with a nonzero exit, never as a zero that
+    reads healthy; a genuinely quiet window stays rc 0 and says it is known empty.
+    """
+    root = root if root is not None else Path(os.path.expanduser("~/.local/state/writewatch")) / "bounded-v1"
+    legacy = legacy if legacy is not None else root.parent
+    now = time.time()
+    window = hours * 3600
+    held: dict[str, tuple[float, int]] = {}
+    rows = 0
+    for when, size, path in observed_rows(root, max(1, int(hours // 24) + 1), legacy):
+        rows += 1
+        if now - when > window:
+            continue
+        if path not in held or when > held[path][0]:
+            held[path] = (when, size)
+    status = coverage(root, _utc())
+    state = str(status.get("state") or "UNKNOWN")
+    grouped: dict[str, int] = {}
+    for path, (_when, size) in held.items():
+        key = "/".join(path.split("/")[:depth])
+        grouped[key] = grouped.get(key, 0) + size
+    print(f"observed writes in the last {hours:g} h: bytes each path held at its last event, grouped to depth {depth}")
+    print(f"source: bounded journal slots + legacy daily TSVs ({rows} rows read); collector coverage {state}")
+    gone = sum(1 for _w, size in held.values() if size == -1)
+    for key, size in sorted(grouped.items(), key=lambda item: -item[1])[:30]:
+        print(f"{size / 1e9:9.3f} GB {key}")
+    total = sum(grouped.values()) / 1e9
+    if not held:
+        print(f"0.000 GB total held by 0 distinct paths; {gone} gone at their last event")
+        if state != "ADVISORY":
+            print(f"TOP_COVERAGE_UNKNOWN: collector coverage is {state}, so an empty window is not a quiet window")
+            return 2
+        print("known empty: collector coverage is ADVISORY, so this window genuinely observed no writes")
+        return 0
+    print(f"{total:.3f} GB total held by {len(held)} distinct paths; {gone} gone at their last event")
+    print("A lost path's earlier bytes are not subtracted; use `coverage` for collector gaps.")
+    return 0
+
+
 def legacy_top(hours: float, depth: int, base: Path | None = None) -> int:
-    """Bytes every observed path held at its last event, newest event per path, last `hours`."""
+    """DEPRECATED, dated evidence only: the two legacy daily TSVs, ignoring the bounded journal.
+
+    WATCHTOPLIVE1 keeps this reachable so an old receipt can be reproduced, but nothing dispatches to it: the
+    `top` command runs bounded_top() above, and this output is labelled with its source so it cannot be mistaken for
+    the live census.
+    """
     day = _utc().date()
     held: dict[str, tuple[float, int]] = {}
     base = base if base is not None else Path(os.path.expanduser("~/.local/state/writewatch"))
@@ -801,7 +852,7 @@ def main() -> int:
         return {"OK": 0, "UNDECLARED": 3, "OVER_BUDGET": 4, "OVER_VOLUME": 4}[result["state"]]
     if args.command in ("top", "tail", "grep"):
         if args.command == "top":
-            return legacy_top(args.hours, max(1, args.depth), args.state.parent)
+            return bounded_top(args.hours, max(1, args.depth), args.state, args.state.parent)
         if args.command == "tail":
             shown, skipped = read_lines(args.state, None, max(0, args.lines), max(1, args.days))
         else:
