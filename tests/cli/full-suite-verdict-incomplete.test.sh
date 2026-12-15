@@ -559,7 +559,13 @@ printf 'protected sentinel\n' >"$protected"
 cp "$protected" "$protected.before"
 if (
 	cd "$helper_archive/work"
-	env AGENT_NAME=synthetic-agent AGENT_MAIL_TOKEN=synthetic-token-never-real \
+	# HELPERWORKDIR1 ompkit-x0tjq: this control asserts that `runtime-adapter --workdir` allocates INSIDE the
+	# suite scratch, which is only reachable without the macOS write fence: a fenced suite cannot exec setuid
+	# /bin/ps (measured: `Operation not permitted`; a non-setuid copy is SIGKILLed), so no owner can be proven
+	# and refusing is correct there. The fence stays enabled for every other case in this file, and the fenced
+	# refusal has its own assertion below.
+	env OMP_KIT_SUITE_FENCE_ENABLE=0 \
+		AGENT_NAME=synthetic-agent AGENT_MAIL_TOKEN=synthetic-token-never-real \
 		FLEET_GUARD_LIVE=1 OMP_KIT_UNDECLARED=synthetic-value TMUX=synthetic \
 		HERMETIC_CONTROL=declared BEADS_DB="$protected" \
 		GIT_DIR="$TMP/not-a-git-directory" GIT_WORK_TREE="$TMP/not-a-work-tree" \
@@ -600,6 +606,24 @@ if [ "$helper_rc" -eq 0 ] && grep -F 'HERMETIC_HELPER_CONTROL' "$helper_out" >/d
 	ok "the shared helper logs suite authority without values and keeps declared env with owned HOME/Git config"
 else
 	not_ok "shared helper environment control failed (rc=$helper_rc)"; cat "$helper_out"
+fi
+# HELPERWORKDIR1 ompkit-x0tjq: under the write fence the same call must REFUSE and say why, rather than
+# silently allocating somewhere it cannot prove an owner for. This is the honest half of the platform limit.
+helper_fenced_out="$TMP/hermetic-helper-fenced-workdir.out"
+if (
+	cd "$helper_archive/work"
+	# shellcheck disable=SC2016 # the inner sh expands $0 and $?, which is the point of the probe
+	env OMP_KIT_SUITE_FENCE_ENABLE=1 \
+		sh "$helper" --archive "$helper_archive" --scratch "$helper_scratch" \
+		--suite tests/cli/fixture_test.py --loopback-port "$helper_loopback_port" -- \
+		sh -c 'sh "$0/scripts/runtime-adapter.sh" --workdir; echo "FENCED_WORKDIR_RC=$?"' "$KITROOT_DIR"
+) >"$helper_fenced_out" 2>&1; then helper_fenced_rc=0; else helper_fenced_rc=$?; fi
+if [ "$helper_fenced_rc" -eq 0 ] \
+	&& grep -F 'FENCED_WORKDIR_RC=2' "$helper_fenced_out" >/dev/null \
+	&& grep -F 'owner pid' "$helper_fenced_out" >/dev/null; then
+	ok "the fenced helper refuses --workdir instead of allocating a work root it cannot prove an owner for"
+else
+	not_ok "the fenced helper allocated or mis-explained --workdir (rc=$helper_fenced_rc)"; cat "$helper_fenced_out"
 fi
 helper_inherited_out="$TMP/hermetic-helper-inherited-authority.out"
 if env OMP_KIT_SUITE_HERMETIC_ENABLE=0 HERMETIC_CONTROL=retained \
@@ -702,17 +726,20 @@ for mode, allow in (("scrubbed", False), ("control", True)):
     port = int(os.environ.get("KIT_TEST_LOOPBACK_PORT", "0"))
     server.bind(("127.0.0.1", port))
     server.listen(1)
-    server.settimeout(2)
+    server.settimeout(0.2)
     port = server.getsockname()[1]
     seen = []
+    stop = threading.Event()
 
     def accept_one():
-        try:
-            connection, _address = server.accept()
-        except socket.timeout:
+        while not stop.is_set():
+            try:
+                connection, _address = server.accept()
+            except socket.timeout:
+                continue
+            with connection:
+                seen.append(connection.recv(1))
             return
-        with connection:
-            seen.append(connection.recv(1))
 
     thread = threading.Thread(target=accept_one)
     thread.start()
@@ -736,7 +763,8 @@ for mode, allow in (("scrubbed", False), ("control", True)):
     command.extend(("--", python, "-c", fixture, mode, str(port), token))
     result = subprocess.run(command, cwd=os.path.join(archive, "work"), env=env,
                             text=True, capture_output=True)
-    thread.join(3)
+    stop.set()
+    thread.join(int(os.environ.get("HERMETIC_PROBE_WAIT_S", "120")))
     server.close()
     expected = 1 if allow else 0
     if (result.returncode != 0 or len(seen) != expected
