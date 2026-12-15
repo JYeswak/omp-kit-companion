@@ -41,6 +41,8 @@ import { run } from "./kitlib/run.ts";
 import type { RunResult } from "./kitlib/run.ts";
 import { appendLocalLesson, readLessonsLog } from "./lessons.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
+import { defaultRunner as scratchRunner } from "./scratch.ts";
+import { admitRunInput, readDeclaredInputs, recheckRunInput, type AdmittedInput, type RunInputRequest } from "./verify-inputs.ts";
 import { checkPublishedCommits, preflightBead } from "./preflight.ts";
 import type { PublishedCommitCheck } from "./preflight.ts";
 import { installReadonlyBr, resolveRealBr } from "./kitlib/readonly-br.ts";
@@ -840,6 +842,60 @@ async function installLockedDeps(lockDir: string, lock: LockKind, env: Record<st
 	return { ok: false, detail: `environment prerequisite unmet: dependency install failed in ${lockDir} (rc ${result.rc}): ${out.slice(-500).replace(/\n/g, " | ")}` };
 }
 /**
+ * EXPORTCFSENV1 (ompkit-m3nny): a frozen install that exits 0 has not shown that the lockfile's closure is on disk (a
+ * cached or partial store, a package manager that skipped an entry). Every package the lock pins for an importer must be
+ * materialized where the importer resolves it, or the box runs against a closure nobody pinned. Null when the lock kind
+ * has no checker here (bun, yarn, deno): the log says the closure is unchecked. Optional dependencies are skipped,
+ * because the package managers omit them by platform, and so are development dependencies when the install omitted
+ * them (`omitDev`). For npm this is every `packages` path, transitive ones included; for pnpm it is each importer's
+ * direct dependencies (the transitive store layout is pnpm's own).
+ */
+export function lockClosureGaps(lockDir: string, lockFile: string, omitDev = false): string[] | null {
+	try {
+		if (lockFile === "pnpm-lock.yaml") {
+			const lock = Bun.YAML.parse(readFileSync(join(lockDir, lockFile), "utf8")) as Record<string, unknown> | null;
+			const importers = (lock?.importers ?? { ".": lock ?? {} }) as Record<string, Record<string, unknown> | null>;
+			const gaps: string[] = [];
+			for (const [importer, entry] of Object.entries(importers)) {
+				for (const key of omitDev ? ["dependencies"] : ["dependencies", "devDependencies"]) {
+					const deps = entry?.[key];
+					if (deps === null || typeof deps !== "object") continue;
+					for (const name of Object.keys(deps)) if (!existsSync(join(lockDir, importer, "node_modules", name))) gaps.push(`${importer}:${name}`);
+				}
+			}
+			return gaps;
+		}
+		if (lockFile === "package-lock.json") {
+			const lock = JSON.parse(readFileSync(join(lockDir, lockFile), "utf8")) as { packages?: Record<string, { optional?: boolean; dev?: boolean } | null> };
+			if (lock.packages === undefined) return null;
+			return Object.entries(lock.packages)
+				.filter(([path, meta]) => path.includes("node_modules/") && meta?.optional !== true && !(omitDev && meta?.dev === true) && !existsSync(join(lockDir, path)))
+				.map(([path]) => path);
+		}
+	} catch (error) {
+		return [`${lockFile} could not be read for the closure check: ${(error as Error).message.slice(0, 120)}`];
+	}
+	return null;
+}
+
+function checkLockClosure(lockDir: string, lock: LockKind, env: Record<string, string>, log: string[]): ProvisionOutcome {
+	// npm and pnpm skip development dependencies under NODE_ENV=production or an omit=dev setting in the environment.
+	const omitDev = env.NODE_ENV === "production" || env.npm_config_production === "true" || /(?:^|[\s,])dev(?:$|[\s,])/.test(env.npm_config_omit ?? "");
+	const gaps = lockClosureGaps(lockDir, lock.file, omitDev);
+	if (gaps === null) {
+		log.push(`deps closure unchecked for ${lock.file} in ${lockDir}: no closure checker for this lock kind`);
+		return { ok: true };
+	}
+	if (gaps.length === 0) {
+		log.push(`deps closure complete: every package ${lock.file} pins in ${lockDir} is materialized`);
+		return { ok: true };
+	}
+	const detail = `environment prerequisite unmet: DEPENDENCY_CLOSURE_INCOMPLETE: the frozen install in ${lockDir} exited 0 but ${gaps.length} package(s) ${lock.file} pins are absent: ${gaps.slice(0, 10).join(", ")}${gaps.length > 10 ? ", ..." : ""}`;
+	log.push(`deps ${detail}`);
+	return { ok: false, detail };
+}
+
+/**
  * After a successful install, resolve bare runner binaries (`vitest run`) to the lockfile-pinned
  * one, never a caller-global one: accumulate the provisioned dir's node_modules/.bin at the front
  * of the replay PATH (deduped, so the per-dir cache keeps it fronted once; deno installs have no
@@ -906,7 +962,8 @@ export async function ensureBoxDeps(command: string, exportDir: string, env: Rec
 			const hit = cache.get(lockDir);
 			if (hit !== undefined && !hit.ok) return hit;
 			if (hit === undefined) {
-				const outcome = await installLockedDeps(lockDir, lock, env, log);
+				let outcome = await installLockedDeps(lockDir, lock, env, log);
+				if (outcome.ok) outcome = checkLockClosure(lockDir, lock, env, log);
 				cache.set(lockDir, outcome);
 				if (!outcome.ok) return outcome;
 			}
@@ -986,7 +1043,11 @@ export async function exportNamesBead(repo: string, exportCommit: string, bead: 
 }
 
 export interface BackgroundVerifier { label: string; parent: string; session: string }
-export interface VerifyInput { bead: string; exportSha: string; repo: string; actor: string; env?: Record<string, string>; dryRun?: boolean; /** SELFREPLAY1: the assignee replays their own boxes on the exact published export before handover; never closes, ticks or records an attempt. */ selfReplay?: boolean; family?: string; laneParent?: string; lesson?: string; trackerRepo?: string; verifier?: BackgroundVerifier }
+export interface VerifyInput { bead: string; exportSha: string; repo: string; actor: string; env?: Record<string, string>; dryRun?: boolean; /** SELFREPLAY1: the assignee replays their own boxes on the exact published export before handover; never closes, ticks or records an attempt. */ selfReplay?: boolean; family?: string; laneParent?: string; lesson?: string; trackerRepo?: string; verifier?: BackgroundVerifier;
+	/** EXPORTCFSENV1 (ompkit-m3nny): inputs the export declares in .omp/verify-inputs.json, offered by the producer that started this run (verify-inputs.ts). */
+	inputs?: RunInputRequest[];
+	/** The process that started this run and produced `inputs`: the CLI passes its parent; a library caller defaults to itself. */
+	inputProducer?: number }
 
 /**
  * VERIFYGITLESS1: the scratch root of the canonical repository. A repo that is an ovnfs checkout names its source project in its own
@@ -1329,7 +1390,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	// VERIFYSCRATCH1 export root: var/agent-tmp is gitignored, so the export has none; kitlib scratch under the
 	// repo root needs it, as the gates provide it (fresh-gate.sh, full-suite-verdict.sh).
 	const exportTmp = join(exportDir, "var", "agent-tmp");
-	const replayEnv = { ...replayBase, AGENT_NAME: prover, TMPDIR: scratch.path, GRADE_WAVE_SCRATCH: scratch.path, KITLIB_TMP_ROOT: exportTmp, ...(wantsOwned ? { OWNED_TRACKER_DB: ownedDb } : {}), PATH: `${replayBin}${delimiter}${replayBase.PATH}` };
+	const replayEnv: Record<string, string> = { ...replayBase, AGENT_NAME: prover, TMPDIR: scratch.path, GRADE_WAVE_SCRATCH: scratch.path, KITLIB_TMP_ROOT: exportTmp, ...(wantsOwned ? { OWNED_TRACKER_DB: ownedDb } : {}), PATH: `${replayBin}${delimiter}${replayBase.PATH}` };
 	if (wantsOwned) log.push(`owned fixture ${ownedDb} (per-run read-only replay)`);
 	// VERIFYGITLESS1 (ompkit-uxtod) / VERIFYSHALLOW1 (ompkit-t4l8s): the export is a history-bearing checkout detached at the exact sha, so a
 	// box sees `.git`, `HEAD~1` (the parent plant) and the runtime adapter's source-checkout fallback exactly as in a builder checkout. It lives
@@ -1390,6 +1451,30 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	}
 	mkdirSync(exportTmp, { recursive: true });
 	log.push(`exported ${input.exportSha} to ${exportDir} (history-bearing checkout over ${input.repo}'s objects, detached at ${text(head.stdout).trim()})`);
+	// EXPORTCFSENV1 (ompkit-m3nny): a declared run input never reaches a box (or an install) from the caller's environment;
+	// only an input this run admits does, and only for the boxes that need it.
+	const declared = readDeclaredInputs(exportDir);
+	if (!declared.ok) return await exportFailed(declared.detail);
+	for (const { name } of declared.inputs) {
+		if (!(name in replayEnv)) continue;
+		delete replayEnv[name];
+		log.push(`replay env: removed ambient ${name}; a declared run input reaches a box only when this run admits it`);
+	}
+	const admitted = new Map<string, AdmittedInput>();
+	const refusedInputs = new Map<string, string>();
+	for (const request of input.inputs ?? []) {
+		const outcome = admitted.has(request.name) || refusedInputs.has(request.name)
+			? { refused: `${request.name} was offered more than once` }
+			: await admitRunInput(request, declared.inputs, { producerPid: input.inputProducer ?? process.pid, selfPid: process.pid, run: scratchRunner });
+		if ("refused" in outcome) {
+			admitted.delete(request.name);
+			refusedInputs.set(request.name, outcome.refused);
+			log.push(`run input ${request.name} refused: ${outcome.refused}`);
+			continue;
+		}
+		admitted.set(request.name, outcome.admitted);
+		log.push(`run input ${request.name} admitted: ${request.path} sha256 ${outcome.admitted.sha256}, producer pid ${outcome.admitted.producer.pid} started ${outcome.admitted.producer.start}`);
+	}
 	replays = [];
 	const environmentFailures: string[] = [];
 	type ReplayOutcome = Pick<RunResult, "rc" | "timed_out" | "killed" | "truncated" | "total_truncated" | "stdout" | "stderr"> & { out: string; elapsedMs: number };
@@ -1423,6 +1508,27 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			log.push(`${tag(box)} ${deps.detail}; not executed`);
 			continue;
 		}
+		// EXPORTCFSENV1: a box that needs a run input runs only while that input is still bound to its live producer,
+		// checked after any install and immediately before the box starts.
+		const bound: Record<string, string> = {};
+		let unbound: string | null = null;
+		for (const need of declared.inputs.filter(d => command.includes(d.neededBy))) {
+			const admittedInput = admitted.get(need.name);
+			const why = admittedInput === undefined
+				? refusedInputs.get(need.name) ?? "this run was given no input for it"
+				: await recheckRunInput(admittedInput);
+			if (why !== null) {
+				unbound = `RUN_INPUT_UNBOUND ${need.name}: ${why}`;
+				break;
+			}
+			bound[need.name] = admittedInput!.path;
+		}
+		if (unbound !== null) {
+			environmentFailures.push(`${tag(box)} ${unbound}`);
+			replays.push({ index: box.index, letter: box.letter, command: named, expected, rc: null, pass: null, detail: `${unbound}; not executed`, execution: skippedExecution(true) });
+			log.push(`${tag(box)} ${unbound}; not executed`);
+			continue;
+		}
 		const cached = commandResults.get(named);
 		const reused = cached !== undefined;
 		let replay: ReplayOutcome;
@@ -1430,7 +1536,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			const started = Date.now();
 			process.stderr.write(`verify progress ${tag(box)} command=${JSON.stringify(named)} elapsed=0ms verdict=RUNNING`);
 			replayAttempted = true;
-			const result = await run(["sh", "-c", command], { cwd: exportDir, deadline_s: 900, env: replayEnv, max_output_bytes: 4 * 1024 * 1024 });
+			const result = await run(["sh", "-c", command], { cwd: exportDir, deadline_s: 900, env: { ...replayEnv, ...bound }, max_output_bytes: 4 * 1024 * 1024 });
 			replay = {
 				rc: result.rc,
 				timed_out: result.timed_out,
