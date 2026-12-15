@@ -100,6 +100,22 @@ async function createRepo(name: string, extraScripts: Record<string, string>): P
 	await publishHead(dir, name);
 	return { dir, sha: (await sh(["git", "rev-parse", "HEAD"], dir)).trim() };
 }
+/** SELFREPLAYDEADLOCK1 (ompkit-5a986): a repo whose HEAD is carried by a pushed wip branch but NOT by origin/main. */
+export async function repoCandidate(name: string): Promise<{ dir: string; sha: string; mainSha: string; branch: string }> {
+	const { dir, sha: mainSha } = await repo(name, {}, true);
+	writeFileSync(join(dir, "candidate.txt"), `${name}\n`);
+	const git = async (args: string[]) => {
+		const r = await sh(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@x", ...args], dir);
+		return r;
+	};
+	await git(["add", "candidate.txt"]);
+	await git(["commit", "-q", "-m", `${name} [test]`]);
+	const sha = (await sh(["git", "-C", dir, "rev-parse", "HEAD"], dir)).trim();
+	const branch = `wip/${name}`;
+	await sh(["git", "-C", dir, "push", "-q", "origin", `HEAD:refs/heads/${branch}`], dir);
+	return { dir, sha, mainSha, branch };
+}
+
 async function publishHead(dir: string, name: string): Promise<void> {
 	const base = fixtureBase();
 	const origin = join(base, `${name}.origin.git`);

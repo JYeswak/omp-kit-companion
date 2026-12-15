@@ -41,7 +41,7 @@ import { run } from "./kitlib/run.ts";
 import type { RunResult } from "./kitlib/run.ts";
 import { appendLocalLesson, readLessonsLog } from "./lessons.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { checkPublishedCommits, preflightBead } from "./preflight.ts";
+import { checkCandidateCarried, checkPublishedCommits, preflightBead } from "./preflight.ts";
 import type { PublishedCommitCheck } from "./preflight.ts";
 import { installReadonlyBr, resolveRealBr } from "./kitlib/readonly-br.ts";
 import { observeAuthorClaim, observeWorkingModel } from "./model-ledger.ts";
@@ -1118,10 +1118,24 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		return { ok: false, code: "NOT_IN_REVIEW", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(findings).join("\n"), acts };
 	}
 	publication ??= (await checkPublishedCommits(input.repo, [input.exportSha]))[0]!;
+	// SELFREPLAYDEADLOCK1 (ompkit-5a986): the in_review guard needs a self-replay receipt, and the receipt used to demand an
+	// export already on origin/main, which forced land-before-review and starved the review queue. A self-replay may now bind
+	// a reviewed-but-unlanded commit while a pushed origin branch still carries those exact bytes, and the receipt records
+	// that branch, so it always names bytes a reader can fetch. Closing keeps the strict origin/main ancestry check below.
+	let candidateRef: string | null = null;
 	if (publication.status !== "PUBLISHED") {
-		const code = publication.status === "NOT_PUBLISHED" ? "NOT_PUBLISHED" : "UNKNOWN";
-		log.push(`${code}: export ${publication.sha || input.exportSha} ${publication.detail}; publish with git_converge.py --push`);
-		return { ok: false, code, bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts };
+		if (selfReplay) {
+			const carrier = await checkCandidateCarried(input.repo, input.exportSha);
+			if (carrier !== null) {
+				candidateRef = carrier.ref;
+				log.push(`candidate: export ${input.exportSha} ${carrier.detail}; the close gate still requires origin/main ancestry`);
+			}
+		}
+		if (candidateRef === null) {
+			const code: "NOT_PUBLISHED" | "UNKNOWN" = publication.status === "NOT_PUBLISHED" ? "NOT_PUBLISHED" : "UNKNOWN";
+			log.push(`${code}: export ${publication.sha || input.exportSha} ${publication.detail}; ${selfReplay ? "no pushed origin branch carries it, so a self-replay receipt cannot bind it" : "publish with git_converge.py --push"}`);
+			return { ok: false, code, bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts };
+		}
 	}
 	const row = await showBead(input.bead, trackerCwd, env);
 	const acceptance = row?.acceptance ?? "";
@@ -1213,6 +1227,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 				path = writeReceipt(env, {
 					schema: SELF_REPLAY_RECEIPT_SCHEMA, bead: input.bead, export: exportCommit ?? input.exportSha, acceptance_sha256: acceptanceDigest(boxes),
 					actor: input.actor, time: new Date().toISOString(),
+					publication: candidateRef === null ? { kind: "landed" as const, ref: "refs/remotes/origin/main" } : { kind: "candidate" as const, ref: candidateRef },
 					boxes: result.replays.map(r => ({ index: r.index, phase: boxes.find(b => b.index === r.index)?.phase ?? null, command: r.command, rc: r.rc, verdict: r.pass === true ? "PASS" as const : r.pass === false ? "FAIL" as const : "PENDING" as const, output_sha256: r.outputSha256 ?? null })),
 				});
 			} catch (error) {

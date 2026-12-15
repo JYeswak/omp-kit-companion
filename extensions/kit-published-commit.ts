@@ -83,3 +83,34 @@ export async function checkPublishedCommits(
 	}
 	return results;
 }
+
+export interface CandidateCarrier { ref: string; detail: string }
+
+/**
+ * SELFREPLAYDEADLOCK1 (ompkit-5a986): the pushed origin branch that carries an exact candidate, or null when none does.
+ * A self-replay receipt may bind a reviewed-but-unlanded commit only while some pushed branch still carries those bytes,
+ * so the receipt always names bytes a reader can fetch. The close gate keeps its own stricter origin/main ancestry check.
+ * Every error fails closed as "no carrier", which refuses the receipt rather than admitting an unreachable one.
+ */
+export async function carryingOriginBranch(
+	repo: string,
+	sha: string,
+	execute: PublicationGit,
+): Promise<CandidateCarrier | null> {
+	if (!/^[0-9a-f]{7,40}$/.test(sha.toLowerCase())) return null;
+	const runPublicationGit = async (args: string[]) => {
+		try { return await execute(repo, args); }
+		catch { return { rc: null, out: "", failed: true, failure: "Git could not be started" as const }; }
+	};
+	const fetched = await runPublicationGit(["fetch", "--no-tags", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
+	if (fetched.failed || fetched.rc !== 0) return null;
+	const commit = await runPublicationGit(["rev-parse", "--verify", `${sha}^{commit}`]);
+	if (commit.failed || commit.rc !== 0 || commit.out === "") return null;
+	// Only real branches: a detached origin/HEAD alias would name a ref nobody pushed.
+	const refs = await runPublicationGit(["for-each-ref", "--contains", commit.out, "--format=%(refname)", "refs/remotes/origin"]);
+	if (refs.failed || refs.rc !== 0) return null;
+	const ref = refs.out.split("\n").map(line => line.trim())
+		.filter(line => line.startsWith("refs/remotes/origin/") && !line.endsWith("/HEAD"))
+		.sort()[0];
+	return ref === undefined ? null : { ref, detail: `carried by ${ref.replace("refs/remotes/origin/", "")} on origin` };
+}
