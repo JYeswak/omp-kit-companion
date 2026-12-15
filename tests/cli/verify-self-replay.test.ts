@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 
 import { join } from "node:path";
 import { verifyBead } from "../../src/verify.ts";
-import { fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity } from "./verify-fixture.ts";
+import { fakeBr, inReview, installFixtureIdentity, repo, repoCandidate, restoreFixtureIdentity } from "./verify-fixture.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
@@ -100,4 +100,18 @@ test("SELFREPLAY1: --self-replay does not combine with --dry-run or --live-readb
 		expect(r.rc).not.toBe(0);
 		expect(r.stdout).toContain("INVALID_FLAG");
 	}
+});
+
+test("SELFREPLAYDEADLOCK1 planted: the close gate still refuses an unlanded export and closes nothing", async () => {
+	// The relaxation is for the self-replay RECEIPT only: a plain verify, which is the close path, keeps the strict
+	// origin/main ancestry check, so an unlanded candidate reports NOT_PUBLISHED and no close act is written.
+	const { dir, sha, mainSha } = await repoCandidate("candidate-close-gate");
+	expect(sha).not.toBe(mainSha);
+	const br = fakeBr(inReview(PASSING));
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Reviewer", env: br.env });
+	expect(res.ok).toBe(false);
+	expect(res.code).toBe("NOT_PUBLISHED");
+	expect(res.log).toContain("not reachable from freshly fetched origin/main");
+	expect(br.acts().filter(a => /\bclose\b/.test(a))).toEqual([]);
+	expect(br.state().status).toBe("in_review");
 });

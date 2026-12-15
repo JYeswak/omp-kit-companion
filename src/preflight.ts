@@ -20,8 +20,8 @@ import { ownedTmp } from "./kitlib/tmp.ts";
 import { releaseRoot, resolveReleaseFile } from "./paths.ts";
 import { validatePriorArtComment } from "./grader-next.ts";
 import { isRecord } from "./type-guards.ts";
-import { checkPublishedCommits as checkPublishedCommitShas } from "../extensions/kit-published-commit.ts";
-import type { PublicationGit, PublishedCommitCheck } from "../extensions/kit-published-commit.ts";
+import { carryingOriginBranch, checkPublishedCommits as checkPublishedCommitShas } from "../extensions/kit-published-commit.ts";
+import type { CandidateCarrier, PublicationGit, PublishedCommitCheck } from "../extensions/kit-published-commit.ts";
 export { extractCitedCommitReferences } from "../extensions/kit-published-commit.ts";
 export type { CitedCommitReference, PublishedCommitCheck, PublishedCommitStatus } from "../extensions/kit-published-commit.ts";
 type TrackerRead = (args: string[]) => Promise<unknown>;
@@ -56,6 +56,11 @@ export async function checkPublishedCommits(
 	execute: PublicationGit = publicationGit,
 ): Promise<PublishedCommitCheck[]> {
 	return checkPublishedCommitShas(repo, shas, execute);
+}
+
+/** SELFREPLAYDEADLOCK1 (ompkit-5a986): the pushed origin branch carrying an exact candidate, or null when none does. */
+export async function checkCandidateCarried(repo: string, sha: string, execute: PublicationGit = publicationGit): Promise<CandidateCarrier | null> {
+	return carryingOriginBranch(repo, sha, execute);
 }
 
 function members(hooksDir: string, kind: string): string[] {
