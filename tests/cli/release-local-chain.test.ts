@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { run, runSync } from "../../src/kitlib/run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
+import { entry, forgeHealthyStatfs } from "./heavy-fixtures.ts";
 afterAll(cleanupAllOwnedTmp);
 import { catchUpPackage, catchUpRepo, helperScript, hostPreflight, release, releaseStage, stagePrelude } from "./release-local-fixture.ts";
 import { startGithubApi } from "./github-api-fixture.ts";
@@ -39,44 +40,46 @@ test("release gate refuses a kit rule with its fire fixture removed", () => {
 
 // RELFAILFAST1 (ompkit-fp72.120.16.104, Joshua J-2026-11-03-34): heavy admission is asked in preflight, in seconds,
 // instead of waiting for packaged qualification work to time out. Stubs: gh (authenticated), omp-kit (admission),
-// git (records the fetch and fails it, so a passing probe stops right after preflight's next step).
-test.skipIf(process.platform !== "darwin")("RELFAILFAST1 preflight refuses at once when heavy work cannot be admitted", async () => {
+// git (records and refuses the fetch, so the admitted cutter stops before any downstream effect).
+test.skipIf(process.platform !== "darwin")("RELFAILFAST1 preflight still refuses physical disk pressure with release priority", async () => {
 	const work = realpathSync(ownedTmp("relfailfast", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
 	const bin = join(work, "bin");
 	mkdirSync(bin);
 	const executable = hostPreflight(work);
 	const stub = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
 	stub("gh", "exit 0");
-	stub("git", `echo called >> "${join(work, "git-called")}"; exit 1`);
-	// Stub admission: 75 = heavy refuses under any observer (statfs below the 10 GiB floor); "sbh" = only the sbh
-	// observer reports pressure, so the statfs-observed probe must admit (ompkit-fp72.120.16.155). Like `omp-kit heavy`,
-	// the stub answers at once only with --no-wait; without it, it waits for admission (here: never).
-	const attempt = async (admission: 0 | 75 | "sbh") => {
-		stub("omp-kit", `printf '%s\\n' "$*" >> "${join(work, "kit-args")}"
-case " $* " in *" --no-wait "*) ;; *) exec sleep 300 ;; esac
-${admission === 75 ? "echo 'heavy: waiting: disk low: statfs 4 GiB free, floor 10 GiB' >&2; exit 75"
-			: admission === "sbh" ? `[ "$OMP_KIT_DISK_OBSERVER" = statfs ] && exit 0; echo 'heavy: waiting: disk low: sbh check --need 10G reports pressure' >&2; exit 75`
-			: "exit 0"}`);
+	stub("git", `if [ "$3" = fetch ]; then echo called >> "${join(work, "git-called")}"; fi; exit 1`);
+	// Native statfs returns a non-retryable disk refusal even when the job would wait for load or slots.
+	// The sbh-only plant still tests the independent physical observer selected by the cutter.
+	const attempt = async (admission: 0 | 1 | "sbh", priority = true) => {
+		stub("omp-kit", `if [ "$*" = "heavy --help" ]; then
+    printf '%s\\n' '${priority ? "heavy [--priority release]" : "heavy [--no-wait]"}'
+    exit 0
+fi
+printf '%s\\n' "$*" >> "${join(work, "kit-args")}"
+${priority ? "" : 'case " $* " in *" --priority "*) exit 2;; esac'}
+${admission === 1 ? "echo 'heavy: REFUSED reason=DISK_BELOW_FLOOR: disk low: statfs 4 GiB free, floor 10 GiB' >&2; exit 10"
+			: admission === "sbh" ? `case " $* " in *" --disk-observer statfs "*) ;; *) echo 'heavy: waiting: disk low: sbh check --need 10G reports pressure' >&2; exit 75;; esac`
+			: ""}
+exec "${process.execPath}" --preload "${forgeHealthyStatfs}" "${entry}" "$@"`);
 		rmSync(join(work, "git-called"), { force: true });
-		const started = Date.now();
 		const env: Record<string, string> = {};
 		for (const [name, value] of Object.entries(process.env)) if (value !== undefined) env[name] = value;
 		const result = await run(["bash", executable, "--dry-run", "--version", "9.9.9"], {
-			deadline_s: fixtureDeadlineS(60), cwd: ROOT, env: { ...env, RELEASE_TEST_BIN: bin, TMPDIR: work },
+			deadline_s: fixtureDeadlineS(60), cwd: ROOT, env: {
+				...env, HOME: work, XDG_CONFIG_HOME: join(work, "config"), XDG_STATE_HOME: join(work, "state"),
+				RELEASE_TEST_BIN: bin, TMPDIR: work, TMUX_PANE: "", OMP_KIT_HEAVY_SLOT: "", OMP_KIT_HEAVY_FAKE_LOAD1: "1",
+			},
 		});
-		return { rc: result.rc, err: new TextDecoder().decode(result.stderr), ms: Date.now() - started, gitCalled: existsSync(join(work, "git-called")) };
+		return { rc: result.rc, err: new TextDecoder().decode(result.stderr), out: new TextDecoder().decode(result.stdout), gitCalled: existsSync(join(work, "git-called")) };
 	};
 	try {
-		const held = await attempt(75);
-		expect(held.rc, held.err).toBe(4);
-		expect(held.err).toContain("heavy work cannot be admitted now");
-		expect(held.err).toContain("disk low");
+		const held = await attempt(1);
+		expect(held.rc, held.err).toBe(10);
+		expect(held.err).toContain("DISK_BELOW_FLOOR");
 		expect(held.gitCalled).toBe(false);
-		expect(readFileSync(join(work, "kit-args"), "utf8")).toContain("heavy --no-wait --label release-preflight -- true");
-		// "In seconds": preflight's probe is `bounded 60 omp-kit heavy --no-wait`, so a probe that waited for admission
-		// ends only at that 60 s deadline. The limit is the 10 s floor scaled for load (at most 40 s), always under it.
-		expect(held.ms).toBeLessThan(fixtureDeadlineS(10) * 1_000);
-		// Control: with admission available, preflight passes the probe and reaches its next step (the stubbed fetch).
+		expect(readFileSync(join(work, "kit-args"), "utf8")).toContain("heavy --priority release --disk-observer statfs --label local-release");
+		// Control: with capacity, the admitted cutter reaches the isolated fetch.
 		const admitted = await attempt(0);
 		expect(admitted.rc, admitted.err).toBe(4);
 		expect(admitted.err).toContain("git fetch origin main failed");
@@ -84,8 +87,14 @@ ${admission === 75 ? "echo 'heavy: waiting: disk low: statfs 4 GiB free, floor 1
 		// Planted: sbh reports pressure while statfs is above the floor; qualification observes statfs, so admit.
 		const sbhOnly = await attempt("sbh");
 		expect(sbhOnly.rc, sbhOnly.err).toBe(4);
-		expect(sbhOnly.err).not.toContain("heavy work cannot be admitted now");
+		expect(sbhOnly.err).not.toContain("RESOURCE_DEFERRED");
 		expect(sbhOnly.err).toContain("git fetch origin main failed");
+		// The first cut can be driven by a verified CLI from before the priority flag shipped.
+		const legacy = await attempt(0, false);
+		expect(legacy.rc, legacy.err).toBe(4);
+		expect(legacy.out).toContain("release priority unavailable in the installed kit");
+		expect(legacy.err).toContain("git fetch origin main failed");
+		expect(legacy.gitCalled).toBe(true);
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}
