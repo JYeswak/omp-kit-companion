@@ -2,9 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import kitInboxWake, { BOARD_COALESCE_MS, BOARD_MAX_HOLD_MS, boardCursorPath, type InboxWakeDeps } from "../../extensions/kit-inbox-wake.ts";
+import type * as InboxWakeModule from "../../extensions/kit-inbox-wake.ts";
 import { isChiefSeat, isDecisionsChannel, isJoshuaPost } from "../../src/board-events.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+
+const { default: kitInboxWake, BOARD_COALESCE_MS, BOARD_MAX_HOLD_MS, boardCursorPath } = await (
+	process.env.INBOX_WAKE_MODULE
+		? import(process.env.INBOX_WAKE_MODULE) as Promise<typeof InboxWakeModule>
+		: import("../../extensions/kit-inbox-wake.ts")
+);
 
 /** TOKENS90 W2 (K2): every seat-waking event arrives by code, so polling can go.
  *  Classes: (1) direct mention, (2) Joshua in decisions for the chief, (3) owned
@@ -127,7 +133,7 @@ type Sent = { content: string; deliverAs?: string; triggerTurn?: boolean };
 
 interface WakeSeat { sent: Sent[]; advance: (ms: number) => void; tick: () => Promise<void>; stop: () => unknown; start: () => Promise<void> }
 
-function seat(home: string, board: { url: string }, agent: string, clock: { ms: number }, extra: Partial<InboxWakeDeps> = {}): WakeSeat {
+function seat(home: string, board: { url: string }, agent: string, clock: { ms: number }, extra: Partial<InboxWakeModule.InboxWakeDeps> = {}): WakeSeat {
 	const handlers = new Map<string, (event: never, ctx: never) => unknown>();
 	const sent: Sent[] = [];
 	const intervals: Array<() => unknown> = [];
@@ -142,7 +148,7 @@ function seat(home: string, board: { url: string }, agent: string, clock: { ms: 
 		setInterval: (cb: () => unknown) => { intervals.push(cb); return intervals.length; },
 		clearTimer: () => {},
 	};
-	const deps: InboxWakeDeps = {
+	const deps: InboxWakeModule.InboxWakeDeps = {
 		home,
 		env: { AGENT_NAME: agent, AGENT_MAIL_PROJECT: "/repo", FLEET_MAIL_BACKEND: "board" },
 		policyOn: async () => true,
@@ -346,6 +352,41 @@ describe("wake-k2 class 3: owned task.blocked/task.failed", () => {
 });
 
 describe("wake-k2 class 5: assigned work entering ready", () => {
+	test("TASKWAKE1 W1 receives assigned-ready and direct mention after its cursor exists", async () => {
+		const worker = "RoseSquirrel-w1";
+		const actor = "local:user:josh+rosesquirrel-w1";
+		const { home, board, seat: s } = setup(worker);
+		try {
+			await s.start();
+			expect(cursorOf(home, worker)).toMatchObject({ actor, cursor: "0" });
+			board.push({ cursor: 1, id: "305", type: "task.created", by: OTHER, task: { for: actor } });
+			await s.tick();
+			board.push({ cursor: 2, id: "305", type: "task.ready", by: "", task: { for: actor, state: "ready" } });
+			await s.tick();
+			await wakeAfterQuiet(s);
+			expect(s.sent[0]).toMatchObject({ deliverAs: "followUp", triggerTurn: true });
+			expect(s.sent[0]!.content).toContain("#305 task ready for you");
+			board.push({ cursor: 3, id: "306", type: "message.posted", by: OTHER, text: `@[${actor}] worker mention` });
+			await s.tick();
+			s.advance(BOARD_COALESCE_MS + 1000);
+			await s.tick();
+			expect(s.sent).toHaveLength(2);
+			expect(s.sent[1]!.content).toContain("#306");
+			expect(ledgerRows(home).map(r => r.message_id)).toEqual(["305", "306"]);
+		} finally {
+			s.stop();
+		}
+	}, fixtureDeadlineS(30) * 1_000);
+
+	test("TASKWAKE1 malformed seat IDs never register listeners", async () => {
+		for (const bad of ["../foreign", "-worker", "worker-", "worker--alt", "X".repeat(65)]) {
+			const seen: string[] = [];
+			await kitInboxWake({ on: e => { seen.push(e); }, sendMessage: () => { throw new Error("unexpected wake"); } }, {
+				env: { AGENT_NAME: bad, FLEET_MAIL_BACKEND: "board" }, boardLoop: false, read: async () => null,
+			});
+			expect(seen).toEqual([]);
+		}
+	});
 	test("an assigned task entering ready wakes its seat once and names it task ready for you", async () => {
 		const { board, seat: s } = setup(ROSE, []);
 		await s.start();

@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fleetPolicyState } from "./fleet-policy";
+import { validName } from "./kit-seat-identity";
 import { isDead, probeIncarnationSync, type Incarnation } from "../src/kitlib/proc.ts";
 import { run } from "../src/kitlib/run.ts";
 import { WAKE_ASSIGNED_READY, WAKE_AWAITED_ANSWER, WAKE_CREATOR_COMPLETED, type BoardClient, type BoardEvent, DEFAULT_MAIL_BACKEND, boardActor, boardClientFromEnv, boardEventsAfter, boardHead, boardSeedOwned, isChiefSeat } from "../src/board-events.ts";
@@ -405,7 +406,7 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 	const agent = env.AGENT_NAME;
 	const backend = deps.backend ?? env.FLEET_MAIL_BACKEND ?? DEFAULT_MAIL_BACKEND;
 	if (backend !== "board" && backend !== "am") return;
-	if (!agent || agent.length > 64 || [...agent].some(c => !((c >= "A" && c <= "Z") || (c >= "a" && c <= "z") || (c >= "0" && c <= "9")))) return;
+	if (!agent || !validName(agent)) return;
 	// One wake per process: the extension may load twice (a profile line during rollout plus the plugin manifest).
 	if (!deps.read) {
 		const loaded = Symbol.for("omp-kit.kit-inbox-wake.loaded");
