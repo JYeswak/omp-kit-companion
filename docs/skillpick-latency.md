@@ -1,3 +1,8 @@
+---
+status: superseded
+superseded-by: docs/skillpick-final.md
+---
+
 # The 50 ms sentence: what a cache can and cannot buy
 
 > **SUPERSEDED 2026-12-10.** This note predates the independent review. Its G4 verdict and its
