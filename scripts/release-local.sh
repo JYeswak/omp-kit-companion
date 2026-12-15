@@ -51,7 +51,7 @@
 #   OMP_KIT_SIGNING_KEYCHAIN_PASSWORD  file holding its password (default: ~/.config/uds/signing-keychain.pw)
 #   OMP_KIT_INSTALL_PREFIX             installed kit prefix (default: ~/.local/opt/omp-kit)
 # Exit: 0 installed/released (or dry run complete), 2 usage, 3 caller-owned next-version commit pending, 4 refused,
-#   5 the next-version advance was not reproduced or land refused it (never retried; the release stays published).
+#   5 next-version advance refused (the release stays published); 10 disk refusal, 75 queue timeout, 124 cutter runtime limit.
 # bash only, never `sh`: macOS /bin/sh is bash in POSIX mode, which runs the early stages, then aborts on the process
 # substitution at the sign stage with no failing command, so the EXIT trap re-exited 0 (2026-10-22 lead run of 0.2.73).
 if [ -n "${OMP_KIT_RELEASE_LOCAL_COPIED:-}" ]; then
@@ -142,6 +142,7 @@ INSTALL=1
 WAKE_INSTALLER=0
 INSTALLED=0
 RELEASED_AT=''
+release_args=("$@")
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 		--dry-run) DRY_RUN=1; shift ;;
@@ -199,6 +200,38 @@ if [ "$RESUME_FROM_DRAFT" = 1 ]; then
 fi
 if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ]; then die "export TMPDIR to an owned scratch directory first"; fi # tempsafe: requires the caller's owned scratch, creates nothing
 
+STARTED=$(date +%s)
+# Admit the actual cutter, not a disposable probe. exec keeps the scheduler as
+# the signal recipient and the admitted lease follows the child through cleanup.
+# The scheduler owns the queue deadline and the existing local-release runtime
+# budget separately. Advance-only does not build or publish a release.
+if [ "$ADVANCE_ONLY" = 0 ]; then
+	if [ "${OMP_KIT_RELEASE_HEAVY_CHILD:-}" = 1 ]; then
+		[ -n "${OMP_KIT_HEAVY_SLOT:-}" ] || die "cutter child has no heavy-work lease"
+		[[ "${OMP_KIT_RELEASE_STARTED_AT:-}" =~ ^[1-9][0-9]{0,11}$ ]] || die "cutter child has no admission start time"
+		STARTED="$OMP_KIT_RELEASE_STARTED_AT"
+		unset OMP_KIT_RELEASE_HEAVY_CHILD OMP_KIT_RELEASE_STARTED_AT
+	else
+		command -v omp-kit >/dev/null || die "omp-kit is required for release heavy admission"
+		heavy_wait_s="${OMP_KIT_HEAVY_MAX_WAIT_S:-3600}"
+		[[ "$heavy_wait_s" =~ ^[0-9]{1,4}$ ]] || die "OMP_KIT_HEAVY_MAX_WAIT_S must be whole seconds 0..9999"
+		heavy_wait_s=$((10#$heavy_wait_s))
+		heavy_help="$(timeout 15 omp-kit heavy --help </dev/null)" || die "cannot read the installed heavy admission capabilities"
+		heavy_priority=()
+		heavy_wait_cap=3600
+		if [[ "$heavy_help" == *"--priority release"* ]]; then
+			heavy_priority=(--priority release)
+		else
+			heavy_wait_cap=900
+			say "release priority unavailable in the installed kit; using its bounded ordinary queue"
+		fi
+		[ "$heavy_wait_s" -le "$heavy_wait_cap" ] || heavy_wait_s=$heavy_wait_cap
+		OMP_KIT_HEAVY_MAX_WAIT_S="$heavy_wait_s" exec omp-kit heavy ${heavy_priority[@]+"${heavy_priority[@]}"} \
+			--disk-observer statfs --label local-release -- env OMP_KIT_RELEASE_HEAVY_CHILD=1 \
+			OMP_KIT_RELEASE_STARTED_AT="$STARTED" /bin/bash "${BASH_SOURCE[0]}" ${release_args[@]+"${release_args[@]}"}
+	fi
+fi
+
 # Cancel safety: every external step runs bounded, with stdin from /dev/null, as a waited background child that
 # the exit work kills; the keychain re-locks and the build tree is removed on every exit path. kitlib owns the
 # EXIT/HUP/INT/TERM traps: the build tree is its owned dir and cleanup runs first, as kitlib atexit work.
@@ -208,7 +241,6 @@ kitlib_tmp WORK release-local
 CHILD=''
 PACKAGE_PENDING=0
 UNLOCKED=0
-STARTED=$(date +%s)
 STAGE_LOG="$WORK/stages"
 : >"$STAGE_LOG"
 cleanup() {
@@ -772,15 +804,6 @@ curl_capability="$(bounded 10 curl -fsS --parallel -o /dev/null --write-out '%{e
 	die "curl 7.75+ with parallel transfers and write-out exitcode is required"
 [ "$curl_capability" = 0 ] || die "curl 7.75+ with write-out exitcode is required"
 bounded 60 gh auth status --hostname github.com >/dev/null 2>&1 || die "gh is not authenticated to github.com"
-# Preserve signing-host capacity admission without queueing qualification.
-if command -v omp-kit >/dev/null; then
-	admit_rc=0
-	admit_out="$(OMP_KIT_DISK_OBSERVER=statfs bounded 60 omp-kit heavy --no-wait --label release-preflight -- true 2>&1)" || admit_rc=$?
-	[ "$admit_rc" -ne 75 ] || die "heavy work cannot be admitted now; fix this first: $(printf '%s' "$admit_out" | tail -n 3)"
-	[ "$admit_rc" -eq 0 ] || die "heavy admission probe failed (rc $admit_rc): $(printf '%s' "$admit_out" | tail -n 3)"
-else
-	echo "release-local: no omp-kit on PATH; heavy admission probe skipped" >&2
-fi
 bounded 300 git -C "$ROOT" fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' || die "git fetch origin main failed"
 MAIN="$(git -C "$ROOT" rev-parse refs/remotes/origin/main)"
 remote_tags="$(bounded 120 git -C "$ROOT" ls-remote --tags origin)" || die "git ls-remote --tags failed"

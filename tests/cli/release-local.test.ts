@@ -178,7 +178,10 @@ test("release-local runs the bundled TTSR selftest after coverage, and its remov
  	const executable = hostPreflight(work);
  	const stub = (path: string, body: string) => { writeFileSync(path, `#!/bin/sh\n${body}\n`); chmodSync(path, 0o755); };
  	stub(join(bin, "gh"), "exit 0");
- 	stub(join(bin, "omp-kit"), "exit 0");
+	stub(join(bin, "omp-kit"), `if [ "$*" = "heavy --help" ]; then echo "heavy [--priority release]"; exit 0; fi
+while [ "$1" != -- ]; do shift; done
+shift
+OMP_KIT_HEAVY_SLOT=fixture-lease exec "$@"`);
  	stub(join(prefix, "bin/omp-kit"), `echo "called $*" >> "${join(work, "kit-called")}"
  if [ "$1" = "update" ] && [ "$2" = "--reconcile" ]; then
  	if [ -e "${join(work, "reconcile-refuse")}" ]; then
