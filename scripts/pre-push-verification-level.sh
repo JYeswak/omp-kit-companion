@@ -195,7 +195,29 @@ pre_push() {
 		esac
 		case "$rsha" in
 			0000000000000000000000000000000000000000)
-				base="--remotes=$remote" rref=""
+				# VLEVELREMOTE1: the live chain can hand the member the remote URL or the
+				# repository path instead of a remote name. `--remotes=<URL|path>` matches
+				# no ref, so the exclusion floor vanished and the whole history was judged:
+				# a new branch above current main was refused on an already-landed commit
+				# (2a1a5589, an ancestor of origin/main) and no seat could push a wip/
+				# branch at all.
+				#
+				# The floor must never be WIDER than the remote being pushed to. Bare
+				# `--remotes` means every remote, so a level-less commit that only a second
+				# remote covers would be excluded and the push admitted - a silent widening
+				# measured at review (rev-list TIP --not --remotes=origin -> 2, --not
+				# --remotes -> 1).
+				#
+				# Review finding on this change, 2026-12-14: substituting
+				# `origin` when the pushed remote is NOT origin is the same widening by
+				# another name. `git push <url> <branch>` hands the hook the URL as argv 1,
+				# and a level-less commit that exists only on origin was then excluded from
+				# a push to a repository that lacks it - measured at review, base refused
+				# rc=4 and this file admitted rc=0. So the raw value is kept: an
+				# unrecognised remote matches no ref, nothing is excluded, and the refusal
+				# stays loud rather than quietly excluding something.
+				base="--remotes=$remote"
+				rref=""
 				;;
 			*) base="$rsha" ;;
 		esac
@@ -493,7 +515,7 @@ EOF
 	[ "$fail" -eq 0 ]
 }
 
-MODE="" REPO="" BASE="" TIP="" REMOTE="origin"
+MODE="" REPO="" BASE="" TIP="" REMOTE="origin" REMOTE_SEEN=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--repo) REPO=${2:-}; shift 2 ;;
@@ -509,7 +531,14 @@ while [ $# -gt 0 ]; do
 		-*) printf 'pre-push-verification-level: unknown argument %s\n' "$1" >&2; exit 2 ;;
 		# A bare positional after --check is the repo (usage: --check [REPO]);
 		# elsewhere it is the remote name for --pre-push passthrough.
-		*) if [ "$MODE" = "check" ] && [ -z "$REPO" ]; then REPO="$1"; else REMOTE="$1"; fi; shift ;;
+		# VLEVELREMOTE1: git calls the member as "pre-push <name> <url>" and the live chain
+		# can hand it "<name> <repo path>". Only the FIRST bare positional names the remote;
+		# a second one used to overwrite it, so a new-ref push built --remotes=<url|path>,
+		# matched no ref, lost its exclusion floor and refused an already-landed commit.
+		*) if [ "$MODE" = "check" ] && [ -z "$REPO" ]; then REPO="$1"
+		   elif [ "$REMOTE_SEEN" = 1 ]; then :
+		   else REMOTE="$1" REMOTE_SEEN=1
+		   fi; shift ;;
 	esac
 done
 case "$MODE" in
