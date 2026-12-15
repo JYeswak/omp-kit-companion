@@ -1888,7 +1888,7 @@ const SHIPPED_PATH = /^(?:src|rules|scripts|extensions|installer)\//;
 const TEST_ROOT = /^(?:tests?|spec|__tests__|Tests)\//;
 /** A test file anywhere in the tree: *.test.*, *.spec.*, *_test.*, *Tests.*. */
 const TEST_BASENAME = /(?:\.test\.|\.spec\.|_test\.|Tests\.)./;
-/** Roots that never ship as product code: documentation, fleet rules, skills, the case corpus and release notes. */
+/** Documentation roots that never ship as product code. The conventional root README is checked literally below. */
 const NON_PRODUCT_ROOT = /^(?:docs|rules-fleet|skills|cases|changelog\.d)\//;
 
 /**
@@ -1902,12 +1902,12 @@ export function isTestPath(path: string): boolean {
 }
 
 /**
- * Whether every changed path is test material or documentation-class (docs/, rules-fleet/, skills/, cases/,
- * changelog.d/): the candidate changes no product code, so no control can be red at a parent that already carries
+ * Whether every changed path is test material or documentation-class (including root README.md): the candidate
+ * changes no product code, so no control can be red at a parent that already carries
  * every non-test path. Such a candidate is judged by its planted box, not by control-red-at-parent.
  */
 export function changesNoProduct(changed: readonly string[]): boolean {
-	return changed.length > 0 && changed.every((path) => isTestPath(path) || NON_PRODUCT_ROOT.test(path));
+	return changed.length > 0 && changed.every((path) => isTestPath(path) || path === "README.md" || NON_PRODUCT_ROOT.test(path));
 }
 
 /** The commit requirements the land's notes gate enforces, stated in the builder packet. */
@@ -1983,17 +1983,32 @@ export async function controlRedProblem(ledger: PipelineLedger, env: Env, accept
 	const builder = ledger.checkouts.find((entry) => entry.role === "builder");
 	const candidate = ledger.shas.candidate;
 	if (control === undefined || builder === undefined || candidate === null) return null;
-	const names = await runGit(env, builder.path, ["diff", "--name-only", "--no-renames", "--diff-filter=ACMRT", ledger.parent, candidate, "--"], timeoutS);
+	const names = await runGit(env, builder.path, ["diff", "--name-status", "-z", "--no-renames", "--diff-filter=ADMT", ledger.parent, candidate, "--"], timeoutS);
 	if (names.rc !== 0) throw new PipelineRefusal("BLOCKED:parent-overlay", `the candidate's changed paths could not be listed (rc ${String(names.rc)}): ${names.stderr.slice(0, 160)}`);
-	const changed = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+	// Byte-safe parse of the NUL-delimited `status NUL path NUL ...` stream: never trim or fold a
+	// filename, so a lookalike such as " README.md" is not normalized into the root README and a
+	// deleted product path stays in the changed set instead of looking docs-only.
+	const fields = names.stdout.split("\0");
+	if (fields.at(-1) === "") fields.pop();
+	if (fields.length % 2 !== 0) throw new PipelineRefusal("BLOCKED:parent-overlay", "the candidate's changed-path stream was not a NUL-delimited status/path list");
+	const changes: { status: string; path: string }[] = [];
+	for (let index = 0; index < fields.length; index += 2) {
+		const status = fields[index] ?? "";
+		const path = fields[index + 1] ?? "";
+		if (status === "" || path === "") throw new PipelineRefusal("BLOCKED:parent-overlay", "the candidate's changed-path stream named an empty status or path");
+		changes.push({ status, path });
+	}
+	const changed = changes.map((entry) => entry.path);
 	if (changesNoProduct(changed)) {
 		if (!acceptance.boxes.some((box) => box.role === "planted")) {
-			return `NO_PLANTED_BOX: the candidate changes no product code (only tests, docs, rules-fleet, skills, cases or release notes), so its control cannot be red at the parent; its planted box is the proof and the acceptance has none`;
+			return `NO_PLANTED_BOX: the candidate changes no product code (only tests, README.md, docs, rules-fleet, skills, cases or release notes), so its control cannot be red at the parent; its planted box is the proof and the acceptance has none`;
 		}
 		event(ledger, `control box [${control.label}] not run at the parent: the candidate's ${String(changed.length)} changed path(s) are all tests or documentation-class, so its planted box is the proof`);
 		return null;
 	}
-	const overlay = changed.filter(isTestPath);
+	// Only a path present in the candidate can be overlaid on the parent; a deleted test path is
+	// still classified above but cannot be archived and proves nothing about the change.
+	const overlay = changes.filter((entry) => entry.status !== "D").map((entry) => entry.path).filter(isTestPath);
 	if (overlay.length === 0) {
 		return `NO_TEST_PATH: the candidate changed no test path (a tests/, test/, spec/, __tests__/ or Tests/ path, or a *.test.*, *.spec.*, *_test.* or *Tests.* file; no test proves the change); add or change a test that fails against the old code and passes with the change`;
 	}
