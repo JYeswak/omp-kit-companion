@@ -677,7 +677,7 @@ export async function updateScratchUsers(path: string, pid: number, mode: "use" 
 }
 
 /** The calling process and its ancestors, nearest first; null when the process table cannot be read. */
-function ancestorPids(callerPid: number, run: ScratchRunner): number[] | null {
+export function ancestorPids(callerPid: number, run: ScratchRunner): number[] | null {
 	const out = run(["ps", "-axo", "pid=,ppid="]);
 	if (out.code !== 0) return null;
 	const parents = new Map<number, number>();
