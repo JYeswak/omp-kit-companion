@@ -276,6 +276,18 @@ test("native release derives the rule manifest from rules, covers it in archive 
 		expect(readFileSync(join(staged.root, "scripts", asset)))
 			.toEqual(readFileSync(join(output, "archived-source", "src", asset)));
 	}
+	// CENSUSSHIP1: `census` resolves its class registry beside the script
+	// (scripts/writewatch.py DEFAULT_REGISTRY), so a package carrying the script without the
+	// registry carries a subcommand that cannot run. Assert the ARTIFACT RUNS, not that a name
+	// is listed: a listed-but-unrunnable file is exactly the defect this pins.
+	const censusRegistry = "scripts/writewatch-producers.json";
+	expect(staged.files).toContain(censusRegistry);
+	expect(readFileSync(join(staged.root, censusRegistry)))
+		.toEqual(readFileSync(join(repo, "scripts", "writewatch-producers.json")));
+	const censusState = ownedTmp("census-ship", { root: output }).path;
+	const census = Bun.spawnSync([process.env.PYTHON ?? "python3", "-B", join(staged.root, "scripts", "writewatch.py"), "--state", censusState, "census", "1", "--json"], { stdout: "pipe", stderr: "pipe" });
+	expect(census.exitCode, census.stderr.toString()).toBe(0);
+	expect(JSON.parse(census.stdout.toString()).state).toBe("OK");
 	for (const essential of ["bin/omp-kit", "scripts/runtime-adapter.sh", "scripts/e2e-live.sh", "scripts/ladder.sh",
 		"scripts/limit-process-tree.sh", "scripts/external-live.mjs", "checkers/check-readiness.sh", "checkers/check-claim-discipline.sh",
 		"tests/live/mock-model.mjs", "MANIFEST.tsv", "cases/cases.tsv", "LICENSE"])
