@@ -63,7 +63,10 @@ type Side = readonly [mode: string, oid: string] | null;
 type DiskSide = Side | readonly ["dir", null];
 type Entry = readonly [mode: string, oid: string, stage: string];
 type Entries = Map<string, Entry[]>;
-type Change = { path: string; old: Side; new: Side; seen: Entry[]; index: "update" | "keep"; worktree: "write" | "keep" };
+/** CONVERGEDIRTY1: `owner` marks a path whose worktree bytes matched neither side and which the caller
+ * resolved by name. Only such a path may skip the pre-write race recheck, because the decision is
+ * precisely to overwrite the bytes the plan observed. */
+type Change = { path: string; old: Side; new: Side; seen: Entry[]; index: "update" | "keep"; worktree: "write" | "keep"; owner?: "ours" | "theirs" };
 type Plan = { remote: "origin"; old: string; up: string; state: "AHEAD" | "FAST_FORWARD" | "MERGED"; tree: string | null; changes: Change[]; filemode: boolean; resolutions: Record<string, "ours" | "theirs"> };
 type IndexRecord = { path: string; seen: Entry[]; side: Side };
 const ZERO = "0".repeat(40);
@@ -196,8 +199,9 @@ function indexBody(records: { path: string; side: Side }[]): Buffer {
 	return Buffer.from(records.map(({ path, side: s }) => `${s ? `${s[0]} ${s[1]}` : `0 ${ZERO}`}\t${path}\0`).join(""));
 }
 function resolveConflicts(repo: string, old: string, up: string, tree: string, conflicted: string[], resolutions: Readonly<Record<string, "ours" | "theirs">>): { tree: string; labels: Record<string, "ours" | "theirs"> } {
-	const unused = Object.keys(resolutions).filter(p => !conflicted.includes(p)).sort();
-	if (unused.length) throw new Refused("RESOLUTION_UNUSED", unused.map(path => ({ path, kind: "RESOLUTION_UNUSED" })));
+	// CONVERGEDIRTY1: a resolution may name a path the worktree pass below resolves (a dirty overlap), so
+	// this stage cannot decide what is unused. planBetween checks the union once both stages have run, which
+	// keeps a resolution for a path neither stage consumed a typed refusal.
 	const bases = conflicted.length ? out(repo, ["merge-base", "--all", old, up]).split("\n").filter(Boolean) : [];
 	const chosen: { path: string; side: Side }[] = [], labels: Record<string, "ours" | "theirs"> = {}, unresolved: ConvergeConflict[] = [];
 	for (const path of conflicted) {
@@ -236,7 +240,10 @@ function planConverge(repo: string, fetch: boolean, resolutions: Readonly<Record
  * post-publication catch-up names the hosted commit it already verified (convergePublishedTip). */
 function planBetween(repo: string, old: string, up: string, resolutions: Readonly<Record<string, "ours" | "theirs">>): Plan {
 	const ahead = ancestor(repo, up, old), behind = ancestor(repo, old, up);
-	if ((ahead || behind) && Object.keys(resolutions).length) throw new Refused("RESOLUTION_UNUSED", Object.keys(resolutions).sort().map(path => ({ path, kind: "RESOLUTION_UNUSED" })));
+	// CONVERGEDIRTY1: only AHEAD has nothing to resolve, because it has no incoming path at all. A FAST_FORWARD
+	// still carries a dirty overlap whenever origin changed a path the worktree holds dirty, so the unused
+	// decision belongs after the worktree pass for every state that inspects the worktree.
+	if (ahead && Object.keys(resolutions).length) throw new Refused("RESOLUTION_UNUSED", Object.keys(resolutions).sort().map(path => ({ path, kind: "RESOLUTION_UNUSED" })));
 	const plan: Plan = { remote: "origin", old, up, tree: null, changes: [], state: ahead ? "AHEAD" : behind ? "FAST_FORWARD" : "MERGED", filemode: true, resolutions: {} };
 	if (ahead) return plan;
 	let target = up;
@@ -269,12 +276,17 @@ function planBetween(repo: string, old: string, up: string, resolutions: Readonl
 		const indexAction = equal(idx, c.old, plan.filemode) ? "update" : equal(idx, c.new, plan.filemode) ? "keep" : null;
 		if (!indexAction) { conflicts.push({ path, kind: "STAGED_OVERLAP" }); continue; }
 		const wt = disk.get(path) ?? null;
+		const owner = Object.hasOwn(resolutions, path) ? resolutions[path] : undefined;
 		if (wt?.[0] === "dir") conflicts.push({ path, kind: "TYPE_MISMATCH" });
 		else if (equal(wt, c.old, plan.filemode)) plan.changes.push({ ...c, seen, index: indexAction, worktree: "write" });
 		else if (equal(wt, c.new, plan.filemode)) plan.changes.push({ ...c, seen, index: indexAction, worktree: "keep" });
+		else if (owner === "theirs") { plan.changes.push({ ...c, seen, index: indexAction, worktree: "write", owner }); plan.resolutions[path] = owner; }
+		else if (owner === "ours") { plan.changes.push({ ...c, seen, index: indexAction, worktree: "keep", owner }); plan.resolutions[path] = owner; }
 		else conflicts.push({ path, kind: "DIRTY_OVERLAP" });
 	}
 	if (conflicts.length) throw new Refused("OVERLAP", conflicts);
+	const unused = Object.keys(resolutions).filter(path => !Object.hasOwn(plan.resolutions, path)).sort();
+	if (unused.length) throw new Refused("RESOLUTION_UNUSED", unused.map(path => ({ path, kind: "RESOLUTION_UNUSED" })));
 	return plan;
 }
 /**
@@ -427,7 +439,9 @@ function applyConverge(repo: string, plan: Plan): { new_head: string; worktree_w
 	for (const c of plan.changes) {
 		if (c.worktree !== "write") continue;
 		try {
-			if (!equal(worktreeSides(repo, [c.path], plan.filemode).get(c.path) ?? null, c.old, plan.filemode)) { races.push(c.path); continue; }
+			// CONVERGEDIRTY1: a dirty overlap exists precisely because the worktree did not match c.old, so the
+			// recheck would always reject the write the owner just authorised. Every other path keeps it.
+			if (c.owner === undefined && !equal(worktreeSides(repo, [c.path], plan.filemode).get(c.path) ?? null, c.old, plan.filemode)) { races.push(c.path); continue; }
 			writePath(repo, c.path, c.new); written++;
 		} catch (error) {
 			if (!(error instanceof Refused) || error.reason !== "UNSAFE_PARENT") throw error;
