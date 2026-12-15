@@ -6,7 +6,8 @@ import { ownedTmp } from "./kitlib/tmp.ts";
 import { run } from "./kitlib/run.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { assertFreshKitPlan, parseReleaseIndexJson, previewKitRelease, stageKitRelease, type BinaryReleaseInfo, type KitReleasePlan, type ReleaseManifest, type ReleasePlatform } from "./kit-release.ts";
-import { redactFullTestCause, redactFullTestText, type FullTestCause, type FullTestReport } from "./full-test-runner.ts";
+import { receiptRegexBudgetDiagnostic, redactFullTestCause, redactFullTestText } from "./full-test-runner.ts";
+import type { FullTestCause, FullTestReport, RegexBudgetDiagnostic } from "./full-test-runner.ts";
 import { abortCompensatedKitUpdateReceipt, acquireKitUpdateLock, auditMutations, beginKitUpdateReceipt, inspectPendingKitUpdate, reconcileKitUpdateReceipt, writePrivate } from "./mutations.ts";
 import { enclosingOmpPackageVersion, observeOmpLauncherVersion, resolveSeatOmp, resolveSeatOmpIdentity, type SeatOmpSource } from "./paths.ts";
 import type { PresentationResult } from "./output.ts";
@@ -612,7 +613,8 @@ export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResu
 export type KitPostcheckDetail =
  | { status: FullTestReport["status"]; omp_version: string | null; live: FullTestReport["proofs"]["G4_live"]; failed_stages: string[];
   deferred_stages: string[]; current_stage: FullTestReport["current_stage"]; cause: FullTestCause | null; changed_operator_paths: string[]; live_state_paths: string[]; failures: string[];
-  failed_stage_output?: Record<string, { stdout_chars: number; stdout_tail: string; stderr_tail: string }> }
+  failed_stage_output?: Record<string, { stdout_chars: number; stdout_tail: string; stderr_tail: string }>;
+  regex_budget_diagnostic?: RegexBudgetDiagnostic }
  | { current_stage: null; cause: FullTestCause; failures: string[] };
 /** POSTCHECKLOAD2: the redacted end of each failed stage's own output, so a stage that returned rc 1 names the check that failed. */
 const FAILED_STAGE_STDOUT_CHARS = 1500;
@@ -637,6 +639,7 @@ export function kitPostcheckDetail(postcheck: KitPostcheck, roots: readonly stri
  const report = postcheck.report;
  const originalCause = report?.cause ?? postcheck.cause;
  const cause = originalCause ? redactFullTestCause(originalCause, roots) : null;
+ const regex = report?.stages["regex-budget"];
  return report ? {
   status: report.status, omp_version: report.omp_version, live: report.proofs.G4_live,
   failed_stages: [
@@ -651,6 +654,9 @@ export function kitPostcheckDetail(postcheck: KitPostcheck, roots: readonly stri
   live_state_paths: [...(report.snapshots.home.live_state_paths ?? []), ...(report.snapshots.project.live_state_paths ?? [])],
   failures: report.failures.slice(0, 20),
   ...failedStageOutput(report, roots),
+  ...(regex?.status === "FAIL" || regex?.status === "DEFERRED" ? {
+   regex_budget_diagnostic: receiptRegexBudgetDiagnostic(regex.regex_budget_diagnostic, regex.producer_rc, roots),
+  } : {}),
  } : cause ? { current_stage: null, cause, failures: [] } : null;
 }
 
