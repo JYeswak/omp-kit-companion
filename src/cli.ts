@@ -6609,11 +6609,13 @@ export async function runCli(args: readonly string[] = process.argv.slice(2)): P
 		const lane = parsed.request.flags.get("--lane");
 		const diskObserver = parsed.request.flags.get("--disk-observer");
 		const maxRuntime = parsed.request.flags.get("--max-runtime");
+		const priority = parsed.request.flags.get("--priority");
 		exitCode = await runHeavy(parsed.request.commandArgs ?? [], {
 			...(typeof label === "string" ? { label } : {}),
 			...(typeof lane === "string" ? { lane } : {}),
 			...(typeof diskObserver === "string" ? { diskObserver } : {}),
 			...(typeof maxRuntime === "string" ? { maxRuntime } : {}),
+			...(typeof priority === "string" ? { priority } : {}),
 			noWait: parsed.request.flags.has("--no-wait"),
 		});
 		outcome = ccActionOutcome(exitCode, undefined, true);

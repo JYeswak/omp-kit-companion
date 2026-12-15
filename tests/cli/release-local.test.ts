@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { run } from "../../src/kitlib/run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
+import { entry, forgeHealthyStatfs } from "./heavy-fixtures.ts";
 afterAll(cleanupAllOwnedTmp);
 import { attestStage, catchUpPackage, catchUpRepo, downloadStage, helperScript, hostPreflight, release, releaseStage, stagePrelude } from "./release-local-fixture.ts";
 import { fixture as releaseFixture, gitFixtureEnv, legacyReleaseReadme, originMain, publishEvidence, showMain } from "./release-fixture.ts";
@@ -178,7 +179,7 @@ test("release-local runs the bundled TTSR selftest after coverage, and its remov
  	const executable = hostPreflight(work);
  	const stub = (path: string, body: string) => { writeFileSync(path, `#!/bin/sh\n${body}\n`); chmodSync(path, 0o755); };
  	stub(join(bin, "gh"), "exit 0");
- 	stub(join(bin, "omp-kit"), "exit 0");
+	stub(join(bin, "omp-kit"), `exec "${process.execPath}" --preload "${forgeHealthyStatfs}" "${entry}" "$@"`);
  	stub(join(prefix, "bin/omp-kit"), `echo "called $*" >> "${join(work, "kit-called")}"
  if [ "$1" = "update" ] && [ "$2" = "--reconcile" ]; then
  	if [ -e "${join(work, "reconcile-refuse")}" ]; then
@@ -190,7 +191,7 @@ test("release-local runs the bundled TTSR selftest after coverage, and its remov
  	exit 0
  fi
  exit 0`);
- 	stub(join(bin, "git"), `echo called >> "${join(work, "git-called")}"; exit 1`);
+	stub(join(bin, "git"), `if [ "$3" = fetch ]; then echo called >> "${join(work, "git-called")}"; fi; exit 1`);
  	const attempt = async () => {
  		rmSync(join(work, "git-called"), { force: true });
  		rmSync(join(work, "kit-called"), { force: true });
@@ -199,7 +200,8 @@ test("release-local runs the bundled TTSR selftest after coverage, and its remov
  		const started = Date.now();
  		const result = await run(["bash", executable, "--version", "9.9.9"], {
  			deadline_s: fixtureDeadlineS(60), cwd: ROOT,
- 			env: { ...env, HOME: home, RELEASE_TEST_BIN: bin, TMPDIR: work, OMP_KIT_INSTALL_PREFIX: prefix },
+			env: { ...env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), RELEASE_TEST_BIN: bin, TMPDIR: work,
+				OMP_KIT_INSTALL_PREFIX: prefix, TMUX_PANE: "", OMP_KIT_HEAVY_SLOT: "", OMP_KIT_HEAVY_FAKE_LOAD1: "1" },
  		});
  		return { rc: result.rc, out: new TextDecoder().decode(result.stdout), err: new TextDecoder().decode(result.stderr),
  			ms: Date.now() - started, gitCalled: existsSync(join(work, "git-called")),

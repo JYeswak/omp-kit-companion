@@ -40,6 +40,7 @@ function hostPreflight(work: string): string {
 		cpSync(join(ROOT, "scripts", file), join(scripts, file));
 	writeFileSync(join(scripts, "fixed-env.sh"), 'PATH="$RELEASE_TEST_BIN:$PATH"\nLANG=C\nLC_ALL=C\nexport PATH LANG LC_ALL\n# Host preflight fixture owns its tool policy; environment isolation is tested in fixed-env.test.ts.\nfixed_env_exec() { shift; exec "$@"; }\n');
 	symlinkSync(join(ROOT, "skills"), join(root, "skills"), "dir");
+	symlinkSync(join(ROOT, "src"), join(root, "src"), "dir");
 	return join(scripts, "release-local.sh");
 }
 
