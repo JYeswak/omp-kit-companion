@@ -572,6 +572,13 @@ const landData: DataSchema = { type: "object", required: ["overall", "check"], p
 		attempts: { type: "number" }, root_candidate: { type: "string" }, candidate: { type: "string" }, base: { type: "string" },
 		range_diff: { enum: ["IDENTICAL"] }, commits: { type: "number" },
 		reviewed_diff_sha256: { type: "string" }, published_diff_sha256: { type: "string" } } },
+	// LANDAUTHCOMPOSE1 (ompkit-dr1s1): src/land.ts emits exact_parent_rebase_successor on a
+	// LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW hold. Without this entry the published schema could not describe the
+	// field the tool emits, so a successor missing `base` or carrying a null `candidate` validated clean. parent
+	// and tree are null when the fresh rev-parse fails, so both admit null.
+	exact_parent_rebase_successor: { type: "object", required: ["candidate", "parent", "tree", "base", "root_candidate"], properties: {
+		candidate: { type: "string" }, parent: { type: ["string", "null"] }, tree: { type: ["string", "null"] },
+		base: { type: "string" }, root_candidate: { type: "string" } } },
 	local_reconcile: { type: "object", required: ["state", "applied", "new_head", "reason"], properties: { state: { type: ["string", "null"] }, applied: { type: "boolean" }, new_head: { type: ["string", "null"] }, reason: { type: ["string", "null"] } } },
 }, allOf: [{
 	if: { properties: { overall: { const: "PUSHED" } } },

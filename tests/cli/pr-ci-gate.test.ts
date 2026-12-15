@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { prCiForCommit } from "../../src/pr.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { command, fixture, git, remoteHead, responseCode } from "./private-index-land.helpers.ts";
+import { command, expectLandSchema, fixture, git, landSchema, remoteHead, responseCode, schemaViolations } from "./private-index-land.helpers.ts";
 import { exactParentRun, exactParentSetup, expectUnpublished, writeExactParentGate } from "./land-exact-parent.helpers.ts";
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(180) * 1000));
@@ -160,6 +160,9 @@ test.each([false, true])("LANDAUTHCOMPOSE1 binds hosted green to the published c
 	if (!moves) {
 		expect(result.status, JSON.stringify(result.body)).toBe(0);
 		expect(actualTip).toBe(reviewed);
+		// Passing control: the no-move land satisfies the same published schema and emits no successor.
+		expectLandSchema(result.body.data);
+		expect(result.body.data && typeof result.body.data === "object" && "exact_parent_rebase_successor" in result.body.data).toBe(false);
 		return;
 	}
 	// Assert the remote before checking output: printing HOLD after publishing still fails this oracle.
@@ -167,15 +170,34 @@ test.each([false, true])("LANDAUTHCOMPOSE1 binds hosted green to the published c
 	expect(result.status).not.toBe(0);
 	expect(responseCode(result.body as Record<string, unknown>)).toBe("LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW");
 	expectUnpublished(setup, reviewed);
-	const { exact_parent_rebase_successor: successor } = result.body.data as {
-		exact_parent_rebase_successor: { candidate: string; parent: string; tree: string; root_candidate: string };
+	// LANDAUTHCOMPOSE1 (ompkit-dr1s1): the hold's own response must satisfy the schema `omp-kit schema` publishes
+	// for land, and predecessor refusal data (overall, check) must survive beside the successor identity.
+	const held = result.body.data;
+	if (!held || typeof held !== "object") throw new Error(`hold carried no data object: ${JSON.stringify(result.body)}`);
+	expectLandSchema(held);
+	expect("overall" in held && held.overall).toBeTruthy();
+	expect("check" in held && held.check).toBeTruthy();
+	if (!("exact_parent_rebase_successor" in held)) throw new Error(`hold carried no successor identity: ${JSON.stringify(held)}`);
+	// Safe cast: expectLandSchema above already validated this node against the published schema.
+	const successor = held.exact_parent_rebase_successor as {
+		candidate: string; parent: string; tree: string; base: string; root_candidate: string;
 	};
+	// Planted negative: before this entry existed the schema did not describe the successor at all, so a hold
+	// that lost `base` or carried a null candidate validated clean. Both mutants must now be named field by field.
+	const missingBase = { ...held, exact_parent_rebase_successor: {
+		candidate: successor.candidate, parent: successor.parent, tree: successor.tree, root_candidate: successor.root_candidate,
+	} };
+	expect(schemaViolations(missingBase, landSchema)).toEqual(["data.exact_parent_rebase_successor.base: required"]);
+	const nullCandidate = { ...held, exact_parent_rebase_successor: { ...successor, candidate: null } };
+	expect(schemaViolations(nullCandidate, landSchema)).toEqual(["data.exact_parent_rebase_successor.candidate: null is not string"]);
 	expect(successor.candidate).not.toBe(reviewed);
 	expect(successor.root_candidate).toBe(reviewed);
 	const pin = git(work, ["rev-parse", `refs/omp-kit/land-candidates/${successor.candidate}`]).trim();
 	expect(pin).toBe(successor.candidate);
 	expect(git(work, ["rev-parse", `${pin}^`, `${pin}^{tree}`]).trim().split("\n")).toEqual([peer, successor.tree]);
 	expect(successor.parent).toBe(peer);
+	// base is where the successor was re-parented to (src/land.ts records rebased.record.base), i.e. the moved tip.
+	expect(successor.base).toBe(peer);
 	expect(git(work, ["show", `${pin}:reviewed.txt`])).toBe("reviewed bytes\n");
 	expect(git(work, ["show", `${pin}:peer.txt`])).toBe("unreviewed peer changes\n");
 	expectUnpublished(setup, successor.candidate);
