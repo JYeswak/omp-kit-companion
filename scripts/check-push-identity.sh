@@ -17,10 +17,12 @@
 # binding at most); creates no temp files, spawns no services, waits on nothing.
 set -u
 
-# Seat names: letters and digits, 1-64 chars (SEATNAME1, ompkit-d5cd5).
+# Seat names: letters and digits, with an interior hyphen or underscore, 1-64 chars (SEATNAME1, ompkit-d5cd5;
+# widened by ompkit-txdu8 because every registered pod worker carries a `-wN` suffix - RoseSquirrel-w1,
+# JadeHorizon-w1 - and the old letters-and-digits-only rule refused the name before the gate read the commit).
 valid_name() {
 	case "$1" in
-		'' | *[!A-Za-z0-9]*) return 1 ;;
+		'' | *[!A-Za-z0-9_-]* | [-_]* | *[-_]) return 1 ;;
 	esac
 	[ "${#1}" -le 64 ]
 }
