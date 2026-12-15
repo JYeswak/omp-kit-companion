@@ -6,7 +6,7 @@
  * disk-stage.ts, which statically imports service.ts and, through kit-update, an embedded
  * installer asset that would make every bundle emit two outputs.
  */
-import { statfsSync } from "node:fs";
+import { realpathSync, statfsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import process from "node:process";
 import { runSync } from "./kitlib/run.ts";
@@ -21,7 +21,14 @@ export const DISK_BURST_DEFAULT_BYTES = 5 * 1024 ** 3;
  * only with Foundation's own reading behind it: when that reading is missing, `important` is absent
  * and the judged capacity is `free`. It is never a relabelled copy of `free`.
  */
-export type DiskByteProbe = (path: string) => { free: number; size: number; important?: number } | null;
+type DiskObservation = {
+	free: number;
+	size: number;
+	important?: number;
+	// Absent on ordinary filesystems. Null means APFS capacity could not be established.
+	container?: { free: number; size: number } | null;
+};
+export type DiskByteProbe = (path: string) => DiskObservation | null;
 export type DiskBurstReader = () => number | null;
 export type DiskByteAdmission =
 	| { allowed: true; freeBytes: number; neededBytes: number; floorBytes: number }
@@ -33,7 +40,9 @@ export type DiskByteAdmission =
  * can read it (`important`), else counted free: a land is an important write, and judging counted free
  * refuses work the OS would supply - measured 2026-12-14 as a ~13.6 GB gap (132.48 GB counted free
  * against ~146 GB available to an important write) while every land in the fleet was refused
- * (DISKPURGEABLE1 ompkit-qxu1h). floor is a percentage of the volume size (14% by default), burst is sbh's reserve q99
+ * (DISKPURGEABLE1 ompkit-qxu1h). On quota-limited APFS volumes, both the volume and its shared
+ * backing container must retain their floor, using counted bytes rather than container-wide
+ * purgeable credit. Floor is a percentage of each size (14% by default), burst is sbh's reserve q99
  * or a 5 GiB default when sbh is absent or its status cannot be read. A probe error refuses; it never
  * silently admits. Overrides: OMP_KIT_DISK_FLOOR_PCT and OMP_KIT_DISK_BURST_BYTES. The test hooks
  * OMP_KIT_TEST_DISK_FREE_BYTES and OMP_KIT_TEST_DISK_IMPORTANT_BYTES force their readings, but only
@@ -67,14 +76,33 @@ export function admitLargeByteWork(path: string, expectedBytes: number,
 		return { allowed: false, code: "DISK_OBSERVER_UNAVAILABLE", freeBytes: observation.free, neededBytes, floorBytes: 0,
 			detail: "OMP_KIT_DISK_BURST_BYTES must be a non-negative byte count; refusing rather than admitting blind" };
 	}
-	const floorBytes = Math.ceil(observation.size * floorPct / 100) + Math.ceil(burstBytes);
-	// The judged capacity: Apple's important-usage figure when the observer read it, else plain free.
-	const capacity = Number.isFinite(observation.important) && (observation.important as number) >= observation.free
-		? observation.important as number
-		: observation.free;
-	const detail = `capacity=${capacity} free=${observation.free} important=${observation.important ?? "unknown"} needed=${neededBytes} floor=${floorBytes}`;
-	if (capacity - neededBytes < floorBytes)
+	const pool = observation.container;
+	if (pool === null || (pool && (!Number.isSafeInteger(pool.size) || pool.size < observation.size ||
+		!Number.isSafeInteger(pool.free) || pool.free < 0 || pool.free > pool.size))) {
+		return { allowed: false, code: "DISK_OBSERVER_UNAVAILABLE", freeBytes: null, neededBytes, floorBytes: 0,
+			detail: `scope=container free=unknown needed=${neededBytes} floor=unknown` };
+	}
+	// On quota volumes sbh's important reading is container-wide, not spare quota.
+	// Compare headroom, not raw free: each limit has its own denominator and the same burst.
+	const quota = pool !== undefined && pool.size > observation.size;
+	const important = quota ? undefined : observation.important;
+	const burst = Math.ceil(burstBytes);
+	let floorBytes = Math.ceil(observation.size * floorPct / 100) + burst;
+	let free = observation.free;
+	let scope = quota ? "scope=volume " : "";
+	if (pool) {
+		const poolFloor = Math.ceil(pool.size * floorPct / 100) + burst;
+		if (pool.free - poolFloor < free - floorBytes) {
+			free = pool.free;
+			floorBytes = poolFloor;
+			scope = "scope=container ";
+		}
+	}
+	const capacity = important !== undefined && Number.isFinite(important) && important > free ? important : free;
+	if (capacity - neededBytes < floorBytes) {
+		const detail = `${scope}capacity=${capacity} free=${free} important=${important ?? "unknown"} needed=${neededBytes} floor=${floorBytes}`;
 		return { allowed: false, code: "DISK_ADMISSION_REFUSED", freeBytes: capacity, neededBytes, floorBytes, detail };
+	}
 	return { allowed: true, freeBytes: capacity, neededBytes, floorBytes };
 }
 
@@ -99,9 +127,10 @@ function forcedImportantBytes(): number | null {
 	return Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-function statfsBytes(path: string): { free: number; size: number; important?: number } | null {
+function statfsBytes(path: string): DiskObservation | null {
 	try {
-		const fs = statfsSync(path);
+		const target = realpathSync.native(path);
+		const fs = statfsSync(target);
 		const blockSize = Number(fs.bsize);
 		const blocks = Number(fs.blocks);
 		const available = Number(fs.bavail);
@@ -113,25 +142,43 @@ function statfsBytes(path: string): { free: number; size: number; important?: nu
 		// figure into a test that asked for a specific plain free. Only an explicitly forced important
 		// reading is honored beside it, so a low-free fixture still refuses unless it says otherwise.
 		const size = blocks * blockSize;
-		const important = forced === null
-			? (forcedImportantBytes() ?? sbhImportantBytes(path))
-			: forcedImportantBytes();
-		// Clamp to the volume: a reading larger than the volume is a wrong-volume or stale figure and
-		// must not admit a write the target volume cannot hold.
-		const clamped = important === null || important === undefined ? important : Math.min(important, size);
-		return clamped === null || clamped === undefined
-			? { free, size }
-			: { free, size, important: clamped };
+		const observation: DiskObservation = { free, size };
+		if (forced === null && process.platform === "darwin") {
+			const pool = backingPool(target, size);
+			if (pool === null) return null;
+			if (pool !== undefined) {
+				observation.container = pool;
+				if (pool.size !== size) return observation;
+			}
+		}
+		const important = forcedImportantBytes() ?? (forced === null
+			? importantFromSbhReport(sbhReport(target), Math.min(free, observation.container?.free ?? free)) : null);
+		if (important !== null) observation.important = Math.min(important, size);
+		return observation;
 	} catch { return null; }
 }
 
-/**
- * Apple's `volumeAvailableCapacityForImportantUsage` for the target volume, derived from sbh's report.
- * The target path is passed through: sbh defaults to cwd, and a repo on another volume must be judged
- * on its own capacity, never the process's. Null when sbh is absent or does not report it, so
- * admission falls back to plain free rather than inventing a number.
- */
-function sbhImportantBytes(path: string): number | null {
+// sbh can retain an earlier pool balance across calls. Ask the kernel for this mount
+// and diskutil for its current container rather than using a cached admission balance.
+function backingPool(path: string, size: number) {
+	const options = { deadline_s: 2, max_output_bytes: 65536 };
+	const df = runSync(["/bin/df", "-PY", path], options);
+	if (df.rc !== 0 || df.truncated) return null;
+	const line = new TextDecoder().decode(df.stdout).split("\n")[1];
+	const mount = line?.match(/^(.+?)\s+(\S+)\s+\d+\s+\d+\s+-?\d+\s+\d+%/);
+	if (!mount) return null;
+	if (mount[2] !== "apfs") return undefined;
+	const info = runSync(["/usr/sbin/diskutil", "info", "-plist", mount[1]], options);
+	if (info.rc !== 0 || info.truncated) return null;
+	const xml = new TextDecoder().decode(info.stdout);
+	if (Number(xml.match(/<key>TotalSize<\/key>\s*<integer>(\d+)<\/integer>/)?.[1]) !== size) return null;
+	return {
+		size: Number(xml.match(/<key>APFSContainerSize<\/key>\s*<integer>(\d+)<\/integer>/)?.[1]),
+		free: Number(xml.match(/<key>APFSContainerFree<\/key>\s*<integer>(\d+)<\/integer>/)?.[1]),
+	};
+}
+
+function sbhReport(path: string): Record<string, unknown> | null {
 	try {
 		const result = runSync(["sbh", "check", "--json", "--need", "1G", path], { deadline_s: SBH_STATUS_DEADLINE_S, max_output_bytes: SBH_STATUS_MAX_BYTES });
 		if (result.rc !== 0 && result.rc !== 1) return null;
@@ -139,7 +186,9 @@ function sbhImportantBytes(path: string): number | null {
 		const first = new TextDecoder().decode(result.stdout).split("\n")[0];
 		if (first.trim() === "") return null;
 		const parsed: unknown = JSON.parse(first);
-		return importantFromSbhReport(parsed);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+		const report = parsed as Record<string, unknown>;
+		return report.path === path ? report : null;
 	} catch { return null; }
 }
 
@@ -156,7 +205,7 @@ function sbhImportantBytes(path: string): number | null {
  * report without the Foundation reading yields null so the caller falls back to counted free rather
  * than printing a figure with no Foundation evidence behind it.
  */
-export function importantFromSbhReport(report: unknown): number | null {
+export function importantFromSbhReport(report: unknown, currentFree?: number): number | null {
 	const root = report as Record<string, unknown> | null;
 	if (root === null || typeof root !== "object") return null;
 	const counted = firstFinite(root.free_bytes, root.container_available_bytes);
@@ -169,7 +218,8 @@ export function importantFromSbhReport(report: unknown): number | null {
 	const method = estimate.method;
 	if (method !== "foundation") return null;
 	if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return null;
-	return counted + bytes;
+	// Only the Foundation delta may raise a fresh reading, not cached free space.
+	return Math.min(counted, currentFree ?? counted) + bytes;
 }
 
 function firstFinite(...values: unknown[]): number | null {

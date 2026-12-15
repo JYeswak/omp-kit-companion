@@ -325,6 +325,32 @@ test("DISKADMIT1 the shared rule refuses under floor + burst, admits above it, a
 	expect(admit(0, probe(1024 ** 4), () => null, { OMP_KIT_DISK_FLOOR_PCT: "140" })).toMatchObject({ allowed: false, code: "DISK_OBSERVER_UNAVAILABLE" });
 });
 
+test("APFSFLOOR1 enforces the tighter of the quota and shared pool without adding their free bytes", async () => {
+	// plant-parent.sh chooses the comparison module at runtime.
+	const check: typeof admitLargeByteWork = process.env.APFSFLOOR1
+		? (await import(process.env.APFSFLOOR1)).admitLargeByteWork : admitLargeByteWork;
+	const judge = (free: number, pool: number | null, needed = 20, important?: number, size = 1000) =>
+		withEnv(admitEnv({ OMP_KIT_DISK_BURST_BYTES: "5", OMP_KIT_DISK_FLOOR_PCT: "14" }), () =>
+			check("/build", needed, { probe: () => ({
+				free, size: 100, ...(important === undefined ? {} : { important }),
+				container: pool === null ? null : { free: pool, size },
+			}) }));
+	// Volume headroom 81, container headroom 19. A quota must not hide pressure on the startup disk.
+	const constrained = judge(100, 164);
+	expect(constrained).toMatchObject({ allowed: false, code: "DISK_ADMISSION_REFUSED", freeBytes: 164, floorBytes: 145 });
+	if (!constrained.allowed) expect(constrained.detail).toContain("scope=container");
+	expect(judge(100, 165)).toMatchObject({ allowed: true, freeBytes: 165, floorBytes: 145 });
+	// The reverse: even a Foundation estimate for the whole pool cannot lift a binding quota.
+	expect(judge(38, 500, 20, 500)).toMatchObject({ allowed: false, freeBytes: 38, floorBytes: 19 });
+	expect(judge(39, 500)).toMatchObject({ allowed: true, freeBytes: 39, floorBytes: 19 });
+	// Without a quota the two scopes coincide, so real important capacity still counts.
+	expect(judge(50, 38, 20, undefined, 100)).toMatchObject({ allowed: false, freeBytes: 38 });
+	expect(judge(38, 38, 20, 39, 100)).toMatchObject({ allowed: true, freeBytes: 39 });
+	expect(judge(100, 89, 20, undefined, 99)).toMatchObject({ allowed: false, code: "DISK_OBSERVER_UNAVAILABLE" });
+	for (const missing of [null, -1, NaN, 1001])
+		expect(judge(100, missing)).toMatchObject({ allowed: false, code: "DISK_OBSERVER_UNAVAILABLE" });
+});
+
 test("DISKPURGEABLE1 admission judges Apple's important-usage capacity, not plain free", () => {
 	const size = 200 * 1024 ** 3;
 	const defaultBurst = 5 * 1024 ** 3;
@@ -372,6 +398,9 @@ test("DISKPURGEABLE1 the sbh report yields counted-available plus the Foundation
 		platform: { darwin: { apfs: { estimated_reclaimable_by_snapshot_thinning: { bytes: delta, method } } } },
 	});
 	expect(importantFromSbhReport(shape("foundation"))).toBe(counted + delta);
+	// A previous pool balance 947 MB higher than the current observation cannot be spent again.
+	expect(importantFromSbhReport(shape("foundation"), counted - 947000000)).toBe(counted - 947000000 + delta);
+	expect(importantFromSbhReport(shape("foundation"), counted + 947000000)).toBe(counted + delta);
 	// The contract is strict: `important` exists only when Foundation's own reading backs it. An
 	// estimate is not a capacity, and no Foundation delta means no important figure at all - so the
 	// caller falls back to counted free rather than printing a number with no evidence behind it.
