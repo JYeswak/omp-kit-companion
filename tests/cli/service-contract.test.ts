@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { KNOWN_JOBS, renderLaunchdPlist, renderSystemdUnits } from "../../src/service.ts";
+import { KNOWN_JOBS, renderLaunchdPlist, renderSystemdUnits, writewatchStateDir } from "../../src/service.ts";
 import { checkPlistContract, checkSystemdContract } from "../../src/service-contract.ts";
 import { RUN_TIME_CAPS_MS } from "../../src/service-run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -204,4 +204,29 @@ test("close-pass is a 300 s interval job whose argv and cwd come from fleet-watc
 	} finally {
 		rmSync(home, { recursive: true, force: true });
 	}
+});
+
+test("WATCHCAP1: writewatch is a registered native always-restart daemon with its declared state", () => {
+	const job = KNOWN_JOBS["writewatch"]!;
+	expect(job).toMatchObject({ name: "writewatch", label: "com.omp-kit.writewatch", kind: "daemon", runAtLoad: true,
+		restart: "always", commandConfigKey: "writewatch", qos: "background" });
+	const rendered = renderLaunchdPlist(HOME, { ...job, program: { argv: ["/usr/bin/python3", "-B", "/fixture/scripts/writewatch.py", "run"], cwd: "/fixture" } }, LAUNCHER, null).text;
+	const checks = checkPlistContract("writewatch", rendered, job.restart, job.qos);
+	expect(checks.filter(check => check.status !== "PASS" && check.id !== "contract-low-priority")).toEqual([]);
+	expect(rendered).toContain("<key>KeepAlive</key>");
+	expect(rendered).toContain("<string>/fixture/scripts/writewatch.py</string>\n\t\t<string>run</string>");
+	expect(job.ownedState?.(HOME)).toEqual([{ path: writewatchStateDir(HOME) }]);
+	// Control: ownership stays scoped to the observer state, never the whole kit state root.
+	expect(job.ownedState?.(HOME)).not.toContainEqual({ path: join(HOME, ".local", "state", "omp-kit") });
+});
+
+test("WATCHCAP1: native writewatch coverage is wired and an empty journal is UNKNOWN, not a false green", () => {
+	const dir = ownedTmp("service-contract-writewatch", { root: join(import.meta.dir, "../../var/agent-tmp") }).path;
+	const child = runSync([process.execPath, resolve(import.meta.dir, "../../src/cli.ts"), "writewatch", "coverage",
+		"--state", dir, "--json"], { deadline_s: fixtureDeadlineS(20), cwd: dir });
+	expect(child.rc).toBe(0);
+	const envelope = JSON.parse(new TextDecoder().decode(child.stdout));
+	expect(envelope.ok).toBe(true);
+	expect(envelope.data.report.state).toBe("UNKNOWN");
+	expect(envelope.data.report.reason).toMatch(/Error$/);
 });
