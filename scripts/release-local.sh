@@ -772,12 +772,31 @@ curl_capability="$(bounded 10 curl -fsS --parallel -o /dev/null --write-out '%{e
 	die "curl 7.75+ with parallel transfers and write-out exitcode is required"
 [ "$curl_capability" = 0 ] || die "curl 7.75+ with write-out exitcode is required"
 bounded 60 gh auth status --hostname github.com >/dev/null 2>&1 || die "gh is not authenticated to github.com"
-# Preserve signing-host capacity admission without queueing qualification.
+# Wait in the same queue as ordinary work, without starting another issuer or a
+# qualification run. The native priority lane still enforces disk and slot gates.
 if command -v omp-kit >/dev/null; then
 	admit_rc=0
-	admit_out="$(OMP_KIT_DISK_OBSERVER=statfs bounded 60 omp-kit heavy --no-wait --label release-preflight -- true 2>&1)" || admit_rc=$?
-	[ "$admit_rc" -ne 75 ] || die "heavy work cannot be admitted now; fix this first: $(printf '%s' "$admit_out" | tail -n 3)"
-	[ "$admit_rc" -eq 0 ] || die "heavy admission probe failed (rc $admit_rc): $(printf '%s' "$admit_out" | tail -n 3)"
+	heavy_wait_s="${OMP_KIT_HEAVY_MAX_WAIT_S:-3600}"
+	[[ "$heavy_wait_s" =~ ^[0-9]{1,4}$ ]] || die "OMP_KIT_HEAVY_MAX_WAIT_S must be whole seconds 0..9999"
+	heavy_wait_s=$((10#$heavy_wait_s))
+	# An older installed launcher can be the parent of the first release that
+	# carries this controller. Probe before entering the queue, never retry a
+	# refused priority request at a different class.
+	heavy_help="$(bounded 15 omp-kit heavy --help)" || die "cannot read the installed heavy admission capabilities"
+	heavy_priority=()
+	heavy_wait_cap=3600
+	if [[ "$heavy_help" == *"--priority release"* ]]; then
+		heavy_priority=(--priority release)
+	else
+		heavy_wait_cap=900
+		say "release priority unavailable in the installed kit; using its bounded ordinary queue"
+	fi
+	[ "$heavy_wait_s" -le "$heavy_wait_cap" ] || heavy_wait_s=$heavy_wait_cap
+	admit_out="$(OMP_KIT_DISK_OBSERVER=statfs OMP_KIT_HEAVY_MAX_WAIT_S="$heavy_wait_s" \
+		bounded "$((heavy_wait_s + 60))" omp-kit heavy ${heavy_priority[@]+"${heavy_priority[@]}"} \
+		--label release-preflight -- true 2>&1)" || admit_rc=$?
+	[ "$admit_rc" -ne 75 ] || die "release heavy admission could not start within ${heavy_wait_s}s: $(printf '%s' "$admit_out" | tail -n 8)"
+	[ "$admit_rc" -eq 0 ] || die "heavy admission probe failed (rc $admit_rc): $(printf '%s' "$admit_out" | tail -n 8)"
 else
 	echo "release-local: no omp-kit on PATH; heavy admission probe skipped" >&2
 fi
