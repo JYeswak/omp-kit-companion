@@ -27,6 +27,12 @@ export interface SelfReplayReceipt {
 	actor: string;
 	time: string;
 	boxes: SelfReplayReceiptBox[];
+	/**
+	 * SELFREPLAYDEADLOCK1 (ompkit-5a986): how the export the receipt binds is fetchable. `landed` means an ancestor of
+	 * a freshly fetched origin/main; `candidate` means an exact pushed origin branch carries it, named here so a reader
+	 * can fetch the bytes the receipt judged. Absent on a receipt written before this field existed.
+	 */
+	publication?: { kind: "landed" | "candidate"; ref: string };
 }
 
 export const sha256Hex = (value: string | Uint8Array): string => createHash("sha256").update(value).digest("hex");
@@ -65,6 +71,14 @@ function isBox(value: unknown): value is SelfReplayReceiptBox {
 		&& (box.rc === undefined || box.rc === null || (typeof box.rc === "number" && Number.isSafeInteger(box.rc)));
 }
 
+/** A publication record is present and well formed, or absent; anything else makes the receipt unreadable rather than trusted. */
+function isPublication(value: unknown): boolean {
+	if (value === undefined) return true;
+	if (value === null || typeof value !== "object") return false;
+	const p = value as Record<string, unknown>;
+	return (p.kind === "landed" || p.kind === "candidate") && typeof p.ref === "string" && p.ref.trim() !== "";
+}
+
 /** The receipt on disk, or null when absent, unreadable or not a schema-1 receipt. */
 export function readReceipt(env: Readonly<Record<string, string | undefined>>, bead: string): SelfReplayReceipt | null {
 	const path = receiptPath(env, bead);
@@ -74,7 +88,7 @@ export function readReceipt(env: Readonly<Record<string, string | undefined>>, b
 		if (doc === null || typeof doc !== "object") return null;
 		const r = doc as Record<string, unknown>;
 		if (r.schema !== SELF_REPLAY_RECEIPT_SCHEMA || typeof r.bead !== "string" || typeof r.export !== "string" || typeof r.acceptance_sha256 !== "string"
-			|| typeof r.actor !== "string" || typeof r.time !== "string" || !Array.isArray(r.boxes) || !r.boxes.every(isBox)) return null;
+			|| typeof r.actor !== "string" || typeof r.time !== "string" || !Array.isArray(r.boxes) || !r.boxes.every(isBox) || !isPublication(r.publication)) return null;
 		return r as unknown as SelfReplayReceipt;
 	} catch {
 		return null;
