@@ -76,8 +76,9 @@ gate_scratch_probe() {
 	return 1
 }
 gate_scratch_root() {
-	# The system temp dir is a candidate the tracker probe may reject, not a scratch the gate creates blindly.
-	for candidate in ${OMP_KIT_GATE_SCRATCH_ROOT:+"$OMP_KIT_GATE_SCRATCH_ROOT"} "$ROOT/var/agent-tmp" "${TMPDIR:-/tmp}/omp-kit-gate"; do  # tempsafe: kitlib_tmp binds one root before the probe can compare roots, which is the defect this replaces.
+	# The last two are outside the repository on purpose: a fixture that sets TMPDIR inside the tree must not send the
+	# extract back to the filesystem this change exists to avoid.
+	for candidate in ${OMP_KIT_GATE_SCRATCH_ROOT:+"$OMP_KIT_GATE_SCRATCH_ROOT"} "$ROOT/var/agent-tmp" "${HOME:-/tmp}/.local/state/omp-kit/gate-work" /tmp/omp-kit-gate; do  # tempsafe: kitlib_tmp binds one root before the probe can compare roots, which is the defect this replaces.
 		[ -n "$candidate" ] || continue
 		mkdir -p "$candidate" 2>/dev/null || continue
 		if gate_scratch_probe "$candidate"; then
