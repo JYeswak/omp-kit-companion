@@ -114,7 +114,7 @@ def main() -> None:
         # Dirty checkout passes, but the pushed selftest has its assertion inverted.
         put(repo, "scripts/cc/cc_selftest.py", SELFTEST)
         negative = command(["git", "push", "origin", red + ":main"], repo, good=False)
-        assert "AssertionError" in negative and "RED" in negative
+        assert "AssertionError" in negative and "RED" in negative, negative
         assert command(["git", "--git-dir", str(remote), "rev-parse", "main"], repo).strip() == green
         assert len(ledger.read_text().splitlines()) == 1 and not shim["_fresh_green"](str(repo), red)
         print("PASS planted negative: inverted cc assertion refuses push and writes no GREEN")

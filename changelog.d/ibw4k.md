@@ -1,0 +1,1 @@
+- A failing selftest in the push gate's affected-test check is reported as RED with its assertion, instead of crashing the gate.
