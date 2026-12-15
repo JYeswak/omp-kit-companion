@@ -41,10 +41,56 @@ esac
 # Each extract lives inside a reaper-owned dir (ompkit-fp72.40): the name carries this shell's pid
 # and .owner records it, so a gate killed by SIGKILL (which skips the trap) leaves a dir the scratch
 # reaper takes once this pid is dead, instead of an ownerless tree held for 72 h.
+# GATESCRATCH1 (ompkit-y8tc8): the extract root must be a filesystem where the tracker can create its database.
+# Measured 2026-12-15: an ovnfs checkout is an NFS mount, and `br ... sync --import-only` there fails with
+# "Filesystem does not support the atomic no-replace operation required to install a fresh database: Operation not
+# supported (os error 45)". Every gate-selected test that seeds a tracker therefore went red inside the extract while
+# passing in the same checkout outside it, and any change transitively selecting such a test could not be pushed.
+# The order is: an explicit OMP_KIT_GATE_SCRATCH_ROOT, then the repo's var/agent-tmp (the reaper's home), then the
+# system temp dir; a root the tracker refuses is skipped rather than failing the gate.
+# The probe is the tracker's own first act, because mkdir and ln both succeed on the NFS mount that refuses it:
+# measured 2026-12-15, `ln` on an ovnfs checkout returns 0 while `br ... sync --import-only` there returns
+# "Filesystem does not support the atomic no-replace operation ... (os error 45)". A root is accepted when the
+# tracker's database install either works or reports only that no JSONL exists yet.
+gate_scratch_probe() {
+	probe_dir="$1/.gate-probe.$$"
+	mkdir -p "$probe_dir/.beads" 2>/dev/null || return 1
+	br_bin=$(command -v br 2>/dev/null) || br_bin=""
+	if [ -n "$br_bin" ]; then
+		probe_out=$("$br_bin" --db "$probe_dir/.beads/beads.db" sync --import-only 2>&1) || true
+		case "$probe_out" in
+			*"no-replace"*|*"os error 45"*|*"Operation not supported"*)
+				rm -rf "$probe_dir" 2>/dev/null || true
+				return 1
+				;;
+		esac
+		rm -rf "$probe_dir" 2>/dev/null || true
+		return 0
+	fi
+	# No tracker on PATH: keep the cheap capability check rather than guessing.
+	if : > "$probe_dir/a" 2>/dev/null && ln "$probe_dir/a" "$probe_dir/b" 2>/dev/null; then
+		rm -rf "$probe_dir" 2>/dev/null || true
+		return 0
+	fi
+	rm -rf "$probe_dir" 2>/dev/null || true
+	return 1
+}
+gate_scratch_root() {
+	# The system temp dir is a candidate the tracker probe may reject, not a scratch the gate creates blindly.
+	for candidate in ${OMP_KIT_GATE_SCRATCH_ROOT:+"$OMP_KIT_GATE_SCRATCH_ROOT"} "$ROOT/var/agent-tmp" "${TMPDIR:-/tmp}/omp-kit-gate"; do  # tempsafe: kitlib_tmp binds one root before the probe can compare roots, which is the defect this replaces.
+		[ -n "$candidate" ] || continue
+		mkdir -p "$candidate" 2>/dev/null || continue
+		if gate_scratch_probe "$candidate"; then
+			printf '%s' "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
 owned_dir() {
 	# A fresh clone has no var/ (it is gitignored); every clone's first gate run must create the scratch root.
-	mkdir -p "$ROOT/var/agent-tmp" || return 1
-	dir=$(mktemp -d "$ROOT/var/agent-tmp/$1.$$.XXXXXX") || return 1
+	scratch_root=$(gate_scratch_root) || return 1
+	dir=$(mktemp -d "$scratch_root/$1.$$.XXXXXX") || return 1  # tempsafe: the root is already chosen and probed above; kitlib_tmp binds a single root, which is what this line replaces.
 	start=$(ps -p $$ -o lstart= 2>/dev/null | sed 's/^ *//;s/ *$//')
 	created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	if [ -n "$start" ]; then
