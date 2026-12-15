@@ -30,6 +30,14 @@ export type DataSchema = {
 };
 
 const textData: DataSchema = { type: "object", required: ["text"], properties: { text: { type: "string" } } };
+const frontierBriefData: DataSchema = { type: "object",
+	required: ["version", "date", "observed_at", "coverage", "sources", "producers", "items", "text"],
+	properties: {
+		version: { enum: [1] }, date: { type: "string" }, observed_at: { type: ["string", "null"] },
+		coverage: { enum: ["fresh", "degraded"] }, text: { type: "string" },
+		sources: { type: "array" }, producers: { type: "array" }, items: { type: "array" },
+	},
+};
 const profileRecipeData: DataSchema = { type: "object", required: ["kind", "version", "content", "status", "guidance"], properties: {
 	kind: { enum: [...PROFILE_RECIPE_KINDS] }, version: { enum: [1] },
 	content: { type: "string" }, status: { enum: ["UNVERIFIED"] }, guidance: { type: "string" },
@@ -1294,7 +1302,18 @@ export const COMMANDS: readonly Command[] = [
 	{ name: "brief", description: "Derive a build contract from installed gates and source checks; review landed-line deletion candidates without authorizing them", usage: "brief --repo PATH [--paths PATH...] [--json]", flags: [
 		{ name: "--repo", value: "PATH", description: "Repository whose current installed gates define the contract" },
 		{ name: "--paths", value: "PATH", repeatable: true, description: "Repository-relative working paths to review with the stale-worktree judge; repeatable" },
-	], example: "omp-kit brief --repo . --paths src/cli.ts --json", dataSchema: textData },
+	], example: "omp-kit brief --repo . --paths src/cli.ts --json", dataSchema: textData, subcommands: [
+		{ name: "frontier", usage: "brief frontier [--date YYYY-MM-DD] [--preview | --status] [--json]",
+			description: "Collect public frontier research and write the daily intake; preview does not write, status does not fetch",
+			flags: [
+				{ name: "--date", value: "YYYY-MM-DD", description: "Brief date (default: local day)" },
+				{ name: "--preview", description: "Fetch sources without writing research or ledger files" },
+				{ name: "--status", description: "Read saved intake and producer freshness without fetching sources" },
+			], example: "omp-kit brief frontier --status --json", dataSchema: frontierBriefData, runnable: false, mutation: true },
+		{ name: "build", usage: "brief build [--date YYYY-MM-DD] [--json]", description: "Build the full daily operations brief, including frontier intake",
+			flags: [{ name: "--date", value: "YYYY-MM-DD", description: "Brief date (default: local day)" }],
+			example: "omp-kit brief build", dataSchema: textData, runnable: false, mutation: true },
+	] },
 	{ name: "sha", description: "Resolve a commit sha across every fleet repo (kit, companion, ~/.claude, project repos) and report which repos hold it", usage: "sha SHA [--repo PATH]...", argument: "SHA", flags: [
 		{ name: "--repo", value: "PATH", repeatable: true, description: "Search exactly these repos instead of the discovered fleet set" },
 	], example: "omp-kit sha dd82fb4e --json", runnable: false, dataSchema: shaData },

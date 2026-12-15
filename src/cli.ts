@@ -19,7 +19,7 @@ import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { COMMANDS as BASE_COMMANDS, GLOBAL_FLAGS, REFUSAL_DATA_SCHEMA, commandFlags, findCommand as findRegisteredCommand, type Command, type Flag } from "./commands.ts";
 import { RELEASE_DATA } from "./release-assets.ts";
 import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
-import { run as runBounded, runSync as runBoundedSync } from "./kitlib/run.ts";
+import { run as runBounded, runSync as runBoundedSync, type RunResult } from "./kitlib/run.ts";
 import { runIsolatedShell, runtimeTempRoot } from "./runtime.ts";
 import { listRepoCheckouts } from "./ovnfs-checkouts.ts";
 import { audit, undo, why } from "./audit.ts";
@@ -4826,6 +4826,76 @@ function shaCommand(request: ParsedCommand): CliResult {
 	return { code: 0, data: { overall: "OK", sha, repos, hits, text }, verification: "UNVERIFIED" };
 }
 registerCommandHandler("sha", shaCommand);
+
+interface FrontierSourceStatus {
+	id: string;
+	state: string;
+	last_success_at: string | null;
+	detail?: string | null;
+}
+
+interface FrontierIntake {
+	version: 1;
+	date: string;
+	observed_at: string | null;
+	coverage: "fresh" | "degraded";
+	sources: FrontierSourceStatus[];
+	producers: FrontierSourceStatus[];
+	items: { title: string; url: string; published_at: string; gap: { id: string } | null }[];
+}
+
+async function dailyBriefCommand(request: ParsedCommand): Promise<CliResult> {
+	const mode = request.command.name;
+	if (request.flags.has("--repo") || request.flags.has("--paths"))
+		return refusal("INVALID_FLAG", "--repo and --paths are for the build-contract brief", "Run omp-kit brief --repo PATH, or omit those flags for frontier/build.");
+	const date = request.flags.get("--date");
+	if (typeof date === "string" && !/^\d{4}-\d{2}-\d{2}$/.test(date))
+		return refusal("INVALID_DATE", "Expected --date YYYY-MM-DD", "Supply a calendar date.");
+	if (request.flags.has("--preview") && request.flags.has("--status"))
+		return refusal("CONFLICTING_FLAGS", "--preview and --status cannot be combined", "Choose preview (network reads) or status (saved evidence only).");
+	const home = process.env.HOME;
+	const root = process.env.OMP_KIT_DAILY_BRIEF_ROOT ?? (home && isAbsolute(home) ? join(home, "Developer", "daily-brief") : "");
+	if (!isAbsolute(root))
+		return refusal("BRIEF_ROOT_UNAVAILABLE", "The daily-brief root must be absolute", "Set OMP_KIT_DAILY_BRIEF_ROOT to the installed daily-brief checkout.");
+	const fallback = "Check that the daily-brief checkout has FRONTIERBRIEF1, or run omp-kit brief frontier --status.";
+	// The full builder enforces its own 100-second operator budget. Leave time for it to
+	// classify the timeout before the kit's process-group reaper is the backstop.
+	const argv = [join(root, "brief"), mode, typeof date === "string" ? date : ""];
+	if (mode === "frontier")
+		argv.push(request.flags.has("--preview") ? "preview" : request.flags.has("--status") ? "status" : "collect");
+	let result: RunResult;
+	try {
+		result = await runBounded(argv, { cwd: root, deadline_s: mode === "build" ? 105 : 35, max_output_bytes: 512 << 10 });
+	} catch {
+		return refusal("BRIEF_UNAVAILABLE", "Cannot start the daily-brief producer", fallback);
+	}
+	if (result.timed_out || result.rc === 124)
+		return { code: 1, data: { overall: "DEGRADED", text: "ai.daily-brief.build: timeout" },
+			errors: [{ code: "BRIEF_TIMEOUT", message: "ai.daily-brief.build: timeout", remediation: fallback }], verification: "UNVERIFIED" };
+	const output = Buffer.from(result.stdout).toString("utf8").trim();
+	if (mode === "build" && result.rc === 0 && !result.truncated)
+		return { code: 0, data: { overall: "OK", text: output }, verification: "UNVERIFIED" };
+	if (mode === "frontier" && (result.rc === 0 || result.rc === 1) && !result.truncated) {
+		try {
+			const evidence: FrontierIntake = JSON.parse(output);
+			if (evidence.version !== 1 || !Array.isArray(evidence.sources) || !Array.isArray(evidence.items)
+				|| !Array.isArray(evidence.producers) || !["fresh", "degraded"].includes(evidence.coverage))
+				throw new Error("invalid frontier intake");
+			const rows = [...evidence.producers, ...evidence.sources];
+			const text = [`Frontier intake ${evidence.date}: ${evidence.coverage}`,
+				...rows.map(row => `${row.id}: ${row.state} (last success: ${row.last_success_at ?? "none"})${row.detail ? ` — ${row.detail}` : ""}`),
+				...evidence.items.map(item => `${item.title} [${item.published_at}; ${item.gap?.id ?? "unmatched"}] ${item.url}`)].join("\n");
+			return { code: result.rc, data: { ...evidence, text }, verification: "UNVERIFIED" };
+		} catch {
+			return refusal("BRIEF_EVIDENCE_UNAVAILABLE", "The producer did not return supported frontier evidence", fallback);
+		}
+	}
+	// Adapter/launcher stderr may include upstream error text. Do not forward it to users.
+	return refusal("BRIEF_UNAVAILABLE", `The daily-brief producer exited ${result.rc ?? "without a status"}`, fallback);
+}
+
+registerCommandHandler("brief frontier", dailyBriefCommand);
+registerCommandHandler("brief build", dailyBriefCommand);
 registerCommandHandler("brief", async request => {
 	const repo = request.flags.get("--repo");
 	if (typeof repo !== "string") return refusal("MISSING_REPO", "brief requires --repo PATH", "Run omp-kit brief --repo PATH.");
