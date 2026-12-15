@@ -48,6 +48,10 @@ test("SEATNAME1 planted: ambiguity, malformed names, a missing or foreign pane l
 		[{ TERN_PANE: "929" }, { "aaa/tern-929": '{"name":"OrangeRiver"}', "bbb/tern-929": '{"name":"JadeHorizon"}' }, "bound to"],
 		[{ TERN_PANE: "929" }, { "aaa/tern-929": '{"name":"../evil"}' }, "malformed"],
 		[{ TERN_PANE: "929" }, { "aaa/tern-929": '{"name":"Orange River"}' }, "malformed"],
+		// ompkit-txdu8: a separator may sit BETWEEN letters, never at either edge, and `/` never at all.
+		[{ TERN_PANE: "929" }, { "aaa/tern-929": '{"name":"-RoseSquirrel"}' }, "malformed"],
+		[{ TERN_PANE: "929" }, { "aaa/tern-929": '{"name":"RoseSquirrel-"}' }, "malformed"],
+		[{ TERN_PANE: "929" }, { "aaa/tern-929": '{"name":"a/b"}' }, "malformed"],
 		[{ TERN_PANE: "929" }, { "aaa/tern-930": '{"name":"Other"}' }, "no identity file"],
 		[{ TERN_PANE: "../929" }, { "aaa/tern-929": '{"name":"OrangeRiver"}' }, "no Tern pane"],
 		[{}, { "aaa/tern-929": '{"name":"OrangeRiver"}' }, "no Tern pane"],
@@ -60,6 +64,17 @@ test("SEATNAME1 planted: ambiguity, malformed names, a missing or foreign pane l
 		expect((await load({ ...env }, h)).AGENT_NAME, JSON.stringify(files)).toBeUndefined();
 	}
 	expect(paneSeatName({ TERN_PANE: "929" }, join(home({}), "missing")).kind).toBe("none");
+});
+
+// ompkit-txdu8: every registered pod worker is named with a `-wN` suffix, and the letters-and-digits-only rule refused
+// that name at the push gate before it read the commit. A hyphen-free name still works, so this widens and does not replace.
+test("ompkit-txdu8: a registered pod worker name with an interior hyphen is a valid seat name", async () => {
+	const h = home({ "aaa/tern-929": '{"name":"RoseSquirrel-w1"}' });
+	const recovered = await load({ TERN_PANE: "929" }, h);
+	expect([recovered.AGENT_NAME, recovered.BD_ACTOR, recovered.BEADS_ACTOR]).toEqual(["RoseSquirrel-w1", "RoseSquirrel-w1", "RoseSquirrel-w1"]);
+	expect((await load({ TERN_PANE: "929", AGENT_NAME: "JadeHorizon-w1" }, h)).AGENT_NAME).toBe("JadeHorizon-w1");
+	expect(paneSeatName({ TERN_PANE: "929", AGENT_NAME: "RoseSquirrel-w1" }, h)).toEqual({ kind: "kept", name: "RoseSquirrel-w1" });
+	expect((await load({ TERN_PANE: "929" }, home({ "aaa/tern-929": '{"name":"turquoise_puma-w1"}' }))).AGENT_NAME).toBe("turquoise_puma-w1");
 });
 // BRAUTHOR1 (ompkit-poiha): br names the author of a comment from --author, --actor, BD_ACTOR, BEADS_ACTOR and then the OS user, and
 // never from AGENT_NAME, so a seat's unflagged `br comments add` read as the OS user. The seat names itself for br at plugin load.

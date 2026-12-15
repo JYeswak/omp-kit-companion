@@ -14,8 +14,10 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-/** Agent Mail names: letters and digits only (respawn_seat and kit-inbox-wake accept the same shape). */
-const NAME = /^[A-Za-z0-9]{1,64}$/;
+/** Seat names: letters and digits, with an interior hyphen or underscore (SEATNAME1; ompkit-txdu8 widened it because
+ * every registered pod worker carries a `-wN` suffix, and the letters-and-digits-only rule refused the seat its own
+ * name at the push gate). respawn_seat and kit-inbox-wake read the same shape and must follow this rule. */
+const NAME = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}[A-Za-z0-9])?$/;
 const PANE = /^[0-9]{1,20}$/;
 
 /** Pane identity file body: `{"name":"X"}` (current writer) or one bare name (legacy). */
