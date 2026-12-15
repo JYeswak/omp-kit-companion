@@ -10,7 +10,7 @@
  * can point this same test at the parent commit's src/bead-pipeline.ts.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
 import type * as PipelineExports from "../../src/bead-pipeline.ts";
@@ -221,7 +221,7 @@ test("a parent object that cannot be read is BLOCKED:ratchet-unavailable, and a 
 // ---- TESTPATH1: what the red-green proof counts as a test, in any layout ----
 
 /** A real builder repo (base commit, then the candidate commit) and a parent checkout at the base, wired into a ledger. */
-function scenario(h: Harness, id: string, base: Record<string, string>, candidate: Record<string, string>): { ledger: PipelineLedger; parentDir: string } {
+function scenario(h: Harness, id: string, base: Record<string, string>, candidate: Record<string, string | null>): { ledger: PipelineLedger; parentDir: string } {
 	const root = join(h.dir, `tp-${id}`);
 	const builder = join(root, "builder");
 	const parentDir = join(root, "parent");
@@ -230,8 +230,12 @@ function scenario(h: Harness, id: string, base: Record<string, string>, candidat
 		if (done.rc !== 0) throw new Error(`fixture git ${args.join(" ")} exited ${String(done.rc)}: ${new TextDecoder().decode(done.stderr).slice(0, 200)}`);
 		return new TextDecoder().decode(done.stdout).trim();
 	};
-	const put = (dir: string, files: Record<string, string>): void => {
+	const put = (dir: string, files: Record<string, string | null>): void => {
 		for (const [path, body] of Object.entries(files)) {
+			if (body === null) {
+				rmSync(join(dir, path), { force: true });
+				continue;
+			}
 			mkdirSync(join(dir, path, ".."), { recursive: true });
 			writeFileSync(join(dir, path), body);
 		}
@@ -324,10 +328,62 @@ test("docs-only-planted: a candidate changing only tests, docs, rules-fleet, ski
 	// Docs, rules-fleet, skills and cases with no test at all: same route, no NO_TEST_PATH.
 	const docs = scenario(h, "do2", { "README.md": "base\n" }, { "docs/a.md": "a\n", "rules-fleet/r.md": "r\n", "skills/s/SKILL.md": "s\n", "cases/c.tsv": "c\n" });
 	expect(await mod.controlRedProblem(docs.ledger, h.env, acceptanceOf("true", true), 30)).toBeNull();
+	const readme = scenario(h, "do-readme", { "README.md": "old queue instructions\n" }, { "README.md": "fixed queue instructions\n", "docs/operating-protocol.md": "fixed protocol\n" });
+	expect(await mod.controlRedProblem(readme.ledger, h.env, acceptanceOf("true", true), 30)).toBeNull();
+	expect(await mod.controlRedProblem(readme.ledger, h.env, acceptanceOf("true", false), 30)).toMatch(/^NO_PLANTED_BOX: /);
+	const rootArtifact = scenario(h, "do-root-artifact", { "README.md": "base\n" }, { "README.md": "updated\n", "module.ts": "export {};\n" });
+	expect(await mod.controlRedProblem(rootArtifact.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
 	// The planted box is the proof, so a box set without one is refused.
 	const unplanted = scenario(h, "do3", { "README.md": "base\n" }, { "docs/a.md": "a\n" });
 	expect(await mod.controlRedProblem(unplanted.ledger, h.env, acceptanceOf("true", false), 30)).toMatch(/^NO_PLANTED_BOX: /);
 	// One product path puts the candidate back on the parent proof: here no test path at all.
 	const mixed = scenario(h, "do4", { "README.md": "base\n" }, { "docs/a.md": "a\n", "Sources/X.swift": "x\n" });
 	expect(await mod.controlRedProblem(mixed.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
+}, fixtureDeadlineS(120) * 1000);
+
+test("readme-exact: a spaced lookalike and a deleted product path are not documentation-only, and a deleted test is not archived", async () => {
+	const h = await makeHarness();
+	// EXACTREADME1: the root README exception is exact equality on a byte-safe path. A file named
+	// " README.md" is product code; the old newline-split plus trim normalized it into README.md.
+	const spaced = scenario(h, "do5", { "README.md": "base\n" }, { " README.md": "lookalike\n" });
+	expect(await mod.controlRedProblem(spaced.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
+	// A deleted path is classified, not filtered out: README plus a deleted root product file is
+	// product, so the candidate cannot take the documentation-only route.
+	const deletedProduct = scenario(h, "do6", { "README.md": "base\n", "module.ts": "export {};\n" }, { "README.md": "updated\n", "module.ts": null });
+	expect(await mod.controlRedProblem(deletedProduct.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
+	// A deleted test is test material but cannot be overlaid on the parent, so a product change
+	// whose only test change is that deletion still has no test path.
+	const deletedTest = scenario(h, "do7", { "README.md": "base\n", "src/p.ts": "p\n", "tests/p.test.ts": "export {};\n" }, { "src/p.ts": "p2\n", "tests/p.test.ts": null });
+	expect(await mod.controlRedProblem(deletedTest.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
+	expect(existsSync(join(deletedTest.parentDir, "tests/p.test.ts"))).toBe(true);
+}, fixtureDeadlineS(120) * 1000);
+
+test("incomplete-capture: a truncated or unterminated changed-path stream is refused before any docs-only classification", async () => {
+	const h = await makeHarness();
+	const shimPath = join(h.bin, "git");
+	const shim = (emit: string): void => {
+		writeFileSync(shimPath, `#!/bin/sh\ncase " $* " in\n  *" --name-status "*) ${emit}; exit 0;;\nesac\nexec /usr/bin/git "$@"\n`);
+		chmodSync(shimPath, 0o755);
+	};
+	const refusal = async (id: string): Promise<{ code?: string; message?: string }> => {
+		const { ledger } = scenario(h, id, { "README.md": "base\n" }, { "README.md": "fixed\n" });
+		return (await mod.controlRedProblem(ledger, h.env, acceptanceOf("true", true), 30)
+			.catch((caught: { code?: string; message?: string }) => caught)) as { code?: string; message?: string };
+	};
+	// A prefix that happens to parse as an even status/path list: the spaced lookalike is product, so
+	// the old parser reached NO_TEST_PATH on bytes it had never completely read. Refused on framing.
+	shim("printf 'M\\000 README.md'");
+	const unterminated = await refusal("ic1");
+	expect(unterminated.code).toBe("BLOCKED:parent-overlay");
+	expect(unterminated.message).toContain("did not end at a NUL delimiter");
+	// Bytes dropped by the capture bound while the child still exits 0: rc alone does not bind the set.
+	shim("python3 -c 'import sys; sys.stdout.buffer.write(b\"M\\000x\"*2097152)'");
+	const truncated = await refusal("ic2");
+	expect(truncated.code).toBe("BLOCKED:parent-overlay");
+	expect(truncated.message).toContain("was truncated");
+	// Positive control for the shim: a complete docs-only stream still takes the planted route.
+	shim("printf 'M\\000README.md\\000'");
+	const { ledger } = scenario(h, "ic3", { "README.md": "base\n" }, { "README.md": "fixed\n" });
+	expect(await mod.controlRedProblem(ledger, h.env, acceptanceOf("true", true), 30)).toBeNull();
+	expect(ledger.events.join("\n")).toContain("its planted box is the proof");
 }, fixtureDeadlineS(120) * 1000);
