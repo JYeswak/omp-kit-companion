@@ -4,6 +4,227 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.202] - 2026-12-15
+
+### Added
+
+- A single-issuer release lease (`src/release-lease.ts`): one small record per repository and release line, created
+  with an exclusive open and holding the owner, its pid and process start, the start and expiry times, and a digest
+  over every field. A second issuer that finds a live lease is refused with `RELEASE_LEASE_HELD`. A lease becomes
+  claimable only when its expiry has passed or its owner is provably gone, and a stale record is claimed with one
+  atomic rename, so two issuers can never both take it. A holder that lost its lease reports `RELEASE_LEASE_LOST` and
+  rewrites nothing, so a live lease is never silently stolen or overwritten in either direction.
+- A release controller entry (`src/release-controller.ts`) that holds that lease while it walks first-parent main
+  newest first, picks the first commit hosted CI reports green and that is not already released, reads the stock
+  version metadata for that source, runs exactly one main-role qualification, and only then signs and publishes. A
+  failed qualification is refused as `RELEASE_BASE_RED` before anything is signed or published. Every step is an
+  explicit argv template, so a fixture can stub it and no signing key, hosted CI or published release is touched.
+- `tests/cli/autorelease.test.ts`: three fixture tests covering the select/qualify/sign/publish path plus the red-base
+  refusal, the second-issuer refusal while a lease is held, and a control that the kit binary still reports its
+  version. The supervised release service does not call the controller yet; wiring it in is the next slice.
+- The kit-update job now records this host's own live-canary verdict for the release it just activated, so the upgrade
+  notice can require a pass instead of assuming one. `observeKitCanary` and `writeCanaryPass` previously had no caller
+  at all — a grep on main returned only their own test file — so no canary pass could exist on any host, and gating the
+  notice on one would have silenced every upgrade notice permanently.
+- The writer runs inside `finishActivation`, beside the existing post-activation `retainReleases` step, and is per host
+  by design: the notice asks a seat on ITS OWN host to restart, so a pass written during the release cut would prove
+  the wrong thing. It is attempted for the version just activated, using the activation's own omp selection and falling
+  back to the one the postcheck already resolved.
+- A `canary` field is recorded on the receipt with three distinguishable outcomes: `PASS` (a byte-bound pass was
+  written), `FAILED` (measured, with the reason), and absent (nothing measured — no version or no launcher). The
+  distinction is the point: the notice must be able to tell "not measured here" from "measured and wrong".
+- A canary failure never relabels the update. Activation has already happened, so the failure is recorded and notified,
+  not propagated; `dependencies.observeCanary` is the test seam and production calls the real observer, which starts one
+  isolated OMP.
+- `tests/cli/kit-update-job.test.ts`: 3 new tests, each with the failure it must catch — a pass written and readable for
+  the activated version; a thrown observer recorded as `FAILED` with its reason while the job still returns `UPDATED`
+  and leaves no pass; and no launcher meaning the observer is never called and the field is absent. Whole file
+  `36 pass / 0 fail` with `--timeout 120000`; under bun's 5 s default the pre-existing `KITUPDATEOMP1-once` test times
+  out, which is the known ompkit-w22pc flake class and not this change.
+  Bead: ompkit-v66l.22.4.
+
+### Changed
+
+- The checkout reaper now keeps idle checkouts with open files or live working directories, even if no creator session was recorded. It checks again before removal.
+- The packaged write observer now collects one bounded fswatch session under kitlib's process-group supervisor, so a session can never outlive its budget, and `top`, `tail` and `grep` read the bounded journal without claiming earlier history; `top` says plainly that it shows bytes at each path's last observed event, not current disk use.
+- The hourly retention job now removes a write-attribution ledger file once the repository it names no longer exists, so ephemeral checkouts and fixtures stop leaving permanent files in the kit state directory; a file that changed in the last week is always kept.
+- The write observer now reports a dropped or truncated observation as a named gap in its receipt, so a burst past the queue is visible instead of silently lost.
+- A collection session that ends inside a record now reports that trailing observation as a named `TAIL_UNTERMINATED` gap instead of dropping it, so a writer killed mid-write shows up in the coverage receipt.
+- `omp-kit` now ships a write census: `writewatch.py census` classifies every observed path into a producer class (`scripts/writewatch-producers.json`), reports bytes held and write volume per class and per path, names the paths no class claims an owner for, and returns a verdict (`OK` / `UNDECLARED` / `OVER_BUDGET` / `OVER_VOLUME`) a tick can read. Classes marked `declared: false` (home, system temp, shared space) are labelled but still counted as undeclared, and still keep their own budgets. The run states the span it actually read, because each file is sampled by its last 8 MiB: a live run printed `covered 06:58Z..11:03Z (4.095 h of the 24 h asked)` and named `cc.db` at 424 GB written inside that span and 19.6 GB held. (`ompkit-h3pto.35`)
+- `omp-kit pr open` now bounds its publication push by the same deadline as `omp-kit land`:
+  `OMP_KIT_LAND_PUSH_DEADLINE_S` (integer, clamped 1..7200), default 2400 s. It previously used a bare 300 s,
+  which sat only ~15% above the measured p95 of the pre-push hook chain (257.3 s) and far below its observed
+  max (1543.6 s), so any candidate whose hook chain ran long was killed at the bound and could not be
+  published at all. Measured 2026-12-14: three candidates died at 300.2-300.4 s while a docs-only candidate
+  pushed in 7.35 s.
+- frontend-foundations: two measured F16 rules and one F26 rule (ompkit-ml590) — measure the served artifact
+  (a bare static server scored 84 with 3.5 s LCP where the compressed edge response scored 100 with 1.3 s), a
+  skipped check is never a PASS, and deploy-only files belong in a staging copy rather than the tracked build dir.
+- The next-version advance after a cut now opens its own pull request for the exact metadata commit (`NEXT_VERSION_PR_PENDING <url>`) instead of calling `omp-kit land`, which refuses any commit no pull request carries; the pending step never pushes main and never retries a refused pull request open.
+- The detached-head guard in the next-version writer is an `if` instead of `A && B || C`, so the pinned shellcheck reports no SC2015 finding for the file. Behaviour is unchanged.
+- A failed removal of the throwaway checkout no longer leaks a stale worktree registration: the step prunes once and refuses with `NEXT_VERSION_PR_WORKTREE_STALE` if it survives, and the refusal text now says the run is not retried and the printed command is a manual retry.
+- The file-watch collector now starts on the installed fswatch: its arguments use the flags fswatch 1.22 accepts and ask for NUL-delimited records, so events are parsed instead of piling up unread.
+- `release-local.sh` can now prepare a release beside CI instead of after it. `--prepare-only --handoff DIR`
+  stages the unsigned packages for all three targets, the release notes and both rule proofs into an owned
+  private directory while hosted CI and the main-role suite are still pending, then stops before sign, tag,
+  draft and install. It never unlocks the signing keychain: a preparation that does not sign does not need it.
+- A publishing run given `--handoff DIR` rechecks its own hosted-CI and main-role-verdict gates first, then
+  consumes the staged bytes only when they are byte-identical — same source sha and tree, same version, same
+  base tag, same rule-gate PASS, and every package, notes and proof digest matching the recorded identity.
+  A changed package, a changed rule, a changed tag, or a handoff that cannot be read is refused by name and the
+  run falls back to the cold build instead of using it.
+- A denied CI is never admitted, not even for a preparation: a completed failure still dies `CI_NOT_GREEN`
+  before anything is built, and the publishing path still refuses a pending CI and a missing main-role PASS
+  exactly as before.
+- Release: cut 0.2.202 instead of 0.2.201, because that cut's draft could not be
+  completed or repaired. It had published its tag and 3 of 5 assets when the
+  upload ended; `--resume-from-draft` requires all five present with matching
+  digests, and rebuilding the two missing Linux archives produces different
+  bytes from the same source commit, so there is no honest repair. Removing the
+  tag is refused by the platform guard. The version advance sidesteps the
+  orphaned tag without a rewrite.
+- Disk admission now judges the capacity an important write can actually use: the volume's counted free space plus the purgeable space Foundation reports as reclaimable, instead of counted free alone. On 2026-12-14 those differed by about 13.6 GB while every land in the fleet was refused with "disk below threshold" (DISKPURGEABLE1 ompkit-qxu1h). sbh carries no field for Apple's figure - its `volume_available_bytes` is byte-identical to plain free - so the Foundation reading is taken from the report's own `estimated_reclaimable_by_snapshot_thinning` delta and only when its method is `foundation`; an estimate is not a capacity. Counted free remains the fallback, the capacity is clamped to the volume's size, and the refusal detail names the capacity, the counted free and the important figure separately.
+- The heavy-lane fallback (`src/heavy.ts` `statfsCapacity`) is deliberately unchanged: its statfs path is reached only when sbh is unavailable, and sbh is the only source of the Foundation reading, so that fallback could never obtain the figure. The class is swept where the reading exists.
+
+### Fixed
+
+- A release upload that dies part-way no longer strands a version. The cut now checkpoints the signed bytes
+  before it creates the draft, and uploads one asset per call, so a failure names the exact asset that failed
+  instead of leaving a half-populated draft. `v0.2.200` stranded this way: tagged, drafted, holding only
+  `release-index.json` and `SHA256SUMS`, with no local bytes anywhere and no recovery path.
+- `release-local --resume-from-draft` now completes a partial draft instead of refusing it. It uploads only the
+  missing assets from the checkpoint, verifies the ones already present against it, and refuses to build on a
+  draft asset whose bytes disagree with the signed copy.
+- The availability preflight accepts this run's own draft for the tag. It previously refused any release row for
+  the version, including the draft the same run had just created, so a seat could not re-cut or finish its own
+  interrupted release. A published release, a prerelease, another source's draft, or more than one row is still
+  refused.
+- `OMP_KIT_RELEASE_EXPECTED_SOURCE`, exported by the scheduled cutter for the cut it launched, can no longer
+  change a seat's resume verdict: the checkpoint's recorded source decides, and a disagreement refuses naming both.
+- A draft that NAMES an asset whose bytes exist nowhere - not served by the draft, not held by the checkpoint -
+  is now refused by name (`REBUILD_OR_ABORT <asset>`) instead of failing as a missing download, and the refusal
+  happens before the run uploads anything, so the version stays re-cuttable from its untouched tag.
+- A tag that already carries a draft never gets a second one. The draft stage counts the release rows the
+  availability preflight just fetched and refuses `DRAFT_EXISTS`, naming the resume command to use instead, so a
+  `--source` run cannot create a duplicate row that would make every later resume ambiguous.
+- That refusal happens before the signed bytes are checkpointed. Refusing after the checkpoint copy would overwrite
+  the bytes the existing draft was built from and leave it failing `DIGEST_MISMATCH` on the next resume, which is the
+  stranded version this change exists to remove.
+- The resume suite no longer depends on the caller shell: `scripts/autocut.sh` exports `OMP_KIT_RELEASE_EXPECTED_SOURCE` for the cut it launched, and the fixture used to copy the caller environment wholesale, so a seat whose shell still carried an unrelated value got a different verdict from the same command. The fixture now scrubs that name, and a planted case proves an exported value cannot mask the rebuild-or-abort refusal.
+- The scheduled launcher is a byte copy of one release, refreshed only by `service install`, so an update job that is
+  SKIPPED or interrupted moves the active release while every scheduled kit job keeps executing the previous build —
+  and the launcher's own `--version` cannot show it, because it resolves the version from disk. Measured on this host
+  before the fix: `service/omp-kit-svc` was byte-identical to `releases/0.2.198/bin/omp-kit` (`cmp` rc 0) and different
+  from `releases/0.2.199/bin/omp-kit` (rc 1), its `.source` record named the 0.2.198 binary, while `omp-kit-svc
+  --version` printed 0.2.199; the 0.2.199 job receipt was `SKIPPED` with `activeVersion 0.2.198`, `relink NOT_RUN`,
+  `service NOT_RUN`, and carried no launcher digest at all.
+- `observeServiceLauncher(prefix)` now measures what the scheduled job would execute: the launcher's own sha256, the
+  release binary its record names, the active release's sha256, and a verdict of `OK`, `STALE`, `UNKNOWN` or `ABSENT`.
+  `ABSENT` means nothing is scheduled, so nothing can be stale; `UNKNOWN` is a refusal to claim currency, never a pass.
+- Every kit-update job receipt now carries that observation, on every path including `SKIPPED`, and
+  `kitUpdateJobOverall` reads `STALE` or `UNKNOWN` as FINDINGS. A skipped job whose launcher runs other bytes than the
+  active release can no longer read OK.
+- The copy mechanics, the release contents and the job list are unchanged.
+  3 new tests plus 10 existing in `tests/cli/service-launcher.test.ts` (13 pass, 0 fail, 70 assertions), each new one
+  killed by a planted mutant: forcing the verdict to `OK` fails the stale test, dropping the launcher clause fails the
+  receipt test, and skipping the refresh fails the refresh test. `tests/cli/kit-update-job.test.ts` stays 33 pass / 0
+  fail; the repository typecheck reports the same 468 errors at this commit and at its parent, so the diff adds none.
+  Bead: ompkit-4kzgr.
+- The kit commit gate now runs in ovnfs checkouts. A checkout's private git dir has no hooks of its
+  own, so git ran nothing and an id-less commit was accepted (measured: `git commit --allow-empty
+  -F <"no bead here">` rc 0 in a fresh checkout, rc 1 in the canonical repo). The installer now
+  provisions an entry plus the managed dispatcher per hook kind, and the dispatcher resolves the
+  SOURCE repo's member directory at run time — the `$GIT_DIR` mirror when the source tracks its
+  hooks, else the ordinary `hooks/hooks.d` chain — so a checkout always judges with the source's
+  current members and never holds a copy that can drift. When the source cannot be resolved the
+  dispatcher refuses with `HOOKCHECKOUT_SOURCE_HOOKS_UNRESOLVED` instead of exiting 0.
+- Source trust is decided by canonical path, not by string equality. A checkout recorded through a
+  symlinked root — `/tmp` or `/var` on macOS, a symlinked home, a mount alias — compared git's
+  resolved toplevel against the raw `ovnfs.source` and silently exited 0, which was fail-open on
+  exactly the checkouts this gate protects (measured 2026-12-14: `TMPDIR=/var/folders/...` gave
+  4 pass 3 fail before and 7 pass 0 fail after). Untrusted and relative sources still stay silent,
+  and a trusted source with no resolvable mirror still refuses by name.
+  Bead: ompkit-6mv1e.
+- Disk-stage writer attribution no longer scores a failed or root-limited directory read as zero
+  bytes. A directory that was unreadable at the baseline and readable later used to be subtracted
+  from 0, so its whole pre-existing size was reported as growth and it was named the top writer
+  (measured 2026-12-14: `chmod 000` -> `755` on one 8 KiB subdirectory produced `bytes 8192`,
+  `interrupted false`, with no byte written). Each snapshot now records the directories it could not
+  measure completely, attribution skips exactly those entries on either side, a snapshot that could
+  not read a whole watch root is never used as a baseline, and rows written before this record
+  (which carry no completeness information) never authorize a writer. `ENOENT` stays a vanished
+  entry rather than a gap, so a concurrent scratch release is still not treated as a writer failure.
+  Bead: ompkit-774u.9.8.
+- The release preflight still refused a same-day stable release after Joshua retired that cadence
+  (J-2026-12-14-03), so every hourly autocut tick from 03:38 to 09:43 on 2026-12-14 returned `WAIT` with
+  `RELEASE_CADENCE_WAIT` while main already carried version 0.2.200 and a stored main-role PASS. The one
+  throttle is gone: `release_preflight_cadence` no longer refuses on `TODAY`, `scripts/release-local.sh` and
+  `scripts/autocut.sh` reach their cut, and a caller that passes `--hotfix-decision J-YYYY-MM-DD-NN` still gets
+  that decision recorded as `RELEASE_CADENCE_HOTFIX`. Every other gate is unchanged, so an unqualified cut is
+  still refused by the exact-tree PASS, hosted CI, signing, provenance, verify and install-smoke checks; the
+  hosted clock is still read so an unreadable or future `published_at` stays a hard error rather than a silent
+  waiver.
+- The kit's per-project PR CI default is matched by the repository identity its origin URL carries — `owner/repo`,
+  or the bare repository name for an origin with no owner — instead of the string that happens to be there. The
+  bootstrap entry for Clutter Free Spaces was keyed `clutterfreespaces.ios`, which is the folder the repository is
+  cloned into, while its origin is `JYeswak/clutterfreespaces-ios`; the key matched nothing, every CFS land fell
+  back to the fleet default `ci`, and CFS has no `ci`-named workflow, so its pull requests read pending forever.
+  Matching is case-insensitive because an origin URL is typed by a person, and a folder name never matches.
+- Two default keys that differ only in case are a visible refusal that names both, not a silent pick of whichever
+  one won, so a duplicated entry cannot quietly decide which workflow gates a repository.
+- CIOK1's planted negative is now a real one-line removal of the predicate, not a change to the fixture's data.
+  The acceptance for `ompkit-o3da.1` box [b] requires `OMP_KIT_CIOK1_REPLAY=plant` to make the stale-success test
+  fail. At the first landed head `585687f931b74efd01bf46cf8d507530a840cc8f` that variable existed nowhere, so
+  control and plant ran the same assertions and both passed (`1 pass 0 fail` each), and the box was unprovable as
+  written.
+- The test now builds the real CLI twice with `Bun.build` and a `onLoad` plugin that rewrites only the *bundled*
+  copy of the one predicate, `const unavailable = stale || …` to `const unavailable = …`. `src/ci-cache.ts` on disk
+  is never modified, no production or threshold change is made, and the CLI reads no environment variable:
+  `git grep OMP_KIT_CIOK1_REPLAY -- src` is empty.
+- Measured: control `1 pass 0 fail` rc 0; plant `0 pass 1 fail` rc 1 with
+  `Expected: 3 / Received: 0` at the UNAVAILABLE exit assertion; box [a] 5 tests 0 fail; box [c] 3 tests 0 fail;
+  whole file 15 pass 0 fail. `git diff --stat` at the commit touches only this test and this fragment.
+  Bead: ompkit-o3da.1. Accepted artifact: reviewed test-only patch `dTgsTieLCESyrH5GRj1WRw`.
+- `omp-kit doctor --scope dicklesworthstone` no longer spawns the retired Agent Mail CLI (`am`) or the
+  superseded usage tracker (`caut`). Both were declared stack sources whose `--version` the doctor ran
+  whenever they were present on PATH; Agent Mail is retired (J-2026-11-24-09) and `omp usage` replaces
+  `caut`. Their registry rows and setup-table install rows are removed, and `br` is unchanged as the
+  positive control. Bead: ompkit-upgradeloop-qum98.14.
+- The kit-upgrade notice can no longer tell a seat to restart onto a release its own kit-plugin link does not load. When
+  the seat's link points at a release other than the installed one, the notice is withheld and the one-notice marker is
+  left unconsumed, so the notice still arrives after the relink instead of being spent on a restart that changes nothing.
+- It reads the link the seat actually loads from, per profile: the default profile's link is `<home>/.omp/plugins`, a
+  named profile's is `<home>/.omp/profiles/<name>/plugins`, and the profile comes from the seat's own command line - the
+  two forms `src/plugin-release.ts` already uses. Gating on the shared default alone would have silenced a correctly
+  relinked profile seat and let a stale profile seat restart onto nothing, which is the original bug.
+- The rule is deliberately narrow: only a link that EXISTS and resolves to a different release suppresses. A seat with no
+  kit-plugin link is still notified, because an absent link is not a stale one; a link whose version cannot be
+  established suppresses, because the next load cannot be vouched for, and a relative target whose basename is not a
+  version is answered "cannot establish" rather than resolved against the process working directory.
+- Both reads go through the seams the extension already had (`readlink` for the link, `readFile` for a `package.json`
+  fallback), so the gate is proved in-process with no live relink, no restart and no real home.
+- `extensions/kit-upgrade-notice.test.ts`: the fixture's `readlink` stub is path-aware, since the handler reads two paths
+  with different shapes (a release directory for the kit-plugin link, `.../bin/omp-kit` for the installed symlink); a
+  stub that answered the second shape for the first read as an uninterpretable link and silenced the notice.
+- Measured: `bun test extensions/kit-upgrade-notice.test.ts` -> 39 pass / 0 fail. Four mutants were killed: suppressing
+  whenever any link exists, dropping the check, hard-coding the profile to default, and removing the relative-target
+  guard; every file was restored byte-identically.
+- Scope: this is the .195 eligibility slice only. The canary-receipt half and the rollout-verb quarantine are NOT here;
+  they stay on ompkit-v66l.22.4 and its child ompkit-v66l.22.4.1.
+  Bead: ompkit-v66l.22.4.2.
+- The hourly cut no longer wedges on a draft it cannot resume. A kept draft was selected whenever its tag was an
+  ancestor of `origin/main`, while the release refuses to resume one whose source is not the *tip* of `origin/main`;
+  an ancestor-but-stale draft was therefore selected every hour and refused every hour, and no newer version was ever
+  cut. Selection now asks the same question the release asks: a draft whose source is not current main is abandoned,
+  recorded as an `ABANDON` decision with the draft, its source and main, and the next version is planned. Measured on
+  `v0.2.200`, which stopped the cut from 11:48Z while `0.2.201` sat READY.
+- The abandon branch is written to the decision log, not only to stderr, so the draft that was skipped and the reason
+  are readable after the fact. The existing `v0.2.200` draft is left in place as the audit trail; the fix only stops
+  the cutter from selecting it.
+- That record names the draft tag, its source and main, but carries no version field, so it can never be mistaken for a
+  resume or a cut of that version. A draft that is off main or older than the release still produces no versioned
+  decision row, which is the property the existing autocut suite asserts.
+
 ## [0.2.199] - 2026-12-14
 
 ### Changed

@@ -1,1 +1,0 @@
-- A collection session that ends inside a record now reports that trailing observation as a named `TAIL_UNTERMINATED` gap instead of dropping it, so a writer killed mid-write shows up in the coverage receipt.
