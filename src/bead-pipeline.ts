@@ -1888,8 +1888,8 @@ const SHIPPED_PATH = /^(?:src|rules|scripts|extensions|installer)\//;
 const TEST_ROOT = /^(?:tests?|spec|__tests__|Tests)\//;
 /** A test file anywhere in the tree: *.test.*, *.spec.*, *_test.*, *Tests.*. */
 const TEST_BASENAME = /(?:\.test\.|\.spec\.|_test\.|Tests\.)./;
-/** Roots that never ship as product code: documentation, fleet rules, skills, the case corpus and release notes. */
-const NON_PRODUCT_ROOT = /^(?:docs|rules-fleet|skills|cases|changelog\.d)\//;
+/** Documentation and other non-product paths. Only the conventional root README gets the Markdown exception. */
+const NON_PRODUCT_PATH = /^(?:README\.md$|(?:docs|rules-fleet|skills|cases|changelog\.d)\/)/;
 
 /**
  * Whether a repo-relative path is a test or test data, in any layout: under a test root (`test/`, `tests/`, `spec/`,
@@ -1902,12 +1902,12 @@ export function isTestPath(path: string): boolean {
 }
 
 /**
- * Whether every changed path is test material or documentation-class (docs/, rules-fleet/, skills/, cases/,
- * changelog.d/): the candidate changes no product code, so no control can be red at a parent that already carries
+ * Whether every changed path is test material or documentation-class (including root README.md): the candidate
+ * changes no product code, so no control can be red at a parent that already carries
  * every non-test path. Such a candidate is judged by its planted box, not by control-red-at-parent.
  */
 export function changesNoProduct(changed: readonly string[]): boolean {
-	return changed.length > 0 && changed.every((path) => isTestPath(path) || NON_PRODUCT_ROOT.test(path));
+	return changed.length > 0 && changed.every((path) => isTestPath(path) || NON_PRODUCT_PATH.test(path));
 }
 
 /** The commit requirements the land's notes gate enforces, stated in the builder packet. */
@@ -1988,7 +1988,7 @@ export async function controlRedProblem(ledger: PipelineLedger, env: Env, accept
 	const changed = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
 	if (changesNoProduct(changed)) {
 		if (!acceptance.boxes.some((box) => box.role === "planted")) {
-			return `NO_PLANTED_BOX: the candidate changes no product code (only tests, docs, rules-fleet, skills, cases or release notes), so its control cannot be red at the parent; its planted box is the proof and the acceptance has none`;
+			return `NO_PLANTED_BOX: the candidate changes no product code (only tests, README.md, docs, rules-fleet, skills, cases or release notes), so its control cannot be red at the parent; its planted box is the proof and the acceptance has none`;
 		}
 		event(ledger, `control box [${control.label}] not run at the parent: the candidate's ${String(changed.length)} changed path(s) are all tests or documentation-class, so its planted box is the proof`);
 		return null;

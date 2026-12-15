@@ -324,6 +324,11 @@ test("docs-only-planted: a candidate changing only tests, docs, rules-fleet, ski
 	// Docs, rules-fleet, skills and cases with no test at all: same route, no NO_TEST_PATH.
 	const docs = scenario(h, "do2", { "README.md": "base\n" }, { "docs/a.md": "a\n", "rules-fleet/r.md": "r\n", "skills/s/SKILL.md": "s\n", "cases/c.tsv": "c\n" });
 	expect(await mod.controlRedProblem(docs.ledger, h.env, acceptanceOf("true", true), 30)).toBeNull();
+	const readme = scenario(h, "do-readme", { "README.md": "old queue instructions\n" }, { "README.md": "fixed queue instructions\n", "docs/operating-protocol.md": "fixed protocol\n" });
+	expect(await mod.controlRedProblem(readme.ledger, h.env, acceptanceOf("true", true), 30)).toBeNull();
+	expect(await mod.controlRedProblem(readme.ledger, h.env, acceptanceOf("true", false), 30)).toMatch(/^NO_PLANTED_BOX: /);
+	const rootArtifact = scenario(h, "do-root-artifact", { "README.md": "base\n" }, { "README.md": "updated\n", "module.ts": "export {};\n" });
+	expect(await mod.controlRedProblem(rootArtifact.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
 	// The planted box is the proof, so a box set without one is refused.
 	const unplanted = scenario(h, "do3", { "README.md": "base\n" }, { "docs/a.md": "a\n" });
 	expect(await mod.controlRedProblem(unplanted.ledger, h.env, acceptanceOf("true", false), 30)).toMatch(/^NO_PLANTED_BOX: /);
