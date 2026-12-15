@@ -276,6 +276,53 @@ test("native release derives the rule manifest from rules, covers it in archive 
 		expect(readFileSync(join(staged.root, "scripts", asset)))
 			.toEqual(readFileSync(join(output, "archived-source", "src", asset)));
 	}
+	// CENSUSSHIP1: `census` resolves its class registry beside the script
+	// (scripts/writewatch.py DEFAULT_REGISTRY), so a package carrying the script without the
+	// registry carries a subcommand that cannot run. Assert the ARTIFACT RUNS, not that a name
+	// is listed: a listed-but-unrunnable file is exactly the defect this pins. Compared against
+	// the archived tree, like its neighbours, so an uncommitted working-tree edit cannot fail it.
+	const censusRegistry = "scripts/writewatch-producers.json";
+	expect(staged.files).toContain(censusRegistry);
+	expect(readFileSync(join(staged.root, censusRegistry)))
+		.toEqual(readFileSync(join(output, "archived-source", censusRegistry)));
+	// Present is not the same as usable. Two registries load cleanly and still cannot do the job:
+	// one with an empty class list (every path becomes undeclared), and one whose kit-state class
+	// carries no held budget (nothing can ever be over budget, so nothing can page). Both report a
+	// tidy OK over an empty window, so an isolated empty state dir cannot tell them from the real
+	// one. The fixture therefore records one event for a path the registry classifies, sized from
+	// the SHIPPED budget, and requires the census to name the class and to call it over budget.
+	const censusRegistryDoc = JSON.parse(readFileSync(join(staged.root, censusRegistry), "utf8")) as {
+		classes?: { id?: unknown; budget_bytes?: unknown }[];
+	};
+	const kitState = (censusRegistryDoc.classes ?? []).find(entry => entry.id === "kit-state");
+	expect(kitState, "the shipped registry must declare a kit-state class").toBeDefined();
+	expect(typeof kitState?.budget_bytes, "the shipped kit-state class must declare a held budget").toBe("number");
+	const censusHeld = Number(kitState?.budget_bytes) + 4096;
+	const censusHome = ownedTmp("census-home", { root: output }).path;
+	const censusLegacy = join(censusHome, "legacy");
+	mkdirSync(censusLegacy, { recursive: true });
+	// The offset is explicit: writewatch.py parses this with a naive fromisoformat, which reads a
+	// bare timestamp as LOCAL time, so a UTC-only fixture silently drops the event east of UTC.
+	const censusClock = new Date();
+	const censusStamp = censusClock.toISOString().slice(0, 19);
+	writeFileSync(join(censusLegacy, `${censusClock.toISOString().slice(0, 10)}.tsv`), [
+		`${censusStamp}+00:00`,
+		censusHeld,
+		"Created,Modified",
+		join(censusHome, ".local", "state", "omp-kit", "kit-state.db"),
+	].join("\t") + "\n");
+	const census = await runBounded([process.env.PYTHON ?? "python3", "-B", join(staged.root, "scripts", "writewatch.py"), "--state", join(censusHome, "state"), "census", "1", "--legacy", censusLegacy, "--json"], { env: { ...process.env, HOME: censusHome }, deadline_s: fixtureDeadlineS(60) });
+	const censusErr = Buffer.from(census.stderr).toString();
+	// rc 4 is the census's own over-budget verdict, not a failure to run.
+	expect(census.rc, censusErr).toBe(4);
+	const censusReport = JSON.parse(Buffer.from(census.stdout).toString()) as {
+		state?: unknown;
+		over_budget?: unknown;
+		classes?: { id?: unknown }[];
+	};
+	expect(censusReport.state).toBe("OVER_BUDGET");
+	expect(censusReport.over_budget).toContain("kit-state");
+	expect((censusReport.classes ?? []).map(entry => entry.id)).toContain("kit-state");
 	for (const essential of ["bin/omp-kit", "scripts/runtime-adapter.sh", "scripts/e2e-live.sh", "scripts/ladder.sh",
 		"scripts/limit-process-tree.sh", "scripts/external-live.mjs", "checkers/check-readiness.sh", "checkers/check-claim-discipline.sh",
 		"tests/live/mock-model.mjs", "MANIFEST.tsv", "cases/cases.tsv", "LICENSE"])
