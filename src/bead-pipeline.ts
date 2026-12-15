@@ -429,6 +429,8 @@ interface ChildRun {
 	stdout: string;
 	stderr: string;
 	timedOut: boolean;
+	/** A capture bound dropped bytes: the text below is a prefix, not the child's complete output. */
+	truncated: boolean;
 }
 
 async function sh(argv: string[], opts: { cwd?: string; env: Env; timeoutS: number; stdin?: string }): Promise<ChildRun> {
@@ -445,6 +447,7 @@ async function sh(argv: string[], opts: { cwd?: string; env: Env; timeoutS: numb
 		stdout: decode.decode(result.stdout),
 		stderr: decode.decode(result.stderr),
 		timedOut: result.timed_out || result.killed,
+		truncated: result.truncated || result.total_truncated,
 	};
 }
 
@@ -1984,7 +1987,13 @@ export async function controlRedProblem(ledger: PipelineLedger, env: Env, accept
 	const candidate = ledger.shas.candidate;
 	if (control === undefined || builder === undefined || candidate === null) return null;
 	const names = await runGit(env, builder.path, ["diff", "--name-status", "-z", "--no-renames", "--diff-filter=ADMT", ledger.parent, candidate, "--"], timeoutS);
+	// INCOMPLETECAP1: a capture bound drops bytes while the child still exits 0, so rc alone does not
+	// prove the changed set is complete. A prefix can parse as a clean docs-only list and skip the
+	// parent proof, or hide the product path that makes the candidate product. Refuse before any
+	// classification rather than judge an unknown set.
+	if (names.truncated) throw new PipelineRefusal("BLOCKED:parent-overlay", "the candidate's changed-path stream was truncated before it was read completely; the changed set is unknown, so no classification is safe");
 	if (names.rc !== 0) throw new PipelineRefusal("BLOCKED:parent-overlay", `the candidate's changed paths could not be listed (rc ${String(names.rc)}): ${names.stderr.slice(0, 160)}`);
+	if (names.stdout !== "" && !names.stdout.endsWith("\0")) throw new PipelineRefusal("BLOCKED:parent-overlay", "the candidate's changed-path stream did not end at a NUL delimiter; the last path may be incomplete");
 	// NUL-delimited, whitespace-preserving parse of `status NUL path NUL ...`: the adapter has already
 	// decoded stdout, so this is not arbitrary-byte-safe, but nothing here trims or folds a filename,
 	// so a lookalike such as " README.md" is not normalized into the root README and a deleted product

@@ -357,3 +357,33 @@ test("readme-exact: a spaced lookalike and a deleted product path are not docume
 	expect(await mod.controlRedProblem(deletedTest.ledger, h.env, acceptanceOf("true", true), 30)).toMatch(/^NO_TEST_PATH: /);
 	expect(existsSync(join(deletedTest.parentDir, "tests/p.test.ts"))).toBe(true);
 }, fixtureDeadlineS(120) * 1000);
+
+test("incomplete-capture: a truncated or unterminated changed-path stream is refused before any docs-only classification", async () => {
+	const h = await makeHarness();
+	const shimPath = join(h.bin, "git");
+	const shim = (emit: string): void => {
+		writeFileSync(shimPath, `#!/bin/sh\ncase " $* " in\n  *" --name-status "*) ${emit}; exit 0;;\nesac\nexec /usr/bin/git "$@"\n`);
+		chmodSync(shimPath, 0o755);
+	};
+	const refusal = async (id: string): Promise<{ code?: string; message?: string }> => {
+		const { ledger } = scenario(h, id, { "README.md": "base\n" }, { "README.md": "fixed\n" });
+		return (await mod.controlRedProblem(ledger, h.env, acceptanceOf("true", true), 30)
+			.catch((caught: { code?: string; message?: string }) => caught)) as { code?: string; message?: string };
+	};
+	// A prefix that happens to parse as an even status/path list: the spaced lookalike is product, so
+	// the old parser reached NO_TEST_PATH on bytes it had never completely read. Refused on framing.
+	shim("printf 'M\\000 README.md'");
+	const unterminated = await refusal("ic1");
+	expect(unterminated.code).toBe("BLOCKED:parent-overlay");
+	expect(unterminated.message).toContain("did not end at a NUL delimiter");
+	// Bytes dropped by the capture bound while the child still exits 0: rc alone does not bind the set.
+	shim("python3 -c 'import sys; sys.stdout.buffer.write(b\"M\\000x\"*2097152)'");
+	const truncated = await refusal("ic2");
+	expect(truncated.code).toBe("BLOCKED:parent-overlay");
+	expect(truncated.message).toContain("was truncated");
+	// Positive control for the shim: a complete docs-only stream still takes the planted route.
+	shim("printf 'M\\000README.md\\000'");
+	const { ledger } = scenario(h, "ic3", { "README.md": "base\n" }, { "README.md": "fixed\n" });
+	expect(await mod.controlRedProblem(ledger, h.env, acceptanceOf("true", true), 30)).toBeNull();
+	expect(ledger.events.join("\n")).toContain("its planted box is the proof");
+}, fixtureDeadlineS(120) * 1000);
