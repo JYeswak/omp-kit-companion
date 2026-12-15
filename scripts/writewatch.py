@@ -541,6 +541,18 @@ def bounded_top(hours: float, depth: int, root: Path | None = None, legacy: Path
             held[path] = (when, size)
     status = coverage(root, _utc())
     state = str(status.get("state") or "UNKNOWN")
+    # A fresh heartbeat is not a covered window. ADVISORY only says "no gap since this collector started", so a
+    # collector two seconds old asked for 24 h answers "nothing happened" about 23:59:58 it never saw
+    # (AmberHeron #149795). A quiet claim needs the observed interval to span the requested window.
+    started_raw = status.get("started")
+    started = None
+    if isinstance(started_raw, str):
+        try:
+            started = dt.datetime.fromisoformat(started_raw.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            started = None
+    covered = None if started is None else max(0.0, now - started)
+    unproven = covered is None or covered < window
     grouped: dict[str, int] = {}
     for path, (_when, size) in held.items():
         key = "/".join(path.split("/")[:depth])
@@ -565,9 +577,20 @@ def bounded_top(hours: float, depth: int, root: Path | None = None, legacy: Path
         if state != "ADVISORY":
             print(f"TOP_COVERAGE_UNKNOWN: collector coverage is {state}, so an empty window is not a quiet window")
             return 2
-        print("known empty: collector coverage is ADVISORY, so this window genuinely observed no writes")
+        if unproven:
+            span = "an unreadable span" if covered is None else f"{covered:g} s"
+            print(f"TOP_INTERVAL_UNPROVEN: collector coverage is ADVISORY but its observed span is {span} of the "
+                  f"{hours:g} h asked, so an empty window is not a quiet window")
+            return 2
+        print(f"known empty: collector coverage is ADVISORY over the whole {hours:g} h window, so it genuinely "
+              f"observed no writes")
         return 0
     print(f"{total:.3f} GB total held by {len(held)} distinct paths; {gone} gone at their last event")
+    if unproven:
+        span = "an unreadable span" if covered is None else f"{covered:g} s"
+        print(f"TOP_INTERVAL_UNPROVEN: collector has observed {span} of the {hours:g} h asked; the bytes above "
+              f"are real partial evidence, not a complete window")
+        return 2
     print("A lost path's earlier bytes are not subtracted; use `coverage` for collector gaps.")
     return 0
 
