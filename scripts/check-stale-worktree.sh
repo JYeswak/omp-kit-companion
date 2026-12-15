@@ -213,11 +213,10 @@ capture_diff() {
 }
 
 removed_lines() {
-	# $1 = path; prints removed HEAD line numbers, one per line, by
+	# Prints removed HEAD line numbers in the current staged path diff by
 	# walking each zero-context hunk body (- lines consume old numbers).
 	# Only hunks count: a removed "-- x" line renders as "--- x" and must
 	# not be eaten as the file header, or every later number shifts.
-	capture_diff "$1" || return 1
 	awk '
 		/^diff --git / { inat = 0; next }
 		/^@@ / {
@@ -233,163 +232,67 @@ removed_lines() {
 		/^ / { old++; next }
 		/^\\/ { next }' "$metadata_dir/diff.raw"
 }
-blame_lines() {
-	# $1 = path; reads its removed HEAD line numbers (ascending) on stdin and
-	# prints "<line> <sha>" for each, from ONE `git blame` restricted with -L
-	# to just those lines (consecutive numbers coalesced into ranges). Blame
-	# attributes every line independently, so -L changes no line's commit;
-	# a full blame per removed line cost O(removed x history): 7 rows of a
-	# 27 MB tracker took 230 s (ompkit-xa5s.30).
-	# Intended split: the words are only "-L" and "<n>,<m>" (digits, comma).
-	# shellcheck disable=SC2046
-	set -- "$1" $(awk 'NR == 1 { s = e = $1; next } $1 == e + 1 { e = $1; next } { printf "-L %d,%d ", s, e; s = e = $1 } END { if (NR) printf "-L %d,%d\n", s, e }')
-	[ "$#" -gt 1 ] || return 0
-	bpath=$1
-	shift
-	git blame --porcelain "$@" "$HEAD" -- "$bpath" > "$metadata_dir/blame.raw" 2>/dev/null || return 1
-	awk '/^[0-9a-f]{40} [0-9]+ [0-9]+/ { print $3, $1 }' "$metadata_dir/blame.raw"
-}
-
 blame_map() {
-	# $1 = path, $2 = revision; reads line numbers (ascending, valid in $2)
-	# on stdin and prints "<final> <orig> <sha>" per line from ONE `git blame`
-	# at $2 restricted with -L to just those lines (STALETWOHOP1 drift fix:
-	# final is the input numbering, orig the numbering in the commit that
-	# wrote the line, so every walk level reads only numbers valid in the
-	# commit being read). Fails closed on unreadable history.
-	# Intended split: the words are only "-L" and "<n>,<m>" (digits, comma).
+	# $1 = path, $2 = revision; reads sorted line numbers at that revision.
+	# Incremental blame omits the line text and gives ranges; keep the
+	# original numbering too, so the first walk level can reuse HEAD blame.
 	mpath=$1
 	mrev=$2
-	# shellcheck disable=SC2046
-	set -- $(awk 'NR == 1 { s = e = $1; next } $1 == e + 1 { e = $1; next } { printf "-L %d,%d ", s, e; s = e = $1 } END { if (NR) printf "-L %d,%d\n", s, e }')
-	[ "$#" -gt 0 ] || return 0
-	git blame --porcelain "$@" "$mrev" -- "$mpath" > "$metadata_dir/wblame.raw" 2>/dev/null || return 1
-	awk '/^[0-9a-f]{40} [0-9]+ [0-9]+/ { print $3, $2, $1 }' "$metadata_dir/wblame.raw" | sort -u
+	# Intended split: only -L and numeric ranges. For very fragmented input
+	# use one unrestricted blame rather than overflowing Git's argv.
+	margs=$(awk '
+		function range() { if (++n <= 1024) printf "-L %d,%d ", s, e }
+		NR == 1 { s = e = $1; next }
+		$1 <= e + 1 { if ($1 > e) e = $1; next }
+		{ range(); s = e = $1 }
+		END { if (NR) range(); if (n > 1024) print "full" }
+	') || return 1
+	[ -n "$margs" ] || return 0
+	case "$margs" in *full) margs="" ;; esac
+	# shellcheck disable=SC2086
+	git blame --incremental $margs "$mrev" -- "$mpath" > "$metadata_dir/blame.raw" 2>/dev/null || return 1
+	awk '/^[0-9a-f]{40} [0-9]+ [0-9]+ [0-9]+$/ {
+		for (i = 0; i < $4; i++) print $3 + i, $2 + i, $1
+	}' "$metadata_dir/blame.raw"
 }
 
-hunk_preimage() {
-	# $1 = commit W, $2 = path, $3 = owned-lines file (ascending numbers valid
-	# in W), $4 = scratch dir, $5 = hunk seq. Resolves what the owned lines
-	# replaced inside W's own diff (W^..W, -U0): writes the covering hunks'
-	# old-side texts to $4/wpre.$5.$1 and old-side line numbers (valid in W^)
-	# to $4/wnums.$5.$1. Both files always exist afterwards and may be empty
-	# when W only added lines.
-	# Returns 0 resolved, 1 for a root W, 2 with a reason word on stdout when
-	# the level cannot be resolved (binary, empty diff such as a rename the
-	# hook does not follow, or an owned line with no covering addition).
-	# Git failures stay silent; the caller fails closed exactly like every
-	# other unreadable-history observation.
-	wp=$1; wpath=$2; wowned=$3; whdir=$4; whseq=$5
-	: > "$whdir/wpre.$whseq.$wp" || return 3
-	: > "$whdir/wnums.$whseq.$wp" || return 3
-	if ! git rev-parse --verify --quiet "$wp^" > /dev/null 2>&1; then
-		return 1
-	fi
-	if ! git diff -U0 --no-color --no-ext-diff "$wp^" "$wp" -- "$wpath" > "$whdir/wdiff.raw" 2>/dev/null; then
-		return 3
-	fi
-	if grep -q '^Binary files ' "$whdir/wdiff.raw" 2>/dev/null; then
-		printf 'binary\n'
-		return 2
-	fi
-	if ! grep -q '^@@ ' "$whdir/wdiff.raw" 2>/dev/null; then
-		printf 'empty-diff\n'
-		return 2
-	fi
-	if awk -v owned="$wowned" -v otext="$whdir/wpre.$whseq.$wp" -v onums="$whdir/wnums.$whseq.$wp" '
-		BEGIN { while ((getline l < owned) > 0) want[l + 0] = 1; close(owned) }
-		function flush(	i, hit) {
-			hit = 0
-			for (i = 1; i <= nn; i++) if (hnew[i] in want) { hit = 1; break }
-			if (hit) for (i = 1; i <= no; i++) { print hold_t[i] >> otext; print hold_n[i] >> onums }
-			nn = 0; no = 0
-		}
-		/^diff --git / { flush(); in_hunk = 0; next }
-		/^@@ / {
-			flush()
-			hdr = $0; sub(/^@@ -/, "", hdr)
-			n = split(hdr, parts, " ")
-			split(parts[1], o, ","); old_cur = o[1] + 0
-			nw = parts[2]; sub(/^\+/, "", nw); split(nw, w, ","); new_cur = w[1] + 0
-			in_hunk = 1; nn = 0; no = 0
-			next
-		}
-		{
-			if (!in_hunk) next
-			c = substr($0, 1, 1)
-			if (c == "-") { no++; hold_t[no] = substr($0, 2); hold_n[no] = old_cur; old_cur++ }
-			else if (c == "+") { nn++; hnew[nn] = new_cur; if (new_cur in want) covered[new_cur] = 1; new_cur++ }
-			else if (c == " ") { old_cur++; new_cur++ }
-			else if (c == "\\") { next }
-			else { flush(); in_hunk = 0 }
-			next
-		}
-		END { flush(); for (k in want) if (!(k in covered)) exit 1 }
-	' "$whdir/wdiff.raw"; then
-		:;
-	else
-		printf 'uncovered\n'
-		return 2
-	fi
-	return 0
-}
-
-walk_group_next() {
-	# $1 = scratch dir, $2 = hunk seq. Groups $1/nextmap.$2 lines
-	# ("<final> <orig> <sha>", orig valid in the next commit's own
-	# numbering) into per-sha $1/wlines.$2.<sha> files for shas not yet on
-	# $1/chain.$2, appends them to the chain, and prints the new shas one
-	# per line. Returns 1 when nothing new was found.
-	awk '{ print $3 }' "$1/nextmap.$2" | sort -u > "$1/nextshas.$2" || return 1
-	comm -23 "$1/nextshas.$2" "$1/chain.$2" > "$1/new.$2" || return 1
-	[ -s "$1/new.$2" ] || return 1
-	while IFS= read -r wsha; do
-		[ -n "$wsha" ] || continue
-		awk -v s="$wsha" '$3 == s { print $2 }' "$1/nextmap.$2" | sort -n > "$1/wlines.$2.$wsha" || return 1
-	done < "$1/new.$2" || return 1
-	cat "$1/new.$2" >> "$1/chain.$2" || return 1
-	sort -u -o "$1/chain.$2" "$1/chain.$2" || return 1
-	cat "$1/new.$2"
-	return 0
-}
+history_helper() (
+	# Import the installed sibling, never a same-named module in the repo
+	# being judged. The helper restores the original cwd before any Git call.
+	here_cwd=$PWD
+	cd "$facts_here" || exit 1
+	PYTHONPATH='' python3 -B -m stale_worktree_hunks "$here_cwd" "$@"
+)
 
 # Commit facts are immutable within this pinned invocation, not per removed
 # line (ompkit-axz7m.9). The cache survives the path-loop subshell and is owned
 # by the existing temp primitive; unsuccessful Git observations are not cached.
+load_facts() {
+	# Read full messages to keep the incumbent first matching Bead line,
+	# even when it appears outside Git's trailer block. NUL framing leaves
+	# subjects and bodies opaque to the record parser.
+	git log --no-walk=unsorted --stdin -z --format='%H%x00%ct%x00%s%x00%B' > "$metadata_dir/facts.raw" 2>/dev/null || return 1
+	history_helper --facts "$metadata_dir"
+}
+
 commit_facts() {
-	facts_prefix="$metadata_dir/$1"
-	if [ -f "$facts_prefix.ready" ]; then
-		IFS= read -r subject < "$facts_prefix.subject" || return 1
-		IFS= read -r cdate < "$facts_prefix.date" || return 1
-		IFS= read -r cbead < "$facts_prefix.bead" || return 1
-		return 0
+	facts_file="$metadata_dir/facts.$1"
+	if [ ! -f "$facts_file" ]; then
+		# A deeper, refused walk can name commits not blamed at HEAD.
+		printf '%s\n' "$1" > "$metadata_dir/facts.wanted" || return 1
+		load_facts < "$metadata_dir/facts.wanted" || return 1
 	fi
-	subject=$(git log -1 --format=%s "$1" 2>/dev/null)
-	facts_subject_rc=$?
-	cdate=$(git log -1 --format=%ct "$1" 2>/dev/null)
-	facts_date_rc=$?
-	facts_body=$(git log -1 --format=%B "$1" 2>/dev/null)
-	facts_body_rc=$?
-	cbead=$(printf '%s\n' "$facts_body" | grep -E -m1 '^[[:space:]]*[Bb]ead:[[:space:]]*[A-Za-z0-9._-]+' | sed -e 's/^[^:]*:[[:space:]]*//' -e 's/[[:space:]]*$//')
-	[ "$facts_subject_rc" -eq 0 ] && [ "$facts_date_rc" -eq 0 ] && [ "$facts_body_rc" -eq 0 ] || return 1
-	# Git emits an integer epoch. Reject malformed/out-of-range observations
-	# without inventing a default date; successful empty bead/subject is valid.
-	[ "$cdate" -eq "$cdate" ] 2>/dev/null || return 1
-	printf '%s\n' "$subject" > "$facts_prefix.subject" || return 1
-	printf '%s\n' "$cdate" > "$facts_prefix.date" || return 1
-	printf '%s\n' "$cbead" > "$facts_prefix.bead" || return 1
-	: > "$facts_prefix.ready" || return 1
-	return 0
+	{ IFS= read -r cdate && IFS= read -r subject && IFS= read -r cbead; } < "$facts_file" || return 1
+	[ "$cdate" -eq "$cdate" ] 2>/dev/null
 }
 
 moved_lines() {
-	# $1 = path; prints removed HEAD line numbers cancelled by same-commit
+	# Prints HEAD line numbers from the current path cancelled by same-commit
 	# re-adds, consuming from the GLOBAL $mvavail multiset (built from
 	# $mvadd_sorted minus already-consumed $mvused). Consumption persists
 	# across paths: one add excuses exactly one removal, wherever they sit.
 	# Appends each consumed text to $mvused and re-sorts it.
 	[ -s "$mvavail" ] || return 0
-	capture_diff "$1" || return 1
 	awk '
 		/^diff --git / { inat = 0; next }
 		/^@@ / { old = substr($2, 2); split(old, r, ","); old = r[1] + 0; inat = 1; next }
@@ -480,30 +383,6 @@ split_hunks() {
 	return 0
 }
 
-pre_lines() {
-	# $1 = blamed sha, $2 = path, $3 = hunk dir. Materializes the lines that
-	# commit $1 removed from $2 (its pre-image there) at $3/pre.$1. A root
-	# commit, or a path the commit created, removed nothing: the pre-image is
-	# empty and a pure deletion of its lines is still a revert. The
-	# has-parent probe is cached per invocation (one git call per blamed sha,
-	# not per blamed path). Fails closed on unreadable history, like every
-	# other Git observation here.
-	[ -f "$3/pre.$1" ] && return 0
-	if [ ! -f "$metadata_dir/hasparent.$1" ]; then
-		if git rev-parse --verify --quiet "$1^" > /dev/null 2>&1; then
-			printf 'P\n' > "$metadata_dir/hasparent.$1" || return 1
-		else
-			printf 'R\n' > "$metadata_dir/hasparent.$1" || return 1
-		fi
-	fi
-	if grep -q '^R$' "$metadata_dir/hasparent.$1" 2>/dev/null; then
-		: > "$3/pre.$1" 2>/dev/null || return 1
-	else
-		git diff -U0 --no-color --no-ext-diff "$1^" "$1" -- "$2" > "$metadata_dir/prediff.raw" 2>/dev/null || return 1
-		awk '/^diff --git /{inat=0;next} /^@@ /{inat=1;next} !inat{next} /^-/{print substr($0,2)}' "$metadata_dir/prediff.raw" > "$3/pre.$1" 2>/dev/null || return 1
-	fi
-}
-
 prove_authored_base() {
 	# Lazily proves an explicit base or the non-linked canonical default.
 	# Cache the verdict; only paths with foreign candidates pay for it.
@@ -535,21 +414,6 @@ prove_authored_base() {
 	fi
 }
 
-base_contains() {
-	# $1 = blamed foreign sha. True when the explicit or canonical R2 base
-	# contains it. This membership never overrides stale mtimes or the
-	# restoration checks; unreadable history grants no exemption.
-	[ -n "$authored_base" ] || return 1
-	[ -f "$metadata_dir/anc.$1" ] || {
-		if git merge-base --is-ancestor "$1" "$authored_base" > /dev/null 2>&1; then
-			printf 'Y\n' > "$metadata_dir/anc.$1" || return 1
-		else
-			printf 'N\n' > "$metadata_dir/anc.$1" || return 1
-		fi
-	}
-	grep -q '^Y$' "$metadata_dir/anc.$1" 2>/dev/null
-}
-
 HEAD=$(git rev-parse --verify 'HEAD^{commit}') || exit 1
 nl=$(printf '\nX'); nl=${nl%X}
 # Moved-text multiset over the whole staged diff: every added line's exact
@@ -573,7 +437,7 @@ awk -v removed="$metadata_dir/removals.raw" '
 sort "$metadata_dir/additions.raw" > "$mvadd_sorted" || exit 1
 : > "$mvused" || exit 1
 hunk_n=0
-newest=""
+fresh_floor=""
 git diff --cached --name-only -z HEAD -- > "$metadata_dir/paths.raw" || exit 1
 tr '\0' '\n' < "$metadata_dir/paths.raw" > "$metadata_dir/paths.lines" || exit 1
 while IFS= read -r path; do
@@ -582,7 +446,7 @@ while IFS= read -r path; do
 	capture_diff "$path" || { printf 'stale-worktree: cannot read staged diff: %s\n' "$path" >&2; exit 1; }
 	diffout=$(cat "$metadata_dir/diff.raw") || exit 1
 	case "$diffout" in *Binary\ files\ *differ*) continue ;; esac
-	removed=$(removed_lines "$path") || { printf 'stale-worktree: cannot read removed sites: %s\n' "$path" >&2; exit 1; }
+	removed=$(removed_lines) || { printf 'stale-worktree: cannot read removed sites: %s\n' "$path" >&2; exit 1; }
 	[ -n "$removed" ] || continue
 	# Tracker export records belong to beads, not to the serializing commit.
 	# A regeneration that loses no issue row is not a revert: when every
@@ -608,7 +472,7 @@ while IFS= read -r path; do
 	# re-added elsewhere still refuses, so no text-bag launders a real
 	# stale revert.
 	comm -23 "$mvadd_sorted" "$mvused" > "$mvavail" || exit 1
-	moved_numbers=$(moved_lines "$path") || { printf 'stale-worktree: cannot read moved sites: %s\n' "$path" >&2; exit 1; }
+	moved_numbers=$(moved_lines) || { printf 'stale-worktree: cannot read moved sites: %s\n' "$path" >&2; exit 1; }
 	moved=" $(printf '%s\n' "$moved_numbers" | tr '\n' ' ')"
 	reindent_numbers=$(reindented_lines) || { printf 'stale-worktree: cannot read re-indented sites: %s\n' "$path" >&2; exit 1; }
 	reindented=" $(printf '%s\n' "$reindent_numbers" | tr '\n' ' ')"
@@ -625,21 +489,19 @@ while IFS= read -r path; do
 	# An unreadable history keeps the blame (fail closed).
 	if [ "$export_ok" -eq 1 ] || [ -z "$bead" ]; then
 		[ -n "$mt" ] || continue
-		if [ -z "$newest" ] && git log --format=%ct "$HEAD" > "$metadata_dir/epochs.raw" 2>/dev/null; then
-			epochs_valid=1
-			while IFS= read -r epoch; do
-				case "$epoch" in '' | *[!0-9]*) epochs_valid=0 ;; esac
-			done < "$metadata_dir/epochs.raw" || epochs_valid=0
-			if [ "$epochs_valid" -eq 1 ] && [ -s "$metadata_dir/epochs.raw" ] &&
-				sort -n "$metadata_dir/epochs.raw" > "$metadata_dir/epochs.sorted"; then
-				newest=$(tail -n 1 "$metadata_dir/epochs.sorted") || newest=""
-			fi
+		# A successful empty answer proves there is no younger ancestor.
+		# Unlike --since, --since-as-filter does not prune a skewed history
+		# at an old commit. Ask for one witness, not every commit epoch.
+		if [ -n "$fresh_floor" ] && [ "$mt" -ge "$fresh_floor" ] 2>/dev/null; then continue; fi
+		if [ "$mt" -ge 0 ] 2>/dev/null && cutoff=$((mt + 1)) && [ "$cutoff" -gt "$mt" ] &&
+			younger=$(git log -1 --since-as-filter="@$cutoff" --format=%ct "$HEAD" 2>/dev/null) &&
+			[ -z "$younger" ]; then
+			fresh_floor=$mt
+			continue
 		fi
-		# Only a proven comparison can skip attribution. Unknown/overflow keeps it.
-		case "$newest" in '' | *[!0-9]*) ;; *) [ "$newest" -le "$mt" ] 2>/dev/null && continue ;; esac
 	fi
 	seen=""
-	blamed=$(printf '%s\n' "$removed" | blame_lines "$path") || { printf 'stale-worktree: unreadable attribution: %s\n' "$path" >&2; exit 1; }
+	blamed=$(printf '%s\n' "$removed" | blame_map "$path" "$HEAD") || { printf 'stale-worktree: unreadable attribution: %s\n' "$path" >&2; exit 1; }
 	[ -n "$blamed" ] || { printf 'stale-worktree: unreadable attribution: %s\n' "$path" >&2; exit 1; }
 	# Join once, retaining removed-site order and the incumbent's first-match
 	# semantics. Move allocation has consumed these two scratch files already.
@@ -650,17 +512,27 @@ while IFS= read -r path; do
 	if ! printf '%s\n' "$blamed" | awk '
 		ARGV[1] == FILENAME { order[++n] = $1; next }
 		ARGV[2] == FILENAME { hseq[$1] = $2; next }
-		!($1 in sha) { sha[$1] = $2 }
+		!($1 in sha) { sha[$1] = $3; orig[$1] = $2 }
 		END {
 			for (i = 1; i <= n; i++)
-				if (order[i] in sha) print order[i], sha[order[i]], (order[i] in hseq ? hseq[order[i]] : 0)
+				if (order[i] in sha) print order[i], sha[order[i]], (order[i] in hseq ? hseq[order[i]] : 0), orig[order[i]]
 				else missing = 1
 			exit missing
 		}' "$mvrm" "$hdir/hunkmap" - > "$mvhit"; then
 		printf 'stale-worktree: cannot join removed sites: %s\n' "$path" >&2
 		exit 1
 	fi
-	while IFS=' ' read -r ln sha hseq; do
+	awk -v dir="$metadata_dir" '!seen[$2]++ {
+		f = dir "/facts." $2
+		if ((getline line < f) < 1) print $2
+		close(f)
+	}' "$mvhit" > "$hdir/wanted" || exit 1
+	if [ -s "$hdir/wanted" ] && ! load_facts < "$hdir/wanted"; then
+		IFS= read -r unreadable < "$hdir/wanted" || exit 1
+		printf 'UNREADABLE_COMMIT_FACTS %s %s\n' "$path" "$unreadable" >&2
+		exit 1
+	fi
+	while IFS=' ' read -r ln sha hseq _orig; do
 		[ -n "$sha" ] || continue
 		if ! commit_facts "$sha"; then
 			printf 'UNREADABLE_COMMIT_FACTS %s %s\n' "$path" "$sha" >&2
@@ -700,194 +572,31 @@ while IFS= read -r path; do
 		fi
 	done < "$mvhit" || exit 1
 	# Rule (b) hunk judgement (STALEEXACT1 rework): each staged hunk holding
-	# foreign candidate removals is judged in two steps.
-	# R1, always on: a hunk that re-adds the blamed commits' pre-image is a
-	# revert regardless of what else it adds — the combined pre-image
-	# (non-empty) is a sub-multiset of the hunk's added lines, compared
-	# after trimming trailing whitespace, count-aware. Only Revert: or
-	# Supersedes: admits it; an Authored-On base never does.
-	# R2, everything else: an edit to new content or a deletion of
-	# peer-added lines is exempt only by provenance, not by bytes. Each
-	# blamed commit already contained in the proven Authored-On base passes;
-	# one that landed after the base (the stale case), or any candidate
-	# with no (or no valid) Authored-On trailer, refuses exactly as before.
-	# STALETWOHOP1: a hunk that restores content two or three edits old
-	# dodges R1 (its HEAD blame is only the newest edit) and a current base
-	# then exempts it. When R1 does not fire and at least one blamed commit
-	# would be exempted, walk up to two further pre-image levels (depth cap
-	# 3 total): each owned line is mapped to the numbering of the commit
-	# that wrote it and resolved through that commit's own diff, so later
-	# insertions/deletions above the hunk cannot shift or misroute the walk;
-	# a level whose combined pre-image is a sub-multiset of the hunk's added
-	# lines (trimmed, count-aware, as R1) refuses naming every commit on the
-	# walked chain. A level that cannot be resolved (binary, root commit, a
-	# rename the hook does not follow) ends the walk there without refusing
-	# and is named in review output. Only hunks that reach R2 pay for the
-	# extra blame plus diff.
-	# Pre-images are cached per (sha, path); unreadable history fails
-	# closed like every other observation.
+	# foreign candidate removals is judged in two steps. The batched walker
+	# retains exact writer coordinates and applies the same per-hunk
+	# multisets and first-parent depth limit before returning findings.
 	if [ -s "$hdir/fsites" ]; then
-		awk '{ print $3 }' "$hdir/fsites" > "$hdir/seqs.raw" || exit 1
-		sort -u "$hdir/seqs.raw" > "$hdir/seqs" || exit 1
-		hunk_seqs=$(cat "$hdir/seqs") || exit 1
-		for hseq in $hunk_seqs; do
-			[ -n "$hseq" ] || continue
-			awk -v s="$hseq" '$3 == s { print $2 }' "$hdir/fsites" > "$hdir/hshas.raw" || exit 1
-			sort -u "$hdir/hshas.raw" > "$hdir/hshas" || exit 1
-			hunk_shas=$(cat "$hdir/hshas") || exit 1
-			[ -n "$hunk_shas" ] || continue
-			unpaired_shas=$(awk -v s="$hseq" '$3 == s && $4 == 0 { print $2 }' "$hdir/fsites") || exit 1
-			unpaired=" $(printf '%s\n' "$unpaired_shas" | tr '\n' ' ')"
-			: > "$hdir/preall.$hseq" || exit 1
-			for hsha in $hunk_shas; do
-				pre_lines "$hsha" "$path" "$hdir" || { printf 'stale-worktree: unreadable landed history: %s %s\n' "$path" "$hsha" >&2; exit 1; }
-				cat "$hdir/pre.$hsha" >> "$hdir/preall.$hseq" || exit 1
-			done
-			awk -v s="$hseq" '{ p = index($0, "\t"); if (p > 0 && substr($0, 1, p - 1) == s) print substr($0, p + 1) }' "$hdir/added" > "$hdir/hadd.$hseq" || exit 1
-			r1_restores=0
-			if [ -s "$hdir/preall.$hseq" ] && awk 'function trim(s) { sub(/[ \t\r]+$/, "", s); return s } FILENAME == ARGV[1] { add[trim($0)]++; next } { line = trim($0); if (++used[line] > add[line]) { missing = 1; exit 1 } } END { exit (missing ? 1 : 0) }' "$hdir/hadd.$hseq" "$hdir/preall.$hseq"; then
-				r1_restores=1
+		prove_authored_base || { printf 'stale-worktree: unreadable authoring base: %s\n' "$path" >&2; exit 1; }
+		history_helper "$hdir" "$mvhit" "$path" "$authored_base" "$HEAD" \
+			> "$hdir/findings" || exit 1
+		while IFS=' ' read -r code sha detail; do
+			if [ "$code" = STOP ]; then
+				[ "$review" -eq 0 ] || printf 'REVIEW_WALK_STOPPED\t%s\t%s\t%s\n' "$path" "$sha" "$detail"
+				continue
 			fi
-			twohop_max=3
-			twohop_restores=0
-			: > "$hdir/chain.$hseq" || exit 1
-			if [ "$r1_restores" -eq 0 ]; then
-				prove_authored_base || { printf 'stale-worktree: unreadable authoring base: %s\n' "$path" >&2; exit 1; }
+			if ! commit_facts "$sha"; then
+				printf 'UNREADABLE_COMMIT_FACTS %s %s\n' "$path" "$sha" >&2
+				exit 1
 			fi
-			if [ "$r1_restores" -eq 0 ]; then
-				exempt_found=0
-				for hsha in $hunk_shas; do
-					if base_contains "$hsha"; then exempt_found=1; break; fi
-					case "$unpaired" in *" $hsha "*) ;; *) exempt_found=1; break ;; esac
-				done
-				if [ "$exempt_found" -eq 1 ] && [ "$twohop_max" -ge 2 ]; then
-					printf '%s\n' "$hunk_shas" | sort -u > "$hdir/chain.$hseq" || exit 1
-					awk -v s="$hseq" '$2 == s { print $1 }' "$hdir/hunkmap" | sort -n > "$hdir/rlines.$hseq" || exit 1
-					# Level 1 in HEAD numbering: map the hunk's removed lines to
-					# the numbering of the commit that wrote each one. Line
-					# numbers drift between commits (insertions/deletions
-					# above the hunk), so no deeper level may reuse HEAD
-					# numbers: every level reads only numbers valid in the
-					# commit being read, translated through that commit's own
-					# diff. R1 already judged the one-hop pre-image, so the
-					# walk primes depth 2 from it and then judges the two
-					# further levels (depth cap 3 total). A level whose
-					# combined pre-image is a sub-multiset of the hunk's added
-					# lines (trimmed, count-aware, as R1) refuses naming every
-					# commit on the walked chain. A level that cannot be
-					# resolved (binary, root commit, a rename the hook does
-					# not follow) ends the walk there without refusing and is
-					# named in review output.
-					blame_map "$path" "$HEAD" < "$hdir/rlines.$hseq" > "$hdir/map.1.$hseq" || { printf 'stale-worktree: unreadable attribution: %s\n' "$path" >&2; exit 1; }
-					for hsha in $hunk_shas; do
-						awk -v s="$hsha" '$3 == s { print $2 }' "$hdir/map.1.$hseq" | sort -n > "$hdir/wlines.$hseq.$hsha" || exit 1
-					done
-					# Prime depth 2 from depth 1 without judging it: resolve
-					# what depth 1 owns into parent ranges and blame them.
-					: > "$hdir/nextmap.$hseq" || exit 1
-					prime_ok=1
-					prime_shas=$(cat "$hdir/chain.$hseq") || exit 1
-					for psha in $prime_shas; do
-						[ -n "$psha" ] || continue
-						[ -s "$hdir/wlines.$hseq.$psha" ] || continue
-						wp_out=$(hunk_preimage "$psha" "$path" "$hdir/wlines.$hseq.$psha" "$hdir" "$hseq") && wrc=0 || wrc=$?
-						if [ "$wrc" -gt 2 ]; then
-							printf 'stale-worktree: unreadable landed history: %s %s\n' "$path" "$psha" >&2; exit 1
-						elif [ "$wrc" -eq 1 ]; then
-							[ "$review" -eq 0 ] || printf 'REVIEW_WALK_STOPPED\t%s\t%s\troot-commit\n' "$path" "$psha"
-							continue
-						elif [ "$wrc" -ne 0 ]; then
-							[ "$review" -eq 0 ] || printf 'REVIEW_WALK_STOPPED\t%s\t%s\t%s\n' "$path" "$psha" "$wp_out"
-							prime_ok=0
-							break
-						fi
-						if [ -s "$hdir/wnums.$hseq.$psha" ]; then
-							blame_map "$path" "$psha^" < "$hdir/wnums.$hseq.$psha" >> "$hdir/nextmap.$hseq" || { printf 'stale-worktree: unreadable attribution: %s\n' "$path" >&2; exit 1; }
-						fi
-					done
-					if [ "$prime_ok" -eq 1 ]; then
-						if new_shas=$(walk_group_next "$hdir" "$hseq"); then
-							printf '%s\n' "$new_shas" | sort -u > "$hdir/level.$hseq" || exit 1
-						else
-							: > "$hdir/level.$hseq" || exit 1
-						fi
-					else
-						: > "$hdir/level.$hseq" || exit 1
-					fi
-					lvl=2
-					while [ "$lvl" -le "$twohop_max" ]; do
-						[ -s "$hdir/level.$hseq" ] || break
-						: > "$hdir/prewalk.$hseq" || exit 1
-						: > "$hdir/nextmap.$hseq" || exit 1
-						level_shas=$(cat "$hdir/level.$hseq") || exit 1
-						for lsha in $level_shas; do
-							[ -n "$lsha" ] || continue
-							[ -s "$hdir/wlines.$hseq.$lsha" ] || continue
-							wp_out=$(hunk_preimage "$lsha" "$path" "$hdir/wlines.$hseq.$lsha" "$hdir" "$hseq") && wrc=0 || wrc=$?
-							if [ "$wrc" -gt 2 ]; then
-								printf 'stale-worktree: unreadable landed history: %s %s\n' "$path" "$lsha" >&2; exit 1
-							elif [ "$wrc" -eq 1 ]; then
-								[ "$review" -eq 0 ] || printf 'REVIEW_WALK_STOPPED\t%s\t%s\troot-commit\n' "$path" "$lsha"
-								continue
-							elif [ "$wrc" -ne 0 ]; then
-								[ "$review" -eq 0 ] || printf 'REVIEW_WALK_STOPPED\t%s\t%s\t%s\n' "$path" "$lsha" "$wp_out"
-								break 2
-							fi
-							cat "$hdir/wpre.$hseq.$lsha" >> "$hdir/prewalk.$hseq" || exit 1
-							# The hunk's old-side range is already valid in the
-							# parent's numbering: blame it there for the next
-							# level (orig numbers come back in the next commit's
-							# own numbering).
-							if [ -s "$hdir/wnums.$hseq.$lsha" ]; then
-								blame_map "$path" "$lsha^" < "$hdir/wnums.$hseq.$lsha" >> "$hdir/nextmap.$hseq" || { printf 'stale-worktree: unreadable attribution: %s\n' "$path" >&2; exit 1; }
-							fi
-						done
-						if [ -s "$hdir/prewalk.$hseq" ] && awk 'function trim(s) { sub(/[ \t\r]+$/, "", s); return s } FILENAME == ARGV[1] { add[trim($0)]++; next } { line = trim($0); if (++used[line] > add[line]) { missing = 1; exit 1 } } END { exit (missing ? 1 : 0) }' "$hdir/hadd.$hseq" "$hdir/prewalk.$hseq"; then
-							twohop_restores=1
-							break
-						fi
-						if new_shas=$(walk_group_next "$hdir" "$hseq"); then
-							printf '%s\n' "$new_shas" | sort -u > "$hdir/level.$hseq" || exit 1
-						else
-							: > "$hdir/level.$hseq" || exit 1
-						fi
-						lvl=$((lvl + 1))
-					done
-				fi
-			fi
-			if [ "$twohop_restores" -eq 1 ]; then
-				chain_shas=$(cat "$hdir/chain.$hseq") || exit 1
-				for hsha in $chain_shas; do
-					[ -n "$hsha" ] || continue
-					if ! commit_facts "$hsha"; then
-						printf 'UNREADABLE_COMMIT_FACTS %s %s\n' "$path" "$hsha" >&2
-						exit 1
-					fi
-					[ "$review" -eq 0 ] || printf 'REVIEW_CANDIDATE\t%s\t%s\t%s\t%s\n' "$path" "$hsha" "$cbead" "$(awk -v s="$hseq" -v h="$hsha" '$3 == s && $2 == h { print $1; exit }' "$hdir/fsites")"
-					case "$seen" in *"$hsha"*) ;; *) printf 'STALE_WORKTREE %s reverts %s (%s) from bead %s\n' "$path" "$hsha" "$subject" "$cbead" >> "$metadata_dir/report" || exit 1; printf '%s\n' "$hsha" >> "$metadata_dir/shas" || exit 1 ;; esac
-					seen="$seen $hsha"
-					printf '1\n' >> "$metadata_dir/refused" || exit 1
-				done
-			else
-			for hsha in $hunk_shas; do
-				if [ "$r1_restores" -eq 0 ]; then
-					if base_contains "$hsha"; then continue; fi
-					case "$unpaired" in *" $hsha "*) ;; *) continue ;; esac
-				fi
-				if ! commit_facts "$hsha"; then
-					printf 'UNREADABLE_COMMIT_FACTS %s %s\n' "$path" "$hsha" >&2
-					exit 1
-				fi
-				[ "$review" -eq 0 ] || printf 'REVIEW_CANDIDATE\t%s\t%s\t%s\t%s\n' "$path" "$hsha" "$cbead" "$(awk -v s="$hseq" -v h="$hsha" '$3 == s && $2 == h { print $1; exit }' "$hdir/fsites")"
-				case "$seen" in *"$hsha"*) ;; *) printf 'STALE_WORKTREE %s reverts %s (%s) from bead %s\n' "$path" "$hsha" "$subject" "$cbead" >> "$metadata_dir/report" || exit 1; printf '%s\n' "$hsha" >> "$metadata_dir/shas" || exit 1 ;; esac
-				seen="$seen $hsha"
-				printf '1\n' >> "$metadata_dir/refused" || exit 1
-				if [ "$r1_restores" -eq 0 ]; then
-					printf '1\n' >> "$metadata_dir/r2refused" || exit 1
-				fi
-			done
-			fi
-		done
+			[ "$review" -eq 0 ] || printf 'REVIEW_CANDIDATE\t%s\t%s\t%s\t%s\n' "$path" "$sha" "$cbead" "$detail"
+			case "$seen" in *"$sha"*) ;; *)
+				printf 'STALE_WORKTREE %s reverts %s (%s) from bead %s\n' "$path" "$sha" "$subject" "$cbead" >> "$metadata_dir/report" || exit 1
+				printf '%s\n' "$sha" >> "$metadata_dir/shas" || exit 1 ;;
+			esac
+			seen="$seen $sha"
+			printf '1\n' >> "$metadata_dir/refused" || exit 1
+			if [ "$code" = R2 ]; then printf '1\n' >> "$metadata_dir/r2refused" || exit 1; fi
+		done < "$hdir/findings"
 	fi
  done < "$metadata_dir/paths.lines" || { printf 'stale-worktree: cannot evaluate removed sites\n' >&2; exit 1; }
  if [ -s "$metadata_dir/refused" ]; then

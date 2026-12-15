@@ -46,8 +46,8 @@ test("compiled public land patch publishes only selected bytes through the canon
 		// Use the working source under test, not HEAD's pre-fix hook.
 		writeFileSync(join(members, "49-omp-kit-stale-worktree"),
 			readFileSync(join(repoRoot, "scripts", "check-stale-worktree.sh")), { mode: 0o755 });
-		writeFileSync(join(members, "kitlib-tmp.sh"),
-			readFileSync(join(repoRoot, "scripts", "kitlib-tmp.sh")), { mode: 0o644 });
+		for (const name of ["kitlib-tmp.sh", "stale_worktree_hunks.py", "kitlib_run.py", "pysafe.py"])
+			writeFileSync(join(members, name), readFileSync(join(repoRoot, "scripts", name)), { mode: 0o644 });
 		const hookTrace = join(scratch, `stale-hook-${specimen}-${fixtureNumber}.trace`);
 		writeFileSync(join(common, "hooks", "commit-msg"), [
 			"#!/bin/sh",
@@ -393,8 +393,8 @@ test("land --patch --base records Authored-On and lands a peer-line edit; an off
 		// Use the working source under test, not HEAD's pre-fix hook.
 		writeFileSync(join(members, "49-omp-kit-stale-worktree"),
 			readFileSync(join(repoRoot, "scripts", "check-stale-worktree.sh")), { mode: 0o755 });
-		writeFileSync(join(members, "kitlib-tmp.sh"),
-			readFileSync(join(repoRoot, "scripts", "kitlib-tmp.sh")), { mode: 0o644 });
+		for (const name of ["kitlib-tmp.sh", "stale_worktree_hunks.py", "kitlib_run.py", "pysafe.py"])
+			writeFileSync(join(members, name), readFileSync(join(repoRoot, "scripts", name)), { mode: 0o644 });
 		writeFileSync(join(common, "hooks", "commit-msg"), [
 			"#!/bin/sh",
 			"set -eu",
@@ -462,8 +462,8 @@ test("STALETWOHOP1 land --patch --base off-history refuses before any commit is 
 	// Use the working source under test, not HEAD's pre-fix hook.
 	writeFileSync(join(members, "49-omp-kit-stale-worktree"),
 		readFileSync(join(repoRoot, "scripts", "check-stale-worktree.sh")), { mode: 0o755 });
-	writeFileSync(join(members, "kitlib-tmp.sh"),
-		readFileSync(join(repoRoot, "scripts", "kitlib-tmp.sh")), { mode: 0o644 });
+	for (const name of ["kitlib-tmp.sh", "stale_worktree_hunks.py", "kitlib_run.py", "pysafe.py"])
+		writeFileSync(join(members, name), readFileSync(join(repoRoot, "scripts", name)), { mode: 0o644 });
 	writeFileSync(join(common, "hooks", "commit-msg"), [
 		"#!/bin/sh",
 		"set -eu",

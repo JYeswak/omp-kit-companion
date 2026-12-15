@@ -18,7 +18,8 @@ test("advance-only makes the same single advance commit as the full release stag
 	publishEvidence(resumed.f);
 	for (const f of [baseline.f, resumed.f]) {
 		const hooks = installReadmeHook(f, "hooks-installed", readmeCheckSource);
-		copyFileSync(join(ROOT, "scripts/check-stale-worktree.sh"), join(hooks, "check-stale-worktree.sh"));
+		for (const name of ["check-stale-worktree.sh", "stale_worktree_hunks.py", "kitlib_run.py", "pysafe.py"])
+			copyFileSync(join(ROOT, "scripts", name), join(hooks, name));
 		writeFileSync(join(hooks, "commit-msg"), `#!/bin/sh\nexec sh "${join(hooks, "check-stale-worktree.sh")}" "$1"\n`);
 		chmodSync(join(hooks, "commit-msg"), 0o755);
 		f.env.GIT_AUTHOR_DATE = "2026-11-06T00:00:00Z";
