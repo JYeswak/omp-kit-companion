@@ -1139,6 +1139,21 @@ test("SHIPSCRIPTS1: actual archive retains script dependency validation without 
 	}]);
 	writeFileSync(join(stage, "scripts/fixture-helper.sh"), "#!/bin/sh\nexit 0\n");
 	expect(await checkPackagedScriptDependencies(stage)).toEqual([]);
+
+	// WATCHREG1 (ompkit-js5ps): the census reads its producer registry from beside the recorder, so a release that
+	// ships scripts/writewatch.py without scripts/writewatch-producers.json installs a census that raises a raw
+	// [Errno 2] on every fresh machine. The plant drops the registry from the real archive and names it.
+	const registryPath = join(stage, "scripts/writewatch-producers.json");
+	expect(existsSync(join(stage, "scripts/writewatch.py")), "the archive ships the recorder").toBe(true);
+	expect(existsSync(registryPath), "the archive ships the registry beside it").toBe(true);
+	const registryBytes = readFileSync(registryPath);
+	rmSync(registryPath);
+	expect(await checkPackagedScriptDependencies(stage)).toEqual([{
+		file: "scripts/writewatch.py",
+		error: "MISSING_PRODUCER_REGISTRY scripts/writewatch-producers.json",
+	}]);
+	writeFileSync(registryPath, registryBytes);
+	expect(await checkPackagedScriptDependencies(stage)).toEqual([]);
 }, fixtureDeadlineS(30) * 1_000);
 
 test("native archive's br admission reaches its creation, review and claim guard entrypoints", async () => {

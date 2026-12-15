@@ -603,9 +603,20 @@ def observed_rows(root: Path, days: int, legacy: Path | None = None) -> Iterator
             yield when, size, path
 
 
+REGISTRY_MISSING = "REGISTRY_MISSING"
+
+
 def load_registry(path: Path) -> dict:
-    """A declared-producer registry, refused rather than guessed when it is not v1-shaped."""
-    value = json.loads(path.read_text("utf-8"))
+    """A declared-producer registry, refused rather than guessed when it is not v1-shaped.
+
+    WATCHREG1 (ompkit-js5ps): a release that ships this recorder without the registry beside it must name what is
+    missing, not raise [Errno 2] from Path.read_text. The census is only usable where both files travel together.
+    """
+    try:
+        text = path.read_text("utf-8")
+    except FileNotFoundError:
+        raise ValueError(f"{REGISTRY_MISSING}: {path} (the producer registry ships beside this recorder)") from None
+    value = json.loads(text)
     if value.get("schema_version") != REGISTRY_SCHEMA:
         raise ValueError("REGISTRY_SCHEMA_UNSUPPORTED")
     if not isinstance(value.get("classes"), list):
