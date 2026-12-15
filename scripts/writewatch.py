@@ -34,6 +34,7 @@ SLOTS = 8
 CHUNK = 65536
 MAX_RECORD = 16384
 HEARTBEAT_S = 5
+FUTURE_SKEW_S = 300.0  # rows dated further ahead than this are clock skew, not activity
 STALE_S = 30
 WATCHED = {b"Created", b"Updated", b"Removed", b"Renamed"}
 GAP_FLAGS = {b"Overflow", b"UserDropped", b"KernelDropped", b"MustScanSubDirs", b"RootChanged", b"EventIdsWrapped"}
@@ -524,8 +525,16 @@ def bounded_top(hours: float, depth: int, root: Path | None = None, legacy: Path
     window = hours * 3600
     held: dict[str, tuple[float, int]] = {}
     rows = 0
+    future = 0
     for when, size, path in observed_rows(root, max(1, int(hours // 24) + 1), legacy):
         rows += 1
+        # The emitter strips the zone, so a consumer in another offset reads the same row as hours in the
+        # future and `now - when` is negative - which a window check happily includes (AmberHeron #149768
+        # measured 0 s old in Denver, 7 h in UTC, 3 h future in Honolulu). Exclude anything beyond a small
+        # skew and count it, so a window cannot be inflated by a clock the producer never sent.
+        if when - now > FUTURE_SKEW_S:
+            future += 1
+            continue
         if now - when > window:
             continue
         if path not in held or when > held[path][0]:
@@ -538,6 +547,15 @@ def bounded_top(hours: float, depth: int, root: Path | None = None, legacy: Path
         grouped[key] = grouped.get(key, 0) + size
     print(f"observed writes in the last {hours:g} h: bytes each path held at its last event, grouped to depth {depth}")
     print(f"source: bounded journal slots + legacy daily TSVs ({rows} rows read); collector coverage {state}")
+    if future:
+        print(f"excluded {future} future-dated row(s) beyond {FUTURE_SKEW_S:g} s: the emitter strips the zone, so "
+              f"a consumer in another offset sees them as future")
+    for field in ("omitted", "evicted_bytes"):
+        value = status.get(field)
+        if isinstance(value, int) and value > 0:
+            print(f"collector {field}: {value}")
+    for gap in (status.get("gaps") or []):
+        print(f"collector gap: {gap}")
     gone = sum(1 for _w, size in held.values() if size == -1)
     for key, size in sorted(grouped.items(), key=lambda item: -item[1])[:30]:
         print(f"{size / 1e9:9.3f} GB {key}")
