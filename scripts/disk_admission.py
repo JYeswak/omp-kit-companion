@@ -161,9 +161,11 @@ def reclaim_decision(labels: list, changed: list, export_bytes: int) -> dict:
                 'line': ('ADMITDEADLOCK1: storage label but the change touches paths outside the reclaim list '
                          f'({", ".join(outside[:5])}); the floor still refuses')}
     return {'admitted': False, 'route': None,
-            'line': ('DISK_ADMISSION_REFUSED: two routes are accepted below the floor - a bead labelled storage '
-                     'touching only reclaim paths is admitted for its own export bytes, or run the export tests on '
-                     'the Contabo workers (FULL_SUITE_REMOTE=1 / rch) so no local bytes are needed')}
+            'line': ('DISK_ADMISSION_REFUSED: below the floor only a reclaim change is admitted - label the bead '
+                     'storage and keep the change inside the reclaim path list. The remote suite is NOT an escape: '
+                     'full-suite-remote.py packs a local archive through this same rule before it uploads, so it '
+                     'refuses at the same free bytes. An operator floor override (OMP_KIT_DISK_FLOOR_PCT) is the '
+                     'only other route until that producer streams its archive instead of packing it')}
 
 
 def admit_expected_bytes(target: Path, needed_bytes: int, env: dict | None = None) -> None:

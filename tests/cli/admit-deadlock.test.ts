@@ -52,8 +52,10 @@ describe("ADMITDEADLOCK1", () => {
 		expect(doc.admitted).toBe(false);
 		expect(doc.line).toContain("DISK_ADMISSION_REFUSED");
 		expect(doc.line).toContain("storage");
-		expect(doc.line).toContain("FULL_SUITE_REMOTE=1");
-		expect(doc.line).toContain("rch");
+		// The remote suite is not an escape: it packs a local archive through this same rule.
+		expect(doc.line).toContain("NOT an escape");
+		expect(doc.line).toContain("full-suite-remote.py");
+		expect(doc.line).toContain("OMP_KIT_DISK_FLOOR_PCT");
 	}, DEADLINE_MS);
 
 	test("above-floor: nothing in the decision can admit a change the floor already admits", () => {
