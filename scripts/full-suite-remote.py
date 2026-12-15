@@ -52,6 +52,11 @@ MAX_JSON_BYTES = 4 << 20
 MAX_FETCH_BYTES = 256 << 20
 SUITE_USER = "omp-suite"
 READY_PATH = ".local/share/omp-kit/test-role/active/READY.json"
+STORAGE_ROLE = "/opt/omp-kit-suite/storage"
+STORAGE_COMMAND = (
+    f'exec /usr/bin/python3 -B {STORAGE_ROLE}/suite-worker-lease.py'
+    f' --authority {STORAGE_ROLE}/authority.json "$@"'
+)
 ROLE_KEYS = {
     "node": "node", "npm": "npm", "bun": "bun", "omp": "omp", "typescript": "ts",
     "typescript-language-server": "tsls", "br": "br", "python311": "python311",
@@ -348,6 +353,8 @@ FENCE = ('exec flock -w 2 "$HOME/work/.suite.lock" sh -c '
 FETCH = ('set -eu; ' + ATTEMPT_CHECK
          + '[ -f "$d/state" ] && [ "$(cat "$d/state")" = STARTED ] || exit 23; tar -cf - -C "$d" out')
 CLEAN = 'rm -rf "$HOME/work/$1"'
+STORAGE_CLEAN = ('exec flock -w 2 "$HOME/work/.suite.lock" sh -c '
+                 + shlex.quote('set -eu; ' + ATTEMPT_CHECK + 'rm -rf "$d"') + ' suite-clean "$1" "$2"')
 OUTPUT_LOCK = Lock()
 
 
@@ -357,7 +364,7 @@ def say(message: str) -> None:
         print(f"FULL-SUITE: REMOTE: {message}", flush=True)
 
 
-Phase = Literal["archive_pack", "payload_pack", "upload", "execute", "fetch", "validate"]
+Phase = Literal["archive_pack", "storage_offer", "payload_pack", "upload", "execute", "fetch", "validate"]
 PhaseStatus = Literal["OK", "ERROR", "TIMEOUT", "START_UNKNOWN"]
 
 
@@ -371,6 +378,8 @@ class PhaseDetails(TypedDict, total=False):
     stdout_bytes: int
     deadline_s: int
     worker_deadline_s: int
+    storage_outcome: str
+    requested_bytes: int
     rc: int | None
     timed_out: bool
     truncated: bool
@@ -481,7 +490,7 @@ def pins_marker(pins: dict[str, str]) -> str:
     return ",".join(f"{key}={pins[key]}" for key in sorted(pins))
 
 
-def rch_workers() -> list[dict[str, str]]:
+def rch_workers(*, require_explicit_user: bool = False) -> list[dict[str, str]]:
     """Enabled rch workers tagged linux, from rch's own listing (the one inventory)."""
     result = run(["rch", "workers", "list", "--json"], deadline_s=30, max_output_bytes=MAX_JSON_BYTES)
     if result.rc != 0 or result.timed_out or result.truncated:
@@ -491,7 +500,10 @@ def rch_workers() -> list[dict[str, str]]:
     for row in listing.get("data", {}).get("workers", []):
         tags = row.get("tags") or []
         if "linux" in tags and isinstance(row.get("host"), str) and isinstance(row.get("id"), str):
-            workers.append({"id": row["id"], "host": row["host"], "user": str(row.get("user") or "root")})
+            user = row.get("user")
+            if require_explicit_user and user != "root":
+                continue
+            workers.append({"id": row["id"], "host": row["host"], "user": str(user or "root")})
     return workers
 
 
@@ -780,6 +792,8 @@ def plan(args: argparse.Namespace) -> int:
                 "shards": [{"worker": target, "jobs": widths[target], "files": names}
                            for target, names in sorted(shards.items())],
                 "admitted_workers": widths, "tool_pins": json.loads(pins_json)}
+    if args.storage_pilot:
+        document["storage_pilot"] = True
     (out / "plan.json").write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
     (out / "remote-files").write_text("".join(path + "\n" for names in shards.values() for path in names))
     for target, names in sorted(shards.items()):
@@ -861,16 +875,87 @@ def package(repo: str, commit: str, scratch: Path,
     return digest.hexdigest(), archive_len, gitdir.getvalue(), judge.getvalue()
 
 
-def upload_bytes(archive_sha256: str, gitdir: bytes, judge: bytes, files: list[str]) -> bytes:
+def upload_members(archive_sha256: str, gitdir: bytes, judge: bytes,
+                   files: list[str]) -> tuple[tuple[tarfile.TarInfo, bytes], ...]:
+    members = []
+    for name, data in (("archive.sha256", (archive_sha256 + "\n").encode()), ("git.tar.gz", gitdir),
+                       ("judge.tar.gz", judge), ("files.list", "".join(path + "\n" for path in files).encode())):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        info.mode = 0o600
+        members.append((info, data))
+    return tuple(members)
+
+
+def upload_size(members: tuple[tuple[tarfile.TarInfo, bytes], ...]) -> int:
+    """Exact tar size before allocating a shard payload, including PAX and GNU record padding."""
+    block = tarfile.BLOCKSIZE
+    size = 2 * block + sum(len(info.tobuf(format=tarfile.DEFAULT_FORMAT)) + (info.size + block - 1) // block * block
+                           for info, _data in members)
+    return (size + tarfile.RECORDSIZE - 1) // tarfile.RECORDSIZE * tarfile.RECORDSIZE
+
+
+def upload_bytes(members: tuple[tuple[tarfile.TarInfo, bytes], ...]) -> bytes:
     payload = io.BytesIO()
     with tarfile.open(fileobj=payload, mode="w") as bundle:
-        for name, data in (("archive.sha256", (archive_sha256 + "\n").encode()), ("git.tar.gz", gitdir),
-                           ("judge.tar.gz", judge), ("files.list", "".join(path + "\n" for path in files).encode())):
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            info.mode = 0o600
+        for info, data in members:
             bundle.addfile(info, io.BytesIO(data))
     return payload.getvalue()
+
+
+class StorageRefused(ValueError):
+    """The worker explicitly rejected a grant and no upload has been fed."""
+
+
+class StorageOffer(TypedDict):
+    endpoint: str
+    actor: str
+    nonce: str
+    size: int
+
+
+def broker_endpoints() -> dict[str, str]:
+    """The pilot cannot obtain root destinations from an arbitrary suite target override."""
+    endpoints = {}
+    for worker in rch_workers(require_explicit_user=True):
+        host = worker["host"]
+        if worker["user"] == "root" and host and all(ch.isascii() and (ch.isalnum() or ch in ".:-") for ch in host):
+            endpoints[f"{SUITE_USER}@{host}"] = f"root@{host}"
+    return endpoints
+
+
+def offer_storage(endpoint: str, target: str, run_id: str, size: int, build: int,
+                  deadline_at: float, phases: PhaseLog) -> StorageOffer:
+    # Reservation and early refusal travel without stdin. A lost reply may
+    # still have granted debt; it is not equivalent to typed HEADROOM_UNAVAILABLE.
+    actor = f"suite:{run_id}"
+    deadline = min(180, int(deadline_at - time.monotonic()))
+    if deadline <= 0:
+        raise ValueError("no time left for shard storage offer")
+    with phases.measure("storage_offer", target) as row:
+        row.update(requested_bytes=size, deadline_s=deadline)
+        result = remote(endpoint, STORAGE_COMMAND, "--operation", "offer", "--actor", actor,
+                        "--size", str(size), "--build-bytes", str(build), "--deadline-s", str(deadline),
+                        deadline_s=min(PROBE_DEADLINE_S, deadline), max_output_bytes=1024)
+        record_rpc(row, result, reject_truncated=True)
+        if not result.timed_out and not result.truncated and not result.total_truncated:
+            try:
+                receipt = json.loads(result.stdout)
+            except (ValueError, UnicodeError):
+                receipt = None
+            if (isinstance(receipt, dict) and receipt.get("actor") == actor
+                    and type(receipt.get("size")) is int and receipt["size"] == size):
+                outcome = receipt.get("outcome")
+                if result.rc == 2 and outcome == "HEADROOM_UNAVAILABLE":
+                    row["storage_outcome"] = outcome
+                    raise StorageRefused("worker pre-write storage refusal; no payload offered")
+                nonce = receipt.get("nonce")
+                if (result.rc == 0 and outcome == "READY" and isinstance(nonce, str) and len(nonce) == 64
+                        and all(ch in "0123456789abcdef" for ch in nonce)):
+                    row["storage_outcome"] = outcome
+                    return {"endpoint": endpoint, "actor": actor, "nonce": nonce, "size": size}
+        row["status"] = "ERROR"
+        raise ValueError("worker storage offer missing or ambiguous; no payload offered")
 
 
 def validate_shard(result: dict, shard: dict, plan_doc: dict, metrics) -> dict:
@@ -981,7 +1066,7 @@ def fence_attempt(target: str, run_id: str, identity: str, deadline_at: float) -
 
 def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity: str, deadline_at: float,
               candidate_archive_sha256: str, metrics, phases: PhaseLog, red_log: Path, live_failures: bool,
-              offer: Callable[[], None]) -> dict:
+              offer: Callable[[], None], grant: StorageOffer | None = None, payload_sha256: str = "") -> dict:
     target = shard["worker"]
     started = time.monotonic()
     work_ends_at = deadline_at - SHARD_RECOVERY_S
@@ -994,7 +1079,32 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity
         # Exact stdin bytes offered to SSH, not a claim that a failed upload delivered them.
         row.update(deadline_s=transfer_deadline, payload_bytes=len(payload))
         offer()
-        upload = remote(target, UPLOAD, run_id, identity, deadline_s=transfer_deadline, stdin=payload)
+        if grant is None:
+            upload = remote(target, UPLOAD, run_id, identity, deadline_s=transfer_deadline, stdin=payload)
+        else:
+            if grant["size"] != len(payload):
+                raise ValueError("packed payload differs from its exact storage grant; no payload offered")
+            deadline = min(180, transfer_deadline)
+            upload = remote(grant["endpoint"], STORAGE_COMMAND, "--operation", "receive-suite",
+                            "--actor", grant["actor"], "--nonce", grant["nonce"], "--size", str(len(payload)),
+                            "--sha256", payload_sha256, "--run-id", run_id, "--identity", identity,
+                            "--deadline-s", str(deadline), deadline_s=transfer_deadline, stdin=payload,
+                            max_output_bytes=1024)
+            expected = {"outcome": "UPLOADED", "run_id": run_id, "identity": identity, "sha256": payload_sha256}
+            try:
+                receipt = json.loads(upload.stdout)
+            except (ValueError, UnicodeError):
+                receipt = None
+            if (upload.rc != 0 or upload.timed_out or upload.truncated or upload.total_truncated
+                    or receipt != expected):
+                record_rpc(row, upload, reject_truncated=True)
+                row["status"] = "ERROR"
+                # A wrapper failure is not permission to retry or clean this attempt.
+                if (upload.rc == 3 and not upload.timed_out and not upload.killed and not upload.truncated
+                        and not upload.total_truncated and upload.stdout.strip() == b'{"outcome": "HEADROOM_LOST"}'):
+                    row["storage_outcome"] = "HEADROOM_LOST"
+                    raise ValueError("worker disk headroom fell below its reservation after staging; no retry")
+                raise ValueError("guarded worker upload did not return an exact completion receipt")
         record_rpc(row, upload)
         if upload.rc != 0 or upload.timed_out:
             error = FenceRequired if upload.rc == 255 or upload.timed_out else ValueError
@@ -1088,9 +1198,19 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity
     if checkpointed and cleanup_deadline > 0:
         # Cleanup is not evidence. A spawn failure cannot replace a validated outcome.
         try:
-            cleaned = remote(target, CLEAN, run_id, deadline_s=cleanup_deadline)
+            cleaned = (remote(target, STORAGE_CLEAN, run_id, identity, deadline_s=cleanup_deadline)
+                       if grant is not None else remote(target, CLEAN, run_id, deadline_s=cleanup_deadline))
             if cleaned.rc != 0 or cleaned.timed_out:
                 say(f"shard {target}: cleanup incomplete (rc={cleaned.rc}); validated evidence retained")
+            elif grant is not None:
+                finish_budget = remaining_seconds(deadline_at, PROBE_DEADLINE_S)
+                if finish_budget > 0:
+                    released = remote(grant["endpoint"], STORAGE_COMMAND, "--operation", "finish-suite",
+                                      "--actor", grant["actor"], "--nonce", grant["nonce"], "--run-id", run_id,
+                                      "--deadline-s", str(finish_budget), deadline_s=finish_budget, max_output_bytes=1024)
+                    if (released.rc != 0 or released.timed_out or released.truncated
+                            or released.stdout.strip() != b'{"outcome": "SETTLED"}'):
+                        say(f"shard {target}: storage settlement unconfirmed; existing evidence retained")
         except OSError as error:
             say(f"shard {target}: cleanup could not start ({type(error).__name__}); validated evidence retained")
     say(f"shard {target}: {len(rows)} files complete in {int(time.monotonic() - started)}s, verdict {summary['verdict']}")
@@ -1139,13 +1259,17 @@ def run_plan(args: argparse.Namespace) -> int:
         # printed when the block exits, so a later assignment would never reach the log.
         wire_bytes = 0
         for shard in plan_doc["shards"]:
-            wire_bytes += len(upload_bytes(candidate_digest, gitdir, judge, shard["files"]))
+            wire_bytes += len(upload_bytes(upload_members(candidate_digest, gitdir, judge, shard["files"])))
         row.update(status="OK", archive_bytes=archive_len, archive_sha256=candidate_digest,
                    git_bytes=len(gitdir), judge_bytes=len(judge), wire_bytes=wire_bytes)
     shards = plan_doc["shards"]
     admitted = plan_doc.get("admitted_workers", {shard["worker"]: shard["jobs"] for shard in shards})
     by_target = {shard["worker"]: len(shard["files"]) for shard in shards}
     say(f"shipping {wire_bytes} wire bytes for {plan_doc['commit']} to {len(shards)} workers ({run_id})")
+    pilot = plan_doc.get("storage_pilot", False)
+    if type(pilot) is not bool:
+        raise ValueError("invalid storage pilot plan")
+    endpoints = broker_endpoints() if pilot else {}
 
     def one(shard: dict) -> dict:
         # A fenced prestart retry calls run_shard again with the same payload, so the planned per-shard
@@ -1154,8 +1278,34 @@ def run_plan(args: argparse.Namespace) -> int:
         uploaded_bytes = 0
         upload_attempts = 0
         try:
-            with phases.measure("payload_pack", shard["worker"]) as row:
-                payload = upload_bytes(candidate_digest, gitdir, judge, shard["files"])
+            members = upload_members(candidate_digest, gitdir, judge, shard["files"])
+            target = shard["worker"]
+            grant = None
+            attempt_run_id = run_id
+            if pilot:
+                # A routed shard must not collide with that worker's own shard.
+                attempt_run_id = "run-" + hashlib.sha256(f"{run_id}:{target}".encode()).hexdigest()[:16]
+                endpoint = endpoints.get(target)
+                if not endpoint:
+                    raise ValueError("no trusted worker storage endpoint; no payload offered")
+                size = upload_size(members)
+                # Preserve the existing suite scratch allowance in addition
+                # to extracting this exact candidate's logical source bytes.
+                build = expected + (MIN_FREE_KIB << 10)
+                try:
+                    grant = offer_storage(endpoint, target, attempt_run_id, size, build, deadline_at, phases)
+                except StorageRefused:
+                    # Never add a rerouted shard to a worker that already owns one.
+                    alternatives = [worker for worker in admitted
+                                    if worker != target and worker in endpoints and worker not in by_target]
+                    if not alternatives or not remaining_seconds(upload_ends_at):
+                        raise
+                    target = min(alternatives, key=lambda name: (by_target.get(name, 0) / admitted[name], name))
+                    shard = {**shard, "worker": target, "jobs": min(shard["jobs"], admitted[target])}
+                    say(f"shard {attempt_run_id}: certified no upload; offering once to {target}")
+                    grant = offer_storage(endpoints[target], target, attempt_run_id, size, build, deadline_at, phases)
+            with phases.measure("payload_pack", target) as row:
+                payload = upload_bytes(members)
                 row.update(status="OK", payload_bytes=len(payload))
 
             def offer() -> None:
@@ -1163,17 +1313,19 @@ def run_plan(args: argparse.Namespace) -> int:
                 upload_attempts += 1
                 uploaded_bytes += len(payload)
 
-            target = shard["worker"]
             payload_sha256 = hashlib.sha256(payload).hexdigest()
-            identity = attempt_identity(phases, target, run_id, payload_sha256)
-            red_log = red_dir / ("partial-red-" + hashlib.sha256(target.encode()).hexdigest() + ".log")
+            identity = attempt_identity(phases, target, attempt_run_id, payload_sha256)
+            red_key = f"{target}:{attempt_run_id}" if pilot else target
+            red_log = red_dir / ("partial-red-" + hashlib.sha256(red_key.encode()).hexdigest() + ".log")
             try:
-                outcome = run_shard(shard, plan_doc, payload, run_id, identity, deadline_at, candidate_digest,
-                                    metrics, phases, red_log, args.live_failures, offer)
+                outcome = run_shard(shard, plan_doc, payload, attempt_run_id, identity, deadline_at, candidate_digest,
+                                    metrics, phases, red_log, args.live_failures, offer, grant, payload_sha256)
                 outcome["uploaded_bytes"] = uploaded_bytes
                 outcome["upload_attempts"] = upload_attempts
                 return outcome
             except FenceRequired as error:
+                if pilot:
+                    raise ValueError(f"{error}; guarded attempt retained for reconciliation, not resent") from error
                 alternatives = [worker for worker in admitted if worker != target]
                 if not fence_attempt(target, run_id, identity, deadline_at):
                     raise ValueError(f"{error}; no verified prestart fence for a retry") from error
@@ -1303,6 +1455,8 @@ def main(argv: list[str] | None = None) -> int:
         plan_cmd.add_argument(name, required=True)
     plan_cmd.add_argument("--archive", default=os.environ.get("FULL_SUITE_PRIORITY_ARCHIVE"))
     plan_cmd.add_argument("--selection", action="store_true")
+    plan_cmd.add_argument("--storage-pilot", action="store_true",
+                          help="require one root-owned reservation before any shard payload is packed or sent")
     plan_cmd.add_argument("--require-role-fleet", action="store_true", help=argparse.SUPPRESS)
     priorities_cmd = actions.add_parser("priorities", help=argparse.SUPPRESS)
     for name in ("--tree", "--cache-dir"):
