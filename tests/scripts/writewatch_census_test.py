@@ -21,6 +21,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -58,7 +59,7 @@ def _stamp(hours_ago: float) -> str:
     return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours_ago)).isoformat()
 
 
-class CensusTest(unittest.TestCase):
+class CensusFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls._scratch = owned_tmp("writecensus")
@@ -91,6 +92,8 @@ class CensusTest(unittest.TestCase):
     def _rows(self, rows: list[tuple[int, str]]) -> None:
         self._write("slot-0.tsv", [(_stamp(0.1), size, path) for size, path in rows])
 
+
+class CensusTest(CensusFixture):
     def test_declared_paths_are_ok(self) -> None:
         self._rows([(500, "/work/checkout/src/a.ts"), (700, "/state/omp-kit/write-ledger/x.jsonl")])
         result = self._census()
@@ -233,6 +236,191 @@ class CensusTest(unittest.TestCase):
             writewatch.legacy_top(48.0, 3, self.legacy)
         self.assertIn("5.000 GB", printed.getvalue())
         self.assertNotIn("0.000 GB", printed.getvalue())
+
+
+class VolumeTest(CensusFixture):
+    def test_external_scope_rejects_ambiguous_or_unbudgeted_declarations(self) -> None:
+        valid = {"id": "archive", "owner": "archiver", "budget_bytes": 500,
+                 "mount": "/Volumes/Examples", "directory": "archive/v2",
+                 "uuid": "1fd185da-c5bc-4712-b231-af1f7c679823"}
+        for bad in ({"budget_bytes": 0}, {"owner": ""}, {"directory": "../other"},
+                    {"directory": "/tmp"}, {"mount": "/Volumes"}, {"mount": "/Volumes/../tmp"},
+                    {"uuid": "not-a-uuid"}, {"id": "kit-state"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.registry.write_text(json.dumps(dict(REGISTRY, volumes=[dict(valid, **bad)])))
+                self._census()
+
+    def test_unenrolled_and_missing_mount_never_silence_unknown_paths(self) -> None:
+        self._rows([(6000, "/Volumes/AbsentForCensus/archive/a")])
+        self.assertEqual(self._census()["volume_scope"]["state"], "NOT_ENROLLED")
+        declaration = {"id": "archive", "owner": "archive", "budget_bytes": 500,
+                       "mount": "/Volumes/AbsentForCensus", "directory": "archive",
+                       "uuid": "1fd185da-c5bc-4712-b231-af1f7c679823"}
+        self.registry.write_text(json.dumps(dict(REGISTRY, volumes=[declaration])))
+        result = self._census()
+        self.assertEqual(result["volume_scope"]["state"], "UNVERIFIED")
+        self.assertEqual(result["undeclared_bytes"], 6000)
+        self.assertEqual(result["state"], "UNDECLARED")
+
+
+class ArchiveOutputTest(CensusFixture):
+    def test_archive_counts_real_output_once_and_rejects_torn_tail(self) -> None:
+        declaration = {"mount": "/Volumes/Example", "directory": "archive/v2",
+                       "uuid": "1fd185da-c5bc-4712-b231-af1f7c679823"}
+        event = {"cmd": "run", "dry_run": False, "ts": 99, "bytes_out": 4200, "outcome": "partial",
+                 "root": "/Volumes/Example/archive", "volume_uuid": declaration["uuid"]}
+        rows = [event, event, dict(event, ts=2), dict(event, dry_run=True, ts=98),
+                dict(event, ts=97, volume_uuid="other"), dict(event, ts=101)]
+        runs = self.dir / "runs.jsonl"
+        runs.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        with patch.object(writewatch, "_open_sample", side_effect=lambda _: os.open(self.dir, os.O_RDONLY)):
+            self.assertEqual(writewatch._archive_output(declaration, 95, 100),
+                             {"runs": 1, "bytes_out": 4200, "tail_limited": False,
+                              "ambiguous_timestamp": True})
+            with runs.open("a") as handle:
+                handle.write("{")
+            with self.assertRaises(ValueError):
+                writewatch._archive_output(declaration, 95, 100)
+
+    def test_same_clock_tick_is_not_a_run_identity(self) -> None:
+        entry = {"id": "archive", "source": "archive-v2", "mount": "/Volumes/Example",
+                 "directory": "archive/v2", "owner": "archive", "budget_bytes": 10000000,
+                 "volume_budget_bytes": 1000, "uuid": "1fd185da-c5bc-4712-b231-af1f7c679823"}
+        self.registry.write_text(json.dumps(dict(REGISTRY, volumes=[entry])))
+        now = dt.datetime.now(dt.timezone.utc)
+        event = {"cmd": "run", "dry_run": False, "ts": now.timestamp() - 5, "bytes_out": 600,
+                 "outcome": "partial", "root": "/Volumes/Example/archive", "volume_uuid": entry["uuid"]}
+        runs = self.dir / "runs.jsonl"
+        with patch.object(writewatch, "_open_sample", side_effect=lambda _: os.open(self.dir, os.O_RDONLY)), \
+                writewatch.Recorder(self.slots) as recorder:
+            recorder.start_sampling([entry])
+            for other, minimum, state, ambiguous in (
+                    (dict(event, outcome="ok"), 600, "UNVERIFIED", True),
+                    (event, 600, "UNVERIFIED", True),
+                    (dict(event, bytes_out=1100), 1100, "OVER_VOLUME", True),
+                    (dict(event, ts=event["ts"] - 1), 1200, "OVER_VOLUME", False),
+                    (dict(event, dry_run=True), 600, "OK", False)):
+                with self.subTest(other=other):
+                    runs.write_text(json.dumps(event) + "\n" + json.dumps(other) + "\n")
+                    recorder.heartbeat(now)
+                    result = self._census(1)
+                    self.assertEqual(result["state"], state)
+                    self.assertEqual(result["classes"][0]["volume"], minimum)
+                    self.assertIs(result["classes"][0]["archive_output"]["ambiguous_timestamp"], ambiguous)
+
+    def test_bounded_archive_output_cannot_hide_an_overage(self) -> None:
+        entry = {"id": "archive", "source": "archive-v2", "mount": "/Volumes/Example",
+                 "directory": "archive/v2", "owner": "archive", "budget_bytes": 10000000,
+                 "volume_budget_bytes": 1000, "uuid": "1fd185da-c5bc-4712-b231-af1f7c679823"}
+        self.registry.write_text(json.dumps(dict(REGISTRY, volumes=[entry])))
+        now = dt.datetime.now(dt.timezone.utc)
+        event = {"cmd": "run", "dry_run": False, "ts": now.timestamp() - 5, "bytes_out": 400,
+                 "root": "/Volumes/Example/archive", "volume_uuid": entry["uuid"]}
+        runs = self.dir / "runs.jsonl"
+        with patch.object(writewatch, "_open_sample", side_effect=lambda _: os.open(self.dir, os.O_RDONLY)), \
+                writewatch.Recorder(self.slots) as recorder:
+            recorder.start_sampling([entry])
+            # The one-hour query maps the producer clock interval [100, 200] to UTC.
+            def line(tick, size):
+                return json.dumps(dict(event, ts=now.timestamp() - (200 - tick) * 36,
+                                       bytes_out=size, padding="a" * 1000)) + "\n"
+
+            for first, middle, last_size, full_total, full_state, clipped_state in (
+                    (150, 90, 400, 2400, "OVER_VOLUME", "UNVERIFIED"),
+                    (80, 90, 400, 400, "OK", "UNVERIFIED"),
+                    (140, 150, 400, 2400, "OVER_VOLUME", "UNVERIFIED"),
+                    (140, 150, 1500, 3500, "OVER_VOLUME", "OVER_VOLUME")):
+                with self.subTest(first=first, middle=middle, last_size=last_size):
+                    tail = line(middle, 0) + line(190, last_size)
+                    runs.write_text(line(first, 2000) + tail)
+                    recorder.heartbeat(now)
+                    full = self._census(1)
+                    self.assertEqual(full["state"], full_state)
+                    self.assertEqual(full["classes"][0]["volume"], full_total)
+                    with patch.object(writewatch, "READ_BYTES", len(tail.encode()) + 5):
+                        clipped = self._census(1)
+                    self.assertEqual(clipped["state"], clipped_state)
+                    self.assertEqual(clipped["classes"][0]["volume"], last_size)
+                    self.assertTrue(clipped["classes"][0]["archive_output"]["tail_limited"])
+
+
+class SampleReceiptTest(CensusFixture):
+    def test_sampler_records_changes_without_recursing_or_following_links(self) -> None:
+        folder = self.dir / "leaf"
+        folder.mkdir()
+        (folder / "old").write_bytes(b"x")
+        (folder / "nested").mkdir()
+        (folder / "link").symlink_to(self.registry)
+        descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            before = writewatch._sample_files(descriptor)
+            (folder / "new").write_bytes(b"y" * 1024)
+            (folder / "nested" / "unobserved").write_bytes(b"z")
+            (folder / "old").unlink()
+            after = writewatch._sample_files(descriptor)
+            self.assertEqual(set(before), {"old"})
+            self.assertEqual(set(after), {"new"})
+            self.assertEqual(after["new"].st_size, 1024)
+            os.link(folder / "new", folder / "alias")
+            metrics = writewatch._private_sample(descriptor, writewatch._sample_files(descriptor))
+            self.assertEqual(metrics["unknown_files"], 2)
+            self.assertEqual(metrics["known_private_bytes"], 0)
+            with self.assertRaises(OverflowError):
+                writewatch._sample_files(descriptor, limit=1)
+        finally:
+            os.close(descriptor)
+
+    def test_sampled_scope_never_relabels_rows_from_another_mount(self) -> None:
+        declaration = {"id": "test-sample", "owner": "probe", "budget_bytes": 500,
+                       "mount": "/Volumes/Disk", "directory": "leaf",
+                       "uuid": "1fd185da-c5bc-4712-b231-af1f7c679823"}
+        self.registry.write_text(json.dumps(dict(REGISTRY, volumes=[declaration])))
+        when = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+        with writewatch.Recorder(self.slots) as recorder:
+            scope = writewatch.VolumeSampler([declaration])
+            recorder.volume_sampler = scope
+            with patch.object(writewatch, "_open_sample") as probe:
+                def opened(entry):
+                    return os.open(self.dir, os.O_RDONLY | os.O_DIRECTORY)
+                probe.side_effect = opened
+                scope.observe(recorder, when)
+                target = self.dir / "new"
+                target.write_bytes(b"y" * 8192)
+                scope.observe(recorder, when)
+                recorder.publish(when)
+                result = self._census()
+                self.assertEqual(result["volume_scope"]["state"], "SAMPLED")
+                self.assertEqual(result["over_budget"], ["test-sample"])
+                self.assertEqual(result["classes"][0]["volume"], target.stat().st_blocks * 512)
+                self.assertEqual(result["classes"][0]["bytes"],
+                                 sum(p.stat().st_blocks * 512 for p in self.dir.iterdir() if p.is_file()))
+                self.assertIn("VOLUME_SAMPLED", writewatch.coverage(self.slots, when)["gaps"])
+                slot = self.slots / "slot-0.tsv"
+                original = slot.read_bytes()
+                self.assertIn(b"/new", original)
+                inode = slot.stat().st_ino
+                slot.write_bytes(original.replace(b"/new", b"/bad"))
+                self.assertEqual(slot.stat().st_ino, inode)
+                self.assertEqual(self._census()["volume_scope"]["state"], "UNVERIFIED")
+                slot.write_bytes(original)
+                # A matching path is insufficient: a later deployment cannot adopt a prior generation.
+                replacement = writewatch.VolumeSampler([declaration])
+                recorder.volume_sampler = replacement
+                replacement.observe(recorder, when)
+                recorder.publish(when)
+                next_result = self._census()
+                self.assertGreater(next_result["undeclared_bytes"], 500)
+                self.assertEqual(next(row for row in next_result["classes"] if row["id"] == "test-sample")["volume"], 0)
+                recorder.volume_sampler = scope
+                probe.side_effect = OSError("wrong device")
+                changed = self._census()
+                self.assertEqual(changed["volume_scope"]["state"], "UNVERIFIED")
+                self.assertGreater(changed["undeclared_bytes"], 500)
+                scope.observe(recorder, when)
+                recorder.publish(when)
+                probe.side_effect = opened
+                self.assertEqual(self._census()["volume_scope"]["state"], "UNVERIFIED")
+                self.assertIn("VOLUME_UNAVAILABLE", writewatch.coverage(self.slots, when)["gaps"])
 
     def test_unsupported_registry_schema_is_refused(self) -> None:
         self.registry.write_text(json.dumps({"schema_version": "nope", "classes": []}), "utf-8")

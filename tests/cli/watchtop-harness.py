@@ -41,7 +41,7 @@ elif mode == "degraded-nonempty":
 else:
     raise SystemExit("unknown mode " + mode)
 
-setattr(ww, "observed_rows", lambda root, days, legacy=None: iter(rows))
+setattr(ww, "observed_rows", lambda root, days, legacy=None: ((*row, b"Created") for row in rows))
 setattr(ww, "coverage", lambda root, at: {
     "state": state, "omitted": 0, "evicted_bytes": 0, "gaps": [],
     "started": dt.datetime.fromtimestamp(started, dt.timezone.utc).isoformat(),

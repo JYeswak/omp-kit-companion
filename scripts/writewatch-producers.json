@@ -2,6 +2,8 @@
   "schema_version": "omp-kit.writewatch-producers.v1",
   "note": "Declared producer classes for the write census. Rules are ordered; the first match wins and ${HOME} is resolved at read time, so no rule names a machine. `declared: false` marks a residual class: it labels a path without claiming an owner, so the path's bytes still count against `undeclared_budget_bytes`. Without that, a `${HOME}/` catch-all would silence the undeclared verdict on every live run and the safety net would never fire. `budget_bytes` bounds bytes HELD at the last event and `volume_budget_bytes` bounds write VOLUME (every observed write, so a rewritten file counts each time); a class that rewrites one small file thousands of times trips the second and not the first. A path matching no rule is UNDECLARED and reported with its bytes. A breached budget is FLAGGED, never deleted: reclaim is the storage controller's job.",
   "window_hours": 24,
+  "volumes": [],
+  "volume_policy": "Host-specific declarations live in fleet-watch.json under writewatchVolumes. Each has a unique id, owner, positive budget_bytes, APFS mount (/Volumes/name), uuid and nonempty relative directory. Only immediate regular-file changes are sampled; not recursive or a write-byte counter. No deletion authority.",
   "undeclared_budget_bytes": 21474836480,
   "classes": [
     {
