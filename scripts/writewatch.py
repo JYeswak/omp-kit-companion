@@ -14,15 +14,18 @@ import argparse
 from collections.abc import Iterator, Sequence
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import select
 import stat
+import struct
 import sys
 import time
 from typing import BinaryIO
+import uuid
 
 from kitlib_run import run as bounded_run  # type: ignore[reportMissingImports]  # noqa: E402
 
@@ -125,6 +128,123 @@ def account_drops(recorder: Recorder, result: object) -> None:
         recorder.gaps.add("SINK_ERROR")
 
 
+def _open_sample(entry: dict) -> int:
+    """Pin the named mount before descent. Never fall back to a directory under /Volumes."""
+    import ctypes
+
+    mount = entry["mount"]
+    if sys.platform != "darwin" or not os.path.ismount(mount):
+        raise OSError("VOLUME_NOT_MOUNTED")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(mount, flags)
+    try:
+        device = os.fstat(fd).st_dev
+        # Darwin attr.h: ATTR_VOL_INFO | ATTR_VOL_UUID; 4-byte length then uuid_t.
+        request = (ctypes.c_uint32 * 6)(5, 0, 0x80040000, 0, 0, 0)
+        payload = ctypes.create_string_buffer(20)
+        if (ctypes.CDLL(None).fgetattrlist(fd, request, payload, len(payload), 0) != 0
+                or payload.raw[4:] != uuid.UUID(entry["uuid"]).bytes
+                or device == os.stat("/Volumes").st_dev):
+            raise OSError("VOLUME_IDENTITY_MISMATCH")
+        for component in entry["directory"].split("/"):
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            if os.fstat(fd).st_dev != device:
+                raise OSError("VOLUME_CROSSED_MOUNT")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _sample_files(fd: int, limit: int = 512) -> dict[str, os.stat_result]:
+    files = {}
+    with os.scandir(fd) as entries:
+        for index, item in enumerate(entries):
+            if index >= limit:
+                raise OverflowError("VOLUME_DIRECTORY_LIMIT")
+            if item.is_file(follow_symlinks=False):
+                files[item.name] = item.stat(follow_symlinks=False)
+    return files
+
+
+def _private_sample(fd: int, files: dict[str, os.stat_result]) -> dict:
+    """Snapshot only. Never infer exclusive or reclaimable bytes from st_blocks."""
+    result = {"allocated_bytes": sum(s.st_blocks * 512 for s in files.values()),
+              "known_private_bytes": 0, "unknown_files": len(files)}
+    if sys.platform != "darwin" or not files:
+        return result
+    import ctypes
+
+    # Darwin attr.h: returned bitmap, file ID, link count, extended private size.
+    # getattrlistat pins the directory; FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED.
+    query = ctypes.CDLL(None).getattrlistat
+    request = (ctypes.c_uint32 * 6)(5, 0x82000000, 0, 0, 1, 8)
+    response = struct.Struct("=6IQIq")
+    buf = ctypes.create_string_buffer(response.size)
+    for name, item in files.items():
+        if item.st_nlink != 1 or query(fd, os.fsencode(name), request, buf, len(buf), 0x21):
+            continue
+        length, common, _, _, filebits, ext, inode, links, private = response.unpack(buf.raw)
+        if (length == len(buf) and common & 0x02000000 and filebits & 1 and ext & 8
+                and links == 1 and inode == item.st_ino and private >= 0):
+            result["known_private_bytes"] += private
+            result["unknown_files"] -= 1
+    return result
+
+
+def _scope_id(entries: list[dict]) -> str:
+    return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+
+
+class VolumeSampler:
+    """Sample bounded leaf directories; even a successful sample misses transient writes."""
+
+    def __init__(self, entries: list[dict]) -> None:
+        self.entries = entries
+        self.previous: dict[str, dict[str, os.stat_result]] = {}
+        self.generation = uuid.uuid4().hex
+        self.receipt = {"registry": _scope_id(entries), "generation": self.generation,
+                        "monitor": "directory-sample", "roots": {}, "snapshots": {}}
+
+    def observe(self, recorder: Recorder, now: dt.datetime) -> None:
+        recorder.gaps.add("VOLUME_SAMPLED")
+        roots = self.receipt["roots"]
+        for entry in self.entries:
+            key = entry["id"]
+            try:
+                fd = _open_sample(entry)
+                try:
+                    info = os.fstat(fd)
+                    identity = [info.st_dev, info.st_ino]
+                    if key in roots and roots[key] != identity:
+                        raise OSError("VOLUME_REPLACED")
+                    files = _sample_files(fd)
+                    self.receipt["snapshots"][key] = _private_sample(fd, files)
+                finally:
+                    os.close(fd)
+            except (OSError, OverflowError):
+                recorder.gaps.add("VOLUME_UNAVAILABLE")
+                self.receipt["snapshots"].pop(key, None)
+                roots[key] = None  # Latch the loss until a fresh session, even if the disk returns.
+                continue
+            roots[key] = identity
+            prior = self.previous.get(key)
+            self.previous[key] = files
+            if prior is None:
+                continue
+            base = Path(entry["mount"]) / entry["directory"]
+            for name, current in files.items():
+                old = prior.get(name)
+                if old and (old.st_ino, old.st_ctime_ns, old.st_size, old.st_blocks) == (
+                        current.st_ino, current.st_ctime_ns, current.st_size, current.st_blocks):
+                    continue
+                recorder.sample(base / name, current.st_blocks * 512, self.generation, now)
+            for name in prior.keys() - files.keys():
+                recorder.sample(base / name, -1, self.generation, now)
+
+
 class Session:
     """One bounded collection session over fswatch, run through kitlib_run.run.
 
@@ -135,13 +255,14 @@ class Session:
 
     def __init__(self, root: Path, *, fswatch: str = FSWATCH, roots: Sequence[str] = ROOTS,
                  budget: float = SESSION_S, grace: float = CHILD_GRACE_S,
-                 sink_queue_bytes: int | None = None) -> None:
+                 sink_queue_bytes: int | None = None, volumes: Sequence[dict] = ()) -> None:
         self.root = root
         self.fswatch = fswatch
         self.roots = list(roots)
         self.budget = budget
         self.grace = grace
         self.sink_queue_bytes = sink_queue_bytes
+        self.volumes = volumes
 
     def argv(self) -> list[str]:
         # Flags first: the Linux event root is "-", which would read as a flag anywhere later.
@@ -149,12 +270,13 @@ class Session:
         # never complete a record (FRAMING1). -x prints the event flags; fswatch 1.22 has no
         # --print-flags and rejects the whole invocation with it.
         return [self.fswatch, "-0", "--allow-overflow", "-x", "--event-flag-separator=,",
-                *self.roots, "-"]
+                *(["--fire-idle-event"] if self.volumes else []), *self.roots, "-"]
 
     def run(self) -> int:
         self.root = _own_root(self.root)
         with Recorder(self.root) as recorder:
-            recorder.publish(_utc())
+            recorder.start_sampling(self.volumes)
+            recorder.heartbeat(_utc())
             pending = b""
             last = _utc()
 
@@ -181,7 +303,7 @@ class Session:
                         recorder.record(frame, _utc())
                 now = _utc()
                 if (now - last).total_seconds() >= HEARTBEAT_S:
-                    recorder.publish(now)
+                    recorder.heartbeat(now)
                     last = now
 
             try:
@@ -204,7 +326,7 @@ class Session:
                     # never a quiet loss (the writer was killed mid-write: the case that matters).
                     recorder.unterminated(len(pending))
             finally:
-                recorder.publish(_utc(), alive=False)
+                recorder.heartbeat(_utc(), alive=False)
         # A planned budget end is a clean session, not a failure; an early exit is not.
         return 0 if result.rc in (0, 128 + 15, 143) or result.timed_out else 1
 
@@ -223,6 +345,8 @@ class Recorder:
         self.started: str | None = None
         self.slot = self.size = self.inode = 0
         self.extents: list[tuple[int, int] | None] = [None] * slots
+        self.volume_sampler: VolumeSampler | None = None
+        self.slot_hashes = {}
 
     def __enter__(self) -> Recorder:
         self.root = _own_root(self.root)
@@ -287,6 +411,7 @@ class Recorder:
                 # Also during restart: an older receipt may still look fresh.
                 self.publish(now)
             os.ftruncate(self.wire, 0)
+            self.slot_hashes.pop(self.slot, None)
             self.evicted_bytes += self.size
             self.size = 0
 
@@ -308,7 +433,18 @@ class Recorder:
     def fits(self, size: int) -> bool:
         return self.size + size <= self.slot_limit
 
+    def start_sampling(self, entries: Sequence[dict]) -> None:
+        if entries:
+            self.volume_sampler = VolumeSampler(list(entries))
+
+    def heartbeat(self, now: dt.datetime, alive: bool = True) -> None:
+        if self.volume_sampler:
+            self.volume_sampler.observe(self, now)
+        self.publish(now, alive)
+
     def record(self, record: bytes, now: dt.datetime) -> None:
+        if record.endswith(b" NoOp"):
+            return
         self.seen += 1
         path, sep, flags = record.rpartition(b" ")
         tokens = set(flags.split(b","))
@@ -338,7 +474,23 @@ class Recorder:
             size = -1
             if b"Removed" not in tokens:
                 self.gaps.add("ALLOCATION_UNKNOWN")
-        clock = now.astimezone().replace(tzinfo=None).isoformat(timespec="seconds").encode()
+        self._append(now, size, flags, path)
+
+    def sample(self, path: Path, size: int, generation: str, now: dt.datetime) -> None:
+        self.seen += 1
+        try:
+            encoded = str(path).encode("utf-8")
+        except UnicodeEncodeError:
+            self._omit("AMBIGUOUS_PATH")
+            return
+        if any(c in encoded for c in (b"\r", b"\n", b"\t")):
+            self._omit("AMBIGUOUS_PATH")
+            return
+        self._append(now, size, b"Sample:" + generation.encode(), encoded)
+
+    def _append(self, now: dt.datetime, size: int, flags: bytes, path: bytes) -> None:
+        clock = (now.isoformat(timespec="microseconds") if flags.startswith(b"Sample:")
+                 else now.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")).encode()
         row = b"\t".join((clock, str(size).encode(), flags, path)) + b"\n"
         if len(row) > self.slot_limit:
             self._omit("RECORD_OVER_CAP")
@@ -348,8 +500,31 @@ class Recorder:
         if os.write(self.wire, row) != len(row):
             os.ftruncate(self.wire, self.size)
             raise OSError("WRITEWATCH_SHORT_WRITE")
+        if self.slot in self.slot_hashes:
+            self.slot_hashes[self.slot].update(row)
         self.size += len(row)
         self.recorded += 1
+
+    def _seal_slots(self) -> dict:
+        # A ring slot can be truncated and regrown on the same inode. Hash existing bytes
+        # once on enrollment, then extend the digest on append and discard it on rotation.
+        for i, extent in enumerate(self.extents):
+            if extent is None or i in self.slot_hashes:
+                continue
+            fd = _file(self.directory, _slot(i), os.O_RDONLY)
+            try:
+                digest = hashlib.sha256()
+                remaining = extent[1]
+                while remaining:
+                    chunk = os.read(fd, min(CHUNK, remaining))
+                    if not chunk:
+                        raise OSError("WRITEWATCH_SLOT_SHORT_READ")
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+                self.slot_hashes[i] = digest
+            finally:
+                os.close(fd)
+        return {str(i): h.hexdigest() for i, h in self.slot_hashes.items()}
 
     def publish(self, now: dt.datetime, alive: bool = True) -> None:
         at = now.isoformat(timespec="seconds")
@@ -363,6 +538,9 @@ class Recorder:
                    "active_slot": self.slot, "slot_extents": self.extents,
                    "seen": self.seen, "recorded": self.recorded, "omitted": self.omitted,
                    "evicted_bytes": self.evicted_bytes, "gaps": sorted(self.gaps), "writer_identity": "UNKNOWN"}
+        if self.volume_sampler:
+            receipt["volume_scope"] = self.volume_sampler.receipt
+            receipt["slot_sha256"] = self._seal_slots()
         _replace(self.directory, (json.dumps(receipt, separators=(",", ":")) + "\n").encode())
 
 
@@ -526,7 +704,7 @@ def bounded_top(hours: float, depth: int, root: Path | None = None, legacy: Path
     held: dict[str, tuple[float, int]] = {}
     rows = 0
     future = 0
-    for when, size, path in observed_rows(root, max(1, int(hours // 24) + 1), legacy):
+    for when, size, path, _ in observed_rows(root, max(1, int(hours // 24) + 1), legacy):
         rows += 1
         # The emitter strips the zone, so a consumer in another offset reads the same row as hours in the
         # future and `now - when` is negative - which a window check happily includes (AmberHeron #149768
@@ -650,7 +828,26 @@ REGISTRY_SCHEMA = "omp-kit.writewatch-producers.v1"
 DEFAULT_REGISTRY = Path(__file__).resolve().parent / "writewatch-producers.json"
 
 
-def observed_rows(root: Path, days: int, legacy: Path | None = None) -> Iterator[tuple[float, int, str]]:
+def _read_observations(name: Path, proof: dict | None) -> bytes:
+    if proof is None:
+        with name.open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - READ_BYTES))
+            return stream.read(READ_BYTES)
+    expected = proof.pop(name.name, None)
+    if expected is None:
+        return b""  # Created after the sampled heartbeat.
+    inode, size, digest = expected
+    with name.open("rb") as stream:
+        if os.fstat(stream.fileno()).st_ino != inode or not 0 <= size <= READ_BYTES:
+            raise ValueError("WRITEWATCH_SLOT_REPLACED")
+        data = stream.read(size)
+    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("WRITEWATCH_SLOT_REUSED")
+    return data
+
+
+def observed_rows(root: Path, days: int, legacy: Path | None = None,
+                  proof: dict | None = None) -> Iterator[tuple[float, int, str, bytes]]:
     """Parsed (epoch, size, path) rows across the bounded slots and the legacy daily TSVs.
 
     Rows carry no ordering guarantee - the observer's slots are read by index while it rotates
@@ -681,24 +878,26 @@ def observed_rows(root: Path, days: int, legacy: Path | None = None) -> Iterator
         except OSError:
             continue
     for name in names:
+        yield from _parse_observations(name, name.parent == root, proof)
+
+
+def _parse_observations(name: Path, bounded: bool, proof: dict | None) -> Iterator[tuple[float, int, str, bytes]]:
+    try:
+        data = _read_observations(name, proof if bounded else None)
+    except (OSError, ValueError):
+        if proof is not None:
+            proof["invalid"] = True
+        return
+    for row in data.splitlines():
         try:
-            total = name.stat().st_size
-            with name.open("rb") as stream:
-                stream.seek(max(0, total - READ_BYTES))
-                data = stream.read(READ_BYTES)
-        except OSError:
-            continue
-        for row in data.splitlines():
-            fields = row.split(b"\t", 3)
-            if len(fields) != 4:
-                continue
-            try:
-                when = dt.datetime.fromisoformat(fields[0].decode()).timestamp()
-                size = int(fields[1])
-                path = fields[3].decode("utf-8", "backslashreplace")
-            except (ValueError, UnicodeDecodeError):
-                continue
-            yield when, size, path
+            clock, size, flags, raw_path = row.split(b"\t", 3)
+            when = dt.datetime.fromisoformat(clock.decode()).timestamp()
+            path = raw_path.decode("utf-8", "backslashreplace")
+            # Legacy data cannot attest to an enrolled slot's generation.
+            yield when, int(size), path, flags if bounded else b""
+        except (ValueError, OSError, OverflowError):
+            if bounded and proof is not None:
+                proof["invalid"] = True
 
 
 def load_registry(path: Path) -> dict:
@@ -708,7 +907,145 @@ def load_registry(path: Path) -> dict:
         raise ValueError("REGISTRY_SCHEMA_UNSUPPORTED")
     if not isinstance(value.get("classes"), list):
         raise ValueError("REGISTRY_CLASSES_MISSING")
+    entries = value.get("volumes", [])
+    if path == DEFAULT_REGISTRY:
+        config = Path(os.environ.get("OMP_KIT_FLEET_WATCH_CONFIG") or Path.home() / ".config/omp-kit/fleet-watch.json")
+        try:
+            fleet = json.loads(config.read_text("utf-8"))
+        except FileNotFoundError:
+            fleet = {}
+        if not isinstance(fleet, dict):
+            raise ValueError("WRITEWATCH_CONFIG_INVALID")
+        entries = fleet.get("writewatchVolumes", entries)
+    _validate_volumes(entries, {entry["id"] for entry in value["classes"]})
+    value["volumes"] = entries
     return value
+
+
+def _validate_volumes(entries: list, ids: set[str]) -> None:
+    # The fixed 4 KiB heartbeat holds eight slot hashes plus two copies of each root ID.
+    if not isinstance(entries, list) or len(entries) > 6:
+        raise ValueError("REGISTRY_VOLUME_LIMIT")
+    roots = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or any(not isinstance(entry.get(k), str) or not entry[k].strip()
+                for k in ("id", "owner", "mount", "directory", "uuid")):
+            raise ValueError("REGISTRY_VOLUME_INVALID")
+        mount, directory = entry["mount"], entry["directory"]
+        if (not re.fullmatch(r"/Volumes/[^/\x00-\x1f]+", mount) or mount.split("/")[-1] in (".", "..")
+                or any(part in ("", ".", "..") for part in directory.split("/"))
+                or any(ord(ch) < 32 for ch in directory)
+                or not re.fullmatch("[a-z0-9-]{1,48}", entry["id"]) or entry["id"] in ids
+                or (mount, directory) in roots or not uuid.UUID(entry["uuid"]).int
+                or type(entry.get("budget_bytes")) is not int or entry["budget_bytes"] <= 0
+                or entry.get("source", "directory") not in ("directory", "archive-v2")
+                or (entry.get("source") == "archive-v2" and Path(directory).name != "v2")
+                or set(entry) - {"mount", "directory", "uuid", "id", "owner", "budget_bytes", "source",
+                                 "volume_budget_bytes"}
+                or ("volume_budget_bytes" in entry and (type(entry["volume_budget_bytes"]) is not int
+                                                       or entry["volume_budget_bytes"] <= 0))):
+            raise ValueError("REGISTRY_VOLUME_INVALID")
+        ids.add(entry["id"])
+        roots.add((mount, directory))
+
+
+def _volume_scope(root: Path, entries: list[dict]) -> dict:
+    if not entries:
+        return {"state": "NOT_ENROLLED"}
+    status = coverage(root, _utc())
+    scope = status.get("volume_scope")
+    unknown = {"state": "UNVERIFIED"}
+    if (status["state"] not in ("ADVISORY", "DEGRADED") or not isinstance(scope, dict)
+            or scope.get("registry") != _scope_id(entries) or scope.get("monitor") != "directory-sample"
+            or not isinstance(scope.get("roots"), dict)
+            or set(scope["roots"]) != {e["id"] for e in entries}
+            or not isinstance(scope.get("generation"), str)
+            or not re.fullmatch("[a-f0-9]{32}", scope["generation"])):
+        return unknown
+    for entry in entries:
+        try:
+            fd = _open_sample(entry)
+            try:
+                info = os.fstat(fd)
+                if scope["roots"].get(entry["id"]) != [info.st_dev, info.st_ino]:
+                    return unknown
+            finally:
+                os.close(fd)
+        except OSError:
+            return unknown
+    snapshots = scope.get("snapshots")
+    if (not isinstance(snapshots, dict) or snapshots.keys() != scope["roots"].keys()
+            or any(not isinstance(item, dict) or any(type(item.get(k)) is not int or item[k] < 0
+                   for k in ("allocated_bytes", "known_private_bytes", "unknown_files"))
+                   for item in snapshots.values())):
+        return unknown
+    digests = status.get("slot_sha256")
+    if not isinstance(digests, dict):
+        return unknown
+    slots = {_slot(i): (*extent, digests.get(str(i))) for i, extent in enumerate(status["slot_extents"])
+             if extent is not None}
+    return {"state": "SAMPLED", "generation": scope["generation"], "snapshots": snapshots,
+            "slots": slots}
+
+
+def _read_archive_tail(entry: dict) -> tuple[list[bytes], bool]:
+    directory = _open_sample(entry)
+    try:
+        fd = os.open("runs.jsonl", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    finally:
+        os.close(directory)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("INVALID_RUN_FILE")
+        offset = max(0, info.st_size - READ_BYTES)
+        data = os.pread(fd, info.st_size - offset, offset)
+        if len(data) != info.st_size - offset or not data.endswith(b"\n"):
+            raise ValueError("INCOMPLETE_RUN_FILE")
+    finally:
+        os.close(fd)
+    records = data.splitlines()
+    if offset:
+        del records[:1]  # The first line may be partial.
+    return records, bool(offset)
+
+
+def _archive_runs(entry: dict, records: list[bytes]) -> Iterator[tuple[float, int]]:
+    parent = str(Path(entry["mount"], entry["directory"]).parent)
+    volume = entry["uuid"].lower()
+    for line in records:
+        row = json.loads(line)
+        if not isinstance(row, dict):
+            raise ValueError("INVALID_RUN")
+        if row.get("cmd") != "run" or row.get("dry_run") is not False:
+            continue
+        if (row.get("root") != parent or not isinstance(row.get("volume_uuid"), str)
+                or row["volume_uuid"].lower() != volume):
+            continue
+        at = row.get("ts")
+        if type(at) not in (int, float) or not 0 < at < float("inf"):
+            raise ValueError("INVALID_RUN_TIME")
+        yield at, row.get("bytes_out")
+
+
+def _archive_output(entry: dict, start: float, now: float) -> dict:
+    """The archive producer measures nested segment output. Never add it to path-size samples."""
+    records, limited = _read_archive_tail(entry)
+    runs = {}
+    ambiguous = False
+    for at, size in _archive_runs(entry, records):
+        if not start <= at <= now:
+            continue
+        if type(size) is not int or size < 0:
+            raise ValueError("INVALID_OUTPUT_BYTES")
+        # The ledger has no stable run ID. Even identical rows can be distinct runs.
+        # Count only the largest proven output at a repeated tick and withhold clearance.
+        if at in runs:
+            ambiguous = True
+            size = max(size, runs[at])
+        runs[at] = size
+    return {"runs": len(runs), "bytes_out": sum(runs.values()), "tail_limited": limited,
+            "ambiguous_timestamp": ambiguous}
 
 
 def _resolved(rule: str) -> str:
@@ -725,30 +1062,63 @@ def classify(path: str, classes: list) -> dict | None:
     return None
 
 
-def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Path | None = None) -> int:
-    registry = load_registry(registry_path)
-    classes = registry["classes"]
-    window = hours * 3600
-    now = time.time()
+def _window(rows: Iterator[tuple[float, int, str, bytes]], since: float, generation: str | None) -> tuple:
+    tag = b"Sample:" + generation.encode() if generation else None
+    sampled: dict[str, int] = {}
     held: dict[str, tuple[float, int]] = {}
     volume: dict[str, int] = {}
     events = 0
     first = last = None
-    for when, size, path in observed_rows(root, int(hours // 24) + 2, legacy):
-        if now - when > window:
+    for when, size, path, flags in rows:
+        if when < since:
             continue
         events += 1
         # Greatest timestamp wins: the reader iterates slots by index and day-files ascending,
         # so "last row seen" is not "last written" (WRITECENSUS1 review F1).
         if path not in held or when > held[path][0]:
             held[path] = (when, size)
+        if flags == tag:
+            sampled[path] = sampled.get(path, 0) + max(0, size)
         volume[path] = volume.get(path, 0) + max(0, size)
         first = when if first is None or when < first else first
         last = when if last is None or when > last else last
-    by_class: dict[str, dict] = {}
+    return held, volume, sampled, events, first, last
+
+
+def _volume_classes(entries: list[dict], scope: dict, start: float, now: float) -> dict:
+    by_class = {}
+    for entry in entries:
+        key = entry["id"]
+        row = {"id": key, "owner": entry["owner"], "lifecycle": None,
+               "budget_bytes": entry["budget_bytes"], "counts_as_undeclared": False,
+               "volume_budget_bytes": entry.get("volume_budget_bytes"),
+               "bytes": scope["snapshots"][key]["allocated_bytes"], "volume": 0, "paths": 0}
+        if entry.get("source") == "archive-v2":
+            try:
+                output = _archive_output(entry, start, now)
+                row["volume"] = output["bytes_out"]
+            except (OSError, ValueError, RecursionError):
+                output = None
+            row["archive_output"] = output
+            # Neither append order nor run identity follows from wall-clock time.
+            if output is None or output["tail_limited"] or output["ambiguous_timestamp"]:
+                row["archive_unverified"] = True
+                scope["archive_output"] = "UNVERIFIED"
+            row["sampled_volume"] = 0
+        by_class[key] = row
+    return by_class
+
+
+def _classify_window(registry: dict, held: dict, volume: dict, sampled: dict, by_class: dict) -> tuple:
+    directories = {os.path.join(e["mount"], e["directory"]): by_class[e["id"]]
+                   for e in registry["volumes"] if e["id"] in by_class}
     undeclared_bytes, undeclared_paths = 0, 0
     for path, (_when, size) in held.items():
-        entry = classify(path, classes)
+        if path in sampled and (external := directories.get(os.path.dirname(path))):
+            external["sampled_volume" if "archive_output" in external else "volume"] += sampled[path]
+            external["paths"] += 1
+            continue
+        entry = classify(path, registry["classes"])
         # A residual class labels a path without claiming an owner (`declared: false`), so its
         # bytes still count as undeclared; otherwise a `${HOME}/` catch-all would silence the
         # verdict on every live run (WRITECENSUS1 review F4).
@@ -764,11 +1134,31 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
                                         "counts_as_undeclared": not silences,
                                         "bytes": 0, "volume": 0, "paths": 0})
         row["bytes"] += max(0, size)
-        row["volume"] += volume.get(path, 0)
+        row["volume"] += volume[path]
         row["paths"] += 1
         if not silences:
             undeclared_bytes += max(0, size)
             undeclared_paths += 1
+    return undeclared_bytes, undeclared_paths
+
+
+def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Path | None = None) -> dict:
+    registry = load_registry(registry_path)
+    entries = registry["volumes"]
+    scope = _volume_scope(root, entries)
+    now = time.time()
+    start = now - hours * 3600
+    proof = scope.pop("slots", None)
+    observations = observed_rows(root, int(hours // 24) + 2, legacy, proof)
+    held, volume, sampled, events, first, last = _window(observations, start, scope.get("generation"))
+    by_class = {}
+    if scope["state"] == "SAMPLED":
+        by_class = _volume_classes(entries, scope, start, now)
+        if proof or scope["generation"] != _volume_scope(root, entries).get("generation"):
+            scope = {"state": "UNVERIFIED"}
+            by_class.clear()
+            sampled.clear()
+    undeclared_bytes, undeclared_paths = _classify_window(registry, held, volume, sampled, by_class)
     budget = int(registry.get("undeclared_budget_bytes") or 0)
     over = [row["id"] for row in by_class.values()
             if row["budget_bytes"] and row["bytes"] > row["budget_bytes"]]
@@ -776,10 +1166,12 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
                    if row["volume_budget_bytes"] and row["volume"] > row["volume_budget_bytes"]]
     state = ("UNDECLARED" if undeclared_bytes > budget else
              "OVER_BUDGET" if over else
-             "OVER_VOLUME" if over_volume else "OK")
+             "OVER_VOLUME" if over_volume else
+             "UNVERIFIED" if "UNVERIFIED" in (scope["state"], scope.get("archive_output")) else "OK")
     rows = sorted(by_class.values(), key=lambda item: -item["bytes"])
     result = {
         "schema_version": "omp-kit.write-census.v1",
+        "volume_scope": scope,
         "window_hours": hours, "events": events, "distinct_paths": len(held),
         # The read is bounded to each file's tail, so the covered span is what the verdict
         # actually rests on and is reported rather than assumed (WRITECENSUS1 review F3).
@@ -805,11 +1197,13 @@ def print_census(result: dict) -> None:
         end = dt.datetime.fromtimestamp(result["covered_to"], dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
         print(f"covered {start}..{end} ({result['covered_hours']:g} h of the window actually read; "
               f"each file's last {READ_BYTES // 1024**2} MiB only)")
-    print(f"{'class':<20}{'owner':<24}{'held':>10}{'written':>12}{'paths':>8}  budget  status")
+    print(f"external directories: {result['volume_scope']['state']} (direct files only; unenrolled volumes excluded)")
+    print(f"{'class':<20}{'owner':<24}{'held':>10}{'observed':>12}{'paths':>8}  budget  status")
     for row in result["classes"]:
         budget = "--" if not row["budget_bytes"] else f"{row['budget_bytes'] / 1e9:.1f}G"
         status = ("OVER" if row["id"] in result["over_budget"] else
                   "CHURN" if row["id"] in result.get("over_volume", []) else
+                  "UNVERIFIED" if row.get("archive_unverified") else
                   "UNDECL" if row.get("counts_as_undeclared") else "ok")
         print(f"{row['id']:<20}{(row['owner'] or 'undeclared'):<24}"
               f"{row['bytes'] / 1e9:>8.3f}GB{row['volume'] / 1e9:>10.3f}GB{row['paths']:>8}  {budget:>6}  {status}")
@@ -820,9 +1214,12 @@ def print_census(result: dict) -> None:
     print("top paths held at their last event:")
     for item in result["top"][:10]:
         print(f"{item['bytes'] / 1e9:>10.3f} GB held   {item['path']}")
-    print("top paths by write volume (every observed write; a rewritten file counts each time):")
+    for row in result["classes"]:
+        if "archive_output" in row:
+            print(f"{row['id']} archive producer output: {row['archive_output'] or 'UNVERIFIED'}")
+    print("top paths by summed observations (not actual bytes written):")
     for item in result.get("top_volume", [])[:10]:
-        print(f"{item['bytes'] / 1e9:>10.3f} GB written {item['path']}")
+        print(f"{item['bytes'] / 1e9:>10.3f} GB observed {item['path']}")
     print(f"state: {result['state']}")
 
 
@@ -850,7 +1247,8 @@ def main() -> int:
     parser.add_argument("--state", type=Path, default=state / "writewatch" / "bounded-v1")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("record", help="Read NUL-delimited flagged fswatch events from stdin")
-    serve = commands.add_parser("run", help="Collect one bounded session from fswatch over the legacy roots")
+    serve = commands.add_parser("run", help="Collect local events and sample enrolled external directories")
+    serve.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     serve.add_argument("--fswatch", default=FSWATCH, help="fswatch executable kitlib supervises")
     serve.add_argument("--root", action="append", dest="roots", default=[], help="A watched root (repeatable)")
     serve.add_argument("--budget", type=float, default=SESSION_S, help="Seconds before this session ends")
@@ -896,7 +1294,7 @@ def main() -> int:
             print(json.dumps(result, separators=(",", ":")))
         else:
             print_census(result)
-        return {"OK": 0, "UNDECLARED": 3, "OVER_BUDGET": 4, "OVER_VOLUME": 4}[result["state"]]
+        return {"OK": 0, "UNVERIFIED": 2, "UNDECLARED": 3, "OVER_BUDGET": 4, "OVER_VOLUME": 4}[result["state"]]
     if args.command in ("top", "tail", "grep"):
         if args.command == "top":
             return bounded_top(args.hours, max(1, args.depth), args.state, args.state.parent)
@@ -916,7 +1314,8 @@ def main() -> int:
         if args.command == "run":
             return Session(args.state, fswatch=args.fswatch, roots=args.roots or ROOTS,
                            budget=max(0.5, args.budget), grace=max(0.05, args.grace),
-                           sink_queue_bytes=args.sink_queue_bytes).run()
+                           sink_queue_bytes=args.sink_queue_bytes,
+                           volumes=[] if args.roots else load_registry(args.registry)["volumes"]).run()
         run(args.state, sys.stdin.buffer)
     except (OSError, ValueError) as error:
         print(f"writewatch: {error}", file=sys.stderr)
