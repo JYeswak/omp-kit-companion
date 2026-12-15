@@ -107,6 +107,38 @@ export function localScratchRoot(preferred: string): { root: string; basis: stri
 	return { root: preferred, basis: "no-local-root=copy-hostile" };
 }
 
+/** The integrations guard refuses a work dir under /tmp or /private/tmp on darwin; the chooser never selects one. */
+function forbiddenIntegrationsRoot(root: string): boolean {
+	return root === "/tmp" || root.startsWith("/tmp/") || root === "/private/tmp" || root.startsWith("/private/tmp/");
+}
+
+/**
+ * INTEGNFS1 (ompkit-75xse): the `test --integrations` work root. runIntegrations refuses a work dir
+ * under /tmp, but localScratchRoot can land there when the preferred root is copy-hostile (the ovnfs
+ * mount). Pick a copy-friendly local root the guard accepts, and when none exists return the cause
+ * and the remedy instead of a /tmp message the operator cannot act on.
+ */
+export function integrationsWorkRoot(
+	preferred: string,
+	opts: { fallbacks?: readonly string[]; hostile?: (root: string) => boolean } = {},
+): { root: string; basis: string } | { refusal: string } {
+	const hostile = opts.hostile ?? copyHostile;
+	if (!forbiddenIntegrationsRoot(preferred) && !hostile(preferred)) return { root: preferred, basis: "preferred=copy-ok" };
+	for (const candidate of opts.fallbacks ?? ["/var/tmp"]) {
+		if (forbiddenIntegrationsRoot(candidate)) continue;
+		let isDir = false;
+		try { isDir = statSync(candidate).isDirectory(); } catch { isDir = false; }
+		if (isDir && !hostile(candidate)) return { root: candidate, basis: `moved-off-copy-hostile=${candidate}` };
+	}
+	const why = forbiddenIntegrationsRoot(preferred)
+		? `${preferred} is inside /tmp, which the integrations guard refuses`
+		: `${preferred} is copy-hostile (a directory copy fails with ENOTSUP, as on the ovnfs mount)`;
+	return {
+		refusal: `the preferred scratch root ${why} and no copy-friendly local root outside /tmp is available; `
+			+ "set TMPDIR to a local directory, or set OMP_KIT_TEST_WORK_ROOT to an owned directory under the case workspace on local disk",
+	};
+}
+
 /** Default root lookup; creating a child in it still requires ownedTmp. */
 export { ownedTmpRoot };
 
