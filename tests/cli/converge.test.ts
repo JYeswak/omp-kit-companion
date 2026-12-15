@@ -122,6 +122,53 @@ for (const staged of [false, true]) test(staged ? "T4 staged overlap refuses wit
 	const before = state(w.a); const r = await apply(w);
 	expect(r.state).toBe("REFUSED"); expect(r.conflicts).toContainEqual({ path: "f1", kind: staged ? "STAGED_OVERLAP" : "DIRTY_OVERLAP" }); expect(state(w.a)).toEqual(before); expect(read(w.a, "f1")).toBe(staged ? "f1 v0\n" : "peer\n");
 });
+
+// CONVERGEDIRTY1: the owner-resolution flags cover a dirty overlap, which otherwise has no remedy at all - the
+// worktree bytes match neither side, so no owner decision could clear a shared checkout that holds one.
+// The fast-forward shape is the common one: a seat is behind origin with one unrelated file edited.
+test("T3b fast-forward dirty overlap: an owner theirs decision takes origin's bytes instead of refusing", async () => {
+	const w = world(); remote(w, "f1", "remote\n"); put(w.a, "f1", "peer\n");
+	const r = await apply(w, { resolutions: { f1: "theirs" } });
+	expect(r.state).toBe("FAST_FORWARD");
+	expect(r.resolutions).toEqual({ f1: "theirs" });
+	// The commit carries origin's side, and so does the worktree the owner chose to overwrite.
+	expect(git(w.a, "show", "HEAD:f1")).toBe("remote");
+	expect(read(w.a, "f1")).toBe("remote\n");
+	expect(git(w.a, "diff", "--name-only", "--", "f1")).toBe("");
+	expect(r.worktree_written).toBe(1);
+});
+test("T3c fast-forward dirty overlap: an owner ours decision keeps the local bytes and still lands origin's change", async () => {
+	const w = world(); remote(w, "f1", "remote\n"); put(w.a, "f1", "peer\n");
+	const r = await apply(w, { resolutions: { f1: "ours" } });
+	expect(r.state).toBe("FAST_FORWARD");
+	expect(r.resolutions).toEqual({ f1: "ours" });
+	// Origin's change is what lands; the decision is that the uncommitted bytes survive as an edit on top.
+	expect(git(w.a, "show", "HEAD:f1")).toBe("remote");
+	expect(read(w.a, "f1")).toBe("peer\n");
+	expect(git(w.a, "diff", "--name-only", "--", "f1")).toBe("f1");
+	expect(r.worktree_written).toBe(0);
+});
+test("T3d diverged dirty overlap: an owner theirs decision merges instead of refusing", async () => {
+	// The shape a shared canonical checkout reaches: local main and origin both advanced, and the worktree
+	// carries an unrelated uncommitted edit on a path origin changed.
+	const w = world(); local(w.a, "f2", "local\n"); remote(w, "f1", "remote\n"); put(w.a, "f1", "peer\n");
+	const r = await apply(w, { resolutions: { f1: "theirs" } });
+	expect(r.state).toBe("MERGED");
+	expect(r.resolutions).toEqual({ f1: "theirs" });
+	expect(read(w.a, "f1")).toBe("remote\n");
+	expect(read(w.a, "f2")).toBe("local\n");
+	expect(git(w.a, "log", "-1", "--format=%B")).toContain("f1=theirs");
+});
+test("T3e a resolution for a path no stage consumed is still refused as unused", async () => {
+	const w = world(); remote(w, "f1", "remote\n"); put(w.a, "f1", "peer\n");
+	const before = state(w.a);
+	// f1 is a real dirty overlap; f2 is untouched on both sides, so it can never be consumed and the refusal
+	// must survive the relocation of the unused check past the worktree pass.
+	const r = await apply(w, { resolutions: { f1: "theirs", f2: "theirs" } });
+	expect(r.reason).toBe("RESOLUTION_UNUSED");
+	expect(r.conflicts).toEqual([{ path: "f2", kind: "RESOLUTION_UNUSED" }]);
+	expect(state(w.a)).toEqual(before);
+});
 for (const same of [true, false]) test(`T5 untracked ${same ? "identical adopted" : "different preserved"}`, async () => {
 	const w = world(); remote(w, "new.txt", "remote\n"); put(w.a, "new.txt", same ? "remote\n" : "draft\n"); const before = state(w.a); const r = await apply(w);
 	if (same) { expect(r.state).toBe("FAST_FORWARD"); expect(git(w.a, "status", "--porcelain", "--", "new.txt")).toBe(""); } else { expect(r.state).toBe("REFUSED"); expect(state(w.a)).toEqual(before); expect(read(w.a, "new.txt")).toBe("draft\n"); }
