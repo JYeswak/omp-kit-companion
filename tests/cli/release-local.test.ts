@@ -85,6 +85,7 @@ test("NOTARYCLOCK1 reports the only Apple submission, including refusal and time
 			const report = status === null ? "" : JSON.stringify({ id, status });
 			const result = runFixture(["bash", "-c", `${stagePrelude}
 NOTARY_PROFILE=fixture-profile; KEYCHAIN=fixture-keychain
+ROOT=$WORK; UNLOCKED=1
 SOURCE=fixture-source; BASE_TAG=v0.0.0; STARTED=100; TAG_PUSH_SECONDS=''; INSTALLED=0
 printf '100\\n' >"$WORK/clock"
 date() {
@@ -98,6 +99,10 @@ bounded() {
 	if [ "$3" = notarytool ] && [ "$4" = submit ]; then
 		printf '%s' "$FIXTURE_VENDOR_REPORT"
 		return "$FIXTURE_VENDOR_EXIT"
+	fi
+	if [ "$*" = "60 python3 $WORK/scripts/devid_release.py keychain-lock --keychain fixture-keychain" ]; then
+		printf '{"locked":"fixture-keychain"}\\n'
+		return 0
 	fi
 	[ "$3" = notarytool ] && [ "$4" = log ]
 }
@@ -116,6 +121,8 @@ receipt dry-run
 				`2100 xcrun notarytool submit ${join(work.path, "notarize.zip")} --keychain-profile fixture-profile --keychain fixture-keychain --wait --timeout 30m --output-format json`,
 			]);
 			expect(calls.some(call => call.includes(" notarytool log "))).toBe(status === "Invalid");
+			expect(calls.filter(call => call.includes(" keychain-lock "))).toEqual(status === "Accepted"
+				? [`60 python3 ${join(work.path, "scripts", "devid_release.py")} keychain-lock --keychain fixture-keychain`] : []);
 			const stdout = new TextDecoder().decode(result.stdout);
 			const line = stdout.split("\n").find(value => value.startsWith("== notary-roundtrip "));
 			const outcome = line ? JSON.parse(line.slice("== notary-roundtrip ".length)) : null;

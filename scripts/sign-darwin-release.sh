@@ -60,9 +60,18 @@ for tool in codesign xcrun security spctl ditto plutil openssl unzip shasum gh g
 	command -v "$tool" >/dev/null || die "missing tool: $tool"
 done
 [ -f "$KEYCHAIN" ] || die "signing keychain $KEYCHAIN not found (set OMP_KIT_SIGNING_KEYCHAIN)"
-# The password is read in-process and never reaches argv, stdout or a log; the keychain re-locks on every exit.
-relock() { security lock-keychain "$KEYCHAIN" || echo "sign-darwin-release: WARNING: could not re-lock $KEYCHAIN" >&2; }
-trap relock EXIT
+# The password is read in-process and never reaches argv, stdout or a log.
+relock_signer() {
+	[ "$UNLOCKED" = 1 ] || return 0
+	local keychain=$KEYCHAIN
+	[[ "$keychain" = /* ]] || keychain="$PWD/$keychain"
+	(cd "$ROOT/scripts" && python3 -B pysafe.py run --timeout 60 -- \
+		python3 -B devid_release.py keychain-lock --keychain "$keychain") </dev/null >/dev/null || return
+	UNLOCKED=0
+}
+UNLOCKED=1
+trap 'relock_signer || echo "sign-darwin-release: WARNING: signing keychain relock remains unverified" >&2' EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 python3 "$ROOT/scripts/devid_release.py" keychain-unlock --keychain "$KEYCHAIN" --password-file "$KEYCHAIN_PASSWORD" >/dev/null ||
@@ -190,6 +199,7 @@ if [ "$status" != Accepted ]; then
 	die "notarization ended '${status:-no status}' (see $WORK/notary.json and notary-log.json)"
 fi
 say "notarized: submission $(jq -r .id "$WORK/notary.json")"
+relock_signer || die "could not verify signing keychain relock before candidate execution"
 
 # 7-8. The full CI verification, plus execution of the signed binary from the installed layout.
 python3 "$ROOT/scripts/devid_release.py" verify --qualified-archive "$CANDIDATE_DIR/$FILENAME" \
