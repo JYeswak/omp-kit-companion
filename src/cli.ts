@@ -5777,6 +5777,19 @@ registerCommandHandler("verify", async request => {
 	if (trackerFlag !== undefined && (typeof trackerFlag !== "string" || !trackerFlag.trim()))
 		return refusal("INVALID_FLAG", "--tracker requires a non-empty path", "Pass --tracker PATH naming the repo whose tracker holds the bead, or omit it to resolve the tracker from --project.");
 	const trackerRepo = typeof trackerFlag === "string" && trackerFlag.trim() ? verifyProject(trackerFlag) : undefined;
+	// EXPORTCFSENV1 (ompkit-m3nny): --input NAME=PATH (repeatable) offers an export-declared run input to this replay.
+	const inputFlag = request.flags.get("--input");
+	const inputs: { name: string; path: string }[] = [];
+	for (const value of typeof inputFlag === "string" ? inputFlag.split("\n") : inputFlag === undefined ? [] : [""]) {
+		const eq = value.indexOf("=");
+		if (eq <= 0 || eq === value.length - 1)
+			return refusal("INVALID_FLAG", `--input needs NAME=PATH, got ${JSON.stringify(value)}`, "Pass --input NAME=/absolute/path for each input the export declares in .omp/verify-inputs.json.");
+		if (inputs.some(input => input.name === value.slice(0, eq)))
+			return refusal("INVALID_FLAG", `--input names ${value.slice(0, eq)} more than once`, "Pass each declared input once.");
+		inputs.push({ name: value.slice(0, eq), path: value.slice(eq + 1) });
+	}
+	if (inputs.length > 0 && (request.flags.get("--live-readback") === true || request.flags.get("--record") !== undefined))
+		return refusal("INVALID_FLAG", "--input applies only to an exact-export replay", "Use --input with omp-kit verify BEAD --export SHA.");
 	const dryRun = request.flags.get("--dry-run") === true;
 	if (request.flags.get("--all") === true && request.flags.get("--live-readback") !== true) return refusal("INVALID_FLAG", "--all is only valid with --live-readback", "Use omp-kit verify --live-readback --all.");
 	// SELFREPLAY1 (ompkit-1elej): the assignee's own pre-handover replay of the exact published export; it stands alone.
@@ -5823,7 +5836,8 @@ registerCommandHandler("verify", async request => {
 	if (!actor && verifier === undefined) return refusal("NO_SEAT_IDENTITY", "no --actor and no AGENT_NAME", "Pass --actor NAME or export AGENT_NAME.");
 	const recorder = actor ?? verifier?.parent ?? "";
 	if (verifier !== undefined && recorder === "") return refusal("NO_SEAT_IDENTITY", "no --actor, no AGENT_NAME and no verifiable parent seat", "Pass --verifier-label L --verifier-parent P --verifier-session S with a registered parent seat.");
-	const res = await verifyBead({ bead: request.argument, exportSha: exportSha.trim(), repo, trackerRepo, actor: recorder, family, lesson, dryRun, ...(selfReplay ? { selfReplay } : {}), ...(verifier === undefined ? {} : { verifier }) });
+	// The producer of --input files is the process that started this CLI run.
+	const res = await verifyBead({ bead: request.argument, exportSha: exportSha.trim(), repo, trackerRepo, actor: recorder, family, lesson, dryRun, ...(selfReplay ? { selfReplay } : {}), ...(verifier === undefined ? {} : { verifier }), ...(inputs.length > 0 ? { inputs, inputProducer: process.ppid } : {}) });
 	const code = res.code === "SELF_REPLAY" ? (res.ok ? (res.receipt?.path === null ? 2 : 0) : 1) : res.code === "CLOSED" || res.code === "DRY_RUN" ? 0 : res.code === "REWORK" ? 1 : 2;
 	return { code, data: { overall: res.code, bead: res.bead, export: res.export, replays: res.replays, acts: res.acts, log: res.log, ...(res.receipt === undefined ? {} : { receipt: res.receipt }), ...(res.child === undefined ? {} : { child: res.child }), ...(res.rollback === undefined ? {} : { rollback: res.rollback }) }, verification: res.code === "DRY_RUN" || res.replays.length === 0 ? "NOT_RUN" : "PERFORMED" };
 });
