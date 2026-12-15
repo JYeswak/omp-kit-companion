@@ -187,6 +187,15 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	// bootstraps or enables; enable stays a separate operator act.
 	"pipeline-serve": { name: "pipeline-serve", label: "com.omp-kit.pipeline-serve", kind: "interval", intervalSeconds: 60, runAtLoad: false,
 		commandConfigKey: "pipelineServe", lockedRun: true, installDisabled: true },
+	// WATCHCAP1: the bounded write observer. Its command is operator data (fleet-watch.json `writewatch`:
+	// python3 <path>/scripts/writewatch.py run), never a constant path in the kit. `run` collects ONE bounded
+	// fswatch session (its own --budget, 300 s by default) into the managed journal under
+	// ~/.local/state/writewatch and exits, so the job is a daemon with restart "always": launchd relaunches
+	// it and coverage is continuous while the state stays inside its declared 512 MB (class writewatch-self in
+	// scripts/writewatch-producers.json).
+	"writewatch": { name: "writewatch", label: "com.omp-kit.writewatch", kind: "daemon", intervalSeconds: 0, runAtLoad: true,
+		restart: "always", commandConfigKey: "writewatch", qos: "background",
+		ownedState: home => [{ path: writewatchStateDir(home) }] },
 };
 
 /**
@@ -541,6 +550,13 @@ export function ccStateDir(home: string): string {
 /** fleet-flush logs under the default state home whatever XDG_STATE_HOME says. */
 export function fleetFlushLogPath(home: string): string {
 	return join(home, ".local", "state", "omp-kit", "fleet-flush.jsonl");
+}
+
+/** WATCHCAP1: the bounded write observer's state. It sits beside kit state rather than inside it because the
+ * observer predates the kit's own directory and its class in scripts/writewatch-producers.json
+ * (`writewatch-self`) budgets this exact path. */
+export function writewatchStateDir(home: string): string {
+	return join(home, ".local", "state", "writewatch");
 }
 
 function serviceTmpDir(home: string): string {

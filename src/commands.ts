@@ -724,6 +724,21 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--ours", value: "PATH", repeatable: true, description: "Explicit owner decision to keep the integrated local path" },
 		{ name: "--theirs", value: "PATH", repeatable: true, description: "Explicit owner decision to take the origin path" },
 	], example: "omp-kit converge --repo . --json", runnable: false, mutation: true, dataSchema: convergeData },
+	{ name: "writewatch", description: "Inspect bounded filesystem path observations and their coverage", usage: "writewatch census|coverage", flags: [
+		{ name: "--state", value: "DIR", description: "Journal directory; defaults to writewatch/bounded-v1 under the user's state root" },
+	], subcommands: [
+		{ name: "census", description: "Report producer budgets and name undeclared paths for the observed portion of a window",
+			usage: "writewatch census [--hours HOURS] [--top N] [--registry PATH] [--state DIR]", flags: [
+				{ name: "--hours", value: "HOURS", description: "Requested lookback, default 24 hours; the report shows actual coverage" },
+				{ name: "--top", value: "N", description: "Paths to show per section (1–200), default 15" },
+				{ name: "--registry", value: "PATH", description: "Producer-class registry; defaults to the shipped registry" },
+			], example: "omp-kit writewatch census --hours 24 --json", runnable: false },
+		{ name: "coverage", description: "Report the journal's freshness, size and detected gaps (not writer identity)",
+			usage: "writewatch coverage [--require-bounded|--require-gap-free] [--state DIR]", flags: [
+				{ name: "--require-bounded", description: "Require a fresh, in-budget journal; reported gaps are allowed" },
+				{ name: "--require-gap-free", description: "Also reject reported gaps" },
+			], example: "omp-kit writewatch coverage --require-bounded --json", runnable: false },
+	], example: "omp-kit writewatch census", runnable: false },
 	{ name: "state", description: "Answer a state question by running the probe and printing it: hold PATH, landed SHA, tip", usage: "state hold PATH | state landed SHA | state tip [--repo PATH]", argument: "QUERY", maxArguments: 2, flags: [
 		{ name: "--repo", value: "PATH", description: "Repository to probe; defaults to OMP_KIT_REPO or the current directory" },
 	], example: "omp-kit state landed 811ada2f --json", runnable: false, mutation: false },

@@ -217,6 +217,8 @@ registerCommandHandler("disk-admit", (request) => {
 		freeBytes: result.freeBytes, neededBytes: result.neededBytes, floorBytes: result.floorBytes, text: line };
 	return { code: result.allowed ? 0 : 10, data, verification: "PERFORMED" };
 });
+registerCommandHandler("writewatch census", writewatchCommand);
+registerCommandHandler("writewatch coverage", writewatchCommand);
 registerCommandHandler("tools verify", toolsVerifyCommand);
 registerCommandHandler("tools update", toolsUpdateCommand);
 registerCommandHandler("skills find", skillsFindCommand);
@@ -550,6 +552,66 @@ function kitIdentity() {
 		} catch { /* A missing manifest is not a verified version. */ }
 	}
 	return { version, release: { identity: status, source_tag: sourceTag, root: root ?? null, executable: process.execPath, entrypoint: Bun.main }, data_paths: { state: process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? "", ".local", "state"), data: process.env.XDG_DATA_HOME ?? join(process.env.HOME ?? "", ".local", "share") }, platform: { os: process.platform, arch: process.arch } };
+}
+
+async function writewatchCommand({ command, flags, json }: ParsedCommand): Promise<CliResult> {
+	const root = kitIdentity().release.root;
+	const reinstall = "Install a release that ships the writewatch recorder and producer registry.";
+	if (!root) return refusal("WRITEWATCH_UNAVAILABLE", "Cannot locate the release root.", reinstall);
+	const script = join(root, "scripts", "writewatch.py");
+	const sub = command.name;
+	const state = flags.get("--state");
+	const argv = ["python3", "-B", script];
+	if (typeof state === "string") argv.push("--state", resolve(state));
+	argv.push(sub);
+	if (!existsSync(script)) return refusal("WRITEWATCH_UNAVAILABLE", "The writewatch recorder is absent.", reinstall);
+
+	if (sub === "census") {
+		const registry = flags.get("--registry");
+		const path = typeof registry === "string" ? resolve(registry) : join(root, "scripts", "writewatch-producers.json");
+		if (!existsSync(path)) return {
+			code: 1, data: { overall: "NOT_RUN" }, verification: "NOT_RUN",
+			errors: [{ code: "WRITEWATCH_REGISTRY_MISSING", message: `Producer registry not found: ${path}`,
+				remediation: typeof registry === "string" ? "Supply an existing registry with --registry or omit the flag." : reinstall }],
+		};
+		const hours = flags.get("--hours");
+		if (typeof hours === "string") {
+			const value = Number(hours);
+			if (!Number.isFinite(value) || value <= 0)
+				return refusal("INVALID_VALUE", "--hours needs a positive finite number.", "Use --hours 24 or omit the flag.");
+			argv.push(String(value));
+		}
+		argv.push("--registry", path);
+		const top = flags.get("--top");
+		if (typeof top === "string") {
+			const value = Number(top);
+			if (!Number.isInteger(value) || value < 1 || value > 200)
+				return refusal("INVALID_VALUE", "--top needs an integer between 1 and 200.", "Use --top 15 or omit the flag.");
+			argv.push("--top", String(value));
+		}
+		if (json) argv.push("--json");
+	} else {
+		if (flags.has("--require-bounded") && flags.has("--require-gap-free"))
+			return refusal("CONFLICTING_FLAGS", "Choose one coverage requirement.", "Use --require-bounded or --require-gap-free.");
+		if (flags.has("--require-bounded")) argv.push("--require-bounded");
+		if (flags.has("--require-gap-free")) argv.push("--require-gap-free");
+	}
+
+	const result = await runBounded(argv, { deadline_s: sub === "census" ? 120 : 5, grace_s: 1, max_output_bytes: 1024 * 1024 });
+	const decoder = new TextDecoder();
+	const { rc } = result;
+	if (result.timed_out || result.killed || result.truncated || (rc !== 0 && rc !== 1 && rc !== 3 && rc !== 4) || !result.stdout.length) {
+		return { code: result.rc === 2 && !result.timed_out && !result.truncated ? 2 : 1, data: { overall: "UNVERIFIED" },
+			verification: "UNVERIFIED", errors: [{
+				code: "WRITEWATCH_QUERY_FAILED",
+				message: result.timed_out ? "Observer query exceeded its deadline." : result.truncated ? "Observer output exceeded its limit." :
+					decoder.decode(result.stderr).trim() || "The observer returned no result.",
+				remediation: `Run omp-kit writewatch ${sub} --help; check the journal and registry paths.`,
+			}] };
+	}
+	const output = decoder.decode(result.stdout);
+	if (!json) return { code: rc, data: { text: output }, verification: "PERFORMED" };
+	return { code: rc, data: { report: JSON.parse(output) as unknown }, verification: "PERFORMED" };
 }
 
 async function agentChromeCommand({ flags }: ParsedCommand): Promise<CliResult> {
