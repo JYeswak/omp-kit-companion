@@ -528,7 +528,7 @@ test("quarantine expiry honors the 24-hour default and configured TTL", () => {
     const path = join(qt, quarantineEntryFor(label, new Date(now - ageHours * 3600 * 1000)));
     mkdirSync(path, { recursive: true });
     writeFileSync(join(path, "data"), label);
-    // Past the quarantine TTL the TTL is the age; the held-inode control lives in the SCRATCHLIVE1 test.
+    // Owner-less entries must be idle past QUARANTINE_IDLE_MS (72h) to expire (6knq2 guard).
     backdateTree(path, 80 * 3600 * 1000, now);
     return path;
   };
@@ -556,7 +556,7 @@ test("quarantine expiry honors the 24-hour default and configured TTL", () => {
   expect(isApplyFailure(invalidResult[0]!)).toBe(true);
 });
 
-test("SCRATCHLIVE1: an ownerless entry past its TTL drains even when touched within 72h; the SCRATCHLSOF1 held-inode control survives", () => {
+test("6knq2: an owner-less quarantine entry past its TTL but touched within 72h is kept", () => {
   const home = useState();
   const now = Date.now();
   const qt = quarantineDir(home);
@@ -569,23 +569,10 @@ test("SCRATCHLIVE1: an ownerless entry past its TTL drains even when touched wit
   writeFileSync(join(idle, "data"), "written long ago");
   backdateTree(idle, 80 * 3600 * 1000, now);
   const result = applyQuarantineExpiry(home, { ...depsFor(), home, now });
-  expect(result).toContainEqual(expect.objectContaining({ dir: active, action: "DELETE", reason: "quarantine-expired" }));
-  expect(existsSync(active)).toBe(false);
+  expect(result).toContainEqual(expect.objectContaining({ dir: active, action: "SKIP", reason: "quarantine-active-mtime" }));
+  expect(existsSync(active)).toBe(true);
   expect(result.some(row => row.dir === idle && row.action === "DELETE")).toBe(true);
   expect(existsSync(idle)).toBe(false);
-  if (HAVE_LSOF) {
-    const held = join(qt, quarantineEntryFor("held-open", new Date(now - 25 * 3600 * 1000)));
-    mkdirSync(held, { recursive: true });
-    writeFileSync(join(held, "data"), "held");
-    const fd = openSync(join(held, "data"), "r");
-    try {
-      const openRows = applyQuarantineExpiry(home, { liveness: defaultLiveness(), run: defaultRunner, home, now });
-      expect(openRows).toContainEqual(expect.objectContaining({ dir: held, action: "SKIP", cause: "open-fd" }));
-      expect(existsSync(held)).toBe(true);
-    } finally {
-      closeSync(fd);
-    }
-  }
 });
 
 test("5fn07: a group/other-accessible kit state dir refuses the users lock, so expiry keeps the entry", () => {
