@@ -1985,9 +1985,10 @@ export async function controlRedProblem(ledger: PipelineLedger, env: Env, accept
 	if (control === undefined || builder === undefined || candidate === null) return null;
 	const names = await runGit(env, builder.path, ["diff", "--name-status", "-z", "--no-renames", "--diff-filter=ADMT", ledger.parent, candidate, "--"], timeoutS);
 	if (names.rc !== 0) throw new PipelineRefusal("BLOCKED:parent-overlay", `the candidate's changed paths could not be listed (rc ${String(names.rc)}): ${names.stderr.slice(0, 160)}`);
-	// Byte-safe parse of the NUL-delimited `status NUL path NUL ...` stream: never trim or fold a
-	// filename, so a lookalike such as " README.md" is not normalized into the root README and a
-	// deleted product path stays in the changed set instead of looking docs-only.
+	// NUL-delimited, whitespace-preserving parse of `status NUL path NUL ...`: the adapter has already
+	// decoded stdout, so this is not arbitrary-byte-safe, but nothing here trims or folds a filename,
+	// so a lookalike such as " README.md" is not normalized into the root README and a deleted product
+	// path stays in the changed set instead of looking docs-only.
 	const fields = names.stdout.split("\0");
 	if (fields.at(-1) === "") fields.pop();
 	if (fields.length % 2 !== 0) throw new PipelineRefusal("BLOCKED:parent-overlay", "the candidate's changed-path stream was not a NUL-delimited status/path list");
