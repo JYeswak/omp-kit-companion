@@ -185,7 +185,7 @@ def reserve_before_upload(
 
 
 class UploadStartError(Exception):
-    def __init__(self, outcome: Literal["NO_UPLOAD", "START_UNKNOWN", "PAYLOAD_INCOMPLETE"]):
+    def __init__(self, outcome: Literal["NO_UPLOAD", "START_UNKNOWN", "PAYLOAD_INCOMPLETE", "HEADROOM_LOST"]):
         super().__init__(outcome)
         self.outcome = outcome
 
@@ -379,7 +379,14 @@ class WorkerReservations:
 
     def receive(self, actor: str, nonce: str, source: PayloadSource, *, size: int, sha256: str,
                 deadline_at: float) -> ReceivedPayload:
-        """Spool the exact bounded input without unpacking or reading an unadmitted stream.
+        with self._receive_locked(actor, nonce, source, size=size, sha256=sha256,
+                                  deadline_at=deadline_at) as (_, receipt):
+            return receipt
+
+    @contextmanager
+    def _receive_locked(self, actor: str, nonce: str, source: PayloadSource, *, size: int, sha256: str,
+                        deadline_at: float) -> Iterator[tuple[Upload, ReceivedPayload]]:
+        """Spool verified input and keep its attempt lease until publication returns.
 
         The launcher supervises the transport deadline, including a blocked
         read. Partial bytes stay under the entered owner for safe settlement;
@@ -413,7 +420,7 @@ class WorkerReservations:
             except OSError as error:
                 # The ready name may be visible if the final fsync failed.
                 raise UploadStartError("START_UNKNOWN") from error
-            return ReceivedPayload(size, sha256)
+            yield upload, ReceivedPayload(size, sha256)
 
     def reclaim_expired_suite_spools(self, deficit: int, deadline_at: float, *, suite_work: Path) -> int:
         """Retire only this broker's expired spool attempts, then let admission remeasure."""
@@ -491,6 +498,30 @@ class WorkerReservations:
         except (PrivateLockError, OSError, ValueError, RecursionError):
             return False
 
+    def _check_publication_space(self, actor: str, nonce: str, destination_fd: int, staged: os.stat_result,
+                                 deadline_at: float) -> None:
+        """Refuse the second write if intervening allocations consumed the reserved space."""
+        device, inode = _root_identity(self.root)
+        remaining = deadline_at - time.monotonic()
+        if staged.st_dev != device or os.fstat(destination_fd).st_dev != device or remaining <= 0:
+            raise UploadStartError("START_UNKNOWN")
+        with private_lock({"namespace": LOCK_NAMESPACE, "name": f"device-{device}"},
+                          deadline_s=remaining, state_dir=os.fspath(self.state_dir)):
+            grants = self._load(device)
+            grant = grants.get(nonce)
+            now = time.monotonic_ns()
+            if (grant is None or not grant.entered or grant.actor != actor or grant.inode != inode
+                    or grant.stage != 2 * staged.st_size or _root_identity(self.root) != (device, inode)):
+                raise UploadStartError("START_UNKNOWN")
+            # The spool is already reflected in statvfs. Only credit its own
+            # verified bytes, and never infer occupied space from logical size.
+            staged_bytes = min(staged.st_blocks * 512, staged.st_size)
+            required = grant.floor + sum(row.remaining for row in grants.values()
+                                         if row.entered or row.expires_ns > now) - staged_bytes
+            fs = os.fstatvfs(destination_fd)
+            if fs.f_bavail * fs.f_frsize < required:
+                raise UploadStartError("HEADROOM_LOST")
+
 
 class _DeadlineInput:
     """Unbuffered stdin from SSH; the final EOF check is bounded too."""
@@ -546,36 +577,56 @@ def _suite_destination(receiver: WorkerReservations, actor: str, run_id: str) ->
     return work
 
 
-def _publish_suite(receiver: WorkerReservations, actor: str, nonce: str, run_id: str,
-                   identity: str, deadline_at: float) -> None:
-    """Pass the verified tar to the suite uid, never unpack it as controller root."""
-    work = _suite_destination(receiver, actor, run_id)
-    if not _valid_nonce(identity):
-        raise ValueError("invalid suite proof binding")
-    remaining = deadline_at - time.monotonic()
-    if remaining <= 0:
-        raise UploadStartError("PAYLOAD_INCOMPLETE")
-    with private_lock({"namespace": "suite-upload", "name": nonce}, deadline_s=remaining,
-                      state_dir=os.fspath(receiver.state_dir)) as lease:
-        candidate = os.open(receiver.root / nonce / "payload", os.O_RDONLY | os.O_NOFOLLOW)
+def _publish_suite(receiver: WorkerReservations, actor: str, nonce: str, upload: Upload, work: Path,
+                   work_identity: tuple[int, int], run_id: str, identity: str, deadline_at: float) -> None:
+    """Measure the pinned destination and extract the verified tar as the suite user."""
+    destination = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        pinned = os.fstat(destination)
+        if (pinned.st_dev, pinned.st_ino) != work_identity:
+            raise UploadStartError("START_UNKNOWN")
+        candidate = os.open("payload", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=upload.directory_fd)
         with os.fdopen(candidate, "rb") as payload:
-            if not stat.S_ISREG(os.fstat(payload.fileno()).st_mode):
+            staged = os.fstat(payload.fileno())
+            if not stat.S_ISREG(staged.st_mode):
                 raise ValueError("staged suite payload not regular")
+            receiver._check_publication_space(actor, nonce, destination, staged, deadline_at)
             remaining = deadline_at - time.monotonic()
             if remaining <= 0:
                 raise UploadStartError("PAYLOAD_INCOMPLETE")
-            result = run(
-                ["/bin/bash", "-c", 'fd=$1; shift; exec "$@" <&"$fd"', "suite-payload", str(payload.fileno()),
-                 "/usr/sbin/runuser", "-u", SUITE_USER, "--", "/bin/sh", "-c",
-                 'set -eu; d="$1/$2"; mkdir "$d"; '
-                 'printf "%s\\n" "$3" >"$d/identity.next"; mv "$d/identity.next" "$d/identity"; '
-                 'tar -xf - -C "$d"; : >"$d/uploaded"',
-                 "suite-storage", os.fspath(work), run_id, identity],
-                deadline_s=remaining, max_output_bytes=4096,
-                inherit_fds=(payload.fileno(), lease.fd), env={"PATH": "/usr/bin:/bin"},
-            )
-            if result.timed_out or result.rc != 0:
-                raise UploadStartError("START_UNKNOWN")
+            account = pwd.getpwnam(SUITE_USER)
+            os.mkdir(run_id, mode=0o700, dir_fd=destination)
+            child = os.open(run_id, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=destination)
+            try:
+                own = os.fstat(child)
+                if own.st_dev != pinned.st_dev or own.st_uid != os.geteuid() or own.st_mode & 0o077:
+                    raise UploadStartError("START_UNKNOWN")
+                os.fchown(child, account.pw_uid, account.pw_gid)
+                remaining = deadline_at - time.monotonic()
+                if remaining <= 0:
+                    raise UploadStartError("START_UNKNOWN")
+                # The child writes relative to the pinned attempt, not its
+                # replaceable name under the worker-owned parent.
+                result = run(
+                    ["/bin/bash", "-c", 'fd=$1; shift; exec "$@" <&"$fd"', "suite-payload", str(payload.fileno()),
+                     "/usr/sbin/runuser", "-u", SUITE_USER, "--", "/bin/sh", "-c",
+                     'set -euC; [ "$(stat -c "%d:%i" .)" = "$1" ] || exit 23; '
+                     'printf "%s\\n" "$2" >identity; '
+                     'tar --keep-old-files -xf -; : >uploaded',
+                     "suite-storage", f"{own.st_dev}:{own.st_ino}", identity],
+                    deadline_s=remaining, max_output_bytes=4096,
+                    cwd=f"/proc/self/fd/{child}",
+                    inherit_fds=(payload.fileno(), child, upload.lease_fd),
+                    env={"PATH": "/usr/bin:/bin"},
+                )
+                current = os.stat(run_id, dir_fd=destination, follow_symlinks=False)
+                if (result.timed_out or result.rc != 0 or not os.path.samestat(own, current)
+                        or _root_identity(work) != work_identity):
+                    raise UploadStartError("START_UNKNOWN")
+            finally:
+                os.close(child)
+    finally:
+        os.close(destination)
 
 
 def _absent(path: Path) -> bool:
@@ -727,23 +778,26 @@ def _receive_main() -> int:
             settled = _finish_suite(receiver, args.actor, args.nonce, args.run_id or "", deadline)
             print(json.dumps({"outcome": "SETTLED" if settled else "RETAINED"}), flush=True)
             return 0 if settled else 3
+        suite = None
         if args.operation == "receive-suite":
             if not isinstance(args.run_id, str) or not isinstance(args.identity, str) or not _valid_nonce(args.identity):
                 raise ValueError("invalid suite proof binding")
-            _suite_destination(receiver, args.actor, args.run_id)
+            work = _suite_destination(receiver, args.actor, args.run_id)
+            suite = (work, _root_identity(work), args.run_id, args.identity)
             device, _ = _root_identity(receiver.root)
             grant = receiver._load(device).get(args.nonce)
             if grant is None or grant.stage != 2 * args.size:
                 raise ValueError("payload size differs from the reserved suite frame")
-        receipt = receiver.receive(args.actor, args.nonce, _DeadlineInput(sys.stdin.fileno(), deadline),
-                                   size=args.size, sha256=args.sha256, deadline_at=deadline)
-        active = True
-        if args.operation == "receive-suite":
-            _publish_suite(receiver, args.actor, args.nonce, args.run_id, args.identity, deadline)
-            response = {"outcome": "UPLOADED", "run_id": args.run_id,
-                        "identity": args.identity, "sha256": receipt.sha256}
-        else:
-            response = {"outcome": "RECEIVED", **asdict(receipt)}
+        with receiver._receive_locked(args.actor, args.nonce, _DeadlineInput(sys.stdin.fileno(), deadline),
+                                      size=args.size, sha256=args.sha256, deadline_at=deadline) as (upload, receipt):
+            active = True
+            if suite is not None:
+                work, work_identity, run_id, identity = suite
+                _publish_suite(receiver, args.actor, args.nonce, upload, work, work_identity, run_id, identity, deadline)
+                response = {"outcome": "UPLOADED", "run_id": run_id,
+                            "identity": identity, "sha256": receipt.sha256}
+            else:
+                response = {"outcome": "RECEIVED", **asdict(receipt)}
     except UploadStartError as error:
         print(json.dumps({"outcome": error.outcome}), flush=True)
         return 2 if error.outcome == "NO_UPLOAD" else 3

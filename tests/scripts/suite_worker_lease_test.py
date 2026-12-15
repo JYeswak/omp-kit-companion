@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from dataclasses import replace
 import hashlib
 import importlib
@@ -342,6 +342,183 @@ class DurableWorkerGrant(unittest.TestCase):
                     self.assertFalse((self.root / nonce / "payload").exists())
                     self.assertLessEqual((self.root / nonce / "payload.partial").stat().st_size, len(data))
 
+    def test_suite_publish_never_releases_the_live_spool_to_a_competing_reaper(self) -> None:
+        self.initialize()
+        actor, nonce = "suite:run-" + "d" * 16, "d" * 64
+        run_id = actor.removeprefix("suite:")
+        identity = "1" * 64
+        data = b"verified wire bytes"
+        digest = hashlib.sha256(data).hexdigest()
+        reserve = self.ledger._reserve(actor, nonce, worker.TransferNeed(0, 0, 2 * len(data)),
+                                      lambda *_: self.fail("small fixture tried to reclaim"),
+                                      deadline_at=time.monotonic() + 2)
+        self.assertEqual(reserve.outcome, "READY")
+        work = self.directory / "suite-work"
+        work.mkdir()
+        output = work / run_id
+        key = {"namespace": "suite-upload", "name": nonce}
+        vulnerable = []
+
+        class ObserveRelease:
+            def __init__(self, lease):
+                self.lease = lease
+                self.fd = lease.fd
+
+            def __enter__(self):
+                self.lease.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                self.lease.__exit__(*exc)
+                if not output.exists():
+                    with locks.private_lock(key, deadline_s=0, state_dir=os.fspath(self.state)):
+                        vulnerable.append((self.root / nonce / "payload").read_bytes())
+
+        def observe(request, **kwargs):
+            lease = locks.private_lock(request, **kwargs)
+            return ObserveRelease(lease) if request == key else lease
+
+        def isolated_publisher(argv, *, cwd, inherit_fds, **_kwargs):
+            attempt = output.stat()
+            self.assertEqual(argv[-2:], [f"{attempt.st_dev}:{attempt.st_ino}", identity])
+            destination = int(cwd.removeprefix("/proc/self/fd/"))
+            self.assertIn(destination, inherit_fds)
+            self.assertTrue(os.path.samestat(os.fstat(destination), attempt))
+            (output / "payload").write_bytes(data)
+            return SimpleNamespace(rc=0, timed_out=False)
+
+        argv = ["suite-worker-lease", "--authority", str(self.table), "--operation", "receive-suite",
+                "--actor", actor, "--nonce", nonce, "--run-id", run_id, "--identity", identity,
+                "--size", str(len(data)), "--sha256", digest, "--deadline-s", "2"]
+        with (patch.object(worker, "private_lock", side_effect=observe),
+              patch.object(worker, "_receiving_worker", return_value=self.ledger),
+              patch.object(worker, "_suite_destination", return_value=work),
+              patch.object(worker.pwd, "getpwnam",
+                           return_value=SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())),
+              patch.object(worker, "_DeadlineInput", return_value=io.BytesIO(data)),
+              patch.object(worker, "run", side_effect=isolated_publisher),
+              patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as stdout):
+            self.assertEqual(worker._receive_main(), 0, stdout.getvalue())
+        self.assertEqual(json.loads(stdout.getvalue())["outcome"], "UPLOADED")
+        self.assertEqual((output / "payload").read_bytes(), data)
+        self.assertEqual(vulnerable, [], "reaper acquired the live spool before publication")
+
+    def test_suite_detects_headroom_loss_after_staging_before_writing_the_second_copy(self) -> None:
+        self.initialize()
+        worker_home = self.directory / "worker-home"
+        worker_home.mkdir()
+        actor, nonce = "suite:run-" + "d" * 16, "d" * 64
+        data = b"bounded bytes"
+        digest = hashlib.sha256(data).hexdigest()
+        floor, build = 4096, 4096
+        self.assertEqual(self.ledger._reserve(
+            actor, nonce, worker.TransferNeed(floor, build, 2 * len(data)),
+            lambda *_: self.fail("real fixture has enough space to reserve"),
+            deadline_at=time.monotonic() + 2).outcome, "READY")
+        wire = self.root / nonce / "payload"
+        published = worker_home / "published"
+        real_fstatvfs = os.fstatvfs
+
+        def pressure(fd):
+            if not wire.exists():
+                return real_fstatvfs(fd)
+            # Space for the floor and build, but not the second copy. The
+            # first copy already consumes its blocks in this free-space view.
+            return SimpleNamespace(f_bavail=floor + build, f_frsize=1)
+
+        argv = ["suite-worker-lease", "--authority", str(self.table), "--operation", "receive-suite",
+                "--actor", actor, "--nonce", nonce, "--run-id", actor.removeprefix("suite:"),
+                "--identity", "1" * 64, "--size", str(len(data)), "--sha256", digest, "--deadline-s", "2"]
+        with (patch.object(worker, "_receiving_worker", return_value=self.ledger),
+              patch.object(worker, "_suite_destination", return_value=worker_home),
+              patch.object(worker, "_DeadlineInput", return_value=io.BytesIO(data)),
+              patch.object(worker.os, "fstatvfs", side_effect=pressure),
+              patch.object(worker, "run", side_effect=lambda *_, **__: self.fail("second copy started")),
+              patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as stdout):
+            rc = worker._receive_main()
+        self.assertEqual((rc, json.loads(stdout.getvalue())), (3, {"outcome": "HEADROOM_LOST"}))
+        self.assertFalse(published.exists(), "second copy must never be written after the reservation is short")
+        self.assertEqual(wire.read_bytes(), data)
+        self.assertTrue(self.ledger._load(self.device)[nonce].entered)
+
+    def test_suite_publish_refuses_a_work_directory_replaced_during_receive(self) -> None:
+        self.initialize()
+        work = self.directory / "suite-work"
+        work.mkdir()
+        actor, nonce = "suite:run-" + "d" * 16, "d" * 64
+        data = b"verified tar"
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(self.ledger._reserve(
+            actor, nonce, worker.TransferNeed(0, 4096, 2 * len(data)),
+            lambda *_: self.fail("fixture needed no reclamation"), deadline_at=time.monotonic() + 2,
+        ).outcome, "READY")
+
+        class ReplacedWhileReceiving(io.BytesIO):
+            def read(self, size=-1):
+                received = super().read(size)
+                if not received:
+                    work.rename(work.with_name("original-work"))
+                    work.mkdir()
+                return received
+
+        argv = ["suite-worker-lease", "--authority", str(self.table), "--operation", "receive-suite",
+                "--actor", actor, "--nonce", nonce, "--run-id", actor.removeprefix("suite:"),
+                "--identity", "1" * 64, "--size", str(len(data)), "--sha256", digest, "--deadline-s", "2"]
+        with (patch.object(worker, "_receiving_worker", return_value=self.ledger),
+              patch.object(worker, "_suite_destination", return_value=work),
+              patch.object(worker, "_DeadlineInput", return_value=ReplacedWhileReceiving(data)),
+              patch.object(worker, "run", side_effect=lambda *_, **__: self.fail("replaced destination was written")),
+              patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as stdout):
+            rc = worker._receive_main()
+        self.assertEqual((rc, json.loads(stdout.getvalue())), (3, {"outcome": "START_UNKNOWN"}))
+        self.assertEqual(list(work.iterdir()), [])
+        self.assertEqual((self.root / nonce / "payload").read_bytes(), data)
+
+    def test_suite_publish_does_not_write_through_a_replaced_attempt_name(self) -> None:
+        self.initialize()
+        work = self.directory / "suite-work"
+        work.mkdir()
+        outside = self.directory / "outside"
+        outside.mkdir()
+        actor, nonce = "suite:run-" + "d" * 16, "d" * 64
+        run_id = actor.removeprefix("suite:")
+        data = b"verified tar"
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(self.ledger._reserve(
+            actor, nonce, worker.TransferNeed(0, 4096, 2 * len(data)),
+            lambda *_: self.fail("fixture needed no reclamation"), deadline_at=time.monotonic() + 2,
+        ).outcome, "READY")
+        named = work / run_id
+        moved = work / "relocated"
+
+        def isolated_publisher(_argv, *, cwd, **_kwargs):
+            descriptor = int(cwd.removeprefix("/proc/self/fd/"))
+            self.assertFalse(os.path.samestat(os.fstat(descriptor), work.stat()),
+                             "extractor cwd must be the pinned attempt, not the parent")
+            named.rename(moved)
+            named.symlink_to(outside, target_is_directory=True)
+            fd = os.open("payload", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=descriptor)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+            return SimpleNamespace(rc=0, timed_out=False)
+
+        argv = ["suite-worker-lease", "--authority", str(self.table), "--operation", "receive-suite",
+                "--actor", actor, "--nonce", nonce, "--run-id", run_id,
+                "--identity", "1" * 64, "--size", str(len(data)), "--sha256", digest, "--deadline-s", "2"]
+        with (patch.object(worker, "_receiving_worker", return_value=self.ledger),
+              patch.object(worker, "_suite_destination", return_value=work),
+              patch.object(worker.pwd, "getpwnam",
+                           return_value=SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())),
+              patch.object(worker, "_DeadlineInput", return_value=io.BytesIO(data)),
+              patch.object(worker, "run", side_effect=isolated_publisher),
+              patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as stdout):
+            rc = worker._receive_main()
+        self.assertEqual(list(outside.iterdir()), [], "extractor wrote through the replaced attempt name")
+        self.assertEqual((rc, json.loads(stdout.getvalue())), (3, {"outcome": "START_UNKNOWN"}))
+        self.assertEqual((moved / "payload").read_bytes(), data)
+        self.assertEqual((self.root / nonce / "payload").read_bytes(), data)
+        self.assertTrue(self.ledger._load(self.device)[nonce].entered)
+
     def test_settlement_releases_absent_owned_debt_without_granting_second_entry(self) -> None:
         self.initialize()
         nonce = "8" * 64
@@ -437,6 +614,8 @@ print("STORAGE_RECEIVER_STAGED " + expected)
         for child in uploaded.iterdir():
             self.assertEqual(child.read_bytes(), (scripts / child.name).read_bytes())
 
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "suite publisher executes Linux runuser, GNU stat and the procfd attempt cwd")
     def test_publisher_extracts_verified_payload_only_with_inherited_writer_lease(self) -> None:
         self.initialize()
         home = self.directory / "suite-home"
@@ -451,14 +630,13 @@ print("STORAGE_RECEIVER_STAGED " + expected)
             entry.size = len(payload)
             tar.addfile(entry, io.BytesIO(payload))
         wire = archive.getvalue()
+        digest = hashlib.sha256(wire).hexdigest()
         offered = self.ledger.issue(actor, worker.TransferNeed(0, 0, 2 * len(wire)),
                                     lambda *_: self.fail("fixture exhausted disk"),
                                     deadline_at=time.monotonic() + 2)
         self.assertEqual(offered.outcome, "READY")
         nonce = offered.nonce
         self.assertIsNotNone(nonce)
-        self.ledger.receive(actor, nonce, io.BytesIO(wire), size=len(wire),
-                            sha256=hashlib.sha256(wire).hexdigest(), deadline_at=time.monotonic() + 2)
         lock_path = locks.resolve_lock({"namespace": "suite-upload", "name": nonce}, os.fspath(self.state))["path"]
         lease_gate = """
 import fcntl, os, sys
@@ -483,20 +661,32 @@ os.execv(sys.argv[2], sys.argv[2:])
 
         def run_as_fixture_user(argv, **kwargs):
             # Substitute only the host privilege changer. Descriptor
-            # restoration, the group runner and the extraction are real.
+            # restoration, the pinned attempt cwd and the extraction are real.
             nonlocal diagnostic
+            self.assertTrue(str(kwargs["cwd"]).startswith("/proc/self/fd/"), kwargs["cwd"])
+            self.assertEqual(len(kwargs["inherit_fds"]), 3)
+            if not sys.platform.startswith("linux"):
+                # The procfd cwd is the Linux worker's pin; on this fixture host
+                # the same directory is addressed by path, and the lease fd
+                # inheritance the gate proves is unchanged.
+                kwargs = {**kwargs, "cwd": str(work / run_id)}
             i = argv.index("/usr/sbin/runuser")
             suite_command = argv[argv.index("--", i) + 1:]
             result = run([*argv[:i], sys.executable, "-I", "-B", "-c", lease_gate, lock_path, *suite_command], **kwargs)
             diagnostic = result.stderr
             return result
 
-        with patch.object(worker.pwd, "getpwnam", return_value=SimpleNamespace(pw_dir=str(home))), \
-                patch.object(worker, "run", side_effect=run_as_fixture_user):
-            try:
-                worker._publish_suite(self.ledger, actor, nonce, run_id, identity, time.monotonic() + CHILD_WATCH_S)
-            except worker.UploadStartError as error:
-                self.fail(f"verified payload could not publish under its writer lease: {error}: {diagnostic.decode()}")
+        argv = ["suite-worker-lease", "--authority", str(self.table), "--operation", "receive-suite",
+                "--actor", actor, "--nonce", nonce, "--run-id", run_id, "--identity", identity,
+                "--size", str(len(wire)), "--sha256", digest, "--deadline-s", "2"]
+        with (patch.object(worker, "_receiving_worker", return_value=self.ledger),
+              patch.object(worker.pwd, "getpwnam",
+                           return_value=SimpleNamespace(pw_dir=str(home), pw_uid=os.getuid(), pw_gid=os.getgid())),
+              patch.object(worker, "_DeadlineInput", return_value=io.BytesIO(wire)),
+              patch.object(worker, "run", side_effect=run_as_fixture_user),
+              patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as stdout):
+            rc = worker._receive_main()
+        self.assertEqual((rc, json.loads(stdout.getvalue())["outcome"]), (0, "UPLOADED"))
         published = work / run_id
         self.assertEqual((published / "identity").read_text(), identity + "\n")
         self.assertEqual((published / "candidate.txt").read_bytes(), payload)
@@ -637,6 +827,62 @@ os.execv(sys.argv[2], sys.argv[2:])
             with self.subTest(actor_length=len(actor), nonce_length=len(nonce)):
                 self.assertEqual(self.request(nonce, actor).outcome, "PROOF_UNAVAILABLE")
         self.assertEqual(self.request("d" * 64).outcome, "READY")
+
+
+class SuiteUploadRefusal(unittest.TestCase):
+    def test_only_the_exact_pressure_refusal_is_attributed_and_never_retried(self) -> None:
+        sender = importlib.import_module("full-suite-remote")
+        data = b"wire"
+        exact = b'{"outcome": "HEADROOM_LOST"}'
+        base = sender.RunResult(rc=3, timed_out=False, killed=False, stdout=exact, stderr=b"",
+                                truncated=False, elapsed_s=0)
+        grant = {"endpoint": "fixture-controller", "actor": "suite:run-" + "d" * 16,
+                 "nonce": "d" * 64, "size": len(data)}
+        plan = {"tree": "tree", "commit": "commit", "role": "main", "checks": "fixture"}
+        for label, result in (
+            ("exact", base), ("wrong-exit", replace(base, rc=2)),
+            ("duplicate", replace(base, stdout=b'{"outcome": "UNKNOWN", "outcome": "HEADROOM_LOST"}')),
+            ("timeout", replace(base, timed_out=True)), ("killed", replace(base, killed=True)),
+            ("truncated", replace(base, truncated=True)), ("total-truncated", replace(base, total_truncated=True)),
+        ):
+            with self.subTest(label=label):
+                typed = label == "exact"
+                expected = ("worker disk headroom fell below its reservation" if typed
+                            else "guarded worker upload did not return")
+                phases = sender.PhaseLog(plan, "digest", "run", time.monotonic_ns())
+                with (patch.object(sender, "remote", return_value=result) as transport,
+                      redirect_stdout(io.StringIO()) as stdout, self.assertRaisesRegex(ValueError, expected)):
+                    sender.run_shard({"worker": "fixture-worker"}, plan, data, "run", "identity",
+                                     time.monotonic() + 120, "0" * 64, None, phases, Path("unreachable"),
+                                     False, lambda: None, grant, hashlib.sha256(data).hexdigest())
+                transport.assert_called_once()
+                self.assertEqual(transport.call_args.kwargs["stdin"], data)
+                receipt = json.loads(stdout.getvalue().split("SHARDPHASE1 ", 1)[1])
+                self.assertEqual((receipt["phase"], receipt["status"], receipt.get("storage_outcome")),
+                                 ("upload", "ERROR", "HEADROOM_LOST" if typed else None))
+
+
+class SuiteWireSize(unittest.TestCase):
+    def test_reservation_counts_the_existing_tar_wire_exactly_at_record_boundaries(self) -> None:
+        sender = importlib.import_module("full-suite-remote")
+        files = ["tests/cli/café.test.ts"]
+        digest = "a" * 64
+        for n in (0, 511, 512, 513, 7167, 7168, 7169, 10240):
+            with self.subTest(member_bytes=n):
+                gitdir, judge = b"g" * n, b"j" * 7
+                members = sender.upload_members(digest, gitdir, judge, files)
+                wire = sender.upload_bytes(members)
+                golden = io.BytesIO()
+                with tarfile.open(fileobj=golden, mode="w") as bundle:
+                    for name, raw in zip(("archive.sha256", "git.tar.gz", "judge.tar.gz", "files.list"),
+                                         ((digest + "\n").encode(), gitdir, judge, (files[0] + "\n").encode()),
+                                         strict=True):
+                        info = tarfile.TarInfo(name)
+                        info.size = len(raw)
+                        info.mode = 0o600
+                        bundle.addfile(info, io.BytesIO(raw))
+                self.assertEqual(sender.upload_size(members), len(wire))
+                self.assertEqual(wire, golden.getvalue())
 
 
 if __name__ == "__main__":

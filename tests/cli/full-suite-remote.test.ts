@@ -30,7 +30,37 @@ const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 const SSH = String.raw`#!/bin/sh
 while [ "$#" -gt 0 ]; do case "$1" in -o) shift 2 ;; *) break ;; esac; done
 target=$1; command=$2
-case "$target" in *bogus*) echo "ssh: Could not resolve hostname $target" >&2; exit 255 ;; esac
+case "$target" in
+	root@worker-1|root@worker-2)
+		exec python3 -c '
+import hashlib, json, os, pathlib, shlex, sys
+host, command = sys.argv[1:]
+argv = shlex.split(command)
+arg = lambda name: argv[argv.index("--" + name) + 1]
+case = os.environ["FIXTURE_STORAGE_CASE"]
+op = arg("operation")
+directory = pathlib.Path(os.environ["FIXTURE_HOSTS"])
+payload = sys.stdin.buffer.read()
+with (directory / "storage-wire.jsonl").open("a") as log:
+    log.write(json.dumps({"operation": op, "target": host, "stdin_bytes": len(payload)}) + "\n")
+if op == "offer" and not payload:
+    result = {"actor": arg("actor"), "size": int(arg("size"))}
+    if host == "root@worker-1" and case == "ambiguous":
+        print(json.dumps({**result, "outcome": "HEADROOM_UNAVAILABLE", "actor": "foreign"}))
+        sys.exit(2)
+    if host == "root@worker-1":
+        print(json.dumps({**result, "outcome": "HEADROOM_UNAVAILABLE"}))
+        sys.exit(2)
+    print(json.dumps({**result, "outcome": "READY", "nonce": "a" * 64}))
+elif op == "receive-suite" and len(payload) == int(arg("size")) \
+        and hashlib.sha256(payload).hexdigest() == arg("sha256"):
+    # Deliberate boundary fault: receiving bytes is not publication to the suite UID.
+    print(json.dumps({"outcome": "RECEIVED", "size": len(payload), "sha256": arg("sha256")}))
+else:
+    sys.exit(42)
+' "$target" "$command" ;;
+	*bogus*) echo "ssh: Could not resolve hostname $target" >&2; exit 255 ;;
+esac
 host="$FIXTURE_HOSTS/$target"
 mkdir -p "$host/work"
 worker() { HOME="$host" PATH="$FIXTURE_BIN:$PATH" /bin/sh -c "$command"; }
@@ -1072,6 +1102,51 @@ test("SUITELOAD1: the remote pool leaves one core free and FULL_SUITE_REMOTE_JOB
 		const run = await planWorker(f, label, { FIXTURE_CORES: "4", FULL_SUITE_REMOTE_JOBS: override });
 		expect(run.rc, run.out).toBe(0);
 		expect(run.out).toContain(`admitted, ${want} slots`);
+	}
+}, CASE_MS);
+
+test("WORKERSTORAGE1: an ambiguous prewrite refusal sends zero bytes; a typed refusal routes only once", async () => {
+	const f = await fixture("storage-prewrite");
+	const marker = join(f.env.FIXTURE_HOSTS, "storage-wire.jsonl");
+	executable(join(f.env.FIXTURE_BIN, "rch"), "#!/bin/sh\nprintf '%s\\n' " +
+		"'{" + '"data":{"workers":[{"id":"one","host":"worker-1","user":"root","tags":["linux"]},' +
+		'{"id":"two","host":"worker-2","user":"root","tags":["linux"]}]}}' + "'\n");
+	for (const probe of ["ambiguous", "reroute"] as const) {
+		const env = { ...f.env, PATH: `${f.env.FIXTURE_BIN}:${f.env.PATH}`, FIXTURE_STORAGE_CASE: probe };
+		const out = join(f.dir, probe);
+		mkdirSync(out);
+		const files = join(out, "files");
+		const local = join(out, "local");
+		writeFileSync(files, "tests/cli/alpha.test.ts\n");
+		writeFileSync(local, "tests/cli/service.test.ts\n");
+		const plan = await sh(["python3", remote, "plan", "--repo", f.repo, "--commit", f.commit, "--tree",
+			f.tree, "--role", "main", "--checks", "fixture", "--files", files, "--local-required", local,
+			"--cache-dir", f.cache, "--out", out, "--storage-pilot"], f.repo, env);
+		expect(plan.rc, text(plan.stderr)).toBe(0);
+		// Pick the same primary in both cases so the probe distinguishes receipt classification.
+		const planPath = join(out, "plan.json");
+		const doc = JSON.parse(readFileSync(planPath, "utf8"));
+		expect(Object.keys(doc.admitted_workers).sort()).toEqual([WORKER_1, WORKER_2]);
+		doc.shards[0].worker = WORKER_1;
+		writeFileSync(planPath, JSON.stringify(doc));
+		writeFileSync(marker, "");
+		const run = await sh(["python3", remote, "run", "--out", out, "--deadline", "90"], f.repo, env);
+		const output = text(run.stdout) + text(run.stderr);
+		expect(run.rc, output).toBe(1);
+		expect(existsSync(join(out, "rows.json"))).toBe(false);
+		const calls = readFileSync(marker, "utf8").trim().split("\n").map(line => JSON.parse(line));
+		expect(calls).toEqual([
+			{ operation: "offer", target: "root@worker-1", stdin_bytes: 0 },
+			...(probe === "ambiguous" ? [] : [
+				{ operation: "offer", target: "root@worker-2", stdin_bytes: 0 },
+				{ operation: "receive-suite", target: "root@worker-2", stdin_bytes: expect.any(Number) },
+			]),
+		]);
+		if (probe === "reroute") expect(calls[2].stdin_bytes).toBeGreaterThan(0);
+		expect(output).toContain(probe === "ambiguous" ? "worker storage offer missing or ambiguous; no payload offered"
+			: "guarded worker upload did not return an exact completion receipt");
+		for (const target of [WORKER_1, WORKER_2])
+			expect(readdirSync(join(f.env.FIXTURE_HOSTS, target, "work")).filter(name => name.startsWith("run-"))).toEqual([]);
 	}
 }, CASE_MS);
 
