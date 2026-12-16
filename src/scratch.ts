@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { getSystemErrorName } from "node:util";
 import { incarnationSync, isDead, normalizeStart, probeIncarnationSync, type Incarnation, type Probe, type ProbeState } from "./kitlib/proc.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
-import { privateLock, tryPrivateLock } from "./kitlib/lock.ts";
+import { privateLock, tryPrivateLock, type PrivateLock } from "./kitlib/lock.ts";
 import { loadFactor } from "./kitlib/load.ts";
 import { runSync } from "./kitlib/run.ts";
 import { runSyncToFile } from "./kitlib/run-file-sink.ts";
@@ -590,6 +590,49 @@ function withScratchUsersLock<T>(dir: string, busy: (reason?: string) => T, body
 		return body();
 	} finally {
 		lock.release();
+	}
+}
+
+/**
+ * SCRATCHLEDGERRACE1 (ompkit-zyvcs): every read-modify-write of scratch-budgets.json runs under one kitlib lock keyed
+ * on the ledger path, so concurrent `scratch new` and `release` calls never lose another process's entry. Synchronous
+ * callers use the try-lock and poll to a bounded deadline; a busy lock past its deadline refuses with a named reason
+ * and never writes blind. A real lock failure names its code.
+ */
+// The critical section can include reservedAfterFinishedChildren, whose lsof wait is up to LSOF_TIMEOUT_MS
+// (15 s); keep the acquisition deadline above it plus per-user probe headroom (ScratchLedgerReview P2).
+const DEFAULT_SCRATCH_LEDGER_LOCK_MS = 30_000;
+function scratchLedgerLockMs(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = env.OMP_KIT_SCRATCH_LEDGER_LOCK_MS;
+	if (raw === undefined || raw === "") return DEFAULT_SCRATCH_LEDGER_LOCK_MS;
+	const parsed = Number(raw);
+	return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_SCRATCH_LEDGER_LOCK_MS;
+}
+function privateLockErrorCode(error: unknown): string | null {
+	if (error !== null && typeof error === "object" && "code" in error && typeof error.code === "string") return error.code;
+	return null;
+}
+function withScratchLedgerLock<T>(ledgerPath: string, busy: (reason: string) => T, body: () => T): T {
+	const deadline = Date.now() + scratchLedgerLockMs();
+	for (;;) {
+		let lock: PrivateLock | null = null;
+		let code: string | null = null;
+		try {
+			lock = tryPrivateLock({ namespace: "scratch-budget-ledger", path: ledgerPath });
+		} catch (error) {
+			code = privateLockErrorCode(error) ?? "LOCK_ERROR";
+		}
+		if (code !== null) return busy(`ledger-lock-refused:${code}`);
+		if (lock !== null) {
+			try {
+				return body();
+			} finally {
+				lock.release();
+			}
+		}
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) return busy("ledger-lock-busy");
+		Bun.sleepSync(Math.min(25, remaining));
 	}
 }
 
@@ -4418,12 +4461,14 @@ export function seatReservedBytes(ledger: BudgetLedger, agent: string): number {
 }
 /** Mark a released dir so its reservation stops counting against the seat. True when the ledger changed. */
 export function releaseBudgetEntry(ledgerPath: string, dir: string): boolean {
-	const ledger = readBudgetLedger(ledgerPath);
-	if (ledger === null) return false;
-	const entry = ledger.dirs[dir];
-	if (!entry || entry.released) return false;
-	entry.released = true;
-	return writeBudgetLedger(ledgerPath, ledger);
+	return withScratchLedgerLock(ledgerPath, () => false, () => {
+		const ledger = readBudgetLedger(ledgerPath);
+		if (ledger === null) return false;
+		const entry = ledger.dirs[dir];
+		if (!entry || entry.released) return false;
+		entry.released = true;
+		return writeBudgetLedger(ledgerPath, ledger);
+	});
 }
 
 /** At cap, discount only finished children with current non-use proof. Keep the ledger entry
@@ -4537,6 +4582,7 @@ export function createScratch(label: string, repoDir: string, deps: ScratchCreat
 	const seatKey = seat?.agent && seat.main ? seat.agent : `pid:${pid}`;
 	const reservation = bins.budgetBytes ?? DEFAULT_DIR_BUDGET_BYTES;
 	const ledgerFile = ledgerPath ?? defaultBudgetLedgerPath();
+	return withScratchLedgerLock(ledgerFile, (reason) => ({ ok: false, dir: "", exportLine: "", reason }), () => {
 	const ledger = readBudgetLedger(ledgerFile);
 	if (ledger === null) return { ok: false, dir: "", exportLine: "", reason: "ledger-unavailable",
 		detail: `budget ledger ${ledgerFile} is unreadable; refusing rather than exceeding the seat cap blind` };
@@ -4617,6 +4663,7 @@ export function createScratch(label: string, repoDir: string, deps: ScratchCreat
 		return { ok: false, dir: "", exportLine: "", reason: "ledger-write-failed" };
 	}
 	return { ok: true, dir, exportLine: `export TMPDIR=${dir}`, reason: "created", capability: capability.token };
+	});
 }
 
 export const SCRATCH_EXPORT_DIRECTORY = "src";
