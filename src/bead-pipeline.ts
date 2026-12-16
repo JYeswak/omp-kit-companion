@@ -239,6 +239,8 @@ export interface PipelineLedger {
 	/** Observations only: admission never depends on these optional ledger fields. */
 	landReviewReady?: LandReviewReady;
 	landHadRefusal?: true;
+	/** --reuse-candidate (ompkit-zakmy): the archived approved candidate this attempt adopts instead of building; kept until adopted so a deferral or resume never rebuilds it. */
+	reuseSource?: ReuseSource;
 	landObservation?: LandPublicationObservation;
 	/**
 	 * LANDAB1: whole-land retries on the same candidate after an unreproducible
@@ -5288,26 +5290,7 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 	if (existsSync(archive)) throw refuse(`${archive} already exists`);
 	const { status } = await readBeadFields(env, existing.bead, timeoutS);
 	if (status !== "open" && status !== "blocked") throw refuse(`the bead is ${status ?? "in an unknown status"}; only open or blocked beads are rerun`);
-
-	// Keep what the attempt built before anything is removed.
-	const ref = `refs/omp-kit/pipeline/${existing.bead}/attempt${String(attempt)}`;
-	let saved = false;
-	for (const checkout of existing.checkouts.filter((entry) => entry.role === "builder")) {
-		if (!existsSync(checkout.path)) continue;
-		const head = await runGit(env, checkout.path, ["rev-parse", "--verify", "HEAD"], timeoutS);
-		const kept = head.rc === 0 && (await runGit(env, opts.repo, ["fetch", "--no-tags", "--quiet", checkout.path, `+HEAD:${ref}`], timeoutS)).rc === 0;
-		if (!kept) throw refuse(`the head of builder checkout ${checkout.name} could not be saved as ${ref}`);
-		saved = true;
-		event(existing, `saved builder checkout ${checkout.name} head ${head.stdout.trim().slice(0, 12)} as ${ref}`);
-		const keepWork = await keepBuilderWork(env, existing, checkout, timeoutS);
-		if (!keepWork.keep) continue;
-		await removeCheckout(env, existing, path, checkout, keepWork.snapshot, opts.repo, timeoutS);
-	}
 	const candidate = existing.shas.candidate;
-	if (!saved && candidate !== null && (await runGit(env, opts.repo, ["cat-file", "-e", `${candidate}^{commit}`], timeoutS)).rc === 0) {
-		const made = await runGit(env, opts.repo, ["update-ref", ref, candidate], timeoutS);
-		if (made.rc === 0) event(existing, `saved candidate ${candidate.slice(0, 12)} as ${ref}`);
-	}
 
 	// --reuse-candidate (ompkit-zakmy): the archived attempt's approved commit
 	// is adopted only when its bytes still match the recorded approval digest.
@@ -5338,6 +5321,25 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 		}
 		reuse = { candidate, base: existing.parent, diffSha256: review.diffSha256 };
 		event(existing, `reuse staged for ${candidate.slice(0, 12)} on ${existing.parent.slice(0, 12)} diff ${review.diffSha256.slice(0, 12)}`);
+	}
+
+	// Keep what the attempt built before anything is removed.
+	const ref = `refs/omp-kit/pipeline/${existing.bead}/attempt${String(attempt)}`;
+	let saved = false;
+	for (const checkout of existing.checkouts.filter((entry) => entry.role === "builder")) {
+		if (!existsSync(checkout.path)) continue;
+		const head = await runGit(env, checkout.path, ["rev-parse", "--verify", "HEAD"], timeoutS);
+		const kept = head.rc === 0 && (await runGit(env, opts.repo, ["fetch", "--no-tags", "--quiet", checkout.path, `+HEAD:${ref}`], timeoutS)).rc === 0;
+		if (!kept) throw refuse(`the head of builder checkout ${checkout.name} could not be saved as ${ref}`);
+		saved = true;
+		event(existing, `saved builder checkout ${checkout.name} head ${head.stdout.trim().slice(0, 12)} as ${ref}`);
+		const keepWork = await keepBuilderWork(env, existing, checkout, timeoutS);
+		if (!keepWork.keep) continue;
+		await removeCheckout(env, existing, path, checkout, keepWork.snapshot, opts.repo, timeoutS);
+	}
+	if (!saved && candidate !== null && (await runGit(env, opts.repo, ["cat-file", "-e", `${candidate}^{commit}`], timeoutS)).rc === 0) {
+		const made = await runGit(env, opts.repo, ["update-ref", ref, candidate], timeoutS);
+		if (made.rc === 0) event(existing, `saved candidate ${candidate.slice(0, 12)} as ${ref}`);
 	}
 
 	if (status === "blocked") {
@@ -5463,6 +5465,7 @@ async function adoptReuseCandidate(ledger: PipelineLedger, env: Env, reuse: Reus
 	};
 	delete ledger.landReviewReady;
 	delete ledger.landHadRefusal;
+	delete ledger.reuseSource;
 	event(ledger, `reused approved candidate ${reuse.candidate.slice(0, 12)} as ${adopted.slice(0, 12)} without a rebuild; a fresh review binds it next`);
 }
 
@@ -5653,6 +5656,8 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			}
 		}
 		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths, attempt: opts.attempt ?? nextAttempt }, env, seat, lead, models, reviewLabRules);
+		// Kept on the ledger, not in memory: a deferral or a resume adopts it later instead of starting a builder.
+		if (pendingReuse !== null) ledger.reuseSource = pendingReuse;
 		// Not admissible, or a packet no role could be sent within budget:
 		// record it on the bead and stop. No reservation was taken, nothing
 		// was spawned, and no Board post fires: skipping wakes nobody.
@@ -5759,12 +5764,11 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		const lastReparent = ledger.reparents.at(-1);
 		const resumedReason = lastReparent?.outcome === "rework" ? (lastReparent.reason ?? undefined) : undefined;
 		// --reuse-candidate (ompkit-zakmy): the staged archived candidate is
-		// adopted with no builder spawn; the pre-review checks, fresh review,
-		// replay, reserve and land below all run against it as usual.
-		if (ledger.state === "BUILDING" && ledger.shas.candidate === null && pendingReuse !== null) {
-			const staged = pendingReuse;
-			pendingReuse = null;
-			await adoptReuseCandidate(ledger, env, staged, timeoutS);
+		// adopted with no builder spawn, on this run or on the resume after a
+		// deferral; the pre-review checks, fresh review, replay, reserve and
+		// land below all run against it as usual.
+		if (ledger.state === "BUILDING" && ledger.shas.candidate === null && ledger.reuseSource !== undefined) {
+			await adoptReuseCandidate(ledger, env, ledger.reuseSource, timeoutS);
 			writeLedgerAtomic(path, ledger);
 		}
 		if (ledger.state === "BUILDING" && ledger.shas.candidate === null) {

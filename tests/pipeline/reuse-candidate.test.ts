@@ -11,7 +11,7 @@
  * has no --reuse-candidate support, so both tests fail there: red-green).
  */
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
@@ -94,7 +94,44 @@ test("an approved terminal candidate lands without a rebuild", async () => {
 	expect(git(h2, remote2, "rev-parse", `${landed2}^`)).toBe(tip);
 	expect(ledgerOf(h2, bead2).shas.landed).toBe(landed2);
 	expect(git(h2, remote2, "diff", "--name-only", tip, landed2)).toBe(git(h2, h2.repo, "diff", "--name-only", h2.parent, candidate2));
-}, fixtureDeadlineS(240) * 1000);
+
+	// The reuse attempt defers at the reservation: the staged candidate is kept on the
+	// ledger, so the plain resume adopts it instead of starting a builder.
+	const h3 = await makeHarness();
+	const remote3 = addOrigin(h3);
+	const bead3 = "kit-reuse-deferred";
+	h3.mkBead(bead3);
+	const flags3 = flagsFor(h3, bead3);
+	const blocked3 = await h3.run("run", flags3, LAND_FAIL);
+	expect(blocked3.data.state, JSON.stringify(blocked3.data)).toBe("BLOCKED:land-1");
+	const candidate3 = ledgerOf(h3, bead3).shas.candidate as string;
+	const release = holdReservation(h3);
+	const deferred = await h3.run("run", { ...flags3, "--new-attempt": true, "--reuse-candidate": true });
+	expect(String(deferred.data.state), JSON.stringify(deferred.data)).toBe("DEFERRED:reservation");
+	expect(ledgerOf(h3, bead3).reuseSource?.candidate).toBe(candidate3);
+	release();
+	const resumed = await h3.run("run", flags3);
+	expect(resumed.data.state, JSON.stringify(resumed.data)).toBe("CLOSED");
+	expect(spawns(h3, "-builder-")).toBe(1);
+	expect(spawns(h3, "-reviewer-")).toBe(2);
+	expect(ledgerOf(h3, bead3).reuseSource).toBeUndefined();
+	expect(mainOf(h3, remote3)).toBe(candidate3);
+}, fixtureDeadlineS(360) * 1000);
+
+/** Make `omp-kit reserve` report another holder (a wait, not a failure) until the returned release is called. */
+function holdReservation(h: Harness): () => void {
+	const kit = join(h.bin, "omp-kit");
+	const base = join(h.bin, "omp-kit.base");
+	const flag = join(h.dir, "hold-reserve");
+	if (!existsSync(base)) renameSync(kit, base);
+	writeFileSync(flag, "held\n");
+	writeFileSync(kit, `#!/bin/sh
+if [ "$1" = "reserve" ] && [ -e "${flag}" ]; then echo "RESERVATION_CONFLICT: work.txt is held by OtherSeat" >&2; exit 1; fi
+exec "${base}" "$@"
+`);
+	chmodSync(kit, 0o755);
+	return () => rmSync(flag, { force: true });
+}
 
 /** Push one commit made by `edit` onto the fixture origin's main and fetch it; returns the new tip. */
 function moveMain(h: Harness, remote: string, edit: (dir: string) => void): string {
