@@ -23,7 +23,8 @@ exec </dev/null
 # first, then set it only for scratch measurement refs.
 unset FRESH_GATE_SKIP_REGEX
 # ttsr-harness resolves repo-relative case paths against OMP_KIT_CASE_CWD (76a722f2). The
-# archive below lives under var/agent-tmp, so without this every case path looks like scratch
+# archive below lives under var/agent-tmp or, inside an ovnfs checkout, the local gate-work
+# fallback (OVNFSARCHIVE1), so without this every case path looks like scratch
 # and scratch-is-not-a-home fires on real repo files (cases 375/376 RED, 2026-10-08).
 export OMP_KIT_CASE_CWD="$ROOT"
 # Scratch measurement refs skip ONLY the regex-budget judgment (the budget is
@@ -41,10 +42,29 @@ esac
 # Each extract lives inside a reaper-owned dir (ompkit-fp72.40): the name carries this shell's pid
 # and .owner records it, so a gate killed by SIGKILL (which skips the trap) leaves a dir the scratch
 # reaper takes once this pid is dead, instead of an ownerless tree held for 72 h.
+# OVNFSARCHIVE1 (ompkit-z0ck6): an ovnfs checkout has a .git FILE and its var/agent-tmp is on the
+# ovnfs mount (no exclusive rename), so a suite exported there fails every mount-sensitive test
+# (extensions/fleet-guard.test.ts 27/11 vs 38/0 on a local copy). Such a checkout stages its
+# archive on the local gate-work fallback; local main and clean exports keep ROOT/var/agent-tmp.
+# Git worktrees and submodules also carry a .git file and relocate too - harmless, and swept below.
+archive_base() {
+	if [ -f "$ROOT/.git" ]; then
+		printf '%s\n' "${OMP_KIT_GATE_WORK_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/omp-kit/gate-work}"
+	else
+		printf '%s\n' "$ROOT/var/agent-tmp"
+	fi
+}
 owned_dir() {
 	# A fresh clone has no var/ (it is gitignored); every clone's first gate run must create the scratch root.
 	mkdir -p "$ROOT/var/agent-tmp" || return 1
-	dir=$(mktemp -d "$ROOT/var/agent-tmp/$1.$$.XXXXXX") || return 1
+	# Self-contained on purpose: tests/cli/release-local-advance-installers.test.ts slices this
+	# function out of the file and runs it alone, so it must not call archive_base().
+	base="$ROOT/var/agent-tmp"
+	if [ -f "$ROOT/.git" ]; then
+		base="${OMP_KIT_GATE_WORK_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/omp-kit/gate-work}"
+	fi
+	mkdir -p "$base" || return 1
+	dir=$(mktemp -d "$base/$1.$$.XXXXXX") || return 1
 	start=$(ps -p $$ -o lstart= 2>/dev/null | sed 's/^ *//;s/ *$//')
 	created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	if [ -n "$start" ]; then
@@ -261,7 +281,8 @@ on_signal() {
 	exit "$1"
 }
 # GATESCR1 start-up sweep: a gate killed by SIGKILL (or by its parent before the handler finished)
-# leaves its extract behind. Each run first removes the extracts in this repo's var/agent-tmp whose
+# leaves its extract behind. Each run first removes the extracts in this repo's var/agent-tmp - or in
+# the local gate-work fallback when the checkout's .git is a file (OVNFSARCHIVE1) - whose
 # recorded gate pid is no longer that process AND that no process holds open (lsof +D, bounded),
 # logging each removal. Only the gate's own naming class is considered (pre-push-gate.<pid>.*,
 # pre-push-gate-base.<pid>.*, fresh-gate.*), with the pid from .owner, or from the name when a run
@@ -301,7 +322,8 @@ sweep_dead_extracts() {
 	boot=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9]*\),.*/\1/p')
 	[ -n "$boot" ] || boot=$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)
 	[ -n "$boot" ] || boot=0
-	for dir in "$ROOT"/var/agent-tmp/pre-push-gate.* "$ROOT"/var/agent-tmp/pre-push-gate-base.* "$ROOT"/var/agent-tmp/fresh-gate.*; do
+	sweep_base=$(archive_base)
+	for dir in "$sweep_base"/pre-push-gate.* "$sweep_base"/pre-push-gate-base.* "$sweep_base"/pre-push-gate-tag.* "$sweep_base"/fresh-gate.* "$ROOT"/var/agent-tmp/pre-push-gate.* "$ROOT"/var/agent-tmp/pre-push-gate-base.* "$ROOT"/var/agent-tmp/pre-push-gate-tag.* "$ROOT"/var/agent-tmp/fresh-gate.*; do
 		if [ ! -d "$dir" ] || [ -L "$dir" ]; then continue; fi
 		name=${dir##*/}
 		label=${name%%.*}
