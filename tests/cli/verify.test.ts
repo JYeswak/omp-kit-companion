@@ -13,6 +13,7 @@ import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import { inspectVerifyLedger, resolveVerifyStateRoot } from "../../src/verify-ledger.ts";
+import { acceptanceDigest } from "../../src/self-replay-receipt.ts";
 import { createParentTracker, runUnpinnedInitControl } from "./tracker-init-parent.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { brun, createBead, row, sharedTracker, stateHash, tracker, trackerEnv } from "./verify-fixture.ts";
@@ -334,7 +335,8 @@ test("withdraw: the atomic creation receipt cannot adopt a later peer change as 
 
 test("verify closes a bead whose boxes name commands with expected outcomes: replays on the export, ticks, gate, close with the command log; family disclosed", async () => {
 	const { dir, sha } = await repo("good");
-	const br = fakeBr(inReview("- [ ] [a] [landed] `sh scripts/t.sh` -> 16 pass 0 fail\n- [ ] [b] [landed] `sh scripts/t.sh` expect: prints 0 fail\n- [ ] [v] [live] Verification: a non-author replays."), { extraBeads: [{ ...fixtureEpic, id: "ompkit-kup44" }] });
+	const acceptance = "- [ ] [a] [landed] `sh scripts/t.sh` -> 16 pass 0 fail\n- [ ] [b] [landed] `sh scripts/t.sh` expect: prints 0 fail\n- [ ] [v] [live] Verification: a non-author replays.";
+	const br = fakeBr(inReview(acceptance), { extraBeads: [{ ...fixtureEpic, id: "ompkit-kup44" }] });
 	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, family: "same (claude)" });
 	expect(res.code).toBe("CLOSED");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", true]]);
@@ -353,13 +355,63 @@ test("verify closes a bead whose boxes name commands with expected outcomes: rep
 	expect(acts[1]).toEndWith("--acceptance-criteria - [ ] [a] [landed] `sh scripts/t.sh` -> 16 pass 0 fail\n- [ ] [b] [landed] `sh scripts/t.sh` expect: prints 0 fail --actor Peer");
 	expect(acts[2]).toBe("update kit-1 --check-acceptance 1,2 --actor Peer");
 	expect(acts[3]).toBe("gate report kit-1 --gate min_reviewers --provider reviewer:Peer --status pass --to closed --actor Peer");
-	expect(acts[4]).toStartWith("close kit-1 --reason verified by Peer (family: same (claude)) on export " + sha);
+	// LIFECYCLEJOIN1 (ompkit-pozta): the reason now appends `(attempt <id>, acceptance <digest>)` after the export sha.
+	// The prefix this assertion pinned is preserved; it is widened to the new shape, which is where the shape genuinely changed.
+	expect(acts[4]).toStartWith(`close kit-1 --reason verified by Peer (family: same (claude)) on export ${sha} (attempt ${res.verificationEvidence?.attemptId ?? ""}, acceptance ${acceptanceDigest(parseBoxes(acceptance))}): `);
 	expect(acts[4]).toContain("--actor Peer");
 	expect(acts[4]).toContain("[a] sh scripts/t.sh -> summary 16 pass 0 fail: found");
 	expect(acts[4]).toContain("deferred [v] to kit-1.1 (LIVEREADBACK, child of lane parent ompkit-kup44, because kit-1 has no active parent, related to kit-1)");
 	expect(acts[4]).toContain("Lesson: fixture review");
 	expect(acts).toHaveLength(5);
 	expect(res.child).toBe("kit-1.1");
+});
+
+test("close-pointer LIFECYCLEJOIN1 [a]: a pipeline close reason joins one verify attempt, one verifier family and one accepted byte-set", async () => {
+	// `closeStation` closes by invoking `omp-kit verify ... --family <verifier model family>` (tests/pipeline/run.test.ts
+	// pins that argv); this is that verify, so the reason it builds is the reason the pipeline closes with. The family is
+	// the pipeline's verifier model family; the attempt id and digest are the pair the attempt ledger records.
+	const { dir, sha } = await repo("close-join");
+	const acceptance = "- [ ] [a] [build] `sh scripts/t.sh` -> 16 pass 0 fail\n- [ ] [b] [build] `sh scripts/t.sh` expect: prints 0 fail";
+	const br = fakeBr(inReview(acceptance));
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, family: "test-prov/test-model" });
+	expect(res.code).toBe("CLOSED");
+	expect(res.verificationEvidence?.status).toBe("FINALIZED");
+	const attemptId = res.verificationEvidence?.attemptId ?? "";
+	expect(attemptId).not.toBe("");
+	const digest = acceptanceDigest(parseBoxes(acceptance));
+	const close = br.acts().find(act => act.startsWith("close kit-1 ")) ?? "";
+	expect(close).toContain("(family: test-prov/test-model)");
+	expect(close).toContain(`(attempt ${attemptId}, acceptance ${digest})`);
+	// Checkable from the reason alone: the attempt it names carries the same acceptance digest, so the close binds one byte-set.
+	const recorded = inspectVerifyLedger(resolveVerifyStateRoot(process.env)).attempts.find(a => a.id === attemptId);
+	expect(recorded?.acceptance_sha256).toBe(digest);
+});
+
+// CLOSEPOINTER1 [c] (ompkit-pozta): who the attempt names as its verifier. The pipeline's close station verifies under
+// "--verifier-label <seat>-verifier-<bead>", so its attempt must name that label; a plain seat verify names the seat.
+// docs say the three --verifier-* flags are mandatory for a background verifier; these pin what each shape records.
+test("close-identity: a verify under a background verifier label records that label as the attempt's verifier, never the seat", async () => {
+	const { dir, sha } = await repo("close-identity-label");
+	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 16 pass 0 fail"));
+	const label = "Peer-verifier-kit-1";
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, family: "test-prov/test-model", verifier: { label, parent: "Peer", session: "pipeline-kit-1-0" } });
+	expect(res.code).toBe("CLOSED");
+	const attemptId = res.verificationEvidence?.attemptId ?? "";
+	expect(attemptId).not.toBe("");
+	const recorded = inspectVerifyLedger(resolveVerifyStateRoot(process.env)).attempts.find(a => a.id === attemptId);
+	expect(recorded?.context.verifier.actor).toBe(label);
+	expect(recorded?.context.verifier.actor).not.toBe("Peer");
+});
+
+test("close-identity: a verify with no background verifier flag records the calling seat as the attempt's verifier", async () => {
+	const { dir, sha } = await repo("close-identity-seat");
+	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 16 pass 0 fail"));
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, family: "test-prov/test-model" });
+	expect(res.code).toBe("CLOSED");
+	const attemptId = res.verificationEvidence?.attemptId ?? "";
+	expect(attemptId).not.toBe("");
+	const recorded = inspectVerifyLedger(resolveVerifyStateRoot(process.env)).attempts.find(a => a.id === attemptId);
+	expect(recorded?.context.verifier.actor).toBe("Peer");
 });
 
 test("F04: implicit positives require successful completion; explicit negative contracts keep both predicates", () => {
