@@ -27,7 +27,7 @@ function pluginRunner() {
 
 // The mutation engine pins every directory by birth time; an ovnfs checkout's mount reports none.
 const scratch = mutableFixtureRoot(join(import.meta.dir, "../../var/agent-tmp"));
-function fixture(run: (f: { home: string; source: string; state: string; rules: string; directory: string }) => void): void {
+async function fixture(run: (f: { home: string; source: string; state: string; rules: string; directory: string }) => void | Promise<void>): Promise<void> {
 	const owned = ownedTmp("audit", { root: scratch });
 	const directory = owned.path;
 	const home = join(directory, "home"), source = join(directory, "source"), rules = join(home, ".agents", "rules");
@@ -38,7 +38,7 @@ function fixture(run: (f: { home: string; source: string; state: string; rules: 
 	const text = "kit original\n";
 	writeFileSync(join(source, "rules", "alpha.md"), text);
 	writeFileSync(join(source, "MANIFEST.tsv"), `name\tsha256\tclass\tpack\nalpha\t${createHash("sha256").update(text).digest("hex")}\treminder\tabcdef0\n`);
-	try { run({ home, source, state, rules, directory }); } finally { owned.cleanup(); }
+	try { await run({ home, source, state, rules, directory }); } finally { owned.cleanup(); }
 }
 function install(f: { home: string; source: string }) {
 	return applyRulePlan(planRules({ root: f.source, home: f.home }), { confirmed: true });
@@ -311,9 +311,9 @@ test("compiled apply to audit and why to byte-verified undo never exposes HOME o
 	expect(repeated.envelope.errors[0].code).toBe("ALREADY_UNDONE");
 }));
 
-test("OUTSIDERDOCS2: a plugin receipt appears in audit and is explained by why", () => fixture(f => {
+test("OUTSIDERDOCS2: a plugin receipt appears in audit and is explained by why", () => fixture(async f => {
 	const fake = pluginRunner();
-	const receipt = applyPlugin(planPlugin("/fixture/releases/0.2.5",
+	const receipt = await applyPlugin(planPlugin("/fixture/releases/0.2.5",
 		[{ name: "default", configFiles: ["config.yml"] }]), fake.runner, f.state);
 	expect(receipt.rows[0]).toMatchObject({ profile: "default", status: "APPLIED" });
 	// Planted negative: the unfixed audit lists only mutation receipts, so the plugin id is absent.
@@ -329,9 +329,9 @@ test("OUTSIDERDOCS2: a plugin receipt appears in audit and is explained by why",
 	expect(publicData).not.toContain(f.directory);
 }));
 
-test("OUTSIDERDOCS2: one unreadable sidecar degrades to its own row and the rest still list", () => fixture(f => {
+test("OUTSIDERDOCS2: one unreadable sidecar degrades to its own row and the rest still list", () => fixture(async f => {
 	const fake = pluginRunner();
-	const good = applyPlugin(planPlugin("/fixture/releases/0.2.5",
+	const good = await applyPlugin(planPlugin("/fixture/releases/0.2.5",
 		[{ name: "default", configFiles: ["config.yml"] }]), fake.runner, f.state);
 	const malformed = "aaaaaaaa-1111-1111-1111-111111111111";
 	const oversized = "bbbbbbbb-2222-2222-2222-222222222222";
