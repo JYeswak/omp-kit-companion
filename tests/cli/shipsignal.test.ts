@@ -292,11 +292,17 @@ test("SHIPSIGNAL1 command: the real sources read pods, liveset and the machine r
 		writeFileSync(join(tree, "watch.json"), JSON.stringify({
 			sessions: [{ session: "ompkit", repo: "/Users/josh/Developer/omp-kit" }, { session: "skillgrowth", repo: "/Users/josh/Developer/skill-library-growth" }],
 		}));
-		writeFileSync(join(state, "fleet-liveset.v1.json"), JSON.stringify({
+		// The liveset lives under HOME/.config/omp-kit, not the state root. This fixture used to write it to
+		// the state dir, which is the same wrong path the code read, so the two agreed and the 0-of-N silent
+		// empty cohort shipped. The path is the real one now, and a wrong one here fails the test.
+		mkdirSync(join(tree, ".config", "omp-kit"), { recursive: true });
+		writeFileSync(join(tree, ".config", "omp-kit", "fleet-liveset.v1.json"), JSON.stringify({
+			schema_version: 1,
+			enforcement: "report-only",
 			rows: [
-				{ seat: "AmberHeron", live: true },
-				{ seat: "GapGrill", live: false },
-				{ seat: "TealPuma", live: true },
+				{ agent: "AmberHeron", project: tree, live: true, reason: "fixture", decision_id: "J-2026-12-16-01" },
+				{ agent: "GapGrill", project: tree, live: false, reason: "fixture", decision_id: "J-2026-12-16-01" },
+				{ agent: "TealPuma", project: tree, live: true, reason: "fixture", decision_id: "J-2026-12-16-01" },
 			],
 		}));
 		writeFileSync(join(state, "kit-update-job-fixture.json"), JSON.stringify({ activeVersion: "0.2.199", status: "READY", relink: "APPLIED", recordedAt: new Date().toISOString() }));
@@ -325,4 +331,33 @@ test("SHIPSIGNAL1 command: the real sources read pods, liveset and the machine r
 	} finally {
 		rmSync(tree, { recursive: true, force: true });
 	}
+});
+
+// SHIPSIGNAL1 rework: matching bytes prove what is INSTALLED, not that the seat executed on it.
+// The classifier used to return current=true for any seat with matching bytes, so busy and paused seats
+// were credited equally with idle ones (reproducing #38784). Current now requires proven idle execution.
+test("SHIPSIGNAL1 rework: a busy or paused seat is CORE_INSTALLED but never current", async () => {
+	const { classifySeat } = await import("../../src/shipsignal.ts");
+	const bytes = JOURNAL;
+	const idle = classifySeat({ seat: "Idle", runningBytes: bytes, hookBytes: bytes, journalBytes: bytes, activity: "idle" });
+	expect(idle.state).toBe("CORE_INSTALLED");
+	expect(idle.current).toBe(true);
+	for (const activity of ["busy", "paused", "unknown"] as const) {
+		const row = classifySeat({ seat: activity, runningBytes: bytes, hookBytes: bytes, journalBytes: bytes, activity });
+		// The bytes are right, so the state still reports what is installed...
+		expect(row.state).toBe("CORE_INSTALLED");
+		// ...but an unproven seat is never counted as current.
+		expect(row.current).toBe(false);
+	}
+});
+
+// SHIPSIGNAL1 rework: a liveset that cannot be read must say UNKNOWN, not print a green-looking 0 of 0.
+test("SHIPSIGNAL1 rework: a missing liveset is UNKNOWN, not an empty cohort", async () => {
+	const { renderSignal, buildSignal } = await import("../../src/shipsignal.ts");
+	const view = buildSignal([], [], new Date(0));
+	const rendered = renderSignal({ ...view, unknown: "LIVESET_MISSING: No desired-state file" });
+	expect(rendered).toContain("current=0 of 0");
+	expect(rendered).toContain("UNKNOWN LIVESET_MISSING");
+	// A readable view carries no UNKNOWN line at all.
+	expect(renderSignal(view)).not.toContain("UNKNOWN");
 });
