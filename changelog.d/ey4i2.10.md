@@ -1,2 +1,0 @@
-- Run `omp-kit brief frontier` to collect public frontier-lab and X updates into the daily research intake. Use `--preview` to fetch without writing or `--status` to name stale sources and failed producers without re-fetching. The existing `brief --repo` gate contract stays unchanged.
-- Run `omp-kit brief build` from any directory to build the full daily operations brief.

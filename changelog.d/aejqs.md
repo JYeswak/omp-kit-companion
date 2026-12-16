@@ -1,1 +1,0 @@
-- The installed CLI now exposes `omp-kit writewatch census|coverage` against the packaged recorder and producer registry, and registers the bounded observer as a supervised always-restart daemon whose owned state is `~/.local/state/writewatch`. The existing hand-installed legacy job is not touched; migration and the installed-consumer proof remain separate.
