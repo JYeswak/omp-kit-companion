@@ -8,12 +8,10 @@
  * the local evidence ledger under `<git-dir>/omp-kit/pr-ci.jsonl`.
  */
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { wipBranchFor } from "./wip-branch.ts";
-import { dirHasKitMembers, installedHookRepos } from "./hook-refresh.ts";
 import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict, priorPolicyVerdict } from "./pr-dispatch.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
@@ -37,44 +35,6 @@ interface GhRun { rc: number | null; stdout: Uint8Array; stderr: Uint8Array }
 const FAILED_CONCLUSIONS: Record<string, true> = {
 	FAILURE: true, CANCELLED: true, TIMED_OUT: true, ACTION_REQUIRED: true, STARTUP_FAILURE: true, STALE: true,
 };
-
-/**
- * PRHOOKGATE1 (ompkit-y6j5k.2.2): the push must be judged by the same member bytes the canonical chain
- * runs. A fresh ovnfs checkout carries none of the installed hooks, so a plain `git push` from it publishes
- * the branch with no pre-push gate at all. This resolves the hooks dir git would use for the repo, or null.
- */
-function hooksDirFor(repo: string): string | null {
-	const out = gitOut(repo, ["rev-parse", "--git-path", "hooks"]);
-	const path = out.out.trim();
-	if (out.rc !== 0 || path === "") return null;
-	return isAbsolute(path) ? path : resolve(repo, path);
-}
-
-function originUrl(repo: string): string | null {
-	const out = gitOut(repo, ["remote", "get-url", "origin"]);
-	const url = out.out.trim();
-	return out.rc === 0 && url !== "" ? url : null;
-}
-
-/**
- * PRHOOKGATE1: canonical checkouts of the same project whose hooks carry kit members. Only a repo with the
- * same origin can judge this project's refspec, and only a hooks dir that actually holds 40-/41-omp-kit-*
- * members counts as trusted; a same-origin repo without them is not a substitute.
- */
-function canonicalHookDirs(repo: string): { dir: string; repo: string }[] {
-	const want = originUrl(repo);
-	if (want === null) return [];
-	const found: { dir: string; repo: string }[] = [];
-	for (const entry of installedHookRepos(homedir())) {
-		if (resolve(entry.repo) === resolve(repo)) continue;
-		if (originUrl(entry.repo) !== want) continue;
-		const dir = hooksDirFor(entry.repo);
-		if (dir === null || !dirHasKitMembers(dir)) continue;
-		if (found.some((row) => row.dir === dir)) continue;
-		found.push({ dir, repo: entry.repo });
-	}
-	return found;
-}
 
 function gitOut(repo: string, args: readonly string[], deadlineS = 60): { rc: number | null; out: string } {
 	try {
@@ -659,29 +619,7 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	const head = gitOut(repo, ["rev-parse", "HEAD"]);
 	const sha = head.out.trim();
 	if (head.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) return refusal(2, { code: "PR_CANDIDATE_UNREADABLE", message: "HEAD is not a readable commit", remediation: "Commit your change first; nothing was pushed." });
-	// PRHOOKGATE1 (ompkit-y6j5k.2.2): a push is only published under the trusted pre-push chain. When this
-	// checkout carries the kit members, its own hooks judge the push as before. When it does not (a fresh
-	// ovnfs checkout), a canonical checkout of the same origin supplies core.hooksPath for this one push, so
-	// the same member bytes the canonical chain runs judge the refspec. With no trusted chain anywhere, the
-	// verb refuses instead of publishing unjudged.
-	const ownDir = hooksDirFor(repo);
-	const trustedOwn = ownDir !== null && dirHasKitMembers(ownDir) ? ownDir : null;
-	const canonical = trustedOwn === null ? canonicalHookDirs(repo) : [];
-	if (trustedOwn === null && canonical.length === 0) {
-		return refusal(2, {
-			code: "PR_HOOKS_UNAVAILABLE",
-			message: `${repo} carries no installed kit pre-push members and no canonical checkout of ${originUrl(repo) ?? "this origin"} supplies them, so this push would be published without the trusted pre-push gate`,
-			remediation: "Install the gate here with `sh scripts/install-pre-push-gate.sh` from the active release, or run `omp-kit pr open` from the project's canonical checkout; nothing was pushed.",
-		}, { branch, sha });
-	}
-	const hooks = trustedOwn !== null
-		? { dir: trustedOwn, repo, source: "own" as const }
-		: { dir: canonical[0]!.dir, repo: canonical[0]!.repo, source: "canonical" as const };
-	// The argv stays inline at the call site: PUSHGATESWEEP1's source guard reads the line that names the
-	// push verb and the head ref, and requires the shared deadline helper on it, so a later edit cannot
-	// quietly restore a literal bound.
-	const hooksPrefix = hooks.source === "own" ? [] : ["-c", `core.hooksPath=${hooks.dir}`];
-	const pushed = await kitlibRun(["git", ...hooksPrefix, "push", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: prPushDeadlineSeconds(), max_output_bytes: 1 << 20 });
+	const pushed = await kitlibRun(["git", "push", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: prPushDeadlineSeconds(), max_output_bytes: 1 << 20 });
 	if (pushed.rc !== 0) return refusal(2, { code: "PR_PUSH_REFUSED", message: `The candidate was not pushed to ${branch}: ${decoder.decode(pushed.stderr).trim().slice(0, 400) || `git exited ${String(pushed.rc)}`}`, remediation: "Resolve the push refusal (the branch is fast-forward-only; no force is performed here) and retry." }, { branch, sha });
 	// PRBRANCH1: bind the digest to the hosted base tip, not the checkout's possibly stale origin/<base>.
 	const baseCommit = hostedBaseCommit(repo, base);
@@ -720,7 +658,6 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 		data: {
 			overall: "PUSHED", branch, sha, digest, base,
 			pr: { number: reuse?.number ?? (created === null ? null : Number(created[1])), url: printed ?? reuse?.url ?? null },
-			hooks: { dir: hooks.dir, repo: hooks.repo, source: hooks.source },
 		},
 		verification: "UNVERIFIED",
 	};

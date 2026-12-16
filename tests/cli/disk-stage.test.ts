@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statfsSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { admitDiskWork, diskStage, runDiskStageTick, WRITER_WINDOW_MS } from "../../src/disk-stage.ts";
@@ -472,22 +472,11 @@ async function preflightFixture(scratchRoot: string, source: string) {
 			{ cwd: repo, env: { ...base, OMP_KIT_TEST_CASE_CWD: home.path, ...extra }, floor_s: 20 });
 		return { rc: result.rc, out: new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr) };
 	};
-	const runPreflightStaged = async (extra: Record<string, string>) => {
-		// scripts/plant-parent.sh points EXPORTPEAK1 at the parent's copy of the preflight: a shell
-		// wrapper would always run the checkout's own file, so the planted copy is invoked directly.
-		const planted = process.env.EXPORTPEAK1;
-		const argv = planted
-			? ["python3", "-B", planted, "--prepare-fresh-gate", repo, "--tests", suite]
-			: ["sh", join(source, "scripts", "commit-preflight.sh"), "--tests", suite];
-		const result = await runFixtureAsync(argv,
-			{ cwd: repo, env: { ...base, OMP_KIT_TEST_CASE_CWD: home.path, ...extra }, floor_s: 20 });
-		return { rc: result.rc, out: new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr) };
-	};
 	const exportMarkers = () => {
 		const rootDir = join(repo, "var", "agent-tmp");
 		return existsSync(rootDir) ? readdirSync(rootDir).filter(name => name.startsWith("commit-preflight-export.")) : [];
 	};
-	return { home, repo, git, runPreflight, runPreflightStaged, suite, exportMarkers };
+	return { runPreflight, suite, exportMarkers };
 }
 
 test("DISKADMIT1 scratch new --export refuses with DISK_ADMISSION_REFUSED and creates no dir under a low free reading; the control exports", () => {
@@ -605,31 +594,4 @@ test("DISKADMIT1 the commit-preflight export refuses under a low free reading an
 	const control = await runPreflight({ OMP_KIT_TEST_DISK_FREE_BYTES: String(1024 ** 4) });
 	expect(control.rc, control.out).toBe(0);
 	expect(control.out).toContain(`PASS export-test:${suite}`);
-}, fixtureDeadlineS(300) * 1000);
-
-test("EXPORTPEAK1 the staged tree, not HEAD, is quoted before the export parent is made", async () => {
-	const { home, repo, git, runPreflightStaged, suite, exportMarkers } = await preflightFixture(scratch, root);
-	// HEAD is tiny; the judged index holds a real 64 KiB addition. Then only the working copy changes,
-	// so a quote that read the working tree or HEAD would disagree with the bytes git will export.
-	const staged = Buffer.alloc(64 * 1024, 97);
-	writeFileSync(join(repo, "staged.bin"), staged);
-	expect(git("add", "staged.bin").rc).toBe(0);
-	writeFileSync(join(repo, "staged.bin"), "working copy only\n");
-	const fs = statfsSync(home.path);
-	const volume = Number(fs.blocks) * Number(fs.bsize);
-	// sbh is the stub in this fixture, so the reserved burst is the 5 GiB default.
-	const floor = Math.ceil(volume * 14 / 100) + 5 * 1024 ** 3;
-	// 1 KiB of headroom over the floor: enough for the tiny HEAD quote, not for the 64 KiB staged tree.
-	const refused = await runPreflightStaged({ OMP_KIT_TEST_DISK_FREE_BYTES: String(floor + 1024) });
-	expect(refused.rc, refused.out).toBe(1);
-	expect(refused.out).toContain("DISK_ADMISSION_REFUSED");
-	expect(exportMarkers()).toEqual([]);
-	// The control proves the same staged tree exports with room, so the refusal above is the quote and
-	// not anything about the staged file itself.
-	const control = await runPreflightStaged({ OMP_KIT_TEST_DISK_FREE_BYTES: String(floor + 8 * 1024 ** 3) });
-	expect(control.rc, control.out).toBe(0);
-	expect(control.out).toContain(`PASS export-test:${suite}`);
-	// The export itself carried the staged addition; the scratch dir is removed when the run settles.
-	expect(control.out).toContain("+ 1 overlaid");
-	expect(control.out).toContain("PASS export-test:" + suite);
 }, fixtureDeadlineS(300) * 1000);

@@ -833,6 +833,141 @@ test("SKILLMINEGIT1-cursor: a cluster completes across monthly runs", async () =
 	expect(readSkillMineStatus(f.stateDir).git?.repos_detail[f.gitA]?.months_mined).toEqual(["2026-10"]);
 });
 
+test("SKILLMINEGIT-OPENMONTH sees later repairs before and after the month rolls over", async () => {
+	const f = makeGitFixture("skill-mine-open-month", "cursor");
+	const env = gitEnvFor(f);
+	const opts: SkillMineOptions = { ...f.options, projects: [f.gitA], sources: ["git"], since: "2026-11-01T00:00:00Z" };
+	const first = await runSkillMine(opts);
+	expect(first.coverage.git.chains_seen).toBe(1);
+	expect(first.coverage.git.months_mined).toEqual(["2026-11"]);
+	const unchanged = await runSkillMine(opts);
+	expect(unchanged.coverage.git.commits_seen).toBe(0);
+	expect(unchanged.coverage.git.chains_seen).toBe(1);
+	// Upgrade from a shipped cursor that had already sealed November.
+	const cursorPath = join(f.stateDir, "skill-mine", "git-cursors.json");
+	const legacy = JSON.parse(readFileSync(cursorPath, "utf8")) as { repos: Record<string, { months_mined: string[]; open_month?: unknown }> };
+	for (const repo of Object.values(legacy.repos)) {
+		repo.months_mined = ["2026-11"];
+		delete repo.open_month;
+	}
+	put(cursorPath, JSON.stringify(legacy));
+	const repair = (letter: string, day: number) => {
+		gitCommit(f.gitA, env, { "svc/dock.ts": `${letter} v1\n` }, `break dock pump ${letter}`, `2026-11-${day}T12:00:00Z`);
+		gitCommit(f.gitA, env, { "svc/dock.ts": `${letter} v2\n` }, `fix(dock): pump ${letter} guard`, `2026-11-${day + 1}T12:00:00Z`, `Fixes ${gitHead(f.gitA, env)}.`);
+	};
+	repair("d", 11);
+	const later = await runSkillMine({ ...opts, now: Date.parse("2026-11-13T00:00:00Z") });
+	expect(later.coverage.git.chains_seen).toBe(2);
+	repair("e", 28);
+	const rollover = await runSkillMine({ ...opts, now: Date.parse("2026-12-02T00:00:00Z") });
+	expect(rollover.coverage.git.chains_seen).toBe(3);
+	expect(gitCandidatesOf(rollover).map(candidate => [candidate.workflow, candidate.occurrences]))
+		.toEqual([["git-recurrence-svc-dock-ts", 3]]);
+});
+
+test("SKILLMINEGIT-OPENMONTH migrates a shipped legacy cursor once and re-queues the sealed month", async () => {
+	const f = makeGitFixture("skill-mine-legacy-cursor", "cursor");
+	const env = gitEnvFor(f);
+	const base: SkillMineOptions = { ...f.options, projects: [f.gitA], sources: ["git"], since: "2026-11-01T00:00:00Z" };
+	// Seed a real cursor so the repository key matches what the miner persists.
+	await runSkillMine({ ...base, now: Date.parse("2026-11-10T00:00:00Z") });
+	// A shipped cursor from the legacy miner: November sealed on first sight and no
+	// schema version. The first upgrade run must re-queue it, or the later repairs
+	// in November are never seen (PeachLeopard #163208).
+	const cursorPath = join(f.stateDir, "skill-mine", "git-cursors.json");
+	const legacy = JSON.parse(readFileSync(cursorPath, "utf8")) as { repos: Record<string, { months_mined: string[]; cursor_version?: unknown; open_month?: unknown }> };
+	for (const repo of Object.values(legacy.repos)) {
+		repo.months_mined = ["2026-11"];
+		delete repo.cursor_version;
+		delete repo.open_month;
+	}
+	put(cursorPath, JSON.stringify(legacy));
+	const repair = (letter: string, day: number) => {
+		gitCommit(f.gitA, env, { "svc/dock.ts": `${letter} v1\n` }, `break dock pump ${letter}`, `2026-11-${day}T12:00:00Z`);
+		gitCommit(f.gitA, env, { "svc/dock.ts": `${letter} v2\n` }, `fix(dock): pump ${letter} guard`, `2026-11-${day + 1}T12:00:00Z`, `Fixes ${gitHead(f.gitA, env)}.`);
+	};
+	repair("d", 11);
+	repair("e", 28);
+	const opts: SkillMineOptions = { ...base, now: Date.parse("2026-12-02T00:00:00Z") };
+	const first = await runSkillMine(opts);
+	expect(first.coverage.git.chains_seen).toBe(3);
+	expect(first.coverage.git.months_mined).toEqual(["2026-11", "2026-12"]);
+	const second = await runSkillMine(opts);
+	expect(second.coverage.git.commits_seen).toBe(0);
+	expect(second.coverage.git.chains_seen).toBe(3);
+});
+
+test("SKILLMINEGIT-OPENMONTH refuses an unknown cursor version instead of rewriting it", async () => {
+	const f = makeGitFixture("skill-mine-cursor-v3", "cursor");
+	const base: SkillMineOptions = { ...f.options, projects: [f.gitA], sources: ["git"], since: "2026-11-01T00:00:00Z" };
+	await runSkillMine({ ...base, now: Date.parse("2026-11-10T00:00:00Z") });
+	const cursorPath = join(f.stateDir, "skill-mine", "git-cursors.json");
+	const seeded = JSON.parse(readFileSync(cursorPath, "utf8")) as { repos: Record<string, { months_mined: string[]; cursor_version?: number; pending_requeue?: string[]; last_error: string | null }> };
+	for (const row of Object.values(seeded.repos)) {
+		row.months_mined = ["2026-11"];
+		row.cursor_version = 3;
+		delete row.pending_requeue;
+	}
+	put(cursorPath, JSON.stringify(seeded));
+	const report = await runSkillMine(base);
+	expect(report.sources.git.status).toBe("OK");
+	const saved = JSON.parse(readFileSync(cursorPath, "utf8")) as { repos: Record<string, { months_mined: string[]; cursor_version?: number; last_error: string | null }> };
+	const row = Object.values(saved.repos)[0]!;
+	expect(row.cursor_version).toBe(3);
+	expect(row.months_mined).toEqual(["2026-11"]);
+	expect(row.last_error).toBe("unsupported cursor version");
+});
+
+test("SKILLMINEGIT-OPENMONTH keeps an out-of-window legacy month pending for a later wider window", async () => {
+	const f = makeGitFixture("skill-mine-legacy-wide", "cursor");
+	const env = gitEnvFor(f);
+	const base: SkillMineOptions = { ...f.options, projects: [f.gitA], sources: ["git"] };
+	await runSkillMine({ ...base, since: "2026-11-01T00:00:00Z", now: Date.parse("2026-11-10T00:00:00Z") });
+	gitCommit(f.gitA, env, { "svc/dock.ts": "june v1\n" }, "break dock pump june", "2026-06-03T12:00:00Z");
+	gitCommit(f.gitA, env, { "svc/dock.ts": "june v2\n" }, "fix(dock): pump june guard", "2026-06-04T12:00:00Z", `Fixes ${gitHead(f.gitA, env)}.`);
+	const cursorPath = join(f.stateDir, "skill-mine", "git-cursors.json");
+	const seeded = JSON.parse(readFileSync(cursorPath, "utf8")) as { repos: Record<string, { months_mined: string[]; cursor_version?: number; pending_requeue?: string[] }> };
+	for (const row of Object.values(seeded.repos)) {
+		row.months_mined = ["2026-06", "2026-11"];
+		delete row.cursor_version;
+		delete row.pending_requeue;
+	}
+	put(cursorPath, JSON.stringify(seeded));
+	const narrow = await runSkillMine({ ...base, since: "2026-11-01T00:00:00Z", now: Date.parse("2026-12-02T00:00:00Z") });
+	expect(narrow.sources.git.status).toBe("OK");
+	const saved = JSON.parse(readFileSync(cursorPath, "utf8")) as { repos: Record<string, { months_mined: string[]; cursor_version?: number; pending_requeue?: string[] }> };
+	const row = Object.values(saved.repos)[0]!;
+	expect(row.cursor_version).toBeUndefined();
+	expect(row.pending_requeue).toEqual(["2026-06"]);
+	const wide = await runSkillMine({ ...base, since: "2026-01-01T00:00:00Z", now: Date.parse("2026-12-02T00:00:00Z") });
+	expect(wide.coverage.git.chains_seen).toBeGreaterThanOrEqual(1);
+	const after = JSON.parse(readFileSync(cursorPath, "utf8")) as { repos: Record<string, { months_mined: string[]; cursor_version?: number; pending_requeue?: string[] }> };
+	const final = Object.values(after.repos)[0]!;
+	expect(final.pending_requeue ?? []).toEqual([]);
+	expect(final.months_mined).toContain("2026-06");
+	expect(final.cursor_version).toBe(2);
+});
+
+test("SKILLMINEGIT-OPENMONTH does not burn the migration when the window holds no legacy month", async () => {
+	const f = makeGitFixture("skill-mine-legacy-empty", "cursor");
+	const base: SkillMineOptions = { ...f.options, projects: [f.gitA], sources: ["git"] };
+	await runSkillMine({ ...base, since: "2026-11-01T00:00:00Z", now: Date.parse("2026-11-10T00:00:00Z") });
+	const cursorPath = join(f.stateDir, "skill-mine", "git-cursors.json");
+	const seeded = JSON.parse(readFileSync(cursorPath, "utf8")) as { repos: Record<string, { months_mined: string[]; cursor_version?: number; pending_requeue?: string[] }> };
+	for (const row of Object.values(seeded.repos)) {
+		row.months_mined = ["2026-06"];
+		delete row.cursor_version;
+		delete row.pending_requeue;
+	}
+	put(cursorPath, JSON.stringify(seeded));
+	const report = await runSkillMine({ ...base, since: "2027-01-01T00:00:00Z" });
+	expect(report.sources.git.status).toBe("OK");
+	const saved = JSON.parse(readFileSync(cursorPath, "utf8")) as { repos: Record<string, { months_mined: string[]; cursor_version?: number; pending_requeue?: string[] }> };
+	const row = Object.values(saved.repos)[0]!;
+	expect(row.cursor_version).toBeUndefined();
+	expect(row.pending_requeue).toEqual(["2026-06"]);
+});
+
 function makeSplitFixture(label: string): GitFixture {
 	const f = makeFixture(label);
 	const env = gitEnvFor(f);
