@@ -31,6 +31,7 @@ import { commandOf, expectedOf, judge, parseBoxes, replayExpectation, unreplayab
 import { buildBeadPacket, PACKET_BUDGET_BYTES, PacketError } from "./bead-packet.ts";
 import type { BeadPacketInput, PacketRole } from "./bead-packet.ts";
 import type { ParsedCommand } from "./cli.ts";
+import { admitLargeByteWork, trackedTreeBytes } from "./disk-admission.ts";
 import { PIPELINE_LAND_ENV, readBreakGlassRows } from "./land.ts";
 import type { BreakGlassRow } from "./land.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
@@ -1013,30 +1014,47 @@ function samePath(a: string, b: string): boolean {
  * should be all read as down. A status that names no mount with no root configured has nothing to compare and passes. Runs
  * through the same command seam as every other tool, so a test fakes `ovnfs` and `df`.
  */
-async function probeCheckoutMount(env: Env, cwd: string, timeoutS: number): Promise<{ ok: boolean; detail: string }> {
+async function probeCheckoutMount(env: Env, cwd: string, timeoutS: number): Promise<{ ok: boolean; detail: string; root: string | null }> {
 	const probeS = Math.min(timeoutS, 30);
 	let status: ChildRun;
 	try {
 		status = await sh([bin(env, "PIPELINE_OVNFS", "ovnfs"), "status"], { cwd, env, timeoutS: probeS });
 	} catch (error) {
-		return { ok: false, detail: `ovnfs status could not run: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) };
+		return { ok: false, detail: `ovnfs status could not run: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300), root: env["PIPELINE_CHECKOUT_ROOT"]?.trim() || null };
 	}
 	const said = `${status.stdout}${status.stderr}`.trim().replace(/\s+/g, " ").slice(0, 240);
 	if (status.rc !== 0 || status.timedOut) {
-		return { ok: false, detail: `ovnfs status ${status.timedOut ? "timed out" : `exited ${String(status.rc)}`}: ${said}` };
+		return { ok: false, detail: `ovnfs status ${status.timedOut ? "timed out" : `exited ${String(status.rc)}`}: ${said}`, root: env["PIPELINE_CHECKOUT_ROOT"]?.trim() || null };
 	}
 	const named = /^mount\s+(\S.*?)\s*$/m.exec(status.stdout)?.[1] ?? null;
 	const configured = env["PIPELINE_CHECKOUT_ROOT"]?.trim() ?? "";
 	const root = configured !== "" ? configured : named;
-	if (root === null) return { ok: true, detail: "ovnfs status names no mount and no PIPELINE_CHECKOUT_ROOT is set; nothing to compare" };
-	if (named === null) return { ok: false, detail: `ovnfs status names no mount; checkout root ${root}; status: ${said}` };
-	if (!samePath(named, root)) return { ok: false, detail: `ovnfs mount ${named} is not the checkout root ${root}` };
+	if (root === null) return { ok: true, detail: "ovnfs status names no mount and no PIPELINE_CHECKOUT_ROOT is set; nothing to compare", root: null };
+	if (named === null) return { ok: false, detail: `ovnfs status names no mount; checkout root ${root}; status: ${said}`, root };
+	if (!samePath(named, root)) return { ok: false, detail: `ovnfs mount ${named} is not the checkout root ${root}`, root };
 	const df = await sh(["df", "-kP", root], { env, timeoutS: probeS });
 	const row = df.stdout.trim().split("\n")[1] ?? "";
 	const mountedOn = row.trim().split(/\s+/).slice(5).join(" ");
-	if (df.rc !== 0 || mountedOn === "") return { ok: false, detail: `df of checkout root ${root} failed (rc ${String(df.rc)}): ${(df.stderr || df.stdout).trim().slice(0, 160)}` };
-	if (!samePath(mountedOn, root)) return { ok: false, detail: `checkout root ${root} is not a mount point (it sits on ${mountedOn})` };
-	return { ok: true, detail: `mount ${named} is the checkout root` };
+	if (df.rc !== 0 || mountedOn === "") return { ok: false, detail: `df of checkout root ${root} failed (rc ${String(df.rc)}): ${(df.stderr || df.stdout).trim().slice(0, 160)}`, root };
+	if (!samePath(mountedOn, root)) return { ok: false, detail: `checkout root ${root} is not a mount point (it sits on ${mountedOn})`, root };
+	return { ok: true, detail: `mount ${named} is the checkout root`, root };
+}
+
+/**
+ * CHECKOUTFLOOR1 (ompkit-conveyor-checkout-floor-6bn8e): free bytes on the volume holding the checkout
+ * root. The generic PIPELINE_FAKE_FREE_BYTES prices the result volume, never this one, so it is masked
+ * here; PIPELINE_FAKE_BACKING_FREE_BYTES (+ optional PIPELINE_FAKE_BACKING_MOUNT) is this gate's own seam.
+ */
+async function backingVolumeSpace(root: string, env: Env, timeoutS: number): Promise<VolumeSpace | null> {
+	const fake = env["PIPELINE_FAKE_BACKING_FREE_BYTES"];
+	if (fake !== undefined) {
+		const value = Number(fake);
+		if (!Number.isFinite(value) || value < 0) return null;
+		return { free: value, capacity: null, mount: env["PIPELINE_FAKE_BACKING_MOUNT"] ?? "PIPELINE_FAKE_BACKING_MOUNT" };
+	}
+	const rest = { ...env };
+	delete rest["PIPELINE_FAKE_FREE_BYTES"];
+	return volumeSpace(root, rest, timeoutS);
 }
 
 interface GateVerdict {
@@ -1101,6 +1119,24 @@ async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	const mount = await probeCheckoutMount(env, ledger.repo, opts.timeoutS);
 	if (!mount.ok) {
 		return { ok: false, code: "admit:mount", detail: `the checkout mount is not live; no checkout created and no role started: ${mount.detail}`, defer: true };
+	}
+	// CHECKOUTFLOOR1 (ompkit-conveyor-checkout-floor-6bn8e): the builder checkout lives on the backing
+	// volume behind the checkout root, not on the result volume priced above. Bind that volume from the
+	// same mount observation and refuse before claim: a healthy result volume never overrides a backing
+	// store that cannot hold the exact parent tree. Unresolved backing identity never grants admission.
+	if (mount.root !== null) {
+		const backing = await backingVolumeSpace(mount.root, env, opts.timeoutS);
+		if (backing === null) {
+			return { ok: false, code: "admit:backing-unresolved", detail: `backing bytes under the checkout root ${mount.root} could not be read; no claim and no checkout on an unmeasured volume`, defer: true };
+		}
+		const tree = trackedTreeBytes(ledger.repo, ledger.parent);
+		if (tree === null) {
+			return { ok: false, code: "admit:backing-unsized", detail: `the exact parent tree of ${ledger.parent} could not be measured; refusing to create bytes that cannot be sized`, defer: true };
+		}
+		const verdict = admitLargeByteWork(mount.root, tree, { probe: () => ({ free: backing.free, size: backing.capacity ?? backing.free }) });
+		if (!verdict.allowed) {
+			return { ok: false, code: "admit:backing-disk", detail: `only ${String(verdict.freeBytes)} bytes free on ${backing.mount ?? mount.root} (holding the checkout root); need ${String(verdict.neededBytes)} for the exact parent tree plus floor ${String(verdict.floorBytes)}; the result volume does not override the backing store`, defer: true };
+		}
 	}
 	return { ok: true, code: "admit:ok", detail: `disk free ${space.free} bytes on ${space.mount ?? opts.resultDir}; load ${load1} on ${ncpu} cores; ${active} agent(s) in flight` };
 }
