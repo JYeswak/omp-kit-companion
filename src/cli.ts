@@ -5174,8 +5174,8 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 			? Object.entries(result.gapReport.by_class).filter(([, entry]) => !entry.guard.startsWith("NO GUARD"))
 				.map(([cls, entry]) => `br comments add ${entry.guard} -m "SCRATCH GAP (<at>): ${entry.count} reclaimed dir(s) in class ${cls}" --actor ${actor}${db ? ` --db ${db}` : ""}`)
 			: [];
-		return { code: failed > 0 ? 1 : 0,
-			data: { overall: failed > 0 ? "FINDINGS" : "OK", roots: result.roots, sessions: result.applied,
+		return { code: failed > 0 ? 1 : result.overall === "PARTIAL" ? 1 : 0,
+			data: { overall: failed > 0 ? "FINDINGS" : result.overall, roots: result.roots, sessions: result.applied,
 				orphans: result.orphans, killed: result.killed, expired: result.expired, receipt: result.receipt,
 				reapableBytes: result.reapableBytes, quarantinableBytes: result.quarantinableBytes, totals: result.totals,
 				rootMetrics: result.rootMetrics, pressure: result.pressure, quarantineBuckets: result.quarantineBuckets,
