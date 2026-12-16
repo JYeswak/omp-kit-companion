@@ -4067,6 +4067,39 @@ function waitForPrCi(ci: PrCiVerdict): never {
 	throw new PipelineDeferral({ code: "pr-ci-pending", blocked: "BLOCKED:pr-ci-pending", detail: prCiDetail(ci), from: "LANDING" });
 }
 
+/**
+ * PRCIWAIT1 (ompkit-l45e6): a pending pull-request CI is re-read, in place, for up to
+ * `PIPELINE_PR_CI_WAIT_S` seconds before the run defers. A check suite that turns green
+ * inside the wait lands in the same run; a suite still pending past the wait defers as
+ * before and the next resume re-reads it. Zero or unset disables the wait (immediate
+ * defer, the pre-l45e6 route). The wait never authorizes a different commit: every
+ * re-read names the same candidate SHA, and the approval binding in qualifyCandidatePr
+ * still gates the land.
+ */
+export const PR_CI_WAIT_DEFAULT_S = 0;
+/** Re-read cadence inside the wait: prompt enough for a short test wait, gentle enough not to hammer `gh`. */
+export const PR_CI_WAIT_POLL_MS = 250;
+
+export function prCiWaitSeconds(env: Env): number {
+	const raw = Number(env["PIPELINE_PR_CI_WAIT_S"] ?? PR_CI_WAIT_DEFAULT_S);
+	return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+/** A different pull request heading the candidate replaces the acknowledged one; landing the old acknowledgement would gate the wrong CI. */
+function checkPrMismatch(fresh: PrCiVerdict, known: PrCiVerdict | undefined, candidate: string): void {
+	if (known?.pr != null && known.pr > 0 && fresh.pr !== null && fresh.pr > 0 && fresh.pr !== known.pr) {
+		throw new PipelineRefusal("BLOCKED:pr-mismatch", `pull request #${String(fresh.pr)} replaced #${String(known.pr)} for ${candidate}`);
+	}
+}
+
+/** Carry the acknowledged pull request across re-reads. GitHub's commit search can lag PR creation, so a read that finds no PR yet keeps the acknowledgement and stays pending instead of reopening. */
+function withKnownPr(fresh: PrCiVerdict, known: PrCiVerdict | undefined): PrCiVerdict {
+	if (known?.pr == null || known.pr <= 0) return fresh;
+	let ci = fresh;
+	if (ci.state === "absent" && ci.pr === null) ci = { ...ci, state: "pending", detail: "waiting for GitHub to index the exact pull request" };
+	return { ...ci, pr: known.pr, url: ci.url ?? known.url };
+}
+
 function readCandidatePrCi(repo: string, sha: string, env: Env): PrCiVerdict {
 	// The native reader takes its adapter and scope from the environment. Match the
 	// settings passed to native land even for an embedded pipeline with its own env.
@@ -4099,17 +4132,28 @@ async function qualifyCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: nu
 		known = await openCandidatePr(ledger, env, timeoutS, persist, candidate);
 		ci = readCandidatePrCi(ledger.repo, candidate, env);
 	}
-	if (known?.pr != null && known.pr > 0) {
-		if (ci.pr !== null && ci.pr > 0 && ci.pr !== known.pr) {
-			throw new PipelineRefusal("BLOCKED:pr-mismatch", `pull request #${String(ci.pr)} replaced #${String(known.pr)} for ${candidate}`);
-		}
-		// GitHub's commit search can lag PR creation. Keep the acknowledgement and wait instead of reopening.
-		if (ci.state === "absent" && ci.pr === null) ci = { ...ci, state: "pending", detail: "waiting for GitHub to index the exact pull request" };
-		ci = { ...ci, pr: known.pr, url: ci.url ?? known.url };
-	}
+	checkPrMismatch(ci, known, candidate);
+	ci = withKnownPr(ci, known);
 	ledger.prCi = ci;
 	if (ci.state === "red") throw new PipelineRefusal("PARKED:pr-ci-red", prCiDetail(ci));
-	if (ci.state === "pending") waitForPrCi(ci);
+	if (ci.state === "pending") {
+		const waitS = prCiWaitSeconds(env);
+		if (waitS > 0) {
+			const deadline = Date.now() + waitS * 1000;
+			while (ci.state === "pending" && Date.now() < deadline) {
+				const tick = Promise.withResolvers<void>();
+				setTimeout(tick.resolve, PR_CI_WAIT_POLL_MS);
+				await tick.promise;
+				const fresh = readCandidatePrCi(ledger.repo, candidate, env);
+				checkPrMismatch(fresh, known, candidate);
+				ci = withKnownPr(fresh, known);
+			}
+			ledger.prCi = ci;
+			if (ci.state === "red") throw new PipelineRefusal("PARKED:pr-ci-red", prCiDetail(ci));
+			if (ci.state === "green") event(ledger, `pull-request CI settled inside the ${String(waitS)}s wait; landing ${candidate.slice(0, 12)} in this run`);
+		}
+		if (ci.state === "pending") waitForPrCi(ci);
+	}
 	if (ci.state !== "green" || ci.pr === null || ci.pr < 1) throw new PipelineRefusal("BLOCKED:pr-ci-unavailable", prCiDetail(ci));
 	persist();
 	return ci;
