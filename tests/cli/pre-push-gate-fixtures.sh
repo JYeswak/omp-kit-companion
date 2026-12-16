@@ -1594,6 +1594,14 @@ mktagverdictrepo() {
 	repo=$(mktagrepo "$name")
 	# The canonical judge closure includes verdict, store and their PIDGUARD1 helper.
 	carry_measurement "$KITREPO" "$repo" || return 1
+	# TAGVERDICTSEED1 (ompkit-fehxh): this fixture repo has no remote workers. A main-role verdict
+	# takes the release-set branch when the candidate commit carries the tiers marker
+	# (scripts/full-suite-verdict.sh:371-378), and that branch refuses every non-local-required file
+	# with RELEASE_WORKER_UNAVAILABLE when FULL_SUITE_REMOTE is unset (:644-651) - exit 75 at seed
+	# time, so no verdict is ever recorded. Strip the marker from this copy so the seed takes the
+	# local complete-suite path over the fixture's stub checkers, as it did before the tiers change.
+	grep -v '^# release-test-tiers-v1$' "$repo/scripts/full-suite-verdict.sh" > "$repo/scripts/full-suite-verdict.sh.x" \
+		&& mv "$repo/scripts/full-suite-verdict.sh.x" "$repo/scripts/full-suite-verdict.sh" || return 1
 	# The judge asks the gate for its worker count (fresh-gate.sh --test-workers) when it records timings.
 	# shellcheck disable=SC2016 # literal $#/$1: the generated stub script expands them, not this shell
 	printf '#!/bin/sh\nif [ "$#" -eq 1 ] && [ "$1" = "--test-workers" ]; then printf "1\\n"; exit 0; fi\necho FRESH-GATE-RAN\n' > "$repo/scripts/fresh-gate.sh"
