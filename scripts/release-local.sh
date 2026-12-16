@@ -230,6 +230,45 @@ bounded() {
 	CHILD=''
 	return "$rc"
 }
+# The previous installed release supplies the oracle, not the candidate.
+# Read only config files from archives already verified against their index.
+check_packaged_config() {
+	local archive=$1
+	bounded 120 python3 -I -B -c '
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+prefix, work, archive = map(Path, sys.argv[1:])
+kit = (prefix / "bin" / "omp-kit").resolve(strict=True)
+release = kit.parents[1]
+if kit.parent.name != "bin" or release.parent != (prefix / "releases").resolve():
+    sys.exit("installed omp-kit does not resolve to a release directory")
+checker = release / "checkers" / "check-shipped-config.sh"
+with tempfile.TemporaryDirectory(prefix="packaged-config-", dir=work) as directory:
+    root = Path(directory)
+    seen = set()
+    with tarfile.open(archive, "r|gz") as members:
+        for member in members:
+            parts = member.name.split("/")
+            if parts[0] != "config" or member.isdir():
+                continue
+            if not member.isreg() or len(parts) < 2 or any(
+                not p or p in (".", "..") or any(c.isspace() for c in p) for p in parts
+            ) or member.name in seen:
+                sys.exit(f"unsafe packaged configuration member: {member.name!r}")
+            seen.add(member.name)
+            target = root.joinpath(*parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with members.extractfile(member) as src, target.open("xb") as dest:
+                shutil.copyfileobj(src, dest)
+    sys.exit(subprocess.run(["/bin/sh", checker], cwd=root).returncode)
+' "$INSTALL_PREFIX" "$WORK" "$archive" ||
+		die "packaged configuration refused for ${archive##*/}"
+}
 # Bash's job table also covers a signal between launch and recording $!. Only
 # this batch creates background jobs while PACKAGE_PENDING is set.
 drain_package_children() {
@@ -965,6 +1004,7 @@ for platform in "${SHIP[@]}"; do
 		die "installer parser refuses the unsigned $platform index entry"
 	python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$WORK/unsigned/release-index.json" \
 		--platform "$platform" --archive-dir "$WORK/build/$platform" >/dev/null || die "$platform archive differs from its index entry"
+	check_packaged_config "$WORK/build/$platform/omp-kit-v$VERSION-$platform.tar.gz"
 done
 
 if [ "$PREPARE_ONLY" = 1 ]; then
@@ -1666,6 +1706,7 @@ for platform in darwin-arm64-none linux-arm64-gnu linux-x64-gnu; do
 	bounded 120 python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$DIST/release-index.json" \
 		--platform "$platform" --archive-dir "$DIST" >/dev/null ||
 		die "draft $platform archive differs from the draft index; retry: $resume"
+	check_packaged_config "$DIST/omp-kit-v$VERSION-$platform.tar.gz"
 done
 DARWIN="omp-kit-v$VERSION-darwin-arm64-none.tar.gz"
 NOTARY_ID=''
