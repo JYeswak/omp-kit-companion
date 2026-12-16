@@ -4422,7 +4422,9 @@ export function seatReservedBytes(ledger: BudgetLedger, agent: string): number {
  * the other's entry. The sync try-lock keeps callers that cannot await on the same lock; a busy lock
  * retries to a bounded deadline and then refuses rather than racing an unlocked write.
  */
-const BUDGET_LEDGER_LOCK_DEADLINE_MS = 5_000;
+// The locked cap recheck may run reservedAfterFinishedChildren (an lsof probe bounded by
+// LSOF_TIMEOUT_MS = 15 s), so a contender waits above that ceiling plus probe headroom.
+const BUDGET_LEDGER_LOCK_DEADLINE_MS = 30_000;
 type BudgetLedgerLocked<T> = { locked: true; value: T } | { locked: false; error: string };
 function withBudgetLedgerLock<T>(ledgerPath: string, body: () => T): BudgetLedgerLocked<T> {
 	const deadline = Date.now() + BUDGET_LEDGER_LOCK_DEADLINE_MS;
