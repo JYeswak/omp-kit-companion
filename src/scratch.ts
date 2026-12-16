@@ -5390,11 +5390,14 @@ function isNestedWorkDir(path: string, start = 0): boolean {
 	return false;
 }
 
-function eachSessionDir(root: string, visit: (dir: string) => void, visitNested: (dir: string) => void = visit): void {
+function eachSessionDir(root: string, visit: (dir: string) => void, visitNested: (dir: string) => void = visit,
+	onUnreadable?: (error: NodeJS.ErrnoException) => void): void {
 	let entries: string[];
 	try {
 		entries = readdirSync(root);
-	} catch {
+	} catch (error) {
+		// SCRATCHPARTIAL1: a swallowed readdir made a partial sweep indistinguishable from an empty one.
+		onUnreadable?.(error as NodeJS.ErrnoException);
 		return;
 	}
 	for (const entry of entries) {
@@ -5898,6 +5901,8 @@ export interface ScratchRunReceipt {
 	failuresTruncated: boolean;
 	/** Why the system-wide lsof snapshot returned null this run (first occurrence: rc and the first 160 bytes of lsof's output), else null. */
 	lsof_snapshot_failure: string | null;
+	/** SCRATCHPARTIAL1: scratch roots whose readdir failed this run, so a partial sweep names what it could not judge. */
+	unreadable_roots: string[];
 }
 
 export type ScratchGapClass = "never-released" | "pid-keyed-owner-never-released" | "released-unbinned" | "unowned" | "mismatched-owner";
@@ -5911,6 +5916,8 @@ export interface ScratchGap { dir: string; label: string; agent: string | null; 
 export interface ScratchGapReport { rows: ScratchGap[]; by_agent: Record<string, number>; by_class: Record<string, { count: number; bytes: number; guard: string }> }
 
 export interface ScratchApplyResult extends Omit<ScratchPlan, "overall" | "scanComplete"> {
+	/** SCRATCHPARTIAL1: PARTIAL when a scratch root could not be read, so a partial sweep never reports OK. */
+	overall: "OK" | "PARTIAL";
 	applied: ScratchVerdict[];
 	killed: ScratchOrphanResult[];
 	expired: ScratchVerdict[];
@@ -6177,11 +6184,15 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	// REAPTIMEOUT1: enumerate cheaply (readdir only), then scan a sorted slice. The slice bounds both
 	// the inspect walks and the apply rechecks, so a run fits inside its cap; the cursor carries the
 	// scan position to the next run. Safety verdicts are unchanged: only the covered subset differs.
+	// SCRATCHPARTIAL1: a root whose readdir fails is named rather than skipped silently, so a partial sweep
+	// cannot report OK with zero rows while a dead directory on a readable root is left unreaped.
+	const unreadableRoots = new Set<string>();
 	const candidates: { dir: string; root: string; nameRequired: boolean }[] = [];
 	for (const root of roots) {
 		eachSessionDir(root,
 			dir => { if (!(basename(dir) === QUARANTINE_LOCAL_DIR && dirname(dir) === root)) candidates.push({ dir, root, nameRequired: true }); },
-			dir => { if (!(basename(dir) === QUARANTINE_LOCAL_DIR && dirname(dir) === root)) candidates.push({ dir, root, nameRequired: false }); });
+			dir => { if (!(basename(dir) === QUARANTINE_LOCAL_DIR && dirname(dir) === root)) candidates.push({ dir, root, nameRequired: false }); },
+			error => { if (error.code !== "ENOENT") unreadableRoots.add(root); });
 	}
 	for (const dir of systemWorkDirs) candidates.push({ dir, root: dirname(dir), nameRequired: false });
 	candidates.sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0));
@@ -6199,6 +6210,9 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	}
 	const pool = priorityRoot === undefined ? candidates : candidates.filter(row => row.root === priorityRoot);
 	const poolCursor = priorityRoot === undefined ? cursor : rootScans[priorityRoot]!.cursor;
+	// SCRATCHPARTIAL1: the cursor is honoured even when a root is unreadable. Forcing the walk back to 0 pinned a
+	// persistently unreadable root to the first entryBudget rows forever, starving the rest of the pool - a worse
+	// version of the bug. The partial status is reported instead; the cursor contract is untouched.
 	const start = poolCursor === null ? 0 : pool.findIndex(row => row.dir > poolCursor);
 	const slice = (start < 0 ? [] : pool.slice(start, start + Math.max(0, budget)));
 	const pastDeadline = (): boolean => deps.deadlineMs !== undefined && Date.now() >= deps.deadlineMs;
@@ -6409,12 +6423,14 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 		failures: failuresTruncated ? failures.slice(0, MAX_RECEIPT_FAILURES) : failures,
 		failuresTruncated,
 		lsof_snapshot_failure: lsofSnapshotFailure,
+		unreadable_roots: [...unreadableRoots].sort(),
 		orphan_processes: [...killed, ...orphanDecisions.filter(row => row.proof === undefined).map(row => ({ ...row, ok: false }))],
 	};
 	appendLog(home, { event: "run-receipt", dir: "", at: finishedAt, ...receipt });
 	const gapReport = scratchGapReport(applied, now, home);
 	for (const row of gapReport.rows) appendLog(home, { event: "gap", dir: row.dir, at: finishedAt, ...row });
 	return {
+		overall: unreadableRoots.size > 0 ? "PARTIAL" : "OK",
 		roots: allRoots,
 		sessions: planEcho,
 		bunBuilds,
