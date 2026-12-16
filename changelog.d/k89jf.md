@@ -1,1 +1,0 @@
-- A session's stop no longer reports `whole-file-custody-unresolved` for a clean checkout whose commit is saved under the permitted pushed `wip/<agent>/<bead>` branch: the save guard now treats a remote-tracking `wip` ref pointing at HEAD as byte custody, exactly as it treats `refs/review/*/<sha>`. It still proves custody only, never review, CI, or permission to publish.

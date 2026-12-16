@@ -4,6 +4,16 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.205] - 2026-12-16
+
+### Changed
+
+- The four remaining Board reservations cases (the planted negative, both non-loopback credential cases and the broken checkout marker) carry the same load-aware deadline as the rest of the file, so a loaded machine does not report them as failures.
+- tests(cli): the tag verdict fixture strips the release-set marker in its no-remote repo so the seed records a main verdict locally (TAGVERDICTSEED1, ompkit-fehxh)
+- A session's stop no longer reports `whole-file-custody-unresolved` for a clean checkout whose commit is saved under the permitted pushed `wip/<agent>/<bead>` branch: the save guard now treats a remote-tracking `wip` ref pointing at HEAD as byte custody, exactly as it treats `refs/review/*/<sha>`. It still proves custody only, never review, CI, or permission to publish.
+- tests(cli): the PRREOPEN1 planted negative now loads its module through PR_MODULE, so it fails on the pre-fix module instead of passing against the fixed one (PLANTWIRE1, ompkit-pr-reopen-edvhm)
+- gate: a checkout now exports its suite to the local work root, so mount-sensitive tests (fleet-guard 11/38) stop failing inside an ovnfs checkout (OVNFSWORK1, ompkit-z0ck6)
+
 ## [0.2.204] - 2026-12-16
 
 ### Changed

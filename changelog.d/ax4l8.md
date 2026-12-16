@@ -1,1 +1,0 @@
-- The four remaining Board reservations cases (the planted negative, both non-loopback credential cases and the broken checkout marker) carry the same load-aware deadline as the rest of the file, so a loaded machine does not report them as failures.

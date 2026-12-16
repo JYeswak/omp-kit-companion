@@ -1,1 +1,0 @@
-- tests(cli): the tag verdict fixture strips the release-set marker in its no-remote repo so the seed records a main verdict locally (TAGVERDICTSEED1, ompkit-fehxh)
