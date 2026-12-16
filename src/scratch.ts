@@ -1311,10 +1311,29 @@ export function osErrorText(error: unknown): string {
  "inode-proof-unavailable": true, "lsof-evidence-unavailable": true,
  "quarantine-create-failed": true, "atomic-quarantine-failed": true,
 "quarantine-rollback-failed": true,
- "delete-quarantine-failed": true, "quarantine-ttl-config-invalid": true, "quarantine-read-failed": true,
+ "delete-quarantine-failed": true, "quarantine-ttl-config-invalid": true,
  "final-delete-recheck-failed": true, "delete-failed": true,
  "idle-proof-unavailable": true,
  };
+
+/**
+ * REAPERREAD1 (ompkit-h3pto.36): a root that cannot be INSPECTED is not a failed mutation.
+ *
+ * `quarantine-read-failed` means readdir on a quarantine directory threw - the classic case is a
+ * quarantine living on an unmounted or permission-denied volume such as ZestData. That used to sit
+ * in APPLY_FAILURE_REASONS, so one unreadable root turned every scheduled run into rc 1 even though
+ * nothing was attempted and nothing failed. It is now an inspection UNKNOWN that carries per-root
+ * debt: the run reports the root it could not read and keeps its census incomplete rather than
+ * claiming a clean sweep. A genuine mutation failure (create, rename, delete, rollback) stays FAIL.
+ */
+const INSPECTION_UNKNOWN_REASONS: Record<string, true> = {
+ "quarantine-read-failed": true,
+};
+
+/** True when a verdict names a root whose contents could not be read, so the census is incomplete there. */
+export function isInspectionUnknown(verdict: ScratchVerdict): boolean {
+	return verdict.action === "SKIP" && INSPECTION_UNKNOWN_REASONS[verdict.reason] === true;
+}
 
 /** A recheck that finds the dir still in use or its owner changed (owner-released-but-open-fds-present, owner-changed-after-initial-check,
  * owner-release-changed-after-initial-check) is a safety refusal counted in refused_count, not a failed run (PeachLeopard AM92344, ompkit-1ra0d.255 [c]). */
