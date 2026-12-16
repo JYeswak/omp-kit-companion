@@ -18,6 +18,7 @@ re-implement it at the call site.
 | Locked JSONL append | `appendJsonl()` / `readJsonl()` in `src/kitlib/jsonl.ts` | `append_jsonl()` / `read_jsonl()` in `scripts/kitlib_jsonl.py` | — | `tests/fixtures/kitlib-jsonl/corpus.json` |
 | Bounded polling | `pollUntil()` / `whenAll()` in `src/kitlib/poll.ts` | `poll_until()` / `when_all()` in `scripts/kitlib_poll.py` | `python3 -B scripts/kitlib_poll.py … -- <probe argv>` | `tests/fixtures/kitlib-poll/corpus.json` |
 | Strict local artifact reader | `readLocalArtifact()` / `strictJson()` / `strictJsonl()` / `rejectUnknownFields()` in `src/kitlib/artifact.ts` | `read_local_artifact()` / `strict_json()` / `strict_jsonl()` / `reject_unknown_fields()` in `scripts/kitlib_artifact.py` | — | `tests/fixtures/kitlib-artifact/corpus.json` |
+| Tool catalog | `catalogReport()` / `parseToolCatalog()` in `src/tool-catalog.ts` | `catalog_report()` / `parse_catalog()` in `scripts/kitlib_tools.py` | — | `scripts/kitlib-tools.tsv`; `tests/cli/tools-catalog.test.ts` and `tests/scripts/kitlib_tools_test.py` |
 
 ## Bounded run (KITLIB-RUN, ompkit-hsfyp)
 
@@ -383,3 +384,34 @@ python3 -B scripts/kitlib_ratchet.py --staged                       # what the m
 
 Adding a primitive's rule: add the rule id to `RULES`, its hints to `HINT`, and its scanner functions to `PY_RULES`,
 `JS_RULES`, `SH_CODE_RULES` or `SH_HEREDOC_RULES`.
+
+## Tool catalog (KITLIB-TOOLS, ompkit-g9dfu)
+
+One data file (`scripts/kitlib-tools.tsv`) names the installed tools that matter to agents, the profiles they
+belong to (`core`, `review`, `reverse`, `learning`, `conveyor`, ...), the job they do, the skill that teaches
+them, a bounded probe and an install hint. Both languages read the same file, so a TypeScript caller and a
+Python caller cannot disagree about what is installed.
+
+```sh
+omp-kit tools catalog --json                    # every row, with available/missing/unknown and versions
+omp-kit tools catalog --profile reverse --json  # only reverse-engineering tools
+omp-kit tools catalog --query decompile --json   # name/job/skill/profile search
+omp-kit tools catalog --discover --json         # also list PATH executables the catalog does not name
+```
+
+The command is read-only. A `cli` row is found on `PATH` and probed with its declared `--version` under a
+5 s deadline; a missing tool is `missing`, a failed or timed-out probe is `unknown`, and `mcp`, `library` and
+`manual` rows are `unknown` with the reason and owning skill. `--discover` scans `PATH` for executable names the
+catalog does not yet name, bounded by directories, entries and results; the uncatalogued list is a discovery
+queue, not a claim that those tools are useful or safe. A duplicate name, malformed row or unknown kind
+refuses the whole catalog by line; no row is silently dropped. The catalog never installs anything.
+
+```ts
+import { catalogReport } from "../src/tool-catalog";
+const report = await catalogReport("review");
+```
+
+```python
+import kitlib_tools
+report = kitlib_tools.catalog_report("review")
+```

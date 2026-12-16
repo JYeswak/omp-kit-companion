@@ -1,0 +1,92 @@
+# kitlib tool catalog: one row per probeable tool. Tabs only. '#' starts a comment.
+name	profiles	kind	job	skill	probe	install
+jq	core,data,reports	cli	query and validate JSON	-	--version	brew install jq
+rg	core,search	cli	fast literal and regex search	search-tool-routing-doctrine	--version	brew install ripgrep
+ast-grep	core,review	cli	structural search and codemods	ast-parsing-engineering	--version	brew install ast-grep
+ubs	core,review	cli	one-pass multi-language bug scan	ubs	--version	see skill ubs
+ripwire	core,review	cli	rank symbols and call graphs for a task	ripwire-orient	--version	cargo install ripwire
+hyperfine	perf	cli	statistically sound benchmarks	profiling-software-performance	--version	brew install hyperfine
+shellcheck	review	cli	shell static analysis	regex-engineering	--version	brew install shellcheck
+semgrep	review,security	cli	pattern-based static analysis	security-review	--version	brew install semgrep
+osv-scanner	security	cli	dependency vulnerability scan	dependency-management	--version	brew install osv-scanner
+gitleaks	security	cli	secret scan in commits and archives	secret-emission-discipline	--version	brew install gitleaks
+trufflehog	security	cli	verified secret scan	secret-emission-discipline	--version	brew install trufflehog
+lychee	docs	cli	dead-link check	technical-writing	--version	brew install lychee
+typos	docs	cli	spelling check	technical-writing	--version	brew install typos-cli
+knip	review	cli	unused files and exports	code-simplifier	--version	bunx knip
+vulture	review	cli	unused Python code	code-simplifier	--version	uv tool install vulture
+mutmut	testing	cli	Python mutation testing	testing-fuzzing	--version	uv tool install mutmut
+hypothesis	testing	library	property-based tests	testing-fuzzing	none	uv add hypothesis
+fast-check	testing	library	property-based tests	testing-fuzzing	none	bun add -d fast-check
+stryker	testing	cli	JavaScript mutation testing	testing-fuzzing	--version	bun add -d @stryker-mutator/core
+check-jsonschema	data	cli	JSON Schema validation	data-quality-validation	--version	uv tool install check-jsonschema
+yq	data	cli	YAML query and validation	-	--version	brew install yq
+taplo	data	cli	TOML format and lint	-	--version	brew install taplo
+yamllint	data	cli	YAML lint	-	--version	uv tool install yamllint
+actionlint	review	cli	GitHub Actions workflow lint	gh-actions	--version	brew install actionlint
+biome	review	cli	TypeScript lint and format	typescript-best-practices	--version	bun add -d @biomejs/biome
+ruff	review	cli	Python lint and format	python-best-practices	--version	uv tool install ruff
+pyright	review	cli	Python type check	python-best-practices	--version	uv tool install pyright
+tsc	review	cli	TypeScript type check	typescript-best-practices	--version	bun add -d typescript
+cass	learning	cli	search past agent sessions	cass	--version	see skill cass
+cm	learning	cli	procedural memory from sessions	cass-memory	--version	see skill cass-memory
+ee	learning	cli	durable memory and context packs	eidetic-engine-cli	--version	see skill eidetic-engine-cli
+jsm	learning,skills	cli	install, grade and sync skills	jsm	--version	see skill jsm
+rch	build,conveyor	cli	remote compilation and heavy tests	rch	--version	see skill rch
+sbh	storage,conveyor	cli	disk admission and reclaim	sbh	--version	see skill sbh
+pt	process,conveyor	cli	process triage	process-triage	--version	see skill process-triage
+dcg	safety,conveyor	cli	destructive-command guard	dcg	--version	see skill dcg
+slb	safety,conveyor	cli	two-person approval	slb	none	see skill slb
+caam	accounts,conveyor	cli	switch rate-limited accounts	caam	--version	see skill caam
+infisical	secrets,conveyor	cli	inject secrets without reading them	infisical-secrets	--version	brew install infisical
+wrangler	deploy	cli	Cloudflare Workers and Pages	wrangler	--version	bun add -g wrangler
+railway	deploy	cli	Railway services	use-railway	--version	brew install railway
+rea	reverse	mcp	reverse engineering artifacts and runtimes	reverse-engineer-anything	manual	see skill reverse-engineer-anything
+dsm	reverse	builtin	open and script binary analysis databases	reverse-engineer-anything	manual	eval dsm namespace
+r2	reverse	cli	disassembly and binary analysis	radare2-binary-analysis	-v	brew install radare2
+rizin	reverse	cli	disassembly and binary analysis	radare2-binary-analysis	--version	brew install rizin
+ghidra	reverse	cli	decompiler and analysis suite	reverse-engineer-anything	--version	brew install --cask ghidra
+frida	reverse	cli	dynamic instrumentation	reverse-engineer-anything	--version	pip install frida-tools
+jadx	reverse	cli	Android decompiler	reverse-engineer-anything	--version	brew install jadx
+apktool	reverse	cli	APK decode and rebuild	reverse-engineer-anything	--version	brew install apktool
+binwalk	reverse	cli	firmware and embedded image analysis	firmware-static-analysis	--version	brew install binwalk
+strings	reverse	builtin	extract printable strings	firmware-static-analysis	none	-
+otool	reverse	builtin	Mach-O inspection	reverse-engineer-anything	none	-
+lldb	reverse	builtin	native debugger	gdb-for-debugging	--version	-
+gdb	reverse	cli	native debugger	gdb-for-debugging	--version	brew install gdb
+strace	reverse	cli	syscall tracing	gdb-for-debugging	--version	apt install strace (Linux)
+eslogger	reverse	builtin	macOS endpoint events	apple-platform-permission-flows	none	-
+lsof	process	builtin	open files and sockets	process-triage	none	-
+pandoc	reports,docs	cli	convert documents	technical-writing	--version	brew install pandoc
+quarto	reports,docs	cli	reproducible reports	technical-writing	--version	brew install --cask quarto
+typst	reports,docs	cli	typeset reports	technical-writing	--version	brew install typst
+dot	reports	cli	Graphviz diagrams	architecture-diagram	-V	brew install graphviz
+gnuplot	reports	cli	plots and charts	data-visualization	--version	brew install gnuplot
+sqlite3	data,reports	cli	query SQLite stores	data-quality-validation	--version	brew install sqlite
+duckdb	data,reports	cli	analytics over files	data-quality-validation	--version	brew install duckdb
+mlr	data,reports	cli	CSV and TSV processing	csv-export-import	--version	brew install miller
+xsv	data	cli	fast CSV indexing	csv-export-import	--version	cargo install xsv
+csvkit	data	cli	CSV inspection and conversion	csv-export-import	--version	uv tool install csvkit
+visidata	data	cli	interactive data browser	data-quality-validation	--version	uv tool install visidata
+br	conveyor	cli	tracker of record	beads-br	--version	see skill beads-br
+vb	conveyor	cli	Board tasks and messages	fleet-board	--version	see skill fleet-board
+ovnfs	conveyor	cli	isolated copy-on-write checkouts	ovnfs	--version	see skill ovnfs
+omp	conveyor	cli	agent runtime and sessions	omp-integration	--version	see skill omp-integration
+unblob	reverse	cli	firmware extraction	firmware-static-analysis	--version	uv tool install unblob
+capa	reverse	cli	capability detection	reverse-engineer-anything	--version	uv tool install flare-capa
+floss	reverse	cli	obfuscated strings	reverse-engineer-anything	--version	uv tool install flare-floss
+yara	reverse	cli	pattern rules	reverse-engineer-anything	--version	brew install yara
+objdump	reverse	builtin	disassembly	reverse-engineer-anything	none	brew install binutils
+readelf	reverse	builtin	ELF headers	reverse-engineer-anything	none	brew install binutils
+nm	reverse	builtin	symbol tables	reverse-engineer-anything	none	-
+codesign	reverse	builtin	code signatures	apple-signing-notarization	none	-
+lipo	reverse	builtin	fat binary inspection	reverse-engineer-anything	none	-
+plutil	reverse	builtin	property lists	reverse-engineer-anything	none	-
+volatility3	reverse	cli	memory forensics	reverse-engineer-anything	--version	uv tool install volatility3
+sleuthkit	reverse	cli	filesystem forensics	reverse-engineer-anything	--version	brew install sleuthkit
+pwntools	reverse	library	binary exploitation	reverse-engineer-anything	none	uv add pwntools
+class-dump	reverse	cli	Objective-C headers	reverse-engineer-anything	--version	brew install class-dump
+cutter	reverse	cli	GUI disassembly	radare2-binary-analysis	--version	brew install --cask cutter
+omp-kit	conveyor	cli	the kit command surface	omp-kit-guide	--version	see skill omp-kit-guide
+research	learning,research	cli	triangulated research across sources	research-triad	--version	see skill research-triad
+brenner	learning,research	cli	hypothesis sessions and adversarial review	brenner	--version	see skill brenner
