@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { getSystemErrorName } from "node:util";
 import { incarnationSync, isDead, normalizeStart, probeIncarnationSync, type Incarnation, type Probe, type ProbeState } from "./kitlib/proc.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
-import { privateLock, tryPrivateLock } from "./kitlib/lock.ts";
+import { PrivateLockError, privateLock, tryPrivateLock, type PrivateLock } from "./kitlib/lock.ts";
 import { loadFactor } from "./kitlib/load.ts";
 import { runSync } from "./kitlib/run.ts";
 import { runSyncToFile } from "./kitlib/run-file-sink.ts";
@@ -4423,11 +4423,17 @@ export function seatReservedBytes(ledger: BudgetLedger, agent: string): number {
  * retries to a bounded deadline and then refuses rather than racing an unlocked write.
  */
 const BUDGET_LEDGER_LOCK_DEADLINE_MS = 5_000;
-type BudgetLedgerLocked<T> = { locked: true; value: T } | { locked: false };
+type BudgetLedgerLocked<T> = { locked: true; value: T } | { locked: false; error: string };
 function withBudgetLedgerLock<T>(ledgerPath: string, body: () => T): BudgetLedgerLocked<T> {
 	const deadline = Date.now() + BUDGET_LEDGER_LOCK_DEADLINE_MS;
 	for (;;) {
-		const lock = tryPrivateLock({ namespace: "scratch-budget-ledger", path: ledgerPath });
+		let lock: PrivateLock | null;
+		try {
+			lock = tryPrivateLock({ namespace: "scratch-budget-ledger", path: ledgerPath });
+		} catch (error) {
+			if (error instanceof PrivateLockError) return { locked: false, error: error.code };
+			throw error;
+		}
 		if (lock !== null) {
 			try {
 				return { locked: true, value: body() };
@@ -4435,7 +4441,7 @@ function withBudgetLedgerLock<T>(ledgerPath: string, body: () => T): BudgetLedge
 				lock.release();
 			}
 		}
-		if (Date.now() >= deadline) return { locked: false };
+		if (Date.now() >= deadline) return { locked: false, error: "BUSY" };
 		Bun.sleepSync(2);
 	}
 }
@@ -4635,11 +4641,13 @@ export function createScratch(label: string, repoDir: string, deps: ScratchCreat
 	}
 	const parsed = parseOwnerFile(ownerText);
 	if (!parsed || parsed.pid !== pid) return { ok: false, dir, exportLine: "", reason: "owner-unreadable-after-create" };
-	// SCRATCHLEDGERRACE1 (ompkit-zyvcs): the entry is merged into a ledger read under the same lock, so a
-	// concurrent `release` (or another `new`) that committed between the earlier read and here is preserved.
-	const committed = withBudgetLedgerLock(ledgerFile, (): boolean => {
+	// SCRATCHLEDGERRACE1 (ompkit-zyvcs): the admission decision (fresh seat usage under the cap) and the
+	// entry merge are one locked read-modify-write, so a concurrent `release` or `new` committed between
+	// the pre-lock read and here is both preserved and reflected in the cap recheck.
+	type BudgetCommit = { ok: true } | { ok: false; reason: string; detail?: string };
+	const committed = withBudgetLedgerLock(ledgerFile, (): BudgetCommit => {
 		const fresh = readBudgetLedger(ledgerFile);
-		if (fresh === null) return false;
+		if (fresh === null) return { ok: false, reason: "ledger-unavailable" };
 		for (const path in fresh.dirs) {
 			const entry = fresh.dirs[path];
 			if (!entry || entry.released) continue;
@@ -4650,15 +4658,21 @@ export function createScratch(label: string, repoDir: string, deps: ScratchCreat
 				if (code === "ENOENT" || code === "ENOTDIR") entry.released = true;
 			}
 		}
+		const freshReserved = seatReservedBytes(fresh, seatKey);
+		if (freshReserved + reservation > cap)
+			return { ok: false, reason: "seat-budget-exceeded",
+				detail: `seat ${seatKey} holds ${freshReserved} bytes of ${cap} budgeted; dir ${label} refusing (needs ${reservation}); release a dir first` };
 		fresh.dirs[dir] = { budget: reservation, agent: seatKey, bead: bins.bead ?? null, released: false };
-		return writeBudgetLedger(ledgerFile, fresh);
+		return writeBudgetLedger(ledgerFile, fresh) ? { ok: true } : { ok: false, reason: "ledger-write-failed" };
 	});
-	if (!committed.locked || !committed.value) {
+	if (!committed.locked || !committed.value.ok) {
 		try {
 			rmSync(join(dir, ".owner"), { force: true });
 			rmSync(dir);
 		} catch { /* best effort */ }
-		return { ok: false, dir: "", exportLine: "", reason: committed.locked ? "ledger-write-failed" : "ledger-lock-busy" };
+		if (!committed.locked) return { ok: false, dir: "", exportLine: "", reason: committed.error === "BUSY" ? "ledger-lock-busy" : "ledger-lock-refused",
+			detail: `budget ledger lock refused: ${committed.error}` };
+		return { ok: false, dir: "", exportLine: "", reason: committed.value.reason, ...(committed.value.detail ? { detail: committed.value.detail } : {}) };
 	}
 	return { ok: true, dir, exportLine: `export TMPDIR=${dir}`, reason: "created", capability: capability.token };
 }
