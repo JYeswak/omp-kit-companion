@@ -521,7 +521,7 @@ test("PRWORKFLOWID1: the gate workflow is declared on the trusted base, and a ca
 	expect(malformed.detail).toContain("workflows");
 });
 
-test("PRWORKFLOWID1 bootstrap: a kit-owned default gates a repository that cannot declare one yet", () => {
+test("PRWORKFLOWID1 bootstrap: a repo without a declaration cannot borrow a fleet-only gate", () => {
 	const { work, fakeBin } = fixture();
 	const gh = fakeGh(fakeBin);
 	const sha = git(work, ["rev-parse", "HEAD"]).trim();
@@ -538,20 +538,16 @@ test("PRWORKFLOWID1 bootstrap: a kit-owned default gates a repository that canno
 	git(work, ["push", "-q", "origin", "HEAD:main"]);
 	git(work, ["fetch", "-q", "origin"]);
 	git(work, ["checkout", "-q", "main"]);
-	// PRWORKFLOWID1 (ompkit-hiy4r): the real CFS origin. The checkout folder is `clutterfreespaces.ios`, but a
-	// key is never a folder name, so this URL is the identity the kit default has to carry.
+	// Use the same origin that formerly matched the temporary shipped default.
 	git(work, ["remote", "set-url", "origin", "https://github.com/JYeswak/clutterfreespaces-ios.git"]);
-	// The kit default names cfs-worker-deploy-checks, so its real row gates the land with no declaration at all.
 	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml", "cfs-photo-shortcut-contract.yml"]) });
-	expect(prCiForCommit(work, sha).state, "the kit-owned default gates the bootstrap land").toBe("green");
+	expect(prCiForCommit(work, sha).state, "without a trusted declaration, only the stock CI workflow can gate").toBe("pending");
 	// A candidate that adds its own declaration still cannot change the gate.
 	mkdirSync(join(work, ".omp"), { recursive: true });
 	writeFileSync(join(work, ".omp", "pr-ci.json"), JSON.stringify({ workflows: ["anything-goes"] }));
-	expect(prCiForCommit(work, sha).state, "a candidate-declared gate is still ignored").toBe("green");
-	// Only the declared workflow's rows count: the unrelated photo contract is ignored, so removing the real
-	// row leaves the reading pending rather than green on the other workflow.
-	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-photo-shortcut-contract.yml"]) });
-	expect(prCiForCommit(work, sha).state, "an unrelated workflow is not the gate").toBe("pending");
+	expect(prCiForCommit(work, sha).state, "a candidate-declared gate is still ignored").toBe("pending");
+	gh.set({ search: withHead(), view: view(), checks: rows(["ci.yml"]) });
+	expect(prCiForCommit(work, sha).state, "the portable default still accepts its own CI workflow").toBe("green");
 });
 
 test("PRDISPATCH1: a dispatch-only gate reads the run itself, and no candidate edit can change the judge", () => {
@@ -836,46 +832,26 @@ test("the guard's own wip branch name is the one pr open publishes", () => {
 	expect(wipBranchFor("FoggyValley", "a".repeat(64))).toBe("refs/heads/wip/foggyvalley/" + "a".repeat(64));
 });
 
-// Acceptance box [a] of ompkit-hiy4r (PRWORKFLOWID1): the trusted base's declared workflow is the gate, and the
-// kit default reaches the repository by the identity its ORIGIN carries, never by the checkout folder name.
-test("PRWORKFLOWID1 declared workflow: the kit default's cfs-worker-deploy-checks matches the real remote identity, reads green from its passing rows and pending with none", () => {
+// The repository-owned declaration replaces the temporary CFS bootstrap after it reaches trusted main.
+test("PRWORKFLOWID1 declared workflow: the trusted CFS base gates on its own checks without a shipped bootstrap", () => {
 	const { work, fakeBin } = fixture();
 	const gh = fakeGh(fakeBin);
 	const sha = git(work, ["rev-parse", "HEAD"]).trim();
 	const withHead = () => JSON.stringify([{ number: 71, url: "https://example.invalid/pr/71", headRefOid: sha }]);
 	const view = () => JSON.stringify({ headRefOid: sha, baseRefName: "main", url: "https://example.invalid/pr/71" });
 	const rows = (workflows: string[]) => JSON.stringify(workflows.map((workflow) => ({ name: "contract", workflow, bucket: "pass", state: "SUCCESS" })));
-	// CFS' shape: nothing declared on main, the deploy-checks workflow tracked there, and an origin carrying the
-	// repository's real identity while the checkout folder is still the old dotted name.
-	git(work, ["fetch", "-q", "origin"]);
-	git(work, ["checkout", "-q", "-B", "identity-main", "origin/main"]);
-	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
-	writeFileSync(join(work, ".github", "workflows", "cfs-worker-deploy-checks.yml"), "name: cfs-worker-deploy-checks\non: pull_request\n");
-	git(work, ["add", ".github/workflows/cfs-worker-deploy-checks.yml"]);
-	git(work, ["-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-q", "-m", "add the cfs deploy checks workflow [test]"]);
-	git(work, ["push", "-q", "origin", "HEAD:main"]);
-	git(work, ["fetch", "-q", "origin"]);
-	git(work, ["checkout", "-q", "main"]);
-	git(work, ["remote", "set-url", "origin", "https://github.com/JYeswak/clutterfreespaces-ios.git"]);
+	declareOnMain(work, JSON.stringify({ workflows: ["cfs-worker-deploy-checks"] }), ["cfs-worker-deploy-checks.yml"]);
 	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
-	expect(prCiForCommit(work, sha).state, "the kit default matches the origin identity, so its row gates the land").toBe("green");
-	// Case in an origin URL is a person's typing, not a different repository.
-	git(work, ["remote", "set-url", "origin", "https://github.com/jyeswak/ClutterFreeSpaces-IOS.git"]);
-	expect(prCiForCommit(work, sha).state, "a differently-cased origin still matches").toBe("green");
-	// Pending with none: no row of the defaulted workflow has reported.
+	expect(prCiForCommit(work, sha).state, "the trusted base's own declaration gates the land").toBe("green");
 	gh.set({ search: withHead(), view: view(), checks: rows([]) });
 	const none = prCiForCommit(work, sha);
-	expect(none.state, "no row of the defaulted workflow reads pending, never green").toBe("pending");
-	expect(none.detail, "and the reading names the defaulted workflow").toContain("cfs-worker-deploy-checks");
+	expect(none.state, "no row of the declared workflow reads pending, never green").toBe("pending");
+	expect(none.detail).toContain("cfs-worker-deploy-checks");
 	// Rows of the fleet default are not the gate.
 	gh.set({ search: withHead(), view: view(), checks: rows(["ci.yml"]) });
 	const wrong = prCiForCommit(work, sha);
 	expect(wrong.state, "undeclared workflows are not the gate").toBe("pending");
 	expect(wrong.detail).toContain("cfs-worker-deploy-checks");
-	// A folder-name key is never the identity: with an origin the defaults do not carry, the fleet default applies.
-	git(work, ["remote", "set-url", "origin", "https://github.com/someorg/clutterfreespaces.ios.git"]);
-	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
-	expect(prCiForCommit(work, sha).state, "an unknown origin falls back to the fleet default, never to a folder-name match").toBe("pending");
 });
 
 // Acceptance box [a], second half: two default keys that differ only in case make the gate ambiguous, which is a
