@@ -305,6 +305,8 @@ export interface PipelineRunOptions extends RoleModelChoice, RoleBudgetChoice {
 	newAttempt?: boolean;
 	/** With --new-attempt: adopt the archived attempt's approved candidate instead of rebuilding it (ompkit-zakmy). Refused unless its diff still matches the recorded approval digest. */
 	reuseCandidate?: boolean;
+	/** With --reuse-candidate: adopt this operator-named commit instead of the ledger's candidate (ompkit-o0c6z); the fresh review is its only approval. */
+	reuseSha?: string;
 	boardChannel?: string | null;
 	resultDir: string;
 	timeoutS?: number;
@@ -5300,7 +5302,31 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 	// changed diff) refuses here with nothing archived and nothing reopened,
 	// so a stale or edited candidate is rebuilt, never adopted.
 	let reuse: ReuseSource | null = null;
-	if (opts.reuseCandidate === true) {
+	if (opts.reuseCandidate === true && opts.reuseSha !== undefined) {
+		// --reuse-sha (ompkit-o0c6z): an operator-named commit, typically a parked
+		// builder's head or its reworked successor. It must not be on main yet, must
+		// share history with it, and may touch only the bead's paths; the fresh
+		// conveyor review is its approval, bound to the adopted commit and digest.
+		const reuseRefuse = (why: string): PipelineRefusal => new PipelineRefusal("NEW_ATTEMPT_REFUSED", `--new-attempt --reuse-candidate --reuse-sha refused for ${existing.bead}: ${why}; nothing changed`);
+		const named = await runGit(env, opts.repo, ["rev-parse", "--verify", "--quiet", `${opts.reuseSha}^{commit}`], timeoutS);
+		const sha = named.stdout.trim();
+		if (named.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) throw reuseRefuse(`the named commit ${opts.reuseSha} is not in ${opts.repo}`);
+		const tip = opts.parent ?? (await resolveParent(env, opts.repo, timeoutS));
+		const shared = await runGit(env, opts.repo, ["merge-base", sha, tip], timeoutS);
+		const base = shared.stdout.trim();
+		if (shared.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(base)) throw reuseRefuse(`the named commit ${sha.slice(0, 12)} shares no history with main ${tip.slice(0, 12)}`);
+		if (base === sha) throw reuseRefuse(`the named commit ${sha.slice(0, 12)} is already on main`);
+		const outside = await reusePathsOutside(env, opts.repo, base, sha, opts.paths ?? existing.paths, existing.bead, timeoutS);
+		if (outside.length > 0) throw reuseRefuse(`the named commit touches paths outside the bead: ${outside.join(", ")}`);
+		let digest: string;
+		try {
+			digest = await bindDiffHash(env, opts.repo, base, sha, timeoutS);
+		} catch (error) {
+			throw reuseRefuse(`the named commit's diff could not be read: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		reuse = { candidate: sha, base, diffSha256: digest };
+		event(existing, `reuse staged for named commit ${sha.slice(0, 12)} on ${base.slice(0, 12)} diff ${digest.slice(0, 12)}`);
+	} else if (opts.reuseCandidate === true) {
 		const reuseRefuse = (why: string): PipelineRefusal => new PipelineRefusal("NEW_ATTEMPT_REFUSED", `--new-attempt --reuse-candidate refused for ${existing.bead}: ${why}; nothing changed`);
 		const review = existing.landReviewReady;
 		if (candidate === null) throw reuseRefuse("the archived attempt has no candidate commit to reuse");
@@ -5361,6 +5387,15 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 	return { attempt: attempt + 1, reuse };
 }
 
+/** Paths base..head touches that neither the bead's declared paths nor its changelog fragment cover (none when no paths are declared). */
+async function reusePathsOutside(env: Env, repo: string, base: string, head: string, paths: readonly string[], bead: string, timeoutS: number): Promise<string[]> {
+	if (paths.length === 0) return [];
+	const listed = await runGit(env, repo, ["diff", "--name-only", "--no-renames", base, head], timeoutS);
+	if (listed.rc !== 0) throw new PipelineRefusal("BLOCKED:reuse-candidate-missing", `the paths of ${head.slice(0, 12)} could not be read (rc ${String(listed.rc)})`);
+	const fragment = fragmentPathFor(bead);
+	return listed.stdout.split("\n").map((line) => line.trim()).filter((path) => path !== "" && path !== fragment && !paths.some((owned) => declaredCovers(owned, path)));
+}
+
 /** `git patch-id --stable` of base..head, or null when the diff is empty. */
 async function stablePatchId(env: Env, cwd: string, base: string, head: string, timeoutS: number): Promise<string | null> {
 	const diff = await runGit(env, cwd, ["diff", "--full-index", "--binary", base, head], timeoutS);
@@ -5390,6 +5425,9 @@ async function adoptReuseCandidate(ledger: PipelineLedger, env: Env, reuse: Reus
 	if ((await runGit(env, ledger.repo, ["cat-file", "-e", `${reuse.candidate}^{commit}`], timeoutS)).rc !== 0) {
 		throw blocked("BLOCKED:reuse-candidate-missing", `the archived candidate ${reuse.candidate.slice(0, 12)} is not in ${ledger.repo}`);
 	}
+	// The build station's path check never runs for an adopted commit, so it runs here, against this attempt's paths.
+	const outside = await reusePathsOutside(env, ledger.repo, reuse.base, reuse.candidate, ledger.paths, ledger.bead, timeoutS);
+	if (outside.length > 0) throw blocked("BLOCKED:reuse-escapes-paths", `the candidate touches paths outside the bead: ${outside.join(", ")}`);
 	const have = await runGit(env, checkout.path, ["fetch", "--no-tags", "--quiet", ledger.repo, reuse.base, reuse.candidate], timeoutS);
 	if (have.rc !== 0) throw blocked("BLOCKED:reuse-candidate-missing", `the archived base and candidate could not be brought into the builder checkout (rc ${String(have.rc)})`);
 	const gotParent = await runGit(env, checkout.path, ["rev-parse", "--verify", `${reuse.candidate}^`], timeoutS);
@@ -5465,6 +5503,14 @@ async function adoptReuseCandidate(ledger: PipelineLedger, env: Env, reuse: Reus
 		calls: 0,
 		tokens: 0,
 	};
+	// The pre-review format gate answers a malformed commit with a rework round, which here would rebuild what the
+	// operator asked to reuse: a malformed adopted commit (no single `Bead:` trailer, a missing fragment) refuses instead.
+	const malformed = await commitFormatProblem(ledger, env, timeoutS);
+	if (malformed !== null) {
+		ledger.shas.candidate = null;
+		ledger.shas.diff = null;
+		throw blocked("BLOCKED:reuse-format", `the adopted commit is not well formed (${malformed}); fix its message or fragment and name it again`);
+	}
 	delete ledger.landReviewReady;
 	delete ledger.landHadRefusal;
 	delete ledger.reuseSource;
@@ -6421,6 +6467,10 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 	if (reuseCandidate && !newAttempt) {
 		return refusal("INVALID_FLAG", "pipeline run --reuse-candidate needs --new-attempt", "Pass --new-attempt with --reuse-candidate; nothing ran.");
 	}
+	const reuseSha = flag(request, "--reuse-sha");
+	if (reuseSha !== undefined && (!reuseCandidate || !/^[0-9a-f]{7,64}$/i.test(reuseSha))) {
+		return refusal("INVALID_FLAG", "pipeline run --reuse-sha needs --new-attempt --reuse-candidate and a commit sha", "Pass --new-attempt --reuse-candidate --reuse-sha <sha>; nothing ran.");
+	}
 	try {
 		const result = await runBeadPipeline({
 			bead,
@@ -6439,6 +6489,7 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 			requireDistinctReviewLab: boolFlag(request, "--require-distinct-review-lab"),
 			newAttempt,
 			reuseCandidate,
+			...(reuseSha === undefined ? {} : { reuseSha }),
 			builderMaxTokens,
 			reviewerMaxTokens,
 			verifierMaxTokens,

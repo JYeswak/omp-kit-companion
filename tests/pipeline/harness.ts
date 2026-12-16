@@ -457,7 +457,7 @@ exit 0
 			robot: false,
 		}) as unknown as ParsedCommand;
 
-	const run = async (sub: string, flags: Record<string, string | true>, extraEnv: Record<string, string> = {}): Promise<{ code: number; data: Record<string, unknown> }> => {
+	const run = async (sub: string, flags: Record<string, string | true>, extraEnv: Record<string, string> = {}): Promise<{ code: number; data: Record<string, unknown>; errors: readonly { code: string; message: string }[] }> => {
 		const merged: Record<string, string> = { ...env, ...extraEnv };
 		const saved = new Map<string, string | undefined>();
 		for (const key of Object.keys(merged)) {
@@ -467,7 +467,7 @@ exit 0
 		}
 		try {
 			const out = await pipelineCommand(request(sub, flags));
-			return { code: out.code, data: out.data as Record<string, unknown> };
+			return { code: out.code, data: out.data as Record<string, unknown>, errors: out.errors ?? [] };
 		} finally {
 			for (const [key, value] of saved) {
 				if (value === undefined) delete process.env[key];
