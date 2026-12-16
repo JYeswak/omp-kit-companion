@@ -4658,7 +4658,9 @@ export function createScratch(label: string, repoDir: string, deps: ScratchCreat
 				if (code === "ENOENT" || code === "ENOTDIR") entry.released = true;
 			}
 		}
-		const freshReserved = seatReservedBytes(fresh, seatKey);
+		let freshReserved = seatReservedBytes(fresh, seatKey);
+		if (freshReserved + reservation > cap && reservation <= cap && seat.agent !== null && seat.main !== null)
+			freshReserved = reservedAfterFinishedChildren(fresh, seatKey, freshReserved, cap - reservation, deps);
 		if (freshReserved + reservation > cap)
 			return { ok: false, reason: "seat-budget-exceeded",
 				detail: `seat ${seatKey} holds ${freshReserved} bytes of ${cap} budgeted; dir ${label} refusing (needs ${reservation}); release a dir first` };
