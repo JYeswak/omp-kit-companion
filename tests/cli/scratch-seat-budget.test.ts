@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { existsSync, linkSync, mkdirSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import type * as ScratchModule from "../../src/scratch.ts";
 import type { InspectDeps } from "../../src/scratch.ts";
 import type { ProbeState } from "../../src/kitlib/proc.ts";
+import { tryPrivateLock } from "../../src/kitlib/lock.ts";
 import { makeWorldRepo } from "./scratch-world.ts";
 
 // The planted replay selects the parent's module without reverting the checkout.
@@ -76,9 +77,97 @@ function fixture(use: Use) {
 		},
 		now: Date.parse("2026-10-20T00:00:00Z"), bootMs: 0, checkoutProbe: () => null, systemTempBases: [],
 	};
-	return { dir, ledger, home, root, deps, plan: () => scratch.planScratch(home, deps),
+	return { dir, ledger, home, root, repo, deps, plan: () => scratch.planScratch(home, deps),
 		create: (label = "next", budgetBytes = 1) => scratch.createScratch(label, repo, deps, { budgetBytes }, false, ledger) };
 }
+
+type BudgetWorkerResult = boolean | Pick<ScratchModule.ScratchCreateResult, "ok" | "dir" | "reason">;
+async function concurrentBudgetCalls(world: { repo: string; ledger: string; root: string }, operation: "create" | "release", arguments_: string[]) {
+	const script = `
+		const [module, operation, repo, ledger, arg, seat, agent, start] = process.argv.slice(1);
+		// The regression also runs this worker against the explicitly selected parent module.
+		const scratch = await import(module);
+		const go = Promise.withResolvers();
+		process.once("message", go.resolve);
+		process.send("ready");
+		await go.promise;
+		const answer = operation === "release"
+			? scratch.releaseBudgetEntry(ledger, arg)
+			: scratch.createScratch(arg, repo, {
+				liveness: { processStart: () => start },
+				run: () => ({ code: 1, stdout: "", stderr: "" }),
+				callerSeat: () => ({ agent, sessions: [seat], main: seat, own: seat }),
+			}, { budgetBytes: 25 }, false, ledger);
+		console.log(JSON.stringify(typeof answer === "boolean" ? answer : { ok: answer.ok, reason: answer.reason, dir: answer.dir }));
+		process.disconnect();
+	`;
+	const workers = arguments_.map(arg => {
+		const ready = Promise.withResolvers<void>();
+		const env = { ...process.env, OMP_KIT_SCRATCH_ROOTS: world.root };
+		const module = process.env.SCRATCH_MODULE ?? new URL("../../src/scratch.ts", import.meta.url).pathname;
+		const proc = Bun.spawn([process.execPath, "-e", script, module, operation, world.repo, world.ledger, arg, seat, agent, start], {
+			cwd: dirname(module), env, stdout: "pipe", stderr: "pipe", timeout: 6500,
+			ipc: message => { if (message === "ready") ready.resolve(); },
+		});
+		return { proc, started: Promise.race([ready.promise, proc.exited.then(code => { throw Error(`budget worker exited before ready: ${code}`); })]) };
+	});
+	try {
+		await Promise.all(workers.map(worker => worker.started));
+		for (const { proc } of workers) proc.send("go");
+		return await Promise.all(workers.map(async ({ proc }) => {
+			const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+			if (code !== 0) throw Error(`budget worker exited ${code}: ${stderr}`);
+			return JSON.parse(stdout) as BudgetWorkerResult;
+		}));
+	} finally {
+		await Promise.all(workers.map(({ proc }) => { if (proc.exitCode === null) proc.kill(); return proc.exited; }));
+	}
+}
+
+test("SCRATCHLEDGERRACE1 concurrent allocations share one cap and releases preserve every entry", async () => {
+	const world = fixture({ creator: "same" });
+	writeFileSync(world.ledger, JSON.stringify({ version: 1, dirs: {} }));
+	const results = await concurrentBudgetCalls(world, "create", ["a", "b", "c", "d", "e", "f"]);
+	const admitted = results.flatMap(result => typeof result !== "boolean" && result.ok ? [result.dir] : []);
+	const recorded = Object.keys(scratch.readBudgetLedger(world.ledger)?.dirs ?? {}).sort();
+	expect({
+		admitted: admitted.length,
+		refused: results.filter(result => typeof result !== "boolean" && result.reason === "seat-budget-exceeded").length,
+		lost: admitted.filter(dir => !recorded.includes(dir)).length,
+	}).toEqual({ admitted: 4, refused: 2, lost: 0 });
+	expect(recorded).toEqual([...admitted].sort());
+	expect(readdirSync(world.root)).toHaveLength(5); // only the existing fixture and the four admitted roots
+	expect(await concurrentBudgetCalls(world, "release", admitted)).toEqual([true, true, true, true]);
+	expect(Object.values(scratch.readBudgetLedger(world.ledger)?.dirs ?? {}).map(row => row.released)).toEqual([true, true, true, true]);
+}, 10_000);
+
+test("SCRATCHLEDGERRACE1 a held lock refuses rather than granting another reservation", () => {
+	const { repo, ledger, root, create } = fixture({ creator: "same" });
+	writeFileSync(ledger, JSON.stringify({ version: 1, dirs: {} }));
+	const lock = tryPrivateLock({ namespace: "scratch-budgets", path: ledger }, { state_dir: repo });
+	if (lock === null) throw Error("fixture lock was already held");
+	try {
+		const { ok, reason } = create("busy");
+		expect({ ok, reason }).toEqual({ ok: false, reason: "budget-lock-busy" });
+		expect(readdirSync(root)).toHaveLength(1);
+		expect(scratch.readBudgetLedger(ledger)).toEqual({ version: 1, dirs: {} });
+	} finally { lock.release(); }
+});
+
+test("SCRATCHLEDGERRACE1 only a missing ledger initializes an empty budget", () => {
+	const { repo, ledger } = fixture({ creator: "same" });
+	expect(scratch.readBudgetLedger(join(repo, "missing.json"))).toEqual({ version: 1, dirs: {} });
+	expect(scratch.readBudgetLedger(repo)).toBeNull();
+	const dangling = join(repo, "dangling.json");
+	symlinkSync(join(repo, "missing.json"), dangling);
+	expect(scratch.readBudgetLedger(dangling)).toBeNull();
+	const linked = join(repo, "linked.json");
+	linkSync(ledger, linked);
+	expect(scratch.readBudgetLedger(linked)).toBeNull();
+	unlinkSync(linked);
+	writeFileSync(ledger, JSON.stringify({ version: 1, dirs: { "/invalid": null } }));
+	expect(scratch.readBudgetLedger(ledger)).toBeNull();
+});
 
 const cases: [name: string, use: Use, action: "REAP" | "LIVE" | "SKIP"][] = [
 	["dead child of a live seat", {}, "REAP"],
