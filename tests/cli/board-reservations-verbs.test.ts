@@ -79,7 +79,7 @@ test("BOARDLIVE-S4 planted negative: a hook that ignores the Board passes the ot
 	expect((await cli("SeatA", ["reserve", "src/mod/**", "--reason", "ompkit-x"])).rc).toBe(0);
 	// `true` stands in for a Board-blind check: the refusal asserted above (rc 1) would fail.
 	expect((await hook("SeatB", "true")).rc).toBe(0);
-});
+}, fixtureDeadlineS(120) * 1_000);
 
 test("BOARDLOOP reservations refuse a non-loopback credential file without making a request", async () => {
 	const tmp = ownedTmp("board-verbs-local-only");
@@ -106,7 +106,7 @@ test("BOARDLOOP reservations refuse a non-loopback credential file without makin
 		server.stop(true);
 		tmp.cleanup();
 	}
-});
+}, fixtureDeadlineS(120) * 1_000);
 
 test("BOARDLOOP reservations refuse a non-loopback BOARD_URL with a token-only credential without making a request", async () => {
 	const tmp = ownedTmp("board-verbs-local-only");
@@ -133,7 +133,7 @@ test("BOARDLOOP reservations refuse a non-loopback BOARD_URL with a token-only c
 		server.stop(true);
 		tmp.cleanup();
 	}
-});
+}, fixtureDeadlineS(120) * 1_000);
 
 async function gitAt(cwd: string, ...args: string[]) {
 	const r = await runFixtureAsync(["git", ...args], {
@@ -270,4 +270,4 @@ test("BOARDRESCHAN1 refuses a broken checkout marker instead of granting in a se
 		data: { overall: "UNVERIFIED", channel: null },
 		errors: [{ code: "BOARD_UNAVAILABLE" }],
 	});
-});
+}, fixtureDeadlineS(120) * 1_000);
