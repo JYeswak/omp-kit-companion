@@ -1,0 +1,1 @@
+- The bead pipeline opens a pull request for the reviewed commit and waits for hosted CI before landing it. Failed checks park the bead and name the failures. The pipeline ledger records the pull request, its CI verdict, and the landed commit. Repositories outside the pull-request CI policy keep their existing land route.
