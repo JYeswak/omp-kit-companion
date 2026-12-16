@@ -1,0 +1,1 @@
+- `tests/cli/full-suite-verdict-incomplete.test.sh`: when the runtime adapter refuses `--workdir`, the control prints the adapter line it captured instead of a bare traceback, so the guard that fired is named.
