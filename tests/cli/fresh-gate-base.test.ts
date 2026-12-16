@@ -6,11 +6,12 @@
 // candidate 1d6d346f39 with base deda1a72f4: the same candidate passed `sh scripts/fresh-gate.sh` by hand
 // while `git push` failed with that error, and the fix is to hand the scanner's git the checkout that owns
 // the objects while the module itself still comes from the base archive.
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { run as kitRun } from "../../src/kitlib/run.ts";
+import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 
 interface Fixture {
 	dir: string;
@@ -29,6 +30,8 @@ const gitEnv = (): Record<string, string> => {
 // The operator machine carries a global commit-msg gate; fixtures pin an empty hooks path so a throwaway
 // commit never depends on it (same rule the pipeline harness follows).
 let hooksPath = "";
+const scratch: OwnedTmp[] = [];
+afterEach(() => { for (const dir of scratch.splice(0)) dir.cleanup(); });
 
 async function git(repo: string, ...args: string[]): Promise<string> {
 	const config = hooksPath === "" ? [] : ["-c", `core.hooksPath=${hooksPath}`];
@@ -39,8 +42,9 @@ async function git(repo: string, ...args: string[]): Promise<string> {
 
 /** A repo with a base commit and a candidate that touches only a non-scanned file, plus a git-less archive holding the module. */
 async function makeFixture(): Promise<Fixture> {
-	const dir = (await kitRun(["mktemp", "-d"], { env: gitEnv(), deadline_s: fixtureDeadlineS(30) })).stdout;
-	const root = new TextDecoder().decode(dir).trim();
+	const dir = ownedTmp("fresh-gate-base");
+	scratch.push(dir);
+	const root = dir.path;
 	const repo = join(root, "repo");
 	mkdirSync(repo, { recursive: true });
 	hooksPath = join(root, "empty-hooks");
@@ -68,9 +72,13 @@ async function makeFixture(): Promise<Fixture> {
 }
 
 async function scan(f: Fixture, env: Record<string, string | undefined>): Promise<{ rc: number; out: string }> {
-	const merged: Record<string, string> = { ...gitEnv(), PYTHONPATH: join(f.archive, "scripts") };
-	for (const [key, value] of Object.entries(env)) if (value !== undefined) merged[key] = value;
-	const done = await kitRun(["python3.11", "-B", "-m", "regexploit-gate", "--base", f.base, "--head", f.candidate], {
+	// Owned scratch can live inside the checkout. The exported base has no repository of its own.
+	const merged: Record<string, string> = { ...gitEnv(), PYTHONPATH: join(f.archive, "scripts"), GIT_CEILING_DIRECTORIES: f.dir };
+	for (const [key, value] of Object.entries(env)) {
+		if (value === undefined) delete merged[key];
+		else merged[key] = value;
+	}
+	const done = await kitRun(["python3", "-B", "-m", "regexploit-gate", "--base", f.base, "--head", f.candidate], {
 		cwd: f.archive,
 		env: merged,
 		deadline_s: fixtureDeadlineS(60),
@@ -98,7 +106,7 @@ test("handing the scanner the checkout that owns the objects resolves the base",
 test("the same wiring serves a new-branch push, which asks for --head only", async () => {
 	const f = await makeFixture();
 	const merged: Record<string, string> = { ...gitEnv(), PYTHONPATH: join(f.archive, "scripts"), GIT_DIR: join(f.repo, ".git"), GIT_WORK_TREE: f.repo };
-	const done = await kitRun(["python3.11", "-B", "-m", "regexploit-gate", "--head", f.candidate], { cwd: f.archive, env: merged, deadline_s: fixtureDeadlineS(60) });
+	const done = await kitRun(["python3", "-B", "-m", "regexploit-gate", "--head", f.candidate], { cwd: f.archive, env: merged, deadline_s: fixtureDeadlineS(60) });
 	const out = new TextDecoder().decode(done.stdout) + new TextDecoder().decode(done.stderr);
 	// Without the repository the ls-tree of the candidate cannot resolve either, so this is the same defect.
 	expect(done.rc ?? 1).toBe(0);

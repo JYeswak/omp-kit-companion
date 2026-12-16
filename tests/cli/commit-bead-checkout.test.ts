@@ -3,7 +3,7 @@
 // created in the source repo afterwards does not resolve and a legitimate commit naming it is refused. Measured
 // on the current ovnfs: the checkout shares the tracker inode, so the live case does not reproduce today — the
 // fix is the defensive one the bead specifies, and these fixtures are the only place the two trackers differ.
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -12,7 +12,9 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 
 const repoRoot = join(import.meta.dir, "..", "..");
 const script = join(repoRoot, process.env["COMMIT_BEAD_SCRIPT"] ?? "scripts/commit-msg-bead.sh");
-const base = ownedTmp("commit-bead-checkout").path;
+const fixture = ownedTmp("commit-bead-checkout");
+const base = fixture.path;
+afterAll(() => fixture.cleanup());
 
 const env = (): Record<string, string> => {
 	const out: Record<string, string> = {};
@@ -24,7 +26,7 @@ const env = (): Record<string, string> => {
 	return out;
 };
 
-const BR = "/Users/josh/.local/bin/br";
+const BR = Bun.which("br") ?? "br";
 
 /** Create one bead in `db` and return its id, so a message can name a bead that exists there. */
 async function createBead(db: string, label: string): Promise<string> {
@@ -50,7 +52,7 @@ async function check(message: string, checkoutDb: string, sourceDb?: string): Pr
 	mkdirSync(dir, { recursive: true });
 	const file = join(dir, "COMMIT_EDITMSG");
 	writeFileSync(file, message);
-	const merged: Record<string, string> = { ...env(), BEADS_DB: checkoutDb };
+	const merged: Record<string, string> = { ...env(), BEADS_DB: checkoutDb, BR_BIN: BR };
 	if (sourceDb !== undefined) merged["COMMIT_BEAD_SOURCE_DB"] = sourceDb;
 	const done = await kitRun(["sh", script, file, "message"], { cwd: repoRoot, env: merged, deadline_s: fixtureDeadlineS(120) });
 	return { rc: done.rc ?? 1, err: new TextDecoder().decode(done.stderr) };
