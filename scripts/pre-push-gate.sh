@@ -529,10 +529,13 @@ else
 		exit "$rc"
 	fi
 fi
+# OVNFSARCHIVE1 (ompkit-z0ck6): the git objects live in the repository the hook names, not in an
+# archive extracted on the local gate-work fallback, so run the candidate's gate with the hook's
+# repository as its git root instead of resolving one from the base archive's own directory.
 if [ -n "${base_ref:-}" ]; then
-	PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --base "$base_ref" --head "$local_sha"
+	OMP_KIT_CASE_CWD="$ROOT" PYTHONPATH="$archive/scripts" python3 -B -m regexploit-gate --base "$base_ref" --head "$local_sha"
 else
-	PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --head "$local_sha"
+	OMP_KIT_CASE_CWD="$ROOT" PYTHONPATH="$archive/scripts" python3 -B -m regexploit-gate --head "$local_sha"
 fi
 # Base owns policy and the bounded bootstrap; its required contracts must remain present.
 # Candidate PASS is mandatory, so GATE2's extra base execution cannot change admission.

@@ -7,7 +7,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { readdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { applyScratch, createScratch, defaultRunner, inspectOne, LSOF_TIMEOUT_MS, quarantineDir, quarantineEntryFor, releaseScratch, reapLogPath, lsofClear, takeLsofSnapshot,
+import { applyScratch, createScratch, defaultRunner, inspectOne, LSOF_TIMEOUT_MS, quarantineDir, quarantineEntryFor, releaseScratch, reapLogPath, lsofClear, resolveCheckoutRoot, takeLsofSnapshot,
 	type InspectDeps, type LivenessDeps, type ScratchRunner } from "../../src/scratch.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
@@ -15,7 +15,11 @@ import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process
 const decoder = new TextDecoder();
 
 const repo = resolve(import.meta.dir, "../..");
-const scratchParent = join(repo, "var", "agent-tmp");
+// LANDCWD1: an ovnfs checkout's var/agent-tmp is NFS (quarantine copyfile ENOTSUP), so the fixture runs
+// against the checkout's source repository's physical var/agent-tmp.
+const checkoutLocated = resolveCheckoutRoot(repo);
+const scratchRepo = checkoutLocated.kind === "checkout" ? checkoutLocated.source : repo;
+const scratchParent = join(scratchRepo, "var", "agent-tmp");
 mkdirSync(scratchParent, { recursive: true });
 const NOW = Date.parse("2026-10-20T07:00:00.000Z");
 const CREATED = "2026-10-20T06:00:00.000Z";
@@ -35,7 +39,7 @@ const clearRun: ScratchRunner = () => ({ code: 1, stdout: "", stderr: "" });
 const noPid: LivenessDeps = { signalAlive: () => false, psVisible: () => false, processStart: () => null,
 	probe: (owner) => ({ state: "dead", evidence: { pid: owner.pid, recorded_start: owner.start, observed_start: null, stat: null, signal0: "esrch", reason: "planted: no such pid" } }) };
 const deps = (extra: Partial<InspectDeps> = {}): InspectDeps => ({ liveness: noPid, run: clearRun, now: NOW, ...extra });
-const ownerText = (pid: number, extra = "", created = CREATED) => `pid=${pid}\nlabel=work\nrepo=${repo}\ncreated=${created}\n${extra}`;
+const ownerText = (pid: number, extra = "", created = CREATED) => `pid=${pid}\nlabel=work\nrepo=${scratchRepo}\ncreated=${created}\n${extra}`;
 function isolatedCliEnv(home: string): Record<string, string> {
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
@@ -299,13 +303,15 @@ test("LSOFLOAD1: a native outside hard link vetoes retirement during name snapsh
 	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));
 	const inside = join(dir, "linked-payload"), outside = join(home, "outside-link");
 	writeFileSync(outside, "still open");
-	linkSync(outside, inside);
 	const fd = openSync(outside, "r");
 	try {
 		const name = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(fd), "-Fn"],
 			{ timeoutMs: LSOF_TIMEOUT_MS });
 		expect(name.code).toBe(0);
 		expect(name.stdout).toContain(`n${outside}\n`);
+		// APFS can report the inside hard-link name for an FD opened outside; add the link while the FD
+		// is held so the initial -Fn capture names the outside path and the +D walk still must find it.
+		linkSync(outside, inside);
 		let inodeProbed = false;
 		const run: ScratchRunner = (argv, opts) => {
 			if (argv.join(" ") === "lsof -nP -Fn") return { code: null, stdout: "", stderr: "", truncated: true };
@@ -330,13 +336,13 @@ test("LSOFLOAD1: target-last fallback veto sees the inode held through a real ou
 	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n"));
 	const inside = join(dir, "linked-payload"), outside = join(home, "outside-link");
 	writeFileSync(outside, "held only by inode identity");
-	linkSync(outside, inside);
 	const fd = openSync(outside, "r");
 	try {
 		const nativeName = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(fd), "-Fn"],
 			{ timeoutMs: LSOF_TIMEOUT_MS });
 		expect(nativeName.code).toBe(0);
 		expect(nativeName.stdout).toContain(`n${outside}\n`);
+		linkSync(outside, inside);
 		let scopedTarget: string | undefined;
 		let nativeHolder = false;
 		const run: ScratchRunner = (argv, opts) => {
@@ -370,10 +376,10 @@ test("LSOFLOAD1: a real FD opened and unlinked during release byte accounting ho
 import { mock } from "bun:test";
 import * as realFs from "node:fs";
 import { join } from "node:path";
-const [root, home, repo] = process.argv.slice(-3);
+const [root, home, repo, sourceRepo] = process.argv.slice(-4);
 const dir = join(root, "sized." + process.pid), payload = join(dir, "open-me");
 realFs.mkdirSync(dir);
-realFs.writeFileSync(join(dir, ".owner"), "pid=" + process.pid + "\\nlabel=sized\\nrepo=" + repo + "\\ncreated=2026-10-20T06:00:00Z\\n");
+realFs.writeFileSync(join(dir, ".owner"), "pid=" + process.pid + "\\nlabel=sized\\nrepo=" + sourceRepo + "\\ncreated=2026-10-20T06:00:00Z\\n");
 realFs.writeFileSync(payload, "held");
 realFs.writeFileSync(join(dir, "preserved"), "must survive");
 const original = { ...realFs };
@@ -402,7 +408,7 @@ try {
 } finally {
 	if (opened !== undefined) original.closeSync(opened);
 }`;
-	const child = runFixture([process.execPath, "--eval", program, "--", dirname(dir), home, repo], {
+	const child = runFixture([process.execPath, "--eval", program, "--", dirname(dir), home, repo, scratchRepo], {
 		cwd: repo, env: { ...process.env }, floor_s: 20 });
 	expect(child.rc, decoder.decode(child.stderr)).toBe(0);
 	expect(JSON.parse(decoder.decode(child.stdout))).toMatchObject({
@@ -453,7 +459,7 @@ test.each(["permission", "timeout"] as const)("final-inode-diagnostic: %s keeps 
 	const physical = realpathSync(work);
 	const root = join(physical, "var", "agent-tmp");
 	mkdirSync(root, { recursive: true, mode: 0o700 });
-	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n").replace(`repo=${repo}\n`, `repo=${physical}\n`), "work", root);
+	const { dir, home } = fixture(ownerText(process.pid, "bin=throwaway\n").replace(`repo=${scratchRepo}\n`, `repo=${physical}\n`), "work", root);
 	const payload = join(dir, "payload");
 	writeFileSync(payload, "preserve");
 	const run: ScratchRunner = (argv) => {
@@ -527,7 +533,7 @@ function physicalStageFixture() {
 	const physical = realpathSync(outer);
 	const root = join(physical, "var", "agent-tmp");
 	mkdirSync(root, { recursive: true, mode: 0o700 });
-	return fixture(ownerText(process.pid, "bin=throwaway\n").replace(`repo=${repo}\n`, `repo=${physical}\n`), "work", root);
+	return fixture(ownerText(process.pid, "bin=throwaway\n").replace(`repo=${scratchRepo}\n`, `repo=${physical}\n`), "work", root);
 }
 
 test.each(["inode", "occupied", "owner", "marker", "journal", "descriptor", "missing-copy"] as const)(
