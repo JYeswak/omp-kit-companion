@@ -998,6 +998,7 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--require-distinct-review-model", description: "Refuse when the reviewer model equals the builder model (off by default)" },
 			{ name: "--require-distinct-review-lab", description: "Require known, different labs for the actual builder and reviewer models; configured reviewer defaults already do this" },
 			{ name: "--new-attempt", description: "Rerun a bead whose ledger is terminal (BLOCKED/PARKED) and which is open or blocked: save the builder head as refs/omp-kit/pipeline/<bead>/attempt<N>, archive the ledger as <bead>.attempt<N>.json, reopen the bead and start attempt N+1" },
+			{ name: "--reuse-candidate", description: "With --new-attempt: adopt the archived attempt's approved candidate instead of rebuilding it when its diff still matches the recorded approval digest; a fresh reviewer binds the adopted commit before it lands (re-parented cleanly when origin/main moved, refused when it conflicts or the bytes changed)" },
 			{ name: "--result-dir", value: "DIR", description: "Result and ledger dir; the only custody record" },
 			{ name: "--timeout-s", value: "N", description: "Per-subprocess deadline in seconds" },
 			{ name: "--board-channel", value: "CHANNEL", description: "Board channel for the blocker mention and the digest" },

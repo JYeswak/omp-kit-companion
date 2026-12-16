@@ -239,6 +239,8 @@ export interface PipelineLedger {
 	/** Observations only: admission never depends on these optional ledger fields. */
 	landReviewReady?: LandReviewReady;
 	landHadRefusal?: true;
+	/** --reuse-candidate (ompkit-zakmy): the archived approved candidate this attempt adopts instead of building; kept until adopted so a deferral or resume never rebuilds it. */
+	reuseSource?: ReuseSource;
 	landObservation?: LandPublicationObservation;
 	/**
 	 * LANDAB1: whole-land retries on the same candidate after an unreproducible
@@ -301,6 +303,8 @@ export interface PipelineRunOptions extends RoleModelChoice, RoleBudgetChoice {
 	attempt?: number;
 	/** Archive a terminal ledger as <bead>.attempt<N>.json and start attempt N+1 (NEWATTEMPT1). */
 	newAttempt?: boolean;
+	/** With --new-attempt: adopt the archived attempt's approved candidate instead of rebuilding it (ompkit-zakmy). Refused unless its diff still matches the recorded approval digest. */
+	reuseCandidate?: boolean;
 	boardChannel?: string | null;
 	resultDir: string;
 	timeoutS?: number;
@@ -5267,7 +5271,14 @@ export async function moveReservation(ledger: PipelineLedger, env: Env, to: stri
  * and only then is the checkout removed; a checkout that cannot be proven safe
  * stays, and the next attempt works in its own checkout name.
  */
-async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: string, opts: PipelineRunOptions, timeoutS: number): Promise<number> {
+/** What --reuse-candidate carries from the archived attempt into the new one: the approved commit, the base it was approved on, and the digest the approval binds. */
+export interface ReuseSource {
+	candidate: string;
+	base: string;
+	diffSha256: string;
+}
+
+async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: string, opts: PipelineRunOptions, timeoutS: number): Promise<{ attempt: number; reuse: ReuseSource | null }> {
 	const refuse = (why: string): PipelineRefusal => new PipelineRefusal("NEW_ATTEMPT_REFUSED", `--new-attempt refused for ${existing.bead}: ${why}; nothing changed`);
 	if (existing.state === "CLOSED") throw refuse("its ledger is CLOSED, so there is nothing to retry");
 	if (!isTerminal(existing.state)) throw refuse(`its ledger is ${existing.state}, a run in flight; use pipeline resume`);
@@ -5281,6 +5292,38 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 	if (existsSync(archive)) throw refuse(`${archive} already exists`);
 	const { status } = await readBeadFields(env, existing.bead, timeoutS);
 	if (status !== "open" && status !== "blocked") throw refuse(`the bead is ${status ?? "in an unknown status"}; only open or blocked beads are rerun`);
+	const candidate = existing.shas.candidate;
+
+	// --reuse-candidate (ompkit-zakmy): the archived attempt's approved commit
+	// is adopted only when its bytes still match the recorded approval digest.
+	// Anything else (no candidate, no approval binding it, an unreadable or
+	// changed diff) refuses here with nothing archived and nothing reopened,
+	// so a stale or edited candidate is rebuilt, never adopted.
+	let reuse: ReuseSource | null = null;
+	if (opts.reuseCandidate === true) {
+		const reuseRefuse = (why: string): PipelineRefusal => new PipelineRefusal("NEW_ATTEMPT_REFUSED", `--new-attempt --reuse-candidate refused for ${existing.bead}: ${why}; nothing changed`);
+		const review = existing.landReviewReady;
+		if (candidate === null) throw reuseRefuse("the archived attempt has no candidate commit to reuse");
+		if (review === undefined) throw reuseRefuse("the archived attempt has no recorded approval to reuse");
+		if (review.candidate !== candidate || review.base !== existing.parent || review.attempt !== attempt) {
+			throw reuseRefuse("the recorded approval does not bind the archived candidate on its parent");
+		}
+		if (!/^[0-9a-f]{64}$/i.test(review.diffSha256)) throw reuseRefuse("the recorded approval digest is not a sha256");
+		if ((await runGit(env, opts.repo, ["cat-file", "-e", `${candidate}^{commit}`], timeoutS)).rc !== 0) {
+			throw reuseRefuse(`the candidate ${candidate.slice(0, 12)} is not in ${opts.repo}`);
+		}
+		let digest: string;
+		try {
+			digest = await bindDiffHash(env, opts.repo, existing.parent, candidate, timeoutS);
+		} catch (error) {
+			throw reuseRefuse(`the candidate diff could not be read: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		if (digest !== review.diffSha256) {
+			throw reuseRefuse("the candidate diff no longer matches the recorded approval digest, so the candidate is stale or edited");
+		}
+		reuse = { candidate, base: existing.parent, diffSha256: review.diffSha256 };
+		event(existing, `reuse staged for ${candidate.slice(0, 12)} on ${existing.parent.slice(0, 12)} diff ${review.diffSha256.slice(0, 12)}`);
+	}
 
 	// Keep what the attempt built before anything is removed.
 	const ref = `refs/omp-kit/pipeline/${existing.bead}/attempt${String(attempt)}`;
@@ -5296,7 +5339,6 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 		if (!keepWork.keep) continue;
 		await removeCheckout(env, existing, path, checkout, keepWork.snapshot, opts.repo, timeoutS);
 	}
-	const candidate = existing.shas.candidate;
 	if (!saved && candidate !== null && (await runGit(env, opts.repo, ["cat-file", "-e", `${candidate}^{commit}`], timeoutS)).rc === 0) {
 		const made = await runGit(env, opts.repo, ["update-ref", ref, candidate], timeoutS);
 		if (made.rc === 0) event(existing, `saved candidate ${candidate.slice(0, 12)} as ${ref}`);
@@ -5316,7 +5358,117 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 	} catch {
 		// None was left.
 	}
-	return attempt + 1;
+	return { attempt: attempt + 1, reuse };
+}
+
+/** `git patch-id --stable` of base..head, or null when the diff is empty. */
+async function stablePatchId(env: Env, cwd: string, base: string, head: string, timeoutS: number): Promise<string | null> {
+	const diff = await runGit(env, cwd, ["diff", "--full-index", "--binary", base, head], timeoutS);
+	if (diff.rc !== 0) throw new Error(`git diff ${base.slice(0, 12)}..${head.slice(0, 12)} rc ${String(diff.rc)}`);
+	if (diff.stdout === "") return null;
+	const id = await sh([bin(env, "PIPELINE_GIT", "git"), "patch-id", "--stable"], { cwd, env: noReplaceEnv(env), timeoutS, stdin: diff.stdout });
+	const first = id.stdout.trim().split(/\s+/)[0] ?? "";
+	if (id.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(first)) throw new Error(`git patch-id rc ${String(id.rc)}`);
+	return first;
+}
+
+/**
+ * Adopt a staged reuse source into the new attempt (ompkit-zakmy): the
+ * archived candidate becomes this attempt's candidate with no builder spawn.
+ * On the same parent it is adopted as-is; when origin/main moved past the
+ * archived base it is re-parented with a clean merge-tree cherry-pick, and
+ * any conflict or byte change refuses (BLOCKED:reuse-conflict /
+ * BLOCKED:reuse-mismatch) with nothing landed. The fresh reviewer below
+ * binds the adopted commit and its digest, never the archived approval.
+ */
+async function adoptReuseCandidate(ledger: PipelineLedger, env: Env, reuse: ReuseSource, timeoutS: number): Promise<void> {
+	const blocked = (code: string, why: string): PipelineRefusal => new PipelineRefusal(code, `reuse-candidate refused for ${ledger.bead}: ${why}; nothing landed`);
+	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
+	if (checkout === undefined || !existsSync(checkout.path)) {
+		throw blocked("BLOCKED:reuse-checkout-missing", "the new attempt has no builder checkout to adopt the candidate into");
+	}
+	if ((await runGit(env, ledger.repo, ["cat-file", "-e", `${reuse.candidate}^{commit}`], timeoutS)).rc !== 0) {
+		throw blocked("BLOCKED:reuse-candidate-missing", `the archived candidate ${reuse.candidate.slice(0, 12)} is not in ${ledger.repo}`);
+	}
+	const have = await runGit(env, checkout.path, ["fetch", "--no-tags", "--quiet", ledger.repo, reuse.base, reuse.candidate], timeoutS);
+	if (have.rc !== 0) throw blocked("BLOCKED:reuse-candidate-missing", `the archived base and candidate could not be brought into the builder checkout (rc ${String(have.rc)})`);
+	const gotParent = await runGit(env, checkout.path, ["rev-parse", "--verify", `${reuse.candidate}^`], timeoutS);
+	if (gotParent.rc !== 0) throw blocked("BLOCKED:reuse-candidate-missing", "the archived candidate's parent is unreadable");
+	let adopted = reuse.candidate;
+	if (gotParent.stdout.trim() !== ledger.parent) {
+		const merged = await runGit(env, checkout.path, ["merge-tree", "--write-tree", "--name-only", "--no-messages", `--merge-base=${reuse.base}`, ledger.parent, reuse.candidate], timeoutS);
+		const lines = merged.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+		if (merged.rc === 1) {
+			throw blocked("BLOCKED:reuse-conflict", `the archived candidate does not apply cleanly on the new parent ${ledger.parent.slice(0, 12)}${lines.length > 1 ? ` (${lines.slice(1).join(", ").slice(0, 120)})` : ""}`);
+		}
+		const tree = lines[0] ?? "";
+		if (merged.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) {
+			throw blocked("BLOCKED:reuse-conflict", `the re-parent merge with the new parent could not be computed (rc ${String(merged.rc)}): ${merged.stderr.slice(0, 160)}`);
+		}
+		const ident = await runGit(env, checkout.path, ["show", "-s", "--format=%an%n%ae%n%aD%n%cn%n%ce", reuse.candidate], timeoutS);
+		const body = await runGit(env, checkout.path, ["show", "-s", "--format=%B", reuse.candidate], timeoutS);
+		const [authorNameRaw, authorEmailRaw, authorDateRaw, committerNameRaw, committerEmailRaw] = ident.stdout.split("\n");
+		const authorName = authorNameRaw?.trim() === "" ? undefined : authorNameRaw?.trim();
+		const authorEmail = authorEmailRaw?.trim() === "" ? undefined : authorEmailRaw?.trim();
+		const authorDate = authorDateRaw?.trim() === "" ? undefined : authorDateRaw?.trim();
+		const committerName = committerNameRaw?.trim() === "" ? undefined : committerNameRaw?.trim();
+		const committerEmail = committerEmailRaw?.trim() === "" ? undefined : committerEmailRaw?.trim();
+		const message = body.stdout.trimEnd();
+		if (ident.rc !== 0 || body.rc !== 0 || authorName === undefined || authorEmail === undefined || authorDate === undefined || committerName === undefined || committerEmail === undefined || message === "") {
+			throw blocked("BLOCKED:reuse-conflict", "the archived candidate's identity and message could not be read");
+		}
+		const made = await sh([bin(env, "PIPELINE_GIT", "git"), "commit-tree", tree, "-p", ledger.parent, "-m", message], {
+			cwd: checkout.path,
+			env: { ...noReplaceEnv(env), GIT_AUTHOR_NAME: authorName, GIT_AUTHOR_EMAIL: authorEmail, GIT_AUTHOR_DATE: authorDate, GIT_COMMITTER_NAME: committerName, GIT_COMMITTER_EMAIL: committerEmail },
+			timeoutS,
+		});
+		const next = made.stdout.trim();
+		if (made.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(next)) {
+			throw blocked("BLOCKED:reuse-conflict", `the re-parented commit could not be created (rc ${String(made.rc)}): ${made.stderr.slice(0, 160)}`);
+		}
+		adopted = next;
+		event(ledger, `re-parented reused candidate ${reuse.candidate.slice(0, 12)} onto ${ledger.parent.slice(0, 12)} as ${adopted.slice(0, 12)}`);
+	}
+	// On the archived base the adopted diff must be the approved bytes. A re-parented
+	// commit's index lines and offsets differ whenever main touched the same files
+	// elsewhere, so it must carry the same change instead: the same stable patch-id.
+	// An emptied patch (main already holds the change) has no patch-id and is refused.
+	const readFailed = (error: unknown): never => {
+		throw blocked("BLOCKED:reuse-mismatch", `the adopted diff could not be read: ${error instanceof Error ? error.message : String(error)}`);
+	};
+	const bound = await bindDiffHash(env, checkout.path, ledger.parent, adopted, timeoutS).catch(readFailed);
+	if (adopted === reuse.candidate) {
+		if (bound !== reuse.diffSha256) {
+			throw blocked("BLOCKED:reuse-mismatch", `the adopted commit changes the approved bytes (${reuse.diffSha256.slice(0, 12)} -> ${bound.slice(0, 12)}), so it needs a new build and review`);
+		}
+	} else {
+		const approved = await stablePatchId(env, checkout.path, reuse.base, reuse.candidate, timeoutS).catch(readFailed);
+		const replayed = await stablePatchId(env, checkout.path, ledger.parent, adopted, timeoutS).catch(readFailed);
+		if (approved === null || replayed === null || approved !== replayed) {
+			throw blocked("BLOCKED:reuse-mismatch", `the re-parented commit does not carry the approved change (patch-id ${approved?.slice(0, 12) ?? "none"} -> ${replayed?.slice(0, 12) ?? "none"}), so it needs a new build and review`);
+		}
+	}
+	const moved = await runGit(env, checkout.path, ["checkout", "--quiet", "--detach", adopted], timeoutS);
+	if (moved.rc !== 0) throw blocked("BLOCKED:reuse-checkout-missing", `the builder checkout could not move to the adopted commit (rc ${String(moved.rc)})`);
+	if (adopted !== reuse.candidate) {
+		const brought = await runGit(env, ledger.repo, ["fetch", "--no-tags", "--quiet", checkout.path, adopted], timeoutS);
+		if (brought.rc !== 0) throw blocked("BLOCKED:reuse-candidate-missing", `the re-parented commit could not be fetched into ${ledger.repo} (rc ${String(brought.rc)})`);
+	}
+	ledger.shas.candidate = adopted;
+	ledger.shas.diff = bound;
+	ledger.roles.builder = {
+		...blankRole(ledger.labels.builder, ledger.models.builder),
+		outcome: "DONE",
+		candidateSha: adopted,
+		attempt: ledger.attempt,
+		workspace: checkout.path,
+		calls: 0,
+		tokens: 0,
+	};
+	delete ledger.landReviewReady;
+	delete ledger.landHadRefusal;
+	delete ledger.reuseSource;
+	event(ledger, `reused approved candidate ${reuse.candidate.slice(0, 12)} as ${adopted.slice(0, 12)} without a rebuild; a fresh review binds it next`);
 }
 
 /** Process-level signal release: one pair of listeners serves every run in flight (serve runs several), and the process exits only after each run released its hold. */
@@ -5394,8 +5546,11 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 	const path = ledgerPathFor(opts.resultDir, opts.bead);
 	let existing = readLedger(path);
 	let nextAttempt: number | undefined;
+	let pendingReuse: ReuseSource | null = null;
 	if (existing !== null && opts.newAttempt === true) {
-		nextAttempt = await prepareNewAttempt(env, existing, path, opts, timeoutS);
+		const prepared = await prepareNewAttempt(env, existing, path, opts, timeoutS);
+		nextAttempt = prepared.attempt;
+		pendingReuse = prepared.reuse;
 		existing = null;
 	} else if (existing !== null && !isTerminal(existing.state) && readCancelRequest(path, existing.attempt) !== null) {
 		// A cancel was requested for this attempt and not finished (its driver was killed before marking it): nothing may continue the run.
@@ -5503,6 +5658,8 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			}
 		}
 		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths, attempt: opts.attempt ?? nextAttempt }, env, seat, lead, models, reviewLabRules);
+		// Kept on the ledger, not in memory: a deferral or a resume adopts it later instead of starting a builder.
+		if (pendingReuse !== null) ledger.reuseSource = pendingReuse;
 		// Not admissible, or a packet no role could be sent within budget:
 		// record it on the bead and stop. No reservation was taken, nothing
 		// was spawned, and no Board post fires: skipping wakes nobody.
@@ -5608,6 +5765,14 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		// A resume between a re-parent rework decision and its builder's result has no in-memory reason: the last re-parent record keeps it.
 		const lastReparent = ledger.reparents.at(-1);
 		const resumedReason = lastReparent?.outcome === "rework" ? (lastReparent.reason ?? undefined) : undefined;
+		// --reuse-candidate (ompkit-zakmy): the staged archived candidate is
+		// adopted with no builder spawn, on this run or on the resume after a
+		// deferral; the pre-review checks, fresh review, replay, reserve and
+		// land below all run against it as usual.
+		if (ledger.state === "BUILDING" && ledger.shas.candidate === null && ledger.reuseSource !== undefined) {
+			await adoptReuseCandidate(ledger, env, ledger.reuseSource, timeoutS);
+			writeLedgerAtomic(path, ledger);
+		}
 		if (ledger.state === "BUILDING" && ledger.shas.candidate === null) {
 			try {
 				await builderStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, ...(resumedReason === undefined ? {} : { reworkReason: resumedReason }) });
@@ -6251,6 +6416,11 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 	if (builderMaxTokens !== undefined && Number.isNaN(builderMaxTokens) || reviewerMaxTokens !== undefined && Number.isNaN(reviewerMaxTokens) || verifierMaxTokens !== undefined && Number.isNaN(verifierMaxTokens)) {
 		return refusal("INVALID_FLAG", "token budgets need positive numbers", "Pass --builder-max-tokens/--reviewer-max-tokens/--verifier-max-tokens N; nothing ran.");
 	}
+	const newAttempt = boolFlag(request, "--new-attempt");
+	const reuseCandidate = boolFlag(request, "--reuse-candidate");
+	if (reuseCandidate && !newAttempt) {
+		return refusal("INVALID_FLAG", "pipeline run --reuse-candidate needs --new-attempt", "Pass --new-attempt with --reuse-candidate; nothing ran.");
+	}
 	try {
 		const result = await runBeadPipeline({
 			bead,
@@ -6267,7 +6437,8 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 			verifierModel: flag(request, "--verifier-model"),
 			requireDistinctReviewModel: boolFlag(request, "--require-distinct-review-model"),
 			requireDistinctReviewLab: boolFlag(request, "--require-distinct-review-lab"),
-			newAttempt: boolFlag(request, "--new-attempt"),
+			newAttempt,
+			reuseCandidate,
 			builderMaxTokens,
 			reviewerMaxTokens,
 			verifierMaxTokens,
