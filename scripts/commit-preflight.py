@@ -512,15 +512,14 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
     # DISKADMIT1 (ompkit-774u.9.8): the export's tracked tree is admitted through the kit's one rule
     # before the owned dir (1.4-3 GB) is made. A revision whose tree cannot be measured refuses, as the
     # remote-suite archive does; it is never exported unsized.
-    tree = required(['git', 'write-tree'], env).decode('ascii').strip()
-    expected = tracked_tree_bytes(root, tree, env=env)
+    expected = tracked_tree_bytes(root, 'HEAD')
     if expected is None:
         raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
-                                   'DISK_ADMISSION_REFUSED: the exact judged tree could not be measured; nothing was created')
+                                   'DISK_ADMISSION_REFUSED: the tracked tree of HEAD could not be measured; nothing was created')
     admit_expected_bytes(admission_target(export_source), expected, env)
     parent.mkdir(parents=True, exist_ok=True)
     return run_export_tests(tests, env, Path(_settle_owned(
-        lambda: owned_tmp('commit-preflight-export', root=str(parent), owner_repo=str(export_source)))), root, workers, tree=tree)
+        lambda: owned_tmp('commit-preflight-export', root=str(parent), owner_repo=str(export_source)))), root, workers)
 
 
 def expand_tree_archive(archive: Path, git: list, env: dict, tree: str, head: str) -> None:
@@ -592,10 +591,11 @@ def expand_tree_archive(archive: Path, git: list, env: dict, tree: str, head: st
                 os.utime(dest, ns=(info.st_atime_ns, info.st_mtime_ns), follow_symlinks=False)
 
 
-def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers: int = 1, *, tree: str) -> int:
+def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers: int = 1) -> int:
     head, head_tree, object_format = required(
         ['git', '--no-replace-objects', 'rev-parse', 'HEAD^{commit}', 'HEAD^{tree}', '--show-object-format=storage'],
         env).decode('ascii').splitlines()
+    tree = required(['git', 'write-tree'], env).decode('ascii').strip()
     clean_env = {key: value for key, value in env.items() if not key.startswith('GIT_')}
     archive_git = ['git']
     archive_env = env
@@ -625,9 +625,12 @@ def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers:
             archive_options.append('--mtime=@' + modified)
     archive = scratch / EXPORT_DIR
     archive.mkdir(parents=True)
-    required(['/bin/bash', '-o', 'pipefail', '-c', 'dest=$1; shift; "$@" | tar -xf - -C "$dest"',
-              'commit-preflight export', str(archive), *archive_git, 'archive', '--format=tar',
-              *archive_options, archive_ref], archive_env)
+    tarball = scratch / 'export.tar'
+    required([*archive_git, 'archive', '--format=tar', '--output=' + str(tarball), *archive_options,
+              archive_ref], archive_env)
+    if command(['tar', '-xf', str(tarball), '-C', str(archive)], env).rc:
+        raise RuntimeError('export extract failed')
+    tarball.unlink()
     if archive_ref != head:
         expand_tree_archive(archive, archive_git, archive_env, tree, head)
     changes = required(git_read_argv('diff', '--cached', '--name-status', '-z', '--no-renames', head), env).split(b'\0')

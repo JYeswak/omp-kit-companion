@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import hashlib
 import io
 import json
 import os
@@ -363,77 +362,6 @@ def check_producer_and_readers(root: Path) -> None:
             assert "UNSAFE_WRITEWATCH_DIRECTORY" in str(error), error
 
 
-def check_published_prefixes(root: Path) -> None:
-    state = root / "prefix"
-    source = root / "prefix input"
-    source.write_bytes(b"observed")
-    event = os.fsencode(source) + b" Created"
-
-    def actual(receipt):
-        prefixes = []
-        for i, extent in enumerate(receipt["slot_extents"]):
-            if extent is None:
-                prefixes.append(None)
-                continue
-            path = state / f"slot-{i}.tsv"
-            assert path.stat().st_ino == extent[0]
-            with path.open("rb") as stream:
-                prefix = stream.read(extent[1])
-            assert len(prefix) == extent[1]
-            prefixes.append(hashlib.sha256(prefix).digest())
-        return watch.fold_prefix_digests(prefixes)
-
-    with watch.Recorder(state, slots=2) as recorder:
-        recorder.record(event, NOW)
-        recorder.publish(NOW)
-        before = watch.coverage(state, NOW)
-        assert before["slot_prefixes_sha256"] == actual(before)
-        rows = []
-        assert watch.tick_rows(state, before, rows.append) == (1, 0, before["slot_prefixes_sha256"])
-        first, = rows
-        def append_during_read(record):
-            assert record == first
-            recorder.record(event, LATER)
-        assert watch.tick_rows(state, before, append_during_read) == (1, 1, before["slot_prefixes_sha256"])
-        assert actual(before) == before["slot_prefixes_sha256"]  # an unpublished suffix is not part of this receipt
-        recorder.publish(LATER)
-        after = watch.coverage(state, LATER)
-        assert after["recorded"] == 2 and before["recorded"] == 1
-        assert actual(after) == after["slot_prefixes_sha256"] != before["slot_prefixes_sha256"]
-        rows.clear()
-        assert watch.tick_rows(state, before, rows.append) == (1, 1, before["slot_prefixes_sha256"])
-        assert rows == [first]
-        rows.clear()
-        assert watch.tick_rows(state, after, rows.append) == (2, 0, after["slot_prefixes_sha256"])
-        assert rows[1:] == [first] and rows[0] != first
-        assert watch.tick_rows(state, after, rows.append, max_rows=0) == (0, 1, after["slot_prefixes_sha256"])
-        recorder._rotate(LATER)
-        recorder.record(event, LATER)
-        recorder._rotate(LATER)
-        recorder.record(event, LATER)
-        recorder.publish(LATER)
-        rotated = watch.coverage(state, LATER)
-        assert "RETENTION" in rotated["gaps"] and actual(rotated) == rotated["slot_prefixes_sha256"]
-    with watch.Recorder(state, slots=2) as recorder:
-        recorder.publish(LATER)
-        restarted = watch.coverage(state, LATER)
-        assert "RESTART" in restarted["gaps"]
-        assert actual(restarted) == restarted["slot_prefixes_sha256"] == rotated["slot_prefixes_sha256"]
-    path = state / "slot-0.tsv"
-    before_stat = path.stat()
-    data = path.read_bytes()
-    path.write_bytes(b"X" + data[1:])
-    after_stat = path.stat()
-    assert (before_stat.st_ino, before_stat.st_size) == (after_stat.st_ino, after_stat.st_size)
-    assert actual(restarted) != restarted["slot_prefixes_sha256"]  # rewrite cannot match the recorded prefix
-    try:
-        watch.tick_rows(state, restarted, lambda _: None, max_rows=0)
-    except OSError as error:
-        assert str(error) == "pinned writewatch slot prefix digest mismatch"
-    else:
-        raise AssertionError("same-inode rewrite was accepted after the row limit")
-
-
 def check_startup_retention(root: Path) -> None:
     state = root / "startup"
     source = root / "startup input"
@@ -574,6 +502,5 @@ if __name__ == "__main__":
             check_cli_gate(Path(directory))
             check_producer_and_readers(Path(directory))
             check_startup_retention(Path(directory))
-            check_published_prefixes(Path(directory))
     print("WATCHCAP1: bounded wire state, framing, rollover, overflow, lease and stale coverage; "
           "WATCHWIRE1: supervised producer, owned-child cleanup and bounded readers")

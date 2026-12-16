@@ -242,16 +242,7 @@ exit 0
 			exit 0;;
 	"reserve "*|"reserve") exit "\${KIT_RESERVE_RC:-0}";;
 	"release"*) exit 0;;
-	"pr open") exec bun "\${PIPELINE_TEST_PR_CLI:?}" "$@";;
-	"land "*)
-		if [ "\${KIT_LAND_RC:-0}" != "0" ]; then printf '%s\\n' "\${KIT_LAND_TEXT:-RED MAIN andon: main-role FAIL}"; exit "\${KIT_LAND_RC:-1}"; fi
-		sha="$KIT_LANDED_SHA"
-		if [ "\${KIT_TEST_LAND_EXACT:-0}" = "1" ]; then
-			[ "$2" = "--exact-parent" ] || exit 2
-			sha="$3"
-			git push -q origin "$sha:refs/heads/main" || exit 1
-		fi
-		printf '{"data":{"pushed_sha":"%s"}}' "$sha";;
+	"land "*) if [ "\${KIT_LAND_RC:-0}" != "0" ]; then printf '%s\\n' "\${KIT_LAND_TEXT:-RED MAIN andon: main-role FAIL}"; exit "\${KIT_LAND_RC:-1}"; fi; printf '{"data":{"pushed_sha":"'"\${KIT_LANDED_SHA}"'"}}';;
 	"verify "*) lbl=""; act=""; par=""; prev=""; for a in "$@"; do if [ "$prev" = "--verifier-label" ]; then lbl="$a"; fi; if [ "$prev" = "--actor" ]; then act="$a"; fi; if [ "$prev" = "--verifier-parent" ]; then par="$a"; fi; prev="$a"; done; if [ -n "$lbl" ] && [ "$lbl" = "$act" ]; then echo "LABEL_IS_AUTHOR" >&2; exit 1; fi; cur=$(assignee_of "${dir}/br-$2.json"); if [ -n "$par" ] && [ -n "$cur" ] && [ "$par" = "$cur" ]; then echo "PARENT_IS_AUTHOR" >&2; exit 1; fi; echo "CLOSED"; exit 0;;
 	*) exit 0;;
 esac
@@ -272,10 +263,6 @@ if [ "$1" = "new" ]; then
 	rm -rf "$dest"
 	git clone -q -s "$(pwd)" "$dest" 2>/dev/null || cp -r "$(pwd)" "$dest"
 	if [ -n "$rev" ]; then git -C "$dest" checkout -q "$rev" 2>/dev/null || true; fi
-	# ovnfs preserves the source origin; git clone normally points at the fixture worktree.
-	if [ -n "\${PIPELINE_TEST_PR_CLI:-}" ]; then
-		origin=$(git remote get-url origin) && git -C "$dest" remote set-url origin "$origin" || exit 1
-	fi
 	printf '%s\\n' "$dest"
 	exit 0
 fi
@@ -442,7 +429,6 @@ exit 0
 		PIPELINE_FAKE_NCPU: "4",
 		PIPELINE_SBH_ADAPTER: "0",
 		PIPELINE_BV: "/nonexistent/bv-shim",
-		OMP_KIT_PR_CI_SCOPE: "not-applicable",
 		KIT_LANDED_SHA: landed,
 		OMP_KIT_ISOLATION: mode,
 		...gitNoHooks,
