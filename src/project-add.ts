@@ -3,6 +3,7 @@
  * and their latest recorded mail wake; registration is not a monitoring service.
  */
 import { closeSync, existsSync, fdatasyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { renderIsolationFile } from "./isolation.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { buildNativeInterruptTurn, buildNativeSendTurn, deliverFirstSeatGoal, deliverToTernSeat, ternCtlBin, type TernSendGate } from "./send.ts";
@@ -92,6 +93,8 @@ export interface ProjectAddInput {
 	session: string;
 	workers: number;
 	profile: string;
+	/** ISOCFG1: requested isolation mode; written to .omp/isolation.toml on apply. Omit to leave UNSET. */
+	isolation?: string;
 	model?: string;
 	mission?: string;
 	goal?: string;
@@ -107,7 +110,7 @@ export interface ProjectAddPlan {
 	repo: string;
 	projectKey: string;
 	seats: { role: "director" | "worker"; index: number; name: string | null }[];
-	stores: { optIn: { path: string; action: "create" | "keep" }; roster: { path: string; action: "insert" | "keep" }; fleetWatch: { path: string; action: "insert" | "patch" | "keep" } };
+	stores: { optIn: { path: string; action: "create" | "keep" }; roster: { path: string; action: "insert" | "keep" }; fleetWatch: { path: string; action: "insert" | "patch" | "keep" }; isolation: { path: string; action: "create" | "keep" | "skip" } | null };
 	turnOn: { argv: string[] };
 	deliveries: { seat: string; kind: "goal-set" | "message" }[];
 	mission: string | null;
@@ -147,6 +150,9 @@ function checkInput(input: ProjectAddInput, home: string): { ok: true; repo: str
 	if (input.goal !== undefined && !input.goal.trim()) return fail("PROJECT_GOAL_INVALID", "goal must not be blank", "Pass a director objective via --goal or omit it for the default.");
 	if (input.orientation !== undefined && !input.orientation.trim()) {
 		return fail("PROJECT_ORIENTATION_INVALID", "orientation must not be blank", "Pass worker orientation text via --orientation or omit it for the default.");
+	}
+	if (input.isolation !== undefined && input.isolation !== "ovnfs" && input.isolation !== "shared") {
+		return fail("PROJECT_ISOLATION_INVALID", "isolation must be ovnfs or shared", "Pass --isolation ovnfs|shared or omit it to leave the mode UNSET.");
 	}
 	if (!home || !isAbsolute(home) || resolve(home) !== home) {
 		return fail("PROJECT_HOME_UNAVAILABLE", "a canonical absolute HOME is required", "Set HOME to an absolute path with no symlinks.");
@@ -310,6 +316,10 @@ export function planProjectAdd(input: ProjectAddInput): { ok: true; plan: Projec
 				optIn: { path: join(repo, ".omp", "fleet.json"), action: existsSync(join(repo, ".omp", "fleet.json")) ? "keep" : "create" },
 				roster: { path: rosterPath, action: "insert" },
 				fleetWatch: { path: paths.fleetWatchPath, action: "insert" },
+				isolation: input.isolation === undefined ? null : {
+					path: join(repo, ".omp", "isolation.toml"),
+					action: existsSync(join(repo, ".omp", "isolation.toml")) ? "keep" : "create",
+				},
 			},
 			turnOn: { argv: [turnOn.bin, "--turn-on", "--session", input.session, "--profile", input.profile.trim(), "--apply", "--json"] },
 			deliveries: [
@@ -681,6 +691,16 @@ if (rosterNames !== null) {
 		writeBytes(optInPath, Buffer.from('{"enabled": true}\n', "utf8").toString("base64"));
 	}
 	files.push({ path: optInPath, before: optInBefore, after: readBytes(optInPath) });
+	// ISOCFG1: the requested mode rides with the opt-in; omit to leave UNSET.
+	if (input.isolation !== undefined) {
+		const isolationPath = join(repo, ".omp", "isolation.toml");
+		const isolationBefore = readBytes(isolationPath);
+		if (isolationBefore === null) {
+			mkdirSync(join(repo, ".omp"), { recursive: true });
+			writeBytes(isolationPath, Buffer.from(renderIsolationFile(input.isolation as "ovnfs" | "shared", `project-add:${input.session}`), "utf8").toString("base64"));
+		}
+		files.push({ path: isolationPath, before: isolationBefore, after: readBytes(isolationPath) });
+	}
 	const rosterEntry = requestedModel === null
 		? JSON.stringify({ director, workers })
 		: JSON.stringify({ director, workers, seats: { profile: input.profile.trim(), model: requestedModel } });

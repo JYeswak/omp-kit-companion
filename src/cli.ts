@@ -71,6 +71,7 @@ import { ensureMutationStateRoot, writePrivate, type PendingInspection } from ".
 import { releaseRoot, resolveOmpIdentity } from "./paths.ts";
 import { inspectProjectTrust } from "./project-trust.ts";
 import { applyProjectAdd, applyProjectGoal, planProjectAdd, planProjectGoal, projectStatus, projectStatusAll, undoProjectAdd } from "./project-add.ts";
+import { isolationCommand, isolationDoctorFinding } from "./isolation-cli.ts";
 import { PROFILE_RECIPE_KINDS, renderRecipe } from "./profile-recipes.ts";
 import { confirmMutation, renderOutput, type PresentationResult } from "./output.ts";
 import { readLiveVerdictIds, redactFullTestCause, redactFullTestText, runFullTest, type FullTestCause, type FullTestReport } from "./full-test-runner.ts";
@@ -1033,6 +1034,8 @@ async function diagnosticInventory(request: ParsedCommand): Promise<CliResult> {
 			findings = [landDoctorFinding(diagnosticProject)];
 		} else if (scope === "reservations") {
 			findings = [inspectReservationAge(request)];
+		} else if (scope === "isolation") {
+			findings = [await isolationDoctorFinding(diagnosticProject, root ?? diagnosticProject)];
 		} else if (scope === "github") {
 			findings = [githubFinding(await probeGithubCapabilities({ foreignRepo: "can1357/oh-my-pi", ownedRepo: "JYeswak/omp-kit-companion" }))];
 		} else if (scope === "mission") {
@@ -2020,10 +2023,16 @@ async function projectAddCommand(request: ParsedCommand): Promise<CliResult> {
 		const mission = request.flags.get("--mission");
 		const goal = request.flags.get("--goal");
 		const orientation = request.flags.get("--orientation");
+		const isolationRaw = request.flags.get("--isolation");
+		const isolationMode = isolationRaw === "ovnfs" || isolationRaw === "shared" ? isolationRaw : undefined;
+		if (isolationRaw !== undefined && isolationMode === undefined) {
+			return refusal("PROJECT_ISOLATION_INVALID", "isolation must be ovnfs or shared", "Pass --isolation ovnfs|shared or omit it to leave the mode UNSET.");
+		}
 		const input = {
 			repo, session: session.trim(), workers, profile: typeof profile === "string" ? profile : "default",
 			...(model === undefined ? {} : { model }), ...(mission === undefined ? {} : { mission }),
-			...(goal === undefined ? {} : { goal }), ...(orientation === undefined ? {} : { orientation }), env: process.env,
+			...(goal === undefined ? {} : { goal }), ...(orientation === undefined ? {} : { orientation }),
+			...(isolationMode === undefined ? {} : { isolation: isolationMode }), env: process.env,
 		};
 		if (!request.flags.has("--apply")) {
 			const planned = planProjectAdd(input);
@@ -2133,6 +2142,15 @@ async function projectGoalCommand(request: ParsedCommand): Promise<CliResult> {
 registerCommandHandler("project add", projectAddCommand);
 registerCommandHandler("project status", projectStatusCommand);
 registerCommandHandler("project goal", projectGoalCommand);
+function isolationCliCommand(request: ParsedCommand): Promise<CliResult> {
+	const root = kitIdentity().release.root;
+	const projectFlag = request.flags.get("--project");
+	const repo = typeof projectFlag === "string" && projectFlag ? resolve(projectFlag) : process.cwd();
+	return isolationCommand(request, { repo, kitRoot: root ?? repo });
+}
+// Runnable isolation verbs dispatch explicitly (registerCommandHandler
+// refuses runnable grammar paths); consent for set --apply --yes is enforced
+// inside isolationCommand plus the generic mutation gate.
 
 function extensionCommand(request: ParsedCommand): CliResult {
 	const root = kitIdentity().release.root, home = process.env.HOME;
@@ -6382,6 +6400,7 @@ async function dispatch(request: ParsedCommand, version: string): Promise<CliRes
 	}
 	if (path === "lessons") return { code: 0, data: { text: help(command) }, verification: "PERFORMED" };
 	if (path === "lessons add" || path === "checkin") return lessonRecordCommand(request);
+	if (path === "isolation show" || path === "isolation set" || path === "isolation check") return isolationCliCommand(request);
 	const handler = handlers.get(path);
 	// Pending acknowledgement only edits the send ledger; it neither observes nor actuates a terminal.
 	const missingTool = (path === "send" && flags.has("--ack-pending"))
@@ -6475,8 +6494,8 @@ async function dispatch(request: ParsedCommand, version: string): Promise<CliRes
 	}
 	if (command.name === "doctor" && (flags.has("--project") || flags.has("--file"))) {
 		const scope = flags.get("--scope");
-		const allowed = scope === "lsp" || scope === "project-loading" || (scope === "beads" && flags.has("--project") && !flags.has("--file")) || (scope === "reservations" && flags.has("--project") && !flags.has("--file")) || (scope === "identity" && flags.has("--project") && !flags.has("--file")) || (scope === "flywheel" && flags.has("--project") && !flags.has("--file")) || (scope === "derived" && flags.has("--project") && !flags.has("--file")) || (scope === "layout" && flags.has("--project") && !flags.has("--file")) || (scope === "public-files" && flags.has("--project") && !flags.has("--file")) || (scope === "release" && flags.has("--project") && !flags.has("--file"));
-		if (!allowed) return refusal("INVALID_FLAG", "--project and --file require doctor --scope lsp or project-loading; beads, reservations, identity, flywheel, derived, layout, public-files and release accept only --project", "Use doctor --scope beads --project PATH for a tracker export, doctor --scope reservations --project PATH for another repo's holds, doctor --scope identity --project PATH for pane identities, doctor --scope flywheel --project PATH for fleet practice grades, doctor --scope derived --project PATH for literal facts in config files, doctor --scope layout --project PATH for repo layout deviations, doctor --scope public-files --project PATH for missing standard public files, or doctor --scope release --project PATH for cut readiness.");
+		const allowed = scope === "lsp" || scope === "project-loading" || (scope === "beads" && flags.has("--project") && !flags.has("--file")) || (scope === "reservations" && flags.has("--project") && !flags.has("--file")) || (scope === "identity" && flags.has("--project") && !flags.has("--file")) || (scope === "flywheel" && flags.has("--project") && !flags.has("--file")) || (scope === "derived" && flags.has("--project") && !flags.has("--file")) || (scope === "layout" && flags.has("--project") && !flags.has("--file")) || (scope === "public-files" && flags.has("--project") && !flags.has("--file")) || (scope === "release" && flags.has("--project") && !flags.has("--file")) || (scope === "isolation" && flags.has("--project") && !flags.has("--file"));
+		if (!allowed) return refusal("INVALID_FLAG", "--project and --file require doctor --scope lsp or project-loading; beads, reservations, identity, flywheel, derived, layout, public-files, release and isolation accept only --project", "Use doctor --scope beads --project PATH for a tracker export, doctor --scope reservations --project PATH for another repo's holds, doctor --scope identity --project PATH for pane identities, doctor --scope flywheel --project PATH for fleet practice grades, doctor --scope derived --project PATH for literal facts in config files, doctor --scope layout --project PATH for repo layout deviations, doctor --scope public-files --project PATH for missing standard public files, doctor --scope release --project PATH for cut readiness, or doctor --scope isolation --project PATH for the resolved mode and findings.");
 	}
 	if (parent?.name === "memory" && command.name === "audit") return privateMemoryAudit(request);
 	if (parent?.name === "lsp" && command.name === "setup") {
