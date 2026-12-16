@@ -44,7 +44,16 @@ esac
 owned_dir() {
 	# A fresh clone has no var/ (it is gitignored); every clone's first gate run must create the scratch root.
 	mkdir -p "$ROOT/var/agent-tmp" || return 1
-	dir=$(mktemp -d "$ROOT/var/agent-tmp/$1.$$.XXXXXX") || return 1
+	# OVNFSARCHIVE1 (ompkit-z0ck6): an ovnfs checkout's var/agent-tmp is on the ovnfs mount (no exclusive
+	# rename), so a suite exported there fails every mount-sensitive test (extensions/fleet-guard.test.ts
+	# 27/11). A checkout's .git is a file; its archive belongs on the local fallback instead, which the
+	# scratch reaper already canonicalises (WORKROOTLEAK1). Local main (git_converge) keeps ROOT/var/agent-tmp.
+	base="$ROOT/var/agent-tmp"
+	if [ -f "$ROOT/.git" ]; then
+		base="${OMP_KIT_GATE_WORK_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/omp-kit/gate-work}"
+		mkdir -p "$base" || return 1
+	fi
+	dir=$(mktemp -d "$base/$1.$$.XXXXXX") || return 1
 	start=$(ps -p $$ -o lstart= 2>/dev/null | sed 's/^ *//;s/ *$//')
 	created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	if [ -n "$start" ]; then

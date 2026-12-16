@@ -1,0 +1,1 @@
+- gate: the pre-push archive is staged on the local work root inside an ovnfs checkout, so its exported suite is not mount-sensitive (OVNFSARCHIVE1, ompkit-z0ck6)
