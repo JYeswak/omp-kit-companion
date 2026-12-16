@@ -345,7 +345,7 @@ release_commit_preflight() {
 # root: chief/** (tick, fleet-guard, watchdog), model-evidence/<name>.jsonl and native-tool-attempts.json. The installed
 # updater's postcheck is the PREVIOUS version's, so the in-product exemption (operator-snapshot.ts) only helps the install
 # after next; this class carries the cut until then. Chief path segments never start with a dot, so no `..` can match.
-RELREMEDY_LIVE_WRITER='^(gate-events\.jsonl(\.1)?|inbox-wake/[A-Za-z0-9._-]+\.json|diagnostics/handler-[0-9a-f]{32}\.json|native-tool-attempts\.json|model-evidence/[A-Za-z0-9][A-Za-z0-9._-]*\.jsonl|chief/([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*)$'
+RELREMEDY_LIVE_WRITER='^(gate-events\.jsonl(\.1)?|inbox-wake/[A-Za-z0-9._-]+\.json|diagnostics/handler-[0-9a-f]{32}\.json|native-tool-attempts\.json|model-evidence/[A-Za-z0-9][A-Za-z0-9._-]*\.jsonl|chief/([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*|scratch-roots/[0-9a-f]{64})$'
 # jq prelude: $root is the absolute kit state root, $home expands the updater's ~/ display form.
 # shellcheck disable=SC2016 # jq variables, not shell expansions
 RELREMEDY_JQ='
