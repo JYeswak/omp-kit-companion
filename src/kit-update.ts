@@ -6,7 +6,7 @@ import { ownedTmp } from "./kitlib/tmp.ts";
 import { run } from "./kitlib/run.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { assertFreshKitPlan, parseReleaseIndexJson, previewKitRelease, stageKitRelease, type BinaryReleaseInfo, type KitReleasePlan, type ReleaseManifest, type ReleasePlatform } from "./kit-release.ts";
-import { redactFullTestCause, redactFullTestText, type FullTestCause, type FullTestReport } from "./full-test-runner.ts";
+import { redactFullTestCause, redactFullTestText, type FullTestCause, type FullTestReport, type RegexBudgetStageDiagnostics } from "./full-test-runner.ts";
 import { abortCompensatedKitUpdateReceipt, acquireKitUpdateLock, auditMutations, beginKitUpdateReceipt, inspectPendingKitUpdate, reconcileKitUpdateReceipt, writePrivate } from "./mutations.ts";
 import { enclosingOmpPackageVersion, observeOmpLauncherVersion, resolveSeatOmp, resolveSeatOmpIdentity, type SeatOmpSource } from "./paths.ts";
 import type { PresentationResult } from "./output.ts";
@@ -612,20 +612,35 @@ export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResu
 export type KitPostcheckDetail =
  | { status: FullTestReport["status"]; omp_version: string | null; live: FullTestReport["proofs"]["G4_live"]; failed_stages: string[];
   deferred_stages: string[]; current_stage: FullTestReport["current_stage"]; cause: FullTestCause | null; changed_operator_paths: string[]; live_state_paths: string[]; failures: string[];
-  failed_stage_output?: Record<string, { stdout_chars: number; stdout_tail: string; stderr_tail: string }> }
+  failed_stage_output?: Record<string, { stdout_chars: number; stdout_tail: string; stderr_tail: string; regex_budget?: RegexBudgetStageDiagnostics }> }
  | { current_stage: null; cause: FullTestCause; failures: string[] };
 /** POSTCHECKLOAD2: the redacted end of each failed stage's own output, so a stage that returned rc 1 names the check that failed. */
 const FAILED_STAGE_STDOUT_CHARS = 1500;
 const FAILED_STAGE_STDERR_CHARS = 500;
-function failedStageOutput(report: FullTestReport, roots: readonly string[]): { failed_stage_output?: Record<string, { stdout_chars: number; stdout_tail: string; stderr_tail: string }> } {
- const kept: Record<string, { stdout_chars: number; stdout_tail: string; stderr_tail: string }> = {};
+function redactRegexBudgetDiagnostics(diagnostics: RegexBudgetStageDiagnostics | undefined, roots: readonly string[]): RegexBudgetStageDiagnostics | undefined {
+ if (diagnostics === undefined) return undefined;
+ const rows = diagnostics.rows.slice(0, 8).map(row => ({
+  rule: redactFullTestText(row.rule, roots).slice(0, 64),
+  condition_index: row.condition_index,
+  code: redactFullTestText(row.code, roots).slice(0, 120),
+ }));
+ const total = Number.isSafeInteger(diagnostics.total) && diagnostics.total >= 0 ? diagnostics.total : rows.length;
+ return diagnostics.reason === undefined
+  ? { status: diagnostics.status, rows, total }
+  : { status: diagnostics.status, rows, total, reason: redactFullTestText(diagnostics.reason, roots).slice(0, 80) };
+}
+function failedStageOutput(report: FullTestReport, roots: readonly string[]): { failed_stage_output?: Record<string, { stdout_chars: number; stdout_tail: string; stderr_tail: string; regex_budget?: RegexBudgetStageDiagnostics }> } {
+ const kept: Record<string, { stdout_chars: number; stdout_tail: string; stderr_tail: string; regex_budget?: RegexBudgetStageDiagnostics }> = {};
  for (const [name, stage] of Object.entries(report.stages)) {
   if (stage.status !== "FAIL" || stage.output === undefined) continue;
-  kept[name] = {
+  const entry: { stdout_chars: number; stdout_tail: string; stderr_tail: string; regex_budget?: RegexBudgetStageDiagnostics } = {
    stdout_chars: stage.output.stdout_chars,
    stdout_tail: redactFullTestText(stage.output.stdout_tail, roots).slice(-FAILED_STAGE_STDOUT_CHARS),
    stderr_tail: redactFullTestText(stage.output.stderr_tail, roots).slice(-FAILED_STAGE_STDERR_CHARS),
   };
+  const regexBudget = redactRegexBudgetDiagnostics(stage.regex_budget, roots);
+  if (regexBudget !== undefined) entry.regex_budget = regexBudget;
+  kept[name] = entry;
  }
  return Object.keys(kept).length > 0 ? { failed_stage_output: kept } : {};
 }

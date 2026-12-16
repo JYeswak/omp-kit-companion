@@ -13,6 +13,7 @@ import { BundledRunInterruptedError, runIsolatedShell } from "./runtime.ts";
 import type { BundledRunResult } from "./runtime.ts";
 import { runFastTest } from "./test-runner.ts";
 import type { FastTestExpectations, FastTestInput, FastTestReport, FastTestStatus } from "./test-runner.ts";
+import { analyzeRegexBudgetOutput, type RegexBudgetDiagnosticRow } from "./apply-plugin.ts";
 import { RELEASE_DATA } from "./release-assets.ts";
 import { RELEASE_MANIFEST_NAME, validateReleaseManifest } from "./kit-release.ts";
 import { summarizeTestCaseReports } from "./test-case-report.ts";
@@ -36,10 +37,18 @@ export function isPostcheckProfile(env: Record<string, string | undefined> = pro
 	const root = env.OMP_KIT_POSTCHECK_STATE_ROOT;
 	return root !== undefined && root !== "";
 }
+export type RegexBudgetStageDiagnostics = {
+ /** UNKNOWN means the typed report is absent, malformed, conflicting, or belongs to an adjacent stage. */
+ status: "PASS" | "FAIL" | "UNKNOWN";
+ rows: readonly RegexBudgetDiagnosticRow[];
+ total: number;
+ reason?: string;
+};
 export type FullStage = {
  /** DEFERRED: `omp-kit heavy` refused admission (RESOURCE_DEFERRED, rc 75), so the stage never judged anything. */
  status: "PASS" | "FAIL" | "NOT_RUN" | "DEFERRED"; producer_rc: number | null; duration_ms: number | null; reason?: string;
  output?: { stdout_chars: number; stdout_head?: string; stdout_tail: string; stderr_tail: string };
+ regex_budget?: RegexBudgetStageDiagnostics;
 };
 export type FullTestProducerArtifacts = { directory: string; stdout_path: string; stderr_path: string };
 export type FullTestProducer = { producer_rc: number | null; stdout: string; stderr: string; artifacts: FullTestProducerArtifacts | null; artifact_error: string | null; result_ref: FullTestResultReference };
@@ -453,6 +462,29 @@ function compareReleaseSnapshots(before: string | null, after: string | null): F
  * A selected profile (expectedStages) applies the same rule to its own stages; stages outside the profile
  * are absent from the returned map (never NOT_RUN). The default is the full ladder, unchanged.
  */
+function regexBudgetUnknown(reason: string): RegexBudgetStageDiagnostics {
+ return { status: "UNKNOWN", rows: [], total: 0, reason };
+}
+/** POSTCHECKREGEX1: parse only the regex-budget stage's untruncated slice, never a report from another stage. */
+function parseRegexBudgetStage(stdout: string, stage: string): RegexBudgetStageDiagnostics {
+ const stageReports = stage.split(/\r?\n/).filter(line => line.startsWith("JSON_REPORT="));
+ const allReports = stdout.split(/\r?\n/).filter(line => line.startsWith("JSON_REPORT="));
+ if (stageReports.length === 0) return regexBudgetUnknown(allReports.length > 0 ? "REGEX_BUDGET_ADJACENT_STAGE_REPORT" : "REGEX_BUDGET_REPORT_MISSING");
+ if (allReports.length !== 1) return regexBudgetUnknown("REGEX_BUDGET_ADJACENT_STAGE_REPORT");
+ const verdicts = stage.split(/\r?\n/).filter(line => line.startsWith("REGEX-BUDGET: "));
+ if (verdicts.length !== 1) return regexBudgetUnknown(verdicts.length === 0 ? "REGEX_BUDGET_STATUS_MISSING" : "REGEX_BUDGET_STATUS_CONFLICT");
+ const verdictStatus = /^REGEX-BUDGET: (\S+)/.exec(verdicts[0]!)?.[1];
+ if (verdictStatus !== "PASS" && verdictStatus !== "FAIL") return regexBudgetUnknown("REGEX_BUDGET_STATUS_CONFLICT");
+ try {
+  const selection = analyzeRegexBudgetOutput(stage);
+  if (selection.status !== verdictStatus) return regexBudgetUnknown("REGEX_BUDGET_STATUS_CONFLICT");
+  return { status: selection.status, rows: selection.diagnostic_rows, total: selection.diagnostic_total };
+ } catch (error) {
+  const message = error instanceof Error ? error.message : "";
+  const known = /^(REGEX_BUDGET_(?:REPORT_MISSING|REPORT_INVALID|REPORT_TOO_LARGE|FAILURE_UNATTRIBUTED))/.exec(message)?.[1];
+  return regexBudgetUnknown(known ?? "REGEX_BUDGET_DIAGNOSTIC_UNKNOWN");
+ }
+}
 export function classifyLadder(result: BundledRunResult, ids: readonly string[], output: Pick<BundledRunResult, "stdout" | "stderr"> = result, startFrom?: FullStageName, expectedStages: readonly FullStageName[] = STAGES): {
  stages: Record<FullStageName, FullStage>; live_scenarios: FullTestReport["live_scenarios"]; failures: string[];
 } {
@@ -517,7 +549,8 @@ export function classifyLadder(result: BundledRunResult, ids: readonly string[],
      const end = output.stdout.indexOf("\nOMP_KIT_STAGE_START name=", begin + marker.length);
      const until = end < 0 ? output.stdout.length : end + 1;
      const length = until - begin;
-     evidence = output.stdout.slice(begin, until).split("\n").filter(text => text.startsWith("FAIL  ")
+     const stageText = output.stdout.slice(begin, until);
+     evidence = stageText.split("\n").filter(text => text.startsWith("FAIL  ")
       || (name === "regex-budget" && (text.startsWith("live stream: ") || text.startsWith("write/edit stream: "))));
      stages[name].output = {
       stdout_chars: length,
@@ -525,6 +558,7 @@ export function classifyLadder(result: BundledRunResult, ids: readonly string[],
       stdout_tail: output.stdout.slice(Math.max(begin, until - 2500), until),
       stderr_tail: output.stderr.slice(-1000),
      };
+     if (name === "regex-budget") stages[name].regex_budget = parseRegexBudgetStage(output.stdout, stageText);
     // ladder.sh wraps every stage after manifest in `omp-kit heavy`, whose refusal to admit work under load is
     // exit 75 with a RESOURCE_DEFERRED line (merged into the stage's stdout). The stage never ran its check.
     if (match[3] === "75") deferral = output.stdout.slice(begin, until).split("\n")
