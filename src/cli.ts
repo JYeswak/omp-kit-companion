@@ -36,6 +36,7 @@ import { applyPolicyPlan, inspectPolicySettings, planPolicy, undoPolicyReceipt }
 import { applyRulePlan, collisionRefusal, planRules } from "./apply-rules.ts";
 import { applyMigration, planMigration, planMigrationMutation } from "./migrate.ts";
 import { applyRepairPlan, planDeepDoctor, planRepair, type RepairDecision } from "./repair.ts";
+import { applyRepoIndexRepair, planRepoIndexRepair } from "./repo-index.ts";
 import { ContextInputError, contextFinding, runCapabilitiesCheck, runContextInventory, validateProfileName } from "./context.ts";
 import { renderSkillSet, SkillSetInputError } from "./skill-set.ts";
 import { nativeRchExecutor, runRchCycle } from "./rch-cycle.ts";
@@ -2519,6 +2520,36 @@ function repairApplyFailure(error: unknown, data: ReturnType<typeof repairPlanDa
 async function repairCommand(request: ParsedCommand): Promise<CliResult> {
 	const root = kitIdentity().release.root, home = process.env.HOME, stateRoot = receiptStateRoot();
 	const scope = request.flags.get("--scope");
+	if (scope === "repo-index") {
+		// REPOINDEX1 (ompkit-repo-index-jjalr): report a foreign .git/index or a promisor remote that is
+		// not this repository's origin; with --apply, keep the foreign bytes and rebuild from HEAD only
+		// when the index carries no real staged work.
+		if (!stateRoot) return refusal("INVALID_STATE_ROOT", "A canonical absolute HOME and state root are required",
+			"Set an absolute HOME and XDG_STATE_HOME, or leave XDG_STATE_HOME unset.");
+		const cwd = process.cwd();
+		const plan = planRepoIndexRepair(cwd);
+		const report = plan.report;
+		const base = { overall: "UNVERIFIED" as const, scope: "repo-index", verdict: report.verdict,
+			index_only: report.indexOnly, head_only: report.headOnly, staged: report.staged, promisor: report.promisor, detail: report.detail };
+		if (plan.status === "REFUSED")
+			return { code: 2, data: { ...base, action: "REFUSED", changes: 0, steps: [], receipt_id: null },
+				errors: [{ code: plan.code ?? "REPO_INDEX_REFUSED", message: plan.reason ?? report.detail,
+					remediation: "Inspect the reported counts (index_only, head_only, staged): commit or stash readable staged work, or clear the index lock, then run `omp-kit repair --scope repo-index --json` again; nothing was changed." }],
+				verification: "UNVERIFIED" };
+		const steps = report.verdict === "CLEAN" ? []
+			: [{ action: "rebuild index from HEAD and keep the foreign bytes" + (report.promisor.length ? `; drop promisor remote(s): ${report.promisor.join(", ")}` : ""), path: report.gitDir ?? cwd }];
+		const data = { ...base, action: "PLAN", changes: steps.length, steps, receipt_id: null as string | null };
+		if (!request.flags.has("--apply")) return { code: 0, data, verification: "UNVERIFIED" };
+		try {
+			const result = applyRepoIndexRepair(cwd, plan, stateRoot);
+			return { code: 0, data: { ...data, action: result.status, receipt_id: result.receipt, removed_remotes: result.removedRemotes }, verification: "PERFORMED" };
+		} catch (error) {
+			const code = error instanceof Error ? error.message.split(":")[0] ?? "" : "";
+			return refusal(code === "REPO_INDEX_UNREADABLE" || code === "REPO_INDEX_REBUILD_FAILED" ? code : "REPO_INDEX_REPAIR_FAILED",
+				"Selected repair refused without claiming completion",
+				"Inspect the named scope and private receipts, then run `omp-kit repair --scope repo-index --json` again.");
+		}
+	}
 	if (scope === "state") {
 		if (!stateRoot) return refusal("INVALID_STATE_ROOT", "A canonical absolute HOME and state root are required",
 			"Set an absolute HOME and XDG_STATE_HOME, or leave XDG_STATE_HOME unset.");
