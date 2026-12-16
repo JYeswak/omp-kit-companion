@@ -677,9 +677,9 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	const hooks = trustedOwn !== null
 		? { dir: trustedOwn, repo, source: "own" as const }
 		: { dir: canonical[0]!.dir, repo: canonical[0]!.repo, source: "canonical" as const };
-	// The argv stays inline at the call site: PUSHGATESWEEP1's source guard reads the line that names
-	// "push" and HEAD: and requires the shared deadline helper on it, so a later edit cannot quietly
-	// restore a literal bound.
+	// The argv stays inline at the call site: PUSHGATESWEEP1's source guard reads the line that names the
+	// push verb and the head ref, and requires the shared deadline helper on it, so a later edit cannot
+	// quietly restore a literal bound.
 	const hooksPrefix = hooks.source === "own" ? [] : ["-c", `core.hooksPath=${hooks.dir}`];
 	const pushed = await kitlibRun(["git", ...hooksPrefix, "push", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: prPushDeadlineSeconds(), max_output_bytes: 1 << 20 });
 	if (pushed.rc !== 0) return refusal(2, { code: "PR_PUSH_REFUSED", message: `The candidate was not pushed to ${branch}: ${decoder.decode(pushed.stderr).trim().slice(0, 400) || `git exited ${String(pushed.rc)}`}`, remediation: "Resolve the push refusal (the branch is fast-forward-only; no force is performed here) and retry." }, { branch, sha });
