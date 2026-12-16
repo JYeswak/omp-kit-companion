@@ -22,9 +22,12 @@ import argparse
 import json
 import os
 import pathlib
-import subprocess
 import sys
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import pysafe  # noqa: E402
 
 DEFAULT_KEEP = 5
 DEFAULT_MAX_BYTES = 128 * 1024 * 1024
@@ -114,11 +117,10 @@ def prune_dir(directory, keep, max_bytes, br_bin=BR, timeout_s=PRUNE_TIMEOUT_S):
                 "within_budget": before_bytes <= max_bytes}
     argv = [br_bin, "history", "prune", "--keep", str(keep), "--max-bytes", str(max_bytes), "--json"]
     try:
-        done = subprocess.run(argv, cwd=str(repo_root), capture_output=True, text=True,
-                              timeout=timeout_s, check=False)
-        rc = done.returncode
-        detail = (done.stdout or done.stderr or "").strip()[:400]
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        done = pysafe.run_bounded(argv, timeout_s, cwd=str(repo_root), cap_bytes=65536, merge_stderr=True)
+        rc = done.returncode if done.outcome == pysafe.OK and done.returncode is not None else 127
+        detail = done.stdout.decode("utf-8", errors="replace").strip()[:400]
+    except OSError as exc:
         rc = 127
         detail = str(exc)[:400]
     if rc not in (0, 1):
