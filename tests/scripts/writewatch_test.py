@@ -27,7 +27,7 @@ NOW = dt.datetime(2026, 12, 13, 23, 59, 59, tzinfo=dt.timezone.utc)
 LATER = NOW + dt.timedelta(seconds=2)
 CAP = 4096
 SLOTS = 2
-STATUS_BYTES = 512
+STATUS_BYTES = 768  # the receipt carries the folded slot-prefix digest; 512 was below it (540 B)
 
 
 def fixture(root: Path, plant: bool = False) -> None:
