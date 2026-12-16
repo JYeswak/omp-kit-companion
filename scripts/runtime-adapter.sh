@@ -59,6 +59,65 @@ private_owner_mode() {
   [ "$owner" = "$(/usr/bin/id -u)" ] && [ "$mode" = 700 ]
 }
 
+# proc_field PID FIELD: one ps field (ppid, lstart, comm) as LC_ALL=C ps prints it. A macOS suite
+# fence cannot exec the setuid /bin/ps ("Operation not permitted"), so fall back to libproc for the
+# same process facts. The fallback keeps the owner incarnation readable to the reaper: lstart is
+# formatted exactly as ps prints it, and ppid is the same kernel parent.
+proc_field() {
+	pf_pid=$1
+	pf_field=$2
+	pf_value=$(LC_ALL=C "$PS_BIN" -p "$pf_pid" -o "$pf_field=" 2>/dev/null) || pf_value=
+	if [ -n "$pf_value" ]; then
+		printf '%s\n' "$pf_value"
+		return 0
+	fi
+	[ "$(/usr/bin/uname -s)" = Darwin ] || return 1
+	command -v python3 >/dev/null 2>&1 || return 1
+	python3 - "$pf_pid" "$pf_field" <<'PY'
+import ctypes
+import sys
+import time
+
+pid = int(sys.argv[1])
+field = sys.argv[2]
+libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+
+
+class BsdInfo(ctypes.Structure):
+    _fields_ = [
+        ("pbi_flags", ctypes.c_uint32), ("pbi_status", ctypes.c_uint32),
+        ("pbi_xstatus", ctypes.c_uint32), ("pbi_pid", ctypes.c_uint32),
+        ("pbi_ppid", ctypes.c_uint32), ("pbi_uid", ctypes.c_uint32),
+        ("pbi_gid", ctypes.c_uint32), ("pbi_ruid", ctypes.c_uint32),
+        ("pbi_rgid", ctypes.c_uint32), ("pbi_svuid", ctypes.c_uint32),
+        ("pbi_svgid", ctypes.c_uint32), ("rfu_1", ctypes.c_uint32),
+        ("pbi_comm", ctypes.c_char * 16), ("pbi_name", ctypes.c_char * 32),
+        ("pbi_nfiles", ctypes.c_uint32), ("pbi_pgid", ctypes.c_uint32),
+        ("pbi_pjobc", ctypes.c_uint32), ("e_tdev", ctypes.c_uint32),
+        ("e_tpgid", ctypes.c_uint32), ("pbi_nice", ctypes.c_int32),
+        ("pbi_start_tvsec", ctypes.c_uint64), ("pbi_start_tvusec", ctypes.c_uint64),
+    ]
+
+
+info = BsdInfo()
+if libproc.proc_pidinfo(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info)) != ctypes.sizeof(info):
+    raise SystemExit(1)
+if field == "ppid":
+    print(info.pbi_ppid)
+elif field == "lstart":
+    print(time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(info.pbi_start_tvsec)))
+elif field == "comm":
+    name = info.pbi_comm.decode("utf-8", "replace").strip()
+    if not name:
+        raise SystemExit(1)
+    print(name)
+else:
+    raise SystemExit(1)
+PY
+	pf_rc=$?
+	[ "$pf_rc" -eq 0 ] || return 1
+}
+
 same_uid() {
   if [ "$(/usr/bin/uname -s)" = Darwin ]; then
     file_uid=$(/usr/bin/stat -f '%u' "$1" 2>/dev/null) || return 1
@@ -173,7 +232,7 @@ new_workdir() {
 	ancestor=$$; hops=0; owner_found=0
 	while [ "$hops" -lt 8 ]; do
 		if [ "$ancestor" = "$owner_pid" ]; then owner_found=1; break; fi
-		ancestor=$(LC_ALL=C "$PS_BIN" -p "$ancestor" -o ppid= 2>/dev/null) || break
+		ancestor=$(proc_field "$ancestor" ppid) || break
 		ancestor=$(printf '%s' "$ancestor" | tr -d '[:space:]')
 		case "$ancestor" in ''|*[!0123456789]*) break ;; esac
 		hops=$((hops + 1))
@@ -197,10 +256,10 @@ new_workdir() {
 		fi
 	fi
 	# The reaper re-proves this incarnation against ps, so both fields must be read here and be non-empty.
-	process_start=$(LC_ALL=C "$PS_BIN" -p "$owner_pid" -o lstart= 2>/dev/null) || die "cannot read start time of owner pid $owner_pid"
+	process_start=$(proc_field "$owner_pid" lstart) || die "cannot read start time of owner pid $owner_pid"
 	process_start=$(printf '%s' "$process_start" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 	[ -n "$process_start" ] || die "owner pid $owner_pid has no readable start time"
-	argv0=$(LC_ALL=C "$PS_BIN" -p "$owner_pid" -o comm= 2>/dev/null) || die "cannot read command of owner pid $owner_pid"
+	argv0=$(proc_field "$owner_pid" comm) || die "cannot read command of owner pid $owner_pid"
 	argv0=$(printf '%s' "$argv0" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 	[ -n "$argv0" ] || die "owner pid $owner_pid has no readable command"
 	umask 077
@@ -221,7 +280,7 @@ adapter_selftest() {
 	# Best effort on any error: remove only this allocation's marker and its now-empty dir; tolerate an already-gone path.
 	trap 'rm -f "$selftest_work/.owner" 2>/dev/null || :; rmdir "$selftest_work" 2>/dev/null || :' 0 HUP INT TERM
 	selftest_marker="$selftest_work/.owner"
-	[ -f "$selftest_marker" ] && [ ! -L "$selftest_marker" ] || die "--selftest .owner is not a regular file"
+	if [ ! -f "$selftest_marker" ] || [ -L "$selftest_marker" ]; then die "--selftest .owner is not a regular file"; fi
 	selftest_pid=$(sed -n 's/^pid=//p' "$selftest_marker" | head -n 1)
 	selftest_start=$(sed -n 's/^process_start=//p' "$selftest_marker" | head -n 1)
 	selftest_label=$(sed -n 's/^label=//p' "$selftest_marker" | head -n 1)
@@ -232,10 +291,10 @@ adapter_selftest() {
 	case "$selftest_repo" in /*) ;; *) die "--selftest .owner repo is not absolute" ;; esac
 	selftest_live_start=$(LC_ALL=C "$PS_BIN" -p "$$" -o lstart= 2>/dev/null) || die "--selftest cannot read its own start time"
 	selftest_live_start=$(printf '%s' "$selftest_live_start" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-	[ -n "$selftest_start" ] && [ "$selftest_start" = "$selftest_live_start" ] || die "--selftest .owner start does not match ps"
+	if [ -z "$selftest_start" ] || [ "$selftest_start" != "$selftest_live_start" ]; then die "--selftest .owner start does not match ps"; fi
 	selftest_live_argv0=$(LC_ALL=C "$PS_BIN" -p "$$" -o comm= 2>/dev/null) || die "--selftest cannot read its own command"
 	selftest_live_argv0=$(printf '%s' "$selftest_live_argv0" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-	[ -n "$selftest_argv0" ] && [ "$selftest_argv0" = "$selftest_live_argv0" ] || die "--selftest .owner argv0 does not match ps"
+	if [ -z "$selftest_argv0" ] || [ "$selftest_argv0" != "$selftest_live_argv0" ]; then die "--selftest .owner argv0 does not match ps"; fi
 	private_owner_mode "$selftest_work" || die "--selftest work dir is not owned mode 0700"
 	if [ "$(/usr/bin/uname -s)" = Darwin ]; then
 		selftest_marker_mode=$(/usr/bin/stat -f '%Lp' "$selftest_marker" 2>/dev/null) || die "--selftest cannot stat .owner"

@@ -673,7 +673,6 @@ import os
 import socket
 import subprocess
 import sys
-import threading
 
 helper, archive, scratch = sys.argv[1:]
 python = os.path.join(scratch, "bin", "python3")
@@ -705,17 +704,6 @@ for mode, allow in (("scrubbed", False), ("control", True)):
     server.settimeout(2)
     port = server.getsockname()[1]
     seen = []
-
-    def accept_one():
-        try:
-            connection, _address = server.accept()
-        except socket.timeout:
-            return
-        with connection:
-            seen.append(connection.recv(1))
-
-    thread = threading.Thread(target=accept_one)
-    thread.start()
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "TMPDIR": os.environ["TMPDIR"],
@@ -736,7 +724,16 @@ for mode, allow in (("scrubbed", False), ("control", True)):
     command.extend(("--", python, "-c", fixture, mode, str(port), token))
     result = subprocess.run(command, cwd=os.path.join(archive, "work"), env=env,
                             text=True, capture_output=True)
-    thread.join(3)
+    # The child has exited: a dial it made is already established in the listen backlog, so accept it
+    # now. A fixed accept deadline races suite startup under load and can miss a completed dial.
+    server.settimeout(1)
+    try:
+        connection, _address = server.accept()
+    except socket.timeout:
+        pass
+    else:
+        with connection:
+            seen.append(connection.recv(1))
     server.close()
     expected = 1 if allow else 0
     if (result.returncode != 0 or len(seen) != expected

@@ -732,7 +732,7 @@ SUITE_OUT="${entry%.json}.running.$$.log"
 # Runner-owned summaries, never parsed from the combined log: nested tests print the same
 # markers, but cannot contribute to this invocation's counts (FULLSUITECOUNT1).
 SUITE_STATUS="$SUITE_OUT.status"
-# Runner-private shell stage state: per suite N (sorted order) a claim dir N.claim, its output N.out
+# Runner-private shell stage state: per suite N (sorted order) a claim file N.claim, its output N.out
 # and its exit code N.rc. The deadline watchdog touches the timed-out mark before it kills anything
 # and reads the runner subshell's own pid from RUNNER_PID.
 SHELL_DIR="$SUITE_OUT.shell"
@@ -768,7 +768,9 @@ finish_logs() {
 			fi
 			cat "$SHELL_DIR/$fl_i.out"
 		done >>"$SUITE_OUT"
-		rm -rf "$SHELL_DIR"
+		# A cleanup failure (an NFS export can answer ENOTEMPTY after rm -rf) must not abort the
+		# timeout/incomplete report under set -e: the log is already published and this state is private.
+		rm -rf "$SHELL_DIR" 2>/dev/null || :
 	fi
 	# Native bytes bypass the metric supervisor's pipes. Preserve their retained
 	# file even when a suite killed that supervisor before it could write its row.
@@ -782,8 +784,8 @@ finish_logs() {
 	[ ! -d "$1" ] || { echo "full-suite: cannot publish evidence log over a directory: $1" >&2; return 1; }
 	mv -f "$SUITE_OUT" "$1"
 	[ -z "${consumed_red_dir:-}" ] || clear_red_checkpoint "$consumed_red_dir"
-	rm -f "$SUITE_STATUS" "$RUNNER_PID"
-	rm -rf "$METRICS_DIR"
+	rm -f "$SUITE_STATUS" "$RUNNER_PID" 2>/dev/null || :
+	rm -rf "$METRICS_DIR" 2>/dev/null || :
 }
 # shell_unfinished: native file execution, not merely the logging supervisor's
 # exit status. The measurement survives removal of the shell worker claims.
@@ -791,7 +793,7 @@ shell_unfinished() {
 	su_i=0
 	for su_suite in $kept_shell; do
 		su_i=$((su_i + 1))
-		if [ -d "$SHELL_DIR/$su_i.claim" ] || [ -f "$METRICS_DIR/shell-$su_i.native.log" ]; then
+		if [ -e "$SHELL_DIR/$su_i.claim" ] || [ -f "$METRICS_DIR/shell-$su_i.native.log" ]; then
 			if ! python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); limit=int(sys.argv[2] or "0"); sys.exit(0 if r.get("complete") is True and (not limit or r["finished_ms"] <= limit) else 1)' "$METRICS_DIR/shell-$su_i.json" "${timeout_at_ms:-0}" 2>/dev/null; then printf ' %s' "$su_suite"; fi
 		fi
 	done
@@ -890,6 +892,13 @@ if not shard_order and os.environ["PRIORITY_FILE"] and Path(os.environ["PRIORITY
 for kind, index, path in items:
     print(kind, index, path)
 PYQUEUE
+		# claim_file PATH: exclusive creation with O_CREAT|O_EXCL (noclobber). mkdir is not
+		# an exclusive claim on an NFS export: ovnfs answers success to two concurrent
+		# mkdirs of one path, so both workers ran one suite and the second shell marker
+		# died under set -e, making every parallel run incomplete. O_EXCL is atomic there.
+		claim_file() {
+			( set -C; : >"$1" ) 2>/dev/null
+		}
 		# Allocate staging in the supervisor: kitlib's signal traps re-raise at $$,
 		# which in POSIX worker subshells still names the outer verdict process.
 		# suite-metrics creates and cleans a fresh owned scratch for EVERY file;
@@ -918,10 +927,10 @@ PYQUEUE
 			export TMPDIR
 			while read -r kind index suite; do
 				[ ! -e "$timeout_mark" ] || return 0
-				mkdir "$METRICS_DIR/$kind-$index.claim" 2>/dev/null || continue
+				claim_file "$METRICS_DIR/$kind-$index.claim" || continue
 				case "$kind" in
 					bun) runner='bun'; set -- bun "${bun_config:---config=/dev/null}" test --timeout=120000 "--timings=$worker_tmp/bun.timings" --update-timings "./$suite" ;;
-					shell) runner='sh'; set -- sh "$suite"; mkdir "$SHELL_DIR/$index.claim" ;;
+					shell) runner='sh'; set -- sh "$suite"; : >"$SHELL_DIR/$index.claim" ;;
 					python) runner='python3'; set -- python3 "$suite" ;;
 				esac
 				rc=0
@@ -957,7 +966,7 @@ PYQUEUE
 					if [ "$src" -eq 0 ]; then line="GREEN $label $suite"; else line="RED $label $suite rc=$src"; failed=1; fi
 					echo "$line"; append_suite_status "$line"
 				fi
-				if [ "$kind" = shell ]; then rm -f "$SHELL_DIR/$i.out" "$SHELL_DIR/$i.rc"; rmdir "$SHELL_DIR/$i.claim"; fi
+				if [ "$kind" = shell ]; then rm -f "$SHELL_DIR/$i.out" "$SHELL_DIR/$i.rc" "$SHELL_DIR/$i.claim"; fi
 				rm -f "$METRICS_DIR/$kind-$i.out"
 			done
 		done
