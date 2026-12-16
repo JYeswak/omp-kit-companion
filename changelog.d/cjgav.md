@@ -1,0 +1,1 @@
+- The regexploit range gate now reads Git objects from the repository named by `--repo`, so pushes from an ovnfs checkout whose `.git` is a file no longer fail with `Could not access '<base>'` when the checker runs from an extracted base archive (`ompkit-cjgav`).
