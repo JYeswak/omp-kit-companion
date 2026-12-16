@@ -1,5 +1,6 @@
 // Affected-test source dependencies: src/pr.ts, src/fleet-guard/git.ts
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -125,6 +126,80 @@ test("pr open pushes the exact HEAD to the seat's own wip branch and creates the
 	expect(log).toContain("Bead: ompkit-y6j5k.2");
 	expect(log).toContain("Reviewer: Review265xy");
 	expect(log).toContain(`Candidate: ${sha}`);
+});
+
+/** The digest the pull-request body must name for a candidate against an exact base commit. */
+function expectedDigest(work: string, base: string, sha: string): string {
+	const mergeBase = git(work, ["merge-base", base, sha]).trim();
+	const proc = Bun.spawnSync(["git", "-C", work, "diff", "--binary", "--full-index", mergeBase, sha]);
+	if (proc.exitCode !== 0) throw new Error(`git diff failed: ${String(proc.exitCode)}`);
+	return createHash("sha256").update(proc.stdout).digest("hex");
+}
+
+/** Advance the fixture's hosted main by one commit and return the new tip, leaving the work
+ * checkout's origin/main tracking ref untouched. */
+function advanceHostedMain(bare: string, work: string, name: string): string {
+	const peer = join(work, "..", `peer-${name}`);
+	git(work, ["clone", "-q", bare, peer]);
+	writeFileSync(join(peer, `${name}.txt`), `${name}\n`);
+	git(peer, ["add", `${name}.txt`]);
+	git(peer, ["commit", "-m", `chore: ${name} [test]`]);
+	git(peer, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+	return git(bare, ["rev-parse", "refs/heads/main"]).trim();
+}
+
+// PRBRANCH1 counterexamples #628 and #633: the body's digest was computed against the checkout's
+// origin/main tracking ref, which is stale in an ovnfs checkout, so it named the wrong bytes.
+test("pr open names the hosted base in the digest when the local tracking ref is stale", async () => {
+	const { work, fakeBin } = fixture();
+	const bare = bareOf(work);
+	const gh = fakeGh(fakeBin);
+	gh.set({ head: "[]" });
+	process.env.AGENT_NAME = "FoggyValley";
+	const stale = git(work, ["rev-parse", "refs/remotes/origin/main"]).trim();
+	const hosted = advanceHostedMain(bare, work, "hosted-base");
+	expect(hosted).not.toBe(stale);
+	git(work, ["fetch", "-q", "origin", "main"]);
+	// The candidate is built on the hosted base, then the tracking ref is restored to its stale value.
+	git(work, ["reset", "--hard", "FETCH_HEAD"]);
+	git(work, ["update-ref", "refs/remotes/origin/main", stale]);
+	expect(git(work, ["rev-parse", "refs/remotes/origin/main"]).trim()).toBe(stale);
+	writeFileSync(join(work, "feature.txt"), "candidate\n");
+	git(work, ["add", "feature.txt"]);
+	git(work, ["commit", "-m", "feat: candidate [test]"]);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const result = await open(work);
+	expect(result.code, JSON.stringify(result)).toBe(0);
+	const digest = (result.data as Record<string, unknown>).digest as string;
+	expect(digest).toBe(expectedDigest(work, hosted, sha));
+	expect(digest).not.toBe(expectedDigest(work, stale, sha));
+});
+
+test("pr open follows the hosted base when it moves", async () => {
+	const { work, fakeBin } = fixture();
+	const bare = bareOf(work);
+	const gh = fakeGh(fakeBin);
+	gh.set({ head: "[]" });
+	process.env.AGENT_NAME = "FoggyValley";
+	writeFileSync(join(work, "feature.txt"), "candidate\n");
+	git(work, ["add", "feature.txt"]);
+	git(work, ["commit", "-m", "feat: candidate [test]"]);
+	const first = await open(work);
+	expect(first.code, JSON.stringify(first)).toBe(0);
+	const firstDigest = (first.data as Record<string, unknown>).digest as string;
+
+	const moved = advanceHostedMain(bare, work, "moved-base");
+	git(work, ["fetch", "-q", "origin", "main"]);
+	git(work, ["reset", "--hard", moved]);
+	writeFileSync(join(work, "feature.txt"), "candidate on the moved base\n");
+	git(work, ["add", "feature.txt"]);
+	git(work, ["commit", "-m", "feat: candidate on the moved base [test]"]);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const second = await open(work, { "--slug": "ompkit-y6j5k.2-moved" });
+	expect(second.code, JSON.stringify(second)).toBe(0);
+	const secondDigest = (second.data as Record<string, unknown>).digest as string;
+	expect(secondDigest).toBe(expectedDigest(work, moved, sha));
+	expect(secondDigest).not.toBe(firstDigest);
 });
 
 test("pr open updates the existing pull request instead of opening a second one", async () => {

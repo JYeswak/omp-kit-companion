@@ -1,0 +1,1 @@
+- pr: the pull-request body digest is computed against the fetched hosted base tip, not the checkout's stale origin/<base> tracking ref (PRBRANCH1, ompkit-y6j5k.2)
