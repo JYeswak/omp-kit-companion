@@ -140,6 +140,33 @@ it("HOOKCHECKOUT1 the dispatcher runs the source member and returns its refusal"
 	}
 });
 
+it("HOOKCHECKOUT1 a real commit in a checkout-shaped repo is refused by the source member", () => {
+	const held = ownedTmp("hookcheckout-realcommit", { root: process.env.TMPDIR ?? join(root, "var", "agent-tmp") });
+	try {
+		const tmp = held.path;
+		const env = cleanEnv(tmp);
+		const memberBody = "#!/bin/sh\necho 'member refused this commit' >&2\nexit 7\n";
+		const source = sourceWithMember(tmp, env, memberBody);
+		// A real commit first runs the pre-commit phase, so the source needs a member there too; without one
+		// the same commit is refused earlier with HOOKCHECKOUT_SOURCE_HOOKS_UNRESOLVED (also fail-closed).
+		const preCommit = join(source, ".git", "hooks", "hooks.d", "pre-commit");
+		mkdirSync(preCommit, { recursive: true });
+		writeFileSync(join(preCommit, "55-omp-kit-commit-gate"), memberBody);
+		chmodSync(join(preCommit, "55-omp-kit-commit-gate"), 0o755);
+		const work = checkoutOf(tmp, env, source, "seat-e", true);
+		expect(provision(work, tmp, env).rc).toBe(0);
+		// The whole point of the gate: a real `git commit` inside the checkout is refused by the SOURCE
+		// repo's member. Box [b] names this outcome, so it must not depend on a machine where a gate
+		// happens to be installed already - the fixture provisions its own.
+		const planted = run(["git", "-C", work, "commit", "--allow-empty", "-m", "no bead here"], work, env);
+		expect(planted.rc, planted.err).not.toBe(0);
+		expect(planted.err).toContain("member refused this commit");
+		expect(planted.out).not.toContain("no bead here\n[");
+	} finally {
+		rmSync(held.path, { recursive: true, force: true });
+	}
+});
+
 it("HOOKCHECKOUT1 a checkout whose source has no member directory refuses, never exits 0", () => {
 	const held = ownedTmp("hookcheckout-failclosed", { root: process.env.TMPDIR ?? join(root, "var", "agent-tmp") });
 	try {
