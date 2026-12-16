@@ -112,6 +112,25 @@ class RollupTest(unittest.TestCase):
         doc = self._bucket_doc(self._buckets()[0])
         self.assertEqual(doc["overflow"]["paths"], 1, doc)
 
+    def test_24_hour_window_reports_24_covered_hours(self) -> None:
+        first = FIXED.replace(minute=0, second=0, microsecond=0) - dt.timedelta(hours=24)
+        total_bytes = 0
+        with self._recorder() as recorder:
+            for index in range(24):
+                hour = (first + dt.timedelta(hours=index)).strftime("%Y-%m-%dT%H")
+                payload = {"schema_version": "omp-kit.writewatch-rollup.v1", "hour": hour,
+                           "classes": {"agent-home-state": [1000 + index, 2]},
+                           "paths": {}, "overflow": {"paths": 0, "bytes": 0, "counts": 0}, "omitted": 0}
+                writewatch._replace_named(recorder.directory, f"rollup-{hour}.json",
+                                          json.dumps(payload).encode())
+                total_bytes += 1000 + index
+        result = writewatch.census(self.root, writewatch.DEFAULT_REGISTRY, 25, 20)
+        self.assertEqual(result["rollup_hours"], 24)
+        self.assertAlmostEqual(result["covered_hours"], 24.0, places=2)
+        self.assertEqual(result["events"], 48)
+        row = next(r for r in result["classes"] if r["id"] == "agent-home-state")
+        self.assertEqual(row["bytes"], total_bytes)
+
     def test_unreadable_bucket_is_counted_not_fatal(self) -> None:
         hour = FIXED - dt.timedelta(hours=1)
         with self._recorder() as recorder:
