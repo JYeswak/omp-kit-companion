@@ -1,0 +1,1 @@
+- repair: `omp-kit repair --scope repo-index` reports a `.git/index` that belongs to another repository and promisor remotes that are not the origin, keeps the foreign bytes and rebuilds the index from HEAD only when nothing coherent is staged, and refuses with `REPO_INDEX_STAGED_WORK` when real staged work would be discarded (REPOINDEX1, ompkit-repo-index-jjalr)
