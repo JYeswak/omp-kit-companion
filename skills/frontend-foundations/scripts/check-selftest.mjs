@@ -1,8 +1,15 @@
 // Exercises the real Kit frontend check and standalone reference renderer.
 // The Kit supplies its bounded process runner; every verifier actually runs.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { validateBudget } from "./copy-check.mjs";
+
+const SELFTEST_DIR = resolve(fileURLToPath(new URL(".", import.meta.url)));
+const COPY_CHECK = join(SELFTEST_DIR, "copy-check.mjs");
+const COPY_FIXTURES = join(SELFTEST_DIR, "fixtures", "copy");
+const COPY_BUDGET_EXAMPLE = join(SELFTEST_DIR, "..", "references", "copy.budget.example.json");
 
 export async function selftestFrontend(flags, { cwd, reference, renderer, kit, node, run, out, err, fixtures }) {
 const fileFlag = (name) => flags.has(name) ? resolve(cwd, flags.get(name)) : null;
@@ -326,6 +333,84 @@ async function needsJudge() {
   }
 }
 // (e) Preview renders with the overlay directory absent.
+async function copyCheckFixtures() {
+  count++;
+  try {
+    validateBudget(JSON.parse(readFileSync(COPY_BUDGET_EXAMPLE, "utf8")));
+    ok("copy-budget-example", "example budget passes the copy checker's validator");
+  } catch (error) {
+    fail("copy-budget-example", "example budget passes the copy checker's validator", String(error));
+  }
+  const cases = [
+    { name: "passing", expected: 0, openWords: 34 },
+    { name: "bloated", expected: 1, codes: ["max_open_words", "max_section_open_words", "max_sentence_words", "max_median_sentence_words", "max_paragraph_words"] },
+    { name: "punctuation", expected: 1, forbidden: 1, codes: ["forbidden_prose"], onlyCodes: true },
+    { name: "folded-table", expected: 0, folded: true },
+    { name: "folded-style", expected: 1, codes: ["max_sentence_words", "max_paragraph_words", "forbidden_prose", "banned_phrase"], foldedStyle: true, openWords: 4, maxSentenceWords: 40 },
+    { name: "inline-boundary", expected: 0, openWords: 3, longestSentence: "JAN Two words." },
+    { name: "aria-hidden", expected: 1, codes: ["forbidden_prose"], openWords: 4 },
+    { name: "definitions", expected: 0, sentenceCount: 2 },
+    { name: "sr-only", expected: 0, openWords: 8 },
+    { name: "baseline", label: "baseline-growth", expected: 1, baseline: "baseline-growth.json", openWordsGrew: { value: 6, limit: 5 } },
+    { name: "baseline", label: "baseline-equal", expected: 0, baseline: "baseline-equal.json", openWords: 6 },
+    { name: "baseline", label: "baseline-missing", expected: 1, baseline: "baseline-missing.json", missingBaseline: true, openWords: 6, codes: ["baseline_missing"] },
+    { name: "duplicate", expected: 1, codes: ["duplicate_sentences"] },
+    { name: "duplicate-floor", expected: 0, sentenceCount: 3 },
+    { name: "section-unnamed", expected: 1, codes: ["max_section_open_words"], onlyCodes: true, sections: ["[aria-label=Opening]", "section 2", "named"] }
+  ];
+  for (const test of cases) {
+    const dir = join(COPY_FIXTURES, test.name);
+    const budget = join(dir, "copy.budget.json");
+    count++;
+    const argv = [node, COPY_CHECK, "--budget", budget];
+    if (test.baseline) argv.push("--baseline", join(dir, test.baseline));
+    argv.push("--json");
+    const result = await capture(argv, dir);
+    let report;
+    try { report = JSON.parse(result.stdout); } catch { report = null; }
+    const page = report && report.pages && report.pages[0];
+    const codes = page ? page.violations.map((item) => item.code) : [];
+    const valid = result.status === test.expected && page &&
+      (test.expected === 0 ? page.violations.length === 0 : page.violations.length > 0) &&
+      (!test.codes || test.codes.every((code) => codes.includes(code))) &&
+      (!test.onlyCodes || codes.length === test.codes.length) &&
+      (test.forbidden === undefined || page.forbidden_sentences.length === test.forbidden) &&
+      (test.sentenceCount === undefined || page.sentence_count === test.sentenceCount) &&
+      (test.openWords === undefined || page.open_words === test.openWords) &&
+      (test.maxSentenceWords === undefined || page.longest_sentence.words === test.maxSentenceWords) &&
+      (!test.openWordsGrew || page.violations.some((item) => item.code === "open_words_grew" && item.value === test.openWordsGrew.value && item.limit === test.openWordsGrew.limit)) &&
+      (!test.missingBaseline || page.baseline.status === "missing" && report.baseline_missing_pages.includes(page.file)) &&
+      (!test.longestSentence || page.longest_sentence.text === test.longestSentence) &&
+      (!test.sections || JSON.stringify(page.sections.map((item) => item.id)) === JSON.stringify(test.sections)) &&
+      (!test.folded || page.folded_words > 0 && page.forbidden_sentences.length === 0 && page.folded_sentence_count > 0) &&
+      (!test.foldedStyle || page.forbidden_sentences.some((item) => item.folded === true) &&
+        page.banned_phrases.some((item) => item.folded === true) &&
+        ["max_sentence_words", "max_paragraph_words"].every((code) => page.violations.some((item) => item.code === code && item.folded === true && item.detail.includes("folded: true"))));
+    if (valid) ok("copy-" + (test.label || test.name), `copy-check rc ${test.expected} with expected measurements`);
+    else fail("copy-" + (test.label || test.name), `rc ${test.expected} and fixture-specific measurements`,
+      `rc=${result.status}\nstdout=${result.stdout}\nstderr=${result.stderr}`);
+  }
+  // A skill store links each skill into place. Run through a symlink, the checker must measure and fail like a direct
+  // run; an entry guard that compares the link path with the module path would exit 0 with no output.
+  count++;
+  const linkDir = mkTemp("copy-symlink");
+  try {
+    const link = join(linkDir, "copy-check-link.mjs");
+    symlinkSync(COPY_CHECK, link);
+    const bloated = join(COPY_FIXTURES, "bloated");
+    const result = await capture([node, link, "--budget", join(bloated, "copy.budget.json"), "--json"], bloated);
+    let report;
+    try { report = JSON.parse(result.stdout); } catch { report = null; }
+    if (result.status === 1 && report && report.pages && report.pages[0] && report.pages[0].violations.length > 0) {
+      ok("copy-symlink", "a run through a symlink measures and fails like a direct run");
+    } else {
+      fail("copy-symlink", "rc 1 with a report when run through a symlink", `rc=${result.status}\nstdout=${result.stdout}\nstderr=${result.stderr}`);
+    }
+  } finally {
+    rmTemp(linkDir);
+  }
+}
+
 async function overlayAbsent() {
   const dir = mkTemp("overlay");
   try {
@@ -424,12 +509,15 @@ async function approvalDecisions() {
 }
 
 const approvalDecisionsOnly = flags.has("--approval-decisions-only");
-if (approvalDecisionsOnly) {
+const copyOnly = flags.has("--copy-only");
+if (copyOnly) {
+  await copyCheckFixtures();
+} else if (approvalDecisionsOnly) {
   await approvalDecisions();
 } else {
   for (const test of [positive, missingId, extraId, emptyObject, undecided, failedExit,
     forgedExit, staleBuild, wrongApproval, needsJudge, overlayAbsent, malformed,
-    wrongOutputAndCriteria, approvalDecisions]) {
+    wrongOutputAndCriteria, approvalDecisions, copyCheckFixtures]) {
     await test();
   }
 }
@@ -438,9 +526,11 @@ if (failures.length > 0) {
   err("selftest: RED — " + failures.length + " case(s) failed (" + count + " ran): " + failures.join(", "));
   return 1;
 }
-const witness = approvalDecisionsOnly
-  ? "explicit approval decision negatives refused"
-  : "positive 30/30 + every planted negative refused";
+const witness = copyOnly
+  ? "copy-check positive and negative fixtures"
+  : approvalDecisionsOnly
+    ? "explicit approval decision negatives refused"
+    : "positive 30/30 + every planted negative refused";
 out("selftest: GREEN — " + count + " cases (" + witness + ")");
 return 0;
 }
