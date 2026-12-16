@@ -40,6 +40,11 @@ async function fixture() {
 		PATH: `${bin}:${process.env.PATH ?? ""}`,
 		AGENT_NAME: "SdlcBeadLintFixture", BR_REAL: backend, PYTHONDONTWRITEBYTECODE: "1",
 	};
+	// B1FIXTUREMARKER1: the hermetic launcher exports OMP_KIT_CASE_CWD so fixtures may resolve their
+	// own scope; inherited here it makes br-shim.sh skip the policy this fixture exists to test
+	// (br-fixture-scope.py admits --acceptance, not --acceptance-file, so the literal arms passed while
+	// the file arm refused on the failing shard). The fixture tests policy, so it must not inherit it.
+	delete env.OMP_KIT_CASE_CWD;
 	const db = join(tracker, ".beads", "beads.db");
 	const call = (argv: string[]) => run(argv, { cwd: tracker, env, deadline_s: fixtureDeadlineS(60), max_output_bytes: 8 << 20 });
 	const init = await call([backend, "init", "--prefix", "sl"]);
