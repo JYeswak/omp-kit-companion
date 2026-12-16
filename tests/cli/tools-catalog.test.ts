@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { catalogReport, parseToolCatalog, ToolCatalogError } from "../../src/tool-catalog.ts";
+import { catalogReport, loadToolCatalog, parseToolCatalog, ToolCatalogError } from "../../src/tool-catalog.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
@@ -59,6 +59,11 @@ test("catalog reports available, missing and unknown tools with versions and ins
 	await expect(catalogReport("no-such-profile", { catalog, env: { PATH: bin } })).rejects.toMatchObject({ code: "UNKNOWN_PROFILE" });
 });
 
+test("the shipped catalog does not name the retired cass tool", () => {
+	const names = loadToolCatalog(resolve(root, "scripts/kitlib-tools.tsv")).map(tool => tool.name);
+	expect(names).not.toContain("cass");
+});
+
 test("catalog refuses duplicate and malformed rows instead of dropping them", () => {
 	expect(() => parseToolCatalog("name\tprofiles\tkind\tjob\tskill\tprobe\tinstall\nx\ttest\tcli\tjob\t-\tnone\tinstall\nx\ttest\tcli\tjob\t-\tnone\tinstall\n"))
 		.toThrow(ToolCatalogError);
@@ -66,6 +71,7 @@ test("catalog refuses duplicate and malformed rows instead of dropping them", ()
 	expect(() => parseToolCatalog("name\tprofiles\tkind\tjob\tskill\tprobe\tinstall\nx\ttest\tbogus\tjob\t-\tnone\tinstall\n")).toThrow(ToolCatalogError);
 	expect(() => parseToolCatalog("name\tprofiles\tkind\tjob\tskill\tprobe\tinstall\nFOO\ttest\tcli\tjob\t-\tnone\tinstall\n")).toThrow(ToolCatalogError);
 	expect(() => parseToolCatalog("name\tprofiles\tkind\tjob\tskill\tprobe\tinstall\na/b\ttest\tcli\tjob\t-\tnone\tinstall\n")).toThrow(ToolCatalogError);
+	expect(() => parseToolCatalog("name\tprofiles\tkind\tjob\tskill\tprobe\tinstall\ncass\ttest\tcli\tjob\t-\tnone\tinstall\n")).toThrow(ToolCatalogError);
 });
 
 test("the CLI exposes the same catalog and profile filter", () => {

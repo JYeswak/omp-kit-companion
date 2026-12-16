@@ -21,6 +21,7 @@ import kitlib_run  # noqa: E402
 COLUMNS = ("name", "profiles", "kind", "job", "skill", "probe", "install")
 KINDS = {"cli", "builtin", "mcp", "library"}
 NAME = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
+RETIRED = {"cass"}
 PROBE_DEADLINE_S = 5
 PROBE_MAX_BYTES = 4096
 
@@ -60,6 +61,8 @@ def parse_catalog(text: str) -> list[dict]:
         name, profiles_text, kind, job, skill, probe, install = (field.strip() for field in fields)
         if not NAME.fullmatch(name):
             raise ToolCatalogError("BAD_NAME", f"invalid tool name {name!r}", index)
+        if name in RETIRED:
+            raise ToolCatalogError("RETIRED_TOOL", f"retired tool {name}; name its replacement instead", index)
         if name in seen:
             raise ToolCatalogError("DUPLICATE_NAME", f"duplicate tool {name}", index)
         if kind not in KINDS:

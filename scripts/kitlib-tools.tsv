@@ -28,7 +28,6 @@ biome	review	cli	TypeScript lint and format	typescript-best-practices	--version	
 ruff	review	cli	Python lint and format	python-best-practices	--version	uv tool install ruff
 pyright	review	cli	Python type check	python-best-practices	--version	uv tool install pyright
 tsc	review	cli	TypeScript type check	typescript-best-practices	--version	bun add -d typescript
-cass	learning	cli	search past agent sessions	cass	--version	see skill cass
 cm	learning	cli	procedural memory from sessions	cass-memory	--version	see skill cass-memory
 ee	learning	cli	durable memory and context packs	eidetic-engine-cli	--version	see skill eidetic-engine-cli
 jsm	learning,skills	cli	install, grade and sync skills	jsm	--version	see skill jsm

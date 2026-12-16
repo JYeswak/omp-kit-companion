@@ -58,6 +58,10 @@ class ToolCatalogTest(unittest.TestCase):
         with self.assertRaises(kitlib_tools.ToolCatalogError):
             kitlib_tools.catalog_report("no-such-profile", self.catalog, env={"PATH": str(self.bin)})
 
+    def test_shipped_catalog_excludes_retired_cass(self) -> None:
+        names = [tool["name"] for tool in kitlib_tools.load_catalog(ROOT / "scripts" / "kitlib-tools.tsv")]
+        self.assertNotIn("cass", names)
+
     def test_duplicate_and_malformed_refuse(self) -> None:
         with self.assertRaises(kitlib_tools.ToolCatalogError):
             kitlib_tools.parse_catalog("name\tprofiles\tkind\tjob\tskill\tprobe\tinstall\n"
@@ -67,7 +71,7 @@ class ToolCatalogTest(unittest.TestCase):
             kitlib_tools.parse_catalog("name\tprofiles\tkind\tjob\tskill\tprobe\tinstall\nx\ttest\tcli\tjob\n")
         with self.assertRaises(kitlib_tools.ToolCatalogError):
             kitlib_tools.parse_catalog("name\tprofiles\tkind\tjob\tskill\tprobe\tinstall\nx\ttest\tbogus\tjob\t-\tnone\tinstall\n")
-        for name in ("FOO", "a/b"):
+        for name in ("FOO", "a/b", "cass"):
             with self.assertRaises(kitlib_tools.ToolCatalogError):
                 kitlib_tools.parse_catalog(f"name\tprofiles\tkind\tjob\tskill\tprobe\tinstall\n{name}\ttest\tcli\tjob\t-\tnone\tinstall\n")
 

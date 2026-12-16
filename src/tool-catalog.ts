@@ -69,6 +69,8 @@ export class ToolCatalogError extends Error {
 const COLUMNS = ["name", "profiles", "kind", "job", "skill", "probe", "install"] as const;
 const KIND: Record<ToolKind, true> = { cli: true, builtin: true, mcp: true, library: true };
 const NAME = /^[a-z0-9][a-z0-9+._-]*$/;
+/** Tools the fleet has retired; naming one in the catalog would recommend a dead surface. */
+const RETIRED = new Set(["cass"]);
 
 /** The catalog ships beside the release root; OMP_KIT_TOOL_CATALOG overrides it for fixtures. */
 export function defaultCatalogPath(): string {
@@ -100,6 +102,7 @@ export function parseToolCatalog(text: string): ToolSpec[] {
 		}
 		const [name, profilesText, kindText, job, skill, probe, install] = fields.map(field => field.trim());
 		if (!NAME.test(name ?? "")) throw new ToolCatalogError("BAD_NAME", `invalid tool name ${JSON.stringify(name)}`, index + 1);
+		if (RETIRED.has(name!)) throw new ToolCatalogError("RETIRED_TOOL", `retired tool ${name}; name its replacement instead`, index + 1);
 		if (seen.has(name!)) throw new ToolCatalogError("DUPLICATE_NAME", `duplicate tool ${name}`, index + 1);
 		if (KIND[kindText as ToolKind] !== true) throw new ToolCatalogError("BAD_KIND", `unknown kind ${JSON.stringify(kindText)}`, index + 1);
 		const profiles = (profilesText ?? "").split(",").map(profile => profile.trim()).filter(Boolean);
