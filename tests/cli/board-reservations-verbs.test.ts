@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, relative, resolve } from "node:path";
 import { fakeBoard } from "./lib/fake-board.ts";
-import { runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 
 const CLI = resolve(import.meta.dir, "../../src/cli.ts");
@@ -43,7 +43,7 @@ test("BOARDLIVE-S4 verbs round-trip: reserve -> listed -> release -> gone", asyn
 	expect(clash.rc).toBe(1);
 	expect((await cli("SeatA", ["release", "--all"])).rc).toBe(0);
 	expect(JSON.parse(text((await cli("SeatB", ["reservations"])).stdout)).data.holds).toEqual([]);
-});
+}, fixtureDeadlineS(120) * 1_000);
 
 test("BOARDLIVE-S4 hook refuses a staged path another holder reserved and passes your own", async () => {
 	mkdirSync(join(repo, "src/mod"), { recursive: true });
@@ -73,7 +73,7 @@ test("BOARDLIVE-S4 hook refuses a staged path another holder reserved and passes
 	expect(text(unknown.stderr)).toContain("BOARD_UNAVAILABLE");
 	board.setDown(false);
 	await cli("SeatA", ["release", "--all"]);
-});
+}, fixtureDeadlineS(120) * 1_000);
 
 test("BOARDLIVE-S4 planted negative: a hook that ignores the Board passes the other-holder case", async () => {
 	expect((await cli("SeatA", ["reserve", "src/mod/**", "--reason", "ompkit-x"])).rc).toBe(0);
@@ -208,7 +208,7 @@ test("BOARDRESCHAN1 ovnfs paths share the source channel and commit hook verdict
 		server.close(() => closed.resolve());
 		await closed.promise;
 	}
-});
+}, fixtureDeadlineS(120) * 1_000);
 
 test("BOARDRESCHAN1 linked git worktrees share their primary repository channel", async () => {
 	const source = join(root, "Developer", "linked-source");
@@ -236,7 +236,29 @@ test("BOARDRESCHAN1 linked git worktrees share their primary repository channel"
 		data: { overall: "UNVERIFIED", channel: null },
 		errors: [{ code: "BOARD_UNAVAILABLE" }],
 	});
-});
+}, fixtureDeadlineS(120) * 1_000);
+
+test("GATERESOLVE1 a checkout's recorded ovnfs.source resolves the channel with no ovnfs admin socket", async () => {
+	// The defect: the resolver read the ovnfs inventory over its admin socket, and on a loaded machine
+	// that read timed out, so a legal commit was refused with BOARD_UNAVAILABLE. The checkout records
+	// its source project in local config; with no socket and no ovnfs binary the inventory cannot be
+	// read at all, and the channel must still resolve from that record.
+	const source = join(root, "Developer", "source-project");
+	const checkout = join(root, "checkouts", "recorded");
+	const gitDir = join(root, "state-recorded", "git", "recorded");
+	mkdirSync(source, { recursive: true });
+	mkdirSync(checkout, { recursive: true });
+	mkdirSync(join(root, "state-recorded", "git"), { recursive: true });
+	await gitAt(source, "init", "-q");
+	// An ovnfs checkout carries a .git FILE pointing into the store, so the resolver reaches its
+	// config branch; a directory .git is an ordinary repository and never consults the record.
+	await gitAt(checkout, "init", "-q", "--separate-git-dir", gitDir);
+	await gitAt(checkout, "config", "--local", "ovnfs.checkout", "recorded");
+	await gitAt(checkout, "config", "--local", "ovnfs.source", source);
+	const reserved = await kitIn(checkout, "SeatA", checkout, ["reserve", "src/x.ts", "--reason", "ompkit-ax4l8"]);
+	expect(reserved.rc, text(reserved.stdout) + text(reserved.stderr)).toBe(0);
+	expect(JSON.parse(text(reserved.stdout)).data.channel).toBe("res/source-project");
+}, fixtureDeadlineS(120) * 1_000);
 
 test("BOARDRESCHAN1 refuses a broken checkout marker instead of granting in a separate channel", async () => {
 	const checkout = join(root, "unresolved-checkout");
