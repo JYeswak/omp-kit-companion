@@ -33,6 +33,9 @@ CAP_BYTES = 64 * 1024**2
 STATUS_BYTES = 4096
 SLOTS = 8
 CHUNK = 65536
+ROLLUP_HOURS = 48          # completed hour buckets kept beside the ring
+ROLLUP_TOP_PATHS = 2000    # per-bucket path rows kept; overflow is counted, never silent
+ROLLUP_FLUSH_S = 60        # a dirty bucket is written at most this often
 MAX_RECORD = 16384
 HEARTBEAT_S = 5
 FUTURE_SKEW_S = 300.0  # rows dated further ahead than this are clock skew, not activity
@@ -113,6 +116,18 @@ def _replace(root: int, payload: bytes) -> None:
     finally:
         os.close(fd)
     os.replace("coverage.next", "coverage.json", src_dir_fd=root, dst_dir_fd=root)
+
+
+def _replace_named(root: int, name: str, payload: bytes) -> None:
+    """Atomically replace one named file inside the bounded directory (rollup buckets)."""
+    fd = _file(root, name + ".next", os.O_WRONLY | os.O_CREAT)
+    try:
+        os.ftruncate(fd, 0)
+        if os.write(fd, payload) != len(payload):
+            raise OSError("WRITEWATCH_ROLLUP_SHORT_WRITE")
+    finally:
+        os.close(fd)
+    os.replace(name + ".next", name, src_dir_fd=root, dst_dir_fd=root)
 
 
 def account_drops(recorder: Recorder, result: object) -> None:
@@ -233,6 +248,15 @@ class Recorder:
         self.slot = self.size = self.inode = 0
         self.extents: list[tuple[int, int] | None] = [None] * slots
         self.prefix_hashes = [hashlib.sha256() for _ in range(slots)]
+        # A bounded hourly rollup beside the ring: the ring holds minutes, the buckets let a
+        # 24 h census rest on completed hours instead of on event retention (WRITEROLLUP1).
+        self._classes: list | None = None
+        self.rollup_hour: str | None = None
+        self.rollup_classes: dict[str, list[int]] = {}
+        self.rollup_paths: dict[str, list[int]] = {}
+        self.rollup_overflow: dict[str, int] = {"paths": 0, "bytes": 0, "counts": 0}
+        self.rollup_dirty = False
+        self.rollup_flushed_at = 0.0
 
     def __enter__(self) -> Recorder:
         self.root = _own_root(self.root)
@@ -288,7 +312,111 @@ class Recorder:
     def __exit__(self, *_exc: object) -> None:
         self.close()
 
+    # ---------------------------------------------------------------- hourly rollup
+    def _rollup_class(self, path: str) -> str:
+        """The declared class for one path; an unreadable registry means undeclared, never dropped."""
+        if self._classes is None:
+            try:
+                self._classes = load_registry(DEFAULT_REGISTRY).get("classes") or []
+            except (OSError, ValueError):
+                self._classes = []
+            except json.JSONDecodeError:
+                self._classes = []
+        entry = classify(path, self._classes) if self._classes else None
+        return entry["id"] if entry else "(undeclared)"
+
+    def _rollup_hour_key(self, now: dt.datetime) -> str:
+        return now.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H")
+
+    def _rollup_load(self) -> None:
+        """Continue an existing bucket after a restart inside the same hour."""
+        if self.rollup_hour is None or self.directory < 0:
+            return
+        name = f"rollup-{self.rollup_hour}.json"
+        info = _stat(self.directory, name)
+        if info is None:
+            return
+        fd = _file(self.directory, name, os.O_RDONLY)
+        try:
+            data = os.read(fd, min(info.st_size, 32 * 1024 * 1024))
+        finally:
+            os.close(fd)
+        try:
+            doc = json.loads(data)
+        except ValueError:
+            return
+        if doc.get("schema_version") != "omp-kit.writewatch-rollup.v1" or doc.get("hour") != self.rollup_hour:
+            return
+        classes = doc.get("classes")
+        paths = doc.get("paths")
+        if isinstance(classes, dict):
+            self.rollup_classes = {str(k): [int(v[0]), int(v[1])] for k, v in classes.items()
+                                   if isinstance(v, list) and len(v) == 2}
+        if isinstance(paths, dict):
+            self.rollup_paths = {str(k): [int(v[0]), int(v[1])] for k, v in paths.items()
+                                 if isinstance(v, list) and len(v) == 2}
+        overflow = doc.get("overflow")
+        if isinstance(overflow, dict):
+            self.rollup_overflow = {k: int(overflow.get(k) or 0) for k in ("paths", "bytes", "counts")}
+
+    def _rollup_tick(self, now: dt.datetime, size: int, path: str) -> None:
+        hour = self._rollup_hour_key(now)
+        if self.rollup_hour != hour:
+            if self.rollup_hour is not None:
+                self._rollup_flush(force=True)
+            self.rollup_hour = hour
+            self.rollup_classes = {}
+            self.rollup_paths = {}
+            self.rollup_overflow = {"paths": 0, "bytes": 0, "counts": 0}
+            self._rollup_load()
+        cid = self._rollup_class(path)
+        row = self.rollup_classes.setdefault(cid, [0, 0])
+        row[0] += max(0, size)
+        row[1] += 1
+        current = self.rollup_paths.get(path)
+        if current is not None:
+            current[0] += max(0, size)
+            current[1] += 1
+        elif len(self.rollup_paths) < ROLLUP_TOP_PATHS:
+            self.rollup_paths[path] = [max(0, size), 1]
+        else:
+            self.rollup_overflow["paths"] += 1
+            self.rollup_overflow["bytes"] += max(0, size)
+            self.rollup_overflow["counts"] += 1
+        self.rollup_dirty = True
+
+    def _rollup_flush(self, force: bool = False) -> None:
+        if not self.rollup_dirty or self.rollup_hour is None or self.directory < 0:
+            return
+        now = time.monotonic()
+        if not force and self.rollup_flushed_at and now - self.rollup_flushed_at < ROLLUP_FLUSH_S:
+            return
+        doc = {"schema_version": "omp-kit.writewatch-rollup.v1", "hour": self.rollup_hour,
+               "classes": self.rollup_classes, "paths": self.rollup_paths,
+               "overflow": self.rollup_overflow, "omitted": self.omitted}
+        _replace_named(self.directory, f"rollup-{self.rollup_hour}.json",
+                       json.dumps(doc, separators=(",", ":")).encode())
+        self.rollup_dirty = False
+        self.rollup_flushed_at = now
+        self._rollup_prune()
+
+    def _rollup_prune(self) -> None:
+        try:
+            entries = os.listdir(self.directory)
+        except OSError:
+            return
+        names = sorted(n for n in entries if n.startswith("rollup-") and n.endswith(".json"))
+        for name in names[:-ROLLUP_HOURS]:
+            try:
+                os.unlink(name, dir_fd=self.directory)
+            except OSError:
+                continue
+
     def close(self) -> None:
+        try:
+            self._rollup_flush(force=True)
+        except OSError:
+            pass
         for key in ("wire", "lock", "directory"):
             fd = getattr(self, key)
             if fd >= 0:
@@ -367,6 +495,7 @@ class Recorder:
             size = -1
             if b"Removed" not in tokens:
                 self.gaps.add("ALLOCATION_UNKNOWN")
+        self._rollup_tick(now, size, path.decode("utf-8"))
         clock = now.astimezone().replace(tzinfo=None).isoformat(timespec="seconds").encode()
         row = b"\t".join((clock, str(size).encode(), flags, path)) + b"\n"
         if len(row) > self.slot_limit:
@@ -397,6 +526,7 @@ class Recorder:
                    "seen": self.seen, "recorded": self.recorded, "omitted": self.omitted,
                    "evicted_bytes": self.evicted_bytes, "gaps": sorted(self.gaps), "writer_identity": "UNKNOWN"}
         _replace(self.directory, (json.dumps(receipt, separators=(",", ":")) + "\n").encode())
+        self._rollup_flush()
 
 
 def frames(stream: BinaryIO, cap: int = MAX_RECORD, *, idle: float | None = None) -> Iterator[bytes | None]:
@@ -828,17 +958,85 @@ def classify(path: str, classes: list) -> dict | None:
     return None
 
 
+def read_rollups(root: Path, hours: float, now: float | None = None) -> dict:
+    """Completed-hour buckets inside the window: census knowledge that outlives event retention.
+
+    A bucket whose hour has not ended is the live ring's job, so only completed hours are merged
+    here; an unreadable bucket is counted, never silently skipped."""
+    now = time.time() if now is None else now
+    cutoff = now - hours * 3600
+    out = {"hours": [], "classes": {}, "paths": {}, "overflow_paths": 0,
+           "overflow_bytes": 0, "omitted": 0, "unreadable": 0}
+    try:
+        directory = _directory(root)
+    except OSError:
+        return out
+    try:
+        names = sorted(n for n in os.listdir(directory) if n.startswith("rollup-") and n.endswith(".json"))
+        for name in names:
+            hour = name[len("rollup-"):-len(".json")]
+            try:
+                start = dt.datetime.strptime(hour, "%Y-%m-%dT%H").replace(tzinfo=dt.timezone.utc).timestamp()
+            except ValueError:
+                out["unreadable"] += 1
+                continue
+            if start + 3600 > now or start < cutoff - 3600:
+                continue
+            info = _stat(directory, name)
+            if info is None:
+                out["unreadable"] += 1
+                continue
+            fd = _file(directory, name, os.O_RDONLY)
+            try:
+                data = os.read(fd, min(info.st_size, 32 * 1024 * 1024))
+            finally:
+                os.close(fd)
+            try:
+                doc = json.loads(data)
+            except ValueError:
+                out["unreadable"] += 1
+                continue
+            if doc.get("schema_version") != "omp-kit.writewatch-rollup.v1" or doc.get("hour") != hour:
+                out["unreadable"] += 1
+                continue
+            out["hours"].append(hour)
+            for cid, row in (doc.get("classes") or {}).items():
+                if isinstance(row, list) and len(row) == 2:
+                    acc = out["classes"].setdefault(str(cid), [0, 0])
+                    acc[0] += int(row[0])
+                    acc[1] += int(row[1])
+            for path, row in (doc.get("paths") or {}).items():
+                if isinstance(row, list) and len(row) == 2:
+                    acc = out["paths"].setdefault(str(path), [0, 0])
+                    acc[0] += int(row[0])
+                    acc[1] += int(row[1])
+            overflow = doc.get("overflow") or {}
+            out["overflow_paths"] += int(overflow.get("paths") or 0)
+            out["overflow_bytes"] += int(overflow.get("bytes") or 0)
+            out["omitted"] += int(doc.get("omitted") or 0)
+    finally:
+        os.close(directory)
+    out["hours"].sort()
+    return out
+
+
 def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Path | None = None) -> int:
     registry = load_registry(registry_path)
     classes = registry["classes"]
     window = hours * 3600
     now = time.time()
+    buckets = read_rollups(root, hours, now)
+    covered_hours = set(buckets["hours"])
     held: dict[str, tuple[float, int]] = {}
     volume: dict[str, int] = {}
     events = 0
     first = last = None
     for when, size, path in observed_rows(root, int(hours // 24) + 2, legacy):
         if now - when > window:
+            continue
+        if dt.datetime.fromtimestamp(when, dt.timezone.utc).strftime("%Y-%m-%dT%H") in covered_hours:
+            # The completed bucket is authoritative for that hour; counting the same rows
+            # again from the ring would double every number (WRITEROLLUP1).
             continue
         events += 1
         # Greatest timestamp wins: the reader iterates slots by index and day-files ascending,
@@ -872,6 +1070,29 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
         if not silences:
             undeclared_bytes += max(0, size)
             undeclared_paths += 1
+    bucket_events = sum(count for _bytes, count in buckets["classes"].values())
+    for cid, (bucket_bytes, _count) in buckets["classes"].items():
+        entry = next((c for c in classes if c.get("id") == cid), None)
+        silences = bool(entry) and entry.get("declared", True)
+        row = by_class.setdefault(cid, {"id": cid, "owner": entry.get("owner") if entry else None,
+                                        "lifecycle": entry.get("lifecycle") if entry else None,
+                                        "budget_bytes": entry.get("budget_bytes") if entry else None,
+                                        "volume_budget_bytes": entry.get("volume_budget_bytes") if entry else None,
+                                        "counts_as_undeclared": not silences,
+                                        "bytes": 0, "volume": 0, "paths": 0})
+        row["bytes"] += bucket_bytes
+        row["volume"] += bucket_bytes
+        if not silences:
+            undeclared_bytes += bucket_bytes
+    events += bucket_events
+    bucket_from = bucket_to = None
+    if buckets["hours"]:
+        bucket_from = dt.datetime.strptime(buckets["hours"][0], "%Y-%m-%dT%H")\
+            .replace(tzinfo=dt.timezone.utc).timestamp()
+        bucket_to = dt.datetime.strptime(buckets["hours"][-1], "%Y-%m-%dT%H")\
+            .replace(tzinfo=dt.timezone.utc).timestamp() + 3600
+        first = bucket_from if first is None or bucket_from < first else first
+        last = bucket_to if last is None or bucket_to > last else last
     budget = int(registry.get("undeclared_budget_bytes") or 0)
     over = [row["id"] for row in by_class.values()
             if row["budget_bytes"] and row["bytes"] > row["budget_bytes"]]
@@ -894,6 +1115,12 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
         "classes": rows,
         "top": [{"path": path, "bytes": max(0, size)} for path, (_when, size) in
                 sorted(held.items(), key=lambda item: -item[1][1])[:max(1, top_n)]],
+        "rollup_hours": len(buckets["hours"]), "rollup_from": bucket_from, "rollup_to": bucket_to,
+        "rollup_events": bucket_events, "rollup_dropped_paths": buckets["overflow_paths"],
+        "rollup_dropped_bytes": buckets["overflow_bytes"], "rollup_unreadable": buckets["unreadable"],
+        "rollup_omitted": buckets["omitted"],
+        "top_rollup": [{"path": path, "bytes": max(0, value[0])} for path, value in
+                       sorted(buckets["paths"].items(), key=lambda item: -item[1][0])[:max(1, top_n)]],
         "top_volume": [{"path": path, "bytes": total} for path, total in
                        sorted(volume.items(), key=lambda item: -item[1])[:max(1, top_n)]],
     }
@@ -926,6 +1153,10 @@ def print_census(result: dict) -> None:
     print("top paths by write volume (every observed write; a rewritten file counts each time):")
     for item in result.get("top_volume", [])[:10]:
         print(f"{item['bytes'] / 1e9:>10.3f} GB written {item['path']}")
+    if result.get("rollup_hours"):
+        print(f"rollup: {result['rollup_hours']} completed hour bucket(s) merged; "
+              f"{result.get('rollup_dropped_paths', 0)} path(s) beyond the per-bucket cap "
+              f"({result.get('rollup_dropped_bytes', 0)} B), {result.get('rollup_unreadable', 0)} unreadable bucket(s)")
     print(f"state: {result['state']}")
 
 

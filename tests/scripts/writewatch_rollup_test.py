@@ -1,0 +1,143 @@
+"""WRITEROLLUP1: a bounded hourly rollup carries write knowledge past ring retention.
+
+Run: python3 -B tests/scripts/writewatch_rollup_test.py [case]
+Cases match the bead's five acceptance filters.
+"""
+import datetime as dt
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent.parent / "scripts"))
+import writewatch  # noqa: E402
+
+FIXED = dt.datetime(2026, 12, 16, 12, 30, tzinfo=dt.timezone.utc)
+
+
+def _fixed_time():
+    return FIXED.timestamp()
+
+
+class RollupTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.scratch = tempfile.TemporaryDirectory(prefix="writewatch-rollup-")
+        self.root = Path(self.scratch.name) / "bounded-v1"
+        self.patch = mock.patch.object(writewatch.time, "time", _fixed_time)
+        self.patch.start()
+
+    def tearDown(self) -> None:
+        self.patch.stop()
+        self.scratch.cleanup()
+
+    def _recorder(self, limit: int = 1 << 20, slots: int = 4):
+        return writewatch.Recorder(self.root, limit, slots)
+
+    def _buckets(self):
+        directory = writewatch._directory(self.root)
+        try:
+            return sorted(n for n in os.listdir(directory) if n.startswith("rollup-"))
+        finally:
+            os.close(directory)
+
+    def _bucket_doc(self, name: str):
+        directory = writewatch._directory(self.root)
+        try:
+            fd = writewatch._file(directory, name, os.O_RDONLY)
+            try:
+                return json.loads(os.read(fd, 1 << 20))
+            finally:
+                os.close(fd)
+        finally:
+            os.close(directory)
+
+    def _event(self, path: Path) -> bytes:
+        path.write_bytes(b"x")
+        return os.fsencode(path) + b" Created,Updated"
+
+    def test_rollup_totals_equal_class_totals(self) -> None:
+        two_hours = [FIXED - dt.timedelta(hours=2), FIXED - dt.timedelta(hours=1)]
+        with self._recorder() as recorder:
+            for when in two_hours:
+                recorder.record(self._event(Path(self.scratch.name) / "s.txt"), when)
+                recorder.publish(when)
+        names = self._buckets()
+        self.assertEqual(len(names), 2, names)
+        totals = {}
+        for name in names:
+            doc = self._bucket_doc(name)
+            for cid, row in doc["classes"].items():
+                acc = totals.setdefault(cid, [0, 0])
+                acc[0] += row[0]
+                acc[1] += row[1]
+        result = writewatch.census(self.root, writewatch.DEFAULT_REGISTRY, 6, 20)
+        self.assertEqual(result["rollup_hours"], 2)
+        self.assertEqual(result["events"], 2)
+        for row in result["classes"]:
+            if row["id"] in totals:
+                self.assertEqual(row["bytes"], totals[row["id"]][0], row["id"])
+        self.assertIsNotNone(result["rollup_from"])
+        self.assertGreaterEqual(result["covered_hours"], 2.0)
+
+    def test_restart_keeps_completed_buckets(self) -> None:
+        hour = FIXED - dt.timedelta(hours=1)
+        with self._recorder() as recorder:
+            recorder.record(self._event(Path(self.scratch.name) / "a.txt"), hour)
+        with self._recorder() as recorder:
+            recorder.record(self._event(Path(self.scratch.name) / "b.txt"), hour + dt.timedelta(minutes=10))
+        doc = self._bucket_doc(self._buckets()[0])
+        counts = sum(row[1] for row in doc["classes"].values())
+        self.assertEqual(counts, 2, doc)
+
+    def test_rotation_keeps_completed_buckets(self) -> None:
+        hour = FIXED - dt.timedelta(hours=1)
+        with self._recorder(limit=20000, slots=2) as recorder:
+            recorder.record(self._event(Path(self.scratch.name) / "first.txt"), hour)
+            for index in range(200):
+                recorder.record(self._event(Path(self.scratch.name) / f"many-{index}.txt"), hour)
+        doc = self._bucket_doc(self._buckets()[0])
+        counts = sum(row[1] for row in doc["classes"].values())
+        self.assertEqual(counts, 201, doc)
+
+    def test_overflow_reports_dropped_paths(self) -> None:
+        hour = FIXED - dt.timedelta(hours=1)
+        with mock.patch.object(writewatch, "ROLLUP_TOP_PATHS", 2):
+            with self._recorder() as recorder:
+                for index in range(3):
+                    recorder.record(self._event(Path(self.scratch.name) / f"p{index}.txt"), hour)
+        doc = self._bucket_doc(self._buckets()[0])
+        self.assertEqual(doc["overflow"]["paths"], 1, doc)
+
+    def test_rollup_stays_within_its_cap(self) -> None:
+        with self._recorder() as recorder:
+            recorder.record(self._event(Path(self.scratch.name) / "seed.txt"), FIXED - dt.timedelta(hours=1))
+            for index in range(60):
+                name = f"rollup-2026-12-{(index % 28) + 1:02d}T{index % 24:02d}.json"
+                writewatch._replace_named(recorder.directory, name, b'{"schema_version":"omp-kit.writewatch-rollup.v1","hour":"x"}')
+            recorder._rollup_prune()
+            names = self._buckets()
+        self.assertLessEqual(len(names), writewatch.ROLLUP_HOURS, names)
+
+
+CASES = {
+    "rollup totals equal class totals": RollupTest.test_rollup_totals_equal_class_totals,
+    "restart keeps completed buckets": RollupTest.test_restart_keeps_completed_buckets,
+    "rotation keeps completed buckets": RollupTest.test_rotation_keeps_completed_buckets,
+    "overflow reports dropped paths": RollupTest.test_overflow_reports_dropped_paths,
+    "rollup stays within its cap": RollupTest.test_rollup_stays_within_its_cap,
+}
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        case = CASES.get(sys.argv[1])
+        if case is None:
+            print(f"unknown case: {sys.argv[1]}; known: {sorted(CASES)}", file=sys.stderr)
+            raise SystemExit(2)
+        suite = unittest.TestSuite([RollupTest(case.__name__)])
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        raise SystemExit(0 if result.wasSuccessful() else 1)
+    unittest.main()
