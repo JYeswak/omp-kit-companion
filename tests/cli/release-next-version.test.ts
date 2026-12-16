@@ -206,7 +206,7 @@ test("AC1 planted failure: a run refused at the tag stage commits nothing and le
 
 const preflight = segment('remote_tags="$(bounded 120 git -C "$ROOT" ls-remote --tags origin)"', 'say "source $SOURCE (origin/main $MAIN) version $VERSION base $BASE_TAG mode $MODE"');
 function runPreflight(f: Fixture, version: string, source: string, hotfix = "") {
-	const body = `${prelude}${helpers()}\nREPO=fixture/release; NEXT=0; DRY_RUN=0; VERSION='${version}'; SOURCE='${source}'; HOTFIX_DECISION=${JSON.stringify(hotfix)}\nMAIN="$(git -C "$ROOT" rev-parse refs/remotes/origin/main)"\n${preflight}\n`;
+	const body = `${prelude}${helpers()}\nREPO=fixture/release; NEXT=0; DRY_RUN=0; PREPARE_ONLY=0; VERSION='${version}'; SOURCE='${source}'; HOTFIX_DECISION=${JSON.stringify(hotfix)}\nMAIN="$(git -C "$ROOT" rev-parse refs/remotes/origin/main)"\n${preflight}\n`;
 	writeFileSync(join(f.work, "preflight.sh"), body);
 	return runFixture(["bash", join(f.work, "preflight.sh"), f.repo, f.work], { cwd: f.repo, env: f.env, floor_s: 60 });
 }

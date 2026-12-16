@@ -556,7 +556,7 @@ digest, _, git_bundle, _ = mod["package"](str(repo), commit, staging, (), time.m
 worker = b'printf "entered\\n"; read x; printf "%s\\n" "$x" > "$HOME/exited"\n'
 judge = archive([("scripts/full-suite-verdict.sh", worker),
                  ("scripts/fixed-env.sh", (root / "scripts" / "fixed-env.sh").read_bytes())])
-payload = mod["upload_bytes"](digest, git_bundle, judge, ["tracked"])
+payload = mod["upload_bytes"](mod["upload_members"](digest, git_bundle, judge, ["tracked"]))
 
 def subject(seconds):
     return [commit, "main", "1", str(seconds), json.dumps(pins), ready_path, tree, digest]
