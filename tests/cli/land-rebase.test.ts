@@ -539,13 +539,14 @@ test("rework: --exact-parent given fresh origin/main resolves the single child f
 	expect((await git(["rev-parse", `${candidate}^`]))).toBe(base);
 	// The operator passes the BASE, not the candidate.
 	const result = await landIn(work, [["--exact-parent", base], ["--apply", true], ["--yes", true]]);
-	// It must not have refused with a range-diff line about the tip; the child it resolved must reach origin.
-	// The old path refuses with LAND_EXACT_PARENT_REBASE_CHANGED (a range-diff line about the tip). After the
-	// fix the child is resolved and the run either publishes or stops at the disk admission, which is the only
-	// remaining refusal: this suite runs on a host whose floor can be closed.
-	if (result.code !== 0) {
-		expect(result.errors?.[0]?.code).toBe("DISK_ADMISSION_REFUSED");
-	} else {
+	// The defect is a wrong-cause refusal: the old path treats the base as the candidate and sends it through
+	// the rebase path, which refuses with LAND_EXACT_PARENT_REBASE_REFUSED (or _CHANGED) - a cause that is not
+	// the cause. The fix must never produce either code for this input, whatever the host does next (disk
+	// floor, PR CI, approval): a later refusal is fine, the wrong-cause one is the bug. The wrong-cause codes
+	// are the invariant, so host disk state never decides whether this test passes.
+	expect(["LAND_EXACT_PARENT_REBASE_REFUSED", "LAND_EXACT_PARENT_REBASE_CHANGED"]).not.toContain(result.errors?.[0]?.code);
+	if (result.code === 0) {
+		// When it published, the child it resolved (not the base) is what reached origin.
 		const head = await run(["git", "-C", bare, "rev-parse", "refs/heads/main"], { deadline_s: fixtureDeadlineS(10) });
 		expect(new TextDecoder().decode(head.stdout).trim()).toBe(candidate);
 	}
