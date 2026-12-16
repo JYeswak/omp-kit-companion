@@ -4071,18 +4071,24 @@ function waitForPrCi(ci: PrCiVerdict): never {
  * PRCIWAIT1 (ompkit-l45e6): a pending pull-request CI is re-read, in place, for up to
  * `PIPELINE_PR_CI_WAIT_S` seconds before the run defers. A check suite that turns green
  * inside the wait lands in the same run; a suite still pending past the wait defers as
- * before and the next resume re-reads it. Zero or unset disables the wait (immediate
- * defer, the pre-l45e6 route). The wait never authorizes a different commit: every
- * re-read names the same candidate SHA, and the approval binding in qualifyCandidatePr
- * still gates the land.
+ * before and the next resume re-reads it. Unset means 1800 s, because the station opens
+ * the pull request itself and its first read is therefore always pending; 0 disables
+ * the wait (immediate defer, the pre-l45e6 route). Each re-read is several `gh` calls,
+ * so they come every `PIPELINE_PR_CI_POLL_S` seconds (default 30), never faster. The
+ * wait never authorizes a different commit: every re-read names the same candidate SHA,
+ * and the approval binding in qualifyCandidatePr still gates the land.
  */
-export const PR_CI_WAIT_DEFAULT_S = 0;
-/** Re-read cadence inside the wait: prompt enough for a short test wait, gentle enough not to hammer `gh`. */
-export const PR_CI_WAIT_POLL_MS = 250;
+export const PR_CI_WAIT_DEFAULT_S = 1800;
+export const PR_CI_POLL_DEFAULT_S = 30;
 
 export function prCiWaitSeconds(env: Env): number {
 	const raw = Number(env["PIPELINE_PR_CI_WAIT_S"] ?? PR_CI_WAIT_DEFAULT_S);
 	return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+export function prCiPollSeconds(env: Env): number {
+	const raw = Number(env["PIPELINE_PR_CI_POLL_S"] ?? PR_CI_POLL_DEFAULT_S);
+	return Number.isFinite(raw) && raw > 0 ? raw : PR_CI_POLL_DEFAULT_S;
 }
 
 /** A different pull request heading the candidate replaces the acknowledged one; landing the old acknowledgement would gate the wrong CI. */
@@ -4139,10 +4145,11 @@ async function qualifyCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: nu
 	if (ci.state === "pending") {
 		const waitS = prCiWaitSeconds(env);
 		if (waitS > 0) {
+			const pollMs = prCiPollSeconds(env) * 1000;
 			const deadline = Date.now() + waitS * 1000;
 			while (ci.state === "pending" && Date.now() < deadline) {
 				const tick = Promise.withResolvers<void>();
-				setTimeout(tick.resolve, PR_CI_WAIT_POLL_MS);
+				setTimeout(tick.resolve, Math.max(1, Math.min(pollMs, deadline - Date.now())));
 				await tick.promise;
 				const fresh = readCandidatePrCi(ledger.repo, candidate, env);
 				checkPrMismatch(fresh, known, candidate);

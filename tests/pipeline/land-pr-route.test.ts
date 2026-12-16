@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { PipelineLedger } from "../../src/bead-pipeline.ts";
+import { type PipelineLedger, prCiPollSeconds, prCiWaitSeconds } from "../../src/bead-pipeline.ts";
 import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
 import { makeHarness, type Harness } from "./harness.ts";
 
@@ -141,6 +141,7 @@ test("a repository with no pull-request CI lands exactly as before", async () =>
 
 test("pending checks resume the same PR and review without landing early", async () => {
 	const f = await fixture("pending");
+	f.h.env.PIPELINE_PR_CI_WAIT_S = "0"; // 0 restores the immediate defer this test pins.
 	const pending = await f.run();
 	expect(pending.data.state).toBe("DEFERRED:pr-ci-pending");
 	expect(f.main()).toBe(f.h.parent);
@@ -182,6 +183,7 @@ async function fixtureFlapping(flipAfter: number, waitS: string) {
 	h.env.OMP_KIT_GH = gh;
 	h.env.PIPELINE_TEST_PR_CLI = join(import.meta.dir, "../../src/cli.ts");
 	h.env.PIPELINE_PR_CI_WAIT_S = waitS;
+	h.env.PIPELINE_PR_CI_POLL_S = "0.25";
 	h.env.TEST_PR_CHECKS_FLIP_AFTER = String(flipAfter);
 	writeFileSync(gh, `#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys
@@ -225,6 +227,14 @@ else:
 		run: (sub = "run") => h.run(sub, flags),
 	};
 }
+
+test("pull-request CI waits 1800 s by default, re-reading every 30 s, and 0 turns the wait off", () => {
+	expect(prCiWaitSeconds({})).toBe(1800);
+	expect(prCiPollSeconds({})).toBe(30);
+	expect(prCiWaitSeconds({ PIPELINE_PR_CI_WAIT_S: "0" })).toBe(0);
+	expect(prCiPollSeconds({ PIPELINE_PR_CI_POLL_S: "0" })).toBe(30);
+	expect(prCiPollSeconds({ PIPELINE_PR_CI_POLL_S: "junk" })).toBe(30);
+});
 
 test("pending pull-request CI that turns green within the wait lands in one run", async () => {
 	const f = await fixtureFlapping(2, "20");
