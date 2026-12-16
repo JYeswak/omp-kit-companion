@@ -121,6 +121,9 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	"scratch-pressure": { name: "scratch-pressure", label: "com.omp-kit.scratch-pressure", kind: "interval", intervalSeconds: 60, runAtLoad: false },
 	"kit-update": { name: "kit-update", label: "com.omp-kit.kit-update", kind: "interval", intervalSeconds: 300, runAtLoad: false },
 	"fleet-lessons": { name: "fleet-lessons", label: "com.omp-kit.fleet-lessons", kind: "interval", intervalSeconds: 21600, runAtLoad: false },
+	// BRHIST1 (ompkit-6o015): daily bounded prune of `.beads/.br_history` by br's own command, with a
+	// byte budget so a growing issue log cannot accumulate unbounded snapshots across repos.
+	"br-history-prune": { name: "br-history-prune", label: "com.omp-kit.br-history-prune", kind: "interval", intervalSeconds: 86400, runAtLoad: false },
 	// The census dir; `omp-kit heavy` keeps its admission queue beside the census it admits against.
 	"load-watch": { name: "load-watch", label: "com.omp-kit.load-watch", kind: "interval", intervalSeconds: 60, runAtLoad: false,
 		ownedState: home => [{ path: join(kitStateDir(home), "load") }] },
