@@ -40,6 +40,9 @@ async function fixture() {
 		PATH: `${bin}:${process.env.PATH ?? ""}`,
 		AGENT_NAME: "SdlcBeadLintFixture", BR_REAL: backend, PYTHONDONTWRITEBYTECODE: "1",
 	};
+	// The suite launcher grants native fixture passthrough for this workspace.
+	// This fixture exercises policy, not that passthrough; seed and read still call br directly.
+	delete env.OMP_KIT_CASE_CWD;
 	const db = join(tracker, ".beads", "beads.db");
 	const call = (argv: string[]) => run(argv, { cwd: tracker, env, deadline_s: fixtureDeadlineS(60), max_output_bytes: 8 << 20 });
 	const init = await call([backend, "init", "--prefix", "sl"]);
@@ -83,8 +86,8 @@ test("B1-invalid planted: a malformed proposed edit or review transition is refu
 	const f = await fixture();
 	const target = await f.seed("Malformed proposal target", CLEAN);
 	const refusedEdit = await f.shim(["update", target, "--acceptance", MALFORMED]);
-	expect(refusedEdit.rc).toBe(4);
 	const editErr = decode(refusedEdit.stderr);
+	expect(refusedEdit.rc, editErr).toBe(4);
 	expect(editErr).toContain("LINT_REFUSED");
 	expect(editErr).toContain("box 1");
 	expect(editErr).toContain("corrected shape:");
@@ -134,10 +137,10 @@ test("B1-hint planted: a malformed file and literal refuse with the same correct
 
 	const fromFile = await f.shim(["create", "Malformed file bead", "-t", "task", "-l", "fixture",
 		"--description-file", descriptionFile, "--acceptance-file", malformedFile, "--json"]);
-	expect(fromFile.rc).toBe(4);
+	expect(fromFile.rc, decode(fromFile.stderr)).toBe(4);
 	const fromLiteral = await f.shim(["create", "Malformed literal bead", "-t", "task", "-l", "fixture",
-		"--description-file", descriptionFile, "--acceptance", MALFORMED, "--json"]);
-	expect(fromLiteral.rc).toBe(4);
+		"--description-file", descriptionFile, "--acceptance", `${MALFORMED}\n`, "--json"]);
+	expect(fromLiteral.rc, decode(fromLiteral.stderr)).toBe(4);
 	expect(correctedShape(decode(fromFile.stderr))).toBe(CORRECTED);
 	expect(correctedShape(decode(fromLiteral.stderr))).toBe(CORRECTED);
 	// Shell-safe: the box itself holds no single quote, so a single-quoted literal carries it unchanged.

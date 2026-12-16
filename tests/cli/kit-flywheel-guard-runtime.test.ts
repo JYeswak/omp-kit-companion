@@ -160,8 +160,8 @@ test("fixture creator lifetime binds the owned root: TERM after allocation remov
 	const tmpApi = join(REPO_ROOT, "src/kitlib/tmp.ts");
 	const childEnv: Record<string, string> = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
 	const fieldOf = (stdout: string, key: string) => {
-		const m = new RegExp(key + " (\\S+)").exec(stdout);
-		return m && m[1] ? m[1] : "";
+		const prefix = key + " ";
+		return stdout.split("\n").find(line => line.startsWith(prefix))?.slice(prefix.length) ?? "";
 	};
 
 	// Positive: a real child suite runs the ACTUAL fixtureRoot wrapper and is TERM'd before teardown; the root must be gone.
@@ -171,7 +171,8 @@ test("fixture creator lifetime binds the owned root: TERM after allocation remov
 	const ownedOut = `stdout:\n${owned.stdout}\nstderr:\n${owned.stderr}`;
 	const ownedPath = fieldOf(owned.stdout, "ALLOCATED");
 	expect(ownedPath.startsWith(scopeRoot + "/"), ownedOut).toBe(true);
-	const ownedMarker = parseOwnerFile(fieldOf(owned.stdout, "OWNER").split(";").join("\n"));
+	const markerText: unknown = JSON.parse(fieldOf(owned.stdout, "OWNER"));
+	const ownedMarker = typeof markerText === "string" ? parseOwnerFile(markerText) : null;
 	expect(ownedMarker !== null && ownedMarker.label === "flywheel-guard-runtime", ownedOut).toBe(true);
 	expect(existsSync(ownedPath), ownedOut).toBe(false);
 
@@ -205,7 +206,7 @@ test("lifetime subject: allocate owned fixture and hang until killed", async () 
 	if (process.env.LIFETIME_SUBJECT !== "1") return;
 	const root = fixtureRoot();
 	console.log("ALLOCATED " + root);
-	console.log("OWNER " + readFileSync(join(root, ".owner"), "utf8").trim().split("\n").join(";"));
+	console.log("OWNER " + JSON.stringify(readFileSync(join(root, ".owner"), "utf8")));
 	await new Promise(() => {});
 }, 120_000);
 
