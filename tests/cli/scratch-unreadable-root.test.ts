@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { applyScratch, defaultLiveness, type ApplyDeps, type RootScan } from "../../src/scratch.ts";
+import { scratchReaperCensus } from "../../src/cli.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -130,4 +131,18 @@ test("SCRATCHPARTIAL1 P1 guard: a persistently unreadable root does not starve t
 	} finally {
 		fixtureParts.owner();
 	}
+});
+
+// REAPERREAD1 consumer gap (GapGrill, Board 157468): the receipt carried INCOMPLETE + unknown, but the
+// scheduled job's own result rebuilt `overall` from failed>0 alone and dropped the count, so a reader saw
+// OK/COMPLETE for a partial sweep at the only place the job records its result.
+test("REAPERREAD1 [c]: the scheduled job's result carries the census verdict, not exit status alone", () => {
+	const receipt = { unreadable_roots: ["/synthetic/a"] } as unknown as Parameters<typeof scratchReaperCensus>[0]["receipt"];
+	// A partial sweep with no failed action must NOT read as OK, and its debt must be counted.
+	expect(scratchReaperCensus({ overall: "PARTIAL", receipt }, 0)).toEqual({ overall: "PARTIAL", unknown: 1 });
+	// A complete census still reads OK with zero unknown.
+	expect(scratchReaperCensus({ overall: "OK", receipt: { unreadable_roots: [] } as unknown as typeof receipt }, 0))
+		.toEqual({ overall: "OK", unknown: 0 });
+	// A failed action still outranks the census.
+	expect(scratchReaperCensus({ overall: "PARTIAL", receipt }, 2)).toEqual({ overall: "FINDINGS", unknown: 1 });
 });
