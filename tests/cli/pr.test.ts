@@ -2,10 +2,12 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { realpathSync } from "node:fs";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { fixture, git } from "./private-index-land.helpers.ts";
-import { kitDefaultsFor, prCiForCommit, prOpenCommand, repositoryAt } from "../../src/pr.ts";
+// PLANTWIRE1 (ompkit-pr-reopen-edvhm): a static import cannot see PR_MODULE, so the planted-negative
+// box passed against the fixed module and proved nothing. The dynamic form below is the same shape
+// tests/cli/slice-verify-docker.test.ts:16 already uses, so the plant exercises the parent module.
+const { kitDefaultsFor, prCiForCommit, prOpenCommand, repositoryAt } = await import(process.env.PR_MODULE ?? "../../src/pr.ts");
 import { wipBranchFor } from "../../src/wip-branch.ts";
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));

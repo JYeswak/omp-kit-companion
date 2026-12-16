@@ -1,0 +1,1 @@
+- tests(cli): the PRREOPEN1 planted negative now loads its module through PR_MODULE, so it fails on the pre-fix module instead of passing against the fixed one (PLANTWIRE1, ompkit-pr-reopen-edvhm)
