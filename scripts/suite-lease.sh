@@ -84,7 +84,16 @@ suite_lease_take() {
 	sl_priority=normal
 	[ "$1" != release-verdict ] || sl_priority=release
 	sl_rc=0
-	sl_out=$(suite_lease__py acquire --owner "$$" --launcher "$1" --tree "$2" --role "$3" --commit "$4" \
+	# VIRTPID1 (ompkit-v966n): a caller shell may report a virtual $$ that names no live process - the omp
+	# bash tool's sh and bash both do - and the lease refuses SUITE_LEASE_OWNER_UNREADABLE for it, which
+	# takes the whole push gate RED on a machine where nothing is wrong. Resolve the owner the lease will
+	# record: $$ when it names a live process, else the nearest ancestor that does. The resolver is the
+	# helper's own proc module so the identity the lease stores is the one it proved.
+	sl_owner=$(suite_lease__py owner-pid --pid "$$") || {
+		printf 'suite-lease: REFUSED SUITE_LEASE_OWNER_UNREADABLE no live process at or above pid %s: the lease needs a real owner\n' "$$" >&2
+		return 75
+	}
+	sl_out=$(suite_lease__py acquire --owner "$sl_owner" --launcher "$1" --tree "$2" --role "$3" --commit "$4" \
 		--state "$SUITE_LEASE__ROOT" --join "$6" --entry "${7:-}" --priority "$sl_priority" \
 		--wait-secs "$sl_wait" --queue-max "$sl_max") || sl_rc=$?
 	case "$sl_rc:$sl_out" in
@@ -109,7 +118,8 @@ suite_lease_release() {
 	[ "$SUITE_LEASE_STATE" = held ] || return 0
 	SUITE_LEASE_STATE=released
 	sl_rel_rc=0
-	sl_rel=$(suite_lease__py release --owner "$$" --state "$SUITE_LEASE__ROOT") || sl_rel_rc=$?
+	# Release with the same owner identity acquire recorded, not a possibly-virtual $$.
+	sl_rel=$(suite_lease__py release --owner "${sl_owner:-$$}" --state "$SUITE_LEASE__ROOT") || sl_rel_rc=$?
 	[ "$sl_rel_rc" = 0 ] || { printf 'suite-lease: release did not complete (rc=%s): %s\n' "$sl_rel_rc" "$sl_rel" >&2; return 1; }
 	return 0
 }
@@ -580,9 +590,50 @@ def release(opts):
     decide("RELEASE_PENDING holder=%d still runs 10 s after TERM" % pid, 1)
 
 
+def owner_pid(opts):
+    """VIRTPID1 (ompkit-v966n): the lease needs an owner pid that names a live process.
+
+    A caller shell can report a virtual $$ that belongs to no process - the omp bash tool's sh and
+    bash both do - and acquire then refuses SUITE_LEASE_OWNER_UNREADABLE, taking the whole push gate
+    RED on a machine where nothing is wrong. Walk up from the reported pid to the nearest ancestor
+    that IS listed, so the lease records an identity it can prove. Refuse only when no ancestor is
+    live, which is the genuine case the refusal was written for.
+    """
+    start = kitlib_proc.safe_pid(opts["pid"])
+    pid = start
+    seen = 0
+    while pid > 1 and seen < 64:
+        if kitlib_proc.incarnation(pid) is not None:
+            print(pid)
+            return
+        # The reported pid may be virtual, so ask ps for its real parent rather than trusting
+        # os.getppid(), which only answers for this python process itself.
+        read = kitlib_run.run(["ps", "-o", "ppid=", "-p", str(pid)],
+                              deadline_s=10, max_output_bytes=4096, env=PS_ENV)
+        text = read.stdout.decode("utf-8", "replace").strip()
+        if read.rc != 0 or not text.isdigit():
+            break
+        parent = int(text)
+        if parent <= 1 or parent == pid:
+            break
+        pid = parent
+        seen += 1
+    # The reported pid is virtual, so it has no parent to walk to. The shell that invoked this helper
+    # is a real process even when its own $$ is virtual: os.getppid() names it, and it outlives this
+    # helper, which is what the lease needs from an owner.
+    for candidate in (os.getppid(), os.getpid()):
+        if candidate > 1 and kitlib_proc.incarnation(candidate) is not None:
+            print(candidate)
+            return
+    refuse("SUITE_LEASE_OWNER_UNREADABLE", "no live process at or above pid %d" % start)
+
+
 if __name__ == "__main__":
     command = sys.argv[2] if len(sys.argv) > 2 else ""
-    if command == "acquire":
+    if command == "owner-pid":
+        owner_pid(options(sys.argv[3:]))
+        raise SystemExit(0)
+    elif command == "acquire":
         acquire(options(sys.argv[3:]))
     elif command == "release":
         release(options(sys.argv[3:]))
