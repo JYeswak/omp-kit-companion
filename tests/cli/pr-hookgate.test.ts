@@ -1,0 +1,139 @@
+// PRHOOKGATE1 (ompkit-y6j5k.2.2): `omp-kit pr open --repo <hookless checkout>` must not publish a wip
+// branch with no trusted pre-push chain. A checkout that carries kit hook members is judged by its own
+// chain; a hookless one is judged by a canonical checkout's chain of the same origin through
+// core.hooksPath; with no trusted chain anywhere the verb refuses and nothing is pushed.
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixture, git, scratch } from "./private-index-land.helpers.ts";
+
+// PR_MODULE is a runtime seam (the planted-negative form pr.test.ts uses): a static import cannot be
+// pointed at a mutated module, so this file keeps the dynamic form for the same reason.
+const { prOpenCommand } = await import(process.env.PR_MODULE ?? "../../src/pr.ts");
+
+setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
+
+const savedEnv: Record<string, string | undefined> = {
+	AGENT_NAME: process.env.AGENT_NAME,
+	OMP_KIT_GH: process.env.OMP_KIT_GH,
+	OMP_KIT_FLEET_WATCH_CONFIG: process.env.OMP_KIT_FLEET_WATCH_CONFIG,
+};
+afterEach(() => {
+	for (const [key, value] of Object.entries(savedEnv)) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+});
+
+/** The push's judging chain, read from the response's `data.hooks` without asserting an unchecked shape. */
+function hooksOf(data: unknown): { source?: string; dir?: string } {
+	if (typeof data !== "object" || data === null || !("hooks" in data)) return {};
+	const hooks = data.hooks;
+	if (typeof hooks !== "object" || hooks === null) return {};
+	const source = "source" in hooks && typeof hooks.source === "string" ? hooks.source : undefined;
+	const dir = "dir" in hooks && typeof hooks.dir === "string" ? hooks.dir : undefined;
+	return { source, dir };
+}
+
+/** A fake `gh` that only needs to answer `pr create` for the success cases. */
+function fakeGh(dir: string): void {
+	const script = join(dir, "gh");
+	writeFileSync(script, `#!/bin/sh
+if [ "$1 $2" = "pr create" ]; then printf 'https://github.com/example/repo/pull/116\\n'; exit 0; fi
+if [ "$1 $2" = "pr edit" ]; then exit 0; fi
+if [ "$1 $2" = "pr list" ]; then printf '[]\\n'; exit 0; fi
+if [ "$1 $2" = "pr checks" ]; then printf '[]\\n'; exit 0; fi
+if [ "$1 $2" = "pr view" ]; then printf '{}\\n'; exit 0; fi
+if [ "$1" = "api" ]; then printf '{"workflow_runs":[],"check_runs":[]}\\n'; exit 0; fi
+exit 0
+`);
+	chmodSync(script, 0o755);
+	process.env.OMP_KIT_GH = script;
+	process.env.OMP_KIT_PR_CI_SCOPE = "not-applicable";
+}
+
+function open(repo: string) {
+	const flags = new Map<string, string | true>([["--bead", "ompkit-y6j5k.2.2"], ["--repo", repo]]);
+	return prOpenCommand({ command: undefined as never, flags, json: true, robot: false } as never);
+}
+
+/** A fleet-watch config naming the canonical checkout whose hooks carry the chain. */
+function fleetWatch(path: string, repos: string[]): void {
+	writeFileSync(path, JSON.stringify({ sessions: repos.map((repo, index) => ({ session: `s${String(index)}`, repo })) }));
+	process.env.OMP_KIT_FLEET_WATCH_CONFIG = path;
+}
+
+function hookless(work: string): void {
+	rmSync(join(work, ".git", "hooks", "40-omp-kit-fixture"), { force: true });
+}
+
+function installPrePush(work: string, body: string): void {
+	const path = join(work, ".git", "hooks", "pre-push");
+	writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+	chmodSync(path, 0o755);
+}
+
+test("PRHOOKGATE1: a checkout with kit members is judged by its own pre-push chain", async () => {
+	const { work, fakeBin } = fixture();
+	process.env.AGENT_NAME = "DarkFern";
+	fakeGh(fakeBin);
+	const result = await open(work);
+	expect(result.code).toBe(0);
+	expect(hooksOf(result.data).source).toBe("own");
+});
+
+test("PRHOOKGATE1: a hookless checkout is judged by the canonical chain through core.hooksPath", async () => {
+	const { work, fakeBin } = fixture();
+	const bare = git(work, ["remote", "get-url", "origin"]).trim();
+	process.env.AGENT_NAME = "DarkFern";
+	fakeGh(fakeBin);
+	hookless(work);
+	// The canonical checkout: a second clone of the same origin whose hooks carry the chain.
+	const canonical = join(scratch, "hookgate-canonical");
+	git(scratch, ["clone", bare, canonical]);
+	mkdirSync(join(canonical, ".git", "hooks"), { recursive: true });
+	writeFileSync(join(canonical, ".git", "hooks", "40-omp-kit-fixture"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	installPrePush(canonical, "exit 0");
+	fleetWatch(join(scratch, "hookgate-fleet-watch.json"), [canonical]);
+	const result = await open(work);
+	expect(result.code).toBe(0);
+	const hooks = hooksOf(result.data);
+	expect(hooks.source).toBe("canonical");
+	expect(hooks.dir).toContain(canonical);
+});
+
+test("PRHOOKGATE1: the canonical chain's refusal stops the push, so the member bytes are load-bearing", async () => {
+	const { work, fakeBin } = fixture();
+	const bare = git(work, ["remote", "get-url", "origin"]).trim();
+	process.env.AGENT_NAME = "DarkFern";
+	fakeGh(fakeBin);
+	hookless(work);
+	const canonical = join(scratch, "hookgate-refusing");
+	git(scratch, ["clone", bare, canonical]);
+	mkdirSync(join(canonical, ".git", "hooks"), { recursive: true });
+	writeFileSync(join(canonical, ".git", "hooks", "40-omp-kit-fixture"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	installPrePush(canonical, 'echo "MEMBER_REFUSED: fixture gate says no" >&2\nexit 1');
+	fleetWatch(join(scratch, "hookgate-fleet-watch-refuse.json"), [canonical]);
+	const result = await open(work);
+	expect(result.code).toBe(2);
+	const errors = result.errors ?? [];
+	expect(errors[0]?.code).toBe("PR_PUSH_REFUSED");
+	expect(String(errors[0]?.message)).toContain("MEMBER_REFUSED");
+});
+
+test("PRHOOKGATE1: with no trusted chain anywhere the verb refuses and nothing is pushed", async () => {
+	const { work, fakeBin } = fixture();
+	const bare = git(work, ["remote", "get-url", "origin"]).trim();
+	process.env.AGENT_NAME = "DarkFern";
+	fakeGh(fakeBin);
+	hookless(work);
+	fleetWatch(join(scratch, "hookgate-fleet-watch-empty.json"), []);
+	const result = await open(work);
+	expect(result.code).toBe(2);
+	const errors = result.errors ?? [];
+	expect(errors[0]?.code).toBe("PR_HOOKS_UNAVAILABLE");
+	// The refusal happens before the push: the remote carries no wip branch for this seat.
+	const branches = git(bare, ["for-each-ref", "--format=%(refname)", "refs/heads/wip/"]);
+	expect(branches.trim()).toBe("");
+});

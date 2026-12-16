@@ -272,6 +272,10 @@ try {
 	// A bare template under an explicit empty init.templatedir has no hooks/ to clone, and fixture
 	// helpers install their own hooks in the work tree and in each bare origin: both keep an empty one.
 	mkdirSync(join(templateWork, ".git", "hooks"), { recursive: true });
+	// PRHOOKGATE1 (ompkit-y6j5k.2.2): a checkout that carries kit hook members is judged by its own
+	// pre-push chain. The fixtures declare that state with one member; the dedicated hook-gate cases
+	// remove it to exercise the hookless path and the canonical core.hooksPath route.
+	writeFileSync(join(templateWork, ".git", "hooks", "40-omp-kit-fixture"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 	mkdirSync(join(templateWork, ".git", "info"), { recursive: true });
 	writeFileSync(join(templateWork, ".git", "info", "exclude"), "/var/agent-tmp/\n", { flag: "a" });
 	mkdirSync(join(templateWork, "var", "agent-tmp"), { recursive: true });
