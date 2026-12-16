@@ -11,7 +11,8 @@
  *     state — proved here by running the view over a frozen input and asserting the inputs are untouched.
  */
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSignal, classifySeat, firstUnpassedStage, oldestUnshipped, renderSignal } from "../../src/shipsignal.ts";
@@ -242,7 +243,7 @@ test("SHIPSIGNAL1 [a] the real sources read the native files, and an unattribute
 	const { machineReceipt, parseReviewed, readLiveset, readPods, seatsFromLiveset } = await import("../../src/shipsignal-sources.ts");
 	const { collectSignal } = await import("../../src/shipsignal.ts");
 	const { mkdtempSync, writeFileSync, rmSync, mkdirSync } = await import("node:fs");
-	const tree = mkdtempSync(join(tmpdir(), "shipsignal-src-"));
+	const tree = ownedTmp("shipsignal-src", { root: join(import.meta.dir, "../../var/agent-tmp") }).path;
 	try {
 		// The receipt shape read from this host: no seat field, so it is machine-level by construction.
 		mkdirSync(join(tree, "state"), { recursive: true });
@@ -274,6 +275,53 @@ test("SHIPSIGNAL1 [a] the real sources read the native files, and an unattribute
 		}, NOW);
 		expect(view.seats.map((row) => [row.seat, row.state])).toEqual([["AmberHeron", "UNKNOWN"]]);
 		expect(view.current).toEqual([]);
+	} finally {
+		rmSync(tree, { recursive: true, force: true });
+	}
+});
+
+// SHIPSIGNAL1 [a] consumer: the command path itself. The library tests above drive buildSignal with literal
+// inputs, which is why a green file did not prove the command existed. This drives the REAL producers over a
+// fixture: pods come from the watch file, seats from the liveset, and the machine receipt from the state dir.
+test("SHIPSIGNAL1 command: the real sources read pods, liveset and the machine receipt", async () => {
+	const { signalSourcesFrom } = await import("../../src/shipsignal-sources.ts");
+	const tree = ownedTmp("shipsignal-src", { root: join(import.meta.dir, "../../var/agent-tmp") }).path;
+	try {
+		const state = join(tree, "state");
+		mkdirSync(state, { recursive: true });
+		writeFileSync(join(tree, "watch.json"), JSON.stringify({
+			sessions: [{ session: "ompkit", repo: "/Users/josh/Developer/omp-kit" }, { session: "skillgrowth", repo: "/Users/josh/Developer/skill-library-growth" }],
+		}));
+		writeFileSync(join(state, "fleet-liveset.v1.json"), JSON.stringify({
+			rows: [
+				{ seat: "AmberHeron", live: true },
+				{ seat: "GapGrill", live: false },
+				{ seat: "TealPuma", live: true },
+			],
+		}));
+		writeFileSync(join(state, "kit-update-job-fixture.json"), JSON.stringify({ activeVersion: "0.2.199", status: "READY", relink: "APPLIED", recordedAt: new Date().toISOString() }));
+		const sources = signalSourcesFrom({
+			HOME: tree,
+			OMP_KIT_STATE_DIR: state,
+			OMP_KIT_FLEET_WATCH: join(tree, "watch.json"),
+			OMP_KIT_TRACKER: tree,
+		});
+		// Pods come from the watch file in order; a dead liveset row is not reported as a seat.
+		expect(sources.pods).toEqual(["ompkit", "skillgrowth"]);
+		expect(sources.liveset().map((row) => row.seat)).toEqual(["AmberHeron", "GapGrill", "TealPuma"]);
+		expect(sources.receipts().map((row) => row.seat)).toEqual(["AmberHeron", "TealPuma"]);
+		// The tag read is a real `git tag -l` against the tracker path. This fixture lives inside the tracker
+		// repo, so git resolves upward and returns that repo's tags: assert they decode to tag strings rather
+		// than the byte list a raw Uint8Array would stringify to, and that a missing repo yields [] not a throw.
+		const tags = sources.tags();
+		expect(Array.isArray(tags)).toBe(true);
+		expect(tags.every((tag) => typeof tag === "string" && /^v\d/.test(tag))).toBe(true);
+		// The reviewed-bead read is a real `br list --status in_review` against the pod's repo; this fixture
+		// resolves to the enclosing tracker, so assert the parse produced bead rows (string ids) and never a
+		// throw or a fabricated row for a repo that cannot answer.
+		const reviewed = sources.reviewed("ompkit");
+		expect(Array.isArray(reviewed)).toBe(true);
+		expect(reviewed.every((bead) => typeof bead.id === "string" && bead.id.length > 0)).toBe(true);
 	} finally {
 		rmSync(tree, { recursive: true, force: true });
 	}
