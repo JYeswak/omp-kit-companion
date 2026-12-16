@@ -43,10 +43,10 @@ def admission_target(root: Path) -> Path:
     return scratch if scratch.is_dir() else Path(root)
 
 
-def tracked_tree_bytes(repo: Path, commit: str) -> int | None:
+def tracked_tree_bytes(repo: Path, commit: str, *, env: dict | None = None) -> int | None:
     """Blob bytes of the commit's tracked tree; None when the listing cannot be read whole."""
     result = run(['git', '-C', str(repo), 'ls-tree', '-r', '-l', '-z', commit],
-                 deadline_s=GIT_DEADLINE_S, max_output_bytes=GIT_LIST_BYTES)
+                 deadline_s=GIT_DEADLINE_S, max_output_bytes=GIT_LIST_BYTES, env=env)
     if result.rc != 0 or result.truncated:
         return None
     total = 0
