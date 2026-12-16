@@ -41,7 +41,15 @@ export interface PacketOutput {
 	candidateSha: string;
 }
 
-export interface BeadPacketInput {
+export interface PacketContext {
+	what?: string;
+	why?: string;
+	fix?: string;
+	/** Safety and non-goals are never trimmed to fit. */
+	scope?: string;
+}
+
+export interface BeadPacketInput extends PacketContext {
 	bead: string;
 	role: PacketRole;
 	/** Absolute repo path the checkout was made from. */
@@ -86,7 +94,7 @@ function isHexSha(value: string): boolean {
 
 /** Byte length of the canonical serialized packet. */
 export function packetBytes(packet: BeadPacket): number {
-	return new TextEncoder().encode(JSON.stringify(packet)).length;
+	return encoder.encode(JSON.stringify(packet)).length;
 }
 
 /**
@@ -107,6 +115,79 @@ function scanForbidden(text: string): string | null {
 	return null;
 }
 
+const MAX_CONTEXT_BYTES = { what: 400, why: 400, fix: 600 } as const;
+const MAX_PITFALL_BYTES = 512;
+const trimOrder = ["fix", "why", "what"] as const;
+const encoder = new TextEncoder();
+
+function truncateContext(text: string, maxBytes: number): string {
+	const length = Buffer.byteLength(text);
+	if (length <= maxBytes) return text;
+	let end = 0;
+	let used = 0;
+	for (const char of text) {
+		const next = used + Buffer.byteLength(char);
+		if (next + 32 > maxBytes) break;
+		used = next;
+		end += char.length;
+	}
+	return `${text.slice(0, end)}...(+${length - used} bytes)`;
+}
+
+const descriptionHeading = /^ {0,3}(?:#{1,6}\s+)?(?:\*\*)?(WHAT|WHY|FIX|SCOPE|SAFETY|NON-GOALS|PITFALLS)(?:\*\*)?\s*(?::(?:\*\*)?\s*(.*))?$/i;
+const otherHeading = /^ {0,3}(?:#{1,6}\s+\S|(?:\*\*)?[A-Z][A-Z0-9_ -]{0,30}:(?:\s|$)|paths:)/;
+
+/** Read named fields only. Quoted forbidden commands are examples, not role inputs. */
+export function packetContextFromDescription(description: string): PacketContext & { pitfalls: string[] } {
+	const sections = new Map<string, string[]>();
+	let section: string[] | undefined;
+	let fence: string | undefined;
+	for (const line of description.split(/\r?\n/)) {
+		const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+		if (fence !== undefined) {
+			if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = undefined;
+			continue;
+		}
+		if (marker && (marker[1]![0] === "~" || !marker[2]!.includes("`"))) {
+			fence = marker[1];
+			continue;
+		}
+		const heading = descriptionHeading.exec(line);
+		if (heading) {
+			const key = heading[1]!.toUpperCase();
+			section = sections.get(key);
+			if (!section) sections.set(key, section = []);
+			if (heading[2]?.trim()) section.push(heading[2].trim());
+		} else if (otherHeading.test(line)) {
+			section = undefined;
+		} else if (section && line.trim()) {
+			section.push(line.trim());
+		}
+	}
+	const quotedData = (text: string) => text.replace(/`([^`\n]+)`/g, (quoted, body: string) =>
+		scanForbidden(body) || /\b(?:builder|reviewer|verifier)\.json\b/i.test(body) ? "[quoted example omitted]" : quoted);
+	const context: PacketContext = {};
+	for (const key of trimOrder) {
+		const text = sections.get(key.toUpperCase())?.join(" ");
+		if (text) context[key] = quotedData(text);
+	}
+	const scope = (["Scope", "Safety", "Non-goals"] as const).flatMap(label => {
+		const text = sections.get(label.toUpperCase())?.join(" ");
+		return text ? [`${label}: ${quotedData(text)}`] : [];
+	}).join("\n");
+	if (scope) context.scope = scope;
+	const pitfalls: string[] = [];
+	for (const row of sections.get("PITFALLS") ?? []) {
+		const text = row.replace(/^(?:[-*+]|\d{1,3}[.)])\s+/, "");
+		if (/^(?:none|n\/?a|nothing|nil|tbd|todo|unknown|see above|same as above)\b/i.test(text)) continue;
+		if (scanForbidden(text) || /\b(?:builder|reviewer|verifier)\.json\b/i.test(text)) continue;
+		pitfalls.push(truncateContext(text, MAX_PITFALL_BYTES));
+		// The description is one feeder. Other feeders own the other two slots.
+		break;
+	}
+	return { ...context, pitfalls };
+}
+
 /**
  * Build the one-bead packet for a role. Throws PacketError (fail closed)
  * when an input is malformed, a forbidden read is present in the inputs, or
@@ -125,6 +206,12 @@ export function buildBeadPacket(input: BeadPacketInput): { packet: BeadPacket; b
 	if (!input.output.resultFile.trim() || !input.output.resultFile.startsWith("/")) {
 		failInvalid("packet needs an absolute result file path");
 	}
+	const context: PacketContext = {};
+	for (const key of trimOrder) {
+		const text = input[key];
+		if (text !== undefined) context[key] = truncateContext(text, MAX_CONTEXT_BYTES[key]);
+	}
+	if (input.scope !== undefined) context.scope = input.scope;
 	const core = {
 		bead: input.bead,
 		role: input.role,
@@ -144,7 +231,7 @@ export function buildBeadPacket(input: BeadPacketInput): { packet: BeadPacket; b
 	// output path (which legitimately ends in .<role>.result.json): a role
 	// must never receive another role's result file through acceptance,
 	// pitfalls, paths or the gate contract.
-	const scannable = JSON.stringify({ ...core, output: undefined });
+	const scannable = JSON.stringify({ ...core, ...context, output: undefined });
 	const hit = scanForbidden(scannable);
 	if (hit !== null) {
 		throw new PacketError("FORBIDDEN_READ", `packet refuses forbidden read ${JSON.stringify(hit)}; sanitize acceptance, pitfalls and paths`);
@@ -153,8 +240,25 @@ export function buildBeadPacket(input: BeadPacketInput): { packet: BeadPacket; b
 	if (smuggled !== null) {
 		throw new PacketError("FORBIDDEN_READ", `packet refuses role result file reference ${JSON.stringify(smuggled[0])}; no role ever reads another role's result file`);
 	}
-	const packet: BeadPacket = { v: PACKET_VERSION, ...core, forbidden: [...FORBIDDEN_READS] };
-	const bytes = new TextEncoder().encode(JSON.stringify(packet)).length;
+	const packet: BeadPacket = { v: PACKET_VERSION, ...core, forbidden: [...FORBIDDEN_READS], ...context };
+	let bytes = packetBytes(packet);
+	for (const key of trimOrder) {
+		if (bytes <= PACKET_BUDGET_BYTES) break;
+		const text = packet[key];
+		if (text === undefined) continue;
+		const minimum = key === "what" ? 96 : 0;
+		const current = Buffer.byteLength(text);
+		const available = current - (bytes - PACKET_BUDGET_BYTES);
+		if (available < 40 && minimum === 0) delete packet[key];
+		else if (Math.max(minimum, available) < current) packet[key] = truncateContext(text, Math.max(minimum, available));
+		bytes = packetBytes(packet);
+		// JSON escaping can use more bytes than the text itself. Only optional
+		// rationale/remedy may disappear; never remove the implementation or scope.
+		if (bytes > PACKET_BUDGET_BYTES && minimum === 0 && packet[key] !== undefined) {
+			delete packet[key];
+			bytes = packetBytes(packet);
+		}
+	}
 	if (bytes > PACKET_BUDGET_BYTES) {
 		throw new PacketError(
 			"PACKET_OVER_BUDGET",
