@@ -63,6 +63,8 @@ class ToolCatalogTest(unittest.TestCase):
         self.assertNotIn("cass", names)
         for name in ("fw", "ft", "fmd", "focr", "ftts", "fsqlite", "frankenmermaid"):
             self.assertIn(name, names)
+        for name in ("git", "gh", "bun", "uv", "cargo", "rustc", "tmux", "fzf"):
+            self.assertIn(name, names)
 
     def test_duplicate_and_malformed_refuse(self) -> None:
         with self.assertRaises(kitlib_tools.ToolCatalogError):
