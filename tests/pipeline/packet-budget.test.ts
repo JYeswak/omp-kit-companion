@@ -87,6 +87,31 @@ function padded(command: string): string {
 	return `${command} # ${"p".repeat(300 - command.length - 3)}`;
 }
 
+test("PACKETCTX1 the dispatched builder sees the bead contract within its packet budget", async () => {
+	const h = await makeHarness();
+	installPromptCopy(h);
+	const bead = "ompkit-pb-context";
+	h.mkBead(bead);
+	const trackerRow = join(h.dir, `br-${bead}.json`);
+	const rows = JSON.parse(readFileSync(trackerRow, "utf8"));
+	rows[0].description += [
+		"\nWHY: A fixture-only pass does not authorize the mounted call.",
+		`FIX: Bind the mounted receipt to the declared input. ${"é".repeat(7000)}`,
+		"Non-goals: No provider effect and no production credentials.",
+		"Pitfalls: Never accept a receipt before fixture cleanup.",
+	].join("\n");
+	writeFileSync(trackerRow, JSON.stringify(rows));
+	const data = await runPipeline(h, bead);
+	expect(`${String(data["state"])} ${String(data["detail"])}`).toMatch(/^CLOSED/);
+	const { json, packet } = packetOf(h, "builder");
+	expect(new TextEncoder().encode(json).length).toBeLessThanOrEqual(PACKET_BUDGET_BYTES);
+	expect(packet["what"]).toBe(`test bead ${bead}`);
+	expect(packet["why"]).toBe("A fixture-only pass does not authorize the mounted call.");
+	expect(packet["fix"]).toMatch(/^Bind the mounted receipt.+\.\.\.\(\+\d+ bytes\)$/u);
+	expect(packet["scope"]).toBe("Non-goals: No provider effect and no production credentials.");
+	expect(packet["pitfalls"]).toEqual(["Never accept a receipt before fixture cleanup."]);
+}, fixtureDeadlineS(120) * 1000);
+
 test("a normal bead with ~300-byte control and planted commands and a large diff reaches review inside the budget", async () => {
 	const h = await makeHarness();
 	installPromptCopy(h);
