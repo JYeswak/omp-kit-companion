@@ -195,8 +195,13 @@ export interface PipelineLedger {
 	checkouts: { name: string; path: string; role: string }[];
 	/** Every re-parent decision, oldest first. */
 	reparents: ReparentRecord[];
-	/** ovnfs snapshots of builder checkouts that held uncommitted or untracked work when custody was released. */
-	snapshots: { checkout: string; id: string }[];
+	/**
+	 * Sealed ovnfs snapshots of builder checkouts that held uncommitted or untracked work when custody was released.
+	 * `id` is the sticky snapshot and `tree` the sealed tree it materializes through `ovnfs new --from id`.
+	 */
+	snapshots: { checkout: string; id: string; tree: string }[];
+	/** Provisional native recovery locators. Not a snapshot success or permission to clean up the fallback. */
+	snapshotRecoveries?: SnapshotRecovery[];
 	events: string[];
 	tokensTotal: number | null;
 	/** Per-box dispositions: exactly one per acceptance box, none missing. */
@@ -435,8 +440,8 @@ export function readLedger(path: string): PipelineLedger | null {
 class PipelineCancelled extends Error {
 	readonly state: TerminalState;
 	/** Checkouts this run recorded in memory that the cancelled ledger on disk does not name: made after the cancel swept, so this run removes them. */
-	readonly late: string[];
-	constructor(bead: string, state: TerminalState, late: string[]) {
+	readonly late: { name: string; path: string; role: string }[];
+	constructor(bead: string, state: TerminalState, late: { name: string; path: string; role: string }[]) {
 		super(`${bead} was cancelled (${state}); this run stops here`);
 		this.name = "PipelineCancelled";
 		this.state = state;
@@ -449,7 +454,8 @@ function writeLedgerAtomic(path: string, ledger: PipelineLedger): void {
 		const onDisk = readLedger(path);
 		if (onDisk !== null && onDisk.state.startsWith("CANCELLED:")) {
 			const known = new Set(onDisk.checkouts.map((checkout) => checkout.name));
-			throw new PipelineCancelled(ledger.bead, onDisk.state as TerminalState, ledger.checkouts.map((checkout) => checkout.name).filter((name) => !known.has(name)));
+			const late = ledger.checkouts.filter((checkout) => !known.has(checkout.name)).map((checkout) => ({ ...checkout }));
+			throw new PipelineCancelled(ledger.bead, onDisk.state as TerminalState, late);
 		}
 	}
 	ledger.updatedAt = new Date().toISOString();
@@ -661,6 +667,9 @@ export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
 	// Ledgers written before the holder was recorded reserved under the seat.
 	if (typeof ledger.reservation.holder !== "string") ledger.reservation.holder = ledger.seat;
 	if (!Array.isArray(ledger.snapshots)) ledger.snapshots = [];
+	for (const snapshot of ledger.snapshots) {
+		if (snapshot !== null && typeof snapshot === "object" && typeof snapshot.tree !== "string") snapshot.tree = "";
+	}
 	if (!Array.isArray(ledger.reparents)) ledger.reparents = [];
 	if (ledger.budgets === undefined || ledger.budgets === null) {
 		ledger.budgets = { builder: DEFAULT_BUILDER_MAX_TOKENS, reviewer: DEFAULT_REVIEWER_MAX_TOKENS, verifier: DEFAULT_VERIFIER_MAX_TOKENS };
@@ -1153,51 +1162,216 @@ async function releaseReservation(env: Env, ledger: PipelineLedger, timeoutS: nu
 	return rel.rc === 0 ? null : text;
 }
 
-async function releaseCustody(env: Env, ledger: PipelineLedger, timeoutS: number): Promise<void> {
+async function releaseCustody(env: Env, ledger: PipelineLedger, path: string, timeoutS: number): Promise<void> {
 	await releaseReservation(env, ledger, timeoutS);
-	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
 	for (const checkout of ledger.checkouts) {
 		if (checkout.role === "builder" && ledger.parkedBuilder?.checkout === checkout.name) {
 			event(ledger, `kept checkout ${checkout.name}: unreviewed ${ledger.parkedBuilder.sha} (${ledger.parkedBuilder.diff}) parked over budget`);
 			continue;
 		}
-		if (checkout.role === "builder" && !(await keepBuilderWork(env, ledger, checkout, timeoutS))) continue;
-		const rm = await sh([ovnfs, "rm", checkout.name], { cwd: ledger.repo, env, timeoutS });
-		event(ledger, rm.rc === 0 ? `removed checkout ${checkout.name}` : `checkout ${checkout.name} kept (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
+		let snapshot: SealedSnapshot | null = null;
+		if (checkout.role === "builder") {
+			const kept = await keepBuilderWork(env, ledger, checkout, timeoutS);
+			if (!kept.keep) continue;
+			snapshot = kept.snapshot;
+		}
+		await removeCheckout(env, ledger, path, checkout, snapshot, ledger.repo, timeoutS);
 	}
+}
+
+interface KeptSnapshot {
+	checkout: string;
+	id: string;
+	tree: string;
+}
+
+type CheckoutInstance = { name: string; id: string; path: string };
+type SealedSnapshot = KeptSnapshot & { original: CheckoutInstance };
+type SnapshotRecovery = { attempt: number; snapshot: KeptSnapshot; original: CheckoutInstance; recovery: CheckoutInstance };
+type ListedSnapshot = { ok: true; tree: string } | { ok: false; detail: string };
+
+async function checkoutInstance(env: Env, repo: string, name: string, timeoutS: number): Promise<CheckoutInstance | null> {
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
+	const run = await sh([ovnfs, "ls", name, "--json"], { cwd: repo, env, timeoutS });
+	if (run.rc !== 0) return null;
+	try {
+		const listing = JSON.parse(run.stdout) as { checkouts?: unknown };
+		if (!Array.isArray(listing?.checkouts)) return null;
+		const matches = listing.checkouts.filter(row => row?.name === name);
+		const row = matches[0];
+		if (matches.length !== 1 || typeof row.id !== "string" || !row.id || typeof row.path !== "string" || !isAbsolute(row.path)) return null;
+		return { name, id: row.id, path: row.path };
+	} catch {
+		return null;
+	}
+}
+
+/** Confirm through the native listing that a snapshot is listed with a sealed tree (and, when asked, the expected checkout/tree). */
+async function listedSnapshot(
+	env: Env,
+	ovnfs: string,
+	target: string | null,
+	cwd: string,
+	id: string,
+	timeoutS: number,
+	want: { checkout?: string; tree?: string; dependent?: string } = {},
+): Promise<ListedSnapshot> {
+	const scope = target ?? "daemon inventory";
+	const ls = await sh([ovnfs, "ls", ...(target === null ? [] : [target]), "--json"], { cwd, env, timeoutS });
+	if (ls.rc !== 0) return { ok: false, detail: `ovnfs ${scope} read failed (rc ${String(ls.rc)}): ${ls.stderr.slice(0, 120)}` };
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(ls.stdout);
+	} catch (error) {
+		return { ok: false, detail: `ovnfs ${scope} read was not JSON: ${error instanceof Error ? error.message : String(error)}` };
+	}
+	if (parsed === null || typeof parsed !== "object" || !("snapshots" in parsed) || !Array.isArray(parsed.snapshots)) {
+		return { ok: false, detail: `ovnfs ${scope} read had no snapshots list` };
+	}
+	const rows: unknown[] = parsed.snapshots;
+	const row = rows.find((entry): entry is Record<string, unknown> =>
+		entry !== null && typeof entry === "object" && "id" in entry && entry.id === id);
+	if (row === undefined) return { ok: false, detail: `snapshot ${id} is not listed in ${scope}` };
+	const tree = typeof row.tree === "string" ? row.tree.trim() : "";
+	if (tree === "") return { ok: false, detail: `snapshot ${id} has no sealed tree` };
+	if (want.checkout !== undefined && row.checkout !== want.checkout) {
+		const owner = typeof row.checkout === "string" ? row.checkout : "an unknown checkout";
+		return { ok: false, detail: `snapshot ${id} belongs to ${owner}, not ${want.checkout}` };
+	}
+	if (want.tree !== undefined && tree !== want.tree) {
+		return { ok: false, detail: `snapshot ${id} tree ${tree.slice(0, 12)} does not match sealed tree ${want.tree.slice(0, 12)}` };
+	}
+	if (want.dependent !== undefined && (!Array.isArray(row.dependent_checkouts) || !row.dependent_checkouts.includes(want.dependent))) {
+		return { ok: false, detail: `snapshot ${id} does not list recovery checkout ${want.dependent}` };
+	}
+	return { ok: true, tree };
 }
 
 /**
  * Custody release never discards unique bytes: a builder checkout holding
- * uncommitted or untracked work is frozen with `ovnfs snap` first, and the
- * snapshot id is recorded in the ledger and the bead comment so a rerun can
- * reopen it (`ovnfs new --from ID`). Returns false when the work cannot be
- * proven safe (status unreadable, snapshot refused), so the checkout stays.
+ * uncommitted or untracked work is frozen with `ovnfs snap --wait`, confirmed
+ * sealed through the native listing, and removed only while its snapshot is
+ * retained (`ovnfs rm --sticky-snapshots`). The seal is only a proposed
+ * recovery pointer until removal and the retained readback succeed.
+ * Returns keep=false when the work cannot be proven safe (status unreadable,
+ * snapshot refused, or snapshot not listed with a sealed tree), so the checkout stays.
  */
-async function keepBuilderWork(env: Env, ledger: PipelineLedger, checkout: { name: string; path: string }, timeoutS: number): Promise<boolean> {
-	if (!existsSync(checkout.path)) return true;
+async function keepBuilderWork(env: Env, ledger: PipelineLedger, checkout: { name: string; path: string }, timeoutS: number): Promise<{ keep: boolean; snapshot: SealedSnapshot | null }> {
+	const previous = ledger.snapshotRecoveries?.find(row => row.original.name === checkout.name);
+	if (previous !== undefined) {
+		event(ledger, `checkout ${checkout.name} not removed again: its recovery locator already names ${previous.recovery.name}`);
+		return { keep: false, snapshot: null };
+	}
+	if (!existsSync(checkout.path)) return { keep: true, snapshot: null };
 	const status = await runGit(env, checkout.path, ["status", "--porcelain", "--untracked-files=all"], timeoutS);
 	if (status.rc !== 0) {
 		event(ledger, `checkout ${checkout.name} kept: status unreadable (rc ${String(status.rc)}): ${status.stderr.slice(0, 120)}`);
-		return false;
+		return { keep: false, snapshot: null };
 	}
 	const changed = status.stdout.split("\n").filter((line) => line.trim() !== "").length;
-	if (changed === 0) return true;
+	if (changed === 0) return { keep: true, snapshot: null };
+	const original = await checkoutInstance(env, ledger.repo, checkout.name, timeoutS);
+	if (original === null || original.path !== checkout.path) {
+		event(ledger, `checkout ${checkout.name} kept: dirty checkout instance was not confirmed`);
+		return { keep: false, snapshot: null };
+	}
 	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
-	const snap = await sh([ovnfs, "snap", checkout.name, "--label", `pipeline ${ledger.bead} attempt ${String(ledger.attempt)}`], { cwd: ledger.repo, env, timeoutS });
+	const snap = await sh([ovnfs, "snap", checkout.name, "--label", `pipeline ${ledger.bead} attempt ${String(ledger.attempt)}`, "--wait"], { cwd: ledger.repo, env, timeoutS });
 	const id = snap.stdout.trim().split("\n").pop()?.trim() ?? "";
 	if (snap.rc !== 0 || id === "") {
 		event(ledger, `checkout ${checkout.name} kept: ${String(changed)} changed path(s) and snapshot failed (rc ${String(snap.rc)}): ${snap.stderr.slice(0, 120)}`);
-		return false;
+		return { keep: false, snapshot: null };
 	}
-	ledger.snapshots.push({ checkout: checkout.name, id });
-	event(ledger, `snapshot ${id} of ${checkout.name}: ${String(changed)} uncommitted or untracked path(s) kept before removal`);
-	try {
-		await postBeadComment(env, ledger, `pipeline kept the builder's uncommitted work of ${checkout.name} as ovnfs snapshot ${id} (${String(changed)} path(s)); reopen it with: ovnfs new --from ${id}`, timeoutS);
-	} catch (error) {
-		event(ledger, `snapshot ${id} comment failed: ${error instanceof Error ? error.message : String(error)}`);
+	const confirmed = await listedSnapshot(env, ovnfs, checkout.name, ledger.repo, id, timeoutS, { checkout: checkout.name });
+	if (!confirmed.ok) {
+		event(ledger, `checkout ${checkout.name} kept: ${String(changed)} changed path(s) and snapshot ${id} not confirmed usable: ${confirmed.detail}`);
+		return { keep: false, snapshot: null };
 	}
-	return true;
+	return { keep: true, snapshot: { checkout: checkout.name, id, tree: confirmed.tree, original } };
+}
+
+/**
+ * Remove a checkout through the one shared authority. A checkout with a kept
+ * snapshot is removed with `--sticky-snapshots` so the snapshot is never
+ * discarded by the removal. Keep a reopened dependent checkout until native
+ * readback proves the exact retained snapshot. A failed readback must not
+ * strand the builder bytes or advertise a broken snapshot pointer.
+ */
+async function removeCheckout(
+	env: Env,
+	ledger: PipelineLedger | null,
+	path: string,
+	checkout: { name: string },
+	snapshot: SealedSnapshot | null,
+	repo: string,
+	timeoutS: number,
+	label = `checkout ${checkout.name}`,
+): Promise<{ removed: boolean; snapshotRetained: boolean | null; detail: string }> {
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
+	const recovery = snapshot === null ? null : `${checkout.name}-recover-${randomUUID().slice(0, 8)}`;
+	if (snapshot !== null && recovery !== null) {
+		const opened = await sh([ovnfs, "new", "--from", snapshot.id, "--name", recovery], { cwd: repo, env, timeoutS });
+		const checked = opened.rc === 0
+			? await listedSnapshot(env, ovnfs, checkout.name, repo, snapshot.id, timeoutS, { ...snapshot, dependent: recovery })
+			: { ok: false, detail: `reopen failed (rc ${String(opened.rc)}): ${opened.stderr.slice(0, 120)}` } as const;
+		const instance = checked.ok ? await checkoutInstance(env, repo, recovery, timeoutS) : null;
+		if (ledger === null || instance === null) {
+			const detail = `${label} kept: recovery checkout ${recovery} not confirmed: ${checked.ok ? "no bound ledger or checkout instance" : checked.detail}`;
+			if (ledger !== null) event(ledger, detail);
+			return { removed: false, snapshotRetained: null, detail };
+		}
+		const locator: SnapshotRecovery = {
+			attempt: ledger.attempt,
+			snapshot: { checkout: snapshot.checkout, id: snapshot.id, tree: snapshot.tree },
+			original: snapshot.original,
+			recovery: instance,
+		};
+		(ledger.snapshotRecoveries ??= []).push(locator);
+		try {
+			writeLedgerAtomic(path, ledger);
+			const reopened = readLedger(path);
+			if (reopened?.bead !== ledger.bead || reopened.attempt !== ledger.attempt ||
+				!reopened.snapshotRecoveries?.some(row => JSON.stringify(row) === JSON.stringify(locator))) {
+				throw new Error("provisional locator did not read back");
+			}
+		} catch (error) {
+			const detail = `${label} kept: recovery locator for ${recovery} not durable: ${error instanceof Error ? error.message : String(error)}`;
+			event(ledger, detail);
+			return { removed: false, snapshotRetained: null, detail };
+		}
+	}
+	const rm = await sh([ovnfs, "rm", checkout.name, ...(snapshot === null ? [] : ["--sticky-snapshots", "--if-id", snapshot.original.id])], { cwd: repo, env, timeoutS });
+	if (rm.rc !== 0) {
+		const detail = `${label} removal refused (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}${recovery === null ? "" : `; recovery checkout ${recovery} retained`}`;
+		if (ledger !== null) event(ledger, detail);
+		return { removed: false, snapshotRetained: null, detail };
+	}
+	if (snapshot === null || recovery === null) {
+		const detail = `removed ${label}`;
+		if (ledger !== null) event(ledger, detail);
+		return { removed: true, snapshotRetained: null, detail };
+	}
+	// Removed checkout snapshots are orphans in the daemon inventory, not in
+	// the repo or live-checkout selectors.
+	const confirmed = await listedSnapshot(env, ovnfs, null, repo, snapshot.id, timeoutS, { ...snapshot, dependent: recovery });
+	if (!confirmed.ok) {
+		const detail = `${label} removed but snapshot ${snapshot.id} is not confirmed retained: ${confirmed.detail}; keep recovery checkout ${recovery}`;
+		if (ledger !== null) event(ledger, detail);
+		return { removed: true, snapshotRetained: false, detail };
+	}
+	// This cleanup does not remove its own fallback. The locator remains usable
+	// even if the driver stops before publishing the final snapshot receipt.
+	const detail = `removed ${label}; snapshot ${snapshot.id} (tree ${snapshot.tree}) retained; reopen with: ovnfs new --from ${snapshot.id}; recovery checkout ${recovery} retained`;
+	if (ledger !== null) {
+		ledger.snapshots.push({ checkout: snapshot.checkout, id: snapshot.id, tree: snapshot.tree });
+		event(ledger, detail);
+		try {
+			writeLedgerAtomic(path, ledger);
+			await postBeadComment(env, ledger, `pipeline ${detail}`, timeoutS);
+		}
+		catch (error) { event(ledger, `snapshot ${snapshot.id} comment failed: ${error instanceof Error ? error.message : String(error)}`); }
+	}
+	return { removed: true, snapshotRetained: true, detail };
 }
 
 async function postBeadComment(env: Env, ledger: PipelineLedger, text: string, timeoutS: number): Promise<void> {
@@ -4263,7 +4437,7 @@ async function parkAwaitingInstall(env: Env, ledger: PipelineLedger, path: strin
 	ledger.state = AWAITING_INSTALL;
 	ledger.tokensTotal = sumTokens(ledger);
 	event(ledger, `${AWAITING_INSTALL}: ${landed} landed and build-verified; ${String(liveBoxes.length)} live box(es) wait for an installed release containing it`);
-	await releaseCustody(env, ledger, timeoutS);
+	await releaseCustody(env, ledger, path, timeoutS);
 	writeLedgerAtomic(path, ledger);
 	const text = [
 		`${AWAITING_INSTALL} ${ledger.bead}: landed ${landed}; the build boxes are verified, nothing is closed. Live box(es) ${liveBoxes.map((box) => `[${box.label}]`).join(" ")} replay on the installed CLI once an installed release contains ${landed.slice(0, 12)}: \`omp-kit pipeline resume --bead ${ledger.bead} --result-dir ${dirname(path)}\`. The claim stays; the bead stays in_review until that resume closes it.`,
@@ -4388,7 +4562,7 @@ export async function resumeAwaitingInstall(opts: PipelineRunOptions): Promise<P
 		ledger.state = "VERIFYING";
 		writeLedgerAtomic(path, ledger);
 		await closeStation(ledger, env, timeoutS);
-		await releaseCustody(env, ledger, timeoutS);
+		await releaseCustody(env, ledger, path, timeoutS);
 		writeLedgerAtomic(path, ledger);
 		return result(ledger.state, `closed at ${landed} after the live boxes passed on installed ${probe.tag}`);
 	} catch (error) {
@@ -4619,7 +4793,7 @@ async function terminal(env: Env, ledger: PipelineLedger, path: string, state: P
 	// The terminal state reaches disk before releaseCustody removes any checkout: a driver that stops between the two leaves a
 	// terminal ledger whose resume re-releases custody, never a BUILDING/REVIEWING ledger naming a checkout that is gone.
 	writeLedgerAtomic(path, ledger);
-	await releaseCustody(env, ledger, timeoutS);
+	await releaseCustody(env, ledger, path, timeoutS);
 	writeLedgerAtomic(path, ledger);
 	const code = state.startsWith("BLOCKED:") ? state : state.startsWith("PARKED:") ? state : `BLOCKED:${state}`;
 	if (state !== "CLOSED") {
@@ -4675,7 +4849,6 @@ async function cancelLedger(env: Env, ledger: PipelineLedger, path: string, requ
 	if (hold !== null) problems.push(hold);
 	settle();
 	// A driver step in flight when the signal arrived can record one more checkout: sweep until none is new.
-	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
 	const handled = new Set<string>();
 	for (let round = 0; sweep && round < 3; round += 1) {
 		const fresh = ledger.checkouts.filter((checkout) => !handled.has(checkout.name));
@@ -4691,10 +4864,15 @@ async function cancelLedger(env: Env, ledger: PipelineLedger, path: string, requ
 					continue;
 				}
 			}
-			if (checkout.role === "builder" && !(await keepBuilderWork(env, ledger, checkout, timeoutS))) continue;
-			const rm = await sh([ovnfs, "rm", checkout.name], { cwd: ledger.repo, env, timeoutS });
-			event(ledger, rm.rc === 0 ? `removed checkout ${checkout.name}` : `checkout ${checkout.name} kept (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
-			if (rm.rc !== 0) problems.push(`checkout ${checkout.name} not removed (rc ${String(rm.rc)})`);
+			let snapshot: SealedSnapshot | null = null;
+			if (checkout.role === "builder") {
+				const kept = await keepBuilderWork(env, ledger, checkout, timeoutS);
+				if (!kept.keep) continue;
+				snapshot = kept.snapshot;
+			}
+			const removed = await removeCheckout(env, ledger, path, checkout, snapshot, ledger.repo, timeoutS);
+			if (!removed.removed) problems.push(removed.detail);
+			if (removed.snapshotRetained === false && snapshot !== null) problems.push(`snapshot ${snapshot.id} of ${checkout.name} not confirmed retained after removal`);
 		}
 		settle();
 	}
@@ -4890,7 +5068,6 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 
 	// Keep what the attempt built before anything is removed.
 	const ref = `refs/omp-kit/pipeline/${existing.bead}/attempt${String(attempt)}`;
-	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
 	let saved = false;
 	for (const checkout of existing.checkouts.filter((entry) => entry.role === "builder")) {
 		if (!existsSync(checkout.path)) continue;
@@ -4899,9 +5076,9 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 		if (!kept) throw refuse(`the head of builder checkout ${checkout.name} could not be saved as ${ref}`);
 		saved = true;
 		event(existing, `saved builder checkout ${checkout.name} head ${head.stdout.trim().slice(0, 12)} as ${ref}`);
-		if (!(await keepBuilderWork(env, existing, checkout, timeoutS))) continue;
-		const rm = await sh([ovnfs, "rm", checkout.name], { cwd: opts.repo, env, timeoutS });
-		event(existing, rm.rc === 0 ? `removed checkout ${checkout.name}` : `checkout ${checkout.name} kept (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
+		const keepWork = await keepBuilderWork(env, existing, checkout, timeoutS);
+		if (!keepWork.keep) continue;
+		await removeCheckout(env, existing, path, checkout, keepWork.snapshot, opts.repo, timeoutS);
 	}
 	const candidate = existing.shas.candidate;
 	if (!saved && candidate !== null && (await runGit(env, opts.repo, ["cat-file", "-e", `${candidate}^{commit}`], timeoutS)).rc === 0) {
@@ -4965,9 +5142,16 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 		const ledger = readLedger(path);
 		// Checkouts this run made after the cancel swept: remove them here, the only place that knows them.
 		const env = opts.env ?? cleanEnv(process.env);
-		for (const name of error.late) {
-			const rm = await sh([bin(env, "PIPELINE_OVNFS", "ovnfs"), "rm", name], { cwd: opts.repo, env, timeoutS: opts.timeoutS ?? DEFAULT_TIMEOUT_S });
-			if (ledger !== null) event(ledger, rm.rc === 0 ? `removed late checkout ${name} made by the cancelled run` : `late checkout ${name} kept (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
+		const lateTimeoutS = opts.timeoutS ?? DEFAULT_TIMEOUT_S;
+		for (const late of error.late) {
+			let snapshot: SealedSnapshot | null = null;
+			if (late.role === "builder") {
+				if (ledger === null) continue;
+				const kept = await keepBuilderWork(env, ledger, late, lateTimeoutS);
+				if (!kept.keep) continue;
+				snapshot = kept.snapshot;
+			}
+			await removeCheckout(env, ledger, path, late, snapshot, opts.repo, lateTimeoutS, `late checkout ${late.name} made by the cancelled run`);
 		}
 		if (ledger !== null && error.late.length > 0) writeLedgerAtomic(path, ledger);
 		return {
@@ -5021,9 +5205,9 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		// An interruption between the terminal write and custody release leaves checkouts on disk. Release them here, so a
 		// finished run never strands files; keepBuilderWork still proves any unique bytes are snapshotted first.
 		if (existing.checkouts.some((entry) => existsSync(entry.path))) {
-			await releaseCustody(env, existing, timeoutS);
+			await releaseCustody(env, existing, path, timeoutS);
 			writeLedgerAtomic(path, existing);
-			detail = `${detail}; released the checkouts it still named`;
+			detail = `${detail}; checkout cleanup attempted; see the ledger for retained checkouts`;
 		}
 		return {
 			bead: existing.bead,
@@ -5403,7 +5587,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 				}
 				throw error;
 			}
-			await releaseCustody(env, ledger, timeoutS);
+			await releaseCustody(env, ledger, path, timeoutS);
 			writeLedgerAtomic(path, ledger);
 		}
 		return {
