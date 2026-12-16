@@ -1126,6 +1126,7 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
             .replace(tzinfo=dt.timezone.utc).timestamp() + 3600
         first = bucket_from if first is None or bucket_from < first else first
         last = bucket_to if last is None or bucket_to > last else last
+    covered_number = 0.0 if first is None else len(buckets["hours"]) + live_hours
     budget = int(registry.get("undeclared_budget_bytes") or 0)
     over = [row["id"] for row in by_class.values()
             if row["budget_bytes"] and row["bytes"] > row["budget_bytes"]]
@@ -1137,12 +1138,18 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
     rows = sorted(by_class.values(), key=lambda item: -item["bytes"])
     result = {
         "schema_version": "omp-kit.write-census.v1",
-        "window_hours": hours, "events": events, "distinct_paths": len(held),
+        "window_hours": hours, "events": events,
+        # With rollup buckets the path list is the per-hour top-N, so the union is a lower bound.
+        "distinct_paths": len(set(held) | set(buckets["paths"])),
+        "distinct_paths_partial": bool(buckets["hours"]),
         # The read is bounded to each file's tail, so the covered span is what the verdict
         # actually rests on and is reported rather than assumed (WRITECENSUS1 review F3).
         "covered_from": first, "covered_to": last,
         "covered_hours": (None if first is None
                           else round(len(buckets["hours"]) + live_hours, 3)),
+        "clearance": ("FULL" if (len(buckets["hours"]) >= max(1, int(hours) - 1)
+                                 or covered_number >= hours * 0.9) else "PARTIAL"),
+        "window_gap_hours": round(max(0.0, hours - covered_number), 3),
         "undeclared_bytes": undeclared_bytes, "undeclared_paths": undeclared_paths,
         "undeclared_budget_bytes": budget, "over_budget": over,
         "over_volume": over_volume, "state": state,
@@ -1165,7 +1172,9 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
 
 def print_census(result: dict) -> None:
     print(f"write census: last {result['window_hours']:g} h asked, {result['events']} events over "
-          f"{result['distinct_paths']} distinct paths")
+          f"{'at least ' if result.get('distinct_paths_partial') else ''}{result['distinct_paths']} distinct paths")
+    print(f"clearance: {result.get('clearance', 'UNKNOWN')} ({result.get('window_gap_hours', 'unknown')} h of the "
+          f"{result['window_hours']:g} h request not covered)")
     if result.get("covered_from") is not None:
         start = dt.datetime.fromtimestamp(result["covered_from"], dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
         end = dt.datetime.fromtimestamp(result["covered_to"], dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
