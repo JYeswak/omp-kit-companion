@@ -20,7 +20,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { cpus, loadavg } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { killLiveGroups, run, runSync, type RunResult } from "./kitlib/run.ts";
 import { ANDON_ALL, ANDON_LOG, andonDir, andonStatus, recordStop, unsafeKeyReason } from "./pipeline-andon.ts";
 import type { StopOutcome } from "./pipeline-andon.ts";
@@ -360,6 +360,46 @@ function cleanEnv(env: Record<string, string | undefined>): Env {
 function bin(env: Env, key: string, fallback: string): string {
 	const value = env[key];
 	return value !== undefined && value.trim() !== "" ? value : fallback;
+}
+
+function isExecutableFile(path: string): boolean {
+	try {
+		const st = statSync(path);
+		return st.isFile() && (st.mode & 0o111) !== 0;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * PIPEOMPPATH1: resolve the role binary once, before any side effect. The pipeline spawns its roles with
+ * `omp -p`, so when omp is not runnable (a supervised service, launchd or cron whose PATH lacks it) the run used to
+ * claim the bead, reserve its paths and open a checkout before failing BLOCKED:spawn-failed on ENOENT. Resolving
+ * here turns that into an immediate OMP_NOT_FOUND with nothing claimed, and every spawn then uses one absolute path.
+ */
+export function resolveOmpBin(env: Env): string {
+	const configured = (env["PIPELINE_OMP"] ?? "").trim();
+	const candidate = configured === ""
+		? findOnPath(env, "omp")
+		: configured.includes("/")
+			? resolve(configured)
+			: findOnPath(env, configured);
+	if (candidate === null || !isExecutableFile(candidate)) {
+		const what = configured === ""
+			? `omp is not an executable file on PATH (${env["PATH"] ?? "<PATH unset>"})`
+			: `PIPELINE_OMP=${JSON.stringify(configured)} does not name an executable file`;
+		throw new PipelineRefusal("OMP_NOT_FOUND", `${what}, so no role could be spawned; set PIPELINE_OMP to the omp binary; nothing was claimed, reserved or checked out`);
+	}
+	return candidate;
+}
+
+function findOnPath(env: Env, name: string): string | null {
+	for (const dir of (env["PATH"] ?? "").split(":")) {
+		if (dir.trim() === "") continue;
+		const candidate = join(dir, name);
+		if (isExecutableFile(candidate)) return candidate;
+	}
+	return null;
 }
 
 /** Board CLI honors the kit-wide OMP_KIT_BOARD_CLI override (diagnostics precedent). */
@@ -4947,6 +4987,8 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: () => void) => void): Promise<PipelineResult> {
 	const rawEnv = opts.env ?? cleanEnv(process.env);
 	const env: Env = { ...rawEnv };
+	// PIPEOMPPATH1: no bead is claimed, reserved or checked out by a pipeline that cannot spawn its roles.
+	env["PIPELINE_OMP"] = resolveOmpBin(env);
 	const timeoutS = opts.timeoutS ?? Number(env["PIPELINE_TIMEOUT_S"] ?? String(DEFAULT_TIMEOUT_S)) ?? DEFAULT_TIMEOUT_S;
 	mkdirSync(opts.resultDir, { recursive: true });
 	const path = ledgerPathFor(opts.resultDir, opts.bead);
@@ -5836,7 +5878,7 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 		return { code: 0, data: { overall: result.state, bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal, detail: result.detail, ledger: result.ledgerPath, ...(result.deferred === undefined ? {} : { deferred: result.deferred }) }, verification: "PERFORMED" };
 	} catch (error) {
 		if (error instanceof PipelineRefusal) {
-			if (error.code === "MODEL_REQUIRED" || error.code === "MODEL_LABS_INVALID" || error.code === "NO_SEAT_IDENTITY" || error.code === "MISSING_FLAG" || error.code === "INVALID_FLAG" || error.code === "INVALID_BEAD" || error.code === "INVALID_BUDGET" || error.code === "PARENT_UNRESOLVED" || error.code === "NEW_ATTEMPT_REFUSED") {
+			if (error.code === "OMP_NOT_FOUND" || error.code === "MODEL_REQUIRED" || error.code === "MODEL_LABS_INVALID" || error.code === "NO_SEAT_IDENTITY" || error.code === "MISSING_FLAG" || error.code === "INVALID_FLAG" || error.code === "INVALID_BEAD" || error.code === "INVALID_BUDGET" || error.code === "PARENT_UNRESOLVED" || error.code === "NEW_ATTEMPT_REFUSED") {
 				return refusal(error.code, error.message, "Fix the flags or environment; nothing ran.");
 			}
 			return { code: 0, data: { overall: `BLOCKED:${error.code}`, bead, state: `BLOCKED:${error.code}`, detail: error.message }, verification: "PERFORMED" };
@@ -6018,6 +6060,13 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 	}
 	const repo = flag(request, "--repo");
 	if (repo === undefined) return refusal("MISSING_FLAG", "pipeline serve needs --repo PATH", "Pass the repo the beads belong to; nothing ran.");
+	// PIPEOMPPATH1: a service whose PATH lacks omp must refuse here, before it lists, claims or checks out anything.
+	try {
+		base.env["PIPELINE_OMP"] = resolveOmpBin(base.env);
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Set PIPELINE_OMP to the omp binary; nothing ran.");
+		throw error;
+	}
 	const seat = flag(request, "--actor") ?? flag(request, "--seat") ?? base.env["AGENT_NAME"];
 	if (seat === undefined || seat.trim() === "") {
 		return refusal("NO_SEAT_IDENTITY", "pipeline serve needs a seat: --actor NAME or AGENT_NAME", "Run from a seat; nothing ran.");
