@@ -500,7 +500,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit health` | `health` | Strict monitoring status | `omp-kit health --json` |
 | `omp-kit apply` | `apply rules\|policy\|extensions\|plugin\|mcp [--plan\|--apply]` | Plan/apply a kit component with a receipt | `omp-kit apply rules --plan --json` |
 | `omp-kit activation` | `activation opt-out --item ITEM --reason TEXT [--by NAME]` | Record a safeguard opt-out with a reason | `omp-kit activation opt-out --item service:kit-update --reason 'no launchd' --json` |
-| `omp-kit repair` | `repair --scope rules\|policy\|extensions\|state\|github\|skills [--plan\|--apply --yes]` | Reversible repair of one scope | `omp-kit repair --scope rules --plan --json` |
+| `omp-kit repair` | `repair --scope rules\|policy\|extensions\|state\|github\|skills\|repo-index [--plan\|--apply --yes]` | Reversible repair of one scope | `omp-kit repair --scope rules --plan --json` |
 | `omp-kit migrate` | `migrate [--plan\|--apply --yes]` | Move legacy `~/.agents/rules` copies to plugin layering; edited copies kept and flagged | `omp-kit migrate --plan --json` |
 | `omp-kit undo` | `undo RUN_ID [--yes]` | Restore one verified receipt | `omp-kit undo RUN_ID --yes` |
 | `omp-kit audit` | `audit` | Receipt chronology | `omp-kit audit --json` |
@@ -577,6 +577,7 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `activation opt-out` | Record an opt-out with a reason; empty reasons are refused and nothing is written | `omp-kit activation opt-out --item service:kit-update --reason 'no launchd' --json` |
 | `repair --scope rules` / `policy` / `extensions` / `skills` | Reversible repair (`skills` saves the local `jeff-planning-enhanced` SKILL.md under `<state>/backups/<receipt id>/` before overwriting it; `omp-kit undo RUN_ID` restores it; `github` unsupported: `UNSUPPORTED_REPAIR_SCOPE`) | `omp-kit repair --scope policy --plan --json` |
 | `repair --scope state` | Restore the private state root to mode 0700, nothing else | `omp-kit repair --scope state --plan --json` |
+| `repair --scope repo-index` | Report a `.git/index` that belongs to another repository and promisor remotes that are not the origin; `--apply` keeps the foreign index and config under `<state>/receipts/repo-index-<stamp>/`, rebuilds the index from HEAD, and refuses (`REPO_INDEX_STAGED_WORK`, `REPO_INDEX_LOCK_HELD`) rather than discard staged work or race a live writer | `omp-kit repair --scope repo-index --plan --json` |
 | `service list` / `status [JOB\|--all]` | Known jobs with installed and loaded state. `loaded` true with `installed` false means the label runs from another install | `omp-kit service status --all --json` |
 | `service install JOB` | Render, diff, back up, bootstrap, verify; `--replace` takes over a label loaded from another plist; needs `$HOME/.local/bin/omp-kit` first, else `LAUNCHER_UNAVAILABLE` | `omp-kit service install omp-watch --dry-run --json` |
 | `service uninstall JOB` | Bootout and move the plist to backup; `--purge-logs` deletes logs | `omp-kit service uninstall omp-watch --apply --yes --json` |
