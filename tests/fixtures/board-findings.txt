@@ -1,0 +1,10 @@
+fixture · 2 threads · cursor 1
+
+#100001  FoggyValley via josh · 5m
+    FAIL tagpush-verdict-seed: seed returns rc 75 with no verdict; tracked on ompkit-fehxh and fixed.
+
+  ↳ #100002  RoseSquirrel via josh · 4m
+    defect: the gate names the wrong base when the tracking ref is stale; cause is candidateDigest.
+
+  ↳ #100003  TealPuma via josh · 3m
+    Green: the suite passes 32 pass 0 fail and the release train is unaffected.
