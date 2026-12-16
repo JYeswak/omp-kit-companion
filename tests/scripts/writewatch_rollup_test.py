@@ -82,6 +82,8 @@ class RollupTest(unittest.TestCase):
                 self.assertEqual(row["bytes"], totals[row["id"]][0], row["id"])
         self.assertIsNotNone(result["rollup_from"])
         self.assertGreaterEqual(result["covered_hours"], 2.0)
+        self.assertEqual(result["clearance"], "PARTIAL")
+        self.assertGreater(result["window_gap_hours"], 0.0)
 
     def test_restart_keeps_completed_buckets(self) -> None:
         hour = FIXED - dt.timedelta(hours=1)
@@ -125,6 +127,7 @@ class RollupTest(unittest.TestCase):
                                           json.dumps(payload).encode())
                 total_bytes += 1000 + index
         result = writewatch.census(self.root, writewatch.DEFAULT_REGISTRY, 25, 20)
+        self.assertEqual(result["clearance"], "FULL")
         self.assertEqual(result["rollup_hours"], 24)
         self.assertAlmostEqual(result["covered_hours"], 24.0, places=2)
         self.assertEqual(result["events"], 48)
