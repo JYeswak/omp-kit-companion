@@ -949,6 +949,101 @@ test("POSTCHECKLOAD1: classifyLadder maps only a clamp-exceeding regex-budget IN
  const other = classifyLadder({ code: 75, stdout: otherStdout, stderr: "" }, []);
  expect(other.stages["regex-budget"].status).toBe("FAIL");
 });
+const regexBudgetPrefix = ["manifest", "harness-gate", "harness-selftest", "flywheel-invariants"].map(name =>
+ `OMP_KIT_STAGE_START name=${name}\n${name} ok\n\nGREEN ${name} producer_rc=0 duration_ms=10\n`).join("");
+function regexBudgetReport(measurements: Array<Record<string, unknown>>, options: {
+ status?: "PASS" | "FAIL";
+ byRule?: Array<{ rule: string; condition_index: number; ms: number }>;
+ totalMs?: number;
+} = {}): string {
+ const status = options.status ?? "FAIL";
+ return JSON.stringify({
+  status, engine: { bun: "1.4.4", omp_source: "/omp/src" }, load_average_before: [], load_average_after: [],
+  rules_loaded: measurements.length, conditions_measured: measurements.length,
+  stream: { complete: true, total_ms: options.totalMs ?? 0, budget_ms: 500, by_rule: options.byRule ?? [],
+   file: "/fixture/stream", wire_bytes: 16, chunk_bytes: 16, deltas: 1 },
+  measurements, lint_violations: [], gate_elapsed_ms: 1,
+ });
+}
+function regexBudgetLadder(stageBody: string, rc = 1): string {
+ return `${regexBudgetPrefix}OMP_KIT_STAGE_START name=regex-budget\n${stageBody}\nRED   regex-budget producer_rc=${rc} duration_ms=20\n`;
+}
+async function postcheckRunner(): Promise<{ classifyLadder: typeof classifyLadder }> {
+ // scripts/plant-parent.sh selects the parent copy at runtime; a static import cannot serve.
+ return await import(process.env.FULL_TEST_RUNNER_MODULE ?? "../../src/full-test-runner.ts") as { classifyLadder: typeof classifyLadder };
+}
+function minimalReport(stages: FullTestReport["stages"], liveScenarios: FullTestReport["live_scenarios"], failures: string[]): FullTestReport {
+ return {
+  status: "FAIL", exitCode: 1, fast: { status: "PASS" }, omp_version: "1.2.3", stages,
+  current_stage: null, cause: null, proofs: { G4_live: { status: "NOT_RUN", expected_scenarios: 0, observed_scenarios: 0, plant: "NOT_RUN" } },
+  live_scenarios: liveScenarios,
+  snapshots: { release: { unchanged: true, complete: true }, home: { changed_paths: [], live_state_paths: [] }, project: { changed_paths: [], live_state_paths: [] } },
+  failures, proof_scope: "ISOLATED_FIXTURE_ONLY",
+ } as unknown as FullTestReport;
+}
+test("POSTCHECKREGEX1 typed named RED: classifyLadder and kitPostcheckDetail retain rule, condition, code and rc1 FAIL", async () => {
+ const measurements = [
+  { rule: "slow-rule", condition_index: 0, status: "MEASURED", literal: "x".repeat(3000), samples: [], stream_ms: 100,
+   failures: [{ code: "STREAM_BUDGET_EXCEEDED", message: "AKIAABCDEFGHIJKLMNOP at /secret/root/file" }] },
+  { rule: "safe-rule", condition_index: 0, status: "MEASURED", literal: "safe", samples: [], failures: [] },
+ ];
+ const reportText = regexBudgetReport(measurements, { status: "FAIL", byRule: [{ rule: "slow-rule", condition_index: 0, ms: 100 }], totalMs: 100 });
+ const stdout = regexBudgetLadder(`live stream: FAIL ratio=13.48\nREGEX-BUDGET: FAIL reference ratio 13.48x\nJSON_REPORT=${reportText}`);
+ expect(reportText.length).toBeGreaterThan(1500);
+ const runner = await postcheckRunner();
+ const ladder = runner.classifyLadder({ code: 1, stdout, stderr: "" }, []);
+ const stage = ladder.stages["regex-budget"];
+ expect(stage.status).toBe("FAIL");
+ expect(stage.producer_rc).toBe(1);
+ expect(stage.output?.stdout_chars ?? 0).toBeGreaterThan(1500);
+ expect(stage.regex_budget).toEqual({ status: "FAIL", total: 1, rows: [{ rule: "slow-rule", condition_index: 0, code: "STREAM_BUDGET_EXCEEDED" }] });
+ const detail = kitPostcheckDetail({ status: "FAIL", matcher: "PASS", live: "NOT_RUN", report: minimalReport(ladder.stages, ladder.live_scenarios, ladder.failures) }, []);
+ expect(detail).toMatchObject({
+  failed_stages: ["regex-budget"],
+  failed_stage_output: { "regex-budget": { regex_budget: { status: "FAIL", total: 1, rows: [{ rule: "slow-rule", condition_index: 0, code: "STREAM_BUDGET_EXCEEDED" }] } } },
+ });
+ const typed = detail !== null && "failed_stage_output" in detail ? detail.failed_stage_output?.["regex-budget"]?.regex_budget : undefined;
+ expect(typed).toMatchObject({ status: "FAIL", total: 1, rows: [{ rule: "slow-rule", condition_index: 0, code: "STREAM_BUDGET_EXCEEDED" }] });
+ expect(JSON.stringify(typed)).not.toContain("AKIAABCDEFGHIJKLMNOP");
+ expect(JSON.stringify(typed)).not.toContain("/secret/root");
+});
+test("POSTCHECKREGEX1 absent malformed conflicting and adjacent diagnostics stay UNKNOWN, bounded redaction and rc75 clamp are preserved", async () => {
+ const runner = await postcheckRunner();
+ const classify = (stdout: string, code = 1) => runner.classifyLadder({ code, stdout, stderr: "" }, []);
+ const missing = classify(regexBudgetLadder("REGEX-BUDGET: FAIL no report"));
+ expect(missing.stages["regex-budget"].status).toBe("FAIL");
+ expect(missing.stages["regex-budget"].regex_budget).toEqual({ status: "UNKNOWN", rows: [], total: 0, reason: "REGEX_BUDGET_REPORT_MISSING" });
+ const malformed = classify(regexBudgetLadder("REGEX-BUDGET: FAIL\nJSON_REPORT={broken"));
+ expect(malformed.stages["regex-budget"].regex_budget).toEqual({ status: "UNKNOWN", rows: [], total: 0, reason: "REGEX_BUDGET_REPORT_INVALID" });
+ const reportText = regexBudgetReport([{ rule: "slow-rule", condition_index: 0, status: "TIMEOUT", literal: "needle", samples: [], failures: [{ code: "NEAR_MISS_TIMEOUT" }] }]);
+ const conflict = classify(regexBudgetLadder(`REGEX-BUDGET: PASS\nJSON_REPORT=${reportText}`));
+ expect(conflict.stages["regex-budget"].regex_budget).toEqual({ status: "UNKNOWN", rows: [], total: 0, reason: "REGEX_BUDGET_STATUS_CONFLICT" });
+ const adjacentStdout = `${regexBudgetPrefix.replace(`GREEN harness-gate producer_rc=0 duration_ms=10\n`, `JSON_REPORT=${reportText}\nGREEN harness-gate producer_rc=0 duration_ms=10\n`)}OMP_KIT_STAGE_START name=regex-budget\nREGEX-BUDGET: FAIL no report\n\nRED   regex-budget producer_rc=1 duration_ms=20\n`;
+ const adjacent = classify(adjacentStdout);
+ expect(adjacent.stages["regex-budget"].regex_budget).toEqual({ status: "UNKNOWN", rows: [], total: 0, reason: "REGEX_BUDGET_ADJACENT_STAGE_REPORT" });
+ const many = Array.from({ length: 10 }, (_, index) => ({
+  rule: `slow-rule-${index}`, condition_index: index, status: "TIMEOUT", literal: "SECRET_LITERAL", samples: [],
+  failures: [{ code: "AKIAABCDEFGHIJKLMNOP", message: "SECRET_LITERAL" }],
+ }));
+ const capped = classify(regexBudgetLadder(`REGEX-BUDGET: FAIL\nJSON_REPORT=${regexBudgetReport(many)}`));
+ expect(capped.stages["regex-budget"].regex_budget).toMatchObject({ status: "FAIL", total: 10 });
+ expect(capped.stages["regex-budget"].regex_budget?.rows).toHaveLength(8);
+ const detail = kitPostcheckDetail({ status: "FAIL", matcher: "PASS", live: "NOT_RUN", report: minimalReport(capped.stages, capped.live_scenarios, capped.failures) }, []);
+ const typed = detail !== null && "failed_stage_output" in detail ? detail.failed_stage_output?.["regex-budget"]?.regex_budget : undefined;
+ expect(typed).toMatchObject({ status: "FAIL", total: 10 });
+ expect(typed?.rows).toHaveLength(8);
+ const typedJson = JSON.stringify(typed);
+ expect(typedJson).not.toContain("AKIAABCDEFGHIJKLMNOP");
+ expect(typedJson).not.toContain("SECRET_LITERAL");
+ expect(typedJson).toContain("<redacted>");
+ const slowStdout = `${regexBudgetPrefix}OMP_KIT_STAGE_START name=regex-budget\nREGEX-BUDGET: INCONCLUSIVE REFERENCE_RATIO_ABOVE_CLAMP (reference ratio 13.30 exceeds 8; this host is too slow to judge; not judged, not PASS)\n\nRED   regex-budget producer_rc=75 duration_ms=20\n`;
+ const slow = classify(slowStdout, 75);
+ expect(slow.stages["regex-budget"].status).toBe("DEFERRED");
+ expect(slow.stages["regex-budget"].reason).toContain("REFERENCE_RATIO_ABOVE_CLAMP");
+ expect(slow.stages["regex-budget"].regex_budget?.status).toBe("UNKNOWN");
+ expect(fullTestVerdict({ passed: false, blocked: false, cause: null, failures: slow.failures, stages: slow.stages }))
+  .toEqual({ status: "DEFERRED", exitCode: 3 });
+});
 // ompkit-1ra0d rework: POSTCHECKLOAD2 (the rc-1 deferral) is removed. A genuine rule
 // FAIL with rc 1 stays FAIL even when both streams read INCONCLUSIVE on a
 // clamp-exceeding host. Only the rc-75 INCONCLUSIVE line defers.
