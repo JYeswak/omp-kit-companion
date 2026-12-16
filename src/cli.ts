@@ -93,7 +93,7 @@ import { ccServiceCommand, daemonLiveness, fleetFlushLogPath, fleetWatchConfigPa
 import { ccStateDir, scratchRetentionRoot, scratchRetentionWrites } from "./service.ts";
 import { retainOmpSessions } from "./session-retain.ts";
 import { retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
-import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
+import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, isInspectionUnknown, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
 import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
 import { defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
 import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts";
@@ -3107,8 +3107,14 @@ function recordJobReceipt(home: string, jobName: string, receipt: Record<string,
  * one place the job records its result. `unknown` counts roots this run could not inspect.
  */
 export function scratchReaperCensus(result: Pick<ScratchApplyResult, "overall" | "receipt">,
-	failed: number): { overall: "OK" | "PARTIAL" | "FINDINGS"; unknown: number } {
-	return { overall: failed > 0 ? "FINDINGS" : result.overall, unknown: result.receipt.unreadable_roots.length };
+	failed: number, inspectionUnknown = 0): { overall: "OK" | "PARTIAL" | "INCOMPLETE" | "FINDINGS"; unknown: number } {
+	// REAPERREAD1 (ompkit-h3pto.36): two different blind spots. A scratch root the scan cannot read is PARTIAL and still
+	// fails the run (SCRATCHPARTIAL1: dead dirs may be waiting behind it). A quarantine directory the expiry cannot read
+	// is INCOMPLETE: nothing there was going to be reaped, no rerun can succeed while the volume denies the read, and
+	// naming it keeps the census honestly open without a permanently red job.
+	const roots = result.receipt.unreadable_roots.length;
+	return { overall: failed > 0 ? "FINDINGS" : roots > 0 ? "PARTIAL" : inspectionUnknown > 0 ? "INCOMPLETE" : "OK",
+		unknown: roots + inspectionUnknown };
 }
 
 /** First failed reaper action for the job summary, in failure-count order. */
@@ -3191,9 +3197,11 @@ async function runScratchReaperBody(home: string): Promise<CliResult> {
 	// REAPERREAD1 consumer gap: the scheduled receipt is what a reader sees later, so the census verdict must
 	// survive into it. Reporting OK here while applyScratch returned PARTIAL made an incomplete census
 	// indistinguishable from a clean sweep at the only place the scheduled job records its result.
-	const census = scratchReaperCensus(result, failed);
+	const inspectionUnknown = [...result.applied, ...result.expired].filter(isInspectionUnknown).map(verdict => verdict.dir);
+	const census = scratchReaperCensus(result, failed, inspectionUnknown.length);
 	return { code: failed > 0 ? 1 : census.overall === "PARTIAL" ? 1 : 0,
 		data: { overall: census.overall, job: "scratch-reaper",
+			inspectUnknown: inspectionUnknown,
 		stats: { roots: result.roots.length, sessions: result.applied.length, browser_orphans: browserResult.killed.length, browser_clones: browserResult.quarantined.length, orphans: result.orphans.length,
 			reaped: result.applied.filter(v => v.action === "REAP").length,
 			quarantined: result.applied.filter(v => v.action === "QUARANTINE").length,
@@ -5226,8 +5234,11 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 			? Object.entries(result.gapReport.by_class).filter(([, entry]) => !entry.guard.startsWith("NO GUARD"))
 				.map(([cls, entry]) => `br comments add ${entry.guard} -m "SCRATCH GAP (<at>): ${entry.count} reclaimed dir(s) in class ${cls}" --actor ${actor}${db ? ` --db ${db}` : ""}`)
 			: [];
-		return { code: failed > 0 ? 1 : result.overall === "PARTIAL" ? 1 : 0,
-			data: { overall: failed > 0 ? "FINDINGS" : result.overall, roots: result.roots, sessions: result.applied,
+		const inspectionUnknown = [...result.applied, ...result.expired].filter(isInspectionUnknown).map(verdict => verdict.dir);
+		const census = scratchReaperCensus(result, failed, inspectionUnknown.length);
+		return { code: failed > 0 ? 1 : census.overall === "PARTIAL" ? 1 : 0,
+			data: { overall: census.overall, inspectUnknown: inspectionUnknown, unknown: census.unknown,
+				roots: result.roots, sessions: result.applied,
 				orphans: result.orphans, killed: result.killed, expired: result.expired, receipt: result.receipt,
 				reapableBytes: result.reapableBytes, quarantinableBytes: result.quarantinableBytes, totals: result.totals,
 				rootMetrics: result.rootMetrics, pressure: result.pressure, quarantineBuckets: result.quarantineBuckets,
