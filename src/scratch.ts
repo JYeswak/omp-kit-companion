@@ -4416,14 +4416,41 @@ export function seatReservedBytes(ledger: BudgetLedger, agent: string): number {
 	}
 	return total;
 }
+/**
+ * SCRATCHLEDGERRACE1 (ompkit-zyvcs): one privateLock keyed on the ledger file guards every
+ * read-modify-write of scratch-budgets.json, so a concurrent `scratch new` and `release` cannot lose
+ * the other's entry. The sync try-lock keeps callers that cannot await on the same lock; a busy lock
+ * retries to a bounded deadline and then refuses rather than racing an unlocked write.
+ */
+const BUDGET_LEDGER_LOCK_DEADLINE_MS = 5_000;
+type BudgetLedgerLocked<T> = { locked: true; value: T } | { locked: false };
+function withBudgetLedgerLock<T>(ledgerPath: string, body: () => T): BudgetLedgerLocked<T> {
+	const deadline = Date.now() + BUDGET_LEDGER_LOCK_DEADLINE_MS;
+	for (;;) {
+		const lock = tryPrivateLock({ namespace: "scratch-budget-ledger", path: ledgerPath });
+		if (lock !== null) {
+			try {
+				return { locked: true, value: body() };
+			} finally {
+				lock.release();
+			}
+		}
+		if (Date.now() >= deadline) return { locked: false };
+		Bun.sleepSync(2);
+	}
+}
+
 /** Mark a released dir so its reservation stops counting against the seat. True when the ledger changed. */
 export function releaseBudgetEntry(ledgerPath: string, dir: string): boolean {
-	const ledger = readBudgetLedger(ledgerPath);
-	if (ledger === null) return false;
-	const entry = ledger.dirs[dir];
-	if (!entry || entry.released) return false;
-	entry.released = true;
-	return writeBudgetLedger(ledgerPath, ledger);
+	const result = withBudgetLedgerLock(ledgerPath, () => {
+		const ledger = readBudgetLedger(ledgerPath);
+		if (ledger === null) return false;
+		const entry = ledger.dirs[dir];
+		if (!entry || entry.released) return false;
+		entry.released = true;
+		return writeBudgetLedger(ledgerPath, ledger);
+	});
+	return result.locked ? result.value : false;
 }
 
 /** At cap, discount only finished children with current non-use proof. Keep the ledger entry
@@ -4608,13 +4635,30 @@ export function createScratch(label: string, repoDir: string, deps: ScratchCreat
 	}
 	const parsed = parseOwnerFile(ownerText);
 	if (!parsed || parsed.pid !== pid) return { ok: false, dir, exportLine: "", reason: "owner-unreadable-after-create" };
-	ledger.dirs[dir] = { budget: reservation, agent: seatKey, bead: bins.bead ?? null, released: false };
-	if (!writeBudgetLedger(ledgerFile, ledger)) {
+	// SCRATCHLEDGERRACE1 (ompkit-zyvcs): the entry is merged into a ledger read under the same lock, so a
+	// concurrent `release` (or another `new`) that committed between the earlier read and here is preserved.
+	const committed = withBudgetLedgerLock(ledgerFile, (): boolean => {
+		const fresh = readBudgetLedger(ledgerFile);
+		if (fresh === null) return false;
+		for (const path in fresh.dirs) {
+			const entry = fresh.dirs[path];
+			if (!entry || entry.released) continue;
+			try {
+				lstatSync(path);
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				if (code === "ENOENT" || code === "ENOTDIR") entry.released = true;
+			}
+		}
+		fresh.dirs[dir] = { budget: reservation, agent: seatKey, bead: bins.bead ?? null, released: false };
+		return writeBudgetLedger(ledgerFile, fresh);
+	});
+	if (!committed.locked || !committed.value) {
 		try {
 			rmSync(join(dir, ".owner"), { force: true });
 			rmSync(dir);
 		} catch { /* best effort */ }
-		return { ok: false, dir: "", exportLine: "", reason: "ledger-write-failed" };
+		return { ok: false, dir: "", exportLine: "", reason: committed.locked ? "ledger-write-failed" : "ledger-lock-busy" };
 	}
 	return { ok: true, dir, exportLine: `export TMPDIR=${dir}`, reason: "created", capability: capability.token };
 }
