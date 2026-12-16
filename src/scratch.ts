@@ -4389,36 +4389,73 @@ export function defaultBudgetLedgerPath(env: NodeJS.ProcessEnv = process.env): s
 	return join(state, "omp-kit", "scratch-budgets.json");
 }
 export function readBudgetLedger(path: string): BudgetLedger | null {
-	let text: string;
+	let fd: number;
 	try {
-		text = readFileSync(path, "utf8");
-	} catch {
-		return { version: 1, dirs: {} };
+		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" ? { version: 1, dirs: {} } : null;
 	}
 	try {
-		const parsed: unknown = JSON.parse(text);
-		if (typeof parsed !== "object" || parsed === null) return null;
-		const dirs = (parsed as Record<string, unknown>).dirs;
-		if (typeof dirs !== "object" || dirs === null) return null;
-		return { version: 1, dirs: dirs as Record<string, BudgetDirEntry> };
+		const stat = fstatSync(fd);
+		if (!stat.isFile() || stat.nlink !== 1) return null;
+		const parsed: unknown = JSON.parse(readFileSync(fd, "utf8"));
+		if (typeof parsed !== "object" || parsed === null || !("version" in parsed) || parsed.version !== 1 || !("dirs" in parsed)) return null;
+		const { dirs } = parsed;
+		if (typeof dirs !== "object" || dirs === null || Array.isArray(dirs)) return null;
+		for (const [dir, entry] of Object.entries(dirs)) {
+			if (!isAbsolute(dir) || !validBudgetEntry(entry)) return null;
+		}
+		// The validated object remains the ledger: readers and writers need no duplicate allocation.
+		return { version: 1, dirs: dirs as BudgetLedger["dirs"] };
 	} catch {
 		return null;
+	} finally {
+		closeSync(fd);
 	}
 }
-export function writeBudgetLedger(path: string, ledger: BudgetLedger): boolean {
+
+function validBudgetEntry(entry: unknown): entry is BudgetDirEntry {
+	return typeof entry === "object" && entry !== null
+		&& "budget" in entry && typeof entry.budget === "number" && Number.isSafeInteger(entry.budget) && entry.budget > 0
+		&& "agent" in entry && typeof entry.agent === "string" && entry.agent.length > 0
+		&& "bead" in entry && (entry.bead === null || typeof entry.bead === "string")
+		&& "released" in entry && typeof entry.released === "boolean";
+}
+
+function writeBudgetLedger(path: string, ledger: BudgetLedger): boolean {
 	try {
-		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		atomicReplaceBytes(resolve(path), Buffer.from(JSON.stringify(ledger)), { mode: 0o600, durability: "none" });
+		return true;
 	} catch {
 		return false;
 	}
-	const tmp = `${path}.${process.pid}.tmp`;
+}
+
+// Keep allocation synchronous. All cooperating processes take the same flock on
+// the ledger's backing filesystem, including releases and the missing-dir sweep.
+function withScratchBudgetLock<T>(path: string, refuse: (reason: string) => T, body: () => T): T {
+	// The lock state is private, even when a stock caller's ledger parent is 0755.
+	const state_dir = join(dirname(resolve(path)), ".scratch-budget-locks");
 	try {
-		writeFileSync(tmp, JSON.stringify(ledger), { encoding: "utf8", mode: 0o600 });
-		renameSync(tmp, path);
+		mkdirSync(state_dir, { recursive: true, mode: 0o700 });
 	} catch {
-		return false;
+		return refuse("ledger-write-failed");
 	}
-	return true;
+	const deadline = performance.now() + 1_000;
+	for (;;) {
+		let lock;
+		try {
+			lock = tryPrivateLock({ namespace: "scratch-budgets", path }, { state_dir });
+		} catch {
+			return refuse("budget-lock-unavailable");
+		}
+		if (lock !== null) {
+			try { return body(); } finally { lock.release(); }
+		}
+		const remaining = deadline - performance.now();
+		if (remaining <= 0) return refuse("budget-lock-busy");
+		Bun.sleepSync(Math.min(10, remaining));
+	}
 }
 export function seatReservedBytes(ledger: BudgetLedger, agent: string): number {
 	let total = 0;
@@ -4429,12 +4466,18 @@ export function seatReservedBytes(ledger: BudgetLedger, agent: string): number {
 }
 /** Mark a released dir so its reservation stops counting against the seat. True when the ledger changed. */
 export function releaseBudgetEntry(ledgerPath: string, dir: string): boolean {
-	const ledger = readBudgetLedger(ledgerPath);
-	if (ledger === null) return false;
-	const entry = ledger.dirs[dir];
-	if (!entry || entry.released) return false;
-	entry.released = true;
-	return writeBudgetLedger(ledgerPath, ledger);
+	return withScratchBudgetLock(ledgerPath, reason => {
+		// The directory release is already settled. Keep its charge until the next
+		// locked missing-dir sweep instead of rewriting the ledger without a lock.
+		process.stderr.write(`scratch budget release deferred: ${reason}\n`);
+		return false;
+	}, () => {
+		const ledger = readBudgetLedger(ledgerPath);
+		const entry = ledger?.dirs[dir];
+		if (ledger === null || !entry || entry.released) return false;
+		entry.released = true;
+		return writeBudgetLedger(ledgerPath, ledger);
+	});
 }
 
 /** At cap, discount only finished children with current non-use proof. Keep the ledger entry
@@ -4548,86 +4591,83 @@ export function createScratch(label: string, repoDir: string, deps: ScratchCreat
 	const seatKey = seat?.agent && seat.main ? seat.agent : `pid:${pid}`;
 	const reservation = bins.budgetBytes ?? DEFAULT_DIR_BUDGET_BYTES;
 	const ledgerFile = ledgerPath ?? defaultBudgetLedgerPath();
-	const ledger = readBudgetLedger(ledgerFile);
-	if (ledger === null) return { ok: false, dir: "", exportLine: "", reason: "ledger-unavailable",
-		detail: `budget ledger ${ledgerFile} is unreadable; refusing rather than exceeding the seat cap blind` };
-	// Remove reservations whose scratch directory is gone before admitting a new one.
-	// Test fixtures and interrupted cleanup can remove the directory without reaching releaseBudgetEntry.
-	for (const path in ledger.dirs) {
-		const entry = ledger.dirs[path];
-		if (!entry || entry.released) continue;
-		try {
-			lstatSync(path);
-		} catch (error) {
-			const code = (error as NodeJS.ErrnoException).code;
-			if (code === "ENOENT" || code === "ENOTDIR") entry.released = true;
-		}
-	}
-	const cap = seatBudgetCap();
-	let reserved = seatReservedBytes(ledger, seatKey);
-	if (reserved + reservation > cap && reservation <= cap && seat.agent !== null && seat.main !== null)
-		reserved = reservedAfterFinishedChildren(ledger, seatKey, reserved, cap - reservation, deps);
-	if (reserved + reservation > cap)
-		return { ok: false, dir: "", exportLine: "", reason: "seat-budget-exceeded",
-			detail: `seat ${seatKey} holds ${reserved} bytes of ${cap} budgeted; dir ${label} refusing (needs ${reservation}); release a dir first` };
-	// PRINTDIRCAP1: a repo opts in to registration by already holding var/agent-tmp; what this call creates for a root
-	// it then refuses is removed again, so a refusal never leaves the opt-in behind for the next call.
-	const optedIn = repoScratchRoot(repo) === root;
-	const created = [root, join(repo, "var")].filter(path => !existsSync(path));
-	try {
-		mkdirSync(root, { recursive: true, mode: 0o700 });
-	} catch {
-		return { ok: false, dir: "", exportLine: "", reason: "root-create-failed" };
-	}
-	const home = process.env.HOME ?? homedir();
-	if (!scratchRootForDirectory(dir, home)) {
-		const override = process.env.OMP_KIT_SCRATCH_ROOTS;
-		const overridden = override !== undefined && override !== "";
-		const unrecognized = (): ScratchCreateResult => {
-			for (const path of created) {
-				try { rmdirSync(path); } catch { /* not empty or already gone: keep it */ }
+	return withScratchBudgetLock<ScratchCreateResult>(ledgerFile, reason => ({ ok: false, dir: "", exportLine: "", reason }), () => {
+		const ledger = readBudgetLedger(ledgerFile);
+		if (ledger === null) return { ok: false, dir: "", exportLine: "", reason: "ledger-unavailable",
+			detail: `budget ledger ${ledgerFile} is unreadable; refusing rather than exceeding the seat cap blind` };
+		// Interrupted cleanup can remove the directory without reaching releaseBudgetEntry.
+		for (const path in ledger.dirs) {
+			const entry = ledger.dirs[path];
+			if (!entry || entry.released) continue;
+			try {
+				lstatSync(path);
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				if (code === "ENOENT" || code === "ENOTDIR") entry.released = true;
 			}
-			return { ok: false, dir: "", exportLine: "", reason: "scratch-root-unrecognized",
-				detail: `Root ${root} is not in the release root set. Configure OMP_KIT_SCRATCH_ROOTS with this and the other roots you need for both create and release, or use a registered scratch root${insideRepo && !overridden ? `, or create ${root} in this repository and rerun here to register it` : ""}; no scratch directory was created.` };
-		};
-		// PRINTDIRCAP1 (ompkit-fp72.120.16.240): the caller's own git repo (~/.claude, outside ~/Developer and
-		// fleet-watch) that already holds var/agent-tmp has that root registered, so release and the reaper find it from
-		// any cwd. Only the repo the caller runs inside, never under the explicit override, which replaces the set.
-		if (!insideRepo || overridden || !optedIn) return unrecognized();
-		if (!registerScratchRoot(root)) return { ok: false, dir: "", exportLine: "", reason: "scratch-root-register-failed",
-			detail: `Root ${root} could not be recorded in ${scratchRootRegistryDir()}, so release and the reaper could not find it; no scratch directory was created.` };
-		if (!scratchRootForDirectory(dir, home)) return unrecognized();
-	}
-	try {
-		mkdirSync(dir, { mode: 0o700 });
-	} catch (error) {
-		// One shell may request multiple independent directories with the same
-		// label. Keep the owner PID in the name, and distinguish each CLI call.
-		if (pid === process.pid || (error as NodeJS.ErrnoException).code !== "EEXIST")
-			return { ok: false, dir: "", exportLine: "", reason: "directory-create-failed" };
-		dir = `${dir}.${process.pid}`;
+		}
+		const cap = seatBudgetCap();
+		let reserved = seatReservedBytes(ledger, seatKey);
+		if (reserved + reservation > cap && reservation <= cap && seat.agent !== null && seat.main !== null)
+			reserved = reservedAfterFinishedChildren(ledger, seatKey, reserved, cap - reservation, deps);
+		if (reserved + reservation > cap)
+			return { ok: false, dir: "", exportLine: "", reason: "seat-budget-exceeded",
+				detail: `seat ${seatKey} holds ${reserved} bytes of ${cap} budgeted; dir ${label} refusing (needs ${reservation}); release a dir first` };
+		// PRINTDIRCAP1: a repo opts in by already holding var/agent-tmp. A refused create leaves no opt-in behind.
+		const optedIn = repoScratchRoot(repo) === root;
+		const created = [root, join(repo, "var")].filter(path => !existsSync(path));
+		try {
+			mkdirSync(root, { recursive: true, mode: 0o700 });
+		} catch {
+			return { ok: false, dir: "", exportLine: "", reason: "root-create-failed" };
+		}
+		const home = process.env.HOME ?? homedir();
+		if (!scratchRootForDirectory(dir, home)) {
+			const override = process.env.OMP_KIT_SCRATCH_ROOTS;
+			const overridden = override !== undefined && override !== "";
+			const unrecognized = (): ScratchCreateResult => {
+				for (const path of created) {
+					try { rmdirSync(path); } catch { /* not empty or already gone: keep it */ }
+				}
+				return { ok: false, dir: "", exportLine: "", reason: "scratch-root-unrecognized",
+					detail: `Root ${root} is not in the release root set. Configure OMP_KIT_SCRATCH_ROOTS with this and the other roots you need for both create and release, or use a registered scratch root${insideRepo && !overridden ? `, or create ${root} in this repository and rerun here to register it` : ""}; no scratch directory was created.` };
+			};
+			// Only register the caller's repo; an explicit override replaces the configured roots.
+			if (!insideRepo || overridden || !optedIn) return unrecognized();
+			if (!registerScratchRoot(root)) return { ok: false, dir: "", exportLine: "", reason: "scratch-root-register-failed",
+				detail: `Root ${root} could not be recorded in ${scratchRootRegistryDir()}, so release and the reaper could not find it; no scratch directory was created.` };
+			if (!scratchRootForDirectory(dir, home)) return unrecognized();
+		}
 		try {
 			mkdirSync(dir, { mode: 0o700 });
-		} catch {
-			return { ok: false, dir: "", exportLine: "", reason: "directory-create-failed" };
+		} catch (error) {
+			// Distinguish repeated invocations by the same owning shell and label.
+			if (pid === process.pid || (error as NodeJS.ErrnoException).code !== "EEXIST")
+				return { ok: false, dir: "", exportLine: "", reason: "directory-create-failed" };
+			dir = `${dir}.${process.pid}`;
+			try {
+				mkdirSync(dir, { mode: 0o700 });
+			} catch {
+				return { ok: false, dir: "", exportLine: "", reason: "directory-create-failed" };
+			}
 		}
-	}
-	try {
-		writeFileSync(join(dir, ".owner"), ownerText, { encoding: "utf8", flag: "wx", mode: 0o600 });
-	} catch {
-		return { ok: false, dir: "", exportLine: "", reason: "owner-write-failed" };
-	}
-	const parsed = parseOwnerFile(ownerText);
-	if (!parsed || parsed.pid !== pid) return { ok: false, dir, exportLine: "", reason: "owner-unreadable-after-create" };
-	ledger.dirs[dir] = { budget: reservation, agent: seatKey, bead: bins.bead ?? null, released: false };
-	if (!writeBudgetLedger(ledgerFile, ledger)) {
 		try {
-			rmSync(join(dir, ".owner"), { force: true });
-			rmSync(dir);
-		} catch { /* best effort */ }
-		return { ok: false, dir: "", exportLine: "", reason: "ledger-write-failed" };
-	}
-	return { ok: true, dir, exportLine: `export TMPDIR=${dir}`, reason: "created", capability: capability.token };
+			writeFileSync(join(dir, ".owner"), ownerText, { encoding: "utf8", flag: "wx", mode: 0o600 });
+		} catch {
+			return { ok: false, dir: "", exportLine: "", reason: "owner-write-failed" };
+		}
+		const parsed = parseOwnerFile(ownerText);
+		if (!parsed || parsed.pid !== pid) return { ok: false, dir, exportLine: "", reason: "owner-unreadable-after-create" };
+		ledger.dirs[dir] = { budget: reservation, agent: seatKey, bead: bins.bead ?? null, released: false };
+		if (!writeBudgetLedger(ledgerFile, ledger)) {
+			try {
+				rmSync(join(dir, ".owner"), { force: true });
+				rmSync(dir);
+			} catch { /* best effort */ }
+			return { ok: false, dir: "", exportLine: "", reason: "ledger-write-failed" };
+		}
+		return { ok: true, dir, exportLine: `export TMPDIR=${dir}`, reason: "created", capability: capability.token };
+	});
 }
 
 export const SCRATCH_EXPORT_DIRECTORY = "src";
