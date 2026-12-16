@@ -134,6 +134,26 @@ class RollupTest(unittest.TestCase):
         row = next(r for r in result["classes"] if r["id"] == "agent-home-state")
         self.assertEqual(row["bytes"], total_bytes)
 
+    def test_failed_bucket_write_keeps_the_session_alive_and_names_the_gap(self) -> None:
+        hour = FIXED - dt.timedelta(hours=1)
+        with self._recorder() as recorder:
+            real = writewatch._replace_named
+            calls = {"n": 0}
+
+            def failing(root, name, payload):
+                calls["n"] += 1
+                raise OSError("ENOSPC")
+
+            with mock.patch.object(writewatch, "_replace_named", failing):
+                recorder.record(self._event(Path(self.scratch.name) / "a.txt"), hour)
+                recorder.publish(hour)  # must not raise
+            self.assertIn("ROLLUP_UNAVAILABLE", recorder.gaps)
+            self.assertEqual(calls["n"] > 0, True)
+            recorder.publish(hour)  # retry with the real writer
+        self.assertEqual(len(self._buckets()), 1)
+        doc = self._bucket_doc(self._buckets()[0])
+        self.assertEqual(sum(row[1] for row in doc["classes"].values()), 1)
+
     def test_bucket_byte_cap_bounds_paths_while_class_total_stays_exact(self) -> None:
         hour = FIXED - dt.timedelta(hours=1)
         with mock.patch.object(writewatch, "ROLLUP_BUCKET_BYTES", 2048):

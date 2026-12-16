@@ -366,7 +366,7 @@ class Recorder:
         hour = self._rollup_hour_key(now)
         if self.rollup_hour != hour:
             if self.rollup_hour is not None:
-                self._rollup_flush(force=True)
+                self._rollup_flush_safe(force=True)
             self.rollup_hour = hour
             self.rollup_classes = {}
             self.rollup_paths = {}
@@ -405,6 +405,13 @@ class Recorder:
         self.rollup_dirty = False
         self.rollup_flushed_at = now
         self._rollup_prune()
+
+    def _rollup_flush_safe(self, force: bool = False) -> None:
+        """A bucket write that fails (ENOSPC, EACCES) must not kill the observer session."""
+        try:
+            self._rollup_flush(force)
+        except OSError:
+            self.gaps.add("ROLLUP_UNAVAILABLE")
 
     def _rollup_prune(self) -> None:
         try:
@@ -525,7 +532,7 @@ class Recorder:
         if self.rollup_hour == hour:
             return
         if self.rollup_hour is not None:
-            self._rollup_flush(force=True)
+            self._rollup_flush_safe(force=True)
         self.rollup_hour = hour
         self.rollup_classes = {}
         self.rollup_paths = {}
@@ -552,7 +559,7 @@ class Recorder:
                    "seen": self.seen, "recorded": self.recorded, "omitted": self.omitted,
                    "evicted_bytes": self.evicted_bytes, "gaps": sorted(self.gaps), "writer_identity": "UNKNOWN"}
         _replace(self.directory, (json.dumps(receipt, separators=(",", ":")) + "\n").encode())
-        self._rollup_flush()
+        self._rollup_flush_safe()
 
 
 def frames(stream: BinaryIO, cap: int = MAX_RECORD, *, idle: float | None = None) -> Iterator[bytes | None]:
