@@ -1,0 +1,1 @@
+- The SAVEFIRST1 pre-push fixture now commits `.github/release-test-tiers.json`, selects a test role whose tools answer the pinned versions, and reaches the coordinator's shellcheck runner and the full-suite refusal instead of aborting before either (`ompkit-81zee`).
