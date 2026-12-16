@@ -445,7 +445,13 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 			// policy (`wip_limit:` in .beads/policy.yaml) or OMP_KIT_WIP_LIMIT, so the fourth claim is refused
 			// at claim time and the chief's after-the-fact WIP_OVER page is a backstop, not the only control.
 			const limit = await wipLimit(repo, env);
-			if (held.length >= limit) push("SEAT_BUSY", `${actor} already holds ${held.length} in_progress bead(s) (limit ${limit}): ${held.slice(0, 8).join(", ")}`,
+			// WIPCOVER1 (ompkit-y1yss): the target itself is never a new holding. The real
+			// `br list --assignee <actor> --status in_progress` includes an in_progress target
+			// assigned to the actor (measured 2026-12-16), so counting it refuses a reclaim of
+			// the seat's own bead - the exact case the md565 pitfalls forbid. A fourth DISTINCT
+			// bead still refuses: it is not in the list, so the count is unchanged for it.
+			const others = held.filter((heldId) => heldId !== id);
+			if (others.length >= limit) push("SEAT_BUSY", `${actor} already holds ${others.length} in_progress bead(s) besides ${id} (limit ${limit}): ${others.slice(0, 8).join(", ")}`,
 				`finish or release one before claiming another; the limit is ${limit} per seat (wip_limit in .beads/policy.yaml, or OMP_KIT_WIP_LIMIT)`);
 		}
 	}

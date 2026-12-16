@@ -14,10 +14,10 @@ const { preflightBead } = (await import(process.env["PREFLIGHT_MODULE"] ?? "../.
 const base = ownedTmp("wipclaim-test").path;
 
 /** A fake tracker: `show` answers the target bead, `list` answers the seat's held beads from a fixture file. */
-function fakeTracker(name: string, held: string[]): { repo: string; env: Record<string, string> } {
+function fakeTracker(name: string, held: string[], target?: { status: string; assignee: string | null }): { repo: string; env: Record<string, string> } {
 	const bin = join(base, `bin-${name}`);
 	mkdirSync(bin, { recursive: true });
-	const bead = { id: "kit-new", status: "open", assignee: null, updated_at: "2026-12-16T00:00:00Z", labels: [], acceptance_criteria: "- [ ] [a] [build] x\n" };
+	const bead = { id: "kit-new", status: target?.status ?? "open", assignee: target?.assignee ?? null, updated_at: "2026-12-16T00:00:00Z", labels: [], acceptance_criteria: "- [ ] [a] [build] x\n" };
 	const rows = JSON.stringify(held.map((id) => ({ id })));
 	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in\n\tshow) printf '%s' '${JSON.stringify([bead])}' ;;\n\tlist) printf '%s' '${rows}' ;;\n\t*) exit 0 ;;\nesac\n`);
 	chmodSync(join(bin, "br"), 0o755);
@@ -62,4 +62,19 @@ test("WIPCLAIM1 control: OMP_KIT_WIP_LIMIT overrides the policy for a deliberate
 	const { repo, env } = fakeTracker("override", ["kit-7"]);
 	const out = await preflightBead("claim", repo, "kit-new", { actor: "Holder", env: { ...env, OMP_KIT_WIP_LIMIT: "1" } });
 	expect(codes(out.findings)).toContain("SEAT_BUSY");
+});
+test("WIPCOVER1: reclaiming the seat's own bead at the limit does not trip SEAT_BUSY", async () => {
+	// The real `br list --assignee <actor> --status in_progress` includes an in_progress target
+	// assigned to the actor (measured 2026-12-16 on ompkit-y1yss itself). Counting the target as a
+	// new holding would refuse the reclaim - the exact case the md565 pitfalls forbid.
+	const { repo, env } = fakeTracker("reclaim", ["kit-7", "kit-8", "kit-new"], { status: "in_progress", assignee: "Holder" });
+	const out = await preflightBead("claim", repo, "kit-new", { actor: "Holder", env });
+	expect(codes(out.findings)).not.toContain("SEAT_BUSY");
+	expect(codes(out.findings)).toContain("NOT_OPEN");
+});
+
+test("WIPCOVER1: close at the limit is unaffected by the WIP check", async () => {
+	const { repo, env } = fakeTracker("close", ["kit-7", "kit-8", "kit-new"], { status: "in_progress", assignee: "Holder" });
+	const out = await preflightBead("close", repo, "kit-new", { actor: "Holder", env });
+	expect(codes(out.findings)).not.toContain("SEAT_BUSY");
 });
