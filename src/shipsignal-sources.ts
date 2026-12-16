@@ -17,6 +17,7 @@ import { collectSignal, renderSignal } from "./shipsignal.ts";
 import type { LivesetRow, SeatActivity, SignalSources, TrackerBead, UpdateReceipt } from "./shipsignal.ts";
 import { runSync } from "./kitlib/run.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
+import { loadFleetLiveset } from "./fleet-liveset.ts";
 
 export interface MachineReceipt {
 	activeVersion: string | null;
@@ -107,9 +108,9 @@ export function seatsFromLiveset(
 	void machine;
 	return liveset
 		.filter((row) => row.live !== false)
-		.map((row) => row.agent ?? row.seat ?? "")
-		.filter((name) => name.length > 0)
-		.map((seat) => ({ seat, activity: "idle" as const, receipt: { activeVersion: null, status: "UNRECORDED", relink: null } }));
+		.map((row) => ({ seat: row.agent ?? row.seat ?? "", activity: row.activity ?? ("unknown" as const) }))
+		.filter((row) => row.seat.length > 0)
+		.map((row) => ({ seat: row.seat, activity: row.activity, receipt: { activeVersion: null, status: "UNRECORDED", relink: null } }));
 }
 
 /** Every input path the command reads, so a test can drive a fixture instead of the live fleet. */
@@ -118,6 +119,7 @@ export interface SignalEnv {
 	OMP_KIT_STATE_DIR?: string;
 	OMP_KIT_FLEET_WATCH?: string;
 	OMP_KIT_TRACKER?: string;
+	OMP_KIT_RELEASES_REPO?: string;
 }
 
 /**
@@ -133,7 +135,16 @@ export function signalSourcesFrom(env: SignalEnv = process.env as SignalEnv, now
 	const stateRoot = env.OMP_KIT_STATE_DIR ?? join(home, ".local/state/omp-kit");
 	const watchPath = env.OMP_KIT_FLEET_WATCH ?? join(home, ".config/omp-kit/fleet-watch.json");
 	const tracker = env.OMP_KIT_TRACKER ?? join(home, "Developer/omp-kit");
-	const livesetPath = join(stateRoot, "fleet-liveset.v1.json");
+	const releasesRepo = env.OMP_KIT_RELEASES_REPO ?? "JYeswak/omp-kit-companion";
+	// The liveset lives at ~/.config/omp-kit/fleet-liveset.v1.json, not under the state root: reading the
+	// state root silently selected 0 of the 17 configured rows. loadFleetLiveset owns that path and reports
+	// a missing or invalid file as an issue, which is what makes the cohort UNKNOWN instead of empty.
+	const liveset = loadFleetLiveset(env as NodeJS.ProcessEnv, home);
+	const livesetRows = (): LivesetRow[] =>
+		[...liveset.rows.values()].map((row) => ({
+			seat: "agent" in row && row.agent !== undefined ? row.agent : row.seat,
+			live: row.live,
+		}));
 	const pods = readPods(watchPath);
 	const repoOf = new Map(pods.map((pod) => [pod.name, pod.repo]));
 	const stdout = (argv: string[], deadline_s: number): string => {
@@ -142,13 +153,17 @@ export function signalSourcesFrom(env: SignalEnv = process.env as SignalEnv, now
 		return result.rc === 0 ? new TextDecoder().decode(result.stdout) : "";
 	};
 	return {
-		tags: () => stdout(["git", "-C", tracker, "tag", "-l", "v*"], 20).split("\n").map((row) => row.trim()).filter(Boolean),
+		// A local tag is not a publication. The journal's bytes are the newest PUBLISHED release, so this
+		// reads the hosted release list; when that cannot be read the answer is no release, never the
+		// highest local tag, which an unpublished cut would otherwise claim.
+		tags: () => stdout(["gh", "release", "list", "--repo", releasesRepo, "--limit", "200", "--json", "tagName", "--jq", ".[].tagName"], 60)
+			.split("\n").map((row) => row.trim()).filter(Boolean),
 		reviewed: (pod) => {
 			const repo = repoOf.get(pod) ?? tracker;
 			return parseReviewed(stdout(["br", "list", "--status", "in_review", "--json", "--db", join(repo, ".beads/beads.db")], 30));
 		},
-		receipts: () => seatsFromLiveset(readLiveset(livesetPath), machineReceipt(stateRoot)),
-		liveset: () => readLiveset(livesetPath),
+		receipts: () => seatsFromLiveset(livesetRows(), machineReceipt(stateRoot)),
+		liveset: () => livesetRows(),
 		pods: pods.map((pod) => pod.name),
 	};
 }
@@ -157,5 +172,8 @@ export function signalSourcesFrom(env: SignalEnv = process.env as SignalEnv, now
 export async function shipsignalCommand(_request: ParsedCommand): Promise<CliResult> {
 	const sources = signalSourcesFrom();
 	const view = collectSignal(sources, new Date());
-	return { code: 0, data: { ...view, text: renderSignal(view) }, verification: "UNVERIFIED" };
+	const liveset = loadFleetLiveset();
+	const unknown = liveset.issue === null ? undefined : `${liveset.issue.code}: ${liveset.issue.detail}`;
+	const withNote = unknown === undefined ? view : { ...view, unknown };
+	return { code: 0, data: { ...withNote, text: renderSignal(withNote) }, verification: "UNVERIFIED" };
 }

@@ -16,7 +16,7 @@
 export type SeatState = "CORE_INSTALLED" | "HOOKS_FAILED" | "STALE" | "UNKNOWN";
 
 /** Activity is not state: a busy stale seat is still stale, and is never counted as current. */
-export type SeatActivity = "idle" | "busy" | "paused";
+export type SeatActivity = "idle" | "busy" | "paused" | "unknown";
 
 export interface SeatInput {
 	seat: string;
@@ -70,6 +70,11 @@ export interface SignalView {
 	seats: SeatRow[];
 	/** Running seats whose bytes are not the journal's release. Never includes busy or paused seats. */
 	current: SeatRow[];
+	/**
+	 * A source that could not be read, named. `current=0 of 0` from a missing liveset is not a green fleet:
+	 * an empty cohort means UNKNOWN, and this field is how the page says so instead of implying zero.
+	 */
+	unknown?: string;
 }
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -81,6 +86,9 @@ export function classifySeat(seat: SeatInput): SeatRow {
 	if (seat.journalBytes === null || seat.runningBytes === null) return { ...base, state: "UNKNOWN", current: false };
 	if (seat.runningBytes !== seat.journalBytes) return { ...base, state: "STALE", current: false };
 	if (seat.hookBytes === null || seat.hookBytes !== seat.journalBytes) return { ...base, state: "HOOKS_FAILED", current: false };
+	// Matching bytes prove what is installed, not that the seat is running them: a busy or paused seat has
+	// not yet proved it executed on the release, so it is reported CORE_INSTALLED and never counted current.
+	if (seat.activity !== "idle") return { ...base, state: "CORE_INSTALLED", current: false };
 	return { ...base, state: "CORE_INSTALLED", current: true };
 }
 
@@ -137,6 +145,7 @@ export function renderSignal(view: SignalView): string {
 	lines.push("seat\tstate\tactivity\tbytes");
 	for (const row of view.seats) lines.push(`${row.seat}\t${row.state}\t${row.activity}\t${row.bytes}`);
 	lines.push(`current=${view.current.length} of ${view.seats.length}`);
+	if (view.unknown !== undefined) lines.push(`UNKNOWN ${view.unknown}`);
 	return lines.join("\n") + "\n";
 }
 
@@ -180,6 +189,8 @@ export interface LivesetRow {
 	seat?: string;
 	project?: string;
 	live?: boolean;
+	/** The liveset today carries no activity field, so an absent one is unknown, not idle. */
+	activity?: SeatActivity;
 }
 
 export function livesetSeats(rows: readonly LivesetRow[]): string[] {
