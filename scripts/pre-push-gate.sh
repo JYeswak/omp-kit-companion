@@ -529,10 +529,17 @@ else
 		exit "$rc"
 	fi
 fi
+# PIPEOMPPATH1-ADJACENT (ompkit-xj94d): the scanner module loads from the base archive (its ROOT is
+# Path(__file__).parent.parent) and runs every git call under that ROOT, which has no .git. The base
+# archive therefore cannot resolve either commit, and every push whose base is not already inside the
+# archive died on `Could not access '<base>'` before any judgment. The scanner only reads objects, so
+# point its git at the checkout that owns them; the module itself still comes from the base archive, so
+# a candidate cannot weaken the checker.
+gate_git_dir=$(git -C "$ROOT" rev-parse --path-format=absolute --git-dir)
 if [ -n "${base_ref:-}" ]; then
-	PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --base "$base_ref" --head "$local_sha"
+	GIT_DIR="$gate_git_dir" GIT_WORK_TREE="$ROOT" PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --base "$base_ref" --head "$local_sha"
 else
-	PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --head "$local_sha"
+	GIT_DIR="$gate_git_dir" GIT_WORK_TREE="$ROOT" PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --head "$local_sha"
 fi
 # Base owns policy and the bounded bootstrap; its required contracts must remain present.
 # Candidate PASS is mandatory, so GATE2's extra base execution cannot change admission.
