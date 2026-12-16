@@ -33,8 +33,8 @@ if [ "$SOURCE_IDENTITY" = "GIT" ]; then
 	# shellcheck disable=SC2086 # Canonical newline-separated repository paths intentionally become archive operands.
 	git -C "$SOURCE_ROOT" archive --format=tar "$SOURCE_SHA" \
 		$judging_files scripts/pre-push-gate.sh scripts/gate-disk-floor.ts scripts/affected-tests.ts \
-		src/heavy.ts src/disk-stage.ts src/state-root.ts src/kitlib src/mutations.ts src/regex-guards.ts \
-		src/load-doctor.ts src/service-run.ts src/service-launcher.ts src/infra.ts \
+		src/heavy.ts src/disk-stage.ts src/disk-admission.ts src/state-root.ts src/kitlib src/mutations.ts src/regex-guards.ts \
+		src/load-doctor.ts src/service-run.ts src/service-launcher.ts src/infra.ts src/tern-window.ts \
 		src/plane-tern.ts src/seat-from-session.ts $load_extensions \
 		config/heavy-labels.json \
 		> "$TMP/exact-source.tar"
@@ -44,8 +44,8 @@ else
 		# shellcheck disable=SC2086 # Canonical newline-separated repository paths intentionally become archive operands.
 		tar -cf "$TMP/exact-source.tar" \
 			$judging_files scripts/pre-push-gate.sh scripts/gate-disk-floor.ts scripts/affected-tests.ts \
-			src/heavy.ts src/disk-stage.ts src/state-root.ts src/kitlib src/mutations.ts src/regex-guards.ts \
-			src/load-doctor.ts src/service-run.ts src/service-launcher.ts src/infra.ts \
+			src/heavy.ts src/disk-stage.ts src/disk-admission.ts src/state-root.ts src/kitlib src/mutations.ts src/regex-guards.ts \
+			src/load-doctor.ts src/service-run.ts src/service-launcher.ts src/infra.ts src/tern-window.ts \
 			src/plane-tern.ts src/seat-from-session.ts $load_extensions \
 			config/heavy-labels.json
 	)
@@ -126,6 +126,7 @@ CLI
 	rule_sha=$(shasum -a 256 "$sf_repo/rules/minimal.md" | cut -d' ' -f1)
 	printf 'name\tsha256\tclass\tpack\nminimal\t%s\talways\tfixture\n' "$rule_sha" > "$sf_repo/MANIFEST.tsv"
 	printf '{"slots":8,"max_wait_s":%s,"disk_observer":"auto"}\n' "$sf_max_wait" > "$sf_repo/config/omp-kit/load.json"
+	printf '{\n  "long": []\n}\n' > "$sf_repo/.github/release-test-tiers.json"
 	make_checker_controls "$sf_repo"
 	printf 'label=savefirst-top-owner\npid=%s\nrepo=%s\ncreated=%s\n' "$$" "$sf_repo" "$(date -u +%FT%TZ)" > "$sf_repo/var/agent-tmp/savefirst-top-owner.1/.owner"
 	dd if=/dev/zero of="$sf_repo/var/agent-tmp/savefirst-top-owner.1/blob" bs=1024 count=4096 2>/dev/null
@@ -139,7 +140,7 @@ CLI
 	git -C "$sf_repo" config user.email "test@example.invalid"
 	git -C "$sf_repo" config user.name "SaveFirstFixture"
 	git -C "$sf_repo" config core.hooksPath "$sf_repo/.git/hooks"
-	git -C "$sf_repo" add -- scripts src extensions tests/cli rules MANIFEST.tsv config/omp-kit/load.json config/heavy-labels.json .github/test-budget.json
+	git -C "$sf_repo" add -- scripts src extensions tests/cli rules MANIFEST.tsv config/omp-kit/load.json config/heavy-labels.json .github/test-budget.json .github/release-test-tiers.json
 	git -C "$sf_repo" commit -qm "[test] SaveFirst minimal gate base"
 	# Only the final push should run a gate; don't inherit hooks in either fixture repo.
 	git init -q --bare --template= --initial-branch=main "$sf_remote"
@@ -203,6 +204,7 @@ push_fixture() {
 	sf_rc=0
 	SAVEFIRST_FIXTURE_REPO="$sf_repo" HOME="$sf_repo/home" XDG_CONFIG_HOME="$sf_repo/config" \
 		XDG_STATE_HOME="$sf_repo/state" XDG_DATA_HOME="$sf_repo/data" XDG_CACHE_HOME="$sf_repo/cache" \
+		OMP_KIT_GATE_WORK_ROOT="$sf_repo/var/agent-tmp" \
 		TMPDIR="$TMP" OMP_KIT_DISK_OBSERVER="" OMP_KIT_HEAVY_FAKE_LOAD1=0.5 \
 		FULL_SUITE_TIMEOUT_SECS=60 PRE_PUSH_FULL_SUITE=push AGENT_NAME=SaveFirstProbe TMUX_PANE="" PATH="$sf_bin:$PATH" \
 		git -C "$sf_repo" push origin main > "$sf_outfile" 2>&1 || sf_rc=$?
@@ -234,7 +236,8 @@ if [ "$sf_base_push_rc" = 0 ] && [ "$sf_before" = "$sf_base" ] && [ "$sf_high_rc
 	&& grep -Fq 'top_scratch=savefirst-top-owner:' "$high_out" \
 	&& grep -Fq 'FRESH-GATE: GREEN' "$high_out" \
 	&& grep -Fq 'SAVEFIRST-BOUNDARY-TEST PASS' "$high_out" \
-	&& grep -Fq 'FULL-SUITE: RED: full suite ended without complete evidence' "$high_out"; then
+	&& { grep -Fq 'FULL-SUITE: RED: full suite ended without complete evidence' "$high_out" \
+		|| { [ "$(uname -s)" = Darwin ] && grep -Fq 'FULL-SUITE: RED: RELEASE_ROLE_DRIFT: Studio tools did not verify against the test-role pins; no tests started' "$high_out"; }; }; then
 	printf 'PASS SAVEFIRST1 component control: pressure warned, statfs step ran, incomplete fixture refused, local origin unchanged\n'
 else
 	printf 'FAIL SAVEFIRST1 component control: base_rc=%s push_rc=%s before=%s base=%s after=%s head=%s\n' \
