@@ -1311,10 +1311,19 @@ export function osErrorText(error: unknown): string {
  "inode-proof-unavailable": true, "lsof-evidence-unavailable": true,
  "quarantine-create-failed": true, "atomic-quarantine-failed": true,
 "quarantine-rollback-failed": true,
- "delete-quarantine-failed": true, "quarantine-ttl-config-invalid": true, "quarantine-read-failed": true,
+ "delete-quarantine-failed": true, "quarantine-ttl-config-invalid": true,
  "final-delete-recheck-failed": true, "delete-failed": true,
  "idle-proof-unavailable": true,
  };
+
+/** REAPERREAD1 (ompkit-h3pto.36): a root the reaper cannot read is inspection UNKNOWN, never a failed run. Nothing was
+ * created, moved or deleted, and no rerun can succeed while the volume denies the read, so the census stays honestly
+ * incomplete (named per root) instead of turning the whole job red. A genuine mutation failure still fails. */
+const INSPECT_UNKNOWN_REASONS: Record<string, true> = { "quarantine-read-failed": true };
+
+export function isInspectionUnknown(verdict: ScratchVerdict): boolean {
+	return verdict.action === "SKIP" && INSPECT_UNKNOWN_REASONS[verdict.reason] === true;
+}
 
 /** A recheck that finds the dir still in use or its owner changed (owner-released-but-open-fds-present, owner-changed-after-initial-check,
  * owner-release-changed-after-initial-check) is a safety refusal counted in refused_count, not a failed run (PeachLeopard AM92344, ompkit-1ra0d.255 [c]). */
