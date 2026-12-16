@@ -1,0 +1,1 @@
+- Fix: concurrent scratch creation and release now share one budget check. A busy lock or unreadable ledger refuses new scratch rather than granting space beyond the seat’s budget.
