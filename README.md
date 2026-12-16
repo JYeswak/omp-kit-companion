@@ -60,8 +60,7 @@ ls rules/*.md | wc -l
 bun scripts/rule-class.ts rules/*.md
 ```
 
-The pack includes reminders and tripwires. `rs-unsafe-added-router` was retired in ompkit-gpx61.5; the pack no longer ships a router class.
-Use `omp-kit doctor --scope rules` to check discovery.
+The pack includes reminders and tripwires; no router class ships.
 Tripwires cover unverified completion, unevidenced closes, `--no-verify`,
 secrets, config mutation, copied runtime facts, skips, and Actions polling.
 Reminders cover pipe exits, silenced filter stderr, force pushes, pattern kills,
@@ -113,7 +112,6 @@ with `files_scanned` 0, not `PASS`.
 
 ```sh
 omp-kit doctor --scope secrets --json
-omp-kit doctor --scope secrets --staged   # staged blobs of the current repo
 cp scripts/pre-commit-secret-scan.sh "$(git rev-parse --git-path hooks)/pre-commit"
 ```
 
@@ -500,6 +498,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit health` | `health` | Strict monitoring status | `omp-kit health --json` |
 | `omp-kit apply` | `apply rules\|policy\|extensions\|plugin\|mcp [--plan\|--apply]` | Plan/apply a kit component with a receipt | `omp-kit apply rules --plan --json` |
 | `omp-kit activation` | `activation opt-out --item ITEM --reason TEXT [--by NAME]` | Record a safeguard opt-out with a reason | `omp-kit activation opt-out --item service:kit-update --reason 'no launchd' --json` |
+| `omp-kit isolation` | `isolation show\|set\|check [--json]` | One resolved mode and bundle per project | `omp-kit isolation show --json` |
 | `omp-kit repair` | `repair --scope rules\|policy\|extensions\|state\|github\|skills [--plan\|--apply --yes]` | Reversible repair of one scope | `omp-kit repair --scope rules --plan --json` |
 | `omp-kit migrate` | `migrate [--plan\|--apply --yes]` | Move legacy `~/.agents/rules` copies to plugin layering; edited copies kept and flagged | `omp-kit migrate --plan --json` |
 | `omp-kit undo` | `undo RUN_ID [--yes]` | Restore one verified receipt | `omp-kit undo RUN_ID --yes` |
@@ -642,6 +641,7 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `--scope activation` | ON, OFF-WITH-REASON, or OFF-NO-REASON for rule packs, extensions, profile links, kit services, and hook members; OFF-NO-REASON exits nonzero | |
 | `--scope release` | Exact origin/main cut readiness, including hosted CI for that commit; no suites or signing | `omp-kit doctor --scope release --project PATH` |
 | `--scope access` | Opens `~/Desktop`, `~/Documents` and each network or removable mount with the kit's own binary under a 5 s deadline; a blocked open is `TCC_CONSENT_PENDING` (an unanswered macOS permission prompt, which hangs every new omp start), a refused one `DENIED` | `omp-kit doctor --scope access --json` |
+| `--scope isolation` | Resolved mode, source and bundle; `DEGRADED` while unset | `omp-kit doctor --scope isolation --json` |
 `doctor` also takes rules-calibration flags (`--corpus-report`, `--labels`,
 `--seed`, `--sample-size`, `--noisy-lower-bound`) for reading an F2 corpus
 report without writing.

@@ -32,6 +32,8 @@ import { buildBeadPacket, PACKET_BUDGET_BYTES, PacketError } from "./bead-packet
 import type { BeadPacketInput, PacketRole } from "./bead-packet.ts";
 import type { ParsedCommand } from "./cli.ts";
 import { admitLargeByteWork, trackedTreeBytes } from "./disk-admission.ts";
+import { resolveIsolationMode } from "./isolation.ts";
+import type { IsolationModeOrUnset } from "./isolation.ts";
 import { PIPELINE_LAND_ENV, readBreakGlassRows } from "./land.ts";
 import type { BreakGlassRow } from "./land.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
@@ -236,6 +238,12 @@ export interface PipelineLedger {
 	/** Observations only: admission never depends on these optional ledger fields. */
 	landReviewReady?: LandReviewReady;
 	landHadRefusal?: true;
+	/**
+	 * ISOCFG1 (ompkit-rquj6): the isolation mode resolved at admit. Absent means
+	 * admitted before the toggle; a resume or land under a different mode ends
+	 * BLOCKED:mode-changed. With NEWATTEMPT1 a new attempt re-admits under the new mode.
+	 */
+	isolationMode?: IsolationModeOrUnset;
 	landObservation?: LandPublicationObservation;
 	/**
 	 * LANDAB1: whole-land retries on the same candidate after an unreproducible
@@ -5393,6 +5401,17 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 				}
 				persist();
 			}
+			// ISOCFG1: record the resolved mode before any deferral point, and
+			// refuse a mid-flight flip. A mode flip is permanent, never a
+			// capacity wait, so it blocks (ADMITDEFER1 does not apply) and a
+			// new attempt re-admits fresh. The record sits before the gates so
+			// a deferred ledger already carries the mode its resume must match.
+			const iso = resolveIsolationMode(env, ledger.repo);
+			if (ledger.isolationMode !== undefined && ledger.isolationMode !== iso.mode) {
+				return finish("BLOCKED:mode-changed", `isolation mode flipped ${ledger.isolationMode} -> ${iso.mode} (source ${iso.source}) since admission; re-admit under the new mode with pipeline run --new-attempt`);
+			}
+			ledger.isolationMode = iso.mode;
+			event(ledger, `isolation mode ${iso.mode} (source ${iso.source}) recorded at admit`);
 			const gates = await admissionGates(ledger, env, { timeoutS, resultDir: opts.resultDir });
 			if (!gates.ok) {
 				return gates.defer === true
@@ -5567,12 +5586,18 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			// A ledger left in LANDING with nothing landed (a land that never finished) lands again; it has no landed SHA to verify.
 			if (ledger.state === "REVIEWING" || ledger.state === "BUILDING" || (ledger.state === "LANDING" && ledger.shas.landed === null)) {
 				// Every unlanded LANDING entry lands under the seat's hold on the candidate paths, whatever put it here (a deferral that released the hold, an expired hold, an interrupted tick): custody is the reservation actually held, never an in-memory marker.
-				if (ledger.state === "LANDING") {
-					await reserveDiffPaths(ledger, env, timeoutS, persist, "LANDING");
-					writeLedgerAtomic(path, ledger);
-				}
-				ledger.state = "LANDING";
-				let back: ReparentRework | null;
+			if (ledger.state === "LANDING") {
+				await reserveDiffPaths(ledger, env, timeoutS, persist, "LANDING");
+				writeLedgerAtomic(path, ledger);
+			}
+			ledger.state = "LANDING";
+			// ISOCFG1: a flip between admit and land ends here, not in a land
+			// under the wrong mode's route.
+			const landMode = resolveIsolationMode(env, ledger.repo);
+			if (ledger.isolationMode !== undefined && ledger.isolationMode !== landMode.mode) {
+				return finish("BLOCKED:mode-changed", `isolation mode flipped ${ledger.isolationMode} -> ${landMode.mode} (source ${landMode.source}) since admission; re-admit under the new mode with pipeline run --new-attempt`);
+			}
+			let back: ReparentRework | null;
 				try {
 					back = await landStation(ledger, env, timeoutS, { acceptance, resultDir: opts.resultDir });
 				} catch (error) {
