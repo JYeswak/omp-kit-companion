@@ -510,7 +510,26 @@ class Recorder:
         self.size += len(row)
         self.recorded += 1
 
+    def _rollup_observe(self, now: dt.datetime) -> None:
+        """Mark the current hour as observed even when no event arrived in it.
+
+        Without this a quiet hour has no bucket and a span-based coverage would claim it anyway;
+        a bucket per observed hour means a missing hour is a real gap (recorder down)."""
+        hour = self._rollup_hour_key(now)
+        if self.rollup_hour == hour:
+            return
+        if self.rollup_hour is not None:
+            self._rollup_flush(force=True)
+        self.rollup_hour = hour
+        self.rollup_classes = {}
+        self.rollup_paths = {}
+        self.rollup_overflow = {"paths": 0, "bytes": 0, "counts": 0}
+        self._rollup_load()
+        self.rollup_dirty = True
+        self._rollup_flush(force=True)
+
     def publish(self, now: dt.datetime, alive: bool = True) -> None:
+        self._rollup_observe(now)
         # The marker pins the recorder's observation clock, not fswatch delivery completeness.
         at = now.isoformat(timespec="seconds")
         if self.started is None:
@@ -1089,6 +1108,9 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
         if not silences:
             undeclared_bytes += bucket_bytes
     events += bucket_events
+    live_first, live_last = first, last
+    live_hours = (0.0 if live_first is None or live_last is None or live_last <= live_first
+                  else (live_last - live_first) / 3600)
     bucket_from = bucket_to = None
     if buckets["hours"]:
         bucket_from = dt.datetime.strptime(buckets["hours"][0], "%Y-%m-%dT%H")\
@@ -1112,7 +1134,8 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
         # The read is bounded to each file's tail, so the covered span is what the verdict
         # actually rests on and is reported rather than assumed (WRITECENSUS1 review F3).
         "covered_from": first, "covered_to": last,
-        "covered_hours": None if first is None else round((last - first) / 3600, 3),
+        "covered_hours": (None if first is None
+                          else round(len(buckets["hours"]) + live_hours, 3)),
         "undeclared_bytes": undeclared_bytes, "undeclared_paths": undeclared_paths,
         "undeclared_budget_bytes": budget, "over_budget": over,
         "over_volume": over_volume, "state": state,
@@ -1120,6 +1143,8 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
         "top": [{"path": path, "bytes": max(0, size)} for path, (_when, size) in
                 sorted(held.items(), key=lambda item: -item[1][1])[:max(1, top_n)]],
         "rollup_hours": len(buckets["hours"]), "rollup_from": bucket_from, "rollup_to": bucket_to,
+        "rollup_gap_hours": (0.0 if not buckets["hours"] else
+                             round(max(0.0, (bucket_to - bucket_from) / 3600 - len(buckets["hours"])), 3)),
         "rollup_events": bucket_events, "rollup_dropped_paths": buckets["overflow_paths"],
         "rollup_dropped_bytes": buckets["overflow_bytes"], "rollup_unreadable": buckets["unreadable"],
         "rollup_omitted": buckets["omitted"],

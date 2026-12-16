@@ -131,6 +131,19 @@ class RollupTest(unittest.TestCase):
         row = next(r for r in result["classes"] if r["id"] == "agent-home-state")
         self.assertEqual(row["bytes"], total_bytes)
 
+    def test_quiet_hours_are_bucketed_and_a_missing_hour_is_a_gap(self) -> None:
+        base = FIXED.replace(minute=0, second=0, microsecond=0)
+        with self._recorder() as recorder:
+            recorder.publish(base - dt.timedelta(hours=3))
+            # hour -2 never observed (recorder down); hour -1 observed with events
+            recorder.record(self._event(Path(self.scratch.name) / "late.txt"),
+                            base - dt.timedelta(hours=1))
+            recorder.publish(base)
+        result = writewatch.census(self.root, writewatch.DEFAULT_REGISTRY, 4, 20)
+        self.assertEqual(result["rollup_hours"], 2, result["rollup_hours"])
+        self.assertEqual(result["rollup_gap_hours"], 1.0, result["rollup_gap_hours"])
+        self.assertAlmostEqual(result["covered_hours"], 2.0, places=2)
+
     def test_unreadable_bucket_is_counted_not_fatal(self) -> None:
         hour = FIXED - dt.timedelta(hours=1)
         with self._recorder() as recorder:
