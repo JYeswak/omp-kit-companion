@@ -381,7 +381,7 @@ for judge_case in same different; do
 	# for a skip. Print the skip, count it as neither pass nor fail, and keep the assertion for the
 	# environments where the adapter can judge.
 	if [ "$rc" = 75 ]; then
-		printf 'skip - base-reuse-%s: the adapter cannot judge here (rc=75: %s)\n' "$judge_case" "$(tail -1 "$TMP/out")"
+		skip_case "base-reuse-$judge_case"
 		continue
 	fi
 	want=CANDIDATE-RUNS-REUSED
@@ -1176,6 +1176,16 @@ fi
 }
 
 verdict_cases() {
+# DOCKERSKIP1: report a case the adapter could not judge on this host as a NAMED skip - the
+# adapter's own `SKIP <capability>: <reason>` when it printed one, else a generic reason - and
+# count it so the summary cannot report 0 skipped while skip lines were printed.
+skip_case() {
+	label="$1"
+	reason=$(grep -m1 '^SKIP ' "$TMP/out" 2>/dev/null | sed 's/^SKIP //')
+	[ -n "$reason" ] || reason="the adapter cannot judge here (rc=75)"
+	printf 'skip - %s: %s\n' "$label" "$reason"
+	skip=$((skip + 1))
+}
 # LAND1 (ompkit-rhy9.12): the full-suite verdict for the exact candidate tree. The fixture base
 # archive carries the REAL scripts/full-suite-verdict.sh beside a stub fresh-gate, so every case
 # below runs the real judging code against a tiny real suite. Case B is the enforcement specimen:
@@ -1262,7 +1272,7 @@ out=$(cat "$TMP/out")
 if [ "$rc" = "0" ] && printf '%s' "$out" | grep -q "GREEN full-suite-verdict" && [ -f "$(verdictcache "$vrepro")" ]; then
 	pass=$((pass + 1))
 elif [ "$rc" = 75 ]; then
-	printf 'skip - land1a-control: the adapter cannot judge here (rc=75)\n'
+	skip_case 'land1a-control'
 else
 	fail=$((fail + 1)); printf 'FAIL land1a-control: rc=%s out<<<%s>>>\n' "$rc" "$out"
 fi
@@ -1309,7 +1319,7 @@ rv_log="$vrepro/.git/omp-kit/release-verdict.log"
 for push_mode in push release; do
 	rc=$(unset OMP_KIT_RELEASE_VERDICT; PATH="$rv_fixture_bin:$PATH" OMP_KIT_RELEASE_VERDICT_QUIET_S=0 PRE_PUSH_FULL_SUITE=$push_mode run_adapter "$vrepro")
 	if [ "$rc" = 75 ]; then
-		printf 'skip - relfast1-main-push-starts-qualification mode=%s: the adapter cannot judge here (rc=75)\n' "$push_mode"
+		skip_case "relfast1-main-push-starts-qualification mode=$push_mode"
 		continue
 	fi
 	expected="--commit $(git -C "$vrepro" rev-parse HEAD) --no-fetch"
@@ -1343,7 +1353,7 @@ rc=$(RV_PUSH_LOG="$rv_optout_log" OMP_KIT_RELEASE_VERDICT=0 PRE_PUSH_FULL_SUITE=
 if [ "$rc" = 0 ] && [ ! -s "$rv_optout_log" ] && ! grep -q 'release verdict: scheduled' "$TMP/out"; then
 	pass=$((pass + 1))
 elif [ "$rc" = 75 ]; then
-	printf 'skip - relfast1-explicit-optout-schedules-nothing: the adapter cannot judge here (rc=75)\n'
+	skip_case 'relfast1-explicit-optout-schedules-nothing'
 else
 	fail=$((fail + 1)); printf 'FAIL relfast1-explicit-optout-schedules-nothing rc=%s log=%s\n' "$rc" "$(cat "$rv_optout_log")"
 fi
@@ -1389,7 +1399,7 @@ out=$(cat "$TMP/out")
 if [ "$rc" != "0" ] && printf '%s' "$out" | grep -q "VERDICT REUSED FAIL" && ! printf '%s' "$out" | grep -q "running the complete suite"; then
 	pass=$((pass + 1))
 elif [ "$rc" = 75 ]; then
-	printf 'skip - land1c-reuse-red: the adapter cannot judge here (rc=75)\n'
+	skip_case 'land1c-reuse-red'
 else
 	fail=$((fail + 1)); printf 'FAIL land1c-reuse-red: rc=%s out<<<%s>>>\n' "$rc" "$out"
 fi
@@ -1415,7 +1425,7 @@ out=$(cat "$TMP/out")
 if [ "$rc" = "0" ] && [ "$rc2" = "0" ] && printf '%s' "$out" | grep -q "running the complete suite" && ! printf '%s' "$out" | grep -q "VERDICT REUSED"; then
 	pass=$((pass + 1))
 elif [ "$rc" = 75 ] && [ "$rc2" = 75 ]; then
-	printf 'skip - land1f-changed-runtime-reruns: the adapter cannot judge here (rc=75)\n'
+	skip_case 'land1f-changed-runtime-reruns'
 else
 	fail=$((fail + 1)); printf 'FAIL land1f-changed-runtime-reruns: rc=%s rc2=%s out<<<%s>>>\n' "$rc" "$rc2" "$out"
 fi
@@ -1429,7 +1439,7 @@ out=$(cat "$TMP/out")
 if [ "$rc" = "0" ] && printf '%s' "$out" | grep -q "running the complete suite" && printf '%s' "$out" | grep -q "GREEN full-suite-verdict"; then
 	pass=$((pass + 1))
 elif [ "$rc" = 75 ]; then
-	printf 'skip - land1g-corrupt-reruns: the adapter cannot judge here (rc=75)\n'
+	skip_case 'land1g-corrupt-reruns'
 else
 	fail=$((fail + 1)); printf 'FAIL land1g-corrupt-reruns: rc=%s out<<<%s>>>\n' "$rc" "$out"
 fi
@@ -1451,7 +1461,7 @@ hentry=$(verdictcache "$hrepro")
 if [ "$rc" != "0" ] && printf '%s' "$out" | grep -q "timed out" && [ ! -f "$hentry" ]; then
 	pass=$((pass + 1))
 elif [ "$rc" = 75 ]; then
-	printf 'skip - land1h-timeout-nocache: the adapter cannot judge here (rc=75)\n'
+	skip_case 'land1h-timeout-nocache'
 else
 	fail=$((fail + 1)); printf 'FAIL land1h-timeout-nocache: rc=%s out<<<%s>>>\n' "$rc" "$out"
 fi
@@ -1495,6 +1505,49 @@ then
 	fi
 else
 	fail=$((fail + 1)); printf 'FAIL missing-candidate-runner-fixture-setup\n'
+fi
+
+# DOCKERSKIP1 (ompkit-7210j): a staged shell file reaches commit-preflight's shellcheck check.
+# When the daemon cannot be reached the check must SKIP BY NAME and must not count as a refusal;
+# when it can be reached the check must RUN. Without this case no fixture in this file stages a
+# .sh at all, so the Docker branch was never exercised and the box could not discriminate.
+dockerskip_repo="$TMP/dockerskip-repo"
+rm -rf "$dockerskip_repo"
+mkdir -p "$dockerskip_repo"
+if (
+	cd "$dockerskip_repo" &&
+	git init -q &&
+	git config user.email t@t &&
+	git config user.name t &&
+	printf '#!/bin/sh\necho hi\n' > a.sh &&
+	git add a.sh &&
+	git commit -qm 'chore: dockerskip fixture [test]' &&
+	printf '#!/bin/sh\necho hi2\n' > a.sh &&
+	git add a.sh &&
+	printf 'chore: change dockerskip fixture [test]\n' > msg.txt
+); then
+	ds_absent=unix:///var/run/absent-dockerskip.sock
+	ds_rc=0
+	ds_out=$(cd "$dockerskip_repo" && DOCKER_HOST="$ds_absent" sh "$KITREPO/scripts/commit-preflight.sh" --message msg.txt --files a.sh 2>&1) || ds_rc=$?
+	if [ "$ds_rc" = 0 ] && printf '%s' "$ds_out" | grep -Fq "SKIP savefirst: no Docker socket at $ds_absent"; then
+		pass=$((pass + 1))
+	else
+		fail=$((fail + 1)); printf 'FAIL dockerskip-absent-daemon: rc=%s tail<<<%s>>>\n' "$ds_rc" "$(printf '%s' "$ds_out" | tail -2)"
+	fi
+	if docker info >/dev/null 2>&1; then
+		ds2_rc=0
+		ds2_out=$(cd "$dockerskip_repo" && sh "$KITREPO/scripts/commit-preflight.sh" --message msg.txt --files a.sh 2>&1) || ds2_rc=$?
+		ds2_skips=$(printf '%s' "$ds2_out" | grep -c 'SKIP savefirst')
+		if [ "$ds2_rc" = 0 ] && [ "$ds2_skips" = 0 ]; then
+			pass=$((pass + 1))
+		else
+			fail=$((fail + 1)); printf 'FAIL dockerskip-reachable-daemon: rc=%s skips=%s\n' "$ds2_rc" "$ds2_skips"
+		fi
+	else
+		skip=$((skip + 1)); printf 'skip - dockerskip-no-daemon: no Docker socket at /var/run/docker.sock (no Docker daemon reachable on this host)\n'
+	fi
+else
+	fail=$((fail + 1)); printf 'FAIL dockerskip-repo-setup\n'
 fi
 
 }

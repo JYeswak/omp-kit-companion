@@ -166,6 +166,28 @@ def scaled_deadline(base_s: float, load1=None, ncpu=None) -> float:
     return base_s * load_factor(load1, ncpu)
 
 
+DOCKER_SOCKET = '/var/run/docker.sock'
+
+
+def docker_skip_reason():
+    """Why a Docker-only judgement is skipped on this host, or None when the daemon answers.
+
+    DOCKERSKIP1: absence of Docker is a host capability gap, not a refusal of the candidate's
+    change, so it is reported as a named skip. Reachability is probed through the docker CLI
+    rather than by stat-ing /var/run/docker.sock: on macOS a context (orbstack, Docker Desktop)
+    serves the daemon without that socket existing, and skipping then would silently drop a
+    real check.
+    """
+    target = os.environ.get('DOCKER_HOST') or DOCKER_SOCKET
+    try:
+        probe = command(['docker', 'info', '--format', '{{.ServerVersion}}'])
+    except (OSError, RuntimeError):
+        return 'no Docker socket at ' + target
+    if probe.rc:
+        return 'no Docker socket at ' + target
+    return None
+
+
 def shellcheck_judge(path, staging, env):
     """Judge one staged shell file with the pinned engine, without a bind mount.
 
@@ -895,6 +917,10 @@ def main():
                 raise RuntimeError('cannot isolate the private index: ' + str(error))
             try:
                 if name.startswith('shellcheck:'):
+                    skip_reason = docker_skip_reason()
+                    if skip_reason:
+                        chunks.append('SKIP savefirst: ' + skip_reason + '\n')
+                        return name, chunks, 0
                     with probe_lock:
                         if check_probe['result'] is None:
                             check_probe['result'] = command(['docker', 'image', 'inspect',
