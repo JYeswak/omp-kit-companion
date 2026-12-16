@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { KIT_UPDATE_REPEAT_WINDOW_MS, kitUpdateJobOverall, pollPublishedRelease, runKitUpdateJob, type KitUpdateJobConfig, type KitUpdateJobDependencies, type KitUpdateJobResult } from "../../src/kit-update-job.ts";
+import { KIT_UPDATE_REPEAT_WINDOW_MS, kitUpdateJobOverall, pollPublishedRelease, runKitUpdateJob, seatFromEnvironment, type KitUpdateJobConfig, type KitUpdateJobDependencies, type KitUpdateJobResult } from "../../src/kit-update-job.ts";
 import { acquireKitUpdateLock, auditMutations, inspectPendingKitUpdate } from "../../src/mutations.ts";
 import type { PluginReceipt } from "../../src/apply-plugin.ts";
 import { resolveOmpLauncher } from "../../src/paths.ts";
@@ -1000,4 +1000,35 @@ test("CANARYPASS1 planted: with no omp launcher nothing is measured, so the rece
 	expect(called).toBe(false);
 	expect(result.canary).toBeUndefined();
 	expect(result).toMatchObject({ status: "UPDATED" });
+}));
+
+test("SEATVERSION1: every receipt records the seat and the running version, and an unnamed seat stays null", () => withPollEnv(null, async () => {
+	// The seat and the running version are measured at write time for the same reason the launcher is: a
+	// receipt that names only the MACHINE cannot answer "every eligible seat current" (J-2026-12-11-35).
+	const value = config();
+	const saved = process.env.AGENT_NAME;
+	process.env.AGENT_NAME = "FoggyTower";
+	try {
+		await runKitUpdateJob(value, {
+			...fixtureActivation,
+			plan: async () => ({ ...value, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY", current: { version: "1.2.3", sha256: "a".repeat(64), target: "../releases/1.2.3/bin/omp-kit", binary: "/x" }, release: {} } as never),
+			apply: async () => ({ status: "UPDATED", exitCode: 0, receiptId: "r-seatversion", activeVersion: "1.2.4", postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "INTEGRITY_ONLY" }),
+			relink: async () => ({ ok: true, detail: "linked", receiptId: "plugin-seatversion", undoCommand: "omp-kit undo plugin-seatversion --yes" }),
+			reconcile: async () => ({ ok: true, detail: "reconciled" }),
+			notify: () => {},
+		});
+	} finally {
+		if (saved === undefined) delete process.env.AGENT_NAME; else process.env.AGENT_NAME = saved;
+	}
+	const receipts = readdirSync(value.stateRoot).filter((name) => name.startsWith("kit-update-job-"));
+	expect(receipts).toHaveLength(1);
+	const doc = JSON.parse(readFileSync(join(value.stateRoot, receipts[0]!), "utf8")) as Record<string, unknown>;
+	expect(doc.seat).toBe("FoggyTower");
+	expect(doc).toHaveProperty("runningVersion");
+	expect(doc.status).toBe("UPDATED");
+
+	// A seat the environment does not name is null — never the machine's name, never a guess.
+	expect(seatFromEnvironment({})).toBeNull();
+	expect(seatFromEnvironment({ AGENT_NAME: "   " })).toBeNull();
+	expect(seatFromEnvironment({ AGENT_NAME: " FoggyTower " })).toBe("FoggyTower");
 }));
