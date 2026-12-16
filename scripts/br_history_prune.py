@@ -175,12 +175,11 @@ def main(argv):
     parser.add_argument("--root", action="append", default=None)
     parser.add_argument("--keep", type=int, default=DEFAULT_KEEP)
     parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
-    parser.add_argument("--br", default=BR)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--scan-only", action="store_true")
     args = parser.parse_args(argv)
     roots = args.root or list(DEFAULT_ROOTS)
-    report = run(roots, args.keep, args.max_bytes, br_bin=args.br, prune=not args.scan_only)
+    report = run(roots, args.keep, args.max_bytes, prune=not args.scan_only)
     if args.json:
         sys.stdout.write(json.dumps(report) + "\n")
     else:
