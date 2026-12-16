@@ -11,9 +11,8 @@
  *     state — proved here by running the view over a frozen input and asserting the inputs are untouched.
  */
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSignal, classifySeat, firstUnpassedStage, oldestUnshipped, renderSignal } from "../../src/shipsignal.ts";
 import type { BeadInput, PodInput, SeatInput } from "../../src/shipsignal.ts";
@@ -110,7 +109,7 @@ test("SHIPSIGNAL1 [c] planted: a wrong-SHA seat is never green, and paused or bu
 test("SHIPSIGNAL1 planted mutant: a classifier that treats a hooks-failed seat as current is caught", async () => {
 	// The mutant is exactly the defect this view exists to catch: a seat whose hook chain is not the
 	// release's bytes being counted as current. It must fail the same assertions [b] makes.
-	const tree = mkdtempSync(join(tmpdir(), "shipsignal-mutant-"));
+	const tree = ownedTmp("shipsignal-mutant").path;
 	try {
 		const source = readFileSync(join(import.meta.dir, "../../src/shipsignal.ts"), "utf8");
 		const branch = 'if (seat.hookBytes === null || seat.hookBytes !== seat.journalBytes) return { ...base, state: "HOOKS_FAILED", current: false };';
