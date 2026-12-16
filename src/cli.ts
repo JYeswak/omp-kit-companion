@@ -3068,6 +3068,16 @@ function recordJobReceipt(home: string, jobName: string, receipt: Record<string,
 	}
 }
 
+/**
+ * REAPERREAD1 consumer gap (ompkit-h3pto.36 / ompkit-lxfxa): the verdict a scheduled reader must see.
+ * A failed action outranks an incomplete census, and a partial sweep must never be reported as OK at the
+ * one place the job records its result. `unknown` counts roots this run could not inspect.
+ */
+export function scratchReaperCensus(result: Pick<ScratchApplyResult, "overall" | "receipt">,
+	failed: number): { overall: "OK" | "PARTIAL" | "FINDINGS"; unknown: number } {
+	return { overall: failed > 0 ? "FINDINGS" : result.overall, unknown: result.receipt.unreadable_roots.length };
+}
+
 /** First failed reaper action for the job summary, in failure-count order. */
 export function firstFailure(result: Pick<ScratchApplyResult, "applied" | "killed" | "expired">): string {
 	const failed = result.applied.find(isApplyFailure);
@@ -3145,12 +3155,18 @@ async function runScratchReaperBody(home: string): Promise<CliResult> {
 	} catch {
 		checkoutKept = [{ name: "<inventory>", reason: (result.blockedMounts ?? []).length > 0 ? "network-mount-blocked" : "checkout-inventory-unavailable" }];
 	}
-	return { code: failed > 0 ? 1 : 0, data: { overall: failed > 0 ? "FINDINGS" : "OK", job: "scratch-reaper",
+	// REAPERREAD1 consumer gap: the scheduled receipt is what a reader sees later, so the census verdict must
+	// survive into it. Reporting OK here while applyScratch returned PARTIAL made an incomplete census
+	// indistinguishable from a clean sweep at the only place the scheduled job records its result.
+	const census = scratchReaperCensus(result, failed);
+	return { code: failed > 0 ? 1 : census.overall === "PARTIAL" ? 1 : 0,
+		data: { overall: census.overall, job: "scratch-reaper",
 		stats: { roots: result.roots.length, sessions: result.applied.length, browser_orphans: browserResult.killed.length, browser_clones: browserResult.quarantined.length, orphans: result.orphans.length,
 			reaped: result.applied.filter(v => v.action === "REAP").length,
 			quarantined: result.applied.filter(v => v.action === "QUARANTINE").length,
 			applied: result.applied.length, refused,
 			deleted: result.expired.length, failures: failed,
+			unknown: census.unknown,
 			reapableBytes: result.reapableBytes, quarantinableBytes: result.quarantinableBytes },
 		sessions: result.applied, orphans: result.orphans, killed: result.killed, expired: result.expired, ledgerRetention,
 		checkouts: { eligible: checkoutEligible, reaped: checkoutReaped, kept: checkoutKept, archives: checkoutArchives, freedBytes: checkoutFreedBytes, freedBytesDf: checkoutFreedBytesDf }, blockedMounts: result.blockedMounts ?? [] },
@@ -5174,8 +5190,8 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 			? Object.entries(result.gapReport.by_class).filter(([, entry]) => !entry.guard.startsWith("NO GUARD"))
 				.map(([cls, entry]) => `br comments add ${entry.guard} -m "SCRATCH GAP (<at>): ${entry.count} reclaimed dir(s) in class ${cls}" --actor ${actor}${db ? ` --db ${db}` : ""}`)
 			: [];
-		return { code: failed > 0 ? 1 : 0,
-			data: { overall: failed > 0 ? "FINDINGS" : "OK", roots: result.roots, sessions: result.applied,
+		return { code: failed > 0 ? 1 : result.overall === "PARTIAL" ? 1 : 0,
+			data: { overall: failed > 0 ? "FINDINGS" : result.overall, roots: result.roots, sessions: result.applied,
 				orphans: result.orphans, killed: result.killed, expired: result.expired, receipt: result.receipt,
 				reapableBytes: result.reapableBytes, quarantinableBytes: result.quarantinableBytes, totals: result.totals,
 				rootMetrics: result.rootMetrics, pressure: result.pressure, quarantineBuckets: result.quarantineBuckets,
