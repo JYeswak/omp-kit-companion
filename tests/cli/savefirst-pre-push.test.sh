@@ -147,8 +147,11 @@ CLI
 	git -C "$sf_repo" config core.hooksPath "$sf_repo/.git/hooks"
 	# SAVEFIRST1: the tier manifest reaches the fixture on disk through the judged-path subset, so it
 	# must be committed too or the gate's own archive has no tiers file and aborts SUITE_TIMING_INVALID
-	# before any suite runs.
-	git -C "$sf_repo" add -- scripts src extensions tests/cli rules MANIFEST.tsv config/omp-kit/load.json config/heavy-labels.json .github/test-budget.json .github/release-test-tiers.json
+	# before any suite runs. SAVEFIRST1_PLANTED_PARENT=1 removes that one seed so the control's own
+	# planted negative replays on the fixed tree: the push must then fail before any test runs.
+	sf_manifest_seed=.github/release-test-tiers.json
+	if [ "${SAVEFIRST1_PLANTED_PARENT:-0}" = 1 ]; then sf_manifest_seed=; fi
+	git -C "$sf_repo" add -- scripts src extensions tests/cli rules MANIFEST.tsv config/omp-kit/load.json config/heavy-labels.json .github/test-budget.json $sf_manifest_seed
 	git -C "$sf_repo" commit -qm "[test] SaveFirst minimal gate base"
 	# Only the final push should run a gate; don't inherit hooks in either fixture repo.
 	git init -q --bare --template= --initial-branch=main "$sf_remote"
