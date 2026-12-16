@@ -404,6 +404,7 @@ export const RUN_TIME_CAPS_MS: Record<string, number> = {
 	"scratch-reaper": 1_800_000,
 	"kit-update": 600_000,
 	"fleet-lessons": 1_800_000,
+	"br-history-prune": 900_000,
 	"load-watch": 45_000,
 	"cache-retain": 120_000,
 	"gate-rationalize": 600_000,
