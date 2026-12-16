@@ -174,7 +174,9 @@ test("semver: numeric comparison (0.2.7 < 0.2.55 < 0.2.57); lexicographic order 
 	expect(upgradeGap("0.2.7", "0.2.55")).toEqual({ installed: "0.2.55", loaded: "0.2.7" });
 });
 
-test("message (fleet): the three self-restart steps in order, each with its exact command", () => {
+// SELFRESTART1 (ompkit-v66l.33): the acceptance filter is a regex, so the name is written as
+// "message fleet:" for it to match, and the stock half is asserted here with the fleet half.
+test("message fleet: the three self-restart steps in order, each with its exact command", () => {
 	const msg = upgradeNoticeMessage("0.2.58", "0.2.57", true);
 	expect(msg).toContain("omp-kit 0.2.58 is installed; this seat runs 0.2.57; upgrade now");
 	const save = msg.indexOf("Then save your work: `git commit --only");
@@ -200,6 +202,12 @@ test("message (fleet): the three self-restart steps in order, each with its exac
 	// Retired steps: no seat waits on the chief's sentinel, and no hand-written handoff ledger.
 	expect(msg).not.toContain("loop_sentinel");
 	expect(msg).not.toContain("handoff");
+	// Stock mode names only how to restart omp: no fleet helper, no keep line, no fleet-only command.
+	const stock = upgradeNoticeMessage("0.2.58", "0.2.57", false);
+	expect(stock).toContain("omp --resume");
+	expect(stock).not.toContain(SELF_RESTART_COMMAND);
+	expect(stock).not.toContain("keep:");
+	expect(stock).not.toContain("respawn_seat");
 });
 
 test("LIVEAGENTS1 (J-2026-11-08-02): step 1 keeps agents running on omp >= 18.18.1 and collects them first on older omp", () => {
@@ -656,6 +664,7 @@ test("NOTICEGATESLICE1 profile control: a profile seat whose OWN link is current
 	expect(sent).toHaveLength(1);
 	expect(f.writes).toHaveLength(1);
 });
+
 
 test("NOTICEGATESLICE1 planted: a relative link target whose basename is not a version suppresses instead of resolving against cwd", () => {
 	// The reader deliberately ANSWERS with a version: if the relative guard were removed, this would resolve against the
