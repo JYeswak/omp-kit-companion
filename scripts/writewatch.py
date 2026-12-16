@@ -20,12 +20,14 @@ from pathlib import Path
 import re
 import select
 import stat
+import subprocess
 import sys
 import time
 from typing import BinaryIO
 
 from kitlib_run import run as bounded_run  # type: ignore[reportMissingImports]  # noqa: E402
 
+FUTURE_SKEW_S = 300.0  # rows dated further ahead than this are clock skew, not activity
 SCHEMA = "omp-kit.writewatch.v1"
 SOURCE = "fswatch-path-observations"
 CAP_BYTES = 64 * 1024**2
@@ -34,7 +36,6 @@ SLOTS = 8
 CHUNK = 65536
 MAX_RECORD = 16384
 HEARTBEAT_S = 5
-FUTURE_SKEW_S = 300.0  # rows dated further ahead than this are clock skew, not activity
 STALE_S = 30
 WATCHED = {b"Created", b"Updated", b"Removed", b"Renamed"}
 GAP_FLAGS = {b"Overflow", b"UserDropped", b"KernelDropped", b"MustScanSubDirs", b"RootChanged", b"EventIdsWrapped"}
@@ -49,6 +50,52 @@ READ_BYTES = 8 * 1024**2
 
 def _utc() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
+
+
+def _fs_readonly(path: str) -> bool:
+    """The volume's own read-only flag, not this user's permission on its root.
+
+    ZestData is mounted read-write while its root directory is not writable by a seat -
+    the writes land in subdirectories. Judging by `os.access(path, W_OK)` would drop
+    exactly the volume this discovery exists to watch.
+    """
+    try:
+        return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+    except OSError:
+        return True
+
+
+def external_roots(base: str = "/Volumes", *, stat_fn=os.stat, listdir_fn=os.listdir,
+                   readonly_fn=_fs_readonly) -> list[str]:
+    """Writable mount points under `base`, for volumes ROOTS does not cover (VOLWATCH1).
+
+    ROOTS is frozen so a cutover changes no observed path, so an external volume is added
+    only by discovery. A name is accepted as a mount when its device differs from `base`
+    - a pathname is not a mount, and a plain directory under /Volumes would otherwise be
+    watched as if it were the drive. A read-only volume is skipped: nothing is written to
+    it, and fswatch would only report other processes' failures.
+    """
+    try:
+        base_dev = stat_fn(base).st_dev
+    except OSError:
+        return []
+    try:
+        names = sorted(listdir_fn(base))
+    except OSError:
+        return []
+    found: list[str] = []
+    for name in names:
+        path = os.path.join(base, name)
+        try:
+            info = stat_fn(path)
+        except OSError:
+            continue
+        if info.st_dev == base_dev:
+            continue
+        if readonly_fn(path):
+            continue
+        found.append(path)
+    return found
 
 
 def _private(info: os.stat_result) -> os.stat_result:
@@ -115,14 +162,17 @@ def _replace(root: int, payload: bytes) -> None:
 
 
 def account_drops(recorder: Recorder, result: object) -> None:
-    """A dropped or truncated observation is a gap in the receipt, never a silent loss (SINKGAP1)."""
+    """A dropped or truncated observation is a gap in the receipt, never a silent loss (SINKGAP1).
+
+    These reach the floor through the same helper as every other loss, so a sink drop at
+    t0+60s moves the floor instead of leaving t0's (RoseSquirrel #160879)."""
     dropped = getattr(result, "stream_dropped_bytes", 0)
     if isinstance(dropped, int) and dropped > 0:
-        recorder.gaps.add("SINK_DROPPED")
+        recorder._mark_loss("SINK_DROPPED")
     if getattr(result, "total_truncated", False):
-        recorder.gaps.add("SINK_TRUNCATED")
+        recorder._mark_loss("SINK_TRUNCATED")
     if getattr(result, "sink_error", None):
-        recorder.gaps.add("SINK_ERROR")
+        recorder._mark_loss("SINK_ERROR")
 
 
 class Session:
@@ -153,24 +203,17 @@ class Session:
 
     def run(self) -> int:
         self.root = _own_root(self.root)
-        with Recorder(self.root) as recorder:
+        with Recorder(self.root, roots=self.roots) as recorder:
             recorder.publish(_utc())
-            pending = b""
             last = _utc()
+            # One bounded discard-until-NUL decoder for the whole session: an over-length
+            # frame is one omission however the subprocess chunks it, and its suffix is
+            # never read as a path of its own (TealPuma #160793).
+            scan, unfinished = frame_scanner()
 
             def frames_of(stream: str, chunk: bytes) -> list[bytes | None]:
                 """Complete records in order; one None for a record over MAX_RECORD. Only stdout carries events."""
-                nonlocal pending
-                if stream != "stdout":
-                    return []
-                parts = (pending + chunk).split(b"\0")
-                tail = parts.pop()
-                out = [None if len(part) > MAX_RECORD else part for part in parts]
-                if len(tail) > MAX_RECORD:
-                    tail = b""
-                    out.append(None)
-                pending = tail
-                return out
+                return scan(chunk) if stream == "stdout" else []
 
             def on_output(stream: str, chunk: bytes) -> None:
                 nonlocal last
@@ -198,11 +241,13 @@ class Session:
                 raise
             else:
                 account_drops(recorder, result)
-                if pending:
+                held = unfinished()
+                if held:
                     # TAILGAP1: the session ended inside a record. Those bytes are an observation we
                     # saw and could not delimit, so they are an omitted observation with a named gap,
                     # never a quiet loss (the writer was killed mid-write: the case that matters).
-                    recorder.unterminated(len(pending))
+                    # An over-length frame already counted its omission and is not counted again.
+                    recorder.unterminated(held)
             finally:
                 recorder.publish(_utc(), alive=False)
         # A planned budget end is a clean session, not a failure; an early exit is not.
@@ -210,7 +255,11 @@ class Session:
 
 
 class Recorder:
-    def __init__(self, root: Path, limit: int = CAP_BYTES, slots: int = SLOTS) -> None:
+    def __init__(self, root: Path, limit: int = CAP_BYTES, slots: int = SLOTS,
+                 roots: Sequence[str] = ()) -> None:
+        # The observed root set is published with the status so a reader can see which
+        # volumes were watched instead of inferring coverage from the absence of rows.
+        self.roots: list[str] = list(roots)
         self.root = root
         self.limit = limit
         self.slots = slots
@@ -220,6 +269,18 @@ class Recorder:
         self.directory = self.lock = self.wire = -1
         self.seen = self.recorded = self.omitted = self.evicted_bytes = 0
         self.gaps: set[str] = set()
+        # Clearance metadata (TealPuma #160785, RoseSquirrel #160787): the whole-history
+        # `gaps` never clear, so every loss also stamps the floor it invalidates. One
+        # path does both, so no loss can be reported without moving (or voiding) the
+        # floor: `loss_at` is the newest loss instant, and `floor_void` means the stream
+        # cannot be ordered at all (a loss with no clock, or a clock that went backwards).
+        self.loss_at: dt.datetime | None = None
+        self.floor_void = False
+        # A loss is pinned to the publication that carries it, never to the previous row's
+        # clock: a sink drop or an oversize between two records has no observation instant of
+        # its own, and the publication boundary is the conservative side (TealPuma #160877).
+        self.loss_pending = False
+        self.gap_names_at_publish: set[str] = set()
         self.started: str | None = None
         self.slot = self.size = self.inode = 0
         self.extents: list[tuple[int, int] | None] = [None] * slots
@@ -237,7 +298,10 @@ class Recorder:
                 if current is not None and current.st_size > STATUS_BYTES:
                     raise OSError("WRITEWATCH_STATUS_TOO_LARGE")
                 if current is not None:
-                    self.gaps.add("RESTART")
+                    # A prior writer's receipt proves nothing about this process: the floor
+                    # cannot be ordered across the boundary, so the floor is void until the
+                    # first clocked loss or the first publish re-anchors it at `started`.
+                    self._mark_loss("RESTART")
             newest: tuple[int, int] | None = None
             for i in range(self.slots):
                 info = _stat(self.directory, _slot(i))
@@ -246,14 +310,14 @@ class Recorder:
                 if info.st_size > self.slot_limit:
                     raise OSError("WRITEWATCH_CAP_BREACH")
                 self.extents[i] = (info.st_ino, info.st_size)
-                self.gaps.add("RESTART")
+                self._mark_loss("RESTART")
                 item = (info.st_mtime_ns, i)
                 newest = item if newest is None else max(newest, item)
             if newest is not None:
                 self.slot = newest[1]
             self._open_slot()
             if self.size and os.pread(self.wire, 1, self.size - 1) != b"\n":
-                self.gaps.add("TORN_TAIL")
+                self._mark_loss("TORN_TAIL")
                 self._rotate(_utc())
         except (OSError, ValueError):
             self.close()
@@ -276,23 +340,44 @@ class Recorder:
         self.inode, self.size = info.st_ino, info.st_size
 
     def _rotate(self, now: dt.datetime) -> None:
-        self.extents[self.slot] = (self.inode, self.size)
+        previous_slot, previous_inode, previous_size = self.slot, self.inode, self.size
+        self.extents[previous_slot] = (previous_inode, previous_size)
         os.close(self.wire)
         self.wire = -1
-        self.slot = (self.slot + 1) % self.slots
+        self.slot = (previous_slot + 1) % self.slots
         self._open_slot()
         if self.size:
-            if "RETENTION" not in self.gaps:
-                self.gaps.add("RETENTION")
-                # Also during restart: an older receipt may still look fresh.
+            # The recycled slot still held bytes: this rotation is a retention loss. Its
+            # invalidation must be PERSISTED before the bytes go - a failed status write may
+            # not be followed by a truncate that leaves the previous clean receipt standing
+            # (TealPuma #160877, RoseSquirrel #160879). On failure the old slot is reopened
+            # and the observation stops; nothing is destroyed and no second writer starts.
+            self._mark_loss("RETENTION")
+            try:
                 self.publish(now)
+            except OSError:
+                os.close(self.wire)
+                self.wire = -1
+                self.slot = previous_slot
+                self._open_slot()
+                self.inode, self.size = previous_inode, previous_size
+                raise OSError("WRITEWATCH_ROTATE_UNPROVEN") from None
             os.ftruncate(self.wire, 0)
             self.evicted_bytes += self.size
             self.size = 0
 
+    def _mark_loss(self, name: str) -> None:
+        """The one place a loss is recorded: its gap name, and that the floor is owed.
+
+        The floor moves at the next successful publication, which is the earliest instant the
+        loss can be proven at; a loss raised while handling a record has no earlier claim than
+        the row it arrived with (TealPuma #160877, RoseSquirrel #160879)."""
+        self.gaps.add(name)
+        self.loss_pending = True
+
     def _omit(self, reason: str) -> None:
         self.omitted += 1
-        self.gaps.add(reason)
+        self._mark_loss(reason)
 
     def oversize(self) -> None:
         self.seen += 1
@@ -310,6 +395,7 @@ class Recorder:
 
     def record(self, record: bytes, now: dt.datetime) -> None:
         self.seen += 1
+        now = self._instant(now)
         path, sep, flags = record.rpartition(b" ")
         tokens = set(flags.split(b","))
         if tokens & GAP_FLAGS:
@@ -319,7 +405,7 @@ class Recorder:
         # some ordinary metadata changes to the same PlatformSpecific flag.
         # Keep any known write, but the stream cannot prove gap-free coverage.
         if b"PlatformSpecific" in tokens:
-            self.gaps.add("SOURCE_PLATFORM_EVENT")
+            self._mark_loss("SOURCE_PLATFORM_EVENT")
         if not sep or not path.startswith(b"/") or any(c in record for c in (b"\r", b"\n", b"\t")):
             self._omit("AMBIGUOUS_PATH")
             return
@@ -337,7 +423,7 @@ class Recorder:
         except OSError:
             size = -1
             if b"Removed" not in tokens:
-                self.gaps.add("ALLOCATION_UNKNOWN")
+                self._mark_loss("ALLOCATION_UNKNOWN")
         clock = now.astimezone().replace(tzinfo=None).isoformat(timespec="seconds").encode()
         row = b"\t".join((clock, str(size).encode(), flags, path)) + b"\n"
         if len(row) > self.slot_limit:
@@ -351,19 +437,117 @@ class Recorder:
         self.size += len(row)
         self.recorded += 1
 
+    def _started_at(self) -> dt.datetime | None:
+        """This process's first publish instant: a clean run vouches from here, not from a loss."""
+        return dt.datetime.fromisoformat(self.started) if self.started is not None else None
+
+    def _instant(self, fallback: dt.datetime) -> dt.datetime:
+        """The clock this recorder stamps with: the one passed to it, else the real clock.
+
+        A caller with no clock (the service) must not have its losses stamped from an
+        argument that never moves; the seams that inject a clock keep seeing it used."""
+        return self.clock() if getattr(self, "clock", None) is not None else fallback
+
     def publish(self, now: dt.datetime, alive: bool = True) -> None:
+        now = self._instant(now)
         at = now.isoformat(timespec="seconds")
-        if self.started is None:
-            self.started = at
+        # Compute the candidate state locally: a publication that fails to land must not
+        # consume a pending loss or move the floor (TealPuma #160947). Everything below is
+        # committed to self only after _replace succeeds, so the retry that actually lands
+        # is the one that stamps the floor.
+        started = self.started if self.started is not None else at
+        loss_at = self.loss_at
+        floor_void = self.floor_void
+        gaps = set(self.gaps)
+        loss_pending = self.loss_pending
+        if loss_at is not None and now < loss_at:
+            # The loss clock ran ahead of this publish: the two cannot be ordered.
+            floor_void = True
         if not alive:
-            self.gaps.add("COLLECTOR_EXIT")
-        self.extents[self.slot] = (self.inode, self.size)
+            gaps.add("COLLECTOR_EXIT")
+            loss_pending = True
+        extents = list(self.extents)
+        extents[self.slot] = (self.inode, self.size)
+        named_gaps = sorted(gaps)
+        # The floor is the newest loss occurrence, not the newest reason: a repeated
+        # omission or rotation must move it too. Reads are stamped from the record clock;
+        # a loss with no record behind it is pinned to this publication boundary, which is
+        # the conservative side. A void floor stays void.
+        if loss_pending:
+            # The publication boundary is the conservative stamp: it is never earlier than
+            # the loss, so the floor can only vouch for less, never for more.
+            loss_at = now
+        if loss_at is not None and loss_at > now:
+            # The loss clock ran ahead of this publish: the two cannot be ordered.
+            floor_void = True
+        floor_at = loss_at if loss_at is not None else dt.datetime.fromisoformat(started)
+        contiguous_from = (None if floor_void or floor_at is None
+                           else floor_at.astimezone(dt.timezone.utc).isoformat(timespec="seconds"))
         receipt = {"schema_version": SCHEMA, "source": SOURCE, "at": at,
-                   "started": self.started, "cap_bytes": self.limit, "slots": self.slots, "alive": alive,
-                   "active_slot": self.slot, "slot_extents": self.extents,
+                   "started": started, "cap_bytes": self.limit, "slots": self.slots, "alive": alive,
+                   "active_slot": self.slot, "slot_extents": extents,
                    "seen": self.seen, "recorded": self.recorded, "omitted": self.omitted,
-                   "evicted_bytes": self.evicted_bytes, "gaps": sorted(self.gaps), "writer_identity": "UNKNOWN"}
+                   "evicted_bytes": self.evicted_bytes, "gaps": named_gaps, "writer_identity": "UNKNOWN",
+                   # `contiguous_from` is the earliest instant this receipt can vouch for: the
+                   # last gap, else the first publish. It clears nothing by itself - a reader must
+                   # still bind it to a signed prefix receipt and see no gap inside the window.
+                   "contiguous_from": contiguous_from, "floor_void": floor_void,
+                   "roots": self.roots}
         _replace(self.directory, (json.dumps(receipt, separators=(",", ":")) + "\n").encode())
+        self.started = started
+        self.extents = extents
+        self.loss_at = loss_at
+        self.loss_pending = False
+        self.floor_void = floor_void
+        self.gap_names_at_publish = set(gaps)
+
+
+def frame_scanner(cap: int = MAX_RECORD):
+    """A bounded discard-until-NUL decoder for one stdin frame stream.
+
+    An over-length frame is one omission, and every byte up to its terminating NUL
+    belongs to that same frame: the decoder stays in discard mode across chunk
+    boundaries, so a split just past the cap can never let the frame's suffix be read
+    as a path of its own (TealPuma #160793).
+
+    `feed(chunk)` returns the complete frames in order, None for one over-length frame.
+    `unfinished()` is the byte count held inside a frame the stream ended in, or 0 when
+    an over-length frame was already counted and must not be counted twice."""
+    pending = b""
+    discarding = False
+
+    def feed(chunk: bytes) -> list[bytes | None]:
+        nonlocal pending, discarding
+        data = pending + chunk
+        pending = b""
+        out: list[bytes | None] = []
+        start = 0
+        while True:
+            end = data.find(b"\0", start)
+            if end < 0:
+                rest = data[start:]
+                if discarding:
+                    # Still inside the discarded frame: keep nothing, and keep waiting for
+                    # its NUL so the next row is not read as this frame's suffix.
+                    pending = b"" if len(rest) > cap else rest
+                    return out
+                if len(rest) > cap:
+                    out.append(None)
+                    discarding = True
+                    return out
+                pending = rest
+                return out
+            frame = data[start:end]
+            start = end + 1
+            if discarding:
+                discarding = False   # this NUL ended the over-length frame
+                continue
+            out.append(None if len(frame) > cap else frame)
+
+    def unfinished() -> int:
+        return 0 if discarding else len(pending)
+
+    return feed, unfinished
 
 
 def frames(stream: BinaryIO, cap: int = MAX_RECORD, *, idle: float | None = None) -> Iterator[bytes | None]:
@@ -422,6 +606,20 @@ def coverage(root: Path, now: dt.datetime) -> dict[str, object]:
                 started = dt.datetime.fromisoformat(value["started"])
                 if at.tzinfo is None or started.tzinfo is None or started > at:
                     raise ValueError("invalid coverage interval")
+                # Clearance metadata is optional so an older receipt stays readable, but a
+                # present value must be a real instant inside [started, at]; anything else is
+                # UNKNOWN rather than a floor a reader could vouch for.
+                stamps = {}
+                for field in ("last_gap_at", "contiguous_from"):
+                    if field not in value or value[field] is None:
+                        continue
+                    stamp = dt.datetime.fromisoformat(value[field]) if isinstance(value[field], str) else None
+                    if stamp is None or stamp.tzinfo is None or not started <= stamp <= at:
+                        raise ValueError(f"invalid {field}")
+                    stamps[field] = stamp
+                if len(stamps) == 2 and stamps["last_gap_at"] > stamps["contiguous_from"]:
+                    # The newest loss may not sit after the floor it is supposed to be.
+                    raise ValueError("last_gap_at after contiguous_from")
                 extents, active = value["slot_extents"], value["active_slot"]
                 if (not isinstance(extents, list) or len(extents) != value["slots"]
                         or type(active) is not int or not 0 <= active < len(extents)
@@ -453,7 +651,9 @@ def coverage(root: Path, now: dt.datetime) -> dict[str, object]:
         state = ("CAP_BREACH" if size > value["cap_bytes"] else
                  "STALE" if not value["alive"] or not 0 <= age <= STALE_S else
                  "DEGRADED" if value["gaps"] else "ADVISORY")
-        return {**value, "state": state, "state_bytes": size}
+        # `clear_from` is always present so a consumer never has to guess: None means this
+        # receipt carries no proven contiguous floor and cannot clear any window.
+        return {**value, "state": state, "state_bytes": size, "clear_from": value.get("contiguous_from")}
     except (OSError, KeyError, TypeError, ValueError) as error:
         return {"schema_version": SCHEMA, "state": "UNKNOWN", "reason": type(error).__name__}
 
@@ -717,12 +917,103 @@ def _resolved(rule: str) -> str:
 
 
 def classify(path: str, classes: list) -> dict | None:
-    """First declared rule that prefixes the path wins; None means undeclared."""
+    """First declared rule that matches the path wins; None means undeclared.
+
+    A rule naming a directory is a prefix. A rule starting with `*` names the tail of a
+    file, because some owners cannot be reached by prefix: `xcrun_db` lives in a random
+    per-user TMPDIR, and a prefix rule for TMPDIR would have to claim every process's temp.
+    """
     for entry in classes:
         for rule in entry.get("rules") or []:
-            if path.startswith(_resolved(rule)):
+            resolved = _resolved(rule)
+            if resolved.startswith("*"):
+                if path.endswith(resolved[1:]):
+                    return entry
+            elif path.startswith(resolved):
                 return entry
     return None
+
+
+COLD_MARKER = ".omp-cold"
+UNLINKED_BUDGET_BYTES = 2 * 1024**3
+
+
+def _parse_unlinked(text: str) -> list[dict]:
+    """Rows from `lsof +L1 -F pcsn`: one entry per descriptor with a size."""
+    entries: list[dict] = []
+    pid = command = name = None
+    size = None
+
+    def flush() -> None:
+        nonlocal size, name
+        if pid is not None and size is not None:
+            entries.append({"pid": pid, "command": command or "", "size": size, "name": name or ""})
+        size = name = None
+
+    for line in text.splitlines():
+        if not line:
+            continue
+        tag, value = line[0], line[1:]
+        if tag == "p":
+            flush()
+            pid, command = value, None
+        elif tag == "c":
+            command = value
+        elif tag == "f":
+            flush()
+        elif tag == "s":
+            try:
+                size = int(value)
+            except ValueError:
+                size = None
+        elif tag == "n":
+            name = value
+    flush()
+    return entries
+
+
+def scan_unlinked(timeout_s: float = 20.0, runner=None) -> dict:
+    """Deleted-but-open allocations per process (UNLINKED1).
+
+    A path-based census cannot see a file with no name left, so this is the one bucket
+    that must come from the kernel: `lsof +L1` lists every descriptor whose link count
+    is zero. Compaction in a resident seat produces exactly one such file per process
+    (RoseSquirrel's isolated control), so the class is named rather than left in "other".
+
+    A scan that times out, cannot spawn or cannot parse is UNAVAILABLE - never zero.
+    "No rows" and "no answer" must not look the same, which is how a leak hides.
+    """
+    run = runner or _default_unlinked_runner
+    try:
+        text = run(timeout_s)
+    except Exception as error:  # noqa: BLE001 - any failure is "no answer", reported as such
+        return {"status": "UNAVAILABLE", "reason": type(error).__name__,
+                "session_cold_bytes": None, "other_bytes": None,
+                "budget_bytes": UNLINKED_BUDGET_BYTES, "processes": []}
+    per: dict[tuple[str, str, str], int] = {}
+    for entry in _parse_unlinked(text):
+        kind = "session-cold" if COLD_MARKER in entry["name"] else "unlinked-other"
+        key = (entry["pid"], entry["command"], kind)
+        per[key] = per.get(key, 0) + max(0, entry["size"])
+    processes = [{"pid": pid, "command": command, "kind": kind, "bytes": size}
+                 for (pid, command, kind), size in per.items()]
+    processes.sort(key=lambda row: -row["bytes"])
+    cold = sum(row["bytes"] for row in processes if row["kind"] == "session-cold")
+    other = sum(row["bytes"] for row in processes if row["kind"] == "unlinked-other")
+    return {"status": "OK", "session_cold_bytes": cold, "other_bytes": other,
+            "budget_bytes": UNLINKED_BUDGET_BYTES, "processes": processes[:20]}
+
+
+def _default_unlinked_runner(timeout_s: float) -> str:
+    # One bounded spawn through the kitlib primitive: its own deadline, process-group
+    # cancel and output cap (kitlib-range refuses a hand-rolled subprocess here).
+    completed = bounded_run(["lsof", "+L1", "-F", "pcsn", "-n", "-P"], deadline_s=timeout_s)
+    if completed.timed_out:
+        raise RuntimeError("lsof deadline exceeded")
+    # lsof exits 1 when nothing matches, which is an empty answer rather than a failure.
+    if completed.rc not in (0, 1):
+        raise RuntimeError(f"lsof exited {completed.rc}")
+    return completed.stdout.decode("utf-8", "replace")
 
 
 def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Path | None = None) -> int:
@@ -732,6 +1023,7 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
     now = time.time()
     held: dict[str, tuple[float, int]] = {}
     volume: dict[str, int] = {}
+    counts: dict[str, int] = {}
     events = 0
     first = last = None
     for when, size, path in observed_rows(root, int(hours // 24) + 2, legacy):
@@ -743,6 +1035,11 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
         if path not in held or when > held[path][0]:
             held[path] = (when, size)
         volume[path] = volume.get(path, 0) + max(0, size)
+        # Count the events per path, not just the sum: `volume` adds the file's size at each
+        # write, so 23 rewrites of a 10 GB file read as 226 GB. Without the count a reader
+        # cannot tell a big file from a busy small one, and I published exactly that mistake
+        # (self-description fix on CENSUSWINDOW1, ompkit-syw53 comment 39650).
+        counts[path] = counts.get(path, 0) + 1
         first = when if first is None or when < first else first
         last = when if last is None or when > last else last
     by_class: dict[str, dict] = {}
@@ -761,10 +1058,15 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
                                         # count as undeclared (WRITECENSUS1 review, residual budgets).
                                         "budget_bytes": entry.get("budget_bytes") if entry else None,
                                         "volume_budget_bytes": entry.get("volume_budget_bytes") if entry else None,
+                                        # Churn paths are reported per class so an over-volume row names the
+                                        # file that trips it instead of only the class it was filed under.
+                                        "top_paths": [],
                                         "counts_as_undeclared": not silences,
                                         "bytes": 0, "volume": 0, "paths": 0})
         row["bytes"] += max(0, size)
         row["volume"] += volume.get(path, 0)
+        row["top_paths"].append({"path": path, "volume": volume.get(path, 0),
+                                 "events": counts.get(path, 0)})
         row["paths"] += 1
         if not silences:
             undeclared_bytes += max(0, size)
@@ -777,7 +1079,18 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
     state = ("UNDECLARED" if undeclared_bytes > budget else
              "OVER_BUDGET" if over else
              "OVER_VOLUME" if over_volume else "OK")
+    for row in by_class.values():
+        row["top_paths"] = sorted(row["top_paths"], key=lambda item: -item["volume"])[:3]
+        # `volume` sums the file's allocated size on every observed event, so it is an
+        # event-weighted churn proxy, not bytes written, growth or reclaim (TealPuma #160702:
+        # two 1-byte pwrites to a 65,536-byte file read 131,072). `rewrite_bytes` is the
+        # honest name; `volume` stays as a one-release alias for existing readers.
+        row["rewrite_bytes"] = row["volume"]
     rows = sorted(by_class.values(), key=lambda item: -item["bytes"])
+    # One bounded ordering serves both held fields: the real census sees ~176k distinct
+    # paths, so sorting the whole map twice for the same bound is wasted work (TealPuma #160753).
+    depth = max(1, top_n)
+    top_held = sorted(held.items(), key=lambda item: -item[1][1])[:depth]
     result = {
         "schema_version": "omp-kit.write-census.v1",
         "window_hours": hours, "events": events, "distinct_paths": len(held),
@@ -789,10 +1102,20 @@ def census(root: Path, registry_path: Path, hours: float, top_n: int, legacy: Pa
         "undeclared_budget_bytes": budget, "over_budget": over,
         "over_volume": over_volume, "state": state,
         "classes": rows,
-        "top": [{"path": path, "bytes": max(0, size)} for path, (_when, size) in
-                sorted(held.items(), key=lambda item: -item[1][1])[:max(1, top_n)]],
-        "top_volume": [{"path": path, "bytes": total} for path, total in
-                       sorted(volume.items(), key=lambda item: -item[1])[:max(1, top_n)]],
+        # `top` rows stay exactly {path, bytes}: the chief tick validates them with a
+        # strict schema (ceo_tick.py _ST_CENSUS_TOP) that rejects an extra key, and a
+        # measured breach must not become UNKNOWN over a reporting field (TealPuma #160733).
+        "top": [{"path": path, "bytes": max(0, size)} for path, (_when, size) in top_held],
+        # Per-path event counts for the held rows live beside `top` instead of inside it.
+        "top_event_counts": {path: counts.get(path, 0) for path, (_when, size) in top_held},
+        # `bytes` in top_volume is a REWRITE PROXY: the file's size at each write, summed.
+        # `events` is what makes that legible, so a reader never has to infer it.
+        # `bytes` here is the same rewrite proxy under its honest name; `rewrite_bytes`
+        # repeats it and `bytes` stays for the one-release alias window.
+        "top_volume": [{"path": path, "bytes": total, "rewrite_bytes": total,
+                        "events": counts.get(path, 0)}
+                       for path, total in
+                       sorted(volume.items(), key=lambda item: -item[1])[:depth]],
     }
     return result
 
@@ -812,17 +1135,34 @@ def print_census(result: dict) -> None:
                   "CHURN" if row["id"] in result.get("over_volume", []) else
                   "UNDECL" if row.get("counts_as_undeclared") else "ok")
         print(f"{row['id']:<20}{(row['owner'] or 'undeclared'):<24}"
-              f"{row['bytes'] / 1e9:>8.3f}GB{row['volume'] / 1e9:>10.3f}GB{row['paths']:>8}  {budget:>6}  {status}")
+              f"{row['bytes'] / 1e9:>8.3f}GB{row.get('rewrite_bytes', row['volume']) / 1e9:>10.3f}GB"
+              f"{row['paths']:>8}  {budget:>6}  {status}")
+    for row in result["classes"]:
+        if row["id"] in result.get("over_volume", []) and row.get("top_paths"):
+            top = row["top_paths"][0]
+            print(f"churn in {row['id']}: top path is {top['volume'] / 1e9:.2f} GB by rewrite proxy "
+                  f"from {top['events']} events: {top['path']}")
     if result["undeclared_paths"]:
         print(f"UNDECLARED: {result['undeclared_paths']} path(s), {result['undeclared_bytes'] / 1e9:.3f} GB "
               f"held by paths no class claims (budget {result['undeclared_budget_bytes'] / 1e9:.1f} GB); "
               f"residual classes are labelled above and still counted here")
     print("top paths held at their last event:")
+    held_events = result.get("top_event_counts") or {}
     for item in result["top"][:10]:
-        print(f"{item['bytes'] / 1e9:>10.3f} GB held   {item['path']}")
-    print("top paths by write volume (every observed write; a rewritten file counts each time):")
+        print(f"{item['bytes'] / 1e9:>10.3f} GB held  {held_events.get(item['path'], 0):>7} events  {item['path']}")
+    print("top paths by rewrite volume (the file's size summed over every observed write, so a "
+          "rewritten file counts each time; the count is shown per path):")
     for item in result.get("top_volume", [])[:10]:
-        print(f"{item['bytes'] / 1e9:>10.3f} GB written {item['path']}")
+        print(f"{item['bytes'] / 1e9:>10.3f} GB rewritten {item.get('events', 0):>7} events  {item['path']}")
+    unlinked = result.get("unlinked") or {}
+    if unlinked.get("status") == "OK":
+        print(f"deleted-but-open: {unlinked['session_cold_bytes'] / 1e9:.3f} GB in session-cold files, "
+              f"{unlinked['other_bytes'] / 1e9:.3f} GB in other unlinked files "
+              f"(budget {unlinked['budget_bytes'] / 1e9:.1f} GB); no path can show these")
+        for row in unlinked["processes"][:8]:
+            print(f"{row['bytes'] / 1e9:>10.3f} GB  pid {row['pid']:<8}{row['kind']:<14}{row['command'][:28]}")
+    else:
+        print(f"deleted-but-open: UNAVAILABLE ({unlinked.get('reason', 'not scanned')}) - this is not zero")
     print(f"state: {result['state']}")
 
 
@@ -873,6 +1213,8 @@ def main() -> int:
     census_cmd.add_argument("--legacy", type=Path, default=None,
                             help="Directory of legacy daily TSVs; default is the state root's parent")
     census_cmd.add_argument("--top", type=int, default=15)
+    census_cmd.add_argument("--unlinked-timeout", type=float, default=20.0,
+                            help="Seconds the deleted-but-open scan may take before it reports UNAVAILABLE")
     census_cmd.add_argument("--json", action="store_true", help="Emit the census JSON instead of the table")
     status = commands.add_parser("coverage", help="Read journal bound, heartbeat and gap state")
     gates = status.add_mutually_exclusive_group()
@@ -889,6 +1231,9 @@ def main() -> int:
     if args.command == "census":
         try:
             result = census(args.state, args.registry, max(0.1, args.hours), max(1, args.top), args.legacy)
+            # UNLINKED1: a file with no name left cannot appear in any path-based row, so the
+            # deleted-but-open bucket is scanned once here and reported beside the classes.
+            result["unlinked"] = scan_unlinked(max(1.0, args.unlinked_timeout))
         except (OSError, ValueError, KeyError) as error:
             print(f"writewatch: {error}", file=sys.stderr)
             return 1
@@ -914,7 +1259,8 @@ def main() -> int:
         return 0 if shown else 1
     try:
         if args.command == "run":
-            return Session(args.state, fswatch=args.fswatch, roots=args.roots or ROOTS,
+            return Session(args.state, fswatch=args.fswatch,
+                           roots=args.roots or (ROOTS + external_roots()),
                            budget=max(0.5, args.budget), grace=max(0.05, args.grace),
                            sink_queue_bytes=args.sink_queue_bytes).run()
         run(args.state, sys.stdin.buffer)

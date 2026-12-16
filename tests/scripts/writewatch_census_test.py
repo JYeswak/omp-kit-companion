@@ -234,6 +234,27 @@ class CensusTest(unittest.TestCase):
         self.assertIn("5.000 GB", printed.getvalue())
         self.assertNotIn("0.000 GB", printed.getvalue())
 
+    def test_rewrite_proxy_carries_its_event_count(self) -> None:
+        # A rewritten file counts its whole size on every write, so the sum alone reads as
+        # bytes written and overstated a live number by an order of magnitude once. The count
+        # is what distinguishes a big file from a busy small one.
+        self._rows([(5000, "/work/busy.db"), (5000, "/work/busy.db"), (5000, "/work/busy.db")])
+        result = self._census()
+        row = next(r for r in result["top_volume"] if r["path"] == "/work/busy.db")
+        self.assertEqual(row["events"], 3)
+        self.assertEqual(row["bytes"], 15000)
+        held = next(r for r in result["top"] if r["path"] == "/work/busy.db")
+        self.assertEqual(held["bytes"], 5000, "held must stay the file size, not the sum")
+        # The chief tick validates top rows with the strict schema {path, bytes} (ceo_tick.py
+        # _ST_CENSUS_TOP, TealPuma #160733); an extra key here turns a breach into UNKNOWN.
+        self.assertEqual(set(held), {"path", "bytes"})
+        self.assertEqual(result["top_event_counts"]["/work/busy.db"], 3)
+        # The honest name sits beside the old one for one release, and both carry the proxy.
+        klass = next(r for r in result["classes"] if r["id"] == "repo-worktree")
+        self.assertEqual(klass["rewrite_bytes"], 15000)
+        self.assertEqual(klass["volume"], klass["rewrite_bytes"])
+        self.assertEqual(result["top_volume"][0]["rewrite_bytes"], 15000)
+
     def test_unsupported_registry_schema_is_refused(self) -> None:
         self.registry.write_text(json.dumps({"schema_version": "nope", "classes": []}), "utf-8")
         with self.assertRaises(ValueError):
