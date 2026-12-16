@@ -1,1 +1,0 @@
-- Reverted the ownerless quarantine TTL change (cd9b57): the independent 6knq2 fresh-mtime veto is restored because the prior-policy supersession was not approved. No installed release carried the changed rule; the source-run reaper had already deleted 99 ownerless entries before the safety stop.

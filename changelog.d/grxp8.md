@@ -1,1 +1,0 @@
-- Expired quarantine is no longer pinned by an owner whose seat can no longer be resolved: an unproven seat falls through to the existing incarnation and open-fd/user checks, while a live seat still keeps the entry. The 72 h ownerless-entry safety rule (6knq2) is unchanged.
