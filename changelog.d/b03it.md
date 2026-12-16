@@ -1,1 +1,0 @@
-- Fix: `omp-kit next` lists unpushed commits for inspection instead of recommending a direct push of the local stack to `main`.

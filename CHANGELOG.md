@@ -4,6 +4,108 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.207] - 2026-12-16
+
+### Changed
+
+- A release cut while an agent uses `omp-kit scratch` no longer ends PARTIAL. The install postcheck counted
+  the kit's own scratch registry (`state/omp-kit/scratch-roots/<64-hex>`) as a foreign operator change,
+  because the release-side live-writer class (`RELREMEDY_LIVE_WRITER`) listed six writers and not that
+  one. Any cut during normal agent activity therefore reported the kit's own write as foreign and needed
+  a hand reconcile. The class now includes exactly `scratch-roots/<64-hex>`. It stays narrow: a look-alike
+  that is not a 64-hex registry entry, a nested path under that directory, and any other foreign file are
+  still refused, and `release-local-install.test.ts` pins both the classification and those refusals.
+- Fix: the conveyor builder now admits the ovnfs backing volume before claim. `admissionGates` binds the volume holding the checkout root from the same mount observation, measures the exact parent tree, and defers with `admit:backing-disk` (or `admit:backing-unresolved` / `admit:backing-unsized`) when the backing store cannot hold it. A healthy result volume no longer overrides a full backing store.
+- Fix: `omp-kit next` lists unpushed commits for inspection instead of recommending a direct push of the local stack to `main`.
+- A pipeline whose PATH lacks `omp` no longer claims a bead. The role binary is resolved once, before any
+  side effect (`PIPELINE_OMP` when set, else the first executable `omp` on PATH); when it does not resolve to an
+  executable file, `pipeline run` and `pipeline serve` refuse `OMP_NOT_FOUND` and no bead is claimed, reserved or
+  checked out. Measured 2026-12-04 21:21Z: a chief chain run for `ompkit-y011g` under a supervised service env
+  claimed, reserved and opened a checkout, then ended `BLOCKED:spawn-failed` on ENOENT `omp`; `pipeline serve` run
+  as a service would have failed every bead that way. Spawns now use the resolved absolute path, and
+  `tests/pipeline/omp-resolve.test.ts` pins the refusal, the untouched bead, the absent tracker/kit/checkout
+  calls, and the absolute path the builder is spawned through.
+- `omp-kit scratch apply` no longer reports OK with zero rows when a scratch root cannot be read. The
+  readdir failure in `eachSessionDir` was swallowed, so the unreadable root contributed no rows and
+  `failed` stayed 0; a partial sweep was indistinguishable from a clean one while a dead directory was
+  left unreaped. Apply now names the unreadable roots in the receipt (`unreadable_roots`) and returns
+  `overall: PARTIAL` instead of `OK`, exiting 1. The cursor contract is deliberately unchanged: an
+  earlier attempt restarted the walk whenever a root was unreadable, which pinned a persistently
+  unreadable root to the first `entryBudget` rows forever and starved the rest of the pool. A guard
+  test (budget below pool size, six runs, all rows eventually judged) holds that open.
+- The scheduled `scratch-reaper` job now reports the census verdict it actually reached. `applyScratch`
+  already returned `PARTIAL` with the unreadable roots named, but the job rebuilt its own `overall` from
+  `failed > 0` alone and dropped the count, so a reader of the saved receipt saw `OK` for a partial sweep
+  at the only place the job records its result. `overall` now carries the census verdict (a failed action
+  still outranks it as `FINDINGS`) and `stats.unknown` counts the roots the run could not inspect.
+- A seat may hold up to three in-progress beads again. Claim admission refused any second claim (`SEAT_BUSY` fired at
+  `n > 0`), so a seat with one bead open could not pick up a second piece of work even when the two were disjoint;
+  the chief decision (AGENTS.md rule 9) is a limit of three enforced at claim time, with the chief tick `WIP_OVER`
+  page as the backstop rather than the only control. The limit is read from `wip_limit:` in the project's
+  `.beads/policy.yaml`, or `OMP_KIT_WIP_LIMIT`, and defaults to 3; the refusal names the beads the seat already holds.
+  `tests/cli/preflight.test.ts` now gives its fake seat the full limit so its `SEAT_BUSY` assertion still proves the
+  refusal, and the new `tests/cli/wipclaim.test.ts` covers the fourth claim, the reclaim, and the policy override.
+- A commit is no longer refused because a checkout holds an older copy of the tracker. The commit-msg bead check
+  resolved every message token against `$ROOT/.beads/beads.db` only; when that file is a snapshot cut at checkout
+  time, a bead created in the source repo afterwards did not resolve and a legitimate `Bead:` commit was refused.
+  Before refusing, the check now resolves the checkout registered source (the same `ovnfs ls` rule
+  `commit-preflight.py` uses) and retries the same bounded candidate list against that repo tracker; a token found
+  there admits the commit, and a token found nowhere is still refused, now naming both trackers. Measured on the
+  current ovnfs the checkout shares the tracker inode, so the live case does not reproduce today — the fixture is
+  where the two trackers genuinely differ, and `tests/cli/commit-bead-checkout.test.ts` pins both directions.
+- A claim release no longer fails because the tracker was slow. The guard verified a bead before parking it
+  under its 3 s exec ceiling (`FLYWHEEL_EXEC_TIMEOUT_MS`), so at ordinary fleet load — a direct `br show`
+  measured at 5.5 s — the release came back `PARTIAL_RELEASE_REFUSED: cannot verify <bead> before parking`
+  while the bead was perfectly readable, and the seat stayed claimed (one bead per seat, so it could not take
+  any other work). The release read now has its own deadline (`RELEASE_READ_TIMEOUT_MS`, 15 s), retries once,
+  and refuses by name (`RELEASE_READ_TIMEOUT`) when it still gets no answer; a definite answer — not found,
+  malformed record, non-zero exit — is never retried, so the retry cannot mask a real refusal.
+  `tests/fleet-guard/release-timeout.test.ts` pins the retry, the named timeout, that nothing is written to
+  the tracker when the read fails, and the no-retry mutant.
+- GATEMODELRATE1's native tool-attempt receipt test is no longer flaky at a 600 s window boundary. The test
+  derived its source timestamp from the wall clock (`floor(now/600s)+1s`) while unbound native attempts bucket
+  by the observed clock; when the suite crossed a boundary between the two, the unbound attempt landed in the
+  next window and the unknown bucket split (`attempted=1/observed=1` instead of `attempted=null/observed=3`).
+  `FlywheelGuardDeps` now exposes the existing `recordNativeToolAttempt({ now })` clock seam as an optional
+  `clock`, and the test freezes it inside one bucket. Denominator and the four no-fallback claims are
+  unchanged; no tolerance, default or gate relaxation.
+  The fixture now also names the single 600 s window (`toHaveLength(1)`) and asserts each of the four
+  attempts is present in it, so a split fails as a second window instead of passing by reading the newest
+  bucket of a split.
+- board: `scripts/board-findings-audit.py` counts finding-like Board messages that cite no bead, per channel, so an orphan finding is visible instead of only prose (ORPHANFINDINGS1, ompkit-ustxb)
+- `suite-lease` no longer refuses `SUITE_LEASE_OWNER_UNREADABLE` when the calling shell reports a virtual
+  `$$`. The omp bash tool's sh and bash both do, so the pre-push fresh-gate went RED on a machine where
+  nothing was wrong and every push in the fleet was refused. `suite_lease_take` now resolves the owner
+  identity it hands to `acquire` first: `$$` when it names a live process, else the nearest listed
+  ancestor, else the invoking shell. `acquire` keeps its own refusal for a genuinely dead pid, so the
+  dead-owner case still names the remedy.
+- A candidate whose parent is the current `origin/main` can be pushed again. The pre-push gate loads its
+  regexploit scanner from the **base archive** (`PYTHONPATH="$gate_scripts/scripts" python3 -B -m
+  regexploit-gate --base <base> --head <sha>`), and the scanner resolves every git call against its own
+  module root — the archive tree, which has no `.git`. So `git diff <base> <head>` there failed with
+  `Could not access '<base>'`, the scanner exited 2, and the push was refused before any judgment, even
+  though the same candidate passed `scripts/fresh-gate.sh` by hand and `git diff` worked in the checkout
+  that owned both commits. The scanner invocation now passes `GIT_DIR` (the checkout's git dir) and
+  `GIT_WORK_TREE` (the checkout), while the module still loads from the base archive so a candidate cannot
+  weaken the checker. `tests/cli/fresh-gate-base.test.ts` pins the unreadable-archive behaviour, the
+  wired behaviour, the new-branch `--head`-only form, and the wiring itself.
+- Fix: the target bead itself is excluded from the WIP held count. The real
+  `br list --assignee <actor> --status in_progress` includes an in_progress target assigned to the
+  actor, so counting it refused a reclaim of the seat's own bead at the limit — the exact case the
+  md565 pitfalls forbid. A fourth distinct bead is unaffected: it is not in the list, so it still refuses.
+- `tests/cli/wipclaim.test.ts` gains a reclaim case (3 held including the target, in_progress and assigned:
+  no `SEAT_BUSY`, with `NOT_OPEN` still present) and a close case (close at the limit carries no `SEAT_BUSY`).
+  The reclaim case fails against the parent preflight module (`NOT_OPEN` + `SEAT_BUSY`), proving it guards
+  the exemption.
+- pr: the pull-request body digest is computed against the fetched hosted base tip, not the checkout's stale origin/<base> tracking ref (PRBRANCH1, ompkit-y6j5k.2)
+- gate: the pre-push archive is staged on the local work root inside an ovnfs checkout, and its dead extracts are swept there too (OVNFSARCHIVE1, ompkit-z0ck6)
+- Fix: concurrent scratch creation and release now share one budget check. A busy lock or unreadable ledger refuses new scratch rather than granting space beyond the seat’s budget.
+
+### Fixed
+
+- `pipeline` no longer reports uncommitted builder work as saved and then destroys it: custody release, cancel, and `--new-attempt` now seal the snapshot with `ovnfs snap --wait`, confirm its exact id, checkout and tree through `ovnfs ls --json`, remove the checkout with `ovnfs rm --sticky-snapshots`, and confirm the snapshot is still listed afterwards. A snapshot that cannot be confirmed usable keeps the live checkout instead. The ledger records the sealed snapshot id and tree so `ovnfs new --from ID` reopens the work after removal.
+- The local release cutter rejects nonportable packaged configuration before signing or uploading a resumed draft. Preparing unsigned release assets no longer reconciles an existing installation or wakes the installer.
+
 ## [0.2.205] - 2026-12-16
 
 ### Changed

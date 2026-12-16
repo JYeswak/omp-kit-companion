@@ -1,2 +1,0 @@
-- gate: a checkout now exports its suite to the local work root, so mount-sensitive tests (fleet-guard 11/38) stop failing inside an ovnfs checkout (OVNFSWORK1, ompkit-z0ck6)
-- gate: the pre-push archive is staged on the local work root inside an ovnfs checkout, and its dead extracts are swept there too (OVNFSARCHIVE1, ompkit-z0ck6)
