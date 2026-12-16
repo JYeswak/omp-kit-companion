@@ -188,7 +188,9 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 	}
 	const git = value("git");
 	if (facts.git.status === "KNOWN" && (!object(git) || !Number.isSafeInteger(git.ahead) || Number(git.ahead) < 0)) reject("git");
-	if (object(git) && typeof git.ahead === "number" && git.ahead > 0) add("publish", `${git.ahead} local commits ahead of origin/main; verify gates before publishing`, facts.git.source, [`git -C ${quote(context.repo)} push origin main`]);
+	if (object(git) && typeof git.ahead === "number" && git.ahead > 0) add("publish",
+		`${git.ahead} local commits ahead of origin/main; inspect the stack and submit only an exact, owned candidate through the normal PR and land gates`,
+		facts.git.source, [`git -C ${quote(context.repo)} log --oneline origin/main..HEAD`]);
 	const acks = value("acks");
 	if (facts.acks.status === "KNOWN" && !Array.isArray(acks)) reject("acks");
 	if (Array.isArray(acks) && acks.length) add("inbox", `${acks.length} pending acknowledgements; act on each ask before acknowledging`, facts.acks.source, [`am acks pending ${quote(context.repo)} ${quote(context.agent ?? "")}`]);

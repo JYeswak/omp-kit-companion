@@ -66,10 +66,10 @@ test("all adapters absent: answered with UNKNOWN, git inspection only", async ()
 	expect(result.commands).toEqual(["git -C '/stock' status --short --branch"]);
 });
 
-test("stock git ahead recommends publishing", async () => {
+test("stock git ahead offers read-only inspection instead of publishing the local stack", async () => {
 	const result = await next({ role: "worker", repo: "/stock" }, fixtures({ git: { ahead: 3 } }));
 	expect(result.data.next_action?.why).toContain("3 local commits");
-	expect(result.commands).toEqual(["git -C '/stock' push origin main"]);
+	expect(result.commands).toEqual(["git -C '/stock' log --oneline origin/main..HEAD"]);
 });
 
 test("pending acks and owed scratch are ranked after pull work", async () => {
@@ -127,7 +127,7 @@ test("director without fleet tools returns stock git guidance", async () => {
 	const result = await next({ role: "director", repo: "/stock" }, adapters);
 	expect(result.code).toBe(0);
 	expect(result.data.actions?.map(action => action.station)).toEqual(["publish"]);
-	expect(result.commands).toEqual(["git -C '/stock' push origin main"]);
+	expect(result.commands).toEqual(["git -C '/stock' log --oneline origin/main..HEAD"]);
 });
 
 test("a ranked but native-blocked candidate cannot be recommended for claim", async () => {
