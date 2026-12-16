@@ -6,7 +6,6 @@ Cases match the bead's five acceptance filters.
 import datetime as dt
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,6 +15,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "scripts"))
 import writewatch  # noqa: E402
+from pysafe import run_bounded  # noqa: E402  (cancel-safe spawn: own process group, hard deadline)
 
 FIXED = dt.datetime(2026, 12, 16, 12, 30, tzinfo=dt.timezone.utc)
 
@@ -145,10 +145,9 @@ class RollupTest(unittest.TestCase):
                            "classes": {"agent-home-state": [1000, 1]}, "paths": {},
                            "overflow": {"paths": 0, "bytes": 0, "counts": 0}, "omitted": 0}
                 writewatch._replace_named(recorder.directory, f"rollup-{hour}.json", json.dumps(payload).encode())
-        full = subprocess.run([sys.executable, "-B", str(Path(writewatch.__file__)), "--state", str(self.root),
-                               "census", "25", "--require-clearance"], capture_output=True,
-                              stdin=subprocess.DEVNULL, timeout=60)
-        self.assertEqual(full.returncode, 0, full.stderr.decode())
+        full = run_bounded([sys.executable, "-B", str(Path(writewatch.__file__)), "--state", str(self.root),
+                            "census", "25", "--require-clearance"], timeout=60)
+        self.assertEqual(full.returncode, 0, full.text("stderr"))
         partial_root = Path(self.scratch.name) / "partial"
         partial_root.mkdir(mode=0o700)
         with self._recorder() as recorder:
@@ -160,10 +159,9 @@ class RollupTest(unittest.TestCase):
                        "classes": {"agent-home-state": [1000, 1]}, "paths": {},
                        "overflow": {"paths": 0, "bytes": 0, "counts": 0}, "omitted": 0}
             writewatch._replace_named(recorder.directory, f"rollup-{hour}.json", json.dumps(payload).encode())
-        partial = subprocess.run([sys.executable, "-B", str(Path(writewatch.__file__)), "--state", str(partial_root),
-                                  "census", "25", "--require-clearance"], capture_output=True,
-                                 stdin=subprocess.DEVNULL, timeout=60)
-        self.assertEqual(partial.returncode, 5, partial.stderr.decode())
+        partial = run_bounded([sys.executable, "-B", str(Path(writewatch.__file__)), "--state", str(partial_root),
+                               "census", "25", "--require-clearance"], timeout=60)
+        self.assertEqual(partial.returncode, 5, partial.text("stderr"))
 
     def test_failed_bucket_write_keeps_the_session_alive_and_names_the_gap(self) -> None:
         hour = FIXED - dt.timedelta(hours=1)
