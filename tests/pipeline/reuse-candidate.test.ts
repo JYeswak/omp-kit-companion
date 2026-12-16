@@ -309,6 +309,13 @@ test("a named candidate outside the paths or off main is refused", async () => {
 	await refusedWith(commitOn(h, head, "unowned", (dir) => writeFileSync(join(dir, "unowned.txt"), "not this bead\n")), /outside the bead: unowned\.txt/);
 	await refusedWith(h.parent, /already on main/);
 	await refusedWith(commitOn(h, null, "orphan", (dir) => writeFileSync(join(dir, "work.txt"), "unrelated history\n")), /shares no history/);
+	// The bead's current paths decide, not the archived ledger's: narrow the bead and its own parked head escapes.
+	const row = h.beadFile(bead);
+	const before = readFileSync(row, "utf8");
+	const narrowed = before.replace("paths: work.txt src/work.txt ", "paths: work.txt ");
+	expect(narrowed).not.toBe(before);
+	writeFileSync(row, narrowed);
+	await refusedWith(head, /outside the bead: src\/work\.txt/);
 	const unpaired = await h.run("run", { ...flagsFor(h, bead), "--new-attempt": true, "--reuse-sha": head });
 	expect(String(unpaired.data["overall"])).toContain("REFUSED");
 	expect(JSON.stringify(unpaired.errors)).toMatch(/--reuse-sha needs --new-attempt --reuse-candidate/);

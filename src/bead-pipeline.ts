@@ -5292,7 +5292,7 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 	const attempt = existing.attempt;
 	const archive = join(dirname(path), `${existing.bead}.attempt${String(attempt)}.json`);
 	if (existsSync(archive)) throw refuse(`${archive} already exists`);
-	const { status } = await readBeadFields(env, existing.bead, timeoutS);
+	const { status, paths: beadPaths } = await readBeadFields(env, existing.bead, timeoutS);
 	if (status !== "open" && status !== "blocked") throw refuse(`the bead is ${status ?? "in an unknown status"}; only open or blocked beads are rerun`);
 	const candidate = existing.shas.candidate;
 
@@ -5316,7 +5316,8 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 		const base = shared.stdout.trim();
 		if (shared.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(base)) throw reuseRefuse(`the named commit ${sha.slice(0, 12)} shares no history with main ${tip.slice(0, 12)}`);
 		if (base === sha) throw reuseRefuse(`the named commit ${sha.slice(0, 12)} is already on main`);
-		const outside = await reusePathsOutside(env, opts.repo, base, sha, opts.paths ?? existing.paths, existing.bead, timeoutS);
+		// The same path set the new attempt's ledger is built from, not the archived one an earlier attempt may have widened.
+		const outside = await reusePathsOutside(env, opts.repo, base, sha, opts.paths ?? beadPaths, existing.bead, timeoutS);
 		if (outside.length > 0) throw reuseRefuse(`the named commit touches paths outside the bead: ${outside.join(", ")}`);
 		let digest: string;
 		try {
