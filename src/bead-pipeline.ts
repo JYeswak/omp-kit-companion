@@ -34,6 +34,7 @@ import type { ParsedCommand } from "./cli.ts";
 import { admitLargeByteWork, trackedTreeBytes } from "./disk-admission.ts";
 import { PIPELINE_LAND_ENV, readBreakGlassRows } from "./land.ts";
 import type { BreakGlassRow } from "./land.ts";
+import { prCiForCommit, prPushDeadlineSeconds, type PrCiVerdict } from "./pr.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openChain, secondReviewGateProblem } from "./high-risk-review.ts";
 import type { SecondReviewChain } from "./high-risk-review.ts";
@@ -184,6 +185,8 @@ export interface PipelineLedger {
 	roles: { builder: RoleRecord; reviewer: RoleRecord; verifier: RoleRecord };
 	activeRoles: string[];
 	shas: { candidate: string | null; landed: string | null; diff: string | null };
+	/** Hosted CI evidence for the exact candidate; absent on the legacy route. */
+	prCi?: PrCiVerdict;
 	/** Private unreviewed evidence only; never used as a land candidate. */
 	parkedBuilder?: { checkout: string; sha: string; diff: string };
 	/**
@@ -1441,7 +1444,7 @@ export const CHECKOUT_NAME_MAX = 32;
  * checkouts for one bead stay distinct and `ovnfs rm` re-derives the same
  * name. ovnfs truncates longer names, which would alias roles together.
  */
-export function checkoutName(bead: string, role: "build" | "replay" | "verify" | "parent", attempt: number, serial = 0): string {
+export function checkoutName(bead: string, role: "build" | "replay" | "verify" | "parent" | "pr", attempt: number, serial = 0): string {
 	// `serial` keeps a second checkout for the same role and attempt (a replay after a re-parent) from colliding with a first one that could not be removed.
 	const base = `w1-${bead}-${role}-${attempt}${serial > 0 ? `-p${String(serial)}` : ""}`.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
 	if (base.length <= CHECKOUT_NAME_MAX) return base;
@@ -3600,7 +3603,7 @@ interface LandError {
 }
 
 /** Decode typed producer fields separately from diagnostics, which may contain arbitrary test text. */
-function landFailureOf(land: ChildRun): { text: string; refLocked: boolean } {
+function landFailureOf(land: ChildRun): { text: string; code: string | undefined; refLocked: boolean } {
 	type LandFailureEnvelope = {
 		ok?: unknown;
 		errors?: unknown;
@@ -3619,6 +3622,7 @@ function landFailureOf(land: ChildRun): { text: string; refLocked: boolean } {
 		}
 	}
 	return {
+		code: errors[0]?.code,
 		text: errors.length > 0 ? errors.map((error) => `${error.code}: ${error.message}${error.remediation === "" ? "" : ` (remediation: ${error.remediation})`}`).join(" | ")
 			: `${land.stdout}\n${land.stderr}`.trim().slice(0, 4000),
 		refLocked: parsed?.ok === false && parsed.data?.overall === "REFUSED" &&
@@ -3997,7 +4001,7 @@ function releaseLandLease(hold: LandLeaseHold): void {
  * Null when the tip is already our parent, or when the fetch cannot be read (the land loop handles that refusal).
  * A rework from the align is returned as-is; the lease is released by the caller.
  */
-async function alignLandToTip(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance }): Promise<ReparentRework | null> {
+async function alignLandToTip(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance; requireFreshReview: boolean }): Promise<ReparentRework | null> {
 	const fetched = await runGit(env, ledger.repo, ["fetch", "origin", "refs/heads/main"], timeoutS);
 	if (fetched.rc !== 0) return null;
 	const tipRead = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
@@ -4007,6 +4011,109 @@ async function alignLandToTip(ledger: PipelineLedger, env: Env, timeoutS: number
 	return reparentCandidate(ledger, env, timeoutS, ctx);
 }
 
+/** Publish only from a driver-owned, untouched checkout, never the builder's working tree. */
+async function openCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: number, persist: () => void, candidate: string): Promise<PrCiVerdict> {
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
+	const name = checkoutName(ledger.bead, "pr", ledger.attempt);
+	const refuse = (why: string): PipelineRefusal => new PipelineRefusal("BLOCKED:pr-open", `cannot open a pull request for ${candidate}: ${why}`);
+	let checkout = ledger.checkouts.find((entry) => entry.name === name);
+	if (checkout === undefined) {
+		const created = await sh([ovnfs, "new", "--name", name, "--rev", candidate], { cwd: ledger.repo, env, timeoutS });
+		const path = created.stdout.trim().split("\n").pop() ?? "";
+		if (created.rc !== 0 || !isAbsolute(path)) throw refuse(`publication checkout failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
+		checkout = { name, path, role: "pr" };
+		ledger.checkouts.push(checkout);
+		persist();
+	}
+	await awaitCheckoutVisible(ledger, env, checkout.path);
+	try {
+		const head = await runGit(env, checkout.path, ["rev-parse", "--verify", "HEAD"], timeoutS);
+		if (head.rc !== 0 || head.stdout.trim() !== candidate) throw refuse("the publication checkout does not have the exact reviewed HEAD");
+		for (const flags of [[], ["--push"]]) {
+			const args = ["remote", "get-url", ...flags, "--all", "origin"];
+			const source = await runGit(env, ledger.repo, args, timeoutS);
+			const copy = await runGit(env, checkout.path, args, timeoutS);
+			if (source.rc !== 0 || copy.rc !== 0 || source.stdout !== copy.stdout) throw refuse("the publication checkout does not have the repository's origin");
+		}
+		// A different candidate gets its own branch, never a force-push or an update that replaces another candidate's CI.
+		const slug = `${ledger.bead.slice(0, 24)}-pipeline-${candidate.slice(0, 24)}`;
+		const opened = await sh([bin(env, "PIPELINE_KIT", "omp-kit"), "pr", "open", "--bead", ledger.bead, "--slug", slug, "--reviewer", ledger.labels.reviewer, "--json"], {
+			cwd: checkout.path, env: { ...noReplaceEnv(env), AGENT_NAME: ledger.seat },
+			timeoutS: Math.max(timeoutS, prPushDeadlineSeconds() + 360),
+		});
+		if (opened.rc !== 0) throw refuse(landFailureOf(opened).text);
+		let data: { sha?: string; digest?: string; pr?: { number?: number; url?: string } } | undefined;
+		try { data = JSON.parse(opened.stdout)?.data; } catch { /* Require a bound acknowledgement below. */ }
+		const pr = data?.pr?.number;
+		if (data?.sha !== candidate || data.digest !== ledger.shas.diff || typeof pr !== "number" || !Number.isSafeInteger(pr) || pr < 1) {
+			throw refuse("pr open did not confirm the reviewed commit and diff on a numbered pull request");
+		}
+		const result: PrCiVerdict = { state: "pending", sha: candidate, pr, url: data.pr?.url ?? null, detail: "waiting for hosted checks on the opened pull request", failed: [] };
+		ledger.prCi = result;
+		persist();
+		return result;
+	} finally {
+		const removed = await sh([ovnfs, "rm", name], { cwd: ledger.repo, env, timeoutS });
+		if (removed.rc === 0) ledger.checkouts = ledger.checkouts.filter((entry) => entry !== checkout);
+	}
+}
+
+function prCiDetail(ci: PrCiVerdict): string {
+	const pr = ci.url ?? (ci.pr !== null && ci.pr > 0 ? `pull request #${String(ci.pr)}` : "pull-request CI");
+	return `${pr} for ${ci.sha}: ${ci.failed.length === 0 ? ci.detail : ci.failed.join(", ")}`;
+}
+
+function waitForPrCi(ci: PrCiVerdict): never {
+	throw new PipelineDeferral({ code: "pr-ci-pending", blocked: "BLOCKED:pr-ci-pending", detail: prCiDetail(ci), from: "LANDING" });
+}
+
+function readCandidatePrCi(repo: string, sha: string, env: Env): PrCiVerdict {
+	// The native reader takes its adapter and scope from the environment. Match the
+	// settings passed to native land even for an embedded pipeline with its own env.
+	// No await while those process-wide keys are set.
+	const keys = ["OMP_KIT_GH", "OMP_KIT_PR_CI_SCOPE"] as const;
+	const saved = keys.map((key) => process.env[key]);
+	const set = (key: string, value: string | undefined): void => {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	};
+	try {
+		keys.forEach((key) => set(key, env[key]));
+		return prCiForCommit(repo, sha);
+	} finally {
+		keys.forEach((key, index) => set(key, saved[index]));
+	}
+}
+
+async function qualifyCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: number, persist: () => void): Promise<PrCiVerdict | null> {
+	const candidate = ledger.shas.candidate ?? "";
+	let ci = readCandidatePrCi(ledger.repo, candidate, env);
+	let known = ledger.prCi?.sha === candidate ? ledger.prCi : undefined;
+	if (ci.state === "not-applicable" && known === undefined) return null;
+	const review = ledger.landReviewReady;
+	if (ledger.roles.reviewer.outcome !== "APPROVE" || ledger.roles.reviewer.candidateSha !== candidate ||
+		review?.candidate !== candidate || review.base !== ledger.parent || review.diffSha256 !== ledger.shas.diff || review.attempt !== ledger.attempt) {
+		throw new PipelineRefusal("BLOCKED:pr-review-stale", `pull-request landing needs an independent approval bound to ${candidate} on ${ledger.parent}`);
+	}
+	if (ci.state === "absent" && ci.pr === null && known?.pr == null) {
+		known = await openCandidatePr(ledger, env, timeoutS, persist, candidate);
+		ci = readCandidatePrCi(ledger.repo, candidate, env);
+	}
+	if (known?.pr != null && known.pr > 0) {
+		if (ci.pr !== null && ci.pr > 0 && ci.pr !== known.pr) {
+			throw new PipelineRefusal("BLOCKED:pr-mismatch", `pull request #${String(ci.pr)} replaced #${String(known.pr)} for ${candidate}`);
+		}
+		// GitHub's commit search can lag PR creation. Keep the acknowledgement and wait instead of reopening.
+		if (ci.state === "absent" && ci.pr === null) ci = { ...ci, state: "pending", detail: "waiting for GitHub to index the exact pull request" };
+		ci = { ...ci, pr: known.pr, url: ci.url ?? known.url };
+	}
+	ledger.prCi = ci;
+	if (ci.state === "red") throw new PipelineRefusal("PARKED:pr-ci-red", prCiDetail(ci));
+	if (ci.state === "pending") waitForPrCi(ci);
+	if (ci.state !== "green" || ci.pr === null || ci.pr < 1) throw new PipelineRefusal("BLOCKED:pr-ci-unavailable", prCiDetail(ci));
+	persist();
+	return ci;
+}
 
 /**
  * Land the candidate. Returns null once it is landed; returns the rework when
@@ -4014,7 +4121,7 @@ async function alignLandToTip(ledger: PipelineLedger, env: Env, timeoutS: number
  * be re-parented onto the new tip with its bytes unchanged, or land's fresh gate
  * went RED on it (the caller sends the bead back to a builder).
  */
-async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance; resultDir: string }): Promise<ReparentRework | null> {
+async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance; resultDir: string; persist: () => void }): Promise<ReparentRework | null> {
 	ledger.state = "LANDING";
 	let highRisk = false;
 	// GATEAPPROVE1: the commit and parent the second approval binds. Any move
@@ -4106,12 +4213,15 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			}
 		}
 	}
+	// Hosted CI waits outside the repository-wide publication lease.
+	const prCi = await qualifyCandidatePr(ledger, env, timeoutS, ctx.persist);
+	const reparentContext = { acceptance: ctx.acceptance, requireFreshReview: prCi !== null };
 	const hold = await acquireLandLease(ledger, env, timeoutS);
 	ledger.landTiming = { waitMs: hold.waitMs, qualifyMs: 0 };
 	event(ledger, `land lease acquired after ${String(hold.waitMs)}ms (${hold.waited ? "waited" : "uncontended"})`);
 	try {
 		if (hold.waited) {
-			const aligned = await alignLandToTip(ledger, env, timeoutS, ctx);
+			const aligned = await alignLandToTip(ledger, env, timeoutS, reparentContext);
 			if (aligned !== null) return aligned;
 			// The align may have re-parented in place: an approval bound to
 			// the old commit never authorizes the new one.
@@ -4145,9 +4255,12 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 						diffSha256: ledger.shas.diff ?? "", attempt: ledger.attempt, highRisk, priorRefusal: ledger.landHadRefusal === true,
 					});
 					if (observation !== null) ledger.landObservation = observation;
-					landed = envelope.data?.pushed_sha ?? envelope.data?.candidate_sha ?? "";
+					landed = envelope.data?.pushed_sha ?? (prCi === null ? envelope.data?.candidate_sha : undefined) ?? "";
 				} catch {
 					landed = "";
+				}
+				if (prCi !== null && landed !== prCi.sha) {
+					throw new PipelineRefusal("BLOCKED:pr-land-unverified", `${prCiDetail(prCi)}; land did not confirm publication of that exact commit (reported ${landed || "no pushed SHA"})`);
 				}
 				if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
 					const rev = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
@@ -4174,7 +4287,16 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 				return null;
 			}
 			ledger.landHadRefusal = true;
-			const { text: refusal, refLocked } = landFailureOf(land);
+			const { text: refusal, code, refLocked } = landFailureOf(land);
+			// Native land rechecks CI at publication; its later refusal wins over our earlier reading.
+			if (prCi !== null && (code === "LAND_PR_CI_RED" || code === "LAND_PR_CI_PENDING" || code === "LAND_PR_CI_UNAVAILABLE")) {
+				const state = code === "LAND_PR_CI_RED" ? "red" : code === "LAND_PR_CI_PENDING" ? "pending" : "unavailable";
+				const current = { ...prCi, state, detail: refusal } satisfies PrCiVerdict;
+				ledger.prCi = current;
+				if (state === "red") throw new PipelineRefusal("PARKED:pr-ci-red", prCiDetail(current));
+				if (state === "pending") waitForPrCi(current);
+				throw new PipelineRefusal("BLOCKED:pr-ci-unavailable", prCiDetail(current));
+			}
 			const upper = `${land.stdout}\n${land.stderr}`.toUpperCase();
 			// Waits that clear by themselves defer (DEFERRED:land-*) and are retried at the land alone; past PIPELINE_DEFER_MAX_TICKS they end as the old BLOCKED:land-<rc>.
 			const exhausted: PipelineState = `BLOCKED:land-${land.rc ?? "unknown"}`;
@@ -4221,7 +4343,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			// notes it sends here are the ones where that re-parent was refused — a conflict or a changed patch.
 			// Those are the same parent-moved disposition this branch already gives a NOT_TIP land: the bead goes
 			// back to a builder on the new tip, and never blocks as an unknown land rc.
-			if (/EXACT_PARENT_NOT_TIP|EXACT_PARENT_CHANGED|EXACT_PARENT_REBASE_CONFLICT|EXACT_PARENT_REBASE_CHANGED|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
+			if (code === "LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW" || /EXACT_PARENT_NOT_TIP|EXACT_PARENT_CHANGED|EXACT_PARENT_REBASE_CONFLICT|EXACT_PARENT_REBASE_CHANGED|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
 				if (/LAND_EXACT_PARENT_CHANGED/.test(upper)) {
 					const fetched = await runGit(env, ledger.repo, ["fetch", "origin", "refs/heads/main"], timeoutS);
 					const tipRead = fetched.rc === 0 ? await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS) : null;
@@ -4233,7 +4355,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 				if (reparents >= MAX_REPARENTS) {
 					throw new PipelineRefusal("BLOCKED:parent-moved", `land refused: origin/main moved again after each of ${String(MAX_REPARENTS)} re-parents; rebuild on the new tip: ${refusal}`);
 				}
-				const back = await reparentCandidate(ledger, env, timeoutS, ctx);
+				const back = await reparentCandidate(ledger, env, timeoutS, reparentContext);
 				if (back !== null) return back;
 				reparents += 1;
 				continue;
@@ -4263,7 +4385,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
  * BLOCKED:parent-moved is for the machinery failing (no checkout, fetch, tip
  * or merge), never for the change itself.
  */
-export async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance }): Promise<ReparentRework | null> {
+export async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance; requireFreshReview?: boolean }): Promise<ReparentRework | null> {
 	const blocked = (why: string): PipelineRefusal => new PipelineRefusal("BLOCKED:parent-moved", `land refused: parent moved and ${why}; rebuild on the new tip`);
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
 	const old = ledger.shas.candidate;
@@ -4289,6 +4411,7 @@ export async function reparentCandidate(ledger: PipelineLedger, env: Env, timeou
 		event(ledger, `re-parent of ${old} onto origin/main ${tip} needs a rework: ${why}`);
 		return { reworkReason: reason, tip, kind: "parent-moved" };
 	};
+	if (ctx.requireFreshReview === true) return sendBack("the new commit needs its own review and pull-request CI", null);
 	const merged = await runGit(env, checkout.path, ["merge-tree", "--write-tree", "--name-only", "--no-messages", `--merge-base=${fromParent}`, tip, old], timeoutS);
 	const mergedLines = merged.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
 	if (merged.rc === 1) return sendBack(`it conflicts with the new tip${mergedLines.length > 1 ? ` (${mergedLines.slice(1).join(", ").slice(0, 120)})` : ""}`, null);
@@ -5454,6 +5577,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			ledger.roles.builder = blankRole(ledger.labels.builder, ledger.models.builder);
 			ledger.shas.candidate = null;
 			ledger.shas.diff = null;
+			delete ledger.prCi;
 			ledger.state = "BUILDING";
 			event(ledger, `rework round ${reworks}: rebuilding as ${ledger.labels.builder}`);
 			if (fromLand) await reopenForReparentRework(env, ledger, reason, timeoutS);
@@ -5574,9 +5698,9 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 				ledger.state = "LANDING";
 				let back: ReparentRework | null;
 				try {
-					back = await landStation(ledger, env, timeoutS, { acceptance, resultDir: opts.resultDir });
+					back = await landStation(ledger, env, timeoutS, { acceptance, resultDir: opts.resultDir, persist });
 				} catch (error) {
-					if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
+					if (error instanceof PipelineRefusal && (error.code.startsWith("BLOCKED:") || error.code === "PARKED:pr-ci-red")) {
 						return finish(error.code as PipelineState, error.message);
 					}
 					throw error;
