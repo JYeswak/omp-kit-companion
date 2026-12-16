@@ -4165,6 +4165,8 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 				const run = await superviseScratchJob(argv, childEnv, capMs);
 				let status = run.status;
 				let result: CliResult;
+				// REAPERDENY1 (ompkit-axoy4): only a worker result that parsed proves the archives it made.
+				let workerReported = false;
 				if (status === "TIMEOUT" || status === "CANCELLED") {
 					result = { code: 1, data: { overall: "FINDINGS", job: job.name, status, interruptedAction: run.lastAction },
 						errors: [{ code: status, message: `The owned scratch worker ${status === "TIMEOUT" ? "exceeded its deadline" : "was cancelled"}`,
@@ -4173,6 +4175,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 				} else {
 					try {
 						result = parseServiceWorkerResult(run.stdout, run.exit, job.name);
+						workerReported = true;
 					} catch {
 						status = "FAILED";
 						result = { code: 1, data: { overall: "FINDINGS", job: job.name, status, interruptedAction: run.lastAction },
@@ -4184,7 +4187,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 				if (!keeper || keeper.pid !== process.pid || claimIncarnation(keeper) !== bodyVersion)
 					return refusal("SCRATCH_KEEPER_CHANGED", "The scratch keeper changed before its receipt could be published",
 						"The current keeper owns the job receipt; the completed worker's claims were not published.");
-				const retention = status === "COMPLETE" && result.code === 0 && retentionRoot
+				const retention = workerReported && retentionRoot
 					? scratchRetentionWrites(job, retentionRoot, createHash("sha256").update(bodyVersion).digest("hex"), result.data.ledgerRetention)
 					: null;
 				// REAPTIMEOUT1: the in-flight action survives in the receipt, so the next TIMEOUT names its cause.
