@@ -131,6 +131,20 @@ class RollupTest(unittest.TestCase):
         row = next(r for r in result["classes"] if r["id"] == "agent-home-state")
         self.assertEqual(row["bytes"], total_bytes)
 
+    def test_bucket_byte_cap_bounds_paths_while_class_total_stays_exact(self) -> None:
+        hour = FIXED - dt.timedelta(hours=1)
+        with mock.patch.object(writewatch, "ROLLUP_BUCKET_BYTES", 2048):
+            with self._recorder() as recorder:
+                for index in range(60):
+                    name = "x" * 90 + f"-{index:02d}.txt"
+                    recorder.record(self._event(Path(self.scratch.name) / name), hour)
+        name = self._buckets()[0]
+        doc = self._bucket_doc(name)
+        self.assertGreater(doc["overflow"]["paths"], 0, doc["overflow"])
+        self.assertLessEqual((self.root / name).stat().st_size, 4096, (self.root / name).stat().st_size)
+        class_total = sum(row[1] for row in doc["classes"].values())
+        self.assertEqual(class_total, 60)
+
     def test_quiet_hours_are_bucketed_and_a_missing_hour_is_a_gap(self) -> None:
         base = FIXED.replace(minute=0, second=0, microsecond=0)
         with self._recorder() as recorder:
