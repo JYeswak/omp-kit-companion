@@ -35,6 +35,7 @@ SLOTS = 8
 CHUNK = 65536
 ROLLUP_HOURS = 48          # completed hour buckets kept beside the ring
 ROLLUP_TOP_PATHS = 2000    # per-bucket path rows kept; overflow is counted, never silent
+ROLLUP_BUCKET_BYTES = 2 * 1024 * 1024  # per-bucket size bound: 2000 x 16 KiB paths would be 32 MiB
 ROLLUP_FLUSH_S = 60        # a dirty bucket is written at most this often
 MAX_RECORD = 16384
 HEARTBEAT_S = 5
@@ -254,6 +255,7 @@ class Recorder:
         self.rollup_hour: str | None = None
         self.rollup_classes: dict[str, list[int]] = {}
         self.rollup_paths: dict[str, list[int]] = {}
+        self.rollup_path_bytes = 0
         self.rollup_overflow: dict[str, int] = {"paths": 0, "bytes": 0, "counts": 0}
         self.rollup_dirty = False
         self.rollup_flushed_at = 0.0
@@ -355,6 +357,7 @@ class Recorder:
         if isinstance(paths, dict):
             self.rollup_paths = {str(k): [int(v[0]), int(v[1])] for k, v in paths.items()
                                  if isinstance(v, list) and len(v) == 2}
+        self.rollup_path_bytes = sum(len(k) + 40 for k in self.rollup_paths)
         overflow = doc.get("overflow")
         if isinstance(overflow, dict):
             self.rollup_overflow = {k: int(overflow.get(k) or 0) for k in ("paths", "bytes", "counts")}
@@ -367,6 +370,7 @@ class Recorder:
             self.rollup_hour = hour
             self.rollup_classes = {}
             self.rollup_paths = {}
+            self.rollup_path_bytes = 0
             self.rollup_overflow = {"paths": 0, "bytes": 0, "counts": 0}
             self._rollup_load()
         cid = self._rollup_class(path)
@@ -377,8 +381,10 @@ class Recorder:
         if current is not None:
             current[0] += max(0, size)
             current[1] += 1
-        elif len(self.rollup_paths) < ROLLUP_TOP_PATHS:
+        elif (len(self.rollup_paths) < ROLLUP_TOP_PATHS
+              and self.rollup_path_bytes + len(path) + 40 <= ROLLUP_BUCKET_BYTES):
             self.rollup_paths[path] = [max(0, size), 1]
+            self.rollup_path_bytes += len(path) + 40
         else:
             self.rollup_overflow["paths"] += 1
             self.rollup_overflow["bytes"] += max(0, size)
@@ -523,6 +529,7 @@ class Recorder:
         self.rollup_hour = hour
         self.rollup_classes = {}
         self.rollup_paths = {}
+        self.rollup_path_bytes = 0
         self.rollup_overflow = {"paths": 0, "bytes": 0, "counts": 0}
         self._rollup_load()
         self.rollup_dirty = True
