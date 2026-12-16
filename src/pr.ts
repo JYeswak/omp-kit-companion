@@ -55,10 +55,27 @@ function refusal(code: CliResult["code"], error: { code: string; message: string
 	return { code, data: { overall: "REFUSED", ...data }, errors: [error], verification: "UNVERIFIED" };
 }
 
+/** The base branch's tip on the hosted remote. A checkout's origin/<base> tracking ref can be stale
+ * (an ovnfs checkout is not fetched), and a merge base against that stale ref names different bytes
+ * than the pull request carries (PRBRANCH1 counterexamples #628, #633). Fetch the base branch and
+ * return the fetched tip, or null when the authoritative tip cannot be read. */
+export function hostedBaseCommit(repo: string, base: string): string | null {
+	try {
+		const fetched = kitlibRunSync(["git", "fetch", "--no-tags", "origin", `refs/heads/${base}`], { cwd: repo, deadline_s: 120, max_output_bytes: 1 << 20 });
+		if (fetched.rc !== 0 || fetched.timed_out || fetched.killed) return null;
+	} catch {
+		return null;
+	}
+	const tip = gitOut(repo, ["rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"]);
+	const oid = tip.out.trim();
+	return tip.rc === 0 && /^[0-9a-f]{40,64}$/.test(oid) ? oid : null;
+}
+
 /** sha256 over the candidate's complete binary diff against its merge base, so the pull-request body
- * names the same bytes a reviewer signs. */
-export function candidateDigest(repo: string, sha: string, base = "main"): string | null {
-	const merge = gitOut(repo, ["merge-base", `origin/${base}`, sha]);
+ * names the same bytes a reviewer signs. When baseCommit is given the merge base is computed against
+ * that commit (the hosted base tip), never the checkout's local tracking ref. */
+export function candidateDigest(repo: string, sha: string, base = "main", baseCommit?: string): string | null {
+	const merge = gitOut(repo, ["merge-base", baseCommit ?? `origin/${base}`, sha]);
 	const mergeBase = merge.out.trim();
 	if (merge.rc !== 0 || mergeBase === "") return null;
 	try {
@@ -604,14 +621,16 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	if (head.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) return refusal(2, { code: "PR_CANDIDATE_UNREADABLE", message: "HEAD is not a readable commit", remediation: "Commit your change first; nothing was pushed." });
 	const pushed = await kitlibRun(["git", "push", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: prPushDeadlineSeconds(), max_output_bytes: 1 << 20 });
 	if (pushed.rc !== 0) return refusal(2, { code: "PR_PUSH_REFUSED", message: `The candidate was not pushed to ${branch}: ${decoder.decode(pushed.stderr).trim().slice(0, 400) || `git exited ${String(pushed.rc)}`}`, remediation: "Resolve the push refusal (the branch is fast-forward-only; no force is performed here) and retry." }, { branch, sha });
-	const digest = candidateDigest(repo, sha, base);
+	// PRBRANCH1: bind the digest to the hosted base tip, not the checkout's possibly stale origin/<base>.
+	const baseCommit = hostedBaseCommit(repo, base);
+	const digest = baseCommit === null ? null : candidateDigest(repo, sha, base, baseCommit);
 	const reviewer = flag("--reviewer") ?? "none recorded";
 	const subject = gitOut(repo, ["show", "-s", "--format=%s", sha]).out.trim() || bead;
 	const body = [
 		`Bead: ${bead}`,
 		`Reviewer: ${reviewer}`,
 		`Candidate: ${sha}`,
-		`Digest: ${digest === null ? `unavailable (no merge base with origin/${base})` : digest}`,
+		`Digest: ${digest === null ? `unavailable (hosted ${base} tip unreadable, or no merge base with it)` : digest}`,
 		`Agent: ${agent ?? "unset"}`,
 		"",
 		"Hosted CI on this pull request's exact commit is the pre-land gate (J-2026-12-11-34);",
