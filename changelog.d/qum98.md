@@ -5,3 +5,6 @@
   `FlywheelGuardDeps` now exposes the existing `recordNativeToolAttempt({ now })` clock seam as an optional
   `clock`, and the test freezes it inside one bucket. Denominator and the four no-fallback claims are
   unchanged; no tolerance, default or gate relaxation.
+  The fixture now also names the single 600 s window (`toHaveLength(1)`) and asserts each of the four
+  attempts is present in it, so a split fails as a second window instead of passing by reading the newest
+  bucket of a split.

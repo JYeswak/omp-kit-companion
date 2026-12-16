@@ -612,14 +612,27 @@ test("GATEMODELRATE1: missing, replaced, and mixed-turn source evidence never fa
 		}>;
 	};
 	const counter = JSON.parse(readFileSync(join(state, "omp-kit", "native-tool-attempts.json"), "utf8")) as NativeAttemptsFile;
-	const window = counter.windows.at(-1)!;
+	// GATEMODELRATE1: the clock is frozen for the whole fixture, so all four attempts share one window. This
+	// asserts that single window by name instead of `.at(-1)`: a regression that splits the cohort across a
+	// 600 s boundary must fail here as a second window, never silently pass by reading the newest bucket of a
+	// split. (TurquoisePuma reproduced exactly that split: old window observed 2, newest attempted=1/1.)
+	expect(counter.windows).toHaveLength(1);
+	const window = counter.windows[0]!;
 	const unknownBucket = window.buckets.find(bucket => bucket.model === null && bucket.provider === null)!;
 	expect(window.coverage.status).toBe("INCOMPLETE");
 	expect(unknownBucket).toMatchObject({
 		attempted: null, own_guard_observed: 3, model: null, provider: null,
 		own_guard_refusal_rate: null, all_guard_refusal_rate: null,
 	});
+	// Per-ID: every attempt is present in this one window with its unknown attribution intact, so a
+	// dropped, duplicated or re-windowed attempt fails even if the bucket totals happened to match.
+	const seen = new Map<string, number>();
+	for (const record of window.attempts) {
+		const id = String(record.tool_call_id);
+		seen.set(id, (seen.get(id) ?? 0) + 1);
+	}
 	for (const id of ["unknown-unbound", "unknown-unpersisted", "unknown-replaced", "unknown-mixed"]) {
+		expect(seen.get(id) ?? 0).toBeGreaterThan(0);
 		const attempt = window.attempts.find(record => record.tool_call_id === id)!;
 		expect(attempt).toMatchObject({ model: null, provider: null });
 		expect(String(attempt.attribution_reason).startsWith("NATIVE_")).toBe(true);
