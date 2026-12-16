@@ -89,3 +89,10 @@ cutter	reverse	cli	GUI disassembly	radare2-binary-analysis	--version	brew instal
 omp-kit	conveyor	cli	the kit command surface	omp-kit-guide	--version	see skill omp-kit-guide
 research	learning,research	cli	triangulated research across sources	research-triad	--version	see skill research-triad
 brenner	learning,research	cli	hypothesis sessions and adversarial review	brenner	--version	see skill brenner
+fw	learning,reports	cli	transcribe audio and video	fw	--version	see skill fw
+ft	conveyor,process	cli	terminal hypervisor and robot control	ft	--version	see skill ft
+fmd	docs,reports	cli	render Markdown to HTML, PDF, EPUB and SVG	franken-markdown	--version	see skill franken-markdown
+focr	docs,reverse	cli	OCR and document extraction	focr	--version	see skill focr
+ftts	reports	cli	text-to-speech narration	ftts	--version	see skill ftts
+fsqlite	data	cli	SQLite rewrite with MVCC	frankensqlite	--version	see skill frankensqlite
+frankenmermaid	reports	cli	render Mermaid diagrams locally	architecture-diagram	--version	see skill architecture-diagram

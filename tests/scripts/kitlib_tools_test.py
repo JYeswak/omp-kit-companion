@@ -61,6 +61,8 @@ class ToolCatalogTest(unittest.TestCase):
     def test_shipped_catalog_excludes_retired_cass(self) -> None:
         names = [tool["name"] for tool in kitlib_tools.load_catalog(ROOT / "scripts" / "kitlib-tools.tsv")]
         self.assertNotIn("cass", names)
+        for name in ("fw", "ft", "fmd", "focr", "ftts", "fsqlite", "frankenmermaid"):
+            self.assertIn(name, names)
 
     def test_duplicate_and_malformed_refuse(self) -> None:
         with self.assertRaises(kitlib_tools.ToolCatalogError):
