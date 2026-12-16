@@ -112,6 +112,17 @@ class RollupTest(unittest.TestCase):
         doc = self._bucket_doc(self._buckets()[0])
         self.assertEqual(doc["overflow"]["paths"], 1, doc)
 
+    def test_unreadable_bucket_is_counted_not_fatal(self) -> None:
+        hour = FIXED - dt.timedelta(hours=1)
+        with self._recorder() as recorder:
+            recorder.record(self._event(Path(self.scratch.name) / "good.txt"), hour)
+        bad = self.root / "rollup-2026-12-16T10.json"
+        bad.write_text("{}")
+        os.chmod(bad, 0o644)
+        result = writewatch.census(self.root, writewatch.DEFAULT_REGISTRY, 6, 20)
+        self.assertEqual(result["rollup_unreadable"], 1, result["rollup_unreadable"])
+        self.assertEqual(result["rollup_hours"], 1)
+
     def test_rollup_stays_within_its_cap(self) -> None:
         with self._recorder() as recorder:
             recorder.record(self._event(Path(self.scratch.name) / "seed.txt"), FIXED - dt.timedelta(hours=1))

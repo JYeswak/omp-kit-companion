@@ -982,15 +982,19 @@ def read_rollups(root: Path, hours: float, now: float | None = None) -> dict:
                 continue
             if start + 3600 > now or start < cutoff - 3600:
                 continue
-            info = _stat(directory, name)
-            if info is None:
+            try:
+                info = _stat(directory, name)
+                if info is None:
+                    raise OSError("bucket vanished")
+                fd = _file(directory, name, os.O_RDONLY)
+                try:
+                    data = os.read(fd, min(info.st_size, 32 * 1024 * 1024))
+                finally:
+                    os.close(fd)
+            except OSError:
+                # One unreadable or foreign bucket is counted, never fatal to the whole census.
                 out["unreadable"] += 1
                 continue
-            fd = _file(directory, name, os.O_RDONLY)
-            try:
-                data = os.read(fd, min(info.st_size, 32 * 1024 * 1024))
-            finally:
-                os.close(fd)
             try:
                 doc = json.loads(data)
             except ValueError:
