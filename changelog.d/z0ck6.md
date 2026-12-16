@@ -1,0 +1,1 @@
+- gate: a checkout now exports its suite to the local work root, so mount-sensitive tests (fleet-guard 11/38) stop failing inside an ovnfs checkout (OVNFSWORK1, ompkit-z0ck6)

@@ -2031,12 +2031,16 @@ work_capable() {
 }
 work_parent() {
 	mkdir -p "$ROOT/var/agent-tmp" 2>/dev/null || true
-	if work_capable "$ROOT/var/agent-tmp"; then printf '%s\n' "$ROOT/var/agent-tmp"; return 0; fi
+	# OVNFSWORK1 (ompkit-z0ck6): an ovnfs checkout's var/agent-tmp sits on the ovnfs mount, where the
+	# scratch admission probe refuses (no exclusive rename) even though br's atomic install passes. A
+	# suite exported there fails every mount-sensitive test (extensions/fleet-guard.test.ts 11/38), so a
+	# checkout's work root always relocates to the local fallback below. A checkout's .git is a file.
+	if [ ! -f "$ROOT/.git" ] && work_capable "$ROOT/var/agent-tmp"; then printf '%s\n' "$ROOT/var/agent-tmp"; return 0; fi
 	# WORKROOTLEAK1: the fallback lives under the caller's state root, so the reaper and the gate name one canonical dir.
 	fallback=${OMP_KIT_GATE_WORK_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/omp-kit/gate-work}
 	# A new fallback is created private; an existing dir is never chmodded.
 	if (umask 077; mkdir -p "$fallback") 2>/dev/null && work_capable "$fallback"; then
-		printf 'FRESH-GATE: WORK relocated to %s: the checkout is on a filesystem without atomic no-replace (os error 45 would fail any fixture that installs a tracker)\n' "$fallback" >&2
+		printf 'FRESH-GATE: WORK relocated to %s: the checkout is on a filesystem without atomic no-replace (os error 45 would fail any fixture that installs a tracker) or is an ovnfs checkout whose mount has no exclusive rename (mount-sensitive fixtures would fail)\n' "$fallback" >&2
 		printf '%s\n' "$fallback"
 		return 0
 	fi
