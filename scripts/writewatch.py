@@ -14,6 +14,7 @@ import argparse
 from collections.abc import Iterator, Sequence
 import datetime as dt
 import fcntl
+import fnmatch
 import json
 import os
 from pathlib import Path
@@ -717,10 +718,18 @@ def _resolved(rule: str) -> str:
 
 
 def classify(path: str, classes: list) -> dict | None:
-    """First declared rule that prefixes the path wins; None means undeclared."""
+    """First declared rule that prefixes the path wins; None means undeclared.
+
+    A rule containing `*` is matched with fnmatch, so a path class like
+    `.beads/.br_history` can be declared without naming every repository.
+    """
     for entry in classes:
         for rule in entry.get("rules") or []:
-            if path.startswith(_resolved(rule)):
+            resolved = _resolved(rule)
+            if "*" in resolved:
+                if fnmatch.fnmatchcase(path, resolved):
+                    return entry
+            elif path.startswith(resolved):
                 return entry
     return None
 
