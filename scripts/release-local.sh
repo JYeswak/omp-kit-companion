@@ -169,7 +169,7 @@ done
 [ -z "$SOURCE" ] || [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]] || { echo "release-local: --source must be a full commit SHA" >&2; exit 2; }
 [ "$NEXT" = 0 ] || [ -z "$VERSION" ] || { echo "release-local: use --next or --version, not both" >&2; exit 2; }
 [ "$NEXT" = 0 ] || [ -z "$SOURCE" ] || { echo "release-local: do not combine --next with --source" >&2; exit 2; }
-if [ "$WAKE_INSTALLER" = 1 ] && { [ "$INSTALL" != 0 ] || [ "$DRY_RUN" = 1 ] || [ "$ADVANCE_ONLY" = 1 ] || [ "$CALLER_COMMIT_NEXT_VERSION" = 1 ]; }; then
+if [ "$WAKE_INSTALLER" = 1 ] && { [ "$INSTALL" != 0 ] || [ "$DRY_RUN" = 1 ] || [ "$ADVANCE_ONLY" = 1 ] || [ "$CALLER_COMMIT_NEXT_VERSION" = 1 ] || [ "$PREPARE_ONLY" = 1 ]; }; then
 	echo "release-local: --wake-installer requires --no-install on an actual publishing run" >&2
 	exit 2
 fi
@@ -182,6 +182,8 @@ fi
 if [ "$PREPARE_ONLY" = 1 ]; then
 	{ [ "$ADVANCE_ONLY" = 0 ] && [ "$RESUME_FROM_DRAFT" = 0 ] && [ "$CALLER_COMMIT_NEXT_VERSION" = 0 ] && [ "$DRY_RUN" = 0 ] && [ -n "$HANDOFF_DIR" ]; } ||
 		{ echo "release-local: --prepare-only needs --handoff DIR and cannot combine with --advance-only, --resume-from-draft, --caller-commit-next-version or --dry-run" >&2; exit 2; }
+	# Preparing an unsigned handoff must not reconcile an unrelated installed release.
+	INSTALL=0
 elif [ -n "$HANDOFF_DIR" ] && [ "$ADVANCE_ONLY" = 1 ]; then
 	echo "release-local: --handoff applies to a publishing or --prepare-only run, not --advance-only" >&2; exit 2
 fi
@@ -229,6 +231,59 @@ bounded() {
 	wait "$CHILD" || rc=$?
 	CHILD=''
 	return "$rc"
+}
+# The previous installed release supplies the oracle, not the candidate.
+# Read only config files from archives already verified against their index.
+check_packaged_config() {
+	local archive=$1
+	bounded 120 python3 -I -B -c '
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+prefix, work, archive = map(Path, sys.argv[1:])
+kit = (prefix / "bin" / "omp-kit").resolve(strict=True)
+release = kit.parents[1]
+if kit.parent.name != "bin" or release.parent != (prefix / "releases").resolve():
+    sys.exit("installed omp-kit does not resolve to a release directory")
+checker = release / "checkers" / "check-shipped-config.sh"
+with tempfile.TemporaryDirectory(prefix="packaged-config-", dir=work) as directory:
+    root = Path(directory)
+    seen = set()
+    with tarfile.open(archive, "r|gz") as members:
+        for member in members:
+            parts = member.name.split("/")
+            if parts[0] != "config" or member.isdir():
+                continue
+            if not member.isreg() or len(parts) < 2 or any(
+                not p or p in (".", "..") or any(c.isspace() for c in p) for p in parts
+            ) or member.name in seen:
+                sys.exit(f"unsafe packaged configuration member: {member.name!r}")
+            seen.add(member.name)
+            target = root.joinpath(*parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with members.extractfile(member) as src, target.open("xb") as dest:
+                shutil.copyfileobj(src, dest)
+    sys.exit(subprocess.run(["/bin/sh", checker], cwd=root).returncode)
+' "$INSTALL_PREFIX" "$WORK" "$archive" ||
+		die "packaged configuration refused for ${archive##*/}"
+}
+verify_draft_assets() {
+	local dir=$1 platform
+	(cd "$dir" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "draft SHA256SUMS check failed: the draft is not the signed bytes; retry: $resume"
+	[ "$(jq -er --arg v "$VERSION" 'select(.schema_version == 1 and .version == $v and .source_tag == ("v" + $v)) | .version' "$dir/release-index.json")" = "$VERSION" ] ||
+		die "draft release-index.json does not state $VERSION; retry: $resume"
+	for platform in "${SHIP[@]}"; do
+		bounded 120 python3 "$SRC/installer/install.py" inspect "$dir/release-index.json" "$VERSION" "$platform" >/dev/null ||
+			die "draft index refuses $platform; retry: $resume"
+		bounded 120 python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$dir/release-index.json" \
+			--platform "$platform" --archive-dir "$dir" >/dev/null ||
+			die "draft $platform archive differs from the draft index; retry: $resume"
+		check_packaged_config "$dir/omp-kit-v$VERSION-$platform.tar.gz"
+	done
 }
 # Bash's job table also covers a signal between launch and recording $!. Only
 # this batch creates background jobs while PACKAGE_PENDING is set.
@@ -965,6 +1020,7 @@ for platform in "${SHIP[@]}"; do
 		die "installer parser refuses the unsigned $platform index entry"
 	python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$WORK/unsigned/release-index.json" \
 		--platform "$platform" --archive-dir "$WORK/build/$platform" >/dev/null || die "$platform archive differs from its index entry"
+	check_packaged_config "$WORK/build/$platform/omp-kit-v$VERSION-$platform.tar.gz"
 done
 
 if [ "$PREPARE_ONLY" = 1 ]; then
@@ -1608,6 +1664,7 @@ plan="$(draft_resume_plan "$WORK/draft.json" "$checkpoint" 2>&1)" ||
 # from the checkpoint, another named by the draft but served nowhere - uploads first and refuses second, and the
 # refusal's claim that nothing was written remotely would be false. Reading a served asset is not a write, so the
 # refusal below is genuinely before the first remote write on this path.
+pre="$WORK/preflight"
 named_unheld=()
 while read -r action name; do
 	[ "$action" = skip ] || continue
@@ -1615,7 +1672,6 @@ while read -r action name; do
 	named_unheld+=("$name")
 done <<<"$plan"
 if [ "${#named_unheld[@]}" -gt 0 ]; then
-	pre="$WORK/preflight"
 	mkdir -p "$pre"
 	for name in "${named_unheld[@]}"; do
 		bounded 300 gh release download "v$VERSION" --repo "$REPO" --dir "$pre" --pattern "$name" >/dev/null 2>&1 || true
@@ -1628,6 +1684,18 @@ uploads=()
 while read -r action name; do
 	[ "$action" = upload ] && uploads+=("$name")
 done <<<"$plan"
+if [ "${#uploads[@]}" -gt 0 ]; then
+	# Before the first write, check the complete would-be draft. Reuse checkpoint and
+	# preflight downloads as-is instead of copying multi-platform archives.
+	planned="$WORK/planned-assets"
+	mkdir "$planned"
+	while read -r action name; do
+		asset="$checkpoint/$name"
+		[ -f "$asset" ] || asset="$pre/$name"
+		ln -s "$asset" "$planned/$name" || die "cannot stage draft asset $name for verification"
+	done <<<"$plan"
+	verify_draft_assets "$planned"
+fi
 for name in ${uploads[@]+"${uploads[@]}"}; do
 	bounded 1800 gh release upload "v$VERSION" "$checkpoint/$name" --repo "$REPO" ||
 		die "draft asset upload failed for $name; the checkpoint at $checkpoint holds it; retry: $resume"
@@ -1657,16 +1725,7 @@ for name in SHA256SUMS release-index.json "omp-kit-v$VERSION-darwin-arm64-none.t
 	fi
 	die "REBUILD_OR_ABORT $name: the draft names it but its bytes exist nowhere - neither served by the draft nor held by the checkpoint at $checkpoint - so no resume can complete v$VERSION. Nothing was written remotely and the tag is untouched, so the version is still re-cuttable: cut a new version instead of resuming. retry: $resume"
 done
-(cd "$DIST" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "draft SHA256SUMS check failed: the draft is not the signed bytes; retry: $resume"
-[ "$(jq -er --arg v "$VERSION" 'select(.schema_version == 1 and .version == $v and .source_tag == ("v" + $v)) | .version' "$DIST/release-index.json")" = "$VERSION" ] ||
-	die "draft release-index.json does not state $VERSION; retry: $resume"
-for platform in darwin-arm64-none linux-arm64-gnu linux-x64-gnu; do
-	bounded 120 python3 "$SRC/installer/install.py" inspect "$DIST/release-index.json" "$VERSION" "$platform" >/dev/null ||
-		die "draft index refuses $platform; retry: $resume"
-	bounded 120 python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$DIST/release-index.json" \
-		--platform "$platform" --archive-dir "$DIST" >/dev/null ||
-		die "draft $platform archive differs from the draft index; retry: $resume"
-done
+verify_draft_assets "$DIST"
 DARWIN="omp-kit-v$VERSION-darwin-arm64-none.tar.gz"
 NOTARY_ID=''
 say "resumed v$VERSION from its draft: tag -> $SOURCE, draft assets verify as the signed bytes"

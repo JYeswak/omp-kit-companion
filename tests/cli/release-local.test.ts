@@ -191,13 +191,13 @@ test("release-local runs the bundled TTSR selftest after coverage, and its remov
  fi
  exit 0`);
  	stub(join(bin, "git"), `echo called >> "${join(work, "git-called")}"; exit 1`);
- 	const attempt = async () => {
+	const attempt = async (...args: string[]) => {
  		rmSync(join(work, "git-called"), { force: true });
  		rmSync(join(work, "kit-called"), { force: true });
  		const env: Record<string, string> = {};
  		for (const [name, value] of Object.entries(process.env)) if (value !== undefined && name !== "XDG_STATE_HOME") env[name] = value;
  		const started = Date.now();
- 		const result = await run(["bash", executable, "--version", "9.9.9"], {
+		const result = await run(["bash", executable, "--version", "9.9.9", ...args], {
  			deadline_s: fixtureDeadlineS(60), cwd: ROOT,
  			env: { ...env, HOME: home, RELEASE_TEST_BIN: bin, TMPDIR: work, OMP_KIT_INSTALL_PREFIX: prefix },
  		});
@@ -219,6 +219,21 @@ test("release-local runs the bundled TTSR selftest after coverage, and its remov
  		expect(proven.gitCalled).toBe(true);
  		expect(proven.out).not.toContain("stage source");
  		expect(proven.out).not.toContain("stage build");
+		// The same reconcilable receipt is untouched when preparing, even with an explicit --install.
+		writeFileSync(pending, receipt, { mode: 0o600 });
+		const prepare = ["--prepare-only", "--handoff", join(work, "handoff")];
+		for (const flags of [prepare, [...prepare, "--install"]]) {
+			const unsigned = await attempt(...flags);
+			expect(unsigned.rc, unsigned.err).toBe(4);
+			expect(unsigned.err).toContain("git fetch origin main failed");
+			expect(unsigned.kitCalled).toBe("");
+			expect(readFileSync(pending, "utf8")).toBe(receipt);
+		}
+		const wake = await attempt(...prepare, "--no-install", "--wake-installer");
+		expect(wake.rc, wake.err).toBe(2);
+		expect(wake.err).toContain("--wake-installer requires --no-install on an actual publishing run");
+		expect(wake.kitCalled).toBe("");
+		expect(readFileSync(pending, "utf8")).toBe(receipt);
  		// Planted: the proof does not verify, so the existing RELPENDING1 refusal fires and nothing is cleared.
  		writeFileSync(pending, receipt, { mode: 0o600 });
  		writeFileSync(join(work, "reconcile-refuse"), "refuse\n");
