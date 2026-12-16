@@ -63,6 +63,7 @@ test("the shipped catalog names the installed FrankenSuite tools and not the ret
 	const names = loadToolCatalog(resolve(root, "scripts/kitlib-tools.tsv")).map(tool => tool.name);
 	expect(names).not.toContain("cass");
 	for (const name of ["fw", "ft", "fmd", "focr", "ftts", "fsqlite", "frankenmermaid"]) expect(names).toContain(name);
+	for (const name of ["git", "gh", "bun", "uv", "cargo", "rustc", "tmux", "fzf"]) expect(names).toContain(name);
 });
 
 test("catalog refuses duplicate and malformed rows instead of dropping them", () => {
