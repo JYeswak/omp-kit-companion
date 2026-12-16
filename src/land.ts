@@ -3357,6 +3357,13 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The commit ${candidate} has ${parents.length === 0 ? "no readable parent" : `${String(parents.length)} parents`}, so it does not rebase as one reviewed change`);
 	const parent = parents[0] as string;
 	if (parent === base) return { kind: "current" };
+	// The reviewed delta below is parent..candidate. Dropping its parent is safe only
+	// if fresh main already contains that parent and therefore all its prerequisites.
+	const ancestry = git(repo, ["merge-base", "--is-ancestor", parent, base]);
+	if (!ancestry.interrupted && ancestry.code === 1)
+		return failed("LAND_EXACT_PARENT_STACK_REFUSED", `The parent ${parent} of ${candidate} is not on fresh origin/main ${base}; publishing only the head would omit earlier commits.`, "Put the full reviewed change into one commit on fresh origin/main and get exact review and CI for it; nothing was created or published.");
+	if (ancestry.code !== 0 || ancestry.interrupted)
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `Ancestry of ${parent} against fresh origin/main ${base} could not be verified: ${landGitDetail(ancestry)}`);
 	const merged = git(repo, ["merge-tree", "--write-tree", "--name-only", "--no-messages", `--merge-base=${parent}`, base, candidate]);
 	const lines = merged.out.split("\n").map((line) => line.trim()).filter((line) => line !== "");
 	if (merged.code === 1) {
