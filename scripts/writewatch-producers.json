@@ -1,9 +1,15 @@
 {
   "schema_version": "omp-kit.writewatch-producers.v1",
-  "note": "Declared producer classes for the write census. Rules are ordered; the first match wins and ${HOME} is resolved at read time, so no rule names a machine. `declared: false` marks a residual class: it labels a path without claiming an owner, so the path's bytes still count against `undeclared_budget_bytes`. Without that, a `${HOME}/` catch-all would silence the undeclared verdict on every live run and the safety net would never fire. `budget_bytes` bounds bytes HELD at the last event and `volume_budget_bytes` bounds write VOLUME (every observed write, so a rewritten file counts each time); a class that rewrites one small file thousands of times trips the second and not the first. A path matching no rule is UNDECLARED and reported with its bytes. A breached budget is FLAGGED, never deleted: reclaim is the storage controller's job.",
+  "note": "Declared producer classes for the write census. Rules are ordered; the first match wins and ${HOME} is resolved at read time, so no rule names a machine. `declared: false` marks a residual class: it labels a path without claiming an owner, so the path's bytes still count against `undeclared_budget_bytes`. Without that, a `${HOME}/` catch-all would silence the undeclared verdict on every live run and the safety net would never fire. `budget_bytes` bounds bytes HELD at the last event and `volume_budget_bytes` bounds write VOLUME (every observed write, so a rewritten file counts each time); a class that rewrites one small file thousands of times trips the second and not the first. A path matching no rule is UNDECLARED and reported with its bytes. A breached budget is FLAGGED, never deleted: reclaim is the storage controller's job. A rule beginning with `*` matches the tail of the path (a filename such as xcrun_db that lives under a random per-user temp directory), not a prefix.",
   "window_hours": 24,
   "undeclared_budget_bytes": 21474836480,
   "classes": [
+    {
+      "id": "external-volume",
+      "owner": "operator (off-device storage)",
+      "lifecycle": "operator-managed backups, offloads and recovery targets; never a kit scratch location, so a scratch path here is a finding. No budget_bytes on purpose: this capacity is not the Studio floor and the operator owns the bound, so an invented number would be a claim nobody measured.",
+      "rules": ["/Volumes/"]
+    },
     {
       "id": "kit-state",
       "owner": "omp-kit",
@@ -28,6 +34,14 @@
       "rules": ["${HOME}/Developer/", "${HOME}/checkouts/"]
     },
     {
+      "id": "tern-web-logs",
+      "owner": "tern-web",
+      "lifecycle": "tool log rotated by the owning tool; a log here that is never truncated is the owning tool's defect",
+      "budget_bytes": 5368709120,
+      "volume_budget_bytes": 53687091200,
+      "rules": ["${HOME}/.config/tern-web/"]
+    },
+    {
       "id": "agent-home-state",
       "owner": "owning agent",
       "lifecycle": "declared per agent; scratch releases in the turn the work ends",
@@ -41,8 +55,7 @@
       "lifecycle": "cache; evictable by the owning tool's own prune",
       "budget_bytes": 32212254720,
       "volume_budget_bytes": 53687091200,
-      "rules": ["/opt/homebrew/var/", "${HOME}/.bun/", "${HOME}/.cargo/", "${HOME}/.cache/",
-                "${HOME}/Library/Caches/", "/Library/Caches/"]
+      "rules": ["/opt/homebrew/var/", "${HOME}/.bun/", "${HOME}/.cargo/", "${HOME}/.cache/", "${HOME}/Library/Caches/", "/Library/Caches/"]
     },
     {
       "id": "shared-space",
@@ -51,6 +64,14 @@
       "budget_bytes": 5368709120,
       "declared": false,
       "rules": ["/Users/Shared/"]
+    },
+    {
+      "id": "toolchain-temp-db",
+      "owner": "toolchain (xcrun shared sqlite DB)",
+      "lifecycle": "shared cache rewritten by every xcrun invocation; not a per-process temp file, so its presence in TMPDIR is not a leak",
+      "budget_bytes": 1073741824,
+      "volume_budget_bytes": 53687091200,
+      "rules": ["*/xcrun_db"]
     },
     {
       "id": "system-temp",
