@@ -1,5 +1,13 @@
 # kitlib tool catalog: one row per probeable tool. Tabs only. '#' starts a comment.
 name	profiles	kind	job	skill	probe	install
+git	core	cli	version control and history	git-commit-craftsman	--version	xcode-select --install
+gh	core	cli	GitHub PRs, issues and CI	gh-cli	--version	brew install gh
+bun	core,testing	cli	JavaScript runtime and test runner	typescript-best-practices	--version	brew install bun
+uv	core,build	cli	Python packages and tools	python-best-practices	--version	brew install uv
+cargo	build,testing	cli	Rust build and test	rust-best-practices	--version	see skill rust-best-practices
+rustc	build,testing	cli	Rust compiler	rust-best-practices	--version	see skill rust-best-practices
+tmux	conveyor,process	cli	terminal sessions and panes	ntm	-V	brew install tmux
+fzf	core	cli	fuzzy select	-	--version	brew install fzf
 jq	core,data,reports	cli	query and validate JSON	-	--version	brew install jq
 rg	core,search	cli	fast literal and regex search	search-tool-routing-doctrine	--version	brew install ripgrep
 ast-grep	core,review	cli	structural search and codemods	ast-parsing-engineering	--version	brew install ast-grep
