@@ -1,2 +1,1 @@
-- A commit made in an ovnfs checkout no longer needs `BOARD_URL` exported: the reservations gate reads the checkout's recorded `ovnfs.source` before it consults the ovnfs inventory, so a slow or unreachable admin socket no longer turns a legal commit into `BOARD_UNAVAILABLE`.
-- The Board reservations suite's slow cases carry a load-aware deadline instead of bun's 5 s default, so a loaded machine does not report them as failures.
+- The four remaining Board reservations cases (the planted negative, both non-loopback credential cases and the broken checkout marker) carry the same load-aware deadline as the rest of the file, so a loaded machine does not report them as failures.
