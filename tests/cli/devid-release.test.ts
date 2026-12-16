@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
 // DEVID-SIGN-V1 (docs/release-signing.md): CI attests the locally signed darwin archive only after
 // scripts/devid_release.py proves it is the qualified archive plus a code signature. These fixtures are a
@@ -253,3 +254,162 @@ test("the checked-in switch names one known darwin signing mode", () => {
 	expect(config.schema_version).toBe(1);
 	expect(["adhoc", "developer-id"]).toContain(config.darwin_signing);
 });
+
+// RELLOCK1: use the real subcommand and substitute only the macOS framework calls.
+const lockDriver = `
+import ctypes
+import runpy
+import sys
+from types import SimpleNamespace
+tool, mode, path = sys.argv[1:]
+ref = 177
+order = []
+class Call:
+    def __init__(self, fn):
+        self.fn = fn
+    def __call__(self, *args):
+        return self.fn(*args)
+def opened(value, out):
+    assert value == path.encode()
+    out._obj.value = ref
+    order.append("open")
+    return 0
+def lock(key):
+    assert key.value == ref and order == ["open"]
+    order.append("lock")
+    return -1 if mode == "lock-error" else 0
+def status(key, out):
+    assert key.value == ref and order == ["open", "lock"]
+    order.append("status")
+    if mode != "no-status":
+        out._obj.value = 7 if mode == "unlocked" else 6
+    return -1 if mode == "status-error" else 0
+def release(key):
+    assert key.value == ref
+security = SimpleNamespace(SecKeychainOpen=Call(opened), SecKeychainLock=Call(lock),
+    SecKeychainGetStatus=Call(status), SecKeychainSetUserInteractionAllowed=Call(lambda _: 0))
+ctypes.cdll.LoadLibrary = lambda name: security if name.endswith("/Security") else SimpleNamespace(CFRelease=Call(release))
+sys.path.insert(0, tool.rpartition("/")[0])
+sys.argv = [tool, "keychain-lock", "--keychain", path]
+runpy.run_path(tool, run_name="__main__")
+`;
+
+test("RELLOCK1 reports the still-unlocked keychain and accepts only proven locked status", () => {
+	const dir = caseDir();
+	const driver = write(dir, "lock-driver.py", Buffer.from(lockDriver));
+	const path = join(dir, "fixture.keychain");
+	for (const [mode, message] of [
+		["unlocked", "keychain remains unlocked"],
+		["locked", null],
+		["lock-error", "keychain lock failed"],
+		["status-error", "cannot verify keychain lock status"],
+		["no-status", "keychain remains unlocked"],
+	] as const) {
+		const result = runFixture(["python3", "-B", driver, process.env.DEVID_RELEASE ?? TOOL, mode, path], { cwd: dir, floor_s: 10 });
+		const stdout = new TextDecoder().decode(result.stdout);
+		const stderr = new TextDecoder().decode(result.stderr);
+		if (message === null) {
+			expect(result.rc, stderr).toBe(0);
+			expect(JSON.parse(stdout)).toEqual({ locked: path });
+		} else {
+			expect(stderr, mode).toContain(message);
+			expect(result.rc).toBe(4);
+			expect(stdout).toBe("");
+		}
+	}
+}, fixtureDeadlineS(40) * 1_000);
+
+function signerSlice(source: string, start: string, end: string): string {
+	const first = source.indexOf(start);
+	const last = source.indexOf(end, first + start.length);
+	if (first < 0 || last <= first) throw new Error(`RELLOCK1 signer boundary missing: ${start}`);
+	return source.slice(first, last);
+}
+
+for (const signer of ["release-local.sh", "sign-darwin-release.sh"] as const) {
+	test(`RELLOCK1 ${signer} stops before candidate execution when relock is unproven, and cleans up on TERM`, () => {
+		const dir = caseDir();
+		const source = readFileSync(join(ROOT, "scripts", signer), "utf8");
+		const local = signer === "release-local.sh";
+		const guard = local
+			? signerSlice(source, "# Cancel safety: every external step", "# EMERGENCYCUT1:")
+			: signerSlice(source, '[ -f "$KEYCHAIN" ]', 'identities=');
+		const beforeVerify = local
+			? signerSlice(source, 'say "notarized: submission $NOTARY_ID"', 'bounded 600 python3 "$SRC/scripts/devid_release.py" verify')
+			: signerSlice(source, 'say "notarized: submission', '\npython3 "$ROOT/scripts/devid_release.py" verify --qualified-archive "$CANDIDATE_DIR/$FILENAME"');
+		const remoteEffect = local
+			? signerSlice(source, 'bounded 900 git -C "$ROOT" -c push.followTags=false push --porcelain origin "$SOURCE:refs/tags/v$VERSION"', "TAG_PUSH_SECONDS=")
+			: signerSlice(source, 'gh release create "v$VERSION"', ' ;;');
+		const fixture = write(dir, "signer.sh", Buffer.from(`#!/bin/bash
+set -euo pipefail
+ROOT=$1; WORK=$2; MODE=$3; DRIVER=$4; MODULE=$5
+OUTPUT=$WORK
+TMPDIR=$OUTPUT
+export ROOT WORK TMPDIR
+KEYCHAIN="$WORK/keychain"; KEYCHAIN_PASSWORD="$WORK/unused"
+: > "$KEYCHAIN"
+NOTARY_ID=fixture
+VERSION=0.0.0; SOURCE=fixture; REPO=fixture/release; SELECTION_DIR=$WORK
+printf '{"id":"fixture"}\\n' > "$WORK/notary.json"
+say() { :; }
+die() { echo "$*" >&2; exit 4; }
+stage() { :; }
+substep() { :; }
+python3() {
+	if [ "$1" = -B ] && [ "$2" = pysafe.py ]; then
+		[ "$PWD" = "$ROOT/scripts" ] &&
+			[ "$*" = "-B pysafe.py run --timeout 60 -- python3 -B devid_release.py keychain-lock --keychain $KEYCHAIN" ] || return 87
+		shift 8
+	fi
+	[ "$#" -ge 4 ] && [ "$4" = "$KEYCHAIN" ] || return 88
+	case "$2" in
+		keychain-unlock) printf 'unlock\\n' >> "$OUTPUT/calls" ;;
+		keychain-lock)
+			printf 'lock\\n' >> "$OUTPUT/calls"
+			local status_mode=$MODE
+			[ "$MODE" != term ] || status_mode=locked
+			command python3 -B "$DRIVER" "$MODULE" "$status_mode" "$KEYCHAIN" ;;
+		*) return 89 ;;
+	esac
+}
+security() { printf 'unverified-lock\\n' >> "$OUTPUT/calls"; }
+git() {
+	[ "$*" = "-C $ROOT -c push.followTags=false push --porcelain origin fixture:refs/tags/v0.0.0" ] || return 90
+	printf 'github-write\\n' >> "$OUTPUT/calls"
+}
+gh() {
+	[ "$*" = "release create v0.0.0 --repo fixture/release --verify-tag --draft --title v0.0.0 --notes-file $SELECTION_DIR/release-notes.md" ] || return 91
+	printf 'github-write\\n' >> "$OUTPUT/calls"
+}
+timeout() { shift; "$@"; }
+export -f python3 timeout git gh
+${guard}
+${local ? "UNLOCKED=1" : ""}
+if [ "$MODE" = term ]; then kill -TERM "$$"; fi
+${beforeVerify}
+printf 'candidate-executed\\n' >> "$OUTPUT/calls"
+${remoteEffect}
+`));
+		const driver = write(dir, "lock-driver.py", Buffer.from(lockDriver));
+		for (const [mode, rc, calls] of [
+			["locked", 0, /lock\ncandidate-executed\ngithub-write\n$/],
+			["lock-error", 4, /lock\nlock\n$/],
+			["status-error", 4, /lock\nlock\n$/],
+			["unlocked", 4, /lock\nlock\n$/],
+			["no-status", 4, /lock\nlock\n$/],
+			// kitlib re-delivers TERM after cleanup; standalone exits with the shell status.
+			["term", local ? -15 : 143, /lock\n$/],
+		] as const) {
+			writeFileSync(join(dir, "calls"), "");
+			const result = runFixture(["bash", fixture, ROOT, dir, mode, driver, TOOL], { cwd: dir, floor_s: 15 });
+			const effects = readFileSync(join(dir, "calls"), "utf8");
+			expect(result.rc, `${mode}: ${new TextDecoder().decode(result.stderr)}`).toBe(rc);
+			expect(effects, mode).toMatch(calls);
+			if (mode !== "locked") {
+				expect(effects).not.toContain("candidate-executed");
+				expect(effects).not.toContain("github-write");
+			}
+			expect(effects).not.toContain("unverified-lock");
+		}
+	}, fixtureDeadlineS(50) * 1_000);
+}

@@ -387,6 +387,44 @@ def keychain_unlock(args: argparse.Namespace) -> dict[str, Any]:
     return {"unlocked": str(args.keychain)}
 
 
+def keychain_lock(args: argparse.Namespace) -> dict[str, str]:
+    """Prove the configured keychain is locked on the same native reference."""
+    import ctypes
+
+    security = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/Security.framework/Security")
+    corefoundation = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    security.SecKeychainSetUserInteractionAllowed.argtypes = [ctypes.c_bool]
+    security.SecKeychainOpen.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+    security.SecKeychainLock.argtypes = [ctypes.c_void_p]
+    security.SecKeychainGetStatus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    corefoundation.CFRelease.argtypes = [ctypes.c_void_p]
+    corefoundation.CFRelease.restype = None
+
+    status = security.SecKeychainSetUserInteractionAllowed(False)
+    if status:
+        raise Refused(f"cannot disable keychain prompts (OSStatus {status})")
+    keychain = ctypes.c_void_p()
+    status = security.SecKeychainOpen(os.fsencode(args.keychain), ctypes.byref(keychain))
+    if status or not keychain.value:
+        raise Refused(f"cannot open keychain for relock (OSStatus {status})")
+    try:
+        status = security.SecKeychainLock(keychain)
+        if status:
+            raise Refused(f"keychain lock failed (OSStatus {status})")
+        # kSecUnlockStateStatus is set when unlocked. Start with that bit set:
+        # success without a status readback must not prove the keychain locked.
+        unlock_bit = 1
+        flags = ctypes.c_uint32(unlock_bit)
+        status = security.SecKeychainGetStatus(keychain, ctypes.byref(flags))
+        if status:
+            raise Refused(f"cannot verify keychain lock status (OSStatus {status})")
+        if flags.value & unlock_bit:
+            raise Refused("keychain remains unlocked after lock")
+    finally:
+        corefoundation.CFRelease(keychain)
+    return {"locked": str(args.keychain)}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -413,9 +451,14 @@ def main(argv: list[str] | None = None) -> int:
     unlock = commands.add_parser("keychain-unlock")
     unlock.add_argument("--keychain", required=True)
     unlock.add_argument("--password-file", required=True)
+    lock = commands.add_parser("keychain-lock")
+    lock.add_argument("--keychain", required=True)
     args = parser.parse_args(argv)
     try:
-        result = {"prepare": prepare, "repack": repack, "verify": verify, "keychain-unlock": keychain_unlock}[args.command](args)
+        result = {
+            "prepare": prepare, "repack": repack, "verify": verify,
+            "keychain-unlock": keychain_unlock, "keychain-lock": keychain_lock,
+        }[args.command](args)
     except (Refused, FileExistsError, FileNotFoundError, KeyError, ValueError, UnicodeDecodeError, struct.error) as error:
         print(f"devid-release: refused: {error}", file=sys.stderr)
         return 4

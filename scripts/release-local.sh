@@ -219,7 +219,9 @@ cleanup() {
 	stage ''
 	if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2>/dev/null || true; wait "$CHILD" 2>/dev/null || true; fi
 	drain_package_children
-	if [ "$UNLOCKED" = 1 ]; then security lock-keychain "$KEYCHAIN" </dev/null || echo "release-local: WARNING: could not re-lock $KEYCHAIN" >&2; fi
+	if [ "$UNLOCKED" = 1 ]; then
+		relock_signer || echo "release-local: WARNING: signing keychain relock remains unverified" >&2
+	fi
 }
 kitlib_tmp_atexit cleanup
 # bounded SECONDS CMD...: run CMD with a deadline and no terminal stdin, interruptible by the trap.
@@ -293,6 +295,11 @@ drain_package_children() {
 	jobs=$(jobs -pr)
 	for pid in $jobs; do kitlib_signal TERM "$pid" 2>/dev/null || true; done
 	for pid in $jobs; do wait "$pid" 2>/dev/null || true; done
+}
+relock_signer() {
+	[ "$UNLOCKED" = 1 ] || return 0
+	bounded 60 python3 "$ROOT/scripts/devid_release.py" keychain-lock --keychain "$KEYCHAIN" >/dev/null || return
+	UNLOCKED=0
 }
 # EMERGENCYCUT1: the shared current-floor gate. Prints the floor JSON, keeps it in FLOOR_OUT and the draft-body line
 # that binds an emergency permit's digest in EMERGENCY_MARKER. A permit admits only a run started with --emergency-cut.
@@ -940,9 +947,10 @@ else
 
 [ -f "$KEYCHAIN" ] || die "signing keychain $KEYCHAIN not found"
 # The password is read in-process by devid_release.py and never reaches argv, stdout or a log.
+# Owe cleanup before the unlock starts, even if its child is interrupted before returning.
+UNLOCKED=1
 bounded 60 python3 "$ROOT/scripts/devid_release.py" keychain-unlock --keychain "$KEYCHAIN" --password-file "$KEYCHAIN_PASSWORD" >/dev/null ||
 	die "could not unlock $KEYCHAIN"
-UNLOCKED=1
 identities="$(bounded 60 security find-identity -v -p codesigning "$KEYCHAIN")"
 if [ -n "${OMP_KIT_DEVID_SHA1:-}" ]; then
 	SHA1="$OMP_KIT_DEVID_SHA1"
@@ -1077,14 +1085,13 @@ if [ "$NOTARY_STATUS" != Accepted ]; then
 	die "notarization ended '${NOTARY_STATUS:-no status}' (submission ${NOTARY_ID:-none})"
 fi
 say "notarized: submission $NOTARY_ID"
+relock_signer || die "could not verify signing keychain relock before candidate execution"
 bounded 600 python3 "$SRC/scripts/devid_release.py" verify --qualified-archive "$UNSIGNED_DARWIN" \
 	--qualified-index "$WORK/unsigned/release-index.json" --signed-archive "$WORK/out/$DARWIN" --version "$VERSION" \
 	--entitlements "$ENTITLEMENTS" --execute --index-out "$WORK/out/release-index.verified.json" >"$WORK/verify.json" ||
 	die "the notarized archive does not verify"
 cmp -s "$WORK/out/release-index.json" "$WORK/out/release-index.verified.json" || die "repacked and verified indexes differ"
 say "verified: $(jq -c '.signed' "$WORK/verify.json")"
-security lock-keychain "$KEYCHAIN" </dev/null || echo "release-local: WARNING: could not re-lock $KEYCHAIN" >&2
-UNLOCKED=0
 
 # ----------------------------------------------------------------------------------------------- 4. checksum
 stage checksum
