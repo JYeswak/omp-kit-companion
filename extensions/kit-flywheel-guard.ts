@@ -175,6 +175,12 @@ export interface FlywheelGuardDeps {
 	rosterPath?: string;
 	/** Directory of the bead-lint helpers; defaults to the loaded release's scripts/ (BEAD_LINT_SCRIPTS_DIR). */
 	lintScriptsDir?: string;
+	/**
+	 * Test clock seam. When set, the observed clock for native tool-attempt attribution is frozen to this
+	 * value instead of Date.now(), so a test's source timestamp and its unbound observed clock land in the
+	 * same 600 s window regardless of when the suite runs. Production leaves it unset and reads Date.now.
+	 */
+	clock?: () => number;
 }
 
 /** Per-command ceiling for `br show` and the tmux pane-key lookup. */
@@ -2954,7 +2960,7 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 				own_guard: boundAdmission ? admission.own_guard : "UNOBSERVED",
 				phase, is_error: phase === "end" && typeof event.isError === "boolean" ? event.isError : null,
 				observer_id: nativeObserver, coverage_gap: nativeMetadataGap || mixedOrigin,
-			}, { env, home });
+			}, deps.clock === undefined ? { env, home } : { env, home, now: deps.clock });
 			if (!recorded.ok) {
 				nativeMetadataGap = true;
 				ctx.ui?.notify(`kit-flywheel-guard NATIVE_TOOL_COVERAGE_UNKNOWN: ${recorded.why}; the native verdict and result stand.`, "warning");
