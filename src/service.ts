@@ -1965,11 +1965,15 @@ export function readScratchRetentionProof(stateRoot: string, startMs: number, en
 			const proof = writeSetObject(job.retention);
 			const started = typeof job.started_at === "string" ? Date.parse(job.started_at) : NaN;
 			const finished = typeof job.finished_at === "string" ? Date.parse(job.finished_at) : NaN;
+			// REAPERDENY1 (ompkit-axoy4): a worker that returned a validated result proves its own archive
+			// writes even when its run reported findings (an unreadable root makes the census PARTIAL and the
+			// exit 1). The keeper records retention only from such a result, never from a timeout or cancel.
+			const finishedRun = (job.status === "COMPLETE" || job.status === "FAILED") && Number.isSafeInteger(job.exit);
 			if (!proof || proof.writeSet !== "scratch-receipt-archive/v1" ||
 				proof.writeSet !== KNOWN_JOBS["scratch-reaper"]?.watchedWriteSet || proof.job !== "scratch-reaper" ||
 				typeof proof.incarnation !== "string" || !SHA256_HEX.test(proof.incarnation) ||
 				proof.physicalRoot !== root.physicalRoot || proof.rootIdentity !== root.rootIdentity ||
-				job.status !== "COMPLETE" || job.exit !== 0 || !Number.isFinite(started) || !Number.isFinite(finished) ||
+				!finishedRun || !Number.isFinite(started) || !Number.isFinite(finished) ||
 				started > finished || finished < startMs || finished > endMs || !isScratchArchiveList(proof.outputs) ||
 				proof.outputs.some(output => output.completedAtMs < started || output.completedAtMs > finished)) return null;
 			return { job: proof.job, writeSet: proof.writeSet, incarnation: proof.incarnation,
