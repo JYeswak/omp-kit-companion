@@ -1,1 +1,5 @@
-EXPORTPEAK1 (ompkit-h3pto.46): commit-preflight quotes the judged tree (`git write-tree`) instead of HEAD before it admits the export, so a staged addition is charged to the floor that will refuse it. The export streams `git archive | tar` instead of spooling a tarball that held tar and extracted bytes together.
+- `commit-preflight` quotes the tree git is about to archive instead of `HEAD`: the judged
+  index is written with `git write-tree`, sized from that exact tree, and the export tarball is
+  streamed straight into the extractor with both child statuses checked. A staged addition that
+  `HEAD` never saw can no longer pass the budget check and then be written, and the tar and the
+  extracted copy no longer sit on disk together.
