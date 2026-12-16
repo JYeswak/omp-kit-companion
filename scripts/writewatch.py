@@ -1260,6 +1260,8 @@ def main() -> int:
                             help="Directory of legacy daily TSVs; default is the state root's parent")
     census_cmd.add_argument("--top", type=int, default=15)
     census_cmd.add_argument("--json", action="store_true", help="Emit the census JSON instead of the table")
+    census_cmd.add_argument("--require-clearance", action="store_true",
+                            help="Exit 5 unless the read covers the requested window (clearance FULL)")
     status = commands.add_parser("coverage", help="Read journal bound, heartbeat and gap state")
     gates = status.add_mutually_exclusive_group()
     gates.add_argument("--require-bounded", action="store_true", help="Require fresh, in-budget state; reported gaps are allowed")
@@ -1282,7 +1284,10 @@ def main() -> int:
             print(json.dumps(result, separators=(",", ":")))
         else:
             print_census(result)
-        return {"OK": 0, "UNDECLARED": 3, "OVER_BUDGET": 4, "OVER_VOLUME": 4}[result["state"]]
+        rc = {"OK": 0, "UNDECLARED": 3, "OVER_BUDGET": 4, "OVER_VOLUME": 4}[result["state"]]
+        if args.require_clearance and rc == 0 and result.get("clearance") != "FULL":
+            return 5
+        return rc
     if args.command in ("top", "tail", "grep"):
         if args.command == "top":
             return bounded_top(args.hours, max(1, args.depth), args.state, args.state.parent)

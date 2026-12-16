@@ -6,6 +6,7 @@ Cases match the bead's five acceptance filters.
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -133,6 +134,34 @@ class RollupTest(unittest.TestCase):
         self.assertEqual(result["events"], 48)
         row = next(r for r in result["classes"] if r["id"] == "agent-home-state")
         self.assertEqual(row["bytes"], total_bytes)
+
+    def test_require_clearance_gate_returns_5_on_a_partial_window(self) -> None:
+        real_now = dt.datetime.now(dt.timezone.utc).replace(minute=0, second=0, microsecond=0)
+        first = real_now - dt.timedelta(hours=24)
+        with self._recorder() as recorder:
+            for index in range(24):
+                hour = (first + dt.timedelta(hours=index)).strftime("%Y-%m-%dT%H")
+                payload = {"schema_version": "omp-kit.writewatch-rollup.v1", "hour": hour,
+                           "classes": {"agent-home-state": [1000, 1]}, "paths": {},
+                           "overflow": {"paths": 0, "bytes": 0, "counts": 0}, "omitted": 0}
+                writewatch._replace_named(recorder.directory, f"rollup-{hour}.json", json.dumps(payload).encode())
+        full = subprocess.run([sys.executable, "-B", str(Path(writewatch.__file__)), "--state", str(self.root),
+                               "census", "25", "--require-clearance"], capture_output=True)
+        self.assertEqual(full.returncode, 0, full.stderr.decode())
+        partial_root = Path(self.scratch.name) / "partial"
+        partial_root.mkdir(mode=0o700)
+        with self._recorder() as recorder:
+            pass
+        partial_root = Path(self.scratch.name) / "partial"
+        with writewatch.Recorder(partial_root) as recorder:
+            hour = first.strftime("%Y-%m-%dT%H")
+            payload = {"schema_version": "omp-kit.writewatch-rollup.v1", "hour": hour,
+                       "classes": {"agent-home-state": [1000, 1]}, "paths": {},
+                       "overflow": {"paths": 0, "bytes": 0, "counts": 0}, "omitted": 0}
+            writewatch._replace_named(recorder.directory, f"rollup-{hour}.json", json.dumps(payload).encode())
+        partial = subprocess.run([sys.executable, "-B", str(Path(writewatch.__file__)), "--state", str(partial_root),
+                                  "census", "25", "--require-clearance"], capture_output=True)
+        self.assertEqual(partial.returncode, 5, partial.stderr.decode())
 
     def test_failed_bucket_write_keeps_the_session_alive_and_names_the_gap(self) -> None:
         hour = FIXED - dt.timedelta(hours=1)
