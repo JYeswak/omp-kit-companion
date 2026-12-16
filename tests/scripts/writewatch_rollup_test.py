@@ -146,7 +146,8 @@ class RollupTest(unittest.TestCase):
                            "overflow": {"paths": 0, "bytes": 0, "counts": 0}, "omitted": 0}
                 writewatch._replace_named(recorder.directory, f"rollup-{hour}.json", json.dumps(payload).encode())
         full = subprocess.run([sys.executable, "-B", str(Path(writewatch.__file__)), "--state", str(self.root),
-                               "census", "25", "--require-clearance"], capture_output=True)
+                               "census", "25", "--require-clearance"], capture_output=True,
+                              stdin=subprocess.DEVNULL, timeout=60)
         self.assertEqual(full.returncode, 0, full.stderr.decode())
         partial_root = Path(self.scratch.name) / "partial"
         partial_root.mkdir(mode=0o700)
@@ -160,7 +161,8 @@ class RollupTest(unittest.TestCase):
                        "overflow": {"paths": 0, "bytes": 0, "counts": 0}, "omitted": 0}
             writewatch._replace_named(recorder.directory, f"rollup-{hour}.json", json.dumps(payload).encode())
         partial = subprocess.run([sys.executable, "-B", str(Path(writewatch.__file__)), "--state", str(partial_root),
-                                  "census", "25", "--require-clearance"], capture_output=True)
+                                  "census", "25", "--require-clearance"], capture_output=True,
+                                 stdin=subprocess.DEVNULL, timeout=60)
         self.assertEqual(partial.returncode, 5, partial.stderr.decode())
 
     def test_failed_bucket_write_keeps_the_session_alive_and_names_the_gap(self) -> None:
