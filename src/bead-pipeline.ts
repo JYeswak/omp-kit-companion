@@ -4081,9 +4081,12 @@ function waitForPrCi(ci: PrCiVerdict): never {
 export const PR_CI_WAIT_DEFAULT_S = 1800;
 export const PR_CI_POLL_DEFAULT_S = 30;
 
+/** Only an explicit number turns the wait down; an empty or mistyped value keeps the default rather than silently disabling it. */
 export function prCiWaitSeconds(env: Env): number {
-	const raw = Number(env["PIPELINE_PR_CI_WAIT_S"] ?? PR_CI_WAIT_DEFAULT_S);
-	return Number.isFinite(raw) && raw > 0 ? raw : 0;
+	const text = (env["PIPELINE_PR_CI_WAIT_S"] ?? "").trim();
+	const raw = text === "" ? PR_CI_WAIT_DEFAULT_S : Number(text);
+	if (!Number.isFinite(raw)) return PR_CI_WAIT_DEFAULT_S;
+	return raw > 0 ? raw : 0;
 }
 
 export function prCiPollSeconds(env: Env): number {
@@ -4143,7 +4146,8 @@ async function qualifyCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: nu
 	ledger.prCi = ci;
 	if (ci.state === "red") throw new PipelineRefusal("PARKED:pr-ci-red", prCiDetail(ci));
 	if (ci.state === "pending") {
-		const waitS = prCiWaitSeconds(env);
+		// A pending read with no pull request (a declared workflow missing on main) cannot settle by waiting.
+		const waitS = ci.pr === null && (known?.pr == null || known.pr <= 0) ? 0 : prCiWaitSeconds(env);
 		if (waitS > 0) {
 			const pollMs = prCiPollSeconds(env) * 1000;
 			const deadline = Date.now() + waitS * 1000;

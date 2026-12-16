@@ -232,6 +232,9 @@ test("pull-request CI waits 1800 s by default, re-reading every 30 s, and 0 turn
 	expect(prCiWaitSeconds({})).toBe(1800);
 	expect(prCiPollSeconds({})).toBe(30);
 	expect(prCiWaitSeconds({ PIPELINE_PR_CI_WAIT_S: "0" })).toBe(0);
+	expect(prCiWaitSeconds({ PIPELINE_PR_CI_WAIT_S: "" })).toBe(1800);
+	expect(prCiWaitSeconds({ PIPELINE_PR_CI_WAIT_S: "1800s" })).toBe(1800);
+	expect(prCiWaitSeconds({ PIPELINE_PR_CI_WAIT_S: "90" })).toBe(90);
 	expect(prCiPollSeconds({ PIPELINE_PR_CI_POLL_S: "0" })).toBe(30);
 	expect(prCiPollSeconds({ PIPELINE_PR_CI_POLL_S: "junk" })).toBe(30);
 });
