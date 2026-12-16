@@ -6210,9 +6210,10 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	}
 	const pool = priorityRoot === undefined ? candidates : candidates.filter(row => row.root === priorityRoot);
 	const poolCursor = priorityRoot === undefined ? cursor : rootScans[priorityRoot]!.cursor;
-	// SCRATCHPARTIAL1: a partial census cannot trust its saved position, so an unreadable root restarts the walk
-	// instead of letting the cursor skip a readable root's rows.
-	const start = poolCursor === null || unreadableRoots.size > 0 ? 0 : pool.findIndex(row => row.dir > poolCursor);
+	// SCRATCHPARTIAL1: the cursor is honoured even when a root is unreadable. Forcing the walk back to 0 pinned a
+	// persistently unreadable root to the first entryBudget rows forever, starving the rest of the pool - a worse
+	// version of the bug. The partial status is reported instead; the cursor contract is untouched.
+	const start = poolCursor === null ? 0 : pool.findIndex(row => row.dir > poolCursor);
 	const slice = (start < 0 ? [] : pool.slice(start, start + Math.max(0, budget)));
 	const pastDeadline = (): boolean => deps.deadlineMs !== undefined && Date.now() >= deps.deadlineMs;
 	// SCRATCHSTARVE1: judging spends at most half of what is left; acting on what it judged has its own lsof budget.
