@@ -179,6 +179,17 @@ export interface FlywheelGuardDeps {
 
 /** Per-command ceiling for `br show` and the tmux pane-key lookup. */
 export const FLYWHEEL_EXEC_TIMEOUT_MS = 3000;
+
+/**
+ * RELTIMEOUT1 (ompkit-oy36d): releasing a live claim verifies the bead first, and that read is the one
+ * write that must not fail for lack of a tracker answer. Under ordinary fleet load a plain `br show` was
+ * measured at 5.5 s while this guard's read ceiling was FLYWHEEL_EXEC_TIMEOUT_MS (3 s), so the release was
+ * refused as "cannot verify <bead> before parking" although the bead was perfectly readable. The release
+ * read therefore gets its own deadline, one retry, and a refusal that names the timeout.
+ */
+export const RELEASE_READ_TIMEOUT_MS = 15000;
+export const RELEASE_READ_ATTEMPTS = 2;
+export const RELEASE_READ_TIMEOUT = "RELEASE_READ_TIMEOUT";
 const SELF_REPLAY_GATE = "SELFREPLAYGATE1";
 export const COMPACTION_REREAD = "COMPACTION_REREAD";
 export const SELF_CLOSE_REFUSED = "SELF_CLOSE_REFUSED";
@@ -1319,7 +1330,7 @@ export async function paneIdentities(exec: FlywheelExec, env: Record<string, str
 	return names;
 }
 
-export type BeadState = { ok: true; id: string; status: string; assignee: string | null; updatedAt: string | null; /** SELFREPLAYGATE1: the acceptance text, read for the in_review hand-over only. */ acceptance?: string } | { ok: false; why: string };
+export type BeadState = { ok: true; id: string; status: string; assignee: string | null; updatedAt: string | null; /** SELFREPLAYGATE1: the acceptance text, read for the in_review hand-over only. */ acceptance?: string } | { ok: false; why: string; /** RELTIMEOUT1: the read was killed at its deadline, which is retryable and not a refusal of the bead. */ timedOut?: boolean };
 type BeadStateWithAuthorship = BeadState & {
 	authorship?: { known: boolean; createdBy: string | null; doneAuthors: string[]; comments: { author: string; text: string; createdAt: number }[]; acceptance: string | null };
 };
@@ -1331,11 +1342,11 @@ function isDoneFirstComment(text: string): boolean {
 	return boundary === undefined || boundary === ":" || boundary.trim() === "";
 }
 
-export async function readBeadState(exec: FlywheelExec, request: Pick<TrackerRequest, "bin" | "cwd" | "db" | "operation">, id: string): Promise<BeadStateWithAuthorship> {
+export async function readBeadState(exec: FlywheelExec, request: Pick<TrackerRequest, "bin" | "cwd" | "db" | "operation">, id: string, timeoutMs: number = FLYWHEEL_EXEC_TIMEOUT_MS): Promise<BeadStateWithAuthorship> {
 	const args = ["show", id, "--json", "--no-auto-import", "--no-auto-flush", ...(request.db ? ["--db", request.db] : [])];
 	let result: FlywheelExecResult;
 	try {
-		result = await exec(request.bin, args, { cwd: request.cwd, timeout: FLYWHEEL_EXEC_TIMEOUT_MS });
+		result = await exec(request.bin, args, { cwd: request.cwd, timeout: timeoutMs });
 	} catch (error) {
 		return { ok: false, why: `\`${request.bin} show ${id}\` could not run (${error instanceof Error ? error.message : String(error)})` };
 	}
@@ -1347,7 +1358,7 @@ export async function readBeadState(exec: FlywheelExec, request: Pick<TrackerReq
 			if (typeof message === "string") detail = message.slice(0, 200);
 		} catch { /* not br's error envelope */ }
 		if (!detail) detail = (result.stderr ?? "").trim().split("\n").at(-1)?.slice(0, 200) ?? "";
-		return { ok: false, why: `\`${request.bin} show ${id}\` exited ${result.killed ? "after timeout" : result.code}${detail ? `: ${detail}` : ""}` };
+		return { ok: false, why: `\`${request.bin} show ${id}\` exited ${result.killed ? `after timeout (${timeoutMs} ms)` : result.code}${detail ? `: ${detail}` : ""}`, ...(result.killed ? { timedOut: true } : {}) };
 	}
 	try {
 		const parsed: unknown = JSON.parse(result.stdout);
@@ -1911,6 +1922,25 @@ function releaseNotice(request: TrackerRequest, detail: string): FlywheelToolCal
 }
 
 /**
+ * RELTIMEOUT1: the release read retries once at RELEASE_READ_TIMEOUT_MS, and a read that still times out
+ * is named RELEASE_READ_TIMEOUT rather than being reported as an unverifiable bead. A definite answer
+ * (not found, malformed record, exit code) is never retried: only a killed read is retryable.
+ */
+export async function readBeadStateForRelease(exec: FlywheelExec, request: Pick<TrackerRequest, "bin" | "cwd" | "db" | "operation">, id: string): Promise<BeadStateWithAuthorship> {
+	let last: BeadStateWithAuthorship | undefined;
+	for (let attempt = 1; attempt <= RELEASE_READ_ATTEMPTS; attempt += 1) {
+		last = await readBeadState(exec, request, id, RELEASE_READ_TIMEOUT_MS);
+		if (last.ok || last.timedOut !== true) return last;
+	}
+	const lastWhy = last !== undefined && !last.ok ? last.why : "no attempt";
+	return {
+		ok: false,
+		why: `${RELEASE_READ_TIMEOUT}: ${id} did not answer within ${RELEASE_READ_TIMEOUT_MS} ms on each of ${RELEASE_READ_ATTEMPTS} attempts (last: ${lastWhy})`,
+		timedOut: true,
+	};
+}
+
+/**
  * DRAIN1 (ompkit-kdbz.1.1) atomic parking: releasing a live held claim
  * (in_progress/rework with an assignee) should write OPEN plus a cleared
  * assignee under the seen revision in one call, by the holder. A bare
@@ -1924,7 +1954,7 @@ async function checkRelease(request: TrackerRequest, deps: TrackerMutationDeps):
 	if (request.ids.length === 0) return refuseRelease(request, "name an explicit bead id; a last-touched release cannot be verified as atomic.");
 	const actor = (request.actor ?? deps.env.BR_ACTOR)?.trim() || null;
 	for (const id of request.ids) {
-		const found = await readBeadState(deps.exec, request, id);
+		const found = await readBeadStateForRelease(deps.exec, request, id);
 		if (!found.ok) return refuseRelease(request, `cannot verify ${id} before parking: ${found.why}.`);
 		const live = (found.status === "in_progress" || found.status === "rework") && found.assignee !== null;
 		if (!live) continue;
