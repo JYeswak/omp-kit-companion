@@ -833,6 +833,38 @@ test("SKILLMINEGIT1-cursor: a cluster completes across monthly runs", async () =
 	expect(readSkillMineStatus(f.stateDir).git?.repos_detail[f.gitA]?.months_mined).toEqual(["2026-10"]);
 });
 
+test("SKILLMINEGIT-OPENMONTH sees later repairs before and after the month rolls over", async () => {
+	const f = makeGitFixture("skill-mine-open-month", "cursor");
+	const env = gitEnvFor(f);
+	const opts: SkillMineOptions = { ...f.options, projects: [f.gitA], sources: ["git"], since: "2026-11-01T00:00:00Z" };
+	const first = await runSkillMine(opts);
+	expect(first.coverage.git.chains_seen).toBe(1);
+	expect(first.coverage.git.months_mined).toEqual(["2026-11"]);
+	const unchanged = await runSkillMine(opts);
+	expect(unchanged.coverage.git.commits_seen).toBe(0);
+	expect(unchanged.coverage.git.chains_seen).toBe(1);
+	// Upgrade from a shipped cursor that had already sealed November.
+	const cursorPath = join(f.stateDir, "skill-mine", "git-cursors.json");
+	const legacy = JSON.parse(readFileSync(cursorPath, "utf8")) as { repos: Record<string, { months_mined: string[]; open_month?: unknown }> };
+	for (const repo of Object.values(legacy.repos)) {
+		repo.months_mined = ["2026-11"];
+		delete repo.open_month;
+	}
+	put(cursorPath, JSON.stringify(legacy));
+	const repair = (letter: string, day: number) => {
+		gitCommit(f.gitA, env, { "svc/dock.ts": `${letter} v1\n` }, `break dock pump ${letter}`, `2026-11-${day}T12:00:00Z`);
+		gitCommit(f.gitA, env, { "svc/dock.ts": `${letter} v2\n` }, `fix(dock): pump ${letter} guard`, `2026-11-${day + 1}T12:00:00Z`, `Fixes ${gitHead(f.gitA, env)}.`);
+	};
+	repair("d", 11);
+	const later = await runSkillMine({ ...opts, now: Date.parse("2026-11-13T00:00:00Z") });
+	expect(later.coverage.git.chains_seen).toBe(2);
+	repair("e", 28);
+	const rollover = await runSkillMine({ ...opts, now: Date.parse("2026-12-02T00:00:00Z") });
+	expect(rollover.coverage.git.chains_seen).toBe(3);
+	expect(gitCandidatesOf(rollover).map(candidate => [candidate.workflow, candidate.occurrences]))
+		.toEqual([["git-recurrence-svc-dock-ts", 3]]);
+});
+
 function makeSplitFixture(label: string): GitFixture {
 	const f = makeFixture(label);
 	const env = gitEnvFor(f);
