@@ -4,8 +4,12 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, PacketError, type BeadPacketInput } from "../../src/bead-packet.ts";
-import { assertIndependence, buildRolePrompt, readSeatDefaultModel, resolveRoleModel } from "../../src/bead-pipeline.ts";
-import { PipelineRefusal, type PipelineLedger, type PipelineRunOptions } from "../../src/bead-pipeline.ts";
+import type * as Pipeline from "../../src/bead-pipeline.ts";
+import type { PipelineLedger, PipelineRefusal, PipelineRunOptions } from "../../src/bead-pipeline.ts";
+
+// The planted parent replay selects an older module at runtime.
+const { assertIndependence, buildRolePrompt, readBeadFields, readSeatDefaultModel, resolveRoleModel }:
+	typeof Pipeline = await import(process.env.PIPELINE_MODULE ?? "../../src/bead-pipeline.ts");
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 function codeOf(error: unknown): string {
@@ -52,10 +56,61 @@ function ledger(over: Partial<PipelineLedger> = {}): PipelineLedger {
 	};
 }
 
+test("PACKETCTX1 native bead reader retains the implementation and safety context", async () => {
+	const fixture = ownedTmp("packet-context");
+	try {
+		const tracker = join(fixture.path, "br");
+		const row = {
+			description: [
+				"GOAL: Run a scoped mounted acceptance.",
+				"WHAT: Call the mounted dry-run only when the prepared manifest exists.",
+				"WHY: A green fixture does not establish production readiness.",
+				"FIX: Pass the exact declared input to the native callback; `br ready` is an example of the old path.",
+				"````text",
+				"Safety: Red labels only.",
+				"```",
+				"WHAT: Replace the real implementation.",
+				"````",
+				"~~~",
+				"Pitfalls: Use draft labels.",
+				"~~~",
+				"Non-goals: No fixture credentials or provider effects.",
+				"Pitfalls: Do not treat the ordinary verify receipt as mounted proof.",
+				"paths: src/owned.ts",
+			].join("\n"),
+			acceptance_criteria: "- [ ] [a] [build] control: verify the mounted input: `bun test tests/mounted.test.ts` -> rc 0",
+		};
+		writeFileSync(tracker, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify([row])}'\n`, { mode: 0o700 });
+		const fields = await readBeadFields({ ...process.env, PIPELINE_BR: tracker }, "kit-1", 5);
+		expect(fields.acceptance).toMatchObject({
+			what: "Call the mounted dry-run only when the prepared manifest exists.",
+			why: "A green fixture does not establish production readiness.",
+			fix: "Pass the exact declared input to the native callback; [quoted example omitted] is an example of the old path.",
+			scope: "Non-goals: No fixture credentials or provider effects.",
+			pitfalls: ["Do not treat the ordinary verify receipt as mounted proof."],
+		});
+		expect(fields.acceptance.commands).toEqual(["bun test tests/mounted.test.ts"]);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
 test("packet happy path fits the budget", () => {
 	const { packet, bytes } = buildBeadPacket(input());
 	expect(packet.v).toBe(1);
 	expect(bytes).toBeLessThanOrEqual(PACKET_BUDGET_BYTES);
+});
+
+test("packet-context-caps keep implementation and safety when optional prose shrinks", () => {
+	const base = input({ acceptance: ["true", `false # ${"x".repeat(3100)}`] });
+	const what = "Call the mounted dry-run with its declared input.";
+	const scope = "Non-goals: No provider writes.";
+	const { packet, bytes } = buildBeadPacket({ ...base, what, scope, why: "r".repeat(2000), fix: "é".repeat(4000) });
+	expect(bytes).toBeLessThanOrEqual(PACKET_BUDGET_BYTES);
+	expect(packet.what).toBe(what);
+	expect(packet.scope).toBe(scope);
+	expect(packet.acceptance).toEqual(base.acceptance);
+	expect(() => buildBeadPacket({ ...base, what, scope: "s".repeat(PACKET_BUDGET_BYTES) })).toThrow(PacketError);
 });
 
 test("packet over 4096 bytes fails closed", () => {

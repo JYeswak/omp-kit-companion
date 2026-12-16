@@ -28,8 +28,8 @@ import { machineBounds } from "./kitlib/machine.ts";
 import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { commandOf, expectedOf, judge, parseBoxes, replayExpectation, unreplayableReason } from "./verify.ts";
-import { buildBeadPacket, PACKET_BUDGET_BYTES, PacketError } from "./bead-packet.ts";
-import type { BeadPacketInput, PacketRole } from "./bead-packet.ts";
+import { buildBeadPacket, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError } from "./bead-packet.ts";
+import type { BeadPacketInput, PacketContext, PacketRole } from "./bead-packet.ts";
 import type { ParsedCommand } from "./cli.ts";
 import { admitLargeByteWork, trackedTreeBytes } from "./disk-admission.ts";
 import { PIPELINE_LAND_ENV, readBreakGlassRows } from "./land.ts";
@@ -2366,6 +2366,7 @@ function builderPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, 
 		plantedFailure: acceptance.plantedFailure,
 		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead, ledger.fragmentKept !== false)}${plantedNote(acceptance)}; red-green: the control command must not meet its stated outcome at the parent commit, only with your change; evidence: every acceptance box you finish must be RUN and its command with its rc recorded in commands[] before you submit DONE - a submit whose commands[] carries no executed command naming a changed path or the test runner is what rework is made of${rework}`,
 		pitfalls: acceptance.pitfalls,
+		what: acceptance.what, why: acceptance.why, fix: acceptance.fix, scope: acceptance.scope,
 		output: { resultFile: roleResultFile(resultDir, ledger.bead, "builder"), candidateSha: "" },
 	};
 }
@@ -2644,7 +2645,7 @@ export interface AcceptanceBox {
 	body?: string;
 }
 
-export interface BeadAcceptance {
+export interface BeadAcceptance extends PacketContext {
 	commands: string[];
 	passingControl: string;
 	plantedFailure: string;
@@ -2961,7 +2962,8 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 	const acceptanceText = asText(row["acceptance_criteria"]);
 	const { boxes, live, unreplayable } = parseAcceptanceBoxes(acceptanceText);
 	const liveParsed = parseLiveBoxes(acceptanceText);
-	const paths = parseDeclaredPaths(asText(row["description"]), row["labels"]);
+	const description = asText(row["description"]);
+	const paths = parseDeclaredPaths(description, row["labels"]);
 	const rawAssignee = row["assignee"];
 	const assignee = typeof rawAssignee === "string" && rawAssignee.trim() !== "" ? rawAssignee.trim() : null;
 	const rawStatus = row["status"];
@@ -2973,7 +2975,7 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 	const passingControl = env["PIPELINE_PASSING_CONTROL"] ?? control?.cmd ?? boxes[0]?.cmd ?? "";
 	const plantedFailure = env["PIPELINE_PLANTED_FAILURE"] ?? planted?.cmd ?? "";
 	return {
-		acceptance: { commands: boxes.map((box) => box.cmd), passingControl, plantedFailure, pitfalls: [], boxes },
+		acceptance: { commands: boxes.map((box) => box.cmd), passingControl, plantedFailure, ...packetContextFromDescription(description), boxes },
 		paths,
 		live,
 		unreplayable,
