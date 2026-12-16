@@ -475,6 +475,7 @@ test("GATEMODELRATE1: native lifecycle deduplicates verdicts, starts, ends, and 
 
 	type NativeAttemptsFile = {
 		windows: Array<{
+			start: string;
 			coverage: { status: string; reasons: string[] };
 			attempts: Array<Record<string, unknown>>;
 			buckets: Array<Record<string, unknown>>;
@@ -559,8 +560,14 @@ test("GATEMODELRATE1: missing, replaced, and mixed-turn source evidence never fa
 		getEntry: (id: string) => entries.get(id),
 		getEntries: () => [...entries.values()],
 	};
+	// GATEMODELRATE1 boundary defect: the source timestamp came from the live wall clock (floor(now/600s)+1s)
+	// while unbound calls bucket by the observed clock. When the suite crossed a 600 s boundary between the
+	// two, the unbound attempt landed in the next window and the unknown bucket split (attempted=1/observed=1
+	// instead of null/3). Freeze the input clock through the guard's clock seam so both clocks share one bucket.
+	const frozenNow = Date.UTC(2026, 0, 2, 3, 10, 0);
 	const h = await createFlywheelHost(base, {
 		env: { XDG_STATE_HOME: state, OMP_MODEL: "registration-default" },
+		clock: () => frozenNow,
 	});
 	const cases = [
 		{ id: "unknown-unbound", scenario: "unbound" },
@@ -568,7 +575,7 @@ test("GATEMODELRATE1: missing, replaced, and mixed-turn source evidence never fa
 		{ id: "unknown-replaced", scenario: "replaced" },
 		{ id: "unknown-mixed", scenario: "mixed" },
 	];
-	const sourceTimestamp = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 1_000).toISOString();
+	const sourceTimestamp = new Date(Math.floor(frozenNow / 600_000) * 600_000 + 1_000).toISOString();
 	for (const attempt of cases) {
 		scenario = attempt.scenario;
 		finalized = false;
@@ -600,20 +607,39 @@ test("GATEMODELRATE1: missing, replaced, and mixed-turn source evidence never fa
 	}
 	type NativeAttemptsFile = {
 		windows: Array<{
+			start: string;
 			coverage: { status: string; reasons: string[] };
 			attempts: Array<Record<string, unknown>>;
 			buckets: Array<Record<string, unknown>>;
 		}>;
 	};
 	const counter = JSON.parse(readFileSync(join(state, "omp-kit", "native-tool-attempts.json"), "utf8")) as NativeAttemptsFile;
-	const window = counter.windows.at(-1)!;
+	// GATEMODELRATE1: the clock is frozen for the whole fixture, so all four attempts share one window. This
+	// asserts that single window by name instead of `.at(-1)`: a regression that splits the cohort across a
+	// 600 s boundary must fail here as a second window, never silently pass by reading the newest bucket of a
+	// split. (TurquoisePuma reproduced exactly that split: old window observed 2, newest attempted=1/1.)
+	// The window is also pinned by its timestamp, so `windows[0]` is not merely "the only one": it must be the
+	// 600 s bucket that contains the frozen clock.
+	expect(counter.windows).toHaveLength(1);
+	const expectedWindowStart = new Date(Math.floor(frozenNow / 600_000) * 600_000).toISOString();
+	expect(counter.windows[0]!.start).toBe(expectedWindowStart);
+	const window = counter.windows[0]!;
 	const unknownBucket = window.buckets.find(bucket => bucket.model === null && bucket.provider === null)!;
 	expect(window.coverage.status).toBe("INCOMPLETE");
 	expect(unknownBucket).toMatchObject({
 		attempted: null, own_guard_observed: 3, model: null, provider: null,
 		own_guard_refusal_rate: null, all_guard_refusal_rate: null,
 	});
+	// Per-ID: every attempt is present in this one window with its unknown attribution intact. This proves
+	// PRESENCE, not the absence of duplicates: the unbound call may persist both its start and end rows by
+	// design, so the duplicate guard is the bucket total (attempted=null/observed=3 above), not a count here.
+	const seen = new Map<string, number>();
+	for (const record of window.attempts) {
+		const id = String(record.tool_call_id);
+		seen.set(id, (seen.get(id) ?? 0) + 1);
+	}
 	for (const id of ["unknown-unbound", "unknown-unpersisted", "unknown-replaced", "unknown-mixed"]) {
+		expect(seen.get(id) ?? 0).toBeGreaterThan(0);
 		const attempt = window.attempts.find(record => record.tool_call_id === id)!;
 		expect(attempt).toMatchObject({ model: null, provider: null });
 		expect(String(attempt.attribution_reason).startsWith("NATIVE_")).toBe(true);
