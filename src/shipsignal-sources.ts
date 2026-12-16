@@ -13,7 +13,10 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import type { LivesetRow, SeatActivity, TrackerBead, UpdateReceipt } from "./shipsignal.ts";
+import { collectSignal, renderSignal } from "./shipsignal.ts";
+import type { LivesetRow, SeatActivity, SignalSources, TrackerBead, UpdateReceipt } from "./shipsignal.ts";
+import { runSync } from "./kitlib/run.ts";
+import type { CliResult, ParsedCommand } from "./cli.ts";
 
 export interface MachineReceipt {
 	activeVersion: string | null;
@@ -107,4 +110,52 @@ export function seatsFromLiveset(
 		.map((row) => row.agent ?? row.seat ?? "")
 		.filter((name) => name.length > 0)
 		.map((seat) => ({ seat, activity: "idle" as const, receipt: { activeVersion: null, status: "UNRECORDED", relink: null } }));
+}
+
+/** Every input path the command reads, so a test can drive a fixture instead of the live fleet. */
+export interface SignalEnv {
+	HOME?: string;
+	OMP_KIT_STATE_DIR?: string;
+	OMP_KIT_FLEET_WATCH?: string;
+	OMP_KIT_TRACKER?: string;
+}
+
+/**
+ * SHIPSIGNAL1: the four real sources composed for `omp-kit shipsignal`.
+ *
+ * Read-only by construction: tags come from `git tag -l`, reviewed beads from `br list --status in_review`,
+ * the liveset and the machine receipt from files under the kit state root. Every spawn goes through
+ * kitlib runSync, and a failed read yields the empty value rather than a fabricated row.
+ */
+export function signalSourcesFrom(env: SignalEnv = process.env as SignalEnv, now: () => Date = () => new Date()): SignalSources {
+	void now;
+	const home = env.HOME ?? "";
+	const stateRoot = env.OMP_KIT_STATE_DIR ?? join(home, ".local/state/omp-kit");
+	const watchPath = env.OMP_KIT_FLEET_WATCH ?? join(home, ".config/omp-kit/fleet-watch.json");
+	const tracker = env.OMP_KIT_TRACKER ?? join(home, "Developer/omp-kit");
+	const livesetPath = join(stateRoot, "fleet-liveset.v1.json");
+	const pods = readPods(watchPath);
+	const repoOf = new Map(pods.map((pod) => [pod.name, pod.repo]));
+	const stdout = (argv: string[], deadline_s: number): string => {
+		const result = runSync(argv, { deadline_s });
+		// kitlib hands back bytes, not a string; decoding them is what keeps a tag list a tag list.
+		return result.rc === 0 ? new TextDecoder().decode(result.stdout) : "";
+	};
+	return {
+		tags: () => stdout(["git", "-C", tracker, "tag", "-l", "v*"], 20).split("\n").map((row) => row.trim()).filter(Boolean),
+		reviewed: (pod) => {
+			const repo = repoOf.get(pod) ?? tracker;
+			return parseReviewed(stdout(["br", "list", "--status", "in_review", "--json", "--db", join(repo, ".beads/beads.db")], 30));
+		},
+		receipts: () => seatsFromLiveset(readLiveset(livesetPath), machineReceipt(stateRoot)),
+		liveset: () => readLiveset(livesetPath),
+		pods: pods.map((pod) => pod.name),
+	};
+}
+
+/** `omp-kit shipsignal`: the read-only view. It prints and writes nothing but its own output. */
+export async function shipsignalCommand(_request: ParsedCommand): Promise<CliResult> {
+	const sources = signalSourcesFrom();
+	const view = collectSignal(sources, new Date());
+	return { code: 0, data: { ...view, text: renderSignal(view) }, verification: "UNVERIFIED" };
 }
