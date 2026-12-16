@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
@@ -29,6 +29,7 @@ function gitFixtureEnv(work: string): Record<string, string> {
 }
 const helperScript = releaseStage("bounded() {", "# ---------------------------------------------------------------------------------------------- 1. preflight");
 const resumeStage = releaseStage('if [ "${RESUME_FROM_DRAFT:-0}" = 1 ]; then\nstage resume\n', "# VERSIONSRC1");
+const preSignArchives = releaseStage('for platform in "${SHIP[@]}"; do\n\tpython3 -I', '\nif [ "$PREPARE_ONLY" = 1 ]; then');
 // The draft adoption slice asserts its own prelude contract, like the sibling
 // release-local fixtures: production stage text, real git/curl/checksums, stubbed gh.
 function resumePrelude(root: string): string {
@@ -36,6 +37,8 @@ function resumePrelude(root: string): string {
 die() { echo "release-local: refused: $*" >&2; exit 4; }
 say() { echo "== $*"; }
 WORK=$1; ROOT=${root}; REPO=fixture/release; VERSION=0.0.1; RESUME_FROM_DRAFT=1
+SHIP=(darwin-arm64-none linux-arm64-gnu linux-x64-gnu)
+INSTALL_PREFIX="$WORK/install"
 STAGE_LOG="$WORK/stages"; : >"$STAGE_LOG"
 ${helperScript}`;
 }
@@ -65,7 +68,7 @@ function ustar(name: string, data: Uint8Array): Uint8Array {
 	out.set(data, 512);
 	return out;
 }
-function tarball(files: [string, Uint8Array][]): Uint8Array {
+function tarball(files: [string, Uint8Array][]) {
 	const parts = files.map(([name, data]) => ustar(name, data));
 	const body = parts.reduce((total, part) => total + part.length, 0);
 	const out = new Uint8Array(body + 1024);
@@ -79,8 +82,8 @@ const VERSION = "0.0.1";
 const PLATFORMS = ["darwin-arm64-none", "linux-arm64-gnu", "linux-x64-gnu"] as const;
 const assetName = (platform: string): string => `omp-kit-v${VERSION}-${platform}.tar.gz`;
 
-type DraftCase = "match" | "tampered" | "published" | "missing" | "nobytes" | "mixed" | "held";
-function buildFixture(label: string, draft: DraftCase, needsProductFloor = false): {
+type DraftCase = "match" | "tampered" | "published" | "missing" | "nobytes" | "mixed" | "held" | "nonportable";
+function buildFixture(label: string, draft: DraftCase, needsProductFloor = false, missingUpload = false): {
 	work: string; env: Record<string, string>; root: string; bin: string;
 } {
 	const work = realpathSync(ownedTmp(label, { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
@@ -88,6 +91,14 @@ function buildFixture(label: string, draft: DraftCase, needsProductFloor = false
 		GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" };
 	const bin = join(work, "bin");
 	mkdirSync(bin, { recursive: true });
+	const installed = join(work, "install", "releases", "0.0.0");
+	mkdirSync(join(installed, "bin"), { recursive: true });
+	mkdirSync(join(installed, "checkers"));
+	mkdirSync(join(work, "install", "bin"));
+	writeFileSync(join(installed, "bin", "omp-kit"), "");
+	symlinkSync("../releases/0.0.0/bin/omp-kit", join(work, "install", "bin", "omp-kit"));
+	for (const name of ["check-shipped-config.sh", "shipped-config-denylist.txt"])
+		cpSync(join(ROOT, "checkers", name), join(installed, "checkers", name));
 	// A release source checkout: exact-tagged commit stating VERSION, with an
 	// origin remote, plus the scripts the adoption stage reuses. bun pin is the
 	// runner's own, so the export preflight passes on any current bun.
@@ -138,7 +149,12 @@ if sys.argv[1] == "require-pass":
 		const binary = new TextEncoder().encode(`fixture binary for ${platform}\n`);
 		const manifest = new TextEncoder().encode(JSON.stringify({ schema_version: 1, version: VERSION,
 			source_tag: `v${VERSION}`, files: [{ path: "bin/omp-kit", sha256: sha256(binary) }] }) + "\n");
-		const archive = Bun.gzipSync(tarball([["bin/omp-kit", binary], ["release-manifest.json", manifest]]));
+		const config = new TextEncoder().encode(JSON.stringify({
+			repos: draft === "nonportable" && platform === "linux-x64-gnu" ? { "JYeswak/example": {} } : {},
+		}));
+		const archive = Bun.gzipSync(tarball([
+			["bin/omp-kit", binary], ["release-manifest.json", manifest], ["config/pr-ci-defaults.json", config],
+		]));
 		archives.set(assetName(platform), archive);
 	}
 	const index = { schema_version: 1, version: VERSION, source_tag: `v${VERSION}`, assets: Object.fromEntries(
@@ -176,7 +192,7 @@ if sys.argv[1] == "require-pass":
 	for (const [name, bytes] of archives) writeFileSync(join(assets, name), bytes);
 	const sums = names.filter((name) => name !== "SHA256SUMS").map((name) => `${sha256(readFileSync(join(assets, name)))}  ${name}\n`).join("");
 	writeFileSync(join(assets, "SHA256SUMS"), sums);
-	const omit = namedButUnserved?.omitFromPage ?? "";
+	const omit = missingUpload ? assetName("linux-x64-gnu") : (namedButUnserved?.omitFromPage ?? "");
 	const pageNames = omit === "" ? names : names.filter((name) => name !== omit);
 	const draftAssets = pageNames.map((name) => ({ name, digest: `sha256:${sha256(readFileSync(join(assets, name)))}` }));
 	// The stub serves API responses from separate source files: the script
@@ -213,8 +229,8 @@ case "$*" in
 "release upload"*)
 	# DRAFTRESUME1: the cut now uploads one asset per call. Materialize the uploaded file into the draft page so
 	# the post-upload plan readback sees it, exactly as GitHub would.
-	name=$(basename "$3")
-	digest="sha256:$(shasum -a 256 "$3" | cut -d' ' -f1)"
+	name=$(basename "$4")
+	digest="sha256:$(shasum -a 256 "$4" | cut -d' ' -f1)"
 	RELEASE_TEST_WORK="$RELEASE_TEST_WORK" NAME="$name" DIGEST="$digest" python3 - <<'PY'
 import json, os
 p = os.path.join(os.environ["RELEASE_TEST_WORK"], "draft-page.json")
@@ -231,7 +247,11 @@ PY
 		if [ "$prev" = "--dir" ]; then dir="$arg"; fi
 		prev="$arg"
 	done
-	for name in ${served.join(" ")}; do cp "$RELEASE_TEST_ASSETS/$name" "$dir/$name"; done
+	for name in ${served.join(" ")}; do
+		if jq -e --arg name "$name" 'any(.assets[]; .name == $name)' "$RELEASE_TEST_WORK/draft-page.json" >/dev/null; then
+			cp "$RELEASE_TEST_ASSETS/$name" "$dir/$name"
+		fi
+	done
 	if [ -n "$RELEASE_TEST_TAMPER" ]; then printf '%s' "$RELEASE_TEST_TAMPER" > "$dir/$RELEASE_TEST_TAMPER_NAME"; fi ;;
 *) exit 99 ;;
 esac
@@ -264,6 +284,98 @@ test.skipIf(process.platform !== "darwin")("RELRESUME1 resume adopts the tag and
 		rmSync(work, { recursive: true, force: true });
 	}
 }, fixtureDeadlineS(20) * 1_000);
+
+test("a nonportable prepared handoff cannot reach signing", async () => {
+	for (const draft of ["match", "nonportable"] as const) {
+		const { work, env, bin } = buildFixture("release-presign-config", draft);
+		try {
+			const unsigned = join(work, "unsigned");
+			mkdirSync(unsigned);
+			cpSync(join(work, "assets", "release-index.json"), join(unsigned, "release-index.json"));
+			for (const platform of PLATFORMS) {
+				const dir = join(work, "build", platform);
+				mkdirSync(dir, { recursive: true });
+				cpSync(join(work, "assets", assetName(platform)), join(dir, assetName(platform)));
+			}
+			const result = await runFixtureAsync(["bash", "-c", `${resumePrelude(ROOT)}
+SRC=$ROOT
+${preSignArchives}
+echo SIGN_REACHED
+`, "presign-config", work], {
+				cwd: ROOT, env: { ...env, TMPDIR: work, PATH: `${bin}:${process.env.PATH ?? ""}` }, floor_s: 10,
+			});
+			const stderr = new TextDecoder().decode(result.stderr);
+			const stdout = new TextDecoder().decode(result.stdout);
+			if (draft === "match") {
+				expect(result.rc, stderr).toBe(0);
+				expect(stdout).toContain("SIGN_REACHED");
+			} else {
+				expect(result.rc, stderr).toBe(4);
+				expect(stderr).toContain("forbidden literal 'JYeswak/'");
+				expect(stdout).not.toContain("SIGN_REACHED");
+			}
+		} finally {
+			rmSync(work, { recursive: true, force: true });
+		}
+	}
+}, fixtureDeadlineS(20) * 1_000);
+
+test.skipIf(process.platform !== "darwin")("a signed draft with nonportable config cannot reach attestation", async () => {
+	const { work, env, root, bin } = buildFixture("relresume-portability", "nonportable");
+	try {
+		const result = await runFixtureAsync(["bash", "-c",
+			`${resumePrelude(root)}\n${resumeStage}\ngh workflow run release.yml`,
+			"relresume-portability", work], {
+			cwd: ROOT, env: { ...env, TMPDIR: work, PATH: `${bin}:${process.env.PATH ?? ""}`,
+				RELEASE_TEST_WORK: work, RELEASE_TEST_ASSETS: join(work, "assets") }, floor_s: 10,
+		});
+		const stderr = new TextDecoder().decode(result.stderr);
+		expect(result.rc, stderr).toBe(4);
+		expect(stderr).toContain("forbidden literal 'JYeswak/'");
+		expect(stderr).toContain(`packaged configuration refused for ${assetName("linux-x64-gnu")}`);
+		const calls = readFileSync(join(work, "gh-calls"), "utf8");
+		expect(calls).not.toContain("workflow run");
+		expect(calls).not.toContain("release create");
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+}, fixtureDeadlineS(20) * 1_000);
+
+test.skipIf(process.platform !== "darwin")("partial draft uploads only a portable checkpoint archive", async () => {
+	for (const draft of ["match", "nonportable"] as const) {
+		const { work, env, root, bin } = buildFixture("resume-upload-config", draft, false, true);
+		try {
+			const tag = runFixture(["git", "-C", root, "rev-parse", `v${VERSION}^{commit}`], { cwd: work, env, floor_s: 10 });
+			expect(tag.rc, new TextDecoder().decode(tag.stderr)).toBe(0);
+			const source = new TextDecoder().decode(tag.stdout).trim();
+			const state = join(work, "state");
+			const checkpoint = join(state, "omp-kit", "omp-kit-release-checkpoint", `v${VERSION}-${source}`);
+			const missing = assetName("linux-x64-gnu");
+			mkdirSync(checkpoint, { recursive: true });
+			cpSync(join(work, "assets", missing), join(checkpoint, missing));
+			const result = await runFixtureAsync(["bash", "-c", `${resumePrelude(root)}\n${resumeStage}`,
+				"resume-upload-config", work], {
+				cwd: ROOT, env: { ...env, XDG_STATE_HOME: state, TMPDIR: work, PATH: `${bin}:${process.env.PATH ?? ""}`,
+					RELEASE_TEST_WORK: work, RELEASE_TEST_ASSETS: join(work, "assets") }, floor_s: 10,
+			});
+			const stderr = new TextDecoder().decode(result.stderr);
+			const calls = readFileSync(join(work, "gh-calls"), "utf8");
+			const uploads = calls.split("\n").filter(line => line.startsWith("release upload"));
+			if (draft === "match") {
+				expect(result.rc, stderr).toBe(0);
+				expect(uploads).toEqual([`release upload v${VERSION} ${join(checkpoint, missing)} --repo fixture/release`]);
+				expect(readFileSync(join(work, "dist", missing))).toEqual(readFileSync(join(checkpoint, missing)));
+			} else {
+				expect(result.rc, stderr).toBe(4);
+				expect(stderr).toContain("forbidden literal 'JYeswak/'");
+				expect(uploads).toEqual([]);
+			}
+			expect(calls).not.toContain("workflow run");
+		} finally {
+			rmSync(work, { recursive: true, force: true });
+		}
+	}
+}, fixtureDeadlineS(30) * 1_000);
 
 test.skipIf(process.platform !== "darwin")("RELRESUME1 planted negative: a draft asset whose digest differs refuses", async () => {
 	const { work, env, root, bin } = buildFixture("relresume-tamper", "tampered");
