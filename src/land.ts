@@ -3174,7 +3174,9 @@ async function landExactParentBody(
 		const code = result.errors?.[0]?.code;
 		if (retries >= LAND_REBASE_MAX_RETRIES) break;
 		if (code !== "LAND_EXACT_PARENT_NOT_TIP" && code !== "LAND_EXACT_PARENT_CHANGED") break;
-		const candidate = flags.get("--exact-parent");
+		// LANDEXACTPARENT1: the base shorthand resolved a child, so the first retry must rebase THAT child.
+		// Re-reading the raw flag here would rebase the base itself (or, worse, another object).
+		const candidate = retries === 0 && !("code" in first) ? first.candidate : flags.get("--exact-parent");
 		if (typeof candidate !== "string") break;
 		retries += 1;
 		const rebased = await rebaseReviewedCandidate(repo, candidate);
