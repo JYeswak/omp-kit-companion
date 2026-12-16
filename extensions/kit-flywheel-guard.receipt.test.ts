@@ -559,8 +559,14 @@ test("GATEMODELRATE1: missing, replaced, and mixed-turn source evidence never fa
 		getEntry: (id: string) => entries.get(id),
 		getEntries: () => [...entries.values()],
 	};
+	// GATEMODELRATE1 boundary defect: the source timestamp came from the live wall clock (floor(now/600s)+1s)
+	// while unbound calls bucket by the observed clock. When the suite crossed a 600 s boundary between the
+	// two, the unbound attempt landed in the next window and the unknown bucket split (attempted=1/observed=1
+	// instead of null/3). Freeze the input clock through the guard's clock seam so both clocks share one bucket.
+	const frozenNow = Date.UTC(2026, 0, 2, 3, 10, 0);
 	const h = await createFlywheelHost(base, {
 		env: { XDG_STATE_HOME: state, OMP_MODEL: "registration-default" },
+		clock: () => frozenNow,
 	});
 	const cases = [
 		{ id: "unknown-unbound", scenario: "unbound" },
@@ -568,7 +574,7 @@ test("GATEMODELRATE1: missing, replaced, and mixed-turn source evidence never fa
 		{ id: "unknown-replaced", scenario: "replaced" },
 		{ id: "unknown-mixed", scenario: "mixed" },
 	];
-	const sourceTimestamp = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 1_000).toISOString();
+	const sourceTimestamp = new Date(Math.floor(frozenNow / 600_000) * 600_000 + 1_000).toISOString();
 	for (const attempt of cases) {
 		scenario = attempt.scenario;
 		finalized = false;
