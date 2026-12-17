@@ -192,6 +192,11 @@ test("the actual-parent guard names its ref and reads real parents", () => {
 		publicationRef: "refs/heads/main", qualifiedBlobs: {},
 	});
 	expect("refusal" in mismatch && mismatch.refusal.errors?.[0]?.code).toBe("LAND_ACTUAL_PARENT_MISMATCH");
+	if ("refusal" in mismatch) {
+		const data = mismatch.refusal.data as { refusal_code?: string; check?: { reason?: string } };
+		expect(data.refusal_code).toBe("LAND_ACTUAL_PARENT_MISMATCH");
+		expect(data.check?.reason).toBe("guard_refused");
+	}
 	expect(git(work, ["rev-parse", "HEAD"]).trim()).toBe(base);
 });
 

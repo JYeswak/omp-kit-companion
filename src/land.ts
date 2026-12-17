@@ -985,16 +985,18 @@ export function qualifyPublicationCandidate(repo: string, input: {
 	/** The candidate message. A deliberate restore declaring every restored commit with a `Revert:`/`Supersedes:` line is admitted. */
 	message?: string;
 }, spawnEnv?: Record<string, string>): { qualification: LandPublicationQualification } | LandGuardRefusal {
-	const guardCheck = pushCheckResult("UNRUN", "guard_refused");
-	const guardRefusal = (code: string, message: string, remediation: string): LandGuardRefusal => ({
-		refusal: {
-			code: 1,
-			data: { overall: "REFUSED", check: guardCheck },
-			errors: [{ code, message, remediation }],
-			verification: "NOT_RUN",
-		},
-		guardCheck,
-	});
+	const guardRefusal = (code: string, message: string, remediation: string): LandGuardRefusal => {
+		const check = pushCheckResult("UNRUN", "guard_refused");
+		return {
+			refusal: {
+				code: 1,
+				data: { overall: "REFUSED", refusal_code: code, check },
+				errors: [{ code, message, remediation }],
+				verification: "NOT_RUN",
+			},
+			guardCheck: check,
+		};
+	};
 	if (typeof input.publicationRef !== "string" || input.publicationRef.length === 0)
 		return guardRefusal("LAND_PUBLICATION_REF_UNNAMED", "The publication ref is unnamed; no candidate was qualified", "Name the supported publication ref explicitly; nothing was published.");
 	if (input.publicationRef !== LAND_PUBLICATION_REF)
@@ -1802,14 +1804,14 @@ async function publishQualifiedCandidate(
 			const rerun = `omp-kit land ${paths.map((path) => `--paths ${path}`).join(" ")} --message MSG --apply --yes`;
 			return {
 				code: 1,
-				data: { overall: "REFUSED", commit: candidate, candidate_sha: candidate, pushed_sha: null, stranded_commit: candidate, owner, paths, base, check: qualified.guardCheck, phases },
+				data: { overall: "REFUSED", refusal_code: "LAND_CUSTODY_EXPIRED", commit: candidate, candidate_sha: candidate, pushed_sha: null, stranded_commit: candidate, owner, paths, base, check: qualified.guardCheck, phases },
 				errors: [{ code: "LAND_CUSTODY_EXPIRED", message: `Live custody lapsed after the candidate ${candidate} was saved on local main; nothing was published`, remediation: `The candidate ${candidate} is saved on local main and was not published. Reacquire the exact exclusive reservations for: ${paths.join(", ")}, then re-run \`${rerun}\`, which publishes the saved commit instead of committing again (the new --message is required but its content is not committed). Do not reset local main.` }],
 				verification: "PERFORMED",
 			};
 		}
 		return {
 			code: 1,
-			data: { overall: "REFUSED", commit: candidate, candidate_sha: candidate, pushed_sha: null, owner, paths, base, check: qualified.guardCheck, phases },
+			data: { overall: "REFUSED", refusal_code: first?.code, commit: candidate, candidate_sha: candidate, pushed_sha: null, owner, paths, base, check: qualified.guardCheck, phases },
 			errors: qualified.refusal.errors,
 			verification: "PERFORMED",
 		};

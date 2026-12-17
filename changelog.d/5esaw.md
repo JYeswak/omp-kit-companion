@@ -1,0 +1,1 @@
+- Land refusals now expose the specific refusal code in `data.refusal_code` while the synthetic check row keeps `guard_refused`, so a stale restore, parent mismatch or custody lapse is distinguishable from a genuine guard execution failure without reading `errors[]` (`ompkit-5esaw`).
