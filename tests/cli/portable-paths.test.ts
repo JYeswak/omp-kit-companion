@@ -521,9 +521,23 @@ test("PRBRANCHBASE1: new WIP refs use destination main and its trusted portabili
 	await gitOkay(repo, "add", "extensions/ahead.ts");
 	await gitOkay(repo, "commit", "-q", "-m", "[test] main advanced separately");
 	await gitOkay(repo, "push", "-q", "origin", "HEAD:refs/heads/main");
+	// WIPBEHIND1 (J-2026-12-17 decision): main moved under the candidate, which is
+	// now BEHIND the tip but shares its history. A merge queue admits that and
+	// retests the composed tip; the old predicate refused it, and a fleet landing
+	// faster than a gate runs made that refusal permanent.
+	// The fixture cannot satisfy every later gate stage, so the property under
+	// test is the base predicate itself: a behind-but-clean candidate must not be
+	// refused for being behind.
 	const moved = await runPrepush(repo, zero, clean, origin);
-	expect(moved.rc).toBe(1);
-	expect(output(moved)).toContain("WIP_BASE_NOT_ANCESTOR");
+	expect(output(moved)).not.toContain("WIP_BASE_NOT_ANCESTOR");
+
+	// Planted negative: a candidate that shares NO history with the tip is real
+	// divergence and must still be refused.
+	const tree = output(await git(repo, "rev-parse", "HEAD^{tree}")).trim();
+	const diverged = output(await git(repo, "commit-tree", tree, "-m", "[test] unrelated root")).trim();
+	const refused = await runPrepush(repo, zero, diverged, origin);
+	expect(refused.rc).toBe(1);
+	expect(output(refused)).toContain("WIP_BASE_NOT_ANCESTOR");
 }, fixtureDeadlineS(120) * 1_000);
 
 test("gates: pre-push admits a clean range without a baseline", async () => {
