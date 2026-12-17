@@ -1,0 +1,1 @@
+- the scheduled scratch reaper no longer fails its whole run when a retired quarantine directory is already gone: lsof's absent-path status error now counts as proof the directory holds no open files, so those entries are cleared instead of counted as failures

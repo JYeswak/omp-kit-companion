@@ -887,6 +887,12 @@ export function lsofClear(dir: string, run: ScratchRunner, timeoutMs = 0): boole
 	} catch {
 		return null;
 	}
+	// LSOFCENSUS1 (ompkit-jp6m7): lsof answers `lsof: status error on <path>: No such file or directory`
+	// (plus its version banner) when the directory is already gone, exit 1, and the blanket stderr rule below
+	// read that as unavailable evidence. Nothing can hold an fd on an absent path, so the clearance proof is
+	// satisfied — and without this the scheduled reaper failed the same two retired quarantine entries on every
+	// run (`lsof-unavailable`, exit 1) and its SERVICE row stayed RED for days.
+	if (/^lsof: status error on .+: No such file or directory$/m.test(out.stderr)) return true;
 	if ((out.code !== 0 && out.code !== 1) || out.stderr !== "") return null;
 	const text = out.stdout;
 	if (text.includes("command not found") || /lsof:.*(not found|No such file)/i.test(text)) return null;
