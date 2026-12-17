@@ -11,7 +11,7 @@ import type { KitReleasePreview, ReleaseAsset, StagedKitRelease } from "../../sr
 import { judgeKitPostcheck } from "../../src/kit-update.ts";
 import { classifyLadder, fullTestVerdict } from "../../src/full-test-runner.ts";
 import type { FullTestReport } from "../../src/full-test-runner.ts";
-import { packageSourceRevision, packageSecretOutputGuard, checkPackagedExtensionLoads, checkPackagedScriptDependencies, flywheelProofFiles, releaseExcluded } from "../../scripts/package-release.ts";
+import { packageSourceRevision, packageSecretOutputGuard, checkPackagedExtensionLoads, checkPackagedScriptDependencies, flywheelProofFiles, releaseExcluded, PACKAGE_FILES } from "../../scripts/package-release.ts";
 import { GATE_DEADLINE_MS, TIMING_SAMPLE_COUNT } from "../../scripts/regex-budget.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type { handleToolCall as sourceHandleToolCall } from "../../extensions/fleet-guard.ts";
@@ -1225,3 +1225,15 @@ test("native archive's br admission reaches its creation, review and claim guard
 		},
 	});
 }, fixtureDeadlineS(45) * 1_000);
+
+// The installed binary shells out to scripts/site/<name>.mjs; 0.2.216 omitted new/visuals/review/score from
+// PACKAGE_FILES, so every site verb but catalog failed from the installed release with
+// "Cannot find module .../scripts/site/visuals.mjs". This fails on that package list and passes on the fixed one.
+test("every scripts/site module the site command runs is in the release package", () => {
+	const cli = readFileSync(new URL("../../src/site.ts", import.meta.url), "utf8");
+	const referenced = new Set([...cli.matchAll(/join\(siteDir\(\),\s*"([a-z0-9-]+\.mjs)"/g)].map((m) => `scripts/site/${m[1]}`));
+	const render = readFileSync(new URL("../../scripts/site/render.mjs", import.meta.url), "utf8");
+	for (const m of render.matchAll(/from\s+'\.\/([a-z0-9-]+\.mjs)'/g)) referenced.add(`scripts/site/${m[1]}`);
+	expect(referenced.size).toBeGreaterThanOrEqual(8);
+	for (const file of referenced) expect({ file, packaged: PACKAGE_FILES.includes(file) }).toEqual({ file, packaged: true });
+});

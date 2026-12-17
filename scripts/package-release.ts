@@ -66,6 +66,10 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/site/render.mjs", "scripts/site/check.mjs", "scripts/site/tierb.mjs", "scripts/site/metrics.mjs",
 	"scripts/site/coldstart.mjs", "scripts/site/extract.mjs", "scripts/site/extract.run.mjs",
 	"scripts/site/check-negatives.mjs", "scripts/site/render-negatives.mjs", "scripts/site/tierb-negatives.mjs",
+	// The spec-v2 verbs (catalog/new/score/visual/review) shell out to these: render.mjs imports visuals.mjs, and
+	// new/review/score are invoked directly by src/site.ts. Without them the installed binary reported
+	// "Cannot find module .../scripts/site/visuals.mjs" and every site verb but catalog failed.
+	"scripts/site/new.mjs", "scripts/site/visuals.mjs", "scripts/site/review.mjs", "scripts/site/score.mjs",
 	"scripts/site/fixtures/content.btp.json",
 ];
 export const PACKAGE_FILES = files;
