@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib_run  # noqa: E402
 
 COLUMNS = ("name", "profiles", "kind", "job", "skill", "probe", "install")
-KINDS = {"cli", "builtin", "mcp", "library"}
+KINDS = {"cli", "builtin", "omp", "mcp", "library"}
 NAME = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
 RETIRED = {"cass"}
 PROBE_DEADLINE_S = 5
@@ -93,6 +93,9 @@ def load_catalog(path: Path | None = None) -> list[dict]:
 
 def _probe(spec: dict, env: dict) -> dict:
     base = dict(spec, status="unknown", path=None, version=None, reason="")
+    if spec["kind"] == "omp":
+        base.update(status="available", reason="OMP builtin; provided by the harness")
+        return base
     if spec["kind"] in ("mcp", "library") or spec["probe"] == "manual":
         base["reason"] = f"{spec['kind']} or manual probe; load the skill to confirm availability"
         return base

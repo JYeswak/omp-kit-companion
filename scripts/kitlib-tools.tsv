@@ -106,7 +106,7 @@ fsqlite	data	cli	SQLite rewrite with MVCC	frankensqlite	--version	see skill fran
 frankenmermaid	reports	cli	render Mermaid diagrams locally	architecture-diagram	--version	see skill architecture-diagram
 python3	core,data	cli	Python runtime and tests	python-best-practices	--version	brew install python
 bash	core,conveyor	cli	POSIX shell	shellcheck	--version	brew install bash
-timeout	core,conveyor	cli	bounded command deadline	-	--version	brew install coreutils
+timeout	core,conveyor	omp	bounded command deadline	-	none	OMP builtin
 curl	core,deploy	cli	HTTP requests	-	--version	brew install curl
 diff	core,review	cli	file and patch comparison	-	--version	brew install diffutils
 ls	core,system	builtin	list directory	-	none	-
@@ -129,7 +129,7 @@ xcrun	build,apple	cli	Xcode tool launcher	apple-platform-build-tools	--version	x
 xcodegen	build,apple	cli	Xcode project generator	apple-platform-build-tools	--version	brew install xcodegen
 swift	build,apple	cli	Swift compiler	apple-platform-build-tools	--version	xcode-select --install
 swiftlint	review,apple	cli	Swift lint	apple-platform-build-tools	--version	brew install swiftlint
-sd	core,search	cli	structured find and replace	-	--version	cargo install sd
+sd	core,search	omp	structured find and replace	-	none	OMP builtin
 uniq	core,system	builtin	collapse adjacent lines	-	none	-
 which	core,system	builtin	locate a command	-	none	-
 nl	core,system	builtin	number lines	-	none	-
@@ -147,7 +147,7 @@ touch	core,system	builtin	update timestamps	-	none	-
 tr	core,system	builtin	translate characters	-	none	-
 md5	core,security	builtin	legacy checksum	-	none	-
 bunx	core,testing	cli	run package binaries without install	-	--version	brew install bun
-ast_edit	core,review	builtin	AST-aware edits	ast-parsing-engineering	none	builtin OMP tool
+ast_edit	core,review	omp	AST-aware edits	ast-parsing-engineering	none	OMP builtin
 pgrep	process,system	builtin	find processes by name	process-triage	none	-
 kill	process,system	builtin	signal processes	process-triage	none	-
 mount	process,system	builtin	mounted filesystems	-	none	-
@@ -162,8 +162,8 @@ fold	core,system	builtin	wrap lines	-	none	-
 tar	core,data	builtin	archive files	-	none	-
 shasum	core,security	builtin	checksum files	-	none	-
 fd	core,search	cli	fast filesystem find	search-tool-routing-doctrine	--version	brew install fd
-watchexec	core,testing	cli	rerun commands on change	-	--version	brew install watchexec
-entr	core,testing	cli	rerun commands on change	-	-V	brew install entr
+watchexec	core,testing	omp	rerun commands on change	-	none	OMP builtin
+entr	core,testing	omp	rerun commands on change	-	none	OMP builtin
 just	build,conveyor	cli	project task runner	-	--version	brew install just
 direnv	core,secrets	cli	per-directory environment	-	--version	brew install direnv
 dprint	review,docs	cli	multi-language formatter	-	--version	brew install dprint
@@ -197,7 +197,7 @@ cua-driver	process,testing	cli	native GUI driver	cua-driver	--version	see skill 
 atuin	agents,core	cli	shell history search and sync	path-rationalization	--version	brew install atuin
 btop	core,system	cli	interactive system monitor	system-health	--version	brew install btop
 gdu	core,storage	cli	fast disk usage explorer	disk-observer	--version	brew install gdu
-restic	core,storage	cli	encrypted deduplicated backups	storage-health	--version	brew install restic
+restic	core,storage	cli	encrypted deduplicated backups	storage-health	version	brew install restic
 age	core,secrets	cli	file encryption	secret-emission-discipline	--version	brew install age
 gpg	core,secrets	cli	signing and encryption	secret-emission-discipline	--version	brew install gnupg
 openssl	core,secrets	cli	cryptography and certificates	dns-ssl-configuration	version	brew install openssl@3
@@ -245,7 +245,7 @@ kubectl	cloud,deploy	cli	Kubernetes control plane	service-mesh	version --client	
 docker	core,deploy	cli	containers	containerization	--version	brew install docker
 orb	apple,deploy	cli	OrbStack containers	orbstack-ops	version	brew install orbstack
 pre-commit	core,testing	cli	git hook runner	setup-pre-commit	--version	brew install pre-commit
-ctags	core,search	cli	symbol index	search-tool-routing-doctrine	--version	brew install universal-ctags
+ctags	core,search	cli	symbol index	search-tool-routing-doctrine	none	brew install universal-ctags
 autossh	core,process	cli	resilient SSH tunnels	ssh	-V	brew install autossh
 tcpdump	core,security	cli	packet capture	security-pen-testing	--version	macOS built-in
 mitmproxy	security,testing	cli	interactive HTTP proxy	security-pen-testing	--version	brew install mitmproxy

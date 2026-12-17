@@ -30,6 +30,7 @@ class ToolCatalogTest(unittest.TestCase):
             "unknown-tool\ttest\tcli\tunknown fixture\t-\t--version\tbrew install unknown-tool",
             "manual-tool\ttest\tmcp\tmanual fixture\tskill\tmanual\tsee skill",
             "builtin-tool\ttest\tbuiltin\tbuiltin fixture\t-\tnone\t-",
+            "omp-tool\ttest\tomp\tOMP fixture\t-\tnone\tOMP builtin",
             "",
         ]))
 
@@ -38,7 +39,7 @@ class ToolCatalogTest(unittest.TestCase):
 
     def test_statuses_and_install_plan(self) -> None:
         report = kitlib_tools.catalog_report("test", self.catalog, env={"PATH": str(self.bin)}, discover=True)
-        self.assertEqual((report["total"], report["available"], report["missing"], report["unknown"]), (5, 1, 2, 2))
+        self.assertEqual((report["total"], report["available"], report["missing"], report["unknown"]), (6, 2, 2, 2))
         self.assertEqual(report["overall"], "FINDINGS")
         by_name = {tool["name"]: tool for tool in report["tools"]}
         self.assertEqual(by_name["available-tool"]["status"], "available")
@@ -47,6 +48,7 @@ class ToolCatalogTest(unittest.TestCase):
         self.assertEqual(by_name["unknown-tool"]["status"], "unknown")
         self.assertEqual(by_name["manual-tool"]["status"], "unknown")
         self.assertEqual(by_name["builtin-tool"]["status"], "missing")
+        self.assertEqual(by_name["omp-tool"]["status"], "available")
         self.assertEqual(report["install_plan"], ["brew install missing-tool"])
         self.assertEqual(report["discovery"]["scanned"], 3)
         self.assertIn("extra-tool", [tool["name"] for tool in report["discovery"]["uncatalogued"]])
