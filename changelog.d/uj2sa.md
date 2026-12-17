@@ -1,0 +1,1 @@
+- Replay failures now keep each box's bounded output tail in a per-box log file (`<bead>.replay-<letter>.log`) and rerun a missed box once in the same checkout, naming both rcs, the log path and the tail lines in the refusal — so the cause is readable without a hand rerun.
