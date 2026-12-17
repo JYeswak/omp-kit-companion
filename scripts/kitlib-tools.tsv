@@ -281,3 +281,24 @@ whisper	media,learning	cli	speech transcription	transcribing-audio-from-calls-an
 say	apple,media	cli	speech synthesis	natural-sounding-narration-with-frankentts	none	macOS built-in
 cmake	build	cli	build generator	cross-platform-builds	--version	brew install cmake
 ninja	build	cli	fast build runner	cross-platform-builds	--version	brew install ninja
+act	core,testing	cli	local GitHub Actions	gh-actions	--version	brew install act
+7z	core,storage	cli	archive tool	repo-hygiene	i	brew install sevenzip
+ab	testing,perf	cli	ApacheBench load testing	performance-review	none	macOS built-in
+afconvert	apple,media	cli	audio conversion	ffmpeg-audio-processing	none	macOS built-in
+afinfo	apple,media	cli	audio metadata	ffmpeg-audio-processing	none	macOS built-in
+afplay	apple,media	cli	audio playback	ffmpeg-audio-processing	none	macOS built-in
+adig	core,security	cli	DNS query	dns-ssl-configuration	-h	brew install bind
+aea	apple,storage	cli	Apple Archive	storage-health	none	macOS built-in
+clangd	build	cli	C and C++ language server	codebase-archaeology	none	brew install llvm
+git-filter-repo	core	cli	git history rewrite	git-repo-janitor	--version	pipx install git-filter-repo
+git-lfs	core	cli	large file storage	github-repo-management	--version	brew install git-lfs
+go	build	cli	Go toolchain	cross-platform-builds	version	brew install go
+gofmt	build	cli	Go formatter	cross-platform-builds	none	brew install go
+golangci-lint	build,testing	cli	Go linter	code-review	--version	brew install golangci-lint
+llama-cli	learning,agents	cli	local LLM inference	llama-cpp	none	brew install llama.cpp
+llama-server	learning,agents	cli	local LLM inference server	llama-cpp	none	brew install llama.cpp
+pipx	core,build	cli	isolated Python apps	python-best-practices	--version	brew install pipx
+pnpm	build,testing	cli	Node package manager	typescript-best-practices	--version	brew install pnpm
+rustfmt	build,testing	cli	Rust formatter	rust-best-practices	--version	rustup component add rustfmt
+cargo-clippy	build,testing	cli	Rust linter	rust-best-practices	none	rustup component add clippy
+tailscale	core,network	cli	mesh VPN	ssh	none	brew install tailscale
