@@ -58,9 +58,9 @@ test("house checkbox form parses real Kit bead lines; prose lines are unreplayab
 	const hjqsz = "- [ ] [a] [build] Two commits landed in quick succession both get a stored verdict (no superseded-head drop); a FAIL verdict produces one Board post mentioning the landing author with the failing file; no Agent Mail call remains. Planted: the old drop-superseded logic makes the two-commit test fail.\n- [ ] [b] [build] release-local refuses to start a suite: with no stored PASS for the selected SHA it reports NOT_QUALIFIED and exits without running one.\n- [ ] [c] [live] After install, the next real Kit land gets a stored main-role verdict within 2 h and, if red, a Board mention to its author.";
 	expect(parseAcceptanceBoxes(hjqsz)).toEqual({ boxes: [], live: true, unreplayable: ["[a] no-command", "[b] no-command"] });
 });
-test("budgets default from config and refuse typos", () => {
+test("budgets are unbounded unless configured, and refuse typos", () => {
 	const budgets = resolveBudgets({}, {});
-	expect(budgets).toEqual({ builder: 4000000, reviewer: 2000000, verifier: 2000000 });
+	expect(budgets).toEqual({ builder: null, reviewer: null, verifier: null });
 	expect(resolveBudgets({}, { PIPELINE_BUILDER_MAX_TOKENS: "50" }).builder).toBe(50);
 	expect(resolveBudgets({ reviewerMaxTokens: 7 }, {}).reviewer).toBe(7);
 	let code = "";
