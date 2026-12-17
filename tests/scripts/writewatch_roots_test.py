@@ -147,10 +147,13 @@ class ShippedRegistryExternalVolume(unittest.TestCase):
 
     def test_home_path_is_not_stolen_by_the_external_class(self) -> None:
         # Planted: a prefix rule written as "/Volumes" instead of "/Volumes/" would still
-        # not match /Users, but a careless catch-all placed first would. The home path must
-        # keep its own class.
-        entry = writewatch.classify("/Users/josh/Developer/x", self.classes)
-        self.assertIsNotNone(entry)
+        # not match the home tree, but a careless catch-all placed first would. The home path
+        # must keep its own class. The home is read, not hardcoded: the shipped registry
+        # expands ${HOME}/, so a literal /Users/josh path matched nothing on a Linux worker
+        # and the main-role verdict went RED on 36b382d63a for a macOS-only fixture.
+        home = os.path.expanduser("~")
+        entry = writewatch.classify(f"{home}/Developer/x", self.classes)
+        self.assertIsNotNone(entry, "a path under the running home matched no rule")
         self.assertNotEqual(entry["id"], "external-volume")
 
 
