@@ -887,6 +887,15 @@ export function lsofClear(dir: string, run: ScratchRunner, timeoutMs = 0): boole
 	} catch {
 		return null;
 	}
+	// LSOFCENSUS1 (ompkit-jp6m7): lsof answers `lsof: status error on <path>: No such file or directory`
+	// (plus its version banner) when the directory is already gone, exit 1, and the blanket stderr rule below
+	// read that as unavailable evidence. The scheduled reaper then failed the same two retired quarantine
+	// entries on every run (`lsof-unavailable`, exit 1) and its SERVICE row stayed RED for days.
+	// Narrow on purpose (review, 2026-12-17): the error must name THIS dir, the capture must be complete and
+	// unclipped, and stdout must hold no descriptor rows. `lsof +D` walks the tree, so a child that vanishes
+	// mid-scan prints the same status error while still listing open fds on stdout — that is not a proof.
+	const absent = /^lsof: status error on (.+): No such file or directory$/m.exec(out.stderr);
+	if (absent !== null && absent[1] === dir && out.stdout.trim() === "" && out.timedOut !== true && out.truncated !== true) return true;
 	if ((out.code !== 0 && out.code !== 1) || out.stderr !== "") return null;
 	const text = out.stdout;
 	if (text.includes("command not found") || /lsof:.*(not found|No such file)/i.test(text)) return null;

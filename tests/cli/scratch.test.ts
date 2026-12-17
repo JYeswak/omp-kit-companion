@@ -164,6 +164,22 @@ test("lsof maps empty to clear, output to open, diagnostics and missing binary t
   expect(lsofClear("/x", () => { throw new Error("spawn ENOENT"); })).toBeNull();
 });
 
+test("LSOFCENSUS1: a status error on an absent path is a satisfied proof, a warning still is not", () => {
+  // Planted from the live reaper: lsof 4.91 prints its status error and banner to stderr and exits 1 when the
+  // directory is already gone, which the blanket stderr rule read as unavailable evidence; the reaper then failed
+  // the same retired quarantine entries on every run and its SERVICE row stayed RED (ompkit-jp6m7).
+  const absent = () => ({ code: 1, stdout: "", stderr: "lsof: status error on /x: No such file or directory\nlsof 4.91\n latest revision: ftp://lsof.itap.purdue.edu/pub/tools/unix/lsof/\n" });
+  expect(lsofClear("/x", absent)).toBe(true);
+  // A permission or parse warning is still unavailable: only the exact absent-path error is a proof.
+  expect(lsofClear("/x", () => ({ code: 1, stdout: "", stderr: "lsof: WARNING: can't stat() fuse.gvfsd-fuse" }))).toBeNull();
+  expect(lsofClear("/x", () => ({ code: 1, stdout: "", stderr: "lsof: status error on /x: Permission denied" }))).toBeNull();
+  // Review narrowing: a child that vanished mid-walk prints the same status error while descriptors are listed,
+  // and an error naming another path says nothing about this one. Neither is a proof.
+  expect(lsofClear("/x", () => ({ code: 1, stdout: "sh 123 ... cwd /x/inner", stderr: "lsof: status error on /x: No such file or directory\n" }))).toBeNull();
+  expect(lsofClear("/x", () => ({ code: 1, stdout: "", stderr: "lsof: status error on /x/child: No such file or directory\n" }))).toBeNull();
+  expect(lsofClear("/x", () => ({ code: 1, stdout: "", stderr: "lsof: status error on /x: No such file or directory\n", timedOut: true }))).toBeNull();
+});
+
 test("etime and harness patterns parse the ps table", () => {
   expect(parseEtime("00:02")).toBe(2);
   expect(parseEtime("01:02:03")).toBe(3723);
