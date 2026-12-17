@@ -1,1 +1,1 @@
-- `omp-kit verify` now names both next actions when a bead no commit carries: land the commit that names it, or close it by decision with the exact `omp-kit preflight close` and `br close` argv. A verification-only bead no longer dead-ends at the verifier.
+- `omp-kit verify` names both next actions when no commit carries a bead, and the decision-close route it prints now runs as printed: the box tick command first, then `omp-kit preflight close`, then `br close --reason --transition-comment`, which is what preflight requires.
