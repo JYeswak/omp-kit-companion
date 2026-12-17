@@ -767,10 +767,21 @@ function sessionProject(row: CassSessionRow, fallback: string): string {
  * share is already spent: callers stop the source cleanly (stopped_early,
  * "wall budget reached") instead of starting another call.
  */
-function sourceTimeoutS(deadlineMs: number, capS: number): number | null {
-	const remainingMs = deadlineMs - Date.now();
+function sourceTimeoutS(deadlineMs: number, capS: number, nowMs: number = Date.now()): number | null {
+	const remainingMs = deadlineMs - nowMs;
 	if (remainingMs <= 0) return null;
 	return Math.min(capS, Math.max(1, Math.ceil(remainingMs / 1000)));
+}
+
+/** CASSTIMEOUT1 (ompkit-gqkdi): the primary `cass sessions` list call may use half the cass share (60 s of
+ * 120 s). A cold-cache list on the current index measured 32.41 s (2026-12-17), so the old 30 s cap killed a
+ * call that finishes and marked the whole source UNAVAILABLE. Per-workspace merge calls keep 30 s. */
+export const SKILL_MINE_CASS_LIST_CAP_S = 60;
+
+/** Timeout for the primary `cass sessions` list call: the list cap clamped to the share's remaining time;
+ * a spent share still allows one bounded second so coverage can be accounted. */
+export function cassPrimaryListTimeoutS(deadlineMs: number, nowMs: number = Date.now()): number {
+	return sourceTimeoutS(deadlineMs, SKILL_MINE_CASS_LIST_CAP_S, nowMs) ?? 1;
 }
 
 async function runCass(cassBin: string, args: string[], options: SkillMineOptions, maxBytes: number, timeoutS: number): Promise<{ ok: boolean; stdout: string; reason: string }> {
@@ -791,7 +802,7 @@ async function listSessions(cassBin: string, sinceISO: string, options: SkillMin
 	// One bounded list call even on a spent share, so coverage can still
 	// account picked-but-unvisited sessions (SKILLMINE3 wallBudgetS: 0);
 	// every call after that stops instead of starting.
-	const first = await runCass(cassBin, ["sessions", "--since", sinceISO, "--json", "--limit", String(SKILL_MINE_SESSIONS_PAGE)], options, 4 * 1024 * 1024, sourceTimeoutS(deadlineMs, 30) ?? 1);
+	const first = await runCass(cassBin, ["sessions", "--since", sinceISO, "--json", "--limit", String(SKILL_MINE_SESSIONS_PAGE)], options, 4 * 1024 * 1024, cassPrimaryListTimeoutS(deadlineMs));
 	if (!first.ok) throw new Error(first.reason);
 	let rows: unknown;
 	try {
