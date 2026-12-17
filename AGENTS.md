@@ -11,11 +11,48 @@ TypeScript (Bun) CLI that ships agent rules, skills, hooks and gates for OMP. In
 ## Working here
 
 - Run one test file: `bun test ./tests/cli/<file>.test.ts`. Do not run the whole suite; the commit gate runs the affected tests (`sh scripts/commit-preflight.sh --files <paths> --tests affected`).
-- `main` is the integration branch; `origin/main` is the published source of truth. Each worker creates an isolated checkout from the canonical repo with `ovnfs new --name <name> --rev origin/main`, edits there, and commits only its own changes inside that checkout (2026-11-27, AGENTS.md rule 5; audit F01). Preserve peers' uncommitted work; never adopt their hunks or use a private index on shared main as a substitute for an owned checkout.
-- The lead integrates with `omp-kit land --checkout <name> --bead <id> --review auto --message "<msg> [test]" --apply --yes`. Under `~/.agents/AGENTS.md` rule 5 the change's author runs `omp-kit land` after a non-author reviews the exact diff ([docs/land.md](docs/land.md)). Publish only that way. If origin moves, recover with `omp-kit converge --repo <canonical-checkout> --json` per docs/land.md and stop on owner conflicts.
+- `main` is the integration branch; `origin/main` is the published source of truth. Each worker creates an isolated checkout from the canonical repo with `ovnfs new --name <name> --rev origin/main`, edits there, and commits only its own changes inside that checkout (2026-11-27, AGENTS.md rule 5; audit F01). Preserve peers' uncommitted work; never adopt their hunks or use a private index on shared main as a substitute for an owned checkout. The conveyor's builder does the same in its own `w1-<bead>-build-N` checkout.
+- A bead moves through the conveyor (next section). When the conveyor cannot carry a bead, the hand land is break-glass and counts as a bypass: The lead integrates with `omp-kit land --checkout <name> --bead <id> --review auto --message "<msg> [test]" --apply --yes`. Under `~/.agents/AGENTS.md` rule 5 the change's author runs `omp-kit land` after a non-author reviews the exact diff ([docs/land.md](docs/land.md)). If origin moves, recover with `omp-kit converge --repo <canonical-checkout> --json` per docs/land.md and stop on owner conflicts.
 - Commit subjects end with `[test]`, `[selftest]`, `[live]` or `[pending]` and name an existing bead id. Each user-visible change adds `changelog.d/<id-without-prefix>.md`.
 - Hooks refuse a commit that breaks a rule. Fix what they name; never bypass a hook.
 - The [release controller's version-metadata commit](docs/release-procedure.md#7-release-route-and-version-order) is the sole documented exception to worker isolation. External contributors without integration access use a fork and a pull request ([CONTRIBUTING.md](CONTRIBUTING.md)).
+
+## The conveyor: how a bead moves here
+
+A bead moves station to station by code, with a fresh role agent per station and one ledger per bead (J-2026-12-05-01, J-2026-12-15-07). From the repo root:
+
+    omp-kit pipeline run --bead <id> --repo "$PWD" --parent "$(git rev-parse origin/main)" \
+      --paths <path> [--paths <path>...] --result-dir "$PWD/var/pipeline" --board-channel omp-kit --json
+
+- `--result-dir` must be absolute: a relative `var/pipeline` ends `BLOCKED:packet-invalid` ("packet needs an absolute result file path") before any spend (RESULTDIRABS1 `ompkit-sf1o0`).
+- `--parent` is the exact `origin/main` commit. Local `main` runs ahead of it; never pass HEAD.
+- `--paths` are the only paths the candidate may touch: include the test file that fails at the parent and `changelog.d/<id-without-prefix>.md`. A candidate that escapes them ends `BLOCKED:CANDIDATE_ESCAPES_PATHS`.
+- Stations: admit (disk, load, agent cap, the bead's boxes, a Board reservation of the paths), build (a fresh builder in `~/checkouts/w1-<bead>-build-N`), review (a fresh reviewer from another lab), land, verify (a fresh non-author replays the boxes at the exact export), close.
+- `var/pipeline/<bead>.json` and its `<bead>.<role>.result.json` files are the custody record; `omp-kit pipeline digest --result-dir "$PWD/var/pipeline"` prints every verdict.
+- Admission reads the boxes first. Each box is ``- [ ] [a] [build] <plain words> `<command>` -> rc <N>`` with no other backtick span before the command, and one box starts `planted:` and proves the defect is caught (a run that fails at the parent; for a test module, `sh scripts/plant-parent.sh FILE ENVVAR -- CMD`). `omp-kit verify --record '<command>'` prints a box. A bead that breaks this ends `BLOCKED:needs-spec` in seconds.
+- A box must prove the behavior, not the presence of a word: on 2026-12-17 two builders met string-presence boxes with one added line and left the stale text in place. For a document, assert that the old instruction is gone and that the new section has substance.
+
+**Land route (J-2026-12-11-34).** Hosted PR CI must be green on the exact commit. `omp-kit pr open --bead <id>` pushes the candidate to `refs/heads/wip/$AGENT_NAME/<bead-slug>` and opens its pull request; land then reads that pull request's CI and refuses `LAND_PR_CI_UNAVAILABLE`, `LAND_PR_CI_RED` or `LAND_PR_CI_PENDING` otherwise. The land station runs `omp-kit land --exact-parent <candidate> --apply --yes --json`, so a candidate no pull request carries yet ends `BLOCKED:land-1`: open the pull request, wait for green, then rerun with `--new-attempt --reuse-candidate`.
+
+| End state | Next move |
+|---|---|
+| `CLOSED` | Nothing; a closed run is never resumed or retried. |
+| `BLOCKED:needs-spec` | Fix the bead's boxes or paths, then `--new-attempt`. |
+| `BLOCKED:land-1` | No green pull request carries the candidate: `omp-kit pr open --bead <id>`, wait, then `--new-attempt --reuse-candidate`. |
+| `BLOCKED:ROLE_TIMEOUT`, `BLOCKED:ROLE_FAILED` | Read the role transcript, then one `--new-attempt` (a longer `--timeout-s` for a long build); a repeat re-routes the model and records why. |
+| `BLOCKED:CANDIDATE_ESCAPES_PATHS` | One `--new-attempt`; a second hit means split or re-spec the paths. |
+| `BLOCKED:packet-invalid` | Rerun with an absolute `--result-dir`; nothing was built. |
+| `DEFERRED:*` (load, reservation, concurrency) | Nothing resumes it yet (`pipeline serve` is SERVEON1 `ompkit-fzkta`): once the cause clears, `omp-kit pipeline resume --bead <id> --result-dir "$PWD/var/pipeline"`. Never start a second run. A held path is released only by its holder. |
+| `PARKED:budget-exhausted` | A person decides the budget. Read the parked candidate first: if it is complete, adopt it with `--new-attempt --reuse-candidate --reuse-sha <sha>` and a fresh review; otherwise make the bead smaller or re-route the model. |
+| `PARKED:provider-refusal` | Re-route the model; a repeat files a countermeasure bead. |
+| `BLOCKED:verify-*` | File the findings as a new bead; never rebuild the candidate. |
+| The same class twice | `omp-kit pipeline andon stop --repeat --bead <id> --state <state> --class <class> --countermeasure <bead> --result-dir "$PWD/var/pipeline"`. |
+
+`BLOCKED:pr-open` appears only in ledgers from an older kit; treat it as `BLOCKED:land-1`.
+
+**Bypass.** A hand `omp-kit land`, `ovnfs land`, `br close` or `br update --status` on the normal route is break-glass and the CEO tick counts it. Do each station's work yourself (a non-author review of the exact diff, the land route above, a non-author `omp-kit verify <bead> --export <sha>`), say on the bead why the conveyor could not carry it, and file the gap as an `ompkit` bead the same session with the refusal text (J-2026-12-14-11). The conveyor's map, including what it still lacks, is [docs/factory-floor-map.md](docs/factory-floor-map.md).
+
+**Tracker.** Beads are tracked with `br`, prefix `ompkit`. In the maintainer's checkout `.beads` links to the private repository's tracker, so a fresh public clone has none.
 
 ## Honest work
 
