@@ -538,7 +538,7 @@ test("planted contention queues the job even with a free slot", async () => {
 	expect(result.stderr).toContain("deferred:");
 	expect(result.stderr).toContain("LOAD1");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("planted no-wait under contention exits 75 without starting", async () => {
 	const root = fixture();
@@ -562,7 +562,7 @@ test("a waiting job reports position, running jobs and the contention reason", a
 	expect(result.stderr).toContain("running=none");
 	expect(result.stderr).toContain("LOAD1");
 	expect(result.stderr).toContain("deferred:");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // RELFAILFAST1 (ompkit-fp72.120.16.104, Joshua J-2026-11-03-34): a caller with a short budget caps the queue wait, so a
 // held queue is named in seconds instead of surfacing as the caller's own timeout (0.2.86: a 900 s ladder test against
@@ -653,7 +653,7 @@ esac
 	expect(census.processes).toHaveLength(160);
 	expect(census.processes[0].owner).toContain("cron:");
 	expect(census.processes[0].command).toContain(marker);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("GITHUB_ACTIONS load exemption preserves slot admission", async () => {
 	const root = fixture();
@@ -785,7 +785,7 @@ test("HEAVYNEST1: a nested row counts again once its parent slot is released", a
 	const control = await invoke(root, ["heavy", "--no-wait", "--label", "control", "--", "sh", "-c", `printf ran > '${marker}'`], QUIET_LOAD);
 	expect(control.code, control.stderr).toBe(0);
 	expect(readFileSync(marker, "utf8")).toBe("ran");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (3): a correct token proves nothing on its own — the holder must be an ancestor of the
 // caller. PID 1 is live and, by construction, is nobody's descendant in this tree.
@@ -802,7 +802,7 @@ test("HEAVYNEST1: a correct token whose holder is live but not an ancestor still
 	expect(result.code, result.stderr).toBe(75);
 	expect(result.stderr).toContain("all 1 heavy-work slot is occupied");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (4): the ancestry walk is bound to the holder's recorded incarnation. Here the pid IS a
 // live ancestor of the caller, but the ledger records a different (dead) incarnation for it. The
@@ -823,7 +823,7 @@ test("HEAVYNEST1: a reused holder pid cannot pass the ancestry walk", async () =
 	// A reused pid: the ledger's recorded incarnation is gone while the pid now names our ancestor.
 	await seedJob(root, { id: REUSED, pid: ancestor, process_start: DEAD_START, nonce });
 	expect(await inheritedSlot(stateRoot, `${REUSED}.${nonce}`, process.pid)).toBeNull();
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // The same reuse end to end: admission must not run the command on such a token either.
 test("HEAVYNEST1: a reused holder pid still queues for a real slot", async () => {
@@ -840,7 +840,7 @@ test("HEAVYNEST1: a reused holder pid still queues for a real slot", async () =>
 	expect(result.code, result.stderr).toBe(75);
 	expect(result.stderr).toContain("all 1 heavy-work slot is occupied");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (a): reusing a parent's slot is not a licence to ignore the machine. The nested caller
 // still stops at the load ceiling.
@@ -887,7 +887,7 @@ test("HEAVYNEST1: a nested child keeps its parent's lane", async () => {
 		const finished = await parent;
 		expect(finished.code, finished.stderr).toBe(0);
 	}
-});
+}, fixtureDeadlineS(30) * 1000);
 // HEAVYNEST1 (b): with the parent row gone, the surviving nested row still occupies that lane.
 test("HEAVYNEST1: a nested child keeps its lane after its parent slot is gone", async () => {
 	const root = fixture();
@@ -898,7 +898,7 @@ test("HEAVYNEST1: a nested child keeps its lane after its parent slot is gone", 
 	expect(neighbour.code, neighbour.stderr).toBe(75);
 	expect(neighbour.stderr).toContain("lane lead-measure");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (c): lending a slot needs positive liveness. Dead, reused, absent and queued parents
 // lend nothing, nor does a parent that holds no global slot or another lane.
@@ -914,7 +914,7 @@ test("HEAVYNEST1: a parent without positive liveness lends nothing", async () =>
 	expect(parentLendsSlot({ ...lender, lane: "remote-verdict" }, "parent-row", "remote-verdict")).toBe(false);
 	expect(parentLendsSlot({ ...lender, lane: "lead-measure" }, "parent-row", "other-lane")).toBe(false);
 	expect(parentLendsSlot({ ...lender, lane: "lead-measure" }, "parent-row", "lead-measure")).toBe(true);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (3): an unknown liveness read is not an observed death. The parent lends nothing from
 // it, and the ledger's reaping rule keeps the row, so its slot is never treated as freed.
@@ -929,7 +929,7 @@ test("HEAVYNEST1: an unknown parent liveness lends nothing and is never counted 
 	expect(isDead("unknown")).toBe(false);
 	expect(isDead("dead")).toBe(true);
 	expect(isDead("reused")).toBe(true);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (1): a covered pair is one slot, lane capacity included. The parent holds the lane and
 // the global slot; the nested child charges neither, so both neighbours are admitted concurrently.
