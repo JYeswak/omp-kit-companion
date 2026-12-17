@@ -1,0 +1,1 @@
+- the pipeline land station now carries repos with a standing no-hosted-PR-CI decision: `.omp/absent-pr-ci.json` plus a recorded local-CI PASS takes the `--allow-absent-pr-ci` bootstrap route without opening a pull request, and missing evidence refuses with LAND_PR_CI_UNAVAILABLE before any side effect

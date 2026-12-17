@@ -4291,6 +4291,99 @@ function readCandidatePrCi(repo: string, sha: string, env: Env): PrCiVerdict {
 	}
 }
 
+/**
+ * PIPECFS1 (ompkit-9npah): the conveyor land route for repos with a standing
+ * no-hosted-PR-CI decision (CFS J-2026-12-14-13, skill-library-growth
+ * J-2026-12-13-01, omp-kit-private J-2026-12-14-24, josh-claude-config
+ * J-2026-12-13-20). The declaration lives in the repo, never in the
+ * candidate: `.omp/absent-pr-ci.json` (`{"decision":"J-YYYY-MM-DD-NN"}`)
+ * on the canonical checkout (the candidate builds in its own ovnfs
+ * checkout, so it cannot choose its own gate). The evidence is a recorded
+ * local-CI PASS for the exact candidate in `.omp/local-ci.jsonl`
+ * (`{"sha":"<full>","verdict":"PASS"}`). A commit a pull request already
+ * carries never takes this route (native land refuses it the same way).
+ */
+export const ABSENT_PR_CI_POLICY_PATH = ".omp/absent-pr-ci.json";
+export const LOCAL_CI_LEDGER_PATH = ".omp/local-ci.jsonl";
+const ABSENT_DECISION_ID = /^J-\d{4}-\d{2}-\d{2}-\d{2}$/;
+
+/** Parse the absent-PR-CI policy text; only a decision-ledger id authorizes the route. */
+export function parseAbsentPrCiDecision(text: string): { decision: string } | { why: string } {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return { why: `${ABSENT_PR_CI_POLICY_PATH} is not JSON, so no absent-PR-CI decision is recorded` };
+	}
+	const record = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+		? parsed as Record<string, unknown>
+		: null;
+	const decision = record?.["decision"];
+	if (typeof decision !== "string" || !ABSENT_DECISION_ID.test(decision.trim()))
+		return { why: `${ABSENT_PR_CI_POLICY_PATH} must carry a decision-ledger id (J-YYYY-MM-DD-NN), not a free-text reason` };
+	return { decision: decision.trim() };
+}
+
+/** The repo's recorded absent-PR-CI decision, or why there is none. Reads the canonical checkout, never the candidate. */
+export function readAbsentPrCiDecision(repo: string): { decision: string } | { why: string } {
+	let text: string;
+	try {
+		text = readFileSync(join(repo, ABSENT_PR_CI_POLICY_PATH), "utf8");
+	} catch {
+		return { why: `no ${ABSENT_PR_CI_POLICY_PATH} is recorded, so the pull-request CI route applies` };
+	}
+	return parseAbsentPrCiDecision(text);
+}
+
+/** Whether the repo records a local-CI PASS for the exact commit (full or unambiguous short SHA). */
+export function localCiPass(repo: string, sha: string): boolean {
+	if (!/^[0-9a-f]{7,64}$/i.test(sha.trim())) return false;
+	let text: string;
+	try {
+		text = readFileSync(join(repo, LOCAL_CI_LEDGER_PATH), "utf8");
+	} catch {
+		return false;
+	}
+	const want = sha.trim().toLowerCase();
+	for (const line of text.split("\n")) {
+		const trimmed = line.trim();
+		if (trimmed === "") continue;
+		let row: unknown;
+		try {
+			row = JSON.parse(trimmed);
+		} catch {
+			continue;
+		}
+		if (typeof row !== "object" || row === null || Array.isArray(row)) continue;
+		const record = row as Record<string, unknown>;
+		const recorded = typeof record["sha"] === "string" ? (record["sha"] as string).trim().toLowerCase() : "";
+		const verdict = typeof record["verdict"] === "string" ? (record["verdict"] as string).trim().toUpperCase() : "";
+		if (verdict !== "PASS" || recorded === "") continue;
+		if (recorded === want || (want.length >= 7 && recorded.startsWith(want)) || (recorded.length >= 7 && want.startsWith(recorded))) return true;
+	}
+	return false;
+}
+
+export type AbsentPrCiStatus =
+	| { kind: "no-policy" }
+	| { kind: "ready"; decision: string }
+	| { kind: "missing"; why: string };
+
+/** The absent-PR-CI gate for one exact commit: ready only with a recorded decision AND a recorded local-CI PASS. */
+export function absentPrCiStatus(repo: string, sha: string): AbsentPrCiStatus {
+	const policy = readAbsentPrCiDecision(repo);
+	if (!("decision" in policy)) return { kind: "no-policy" };
+	if (!localCiPass(repo, sha))
+		return { kind: "missing", why: `LAND_PR_CI_UNAVAILABLE: ${policy.decision} names the absent-PR-CI decision but no local-CI PASS is recorded for ${sha.slice(0, 12)} in ${LOCAL_CI_LEDGER_PATH}; nothing was opened or published` };
+	return { kind: "ready", decision: policy.decision };
+}
+
+/** The native land argv for the exact-parent route, adding the bootstrap exception only on the absent-PR-CI route. */
+export function landArgvFor(kit: string, candidate: string, absentDecision: string | null): string[] {
+	const base = [kit, "land", "--exact-parent", candidate, "--apply", "--yes", "--json"];
+	return absentDecision === null ? base : [...base, "--allow-absent-pr-ci", absentDecision];
+}
+
 async function qualifyCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: number, persist: () => void): Promise<PrCiVerdict | null> {
 	const candidate = ledger.shas.candidate ?? "";
 	let ci = readCandidatePrCi(ledger.repo, candidate, env);
@@ -4300,6 +4393,22 @@ async function qualifyCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: nu
 	if (ledger.roles.reviewer.outcome !== "APPROVE" || ledger.roles.reviewer.candidateSha !== candidate ||
 		review?.candidate !== candidate || review.base !== ledger.parent || review.diffSha256 !== ledger.shas.diff || review.attempt !== ledger.attempt) {
 		throw new PipelineRefusal("BLOCKED:pr-review-stale", `pull-request landing needs an independent approval bound to ${candidate} on ${ledger.parent}`);
+	}
+	// PIPECFS1: a repo with a recorded absent-PR-CI decision never opens a
+	// pull request for a commit no pull request carries (opening it would
+	// destroy the break-glass route the candidate needs). With a recorded
+	// local-CI PASS the run takes the bootstrap route; without one it
+	// refuses here, before any side effect. A commit a pull request already
+	// carries (pr number, or pr -1 meaning it moved) stays on the PR route.
+	if (ci.pr === null) {
+		const gate = absentPrCiStatus(ledger.repo, candidate);
+		if (gate.kind === "ready") {
+			event(ledger, `absent-PR-CI ${gate.decision}: landing ${candidate.slice(0, 12)} without hosted pull-request CI on a recorded local-CI PASS`);
+			ledger.prCi = { state: "absent", sha: candidate, pr: null, url: null, detail: `absent-PR-CI ${gate.decision}: no pull request carries ${candidate.slice(0, 12)}; local-CI PASS recorded`, failed: [] };
+			persist();
+			return null;
+		}
+		if (gate.kind === "missing") throw new PipelineRefusal("BLOCKED:pr-ci-unavailable", gate.why);
 	}
 	if (ci.state === "absent" && ci.pr === null && known?.pr == null) {
 		known = await openCandidatePr(ledger, env, timeoutS, persist, candidate);
@@ -4457,7 +4566,12 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			// author of record for its background agents. It never passes another
 			// actor's identity: no --actor flag, seat env only.
 			const qualifyStart = Date.now();
-			const land = await sh([kit, "land", "--exact-parent", candidate, "--apply", "--yes", "--json"], {
+			// PIPECFS1: replay the bootstrap exception the qualify granted: the
+			// native land records the reading plus the decision in its ledger.
+			// A not-applicable repo (no GitHub remote) lands with no flag.
+			const absent = prCi === null ? absentPrCiStatus(ledger.repo, candidate) : { kind: "no-policy" as const };
+			const absentDecision = absent.kind === "ready" ? absent.decision : null;
+			const land = await sh(landArgvFor(kit, candidate, absentDecision), {
 				cwd: ledger.repo,
 				env: { ...env, AGENT_NAME: ledger.seat, [PIPELINE_LAND_ENV]: "1" },
 				timeoutS,
