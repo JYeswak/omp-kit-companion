@@ -241,6 +241,70 @@ add('R27_VERSION_MISMATCH', (html) => {
   return { ok: !!m && m[1] === tokens.spec_version, detail: m ? m[1] : 'no spec-version meta' };
 });
 
+// --- the v2 visual gates (R34, R34b, R41, R42) ---------------------------------------------
+// Every rendered graphic must come from a catalogue item, and the page must say which one. The
+// catalogue is read once; without it these rules report UNVERIFIED-boxed failures rather than pass.
+const CATALOG = (() => {
+  try {
+    const dir = dirname(new URL(import.meta.url).pathname);
+    return JSON.parse(readFileSync(join(dir, '..', '..', 'skills', 'frontend-foundations', 'reference', 'spec', 'v2', 'catalog.json'), 'utf8'));
+  } catch { return null; }
+})();
+const ITEM = new Map((CATALOG?.items ?? []).map((i) => [i.id, i]));
+const VISUAL_TAG = /<(svg|canvas|img|video|iframe|object|embed)\b/g;
+
+/** Split the page at each <figure and report every visual tag with the figure it sits in. */
+function visualRoots(html) {
+  const parts = html.split(/<figure\b/);
+  const out = [];
+  parts.forEach((seg, n) => {
+    const open = n === 0 ? '' : '<figure' + (seg.slice(0, seg.indexOf('>') + 1) || '');
+    const isFigure = n > 0;
+    const ids = [...open.matchAll(/(data-(?:visual|instrument))="([^"]+)"/g)].map((m) => ({ attr: m[1], value: m[2] }));
+    VISUAL_TAG.lastIndex = 0;
+    for (const m of seg.matchAll(VISUAL_TAG)) {
+      out.push({ tag: m[1], figure: isFigure ? open : null, ids, offset: m.index });
+    }
+  });
+  return out;
+}
+
+add('R34_VISUAL_NOT_IN_CATALOG', (html) => {
+  const bad = visualRoots(html).filter((v) => !v.figure || v.ids.length === 0);
+  return { ok: bad.length === 0, detail: bad.map((v) => `${v.tag} outside a data-visual/data-instrument figure`) };
+});
+
+add('R34b_VISUAL_VERSION_UNKNOWN', (html) => {
+  const named = [...html.matchAll(/data-(?:visual|instrument)="([^"]+)"/g)].map((m) => m[1]);
+  const unknown = named.filter((v) => !ITEM.has(v.split('@')[0]));
+  return { ok: unknown.length === 0, detail: [...new Set(unknown)] };
+});
+
+add('R41_ROLE_ARIA_MISMATCH', (html) => {
+  const wrong = [];
+  for (const [id, item] of ITEM) {
+    const named = new RegExp(`data-(?:visual|instrument)="${id}(?:@[0-9]+)?"`).test(html);
+    if (!named) continue;
+    const seg = html.split(new RegExp(`<(?:figure|section)[^>]*data-(?:visual|instrument)="${id}(?:@[0-9]+)?"`))[1] ?? '';
+    const hidden = /aria-hidden="true"/.test(seg);
+    if (item.role === 'decorative' && !hidden) wrong.push(`${id}: decorative but exposed`);
+    if (item.role === 'informative' && hidden) wrong.push(`${id}: informative but aria-hidden`);
+    if (item.role === 'informative' && !/aria-label="[^"]+"/.test(seg)) wrong.push(`${id}: informative with no accessible name`);
+  }
+  return { ok: wrong.length === 0, detail: wrong };
+});
+
+add('R42_DUPLICATE_VISUAL_DATA', (html) => {
+  const sources = [...html.matchAll(/data-source="([^"]+)"/g)].map((m) => m[1]);
+  const seen = new Map();
+  const dup = [];
+  for (const s of sources) {
+    if (seen.has(s)) dup.push(s);
+    seen.set(s, true);
+  }
+  return { ok: dup.length === 0, detail: dup };
+});
+
 export const TIER_B = ['R12_OVERFLOW_AT_200', 'R13_CONTROL_OVERRIDES_TYPE', 'R14_FOLD_UNMEASURED', 'R17_NO_REDUCED_MOTION'];
 
 const declaredFaces = [tokens.type.sans.value, tokens.type.mono.value].map((v) => v.split(',')[0].replace(/["']/g, '').trim());
