@@ -1,0 +1,2 @@
+- The four `diagram_set` items render from data: `arch_map`, `sequence_rail`, `state_ladder` and `contrast_pair`, each a deterministic inline SVG with live labels and a list equivalent generated from the same nodes and edges (R40 count = nodes + edges).
+- `omp-kit site visual render <id> --data <file> [--out <file>]` renders one catalogue item standalone; a diagram under the joint density floor (>=15 primitives and >=4 live labels) is refused rather than shipped thin.
