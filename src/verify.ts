@@ -458,7 +458,10 @@ function judgeExpectation(expected: string, rc: number | null, out: string): { p
 		return false;
 	});
 	// Expected failures name their status as well as their output.
-	if ((m = /^(?:rc|exit)\s+(\d+)\s+and\s+((?:prints|contains)\s+.+)$/i.exec(e))) {
+	// VERIFYEXPECTCOMMA1 (ompkit-verify-expect-comma-qrx91): the corpus spells a compound as `rc N, prints X`
+	// (41 boxes in one tracker), so the comma is the same separator as ` and ` here instead of falling through
+	// to the literal needle, which made every such box unpassable.
+	if ((m = /^(?:rc|exit)\s+(\d+)(?:\s+and\s+|,\s*)((?:prints|contains)\s+.+)$/i.exec(e))) {
 		if (rc !== Number(m[1])) return { pass: false, detail: `rc ${rc}, expected ${m[1]}` };
 		const output = judgeExpectation(m[2]!, 0, out);
 		return { pass: output.pass, detail: `rc ${rc}; ${output.detail}` };
@@ -540,6 +543,12 @@ function judgeExpectation(expected: string, rc: number | null, out: string): { p
 			return { pass, detail: `summary ${count} fail: ${pass ? "found" : "not found"}` };
 		}
 		return { pass: out.includes(needle), detail: `output ${out.includes(needle) ? "contains" : "lacks"} ${JSON.stringify(needle)}` };
+	}
+	// A compound the grammar cannot parse refuses by name instead of degrading to a literal needle (the
+	// failure VERIFYEXPECTCOMMA1 made confusing). Only a recognised head followed by a comma qualifies; a
+	// genuine literal needle keeps the fallback below.
+	if (/^(?:rc|exit)\s+\d+\s*,|^\d+\s+(?:pass|fail(?:ures?)?)\s*,/i.test(e)) {
+		return { pass: false, detail: `unsupported expectation form ${JSON.stringify(e)}; use \`rc N and prints X\` or \`rc N, prints X\`, or a bare literal with prints/contains` };
 	}
 	return { pass: out.includes(e), detail: `output ${out.includes(e) ? "contains" : "lacks"} ${JSON.stringify(e)}` };
 }
