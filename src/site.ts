@@ -7,6 +7,7 @@
  * negatives, which must all fire. The scripts under `scripts/site/` hold the logic so a worker
  * without the CLI can still run the pipeline and get the same answer.
  */
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Command, DataSchema } from "./commands.ts";
@@ -18,6 +19,13 @@ import { releaseRoot } from "./paths.ts";
 // $bunfs, so the installed release's own root is the only path that can exist there. Resolved
 // lazily: the gate harness compiles the CLI to a bare file, and a boot-time throw there would
 // fail every `--version` for a verb that was never called.
+// The spec ships with the release's `skills` root, so the catalogue resolves the same way the
+// scripts do: beside this module in a checkout, under the install prefix when compiled.
+function specV2Path(): string {
+	const rel = join("skills", "frontend-foundations", "reference", "spec", "v2", "catalog.json");
+	if (Bun.main.endsWith(".ts")) return resolve(dirname(fileURLToPath(import.meta.url)), "..", rel);
+	try { return join(releaseRoot(process.execPath), rel); } catch { return join(dirname(process.execPath), "..", rel); }
+}
 function siteDir(): string {
 	if (Bun.main.endsWith(".ts")) return resolve(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "site");
 	try { return join(releaseRoot(process.execPath), "scripts", "site"); }
@@ -105,6 +113,37 @@ export async function siteMetricsCommand(request: ParsedCommand): Promise<CliRes
 		metrics: m, unmeasured: parsed.unmeasured ?? [], code: ok ? null : "SITE_METRICS_FINDINGS" }, verification: "PERFORMED" };
 }
 
+/** The catalogue filter, separated from IO so its edge cases are testable without a subprocess. */
+export function filterCatalog(items: readonly Record<string, unknown>[], opts: { class?: string | null; status?: string }): Record<string, unknown>[] {
+	const wantClass = opts.class ?? null;
+	const wantStatus = opts.status ?? "advertised";
+	return items.filter((it) => (wantClass ? it.class === wantClass : true) && (wantStatus === "all" ? true : it.status === wantStatus));
+}
+
+export function catalogCounts(items: readonly Record<string, unknown>[]): Record<string, number> {
+	const counts: Record<string, number> = {};
+	for (const it of items) counts[String(it.class)] = (counts[String(it.class)] ?? 0) + 1;
+	return counts;
+}
+
+export async function siteCatalogCommand(request: ParsedCommand): Promise<CliResult> {
+	const path = specV2Path();
+	let catalog: Record<string, unknown>;
+	try { catalog = asRecord(readFileSync(path, "utf8")); } catch (e) {
+		return { code: 2, data: { overall: "ERROR", code: "SITE_CATALOG_UNAVAILABLE", text: `cannot read ${path}: ${String(e)}` }, verification: "NOT_RUN" };
+	}
+	const all = Array.isArray(catalog.items) ? catalog.items as Record<string, unknown>[] : [];
+	const wantClass = typeof request.flags.get("--class") === "string" ? String(request.flags.get("--class")) : null;
+	const wantStatus = typeof request.flags.get("--status") === "string" ? String(request.flags.get("--status")) : "advertised";
+	const rows = filterCatalog(all, { class: wantClass, status: wantStatus });
+	const counts = catalogCounts(all);
+	if (request.flags.has("--json")) {
+		return { code: 0, data: { overall: "OK", text: `${rows.length} item(s) from ${path}`, items: rows, counts, spec: catalog.spec_version ?? null }, verification: "PERFORMED" };
+	}
+	const lines = rows.map((it) => `${String(it.id)}@${String(it.version)}  ${String(it.class)}/${String(it.tier)}  ${String(it.status)}  ${String(it.what_it_shows ?? "")}`.trim());
+	return { code: 0, data: { overall: "OK", text: lines.length ? lines.join("\n") : `no items match (${wantClass ?? "any class"}, ${wantStatus})`, items: rows, counts, spec: catalog.spec_version ?? null }, verification: "PERFORMED" };
+}
+
 export async function siteSelftestCommand(): Promise<CliResult> {
 	const res = await bun([join(siteDir(), "check-negatives.mjs")]);
 	const ok = res.code === 0;
@@ -125,6 +164,11 @@ export const siteCommand: Command = {
 		{ name: "check", description: "Run every markup rule from refusals.json against a rendered page", usage: "site check <page.html> [--browser]", argument: "PAGE", maxArguments: 1, flags: [
 			{ name: "--browser", description: "Also measure the four rules that need a browser (overflow at 200%, faces, fold, reduced motion); reports UNVERIFIED without Playwright" },
 		], example: "omp-kit site check --browser out.html", runnable: false, dataSchema: baseSchema },
+		{ name: "catalog", description: "List the spec-v2 visual catalogue: id@version, class, tier, status and what the item shows", usage: "site catalog [--json] [--class <c>] [--status <s>]", flags: [
+			{ name: "--json", description: "Print the item contracts as JSON" },
+			{ name: "--class", value: "CLASS", description: "Only this class (live_canvas_exhibit, diagram_set, instrument, plate, image_card)" },
+			{ name: "--status", value: "STATUS", description: "advertised (default), blocked, supported, or all" },
+		], example: "omp-kit site catalog --class diagram_set", runnable: false, dataSchema: baseSchema },
 		{ name: "selftest", description: "Run the planted-negative suite: every rule must fire on its mutation", usage: "site selftest", flags: [], example: "omp-kit site selftest", runnable: false, dataSchema: baseSchema },
 		{ name: "metrics", description: "Report the five numbers the tick measures: decisions_open, hand_fixes/site, first_pass_yield, time to green, decision findings/site", usage: "site metrics [--dir PATH]", flags: [
 			{ name: "--dir", value: "PATH", description: "Directory of site records, default the cold-start cohort" },
