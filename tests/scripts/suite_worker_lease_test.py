@@ -873,10 +873,13 @@ class SuiteWireSize(unittest.TestCase):
                 members = sender.upload_members(digest, gitdir, judge, files)
                 wire = sender.upload_bytes(members)
                 golden = io.BytesIO()
+                # zip(strict=True) is 3.10+, and the kit's floor is 3.9 (scripts/kitlib_io.py); assert the
+                # equal lengths the strict form would, so the golden bundle cannot silently drop a member.
+                names = ("archive.sha256", "git.tar.gz", "judge.tar.gz", "files.list")
+                bodies = ((digest + "\n").encode(), gitdir, judge, (files[0] + "\n").encode())
+                self.assertEqual(len(names), len(bodies))
                 with tarfile.open(fileobj=golden, mode="w") as bundle:
-                    for name, raw in zip(("archive.sha256", "git.tar.gz", "judge.tar.gz", "files.list"),
-                                         ((digest + "\n").encode(), gitdir, judge, (files[0] + "\n").encode()),
-                                         strict=True):
+                    for name, raw in zip(names, bodies):
                         info = tarfile.TarInfo(name)
                         info.size = len(raw)
                         info.mode = 0o600
