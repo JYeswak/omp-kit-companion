@@ -127,7 +127,9 @@ test("partial preview keeps REAP for a proven-dead owner whose size is UNKNOWN, 
 		}
 		writeFileSync(join(oversized, "payload"), "too wide");
 		w.deps.liveness.seatLive = () => false;
-		const plan = planScratch(w.home, w.deps, { treeEntries: 1 });
+		// The entry limit must be what trips, never the wall clock: under verify this case once saw
+		// sizeReason=deadline at 1635 ms and the expectation broke. Fixture-scaled, not a literal (WALLCLOCK1).
+		const plan = planScratch(w.home, w.deps, { treeEntries: 1, planMs: Math.round(fixtureDeadlineS(30) * 1000) });
 		expect(plan.overall).toBe("PARTIAL");
 		// SCRATCHBIGREAP1: the preview budget ran out, so the size is UNKNOWN and stays UNKNOWN — but a
 		// proven dead owner with no open file is eligible on eligibility, never on measurement.
@@ -155,7 +157,7 @@ test("partial preview still skips an unknown-size candidate whose eligibility ne
 		}));
 		writeFileSync(join(dir, "payload"), "x");
 		w.deps.liveness.seatLive = () => true;
-		const plan = planScratch(w.home, w.deps, { treeEntries: 1 });
+		const plan = planScratch(w.home, w.deps, { treeEntries: 1, planMs: Math.round(fixtureDeadlineS(30) * 1000) });
 		const row = plan.sessions.find(candidate => candidate.dir === dir);
 		expect(row?.sizeStatus).toBe("UNKNOWN");
 		expect(row?.action).not.toBe("REAP");
