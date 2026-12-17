@@ -422,3 +422,22 @@ ansible-playbook	deploy,cloud	cli	Ansible playbook runner	deployment-strategy	--
 ansible-galaxy	deploy,cloud	cli	Ansible role installer	deployment-strategy	--version	brew install ansible
 ansible-lint	deploy,review	cli	Ansible lint	deployment-strategy	--version	brew install ansible-lint
 ansible-vault	deploy,secrets	cli	Ansible vault	secrets-management	--version	brew install ansible
+supabase	cloud,deploy	cli	Supabase local stack	supabase	--version	brew install supabase/tap/supabase
+helm	deploy,cloud	cli	Kubernetes packages	deployment-strategy	version	brew install helm
+terraform	deploy,cloud	cli	infrastructure as code	deployment-strategy	version	brew install terraform
+tofu	deploy,cloud	cli	OpenTofu	deployment-strategy	version	brew install opentofu
+flyctl	deploy,cloud	cli	Fly.io platform	-	version	brew install flyctl
+az	cloud,deploy	cli	Azure CLI	azure-apps	--version	brew install azure-cli
+doctl	cloud,deploy	cli	DigitalOcean CLI	-	version	brew install doctl
+hcloud	cloud,deploy	cli	Hetzner CLI	-	version	brew install hcloud
+k9s	cloud,deploy	cli	Kubernetes TUI	-	version	brew install k9s
+kind	cloud,deploy	cli	local Kubernetes	-	version	brew install kind
+minikube	cloud,deploy	cli	local Kubernetes	-	version	brew install minikube
+tflint	deploy,review	cli	Terraform lint	-	--version	brew install tflint
+checkov	security,deploy	cli	IaC scanner	compliance-automation	--version	pipx install checkov
+kubeconform	deploy,review	cli	Kubernetes schema check	-	-v	brew install kubeconform
+kustomize	deploy,cloud	cli	Kubernetes customization	-	version	brew install kustomize
+helmfile	deploy,cloud	cli	Helmfile	-	--version	brew install helmfile
+argocd	deploy,cloud	cli	GitOps delivery	-	version	brew install argocd
+podman	cloud,deploy	cli	containers	containerization	--version	brew install podman
+colima	cloud,deploy	cli	containers on macOS	containerization	version	brew install colima
