@@ -1,1 +1,0 @@
-VOLWATCH1 (ompkit-bmw1i): the shipped producer registry now claims `/Volumes/` as its own `external-volume` class, so a backup or recovery target on the external disk is attributable instead of reported UNDECLARED. No `budget_bytes` on purpose: that capacity is not the Studio floor and the operator owns the bound, so an invented number would be a claim nobody measured.

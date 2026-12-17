@@ -4,6 +4,36 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.215] - 2026-12-17
+
+### Changed
+
+- fix(tests): run the live CFS/companion brief admission check only when `OMP_KIT_LIVE_BRIEF_CHECKOUTS` names the checkouts, so the guard suite no longer depends on which sibling repos exist on the host or how loaded it is (ompkit-ave01).
+- Write census attribution: a path rule starting with `*` matches the file tail, so the shared xcrun sqlite DB inside a random per-user TMPDIR is claimed by its toolchain class instead of the residual system-temp class; `~/.config/tern-web/` is tern-web's own log instead of "owning agent". Each class row carries its top three churn paths with event counts, and an over-volume row prints the path that trips it.
+- Write census rows now carry an `events` count and the volume column is labelled a rewrite proxy. `volume` adds the file's size at every observed write, so 23 rewrites of a 10 GB file read as 226 GB; without the count a reader cannot tell a big file from a busy small one, and that misreading was published once (CENSUSWINDOW1 ompkit-syw53 comment 39650).
+- Census honest label (CENSUSWINDOW1 ompkit-syw53, TealPuma #160702): class rows and top_volume rows carry `rewrite_bytes`, the event-weighted churn proxy; `volume` (and `bytes` in top_volume) stay as one-release aliases. It is not bytes written, growth or reclaim.
+- Census producer/consumer compatibility (TealPuma #160733): `top` rows stay exactly `{path, bytes}` so the chief tick's strict `_ST_CENSUS_TOP` validation accepts them; per-path event counts for those rows move to a top-level `top_event_counts` map. `top_volume` keeps `events` and `rewrite_bytes` (not validated by the consumer).
+- the conveyor now gives a role 2400 s by default instead of 600 s, so a build slower than ten minutes is no longer killed while it is still working (measured successful builds: median 848 s, slowest 1864 s)
+- the scheduled scratch reaper no longer fails its whole run when a retired quarantine directory is already gone: lsof's absent-path status error now counts as proof the directory holds no open files, so those entries are cleared instead of counted as failures
+- The post-compaction reminder now names the user-level contract `<home>/.agents/AGENTS.md` on its own `User contract:` line before the nearest project `AGENTS.md:` line, and the closing line says "read the files above". With no such file the reminder is byte-identical to the stock text.
+- fix(release): the release train retries a freshly uploaded allocation artifact that answers 404 while the read replica catches up; a permanent 404 still refuses and non-404 API failures are never retried (RELEASEALLOC404 ompkit-n7asf).
+- LESSONCLASS1: a close lesson carries a failure class and a checked target.
+- WHAT: `omp-kit verify` records a close lesson on every CLOSED verdict as the fixed class `OTHER:verify_close` with no target, so the learning loop cannot group by class and no lesson names the gate, test, tool or skill line it changes (395 of 434 recorded lessons carry the one catch-all class). The close now takes `--lesson-class CLASS` from the fixed list and `--lesson-target path:line` (or `NONE: <reason>`) and validates both with the lessons writer's own `prepareCloseLesson` BEFORE any tracker act: an invalid class, the `OTHER:` catch-all, or a cited path:line the exact export does not contain refuses the close, and a lesson with no typed flags is not recorded at all (the log says how to record it). `fleet-lessons` then groups by class and files one bead per target-NONE class seen three or more times.
+- WHY: measured on the installed kit and on main. `src/verify.ts:1141` appended `class: "OTHER:verify_close"` with no `target`, before the close's tracker acts ran, so an unreadable class could not be refused without leaving a closed bead behind. GapGrill 2026-12-16 (non-author, ompkit-oomwx) measured 234/254 grouped source entries as `OTHER:verify_close` and 0/254 with a typed target, and this bead was reopened on that evidence.
+- CENSUSWINDOW1 (ompkit-syw53): the write census receipt binds budget findings to the exact journal coverage it read, reports each loss occurrence on the floor it moves, and publish() commits its state only after the receipt lands so a failed write cannot consume a pending loss (TealPuma #160947).
+- UNLINKED1 (ompkit-wvsob): the write census now reports deleted-but-open allocations, the one class a path-based reader cannot see. A bounded `lsof +L1` scan runs once per census, sums per (pid, command), splits `.omp-cold-*` as `session-cold` from `unlinked-other`, and reports UNAVAILABLE - never zero - when the scan times out or cannot spawn. Live here it names 11.97 GiB session-cold across the resident seats, against a floor short 4.38 GB.
+- VOLWATCH1 (ompkit-bmw1i): the shipped producer registry now claims `/Volumes/` as its own `external-volume` class, so a backup or recovery target on the external disk is attributable instead of reported UNDECLARED. No `budget_bytes` on purpose: that capacity is not the Studio floor and the operator owns the bound, so an invented number would be a claim nobody measured.
+- VOLWATCH1 (ompkit-bmw1i): the observer now discovers writable external mounts and publishes the observed root set with its status. ROOTS stays frozen for cutover parity; `/Volumes/ZestData` is added by discovery, not by editing that list. Read-only filesystems are skipped by the volume flag rather than by this user's permission on the mount root, because ZestData is read-write while its root is not writable by a seat.
+
+### Fixed
+
+- **skill-mine: the cass session page no longer outruns its deadline.** The daily
+  `skill-mine` service timed out its cass source (`cass sessions --limit 5000`
+  does not answer inside the 30 s call budget; measured 3-5 s at 1000) and
+  exited 1 with the run DEGRADED. The page is 1000; the existing per-workspace
+  merge still carries coverage past a full page.
+- Bead: ompkit-8pv4a
+
 ## [0.2.214] - 2026-12-17
 
 ### Changed

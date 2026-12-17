@@ -1,1 +1,0 @@
-Census producer/consumer compatibility (TealPuma #160733): `top` rows stay exactly `{path, bytes}` so the chief tick's strict `_ST_CENSUS_TOP` validation accepts them; per-path event counts for those rows move to a top-level `top_event_counts` map. `top_volume` keeps `events` and `rewrite_bytes` (not validated by the consumer).

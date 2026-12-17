@@ -1,1 +1,0 @@
-Census honest label (CENSUSWINDOW1 ompkit-syw53, TealPuma #160702): class rows and top_volume rows carry `rewrite_bytes`, the event-weighted churn proxy; `volume` (and `bytes` in top_volume) stay as one-release aliases. It is not bytes written, growth or reclaim.

@@ -1,1 +1,0 @@
-Write census rows now carry an `events` count and the volume column is labelled a rewrite proxy. `volume` adds the file's size at every observed write, so 23 rewrites of a 10 GB file read as 226 GB; without the count a reader cannot tell a big file from a busy small one, and that misreading was published once (CENSUSWINDOW1 ompkit-syw53 comment 39650).

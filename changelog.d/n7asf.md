@@ -1,1 +1,0 @@
-- fix(release): the release train retries a freshly uploaded allocation artifact that answers 404 while the read replica catches up; a permanent 404 still refuses and non-404 API failures are never retried (RELEASEALLOC404 ompkit-n7asf).
