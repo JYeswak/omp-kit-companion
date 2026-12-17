@@ -1237,7 +1237,12 @@ export function checkService(input: DoctorInput): ServiceCheck[] {
 	// running stays a warning.
 	const restartedDaemon = input.job.kind === "daemon" && input.print.lastExit === 143
 		&& input.print.state === "running" && input.print.pid !== null;
-	if (input.print.lastExit !== null && input.print.lastExit !== 0 && !restartedDaemon) {
+	// SVCSKIP1 (ompkit-h3pto.44): exit 4 is this kit's DEFERRED attempt (SKIPPED-OVERLAP holder pid, SKIPPED-LOAD above
+	// the ceiling). It wrote nothing and failed nothing, so it is named as a skip; only a non-skip body failure warns.
+	const deferredExit = input.print.lastExit === 4 && !restartedDaemon;
+	if (deferredExit) {
+		checks.push({ id: "last-exit", status: "PASS", message: `Last attempt deferred (exit 4: the job skipped this tick, e.g. an overlapping run or load above its ceiling) after ${input.print.runs ?? "?"} run(s); no mutation ran`, remediation: `No action: the schedule retries. Read omp-kit service logs ${input.job.name} --errors only if every attempt defers.` });
+	} else if (input.print.lastExit !== null && input.print.lastExit !== 0 && !restartedDaemon) {
 		checks.push({ id: "last-exit", status: "WARN", message: `Last exit code ${input.print.lastExit} after ${input.print.runs ?? "?"} run(s)`, remediation: `Run omp-kit service logs ${input.job.name} --errors to inspect the failure.` });
 	} else if (restartedDaemon) {
 		checks.push({ id: "last-exit", status: "PASS", message: `Previous instance ended on SIGTERM (exit 143) and the daemon is running again (pid ${input.print.pid}, run ${input.print.runs ?? "?"})`, remediation: "None." });

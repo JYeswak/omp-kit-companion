@@ -786,6 +786,21 @@ test("planted: nonzero last exit warns on last-exit", () => {
   expect(found?.status).toBe("WARN");
 });
 
+test("SVCSKIP1: exit 4 is a deferred attempt and passes last-exit; a real failure still warns", () => {
+  const { home, launcher, watch } = fixture();
+  const status = (lastExit: number) => checkService({ home, job, launcher, watch,
+    rendered: renderLaunchdPlist(home, job, launcher, watch).text,
+    installed: { path: "x", text: renderLaunchdPlist(home, job, launcher, watch).text },
+    print: { loaded: true, path: "x", state: "not running", pid: null, runs: 291, lastExit } }).find(check => check.id === "last-exit");
+  const deferred = status(4);
+  expect(deferred?.status).toBe("PASS");
+  expect(deferred?.message).toContain("deferred");
+  expect(deferred?.message).toContain("no mutation ran");
+  // Planted negative: the same row with a body failure must still warn, or the skip would mask it.
+  expect(status(1)?.status).toBe("WARN");
+  expect(status(0)?.status).toBe("PASS");
+});
+
 test("CC14: a running daemon whose previous instance ended on SIGTERM passes last-exit; SIGKILL, not running, or an interval job warns", () => {
   const { home, launcher, watch } = fixture();
   const daemon = KNOWN_JOBS["cc"]!;
