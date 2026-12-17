@@ -1,1 +1,0 @@
-- the conveyor now gives a role 2400 s by default instead of 600 s, so a build slower than ten minutes is no longer killed while it is still working (measured successful builds: median 848 s, slowest 1864 s)

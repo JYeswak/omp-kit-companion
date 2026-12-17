@@ -1,1 +1,0 @@
-- fix(tests): run the live CFS/companion brief admission check only when `OMP_KIT_LIVE_BRIEF_CHECKOUTS` names the checkouts, so the guard suite no longer depends on which sibling repos exist on the host or how loaded it is (ompkit-ave01).

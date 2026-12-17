@@ -1,1 +1,0 @@
-CENSUSWINDOW1 (ompkit-syw53): the write census receipt binds budget findings to the exact journal coverage it read, reports each loss occurrence on the floor it moves, and publish() commits its state only after the receipt lands so a failed write cannot consume a pending loss (TealPuma #160947).

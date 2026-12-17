@@ -1,1 +1,0 @@
-- The post-compaction reminder now names the user-level contract `<home>/.agents/AGENTS.md` on its own `User contract:` line before the nearest project `AGENTS.md:` line, and the closing line says "read the files above". With no such file the reminder is byte-identical to the stock text.
