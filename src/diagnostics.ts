@@ -20,6 +20,7 @@ import type { Image } from "./mutations.ts";
 import { checkExtensionImports } from "./extensions.ts";
 import { pluginPackageHash } from "./apply-plugin.ts";
 import { inspectPluginRelease, livePluginReleaseIo } from "./plugin-release.ts";
+import { liveReleaseSkew } from "./release-skew.ts";
 import { inspectHookInstallers, inspectHooks, liveHookFreshnessIo } from "./hook-refresh.ts";
 import { analyzeBeadBreadth, loadPlanningScoreConfig } from "./planning-score.ts";
 import type { LoadedPlanningScoreConfig, PlanningBead } from "./planning-score.ts";
@@ -2432,6 +2433,11 @@ export async function diagnose(input: DiagnoseInput): Promise<Finding[]> {
 		// Worker health is compared with a probe only through a reachable daemon: an unlinked socket is already reported above and makes the daemon's view unreadable.
 		if (rch.evidence?.state === "RUNNING") rows.push(inspectRchWorkerHealth(defaultRchWorkerHealth(rchDeps.uid)));
 	}
+	// SKEWRED1 (ompkit-5ugt3): installed-vs-main skew. Read-only local git, no
+	// fetch: the local refs/remotes/origin/main is compared against the installed
+	// release tag. Unscoped so plain doctor turns RED on a stalled train; an
+	// explicit scope isolates it through the component-name fallback below.
+	if (wants("release_skew")) rows.push(liveReleaseSkew(root));
 	// Unscoped, the planning skill is judged only when the user has a local copy to drift from; a scope names it explicitly.
 	const planningShipped = pathState(join(root, "skills", "jeff-planning-enhanced", "SKILL.md")) === "file";
 	const planningLocal = pathState(join(home, ".agents", "skills", "jeff-planning-enhanced", "SKILL.md")) !== "missing";
@@ -2646,6 +2652,11 @@ const ruleSha256 = new Map(manifest.rules.map(rule => [rule.name, rule.sha256] a
  * overall: no operator action can promote them, so they are informational. Every
  * other row (DEGRADED, DRIFT, FAIL, and UNVERIFIED/NOT_RUN with a remedy) still
  * drives the overall. Membership is explicit here; never pattern-match reason text.
+ * SKEWRED1 (ompkit-5ugt3): release_skew joins them only for its UNVERIFIED rows.
+ * Installed releases ship no checkout and fixtures are not checkouts, so an
+ * unreadable origin/main or tag proves nothing and must not set the overall;
+ * the check still lists its reason. A judged verdict (FAIL past 24 h, OK fresh)
+ * drives the overall like any other row.
  */
 export const DOCTOR_INFORMATIONAL_COMPONENTS: Record<string, true> = {
 	effective_profile: true,
@@ -2654,6 +2665,7 @@ export const DOCTOR_INFORMATIONAL_COMPONENTS: Record<string, true> = {
 	router: true,
 	agent_mail_guard: true,
 	matcher: true,
+	release_skew: true,
 };
 
 /** Strict precedence never promotes an unperformed or uncertain probe to OK.
