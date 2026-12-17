@@ -177,10 +177,10 @@ vale	docs,review	cli	prose style checker	technical-writing	--version	brew instal
 codespell	docs,review	cli	spelling	technical-writing	--version	uv tool install codespell
 markdownlint-cli2	docs,review	cli	Markdown lint	technical-writing	--version	brew install markdownlint-cli2
 cargo-nextest	build,testing	cli	Rust test runner	rust-best-practices	--version	cargo install cargo-nextest --locked
-cargo-mutants	testing,review	cli	mutation testing	testing-fuzzing	--version	cargo install cargo-mutants
+cargo-mutants	testing,review	cli	mutation testing	testing-fuzzing	none	cargo install cargo-mutants
 cargo-deny	security,build	cli	dependency policy and advisories	dependency-management	--version	cargo install cargo-deny
 cargo-audit	security,build	cli	RustSec advisory audit	dependency-management	--version	cargo install cargo-audit
-cargo-llvm-cov	testing,reports	cli	Rust coverage	testing-conformance-harnesses	--version	cargo install cargo-llvm-cov
+cargo-llvm-cov	testing,reports	cli	Rust coverage	testing-conformance-harnesses	none	cargo install cargo-llvm-cov
 cargo-fuzz	testing,review	cli	coverage-guided fuzzing	testing-fuzzing	--version	cargo install cargo-fuzz
 cargo-semver-checks	review,build	cli	semver API compatibility	api-versioning	--version	cargo install cargo-semver-checks
 sccache	build,perf	cli	shared compile cache	-	--version	brew install sccache
