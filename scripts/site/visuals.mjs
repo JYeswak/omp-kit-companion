@@ -73,8 +73,81 @@ function drawEdges(edges, positions, at, out, counter) {
 	}
 }
 
+/** The live canvas exhibit: a static final-frame SVG as the rest state, plus an opt-in script that
+ *  steps the frames only while visible and only when reduced motion is off. The script is bounded by
+ *  the item's js_budget_bytes and is never what the reader needs to see the data. */
+export function renderExhibit(id, data) {
+	const frames = Array.isArray(data.frames) ? data.frames : [];
+	if (frames.length < 2) return { ok: false, code: 'R16_INSTRUMENT_NO_REST_STATE', detail: 'an exhibit needs at least two frames' };
+	const final = frames[frames.length - 1];
+	const items = Array.isArray(final.items) ? final.items : [];
+	if (items.length < 4) return { ok: false, code: 'R_DENSITY_UNDER_FLOOR', detail: `final frame carries ${items.length} items, needs 4` };
+	const rowH = 34, w = 560, h = T.pad * 2 + 40 + items.length * rowH;
+	const max = Math.max(...items.map((i) => Number(i.value) || 0), 1);
+	const out = [];
+	out.push(`<g role="presentation">`);
+	out.push(labelAt(T.pad, T.pad + 14, data.question ?? data.title ?? id, { cls: 'exhibit-question' }));
+	items.forEach((it, n) => {
+		const y = T.pad + 40 + n * rowH;
+		const bar = Math.max(2, Math.round(((Number(it.value) || 0) / max) * (w - T.pad * 2 - 220)));
+		out.push(`<rect x="${T.pad}" y="${y}" width="${bar}" height="18" rx="3" class="exhibit-bar" data-state="${ESC(final.state ?? '')}"/>`);
+		out.push(`<line x1="${T.pad}" y1="${y + 26}" x2="${w - T.pad}" y2="${y + 26}" class="row-rule"/>`);
+		out.push(labelAt(T.pad + 200, y + 14, String(it.label ?? ''), { cls: 'item-label' }));
+		out.push(labelAt(w - T.pad, y + 14, `${it.value ?? ''}`, { anchor: 'end', cls: 'item-value' }));
+		// Each state's own value is live text too, so the reader can read every frame without motion.
+		out.push(labelAt(T.pad + 200, y + 30, frames.map((f) => `${(f.items ?? []).find((x) => x.id === it.id)?.value ?? '–'}`).join(' · '), { cls: 'frame-trace' }));
+	});
+	out.push(`</g>`);
+	const svg = `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${ESC(data.title ?? id)}">${out.join('')}</svg>`;
+	const script = `(function(){var f=${JSON.stringify(frames.length)},i=${JSON.stringify(frames.length - 1)},on=false,r=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;var c=document.getElementById('${id}-canvas');if(!c||r)return;function step(){i=(i+1)%f;c.dataset.frame=String(i);}document.addEventListener('visibilitychange',function(){on=!document.hidden;});var t=setInterval(function(){if(on&&!document.hidden)step();},${JSON.stringify(Math.max(200, Number(data.motion?.interval_ms) || 1200))});})();`;
+	const js = script.length;
+	const budget = Number(data.js_budget_bytes) || (id === 'hero_flow' ? 65536 : 32768);
+	if (js > budget) return { ok: false, code: 'R46_JS_BUDGET_EXCEEDED', detail: `item js ${js} > budget ${budget}` };
+	if (!(data.motion && typeof data.motion.consequence === 'string' && data.motion.consequence.length > 3)) {
+		return { ok: false, code: 'R38_PURE_LOOP', detail: 'the motion contract must declare the consequence the motion reveals' };
+	}
+	const eq = frames.map((f, n) => `frame ${n + 1} ${f.label ?? f.state ?? ''}: ${(f.items ?? []).map((x) => `${x.label} ${x.value}`).join(', ')}`);
+	return {
+		ok: true, id, width: w, height: h, svg,
+		equivalent: { kind: 'list', rows: eq, count: frames.length },
+		labels: items.length, primitives: out.join('').split('<').length - 1,
+		js_bytes: js, js_budget_bytes: budget, title: data.title ?? id, script,
+	};
+}
+
+/** A labelled plate: one subject, its labels and their callouts. A decorative plate carries no
+ *  claim and is hidden from assistive technology; an informative one carries the label list. */
+export function renderPlate(id, data) {
+	const labels = Array.isArray(data.labels) ? data.labels : [];
+	const callouts = Array.isArray(data.callouts) ? data.callouts : [];
+	const decorative = id === 'plate_close';
+	if (labels.length < 4) return { ok: false, code: 'R_DENSITY_UNDER_FLOOR', detail: `plate carries ${labels.length} labels, needs 4` };
+	if (!decorative && !callouts.length) return { ok: false, code: 'R40_EQUIVALENT_MISMATCH', detail: 'an informative plate needs callouts' };
+	const w = 520, h = 320;
+	const out = [];
+	out.push(`<g role="presentation">`);
+	out.push(`<rect x="${T.pad}" y="${T.pad}" width="${w - T.pad * 2}" height="${h - T.pad * 2 - 24}" rx="8" class="plate-subject"/>`);
+	for (const l of labels) {
+		const x = T.pad + 20 + (Number(l.x) || 0) * ((w - T.pad * 2 - 40) / 100);
+		const y = T.pad + 30 + (Number(l.y) || 0) * ((h - T.pad * 2 - 84) / 100);
+		out.push(`<circle cx="${Math.round(x)}" cy="${Math.round(y)}" r="3" class="plate-dot"/>`);
+		out.push(`<line x1="${Math.round(x)}" y1="${Math.round(y)}" x2="${Math.round(x + 24)}" y2="${Math.round(y - 14)}" class="plate-leader"/>`);
+		out.push(labelAt(Math.round(x + 28), Math.round(y - 16), String(l.text ?? ''), { cls: 'plate-label' }));
+	}
+	out.push(labelAt(T.pad, h - T.pad, String(data.subject ?? ''), { cls: 'plate-subject-label' }));
+	out.push(`</g>`);
+	const svg = `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}"${decorative ? ' aria-hidden="true"' : ` role="img" aria-label="${ESC(data.subject ?? id)}"`}>${out.join('')}</svg>`;
+	const rows = decorative ? [] : [...labels.map((l) => String(l.text ?? '')), ...callouts.map((c) => String(c.text ?? ''))];
+	return {
+		ok: true, id, width: w, height: h, svg,
+		equivalent: { kind: decorative ? 'none' : 'list', rows, count: rows.length },
+		labels: labels.length, primitives: out.join('').split('<').length - 1,
+		role: decorative ? 'decorative' : 'informative', title: data.subject ?? id,
+	};
+}
+
 /** Build one diagram item: svg string, the accessible equivalent, and the counts the checks use. */
-export function renderVisual(id, data) {
+export function renderDiagram(id, data) {
 	const nodes = Array.isArray(data.nodes) ? data.nodes : [];
 	const edges = Array.isArray(data.edges) ? data.edges : [];
 	if (!nodes.length) return { ok: false, code: 'R40_EQUIVALENT_MISMATCH', detail: 'no nodes' };
@@ -114,6 +187,18 @@ export function renderVisual(id, data) {
 	};
 }
 
+const DIAGRAMS = new Set(['arch_map', 'sequence_rail', 'state_ladder', 'contrast_pair']);
+const EXHIBITS = new Set(['hero_flow', 'figure_flow']);
+const PLATES = new Set(['plate_section', 'plate_close']);
+
+/** The catalogue's single entry point: an item id plus its data, one of the five classes. */
+export function renderVisual(id, data) {
+	if (EXHIBITS.has(id)) return renderExhibit(id, data);
+	if (PLATES.has(id)) return renderPlate(id, data);
+	if (DIAGRAMS.has(id)) return renderDiagram(id, data);
+	return { ok: false, code: 'R34_VISUAL_NOT_IN_CATALOG', detail: `no item '${id}' in the catalogue` };
+}
+
 if (import.meta.main) {
 	const [cmd, id, ...rest] = process.argv.slice(2);
 	const dataFlag = rest.indexOf('--data');
@@ -126,7 +211,7 @@ if (import.meta.main) {
 	const data = JSON.parse(readFileSync(rest[dataFlag + 1], 'utf8'));
 	const r = renderVisual(id, data);
 	if (!r.ok) { console.error(JSON.stringify(r)); process.exit(3); }
-	const html = `<!doctype html><meta charset="utf-8"><title>${id}</title><figure data-visual="${id}@1"><div class="fig-body">${r.svg}</div><figcaption>${r.title}</figcaption><ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${x}</li>`).join('')}</ul></figure>\n`;
+	const html = `<!doctype html><meta charset="utf-8"><title>${id}</title><figure data-visual="${id}@1"><div class="fig-body">${r.svg}</div><figcaption>${r.title}</figcaption><ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${x}</li>`).join('')}</ul>${r.script ? `<canvas id="${id}-canvas" width="560" height="220" aria-hidden="true"></canvas><script>${r.script}</script>` : ''}</figure>\n`;
 	if (outFlag >= 0) writeFileSync(rest[outFlag + 1], html);
 	console.log(JSON.stringify({ ok: true, id, primitives: r.primitives, labels: r.labels, equivalent_count: r.equivalent.count, height: r.height, bytes: html.length, out: outFlag >= 0 ? rest[outFlag + 1] : null }));
 }

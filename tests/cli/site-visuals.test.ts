@@ -46,4 +46,61 @@ describe("v2 diagram items", () => {
 		expect(r.svg).not.toContain("<image");
 		expect(r.svg).not.toContain("<script");
 	});
+
+	test("an unknown item id is refused against the catalogue, not rendered blank", () => {
+		expect(renderVisual("nope", {}).code).toBe("R34_VISUAL_NOT_IN_CATALOG");
+	});
+});
+
+const frames = (n) => ({ title: "exhibit", question: "what moves?", motion: { consequence: "the build share grows", interval_ms: 900 }, frames: [{ state: "a", label: "a", items: four(n).map((x) => ({ id: x.id, label: x.label, value: 10 })) }, { state: "b", label: "b", items: four(n).map((x) => ({ id: x.id, label: x.label, value: 40 })) }] });
+
+describe("v2 canvas exhibits", () => {
+	test("the rest state is a full-label static svg and the script stays inside the budget", () => {
+		const r = renderVisual("hero_flow", frames(4));
+		expect(r.ok).toBe(true);
+		expect(r.svg).toContain("<svg");
+		expect(r.labels).toBeGreaterThanOrEqual(4);
+		expect(r.js_bytes).toBeLessThanOrEqual(65536);
+	});
+
+	test("a second frame is required, so a still picture is not an exhibit", () => {
+		const one = frames(4);
+		one.frames = [one.frames[1]];
+		expect(renderVisual("hero_flow", one).code).toBe("R16_INSTRUMENT_NO_REST_STATE");
+	});
+
+	test("motion without a declared consequence is refused rather than looped for atmosphere", () => {
+		const loop = frames(4);
+		loop.motion = { interval_ms: 900 };
+		expect(renderVisual("hero_flow", loop).code).toBe("R38_PURE_LOOP");
+	});
+
+	test("an item whose script exceeds its budget is refused", () => {
+		const over = frames(4);
+		over.js_budget_bytes = 16;
+		expect(renderVisual("hero_flow", over).code).toBe("R46_JS_BUDGET_EXCEEDED");
+	});
+});
+
+describe("v2 plates", () => {
+	const plate = { subject: "bench", labels: four(4).map((l, i) => ({ id: l.id, text: l.label, x: 10 + i * 20, y: 20 + i * 12 })), callouts: [{ ids: ["n0"], text: "where it starts" }] };
+
+	test("an informative plate carries its labels and callouts as the equivalent", () => {
+		const r = renderVisual("plate_section", plate);
+		expect(r.ok).toBe(true);
+		expect(r.role).toBe("informative");
+		expect(r.equivalent.count).toBe(5);
+	});
+
+	test("a decorative plate is hidden from assistive technology and charged no caption", () => {
+		const r = renderVisual("plate_close", plate);
+		expect(r.role).toBe("decorative");
+		expect(r.svg).toContain('aria-hidden="true"');
+		expect(r.equivalent.count).toBe(0);
+	});
+
+	test("a plate under four labels is refused, and an informative plate without callouts is refused", () => {
+		expect(renderVisual("plate_section", { ...plate, labels: four(3) }).code).toBe("R_DENSITY_UNDER_FLOOR");
+		expect(renderVisual("plate_section", { ...plate, callouts: [] }).code).toBe("R40_EQUIVALENT_MISMATCH");
+	});
 });
