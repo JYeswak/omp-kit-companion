@@ -5,7 +5,11 @@ REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
 mkdir -p "$REPO/var/agent-tmp" || exit 1
 . "$REPO/scripts/kitlib-tmp.sh"
 KITLIB_TMP_ROOT="$REPO/var/agent-tmp" kitlib_tmp TMP release-cutter-lock || exit 1
-# release_cutter_lock_* live in kitlib-tmp.sh, sourced above.
+# The shipped functions live inline in release-local.sh; extract exactly those definitions.
+sed -n '/^release_cutter_lock_acquire()/,/^}/p; /^release_cutter_lock_release()/,/^}/p' \
+	"$REPO/scripts/release-local.sh" > "$TMP/lock-fns.sh"
+# shellcheck source=/dev/null # the extracted copy of the shipped inline functions
+. "$TMP/lock-fns.sh"
 # shellcheck source=scripts/kitlib-proc.sh
 . "$REPO/scripts/kitlib-proc.sh"
 pass=0
