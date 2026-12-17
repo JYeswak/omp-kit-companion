@@ -42,6 +42,19 @@ now prints `streak: current=N best=M next=K` (STREAK1 `ompkit-nrwhy`). A close c
 `CLOSED` **and** the verifier recorded `PASS`; any `BLOCKED`/`PARKED`/`CANCELLED` between closes resets the run.
 Use `omp-kit pipeline stats --result-root <dir> --json` and read `streak`, not a hand-kept count.
 
+For the tracker side of the same question, `omp-kit beads clean-closes --since DATE [--project PATH]` counts the
+beads closed cleanly in a window and names every close that fails one clause in its own bucket:
+
+| bucket | what the close failed |
+|---|---|
+| `no-evidence` | the close reason names no export sha, command-with-exit-code, or ledger row |
+| `no-verifier` | no reviewer/verifier gate pass by an actor other than the assignee |
+| `unpinned` | the bead declares no planted-parent command |
+| `vacuous` | the evidence shows no matched-and-failed test at the parent (a zero-match filter is not a failure) |
+| `reopened` | the bead was reopened after the close (proven by its closed-transition gate row; `br reopen` clears `closed_at`) |
+
+It reads the tracker through `br`, never the checked-in `issues.jsonl`, so a stale JSONL cannot inflate the count.
+
 ## 4. Capacity: measure admission, not ambition
 
 Run the census before considering a concurrency change: `python3 scripts/bead-paths-census.py`. On omp-kit at
