@@ -1192,7 +1192,14 @@ interface GitCommit {
 	paths: string[];
 }
 
-type SkillMineGitCursors = Record<string, { display: string; months_mined: string[]; last_error: string | null }>;
+type GitCursor = {
+	display: string;
+	months_mined: string[];
+	last_error: string | null;
+	/** Successful observation, not a seal. A later tip must still be mined. */
+	open_month?: { month: string; tip: string };
+};
+type SkillMineGitCursors = Record<string, GitCursor>;
 
 function validGitChain(value: unknown): SkillMineGitChain | null {
 	if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
@@ -1227,12 +1234,15 @@ export function loadGitState(stateDir: string): SkillMineGitState {
 			if (body.repos !== null && typeof body.repos === "object" && !Array.isArray(body.repos)) {
 				for (const [key, value] of Object.entries(body.repos as Record<string, unknown>)) {
 					if (typeof key !== "string" || key.length === 0 || value === null || typeof value !== "object" || Array.isArray(value)) continue;
-					const row = value as { display?: unknown; months_mined?: unknown; last_error?: unknown };
+					const row = value as { display?: unknown; months_mined?: unknown; last_error?: unknown; open_month?: { month?: unknown; tip?: unknown } };
 					if (!Array.isArray(row.months_mined) || !row.months_mined.every(month => typeof month === "string" && GIT_MONTH_RE.test(month))) continue;
 					repos[key] = {
 						display: typeof row.display === "string" && row.display.length > 0 ? row.display : key,
 						months_mined: [...row.months_mined as string[]].sort(),
 						last_error: typeof row.last_error === "string" ? row.last_error : null,
+						...(typeof row.open_month?.month === "string" && GIT_MONTH_RE.test(row.open_month.month)
+							&& typeof row.open_month.tip === "string" && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(row.open_month.tip)
+							? { open_month: { month: row.open_month.month, tip: row.open_month.tip } } : {}),
 					};
 				}
 			}
@@ -1280,7 +1290,7 @@ export function gitMonthKeys(now: number, sinceMs: number): string[] {
  * dated at or after the window start. A shallow flag alone (an unrelated
  * entry, or a boundary older than the window) never counts as a cut.
  */
-async function gitShallowCut(gitBin: string, display: string, options: SkillMineOptions, windowStartMs: number, deadlineMs: number): Promise<{ sha: string } | null> {
+async function gitShallowCut(gitBin: string, display: string, options: SkillMineOptions, tip: string, windowStartMs: number, deadlineMs: number): Promise<{ sha: string } | null> {
 	const locateTimeoutS = sourceTimeoutS(deadlineMs, SKILL_MINE_GIT_DEADLINE_S);
 	if (locateTimeoutS === null) return null;
 	const located = await runGit(gitBin, ["rev-parse", "--git-path", "shallow"], display, options, 64 * 1024, locateTimeoutS);
@@ -1297,7 +1307,7 @@ async function gitShallowCut(gitBin: string, display: string, options: SkillMine
 	for (const sha of shas) {
 		const ancestorTimeoutS = sourceTimeoutS(deadlineMs, SKILL_MINE_GIT_DEADLINE_S);
 		if (ancestorTimeoutS === null) return null;
-		const ancestor = await runGit(gitBin, ["merge-base", "--is-ancestor", sha, "HEAD"], display, options, 64 * 1024, ancestorTimeoutS);
+		const ancestor = await runGit(gitBin, ["merge-base", "--is-ancestor", sha, tip], display, options, 64 * 1024, ancestorTimeoutS);
 		if (!ancestor.ok) continue;
 		const datedTimeoutS = sourceTimeoutS(deadlineMs, SKILL_MINE_GIT_DEADLINE_S);
 		if (datedTimeoutS === null) return null;
@@ -1319,6 +1329,7 @@ async function runGit(gitBin: string, args: string[], cwd: string, options: Skil
 	const env: Record<string, string> = {
 		HOME: options.home, PATH: options.pathValue,
 		GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
+		GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1",
 	};
 	const ceiling = process.env.GIT_CEILING_DIRECTORIES;
 	if (typeof ceiling === "string" && ceiling.length > 0) env.GIT_CEILING_DIRECTORIES = ceiling;
@@ -1530,12 +1541,12 @@ const SKILL_MINE_GIT_SPLIT_DEPTH = 10;
  * until every piece fits the log byte cap. A piece that still cannot fit is
  * an error and the month is not marked mined.
  */
-async function mineMonthCommits(gitBin: string, display: string, options: SkillMineOptions, sinceISO: string, untilISO: string, month: string, depth: number, deadlineMs: number): Promise<{ commits: GitCommit[] } | { error: string }> {
+async function mineMonthCommits(gitBin: string, display: string, options: SkillMineOptions, tip: string, sinceISO: string, untilISO: string, month: string, depth: number, deadlineMs: number): Promise<{ commits: GitCommit[] } | { error: string }> {
 	const timeoutS = sourceTimeoutS(deadlineMs, SKILL_MINE_GIT_DEADLINE_S);
 	if (timeoutS === null) return { error: "wall budget reached" };
 	const logged = await runGit(gitBin,
 		["log", "--no-color", "--no-merges", "--reverse", "-z", "--name-only",
-			`--format=%H%x1f%aI%x1f%s%x1f%b%x00`, `--since=${sinceISO}`, `--until=${untilISO}`],
+			`--format=%H%x1f%aI%x1f%s%x1f%b%x00`, `--since=${sinceISO}`, `--until=${untilISO}`, tip, "--"],
 		display, options, options.gitLogBytesCap ?? SKILL_MINE_GIT_LOG_BYTES_CAP, timeoutS);
 	if (!logged.ok) {
 		if (!options.gitNoSplit && logged.reason.includes("exceeded its cap")) {
@@ -1544,9 +1555,9 @@ async function mineMonthCommits(gitBin: string, display: string, options: SkillM
 			const midMs = Math.floor((sinceMs + untilMs) / 2000) * 1000;
 			if (Number.isFinite(sinceMs) && Number.isFinite(untilMs) && depth < SKILL_MINE_GIT_SPLIT_DEPTH && midMs > sinceMs && midMs < untilMs) {
 				const midISO = new Date(midMs).toISOString();
-				const left = await mineMonthCommits(gitBin, display, options, sinceISO, midISO, month, depth + 1, deadlineMs);
+				const left = await mineMonthCommits(gitBin, display, options, tip, sinceISO, midISO, month, depth + 1, deadlineMs);
 				if ("error" in left) return left;
-				const right = await mineMonthCommits(gitBin, display, options, midISO, untilISO, month, depth + 1, deadlineMs);
+				const right = await mineMonthCommits(gitBin, display, options, tip, midISO, untilISO, month, depth + 1, deadlineMs);
 				if ("error" in right) return right;
 				const seen = new Set<string>();
 				const commits: GitCommit[] = [];
@@ -1718,28 +1729,54 @@ async function mineGit(options: SkillMineOptions, sinceMs: number, now: number, 
 	}
 	const minedThisRun: string[] = [];
 	const shallowCuts: string[] = [];
+	const openMonth = nowISO.slice(0, 7);
+	const observedOpen = new Set<string>();
+	const known = new Set(state.chains.map(chain => `${chain.repo}\n${chain.fixSha}`));
 	let dirty = Object.keys(coverage.repos_detail).length > 0;
 	const ordered = [...repos.values()].sort((a, b) => a.display < b.display ? -1 : 1);
 	for (let index = 0; index < ordered.length; index++) {
 		const repo = ordered[index]!;
-		const entry = state.repos[repo.key] ?? { display: repo.display, months_mined: [], last_error: null };
+		const entry: GitCursor = state.repos[repo.key] ?? { display: repo.display, months_mined: [], last_error: null };
+		// Repair old cursors that prematurely marked the current UTC month complete.
+		if (entry.months_mined.includes(openMonth)) {
+			entry.months_mined = entry.months_mined.filter(month => month !== openMonth);
+			dirty = true;
+		}
 		const unmined = months.filter(month => !entry.months_mined.includes(month));
 		const markStoppedEarly = (visited: number): void => {
 			coverage.not_reached += unmined.length - visited;
 			for (let rest = index + 1; rest < ordered.length; rest++) {
 				const later = state.repos[ordered[rest]!.key] ?? { months_mined: [] as string[], last_error: null };
-				coverage.not_reached += months.filter(m => !later.months_mined.includes(m)).length;
+				coverage.not_reached += months.filter(m => m === openMonth || !later.months_mined.includes(m)).length;
 			}
 			coverage.stopped_early = true;
 		};
-		// A shallow flag alone means nothing: only a boundary that cuts the
-		// window walk is reported, and mining still proceeds read-only.
-		const windowStartMs = months.length > 0 ? Date.parse(`${months[0]}-01T00:00:00Z`) : Number.POSITIVE_INFINITY;
-		const shallowCut = await gitShallowCut(gitBin, repo.display, options, windowStartMs, deadlineMs);
-		if (shallowCut) shallowCuts.push(`${repo.display.split("/").slice(-2).join("/")}@${shallowCut.sha.slice(0, 7)}`);
+		if (unmined.length === 0) continue;
+		const timeoutS = sourceTimeoutS(deadlineMs, SKILL_MINE_GIT_DEADLINE_S);
+		if (timeoutS === null) { markStoppedEarly(0); break; }
+		const revision = await runGit(gitBin, ["rev-parse", "--is-shallow-repository", "HEAD"], repo.display, options, 1024, timeoutS);
+		const [isShallow, tip] = revision.ok ? revision.stdout.trim().split("\n") : [];
+		if (!tip || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(tip)) {
+			coverage.dropped_errors += unmined.length;
+			entry.last_error = "cannot resolve Git history tip";
+			state.repos[repo.key] = entry;
+			dirty = true;
+			continue;
+		}
+		// A shallow flag alone is not a cut, but deepening can change what an
+		// unchanged tip reaches; do not reuse its open-month observation.
+		if (isShallow === "true") {
+			const windowStartMs = Date.parse(`${months[0]}-01T00:00:00Z`);
+			const shallowCut = await gitShallowCut(gitBin, repo.display, options, tip, windowStartMs, deadlineMs);
+			if (shallowCut) shallowCuts.push(`${repo.display.split("/").slice(-2).join("/")}@${shallowCut.sha.slice(0, 7)}`);
+		}
 		let done = 0;
 		const history: GitCommit[] = [];
 		for (const month of unmined) {
+			if (month === openMonth && isShallow === "false" && entry.open_month?.month === month && entry.open_month.tip === tip) {
+				observedOpen.add(repo.key);
+				continue;
+			}
 			// The per-run month cap is rotation, not exhaustion: move to the
 			// next repository and leave the remainder for a later run.
 			if (done >= monthsPerRun) break;
@@ -1749,7 +1786,7 @@ async function mineGit(options: SkillMineOptions, sinceMs: number, now: number, 
 			}
 			const year = Number(month.slice(0, 4));
 			const mon = Number(month.slice(5, 7));
-			const mined = await mineMonthCommits(gitBin, repo.display, options,
+			const mined = await mineMonthCommits(gitBin, repo.display, options, tip,
 				`${month}-01T00:00:00Z`, new Date(Date.UTC(year, mon, 1)).toISOString(), month, 0, deadlineMs);
 			if ("error" in mined) {
 				if (mined.error.includes("wall budget reached")) {
@@ -1765,7 +1802,6 @@ async function mineGit(options: SkillMineOptions, sinceMs: number, now: number, 
 			const found = gitChainsForMonth(repo.display, month, commits, history);
 			coverage.dropped_credentials += found.credentialDrops;
 			coverage.chains += found.chains.length;
-			const known = new Set(state.chains.map(chain => `${chain.repo}\n${chain.fixSha}`));
 			for (const chain of found.chains) {
 				const key = `${chain.repo}\n${chain.fixSha}`;
 				if (known.has(key)) continue;
@@ -1774,9 +1810,14 @@ async function mineGit(options: SkillMineOptions, sinceMs: number, now: number, 
 				dirty = true;
 			}
 			history.push(...commits);
-			entry.months_mined = [...entry.months_mined, month].sort();
+			if (month === openMonth) {
+				observedOpen.add(repo.key);
+				if (isShallow === "false") entry.open_month = { month, tip };
+			} else {
+				entry.months_mined = [...entry.months_mined, month].sort();
+			}
 			// A past month error stays visible until the repository is fully caught up.
-			if (entry.months_mined.length >= months.length) entry.last_error = null;
+			if (months.every(m => entry.months_mined.includes(m) || (m === openMonth && observedOpen.has(repo.key)))) entry.last_error = null;
 			minedThisRun.push(month);
 			done++;
 			dirty = true;
@@ -1811,8 +1852,8 @@ async function mineGit(options: SkillMineOptions, sinceMs: number, now: number, 
 	for (const repo of ordered) {
 		const entry = state.repos[repo.key] ?? { months_mined: [] as string[], last_error: null as string | null };
 		coverage.repos_detail[repo.display] = {
-			months_mined: [...entry.months_mined],
-			months_remaining: months.filter(m => !entry.months_mined.includes(m)).length,
+			months_mined: observedOpen.has(repo.key) ? [...entry.months_mined, openMonth].sort() : [...entry.months_mined],
+			months_remaining: months.filter(m => !entry.months_mined.includes(m) && (m !== openMonth || !observedOpen.has(repo.key))).length,
 			last_error: entry.last_error,
 		};
 		coverage.months_remaining += coverage.repos_detail[repo.display]!.months_remaining;
