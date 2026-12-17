@@ -1,0 +1,5 @@
+{
+ "decision_findings": 0,
+ "reviewer": "deepseek subagent (non-author)",
+ "evidence": "byte-identical re-render; template, instruments and tokens only"
+}

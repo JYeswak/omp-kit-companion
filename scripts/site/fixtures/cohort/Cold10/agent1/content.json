@@ -1,0 +1,122 @@
+{
+  "site": {
+    "title": "Mill Street Bakery \u00b7 Wholesale",
+    "description": "Fourteen wholesale accounts, two delivery vans, and one line with a 48-hour lead time.",
+    "spec": "v1",
+    "lang": "en",
+    "mast": "Mill Street Bakery \u00b7 Wholesale"
+  },
+  "sections": [
+    {
+      "archetype": "hero",
+      "kicker": "Wholesale \u00b7 Mill Street",
+      "headline": {
+        "text": "Fourteen accounts, two vans, and one 48-hour lead time.",
+        "accent": "48-hour lead time"
+      },
+      "caption": "Orders close at 18:00 the day before delivery.",
+      "ctas": [
+        {
+          "label": "Open an account",
+          "href": "#close",
+          "primary": true
+        },
+        {
+          "label": "See one order",
+          "href": "#how"
+        }
+      ],
+      "instrument": {
+        "id": "timeline_rail",
+        "data": {
+          "events": [
+            {
+              "date": "18:00",
+              "label": "Order closes the day before",
+              "state": "verified"
+            },
+            {
+              "date": "+2 h",
+              "label": "Sourdough proofed for 48 hours",
+              "state": "measured"
+            },
+            {
+              "date": "05:00",
+              "label": "Baked and cooled",
+              "state": "verified"
+            },
+            {
+              "date": "07:00",
+              "label": "Loaded on the first van",
+              "state": "verified"
+            },
+            {
+              "date": "09:00",
+              "label": "Delivered to the account",
+              "state": "verified"
+            }
+          ]
+        }
+      },
+      "id": "top"
+    },
+    {
+      "archetype": "opener",
+      "eyebrow": "Section 01",
+      "h2": "One order, five stages",
+      "lede": "Placed, proofed, baked, loaded, delivered \u2014 with the 18:00 cut-off in front of every one of them.",
+      "id": "how"
+    },
+    {
+      "archetype": "claim",
+      "kicker": "Claim",
+      "h3": "Orders placed after 18:00 ship the following day",
+      "body": "Wholesale orders close at 18:00 the day before delivery. Fourteen accounts are served by two delivery vans.",
+      "receipt": {
+        "href": "#lead-times",
+        "label": "Lead times by line"
+      },
+      "id": "claim"
+    },
+    {
+      "archetype": "compare",
+      "h2": "Lead time by product line",
+      "caption": "Hours from order to delivery, by line.",
+      "columns": [
+        "Product line",
+        "Lead time"
+      ],
+      "rows": [
+        [
+          "Sourdough",
+          "48 hours"
+        ],
+        [
+          "Rye",
+          "36 hours"
+        ],
+        [
+          "Pastries",
+          "24 hours"
+        ]
+      ],
+      "id": "lead-times"
+    },
+    {
+      "archetype": "close",
+      "h2": "Open an account",
+      "ask": "Wholesale orders close at 18:00 the day before delivery.",
+      "exit_links": [
+        {
+          "label": "Lead times by line",
+          "href": "#lead-times"
+        },
+        {
+          "label": "Back to the top",
+          "href": "#top"
+        }
+      ],
+      "id": "close"
+    }
+  ]
+}

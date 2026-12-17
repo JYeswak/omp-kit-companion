@@ -1,0 +1,129 @@
+{
+  "site": {
+    "title": "Eastgate Library \u00b7 Summer Reads",
+    "description": "1,200 children enrolled in 2026 across six branches, the same dates everywhere, and prizes that are books.",
+    "spec": "v1",
+    "lang": "en",
+    "mast": "Eastgate Library"
+  },
+  "sections": [
+    {
+      "archetype": "hero",
+      "kicker": "Public library \u00b7 Summer 2026",
+      "headline": {
+        "text": "Every branch runs Summer Reads on the same dates. 1,200 children enrolled in 2026.",
+        "accent": "same dates"
+      },
+      "caption": "The bars show the published enrolment figure for the 2026 programme.",
+      "ctas": [
+        {
+          "label": "Sign up a child",
+          "href": "#signup",
+          "primary": true
+        },
+        {
+          "label": "See the branches",
+          "href": "#branches"
+        }
+      ],
+      "instrument": {
+        "id": "ledger",
+        "data": {
+          "caption": "The programme in sourced numbers",
+          "rows": [
+            {
+              "id": "children",
+              "claim": "Enrolled in 2026",
+              "evidence": "1,200",
+              "verdict": "verified"
+            },
+            {
+              "id": "branches",
+              "claim": "Branches running the programme",
+              "evidence": "6",
+              "verdict": "verified"
+            },
+            {
+              "id": "prizes",
+              "claim": "Prizes are books",
+              "evidence": "not vouchers",
+              "verdict": "verified"
+            }
+          ],
+          "totals": {
+            "passed": 3,
+            "failed": 0,
+            "unresolved": 0
+          }
+        }
+      },
+      "id": "top"
+    },
+    {
+      "archetype": "opener",
+      "eyebrow": "Section 01",
+      "h2": "One programme, six branches",
+      "lede": "Eastgate runs Summer Reads at six branches on the same dates. In 2026, 1,200 children enrolled, and the prizes are books, not vouchers.",
+      "receipt": {
+        "href": "#top",
+        "label": "The enrolment bars"
+      },
+      "id": "branches"
+    },
+    {
+      "archetype": "claim",
+      "kicker": "Claim",
+      "h3": "Every branch runs the program on the same dates",
+      "body": "The programme calendar is shared by all six branches. Prizes are books, not vouchers.",
+      "receipt": {
+        "href": "#top",
+        "label": "The enrolment bars"
+      },
+      "id": "dates"
+    },
+    {
+      "archetype": "compare",
+      "h2": "Enrolment by branch",
+      "caption": "What the 2026 programme publishes: a total, the branch count and the prize rule.",
+      "columns": [
+        "Measure",
+        "2026"
+      ],
+      "rows": [
+        [
+          "Children enrolled",
+          "1,200"
+        ],
+        [
+          "Branches",
+          "6"
+        ],
+        [
+          "Prizes",
+          "Books, not vouchers"
+        ]
+      ],
+      "receipt": {
+        "href": "#top",
+        "label": "The enrolment bars"
+      },
+      "id": "enrolment"
+    },
+    {
+      "archetype": "close",
+      "h2": "Sign up a child",
+      "ask": "Register a child at any of the six branches; the prizes are books, not vouchers.",
+      "exit_links": [
+        {
+          "label": "Back to the enrolment bars",
+          "href": "#top"
+        },
+        {
+          "label": "The branches",
+          "href": "#branches"
+        }
+      ],
+      "id": "signup"
+    }
+  ]
+}
