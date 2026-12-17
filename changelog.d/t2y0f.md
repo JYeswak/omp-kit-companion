@@ -1,1 +1,0 @@
-- feat(tools): catalog the 17 configured MCP servers (mathlas, sympy-mcp, z3-prover, wolfram-alpha, macos-ui, xcode-native, grok, ms, franken-harvest, frankenterm, morph, infisical-v4, ks, browsirai, comfyui, railway, zesttube-obs) as `kind mcp` with `probe manual` (TOOLCAT24 ompkit-toolcat24-t2y0f).

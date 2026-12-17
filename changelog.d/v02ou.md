@@ -1,1 +1,0 @@
-- `omp-kit land --exact-parent` no longer refuses a candidate that tracks sanctioned gitlinks: commit entries are skipped when budgeting and comparing the exported candidate source instead of ending `candidate_source_incomplete`, so the registered push check runs and its verdict decides (`ompkit-v02ou`).

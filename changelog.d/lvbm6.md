@@ -1,1 +1,0 @@
-- feat(tools): give every `kind mcp` row an `mcp` profile so `--profile mcp` lists all configured servers in one call (TOOLCAT25 ompkit-toolcat25-lvbm6).

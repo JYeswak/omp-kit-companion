@@ -1,1 +1,0 @@
-- fix(autocut): a clean next-version advance PR is landed, not waited on forever; only a conflicting or unreadable repository waits (LANDORWAIT1).

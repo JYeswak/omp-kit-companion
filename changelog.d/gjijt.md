@@ -1,1 +1,0 @@
-- fix(scripts): suite-worker-lease fixture grants live 30 s instead of 2 s so a slow Linux worker cannot expire the grant between two receiver spawns and answer NO_UPLOAD (rc 2) where the blocked-read case expects PAYLOAD_INCOMPLETE (rc 3) (LEASE-EVENT ompkit-gjijt).

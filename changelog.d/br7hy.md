@@ -1,1 +1,0 @@
-- fix(tools): `greadelf` and `grok-cli` hints now name the exact symlink command, so a fresh machine reproduces the probed binary (TOOLCAT34 ompkit-toolcat34-br7hy).

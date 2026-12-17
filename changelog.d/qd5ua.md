@@ -1,1 +1,0 @@
-- fix(tools): `cargo`, `dot`, `nuclei`, `subfinder`, `katana` and `pdftotext` report available via `probe none` (TOOLCAT22 ompkit-toolcat22-qd5ua).

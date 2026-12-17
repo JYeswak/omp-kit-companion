@@ -1,1 +1,0 @@
-- feat(tools): catalog `7zz`, `unzip`, `zip`, `gzip`, `bzip2`, `ansible-playbook`, `ansible-galaxy`, `ansible-lint` and `ansible-vault`; all nine report available (TOOLCAT28 ompkit-toolcat28-t51nd).

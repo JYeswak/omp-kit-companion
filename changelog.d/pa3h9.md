@@ -1,1 +1,0 @@
-- feat(tools): catalog `bv`, `rchd`, `ntm` and `casr`; the first three report available and `casr` stays missing with its skill hint (TOOLCAT23 ompkit-toolcat23-pa3h9).

@@ -1,1 +1,0 @@
-- feat(tools): add `greadelf` and point the `readelf` hint at the macOS binutils binary (TOOLCAT27 ompkit-toolcat27-uk15y).
