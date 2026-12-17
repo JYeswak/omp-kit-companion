@@ -31,6 +31,40 @@ Three facts from the same extraction (`scripts/site/extract.mjs`): reference pag
 
 So the library to build is **not a folder of PNGs**. It is the visual vocabulary a page is assembled from: live canvas exhibits, diagrams, plates (large labelled artwork), image cards, and the data instruments we already have.
 
+### 3.1a What one page actually carries (per-visual extraction, 2026-12-17)
+
+The extractor now records one record per rendered graphic ≥160×100 (kind, box, primitives, live
+text labels, aria state, rest state, motion, and whether an equivalent sits beside it). Eight
+reference homepages, Playwright, 1365×768, element coverage asserted:
+
+| site | visuals | svg | canvas | img | median primitives | svg w/ labels | hidden from AT | with alt | with rest | with motion | with equivalent |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| asupersync | 7 | 7 | 0 | 0 | 5 | 3 | 1.00 | – | 1.00 | 0.00 | 0.00 |
+| brennerbot | 0 | 0 | 0 | 0 | – | 0 | – | – | – | – | – |
+| classic-patents | 0 | 0 | 0 | 0 | – | 0 | – | – | – | – | – |
+| agent-flywheel | 0 | 0 | 0 | 0 | – | 0 | – | – | – | – | – |
+| frankenchemistry | 6 | 2 | 4 | 0 | 10 | 0 | 0.17 | – | 0.33 | 1.00 | 0.00 |
+| frankensqlite | 5 | 3 | 0 | 2 | 15 | 3 | 0.00 | 1.00 | 1.00 | 0.60 | 0.00 |
+| frankentui | 16 | 2 | 0 | 13 | 16 | 0 | 0.06 | 1.00 | 1.00 | 0.75 | 0.00 |
+| mcpagentmail | 24 | 21 | 2 | 1 | 47 | 17 | 0.29 | 1.00 | 0.92 | 0.54 | 0.25 |
+| **median** | **5.5** | | | | **15** | | **0.167** | **1.00** | **1.00** | **0.60** | **0.00** |
+
+Four facts this changes the plan:
+
+- **The median page carries 5.5 large visuals, not 24.** Three of eight carry none. A catalogue
+  count is not a page-ship condition; it is a library-completeness condition, and the page's own
+  count is a **band** around 5.5 (2–10), not a floor.
+- **Quality lives in one dense object.** The frankensqlite hero is 1134×822 with 126 primitives
+  and 40 live labels; mcpagentmail's is 1232×575 with 24 primitives. A page is carried by its
+  largest object, so **hero dominance** is a scored axis, and a diagram has a **density floor**.
+- **No reference page puts an accessible equivalent beside its visuals** (median 0.00; only one
+  reaches 0.25). Our accessibility floors must be **absolute**, never "≥ reference median" — a
+  median comparison on that axis passes with nothing.
+- **Decoration is legitimate when it is marked.** asupersync's seven chapter diagrams are all
+  `aria-hidden`, and the median page hides 16.7 % of its visuals from assistive technology. The
+  rule is not "expose everything"; it is "content is exposed, decoration is hidden, and the
+  checker knows which is which."
+
 ### 3.2 What we have today
 
 | piece | today | gap |
@@ -56,12 +90,29 @@ So the library to build is **not a folder of PNGs**. It is the visual vocabulary
 
 ### Level 1 — capability (once)
 
-- `omp-kit site catalog --json` lists ≥ 24 visuals across ≥ 5 classes: the 8 instruments plus the four missing classes (live canvas exhibit, diagram set, plate, image card), each with id, class, data schema, rest state, motion contract, a11y equivalent, caption contract, refusal codes and planted negative.
-- `omp-kit site new <archetype>` writes a passing `content.json` for every one of the 8 archetypes.
-- `omp-kit site check` refuses a page whose figure is not a catalog id (`R34_VISUAL_NOT_IN_CATALOG`), and `site selftest` proves it with a planted negative.
-- `omp-kit site score` compares one built page with ≥ 6 reference extracts and prints one row per axis: rest state, data contract, a11y equivalent, motion/reduced-motion, byte weight, caption/caveat, coverage assertion.
-- A reference page built through the pipeline scores **≥ the reference median on every axis**, confirmed by 3 non-author passes on the same bytes.
-- Shipped in a cut and exercised from the installed binary (`site catalog`, `site new`, `site check`, `site score`, `site selftest`).
+**The catalogue is tiered, not counted.** A library is complete when it can carry a page of each
+archetype at the references' density. Size is not a success measure (it is a forbidden vanity
+metric); density is.
+
+| tier | class | items | what earns the slot |
+|---|---|---|---|
+| hero | live canvas exhibit | 2 (`hero_flow`, `hero_orbit`) | owns the fold; rest state is the final frame at full label density; answers one question |
+| explanation | diagram set | 4 (`arch_map`, `sequence_rail`, `state_ladder`, `contrast_pair`) | the frankensqlite-class object: **≥15 primitives**, **≥4 live text labels** when it carries text, one idea per diagram |
+| evidence | data instruments | 4 promoted (`ledger`, `compare_bars`, `xy_plot`, `console`) | data in, data out, sources named; the other four v1 instruments stay **supported and checked** but are not catalogue-advertised until a page needs them |
+| evidence | image card | 2 (`card_receipt`, `card_gallery`) | raster allowed, text never baked into pixels (NP-1) |
+| plate | plate | 2 (`plate_section`, `plate_close`) | large labelled artwork; decorative and `aria-hidden` unless it states a claim |
+
+Supported-but-not-advertised is a deliberate distinction: retiring a shipped v1 instrument is a
+separate decision, never a silent deletion.
+
+- `omp-kit site catalog --json` lists the tiered set (≥14 advertised items over 5 classes) with id, class, tier, data schema, rest state, motion contract, a11y equivalent, caption contract, density floor, refusal codes and planted negative; `site visual show <id>` prints one; `validate.mjs` refuses an incomplete item and a tier without its density floor.
+- `omp-kit site new <archetype>` writes a passing `content.json` for every one of the 8 archetypes, **including its declared fallback** for an absent visual.
+- `omp-kit site check` refuses a page whose figure is not a catalog id (`R34_VISUAL_NOT_IN_CATALOG`), a section that declares no visual without a reason (`R35_SECTION_VISUAL_UNDECLARED`), and filler art added to satisfy a section (`R36_FILLER_VISUAL`); `site selftest` proves each with a planted negative.
+- `omp-kit site score` compares one built page with ≥ 6 reference extracts and prints one row per axis in two families:
+  - **floors (absolute, never median-relative):** rest state, data contract, a11y equivalent, caption/caveat present, coverage assertion;
+  - **composition (measured against the reference set's median):** hero dominance (largest visual's share of visual ink), diagram primitive density, live-label density, per-page visual count **band** 2–10 (references: 2), byte weight, motion-with-consequence.
+- A reference page built through the pipeline clears every floor and scores **≥ the reference median on every composition axis**, confirmed by 3 non-author passes on the same bytes.
+- Shipped in a cut and exercised from the installed binary (`site catalog`, `visual show`, `site new`, `site check`, `site score`, `site selftest`).
 
 ### Level 2 — process (steady state, over the next ten sites built by ten different agents)
 
@@ -73,10 +124,12 @@ So the library to build is **not a folder of PNGs**. It is the visual vocabulary
 | `first_pass_yield` | ≥ 90 % | green on the first build |
 | `time_to_first_green` | < 10 min (harness clock) | cheap enough that agents actually use it |
 | `catalog_coverage` | 100 % of visuals on the page are catalog ids | no ad-hoc art |
-| `score_vs_reference` | ≥ 1.0 median on every axis | parity or better, measured |
+| `score_vs_reference` | ≥ 1.0 median on every **composition** axis; every **floor** absolute | parity or better on composition, absolute on accessibility — the reference median for a11y equivalents is 0.00 |
+| `visual_count_band` | 2–10 large visuals per page | the reference median is 5.5 and three of eight pages carry none; a floor invites filler |
+| `hero_dominance` | largest visual ≥ 25 % of visual ink | quality lives in one dense object |
 | `unreviewed_visuals` | 0 | every visual in a created page had a non-author verdict |
 
-**Vanity metrics explicitly forbidden in gates:** commit count, catalog size as a success proxy, animation count, "looks good" self-report, an unreviewed cohort.
+**Vanity metrics explicitly forbidden in gates:** commit count, catalog size as a success proxy, animation count, "looks good" self-report, an unreviewed cohort, a visual count used as a *floor*.
 
 ## 6. Negative patterns (what is refused, and by what)
 
@@ -90,10 +143,13 @@ So the library to build is **not a folder of PNGs**. It is the visual vocabulary
 | NP-6 | Chart that adds nothing over the numbers (linear 13× bar pair) | the shape says "one big bar, one invisible bar" (F7-04) | refuse trivial encoding; require log/ratio/delta encoding |
 | NP-7 | Motion that hides the rest state, or ignores reduced motion | no-JS and reduced-motion readers land on a broken frame | rest-state + `prefers-reduced-motion` check |
 | NP-8 | The same data drawn twice on one page | redundancy that costs bytes and attention (F9-01) | duplicate-representation refusal |
-| NP-9 | Motion as atmosphere — a loop with no consequence | "more motion = liveness" was the failure that produced the previous waves of review | a live visual must show a state change or answer a question; a pure loop is refused |
+| NP-9 | Motion as atmosphere — a loop with no consequence | "more motion = liveness" was the failure that produced the previous waves of review | each item's motion contract names the state change or question it reveals and its rest frame; a pure loop is refused |
 | NP-10 | Self-reported score / comparison without a reference extract | the 10-minute bar passed on an agent's own word | score reads a harness measurement and a stored extract only |
 | NP-11 | Hand-edited output | the generator was wrong and nobody fixed it | the rendered file is never edited by hand; a hand edit is a generator bug and files a bead |
 | NP-12 | Unreviewed candidate cohort | a page without a non-author pass cannot close | review receipt bound to the exact digest |
+| NP-13 | Filler art added so a section has "an artifact" | R22 + NP-8 jointly forced a visual into every section; the references do not do this (classic-patents ships none above the fold) | a section may declare `visual: none` **with a reason**, checked; art added to a declared-none section is refused (`R36_FILLER_VISUAL`) |
+| NP-14 | A count used as a quality proxy | 24 thin items pass a floor; the references carry 5.5 large visuals with one dense hero | per-page visual count is a **band** 2–10, catalogue size is never a gate |
+| NP-15 | Accessibility compared to the reference median | the reference median for an accessible equivalent is 0.00 | accessibility axes are absolute floors; only composition axes are median-relative |
 
 ## 7. Verbs (step 2b sweep)
 
@@ -112,15 +168,21 @@ So the library to build is **not a folder of PNGs**. It is the visual vocabulary
 
 Gaps to build: `catalog`, `visual show/retire`, `extract` as a verb (today it is a scripts/site driver), `new`, `score`, `doctor`.
 
+Caption and caveat contract (row 3 of the loop, `caption` field of every item): the caption states
+the measured claim and its source; the caveat lives in the caption or its immediately-following
+note, never in a tooltip; length ceiling 30 words; banned constructions are an invented analogy, an
+unattributed comparison, and a superlative without a measurement. `site check` refuses a caption
+over the ceiling or one naming a comparison with no reference extract.
+
 ## 8. Ordered work (beads outline)
 
 1. **Extractor per-visual record + coverage assertion** — extend `extract.mjs` to emit one record per content visual (class, box, primitives, text labels, role/aria, figure/caption, motion) and prove coverage against the DOM count. Ship as `site extract`.
-2. **Reference inventory** — run the extractor on ≥ 6 reference sites, store the extracts with provenance, classify visuals into classes.
+2. **Reference inventory** — run the extractor on ≥ 6 reference sites, store the extracts with provenance, classify visuals into classes, and **publish the median table** that every score axis is measured against (this is the artifact "as high as Jeffrey" is checked with; without it the claim is unfalsifiable).
 3. **Gap matrix** — our current pages (BTP and companions) vs the classes; each gap names the class and the page that needs it.
-4. **Spec v2 schema** — a visual item contract: id, class, data schema, rest state, motion contract, a11y equivalent, caption contract, refusals, planted negative. `validate.mjs` refuses an incomplete item.
-5. **Build the four missing classes** — live canvas exhibit, diagram set, plate, image card — one item each to start, each with a planted negative. Then extend instruments where the gap matrix demands.
-6. **Template process** — `site new <archetype>` scaffolds content naming catalog ids; each archetype declares required visual classes; `site check` enforces it.
-7. **Ranking instrument** — `site score` with the axes and thresholds above; a planted negative proves it reports an ad-hoc figure as `not_in_catalog` and a missing equivalent as `no_equivalent`.
+4. **Spec v2 schema** — a visual item contract: id, class, tier, data schema, rest state, motion contract (naming the consequence it reveals), a11y equivalent, caption contract, density floor, refusals, planted negative. `validate.mjs` refuses an incomplete item and a tier whose items sit under the density floor.
+5. **Build the five missing classes** — live canvas exhibit, diagram set, plate, image card, and the promoted evidence set — to the tiered catalogue, each with a planted negative. Diagram items must first clear the density floor: a diagram under 15 primitives is refused as a thin item, not shipped as a category placeholder.
+6. **Template process** — `site new <archetype>` scaffolds content naming catalog ids; each archetype declares required visual classes **and its absent-visual fallback**; `site check` enforces both, and a section may declare `visual: none` with a reason (NP-13).
+7. **Ranking instrument** — `site score` with the two axis families above (absolute floors, composition against the published median table); a planted negative proves it reports an ad-hoc figure as `not_in_catalog`, a missing equivalent as `no_equivalent`, a filler visual as `filler_visual`, and a thin diagram as `under_density`.
 8. **Rebuild BTP through the library** — no ad-hoc SVG; replace the three raster share cards; `site score` ≥ median on every axis; 3 non-author passes on the exact bytes.
 9. **Ten cold-start sites by ten agents** — harness clock; the chief tick reports the eight metrics; a finding reopens the spec.
 
