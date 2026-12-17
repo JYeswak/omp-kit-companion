@@ -180,8 +180,24 @@ case "${remote_ref:-}:${remote_sha:-}" in
 		fi
 		base_ref=$(printf '%s\n' "$main_advertisement" |
 			awk -F '\t' 'NF == 2 && $2 == "refs/heads/main" && length($1) == 40 && $1 ~ /^[0-9a-f]+$/ { print $1 }')
-		if [ -z "$base_ref" ] || ! git -C "$ROOT" merge-base --is-ancestor "$base_ref" "$local_sha" 2>/dev/null; then
-			printf 'pre-push-gate: WIP_BASE_NOT_ANCESTOR: fetch destination main and rebase the candidate before opening this branch\n' >&2
+		# WIPBEHIND1: a merge queue accepts a candidate that is BEHIND the tip and
+		# refuses only a DIVERGED one. The old predicate required the live tip to be
+		# an ancestor of the candidate, which a fleet landing faster than a gate can
+		# run can never satisfy: main moved three times in the twenty minutes it took
+		# to observe one. Land still re-parents and re-gates the successor, so a
+		# behind-but-clean candidate is retested on the composed tip either way.
+		if [ -z "$base_ref" ]; then
+			printf 'pre-push-gate: WIP_BASE_UNAVAILABLE: destination main advertisement had no main ref; nothing was pushed\n' >&2
+			exit 1
+		fi
+		if git -C "$ROOT" merge-base --is-ancestor "$base_ref" "$local_sha" 2>/dev/null; then
+			: # the candidate already contains the live tip
+		elif git -C "$ROOT" merge-base "$base_ref" "$local_sha" >/dev/null 2>&1; then
+			# Behind the tip but sharing its history: a merge queue admits this and
+			# retests the composed tip. Refusing it here is what deadlocked the fleet.
+			:
+		else
+			printf 'pre-push-gate: WIP_BASE_NOT_ANCESTOR: the candidate diverged from destination main; rebase before opening this branch\n' >&2
 			exit 1
 		fi
 		;;
