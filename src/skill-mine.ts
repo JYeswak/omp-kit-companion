@@ -25,8 +25,15 @@ export const SKILL_MINE_DEDUPE_OVERLAP = 0.35;
 export const SKILL_MINE_SESSION_BYTES_CAP = 8 * 1024 * 1024;
 /** Export output cap: a capped session's JSON export stays under this. */
 export const SKILL_MINE_EXPORT_BYTES_CAP = 12 * 1024 * 1024;
-/** `cass sessions` page size; a full page triggers per-workspace merging. */
-export const SKILL_MINE_SESSIONS_PAGE = 5000;
+/**
+ * `cass sessions` page size; a full page triggers per-workspace merging.
+ * SKILLMINEPAGE1 (ompkit-8pv4a): measured 2026-12-17 on the current index, `cass sessions --since 21d
+ * --json --limit N` answers in 3-5 s at N<=1000 and does not answer inside the source's 30 s deadline
+ * at N=5000 (killed at 60 s, 0 bytes). A page the retired CLI cannot serve inside its budget makes the
+ * whole daily run DEGRADED and the service exit 1, so keep the page inside the measured envelope; the
+ * per-workspace merge below already carries coverage past a full page.
+ */
+export const SKILL_MINE_SESSIONS_PAGE = 1000;
 /** View-chunk sample points per oversize session and context lines per point. */
 export const SKILL_MINE_VIEW_POINTS = 6;
 export const SKILL_MINE_VIEW_CONTEXT = 60;
