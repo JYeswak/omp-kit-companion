@@ -31,7 +31,8 @@ import threading
 import time
 from typing import Callable, Optional
 
-from disk_admission import admit_expected_bytes, admission_target, DiskAdmissionRefused, tracked_tree_bytes
+from disk_admission import (admit_expected_bytes, admission_target, DiskAdmissionRefused, reclaim_export_decision,
+                            tracked_tree_bytes)
 from kitlib_proc import safe_pid
 from kitlib_run import exec_current, run
 import kitlib_tmp
@@ -494,7 +495,80 @@ def installed_checks(root: Path, env: dict, source: Optional[tuple[Path, str]] =
 EXPORT_DIR = 'fresh-gate.export-test.' + '0' * 24 + '/archive'
 
 
-def export_tests(tests: list, env: dict, root: Path, export_source: Path, workers: int = 1) -> int:
+def bead_labels(message: Path, env: dict, root: Path) -> list:
+    """The owning bead's labels from the message's `Bead: <id>` trailer; empty when it cannot be read.
+
+    ADMITDEADLOCK1: only a storage-labelled bead may take the reclaim route below the floor. A missing
+    bead, unreadable tracker or bead without labels yields no storage claim, so the ordinary refusal stands.
+    """
+    try:
+        text = message.read_text(errors='replace')
+    except OSError:
+        return []
+    match = re.search(r'^Bead: (\S+)\s*$', text, re.MULTILINE)
+    if match is None:
+        return []
+    try:
+        result = run(['br', 'show', match.group(1), '--json', '--db', str(root / '.beads' / 'beads.db')],
+                     deadline_s=10, max_output_bytes=1 << 20, env=env)
+    except (OSError, ValueError):
+        return []
+    if result.rc != 0 or result.truncated:
+        return []
+    try:
+        document = json.loads(result.stdout)
+    except ValueError:
+        return []
+    row = document[0] if isinstance(document, list) and document else document
+    labels = row.get('labels') if isinstance(row, dict) else None
+    if isinstance(labels, str):
+        return [part for part in labels.split(',') if part]
+    return [str(label) for label in labels] if isinstance(labels, list) else []
+
+
+def remote_export_tests(tests: list, env: dict, root: Path, workers: int = 1,
+                        changed: Optional[list] = None, tree: Optional[str] = None) -> int:
+    """Run the export test list on a worker through rch, with no local archive.
+
+    The worker receives a clean HEAD baseline plus the judged changed paths as an
+    overlay, then runs the same suite-metrics stage the local export would run.
+    A missing rch, an inadmissible worker or a remote failure is a refusal, never
+    a local fallback: the caller is already below the floor.
+    """
+    rch = shutil.which('rch', path=env.get('PATH'))
+    if rch is None:
+        print('REFUSED EXPORT_REMOTE_UNAVAILABLE: rch is not on PATH', flush=True)
+        return 1
+    groups = ([[path] for path in tests if path] if workers <= 1 else
+              [[path for path in tests if path.endswith(('.test.sh', '.py'))],
+               [path for path in tests if not path.endswith(('.test.sh', '.py'))]])
+    for index, group in enumerate(groups):
+        group = [path for path in group if path]
+        if not group:
+            continue
+        runner = 'scripts' if group[0].endswith(('.test.sh', '.py')) else 'bun'
+        records = f'.rch-export-records-{index}'
+        summary = f'.rch-export-summary-{index}.json'
+        stage = ['python3', 'scripts/suite-metrics.py', 'stage', '--runner', runner,
+                 '--records', records, '--cwd', '.', '--tree', tree or 'HEAD',
+                 '--summary', summary, '--workers', str(min(workers, len(group))), '--deadline', '3600']
+        argv = [rch, 'exec', '--job', '--require-remote', '--clean-overlay', '--base', 'HEAD']
+        for path in changed or []:
+            argv += ['--overlay-path', path]
+        argv += ['--', 'env', 'PATH=' + env.get('PATH', ''), *stage, *group]
+        print('== export-test-remote:' + ' '.join(group), flush=True)
+        result = run(argv, deadline_s=3700, grace_s=5, max_output_bytes=8 * 1024 * 1024,
+                     env=env, cwd=str(root))
+        sys.stdout.write(result.stdout.decode(errors='replace'))
+        sys.stdout.write(result.stderr.decode(errors='replace'))
+        if result.rc != 0 or result.timed_out or result.truncated:
+            return result.rc or 1
+    return 0
+
+
+def export_tests(tests: list, env: dict, root: Path, export_source: Path, workers: int = 1,
+                 admission_labels: Optional[list] = None, admission_changed: Optional[list] = None,
+                 alternate_root: Optional[Path] = None) -> int:
     """Run each test file in an exact export of the judged index; return failures.
 
     workers > 1 (the `--tests affected` selection) runs each runner's files as one stage with that
@@ -512,14 +586,35 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
     # DISKADMIT1 (ompkit-774u.9.8): the export's tracked tree is admitted through the kit's one rule
     # before the owned dir (1.4-3 GB) is made. A revision whose tree cannot be measured refuses, as the
     # remote-suite archive does; it is never exported unsized.
-    expected = tracked_tree_bytes(root, 'HEAD')
+    tree = required(['git', 'write-tree'], env).decode('ascii').strip()
+    expected = tracked_tree_bytes(root, tree, env=env)
     if expected is None:
         raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
-                                   'DISK_ADMISSION_REFUSED: the tracked tree of HEAD could not be measured; nothing was created')
-    admit_expected_bytes(admission_target(export_source), expected, env)
+                                   'DISK_ADMISSION_REFUSED: the exact judged tree could not be measured; nothing was created')
+    canonical_target = admission_target(export_source)
+    try:
+        admit_expected_bytes(canonical_target, expected, env)
+    except DiskAdmissionRefused as error:
+        # ADMITDEADLOCK1 (REWORK): only a real floor refusal may consider the reclaim route; an unavailable
+        # observer is not a capacity fact. The reclaim route is a physically distinct, separately admitted
+        # export volume, never a bypass of the canonical floor.
+        if error.code != 'DISK_ADMISSION_REFUSED':
+            raise
+        decision = reclaim_export_decision(admission_labels or [], admission_changed or [], canonical_target,
+                                           alternate_root, expected, env, error.code)
+        print(decision['line'], flush=True)
+        if not decision['admitted']:
+            if alternate_root is not None:
+                raise
+            scope = decision.get('scope')
+            if not (scope and scope['storage'] and scope['paths'] and not scope['outside']):
+                raise
+            print(error.line, flush=True)
+            return remote_export_tests(tests, env, root, workers, admission_changed, tree)
+        parent = Path(decision['root'])
     parent.mkdir(parents=True, exist_ok=True)
     return run_export_tests(tests, env, Path(_settle_owned(
-        lambda: owned_tmp('commit-preflight-export', root=str(parent), owner_repo=str(export_source)))), root, workers)
+        lambda: owned_tmp('commit-preflight-export', root=str(parent), owner_repo=str(export_source)))), root, workers, tree=tree)
 
 
 def expand_tree_archive(archive: Path, git: list, env: dict, tree: str, head: str) -> None:
@@ -591,11 +686,10 @@ def expand_tree_archive(archive: Path, git: list, env: dict, tree: str, head: st
                 os.utime(dest, ns=(info.st_atime_ns, info.st_mtime_ns), follow_symlinks=False)
 
 
-def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers: int = 1) -> int:
+def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers: int = 1, *, tree: str) -> int:
     head, head_tree, object_format = required(
         ['git', '--no-replace-objects', 'rev-parse', 'HEAD^{commit}', 'HEAD^{tree}', '--show-object-format=storage'],
         env).decode('ascii').splitlines()
-    tree = required(['git', 'write-tree'], env).decode('ascii').strip()
     clean_env = {key: value for key, value in env.items() if not key.startswith('GIT_')}
     archive_git = ['git']
     archive_env = env
@@ -625,12 +719,9 @@ def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers:
             archive_options.append('--mtime=@' + modified)
     archive = scratch / EXPORT_DIR
     archive.mkdir(parents=True)
-    tarball = scratch / 'export.tar'
-    required([*archive_git, 'archive', '--format=tar', '--output=' + str(tarball), *archive_options,
-              archive_ref], archive_env)
-    if command(['tar', '-xf', str(tarball), '-C', str(archive)], env).rc:
-        raise RuntimeError('export extract failed')
-    tarball.unlink()
+    required(['/bin/bash', '-o', 'pipefail', '-c', 'dest=$1; shift; "$@" | tar -xf - -C "$dest"',
+              'commit-preflight export', str(archive), *archive_git, 'archive', '--format=tar',
+              *archive_options, archive_ref], archive_env)
     if archive_ref != head:
         expand_tree_archive(archive, archive_git, archive_env, tree, head)
     changes = required(git_read_argv('diff', '--cached', '--name-status', '-z', '--no-renames', head), env).split(b'\0')
@@ -840,6 +931,12 @@ def main():
         # Resolve sourced helpers from the effective INDEX, including unchanged
         # and non-.sh helpers. Cwd/source paths must never fall back to worktree.
         paths = required(git_read_argv('diff', '--cached', '--name-only', '-z', '--diff-filter=ACMRT'), env).split(b'\0')
+        # ADMITDEADLOCK1: the reclaim route judges the effective staged diff, never the caller's `--files`
+        # subset: without --files the index is the judge, and a deletion or rename must still count.
+        admission_changed = [os.fsdecode(raw) for raw in required(
+            git_read_argv('diff', '--cached', '--name-only', '-z', '--no-renames'), env).split(b'\0') if raw]
+        admission_labels = bead_labels(message, env, root) if message is not None else []
+        alternate_root = Path(os.environ['OMP_KIT_EXPORT_ROOT']) if os.environ.get('OMP_KIT_EXPORT_ROOT') else None
         if b'policy/rules.jsonl' in paths:
             rule_schema_advisory(scratch, env)
         # LEGACYFIXTURE1 (ompkit-774u.9.8): the reverse-patch fixture is a diff against suite-metrics.py,
@@ -963,7 +1060,9 @@ def main():
                 if checkout_name is not None and checkout_source is None:
                     raise RuntimeError('cannot prove the registered ovnfs source for export test scratch')
                 export_source = checkout_source[0] if checkout_source is not None else root
-                failures += export_tests(args.tests, env, root, export_source, workers)
+                failures += export_tests(args.tests, env, root, export_source, workers,
+                                         admission_labels=admission_labels, admission_changed=admission_changed,
+                                         alternate_root=alternate_root)
                 run_count = len(args.tests)
             except DiskAdmissionRefused as error:
                 failures += 1

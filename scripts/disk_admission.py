@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import sys
 
@@ -24,6 +25,7 @@ from kitlib_run import run  # noqa: E402
 
 SEAT_DEADLINE_S = 60
 GIT_DEADLINE_S = 30
+BACKING_POOL_DEADLINE_S = 15
 GIT_LIST_BYTES = 128 << 20
 EXIT_REFUSED = 10
 
@@ -43,10 +45,10 @@ def admission_target(root: Path) -> Path:
     return scratch if scratch.is_dir() else Path(root)
 
 
-def tracked_tree_bytes(repo: Path, commit: str) -> int | None:
+def tracked_tree_bytes(repo: Path, commit: str, *, env: dict | None = None) -> int | None:
     """Blob bytes of the commit's tracked tree; None when the listing cannot be read whole."""
     result = run(['git', '-C', str(repo), 'ls-tree', '-r', '-l', '-z', commit],
-                 deadline_s=GIT_DEADLINE_S, max_output_bytes=GIT_LIST_BYTES)
+                 deadline_s=GIT_DEADLINE_S, max_output_bytes=GIT_LIST_BYTES, env=env)
     if result.rc != 0 or result.truncated:
         return None
     total = 0
@@ -120,6 +122,173 @@ def seat_command(needed_bytes: int, environment: dict) -> list[str]:
         return [binary]
     raise DiskAdmissionRefused('DISK_OBSERVER_UNAVAILABLE',
                                f'DISK_ADMISSION_REFUSED: no kit seat to judge with (no src/cli.ts in this tree, no OMP_KIT_BIN, no omp-kit on PATH); needed={needed_bytes}; nothing was created')
+
+
+# ADMITDEADLOCK1 (ompkit-dtykh): the paths whose change can only reduce or bound stored bytes. A bead
+# labelled storage that touches nothing outside this list is admitted for its own export bytes, because
+# refusing it deadlocks the system it protects - the fix that frees space cannot land while the floor
+# refuses every write. Gate, admission and suite machinery are deliberately absent: a storage label must
+# not self-admit a change to the rule that judges it.
+RECLAIM_PATHS = (
+    'scripts/writewatch.py',
+    'scripts/writewatch-producers.json',
+    'src/scratch.ts',
+    'src/cache-retain.ts',
+    'src/session-retain.ts',
+    'src/ledger-retain.ts',
+    'src/am-retain.ts',
+    'src/omp-watch.ts',
+    'src/fleet-watch.ts',
+)
+STORAGE_LABELS = ('storage', 'reclaim', 'disk')
+
+
+def _reclaim_scope(labels: list, changed: list) -> dict:
+    """The storage-label and reclaim-path half of the decision, without any capacity claim."""
+    storage = any(str(label).strip().lower() in STORAGE_LABELS for label in labels)
+    paths = sorted({str(path) for path in changed if str(path)})
+    outside = [path for path in paths if path not in RECLAIM_PATHS]
+    return {'storage': storage, 'paths': paths, 'outside': outside}
+
+
+def backing_pool_from_plists(info: object, listing: object) -> frozenset[str] | None:
+    """The physical store set behind a volume, from `diskutil info/apfs list -plist` data.
+
+    An APFS volume's device ID is not an allocation pool: Data, VM and Preboot can be separate
+    devices inside one container on one physical store. The container's `PhysicalStores` is the
+    measured backing set. A non-APFS volume falls back to its parent whole disk or device ID.
+    """
+    if not isinstance(info, dict):
+        return None
+    container = info.get('APFSContainerReference')
+    if isinstance(container, str) and container:
+        if not isinstance(listing, dict):
+            return None
+        containers = listing.get('Containers')
+        if not isinstance(containers, list):
+            return None
+        for entry in containers:
+            if not isinstance(entry, dict) or entry.get('ContainerReference') != container:
+                continue
+            stores = entry.get('PhysicalStores')
+            if not isinstance(stores, list):
+                return None
+            ids = frozenset(
+                store['DeviceIdentifier']
+                for store in stores
+                if isinstance(store, dict) and isinstance(store.get('DeviceIdentifier'), str)
+                and store['DeviceIdentifier']
+            )
+            return ids or None
+        return None
+    parent = info.get('ParentWholeDisk')
+    if isinstance(parent, str) and parent:
+        return frozenset({parent})
+    ident = info.get('DeviceIdentifier')
+    if isinstance(ident, str) and ident:
+        return frozenset({ident})
+    return None
+
+
+def _diskutil_plist(args: list[str]) -> dict | None:
+    if sys.platform != 'darwin' or shutil.which('diskutil') is None:
+        return None
+    try:
+        result = run(['diskutil', *args], deadline_s=BACKING_POOL_DEADLINE_S, max_output_bytes=1 << 20)
+    except (OSError, ValueError):
+        return None
+    if result.rc != 0 or result.truncated:
+        return None
+    try:
+        value = plistlib.loads(result.stdout)
+    except (plistlib.InvalidFileException, ValueError, TypeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def backing_pool(path: Path) -> frozenset[str] | None:
+    """The measured physical store set behind `path`, or None when it cannot be resolved."""
+    info = _diskutil_plist(['info', '-plist', str(path)])
+    if info is None:
+        return None
+    listing = _diskutil_plist(['apfs', 'list', '-plist']) if info.get('APFSContainerReference') else None
+    return backing_pool_from_plists(info, listing)
+
+
+def reclaim_export_decision(labels: list, changed: list, canonical_target: Path,
+                            alternate_root: Path | None, export_bytes: int,
+                            env: dict | None = None,
+                            refusal_code: str = 'DISK_ADMISSION_REFUSED') -> dict:
+    """Whether a refused canonical export may materialize on a named, physically distinct, admitted volume.
+
+    ADMITDEADLOCK1 (REWORK): the reclaim route is not a floor bypass. It is considered only after the
+    canonical volume refused with DISK_ADMISSION_REFUSED, and it succeeds only when the bead carries a
+    storage label, the effective changed-path list is non-empty and entirely in RECLAIM_PATHS, the export
+    size is positive, the caller names an absolute alternate directory, and that directory's measured
+    backing pool is disjoint from the canonical target's (an unequal st_dev alone is not pool
+    separation: separate APFS volumes can share one container's physical store). The alternate volume
+    must also pass the same admit_expected_bytes rule for the export bytes. A zero export, a missing
+    alternate, an observer failure, a same-device or same-pool path, an unresolvable backing pool, or an
+    under-capacity alternate keeps the refusal. Never call this after DISK_OBSERVER_UNAVAILABLE.
+    """
+    if refusal_code != 'DISK_ADMISSION_REFUSED':
+        return {'admitted': False, 'route': None, 'refusal': refusal_code,
+                'line': ('ADMITDEADLOCK1: only a DISK_ADMISSION_REFUSED capacity refusal may consider the '
+                         f'alternate volume; {refusal_code} is not a capacity fact and the floor still refuses')}
+    scope = _reclaim_scope(labels, changed)
+    if not scope['storage']:
+        return {'admitted': False, 'route': None,
+                'line': ('DISK_ADMISSION_REFUSED: below the floor only a reclaim change may export, and only to '
+                         'an explicitly named physically distinct admitted volume (OMP_KIT_EXPORT_ROOT). The '
+                         'remote suite is NOT an escape: full-suite-remote.py packs a local archive through this '
+                         'same rule before it uploads, so it refuses at the same free bytes')}
+    if not scope['paths']:
+        return {'admitted': False, 'route': None,
+                'line': 'ADMITDEADLOCK1: storage label but no changed path was supplied; the floor still refuses'}
+    if scope['outside']:
+        return {'admitted': False, 'route': None, 'outside': scope['outside'],
+                'line': ('ADMITDEADLOCK1: storage label but the change touches paths outside the reclaim list '
+                         f'({", ".join(scope["outside"][:5])}); the floor still refuses')}
+    if max(0, int(export_bytes)) == 0:
+        return {'admitted': False, 'route': None, 'zero': {'bytes': export_bytes},
+                'line': 'ADMITDEADLOCK1: no positive export size; the floor still refuses'}
+    if alternate_root is None:
+        return {'admitted': False, 'route': None, 'scope': scope,
+                'line': ('ADMITDEADLOCK1: reclaim change but no alternate export root was named; set '
+                         'OMP_KIT_EXPORT_ROOT to a physically distinct admitted volume')}
+    alternate = Path(alternate_root)
+    if not alternate.is_absolute() or not alternate.is_dir():
+        return {'admitted': False, 'route': None,
+                'line': 'ADMITDEADLOCK1: alternate export root is not an absolute existing directory'}
+    try:
+        canonical_dev = os.stat(canonical_target).st_dev
+        alternate_dev = os.stat(alternate).st_dev
+    except OSError as error:
+        return {'admitted': False, 'route': None,
+                'line': f'ADMITDEADLOCK1: export volume identity is unreadable ({error}); the floor still refuses'}
+    if canonical_dev == alternate_dev:
+        return {'admitted': False, 'route': None,
+                'line': 'ADMITDEADLOCK1: alternate export root is on the canonical device; the floor still refuses'}
+    canonical_pool = backing_pool(Path(canonical_target))
+    alternate_pool = backing_pool(alternate)
+    if canonical_pool is None or alternate_pool is None:
+        return {'admitted': False, 'route': None,
+                'line': ('ADMITDEADLOCK1: backing pool is unresolvable for the canonical or alternate volume; '
+                         'the floor still refuses')}
+    if canonical_pool & alternate_pool:
+        return {'admitted': False, 'route': None,
+                'pool': sorted(canonical_pool & alternate_pool),
+                'line': (f'ADMITDEADLOCK1: alternate export root shares the canonical backing pool '
+                         f'({", ".join(sorted(canonical_pool & alternate_pool))}); the floor still refuses')}
+    try:
+        admit_expected_bytes(alternate, max(0, int(export_bytes)), env)
+    except DiskAdmissionRefused as error:
+        return {'admitted': False, 'route': None,
+                'line': f'ADMITDEADLOCK1: alternate export volume refused the export: {error.line}'}
+    return {'admitted': True, 'route': 'alternate', 'root': str(alternate),
+            'bytes': max(0, int(export_bytes)),
+            'line': (f'ADMITDEADLOCK1: reclaim export admitted on physically distinct alternate volume '
+                     f'{alternate} for {max(0, int(export_bytes))} bytes')}
 
 
 def admit_expected_bytes(target: Path, needed_bytes: int, env: dict | None = None) -> None:
