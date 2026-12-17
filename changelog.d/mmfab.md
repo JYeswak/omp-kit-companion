@@ -1,0 +1,1 @@
+- fix(release): include `scripts/kitlib-tools.tsv` and `scripts/kitlib_tools.py` in the release archive (SHIPCATALOG1 ompkit-shipcatalog1-mmfab).

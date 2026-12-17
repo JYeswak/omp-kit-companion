@@ -1,9 +1,15 @@
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { PACKAGE_FILES } from "../../scripts/package-release.ts";
 import { catalogReport, loadToolCatalog, parseToolCatalog, ToolCatalogError } from "../../src/tool-catalog.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
+
+test("the released package carries the catalog data the CLI and its Python mirror read", () => {
+	expect(PACKAGE_FILES).toContain("scripts/kitlib-tools.tsv");
+	expect(PACKAGE_FILES).toContain("scripts/kitlib_tools.py");
+});
 
 const root = resolve(import.meta.dir, "../..");
 const work = ownedTmp("tool-catalog");
