@@ -1,0 +1,1 @@
+- fix(tools): mark macOS builtin rows with `probe none` where help exits nonzero, so `tools catalog --profile apple` reports 39 available, 0 unknown (TOOLCAT5 ompkit-toolcat5-gldhq).
