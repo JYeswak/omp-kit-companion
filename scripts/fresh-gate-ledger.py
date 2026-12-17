@@ -98,8 +98,55 @@ if entry["selection"]["gap"]:
               "is recorded. Fix the selector, or justify the empty selection with a docs-only change.",
               file=sys.stderr)
         sys.exit(3)
+LEDGER_MAX_BYTES = int(os.environ.get("OMP_KIT_LEDGER_MAX_BYTES") or 32 * 1024 * 1024)
+LEDGER_KEEP_ROWS = int(os.environ.get("OMP_KIT_LEDGER_KEEP_ROWS") or 5000)
+
+
+def cap_ledger(ledger):
+    """LEDGERLIST1 (ompkit-ou3ik): keep the whole fresh-gate ledger bounded at its write site.
+
+    Measured 2026-12-17: this file was 144,979 KB in .git/omp-kit and had never been rotated, because
+    the state-retention rotation (src/ledger-retain.ts STATE_LEDGERS) walks the state root only and
+    never named it. It is written on every push, so it grew with fleet throughput - the "same growth
+    halts the fleet again" mechanism. Rows past the newest window move to `<name>.<UTC stamp>.gz`
+    beside it, the same convention STATERETAIN1 uses, so mine-history (which matches
+    `fresh-gate-runs.jsonl*`) keeps reading both. A failure here never fails the gate: rotation is
+    housekeeping, and the verdict has already been printed above.
+    """
+    import fcntl, gzip, tempfile
+    try:
+        if not ledger.is_file() or ledger.stat().st_size <= LEDGER_MAX_BYTES:
+            return
+        lock_path = ledger.with_name(ledger.name + ".lock")
+        with lock_path.open("a+") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                if ledger.stat().st_size <= LEDGER_MAX_BYTES:
+                    return
+                rows = ledger.read_text().splitlines(keepends=True)
+                if len(rows) <= LEDGER_KEEP_ROWS:
+                    return
+                archived, kept = rows[:-LEDGER_KEEP_ROWS], rows[-LEDGER_KEEP_ROWS:]
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                archive = ledger.with_name(f"{ledger.name}.{stamp}.gz")
+                archive.write_bytes(gzip.compress("".join(archived).encode()))
+                tmp = tempfile.NamedTemporaryFile("w", dir=str(ledger.parent), delete=False)
+                try:
+                    tmp.write("".join(kept))
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                finally:
+                    tmp.close()
+                os.replace(tmp.name, ledger)
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    except Exception as exc:  # noqa: BLE001 - housekeeping must never fail a gate
+        print(f"FRESH-GATE: ledger cap skipped: {exc}", file=sys.stderr)
+
+
 if os.environ["LEDGER"]:
     ledger = Path(os.environ["LEDGER"])
     ledger.parent.mkdir(parents=True, exist_ok=True)
     with ledger.open("a") as handle:
         handle.write(line + "\n")
+    cap_ledger(ledger)
