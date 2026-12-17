@@ -395,7 +395,7 @@ wolfram-alpha	mcp,research	mcp	symbolic computation	-	manual	-
 z3-prover	mcp,research	mcp	SMT solver	-	manual	-
 xcode-native	mcp,apple,build	mcp	native Xcode build	-	manual	-
 zesttube-obs	mcp,media	mcp	OBS control	zscast-ops	manual	-
-grok	mcp,agents	mcp	Grok model access	-	manual	-
+grok	mcp,agents	mcp	Grok model access	-	none	-
 ms	mcp,learning	mcp	memory search	-	manual	-
 franken-harvest	mcp,research	mcp	corpus harvesting	-	manual	-
 frankenterm	mcp,conveyor	mcp	terminal orchestration	ft	manual	-
@@ -441,3 +441,14 @@ helmfile	deploy,cloud	cli	Helmfile	-	--version	brew install helmfile
 argocd	deploy,cloud	cli	GitOps delivery	-	version	brew install argocd
 podman	cloud,deploy	cli	containers	containerization	--version	brew install podman
 colima	cloud,deploy	cli	containers on macOS	containerization	version	brew install colima
+aider	agents,review	cli	AI pair programming	-	--version	pipx install aider-chat
+qwen	agents	cli	Qwen coding CLI	-	--version	npm install -g @qwen-code/qwen-code
+vllm	agents	cli	LLM serving	serving-llms-vllm	--version	pipx install vllm
+sglang	agents	cli	LLM serving	serving-llms-vllm	--version	pipx install sglang
+lmstudio	agents	cli	local model UI	-	--version	brew install --cask lm-studio
+llamafile	agents	cli	single-file LLM	-	--version	brew install llamafile
+jan	agents	cli	local model UI	-	--version	brew install --cask jan
+gpt4all	agents	cli	local model UI	-	--version	brew install --cask gpt4all
+comfy-cli	media	cli	ComfyUI manager	comfyui	--version	pipx install comfy-cli
+invokeai	media	cli	image generation	-	--version	pipx install invokeai
+grok-cli	agents	cli	xAI coding CLI	-	--version	see skill x-api-saas-posting
