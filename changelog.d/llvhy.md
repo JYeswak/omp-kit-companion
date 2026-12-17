@@ -1,1 +1,2 @@
-- `site extract` now records one record per rendered visual (kind, box, primitives, live text labels, aria state, rest state, motion, equivalent) in `visuals`, with per-page shares; the aggregate counts could not rank a page against a reference.
+- `omp-kit site catalog` lists the spec-v2 visual catalogue: id@version, class, tier, status and what each item shows; blocked items (image cards without an attestation) are excluded unless `--status` asks for them.
+- Spec v2 (`skills/frontend-foundations/reference/spec/v2/catalog.json`): 14 visual items over 5 classes (2 live canvas exhibits, 4 diagrams, 4 promoted instruments, 2 plates, 2 blocked image cards) and its validator.
