@@ -523,6 +523,37 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
     log("worker deadline reached; unresolved requests remain durable")
 
 
+def detach() -> None:
+    """Fork the session-owning worker; the parent exits and the child drops the caller's reaper pipe.
+
+    This bare fork (no exec) duplicates the write end of any pysafe reaper pipe the
+    calling process holds. Closing that copy in the child lets the caller's reaper
+    see EOF promptly instead of staying stranded; the worker starts its own reaper
+    for the commands it runs (REAPERRESET1, ompkit-ryzi3). The parent exits only
+    after the child signals that it left the caller's process group (setsid), so a
+    launcher that kills the group when its child exits cannot race the detach."""
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid:
+        os.close(write_fd)
+        try:
+            os.read(read_fd, 1)
+        finally:
+            os.close(read_fd)
+        os._exit(0)
+    os.close(read_fd)
+    try:
+        os.setsid()
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import pysafe  # noqa: E402  (sibling module; released and checkout layouts both keep it beside this file)
+        pysafe.reaper_child_reset()
+    finally:
+        try:
+            os.write(write_fd, b"1")
+        finally:
+            os.close(write_fd)
+
+
 def main(argv: list[str]) -> int:
     if not 3 <= len(argv) <= 5:
         raise SystemExit(__doc__)
@@ -540,9 +571,7 @@ def main(argv: list[str]) -> int:
     quiet = int(os.environ.get("OMP_KIT_RELEASE_VERDICT_QUIET_S", str(QUIET_S)))
     if not 0 <= quiet <= 86400:
         raise SystemExit("release-verdict: quiet interval must be 0..86400 seconds")
-    if os.fork():
-        os._exit(0)
-    os.setsid()
+    detach()
     priority = os.getpriority(os.PRIO_PROCESS, 0)
     if priority < 10:
         os.nice(10 - priority)
