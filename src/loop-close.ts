@@ -428,7 +428,7 @@ function lifecycleGapDescription(gap: LifecycleGap, manifest: LifecycleManifest)
 function lifecycleGapAcceptance(gap: LifecycleGap): string {
 	// Both boxes replay as written: [a] proves THIS gap filled (--gap exits 1 while it is open), and the
 	// planted negative lives in a test, since a verifier replays the closing tree where the facet exists.
-	return `- [ ] [a] [build] Fill the ${gap.facet} for phase ${gap.phase} in docs/lifecycle.json; replay \`bun scripts/lifecycle-check.ts --check --gap ${gap.phase}:${gap.facet}\` -> rc 0: this gap is closed and the manifest is green\n- [ ] [b] [build] Planted negative refused: replay \`bun test tests/cli/lifecycle.test.ts -t LIFECYCLEGAPCHECK1\` -> 0 fail: a manifest whose ${gap.facet} is missing makes --gap exit 1 with LIFECYCLE_GAP_OPEN`;
+	return `- [ ] [a] [build] Fill the ${gap.facet} for phase ${gap.phase} in docs/lifecycle.json; replay \`bun scripts/lifecycle-check.ts --check --gap ${gap.phase}:${gap.facet}\` -> rc 0; this gap is closed and the manifest is green\n- [ ] [b] [build] Planted negative refused: replay \`bun test tests/cli/lifecycle.test.ts -t LIFECYCLEGAPCHECK1\` -> 0 fail: a manifest whose ${gap.facet} is missing makes --gap exit 1 with LIFECYCLE_GAP_OPEN`;
 }
 
 export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult> {
@@ -567,7 +567,7 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 	for (const service of due) {
 		await fileOrUpdate(redIncidentKey(service.name, service.firstSeen), `RED ${LOOP_CLOSE_RED_HOURS} h: ${service.name} failing`,
  			redDescription(service.name, service.firstSeen),
-			`- [ ] [a] [build] Repair or reinstall ${service.name} and confirm green; replay \`omp-kit service status ${service.name}\` -> rc 0: status green\n- [ ] [b] [build] Planted negative refused: replay \`bun test tests/cli/loop-close.test.ts -t "red streak"\` -> 0 fail: a service still failing keeps its red bead open and refreshed`,
+			`- [ ] [a] [build] Repair or reinstall ${service.name} and confirm green; replay \`omp-kit service status ${service.name}\` -> rc 0; status green\n- [ ] [b] [build] Planted negative refused: replay \`bun test tests/cli/loop-close.test.ts -t "red streak"\` -> 0 fail: a service still failing keeps its red bead open and refreshed`,
 			`\`${service.name}\` has remained red since ${new Date(service.firstSeen).toISOString()}.`,
  			result.redFiled, result.redUpdated);
 	}

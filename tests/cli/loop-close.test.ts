@@ -6,7 +6,10 @@ import { run, runSync } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import { RUN_TIME_CAPS_MS } from "../../src/service-run.ts";
-import { canonicalCode, duplicateMatchIds, isNonRefusalGate, parseGateTs, readLoopCloseConfig, runLoopClose, type LoopCloseBrResult } from "../../src/loop-close.ts";
+import type { LoopCloseBrResult } from "../../src/loop-close.ts";
+// Runtime-selected by LOOP_CLOSE_MODULE so scripts/plant-parent.sh can replay the parent module in a planted-negative run.
+const { canonicalCode, duplicateMatchIds, isNonRefusalGate, parseGateTs, readLoopCloseConfig, runLoopClose } =
+	await import(process.env.LOOP_CLOSE_MODULE ?? "../../src/loop-close.ts");
 import { LIFECYCLE_PHASES } from "../../src/lifecycle.ts";
 
 const NOW = Date.parse("2026-11-12T00:00:00Z");
