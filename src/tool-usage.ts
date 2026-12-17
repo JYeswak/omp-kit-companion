@@ -68,9 +68,9 @@ const IGNORE = new Set([
 ]);
 const LEADING_WRAPPERS = new Set(["sudo", "env", "command", "exec", "time", "timeout", "nohup", "nice", "stdbuf", "builtin"]);
 const NON_TOOLS: Readonly<Record<string, true>> = {
-	b: true, run: true, scratch: true, "rev-parse": true, show: true, status: true, log: true,
+	b: true, run: true, scratch: true, pipeline: true, "rev-parse": true, show: true, status: true, log: true,
 	"cat-file": true, "for-each-ref": true, "write-tree": true, "ls-files": true, "rev-list": true,
-	"merge-base": true, "symbolic-ref": true,
+	"merge-base": true, "symbolic-ref": true, keys: true, length: true, tostring: true,
 };
 const PROGRAM_KEYWORDS: Readonly<Record<string, true>> = {
 	import: true, from: true, def: true, class: true, const: true, let: true, var: true,
