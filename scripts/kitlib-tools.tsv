@@ -350,5 +350,28 @@ pnpm	build,testing	cli	Node package manager	typescript-best-practices	--version	
 rustfmt	build,testing	cli	Rust formatter	rust-best-practices	--version	rustup component add rustfmt
 cargo-clippy	build,testing	cli	Rust linter	rust-best-practices	none	rustup component add clippy
 tailscale	core,network	cli	mesh VPN	ssh	none	brew install tailscale
-spindump	profiling,process	cli	system spin diagnostics	profiling-software-performance	none	xcode-select --install
-size	reverse,build	cli	Mach-O section sizes	reverse-engineer-anything	none	xcode-select --install
+psql	data	cli	PostgreSQL client	supabase-postgres-best-practices	--version	brew install libpq
+redis-cli	data	cli	Redis client	alps-redis	--version	brew install redis
+qsv	data,reports	cli	CSV toolkit	csv-export-import	--version	brew install qsv
+scc	profiling,review	cli	code complexity and size	codebase-inspection	--version	brew install scc
+tokei	profiling,review	cli	code statistics	codebase-inspection	--version	brew install tokei
+protoc	build	cli	Protocol Buffers compiler	api-design-patterns	--version	brew install protobuf
+wasm-pack	build	cli	Rust to WebAssembly	optimizing-your-rust-projects-for-wasm-in-browsers-and-phones	--version	cargo install wasm-pack
+deno	build	cli	TypeScript runtime	typescript-best-practices	--version	brew install deno
+syft	security	cli	SBOM generation	compliance-automation	--version	brew install syft
+cosign	security	cli	artifact signing	apple-signing-notarization	--version	brew install cosign
+slsa-verifier	security	cli	SLSA provenance verification	compliance-automation	--version	go install github.com/slsa-framework/slsa-verifier/v2/cli/slsa-verifier@latest
+mmdc	docs,reports	cli	Mermaid rendering	technical-writing	--version	npm install -g @mermaid-js/mermaid-cli
+marp	docs,reports	cli	Markdown slides	technical-writing	--version	npm install -g @marp-team/marp-cli
+asciinema	docs,media	cli	terminal recording	technical-writing	--version	brew install asciinema
+vhs	docs,media	cli	terminal GIF recording	technical-writing	--version	brew install vhs
+agg	docs,media	cli	asciicast to GIF	technical-writing	--version	brew install agg
+ttyd	web	cli	terminal over HTTP	technical-writing	--version	brew install ttyd
+buf	build	cli	Protobuf tooling	api-design-patterns	--version	brew install bufbuild/buf/buf
+wasm-tools	build	cli	WebAssembly tooling	optimizing-your-rust-projects-for-wasm-in-browsers-and-phones	--version	cargo install wasm-tools
+wasmtime	build	cli	WebAssembly runtime	optimizing-your-rust-projects-for-wasm-in-browsers-and-phones	--version	brew install wasmtime
+zig	build	cli	C/C++ toolchain	cross-platform-builds	version	brew install zig
+mise	build	cli	toolchain manager	environment-configuration	--version	brew install mise
+glab	core	cli	GitLab CLI	gh-cli	--version	brew install glab
+git-cliff	release	cli	changelog generator	changelog-md-workmanship	--version	brew install git-cliff
+pgcli	data	cli	PostgreSQL REPL	database-operations	--version	pipx install pgcli
