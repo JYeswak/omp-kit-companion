@@ -278,6 +278,31 @@ test("lessons config refuses invalid intervals and any primary Clef mode", () =>
 	expect(() => parseLessonsConfig(configText.replace("report_interval_seconds = 21600", "report_interval_seconds = 0"), "/fixture/home", "/fixture/kit"))
 		.toThrow(/interval/i);
 });
+// LESSONSINTAKE1 (ompkit-wqa59): the stock base config ships `repos = []`, so parseLessonsConfig
+// computes no default intake; an operator overlay that supplies the fleet list must still register
+// the omp-kit-companion row's tracker as the intake instead of refusing
+// FLEET_LESSONS_INTAKE_NOT_REGISTERED at run time.
+test("LESSONSINTAKE1: an overlay fleet list without intake_tracker resolves intake to the omp-kit-companion tracker", () => {
+	const repoRoot = resolve(import.meta.dir, "../..");
+	const scratchRoot = join(repoRoot, "var", "agent-tmp");
+	mkdirSync(scratchRoot, { recursive: true });
+	const home = ownedTmp("lessons-intake-overlay", { root: scratchRoot }).path;
+	writeFileSync(join(home, ".owner"), `pid=${process.pid}\nlabel=lessons-intake-overlay\nrepo=${repoRoot}\ncreated=${new Date().toISOString()}\n`);
+	const kitRoot = join(home, "kit");
+	mkdirSync(join(kitRoot, "config"), { recursive: true });
+	writeFileSync(join(kitRoot, "config", "lessons.toml"), readFileSync(join(repoRoot, "config", "lessons.toml"), "utf8"));
+	const overlay = join(home, "fleet.toml");
+	const repo = join(home, "companion");
+	const tracker = join(repo, ".beads", "beads.db");
+	writeFileSync(overlay, `[fleet]\nrepos = [\n  { name = "omp-kit-companion", path = ${JSON.stringify(repo)}, tracker = ${JSON.stringify(tracker)} },\n]\n`);
+	withEnv({ OMP_KIT_FLEET_CONFIG: overlay });
+	const config = readLessonsConfig(kitRoot, home);
+	expect(config.repos.map(row => row.name)).toEqual(["omp-kit-companion"]);
+	expect(config.intakeTracker).toBe(tracker);
+	// Without an omp-kit-companion row there is no default intake to borrow.
+	writeFileSync(overlay, `[fleet]\nrepos = [\n  { name = "other", path = ${JSON.stringify(join(home, "other"))} },\n]\n`);
+	expect(readLessonsConfig(kitRoot, home).intakeTracker).toBe(null);
+});
 test("grader failures require two distinct structured run IDs per bead", () => {
 	expect(gradeFailureRunIds(["GRADE_FAIL:run-1", "repeated GRADE_FAIL:run-1", "GRADE_FAIL:run_2", "GRADE_FAIL:"])).toEqual(["run-1", "run_2"]);
 });
