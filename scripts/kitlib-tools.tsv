@@ -388,3 +388,7 @@ hexdump	reverse,build	cli	hex dump	reverse-engineer-anything	none	xcode-select -
 stapler	apple,release	cli	notarization ticket stapler	apple-signing-notarization	none	xcode-select --install
 devicectl	apple,testing	cli	Apple device control	mobile-app-readiness	--version	xcode-select --install
 xctrace	apple,profiling	cli	Instruments trace CLI	apple-signing-notarization	none	xcode-select --install
+bv	agents,conveyor	cli	beads graph triage	beads-bv	--version	see skill beads-bv
+rchd	build,conveyor	cli	remote build worker daemon	rch	--version	see skill rch
+ntm	agents,conveyor	cli	terminal swarm orchestrator	ntm	--version	see skill ntm
+casr	agents,learning	cli	cross-agent session resumer	cross-agent-session-resumer	--version	see skill cross-agent-session-resumer
