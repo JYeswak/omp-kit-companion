@@ -36,6 +36,27 @@ const MUTATIONS = [
   ['R27_VERSION_MISMATCH', (h) => h.replace('name="spec-version" content="v1"', 'name="spec-version" content="v0"')],
 ];
 
+// Token-level negatives: R04, R05 and R06 read the token registry, not the page, so their mutation
+// is a copy of the spec with one colour changed. Before this, the three rules that caught the
+// 2026-12-16 colour failures (accent used as a state, state text at dE 1.5, state equal to the
+// link) had no planted negative at all - the exact gap this suite exists to close.
+const SPEC_DIR = join(here, '../../skills/frontend-foundations/reference/spec/v1');
+const TOKEN_MUTATIONS = [
+  ['R04_ACCENT_HUE_AS_STATE', (t) => { t.state.verified.value = t.accent.accent.value; }],
+  ['R05_STATE_TEXT_COLLISION', (t) => { t.state.verified.value = t.text.text.value; }],
+  ['R06_STATE_LINK_COLLISION', (t) => { t.state.measured.value = t.accent.accent.value; }],
+];
+const tokenRows = [];
+let tokenBad = 0;
+for (const [code, mutate] of TOKEN_MUTATIONS) {
+  const tokens = JSON.parse(readFileSync(join(SPEC_DIR, 'tokens.json'), 'utf8'));
+  mutate(tokens);
+  const res = runChecks(good, tokens);
+  const hit = res.failed.some((f) => f.code === code);
+  if (!hit) tokenBad++;
+  tokenRows.push({ mutation: code, expected: code, fired: hit ? 'FIRED' : 'MISSED: ' + res.failed.map((f) => f.code).join(',') });
+}
+
 const base = runChecks(good);
 const rows = [{ mutation: 'CONTROL (unmutated)', expected: '—', fired: base.ok ? 'PASS' : 'FAIL: ' + base.failed.map((f) => f.code) }];
 let bad = base.ok ? 0 : 1;
@@ -50,6 +71,6 @@ for (const [code, mutate] of MUTATIONS) {
   rows.push({ mutation: code, expected: code, fired: hit ? 'FIRED' : 'MISSED: ' + res.failed.map((f) => f.code).join(',') });
 }
 
-for (const r of rows) console.log(`${r.fired.startsWith('FIRED') || r.fired === 'PASS' ? 'ok  ' : 'FAIL'}  ${r.mutation.padEnd(34)} ${r.fired}`);
-console.log(JSON.stringify({ ok: bad === 0, mutations: MUTATIONS.length, base_passed: `${base.passed}/${base.total}` }));
-process.exit(bad ? 1 : 0);
+for (const r of [...rows, ...tokenRows]) console.log(`${r.fired.startsWith('FIRED') || r.fired === 'PASS' ? 'ok  ' : 'FAIL'}  ${r.mutation.padEnd(34)} ${r.fired}`);
+console.log(JSON.stringify({ ok: bad + tokenBad === 0, mutations: MUTATIONS.length + TOKEN_MUTATIONS.length, page_mutations: MUTATIONS.length, token_mutations: TOKEN_MUTATIONS.length, base_passed: `${base.passed}/${base.total}` }));
+process.exit(bad + tokenBad ? 1 : 0);

@@ -60,26 +60,28 @@ const checks = [];
 const add = (code, fn) => checks.push({ code, fn });
 
 // ---------- token-level ----------
-add('R04_ACCENT_HUE_AS_STATE', () => {
-  const states = ['verified', 'measured', 'refused'].map((k) => [k, tokens.state[k].value]);
-  const accents = [tokens.accent.accent.value, tokens.accent.accent_soft.value];
+// These three read the registry, so they take the token set as an argument; runChecks defaults it to the
+// spec loaded above, and the planted-negative suite passes a mutated copy instead.
+add('R04_ACCENT_HUE_AS_STATE', (html, tk) => {
+  const states = ['verified', 'measured', 'refused'].map((k) => [k, tk.state[k].value]);
+  const accents = [tk.accent.accent.value, tk.accent.accent_soft.value];
   const bad = states.filter(([, v]) => accents.some((a) => a.toLowerCase() === v.toLowerCase()));
   return { ok: bad.length === 0, detail: bad.map(([k, v]) => `${k}=${v} is the accent`) };
 });
-add('R05_STATE_TEXT_COLLISION', () => {
-  const texts = Object.entries(tokens.text).map(([k, v]) => [k, v.value]);
+add('R05_STATE_TEXT_COLLISION', (html, tk) => {
+  const texts = Object.entries(tk.text).map(([k, v]) => [k, v.value]);
   const bad = [];
   for (const s of ['verified', 'measured', 'refused']) {
     for (const [k, v] of texts) {
-      const d = de00(tokens.state[s].value, v);
+      const d = de00(tk.state[s].value, v);
       if (d < 10) bad.push(`${s} vs text.${k} dE00=${d.toFixed(1)}`);
     }
   }
   return { ok: bad.length === 0, detail: bad };
 });
-add('R06_STATE_LINK_COLLISION', () => {
-  const link = tokens.accent.accent.value;
-  const bad = ['verified', 'measured', 'refused'].filter((s) => tokens.state[s].value.toLowerCase() === link.toLowerCase());
+add('R06_STATE_LINK_COLLISION', (html, tk) => {
+  const link = tk.accent.accent.value;
+  const bad = ['verified', 'measured', 'refused'].filter((s) => tk.state[s].value.toLowerCase() === link.toLowerCase());
   return { ok: bad.length === 0, detail: bad.map((s) => `${s} equals the link colour`) };
 });
 
@@ -223,9 +225,9 @@ export async function withBrowserTier(file, res) {
   return { ok: res.failed.length === 0 && failed.length === 0, passed: results.filter((r) => r.ok).length, total: results.length, failed: [...res.failed, ...failed], results };
 }
 
-export function runChecks(html) {
+export function runChecks(html, tk = tokens) {
   const results = checks.map(({ code, fn }) => {
-    try { const r = fn(html); return { code, ok: !!r.ok, detail: r.detail }; }
+    try { const r = fn(html, tk); return { code, ok: !!r.ok, detail: r.detail }; }
     catch (e) { return { code, ok: false, detail: `threw: ${e.message}` }; }
   });
   const failed = results.filter((r) => !r.ok);
