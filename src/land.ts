@@ -1957,8 +1957,15 @@ async function landPatchCommand(repo: string, request: ParsedCommand, holds: Lan
 			}
 		}
 		// Path mode writes no trailer; patch mode with --base records the
-		// proven base so the stale-worktree hook judges provenance.
-		const landedMessage = authoredOn === null ? message : `${message}\n\nAuthored-On: ${authoredOn}`;
+		// proven base so the stale-worktree hook judges provenance. Insert it into the message's own
+		// trailer block when one exists (LANDPARA1, ompkit-m3ibh): a new final paragraph after the
+		// trailers hides every original trailer from `git interpret-trailers --parse`, and the commit
+		// gate then refuses DEPLOY_STEP_MISSING on a message that carries it. No trailer block -> append.
+		let landedMessage = message;
+		if (authoredOn !== null) {
+			const inserted = await insertLandTrailers(repo, message, [`Authored-On: ${authoredOn}`]);
+			landedMessage = inserted ?? `${message}\n\nAuthored-On: ${authoredOn}`;
+		}
 		const namedFlag = request.flags.get("--checkout");
 		result = await commitOwnedPathsAndPublish(repo, { paths, message: landedMessage, owner: owner.owner, base, pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: request.flags.has("--keep-checkout"), namedCheckout: typeof namedFlag === "string" ? namedFlag : null, patchFile: patchPath, patchIndex });
 		published = (result.data as { overall?: string } | null)?.overall === "PUSHED";
