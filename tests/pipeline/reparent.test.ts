@@ -468,7 +468,11 @@ test("an interrupted release never leaves a pre-release ledger behind, and a sta
 	writeFileSync(join(h.resultDir, "kit-rp10.json"), JSON.stringify(stranded));
 	mkdirSync(strandedPath, { recursive: true });
 	const resumedTerminal = await runPipeline(h, "kit-rp10", "resume");
-	expect(String(resumedTerminal.data["detail"])).toContain("released the checkouts it still named");
+	expect(String(resumedTerminal.data["detail"])).toContain("checkout cleanup attempted");
+	// The fixture directory is not a confirmed ovnfs instance, so cleanup must keep it and say why.
+	expect(existsSync(strandedPath)).toBe(true);
+	const retained = ledgerOf(h, "kit-rp10");
+	expect(retained.events.some((line) => line.includes("checkout w1-kit-rp10-build-1 kept"))).toBe(true);
 
 	// Half two: the states an interrupted release would have left, if its ledger write had come first, both name a checkout that is gone.
 	h.mkBead("kit-rp10-stale-building");
