@@ -1,0 +1,1 @@
+- `site extract` now records one record per rendered visual (kind, box, primitives, live text labels, aria state, rest state, motion, equivalent) in `visuals`, with per-page shares; the aggregate counts could not rank a page against a reference.
