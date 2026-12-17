@@ -102,7 +102,7 @@ import type { ScratchReleaseOptions } from "./scratch.ts";
 import { appendLog } from "./scratch.ts";
 import { ternRefCommand } from "./tern-ref.ts";
 import { registerTernHandlers } from "./tern/omp-adapter.ts";
-import { runHeavy } from "./heavy.ts";
+import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
 import { runPlanningScore } from "./planning-score.ts";
 import { runPlanningKickoff } from "./planning-kickoff.ts";
 import { runPlanningAdmission, runPlanningConvert } from "./planning-convert.ts";
@@ -4793,6 +4793,20 @@ async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 
 for (const subcommand of ["list", "install", "uninstall", "status", "doctor", "logs", "run"]) registerCommandHandler(`service ${subcommand}`, serviceCommand);
 registerCommandHandler("load watch", loadWatchCommand);
+registerCommandHandler("heavy check-lease", async ({ argument, flags }): Promise<CliResult> => {
+	const label = argument!;
+	const priority = flags.get("--priority");
+	if (priority !== undefined && priority !== "release") {
+		return refusal("INVALID_HEAVY_PRIORITY", "Lease priority must be release.", "Pass --priority release or omit the flag.");
+	}
+	const requested = priority === undefined ? label : `${label} (priority ${priority})`;
+	if (await hasInheritedHeavyLease(label, priority)) {
+		return { code: 0, data: { text: `Live inherited heavy-work lease: ${requested}`, label }, verification: "PERFORMED" };
+	}
+	return { code: 4, data: { overall: "REFUSED", label }, verification: "PERFORMED",
+		errors: [{ code: "HEAVY_LEASE_UNPROVED", message: `No live inherited heavy-work lease for ${requested}`,
+			remediation: "Run this check under the admitted heavy-work command. No slot was acquired." }] };
+});
 registerCommandHandler("send", sendCommand);
 
 /** IMSGCHIEF1: shared resolve for the imessage verbs: absolute HOME, state root, config, imsg. */
@@ -6892,11 +6906,13 @@ export async function runCli(args: readonly string[] = process.argv.slice(2)): P
 		const lane = parsed.request.flags.get("--lane");
 		const diskObserver = parsed.request.flags.get("--disk-observer");
 		const maxRuntime = parsed.request.flags.get("--max-runtime");
+		const priority = parsed.request.flags.get("--priority");
 		exitCode = await runHeavy(parsed.request.commandArgs ?? [], {
 			...(typeof label === "string" ? { label } : {}),
 			...(typeof lane === "string" ? { lane } : {}),
 			...(typeof diskObserver === "string" ? { diskObserver } : {}),
 			...(typeof maxRuntime === "string" ? { maxRuntime } : {}),
+			...(typeof priority === "string" ? { priority } : {}),
 			noWait: parsed.request.flags.has("--no-wait"),
 		});
 		outcome = ccActionOutcome(exitCode, undefined, true);
