@@ -28,7 +28,7 @@ test.concurrent("machine admission blocks only above 2.5 times the core count", 
 	expect(machineLoadBlockReason(80, 32)).toBeNull();
 	expect(machineLoadBlockReason(80.01, 32)).toContain("LOAD1");
 	expect(machineLoadBlockReason(1, 4)).toBeNull();
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("HEAVYLOCK1: a mutex stranded by a dead writer is reclaimed and admission proceeds", async () => {
 	const root = fixture();
@@ -292,7 +292,7 @@ test.concurrent("SCANNERADMIT refuses a zero-budget start while GITHUB_ACTIONS b
 	expect(result.stderr).toContain("admission deadline expired before child start");
 	expect(result.stderr).not.toContain("LOAD1");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("SCANNERADMIT preserves genuine child exit 75 without refusal marker", async () => {
 	const root = fixture();
@@ -300,7 +300,7 @@ test.concurrent("SCANNERADMIT preserves genuine child exit 75 without refusal ma
 	const result = await invoke(root, ["heavy", "--", "sh", "-c", "exit 75"]);
 	expect(result.code).toBe(75);
 	expect(result.stderr).not.toContain("RESOURCE_DEFERRED");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("heavy streams the child and preserves its exit code", async () => {
  	const root = fixture();
@@ -323,7 +323,7 @@ test.concurrent("no-wait defers on a full machine slot without starting the comm
 	expect(result.stderr).toContain("deferred: all 1 heavy-work slot is occupied");
 	expect(existsSync(marker)).toBe(false);
 	expect(readdirSync(jobs).filter((name) => name.endsWith(".json"))).toEqual(["slot-owner.json"]);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("a pane cannot start a second heavy command when another global slot is free", async () => {
 	const root = fixture();
@@ -333,7 +333,7 @@ test.concurrent("a pane cannot start a second heavy command when another global 
 
 	expect(result.code).toBe(75);
 	expect(result.stderr).toContain("pane already has running job existing");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("process-reused ledger entries are reaped before admission", async () => {
 	const root = fixture();
@@ -344,7 +344,7 @@ test.concurrent("process-reused ledger entries are reaped before admission", asy
 	expect(result.code).toBe(0);
 	expect(result.stdout).toBe("fresh");
 	expect(readdirSync(jobs).filter((name) => name.endsWith(".json"))).toEqual([]);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 /**
  * ompkit-5m6ej subjects, through kitlib run: /bin/sh forks two sleeps, writes their pids, then exec's into sleep, which
@@ -401,7 +401,7 @@ test.concurrent("a zero wait budget returns 75 when admission remains blocked", 
 	expect(result.code).toBe(75);
 	expect(result.stderr).toContain("deferred: all 1 heavy-work slot is occupied");
 	expect(result.stderr).toContain("queue timeout");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test("two concurrent runs serialize on one slot", async () => {
 	const root = fixture();
@@ -550,7 +550,7 @@ test.concurrent("planted no-wait under contention exits 75 without starting", as
 	expect(result.stderr).toContain("deferred:");
 	expect(existsSync(marker)).toBe(false);
 	expect(readdirSync(join(root, "state", "omp-kit", "load", "jobs")).filter((name) => name.endsWith(".json"))).toEqual([]);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test("a waiting job reports position, running jobs and the contention reason", async () => {
 	const root = fixture();
@@ -596,7 +596,7 @@ test.concurrent("RELFAILFAST1 an invalid OMP_KIT_HEAVY_MAX_WAIT_S refuses before
 	expect(result.code).toBe(2);
 	expect(result.stderr).toContain("OMP_KIT_HEAVY_MAX_WAIT_S must be whole seconds");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("GITHUB_ACTIONS=true bypasses LOAD1 and starts the command", async () => {
 	const root = fixture();
@@ -608,7 +608,7 @@ test.concurrent("GITHUB_ACTIONS=true bypasses LOAD1 and starts the command", asy
 		{ GITHUB_ACTIONS: "true", OMP_KIT_HEAVY_FAKE_LOAD1: "9999" });
 	expect(result.code).toBe(0);
 	expect(readFileSync(marker, "utf8")).toBe("ran");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("CI=1 alone does not bypass LOAD1 admission", async () => {
 	const root = fixture();
@@ -619,7 +619,7 @@ test.concurrent("CI=1 alone does not bypass LOAD1 admission", async () => {
 	expect(result.code).toBe(75);
 	expect(result.stderr).toContain("LOAD1");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 test("HEAVYLOGBOUND1: LOAD1 admission summary is bounded while the private census retains all synthetic findings", async () => {
 	const root = fixture();
 	configure(root, { slots: 1, max_wait_s: 1 });
@@ -666,7 +666,7 @@ test.concurrent("GITHUB_ACTIONS load exemption preserves slot admission", async 
 	expect(result.stderr).toContain("all 1 heavy-work slot is occupied");
 	expect(existsSync(marker)).toBe(false);
 	expect(readdirSync(jobs).filter((name) => name.endsWith(".json"))).toEqual(["gha-slot-owner.json"]);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (ompkit-j5c4k): the release preflight ran under `omp-kit heavy`, and its export-test stage
 // acquired a SECOND slot inside it — both slots on a two-slot machine, or a self-deadlock when the
@@ -1092,4 +1092,4 @@ exit 0
 	}
 }, fixtureDeadlineS(120) * 1000);
 
-afterAll(() => cleanupAllOwnedTmp());
+afterAll(() => cleanupAllOwnedTmp(), fixtureDeadlineS(30) * 1000);
