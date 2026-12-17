@@ -399,9 +399,12 @@ omp-kit tools catalog --query decompile --json   # name/job/skill/profile search
 omp-kit tools catalog --discover --json         # also list PATH executables the catalog does not name
 ```
 
-The command is read-only. A `cli` row is found on `PATH` and probed with its declared `--version` under a
-5 s deadline; a missing tool is `missing`, a failed or timed-out probe is `unknown`, and `mcp`, `library` and
-`manual` rows are `unknown` with the reason and owning skill. `--discover` scans `PATH` for executable names the
+The command is read-only. A `cli` row is found on `PATH` and probed with its declared probe under a 5 s
+deadline; a missing tool is `missing`, and a failed or timed-out probe is `unknown`. A probe of `none` means the
+path is the whole answer, which is what a macOS builtin with no version flag needs. An `omp` row is a builtin the
+harness provides (`timeout`, `sd`, `ast_edit`, `watchexec`, `entr`): it reports `available` without a `PATH` entry,
+because `Bun.which` cannot see it. `mcp`, `library` and `manual` rows are `unknown` with the reason and owning
+skill. `--discover` scans `PATH` for executable names the
 catalog does not yet name, bounded by directories, entries and results; the uncatalogued list is a discovery
 queue, not a claim that those tools are useful or safe. A duplicate name, malformed row or unknown kind
 refuses the whole catalog by line; no row is silently dropped. The catalog never installs anything.
