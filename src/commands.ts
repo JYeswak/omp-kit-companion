@@ -58,6 +58,11 @@ const schemaData: DataSchema = { ...grammarData, required: [...grammarData.requi
 export const REFUSAL_DATA_SCHEMA: DataSchema = { type: "object", required: ["overall"], properties: {
 	overall: { enum: ["NOT_RUN", "UNVERIFIED"] },
 } };
+const cleanClosesData: DataSchema = { type: "object", required: ["overall"], properties: {
+	overall: { enum: ["OK", "NOT_RUN"] },
+	since: { type: "string" }, counted: { type: "number" }, clean: { type: "number" },
+	clean_beads: { type: "array", items: { type: "string" } }, buckets: { type: "object" },
+} };
 const testData: DataSchema = { type: "object", required: ["overall"], properties: {
 	overall: { enum: ["PASS", "FAIL", "BLOCKED", "UNVERIFIED", "NOT_RUN", "OK"] },
 	recorded: { type: "boolean" },
@@ -1369,6 +1374,10 @@ export const COMMANDS: readonly Command[] = [
 				overall: { enum: ["OK", "FINDINGS"] }, apply: { type: "boolean" }, migrations: { type: "array" },
 			},
 		} },
+		{ name: "clean-closes", description: "Count beads closed cleanly since a date; every close that fails a clause (no-evidence, no-verifier, unpinned, vacuous, reopened) is named in its own bucket", usage: "beads clean-closes --since DATE [--project PATH] [--json]", flags: [
+			{ name: "--since", value: "DATE", description: "Window start: YYYY-MM-DD (UTC day start) or a full instant; required" },
+			{ name: "--project", value: "PATH", description: "Tracker root (default: cwd)" },
+		], example: "omp-kit beads clean-closes --since 2026-12-17 --json", runnable: false, dataSchema: cleanClosesData },
 	], example: "omp-kit beads migrate --actor Reviewer --json", dataSchema: REFUSAL_DATA_SCHEMA },
 	{ name: "intake", description: "Record one request from Joshua, resolve the receiving seat's role, print DO or ROUTE <bead> -> <seat>", usage: "intake --from joshua --text TEXT --seat SEAT [--kind rule|work]", flags: [
 		{ name: "--from", value: "NAME", description: "Request source; only joshua is recorded" },
