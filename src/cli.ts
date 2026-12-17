@@ -3140,8 +3140,13 @@ export function scratchReaperCensus(result: Pick<ScratchApplyResult, "overall" |
 	// fails the run (SCRATCHPARTIAL1: dead dirs may be waiting behind it). A quarantine directory the expiry cannot read
 	// is INCOMPLETE: nothing there was going to be reaped, no rerun can succeed while the volume denies the read, and
 	// naming it keeps the census honestly open without a permanently red job.
+	// REAPEREPERM1 (ompkit-a5whw): a root the OS denies outright (EACCES/EPERM - a removable volume launchd cannot
+	// read) is the same blind spot: failed_count is 0 and nothing ran there, so it is INCOMPLETE (named per root and
+	// counted in unknown) rather than a failed run. A root unreadable for any other reason keeps PARTIAL.
 	const roots = result.receipt.unreadable_roots.length;
-	return { overall: failed > 0 ? "FINDINGS" : roots > 0 ? "PARTIAL" : inspectionUnknown > 0 ? "INCOMPLETE" : "OK",
+	const denied = new Set(result.receipt.os_denied_roots ?? []).size;
+	const partialRoots = Math.max(0, roots - denied);
+	return { overall: failed > 0 ? "FINDINGS" : partialRoots > 0 ? "PARTIAL" : denied > 0 || inspectionUnknown > 0 ? "INCOMPLETE" : "OK",
 		unknown: roots + inspectionUnknown };
 }
 

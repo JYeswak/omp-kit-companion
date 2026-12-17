@@ -6324,6 +6324,8 @@ export interface ScratchRunReceipt {
 	lsof_snapshot_failure: string | null;
 	/** SCRATCHPARTIAL1: scratch roots whose readdir failed this run, so a partial sweep names what it could not judge. */
 	unreadable_roots: string[];
+	/** REAPEREPERM1: the subset of unreadable_roots the OS denied outright (EACCES/EPERM): inspection UNKNOWN, not a failed run. */
+	os_denied_roots?: string[];
 }
 
 export type ScratchGapClass = "never-released" | "pid-keyed-owner-never-released" | "released-unbinned" | "unowned" | "mismatched-owner";
@@ -6608,12 +6610,20 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	// SCRATCHPARTIAL1: a root whose readdir fails is named rather than skipped silently, so a partial sweep
 	// cannot report OK with zero rows while a dead directory on a readable root is left unreaped.
 	const unreadableRoots = new Set<string>();
+	// REAPEREPERM1 (ompkit-a5whw): a root the OS denies (EACCES/EPERM, e.g. a removable volume launchd cannot read)
+	// is inspection UNKNOWN: nothing there was created, moved or deleted, and no rerun succeeds while the OS denies
+	// it. It stays named in unreadable_roots and counted in unknown; the census does not fail the run for it.
+	const osDeniedRoots = new Set<string>();
 	const candidates: { dir: string; root: string; nameRequired: boolean }[] = [];
 	for (const root of roots) {
 		eachSessionDir(root,
 			dir => { if (!(basename(dir) === QUARANTINE_LOCAL_DIR && dirname(dir) === root)) candidates.push({ dir, root, nameRequired: true }); },
 			dir => { if (!(basename(dir) === QUARANTINE_LOCAL_DIR && dirname(dir) === root)) candidates.push({ dir, root, nameRequired: false }); },
-			error => { if (error.code !== "ENOENT") unreadableRoots.add(root); });
+			error => {
+				if (error.code === "ENOENT") return;
+				unreadableRoots.add(root);
+				if (error.code === "EACCES" || error.code === "EPERM") osDeniedRoots.add(root);
+			});
 	}
 	for (const dir of systemWorkDirs) candidates.push({ dir, root: dirname(dir), nameRequired: false });
 	candidates.sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0));
@@ -6845,6 +6855,7 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 		failuresTruncated,
 		lsof_snapshot_failure: lsofSnapshotFailure,
 		unreadable_roots: [...unreadableRoots].sort(),
+		os_denied_roots: [...osDeniedRoots].sort(),
 		orphan_processes: [...killed, ...orphanDecisions.filter(row => row.proof === undefined).map(row => ({ ...row, ok: false }))],
 	};
 	appendLog(home, { event: "run-receipt", dir: "", at: finishedAt, ...receipt });

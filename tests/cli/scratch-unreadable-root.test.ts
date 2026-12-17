@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { applyScratch, defaultLiveness, type ApplyDeps, type RootScan } from "../../src/scratch.ts";
 import { scratchReaperCensus } from "../../src/cli.ts";
@@ -145,4 +145,50 @@ test("REAPERREAD1 [c]: the scheduled job's result carries the census verdict, no
 		.toEqual({ overall: "OK", unknown: 0 });
 	// A failed action still outranks the census.
 	expect(scratchReaperCensus({ overall: "PARTIAL", receipt }, 2)).toEqual({ overall: "FINDINGS", unknown: 1 });
+});
+
+// REAPEREPERM1 (ompkit-a5whw): a root the OS denies outright (EACCES/EPERM, e.g. a removable volume the launchd
+// process cannot read) run-receipts with failed_count 0; it is inspection UNKNOWN (INCOMPLETE, named, counted),
+// while a root unreadable for another errno keeps PARTIAL. SCRATCH_MODULE lets the planted parent run.
+test("REAPEREPERM1 an OS-denied root is inspection UNKNOWN while a non-denial root keeps PARTIAL", async () => {
+	const modulePath = process.env.SCRATCH_MODULE ?? "../../src/scratch.ts";
+	const scratch = (await import(modulePath)) as typeof import("../../src/scratch.ts");
+	const home = ownedTmp("reapereperm1").path;
+	const state = ownedTmp("reapereperm1-state").path;
+	mkdirSync(join(state, "omp-kit"), { recursive: true, mode: 0o700 });
+	const savedState = process.env.XDG_STATE_HOME;
+	const savedRoots = process.env.OMP_KIT_SCRATCH_ROOTS;
+	process.env.XDG_STATE_HOME = state;
+	const readable = join(home, "root-a");
+	mkdirSync(readable, { recursive: true });
+	const denied = join(home, "root-denied");
+	mkdirSync(denied, { recursive: true });
+	chmodSync(denied, 0o000);
+	const notADir = join(home, "root-file");
+	writeFileSync(notADir, "not a directory");
+	try {
+		process.env.OMP_KIT_SCRATCH_ROOTS = [readable, denied].join(delimiter);
+		const deniedRun = scratch.applyScratch(home, { home, liveness: scratch.defaultLiveness(), run: clearRun, systemTempBases: [], cursorStore: memoryCursorStore() });
+		expect(deniedRun.receipt.unreadable_roots).toContain(denied);
+		expect(deniedRun.receipt.os_denied_roots).toEqual([denied]);
+		// The receipt still never calls an incomplete sweep OK.
+		expect(deniedRun.overall).toBe("PARTIAL");
+		// The scheduled census names it UNKNOWN, not a failed action.
+		expect(scratchReaperCensus(deniedRun, 0, 0)).toEqual({ overall: "INCOMPLETE", unknown: 1 });
+		// A failed action still outranks it.
+		expect(scratchReaperCensus(deniedRun, 1, 0)).toEqual({ overall: "FINDINGS", unknown: 1 });
+
+		// Control: a non-denial errno (ENOTDIR) is not OS-denied and keeps the partial-failure verdict.
+		process.env.OMP_KIT_SCRATCH_ROOTS = [readable, notADir].join(delimiter);
+		const otherRun = scratch.applyScratch(home, { home, liveness: scratch.defaultLiveness(), run: clearRun, systemTempBases: [], cursorStore: memoryCursorStore() });
+		expect(otherRun.receipt.unreadable_roots).toContain(notADir);
+		expect(otherRun.receipt.os_denied_roots ?? []).toEqual([]);
+		expect(scratchReaperCensus(otherRun, 0, 0)).toEqual({ overall: "PARTIAL", unknown: 1 });
+	} finally {
+		chmodSync(denied, 0o700);
+		if (savedState === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = savedState;
+		if (savedRoots === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
+		else process.env.OMP_KIT_SCRATCH_ROOTS = savedRoots;
+	}
 });
