@@ -62,7 +62,7 @@ The field list and declared types below are the complete current `PipelineLedger
 | `tokensTotal: number \| null` | Total role tokens when known. | `null`; usage/finish paths update it. (`src/bead-pipeline.ts:180,511-559,1300-1370`.) |
 | `boxes: BoxDisposition[]` | One disposition for each acceptance box. | `[]`; acceptance processing fills it. `normalizeLedger` supplies `[]` if missing. (`src/bead-pipeline.ts:181,490-509,511-559,2280-2290`.) |
 | `evidence: EvidenceRecord[]` | Per-box command/replay evidence. | `[]`; driver replay and role-result processing append records. `normalizeLedger` supplies `[]` if missing. (`src/bead-pipeline.ts:182,490-509,511-559,2412-2457`.) |
-| `budgets: { builder: number \| null; reviewer: number \| null; verifier: number \| null }` | Per-role token budgets. | Resolved budgets; missing legacy `budgets` is normalized to builder `4_000_000`, reviewer `2_000_000`, verifier `2_000_000`. (`src/bead-pipeline.ts:183,467-488,490-509,511-559`.) |
+| `budgets: { builder: number \| null; reviewer: number \| null; verifier: number \| null }` | Per-role token budgets; `null` means unbounded. | Resolved budgets; with no flag and no env every role is `null` (no cap, J-2026-12-17-05). Missing legacy `budgets` normalizes to all `null`. (`src/bead-pipeline.ts:183,664-680,682-696,806-860`.) |
 | `deferredFrom?: DeferFrom` | Station to resume after a deferred state. | Absent initially; set by `deferOrBlock`, removed on resume. (`src/bead-pipeline.ts:184,3252-3303,3511-3526`.) |
 | `deferredSince?: string` | Timestamp of the current deferral series. | Absent initially; set by `deferOrBlock`, removed on resume. (`src/bead-pipeline.ts:185,3252-3303,3511-3526`.) |
 | `deferredTicks?: number` | Number of consecutive deferral ticks in the current series. | Absent initially; set/incremented by `deferOrBlock`, removed on resume. (`src/bead-pipeline.ts:186,3252-3303,3511-3526`.) |
@@ -138,10 +138,10 @@ interface PipelineResult {
 
 | Budget/limit | Default and rule | Source |
 |---|---|---|
-| Builder token budget | `4_000_000` tokens. | `src/bead-pipeline.ts:35-39,467-488` |
-| Reviewer token budget | `2_000_000` tokens. | `src/bead-pipeline.ts:467-488` |
-| Verifier token budget | `2_000_000` tokens. | `src/bead-pipeline.ts:467-488` |
-| Budget selection | Explicit role option, then `PIPELINE_<ROLE>_MAX_TOKENS`, then the role default; a usable value is finite and positive and is floored. The three ledger `budgets` are numeric; older role `maxTokens: null` means unbounded. | `src/bead-pipeline.ts:467-509` |
+| Builder token budget | No cap (`null`) unless `--builder-max-tokens` or `PIPELINE_BUILDER_MAX_TOKENS` sets one. | `src/bead-pipeline.ts:664-680` |
+| Reviewer token budget | No cap (`null`) unless `--reviewer-max-tokens` or `PIPELINE_REVIEWER_MAX_TOKENS` sets one. | `src/bead-pipeline.ts:664-680` |
+| Verifier token budget | No cap (`null`) unless `--verifier-max-tokens` or `PIPELINE_VERIFIER_MAX_TOKENS` sets one. | `src/bead-pipeline.ts:664-680` |
+| Budget selection | Explicit role option, then `PIPELINE_<ROLE>_MAX_TOKENS`, else unbounded (`null`); a configured value is finite and positive and is floored, anything else present-but-invalid is refused with `INVALID_BUDGET`. A `null` budget never parks. | `src/bead-pipeline.ts:664-696,2148-2158` |
 | Overall run timeout | `DEFAULT_TIMEOUT_S = 600`; `timeoutS`/`PIPELINE_TIMEOUT_S` overrides are read at option construction. | `src/bead-pipeline.ts:35-39,3475-3480,4131-4143` |
 | Builder role timeout | Full `timeoutS`. | `src/bead-pipeline.ts:1023-1033` |
 | Reviewer and verifier role timeout | A finite positive `PIPELINE_REVIEWER_TIMEOUT_S` or `PIPELINE_VERIFIER_TIMEOUT_S` is capped at `timeoutS`; otherwise `Math.max(60, Math.floor(timeoutS / 3))`. | `src/bead-pipeline.ts:1023-1033` |
@@ -589,9 +589,9 @@ Resume uses the ledger's role models, labels, parent, path list, distinct-model 
 | `PIPELINE_ROLE_MAX_COST` | Unset/blank means no `--max-cost` option. | Trimmed optional per-role `omp` max-cost argument. (`src/bead-pipeline.ts:1275-1287`.) |
 | `PIPELINE_BUILDER_MODEL`, `PIPELINE_REVIEWER_MODEL`, `PIPELINE_VERIFIER_MODEL` | No model default from these vars alone. | Role-specific model choice, after explicit flag and before generic model/profile fallback. (`src/bead-pipeline.ts:410-458`.) |
 | `PIPELINE_MODEL` | No hardcoded model default. | Shared model fallback after role-specific env and before seat profile. Model lists may be comma-separated. (`src/bead-pipeline.ts:438-458`.) |
-| `PIPELINE_BUILDER_MAX_TOKENS` | 4,000,000; finite positive number, floored. | Builder token budget. (`src/bead-pipeline.ts:470-488`.) |
-| `PIPELINE_REVIEWER_MAX_TOKENS` | 2,000,000; finite positive number, floored. | Reviewer token budget. (`src/bead-pipeline.ts:470-488`.) |
-| `PIPELINE_VERIFIER_MAX_TOKENS` | 2,000,000; finite positive number, floored. | Verifier token budget. (`src/bead-pipeline.ts:470-488`.) |
+| `PIPELINE_BUILDER_MAX_TOKENS` | Unset/blank means no cap; a set value is a finite positive number, floored. | Builder token budget. (`src/bead-pipeline.ts:664-680`.) |
+| `PIPELINE_REVIEWER_MAX_TOKENS` | Unset/blank means no cap; a set value is a finite positive number, floored. | Reviewer token budget. (`src/bead-pipeline.ts:664-680`.) |
+| `PIPELINE_VERIFIER_MAX_TOKENS` | Unset/blank means no cap; a set value is a finite positive number, floored. | Verifier token budget. (`src/bead-pipeline.ts:664-680`.) |
 | `PIPELINE_PASSING_CONTROL` | Bead's `control:` box command, else first acceptance command, else empty string. | Overrides the passing-control command read from acceptance criteria. (`src/bead-pipeline.ts:2011-2045`.) |
 | `PIPELINE_PLANTED_FAILURE` | Bead's `planted:` box command, else empty string. | Overrides the planted-failure command read from acceptance criteria. (`src/bead-pipeline.ts:2011-2045`.) |
 | `PIPELINE_KIT` | `omp-kit` | Driver executable override for kit subcommands. (`src/bead-pipeline.ts:294-297,868-870,2708-2719,2959-2963`.) |
