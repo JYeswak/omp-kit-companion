@@ -84,7 +84,7 @@ capa	reverse	cli	capability detection	reverse-engineer-anything	--version	uv too
 floss	reverse	cli	obfuscated strings	reverse-engineer-anything	--version	uv tool install flare-floss
 yara	reverse	cli	pattern rules	reverse-engineer-anything	--version	brew install yara
 objdump	reverse	builtin	disassembly	reverse-engineer-anything	none	brew install binutils
-readelf	reverse	builtin	ELF headers	reverse-engineer-anything	none	brew install binutils
+readelf	reverse	builtin	ELF headers	reverse-engineer-anything	none	brew install binutils (use greadelf on macOS)
 nm	reverse	builtin	symbol tables	reverse-engineer-anything	none	-
 codesign	reverse	builtin	code signatures	apple-signing-notarization	none	-
 lipo	reverse	builtin	fat binary inspection	reverse-engineer-anything	none	-
@@ -412,3 +412,4 @@ ssh	network,agents	cli	remote shell	ssh	none	macOS built-in
 scp	network	cli	secure copy	ssh	none	macOS built-in
 netstat	network	cli	network sockets	network-security-isp	none	macOS built-in
 route	network	cli	routing table	network-security-isp	none	macOS built-in
+greadelf	reverse,build	cli	ELF inspection on macOS	reverse-engineer-anything	--version	brew install binutils
