@@ -41,13 +41,16 @@ for (const key of a.required) slots[key] = SLOT[key] ?? `__${key}__`;
 // Instruments and figures: name catalogue ids rather than describing them, and declare the fallback
 // the archetype renders when the visual is absent (plan M6).
 const requiredClass = { hero: 'live_canvas_exhibit', instrument_section: 'instrument', gallery: 'image_card', compare: 'instrument' }[a.id];
+// The hero and instrument_section slots take a v1 instrument object (id + data), not a v2
+// catalogue string: the renderer's checkInstrument reads .id and .data. A catalogue exhibit goes in
+// a claim/instrument figure slot, not the instrument slot.
 if (a.id === 'hero') {
-	slots.instrument = byClass('live_canvas_exhibit')[0] ?? 'hero_flow@1';
-	slots.focal = slots.instrument;
+	slots.instrument = { id: 'state_machine', data: { aria: '__what the exhibit shows__', caption: '__the caption__', states: [{ label: '__state one__', state: 'pending' }, { label: '__state two__', state: 'pending' }], events: [{ from: '__state one__', to: '__state two__', label: '__the recorded event__', verdict: 'pass', evidence: '__record__' }], initial: '__state one__', final: '__state two__' } };
+	slots.focal = 'state_machine@2';
 }
 if (a.id === 'instrument_section') {
-	slots.instrument = byClass('instrument')[0] ?? 'ledger@2';
-	slots.focal = slots.instrument;
+	slots.instrument = { id: 'console', data: { aria: '__what the transcript shows__', lines: [{ kind: 'in', text: '__the command__' }, { kind: 'out', text: '__the recorded output__', exit: 0 }] } };
+	slots.focal = 'console@2';
 }
 if (a.id === 'gallery') slots.figures = byClass('image_card').length ? byClass('image_card') : [];
 if (a.id === 'compare') slots.table = '__table rows__';

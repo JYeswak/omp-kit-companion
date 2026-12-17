@@ -85,7 +85,8 @@ export function renderExhibit(id, data) {
 	const final = frames[frames.length - 1];
 	const items = Array.isArray(final.items) ? final.items : [];
 	if (items.length < 4) return { ok: false, code: 'R_DENSITY_UNDER_FLOOR', detail: `final frame carries ${items.length} items, needs 4` };
-	const rowH = 34, w = 560, h = T.pad * 2 + 40 + items.length * rowH;
+	const rowH = 34, w = 560, minH = id === 'hero_flow' ? 360 : 280;
+	const h = Math.max(minH, T.pad * 2 + 40 + items.length * rowH);
 	const max = Math.max(...items.map((i) => Number(i.value) || 0), 1);
 	const out = [];
 	out.push(`<g role="presentation">`);
@@ -102,10 +103,15 @@ export function renderExhibit(id, data) {
 	});
 	out.push(`</g>`);
 	const svg = `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${ESC(data.title ?? id)}">${out.join('')}</svg>`;
-	const script = `(function(){var f=${JSON.stringify(frames.length)},i=${JSON.stringify(frames.length - 1)},on=false,r=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;var c=document.getElementById('${id}-canvas');if(!c||r)return;function step(){i=(i+1)%f;c.dataset.frame=String(i);}document.addEventListener('visibilitychange',function(){on=!document.hidden;});var t=setInterval(function(){if(on&&!document.hidden)step();},${JSON.stringify(Math.max(200, Number(data.motion?.interval_ms) || 1200))});})();`;
+	const script = `(function(){var f=${JSON.stringify(frames.length)},i=${JSON.stringify(frames.length - 1)},on=!document.hidden,r=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;var c=document.getElementById('${id}-canvas');if(!c||r)return;function step(){i=(i+1)%f;c.dataset.frame=String(i);}document.addEventListener('visibilitychange',function(){on=!document.hidden;});setInterval(function(){if(on&&!document.hidden)step();},${JSON.stringify(Math.max(200, Number(data.motion?.interval_ms) || 1200))});})();`;
 	const js = script.length;
-	const budget = Number(data.js_budget_bytes) || (id === 'hero_flow' ? 65536 : 32768);
+	// The item's ceiling is fixed by the catalogue; content may ask for less, never more.
+	const ceiling = id === 'hero_flow' ? 65536 : 32768;
+	const asked = Number(data.js_budget_bytes);
+	const budget = Number.isFinite(asked) && asked > 0 ? Math.min(asked, ceiling) : ceiling;
 	if (js > budget) return { ok: false, code: 'R46_JS_BUDGET_EXCEEDED', detail: `item js ${js} > budget ${budget}` };
+	const prims = (out.join('').match(/<(rect|line|circle|path|polyline|polygon|ellipse)\b/g) || []).length;
+	if (prims < 15) return { ok: false, code: 'R_DENSITY_UNDER_FLOOR', detail: `exhibit primitives ${prims} < 15` };
 	if (!(data.motion && typeof data.motion.consequence === 'string' && data.motion.consequence.length > 3)) {
 		return { ok: false, code: 'R38_PURE_LOOP', detail: 'the motion contract must declare the consequence the motion reveals' };
 	}
@@ -113,7 +119,7 @@ export function renderExhibit(id, data) {
 	return {
 		ok: true, id, width: w, height: h, svg,
 		equivalent: { kind: 'list', rows: eq, count: frames.length },
-		labels: items.length, primitives: (out.join('').match(/<(rect|line|circle|path|polyline|polygon|ellipse)\b/g) || []).length,
+		labels: items.length, primitives: prims,
 		js_bytes: js, js_budget_bytes: budget, title: data.title ?? id, script,
 	};
 }
@@ -158,7 +164,9 @@ export function renderDiagram(id, data) {
 	const { positions, at, w, h } = place(nodes, edges, direction === 'row' ? 'row' : 'col');
 	const out = [];
 	// An information-free context needs at least two nodes and one edge; a one-node box is a label.
-	if (nodes.length < 2 || edges.length < 1) return { ok: false, code: 'R36_FILLER_VISUAL', detail: 'a diagram needs at least two nodes and one edge' };
+	const needsEdge = id !== 'contrast_pair';
+	if (nodes.length < 2 || (needsEdge && edges.length < 1)) return { ok: false, code: 'R36_FILLER_VISUAL', detail: needsEdge ? 'a diagram needs at least two nodes and one edge' : 'a contrast pair needs at least two sides' };
+	if (id === 'contrast_pair' && !data.delta) return { ok: false, code: 'R40_EQUIVALENT_MISMATCH', detail: 'a contrast pair needs the delta it is contrasting' };
 	out.push(`<g role="presentation">`);
 	drawNodes(positions, at, out);
 	let n = 0;
@@ -216,7 +224,8 @@ if (import.meta.main) {
 	const data = JSON.parse(readFileSync(rest[dataFlag + 1], 'utf8'));
 	const r = renderVisual(id, data);
 	if (!r.ok) { console.error(JSON.stringify(r)); process.exit(3); }
-	const html = `<!doctype html><meta charset="utf-8"><title>${id}</title><figure data-visual="${id}@1"><div class="fig-body">${r.svg}</div><figcaption>${r.title}</figcaption><ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${x}</li>`).join('')}</ul>${r.script ? `<canvas id="${id}-canvas" width="560" height="220" aria-hidden="true"></canvas><script>${r.script}</script>` : ''}</figure>\n`;
+	// Every interpolation goes through ESC: labels, titles and ids reach the page from data.
+	const html = `<!doctype html><meta charset="utf-8"><title>${ESC(id)}</title><figure data-visual="${ESC(id)}@1"><div class="fig-body">${r.svg}</div><figcaption>${ESC(r.title)}</figcaption><ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${ESC(x)}</li>`).join('')}</ul>${r.script ? `<canvas id="${ESC(id)}-canvas" width="560" height="220" aria-hidden="true"></canvas><script>${r.script}</script>` : ''}</figure>\n`;
 	if (outFlag >= 0) writeFileSync(rest[outFlag + 1], html);
 	console.log(JSON.stringify({ ok: true, id, primitives: r.primitives, labels: r.labels, equivalent_count: r.equivalent.count, height: r.height, bytes: html.length, out: outFlag >= 0 ? rest[outFlag + 1] : null }));
 }

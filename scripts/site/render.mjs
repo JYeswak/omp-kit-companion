@@ -13,15 +13,19 @@ function catalogueFigure(f) {
   const named = String(f.visual || '');
   const [id, version] = named.split('@');
   if (!id || !version) refuse('R34_VISUAL_NOT_IN_CATALOG', `figure names '${named || '(nothing)'}' instead of id@version`);
+  const item = catalogV2.items.find((i) => i.id === id);
+  if (!item || Number(version) !== item.version) refuse('R34b_VISUAL_VERSION_UNKNOWN', `figure names '${named}', the catalogue carries ${item ? `${id}@${item.version}` : 'no such item'}`);
   const r = renderVisual(id, f.data || {});
   if (!r.ok) refuse(r.code, `figure '${named}': ${r.detail}`);
   const source = createHash('sha256').update(JSON.stringify(f.data || {})).digest('hex').slice(0, 16);
   const equivalent = r.equivalent.rows.length
     ? `<ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
     : '';
+  // A decorative item is charged no caption: the section's own caption already covers it.
+  const caption = r.role === 'decorative' ? '' : `<figcaption>${esc(f.caption)}</figcaption>`;
   return `<figure data-visual="${esc(named)}" data-source="${source}">
   <div class="fig-body">${r.svg}</div>
-  <figcaption>${esc(f.caption)}</figcaption>${equivalent}
+  ${caption}${equivalent}
 </figure>`;
 }
 
@@ -34,6 +38,7 @@ const tokens = JSON.parse(readFileSync(join(SPEC_DIR, 'tokens.json'), 'utf8'));
 const grammar = JSON.parse(readFileSync(join(SPEC_DIR, 'grammar.json'), 'utf8'));
 const refusals = JSON.parse(readFileSync(join(SPEC_DIR, 'refusals.json'), 'utf8'));
 const instruments = JSON.parse(readFileSync(join(SPEC_DIR, 'instruments.json'), 'utf8'));
+const catalogV2 = JSON.parse(readFileSync(join(SPEC_DIR, '..', 'v2', 'catalog.json'), 'utf8'));
 
 export class Refusal extends Error {
   constructor(code, detail) { super(`${code}: ${detail}`); this.code = code; this.detail = detail; }

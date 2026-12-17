@@ -38,4 +38,19 @@ describe("review receipts", () => {
 		expect(r.valid).toBe(1);
 		expect(r.ok).toBe(false);
 	});
+
+	test("fail verdicts never count toward the bar, even from three distinct seats", () => {
+		const three = [receipt({ reviewer_id: "seat-b", verdict: "fail" }), receipt({ reviewer_id: "seat-c", verdict: "fail" }), receipt({ reviewer_id: "seat-d", verdict: "fail" })];
+		const r = showReceipts(three, html, 1);
+		expect(r.ok).toBe(false);
+		expect(r.failing).toBe(3);
+		expect(r.distinct_seats).toEqual([]);
+	});
+
+	test("a page that names no renderer cannot receive a valid receipt", () => {
+		const anonymous = '<!doctype html><meta name="spec-version" content="v1"><p>page</p>';
+		const r = receipt({ page_sha256: sha256(anonymous) });
+		expect(receiptProblems(r, anonymous).join(" ")).toContain("rendered-by");
+		expect(showReceipts([r, r, r], anonymous, 1).ok).toBe(false);
+	});
 });

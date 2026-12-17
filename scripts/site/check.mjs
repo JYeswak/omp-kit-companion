@@ -251,51 +251,68 @@ const CATALOG = (() => {
   } catch { return null; }
 })();
 const ITEM = new Map((CATALOG?.items ?? []).map((i) => [i.id, i]));
-const VISUAL_TAG = /<(svg|canvas|img|video|iframe|object|embed)\b/g;
+const VISUAL_TAG = /<(svg|canvas|img|video|iframe|object|embed)\b/gi;
+const FIGURE_BLOCK = /<figure\b([^>]*)>([\s\S]*?)<\/figure\s*>/gi;
 
-/** Split the page at each <figure and report every visual tag with the figure it sits in. */
-function visualRoots(html) {
-  const parts = html.split(/<figure\b/);
-  const out = [];
-  parts.forEach((seg, n) => {
-    const open = n === 0 ? '' : '<figure' + (seg.slice(0, seg.indexOf('>') + 1) || '');
-    const isFigure = n > 0;
-    const ids = [...open.matchAll(/(data-(?:visual|instrument))="([^"]+)"/g)].map((m) => ({ attr: m[1], value: m[2] }));
-    VISUAL_TAG.lastIndex = 0;
-    for (const m of seg.matchAll(VISUAL_TAG)) {
-      out.push({ tag: m[1], figure: isFigure ? open : null, ids, offset: m.index });
-    }
-  });
-  return out;
+/** Every figure as its own bounded block, plus the page with the figures removed (so a visual that
+ *  sits after </figure> is not attributed to the figure before it). Case-insensitive: HTML tags are. */
+function figureBlocks(html) {
+  const blocks = [];
+  for (const m of html.matchAll(FIGURE_BLOCK)) {
+    const attrs = m[1] ?? '';
+    const named = [...attrs.matchAll(/data-(?:visual|instrument)="([^"]*)"/gi)].map((x) => x[1]);
+    blocks.push({ attrs, body: m[2] ?? '', named });
+  }
+  const remainder = html.replace(FIGURE_BLOCK, ' ');
+  const loose = [...remainder.matchAll(VISUAL_TAG)].map((m) => m[1].toLowerCase());
+  return { blocks, loose };
 }
 
 add('R34_VISUAL_NOT_IN_CATALOG', (html) => {
-  const bad = visualRoots(html).filter((v) => !v.figure || v.ids.length === 0);
-  return { ok: bad.length === 0, detail: bad.map((v) => `${v.tag} outside a data-visual/data-instrument figure`) };
+  const { blocks, loose } = figureBlocks(html);
+  const bad = loose.map((t) => `${t} outside any figure`);
+  for (const b of blocks) {
+    const tags = [...b.body.matchAll(VISUAL_TAG)].map((m) => m[1].toLowerCase());
+    if (tags.length && b.named.length === 0) bad.push(`${tags[0]} in a figure that names no catalogue item`);
+  }
+  return { ok: bad.length === 0, detail: bad };
 });
 
 add('R34b_VISUAL_VERSION_UNKNOWN', (html) => {
-  const named = [...html.matchAll(/data-(?:visual|instrument)="([^"]+)"/g)].map((m) => m[1]);
-  const unknown = named.filter((v) => !ITEM.has(v.split('@')[0]));
+  const { blocks } = figureBlocks(html);
+  const unknown = [];
+  for (const b of blocks) {
+    for (const v of b.named) {
+      const [id, ver] = v.split('@');
+      const item = ITEM.get(id);
+      if (!item) { unknown.push(v); continue; }
+      if (ver !== undefined && Number(ver) !== item.version) unknown.push(v);
+    }
+  }
   return { ok: unknown.length === 0, detail: [...new Set(unknown)] };
 });
 
 add('R41_ROLE_ARIA_MISMATCH', (html) => {
+  const { blocks } = figureBlocks(html);
   const wrong = [];
-  for (const [id, item] of ITEM) {
-    const named = new RegExp(`data-(?:visual|instrument)="${id}(?:@[0-9]+)?"`).test(html);
-    if (!named) continue;
-    const seg = html.split(new RegExp(`<(?:figure|section)[^>]*data-(?:visual|instrument)="${id}(?:@[0-9]+)?"`))[1] ?? '';
-    const hidden = /aria-hidden="true"/.test(seg);
-    if (item.role === 'decorative' && !hidden) wrong.push(`${id}: decorative but exposed`);
-    if (item.role === 'informative' && hidden) wrong.push(`${id}: informative but aria-hidden`);
-    if (item.role === 'informative' && !/aria-label="[^"]+"/.test(seg)) wrong.push(`${id}: informative with no accessible name`);
+  for (const b of blocks) {
+    for (const v of b.named) {
+      const item = ITEM.get(v.split('@')[0]);
+      if (!item) continue;
+      const hidden = /aria-hidden="true"/i.test(b.body);
+      const named = /aria-label="[^"]+"/i.test(b.body);
+      if (item.role === 'decorative' && !hidden) wrong.push(`${v}: decorative but exposed`);
+      if (item.role === 'informative' && hidden) wrong.push(`${v}: informative but aria-hidden`);
+      if (item.role === 'informative' && !named) wrong.push(`${v}: informative with no accessible name`);
+    }
   }
   return { ok: wrong.length === 0, detail: wrong };
 });
 
 add('R42_DUPLICATE_VISUAL_DATA', (html) => {
-  const sources = [...html.matchAll(/data-source="([^"]+)"/g)].map((m) => m[1]);
+  const { blocks } = figureBlocks(html);
+  const sources = [];
+  for (const b of blocks) for (const m of b.attrs.matchAll(/data-source="([^"]*)"/gi)) sources.push(m[1]);
   const seen = new Map();
   const dup = [];
   for (const s of sources) {

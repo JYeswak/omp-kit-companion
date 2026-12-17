@@ -21,20 +21,35 @@ export function receiptProblems(receipt, html) {
 	if (receipt.page_sha256 !== sha256(html)) problems.push('page digest does not match these bytes');
 	if (!receipt.reviewer_id) problems.push('no reviewer identity');
 	const author = renderedBy(html);
-	if (author && receipt.reviewer_id === author) problems.push(`self-review: ${author} rendered this page`);
-	if (!receipt.cues || receipt.cues.length < 1) problems.push('no cue recorded');
+	// Fail closed: a page that does not name its renderer cannot prove a non-author pass.
+	if (!author) problems.push('the page names no rendered-by seat, so a non-author receipt cannot be established');
+	else if (receipt.reviewer_id === author) problems.push(`self-review: ${author} rendered this page`);
+	if (!Array.isArray(receipt.cues) || receipt.cues.length < 1) problems.push('no cue recorded');
 	if (receipt.verdict !== 'pass' && receipt.verdict !== 'fail') problems.push('verdict must be pass or fail');
 	return problems;
 }
 
-/** Aggregate receipts for one digest: distinct seats and whether the level bar is met. */
+/** Aggregate receipts for one digest: distinct PASSING seats against the level bar. */
 export function showReceipts(receipts, html, level = 1) {
 	const sha = sha256(html);
 	const mine = receipts.filter((r) => r.page_sha256 === sha);
 	const valid = mine.filter((r) => receiptProblems(r, html).length === 0);
-	const seats = [...new Set(valid.map((r) => r.reviewer_id))];
+	const passing = valid.filter((r) => r.verdict === 'pass');
+	const failing = valid.filter((r) => r.verdict === 'fail');
+	const seats = [...new Set(passing.map((r) => r.reviewer_id))];
 	const need = level >= 1 ? 3 : 1;
-	return { digest: sha, receipts: mine.length, valid: valid.length, distinct_seats: seats, need, ok: seats.length >= need };
+	return { digest: sha, receipts: mine.length, valid: valid.length, passing: passing.length, failing: failing.length, distinct_seats: seats, need, ok: seats.length >= need && failing.length === 0 };
+}
+
+/** Digest lookup without a page: seats that reviewed the bytes named by the digest prefix. */
+export function showByDigest(receipts, prefix, level = 1) {
+	const mine = receipts.filter((r) => typeof r.page_sha256 === 'string' && r.page_sha256.startsWith(prefix));
+	const valid = mine.filter((r) => r.reviewer_id && Array.isArray(r.cues) && r.cues.length > 0 && (r.verdict === 'pass' || r.verdict === 'fail'));
+	const passing = valid.filter((r) => r.verdict === 'pass');
+	const failing = valid.filter((r) => r.verdict === 'fail');
+	const seats = [...new Set(passing.map((r) => r.reviewer_id))];
+	const need = level >= 1 ? 3 : 1;
+	return { digest_prefix: prefix, receipts: mine.length, valid: valid.length, passing: passing.length, failing: failing.length, distinct_seats: seats, need, ok: seats.length >= need && failing.length === 0 };
 }
 
 function identity() {
@@ -57,6 +72,7 @@ export function recordReceipt(html, opts, dir) {
 		page_sha256: sha256(html),
 		reviewer_id: who.id,
 		reviewer_session: who.session,
+		author_id: renderedBy(html),
 		verdict: opts.verdict,
 		cues: opts.cues ?? [],
 		viewports: opts.viewports ?? [],
@@ -81,25 +97,21 @@ if (import.meta.main) {
 	const dir = resolve(flag('--dir') || '.omp-kit/site-reviews');
 	if (cmd === 'record') {
 		if (!target) { console.error(JSON.stringify({ ok: false, code: 'SITE_ARGS', detail: 'record <page.html> --verdict pass|fail [--cue text]...' })); process.exit(2); }
+		const verdict = flag('--verdict');
+		if (verdict !== 'pass' && verdict !== 'fail') { console.error(JSON.stringify({ ok: false, code: 'SITE_ARGS', detail: 'record needs --verdict pass or fail' })); process.exit(2); }
 		const html = readFileSync(target, 'utf8');
 		const cues = all('--cue');
 		const vp = flag('--viewports');
-		const r = recordReceipt(html, { verdict: flag('--verdict') || 'pass', cues, viewports: vp ? vp.split(',') : [] }, dir);
+		const r = recordReceipt(html, { verdict, cues, viewports: vp ? vp.split(',') : [] }, dir);
 		console.log(JSON.stringify(r));
 		process.exit(r.ok ? 0 : 1);
 	}
 	if (cmd === 'show') {
 		const digest = flag('--digest');
 		const file = flag('--page') || target;
-		const html = file ? readFileSync(file, 'utf8') : '';
 		const level = flag('--level') === '1' ? 1 : 0;
 		const receipts = loadStore(dir);
-		const out = showReceipts(receipts, html, level);
-		if (digest && out.digest.slice(0, digest.length) !== digest && out.digest !== digest) {
-			const match = receipts.filter((r) => r.page_sha256.startsWith(digest));
-			out.digest_matches = match.length;
-		}
-		out.ok = out.ok && !(digest && out.digest.slice(0, digest.length) !== digest);
+		const out = digest && !file ? showByDigest(receipts, digest, level) : showReceipts(receipts, readFileSync(file, 'utf8'), level);
 		console.log(JSON.stringify(out));
 		process.exit(out.ok ? 0 : 1);
 	}

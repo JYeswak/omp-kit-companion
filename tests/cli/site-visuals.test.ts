@@ -10,6 +10,7 @@ describe("v2 diagram items", () => {
 				title: `${id} sample`,
 				nodes: [...four(5), { id: "n5", label: "node 5" }],
 				edges: [{ from: "n0", to: "n1", label: "a" }, { from: "n1", to: "n2", label: "b" }, { from: "n2", to: "n3", label: "c" }, { from: "n3", to: "n4", label: "d" }, { from: "n4", to: "n5", label: "e" }],
+				delta: id === "contrast_pair" ? { label: "rework", value: -38, unit: "%" } : undefined,
 			});
 			expect(r.ok).toBe(true);
 			expect(r.primitives).toBeGreaterThanOrEqual(15);
@@ -58,7 +59,7 @@ const frames = (n) => ({ title: "exhibit", question: "what moves?", motion: { co
 
 describe("v2 canvas exhibits", () => {
 	test("the rest state is a full-label static svg and the script stays inside the budget", () => {
-		const r = renderVisual("hero_flow", frames(4));
+		const r = renderVisual("hero_flow", frames(8));
 		expect(r.ok).toBe(true);
 		expect(r.svg).toContain("<svg");
 		expect(r.labels).toBeGreaterThanOrEqual(4);
@@ -66,19 +67,19 @@ describe("v2 canvas exhibits", () => {
 	});
 
 	test("a second frame is required, so a still picture is not an exhibit", () => {
-		const one = frames(4);
+		const one = frames(8);
 		one.frames = [one.frames[1]];
 		expect(renderVisual("hero_flow", one).code).toBe("R16_INSTRUMENT_NO_REST_STATE");
 	});
 
 	test("motion without a declared consequence is refused rather than looped for atmosphere", () => {
-		const loop = frames(4);
+		const loop = frames(8);
 		loop.motion = { interval_ms: 900 };
 		expect(renderVisual("hero_flow", loop).code).toBe("R38_PURE_LOOP");
 	});
 
 	test("an item whose script exceeds its budget is refused", () => {
-		const over = frames(4);
+		const over = frames(8);
 		over.js_budget_bytes = 16;
 		expect(renderVisual("hero_flow", over).code).toBe("R46_JS_BUDGET_EXCEEDED");
 	});
