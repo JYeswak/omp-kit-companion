@@ -175,3 +175,7 @@ test("one-at-a-time: a second queue admission during a gate run is refused by na
 		delete process.env.OMP_KIT_GH;
 	}
 });
+
+test("queue-inherited-trunk-change: a trunk change to a reviewed path is refused by name, never published", () => {
+	inheritedTrunkChangeRefused();
+});
