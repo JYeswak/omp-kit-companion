@@ -4445,6 +4445,38 @@ async function qualifyCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: nu
 	return ci;
 }
 
+/** Evidence that a land result is a clean re-parent of the approved candidate on a moved tip. */
+type CleanReparentProof = { base: string };
+
+/**
+ * LANDREPARENT1: accept a merge queue's re-parented publication only when land's own result proves
+ * the successor carries the approved candidate's patch unchanged: overall PUSHED, a single-commit
+ * range-diff IDENTICAL, the approved candidate as root_candidate, the published SHA as candidate,
+ * and the reviewed diff digest bound to the approval. Every other differing or unproven SHA stays
+ * BLOCKED:pr-land-unverified.
+ */
+function cleanMergeQueueReparent(envelope: unknown, approved: string, landed: string, approvedDiff: string): CleanReparentProof | null {
+	if (typeof envelope !== "object" || envelope === null) return null;
+	if (!("ok" in envelope) || envelope.ok !== true || !("meta" in envelope) || !("data" in envelope)) return null;
+	const meta = envelope.meta;
+	if (typeof meta !== "object" || meta === null || !("verification" in meta) || meta.verification !== "PERFORMED") return null;
+	const data = envelope.data;
+	if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
+	if (!("overall" in data) || data.overall !== "PUSHED") return null;
+	if (!("exact_parent_rebase" in data)) return null;
+	const rebase = data.exact_parent_rebase;
+	if (typeof rebase !== "object" || rebase === null || Array.isArray(rebase)) return null;
+	const fullOid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40,64}$/i.test(value);
+	if (!("range_diff" in rebase) || rebase.range_diff !== "IDENTICAL") return null;
+	if (!("root_candidate" in rebase) || !fullOid(rebase.root_candidate) || rebase.root_candidate.toLowerCase() !== approved.toLowerCase()) return null;
+	if (!("candidate" in rebase) || !fullOid(rebase.candidate) || rebase.candidate.toLowerCase() !== landed.toLowerCase()) return null;
+	if (!("base" in rebase) || !fullOid(rebase.base)) return null;
+	if (!("commits" in rebase) || rebase.commits !== 1) return null;
+	if (!("reviewed_diff_sha256" in rebase) || typeof rebase.reviewed_diff_sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(rebase.reviewed_diff_sha256)) return null;
+	if (approvedDiff === "" || rebase.reviewed_diff_sha256.toLowerCase() !== approvedDiff.toLowerCase()) return null;
+	return { base: rebase.base };
+}
+
 /**
  * Land the candidate. Returns null once it is landed; returns the rework when
  * the reviewed change must go back to a builder: origin/main moved and it cannot
@@ -4583,8 +4615,10 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			ledger.landTiming = { waitMs: prior.waitMs, qualifyMs: prior.qualifyMs + (finishedAt - qualifyStart) };
 			if (land.rc === 0) {
 				let landed = "";
+				let parsedEnvelope: unknown = null;
 				try {
-					const envelope = JSON.parse(land.stdout) as { data?: { pushed_sha?: string; candidate_sha?: string } };
+					parsedEnvelope = JSON.parse(land.stdout);
+					const envelope = parsedEnvelope as { data?: { pushed_sha?: string; candidate_sha?: string } };
 					const observation = observeNativeLandPublication(envelope, ledger.landReviewReady, {
 						rc: land.rc, observedAt: new Date(finishedAt).toISOString(), candidate, base: ledger.parent,
 						diffSha256: ledger.shas.diff ?? "", attempt: ledger.attempt, highRisk, priorRefusal: ledger.landHadRefusal === true,
@@ -4594,8 +4628,12 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 				} catch {
 					landed = "";
 				}
-				if (prCi !== null && landed !== prCi.sha) {
-					throw new PipelineRefusal("BLOCKED:pr-land-unverified", `${prCiDetail(prCi)}; land did not confirm publication of that exact commit (reported ${landed || "no pushed SHA"})`);
+				let reparented: CleanReparentProof | null = null;
+				if (prCi !== null && landed.toLowerCase() !== prCi.sha.toLowerCase()) {
+					reparented = cleanMergeQueueReparent(parsedEnvelope, prCi.sha, landed, ledger.shas.diff ?? "");
+					if (reparented === null) {
+						throw new PipelineRefusal("BLOCKED:pr-land-unverified", `${prCiDetail(prCi)}; land did not confirm publication of that exact commit and reported no clean re-parent (reported ${landed || "no pushed SHA"})`);
+					}
 				}
 				if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
 					const rev = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
@@ -4618,7 +4656,9 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 					throw new PipelineRefusal("SECOND_REVIEW_STALE", `land published ${landed.slice(0, 12)} but the second review approved ${approvedCandidate.slice(0, 12)} on parent ${(approvedParent ?? "").slice(0, 12)} (origin/main moved under the land and land rebased internally); the published commit needs a new review`);
 				}
 				ledger.shas.landed = landed;
-				event(ledger, `landed ${landed} (exact parent ${candidate})`);
+				event(ledger, reparented === null
+					? `landed ${landed} (exact parent ${candidate})`
+					: `landed ${landed} (clean merge-queue re-parent of approved ${candidate} on ${reparented.base}; range-diff IDENTICAL)`);
 				return null;
 			}
 			ledger.landHadRefusal = true;
