@@ -184,6 +184,127 @@ export function extractInPage() {
   out.instruments.video = document.querySelectorAll('video').length;
   out.instruments.iframe = document.querySelectorAll('iframe').length;
 
+  // ---------- visuals: one record per rendered graphic ----------
+  // Instances, not aggregates. An aggregate count cannot rank a page: 35 svgs may be thirty icons
+  // and five diagrams, and 486 may be one icon repeated. Every svg/canvas/img/video/iframe that
+  // occupies real space gets its box, its content vocabulary, what it says to assistive technology,
+  // whether it has a rest state without scripting, what it animates, and what sits beside it.
+  {
+    const MIN_W = 160, MIN_H = 100;
+    const clsOf = (e) => tail(typeof e.className === 'string' ? e.className : e.getAttribute('class'), 60);
+    const headingOf = (e) => {
+      let n = e, hops = 0;
+      while (n && hops < 6) {
+        const h = n.querySelector && n.querySelector('h1,h2,h3,h4');
+        if (h) return tail(h.innerText, 80);
+        n = n.parentElement; hops++;
+      }
+      return '';
+    };
+    const nearbyText = (e) => {
+      const p = e.parentElement;
+      if (!p) return '';
+      return Array.from(p.children)
+        .filter((c) => c !== e && !c.querySelector('svg,canvas,img,video'))
+        .map((c) => tail(c.innerText, 120))
+        .filter(Boolean).join(' | ').slice(0, 240);
+    };
+    const ariaOf = (e) => ({
+      hidden: e.getAttribute('aria-hidden') === 'true',
+      role: e.getAttribute('role') || '',
+      label: tail(e.getAttribute('aria-label'), 80),
+      labelledby: !!e.getAttribute('aria-labelledby'),
+      title_child: !!e.querySelector(':scope > title'),
+      desc_child: !!e.querySelector(':scope > desc'),
+      img_alt: e.tagName === 'IMG' && e.hasAttribute('alt') ? (e.alt || '') : null,
+    });
+    const textIn = (e) => Array.from(e.querySelectorAll('text')).map((t) => tail(t.textContent, 40)).filter(Boolean);
+    const primCount = (e) => e.querySelectorAll('path,line,polyline,circle,rect,ellipse,polygon').length;
+    const animated = (e) => {
+      let css = false;
+      const probe = [e, ...Array.from(e.querySelectorAll('*')).slice(0, 80)];
+      for (const n of probe) {
+        const cs = getComputedStyle(n);
+        if (cs.animationName && cs.animationName !== 'none') css = true;
+        if (cs.transitionDuration && cs.transitionDuration !== '0s' && cs.transitionProperty && cs.transitionProperty !== 'none') css = true;
+        if (css) break;
+      }
+      return { css, smil: !!e.querySelector('animate,animateTransform,animateMotion,set') };
+    };
+    const records = [];
+    for (const tag of ['svg', 'canvas', 'img', 'video', 'iframe']) {
+      const found = Array.from(document.querySelectorAll(tag));
+      for (let i = 0; i < found.length; i++) {
+        const e = found[i];
+        const r = e.getBoundingClientRect();
+        if (r.width < MIN_W || r.height < MIN_H) continue;
+        const cs = getComputedStyle(e);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        const rec = {
+          kind: tag, index: i,
+          box: { x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) },
+          top: Math.round(r.top + scrollY),
+          hidden: e.getAttribute('aria-hidden') === 'true',
+          cls: clsOf(e),
+          aria: ariaOf(e),
+          heading: headingOf(e),
+          nearby_text: nearbyText(e),
+        };
+        if (tag === 'svg') {
+          rec.primitives = primCount(e);
+          rec.labels = textIn(e);
+          rec.viewbox = e.getAttribute('viewBox') || '';
+          rec.motion = animated(e);
+          rec.rest = rec.primitives > 0 || rec.labels.length > 0;
+        } else if (tag === 'canvas') {
+          rec.intrinsic = { w: e.width, h: e.height };
+          rec.context = !!(e.getContext && (e.getContext('2d') || e.getContext('webgl') || e.getContext('webgl2')));
+          rec.fallback_text = tail(e.innerText, 160);
+          rec.motion = { js: rec.context, css: animated(e).css };
+          rec.rest = !!rec.fallback_text;
+        } else if (tag === 'img') {
+          rec.natural = { w: e.naturalWidth, h: e.naturalHeight };
+          rec.alt_present = e.hasAttribute('alt');
+          rec.motion = animated(e);
+          rec.rest = true;
+        } else if (tag === 'video') {
+          rec.poster = !!e.getAttribute('poster'); rec.autoplay = !!e.autoplay; rec.controls = !!e.controls;
+          rec.rest = rec.poster;
+        } else {
+          rec.title_attr = tail(e.getAttribute('title'), 80);
+          rec.rest = false;
+        }
+        const scope = e.closest('section,article,figure') || document.body;
+        rec.equivalent = {
+          table: !!scope.querySelector('table'),
+          details: !!scope.querySelector('details'),
+          data_link: !!scope.querySelector('a[href$=".csv"],a[href$=".json"],a[download]'),
+        };
+        records.push(rec);
+      }
+    }
+    const kind = (k) => records.filter((v) => v.kind === k);
+    const share = (arr, f) => (arr.length ? Math.round((arr.filter(f).length / arr.length) * 1000) / 1000 : null);
+    const median = (nums) => {
+      const a = nums.slice().sort((x, y) => x - y);
+      if (!a.length) return null;
+      return a.length % 2 ? a[(a.length - 1) / 2] : Math.round((a[a.length / 2 - 1] + a[a.length / 2]) / 2);
+    };
+    out.visuals = {
+      records,
+      count: records.length,
+      by_kind: { svg: kind('svg').length, canvas: kind('canvas').length, img: kind('img').length, video: kind('video').length, iframe: kind('iframe').length },
+      svg_median_primitives: median(kind('svg').map((v) => v.primitives)),
+      svg_with_labels: kind('svg').filter((v) => v.labels.length > 0).length,
+      share_hidden_from_at: share(records, (v) => v.hidden),
+      share_with_alt: share(kind('img'), (v) => v.alt_present),
+      share_with_rest: share(records, (v) => !!v.rest),
+      share_with_motion: share(records, (v) => !!(v.motion && (v.motion.css || v.motion.smil || v.motion.js))),
+      share_with_equivalent: share(records, (v) => v.equivalent.table || v.equivalent.details || v.equivalent.data_link),
+      ink_px: records.reduce((a, v) => a + v.box.w * v.box.h, 0),
+    };
+  }
+
   // ---------- interactives ----------
   const name = (e) => (e.getAttribute('aria-label') || (e.getAttribute('aria-labelledby') ? (e.getAttribute('aria-labelledby').split(/\s+/).map((id) => { const n = document.getElementById(id); return n ? n.textContent : ''; }).join(' ')) : '') || e.innerText || e.getAttribute('title') || e.getAttribute('value') || '').trim().slice(0, 50);
   for (const e of Array.from(document.querySelectorAll('button, a[href], input, select, textarea, [role=button], [tabindex="0"]'))) {
