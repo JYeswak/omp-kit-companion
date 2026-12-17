@@ -1,0 +1,141 @@
+{
+  "site": {
+    "title": "Ridgeway Cycles \u00b7 Service",
+    "description": "Four mechanics, a three-day average turnaround, and a 10:00 cut-off for same-day work.",
+    "spec": "v1",
+    "lang": "en",
+    "mast": "Ridgeway Cycles \u00b7 Service"
+  },
+  "sections": [
+    {
+      "archetype": "hero",
+      "kicker": "Service \u00b7 Ridgeway",
+      "headline": {
+        "text": "Brake and drivetrain work is done the same day if it is booked before 10:00.",
+        "accent": "the same day"
+      },
+      "caption": "Four mechanics, and an average turnaround of three days.",
+      "ctas": [
+        {
+          "label": "Book a slot",
+          "href": "#close",
+          "primary": true
+        },
+        {
+          "label": "See a repair ticket",
+          "href": "#ticket"
+        }
+      ],
+      "instrument": {
+        "id": "state_machine",
+        "data": {
+          "aria": "One repair ticket moving through a shop",
+          "caption": "One repair ticket",
+          "states": [
+            {
+              "label": "Booked",
+              "state": "verified"
+            },
+            {
+              "label": "Assessed",
+              "state": "verified"
+            },
+            {
+              "label": "Parts",
+              "state": "measured"
+            },
+            {
+              "label": "Work",
+              "state": "verified"
+            },
+            {
+              "label": "Tested",
+              "state": "verified"
+            },
+            {
+              "label": "Ready",
+              "state": "verified"
+            }
+          ],
+          "events": [
+            {
+              "from": "Assessed",
+              "to": "Parts",
+              "label": "parts ordered",
+              "verdict": "verified"
+            },
+            {
+              "from": "Tested",
+              "to": "Work",
+              "label": "brake bedding failed; rework",
+              "verdict": "refused"
+            }
+          ]
+        }
+      },
+      "id": "top"
+    },
+    {
+      "archetype": "opener",
+      "eyebrow": "Section 01",
+      "h2": "The ticket, start to finish",
+      "lede": "Six states on one repair ticket, and one cut-off that decides whether the work is done today.",
+      "id": "ticket"
+    },
+    {
+      "archetype": "claim",
+      "kicker": "Claim",
+      "h3": "Same-day service ends at 10:00",
+      "body": "Brake and drivetrain work booked before 10:00 is done the same day. Average turnaround across all work is three days.",
+      "receipt": {
+        "href": "#turnaround",
+        "label": "Turnaround by job type"
+      },
+      "id": "claim"
+    },
+    {
+      "archetype": "compare",
+      "h2": "Turnaround by job type",
+      "caption": "What the 10:00 booking rule changes.",
+      "columns": [
+        "Job type",
+        "Turnaround",
+        "Condition"
+      ],
+      "rows": [
+        [
+          "Brake work",
+          "Same day",
+          "Booked before 10:00"
+        ],
+        [
+          "Drivetrain work",
+          "Same day",
+          "Booked before 10:00"
+        ],
+        [
+          "All service work",
+          "3 days average",
+          "Any booking time"
+        ]
+      ],
+      "id": "turnaround"
+    },
+    {
+      "archetype": "close",
+      "h2": "Book a slot",
+      "ask": "Same-day brake and drivetrain work is booked before 10:00.",
+      "exit_links": [
+        {
+          "label": "Turnaround by job type",
+          "href": "#turnaround"
+        },
+        {
+          "label": "Back to the top",
+          "href": "#top"
+        }
+      ],
+      "id": "close"
+    }
+  ]
+}

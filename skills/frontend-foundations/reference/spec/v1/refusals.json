@@ -1,0 +1,230 @@
+{
+  "spec_version": "v1",
+  "principle": "A refusal is a hazard, an approver, and a planted negative. A rule without a planted negative is a comment.",
+  "codes": [
+    {
+      "code": "R01_NO_RECEIPT",
+      "condition": "a claim archetype without a receipt slot",
+      "hazard": "an unsourced assertion ships as fact",
+      "approver": "editorial review",
+      "planted_negative": "content.section claim with receipt removed"
+    },
+    {
+      "code": "R02_TWO_ACCENT_PHRASES",
+      "condition": "a display heading with more than one emphasised phrase",
+      "hazard": "nothing is emphasised, so the accent means nothing",
+      "approver": "design review",
+      "planted_negative": "h1 with two <em> children"
+    },
+    {
+      "code": "R03_NO_ACCENT_PHRASE",
+      "condition": "a display heading with zero emphasised phrases",
+      "hazard": "the page reads as a wall of words — the exact 2026-12-16 failure",
+      "approver": "design review",
+      "planted_negative": "h1 with no <em>"
+    },
+    {
+      "code": "R04_ACCENT_HUE_AS_STATE",
+      "condition": "a state token whose computed colour equals the accent token",
+      "hazard": "chrome and state share one hue; the chip stops meaning anything",
+      "approver": "design review",
+      "planted_negative": "state.verified set to #5cc8ff"
+    },
+    {
+      "code": "R05_STATE_TEXT_COLLISION",
+      "condition": "a state colour within deltaE00 < 10 of any text token",
+      "hazard": "an approved state reads as plain words (measured at ΔE 1.5 on 2026-12-16)",
+      "approver": "design review",
+      "planted_negative": "state.verified set to #eceefb"
+    },
+    {
+      "code": "R06_STATE_LINK_COLLISION",
+      "condition": "a state colour equal to the link colour on the same surface",
+      "hazard": "state and interaction are indistinguishable",
+      "approver": "design review",
+      "planted_negative": "state.measured set to the link colour on the paper ticket"
+    },
+    {
+      "code": "R07_UNDECLARED_FACE",
+      "condition": "a computed font-family primary that is not declared in the type registry",
+      "hazard": "an undeclared platform default ships as the body face (measured at 111-154 elements per companion)",
+      "approver": "design review",
+      "planted_negative": "one element inheriting system-ui with no declared stack"
+    },
+    {
+      "code": "R08_RASTER_IN_FOLD",
+      "condition": "an <img> with a raster source in the first fold",
+      "hazard": "the hero becomes a picture instead of an object",
+      "approver": "design review",
+      "planted_negative": "hero instrument replaced by a PNG"
+    },
+    {
+      "code": "R09_REMOTE_ASSET",
+      "condition": "any remote font, image, script or stylesheet origin",
+      "hazard": "portability and reproducibility of the artifact",
+      "approver": "build",
+      "planted_negative": "fonts.googleapis.com link in head"
+    },
+    {
+      "code": "R10_NESTED_SCROLLER",
+      "condition": "two scrollable ancestors on the path to the same content",
+      "hazard": "a column renders as a sliver at 390 (measured on the CFS route)",
+      "approver": "build",
+      "planted_negative": "a table scroller inside a page scroller"
+    },
+    {
+      "code": "R11_SCROLL_REGION_UNFOCUSABLE",
+      "condition": "a scrollable region with no tabindex and no focusable child",
+      "hazard": "keyboard users cannot reach the content",
+      "approver": "accessibility",
+      "planted_negative": "overflow-x:auto div without tabindex"
+    },
+    {
+      "code": "R12_OVERFLOW_AT_200",
+      "condition": "document scrollWidth > viewport at 200% root text",
+      "hazard": "the page breaks for low-vision readers (measured at 408-572px on 2026-12-16)",
+      "approver": "build",
+      "planted_negative": "a <select> with a long option and no max-width"
+    },
+    {
+      "code": "R13_CONTROL_OVERRIDES_TYPE",
+      "condition": "a control whose computed family differs from its declared role",
+      "hazard": "font:inherit silently overrides the control rule (measured on .stop-select)",
+      "approver": "build",
+      "planted_negative": "button{font:inherit} after the control rule"
+    },
+    {
+      "code": "R14_FOLD_UNMEASURED",
+      "condition": "the fold contract is asserted in prose but no check measures it",
+      "hazard": "a dead CSS rule ships as a fix (measured: two later rules overrode the padding)",
+      "approver": "build",
+      "planted_negative": "fold padding set then overridden by a later rule"
+    },
+    {
+      "code": "R15_HERO_WITHOUT_INSTRUMENT",
+      "condition": "a hero with no instrument contract",
+      "hazard": "the page argues in prose only — a 'polished static report'",
+      "approver": "design review",
+      "planted_negative": "hero with text and a card image"
+    },
+    {
+      "code": "R16_INSTRUMENT_NO_REST_STATE",
+      "condition": "an instrument with no static fallback that is the same object",
+      "hazard": "no-JS and reduced-motion readers see nothing",
+      "approver": "build",
+      "planted_negative": "canvas-only instrument"
+    },
+    {
+      "code": "R17_NO_REDUCED_MOTION",
+      "condition": "a reveal or animation with no prefers-reduced-motion final state",
+      "hazard": "motion-sensitive readers get the full sequence",
+      "approver": "accessibility",
+      "planted_negative": "reveal with no media query"
+    },
+    {
+      "code": "R18_UNKNOWN_TOKEN",
+      "condition": "content references a token not in the registry",
+      "hazard": "an agent invents a value",
+      "approver": "build",
+      "planted_negative": "content.json with \"color\": \"--brand\" absent from tokens"
+    },
+    {
+      "code": "R19_RAW_LITERAL",
+      "condition": "a colour or size literal in markup or component CSS",
+      "hazard": "the design drifts one hex at a time",
+      "approver": "build",
+      "planted_negative": "style=\"color:#ff0000\" in a section"
+    },
+    {
+      "code": "R20_TABLE_NO_SCOPE",
+      "condition": "a data table without th scope on every header",
+      "hazard": "screen readers lose the row/column association",
+      "approver": "accessibility",
+      "planted_negative": "table with bare td headers"
+    },
+    {
+      "code": "R21_TABLE_NO_SCROLLER",
+      "condition": "a table wider than the measure with no focusable scroller",
+      "hazard": "the table is clipped at narrow widths",
+      "approver": "build",
+      "planted_negative": "12-column table in a 736px measure"
+    },
+    {
+      "code": "R22_SECTION_NO_ARTIFACT",
+      "condition": "a section whose only content is prose",
+      "hazard": "read-read-read rhythm — the 2026-12-16 composition finding",
+      "approver": "design review",
+      "planted_negative": "three consecutive prose-only sections"
+    },
+    {
+      "code": "R23_LOREM_OR_PLACEHOLDER",
+      "condition": "any key or value named example, placeholder, lorem or tous",
+      "hazard": "invented content ships as real",
+      "approver": "editorial review",
+      "planted_negative": "content with \"lede\": \"Lorem ipsum\""
+    },
+    {
+      "code": "R24_CLAIM_UNRESOLVED",
+      "condition": "a receipt href that does not resolve to an id in the output",
+      "hazard": "the evidence link is decorative",
+      "approver": "editorial review",
+      "planted_negative": "receipt href=\"#nope\""
+    },
+    {
+      "code": "R25_HEADING_SKIP",
+      "condition": "a heading level skip (h2 to h4) or more than one h1",
+      "hazard": "document outline breaks for assistive tech",
+      "approver": "accessibility",
+      "planted_negative": "h2 followed by h4"
+    },
+    {
+      "code": "R26_CTA_BELOW_FOLD",
+      "condition": "the primary call to action does not render in the first viewport",
+      "hazard": "a persuaded reader has nowhere to go (measured at y 5486 on 2026-12-16)",
+      "approver": "design review",
+      "planted_negative": "CTA placed after the hero"
+    },
+    {
+      "code": "R27_VERSION_MISMATCH",
+      "condition": "a site built with a spec version different from the installed one",
+      "hazard": "the registry and the artifact disagree",
+      "approver": "build",
+      "planted_negative": "site.json spec v0 against installed v1"
+    },
+    {
+      "code": "R28_CUE_UNVERIFIED",
+      "condition": "a review verdict citing a literal string that is not present in the built output",
+      "hazard": "a PASS rests on invented evidence (measured twice on 2026-12-16)",
+      "approver": "review protocol",
+      "planted_negative": "verdict quoting a caption that was never rendered"
+    },
+    {
+      "code": "R29_CLASS_WITHOUT_RULE",
+      "condition": "a class used in the markup with no selector in the stylesheet",
+      "hazard": "the element falls back to a browser default and reads as one run-on instruction (measured: two same-colour exit links joined by a space on all ten cold-start pages)",
+      "approver": "build",
+      "planted_negative": "a close section whose .exit has no rule"
+    },
+    {
+      "code": "R30_DEAD_SCROLL",
+      "condition": "document scrollHeight exceeds the footer's bottom edge by more than 8px",
+      "hazard": "blank scroll below the page; a visually-hidden table ignored the 1px clip and grew thousands of px tall (measured: 2092px and 182px on two cold-start pages)",
+      "approver": "build",
+      "planted_negative": "an absolutely positioned 3000px table inside a hidden wrapper"
+    },
+    {
+      "code": "R31_INSTRUMENT_UNSOURCED",
+      "condition": "an instrument where at least half of its rows say the value is not recorded",
+      "hazard": "an empty artifact dressed as evidence; the cold-start agents, forbidden to invent facts, filled ledgers with 'not recorded' rows and the page still looked complete",
+      "approver": "editorial review",
+      "planted_negative": "a ledger of four rows whose evidence is 'not recorded in the brief'"
+    },
+    {
+      "code": "R32_INSTRUMENT_CONTRACT",
+      "condition": "instrument data that does not meet the contract declared in instruments.json",
+      "hazard": "an empty or meaningless graphic ships as evidence: six unlabelled states, one bar in a comparison, a console with no exit codes, a rail with no verdicts (measured: seven decision defects across ten cold-start pages)",
+      "approver": "build",
+      "planted_negative": "a compare_bars with one series, or a console with no exit code"
+    }
+  ]
+}

@@ -1,0 +1,9607 @@
+{
+ "coverage": {
+  "elements_total": 4336,
+  "sheets": [
+   {
+    "href": "https://frankenchemistry.com/assets/site-afdeb63335.css",
+    "accessible": true,
+    "rules": 304
+   },
+   {
+    "href": "https://frankenchemistry.com/assets/home-679c60aae4.css",
+    "accessible": true,
+    "rules": 775
+   },
+   {
+    "href": "https://frankenchemistry.com/assets/notebook-40d9c37a97.css",
+    "accessible": true,
+    "rules": 214
+   }
+  ],
+  "inaccessible_sheets": [],
+  "rules_declared_toplevel": 1293,
+  "rules_walked": 1358,
+  "checks": {
+   "elements": true,
+   "rules": true
+  },
+  "elements_recorded": 4336
+ },
+ "design": {
+  "style_pairs": [
+   {
+    "k": "animation-duration :: 0s",
+    "n": 4336,
+    "example": "html.js"
+   },
+   {
+    "k": "animation-timing-function :: ease",
+    "n": 4336,
+    "example": "html.js"
+   },
+   {
+    "k": "opacity :: 1",
+    "n": 4294,
+    "example": "html.js"
+   },
+   {
+    "k": "transition :: all",
+    "n": 3932,
+    "example": "html.js"
+   },
+   {
+    "k": "font-weight :: 400",
+    "n": 3013,
+    "example": "html.js"
+   },
+   {
+    "k": "text-align :: start",
+    "n": 2991,
+    "example": "html.js"
+   },
+   {
+    "k": "font-family :: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Noto Sans Math, sans-serif",
+    "n": 2526,
+    "example": "body"
+   },
+   {
+    "k": "font-family :: JetBrains Mono, ui-monospace, SF Mono, Menlo, Consolas, Noto Sans Math, monospace",
+    "n": 1769,
+    "example": "kbd"
+   },
+   {
+    "k": "text-align :: left",
+    "n": 1247,
+    "example": "li"
+   },
+   {
+    "k": "font-size :: 16px",
+    "n": 1119,
+    "example": "html.js"
+   },
+   {
+    "k": "color :: rgb(236, 238, 251)",
+    "n": 1111,
+    "example": "body"
+   },
+   {
+    "k": "outline-color :: rgb(236, 238, 251)",
+    "n": 1111,
+    "example": "body"
+   },
+   {
+    "k": "line-height :: 26.4px",
+    "n": 1050,
+    "example": "body"
+   },
+   {
+    "k": "border-color :: rgb(236, 238, 251)",
+    "n": 850,
+    "example": "body"
+   },
+   {
+    "k": "font-size :: 11.84px",
+    "n": 786,
+    "example": "pre"
+   },
+   {
+    "k": "line-height :: 18.351999px",
+    "n": 754,
+    "example": "pre"
+   },
+   {
+    "k": "color :: rgb(128, 134, 163)",
+    "n": 579,
+    "example": "span.tk-p"
+   },
+   {
+    "k": "border-color :: rgb(128, 134, 163)",
+    "n": 579,
+    "example": "span.tk-p"
+   },
+   {
+    "k": "outline-color :: rgb(128, 134, 163)",
+    "n": 579,
+    "example": "span.tk-p"
+   },
+   {
+    "k": "font-weight :: 600",
+    "n": 567,
+    "example": "a"
+   },
+   {
+    "k": "align-items :: center",
+    "n": 442,
+    "example": "div.bar"
+   },
+   {
+    "k": "border-width :: 1px",
+    "n": 426,
+    "example": "span.joint"
+   },
+   {
+    "k": "border-style :: solid",
+    "n": 408,
+    "example": "span.joint"
+   },
+   {
+    "k": "color :: rgb(255, 255, 255)",
+    "n": 398,
+    "example": "html.js"
+   },
+   {
+    "k": "outline-color :: rgb(255, 255, 255)",
+    "n": 398,
+    "example": "html.js"
+   },
+   {
+    "k": "color :: rgb(201, 205, 228)",
+    "n": 387,
+    "example": "p.pin.r"
+   },
+   {
+    "k": "outline-color :: rgb(201, 205, 228)",
+    "n": 387,
+    "example": "p.pin.r"
+   },
+   {
+    "k": "border-color :: rgb(255, 255, 255)",
+    "n": 372,
+    "example": "html.js"
+   },
+   {
+    "k": "font-weight :: 500",
+    "n": 369,
+    "example": "kbd"
+   },
+   {
+    "k": "font-size :: 12.16px",
+    "n": 352,
+    "example": "p.cx-meta"
+   },
+   {
+    "k": "color :: rgb(155, 161, 190)",
+    "n": 348,
+    "example": "a"
+   },
+   {
+    "k": "outline-color :: rgb(155, 161, 190)",
+    "n": 348,
+    "example": "a"
+   },
+   {
+    "k": "line-height :: 20.672001px",
+    "n": 333,
+    "example": "pre.toml"
+   },
+   {
+    "k": "border-color :: rgb(155, 161, 190)",
+    "n": 297,
+    "example": "a"
+   },
+   {
+    "k": "text-transform :: uppercase",
+    "n": 297,
+    "example": "em.tag.computed"
+   },
+   {
+    "k": "border-color :: rgb(201, 205, 228)",
+    "n": 280,
+    "example": "i"
+   },
+   {
+    "k": "position :: relative",
+    "n": 263,
+    "example": "span.flask"
+   },
+   {
+    "k": "font-size :: 13.76px",
+    "n": 239,
+    "example": "button"
+   },
+   {
+    "k": "color :: rgb(124, 196, 255)",
+    "n": 234,
+    "example": "span.tk-key"
+   },
+   {
+    "k": "border-color :: rgb(124, 196, 255)",
+    "n": 234,
+    "example": "span.tk-key"
+   },
+   {
+    "k": "outline-color :: rgb(124, 196, 255)",
+    "n": 234,
+    "example": "span.tk-key"
+   },
+   {
+    "k": "font-size :: 15.04px",
+    "n": 229,
+    "example": "details.rg-claims"
+   },
+   {
+    "k": "line-height :: 24.064001px",
+    "n": 224,
+    "example": "details.rg-claims"
+   },
+   {
+    "k": "font-weight :: 700",
+    "n": 205,
+    "example": "a.skip"
+   },
+   {
+    "k": "color :: rgb(129, 135, 164)",
+    "n": 180,
+    "example": "span.rc-n"
+   },
+   {
+    "k": "outline-color :: rgb(129, 135, 164)",
+    "n": 180,
+    "example": "span.rc-n"
+   },
+   {
+    "k": "border-color :: rgb(129, 135, 164)",
+    "n": 178,
+    "example": "span.rc-n"
+   },
+   {
+    "k": "font-style :: italic",
+    "n": 165,
+    "example": "i"
+   },
+   {
+    "k": "max-width :: 100%",
+    "n": 164,
+    "example": "svg"
+   },
+   {
+    "k": "font-size :: 11.52px",
+    "n": 152,
+    "example": "span.cs.refused"
+   },
+   {
+    "k": "border-color :: rgba(206, 214, 255, 0.09)",
+    "n": 136,
+    "example": "div.seg"
+   },
+   {
+    "k": "font-size :: 14.72px",
+    "n": 131,
+    "example": "p"
+   },
+   {
+    "k": "margin-top :: 8px",
+    "n": 130,
+    "example": "strong"
+   },
+   {
+    "k": "font-size :: 14.08px",
+    "n": 130,
+    "example": "div"
+   },
+   {
+    "k": "margin-bottom :: 8px",
+    "n": 125,
+    "example": "p.micro"
+   },
+   {
+    "k": "border-radius :: 1584px",
+    "n": 124,
+    "example": "p.pin.r"
+   },
+   {
+    "k": "line-height :: 24.288px",
+    "n": 116,
+    "example": "p"
+   },
+   {
+    "k": "border-color :: rgb(92, 200, 255)",
+    "n": 113,
+    "example": "span.joint"
+   },
+   {
+    "k": "border-radius :: 50%",
+    "n": 110,
+    "example": "span.joint"
+   },
+   {
+    "k": "font-size :: 15.68px",
+    "n": 109,
+    "example": "a.brand"
+   },
+   {
+    "k": "font-size :: 13.12px",
+    "n": 107,
+    "example": "a"
+   },
+   {
+    "k": "color :: rgb(168, 225, 255)",
+    "n": 103,
+    "example": "i.t-id"
+   },
+   {
+    "k": "border-color :: rgb(168, 225, 255)",
+    "n": 103,
+    "example": "i.t-id"
+   },
+   {
+    "k": "outline-color :: rgb(168, 225, 255)",
+    "n": 103,
+    "example": "i.t-id"
+   },
+   {
+    "k": "font-weight :: 800",
+    "n": 100,
+    "example": "a.brand"
+   },
+   {
+    "k": "color :: rgb(165, 232, 184)",
+    "n": 100,
+    "example": "span.tk-s"
+   },
+   {
+    "k": "border-color :: rgb(165, 232, 184)",
+    "n": 100,
+    "example": "span.tk-s"
+   },
+   {
+    "k": "outline-color :: rgb(165, 232, 184)",
+    "n": 100,
+    "example": "span.tk-s"
+   },
+   {
+    "k": "text-align :: center",
+    "n": 98,
+    "example": "button"
+   },
+   {
+    "k": "gap :: 9.6px",
+    "n": 97,
+    "example": "a.brand"
+   },
+   {
+    "k": "position :: absolute",
+    "n": 95,
+    "example": "svg"
+   },
+   {
+    "k": "color :: rgb(110, 231, 183)",
+    "n": 95,
+    "example": "em.tag.computed"
+   },
+   {
+    "k": "outline-color :: rgb(110, 231, 183)",
+    "n": 95,
+    "example": "em.tag.computed"
+   },
+   {
+    "k": "color :: rgb(92, 200, 255)",
+    "n": 95,
+    "example": "a.proof-link"
+   },
+   {
+    "k": "outline-color :: rgb(92, 200, 255)",
+    "n": 95,
+    "example": "a.proof-link"
+   },
+   {
+    "k": "transition :: border-color 0.2s, background-color 0.2s",
+    "n": 94,
+    "example": "em.tag.computed"
+   },
+   {
+    "k": "justify-content :: space-between",
+    "n": 94,
+    "example": "span"
+   },
+   {
+    "k": "font-size :: 12.8px",
+    "n": 91,
+    "example": "b"
+   },
+   {
+    "k": "font-size :: 14.4px",
+    "n": 91,
+    "example": "strong"
+   },
+   {
+    "k": "border-width :: 1px 0px 0px",
+    "n": 89,
+    "example": "ul.stats"
+   },
+   {
+    "k": "border-style :: solid none none",
+    "n": 89,
+    "example": "ul.stats"
+   },
+   {
+    "k": "border-color :: rgb(110, 231, 183)",
+    "n": 86,
+    "example": "span.joint"
+   },
+   {
+    "k": "letter-spacing :: -0.18816px",
+    "n": 84,
+    "example": "a.more"
+   },
+   {
+    "k": "line-height :: 23.232px",
+    "n": 80,
+    "example": "div"
+   },
+   {
+    "k": "color :: rgb(255, 184, 107)",
+    "n": 80,
+    "example": "span.tk-n"
+   },
+   {
+    "k": "border-color :: rgb(255, 184, 107)",
+    "n": 80,
+    "example": "span.tk-n"
+   },
+   {
+    "k": "outline-color :: rgb(255, 184, 107)",
+    "n": 80,
+    "example": "span.tk-n"
+   },
+   {
+    "k": "font-size :: 11px",
+    "n": 77,
+    "example": "p.pill"
+   },
+   {
+    "k": "line-height :: 20.639999px",
+    "n": 77,
+    "example": "figcaption.fig-foot"
+   },
+   {
+    "k": "line-height :: 19.952002px",
+    "n": 76,
+    "example": "p.refusal"
+   },
+   {
+    "k": "font-size :: 9.92px",
+    "n": 76,
+    "example": "span.rc-n"
+   },
+   {
+    "k": "border-color :: rgb(251, 191, 36)",
+    "n": 74,
+    "example": "span.joint"
+   },
+   {
+    "k": "line-height :: 15.4px",
+    "n": 73,
+    "example": "p.micro"
+   },
+   {
+    "k": "letter-spacing :: 1.87px",
+    "n": 73,
+    "example": "p.micro"
+   },
+   {
+    "k": "gap :: 7.2px",
+    "n": 73,
+    "example": "p.refusal"
+   },
+   {
+    "k": "color :: rgb(251, 191, 36)",
+    "n": 73,
+    "example": "i.t-num"
+   },
+   {
+    "k": "outline-color :: rgb(251, 191, 36)",
+    "n": 73,
+    "example": "i.t-num"
+   },
+   {
+    "k": "line-height :: 25.872px",
+    "n": 71,
+    "example": "a.brand"
+   },
+   {
+    "k": "gap :: 8px",
+    "n": 67,
+    "example": "a"
+   },
+   {
+    "k": "font-size :: 13.6px",
+    "n": 67,
+    "example": "a.btn.go"
+   },
+   {
+    "k": "font-weight :: 650",
+    "n": 67,
+    "example": "strong"
+   },
+   {
+    "k": "line-height :: 16.128px",
+    "n": 67,
+    "example": "p.kick"
+   },
+   {
+    "k": "border-width :: 0px 0px 0px 2px",
+    "n": 67,
+    "example": "p.ours"
+   },
+   {
+    "k": "border-radius :: 11.2px",
+    "n": 64,
+    "example": "pre"
+   },
+   {
+    "k": "padding-right :: 7.2px",
+    "n": 62,
+    "example": "em.tag.computed"
+   },
+   {
+    "k": "padding-left :: 7.2px",
+    "n": 62,
+    "example": "em.tag.computed"
+   },
+   {
+    "k": "line-height :: 22.440001px",
+    "n": 61,
+    "example": "a.btn.go"
+   },
+   {
+    "k": "padding-right :: 16px",
+    "n": 60,
+    "example": "a.skip"
+   },
+   {
+    "k": "letter-spacing :: 1.6128px",
+    "n": 60,
+    "example": "p.kick"
+   },
+   {
+    "k": "border-radius :: 16px",
+    "n": 59,
+    "example": "a.btn.go"
+   },
+   {
+    "k": "border-style :: none none none solid",
+    "n": 59,
+    "example": "li"
+   },
+   {
+    "k": "padding-top :: 8px",
+    "n": 58,
+    "example": "a"
+   },
+   {
+    "k": "font-size :: 8.8px",
+    "n": 57,
+    "example": "em.tag.computed"
+   },
+   {
+    "k": "line-height :: 8.8px",
+    "n": 57,
+    "example": "em.tag.computed"
+   },
+   {
+    "k": "letter-spacing :: 0.792px",
+    "n": 57,
+    "example": "em.tag.computed"
+   },
+   {
+    "k": "padding-top :: 4.16px",
+    "n": 57,
+    "example": "em.tag.computed"
+   },
+   {
+    "k": "padding-bottom :: 4.16px",
+    "n": 57,
+    "example": "em.tag.computed"
+   },
+   {
+    "k": "border-radius :: 99px",
+    "n": 57,
+    "example": "div.tallybar"
+   },
+   {
+    "k": "color :: rgb(255, 181, 159)",
+    "n": 57,
+    "example": "code"
+   },
+   {
+    "k": "border-color :: rgb(255, 181, 159)",
+    "n": 57,
+    "example": "code"
+   },
+   {
+    "k": "outline-color :: rgb(255, 181, 159)",
+    "n": 57,
+    "example": "code"
+   },
+   {
+    "k": "border-color :: rgba(206, 214, 255, 0.09) rgb(236, 238, 251) rgb(236, 238, 251)",
+    "n": 57,
+    "example": "ul.stats"
+   },
+   {
+    "k": "color :: rgb(255, 143, 163)",
+    "n": 56,
+    "example": "span.tk-b"
+   },
+   {
+    "k": "border-color :: rgb(255, 143, 163)",
+    "n": 56,
+    "example": "span.tk-b"
+   },
+   {
+    "k": "outline-color :: rgb(255, 143, 163)",
+    "n": 56,
+    "example": "span.tk-b"
+   },
+   {
+    "k": "padding-bottom :: 8px",
+    "n": 54,
+    "example": "a"
+   },
+   {
+    "k": "font-size :: 15.2px",
+    "n": 54,
+    "example": "a.btn.go"
+   },
+   {
+    "k": "line-height :: 20.880001px",
+    "n": 54,
+    "example": "p.was"
+   },
+   {
+    "k": "transition :: opacity 0.3s, box-shadow 0.3s",
+    "n": 53,
+    "example": "span.joint"
+   },
+   {
+    "k": "border-color :: rgba(206, 214, 255, 0.17)",
+    "n": 53,
+    "example": "a.find"
+   },
+   {
+    "k": "border-radius :: 4px",
+    "n": 52,
+    "example": "span.tk"
+   },
+   {
+    "k": "padding-left :: 12px",
+    "n": 51,
+    "example": "button.toggle"
+   },
+   {
+    "k": "gap :: 12.8px",
+    "n": 51,
+    "example": "div.receipts-head"
+   },
+   {
+    "k": "line-height :: 21.647999px",
+    "n": 50,
+    "example": "a"
+   },
+   {
+    "k": "background-color :: rgba(255, 255, 255, 0.02)",
+    "n": 50,
+    "example": "a"
+   },
+   {
+    "k": "line-height :: 19.712px",
+    "n": 48,
+    "example": "p"
+   },
+   {
+    "k": "gap :: 16px",
+    "n": 46,
+    "example": "span"
+   },
+   {
+    "k": "align-items :: baseline",
+    "n": 46,
+    "example": "span"
+   },
+   {
+    "k": "padding-right :: 12px",
+    "n": 46,
+    "example": "li"
+   },
+   {
+    "k": "color :: color(srgb 0.603686 0.866275 1)",
+    "n": 45,
+    "example": "a.more"
+   },
+   {
+    "k": "border-color :: color(srgb 0.603686 0.866275 1)",
+    "n": 45,
+    "example": "a.more"
+   },
+   {
+    "k": "outline-color :: color(srgb 0.603686 0.866275 1)",
+    "n": 45,
+    "example": "a.more"
+   },
+   {
+    "k": "line-height :: 9.92px",
+    "n": 44,
+    "example": "span.rc-n"
+   },
+   {
+    "k": "border-color :: rgb(196, 167, 255)",
+    "n": 43,
+    "example": "span.joint"
+   },
+   {
+    "k": "padding-left :: 14.4px",
+    "n": 43,
+    "example": "a.btn.go"
+   },
+   {
+    "k": "margin-top :: 16px",
+    "n": 43,
+    "example": "p.lede"
+   },
+   {
+    "k": "font-family :: -webkit-standard",
+    "n": 41,
+    "example": "html.js"
+   },
+   {
+    "k": "border-radius :: 12.8px",
+    "n": 41,
+    "example": "a.skip"
+   },
+   {
+    "k": "line-height :: 25.08px",
+    "n": 41,
+    "example": "a.btn.go"
+   },
+   {
+    "k": "line-height :: 22.704px",
+    "n": 41,
+    "example": "button"
+   },
+   {
+    "k": "color :: rgb(196, 167, 255)",
+    "n": 41,
+    "example": "span.gl-ico"
+   },
+   {
+    "k": "outline-color :: rgb(196, 167, 255)",
+    "n": 41,
+    "example": "span.gl-ico"
+   },
+   {
+    "k": "gap :: 6.4px",
+    "n": 40,
+    "example": "span.cs.refused"
+   },
+   {
+    "k": "font-size :: 14.88px",
+    "n": 40,
+    "example": "p.cut-try"
+   },
+   {
+    "k": "line-height :: 20.832001px",
+    "n": 40,
+    "example": "p.cut-try"
+   },
+   {
+    "k": "padding-right :: 14.4px",
+    "n": 39,
+    "example": "a.btn.go"
+   },
+   {
+    "k": "font-size :: 12.48px",
+    "n": 39,
+    "example": "p.tallykeys"
+   },
+   {
+    "k": "padding-right :: 33.599998px",
+    "n": 39,
+    "example": "header.fig-head"
+   },
+   {
+    "k": "padding-left :: 33.599998px",
+    "n": 39,
+    "example": "header.fig-head"
+   },
+   {
+    "k": "max-width :: 25.6px",
+    "n": 39,
+    "example": "i.s0"
+   },
+   {
+    "k": "border-style :: dashed",
+    "n": 38,
+    "example": "button.tag.refuses"
+   },
+   {
+    "k": "padding-right :: 6.4px",
+    "n": 37,
+    "example": "kbd"
+   },
+   {
+    "k": "padding-left :: 6.4px",
+    "n": 37,
+    "example": "kbd"
+   },
+   {
+    "k": "text-decoration-line :: underline",
+    "n": 37,
+    "example": "a.proof-link"
+   },
+   {
+    "k": "gap :: 11.2px",
+    "n": 37,
+    "example": "div.console-place"
+   },
+   {
+    "k": "gap :: 5.6px",
+    "n": 37,
+    "example": "li"
+   },
+   {
+    "k": "font-size :: 13.44px",
+    "n": 37,
+    "example": "p.cx-kind"
+   },
+   {
+    "k": "line-height :: 16.704px",
+    "n": 36,
+    "example": "code"
+   },
+   {
+    "k": "line-height :: 15.744px",
+    "n": 36,
+    "example": "li"
+   },
+   {
+    "k": "border-radius :: 2px",
+    "n": 36,
+    "example": "i.c-alone"
+   },
+   {
+    "k": "gap :: 4px",
+    "n": 36,
+    "example": "div.gpc-read"
+   },
+   {
+    "k": "padding-top :: 9.6px",
+    "n": 35,
+    "example": "a.skip"
+   },
+   {
+    "k": "padding-right :: 32px",
+    "n": 35,
+    "example": "div.bar"
+   },
+   {
+    "k": "padding-left :: 32px",
+    "n": 35,
+    "example": "div.bar"
+   },
+   {
+    "k": "max-width :: 1408px",
+    "n": 35,
+    "example": "div.bar"
+   },
+   {
+    "k": "padding-bottom :: 9.6px",
+    "n": 34,
+    "example": "a.skip"
+   },
+   {
+    "k": "padding-left :: 16px",
+    "n": 33,
+    "example": "a.skip"
+   },
+   {
+    "k": "padding-left :: 15.2px",
+    "n": 33,
+    "example": "p.pill"
+   },
+   {
+    "k": "margin-top :: 10.390625px",
+    "n": 33,
+    "example": "a.proof-link"
+   },
+   {
+    "k": "color :: rgb(4, 17, 27)",
+    "n": 32,
+    "example": "a.skip"
+   },
+   {
+    "k": "outline-color :: rgb(4, 17, 27)",
+    "n": 32,
+    "example": "a.skip"
+   },
+   {
+    "k": "padding-top :: 4px",
+    "n": 32,
+    "example": "div.seg"
+   },
+   {
+    "k": "padding-bottom :: 4px",
+    "n": 32,
+    "example": "div.seg"
+   },
+   {
+    "k": "border-radius :: 14.4px",
+    "n": 32,
+    "example": "input"
+   },
+   {
+    "k": "margin-top :: 3.1875px",
+    "n": 32,
+    "example": "p"
+   },
+   {
+    "k": "font-size :: 46.41px",
+    "n": 32,
+    "example": "h3.d3"
+   },
+   {
+    "k": "line-height :: 47.802299px",
+    "n": 32,
+    "example": "h3.d3"
+   },
+   {
+    "k": "letter-spacing :: -1.8564px",
+    "n": 32,
+    "example": "h3.d3"
+   },
+   {
+    "k": "background-color :: rgba(0, 0, 0, 0.2)",
+    "n": 32,
+    "example": "button.verified"
+   },
+   {
+    "k": "line-height :: 12.896px",
+    "n": 32,
+    "example": "p.rg-state"
+   },
+   {
+    "k": "letter-spacing :: 0.992px",
+    "n": 32,
+    "example": "p.rg-state"
+   },
+   {
+    "k": "padding-right :: 15.2px",
+    "n": 31,
+    "example": "p.pill"
+   },
+   {
+    "k": "transition :: transform 0.35s cubic-bezier(0.19, 1, 0.22, 1)",
+    "n": 31,
+    "example": "svg"
+   },
+   {
+    "k": "background-color :: rgba(255, 255, 255, 0.05)",
+    "n": 31,
+    "example": "span.lg.l"
+   },
+   {
+    "k": "padding-top :: 16px",
+    "n": 30,
+    "example": "div.console"
+   },
+   {
+    "k": "line-height :: 17.888px",
+    "n": 30,
+    "example": "output"
+   },
+   {
+    "k": "margin-bottom :: 19.1875px",
+    "n": 30,
+    "example": "p.kick"
+   },
+   {
+    "k": "padding-top :: 12px",
+    "n": 30,
+    "example": "p.was"
+   },
+   {
+    "k": "line-height :: 25.088001px",
+    "n": 30,
+    "example": "a.more"
+   },
+   {
+    "k": "letter-spacing :: -0.136px",
+    "n": 29,
+    "example": "a.btn.go"
+   },
+   {
+    "k": "line-height :: 20.591999px",
+    "n": 29,
+    "example": "p.tallykeys"
+   },
+   {
+    "k": "padding-bottom :: 3.84px",
+    "n": 29,
+    "example": "span.cs.refused"
+   },
+   {
+    "k": "font-size :: 16.799999px",
+    "n": 29,
+    "example": "b"
+   },
+   {
+    "k": "color :: rgb(217, 222, 243)",
+    "n": 29,
+    "example": "pre.toml"
+   },
+   {
+    "k": "outline-color :: rgb(217, 222, 243)",
+    "n": 29,
+    "example": "pre.toml"
+   },
+   {
+    "k": "font-size :: 10.88px",
+    "n": 28,
+    "example": "kbd"
+   },
+   {
+    "k": "letter-spacing :: -0.152px",
+    "n": 28,
+    "example": "a.btn.go"
+   },
+   {
+    "k": "padding-top :: 3.52px",
+    "n": 28,
+    "example": "span.cs.refused"
+   },
+   {
+    "k": "font-size :: 76.440002px",
+    "n": 28,
+    "example": "h2.d2"
+   },
+   {
+    "k": "line-height :: 74.146805px",
+    "n": 28,
+    "example": "h2.d2"
+   },
+   {
+    "k": "letter-spacing :: -3.59268px",
+    "n": 28,
+    "example": "h2.d2"
+   },
+   {
+    "k": "transition :: color 0.2s",
+    "n": 28,
+    "example": "a.more"
+   },
+   {
+    "k": "gap :: 14.4px",
+    "n": 28,
+    "example": "header"
+   },
+   {
+    "k": "padding-right :: 13.6px",
+    "n": 28,
+    "example": "p.was"
+   },
+   {
+    "k": "background-color :: rgba(255, 255, 255, 0.03)",
+    "n": 27,
+    "example": "kbd"
+   },
+   {
+    "k": "padding-top :: 15.2px",
+    "n": 27,
+    "example": "figcaption.fig-foot"
+   },
+   {
+    "k": "border-color :: rgb(217, 222, 243) rgb(217, 222, 243) rgb(217, 222, 243) rgba(0, 0, 0, 0)",
+    "n": 27,
+    "example": "span.ln"
+   },
+   {
+    "k": "padding-left :: 70.655998px",
+    "n": 27,
+    "example": "span.ln"
+   },
+   {
+    "k": "gap :: 8.8px",
+    "n": 26,
+    "example": "a.find"
+   },
+   {
+    "k": "padding-top :: 30.4px",
+    "n": 26,
+    "example": "header.fig-head"
+   },
+   {
+    "k": "background-color :: rgba(206, 214, 255, 0.06)",
+    "n": 26,
+    "example": "span.tk"
+   },
+   {
+    "k": "border-radius :: 17.6px",
+    "n": 26,
+    "example": "div.mol-view"
+   },
+   {
+    "k": "padding-right :: 11.2px",
+    "n": 25,
+    "example": "a"
+   },
+   {
+    "k": "padding-bottom :: 17.6px",
+    "n": 25,
+    "example": "div.console"
+   },
+   {
+    "k": "letter-spacing :: -0.328px",
+    "n": 25,
+    "example": "p.bal-eq"
+   },
+   {
+    "k": "padding-left :: 11.2px",
+    "n": 24,
+    "example": "a"
+   },
+   {
+    "k": "border-color :: rgb(240, 171, 252)",
+    "n": 24,
+    "example": "span.joint"
+   },
+   {
+    "k": "padding-right :: 20.799999px",
+    "n": 24,
+    "example": "a.btn.go"
+   },
+   {
+    "k": "padding-left :: 13.6px",
+    "n": 24,
+    "example": "p.was"
+   },
+   {
+    "k": "transition :: width 1.1s cubic-bezier(0.19, 1, 0.22, 1)",
+    "n": 24,
+    "example": "i"
+   },
+   {
+    "k": "justify-content :: center",
+    "n": 23,
+    "example": "nav.chapters"
+   },
+   {
+    "k": "border-color :: rgb(190, 242, 100)",
+    "n": 23,
+    "example": "span.joint"
+   },
+   {
+    "k": "padding-left :: 20.799999px",
+    "n": 23,
+    "example": "a.btn.go"
+   },
+   {
+    "k": "background-color :: rgb(251, 191, 36)",
+    "n": 23,
+    "example": "i"
+   },
+   {
+    "k": "font-size :: 11.2px",
+    "n": 23,
+    "example": "small"
+   },
+   {
+    "k": "margin-top :: 4px",
+    "n": 23,
+    "example": "b"
+   },
+   {
+    "k": "padding-bottom :: 8.8px",
+    "n": 23,
+    "example": "li.first"
+   },
+   {
+    "k": "border-color :: rgb(4, 17, 27)",
+    "n": 22,
+    "example": "a.skip"
+   },
+   {
+    "k": "opacity :: 0.55",
+    "n": 22,
+    "example": "span.joint"
+   },
+   {
+    "k": "font-size :: 12px",
+    "n": 22,
+    "example": "p.pin.r"
+   },
+   {
+    "k": "padding-right :: 9.92px",
+    "n": 22,
+    "example": "span.cs.refused"
+   },
+   {
+    "k": "padding-left :: 9.92px",
+    "n": 22,
+    "example": "span.cs.refused"
+   },
+   {
+    "k": "border-radius :: 9.6px",
+    "n": 22,
+    "example": "span.gl-ico"
+   },
+   {
+    "k": "color :: rgb(240, 171, 252)",
+    "n": 22,
+    "example": "span.gl-ico"
+   },
+   {
+    "k": "outline-color :: rgb(240, 171, 252)",
+    "n": 22,
+    "example": "span.gl-ico"
+   },
+   {
+    "k": "margin-bottom :: 14.390625px",
+    "n": 22,
+    "example": "p.kick.small"
+   },
+   {
+    "k": "line-height :: 21.120001px",
+    "n": 22,
+    "example": "ul.ch-key"
+   },
+   {
+    "k": "transition :: background-color 0.25s, border-color 0.25s, transform 0.35s cubic-bezier(0.19, 1, 0.22, 1), box-shadow 0.35s",
+    "n": 21,
+    "example": "a.btn.go"
+   },
+   {
+    "k": "max-width :: 736px",
+    "n": 21,
+    "example": "p.lede"
+   },
+   {
+    "k": "line-height :: 18.560001px",
+    "n": 21,
+    "example": "span"
+   },
+   {
+    "k": "color :: rgb(190, 242, 100)",
+    "n": 21,
+    "example": "em.g"
+   },
+   {
+    "k": "outline-color :: rgb(190, 242, 100)",
+    "n": 21,
+    "example": "em.g"
+   },
+   {
+    "k": "padding-bottom :: 13.6px",
+    "n": 21,
+    "example": "a"
+   },
+   {
+    "k": "gap :: 12px",
+    "n": 20,
+    "example": "div.bar"
+   },
+   {
+    "k": "border-color :: rgb(255, 143, 112)",
+    "n": 20,
+    "example": "span.joint"
+   },
+   {
+    "k": "padding-top :: 10.4px",
+    "n": 20,
+    "example": "a.btn.go"
+   },
+   {
+    "k": "align-items :: end",
+    "n": 20,
+    "example": "div.sec-head.wide"
+   },
+   {
+    "k": "padding-top :: 6.72px",
+    "n": 20,
+    "example": "div"
+   },
+   {
+    "k": "padding-bottom :: 6.72px",
+    "n": 20,
+    "example": "div"
+   },
+   {
+    "k": "padding-right :: 16.799999px",
+    "n": 20,
+    "example": "a"
+   }
+  ],
+  "style_pairs_distinct": 1074,
+  "colors": [
+   {
+    "k": "rgb(255, 255, 255)",
+    "n": {
+     "v": "rgb(255, 255, 255)",
+     "n": 1175,
+     "example": "html.js"
+    }
+   },
+   {
+    "k": "rgb(5, 5, 11)",
+    "n": {
+     "v": "rgb(5, 5, 11)",
+     "n": 15,
+     "example": "html.js"
+    }
+   },
+   {
+    "k": "rgb(236, 238, 251)",
+    "n": {
+     "v": "rgb(236, 238, 251)",
+     "n": 3072,
+     "example": "body"
+    }
+   },
+   {
+    "k": "rgb(4, 17, 27)",
+    "n": {
+     "v": "rgb(4, 17, 27)",
+     "n": 86,
+     "example": "a.skip"
+    }
+   },
+   {
+    "k": "rgb(92, 200, 255)",
+    "n": {
+     "v": "rgb(92, 200, 255)",
+     "n": 308,
+     "example": "a.skip"
+    }
+   },
+   {
+    "k": "rgb(236, 238, 251) rgb(236, 238, 251) rgba(0, 0, 0, 0)",
+    "n": {
+     "v": "rgb(236, 238, 251) rgb(236, 238, 251) rgba(0, 0, 0, 0)",
+     "n": 1,
+     "example": "header.top"
+    }
+   },
+   {
+    "k": "rgb(155, 161, 190)",
+    "n": {
+     "v": "rgb(155, 161, 190)",
+     "n": 994,
+     "example": "a"
+    }
+   },
+   {
+    "k": "rgb(251, 191, 36)",
+    "n": {
+     "v": "rgb(251, 191, 36)",
+     "n": 243,
+     "example": "span.joint"
+    }
+   },
+   {
+    "k": "rgb(190, 242, 100)",
+    "n": {
+     "v": "rgb(190, 242, 100)",
+     "n": 66,
+     "example": "span.joint"
+    }
+   },
+   {
+    "k": "rgb(110, 231, 183)",
+    "n": {
+     "v": "rgb(110, 231, 183)",
+     "n": 291,
+     "example": "span.joint"
+    }
+   },
+   {
+    "k": "rgb(255, 143, 112)",
+    "n": {
+     "v": "rgb(255, 143, 112)",
+     "n": 62,
+     "example": "span.joint"
+    }
+   },
+   {
+    "k": "rgb(196, 167, 255)",
+    "n": {
+     "v": "rgb(196, 167, 255)",
+     "n": 131,
+     "example": "span.joint"
+    }
+   },
+   {
+    "k": "rgb(45, 212, 191)",
+    "n": {
+     "v": "rgb(45, 212, 191)",
+     "n": 10,
+     "example": "span.joint"
+    }
+   },
+   {
+    "k": "rgb(240, 171, 252)",
+    "n": {
+     "v": "rgb(240, 171, 252)",
+     "n": 68,
+     "example": "span.joint"
+    }
+   },
+   {
+    "k": "rgba(255, 255, 255, 0.024)",
+    "n": {
+     "v": "rgba(255, 255, 255, 0.024)",
+     "n": 7,
+     "example": "a.find"
+    }
+   },
+   {
+    "k": "rgba(206, 214, 255, 0.17)",
+    "n": {
+     "v": "rgba(206, 214, 255, 0.17)",
+     "n": 53,
+     "example": "a.find"
+    }
+   },
+   {
+    "k": "rgba(255, 255, 255, 0.03)",
+    "n": {
+     "v": "rgba(255, 255, 255, 0.03)",
+     "n": 27,
+     "example": "kbd"
+    }
+   },
+   {
+    "k": "rgb(53, 174, 240)",
+    "n": {
+     "v": "rgb(53, 174, 240)",
+     "n": 20,
+     "example": "a.btn.go"
+    }
+   },
+   {
+    "k": "rgb(201, 205, 228)",
+    "n": {
+     "v": "rgb(201, 205, 228)",
+     "n": 1054,
+     "example": "p.pin.r"
+    }
+   },
+   {
+    "k": "rgba(8, 9, 18, 0.86)",
+    "n": {
+     "v": "rgba(8, 9, 18, 0.86)",
+     "n": 6,
+     "example": "p.pin.r"
+    }
+   },
+   {
+    "k": "rgba(251, 191, 36, 0.4)",
+    "n": {
+     "v": "rgba(251, 191, 36, 0.4)",
+     "n": 1,
+     "example": "p.pin.r"
+    }
+   },
+   {
+    "k": "rgb(255, 209, 102)",
+    "n": {
+     "v": "rgb(255, 209, 102)",
+     "n": 6,
+     "example": "b"
+    }
+   },
+   {
+    "k": "rgba(110, 231, 183, 0.45)",
+    "n": {
+     "v": "rgba(110, 231, 183, 0.45)",
+     "n": 4,
+     "example": "em.tag.computed"
+    }
+   },
+   {
+    "k": "rgba(206, 214, 255, 0.16)",
+    "n": {
+     "v": "rgba(206, 214, 255, 0.16)",
+     "n": 10,
+     "example": "p.pin.r"
+    }
+   },
+   {
+    "k": "rgb(168, 225, 255)",
+    "n": {
+     "v": "rgb(168, 225, 255)",
+     "n": 312,
+     "example": "i"
+    }
+   },
+   {
+    "k": "rgb(159, 176, 224)",
+    "n": {
+     "v": "rgb(159, 176, 224)",
+     "n": 4,
+     "example": "em.tag.input"
+    }
+   },
+   {
+    "k": "rgba(159, 176, 224, 0.4)",
+    "n": {
+     "v": "rgba(159, 176, 224, 0.4)",
+     "n": 2,
+     "example": "em.tag.input"
+    }
+   },
+   {
+    "k": "rgba(12, 14, 26, 0.72)",
+    "n": {
+     "v": "rgba(12, 14, 26, 0.72)",
+     "n": 1,
+     "example": "p.pill"
+    }
+   },
+   {
+    "k": "rgba(92, 200, 255, 0.24)",
+    "n": {
+     "v": "rgba(92, 200, 255, 0.24)",
+     "n": 1,
+     "example": "p.pill"
+    }
+   },
+   {
+    "k": "rgb(129, 135, 164)",
+    "n": {
+     "v": "rgb(129, 135, 164)",
+     "n": 540,
+     "example": "i"
+    }
+   },
+   {
+    "k": "rgba(0, 0, 0, 0.28)",
+    "n": {
+     "v": "rgba(0, 0, 0, 0.28)",
+     "n": 15,
+     "example": "div.seg"
+    }
+   },
+   {
+    "k": "rgba(206, 214, 255, 0.09)",
+    "n": {
+     "v": "rgba(206, 214, 255, 0.09)",
+     "n": 136,
+     "example": "div.seg"
+    }
+   },
+   {
+    "k": "color(srgb 0.360784 0.784314 1 / 0.17)",
+    "n": {
+     "v": "color(srgb 0.360784 0.784314 1 / 0.17)",
+     "n": 1,
+     "example": "button"
+    }
+   },
+   {
+    "k": "rgb(183, 162, 251)",
+    "n": {
+     "v": "rgb(183, 162, 251)",
+     "n": 1,
+     "example": "i"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.692549 0.607451)",
+    "n": {
+     "v": "color(srgb 1 0.692549 0.607451)",
+     "n": 24,
+     "example": "span.cs.refused"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.560784 0.439216 / 0.11)",
+    "n": {
+     "v": "color(srgb 1 0.560784 0.439216 / 0.11)",
+     "n": 3,
+     "example": "span.cs.refused"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.560784 0.439216 / 0.42)",
+    "n": {
+     "v": "color(srgb 1 0.560784 0.439216 / 0.42)",
+     "n": 3,
+     "example": "span.cs.refused"
+    }
+   },
+   {
+    "k": "rgb(255, 181, 159)",
+    "n": {
+     "v": "rgb(255, 181, 159)",
+     "n": 171,
+     "example": "code"
+    }
+   },
+   {
+    "k": "color(srgb 0.640392 0.838039 1)",
+    "n": {
+     "v": "color(srgb 0.640392 0.838039 1)",
+     "n": 12,
+     "example": "span.cs.computed"
+    }
+   },
+   {
+    "k": "color(srgb 0.486275 0.768628 1 / 0.11)",
+    "n": {
+     "v": "color(srgb 0.486275 0.768628 1 / 0.11)",
+     "n": 6,
+     "example": "span.cs.computed"
+    }
+   },
+   {
+    "k": "color(srgb 0.486275 0.768627 1 / 0.42)",
+    "n": {
+     "v": "color(srgb 0.486275 0.768627 1 / 0.42)",
+     "n": 6,
+     "example": "span.cs.computed"
+    }
+   },
+   {
+    "k": "rgba(9, 10, 20, 0.82)",
+    "n": {
+     "v": "rgba(9, 10, 20, 0.82)",
+     "n": 4,
+     "example": "li"
+    }
+   },
+   {
+    "k": "rgb(141, 147, 173)",
+    "n": {
+     "v": "rgb(141, 147, 173)",
+     "n": 45,
+     "example": "i.t-op"
+    }
+   },
+   {
+    "k": "rgba(206, 214, 255, 0.09) rgb(236, 238, 251) rgb(236, 238, 251)",
+    "n": {
+     "v": "rgba(206, 214, 255, 0.09) rgb(236, 238, 251) rgb(236, 238, 251)",
+     "n": 57,
+     "example": "ul.stats"
+    }
+   },
+   {
+    "k": "rgb(236, 238, 251) rgb(236, 238, 251) rgb(236, 238, 251) rgba(206, 214, 255, 0.09)",
+    "n": {
+     "v": "rgb(236, 238, 251) rgb(236, 238, 251) rgb(236, 238, 251) rgba(206, 214, 255, 0.09)",
+     "n": 5,
+     "example": "li"
+    }
+   },
+   {
+    "k": "rgba(10, 10, 18, 0.86)",
+    "n": {
+     "v": "rgba(10, 10, 18, 0.86)",
+     "n": 13,
+     "example": "figure.fig.cx-fig"
+    }
+   },
+   {
+    "k": "color(srgb 0.648431 0.881373 1)",
+    "n": {
+     "v": "color(srgb 0.648431 0.881373 1)",
+     "n": 10,
+     "example": "span.tagged.engine"
+    }
+   },
+   {
+    "k": "color(srgb 0.360784 0.784314 1 / 0.08)",
+    "n": {
+     "v": "color(srgb 0.360784 0.784314 1 / 0.08)",
+     "n": 6,
+     "example": "span.tagged.engine"
+    }
+   },
+   {
+    "k": "color(srgb 0.360784 0.784314 1 / 0.3)",
+    "n": {
+     "v": "color(srgb 0.360784 0.784314 1 / 0.3)",
+     "n": 7,
+     "example": "span.tagged.engine"
+    }
+   },
+   {
+    "k": "rgba(0, 0, 0, 0.4)",
+    "n": {
+     "v": "rgba(0, 0, 0, 0.4)",
+     "n": 3,
+     "example": "input"
+    }
+   },
+   {
+    "k": "rgba(0, 0, 0, 0.26)",
+    "n": {
+     "v": "rgba(0, 0, 0, 0.26)",
+     "n": 7,
+     "example": "div.cx-card"
+    }
+   },
+   {
+    "k": "color(srgb 0.601961 0.934118 0.802353)",
+    "n": {
+     "v": "color(srgb 0.601961 0.934118 0.802353)",
+     "n": 18,
+     "example": "span.cs.verified"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.11)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.11)",
+     "n": 9,
+     "example": "span.cs.verified"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.42)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.42)",
+     "n": 9,
+     "example": "span.cs.verified"
+    }
+   },
+   {
+    "k": "rgb(128, 134, 163)",
+    "n": {
+     "v": "rgb(128, 134, 163)",
+     "n": 1737,
+     "example": "span.tk-p"
+    }
+   },
+   {
+    "k": "rgb(124, 196, 255)",
+    "n": {
+     "v": "rgb(124, 196, 255)",
+     "n": 716,
+     "example": "span.tk-key"
+    }
+   },
+   {
+    "k": "rgb(165, 232, 184)",
+    "n": {
+     "v": "rgb(165, 232, 184)",
+     "n": 300,
+     "example": "span.tk-s"
+    }
+   },
+   {
+    "k": "rgb(255, 143, 163)",
+    "n": {
+     "v": "rgb(255, 143, 163)",
+     "n": 168,
+     "example": "span.tk-b"
+    }
+   },
+   {
+    "k": "rgb(255, 184, 107)",
+    "n": {
+     "v": "rgb(255, 184, 107)",
+     "n": 240,
+     "example": "span.tk-n"
+    }
+   },
+   {
+    "k": "rgba(206, 214, 255, 0.09) rgb(155, 161, 190) rgb(155, 161, 190)",
+    "n": {
+     "v": "rgba(206, 214, 255, 0.09) rgb(155, 161, 190) rgb(155, 161, 190)",
+     "n": 13,
+     "example": "figcaption.fig-foot"
+    }
+   },
+   {
+    "k": "color(srgb 0.603686 0.866275 1)",
+    "n": {
+     "v": "color(srgb 0.603686 0.866275 1)",
+     "n": 135,
+     "example": "a.more"
+    }
+   },
+   {
+    "k": "rgba(255, 255, 255, 0.02)",
+    "n": {
+     "v": "rgba(255, 255, 255, 0.02)",
+     "n": 50,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.360784 0.784314 1 / 0.16)",
+    "n": {
+     "v": "color(srgb 0.360784 0.784314 1 / 0.16)",
+     "n": 4,
+     "example": "span.gl-ico"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.4)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.4)",
+     "n": 11,
+     "example": "span.gl-live"
+    }
+   },
+   {
+    "k": "color(srgb 0.984314 0.74902 0.141176 / 0.16)",
+    "n": {
+     "v": "color(srgb 0.984314 0.74902 0.141176 / 0.16)",
+     "n": 4,
+     "example": "span.gl-ico"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.16)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.16)",
+     "n": 4,
+     "example": "span.gl-ico"
+    }
+   },
+   {
+    "k": "color(srgb 0.768627 0.654902 1 / 0.16)",
+    "n": {
+     "v": "color(srgb 0.768627 0.654902 1 / 0.16)",
+     "n": 3,
+     "example": "span.gl-ico"
+    }
+   },
+   {
+    "k": "color(srgb 0.941176 0.670588 0.988235 / 0.16)",
+    "n": {
+     "v": "color(srgb 0.941176 0.670588 0.988235 / 0.16)",
+     "n": 1,
+     "example": "span.gl-ico"
+    }
+   },
+   {
+    "k": "color(srgb 0.984314 0.74902 0.141176 / 0.18)",
+    "n": {
+     "v": "color(srgb 0.984314 0.74902 0.141176 / 0.18)",
+     "n": 1,
+     "example": "span.aud-ico"
+    }
+   },
+   {
+    "k": "rgba(255, 143, 112, 0.05)",
+    "n": {
+     "v": "rgba(255, 143, 112, 0.05)",
+     "n": 4,
+     "example": "p.was"
+    }
+   },
+   {
+    "k": "rgba(255, 143, 112, 0.35)",
+    "n": {
+     "v": "rgba(255, 143, 112, 0.35)",
+     "n": 4,
+     "example": "p.was"
+    }
+   },
+   {
+    "k": "color(srgb 0.984314 0.74902 0.141176 / 0.08)",
+    "n": {
+     "v": "color(srgb 0.984314 0.74902 0.141176 / 0.08)",
+     "n": 1,
+     "example": "p.now"
+    }
+   },
+   {
+    "k": "color(srgb 0.984314 0.74902 0.141176 / 0.4)",
+    "n": {
+     "v": "color(srgb 0.984314 0.74902 0.141176 / 0.4)",
+     "n": 1,
+     "example": "p.now"
+    }
+   },
+   {
+    "k": "rgba(206, 214, 255, 0.09) rgb(201, 205, 228) rgb(201, 205, 228)",
+    "n": {
+     "v": "rgba(206, 214, 255, 0.09) rgb(201, 205, 228) rgb(201, 205, 228)",
+     "n": 17,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.360784 0.784314 1 / 0.18)",
+    "n": {
+     "v": "color(srgb 0.360784 0.784314 1 / 0.18)",
+     "n": 1,
+     "example": "span.aud-ico"
+    }
+   },
+   {
+    "k": "color(srgb 0.360784 0.784314 1 / 0.4)",
+    "n": {
+     "v": "color(srgb 0.360784 0.784314 1 / 0.4)",
+     "n": 1,
+     "example": "p.now"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.18)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.18)",
+     "n": 1,
+     "example": "span.aud-ico"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.08)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.08)",
+     "n": 5,
+     "example": "p.now"
+    }
+   },
+   {
+    "k": "color(srgb 0.768627 0.654902 1 / 0.18)",
+    "n": {
+     "v": "color(srgb 0.768627 0.654902 1 / 0.18)",
+     "n": 1,
+     "example": "span.aud-ico"
+    }
+   },
+   {
+    "k": "color(srgb 0.768627 0.654902 1 / 0.08)",
+    "n": {
+     "v": "color(srgb 0.768627 0.654902 1 / 0.08)",
+     "n": 2,
+     "example": "p.now"
+    }
+   },
+   {
+    "k": "color(srgb 0.768627 0.654902 1 / 0.4)",
+    "n": {
+     "v": "color(srgb 0.768627 0.654902 1 / 0.4)",
+     "n": 1,
+     "example": "p.now"
+    }
+   },
+   {
+    "k": "color(srgb 0.995294 0.924706 0.742353)",
+    "n": {
+     "v": "color(srgb 0.995294 0.924706 0.742353)",
+     "n": 2,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.984314 0.74902 0.141176 / 0.26)",
+    "n": {
+     "v": "color(srgb 0.984314 0.74902 0.141176 / 0.26)",
+     "n": 1,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.990274 0.844392 0.467529)",
+    "n": {
+     "v": "color(srgb 0.990274 0.844392 0.467529)",
+     "n": 9,
+     "example": "a.more"
+    }
+   },
+   {
+    "k": "rgba(8, 9, 18, 0.7)",
+    "n": {
+     "v": "rgba(8, 9, 18, 0.7)",
+     "n": 4,
+     "example": "article.loss"
+    }
+   },
+   {
+    "k": "rgba(110, 231, 183, 0.05)",
+    "n": {
+     "v": "rgba(110, 231, 183, 0.05)",
+     "n": 4,
+     "example": "p.ours"
+    }
+   },
+   {
+    "k": "rgb(201, 205, 228) rgb(201, 205, 228) rgb(201, 205, 228) rgb(92, 200, 255)",
+    "n": {
+     "v": "rgb(201, 205, 228) rgb(201, 205, 228) rgb(201, 205, 228) rgb(92, 200, 255)",
+     "n": 6,
+     "example": "p.ours"
+    }
+   },
+   {
+    "k": "rgba(255, 143, 112, 0.1)",
+    "n": {
+     "v": "rgba(255, 143, 112, 0.1)",
+     "n": 16,
+     "example": "code.rc"
+    }
+   },
+   {
+    "k": "rgba(206, 214, 255, 0.06)",
+    "n": {
+     "v": "rgba(206, 214, 255, 0.06)",
+     "n": 26,
+     "example": "span.tk"
+    }
+   },
+   {
+    "k": "rgba(5, 5, 11, 0.8)",
+    "n": {
+     "v": "rgba(5, 5, 11, 0.8)",
+     "n": 48,
+     "example": "i.full"
+    }
+   },
+   {
+    "k": "rgb(236, 238, 251) rgb(236, 238, 251) rgba(206, 214, 255, 0.17) rgba(206, 214, 255, 0.17)",
+    "n": {
+     "v": "rgb(236, 238, 251) rgb(236, 238, 251) rgba(206, 214, 255, 0.17) rgba(206, 214, 255, 0.17)",
+     "n": 1,
+     "example": "div.xy-plot"
+    }
+   },
+   {
+    "k": "rgb(236, 238, 251) rgb(236, 238, 251) rgb(236, 238, 251) rgba(206, 214, 255, 0.17)",
+    "n": {
+     "v": "rgb(236, 238, 251) rgb(236, 238, 251) rgb(236, 238, 251) rgba(206, 214, 255, 0.17)",
+     "n": 5,
+     "example": "span.gx"
+    }
+   },
+   {
+    "k": "color(srgb 0.808235 0.935294 1)",
+    "n": {
+     "v": "color(srgb 0.808235 0.935294 1)",
+     "n": 8,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.360784 0.784314 1 / 0.26)",
+    "n": {
+     "v": "color(srgb 0.360784 0.784314 1 / 0.26)",
+     "n": 4,
+     "example": "a"
+    }
+   },
+   {
+    "k": "rgba(0, 0, 0, 0.35)",
+    "n": {
+     "v": "rgba(0, 0, 0, 0.35)",
+     "n": 4,
+     "example": "input"
+    }
+   },
+   {
+    "k": "rgba(0, 0, 0, 0.34)",
+    "n": {
+     "v": "rgba(0, 0, 0, 0.34)",
+     "n": 1,
+     "example": "div.mol-view"
+    }
+   },
+   {
+    "k": "rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.09) rgb(92, 200, 255)",
+    "n": {
+     "v": "rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.09) rgb(92, 200, 255)",
+     "n": 1,
+     "example": "li.first"
+    }
+   },
+   {
+    "k": "rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.09) rgb(110, 231, 183)",
+    "n": {
+     "v": "rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.09) rgb(110, 231, 183)",
+     "n": 3,
+     "example": "li.same"
+    }
+   },
+   {
+    "k": "rgba(110, 231, 183, 0.043)",
+    "n": {
+     "v": "rgba(110, 231, 183, 0.043)",
+     "n": 5,
+     "example": "details.rg-claims"
+    }
+   },
+   {
+    "k": "rgb(236, 238, 251) rgb(236, 238, 251) rgb(236, 238, 251) rgb(110, 231, 183)",
+    "n": {
+     "v": "rgb(236, 238, 251) rgb(236, 238, 251) rgb(236, 238, 251) rgb(110, 231, 183)",
+     "n": 5,
+     "example": "details.rg-claims"
+    }
+   },
+   {
+    "k": "rgb(160, 239, 207)",
+    "n": {
+     "v": "rgb(160, 239, 207)",
+     "n": 30,
+     "example": "summary"
+    }
+   },
+   {
+    "k": "rgb(125, 211, 252)",
+    "n": {
+     "v": "rgb(125, 211, 252)",
+     "n": 50,
+     "example": "b"
+    }
+   },
+   {
+    "k": "rgba(255, 255, 255, 0.05)",
+    "n": {
+     "v": "rgba(255, 255, 255, 0.05)",
+     "n": 31,
+     "example": "span.lg.l"
+    }
+   },
+   {
+    "k": "rgba(206, 214, 255, 0.09) rgb(129, 135, 164) rgb(129, 135, 164)",
+    "n": {
+     "v": "rgba(206, 214, 255, 0.09) rgb(129, 135, 164) rgb(129, 135, 164)",
+     "n": 2,
+     "example": "p.bal-cert"
+    }
+   },
+   {
+    "k": "rgb(7, 7, 14)",
+    "n": {
+     "v": "rgb(7, 7, 14)",
+     "n": 4,
+     "example": "div.editor"
+    }
+   },
+   {
+    "k": "rgb(236, 238, 251) rgb(236, 238, 251) rgba(206, 214, 255, 0.09)",
+    "n": {
+     "v": "rgb(236, 238, 251) rgb(236, 238, 251) rgba(206, 214, 255, 0.09)",
+     "n": 3,
+     "example": "div.editor-bar"
+    }
+   },
+   {
+    "k": "rgb(255, 255, 255) rgb(255, 255, 255) rgb(92, 200, 255)",
+    "n": {
+     "v": "rgb(255, 255, 255) rgb(255, 255, 255) rgb(92, 200, 255)",
+     "n": 2,
+     "example": "span.tab"
+    }
+   },
+   {
+    "k": "rgb(217, 222, 243)",
+    "n": {
+     "v": "rgb(217, 222, 243)",
+     "n": 60,
+     "example": "pre.toml"
+    }
+   },
+   {
+    "k": "rgb(217, 222, 243) rgb(217, 222, 243) rgb(217, 222, 243) rgba(0, 0, 0, 0)",
+    "n": {
+     "v": "rgb(217, 222, 243) rgb(217, 222, 243) rgb(217, 222, 243) rgba(0, 0, 0, 0)",
+     "n": 27,
+     "example": "span.ln"
+    }
+   },
+   {
+    "k": "rgb(127, 141, 176)",
+    "n": {
+     "v": "rgb(127, 141, 176)",
+     "n": 12,
+     "example": "span.tk-s.tk-hash"
+    }
+   },
+   {
+    "k": "rgb(107, 113, 148)",
+    "n": {
+     "v": "rgb(107, 113, 148)",
+     "n": 3,
+     "example": "span.tk-c"
+    }
+   },
+   {
+    "k": "rgba(0, 0, 0, 0.22)",
+    "n": {
+     "v": "rgba(0, 0, 0, 0.22)",
+     "n": 3,
+     "example": "div.read"
+    }
+   },
+   {
+    "k": "rgba(255, 143, 112, 0.55)",
+    "n": {
+     "v": "rgba(255, 143, 112, 0.55)",
+     "n": 15,
+     "example": "i.c-alone"
+    }
+   },
+   {
+    "k": "rgba(251, 191, 36, 0.55)",
+    "n": {
+     "v": "rgba(251, 191, 36, 0.55)",
+     "n": 20,
+     "example": "i.c-joint"
+    }
+   },
+   {
+    "k": "rgba(0, 0, 0, 0.3)",
+    "n": {
+     "v": "rgba(0, 0, 0, 0.3)",
+     "n": 2,
+     "example": "div.wg-plot"
+    }
+   },
+   {
+    "k": "rgba(110, 231, 183, 0.35)",
+    "n": {
+     "v": "rgba(110, 231, 183, 0.35)",
+     "n": 2,
+     "example": "div.wg-out"
+    }
+   },
+   {
+    "k": "rgba(92, 200, 255, 0.4)",
+    "n": {
+     "v": "rgba(92, 200, 255, 0.4)",
+     "n": 1,
+     "example": "li.in.live"
+    }
+   },
+   {
+    "k": "color(srgb 0.923529 0.984706 0.817647)",
+    "n": {
+     "v": "color(srgb 0.923529 0.984706 0.817647)",
+     "n": 4,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.745098 0.94902 0.392157 / 0.26)",
+    "n": {
+     "v": "color(srgb 0.745098 0.94902 0.392157 / 0.26)",
+     "n": 2,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.841961 0.968392 0.623137)",
+    "n": {
+     "v": "color(srgb 0.841961 0.968392 0.623137)",
+     "n": 18,
+     "example": "a.more"
+    }
+   },
+   {
+    "k": "color(srgb 0.859804 0.971961 0.665686)",
+    "n": {
+     "v": "color(srgb 0.859804 0.971961 0.665686)",
+     "n": 4,
+     "example": "span.tagged.engine"
+    }
+   },
+   {
+    "k": "color(srgb 0.745098 0.94902 0.392157 / 0.08)",
+    "n": {
+     "v": "color(srgb 0.745098 0.94902 0.392157 / 0.08)",
+     "n": 2,
+     "example": "span.tagged.engine"
+    }
+   },
+   {
+    "k": "color(srgb 0.745098 0.94902 0.392157 / 0.3)",
+    "n": {
+     "v": "color(srgb 0.745098 0.94902 0.392157 / 0.3)",
+     "n": 4,
+     "example": "span.tagged.engine"
+    }
+   },
+   {
+    "k": "color(srgb 0.745098 0.94902 0.392157 / 0.17)",
+    "n": {
+     "v": "color(srgb 0.745098 0.94902 0.392157 / 0.17)",
+     "n": 2,
+     "example": "button"
+    }
+   },
+   {
+    "k": "rgb(252, 211, 77)",
+    "n": {
+     "v": "rgb(252, 211, 77)",
+     "n": 3,
+     "example": "code.hx-id"
+    }
+   },
+   {
+    "k": "color(srgb 0.829412 0.971765 0.915294)",
+    "n": {
+     "v": "color(srgb 0.829412 0.971765 0.915294)",
+     "n": 4,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.26)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.26)",
+     "n": 2,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.647451 0.941647 0.824941)",
+    "n": {
+     "v": "color(srgb 0.647451 0.941647 0.824941)",
+     "n": 36,
+     "example": "a.more"
+    }
+   },
+   {
+    "k": "color(srgb 0.687255 0.948235 0.844706)",
+    "n": {
+     "v": "color(srgb 0.687255 0.948235 0.844706)",
+     "n": 4,
+     "example": "span.tagged.live"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.3)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.3)",
+     "n": 4,
+     "example": "span.tagged.live"
+    }
+   },
+   {
+    "k": "rgba(0, 0, 0, 0.2)",
+    "n": {
+     "v": "rgba(0, 0, 0, 0.2)",
+     "n": 32,
+     "example": "button.verified"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.6)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.6)",
+     "n": 1,
+     "example": "button.estimated"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.876471 0.634902)",
+    "n": {
+     "v": "color(srgb 1 0.876471 0.634902)",
+     "n": 4,
+     "example": "span.cs.measured"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.823529 0.478431 / 0.11)",
+    "n": {
+     "v": "color(srgb 1 0.823529 0.478431 / 0.11)",
+     "n": 2,
+     "example": "span.cs.measured"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.823529 0.478431 / 0.42)",
+    "n": {
+     "v": "color(srgb 1 0.823529 0.478431 / 0.42)",
+     "n": 2,
+     "example": "span.cs.measured"
+    }
+   },
+   {
+    "k": "color(srgb 0.838039 0.758431 1)",
+    "n": {
+     "v": "color(srgb 0.838039 0.758431 1)",
+     "n": 19,
+     "example": "span.cs.validated"
+    }
+   },
+   {
+    "k": "color(srgb 0.768628 0.654902 1 / 0.11)",
+    "n": {
+     "v": "color(srgb 0.768628 0.654902 1 / 0.11)",
+     "n": 2,
+     "example": "span.cs.validated"
+    }
+   },
+   {
+    "k": "color(srgb 0.768627 0.654902 1 / 0.42)",
+    "n": {
+     "v": "color(srgb 0.768627 0.654902 1 / 0.42)",
+     "n": 2,
+     "example": "span.cs.validated"
+    }
+   },
+   {
+    "k": "rgba(196, 167, 255, 0.45)",
+    "n": {
+     "v": "rgba(196, 167, 255, 0.45)",
+     "n": 1,
+     "example": "article.pp-card.validated"
+    }
+   },
+   {
+    "k": "rgba(0, 0, 0, 0.45)",
+    "n": {
+     "v": "rgba(0, 0, 0, 0.45)",
+     "n": 1,
+     "example": "pre.pp-deny"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.55)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.55)",
+     "n": 1,
+     "example": "button.honest"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.868235 0.831765)",
+    "n": {
+     "v": "color(srgb 1 0.868235 0.831765)",
+     "n": 4,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.560784 0.439216 / 0.26)",
+    "n": {
+     "v": "color(srgb 1 0.560784 0.439216 / 0.26)",
+     "n": 2,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.727686 0.652314)",
+    "n": {
+     "v": "color(srgb 1 0.727686 0.652314)",
+     "n": 21,
+     "example": "a.more"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.758431 0.691569)",
+    "n": {
+     "v": "color(srgb 1 0.758431 0.691569)",
+     "n": 2,
+     "example": "span.tagged.live"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.560784 0.439216 / 0.08)",
+    "n": {
+     "v": "color(srgb 1 0.560784 0.439216 / 0.08)",
+     "n": 1,
+     "example": "span.tagged.live"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.560784 0.439216 / 0.3)",
+    "n": {
+     "v": "color(srgb 1 0.560784 0.439216 / 0.3)",
+     "n": 3,
+     "example": "span.tagged.live"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.560784 0.439216 / 0.16)",
+    "n": {
+     "v": "color(srgb 1 0.560784 0.439216 / 0.16)",
+     "n": 6,
+     "example": "span.n"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.560784 0.439216 / 0.4)",
+    "n": {
+     "v": "color(srgb 1 0.560784 0.439216 / 0.4)",
+     "n": 6,
+     "example": "i"
+    }
+   },
+   {
+    "k": "rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.17)",
+    "n": {
+     "v": "rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.09) rgba(206, 214, 255, 0.17)",
+     "n": 4,
+     "example": "li"
+    }
+   },
+   {
+    "k": "rgba(8, 9, 18, 0.66)",
+    "n": {
+     "v": "rgba(8, 9, 18, 0.66)",
+     "n": 10,
+     "example": "li"
+    }
+   },
+   {
+    "k": "rgba(255, 143, 112, 0.14)",
+    "n": {
+     "v": "rgba(255, 143, 112, 0.14)",
+     "n": 10,
+     "example": "span.cut-x"
+    }
+   },
+   {
+    "k": "color(srgb 0.930588 0.896471 1)",
+    "n": {
+     "v": "color(srgb 0.930588 0.896471 1)",
+     "n": 4,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.768627 0.654902 1 / 0.26)",
+    "n": {
+     "v": "color(srgb 0.768627 0.654902 1 / 0.26)",
+     "n": 2,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.856549 0.786039 1)",
+    "n": {
+     "v": "color(srgb 0.856549 0.786039 1)",
+     "n": 18,
+     "example": "a.more"
+    }
+   },
+   {
+    "k": "color(srgb 0.872745 0.810196 1)",
+    "n": {
+     "v": "color(srgb 0.872745 0.810196 1)",
+     "n": 8,
+     "example": "span.tagged.live"
+    }
+   },
+   {
+    "k": "color(srgb 0.768627 0.654902 1 / 0.3)",
+    "n": {
+     "v": "color(srgb 0.768627 0.654902 1 / 0.3)",
+     "n": 3,
+     "example": "span.tagged.live"
+    }
+   },
+   {
+    "k": "color(srgb 0.768627 0.654902 1 / 0.17)",
+    "n": {
+     "v": "color(srgb 0.768627 0.654902 1 / 0.17)",
+     "n": 1,
+     "example": "button"
+    }
+   },
+   {
+    "k": "rgb(107, 113, 146)",
+    "n": {
+     "v": "rgb(107, 113, 146)",
+     "n": 8,
+     "example": "i"
+    }
+   },
+   {
+    "k": "rgb(236, 238, 251) rgb(236, 238, 251) rgb(236, 238, 251) rgba(255, 255, 255, 0.7)",
+    "n": {
+     "v": "rgb(236, 238, 251) rgb(236, 238, 251) rgb(236, 238, 251) rgba(255, 255, 255, 0.7)",
+     "n": 18,
+     "example": "s"
+    }
+   },
+   {
+    "k": "color(srgb 0.752941 0.949412 0.924706)",
+    "n": {
+     "v": "color(srgb 0.752941 0.949412 0.924706)",
+     "n": 2,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.176471 0.831373 0.74902 / 0.26)",
+    "n": {
+     "v": "color(srgb 0.176471 0.831373 0.74902 / 0.26)",
+     "n": 1,
+     "example": "a"
+    }
+   },
+   {
+    "k": "rgb(251, 113, 133)",
+    "n": {
+     "v": "rgb(251, 113, 133)",
+     "n": 2,
+     "example": "i.missed"
+    }
+   },
+   {
+    "k": "color(srgb 0.988706 0.819294 0.381647)",
+    "n": {
+     "v": "color(srgb 0.988706 0.819294 0.381647)",
+     "n": 12,
+     "example": "span.vd.mixed"
+    }
+   },
+   {
+    "k": "color(srgb 0.833412 0.751529 1)",
+    "n": {
+     "v": "color(srgb 0.833412 0.751529 1)",
+     "n": 18,
+     "example": "span.vd.reversed"
+    }
+   },
+   {
+    "k": "color(srgb 0.988706 0.599059 0.655529)",
+    "n": {
+     "v": "color(srgb 0.988706 0.599059 0.655529)",
+     "n": 6,
+     "example": "span.vd.missed"
+    }
+   },
+   {
+    "k": "color(srgb 0.630118 0.833412 1)",
+    "n": {
+     "v": "color(srgb 0.630118 0.833412 1)",
+     "n": 6,
+     "example": "span.vd.open"
+    }
+   },
+   {
+    "k": "rgba(10, 10, 18, 0.7)",
+    "n": {
+     "v": "rgba(10, 10, 18, 0.7)",
+     "n": 3,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.991373 0.861961 0.527647)",
+    "n": {
+     "v": "color(srgb 0.991373 0.861961 0.527647)",
+     "n": 3,
+     "example": "b"
+    }
+   },
+   {
+    "k": "color(srgb 0.990588 0.849412 0.484706)",
+    "n": {
+     "v": "color(srgb 0.990588 0.849412 0.484706)",
+     "n": 9,
+     "example": "span.go"
+    }
+   },
+   {
+    "k": "color(srgb 0.861176 0.792941 1)",
+    "n": {
+     "v": "color(srgb 0.861176 0.792941 1)",
+     "n": 18,
+     "example": "span.go"
+    }
+   },
+   {
+    "k": "color(srgb 0.982353 0.901176 0.996471)",
+    "n": {
+     "v": "color(srgb 0.982353 0.901176 0.996471)",
+     "n": 4,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.941177 0.670588 0.988235 / 0.26)",
+    "n": {
+     "v": "color(srgb 0.941177 0.670588 0.988235 / 0.26)",
+     "n": 2,
+     "example": "a"
+    }
+   },
+   {
+    "k": "color(srgb 0.963529 0.795765 0.992706)",
+    "n": {
+     "v": "color(srgb 0.963529 0.795765 0.992706)",
+     "n": 18,
+     "example": "a.more"
+    }
+   },
+   {
+    "k": "color(srgb 0.967647 0.818824 0.993529)",
+    "n": {
+     "v": "color(srgb 0.967647 0.818824 0.993529)",
+     "n": 2,
+     "example": "span.tagged.engine"
+    }
+   },
+   {
+    "k": "color(srgb 0.941176 0.670588 0.988235 / 0.08)",
+    "n": {
+     "v": "color(srgb 0.941176 0.670588 0.988235 / 0.08)",
+     "n": 1,
+     "example": "span.tagged.engine"
+    }
+   },
+   {
+    "k": "color(srgb 0.941176 0.670588 0.988235 / 0.3)",
+    "n": {
+     "v": "color(srgb 0.941176 0.670588 0.988235 / 0.3)",
+     "n": 3,
+     "example": "span.tagged.engine"
+    }
+   },
+   {
+    "k": "rgb(4, 4, 10)",
+    "n": {
+     "v": "rgb(4, 4, 10)",
+     "n": 1,
+     "example": "div.term"
+    }
+   },
+   {
+    "k": "rgba(206, 214, 255, 0.3)",
+    "n": {
+     "v": "rgba(206, 214, 255, 0.3)",
+     "n": 3,
+     "example": "span"
+    }
+   },
+   {
+    "k": "color(srgb 0.958824 0.769412 0.991765)",
+    "n": {
+     "v": "color(srgb 0.958824 0.769412 0.991765)",
+     "n": 39,
+     "example": "b"
+    }
+   },
+   {
+    "k": "rgb(4, 19, 13)",
+    "n": {
+     "v": "rgb(4, 19, 13)",
+     "n": 54,
+     "example": "span.rg-dot"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.65)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.65)",
+     "n": 1,
+     "example": "span.rg-dot"
+    }
+   },
+   {
+    "k": "color(srgb 0.984314 0.74902 0.141176 / 0.65)",
+    "n": {
+     "v": "color(srgb 0.984314 0.74902 0.141176 / 0.65)",
+     "n": 1,
+     "example": "span.rg-dot"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.12)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.12)",
+     "n": 2,
+     "example": "span.rg-icon"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.5)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.5)",
+     "n": 1,
+     "example": "span.rg-bead"
+    }
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.07)",
+    "n": {
+     "v": "color(srgb 0.431373 0.905882 0.717647 / 0.07)",
+     "n": 2,
+     "example": "p.to"
+    }
+   },
+   {
+    "k": "rgb(201, 205, 228) rgb(201, 205, 228) rgb(201, 205, 228) rgb(110, 231, 183)",
+    "n": {
+     "v": "rgb(201, 205, 228) rgb(201, 205, 228) rgb(201, 205, 228) rgb(110, 231, 183)",
+     "n": 2,
+     "example": "p.to"
+    }
+   },
+   {
+    "k": "color(srgb 0.984314 0.74902 0.141176 / 0.12)",
+    "n": {
+     "v": "color(srgb 0.984314 0.74902 0.141176 / 0.12)",
+     "n": 2,
+     "example": "span.rg-icon"
+    }
+   },
+   {
+    "k": "color(srgb 0.984314 0.74902 0.141176 / 0.3)",
+    "n": {
+     "v": "color(srgb 0.984314 0.74902 0.141176 / 0.3)",
+     "n": 2,
+     "example": "span.rg-icon"
+    }
+   },
+   {
+    "k": "color(srgb 0.984314 0.74902 0.141176 / 0.5)",
+    "n": {
+     "v": "color(srgb 0.984314 0.74902 0.141176 / 0.5)",
+     "n": 1,
+     "example": "span.rg-bead"
+    }
+   },
+   {
+    "k": "color(srgb 0.984314 0.74902 0.141176 / 0.07)",
+    "n": {
+     "v": "color(srgb 0.984314 0.74902 0.141176 / 0.07)",
+     "n": 2,
+     "example": "p.to"
+    }
+   },
+   {
+    "k": "rgb(201, 205, 228) rgb(201, 205, 228) rgb(201, 205, 228) rgb(251, 191, 36)",
+    "n": {
+     "v": "rgb(201, 205, 228) rgb(201, 205, 228) rgb(201, 205, 228) rgb(251, 191, 36)",
+     "n": 2,
+     "example": "p.to"
+    }
+   },
+   {
+    "k": "color(srgb 0.360784 0.784314 1 / 0.12)",
+    "n": {
+     "v": "color(srgb 0.360784 0.784314 1 / 0.12)",
+     "n": 2,
+     "example": "span.rg-icon"
+    }
+   },
+   {
+    "k": "color(srgb 0.360784 0.784314 1 / 0.5)",
+    "n": {
+     "v": "color(srgb 0.360784 0.784314 1 / 0.5)",
+     "n": 1,
+     "example": "span.rg-bead"
+    }
+   },
+   {
+    "k": "color(srgb 0.360784 0.784314 1 / 0.07)",
+    "n": {
+     "v": "color(srgb 0.360784 0.784314 1 / 0.07)",
+     "n": 2,
+     "example": "p.to"
+    }
+   },
+   {
+    "k": "color(srgb 0.768627 0.654902 1 / 0.12)",
+    "n": {
+     "v": "color(srgb 0.768627 0.654902 1 / 0.12)",
+     "n": 2,
+     "example": "span.rg-icon"
+    }
+   },
+   {
+    "k": "color(srgb 0.768627 0.654902 1 / 0.5)",
+    "n": {
+     "v": "color(srgb 0.768627 0.654902 1 / 0.5)",
+     "n": 1,
+     "example": "span.rg-bead"
+    }
+   },
+   {
+    "k": "color(srgb 0.768627 0.654902 1 / 0.07)",
+    "n": {
+     "v": "color(srgb 0.768627 0.654902 1 / 0.07)",
+     "n": 2,
+     "example": "p.to"
+    }
+   },
+   {
+    "k": "rgb(201, 205, 228) rgb(201, 205, 228) rgb(201, 205, 228) rgb(196, 167, 255)",
+    "n": {
+     "v": "rgb(201, 205, 228) rgb(201, 205, 228) rgb(201, 205, 228) rgb(196, 167, 255)",
+     "n": 2,
+     "example": "p.to"
+    }
+   },
+   {
+    "k": "color(srgb 1 0.560784 0.439216 / 0.12)",
+    "n": {
+     "v": "color(srgb 1 0.560784 0.439216 / 0.12)",
+     "n": 2,
+     "example": "span.rg-icon"
+    }
+   }
+  ],
+  "colors_distinct": 228,
+  "gradients": [
+   {
+    "k": "linear-gradient(rgba(255, 255, 255, 0.024), rgba(0, 0, 0, 0) 224px), none",
+    "n": 13
+   },
+   {
+    "k": "linear-gradient(rgba(255, 143, 112, 0.05), rgba(0, 0, 0, 0) 55%), none",
+    "n": 10
+   },
+   {
+    "k": "linear-gradient(rgba(255, 255, 255, 0.03), rgba(0, 0, 0, 0)), none",
+    "n": 6
+   },
+   {
+    "k": "linear-gradient(rgba(255, 255, 255, 0.035), rgba(0, 0, 0, 0)), none",
+    "n": 4
+   },
+   {
+    "k": "radial-gradient(120% 80% at 0% 0%, color(srgb 0.360784 0.784314 1 / 0.1), rgba(0, 0, 0, 0) 60%), none",
+    "n": 4
+   },
+   {
+    "k": "radial-gradient(120% 80% at 0% 0%, color(srgb 0.984314 0.74902 0.141176 / 0.1), rgba(0, 0, 0, 0) 60%), none",
+    "n": 4
+   },
+   {
+    "k": "radial-gradient(120% 80% at 0% 0%, color(srgb 0.431373 0.905882 0.717647 / 0.1), rgba(0, 0, 0, 0) 60%), none",
+    "n": 4
+   },
+   {
+    "k": "radial-gradient(448px 192px at 0% 0%, rgba(251, 191, 36, 0.07), rgba(0, 0, 0, 0) 70%), linear-gradient(rgba(255, 255, 255, 0.024), rgba(0, 0, 0, 0) 40%), none",
+    "n": 4
+   },
+   {
+    "k": "linear-gradient(270deg, color(srgb 0.360784 0.784314 1 / 0.6), rgb(92, 200, 255))",
+    "n": 4
+   },
+   {
+    "k": "linear-gradient(90deg, color(srgb 0.360784 0.784314 1 / 0.6), rgb(92, 200, 255))",
+    "n": 4
+   },
+   {
+    "k": "linear-gradient(160deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0.008))",
+    "n": 4
+   },
+   {
+    "k": "radial-gradient(120% 80% at 0% 0%, color(srgb 0.768627 0.654902 1 / 0.1), rgba(0, 0, 0, 0) 60%), none",
+    "n": 3
+   },
+   {
+    "k": "linear-gradient(color(srgb 0.360784 0.784314 1 / 0.55), color(srgb 0.360784 0.784314 1 / 0.25))",
+    "n": 2
+   },
+   {
+    "k": "linear-gradient(color(srgb 0.984314 0.74902 0.141176 / 0.55), color(srgb 0.984314 0.74902 0.141176 / 0.25))",
+    "n": 2
+   },
+   {
+    "k": "linear-gradient(color(srgb 0.768627 0.654902 1 / 0.05), rgba(0, 0, 0, 0) 144px), none",
+    "n": 2
+   },
+   {
+    "k": "linear-gradient(color(srgb 0.431373 0.905882 0.717647 / 0.08), rgba(0, 0, 0, 0) 45%), none",
+    "n": 2
+   },
+   {
+    "k": "linear-gradient(color(srgb 0.984314 0.74902 0.141176 / 0.08), rgba(0, 0, 0, 0) 45%), none",
+    "n": 2
+   },
+   {
+    "k": "linear-gradient(color(srgb 0.360784 0.784314 1 / 0.08), rgba(0, 0, 0, 0) 45%), none",
+    "n": 2
+   },
+   {
+    "k": "linear-gradient(color(srgb 0.768627 0.654902 1 / 0.08), rgba(0, 0, 0, 0) 45%), none",
+    "n": 2
+   },
+   {
+    "k": "linear-gradient(color(srgb 1 0.560784 0.439216 / 0.08), rgba(0, 0, 0, 0) 45%), none",
+    "n": 2
+   },
+   {
+    "k": "linear-gradient(color(srgb 0.745098 0.94902 0.392157 / 0.08), rgba(0, 0, 0, 0) 45%), none",
+    "n": 2
+   },
+   {
+    "k": "linear-gradient(90deg, rgb(158, 240, 200), rgb(92, 200, 255) 50%, rgb(45, 212, 191))",
+    "n": 1
+   },
+   {
+    "k": "radial-gradient(832px 544px at 76% 34%, rgba(60, 110, 200, 0.18), rgba(0, 0, 0, 0) 70%), radial-gradient(640px 480px at 8% 0%, rgba(120, 80, 200, 0.12), rgba(0, 0, 0, 0) 70%), none",
+    "n": 1
+   },
+   {
+    "k": "linear-gradient(92deg, rgb(92, 200, 255) 0%, rgb(110, 231, 183) 38%, rgb(251, 191, 36) 72%, rgb(255, 143, 112) 100%)",
+    "n": 1
+   },
+   {
+    "k": "linear-gradient(rgba(20, 22, 38, 0.84), rgba(9, 9, 18, 0.9))",
+    "n": 1
+   },
+   {
+    "k": "radial-gradient(120% 80% at 0% 0%, color(srgb 0.941176 0.670588 0.988235 / 0.1), rgba(0, 0, 0, 0) 60%), none",
+    "n": 1
+   },
+   {
+    "k": "radial-gradient(90% 60% at 100% 0%, color(srgb 0.984314 0.74902 0.141176 / 0.12), rgba(0, 0, 0, 0) 65%), none",
+    "n": 1
+   },
+   {
+    "k": "radial-gradient(90% 60% at 100% 0%, color(srgb 0.360784 0.784314 1 / 0.12), rgba(0, 0, 0, 0) 65%), none",
+    "n": 1
+   },
+   {
+    "k": "radial-gradient(90% 60% at 100% 0%, color(srgb 0.431373 0.905882 0.717647 / 0.12), rgba(0, 0, 0, 0) 65%), none",
+    "n": 1
+   },
+   {
+    "k": "radial-gradient(90% 60% at 100% 0%, color(srgb 0.768627 0.654902 1 / 0.12), rgba(0, 0, 0, 0) 65%), none",
+    "n": 1
+   },
+   {
+    "k": "radial-gradient(1120px 544px at 12% 0%, color(srgb 0.984314 0.74902 0.141176 / 0.09), rgba(0, 0, 0, 0) 70%)",
+    "n": 1
+   },
+   {
+    "k": "linear-gradient(90deg, rgb(251, 191, 36) 50%, color(srgb 0.984314 0.74902 0.141176 / 0.3) 50%)",
+    "n": 1
+   },
+   {
+    "k": "repeating-linear-gradient(135deg, rgba(251, 191, 36, 0.32) 0px, rgba(251, 191, 36, 0.32) 4px, rgba(0, 0, 0, 0) 4px, rgba(0, 0, 0, 0) 8px)",
+    "n": 1
+   },
+   {
+    "k": "radial-gradient(1120px 544px at 12% 0%, color(srgb 0.360784 0.784314 1 / 0.09), rgba(0, 0, 0, 0) 70%)",
+    "n": 1
+   },
+   {
+    "k": "radial-gradient(60% 70% at 50% 45%, rgba(92, 200, 255, 0.1), rgba(0, 0, 0, 0) 70%), radial-gradient(40% 50% at 80% 90%, rgba(196, 167, 255, 0.08), rgba(0, 0, 0, 0) 70%), none",
+    "n": 1
+   },
+   {
+    "k": "linear-gradient(90deg, rgba(92, 200, 255, 0.18), rgba(92, 200, 255, 0.04))",
+    "n": 1
+   },
+   {
+    "k": "radial-gradient(60% 60%, rgba(92, 200, 255, 0.06), rgba(0, 0, 0, 0) 70%), none",
+    "n": 1
+   },
+   {
+    "k": "radial-gradient(1120px 544px at 12% 0%, color(srgb 0.745098 0.94902 0.392157 / 0.09), rgba(0, 0, 0, 0) 70%)",
+    "n": 1
+   },
+   {
+    "k": "radial-gradient(60% 80% at 50% 100%, rgba(190, 242, 100, 0.07), rgba(0, 0, 0, 0) 70%), none",
+    "n": 1
+   },
+   {
+    "k": "radial-gradient(1120px 544px at 12% 0%, color(srgb 0.431373 0.905882 0.717647 / 0.09), rgba(0, 0, 0, 0) 70%)",
+    "n": 1
+   }
+  ],
+  "radii": [
+   {
+    "k": "1584px",
+    "n": 124
+   },
+   {
+    "k": "50%",
+    "n": 110
+   },
+   {
+    "k": "11.2px",
+    "n": 64
+   },
+   {
+    "k": "16px",
+    "n": 59
+   },
+   {
+    "k": "99px",
+    "n": 57
+   },
+   {
+    "k": "4px",
+    "n": 52
+   },
+   {
+    "k": "12.8px",
+    "n": 41
+   },
+   {
+    "k": "2px",
+    "n": 36
+   },
+   {
+    "k": "14.4px",
+    "n": 32
+   },
+   {
+    "k": "17.6px",
+    "n": 26
+   },
+   {
+    "k": "9.6px",
+    "n": 22
+   },
+   {
+    "k": "15.2px",
+    "n": 16
+   },
+   {
+    "k": "6.4px",
+    "n": 15
+   },
+   {
+    "k": "22.4px",
+    "n": 14
+   },
+   {
+    "k": "12.48px",
+    "n": 11
+   },
+   {
+    "k": "5.6px",
+    "n": 10
+   },
+   {
+    "k": "5.504px",
+    "n": 10
+   },
+   {
+    "k": "2.4px",
+    "n": 7
+   },
+   {
+    "k": "13.6px",
+    "n": 5
+   },
+   {
+    "k": "4.73344px",
+    "n": 5
+   },
+   {
+    "k": "12px",
+    "n": 5
+   },
+   {
+    "k": "3.2px",
+    "n": 5
+   },
+   {
+    "k": "20.799999px",
+    "n": 4
+   },
+   {
+    "k": "18.4px",
+    "n": 4
+   },
+   {
+    "k": "0px 11.2px 11.2px 0px",
+    "n": 4
+   },
+   {
+    "k": "7.2px",
+    "n": 4
+   },
+   {
+    "k": "20px",
+    "n": 4
+   },
+   {
+    "k": "4.8px",
+    "n": 2
+   },
+   {
+    "k": "1px",
+    "n": 1
+   },
+   {
+    "k": "4.4032px",
+    "n": 1
+   }
+  ],
+  "shadows": [
+   {
+    "k": "color(srgb 0.360784 0.784314 1 / 0.7) 0px 0px 14px 0px",
+    "n": 12
+   },
+   {
+    "k": "rgba(255, 255, 255, 0.08) 0px 0px 0px 1px inset, rgba(53, 174, 240, 0.55) 0px 10px 44px -8px",
+    "n": 10
+   },
+   {
+    "k": "rgb(0, 0, 0) 0px 10px 30px -14px",
+    "n": 6
+   },
+   {
+    "k": "rgba(206, 214, 255, 0.3) 0px 0px 0px 1px",
+    "n": 4
+   },
+   {
+    "k": "rgba(251, 191, 36, 0.2) 0px 0px 0px 3px, rgb(251, 191, 36) 0px 0px 12px 0px",
+    "n": 3
+   },
+   {
+    "k": "rgba(168, 225, 255, 0.18) 0px 0px 0px 3px, rgb(168, 225, 255) 0px 0px 12px 0px",
+    "n": 3
+   },
+   {
+    "k": "color(srgb 0.745098 0.94902 0.392157 / 0.7) 0px 0px 14px 0px",
+    "n": 3
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.7) 0px 0px 14px 0px",
+    "n": 3
+   },
+   {
+    "k": "color(srgb 1 0.560784 0.439216 / 0.7) 0px 0px 14px 0px",
+    "n": 3
+   },
+   {
+    "k": "color(srgb 0.768627 0.654902 1 / 0.7) 0px 0px 14px 0px",
+    "n": 3
+   },
+   {
+    "k": "color(srgb 0.768627 0.654902 1 / 0.6) 0px 0px 10px 0px",
+    "n": 3
+   },
+   {
+    "k": "color(srgb 0.941177 0.670588 0.988235 / 0.7) 0px 0px 14px 0px",
+    "n": 3
+   },
+   {
+    "k": "color(srgb 0.431373 0.905882 0.717647 / 0.16) 0px 0px 0px 4px, color(srgb 0.431373 0.905882 0.717647 / 0.45) 0px 0px 18px 0px",
+    "n": 3
+   },
+   {
+    "k": "color(srgb 0.984314 0.74902 0.141176 / 0.16) 0px 0px 0px 4px, color(srgb 0.984314 0.74902 0.141176 / 0.45) 0px 0px 18px 0px",
+    "n": 3
+   },
+   {
+    "k": "color(srgb 0.984314 0.74902 0.141176 / 0.7) 0px 0px 14px 0px",
+    "n": 2
+   },
+   {
+    "k": "rgb(0, 0, 0) 0px 24px 60px -30px",
+    "n": 2
+   },
+   {
+    "k": "color(srgb 0.745098 0.94902 0.392157 / 0.42) 0px 0px 0px 1px inset",
+    "n": 2
+   },
+   {
+    "k": "rgb(129, 135, 164) 0px 0px 0px 1px",
+    "n": 2
+   },
+   {
+    "k": "color(srgb 0.176471 0.831373 0.74902 / 0.7) 0px 0px 14px 0px",
+    "n": 2
+   },
+   {
+    "k": "color(srgb 0.984314 0.74902 0.141176 / 0.6) 0px 0px 10px 0px",
+    "n": 2
+   },
+   {
+    "k": "rgba(255, 255, 255, 0.06) 0px 1px 0px 0px inset, rgb(0, 0, 0) 0px 30px 80px -30px",
+    "n": 1
+   },
+   {
+    "k": "color(srgb 0.360784 0.784314 1 / 0.42) 0px 0px 0px 1px inset",
+    "n": 1
+   },
+   {
+    "k": "rgb(251, 191, 36) 0px 0px 30px -8px",
+    "n": 1
+   },
+   {
+    "k": "rgb(92, 200, 255) 0px 0px 30px -8px",
+    "n": 1
+   },
+   {
+    "k": "rgb(110, 231, 183) 0px 0px 30px -8px",
+    "n": 1
+   },
+   {
+    "k": "rgb(196, 167, 255) 0px 0px 30px -8px",
+    "n": 1
+   },
+   {
+    "k": "rgb(110, 231, 183) 0px 0px 8px 0px",
+    "n": 1
+   },
+   {
+    "k": "rgb(255, 255, 255) 0px 0px 6px 0px",
+    "n": 1
+   },
+   {
+    "k": "rgb(92, 200, 255) 0px 0px 10px -2px",
+    "n": 1
+   },
+   {
+    "k": "rgb(251, 191, 36) 0px 0px 10px -2px",
+    "n": 1
+   }
+  ],
+  "spacing": [
+   {
+    "k": "margin-top :: 8px",
+    "n": 130
+   },
+   {
+    "k": "margin-bottom :: 8px",
+    "n": 125
+   },
+   {
+    "k": "gap :: 9.6px",
+    "n": 97
+   },
+   {
+    "k": "gap :: 7.2px",
+    "n": 73
+   },
+   {
+    "k": "gap :: 8px",
+    "n": 67
+   },
+   {
+    "k": "padding-right :: 7.2px",
+    "n": 62
+   },
+   {
+    "k": "padding-left :: 7.2px",
+    "n": 62
+   },
+   {
+    "k": "padding-right :: 16px",
+    "n": 60
+   },
+   {
+    "k": "padding-top :: 8px",
+    "n": 58
+   },
+   {
+    "k": "padding-top :: 4.16px",
+    "n": 57
+   },
+   {
+    "k": "padding-bottom :: 4.16px",
+    "n": 57
+   },
+   {
+    "k": "padding-bottom :: 8px",
+    "n": 54
+   },
+   {
+    "k": "padding-left :: 12px",
+    "n": 51
+   },
+   {
+    "k": "gap :: 12.8px",
+    "n": 51
+   },
+   {
+    "k": "gap :: 16px",
+    "n": 46
+   },
+   {
+    "k": "padding-right :: 12px",
+    "n": 46
+   },
+   {
+    "k": "padding-left :: 14.4px",
+    "n": 43
+   },
+   {
+    "k": "margin-top :: 16px",
+    "n": 43
+   },
+   {
+    "k": "gap :: 6.4px",
+    "n": 40
+   },
+   {
+    "k": "padding-right :: 14.4px",
+    "n": 39
+   },
+   {
+    "k": "padding-right :: 33.599998px",
+    "n": 39
+   },
+   {
+    "k": "padding-left :: 33.599998px",
+    "n": 39
+   },
+   {
+    "k": "padding-right :: 6.4px",
+    "n": 37
+   },
+   {
+    "k": "padding-left :: 6.4px",
+    "n": 37
+   },
+   {
+    "k": "gap :: 11.2px",
+    "n": 37
+   },
+   {
+    "k": "gap :: 5.6px",
+    "n": 37
+   },
+   {
+    "k": "gap :: 4px",
+    "n": 36
+   },
+   {
+    "k": "padding-top :: 9.6px",
+    "n": 35
+   },
+   {
+    "k": "padding-right :: 32px",
+    "n": 35
+   },
+   {
+    "k": "padding-left :: 32px",
+    "n": 35
+   },
+   {
+    "k": "padding-bottom :: 9.6px",
+    "n": 34
+   },
+   {
+    "k": "padding-left :: 16px",
+    "n": 33
+   },
+   {
+    "k": "padding-left :: 15.2px",
+    "n": 33
+   },
+   {
+    "k": "margin-top :: 10.390625px",
+    "n": 33
+   },
+   {
+    "k": "padding-top :: 4px",
+    "n": 32
+   },
+   {
+    "k": "padding-bottom :: 4px",
+    "n": 32
+   },
+   {
+    "k": "margin-top :: 3.1875px",
+    "n": 32
+   },
+   {
+    "k": "padding-right :: 15.2px",
+    "n": 31
+   },
+   {
+    "k": "padding-top :: 16px",
+    "n": 30
+   },
+   {
+    "k": "margin-bottom :: 19.1875px",
+    "n": 30
+   },
+   {
+    "k": "padding-top :: 12px",
+    "n": 30
+   },
+   {
+    "k": "padding-bottom :: 3.84px",
+    "n": 29
+   },
+   {
+    "k": "padding-top :: 3.52px",
+    "n": 28
+   },
+   {
+    "k": "gap :: 14.4px",
+    "n": 28
+   },
+   {
+    "k": "padding-right :: 13.6px",
+    "n": 28
+   },
+   {
+    "k": "padding-top :: 15.2px",
+    "n": 27
+   },
+   {
+    "k": "padding-left :: 70.655998px",
+    "n": 27
+   },
+   {
+    "k": "gap :: 8.8px",
+    "n": 26
+   },
+   {
+    "k": "padding-top :: 30.4px",
+    "n": 26
+   },
+   {
+    "k": "padding-right :: 11.2px",
+    "n": 25
+   },
+   {
+    "k": "padding-bottom :: 17.6px",
+    "n": 25
+   },
+   {
+    "k": "padding-left :: 11.2px",
+    "n": 24
+   },
+   {
+    "k": "padding-right :: 20.799999px",
+    "n": 24
+   },
+   {
+    "k": "padding-left :: 13.6px",
+    "n": 24
+   },
+   {
+    "k": "padding-left :: 20.799999px",
+    "n": 23
+   },
+   {
+    "k": "margin-top :: 4px",
+    "n": 23
+   },
+   {
+    "k": "padding-bottom :: 8.8px",
+    "n": 23
+   },
+   {
+    "k": "padding-right :: 9.92px",
+    "n": 22
+   },
+   {
+    "k": "padding-left :: 9.92px",
+    "n": 22
+   },
+   {
+    "k": "margin-bottom :: 14.390625px",
+    "n": 22
+   },
+   {
+    "k": "padding-bottom :: 13.6px",
+    "n": 21
+   },
+   {
+    "k": "gap :: 12px",
+    "n": 20
+   },
+   {
+    "k": "padding-top :: 10.4px",
+    "n": 20
+   },
+   {
+    "k": "padding-top :: 6.72px",
+    "n": 20
+   },
+   {
+    "k": "padding-bottom :: 6.72px",
+    "n": 20
+   },
+   {
+    "k": "padding-right :: 16.799999px",
+    "n": 20
+   },
+   {
+    "k": "padding-left :: 16.799999px",
+    "n": 20
+   },
+   {
+    "k": "padding-top :: 8.8px",
+    "n": 20
+   },
+   {
+    "k": "margin-bottom :: 40.9375px",
+    "n": 19
+   },
+   {
+    "k": "gap :: 14.4px 48px",
+    "n": 19
+   },
+   {
+    "k": "padding-right :: 17.6px",
+    "n": 19
+   },
+   {
+    "k": "padding-left :: 17.6px",
+    "n": 19
+   },
+   {
+    "k": "gap :: 2.4px",
+    "n": 18
+   },
+   {
+    "k": "margin-bottom :: 5.6px",
+    "n": 18
+   },
+   {
+    "k": "padding-top :: 5.44px",
+    "n": 17
+   },
+   {
+    "k": "padding-bottom :: 5.44px",
+    "n": 17
+   },
+   {
+    "k": "padding-top :: 76.440002px",
+    "n": 17
+   },
+   {
+    "k": "padding-bottom :: 76.440002px",
+    "n": 17
+   },
+   {
+    "k": "padding-bottom :: 12.8px",
+    "n": 17
+   },
+   {
+    "k": "padding-bottom :: 16.799999px",
+    "n": 17
+   }
+  ],
+  "overflowing": [
+   {
+    "el": "div.loss-vis",
+    "over": 6,
+    "top": 6832
+   },
+   {
+    "el": "div.xy.arr",
+    "over": 21,
+    "top": 6847
+   },
+   {
+    "el": "div.xy-plot",
+    "over": 20,
+    "top": 6874
+   },
+   {
+    "el": "span.gx",
+    "over": 16,
+    "top": 7115
+   },
+   {
+    "el": "span.gx",
+    "over": 16,
+    "top": 7115
+   },
+   {
+    "el": "span.gx",
+    "over": 16,
+    "top": 7115
+   },
+   {
+    "el": "span.gx",
+    "over": 16,
+    "top": 7115
+   },
+   {
+    "el": "span.gx",
+    "over": 20,
+    "top": 7115
+   },
+   {
+    "el": "span",
+    "over": 29,
+    "top": 20733
+   },
+   {
+    "el": "span",
+    "over": 24,
+    "top": 21005
+   },
+   {
+    "el": "span",
+    "over": 29,
+    "top": 21168
+   },
+   {
+    "el": "span",
+    "over": 31,
+    "top": 21461
+   }
+  ],
+  "zero_size_text": [
+   {
+    "el": "span.cs.refused",
+    "text": "Refused"
+   },
+   {
+    "el": "code",
+    "text": "FCHEM-ID-MISSING-AXIS"
+   },
+   {
+    "el": "span",
+    "text": "Supply the water, or declare zero as a d"
+   },
+   {
+    "el": "span.cs.verified",
+    "text": "Verified"
+   },
+   {
+    "el": "h4",
+    "text": "Capsule mass fraction in J-A-01"
+   },
+   {
+    "el": "p.pp-value",
+    "text": "3/10"
+   },
+   {
+    "el": "dt",
+    "text": "Origin"
+   },
+   {
+    "el": "dd",
+    "text": "Computed, model-free"
+   },
+   {
+    "el": "dt",
+    "text": "Form"
+   },
+   {
+    "el": "dd",
+    "text": "Absolute"
+   },
+   {
+    "el": "dt",
+    "text": "May be used to"
+   },
+   {
+    "el": "dd",
+    "text": "Absolute threshold"
+   },
+   {
+    "el": "p",
+    "text": "Exact arithmetic on the recipe’s own amo"
+   },
+   {
+    "el": "span.micro",
+    "text": "To strengthen it"
+   },
+   {
+    "el": "span.cs.estimated",
+    "text": "Estimated"
+   },
+   {
+    "el": "h4",
+    "text": "Storage modulus G′ at 1 Hz, 32 °C"
+   },
+   {
+    "el": "p.pp-value",
+    "text": "0.41 MPa"
+   },
+   {
+    "el": "dt",
+    "text": "Origin"
+   },
+   {
+    "el": "dd",
+    "text": "Computed by a model"
+   },
+   {
+    "el": "dt",
+    "text": "Form"
+   },
+   {
+    "el": "dd",
+    "text": "Ordinal"
+   },
+   {
+    "el": "dt",
+    "text": "May be used to"
+   },
+   {
+    "el": "dd",
+    "text": "Rank"
+   },
+   {
+    "el": "p",
+    "text": "Used only as a screen against the 0.1 MP"
+   },
+   {
+    "el": "span.micro",
+    "text": "Blocked by"
+   },
+   {
+    "el": "code",
+    "text": "No adhesion law exists in the program"
+   },
+   {
+    "el": "span.micro",
+    "text": "To strengthen it"
+   },
+   {
+    "el": "span.cs.refused",
+    "text": "Refused"
+   },
+   {
+    "el": "h4",
+    "text": "Years before the coating turns sticky"
+   },
+   {
+    "el": "p.pp-value",
+    "text": "No value"
+   }
+  ]
+ },
+ "css": {
+  "rules": 1358,
+  "media_queries": 84,
+  "supports": 3,
+  "layers": 0,
+  "imports": 0,
+  "keyframes": [
+   {
+    "name": "pop",
+    "frames": 1
+   },
+   {
+    "name": "rise",
+    "frames": 1
+   },
+   {
+    "name": "flash",
+    "frames": 1
+   },
+   {
+    "name": "pulse",
+    "frames": 1
+   },
+   {
+    "name": "blink",
+    "frames": 1
+   },
+   {
+    "name": "gl-pulse",
+    "frames": 1
+   },
+   {
+    "name": "ag-stamp",
+    "frames": 1
+   }
+  ],
+  "keyframes_count": 7,
+  "font_faces_css": [
+   {
+    "family": "Inter",
+    "weight": "100 900",
+    "style": "",
+    "src": "url(\"/fonts/inter-latin.woff2\") format(\"woff2\")"
+   },
+   {
+    "family": "Inter",
+    "weight": "100 900",
+    "style": "",
+    "src": "url(\"/fonts/inter-greek.woff2\") format(\"woff2\")"
+   },
+   {
+    "family": "JetBrains Mono",
+    "weight": "100 800",
+    "style": "",
+    "src": "url(\"/fonts/mono-latin.woff2\") format(\"woff2\")"
+   },
+   {
+    "family": "JetBrains Mono",
+    "weight": "100 800",
+    "style": "",
+    "src": "url(\"/fonts/mono-greek.woff2\") format(\"woff2\")"
+   }
+  ],
+  "font_faces_css_count": 4,
+  "font_faces_loaded": [
+   {
+    "family": "Inter",
+    "weight": "100 900",
+    "style": "normal",
+    "status": "loaded"
+   },
+   {
+    "family": "Inter",
+    "weight": "100 900",
+    "style": "normal",
+    "status": "loaded"
+   },
+   {
+    "family": "JetBrains Mono",
+    "weight": "100 800",
+    "style": "normal",
+    "status": "loaded"
+   },
+   {
+    "family": "JetBrains Mono",
+    "weight": "100 800",
+    "style": "normal",
+    "status": "unloaded"
+   }
+  ],
+  "custom_properties": [
+   {
+    "name": "--amber",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#fbbf24",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#fbbf24"
+   },
+   {
+    "name": "--c",
+    "distinct": 8,
+    "values": [
+     {
+      "v": "var(--chapter)",
+      "n": 1
+     },
+     {
+      "v": "var(--estimated)",
+      "n": 1
+     },
+     {
+      "v": "var(--verified)",
+      "n": 1
+     },
+     {
+      "v": "var(--refused)",
+      "n": 1
+     },
+     {
+      "v": "#4d5270",
+      "n": 1
+     },
+     {
+      "v": "#fbbf24",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ".kick.small .joint",
+     ".gl.cols i",
+     ".gl.cols .pass, .gl.cols .s3"
+    ],
+    "computed_root": ""
+   },
+   {
+    "name": "--chapter",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#5cc8ff",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#5cc8ff"
+   },
+   {
+    "name": "--coral",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#fb7185",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#fb7185"
+   },
+   {
+    "name": "--cv-d",
+    "distinct": 13,
+    "values": [
+     {
+      "v": "2967px",
+      "n": 2
+     },
+     {
+      "v": "1207px",
+      "n": 1
+     },
+     {
+      "v": "1410px",
+      "n": 1
+     },
+     {
+      "v": "2331px",
+      "n": 1
+     },
+     {
+      "v": "5752px",
+      "n": 1
+     },
+     {
+      "v": "2883px",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     "#glance",
+     "#for",
+     "[data-chapter=\"problem\"]"
+    ],
+    "computed_root": ""
+   },
+   {
+    "name": "--cv-p",
+    "distinct": 14,
+    "values": [
+     {
+      "v": "3191px",
+      "n": 1
+     },
+     {
+      "v": "2956px",
+      "n": 1
+     },
+     {
+      "v": "3440px",
+      "n": 1
+     },
+     {
+      "v": "8512px",
+      "n": 1
+     },
+     {
+      "v": "3823px",
+      "n": 1
+     },
+     {
+      "v": "4529px",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     "#glance",
+     "#for",
+     "[data-chapter=\"problem\"]"
+    ],
+    "computed_root": ""
+   },
+   {
+    "name": "--cv-t",
+    "distinct": 14,
+    "values": [
+     {
+      "v": "1610px",
+      "n": 1
+     },
+     {
+      "v": "1780px",
+      "n": 1
+     },
+     {
+      "v": "2500px",
+      "n": 1
+     },
+     {
+      "v": "5940px",
+      "n": 1
+     },
+     {
+      "v": "2900px",
+      "n": 1
+     },
+     {
+      "v": "3010px",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     "#glance",
+     "#for",
+     "[data-chapter=\"problem\"]"
+    ],
+    "computed_root": ""
+   },
+   {
+    "name": "--dock",
+    "distinct": 2,
+    "values": [
+     {
+      "v": "0px",
+      "n": 1
+     },
+     {
+      "v": "calc(3.9rem + env(safe-area-inset-bottom))",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root",
+     ":root:has(.docked)"
+    ],
+    "computed_root": "0px"
+   },
+   {
+    "name": "--ease",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "cubic-bezier(0.19, 1, 0.22, 1)",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "cubic-bezier(0.19, 1, 0.22, 1)"
+   },
+   {
+    "name": "--estimated",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#7cc4ff",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#7cc4ff"
+   },
+   {
+    "name": "--faint",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#8187a4",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#8187a4"
+   },
+   {
+    "name": "--gutter",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "max(clamp(1rem, 4vw, 2rem), env(safe-area-inset-left), env(safe-area-inset-right))",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "max(clamp(1rem, 4vw, 2rem), 0px, 0px)"
+   },
+   {
+    "name": "--in",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#5fd38d",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#5fd38d"
+   },
+   {
+    "name": "--ink",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#05050b",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#05050b"
+   },
+   {
+    "name": "--inset",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "clamp(1.1rem, 2.6vw, 2.1rem)",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "clamp(1.1rem, 2.6vw, 2.1rem)"
+   },
+   {
+    "name": "--k",
+    "distinct": 17,
+    "values": [
+     {
+      "v": "var(--verified)",
+      "n": 3
+     },
+     {
+      "v": "var(--refused)",
+      "n": 3
+     },
+     {
+      "v": "var(--vd-open)",
+      "n": 3
+     },
+     {
+      "v": "var(--vd-mixed)",
+      "n": 3
+     },
+     {
+      "v": "var(--estimated)",
+      "n": 2
+     },
+     {
+      "v": "var(--vd-held)",
+      "n": 2
+     }
+    ],
+    "selectors": [
+     ".cs.verified",
+     ".cs.estimated, .cs.computed",
+     ".cs.refused"
+    ],
+    "computed_root": ""
+   },
+   {
+    "name": "--life",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#5cc8ff",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#5cc8ff"
+   },
+   {
+    "name": "--life-2",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#a8e1ff",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#a8e1ff"
+   },
+   {
+    "name": "--lime",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#9ef0c8",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#9ef0c8"
+   },
+   {
+    "name": "--line",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "rgb(206 214 255 / 0.09)",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "rgb(206 214 255 / 0.09)"
+   },
+   {
+    "name": "--line-2",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "rgb(206 214 255 / 0.17)",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "rgb(206 214 255 / 0.17)"
+   },
+   {
+    "name": "--line-3",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "rgb(206 214 255 / 0.3)",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "rgb(206 214 255 / 0.3)"
+   },
+   {
+    "name": "--measured",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#ffd27a",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#ffd27a"
+   },
+   {
+    "name": "--mono",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "\"JetBrains Mono\", ui-monospace, \"SF Mono\", Menlo, Consolas, \"Noto Sans Math\", monospace",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "\"JetBrains Mono\", ui-monospace, \"SF Mono\", Menlo, Consolas, \"Noto Sans Math\", monospace"
+   },
+   {
+    "name": "--muted",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#9ba1be",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#9ba1be"
+   },
+   {
+    "name": "--open",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#fbbf24",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#fbbf24"
+   },
+   {
+    "name": "--out",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#fb7185",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#fb7185"
+   },
+   {
+    "name": "--panel",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#0f0f1a",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#0f0f1a"
+   },
+   {
+    "name": "--panel-2",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#151523",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#151523"
+   },
+   {
+    "name": "--radius",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "1.25rem",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "1.25rem"
+   },
+   {
+    "name": "--raise",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#0b0b14",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#0b0b14"
+   },
+   {
+    "name": "--refused",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#ff8f70",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#ff8f70"
+   },
+   {
+    "name": "--sans",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "Inter, ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans Math\", sans-serif",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "Inter, ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans Math\", sans-serif"
+   },
+   {
+    "name": "--sky",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#6cc8f7",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#6cc8f7"
+   },
+   {
+    "name": "--soft",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#c9cde4",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#c9cde4"
+   },
+   {
+    "name": "--stage",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "clamp(40rem, 88vh, 50rem)",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ".hero"
+    ],
+    "computed_root": ""
+   },
+   {
+    "name": "--teal",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#2dd4bf",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#2dd4bf"
+   },
+   {
+    "name": "--text",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#eceefb",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#eceefb"
+   },
+   {
+    "name": "--validated",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#c4a7ff",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#c4a7ff"
+   },
+   {
+    "name": "--vd-held",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#5fd38d",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#5fd38d"
+   },
+   {
+    "name": "--vd-missed",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#fb7185",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#fb7185"
+   },
+   {
+    "name": "--vd-mixed",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#fbbf24",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#fbbf24"
+   },
+   {
+    "name": "--vd-open",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#7cc4ff",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#7cc4ff"
+   },
+   {
+    "name": "--vd-reversed",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#c4a7ff",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#c4a7ff"
+   },
+   {
+    "name": "--verified",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#6ee7b7",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#6ee7b7"
+   },
+   {
+    "name": "--violet",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "#b7a2fb",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "#b7a2fb"
+   },
+   {
+    "name": "--wide",
+    "distinct": 1,
+    "values": [
+     {
+      "v": "84rem",
+      "n": 1
+     }
+    ],
+    "selectors": [
+     ":root"
+    ],
+    "computed_root": "84rem"
+   }
+  ],
+  "custom_properties_count": 47,
+  "root_font_size": "16px",
+  "body_font_size": "16px"
+ },
+ "structure": {
+  "sections": [
+   {
+    "el": "section.hero",
+    "top": 0,
+    "height": 1120,
+    "heading": "Every number in the lab, with its receipts.",
+    "heading_tag": "H1",
+    "words": 216,
+    "children": [
+     {
+      "el": "div.hero-stage",
+      "h": 676
+     },
+     {
+      "el": "div.wrap.hero-grid",
+      "h": 579
+     },
+     {
+      "el": "div.wrap.console-wrap",
+      "h": 438
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": true,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": true,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "div.wrap",
+    "top": 1120,
+    "height": 249,
+    "heading": null,
+    "heading_tag": null,
+    "words": 85,
+    "children": [
+     {
+      "el": "ul.stats",
+      "h": 215
+     },
+     {
+      "el": "a.proof-link",
+      "h": 22
+     }
+    ],
+    "has": {
+     "svg": false,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec.cx",
+    "top": 1368,
+    "height": 1294,
+    "heading": "Type chemistry. The Rust answers.",
+    "heading_tag": "H2",
+    "words": 320,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 1140
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": true,
+     "code": true,
+     "list": true,
+     "form": true,
+     "img": false
+    }
+   },
+   {
+    "el": "section.glance.asleep",
+    "top": 2662,
+    "height": 1210,
+    "heading": "What can you try here?",
+    "heading_tag": "H2",
+    "words": 327,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 1035
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.aud",
+    "top": 3872,
+    "height": 1391,
+    "heading": "Built for the people who make materials.",
+    "heading_tag": "H2",
+    "words": 327,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 1215
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "div.chapter",
+    "top": 5263,
+    "height": 2330,
+    "heading": "A number forgets where it came from.",
+    "heading_tag": "H2",
+    "words": 434,
+    "children": [
+     {
+      "el": "section.opener",
+      "h": 569
+     },
+     {
+      "el": "section.sec",
+      "h": 1759
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": true,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.opener",
+    "top": 5264,
+    "height": 569,
+    "heading": "A number forgets where it came from.",
+    "heading_tag": "H2",
+    "words": 48,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 569
+     }
+    ],
+    "has": {
+     "svg": false,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 5833,
+    "height": 1759,
+    "heading": "Four quiet failures.",
+    "heading_tag": "H3",
+    "words": 386,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 1606
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": true,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "div.chapter",
+    "top": 7593,
+    "height": 5728,
+    "heading": "From a structure to a weighed batch.",
+    "heading_tag": "H2",
+    "words": 1091,
+    "children": [
+     {
+      "el": "section.opener",
+      "h": 569
+     },
+     {
+      "el": "section.sec",
+      "h": 1336
+     },
+     {
+      "el": "section.sec",
+      "h": 1147
+     },
+     {
+      "el": "section.sec",
+      "h": 1267
+     },
+     {
+      "el": "section.sec",
+      "h": 1408
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": true,
+     "table": false,
+     "figure": true,
+     "pre": true,
+     "code": true,
+     "list": true,
+     "form": true,
+     "img": false
+    }
+   },
+   {
+    "el": "section.opener",
+    "top": 7594,
+    "height": 569,
+    "heading": "From a structure to a weighed batch.",
+    "heading_tag": "H2",
+    "words": 53,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 569
+     }
+    ],
+    "has": {
+     "svg": false,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 8163,
+    "height": 1336,
+    "heading": "One molecule, one ID.",
+    "heading_tag": "H3",
+    "words": 207,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 1182
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": true,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": true,
+     "list": true,
+     "form": true,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 9499,
+    "height": 1147,
+    "heading": "Balanced in whole numbers.",
+    "heading_tag": "H3",
+    "words": 176,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 993
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": true,
+     "code": true,
+     "list": true,
+     "form": true,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 10646,
+    "height": 1267,
+    "heading": "A recipe file, compiled.",
+    "heading_tag": "H3",
+    "words": 398,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 1113
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": true,
+     "code": true,
+     "list": false,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 11913,
+    "height": 1408,
+    "heading": "Every line passes. Does the batch?",
+    "heading_tag": "H3",
+    "words": 257,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 1254
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": true,
+     "table": false,
+     "figure": true,
+     "pre": true,
+     "code": true,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "div.chapter",
+    "top": 13321,
+    "height": 2893,
+    "heading": "Materials that remember how they were made.",
+    "heading_tag": "H2",
+    "words": 439,
+    "children": [
+     {
+      "el": "section.opener",
+      "h": 644
+     },
+     {
+      "el": "section.sec",
+      "h": 1310
+     },
+     {
+      "el": "section.sec",
+      "h": 938
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": true,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": true,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.opener",
+    "top": 13322,
+    "height": 644,
+    "heading": "Materials that remember how they were made.",
+    "heading_tag": "H2",
+    "words": 45,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 644
+     }
+    ],
+    "has": {
+     "svg": false,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 13965,
+    "height": 1310,
+    "heading": "Same trace, two answers.",
+    "heading_tag": "H3",
+    "words": 199,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 1156
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": true,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": true,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 15275,
+    "height": 938,
+    "heading": "Same steps, different specimen.",
+    "heading_tag": "H3",
+    "words": 195,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 784
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": true,
+     "list": false,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "div.chapter",
+    "top": 16213,
+    "height": 2969,
+    "heading": "Every number says what it is.",
+    "heading_tag": "H2",
+    "words": 502,
+    "children": [
+     {
+      "el": "section.opener",
+      "h": 569
+     },
+     {
+      "el": "section.sec",
+      "h": 1129
+     },
+     {
+      "el": "section.sec",
+      "h": 1270
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": true,
+     "code": true,
+     "list": true,
+     "form": true,
+     "img": false
+    }
+   },
+   {
+    "el": "section.opener",
+    "top": 16214,
+    "height": 569,
+    "heading": "Every number says what it is.",
+    "heading_tag": "H2",
+    "words": 56,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 569
+     }
+    ],
+    "has": {
+     "svg": false,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 16784,
+    "height": 1129,
+    "heading": "Pick a number. Read its passport.",
+    "heading_tag": "H3",
+    "words": 203,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 975
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": true,
+     "code": true,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 17913,
+    "height": 1270,
+    "heading": "Check a model-free enclosure.",
+    "heading_tag": "H3",
+    "words": 243,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 1116
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": true,
+     "list": false,
+     "form": true,
+     "img": false
+    }
+   },
+   {
+    "el": "div.chapter",
+    "top": 19183,
+    "height": 2865,
+    "heading": "When it can’t answer, it says what to measure.",
+    "heading_tag": "H2",
+    "words": 611,
+    "children": [
+     {
+      "el": "section.opener",
+      "h": 612
+     },
+     {
+      "el": "section.sec",
+      "h": 1325
+     },
+     {
+      "el": "section.sec",
+      "h": 927
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": true,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.opener",
+    "top": 19184,
+    "height": 612,
+    "heading": "When it can’t answer, it says what to measure.",
+    "heading_tag": "H2",
+    "words": 43,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 612
+     }
+    ],
+    "has": {
+     "svg": false,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 19795,
+    "height": 1325,
+    "heading": "“Won’t turn sticky over time.”",
+    "heading_tag": "H3",
+    "words": 292,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 1171
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": true,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 21120,
+    "height": 927,
+    "heading": "Shortcuts with a name.",
+    "heading_tag": "H3",
+    "words": 276,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 773
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": true,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "div.chapter",
+    "top": 22047,
+    "height": 2247,
+    "heading": "How well did the forecast do?",
+    "heading_tag": "H2",
+    "words": 268,
+    "children": [
+     {
+      "el": "section.opener",
+      "h": 537
+     },
+     {
+      "el": "section.sec",
+      "h": 1100
+     },
+     {
+      "el": "section.sec.split",
+      "h": 608
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": true,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.opener",
+    "top": 22048,
+    "height": 537,
+    "heading": "How well did the forecast do?",
+    "heading_tag": "H2",
+    "words": 39,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 537
+     }
+    ],
+    "has": {
+     "svg": false,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 22586,
+    "height": 1100,
+    "heading": "A model has to beat doing nothing.",
+    "heading_tag": "H3",
+    "words": 155,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 947
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": false,
+     "list": false,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec.split",
+    "top": 23686,
+    "height": 608,
+    "heading": "Candidates built to fail.",
+    "heading_tag": "H3",
+    "words": 74,
+    "children": [
+     {
+      "el": "div.wrap.split-grid",
+      "h": 454
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": true,
+     "list": false,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "div.chapter",
+    "top": 24294,
+    "height": 1550,
+    "heading": "The method, run on real data.",
+    "heading_tag": "H2",
+    "words": 237,
+    "children": [
+     {
+      "el": "section.opener",
+      "h": 569
+     },
+     {
+      "el": "section.sec",
+      "h": 980
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.opener",
+    "top": 24295,
+    "height": 569,
+    "heading": "The method, run on real data.",
+    "heading_tag": "H2",
+    "words": 43,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 569
+     }
+    ],
+    "has": {
+     "svg": false,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 24865,
+    "height": 980,
+    "heading": "Three results that change the next experiment.",
+    "heading_tag": "H3",
+    "words": 194,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 826
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "div.chapter",
+    "top": 25845,
+    "height": 2574,
+    "heading": "Built for agents and auditors.",
+    "heading_tag": "H2",
+    "words": 390,
+    "children": [
+     {
+      "el": "section.opener",
+      "h": 569
+     },
+     {
+      "el": "section.sec",
+      "h": 977
+     },
+     {
+      "el": "section.sec.split",
+      "h": 1026
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.opener",
+    "top": 25846,
+    "height": 569,
+    "heading": "Built for agents and auditors.",
+    "heading_tag": "H2",
+    "words": 51,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 569
+     }
+    ],
+    "has": {
+     "svg": false,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec",
+    "top": 26415,
+    "height": 977,
+    "heading": "Inspect the browser response.",
+    "heading_tag": "H3",
+    "words": 96,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 824
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": false,
+     "list": false,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.sec.split",
+    "top": 27393,
+    "height": 1026,
+    "heading": "What is in the box.",
+    "heading_tag": "H3",
+    "words": 243,
+    "children": [
+     {
+      "el": "div.wrap.split-grid",
+      "h": 872
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.rigor",
+    "top": 28418,
+    "height": 2340,
+    "heading": "Labels point at evidence.",
+    "heading_tag": "H2",
+    "words": 918,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 2164
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": true,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.bench-road",
+    "top": 30758,
+    "height": 1097,
+    "heading": "Where the lab is heading.",
+    "heading_tag": "H2",
+    "words": 361,
+    "children": [
+     {
+      "el": "div.wrap",
+      "h": 922
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": true,
+     "form": false,
+     "img": false
+    }
+   },
+   {
+    "el": "section.libcta",
+    "top": 31856,
+    "height": 893,
+    "heading": "Bring your hardest number.",
+    "heading_tag": "H2",
+    "words": 120,
+    "children": [
+     {
+      "el": "div.lattice",
+      "h": 892
+     },
+     {
+      "el": "div.wrap",
+      "h": 604
+     }
+    ],
+    "has": {
+     "svg": true,
+     "canvas": false,
+     "table": false,
+     "figure": false,
+     "pre": false,
+     "code": false,
+     "list": false,
+     "form": false,
+     "img": false
+    }
+   }
+  ],
+  "sections_count": 40,
+  "headings": [
+   {
+    "tag": "H1",
+    "text": "Every number in the lab, with its receipts."
+   },
+   {
+    "tag": "H2",
+    "text": "Type chemistry. The Rust answers."
+   },
+   {
+    "tag": "H2",
+    "text": "What can you try here?"
+   },
+   {
+    "tag": "H2",
+    "text": "Built for the people who make materials."
+   },
+   {
+    "tag": "H3",
+    "text": "Formulation chemists"
+   },
+   {
+    "tag": "H3",
+    "text": "Researchers and materials scientists"
+   },
+   {
+    "tag": "H3",
+    "text": "Chemical companies and R&D leaders"
+   },
+   {
+    "tag": "H3",
+    "text": "AI design agents"
+   },
+   {
+    "tag": "H2",
+    "text": "A number forgets where it came from."
+   },
+   {
+    "tag": "H3",
+    "text": "Four quiet failures."
+   },
+   {
+    "tag": "H2",
+    "text": "From a structure to a weighed batch."
+   },
+   {
+    "tag": "H3",
+    "text": "One molecule, one ID."
+   },
+   {
+    "tag": "H4",
+    "text": "Standard atomic weight"
+   },
+   {
+    "tag": "H4",
+    "text": "Molar mass from element counts"
+   },
+   {
+    "tag": "H4",
+    "text": "K-VER · Admission of a unit conversion"
+   },
+   {
+    "tag": "H3",
+    "text": "Balanced in whole numbers."
+   },
+   {
+    "tag": "H4",
+    "text": "K-VER · Admission of a balanced reaction"
+   },
+   {
+    "tag": "H3",
+    "text": "A recipe file, compiled."
+   },
+   {
+    "tag": "H4",
+    "text": "Commanded composition"
+   },
+   {
+    "tag": "H4",
+    "text": "Capsule loading"
+   },
+   {
+    "tag": "H4",
+    "text": "Active hydrogen budget"
+   },
+   {
+    "tag": "H4",
+    "text": "Target index and dose"
+   },
+   {
+    "tag": "H4",
+    "text": "K-VER · Admission of a ratio or stoichiometric quantity"
+   },
+   {
+    "tag": "H3",
+    "text": "Every line passes. Does the batch?"
+   },
+   {
+    "tag": "H4",
+    "text": "One calibration for the whole batch"
+   },
+   {
+    "tag": "H2",
+    "text": "Materials that remember how they were made."
+   },
+   {
+    "tag": "H3",
+    "text": "Same trace, two answers."
+   },
+   {
+    "tag": "H3",
+    "text": "Same steps, different specimen."
+   },
+   {
+    "tag": "H2",
+    "text": "Every number says what it is."
+   },
+   {
+    "tag": "H3",
+    "text": "Pick a number. Read its passport."
+   },
+   {
+    "tag": "H4",
+    "text": "Capsule mass fraction in J-A-01"
+   },
+   {
+    "tag": "H4",
+    "text": "Surface temperature after contact"
+   },
+   {
+    "tag": "H4",
+    "text": "Storage modulus G′ at 1 Hz, 32 °C"
+   },
+   {
+    "tag": "H4",
+    "text": "Years before the coating turns sticky"
+   },
+   {
+    "tag": "H4",
+    "text": "A literature melting point"
+   },
+   {
+    "tag": "H4",
+    "text": "Promote the surface temperature to Validated"
+   },
+   {
+    "tag": "H3",
+    "text": "Check a model-free enclosure."
+   },
+   {
+    "tag": "H4",
+    "text": "K-VER · Admission of a molar mass"
+   },
+   {
+    "tag": "H2",
+    "text": "When it can’t answer, it says what to measure."
+   },
+   {
+    "tag": "H3",
+    "text": "“Won’t turn sticky over time.”"
+   },
+   {
+    "tag": "H3",
+    "text": "Shortcuts with a name."
+   },
+   {
+    "tag": "H2",
+    "text": "How well did the forecast do?"
+   },
+   {
+    "tag": "H3",
+    "text": "A model has to beat doing nothing."
+   },
+   {
+    "tag": "H3",
+    "text": "Candidates built to fail."
+   },
+   {
+    "tag": "H4",
+    "text": "FOIL-GLASSY-HARD-COAT"
+   },
+   {
+    "tag": "H4",
+    "text": "FOIL-PSA-GEL"
+   },
+   {
+    "tag": "H4",
+    "text": "FOIL-ALL-UNSTATED"
+   },
+   {
+    "tag": "H2",
+    "text": "The method, run on real data."
+   },
+   {
+    "tag": "H3",
+    "text": "Three results that change the next experiment."
+   },
+   {
+    "tag": "H2",
+    "text": "Built for agents and auditors."
+   },
+   {
+    "tag": "H3",
+    "text": "Inspect the browser response."
+   },
+   {
+    "tag": "H3",
+    "text": "What is in the box."
+   },
+   {
+    "tag": "H2",
+    "text": "Labels point at evidence."
+   },
+   {
+    "tag": "H3",
+    "text": "A molar mass"
+   },
+   {
+    "tag": "H4",
+    "text": "Exact arithmetic"
+   },
+   {
+    "tag": "H4",
+    "text": "Recomputed at admission"
+   },
+   {
+    "tag": "H4",
+    "text": "A second checker"
+   },
+   {
+    "tag": "H4",
+    "text": "A Lean proof"
+   },
+   {
+    "tag": "H3",
+    "text": "A batch verdict"
+   },
+   {
+    "tag": "H4",
+    "text": "Exact elimination"
+   },
+   {
+    "tag": "H4",
+    "text": "A witness for “consistent”"
+   },
+   {
+    "tag": "H4",
+    "text": "A certificate for “flagged”"
+   },
+   {
+    "tag": "H4",
+    "text": "A proof of completeness"
+   },
+   {
+    "tag": "H3",
+    "text": "Labels come from computations"
+   },
+   {
+    "tag": "H3",
+    "text": "Look for evidence behind a refusal"
+   },
+   {
+    "tag": "H3",
+    "text": "Two checks on one code path count once"
+   },
+   {
+    "tag": "H3",
+    "text": "Proofs cover what tests sample"
+   },
+   {
+    "tag": "H3",
+    "text": "Check whether a gate can fail"
+   },
+   {
+    "tag": "H3",
+    "text": "Forecasts and scores can be traced"
+   },
+   {
+    "tag": "H3",
+    "text": "Public sentences are checked too"
+   },
+   {
+    "tag": "H3",
+    "text": "Trying to break our own claims"
+   },
+   {
+    "tag": "H4",
+    "text": "Push every input to its edge"
+   },
+   {
+    "tag": "H4",
+    "text": "Every case, not a sample"
+   },
+   {
+    "tag": "H4",
+    "text": "Hunt for counterexamples"
+   },
+   {
+    "tag": "H4",
+    "text": "Standards on their own terms"
+   },
+   {
+    "tag": "H4",
+    "text": "Citations that resolve"
+   },
+   {
+    "tag": "H4",
+    "text": "Gates that bind"
+   },
+   {
+    "tag": "H4",
+    "text": "Displays never round inward"
+   },
+   {
+    "tag": "H4",
+    "text": "Strength from the weakest link"
+   },
+   {
+    "tag": "H2",
+    "text": "Where the lab is heading."
+   },
+   {
+    "tag": "H3",
+    "text": "Design a foam that feels cool"
+   },
+   {
+    "tag": "H3",
+    "text": "Will this soft-touch coating turn sticky?"
+   },
+   {
+    "tag": "H3",
+    "text": "From DMA sweeps to a master curve"
+   },
+   {
+    "tag": "H3",
+    "text": "Virtual DSC on a PCM coupon"
+   },
+   {
+    "tag": "H3",
+    "text": "Screen hundreds of polyols"
+   },
+   {
+    "tag": "H3",
+    "text": "“No foam in this family can do that”"
+   },
+   {
+    "tag": "H2",
+    "text": "Bring your hardest number."
+   },
+   {
+    "tag": "H3",
+    "text": "You formulate"
+   },
+   {
+    "tag": "H3",
+    "text": "You model materials"
+   },
+   {
+    "tag": "H3",
+    "text": "You check results"
+   },
+   {
+    "tag": "H3",
+    "text": "You build agents"
+   }
+  ],
+  "landmarks": {
+   "header": 28,
+   "nav": 2,
+   "main": 1,
+   "footer": 1,
+   "aside": 0
+  },
+  "page": {
+   "scroll_height": 32848,
+   "width": 1365,
+   "scroll_width": 1365
+  }
+ },
+ "instruments": {
+  "canvas": [
+   {
+    "w": 874,
+    "h": 676,
+    "css_w": 874,
+    "css_h": 676,
+    "top": 0,
+    "cls": "",
+    "context": true
+   },
+   {
+    "w": 300,
+    "h": 150,
+    "css_w": 670,
+    "css_h": 430,
+    "top": 8745,
+    "cls": "",
+    "context": true
+   },
+   {
+    "w": 300,
+    "h": 150,
+    "css_w": 695,
+    "css_h": 304,
+    "top": 12374,
+    "cls": "",
+    "context": true
+   },
+   {
+    "w": 300,
+    "h": 150,
+    "css_w": 832,
+    "css_h": 417,
+    "top": 14396,
+    "cls": "",
+    "context": true
+   }
+  ],
+  "canvas_count": 4,
+  "svg": {
+   "count": 148,
+   "total_paths": 199,
+   "viewboxes": [
+    "0 0 42 34",
+    "0 0 24 24",
+    "0 0 500 100",
+    "0 0 100 100"
+   ],
+   "with_text": 0,
+   "with_image": 0
+  },
+  "images": [],
+  "images_count": 0,
+  "video": 0,
+  "iframe": 0
+ },
+ "interactives": [
+  {
+   "el": "a.skip",
+   "name": "Skip to content",
+   "top": -70,
+   "w": 150,
+   "h": 46,
+   "bg": "rgb(92, 200, 255)",
+   "color": "rgb(4, 17, 27)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.brand",
+   "name": "FrankenChemistry",
+   "top": 20,
+   "w": 175,
+   "h": 27,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Problem",
+   "top": 15,
+   "w": 93,
+   "h": 38,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Chemistry",
+   "top": 15,
+   "w": 106,
+   "h": 38,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Materials",
+   "top": 15,
+   "w": 99,
+   "h": 38,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Claims",
+   "top": 15,
+   "w": 84,
+   "h": 38,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Refusals",
+   "top": 15,
+   "w": 95,
+   "h": 38,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Gym",
+   "top": 15,
+   "w": 71,
+   "h": 38,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Notebook",
+   "top": 15,
+   "w": 102,
+   "h": 38,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Build",
+   "top": 15,
+   "w": 73,
+   "h": 38,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Rigor",
+   "top": 15,
+   "w": 74,
+   "h": 38,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.find",
+   "name": "Search the plan and the lab notebook",
+   "top": 13,
+   "w": 125,
+   "h": 42,
+   "bg": "rgba(255, 255, 255, 0.024)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.btn.go",
+   "name": "GitHub",
+   "top": 14,
+   "w": 100,
+   "h": 40,
+   "bg": "rgb(53, 174, 240)",
+   "color": "rgb(4, 17, 27)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Problem",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Chemistry",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Materials",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Claims",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Refusals",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Gym",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Notebook",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Build",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Rigor",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Uses",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Lab notebook",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "The plan",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Search",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.btn.go",
+   "name": "GitHub",
+   "top": 0,
+   "w": 0,
+   "h": 0,
+   "bg": "rgb(53, 174, 240)",
+   "color": "rgb(4, 17, 27)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · The water term",
+   "top": 523,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.btn.go",
+   "name": "Try the live lab",
+   "top": 573,
+   "w": 175,
+   "h": 48,
+   "bg": "rgb(53, 174, 240)",
+   "color": "rgb(4, 17, 27)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.btn",
+   "name": "Open the lab notebook",
+   "top": 573,
+   "w": 234,
+   "h": 48,
+   "bg": "rgba(255, 255, 255, 0.03)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.btn",
+   "name": "Star on GitHub",
+   "top": 633,
+   "w": 175,
+   "h": 48,
+   "bg": "rgba(255, 255, 255, 0.03)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "button",
+   "name": "TDI 80/20",
+   "top": 755,
+   "w": 117,
+   "h": 55,
+   "bg": "color(srgb 0.360784 0.784314 1 / 0.17)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button",
+   "name": "Polymeric MDI",
+   "top": 755,
+   "w": 117,
+   "h": 55,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.toggle",
+   "name": "Leave the water out",
+   "top": 827,
+   "w": 200,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "input",
+   "name": "Water per 100 g polyol",
+   "top": 786,
+   "w": 306,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "input",
+   "name": "Isocyanate index",
+   "top": 786,
+   "w": 306,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "a",
+   "name": "213k\nlines of Rust\nIn 13 crates, every one with un",
+   "top": 1121,
+   "w": 217,
+   "h": 214,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "1,444\nstandalone test attributes\nCounted in Rust s",
+   "top": 1121,
+   "w": 216,
+   "h": 214,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "67\nrefusal codes\nDistinct codes in the Rust match ",
+   "top": 1121,
+   "w": 216,
+   "h": 214,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "24\nlab notebook studies\nExplore the forecasts, sco",
+   "top": 1121,
+   "w": 216,
+   "h": 214,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "8\nRust operations\nOne WebAssembly module handles a",
+   "top": 1121,
+   "w": 216,
+   "h": 214,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "499 KiB\ncompressed module\nGzip size at build time.",
+   "top": 1121,
+   "w": 216,
+   "h": 214,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · What the counters count",
+   "top": 1345,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · The engine console",
+   "top": 1742,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "input",
+   "name": "CC(=O)Oc1ccccc1C(=O)O",
+   "top": 1926,
+   "w": 455,
+   "h": 50,
+   "bg": "rgba(0, 0, 0, 0.4)",
+   "color": "rgb(255, 255, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "button.btn.go",
+   "name": "Run",
+   "top": 1926,
+   "w": 80,
+   "h": 50,
+   "bg": "rgb(53, 174, 240)",
+   "color": "rgb(4, 17, 27)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "ASPIRIN",
+   "top": 2040,
+   "w": 59,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(255, 255, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "CAFFEINE",
+   "top": 2040,
+   "w": 65,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "IBUPROFEN",
+   "top": 2040,
+   "w": 71,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "2,4-TDI",
+   "top": 2040,
+   "w": 59,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "HDI",
+   "top": 2040,
+   "w": 35,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "COPPER SULFATE PENTAHYDRATE",
+   "top": 2040,
+   "w": 180,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "OCTANE COMBUSTION",
+   "top": 2083,
+   "w": 120,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "PERMANGANATE AND IRON(II)",
+   "top": 2083,
+   "w": 168,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "GLUCOSE FERMENTATION",
+   "top": 2083,
+   "w": 138,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag.refuses",
+   "name": "ASPIRIN WITH A STRAY !",
+   "top": 2127,
+   "w": 203,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag.refuses",
+   "name": "TWO REACTIONS IN ONE",
+   "top": 2127,
+   "w": 191,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "CHECK A FRACTIONAL BALANCE",
+   "top": 2170,
+   "w": 174,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · What runs locally",
+   "top": 2982,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "See them on industrial and lab chemistry",
+   "top": 2972,
+   "w": 324,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "IDENTITY\nLIVE\nMolecule IDs\nSMILES in, a canonical ",
+   "top": 3047,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "IDENTITY\nLIVE\nExact balancing\nHydrates, charges an",
+   "top": 3047,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "IDENTITY\nLIVE\nInterval molar mass\nCIAAW atomic-wei",
+   "top": 3047,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "IDENTITY\nLIVE\nPolymer averages\nMn, Mw and Đ as exa",
+   "top": 3047,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "RECIPES\nLIVE\nFormulator units\nOH number, NCO %, in",
+   "top": 3234,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "RECIPES\nLIVE\nRecipe compiler\nA TOML recipe becomes",
+   "top": 3234,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "RECIPES\nLIVE\nBatch weighing check\nDoes one balance",
+   "top": 3234,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "RECIPES\nLIVE\nExposure histories\nConditioning steps",
+   "top": 3234,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "EVIDENCE\nClaim passports\nExplore examples of origi",
+   "top": 3422,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "EVIDENCE\nLIVE\nThe admission gate\nThe verifier reco",
+   "top": 3422,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "EVIDENCE\nTyped refusals\n67 distinct match-arm code",
+   "top": 3422,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "EVIDENCE\nMeasurement plans\nThe coating example com",
+   "top": 3422,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "TESTING\nForecast comparisons\nTest a sensor predict",
+   "top": 3609,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "TESTING\nPlanted foils\nThree misleading coating exa",
+   "top": 3609,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "TESTING\nLab notebook\nTwo dozen studies on publishe",
+   "top": 3609,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "AUTOMATION\nLIVE\nAgent-ready CLI\nTry formula and re",
+   "top": 3609,
+   "w": 316,
+   "h": 176,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Who can use the examples",
+   "top": 4235,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Type OH number, NCO %, index and grams; get the do",
+   "top": 4530,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Compile a whole recipe file to IDs, index range an",
+   "top": 4574,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Check a weighed batch against its recipe, reading ",
+   "top": 4618,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Balance blowing and curing reactions in whole numb",
+   "top": 4661,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Compare MoleculeIds across supported SMILES spelli",
+   "top": 4509,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Mn, Mw and Đ that state their basis and calibratio",
+   "top": 4553,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Exposure histories where the order of conditioning",
+   "top": 4597,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Published forecasts compared with simple controls",
+   "top": 4641,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Passports that separate ranking from pass–fail use",
+   "top": 4976,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "An admission check that rejects a changed interval",
+   "top": 5020,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "A costed measurement plan for coating tests",
+   "top": 5064,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Content IDs and arithmetic receipts for a recipe",
+   "top": 5108,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Try the browser command examples",
+   "top": 4976,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "67 refusal codes an agent can branch on",
+   "top": 5020,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Controls and foils that expose false positives",
+   "top": 5064,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Budgets that fit one machine: 16 GiB, 8 cores, an ",
+   "top": 5108,
+   "w": 589,
+   "h": 41,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · What a number leaves out",
+   "top": 5654,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Four quiet failures",
+   "top": 5711,
+   "w": 160,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.995294 0.924706 0.742353)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Four illustrations",
+   "top": 6075,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "Read the thesis",
+   "top": 6064,
+   "w": 137,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.990274 0.844392 0.467529)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · From structure to batch",
+   "top": 7984,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Molecule identity",
+   "top": 8041,
+   "w": 154,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.808235 0.935294 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Reaction balancer",
+   "top": 8041,
+   "w": 160,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.808235 0.935294 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "The recipe compiler",
+   "top": 8041,
+   "w": 173,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.808235 0.935294 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Batch weighing check",
+   "top": 8041,
+   "w": 188,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.808235 0.935294 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Molecular identity",
+   "top": 8434,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "SR0 identity in the plan",
+   "top": 8424,
+   "w": 193,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "input",
+   "name": "Cc1ccc(N=C=O)cc1N=C=O",
+   "top": 8594,
+   "w": 576,
+   "h": 46,
+   "bg": "rgba(0, 0, 0, 0.35)",
+   "color": "rgb(255, 255, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "button.btn.go",
+   "name": "Read",
+   "top": 8594,
+   "w": 88,
+   "h": 46,
+   "bg": "rgb(53, 174, 240)",
+   "color": "rgb(4, 17, 27)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "2,4-TDI",
+   "top": 8653,
+   "w": 59,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(255, 255, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "4,4′-MDI",
+   "top": 8653,
+   "w": 65,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "GLYCEROL",
+   "top": 8653,
+   "w": 65,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "FURFURYL ALCOHOL",
+   "top": 8653,
+   "w": 114,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "N-PHENYLMALEIMIDE",
+   "top": 8653,
+   "w": 120,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "CAFFEINE",
+   "top": 8653,
+   "w": 65,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "L-ALANINE",
+   "top": 8653,
+   "w": 71,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "ALANINE, STEREO UNSTATED",
+   "top": 8696,
+   "w": 162,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag.refuses",
+   "name": "FIVE-BONDED CARBON",
+   "top": 8696,
+   "w": 179,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "a.more",
+   "name": "",
+   "top": 10731,
+   "w": 324,
+   "h": 33,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "",
+   "top": 11280,
+   "w": 354,
+   "h": 33,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Conservation",
+   "top": 9770,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "Exact numerics",
+   "top": 9760,
+   "w": 137,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "input",
+   "name": "C9H6N2O2 + H2O",
+   "top": 9951,
+   "w": 538,
+   "h": 46,
+   "bg": "rgba(0, 0, 0, 0.35)",
+   "color": "rgb(255, 255, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "input",
+   "name": "C7H10N2 + CO2",
+   "top": 9951,
+   "w": 538,
+   "h": 46,
+   "bg": "rgba(0, 0, 0, 0.35)",
+   "color": "rgb(255, 255, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "button.btn.go",
+   "name": "Balance",
+   "top": 9951,
+   "w": 107,
+   "h": 46,
+   "bg": "rgb(53, 174, 240)",
+   "color": "rgb(4, 17, 27)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "FOAM BLOWING: TDI + WATER",
+   "top": 10011,
+   "w": 168,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(255, 255, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "URETHANE LINK: MDI + GLYCOL",
+   "top": 10011,
+   "w": 180,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "PERMANGANATE, WITH CHARGES",
+   "top": 10011,
+   "w": 174,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "GLUCOSE BURNS",
+   "top": 10011,
+   "w": 95,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "DICHROMATE VOLCANO",
+   "top": 10011,
+   "w": 126,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "BLUE VITRIOL DRIES OUT",
+   "top": 10011,
+   "w": 150,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag.refuses",
+   "name": "TWO REACTIONS AT ONCE",
+   "top": 10011,
+   "w": 197,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag.refuses",
+   "name": "CO₂ LEFT OUT",
+   "top": 10055,
+   "w": 142,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "a.more",
+   "name": "",
+   "top": 11004,
+   "w": 324,
+   "h": 33,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "",
+   "top": 11441,
+   "w": 354,
+   "h": 33,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Recipe completeness",
+   "top": 10917,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "Formulator-native representation",
+   "top": 10907,
+   "w": 268,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "button.toggle",
+   "name": "Declare it dry (water 0 g)",
+   "top": 11103,
+   "w": 234,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.toggle",
+   "name": "Delete the water line",
+   "top": 11103,
+   "w": 205,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.toggle",
+   "name": "Index 95 instead of 105",
+   "top": 11153,
+   "w": 223,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.toggle",
+   "name": "Wider triol OH range",
+   "top": 11153,
+   "w": 205,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "pre.toml",
+   "name": "schema = \"fchem.recipe.v1\"\nvalues = \"illustrative\"",
+   "top": 11232,
+   "w": 647,
+   "h": 432,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(217, 222, 243)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.txt",
+   "name": "illustrative-2k-pu-a.toml",
+   "top": 11713,
+   "w": 156,
+   "h": 17,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "",
+   "top": 13994,
+   "w": 324,
+   "h": 33,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "",
+   "top": 14599,
+   "w": 354,
+   "h": 33,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · One calibration for the whole batch",
+   "top": 12213,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "Formulator-native representation",
+   "top": 12203,
+   "w": 268,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "pre.toml",
+   "name": "scale = [\"0.99\", \"1.01\"]\noffset_g = [\"-0.01\", \"0.0",
+   "top": 12407,
+   "w": 513,
+   "h": 208,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(217, 222, 243)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "input",
+   "name": "Water reading",
+   "top": 12653,
+   "w": 515,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "a.more",
+   "name": "",
+   "top": 13751,
+   "w": 324,
+   "h": 33,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "",
+   "top": 14075,
+   "w": 354,
+   "h": 33,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Cooling pad and coating",
+   "top": 13786,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Moments from a trace",
+   "top": 13843,
+   "w": 187,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.923529 0.984706 0.817647)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Exposure histories",
+   "top": 13843,
+   "w": 163,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.923529 0.984706 0.817647)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · A change of basis",
+   "top": 14236,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "Polymers in SR0 identity",
+   "top": 14226,
+   "w": 204,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.841961 0.968392 0.623137)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "input",
+   "name": "Main peak",
+   "top": 14419,
+   "w": 374,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "input",
+   "name": "Breadth",
+   "top": 14498,
+   "w": 374,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "input",
+   "name": "High-mass shoulder",
+   "top": 14578,
+   "w": 374,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button",
+   "name": "Number fractions",
+   "top": 14668,
+   "w": 145,
+   "h": 40,
+   "bg": "color(srgb 0.745098 0.94902 0.392157 / 0.17)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button",
+   "name": "Weight fractions",
+   "top": 14668,
+   "w": 138,
+   "h": 40,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button",
+   "name": "Polystyrene standards",
+   "top": 14753,
+   "w": 177,
+   "h": 40,
+   "bg": "color(srgb 0.745098 0.94902 0.392157 / 0.17)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button",
+   "name": "Light scattering",
+   "top": 14753,
+   "w": 132,
+   "h": 40,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button",
+   "name": "Not stated",
+   "top": 14796,
+   "w": 98,
+   "h": 40,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Exposure order",
+   "top": 15546,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "Specimens and state",
+   "top": 15536,
+   "w": 178,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.841961 0.968392 0.623137)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "button.hx-add",
+   "name": "Damp heat · 85 °C, 85 % RH, 7 days",
+   "top": 15731,
+   "w": 370,
+   "h": 44,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.hx-add",
+   "name": "Dry bake · 80 °C, 2 h",
+   "top": 15782,
+   "w": 370,
+   "h": 44,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.hx-add",
+   "name": "UV-A · 60 W/m² at 60 °C, 24 h",
+   "top": 15832,
+   "w": 370,
+   "h": 44,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.hx-add",
+   "name": "Skin oil · artificial sebum, 32 °C, 24 h",
+   "top": 15883,
+   "w": 370,
+   "h": 44,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.hx-add",
+   "name": "Recovery · 23 °C, 50 % RH, 24 h",
+   "top": 15934,
+   "w": 370,
+   "h": 44,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(201, 205, 228)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.btn.sm",
+   "name": "Undo last",
+   "top": 15991,
+   "w": 116,
+   "h": 40,
+   "bg": "rgba(255, 255, 255, 0.03)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.btn.sm",
+   "name": "Clear",
+   "top": 15991,
+   "w": 66,
+   "h": 40,
+   "bg": "rgba(255, 255, 255, 0.03)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Scope of a claim",
+   "top": 16604,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "The claim passport",
+   "top": 16661,
+   "w": 168,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.829412 0.971765 0.915294)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "The admission gate",
+   "top": 16661,
+   "w": 170,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.829412 0.971765 0.915294)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Reading a passport",
+   "top": 17055,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "The claim model",
+   "top": 17044,
+   "w": 145,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.647451 0.941647 0.824941)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "button.verified",
+   "name": "Verified\n3/10\nCapsule mass fraction in J-A-01",
+   "top": 17214,
+   "w": 546,
+   "h": 80,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.estimated",
+   "name": "Estimated\n31.2 °C\nSurface temperature after contac",
+   "top": 17301,
+   "w": 546,
+   "h": 80,
+   "bg": "color(srgb 0.431373 0.905882 0.717647 / 0.08)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.estimated",
+   "name": "Estimated\n0.41 MPa\nStorage modulus G′ at 1 Hz, 32 ",
+   "top": 17389,
+   "w": 546,
+   "h": 80,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.refused",
+   "name": "Refused\nNo value\nYears before the coating turns st",
+   "top": 17476,
+   "w": 546,
+   "h": 80,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.measured",
+   "name": "Measured\nfrom a sealed pack\nA literature melting p",
+   "top": 17563,
+   "w": 546,
+   "h": 80,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.validated",
+   "name": "Validated\nAsk for it\nTry to promote a model output",
+   "top": 17650,
+   "w": 546,
+   "h": 80,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Recomputing a molar mass",
+   "top": 18213,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "Admission",
+   "top": 18203,
+   "w": 101,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.647451 0.941647 0.824941)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "input",
+   "name": "C9H6N2O2",
+   "top": 18373,
+   "w": 409,
+   "h": 46,
+   "bg": "rgba(0, 0, 0, 0.35)",
+   "color": "rgb(255, 255, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "button.btn.go",
+   "name": "Recompute",
+   "top": 18373,
+   "w": 129,
+   "h": 46,
+   "bg": "rgb(53, 174, 240)",
+   "color": "rgb(4, 17, 27)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "TDI",
+   "top": 18432,
+   "w": 35,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(255, 255, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "WATER",
+   "top": 18432,
+   "w": 47,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "GLUCOSE",
+   "top": 18432,
+   "w": 59,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "ETHYLENE GLYCOL",
+   "top": 18432,
+   "w": 107,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag",
+   "name": "BLUE VITRIOL",
+   "top": 18432,
+   "w": 89,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.tag.refuses",
+   "name": "A MADE-UP ELEMENT",
+   "top": 18475,
+   "w": 173,
+   "h": 35,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.honest",
+   "name": "K-VER’s own interval\nExactly the enclosure the gat",
+   "top": 18558,
+   "w": 546,
+   "h": 70,
+   "bg": "color(srgb 0.431373 0.905882 0.717647 / 0.08)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.forged",
+   "name": "One step wider\nThe lower bound moved down by one f",
+   "top": 18634,
+   "w": 546,
+   "h": 70,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.forged",
+   "name": "One step narrower\nThe lower bound moved up by one ",
+   "top": 18711,
+   "w": 546,
+   "h": 70,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.forged",
+   "name": "Shifted by its width\nThe same width, slid up the a",
+   "top": 18788,
+   "w": 546,
+   "h": 70,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button.forged",
+   "name": "Same interval, from a model\nIdentical numbers, wit",
+   "top": 18864,
+   "w": 546,
+   "h": 70,
+   "bg": "rgba(255, 255, 255, 0.02)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "a.more",
+   "name": "",
+   "top": 19540,
+   "w": 324,
+   "h": 33,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.647451 0.941647 0.824941)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "",
+   "top": 20146,
+   "w": 354,
+   "h": 33,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.647451 0.941647 0.824941)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · A service-life question",
+   "top": 19616,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "A refusal, replayed",
+   "top": 19673,
+   "w": 165,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 1 0.868235 0.831765)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Shortcuts with a name",
+   "top": 19673,
+   "w": 190,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 1 0.868235 0.831765)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Reading the coating transcript",
+   "top": 20037,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "J-B in the plan",
+   "top": 20026,
+   "w": 130,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 1 0.727686 0.652314)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "button.btn.sm",
+   "name": "Replay",
+   "top": 20271,
+   "w": 99,
+   "h": 40,
+   "bg": "rgba(255, 255, 255, 0.03)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "a.txt",
+   "name": "recorded transcript",
+   "top": 21007,
+   "w": 125,
+   "h": 17,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.txt",
+   "name": "protocol file",
+   "top": 21007,
+   "w": 77,
+   "h": 17,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Refusal codes",
+   "top": 21361,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "Refusals in the plan",
+   "top": 21351,
+   "w": 167,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 1 0.727686 0.652314)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · What the robot study tested",
+   "top": 22406,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Beat the null",
+   "top": 22463,
+   "w": 120,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.930588 0.896471 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Planted foils",
+   "top": 22463,
+   "w": 120,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.930588 0.896471 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Three contact tests",
+   "top": 22827,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "Tasks and null comparators",
+   "top": 22817,
+   "w": 227,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.856549 0.786039 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "button.btn.sm",
+   "name": "Show scores",
+   "top": 22987,
+   "w": 138,
+   "h": 40,
+   "bg": "rgb(53, 174, 240)",
+   "color": "rgb(4, 17, 27)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button",
+   "name": "Pooled",
+   "top": 23053,
+   "w": 75,
+   "h": 40,
+   "bg": "color(srgb 0.768627 0.654902 1 / 0.17)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button",
+   "name": "Metal",
+   "top": 23053,
+   "w": 67,
+   "h": 40,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button",
+   "name": "Pine",
+   "top": 23053,
+   "w": 59,
+   "h": 40,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "button",
+   "name": "Cold pine",
+   "top": 23053,
+   "w": 92,
+   "h": 40,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(155, 161, 190)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "a.txt",
+   "name": "Study",
+   "top": 23573,
+   "w": 38,
+   "h": 17,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.txt",
+   "name": "Scoring rule",
+   "top": 23573,
+   "w": 79,
+   "h": 17,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Coating controls",
+   "top": 24019,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "The foil audit",
+   "top": 24012,
+   "w": 119,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.856549 0.786039 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Reading the research archive",
+   "top": 24685,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Start with three",
+   "top": 24743,
+   "w": 141,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.752941 0.949412 0.924706)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Scores and controls",
+   "top": 25136,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "MIXED\nLIQUID\nCan two feeds hold surface tension st",
+   "top": 25311,
+   "w": 426,
+   "h": 386,
+   "bg": "rgba(10, 10, 18, 0.7)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "REVERSED\nREVERSIBLE\nGel recovery without the origi",
+   "top": 25311,
+   "w": 426,
+   "h": 386,
+   "bg": "rgba(10, 10, 18, 0.7)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "REVERSED\nCOOLING\nCooling advantage reverses on reu",
+   "top": 25311,
+   "w": 426,
+   "h": 386,
+   "bg": "rgba(10, 10, 18, 0.7)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.btn.go",
+   "name": "All 24 studies",
+   "top": 25720,
+   "w": 168,
+   "h": 48,
+   "bg": "rgb(53, 174, 240)",
+   "color": "rgb(4, 17, 27)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.btn",
+   "name": "Cooling",
+   "top": 25720,
+   "w": 100,
+   "h": 48,
+   "bg": "rgba(255, 255, 255, 0.03)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.btn",
+   "name": "Reversible",
+   "top": 25720,
+   "w": 120,
+   "h": 48,
+   "bg": "rgba(255, 255, 255, 0.03)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.btn",
+   "name": "Liquid",
+   "top": 25720,
+   "w": 88,
+   "h": 48,
+   "bg": "rgba(255, 255, 255, 0.03)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Run limits",
+   "top": 26236,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "The CLI, in your browser",
+   "top": 26293,
+   "w": 204,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.982353 0.901176 0.996471)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "What is in the box",
+   "top": 26293,
+   "w": 158,
+   "h": 42,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.982353 0.901176 0.996471)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Local calls",
+   "top": 26627,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "The agent surface",
+   "top": 26617,
+   "w": 158,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.963529 0.795765 0.992706)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "button.btn.sm",
+   "name": "Run again",
+   "top": 26796,
+   "w": 119,
+   "h": 40,
+   "bg": "rgba(255, 255, 255, 0.03)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "pointer"
+  },
+  {
+   "el": "div.term-body",
+   "name": "Agent session output",
+   "top": 26846,
+   "w": 1230,
+   "h": 384,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(201, 205, 228)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Workspace inventory",
+   "top": 27707,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "Crate map",
+   "top": 27700,
+   "w": 100,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.963529 0.795765 0.992706)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "fchem-admit\nThe only admission gate\nThe only Admis",
+   "top": 27470,
+   "w": 382,
+   "h": 111,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "fchem-claim\nThe claim algebra\nOrigin x form claim ",
+   "top": 27470,
+   "w": 382,
+   "h": 111,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "fchem-elements\nElements and atomic weights\nElement",
+   "top": 27588,
+   "w": 382,
+   "h": 130,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "fchem-formula\nFormulas and balancing\nBounded exact",
+   "top": 27588,
+   "w": 382,
+   "h": 130,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "fchem-formulation\nRecipes and routes\nExact command",
+   "top": 27725,
+   "w": 382,
+   "h": 111,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "fchem-molgraph\nMolecules\nMolecular graphs: canonic",
+   "top": 27725,
+   "w": 382,
+   "h": 111,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "fchem-packs\nLicensed data packs\nLicence tiers, qua",
+   "top": 27844,
+   "w": 382,
+   "h": 111,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "fchem-polymer\nPolymers and networks\nPolymerSpec, M",
+   "top": 27844,
+   "w": 382,
+   "h": 111,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "fchem-registry\nContent-addressed records\nContent-a",
+   "top": 27962,
+   "w": 382,
+   "h": 111,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "fchem-runtime\nBudgets and cancellation\nThe sole as",
+   "top": 27962,
+   "w": 382,
+   "h": 111,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "fchem-specimen\nSpecimens and histories\nSpecimenRef",
+   "top": 28080,
+   "w": 382,
+   "h": 111,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "fchem-vv\nVerification harness\nGauntlet drivers, pl",
+   "top": 28080,
+   "w": 382,
+   "h": 111,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "fchem-xcheck\nA second molar-mass enclosure checker",
+   "top": 28199,
+   "w": 382,
+   "h": 105,
+   "bg": "rgba(0, 0, 0, 0.2)",
+   "color": "rgb(236, 238, 251)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · What admission covers",
+   "top": 28707,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "How claims work",
+   "top": 28696,
+   "w": 149,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Try the admission gate",
+   "top": 29477,
+   "w": 253,
+   "h": 20,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(110, 231, 183)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Weigh a batch",
+   "top": 29477,
+   "w": 253,
+   "h": 20,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(251, 191, 36)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Open the molecule card",
+   "top": 29497,
+   "w": 253,
+   "h": 20,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Reorder a history",
+   "top": 29477,
+   "w": 253,
+   "h": 20,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(196, 167, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Read the mutation audit",
+   "top": 29954,
+   "w": 253,
+   "h": 20,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(255, 143, 112)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Lab notebook",
+   "top": 29894,
+   "w": 253,
+   "h": 20,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(190, 242, 100)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Inspect the checks",
+   "top": 29894,
+   "w": 253,
+   "h": 20,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(240, 171, 252)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Planned experiments",
+   "top": 31046,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.more",
+   "name": "All North-Star scenarios",
+   "top": 31036,
+   "w": 202,
+   "h": 34,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "color(srgb 0.603686 0.866275 1)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.proof-link",
+   "name": "How we know · Counting the plan",
+   "top": 32239,
+   "w": 90,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(92, 200, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.btn.go",
+   "name": "Star on GitHub",
+   "top": 32293,
+   "w": 175,
+   "h": 48,
+   "bg": "rgb(53, 174, 240)",
+   "color": "rgb(4, 17, 27)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.btn",
+   "name": "Read the plan",
+   "top": 32293,
+   "w": 168,
+   "h": 48,
+   "bg": "rgba(255, 255, 255, 0.03)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.btn",
+   "name": "Search it",
+   "top": 32293,
+   "w": 133,
+   "h": 48,
+   "bg": "rgba(255, 255, 255, 0.03)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "RECIPES",
+   "top": 32522,
+   "w": 59,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "J-A FOAM",
+   "top": 32522,
+   "w": 65,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "J-B COATING",
+   "top": 32522,
+   "w": 83,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "DURABILITY",
+   "top": 32555,
+   "w": 77,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "THE LADDER",
+   "top": 32522,
+   "w": 77,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "IDENTITY",
+   "top": 32522,
+   "w": 65,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "MD",
+   "top": 32522,
+   "w": 29,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "PROCESS ROUTE",
+   "top": 32555,
+   "w": 95,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "CLAIMS",
+   "top": 32555,
+   "w": 53,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "ADMISSION",
+   "top": 32555,
+   "w": 71,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "FORECASTS",
+   "top": 32555,
+   "w": 71,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "GATES",
+   "top": 32555,
+   "w": 47,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "AGENT SURFACE",
+   "top": 32522,
+   "w": 95,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "IDENTITIES",
+   "top": 32522,
+   "w": 77,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "RESOURCES",
+   "top": 32522,
+   "w": 71,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.tag",
+   "name": "SECURITY",
+   "top": 32555,
+   "w": 65,
+   "h": 28,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(168, 225, 255)",
+   "font": "JetBrains Mono",
+   "cursor": "auto"
+  },
+  {
+   "el": "a.brand",
+   "name": "FrankenChemistry",
+   "top": 32782,
+   "w": 164,
+   "h": 27,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(255, 255, 255)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Lab notebook",
+   "top": 32785,
+   "w": 85,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(129, 135, 164)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "The plan",
+   "top": 32785,
+   "w": 54,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(129, 135, 164)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "Markdown",
+   "top": 32785,
+   "w": 65,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(129, 135, 164)",
+   "font": "Inter",
+   "cursor": "auto"
+  },
+  {
+   "el": "a",
+   "name": "GitHub",
+   "top": 32785,
+   "w": 43,
+   "h": 22,
+   "bg": "rgba(0, 0, 0, 0)",
+   "color": "rgb(129, 135, 164)",
+   "font": "Inter",
+   "cursor": "auto"
+  }
+ ],
+ "motion": {
+  "animations": [
+   {
+    "name": "pins",
+    "duration": 800,
+    "iterations": 1,
+    "state": "running"
+   }
+  ],
+  "animations_count": 1,
+  "transitioned_elements": 404,
+  "reveal_like_elements": 10,
+  "reduced_motion_active": false
+ },
+ "a11y": {
+  "tables": [],
+  "inputs": [
+   {
+    "type": "range",
+    "name": "Water per 100 g polyol",
+    "labelled": true
+   },
+   {
+    "type": "range",
+    "name": "Isocyanate index",
+    "labelled": true
+   },
+   {
+    "type": "text",
+    "name": "CC(=O)Oc1ccccc1C(=O)O",
+    "labelled": true
+   },
+   {
+    "type": "text",
+    "name": "Cc1ccc(N=C=O)cc1N=C=O",
+    "labelled": true
+   },
+   {
+    "type": "text",
+    "name": "C9H6N2O2 + H2O",
+    "labelled": true
+   },
+   {
+    "type": "text",
+    "name": "C7H10N2 + CO2",
+    "labelled": true
+   },
+   {
+    "type": "range",
+    "name": "Water reading",
+    "labelled": true
+   },
+   {
+    "type": "range",
+    "name": "Main peak",
+    "labelled": true
+   },
+   {
+    "type": "range",
+    "name": "Breadth",
+    "labelled": true
+   },
+   {
+    "type": "range",
+    "name": "High-mass shoulder",
+    "labelled": true
+   },
+   {
+    "type": "text",
+    "name": "C9H6N2O2",
+    "labelled": true
+   }
+  ],
+  "imgs_missing_alt": 0,
+  "scroll_regions": [],
+  "skip_link": true
+ },
+ "text": {
+  "words": 6682,
+  "h1": {
+   "text": "Every number\nin the lab, with\nits receipts.",
+   "size": "73.709999px",
+   "weight": "800",
+   "lh": "69.287399px",
+   "color": "rgb(255, 255, 255)",
+   "family": "Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, No",
+   "lines": 3
+  },
+  "h1_children": [
+   {
+    "tag": "SPAN",
+    "text": "Every number",
+    "color": "rgb(255, 255, 255)",
+    "bgimage": "none",
+    "size": "73.709999px",
+    "style": "normal"
+   },
+   {
+    "tag": "SPAN",
+    "text": "in the lab, with",
+    "color": "rgb(255, 255, 255)",
+    "bgimage": "none",
+    "size": "73.709999px",
+    "style": "normal"
+   },
+   {
+    "tag": "SPAN",
+    "text": "its receipts.",
+    "color": "rgb(255, 255, 255)",
+    "bgimage": "none",
+    "size": "73.709999px",
+    "style": "normal"
+   },
+   {
+    "tag": "EM",
+    "text": "receipts",
+    "color": "rgba(0, 0, 0, 0)",
+    "bgimage": "linear-gradient(92deg, rgb(92, 200, 255) 0%, rgb(110, 231, 1",
+    "size": "73.709999px",
+    "style": "normal"
+   }
+  ],
+  "h1_accent_children": [
+   {
+    "tag": "EM",
+    "text": "receipts",
+    "color": "rgba(0, 0, 0, 0)",
+    "bgimage": "linear-gradient(92deg, rgb(92, 200, 255) 0%, rgb(110, 231, 1",
+    "size": "73.709999px",
+    "style": "normal"
+   }
+  ],
+  "kicker": [
+   {
+    "text": "Virtual chemistry labPure RustRuns in your browser",
+    "size": "11px",
+    "family": "JetBrains Mono, ui-monospace, ",
+    "tracking": "1.21px"
+   },
+   {
+    "text": "To strengthen it",
+    "size": "11px",
+    "family": "JetBrains Mono, ui-monospace, ",
+    "tracking": "1.87px"
+   },
+   {
+    "text": "Blocked by",
+    "size": "11px",
+    "family": "JetBrains Mono, ui-monospace, ",
+    "tracking": "1.87px"
+   }
+  ]
+ },
+ "network": {
+  "requests": 19,
+  "transfer_bytes": 2400,
+  "by_type": {
+   "link": 10,
+   "script": 7,
+   "xmlhttprequest": 1,
+   "fetch": 1
+  },
+  "origins": [
+   "https://frankenchemistry.com",
+   "https://static.cloudflareinsights.com"
+  ],
+  "transfer_kb": 2
+ },
+ "url": "https://frankenchemistry.com/",
+ "title": "FrankenChemistry · Every number in the lab, with its receipts",
+ "viewport": {
+  "w": 1365,
+  "h": 768,
+  "dpr": 1,
+  "scrollWidth": 1365
+ }
+}
