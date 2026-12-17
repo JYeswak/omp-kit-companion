@@ -783,6 +783,93 @@ if [ -n "${base_ref:-}" ] && [ "$base_gate_changed" = 1 ]; then
 		printf 'focused: candidate judge %s equals the base pass judge; its GREEN files are reused\n' "$candidate_judge"
 	fi
 fi
+# GATEREUSE1 (2026-12-17): omp-kit land runs this same gate on the exact candidate before it pushes,
+# and the pre-push adapter then ran it a second time on the same commit - measured at 4-11 minutes per
+# land, halving the fleet's landing throughput. A land that judged GREEN writes a verdict record keyed by
+# every input that can change the verdict (candidate, tree, base, judge, selection, runtime, host class;
+# src/land-gate-verdict.ts) into <git-dir>/omp-kit/gate-verdicts. The duplicate run is skipped only when a
+# fresh PASS record matches this push on schema, candidate, tree, base and the judge/selection digests this
+# run would compute; the runtime and host-class axes are not re-derived here because a record younger than
+# the 15-minute window was written by a land on this host minutes ago. No record, an unreadable store, a
+# stale or foreign record, or any doubt at all falls through to the gate exactly as before.
+reuse_store="$ledger_git/omp-kit/gate-verdicts"
+if [ -d "$reuse_store" ] && [ -n "${base_ref:-}" ]; then
+	reuse_tree=$(git -C "$ROOT" rev-parse -q --verify "$local_sha^{tree}" 2>/dev/null) || reuse_tree=
+	reuse_affected=$(git -C "$ROOT" rev-parse -q --verify "$base_ref:scripts/affected-tests.ts" 2>/dev/null) || reuse_affected=
+	reuse_manifest=$(git -C "$ROOT" rev-parse -q --verify "$local_sha:scripts/gate-ci-only.tsv" 2>/dev/null) || reuse_manifest=
+	reuse_changed=$(git -C "$ROOT" diff --name-only "$base_ref" "$local_sha" 2>/dev/null) || reuse_changed=
+	reuse_fresh=$(git -C "$ROOT" rev-parse -q --verify "$base_ref:scripts/fresh-gate.sh" 2>/dev/null) || reuse_fresh=
+	reuse_metrics=$(git -C "$ROOT" rev-parse -q --verify "$base_ref:scripts/suite-metrics.py" 2>/dev/null) || reuse_metrics=
+	reuse_budget=$(git -C "$ROOT" rev-parse -q --verify "$base_ref:scripts/test-budget.ts" 2>/dev/null) || reuse_budget=
+	reuse_storepy=$(git -C "$ROOT" rev-parse -q --verify "$base_ref:scripts/full-suite-verdict-store.py" 2>/dev/null) || reuse_storepy=
+	if [ -n "$reuse_tree" ] && [ -n "$reuse_affected" ] && [ -n "$reuse_manifest" ] && [ -n "$reuse_fresh" ] \
+		&& [ -n "$reuse_metrics" ] && [ -n "$reuse_budget" ] && [ -n "$reuse_storepy" ]; then
+		# Inputs ride in the environment so the heredoc stays one plain command (staged-pysafe refuses a
+		# heredoc whose command line spans lines or sits inside a command substitution).
+		reuse_out="$ledger_git/omp-kit/gatereuse-last.out"
+		REUSE_STORE="$reuse_store" REUSE_SHA="$local_sha" REUSE_TREE="$reuse_tree" REUSE_BASE="$base_ref" REUSE_AFFECTED="$reuse_affected" REUSE_MANIFEST="$reuse_manifest" REUSE_CHANGED="$reuse_changed" REUSE_FRESH="$reuse_fresh" REUSE_METRICS="$reuse_metrics" REUSE_BUDGET="$reuse_budget" REUSE_STOREPY="$reuse_storepy" python3 - <<'PYREUSE' >"$reuse_out" 2>/dev/null
+import hashlib, json, os, time
+(store, sha, tree, base, affected, manifest, changed, fresh, metrics, budget, storepy) = [os.environ[name] for name in (
+    "REUSE_STORE", "REUSE_SHA", "REUSE_TREE", "REUSE_BASE", "REUSE_AFFECTED", "REUSE_MANIFEST", "REUSE_CHANGED",
+    "REUSE_FRESH", "REUSE_METRICS", "REUSE_BUDGET", "REUSE_STOREPY")]
+now = int(time.time() * 1000)
+window = 15 * 60 * 1000
+SCHEMA = "omp-kit-land-gate-verdict-v1"
+def digest(parts):
+    h = hashlib.sha256()
+    h.update(b"OMP-KIT-LAND-GATE-VERDICT-v1\0")
+    h.update(json.dumps(list(parts), separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    return h.hexdigest()
+# Mirrors judgeDigest/selectionDigest in src/land-gate-verdict.ts exactly; a test computes the same
+# values through that module, so a drift in either side fails the fixture instead of widening the skip.
+judge = digest([f"{path}:{blob}" for path, blob in sorted([
+    ("scripts/fresh-gate.sh", fresh),
+    ("scripts/suite-metrics.py", metrics),
+    ("scripts/test-budget.ts", budget),
+    ("scripts/full-suite-verdict-store.py", storepy),
+])])
+selection = digest(["\n".join(sorted([line for line in changed.split("\n") if line])), affected, manifest])
+best = None
+best_created = -1
+try:
+    names = sorted(os.listdir(store))
+except OSError:
+    names = []
+for name in names:
+    if not name.endswith(".json"):
+        continue
+    path = os.path.join(store, name)
+    try:
+        if os.path.islink(path) or os.path.getsize(path) > 65536:
+            continue
+        with open(path, "rb") as handle:
+            record = json.load(handle)
+    except (OSError, ValueError):
+        continue
+    if not isinstance(record, dict) or record.get("version") != 1 or record.get("verdict") != "PASS":
+        continue
+    key = record.get("key")
+    if not isinstance(key, dict):
+        continue
+    if key.get("schema") != SCHEMA or key.get("candidate") != sha or key.get("tree") != tree or key.get("base") != base:
+        continue
+    if key.get("judge") != judge or key.get("selection") != selection:
+        continue
+    created = record.get("createdMs")
+    if not isinstance(created, int) or created > now + 60000 or now - created > window:
+        continue
+    if created > best_created:
+        best, best_created = path, created
+if best:
+    print(best)
+PYREUSE
+		reuse_file=$(head -n 1 "$reuse_out" 2>/dev/null) || reuse_file=
+		if [ -n "${reuse_file:-}" ]; then
+			printf 'FRESH-GATE: reuse land verdict %s for %s (the same gate judged this exact commit against this base; duplicate run skipped)\n' "$reuse_file" "$local_sha"
+			exit 0
+		fi
+	fi
+fi
 gate_scripts="$archive"
 FRESH_GATE_TEST_BUDGET_SECS="${FRESH_GATE_TEST_BUDGET_SECS:-$focus_budget}" \
 FRESH_GATE_REPO="$ROOT" FRESH_GATE_LEDGER="$ledger_git/omp-kit/fresh-gate-runs.jsonl" FRESH_GATE_PASSED_OUT="$focused_passed" FRESH_GATE_PASSED_IN="$archive_root/contracts-passed.txt" \

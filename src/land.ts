@@ -2934,8 +2934,12 @@ export async function exactParentCandidateGate(
 	// GATEVERDICT1: opt-in until the reuse share is measured (OMP_KIT_LAND_GATE_VERDICT=on). A hit means the
 	// same gate, on the same judging closure, already judged this exact candidate against this exact base.
 	const cacheDir = deadlineAt === undefined ? landGateVerdictStore(repo) : null;
-	const cacheKey = deadlineAt === undefined && process.env.OMP_KIT_LAND_GATE_VERDICT === "on" ? landGateVerdictKey(repo, candidate, base) : null;
-	if (cacheDir !== null && cacheKey !== null) {
+	// GATEREUSE1 (2026-12-17): the key is cheap git reads, so it is computed on every land and the PASS
+	// record below is written unconditionally; only the READ (reuse) stays opt-in until its share is measured.
+	// The pre-push adapter reads these records to skip the duplicate gate a land already ran (7+ min per land).
+	const cacheKey = deadlineAt === undefined ? landGateVerdictKey(repo, candidate, base) : null;
+	const reuseReads = process.env.OMP_KIT_LAND_GATE_VERDICT === "on";
+	if (cacheDir !== null && cacheKey !== null && reuseReads) {
 		const lookupStarted = Date.now();
 		const cached = readLandGateVerdict(cacheDir, cacheKey, candidate);
 		if (cached !== null) {
