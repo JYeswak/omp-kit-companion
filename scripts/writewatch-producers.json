@@ -61,14 +61,9 @@
       "declared": false,
       "rules": ["/private/var/folders/", "/var/folders/", "/tmp/"]
     },
-    {
-      "id": "home-other",
-      "owner": "unowned (home)",
-      "lifecycle": "reported; a growing path here with no declaration is a finding",
-      "budget_bytes": 5368709120,
-      "volume_budget_bytes": 53687091200,
-      "declared": false,
-      "rules": ["${HOME}/"]
-    }
+    {"id":"work-volume-ovnfs","owner":"omp-kit (ovnfs store)","lifecycle":"bases reaped by the ovnfs reaper; checkouts land-or-discard per bead, so the store is temporary by design","budget_bytes":644245094400,"volume_budget_bytes":1610612736000,"rules":["/Volumes/ZestWork/ovnfs/"]},
+{"id":"work-volume-gate","owner":"omp-kit (pre-push gate)","lifecycle":"one extract per gate run, swept by the gate's own start-up sweep; a surviving extract is a leak","budget_bytes":107374182400,"volume_budget_bytes":322122547200,"rules":["/Volumes/ZestWork/gate-work/"]},
+{"id":"work-volume-scratch","owner":"owning agent","lifecycle":"scratch releases in the turn the work ends; quarantine expires on the reaper's TTL","budget_bytes":107374182400,"volume_budget_bytes":322122547200,"rules":["/Volumes/ZestWork/agent-tmp/","/Volumes/ZestWork/scratch-quarantine/"]},
+{"id":"home-other","owner":"unowned (home)","lifecycle":"reported; a growing path here with no declaration is a finding","budget_bytes":5368709120,"volume_budget_bytes":53687091200,"declared":false,"rules":["${HOME}/"]}
   ]
 }

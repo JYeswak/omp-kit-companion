@@ -39,8 +39,24 @@ FUTURE_SKEW_S = 300.0  # rows dated further ahead than this are clock skew, not 
 STALE_S = 30
 WATCHED = {b"Created", b"Updated", b"Removed", b"Renamed"}
 GAP_FLAGS = {b"Overflow", b"UserDropped", b"KernelDropped", b"MustScanSubDirs", b"RootChanged", b"EventIdsWrapped"}
-# The legacy logger's roots and exclusions, kept verbatim so a cutover changes no observed path.
-ROOTS = ["/Users/josh", "/opt/homebrew/var", "/private/var/folders", "/Users/Shared", "/Library/Caches"]
+# The legacy logger's roots, portable: the home root is resolved, never spelled, so the recorder runs on any
+# machine. WORKROOTS1 (AmberHeron 2026-12-16): a fleet work volume outside home (the TB5 ZestWork) is observed
+# only when named in OMP_KIT_WRITEWATCH_ROOTS, colon-separated; missing or unmounted entries are skipped and
+# reported by coverage as absent roots, never silently watched as an empty path.
+ROOTS = [os.path.expanduser("~"), "/opt/homebrew/var", "/private/var/folders", "/Users/Shared", "/Library/Caches"]
+EXTRA_ROOTS_ENV = "OMP_KIT_WRITEWATCH_ROOTS"
+
+
+def watch_roots(environ=None) -> list[str]:
+    """ROOTS plus every existing directory named in OMP_KIT_WRITEWATCH_ROOTS, in that order."""
+    env = os.environ if environ is None else environ
+    roots = list(ROOTS)
+    for extra in (env.get(EXTRA_ROOTS_ENV) or "").split(":"):
+        if extra and extra not in roots and os.path.isdir(extra):
+            roots.append(extra)
+    return roots
+
+
 FSWATCH = "/opt/homebrew/bin/fswatch"
 CHILD_GRACE_S = 5.0
 SESSION_S = 300.0
@@ -1017,7 +1033,7 @@ def main() -> int:
         return 0 if shown else 1
     try:
         if args.command == "run":
-            return Session(args.state, fswatch=args.fswatch, roots=args.roots or ROOTS,
+            return Session(args.state, fswatch=args.fswatch, roots=args.roots or watch_roots(),
                            budget=max(0.5, args.budget), grace=max(0.05, args.grace),
                            sink_queue_bytes=args.sink_queue_bytes).run()
         run(args.state, sys.stdin.buffer)
