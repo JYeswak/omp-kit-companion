@@ -1,0 +1,1 @@
+- removed three dead pieces from the writewatch recorder: an unused subprocess import, a never-read gap_names_at_publish attribute and a never-called _started_at method

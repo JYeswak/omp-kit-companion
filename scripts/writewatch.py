@@ -21,7 +21,6 @@ from pathlib import Path
 import re
 import select
 import stat
-import subprocess
 import sys
 import time
 from typing import BinaryIO
@@ -289,7 +288,6 @@ class Recorder:
         # clock: a sink drop or an oversize between two records has no observation instant of
         # its own, and the publication boundary is the conservative side (TealPuma #160877).
         self.loss_pending = False
-        self.gap_names_at_publish: set[str] = set()
         self.started: str | None = None
         self.slot = self.size = self.inode = 0
         self.extents: list[tuple[int, int] | None] = [None] * slots
@@ -467,10 +465,6 @@ class Recorder:
         self.size += len(row)
         self.recorded += 1
 
-    def _started_at(self) -> dt.datetime | None:
-        """This process's first publish instant: a clean run vouches from here, not from a loss."""
-        return dt.datetime.fromisoformat(self.started) if self.started is not None else None
-
     def _instant(self, fallback: dt.datetime) -> dt.datetime:
         """The clock this recorder stamps with: the one passed to it, else the real clock.
 
@@ -532,7 +526,6 @@ class Recorder:
         self.loss_at = loss_at
         self.loss_pending = False
         self.floor_void = floor_void
-        self.gap_names_at_publish = set(gaps)
 
 
 def frame_scanner(cap: int = MAX_RECORD):
