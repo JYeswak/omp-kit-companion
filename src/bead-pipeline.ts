@@ -4655,6 +4655,11 @@ async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeout
 	throw new PipelineRefusal("VERIFIER_BAD_VERDICT", `verifier verdict is ${JSON.stringify(file.verdict)}, not PASS or FAIL`);
 }
 
+/** The model family an arm belongs to: `openai/gpt-6-luna:high` and `openai/gpt-6-luna` are one family. */
+function modelFamily(model: string): string {
+	return model.replace(/:(?:high|medium|low|auto|max|min)$/, "");
+}
+
 async function closeStation(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<void> {
 	const landed = ledger.shas.landed ?? "";
 	// Never `br close` as the verifier or the author. The seat's process owns
@@ -4676,8 +4681,10 @@ async function closeStation(ledger: PipelineLedger, env: Env, timeoutS: number):
 	event(ledger, `close precondition: ${gate.detail}`);
 	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
 	const session = `pipeline-${ledger.bead}-${ledger.attempt}`;
+	// LIFECYCLEJOIN1 (ompkit-pozta): disclose the verifier's model family so the close reason stops reading
+	// `family: unknown`; the verify attempt id and acceptance digest ride the same reason.
 	const verify = await sh(
-		[kit, "verify", ledger.bead, "--export", landed, "--project", ledger.repo, "--actor", ledger.seat, "--verifier-label", ledger.labels.verifier, "--verifier-parent", ledger.seat, "--verifier-session", session, "--json"],
+		[kit, "verify", ledger.bead, "--export", landed, "--project", ledger.repo, "--actor", ledger.seat, "--verifier-label", ledger.labels.verifier, "--verifier-parent", ledger.seat, "--verifier-session", session, "--family", modelFamily(ledger.models.verifier), "--json"],
 		{ cwd: ledger.repo, env: { ...env, AGENT_NAME: ledger.seat }, timeoutS },
 	);
 	const combined = `${verify.stdout}\n${verify.stderr}`;
@@ -6280,7 +6287,7 @@ export function renderStats(resultDir: string): { rows: StatsRow[]; streak: Stre
 	// chosen by the same routing decision, and splitting them fragments the sample (measured on the
 	// live dir: 5 + 28 rows for one arm, which reported 0.40 and 0.21 instead of one 0.27). Effort is
 	// still visible in the ledgers; the question this table answers is which family to route to.
-	const key = (model: string, role: string): string => `${model.replace(/:(?:high|medium|low|auto|max|min)$/, "")}	${role}`;
+	const key = (model: string, role: string): string => `${modelFamily(model)}	${role}`;
 	const get = (model: string, role: string): Acc => {
 		const existing = acc.get(key(model, role));
 		if (existing !== undefined) return existing;
