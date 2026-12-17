@@ -1233,7 +1233,10 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	if (exportCommit !== null) {
 		const binding = await exportNamesBead(input.repo, exportCommit, input.bead, env);
 		if (binding.status === "OTHER_BEAD") {
-			log.push(`EXPORT_NOT_BEAD_COMMIT: export ${exportCommit} and its ${binding.scanned} first-parent commit(s) since ${binding.boundary ?? "the start of history"} name ${binding.others.join(", ")} but not ${input.bead}; verify the commit that lands ${input.bead} (its message names it); no replay or tracker act ran`);
+			// VERIFYCLOSEPATH1 (ompkit-bn21u): a verification-only bead has no commit to point at, so "verify the commit that
+			// lands it" is a dead end. Name both next actions in the refusal, with argv the caller can run as-is.
+			log.push(`EXPORT_NOT_BEAD_COMMIT: export ${exportCommit} and its ${binding.scanned} first-parent commit(s) since ${binding.boundary ?? "the start of history"} name ${binding.others.join(", ")} but not ${input.bead}; no replay or tracker act ran.`);
+			log.push(`Next action, one of two: (1) verify the commit that lands ${input.bead} - its message must name the bead; (2) if this bead's deliverable is verification or a local skill insertion rather than a commit, close it by decision under this same actor: \`omp-kit preflight close ${input.bead} --actor ${input.actor} --json\` then \`br close ${input.bead} --actor ${input.actor} --json --reason '<the replay evidence and why no commit names it>'\`. Route (2) still needs the boxes replayed and the evidence recorded; it is not a waiver of verification.`);
 			return { ok: false, code: "EXPORT_NOT_BEAD_COMMIT", bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts };
 		}
 		if (binding.status === "UNKNOWN") {

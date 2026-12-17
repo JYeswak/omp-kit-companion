@@ -3331,10 +3331,18 @@ async function landExactParentBody(
 					root_candidate: candidate,
 				};
 				// LANDREPARENTAX1: an unrelated tip advance must not buy a second review. The successor inherits the
-				// existing approval when its patch is byte-identical to the reviewed patch AND no path the patch
-				// touches changed on trunk since the reviewed parent - the same two conditions the queue branch above
-				// enforces. A trunk change to a reviewed path is the one thing merge-tree can silently combine, so it
-				// keeps the HOLD below; so does an unreadable patch, which cannot be compared at all.
+				// existing approval when its patch is byte-identical to the reviewed patch AND every path the patch
+				// touches still carries the reviewed commit's blob. What each condition catches: the patch digest
+				// covers the whole successor-vs-base delta, so any merge-tree combination, addition or mode change
+				// fails it; the blob pin then covers what a textual diff hides, such as two different binary blobs
+				// that both render "Binary files differ". What it cannot catch, by construction, is content already
+				// in the successor's parent that the patch does not touch - those are trunk bytes from separately
+				// approved commits, not this approval.
+				//
+				// Reachability, measured 2026-12-17 by an independent reviewer: for a trunk change to a reviewed path
+				// the convergence whole-path rule (src/converge.ts MERGE_CONFLICT) refuses first, so this HOLD is
+				// defense-in-depth on the current ordering rather than the first stop. It still fires for an
+				// unreadable patch and for a successor whose diff differs without conflicting.
 				const reviewedParent = git(repo, ["show", "-s", "--format=%P", candidate]);
 				const parent = reviewedParent.code === 0 && !reviewedParent.interrupted ? reviewedParent.out.trim() : "";
 				const reviewedBytes = parent === "" ? null : gitBytes(repo, ["diff", parent, candidate, "--"]);
