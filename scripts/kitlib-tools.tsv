@@ -412,7 +412,7 @@ ssh	network,agents	cli	remote shell	ssh	none	macOS built-in
 scp	network	cli	secure copy	ssh	none	macOS built-in
 netstat	network	cli	network sockets	network-security-isp	none	macOS built-in
 route	network	cli	routing table	network-security-isp	none	macOS built-in
-greadelf	reverse,build	cli	ELF inspection on macOS	reverse-engineer-anything	--version	brew install binutils
+greadelf	reverse,build	cli	ELF inspection on macOS	reverse-engineer-anything	--version	brew install binutils && ln -sf "$(brew --prefix binutils)/bin/greadelf" "$HOME/.local/bin/greadelf"
 7zz	build,data	cli	7-Zip extractor	archive-operations	i	brew install sevenzip
 unzip	build,data	cli	ZIP extraction	archive-operations	none	macOS built-in
 zip	build,data	cli	ZIP creation	archive-operations	none	macOS built-in
@@ -451,7 +451,7 @@ jan	agents	cli	local model UI	-	--version	brew install --cask jan
 gpt4all	agents	cli	local model UI	-	--version	brew install --cask gpt4all
 comfy-cli	media	cli	ComfyUI manager	comfyui	--version	pipx install comfy-cli
 invokeai	media	cli	image generation	-	--version	pipx install invokeai
-grok-cli	agents	cli	xAI coding CLI	-	--version	see skill x-api-saas-posting
+grok-cli	agents	cli	xAI coding CLI	-	--version	ln -sf "$HOME/.grok/bin/grok" "$HOME/.local/bin/grok-cli"
 flywheel-daemon	learning,conveyor	cli	flywheel service daemon	flywheel	none	see skill omp-kit-guide
 flywheel-loop	learning,conveyor	cli	flywheel loop compatibility shim	flywheel	none	see skill omp-kit-guide
 flywheel-actions-gate	learning,conveyor	cli	flywheel actions gate	flywheel	none	see skill omp-kit-guide
