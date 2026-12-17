@@ -1,0 +1,1 @@
+- feat(tools): install `graphviz`, `gnuplot`, `miller` and `qsv`, add `qsv` to the catalog, and mark `dot` probe `none`; the reports/data profiles now report all four available (TOOLCAT14 ompkit-toolcat14-wao2e).
