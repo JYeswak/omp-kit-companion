@@ -12,7 +12,7 @@
  * can point this same test at the parent commit's src/bead-pipeline.ts.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { run as kitRun } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -287,13 +287,47 @@ test("PIPELINESNAPKEEP1: a snapshot the native listing does not confirm usable k
 	}
 }, fixtureDeadlineS(120) * 1000);
 
+// sun_path caps a bound unix socket path at 103 bytes on macOS. The fixture daemon binds `<root>/s/admin.sock`, and under
+// the pre-push gate's tree (~/.local/state/omp-kit/gate-work/pre-push-gate.N.X/tree/var/agent-tmp/suite-hermetic.N.X/...)
+// the default TMPDIR root put it at 131 bytes, so `ovnfs serve` died with "bind: invalid argument" on every push that
+// selected this file. Use ownedTmp's default root (TMPDIR, moved off a copy-hostile ovnfs mount) when the socket fits,
+// else /tmp, as tests/cli/send.test.ts does; refuse loudly if neither fits.
+const SUN_PATH_MAX = 103;
+const ADMIN_SOCK = "/s/admin.sock";
+function ovnfsFixtureRoot(roots: (string | undefined)[] = [undefined, realpathSync("/tmp")]) {
+	for (const root of roots) {
+		const owned = root === undefined ? ownedTmp("o") : ownedTmp("o", { root });
+		if (Buffer.byteLength(realpathSync(owned.path) + ADMIN_SOCK) <= SUN_PATH_MAX) return owned;
+		owned.cleanup();
+	}
+	throw new Error(`no owned temp root keeps the ovnfs admin socket within sun_path (${SUN_PATH_MAX} bytes)`);
+}
+
+test("SOCKKEEP1: the fixture daemon root keeps its admin socket within sun_path under a deep TMPDIR", () => {
+	const deep = ownedTmp("sockkeep-deep");
+	try {
+		// As deep as the gate's suite-hermetic TMPDIR (116 bytes measured on 2026-12-17).
+		const padded = join(deep.path, "p".repeat(Math.max(1, 116 - Buffer.byteLength(realpathSync(deep.path)))));
+		mkdirSync(padded);
+		const owned = ovnfsFixtureRoot([padded, realpathSync("/tmp")]);
+		try {
+			expect(Buffer.byteLength(realpathSync(padded) + ADMIN_SOCK)).toBeGreaterThan(SUN_PATH_MAX);
+			expect(Buffer.byteLength(realpathSync(owned.path) + ADMIN_SOCK)).toBeLessThanOrEqual(SUN_PATH_MAX);
+		} finally {
+			owned.cleanup();
+		}
+		expect(() => ovnfsFixtureRoot([padded])).toThrow("within sun_path");
+	} finally {
+		deep.cleanup();
+	}
+});
+
 test("PIPELINESNAPKEEP1: installed ovnfs reopens the sealed snapshot's dirty bytes after the pipeline removes the real checkout", async () => {
 	const ovnfsBin = Bun.which("ovnfs");
 	if (ovnfsBin === null) return; // local adapter is optional; the shim tests above carry the contract everywhere
 	const h = await makeHarness();
 	installShims(h);
-	// Keep the isolated daemon's state path short: a unix admin socket path has a ~104 byte limit.
-	const ovnfsTmp = ownedTmp("o");
+	const ovnfsTmp = ovnfsFixtureRoot();
 	const home = join(ovnfsTmp.path, "h");
 	const state = join(ovnfsTmp.path, "s");
 	const mount = join(ovnfsTmp.path, "m");
@@ -304,6 +338,11 @@ test("PIPELINESNAPKEEP1: installed ovnfs reopens the sealed snapshot's dirty byt
 		OVNFS_MOUNT: mount,
 		HOME: home,
 		XDG_STATE_HOME: join(home, ".local", "state"),
+		// The real daemon's backing volume is this machine's disk. Pin the admission floor so a Studio near its 14% floor
+		// (143,850,041,344 free vs a 144,621,470,925 floor on 2026-12-17) cannot turn the snapshot case into
+		// DEFERRED:admit:backing-disk; the disk gate has its own tests.
+		OMP_KIT_DISK_FLOOR_PCT: "0",
+		OMP_KIT_DISK_BURST_BYTES: "0",
 	};
 	const envFor = (): Record<string, string> => ({ ...h.env, ...realEnv });
 	const name = mod.checkoutName("kit-keep7", "build", 1);
