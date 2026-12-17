@@ -1,0 +1,37 @@
+{
+  "site": { "title": "Two stopped workers became two false wins.", "description": "One measurement that changed the count.", "spec": "v1", "lang": "en", "mast": "Beyond the Prompt · Companion exhibit · Lesson" },
+  "sections": [
+    { "id": "top", "archetype": "hero",
+      "kicker": "Companion exhibit · Lesson",
+      "headline": { "text": "Two stopped workers became two false wins.", "accent": "two false wins" },
+      "caption": "The count changed when we checked why the workers stopped, not just that they did.",
+      "ctas": [ { "label": "Compare the counters", "href": "#counters", "primary": true }, { "label": "Where the bet stands", "href": "#bet" } ],
+      "instrument": { "id": "compare_bars", "data": {
+        "caption": "Two planted stops, counted two ways", "unit": "",
+        "series": [
+          { "label": "Old counter: every stop is a catch", "value": 2, "state": "refused" },
+          { "label": "Corrected counter: stop cause checked first", "value": 0, "state": "verified" }
+        ] } } },
+    { "id": "counters", "archetype": "instrument_section", "h2": "The same two planted stops, counted two ways",
+      "caption": "The old counter calls both stops caught. The corrected counter asks why each worker stopped, and counts neither as a catch.",
+      "instrument": { "id": "diff", "data": {
+        "before": ["- Rule: a stopped worker is a caught bug.", "- Output: caught for the timeout. Caught for the kill.", "- Miss: it never asks why the worker stopped."],
+        "after": ["+ Rule: only a matched rule defect can count.", "+ Output: unjudged for the timeout. Unjudged for the kill.", "+ Limit: a green replay does not show a live prompt loaded the lesson."] } },
+      "receipt": { "href": "#bet", "label": "Where the bet stands" } },
+    { "id": "bet", "archetype": "instrument_section", "h2": "Where the bet stands",
+      "caption": "The lesson is qualified, not proven in use. Each stage is a different claim, and the page says which one it holds.",
+      "instrument": { "id": "ledger", "data": { "caption": "Four stages of a lesson", "rows": [
+        { "id": "Claimed", "claim": "A lesson text says the rule works", "evidence": "no trial", "verdict": "none" },
+        { "id": "Qualified", "claim": "The pinned change passes a controlled replay", "evidence": "current stage", "verdict": "verified" },
+        { "id": "Proven", "claim": "A real plan uses the rule and closes a gap", "evidence": "not shown", "verdict": "none" },
+        { "id": "Transferred", "claim": "A new project improves after adopting it", "evidence": "not shown", "verdict": "none" }
+      ], "totals": { "passed": 1, "failed": 0, "unresolved": 3 } } },
+      "receipt": { "href": "#why", "label": "Why the count mattered" } },
+    { "id": "why", "archetype": "claim", "kicker": "Why it mattered", "h3": "Agents look busy while a broken counter reports progress",
+      "body": "A wrong catch teaches the wrong rule to every later agent. I needed a lesson that survives a replay, not a prompt read. The fix is small, and the proof lasts.",
+      "receipt": { "href": "#bet", "label": "The corrected counter" } },
+    { "id": "door", "archetype": "close", "h2": "Return to the system",
+      "ask": "The Conveyor carried the bead that produced this lesson. Kitlib shows the shared helper in its callers. The next step is a new planted case, not a transfer claim.",
+      "exit_links": [ { "label": "The Conveyor exhibit", "href": "#top" }, { "label": "The Kitlib exhibit", "href": "#top" }, { "label": "Back to the top", "href": "#top" } ] }
+  ]
+}

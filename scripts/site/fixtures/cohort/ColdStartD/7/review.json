@@ -1,0 +1,1 @@
+{"decision_findings": 0, "content_findings": 0, "notes": "console fills prompt/exit contract ($ booking check --new-patient --emergency [exit 0]); rota transcript asserts commands and outputs."}

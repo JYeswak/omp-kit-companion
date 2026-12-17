@@ -1,0 +1,75 @@
+{
+  "spec_version": "v1",
+  "principle": "A section archetype is a slot list, not a layout. The renderer owns the layout; content owns the slots. An archetype that cannot fill its required slots is refused, never approximated.",
+  "measured_basis": {
+    "frankenchemistry": "40 top-level blocks: hero 1120 with canvas+svg+code+list; 2 chapters, each opener 569 + 3-5 sections of 1147-1408; audience section; CTA; footer credits",
+    "frankentui": "12 sections: hero 1817, marquee 447, spec-lab 837, audience 1852, table 1656, gallery 1010, comparison 985, API 1629, 8-step path 5028, CTA 884, credits 2750"
+  },
+  "archetypes": [
+    {
+      "id": "hero",
+      "purpose": "State the claim and prove it with a running object, above the fold.",
+      "required": ["kicker", "h1", "accent_phrase", "caption", "cta_primary", "instrument"],
+      "optional": ["cta_secondary", "receipt"],
+      "instrument": "any contract from instruments.json; must render in the first fold",
+      "refusals": ["R03_NO_ACCENT_PHRASE", "R02_TWO_ACCENT_PHRASES", "R15_HERO_WITHOUT_INSTRUMENT", "R26_CTA_BELOW_FOLD", "R16_INSTRUMENT_NO_REST_STATE"],
+      "measured": "both reference sites; frankentui h1 has one coloured word, frankenchemistry one gradient phrase"
+    },
+    {
+      "id": "opener",
+      "purpose": "Open a chapter: number, one sentence of stakes, and where the reader is going.",
+      "required": ["eyebrow", "h2", "lede"],
+      "optional": ["receipt", "aside"],
+      "refusals": ["R24_CLAIM_UNRESOLVED", "R22_SECTION_NO_ARTIFACT"],
+      "measured": "frankenchemistry section.opener at 569px on both chapters"
+    },
+    {
+      "id": "claim",
+      "purpose": "One assertion with its evidence beside it.",
+      "required": ["kicker", "h3", "body", "receipt"],
+      "optional": ["figure", "aside"],
+      "refusals": ["R01_NO_RECEIPT", "R24_CLAIM_UNRESOLVED", "R25_HEADING_SKIP"],
+      "measured": "frankenchemistry claims carry 32 receipt links across the page"
+    },
+    {
+      "id": "instrument_section",
+      "purpose": "Let the reader operate the thing the section is about.",
+      "required": ["h2", "caption", "instrument", "receipt"],
+      "optional": ["controls", "legend"],
+      "refusals": ["R16_INSTRUMENT_NO_REST_STATE", "R22_SECTION_NO_ARTIFACT", "R11_SCROLL_REGION_UNFOCUSABLE"],
+      "measured": "frankenchemistry console 438px inside the hero; 4 canvases total"
+    },
+    {
+      "id": "compare",
+      "purpose": "Put options side by side and let the numbers decide.",
+      "required": ["h2", "table", "caption"],
+      "optional": ["verdict", "receipt"],
+      "refusals": ["R20_TABLE_NO_SCOPE", "R21_TABLE_NO_SCROLLER", "R12_OVERFLOW_AT_200"],
+      "measured": "frankentui comparison table 12 rows x 5 cols and framework table 10 x 4; frankenchemistry uses no tables at all, so this archetype is optional per site"
+    },
+    {
+      "id": "ledger",
+      "purpose": "Show a sequence of real events with their verdicts.",
+      "required": ["h2", "entries", "receipt"],
+      "optional": ["totals"],
+      "refusals": ["R01_NO_RECEIPT", "R22_SECTION_NO_ARTIFACT"],
+      "measured": "frankenchemistry chapter sections of 1267-1408px with pre/code per stage"
+    },
+    {
+      "id": "gallery",
+      "purpose": "Show the actual artifacts.",
+      "required": ["h2", "figures"],
+      "optional": ["caption"],
+      "refusals": ["R08_RASTER_IN_FOLD", "R25_HEADING_SKIP"],
+      "measured": "frankentui screenshot gallery at 1010px; the only place raster images appear"
+    },
+    {
+      "id": "close",
+      "purpose": "Answer the persuaded reader: what now, and where did this come from.",
+      "required": ["h2", "ask", "exit_links"],
+      "optional": ["credit", "next"],
+      "refusals": ["R26_CTA_BELOW_FOLD", "R24_CLAIM_UNRESOLVED"],
+      "measured": "frankentui CTA 884 + credits 2750; frankenchemistry closes on a lab notebook link"
+    }
+  ]
+}

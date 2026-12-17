@@ -87,6 +87,43 @@ so the preview works with no client files present. An explicit unreadable
 overlay is an error, not a silently substituted brand. The `.md` is the
 source of truth; never hand-edit the page.
 
+## The site pipeline, and what it replaces
+
+A page is generated, never hand-edited. `omp-kit site` is the installed path:
+
+```sh
+omp-kit site render content.json out.html   # refuses a slot it cannot fill, by code
+omp-kit site check out.html --browser       # 24 static + 5 browser rules on the bytes
+omp-kit site selftest                       # 21 planted negatives; each must fire
+omp-kit site metrics --dir <cohort>         # the five numbers the tick reports
+```
+
+The decisions live in `reference/spec/v1/`: 45 tokens, each carrying the measurement that
+produced it; 8 archetypes with required slots; 32 refusal codes, each with a hazard, an approver
+and a planted negative; 8 instrument contracts. An instrument whose data cannot fill its
+contract is refused (R32): a state machine without a verdict on every state, a comparison with
+one series, a console without an exit code, a plot without labelled points. That rule alone
+ended the largest review class — seven of ten cold-start pages carried an instrument that
+looked full and was empty.
+
+An instrument renders its rest state without JavaScript; below 40rem the same data renders as a
+table; `prefers-reduced-motion` stops every animation through longhand properties (a shorthand
+`animation:none` serialises as `animation:auto` in WebKit and does nothing). Token indirection
+must be namespaced (`--c-text:var(--text,…)`): a self-referential `--text:var(--text,…)` is
+invalid at computed-value time and paints text black on black.
+
+Measured 2026-12-17 on a ten-page cold start with three models: 10/10 green, zero hand edits
+(verified by re-rendering each content file and byte-comparing), zero refusals, every page under
+ten minutes, and after the contract rule an independent read returned 0 decision findings and 5
+content findings. The fleet metric is `omp-kit site metrics --dir <cohort>`: decisions_open,
+hand_fixes per site, first_pass_yield, slowest time to green, decision findings per site. The
+hand-fix number compares a shipped page with a fresh render under the current generator, so a
+generator change makes old pages differ: regenerate, then re-measure.
+
+Portability: Bun plus Playwright, no Mac dependency. On a Linux worker,
+`bun add playwright && ./node_modules/.bin/playwright install --only-shell chromium && ./node_modules/.bin/playwright install-deps chromium`.
+Without Playwright the browser rules report UNVERIFIED and the check exits 2, never green.
+
 ## Rules
 
 - The light canvas + one accent look is a **default overlay**, never

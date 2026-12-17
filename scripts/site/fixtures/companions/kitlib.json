@@ -1,0 +1,50 @@
+{
+  "site": { "title": "Many callers wrote the same rule, and one function now owns the choice.", "description": "One helper and the callers that earn it.", "spec": "v1", "lang": "en", "mast": "Beyond the Prompt · Companion exhibit · Workbench" },
+  "sections": [
+    { "id": "top", "archetype": "hero",
+      "kicker": "Companion exhibit · Workbench",
+      "headline": { "text": "Many callers wrote the same rule, and one function now owns the choice.", "accent": "one function now owns the choice" },
+      "caption": "One work directory, three possible answers. Each route below was recorded from a real checkout, not a simulated mount.",
+      "ctas": [ { "label": "See the three routes", "href": "#routes", "primary": true }, { "label": "What became shared", "href": "#shared" } ],
+      "instrument": { "id": "ledger", "data": { "caption": "Three recorded routes through one helper", "rows": [
+        { "id": "1", "claim": "Preferred root on a copy-hostile mount", "evidence": "returned /var/tmp after the copy check", "verdict": "measured" },
+        { "id": "2", "claim": "Allowed local root where a copy succeeds", "evidence": "returned the same root", "verdict": "verified" },
+        { "id": "3", "claim": "Forbidden /tmp with no allowed alternate", "evidence": "refused, no directory returned", "verdict": "refused" }
+      ], "totals": { "passed": 1, "failed": 1, "unresolved": 1 } } } },
+    { "id": "routes", "archetype": "instrument_section", "h2": "Three possible answers, one decision",
+      "caption": "A safe preferred root is never moved. A copy-hostile root is moved off. A forbidden tree is refused with a remedy, not a silent empty result.",
+      "instrument": { "id": "state_machine", "data": {
+        "aria": "One helper choosing among three outcomes",
+        "caption": "The helper's three outcomes",
+        "states": [
+          { "label": "Check root", "state": "verified" },
+          { "label": "Copy test", "state": "measured" },
+          { "label": "Return", "state": "verified" },
+          { "label": "Refuse", "state": "refused" }
+        ],
+        "events": [
+          { "from": "copy test", "to": "return", "label": "safe root kept, or moved off a copy-hostile mount", "verdict": "verified" },
+          { "from": "copy test", "to": "refuse", "label": "forbidden tree, remedy named", "verdict": "refused" }
+        ] } },
+      "receipt": { "href": "#shared", "label": "What the helper checks" } },
+    { "id": "shared", "archetype": "claim", "kicker": "What becomes shared", "h3": "One exported function owns the choice",
+      "body": "Each new script carried its own scratch rule, and the same question came back every time. The function checks the preferred root, the copy test, the fallback and the refusal text. A caller still supplies what only it knows.",
+      "receipt": { "href": "#falsify", "label": "The bad write that would falsify it" } },
+    { "id": "falsify", "archetype": "claim", "kicker": "The falsifier", "h3": "The bad write that would falsify it",
+      "body": "This fails if a later edit returns a copy-hostile or forbidden root, or if a refusal becomes a silent empty result. One wrong branch reaches every caller that adopts the helper; adoption is a caller change, not a release note.",
+      "receipt": { "href": "#method", "label": "Method, one step" } },
+    { "id": "method", "archetype": "instrument_section", "h2": "Method, one step",
+      "caption": "Scan pin 766bc2b68e54285126890064521589babe568aee. That pin predates the 0.2.205 patch, so it counts existing callers, not this wrapper.",
+      "instrument": { "id": "compare_bars", "data": {
+        "caption": "What the scan found at the pin", "unit": "",
+        "series": [
+          { "label": "ownedTmp expressions (ast-grep 0.50.0)", "value": 912, "state": "verified" },
+          { "label": "Source and test files", "value": 496, "state": "verified" },
+          { "label": "Direct caller symbols (ripwire 0.6.1)", "value": 55, "state": "measured" }
+        ] } },
+      "receipt": { "href": "#door", "label": "Where this sits" } },
+    { "id": "door", "archetype": "close", "h2": "Where this sits",
+      "ask": "The Conveyor carried the bead that asked for one shared choice. OMP Kit shipped it in 0.2.205, and that release record is separate from this probe.",
+      "exit_links": [ { "label": "The Conveyor exhibit", "href": "#top" }, { "label": "The OMP Kit exhibit", "href": "#top" }, { "label": "Back to the top", "href": "#top" } ] }
+  ]
+}

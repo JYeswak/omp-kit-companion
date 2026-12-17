@@ -1,0 +1,200 @@
+{
+  "site": {
+    "title": "Beyond the Prompt \u00b7 2026",
+    "description": "One operator, five companies, and the record of a year spent building with agents.",
+    "spec": "v1",
+    "lang": "en",
+    "mast": "Beyond the Prompt \u00b7 2026"
+  },
+  "sections": [
+    {
+      "archetype": "hero",
+      "kicker": "Personal account \u00b7 December",
+      "headline": {
+        "text": "AI changed how I worked. I quit my job to build with it.",
+        "accent": "I quit my job"
+      },
+      "caption": "The record below is the change that made me stop trusting a green build and start trusting a verifier.",
+      "ctas": [
+        {
+          "label": "Step through the change",
+          "href": "#ledger",
+          "primary": true
+        },
+        {
+          "label": "Read the refusal",
+          "href": "#refusal"
+        }
+      ],
+      "instrument": {
+        "id": "state_machine",
+        "data": {
+          "aria": "The December change moving through six stations",
+          "caption": "Events recorded for the December change",
+          "states": [
+            {
+              "label": "Admit",
+              "state": "verified"
+            },
+            {
+              "label": "Build",
+              "state": "verified"
+            },
+            {
+              "label": "Review",
+              "state": "refused",
+              "verdict": "rework"
+            },
+            {
+              "label": "Land",
+              "state": "measured"
+            },
+            {
+              "label": "Verify",
+              "state": "verified"
+            },
+            {
+              "label": "Close",
+              "state": "verified"
+            }
+          ],
+          "events": [
+            {
+              "from": "review",
+              "to": "build",
+              "label": "rework round 1",
+              "verdict": "refused"
+            },
+            {
+              "from": "build",
+              "to": "land",
+              "label": "second approval",
+              "verdict": "verified"
+            }
+          ]
+        }
+      },
+      "id": "top"
+    },
+    {
+      "archetype": "opener",
+      "eyebrow": "Section 01",
+      "h2": "What actually took the year",
+      "lede": "Not the writing, and not the styling. The year went into building gates that refuse.",
+      "id": "opener"
+    },
+    {
+      "archetype": "claim",
+      "kicker": "Claim",
+      "h3": "A green build is not evidence",
+      "body": "The first version was approved and had not been exercised. The verifier that caught it was written before the page existed.",
+      "receipt": {
+        "href": "#ledger",
+        "label": "How we know"
+      },
+      "id": "refusal"
+    },
+    {
+      "archetype": "instrument_section",
+      "h2": "The gate that refused",
+      "caption": "A planted edition claiming twelve months, against a table that records eleven.",
+      "instrument": {
+        "id": "console",
+        "data": {
+          "aria": "Negative test refused the planted claim",
+          "lines": [
+            {
+              "kind": "in",
+              "text": "python3 test_evidence.py --plant monthly-series-12"
+            },
+            {
+              "kind": "out",
+              "text": "sealed table: 11 months with a verifier record"
+            },
+            {
+              "kind": "err",
+              "text": "REFUSED: claim exceeds the record",
+              "exit": 1
+            }
+          ]
+        }
+      },
+      "receipt": {
+        "href": "#ledger",
+        "label": "The record"
+      },
+      "id": "gate"
+    },
+    {
+      "archetype": "compare",
+      "h2": "What each gate costs and catches",
+      "caption": "Measured on this page",
+      "columns": [
+        "Gate",
+        "Seconds",
+        "Caught"
+      ],
+      "rows": [
+        [
+          "Copy",
+          "4",
+          "1 false claim"
+        ],
+        [
+          "Responsive",
+          "11",
+          "1 overflow at 200%"
+        ],
+        [
+          "Evidence",
+          "2",
+          "4 planted editions"
+        ]
+      ],
+      "id": "gates"
+    },
+    {
+      "archetype": "ledger",
+      "h2": "The claims",
+      "caption": "Every claim with its verdict",
+      "entries": [
+        {
+          "id": "C1",
+          "what": "Copy gate passes on seven routes",
+          "verdict": "verified"
+        },
+        {
+          "id": "C2",
+          "what": "The verifier series covers twelve months",
+          "verdict": "refused"
+        },
+        {
+          "id": "C3",
+          "what": "The hero carries a live instrument",
+          "verdict": "verified"
+        }
+      ],
+      "receipt": {
+        "href": "#top",
+        "label": "Source"
+      },
+      "id": "ledger"
+    },
+    {
+      "archetype": "close",
+      "h2": "What now",
+      "ask": "If you build with agents, the gate is the product.",
+      "exit_links": [
+        {
+          "label": "The kit",
+          "href": "#kit"
+        },
+        {
+          "label": "Back to the top",
+          "href": "#top"
+        }
+      ],
+      "id": "kit"
+    }
+  ]
+}

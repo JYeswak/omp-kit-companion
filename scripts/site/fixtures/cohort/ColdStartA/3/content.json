@@ -1,0 +1,70 @@
+{
+  "site": {
+    "title": "Harlow Water · Outages",
+    "description": "Two treatment works, 11,400 connections, and the record of the last six outages.",
+    "spec": "v1",
+    "lang": "en",
+    "mast": "Harlow Water · Outages"
+  },
+  "sections": [
+    {
+      "archetype": "hero",
+      "kicker": "Outages · Harlow",
+      "headline": {
+        "text": "A repair notice is issued within 2 hours of a confirmed main break.",
+        "accent": "within 2 hours"
+      },
+      "caption": "Two treatment works and 11,400 connections across the network.",
+      "ctas": [
+        { "label": "Report a leak", "href": "#close", "primary": true },
+        { "label": "Response times", "href": "#response" }
+      ],
+      "instrument": {
+        "id": "meter",
+        "data": {
+          "value": 2,
+          "target": 2,
+          "unit": " h",
+          "label": "Repair notice after a confirmed main break"
+        }
+      },
+      "id": "top"
+    },
+    {
+      "archetype": "opener",
+      "eyebrow": "Section 01",
+      "h2": "The network and the notice standard",
+      "lede": "Two treatment works serve 11,400 connections, and the north main was replaced in 2024.",
+      "id": "outages"
+    },
+    {
+      "archetype": "claim",
+      "kicker": "Claim",
+      "h3": "A repair notice is issued within 2 hours of a confirmed main break",
+      "body": "Two treatment works serve 11,400 connections. The north main was replaced in 2024.",
+      "receipt": { "href": "#response", "label": "Response times" },
+      "id": "claim"
+    },
+    {
+      "archetype": "compare",
+      "h2": "Response times, this year against last",
+      "caption": "Notice time after a confirmed main break.",
+      "columns": ["Period", "Response time", "Note"],
+      "rows": [
+        ["This year", "Within 2 hours", "The stated standard"],
+        ["Last year", "No figure given in the brief", "North main replaced in 2024"]
+      ],
+      "id": "response"
+    },
+    {
+      "archetype": "close",
+      "h2": "Report a leak",
+      "ask": "A confirmed main break is followed by a repair notice within 2 hours.",
+      "exit_links": [
+        { "label": "Response times", "href": "#response" },
+        { "label": "Back to the top", "href": "#top" }
+      ],
+      "id": "close"
+    }
+  ]
+}

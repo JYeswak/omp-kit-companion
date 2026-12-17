@@ -1,0 +1,136 @@
+{
+  "site": {
+    "title": "We took our first organizing job. Now there are three of us.",
+    "description": "Who can record or approve time.",
+    "spec": "v1",
+    "lang": "en",
+    "mast": "Beyond the Prompt \u00b7 Companion exhibit \u00b7 Field notes"
+  },
+  "sections": [
+    {
+      "id": "top",
+      "archetype": "hero",
+      "kicker": "Companion exhibit \u00b7 Field notes",
+      "headline": {
+        "text": "We took our first organizing job. Now there are three of us.",
+        "accent": "Now there are three of us"
+      },
+      "caption": "The tools we use in the field have limits. Recording time does not approve it, and approval does not pay it.",
+      "ctas": [
+        {
+          "label": "Who can record time",
+          "href": "#record",
+          "primary": true
+        },
+        {
+          "label": "Who can approve it",
+          "href": "#approve"
+        }
+      ],
+      "instrument": {
+        "id": "ledger",
+        "data": {
+          "caption": "What the time commands allow",
+          "rows": [
+            {
+              "id": "clock-in",
+              "claim": "Starts one timer",
+              "evidence": "does not approve work, make an invoice, or pay",
+              "verdict": "verified"
+            },
+            {
+              "id": "clock-out",
+              "claim": "Stops the timer and saves a time entry",
+              "evidence": "does not approve work",
+              "verdict": "verified"
+            },
+            {
+              "id": "correct",
+              "claim": "Appends a correction to one entry, with a reason",
+              "evidence": "never rewrites signed history",
+              "verdict": "measured"
+            },
+            {
+              "id": "submit",
+              "claim": "Freezes eligible entries for review",
+              "evidence": "does not approve or pay",
+              "verdict": "verified"
+            },
+            {
+              "id": "owner.review",
+              "claim": "Owner approves or returns a frozen invoice, with a reason",
+              "evidence": "approval does not pay",
+              "verdict": "refused"
+            }
+          ],
+          "totals": {
+            "passed": 4,
+            "failed": 0,
+            "unresolved": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "record",
+      "archetype": "claim",
+      "kicker": "Record hours",
+      "h3": "A timer can record hours. It cannot approve them.",
+      "body": "Declared capture operations: clock-in starts one timer, clock-out stops it and saves a time entry. Neither approves work, makes an invoice, or pays.",
+      "receipt": {
+        "href": "#approve",
+        "label": "What approval adds"
+      }
+    },
+    {
+      "id": "correct",
+      "archetype": "instrument_section",
+      "h2": "A correction leaves the original entry intact",
+      "caption": "A correction appends to one entry with a reason and never rewrites signed history. A submission freezes eligible entries and still needs review.",
+      "instrument": {
+        "id": "diff",
+        "data": {
+          "before": [
+            "- time entry: 3 h 40 m",
+            "- signed at 09:12 by the field lead"
+          ],
+          "after": [
+            "+ time entry: 3 h 40 m (unchanged)",
+            "+ correction appended: 25 m travel, reason recorded"
+          ]
+        }
+      },
+      "receipt": {
+        "href": "#approve",
+        "label": "The review step"
+      }
+    },
+    {
+      "id": "approve",
+      "archetype": "claim",
+      "kicker": "Approve or send back",
+      "h3": "The owner can approve or send back. Approval does not pay it.",
+      "body": "The declared decision operation is owner.review: the owner approves or returns a frozen invoice, with a reason. The server checks the owner role before it records the decision.",
+      "receipt": {
+        "href": "#top",
+        "label": "Back to the ledger"
+      }
+    },
+    {
+      "id": "door",
+      "archetype": "close",
+      "h2": "Why the limits are written down",
+      "ask": "In the field, a timer that looks like approval is a payroll error waiting to happen. Each command states what it does and what it does not do, so the limit travels with the tool.",
+      "exit_links": [
+        {
+          "label": "Back to the ledger",
+          "href": "#top"
+        },
+        {
+          "label": "Back to the top",
+          "href": "#top"
+        }
+      ]
+    }
+  ]
+}

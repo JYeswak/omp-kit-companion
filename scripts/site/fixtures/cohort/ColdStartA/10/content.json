@@ -1,0 +1,134 @@
+{
+  "site": {
+    "title": "Fenwick Co-op \u00b7 Membership",
+    "description": "2,800 member-owners, a 5% member discount on staples, and a board elected each March.",
+    "spec": "v1",
+    "lang": "en",
+    "mast": "Fenwick Co-op \u00b7 Membership"
+  },
+  "sections": [
+    {
+      "archetype": "hero",
+      "kicker": "Membership \u00b7 Fenwick",
+      "headline": {
+        "text": "A 5% member discount on staples, and a list that says which staples.",
+        "accent": "5% member discount"
+      },
+      "caption": "2,800 member-owners elect the board each March.",
+      "ctas": [
+        {
+          "label": "Join the co-op",
+          "href": "#close",
+          "primary": true
+        },
+        {
+          "label": "Member prices",
+          "href": "#prices"
+        }
+      ],
+      "instrument": {
+        "id": "console",
+        "data": {
+          "aria": "The membership check on a staple",
+          "lines": [
+            {
+              "kind": "in",
+              "text": "coop price --member --item flour",
+              "exit": 0
+            },
+            {
+              "kind": "out",
+              "text": "member 5% applied on a staple"
+            },
+            {
+              "kind": "in",
+              "text": "coop price --member --item magazine",
+              "exit": 0
+            },
+            {
+              "kind": "out",
+              "text": "list price: the discount applies to staples only"
+            },
+            {
+              "kind": "note",
+              "text": "The board is elected by members each March."
+            }
+          ]
+        }
+      },
+      "id": "top"
+    },
+    {
+      "archetype": "opener",
+      "eyebrow": "Section 01",
+      "h2": "A board elected each March",
+      "lede": "2,800 member-owners elect the board each March, and the 5% discount applies to staples.",
+      "id": "board"
+    },
+    {
+      "archetype": "claim",
+      "kicker": "Claim",
+      "h3": "The discount applies to staples only, and the list is published",
+      "body": "Member-owners receive 5% off staples. The board is elected by members each March.",
+      "receipt": {
+        "href": "#prices",
+        "label": "Member and non-member price"
+      },
+      "id": "claim"
+    },
+    {
+      "archetype": "compare",
+      "h2": "Member and non-member price on five staples",
+      "caption": "The 5% member discount against the list price.",
+      "columns": [
+        "Staple",
+        "Member price",
+        "Non-member price"
+      ],
+      "rows": [
+        [
+          "Staple 1",
+          "5% below list",
+          "List price"
+        ],
+        [
+          "Staple 2",
+          "5% below list",
+          "List price"
+        ],
+        [
+          "Staple 3",
+          "5% below list",
+          "List price"
+        ],
+        [
+          "Staple 4",
+          "5% below list",
+          "List price"
+        ],
+        [
+          "Staple 5",
+          "5% below list",
+          "List price"
+        ]
+      ],
+      "id": "prices"
+    },
+    {
+      "archetype": "close",
+      "h2": "Join the co-op",
+      "ask": "Member-owners vote for the board each March, and the 5% discount applies to staples.",
+      "exit_links": [
+        {
+          "label": "Member and non-member price",
+          "href": "#prices"
+        },
+        {
+          "label": "Back to the top",
+          "href": "#top"
+        }
+      ],
+      "id": "close"
+    }
+  ]
+}
