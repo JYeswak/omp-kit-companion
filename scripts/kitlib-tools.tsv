@@ -404,3 +404,11 @@ infisical-v4	mcp,secrets	mcp	secret retrieval	infisical-secrets	manual	-
 ks	mcp,search	mcp	knowledge search	-	manual	-
 browsirai	mcp,web	mcp	browser automation	web-visual-qa	manual	-
 comfyui	mcp,media	mcp	image and video generation	comfyui	manual	-
+nc	network	cli	TCP and UDP client	network-security-isp	none	macOS built-in
+nslookup	network	cli	DNS lookup	dns-ssl-configuration	none	macOS built-in
+traceroute	network	cli	network path tracing	qos-monitoring	none	macOS built-in
+wget	network	cli	HTTP download	webapp-testing	--version	brew install wget
+ssh	network,agents	cli	remote shell	ssh	none	macOS built-in
+scp	network	cli	secure copy	ssh	none	macOS built-in
+netstat	network	cli	network sockets	network-security-isp	none	macOS built-in
+route	network	cli	routing table	network-security-isp	none	macOS built-in
