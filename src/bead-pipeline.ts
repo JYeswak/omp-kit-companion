@@ -2743,6 +2743,20 @@ export interface AcceptanceBox {
 	role?: "control" | "planted";
 	/** The box's own body text (BEADLINTONE1), kept so a refusal can print a corrected box in the author's words. */
 	body?: string;
+	/** The box's phase tag (`build`, `landed`, `after`); null when untagged. `[live]` boxes are parsed separately. */
+	phase?: string | null;
+}
+
+/** ADMITPLANT1 (ompkit-nm3sx): the parent module and the symbol a bead's `plant-parent:` line names. */
+export interface PlantParentDecl { path: string; symbol: string }
+
+const PLANT_PARENT_LINE = /^\s*plant-parent\s*:\s*(\S+)\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?:\s+\[[^\]]*\])?\s*$/im;
+
+/** The first `plant-parent: <file> <symbol>` line in a description (trailing `[a]` box refs ignored), or null. */
+export function parsePlantParent(description: string): PlantParentDecl | null {
+	const match = PLANT_PARENT_LINE.exec(description);
+	if (match === null) return null;
+	return { path: match[1]!, symbol: match[2]! };
 }
 
 export interface BeadAcceptance extends PacketContext {
@@ -2774,6 +2788,14 @@ export interface BeadFields {
 	liveBoxes?: LiveBox[];
 	/** `[live]` boxes without a runnable command, each as `[letter] reason`; a bead with any is not admissible. */
 	liveUnrunnable?: string[];
+	/**
+	 * ADMITPLANT1: the `plant-parent: <file> <symbol>` declaration parsed from the description. `null` means the
+	 * description declares none (refused for a bead with a `[build]` box); `undefined` means the caller supplied no
+	 * description (box-lint's acceptance-only judgment), so the clause is not judged there.
+	 */
+	plantParentDecl?: PlantParentDecl | null;
+	/** ADMITPLANT1: why the declared module or symbol is not held by the parent commit; null when it resolved. */
+	plantParentProblem?: string | null;
 	/**
 	 * Files an acceptance box names that the declared paths miss and the bead must create (absent at the parent); the
 	 * driver records them when it reads the bead with `resolveParent`, and `admissibility` refuses naming them.
@@ -2823,7 +2845,7 @@ export function parseAcceptanceBoxes(text: string): { boxes: AcceptanceBox[]; li
 			continue;
 		}
 		const word = HOUSE_ROLE_WORD.exec(box.body)?.[1]?.toLowerCase();
-		const parsed: AcceptanceBox = { label, cmd, expected, body: box.body };
+		const parsed: AcceptanceBox = { label, cmd, expected, body: box.body, phase: box.phase };
 		if (word === "control" || word === "planted") parsed.role = word;
 		boxes.push(parsed);
 	}
@@ -3081,6 +3103,7 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 		unreplayable,
 		assignee,
 		status,
+		plantParentDecl: parsePlantParent(description),
 		...(updatedAt === undefined ? {} : { updatedAt }),
 		liveBoxes: liveParsed.boxes,
 		liveUnrunnable: liveParsed.unrunnable,
@@ -3120,7 +3143,51 @@ export function admissibility(fields: BeadFields): { ok: true } | { ok: false; r
 	if (uncovered.length > 0) {
 		return { ok: false, reason: `acceptance names files the declared paths miss: ${uncovered.join(", ")}; add ${uncovered.length === 1 ? "it" : "them"} to the bead's \`paths:\` line` };
 	}
+	// ADMITPLANT1 (ompkit-nm3sx): a bead with a [build] box declares `plant-parent: <file> <symbol>` naming the parent
+	// module and the symbol the planted negative proves absent, before any builder spawns. A bead with no [build] box
+	// (only [live], [after], [landed] or [v]) is not asked for one. `undefined` means no description was judged here.
+	const hasBuildBox = fields.acceptance.boxes.some((box) => box.phase === "build");
+	if (hasBuildBox && fields.plantParentDecl === null) {
+		return { ok: false, reason: "no plant-parent line: add `plant-parent: <file> <symbol>` to the description naming the parent module and the symbol the planted negative proves absent (for example `plant-parent: src/bead-pipeline.ts admissibility [a]`)" };
+	}
+	if (hasBuildBox && fields.plantParentDecl !== undefined && typeof fields.plantParentProblem === "string" && fields.plantParentProblem !== "") {
+		return { ok: false, reason: fields.plantParentProblem };
+	}
 	return { ok: true };
+}
+
+/**
+ * ADMITPLANT1: resolve a bead's `plant-parent: <file> <symbol>` declaration against the parent commit before any
+ * builder spawns. A module path the parent does not hold, or a symbol its file does not name, is refused by name.
+ * Returns null when the declaration resolves, when there is none (admissibility names the missing line), or when the
+ * bead has no [build] box so no planted parent is asked for.
+ */
+export async function plantedParentProblemAtParent(env: Env, repo: string, declaration: PlantParentDecl | null | undefined, boxes: readonly AcceptanceBox[], parent: string | null, timeoutS: number): Promise<string | null> {
+	if (declaration === null || declaration === undefined || parent === null) return null;
+	if (!boxes.some((box) => box.phase === "build")) return null;
+	const path = declaration.path.replace(/^\.\//, "");
+	const short = parent.slice(0, 12);
+	if (path === "" || path.startsWith("/") || path.split("/").includes(".."))
+		return `plant-parent line names ${JSON.stringify(declaration.path)}, which is not a repo-relative path; name the parent module as a repository path (for example src/bead-pipeline.ts)`;
+	const atParent = await runGit(env, repo, ["cat-file", "-e", `${parent}:${path}`], timeoutS);
+	if (atParent.rc !== 0)
+		return `plant-parent line names ${path}, which the parent ${short} does not hold; name a module the parent tree already has and the symbol inside it`;
+	const shown = await runGit(env, repo, ["show", `${parent}:${path}`], timeoutS);
+	if (shown.rc !== 0)
+		return `plant-parent line names ${path}, which could not be read at parent ${short}`;
+	const wordAt = (text: string, word: string): boolean => {
+		const ident = /[\w$]/;
+		for (let at = text.indexOf(word); at !== -1; at = text.indexOf(word, at + 1)) {
+			const before = at === 0 ? "" : text[at - 1]!;
+			const after = text[at + word.length] ?? "";
+			if (!ident.test(before) && !ident.test(after)) return true;
+		}
+		return false;
+	};
+	const missing = declaration.symbol.split(".").find((part) => !wordAt(shown.stdout, part));
+	if (missing !== undefined)
+		return `plant-parent line names symbol ${declaration.symbol}, which ${path} at parent ${short} does not hold; name the symbol the planted negative proves absent at the parent`;
+	return null;
 }
 
 
@@ -5846,6 +5913,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		const fields = await readBeadFields(env, opts.bead, timeoutS);
 		// `--paths` widens what the run owns, exactly as it does for the ledger below and at land.
 		fields.newPaths = await acceptanceUncoveredAtParent(env, opts.repo, opts.bead, opts.paths ?? fields.paths, fields.acceptance.boxes, parent, timeoutS);
+		fields.plantParentProblem = await plantedParentProblemAtParent(env, opts.repo, fields.plantParentDecl, fields.acceptance.boxes, parent, timeoutS);
 		const admiss = admissibility(fields);
 		const roles = ["builder", "reviewer", "verifier"] as const;
 		const config = opts.requireDistinctReviewLab || roles.some(role => roleModelOverride(role, opts, env) === undefined)
@@ -6999,6 +7067,7 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 				}
 				unreadable.delete(id);
 				fields.newPaths = await acceptanceUncoveredAtParent(base.env, repo, id, fields.paths, fields.acceptance.boxes, parent, base.timeoutS);
+				fields.plantParentProblem = await plantedParentProblemAtParent(base.env, repo, fields.plantParentDecl, fields.acceptance.boxes, parent, base.timeoutS);
 				const admiss = admissibility(fields);
 				if (!admiss.ok) {
 					needsSpec.set(id, admiss.reason);
