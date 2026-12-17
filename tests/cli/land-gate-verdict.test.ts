@@ -17,7 +17,7 @@ const baseKey = (): GateVerdictKey => ({
 });
 const green = (key: GateVerdictKey) =>
 	`FRESH-GATE: GREEN commit=${key.candidate} elapsed=12s tests=3s queued=0s judged=9s`;
-const complete = "FRESH-GATE: COMPLETION complete";
+const complete = "FRESH-GATE: COMPLETION complete ci=active";
 
 function scratch(): string {
 	return ownedTmp("gate-verdict").path;
@@ -169,5 +169,25 @@ test("a deferred or tokenless GREEN is never recorded", () => {
 		"FRESH-GATE: COMPLETION whatever",
 	]) {
 		expect(gateVerdictFromRun({ key, greenLine: green(key), completionLine: line, candidate: key.candidate, elapsedMs: null })).toBeNull();
+	}
+});
+
+test("a completion token that only starts with complete (complete-invalid) writes no record", () => {
+	const key = baseKey();
+	const greenLine = green(key);
+	// Positive control: the producer's exact complete line, with its real `ci=<state>` suffix.
+	expect(gateVerdictFromRun({
+		key, greenLine, completionLine: "FRESH-GATE: COMPLETION complete ci=active", candidate: key.candidate, elapsedMs: null,
+	})).not.toBeNull();
+	// Planted negatives: a complete-prefixed unknown token, a bare complete token and the real deferral lines.
+	for (const line of [
+		"FRESH-GATE: COMPLETION complete-invalid ci=active",
+		"FRESH-GATE: COMPLETION complete ci=",
+		"FRESH-GATE: COMPLETION complete",
+		"FRESH-GATE: COMPLETION complete ci=active extra",
+		"FRESH-GATE: COMPLETION deferred-to-ci n=3 ci=active",
+		"FRESH-GATE: COMPLETION deferred-to-paused-ci n=3 ci=paused",
+	]) {
+		expect(gateVerdictFromRun({ key, greenLine, completionLine: line, candidate: key.candidate, elapsedMs: null })).toBeNull();
 	}
 });

@@ -36,7 +36,7 @@ function gateFixture(): { work: string; base: string; candidate: string; dump: s
 			"# $1=--commit $2=<candidate> $3=--base $4=<base>",
 			`printf '%s' "\${OMP_KIT_LAND_GATE_ORIGIN}" > "\${OMP_KIT_TEST_GATE_ORIGIN_DUMP}"`,
 			`printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
-			`printf 'FRESH-GATE: COMPLETION complete\\n'`,
+			`printf 'FRESH-GATE: COMPLETION complete ci=active\\n'`,
 			"exit 0",
 			"",
 		].join("\n"),
