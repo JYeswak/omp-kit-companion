@@ -85,6 +85,42 @@ add('R06_STATE_LINK_COLLISION', (html, tk) => {
   return { ok: bad.length === 0, detail: bad.map((s) => `${s} equals the link colour`) };
 });
 
+add('R33_RAW_CSS_VALUE', (html) => {
+  // The token layer is the only source of colour and type. A value is token-owned when every colour it
+  // names comes through var(--...); anything left after stripping those is a literal the registry does
+  // not own - the "template beside hand-written CSS" anti-pattern.
+  const style = styleBlock(html);
+  const colourProps = ['color', 'background', 'background-color', 'border-color', 'fill', 'stroke'];
+  const stripVars = (v) => {
+    let out = v;
+    let i;
+    while ((i = out.indexOf('var(--')) !== -1) {
+      let depth = 0;
+      let j = i + 3;
+      for (; j < out.length; j++) {
+        if (out[j] === '(') depth++;
+        else if (out[j] === ')') { depth--; if (depth === 0) break; }
+      }
+      out = out.slice(0, i) + out.slice(j + 1);
+    }
+    return out;
+  };
+  const literal = /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|oklch\(|\b(?:white|black|red|blue|green|gray|grey|orange|purple)\b/i;
+  const bad = [];
+  for (const decl of style.matchAll(/([a-z-]+)\s*:\s*([^;}]+)/g)) {
+    const prop = decl[1].toLowerCase();
+    const value = decl[2].trim();
+    if (colourProps.includes(prop)) {
+      const rest = stripVars(value);
+      if (literal.test(rest)) bad.push(`${prop}:${value.slice(0, 24)}`);
+    } else if (prop === 'font-family') {
+      if (!/^var\(--[a-z0-9-]+\)$/i.test(value) && !/^(inherit|initial|unset)$/i.test(value)) bad.push(`font-family:${value.slice(0, 24)}`);
+    }
+  }
+  return { ok: bad.length === 0, detail: bad.slice(0, 4) };
+});
+
+// ---------- markup ----------
 // ---------- markup ----------
 add('R02_TWO_ACCENT_PHRASES', (html) => {
   const n = (html.match(/class="accent-phrase"/g) || []).length;

@@ -181,6 +181,7 @@ function renderSite(content) {
     ['text', tokens.text.text.value], ['soft', tokens.text.soft.value], ['muted', tokens.text.muted.value], ['faint', tokens.text.faint.value],
     ['line', tokens.line.line_1.value],
     ['accent', tokens.accent.accent.value], ['accent-soft', tokens.accent.accent_soft.value],
+    ['accent-phrase', tokens.accent.accent_phrase.value],
     ['state-verified', tokens.state.verified.value], ['state-measured', tokens.state.measured.value], ['state-refused', tokens.state.refused.value],
     ['sans', tokens.type.sans.value], ['mono', tokens.type.mono.value],
     ['ease', tokens.motion.ease.value], ['gutter', tokens.space.gutter.value], ['inset', tokens.space.inset.value],
@@ -207,7 +208,7 @@ h3{font-size:1.15rem}
 p{margin:0 0 1em;max-width:var(--measure);overflow-wrap:anywhere}
 a{color:var(--accent)}
 .kicker,.eyebrow{font-family:var(--mono);font-size:.69rem;letter-spacing:.158em;text-transform:uppercase;color:var(--faint)}
-.accent-phrase{font-style:normal;background:linear-gradient(92deg,var(--accent) 0%,#6ee7b7 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
+.accent-phrase{font-style:normal;background:var(--accent-phrase);-webkit-background-clip:text;background-clip:text;color:transparent}
 main,header,footer{max-width:var(--wrap);margin-inline:auto;padding-inline:var(--gutter);min-width:0}
 section{padding-block:clamp(2.5rem,6vh,5rem);min-width:0}
 .hero{display:grid;gap:clamp(1.5rem,3vw,2.5rem);grid-template-columns:minmax(0,1fr);padding-block:clamp(2rem,5vh,4rem);min-width:0}

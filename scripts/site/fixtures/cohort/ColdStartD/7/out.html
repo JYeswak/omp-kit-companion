@@ -7,7 +7,7 @@
 <meta name="description" content="Three dentists, a 40-minute new-patient exam, and emergency slots held until 16:00 each day.">
 <meta name="spec-version" content="v1">
 <style>
-:root{--ink:#05050b;--panel:#0f0f1a;--raise:#0b0b14;--text:#eceefb;--soft:#c9cde4;--muted:#9ba1be;--faint:#8187a4;--line:rgb(206 214 255 / 0.09);--accent:#5cc8ff;--accent-soft:#a8e1ff;--state-verified:#5fd38d;--state-measured:#ffd27a;--state-refused:#ff8f70;--sans:Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Noto Sans Math, sans-serif;--mono:JetBrains Mono, ui-monospace, SF Mono, Menlo, Consolas, Noto Sans Math, monospace;--ease:cubic-bezier(0.19, 1, 0.22, 1);--gutter:max(clamp(1rem, 4vw, 2rem), env(safe-area-inset-left), env(safe-area-inset-right));--inset:clamp(1.1rem, 2.6vw, 2.1rem);--radius:1.25rem;--wrap:1408px;--measure:736px}
+:root{--ink:#05050b;--panel:#0f0f1a;--raise:#0b0b14;--text:#eceefb;--soft:#c9cde4;--muted:#9ba1be;--faint:#8187a4;--line:rgb(206 214 255 / 0.09);--accent:#5cc8ff;--accent-soft:#a8e1ff;--accent-phrase:linear-gradient(92deg, #5cc8ff 0%, #6ee7b7 100%);--state-verified:#5fd38d;--state-measured:#ffd27a;--state-refused:#ff8f70;--sans:Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Noto Sans Math, sans-serif;--mono:JetBrains Mono, ui-monospace, SF Mono, Menlo, Consolas, Noto Sans Math, monospace;--ease:cubic-bezier(0.19, 1, 0.22, 1);--gutter:max(clamp(1rem, 4vw, 2rem), env(safe-area-inset-left), env(safe-area-inset-right));--inset:clamp(1.1rem, 2.6vw, 2.1rem);--radius:1.25rem;--wrap:1408px;--measure:736px}
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--ink);color:var(--text);font-family:var(--sans);font-size:1rem;line-height:1.65}
@@ -18,7 +18,7 @@ h3{font-size:1.15rem}
 p{margin:0 0 1em;max-width:var(--measure);overflow-wrap:anywhere}
 a{color:var(--accent)}
 .kicker,.eyebrow{font-family:var(--mono);font-size:.69rem;letter-spacing:.158em;text-transform:uppercase;color:var(--faint)}
-.accent-phrase{font-style:normal;background:linear-gradient(92deg,var(--accent) 0%,#6ee7b7 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
+.accent-phrase{font-style:normal;background:var(--accent-phrase);-webkit-background-clip:text;background-clip:text;color:transparent}
 main,header,footer{max-width:var(--wrap);margin-inline:auto;padding-inline:var(--gutter);min-width:0}
 section{padding-block:clamp(2.5rem,6vh,5rem);min-width:0}
 .hero{display:grid;gap:clamp(1.5rem,3vw,2.5rem);grid-template-columns:minmax(0,1fr);padding-block:clamp(2rem,5vh,4rem);min-width:0}

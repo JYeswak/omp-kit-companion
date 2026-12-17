@@ -34,6 +34,7 @@ const MUTATIONS = [
   ['R29_CLASS_WITHOUT_RULE', (h) => h.replace('<body>', '<body><span class="mystery">x</span>')],
   ['R23_LOREM_OR_PLACEHOLDER', (h) => h.replace('What actually took the year', 'Lorem ipsum dolor')],
   ['R27_VERSION_MISMATCH', (h) => h.replace('name="spec-version" content="v1"', 'name="spec-version" content="v0"')],
+  ['R33_RAW_CSS_VALUE', (h) => h.replace('</style>', '.handmade{color:#123456}</style>').replace('<body>', '<body><div class="handmade">raw</div>')],
 ];
 
 // Token-level negatives: R04, R05 and R06 read the token registry, not the page, so their mutation

@@ -19,7 +19,7 @@
     {
       "code": "R03_NO_ACCENT_PHRASE",
       "condition": "a display heading with zero emphasised phrases",
-      "hazard": "the page reads as a wall of words — the exact 2026-12-16 failure",
+      "hazard": "the page reads as a wall of words \u2014 the exact 2026-12-16 failure",
       "approver": "design review",
       "planted_negative": "h1 with no <em>"
     },
@@ -33,7 +33,7 @@
     {
       "code": "R05_STATE_TEXT_COLLISION",
       "condition": "a state colour within deltaE00 < 10 of any text token",
-      "hazard": "an approved state reads as plain words (measured at ΔE 1.5 on 2026-12-16)",
+      "hazard": "an approved state reads as plain words (measured at \u0394E 1.5 on 2026-12-16)",
       "approver": "design review",
       "planted_negative": "state.verified set to #eceefb"
     },
@@ -103,7 +103,7 @@
     {
       "code": "R15_HERO_WITHOUT_INSTRUMENT",
       "condition": "a hero with no instrument contract",
-      "hazard": "the page argues in prose only — a 'polished static report'",
+      "hazard": "the page argues in prose only \u2014 a 'polished static report'",
       "approver": "design review",
       "planted_negative": "hero with text and a card image"
     },
@@ -152,7 +152,7 @@
     {
       "code": "R22_SECTION_NO_ARTIFACT",
       "condition": "a section whose only content is prose",
-      "hazard": "read-read-read rhythm — the 2026-12-16 composition finding",
+      "hazard": "read-read-read rhythm \u2014 the 2026-12-16 composition finding",
       "approver": "design review",
       "planted_negative": "three consecutive prose-only sections"
     },
@@ -225,6 +225,13 @@
       "hazard": "an empty or meaningless graphic ships as evidence: six unlabelled states, one bar in a comparison, a console with no exit codes, a rail with no verdicts (measured: seven decision defects across ten cold-start pages)",
       "approver": "build",
       "planted_negative": "a compare_bars with one series, or a console with no exit code"
+    },
+    {
+      "code": "R33_RAW_CSS_VALUE",
+      "condition": "a colour or type declaration inside the page's <style> block whose value is a literal instead of a token reference",
+      "hazard": "a template that sits beside hand-written CSS instead of replacing it: the page looks correct while its colour and type come from outside the registry, so a token change no longer reaches it and the gate cannot prove what the page is made of (measured 2026-12-17: a page with .handmade{color:#123456} passed 24/24)",
+      "approver": "build",
+      "planted_negative": "a <style> rule declaring color:#123456 or font-family:Arial on a class the page uses"
     }
   ]
 }
