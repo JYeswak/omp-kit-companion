@@ -1,1 +1,2 @@
 - `omp-kit doctor` now reports a `release_skew` finding: FAIL when the oldest main commit not contained in the installed release tag is older than 24 h (naming the installed version, main's package version and commit, and the lag age), OK when fresh, and UNVERIFIED — never OK — when the checkout, origin/main, or tag cannot be read (`ompkit-5ugt3`).
+- `omp-kit doctor --scope release_skew` now isolates that finding: the scope name is admitted by the CLI and named in the README command reference, so the row no longer requires an unscoped run (`ompkit-5ugt3`).
