@@ -1,0 +1,6 @@
+{
+ "minutes": 0.33,
+ "seconds": 20,
+ "source": "harness",
+ "measured_by": "eval clock around one fresh deepseek subagent running the two commands"
+}

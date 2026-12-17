@@ -21,7 +21,10 @@ function verdict(dir: string, reason: string) {
 	return { dir, action: "SKIP" as const, reason, owner: null, sizeBytes: 0 };
 }
 
+// REAPERREAD1 (ompkit-h3pto.36): an unreadable quarantine root is inspection UNKNOWN, so it never appears in the
+// failure summary; a real mutation failure does.
 const unreadableQuarantine = verdict("/w/quarantine", "quarantine-read-failed");
+const failedQuarantine = verdict("/w/failed", "delete-failed");
 
 test("summary names the first failed action with dir and reason", () => {
 	const out = firstFailure({
@@ -36,7 +39,7 @@ test("summary names an unreaped orphan before an expiration failure", () => {
 	const out = firstFailure({
 		applied: [],
 		killed: [{ pid: 7, command: "mock-model", ok: false }],
-		expired: [unreadableQuarantine],
+		expired: [failedQuarantine],
 	});
 	expect(out).toBe("; first: pid 7 mock-model not reaped");
 });
@@ -45,13 +48,17 @@ test("summary names an expiration failure when it is the only failure", () => {
 	const out = firstFailure({
 		applied: [],
 		killed: [],
-		expired: [verdict("/w/held", "not-directory"), unreadableQuarantine],
+		expired: [verdict("/w/held", "not-directory"), failedQuarantine],
 	});
-	expect(out).toBe("; first: /w/quarantine quarantine-read-failed");
+	expect(out).toBe("; first: /w/failed delete-failed");
 });
 
 test("summary names nothing when everything held", () => {
 	expect(firstFailure({ applied: [], killed: [], expired: [verdict("/w/held", "not-directory")] })).toBe("");
+});
+
+test("summary names nothing for an unreadable root, which is UNKNOWN rather than a failure", () => {
+	expect(firstFailure({ applied: [], killed: [], expired: [unreadableQuarantine] })).toBe("");
 });
 
 test("unremovable quarantine target fails with dir, errno and summary naming it", () => {

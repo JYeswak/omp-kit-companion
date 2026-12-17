@@ -7,11 +7,18 @@
 #                                                            publishes it on top of the moved main.
 #   sh tests/cli/release-advance-reparent.test.sh overlap    main moved by commits that touch package.json (an advance
 #                                                            path): NEXT_VERSION_MAIN_MOVED, land is never called.
+#   sh tests/cli/release-advance-reparent.test.sh pr-hang    REPARENTTEST1 (ompkit-y4cy8): the advance whose unrepaired PR
+#                                                            step pushes hosted main for real (the worker failure) hangs
+#                                                            inside its own bound: rc 1, no next-version commit on main.
 #
 # The "conveyor" is the fixture clone's pre-commit hook, which runs inside the advance's `git commit` (its commit gate) and
 # pushes one commit to origin from a second clone. RELEASE_LOCAL names the release-local.sh under test (plant-parent.sh
 # points it at the parent commit's copy). With no argument (the fresh gate's invocation) both cases run. Exit 0 pass,
 # 1 any failed check.
+#
+# Bound: the cases spend most of their wall time in `git commit`'s hook, so a shard that kills the file at a flat
+# sub-maximum wall bound reads as a failed assertion. The ceiling is .github/test-budget.json changed_file_budget
+# (90 s qualified wall, frozen CPU references); PASS prints on its own line so a truncated run cannot read as a pass.
 set -u
 REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
 RELEASE_LOCAL="${RELEASE_LOCAL:-$REPO/scripts/release-local.sh}"
@@ -21,7 +28,13 @@ if [ -z "$CASE" ]; then
 	for each in disjoint overlap; do sh "$0" "$each" || all_rc=1; done
 	exit "$all_rc"
 fi
-case "$CASE" in disjoint | overlap) ;; *) echo "usage: sh tests/cli/release-advance-reparent.test.sh disjoint|overlap" >&2; exit 2 ;; esac
+case "$CASE" in
+disjoint | overlap | pr-hang) ;;
+*) echo "usage: sh tests/cli/release-advance-reparent.test.sh disjoint|overlap|pr-hang" >&2; exit 2 ;;
+esac
+# The PR step's staleness bound under a planted hang: the shipped step is bounded 900 s; the planted negative is a
+# failing run, so the test holds the advance to a checkable 20 s wall and requires the failure.
+PR_HANG_BOUND_S=20
 [ -f "$RELEASE_LOCAL" ] || { echo "release-advance-reparent: no release-local.sh at $RELEASE_LOCAL" >&2; exit 1; }
 BUN=$(command -v bun) || { echo "release-advance-reparent: bun is required" >&2; exit 1; }
 mkdir -p "$REPO/var/agent-tmp" || exit 1
@@ -45,7 +58,7 @@ git init -q -b main "$repo" || exit 1
 git -C "$repo" config user.name fixture
 git -C "$repo" config user.email fixture@example.invalid
 mkdir -p "$repo/scripts" "$repo/changelog.d" "$TMP/bin"
-for name in release-notes.sh release-notes.ts release-preflight.sh release-train.sh stamp-release-line.sh kitlib-tmp.sh fixed-env.sh; do
+for name in release-notes.sh release-notes.ts release-preflight.sh release-train.sh stamp-release-line.sh kitlib-tmp.sh fixed-env.sh pysafe.py; do
 	cp "$REPO/scripts/$name" "$repo/scripts/$name" || exit 1
 done
 printf '# fixture\n\n<!-- kit-release:start -->\nCurrent release: v1.2.3\n<!-- kit-release:end -->\n' >"$repo/README.md"
@@ -123,6 +136,13 @@ printf '%s\t%s\t%s\n' "\$PWD" "\$(git rev-parse HEAD)" "\$*" >>"$pr_log"
 printf '{"data":{"pr":{"url":"https://example.invalid/pull/1"}}}\n'
 EOF
 chmod +x "$TMP/bin/pr-stub"
+# pr-hang: the advance's PR step as an UNREPAIRED script runs it (`omp-kit pr open`, a real push to hosted main) hangs.
+# A repaired script names RELEASE_PR_CMD (pr-stub) and never reaches this step, so the plant only fires on the defect.
+cat >"$TMP/bin/pr-hang" <<'HANG'
+#!/bin/sh
+exec sleep 45
+HANG
+chmod +x "$TMP/bin/pr-hang"
 # Published release evidence the advance-only admission reads (release view and attestations).
 digest="sha256:$(printf 'a%.0s' $(seq 64))"
 printf '{"tagName":"v1.2.4","isDraft":false,"isPrerelease":false,"assets":[' >"$TMP/release.json"
@@ -147,14 +167,25 @@ ln -s "$TMP/bin" "$TMP/Library/Application Support/Tern/omp/bin"
 ln -s "$BUN" "$TMP/bin/bun"
 
 out="$TMP/release.out"
-(
-	cd "$repo" || exit 1
-	HOME="$TMP" TMPDIR="$TMP" AGENT_NAME=fixture README_GATE="$TMP/no-readme-update-gate" \
-		RELEASE_LAND_CMD="$TMP/bin/land-stub" RELEASE_RESERVE_CMD=true RELEASE_RELEASE_CMD=true \
-		RELEASE_PR_CMD="$TMP/bin/pr-stub" \
-		bash scripts/release-local.sh --advance-only --fresh-main --version 1.2.4
-) >"$out" 2>&1
-rc=$?
+case "$CASE" in
+disjoint | overlap) pr_cmd="$TMP/bin/pr-stub" ;;
+# Its own checkout holds only the scripts the advance reads and no omp-kit pr, so the default PR command is the plant.
+pr-hang) pr_cmd="$TMP/bin/pr-hang" ;;
+esac
+started=$(date +%s)
+rc=0
+if [ "$CASE" = pr-hang ]; then
+	( cd "$repo" && python3 -B scripts/pysafe.py run --timeout "$PR_HANG_BOUND_S" -- env HOME="$TMP" TMPDIR="$TMP" AGENT_NAME=fixture \
+		README_GATE="$TMP/no-readme-update-gate" RELEASE_LAND_CMD="$TMP/bin/land-stub" \
+		RELEASE_RESERVE_CMD=true RELEASE_RELEASE_CMD=true RELEASE_PR_CMD="$pr_cmd" \
+		bash scripts/release-local.sh --advance-only --fresh-main --version 1.2.4 ) >"$out" 2>&1 || rc=$?
+else
+	( cd "$repo" && env HOME="$TMP" TMPDIR="$TMP" AGENT_NAME=fixture \
+		README_GATE="$TMP/no-readme-update-gate" RELEASE_LAND_CMD="$TMP/bin/land-stub" \
+		RELEASE_RESERVE_CMD=true RELEASE_RELEASE_CMD=true RELEASE_PR_CMD="$pr_cmd" \
+		bash scripts/release-local.sh --advance-only --fresh-main --version 1.2.4 ) >"$out" 2>&1 || rc=$?
+fi
+elapsed=$(( $(date +%s) - started ))
 after=$(git -C "$origin" rev-parse refs/heads/main)
 land_calls=0
 [ ! -f "$land_log" ] || land_calls=$(wc -l <"$land_log" | tr -d ' ')
@@ -197,7 +228,7 @@ if [ "$CASE" = disjoint ]; then
 		# Nothing is promoted onto hosted main on the PR path: the tagged source keeps its fragment for whoever lands the PR.
 		git -C "$origin" cat-file -e "refs/heads/main:changelog.d/shipped.md" 2>/dev/null || bad "disjoint: the tagged source's fragment was lost from hosted main"
 	fi
-else
+elif [ "$CASE" = overlap ]; then
 	[ "$rc" = 4 ] || bad "overlap: advance ended rc $rc, not 4 (refused)"
 	grep -q 'NEXT_VERSION_MAIN_MOVED' "$out" || bad "overlap: the refusal is not NEXT_VERSION_MAIN_MOVED"
 	grep -q 'NEXT_VERSION_REPARENTED' "$out" && bad "overlap: the advance re-parented over a package.json change"
@@ -207,10 +238,23 @@ else
 	git -C "$origin" log -1 --format=%s refs/heads/main | grep -q '^conveyor landed ' || bad "overlap: hosted main's tip is not the conveyor's"
 fi
 
+if [ "$CASE" = pr-hang ]; then
+	# The planted negative: the PR step never returns. The file must fail (rc not 0) inside its own bound, never claim a
+	# pending PR, and never publish; a repaired script that still honored the plant would pass, which is the defect this
+	# box catches.
+	[ "$rc" != 0 ] || bad "pr-hang: the advance succeeded while its PR step hung"
+	grep -q 'NEXT_VERSION_PR_PENDING' "$out" && bad "pr-hang: a hung PR step reported pending"
+	[ "$elapsed" -le "$PR_HANG_BOUND_S" ] || bad "pr-hang: the file spent ${elapsed}s past its ${PR_HANG_BOUND_S}s bound"
+	[ "$land_calls" = 0 ] || bad "pr-hang: land was called $land_calls times; the PR path never lands"
+	git -C "$origin" show refs/heads/main:package.json | grep -q '"version": "1.2.5"' && bad "pr-hang: the advance reached hosted main"
+	git -C "$origin" log -1 --format=%s refs/heads/main | grep -q '^conveyor landed ' || bad "pr-hang: hosted main's tip is not the conveyor's"
+	bad "pr-hang: planted hang reached the PR step; the test fails as the negative requires"
+fi
+
 if [ "$fail" != 0 ]; then
-	printf -- '--- release-local output (rc %s, gate runs %s, land calls %s, pr calls %s) ---\n' "$rc" "$gate_runs" "$land_calls" "$pr_calls"
+	printf -- '--- release-local output (rc %s, gate runs %s, land calls %s, pr calls %s, %ss) ---\n' "$rc" "$gate_runs" "$land_calls" "$pr_calls" "$elapsed"
 	cat "$out"
 	exit 1
 fi
-printf 'release-advance-reparent %s: ok\n' "$CASE"
+printf 'release-advance-reparent %s: ok in %ss\n' "$CASE" "$elapsed"
 exit 0

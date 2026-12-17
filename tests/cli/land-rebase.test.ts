@@ -5,10 +5,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CliResult, ParsedCommand } from "../../src/cli.ts";
 import { COMMANDS } from "../../src/commands.ts";
-import { LAND_REBASE_MAX_RETRIES, landCommand, parseRawDiff, patchIdentityDrift } from "../../src/land.ts";
+import type * as LandModule from "../../src/land.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+
+// The regression replays against the exact parent implementation without switching the checkout.
+const { LAND_REBASE_MAX_RETRIES, landCommand, parseRawDiff, patchIdentityDrift } =
+	(await import(process.env.LAND_REBASE_MODULE ?? "../../src/land.ts")) as typeof LandModule;
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(60) * 1000));
 
@@ -40,7 +44,7 @@ const LINES = Array.from({ length: 10 }, (_, index) => `line${String(index + 1).
  * context, or touches nothing it does, which is exactly the three fates a rebase can have. */
 type MovedTip = { work: string; bare: string; base: string; candidate: string; tip: string };
 
-async function movedTip(kind: "conflict" | "context" | "rename" | "disjoint"): Promise<MovedTip> {
+async function movedTip(kind: "conflict" | "context" | "rename" | "disjoint" | "stack"): Promise<MovedTip> {
 	const work = ownedTmp("land-rebase-work").path;
 	const git = async (args: string[]): Promise<string> => {
 		const result = await run(["git", "-C", work, ...args], { deadline_s: fixtureDeadlineS(10) });
@@ -54,6 +58,11 @@ async function movedTip(kind: "conflict" | "context" | "rename" | "disjoint"): P
 	await git(["add", "--", "file.txt"]);
 	await git(["commit", "-q", "-m", "feat: base [test]"]);
 	const base = await git(["rev-parse", "HEAD"]);
+	if (kind === "stack") {
+		writeFileSync(join(work, "prerequisite.txt"), "reviewed prerequisite\n");
+		await git(["add", "--", "prerequisite.txt"]);
+		await git(["commit", "-q", "-m", "feat: stack prerequisite [test]"]);
+	}
 	const candidateLines = [...LINES];
 	candidateLines[2] = "line03 candidate";
 	writeFileSync(join(work, "file.txt"), `${candidateLines.join("\n")}\n`);
@@ -75,7 +84,7 @@ async function movedTip(kind: "conflict" | "context" | "rename" | "disjoint"): P
 		writeFileSync(join(work, "file.txt"), `${peerLines.join("\n")}\n`);
 		await git(["add", "--", "file.txt"]);
 	}
-	if (kind === "disjoint") {
+	if (kind === "disjoint" || kind === "stack") {
 		writeFileSync(join(work, "peer.txt"), "peer\n");
 		await git(["add", "--", "peer.txt"]);
 	}
@@ -104,6 +113,15 @@ async function expectOnlyTipOnOrigin(fixture: MovedTip): Promise<void> {
 	const head = await run(["git", "-C", fixture.bare, "rev-parse", "refs/heads/main"], { deadline_s: fixtureDeadlineS(10) });
 	expect(new TextDecoder().decode(head.stdout).trim()).toBe(fixture.tip);
 }
+
+test("LANDSTACK1 refuses the head of a stack before pinning or changing origin", async () => {
+	const fixture = await movedTip("stack");
+	const result = await landIn(fixture.work, [["--exact-parent", fixture.candidate], ["--apply", true], ["--yes", true]]);
+	await expectOnlyTipOnOrigin(fixture);
+	expect(await candidatePins(fixture.work)).toEqual([]);
+	expect(result.code).toBe(1);
+	expect(result.errors?.[0]?.code).toBe("LAND_EXACT_PARENT_STACK_REFUSED");
+});
 
 test("planted: a rebase that conflicts with the new tip refuses, names the conflict and publishes nothing", async () => {
 	const fixture = await movedTip("conflict");

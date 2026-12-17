@@ -1,0 +1,2 @@
+- feat(tools): add the second observed-usage batch to the catalog (TOOLCAT2 ompkit-tool-catalog-second-batch-cxaw6)
+- Adds Node/npm/yarn/corepack, Apple build and Swift tools, sd, and the POSIX basics the second usage scan found; filters shell/JS noise (`pipeline`, `keys`, `length`, `tostring`) from the gap report.

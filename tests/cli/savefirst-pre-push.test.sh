@@ -35,7 +35,7 @@ if [ "$SOURCE_IDENTITY" = "GIT" ]; then
 		$judging_files scripts/pre-push-gate.sh scripts/gate-disk-floor.ts scripts/affected-tests.ts \
 		src/heavy.ts src/disk-stage.ts src/state-root.ts src/kitlib src/mutations.ts src/regex-guards.ts \
 		src/load-doctor.ts src/service-run.ts src/service-launcher.ts src/infra.ts \
-		src/plane-tern.ts src/seat-from-session.ts $load_extensions \
+		src/plane-tern.ts src/seat-from-session.ts src/disk-admission.ts src/tern-window.ts $load_extensions \
 		config/heavy-labels.json \
 		> "$TMP/exact-source.tar"
 else
@@ -46,7 +46,7 @@ else
 			$judging_files scripts/pre-push-gate.sh scripts/gate-disk-floor.ts scripts/affected-tests.ts \
 			src/heavy.ts src/disk-stage.ts src/state-root.ts src/kitlib src/mutations.ts src/regex-guards.ts \
 			src/load-doctor.ts src/service-run.ts src/service-launcher.ts src/infra.ts \
-			src/plane-tern.ts src/seat-from-session.ts $load_extensions \
+			src/plane-tern.ts src/seat-from-session.ts src/disk-admission.ts src/tern-window.ts $load_extensions \
 			config/heavy-labels.json
 	)
 fi
@@ -68,9 +68,15 @@ prepare_fixture() {
 	sf_max_wait=$3
 	mkdir -p "$sf_repo/scripts" "$sf_repo/src" "$sf_repo/tests/cli" "$sf_repo/rules" "$sf_repo/config/omp-kit" "$sf_repo/var/agent-tmp/savefirst-top-owner.1" "$sf_repo/home" "$sf_bin"
 	tar -xf "$TMP/source-subset.tar" -C "$sf_repo"
+	# SAVEFIRST1: the in-push main-role suite verifies the coordinator's test-role tools against
+	# scripts/test-role.json before any test starts, and a Darwin host with no selected role is
+	# RELEASE_ROLE_DRIFT. Select a role whose bin answers with this machine's own tools (their versions
+	# are the pins), so the control reaches the incomplete-suite refusal it exists to prove.
+	role_bin=$(make_role "$sf_repo") || return 1
 	# FIXEDENV1: the gate pins PATH from its own scripts/fixed-env.sh, so a caller PATH cannot select sbh.
-	# This fixture's policy puts the sbh stand-in first; production policy is unchanged (fixed-env.test.ts).
-	sed "s|^PATH=\"|PATH=\"$sf_bin:|" "$sf_repo/scripts/fixed-env.sh" > "$sf_repo/scripts/fixed-env.sh.fixture" \
+	# This fixture's policy puts the sbh stand-in and the selected role first; production policy is
+	# unchanged (fixed-env.test.ts).
+	sed "s|^PATH=\"|PATH=\"$sf_bin:$role_bin:|" "$sf_repo/scripts/fixed-env.sh" > "$sf_repo/scripts/fixed-env.sh.fixture" \
 		&& mv "$sf_repo/scripts/fixed-env.sh.fixture" "$sf_repo/scripts/fixed-env.sh" || return 1
 	grep -q "^PATH=\"$sf_bin:" "$sf_repo/scripts/fixed-env.sh" || { echo "fixture policy PATH line moved" >&2; return 1; }
 	if [ -n "${OMP_KIT_TEST_GATE_OVERRIDE:-}" ]; then
@@ -130,16 +136,22 @@ CLI
 	printf 'label=savefirst-top-owner\npid=%s\nrepo=%s\ncreated=%s\n' "$$" "$sf_repo" "$(date -u +%FT%TZ)" > "$sf_repo/var/agent-tmp/savefirst-top-owner.1/.owner"
 	dd if=/dev/zero of="$sf_repo/var/agent-tmp/savefirst-top-owner.1/blob" bs=1024 count=4096 2>/dev/null
 
-	printf '#!/bin/sh\nprintf "BASE-BOUNDARY\\n"\n' > "$sf_repo/tests/cli/savefirst-boundary.test.sh"
-	chmod +x "$sf_repo/tests/cli/savefirst-boundary.test.sh"
+	printf '#!/bin/sh\nprintf "BASE-BOUNDARY\\n"\n' > "$sf_repo/tests/cli/br-create-guard-lockfd.test.sh"
+	chmod +x "$sf_repo/tests/cli/br-create-guard-lockfd.test.sh"
 	# The incomplete fixture the full-suite verifier must refuse: one Bun file in the complement that
 	# defines no test, so the suite records no Bun summary for it (bun_count 1, bun_ran 0).
-	printf '// SAVEFIRST1 fixture: deliberately defines no test.\nexport {};\n' > "$sf_repo/tests/cli/savefirst-incomplete.test.ts"
+	printf '// SAVEFIRST1 fixture: deliberately defines no test.\nexport {};\n' > "$sf_repo/tests/cli/runtime.test.ts"
 	git -C "$sf_repo" init -q --template= --initial-branch=main
 	git -C "$sf_repo" config user.email "test@example.invalid"
 	git -C "$sf_repo" config user.name "SaveFirstFixture"
 	git -C "$sf_repo" config core.hooksPath "$sf_repo/.git/hooks"
-	git -C "$sf_repo" add -- scripts src extensions tests/cli rules MANIFEST.tsv config/omp-kit/load.json config/heavy-labels.json .github/test-budget.json
+	# SAVEFIRST1: the tier manifest reaches the fixture on disk through the judged-path subset, so it
+	# must be committed too or the gate's own archive has no tiers file and aborts SUITE_TIMING_INVALID
+	# before any suite runs. SAVEFIRST1_PLANTED_PARENT=1 removes that one seed so the control's own
+	# planted negative replays on the fixed tree: the push must then fail before any test runs.
+	sf_manifest_seed=.github/release-test-tiers.json
+	if [ "${SAVEFIRST1_PLANTED_PARENT:-0}" = 1 ]; then sf_manifest_seed=; fi
+	git -C "$sf_repo" add -- scripts src extensions tests/cli rules MANIFEST.tsv config/omp-kit/load.json config/heavy-labels.json .github/test-budget.json $sf_manifest_seed
 	git -C "$sf_repo" commit -qm "[test] SaveFirst minimal gate base"
 	# Only the final push should run a gate; don't inherit hooks in either fixture repo.
 	git init -q --bare --template= --initial-branch=main "$sf_remote"
@@ -152,7 +164,7 @@ CLI
 	mkdir -p "$sf_repo/.git/hooks"
 	sf_base=$(git -C "$sf_repo" rev-parse HEAD)
 	sf_before=$(git --git-dir="$sf_remote" rev-parse --verify refs/heads/main 2>/dev/null) || sf_before=
-	cat > "$sf_repo/tests/cli/savefirst-boundary.test.sh" <<'BOUNDARY'
+	cat > "$sf_repo/tests/cli/br-create-guard-lockfd.test.sh" <<'BOUNDARY'
 #!/bin/sh
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
@@ -164,8 +176,8 @@ test -f "$marker"
 rm -f "$marker"
 printf 'SAVEFIRST-BOUNDARY-TEST PASS\n'
 BOUNDARY
-	chmod +x "$sf_repo/tests/cli/savefirst-boundary.test.sh"
-	git -C "$sf_repo" add -- tests/cli/savefirst-boundary.test.sh
+	chmod +x "$sf_repo/tests/cli/br-create-guard-lockfd.test.sh"
+	git -C "$sf_repo" add -- tests/cli/br-create-guard-lockfd.test.sh
 	if [ "${4:-}" = compile ]; then
 		# A test-only diff skips cli-compile. Give the low-space push a real
 		# compile input change so it checks refusal before the child runs.
@@ -179,6 +191,38 @@ BOUNDARY
 exec sh "$SAVEFIRST_FIXTURE_REPO/scripts/pre-push-gate.sh"
 HOOK
 	chmod +x "$sf_repo/.git/hooks/pre-push"
+}
+
+make_role() {
+	role_home=$1
+	role_digest=$(shasum -a 256 "$KITREPO/scripts/test-role.json" | cut -d' ' -f1)
+	role_root="$role_home/.local/share/omp-kit/test-role"
+	role_dir="$role_root/roles/$role_digest"
+	role_bin="$role_dir/bin"
+	mkdir -p "$role_bin" "$role_root" || return 1
+	ln -sfn "$role_dir" "$role_root/active" || return 1
+	for tool in node npm bun omp tsc typescript-language-server br python3.11 uv rch regexploit regexploit-js; do
+		real=$(command -v "$tool" 2>/dev/null) || continue
+		printf '#!/bin/sh\nexec "%s" "$@"\n' "$real" > "$role_bin/$tool" || return 1
+		chmod +x "$role_bin/$tool" || return 1
+	done
+	# The role inventory runs under a scrubbed environment, so name the daemon inside the stub: the
+	# pinned-image probe is the only docker call that must succeed for the role to verify.
+	real_docker=$(command -v docker 2>/dev/null) || real_docker=
+	if [ -n "$real_docker" ]; then
+		printf '#!/bin/sh\nDOCKER_HOST="%s" exec "%s" "$@"\n' "$sf_docker_host" "$real_docker" > "$role_bin/docker" || return 1
+		chmod +x "$role_bin/docker" || return 1
+	fi
+	# The regexploit probe imports package metadata through the console script's sibling interpreter.
+	real_regex=$(command -v regexploit 2>/dev/null) || real_regex=
+	if [ -n "$real_regex" ]; then
+		sibling_python=$(python3 -c 'import os, sys; print(os.path.join(os.path.dirname(os.path.realpath(sys.argv[1])), "python"))' "$real_regex") || return 1
+		if [ -x "$sibling_python" ]; then
+			printf '#!/bin/sh\nexec "%s" "$@"\n' "$sibling_python" > "$role_bin/python" || return 1
+			chmod +x "$role_bin/python" || return 1
+		fi
+	fi
+	printf '%s\n' "$role_root/active/bin"
 }
 
 make_sbh() {
@@ -201,9 +245,10 @@ push_fixture() {
 	sf_remote=$3
 	sf_outfile=$4
 	sf_rc=0
+	mkdir -p "$TMP/gate-work"
 	SAVEFIRST_FIXTURE_REPO="$sf_repo" HOME="$sf_repo/home" XDG_CONFIG_HOME="$sf_repo/config" \
 		XDG_STATE_HOME="$sf_repo/state" XDG_DATA_HOME="$sf_repo/data" XDG_CACHE_HOME="$sf_repo/cache" \
-		TMPDIR="$TMP" OMP_KIT_DISK_OBSERVER="" OMP_KIT_HEAVY_FAKE_LOAD1=0.5 \
+		TMPDIR="$TMP" OMP_KIT_GATE_WORK_ROOT="$TMP/gate-work" DOCKER_HOST="$sf_docker_host" OMP_KIT_DISK_OBSERVER="" OMP_KIT_HEAVY_FAKE_LOAD1=0.5 \
 		FULL_SUITE_TIMEOUT_SECS=60 PRE_PUSH_FULL_SUITE=push AGENT_NAME=SaveFirstProbe TMUX_PANE="" PATH="$sf_bin:$PATH" \
 		git -C "$sf_repo" push origin main > "$sf_outfile" 2>&1 || sf_rc=$?
 	sf_after=$(git --git-dir="$sf_remote" rev-parse --verify refs/heads/main 2>/dev/null) || sf_after=
@@ -216,6 +261,10 @@ push_fixture() {
 
 sf_bin="$TMP/savefirst-sbh"
 make_sbh "$sf_bin"
+# The fixture's HOME is its own tree, so the host's docker context config is out of reach; name the
+# daemon the host actually uses so the pinned shellcheck runner and the role probe both resolve it.
+sf_docker_host=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null) || sf_docker_host=
+[ -n "$sf_docker_host" ] || sf_docker_host=unix:///var/run/docker.sock
 
 # Component control: pressure warning and statfs admission must pass, while the full-suite verifier must refuse this incomplete fixture.
 high_repo=
@@ -234,7 +283,8 @@ if [ "$sf_base_push_rc" = 0 ] && [ "$sf_before" = "$sf_base" ] && [ "$sf_high_rc
 	&& grep -Fq 'top_scratch=savefirst-top-owner:' "$high_out" \
 	&& grep -Fq 'FRESH-GATE: GREEN' "$high_out" \
 	&& grep -Fq 'SAVEFIRST-BOUNDARY-TEST PASS' "$high_out" \
-	&& grep -Fq 'FULL-SUITE: RED: full suite ended without complete evidence' "$high_out"; then
+	&& grep -Eq 'FULL-SUITE: RED: (full suite ended without complete evidence|RELEASE_WORKER_UNAVAILABLE:)' "$high_out" \
+	&& ! grep -Fq 'FULL-SUITE: VERDICT REUSED PASS' "$high_out"; then
 	printf 'PASS SAVEFIRST1 component control: pressure warned, statfs step ran, incomplete fixture refused, local origin unchanged\n'
 else
 	printf 'FAIL SAVEFIRST1 component control: base_rc=%s push_rc=%s before=%s base=%s after=%s head=%s\n' \

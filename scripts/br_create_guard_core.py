@@ -102,6 +102,7 @@ def parse_create_args(argv: list[str]) -> dict:
     parser.add_argument("--external-ref")
     parser.add_argument("-s", "--status", default="open")
     parser.add_argument("--acceptance-criteria", "--acceptance")
+    parser.add_argument("--acceptance-file")
     parser.add_argument("--prerequisites")
     parser.add_argument("--agent-context")
     parser.add_argument("--file", "-f", dest="bulk_file")
@@ -137,6 +138,8 @@ def parse_create_args(argv: list[str]) -> dict:
         raise AdmissionError("bulk `br create --file` is not admitted by the single-issue guard; create each issue individually")
     if (title is None or not title.strip()) and not dry_run:
         raise AdmissionError("a non-empty title is required for guarded create")
+    if parsed.acceptance_criteria is not None and parsed.acceptance_file is not None:
+        raise AdmissionError("choose --acceptance or --acceptance-file, not both")
 
     custom = {}
     for option, values in (
@@ -165,6 +168,7 @@ def parse_create_args(argv: list[str]) -> dict:
         "issue_type": parsed.type,
         "labels": parsed.labels,
         "acceptance": parsed.acceptance_criteria,
+        "acceptance_file": parsed.acceptance_file,
         "deps": parsed.deps,
         "parent": parsed.parent,
         "description": parsed.description,
@@ -194,6 +198,52 @@ def read_prospective_description(
     if len(content.encode("utf-8")) > 1_000_000:
         raise AdmissionError("description file exceeds the 1 MB limit")
     return content
+
+
+def read_prospective_acceptance(parsed: dict, project: str) -> str:
+    """Acceptance bytes the create would store: --acceptance-file is read relative to the project."""
+    if not parsed.get("acceptance_file"):
+        return parsed["acceptance"] or ""
+    if parsed.get("acceptance") is not None:
+        raise AdmissionError("choose --acceptance or --acceptance-file, not both")
+    path = Path(parsed["acceptance_file"])
+    if not path.is_absolute():
+        path = Path(project) / path
+    try:
+        content = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise AdmissionError(f"cannot read acceptance file: {error}") from error
+    if len(content.encode("utf-8")) > 1_000_000:
+        raise AdmissionError("acceptance file exceeds the 1 MB limit")
+    return content
+
+
+def stored_forwarded_args(parsed: dict, project: str) -> list[str]:
+    """Forwarded create argv with --acceptance-file PATH replaced by the same bytes as --acceptance."""
+    forwarded = list(parsed.get("forwarded") or [])
+    if not parsed.get("acceptance_file"):
+        return forwarded
+    content = read_prospective_acceptance(parsed, project)
+    out: list[str] = []
+    index = 0
+    replaced = False
+    while index < len(forwarded):
+        word = forwarded[index]
+        if word == "--acceptance-file":
+            out.extend(["--acceptance", content])
+            index += 2
+            replaced = True
+            continue
+        if word.startswith("--acceptance-file="):
+            out.extend(["--acceptance", content])
+            index += 1
+            replaced = True
+            continue
+        out.append(word)
+        index += 1
+    if not replaced:
+        raise AdmissionError("--acceptance-file disappeared from forwarded create args")
+    return out
 
 
 def prospective_bead(
@@ -230,7 +280,7 @@ def prospective_bead(
         "issue_type": parsed["issue_type"] or "task",
         "labels": labels,
         "description": read_prospective_description(parsed, project),
-        "acceptance_criteria": parsed["acceptance"] or "",
+        "acceptance_criteria": read_prospective_acceptance(parsed, project),
         "created_at": created.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
         "dependencies": deps,
     }

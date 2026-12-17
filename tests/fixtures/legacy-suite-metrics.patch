@@ -31,12 +31,10 @@
  )
  
  
-@@ -288,8 +303,48 @@
- 
- def sample_load() -> float:
+@@ -290,6 +305,46 @@
      return os.getloadavg()[0]
-+
-+
+ 
+ 
 +def emit_file_failure(fd: int, context: Sequence[str], row: dict, tail: str) -> None:
 +    """Report a completed file, not a suite verdict. The native command never inherits fd."""
 +    commit, role, checks, origin, run_id = context
@@ -54,8 +52,8 @@
 +    if origin == "shard":
 +        event["run_id"] = run_id
 +    emit_failure_notice(fd, event)
- 
- 
++
++
 +FILE_FAILURE_PREFIX = b"FULL-SUITE: FIRST_FILE_FAILURE "
 +
 +
@@ -187,7 +185,7 @@
 +            return max(0.0, float(override))
 +        except ValueError:
 +            pass
-+    return max(1.0, (os.cpu_count() or 1) / 2)
++    return max(1.0, (os.cpu_count() or 1) * 2.5)
 +
 +def wave_verdict(code: int, load1: float, ceiling: float) -> tuple[str, int]:
 +    """LOADGATE1: which line a finished wave prints and the exit land reads. A failure above the ceiling is

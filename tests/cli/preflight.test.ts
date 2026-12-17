@@ -92,7 +92,7 @@ test("preflight close|in-review|claim: every tracker predicate in one envelope, 
 	mkdirSync(bin, { recursive: true });
 	const bead = { id: "kit-1", status: "in_review", assignee: "Author", updated_at: "2026-10-25T00:00:00Z", labels: ["human-gate"],
 		acceptance_criteria: "- [x] [a] [landed] one\n- [ ] [b] [landed] two\n- [ ] three untagged\n" };
-	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in show) printf '%s' '${JSON.stringify([bead])}' ;; list) printf '[{"id":"kit-9"}]' ;; esac\n`);
+	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in show) printf '%s' '${JSON.stringify([bead])}' ;; list) printf '[{"id":"kit-7"},{"id":"kit-8"},{"id":"kit-9"}]' ;; esac\n`);
 	chmodSync(join(bin, "br"), 0o755);
 	const config = join(base, "empty-fleet-watch.json");
 	writeFileSync(config, JSON.stringify({ sessions: [] }));

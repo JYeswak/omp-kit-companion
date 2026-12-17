@@ -12,14 +12,15 @@ import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync, readdirSyn
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
-import { cpus, loadavg } from "node:os";
+import { cpus, loadavg, tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import { isatty } from "node:tty";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { COMMANDS as BASE_COMMANDS, GLOBAL_FLAGS, REFUSAL_DATA_SCHEMA, commandFlags, findCommand as findRegisteredCommand, type Command, type Flag } from "./commands.ts";
 import { RELEASE_DATA } from "./release-assets.ts";
-import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
-import { run as runBounded, runSync as runBoundedSync } from "./kitlib/run.ts";
+import { siteCheckCommand, siteCommand, siteMetricsCommand, siteRenderCommand, siteSelftestCommand } from "./site.ts";
+import { integrationsWorkRoot, ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
+import { run as runBounded, runSync as runBoundedSync, type RunResult } from "./kitlib/run.ts";
 import { runIsolatedShell, runtimeTempRoot } from "./runtime.ts";
 import { listRepoCheckouts } from "./ovnfs-checkouts.ts";
 import { audit, undo, why } from "./audit.ts";
@@ -36,6 +37,7 @@ import { applyPolicyPlan, inspectPolicySettings, planPolicy, undoPolicyReceipt }
 import { applyRulePlan, collisionRefusal, planRules } from "./apply-rules.ts";
 import { applyMigration, planMigration, planMigrationMutation } from "./migrate.ts";
 import { applyRepairPlan, planDeepDoctor, planRepair, type RepairDecision } from "./repair.ts";
+import { applyRepoIndexRepair, planRepoIndexRepair } from "./repo-index.ts";
 import { ContextInputError, contextFinding, runCapabilitiesCheck, runContextInventory, validateProfileName } from "./context.ts";
 import { renderSkillSet, SkillSetInputError } from "./skill-set.ts";
 import { nativeRchExecutor, runRchCycle } from "./rch-cycle.ts";
@@ -92,9 +94,9 @@ import { ccServiceCommand, daemonLiveness, fleetFlushLogPath, fleetWatchConfigPa
 import { ccStateDir, scratchRetentionRoot, scratchRetentionWrites } from "./service.ts";
 import { retainOmpSessions } from "./session-retain.ts";
 import { retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
-import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
+import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, isInspectionUnknown, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
 import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
-import { defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
+import { admitScratchWrite, auditScratchBudgets, defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
 import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts";
 import type { ScratchReleaseOptions } from "./scratch.ts";
 import { appendLog } from "./scratch.ts";
@@ -149,6 +151,7 @@ import { beadsMigrateCommand } from "./beads-migrate.ts";
 import { BRIEF_SCRATCH_CREATE, briefContract, briefCandidates, renderBrief } from "./brief.ts";
 import { buildExplainReport } from "./explain.ts";
 import { toolsVerifyCommand } from "./tools-manifest.ts";
+import { toolsCatalogCommand } from "./tool-catalog.ts";
 import { TOOL_UPDATE_LOOKUP_CODE, runToolUpdate, toolsUpdateCommand } from "./tool-update.ts";
 import { skillsCanaryCommand, skillsFindCommand, skillsIndexCommand, skillsManualCommand } from "./skills-cli.ts";
 import { checkFrontend } from "../skills/frontend-foundations/scripts/check.mjs";
@@ -191,9 +194,9 @@ const kitLoadCommand: Command = {
 		loaded: { type: ["object", "null"] },
 	} },
 };
-const COMMANDS = BASE_COMMANDS.map(command => command.name === "fleet"
+const COMMANDS: readonly Command[] = [...BASE_COMMANDS.map(command => command.name === "fleet"
 	? { ...command, usage: "fleet liveset|tern-window|kit-load|flush-pending|respawn", description: "Inspect and operate on fleet seats", subcommands: [...(command.subcommands ?? []), livesetCommand, ternWindowCommand, kitLoadCommand] }
-	: command);
+	: command), siteCommand];
 const findCommand = (name: string, children: readonly Command[] = COMMANDS) => findRegisteredCommand(name, children);
 
 export type CliResult = PresentationResult;
@@ -217,13 +220,20 @@ registerCommandHandler("disk-admit", (request) => {
 		freeBytes: result.freeBytes, neededBytes: result.neededBytes, floorBytes: result.floorBytes, text: line };
 	return { code: result.allowed ? 0 : 10, data, verification: "PERFORMED" };
 });
+registerCommandHandler("writewatch census", writewatchCommand);
+registerCommandHandler("writewatch coverage", writewatchCommand);
 registerCommandHandler("tools verify", toolsVerifyCommand);
+registerCommandHandler("tools catalog", toolsCatalogCommand);
 registerCommandHandler("tools update", toolsUpdateCommand);
 registerCommandHandler("skills find", skillsFindCommand);
 registerCommandHandler("skills index", skillsIndexCommand);
 registerCommandHandler("skills manual", skillsManualCommand);
 registerCommandHandler("skills canary-report", skillsCanaryCommand);
 registerCommandHandler("frontend check", frontendCheckCommand);
+registerCommandHandler("site render", siteRenderCommand);
+registerCommandHandler("site check", siteCheckCommand);
+registerCommandHandler("site selftest", siteSelftestCommand);
+registerCommandHandler("site metrics", siteMetricsCommand);
 registerCommandHandler("backend init", request => runBackendCommand("init", request));
 registerCommandHandler("backend check", request => runBackendCommand("check", request));
 registerCommandHandler("browser ensure", agentChromeCommand);
@@ -550,6 +560,66 @@ function kitIdentity() {
 		} catch { /* A missing manifest is not a verified version. */ }
 	}
 	return { version, release: { identity: status, source_tag: sourceTag, root: root ?? null, executable: process.execPath, entrypoint: Bun.main }, data_paths: { state: process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? "", ".local", "state"), data: process.env.XDG_DATA_HOME ?? join(process.env.HOME ?? "", ".local", "share") }, platform: { os: process.platform, arch: process.arch } };
+}
+
+async function writewatchCommand({ command, flags, json }: ParsedCommand): Promise<CliResult> {
+	const root = kitIdentity().release.root;
+	const reinstall = "Install a release that ships the writewatch recorder and producer registry.";
+	if (!root) return refusal("WRITEWATCH_UNAVAILABLE", "Cannot locate the release root.", reinstall);
+	const script = join(root, "scripts", "writewatch.py");
+	const sub = command.name;
+	const state = flags.get("--state");
+	const argv = ["python3", "-B", script];
+	if (typeof state === "string") argv.push("--state", resolve(state));
+	argv.push(sub);
+	if (!existsSync(script)) return refusal("WRITEWATCH_UNAVAILABLE", "The writewatch recorder is absent.", reinstall);
+
+	if (sub === "census") {
+		const registry = flags.get("--registry");
+		const path = typeof registry === "string" ? resolve(registry) : join(root, "scripts", "writewatch-producers.json");
+		if (!existsSync(path)) return {
+			code: 1, data: { overall: "NOT_RUN" }, verification: "NOT_RUN",
+			errors: [{ code: "WRITEWATCH_REGISTRY_MISSING", message: `Producer registry not found: ${path}`,
+				remediation: typeof registry === "string" ? "Supply an existing registry with --registry or omit the flag." : reinstall }],
+		};
+		const hours = flags.get("--hours");
+		if (typeof hours === "string") {
+			const value = Number(hours);
+			if (!Number.isFinite(value) || value <= 0)
+				return refusal("INVALID_VALUE", "--hours needs a positive finite number.", "Use --hours 24 or omit the flag.");
+			argv.push(String(value));
+		}
+		argv.push("--registry", path);
+		const top = flags.get("--top");
+		if (typeof top === "string") {
+			const value = Number(top);
+			if (!Number.isInteger(value) || value < 1 || value > 200)
+				return refusal("INVALID_VALUE", "--top needs an integer between 1 and 200.", "Use --top 15 or omit the flag.");
+			argv.push("--top", String(value));
+		}
+		if (json) argv.push("--json");
+	} else {
+		if (flags.has("--require-bounded") && flags.has("--require-gap-free"))
+			return refusal("CONFLICTING_FLAGS", "Choose one coverage requirement.", "Use --require-bounded or --require-gap-free.");
+		if (flags.has("--require-bounded")) argv.push("--require-bounded");
+		if (flags.has("--require-gap-free")) argv.push("--require-gap-free");
+	}
+
+	const result = await runBounded(argv, { deadline_s: sub === "census" ? 120 : 5, grace_s: 1, max_output_bytes: 1024 * 1024 });
+	const decoder = new TextDecoder();
+	const { rc } = result;
+	if (result.timed_out || result.killed || result.truncated || (rc !== 0 && rc !== 1 && rc !== 3 && rc !== 4) || !result.stdout.length) {
+		return { code: result.rc === 2 && !result.timed_out && !result.truncated ? 2 : 1, data: { overall: "UNVERIFIED" },
+			verification: "UNVERIFIED", errors: [{
+				code: "WRITEWATCH_QUERY_FAILED",
+				message: result.timed_out ? "Observer query exceeded its deadline." : result.truncated ? "Observer output exceeded its limit." :
+					decoder.decode(result.stderr).trim() || "The observer returned no result.",
+				remediation: `Run omp-kit writewatch ${sub} --help; check the journal and registry paths.`,
+			}] };
+	}
+	const output = decoder.decode(result.stdout);
+	if (!json) return { code: rc, data: { text: output }, verification: "PERFORMED" };
+	return { code: rc, data: { report: JSON.parse(output) as unknown }, verification: "PERFORMED" };
 }
 
 async function agentChromeCommand({ flags }: ParsedCommand): Promise<CliResult> {
@@ -2455,6 +2525,36 @@ function repairApplyFailure(error: unknown, data: ReturnType<typeof repairPlanDa
 async function repairCommand(request: ParsedCommand): Promise<CliResult> {
 	const root = kitIdentity().release.root, home = process.env.HOME, stateRoot = receiptStateRoot();
 	const scope = request.flags.get("--scope");
+	if (scope === "repo-index") {
+		// REPOINDEX1 (ompkit-repo-index-jjalr): report a foreign .git/index or a promisor remote that is
+		// not this repository's origin; with --apply, keep the foreign bytes and rebuild from HEAD only
+		// when the index carries no real staged work.
+		if (!stateRoot) return refusal("INVALID_STATE_ROOT", "A canonical absolute HOME and state root are required",
+			"Set an absolute HOME and XDG_STATE_HOME, or leave XDG_STATE_HOME unset.");
+		const cwd = process.cwd();
+		const plan = planRepoIndexRepair(cwd);
+		const report = plan.report;
+		const base = { overall: "UNVERIFIED" as const, scope: "repo-index", verdict: report.verdict,
+			index_only: report.indexOnly, head_only: report.headOnly, staged: report.staged, promisor: report.promisor, detail: report.detail };
+		if (plan.status === "REFUSED")
+			return { code: 2, data: { ...base, action: "REFUSED", changes: 0, steps: [], receipt_id: null },
+				errors: [{ code: plan.code ?? "REPO_INDEX_REFUSED", message: plan.reason ?? report.detail,
+					remediation: "Inspect the reported counts (index_only, head_only, staged): commit or stash readable staged work, or clear the index lock, then run `omp-kit repair --scope repo-index --json` again; nothing was changed." }],
+				verification: "UNVERIFIED" };
+		const steps = report.verdict === "CLEAN" ? []
+			: [{ action: "rebuild index from HEAD and keep the foreign bytes" + (report.promisor.length ? `; drop promisor remote(s): ${report.promisor.join(", ")}` : ""), path: report.gitDir ?? cwd }];
+		const data = { ...base, action: "PLAN", changes: steps.length, steps, receipt_id: null as string | null };
+		if (!request.flags.has("--apply")) return { code: 0, data, verification: "UNVERIFIED" };
+		try {
+			const result = applyRepoIndexRepair(cwd, plan, stateRoot);
+			return { code: 0, data: { ...data, action: result.status, receipt_id: result.receipt, removed_remotes: result.removedRemotes }, verification: "PERFORMED" };
+		} catch (error) {
+			const code = error instanceof Error ? error.message.split(":")[0] ?? "" : "";
+			return refusal(code === "REPO_INDEX_UNREADABLE" || code === "REPO_INDEX_REBUILD_FAILED" ? code : "REPO_INDEX_REPAIR_FAILED",
+				"Selected repair refused without claiming completion",
+				"Inspect the named scope and private receipts, then run `omp-kit repair --scope repo-index --json` again.");
+		}
+	}
 	if (scope === "state") {
 		if (!stateRoot) return refusal("INVALID_STATE_ROOT", "A canonical absolute HOME and state root are required",
 			"Set an absolute HOME and XDG_STATE_HOME, or leave XDG_STATE_HOME unset.");
@@ -2694,8 +2794,25 @@ async function integrationsCommand(request: ParsedCommand): Promise<CliResult> {
 		}
 	}
 	// kitlib owned dir (ompkit-b3zgu): its .owner keys the reaper on dead runs; auto-cleanup is off because --keep
-	// keeps it past exit, so removal stays the finally below.
-	const workDir = ownedTmp("omp-kit-integrations", { autoCleanup: false, ...(workRoot === undefined ? {} : { root: workRoot }) }).path;
+	// keeps it past exit, so removal stays the finally below. INTEGNFS1: an unspecified work root must not land
+	// under /tmp (runIntegrations refuses it), which localScratchRoot does when the preferred root is copy-hostile.
+	let workDir: string;
+	let workDirBasis: string;
+	if (workRoot !== undefined) {
+		workDir = ownedTmp("omp-kit-integrations", { autoCleanup: false, root: workRoot }).path;
+		workDirBasis = "explicit";
+	} else {
+		const chosen = integrationsWorkRoot(tmpdir()); // tempsafe: the preferred root is the caller's TMPDIR; integrationsWorkRoot moves it off a copy-hostile or /tmp root
+		if ("refusal" in chosen) {
+			return { code: 3, data: { overall: "UNVERIFIED" }, errors: [{
+				code: "INTEGRATIONS_UNAVAILABLE",
+				message: chosen.refusal,
+				remediation: "Set TMPDIR to a copy-friendly local directory, or set OMP_KIT_TEST_WORK_ROOT to an owned dir under OMP_KIT_CASE_CWD/var/agent-tmp; no profile was read.",
+			}], verification: "UNVERIFIED" };
+		}
+		workDir = ownedTmp("omp-kit-integrations", { autoCleanup: false, root: chosen.root }).path;
+		workDirBasis = chosen.basis;
+	}
 	// Per-case fake HOMEs inherit XDG_CACHE_HOME inside the work dir; uv would
 	// otherwise grow a gigabyte cache per case home. Share one per-run cache.
 	const uvCache = join(workDir, "uv-cache");
@@ -2705,7 +2822,7 @@ async function integrationsCommand(request: ParsedCommand): Promise<CliResult> {
 	const keepWorkDir = request.flags.has("--keep");
 	try {
 		const report = await runIntegrations({ root: identity.release.root, home,
-			profiles, workDir, ...(typeof outRaw === "string" ? { out: outRaw } : {}) });
+			profiles, workDir, workDirBasis, ...(typeof outRaw === "string" ? { out: outRaw } : {}) });
 		return { code: 0, data: { overall: "OK", integrations: report }, verification: "UNVERIFIED" };
 	} catch (error) {
 		if (error instanceof IntegrationsInputError) {
@@ -2989,6 +3106,22 @@ function recordJobReceipt(home: string, jobName: string, receipt: Record<string,
 	}
 }
 
+/**
+ * REAPERREAD1 consumer gap (ompkit-h3pto.36 / ompkit-lxfxa): the verdict a scheduled reader must see.
+ * A failed action outranks an incomplete census, and a partial sweep must never be reported as OK at the
+ * one place the job records its result. `unknown` counts roots this run could not inspect.
+ */
+export function scratchReaperCensus(result: Pick<ScratchApplyResult, "overall" | "receipt">,
+	failed: number, inspectionUnknown = 0): { overall: "OK" | "PARTIAL" | "INCOMPLETE" | "FINDINGS"; unknown: number } {
+	// REAPERREAD1 (ompkit-h3pto.36): two different blind spots. A scratch root the scan cannot read is PARTIAL and still
+	// fails the run (SCRATCHPARTIAL1: dead dirs may be waiting behind it). A quarantine directory the expiry cannot read
+	// is INCOMPLETE: nothing there was going to be reaped, no rerun can succeed while the volume denies the read, and
+	// naming it keeps the census honestly open without a permanently red job.
+	const roots = result.receipt.unreadable_roots.length;
+	return { overall: failed > 0 ? "FINDINGS" : roots > 0 ? "PARTIAL" : inspectionUnknown > 0 ? "INCOMPLETE" : "OK",
+		unknown: roots + inspectionUnknown };
+}
+
 /** First failed reaper action for the job summary, in failure-count order. */
 export function firstFailure(result: Pick<ScratchApplyResult, "applied" | "killed" | "expired">): string {
 	const failed = result.applied.find(isApplyFailure);
@@ -3066,12 +3199,20 @@ async function runScratchReaperBody(home: string): Promise<CliResult> {
 	} catch {
 		checkoutKept = [{ name: "<inventory>", reason: (result.blockedMounts ?? []).length > 0 ? "network-mount-blocked" : "checkout-inventory-unavailable" }];
 	}
-	return { code: failed > 0 ? 1 : 0, data: { overall: failed > 0 ? "FINDINGS" : "OK", job: "scratch-reaper",
+	// REAPERREAD1 consumer gap: the scheduled receipt is what a reader sees later, so the census verdict must
+	// survive into it. Reporting OK here while applyScratch returned PARTIAL made an incomplete census
+	// indistinguishable from a clean sweep at the only place the scheduled job records its result.
+	const inspectionUnknown = [...result.applied, ...result.expired].filter(isInspectionUnknown).map(verdict => verdict.dir);
+	const census = scratchReaperCensus(result, failed, inspectionUnknown.length);
+	return { code: failed > 0 ? 1 : census.overall === "PARTIAL" ? 1 : 0,
+		data: { overall: census.overall, job: "scratch-reaper",
+			inspectUnknown: inspectionUnknown,
 		stats: { roots: result.roots.length, sessions: result.applied.length, browser_orphans: browserResult.killed.length, browser_clones: browserResult.quarantined.length, orphans: result.orphans.length,
 			reaped: result.applied.filter(v => v.action === "REAP").length,
 			quarantined: result.applied.filter(v => v.action === "QUARANTINE").length,
 			applied: result.applied.length, refused,
 			deleted: result.expired.length, failures: failed,
+			unknown: census.unknown,
 			reapableBytes: result.reapableBytes, quarantinableBytes: result.quarantinableBytes },
 		sessions: result.applied, orphans: result.orphans, killed: result.killed, expired: result.expired, ledgerRetention,
 		checkouts: { eligible: checkoutEligible, reaped: checkoutReaped, kept: checkoutKept, archives: checkoutArchives, freedBytes: checkoutFreedBytes, freedBytesDf: checkoutFreedBytesDf }, blockedMounts: result.blockedMounts ?? [] },
@@ -4070,6 +4211,8 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 				const run = await superviseScratchJob(argv, childEnv, capMs);
 				let status = run.status;
 				let result: CliResult;
+				// REAPERDENY1 (ompkit-axoy4): only a worker result that parsed proves the archives it made.
+				let workerReported = false;
 				if (status === "TIMEOUT" || status === "CANCELLED") {
 					result = { code: 1, data: { overall: "FINDINGS", job: job.name, status, interruptedAction: run.lastAction },
 						errors: [{ code: status, message: `The owned scratch worker ${status === "TIMEOUT" ? "exceeded its deadline" : "was cancelled"}`,
@@ -4078,6 +4221,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 				} else {
 					try {
 						result = parseServiceWorkerResult(run.stdout, run.exit, job.name);
+						workerReported = true;
 					} catch {
 						status = "FAILED";
 						result = { code: 1, data: { overall: "FINDINGS", job: job.name, status, interruptedAction: run.lastAction },
@@ -4089,7 +4233,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 				if (!keeper || keeper.pid !== process.pid || claimIncarnation(keeper) !== bodyVersion)
 					return refusal("SCRATCH_KEEPER_CHANGED", "The scratch keeper changed before its receipt could be published",
 						"The current keeper owns the job receipt; the completed worker's claims were not published.");
-				const retention = status === "COMPLETE" && result.code === 0 && retentionRoot
+				const retention = workerReported && retentionRoot
 					? scratchRetentionWrites(job, retentionRoot, createHash("sha256").update(bodyVersion).digest("hex"), result.data.ledgerRetention)
 					: null;
 				// REAPTIMEOUT1: the in-flight action survives in the receipt, so the next TIMEOUT names its cause.
@@ -4826,6 +4970,76 @@ function shaCommand(request: ParsedCommand): CliResult {
 	return { code: 0, data: { overall: "OK", sha, repos, hits, text }, verification: "UNVERIFIED" };
 }
 registerCommandHandler("sha", shaCommand);
+
+interface FrontierSourceStatus {
+	id: string;
+	state: string;
+	last_success_at: string | null;
+	detail?: string | null;
+}
+
+interface FrontierIntake {
+	version: 1;
+	date: string;
+	observed_at: string | null;
+	coverage: "fresh" | "degraded";
+	sources: FrontierSourceStatus[];
+	producers: FrontierSourceStatus[];
+	items: { title: string; url: string; published_at: string; gap: { id: string } | null }[];
+}
+
+async function dailyBriefCommand(request: ParsedCommand): Promise<CliResult> {
+	const mode = request.command.name;
+	if (request.flags.has("--repo") || request.flags.has("--paths"))
+		return refusal("INVALID_FLAG", "--repo and --paths are for the build-contract brief", "Run omp-kit brief --repo PATH, or omit those flags for frontier/build.");
+	const date = request.flags.get("--date");
+	if (typeof date === "string" && !/^\d{4}-\d{2}-\d{2}$/.test(date))
+		return refusal("INVALID_DATE", "Expected --date YYYY-MM-DD", "Supply a calendar date.");
+	if (request.flags.has("--preview") && request.flags.has("--status"))
+		return refusal("CONFLICTING_FLAGS", "--preview and --status cannot be combined", "Choose preview (network reads) or status (saved evidence only).");
+	const home = process.env.HOME;
+	const root = process.env.OMP_KIT_DAILY_BRIEF_ROOT ?? (home && isAbsolute(home) ? join(home, "Developer", "daily-brief") : "");
+	if (!isAbsolute(root))
+		return refusal("BRIEF_ROOT_UNAVAILABLE", "The daily-brief root must be absolute", "Set OMP_KIT_DAILY_BRIEF_ROOT to the installed daily-brief checkout.");
+	const fallback = "Check that the daily-brief checkout has FRONTIERBRIEF1, or run omp-kit brief frontier --status.";
+	// The full builder enforces its own 100-second operator budget. Leave time for it to
+	// classify the timeout before the kit's process-group reaper is the backstop.
+	const argv = [join(root, "brief"), mode, typeof date === "string" ? date : ""];
+	if (mode === "frontier")
+		argv.push(request.flags.has("--preview") ? "preview" : request.flags.has("--status") ? "status" : "collect");
+	let result: RunResult;
+	try {
+		result = await runBounded(argv, { cwd: root, deadline_s: mode === "build" ? 105 : 35, max_output_bytes: 512 << 10 });
+	} catch {
+		return refusal("BRIEF_UNAVAILABLE", "Cannot start the daily-brief producer", fallback);
+	}
+	if (result.timed_out || result.rc === 124)
+		return { code: 1, data: { overall: "DEGRADED", text: "ai.daily-brief.build: timeout" },
+			errors: [{ code: "BRIEF_TIMEOUT", message: "ai.daily-brief.build: timeout", remediation: fallback }], verification: "UNVERIFIED" };
+	const output = Buffer.from(result.stdout).toString("utf8").trim();
+	if (mode === "build" && result.rc === 0 && !result.truncated)
+		return { code: 0, data: { overall: "OK", text: output }, verification: "UNVERIFIED" };
+	if (mode === "frontier" && (result.rc === 0 || result.rc === 1) && !result.truncated) {
+		try {
+			const evidence: FrontierIntake = JSON.parse(output);
+			if (evidence.version !== 1 || !Array.isArray(evidence.sources) || !Array.isArray(evidence.items)
+				|| !Array.isArray(evidence.producers) || !["fresh", "degraded"].includes(evidence.coverage))
+				throw new Error("invalid frontier intake");
+			const rows = [...evidence.producers, ...evidence.sources];
+			const text = [`Frontier intake ${evidence.date}: ${evidence.coverage}`,
+				...rows.map(row => `${row.id}: ${row.state} (last success: ${row.last_success_at ?? "none"})${row.detail ? ` — ${row.detail}` : ""}`),
+				...evidence.items.map(item => `${item.title} [${item.published_at}; ${item.gap?.id ?? "unmatched"}] ${item.url}`)].join("\n");
+			return { code: result.rc, data: { ...evidence, text }, verification: "UNVERIFIED" };
+		} catch {
+			return refusal("BRIEF_EVIDENCE_UNAVAILABLE", "The producer did not return supported frontier evidence", fallback);
+		}
+	}
+	// Adapter/launcher stderr may include upstream error text. Do not forward it to users.
+	return refusal("BRIEF_UNAVAILABLE", `The daily-brief producer exited ${result.rc ?? "without a status"}`, fallback);
+}
+
+registerCommandHandler("brief frontier", dailyBriefCommand);
+registerCommandHandler("brief build", dailyBriefCommand);
 registerCommandHandler("brief", async request => {
 	const repo = request.flags.get("--repo");
 	if (typeof repo !== "string") return refusal("MISSING_REPO", "brief requires --repo PATH", "Run omp-kit brief --repo PATH.");
@@ -4923,6 +5137,42 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 				: "Pass an owned scratch dir with a readable .users file; nothing was removed.");
 		return { code: 0, data: { overall: "CHANGED", action: sub === "use" ? "USER_REGISTERED" : "USER_REMOVED", dir: used.dir,
 			user: used.user, users: used.users, pruned: used.pruned }, verification: "UNVERIFIED" };
+	}
+	if (sub === "budget") {
+		// WRITERBUDGET1 (ompkit-9kunz): the write-side answer the creation cap never gave. Actual bytes, not
+		// reserved nominal bytes; an unmeasurable tree is refused, never admitted blind.
+		const dirFlag = request.flags.get("--dir");
+		const bytesFlag = request.flags.get("--bytes");
+		const dir = typeof dirFlag === "string" ? dirFlag : undefined;
+		if (dir !== undefined && !isAbsolute(dir))
+			return refusal("SCRATCH_BUDGET_DIR_REQUIRED", "--dir needs an absolute scratch directory",
+				"Pass the reservation's absolute dir as recorded in the budget ledger; nothing was measured.");
+		let requested: number | undefined;
+		if (bytesFlag !== undefined) {
+			if (typeof bytesFlag !== "string" || !/^\d{1,18}$/.test(bytesFlag))
+				return refusal("SCRATCH_BUDGET_BYTES_INVALID", "--bytes needs a non-negative integer byte count",
+					"Pass the exact additional bytes the writer intends; nothing was measured.");
+			requested = Number(bytesFlag);
+		}
+		if (requested !== undefined && dir === undefined)
+			return refusal("SCRATCH_BUDGET_DIR_REQUIRED", "--bytes needs the --dir it writes into",
+				"Pass --dir ABSOLUTE_DIR with --bytes N; nothing was measured.");
+		const rows = auditScratchBudgets(defaultBudgetLedgerPath(process.env), dir === undefined ? null : { dir });
+		if (requested === undefined)
+			return { code: 0, data: { overall: rows.some(candidate => candidate.over || candidate.reason !== null) ? "FINDINGS" : "OK",
+				dir: dir ?? null, rows }, verification: "PERFORMED" };
+		if (dir === undefined)
+			return refusal("SCRATCH_BUDGET_DIR_REQUIRED", "--bytes needs the --dir it writes into",
+				"Pass --dir ABSOLUTE_DIR with --bytes N; nothing was measured.");
+		const admission = admitScratchWrite(dir, requested);
+		const data = { overall: admission.admitted ? "OK" : "FINDINGS", dir: admission.dir, writer: admission.writer,
+			bead: admission.bead, budgetBytes: admission.budgetBytes, consumedBytes: admission.consumedBytes,
+			requestedBytes: admission.requestedBytes, admitted: admission.admitted, pool: admission.pool, detail: admission.detail };
+		if (admission.admitted) return { code: 0, data, verification: "PERFORMED" };
+		return { code: 2, data,
+			errors: [{ code: admission.code ?? "SCRATCH_WRITE_REFUSED", message: admission.detail,
+				remediation: "Release or shrink this reservation, or write outside it; the write was refused, nothing was written." }],
+			verification: "PERFORMED" };
 	}
 	if (sub === "release") {
 		if (!request.argument) return refusal("SCRATCH_RELEASE_PATH_REQUIRED", "scratch release needs a directory path",
@@ -5025,8 +5275,11 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 			? Object.entries(result.gapReport.by_class).filter(([, entry]) => !entry.guard.startsWith("NO GUARD"))
 				.map(([cls, entry]) => `br comments add ${entry.guard} -m "SCRATCH GAP (<at>): ${entry.count} reclaimed dir(s) in class ${cls}" --actor ${actor}${db ? ` --db ${db}` : ""}`)
 			: [];
-		return { code: failed > 0 ? 1 : 0,
-			data: { overall: failed > 0 ? "FINDINGS" : "OK", roots: result.roots, sessions: result.applied,
+		const inspectionUnknown = [...result.applied, ...result.expired].filter(isInspectionUnknown).map(verdict => verdict.dir);
+		const census = scratchReaperCensus(result, failed, inspectionUnknown.length);
+		return { code: failed > 0 ? 1 : census.overall === "PARTIAL" ? 1 : 0,
+			data: { overall: census.overall, inspectUnknown: inspectionUnknown, unknown: census.unknown,
+				roots: result.roots, sessions: result.applied,
 				orphans: result.orphans, killed: result.killed, expired: result.expired, receipt: result.receipt,
 				reapableBytes: result.reapableBytes, quarantinableBytes: result.quarantinableBytes, totals: result.totals,
 				rootMetrics: result.rootMetrics, pressure: result.pressure, quarantineBuckets: result.quarantineBuckets,
@@ -5172,7 +5425,7 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 	}
 	return refusal("UNKNOWN_SCRATCH_COMMAND", `Unknown scratch subcommand: ${sub}`, "Run omp-kit help scratch for exact grammar.");
 }
-for (const subcommand of ["plan", "release", "apply", "mine", "new", "gate", "use", "unuse"]) registerCommandHandler(`scratch ${subcommand}`, scratchCommand);
+for (const subcommand of ["plan", "release", "apply", "mine", "new", "gate", "use", "unuse", "budget"]) registerCommandHandler(`scratch ${subcommand}`, scratchCommand);
 
 async function checkoutsCommand(request: ParsedCommand): Promise<CliResult> {
 	const sub = request.command.name;
@@ -5707,6 +5960,19 @@ registerCommandHandler("verify", async request => {
 	if (trackerFlag !== undefined && (typeof trackerFlag !== "string" || !trackerFlag.trim()))
 		return refusal("INVALID_FLAG", "--tracker requires a non-empty path", "Pass --tracker PATH naming the repo whose tracker holds the bead, or omit it to resolve the tracker from --project.");
 	const trackerRepo = typeof trackerFlag === "string" && trackerFlag.trim() ? verifyProject(trackerFlag) : undefined;
+	// EXPORTCFSENV1 (ompkit-m3nny): --input NAME=PATH (repeatable) offers an export-declared run input to this replay.
+	const inputFlag = request.flags.get("--input");
+	const inputs: { name: string; path: string }[] = [];
+	for (const value of typeof inputFlag === "string" ? inputFlag.split("\n") : inputFlag === undefined ? [] : [""]) {
+		const eq = value.indexOf("=");
+		if (eq <= 0 || eq === value.length - 1)
+			return refusal("INVALID_FLAG", `--input needs NAME=PATH, got ${JSON.stringify(value)}`, "Pass --input NAME=/absolute/path for each input the export declares in .omp/verify-inputs.json.");
+		if (inputs.some(input => input.name === value.slice(0, eq)))
+			return refusal("INVALID_FLAG", `--input names ${value.slice(0, eq)} more than once`, "Pass each declared input once.");
+		inputs.push({ name: value.slice(0, eq), path: value.slice(eq + 1) });
+	}
+	if (inputs.length > 0 && (request.flags.get("--live-readback") === true || request.flags.get("--record") !== undefined))
+		return refusal("INVALID_FLAG", "--input applies only to an exact-export replay", "Use --input with omp-kit verify BEAD --export SHA.");
 	const dryRun = request.flags.get("--dry-run") === true;
 	if (request.flags.get("--all") === true && request.flags.get("--live-readback") !== true) return refusal("INVALID_FLAG", "--all is only valid with --live-readback", "Use omp-kit verify --live-readback --all.");
 	// SELFREPLAY1 (ompkit-1elej): the assignee's own pre-handover replay of the exact published export; it stands alone.
@@ -5753,7 +6019,8 @@ registerCommandHandler("verify", async request => {
 	if (!actor && verifier === undefined) return refusal("NO_SEAT_IDENTITY", "no --actor and no AGENT_NAME", "Pass --actor NAME or export AGENT_NAME.");
 	const recorder = actor ?? verifier?.parent ?? "";
 	if (verifier !== undefined && recorder === "") return refusal("NO_SEAT_IDENTITY", "no --actor, no AGENT_NAME and no verifiable parent seat", "Pass --verifier-label L --verifier-parent P --verifier-session S with a registered parent seat.");
-	const res = await verifyBead({ bead: request.argument, exportSha: exportSha.trim(), repo, trackerRepo, actor: recorder, family, lesson, dryRun, ...(selfReplay ? { selfReplay } : {}), ...(verifier === undefined ? {} : { verifier }) });
+	// The producer of --input files is the process that started this CLI run.
+	const res = await verifyBead({ bead: request.argument, exportSha: exportSha.trim(), repo, trackerRepo, actor: recorder, family, lesson, dryRun, ...(selfReplay ? { selfReplay } : {}), ...(verifier === undefined ? {} : { verifier }), ...(inputs.length > 0 ? { inputs, inputProducer: process.ppid } : {}) });
 	const code = res.code === "SELF_REPLAY" ? (res.ok ? (res.receipt?.path === null ? 2 : 0) : 1) : res.code === "CLOSED" || res.code === "DRY_RUN" ? 0 : res.code === "REWORK" ? 1 : 2;
 	return { code, data: { overall: res.code, bead: res.bead, export: res.export, replays: res.replays, acts: res.acts, log: res.log, ...(res.receipt === undefined ? {} : { receipt: res.receipt }), ...(res.child === undefined ? {} : { child: res.child }), ...(res.rollback === undefined ? {} : { rollback: res.rollback }) }, verification: res.code === "DRY_RUN" || res.replays.length === 0 ? "NOT_RUN" : "PERFORMED" };
 });

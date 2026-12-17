@@ -36,8 +36,9 @@ only_stale_member() {
 	for member in "$1"/.git/hooks/hooks.d/*/*; do
 		[ -f "$member" ] || continue
 		case "$member" in
-			*/commit-msg/49-omp-kit-stale-worktree | */commit-msg/kitlib-tmp.sh | \
-			*/commit-msg/gate-event.sh | */commit-msg/kitlib_jsonl.py | */commit-msg/kitlib_lock.py) ;;
+			*/commit-msg/49-omp-kit-stale-worktree | */commit-msg/stale_worktree_hunks.py | */commit-msg/kitlib-tmp.sh | \
+			*/commit-msg/gate-event.sh | */commit-msg/gate_event_replay.py | */commit-msg/kitlib_jsonl.py | \
+			*/commit-msg/kitlib_lock.py | */commit-msg/kitlib_run.py | */commit-msg/kitlib_tmp.py | */commit-msg/pysafe.py) ;;
 			*) rm -f "$member" ;;
 		esac
 	done
@@ -637,10 +638,10 @@ case "$GATE_GIT_FAULT:$1:${2-}:${3-}" in
 	ref-unavailable:show-ref:--exists:*) exit 129 ;;
 	blame-fail:blame:*) exit 7 ;;
 	blame-empty:blame:*) exit 0 ;;
-	metadata-fail:log:-1:*) exit 7 ;;
-	date-invalid:log:-1:--format=%ct) printf 'not-an-epoch\n'; exit 0 ;;
+	metadata-fail:log:--no-walk=unsorted:*) exit 7 ;;
+	date-invalid:log:--no-walk=unsorted:*) exec "$GATE_REAL_GIT" log -1 -z --format='%H%x00not-an-epoch%x00%s%x00%B' HEAD ;;
 	diff-fail:diff:-U0:*) exit 7 ;;
-	ancestor-partial:log:--format=%ct:*) printf '0\n'; exit 7 ;;
+	ancestor-partial:log:-1:--since-as-filter=*) exit 7 ;;
 esac
 exec "$GATE_REAL_GIT" "$@"
 SH
@@ -796,12 +797,16 @@ printf 'base line\nlanded line L\nadjacent new\n' > "$R/pkg/f.txt"
 git -C "$R" add pkg/f.txt
 out=$(git -C "$R" commit --message "[test] restore plus new" --message "Bead: t-other" --message "Authored-On: $P" 2>&1)
 check "$?" "1" "STALEEXACT1-r1-superset-refused" "$out" "STALE_WORKTREE pkg/f.txt reverts $P"
-nor1="$TMP/staleexact-nor1.sh"
-sed 's/r1_restores=1/r1_restores=0/' "$member" > "$nor1"
-grep -q 'r1_restores=1' "$nor1"
-check "$?" "1" "STALEEXACT1-nor1-planted" "" ""
+nor1="$TMP/staleexact-nor1"
+mkdir "$nor1" || exit 1
+for asset in 49-omp-kit-stale-worktree kitlib-tmp.sh kitlib_run.py pysafe.py; do
+	cp "$(dirname "$member")/$asset" "$nor1/" || exit 1
+done
+sed 's/if restores(added/if False and restores(added/' "$(dirname "$member")/stale_worktree_hunks.py" > "$nor1/stale_worktree_hunks.py"
+grep -q 'if False and restores(added' "$nor1/stale_worktree_hunks.py"
+check "$?" "0" "STALEEXACT1-nor1-planted" "" ""
 printf '[test] restore plus new\n\nBead: t-other\n\nAuthored-On: %s\n' "$P" > "$TMP/staleexact-superset.msg"
-out=$(cd "$R" && sh "$nor1" "$TMP/staleexact-superset.msg" 2>&1)
+out=$(cd "$R" && sh "$nor1/49-omp-kit-stale-worktree" "$TMP/staleexact-superset.msg" 2>&1)
 check "$?" "0" "STALEEXACT1-nor1-passes-restore-plus-new" "$out" ""
 printf 'base line\nlanded line L \n' > "$R/pkg/f.txt"
 git -C "$R" add pkg/f.txt
@@ -875,12 +880,16 @@ check "$(printf '%s\n' "$out" | grep -c "reverts $P1")" "1" "STALETWOHOP1-twohop
 check "$(git -C "$R" rev-list --count HEAD)" "3" "STALETWOHOP1-twohop-unmoved" "$out" ""
 # Planted negative: with the walk disabled the same restoration passes.
 member="$R/.git/hooks/hooks.d/commit-msg/49-omp-kit-stale-worktree"
-norwalk="$TMP/staletwohop-norwalk.sh"
-sed 's/twohop_max=3/twohop_max=1/' "$member" > "$norwalk"
-grep -q 'twohop_max=1' "$norwalk"
+norwalk="$TMP/staletwohop-norwalk"
+mkdir "$norwalk" || exit 1
+for asset in 49-omp-kit-stale-worktree kitlib-tmp.sh kitlib_run.py pysafe.py; do
+	cp "$(dirname "$member")/$asset" "$norwalk/" || exit 1
+done
+sed 's/for depth in (1, 2, 3):/for depth in ():/' "$(dirname "$member")/stale_worktree_hunks.py" > "$norwalk/stale_worktree_hunks.py"
+grep -q 'for depth in ():' "$norwalk/stale_worktree_hunks.py"
 check "$?" "0" "STALETWOHOP1-norwalk-planted" "" ""
 printf '[test] restore L two hops\n\nBead: t-other\n\nAuthored-On: %s\n' "$P2" > "$TMP/staletwohop-nowalk.msg"
-out=$(cd "$R" && sh "$norwalk" "$TMP/staletwohop-nowalk.msg" 2>&1)
+out=$(cd "$R" && sh "$norwalk/49-omp-kit-stale-worktree" "$TMP/staletwohop-nowalk.msg" 2>&1)
 check "$?" "0" "STALETWOHOP1-norwalk-passes-restore" "$out" ""
 # Three hops refuse naming all three commits on the walked chain.
 R=$(new_repo staletwohop-threehop)

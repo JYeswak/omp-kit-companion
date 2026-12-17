@@ -18,7 +18,8 @@ test("advance-only makes the same single advance commit as the full release stag
 	publishEvidence(resumed.f);
 	for (const f of [baseline.f, resumed.f]) {
 		const hooks = installReadmeHook(f, "hooks-installed", readmeCheckSource);
-		copyFileSync(join(ROOT, "scripts/check-stale-worktree.sh"), join(hooks, "check-stale-worktree.sh"));
+		for (const name of ["check-stale-worktree.sh", "stale_worktree_hunks.py", "kitlib_run.py", "pysafe.py"])
+			copyFileSync(join(ROOT, "scripts", name), join(hooks, name));
 		writeFileSync(join(hooks, "commit-msg"), `#!/bin/sh\nexec sh "${join(hooks, "check-stale-worktree.sh")}" "$1"\n`);
 		chmodSync(join(hooks, "commit-msg"), 0o755);
 		f.env.GIT_AUTHOR_DATE = "2026-11-06T00:00:00Z";
@@ -205,7 +206,7 @@ test("AC1 planted failure: a run refused at the tag stage commits nothing and le
 
 const preflight = segment('remote_tags="$(bounded 120 git -C "$ROOT" ls-remote --tags origin)"', 'say "source $SOURCE (origin/main $MAIN) version $VERSION base $BASE_TAG mode $MODE"');
 function runPreflight(f: Fixture, version: string, source: string, hotfix = "") {
-	const body = `${prelude}${helpers()}\nREPO=fixture/release; NEXT=0; DRY_RUN=0; VERSION='${version}'; SOURCE='${source}'; HOTFIX_DECISION=${JSON.stringify(hotfix)}\nMAIN="$(git -C "$ROOT" rev-parse refs/remotes/origin/main)"\n${preflight}\n`;
+	const body = `${prelude}${helpers()}\nREPO=fixture/release; NEXT=0; DRY_RUN=0; PREPARE_ONLY=0; VERSION='${version}'; SOURCE='${source}'; HOTFIX_DECISION=${JSON.stringify(hotfix)}\nMAIN="$(git -C "$ROOT" rev-parse refs/remotes/origin/main)"\n${preflight}\n`;
 	writeFileSync(join(f.work, "preflight.sh"), body);
 	return runFixture(["bash", join(f.work, "preflight.sh"), f.repo, f.work], { cwd: f.repo, env: f.env, floor_s: 60 });
 }

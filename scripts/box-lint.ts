@@ -37,10 +37,55 @@ function correctedShape(box: Box): string {
 	return `- [ ] [${letter}] [${phase}] <what it proves> \`<one bounded command>\` -> rc 0 (or: N pass 0 fail, prints <text>)`;
 }
 
+/** Rebuild one box line and keep it only when verify's own grammar can replay it. */
+function acceptedBox(letter: string, phase: string, body: string): string | null {
+	const line = `- [ ] [${letter}] [${phase}] ${body}`;
+	const candidate = parseBoxes(line)[0];
+	if (candidate === undefined || candidate.letter !== letter || candidate.phase !== phase) return null;
+	return replayExpectation(candidate).reason === null ? line : null;
+}
+
+/**
+ * BEADLINTONE1 (ompkit-ey4i2.1): a corrected box derived from the author's OWN box when the fix is
+ * mechanical (quote the obligation's arrows/spans, pick the box's real command and expected clause,
+ * use a known phase), or null when no mechanical correction exists and the template shape is shown.
+ */
+function correctedBox(box: Box, reason: AdmissionReason): string | null {
+	const words = (box.phase ?? "").split(/[\s,;]+/);
+	const phase = PHASES.find(name => words.includes(name)) ?? "build";
+	const letter = box.letter ?? (/^[a-z](?=[\s,;]|$)/.exec(box.phase ?? "")?.[0] ?? "a");
+	const body = box.body;
+	if (reason === "unsupported-phase") return acceptedBox(letter, phase, body);
+	if (reason === "no-command") return null;
+	if (reason === "assertion-like-suffix") {
+		// The suffix stays an obligation in the author's words, after a delimiter verify reads as prose.
+		const rewritten = body.replace(/;\s*([^;]+)$/, "; (obligation) $1");
+		return rewritten === body ? null : acceptedBox(letter, phase, rewritten);
+	}
+	if (reason === "arrow-before-command" || reason === "command-not-followed-by-expected") {
+		const spans = [...body.matchAll(/`([^`]*)`/g)] as RegExpExecArray[];
+		for (let index = spans.length - 1; index >= 0; index -= 1) {
+			const span = spans[index]!;
+			const rest = body.slice(span.index! + span[0].length);
+			const prefix = body.slice(0, span.index!).trim();
+			// Put the real command and its expected clause first and keep the obligation's own backticks and
+			// arrows as trailing prose: the corrected box then holds no single quotes, so a single-quoted
+			// shell literal carries it unchanged.
+			const replay = `Replay \`${span[1]}\`${rest}`.trimEnd();
+			const fixed = acceptedBox(letter, phase, prefix === "" ? replay : `${replay}; ${prefix}`);
+			if (fixed !== null) return fixed;
+		}
+	}
+	return null;
+}
+
+
 function finding(box: Box, reason: UnreplayableReason): Finding {
 	if (reason === "assertion-like-suffix") {
+		const corrected = correctedBox(box, reason);
 		return { index: box.index, letter: box.letter, phase: box.phase, reason, line: box.line,
-			detail: `ASSERTION_LIKE_SUFFIX box ${box.index}: make the output obligation a replayable predicate or move it to a [live] note` };
+			detail: `ASSERTION_LIKE_SUFFIX box ${box.index}: make the output obligation a replayable predicate or move it to a [live] note`
+				+ (corrected === null ? "" : `; corrected shape: ${corrected}`) };
 	}
 	const why = reason === "unsupported-phase"
 		? "has a tag run that is not one scope letter a-z then one phase (build, landed, live, after)"
@@ -49,7 +94,7 @@ function finding(box: Box, reason: UnreplayableReason): Finding {
 			: reason === "arrow-before-command"
 				? "has -> before its first backticked span, so the obligation's arrow reads as the expected outcome; quote the obligation's arrow ('->'), or put Replay `<cmd>` -> <expected>; first"
 				: "has a first backticked span not followed by -> <expected> or expect: <expected>, so verify would run that text unjudged; quote an obligation's own backticks with single quotes, or put Replay `<cmd>` -> <expected>; first";
-	return { index: box.index, letter: box.letter, phase: box.phase, reason, line: box.line, detail: `box ${box.index} ${JSON.stringify(box.line)} ${why}; corrected shape: ${correctedShape(box)}` };
+	return { index: box.index, letter: box.letter, phase: box.phase, reason, line: box.line, detail: `box ${box.index} ${JSON.stringify(box.line)} ${why}; corrected shape: ${correctedBox(box, reason) ?? correctedShape(box)}` };
 }
 
 function literalNeedle(expected: string): string | null {
@@ -90,9 +135,29 @@ function unsourced(box: Box, expected: string): Finding | null {
 		? `literal ${JSON.stringify(needle)} needs ; src <path>:<line> whose line contains that text`
 		: cites.map(cite => lineHolds(cite[1]!, Number(cite[2]), needle)).find(reason => reason !== null) ?? null;
 	if (why === null) return null;
+	const fixed = cites.map(cite => {
+		const rel = cite[1]!;
+		if (rel === "" || isAbsolute(rel) || rel.split("/").includes("..")) return null;
+		let text: string;
+		try {
+			const bytes = readFileSync(join(ROOT, rel));
+			if (bytes.length > 1_048_576) return null;
+			text = bytes.toString("utf8");
+		} catch {
+			return null;
+		}
+		const lines = text.split("\n");
+		const at = lines.findIndex(line => line.includes(needle));
+		if (at < 0) return null;
+		const rewritten = box.body.replace(cite[0], `; src ${rel}:${at + 1}`);
+		const letter = box.letter ?? "a";
+		const phase = PHASES.find(name => name === box.phase) ?? "build";
+		return acceptedBox(letter, phase, rewritten);
+	}).find((candidate): candidate is string => candidate !== null) ?? null;
 	return {
 		index: box.index, letter: box.letter, phase: box.phase, reason: "unsourced-expectation", line: box.line,
-		detail: `box ${box.index} ${JSON.stringify(box.line)} unsourced-expectation: ${why}`,
+		detail: `box ${box.index} ${JSON.stringify(box.line)} unsourced-expectation: ${why}`
+			+ (fixed === null ? "" : `; corrected shape: ${fixed}`),
 	};
 }
 
@@ -126,7 +191,9 @@ function notAdmissible(acceptance: string, covered: boolean): Finding | null {
 		liveBoxes: liveParsed.boxes, liveUnrunnable: liveParsed.unrunnable,
 	});
 	if (verdict.ok) return null;
-	return { index: 0, letter: null, phase: null, reason: "not-admissible", line: "", detail: `not-admissible: ${verdict.reason}` };
+	// BEADLINTONE1: admissibility() already appends its one corrected control-box shape.
+	return { index: 0, letter: null, phase: null, reason: "not-admissible", line: "",
+		detail: `not-admissible: ${verdict.reason}` };
 }
 
 export function judgeItem(item: Item, opts?: { admission?: boolean }) {

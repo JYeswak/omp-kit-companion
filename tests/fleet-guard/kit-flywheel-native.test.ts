@@ -1,9 +1,11 @@
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { run } from "../../src/kitlib/run.ts";
 import { afterAll, expect, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { FlywheelExecResult } from "../../extensions/kit-flywheel-guard";
 import { createFlywheelHost, toolCall, type Responder } from "./kit-flywheel-host";
+import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 
 const base = ownedTmp("kit-flywheel-native").path;
 
@@ -174,3 +176,66 @@ test("PULLADMIT1: ownership whitespace follows native same-holder claim semantic
 		expect(JSON.parse(claimed.stdout)).toEqual(expect.arrayContaining([expect.objectContaining({ id, assignee: "Worker", status: "in_progress" })]));
 	}
 });
+
+test("same-holder case-variant claim is admitted, while a different seat is refused", async () => {
+	// The control half of CLAIMCASE1: the dispatcher stored the assignee as "worker" and the seat
+	// claims as "Worker"; the two name the same holder, so the claim is admitted. A claim by a genuinely
+	// different seat is still refused naming the stored holder.
+	const fixture = nativeClaimFixture();
+	const id = fixture.create();
+	expect(fixture.run(["update", id, "--assignee", "worker"], "Worker").code).toBe(0);
+	const h = await createFlywheelHost(base, { env: { BR_ACTOR: "Worker" }, respond: fixture.respond });
+	const admission = await toolCall(h, fixture.project, `br update ${id} --claim --actor Worker --db '${fixture.db}'`);
+	// Compare the verdict text, so a planted strict comparison fails naming the unsafe_custody refusal.
+	expect(admission?.block === true ? admission.reason : "admitted").toBe("admitted");
+	const other = nativeClaimFixture();
+	const otherId = other.create();
+	expect(other.run(["update", otherId, "--assignee", "worker"], "Worker").code).toBe(0);
+	const outsider = await createFlywheelHost(base, { env: { BR_ACTOR: "OtherSeat" }, respond: other.respond });
+	const refused = await toolCall(outsider, other.project, `br update ${otherId} --claim --actor OtherSeat --db '${other.db}'`);
+	expect(refused?.block).toBe(true);
+	expect(JSON.parse(refused?.reason ?? "null")).toMatchObject({
+		refusal: { class: "unsafe_custody", bead: otherId, actor: "worker" },
+	});
+});
+
+test("CLAIMCASE1: a case-variant actor claim is admitted, and the strict comparison refuses it once planted", async () => {
+	const fixture = nativeClaimFixture();
+	const id = fixture.create();
+	expect(fixture.run(["update", id, "--assignee", "worker"], "Worker").code).toBe(0);
+	const h = await createFlywheelHost(base, { env: { BR_ACTOR: "Worker" }, respond: fixture.respond });
+	const admission = await toolCall(h, fixture.project, `br update ${id} --claim --actor Worker --db '${fixture.db}'`);
+	expect(admission?.block).not.toBe(true);
+	// Planted negative: run the control test under a preload that swaps the guard's comparison back to
+	// raw string equality. The control must then fail with the old unsafe_custody refusal.
+	const preload = join(base, `claimcase1-plant-${process.pid}.ts`);
+	const mutatedComparison = "found.assignee !== null && found.assignee.toLowerCase() !== actor.toLowerCase()";
+	await Bun.write(preload, [
+		"import { plugin } from \"bun\";",
+		"plugin({",
+		"	name: \"claimcase1-strict-compare\",",
+		"	setup(build) {",
+		"		build.onLoad({ filter: /kit-flywheel-guard\\.ts$/ }, async (args) => {",
+		"			if (!args.path.endsWith(\"/extensions/kit-flywheel-guard.ts\")) return undefined;",
+		"			const source = await Bun.file(args.path).text();",
+		`			const mutated = source.replace(${JSON.stringify(mutatedComparison)}, \"found.assignee !== null && found.assignee !== actor\");`,
+		"			if (mutated === source) throw new Error(\"claimcase1 mutation site changed\");",
+		"			return { contents: mutated, loader: \"ts\" };",
+		"		});",
+		"	},",
+		"});",
+		"",
+	].join("\n"));
+	try {
+		const result = await run(
+			[process.execPath, "test", "tests/fleet-guard/kit-flywheel-native.test.ts", "--preload", preload,
+				"-t", "same-holder case-variant claim is admitted"],
+			{ cwd: join(import.meta.dir, "..", ".."), deadline_s: fixtureDeadlineS(180) },
+		);
+		const output = `${new TextDecoder().decode(result.stdout)}\n${new TextDecoder().decode(result.stderr)}`;
+		expect(result.rc).toBe(1);
+		expect(output).toContain("unsafe_custody");
+	} finally {
+		await Bun.file(preload).delete().catch(() => undefined);
+	}
+}, fixtureDeadlineS(180) * 1_000);

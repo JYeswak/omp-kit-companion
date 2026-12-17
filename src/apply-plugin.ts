@@ -134,9 +134,18 @@ export function pluginPackageHash(packageDir: string): string {
 	entries.sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
 	return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
 }
+export type RegexBudgetDiagnosticRow = Readonly<{
+	rule: string;
+	condition_index: number;
+	code: string;
+}>;
+const MAX_REGEX_BUDGET_DIAGNOSTIC_ROWS = 8;
+const MAX_REGEX_BUDGET_DIAGNOSTIC_CODE_CHARS = 120;
 export type RegexBudgetSelection = Readonly<{
 	status: "PASS" | "FAIL";
 	excluded_rules: readonly string[];
+	diagnostic_rows: readonly RegexBudgetDiagnosticRow[];
+	diagnostic_total: number;
 	report_sha256: string;
 	stream_total_ms: number;
 	stream_budget_ms: number;
@@ -172,6 +181,8 @@ export function analyzeRegexBudgetOutput(output: string): RegexBudgetSelection {
 	const names = new Set<string>();
 	const excluded = new Set<string>();
 	const measuredConditions = new Map<string, number | null>();
+	const diagnosticRows: RegexBudgetDiagnosticRow[] = [];
+	let diagnosticTotal = 0;
 	let streamTimed = 0;
 	for (const item of measurements) {
 		if (!record(item) || !validRuleName(item.rule) || typeof item.condition_index !== "number" ||
@@ -183,7 +194,20 @@ export function analyzeRegexBudgetOutput(output: string): RegexBudgetSelection {
 		const key = `${item.rule}#${item.condition_index}`;
 		if (measuredConditions.has(key)) throw new Error("REGEX_BUDGET_REPORT_INVALID");
 		names.add(item.rule);
-		if (item.status !== "MEASURED" || item.failures.length) excluded.add(item.rule);
+		if (item.status !== "MEASURED" || item.failures.length) {
+			excluded.add(item.rule);
+			const failures = item.failures as Array<{ code: string }>;
+			const firstFailure = failures[0];
+			const code = firstFailure !== undefined && firstFailure.code.length > 0 ? firstFailure.code : String(item.status);
+			diagnosticTotal++;
+			if (diagnosticRows.length < MAX_REGEX_BUDGET_DIAGNOSTIC_ROWS) {
+				diagnosticRows.push({
+					rule: item.rule,
+					condition_index: item.condition_index,
+					code: code.slice(0, MAX_REGEX_BUDGET_DIAGNOSTIC_CODE_CHARS),
+				});
+			}
+		}
 		if (item.stream_ms !== undefined && (!finiteNumber(item.stream_ms) || item.stream_ms < 0))
 			throw new Error("REGEX_BUDGET_REPORT_INVALID");
 		measuredConditions.set(key, finiteNumber(item.stream_ms) ? item.stream_ms : null);
@@ -239,6 +263,8 @@ export function analyzeRegexBudgetOutput(output: string): RegexBudgetSelection {
 	return {
 		status: value.status,
 		excluded_rules: [...excluded].sort(),
+		diagnostic_rows: diagnosticRows,
+		diagnostic_total: diagnosticTotal,
 		report_sha256: createHash("sha256").update(output).digest("hex"),
 		stream_total_ms: value.stream.total_ms,
 		stream_budget_ms: value.stream.budget_ms,

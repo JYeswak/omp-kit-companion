@@ -18,6 +18,7 @@ re-implement it at the call site.
 | Locked JSONL append | `appendJsonl()` / `readJsonl()` in `src/kitlib/jsonl.ts` | `append_jsonl()` / `read_jsonl()` in `scripts/kitlib_jsonl.py` | — | `tests/fixtures/kitlib-jsonl/corpus.json` |
 | Bounded polling | `pollUntil()` / `whenAll()` in `src/kitlib/poll.ts` | `poll_until()` / `when_all()` in `scripts/kitlib_poll.py` | `python3 -B scripts/kitlib_poll.py … -- <probe argv>` | `tests/fixtures/kitlib-poll/corpus.json` |
 | Strict local artifact reader | `readLocalArtifact()` / `strictJson()` / `strictJsonl()` / `rejectUnknownFields()` in `src/kitlib/artifact.ts` | `read_local_artifact()` / `strict_json()` / `strict_jsonl()` / `reject_unknown_fields()` in `scripts/kitlib_artifact.py` | — | `tests/fixtures/kitlib-artifact/corpus.json` |
+| Tool catalog | `catalogReport()` / `parseToolCatalog()` in `src/tool-catalog.ts` | `catalog_report()` / `parse_catalog()` in `scripts/kitlib_tools.py` | — | `scripts/kitlib-tools.tsv`; `tests/cli/tools-catalog.test.ts` and `tests/scripts/kitlib_tools_test.py` |
 
 ## Bounded run (KITLIB-RUN, ompkit-hsfyp)
 
@@ -383,3 +384,59 @@ python3 -B scripts/kitlib_ratchet.py --staged                       # what the m
 
 Adding a primitive's rule: add the rule id to `RULES`, its hints to `HINT`, and its scanner functions to `PY_RULES`,
 `JS_RULES`, `SH_CODE_RULES` or `SH_HEREDOC_RULES`.
+
+## Tool catalog (KITLIB-TOOLS, ompkit-g9dfu)
+
+One data file (`scripts/kitlib-tools.tsv`) names the installed tools that matter to agents, the profiles they
+belong to (`core`, `review`, `reverse`, `learning`, `conveyor`, ...), the job they do, the skill that teaches
+them, a bounded probe and an install hint. Both languages read the same file, so a TypeScript caller and a
+Python caller cannot disagree about what is installed.
+
+```sh
+omp-kit tools catalog --json                    # every row, with available/missing/unknown and versions
+omp-kit tools catalog --profile reverse --json  # only reverse-engineering tools
+omp-kit tools catalog --query decompile --json   # name/job/skill/profile search
+omp-kit tools catalog --discover --json         # also list PATH executables the catalog does not name
+```
+
+The command is read-only. A `cli` row is found on `PATH` and probed with its declared probe under a 5 s
+deadline; a missing tool is `missing`, and a failed or timed-out probe is `unknown`. A probe of `none` means the
+path is the whole answer, which is what a macOS builtin with no version flag needs. An `omp` row is a builtin the
+harness provides (`timeout`, `sd`, `ast_edit`, `watchexec`, `entr`): it reports `available` without a `PATH` entry,
+because `Bun.which` cannot see it. `mcp`, `library` and `manual` rows are `unknown` with the reason and owning
+skill. `--discover` scans `PATH` for executable names the
+catalog does not yet name, bounded by directories, entries and results; the uncatalogued list is a discovery
+queue, not a claim that those tools are useful or safe. A duplicate name, malformed row or unknown kind
+refuses the whole catalog by line; no row is silently dropped. The catalog never installs anything.
+
+```ts
+import { catalogReport } from "../src/tool-catalog";
+const report = await catalogReport("review");
+```
+
+```python
+import kitlib_tools
+report = kitlib_tools.catalog_report("review")
+```
+
+### Observed usage gaps (TOOLGAPS1)
+
+`omp-kit tools catalog --usage` answers the next question after `--discover`: which tools do agents **actually run**
+that the catalog does not name? It reads OMP session JSONL transcripts, extracts `bash` tool-call commands, counts
+the first executable of each shell segment, and reports uncatalogued names with count, first/last timestamp and a
+sample under the catalog's `usage` object.
+
+```sh
+omp-kit tools catalog --usage --days 7 --limit 40 --json
+omp-kit tools catalog --usage --root /path/to/sessions --catalog scripts/kitlib-tools.tsv --days 0 --json
+```
+
+The scan is read-only and bounded: newest `--sessions` files (default 200), files newer than `--days` (default 7),
+files larger than `--max-file-bytes` skipped and counted, and at most `--limit` gap rows returned. It never executes a
+tool. A command is split at newlines, `;`, `&&`, `||` and `|` with quote awareness; assignments and common wrappers
+(`sudo`, `env`, `timeout`, `time`) are skipped, and paths, shell builtins and programming-language noise are ignored.
+
+A **discouraged** name is reported separately with the stronger replacement (`grep` -> `rg`/`find`/`ripwire`,
+`head`/`tail`/`cat` -> `read`, `du` -> `sbh blame`, `sleep` -> `wait`, `strings` -> `rea`/`dsm`). This is deliberately not
+a catalog gap: the fleet does not want a weaker default recommended just because agents still use it. The output is
+an adoption queue: add a genuinely useful missing tool, or teach the replacement through the owning skill/rule.

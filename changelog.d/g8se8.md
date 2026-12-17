@@ -1,0 +1,1 @@
+- feat(tools): catalog `flywheel-daemon`, `flywheel-loop`, `flywheel-actions-gate`, `flywheel-cleanup-scratch`, `flywheel-doctrine-sync` and `flywheel-watchers`; all six report available (TOOLCAT31 ompkit-toolcat31-g8se8).

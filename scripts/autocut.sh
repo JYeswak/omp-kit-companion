@@ -19,7 +19,7 @@
 #
 # Usage: autocut.sh plan|run [--repo DIR] [--dry-run] [--now] [--floor-hours N] [--max-candidates N] [--hotfix-decision J-YYYY-MM-DD-NN]
 # Test seams: AUTOCUT_RELEASES_JSON (file with `gh api .../releases` output), AUTOCUT_RELEASE_LOCAL (release
-# command), AUTOCUT_INSTALL (install command, called as: INSTALL VERSION), AUTOCUT_NO_FETCH=1, and AUTOCUT_ADVANCE
+# command), AUTOCUT_INSTALL (install command, called as: INSTALL VERSION), AUTOCUT_NO_FETCH=1, AUTOCUT_ADVANCE
 # (the advance worker command).
 # Exit: 0 decided (CUT done, WAIT, or dry-run done), 2 usage, 4 refused or failed (named on stderr).
 set -u
@@ -103,7 +103,24 @@ if [ "$dry_run" = 0 ]; then
 		git -C "$ROOT" rev-parse -q --verify "refs/tags/$draft_tag" >/dev/null 2>&1 || [ "${AUTOCUT_NO_FETCH:-0}" = 1 ] ||
 			git -C "$ROOT" fetch -q origin "refs/tags/$draft_tag:refs/tags/$draft_tag" 2>/dev/null || :
 		draft_sha=$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$draft_tag^{commit}" 2>/dev/null) || continue
-		git -C "$ROOT" merge-base --is-ancestor "$draft_sha" "$main" 2>/dev/null || continue
+		# AUTOCUTDRAFT1 (ompkit-w3mzs): the two layers must ask the same question. release-local's resume refuses a
+		# draft whose source is not the TIP of origin/main (STALE_DRAFT_SOURCE: resuming it would publish bytes that
+		# predate every commit landed since, skipping the verdict, hosted-CI and product-bead-floor checks), while
+		# this selection used to accept any draft whose tag was an ANCESTOR of main. An ancestor-but-stale draft was
+		# therefore selected every hour and refused every hour, and the cut never fell through to a fresh version -
+		# measured 2026-12-14 on v0.2.200, which wedged the hourly cut from 11:48Z and left 0.2.201 uncut while its
+		# doctor said READY. A draft whose source is not main is abandoned HERE, so selection below plans the next
+		# version instead of retrying a resume that cannot succeed.
+		[ "$draft_sha" = "$main" ] || {
+			# ompkit-w3mzs [c]: the branch taken is RECORDED, not merely printed, so a later reader can see which
+			# draft was abandoned, from which source, and why - the same decision-log shape the resume path writes.
+			# No version field: autocut.test.sh asserts that no decision row names a draft that is off main or older
+			# than the release, and that assertion is what proves such a draft is never RESUMED. The tag, both shas
+			# and the reason identify the abandoned draft without claiming a version was resumed or cut.
+			decide ABANDON "kept draft $draft_tag names $draft_sha, not current origin/main $main; abandoning the draft and planning the next version" "$draft_sha"
+			printf '%s\n' "autocut: draft $draft_tag names $draft_sha, not current origin/main $main; abandoning it and planning the next version" >&2
+			continue
+		}
 		source_sha=$draft_sha version=${draft_tag#v} resume=1
 		break
 	done
@@ -156,6 +173,67 @@ for sha in $candidates; do
 done
 
 if [ -z "$source_sha" ]; then
+	# ADVANCEHEAL1 (ompkit-67w0m): a release published outside autocut never ran its
+	# post-publish advance, so main still states the published version and every tick
+	# logs WAIT like a quiet hour. Heal it here: when main's package version equals
+	# the newest published tag, run the same guarded --advance-only --fresh-main once
+	# per tick instead of WAIT. An open advance PR logs ADVANCE_PENDING with its URL
+	# and never opens a second PR. Plan and dry-run stay read-only and keep WAIT.
+	if [ "$mode" = run ] && [ "$dry_run" = 0 ]; then
+		heal_main_version=''
+		heal_base_version=${base_tag#v}
+		if git -C "$ROOT" show "$main:package.json" >"$WORK/heal-main-package.json" 2>"$WORK/heal-main-package.err"; then
+			heal_main_version=$(jq -r .version "$WORK/heal-main-package.json" 2>"$WORK/heal-main-version.err") || heal_main_version=''
+			case "$heal_main_version" in ''|null) heal_main_version='' ;; esac
+		fi
+		if [ -n "$heal_main_version" ] && [ "$heal_main_version" = "$heal_base_version" ]; then
+			heal_next=$(python3 -c 'import sys; a, b, c = map(int, sys.argv[1].split(".")); print(f"{a}.{b}.{c + 1}")' "$heal_base_version" 2>"$WORK/heal-next.err") || heal_next=''
+			if [ -n "$heal_next" ]; then
+				heal_prs="$WORK/heal-prs.json"
+				heal_prs_rc=0
+				if [ -n "${AUTOCUT_PRS_JSON:-}" ]; then
+					cp "$AUTOCUT_PRS_JSON" "$heal_prs" 2>"$WORK/heal-prs.err" || heal_prs_rc=$?
+				else
+					gh pr list --state open --base main --repo "$REPO_SLUG" --json url,title,headRefName --limit 50 >"$heal_prs" 2>"$WORK/heal-prs.err" || heal_prs_rc=$?
+				fi
+				heal_pending=''
+				if [ "$heal_prs_rc" = 0 ]; then
+					heal_pending=$(jq -r --arg next "$heal_next" '[.. | objects | select(has("url"))] | map(select((.url // "" | contains($next)) or (.title // "" | contains($next)) or (.headRefName // "" | contains($next)))) | .[0].url // empty' "$heal_prs" 2>"$WORK/heal-pending.err") || heal_pending=''
+				fi
+				heal_source=${base_sha:-$main}
+				if [ -n "$heal_pending" ]; then
+					decide ADVANCE_PENDING "v$heal_base_version next-version advance PR pending $heal_pending; waiting for review, not a failure" "$heal_source" "$heal_base_version"
+					exit 0
+				fi
+				heal_controller="$WORK/release-local.sh"
+				cp "$scripts/release-local.sh" "$heal_controller" || die "cannot stage the release controller"
+				if [ -n "${AUTOCUT_ADVANCE:-}" ]; then
+					# shellcheck disable=SC2086 # fixture command may carry its interpreter
+					set -- $AUTOCUT_ADVANCE
+				else
+					set -- /bin/bash "$heal_controller"
+				fi
+				heal_log="$WORK/advance.log"
+				heal_rc=0
+				AGENT_NAME="${AGENT_NAME:-omp-kit-autocut}" OMP_KIT_RELEASE_EXPECTED_SOURCE="$heal_source" OMP_KIT_RELEASE_LOCAL_COPIED=1 \
+					OMP_KIT_RELEASE_LOCAL_ROOT="$ROOT" TMPDIR="$WORK" \
+					run_bounded --timeout 3600 -- "$@" \
+					--advance-only --fresh-main --version "$heal_base_version" >"$heal_log" 2>&1 || heal_rc=$?
+				cat "$heal_log" >&2
+				if [ "$heal_rc" = 0 ]; then
+					decide ADVANCE_OK "v$heal_base_version next-version metadata is on hosted main; qualification follows normal post-land checks" "$heal_source" "$heal_base_version" >&2
+				else
+					heal_url=$(grep -m1 'NEXT_VERSION_PR_PENDING' "$heal_log" | awk '{print $2}') || heal_url=
+					if [ "$heal_rc" = 3 ] && [ -n "$heal_url" ]; then
+						decide ADVANCE_PENDING "v$heal_base_version next-version advance PR pending $heal_url; waiting for review, not a failure" "$heal_source" "$heal_base_version" >&2
+					else
+						decide ADVANCE_FAILED "v$heal_base_version next-version advance failed (rc $heal_rc); retry: release-local --advance-only --fresh-main --version $heal_base_version" "$heal_source" "$heal_base_version" >&2
+					fi
+				fi
+				exit 0
+			fi
+		fi
+	fi
 	decide WAIT "no origin/main commit since $base_tag has a landed product bead, a newer untagged version, a main-role PASS and green CI;${skipped:- no candidates}"
 	exit 0
 fi
@@ -232,7 +310,8 @@ if [ -n "${AUTOCUT_ADVANCE:-}" ]; then
 else
 	set -- /bin/bash "$controller"
 fi
-OMP_KIT_RELEASE_EXPECTED_SOURCE="$source_sha" OMP_KIT_RELEASE_LOCAL_COPIED=1 \
+# ADVANCEIDENT1 (ompkit-zxrgx): the launchd job has neither AGENT_NAME nor a Tern pane.
+AGENT_NAME="${AGENT_NAME:-omp-kit-autocut}" OMP_KIT_RELEASE_EXPECTED_SOURCE="$source_sha" OMP_KIT_RELEASE_LOCAL_COPIED=1 \
 	OMP_KIT_RELEASE_LOCAL_ROOT="$ROOT" TMPDIR="$WORK" \
 	run_bounded --timeout 3600 -- "$@" \
 	--advance-only --fresh-main --version "$version" >"$WORK/advance.log" 2>&1 &
@@ -244,7 +323,12 @@ finish_advance() {
 	if [ "$advance_rc" = 0 ]; then
 		decide ADVANCE_OK "v$version next-version metadata is on hosted main; qualification follows normal post-land checks" "$source_sha" "$version" >&2
 	else
-		decide ADVANCE_FAILED "v$version next-version advance failed (rc $advance_rc); retry: release-local --advance-only --fresh-main --version $version" "$source_sha" "$version" >&2
+		pending_url=$(grep -m1 'NEXT_VERSION_PR_PENDING' "$WORK/advance.log" 2>/dev/null | awk '{print $2}') || pending_url=
+		if [ "$advance_rc" = 3 ] && [ -n "$pending_url" ]; then
+			decide ADVANCE_PENDING "v$version next-version advance PR pending $pending_url; waiting for review, not a failure" "$source_sha" "$version" >&2
+		else
+			decide ADVANCE_FAILED "v$version next-version advance failed (rc $advance_rc); retry: release-local --advance-only --fresh-main --version $version" "$source_sha" "$version" >&2
+		fi
 	fi
 }
 kitlib_tmp_atexit finish_advance

@@ -87,3 +87,29 @@ test("the pre-push gate stages its owned archive dir in a fresh clone that has n
 	expect(existsSync(join(clone, "var/agent-tmp", made[0]!, ".owner"))).toBe(true);
 	expect(existsSync(join(clone, "var/agent-tmp", made[0]!, "tree"))).toBe(true);
 }, fixtureDeadlineS(60) * 1_000);
+
+// OVNFSARCHIVE1 (ompkit-z0ck6): an ovnfs checkout has a .git FILE and its var/agent-tmp is on a mount
+// with no exclusive rename, so owned_dir must stage on the local gate-work fallback instead. The
+// driver is the same slice as above, run against a .git file with OMP_KIT_GATE_WORK_ROOT set.
+test("the pre-push gate stages its archive on the local fallback when .git is a file", () => {
+	const f = fixture("gate-git-file", "1.2.4");
+	const checkout = join(f.work, "ovnfs-shaped");
+	const fallback = join(f.work, "gate-work");
+	mkdirSync(checkout, { recursive: true });
+	writeFileSync(join(checkout, ".git"), "gitdir: /nonexistent/ovnfs\n");
+
+	const first = gateSource.indexOf("owned_dir() {");
+	const last = gateSource.indexOf("\n}\n", first);
+	if (first < 0 || last < 0) throw new Error("pre-push-gate owned_dir boundary missing");
+	const driver = join(f.work, "owned-dir-driver-gitfile.sh");
+	writeFileSync(driver, `set -eu\nROOT=$1\n${gateSource.slice(first, last + 3)}\nowned_dir pre-push-gate\n`);
+	const result = runFixture(["sh", driver, checkout],
+		{ cwd: checkout, env: { ...f.env, GIT_CEILING_DIRECTORIES: f.work, OMP_KIT_GATE_WORK_ROOT: fallback }, floor_s: 60 });
+	const output = decode(result.stdout) + decode(result.stderr);
+	expect(result.rc, output).toBe(0);
+
+	const made = readdirSync(fallback).filter(name => name.startsWith("pre-push-gate."));
+	expect(made, output).toHaveLength(1);
+	expect(existsSync(join(fallback, made[0]!, ".owner"))).toBe(true);
+	expect(existsSync(join(fallback, made[0]!, "tree"))).toBe(true);
+}, fixtureDeadlineS(60) * 1_000);

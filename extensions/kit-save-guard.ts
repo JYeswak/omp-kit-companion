@@ -1238,13 +1238,26 @@ async function savedReviewTree(
 	const head = gitLine(checkoutHead.stdout);
 	if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) return null;
 
+	// PRBRANCH1 (J-2026-12-11-34) makes `git push origin HEAD:refs/heads/wip/<agent>/<slug>` the one
+	// permitted push, so a candidate waiting for review is saved under that branch. Its ref name ends
+	// in the bead slug, not the sha, so it proves custody by pointing at head, not by name. This proves
+	// byte custody only, exactly like refs/review/*: never review, CI, or permission to publish.
 	const proof = await runGit(exec, source, [
-		"--no-replace-objects", "for-each-ref", "--count=2", "--format=%(objectname) %(objecttype) %(symref) %(refname)",
+		"--no-replace-objects", "for-each-ref", "--format=%(objectname) %(objecttype) %(symref) %(refname)",
 		`refs/review/*/${head}`,
+		"refs/remotes/*/wip/*/*",
 	]);
-	const [oid, type, symbolic, ref, ...rest] = gitLine(proof.stdout).split(" ");
-	if (proof.code !== 0 || oid !== head || type !== "commit" || symbolic !== "" || rest.length ||
-		!ref || !/^refs\/review\/[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-f0-9]+$/.test(ref) || !ref.endsWith(`/${head}`)) return null;
+	if (proof.code !== 0) return null;
+	const reviewRef = new RegExp(`^refs/review/[a-zA-Z0-9][a-zA-Z0-9._-]*/${head}$`);
+	const wipRef = /^refs\/remotes\/[^/]+\/wip\/[a-z0-9][a-z0-9-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+	let saved = false;
+	for (const line of proof.stdout.split("\n")) {
+		if (!line) continue;
+		const [oid, type, symbolic, ref, ...rest] = line.split(" ");
+		if (rest.length || oid !== head || type !== "commit" || symbolic !== "" || !ref) continue;
+		if (reviewRef.test(ref) || wipRef.test(ref)) { saved = true; break; }
+	}
+	if (!saved) return null;
 
 	const [tree, status, headNow] = await Promise.all([
 		runGit(exec, source, ["--no-replace-objects", "--literal-pathspecs", "ls-tree", "-z", head, "--", ...paths]),

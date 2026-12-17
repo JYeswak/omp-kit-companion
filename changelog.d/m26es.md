@@ -1,0 +1,1 @@
+- fix(tools): `cosign` probes `version` and `slsa-verifier` uses `none`; both now report available (TOOLCAT20 ompkit-toolcat20-m26es).

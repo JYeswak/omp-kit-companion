@@ -6,7 +6,7 @@
 // and recovered instead of leaving a second, tokenless hold (RESIDEM1, bead ompkit-a7ejd).
 // conflicts = open claimed tasks whose glob overlaps (matched here, not on the Board).
 import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, sep } from "node:path";
 import { isLoopbackBoardUrl, kitBoardLocalDir } from "../board-events.ts";
@@ -139,6 +139,16 @@ async function resolveBoardRoot(project: string): Promise<string> {
 		}
 		const checkout = projectGit(top, ["config", "--local", "--get", "ovnfs.checkout"])?.trimEnd();
 		if (!checkout) return root;
+		// GATERESOLVE1 (ompkit-ax4l8): the checkout records its source project when ovnfs creates it, so
+		// read that first. The inventory below needs the ovnfs admin socket, and on a loaded machine that
+		// read times out and this resolver refused a legal commit with BOARD_UNAVAILABLE. A recorded
+		// source that still exists is authoritative; the inventory stays the fallback for a checkout
+		// created before the key was written.
+		const recordedSource = projectGit(top, ["config", "--local", "--get", "ovnfs.source"])?.trimEnd();
+		if (recordedSource && isAbsolute(recordedSource) && existsSync(recordedSource)) {
+			candidate = recordedSource;
+			continue;
+		}
 		// `ovnfs ls` can start a daemon and replace a mount; only read its existing admin socket.
 		const inventory = await listExistingOvnfsCheckouts(top);
 		const entry = "rows" in inventory && inventory.rows.find((row) => row.name === checkout && realProjectPath(row.path) === realProjectPath(top));

@@ -136,6 +136,39 @@ test("planted: an unknown probe never deletes a quarantined dir; control: a dead
 	expect(existsSync(entry)).toBe(false);
 });
 
+test("WRITERBUDGET1: an unproven seat is not death proof; only a seat proven dead drains expired quarantine", () => {
+	const home = tempDir("scratchlive-home");
+	process.env.XDG_STATE_HOME = join(home, "state");
+	process.env.XDG_CONFIG_HOME = join(home, "config");
+	const qt = quarantineDir(home);
+	mkdirSync(qt, { recursive: true, mode: 0o700 });
+	const now = Date.parse("2026-10-22T00:00:00.000Z");
+	const seated = ownerText(424242, "Mon Oct  5 13:27:00 2026") + "agent=SeatedOwner\nsession=01a22eec-f575-72aa-b2a1-96427f117d36\n";
+	const plant = (name: string): string => {
+		const entry = join(qt, quarantineEntryFor(name, new Date(now - 30 * 86_400_000)));
+		mkdirSync(entry);
+		writeFileSync(join(entry, ".owner"), seated);
+		return entry;
+	};
+	const deps = (seat: boolean | null): ApplyDeps => ({
+		liveness: { ...planted("dead"), seatLive: () => seat }, run: clearRun, home, now, lsofSnapshot: new Set(),
+	});
+	const expired = plant("seated.424242");
+	// The scheduled job's own stop marker is not proof that the seat is gone: no open FDs and an unknown seat
+	// still leave the entry untouched.
+	mkdirSync(join(home, ".local", "state", "omp-kit", "jobs"), { recursive: true });
+	writeFileSync(join(home, ".local", "state", "omp-kit", "jobs", "scratch-reaper.json"),
+		JSON.stringify({ status: "FAILED", exit: 1, interruptedAction: "BROWSER_INSPECT" }));
+	expect(applyQuarantineExpiry(home, deps(null)).find((row) => row.dir === expired)).toMatchObject({ action: "SKIP", reason: "owner-seat-liveness-unproven" });
+	expect(existsSync(expired)).toBe(true);
+	// Control: a seat proven dead falls through to the dead incarnation and drains the entry.
+	expect(applyQuarantineExpiry(home, deps(false)).find((row) => row.dir === expired)).toMatchObject({ action: "DELETE", reason: "quarantine-expired-owner-dead" });
+	expect(existsSync(expired)).toBe(false);
+	const live = plant("seated-live.424242");
+	expect(applyQuarantineExpiry(home, deps(true)).find((row) => row.dir === live)).toMatchObject({ action: "LIVE", reason: "owner-seat-alive" });
+	expect(existsSync(live)).toBe(true);
+});
+
 test("SCRATCHLSOF1 retains a held inode in a large expired tree, then deletes the same closed tree", () => {
 	const home = tempDir("scratch-lsof-large");
 	process.env.XDG_STATE_HOME = join(home, "state");
@@ -218,11 +251,21 @@ test.each(["live", "unknown"] as const)("SCRATCHLSOF1 rechecks an owner seat tha
 		return result;
 	} };
 	const row = applyQuarantineExpiry(home, deps).find(value => value.dir === entry);
-	expect(row).toMatchObject({ action: state === "live" ? "LIVE" : "SKIP", reason: state === "live" ? "owner-seat-alive" : "owner-seat-liveness-unproven" });
-	expect(readFileSync(join(entry, "payload"), "utf8")).toBe("preserve");
-	seat = false;
-	expect(applyQuarantineExpiry(home, { ...deps, run: defaultRunner }).find(value => value.dir === entry)?.action).toBe("DELETE");
-	expect(existsSync(entry)).toBe(false);
+	if (state === "live") {
+		expect(row).toMatchObject({ action: "LIVE", reason: "owner-seat-alive" });
+		expect(readFileSync(join(entry, "payload"), "utf8")).toBe("preserve");
+		seat = false;
+		expect(applyQuarantineExpiry(home, { ...deps, run: defaultRunner }).find(value => value.dir === entry)?.action).toBe("DELETE");
+		expect(existsSync(entry)).toBe(false);
+	} else {
+		// WRITERBUDGET1: an unknown seat is not proof of death; a completed recursive proof and a dead owner do
+		// not authorize expiry while the seat cannot be proven dead.
+		expect(row).toMatchObject({ action: "SKIP", reason: "owner-seat-liveness-unproven" });
+		expect(readFileSync(join(entry, "payload"), "utf8")).toBe("preserve");
+		seat = false;
+		expect(applyQuarantineExpiry(home, { ...deps, run: defaultRunner }).find(value => value.dir === entry)?.action).toBe("DELETE");
+		expect(existsSync(entry)).toBe(false);
+	}
 }, 60_000);
 
 test("SCRATCHLSOF1 never deletes a replacement quarantine directory", () => {

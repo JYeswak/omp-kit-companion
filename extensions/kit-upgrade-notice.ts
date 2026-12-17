@@ -36,6 +36,31 @@ import { seatProfile } from "../src/plugin-release.ts";
 export const UPGRADE_NOTICE = "UPGRADE_NOTICE";
 
 /**
+ * UPGNOTICESUB1 (ompkit-v66l.30): a `task` sub-agent runs in its own session inside the seat's
+ * process. Its session file is nested under the parent session's directory
+ * (<...>/agent/sessions/<cwd-slug>/<parent-session>/<subagent>.jsonl), where a seat's own session
+ * sits one level higher (<...>/agent/sessions/<cwd-slug>/<stamp>_<uuid>.jsonl). A sub-agent has no
+ * seat to reload, so the notice can only abort delegated work: it gets no notice and writes no
+ * marker. A path that does not carry the sessions layout is never treated as nested (fail open to
+ * today's behaviour).
+ */
+export function nestedSubagentSession(sessionFile: string | undefined): boolean {
+	if (typeof sessionFile !== "string" || sessionFile === "") return false;
+	const capped = sessionFile.slice(0, MAX_PATH_LEN).replace(/\\/g, "/");
+	const marker = "/agent/sessions/";
+	const at = capped.lastIndexOf(marker);
+	if (at < 0) return false;
+	const rest = capped.slice(at + marker.length);
+	const parts = rest.split("/").filter((part) => part !== "");
+	return parts.length > 2;
+}
+
+/** True when this event belongs to a delegated sub-agent rather than the seat itself. */
+export function isSubagentContext(ctx: UpgradeNoticeContext): boolean {
+	return ctx.agent?.kind === "sub" || nestedSubagentSession(ctx.sessionManager?.getSessionFile?.());
+}
+
+/**
  * Regex note (regex-engineering): weakest sufficient engine (one JS RegExp, no `g` flag so no lastIndex
  * state). Both patterns are anchored literals around exclusive classes: digits versus literal dots and
  * slashes, so no span is owned twice and matching is input-linear. Inputs are capped at MAX_PATH_LEN
@@ -288,6 +313,8 @@ function createNoticeCheck(pi: UpgradeNoticeApi, deps: UpgradeNoticeDeps, home: 
 	let firstSession: string | undefined;
 	return (_event: unknown, ctx: UpgradeNoticeContext) => {
 		try {
+			// UPGNOTICESUB1: a delegated sub-agent gets no notice and writes no marker.
+			if (isSubagentContext(ctx)) return;
 			const session = deps.session ?? ctx.sessionManager?.getSessionId?.();
 			if (session === undefined || session === "unknown-session") return;
 			if (firstSession === undefined) firstSession = session;

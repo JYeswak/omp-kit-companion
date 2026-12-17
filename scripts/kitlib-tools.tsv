@@ -1,0 +1,460 @@
+# kitlib tool catalog: one row per probeable tool. Tabs only. '#' starts a comment.
+name	profiles	kind	job	skill	probe	install
+git	core	cli	version control and history	git-commit-craftsman	--version	xcode-select --install
+gh	core	cli	GitHub PRs, issues and CI	gh-cli	--version	brew install gh
+bun	core,testing	cli	JavaScript runtime and test runner	typescript-best-practices	--version	brew install bun
+uv	core,build	cli	Python packages and tools	python-best-practices	--version	brew install uv
+cargo	build,testing	cli	Rust build and test	rust-best-practices	none	see skill rust-best-practices
+rustc	build,testing	cli	Rust compiler	rust-best-practices	--version	see skill rust-best-practices
+tmux	conveyor,process	cli	terminal sessions and panes	ntm	-V	brew install tmux
+fzf	core	cli	fuzzy select	-	--version	brew install fzf
+jq	core,data,reports	cli	query and validate JSON	-	--version	brew install jq
+rg	core,search	cli	fast literal and regex search	search-tool-routing-doctrine	--version	brew install ripgrep
+ast-grep	core,review	cli	structural search and codemods	ast-parsing-engineering	--version	brew install ast-grep
+ubs	core,review	cli	one-pass multi-language bug scan	ubs	--version	see skill ubs
+ripwire	core,review	cli	rank symbols and call graphs for a task	ripwire-orient	--version	cargo install ripwire
+hyperfine	perf	cli	statistically sound benchmarks	profiling-software-performance	--version	brew install hyperfine
+shellcheck	review	cli	shell static analysis	regex-engineering	--version	brew install shellcheck
+semgrep	review,security	cli	pattern-based static analysis	security-review	--version	brew install semgrep
+osv-scanner	security	cli	dependency vulnerability scan	dependency-management	--version	brew install osv-scanner
+gitleaks	security	cli	secret scan in commits and archives	secret-emission-discipline	--version	brew install gitleaks
+trufflehog	security	cli	verified secret scan	secret-emission-discipline	--version	brew install trufflehog
+lychee	docs	cli	dead-link check	technical-writing	--version	brew install lychee
+typos	docs	cli	spelling check	technical-writing	--version	brew install typos-cli
+knip	review	cli	unused files and exports	code-simplifier	--version	bunx knip
+vulture	review	cli	unused Python code	code-simplifier	--version	uv tool install vulture
+mutmut	testing	cli	Python mutation testing	testing-fuzzing	--version	uv tool install mutmut
+hypothesis	testing	library	property-based tests	testing-fuzzing	none	project library; check with python3 -c 'import hypothesis'
+fast-check	testing	library	property-based tests	testing-fuzzing	none	project library; check with bun pm ls
+stryker	testing	cli	JavaScript mutation testing	testing-fuzzing	--version	bun add -d @stryker-mutator/core
+check-jsonschema	data	cli	JSON Schema validation	data-quality-validation	--version	uv tool install check-jsonschema
+yq	data	cli	YAML query and validation	-	--version	brew install yq
+taplo	data	cli	TOML format and lint	-	--version	brew install taplo
+yamllint	data	cli	YAML lint	-	--version	uv tool install yamllint
+actionlint	review	cli	GitHub Actions workflow lint	gh-actions	--version	brew install actionlint
+biome	review	cli	TypeScript lint and format	typescript-best-practices	--version	bun add -d @biomejs/biome
+ruff	review	cli	Python lint and format	python-best-practices	--version	uv tool install ruff
+pyright	review	cli	Python type check	python-best-practices	--version	uv tool install pyright
+tsc	review	cli	TypeScript type check	typescript-best-practices	--version	bun add -d typescript
+cm	learning	cli	procedural memory from sessions	cass-memory	--version	see skill cass-memory
+ee	learning	cli	durable memory and context packs	eidetic-engine-cli	--version	see skill eidetic-engine-cli
+jsm	learning,skills	cli	install, grade and sync skills	jsm	--version	see skill jsm
+rch	build,conveyor	cli	remote compilation and heavy tests	rch	--version	see skill rch
+sbh	storage,conveyor	cli	disk admission and reclaim	sbh	--version	see skill sbh
+pt	process,conveyor	cli	process triage	process-triage	--version	see skill process-triage
+dcg	safety,conveyor	cli	destructive-command guard	dcg	--version	see skill dcg
+slb	safety,conveyor	cli	two-person approval	slb	none	see skill slb
+caam	accounts,conveyor	cli	switch rate-limited accounts	caam	--version	see skill caam
+infisical	secrets,conveyor	cli	inject secrets without reading them	infisical-secrets	--version	brew install infisical
+wrangler	deploy	cli	Cloudflare Workers and Pages	wrangler	--version	bun add -g wrangler
+railway	deploy	cli	Railway services	use-railway	--version	brew install railway
+rea	mcp,reverse	mcp	reverse engineering artifacts and runtimes	reverse-engineer-anything	manual	see skill reverse-engineer-anything
+dsm	reverse	builtin	open and script binary analysis databases	reverse-engineer-anything	manual	eval dsm namespace
+r2	reverse	cli	disassembly and binary analysis	radare2-binary-analysis	-v	brew install radare2
+rizin	reverse	cli	disassembly and binary analysis	radare2-binary-analysis	--version	brew install rizin
+ghidra	reverse	cli	decompiler and analysis suite	reverse-engineer-anything	--version	brew install --cask ghidra
+frida	reverse	cli	dynamic instrumentation	reverse-engineer-anything	--version	pip install frida-tools
+jadx	reverse	cli	Android decompiler	reverse-engineer-anything	--version	brew install jadx
+apktool	reverse	cli	APK decode and rebuild	reverse-engineer-anything	--version	brew install apktool
+binwalk	reverse	cli	firmware and embedded image analysis	firmware-static-analysis	--version	brew install binwalk
+strings	reverse	builtin	extract printable strings	firmware-static-analysis	none	-
+otool	reverse	builtin	Mach-O inspection	reverse-engineer-anything	none	-
+lldb	reverse	builtin	native debugger	gdb-for-debugging	--version	-
+gdb	reverse	cli	native debugger	gdb-for-debugging	--version	brew install gdb
+strace	reverse	cli	syscall tracing	gdb-for-debugging	--version	apt install strace (Linux)
+eslogger	reverse	builtin	macOS endpoint events	apple-platform-permission-flows	none	-
+lsof	process	builtin	open files and sockets	process-triage	none	-
+pandoc	reports,docs	cli	convert documents	technical-writing	--version	brew install pandoc
+quarto	reports,docs	cli	reproducible reports	technical-writing	--version	brew install --cask quarto
+typst	reports,docs	cli	typeset reports	technical-writing	--version	brew install typst
+dot	reports	cli	Graphviz diagrams	architecture-diagram	none	brew install graphviz
+gnuplot	reports	cli	plots and charts	data-visualization	--version	brew install gnuplot
+sqlite3	data,reports	cli	query SQLite stores	data-quality-validation	--version	brew install sqlite
+duckdb	data,reports	cli	analytics over files	data-quality-validation	--version	brew install duckdb
+mlr	data,reports	cli	CSV and TSV processing	csv-export-import	--version	brew install miller
+xsv	data	cli	fast CSV indexing	csv-export-import	--version	cargo install xsv
+csvcut	data	cli	CSV inspection and conversion	csv-export-import	--version	pipx install csvkit
+visidata	data	cli	interactive data browser	data-quality-validation	--version	uv tool install visidata
+br	conveyor	cli	tracker of record	beads-br	--version	see skill beads-br
+vb	conveyor	cli	Board tasks and messages	fleet-board	--version	see skill fleet-board
+ovnfs	conveyor	cli	isolated copy-on-write checkouts	ovnfs	--version	see skill ovnfs
+omp	conveyor	cli	agent runtime and sessions	omp-integration	--version	see skill omp-integration
+unblob	reverse	cli	firmware extraction	firmware-static-analysis	--version	uv tool install unblob
+capa	reverse	cli	capability detection	reverse-engineer-anything	--version	uv tool install flare-capa
+floss	reverse	cli	obfuscated strings	reverse-engineer-anything	--version	uv tool install flare-floss
+yara	reverse	cli	pattern rules	reverse-engineer-anything	--version	brew install yara
+objdump	reverse	builtin	disassembly	reverse-engineer-anything	none	brew install binutils
+readelf	reverse	builtin	ELF headers	reverse-engineer-anything	none	brew install binutils (use greadelf on macOS)
+nm	reverse	builtin	symbol tables	reverse-engineer-anything	none	-
+codesign	reverse	builtin	code signatures	apple-signing-notarization	none	-
+lipo	reverse	builtin	fat binary inspection	reverse-engineer-anything	none	-
+plutil	reverse	builtin	property lists	reverse-engineer-anything	none	-
+vol	reverse	cli	memory forensics	reverse-engineer-anything	none	pipx install volatility3
+fls	reverse	cli	filesystem forensics	reverse-engineer-anything	-V	brew install sleuthkit
+pwntools	reverse	library	binary exploitation	reverse-engineer-anything	none	project library; check with python3 -c 'import pwn'
+class-dump	reverse	cli	Objective-C headers	reverse-engineer-anything	--version	brew install class-dump
+cutter	reverse	cli	GUI disassembly	radare2-binary-analysis	--version	brew install --cask cutter
+omp-kit	conveyor	cli	the kit command surface	omp-kit-guide	--version	see skill omp-kit-guide
+research	learning,research	cli	triangulated research across sources	research-triad	--version	see skill research-triad
+brenner	learning,research	cli	hypothesis sessions and adversarial review	brenner	--version	see skill brenner
+fw	learning,reports	cli	transcribe audio and video	fw	--version	see skill fw
+ft	conveyor,process	cli	terminal hypervisor and robot control	ft	--version	see skill ft
+fmd	docs,reports	cli	render Markdown to HTML, PDF, EPUB and SVG	franken-markdown	--version	see skill franken-markdown
+focr	docs,reverse	cli	OCR and document extraction	focr	--version	see skill focr
+ftts	reports	cli	text-to-speech narration	ftts	--version	see skill ftts
+fsqlite	data	cli	SQLite rewrite with MVCC	frankensqlite	--version	see skill frankensqlite
+frankenmermaid	reports	cli	render Mermaid diagrams locally	architecture-diagram	--version	see skill architecture-diagram
+python3	core,data	cli	Python runtime and tests	python-best-practices	--version	brew install python
+bash	core,conveyor	cli	POSIX shell	shellcheck	--version	brew install bash
+timeout	core,conveyor	omp	bounded command deadline	-	none	OMP builtin
+curl	core,deploy	cli	HTTP requests	-	--version	brew install curl
+diff	core,review	cli	file and patch comparison	-	--version	brew install diffutils
+ls	core,system	builtin	list directory	-	none	-
+pwd	core,system	builtin	print working directory	-	none	-
+wc	core,system	builtin	count lines, words and bytes	-	none	-
+cut	core,system	builtin	select columns from text	-	none	-
+sort	core,system	builtin	sort text	-	none	-
+mkdir	core,system	builtin	create directories	-	none	-
+rm	core,system	builtin	remove files	-	none	-
+cp	core,system	builtin	copy files	-	none	-
+ln	core,system	builtin	link files	-	none	-
+sh	core,system	builtin	POSIX shell	shellcheck	none	-
+sha256sum	core,security	builtin	SHA-256 checksum	-	--version	brew install coreutils
+node	core,testing	cli	JavaScript runtime	typescript-best-practices	--version	brew install node
+npm	core,testing	cli	Node package manager	-	--version	brew install node
+yarn	core,testing	cli	Yarn package manager	-	--version	brew install yarn
+corepack	core,testing	builtin	Node package manager shim	-	--version	brew install node
+xcodebuild	build,apple	cli	Xcode build	apple-platform-build-tools	-version	xcode-select --install
+xcrun	build,apple	cli	Xcode tool launcher	apple-platform-build-tools	--version	xcode-select --install
+xcodegen	build,apple	cli	Xcode project generator	apple-platform-build-tools	--version	brew install xcodegen
+swift	build,apple	cli	Swift compiler	apple-platform-build-tools	--version	xcode-select --install
+swiftlint	review,apple	cli	Swift lint	apple-platform-build-tools	--version	brew install swiftlint
+sd	core,search	omp	structured find and replace	-	none	OMP builtin
+uniq	core,system	builtin	collapse adjacent lines	-	none	-
+which	core,system	builtin	locate a command	-	none	-
+nl	core,system	builtin	number lines	-	none	-
+mv	core,system	builtin	move files	-	none	-
+readlink	core,system	builtin	resolve symlinks	-	none	-
+rmdir	core,system	builtin	remove empty directories	-	none	-
+uptime	core,system	builtin	system load	-	none	-
+cmp	core,system	builtin	compare bytes	-	none	-
+date	core,system	builtin	date and time	-	none	-
+ps	core,system	builtin	process status	-	none	-
+chmod	core,system	builtin	file modes	-	none	-
+file	core,system	builtin	file type	-	none	-
+stat	core,system	builtin	file metadata	-	none	-
+touch	core,system	builtin	update timestamps	-	none	-
+tr	core,system	builtin	translate characters	-	none	-
+tee	core,system	builtin	duplicate output to files	-	none	-
+nproc	core,system	builtin	CPU count	-	none	-
+pidwait	core,process	omp	wait for processes	-	none	-
+setsid	core,process	omp	run in a new session	-	none	-
+o2ctl	agents	omp	OMP service and MCP control	omp-native	none	OMP builtin
+md5	core,security	builtin	legacy checksum	-	none	-
+bunx	core,testing	cli	run package binaries without install	-	--version	brew install bun
+ast_edit	core,review	omp	AST-aware edits	ast-parsing-engineering	none	OMP builtin
+pgrep	process,system	builtin	find processes by name	process-triage	none	-
+kill	process,system	builtin	signal processes	process-triage	none	-
+mount	process,system	builtin	mounted filesystems	-	none	-
+perl	core,data	cli	text processing	-	--version	brew install perl
+realpath	core,system	builtin	canonical paths	-	none	-
+base64	core,security	builtin	encode and decode base64	-	none	-
+od	core,system	builtin	octal dump	-	none	-
+sysctl	process,system	builtin	kernel parameters	-	none	-
+unlink	core,system	builtin	remove one link	-	none	-
+whoami	core,system	builtin	current user	-	none	-
+fold	core,system	builtin	wrap lines	-	none	-
+tar	core,data	builtin	archive files	-	none	-
+shasum	core,security	builtin	checksum files	-	none	-
+fd	core,search	cli	fast filesystem find	search-tool-routing-doctrine	--version	brew install fd
+watchexec	core,testing	omp	rerun commands on change	-	none	OMP builtin
+entr	core,testing	omp	rerun commands on change	-	none	OMP builtin
+just	build,conveyor	cli	project task runner	-	--version	brew install just
+direnv	core,secrets	cli	per-directory environment	-	--version	brew install direnv
+dprint	review,docs	cli	multi-language formatter	-	--version	brew install dprint
+shfmt	review	cli	shell formatter	shellcheck	--version	brew install shfmt
+vale	docs,review	cli	prose style checker	technical-writing	--version	brew install vale
+codespell	docs,review	cli	spelling	technical-writing	--version	uv tool install codespell
+markdownlint-cli2	docs,review	cli	Markdown lint	technical-writing	--version	brew install markdownlint-cli2
+cargo-nextest	build,testing	cli	Rust test runner	rust-best-practices	--version	cargo install cargo-nextest --locked
+cargo-mutants	testing,review	cli	mutation testing	testing-fuzzing	none	cargo install cargo-mutants
+cargo-deny	security,build	cli	dependency policy and advisories	dependency-management	--version	cargo install cargo-deny
+cargo-audit	security,build	cli	RustSec advisory audit	dependency-management	--version	cargo install cargo-audit
+cargo-llvm-cov	testing,reports	cli	Rust coverage	testing-conformance-harnesses	none	cargo install cargo-llvm-cov
+cargo-fuzz	testing,review	cli	coverage-guided fuzzing	testing-fuzzing	--version	cargo install cargo-fuzz
+cargo-semver-checks	review,build	cli	semver API compatibility	api-versioning	--version	cargo install cargo-semver-checks
+sccache	build,perf	cli	shared compile cache	-	--version	brew install sccache
+mold	build,perf	cli	fast linker	-	--version	brew install mold
+ffmpeg	docs,reports	cli	media conversion	ffmpeg-toolkit	-version	brew install ffmpeg
+magick	docs,reports	cli	image processing	image-editor	-version	brew install imagemagick
+tesseract	docs,reverse	cli	OCR	focr	--version	brew install tesseract
+yt-dlp	docs,reports	cli	media download	youtube-fetch-2026	--version	brew install yt-dlp
+rano	process,security	cli	network connection observer	rano	--version	see skill rano
+csctf	learning,docs	cli	AI conversation capture	csctf	--version	see skill csctf
+giil	docs,media	cli	image download from share links	giil	--version	see skill giil
+xf	learning,research	cli	X archive search	xf	--version	see skill xf
+xurl	learning,research	cli	X API shell	xurl	--version	see skill xurl
+codex	conveyor,agents	cli	OpenAI coding agent	codex	--version	see skill codex
+claude	conveyor,agents	cli	Claude Code coding agent	claude-code	--version	see skill claude-code
+gemini	conveyor,agents	cli	Gemini coding agent	-	--version	see vendor docs
+opencode	conveyor,agents	cli	open coding agent	opencode	--version	see skill opencode
+cua-driver	process,testing	cli	native GUI driver	cua-driver	--version	see skill cua-driver
+atuin	agents,core	cli	shell history search and sync	path-rationalization	--version	brew install atuin
+btop	core,system	cli	interactive system monitor	system-health	--version	brew install btop
+gdu	core,storage	cli	fast disk usage explorer	disk-observer	--version	brew install gdu
+restic	core,storage	cli	encrypted deduplicated backups	storage-health	version	brew install restic
+age	core,secrets	cli	file encryption	secret-emission-discipline	--version	brew install age
+gpg	core,secrets	cli	signing and encryption	secret-emission-discipline	--version	brew install gnupg
+openssl	core,secrets	cli	cryptography and certificates	dns-ssl-configuration	version	brew install openssl@3
+zstd	core,storage	cli	fast compression	repo-hygiene	--version	brew install zstd
+xz	core,storage	cli	high-ratio compression	repo-hygiene	--version	brew install xz
+lz4	core,storage	cli	low-latency compression	repo-hygiene	--version	brew install lz4
+diskutil	apple,system	cli	disks, APFS and volumes	apfs-snapshot-ops	none	macOS built-in
+tmutil	apple,system	cli	Time Machine and local snapshots	apfs-snapshot-ops	help	macOS built-in
+rsync	core,storage	cli	incremental file sync	ssh	--version	brew install rsync
+fswatch	core,process	cli	filesystem event stream	storage-health	--version	brew install fswatch
+radare2	reverse,security	cli	reverse-engineering framework	radare2-binary-analysis	-version	brew install radare2
+rabin2	reverse	cli	binary metadata and sections	radare2-binary-analysis	-version	brew install radare2
+z3	reverse,testing	cli	SMT solver for proofs	testing-fuzzing	--version	brew install z3
+dtrace	apple,perf	cli	system and process tracing	profiling-software-performance	none	macOS built-in
+sample	apple,perf	cli	process sampling profiler	profiling-software-performance	none	macOS built-in
+vmmap	apple,perf	cli	virtual memory map	profiling-software-performance	none	macOS built-in
+leaks	apple,perf	cli	leak detection	profiling-software-performance	none	macOS built-in
+heap	apple,perf	cli	heap inspection	profiling-software-performance	none	macOS built-in
+malloc_history	apple,perf	cli	allocation history	profiling-software-performance	none	macOS built-in
+fs_usage	apple,perf	cli	filesystem syscall trace	profiling-software-performance	none	macOS built-in
+iostat	apple,perf	cli	disk I/O statistics	system-performance-remediation	none	macOS built-in
+vm_stat	apple,perf	cli	VM page statistics	system-performance-remediation	none	macOS built-in
+powermetrics	apple,perf	cli	CPU, GPU and power sampling	system-performance-remediation	none	macOS built-in
+flamegraph	perf,profiling	cli	flame graph renderer	profiling-software-performance	--version	brew install flamegraph
+samply	perf,profiling	cli	sampling profiler	profiling-software-performance	--version	brew install samply
+dtruss	apple,perf	cli	syscall tracer	gdb-for-debugging	none	macOS built-in
+bats	testing	cli	bash test runner	testing-e2e-shell-harness-skeleton	--version	brew install bats-core
+k6	testing,perf	cli	load testing	performance-review	--version	brew install k6
+playwright	testing,web	cli	browser automation	browser-testing-with-ntm	--version	bun add -d playwright && bunx playwright install
+nmap	security,network	cli	port and service scanning	security-pen-testing	--version	brew install nmap
+nuclei	security	cli	template vulnerability scanner	security-pen-testing	none	brew install nuclei
+subfinder	security	cli	subdomain discovery	infra-recon	none	brew install subfinder
+httpx	security	cli	HTTP probing	infra-recon	--version	brew install httpx
+trivy	security	cli	vulnerability and SBOM scanner	security-audit	--version	brew install trivy
+grype	security	cli	vulnerability scanner	security-audit	--version	brew install grype
+httpie	core	cli	human-friendly HTTP client	api-design-patterns	--version	brew install httpie
+aria2c	core,media	cli	parallel downloader	giil	--version	brew install aria2
+pdftotext	docs	cli	PDF text extraction	ocr-and-documents	none	brew install poppler
+qpdf	docs,security	cli	PDF transform and validation	ocr-and-documents	--version	brew install qpdf
+aws	cloud,deploy	cli	AWS control plane	zeststream-deployment-estate-registry	--version	brew install awscli
+gcloud	cloud,deploy	cli	Google Cloud control plane	gcloud	--version	brew install google-cloud-sdk
+vercel	cloud,deploy	cli	Vercel deployments	vercel	--version	brew install vercel-cli
+ansible	cloud,deploy	cli	configuration management	ssh	--version	brew install ansible
+kubectl	cloud,deploy	cli	Kubernetes control plane	service-mesh	version --client	brew install kubectl
+docker	core,deploy	cli	containers	containerization	--version	brew install docker
+orb	apple,deploy	cli	OrbStack containers	orbstack-ops	version	brew install orbstack
+pre-commit	core,testing	cli	git hook runner	setup-pre-commit	--version	brew install pre-commit
+ctags	core,search	cli	symbol index	search-tool-routing-doctrine	none	brew install universal-ctags
+autossh	core,process	cli	resilient SSH tunnels	ssh	-V	brew install autossh
+tcpdump	core,security	cli	packet capture	security-pen-testing	--version	macOS built-in
+mitmproxy	security,testing	cli	interactive HTTP proxy	security-pen-testing	--version	brew install mitmproxy
+bandit	security,testing	cli	Python security linter	security-audit	--version	pipx install bandit
+pip-audit	security,testing	cli	Python dependency audit	dependency-management	--version	pipx install pip-audit
+katana	security	cli	web crawler	infra-recon	none	brew install katana
+mas	apple	cli	App Store CLI	installing-xcode-on-new-mac	--version	brew install mas
+defaults	apple	cli	macOS preferences	apple-platform-permission-flows	none	macOS built-in
+spctl	apple,security	cli	Gatekeeper assessment	apple-signing-notarization	none	macOS built-in
+xattr	apple	cli	extended attributes	apple-signing-notarization	none	macOS built-in
+launchctl	apple,process	cli	launchd services	canonical-owner-runtime-state	none	macOS built-in
+log	apple,process	cli	unified log	diagnosing-bugs	none	macOS built-in
+pmset	apple,system	cli	power management	system-performance-remediation	none	macOS built-in
+caffeinate	apple,process	cli	prevent sleep	system-performance-remediation	none	macOS built-in
+osascript	apple	cli	AppleScript	apple-shortcuts-engineering	none	macOS built-in
+shortcuts	apple	cli	Shortcuts automation	apple-shortcuts-engineering	none	macOS built-in
+mdfind	apple,search	cli	Spotlight query	search-tool-routing-doctrine	none	macOS built-in
+qlmanage	apple,media	cli	Quick Look thumbnails	web-visual-qa	none	macOS built-in
+sips	apple,media	cli	image processing	image-editor	none	macOS built-in
+textutil	apple,docs	cli	text conversion	document-processing	none	macOS built-in
+hdiutil	apple,storage	cli	disk images	storage-health	none	macOS built-in
+system_profiler	apple,system	cli	hardware and software inventory	system-health	none	macOS built-in
+ioreg	apple,system	cli	I/O registry	system-health	none	macOS built-in
+pkgutil	apple,deploy	cli	package receipts	installer-workmanship	none	macOS built-in
+softwareupdate	apple,system	cli	OS updates	system-health	none	macOS built-in
+ffprobe	media	cli	media metadata	ffmpeg-analyse-video	-version	brew install ffmpeg
+sox	media	cli	audio processing	ffmpeg-audio-processing	--version	brew install sox
+cwebp	media	cli	WebP encoder	image-editor	-version	brew install webp
+avifenc	media	cli	AVIF encoder	image-editor	--version	brew install libavif
+gs	docs,media	cli	Ghostscript PDF and PostScript	ocr-and-documents	--version	brew install ghostscript
+ollama	agents,learning	cli	local LLM runtime	ollama-ops	--version	brew install ollama
+whisper	media,learning	cli	speech transcription	transcribing-audio-from-calls-and-meetings	--help	pipx install --python python3.12 openai-whisper
+say	apple,media	cli	speech synthesis	natural-sounding-narration-with-frankentts	none	macOS built-in
+cmake	build	cli	build generator	cross-platform-builds	--version	brew install cmake
+ninja	build	cli	fast build runner	cross-platform-builds	--version	brew install ninja
+act	core,testing	cli	local GitHub Actions	gh-actions	--version	brew install act
+7z	core,storage	cli	archive tool	repo-hygiene	i	brew install sevenzip
+ab	testing,perf	cli	ApacheBench load testing	performance-review	none	macOS built-in
+afconvert	apple,media	cli	audio conversion	ffmpeg-audio-processing	none	macOS built-in
+afinfo	apple,media	cli	audio metadata	ffmpeg-audio-processing	none	macOS built-in
+afplay	apple,media	cli	audio playback	ffmpeg-audio-processing	none	macOS built-in
+adig	core,security	cli	DNS query	dns-ssl-configuration	-h	brew install bind
+aea	apple,storage	cli	Apple Archive	storage-health	none	macOS built-in
+clangd	build	cli	C and C++ language server	codebase-archaeology	none	brew install llvm
+git-filter-repo	core	cli	git history rewrite	git-repo-janitor	--version	pipx install git-filter-repo
+git-lfs	core	cli	large file storage	github-repo-management	--version	brew install git-lfs
+go	build	cli	Go toolchain	cross-platform-builds	version	brew install go
+gofmt	build	cli	Go formatter	cross-platform-builds	none	brew install go
+golangci-lint	build,testing	cli	Go linter	code-review	--version	brew install golangci-lint
+llama-cli	learning,agents	cli	local LLM inference	llama-cpp	none	brew install llama.cpp
+llama-server	learning,agents	cli	local LLM inference server	llama-cpp	none	brew install llama.cpp
+llama-bench	learning,agents	cli	llama.cpp throughput benchmark	llama-cpp	none	brew install llama.cpp
+llama-quantize	learning,agents	cli	llama.cpp model quantization	llama-cpp	none	brew install llama.cpp
+llama-perplexity	learning,agents	cli	llama.cpp perplexity evaluation	llama-cpp	none	brew install llama.cpp
+llama-embedding	learning,agents	cli	llama.cpp embeddings	llama-cpp	none	brew install llama.cpp
+llama-gguf	learning,agents	cli	GGUF inspection	llama-cpp	none	brew install llama.cpp
+agent-browser	testing,web	cli	browser automation	browser-testing-with-ntm	--version	see skill dev-browser
+cargo-cache	build,storage	cli	Cargo cache management	rust-best-practices	--version	cargo install cargo-cache
+cargo-flamegraph	perf,profiling	cli	Rust flame graphs	profiling-software-performance	none	cargo install flamegraph
+cargo-fmt	build	cli	Rust formatter	rust-best-practices	--version	rustup component add rustfmt
+cargo-insta	testing	cli	snapshot testing	testing-golden-artifacts	--version	cargo install cargo-insta
+cargo-miri	testing,security	cli	Rust UB interpreter	rust-undefined-behavior-exorcist	none	rustup component add miri
+cargo-outdated	build	cli	dependency freshness	dependency-management	none	cargo install cargo-outdated
+cargo-sqlx	build,data	cli	SQLx migrations	sqlmodel-rust	none	cargo install sqlx-cli
+cargo-tarpaulin	testing	cli	Rust coverage	testing-conformance-harnesses	--version	cargo install cargo-tarpaulin
+cargo-udeps	build	cli	unused dependencies	dependency-management	none	cargo install cargo-udeps
+cargo-git-reaper	core	cli	git worktree and branch cleanup	git-repo-janitor	none	cargo install cargo-git-reaper
+cargo-lane-budget	build,conveyor	cli	RCH lane budget	rch	none	cargo install cargo-lane-budget
+clang	build	cli	C and C++ compiler	cross-platform-builds	--version	xcode-select --install
+clang++	build	cli	C++ compiler	cross-platform-builds	--version	xcode-select --install
+docker-compose	core,deploy	cli	Compose workloads	containerization	version	brew install docker-compose
+git-provenance	core,review	cli	git provenance checks	substrate-provenance-gate	none	see skill substrate-provenance-gate
+git-recovery	core	cli	git recovery	git-stash-janitor	none	see skill git-stash-janitor
+mcp-cf-access-shim	agents,network	cli	Cloudflare Access MCP shim	mcp-cf-access-shim	none	see skill mcp-cf-access-shim
+mcp-z3-prover	agents,reverse	cli	Z3 MCP prover	testing-fuzzing	none	see skill testing-fuzzing
+omp-deepseek	agents	cli	DeepSeek model profile	omp-kit-guide	none	see skill omp-kit-guide
+omp-glm	agents	cli	GLM model profile	omp-kit-guide	none	see skill omp-kit-guide
+omp-kimi	agents	cli	Kimi model profile	kimi-k3	none	see skill kimi-k3
+omp-idle-dispatch	agents,conveyor	cli	idle-seat dispatch	omp-kit-native	none	see skill omp-kit-native
+omp-skill-ledger-import	agents,learning	cli	skill ledger import	jsm	none	see skill jsm
+omp-trust	agents,security	cli	trust and provenance	security-posture	none	see skill security-posture
+swift-inspect	apple,build	cli	Swift runtime inspection	apple-platform-build-tools	none	xcode-select --install
+swiftc	apple,build	cli	Swift compiler	apple-platform-build-tools	--version	xcode-select --install
+xcode-select	apple,build	cli	Xcode toolchain selection	apple-platform-build-tools	--version	xcode-select --install
+networksetup	apple,network	cli	network service configuration	apple-platform-permission-flows	-help	macOS built-in
+ifconfig	apple,network	cli	interface configuration	ssh	none	macOS built-in
+scutil	apple,network	cli	SystemConfiguration state	apple-platform-permission-flows	none	macOS built-in
+dig	core,network	cli	DNS query	dns-ssl-configuration	-h	brew install bind
+arp	apple,network	cli	ARP table	network-security-isp	-a	macOS built-in
+brew	core,deploy	cli	Homebrew packages	installer-workmanship	--version	builtin Homebrew
+black	build,testing	cli	Python formatter	python-best-practices	--version	pipx install black
+cfs	agents,conveyor	cli	ClutterFreeSpaces project CLI	zeststream-onboarding	--help	see skill zeststream-onboarding
+clutterfreespaces	agents,conveyor	cli	ClutterFreeSpaces project CLI	zeststream-onboarding	--help	see skill zeststream-onboarding
+cloudflared	core,network	cli	Cloudflare tunnels	cloudflare-api	--version	brew install cloudflared
+pipx	core,build	cli	isolated Python apps	python-best-practices	--version	brew install pipx
+pnpm	build,testing	cli	Node package manager	typescript-best-practices	--version	brew install pnpm
+rustfmt	build,testing	cli	Rust formatter	rust-best-practices	--version	rustup component add rustfmt
+cargo-clippy	build,testing	cli	Rust linter	rust-best-practices	none	rustup component add clippy
+tailscale	core,network	cli	mesh VPN	ssh	none	brew install tailscale
+psql	data	cli	PostgreSQL client	supabase-postgres-best-practices	--version	brew install libpq
+redis-cli	data	cli	Redis client	alps-redis	--version	brew install redis
+qsv	data,reports	cli	CSV toolkit	csv-export-import	--version	brew install qsv
+scc	profiling,review	cli	code complexity and size	codebase-inspection	--version	brew install scc
+tokei	profiling,review	cli	code statistics	codebase-inspection	--version	brew install tokei
+protoc	build	cli	Protocol Buffers compiler	api-design-patterns	--version	brew install protobuf
+wasm-pack	build	cli	Rust to WebAssembly	optimizing-your-rust-projects-for-wasm-in-browsers-and-phones	--version	cargo install wasm-pack
+deno	build	cli	TypeScript runtime	typescript-best-practices	--version	brew install deno
+syft	security	cli	SBOM generation	compliance-automation	--version	brew install syft
+cosign	security	cli	artifact signing	apple-signing-notarization	--version	brew install cosign
+slsa-verifier	security	cli	SLSA provenance verification	compliance-automation	--version	go install github.com/slsa-framework/slsa-verifier/v2/cli/slsa-verifier@latest
+mmdc	docs,reports	cli	Mermaid rendering	technical-writing	--version	npm install -g @mermaid-js/mermaid-cli
+marp	docs,reports	cli	Markdown slides	technical-writing	--version	npm install -g @marp-team/marp-cli
+asciinema	docs,media	cli	terminal recording	technical-writing	--version	brew install asciinema
+vhs	docs,media	cli	terminal GIF recording	technical-writing	--version	brew install vhs
+agg	docs,media	cli	asciicast to GIF	technical-writing	--version	brew install agg
+ttyd	web	cli	terminal over HTTP	technical-writing	--version	brew install ttyd
+buf	build	cli	Protobuf tooling	api-design-patterns	--version	brew install bufbuild/buf/buf
+wasm-tools	build	cli	WebAssembly tooling	optimizing-your-rust-projects-for-wasm-in-browsers-and-phones	--version	cargo install wasm-tools
+wasmtime	build	cli	WebAssembly runtime	optimizing-your-rust-projects-for-wasm-in-browsers-and-phones	--version	brew install wasmtime
+zig	build	cli	C/C++ toolchain	cross-platform-builds	version	brew install zig
+mise	build	cli	toolchain manager	environment-configuration	--version	brew install mise
+glab	core	cli	GitLab CLI	gh-cli	--version	brew install glab
+git-cliff	release	cli	changelog generator	changelog-md-workmanship	--version	brew install git-cliff
+pgcli	data	cli	PostgreSQL REPL	database-operations	--version	pipx install pgcli
+gcc	build	cli	clang C compiler frontend	cross-platform-builds	none	xcode-select --install
+ld	build	cli	Mach-O linker	cross-platform-builds	none	xcode-select --install
+ar	build	cli	static archive tool	cross-platform-builds	none	xcode-select --install
+ranlib	build	cli	archive indexer	cross-platform-builds	none	xcode-select --install
+strip	build	cli	symbol stripping	apple-signing-notarization	none	xcode-select --install
+dsymutil	build	cli	debug symbol aggregation	apple-signing-notarization	none	xcode-select --install
+atos	build	cli	address to symbol	apple-signing-notarization	none	xcode-select --install
+install_name_tool	build	cli	Mach-O install names	apple-signing-notarization	none	xcode-select --install
+xxd	reverse,build	cli	hex dump	reverse-engineer-anything	none	xcode-select --install
+hexdump	reverse,build	cli	hex dump	reverse-engineer-anything	none	xcode-select --install
+stapler	apple,release	cli	notarization ticket stapler	apple-signing-notarization	none	xcode-select --install
+devicectl	apple,testing	cli	Apple device control	mobile-app-readiness	--version	xcode-select --install
+xctrace	apple,profiling	cli	Instruments trace CLI	apple-signing-notarization	none	xcode-select --install
+macos-ui	mcp,apple,testing	mcp	macOS UI automation	apple-ui-button-coverage-harness	manual	-
+mathlas	mcp,research	mcp	symbolic math	-	manual	-
+sympy-mcp	mcp,research	mcp	symbolic algebra	-	manual	-
+wolfram-alpha	mcp,research	mcp	symbolic computation	-	manual	-
+z3-prover	mcp,research	mcp	SMT solver	-	manual	-
+xcode-native	mcp,apple,build	mcp	native Xcode build	-	manual	-
+zesttube-obs	mcp,media	mcp	OBS control	zscast-ops	manual	-
+grok	mcp,agents	mcp	Grok model access	-	none	-
+ms	mcp,learning	mcp	memory search	-	manual	-
+franken-harvest	mcp,research	mcp	corpus harvesting	-	manual	-
+frankenterm	mcp,conveyor	mcp	terminal orchestration	ft	manual	-
+morph	mcp,review	mcp	code editing	-	manual	-
+infisical-v4	mcp,secrets	mcp	secret retrieval	infisical-secrets	manual	-
+ks	mcp,search	mcp	knowledge search	-	manual	-
+browsirai	mcp,web	mcp	browser automation	web-visual-qa	manual	-
+comfyui	mcp,media	mcp	image and video generation	comfyui	manual	-
+nc	network	cli	TCP and UDP client	network-security-isp	none	macOS built-in
+nslookup	network	cli	DNS lookup	dns-ssl-configuration	none	macOS built-in
+traceroute	network	cli	network path tracing	qos-monitoring	none	macOS built-in
+wget	network	cli	HTTP download	webapp-testing	--version	brew install wget
+ssh	network,agents	cli	remote shell	ssh	none	macOS built-in
+scp	network	cli	secure copy	ssh	none	macOS built-in
+netstat	network	cli	network sockets	network-security-isp	none	macOS built-in
+route	network	cli	routing table	network-security-isp	none	macOS built-in
+greadelf	reverse,build	cli	ELF inspection on macOS	reverse-engineer-anything	--version	brew install binutils && ln -sf "$(brew --prefix binutils)/bin/greadelf" "$HOME/.local/bin/greadelf"
+7zz	build,data	cli	7-Zip extractor	archive-operations	i	brew install sevenzip
+unzip	build,data	cli	ZIP extraction	archive-operations	none	macOS built-in
+zip	build,data	cli	ZIP creation	archive-operations	none	macOS built-in
+gzip	build,data	cli	gzip compression	archive-operations	none	macOS built-in
+bzip2	build,data	cli	bzip2 compression	archive-operations	none	macOS built-in
+ansible-playbook	deploy,cloud	cli	Ansible playbook runner	deployment-strategy	--version	brew install ansible
+ansible-galaxy	deploy,cloud	cli	Ansible role installer	deployment-strategy	--version	brew install ansible
+ansible-lint	deploy,review	cli	Ansible lint	deployment-strategy	--version	brew install ansible-lint
+ansible-vault	deploy,secrets	cli	Ansible vault	secrets-management	--version	brew install ansible
+supabase	cloud,deploy	cli	Supabase local stack	supabase	--version	brew install supabase/tap/supabase
+helm	deploy,cloud	cli	Kubernetes packages	deployment-strategy	version	brew install helm
+terraform	deploy,cloud	cli	infrastructure as code	deployment-strategy	version	brew install terraform
+tofu	deploy,cloud	cli	OpenTofu	deployment-strategy	version	brew install opentofu
+flyctl	deploy,cloud	cli	Fly.io platform	-	version	brew install flyctl
+az	cloud,deploy	cli	Azure CLI	azure-apps	--version	brew install azure-cli
+doctl	cloud,deploy	cli	DigitalOcean CLI	-	version	brew install doctl
+hcloud	cloud,deploy	cli	Hetzner CLI	-	version	brew install hcloud
+k9s	cloud,deploy	cli	Kubernetes TUI	-	version	brew install k9s
+kind	cloud,deploy	cli	local Kubernetes	-	version	brew install kind
+minikube	cloud,deploy	cli	local Kubernetes	-	version	brew install minikube
+tflint	deploy,review	cli	Terraform lint	-	--version	brew install tflint
+checkov	security,deploy	cli	IaC scanner	compliance-automation	--version	pipx install checkov
+kubeconform	deploy,review	cli	Kubernetes schema check	-	-v	brew install kubeconform
+kustomize	deploy,cloud	cli	Kubernetes customization	-	version	brew install kustomize
+helmfile	deploy,cloud	cli	Helmfile	-	--version	brew install helmfile
+argocd	deploy,cloud	cli	GitOps delivery	-	version	brew install argocd
+podman	cloud,deploy	cli	containers	containerization	--version	brew install podman
+colima	cloud,deploy	cli	containers on macOS	containerization	version	brew install colima
+aider	agents,review	cli	AI pair programming	-	--version	pipx install aider-chat
+qwen	agents	cli	Qwen coding CLI	-	--version	npm install -g @qwen-code/qwen-code
+vllm	agents	cli	LLM serving	serving-llms-vllm	--version	pipx install vllm
+sglang	agents	cli	LLM serving	serving-llms-vllm	--version	pipx install sglang
+lmstudio	agents	cli	local model UI	-	--version	brew install --cask lm-studio
+llamafile	agents	cli	single-file LLM	-	--version	brew install llamafile
+jan	agents	cli	local model UI	-	--version	brew install --cask jan
+gpt4all	agents	cli	local model UI	-	--version	brew install --cask gpt4all
+comfy-cli	media	cli	ComfyUI manager	comfyui	--version	pipx install comfy-cli
+invokeai	media	cli	image generation	-	--version	pipx install invokeai
+grok-cli	agents	cli	xAI coding CLI	-	--version	ln -sf "$HOME/.grok/bin/grok" "$HOME/.local/bin/grok-cli"
+flywheel-daemon	learning,conveyor	cli	flywheel service daemon	flywheel	none	see skill omp-kit-guide
+flywheel-loop	learning,conveyor	cli	flywheel loop compatibility shim	flywheel	none	see skill omp-kit-guide
+flywheel-actions-gate	learning,conveyor	cli	flywheel actions gate	flywheel	none	see skill omp-kit-guide
+flywheel-cleanup-scratch	learning,conveyor	cli	flywheel scratch cleanup	flywheel	none	see skill omp-kit-guide
+flywheel-doctrine-sync	learning,conveyor	cli	flywheel doctrine sync	flywheel	none	see skill omp-kit-guide
+flywheel-watchers	learning,conveyor	cli	flywheel watcher control	flywheel	none	see skill omp-kit-guide

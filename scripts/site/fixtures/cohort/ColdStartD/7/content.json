@@ -1,0 +1,128 @@
+{
+  "site": {
+    "title": "Bridge Street Dental \u00b7 New Patients",
+    "description": "Three dentists, a 40-minute new-patient exam, and emergency slots held until 16:00 each day.",
+    "spec": "v1",
+    "lang": "en",
+    "mast": "Bridge Street Dental"
+  },
+  "sections": [
+    {
+      "archetype": "hero",
+      "kicker": "Dental clinic \u00b7 New patients",
+      "headline": {
+        "text": "Emergency slots open to new patients at 16:00. Everything else starts with a 40-minute exam.",
+        "accent": "open to new patients at 16:00"
+      },
+      "caption": "The transcript below is the booking check the front desk runs before offering a new patient an emergency slot.",
+      "ctas": [
+        {
+          "label": "Register as a patient",
+          "href": "#register",
+          "primary": true
+        },
+        {
+          "label": "Appointment lengths",
+          "href": "#lengths"
+        }
+      ],
+      "instrument": {
+        "id": "console",
+        "data": {
+          "aria": "Booking check transcript for a new patient asking for an emergency slot",
+          "lines": [
+            {
+              "kind": "in",
+              "text": "booking check --new-patient --emergency",
+              "exit": 0
+            },
+            {
+              "kind": "out",
+              "text": "emergency slots released to new patients at 16:00"
+            },
+            {
+              "kind": "out",
+              "text": "dentists on the rota: 3",
+              "exit": 1
+            },
+            {
+              "kind": "out",
+              "text": "new-patient exam: 40 minutes"
+            },
+            {
+              "kind": "out",
+              "text": "emergency slots: held until 16:00"
+            },
+            {
+              "kind": "note",
+              "text": "held slots are released to new patients at 16:00 each day"
+            }
+          ]
+        }
+      },
+      "id": "top"
+    },
+    {
+      "archetype": "opener",
+      "eyebrow": "Section 01",
+      "h2": "Who the clinic takes, and how fast",
+      "lede": "Three dentists run the list. A new-patient exam is booked for 40 minutes, and emergency slots are held until 16:00 each day.",
+      "receipt": {
+        "href": "#top",
+        "label": "The booking check"
+      },
+      "id": "who"
+    },
+    {
+      "archetype": "claim",
+      "kicker": "Claim",
+      "h3": "Emergency slots are released to new patients at 16:00",
+      "body": "Emergency slots are held until 16:00 each day, then released to new patients. A new-patient exam is booked for 40 minutes with one of the three dentists.",
+      "receipt": {
+        "href": "#top",
+        "label": "The booking check"
+      },
+      "id": "claim"
+    },
+    {
+      "archetype": "compare",
+      "h2": "Appointment lengths by type",
+      "caption": "The published rule for each appointment type.",
+      "columns": [
+        "Appointment",
+        "What the clinic publishes"
+      ],
+      "rows": [
+        [
+          "New-patient exam",
+          "40 minutes with one of three dentists"
+        ],
+        [
+          "Emergency slot",
+          "Held until 16:00 and released to new patients at 16:00"
+        ]
+      ],
+      "receipt": {
+        "href": "#top",
+        "label": "The booking check"
+      },
+      "id": "lengths"
+    },
+    {
+      "archetype": "close",
+      "h2": "Register as a patient",
+      "ask": "Book a 40-minute new-patient exam, or ask the desk for an emergency slot once it is released at 16:00.",
+      "exit_links": [
+        {
+          "label": "Back to the booking check",
+          "href": "#top"
+        },
+        {
+          "label": "Appointment lengths",
+          "href": "#lengths"
+        }
+      ],
+      "id": "register"
+    }
+  ]
+}

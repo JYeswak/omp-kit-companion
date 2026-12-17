@@ -34,6 +34,16 @@ test("VERIFYBIND1: an export whose commit names another bead is refused before r
 	expect(res.replays).toEqual([]);
 	expect(res.acts).toEqual([]);
 	expect(res.log).toContain("kit-2");
+	// VERIFYCLOSEPATH1 (ompkit-bn21u): the refusal names both next actions, because a verification-only bead has no
+	// commit to point at and "verify the commit that lands it" is otherwise a dead end.
+	expect(res.log).toContain("Next action, one of two");
+	// VERIFYCLOSEPATH2: the printed route must run as printed - the tick step comes first (preflight refuses an
+	// unticked box) and br close carries the transition comment preflight requires.
+	expect(res.log).toContain("br update kit-1 --actor Peer --json --check-acceptance <the box numbers>");
+	expect(res.log).toContain("omp-kit preflight close kit-1 --actor Peer --json");
+	expect(res.log).toContain("br close kit-1 --actor Peer --json --reason");
+	expect(res.log).toContain("--transition-comment");
+	expect(res.log).toContain("not a waiver of verification");
 });
 
 test("VERIFYBIND1 control: an export whose Bead trailer names this bead replays and passes", async () => {

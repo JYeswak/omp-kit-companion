@@ -29,7 +29,11 @@
 #                 is derived from a fresh clone of hosted main, reproduced independently at the published
 #                 source, and landed with `omp-kit land --exact-parent` (NEXTVERAUTO1); it is reported separately.
 #
-# Usage: scripts/release-local.sh [--version X.Y.Z | --next] [--source SHA] [--dry-run] [--install | --no-install [--wake-installer]] [--hotfix-decision J-YYYY-MM-DD-NN] [--emergency-cut] [--caller-commit-next-version]
+# Usage: scripts/release-local.sh [--version X.Y.Z | --next] [--source SHA] [--dry-run] [--install | --no-install [--wake-installer]] [--hotfix-decision J-YYYY-MM-DD-NN] [--emergency-cut] [--caller-commit-next-version] [--prepare-only --handoff DIR] [--handoff DIR]
+# RELEASEPREP1: --prepare-only stages the unsigned packages, release notes and both rule proofs into an owned private
+# handoff directory while hosted CI and the main-role suite are still running, then exits BEFORE sign/tag/draft/install
+# and never unlocks the keychain. A normal run given --handoff rechecks CI and the main-role PASS, then consumes those
+# exact bytes only when every identity and digest still matches; anything changed or unreadable falls back to the cold build.
 # --wake-installer requests an existing configured kit-update wake after verified publication. The updater still owns install and its timer is the fallback.
 # Resume only the next-version advance of a published release: --advance-only --fresh-main --version X.Y.Z
 # Resume a release stranded after its draft (tag and draft exist, attest failed):
@@ -117,6 +121,11 @@ say() { echo "== $*"; }
 
 DRY_RUN=0
 ADVANCE_ONLY=0
+PREPARE_ONLY=0
+HANDOFF_DIR=''
+CI_STATE=green
+VERDICT_STATE=pass
+USED_HANDOFF=0
 FRESH_MAIN=0
 RESUME_FROM_DRAFT=0
 RESUME_FROM_TAG=0
@@ -141,6 +150,8 @@ while [ "$#" -gt 0 ]; do
 		--resume-from-draft) RESUME_FROM_DRAFT=1; shift ;;
 		--caller-commit-next-version) CALLER_COMMIT_NEXT_VERSION=1; shift ;;
 		--emergency-cut) EMERGENCY=1; shift ;;
+		--prepare-only) PREPARE_ONLY=1; shift ;;
+		--handoff) HANDOFF_DIR="${2:-}"; shift 2 ;;
 		--version) VERSION="${2:-}"; shift 2 ;;
 		--hotfix-decision)
 			sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" hotfix_decision "${2:-}" || exit 2
@@ -158,7 +169,7 @@ done
 [ -z "$SOURCE" ] || [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]] || { echo "release-local: --source must be a full commit SHA" >&2; exit 2; }
 [ "$NEXT" = 0 ] || [ -z "$VERSION" ] || { echo "release-local: use --next or --version, not both" >&2; exit 2; }
 [ "$NEXT" = 0 ] || [ -z "$SOURCE" ] || { echo "release-local: do not combine --next with --source" >&2; exit 2; }
-if [ "$WAKE_INSTALLER" = 1 ] && { [ "$INSTALL" != 0 ] || [ "$DRY_RUN" = 1 ] || [ "$ADVANCE_ONLY" = 1 ] || [ "$CALLER_COMMIT_NEXT_VERSION" = 1 ]; }; then
+if [ "$WAKE_INSTALLER" = 1 ] && { [ "$INSTALL" != 0 ] || [ "$DRY_RUN" = 1 ] || [ "$ADVANCE_ONLY" = 1 ] || [ "$CALLER_COMMIT_NEXT_VERSION" = 1 ] || [ "$PREPARE_ONLY" = 1 ]; }; then
 	echo "release-local: --wake-installer requires --no-install on an actual publishing run" >&2
 	exit 2
 fi
@@ -167,6 +178,14 @@ if [ "$ADVANCE_ONLY" = 1 ]; then
 		{ echo "release-local: use release-local --advance-only --version X.Y.Z without --next, --source or --dry-run" >&2; exit 2; }
 	[ -z "$HOTFIX_DECISION" ] || { echo "release-local: --hotfix-decision applies to publishing, not --advance-only" >&2; exit 2; }
 	[ "$EMERGENCY" = 0 ] || { echo "release-local: --emergency-cut applies to publishing, not --advance-only" >&2; exit 2; }
+fi
+if [ "$PREPARE_ONLY" = 1 ]; then
+	{ [ "$ADVANCE_ONLY" = 0 ] && [ "$RESUME_FROM_DRAFT" = 0 ] && [ "$CALLER_COMMIT_NEXT_VERSION" = 0 ] && [ "$DRY_RUN" = 0 ] && [ -n "$HANDOFF_DIR" ]; } ||
+		{ echo "release-local: --prepare-only needs --handoff DIR and cannot combine with --advance-only, --resume-from-draft, --caller-commit-next-version or --dry-run" >&2; exit 2; }
+	# Preparing an unsigned handoff must not reconcile an unrelated installed release.
+	INSTALL=0
+elif [ -n "$HANDOFF_DIR" ] && [ "$ADVANCE_ONLY" = 1 ]; then
+	echo "release-local: --handoff applies to a publishing or --prepare-only run, not --advance-only" >&2; exit 2
 fi
 [ "$EMERGENCY" = 0 ] || { [ -n "$VERSION" ] && [ "$NEXT" = 0 ] && [ "$DRY_RUN" = 0 ]; } ||
 	{ echo "release-local: --emergency-cut needs the exact --version its permit names, never --next or --dry-run" >&2; exit 2; }
@@ -212,6 +231,59 @@ bounded() {
 	wait "$CHILD" || rc=$?
 	CHILD=''
 	return "$rc"
+}
+# The previous installed release supplies the oracle, not the candidate.
+# Read only config files from archives already verified against their index.
+check_packaged_config() {
+	local archive=$1
+	bounded 120 python3 -I -B -c '
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+prefix, work, archive = map(Path, sys.argv[1:])
+kit = (prefix / "bin" / "omp-kit").resolve(strict=True)
+release = kit.parents[1]
+if kit.parent.name != "bin" or release.parent != (prefix / "releases").resolve():
+    sys.exit("installed omp-kit does not resolve to a release directory")
+checker = release / "checkers" / "check-shipped-config.sh"
+with tempfile.TemporaryDirectory(prefix="packaged-config-", dir=work) as directory:
+    root = Path(directory)
+    seen = set()
+    with tarfile.open(archive, "r|gz") as members:
+        for member in members:
+            parts = member.name.split("/")
+            if parts[0] != "config" or member.isdir():
+                continue
+            if not member.isreg() or len(parts) < 2 or any(
+                not p or p in (".", "..") or any(c.isspace() for c in p) for p in parts
+            ) or member.name in seen:
+                sys.exit(f"unsafe packaged configuration member: {member.name!r}")
+            seen.add(member.name)
+            target = root.joinpath(*parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with members.extractfile(member) as src, target.open("xb") as dest:
+                shutil.copyfileobj(src, dest)
+    sys.exit(subprocess.run(["/bin/sh", checker], cwd=root).returncode)
+' "$INSTALL_PREFIX" "$WORK" "$archive" ||
+		die "packaged configuration refused for ${archive##*/}"
+}
+verify_draft_assets() {
+	local dir=$1 platform
+	(cd "$dir" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "draft SHA256SUMS check failed: the draft is not the signed bytes; retry: $resume"
+	[ "$(jq -er --arg v "$VERSION" 'select(.schema_version == 1 and .version == $v and .source_tag == ("v" + $v)) | .version' "$dir/release-index.json")" = "$VERSION" ] ||
+		die "draft release-index.json does not state $VERSION; retry: $resume"
+	for platform in "${SHIP[@]}"; do
+		bounded 120 python3 "$SRC/installer/install.py" inspect "$dir/release-index.json" "$VERSION" "$platform" >/dev/null ||
+			die "draft index refuses $platform; retry: $resume"
+		bounded 120 python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$dir/release-index.json" \
+			--platform "$platform" --archive-dir "$dir" >/dev/null ||
+			die "draft $platform archive differs from the draft index; retry: $resume"
+		check_packaged_config "$dir/omp-kit-v$VERSION-$platform.tar.gz"
+	done
 }
 # Bash's job table also covers a signal between launch and recording $!. Only
 # this batch creates background jobs while PACKAGE_PENDING is set.
@@ -328,7 +400,7 @@ release_commit_preflight() {
 # root: chief/** (tick, fleet-guard, watchdog), model-evidence/<name>.jsonl and native-tool-attempts.json. The installed
 # updater's postcheck is the PREVIOUS version's, so the in-product exemption (operator-snapshot.ts) only helps the install
 # after next; this class carries the cut until then. Chief path segments never start with a dot, so no `..` can match.
-RELREMEDY_LIVE_WRITER='^(gate-events\.jsonl(\.1)?|inbox-wake/[A-Za-z0-9._-]+\.json|diagnostics/handler-[0-9a-f]{32}\.json|native-tool-attempts\.json|model-evidence/[A-Za-z0-9][A-Za-z0-9._-]*\.jsonl|chief/([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*)$'
+RELREMEDY_LIVE_WRITER='^(gate-events\.jsonl(\.1)?|inbox-wake/[A-Za-z0-9._-]+\.json|diagnostics/handler-[0-9a-f]{32}\.json|native-tool-attempts\.json|model-evidence/[A-Za-z0-9][A-Za-z0-9._-]*\.jsonl|chief/([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*|scratch-roots/[0-9a-f]{64})$'
 # jq prelude: $root is the absolute kit state root, $home expands the updater's ~/ display form.
 # shellcheck disable=SC2016 # jq variables, not shell expansions
 RELREMEDY_JQ='
@@ -557,6 +629,75 @@ require_main_verdict() {
 	substep ''
 }
 
+# RELEASEPREP1: one owned private exact-stage handoff. Prepare writes unsigned packages, release notes and both rule
+# proofs beside their identity digests while CI and the main-role suite are still pending; the normal cutter consumes
+# those bytes only after its own CI and verdict gates pass again, and only when every identity and digest still matches.
+HANDOFF_REFUSAL=''
+handoff_sha() { shasum -a 256 "$1" | awk '{print $1}'; }
+handoff_check() {
+	local dir=$1 ident="$1/identity.json" name want got filename
+	for name in release-notes.md rule-gate.json rule-selftest.stdout release-index.json; do
+		want="$(jq -er --arg n "$name" '.files[$n]' "$ident" 2>/dev/null)" || { HANDOFF_REFUSAL="identity lacks a digest for $name"; return 1; }
+		[ -f "$dir/$name" ] || { HANDOFF_REFUSAL="$name is absent"; return 1; }
+		got="$(handoff_sha "$dir/$name")"
+		[ "$got" = "$want" ] || { HANDOFF_REFUSAL="$name digest differs"; return 1; }
+	done
+	[ "$(jq -er '.schema_version' "$ident" 2>/dev/null)" = 1 ] || { HANDOFF_REFUSAL="unknown identity schema"; return 1; }
+	[ "$(jq -er '.source_sha' "$ident")" = "$SOURCE" ] || { HANDOFF_REFUSAL="source sha changed"; return 1; }
+	[ "$(jq -er '.source_tree' "$ident")" = "$source_tree" ] || { HANDOFF_REFUSAL="source tree changed"; return 1; }
+	[ "$(jq -er '.version' "$ident")" = "$VERSION" ] || { HANDOFF_REFUSAL="version changed"; return 1; }
+	[ "$(jq -er '.base_tag' "$ident")" = "$BASE_TAG" ] || { HANDOFF_REFUSAL="base tag changed"; return 1; }
+	[ "$(jq -er '.rule_gate_status' "$ident")" = PASS ] || { HANDOFF_REFUSAL="rule gate is not PASS"; return 1; }
+	[ "$(jq -er '.status' "$dir/rule-gate.json" 2>/dev/null)" = PASS ] || { HANDOFF_REFUSAL="staged rule gate is not PASS"; return 1; }
+	for platform in "${SHIP[@]}"; do
+		filename="$(jq -er --arg p "$platform" '.packages[$p].filename' "$ident" 2>/dev/null)" || { HANDOFF_REFUSAL="$platform package is not named"; return 1; }
+		[ "$filename" = "omp-kit-v$VERSION-$platform.tar.gz" ] || { HANDOFF_REFUSAL="$platform package name differs"; return 1; }
+		[ -f "$dir/$filename" ] || { HANDOFF_REFUSAL="$platform package is absent"; return 1; }
+		want="$(jq -er --arg p "$platform" '.packages[$p].sha256' "$ident")"
+		got="$(handoff_sha "$dir/$filename")"
+		[ "$got" = "$want" ] || { HANDOFF_REFUSAL="$platform package digest differs"; return 1; }
+	done
+	return 0
+}
+handoff_materialize() {
+	mkdir -p "$WORK/unsigned"
+	cp "$HANDOFF_DIR/release-index.json" "$WORK/unsigned/release-index.json"
+	cp "$HANDOFF_DIR/release-notes.md" "$WORK/release-notes.md"
+	cp "$HANDOFF_DIR/rule-gate.json" "$WORK/rule-gate.json"
+	cp "$HANDOFF_DIR/rule-selftest.stdout" "$WORK/rule-selftest.stdout"
+	for platform in "${SHIP[@]}"; do
+		mkdir -p "$WORK/build/$platform"
+		filename="omp-kit-v$VERSION-$platform.tar.gz"
+		cp "$HANDOFF_DIR/$filename" "$WORK/build/$platform/$filename"
+	done
+}
+handoff_write() {
+	mkdir -p "$HANDOFF_DIR" || die "cannot create the handoff directory $HANDOFF_DIR"
+	cp "$WORK/release-notes.md" "$HANDOFF_DIR/release-notes.md" || die "cannot copy release-notes.md into the handoff"
+	cp "$WORK/rule-gate.json" "$HANDOFF_DIR/rule-gate.json" || die "cannot copy rule-gate.json into the handoff"
+	cp "$WORK/rule-selftest.stdout" "$HANDOFF_DIR/rule-selftest.stdout" || die "cannot copy rule-selftest.stdout into the handoff"
+	cp "$WORK/unsigned/release-index.json" "$HANDOFF_DIR/release-index.json" || die "cannot copy release-index.json into the handoff"
+	for platform in "${SHIP[@]}"; do
+		cp "$WORK/build/$platform/omp-kit-v$VERSION-$platform.tar.gz" "$HANDOFF_DIR/" || die "cannot stage the $platform package"
+	done
+	python3 - "$HANDOFF_DIR" "$SOURCE" "$source_tree" "$VERSION" "$BASE_TAG" "$CI_STATE" "$VERDICT_STATE" "${SHIP[@]}" <<'PY'
+import hashlib, json, os, sys
+from pathlib import Path
+handoff = Path(sys.argv[1])
+source, tree, version, base, ci_state, verdict_state = sys.argv[2:8]
+platforms = sys.argv[8:]
+def digest(name):
+    return hashlib.sha256((handoff / name).read_bytes()).hexdigest()
+doc = {"schema_version": 1, "source_sha": source, "source_tree": tree, "version": version,
+       "base_tag": base, "ci_state": ci_state, "verdict_state": verdict_state,
+       "rule_gate_status": json.loads((handoff / "rule-gate.json").read_text())["status"],
+       "files": {n: digest(n) for n in ("release-notes.md", "rule-gate.json", "rule-selftest.stdout", "release-index.json")},
+       "packages": {p: {"filename": "omp-kit-v%s-%s.tar.gz" % (version, p),
+                        "sha256": digest("omp-kit-v%s-%s.tar.gz" % (version, p))} for p in platforms}}
+(handoff / "identity.json").write_text(json.dumps(doc, sort_keys=True, indent=2) + "\n")
+PY
+}
+
 # Shared with the normal post-push readback. Recovery checks before rebuilding
 # and again immediately before creating a draft, so a moved tag never gets assets.
 verify_release_tag() {
@@ -564,6 +705,79 @@ verify_release_tag() {
 	{ [ "$(jq -r .object.type "$WORK/tag.json")" = commit ] && [ "$(jq -r .object.sha "$WORK/tag.json")" = "$SOURCE" ]; } ||
 		die "remote v$VERSION does not name $SOURCE"
 }
+
+# ------------------------------------------------------------------------------------ DRAFTRESUME1 (ompkit-00wac) helpers
+# DRAFTRESUME1: the signed bytes a draft is built from must outlive the run that made them, so an interrupted
+# upload is completed by uploading only the missing assets instead of rebuilding. v0.2.200 stranded as a
+# two-asset draft (release-index.json + SHA256SUMS only) with no local bytes anywhere, precisely because the
+# single create call carrying every asset either fully succeeded or left a partial draft nobody could finish.
+# The checkpoint below is written BEFORE the draft exists, and the resume plan uploads per asset.
+release_checkpoint_dir() {
+	printf '%s/omp-kit-release-checkpoint/v%s-%s\n' "${XDG_STATE_HOME:-${HOME:-}/.local/state}/omp-kit" "$VERSION" "$SOURCE"
+}
+release_checkpoint_write() {
+	local dir; dir="$(release_checkpoint_dir)" || return 1
+	mkdir -p "$dir" || return 1
+	cp "$DIST"/* "$dir/" || return 1
+	printf '%s\n' "$SOURCE" >"$dir/.source" || return 1
+	printf '%s\n' "$dir"
+}
+# DRAFTRESUME1 stale-source refusal: printed and refused when a resumed draft's source is no longer the tip of
+# origin/main. The resume path runs before the candidate scan and skips the verdict, hosted-CI and
+# product-bead-floor checks, so a draft whose source has moved would publish bytes that predate every commit
+# landed since, with no re-qualification at all. Measured 2026-12-14 on v0.2.200: its tag named 4abfae9159
+# while origin/main was ff5cfe2e, and `autocut.sh plan` returned "planned: resume draft v0.2.200, kept by an
+# earlier run with its tag on origin/main". Only that draft being incomplete stopped the publish. Returns 0 when
+# the source is still the tip; otherwise prints the refusal and returns 1.
+draft_source_check() {
+	[ "$1" = "$2" ] && return 0
+	printf 'STALE_DRAFT_SOURCE: draft v%s was cut from %s, but origin/main is now %s; resuming it would publish bytes that predate every commit landed since, and the resume path skips the verdict, hosted-CI and product-bead-floor checks. Cut a new version instead of resuming this draft.\n' \
+		"$VERSION" "$1" "$2"
+	return 1
+}
+
+# PLAN <draft.json> <checkpoint-dir>: one line per expected asset naming the action, or a named refusal.
+#   skip <name>    the draft already holds these exact bytes (digest matches the checkpoint)
+#   upload <name>  the draft does not hold it and the checkpoint does
+# Refuses when a draft asset disagrees with the checkpoint (stale bytes must never be completed over), when a
+# name is ambiguous, and when an asset is in neither - that last one is the v0.2.200 shape: nothing to upload
+# from, which is a rebuild and never a resume.
+draft_resume_plan() {
+	python3 - "$1" "$2" "$VERSION" <<'PY'
+import hashlib, json, os, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+checkpoint, version = sys.argv[2], sys.argv[3]
+if doc.get("tagName") != "v" + version or doc.get("isDraft") is not True:
+    raise SystemExit("draft tag or state differs")
+names = ["SHA256SUMS", "release-index.json"] + [
+    f"omp-kit-v{version}-{p}.tar.gz" for p in ("darwin-arm64-none", "linux-arm64-gnu", "linux-x64-gnu")]
+by_name = {}
+for asset in doc.get("assets", []):
+    by_name.setdefault(asset.get("name"), []).append(asset.get("digest", ""))
+for name in names:
+    present = by_name.get(name, [])
+    if len(present) > 1:
+        raise SystemExit(f"AMBIGUOUS {name}: {len(present)} draft assets share this name")
+    local = os.path.join(checkpoint, name)
+    have_local = os.path.isfile(local)
+    if not present:
+        # Nothing in the draft and nothing to upload from: this is the v0.2.200 shape, and a rebuild is the only
+        # honest answer. Never silently reported as a skip.
+        if not have_local:
+            raise SystemExit(f"CHECKPOINT_MISSING {name}: no local bytes to upload; this draft needs a rebuild, not a resume")
+        print(f"upload {name}")
+        continue
+    # Present in the draft. When the checkpoint holds the bytes we compare, so stale bytes can never be completed
+    # over; when it does not, the download-and-verify stage that follows still proves the draft self-consistent,
+    # so a complete draft stays resumable without a checkpoint (the pre-DRAFTRESUME1 behaviour).
+    if have_local:
+        want = "sha256:" + hashlib.sha256(open(local, "rb").read()).hexdigest()
+        if present[0] != want:
+            raise SystemExit(f"DIGEST_MISMATCH {name}: draft has {present[0] or 'no digest'}, checkpoint has {want}")
+    print(f"skip {name}")
+PY
+}
+# ------------------------------------------------------------------------------------ end DRAFTRESUME1 helpers
 
 # ---------------------------------------------------------------------------------------------- 1. preflight
 # Advance-only bypasses all prepare/build/sign/publish/verify/install stages.
@@ -645,21 +859,46 @@ else
 fi
 if [ "${RESUME_FROM_TAG:-0}" = 1 ]; then
 	verify_release_tag
+	# DRAFTRESUME1: adopting an existing tag means publishing that tag's source. If origin/main has moved past
+	# it, this flow publishes artifacts that predate every commit landed since, while running the availability,
+	# CI and product-bead checks against a tree that is no longer the tip - and it is the flow a
+	# `--resume-from-draft --source <sha>` run actually takes (release-local.sh:176-181 converts it to
+	# RESUME_FROM_TAG=1), so a check placed only in the resume block never runs here. Measured on v0.2.200: its
+	# tag names 4abfae9159 while origin/main was ff5cfe2e. Refuse before any remote write.
+	bounded 120 git -C "$ROOT" fetch --quiet origin main ||
+		die "cannot fetch origin/main to check the adopted tag's source; retry: release-local --resume-from-tag --version $VERSION --source $SOURCE"
+	main_tip="$(bounded 60 git -C "$ROOT" rev-parse origin/main)" ||
+		die "cannot resolve origin/main to check the adopted tag's source; retry: release-local --resume-from-tag --version $VERSION --source $SOURCE"
+	adopted_refusal="$(draft_source_check "$SOURCE" "$main_tip")" ||
+		die "$adopted_refusal"
 else
 	if grep -q "refs/tags/v$VERSION\$" <<<"$remote_tags"; then die "tag v$VERSION already exists on origin; never re-tag a version"; fi
 fi
 bounded 120 gh api --paginate --slurp "repos/$REPO/releases?per_page=100" >"$WORK/releases.json" || die "listing releases failed"
 cadence="$(bounded 30 sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" cadence "${HOTFIX_DECISION:-}" "$WORK/releases.json")" || die "$cadence"
 [ -z "$cadence" ] || say "$cadence"
-BASE_TAG="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" releases "$VERSION" "$WORK/releases.json")" ||
+BASE_TAG="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" releases "$VERSION" "$WORK/releases.json" "$SOURCE" "${RESUME_FROM_TAG:-0}")" ||
 	die "release availability preflight failed"
 EMERGENCY_REPO=''
 [ "${EMERGENCY:-0}" = 0 ] || EMERGENCY_REPO=$REPO
 bounded 120 sh "$ROOT/scripts/release-preflight.sh" product_beads "$ROOT" "$BASE_TAG" "$SOURCE" "$EMERGENCY_REPO" ||
 	die "not enough landed product beads for a new release"
 SOURCE="$(git -C "$ROOT" rev-parse "$SOURCE^{commit}")" || die "cannot resolve release source"
-bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" ||
-	die "CI_NOT_GREEN: the release requires successful CI on $SOURCE"
+if [ "$PREPARE_ONLY" = 1 ]; then
+	ci_out=''
+	if ci_out="$(bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" 2>&1)"; then
+		CI_STATE=green
+	else
+		case "$ci_out" in
+			*status=queued*|*status=in_progress*|*status=waiting*|*status=pending*|*status=requested*)
+				CI_STATE=pending; say "prepare-only: hosted CI on $SOURCE is pending ($ci_out)" ;;
+			*) die "CI_NOT_GREEN: the release requires successful CI on $SOURCE ($ci_out)" ;;
+		esac
+	fi
+else
+	bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" ||
+		die "CI_NOT_GREEN: the release requires successful CI on $SOURCE"
+fi
 sh "$ROOT/scripts/release-preflight.sh" version "$ROOT" "$SOURCE" "$VERSION" "$ROOT" ||
 	die "package.json version does not match v$VERSION at $SOURCE"
 MODE="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" signing "$ROOT" "$SOURCE" "$VERSION" "$ROOT" "$DRY_RUN")" ||
@@ -678,7 +917,13 @@ substep ''
 bounded 30 sh "$ROOT/scripts/release-preflight.sh" export "$SRC" "$SOURCE" ||
 	die "source export preflight failed"
 source_tree="$(git -C "$ROOT" rev-parse "$SOURCE^{tree}")" || die "cannot resolve exact source tree"
-require_main_verdict "$source_tree"
+if [ "$PREPARE_ONLY" = 1 ]; then
+	# A preparation never locks the keychain or signs, so it may start while the main-role suite is still running.
+	verdict_probe="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" verdict "$ROOT" "$source_tree" "$SRC" 2>/dev/null || true)"
+	if [ "$verdict_probe" = PASS ]; then VERDICT_STATE=pass; say "prepare-only: main-role verdict $source_tree is PASS"; else VERDICT_STATE=pending; say "prepare-only: main-role verdict $source_tree is pending ($verdict_probe); the cutter rechecks it before sign"; fi
+else
+	require_main_verdict "$source_tree"
+fi
 substep source.spawn-smoke
 bounded 180 bun "$SRC/scripts/spawn-smoke.ts" || die "fresh non-kit native build spawn smoke failed"
 substep ''
@@ -689,6 +934,9 @@ bounded 30 bun run --no-env-file --config=/dev/null "$ROOT/src/cli.ts" \
 	disk-admit --bytes "$((1073741824 * ${#SHIP[@]}))" --path "$WORK" || die "disk admission refused for unsigned packages"
 substep ''
 substep verdict.signing-preflight
+if [ "${PREPARE_ONLY:-0}" = 1 ]; then
+	say "prepare-only: skipping the signing preflight and the keychain; a stage never unlocks the signing keychain"
+else
 
 [ -f "$KEYCHAIN" ] || die "signing keychain $KEYCHAIN not found"
 # The password is read in-process by devid_release.py and never reaches argv, stdout or a log.
@@ -719,9 +967,20 @@ bounded 120 xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" --keyc
 	die "notarytool history failed for keychain profile '$NOTARY_PROFILE'"
 say "identity $SHA1 ($AUTHORITY); notary profile $NOTARY_PROFILE proven"
 substep ''
+fi
 
 # -------------------------------------------------------------------------------------------------- 2. build
 stage build
+if [ -n "${HANDOFF_DIR:-}" ] && [ "${PREPARE_ONLY:-0}" = 0 ]; then
+	if handoff_check "$HANDOFF_DIR"; then
+		handoff_materialize
+		USED_HANDOFF=1
+		say "handoff consumed: $HANDOFF_DIR (byte-identical packages, notes and rule proofs)"
+	else
+		say "handoff refused: $HANDOFF_REFUSAL; using the cold build"
+	fi
+fi
+if [ "${USED_HANDOFF:-0}" != 1 ]; then
 # shellcheck source=scripts/kitlib-proc.sh
 . "$ROOT/scripts/kitlib-proc.sh"
 for platform in "${SHIP[@]}"; do
@@ -755,12 +1014,30 @@ with open(work / "unsigned" / "release-index.json", "x", encoding="utf-8") as ou
     out.write(json.dumps({"schema_version": 1, "version": version, "source_tag": "v" + version, "assets": assets},
                          sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n")
 PY
+fi
 for platform in "${SHIP[@]}"; do
 	python3 -I "$SRC/installer/install.py" inspect "$WORK/unsigned/release-index.json" "$VERSION" "$platform" >/dev/null ||
 		die "installer parser refuses the unsigned $platform index entry"
 	python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$WORK/unsigned/release-index.json" \
 		--platform "$platform" --archive-dir "$WORK/build/$platform" >/dev/null || die "$platform archive differs from its index entry"
+	check_packaged_config "$WORK/build/$platform/omp-kit-v$VERSION-$platform.tar.gz"
 done
+
+if [ "$PREPARE_ONLY" = 1 ]; then
+	stage prepare-handoff
+	(cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" \
+		--output "$WORK/release-notes.md") || die "release-notes.sh source failed"
+	bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --gate-json --rules "$SRC/rules" \
+		--cases "$SRC/cases/cases.tsv" >"$WORK/rule-gate.json" 2>"$WORK/rule-gate.stderr" ||
+		die "ttsr-harness --gate-json failed on the release source; refusing release (see $WORK/rule-gate.stderr)"
+	[ "$(jq -er '.status' "$WORK/rule-gate.json")" = PASS ] ||
+		die "ttsr coverage gate FAIL on the release source: $(jq -c '.failures' "$WORK/rule-gate.json")"
+	bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --selftest >"$WORK/rule-selftest.stdout" 2>"$WORK/rule-selftest.stderr" ||
+		die "ttsr-harness --selftest failed on the release source; refusing release (see $WORK/rule-selftest.stderr)"
+	handoff_write
+	say "prepared unsigned handoff at $HANDOFF_DIR (CI $CI_STATE, verdict $VERDICT_STATE); stopping before sign, tag, draft and install"
+	exit 0
+fi
 
 # --------------------------------------------------------------------------------------------------- 3. sign
 stage sign
@@ -823,23 +1100,29 @@ for platform in "${SHIP[@]}"; do
 done
 (cd "$DIST" && shasum -a 256 release-index.json omp-kit-v"$VERSION"-*.tar.gz >SHA256SUMS && shasum -a 256 -c SHA256SUMS >/dev/null) || die "SHA256SUMS failed"
 cat "$DIST/SHA256SUMS"
+if [ "${USED_HANDOFF:-0}" != 1 ]; then
 (cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" \
 	--output "$WORK/release-notes.md") || die "release-notes.sh source failed"
+fi
 
 # ----------------------------------------------------------------- 4b. rule gate
 # The kit-update postcheck runs this same ttsr coverage gate and bundled selftest
 # against the installed pack. Refuse here, before the tag, in both dry-run and
 # real runs, so a release cannot pass while its postcheck would fail.
 stage rule-gate
+if [ "${USED_HANDOFF:-0}" != 1 ]; then
 bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --gate-json --rules "$SRC/rules" \
 	--cases "$SRC/cases/cases.tsv" >"$WORK/rule-gate.json" 2>"$WORK/rule-gate.stderr" ||
 	die "ttsr-harness --gate-json failed on the release source; refusing release (see $WORK/rule-gate.stderr)"
+fi
 [ "$(jq -er '.status' "$WORK/rule-gate.json")" = PASS ] ||
 	die "ttsr coverage gate FAIL on the release source: $(jq -c '.failures' "$WORK/rule-gate.json")"
 say "rule gate PASS: $(jq -c '.counts' "$WORK/rule-gate.json")"
 
+if [ "${USED_HANDOFF:-0}" != 1 ]; then
 bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --selftest >"$WORK/rule-selftest.stdout" 2>"$WORK/rule-selftest.stderr" ||
 	die "ttsr-harness --selftest failed on the release source; refusing release (see $WORK/rule-selftest.stderr)"
+fi
 say "rule selftest PASS"
 # End the resume skip: receipt() and the dry run below run on every path.
 fi
@@ -1352,44 +1635,97 @@ fi
 # The gate below is a local python check through a heredoc, exactly like receipt(). The refusal stays off
 # the heredoc's own command line: pysafe requires single-segment heredoc command ownership, and bounded
 # would reattach the step's stdin to /dev/null and starve the heredoc into a vacuous pass.
-if python3 - "$WORK/draft.json" "$VERSION" <<'PY'
-import json, re, sys
-doc = json.load(open(sys.argv[1], encoding="utf-8"))
-version = sys.argv[2]
-required = ["SHA256SUMS", "release-index.json"] + [
-    f"omp-kit-v{version}-{platform}.tar.gz"
-    for platform in ("darwin-arm64-none", "linux-arm64-gnu", "linux-x64-gnu")]
-if doc.get("tagName") != "v" + version or doc.get("isDraft") is not True:
-    raise SystemExit("draft tag or state differs")
-assets = doc.get("assets", [])
-for name in required:
-    matches = [asset for asset in assets if asset.get("name") == name]
-    if len(matches) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", matches[0].get("digest", "")):
-        raise SystemExit(f"missing or ambiguous draft asset digest: {name}")
-PY
-then
-	:
-else
-	die "v$VERSION is not a resumable draft (it must stay a draft whose tag and five assets match); retry: $resume"
+# DRAFTRESUME1: a resume completes a partial draft instead of demanding it already be complete. The plan names
+# each asset's action from the checkpointed signed bytes; a present asset that disagrees with the checkpoint
+# refuses (stale bytes are never completed over), and an asset held by neither is the v0.2.200 shape and names
+# a rebuild rather than pretending to resume.
+# DRAFTRESUME1: refuse before any remote write when the draft's source has moved. This is the check the resume
+# path skipped entirely: it runs before the candidate scan, so nothing here has compared the draft to main.
+bounded 120 git -C "$ROOT" fetch --quiet origin main ||
+	die "cannot fetch origin/main to check the draft source; retry: $resume"
+main_tip="$(bounded 60 git -C "$ROOT" rev-parse origin/main)" ||
+	die "cannot resolve origin/main to check the draft source; retry: $resume"
+source_refusal="$(draft_source_check "$SOURCE" "$main_tip")" ||
+	die "$source_refusal"
+checkpoint="$(release_checkpoint_dir)"
+# DRAFTRESUME1: a resume is the seat's own recovery, so the checkpoint's recorded source is the authority.
+# OMP_KIT_RELEASE_EXPECTED_SOURCE is exported by autocut (scripts/autocut.sh:190, :235) for the cut it launched;
+# letting it outrank the checkpoint would let another process change this seat's verdict, so a disagreement
+# refuses naming both rather than silently preferring either.
+if [ -n "${OMP_KIT_RELEASE_EXPECTED_SOURCE:-}" ]; then
+	checkpoint_source="$(cat "$checkpoint/.source" 2>/dev/null || true)"
+	[ "$checkpoint_source" = "$OMP_KIT_RELEASE_EXPECTED_SOURCE" ] ||
+		die "OMP_KIT_RELEASE_EXPECTED_SOURCE names $OMP_KIT_RELEASE_EXPECTED_SOURCE but this checkpoint was written for ${checkpoint_source:-<no recorded source>}; a resume follows the checkpoint, never another process's variable; retry: $resume"
 fi
+plan="$(draft_resume_plan "$WORK/draft.json" "$checkpoint" 2>&1)" ||
+	die "v$VERSION is not a resumable draft: $(printf '%s\n' "$plan" | tail -n 1); retry: $resume"
+# DRAFTRESUME1 box [d] ORDERING: prove every asset the draft NAMES but this run cannot supply from its checkpoint
+# is actually obtainable BEFORE the upload loop writes anything. Without this, a mixed plan - one asset uploadable
+# from the checkpoint, another named by the draft but served nowhere - uploads first and refuses second, and the
+# refusal's claim that nothing was written remotely would be false. Reading a served asset is not a write, so the
+# refusal below is genuinely before the first remote write on this path.
+pre="$WORK/preflight"
+named_unheld=()
+while read -r action name; do
+	[ "$action" = skip ] || continue
+	[ -f "$checkpoint/$name" ] && continue
+	named_unheld+=("$name")
+done <<<"$plan"
+if [ "${#named_unheld[@]}" -gt 0 ]; then
+	mkdir -p "$pre"
+	for name in "${named_unheld[@]}"; do
+		bounded 300 gh release download "v$VERSION" --repo "$REPO" --dir "$pre" --pattern "$name" >/dev/null 2>&1 || true
+		[ -f "$pre/$name" ] || die "REBUILD_OR_ABORT $name: the draft names it but its bytes exist nowhere - not served by the draft and not held by the checkpoint at $checkpoint - so no resume can complete v$VERSION. Nothing was written remotely by this run and the tag is untouched, so the version is still re-cuttable: cut a new version instead of resuming. retry: $resume"
+	done
+fi
+# Collect the upload list before any bounded call: bounded reattaches stdin to /dev/null, so a read loop must
+# finish first or the second asset would be silently skipped.
+uploads=()
+while read -r action name; do
+	[ "$action" = upload ] && uploads+=("$name")
+done <<<"$plan"
+if [ "${#uploads[@]}" -gt 0 ]; then
+	# Before the first write, check the complete would-be draft. Reuse checkpoint and
+	# preflight downloads as-is instead of copying multi-platform archives.
+	planned="$WORK/planned-assets"
+	mkdir "$planned"
+	while read -r action name; do
+		asset="$checkpoint/$name"
+		[ -f "$asset" ] || asset="$pre/$name"
+		ln -s "$asset" "$planned/$name" || die "cannot stage draft asset $name for verification"
+	done <<<"$plan"
+	verify_draft_assets "$planned"
+fi
+for name in ${uploads[@]+"${uploads[@]}"}; do
+	bounded 1800 gh release upload "v$VERSION" "$checkpoint/$name" --repo "$REPO" ||
+		die "draft asset upload failed for $name; the checkpoint at $checkpoint holds it; retry: $resume"
+done
+say "resume uploaded ${#uploads[@]} missing asset(s) from $checkpoint"
+# Read the draft back after uploading: another process could publish or replace the row between the plan and
+# the upload, and a resume must never continue from a row it did not just re-verify.
+bounded 120 gh release view "v$VERSION" --repo "$REPO" --json tagName,isDraft,assets >"$WORK/draft.after.json" ||
+	die "draft readback after upload failed; retry: $resume"
+plan="$(draft_resume_plan "$WORK/draft.after.json" "$checkpoint" 2>&1)" ||
+	die "v$VERSION is not a resumable draft after upload: $(printf '%s\n' "$plan" | tail -n 1); retry: $resume"
+! printf '%s\n' "$plan" | grep -q -v '^skip ' ||
+	die "draft still reports a non-skip action after upload; retry: $resume"
 DIST="$WORK/dist"
 mkdir -p "$DIST"
+# DRAFTRESUME1 box [d]: a draft that NAMES an asset whose bytes exist nowhere - not served by the draft, not held
+# by the checkpoint - is the v0.2.200 shape one step later: the row claims bytes nobody holds, so no resume can
+# ever complete it. That is a REBUILD_OR_ABORT naming the exact asset, refused before the later upload stage and
+# with the tag left exactly as it is, so the version stays re-cuttable. A read-back failure for an asset the
+# checkpoint DOES hold is a transport error and says so separately, so a flaky download is never called a rebuild.
 bounded 600 gh release download "v$VERSION" --repo "$REPO" --dir "$DIST" \
-	--pattern SHA256SUMS --pattern release-index.json --pattern "omp-kit-v$VERSION-*.tar.gz" ||
-	die "draft download failed; retry: $resume"
+	--pattern SHA256SUMS --pattern release-index.json --pattern "omp-kit-v$VERSION-*.tar.gz" || true
 for name in SHA256SUMS release-index.json "omp-kit-v$VERSION-darwin-arm64-none.tar.gz" "omp-kit-v$VERSION-linux-arm64-gnu.tar.gz" "omp-kit-v$VERSION-linux-x64-gnu.tar.gz"; do
-	[ -f "$DIST/$name" ] || die "draft download is missing $name; retry: $resume"
+	[ -f "$DIST/$name" ] && continue
+	if [ -f "$checkpoint/$name" ]; then
+		die "draft asset $name could not be read back from the draft although the checkpoint at $checkpoint holds it; that is a transport failure, not a rebuild; retry: $resume"
+	fi
+	die "REBUILD_OR_ABORT $name: the draft names it but its bytes exist nowhere - neither served by the draft nor held by the checkpoint at $checkpoint - so no resume can complete v$VERSION. Nothing was written remotely and the tag is untouched, so the version is still re-cuttable: cut a new version instead of resuming. retry: $resume"
 done
-(cd "$DIST" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "draft SHA256SUMS check failed: the draft is not the signed bytes; retry: $resume"
-[ "$(jq -er --arg v "$VERSION" 'select(.schema_version == 1 and .version == $v and .source_tag == ("v" + $v)) | .version' "$DIST/release-index.json")" = "$VERSION" ] ||
-	die "draft release-index.json does not state $VERSION; retry: $resume"
-for platform in darwin-arm64-none linux-arm64-gnu linux-x64-gnu; do
-	bounded 120 python3 "$SRC/installer/install.py" inspect "$DIST/release-index.json" "$VERSION" "$platform" >/dev/null ||
-		die "draft index refuses $platform; retry: $resume"
-	bounded 120 python3 "$SRC/scripts/release_reuse.py" verify-archive --index "$DIST/release-index.json" \
-		--platform "$platform" --archive-dir "$DIST" >/dev/null ||
-		die "draft $platform archive differs from the draft index; retry: $resume"
-done
+verify_draft_assets "$DIST"
 DARWIN="omp-kit-v$VERSION-darwin-arm64-none.tar.gz"
 NOTARY_ID=''
 say "resumed v$VERSION from its draft: tag -> $SOURCE, draft assets verify as the signed bytes"
@@ -1434,9 +1770,43 @@ fi
 if [ -n "$EMERGENCY_MARKER" ]; then
 	printf '\n\n%s\n' "$EMERGENCY_MARKER" >>"$WORK/release-notes.md"
 fi
-bounded 1800 gh release create "v$VERSION" --repo "$REPO" --verify-tag --draft --title "v$VERSION" \
-	--notes-file "$WORK/release-notes.md" "$DIST"/* ||
+# DRAFTRESUME1: the draft body records the exact source it was built from, so the availability preflight can
+# tell this run's own draft from another process's draft for the same tag. It is the one machine-readable line
+# the resume path and release-preflight agree on.
+printf '\n\nRelease-Source: %s\n' "$SOURCE" >>"$WORK/release-notes.md"
+# DRAFTRESUME1: checkpoint the signed bytes before the draft exists, so an upload that dies on the first large
+# asset leaves a version that can be finished rather than rebuilt. A checkpoint failure refuses the draft: a
+# draft with no recoverable bytes is exactly the state this bead exists to remove.
+# DRAFTRESUME1 (review finding 3, both halves): a tag that already carries a draft must never get a SECOND draft
+# row, and the refusal must precede the checkpoint write. The availability preflight now admits this run's own
+# draft by tag binding, so a --source run that adopted the tag reaches this stage with a draft already present;
+# before the guard it went on to release create and produced two drafts for one tag. The ordering matters for a
+# second reason the first version of this guard got wrong: release_checkpoint_write copies DIST into the
+# checkpoint directory keyed by version-and-source, so refusing after it would overwrite the bytes the EXISTING
+# draft was built from and leave that draft unresumable with DIGEST_MISMATCH - the stranded version this bead
+# exists to remove. Reading rows is not a write and neither is refusing, so both stay above the copy.
+# The rows the availability preflight already fetched are the authority, not a second remote read: WORK/releases.json
+# holds every row the preflight just judged, so counting a draft row there costs nothing and cannot disagree with it.
+draft_rows=0
+if [ -s "$WORK/releases.json" ]; then
+	draft_rows="$(jq -r --arg t "v$VERSION" '[.[][] | select(.tag_name == $t and .draft == true)] | length' "$WORK/releases.json" 2>/dev/null)" || draft_rows=0
+fi
+[ "${draft_rows:-0}" -gt 0 ] &&
+	die "DRAFT_EXISTS: v$VERSION already has a draft; resume it with release-local --resume-from-draft --version $VERSION (no --source) instead of creating a second one"
+checkpoint="$(release_checkpoint_write)" ||
+	die "cannot checkpoint the signed bytes at $(release_checkpoint_dir); refusing to create a draft that could not be resumed"
+say "checkpointed the signed bytes at $checkpoint"
+bounded 600 gh release create "v$VERSION" --repo "$REPO" --verify-tag --draft --title "v$VERSION" \
+	--notes-file "$WORK/release-notes.md" ||
 	die "draft creation failed (tag v$VERSION exists); if no draft exists, retry: release-local --resume-from-draft --version $VERSION --source $SOURCE; otherwise resume without --source"
+# DRAFTRESUME1: upload one asset per call. A single call carrying all five either lands them all or leaves a
+# partial draft whose failure names no asset; per-asset upload names the exact asset that failed and leaves the
+# rest in place, which the resume path then completes from the checkpoint.
+for file in "$DIST"/*; do
+	name="$(basename "$file")"
+	bounded 1800 gh release upload "v$VERSION" "$file" --repo "$REPO" ||
+		die "draft asset upload failed for $name; the checkpoint at $checkpoint holds the signed bytes; retry: release-local --resume-from-draft --version $VERSION --source $SOURCE"
+done
 substep draft.digest-readback
 bounded 120 gh release view "v$VERSION" --repo "$REPO" --json isDraft,assets >"$WORK/draft.json" || die "draft readback failed"
 [ "$(jq -r .isDraft "$WORK/draft.json")" = true ] || die "v$VERSION is not a draft"

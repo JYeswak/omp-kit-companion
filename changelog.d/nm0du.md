@@ -1,0 +1,1 @@
+- fix(tools): `cargo` and `mutmut` report available; `codex` and `whisper` stay unknown with working hints; the three library rows say availability is a project check (TOOLCAT32 ompkit-toolcat32-nm0du).

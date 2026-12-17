@@ -1,0 +1,86 @@
+{
+  "site": {
+    "title": "Halden Freight · Tracking",
+    "description": "320 loads a week across 41 carriers, and one confirmation rule: the driver's written acceptance.",
+    "spec": "v1",
+    "lang": "en",
+    "mast": "Halden Freight"
+  },
+  "sections": [
+    {
+      "archetype": "hero",
+      "kicker": "Freight broker · Tracking",
+      "headline": {
+        "text": "A load is never marked confirmed on a phone call alone. Only the driver's written acceptance moves it.",
+        "accent": "never marked confirmed"
+      },
+      "caption": "The state machine below is one load's path, from quote to invoice.",
+      "ctas": [
+        { "label": "Track a load", "href": "#track", "primary": true },
+        { "label": "On-time rates", "href": "#carriers" }
+      ],
+      "instrument": {
+        "id": "state_machine",
+        "data": {
+          "aria": "One load moving through six states, with the driver's written acceptance as the confirmation",
+          "caption": "One load through six states; confirmation needs the driver's written acceptance",
+          "states": [
+            { "label": "Quoted", "state": "measured" },
+            { "label": "Booked", "state": "measured" },
+            { "label": "Assigned", "state": "measured" },
+            { "label": "Picked up", "state": "verified" },
+            { "label": "Delivered", "state": "verified" },
+            { "label": "Invoiced", "state": "verified" }
+          ],
+          "events": [
+            { "from": "quoted", "to": "booked", "label": "shipper accepts the rate", "verdict": "verified" },
+            { "from": "booked", "to": "assigned", "label": "carrier takes the load", "verdict": "verified" },
+            { "from": "assigned", "to": "picked up", "label": "driver accepts in writing", "verdict": "verified" },
+            { "from": "picked up", "to": "delivered", "label": "delivery recorded", "verdict": "verified" },
+            { "from": "delivered", "to": "invoiced", "label": "invoice issued", "verdict": "measured" }
+          ]
+        }
+      },
+      "id": "top"
+    },
+    {
+      "archetype": "opener",
+      "eyebrow": "Section 01",
+      "h2": "What confirmation means here",
+      "lede": "Halden moves 320 loads a week across 41 carriers. A load is confirmed only when the carrier's driver accepts in writing.",
+      "receipt": { "href": "#top", "label": "The load's state machine" },
+      "id": "track"
+    },
+    {
+      "archetype": "claim",
+      "kicker": "Claim",
+      "h3": "A load is never marked confirmed on a phone call alone",
+      "body": "A phone call can start the booking. The load is confirmed only after the carrier's driver accepts in writing, and the state machine records that transition before pickup.",
+      "receipt": { "href": "#top", "label": "The load's state machine" },
+      "id": "confirmed"
+    },
+    {
+      "archetype": "compare",
+      "h2": "On-time rate by carrier",
+      "caption": "On-time performance is tracked per carrier; the published figures are the carrier count and the weekly load volume.",
+      "columns": ["Measure", "Published value"],
+      "rows": [
+        ["Carriers", "41"],
+        ["Loads a week", "320"],
+        ["Confirmation rule", "Driver accepts in writing"]
+      ],
+      "receipt": { "href": "#top", "label": "The load's state machine" },
+      "id": "carriers"
+    },
+    {
+      "archetype": "close",
+      "h2": "Track a load",
+      "ask": "Send the load reference. It is confirmed only once the carrier's driver has accepted in writing.",
+      "exit_links": [
+        { "label": "Back to the state machine", "href": "#top" },
+        { "label": "On-time rates", "href": "#carriers" }
+      ],
+      "id": "close"
+    }
+  ]
+}

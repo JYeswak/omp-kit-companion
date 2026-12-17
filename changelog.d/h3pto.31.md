@@ -1,1 +1,0 @@
-The packaged write observer now collects one bounded fswatch session under kitlib's process-group supervisor, so a session can never outlive its budget, and `top`, `tail` and `grep` read the bounded journal without claiming earlier history; `top` says plainly that it shows bytes at each path's last observed event, not current disk use.

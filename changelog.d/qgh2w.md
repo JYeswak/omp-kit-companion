@@ -1,0 +1,1 @@
+- feat(tools): install `csvkit`, `visidata`, `dprint`, `cargo-semver-checks` and `stryker`, and rename the `csvkit` row to the installed `csvcut` binary; all five report available (TOOLCAT17 ompkit-toolcat17-qgh2w).

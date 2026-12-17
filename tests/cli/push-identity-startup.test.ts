@@ -114,6 +114,53 @@ test("PUSHIDENTITY_REGISTERED: a registered seat resolves and the gate admits th
 	}
 }, fixtureDeadlineS(120) * 1000);
 
+test("PUSHIDENTITY1: a hyphenated fleet seat (Name-wN) resolves at step 1 and from a pane binding", async () => {
+	const scratch = ownedTmp("pushid-hyphen-seat", { bead: "ompkit-a5wrc" });
+	try {
+		const agent = await runFixtureAsync(["sh", checker], {
+			cwd: scratch.path,
+			env: { PATH: BASE_ENV.PATH, AGENT_NAME: "RoseSquirrel-w1" },
+		});
+		expect(agent.rc).toBe(0);
+		expect(decoder.decode(agent.stdout)).toBe("seat=RoseSquirrel-w1\n");
+
+		const home = join(scratch.path, "home");
+		fixtureHome(home, { projA: { 7: '{"name":"RoseSquirrel-w1"}' } });
+		const pane = await runFixtureAsync(["sh", checker], {
+			cwd: scratch.path,
+			env: { PATH: BASE_ENV.PATH, HOME: home, TERN_PANE: "7" },
+		});
+		expect(pane.rc).toBe(0);
+		expect(decoder.decode(pane.stdout)).toBe("seat=RoseSquirrel-w1\n");
+	} finally {
+		scratch.cleanup();
+	}
+}, fixtureDeadlineS(120) * 1000);
+
+test("PUSHIDENTITY1 planted: separator-only and edge separators stay malformed", async () => {
+	const scratch = ownedTmp("pushid-separators", { bead: "ompkit-a5wrc" });
+	try {
+		for (const bad of ["-", "---", "-lead", "lead-", "a--b"]) {
+			const res = await runFixtureAsync(["sh", checker], {
+				cwd: scratch.path,
+				env: { PATH: BASE_ENV.PATH, AGENT_NAME: bad },
+			});
+			expect(res.rc, bad).toBe(3);
+			expect(decoder.decode(res.stderr), bad).toContain("not a seat name");
+		}
+		const home = join(scratch.path, "home");
+		fixtureHome(home, { projA: { 7: '{"name":"lead-"}' } });
+		const pane = await runFixtureAsync(["sh", checker], {
+			cwd: scratch.path,
+			env: { PATH: BASE_ENV.PATH, HOME: home, TERN_PANE: "7" },
+		});
+		expect(pane.rc).toBe(3);
+		expect(decoder.decode(pane.stderr)).toContain("not a readable seat binding");
+	} finally {
+		scratch.cleanup();
+	}
+});
+
 test("PUSHIDENTITY planted: a malformed AGENT_NAME is refused naming the seat-name rule", async () => {
 	const scratch = ownedTmp("pushid-malformed-agent", { bead: "ompkit-fp72.135.3.75" });
 	try {

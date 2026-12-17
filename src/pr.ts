@@ -8,10 +8,12 @@
  * the local evidence ledger under `<git-dir>/omp-kit/pr-ci.jsonl`.
  */
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { wipBranchFor } from "./wip-branch.ts";
+import { dirHasKitMembers, installedHookRepos } from "./hook-refresh.ts";
 import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict, priorPolicyVerdict } from "./pr-dispatch.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
@@ -36,6 +38,44 @@ const FAILED_CONCLUSIONS: Record<string, true> = {
 	FAILURE: true, CANCELLED: true, TIMED_OUT: true, ACTION_REQUIRED: true, STARTUP_FAILURE: true, STALE: true,
 };
 
+/**
+ * PRHOOKGATE1 (ompkit-y6j5k.2.2): the push must be judged by the same member bytes the canonical chain
+ * runs. A fresh ovnfs checkout carries none of the installed hooks, so a plain `git push` from it publishes
+ * the branch with no pre-push gate at all. This resolves the hooks dir git would use for the repo, or null.
+ */
+function hooksDirFor(repo: string): string | null {
+	const out = gitOut(repo, ["rev-parse", "--git-path", "hooks"]);
+	const path = out.out.trim();
+	if (out.rc !== 0 || path === "") return null;
+	return isAbsolute(path) ? path : resolve(repo, path);
+}
+
+function originUrl(repo: string): string | null {
+	const out = gitOut(repo, ["remote", "get-url", "origin"]);
+	const url = out.out.trim();
+	return out.rc === 0 && url !== "" ? url : null;
+}
+
+/**
+ * PRHOOKGATE1: canonical checkouts of the same project whose hooks carry kit members. Only a repo with the
+ * same origin can judge this project's refspec, and only a hooks dir that actually holds 40-/41-omp-kit-*
+ * members counts as trusted; a same-origin repo without them is not a substitute.
+ */
+function canonicalHookDirs(repo: string): { dir: string; repo: string }[] {
+	const want = originUrl(repo);
+	if (want === null) return [];
+	const found: { dir: string; repo: string }[] = [];
+	for (const entry of installedHookRepos(homedir())) {
+		if (resolve(entry.repo) === resolve(repo)) continue;
+		if (originUrl(entry.repo) !== want) continue;
+		const dir = hooksDirFor(entry.repo);
+		if (dir === null || !dirHasKitMembers(dir)) continue;
+		if (found.some((row) => row.dir === dir)) continue;
+		found.push({ dir, repo: entry.repo });
+	}
+	return found;
+}
+
 function gitOut(repo: string, args: readonly string[], deadlineS = 60): { rc: number | null; out: string } {
 	try {
 		const run = kitlibRunSync(["git", ...args], { cwd: repo, deadline_s: deadlineS, max_output_bytes: 8 * 1024 * 1024 });
@@ -55,10 +95,27 @@ function refusal(code: CliResult["code"], error: { code: string; message: string
 	return { code, data: { overall: "REFUSED", ...data }, errors: [error], verification: "UNVERIFIED" };
 }
 
+/** The base branch's tip on the hosted remote. A checkout's origin/<base> tracking ref can be stale
+ * (an ovnfs checkout is not fetched), and a merge base against that stale ref names different bytes
+ * than the pull request carries (PRBRANCH1 counterexamples #628, #633). Fetch the base branch and
+ * return the fetched tip, or null when the authoritative tip cannot be read. */
+export function hostedBaseCommit(repo: string, base: string): string | null {
+	try {
+		const fetched = kitlibRunSync(["git", "fetch", "--no-tags", "origin", `refs/heads/${base}`], { cwd: repo, deadline_s: 120, max_output_bytes: 1 << 20 });
+		if (fetched.rc !== 0 || fetched.timed_out || fetched.killed) return null;
+	} catch {
+		return null;
+	}
+	const tip = gitOut(repo, ["rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"]);
+	const oid = tip.out.trim();
+	return tip.rc === 0 && /^[0-9a-f]{40,64}$/.test(oid) ? oid : null;
+}
+
 /** sha256 over the candidate's complete binary diff against its merge base, so the pull-request body
- * names the same bytes a reviewer signs. */
-export function candidateDigest(repo: string, sha: string, base = "main"): string | null {
-	const merge = gitOut(repo, ["merge-base", `origin/${base}`, sha]);
+ * names the same bytes a reviewer signs. When baseCommit is given the merge base is computed against
+ * that commit (the hosted base tip), never the checkout's local tracking ref. */
+export function candidateDigest(repo: string, sha: string, base = "main", baseCommit?: string): string | null {
+	const merge = gitOut(repo, ["merge-base", baseCommit ?? `origin/${base}`, sha]);
 	const mergeBase = merge.out.trim();
 	if (merge.rc !== 0 || mergeBase === "") return null;
 	try {
@@ -79,6 +136,27 @@ function inheritedEnv(): Record<string, string> {
 /** PRBRANCH1 fix (Amber, 2026-12-12): land runs this read on its critical path inside a 60 s bound, so
  * every gh call gets 20 s and the worst case (view + checks) stays under it. */
 const GH_CALL_DEADLINE_S = 20;
+
+/**
+ * PUSHGATESWEEP1 (ompkit-jf3gt): the publication push runs the same pre-push hook chain (fresh gate,
+ * affected tests) that LANDPUSH1 measured for land's push, so it cannot share the short bound of the gh
+ * reads. Measured 2026-12-14: three candidates died at a bare 300 s bound - ompkit-fs8vo twice (300.23 s
+ * and 300.27 s) and ompkit-h3pto.39 once (300.43 s) - while a docs-only candidate pushed in 7.35 s.
+ * src/land.ts already solved this for its own push and recorded the distribution in the companion's
+ * .git/omp-kit/fresh-gate-runs.jsonl (n=510, p50 38.2 s, p95 257.3 s, max 1543.6 s, 289/510 over 30 s),
+ * choosing 2400 s = observed max + ~55% margin. A bare 300 s sat only ~15% above p95 and far below the
+ * observed max, so the heavy half of all pushes could never be published.
+ * The publication push deadline in seconds: OMP_KIT_LAND_PUSH_DEADLINE_S (integer, clamped 1..7200) or
+ * 2400. The same env and default as land: both are the one publication push, and a seat that raises it
+ * for a slow hook chain should not have to raise it twice.
+ */
+export const PR_PUSH_DEADLINE_ENV = "OMP_KIT_LAND_PUSH_DEADLINE_S";
+
+export function prPushDeadlineSeconds(): number {
+	const raw = process.env[PR_PUSH_DEADLINE_ENV];
+	const value = raw === undefined || raw.trim() === "" ? Number.NaN : Number(raw);
+	return Number.isSafeInteger(value) ? Math.min(7200, Math.max(1, value)) : 2400;
+}
 
 function gh(repo: string, args: readonly string[], deadlineS = GH_CALL_DEADLINE_S): GhRun | null {
 	// OMP_KIT_GH names the GitHub CLI binary; tests point it at a stub so no run reaches GitHub.
@@ -117,34 +195,64 @@ const DEFAULT_PR_CI_WORKFLOWS: readonly string[] = ["ci"];
 // project's existing trunk workflows. Refuse kit-default use when import.meta.dir is not an installed release.
 const PR_CI_KIT_DEFAULTS = join(import.meta.dir, "..", "config", "pr-ci-defaults.json");
 
-/** The `owner/repo` (or directory name) a repository is known by in the kit defaults. */
+/**
+ * The `owner/repo` and the bare repository name a repository is known by in the kit defaults, lowercased.
+ * PRWORKFLOWID1 (ompkit-hiy4r): the identity comes from the ORIGIN URL, never from the checkout folder.
+ * `clutterfreespaces.ios` clones into a folder of that name while its origin is
+ * `JYeswak/clutterfreespaces-ios`, so a folder-name key matched nothing and every CFS land fell back to the
+ * fleet default `ci`, which that repository does not carry - pending forever.
+ */
 function repoIdentity(repo: string): string[] {
 	const url = gitOut(repo, ["remote", "get-url", "origin"]).out.trim();
 	const slug = url.replace(/\.git$/, "").split(/[/:]/).filter((part) => part !== "").slice(-2).join("/");
 	const parts = slug.split("/");
 	const name = parts.length === 2 ? parts[1] : "";
-	return [slug, name].filter((entry) => entry !== "");
+	return [slug, name].filter((entry) => entry !== "").map((entry) => entry.toLowerCase());
 }
 
-function kitDefaultWorkflows(repo: string): string[] {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(readFileSync(PR_CI_KIT_DEFAULTS, "utf8"));
-	} catch {
-		return [];
+/** A kit default's workflows, or the reason the default cannot be read unambiguously. */
+export type KitDefaults = { names: string[] } | { why: string };
+
+/**
+ * The defaults decision for one repository, over an already-parsed `repos` record. Exported so the
+ * case-collision refusal is testable without a filesystem seam: the file it reads ships with the kit and a
+ * test cannot edit it.
+ */
+export function kitDefaultsFor(repos: Record<string, unknown> | null | undefined, identities: string[]): KitDefaults {
+	if (repos === null || repos === undefined) return { names: [] };
+	// Matching is case-insensitive because an origin URL is written by a person, but two keys that differ only
+	// in case would make the gate depend on which one won: that is a visible refusal, never a silent pick.
+	const canonical = new Map<string, string>();
+	for (const key of Object.keys(repos)) {
+		const lower = key.toLowerCase();
+		const clash = canonical.get(lower);
+		if (clash !== undefined)
+			return { why: `config/pr-ci-defaults.json declares two keys that differ only in case (${JSON.stringify(clash)} and ${JSON.stringify(key)}), so the required PR CI workflow for this repository is ambiguous` };
+		canonical.set(lower, key);
 	}
-	const record = rowObject(parsed);
-	const repos = record === null ? undefined : rowObject(record.repos);
-	if (repos === null || repos === undefined) return [];
-	for (const identity of repoIdentity(repo)) {
-		const entry = rowObject(repos[identity]);
+	for (const identity of identities) {
+		const key = canonical.get(identity);
+		if (key === undefined) continue;
+		const entry = rowObject(repos[key]);
 		const list = entry === null ? undefined : entry.workflows;
 		if (!Array.isArray(list)) continue;
 		const names = list.filter((name): name is string => typeof name === "string" && /^[A-Za-z0-9._/-]+$/.test(name.trim()))
 			.map((name) => name.trim().toLowerCase());
-		if (names.length > 0) return names;
+		if (names.length > 0) return { names };
 	}
-	return [];
+	return { names: [] };
+}
+
+function kitDefaultWorkflows(repo: string): KitDefaults {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(readFileSync(PR_CI_KIT_DEFAULTS, "utf8"));
+	} catch {
+		return { names: [] };
+	}
+	const record = rowObject(parsed);
+	const repos = record === null ? undefined : rowObject(record.repos);
+	return kitDefaultsFor(repos, repoIdentity(repo));
 }
 
 export type PrCiWorkflows =
@@ -184,9 +292,10 @@ export function prCiWorkflows(repo: string): PrCiWorkflows {
 		// it is read from the installed kit, so the candidate cannot choose it, and it only counts when the
 		// trunk really carries that workflow. Otherwise the historical fleet default applies unchanged.
 		const kit = kitDefaultWorkflows(repo);
-		const names = kit.length > 0 ? kit : [...DEFAULT_PR_CI_WORKFLOWS];
-		return { kind: "declared", names, source: kit.length > 0 ? "kit-default" : "default",
-			missing: kit.length > 0 ? missing(names) : [] };
+		if ("why" in kit) return { kind: "unavailable", why: kit.why };
+		const names = kit.names.length > 0 ? kit.names : [...DEFAULT_PR_CI_WORKFLOWS];
+		return { kind: "declared", names, source: kit.names.length > 0 ? "kit-default" : "default",
+			missing: kit.names.length > 0 ? missing(names) : [] };
 	}
 	const parsed = parseJson(encoder.encode(shown.out));
 	const record = rowObject(parsed);
@@ -550,16 +659,40 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	const head = gitOut(repo, ["rev-parse", "HEAD"]);
 	const sha = head.out.trim();
 	if (head.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) return refusal(2, { code: "PR_CANDIDATE_UNREADABLE", message: "HEAD is not a readable commit", remediation: "Commit your change first; nothing was pushed." });
-	const pushed = await kitlibRun(["git", "push", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: 300, max_output_bytes: 1 << 20 });
+	// PRHOOKGATE1 (ompkit-y6j5k.2.2): a push is only published under the trusted pre-push chain. When this
+	// checkout carries the kit members, its own hooks judge the push as before. When it does not (a fresh
+	// ovnfs checkout), a canonical checkout of the same origin supplies core.hooksPath for this one push, so
+	// the same member bytes the canonical chain runs judge the refspec. With no trusted chain anywhere, the
+	// verb refuses instead of publishing unjudged.
+	const ownDir = hooksDirFor(repo);
+	const trustedOwn = ownDir !== null && dirHasKitMembers(ownDir) ? ownDir : null;
+	const canonical = trustedOwn === null ? canonicalHookDirs(repo) : [];
+	if (trustedOwn === null && canonical.length === 0) {
+		return refusal(2, {
+			code: "PR_HOOKS_UNAVAILABLE",
+			message: `${repo} carries no installed kit pre-push members and no canonical checkout of ${originUrl(repo) ?? "this origin"} supplies them, so this push would be published without the trusted pre-push gate`,
+			remediation: "Install the gate here with `sh scripts/install-pre-push-gate.sh` from the active release, or run `omp-kit pr open` from the project's canonical checkout; nothing was pushed.",
+		}, { branch, sha });
+	}
+	const hooks = trustedOwn !== null
+		? { dir: trustedOwn, repo, source: "own" as const }
+		: { dir: canonical[0]!.dir, repo: canonical[0]!.repo, source: "canonical" as const };
+	// The argv stays inline at the call site: PUSHGATESWEEP1's source guard reads the line that names the
+	// push verb and the head ref, and requires the shared deadline helper on it, so a later edit cannot
+	// quietly restore a literal bound.
+	const hooksPrefix = hooks.source === "own" ? [] : ["-c", `core.hooksPath=${hooks.dir}`];
+	const pushed = await kitlibRun(["git", ...hooksPrefix, "push", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: prPushDeadlineSeconds(), max_output_bytes: 1 << 20 });
 	if (pushed.rc !== 0) return refusal(2, { code: "PR_PUSH_REFUSED", message: `The candidate was not pushed to ${branch}: ${decoder.decode(pushed.stderr).trim().slice(0, 400) || `git exited ${String(pushed.rc)}`}`, remediation: "Resolve the push refusal (the branch is fast-forward-only; no force is performed here) and retry." }, { branch, sha });
-	const digest = candidateDigest(repo, sha, base);
+	// PRBRANCH1: bind the digest to the hosted base tip, not the checkout's possibly stale origin/<base>.
+	const baseCommit = hostedBaseCommit(repo, base);
+	const digest = baseCommit === null ? null : candidateDigest(repo, sha, base, baseCommit);
 	const reviewer = flag("--reviewer") ?? "none recorded";
 	const subject = gitOut(repo, ["show", "-s", "--format=%s", sha]).out.trim() || bead;
 	const body = [
 		`Bead: ${bead}`,
 		`Reviewer: ${reviewer}`,
 		`Candidate: ${sha}`,
-		`Digest: ${digest === null ? `unavailable (no merge base with origin/${base})` : digest}`,
+		`Digest: ${digest === null ? `unavailable (hosted ${base} tip unreadable, or no merge base with it)` : digest}`,
 		`Agent: ${agent ?? "unset"}`,
 		"",
 		"Hosted CI on this pull request's exact commit is the pre-land gate (J-2026-12-11-34);",
@@ -587,6 +720,7 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 		data: {
 			overall: "PUSHED", branch, sha, digest, base,
 			pr: { number: reuse?.number ?? (created === null ? null : Number(created[1])), url: printed ?? reuse?.url ?? null },
+			hooks: { dir: hooks.dir, repo: hooks.repo, source: hooks.source },
 		},
 		verification: "UNVERIFIED",
 	};

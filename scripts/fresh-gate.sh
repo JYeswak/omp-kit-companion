@@ -555,6 +555,12 @@ select_affected_tests() {
 	for file in $CHANGED; do
 		[ -n "$file" ] && set -- "$@" --changed-file "$file"
 	done
+	if [ "${FRESH_GATE_PLANNER_BOUNDED:-1}" = 1 ]; then
+		(cd "$SCRIPT_DIR" && PYTHONPATH='' python3 -B pysafe.py run --timeout 30 -- \
+			bun run --no-env-file --config=/dev/null "$SCRIPT_DIR/affected-tests.ts" --root "$ARCHIVE_DIR" --explain --order distance \
+				--status-out "$WORK/plan-status" "$@")
+		return
+	fi
 	bun run --no-env-file --config=/dev/null "$SCRIPT_DIR/affected-tests.ts" --root "$ARCHIVE_DIR" --explain --order distance \
 		--status-out "$WORK/plan-status" "$@"
 }
@@ -1870,7 +1876,17 @@ fi
 			[ -n "$file" ] && set -- "$@" --changed-file "$file"
 		done
 		set -- "$@" --timings "$ARCHIVE_DIR/.github/core-test-timings.json"
+		measured_tables=
+		if [ "${FRESH_GATE_TIMINGS_BOUNDED:-1}" = 1 ]; then
+			measured_tables=$(cd "$SCRIPT_DIR" && PYTHONPATH='' python3 -B pysafe.py run --timeout 10 -- \
+				python3 "$SCRIPT_DIR/full-suite-verdict-store.py" timings --repo "${FRESH_GATE_REPO:-$ROOT}" 2>/dev/null) || measured_tables=
+		fi
+		if [ "${FRESH_GATE_TIMINGS_BOUNDED:-1}" = 0 ]; then
 		if measured_tables=$(python3 "$SCRIPT_DIR/full-suite-verdict-store.py" timings --repo "${FRESH_GATE_REPO:-$ROOT}" 2>/dev/null); then
+			set -- "$@" --timings "$measured_tables/core-test-timings.json" --timings "$measured_tables/script-test-timings.json"
+		fi
+		fi
+		if [ "${FRESH_GATE_TIMINGS_BOUNDED:-1}" = 1 ] && [ -n "$measured_tables" ]; then
 			set -- "$@" --timings "$measured_tables/core-test-timings.json" --timings "$measured_tables/script-test-timings.json"
 		fi
 		# shellcheck disable=SC2086
@@ -2031,12 +2047,16 @@ work_capable() {
 }
 work_parent() {
 	mkdir -p "$ROOT/var/agent-tmp" 2>/dev/null || true
-	if work_capable "$ROOT/var/agent-tmp"; then printf '%s\n' "$ROOT/var/agent-tmp"; return 0; fi
+	# OVNFSWORK1 (ompkit-z0ck6): an ovnfs checkout's var/agent-tmp sits on the ovnfs mount, where the
+	# scratch admission probe refuses (no exclusive rename) even though br's atomic install passes. A
+	# suite exported there fails every mount-sensitive test (extensions/fleet-guard.test.ts 11/38), so a
+	# checkout's work root always relocates to the local fallback below. A checkout's .git is a file.
+	if [ ! -f "$ROOT/.git" ] && work_capable "$ROOT/var/agent-tmp"; then printf '%s\n' "$ROOT/var/agent-tmp"; return 0; fi
 	# WORKROOTLEAK1: the fallback lives under the caller's state root, so the reaper and the gate name one canonical dir.
 	fallback=${OMP_KIT_GATE_WORK_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/omp-kit/gate-work}
 	# A new fallback is created private; an existing dir is never chmodded.
 	if (umask 077; mkdir -p "$fallback") 2>/dev/null && work_capable "$fallback"; then
-		printf 'FRESH-GATE: WORK relocated to %s: the checkout is on a filesystem without atomic no-replace (os error 45 would fail any fixture that installs a tracker)\n' "$fallback" >&2
+		printf 'FRESH-GATE: WORK relocated to %s: the checkout is on a filesystem without atomic no-replace (os error 45 would fail any fixture that installs a tracker) or is an ovnfs checkout whose mount has no exclusive rename (mount-sensitive fixtures would fail)\n' "$fallback" >&2
 		printf '%s\n' "$fallback"
 		return 0
 	fi

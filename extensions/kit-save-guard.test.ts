@@ -22,7 +22,9 @@ function freshDir(parent: string, prefix: string): string {
 	return dir;
 }
 
-const base = ownedTmp("kit-save-guard").path;
+// git rev-parse --show-toplevel resolves a symlinked TMPDIR (/var -> /private/var on macOS); the
+// fixture's row.path must be the same real path or a checkout's own row never matches its root.
+const base = realpathSync(ownedTmp("kit-save-guard").path);
 const fixtureLedgerRoot = join(base, "ledger-state");
 const guard = (pi: SaveGuardApi, deps: SaveGuardDeps = NO_HOLDS) =>
 	kitSaveGuard(pi, { ledgerRoot: fixtureLedgerRoot, ...deps });
@@ -740,7 +742,7 @@ test("owned work already published on upstream stays silent while local main lag
 	expect(fake.notices).toEqual([]);
 });
 
-async function saveForReviewFixture(kind: "exact" | "wrong" | "checkout-only" | "lookalike" | "symbolic" | "unavailable") {
+async function saveForReviewFixture(kind: "exact" | "wrong" | "checkout-only" | "lookalike" | "symbolic" | "unavailable" | "wip") {
 	const root = repo({ remote: true });
 	const source = repo();
 	const fake = fakePi(root);
@@ -762,7 +764,10 @@ async function saveForReviewFixture(kind: "exact" | "wrong" | "checkout-only" | 
 		sh(lookalike, "fetch", root, "HEAD");
 		sh(lookalike, "update-ref", ref, head);
 	} else if (kind === "checkout-only") sh(root, "update-ref", ref, head);
-	else if (kind === "wrong") sh(source, "update-ref", ref, "HEAD");
+	else if (kind === "wip") {
+		sh(source, "fetch", root, "HEAD");
+		sh(source, "update-ref", "refs/remotes/origin/wip/rosesquirrel-w1/ompkit-fixture", head);
+	} else if (kind === "wrong") sh(source, "update-ref", ref, "HEAD");
 	else {
 		sh(source, "fetch", root, "HEAD");
 		if (kind === "symbolic") {
@@ -790,6 +795,36 @@ for (const kind of ["wrong", "checkout-only", "lookalike", "symbolic", "unavaila
 		expect(reasonOf(result)).toContain("no push is authorized");
 	});
 }
+
+test("SaveForReview: a permitted pushed wip branch is byte custody and ends the save prompt", async () => {
+	const { fake } = await saveForReviewFixture("wip");
+	expect(await stop(fake)).toBeUndefined();
+	await shutdown(fake);
+	expect(fake.notices).toEqual([]);
+});
+
+test("SaveForReviewRefusal: a wip ref on a different commit is not custody", async () => {
+	const root = repo({ remote: true });
+	const source = repo();
+	const fake = fakePi(root);
+	const name = "save-for-review";
+	const row = { name, path: root, source, dirty: false, created: null, touched: null, session: null };
+	sh(root, "config", "ovnfs.checkout", name);
+	sh(root, "config", "ovnfs.source", source);
+	await guard(fake.pi, { ...NO_HOLDS, listCheckouts: async () => ({ rows: [row] }) });
+	await startSession(fake);
+	const file = join(root, "ops plan.txt");
+	await ownWrite(fake, file, "complete own work\n");
+	sh(root, "add", "--", "ops plan.txt");
+	sh(root, "commit", "-m", "save authored work [test]");
+	sh(source, "fetch", root, "HEAD");
+	sh(source, "update-ref", "refs/remotes/origin/wip/rosesquirrel-w1/ompkit-fixture", "HEAD~0");
+	sh(root, "commit", "--allow-empty", "-m", "a later commit moves head off the ref [test]");
+
+	const result = await stop(fake);
+	expect(result).toMatchObject({ decision: "block" });
+	expect(offeredPaths(result)).toEqual(["ops plan.txt"]);
+});
 
 test("SaveForReviewRefusal: a new edit after the exact save still blocks", async () => {
 	const { fake, file } = await saveForReviewFixture("exact");

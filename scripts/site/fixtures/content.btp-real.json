@@ -1,0 +1,175 @@
+{
+  "site": {
+    "title": "Beyond the Prompt · 2026 · The Journey",
+    "description": "One operator, five companies, and the record of a year spent building with agents.",
+    "spec": "v1",
+    "lang": "en",
+    "mast": "Beyond the Prompt · 2026"
+  },
+  "sections": [
+    {
+      "id": "top",
+      "archetype": "hero",
+      "kicker": "Josh Nowak · Personal account",
+      "headline": { "text": "AI changed how I worked. I quit my job to build with it.", "accent": "I quit my job" },
+      "caption": "I started in mid-2025. By December I had brought the operations of five companies together. In January 2026, I went all in.",
+      "ctas": [
+        { "label": "See what I built for my business", "href": "#business", "primary": true },
+        { "label": "See which version passed", "href": "#record" }
+      ],
+      "instrument": {
+        "id": "state_machine",
+        "data": {
+          "aria": "One recorded change moving through six stations",
+          "caption": "The December record",
+          "states": [
+            { "label": "Admit", "state": "verified" },
+            { "label": "Build", "state": "verified" },
+            { "label": "Review", "state": "refused", "verdict": "rework" },
+            { "label": "Land", "state": "measured" },
+            { "label": "Verify", "state": "verified" },
+            { "label": "Close", "state": "verified" }
+          ],
+          "events": [
+            { "from": "review", "to": "build", "label": "a second approval after rework", "verdict": "refused" },
+            { "from": "land", "to": "verify", "label": "independent verifier replays three checks", "verdict": "verified" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "record",
+      "archetype": "claim",
+      "kicker": "The opening state",
+      "h3": "The first version was approved.",
+      "body": "It had not merged yet. The reviewed version was 4261c640b5ff, taken from the December record.",
+      "receipt": { "href": "#checks", "label": "The recorded checks" }
+    },
+    {
+      "id": "refusal",
+      "archetype": "claim",
+      "kicker": "The refusal",
+      "h3": "The merge was refused.",
+      "body": "The next run had to release the old claim on the files before claiming them again. That check failed, and the change went back.",
+      "receipt": { "href": "#checks", "label": "What the next run saw" }
+    },
+    {
+      "id": "checks",
+      "archetype": "instrument_section",
+      "h2": "Checked after merging.",
+      "caption": "An independent verifier passed the merged version, a rework approved a second time. The system replayed these three checks.",
+      "instrument": {
+        "id": "console",
+        "data": {
+          "aria": "Three replayed checks with their exit codes",
+          "lines": [
+            { "kind": "in", "text": "replay a ev-18", "exit": 0 },
+            { "kind": "in", "text": "replay b ev-19", "exit": 1 },
+            { "kind": "in", "text": "replay c ev-20", "exit": 0 },
+            { "kind": "note", "text": "Check b was the negative test. Exit 1 was expected." }
+          ]
+        }
+      },
+      "receipt": { "href": "#stages", "label": "The six stages" }
+    },
+    {
+      "id": "business",
+      "archetype": "instrument_section",
+      "h2": "The business where I test what I build.",
+      "caption": "My wife and I started Clutter Free Spaces with our first customer in September 2025. Three of us are booked about two months out. The work sets what I build next.",
+      "instrument": {
+        "id": "timeline_rail",
+        "data": {
+          "events": [
+            { "date": "step 1", "label": "Tape room scan, then tape and laser readings, saved locally", "state": "verified" },
+            { "date": "step 2", "label": "Receipt match: the app waits for a matching receipt", "state": "measured" },
+            { "date": "step 3", "label": "Client scans off: saving is not delivery", "state": "verified" }
+          ]
+        }
+      },
+      "receipt": { "href": "#record", "label": "From room to record" }
+    },
+    {
+      "id": "correction",
+      "archetype": "claim",
+      "kicker": "The correction",
+      "h3": "What I got wrong first.",
+      "body": "My automated tests once reported in 480 seconds. Later they took 37. Nobody checked that the two runs covered the same tests, so I cannot claim a speedup from that pair. Same work, same units, or no comparison.",
+      "receipt": { "href": "#stages", "label": "What changed in the rework count" }
+    },
+    {
+      "id": "instrument",
+      "archetype": "instrument_section",
+      "h2": "Where did the work pile up?",
+      "caption": "Each bar counts one month of reviewed changes. The bars show part of the year, not all of it.",
+      "instrument": {
+        "id": "compare_bars",
+        "data": {
+          "caption": "Reviewed changes by month, as recorded",
+          "unit": "",
+          "series": [
+            { "label": "March", "value": 8465, "state": "verified" },
+            { "label": "April", "value": 13954, "state": "verified" },
+            { "label": "May", "value": 9664, "state": "measured" },
+            { "label": "July", "value": 9524, "state": "measured" }
+          ]
+        }
+      },
+      "receipt": { "href": "#record", "label": "The reviewed cohorts" }
+    },
+    {
+      "id": "stages",
+      "archetype": "instrument_section",
+      "h2": "One repair, six stages.",
+      "caption": "Choose a stage to see the artifact it left. The hold and the replay are recorded.",
+      "instrument": {
+        "id": "ledger",
+        "data": {
+          "caption": "The six stations of one recorded repair",
+          "rows": [
+            { "id": "01", "claim": "Claim the task and reserve just the files it may change", "evidence": "files reserved", "verdict": "verified" },
+            { "id": "02", "claim": "Prove the old code fails the new check", "evidence": "old code failed", "verdict": "verified" },
+            { "id": "03", "claim": "A different agent approved the proposed change", "evidence": "approved", "verdict": "verified" },
+            { "id": "04", "claim": "The tracker released the files before the next run claimed them", "evidence": "merge refused", "verdict": "refused" },
+            { "id": "05", "claim": "An independent verifier replayed the checks", "evidence": "three checks replayed", "verdict": "measured" },
+            { "id": "06", "claim": "The merged version carries the fix", "evidence": "aa236350dee9", "verdict": "verified" }
+          ],
+          "totals": { "passed": 4, "failed": 1, "unresolved": 1 }
+        }
+      },
+      "receipt": { "href": "#record", "label": "The record behind each stage" }
+    },
+    {
+      "id": "change",
+      "archetype": "instrument_section",
+      "h2": "The review passed. The next test stopped the change.",
+      "caption": "The reviewer approved the change. A separate test kept it out of main. This is what changed.",
+      "instrument": {
+        "id": "diff",
+        "data": {
+          "before": ["- The task proceeds when the tracker is unsure."],
+          "after": ["+ The task waits if the tracker is unsure.", "+ It stops if someone else has the file."]
+        }
+      },
+      "receipt": { "href": "#stages", "label": "What sent a fix back" }
+    },
+    {
+      "id": "closing",
+      "archetype": "claim",
+      "kicker": "What I carry forward",
+      "h3": "What changes in 2027.",
+      "body": "2026 was lift-off, not a finished product. The system keeps changing faster than I can track, so I leave checks a stranger can rerun, and skills the next person can use.",
+      "receipt": { "href": "#door", "label": "The operating standard and its measures" }
+    },
+    {
+      "id": "door",
+      "archetype": "close",
+      "h2": "Want the same record for your team?",
+      "ask": "I measure your team's work, set up one loop where every result gets checked, and wire in the kit's checks. You keep everything I set up.",
+      "exit_links": [
+        { "label": "Open the kit's issue tracker", "href": "#top" },
+        { "label": "Back to the top", "href": "#top" }
+      ]
+    }
+  ]
+}

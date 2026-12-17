@@ -1,1 +1,0 @@
-The hourly retention job now removes a write-attribution ledger file once the repository it names no longer exists, so ephemeral checkouts and fixtures stop leaving permanent files in the kit state directory; a file that changed in the last week is always kept.

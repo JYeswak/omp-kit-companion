@@ -1,6 +1,6 @@
 import { dlopen, FFIType, read as ffiRead } from "bun:ffi";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, type BigIntStats, chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { getSystemErrorName } from "node:util";
@@ -677,7 +677,7 @@ export async function updateScratchUsers(path: string, pid: number, mode: "use" 
 }
 
 /** The calling process and its ancestors, nearest first; null when the process table cannot be read. */
-function ancestorPids(callerPid: number, run: ScratchRunner): number[] | null {
+export function ancestorPids(callerPid: number, run: ScratchRunner): number[] | null {
 	const out = run(["ps", "-axo", "pid=,ppid="]);
 	if (out.code !== 0) return null;
 	const parents = new Map<number, number>();
@@ -1311,10 +1311,19 @@ export function osErrorText(error: unknown): string {
  "inode-proof-unavailable": true, "lsof-evidence-unavailable": true,
  "quarantine-create-failed": true, "atomic-quarantine-failed": true,
 "quarantine-rollback-failed": true,
- "delete-quarantine-failed": true, "quarantine-ttl-config-invalid": true, "quarantine-read-failed": true,
+ "delete-quarantine-failed": true, "quarantine-ttl-config-invalid": true,
  "final-delete-recheck-failed": true, "delete-failed": true,
  "idle-proof-unavailable": true,
  };
+
+/** REAPERREAD1 (ompkit-h3pto.36): a root the reaper cannot read is inspection UNKNOWN, never a failed run. Nothing was
+ * created, moved or deleted, and no rerun can succeed while the volume denies the read, so the census stays honestly
+ * incomplete (named per root) instead of turning the whole job red. A genuine mutation failure still fails. */
+const INSPECT_UNKNOWN_REASONS: Record<string, true> = { "quarantine-read-failed": true };
+
+export function isInspectionUnknown(verdict: ScratchVerdict): boolean {
+	return verdict.action === "SKIP" && INSPECT_UNKNOWN_REASONS[verdict.reason] === true;
+}
 
 /** A recheck that finds the dir still in use or its owner changed (owner-released-but-open-fds-present, owner-changed-after-initial-check,
  * owner-release-changed-after-initial-check) is a safety refusal counted in refused_count, not a failed run (PeachLeopard AM92344, ompkit-1ra0d.255 [c]). */
@@ -3450,6 +3459,9 @@ function quarantineExpiryDecision(path: string, home: string, owner: ScratchOwne
 	} else if (!released && owner !== null && owner.bin !== "hold" && owner.agent !== null && owner.session !== null) {
 		const seat = deps.liveness.seatLive?.(owner.agent, owner.session) ?? null;
 		if (seat === true) return { action: "LIVE", reason: "owner-seat-alive" };
+		// WRITERBUDGET1 (ompkit-9kunz): an unproven seat is not death proof. Only a seat proven dead falls through
+		// to the incarnation evidence below; an unknown seat keeps the entry, and a scheduled run's own stop marker
+		// (latest receipt interrupted at BROWSER_INSPECT) is never treated as proof that any seat is gone.
 		if (seat === null) return { action: "SKIP", reason: "owner-seat-liveness-unproven" };
 	}
 	if (released) return { action: "DELETE", reason: "quarantine-expired-owner-released" };
@@ -3901,9 +3913,19 @@ function needsTransfer(dir: string, owner: ScratchOwner | null): boolean {
 function deleteReleasedNow(dir: string, root: string, home: string, deps: InspectDeps, owner: ScratchOwner,
 ownerText: string, dev: number, ino: number, releasedAt: string, bin: ScratchBin, task?: TaskScratchIdentity): ScratchReleaseResult {
 	// True contention keeps this caller's own wording; a real lock failure keeps the lock's code.
-	return withScratchUsersLock(dir, (reason) => ({ ok: false, changed: true, dir,
-		reason: reason === undefined || reason === "users-lock-busy" ? "now-held-users-lock-busy" : reason, ownerPid: owner.pid,
-		detail: "released (marker kept) but not retired: a `scratch use` holds the dir's users lock; retire it with --now once it finishes" }),
+	// LOCKREASON1 (ompkit-4vn15): the wording has to follow the reason too. A typed refusal such as
+	// users-lock-refused:PERMISSIVE_MODE means the lock could not be TAKEN - a state dir with a group
+	// or other bit - not that somebody holds it. Reporting it as contention told the operator a
+	// `scratch use` held the dir and named `--now`, the command that had just failed, as the remedy,
+	// leaving no way out while the state root stayed permissive.
+	return withScratchUsersLock(dir, (reason) => {
+		const contended = reason === undefined || reason === "users-lock-busy";
+		return { ok: false, changed: true, dir,
+			reason: contended ? "now-held-users-lock-busy" : reason, ownerPid: owner.pid,
+			detail: contended
+				? "released (marker kept) but not retired: a `scratch use` holds the dir's users lock; retire it with --now once it finishes"
+				: `released (marker kept) but not retired: the lock was refused with ${reason}, which is not contention, so retrying --now fails the same way. Fix that cause and retry; for a refused state directory, chmod 700 the state root named by the code` };
+	},
 	() => deleteReleasedNowLocked(dir, root, home, deps, owner, ownerText, dev, ino, releasedAt, bin, task));
 }
 
@@ -4378,37 +4400,435 @@ export function defaultBudgetLedgerPath(env: NodeJS.ProcessEnv = process.env): s
 	return join(state, "omp-kit", "scratch-budgets.json");
 }
 export function readBudgetLedger(path: string): BudgetLedger | null {
-	let text: string;
+	let fd: number;
 	try {
-		text = readFileSync(path, "utf8");
-	} catch {
-		return { version: 1, dirs: {} };
+		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" ? { version: 1, dirs: {} } : null;
 	}
 	try {
-		const parsed: unknown = JSON.parse(text);
-		if (typeof parsed !== "object" || parsed === null) return null;
-		const dirs = (parsed as Record<string, unknown>).dirs;
-		if (typeof dirs !== "object" || dirs === null) return null;
-		return { version: 1, dirs: dirs as Record<string, BudgetDirEntry> };
+		const stat = fstatSync(fd);
+		if (!stat.isFile() || stat.nlink !== 1) return null;
+		const parsed: unknown = JSON.parse(readFileSync(fd, "utf8"));
+		if (typeof parsed !== "object" || parsed === null || !("version" in parsed) || parsed.version !== 1 || !("dirs" in parsed)) return null;
+		const { dirs } = parsed;
+		if (typeof dirs !== "object" || dirs === null || Array.isArray(dirs)) return null;
+		for (const [dir, entry] of Object.entries(dirs)) {
+			if (!isAbsolute(dir) || !validBudgetEntry(entry)) return null;
+		}
+		// The validated object remains the ledger: readers and writers need no duplicate allocation.
+		return { version: 1, dirs: dirs as BudgetLedger["dirs"] };
+	} catch {
+		return null;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function validBudgetEntry(entry: unknown): entry is BudgetDirEntry {
+	return typeof entry === "object" && entry !== null
+		&& "budget" in entry && typeof entry.budget === "number" && Number.isSafeInteger(entry.budget) && entry.budget > 0
+		&& "agent" in entry && typeof entry.agent === "string" && entry.agent.length > 0
+		&& "bead" in entry && (entry.bead === null || typeof entry.bead === "string")
+		&& "released" in entry && typeof entry.released === "boolean";
+}
+
+function writeBudgetLedger(path: string, ledger: BudgetLedger): boolean {
+	try {
+		atomicReplaceBytes(resolve(path), Buffer.from(JSON.stringify(ledger)), { mode: 0o600, durability: "none" });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+// Keep allocation synchronous. All cooperating processes take the same flock on
+// the ledger's backing filesystem, including releases and the missing-dir sweep.
+function withScratchBudgetLock<T>(path: string, refuse: (reason: string) => T, body: () => T): T {
+	// The lock state is private, even when a stock caller's ledger parent is 0755.
+	const state_dir = join(dirname(resolve(path)), ".scratch-budget-locks");
+	try {
+		mkdirSync(state_dir, { recursive: true, mode: 0o700 });
+	} catch {
+		return refuse("ledger-write-failed");
+	}
+	const deadline = performance.now() + 1_000;
+	for (;;) {
+		let lock;
+		try {
+			lock = tryPrivateLock({ namespace: "scratch-budgets", path }, { state_dir });
+		} catch {
+			return refuse("budget-lock-unavailable");
+		}
+		if (lock !== null) {
+			try { return body(); } finally { lock.release(); }
+		}
+		const remaining = deadline - performance.now();
+		if (remaining <= 0) return refuse("budget-lock-busy");
+		Bun.sleepSync(Math.min(10, remaining));
+	}
+}
+/** Actual bytes a path occupies, counted in 512-byte blocks as the disk allocates them (sparse files and
+ * copy-on-write views do not over-count). UNKNOWN (null) when the path or any descendant cannot be read: an
+ * unreadable tree is never summed as zero, so the check refuses on unknown rather than admitting blind. */
+export function pathBytesConsumed(path: string): number | null {
+	// A hard link has one inode on disk: count its blocks once, not once per name.
+	const seenInodes = new Set<string>();
+	const walk = (current: string, depth: number): number | null => {
+		if (depth > 64) return null;
+		let stat: BigIntStats;
+		try {
+			stat = lstatSync(current, { bigint: true });
+		} catch {
+			return null;
+		}
+		const own = Number(stat.blocks) * 512;
+		if (!Number.isFinite(own)) return null;
+		if (!stat.isDirectory()) {
+			if (stat.nlink > 1n) {
+				const key = `${stat.dev}:${stat.ino}`;
+				if (seenInodes.has(key)) return 0;
+				seenInodes.add(key);
+			}
+			return own;
+		}
+		let names: string[];
+		try {
+			names = readdirSync(current);
+		} catch {
+			return null;
+		}
+		let total = own;
+		for (const name of names) {
+			const bytes = walk(join(current, name), depth + 1);
+			if (bytes === null) return null;
+			total += bytes;
+		}
+		return total;
+	};
+	return walk(path, 0);
+}
+
+/** One budgeted reservation and what it has actually consumed. `ratio` is null when the tree is unreadable or
+ * the budget is zero; a null ratio is an UNKNOWN the caller must not treat as under budget. */
+export interface BudgetConsumption { dir: string; agent: string; bead: string | null; budget: number;
+	consumed: number | null; ratio: number | null; over: boolean; reason: string | null }
+/** WRITERBUDGET1: the write-side view the creation cap never had. Every unreleased reservation is measured
+ * against its own budget; `over` names the entries a write must be refused for, and a reservation whose tree
+ * cannot be read is `consumed-unknown` with a null ratio - never zero, never under budget. Read-only: it never
+ * releases, quarantines or writes. The ledger reader rejects a non-positive budget and a non-absolute dir, so a
+ * missing OR invalid ledger yields no rows: a caller must treat that as no reservation and refuse the write, not
+ * as an empty allowance. */
+export function auditScratchBudgets(ledgerPath: string, filter?: { agent?: string; dir?: string } | null): BudgetConsumption[] {
+	const ledger = readBudgetLedger(ledgerPath);
+	if (ledger === null) return [];
+	const rows: BudgetConsumption[] = [];
+	for (const [dir, entry] of Object.entries(ledger.dirs)) {
+		if (entry.released) continue;
+		if (filter?.agent !== undefined && entry.agent !== filter.agent) continue;
+		if (filter?.dir !== undefined && dir !== filter.dir) continue;
+		const consumed = pathBytesConsumed(dir);
+		rows.push({ dir, agent: entry.agent, bead: entry.bead ?? null, budget: entry.budget,
+			consumed, ratio: consumed === null ? null : consumed / entry.budget,
+			over: consumed !== null && consumed > entry.budget,
+			reason: consumed === null ? "consumed-unknown" : null });
+	}
+	rows.sort((a, b) => (b.ratio ?? Number.POSITIVE_INFINITY) - (a.ratio ?? Number.POSITIVE_INFINITY));
+	return rows;
+}
+
+/** WRITERBUDGET1: a grant is a short-lived admission note, not a reservation of free space. It only keeps two
+ * writers who admitted concurrently from both spending the same headroom above the floor; after the TTL the
+ * filesystem itself is the truth again. */
+export const SCRATCH_WRITE_GRANT_TTL_MS = 120_000;
+export interface SharedPool { key: string; source: "apfs-container-uuid" | "filesystem-device" | "test-seam" }
+export interface PoolQuote extends SharedPool { freeBytes: number; floorBytes: number }
+export interface ScratchWriteAdmission {
+	admitted: boolean;
+	code: string | null;
+	dir: string;
+	writer: string;
+	bead: string | null;
+	budgetBytes: number;
+	consumedBytes: number | null;
+	requestedBytes: number;
+	pool: (SharedPool & { grantedBytes: number; remainingBytes: number }) | null;
+	detail: string;
+}
+export interface ScratchWriteDeps {
+	budgetLedgerPath?: string;
+	grantLedgerPath?: string;
+	consumedBytes?: (dir: string) => number | null;
+	pool?: (dir: string) => PoolQuote | null;
+	run?: typeof runSync;
+	now?: () => number;
+}
+interface WriteGrant { at: number; bytes: number; dir: string; agent: string }
+interface WriteGrantLedger { version: 1; pools: Record<string, WriteGrant[]> }
+
+export function defaultWriteGrantLedgerPath(env: NodeJS.ProcessEnv = process.env): string {
+	const state = env.XDG_STATE_HOME ?? join(homedir(), ".local", "state");
+	return join(state, "omp-kit", "scratch-write-grants.json");
+}
+
+function readWriteGrantLedger(path: string): WriteGrantLedger | null {
+	let fd: number;
+	try {
+		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" ? { version: 1, pools: {} } : null;
+	}
+	try {
+		const stat = fstatSync(fd);
+		if (!stat.isFile() || stat.nlink !== 1) return null;
+		const parsed: unknown = JSON.parse(readFileSync(fd, "utf8"));
+		if (typeof parsed !== "object" || parsed === null || !("version" in parsed) || parsed.version !== 1 || !("pools" in parsed)) return null;
+		const { pools } = parsed;
+		if (typeof pools !== "object" || pools === null || Array.isArray(pools)) return null;
+		for (const grants of Object.values(pools)) {
+			if (!Array.isArray(grants)) return null;
+			for (const grant of grants) {
+				if (typeof grant !== "object" || grant === null || !("at" in grant) || typeof grant.at !== "number"
+					|| !("bytes" in grant) || typeof grant.bytes !== "number" || !Number.isSafeInteger(grant.bytes) || grant.bytes <= 0
+					|| !("dir" in grant) || typeof grant.dir !== "string"
+					|| !("agent" in grant) || typeof grant.agent !== "string") return null;
+			}
+		}
+		return { version: 1, pools: pools as Record<string, WriteGrant[]> };
+	} catch {
+		return null;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function writeWriteGrantLedger(path: string, ledger: WriteGrantLedger): boolean {
+	try {
+		atomicReplaceBytes(resolve(path), Buffer.from(JSON.stringify(ledger)), { mode: 0o600, durability: "none" });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Minimal XML property-list reader: the APFS container view is the only plist this file reads, and a plist
+ * dependency would be the tail wagging the dog. Returns dicts, arrays, strings, numbers and booleans. */
+export function parsePlistXml(text: string): unknown {
+	let i = 0;
+	const skipWs = (): void => { while (i < text.length && /\s/.test(text[i])) i++; };
+	type Tag = { name: string; closing: boolean; self: boolean };
+	const readTag = (): Tag => {
+		for (;;) {
+			skipWs();
+			if (i >= text.length || text[i] !== "<") throw new Error("plist:tag-expected");
+			if (text.startsWith("<!--", i)) {
+				const end = text.indexOf("-->", i);
+				i = end < 0 ? text.length : end + 3;
+				continue;
+			}
+			if (text.startsWith("<?", i) || text.startsWith("<!", i)) {
+				const end = text.indexOf(">", i);
+				i = end < 0 ? text.length : end + 1;
+				continue;
+			}
+			const end = text.indexOf(">", i);
+			if (end < 0) throw new Error("plist:unterminated-tag");
+			const raw = text.slice(i + 1, end).trim();
+			i = end + 1;
+			const closing = raw.startsWith("/");
+			const self = raw.endsWith("/");
+			const name = raw.replace(/^\//, "").replace(/\/$/, "").split(/\s/)[0] ?? "";
+			if (name === "") throw new Error("plist:empty-tag");
+			return { name, closing, self };
+		}
+	};
+	const readTextUntilClose = (name: string): string => {
+		const close = `</${name}>`;
+		const end = text.indexOf(close, i);
+		if (end < 0) throw new Error(`plist:unterminated-${name}`);
+		const value = text.slice(i, end);
+		i = end + close.length;
+		return value;
+	};
+	const decode = (raw: string): string => raw.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+	const readValue = (tag: Tag): unknown => {
+		if (tag.closing) throw new Error("plist:close-where-value");
+		switch (tag.name) {
+			case "dict": {
+				const obj: Record<string, unknown> = {};
+				for (;;) {
+					const keyTag = readTag();
+					if (keyTag.closing && keyTag.name === "dict") return obj;
+					if (keyTag.name !== "key") throw new Error("plist:key-expected");
+					const key = decode(readTextUntilClose("key"));
+					obj[key] = readValue(readTag());
+				}
+			}
+			case "array": {
+				const items: unknown[] = [];
+				for (;;) {
+					const item = readTag();
+					if (item.closing && item.name === "array") return items;
+					items.push(readValue(item));
+				}
+			}
+			case "string": return decode(readTextUntilClose("string"));
+			case "integer":
+			case "real": {
+				const value = Number(readTextUntilClose(tag.name));
+				if (!Number.isFinite(value)) throw new Error("plist:bad-number");
+				return value;
+			}
+			case "true": return true;
+			case "false": return false;
+			case "date":
+			case "data": readTextUntilClose(tag.name); return null;
+			default: throw new Error(`plist:unsupported-${tag.name}`);
+		}
+	};
+	const head = readTag();
+	if (head.name === "plist" && !head.closing) return readValue(readTag());
+	return readValue(head);
+}
+
+/** The APFS container UUID owning a device identifier. A volume identifier matches exactly, or as the parent
+ * of an APFS snapshot name (disk3s5 owns disk3s5s1); the boundary keeps disk1s1 from matching disk1s10. */
+export function apfsContainerUuidForDevice(listXml: string, device: string): string | null {
+	let parsed: unknown;
+	try {
+		parsed = parsePlistXml(listXml);
+	} catch {
+		return null;
+	}
+	if (typeof parsed !== "object" || parsed === null || !("Containers" in parsed) || !Array.isArray(parsed.Containers)) return null;
+	for (const container of parsed.Containers) {
+		if (typeof container !== "object" || container === null || !("APFSContainerUUID" in container)) continue;
+		const uuid = container.APFSContainerUUID;
+		if (typeof uuid !== "string" || !("Volumes" in container) || !Array.isArray(container.Volumes)) continue;
+		for (const volume of container.Volumes) {
+			if (typeof volume !== "object" || volume === null || !("DeviceIdentifier" in volume)) continue;
+			const id = volume.DeviceIdentifier;
+			if (typeof id !== "string") continue;
+			if (device === id || (device.startsWith(id) && /^s\d+$/.test(device.slice(id.length)))) return uuid;
+		}
+	}
+	return null;
+}
+
+function runText(run: typeof runSync, argv: string[], deadline_s: number): string | null {
+	try {
+		const result = run(argv, { deadline_s, max_output_bytes: 4 << 20 });
+		if (result.rc !== 0) return null;
+		return new TextDecoder().decode(result.stdout);
 	} catch {
 		return null;
 	}
 }
-export function writeBudgetLedger(path: string, ledger: BudgetLedger): boolean {
-	try {
-		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	} catch {
-		return false;
+
+/** The shared physical pool a write into dir consumes: the APFS container on macOS (volumes in one container
+ * share capacity, so disk3s5 and disk3s6 must contend), else the filesystem device. Never the path itself. */
+export function sharedPoolFor(dir: string, run: typeof runSync = runSync): SharedPool | null {
+	const df = runText(run, ["df", "-P", dir], 10);
+	if (df === null) return null;
+	const line = df.trim().split("\n").at(-1) ?? "";
+	const device = (line.split(/\s+/)[0] ?? "").replace(/^\/dev\//, "");
+	if (device === "" || device === "Filesystem") return null;
+	if (process.platform === "darwin" && /^disk\d+s\d+/.test(device)) {
+		const list = runText(run, ["diskutil", "apfs", "list", "-plist"], 20);
+		if (list === null) return null;
+		const uuid = apfsContainerUuidForDevice(list, device);
+		// An APFS device we cannot join to its container is unknown, never a per-volume key: two siblings would
+		// double-count one pool (the planted negative this rule exists for).
+		return uuid === null ? null : { key: uuid, source: "apfs-container-uuid" };
 	}
-	const tmp = `${path}.${process.pid}.tmp`;
-	try {
-		writeFileSync(tmp, JSON.stringify(ledger), { encoding: "utf8", mode: 0o600 });
-		renameSync(tmp, path);
-	} catch {
-		return false;
-	}
-	return true;
+	return { key: `dev:${device}`, source: "filesystem-device" };
 }
+
+function diskFloorPct(): number {
+	const raw = process.env.OMP_KIT_DISK_FLOOR_PCT;
+	const pct = raw === undefined || raw === "" ? 14 : Number(raw);
+	return Number.isFinite(pct) && pct >= 0 && pct <= 100 ? pct : 14;
+}
+
+/** The headroom a pool has above the admission floor, from the filesystem's own numbers. freeBytes is what the
+ * volume can still allocate (container-shared on APFS); floorBytes is the percentage the fleet never spends. */
+export function quoteSharedPool(dir: string, deps: { run?: typeof runSync; statfs?: (path: string) => { blocks: number; bavail: number; bsize: number }; floorPct?: number } = {}): PoolQuote | null {
+	const pinned = process.env.OMP_KIT_SCRATCH_POOL_QUOTE;
+	if (pinned !== undefined && pinned !== "") {
+		try {
+			const p = JSON.parse(pinned) as { key?: unknown; freeBytes?: unknown; floorBytes?: unknown };
+			if (typeof p.key === "string" && p.key !== ""
+				&& typeof p.freeBytes === "number" && Number.isSafeInteger(p.freeBytes) && p.freeBytes >= 0
+				&& typeof p.floorBytes === "number" && Number.isSafeInteger(p.floorBytes) && p.floorBytes >= 0)
+				return { key: p.key, source: "test-seam", freeBytes: p.freeBytes, floorBytes: p.floorBytes };
+		} catch {
+			return null;
+		}
+		return null;
+	}
+	const pool = sharedPoolFor(dir, deps.run ?? runSync);
+	if (pool === null) return null;
+	let stats: { blocks: number; bavail: number; bsize: number };
+	try {
+		stats = (deps.statfs ?? statfsSync)(dir);
+	} catch {
+		return null;
+	}
+	const total = stats.blocks * stats.bsize, free = stats.bavail * stats.bsize;
+	if (!Number.isFinite(total) || !Number.isFinite(free) || total <= 0 || free < 0) return null;
+	const pct = deps.floorPct ?? diskFloorPct();
+	return { ...pool, freeBytes: free, floorBytes: Math.floor((total * pct) / 100) };
+}
+
+/** Admit or refuse one write of requestedBytes into dir. Refusals name the writer and its budget; the pool check
+ * runs under the same private lock as the grant ledger, so two concurrent writers cannot both spend the same
+ * headroom. Anything unmeasurable is refused: a writer is never admitted blind. */
+export function admitScratchWrite(dir: string, requestedBytes: number, deps: ScratchWriteDeps = {}): ScratchWriteAdmission {
+	const now = deps.now?.() ?? Date.now();
+	const verdict = (admitted: boolean, code: string | null, detail: string, writer = "", bead: string | null = null,
+		budget = 0, consumed: number | null = null, pool: ScratchWriteAdmission["pool"] = null): ScratchWriteAdmission =>
+		({ admitted, code, dir, writer, bead, budgetBytes: budget, consumedBytes: consumed, requestedBytes, pool, detail });
+	if (!Number.isSafeInteger(requestedBytes) || requestedBytes < 0)
+		return verdict(false, "SCRATCH_WRITE_BYTES_INVALID", `requested bytes must be a non-negative integer, got ${requestedBytes}`);
+	const ledgerPath = deps.budgetLedgerPath ?? defaultBudgetLedgerPath();
+	const ledger = readBudgetLedger(ledgerPath);
+	const entry = ledger?.dirs[dir];
+	if (ledger === null || entry === undefined || entry.released)
+		return verdict(false, "SCRATCH_BUDGET_UNKNOWN_RESERVATION",
+			`no live reservation names ${dir}; the ledger is missing, unreadable, or has no entry for this dir`);
+	const consumed = (deps.consumedBytes ?? pathBytesConsumed)(dir);
+	if (consumed === null)
+		return verdict(false, "SCRATCH_WRITE_BUDGET_UNKNOWN", `${dir} cannot be measured; refusing rather than admitting blind`, entry.agent, entry.bead, entry.budget);
+	if (!Number.isSafeInteger(consumed + requestedBytes) || consumed + requestedBytes > entry.budget)
+		return verdict(false, "SCRATCH_WRITE_BUDGET_EXCEEDED",
+			`writer ${entry.agent} would exceed its ${entry.budget}-byte budget for ${dir}: ${consumed} used + ${requestedBytes} requested`,
+			entry.agent, entry.bead, entry.budget, consumed);
+	const quote = deps.pool ? deps.pool(dir) : quoteSharedPool(dir, { run: deps.run });
+	if (quote === null)
+		return verdict(false, "SCRATCH_POOL_BUDGET_UNKNOWN", `the shared pool holding ${dir} cannot be identified or measured`, entry.agent, entry.bead, entry.budget, consumed);
+	const grantsPath = deps.grantLedgerPath ?? defaultWriteGrantLedgerPath();
+	return withScratchBudgetLock(grantsPath, reason =>
+		verdict(false, "SCRATCH_POOL_GRANT_LOCK_UNAVAILABLE", `the shared-pool grant lock was unavailable (${reason}); nothing was admitted`, entry.agent, entry.bead, entry.budget, consumed), () => {
+		const grants = readWriteGrantLedger(grantsPath);
+		if (grants === null)
+			return verdict(false, "SCRATCH_POOL_GRANT_UNREADABLE", `${grantsPath} is unreadable or malformed; refusing until it is repaired`, entry.agent, entry.bead, entry.budget, consumed);
+		const active = (grants.pools[quote.key] ?? []).filter(grant => now - grant.at < SCRATCH_WRITE_GRANT_TTL_MS);
+		const granted = active.reduce((sum, grant) => sum + grant.bytes, 0);
+		const remaining = quote.freeBytes - quote.floorBytes - granted;
+		const pool = { key: quote.key, source: quote.source, grantedBytes: granted, remainingBytes: remaining };
+		if (remaining < requestedBytes)
+			return verdict(false, "SCRATCH_POOL_BUDGET_EXCEEDED",
+				`writer ${entry.agent} needs ${requestedBytes} bytes on pool ${quote.key} (${quote.source}) but only ${remaining} remain above the ${quote.floorBytes}-byte floor`,
+				entry.agent, entry.bead, entry.budget, consumed, pool);
+		active.push({ at: now, bytes: requestedBytes, dir, agent: entry.agent });
+		grants.pools[quote.key] = active;
+		if (!writeWriteGrantLedger(grantsPath, grants))
+			return verdict(false, "SCRATCH_POOL_GRANT_WRITE_FAILED", `the grant ledger could not be written; the write was refused`, entry.agent, entry.bead, entry.budget, consumed, pool);
+		return verdict(true, null, `admitted ${requestedBytes} bytes for ${entry.agent} on pool ${quote.key} (${quote.source})`,
+			entry.agent, entry.bead, entry.budget, consumed, { ...pool, remainingBytes: remaining - requestedBytes, grantedBytes: granted + requestedBytes });
+	});
+}
+
 export function seatReservedBytes(ledger: BudgetLedger, agent: string): number {
 	let total = 0;
 	for (const entry of Object.values(ledger.dirs)) {
@@ -4418,12 +4838,18 @@ export function seatReservedBytes(ledger: BudgetLedger, agent: string): number {
 }
 /** Mark a released dir so its reservation stops counting against the seat. True when the ledger changed. */
 export function releaseBudgetEntry(ledgerPath: string, dir: string): boolean {
-	const ledger = readBudgetLedger(ledgerPath);
-	if (ledger === null) return false;
-	const entry = ledger.dirs[dir];
-	if (!entry || entry.released) return false;
-	entry.released = true;
-	return writeBudgetLedger(ledgerPath, ledger);
+	return withScratchBudgetLock(ledgerPath, reason => {
+		// The directory release is already settled. Keep its charge until the next
+		// locked missing-dir sweep instead of rewriting the ledger without a lock.
+		process.stderr.write(`scratch budget release deferred: ${reason}\n`);
+		return false;
+	}, () => {
+		const ledger = readBudgetLedger(ledgerPath);
+		const entry = ledger?.dirs[dir];
+		if (ledger === null || !entry || entry.released) return false;
+		entry.released = true;
+		return writeBudgetLedger(ledgerPath, ledger);
+	});
 }
 
 /** At cap, discount only finished children with current non-use proof. Keep the ledger entry
@@ -4537,86 +4963,83 @@ export function createScratch(label: string, repoDir: string, deps: ScratchCreat
 	const seatKey = seat?.agent && seat.main ? seat.agent : `pid:${pid}`;
 	const reservation = bins.budgetBytes ?? DEFAULT_DIR_BUDGET_BYTES;
 	const ledgerFile = ledgerPath ?? defaultBudgetLedgerPath();
-	const ledger = readBudgetLedger(ledgerFile);
-	if (ledger === null) return { ok: false, dir: "", exportLine: "", reason: "ledger-unavailable",
-		detail: `budget ledger ${ledgerFile} is unreadable; refusing rather than exceeding the seat cap blind` };
-	// Remove reservations whose scratch directory is gone before admitting a new one.
-	// Test fixtures and interrupted cleanup can remove the directory without reaching releaseBudgetEntry.
-	for (const path in ledger.dirs) {
-		const entry = ledger.dirs[path];
-		if (!entry || entry.released) continue;
-		try {
-			lstatSync(path);
-		} catch (error) {
-			const code = (error as NodeJS.ErrnoException).code;
-			if (code === "ENOENT" || code === "ENOTDIR") entry.released = true;
-		}
-	}
-	const cap = seatBudgetCap();
-	let reserved = seatReservedBytes(ledger, seatKey);
-	if (reserved + reservation > cap && reservation <= cap && seat.agent !== null && seat.main !== null)
-		reserved = reservedAfterFinishedChildren(ledger, seatKey, reserved, cap - reservation, deps);
-	if (reserved + reservation > cap)
-		return { ok: false, dir: "", exportLine: "", reason: "seat-budget-exceeded",
-			detail: `seat ${seatKey} holds ${reserved} bytes of ${cap} budgeted; dir ${label} refusing (needs ${reservation}); release a dir first` };
-	// PRINTDIRCAP1: a repo opts in to registration by already holding var/agent-tmp; what this call creates for a root
-	// it then refuses is removed again, so a refusal never leaves the opt-in behind for the next call.
-	const optedIn = repoScratchRoot(repo) === root;
-	const created = [root, join(repo, "var")].filter(path => !existsSync(path));
-	try {
-		mkdirSync(root, { recursive: true, mode: 0o700 });
-	} catch {
-		return { ok: false, dir: "", exportLine: "", reason: "root-create-failed" };
-	}
-	const home = process.env.HOME ?? homedir();
-	if (!scratchRootForDirectory(dir, home)) {
-		const override = process.env.OMP_KIT_SCRATCH_ROOTS;
-		const overridden = override !== undefined && override !== "";
-		const unrecognized = (): ScratchCreateResult => {
-			for (const path of created) {
-				try { rmdirSync(path); } catch { /* not empty or already gone: keep it */ }
+	return withScratchBudgetLock<ScratchCreateResult>(ledgerFile, reason => ({ ok: false, dir: "", exportLine: "", reason }), () => {
+		const ledger = readBudgetLedger(ledgerFile);
+		if (ledger === null) return { ok: false, dir: "", exportLine: "", reason: "ledger-unavailable",
+			detail: `budget ledger ${ledgerFile} is unreadable; refusing rather than exceeding the seat cap blind` };
+		// Interrupted cleanup can remove the directory without reaching releaseBudgetEntry.
+		for (const path in ledger.dirs) {
+			const entry = ledger.dirs[path];
+			if (!entry || entry.released) continue;
+			try {
+				lstatSync(path);
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				if (code === "ENOENT" || code === "ENOTDIR") entry.released = true;
 			}
-			return { ok: false, dir: "", exportLine: "", reason: "scratch-root-unrecognized",
-				detail: `Root ${root} is not in the release root set. Configure OMP_KIT_SCRATCH_ROOTS with this and the other roots you need for both create and release, or use a registered scratch root${insideRepo && !overridden ? `, or create ${root} in this repository and rerun here to register it` : ""}; no scratch directory was created.` };
-		};
-		// PRINTDIRCAP1 (ompkit-fp72.120.16.240): the caller's own git repo (~/.claude, outside ~/Developer and
-		// fleet-watch) that already holds var/agent-tmp has that root registered, so release and the reaper find it from
-		// any cwd. Only the repo the caller runs inside, never under the explicit override, which replaces the set.
-		if (!insideRepo || overridden || !optedIn) return unrecognized();
-		if (!registerScratchRoot(root)) return { ok: false, dir: "", exportLine: "", reason: "scratch-root-register-failed",
-			detail: `Root ${root} could not be recorded in ${scratchRootRegistryDir()}, so release and the reaper could not find it; no scratch directory was created.` };
-		if (!scratchRootForDirectory(dir, home)) return unrecognized();
-	}
-	try {
-		mkdirSync(dir, { mode: 0o700 });
-	} catch (error) {
-		// One shell may request multiple independent directories with the same
-		// label. Keep the owner PID in the name, and distinguish each CLI call.
-		if (pid === process.pid || (error as NodeJS.ErrnoException).code !== "EEXIST")
-			return { ok: false, dir: "", exportLine: "", reason: "directory-create-failed" };
-		dir = `${dir}.${process.pid}`;
+		}
+		const cap = seatBudgetCap();
+		let reserved = seatReservedBytes(ledger, seatKey);
+		if (reserved + reservation > cap && reservation <= cap && seat.agent !== null && seat.main !== null)
+			reserved = reservedAfterFinishedChildren(ledger, seatKey, reserved, cap - reservation, deps);
+		if (reserved + reservation > cap)
+			return { ok: false, dir: "", exportLine: "", reason: "seat-budget-exceeded",
+				detail: `seat ${seatKey} holds ${reserved} bytes of ${cap} budgeted; dir ${label} refusing (needs ${reservation}); release a dir first` };
+		// PRINTDIRCAP1: a repo opts in by already holding var/agent-tmp. A refused create leaves no opt-in behind.
+		const optedIn = repoScratchRoot(repo) === root;
+		const created = [root, join(repo, "var")].filter(path => !existsSync(path));
+		try {
+			mkdirSync(root, { recursive: true, mode: 0o700 });
+		} catch {
+			return { ok: false, dir: "", exportLine: "", reason: "root-create-failed" };
+		}
+		const home = process.env.HOME ?? homedir();
+		if (!scratchRootForDirectory(dir, home)) {
+			const override = process.env.OMP_KIT_SCRATCH_ROOTS;
+			const overridden = override !== undefined && override !== "";
+			const unrecognized = (): ScratchCreateResult => {
+				for (const path of created) {
+					try { rmdirSync(path); } catch { /* not empty or already gone: keep it */ }
+				}
+				return { ok: false, dir: "", exportLine: "", reason: "scratch-root-unrecognized",
+					detail: `Root ${root} is not in the release root set. Configure OMP_KIT_SCRATCH_ROOTS with this and the other roots you need for both create and release, or use a registered scratch root${insideRepo && !overridden ? `, or create ${root} in this repository and rerun here to register it` : ""}; no scratch directory was created.` };
+			};
+			// Only register the caller's repo; an explicit override replaces the configured roots.
+			if (!insideRepo || overridden || !optedIn) return unrecognized();
+			if (!registerScratchRoot(root)) return { ok: false, dir: "", exportLine: "", reason: "scratch-root-register-failed",
+				detail: `Root ${root} could not be recorded in ${scratchRootRegistryDir()}, so release and the reaper could not find it; no scratch directory was created.` };
+			if (!scratchRootForDirectory(dir, home)) return unrecognized();
+		}
 		try {
 			mkdirSync(dir, { mode: 0o700 });
-		} catch {
-			return { ok: false, dir: "", exportLine: "", reason: "directory-create-failed" };
+		} catch (error) {
+			// Distinguish repeated invocations by the same owning shell and label.
+			if (pid === process.pid || (error as NodeJS.ErrnoException).code !== "EEXIST")
+				return { ok: false, dir: "", exportLine: "", reason: "directory-create-failed" };
+			dir = `${dir}.${process.pid}`;
+			try {
+				mkdirSync(dir, { mode: 0o700 });
+			} catch {
+				return { ok: false, dir: "", exportLine: "", reason: "directory-create-failed" };
+			}
 		}
-	}
-	try {
-		writeFileSync(join(dir, ".owner"), ownerText, { encoding: "utf8", flag: "wx", mode: 0o600 });
-	} catch {
-		return { ok: false, dir: "", exportLine: "", reason: "owner-write-failed" };
-	}
-	const parsed = parseOwnerFile(ownerText);
-	if (!parsed || parsed.pid !== pid) return { ok: false, dir, exportLine: "", reason: "owner-unreadable-after-create" };
-	ledger.dirs[dir] = { budget: reservation, agent: seatKey, bead: bins.bead ?? null, released: false };
-	if (!writeBudgetLedger(ledgerFile, ledger)) {
 		try {
-			rmSync(join(dir, ".owner"), { force: true });
-			rmSync(dir);
-		} catch { /* best effort */ }
-		return { ok: false, dir: "", exportLine: "", reason: "ledger-write-failed" };
-	}
-	return { ok: true, dir, exportLine: `export TMPDIR=${dir}`, reason: "created", capability: capability.token };
+			writeFileSync(join(dir, ".owner"), ownerText, { encoding: "utf8", flag: "wx", mode: 0o600 });
+		} catch {
+			return { ok: false, dir: "", exportLine: "", reason: "owner-write-failed" };
+		}
+		const parsed = parseOwnerFile(ownerText);
+		if (!parsed || parsed.pid !== pid) return { ok: false, dir, exportLine: "", reason: "owner-unreadable-after-create" };
+		ledger.dirs[dir] = { budget: reservation, agent: seatKey, bead: bins.bead ?? null, released: false };
+		if (!writeBudgetLedger(ledgerFile, ledger)) {
+			try {
+				rmSync(join(dir, ".owner"), { force: true });
+				rmSync(dir);
+			} catch { /* best effort */ }
+			return { ok: false, dir: "", exportLine: "", reason: "ledger-write-failed" };
+		}
+		return { ok: true, dir, exportLine: `export TMPDIR=${dir}`, reason: "created", capability: capability.token };
+	});
 }
 
 export const SCRATCH_EXPORT_DIRECTORY = "src";
@@ -5379,11 +5802,14 @@ function isNestedWorkDir(path: string, start = 0): boolean {
 	return false;
 }
 
-function eachSessionDir(root: string, visit: (dir: string) => void, visitNested: (dir: string) => void = visit): void {
+function eachSessionDir(root: string, visit: (dir: string) => void, visitNested: (dir: string) => void = visit,
+	onUnreadable?: (error: NodeJS.ErrnoException) => void): void {
 	let entries: string[];
 	try {
 		entries = readdirSync(root);
-	} catch {
+	} catch (error) {
+		// SCRATCHPARTIAL1: a swallowed readdir made a partial sweep indistinguishable from an empty one.
+		onUnreadable?.(error as NodeJS.ErrnoException);
 		return;
 	}
 	for (const entry of entries) {
@@ -5887,6 +6313,8 @@ export interface ScratchRunReceipt {
 	failuresTruncated: boolean;
 	/** Why the system-wide lsof snapshot returned null this run (first occurrence: rc and the first 160 bytes of lsof's output), else null. */
 	lsof_snapshot_failure: string | null;
+	/** SCRATCHPARTIAL1: scratch roots whose readdir failed this run, so a partial sweep names what it could not judge. */
+	unreadable_roots: string[];
 }
 
 export type ScratchGapClass = "never-released" | "pid-keyed-owner-never-released" | "released-unbinned" | "unowned" | "mismatched-owner";
@@ -5900,6 +6328,8 @@ export interface ScratchGap { dir: string; label: string; agent: string | null; 
 export interface ScratchGapReport { rows: ScratchGap[]; by_agent: Record<string, number>; by_class: Record<string, { count: number; bytes: number; guard: string }> }
 
 export interface ScratchApplyResult extends Omit<ScratchPlan, "overall" | "scanComplete"> {
+	/** SCRATCHPARTIAL1: PARTIAL when a scratch root could not be read, so a partial sweep never reports OK. */
+	overall: "OK" | "PARTIAL";
 	applied: ScratchVerdict[];
 	killed: ScratchOrphanResult[];
 	expired: ScratchVerdict[];
@@ -6166,11 +6596,15 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	// REAPTIMEOUT1: enumerate cheaply (readdir only), then scan a sorted slice. The slice bounds both
 	// the inspect walks and the apply rechecks, so a run fits inside its cap; the cursor carries the
 	// scan position to the next run. Safety verdicts are unchanged: only the covered subset differs.
+	// SCRATCHPARTIAL1: a root whose readdir fails is named rather than skipped silently, so a partial sweep
+	// cannot report OK with zero rows while a dead directory on a readable root is left unreaped.
+	const unreadableRoots = new Set<string>();
 	const candidates: { dir: string; root: string; nameRequired: boolean }[] = [];
 	for (const root of roots) {
 		eachSessionDir(root,
 			dir => { if (!(basename(dir) === QUARANTINE_LOCAL_DIR && dirname(dir) === root)) candidates.push({ dir, root, nameRequired: true }); },
-			dir => { if (!(basename(dir) === QUARANTINE_LOCAL_DIR && dirname(dir) === root)) candidates.push({ dir, root, nameRequired: false }); });
+			dir => { if (!(basename(dir) === QUARANTINE_LOCAL_DIR && dirname(dir) === root)) candidates.push({ dir, root, nameRequired: false }); },
+			error => { if (error.code !== "ENOENT") unreadableRoots.add(root); });
 	}
 	for (const dir of systemWorkDirs) candidates.push({ dir, root: dirname(dir), nameRequired: false });
 	candidates.sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0));
@@ -6188,6 +6622,9 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	}
 	const pool = priorityRoot === undefined ? candidates : candidates.filter(row => row.root === priorityRoot);
 	const poolCursor = priorityRoot === undefined ? cursor : rootScans[priorityRoot]!.cursor;
+	// SCRATCHPARTIAL1: the cursor is honoured even when a root is unreadable. Forcing the walk back to 0 pinned a
+	// persistently unreadable root to the first entryBudget rows forever, starving the rest of the pool - a worse
+	// version of the bug. The partial status is reported instead; the cursor contract is untouched.
 	const start = poolCursor === null ? 0 : pool.findIndex(row => row.dir > poolCursor);
 	const slice = (start < 0 ? [] : pool.slice(start, start + Math.max(0, budget)));
 	const pastDeadline = (): boolean => deps.deadlineMs !== undefined && Date.now() >= deps.deadlineMs;
@@ -6398,12 +6835,14 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 		failures: failuresTruncated ? failures.slice(0, MAX_RECEIPT_FAILURES) : failures,
 		failuresTruncated,
 		lsof_snapshot_failure: lsofSnapshotFailure,
+		unreadable_roots: [...unreadableRoots].sort(),
 		orphan_processes: [...killed, ...orphanDecisions.filter(row => row.proof === undefined).map(row => ({ ...row, ok: false }))],
 	};
 	appendLog(home, { event: "run-receipt", dir: "", at: finishedAt, ...receipt });
 	const gapReport = scratchGapReport(applied, now, home);
 	for (const row of gapReport.rows) appendLog(home, { event: "gap", dir: row.dir, at: finishedAt, ...row });
 	return {
+		overall: unreadableRoots.size > 0 ? "PARTIAL" : "OK",
 		roots: allRoots,
 		sessions: planEcho,
 		bunBuilds,

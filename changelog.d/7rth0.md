@@ -1,0 +1,3 @@
+- fix(gate): raise the load-gate ceiling to the fleet 2.5x-cores admission bound (LOADGATE2 ompkit-loadgate-ceiling-7rth0)
+- `wave_ceiling()` now uses `cpu_count * 2.5`, matching `fresh-gate`'s quiet retry and `heavy`'s `LOAD_PER_CORE_LIMIT`.
+- On the 32-core Studio the ceiling is 80 instead of 16, so a load-76 wave is no longer UNQUALIFIED and does not cost a 7-10 minute retry.

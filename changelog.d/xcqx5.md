@@ -1,0 +1,1 @@
+- feat(tools): add 28 installed Rust, agent and Apple toolchain rows, including the cargo development suite, clang/clang++, docker-compose, OMP model/dispatch/trust CLIs and the Swift toolchain (TOOLCAT10 ompkit-toolcat10-xcqx5).

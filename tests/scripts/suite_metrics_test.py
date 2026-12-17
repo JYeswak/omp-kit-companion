@@ -274,8 +274,8 @@ class LoadWaveRowTests(unittest.TestCase):
     def test_the_row_is_not_a_bun_assertion_failure(self):
         self.assertNotIn("(fail)", metrics.wave_row("a.sh", 1.0, 2.0, 2))
 
-    def test_the_ceiling_is_half_the_cores(self):
-        self.assertEqual(metrics.wave_ceiling(), max(1.0, (os.cpu_count() or 1) / 2))
+    def test_the_ceiling_is_two_and_a_half_times_the_cores(self):
+        self.assertEqual(metrics.wave_ceiling(), max(1.0, (os.cpu_count() or 1) * 2.5))
 
 
 class DeclaredWorkerWidthTests(unittest.TestCase):

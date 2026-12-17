@@ -17,10 +17,19 @@
 # binding at most); creates no temp files, spawns no services, waits on nothing.
 set -u
 
-# Seat names: letters and digits, 1-64 chars (SEATNAME1, ompkit-d5cd5).
+# Seat names: 1-64 chars, start and end alphanumeric, hyphens interior only
+# (SEATNAME1, ompkit-d5cd5; PUSHIDENTITY1 ompkit-a5wrc: fleet worker seats are
+# Name-wN. This proves name shape only, not Board registration or authorization:
+# separator-only (`---`) and edge separators (`-x`, `x-`) stay malformed).
 valid_name() {
 	case "$1" in
-		'' | *[!A-Za-z0-9]*) return 1 ;;
+		'' | *[!A-Za-z0-9-]*) return 1 ;;
+	esac
+	case "$1" in
+		-* | *-) return 1 ;;
+	esac
+	case "$1" in
+		*--*) return 1 ;;
 	esac
 	[ "${#1}" -le 64 ]
 }

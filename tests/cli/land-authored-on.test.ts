@@ -31,7 +31,7 @@ function setup(afterBase = false) {
 	writeFileSync(join(work, "owned.txt"), "base owned\ncaller edited peer line\n");
 	writeFileSync(join(checkout, "owned.txt"), "base owned\ncaller edited peer line\n");
 	// The real commit-msg member judges Git's --only index, not a fake gate.
-	for (const name of ["check-stale-worktree.sh", "kitlib-tmp.sh"])
+	for (const name of ["check-stale-worktree.sh", "stale_worktree_hunks.py", "kitlib-tmp.sh", "kitlib_run.py", "pysafe.py"])
 		cpSync(join(repoRoot, "scripts", name), join(work, ".git", "hooks", name));
 	writeFileSync(join(work, ".git", "hooks", "commit-msg"), '#!/bin/sh\nexec sh "$(dirname "$0")/check-stale-worktree.sh" "$@"\n', { mode: 0o755 });
 	writeFileSync(join(fakeBin, "ovnfs"), `#!/bin/sh

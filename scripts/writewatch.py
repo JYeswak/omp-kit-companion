@@ -11,9 +11,10 @@ A path observation is not a syscall, byte delta, or writer identity.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,7 @@ SLOTS = 8
 CHUNK = 65536
 MAX_RECORD = 16384
 HEARTBEAT_S = 5
+FUTURE_SKEW_S = 300.0  # rows dated further ahead than this are clock skew, not activity
 STALE_S = 30
 WATCHED = {b"Created", b"Updated", b"Removed", b"Renamed"}
 GAP_FLAGS = {b"Overflow", b"UserDropped", b"KernelDropped", b"MustScanSubDirs", b"RootChanged", b"EventIdsWrapped"}
@@ -208,6 +210,14 @@ class Session:
         return 0 if result.rc in (0, 128 + 15, 143) or result.timed_out else 1
 
 
+def fold_prefix_digests(digests: Sequence[bytes | None]) -> str:
+    """Bind the ordered slot prefixes, including absent slots, to one fixed-size marker field."""
+    aggregate = hashlib.sha256(b"omp-kit.writewatch.slot-prefixes.v1\0")
+    for digest in digests:
+        aggregate.update(b"\0" if digest is None else b"\1" + digest)
+    return aggregate.hexdigest()
+
+
 class Recorder:
     def __init__(self, root: Path, limit: int = CAP_BYTES, slots: int = SLOTS) -> None:
         self.root = root
@@ -222,6 +232,7 @@ class Recorder:
         self.started: str | None = None
         self.slot = self.size = self.inode = 0
         self.extents: list[tuple[int, int] | None] = [None] * slots
+        self.prefix_hashes = [hashlib.sha256() for _ in range(slots)]
 
     def __enter__(self) -> Recorder:
         self.root = _own_root(self.root)
@@ -244,6 +255,21 @@ class Recorder:
                     continue
                 if info.st_size > self.slot_limit:
                     raise OSError("WRITEWATCH_CAP_BREACH")
+                fd = _file(self.directory, _slot(i), os.O_RDONLY)
+                try:
+                    remaining = info.st_size
+                    while remaining:
+                        chunk = os.read(fd, min(CHUNK, remaining))
+                        if not chunk:
+                            raise OSError("WRITEWATCH_PREFIX_SHORT")
+                        self.prefix_hashes[i].update(chunk)
+                        remaining -= len(chunk)
+                    after = os.fstat(fd)
+                    if (after.st_dev, after.st_ino, after.st_size, after.st_ctime_ns) != (
+                            info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns):
+                        raise OSError("WRITEWATCH_PREFIX_CHANGED")
+                finally:
+                    os.close(fd)
                 self.extents[i] = (info.st_ino, info.st_size)
                 self.gaps.add("RESTART")
                 item = (info.st_mtime_ns, i)
@@ -273,6 +299,9 @@ class Recorder:
         self.wire = _file(self.directory, _slot(self.slot), os.O_CREAT | os.O_RDWR | os.O_APPEND)
         info = os.fstat(self.wire)
         self.inode, self.size = info.st_ino, info.st_size
+        expected = self.extents[self.slot]
+        if (expected is not None and expected != (self.inode, self.size)) or (expected is None and self.size):
+            raise OSError("WRITEWATCH_PREFIX_CHANGED")
 
     def _rotate(self, now: dt.datetime) -> None:
         self.extents[self.slot] = (self.inode, self.size)
@@ -288,6 +317,7 @@ class Recorder:
             os.ftruncate(self.wire, 0)
             self.evicted_bytes += self.size
             self.size = 0
+            self.prefix_hashes[self.slot] = hashlib.sha256()
 
     def _omit(self, reason: str) -> None:
         self.omitted += 1
@@ -347,10 +377,12 @@ class Recorder:
         if os.write(self.wire, row) != len(row):
             os.ftruncate(self.wire, self.size)
             raise OSError("WRITEWATCH_SHORT_WRITE")
+        self.prefix_hashes[self.slot].update(row)
         self.size += len(row)
         self.recorded += 1
 
     def publish(self, now: dt.datetime, alive: bool = True) -> None:
+        # The marker pins the recorder's observation clock, not fswatch delivery completeness.
         at = now.isoformat(timespec="seconds")
         if self.started is None:
             self.started = at
@@ -360,6 +392,8 @@ class Recorder:
         receipt = {"schema_version": SCHEMA, "source": SOURCE, "at": at,
                    "started": self.started, "cap_bytes": self.limit, "slots": self.slots, "alive": alive,
                    "active_slot": self.slot, "slot_extents": self.extents,
+                   "slot_prefixes_sha256": fold_prefix_digests(
+                       [h.digest() if extent is not None else None for h, extent in zip(self.prefix_hashes, self.extents)]),
                    "seen": self.seen, "recorded": self.recorded, "omitted": self.omitted,
                    "evicted_bytes": self.evicted_bytes, "gaps": sorted(self.gaps), "writer_identity": "UNKNOWN"}
         _replace(self.directory, (json.dumps(receipt, separators=(",", ":")) + "\n").encode())
@@ -417,6 +451,10 @@ def coverage(root: Path, now: dt.datetime) -> dict[str, object]:
                         or any(type(value[field]) is not int or value[field] < 0
                                for field in ("seen", "recorded", "omitted", "evicted_bytes"))):
                     raise ValueError("invalid coverage status")
+                prefix = value.get("slot_prefixes_sha256")
+                if "slot_prefixes_sha256" in value and (not isinstance(prefix, str) or len(prefix) != 64
+                        or any(c not in "0123456789abcdef" for c in prefix)):
+                    raise ValueError("invalid slot prefix digest")
                 at = dt.datetime.fromisoformat(value["at"])
                 started = dt.datetime.fromisoformat(value["started"])
                 if at.tzinfo is None or started.tzinfo is None or started > at:
@@ -455,6 +493,72 @@ def coverage(root: Path, now: dt.datetime) -> dict[str, object]:
         return {**value, "state": state, "state_bytes": size}
     except (OSError, KeyError, TypeError, ValueError) as error:
         return {"schema_version": SCHEMA, "state": "UNKNOWN", "reason": type(error).__name__}
+
+
+def tick_rows(root: Path, receipt: dict, row: Callable[[str], None], *, max_rows: int = 400_000) -> tuple[int, int, str]:
+    """Read the published prefixes newest-first; the caller must discard rows if verification fails.
+
+    Appended bytes are not read, including when a later receipt is already published. Extra
+    extent and row-cap evidence is partial, not clearance. A legacy receipt needs the strict
+    generation reader instead. This proves recorder bytes, not coverage of a time window.
+    """
+    expected = receipt.get("slot_prefixes_sha256")
+    extents = receipt.get("slot_extents")
+    active = receipt.get("active_slot")
+    if (not isinstance(expected, str) or not isinstance(extents, list) or not 1 <= len(extents) <= SLOTS
+            or type(active) is not int or not 0 <= active < len(extents) or extents[active] is None
+            or type(max_rows) is not int or not 0 <= max_rows <= 400_000):
+        raise ValueError("invalid pinned writewatch receipt or row limit")
+    digests: list[bytes | None] = [None] * len(extents)
+    shown = skipped = 0
+    capped = False
+    directory = _directory(root)
+    try:
+        for offset in range(len(extents)):
+            i = (active - offset) % len(extents)
+            name = _slot(i)
+            extent = extents[i]
+            if extent is None:
+                continue
+            if (not isinstance(extent, list) or len(extent) != 2
+                    or any(type(n) is not int or n < 0 for n in extent) or extent[1] > READ_BYTES):
+                raise ValueError("invalid pinned writewatch extent")
+            inode, size = extent
+            fd = _file(directory, name, os.O_RDONLY)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(fd)
+                if info.st_ino != inode or info.st_size < size:
+                    raise OSError("pinned writewatch slot replaced or truncated")
+                data = stream.read(size)
+                if len(data) != size:
+                    raise OSError("pinned writewatch slot read was short")
+            if data and not data.endswith(b"\n"):
+                raise ValueError("pinned writewatch slot has a torn final row")
+            digests[i] = hashlib.sha256(data).digest()
+            end = len(data) - 1
+            while end >= 0:
+                if shown == max_rows:
+                    capped = True
+                    break
+                start = data.rfind(b"\n", 0, end) + 1
+                row(data[start:end].decode("utf-8", "backslashreplace"))
+                shown += 1
+                end = start - 1
+        for i in range(SLOTS):
+            current = _stat(directory, _slot(i))
+            extent = extents[i] if i < len(extents) else None
+            if extent is None:
+                skipped += int(current is not None)
+            elif current is None or current.st_ino != extent[0] or current.st_size < extent[1]:
+                raise OSError("pinned writewatch slot replaced or truncated")
+            else:
+                skipped += int(current.st_size > extent[1])
+    finally:
+        os.close(directory)
+    digest = fold_prefix_digests(digests)
+    if digest != expected:
+        raise OSError("pinned writewatch slot prefix digest mismatch")
+    return shown, skipped + int(capped), digest
 
 
 def read_lines(root: Path, matcher: "re.Pattern[str] | None", limit: int, days: int,
@@ -508,8 +612,105 @@ def read_lines(root: Path, matcher: "re.Pattern[str] | None", limit: int, days: 
     return shown, skipped
 
 
+def bounded_top(hours: float, depth: int, root: Path | None = None, legacy: Path | None = None) -> int:
+    """Bytes every observed path held at its last event, from the SAME bounded reader as census.
+
+    WATCHTOPLIVE1 (ompkit-o721n): this used to read only the two legacy daily TSVs, so on a live bounded
+    journal it printed `0.000 GB ... 0 distinct paths` and exited 0 while the census counted 326,306
+    observations - a pressure owner saw a green zero. Now the held-at-last-observation rows come from
+    observed_rows, which spans the bounded slots and the legacy TSVs, and the source is named. A journal whose
+    history has rolled over or cannot be read is reported as UNKNOWN with a nonzero exit, never as a zero that
+    reads healthy; a genuinely quiet window stays rc 0 and says it is known empty.
+    """
+    root = root if root is not None else Path(os.path.expanduser("~/.local/state/writewatch")) / "bounded-v1"
+    legacy = legacy if legacy is not None else root.parent
+    now = time.time()
+    window = hours * 3600
+    held: dict[str, tuple[float, int]] = {}
+    rows = 0
+    future = 0
+    for when, size, path in observed_rows(root, max(1, int(hours // 24) + 1), legacy):
+        rows += 1
+        # The emitter strips the zone, so a consumer in another offset reads the same row as hours in the
+        # future and `now - when` is negative - which a window check happily includes (AmberHeron #149768
+        # measured 0 s old in Denver, 7 h in UTC, 3 h future in Honolulu). Exclude anything beyond a small
+        # skew and count it, so a window cannot be inflated by a clock the producer never sent.
+        if when - now > FUTURE_SKEW_S:
+            future += 1
+            continue
+        if now - when > window:
+            continue
+        if path not in held or when > held[path][0]:
+            held[path] = (when, size)
+    status = coverage(root, _utc())
+    state = str(status.get("state") or "UNKNOWN")
+    # A fresh heartbeat is not a covered window. ADVISORY only says "no gap since this collector started", so a
+    # collector two seconds old asked for 24 h answers "nothing happened" about 23:59:58 it never saw
+    # (AmberHeron #149795). A quiet claim needs the observed interval to span the requested window.
+    started_raw = status.get("started")
+    started = None
+    if isinstance(started_raw, str):
+        try:
+            started = dt.datetime.fromisoformat(started_raw.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            started = None
+    covered = None if started is None else max(0.0, now - started)
+    unproven = covered is None or covered < window
+    grouped: dict[str, int] = {}
+    for path, (_when, size) in held.items():
+        key = "/".join(path.split("/")[:depth])
+        grouped[key] = grouped.get(key, 0) + size
+    print(f"observed writes in the last {hours:g} h: bytes each path held at its last event, grouped to depth {depth}")
+    print(f"source: bounded journal slots + legacy daily TSVs ({rows} rows read); collector coverage {state}")
+    if future:
+        print(f"excluded {future} future-dated row(s) beyond {FUTURE_SKEW_S:g} s: the emitter strips the zone, so "
+              f"a consumer in another offset sees them as future")
+    for field in ("omitted", "evicted_bytes"):
+        value = status.get(field)
+        if isinstance(value, int) and value > 0:
+            print(f"collector {field}: {value}")
+    for gap in (status.get("gaps") or []):
+        print(f"collector gap: {gap}")
+    gone = sum(1 for _w, size in held.values() if size == -1)
+    for key, size in sorted(grouped.items(), key=lambda item: -item[1])[:30]:
+        print(f"{size / 1e9:9.3f} GB {key}")
+    total = sum(grouped.values()) / 1e9
+    if not held:
+        print(f"0.000 GB total held by 0 distinct paths; {gone} gone at their last event")
+        if future:
+            print(f"TOP_CLOCK_SKEW: {future} future-dated row(s) were excluded, so this window cannot be called empty")
+            return 2
+        if state != "ADVISORY":
+            print(f"TOP_COVERAGE_UNKNOWN: collector coverage is {state}, so an empty window is not a quiet window")
+            return 2
+        if unproven:
+            span = "an unreadable span" if covered is None else f"{covered:g} s"
+            print(f"TOP_INTERVAL_UNPROVEN: collector coverage is ADVISORY but its observed span is {span} of the "
+                  f"{hours:g} h asked, so an empty window is not a quiet window")
+            return 2
+        print(f"known empty: collector coverage is ADVISORY over the whole {hours:g} h window, so it genuinely "
+              f"observed no writes")
+        return 0
+    print(f"{total:.3f} GB total held by {len(held)} distinct paths; {gone} gone at their last event")
+    if state != "ADVISORY":
+        print(f"TOP_COVERAGE_UNKNOWN: collector coverage is {state}, so these bytes are not a complete window")
+        return 2
+    if unproven:
+        span = "an unreadable span" if covered is None else f"{covered:g} s"
+        print(f"TOP_INTERVAL_UNPROVEN: collector has observed {span} of the {hours:g} h asked; the bytes above "
+              f"are real partial evidence, not a complete window")
+        return 2
+    print("A lost path's earlier bytes are not subtracted; use `coverage` for collector gaps.")
+    return 0
+
+
 def legacy_top(hours: float, depth: int, base: Path | None = None) -> int:
-    """Bytes every observed path held at its last event, newest event per path, last `hours`."""
+    """DEPRECATED, dated evidence only: the two legacy daily TSVs, ignoring the bounded journal.
+
+    WATCHTOPLIVE1 keeps this reachable so an old receipt can be reproduced, but nothing dispatches to it: the
+    `top` command runs bounded_top() above, and this output is labelled with its source so it cannot be mistaken for
+    the live census.
+    """
     day = _utc().date()
     held: dict[str, tuple[float, int]] = {}
     base = base if base is not None else Path(os.path.expanduser("~/.local/state/writewatch"))
@@ -801,7 +1002,7 @@ def main() -> int:
         return {"OK": 0, "UNDECLARED": 3, "OVER_BUDGET": 4, "OVER_VOLUME": 4}[result["state"]]
     if args.command in ("top", "tail", "grep"):
         if args.command == "top":
-            return legacy_top(args.hours, max(1, args.depth), args.state.parent)
+            return bounded_top(args.hours, max(1, args.depth), args.state, args.state.parent)
         if args.command == "tail":
             shown, skipped = read_lines(args.state, None, max(0, args.lines), max(1, args.days))
         else:

@@ -162,23 +162,44 @@ test.each([false, true])("LANDAUTHCOMPOSE1 binds hosted green to the published c
 		expect(actualTip).toBe(reviewed);
 		return;
 	}
-	// Assert the remote before checking output: printing HOLD after publishing still fails this oracle.
-	expect(actualTip, JSON.stringify(result.body)).toBe(peer);
+	// LANDREPARENTAX1: an unrelated peer advance must not buy a second review. The successor carries the reviewed
+	// patch byte-for-byte and no reviewed path moved on trunk, so it publishes under the existing approval.
+	expect(result.status, JSON.stringify(result.body)).toBe(0);
+	expect(actualTip).not.toBe(reviewed);
+	expect(git(work, ["show", `${actualTip}:reviewed.txt`])).toBe("reviewed bytes\n");
+	expect(git(work, ["show", `${actualTip}:peer.txt`])).toBe("unreviewed peer changes\n");
+	const reviewedPatch = git(work, ["diff", `${reviewed}^`, reviewed, "--"]);
+	const publishedPatch = git(work, ["diff", `${actualTip}^`, actualTip, "--"]);
+	expect(publishedPatch).toBe(reviewedPatch);
+});
+
+test("LANDREPARENTAX1 still refuses when trunk changed a path the reviewed patch touches", () => {
+	const setup = exactParentSetup();
+	const { work, bare, base, reviewed, fakeBin } = setup;
+	// The peer advances main by editing the very file the reviewed patch changes, so merge-tree could combine both
+	// sides and publish trunk content for a reviewed path - bytes no reviewer saw.
+	git(work, ["switch", "-q", "-c", "peer", base]);
+	writeFileSync(join(work, "reviewed.txt"), "peer content the reviewer never saw\n");
+	git(work, ["add", "reviewed.txt"]);
+	git(work, ["commit", "-m", "feat: advance disposable main on a reviewed path [test]"]);
+	const peer = git(work, ["rev-parse", "HEAD"]).trim();
+	git(work, ["switch", "-q", "main"]);
+	git(bare, ["fetch", "--no-tags", work, "refs/heads/peer"]);
+	writeExactParentGate(work, [
+		`main=$(git -C ${JSON.stringify(bare)} rev-parse refs/heads/main) || exit 1`,
+		`if [ "$main" = ${base} ]; then git -C ${JSON.stringify(bare)} update-ref refs/heads/main ${peer} ${base} || exit 1; fi`,
+		`printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
+	].join("\n"));
+	const env = { ...setup.env, OMP_KIT_GH: ghStub(fakeBin, reviewed, [{ name: "verify", bucket: "pass" }]) };
+	const result = exactParentRun({ ...setup, env }, reviewed);
+	// The property under test is that nothing publishes, not which refusal fires first: a conflicting trunk edit to a
+	// reviewed path stops at the merge (MERGE_CONFLICT), and a clean-merge combination stops at the byte comparison
+	// below it. Both leave the remote untouched.
+	expect(remoteHead(work), JSON.stringify(result.body)).toBe(peer);
 	expect(result.status).not.toBe(0);
-	expect(responseCode(result.body as Record<string, unknown>)).toBe("LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW");
+	const refusedAs = responseCode(result.body as Record<string, unknown>);
+	expect(refusedAs === "LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW" || refusedAs === "LAND_PUBLICATION_REFUSED", JSON.stringify(result.body)).toBe(true);
 	expectUnpublished(setup, reviewed);
-	const { exact_parent_rebase_successor: successor } = result.body.data as {
-		exact_parent_rebase_successor: { candidate: string; parent: string; tree: string; root_candidate: string };
-	};
-	expect(successor.candidate).not.toBe(reviewed);
-	expect(successor.root_candidate).toBe(reviewed);
-	const pin = git(work, ["rev-parse", `refs/omp-kit/land-candidates/${successor.candidate}`]).trim();
-	expect(pin).toBe(successor.candidate);
-	expect(git(work, ["rev-parse", `${pin}^`, `${pin}^{tree}`]).trim().split("\n")).toEqual([peer, successor.tree]);
-	expect(successor.parent).toBe(peer);
-	expect(git(work, ["show", `${pin}:reviewed.txt`])).toBe("reviewed bytes\n");
-	expect(git(work, ["show", `${pin}:peer.txt`])).toBe("unreviewed peer changes\n");
-	expectUnpublished(setup, successor.candidate);
 });
 
 test("land refuses an exact-parent candidate whose pull-request CI failed, before any checkout", () => {

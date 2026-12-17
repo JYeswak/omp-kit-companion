@@ -1,11 +1,14 @@
 // Affected-test source dependencies: src/pr.ts, src/fleet-guard/git.ts
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { realpathSync } from "node:fs";
-import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { fixture, git } from "./private-index-land.helpers.ts";
-import { prCiForCommit, prOpenCommand, repositoryAt } from "../../src/pr.ts";
+// PLANTWIRE1 (ompkit-pr-reopen-edvhm): a static import cannot see PR_MODULE, so the planted-negative
+// box passed against the fixed module and proved nothing. The dynamic form below is the same shape
+// tests/cli/slice-verify-docker.test.ts:16 already uses, so the plant exercises the parent module.
+const { kitDefaultsFor, prCiForCommit, prOpenCommand, repositoryAt } = await import(process.env.PR_MODULE ?? "../../src/pr.ts");
 import { wipBranchFor } from "../../src/wip-branch.ts";
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
@@ -123,6 +126,81 @@ test("pr open pushes the exact HEAD to the seat's own wip branch and creates the
 	expect(log).toContain("Bead: ompkit-y6j5k.2");
 	expect(log).toContain("Reviewer: Review265xy");
 	expect(log).toContain(`Candidate: ${sha}`);
+});
+
+/** The digest the pull-request body must name for a candidate against an exact base commit. */
+function expectedDigest(work: string, base: string, sha: string): string {
+	const mergeBase = git(work, ["merge-base", base, sha]).trim();
+	const proc = runFixture(["git", "-C", work, "diff", "--binary", "--full-index", mergeBase, sha],
+		{ cwd: work, floor_s: 60 });
+	if (proc.rc !== 0) throw new Error(`git diff failed: ${String(proc.rc)}`);
+	return createHash("sha256").update(proc.stdout).digest("hex");
+}
+
+/** Advance the fixture's hosted main by one commit and return the new tip, leaving the work
+ * checkout's origin/main tracking ref untouched. */
+function advanceHostedMain(bare: string, work: string, name: string): string {
+	const peer = join(work, "..", `peer-${name}`);
+	git(work, ["clone", "-q", bare, peer]);
+	writeFileSync(join(peer, `${name}.txt`), `${name}\n`);
+	git(peer, ["add", `${name}.txt`]);
+	git(peer, ["commit", "-m", `chore: ${name} [test]`]);
+	git(peer, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+	return git(bare, ["rev-parse", "refs/heads/main"]).trim();
+}
+
+// PRBRANCH1 counterexamples #628 and #633: the body's digest was computed against the checkout's
+// origin/main tracking ref, which is stale in an ovnfs checkout, so it named the wrong bytes.
+test("pr open names the hosted base in the digest when the local tracking ref is stale", async () => {
+	const { work, fakeBin } = fixture();
+	const bare = bareOf(work);
+	const gh = fakeGh(fakeBin);
+	gh.set({ head: "[]" });
+	process.env.AGENT_NAME = "FoggyValley";
+	const stale = git(work, ["rev-parse", "refs/remotes/origin/main"]).trim();
+	const hosted = advanceHostedMain(bare, work, "hosted-base");
+	expect(hosted).not.toBe(stale);
+	git(work, ["fetch", "-q", "origin", "main"]);
+	// The candidate is built on the hosted base, then the tracking ref is restored to its stale value.
+	git(work, ["reset", "--hard", "FETCH_HEAD"]);
+	git(work, ["update-ref", "refs/remotes/origin/main", stale]);
+	expect(git(work, ["rev-parse", "refs/remotes/origin/main"]).trim()).toBe(stale);
+	writeFileSync(join(work, "feature.txt"), "candidate\n");
+	git(work, ["add", "feature.txt"]);
+	git(work, ["commit", "-m", "feat: candidate [test]"]);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const result = await open(work);
+	expect(result.code, JSON.stringify(result)).toBe(0);
+	const digest = (result.data as Record<string, unknown>).digest as string;
+	expect(digest).toBe(expectedDigest(work, hosted, sha));
+	expect(digest).not.toBe(expectedDigest(work, stale, sha));
+});
+
+test("pr open follows the hosted base when it moves", async () => {
+	const { work, fakeBin } = fixture();
+	const bare = bareOf(work);
+	const gh = fakeGh(fakeBin);
+	gh.set({ head: "[]" });
+	process.env.AGENT_NAME = "FoggyValley";
+	writeFileSync(join(work, "feature.txt"), "candidate\n");
+	git(work, ["add", "feature.txt"]);
+	git(work, ["commit", "-m", "feat: candidate [test]"]);
+	const first = await open(work);
+	expect(first.code, JSON.stringify(first)).toBe(0);
+	const firstDigest = (first.data as Record<string, unknown>).digest as string;
+
+	const moved = advanceHostedMain(bare, work, "moved-base");
+	git(work, ["fetch", "-q", "origin", "main"]);
+	git(work, ["reset", "--hard", moved]);
+	writeFileSync(join(work, "feature.txt"), "candidate on the moved base\n");
+	git(work, ["add", "feature.txt"]);
+	git(work, ["commit", "-m", "feat: candidate on the moved base [test]"]);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const second = await open(work, { "--slug": "ompkit-y6j5k.2-moved" });
+	expect(second.code, JSON.stringify(second)).toBe(0);
+	const secondDigest = (second.data as Record<string, unknown>).digest as string;
+	expect(secondDigest).toBe(expectedDigest(work, moved, sha));
+	expect(secondDigest).not.toBe(firstDigest);
 });
 
 test("pr open updates the existing pull request instead of opening a second one", async () => {
@@ -443,7 +521,7 @@ test("PRWORKFLOWID1: the gate workflow is declared on the trusted base, and a ca
 	expect(malformed.detail).toContain("workflows");
 });
 
-test("PRWORKFLOWID1 bootstrap: a kit-owned default gates a repository that cannot declare one yet", () => {
+test("PRWORKFLOWID1 bootstrap: a repo without a declaration cannot borrow a fleet-only gate", () => {
 	const { work, fakeBin } = fixture();
 	const gh = fakeGh(fakeBin);
 	const sha = git(work, ["rev-parse", "HEAD"]).trim();
@@ -460,18 +538,16 @@ test("PRWORKFLOWID1 bootstrap: a kit-owned default gates a repository that canno
 	git(work, ["push", "-q", "origin", "HEAD:main"]);
 	git(work, ["fetch", "-q", "origin"]);
 	git(work, ["checkout", "-q", "main"]);
-	git(work, ["remote", "set-url", "origin", "https://github.com/clutterfreespaces/clutterfreespaces.ios.git"]);
-	// The kit default names cfs-worker-deploy-checks, so its real row gates the land with no declaration at all.
+	// Use the same origin that formerly matched the temporary shipped default.
+	git(work, ["remote", "set-url", "origin", "https://github.com/JYeswak/clutterfreespaces-ios.git"]);
 	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml", "cfs-photo-shortcut-contract.yml"]) });
-	expect(prCiForCommit(work, sha).state, "the kit-owned default gates the bootstrap land").toBe("green");
+	expect(prCiForCommit(work, sha).state, "without a trusted declaration, only the stock CI workflow can gate").toBe("pending");
 	// A candidate that adds its own declaration still cannot change the gate.
 	mkdirSync(join(work, ".omp"), { recursive: true });
 	writeFileSync(join(work, ".omp", "pr-ci.json"), JSON.stringify({ workflows: ["anything-goes"] }));
-	expect(prCiForCommit(work, sha).state, "a candidate-declared gate is still ignored").toBe("green");
-	// Only the declared workflow's rows count: the unrelated photo contract is ignored, so removing the real
-	// row leaves the reading pending rather than green on the other workflow.
-	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-photo-shortcut-contract.yml"]) });
-	expect(prCiForCommit(work, sha).state, "an unrelated workflow is not the gate").toBe("pending");
+	expect(prCiForCommit(work, sha).state, "a candidate-declared gate is still ignored").toBe("pending");
+	gh.set({ search: withHead(), view: view(), checks: rows(["ci.yml"]) });
+	expect(prCiForCommit(work, sha).state, "the portable default still accepts its own CI workflow").toBe("green");
 });
 
 test("PRDISPATCH1: a dispatch-only gate reads the run itself, and no candidate edit can change the judge", () => {
@@ -754,4 +830,62 @@ test("the guard's own wip branch name is the one pr open publishes", () => {
 	expect(wipBranchFor("FoggyValley", "x.lock")).toBeUndefined();
 	expect(wipBranchFor("FoggyValley", "a".repeat(65))).toBeUndefined();
 	expect(wipBranchFor("FoggyValley", "a".repeat(64))).toBe("refs/heads/wip/foggyvalley/" + "a".repeat(64));
+});
+
+// The repository-owned declaration replaces the temporary CFS bootstrap after it reaches trusted main.
+test("PRWORKFLOWID1 declared workflow: the trusted CFS base gates on its own checks without a shipped bootstrap", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const withHead = () => JSON.stringify([{ number: 71, url: "https://example.invalid/pr/71", headRefOid: sha }]);
+	const view = () => JSON.stringify({ headRefOid: sha, baseRefName: "main", url: "https://example.invalid/pr/71" });
+	const rows = (workflows: string[]) => JSON.stringify(workflows.map((workflow) => ({ name: "contract", workflow, bucket: "pass", state: "SUCCESS" })));
+	declareOnMain(work, JSON.stringify({ workflows: ["cfs-worker-deploy-checks"] }), ["cfs-worker-deploy-checks.yml"]);
+	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
+	expect(prCiForCommit(work, sha).state, "the trusted base's own declaration gates the land").toBe("green");
+	gh.set({ search: withHead(), view: view(), checks: rows([]) });
+	const none = prCiForCommit(work, sha);
+	expect(none.state, "no row of the declared workflow reads pending, never green").toBe("pending");
+	expect(none.detail).toContain("cfs-worker-deploy-checks");
+	// Rows of the fleet default are not the gate.
+	gh.set({ search: withHead(), view: view(), checks: rows(["ci.yml"]) });
+	const wrong = prCiForCommit(work, sha);
+	expect(wrong.state, "undeclared workflows are not the gate").toBe("pending");
+	expect(wrong.detail).toContain("cfs-worker-deploy-checks");
+});
+
+// Acceptance box [a], second half: two default keys that differ only in case make the gate ambiguous, which is a
+// visible refusal naming both - never a silent pick of whichever key happened to win the loop.
+test("PRWORKFLOWID1 declared workflow: two kit-default keys differing only in case are a visible refusal naming both", () => {
+	const clash = kitDefaultsFor({ "JYeswak/CFS": { workflows: ["cfs-worker-deploy-checks"] }, "jyeswak/cfs": { workflows: ["anything-goes"] } }, ["jyeswak/cfs"]);
+	expect("why" in clash, "an ambiguous pair is a refusal, not a pick").toBe(true);
+	if ("why" in clash) {
+		expect(clash.why).toContain("JYeswak/CFS");
+		expect(clash.why).toContain("jyeswak/cfs");
+	}
+	// Control: one key alone resolves, and the identity is matched case-insensitively.
+	expect(kitDefaultsFor({ "JYeswak/CFS": { workflows: ["cfs-worker-deploy-checks"] } }, ["jyeswak/cfs"]))
+		.toEqual({ names: ["cfs-worker-deploy-checks"] });
+	// A repository whose identities match no key keeps the caller's fallback: no default, not a refusal.
+	expect(kitDefaultsFor({ "JYeswak/CFS": { workflows: ["cfs-worker-deploy-checks"] } }, ["someone/else"]))
+		.toEqual({ names: [] });
+});
+
+// Acceptance box [b] of ompkit-hiy4r: a candidate cannot choose the gate that judges it.
+test("PRWORKFLOWID1 candidate cannot choose: a candidate that adds its own declaration in its tree cannot change which workflow gates it", () => {
+	const { work, fakeBin } = fixture();
+	const gh = fakeGh(fakeBin);
+	const rows = (workflows: string[]) => JSON.stringify(workflows.map((workflow) => ({ name: "contract", workflow, bucket: "pass", state: "SUCCESS" })));
+	declareOnMain(work, JSON.stringify({ workflows: ["cfs-worker-deploy-checks"] }), ["cfs-worker-deploy-checks.yml"]);
+	const carrying = candidateCarrying(work, "carrying");
+	gh.set({ search: JSON.stringify([{ number: 72, url: "https://example.invalid/pr/72", headRefOid: carrying }]),
+		view: JSON.stringify({ headRefOid: carrying, baseRefName: "main", url: "https://example.invalid/pr/72" }),
+		checks: rows(["cfs-worker-deploy-checks.yml"]) });
+	expect(prCiForCommit(work, carrying).state, "the trusted base's declaration gates the candidate").toBe("green");
+	// The plant: the candidate's own tree declares a different gate. The trusted base still decides.
+	mkdirSync(join(work, ".omp"), { recursive: true });
+	writeFileSync(join(work, ".omp", "pr-ci.json"), JSON.stringify({ workflows: ["anything-goes"] }));
+	const ignored = prCiForCommit(work, carrying);
+	expect(ignored.state, "a candidate's own declaration is ignored, so the trusted gate still reads green").toBe("green");
+	expect(ignored.detail, "the reading names the declared workflow, not the candidate's").toContain("cfs-worker-deploy-checks");
 });

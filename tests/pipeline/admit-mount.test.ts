@@ -57,11 +57,12 @@ if [ "$1" = "new" ] && [ -f "${dropFile}" ]; then
 fi
 exec "${join(h.bin, "ovnfs.base")}" "$@"
 `);
+	// A healthy mount must also have enough backing space to clear the real floor and burst reserve.
 	writeFileSync(join(h.bin, "df"), `#!/bin/sh
 if [ "$2" = "${root}" ]; then
 	on="${root}"
 	[ "$(cat "${stateFile}")" = "plain-directory" ] && on="/System/Volumes/Data"
-	printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nlocalhost:/ 1000000 1000 999000 1%% %s\\n' "$on"
+	printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nlocalhost:/ 67108864 4194304 62914560 7%% %s\\n' "$on"
 	exit 0
 fi
 exec /bin/df "$@"

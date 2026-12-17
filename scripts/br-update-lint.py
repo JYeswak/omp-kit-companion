@@ -3,8 +3,9 @@
 
 Gate content edits to a bead (`br update ID ...`) on the per-bead
 bead-lint subset before the write lands. Invoked by the kit-flywheel-guard
-extension and by br-shim.sh (full admission for in_review, replayability-only
-for claims); also usable directly as a kit `bead update` verb.
+extension and by br-shim.sh (full admission for in_review and every content
+edit, replayability-only for a bare claim or explicit activation); also usable
+directly as a kit `bead update` verb.
 
 Exit contract (shim honors it):
   0  admit (no content flags, or prospective bead passes)
@@ -25,7 +26,10 @@ that already fails is admitted when the checks it fails afterwards are a
 strict subset of the checks it fails now (it repairs something and breaks
 nothing), so a description repair is not frozen behind a failure only a
 different fix can clear. It never applies when the same command carries
---claim or --status: those moves are judged exactly as before.
+--claim or --status: those moves are judged exactly as before. A content edit
+that leaves a legacy bead's existing checks failing - including a title-only
+or label-only edit on such a bead - is refused, exactly as the guard refuses
+it; the same rule now reaches the pane shim.
 
 `--status in_review` (ACPHASE1 ompkit-9e9w6): for a bead created at or
 after ac_phase.AC_PHASE_CUTOVER the move is refused (exit 4) unless every

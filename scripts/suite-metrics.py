@@ -627,7 +627,7 @@ def wave_ceiling() -> float:
             return max(0.0, float(override))
         except ValueError:
             pass
-    return max(1.0, (os.cpu_count() or 1) / 2)
+    return max(1.0, (os.cpu_count() or 1) * 2.5)
 
 def wave_verdict(code: int, load1: float, ceiling: float) -> tuple[str, int]:
     """LOADGATE1: which line a finished wave prints and the exit land reads. A failure above the ceiling is

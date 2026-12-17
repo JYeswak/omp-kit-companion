@@ -175,10 +175,27 @@ export interface FlywheelGuardDeps {
 	rosterPath?: string;
 	/** Directory of the bead-lint helpers; defaults to the loaded release's scripts/ (BEAD_LINT_SCRIPTS_DIR). */
 	lintScriptsDir?: string;
+	/**
+	 * Test clock seam. When set, the observed clock for native tool-attempt attribution is frozen to this
+	 * value instead of Date.now(), so a test's source timestamp and its unbound observed clock land in the
+	 * same 600 s window regardless of when the suite runs. Production leaves it unset and reads Date.now.
+	 */
+	clock?: () => number;
 }
 
 /** Per-command ceiling for `br show` and the tmux pane-key lookup. */
 export const FLYWHEEL_EXEC_TIMEOUT_MS = 3000;
+
+/**
+ * RELTIMEOUT1 (ompkit-oy36d): releasing a live claim verifies the bead first, and that read is the one
+ * write that must not fail for lack of a tracker answer. Under ordinary fleet load a plain `br show` was
+ * measured at 5.5 s while this guard's read ceiling was FLYWHEEL_EXEC_TIMEOUT_MS (3 s), so the release was
+ * refused as "cannot verify <bead> before parking" although the bead was perfectly readable. The release
+ * read therefore gets its own deadline, one retry, and a refusal that names the timeout.
+ */
+export const RELEASE_READ_TIMEOUT_MS = 15000;
+export const RELEASE_READ_ATTEMPTS = 2;
+export const RELEASE_READ_TIMEOUT = "RELEASE_READ_TIMEOUT";
 const SELF_REPLAY_GATE = "SELFREPLAYGATE1";
 export const COMPACTION_REREAD = "COMPACTION_REREAD";
 export const SELF_CLOSE_REFUSED = "SELF_CLOSE_REFUSED";
@@ -195,7 +212,7 @@ const BR_VALUE_FLAGS: Record<string, true> = {
 	"--transition-comment": true, "--session": true, "--agent-name": true, "--harness": true,
 	"--model": true, "--bypass-reason": true, "--title": true, "-d": true, "--description": true,
 	"--body": true, "--description-file": true, "--design": true, "--acceptance-criteria": true,
-	"--acceptance": true, "--prerequisites": true, "--check-acceptance": true, "--uncheck-acceptance": true,
+	"--acceptance": true, "--acceptance-file": true, "--prerequisites": true, "--check-acceptance": true, "--uncheck-acceptance": true,
 	"--add-acceptance": true, "--notes": true, "--append-notes": true, "-s": true, "--status": true,
 	"-p": true, "--priority": true, "-t": true, "--type": true, "--assignee": true, "--owner": true,
 	"--if-unchanged": true, "--due": true, "--defer": true, "--estimate": true, "--add-label": true,
@@ -1319,7 +1336,7 @@ export async function paneIdentities(exec: FlywheelExec, env: Record<string, str
 	return names;
 }
 
-export type BeadState = { ok: true; id: string; status: string; assignee: string | null; updatedAt: string | null; /** SELFREPLAYGATE1: the acceptance text, read for the in_review hand-over only. */ acceptance?: string } | { ok: false; why: string };
+export type BeadState = { ok: true; id: string; status: string; assignee: string | null; updatedAt: string | null; /** SELFREPLAYGATE1: the acceptance text, read for the in_review hand-over only. */ acceptance?: string } | { ok: false; why: string; /** RELTIMEOUT1: the read was killed at its deadline, which is retryable and not a refusal of the bead. */ timedOut?: boolean };
 type BeadStateWithAuthorship = BeadState & {
 	authorship?: { known: boolean; createdBy: string | null; doneAuthors: string[]; comments: { author: string; text: string; createdAt: number }[]; acceptance: string | null };
 };
@@ -1331,11 +1348,11 @@ function isDoneFirstComment(text: string): boolean {
 	return boundary === undefined || boundary === ":" || boundary.trim() === "";
 }
 
-export async function readBeadState(exec: FlywheelExec, request: Pick<TrackerRequest, "bin" | "cwd" | "db" | "operation">, id: string): Promise<BeadStateWithAuthorship> {
+export async function readBeadState(exec: FlywheelExec, request: Pick<TrackerRequest, "bin" | "cwd" | "db" | "operation">, id: string, timeoutMs: number = FLYWHEEL_EXEC_TIMEOUT_MS): Promise<BeadStateWithAuthorship> {
 	const args = ["show", id, "--json", "--no-auto-import", "--no-auto-flush", ...(request.db ? ["--db", request.db] : [])];
 	let result: FlywheelExecResult;
 	try {
-		result = await exec(request.bin, args, { cwd: request.cwd, timeout: FLYWHEEL_EXEC_TIMEOUT_MS });
+		result = await exec(request.bin, args, { cwd: request.cwd, timeout: timeoutMs });
 	} catch (error) {
 		return { ok: false, why: `\`${request.bin} show ${id}\` could not run (${error instanceof Error ? error.message : String(error)})` };
 	}
@@ -1347,7 +1364,7 @@ export async function readBeadState(exec: FlywheelExec, request: Pick<TrackerReq
 			if (typeof message === "string") detail = message.slice(0, 200);
 		} catch { /* not br's error envelope */ }
 		if (!detail) detail = (result.stderr ?? "").trim().split("\n").at(-1)?.slice(0, 200) ?? "";
-		return { ok: false, why: `\`${request.bin} show ${id}\` exited ${result.killed ? "after timeout" : result.code}${detail ? `: ${detail}` : ""}` };
+		return { ok: false, why: `\`${request.bin} show ${id}\` exited ${result.killed ? `after timeout (${timeoutMs} ms)` : result.code}${detail ? `: ${detail}` : ""}`, ...(result.killed ? { timedOut: true } : {}) };
 	}
 	try {
 		const parsed: unknown = JSON.parse(result.stdout);
@@ -1699,7 +1716,10 @@ async function checkNativeClaim(request: TrackerRequest, deps: TrackerMutationDe
 			class: "tool_read_failure", bead: id, actor: "UNKNOWN native controller",
 			next: `restore the native lookup for ${id} before claiming: ${found.why}`,
 		});
-		if (found.assignee !== null && found.assignee !== actor) return refuseClaim({
+		// CLAIMCASE1 (ompkit-nx77d): a seat whose registered spelling differs only in case from the
+		// stored assignee owns the bead; readOwnedBeads and the release checks already compare
+		// assignees case-insensitively, and only this claim comparison was raw string equality.
+		if (found.assignee !== null && found.assignee.toLowerCase() !== actor.toLowerCase()) return refuseClaim({
 			class: "unsafe_custody", bead: found.id, actor: found.assignee,
 			next: `${found.assignee} retains ${found.id}; read fresh native ready work instead of taking another holder's claim`,
 		});
@@ -1908,6 +1928,25 @@ function releaseNotice(request: TrackerRequest, detail: string): FlywheelToolCal
 }
 
 /**
+ * RELTIMEOUT1: the release read retries once at RELEASE_READ_TIMEOUT_MS, and a read that still times out
+ * is named RELEASE_READ_TIMEOUT rather than being reported as an unverifiable bead. A definite answer
+ * (not found, malformed record, exit code) is never retried: only a killed read is retryable.
+ */
+export async function readBeadStateForRelease(exec: FlywheelExec, request: Pick<TrackerRequest, "bin" | "cwd" | "db" | "operation">, id: string): Promise<BeadStateWithAuthorship> {
+	let last: BeadStateWithAuthorship | undefined;
+	for (let attempt = 1; attempt <= RELEASE_READ_ATTEMPTS; attempt += 1) {
+		last = await readBeadState(exec, request, id, RELEASE_READ_TIMEOUT_MS);
+		if (last.ok || last.timedOut !== true) return last;
+	}
+	const lastWhy = last !== undefined && !last.ok ? last.why : "no attempt";
+	return {
+		ok: false,
+		why: `${RELEASE_READ_TIMEOUT}: ${id} did not answer within ${RELEASE_READ_TIMEOUT_MS} ms on each of ${RELEASE_READ_ATTEMPTS} attempts (last: ${lastWhy})`,
+		timedOut: true,
+	};
+}
+
+/**
  * DRAIN1 (ompkit-kdbz.1.1) atomic parking: releasing a live held claim
  * (in_progress/rework with an assignee) should write OPEN plus a cleared
  * assignee under the seen revision in one call, by the holder. A bare
@@ -1921,7 +1960,7 @@ async function checkRelease(request: TrackerRequest, deps: TrackerMutationDeps):
 	if (request.ids.length === 0) return refuseRelease(request, "name an explicit bead id; a last-touched release cannot be verified as atomic.");
 	const actor = (request.actor ?? deps.env.BR_ACTOR)?.trim() || null;
 	for (const id of request.ids) {
-		const found = await readBeadState(deps.exec, request, id);
+		const found = await readBeadStateForRelease(deps.exec, request, id);
 		if (!found.ok) return refuseRelease(request, `cannot verify ${id} before parking: ${found.why}.`);
 		const live = (found.status === "in_progress" || found.status === "rework") && found.assignee !== null;
 		if (!live) continue;
@@ -2215,7 +2254,7 @@ const BEAD_LINT_UPDATE_FLAGS: Record<string, true> = {
 const BEAD_LINT_UPDATE_INPUTS: Record<string, true> = { ...BEAD_LINT_UPDATE_FLAGS, "--status": true, "-s": true, "--actor": true };
 
 /** Flags whose values `br create` lint reads: the update content flags plus labels and dependency edges. */
-const BEAD_LINT_CREATE_FLAGS: Record<string, true> = { ...BEAD_LINT_UPDATE_FLAGS, "-l": true, "--labels": true, "--deps": true, "--parent": true };
+const BEAD_LINT_CREATE_FLAGS: Record<string, true> = { ...BEAD_LINT_UPDATE_FLAGS, "-l": true, "--labels": true, "--deps": true, "--parent": true, "--acceptance-file": true };
 
 /** True when bash would rewrite `text` at run time: a backtick, or `$` opening a parameter, `${`, `$(`, `$'` or `$"`. */
 function shellExpands(text: string): boolean {
@@ -2921,7 +2960,7 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 				own_guard: boundAdmission ? admission.own_guard : "UNOBSERVED",
 				phase, is_error: phase === "end" && typeof event.isError === "boolean" ? event.isError : null,
 				observer_id: nativeObserver, coverage_gap: nativeMetadataGap || mixedOrigin,
-			}, { env, home });
+			}, deps.clock === undefined ? { env, home } : { env, home, now: deps.clock });
 			if (!recorded.ok) {
 				nativeMetadataGap = true;
 				ctx.ui?.notify(`kit-flywheel-guard NATIVE_TOOL_COVERAGE_UNKNOWN: ${recorded.why}; the native verdict and result stand.`, "warning");

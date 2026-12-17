@@ -391,7 +391,8 @@ def judge(repo: Path, tip: str, base: str | None) -> None:
                 rc = metrics["execute"](argparse.Namespace(
                     command=["nice", "-n", "10", "python3", "-B", path], record=str(record),
                     path=path, runner="python3", tree=tree, cwd=str(archive),
-                    deadline=SELFTEST_DEADLINE_S, workers=1, wait_ms=0, loopback_port=None))
+                    deadline=SELFTEST_DEADLINE_S, workers=1, wait_ms=0, loopback_port=None,
+                    failure_context=None))
                 if rc != 0:
                     raise ValueError("RED selftest: " + path + " producer_rc=" + str(rc))
                 rows.append(json.loads(record.read_text()))

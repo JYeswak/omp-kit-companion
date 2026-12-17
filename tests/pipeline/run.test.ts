@@ -10,6 +10,25 @@ function ledgerOf(h: { resultDir: string }, bead: string): PipelineLedger {
 	return JSON.parse(readFileSync(join(h.resultDir, `${bead}.json`), "utf8")) as PipelineLedger;
 }
 
+// CLOSEPOINTER1 (ompkit-pozta) [a]+[c]: the one verify the close station runs names its own background identity and the
+// verifier's model family, so the close reason joins to a family and the attempt names the verifier label, not the seat.
+test("close-pointer close-identity: the close verify runs under the verifier label, the seat as parent, a pipeline session and the verifier model family", async () => {
+	const h = await makeHarness();
+	h.mkBead("kit-1");
+	const out = await h.run("run", { "--bead": "kit-1", "--repo": h.repo, "--parent": h.parent, "--result-dir": h.resultDir, "--board-channel": "testchan" });
+	expect(out.data["state"]).toBe("CLOSED");
+	const ledger = ledgerOf(h, "kit-1");
+	const verifies = h.calls("kit").filter((line) => /(^| )verify /.test(line));
+	expect(verifies.length).toBe(1);
+	const verify = verifies[0] ?? "";
+	expect(ledger.labels.verifier).toBe("TestSeat-verifier-kit-1");
+	expect(verify).toContain(`--verifier-label ${ledger.labels.verifier}`);
+	expect(verify).toContain("--verifier-parent TestSeat");
+	expect(verify).toContain(`--verifier-session pipeline-kit-1-${ledger.attempt}`);
+	expect(verify).toContain("--actor TestSeat");
+	expect(verify).toMatch(/--family test-prov\/test-model( |$)/);
+}, fixtureDeadlineS(120) * 1_000);
+
 test("happy path drives all six stations with zero real model calls", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-1");
@@ -35,7 +54,11 @@ test("happy path drives all six stations with zero real model calls", async () =
 
 	// One land, one verify, two gate reports (reviewer verdict + verifier replay).
 	expect(h.calls("kit").filter((line) => /(^| )land /.test(line)).length).toBe(1);
-	expect(h.calls("kit").filter((line) => /(^| )verify /.test(line)).length).toBe(1);
+	const verifies = h.calls("kit").filter((line) => /(^| )verify /.test(line));
+	expect(verifies.length).toBe(1);
+	// LIFECYCLEJOIN1 (ompkit-pozta): closeStation discloses the verifier's model family so the close reason it
+	// produces joins to a family instead of reading `family: unknown`. The harness's verifier model is PIPELINE_MODEL.
+	expect(verifies[0]).toMatch(/--family test-prov\/test-model/);
 	const gates = h.calls("br").filter((line) => line.includes("gate report"));
 	expect(gates.length).toBe(2);
 	expect(gates[0]).toMatch(/reviewer:TestSeat-reviewer/);

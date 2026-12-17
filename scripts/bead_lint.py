@@ -241,7 +241,8 @@ def box_grammar_argv() -> tuple[list[str], dict[str, str]]:
 
 
 def box_verdicts(items: list[dict]) -> list[dict]:
-    """One box-lint.ts run over items ({id, acceptance, baseline}); rows in order."""
+    """One box-lint.ts run over items ({id, acceptance, baseline}); rows in order.
+    The conveyor's admission words ride `advisory` and never change rc (BOXLINTADMIT1)."""
     argv, extra = box_grammar_argv()
     try:
         result = kitlib_run.run(

@@ -1,0 +1,1 @@
+- feat(tools): add 37 installed macOS, media, supply-chain and build tools to `scripts/kitlib-tools.tsv`, covering pre-commit/ctags/autossh, tcpdump/mitmproxy/bandit/pip-audit/katana, the macOS control CLIs, ffprobe/sox/cwebp/avifenc/gs, ollama/whisper and cmake/ninja (TOOLCAT4 ompkit-toolcat4-jwvas).

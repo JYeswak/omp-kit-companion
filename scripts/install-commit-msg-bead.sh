@@ -363,6 +363,7 @@ staged_embed pre-commit 56-omp-kit-staged-embed scripts/check-staged-embed.sh +x
 commit_notes commit-msg release-notes.ts scripts/release-notes.ts -x
 commit_notes commit-msg limit-process-tree.sh scripts/limit-process-tree.sh -x
 stale_worktree commit-msg 49-omp-kit-stale-worktree scripts/check-stale-worktree.sh +x
+stale_worktree commit-msg stale_worktree_hunks.py scripts/stale_worktree_hunks.py -x
 kitlib_reversal commit-msg 50-omp-kit-staged-kitlib-reversal scripts/check-commit-kitlib-reversal.sh +x
 commit_gate commit-msg 55-omp-kit-commit-gate scripts/check-commit-gate.sh +x
 commit_gate commit-msg scripts/check-red-main.py scripts/check-red-main.py -x

@@ -28,9 +28,9 @@ for (const file of RELEASE_DATA_FILES) {
 	const directory = dirname(file);
 	if (directory !== ".") roots.add(directory);
 }
-const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", "scripts/apply-policy.sh", "scripts/build-manifest.sh",
+const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", "scripts/kitlib-tools.tsv", "scripts/kitlib_tools.py", "scripts/apply-policy.sh", "scripts/build-manifest.sh",
 	"scripts/package-release.sh", "scripts/receipt.py", "scripts/pysafe.py", "scripts/kitlib_run.py", "scripts/pysafe_check.py", "scripts/pysafe_inline.py", "scripts/pysafe_inline_literals.py", "scripts/check-staged-pysafe.sh",
-	"scripts/br-shim.sh", "scripts/claim_verdict.py", "scripts/writewatch.py",
+	"scripts/br-shim.sh", "scripts/claim_verdict.py", "scripts/writewatch.py", "scripts/writewatch-producers.json",
 	"scripts/br-fixture-scope.py", "scripts/model-mutation.py",
 	"scripts/br-create-guard.py",
 	"scripts/full-suite-verdict.sh", "scripts/full-suite-verdict-store.py", "scripts/fresh-gate.sh",
@@ -57,11 +57,18 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/ref-txn-witness.py",
 	"scripts/check-staged-imports.sh", "scripts/check-commit-imports.sh", "scripts/check-commit-notes.sh", "scripts/release-notes.sh", "scripts/release-notes.ts", "scripts/check-staged-fragments.sh",
 	"scripts/check-commit-gate.sh",
-	"scripts/check-stale-worktree.sh", "scripts/check-staged-regexploit.sh", "scripts/gate-event.sh", "scripts/check-staged-readme.sh", "scripts/readme-check.ts",
+	"scripts/check-stale-worktree.sh", "scripts/stale_worktree_hunks.py",
+	"scripts/check-staged-regexploit.sh", "scripts/gate-event.sh", "scripts/check-staged-readme.sh", "scripts/readme-check.ts",
 	"scripts/ladder.sh", "scripts/test-case-report.sh", "scripts/limit-process-tree.sh", "scripts/rule_pipeline.py", "scripts/rule-class.ts", "scripts/runtime-adapter.sh",
 	"scripts/kitlib-manifest-pack.txt",
 	"scripts/foundations-runtime.mjs",
-	"scripts/check-flywheel-invariants.ts", "scripts/ttsr-harness.ts", "scripts/external-live.mjs", "docs/flywheel-invariants.tsv","scripts/skillpick/common.py","scripts/skillpick/corpus.py","scripts/skillpick/build_index.py","scripts/skillpick/sections.py","scripts/skillpick/query.py","scripts/skillpick/drift.py","scripts/skillpick/frontmatter.py","scripts/skillpick/check_offsets.py"];
+	"scripts/check-flywheel-invariants.ts", "scripts/ttsr-harness.ts", "scripts/external-live.mjs", "docs/flywheel-invariants.tsv","scripts/skillpick/common.py","scripts/skillpick/corpus.py","scripts/skillpick/build_index.py","scripts/skillpick/sections.py","scripts/skillpick/query.py","scripts/skillpick/drift.py","scripts/skillpick/frontmatter.py","scripts/skillpick/check_offsets.py",
+	"scripts/site/render.mjs", "scripts/site/check.mjs", "scripts/site/tierb.mjs", "scripts/site/metrics.mjs",
+	"scripts/site/coldstart.mjs", "scripts/site/extract.mjs", "scripts/site/extract.run.mjs",
+	"scripts/site/check-negatives.mjs", "scripts/site/render-negatives.mjs", "scripts/site/tierb-negatives.mjs",
+	"scripts/site/fixtures/content.btp.json",
+];
+export const PACKAGE_FILES = files;
 const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"extensions/fleet-guard.ts": "FLEET_GUARD_BUNDLE_FAILED",
 	"extensions/dcg-tool-bridge.ts": "DCG_TOOL_BRIDGE_BUNDLE_FAILED",
@@ -82,7 +89,7 @@ const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"extensions/skill-search.ts": "SKILL_SEARCH_BUNDLE_FAILED",
 	// UPGRADEHOLD1: the notice reads the fleet upgrade hold through src/upgrade-hold.ts, which the kit-update job shares; shipped raw it would resolve outside the package.
 	"extensions/kit-upgrade-notice.ts": "UPGRADE_NOTICE_BUNDLE_FAILED",
-	"skills/fleet-round/scripts/fleet-round.ts": "FLEET_ROUND_BUNDLE_FAILED",
+"skills/fleet-round/scripts/fleet-round.ts": "FLEET_ROUND_BUNDLE_FAILED",
 	"scripts/ttsr-harness.ts": "HARNESS_BUNDLE_FAILED",
 	"scripts/external-live.mjs": "EXTERNAL_LIVE_BUNDLE_FAILED",
 	"scripts/foundations-runtime.mjs": "FOUNDATIONS_RUNTIME_BUNDLE_FAILED",

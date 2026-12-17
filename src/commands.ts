@@ -30,6 +30,14 @@ export type DataSchema = {
 };
 
 const textData: DataSchema = { type: "object", required: ["text"], properties: { text: { type: "string" } } };
+const frontierBriefData: DataSchema = { type: "object",
+	required: ["version", "date", "observed_at", "coverage", "sources", "producers", "items", "text"],
+	properties: {
+		version: { enum: [1] }, date: { type: "string" }, observed_at: { type: ["string", "null"] },
+		coverage: { enum: ["fresh", "degraded"] }, text: { type: "string" },
+		sources: { type: "array" }, producers: { type: "array" }, items: { type: "array" },
+	},
+};
 const profileRecipeData: DataSchema = { type: "object", required: ["kind", "version", "content", "status", "guidance"], properties: {
 	kind: { enum: [...PROFILE_RECIPE_KINDS] }, version: { enum: [1] },
 	content: { type: "string" }, status: { enum: ["UNVERIFIED"] }, guidance: { type: "string" },
@@ -319,7 +327,7 @@ const planApply: readonly Flag[] = [
 
 const repairData: DataSchema = { type: "object", required: ["overall", "action", "scope", "changes", "steps", "receipt_id"], properties: {
 	overall: { enum: ["UNVERIFIED"] }, action: { enum: ["PLAN", "APPLIED", "UNCHANGED", "PARTIAL"] },
-	scope: { enum: ["rules", "policy", "extensions", "state", "skills"] }, changes: { type: "number" },
+	scope: { enum: ["rules", "policy", "extensions", "state", "skills", "repo-index"] }, changes: { type: "number" },
 	steps: { type: "array", items: { type: "object", required: ["action", "path"], properties: {
 		action: { type: "string" }, path: { type: "string" }, profile: { type: "string" }, key: { type: "string" }, command: { type: "string" },
 	} } }, receipt_id: { type: ["string", "null"] }, backup_id: { type: ["string", "null"] },
@@ -568,10 +576,13 @@ const landData: DataSchema = { type: "object", required: ["overall", "check"], p
 	checkoutsMatching: { type: "array", items: { type: "string" } },
 	checkout_text: { type: "string" }, text: { type: "string" },
 	exact_parent: { type: "object", required: ["candidate", "base", "checkout", "checkout_removed"], properties: { candidate: { type: "string" }, base: { type: "string" }, checkout: { type: "string" }, checkout_removed: { type: "boolean" } } },
-	exact_parent_rebase: { type: "object", required: ["attempts", "root_candidate", "candidate", "base", "range_diff", "commits", "reviewed_diff_sha256", "published_diff_sha256"], properties: {
+	exact_parent_rebase: { type: "object", required: ["attempts","root_candidate","candidate","base","range_diff","commits","reviewed_diff_sha256","published_diff_sha256"], properties: {
 		attempts: { type: "number" }, root_candidate: { type: "string" }, candidate: { type: "string" }, base: { type: "string" },
 		range_diff: { enum: ["IDENTICAL"] }, commits: { type: "number" },
 		reviewed_diff_sha256: { type: "string" }, published_diff_sha256: { type: "string" } } },
+	exact_parent_queue: { type: "object", required: ["approved_diff_sha256", "reviewed_diff_sha256", "root_candidate", "candidate", "base"], properties: {
+		approved_diff_sha256: { type: "string" }, reviewed_diff_sha256: { type: "string" },
+		root_candidate: { type: "string" }, candidate: { type: "string" }, base: { type: "string" } } },
 	local_reconcile: { type: "object", required: ["state", "applied", "new_head", "reason"], properties: { state: { type: ["string", "null"] }, applied: { type: "boolean" }, new_head: { type: ["string", "null"] }, reason: { type: ["string", "null"] } } },
 }, allOf: [{
 	if: { properties: { overall: { const: "PUSHED" } } },
@@ -677,7 +688,7 @@ export const COMMANDS: readonly Command[] = [
 	] },
 	// DISKADMIT1 (ompkit-774u.9.8): the one admission rule for creators of large bytes, exposed to the
 	// Python creators so they cannot drift from src/disk-stage.ts. Exit 0 admitted, 10 refused, 1 unjudged.
-	{ name: "disk-admit", description: "Admit an expected byte count against the target volume's floor (14% of its size, OMP_KIT_DISK_FLOOR_PCT) plus sbh's reserve burst q99 (OMP_KIT_DISK_BURST_BYTES, a fixed 5 GiB when sbh is absent). Refuses (exit 10) when free minus the expected bytes would fall under floor + burst, and (exit 1) when the volume cannot be inspected", usage: "disk-admit --bytes N [--path DIR]", flags: [
+	{ name: "disk-admit", description: "Admit an expected byte count against the target volume's floor (14% of its size, OMP_KIT_DISK_FLOOR_PCT) plus sbh's reserve burst q99 (OMP_KIT_DISK_BURST_BYTES, a fixed 5 GiB when sbh is absent). The judged capacity is the volume's counted free space plus the purgeable space Foundation reports as reclaimable for an important write (DISKPURGEABLE1); it falls back to counted free when that reading is unavailable. Refuses (exit 10) when capacity minus the expected bytes would fall under floor + burst, and (exit 1) when the volume cannot be inspected", usage: "disk-admit --bytes N [--path DIR]", flags: [
 		{ name: "--bytes", value: "N", description: "Expected bytes the caller will write before it creates anything" },
 		{ name: "--path", value: "DIR", description: "Target volume path; default the working directory" },
 	], example: "omp-kit disk-admit --bytes 3221225472 --path . --json", runnable: false },
@@ -716,10 +727,25 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--ours", value: "PATH", repeatable: true, description: "Explicit owner decision to keep the integrated local path" },
 		{ name: "--theirs", value: "PATH", repeatable: true, description: "Explicit owner decision to take the origin path" },
 	], example: "omp-kit converge --repo . --json", runnable: false, mutation: true, dataSchema: convergeData },
+	{ name: "writewatch", description: "Inspect bounded filesystem path observations and their coverage", usage: "writewatch census|coverage", flags: [
+		{ name: "--state", value: "DIR", description: "Journal directory; defaults to writewatch/bounded-v1 under the user's state root" },
+	], subcommands: [
+		{ name: "census", description: "Report producer budgets and name undeclared paths for the observed portion of a window",
+			usage: "writewatch census [--hours HOURS] [--top N] [--registry PATH] [--state DIR]", flags: [
+				{ name: "--hours", value: "HOURS", description: "Requested lookback, default 24 hours; the report shows actual coverage" },
+				{ name: "--top", value: "N", description: "Paths to show per section (1–200), default 15" },
+				{ name: "--registry", value: "PATH", description: "Producer-class registry; defaults to the shipped registry" },
+			], example: "omp-kit writewatch census --hours 24 --json", runnable: false },
+		{ name: "coverage", description: "Report the journal's freshness, size and detected gaps (not writer identity)",
+			usage: "writewatch coverage [--require-bounded|--require-gap-free] [--state DIR]", flags: [
+				{ name: "--require-bounded", description: "Require a fresh, in-budget journal; reported gaps are allowed" },
+				{ name: "--require-gap-free", description: "Also reject reported gaps" },
+			], example: "omp-kit writewatch coverage --require-bounded --json", runnable: false },
+	], example: "omp-kit writewatch census", runnable: false },
 	{ name: "state", description: "Answer a state question by running the probe and printing it: hold PATH, landed SHA, tip", usage: "state hold PATH | state landed SHA | state tip [--repo PATH]", argument: "QUERY", maxArguments: 2, flags: [
 		{ name: "--repo", value: "PATH", description: "Repository to probe; defaults to OMP_KIT_REPO or the current directory" },
 	], example: "omp-kit state landed 811ada2f --json", runnable: false, mutation: false },
-	{ name: "land", description: "Commit exactly reserved paths to shared main and publish through owner-resolved convergence", usage: "land --paths PATH... (--message MSG | --message-file FILE) --apply --yes [--checkout NAME] [--keep-checkout] | land --patch FILE [--base SHA] (--message MSG | --message-file FILE) --apply --yes [--checkout NAME] [--keep-checkout] | land --checkout NAME --bead ID --review auto (--message MSG | --message-file FILE) --apply --yes | land --exact-parent SHA --apply --yes", flags: [
+	{ name: "land", description: "Commit exactly reserved paths to shared main and publish through owner-resolved convergence", usage: "land --paths PATH... (--message MSG | --message-file FILE) --apply --yes [--checkout NAME] [--keep-checkout] | land --patch FILE [--base SHA] (--message MSG | --message-file FILE) --apply --yes [--checkout NAME] [--keep-checkout] | land --checkout NAME --bead ID --review auto (--message MSG | --message-file FILE) --apply --yes | land --exact-parent SHA [--queue --approved-diff SHA256] --apply --yes", flags: [
 		{ name: "--paths", value: "PATH", repeatable: true, description: "Exact repository-relative file path; repeat for each reserved file (path mode; refused with --patch)" },
 		{ name: "--patch", value: "FILE", description: "Caller-produced unified diff whose selected hunks are reconstructed onto fresh origin/main (patch mode; refused with --paths)" },
 		{ name: "--base", value: "SHA", description: "Base commit the patch was produced from; must apply cleanly there and is recorded as an Authored-On trailer (patch mode only)" },
@@ -733,6 +759,8 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--keep-checkout", description: "Keep all ovnfs checkouts instead of removing fully-landed matches after publishing" },
 		{ name: "--exact-parent", value: "SHA", description: "Publish one reviewed commit whose sole parent is fresh origin/main from a private ovnfs checkout while local main keeps its unpushed commits; then merge origin into local main (exact-parent mode; refused with every other mode flag)" },
 		{ name: "--allow-absent-pr-ci", value: "DECISION_ID", description: "Bootstrap exception to J-2026-12-11-34 for a commit no pull request carries yet: a decision-ledger id (J-YYYY-MM-DD-NN) that authorized it; the reading and the id are recorded in the ledger. Free text and heads that already have a pull request are refused" },
+		{ name: "--queue", description: "LANDQUEUE1: land a reviewed single-commit candidate whose parent is an ancestor of origin/main through the merge queue - re-parent onto fresh origin/main, prove the patch digest, refuse an inherited trunk change, run the gate on the published sha; refused without --exact-parent and --approved-diff" },
+		{ name: "--approved-diff", value: "SHA256", description: "The reviewed patch's digest (sha256 of `git diff <candidate>^ <candidate> --`), which the queue binds the re-parented successor to; a different digest is refused rather than published (queue mode only)" },
 	], example: "omp-kit land --paths src/a.ts --message 'fix: x [pending]' --apply --yes --json", runnable: false, mutation: true, dataSchema: landData },
 	{ name: "pr", description: "Publish a candidate to the seat's own wip/<agent>/<bead-slug> branch and open or update its pull request, so hosted CI runs on that exact commit before land (J-2026-12-11-34)", usage: "pr open --bead ID [--reviewer NAME] [--base BRANCH] [--slug SUFFIX] [--repo PATH]", flags: [], subcommands: [
 		{ name: "open", description: "Push the exact HEAD commit to refs/heads/wip/<agent>/<bead-slug> and open or update the pull request carrying it", usage: "pr open --bead ID [--reviewer NAME] [--base BRANCH] [--repo PATH]", flags: [
@@ -913,6 +941,7 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--verifier-label", value: "LABEL", description: "Background verifier identity: the task's own label; recorded on the verdict. Requires --verifier-parent and --verifier-session." },
 		{ name: "--verifier-parent", value: "SEAT", description: "Background verifier identity: the parent seat, a registered agent that owns the tracker writes." },
 		{ name: "--verifier-session", value: "ID", description: "Background verifier identity: the task session id; distinguishes the task from its seat." },
+		{ name: "--input", value: "NAME=PATH", repeatable: true, description: "A run-bound input the export declares in .omp/verify-inputs.json (EXPORTCFSENV1); its producer is the process that started this command. Admitted only when PATH is a regular file of at most 256 KiB, written after the producer started, in a scratch dir whose owner record or .users registry (omp-kit scratch use DIR --pid PRODUCER) names that live producer incarnation, and only once: admission claims it for this run, so a second verify run refuses it. Each box that needs it rechecks the producer and the file's bytes immediately before it runs, and stays UNVERIFIED (not executed) otherwise. A declared name never comes from the caller's environment. These checks stop accidental reuse; they are no boundary against another process of the same user." },
 		{ name: "--record", value: "COMMAND", description: "Run COMMAND on this checkout with the bounded runner, capture rc and the deciding output line, and print the proposed acceptance box without touching any bead; takes no BEAD positional and refuses it when given; refuses expected text the command never printed; stands alone and refuses --dry-run, --live-readback, --all, verifier flags and --self-replay" },
 	], example: "omp-kit verify BEAD --export SHA --lesson TEXT", runnable: false, subcommandOptional: true, subcommands: [
 		{ name: "migration-count", description: "Read-only F04 cutover census of open, in_review and rework acceptance boxes, including checked and deferred-phase boxes. Counts the eight inventory candidates (grep -c zero-match contracts and three evidenced nonzero diagnostics), the malformed rc 1 prose row, and three identified owner-disposition boxes while unresolved. Excludes the 365 conditional literals: a positive output assertion alone does not establish nonzero reliance. No box command is executed. Prints one integer or, with --json, a bare {count, items} object. Exit 0 even when the count is nonzero; unreadable or incomplete trackers produce no count.", usage: "verify migration-count --tracker PATH [--tracker PATH ...] [--json]", flags: [
@@ -974,6 +1003,8 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--require-distinct-review-model", description: "Refuse when the reviewer model equals the builder model (off by default)" },
 			{ name: "--require-distinct-review-lab", description: "Require known, different labs for the actual builder and reviewer models; configured reviewer defaults already do this" },
 			{ name: "--new-attempt", description: "Rerun a bead whose ledger is terminal (BLOCKED/PARKED) and which is open or blocked: save the builder head as refs/omp-kit/pipeline/<bead>/attempt<N>, archive the ledger as <bead>.attempt<N>.json, reopen the bead and start attempt N+1" },
+			{ name: "--reuse-candidate", description: "With --new-attempt: adopt the archived attempt's approved candidate instead of rebuilding it when its diff still matches the recorded approval digest; a fresh reviewer binds the adopted commit before it lands (re-parented cleanly when origin/main moved, refused when it conflicts or the bytes changed)" },
+			{ name: "--reuse-sha", value: "SHA", description: "With --new-attempt --reuse-candidate: adopt this named commit (a parked builder's head or its rework) instead of the ledger's candidate; it must not be on main, must share history with it and may touch only the bead's paths; the fresh review is its approval" },
 			{ name: "--result-dir", value: "DIR", description: "Result and ledger dir; the only custody record" },
 			{ name: "--timeout-s", value: "N", description: "Per-subprocess deadline in seconds" },
 			{ name: "--board-channel", value: "CHANNEL", description: "Board channel for the blocker mention and the digest" },
@@ -1058,7 +1089,7 @@ export const COMMANDS: readonly Command[] = [
 		], example: "omp-kit activation opt-out --item service:kit-update --reason 'host has no launchd' --json", runnable: false, mutation: true },
 	], example: "omp-kit activation opt-out --item service:kit-update --reason 'host has no launchd' --json", runnable: false, mutation: true },
 	{ name: "doctor", description: "Diagnose installed components (deeper probe needs separate consent)", usage: "doctor [--scope COMPONENT] [--project PATH --file PATH] [--profile NAME] [--sources] [--services PATH] [--staged] [--deep --yes]", flags: [
-		{ name: "--scope", value: "kit|omp|rules|policy|settings|extensions|router|profile|lsp|project-loading|work|model|sessions|load|memory|mcp|context|browsers|services|regex-tools|test-scope|mail_backend|gates|dicklesworthstone|beads|reservations|identity|flywheel|fleet|derived|layout|public-files|github|secrets|stale-worktree|ownership|plugin_release|hooks|mission|rch|land|activation|push-latency|release|access", description: "Restrict diagnosis to a named component; model observes the journal assistant proven to originate PI_TOOL_CALL_ID, never a selected/default role; work includes the bounded captured claim/close evidence cohort; test-scope checks configured test runners for scratch exclusions; gates runs Python br admission probes against an owned fixture without writing to the live tracker; beads checks that acceptance is kept in its dedicated field; reservations reports exclusive holds past the age limit; identity checks pane identities for missing, shared and stale names; flywheel grades fleet practices from git and the tracker (set BEADS_DB to the tracker beads.db when --project is a code repo); fleet reads live tmux panes and Agent Mail for DIRECTOR_DOING_WORK and COMMUNICATION_PURGATORY; derived lists literal probe-readable facts in config files; layout reports standard repo layout deviations; public-files lists missing standard public files; github probes read-only GitHub capability rows; secrets compares file tokens against sha256 digests of every readable Infisical value (UNVERIFIED when Infisical is unreachable); ownership counts, per fleet integration point, the persisted records with no live owner and no tracked outcome (read-only; a class it cannot count is UNKNOWN, never zero); plugin_release reports the linked kit plugin version against the latest published release; hooks reports per-fleet-repo installed hook members whose digest differs from this active kit release; mission lists each repo that builds through rch and whether its gate calls omp-kit rch lease (a repo-local lease script is a finding naming the file); rch reports gc_extra_roots and worker health; land reports the land actual-parent publication guard identity (guard, publication ref, owner and actual-parent capability, decision); activation reports every kit safeguard as ON, OFF-WITH-REASON or OFF-NO-REASON (read-only; OFF-NO-REASON exits nonzero); push-latency reads per-repo pre-push hook median/max and slowest members from gate-events; release checks exact origin/main cut readiness without running qualification or signing; access opens ~/Desktop, ~/Documents and every network or removable mount with the kit's own binary under a 5 s deadline and names a blocked open TCC_CONSENT_PENDING (an unanswered macOS permission prompt) and a refused one DENIED" },
+		{ name: "--scope", value: "kit|omp|rules|policy|settings|extensions|router|profile|lsp|project-loading|work|model|sessions|load|memory|mcp|context|browsers|services|regex-tools|test-scope|mail_backend|gates|dicklesworthstone|beads|reservations|identity|flywheel|fleet|derived|layout|public-files|github|secrets|stale-worktree|ownership|plugin_release|hooks|mission|rch|land|activation|push-latency|release|release_skew|access", description: "Restrict diagnosis to a named component; model observes the journal assistant proven to originate PI_TOOL_CALL_ID, never a selected/default role; work includes the bounded captured claim/close evidence cohort; test-scope checks configured test runners for scratch exclusions; gates runs Python br admission probes against an owned fixture without writing to the live tracker; beads checks that acceptance is kept in its dedicated field; reservations reports exclusive holds past the age limit; identity checks pane identities for missing, shared and stale names; flywheel grades fleet practices from git and the tracker (set BEADS_DB to the tracker beads.db when --project is a code repo); fleet reads live tmux panes and Agent Mail for DIRECTOR_DOING_WORK and COMMUNICATION_PURGATORY; derived lists literal probe-readable facts in config files; layout reports standard repo layout deviations; public-files lists missing standard public files; github probes read-only GitHub capability rows; secrets compares file tokens against sha256 digests of every readable Infisical value (UNVERIFIED when Infisical is unreachable); ownership counts, per fleet integration point, the persisted records with no live owner and no tracked outcome (read-only; a class it cannot count is UNKNOWN, never zero); plugin_release reports the linked kit plugin version against the latest published release; hooks reports per-fleet-repo installed hook members whose digest differs from this active kit release; mission lists each repo that builds through rch and whether its gate calls omp-kit rch lease (a repo-local lease script is a finding naming the file); rch reports gc_extra_roots and worker health; land reports the land actual-parent publication guard identity (guard, publication ref, owner and actual-parent capability, decision); activation reports every kit safeguard as ON, OFF-WITH-REASON or OFF-NO-REASON (read-only; OFF-NO-REASON exits nonzero); push-latency reads per-repo pre-push hook median/max and slowest members from gate-events; release checks exact origin/main cut readiness without running qualification or signing; access opens ~/Desktop, ~/Documents and every network or removable mount with the kit's own binary under a 5 s deadline and names a blocked open TCC_CONSENT_PENDING (an unanswered macOS permission prompt) and a refused one DENIED" },
 		{ name: "--corpus-report", value: "ABS_FILE", description: "Rules calibration: read an F2 corpus JSON report without writing" },
 		{ name: "--labels", value: "ABS_FILE", description: "Rules calibration: read deterministic false-fire labels without writing" },
 		{ name: "--seed", value: "N", description: "Rules calibration sampling seed" },
@@ -1214,8 +1245,8 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--timeout-ms", value: "NAME=N,...", description: "Edit mode: set OMP's per-server timeout (ms) on existing SERVER entries, in place; N >= 1000; every other byte is kept" },
 		], example: "omp-kit apply mcp --from claude --servers z3-prover --profiles all --plan --json", runnable: false, mutation: true },
 	], example: "omp-kit apply rules --plan --json", runnable: false, mutation: true },
-	{ name: "repair", description: "Plan a named reversible repair", usage: "repair --scope rules|policy|extensions|state|github|skills [--plan|--apply --yes]", flags: [
-		{ name: "--scope", value: "rules|policy|extensions|state|github|skills", description: "Required exact reversible repair scope; state only restores the private state root to mode 0700; github rewrites hosts.yml from the Infisical fine-grained token only; skills replaces the local jeff-planning-enhanced SKILL.md with the kit copy after saving the local bytes under the state backups (omp-kit undo RUN_ID restores them)" }, ...planApply,
+	{ name: "repair", description: "Plan a named reversible repair", usage: "repair --scope rules|policy|extensions|state|github|skills|repo-index [--plan|--apply --yes]", flags: [
+		{ name: "--scope", value: "rules|policy|extensions|state|github|skills|repo-index", description: "Required exact reversible repair scope; state only restores the private state root to mode 0700; github rewrites hosts.yml from the Infisical fine-grained token only; skills replaces the local jeff-planning-enhanced SKILL.md with the kit copy after saving the local bytes under the state backups (omp-kit undo RUN_ID restores them); repo-index reports a .git/index that belongs to another repository and promisor remotes that are not the origin, keeps the foreign bytes, rebuilds the index from HEAD only when nothing is staged, and refuses when real staged work exists (REPOINDEX1)" }, ...planApply,
 	], example: "omp-kit repair --scope rules --plan --json", runnable: false, mutation: true, dataSchema: repairData },
 	{ name: "migrate", description: "Move legacy ~/.agents/rules kit copies to native plugin layering; edited copies are kept and flagged for overlay", usage: "migrate [--plan|--apply --yes]", flags: planApply, example: "omp-kit migrate --plan --json", runnable: false, mutation: true, dataSchema: migrateData },
 	{ name: "undo", description: "Guardedly restore one verified receipt", usage: "undo RUN_ID [--yes]", argument: "RUN_ID", flags: [
@@ -1294,7 +1325,18 @@ export const COMMANDS: readonly Command[] = [
 	{ name: "brief", description: "Derive a build contract from installed gates and source checks; review landed-line deletion candidates without authorizing them", usage: "brief --repo PATH [--paths PATH...] [--json]", flags: [
 		{ name: "--repo", value: "PATH", description: "Repository whose current installed gates define the contract" },
 		{ name: "--paths", value: "PATH", repeatable: true, description: "Repository-relative working paths to review with the stale-worktree judge; repeatable" },
-	], example: "omp-kit brief --repo . --paths src/cli.ts --json", dataSchema: textData },
+	], example: "omp-kit brief --repo . --paths src/cli.ts --json", dataSchema: textData, subcommands: [
+		{ name: "frontier", usage: "brief frontier [--date YYYY-MM-DD] [--preview | --status] [--json]",
+			description: "Collect public frontier research and write the daily intake; preview does not write, status does not fetch",
+			flags: [
+				{ name: "--date", value: "YYYY-MM-DD", description: "Brief date (default: local day)" },
+				{ name: "--preview", description: "Fetch sources without writing research or ledger files" },
+				{ name: "--status", description: "Read saved intake and producer freshness without fetching sources" },
+			], example: "omp-kit brief frontier --status --json", dataSchema: frontierBriefData, runnable: false, mutation: true },
+		{ name: "build", usage: "brief build [--date YYYY-MM-DD] [--json]", description: "Build the full daily operations brief, including frontier intake",
+			flags: [{ name: "--date", value: "YYYY-MM-DD", description: "Brief date (default: local day)" }],
+			example: "omp-kit brief build", dataSchema: textData, runnable: false, mutation: true },
+	] },
 	{ name: "sha", description: "Resolve a commit sha across every fleet repo (kit, companion, ~/.claude, project repos) and report which repos hold it", usage: "sha SHA [--repo PATH]...", argument: "SHA", flags: [
 		{ name: "--repo", value: "PATH", repeatable: true, description: "Search exactly these repos instead of the discovered fleet set" },
 	], example: "omp-kit sha dd82fb4e --json", runnable: false, dataSchema: shaData },
@@ -1434,6 +1476,10 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--at", value: "review|close|wave|push|session-end", description: "The disposal point asking: review, close, wave, push or session-end" },
 			{ name: "--session", value: "ID", description: "The calling agent's own omp session id, as for scratch mine; attribution only" },
 		], example: "omp-kit scratch gate --at wave --json", runnable: false, dataSchema: scratchGateData },
+		{ name: "budget", description: "WRITERBUDGET1: measure every unreleased scratch reservation against its own budget in ACTUAL bytes (512-byte blocks, hard links counted once) and answer a write admission. Read-only: it never releases, quarantines or writes. --bytes DIR answers whether a writer may add N more bytes into DIR: it refuses SCRATCH_WRITE_BUDGET_EXCEEDED naming the writer and its budget, or SCRATCH_WRITE_BUDGET_UNKNOWN when the tree or reservation cannot be measured - an unmeasurable tree is never admitted blind", usage: "scratch budget [--dir DIR] [--bytes N]", flags: [
+			{ name: "--dir", value: "DIR", description: "Reservation to report, or the target of a --bytes admission (default: every unreleased reservation)" },
+			{ name: "--bytes", value: "N", description: "Additional bytes a writer intends to write into --dir; requires --dir" },
+		], example: "omp-kit scratch budget --dir /repo/var/agent-tmp/work.123 --bytes 1048576 --json", runnable: false, dataSchema: scratchData },
 		{ name: "release", description: "Mark one finished task directory for quarantine, or retire it with --now. The owner seat, scratch capability, owning process or its child authorizes release. Evidence and promote require a complete committed and pushed copy; a digest citation is not a copy. Legacy owner records require --legacy-owner --reason TEXT --yes", usage: "scratch release DIR [--bin throwaway|evidence|promote [--ref file:PATH]] [--now] [--capability TOKEN] [--legacy-owner --reason TEXT --yes]", argument: "DIR", flags: [
 			{ name: "--bin", value: "throwaway|evidence|promote", description: "Throwaway needs no reference. Evidence and promote may retire only with a complete retained copy. A hold cannot be released with this command" },
 			{ name: "--ref", value: "file:PATH", description: "With --bin evidence or promote: a complete matching tree, or one byte-identical file for single-file scratch, committed and pushed in the owner's repository. Relative paths resolve in that repository" },

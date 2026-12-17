@@ -73,11 +73,15 @@ const diagnosticsScenarios = ["diagnostics-partial", "diagnostics-foreign"] as c
 // (chief/**, model-evidence/*.jsonl, native-tool-attempts.json), a foreign negative (a receipt no seat writes and a look-alike
 // top-level name), and a mutant that restores the previous class and must fall back to the refusal.
 const fleetScenarios = ["fleet-partial", "fleet-foreign", "fleet-mutant"] as const;
+// POSTCHECKSCRATCH1 (ompkit-5ecqq): the 0.2.168 shape, whose only changed file is the kit's own scratch registry entry
+// written by a concurrent `omp-kit scratch new/release`. A look-alike that is not a registry entry, a nested path and a
+// foreign sibling must all still refuse, so the class cannot be widened into a broad ignore.
+const scratchScenarios = ["scratch-partial", "scratch-foreign"] as const;
 const findingsScenarios = ["findings", "findings-wrong-version", "findings-postcheck-fail", "findings-stale-link"] as const;
 const updateProofScenarios = ["updated-proof-complete", "updated-proof-no-receipt", "updated-proof-stale-link",
 	"updated-proof-missing-profile", "updated-proof-wrong-store", "updated-proof-receipt-id-only",
 	"updated-proof-current", "updated-proof-new-profile"] as const;
-for (const scenario of ["updated", "symlinked-work", "browser-partial", "foreign-write", "stale-link", "wrong-version", "reconcile-refused", ...writerScenarios, ...diagnosticsScenarios, ...fleetScenarios, ...reconcileScenarios, ...findingsScenarios, ...updateProofScenarios] as const) {
+for (const scenario of ["updated", "symlinked-work", "browser-partial", "foreign-write", "stale-link", "wrong-version", "reconcile-refused", ...writerScenarios, ...diagnosticsScenarios, ...fleetScenarios, ...scratchScenarios, ...reconcileScenarios, ...findingsScenarios, ...updateProofScenarios] as const) {
 	const writer = (writerScenarios as readonly string[]).includes(scenario);
 	const findings = (findingsScenarios as readonly string[]).includes(scenario);
 	const updateProof = (updateProofScenarios as readonly string[]).includes(scenario);
@@ -206,6 +210,25 @@ if (args[0] === "update") {
       ["omp-kit update --reconcile cd03799d-67fd --yes"], false);
     process.exit(1);
   }
+  if (scenario.startsWith("scratch-")) {
+    // POSTCHECKSCRATCH1 (ompkit-5ecqq): the exact 0.2.168 PARTIAL, whose only changed file is the kit's own scratch
+    // registry entry written by a concurrent omp-kit scratch new/release. A synthetic scratch-roots entry covers the
+    // class; the foreign variant adds a look-alike that is not a registry entry, and a real foreign file.
+    const digests = ["c5fa1a7f3b2e9d0c4a6b8e1f5079a2c3d4e5f60718293a4b5c6d7e8f9012345a",
+      "4b7d9e1f2a3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"];
+    const changed = digests.map(digest => "~/.local/state/omp-kit/scratch-roots/" + digest);
+    if (scenario === "scratch-foreign") {
+      // A look-alike that is NOT a 64-hex registry entry, a nested path, and a plain foreign file: all must still refuse.
+      changed.push("~/.local/state/omp-kit/scratch-roots/not-a-digest.json", "~/.local/state/omp-kit/scratch-roots/a/b",
+        "~/.local/state/omp-kit/scratch-budgets.json");
+    }
+    emit({ action: "PARTIAL", receipt_id: "cd03799d-67fd", active_version: "0.0.0", matcher: "PASS", live: "PASS", postcheck: "FAIL",
+      postcheck_detail: { status: "FAIL", changed_operator_paths: changed, failed_stages: [], deferred_stages: [],
+        failures: changed.map(path => "Operator file changed during isolated test: " + path),
+        cause: { cause_code: "Error", cause_message: "KIT_POSTCHECK_FAILED" }, live_state_paths: ["~/.local/state/omp-kit/chrome-jfp"] } },
+      ["omp-kit update --reconcile cd03799d-67fd --yes"], false);
+    process.exit(1);
+  }
   emit({ action: "UPDATED", active_version: "0.0.0" }); process.exit(0);
 }
 if (args[0] === "apply" && args[1] === "plugin") {
@@ -246,12 +269,12 @@ receipt installed fixture fixture
 			const result = await runFixtureAsync(["bash", fixture, stageWork, ROOT, home], { cwd: ROOT, env: env as Record<string, string>, floor_s: 30 });
 			const stdout = new TextDecoder().decode(result.stdout);
 			const stderr = new TextDecoder().decode(result.stderr);
-			const successful = updateProof || scenario === "updated" || scenario === "symlinked-work" || scenario === "browser-partial" || scenario === "writer-partial" || scenario === "diagnostics-partial" || scenario === "fleet-partial" || scenario.startsWith("reconciled-") || scenario === "findings";
+			const successful = updateProof || scenario === "updated" || scenario === "symlinked-work" || scenario === "browser-partial" || scenario === "writer-partial" || scenario === "diagnostics-partial" || scenario === "fleet-partial" || scenario === "scratch-partial" || scenario.startsWith("reconciled-") || scenario === "findings";
 			expect(result.rc, stderr).toBe(successful ? 0 : 4);
 			const calls = readFileSync(join(work, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
 			expect(calls[0]).toEqual(["update", "--apply", "--yes", "--version", "0.0.0", "--index", join(work, "public/release-index.json"),
 				"--archive", join(work, "public/omp-kit-v0.0.0-darwin-arm64-none.tar.gz"), "--json"]);
-			expect(calls.filter(args => args.includes("--reconcile")).length).toBe(["browser-partial", "reconcile-refused", "writer-partial", "diagnostics-partial", "fleet-partial"].includes(scenario) || scenario.startsWith("reconciled-") ? 1 : 0);
+			expect(calls.filter(args => args.includes("--reconcile")).length).toBe(["browser-partial", "reconcile-refused", "writer-partial", "diagnostics-partial", "fleet-partial", "scratch-partial"].includes(scenario) || scenario.startsWith("reconciled-") ? 1 : 0);
 			if (scenario === "writer-partial") {
 				expect(calls.find(args => args.includes("--reconcile"))).toEqual(["update", "--reconcile", "cd03799d-67fd", "--yes", "--json"]);
 				expect(stdout).toContain("substep install.reconcile-kit-live-writer-state");
@@ -304,7 +327,7 @@ receipt installed fixture fixture
 				expect(stdout).not.toContain("installed 0.0.0; every profile link aligned");
 				expect(stdout).not.toContain("INSTALLED_WITH_FINDINGS:");
 				const refusal = staleLink ? "installed profile alignment is stale"
-					: findings || scenario === "foreign-write" || scenario === "writer-foreign" || scenario === "writer-mutant" || scenario === "diagnostics-foreign" || scenario === "fleet-foreign" || scenario === "fleet-mutant" ? "not the known live-browser, kit live-writer or deferred-live PARTIAL"
+					: findings || scenario === "foreign-write" || scenario === "writer-foreign" || scenario === "writer-mutant" || scenario === "diagnostics-foreign" || scenario === "fleet-foreign" || scenario === "fleet-mutant" || scenario === "scratch-foreign" ? "not the known live-browser, kit live-writer or deferred-live PARTIAL"
 					: scenario === "wrong-version" ? "installed CLI version readback differs"
 					: "live-browser-state reconcile refused";
 				expect(stderr).toContain(refusal);

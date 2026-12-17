@@ -1,0 +1,1 @@
+- feat(tools): catalog `lldb`, `dtrace`, `fs_usage`, `sample`, `spindump`, `vmmap`, `heap`, `leaks`, `otool`, `nm`, `size`, `codesign`, `spctl`, `xcrun`, `pandoc`, `typst` and `quarto`; 16 report available (TOOLCAT18 ompkit-toolcat18-leym0).

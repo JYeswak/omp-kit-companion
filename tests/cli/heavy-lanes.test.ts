@@ -37,10 +37,12 @@ test("SLOTLEASE1 PID handoffs reject empty, zero and invalid values before signa
 });
 
 // Real children use a file barrier, not a sleep measured against CLI startup time.
-async function until(predicate: () => boolean): Promise<void> {
+async function until(predicate: () => boolean, describe?: () => unknown): Promise<void> {
 	const deadline = Date.now() + fixtureDeadlineS(20) * 1000;
 	while (!predicate()) {
-		if (Date.now() >= deadline) throw new Error("heavy lane fixture barrier timed out");
+		if (Date.now() >= deadline) {
+			throw new Error(`heavy lane fixture barrier timed out${describe ? `: ${JSON.stringify(describe())}` : ""}`);
+		}
 		await Bun.sleep(25);
 	}
 }
@@ -113,7 +115,10 @@ for (const scenario of ["unlaned", "configured", "different"] as const) {
 		const secondLane = scenario === "different" ? "other-measure" : firstLane;
 		const runs = [start(root, "first", firstLane), start(root, "second", secondLane)];
 		try {
-			await until(() => existsSync(join(root, "first.start")) && existsSync(join(root, "second.start")));
+			await until(() => existsSync(join(root, "first.start")) && existsSync(join(root, "second.start")),
+				() => ({ scenario, jobs: jobs(root).map(({ pid, state, label, lane }) => ({ pid, state, label, lane })), runs: runs.map((run, index) => ({
+					label: index === 0 ? "first" : "second", exited: run.exited(), stderr: run.stderr(),
+				})) }));
 			expect(jobs(root).filter(job => job.state === "running")).toHaveLength(2);
 			expect(existsSync(join(root, "first.end"))).toBe(false);
 			expect(existsSync(join(root, "second.end"))).toBe(false);

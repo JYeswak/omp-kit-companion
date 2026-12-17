@@ -187,6 +187,15 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	// bootstraps or enables; enable stays a separate operator act.
 	"pipeline-serve": { name: "pipeline-serve", label: "com.omp-kit.pipeline-serve", kind: "interval", intervalSeconds: 60, runAtLoad: false,
 		commandConfigKey: "pipelineServe", lockedRun: true, installDisabled: true },
+	// WATCHCAP1: the bounded write observer. Its command is operator data (fleet-watch.json `writewatch`:
+	// python3 <path>/scripts/writewatch.py run), never a constant path in the kit. `run` collects ONE bounded
+	// fswatch session (its own --budget, 300 s by default) into the managed journal under
+	// ~/.local/state/writewatch and exits, so the job is a daemon with restart "always": launchd relaunches
+	// it and coverage is continuous while the state stays inside its declared 512 MB (class writewatch-self in
+	// scripts/writewatch-producers.json).
+	"writewatch": { name: "writewatch", label: "com.omp-kit.writewatch", kind: "daemon", intervalSeconds: 0, runAtLoad: true,
+		restart: "always", commandConfigKey: "writewatch", qos: "background",
+		ownedState: home => [{ path: writewatchStateDir(home) }] },
 };
 
 /**
@@ -541,6 +550,13 @@ export function ccStateDir(home: string): string {
 /** fleet-flush logs under the default state home whatever XDG_STATE_HOME says. */
 export function fleetFlushLogPath(home: string): string {
 	return join(home, ".local", "state", "omp-kit", "fleet-flush.jsonl");
+}
+
+/** WATCHCAP1: the bounded write observer's state. It sits beside kit state rather than inside it because the
+ * observer predates the kit's own directory and its class in scripts/writewatch-producers.json
+ * (`writewatch-self`) budgets this exact path. */
+export function writewatchStateDir(home: string): string {
+	return join(home, ".local", "state", "writewatch");
 }
 
 function serviceTmpDir(home: string): string {
@@ -1949,11 +1965,15 @@ export function readScratchRetentionProof(stateRoot: string, startMs: number, en
 			const proof = writeSetObject(job.retention);
 			const started = typeof job.started_at === "string" ? Date.parse(job.started_at) : NaN;
 			const finished = typeof job.finished_at === "string" ? Date.parse(job.finished_at) : NaN;
+			// REAPERDENY1 (ompkit-axoy4): a worker that returned a validated result proves its own archive
+			// writes even when its run reported findings (an unreadable root makes the census PARTIAL and the
+			// exit 1). The keeper records retention only from such a result, never from a timeout or cancel.
+			const finishedRun = (job.status === "COMPLETE" || job.status === "FAILED") && Number.isSafeInteger(job.exit);
 			if (!proof || proof.writeSet !== "scratch-receipt-archive/v1" ||
 				proof.writeSet !== KNOWN_JOBS["scratch-reaper"]?.watchedWriteSet || proof.job !== "scratch-reaper" ||
 				typeof proof.incarnation !== "string" || !SHA256_HEX.test(proof.incarnation) ||
 				proof.physicalRoot !== root.physicalRoot || proof.rootIdentity !== root.rootIdentity ||
-				job.status !== "COMPLETE" || job.exit !== 0 || !Number.isFinite(started) || !Number.isFinite(finished) ||
+				!finishedRun || !Number.isFinite(started) || !Number.isFinite(finished) ||
 				started > finished || finished < startMs || finished > endMs || !isScratchArchiveList(proof.outputs) ||
 				proof.outputs.some(output => output.completedAtMs < started || output.completedAtMs > finished)) return null;
 			return { job: proof.job, writeSet: proof.writeSet, incarnation: proof.incarnation,

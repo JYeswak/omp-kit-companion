@@ -14,8 +14,16 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-/** Agent Mail names: letters and digits only (respawn_seat and kit-inbox-wake accept the same shape). */
-const NAME = /^[A-Za-z0-9]{1,64}$/;
+/**
+ * Seat names: 1-64 chars, start and end alphanumeric, hyphens interior only
+ * (fleet worker seats are Name-wN; PUSHIDENTITY1 ompkit-a5wrc). This proves name
+ * shape only, not Board registration or authorization.
+ */
+const NAME = /^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$/;
+/** The one seat-shape judge: both the pane-file gate and the br-author export use it, so they cannot drift. */
+export function validName(name: string): boolean {
+	return name.length <= 64 && NAME.test(name);
+}
 const PANE = /^[0-9]{1,20}$/;
 
 /** Pane identity file body: `{"name":"X"}` (current writer) or one bare name (legacy). */
@@ -49,7 +57,7 @@ export function paneSeatName(env: Record<string, string | undefined>, home: stri
 	for (const dir of dirs) {
 		const name = fileName(join(root, dir, `tern-${pane}`));
 		if (name === null) continue;
-		if (!NAME.test(name)) return { kind: "none", why: `malformed name in ${dir}/tern-${pane}` };
+		if (!validName(name)) return { kind: "none", why: `malformed name in ${dir}/tern-${pane}` };
 		const folded = name.toLowerCase();
 		const recorded = names.get(folded);
 		// Choose a recorded spelling independently of directory enumeration order.
@@ -72,7 +80,7 @@ export interface SeatIdentityDeps { env?: Record<string, string | undefined>; ho
  */
 export function exportBrAuthor(env: Record<string, string | undefined>): void {
 	const name = env.AGENT_NAME?.trim();
-	if (name === undefined || !NAME.test(name)) return;
+	if (name === undefined || !validName(name)) return;
 	for (const key of ["BD_ACTOR", "BEADS_ACTOR"]) if (!env[key]?.trim()) env[key] = name;
 }
 

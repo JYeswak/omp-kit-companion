@@ -1,0 +1,123 @@
+{
+  "site": {
+    "title": "The repair shipped. The receipt proves it arrived.",
+    "description": "One pinned repair from candidate to install.",
+    "spec": "v1",
+    "lang": "en",
+    "mast": "Beyond the Prompt \u00b7 Companion exhibit \u00b7 Release"
+  },
+  "sections": [
+    {
+      "id": "top",
+      "archetype": "hero",
+      "kicker": "Companion exhibit \u00b7 Release",
+      "headline": {
+        "text": "The repair shipped. The receipt proves it arrived.",
+        "accent": "The receipt proves it arrived"
+      },
+      "caption": "Follow the December repair from exact revision to local install. Three separate records, not one run.",
+      "ctas": [
+        {
+          "label": "Start at the candidate",
+          "href": "#candidate",
+          "primary": true
+        },
+        {
+          "label": "Jump to the install",
+          "href": "#installed"
+        }
+      ],
+      "instrument": {
+        "id": "timeline_rail",
+        "data": {
+          "events": [
+            {
+              "date": "candidate",
+              "label": "Sealed SHA aa236350dee9, driver replay a:0 b:1 c:0",
+              "state": "verified"
+            },
+            {
+              "date": "published",
+              "label": "Public tag v0.2.177 at 2026-12-08 00:58 UTC",
+              "state": "measured"
+            },
+            {
+              "date": "installed",
+              "label": "Local receipt at 2026-12-08 05:19 UTC",
+              "state": "verified"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "candidate",
+      "archetype": "claim",
+      "kicker": "State 1",
+      "h3": "Candidate: the sealed repair",
+      "body": "The sealed SHA is aa236350dee99481a8bac4958e1b60ce100a91f7. The driver replay closed a:0, b:1, c:0, and the ledger digest is 0b55f986c0c7c52964320a12d8a24cdf41641779890e77d69e512092bb3c796e.",
+      "receipt": {
+        "href": "#published",
+        "label": "Proof: the sealed edition names this SHA"
+      }
+    },
+    {
+      "id": "published",
+      "archetype": "claim",
+      "kicker": "State 2",
+      "h3": "Published: the public tag",
+      "body": "Tag v0.2.177 published 2026-12-08 00:58 UTC. The dated collector records the public tag and hour, apart from any install. Publication records source inclusion; it does not record installation or use.",
+      "receipt": {
+        "href": "#installed",
+        "label": "Open the public release tag"
+      }
+    },
+    {
+      "id": "installed",
+      "archetype": "instrument_section",
+      "h2": "Installed: the local receipt",
+      "caption": "Recorded here at 2026-12-08 05:19 UTC, from a local collector field only. The scope is this machine, not a live run.",
+      "instrument": {
+        "id": "console",
+        "data": {
+          "aria": "The local install receipt",
+          "lines": [
+            {
+              "kind": "out",
+              "text": "collector: local field only",
+              "exit": 0
+            },
+            {
+              "kind": "out",
+              "text": "installed_at 2026-12-08T05:19Z"
+            },
+            {
+              "kind": "note",
+              "text": "Arrival here does not mean the fix ran here."
+            }
+          ]
+        }
+      },
+      "receipt": {
+        "href": "#top",
+        "label": "Back to the rail"
+      }
+    },
+    {
+      "id": "door",
+      "archetype": "close",
+      "h2": "What the three records prove",
+      "ask": "A cut stops on a gate refusal, a revision that does not match, or a receipt that names a different hour. Three records, kept apart, are what make that check possible.",
+      "exit_links": [
+        {
+          "label": "The Conveyor exhibit",
+          "href": "#top"
+        },
+        {
+          "label": "Back to the top",
+          "href": "#top"
+        }
+      ]
+    }
+  ]
+}
