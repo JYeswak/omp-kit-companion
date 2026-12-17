@@ -55,8 +55,11 @@ const labelAt = (x, y, text, opts = {}) =>
 function drawNodes(positions, at, out) {
 	for (const [, p] of positions) {
 		const { x, y } = at(p);
-		out.push(`<rect x="${x}" y="${y}" width="${T.node_w}" height="${T.node_h}" rx="6"${p.node.state ? ` class="state-${ESC(p.node.state)}" data-state="${ESC(p.node.state)}"` : ''}/>`);
-		out.push(labelAt(x + 12, y + 27, p.node.label, { cls: 'node-label' }));
+		const state = p.node.state ? ` class="state-${ESC(p.node.state)}" data-state="${ESC(p.node.state)}"` : '';
+		out.push(`<rect x="${x}" y="${y}" width="${T.node_w}" height="${T.node_h}" rx="6"${state}/>`);
+		// A state dot carries the node's verdict in shape as well as colour; every node has one.
+		out.push(`<circle cx="${x + 10}" cy="${y + 12}" r="3"${state}/>`);
+		out.push(labelAt(x + 20, y + 30, p.node.label, { cls: 'node-label' }));
 	}
 }
 
@@ -110,7 +113,7 @@ export function renderExhibit(id, data) {
 	return {
 		ok: true, id, width: w, height: h, svg,
 		equivalent: { kind: 'list', rows: eq, count: frames.length },
-		labels: items.length, primitives: out.join('').split('<').length - 1,
+		labels: items.length, primitives: (out.join('').match(/<(rect|line|circle|path|polyline|polygon|ellipse)\b/g) || []).length,
 		js_bytes: js, js_budget_bytes: budget, title: data.title ?? id, script,
 	};
 }
@@ -141,7 +144,7 @@ export function renderPlate(id, data) {
 	return {
 		ok: true, id, width: w, height: h, svg,
 		equivalent: { kind: decorative ? 'none' : 'list', rows, count: rows.length },
-		labels: labels.length, primitives: out.join('').split('<').length - 1,
+		labels: labels.length, primitives: (out.join('').match(/<(rect|line|circle|path|polyline|polygon|ellipse)\b/g) || []).length,
 		role: decorative ? 'decorative' : 'informative', title: data.subject ?? id,
 	};
 }
@@ -172,7 +175,9 @@ export function renderDiagram(id, data) {
 		...edges.map((e, i) => `step ${i + 1}: ${e.from} → ${e.to}${e.label ? ` — ${e.label}` : ''}`),
 	];
 	const labels = nodes.map((x) => String(x.label ?? '')).filter(Boolean);
-	const primitives = out.join('').split('<').length - 1;
+	// Geometric primitives only - the same set the extractor counts (path, line, polyline, circle,
+	// rect, ellipse, polygon). Text and grouping tags are not ink.
+	const primitives = (out.join('').match(/<(rect|line|circle|path|polyline|polygon|ellipse)\b/g) || []).length;
 	// The joint density floor from the spec: primitives alone do not pass, so a diagram that carries
 	// text must also carry live labels, and a sparse diagram is refused rather than shipped thin.
 	if (primitives < 15) return { ok: false, code: 'R_DENSITY_UNDER_FLOOR', detail: `primitives ${primitives} < 15` };

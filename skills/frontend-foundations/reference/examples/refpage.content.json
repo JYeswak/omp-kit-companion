@@ -1,0 +1,165 @@
+{
+  "site": {
+    "title": "Visuals reference page",
+    "description": "A page assembled from the visual catalogue: every figure a pinned item, every item a contract.",
+    "spec": "v1",
+    "lang": "en",
+    "mast": "Visuals reference page"
+  },
+  "sections": [
+    {
+      "archetype": "hero",
+      "id": "top",
+      "kicker": "Reference page",
+      "headline": { "text": "Every figure here is a catalogue item, and the record proves it.", "accent": "a catalogue item" },
+      "caption": "The six stations a bead passes through, recorded on one page by the generator.",
+      "ctas": [{ "label": "Read the ledger", "href": "#ledger", "primary": true }],
+      "instrument": {
+        "id": "state_machine",
+        "data": {
+          "aria": "A bead moving through six conveyor stations",
+          "caption": "Station events recorded for one bead",
+          "states": [
+            { "label": "Admit", "state": "verified" },
+            { "label": "Build", "state": "verified" },
+            { "label": "Review", "state": "measured" },
+            { "label": "Land", "state": "measured" },
+            { "label": "Verify", "state": "measured" },
+            { "label": "Close", "state": "pending" }
+          ],
+          "events": [
+            { "from": "Admit", "to": "Build", "label": "SPECREF1 admitted", "verdict": "pass", "evidence": "ledger 12" },
+            { "from": "Build", "to": "Review", "label": "builder exit 0", "verdict": "pass", "evidence": "diff 4f21" },
+            { "from": "Review", "to": "Land", "label": "reviewer approved", "verdict": "pass", "evidence": "immediate 71" },
+            { "from": "Land", "to": "Verify", "label": "verifier replay", "verdict": "pass", "evidence": "immediate 72" }
+          ],
+          "initial": "Admit",
+          "final": "Close"
+        }
+      }
+    },
+    {
+      "archetype": "opener",
+      "id": "how",
+      "eyebrow": "One",
+      "h2": "How the page is assembled from items",
+      "lede": "Each figure names an item and its data; the item renders the rest state, the labels and the accessible list."
+    },
+    {
+      "archetype": "claim",
+      "id": "arch",
+      "kicker": "Item arch_map@1",
+      "h3": "The conveyor has six stations and one owner at a time",
+      "body": "Every bead moves through the same stations, and each edge shows who decided the move.",
+      "receipt": { "href": "#ledger", "text": "the station record" },
+      "figure": {
+        "visual": "arch_map@1",
+        "caption": "Six stations with the decision that moves a bead from one to the next.",
+        "data": {
+          "title": "Conveyor stations",
+          "nodes": [
+            { "id": "admit", "label": "Admit", "state": "verified" },
+            { "id": "build", "label": "Build", "state": "verified" },
+            { "id": "review", "label": "Review", "state": "measured" },
+            { "id": "land", "label": "Land", "state": "measured" },
+            { "id": "verify", "label": "Verify", "state": "measured" },
+            { "id": "close", "label": "Close", "state": "pending" }
+          ],
+          "edges": [
+            { "from": "admit", "to": "build", "label": "spec admitted" },
+            { "from": "build", "to": "review", "label": "builder exits" },
+            { "from": "review", "to": "land", "label": "reviewer approves" },
+            { "from": "land", "to": "verify", "label": "verifier replays" },
+            { "from": "verify", "to": "close", "label": "evidence green" }
+          ],
+          "flow": ["admit", "build", "review", "land", "verify", "close"]
+        }
+      }
+    },
+    {
+      "archetype": "claim",
+      "id": "seq",
+      "kicker": "Item sequence_rail@1",
+      "h3": "The order is the record",
+      "body": "The rail orders what happened; each arrow names what authorised the next step.",
+      "receipt": { "href": "#ledger", "text": "the event record" },
+      "figure": {
+        "visual": "sequence_rail@1",
+        "caption": "Six recorded events, in the order the ledger holds them.",
+        "data": {
+          "title": "Recorded events",
+          "nodes": [
+            { "id": "e1", "label": "admitted" },
+            { "id": "e2", "label": "built" },
+            { "id": "e3", "label": "reviewed" },
+            { "id": "e4", "label": "landed" },
+            { "id": "e5", "label": "verified" },
+            { "id": "e6", "label": "closed" }
+          ],
+          "edges": [
+            { "from": "e1", "to": "e2", "label": "spec checked" },
+            { "from": "e2", "to": "e3", "label": "diff exists" },
+            { "from": "e3", "to": "e4", "label": "approval recorded" },
+            { "from": "e4", "to": "e5", "label": "replay re-run" },
+            { "from": "e5", "to": "e6", "label": "evidence green" }
+          ]
+        }
+      }
+    },
+    {
+      "archetype": "instrument_section",
+      "id": "console",
+      "h2": "The transcript behind the claim",
+      "caption": "The exact recorded output of the check that admitted this page.",
+      "receipt": { "href": "#ledger", "text": "the ledger row" },
+      "instrument": {
+        "id": "console",
+        "data": {
+          "aria": "Console transcript of the admitting check",
+          "lines": [
+            { "kind": "in", "text": "omp-kit site check --browser reference.html" },
+            { "kind": "out", "text": "29/29 rules pass; every visual root names an id@version" },
+            { "kind": "out", "text": "evidence: 4 visual roots, 2 catalogue items" },
+            { "kind": "out", "text": "check complete", "exit": 0 }
+          ]
+        }
+      }
+    },
+    {
+      "archetype": "compare",
+      "id": "gates",
+      "h2": "What each gate costs and catches",
+      "caption": "Four gates, the defect each one catches, and the planted negative that proves it.",
+      "columns": ["Gate", "Catches", "Planted negative"],
+      "rows": [
+        ["R34", "ad-hoc graphic", "data-instrument removed"],
+        ["R40", "unrelated equivalent", "fallback list shortened"],
+        ["R41", "role / aria mismatch", "informative item hidden"],
+        ["R42", "duplicate data", "one source on two figures"]
+      ]
+    },
+    {
+      "archetype": "ledger",
+      "id": "ledger",
+      "h2": "The record",
+      "caption": "Events that admitted this reference page.",
+      "entries": [
+        { "id": "01", "what": "content names four catalogue visuals", "verdict": "pass" },
+        { "id": "02", "what": "render emits the rest state and the equivalent", "verdict": "pass" },
+        { "id": "03", "what": "check walks every visual root", "verdict": "pass" }
+      ],
+      "receipt": { "href": "#top", "text": "the page" }
+    },
+    {
+      "archetype": "close",
+      "id": "close",
+      "h2": "Everything here is reproducible from the catalogue",
+      "ask": "Run the check on this page and compare its own record with the extract.",
+      "exit_links": [
+        { "label": "Back to the top", "href": "#top" },
+        { "label": "The ledger", "href": "#ledger" }
+      ],
+      "next": { "label": "The refusal list", "href": "#gates" }
+    }
+  ]
+}
