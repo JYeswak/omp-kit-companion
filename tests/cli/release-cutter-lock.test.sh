@@ -5,7 +5,7 @@ REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
 mkdir -p "$REPO/var/agent-tmp" || exit 1
 . "$REPO/scripts/kitlib-tmp.sh"
 KITLIB_TMP_ROOT="$REPO/var/agent-tmp" kitlib_tmp TMP release-cutter-lock || exit 1
-. "$REPO/scripts/release-cutter-lock.sh"
+# release_cutter_lock_* live in kitlib-tmp.sh, sourced above.
 # shellcheck source=scripts/kitlib-proc.sh
 . "$REPO/scripts/kitlib-proc.sh"
 pass=0
@@ -18,6 +18,7 @@ lock="$TMP/release-cutter.lock"
 sleep 30 & holder=$!
 mkdir -p "$lock"
 printf 'pid=%s\nseat=SeatA\nversion=0.2.215\nsource=abc1234\nstarted=2026-12-17T00:00:00Z\n' "$holder" >"$lock/owner"
+unset OMP_KIT_RELEASE_CUTTER_HELD
 ( release_cutter_lock_acquire "$lock" "$holder" "SeatB" "0.2.216" "def5678" ) 2>"$TMP/second.err"
 rc2=$?
 owner=$(tr '\n' ' ' <"$lock/owner" 2>/dev/null)
@@ -32,6 +33,7 @@ rmdir "$lock" 2>/dev/null || true
 # 2. A stale holder that no longer exists is reclaimed once, with no leftover directory.
 mkdir -p "$lock"
 printf 'pid=999999\nseat=DeadCutter\nversion=0.2.210\nsource=dead\nstarted=2026-01-01T00:00:00Z\n' >"$lock/owner"
+unset OMP_KIT_RELEASE_CUTTER_HELD
 release_cutter_lock_acquire "$lock" "$$" "SeatC" "0.2.217" "fed9876" 2>"$TMP/stale.err"
 rc3=$?
 owner3=$(tr '\n' ' ' <"$lock/owner" 2>/dev/null)
@@ -41,6 +43,7 @@ release_cutter_lock_release "$lock"
 # 3. A conflicted mkdir refuses instead of adopting or clobbering another process's lease.
 mkdir -p "$lock"
 mkdir "$lock/owner" 2>/dev/null || true
+unset OMP_KIT_RELEASE_CUTTER_HELD
 ( release_cutter_lock_acquire "$lock" "$$" "SeatD" "0.2.218" "0bad" ) 2>"$TMP/conflict.err"
 rc4=$?
 if [ "$rc4" = 4 ] && grep -q 'REFUSED' "$TMP/conflict.err" && [ -d "$lock/owner" ]; then ok; else bad "a conflicted lease refuses without clobbering: rc=$rc4 err=$(cat "$TMP/conflict.err")"; fi
