@@ -540,6 +540,23 @@ def check_argv_real(root: Path) -> None:
     assert "TAIL_UNTERMINATED" not in coverage["gaps"], coverage
 
 
+def check_watch_roots(root: Path) -> None:
+    # WORKROOTS1: the default roots resolve home instead of spelling a machine, and the work volume joins them
+    # only when named and present. A named-but-missing root is skipped, never watched as an empty path.
+    home = str(Path.home())
+    assert home in watch.ROOTS, watch.ROOTS
+    assert "/Users/josh" not in watch.ROOTS or home == "/Users/josh", watch.ROOTS
+    present = root / "work-volume"
+    present.mkdir()
+    missing = root / "not-mounted"
+    env = {watch.EXTRA_ROOTS_ENV: ":".join([str(present), str(missing), str(present)])}
+    roots = watch.watch_roots(env)
+    assert roots[:len(watch.ROOTS)] == watch.ROOTS, roots
+    assert roots.count(str(present)) == 1, roots
+    assert str(missing) not in roots, roots
+    assert watch.watch_roots({}) == watch.ROOTS, watch.watch_roots({})
+
+
 PLANT_IGNORE_SINK = False
 PLANT_DROP_TAIL = False
 PLANT_NO_NUL = False
@@ -575,5 +592,6 @@ if __name__ == "__main__":
             check_producer_and_readers(Path(directory))
             check_startup_retention(Path(directory))
             check_published_prefixes(Path(directory))
+            check_watch_roots(Path(directory))
     print("WATCHCAP1: bounded wire state, framing, rollover, overflow, lease and stale coverage; "
           "WATCHWIRE1: supervised producer, owned-child cleanup and bounded readers")
