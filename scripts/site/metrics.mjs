@@ -46,21 +46,31 @@ for (const group of readdirSync(root)) {
       green: res.ok,
       refusal,
       minutes: typeof report.minutes === 'number' ? report.minutes : null,
+      // A time is only a measurement when the harness clock produced it. An agent's own "10" is an
+      // estimate; it is reported separately and never feeds the aggregate (objective: no estimates in
+      // place of observations).
+      time_measured: report.source === 'harness' || report.source === 'measured',
       decision_findings: typeof review.decision_findings === 'number' ? review.decision_findings : null,
     });
   }
 }
 
 const done = rows.filter((r) => r.status !== 'INCOMPLETE');
-const withTime = done.filter((r) => r.minutes !== null);
+const measuredTime = done.filter((r) => r.minutes !== null && r.time_measured === true);
+const selfReportedTime = done.filter((r) => r.minutes !== null && r.time_measured !== true);
 const withReview = done.filter((r) => r.decision_findings !== null);
 const metrics = {
   sites: done.length,
   decisions_open: done.filter((r) => r.refusal && !r.green).length,
   hand_fixes_per_site: done.length ? done.filter((r) => r.hand_edited === true).length / done.length : null,
   first_pass_yield: done.length ? done.filter((r) => r.green && r.hand_edited === false).length / done.length : null,
-  time_to_first_green_minutes: withTime.length ? Math.max(...withTime.map((r) => r.minutes)) : null,
+  time_to_first_green_minutes: measuredTime.length ? Math.max(...measuredTime.map((r) => r.minutes)) : null,
   decision_findings_per_site: withReview.length ? withReview.reduce((n, r) => n + r.decision_findings, 0) / withReview.length : null,
+};
+const timeCoverage = {
+  measured_sites: measuredTime.length,
+  self_reported_sites: selfReportedTime.length,
+  self_reported_values: selfReportedTime.map((r) => ({ group: r.group, brief: r.brief, minutes: r.minutes })),
 };
 const targets = {
   decisions_open: 0, hand_fixes_per_site: 0, first_pass_yield: 0.9, time_to_first_green_minutes: 10, decision_findings_per_site: 0,
@@ -68,10 +78,10 @@ const targets = {
 const unmeasured = Object.entries(metrics).filter(([, v]) => v === null).map(([k]) => k);
 const verdict = unmeasured.length === 0 && Object.entries(targets).every(([k, t]) => {
   const v = metrics[k];
-  return k === 'first_pass_yield' ? v >= t : k === 'time_to_first_green_minutes' ? v <= t : v === t;
+  return k === 'first_pass_yield' ? v >= t : k === 'time_to_first_green_minutes' ? v < t : v === t;
 });
 const summaryPath = process.argv.indexOf('--summary') >= 0 ? process.argv[process.argv.indexOf('--summary') + 1] : null;
-const report = { ok: verdict, metrics, targets, unmeasured };
+const report = { ok: verdict, metrics, targets, unmeasured, time_coverage: timeCoverage };
 if (summaryPath) {
   const { writeFileSync } = await import('node:fs');
   writeFileSync(summaryPath, JSON.stringify({ ...report, ts: new Date().toISOString() }, null, 1));
