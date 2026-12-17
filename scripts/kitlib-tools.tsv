@@ -388,7 +388,19 @@ hexdump	reverse,build	cli	hex dump	reverse-engineer-anything	none	xcode-select -
 stapler	apple,release	cli	notarization ticket stapler	apple-signing-notarization	none	xcode-select --install
 devicectl	apple,testing	cli	Apple device control	mobile-app-readiness	--version	xcode-select --install
 xctrace	apple,profiling	cli	Instruments trace CLI	apple-signing-notarization	none	xcode-select --install
-bv	agents,conveyor	cli	beads graph triage	beads-bv	--version	see skill beads-bv
-rchd	build,conveyor	cli	remote build worker daemon	rch	--version	see skill rch
-ntm	agents,conveyor	cli	terminal swarm orchestrator	ntm	--version	see skill ntm
-casr	agents,learning	cli	cross-agent session resumer	cross-agent-session-resumer	--version	see skill cross-agent-session-resumer
+macos-ui	apple,testing	mcp	macOS UI automation	apple-ui-button-coverage-harness	manual	-
+mathlas	research	mcp	symbolic math	-	manual	-
+sympy-mcp	research	mcp	symbolic algebra	-	manual	-
+wolfram-alpha	research	mcp	symbolic computation	-	manual	-
+z3-prover	research	mcp	SMT solver	-	manual	-
+xcode-native	apple,build	mcp	native Xcode build	-	manual	-
+zesttube-obs	media	mcp	OBS control	zscast-ops	manual	-
+grok	agents	mcp	Grok model access	-	manual	-
+ms	learning	mcp	memory search	-	manual	-
+franken-harvest	research	mcp	corpus harvesting	-	manual	-
+frankenterm	conveyor	mcp	terminal orchestration	ft	manual	-
+morph	review	mcp	code editing	-	manual	-
+infisical-v4	secrets	mcp	secret retrieval	infisical-secrets	manual	-
+ks	search	mcp	knowledge search	-	manual	-
+browsirai	web	mcp	browser automation	web-visual-qa	manual	-
+comfyui	media	mcp	image and video generation	comfyui	manual	-
