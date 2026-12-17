@@ -7,7 +7,7 @@ import { run as kitlibRun, runSync as kitlibRunSync, type RunResult } from "./ki
 import { loadFactor } from "./kitlib/load.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { cpus, homedir } from "node:os";
+import { cpus, homedir, userInfo } from "node:os";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import { resolvePaneForSessionFileSync, type SeatSessionDeps } from "./seat-from-session.ts";
 import { paneSeatName } from "../extensions/kit-seat-identity.ts";
@@ -32,6 +32,10 @@ import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
 import { prCiForCommit, recordPrCi } from "./pr.ts";
+import { normalizeStart } from "./kitlib/proc.ts";
+import { KNOWN_JOBS, plistPath, resolveOperatorCommand } from "./service.ts";
+import { launcherChildPath, serviceLauncherPath } from "./service-launcher.ts";
+import { claimIncarnation, readJobOff, readRunClaim } from "./service-run.ts";
 
 
 type GitResult = { code: number; out: string; err: string; interrupted: boolean; timedOut: boolean };
@@ -975,7 +979,7 @@ export type LandGuardRefusal = {
 	guardCheck: PushCheckResult;
 };
 
-export function qualifyPublicationCandidate(repo: string, input: {
+type LandQualificationInput = {
 	candidate: string;
 	base: string;
 	paths: string[];
@@ -984,7 +988,13 @@ export function qualifyPublicationCandidate(repo: string, input: {
 	qualifiedBlobs: Record<string, WorktreeBlob>;
 	/** The candidate message. A deliberate restore declaring every restored commit with a `Revert:`/`Supersedes:` line is admitted. */
 	message?: string;
-}, spawnEnv?: Record<string, string>): { qualification: LandPublicationQualification } | LandGuardRefusal {
+};
+
+export function qualifyPublicationCandidate(repo: string, input: LandQualificationInput, spawnEnv?: Record<string, string>): { qualification: LandPublicationQualification } | LandGuardRefusal {
+	return qualifyCandidateForPublication(repo, input, spawnEnv);
+}
+
+function qualifyCandidateForPublication(repo: string, input: LandQualificationInput, spawnEnv?: Record<string, string>, serviceOwner?: string): { qualification: LandPublicationQualification } | LandGuardRefusal {
 	const guardCheck = pushCheckResult("UNRUN", "guard_refused");
 	const guardRefusal = (code: string, message: string, remediation: string): LandGuardRefusal => ({
 		refusal: {
@@ -1033,7 +1043,7 @@ export function qualifyPublicationCandidate(repo: string, input: {
 	const foreign = touched.filter((entry) => !input.paths.includes(entry));
 	if (foreign.length > 0)
 		return guardRefusal("LAND_FOREIGN_PATH_PUBLISH", `The candidate touches unreserved paths: ${foreign.join(", ")}; no candidate was qualified`, "Reserve and name each exact file separately, then re-run land; nothing was published.");
-	const current = authorizedOwner(repo, input.paths, spawnEnv);
+	const current = serviceOwner !== undefined ? checkOwnerHolds(repo, input.paths, serviceOwner) : authorizedOwner(repo, input.paths, spawnEnv);
 	if ("error" in current)
 		return guardRefusal("LAND_CUSTODY_EXPIRED", "Live custody lapsed before publication; no candidate was qualified", "Reacquire the exact exclusive reservations and re-run land; nothing was published.");
 	if (current.owner !== input.owner)
@@ -1191,11 +1201,200 @@ export function seatNameForPaneKey(key: string, home: string): string | null {
 	return seat.kind === "none" ? null : seat.name;
 }
 
+/** Replaces native observations in isolated tests; there is no CLI or environment override. */
+export interface LandServicePlatform {
+	identity: { uid: number; home: string; pid: number; ppid: number; executable: string };
+	query: (argv: readonly string[]) => string | null;
+}
+
+const LAND_SERVICE_JOB = "pipeline-serve";
+
+interface LandServiceWitness {
+	domain: string;
+	label: string;
+	plist: string;
+	supervisor_pid: number;
+	supervisor_start: string;
+	holder_pid: number;
+	holder_start: string;
+	pipeline_pid: number;
+	pipeline_start: string;
+	publisher_pid: number;
+	publisher_start: string;
+	claim_sha256: string;
+	configuration_sha256: string;
+}
+
+interface ExactLandServiceContext {
+	native: LandServicePlatform | undefined;
+	originalCandidate: string;
+	owner: string | null;
+	witness: LandServiceWitness | null;
+}
+
+function nativeLandServicePlatform(): LandServicePlatform | undefined {
+	if (process.platform !== "darwin") return undefined;
+	try {
+		const { homedir: home, uid } = userInfo();
+		return {
+			identity: { home, uid, pid: process.pid, ppid: process.ppid, executable: process.execPath },
+			query(argv) {
+				try {
+					const result = kitlibRunSync([...argv], {
+						env: { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" },
+						deadline_s: 1.5, max_output_bytes: 64 * 1024,
+					});
+					return result.rc === 0 && !result.timed_out && !result.killed ? new TextDecoder().decode(result.stdout) : null;
+				} catch { return null; }
+			},
+		};
+	} catch { return undefined; }
+}
+
+function sameInstalledExecutable(path: string, expected: string): boolean {
+	if (!isAbsolute(path)) return false;
+	try { return realpathSync(path) === realpathSync(expected); } catch { return false; }
+}
+
+function sameDirectoryPath(a: string, b: string): boolean {
+	if (a === b) return true;
+	try { return resolve(a) === resolve(b) || realpathSync(a) === realpathSync(b); } catch { return resolve(a) === resolve(b); }
+}
+
+/**
+ * LANDSERVICE1: identify the authentic registered `pipeline-serve` service process that directly
+ * published this exact-parent land. The authority is the loaded launchd job (arguments, working
+ * directory and environment), the operator's configured pipeline argv/cwd, the kit's own run-lock
+ * claim, and the exact process lineage from the launchd supervisor through the claimed service
+ * runner and the configured pipeline process to this land process. Any missing, ambiguous or
+ * changed fact refuses; the caller's environment and pane identity are never used as evidence.
+ */
+function observeLandService(repo: string, originalCandidate: string, native: LandServicePlatform): { owner: string; witness: LandServiceWitness } | null {
+	const { uid, home, pid, ppid, executable } = native.identity;
+	if (!Number.isSafeInteger(uid) || uid < 0 || !isAbsolute(home)) return null;
+	const job = KNOWN_JOBS[LAND_SERVICE_JOB];
+	if (!job || job.commandConfigKey === undefined) return null;
+	const domain = `gui/${uid}`;
+	const expectedPlist = plistPath(home, job.label);
+	const serviceArgs = `service run ${job.name}`;
+	const print = native.query(["/bin/launchctl", "print", `${domain}/${job.label}`]);
+	const lines = print?.trimEnd().split("\n");
+	if (!lines || lines[0] !== `${domain}/${job.label} = {` || lines.at(-1) !== "}") return null;
+	const fields = new Map<string, string>();
+	for (const line of lines) {
+		const field = /^\t(path|program|state|pid|working directory) = (.+)$/.exec(line);
+		if (!field) continue;
+		if (fields.has(field[1]!)) return null;
+		fields.set(field[1]!, field[2]!);
+	}
+	const id = fields.get("pid");
+	const supervisor = fields.get("program");
+	const workingDirectory = fields.get("working directory");
+	if (!id || !/^[1-9]\d*$/.test(id) || fields.get("path") !== expectedPlist || fields.get("state") !== "running"
+		|| !workingDirectory || !sameDirectoryPath(workingDirectory, repo)
+		|| !supervisor || !isAbsolute(supervisor)
+		|| supervisor !== serviceLauncherPath(dirname(dirname(supervisor)))) return null;
+	const section = (name: string): string[] | null => {
+		const header = `\t${name} = {`;
+		const begin = lines.indexOf(header);
+		if (begin < 0 || begin !== lines.lastIndexOf(header)) return null;
+		const end = lines.indexOf("\t}", begin + 1);
+		if (end < 0) return null;
+		const rows = lines.slice(begin + 1, end);
+		return rows.every(row => /^\t\t[^\t]/.test(row)) ? rows.map(row => row.slice(2)) : null;
+	};
+	const launchArgs = section("arguments");
+	if (!launchArgs || launchArgs.length !== 4 || launchArgs[0] !== supervisor
+		|| launchArgs[1] !== "service" || launchArgs[2] !== "run" || launchArgs[3] !== job.name) return null;
+	const envRows = section("environment");
+	if (!envRows) return null;
+	const loadedEnv = new Map<string, string>();
+	for (const row of envRows) {
+		const entry = /^([^\s=]+) => (.*)$/.exec(row);
+		if (!entry || loadedEnv.has(entry[1]!)) return null;
+		loadedEnv.set(entry[1]!, entry[2]!);
+	}
+	const stateHome = loadedEnv.get("XDG_STATE_HOME");
+	if (loadedEnv.get("HOME") !== home || loadedEnv.get("OMP_KIT_JOB") !== job.name
+		|| loadedEnv.has("OMP_KIT_FLEET_WATCH_CONFIG") || !stateHome || !isAbsolute(stateHome) || normalize(stateHome) !== stateHome) return null;
+	const activeKit = launcherChildPath(supervisor);
+	const state = join(stateHome, "omp-kit");
+	const jobs = join(state, "jobs");
+	const config = resolveOperatorCommand(home, job.commandConfigKey, join(home, ".config", "omp-kit", "fleet-watch.json"));
+	if (config.status !== "CONFIGURED" || readJobOff(join(state, `${job.name}.off`)).disabled || !sameInstalledExecutable(executable, activeKit)) return null;
+	const { argv, cwd } = config.program;
+	// POSIX ps flattens argv. Refuse ambiguous paths and arguments rather than inferring token boundaries.
+	if ([supervisor, home, repo, ...argv].some(value => /\s/.test(value)) || !sameInstalledExecutable(argv[0]!, activeKit)
+		|| argv[1] !== "pipeline" || argv[2] !== "serve" || !argv.slice(3).includes("--once")) return null;
+	const args = argv.slice(3);
+	const actors = args.flatMap((value, index) => value === "--actor" || value === "--seat" ? [args[index + 1]] : []);
+	const roots = args.flatMap((value, index) => value === "--repo" ? [args[index + 1]] : []);
+	if (actors.length !== 1 || typeof actors[0] !== "string" || actors[0].trim() === "" || /\s/.test(actors[0])
+		|| roots.length !== 1 || typeof roots[0] !== "string" || roots[0] === ""
+		|| !sameDirectoryPath(resolve(cwd, roots[0]), repo) || !sameDirectoryPath(cwd, repo)) return null;
+	const owner = actors[0].trim();
+	const first = readRunClaim(jobs, job.name);
+	if (first?.processStart == null) return null;
+	const supervisorPid = Number(id);
+	const pids = [supervisorPid, first.pid, ppid, pid];
+	if (pids.some(value => !Number.isSafeInteger(value) || value <= 1) || new Set(pids).size !== pids.length) return null;
+	const table = native.query(["/bin/ps", "-ww", "-p", pids.join(","), "-o", "pid=", "-o", "ppid=", "-o", "uid=", "-o", "lstart=", "-o", "command="]);
+	if (table === null) return null;
+	const processes = new Map<number, { parent: number; start: string; executable: string; args: string }>();
+	for (const line of table.trim().split("\n")) {
+		const row = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(\S+) (.+)$/.exec(line);
+		if (!row || Number(row[3]) !== uid) return null;
+		const child = Number(row[1]);
+		if (processes.has(child)) return null;
+		processes.set(child, { parent: Number(row[2]), start: normalizeStart(row[4]!), executable: row[5]!, args: row[6]! });
+	}
+	const [launch, holder, pipeline, publisher] = pids.map(value => processes.get(value));
+	if (!launch || !holder || !pipeline || !publisher || processes.size !== pids.length
+		|| launch.parent !== 1 || holder.parent !== supervisorPid || pipeline.parent !== first.pid || publisher.parent !== ppid
+		|| launch.executable !== supervisor || launch.args !== serviceArgs || holder.start !== first.processStart
+		|| !sameInstalledExecutable(holder.executable, activeKit) || holder.args !== serviceArgs
+		|| !sameInstalledExecutable(pipeline.executable, activeKit) || pipeline.args !== argv.slice(1).join(" ")
+		|| !(publisher.executable === "omp-kit" || sameInstalledExecutable(publisher.executable, activeKit))
+		|| publisher.args !== `land --exact-parent ${originalCandidate} --apply --yes --json`) return null;
+	const last = readRunClaim(jobs, job.name);
+	if (!last || claimIncarnation(last) !== claimIncarnation(first) || last.processStart !== first.processStart) return null;
+	return {
+		owner,
+		witness: {
+			domain, label: job.label, plist: expectedPlist, supervisor_pid: supervisorPid, supervisor_start: launch.start,
+			holder_pid: first.pid, holder_start: holder.start, pipeline_pid: ppid, pipeline_start: pipeline.start,
+			publisher_pid: pid, publisher_start: publisher.start,
+			claim_sha256: createHash("sha256").update(claimIncarnation(first)).digest("hex"),
+			configuration_sha256: createHash("sha256").update(JSON.stringify([launchArgs, home, stateHome, argv, cwd, owner])).digest("hex"),
+		},
+	};
+}
+
+function observeServiceForLand(repo: string, service: ExactLandServiceContext): { owner: string; witness: LandServiceWitness } | null {
+	service.native ??= nativeLandServicePlatform();
+	if (!service.native) return null;
+	const observed = observeLandService(repo, service.originalCandidate, service.native);
+	if (!observed) return null;
+	if (service.witness !== null && (service.owner !== observed.owner || JSON.stringify(service.witness) !== JSON.stringify(observed.witness)))
+		return null;
+	service.owner = observed.owner;
+	service.witness = observed.witness;
+	return observed;
+}
+
+function serviceOwnerUnknown(): CliResult {
+	return refused("OWNER_UNKNOWN", "No unchanged live pipeline-serve owner could be verified", "Run land from a registered pane or the installed, configured pipeline-serve service; nothing was published.");
+}
+
 function authorizedOwner(repo: string, paths: string[], _spawnEnv?: Record<string, string>): { owner: string } | { error: CliResult } {
 	const selected = paneKey();
 	if ("refusal" in selected) return { error: selected.refusal };
 	const owner = process.env.AGENT_NAME ?? seatNameForPaneKey(selected.key, homedir());
 	if (!owner) return { error: refused("OWNER_UNKNOWN", "The agent name claim is required", "Set AGENT_NAME to this seat's Board identity; no files were changed.") };
+	return checkOwnerHolds(repo, paths, owner);
+}
+
+function checkOwnerHolds(repo: string, paths: string[], owner: string): { owner: string } | { error: CliResult } {
 	const read = readActiveReservations(repo, owner);
 	if ("error" in read) return read;
 	const mine = read.rows.filter((row) => row.agent === owner && row.exclusive === true && row.remaining_seconds > 0);
@@ -1211,14 +1410,14 @@ class LandHoldScope {
 	private readonly settlements: Array<() => Promise<void>> = [];
 	constructor(private readonly repo: string) {}
 
-	async acquire(paths: string[], reason: string, expectedOwner?: string): Promise<{ owner: string } | { error: CliResult }> {
-		const checked = authorizedOwner(this.repo, paths);
+	async acquire(paths: string[], reason: string, expectedOwner?: string, serviceOwner?: { owner: string }): Promise<{ owner: string } | { error: CliResult }> {
+		const checked = serviceOwner !== undefined ? checkOwnerHolds(this.repo, paths, serviceOwner.owner) : authorizedOwner(this.repo, paths);
 		const changedOwner = () => ({ error: refused("OWNER_MISMATCH", "The live pane owner changed before saving", "Reacquire the correct identity and reservation; nothing was committed.") });
 		if (!("error" in checked)) return expectedOwner !== undefined && checked.owner !== expectedOwner ? changedOwner() : checked;
 		const issue = checked.error.errors?.[0];
 		if (issue?.code === "RESERVATION_HELD_BY_OTHER")
 			return { error: refused(issue.code, `${issue.message} Requested paths: ${paths.join(", ")}.`, issue.remediation ?? "Wait for the holder to release; no files were changed.") };
-		if (issue?.code !== "RESERVATION_REQUIRED") return checked;
+		if (issue?.code !== "RESERVATION_REQUIRED" || serviceOwner !== undefined) return checked;
 		const seat = landpipeSeat(this.repo);
 		if ("error" in seat) return seat;
 		if (expectedOwner !== undefined && seat.owner !== expectedOwner) return changedOwner();
@@ -1780,7 +1979,7 @@ function landedBaseTimeMs(repo: string, base: string): number | null {
 // it the stranded tip it re-verifies before publishing.
 async function publishQualifiedCandidate(
 	repo: string,
-	input: { candidate: string; base: string; paths: string[]; owner: string; message: string; qualifiedBlobs: Record<string, WorktreeBlob>; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number },
+	input: { candidate: string; base: string; paths: string[]; owner: string; message: string; qualifiedBlobs: Record<string, WorktreeBlob>; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext },
 	deferTipEvent?: (event: PublishedLandTip) => void,
 ): Promise<CliResult> {
 	const { candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight } = input;
@@ -1788,10 +1987,10 @@ async function publishQualifiedCandidate(
 	// be parented on exactly the qualified base, carry exactly the qualified
 	// bytes without restoring superseded history, touch only owned paths, and
 	// hold current custody. Anything else publishes nothing.
-	const qualified = qualifyPublicationCandidate(repo, {
+	const qualified = qualifyCandidateForPublication(repo, {
 		candidate, base, paths, owner,
 		publicationRef: LAND_PUBLICATION_REF, qualifiedBlobs, message,
-	}, input.spawnEnv);
+	}, input.spawnEnv, input.service?.witness ? input.service.owner ?? undefined : undefined);
 	if ("refusal" in qualified) {
 		const phases = landPhaseEvidence(repo, candidate, false);
 		const first = qualified.refusal.errors?.[0];
@@ -1837,6 +2036,7 @@ async function publishQualifiedCandidate(
 	let fullSuiteVerdict: FullSuiteVerdict | undefined;
 	let checkedCandidateSha: string | null = null;
 	let scratchNotice: string | null = null;
+	const serviceBoundary: { error?: CliResult["errors"] } = {};
 	try {
 		convergenceStarted = true;
 		const convergence = await convergeRepository({
@@ -1869,6 +2069,13 @@ async function publishQualifiedCandidate(
 				try {
 					scratchNotice = landScratchNotice(homedir(), repo, { liveness: defaultLiveness(), run: defaultRunner });
 				} catch { /* fail-open: the push check already passed */ }
+				if (input.service?.witness) {
+					const service = input.service;
+					const custody = checkOwnerHolds(repo, paths, service.owner!);
+					if ("error" in custody) serviceBoundary.error = custody.error.errors;
+					else if (!observeServiceForLand(repo, service)) serviceBoundary.error = serviceOwnerUnknown().errors;
+					if (serviceBoundary.error) return { allow: false, reason: serviceBoundary.error[0]?.code ?? "OWNER_UNKNOWN" };
+				}
 				return admission;
 			},
 		});
@@ -1902,7 +2109,7 @@ async function publishQualifiedCandidate(
 			: undefined;
 		const convergenceData: ConvergeResult = { ...convergence };
 		delete convergenceData.push_output;
-		const failure = published ? undefined : exactParentFailure ?? suiteFailure ?? (checkResult.status === "FAIL"
+		const failure = published ? undefined : serviceBoundary.error?.[0] ?? exactParentFailure ?? suiteFailure ?? (checkResult.status === "FAIL"
 			? { code: "LAND_CHECK_FAILED", message: `The registered repo check failed for the exact publication candidate${checkResult.diagnostic_path ? `; diagnostics: ${checkResult.diagnostic_path}` : ""}`, remediation: checkResult.diagnostic_path ? `Inspect diagnostics at ${checkResult.diagnostic_path}, then repair the check or candidate; it was not published.` : "Repair the check or candidate; it was not published." }
 			: checkUnavailable
 				? { code: "LAND_CHECK_UNRUN", message: `The registered repo check did not complete: ${checkResult.reason ?? "unknown"}`, remediation: "Restore the registered check tooling and retry; no publication was authorized." }
@@ -1938,7 +2145,7 @@ async function publishQualifiedCandidate(
 		}
 		return {
 			code: published ? 0 : overall === "UNRUN" ? 77 : 1,
-			data: { overall, commit: candidate, candidate_sha: candidateSha, pushed_sha: pushedSha, owner, paths, base, localMain: git(repo, ["rev-parse", "refs/heads/main"]).out.trim(), convergence: convergenceData, check: checkResult, phases, ...(canonicalCatchUp !== null ? { canonical_catch_up: canonicalCatchUp } : {}), ...(scratchNotice !== null ? { scratch_disposal_notice: scratchNotice } : {}), ...(releaseQualification !== null ? { release_qualification: releaseQualification } : {}), ...checkoutFields },
+			data: { overall, commit: candidate, candidate_sha: candidateSha, pushed_sha: pushedSha, owner, paths, base, localMain: git(repo, ["rev-parse", "refs/heads/main"]).out.trim(), convergence: convergenceData, check: checkResult, phases, ...(canonicalCatchUp !== null ? { canonical_catch_up: canonicalCatchUp } : {}), ...(scratchNotice !== null ? { scratch_disposal_notice: scratchNotice } : {}), ...(releaseQualification !== null ? { release_qualification: releaseQualification } : {}), ...(input.service?.witness ? { service_witness: input.service.witness } : {}), ...checkoutFields },
 			...(failure ? { errors: [failure] } : {}),
 			verification: overall === "UNRUN" ? "UNVERIFIED" : "PERFORMED",
 		};
@@ -3173,18 +3380,20 @@ export async function acquireLandTipLock(
 }
 
 /** LANDQUEUE1: one queue run at a time, admitted before the first gate so a second admission is refused by name. */
-async function landExactParentCommand(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean): Promise<CliResult> {
-	if (!request.flags.has("--queue")) return landExactParentRun(repo, request, holds, ciScoped);
+async function landExactParentCommand(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean, native?: LandServicePlatform): Promise<CliResult> {
+	if (!request.flags.has("--queue")) return landExactParentRun(repo, request, holds, ciScoped, native);
 	const admission = admitLandQueue(repo, String(request.flags.get("--exact-parent") ?? ""));
 	if ("refusal" in admission) return admission.refusal;
 	try {
-		return await landExactParentRun(repo, request, holds, ciScoped);
+		return await landExactParentRun(repo, request, holds, ciScoped, native);
 	} finally {
 		admission.release();
 	}
 }
 
-async function landExactParentRun(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean): Promise<CliResult> {
+async function landExactParentRun(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean, native?: LandServicePlatform): Promise<CliResult> {
+	const originalFlag = request.flags.get("--exact-parent");
+	const service: ExactLandServiceContext = { native, originalCandidate: typeof originalFlag === "string" ? originalFlag : "", owner: null, witness: null };
 	const started = performance.now();
 	const firstTiming: ExactLandAttemptTiming = {};
 	const timing: ExactLandTiming = { total: 0, tip_lock: 0, tip_lock_held: 0, attempts: [firstTiming] };
@@ -3196,7 +3405,7 @@ async function landExactParentRun(repo: string, request: ParsedCommand, holds: L
 	// own gate without the publication lease. This result never leaves the
 	// current command. A stale candidate must still reach the normal reparent
 	// decision; all other refusals can return before acquiring the lease.
-	const prepared = await prepareExactParentAttempt(repo, request, firstTiming, holds);
+	const prepared = await prepareExactParentAttempt(repo, request, firstTiming, holds, service);
 	if ("code" in prepared && prepared.errors?.[0]?.code !== "LAND_EXACT_PARENT_NOT_TIP") return finish(prepared);
 	const waitStarted = performance.now();
 	const lock = await acquireLandTipLock(repo, process.env.AGENT_NAME ?? "land");
@@ -3213,7 +3422,7 @@ async function landExactParentRun(repo: string, request: ParsedCommand, holds: L
 	};
 	let result: CliResult;
 	try {
-		result = await landExactParentBody(repo, request, prepared, timing.attempts, (event) => { published = event; }, releaseTipLock, holds, ciScoped);
+		result = await landExactParentBody(repo, request, prepared, timing.attempts, (event) => { published = event; }, releaseTipLock, holds, ciScoped, service);
 	} finally {
 		releaseTipLock();
 		timing.total = performance.now() - started;
@@ -3261,11 +3470,12 @@ function landCandidateRefs(repo: string): string[] {
 async function landExactParentBody(
 	repo: string, request: ParsedCommand, first: PreparedExactParent | CliResult, attempts: ExactLandAttemptTiming[],
 	deferTipEvent: (event: PublishedLandTip) => void, releaseTipLock: () => void, holds: LandHoldScope, ciScoped: boolean,
+	service: ExactLandServiceContext,
 ): Promise<CliResult> {
 	const pinsBefore = new Set(landCandidateRefs(repo));
 	let flags = new Map(request.flags);
 	let result = "code" in first ? first :
-		await publishExactParentAttempt(repo, first, attempts[0]!, deferTipEvent, releaseTipLock);
+		await publishExactParentAttempt(repo, first, attempts[0]!, deferTipEvent, releaseTipLock, service);
 	const rebases: RebaseRecord[] = [];
 	let queueRecord: LandQueueRecord | null = null;
 	let rebaseRefusal: CliResult | null = null;
@@ -3390,9 +3600,9 @@ async function landExactParentBody(
 		attempts.push(timing);
 		// Reparenting changes the immutable input. The legacy non-CI retry
 		// runs its own gate; it cannot consume the first pair's admission.
-		const retry = await prepareExactParentAttempt(repo, { ...request, flags }, timing, holds);
+		const retry = await prepareExactParentAttempt(repo, { ...request, flags }, timing, holds, service);
 		result = "code" in retry ? retry :
-			await publishExactParentAttempt(repo, retry, timing, deferTipEvent, releaseTipLock);
+			await publishExactParentAttempt(repo, retry, timing, deferTipEvent, releaseTipLock, service);
 	}
 	// Candidate pins are observed under the publication lease; a pin that already existed at acquisition
 	// belongs to another land (a kept checkout's `for-each-ref --contains` proof may rest on it) and is left
@@ -3615,6 +3825,7 @@ type PreparedExactParent = {
 
 async function prepareExactParentAttempt(
 	repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming, holds: LandHoldScope,
+	service?: ExactLandServiceContext,
 ): Promise<PreparedExactParent | CliResult> {
 	const attemptStarted = performance.now();
 	const value = request.flags.get("--exact-parent");
@@ -3654,7 +3865,12 @@ async function prepareExactParentAttempt(
 	const paths = candidateTouchedPaths(repo, candidate);
 	if (paths === null || paths.length === 0)
 		return refused("LAND_EXACT_PARENT_PATHS_UNREADABLE", "The commit's file list is empty or could not be read", "Name a reviewed commit that changes files; nothing was created or published.");
-	const owner = await holds.acquire(paths, "land --exact-parent");
+	let owner = await holds.acquire(paths, "land --exact-parent");
+	if ("error" in owner && service !== undefined && owner.error.errors?.[0]?.code === "OWNER_UNKNOWN") {
+		const observed = observeServiceForLand(repo, service);
+		if (!observed) return serviceOwnerUnknown();
+		owner = await holds.acquire(paths, "land --exact-parent", undefined, { owner: observed.owner });
+	}
 	if ("error" in owner) return owner.error;
 	const body = git(repo, ["show", "-s", "--format=%B", candidate]);
 	if (body.code !== 0 || body.interrupted) return refused("LAND_ACTUAL_PARENT_UNREADABLE", "The commit message could not be read", "Repair the commit and retry; nothing was created or published.");
@@ -3684,6 +3900,7 @@ async function prepareExactParentAttempt(
 async function publishExactParentAttempt(
 	repo: string, prepared: PreparedExactParent, timing: ExactLandAttemptTiming,
 	deferTipEvent: (event: PublishedLandTip) => void, releaseTipLock: () => void,
+	service: ExactLandServiceContext,
 ): Promise<CliResult> {
 	const { candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight, gitDir, gateStartedAt, admissionDeadlineAt } = prepared;
 	const checkoutStarted = performance.now();
@@ -3747,7 +3964,7 @@ async function publishExactParentAttempt(
 				result = await publishQualifiedCandidate(repo, {
 					candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight,
 					pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: true, namedCheckout: null, patchFile: null, pushRepo: checkout,
-					gateStartedAt, admissionDeadlineAt,
+					gateStartedAt, admissionDeadlineAt, ...(service.witness ? { service } : {}),
 				}, deferTipEvent);
 			} catch (error) {
 				early = {
@@ -3997,7 +4214,7 @@ function afterLand(repo: string, result: CliResult): CliResult {
 	}
 }
 
-export async function landCommand(invoked: ParsedCommand): Promise<CliResult> {
+export async function landCommand(invoked: ParsedCommand, native?: LandServicePlatform): Promise<CliResult> {
 	if (!invoked.flags.has("--apply")) return refused("LAND_APPLY_REQUIRED", "land is a mutation and requires --apply", "Review the exact owner, paths, base and candidate, then pass --apply --yes.");
 	const root = git(process.cwd(), ["rev-parse", "--show-toplevel"]);
 	if (root.code !== 0) return refused("LAND_REPOSITORY_REQUIRED", "The current directory is not inside a Git repository", "Run land from the repository to publish.");
@@ -4018,11 +4235,11 @@ export async function landCommand(invoked: ParsedCommand): Promise<CliResult> {
 		const detail = error instanceof Error ? error.message : String(error);
 		return refused("SOURCE_ACT_REFUSED", detail, `Land refused the source act for ${repo}: ${detail}; no commit or publication was attempted.`);
 	}
-	return afterLand(repo, await withLandHolds(repo, (holds) => landDispatch(repo, request, holds)));
+	return afterLand(repo, await withLandHolds(repo, (holds) => landDispatch(repo, request, holds, native)));
 }
 
 /** The route-specific half of land: every publishing route runs here, and landCommand sees its single result. */
-async function landDispatch(repo: string, request: ParsedCommand, holds: LandHoldScope): Promise<CliResult> {
+async function landDispatch(repo: string, request: ParsedCommand, holds: LandHoldScope, native?: LandServicePlatform): Promise<CliResult> {
 	// One place for every route: `--message-file` was 49 UNKNOWN_FLAG refusals in the land logs, and callers
 	// had the message on disk already. Resolve it here so no route has to know about the flag.
 	const fileMessage = landMessage(request);
@@ -4082,7 +4299,7 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 				recordPrCi(repo, prCi, "land-dispatch-exact-parent");
 			}
 		}
-		return landExactParentCommand(repo, request, holds, ciScoped);
+		return landExactParentCommand(repo, request, holds, ciScoped, native);
 	}
 	if (request.flags.get("--patch") !== undefined) { console.error("omp-kit land: --patch is a legacy recovery route and is exempt from J-2026-12-11-34; it mints its commit in this run, so no pull request can carry it. J-34 work goes through `omp-kit pr open` and land --exact-parent."); return landPatchCommand(repo, request, holds); }
 	if (request.flags.get("--review") !== undefined || request.flags.get("--bead") !== undefined) { console.error("omp-kit land: --review/--bead is a legacy recovery route and is exempt from J-2026-12-11-34; it mints its commit in this run, so no pull request can carry it. J-34 work goes through `omp-kit pr open` and land --exact-parent."); return landReviewOwned(repo, request, defaultLandReviewDeps, holds); }
