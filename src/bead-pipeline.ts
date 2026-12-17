@@ -43,7 +43,13 @@ import { labOf, loadModelLabs, UNKNOWN_LAB, type LabRules, type ModelLabs } from
 
 export const PIPELINE_VERSION = 1;
 export const DEFAULT_MAX_AGENTS = 5;
-export const DEFAULT_TIMEOUT_S = 600;
+// PIPELINEDEADLINE1 (ompkit-d3yv1): 600 s sat below nearly every successful build. Measured 2026-12-17 from
+// the builder session journals of ledgers whose builder ended DONE: 280, 644, 792, 824, 871, 939, 1091,
+// 1864 s — median 848 s, max 1864 s, 7 of 8 over the old default — and 15 of 65 ledgers end
+// BLOCKED:ROLE_TIMEOUT while the builder was mid-work. 2400 s covers the slowest recorded success with room;
+// the reviewer/verifier share (roleTimeout: timeoutS/3) becomes 800 s. PIPELINE_TIMEOUT_S,
+// PIPELINE_REVIEWER_TIMEOUT_S, PIPELINE_VERIFIER_TIMEOUT_S and --timeout-s override it unchanged.
+export const DEFAULT_TIMEOUT_S = 2400;
 export const DEFAULT_DISK_NEED_BYTES = 10 * 1024 * 1024 * 1024;
 export const LOAD_FACTOR = 2.5;
 
