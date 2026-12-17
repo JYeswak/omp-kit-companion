@@ -3330,10 +3330,42 @@ async function landExactParentBody(
 					base: rebased.record.base,
 					root_candidate: candidate,
 				};
-				// ExactHeadAuthorityReview #123014: keep refused()'s data (overall, check) — src/commands.ts:547
-				// requires them — and carry the successor as an added key, not a replacement of the whole shape.
-				const held = refused("LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW", `The tip moved under ${candidate.slice(0, 12)}, so that reviewed commit was re-parented onto ${rebased.record.base.slice(0, 12)} as a NEW commit ${rebased.candidate} (parent ${identity.parent ?? "unreadable"}, tree ${identity.tree ?? "unreadable"}). The re-parent reuses a fresh merge-tree, so this successor is not the commit anyone approved: it carries inherited trunk changes as well as the reviewed patch, and it has no non-author approval and no CI of its own. Nothing was published and no remote read was made for it.`, `The successor is held at refs/omp-kit/land-candidates/${rebased.candidate}. Land it explicitly, and only after a non-author has approved THIS sha and CI has run on it: \`omp-kit pr open\` for ${rebased.candidate.slice(0, 12)}, then \`omp-kit land --exact-parent ${rebased.candidate}\`. The original approval and the range-diff identity do not authorize it.`);
+				// LANDREPARENTAX1: an unrelated tip advance must not buy a second review. The successor inherits the
+				// existing approval when its patch is byte-identical to the reviewed patch AND no path the patch
+				// touches changed on trunk since the reviewed parent - the same two conditions the queue branch above
+				// enforces. A trunk change to a reviewed path is the one thing merge-tree can silently combine, so it
+				// keeps the HOLD below; so does an unreadable patch, which cannot be compared at all.
+				const reviewedParent = git(repo, ["show", "-s", "--format=%P", candidate]);
+				const parent = reviewedParent.code === 0 && !reviewedParent.interrupted ? reviewedParent.out.trim() : "";
+				const reviewedBytes = parent === "" ? null : gitBytes(repo, ["diff", parent, candidate, "--"]);
+				const successorBytes = gitBytes(repo, ["diff", `${rebased.candidate}^`, rebased.candidate, "--"]);
+				const patchReadable = reviewedBytes !== null && reviewedBytes.code === 0 && !reviewedBytes.interrupted
+					&& successorBytes.code === 0 && !successorBytes.interrupted;
+				const reviewedDigest = patchReadable && reviewedBytes !== null ? createHash("sha256").update(reviewedBytes.out).digest("hex") : null;
+				const successorDigest = patchReadable ? createHash("sha256").update(successorBytes.out).digest("hex") : null;
+				const patchIdentical = reviewedDigest !== null && reviewedDigest === successorDigest;
+				const touchedPaths = candidateTouchedPaths(repo, candidate) ?? [];
+				// The bytes that matter are the ones the reviewer saw. For every path the patch touches, the successor
+				// must carry exactly the reviewed commit's blob; anything else means merge-tree combined trunk content
+				// into a reviewed path, which no reviewer approved.
+				const inheritedPaths = touchedPaths.filter((path) => {
+					const reviewedEntry = treeBlob(repo, candidate, path);
+					const successorEntry = treeBlob(repo, rebased.candidate, path);
+					if (reviewedEntry === null || successorEntry === null) return true;
+					return reviewedEntry.present !== successorEntry.present || reviewedEntry.oid !== successorEntry.oid;
+				});
+				if (!patchIdentical || inheritedPaths.length > 0) {
+					const why = !patchIdentical
+						? `its patch is not byte-identical to the reviewed patch (reviewed ${reviewedDigest ?? "unreadable"}, successor ${successorDigest ?? "unreadable"})`
+						: `origin/main changed ${previewText(inheritedPaths.join(", "), 300)} since ${parent.slice(0, 12)}, so publishing would carry trunk content for a reviewed path`;
+					// ExactHeadAuthorityReview #123014: keep refused()'s data (overall, check) — src/commands.ts:547
+					// requires them — and carry the successor as an added key, not a replacement of the whole shape.
+					const held = refused("LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW", `The tip moved under ${candidate.slice(0, 12)}, so that reviewed commit was re-parented onto ${rebased.record.base.slice(0, 12)} as a NEW commit ${rebased.candidate} (parent ${identity.parent ?? "unreadable"}, tree ${identity.tree ?? "unreadable"}), and it cannot inherit that approval: ${why}. Nothing was published and no remote read was made for it.`, `The successor is held at refs/omp-kit/land-candidates/${rebased.candidate}. Land it explicitly, and only after a non-author has approved THIS sha and CI has run on it: \`omp-kit pr open\` for ${rebased.candidate.slice(0, 12)}, then \`omp-kit land --exact-parent ${rebased.candidate}\`. The original approval and the range-diff identity do not authorize it.`);
 				return { ...held, data: { ...held.data, exact_parent_rebase_successor: identity } };
+				}
+				// Both conditions held, so this successor publishes under the approval its root already has, and the
+				// evidence of what was compared travels with the result instead of living only in a log.
+				process.stderr.write(`LAND_REPARENT_REUSED_APPROVAL: ${rebased.candidate.slice(0, 12)} carries the reviewed patch ${reviewedDigest} unchanged onto ${rebased.record.base.slice(0, 12)}; none of the ${touchedPaths.length} reviewed path(s) changed on trunk since ${parent.slice(0, 12)}, so the approval on ${candidate.slice(0, 12)} stands.\n`);
 			}
 			flags = new Map(flags).set("--exact-parent", rebased.candidate);
 		}
