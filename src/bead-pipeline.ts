@@ -1223,6 +1223,21 @@ async function releaseCustody(env: Env, ledger: PipelineLedger, path: string, ti
 			event(ledger, `kept checkout ${checkout.name}: unreviewed ${ledger.parkedBuilder.sha} (${ledger.parkedBuilder.diff}) parked over budget`);
 			continue;
 		}
+		// ROLETIMEOUTRESCUE1 (ompkit-qbpbh): a builder stopped at its deadline may already have committed its
+		// candidate, and with no result file that commit is the only copy. keepBuilderWork snapshots a dirty
+		// tree and returns no snapshot for a clean one, so the checkout would be removed with the commit still
+		// unrecorded (review finding, 2026-12-17). Keep it, as cancelLedger already does for its own sweep.
+		if (checkout.role === "builder" && ledger.shas.landed === null) {
+			const head = existsSync(checkout.path) ? await runGit(env, checkout.path, ["rev-parse", "HEAD"], timeoutS) : null;
+			const sha = head !== null && head.rc === 0 ? head.stdout.trim() : "";
+			if (timedOutCommitIsCandidate(ledger.parent, sha)) {
+				const onParent = await runGit(env, checkout.path, ["merge-base", "--is-ancestor", ledger.parent, sha], timeoutS);
+				if (onParent.rc === 0) {
+					event(ledger, `kept checkout ${checkout.name}: it holds commit ${sha.slice(0, 12)} on ${ledger.parent.slice(0, 12)}, its only copy, for the next attempt`);
+					continue;
+				}
+			}
+		}
 		let snapshot: SealedSnapshot | null = null;
 		if (checkout.role === "builder") {
 			const kept = await keepBuilderWork(env, ledger, checkout, timeoutS);
@@ -2082,7 +2097,25 @@ async function spawnRole(
 			event(ledger, `role ${role} (${label}) wrote its result but did not exit within ${timeoutS}s; result accepted, process stopped`);
 		} else {
 			if (runResult.timedOut) {
-				throw new PipelineRefusal("ROLE_TIMEOUT", `role ${role} (${label}) did not exit within ${timeoutS}s`);
+				// ROLETIMEOUTRESCUE1 (ompkit-qbpbh): a builder killed at its wall deadline may already have
+				// committed. Measured 2026-12-17: ompkit-jyrsu committed 1e41880009 on the ledger's parent and
+				// died 36 s later while cleaning; because the result file is written last the ledger recorded
+				// candidateSha null and the candidate became invisible. The refusal now names that commit and
+				// its kept snapshot. It is NOT adopted here (no result means no measured boxes/control/planted);
+				// adoption needs the driver replay that ompkit-qbpbh specifies.
+				let committedNote = "";
+				if (role === "builder") {
+					const head = await runGit(env, spawnCwd, ["rev-parse", "HEAD"], 15);
+					const sha = head.rc === 0 ? head.stdout.trim() : "";
+					let onParent = false;
+					if (timedOutCommitIsCandidate(ledger.parent, sha)) {
+						const check = await runGit(env, spawnCwd, ["merge-base", "--is-ancestor", ledger.parent, sha], 15);
+						onParent = check.rc === 0;
+					}
+					committedNote = timedOutCommitNote(ledger.parent, sha, onParent);
+					if (committedNote !== "") event(ledger, `builder timed out after committing ${sha} on ${ledger.parent}; candidate not adopted`);
+				}
+				throw new PipelineRefusal("ROLE_TIMEOUT", `role ${role} (${label}) did not exit within ${timeoutS}s${committedNote}`);
 			}
 			if (runResult.rc !== 0) {
 				throw new PipelineRefusal("ROLE_FAILED", `role ${role} (${label}) exited ${String(runResult.rc)}: ${roleFailedReason(runResult)}`);
@@ -2125,6 +2158,21 @@ async function spawnRole(
 	} finally {
 		owned.cleanup();
 	}
+}
+
+/** ROLETIMEOUTRESCUE1 (ompkit-qbpbh): a 40-hex HEAD that differs from the ledger's parent is a possible candidate for a builder killed at its deadline. */
+export function timedOutCommitIsCandidate(parent: string, headSha: string): boolean {
+	return /^[0-9a-f]{40}$/.test(headSha) && headSha !== parent;
+}
+
+/**
+ * The note appended to a builder ROLE_TIMEOUT refusal when the checkout already holds a commit on the ledger's
+ * parent. Adoption is a separate change (ompkit-qbpbh): without a result file there are no measured boxes,
+ * control or planted rows, so this only makes the work findable in the kept snapshot instead of invisible.
+ */
+export function timedOutCommitNote(parent: string, headSha: string, descendantOfParent: boolean): string {
+	if (!timedOutCommitIsCandidate(parent, headSha) || !descendantOfParent) return "";
+	return `; its checkout already holds commit ${headSha} on ${parent}: candidate NOT adopted (no result file), its checkout is kept for the next attempt`;
 }
 
 /** The environment for every git process the driver runs against a role checkout: replace objects are off, so a `git replace` in the checkout's private git dir cannot make the driver read a decoy instead of the real parent or candidate. */
